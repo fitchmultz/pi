@@ -1,10 +1,14 @@
 // Fails when code compares a model's `type` with "chat" directly: chat models may omit `type`, so such a comparison
 // misses them. Use isModelType(model, "chat") or getModelType(model). Checks the files the root biome lints
-// (biome.json's includes) and p4's sources; a plain text check, so it costs milliseconds where a lint plugin cost
-// the whole lint run's time.
+// (biome.json's includes) and p4's sources. Parse only files containing a "chat" literal so a multiline comparison
+// or a call on the right is caught without running a syntax plugin over the whole repository.
 // Usage: node scripts/check-model-type-comparison.mjs
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { isBinaryExpression, isEqualityOperator, isPropertyAccessExpression, isStringLiteral } from "typescript/ast/is";
+import { API } from "typescript/sync";
 
 const FILES = [
 	"scripts/model-catalog-protocol.ts",
@@ -19,10 +23,12 @@ const FILES = [
 ];
 const SKIPPED = /(^|\/)(node_modules\/|test-sessions\.ts$|models\.generated\.ts$|[^/]*\.models\.ts$)/;
 
-// `<expression>.type <op> "chat"` and `"chat" <op> <expression>.type`, either quote.
-const COMPARISON = /\.type\s*(?:===|!==|==|!=)\s*(["'])chat\1|(["'])chat\2\s*(?:===|!==|==|!=)\s*[\w$.?\]\[)(]*\.type\b/;
 const MESSAGE =
 	"Chat models may omit type. Use isModelType(model, 'chat') or getModelType(model) instead of comparing type to 'chat'.";
+
+function comparesChat(property, literal) {
+	return isPropertyAccessExpression(property) && property.name.text === "type" && isStringLiteral(literal) && literal.text === "chat";
+}
 
 // Tracked and untracked files, .gitignore respected, as biome-check.mjs lists them; a deleted tracked file left out.
 const pathspecs = FILES.map((glob) => `:(glob)${glob}`);
@@ -33,11 +39,32 @@ const files = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--
 	.filter((file) => file !== "" && !SKIPPED.test(file) && existsSync(file));
 
 const found = [];
-for (const file of files) {
-	const lines = readFileSync(file, "utf8").split("\n");
-	lines.forEach((line, index) => {
-		if (COMPARISON.test(line)) found.push(`${file}:${index + 1}: ${line.trim()}`);
-	});
+const api = new API({
+	cwd: process.cwd(),
+	tsserverPath: process.platform === "android"
+		? realpathSync(fileURLToPath(new URL("../node_modules/.bin/tsc", import.meta.url))) : undefined,
+});
+try {
+	for (const file of files) {
+		const text = readFileSync(file, "utf8");
+		if (!/["']chat["']/.test(text)) continue;
+		const lease = api.createSourceFile(resolve(file), text);
+		const { sourceFile } = lease;
+		function visit(node) {
+			if (
+				isBinaryExpression(node) && isEqualityOperator(node.operatorToken.kind) &&
+				(comparesChat(node.left, node.right) || comparesChat(node.right, node.left))
+			) {
+				const { line } = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
+				found.push(`${file}:${line + 1}: ${node.getText(sourceFile)}`);
+			}
+			node.forEachChild(visit);
+		}
+		visit(sourceFile);
+		lease.dispose();
+	}
+} finally {
+	api.close();
 }
 
 if (found.length > 0) {

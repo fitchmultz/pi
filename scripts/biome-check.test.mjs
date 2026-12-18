@@ -62,13 +62,6 @@ export function withCompat() {
 		content: discardedCompat,
 	},
 	{
-		name: "preserves the existing root plugin inside the overridden suite",
-		path: mockedSuite,
-		content: 'export const chat = model.type === "chat";\n',
-		message: /Chat models may omit type/g,
-		errors: 1,
-	},
-	{
 		name: "accepts a suppression of a React rule enabled by the nearest package.json",
 		path: "packages/chord/src/react/hooks.ts",
 		content: suppressedHook(""),
@@ -112,8 +105,62 @@ async function project(t, engine) {
 	return options;
 }
 
+test("model type check catches direct chat comparisons across line breaks and in either order", async (t) => {
+	const options = await project(t, "native");
+	const check = () => spawnSync(process.execPath, [join(root, "scripts/check-model-type-comparison.mjs")], options);
+	const files = {
+		[mockedSuite]: `model.type === "chat";\nmodel.type != 'chat';`,
+		"packages/coding-agent/src/core/model.ts": `model.type\n\t!== "chat";\nmodel.type == "chat";`,
+		"packages/ai/catalog/build.ts": `"chat" /* optional type */ === getModel("a", "b").type;`,
+		"apps/p4/plugins/example/page.tsx": `const page = <span>{"chat" !==\n model?.type}</span>;`,
+	};
+	for (const [file, content] of Object.entries(files)) {
+		const path = join(options.cwd, file);
+		await mkdir(dirname(path), { recursive: true });
+		await writeFile(path, content);
+	}
+	const result = check();
+	assert.equal(result.status, 1, result.stderr);
+	assert.match(result.stderr, /Chat models may omit type/);
+	for (const file of Object.keys(files)) assert.ok(result.stderr.includes(`${file}:1:`), result.stderr);
+	assert.ok(result.stderr.includes(`${mockedSuite}:2:`), result.stderr);
+	assert.ok(result.stderr.includes("packages/coding-agent/src/core/model.ts:3:"), result.stderr);
+
+	for (const file of Object.keys(files)) {
+		await writeFile(join(options.cwd, file), `// model.type === "chat"\nisModelType(model, "chat");\ngetModelType(model) === "chat";\n`);
+	}
+	const clean = check();
+	assert.equal(clean.status, 0, clean.stderr);
+});
+
 for (const engine of ["native", "wasm"]) {
 	test(`Biome ${engine} check`, { skip: engine === "native" && !hasNativeBinary }, async (t) => {
+		await t.test("respects independent formatting and lint support in check and write mode", async (t) => {
+			const options = await project(t, engine);
+			const { cwd } = options;
+			await writeFile(join(cwd, "biome.json"), `{
+	"files": { "includes": ["plugins/**"] },
+	"overrides": [
+		{ "includes": ["plugins/format-only.ts"], "linter": { "enabled": false } }
+	]
+}
+`);
+			await mkdir(join(cwd, "plugins"));
+			// As in p4's host-bridge stand-ins, HTML lint is enabled but formatting is off by default.
+			const html = "<html lang=\"en\"><body><p>Stand-in</p></body></html>\n";
+			const standIn = join(cwd, "plugins/stand-in.html");
+			const source = join(cwd, "plugins/format-only.ts");
+			await writeFile(standIn, html);
+			await writeFile(source, "export var answer = 42;\n");
+			const readOnly = spawnSync(process.execPath, [script], options);
+			assert.equal(readOnly.status, 0, readOnly.stdout + readOnly.stderr);
+			await writeFile(source, "export var answer=42\n");
+			const write = spawnSync(process.execPath, [script, "--write"], options);
+			assert.equal(write.status, 0, write.stdout + write.stderr);
+			assert.equal(await readFile(standIn, "utf8"), html);
+			assert.equal(await readFile(source, "utf8"), "export var answer = 42;\n");
+		});
+
 		await t.test("pre-commit fixes only fully staged regular files (PEA-245)", async (t) => {
 			const options = await project(t, engine);
 			const { cwd } = options;

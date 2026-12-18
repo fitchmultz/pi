@@ -6,19 +6,23 @@ import { openBrowser } from "../../utils/open-browser.ts";
 import { keyDisplayText } from "./components/keybinding-hints.ts";
 
 // The stable TUI reference spans renderer switches and is shared by the main and extension editors.
-const savedMainScreens = new WeakMap<TUI, TuiMainScreenRenderState>();
+const savedMainScreens = new WeakMap<TUI, { kind: "regular" | "editor"; state: TuiMainScreenRenderState }>();
 
 export function saveMainScreen(tui: TUI, renderer: TuiMainScreen): void {
-	savedMainScreens.set(tui, renderer.captureRenderState());
+	savedMainScreens.set(tui, { kind: "regular", state: renderer.captureRenderState() });
+}
+
+export function saveEditorTranscript(tui: TUI, renderer: TuiMainScreen): void {
+	savedMainScreens.set(tui, { kind: "editor", state: renderer.captureRenderState() });
 }
 
 /** Only the first renderer returning to the main screen can reuse its previous frame. */
-export function restoreMainScreen(tui: TUI, renderer: TuiMainScreen): boolean {
+export function restoreMainScreen(tui: TUI, renderer: TuiMainScreen): void {
 	const saved = savedMainScreens.get(tui);
-	if (!saved) return false;
+	if (!saved) return;
 	savedMainScreens.delete(tui);
-	renderer.restoreRenderState(saved);
-	return true;
+	if (saved.kind === "editor") renderer.restorePrintedTranscript(saved.state);
+	else renderer.restoreRenderState(saved.state);
 }
 
 export interface InteractiveTuiOptions {

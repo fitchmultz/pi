@@ -1,3 +1,4 @@
+// vitest: isolated (first use registers grammars in the shared highlight.js core)
 import { resetCapabilitiesCache, setCapabilities } from "@earendil-works/pi-tui";
 import hljs from "highlight.js/lib/core";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";

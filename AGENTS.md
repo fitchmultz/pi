@@ -93,7 +93,7 @@ Keep this table aligned with executable checks. Exceptions require an inline com
 | Default full-suite tests isolate HOME and credentials | `test.sh` + `scripts/test-runner.test.mjs` |
 | Mocked completions tests use typed fixtures instead of discarded catalog `compat` | `scripts/biome/stable-payload-fixtures.grit` + `scripts/biome-check.test.mjs` |
 | `packages/coding-agent` resolves package assets via `src/config.ts`, never `__dirname` / `import.meta.dirname` | `scripts/biome/coding-agent-asset-paths.grit` (`biome.json` override) + `scripts/biome-check.test.mjs` |
-| Chat-model checks handle omitted `type` | `scripts/biome/model-type-comparison.grit` + `scripts/biome-check.test.mjs` |
+| Chat-model checks handle omitted `type` | `scripts/check-model-type-comparison.mjs` (`npm run check`) + `scripts/biome-check.test.mjs` |
 | Direct registry & workspace dependencies use exact versions; coding-agent install-lock stays synced | `npm run check:pinned-deps` + `npm run check:install-lock:coding-agent` (`npm run check`) |
 | Published sources declare runtime deps, respect entry-graph budgets, and use erasable `.ts` imports | `npm run check:runtime-deps`, `npm run check:entry-graphs`, `tsconfig.base.json` (`erasableSyntaxOnly`), `npm run check:ts-imports` |
 | Released changelog sections remain immutable and fork-owned doc links/anchors resolve | `npm run check:released-changelogs` (`scripts/check-released-changelogs.test.mjs`) + `scripts/check-fork-doc-links.test.mjs` (`npm run test:scripts`) |

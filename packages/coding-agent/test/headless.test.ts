@@ -1,3 +1,4 @@
+// vitest: isolated (the full SDK, interactive widgets and HTML export replace the headless renderer at module load)
 import { expect, test, vi } from "vitest";
 import { loadHtmlExport } from "../src/core/export-html.lazy.ts";
 import { CodeHighlighter } from "../src/core/theme/code.ts";

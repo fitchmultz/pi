@@ -2,9 +2,9 @@ import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { isViewportTUI, type TUI, TuiMainScreen } from "@earendil-works/pi-tui";
+import { CURSOR_MARKER, isViewportTUI, Text, type TUI, TuiMainScreen } from "@earendil-works/pi-tui";
 import { stripBom } from "../../utils/text.ts";
-import { restoreMainScreen } from "./tui-renderer.ts";
+import { restoreMainScreen, saveEditorTranscript } from "./tui-renderer.ts";
 
 export interface ExternalEditorOptions {
 	command: string;
@@ -13,32 +13,31 @@ export interface ExternalEditorOptions {
 
 export type ExternalEditorResult = { status: "complete"; content: string } | { status: "failed"; message: string };
 
-/** Leave a temporary transcript on the main screen only while the external editor owns the terminal. */
-export async function withExternalEditor(tui: TUI, edit: () => Promise<void>): Promise<void> {
-	let temporaryTranscript = false;
+/** Show the transcript during editing and keep its frame for the next main-screen render. */
+export async function withExternalEditor(tui: TUI, command: string, edit: () => Promise<void>): Promise<void> {
+	const notice = `Launching external editor: ${command}\nPi will resume when the editor exits.\n`;
 	try {
 		if (tui.mode === "fullscreen") {
 			// Stop input and viewport trimming before loading older turns and their offscreen images.
 			tui.stop({ preserveScreen: true });
 			if (isViewportTUI(tui)) await tui.flushDeferredImages();
-			// Without a viewport height the fullscreen layout gives the transcript just one row.
+			// InteractiveMode mounts the document first, then the input dock. Leave the draft and
+			// dialogs in fullscreen: a tall dialog would push the changing end of the frame offscreen.
 			const transcript = new TuiMainScreen(tui.terminal, tui.getShowHardwareCursor());
-			for (const child of tui.children) transcript.addChild(child);
-			temporaryTranscript = true;
-			if (!restoreMainScreen(tui, transcript)) tui.terminal.clearScreen();
+			const [document] = tui.children;
+			if (document) transcript.addChild(document);
+			// Include the notice and final cursor position in the frame, not as untracked stdout writes.
+			transcript.addChild(new Text(notice + CURSOR_MARKER, 0, 0));
+			restoreMainScreen(tui, transcript);
 			transcript.renderNow();
-			transcript.stop();
+			saveEditorTranscript(tui, transcript);
+			transcript.stop({ preserveScreen: true });
 		} else {
 			tui.stop();
+			process.stdout.write(notice);
 		}
 		await edit();
 	} finally {
-		if (temporaryTranscript) {
-			// Clear before re-entering fullscreen: an eventual restart must not print the transcript,
-			// and a normal exit will print its own, up-to-date copy.
-			tui.terminal.clearScreen();
-			tui.terminal.write("\x1b[3J");
-		}
 		tui.start();
 		tui.requestRender(true);
 	}
@@ -51,7 +50,6 @@ export async function editInExternalEditor(options: ExternalEditorOptions): Prom
 		const filePath = join(directory, "prompt.md");
 		writeFileSync(filePath, options.content, "utf-8");
 		const [editor, ...editorArgs] = options.command.split(" ");
-		process.stdout.write(`Launching external editor: ${options.command}\nPi will resume when the editor exits.\n`);
 
 		// Do not use spawnSync here. On Windows, synchronous child_process calls can keep
 		// Node/libuv's console input read active after the parent pauses stdin, racing

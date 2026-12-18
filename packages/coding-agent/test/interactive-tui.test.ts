@@ -315,10 +315,14 @@ describe("InteractiveMode external editor", () => {
 		["main", "resume-hint"],
 		["extension", "transcript"],
 		["extension", "resume-hint"],
-	] as const)("removes the temporary %s editor transcript before %s exit", async (source, output) => {
+	] as const)("preserves shell scrollback across %s editor launches and %s exit", async (source, output) => {
 		const tuiMode = source === "extension" ? "regular" : "fullscreen";
-		const harness = await createHarness({ settings: { tuiMode, quietStartup: true } });
+		const harness = await createHarness({
+			settings: { tuiMode, quietStartup: true, externalEditor: "pi-missing-editor" },
+		});
 		const terminal = new RecordingTerminal(60, 15);
+		const shellMark = "shell output before starting Pi";
+		terminal.write(`${shellMark}\r\n${"previous command\r\n".repeat(terminal.rows)}shell prompt\r\n`);
 		const mode = new InteractiveMode(
 			{
 				session: harness.session,
@@ -338,9 +342,9 @@ describe("InteractiveMode external editor", () => {
 		const rows = () => terminal.getScrollBuffer().filter((line) => line.includes("history row"));
 		try {
 			await mode.init();
-			view.chatContainer.addChild(
-				new Text(Array.from({ length: 30 }, (_, i) => `history row ${i}`).join("\n"), 0, 0),
-			);
+			const lines = Array.from({ length: 30 }, (_, i) => `history row ${i}`);
+			lines[1] += " with some words that rewrap after narrowing";
+			view.chatContainer.addChild(new Text(lines.join("\n"), 0, 0));
 			view.defaultEditor.setText("my draft");
 			view.renderer.requestRender();
 			await terminal.waitForRender(view.renderer);
@@ -348,35 +352,48 @@ describe("InteractiveMode external editor", () => {
 			const dialog = source === "extension" ? view.showExtensionEditor("Question", "my draft") : undefined;
 			await terminal.waitForRender(view.renderer);
 			terminal.writes.length = 0;
-			let duringEdit: string[] = [];
-			const launch = vi.spyOn(externalEditor, "editInExternalEditor").mockImplementation(async () => {
+			const duringEdit: number[] = [];
+			const edit = externalEditor.editInExternalEditor;
+			const launch = vi.spyOn(externalEditor, "editInExternalEditor").mockImplementation(async (options) => {
 				await terminal.flush();
-				duringEdit = rows();
+				duringEdit.push(rows().length);
+				if (duringEdit.length === 1) return edit(options);
 				return { status: "complete", content: "edited draft" };
 			});
-			terminal.sendInput("\x07"); // Ctrl+G
-			await vi.waitFor(async () => {
-				await terminal.flush();
-				expect(terminal.getViewport().join("\n")).toContain("edited draft");
-			});
-			expect(duringEdit).toHaveLength(30);
-			expect(launch).toHaveBeenCalledWith(expect.objectContaining({ content: "my draft" }));
+			for (const expected of ["Failed to launch external editor", "edited draft"]) {
+				terminal.sendInput("\x07"); // Ctrl+G
+				await vi.waitFor(async () => {
+					await terminal.flush();
+					expect(terminal.getViewport().join("\n")).toContain(expected);
+				});
+			}
+			expect(duringEdit).toEqual([30, 30]);
+			expect(launch.mock.calls.map(([options]) => options.content)).toEqual(["my draft", "my draft"]);
 			if (dialog) {
 				terminal.sendInput("\r");
 				expect(await dialog).toBe("edited draft");
 			}
 			expect(view.defaultEditor.getText()).toBe(dialog ? "my draft" : "edited draft");
+			view.chatContainer.addChild(new Text("after editing", 0, 0));
+			terminal.resize(dialog ? 59 : 36, 15);
+			await terminal.waitForRender(view.renderer);
+			const exitStart = terminal.writes.length;
 			await mode.stop(output);
 			await terminal.flush();
-			expect(rows()).toHaveLength(output === "transcript" ? 30 : 0);
-			expect(terminal.writes.join("").match(/\x1b\[3J/g)).toHaveLength(1);
+			expect(terminal.getScrollBuffer()).toContain(shellMark);
+			expect(rows()).toHaveLength(30);
+			expect(terminal.getScrollBuffer().some((line) => line.includes("after editing"))).toBe(
+				output === "transcript",
+			);
+			expect(terminal.writes.join("")).not.toContain("\x1b[3J");
+			if (output === "resume-hint") expect(terminal.writes.slice(exitStart).join("")).not.toContain("history row");
 		} finally {
 			await mode.stop("resume-hint");
 			harness.cleanup();
 		}
 	});
 
-	it("prints one full transcript for each launch and resumes fullscreen with the edited prompt", async () => {
+	it("reuses the printed transcript, including deferred turns, and appends rewritten offscreen output", async () => {
 		initTheme("dark");
 		const terminal = new RecordingTerminal(60, 10);
 		const messages = Array.from({ length: 30 }, (_, i) => `message ${i}`);
@@ -437,6 +454,18 @@ describe("InteractiveMode external editor", () => {
 				expect(terminal.getViewport().join("\n")).toContain(prompt);
 				expect(terminal.getScrollBuffer()).toHaveLength(terminal.rows);
 			}
+			messages[10] = "corrected offscreen row";
+			launch.mockImplementationOnce(async () => {
+				await terminal.flush();
+				const rows = terminal.getScrollBuffer().map((line) => line.trimEnd());
+				expect(rows.filter((line) => line === "message 0")).toHaveLength(1);
+				expect(rows).toContain("corrected offscreen row");
+				expect(terminal.writes.join("")).not.toContain("\x1b[3J");
+				return { status: "complete", content: "third edit" };
+			});
+			await handleOpenExternalEditor.call(context);
+			await terminal.waitForRender(renderer);
+			expect(terminal.getViewport().join("\n")).toContain("third edit");
 		} finally {
 			ui.stop({ preserveScreen: true });
 		}

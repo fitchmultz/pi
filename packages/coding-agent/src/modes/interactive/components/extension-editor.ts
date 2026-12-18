@@ -128,7 +128,7 @@ export class ExtensionEditorComponent extends Container implements Focusable {
 
 	private async handleOpenExternalEditor(): Promise<void> {
 		const content = this.editor.getText();
-		await withExternalEditor(this.tui, async () => {
+		await withExternalEditor(this.tui, this.externalEditorCommand, async () => {
 			const result = await editInExternalEditor({
 				command: this.externalEditorCommand,
 				content,

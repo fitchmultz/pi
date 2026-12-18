@@ -12,7 +12,7 @@ import {
 	isSixelImageLine,
 	type TerminalCapabilities,
 } from "./terminal-image.ts";
-import { SEGMENT_RESET, type TUI, TuiBase, type TuiStopOptions } from "./tui.ts";
+import { getRenderedChildLines, SEGMENT_RESET, type TUI, TuiBase, type TuiStopOptions } from "./tui.ts";
 import { visibleWidth } from "./utils.ts";
 
 /** OSC 133 prompt markers at the start of a rendered line. Fullscreen uses them for prompt navigation. */
@@ -126,6 +126,12 @@ function isTermuxSession(): boolean {
 // Stands for a row whose terminal content is unknown: no rendered line equals it, so the next frame redraws the row.
 const REDRAW_LINE = "\x1b_pi:redraw\x07";
 
+function firstUnprintedRow(printed: readonly string[], lines: readonly string[]): number {
+	let row = 0;
+	while (row < lines.length && printed[row] === lines[row]) row++;
+	return row;
+}
+
 /** The lines of a frame, ready for the terminal except for the SEGMENT_RESET written after each text line. */
 interface PreparedFrame {
 	/** Component output the lines were made from. */
@@ -164,6 +170,7 @@ export class TuiMainScreen extends TuiBase implements TUI {
 	private hardwareCursorRow = 0;
 	private maxLinesRendered = 0;
 	private previousViewportTop = 0;
+	private printedTranscript?: TuiMainScreenRenderState;
 
 	captureRenderState(): TuiMainScreenRenderState {
 		return {
@@ -178,6 +185,7 @@ export class TuiMainScreen extends TuiBase implements TUI {
 	}
 
 	restoreRenderState(state: TuiMainScreenRenderState): void {
+		this.printedTranscript = undefined;
 		this.previousLines = state.previousLines.map((line) => (isImageLine(line) ? REDRAW_LINE : line));
 		this.previousRawLines = [];
 		this.previousPureRows = 0;
@@ -189,6 +197,12 @@ export class TuiMainScreen extends TuiBase implements TUI {
 		this.hardwareCursorRow = state.hardwareCursorRow;
 		this.maxLinesRendered = state.maxLinesRendered;
 		this.previousViewportTop = state.previousViewportTop;
+	}
+
+	/** @internal The editor left these rows in shell history. Never erase them to replay a changed frame. */
+	restorePrintedTranscript(state: TuiMainScreenRenderState): void {
+		this.restoreRenderState(state);
+		this.printedTranscript = state;
 	}
 
 	protected override onCapabilitiesChanged(capabilities: TerminalCapabilities): void {
@@ -417,6 +431,16 @@ export class TuiMainScreen extends TuiBase implements TUI {
 			return targetScreenRow - currentScreenRow;
 		};
 
+		const printed = this.printedTranscript;
+		this.printedTranscript = undefined;
+		// Compare at the printed width, then use the same text anchor as a resized scroll view.
+		// Comparing wrapped rows directly would replay everything after the first rewrapped paragraph.
+		const prior =
+			printed && printed.previousWidth !== width
+				? this.prepareFrame(printed.previousWidth, printed.previousHeight).lines
+				: undefined;
+		const first = printed && prior ? firstUnprintedRow(printed.previousLines, prior) : undefined;
+		const anchor = first === undefined ? undefined : getRenderedChildLines(this)?.anchorAt(first);
 		const frame = this.prepareFrame(width, height);
 		const { lines: newLines, cursorPos } = frame;
 
@@ -425,14 +449,22 @@ export class TuiMainScreen extends TuiBase implements TUI {
 			this.fullRedrawCount += 1;
 			const output = new BoundedTerminalWriter((data) => this.terminal.write(data));
 			output.append("\x1b[?2026h"); // Begin synchronized output
-			if (clear) {
+			let start = 0;
+			if (clear && printed) {
+				// Rows above the viewport cannot be rewritten without erasing unrelated shell output.
+				// Keep what the terminal already shows and append from the first changed row.
+				if (anchor) start = getRenderedChildLines(this)?.rowOf(anchor) ?? 0;
+				else if (prior && first === prior.length) start = newLines.length;
+				else start = firstUnprintedRow(printed.previousLines, newLines);
+				output.append("\r");
+			} else if (clear) {
 				output.append(this.deleteKittyImages(this.previousKittyImageIds));
 				output.append(this.clearKittyUnicodeImages());
 				output.append("\x1b[2J\x1b[H\x1b[3J"); // Clear screen, home, then clear scrollback
 			}
 			output.append(this.updateKittyUnicodeImages(newLines));
-			for (let i = 0; i < newLines.length; i++) {
-				if (i > 0) output.append("\r\n");
+			for (let i = start; i < newLines.length; i++) {
+				if (i > start) output.append("\r\n");
 				const line = newLines[i];
 				const isImage = isImageLine(line);
 				const isSixel = isImage && isSixelImageLine(line);

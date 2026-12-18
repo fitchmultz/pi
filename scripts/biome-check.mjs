@@ -141,23 +141,20 @@ function withFile(path, content, run) {
 	}
 }
 
-/**
- * Whether Biome handles `path` at all. The CLI skips files it does not know (a Dockerfile, a shell script); the WASM
- * workspace instead throws "The file does not exist in the workspace" when asked for their diagnostics.
- */
-function supported(path) {
-	const { featuresSupported } = workspace.fileFeatures({ projectKey, path, features: ["lint", "format"] });
-	return featuresSupported.lint === "supported" || featuresSupported.format === "supported";
-}
-
 let failures = 0;
 let checked = 0;
 try {
 	for (const file of files) {
 		const path = resolve(file);
-		if (!supported(path)) continue;
+		// Features are independent: HTML, for example, can be linted with its formatter disabled.
+		const { featuresSupported } = workspace.fileFeatures({ projectKey, path, features: ["lint", "assist", "format"] });
+		const format = featuresSupported.format === "supported";
+		const categories = ["syntax"];
+		if (featuresSupported.lint === "supported") categories.push("lint");
+		if (featuresSupported.assist === "supported") categories.push("action");
+		if (!format && categories.length === 1) continue;
 		const original = readFileSync(path, "utf8");
-		const fixed = write
+		const fixed = write && categories.length > 1
 			? withFile(
 					path,
 					original,
@@ -167,7 +164,7 @@ try {
 							path,
 							fixFileMode: "safeFixes",
 							shouldFormat: false,
-							ruleCategories: ["syntax", "lint", "action"],
+							ruleCategories: categories,
 						}).code,
 				)
 			: original;
@@ -175,9 +172,10 @@ try {
 			const { diagnostics } = workspace.pullDiagnostics({
 				projectKey,
 				path,
-				categories: ["syntax", "lint", "action"],
+				categories,
 				pullCodeActions: false,
 			});
+			if (!format) return { diagnostics, formatted: fixed };
 			// Like the CLI with formatWithErrors: false, skip formatting files with syntax errors.
 			const syntax = workspace.pullDiagnostics({ projectKey, path, categories: ["syntax"], pullCodeActions: false });
 			const formatted = syntax.errors === 0 ? workspace.formatFile({ projectKey, path }).code : fixed;

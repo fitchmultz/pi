@@ -62,6 +62,7 @@ import {
 	usePeople,
 	usePerson,
 	usePopup,
+	usePreHold,
 	usePublicHref,
 	useRegistry,
 	useRequest,
@@ -346,6 +347,7 @@ const FIXTURES: Readonly<Record<string, Fixture>> = {
 	usePlaceAt: () => usePlaceAt(),
 	usePopup: () => usePopup(),
 	usePreference: () => usePreference(Flag),
+	usePreHold: () => usePreHold(),
 	usePrivatePreview: ({ w }) => usePrivatePreview(w),
 	// `undefined` until `PublicOrigin` answered, then the function while the origin stays.
 	usePublicHref: () => usePublicHref(),

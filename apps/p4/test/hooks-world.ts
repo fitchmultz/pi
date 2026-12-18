@@ -149,7 +149,9 @@ export async function hooksWorld(
 	const annaMade = Promise.withResolvers<PersonId>();
 	const page = await openPage(
 		{
-			plugins: ["test/plugins/hooks-probe", TEST_PLACES, ...(options.plugins ?? [])],
+			plugins: options.plugins ?? [],
+			// The probe imports Place's contract, so both test plugins must share a root.
+			shipped: ["test/plugins/hooks-probe", TEST_PLACES],
 			leaveOut: ["chrome", "home", "onboarding", ...(options.leaveOut ?? [])],
 			viewport: options.viewport ?? DESKTOP,
 			colorScheme: options.colorScheme,

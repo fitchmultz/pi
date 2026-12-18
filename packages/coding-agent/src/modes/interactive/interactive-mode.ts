@@ -6060,7 +6060,7 @@ export class InteractiveMode {
 	private async _handleOpenExternalEditor(): Promise<void> {
 		const editorCmd = this.settingsManager.getExternalEditorCommand();
 		const content = this.editor.getExpandedText?.() ?? this.editor.getText();
-		await withExternalEditor(this.ui, async () => {
+		await withExternalEditor(this.ui, editorCmd, async () => {
 			const result = await editInExternalEditor({
 				command: editorCmd,
 				content,
