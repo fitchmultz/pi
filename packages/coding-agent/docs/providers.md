@@ -247,13 +247,7 @@ Select [Gemini Helium](https://aistudio.google.com/docs/latest-model) with `pi -
 
 Helium defaults to Interactions. Use [`/google-api`](models-configuration.md#switch-the-google-api-during-an-outage) to check the current selection or switch to GenerateContent. Both APIs use the configured `google` provider. For [Cloudflare AI Gateway](https://developers.cloudflare.com/ai-gateway/usage/providers/google-ai-studio/), keep the same model ID and set `providers.google.baseUrl` in `models.json` to the gateway's `/google-ai-studio/v1beta` endpoint with gateway credentials in `headers`.
 
-#### Resumable Gemini requests
-
-Pi streams in the foreground by default. If the connection drops, Pi can continue from a [checkpoint](https://aistudio.google.com/docs/long-decode#streaming) when no newer output has arrived, or recover a missing ending from a matching stored interaction.
-
-Keep normal streaming for everyday coding. For an expensive answer, run `/gemini-resumable on` or start Pi with `--gemini-resumable`, then turn it off afterward. Pi never switches modes based on duration. Google [runs the request in the background](https://aistudio.google.com/docs/background-execution), so updates can arrive less often. If the connection drops, Pi automatically reconnects or retrieves the result when possible. Otherwise, configured retries apply. Stopping a request never retries it.
-
-This applies only to stored Gemini Helium and Gemini 4+ requests on the `google` provider's Interactions API. It does not switch models or APIs. Use `/gemini-resumable status` to check the session setting, `/gemini-resumable off` to turn it off, or `/gemini-resumable` to toggle it.
+Pi streams Interactions responses in the foreground. If the connection drops, Pi automatically continues from a [checkpoint](https://aistudio.google.com/docs/long-decode#streaming) when no newer output has arrived, or checks whether Google saved the missing part of the answer. If recovery fails, normal retry settings apply. Time spent checking for a saved answer counts toward the retry delay. Pi never retries a request you stop.
 
 ### Google Vertex AI
 

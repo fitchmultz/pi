@@ -74,8 +74,6 @@ See [Choose a Model](models.md) for model selection and [Providers](providers.md
   Sets `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`. It overrides a `--model` suffix and is clamped to the model's capabilities.
 - `--persistent`<br>
   Enables [Persistent reasoning](#persistent-reasoning) for the initial session on a supported model. It does not change defaults.
-- `--gemini-resumable`<br>
-  Enables [resumable Gemini requests](providers.md#resumable-gemini-requests) for the initial session. Example: `pi --model google/gemini-helium --gemini-resumable`.
 - `--models <patterns>`<br>
   Sets a comma-separated scope for startup and cycling. It accepts exact IDs, fuzzy matches, case-insensitive globs, and optional `:<thinking>` suffixes. A model offered by several providers is added for each, with a warning.
 - `--list-models [search]`<br>

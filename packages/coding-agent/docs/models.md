@@ -150,7 +150,7 @@ Canonical Cloudflare AI Gateway Opus 5.5 and Fable 5.2 default to five-minute `s
 
 Pi does not periodically replay prompts to warm Gemini's implicit cache. On Gemini 4, ordinary coding turns keep caching enabled. One-off compaction summaries opt out of writes on the Gemini Developer API (Interactions and GenerateContent) and can still read cached input.
 
-[Starting January 12, 2027](https://aistudio.google.com/docs/caching#gemini-4-caching-pricing-changes), Gemini 4 cache writes cost 1.25 times the tier's base input rate. Reads keep their 95% discount. Google reports reads but no separate write count, so Pi's cost estimate excludes the write surcharge.
+Google [announced a Gemini 4 cache write surcharge for January 12, 2027](https://aistudio.google.com/docs/caching#gemini-4-caching-pricing-changes). Google reports reads but no separate write count, so Pi's cost estimate excludes any write surcharge.
 
 A provider-level `baseUrl` override in `models.json` or an extension is applied after catalog normalization and retains the model's metadata, including these lifetimes. To replace the lifetimes, redefine the model under `models` with its complete metadata, including `input`, `reasoning`, `thinkingLevelMap`, `cost`, limits and `compat`; `promptCache: {}` leaves both tiers unknown and disables warming for that model. An empty `promptCache` in `modelOverrides` does not remove inherited tiers.
 

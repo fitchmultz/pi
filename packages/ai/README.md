@@ -253,7 +253,7 @@ This adjustment applies to the `google` provider, direct Gemini API endpoints (`
 
 [Gemini Helium](../coding-agent/docs/providers.md#google-gemini) (`gemini-helium`) and Gemini 4+ chat models in the `google` provider default to [Google Interactions](#google-interactions). This API uses the tier reported by the interaction or the `x-gemini-service-tier` response header.
 
-On the Gemini 4 Developer API, `cacheRetention: "none"` opts that request out of cache writes on both Interactions and GenerateContent. It still permits cache reads and does not change interaction storage. Google reports cached reads but no separate write count, so `usage.cacheWrite: 0` does not mean writes are free. Estimates exclude the [write surcharge starting January 12, 2027](https://aistudio.google.com/docs/caching#gemini-4-caching-pricing-changes).
+On the Gemini 4 Developer API, `cacheRetention: "none"` opts that request out of cache writes on both Interactions and GenerateContent. It still permits cache reads and does not change interaction storage. Google reports cached reads but no separate write count, so `usage.cacheWrite: 0` means writes are unreported. Pi's estimate excludes any [cache write surcharge](https://aistudio.google.com/docs/caching#gemini-4-caching-pricing-changes).
 
 ## Providers and Models
 
@@ -1561,7 +1561,7 @@ Importing an implementation module loads its SDK. The `./api/<id>.lazy` wrappers
 
 The Interactions API stores history by default. With `sessionId`, Pi can send just the new input and `previous_interaction_id`, including when you [switch between Gemini 4 chat models](https://aistudio.google.com/docs/choosing-a-model). The provider, endpoint, credentials and prior transcript must match. Pi falls back to full history if it cannot verify the prefix or the stored interaction has expired. Reusing history reduces uploads, not necessarily billed tokens. Use `store: false` with `stream()` to opt out of storage.
 
-- Foreground streaming is the default. After a disconnect Pi can continue from a [checkpoint](https://aistudio.google.com/docs/long-decode#streaming) if no later output arrived, or retrieve a matching stored result to recover a missing ending.
+- Foreground streaming is the default. After a disconnect Pi automatically tries to continue from a [checkpoint](https://aistudio.google.com/docs/long-decode#streaming) if no later output arrived, or retrieve a matching stored result. If the lookup fails, `retryAssistantCall()` counts the lookup time toward the retry delay.
 - For [background execution](https://aistudio.google.com/docs/background-execution), keep storage enabled and pass `{ background: true, stream: true }` to `stream()`. Pi can reconnect automatically from the last event ID in the same process, not after a restart. If the initial POST loses its connection before Pi receives a job ID, Google may already be running the job. Configured retries still apply and can incur a second charge.
 - For polling instead, pass `{ background: true }` to `stream()` or `{ deferred: true }` to `streamSimple()`. Use the returned handle with `Models.fetchDeferred()` or `Models.cancelDeferred()`.
 
