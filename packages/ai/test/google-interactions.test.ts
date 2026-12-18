@@ -1,5 +1,5 @@
 import type { Interactions } from "@google/genai";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { GEMINI_4_NEON_ID } from "../src/api/google-catalog.ts";
 import { fetchDeferred, type GoogleInteractionsOptions, stream, streamSimple } from "../src/api/google-interactions.ts";
 import { resolveGoogleInteractionsThreadAnchor } from "../src/api/google-interactions-thread.ts";
@@ -1645,6 +1645,44 @@ describe("Google Interactions stored history", () => {
 		expect(bodies.map((body) => body.previous_interaction_id)).toEqual([undefined, "stored"]);
 	});
 
+	it("replays a signed prefix once when Google rejects the parent over SSE before output", async () => {
+		const missing: Interactions.InteractionSSEEvent = {
+			event_type: "error",
+			error: { code: "not_found", message: "Failed to get completed interaction: Result not found." },
+		};
+		const { fetch, bodies } = stub(
+			sse(begin(0, { type: "thought", signature: "signed" }), end(0), completed("parent")),
+			sse(missing),
+			answer("replacement"),
+			sse(begin(0, { type: "model_output" }), delta(0, { type: "text", text: "partial" }), missing),
+		);
+		const first = await send(fetch, [initial]).result();
+		const history = [initial, first, next];
+		const payloads: unknown[] = [];
+		const response = send(fetch, history, {
+			onPayload: (body) => {
+				payloads.push(body);
+			},
+		});
+		let starts = 0;
+		for await (const event of response) if (event.type === "start") starts++;
+		expect(starts).toBe(1);
+		const second = await response.result();
+		expect(second).toMatchObject({ stopReason: "stop", responseId: "replacement" });
+		expect(payloads).toHaveLength(2);
+		expect(bodies[2].input).toContainEqual({ type: "thought", signature: "signed" });
+		expect(await send(fetch, [...history, second, next]).result()).toMatchObject({
+			stopReason: "error",
+			rawStopReason: "not_found",
+		});
+		expect(bodies.map((body) => body.previous_interaction_id)).toEqual([
+			undefined,
+			"parent",
+			undefined,
+			"replacement",
+		]);
+	});
+
 	it.each([
 		["priority", "standard"],
 		["flex", "flex"],
@@ -2535,6 +2573,71 @@ describe("Google Interactions response stream", () => {
 		},
 	);
 
+	it.each([true, false])(
+		"continues a dropped foreground checkpoint with store=%s through Pi's HTTP retry policy",
+		async (store) => {
+			const limited = rejection(429, "Rate limited");
+			limited.headers.set("retry-after", "0");
+			const { fetch, bodies } = stub(
+				sse(begin(0, { type: "thought", signature: "signed" }), end(0), {
+					event_type: "interaction.status_update",
+					interaction_id: "owner",
+					status: "in_progress",
+					continuation_token: "checkpoint",
+					usage: { total_input_tokens: 40, total_thought_tokens: 20 },
+				}),
+				limited,
+				sse(
+					begin(0, { type: "model_output" }),
+					delta(0, { type: "text", text: "continued" }),
+					end(0),
+					completed("final", "completed", { usage: { total_input_tokens: 60, total_output_tokens: 4 } }),
+				),
+			);
+			const result = await send(fetch, [initial], { store, background: false, maxRetries: 1 }).result();
+			expect(result).toMatchObject({
+				stopReason: "stop",
+				responseId: "final",
+				usage: { input: 40, output: 24, reasoning: 20, totalTokens: 64 },
+				content: [
+					{ type: "thinking", thinkingSignature: "signed" },
+					{ type: "text", text: "continued" },
+				],
+			});
+			expect(result.googleInteractionsReplay?.steps.map((step) => step.type)).toEqual(["thought", "model_output"]);
+			expect(bodies).toHaveLength(3);
+			expect(bodies[1].previous_interaction_id).toBe(store ? "owner" : undefined);
+			expect(bodies[1].input).toEqual(store ? undefined : bodies[0].input);
+			expect(bodies[1].continuation_token).toBe("checkpoint");
+			expect(bodies[2]).toEqual(bodies[1]);
+		},
+	);
+
+	it("does not regenerate newer output or reuse an earlier checkpoint after a terminal snapshot", async () => {
+		const checkpoint: Interactions.InteractionStatusUpdate = {
+			event_type: "interaction.status_update",
+			interaction_id: "owner",
+			status: "in_progress",
+			continuation_token: "old",
+		};
+		const { fetch, requests } = stub(
+			sse(checkpoint, begin(0, { type: "function_call", name: tool.name, id: "partial", arguments: {} })),
+			sse(begin(0, { type: "function_call", name: tool.name, id: "open", arguments: {} }), checkpoint),
+			sse(checkpoint, completed("owner", "requires_continuation")),
+			sse(checkpoint, { event_type: "error", error: { code: "quota_exceeded", message: "Quota exceeded" } }),
+			sse(checkpoint),
+		);
+		const options = { store: false };
+		expect((await send(fetch, [initial], options).result()).stopReason).toBe("error");
+		expect((await send(fetch, [initial], options).result()).stopReason).toBe("error");
+		expect((await send(fetch, [initial], options).result()).stopReason).toBe("length");
+		expect((await send(fetch, [initial], options).result()).rawStopReason).toBe("quota_exceeded");
+		expect((await send(fetch, [initial], { ...options, disableContinuation: true }).result()).stopReason).toBe(
+			"error",
+		);
+		expect(requests).toHaveLength(5);
+	});
+
 	it("stops at Google's 16-segment foreground budget even if the provider keeps issuing new tokens", async () => {
 		const { fetch, requests } = stub(
 			...Array.from({ length: 17 }, (_, index) =>
@@ -3395,9 +3498,484 @@ describe("Google Interactions response stream", () => {
 	});
 });
 
+describe("Google Interactions stored result recovery", () => {
+	const created: Interactions.InteractionCreatedEvent = {
+		event_type: "interaction.created",
+		interaction: { id: "fg", status: "in_progress" },
+	};
+
+	it("recovers the missing suffix and terminal usage from the same job, even when the first GET arrives too early", async () => {
+		const notReady = rejection(500, "Result not ready");
+		notReady.headers.set("retry-after", "0");
+		const { fetch, requests, bodies } = stub(
+			sse(created, begin(0, { type: "model_output" }), delta(0, { type: "text", text: "first" })),
+			notReady,
+			Response.json({
+				id: "fg",
+				status: "completed",
+				usage: billedUsage,
+				steps: [{ type: "model_output", content: [{ type: "text", text: "first last" }] }],
+			}),
+			answer("following"),
+		);
+		const stream = streamSimple(model, normalizeContext({ messages: [initial] }), {
+			apiKey: "offline",
+			fetch,
+			sessionId: "fg",
+		});
+		const deltas = [];
+		for await (const event of stream) if (event.type === "text_delta") deltas.push(event.delta);
+		const result = await stream.result();
+		expect(deltas).toEqual(["first", " last"]);
+		expect(result.recoveryDurationMs).toBeUndefined();
+		expect(result).toMatchObject({
+			stopReason: "stop",
+			responseId: "fg",
+			content: [{ type: "text", text: "first last" }],
+			usage: { totalTokens: 795 },
+		});
+		expect(requests.map((request) => request.method)).toEqual(["POST", "GET", "GET"]);
+		expect(new URL(requests[1].url).pathname).toBe("/v1beta/interactions/fg");
+		expect(new URL(requests[1].url).searchParams.get("stream")).not.toBe("true");
+		expect(bodies[0]).toMatchObject({ background: false, stream: true });
+		await streamSimple(model, normalizeContext({ messages: [initial, result, next] }), {
+			apiKey: "offline",
+			fetch,
+			sessionId: "fg",
+		}).result();
+		expect(bodies[1].previous_interaction_id).toBe("fg");
+	});
+
+	it("confirms a completed streamed tool once, excluding historical calls from the stored result", async () => {
+		const call: Interactions.FunctionCallStep = {
+			type: "function_call",
+			name: tool.name,
+			id: "new",
+			arguments: { region: "west" },
+		};
+		const prior = await send(stub(toolAnswer("prior")).fetch, [initial], { store: false }).result();
+		const resultMessage: ToolResultMessage = {
+			...toolResult(),
+			isError: false,
+			content: [{ type: "text", text: "done" }],
+		};
+		const { fetch, requests } = stub(
+			sse(
+				created,
+				begin(0, { ...call, arguments: {} }),
+				delta(0, { type: "arguments_delta", arguments: '{"region":"west"}' }),
+				end(0),
+			),
+			Response.json({
+				id: "fg",
+				status: "requires_action",
+				steps: [
+					{ type: "user_input", content: [{ type: "text", text: "initial prompt" }] },
+					{ ...call, id: "call-1" },
+					{ type: "function_result", call_id: "call-1", name: tool.name, result: resultMessage.content },
+					call,
+				],
+			}),
+		);
+		const events = send(fetch, [initial, prior, resultMessage]);
+		const calls = [];
+		for await (const event of events) if (event.type === "toolcall_end") calls.push(event.toolCall);
+		const result = await events.result();
+		expect(result).toMatchObject({ stopReason: "toolUse", googleInteractionsReplay: { steps: [call] } });
+		expect(calls).toEqual([{ type: "toolCall", id: call.id, name: call.name, arguments: call.arguments }]);
+		expect(requests).toHaveLength(2);
+	});
+
+	it("finishes an open model step and a partial thought summary without repeating emitted text", async () => {
+		const thought: Interactions.ThoughtStep = {
+			type: "thought",
+			summary: [{ type: "text", text: "checking" }],
+			signature: "signed",
+		};
+		const text = { type: "model_output", content: [{ type: "text", text: "answer" }] };
+		const { fetch } = stub(
+			sse(created, begin(0, { type: "model_output" })),
+			Response.json({ id: "fg", status: "completed", steps: [text] }),
+			sse(
+				created,
+				begin(0, { type: "thought" }),
+				delta(0, { type: "thought_summary", content: { type: "text", text: "check" } }),
+			),
+			Response.json({ id: "fg", status: "completed", steps: [thought, text] }),
+		);
+		expect((await send(fetch, [initial]).result()).content).toEqual([{ type: "text", text: "answer" }]);
+		const events = send(fetch, [initial]);
+		const deltas = [];
+		for await (const event of events) if (event.type === "thinking_delta") deltas.push(event.delta);
+		expect(deltas).toEqual(["check", "ing"]);
+		expect((await events.result()).content).toEqual([
+			{ type: "thinking", thinking: "checking", thinkingSignature: "signed" },
+			{ type: "text", text: "answer" },
+		]);
+	});
+
+	it.each(["west", "east"])("publishes only a proven completion of partial arguments for %s", async (region) => {
+		const call: Interactions.FunctionCallStep = {
+			type: "function_call",
+			name: tool.name,
+			id: "call",
+			arguments: { region },
+		};
+		const { fetch } = stub(
+			sse(
+				created,
+				begin(0, { ...call, arguments: {} }),
+				delta(0, { type: "arguments_delta", arguments: '{"region":"we' }),
+			),
+			Response.json({ id: "fg", status: "requires_action", steps: [call] }),
+		);
+		const events = send(fetch, [initial]);
+		const calls = [];
+		for await (const event of events) if (event.type === "toolcall_end") calls.push(event.toolCall);
+		const result = await events.result();
+		if (region === "west") {
+			expect(result.stopReason).toBe("toolUse");
+			expect(calls).toEqual([{ type: "toolCall", name: tool.name, id: "call", arguments: { region } }]);
+		} else {
+			expect(isRetryableAssistantError(result)).toBe(true);
+			expect(calls).toEqual([]);
+		}
+	});
+
+	it.each(["cancelled", "mismatched", "missing", "wrong input"])(
+		"preserves ordinary retry on a %s stored result without replaying an older anchor",
+		async (mode) => {
+			const { fetch, bodies, requests } = stub(
+				answer("prior"),
+				sse(created, begin(0, { type: "model_output" }), delta(0, { type: "text", text: "started" })),
+				mode === "missing"
+					? rejection(404, "not found")
+					: Response.json({
+							id: "fg",
+							status: mode === "cancelled" ? "cancelled" : "completed",
+							steps:
+								mode === "wrong input"
+									? [
+											{ type: "user_input", content: [{ type: "text", text: "other" }] },
+											{ type: "model_output", content: [{ type: "text", text: "started here" }] },
+										]
+									: [{ type: "model_output", content: [{ type: "text", text: "different" }] }],
+						}),
+			);
+			const first = await send(fetch, [initial]).result();
+			const result = await send(fetch, [initial, first, next]).result();
+			expect(result.stopReason).toBe("error");
+			expect(isRetryableAssistantError(result)).toBe(true);
+			expect(result.recoveryDurationMs).toBeGreaterThanOrEqual(0);
+			expect(result.content).toEqual([{ type: "text", text: "started" }]);
+			expect(result.googleInteractionsReplay).toBeUndefined();
+			expect(bodies.map((body) => body.previous_interaction_id)).toEqual([undefined, "prior"]);
+			expect(requests.map((request) => request.method)).toEqual(["POST", "POST", "GET"]);
+		},
+	);
+
+	it("bounds an unresponsive readback even when the injected fetch ignores abort", async () => {
+		let reads = 0;
+		const result = await send(
+			async (input, init) => {
+				if (new Request(input, init).method !== "GET") return sse(created);
+				reads++;
+				return new Promise<Response>(() => {});
+			},
+			[initial],
+			{ timeoutMs: 25 },
+		).result();
+		expect(reads).toBe(1);
+		expect(isRetryableAssistantError(result)).toBe(true);
+		expect(result.errorMessage).toContain("stream ended before a terminal response event");
+	});
+});
+
+describe("Google Interactions background streams", () => {
+	const live = { background: true, stream: true };
+	const created: Interactions.InteractionCreatedEvent = {
+		event_type: "interaction.created",
+		interaction: { id: "job", status: "in_progress" },
+	};
+	const cursor = { ...delta(0, { type: "text", text: "first" }), event_id: "c+1" };
+	const pending = () => sse(created, begin(0, { type: "model_output" }), cursor);
+	const cancelled = () => Response.json({ id: "job", status: "cancelled" });
+
+	it("keeps a hook-only opt-in foreground when continuation is disabled and always warms in the foreground", async () => {
+		const { fetch, bodies } = stub(answer("no-chain"), answer("warm"));
+		await send(fetch, [initial], {
+			disableContinuation: true,
+			onPayload: (body) => ({ ...(body as object), ...live }),
+		}).result();
+		await send(fetch, [initial], { ...live, cacheWarm: true }).result();
+		expect(bodies[0]).toMatchObject({
+			background: false,
+			stream: true,
+			generation_config: { stream_function_call_arguments: true },
+		});
+		expect(bodies[1]).toMatchObject({ background: false, stream: true, store: false });
+	});
+
+	it("reads back the explicitly requested background job without chaining turns or opening another hop", async () => {
+		const call = { type: "function_call", name: tool.name, id: "call-1", arguments: { region: "west" } };
+		const { fetch, requests, bodies } = stub(
+			answer("prior"),
+			sse(created, completed("job", "requires_action")),
+			Response.json({ id: "job", status: "requires_action", steps: [call] }),
+			sse(completed("bounded", "requires_continuation", { continuation_token: "not-used" })),
+		);
+		const first = await send(fetch, [initial]).result();
+		const options = { ...live, disableContinuation: true };
+		const messages = [initial, first, next];
+		const result = await send(fetch, messages, options).result();
+		expect(result).toMatchObject({
+			stopReason: "toolUse",
+			content: [{ type: "toolCall", id: call.id, arguments: call.arguments }],
+		});
+		expect(result.googleInteractionsReplay?.thread).toBeUndefined();
+		expect((await send(fetch, messages, options).result()).stopReason).toBe("length");
+		expect(requests.map((req) => req.method)).toEqual(["POST", "POST", "GET", "POST"]);
+		for (const body of bodies.slice(1)) {
+			expect(body).toMatchObject({ ...live, store: true });
+			expect(body.previous_interaction_id).toBeUndefined();
+		}
+	});
+
+	it("reconnects from the last processed event, not a new submission, and prices a single interaction", async () => {
+		const limited = rejection(429, "Rate limited");
+		limited.headers.set("retry-after", "0");
+		const { fetch, requests, bodies } = stub(
+			pending(),
+			limited,
+			sse(cursor, {
+				event_type: "interaction.status_update",
+				interaction_id: "job",
+				event_id: "status",
+				status: "in_progress",
+				usage: { total_input_tokens: 100, total_output_tokens: 5 },
+			}),
+			sse(delta(0, { type: "text", text: " last" }), end(0), completed("job", "completed", { usage: billedUsage })),
+			answer("next"),
+		);
+		const events = send(fetch, [initial], { ...live, maxRetries: 1 });
+		const deltas = [];
+		for await (const event of events) if (event.type === "text_delta") deltas.push(event.delta);
+		const message = await events.result();
+		expect(message).toMatchObject({
+			stopReason: "stop",
+			responseId: "job",
+			usage: { totalTokens: 795, output: 117 },
+			content: [{ type: "text", text: "first last" }],
+		});
+		expect(deltas).toEqual(["first", " last"]);
+		expect(bodies).toHaveLength(1);
+		expect(bodies[0]).toMatchObject({ background: true, stream: true, store: true });
+		expect(
+			requests.slice(1).map((request) => {
+				const url = new URL(request.url);
+				return [
+					request.method,
+					url.pathname,
+					url.searchParams.get("stream"),
+					url.searchParams.get("last_event_id"),
+				];
+			}),
+		).toEqual([
+			["GET", "/v1beta/interactions/job", "true", "c+1"],
+			["GET", "/v1beta/interactions/job", "true", "c+1"],
+			["GET", "/v1beta/interactions/job", "true", "status"],
+		]);
+		await send(fetch, [initial, message, next]).result();
+		expect(bodies[1].previous_interaction_id).toBe("job");
+	});
+
+	it("reopens a known background job from the start before the first cursor or step", async () => {
+		const { fetch, requests } = stub(
+			sse(created),
+			sse(created, begin(0, { type: "model_output" }), cursor, end(0), completed("job")),
+		);
+		const lifecycle: string[] = [];
+		const result = await send(fetch, [initial], {
+			...live,
+			onProviderStreamEvent: (event) => {
+				lifecycle.push((event as Interactions.InteractionSSEEvent).event_type);
+			},
+		}).result();
+		expect(result).toMatchObject({ stopReason: "stop", content: [{ type: "text", text: "first" }] });
+		expect(lifecycle).toEqual([
+			"interaction.created",
+			"step.start",
+			"step.delta",
+			"step.stop",
+			"interaction.completed",
+		]);
+		expect(requests.map((req) => req.method)).toEqual(["POST", "GET"]);
+		expect(new URL(requests[1].url).searchParams.has("last_event_id")).toBe(false);
+	});
+
+	it("retains sparse delta cursors across repeated unnumbered step boundaries", async () => {
+		const text = begin(1, { type: "model_output" });
+		const { fetch, requests } = stub(
+			sse(
+				created,
+				begin(0, { type: "thought" }),
+				{ ...delta(0, { type: "thought_signature", signature: "signed" }), event_id: "thought" },
+				end(0),
+				text,
+			),
+			sse(end(0), text, { ...delta(1, { type: "text", text: "answer" }), event_id: "answer" }, end(1)),
+			sse(end(1), completed("job")),
+		);
+		const seen: string[] = [];
+		const events = send(fetch, [initial], {
+			...live,
+			onProviderStreamEvent: (event) => {
+				seen.push((event as Interactions.InteractionSSEEvent).event_type);
+			},
+		});
+		expect(await events.result()).toMatchObject({
+			stopReason: "stop",
+			content: [
+				{ type: "thinking", thinkingSignature: "signed" },
+				{ type: "text", text: "answer" },
+			],
+		});
+		expect(seen.filter((type) => type === "step.start" || type === "step.stop")).toEqual([
+			"step.start",
+			"step.stop",
+			"step.start",
+			"step.stop",
+		]);
+		expect(requests.slice(1).map((req) => new URL(req.url).searchParams.get("last_event_id"))).toEqual([
+			"thought",
+			"answer",
+		]);
+	});
+
+	it.each(["omitted", "fragmented"])(
+		"reconciles the %s background tool call against the stored result once",
+		async (mode) => {
+			const thought: Interactions.ThoughtStep = { type: "thought", signature: "signed" };
+			const call: Interactions.FunctionCallStep = {
+				type: "function_call",
+				name: tool.name,
+				id: "call-1",
+				arguments: { region: "west" },
+			};
+			const { fetch, requests, bodies } = stub(
+				mode === "omitted"
+					? sse(created, begin(0, thought), end(0), completed("job", "requires_action"))
+					: sse(created, begin(0, thought), end(0), begin(1, { ...call, arguments: {} }), {
+							...delta(1, { type: "arguments_delta", arguments: '{"region":' }),
+							event_id: "mid-call",
+						}),
+				...(mode === "fragmented"
+					? [
+							sse(
+								delta(1, { type: "arguments_delta", arguments: '"west"}' }),
+								end(1),
+								completed("job", "requires_action"),
+							),
+						]
+					: []),
+				Response.json({ id: "job", status: "requires_action", steps: [thought, call], usage: billedUsage }),
+			);
+			const events = send(fetch, [initial], { onPayload: (body) => ({ ...(body as object), ...live }) });
+			const calls = [];
+			for await (const event of events) if (event.type === "toolcall_end") calls.push(event.toolCall);
+			const result = await events.result();
+			expect(result).toMatchObject({
+				stopReason: "toolUse",
+				content: [
+					{ type: "thinking", thinkingSignature: "signed" },
+					{ type: "toolCall", id: call.id, arguments: call.arguments },
+				],
+				googleInteractionsReplay: { steps: [thought, call] },
+				usage: { totalTokens: 795 },
+			});
+			expect(calls).toEqual([result.content[1]]);
+			expect(bodies[0].generation_config?.stream_function_call_arguments).toBe(true);
+			expect(requests.at(-1)?.method).toBe("GET");
+		},
+	);
+
+	it("never reports toolUse when Google supplied no function call", async () => {
+		const { fetch } = stub(
+			sse(created, completed("job", "requires_action")),
+			Response.json({ id: "job", status: "requires_action", steps: [] }),
+		);
+		expect((await send(fetch, [initial], live).result()).stopReason).toBe("error");
+	});
+
+	it("does not execute a streamed call that differs from the stored arguments", async () => {
+		const { fetch } = stub(
+			toolAnswer("job"),
+			Response.json({
+				id: "job",
+				status: "requires_action",
+				steps: [{ type: "function_call", id: "call-1", name: tool.name, arguments: { region: "east" } }],
+			}),
+		);
+		const result = await send(fetch, [initial], live).result();
+		expect(result.stopReason).toBe("error");
+		expect(result.googleInteractionsReplay).toBeUndefined();
+	});
+
+	it("lets Pi retry an interrupted stream when Google returned no job ID", async () => {
+		const { fetch, requests } = stub(sse(), answer("retried"));
+		const result = await retryAssistantCall(
+			() => send(fetch, [initial], live).result(),
+			{ enabled: true, maxRetries: 1, baseDelayMs: 0 },
+			undefined,
+		);
+		expect(result).toMatchObject({ stopReason: "stop", responseId: "retried" });
+		expect(requests.map((request) => request.method)).toEqual(["POST", "POST"]);
+	});
+
+	it.each(["abort", "hook", "no progress", "unsafe cursor", "missing on GET"])(
+		"abandons only the active job on %s without replaying the prompt",
+		async (mode) => {
+			const controller = new AbortController();
+			const { fetch, requests, bodies } = stub(
+				answer("previous"),
+				mode === "unsafe cursor"
+					? sse(created, begin(0, { type: "model_output" }), cursor, delta(0, { type: "text", text: "no cursor" }))
+					: pending(),
+				...(mode === "no progress"
+					? [sse()]
+					: mode === "missing on GET"
+						? [rejection(404, "Result not found")]
+						: []),
+				cancelled(),
+			);
+			const first = await send(fetch, [initial]).result();
+			const result = await send(fetch, [initial, first, next], {
+				...live,
+				signal: controller.signal,
+				onProviderStreamEvent: (event) => {
+					if ((event as Interactions.InteractionSSEEvent).event_type !== "step.delta") return;
+					if (mode === "abort") controller.abort();
+					if (mode === "hook") throw new Error("hook rejected the response");
+				},
+			}).result();
+			expect(result.stopReason).toBe(mode === "abort" ? "aborted" : "error");
+			if (mode === "hook") expect(result.errorMessage).toBe("hook rejected the response");
+			expect(isRetryableAssistantError(result)).toBe(mode !== "abort" && mode !== "hook");
+			expect(bodies.map((body) => body.previous_interaction_id)).toEqual([undefined, "previous"]);
+			expect(requests.filter((req) => req.method === "GET")).toHaveLength(
+				mode === "no progress" || mode === "missing on GET" ? 1 : 0,
+			);
+			await vi.waitFor(() => expect(new URL(requests.at(-1)!.url).pathname).toBe("/v1beta/interactions/job/cancel"));
+			expect(requests.at(-1)!.signal.aborted).toBe(false);
+		},
+	);
+});
+
 describe("Google Interactions provider registration", () => {
 	it.each([
 		{ background: true, store: false },
+		{ background: true, stream: true, store: false },
+		{ onPayload: () => ({ background: true, stream: true, store: false }) },
 		{ background: true, onPayload: () => ({ background: true, store: false }) },
 	] satisfies GoogleInteractionsOptions[])(
 		"rejects background execution with storage disabled (%#)",

@@ -464,6 +464,34 @@ function projectSteps(
 	};
 }
 
+export function valuesEqual(left: unknown, right: unknown): boolean {
+	if (Object.is(left, right)) return true;
+	if (left === null || right === null || typeof left !== "object" || typeof right !== "object") {
+		return false;
+	}
+	if (Array.isArray(left) || Array.isArray(right)) {
+		if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) return false;
+		for (let i = 0; i < left.length; i++) {
+			if (!valuesEqual(left[i], right[i])) return false;
+		}
+		return true;
+	}
+	const leftRecord = left as Record<string, unknown>;
+	const rightRecord = right as Record<string, unknown>;
+	let definedLeftCount = 0;
+	for (const key of Object.keys(leftRecord)) {
+		const value = leftRecord[key];
+		if (value === undefined) continue;
+		definedLeftCount++;
+		if (!Object.hasOwn(rightRecord, key) || !valuesEqual(value, rightRecord[key])) return false;
+	}
+	let definedRightCount = 0;
+	for (const key of Object.keys(rightRecord)) {
+		if (rightRecord[key] !== undefined) definedRightCount++;
+	}
+	return definedLeftCount === definedRightCount;
+}
+
 export function isModelStep(step: Interactions.Step): step is ModelStep {
 	return step.type !== "user_input" && step.type !== "function_result" && step.type !== "system_input";
 }
@@ -629,6 +657,80 @@ export class InteractionSteps {
 			streamed.push(entry.step);
 		}
 		return finalSteps?.length ? finalSteps : streamed;
+	}
+
+	/** A new foreground hop must not commit an unfinished call from the disconnected hop. */
+	hasOpenToolCall(): boolean {
+		for (const entry of this.steps.values()) {
+			if (entry.step.type === "function_call" && entry.blocks.length > 0) return true;
+		}
+		return false;
+	}
+
+	/** A final GET can echo all submitted steps. Confirm this turn's prefix before emitting its missing tail. */
+	finishStored(
+		steps: Interactions.Step[],
+		input: Interactions.InteractionCreateParams.CreateModelInteractionParams["input"],
+	): ModelStep[] {
+		// Even include_input=false can echo the request, including historical function calls.
+		const current =
+			Array.isArray(input) && valuesEqual(steps.slice(0, input.length), input) ? steps.slice(input.length) : steps;
+		if (!current.every(isModelStep)) {
+			throw new Error("The stored Google interaction does not match the submitted input");
+		}
+		const streamed = [...this.steps].sort(([a], [b]) => a - b);
+		for (const [i, [index, entry]] of streamed.entries()) {
+			const stored = current[i];
+			const { step } = entry;
+			const block = entry.blocks.at(-1);
+			if (step.type === "model_output" && stored?.type === "model_output") {
+				const text = stored.content?.at(-1);
+				const prefix = block?.type === "text" ? block.block.text : !step.content?.length ? "" : undefined;
+				if (prefix !== undefined && text?.type === "text" && text.text.startsWith(prefix) && text.text !== prefix) {
+					this.delta(index, { type: "text", text: text.text.slice(prefix.length) });
+				}
+			}
+			if (block?.type === "thinking" && stored?.type === "thought") {
+				const summary = stored.summary?.at(-1);
+				const prefix = block.block.thinking;
+				if (summary?.type === "text" && summary.text.startsWith(prefix) && summary.text !== prefix) {
+					this.delta(index, {
+						type: "thought_summary",
+						content: { type: "text", text: summary.text.slice(prefix.length) },
+					});
+				}
+				if (!block.block.thinkingSignature && stored.signature) {
+					this.delta(index, { type: "thought_signature", signature: stored.signature });
+				}
+			}
+			if (
+				block?.type === "toolCall" &&
+				step.type === "function_call" &&
+				stored?.type === "function_call" &&
+				valuesEqual({ ...step, arguments: stored.arguments }, stored)
+			) {
+				const parsed = entry.arguments?.finish();
+				if (parsed && !parsed.argumentsError) {
+					step.arguments = parsed.arguments;
+				} else if (entry.arguments || !Object.keys(step.arguments ?? {}).length) {
+					// Append only the missing bytes of the same argument stream, before publishing toolcall_end.
+					const prefix = entry.arguments?.text ?? "";
+					const encoded = JSON.stringify(stored.arguments);
+					if (!encoded.startsWith(prefix)) throw new Error("Stored Google tool arguments do not match the stream");
+					this.delta(index, { type: "arguments_delta", arguments: encoded.slice(prefix.length) });
+					step.arguments = stored.arguments;
+				}
+			}
+			if (!valuesEqual(step, stored)) {
+				throw new Error("The stored Google interaction does not match the streamed output");
+			}
+			this.stop(index);
+		}
+		for (let i = streamed.length; i < current.length; i++) {
+			this.start(i, current[i]);
+			this.stop(i);
+		}
+		return current;
 	}
 
 	private startText(entry: OpenStep): Extract<OpenBlock, { type: "text" }> {
