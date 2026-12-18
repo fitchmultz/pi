@@ -11,6 +11,7 @@ import type { AssistantMessage, Model, ProviderEnv } from "../types.ts";
 import { resolveHttpProxyUrlForTarget } from "../utils/node-http-proxy.ts";
 import { retryProviderRequest } from "../utils/provider-retry.ts";
 import { normalizeContext } from "../utils/transcript.ts";
+import { CLOUDFLARE_AI_GATEWAY_OPENAI_URL_PATTERN } from "./cloudflare.ts";
 import type { OpenAIResponsesOptions } from "./openai-responses.ts";
 import { convertResponsesMessages, OPENAI_RESPONSES_TOOL_CALL_PROVIDERS } from "./openai-responses-shared.ts";
 
@@ -843,7 +844,7 @@ export async function* streamResponsesWebSocketTurn(
 }
 
 // ============================================================================
-// Direct OpenAI Responses WebSocket transport (`provider: "openai"`)
+// OpenAI Responses WebSocket transport (direct and Cloudflare AI Gateway)
 // ============================================================================
 
 const openaiWebSocketPool = new ResponsesWebSocketPool();
@@ -923,8 +924,45 @@ function wrapOpenAITransportError(error: unknown, signal?: AbortSignal): Error {
 	return new APIConnectionError({ message: cause.message, cause });
 }
 
-export async function* streamOpenAIResponsesWebSocket(
+type OpenAIResponsesWebSocketRoute = Pick<ConnectionOptions, "url" | "headers" | "identity"> & { client: OpenAI };
+
+/** Resolve the upgrade once, keeping requests that need HTTP off the socket pool. */
+export async function prepareOpenAIResponsesWebSocket(
 	client: OpenAI,
+	model: Model<"openai-responses">,
+	options?: OpenAIResponsesOptions,
+): Promise<OpenAIResponsesWebSocketRoute | undefined> {
+	const gateway = CLOUDFLARE_AI_GATEWAY_OPENAI_URL_PATTERN.test(model.baseUrl);
+	if (model.provider !== "openai" && !(model.provider === "cloudflare-ai-gateway" && gateway)) return undefined;
+	if (gateway && options?.cacheWarm) return undefined;
+	if (options?.signal?.aborted) throw new APIUserAbortError();
+
+	// Resolve auth, org/project env vars, default headers, and explicit null suppressions via the SDK.
+	const { req, url } = await client.buildRequest({
+		method: "get",
+		path: "/responses",
+		...(options?.timeoutMs !== undefined ? { timeout: options.timeoutMs } : {}),
+	});
+	if (gateway) {
+		// WebSockets only use the default BYOK key; a named alias must stay on HTTP.
+		// https://developers.cloudflare.com/ai-gateway/usage/websockets-api/realtime-api/#openai-responses-api
+		const alias = req.headers.get("cf-aig-byok-alias");
+		if (alias !== null && alias !== "default") return undefined;
+		req.headers.delete("cf-aig-byok-alias");
+	}
+	const wsUrl = toWebSocketUrl(url);
+	const wsHeaders: Record<string, string> = {};
+	for (const [name, value] of req.headers) {
+		if (!WEBSOCKET_STRIPPED_HEADERS.has(name)) {
+			wsHeaders[name] = value;
+		}
+	}
+	const identity = JSON.stringify([wsUrl, Object.entries(wsHeaders).sort(([a], [b]) => a.localeCompare(b))]);
+	return { client, url: wsUrl, headers: wsHeaders, identity };
+}
+
+export async function* streamOpenAIResponsesWebSocket(
+	route: OpenAIResponsesWebSocketRoute,
 	params: ResponseCreateParamsStreaming,
 	model: Model<"openai-responses">,
 	output: AssistantMessage,
@@ -933,33 +971,15 @@ export async function* streamOpenAIResponsesWebSocket(
 	onStart: () => void,
 ): AsyncGenerator<ResponseStreamEvent> {
 	if (options.signal?.aborted) throw new APIUserAbortError();
-
-	// Resolve auth, org/project env vars, default headers, and explicit null suppressions via the SDK.
-	const { req, url } = await client.buildRequest({
-		method: "get",
-		path: "/responses",
-		...(options.timeoutMs !== undefined ? { timeout: options.timeoutMs } : {}),
-	});
-	const wsUrl = toWebSocketUrl(url);
-	const wsHeaders: Record<string, string> = {};
-	for (const [name, value] of new Headers(req.headers).entries()) {
-		if (!WEBSOCKET_STRIPPED_HEADERS.has(name.toLowerCase())) {
-			wsHeaders[name] = value;
-		}
-	}
-	const identity = JSON.stringify([wsUrl, Object.entries(wsHeaders).sort(([a], [b]) => a.localeCompare(b))]);
 	const sessionId = options.cacheRetention === "none" ? undefined : options.sessionId;
 	const connectTimeoutMs = options.websocketConnectTimeoutMs ?? DEFAULT_WEBSOCKET_CONNECT_TIMEOUT_MS;
-	const idleTimeoutMs = options.timeoutMs ?? client.timeout;
+	const idleTimeoutMs = options.timeoutMs ?? route.client.timeout;
 
 	let lease: ResponsesWebSocketLease;
 	try {
 		lease = await openaiWebSocketPool.acquire({
-			client,
-			url: wsUrl,
-			headers: wsHeaders,
+			...route,
 			sessionId,
-			identity,
 			signal: options.signal,
 			connectTimeoutMs,
 			maxRetries: options.maxRetries,
@@ -969,8 +989,10 @@ export async function* streamOpenAIResponsesWebSocket(
 		throw wrapOpenAITransportError(error, options.signal);
 	}
 
-	const { stream: _stream, ...fullBody } = params as unknown as Record<string, unknown>;
-	const incremental = options.transport !== "websocket" && options.disableContinuation !== true;
+	const { stream: _stream, background: _background, ...fullBody } = params;
+	// A caller-supplied parent has history outside Pi's input and cannot seed an exact-prefix delta.
+	const incremental =
+		options.transport !== "websocket" && !options.disableContinuation && !params.previous_response_id;
 	const { body: requestBody } = buildWebSocketContinuationBody(lease.entry, fullBody, incremental);
 	if (options.disableContinuation !== true && lease.entry) {
 		lease.entry.continuation = undefined;
@@ -1021,7 +1043,7 @@ export async function* streamOpenAIResponsesWebSocket(
 		keepConnection = false;
 		const failure = wrapOpenAITransportError(error, options.signal);
 		if (!started && failure instanceof APIConnectionError) {
-			openaiWebSocketPool.deferOpen(sessionId, wsUrl, identity, connectTimeoutMs);
+			openaiWebSocketPool.deferOpen(sessionId, route.url, route.identity, connectTimeoutMs);
 		}
 		throw failure;
 	} finally {
