@@ -1,4 +1,5 @@
 import type { Api, Model, VideoContent, VideoOptions } from "../types.ts";
+import { isGeminiHeliumModelId } from "./gemini.ts";
 import {
 	CLOUDFLARE_AI_GATEWAY_MAX_REQUEST_BYTES,
 	cloudflareGoogleAiStudioBase,
@@ -28,10 +29,17 @@ export function googleVideoRequestLimit(model: Model<Api>): number {
 	return Math.min(model.inputLimits?.maxRequestBytes ?? Infinity, limit);
 }
 
+/** Vertex documents fewer models for nested video than for top-level video processing. */
+export function supportsVertexVideoToolResults(modelId: string): boolean {
+	// https://docs.cloud.google.com/gemini/platform/models/tools/function-calling#multimodal
+	return /gemini-4-(?:neon|carbon|hydrogen)(?:-|$)/.test(modelId);
+}
+
 // https://aistudio.google.com/docs/video-understanding#agentic-video-understanding
 // The Developer API also accepts agentic on 3.5/3.7 Flash and 4 Argon (verified with inline video).
 export function supportsGoogleAgenticVideo(model: Model<Api>): boolean {
-	if (model.api === "google-vertex") return /gemini-4-(?:neon|carbon|hydrogen)(?:-|$)/.test(model.id);
+	if (isGeminiHeliumModelId(model.id)) return true;
+	if (model.api === "google-vertex") return supportsVertexVideoToolResults(model.id);
 	return /gemini-(?:4-|3\.[5-8]-flash|pro-latest$)/.test(model.id);
 }
 
@@ -43,12 +51,12 @@ export function hasVideoMetadata(options: VideoOptions): boolean {
 
 /** Apply defaults per request, never to the replayable attachment. */
 export function googleVideoOptions(model: Model<Api>, options: VideoOptions = {}): VideoOptions {
-	const high = /gemini-(?:[34][.-]|pro-latest$)/.test(model.id);
+	const helium = isGeminiHeliumModelId(model.id);
+	const high = helium || /gemini-(?:[34][.-]|pro-latest$)/.test(model.id);
 	const auto =
 		!options.processing &&
 		!hasVideoMetadata(options) &&
-		supportsGoogleAgenticVideo(model) &&
-		googleFilesBaseUrl(model);
+		(helium || (supportsGoogleAgenticVideo(model) && googleFilesBaseUrl(model)));
 	return {
 		...options,
 		...(high && !options.resolution && { resolution: "high" }),

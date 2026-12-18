@@ -1,6 +1,17 @@
 import { expect, expectTypeOf, it } from "vitest";
 import { GITHUB_COPILOT_MODELS } from "../src/providers/github-copilot.models.ts";
+import { GOOGLE_MODELS } from "../src/providers/google.models.ts";
+import { GOOGLE_VERTEX_MODELS } from "../src/providers/google-vertex.models.ts";
 import { XAI_MODELS } from "../src/providers/xai.models.ts";
+
+it("routes both Gemini Helium IDs through Interactions on Google and the canonical ID through Vertex", () => {
+	for (const id of ["gemini-helium", "gemini-4-helium"] as const) {
+		expectTypeOf(GOOGLE_MODELS[id].api).toEqualTypeOf<"google-generative-ai" | "google-interactions">();
+		expect(GOOGLE_MODELS[id]).toMatchObject({ id, api: "google-interactions" });
+	}
+	expectTypeOf(GOOGLE_VERTEX_MODELS["gemini-helium"].api).toEqualTypeOf<"google-vertex">();
+	expect(GOOGLE_VERTEX_MODELS["gemini-helium"].api).toBe("google-vertex");
+});
 
 it("derives model API, ID, and provider literals from grouped model data", () => {
 	expectTypeOf(XAI_MODELS["grok-4.5"].api).toEqualTypeOf<"openai-responses">();

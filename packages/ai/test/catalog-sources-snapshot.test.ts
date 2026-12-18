@@ -56,6 +56,41 @@ describe("catalog sources snapshot", () => {
 		expect(generatedProviderIds).toEqual(registeredProviderIds);
 	});
 
+	it("ships Gemini Helium with five thinking levels, native media, and provider limits offline", () => {
+		const { sources } = readCatalogSourcesSnapshot(CATALOG_SOURCES_SNAPSHOT_PATH);
+		const catalogs = buildCatalog(PROVIDERS, sources, true);
+		const expected = {
+			name: "Gemini Helium",
+			input: ["text", "image", "audio", "video"],
+			contextWindow: 1048576,
+			maxTokens: 65536,
+			reasoning: true,
+			thinkingLevelMap: {
+				off: null,
+				minimal: "minimal",
+				low: "low",
+				medium: "medium",
+				high: "high",
+				xhigh: "xhigh",
+				max: null,
+			},
+			cost: { input: 1.5, output: 7.5, cacheRead: 0.075, cacheWrite: 0 },
+		};
+		for (const id of ["gemini-helium", "gemini-4-helium"]) {
+			expect(
+				catalogs.google.chat.find((model) => model.id === id),
+				id,
+			).toMatchObject({
+				...expected,
+				inputLimits: { maxRequestBytes: 100 * 1024 * 1024 },
+			});
+		}
+		expect(catalogs["google-vertex"].chat.find((model) => model.id === "gemini-helium")).toMatchObject({
+			...expected,
+			inputLimits: { maxRequestBytes: 500 * 1024 * 1024 },
+		});
+	});
+
 	it("advertises native Gemini and Astra audio without enabling unsupported routes", () => {
 		const { sources } = readCatalogSourcesSnapshot(CATALOG_SOURCES_SNAPSHOT_PATH);
 		const catalogs = buildCatalog(PROVIDERS, sources, true);

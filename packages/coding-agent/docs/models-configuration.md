@@ -137,9 +137,9 @@ See [Describe model input and caching](models.md#describe-model-input-and-cachin
 
 ## Google Interactions
 
-Built-in Gemini 4 and later chat models in the `google` provider (`gemini-4-neon`, `gemini-4-carbon`, `gemini-4-hydrogen`, `gemini-4-argon`) use `google-interactions`. Other Google chat models in the `google` provider keep `google-generative-ai`.
+In the `google` provider, [Gemini Helium](providers.md#google-gemini) and Gemini 4+ chat models default to `google-interactions`. Other Google chat models in the `google` provider keep `google-generative-ai`.
 
-For Gemini 4 and later on `google-interactions`, `compat.supportsMidConvoSystemMessages` and `compat.supportsMidConvoToolChanges` default to `true`. Pi sends native `system_input` updates immediately before a user turn that doesn't include tool results, keeping the initial instruction and tools stable for prompt caching. An initially registered `tool_search` can load tools during a tool loop. Both flags default to `false` for earlier model IDs and the `google-ai-ultra` quota route.
+For Gemini Helium and Gemini 4+ on `google-interactions`, `compat.supportsMidConvoSystemMessages` and `compat.supportsMidConvoToolChanges` default to `true`. Pi sends native `system_input` updates immediately before a user turn that doesn't include tool results, keeping the initial instruction and tools stable for prompt caching. An initially registered `tool_search` can load tools during a tool loop. Both flags default to `false` for earlier model IDs and the `google-ai-ultra` quota route.
 
 For Cloudflare AI Gateway, set `baseUrl` to the `google-ai-studio/v1beta` path and provide the gateway credentials in `headers`. Pi appends `/interactions` to that path.
 
@@ -147,7 +147,7 @@ For Cloudflare AI Gateway, set `baseUrl` to the `google-ai-studio/v1beta` path a
 
 Run `/google-api generate-content` in an idle Pi session if Interactions is stalled. `/google-api interactions` switches back, and `/google-api status` shows the current selection. With neither selected, Pi uses each model's configured API.
 
-The selection applies to the next Pi conversation request on this machine, including requests from active sessions and subagents. It applies to Google Gemini 4 and later chat models and models already configured for Interactions. The model, thinking level, gateway, credentials, and service tier stay the same. Pi does not interrupt or replay an in-flight request or switch APIs automatically. Use Esc to cancel a stuck request before resubmitting it.
+The selection applies to the next Pi conversation request on this machine, including requests from active sessions and subagents. It applies to `google` chat models that are Gemini Helium, Gemini 4+ or already configured for Interactions. The model, thinking level, gateway, credentials, and service tier stay the same. Pi does not interrupt or replay an in-flight request or switch APIs automatically. Use Esc to cancel a stuck request before resubmitting it.
 
 Changing APIs can start with a cold cache. Interactions does not continue from a GenerateContent response; once an Interactions request succeeds, subsequent turns and session resume can continue from its new handle.
 
@@ -258,9 +258,9 @@ Also applies to `google-interactions` and `google-vertex`.
 | Field | Type | Default | Description |
 |---|---|---|---|
 | `supportsStrictMode` | boolean |  | Whether the model enforces strict tools through Gemini's VALIDATED function-calling mode. Default: true for model IDs containing gemini-3 or a later version, such as gemini-3-pro or vendor-gemini-4-argon, false otherwise. Set true for Gemini 3+ models served under IDs without the version. |
-| `supportsTemperature` | boolean |  | Whether the model accepts the temperature request field. When false, temperature is omitted. Gemini 4 and Gemini 3.6+ deprecate custom sampling parameters. Default: false for Gemini 4 and Gemini 3.6+ model IDs, true otherwise. |
-| `supportsMidConvoSystemMessages` | boolean |  | Whether mid-conversation system updates stay inline instead of changing the top-level system instruction. Uses system_input on google-interactions and inline contents updates on Google Generative AI and Vertex. Default: true for Gemini 4 and later model IDs except google-ai-ultra, false otherwise. |
-| `supportsMidConvoToolChanges` | boolean |  | Whether google-interactions sends mid-conversation tool additions, removals, and redefinitions using system_input added_tools and removed_tools. Default: true for Gemini 4 and later on google-interactions except google-ai-ultra, false otherwise. |
+| `supportsTemperature` | boolean |  | Whether the model accepts the temperature request field. When false, temperature is omitted. Default: false for Gemini Helium and Gemini 3.6 or later, true otherwise. |
+| `supportsMidConvoSystemMessages` | boolean |  | Whether mid-conversation system updates stay inline instead of changing the top-level system instruction. Uses system_input on google-interactions and inline contents updates on Google Generative AI and Vertex. Default: true for Gemini Helium and Gemini 4+ except google-ai-ultra, false otherwise. |
+| `supportsMidConvoToolChanges` | boolean |  | Whether google-interactions sends mid-conversation tool additions, removals, and redefinitions using system_input added_tools and removed_tools. Default: true for Gemini Helium and Gemini 4+ on google-interactions except google-ai-ultra, false otherwise. |
 
 ### `typesafe-system-one`
 

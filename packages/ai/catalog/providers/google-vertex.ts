@@ -1,13 +1,14 @@
 import { defineProvider, modelsDevModels } from "../define.ts";
-import { googleThinkingLevels } from "../families/google.ts";
+import { addGeminiHelium, googleThinkingLevels } from "../families/google.ts";
 import { GOOGLE_ALIAS_TARGETS } from "./google.ts";
+
+const VERTEX_ROUTE = { api: "google-vertex", baseUrl: "https://{location}-aiplatform.googleapis.com" } as const;
 
 export default defineProvider({
 	id: "google-vertex",
-	models: (ctx) =>
-		modelsDevModels(ctx, "google-vertex", {
-			api: "google-vertex",
-			baseUrl: "https://{location}-aiplatform.googleapis.com",
+	models: (ctx) => {
+		const models = modelsDevModels(ctx, "google-vertex", {
+			...VERTEX_ROUTE,
 			aliases: GOOGLE_ALIAS_TARGETS,
 			recordReasoning: false,
 			// The models.dev catalog also includes Claude, OpenAI, and other MaaS models
@@ -17,9 +18,6 @@ export default defineProvider({
 				const thinkingLevelMap = googleThinkingLevels(model.id, source.reasoningOptions);
 				return {
 					...model,
-					// GenerateContent HTTP payload limit, distinct from the per-attachment limit.
-					// https://docs.cloud.google.com/gemini/platform/models/capabilities/video-understanding
-					inputLimits: { maxRequestBytes: 500 * 1024 * 1024 },
 					...(thinkingLevelMap ? { thinkingLevelMap } : {}),
 					cost: {
 						input: source.cost.input || 0,
@@ -32,5 +30,12 @@ export default defineProvider({
 					},
 				};
 			},
-		}),
+		});
+		return addGeminiHelium(models, { ...VERTEX_ROUTE, provider: ctx.providerId });
+	},
+	finalize: (model) => {
+		// GenerateContent HTTP payload limit, distinct from the per-attachment limit.
+		// https://docs.cloud.google.com/gemini/platform/models/capabilities/video-understanding
+		model.inputLimits = { maxRequestBytes: 500 * 1024 * 1024 };
+	},
 });
