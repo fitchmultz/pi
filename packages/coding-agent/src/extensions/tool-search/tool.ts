@@ -16,7 +16,12 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { getMidConvoToolSupport } from "@earendil-works/pi-ai";
 import type { CodemodeJsonSchema } from "@earendil-works/pi-codemode";
-import { renderToolSample, toCodemodeIdentifier } from "@earendil-works/pi-codemode/declarations";
+import {
+	codemodeMember,
+	codemodeToolNames,
+	renderToolEntry,
+	toCodemodeIdentifier,
+} from "@earendil-works/pi-codemode/declarations";
 import { firstSentence, HIT_DESCRIPTION_CHARS, tokenize, toolSearchText } from "@earendil-works/pi-codemode/discovery";
 import { isMcpInputSchemaDeclarable } from "@earendil-works/pi-mcp";
 import { stemmer } from "stemmer";
@@ -45,15 +50,7 @@ export function toolSearchRetry(name: string): string {
 
 /** Codemode keeps the raw name even when another tool owns the normalized identifier. */
 export function codemodeToolCall(name: string, tools: Iterable<{ name: string }>): string {
-	const id = toCodemodeIdentifier(name);
-	if (id !== name) {
-		for (const tool of tools) {
-			if (tool.name !== name && toCodemodeIdentifier(tool.name) === id) {
-				return `return await tools[${JSON.stringify(name)}]({ ... })`;
-			}
-		}
-	}
-	return `return await tools.${id}({ ... })`;
+	return `return await ${codemodeMember(codemodeToolNames(tools).get(name) ?? name)}({ ... })`;
 }
 
 /** A tool as the ranker sees it: its name and the texts built by {@link createToolSearchDocument}. */
@@ -382,9 +379,11 @@ export class Bm25Ranker {
 			const strong = exact || (!onlyNames && most);
 			matches.push({ name: document.name, score, covered, exact, strong });
 		}
+		const literal = query.trim();
 		return matches
 			.sort(
 				(a, b) =>
+					Number(b.name === literal) - Number(a.name === literal) ||
 					Number(b.exact) - Number(a.exact) ||
 					Number(b.strong) - Number(a.strong) ||
 					b.covered - a.covered ||
@@ -589,21 +588,21 @@ function summary(tool: ToolInfo, status: "loaded" | "listed"): string {
 }
 
 /** Render a matched tool's description and TypeScript `tools.<name>` declaration for `codemode`. */
-function formatInlineCodemodeTool({ info, callable }: InlineCodemodeTool): string {
-	const id = toCodemodeIdentifier(callable.name);
-	const heading = id === callable.name ? `### \`${id}\`` : `### \`${id}\` (\`${callable.name}\`)`;
+function formatInlineCodemodeTool({ info, callable }: InlineCodemodeTool, jsName: string): string {
 	const bullets = (info.promptGuidelines ?? []).flatMap((guideline) =>
 		guideline.trim() ? [`- ${guideline.trim()}`] : [],
 	);
 	const description =
 		bullets.length > 0 ? `${callable.description.trim()}\n\n${bullets.join("\n")}` : callable.description;
-	const sample = renderToolSample({
-		name: callable.name,
-		description,
-		inputSchema: callable.parameters as CodemodeJsonSchema,
-		outputSchema: (callable.outputSchema as CodemodeJsonSchema | undefined) ?? TEXT_OUTPUT_SCHEMA,
-	}).trim();
-	return `${heading}\n${sample}`;
+	return renderToolEntry(
+		{
+			name: callable.name,
+			description,
+			inputSchema: callable.parameters as CodemodeJsonSchema,
+			outputSchema: (callable.outputSchema as CodemodeJsonSchema | undefined) ?? TEXT_OUTPUT_SCHEMA,
+		},
+		jsName,
+	);
 }
 
 /**
@@ -626,15 +625,16 @@ function describeOutcome(
 	}
 	if (unknown.length > 0) lines.push(`No tool or server in this session has ${unknown.join(" or ")} in its name.`);
 	if (inline.length > 0) {
+		const keys = codemodeToolNames(callable);
 		const unchanged = loaded.length === 0 ? " (top-level tool declarations were not modified)" : "";
 		const call =
 			inline.length === 1
-				? codemodeToolCall(inline[0].callable.name, callable)
+				? `return await ${codemodeMember(keys.get(inline[0].callable.name)!)}({ ... })`
 				: "return await tools.<name>({ ... })";
 		lines.push(
 			`Found ${inline.length} tool${inline.length === 1 ? "" : "s"}. Call ${inline.length === 1 ? "it" : "them"} through \`${CODEMODE_TOOL_NAME}\` (\`${call}\`)${unchanged}:`,
 			"",
-			inline.map(formatInlineCodemodeTool).join("\n\n"),
+			inline.map((tool) => formatInlineCodemodeTool(tool, keys.get(tool.callable.name)!)).join("\n\n"),
 		);
 	}
 	if (loaded.length > 0) {

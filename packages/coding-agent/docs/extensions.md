@@ -1405,6 +1405,10 @@ pi.on("before_agent_start", (event, ctx) => {
 });
 ```
 
+### ctx.getContextFilesForDirectory?.(directory)
+
+On Fitch Pi, pass an absolute directory to get the `{ path, content }` files already visible on the active branch. The result keeps prompt files in their original order, then includes applicable [directory instructions](configuration.md#directory-instructions-during-a-session) from parent to child. Updated rules replace earlier versions and removed rules drop out. This reads no new instruction files. Use optional chaining on hosts without this method.
+
 ## ExtensionCommandContext
 
 Command handlers receive `ExtensionCommandContext`, which extends `ExtensionContext` with session control methods. These are only available in commands because they can deadlock if called from event handlers.

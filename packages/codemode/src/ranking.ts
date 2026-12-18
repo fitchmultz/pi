@@ -53,6 +53,7 @@ export function rankDocuments(query: string, documents: readonly SearchDocument[
 		idf.set(term, value);
 		fullNameBonus += value;
 	}
+	const literal = query.trim();
 	const exactQuery = normalizeName(query);
 	const matches: { name: string; score: number; covered: number; exact: boolean }[] = [];
 	for (const document of indexed) {
@@ -76,7 +77,10 @@ export function rankDocuments(query: string, documents: readonly SearchDocument[
 	return matches
 		.sort(
 			(left, right) =>
-				Number(right.exact) - Number(left.exact) || right.covered - left.covered || right.score - left.score,
+				Number(right.name === literal) - Number(left.name === literal) ||
+				Number(right.exact) - Number(left.exact) ||
+				right.covered - left.covered ||
+				right.score - left.score,
 		)
 		.slice(0, limit)
 		.map((match) => match.name);

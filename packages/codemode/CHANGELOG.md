@@ -16,6 +16,8 @@
 
 ### Fixed
 
+- Exact tool names take precedence over aliases in discovery and calls. When both exist, `tools["report-lookup"]` and `tools.report_lookup` call distinct tools.
+- First-line runtime errors now report the UTF-8 byte column in the submitted script, excluding the wrapper.
 - Store quota errors now report current usage, attempted write size and the largest keys so scripts can free space selectively.
 - Fixed `show()` printing base64 for a structured result’s `image` field when the host supplies `prepareImageField` to `execute()`. It keeps the image metadata in the text and the complete block in the settled result.
 - Fixed `CodemodeSandbox` worker startup failing with `ENOENT: process.cwd failed` on Node after the main thread's launch directory is deleted while `process.cwd()` remains cached; `workerLauncher()` now detects a missing kernel cwd via `realpathSync.native(".")`, resolves relative string `workerUrl` values on Node before changing directories, and re-attaches a recreated path or falls back to the filesystem root (`tmpdir()` / `homedir()` if unavailable).

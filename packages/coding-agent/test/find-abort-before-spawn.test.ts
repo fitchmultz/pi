@@ -13,24 +13,17 @@ vi.mock("../src/utils/tools-manager.ts", () => ({
 
 vi.mock("node:fs/promises", async (importOriginal) => ({
 	...(await importOriginal<typeof fs>()),
+	access: async (filePath: string) => {
+		if (!mocks.abortOnRealpath && filePath.endsWith(".git")) mocks.controller.abort();
+	},
 	realpath: async (filePath: string) => {
 		if (mocks.abortOnRealpath) mocks.controller.abort();
 		return filePath;
 	},
 }));
 
-vi.mock("../src/core/tools/path-utils.ts", async (importOriginal) => ({
-	...(await importOriginal<typeof pathUtils>()),
-	pathExists: async (filePath: string) => {
-		if (mocks.abortOnRealpath || !filePath.endsWith(".git")) return true;
-		mocks.controller.abort();
-		return false;
-	},
-}));
-
 import type * as fs from "node:fs/promises";
 import { createFindToolDefinition } from "../src/core/tools/find.ts";
-import type * as pathUtils from "../src/core/tools/path-utils.ts";
 
 describe("find abort before fd starts", () => {
 	beforeEach(() => {

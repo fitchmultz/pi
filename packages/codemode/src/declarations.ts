@@ -1,6 +1,6 @@
-import { toCodemodeIdentifier } from "./names.ts";
+import { codemodeMember, codemodeToolNames, toCodemodeIdentifier } from "./names.ts";
 
-export { toCodemodeIdentifier };
+export { codemodeMember, codemodeToolNames, toCodemodeIdentifier };
 
 import type { CodemodeJsonSchema, CodemodeTool } from "./types.ts";
 
@@ -46,8 +46,10 @@ export function renderDeclarations(options: RenderDeclarationsOptions): string {
 	const sections: string[] = [];
 	const tools = options.tools ?? [];
 	if (tools.length > 0) {
+		const keys = codemodeToolNames(tools);
 		const members = tools.map(
-			(tool) => `${docComment(tool.description, INDENT)}${INDENT}${renderToolSignature(tool)}`,
+			(tool) =>
+				`${docComment(tool.description, INDENT)}${INDENT}${renderToolSignature(tool, { jsName: keys.get(tool.name) })}`,
 		);
 		sections.push(`declare const tools: {\n${members.join("\n")}\n};`);
 	}
@@ -69,19 +71,22 @@ export function renderDeclarations(options: RenderDeclarationsOptions): string {
 	return sections.join("\n\n");
 }
 
+type ToolSignatureOptions = { inputMaxChars?: number; jsName?: string };
+
 /**
  * One tool as a member of the `tools` object: `name(args: T): Promise<R>;` with the
  * name as the identifier scripts use. Input types longer than `inputMaxChars` render as `unknown`.
  */
 export function renderToolSignature(
 	tool: Pick<CodemodeTool, "name" | "inputSchema" | "outputSchema">,
-	options: { inputMaxChars?: number } = {},
+	options: ToolSignatureOptions = {},
 ): string {
 	const input =
 		tool.inputSchema === undefined
 			? "unknown"
 			: schemaToType(tool.inputSchema, { maxChars: options.inputMaxChars ?? DEFAULT_INPUT_SCHEMA_MAX_CHARS });
-	return `${toCodemodeIdentifier(tool.name)}(args: ${input}): Promise<${renderToolOutputType(tool.outputSchema)}>;`;
+	const member = codemodeMember(options.jsName ?? toCodemodeIdentifier(tool.name), "");
+	return `${member}(args: ${input}): Promise<${renderToolOutputType(tool.outputSchema)}>;`;
 }
 
 /**
@@ -90,10 +95,19 @@ export function renderToolSignature(
  */
 export function renderToolSample(
 	tool: Pick<CodemodeTool, "name" | "description" | "inputSchema" | "outputSchema">,
-	options: { inputMaxChars?: number } = {},
+	options: ToolSignatureOptions = {},
 ): string {
 	const declaration = `declare const tools: { ${renderToolSignature(tool, options)} };`;
 	return `${tool.description?.trim() ?? ""}\n\ncodemode tool declaration:\n\`\`\`ts\n${declaration}\n\`\`\``;
+}
+
+/** A prompt or search result entry with the same key as the callable tool, even in a partial listing. */
+export function renderToolEntry(
+	tool: Pick<CodemodeTool, "name" | "description" | "inputSchema" | "outputSchema">,
+	jsName: string,
+): string {
+	const original = jsName === tool.name ? "" : ` (\`${tool.name}\`)`;
+	return `### \`${codemodeMember(jsName, "")}\`${original}\n${renderToolSample(tool, { jsName }).trim()}`;
 }
 
 /** The type a tool call resolves to: the output schema's type, and `unknown` without a schema. */

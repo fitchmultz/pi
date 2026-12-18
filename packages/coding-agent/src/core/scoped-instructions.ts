@@ -168,36 +168,55 @@ export function restoredInstructionTargets(
 	return targets;
 }
 
+type ContextFile = NormalizedBuildSystemPromptOptions["contextFiles"][number];
+
+interface VisibleContent {
+	kind: "content";
+	path: string;
+	content: CustomMessage["content"];
+	rawContent: string;
+	contentHash: string;
+	promptFile?: ContextFile;
+}
+
 type VisibleInstruction =
-	| { kind: "content"; path: string; content: CustomMessage["content"]; rawContent: string; contentHash: string }
+	| VisibleContent
 	| { kind: "binding"; path: string; contentHash: string; matchedPath: string }
 	| { kind: "removed"; path: string; content: CustomMessage["content"] }
 	| { kind: "raw"; path: string; content: CustomMessage["content"] };
 
-/** Compare the latest delivery per directory, not a session-wide set: cuts, forks and A → B → A all matter. */
-export function scopedInstructionMessages(
-	loader: ResourceLoader,
+/** Fold only the visible branch. Delivery needs the latest entry; a file view also needs earlier binding sources. */
+function visibleInstructions(
 	prompt: NormalizedBuildSystemPromptOptions,
-	targets: ScopedContextTargets,
 	messages: readonly AgentMessage[],
 	before?: AgentMessage,
-): CustomMessage<ScopedInstructionDetails>[] {
-	if (!targets.size || !loader.loadScopedContextFiles) return [];
-	const { files, missing } = loader.loadScopedContextFiles(targets);
-	if (!files.length && !missing.size) return [];
+	history?: VisibleContent[],
+): Map<string, VisibleInstruction> {
 	const visible = new Map<string, VisibleInstruction>();
+	function addContent(
+		scope: string,
+		path: string,
+		rawContent: string,
+		promptFile?: ContextFile,
+		content = instructionMessage(path, rawContent).content,
+	) {
+		const entry: VisibleContent = {
+			kind: "content",
+			path,
+			content,
+			rawContent,
+			contentHash: hashContent(rawContent),
+			promptFile,
+		};
+		visible.set(scope, entry);
+		history?.push(entry);
+	}
 	const contextFiles =
 		prompt.forceSystemPrompt === undefined && !prompt.sections.project_context ? prompt.contextFiles : [];
 	for (const file of contextFiles) {
 		const directory = canonicalizePath(dirname(file.path));
 		const path = join(directory, basename(file.path));
-		visible.set(getPathComparisonKey(directory), {
-			kind: "content",
-			path,
-			content: instructionMessage(path, file.content).content,
-			rawContent: file.content,
-			contentHash: hashContent(file.content),
-		});
+		addContent(getPathComparisonKey(directory), path, file.content, file);
 	}
 	for (const message of messages) {
 		if (message === before) break;
@@ -216,14 +235,7 @@ export function scopedInstructionMessages(
 				if (typeof message.content === "string" && message.content === removalContent(path)) {
 					visible.set(scope, { kind: "removed", path, content: message.content });
 				} else if (typeof message.content === "string" && message.content.startsWith(header)) {
-					const rawContent = message.content.slice(header.length);
-					visible.set(scope, {
-						kind: "content",
-						path,
-						content: message.content,
-						rawContent,
-						contentHash: hashContent(rawContent),
-					});
+					addContent(scope, path, message.content.slice(header.length), undefined, message.content);
 				} else {
 					visible.set(scope, { kind: "raw", path, content: message.content });
 				}
@@ -239,16 +251,60 @@ export function scopedInstructionMessages(
 			const [block] = message.content;
 			if (typeof path === "string" && block?.type === "text") {
 				const rawContent = stripBom(block.text);
-				visible.set(getPathComparisonKey(dirname(path)), {
-					kind: "content",
-					path,
-					content: instructionMessage(path, rawContent).content,
-					rawContent,
-					contentHash: hashContent(rawContent),
-				});
+				addContent(getPathComparisonKey(dirname(path)), path, rawContent);
 			}
 		}
 	}
+	return visible;
+}
+
+/** Project prompt files and applicable deliveries without discovering anything new on disk. */
+export function contextFilesForDirectory(
+	directory: string,
+	prompt: NormalizedBuildSystemPromptOptions,
+	messages: readonly AgentMessage[],
+): readonly ContextFile[] {
+	const history: VisibleContent[] = [];
+	const visible = visibleInstructions(prompt, messages, undefined, history);
+	const target = canonicalizePath(directory);
+	const files: ContextFile[] = [];
+	// A scoped update supersedes a prompt file only inside that scope.
+	for (const entry of history) {
+		if (!entry.promptFile) continue;
+		const scope = getPathComparisonKey(dirname(entry.path));
+		const latest = visible.get(scope);
+		if ((latest?.kind === "content" && latest.promptFile) || !isPathWithin(scope, target)) {
+			files.push({ ...entry.promptFile });
+		}
+	}
+
+	const scoped = [...visible].filter(([scope]) => isPathWithin(scope, target));
+	scoped.sort(([a], [b]) => a.length - b.length);
+	for (const [, entry] of scoped) {
+		if (entry.kind === "content" && !entry.promptFile) {
+			files.push({ path: entry.path, content: entry.rawContent });
+		} else if (entry.kind === "binding") {
+			const source = history.findLast(
+				(candidate) => candidate.contentHash === entry.contentHash && pathsEqual(candidate.path, entry.matchedPath),
+			);
+			if (source) files.push({ path: entry.path, content: source.rawContent });
+		}
+	}
+	return files;
+}
+
+/** Compare the latest delivery per directory, not a session-wide set: cuts, forks and A → B → A all matter. */
+export function scopedInstructionMessages(
+	loader: ResourceLoader,
+	prompt: NormalizedBuildSystemPromptOptions,
+	targets: ScopedContextTargets,
+	messages: readonly AgentMessage[],
+	before?: AgentMessage,
+): CustomMessage<ScopedInstructionDetails>[] {
+	if (!targets.size || !loader.loadScopedContextFiles) return [];
+	const { files, missing } = loader.loadScopedContextFiles(targets);
+	if (!files.length && !missing.size) return [];
+	const visible = visibleInstructions(prompt, messages, before);
 
 	const checkouts = new Map<string, ReturnType<typeof instructionCheckout>>();
 	const checkoutOf = (directory: string) => {

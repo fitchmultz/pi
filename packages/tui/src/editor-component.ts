@@ -27,7 +27,7 @@ export interface EditorComponent extends Component {
 	// =========================================================================
 
 	/** Called when user submits (e.g., Enter key) */
-	onSubmit?: (text: string) => void;
+	onSubmit?: (text: string, atomicMarkers?: readonly string[]) => void;
 
 	/** Called when text changes */
 	onChange?: (text: string) => void;
@@ -54,6 +54,9 @@ export interface EditorComponent extends Component {
 	 * Falls back to getText() if not implemented.
 	 */
 	getExpandedText?(): string;
+
+	/** Visible, single-line markers edited as individual units and restored with undo. */
+	atomicMarkers?: readonly string[];
 
 	// =========================================================================
 	// Autocomplete support (optional)

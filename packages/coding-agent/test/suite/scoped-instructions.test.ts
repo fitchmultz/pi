@@ -106,6 +106,98 @@ describe("PIF-363: path-scoped instructions in SDK requests", () => {
 			.join("\n");
 	}
 
+	describe("PIF-401: visible context files for an extension", () => {
+		it("keeps startup order and selects only the requested directory's delivered rules after change_dir", async () => {
+			await setup();
+			const ctx = session.extensionRunner.createContext();
+			const sibling = join(root, "repo-other");
+			mkdirSync(sibling);
+			writeFileSync(join(sibling, "AGENTS.md"), "sibling rule");
+			await run(fauxToolCall("change_dir", { path: sibling }));
+			const result = await run(fauxToolCall("change_dir", { path: sub }));
+			expect(instructions(result)).toMatch(/sibling rule.*repo instruction.*child instruction/s);
+			expect(session.executionCwd).toBe(sub);
+			const startup = session.getEffectiveSystemPromptOptions().contextFiles!;
+			expect(startup.map((file) => file.content)).toEqual(["agent instruction", "workspace instruction"]);
+			writeFileSync(join(repo, "AGENTS.override.md"), "not yet delivered");
+			expect(ctx.getContextFilesForDirectory!(sub).map((file) => file.content)).toEqual([
+				"agent instruction",
+				"workspace instruction",
+				"repo instruction",
+				"child instruction",
+			]);
+			expect(ctx.getContextFilesForDirectory!(sibling)).toEqual([
+				...startup,
+				{ path: join(sibling, "AGENTS.md"), content: "sibling rule" },
+			]);
+			expect(ctx.getContextFilesForDirectory!(root)).toEqual(startup);
+		});
+
+		it("uses the stamped full read, then the replacement and removal on the active branch", async () => {
+			await setup();
+			const ctx = session.extensionRunner.createContext();
+			const path = join(sub, "CLAUDE.MD");
+			await run(fauxToolCall("read", { path }));
+			const before = session.sessionManager.getLeafId()!;
+			rmSync(path);
+			rmSync(join(repo, "AGENTS.override.md"));
+			writeFileSync(join(root, "AGENTS.md"), "revised workspace");
+			const contents = () => ctx.getContextFilesForDirectory!(sub).map((file) => file.content);
+			const original = ["agent instruction", "workspace instruction", "repo instruction", "child instruction"];
+			expect(contents()).toEqual(original);
+			await run(fauxToolCall("ls", { path: sub }));
+			expect(contents()).toEqual(["agent instruction", "revised workspace", "shadowed instruction"]);
+			expect(ctx.getContextFilesForDirectory!(dirname(root))).toEqual(
+				session.getEffectiveSystemPromptOptions().contextFiles,
+			);
+			await session.navigateTree(before);
+			expect(contents()).toEqual(original);
+		});
+
+		it("resolves a compact checkout binding to the version visible when it was issued", async () => {
+			await setup();
+			const worktree = addWorktree();
+			const target = join(worktree, "repo");
+			mkdirSync(target);
+			const path = join(target, "AGENTS.override.md");
+			writeFileSync(path, "repo instruction");
+			await run(fauxToolCall("ls", { path: repo }));
+			const linked = await run(fauxToolCall("ls", { path: target }));
+			expect(instructions(linked)).toContain(`for ${JSON.stringify(target)} match ${JSON.stringify(repo)}`);
+			writeFileSync(join(repo, "AGENTS.override.md"), "changed source");
+			await run(fauxToolCall("ls", { path: repo }));
+			const ctx = session.extensionRunner.createContext();
+			expect(ctx.getContextFilesForDirectory!(target).at(-1)).toEqual({ path, content: "repo instruction" });
+			expect(ctx.getContextFilesForDirectory!(repo).at(-1)?.content).toBe("changed source");
+		});
+
+		it("preserves SDK files sharing a directory and respects the effective prompt", async () => {
+			const snapshots: string[][] = [];
+			const files = [
+				{ path: "virtual/first", content: "first" },
+				{ path: "virtual/second", content: "second" },
+			];
+			await setup({
+				agentsFilesOverride: () => ({ agentsFiles: files }),
+				extensionFactories: [
+					(pi) => {
+						pi.on("before_agent_start", (event, ctx) => {
+							event.systemPromptOptions.sections.project_context = "custom project context";
+							snapshots.push(ctx.getContextFilesForDirectory!(sub).map((file) => file.content));
+						});
+						pi.on("agent_start", (_event, ctx) => {
+							snapshots.push(ctx.getContextFilesForDirectory!(sub).map((file) => file.content));
+						});
+					},
+				],
+			});
+			const ctx = session.extensionRunner.createContext();
+			expect(ctx.getContextFilesForDirectory!(sub)).toEqual(files);
+			await run();
+			expect(snapshots).toEqual([[], []]);
+		});
+	});
+
 	it.each(["changed", "added", "removed"])(
 		"reviews %s launch instructions before editing after restore (PIF-375)",
 		async (change) => {

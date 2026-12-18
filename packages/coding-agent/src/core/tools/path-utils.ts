@@ -1,5 +1,6 @@
 import { constants, lstatSync } from "node:fs";
 import { access, lstat } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { normalizePath, resolvePath } from "../../utils/paths.ts";
 
 export async function pathExists(filePath: string): Promise<boolean> {
@@ -248,6 +249,19 @@ export function firstLocalCandidate(candidates: readonly PathCandidate[]): PathC
 		}
 	});
 	return found ?? candidates[0];
+}
+
+/**
+ * Inside a repository, let rg and fd stop parent ignore rules at nested repos (#5960).
+ * Outside, both need --no-require-git to honor .gitignore in source archives.
+ */
+export async function isInsideGitRepo(directory: string): Promise<boolean> {
+	for (let current = directory; ; ) {
+		if (await pathExists(join(current, ".git"))) return true;
+		const parent = dirname(current);
+		if (parent === current) return false;
+		current = parent;
+	}
 }
 
 /**

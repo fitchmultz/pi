@@ -268,7 +268,7 @@ const PRELUDE_BODY = `
 	const allTools = [];
 	for (const { name, jsName, description } of parse(toolsJson)) {
 		const fn = caller("call", name);
-		// The first tool wins when two names normalize to the same identifier.
+		// The host resolves script keys across the whole callable set before sending them.
 		if (!(jsName in tools)) {
 			tools[jsName] = fn;
 			allTools.push(Object.freeze({ name: jsName, description }));
@@ -293,6 +293,7 @@ const PRELUDE_BODY = `
 	// member that does not exist throws an error that names the close matches, instead of a later "not a function".
 	// \`in\` checks still work. \`comparable\` is pi-codemode's \`comparableName\`.
 	const comparable = (name) => name.toLowerCase().replace(/[^a-z0-9]/g, "");
+	const member = (label, key) => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(key) ? label + "." + key : label + "[" + stringify(key) + "]";
 	function guard(target, label, names, hint, fallback, apply, nonCallable) {
 		return new Proxy(target, {
 			apply,
@@ -318,7 +319,7 @@ const PRELUDE_BODY = `
 				if (found !== undefined) return found;
 				const close = exact.length > 0 ? exact : names.filter((name) => wanted && (comparable(name).includes(wanted) || wanted.includes(comparable(name))));
 				let message = label + "." + property + " does not exist.";
-				if (close.length > 0) message += " Did you mean " + close.slice(0, 5).map((name) => label + "." + name).join(", ") + "?";
+				if (close.length > 0) message += " Did you mean " + close.slice(0, 5).map((name) => member(label, name)).join(", ") + "?";
 				else if (names.length <= 20) message += " Available: " + names.join(", ") + ".";
 				if (hint) message += " " + hint(property);
 				message += ' Check for a member with "' + property + '" in ' + label + ".";
@@ -350,12 +351,14 @@ const PRELUDE_BODY = `
 			const key = name.split("__").slice(segments.length).join("__");
 			if (keys.includes(key)) return;
 			keys.push(key);
-			Object.defineProperty(members, key, { value: tools[name], enumerable: true });
+			// A punctuation-insensitive namespace match must not shadow the exact flat key.
+			const value = tools[prefix + "__" + key] ?? tools[name];
+			Object.defineProperty(members, key, { value, enumerable: true });
 		});
-		const label = "tools." + prefix;
+		const label = member("tools", prefix);
 		const called = () => {
 			throw new TypeErrorCtor(
-				label + " is a namespace, not a tool: call one of its tools, " + label + "." + keys[0] + "(args). " +
+				label + " is a namespace, not a tool: call one of its tools, " + member(label, keys[0]) + "(args). " +
 					(hasApi ? 'await api("' + prefix + '") shows them.' : "ALL_TOOLS lists every tool."),
 			);
 		};

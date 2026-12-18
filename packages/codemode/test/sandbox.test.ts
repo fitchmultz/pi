@@ -343,28 +343,49 @@ describe.each(Object.keys(BACKENDS))("%s backend", (name) => {
 			expect(result).toMatchObject({ ok: true, value: { values: [1, 2, 3], names: ["echo", "delay"] } });
 		});
 
-		it("exposes tools under normalized identifiers and lists them in ALL_TOOLS", async () => {
+		it("reserves exact keys, then gives a shared alias to the first tool (PIF-401)", async () => {
 			const sandbox = createSandbox([
 				{ name: "my-tool", description: "Dashes", execute: () => "dash" },
-				{ name: "my_tool", description: "Shadowed", execute: () => "underscore" },
+				{ name: "my_tool", description: "Underscores", execute: () => "underscore" },
+				{ name: "other-tool", execute: () => "first" },
+				{ name: "other.tool", execute: () => "second" },
 				{ name: "mcp__docs__search", execute: () => "mcp" },
 			]);
 			const result = await sandbox.execute(`
 				try { ALL_TOOLS.push({}); } catch {}
 				return {
 					all: ALL_TOOLS,
-					calls: [await tools.my_tool(), await tools["my-tool"](), await tools.mcp__docs__search()],
+					calls: [await tools.my_tool(), await tools["my-tool"](), await tools.other_tool(), await tools["other.tool"](), await tools.mcp__docs__search()],
 				};
 			`);
 			expect(result).toMatchObject({
 				ok: true,
 				value: {
 					all: [
-						{ name: "my_tool", description: "Dashes" },
+						{ name: "my-tool", description: "Dashes" },
+						{ name: "my_tool", description: "Underscores" },
+						{ name: "other_tool", description: "" },
+						{ name: "other.tool", description: "" },
 						{ name: "mcp__docs__search", description: "" },
 					],
-					calls: ["dash", "dash", "mcp"],
+					calls: ["underscore", "dash", "first", "second", "mcp"],
 				},
+			});
+		});
+
+		it("resolves exact namespace prefixes like flat keys and suggests callable spellings (PIF-401)", async () => {
+			const sandbox = createSandbox([
+				{ name: "mcp__dev-app__find", execute: () => "dash" },
+				{ name: "mcp__dev_app__find", execute: () => "underscore" },
+			]);
+			const result = await sandbox.execute(`
+				let hint;
+				try { await tools.mcpDevAppFind(); } catch (error) { hint = error.message; }
+				return [await tools.mcp.dev_app.find(), await tools.mcp["dev-app"].find(), hint];
+			`);
+			expect(result).toMatchObject({
+				ok: true,
+				value: ["underscore", "dash", expect.stringContaining('tools["mcp__dev-app__find"]')],
 			});
 		});
 
