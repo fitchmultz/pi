@@ -6194,9 +6194,15 @@ export class InteractiveMode {
 	private updatePendingMessagesDisplay(): void {
 		this.pendingMessagesContainer.clear();
 		for (const component of this.pendingBashComponents) this.pendingMessagesContainer.addChild(component);
+		const submitted = this.session.getSubmittedSteeringPrompts();
 		const { steering: steeringMessages, followUp: followUpMessages } = this.getAllQueuedMessages();
-		if (steeringMessages.length > 0 || followUpMessages.length > 0) {
+		const editable = steeringMessages.length > 0 || followUpMessages.length > 0;
+		if (submitted.length > 0 || editable) {
 			this.pendingMessagesContainer.addChild(new Spacer(1));
+			for (const message of submitted) {
+				const text = theme.fg("dim", `Steering (sent): ${queuedMessagePreview(message)}`);
+				this.pendingMessagesContainer.addChild(new TruncatedText(text, 1, 0));
+			}
 			for (const message of steeringMessages) {
 				const text = theme.fg("dim", `Steering: ${queuedMessagePreview(message)}`);
 				this.pendingMessagesContainer.addChild(new TruncatedText(text, 1, 0));
@@ -6205,6 +6211,8 @@ export class InteractiveMode {
 				const text = theme.fg("dim", `Follow-up: ${queuedMessagePreview(message)}`);
 				this.pendingMessagesContainer.addChild(new TruncatedText(text, 1, 0));
 			}
+		}
+		if (editable) {
 			const dequeueHint = this.getAppKeyDisplay("app.message.dequeue");
 			const hintText = theme.fg("dim", `↳ ${dequeueHint} to edit queued prompts`);
 			this.pendingMessagesContainer.addChild(new TruncatedText(hintText, 1, 0));

@@ -252,6 +252,15 @@ export interface StreamOptions extends ProviderRequestOptions<Model<Api>> {
 	 * Adapter support is explicit; unsupported adapters do not invoke it.
 	 */
 	onProviderStreamEvent?: (data: unknown, model: Model<Api>) => void | Promise<void>;
+	/**
+	 * Optional live user queue. A capable transport requests one batch at a time using the current
+	 * wakeup signal. Reserve those messages only if `send` returns true. The transport then either
+	 * reports their exact identities in `steered` or calls `restore` to resume normal queue delivery.
+	 */
+	steering?: {
+		readonly signal: AbortSignal;
+		offer(send: (messages: UserMessage[], restore: () => void) => boolean): Promise<void>;
+	};
 	temperature?: number;
 	/**
 	 * Arbitrary sampling parameters merged into the request body as-is, after the named request
@@ -782,6 +791,10 @@ export interface OpenAIResponsesReplay {
 	rawToolArguments?: Record<string, { raw: string; argumentsHash: string }>;
 	/** Calls with text after media in the input since the previous signed reasoning item. */
 	interleavedToolOutputs?: string[];
+	/** An automatic steering successor inherits settings without another configuration_update. */
+	automaticSuccessor?: string;
+	/** Queued user input the server prepended to this continuation's explicit tool outputs. */
+	steeringBeforeTools?: { parentId: string; offset: number; hashes: string[] };
 }
 
 export interface AssistantMessage {
@@ -1031,7 +1044,8 @@ export type TranscriptContext = {
  * Event protocol for AssistantMessageEventStream.
  *
  * Successful streams emit `start` before partial updates and terminate with
- * `done`. A stream may terminate directly with `error` when request setup fails
+ * `done`. With live steering, `steered` ends one response and starts its successor
+ * with the committed user input between them. A stream may terminate directly with `error` when request setup fails
  * before generation starts; after `start`, failures also terminate with `error`.
  * Direct `streamSimple()` calls throw synchronously when request auth is missing.
  * Updates and `done` must never appear before `start`.
@@ -1045,6 +1059,7 @@ export type TranscriptContext = {
  */
 export type AssistantMessageEvent =
 	| { type: "start"; partial: AssistantMessage }
+	| { type: "steered"; message: AssistantMessage; input: UserMessage[]; partial: AssistantMessage }
 	| { type: "text_start"; contentIndex: number; partial: AssistantMessage }
 	| { type: "text_delta"; contentIndex: number; delta: string; partial: AssistantMessage }
 	| { type: "text_end"; contentIndex: number; content: string; partial: AssistantMessage }

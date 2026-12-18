@@ -1,0 +1,453 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { streamSimple } from "../src/api/openai-responses.ts";
+import { cleanupSessionResources } from "../src/session-resources.ts";
+import type { AssistantMessageEvent, Message, Model, SimpleStreamOptions, UserMessage } from "../src/types.ts";
+import { normalizeContext } from "../src/utils/transcript.ts";
+import { emitSimpleReply, type FakeSocketControl, FakeWebSocketHarness } from "./responses-websocket.ts";
+
+const model: Model<"openai-responses"> = {
+	id: "gpt-6.3-astra",
+	name: "Astra",
+	api: "openai-responses",
+	provider: "openai",
+	baseUrl: "https://api.openai.com/v1",
+	reasoning: true,
+	input: ["text", "image", "document"],
+	cost: { input: 2, output: 15, cacheRead: 0.1, cacheWrite: 2.5 },
+	contextWindow: 272000,
+	maxTokens: 128000,
+	compat: { supportsMidConvoSystemMessages: true, supportsMidConvoEffort: true, supportsPersistentMode: true },
+};
+const prompt: UserMessage = { role: "user", content: "Start", timestamp: 1 };
+const update: UserMessage = { role: "user", content: "Change direction", timestamp: 2 };
+const steerInput = [{ role: "user", content: [{ type: "input_text", text: update.content }] }];
+const steer = { id: "steer_1", previous_response_id: "parent" };
+const accepted = { type: "response.steer.accepted", steer };
+const failed = {
+	type: "response.steer.failed",
+	steer: { ...steer, input: steerInput },
+	error: { code: "successor_creation_failed" },
+};
+const call = {
+	type: "function_call",
+	name: "inspect",
+	id: "fc_1",
+	call_id: "call_1",
+	arguments: '{ "x": 1 }',
+	status: "completed",
+};
+const result: Message = {
+	role: "toolResult",
+	toolCallId: "call_1|fc_1",
+	toolName: "inspect",
+	content: [{ type: "text", text: "saved" }],
+	timestamp: 3,
+	isError: false,
+};
+const pending = {
+	type: "response.steer.pending",
+	steer,
+	reason: "waiting_for_required_input",
+	required_input: [{ type: "function_call_output", call_id: "call_1", name: "inspect" }],
+};
+
+function queue(...batches: UserMessage[][]) {
+	const restore = vi.fn();
+	const steering: NonNullable<SimpleStreamOptions["steering"]> = {
+		get signal() {
+			return batches.length ? AbortSignal.abort() : new AbortController().signal;
+		},
+		async offer(send) {
+			const batch = batches[0];
+			if (
+				send(batch, () => {
+					batches.unshift(batch);
+					restore();
+				})
+			)
+				batches.shift();
+		},
+	};
+	return { steering, batches, restore };
+}
+
+function request(messages: Message[], options?: SimpleStreamOptions) {
+	return streamSimple(model, normalizeContext({ messages }), {
+		apiKey: "sk-test",
+		sessionId: "steering",
+		reasoning: "medium",
+		timeoutMs: 300,
+		...options,
+	});
+}
+
+async function collectEvents(stream: AsyncIterable<AssistantMessageEvent>) {
+	const events: AssistantMessageEvent[] = [];
+	for await (const event of stream) events.push(event);
+	return events;
+}
+
+function created(socket: FakeSocketControl, id = "parent") {
+	socket.emitMessage({ type: "response.created", response: { id } });
+}
+
+function complete(socket: FakeSocketControl, id: string, output: object[], interrupted = false) {
+	for (const [output_index, item] of output.entries()) {
+		socket.emitMessage({ type: "response.output_item.done", output_index, item });
+	}
+	const status = interrupted ? "incomplete" : "completed";
+	socket.emitMessage({
+		type: `response.${status}`,
+		response: {
+			id,
+			status,
+			output,
+			...(interrupted ? { incomplete_details: { reason: "steered" } } : {}),
+			usage: { input_tokens: 14, output_tokens: 3, total_tokens: 17 },
+		},
+	});
+}
+
+describe("Responses WebSocket steering", () => {
+	let harness: FakeWebSocketHarness;
+
+	beforeEach(() => {
+		harness = new FakeWebSocketHarness();
+		harness.install();
+		vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected HTTP request"));
+	});
+	afterEach(() => {
+		cleanupSessionResources();
+		vi.unstubAllGlobals();
+		vi.restoreAllMocks();
+	});
+
+	it("commits batches on automatic successor creation only, with independent responses and one terminal result", async () => {
+		const first = [update];
+		const second: UserMessage[] = [
+			{ ...update, content: "Now finish" },
+			{ ...update, content: "Just one word" },
+		];
+		const { steering, restore } = queue(first, second);
+		const raw: string[] = [];
+		const reasoning = { type: "reasoning", id: "rs_1", summary: [], encrypted_content: "signed" };
+		harness.onSend((socket) => created(socket));
+		harness.onSend((socket) => {
+			socket.emitMessage(accepted);
+			complete(socket, "parent", [], true);
+			created(socket, "child");
+		});
+		harness.onSend((socket) => {
+			socket.emitMessage({ ...accepted, steer: { id: "steer_2", previous_response_id: "child" } });
+			complete(socket, "child", [reasoning]);
+			emitSimpleReply(socket, "last", "msg_last", "Done");
+		});
+		const stream = request([prompt], {
+			steering,
+			onProviderStreamEvent(event) {
+				raw.push((event as { type: string }).type);
+			},
+		});
+		const events = await collectEvents(stream);
+		const last = await stream.result();
+		expect(last.stopReason, last.errorMessage).toBe("stop");
+		expect(events.map((e) => e.type)).toEqual([
+			"start",
+			"steered",
+			"thinking_start",
+			"thinking_end",
+			"steered",
+			"text_start",
+			"text_delta",
+			"text_end",
+			"done",
+		]);
+		const boundaries = events.filter((e) => e.type === "steered");
+		expect(boundaries[0].input).toBe(first);
+		expect(boundaries[1].input).toBe(second);
+		expect(boundaries[0].message).toMatchObject({
+			responseId: "parent",
+			rawStopReason: "incomplete.steered",
+			stopReason: "stop",
+			usage: { totalTokens: 17 },
+			content: [],
+		});
+		expect(boundaries[0].partial).toBe(boundaries[1].message);
+		expect(boundaries[1].message).toMatchObject({
+			responseId: "child",
+			rawStopReason: "completed",
+			usage: { totalTokens: 17 },
+			content: [{ type: "thinking" }],
+		});
+		expect(boundaries[1].partial).toBe(last);
+		expect(last).toMatchObject({
+			responseId: "last",
+			usage: { totalTokens: 14 },
+			content: [{ type: "text", text: "Done" }],
+		});
+		expect(raw.slice(0, 4)).toEqual([
+			"response.created",
+			"response.steer.accepted",
+			"response.incomplete",
+			"response.created",
+		]);
+		expect(restore).not.toHaveBeenCalled();
+		expect(harness.sent[1].payload).toEqual({
+			type: "response.steer",
+			previous_response_id: "parent",
+			input: steerInput,
+		});
+		expect(harness.sent[2].payload).toMatchObject({ type: "response.steer", previous_response_id: "child" });
+		const history = [prompt, boundaries[0].message, ...first, boundaries[1].message, ...second, last, prompt];
+		harness.onSend((socket) => emitSimpleReply(socket, "next", "msg_next", "Next"));
+		await request(history).result();
+		expect(harness.sent[3].payload).toMatchObject({
+			previous_response_id: "last",
+			input: [{ role: "user" }, { type: "configuration_update" }],
+		});
+		cleanupSessionResources();
+		harness.onSend((socket) => emitSimpleReply(socket, "replay", "msg_replay", "Replay"));
+		await request(history).result();
+		expect(harness.sent[4].payload.input).toMatchObject([
+			{ role: "user" },
+			{ type: "configuration_update" },
+			...steerInput,
+			reasoning,
+			{ role: "user" },
+			{ role: "user" },
+			{ id: "msg_last" },
+			{ role: "user" },
+			{ type: "configuration_update" },
+		]);
+	});
+
+	it("commits an identified successor even if its acceptance notification was missed", async () => {
+		const { steering, restore } = queue([update]);
+		harness.onSend((socket) => created(socket));
+		harness.onSend((socket) => {
+			complete(socket, "parent", [], true);
+			socket.emitMessage({ type: "response.created", response: { id: "child", previous_response_id: "parent" } });
+			complete(socket, "child", []);
+		});
+		const stream = request([prompt], { steering });
+		expect((await collectEvents(stream)).map((e) => e.type)).toEqual(["start", "steered", "done"]);
+		expect((await stream.result()).responseId).toBe("child");
+		expect(restore).not.toHaveBeenCalled();
+	});
+
+	it("steers during live output with inline media and keeps the hosted clock on replay", async () => {
+		const batch: UserMessage[] = [
+			{
+				role: "user",
+				timestamp: 3,
+				content: [
+					{ type: "text", text: "Compare" },
+					{ type: "image", data: "YQ==", mimeType: "image/png" },
+					{ type: "document", data: "Yg==", mimeType: "application/pdf", filename: "two.pdf" },
+				],
+			},
+		];
+		const wake = new AbortController();
+		const { steering, restore } = queue(batch);
+		const deadline = {
+			type: "reasoning_deadline",
+			id: "rd_1",
+			reason: "activated",
+			deadline: "2026-12-18T00:00:00Z",
+		};
+		harness.onSend((socket) => {
+			created(socket);
+			socket.emitMessage({ type: "response.output_item.done", output_index: 0, item: deadline });
+		});
+		harness.onSend((socket) => {
+			socket.emitMessage(accepted);
+			socket.emitMessage({
+				type: "response.incomplete",
+				response: {
+					id: "parent",
+					status: "incomplete",
+					incomplete_details: { reason: "steered" },
+					output: [deadline],
+				},
+			});
+			emitSimpleReply(socket, "child", "msg_child", "Done");
+		});
+		const stream = request([prompt], {
+			persistent: true,
+			steering: {
+				get signal() {
+					return wake.signal.aborted ? steering.signal : wake.signal;
+				},
+				offer: steering.offer,
+			},
+			onProviderStreamEvent(event) {
+				if ((event as { type: string }).type === "response.output_item.done") wake.abort();
+			},
+		});
+		const events = await collectEvents(stream);
+		const parent = events.find((e) => e.type === "steered")!.message;
+		const child = await stream.result();
+		expect(restore).not.toHaveBeenCalled();
+		expect(parent.persistentDeadline?.deadline).toBe(deadline.deadline);
+		expect(child.providerThinkingLevel).toBe("persistent");
+		expect(child.persistentDeadline).toBeUndefined();
+		expect(harness.sent[1].payload.input).toMatchObject([
+			{
+				role: "user",
+				content: [
+					{ type: "input_text", text: "Compare" },
+					{ type: "input_image", image_url: "data:image/png;base64,YQ==" },
+					{ type: "input_file", file_data: "data:application/pdf;base64,Yg==" },
+				],
+			},
+		]);
+		harness.onSend((socket) => emitSimpleReply(socket, "next", "msg_next", "OK"));
+		await request([prompt, parent, ...batch, child, prompt], { persistent: true }).result();
+		expect(harness.sent[2].payload).toMatchObject({ previous_response_id: "child", input: [{ role: "user" }] });
+	});
+
+	it.each(["rejected", "accepted then failed", "late failure", "disconnected", "timeout"] as const)(
+		"restores uncommitted input once on %s without discarding a finished parent",
+		async (failure) => {
+			const { steering, restore, batches } = queue([update]);
+			harness.onSend((socket) => created(socket));
+			harness.onSend((socket) => {
+				if (failure === "rejected")
+					socket.emitMessage({ ...failed, steer: { previous_response_id: "parent", input: steerInput } });
+				if (failure === "accepted then failed") socket.emitMessage(accepted);
+				complete(socket, "parent", [], failure === "accepted then failed");
+				if (failure === "late failure") socket.emitMessage(accepted);
+				if (failure === "accepted then failed" || failure === "late failure") socket.emitMessage(failed);
+				if (failure === "disconnected") socket.emitClose(1006);
+			});
+			const response = await request([prompt], { steering, timeoutMs: 30 }).result();
+			expect(response.stopReason, response.errorMessage).toBe("stop");
+			expect(restore).toHaveBeenCalledTimes(1);
+			expect(batches).toEqual([[update]]);
+			expect(harness.sent).toHaveLength(2);
+			expect(fetch).not.toHaveBeenCalled();
+			if (failure === "disconnected" || failure === "timeout") expect(harness.sockets[0].closed).toBe(true);
+		},
+	);
+
+	it.each(["abort", "disconnect", "after commit"] as const)(
+		"settles reservation on %s mid-generation",
+		async (failure) => {
+			const { steering, restore } = queue([update]);
+			const controller = new AbortController();
+			harness.onSend((socket) => created(socket));
+			harness.onSend((socket) => {
+				socket.emitMessage(accepted);
+				if (failure === "after commit") {
+					complete(socket, "parent", [], true);
+					created(socket, "child");
+				}
+				if (failure === "abort") controller.abort();
+				else socket.emitClose(1006);
+			});
+			const stream = request([prompt], { steering, signal: controller.signal });
+			const events = await collectEvents(stream);
+			expect((await stream.result()).stopReason).toBe(failure === "abort" ? "aborted" : "error");
+			expect(events.filter((e) => e.type === "steered")).toHaveLength(failure === "after commit" ? 1 : 0);
+			expect(restore).toHaveBeenCalledTimes(failure === "after commit" ? 0 : 1);
+			expect(harness.sockets[0].closed).toBe(true);
+			expect(fetch).not.toHaveBeenCalled();
+		},
+	);
+
+	it.each(["matching", "withdrawn", "missing result", "late rejection", "lost socket"] as const)(
+		"reconciles pending steering and saved tool results: %s",
+		async (scenario) => {
+			const { steering, restore } = queue([update]);
+			harness.onSend((socket) => created(socket));
+			harness.onSend((socket) => {
+				socket.emitMessage(accepted);
+				complete(socket, "parent", [call]);
+				socket.emitMessage(pending);
+			});
+			const parent = await request([prompt], { steering }).result();
+			expect(parent.stopReason, parent.errorMessage).toBe("toolUse");
+			expect(restore).toHaveBeenCalledTimes(1);
+			if (scenario === "lost socket") harness.sockets[0].emitClose(1006);
+			if (scenario === "late rejection") harness.sockets[0].emitMessage(failed);
+			const history = [
+				prompt,
+				parent,
+				...(scenario === "missing result" ? [] : [result]),
+				...(scenario === "withdrawn" ? [] : [update]),
+			];
+			harness.onSend((socket) => emitSimpleReply(socket, "child", "msg_child", "Done"));
+			const child = await request(history, { serviceTier: "priority" }).result();
+			expect(child.stopReason, child.errorMessage).toBe("stop");
+			const frame = harness.sent[2];
+			expect(frame.payload.type).toBe("response.create");
+			if (scenario === "matching") {
+				expect(frame.socketId).toBe(harness.sent[0].socketId);
+				expect(frame.payload).toMatchObject({
+					service_tier: "priority",
+					previous_response_id: "parent",
+					input: [
+						{ type: "function_call_output", call_id: "call_1", output: "saved" },
+						{ type: "configuration_update" },
+					],
+				});
+				harness.onSend((socket) => emitSimpleReply(socket, "delta", "msg_delta", "Next"));
+				await request([...history, child, prompt], { serviceTier: "priority" }).result();
+				expect(harness.sent[3].payload.previous_response_id).toBe("child");
+				cleanupSessionResources();
+				harness.onSend((socket) => emitSimpleReply(socket, "replay", "msg_replay", "Replay"));
+				await request([...history, child, prompt]).result();
+				expect(harness.sent[4].payload.input).toMatchObject([
+					{ role: "user" },
+					{ type: "configuration_update" },
+					call,
+					...steerInput,
+					{ type: "function_call_output", call_id: "call_1", output: "saved" },
+					{ type: "configuration_update" },
+					{ id: "msg_child" },
+					{ role: "user" },
+					{ type: "configuration_update" },
+				]);
+			} else {
+				if (scenario !== "late rejection") expect(frame.payload.previous_response_id).toBeUndefined();
+				if (scenario === "withdrawn") expect(frame.payload.input).not.toContainEqual(steerInput[0]);
+				else expect(frame.payload.input).toContainEqual(steerInput[0]);
+			}
+		},
+	);
+
+	it("refuses late offers and removes the old listener on socket reuse", async () => {
+		const wake = new AbortController();
+		let late!: Parameters<NonNullable<SimpleStreamOptions["steering"]>["offer"]>[0];
+		const offer = vi.fn(async (send: typeof late) => {
+			late = send;
+		});
+		harness.onSend((socket) => emitSimpleReply(socket, "parent", "msg_1", "original"));
+		await request([prompt], { steering: { signal: wake.signal, offer } }).result();
+		wake.abort();
+		expect(offer).not.toHaveBeenCalled();
+		harness.onSend((socket) => emitSimpleReply(socket, "next", "msg_2", "next"));
+		await request([prompt], { steering: { signal: wake.signal, offer } }).result();
+		expect(offer).toHaveBeenCalledTimes(1);
+		expect(late([update], vi.fn())).toBe(false);
+		expect(harness.sent).toHaveLength(2);
+	});
+
+	it.each([
+		{ apiKey: "chatgpt-subscription" },
+		{ samplingParams: { model: "gpt-5.6-sol" } },
+		{ samplingParams: { conversation: "conv_1" } },
+		{ samplingParams: { context_management: [{ type: "compaction" }] } },
+		{ samplingParams: { multi_agent: true } },
+		{ disableContinuation: true },
+		{ cacheWarm: true },
+	])("does not reserve user input on incompatible requests: %j", async (options) => {
+		const { steering } = queue([update]);
+		const offer = vi.spyOn(steering, "offer");
+		harness.onSend((socket) => emitSimpleReply(socket, "parent", "msg_1", "original"));
+		const answer = await request([prompt], { ...options, steering }).result();
+		expect(answer.stopReason, answer.errorMessage).toBe("stop");
+		expect(offer).not.toHaveBeenCalled();
+		expect(harness.sent).toHaveLength(1);
+	});
+});

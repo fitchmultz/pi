@@ -40,7 +40,7 @@ function respond(chunks: unknown[]) {
 // Record event values at delivery time: partial messages remain mutable during streaming.
 function eventValue(event: AssistantMessageEvent) {
 	if (event.type === "done" || event.type === "error") return [event.type, event.reason];
-	if (event.type === "start") return [event.type];
+	if (event.type === "start" || event.type === "steered") return [event.type];
 	if ("delta" in event) return [event.type, event.contentIndex, event.delta];
 	if ("content" in event) return [event.type, event.contentIndex, event.content];
 	return [event.type, event.contentIndex];

@@ -346,8 +346,8 @@ function convertToolResultOutput(
 }
 
 export interface OpenAIResponsesStreamOptions {
-	/** The WebSocket generator commits continuation state after yielding the terminal event. */
-	transport?: "sse" | "websocket";
+	/** Preserve signed wire details when a successor may be created without a new request. */
+	steering?: boolean;
 	onProviderStreamEvent?: StreamOptions["onProviderStreamEvent"];
 	serviceTier?: ResponseCreateParamsStreaming["service_tier"];
 	grammarToolInputProperties?: ReadonlyMap<string, string>;
@@ -823,6 +823,7 @@ function renderResponsesTranscript<TApi extends Api>(
 	let msgIndex = 0;
 	let sourceIndex = 0;
 	let systemIndex = 0;
+	let previousReply: { id?: string; automaticSuccessor?: string; end: number } | undefined;
 	// Result messages don't record their source model; follow the rendered call, not just the tool name.
 	const pendingVideoCalls = new Map<string, VideoCallName>();
 	const videoIds = new Set<string>();
@@ -874,10 +875,26 @@ function renderResponsesTranscript<TApi extends Api>(
 				isSameModel && msg.openaiResponsesReplay?.contentLength === msg.content.length
 					? msg.openaiResponsesReplay
 					: undefined;
-			if (replay && options?.hostedClock === true && msg.persistentDeadline?.reason === "updated")
+			// Keep Pi's tool-call/result pairs adjacent. Only the originating Responses transcript
+			// moves the exact committed update ahead of the tool outputs, as the server did.
+			const queued = replay?.steeringBeforeTools;
+			if (queued && previousReply?.id === queued.parentId) {
+				const start = previousReply.end + queued.offset;
+				if (
+					queued.hashes.every((hash, i) => {
+						const item = messages[start + i];
+						return item && "role" in item && item.role === "user" && shortHash(JSON.stringify(item)) === hash;
+					})
+				) {
+					messages.splice(previousReply.end, 0, ...messages.splice(start, queued.hashes.length));
+				}
+			}
+			const automatic = msg.responseId && previousReply?.automaticSuccessor === msg.responseId;
+			if (!automatic && replay && options?.hostedClock === true && msg.persistentDeadline?.reason === "updated")
 				messages.push(persistentRenewal());
 			const pendingEffortUpdate =
 				options?.configurationUpdateEffort !== undefined &&
+				!automatic &&
 				isSameModel &&
 				msg.providerThinkingLevel !== undefined &&
 				msg.providerThinkingLevel !== "persistent"
@@ -978,9 +995,12 @@ function renderResponsesTranscript<TApi extends Api>(
 					}
 				}
 			}
-			if (output.length === 0) continue;
+			// An early steer can cut the response off before its first visible item, but its
+			// configuration_update still precedes the new user input in the signed prefix.
+			if (output.length === 0 && !replay?.automaticSuccessor) continue;
 			if (pendingEffortUpdate) commitConfigurationUpdate(pendingEffortUpdate);
 			messages.push(...output);
+			previousReply = { id: msg.responseId, automaticSuccessor: replay?.automaticSuccessor, end: messages.length };
 		} else if (msg.role === "toolResult") {
 			const [callId] = msg.toolCallId.split("|");
 			const videoCall = pendingVideoCalls.get(msg.toolCallId);
@@ -1347,7 +1367,10 @@ export async function processResponsesStream<TApi extends Api>(
 		const incompleteDetails = response?.incomplete_details as { reason?: unknown } | null | undefined;
 		const incompleteReason = typeof incompleteDetails?.reason === "string" ? incompleteDetails.reason : undefined;
 		output.rawStopReason = incompleteReason ? `${status}.${incompleteReason}` : status;
-		const mappedStop = mapStopReason(status, incompleteReason);
+		const mappedStop =
+			status === "incomplete" && incompleteReason === "steered" && options?.steering
+				? { stopReason: "stop" as const }
+				: mapStopReason(status, incompleteReason);
 		output.stopReason = mappedStop.stopReason;
 		if (mappedStop.errorMessage === undefined) delete output.errorMessage;
 		else output.errorMessage = mappedStop.errorMessage;
@@ -1454,7 +1477,7 @@ export async function processResponsesStream<TApi extends Api>(
 				slot.block.text = item.content?.map((c) => (c.type === "output_text" ? c.text : c.refusal)).join("") || "";
 				slot.block.textSignature = encodeTextSignatureV1(item.id, item.phase ?? undefined);
 				if (
-					output.persistent &&
+					(output.persistent || options?.steering) &&
 					(item.status !== "completed" ||
 						item.content.length !== 1 ||
 						item.content[0].type !== "output_text" ||
@@ -1481,7 +1504,7 @@ export async function processResponsesStream<TApi extends Api>(
 			} else if (item.type === "function_call" && slot?.type === "toolCall" && slot.input.kind === "json") {
 				if (item.arguments) slot.input.arguments.replace(item.arguments);
 				Object.assign(slot.block, slot.input.arguments.finish());
-				if (output.persistent && item.arguments && !slot.block.argumentsError) {
+				if ((output.persistent || options?.steering) && item.arguments && !slot.block.argumentsError) {
 					// Whitespace and escaping count toward the prefix bound to encrypted reasoning.
 					const encoded = JSON.stringify(slot.block.arguments);
 					if (encoded !== item.arguments) {
@@ -1511,7 +1534,7 @@ export async function processResponsesStream<TApi extends Api>(
 			}
 		} else if (event.type === "response.completed" || event.type === "response.incomplete") {
 			finalizeResponse(event.response);
-			if (options?.transport !== "websocket") break;
+			break;
 		} else if (event.type === "error") {
 			throw new Error(`Error Code ${event.code}: ${event.message}` || "Unknown error");
 		} else if (event.type === "response.failed") {

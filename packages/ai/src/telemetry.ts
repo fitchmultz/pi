@@ -9,7 +9,7 @@ import {
 	type TelemetrySpan,
 } from "@earendil-works/pi-telemetry";
 import type { LazyStreamObserver } from "./api/lazy.ts";
-import type { Api, Model } from "./types.ts";
+import type { Api, Model, Usage } from "./types.ts";
 import { ownedSlice } from "./utils/text.ts";
 
 const provider = { type: "string", description: "Provider identifier.", required: true } as const;
@@ -136,6 +136,14 @@ export function observeModelRequest(
 	let finish!: () => void;
 	let first = true;
 	const toolChars = new Map<number, number>();
+	const totals = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 };
+	const count = (usage: Usage) => {
+		totals.input += usage.input;
+		totals.output += usage.output;
+		totals.cacheRead += usage.cacheRead;
+		totals.cacheWrite += usage.cacheWrite;
+		totals.cost += usage.cost.total;
+	};
 	const finished = new Promise<void>((resolve) => {
 		finish = resolve;
 	});
@@ -159,7 +167,10 @@ export function observeModelRequest(
 				span.addEvent("pi.ai.first_chunk");
 				firstChunkDuration.record(performance.now() - started, attributes, span);
 			}
-			if (event.type === "toolcall_delta") {
+			if (event.type === "steered") {
+				count(event.message.usage);
+				toolChars.clear();
+			} else if (event.type === "toolcall_delta") {
 				toolChars.set(event.contentIndex, (toolChars.get(event.contentIndex) ?? 0) + event.delta.length);
 			} else if (event.type === "text_end" || event.type === "thinking_end") {
 				span.addEvent("pi.ai.block", {
@@ -180,13 +191,14 @@ export function observeModelRequest(
 		},
 		onResult(message) {
 			if (message) {
+				count(message.usage);
 				span.setAttributes({
 					stop: message.stopReason,
-					"usage.input": message.usage.input,
-					"usage.output": message.usage.output,
-					"usage.cache_read": message.usage.cacheRead,
-					"usage.cache_write": message.usage.cacheWrite,
-					"cost.total": message.usage.cost.total,
+					"usage.input": totals.input,
+					"usage.output": totals.output,
+					"usage.cache_read": totals.cacheRead,
+					"usage.cache_write": totals.cacheWrite,
+					"cost.total": totals.cost,
 					"response.id": message.responseId,
 				});
 				if (message.stopReason === "error") {
@@ -197,11 +209,11 @@ export function observeModelRequest(
 				}
 				requestDuration.record(performance.now() - started, { ...attributes, stop: message.stopReason }, span);
 				if (!poll || (message.stopReason !== "pending" && message.stopReason !== "deferred")) {
-					tokens.add(message.usage.input, { ...attributes, kind: "input" });
-					tokens.add(message.usage.output, { ...attributes, kind: "output" });
-					tokens.add(message.usage.cacheRead, { ...attributes, kind: "cache_read" });
-					tokens.add(message.usage.cacheWrite, { ...attributes, kind: "cache_write" });
-					cost.add(message.usage.cost.total, attributes);
+					tokens.add(totals.input, { ...attributes, kind: "input" });
+					tokens.add(totals.output, { ...attributes, kind: "output" });
+					tokens.add(totals.cacheRead, { ...attributes, kind: "cache_read" });
+					tokens.add(totals.cacheWrite, { ...attributes, kind: "cache_write" });
+					cost.add(totals.cost, attributes);
 				}
 			}
 			finish();
