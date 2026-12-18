@@ -18,6 +18,7 @@ import { downgradeUnsupportedMedia } from "@earendil-works/pi-ai/utils/transform
 import { inlineVideoUnsupportedReason } from "@earendil-works/pi-ai/utils/video";
 import { matchesVideoFile } from "../../utils/video-file.ts";
 import { measureInlineRequestBytes } from "../request-image-budget.ts";
+import { settleRuntimeCleanup } from "../runtime-cleanup.ts";
 import { base64EncodedByteLength, MAX_V8_STRING_LENGTH } from "../session-archive.ts";
 import { ClientVideoRuntime } from "./client.ts";
 import { GoogleVideoFiles } from "./google-files.ts";
@@ -101,7 +102,7 @@ export class VideoRuntime {
 		}
 	}
 
-	async dispose(): Promise<void> {
-		await Promise.all([this.client.dispose(), this.files.dispose()]);
+	dispose(): Promise<void> {
+		return settleRuntimeCleanup(this.client.dispose(), this.files.dispose());
 	}
 }

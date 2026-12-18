@@ -13,6 +13,7 @@ import type {
 } from "./extensions/index.ts";
 import { emitSessionShutdownEvent } from "./extensions/runner.ts";
 import { copyJournalImageBlobs, resolveBlobDir, resolveJournalBlobStore } from "./journal-images.ts";
+import { settleRuntimeCleanup } from "./runtime-cleanup.ts";
 import type { CreateAgentSessionResult } from "./sdk.ts";
 import { assertSessionCwdExists, resolveSessionInputPath } from "./session-cwd.ts";
 import {
@@ -150,7 +151,7 @@ export class AgentSessionRuntime {
 	private readonly createRuntime: CreateAgentSessionRuntimeFactory;
 	/** `type\0message` of every diagnostic takeUnreportedDiagnostics() returned so far. */
 	private readonly reportedDiagnosticKeys = new Set<string>();
-	/** Credential writes and video cleanup still in progress on retired model runtimes. */
+	/** Pending and failed cleanups of retired runtimes, joined at exit. */
 	private readonly retiredCleanups = new Set<Promise<void>>();
 	private finalization?: (session: AgentSession) => Promise<void>;
 	private strictFinalization = false;
@@ -291,8 +292,18 @@ export class AgentSessionRuntime {
 			targetSessionFile,
 		});
 		this.beforeSessionInvalidate?.();
-		session.dispose();
+		this.trackRetirement(session.dispose());
 		this.state = { kind: "tornDown", parts };
+	}
+
+	private trackRetirement(cleanup: Promise<void> | void): void {
+		if (!cleanup) return;
+		this.retiredCleanups.add(cleanup);
+		// Observe rejection now but keep its promise for the caller awaiting disposal.
+		void cleanup.then(
+			() => this.retiredCleanups.delete(cleanup),
+			() => {},
+		);
 	}
 
 	private apply(result: CreateAgentSessionRuntimeResult): void {
@@ -300,9 +311,7 @@ export class AgentSessionRuntime {
 		this.state = this.live(result);
 		// A factory may give every session the same model runtime; only a replaced one is retired.
 		if (result.services.modelRuntime !== previousModelRuntime) {
-			const settling = previousModelRuntime.dispose();
-			this.retiredCleanups.add(settling);
-			void settling.finally(() => this.retiredCleanups.delete(settling));
+			this.trackRetirement(previousModelRuntime.dispose());
 		}
 	}
 
@@ -660,13 +669,14 @@ export class AgentSessionRuntime {
 			await this.finalization?.(session);
 			if (kind === "live") {
 				this.beforeSessionInvalidate?.();
-				const pending = session.dispose();
+				this.trackRetirement(session.dispose());
 				this.state = { kind: "tornDown", parts };
-				if (pending) await pending;
 			}
 			const { modelRuntime, ownsModelRuntime } = parts.services;
 			const cleanup = ownsModelRuntime ? modelRuntime.dispose() : modelRuntime.settleCredentialWrites();
-			await Promise.all([cleanup, ...this.retiredCleanups]);
+			const settling = settleRuntimeCleanup(cleanup, ...this.retiredCleanups);
+			this.retiredCleanups.clear();
+			await settling;
 		});
 	}
 }

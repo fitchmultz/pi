@@ -119,6 +119,7 @@ import {
 	resolveEffectiveImageRequestLimits,
 } from "./request-image-budget.ts";
 import { isCommandConfigValue, resolveConfigValue } from "./resolve-config-value.ts";
+import { settleRuntimeCleanup } from "./runtime-cleanup.ts";
 import { RuntimeCredentials } from "./runtime-credentials.ts";
 import { canonicalVideoContext } from "./video/prepare.ts";
 import { VideoRuntime } from "./video/runtime.ts";
@@ -1022,14 +1023,14 @@ export class ModelRuntime implements Models {
 	}
 
 	/**
-	 * Retire this runtime when a session replaces it: its catalog refreshes and auth resolution stop,
-	 * so it starts no new OAuth refresh. Resolves when credential writes in progress have finished. pi-ai
+	 * Stop catalog refreshes and auth resolution so no new OAuth refresh starts. Wait for credential
+	 * writes and temporary video cleanup, even if one of them fails. pi-ai
 	 * finishes and saves an OAuth refresh whose token request has started even when it is aborted, so
 	 * exiting after this does not lose a rotated refresh token (#11692).
 	 */
-	async dispose(): Promise<void> {
+	dispose(): Promise<void> {
 		this.lifetime.abort();
-		await Promise.all([this.credentials.settled(), this.video.dispose()]);
+		return settleRuntimeCleanup(this.credentials.settled(), this.video.dispose());
 	}
 
 	private withLifetime(signal: AbortSignal | undefined): AbortSignal {

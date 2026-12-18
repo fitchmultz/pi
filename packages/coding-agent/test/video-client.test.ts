@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { type ChildProcess, execFileSync, spawnSync } from "node:child_process";
 import { channel } from "node:diagnostics_channel";
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -174,23 +174,26 @@ describe.runIf(installed)("Astra client media", () => {
 		}
 	});
 
-	it("awaits the remaining temporary deletions when one unlink fails", async () => {
-		const restricted = mkdtempSync(join(folder, "restricted-"));
-		const writable = mkdtempSync(join(folder, "writable-"));
+	it.each([1, 2])("reports %i temporary unlink failures after all sibling deletions finish", async (count) => {
+		const temp = mkdtempSync(join(folder, "tmp-"));
+		vi.stubEnv("TMPDIR", temp);
 		const inline = { type: "video", mimeType: video.mimeType, data: readFileSync(path).toString("base64") } as const;
-		vi.stubEnv("TMPDIR", restricted);
-		await client.prepare(model, prompt(inline));
-		vi.stubEnv("TMPDIR", writable);
-		await client.prepare(model, prompt({ ...inline, options: { fps: 2 } }));
-		expect(readdirSync(restricted)).toHaveLength(1);
-		expect(readdirSync(writable)).toHaveLength(1);
-		chmodSync(restricted, 0o500);
-		try {
-			await client.dispose();
-			expect(readdirSync(writable)).toEqual([]);
-		} finally {
-			chmodSync(restricted, 0o700);
+		await client.prepare(model, prompt(inline, { ...inline, options: { fps: 2 } }));
+		const paths = readdirSync(temp).map((name) => join(temp, name));
+		expect(paths).toHaveLength(2);
+		const failures = paths.slice(0, count);
+		// A directory blocks a file unlink even when the test runner can bypass permission bits.
+		for (const file of failures) {
+			rmSync(file);
+			mkdirSync(file);
 		}
+		await assert.rejects(client.dispose(), (error) => {
+			assert(error instanceof AggregateError);
+			expect(error.errors).toHaveLength(count);
+			for (const path of failures) expect(error.errors).toContainEqual(expect.objectContaining({ path }));
+			return true;
+		});
+		expect(paths.filter(existsSync)).toEqual(failures);
 	});
 
 	it("does not cancel another stream's probe of the same inline attachment", async () => {

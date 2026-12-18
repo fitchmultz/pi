@@ -813,6 +813,33 @@ describe("RPC shutdown triggers", () => {
 		return { ...started, exitSpy, finishDispose };
 	}
 
+	it.each([
+		["EOF", 1],
+		["SIGTERM", 143],
+		["SIGHUP", 129],
+	] as const)("reports a failed unlink and finishes RPC teardown on %s", async (trigger, code) => {
+		const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
+		const kill = vi.mocked(killTrackedDetachedChildren).mockClear();
+		const { runtimeHost, exitSpy, cleanup } = await startWithSlowDispose();
+		const dispose = vi
+			.mocked(runtimeHost.dispose)
+			.mockRejectedValueOnce(
+				new AggregateError([new Error("unlink /private/clip")], "Failed to remove temporary video files."),
+			);
+		try {
+			if (trigger === "EOF") process.stdin.emit("end");
+			else process.emit(trigger);
+			await vi.waitFor(() => expect(exitSpy).toHaveBeenCalledWith(code));
+			expect(stderr).toHaveBeenCalledWith(expect.stringContaining("Failed to remove temporary video files."));
+			expect(stderr.mock.calls.flat().join(" ")).not.toContain("/private/clip");
+			expect(rpcIo.outputLines).toEqual([]);
+			expect(process.stdin.pause).toHaveBeenCalled();
+			expect(kill.mock.invocationCallOrder.at(-1)).toBeGreaterThan(dispose.mock.invocationCallOrder[0]);
+		} finally {
+			await cleanup();
+		}
+	});
+
 	// fcatuhe's report on #11599: Paseo closes stdin and sends SIGTERM together.
 	it("lets a shutdown started by stdin EOF finish when one SIGTERM follows", async () => {
 		const { runtimeHost, exitSpy, finishDispose, cleanup } = await startWithSlowDispose();

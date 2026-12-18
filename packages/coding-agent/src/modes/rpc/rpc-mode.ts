@@ -762,7 +762,14 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 		shutdownPhase = "draining";
 		unsubscribe?.();
 		unsubscribeBackpressure?.();
-		await runtimeHost.dispose();
+		try {
+			await runtimeHost.dispose();
+		} catch (cause) {
+			// Keep the signal exit code and finish shell teardown even if resource cleanup failed.
+			const message = cause instanceof Error ? cause.message : String(cause);
+			writeDiagnosticsToStderr([{ type: "error", message: `RPC shutdown failed: ${message}` }]);
+			exitCode ||= 1;
+		}
 		detachInput();
 		process.stdin.pause();
 		if (signal !== "SIGTERM") {

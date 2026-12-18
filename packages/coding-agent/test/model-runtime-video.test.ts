@@ -107,6 +107,30 @@ describe("video lifetime", () => {
 		expect(operations).toEqual([bytes.toString(), "used", "deleted"]);
 	});
 
+	it.each(["active", "retired"])("finishes Gemini cleanup before reporting %s unlink errors", async (state) => {
+		const host = await createHost();
+		const failure = new AggregateError([new Error("unlink failed")], "Temporary video cleanup failed");
+		vi.spyOn(host.session.modelRuntime.video.client, "dispose").mockRejectedValueOnce(failure);
+		if (state === "retired") {
+			await host.newSession();
+			// Retirement has already finished before the active runtime starts its own cleanup.
+			await setImmediate();
+		}
+		await host.session.prompt("Describe", { attachments: [clip] });
+		await expect(host.dispose()).rejects.toBe(failure);
+		expect(operations).toEqual([bytes.toString(), "used", "deleted"]);
+	});
+
+	it("reports both runtime failures when a replacement and its predecessor cannot clean up", async () => {
+		const host = await createHost();
+		const previous = new AggregateError([new Error("first clip")], "First cleanup failed");
+		const active = new AggregateError([new Error("second clip")], "Second cleanup failed");
+		vi.spyOn(host.session.modelRuntime.video.client, "dispose").mockRejectedValueOnce(previous);
+		await host.newSession();
+		vi.spyOn(host.session.modelRuntime.video.client, "dispose").mockRejectedValueOnce(active);
+		await expect(host.dispose()).rejects.toMatchObject({ errors: [active, previous] });
+	});
+
 	it("cleans up a standalone SDK session's own uploads", async () => {
 		const { session } = await createAgentSession({
 			cwd: dir,

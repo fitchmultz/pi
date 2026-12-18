@@ -160,7 +160,11 @@ export class ClientVideoRuntime {
 		this.sources.clear();
 		await this.reads.dispose();
 		const files = await Promise.allSettled(this.temporary.values());
-		await Promise.allSettled(files.map((file) => file.status === "fulfilled" && rm(file.value, { force: true })));
+		const removals = await Promise.allSettled(
+			files.filter((file) => file.status === "fulfilled").map((file) => rm(file.value, { force: true })),
+		);
 		this.temporary.clear();
+		const failures = removals.filter((result) => result.status === "rejected").map((result) => result.reason);
+		if (failures.length) throw new AggregateError(failures, "Failed to remove temporary video files.");
 	}
 }
