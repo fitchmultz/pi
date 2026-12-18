@@ -202,7 +202,7 @@ for (const call of toolCalls) {
       })
     : 'Unknown tool';
 
-  // Add tool result to context (supports text and images)
+  // Add tool result to context (supports text, images and audio)
   context.messages.push({
     role: 'toolResult',
     toolCallId: call.id,
@@ -620,7 +620,9 @@ const patchTool: Tool = {
 
 ### Handling Tool Calls
 
-Tool results use content blocks and can include both text and images:
+Tool results and user messages accept text, images and [audio](../coding-agent/docs/usage.md#ask-about-audio). For models with `model.input.includes('audio')`, pass an `AudioContent` block such as `{ type: 'audio', mimeType: 'audio/wav', data: base64Audio }`.
+
+A tool can combine text and an image:
 
 ```typescript
 import { readFileSync } from 'fs';

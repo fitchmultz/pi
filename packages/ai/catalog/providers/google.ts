@@ -3,7 +3,7 @@ import { GEMINI_DECISION_1_MODEL } from "../../src/api/google-decisions-catalog.
 import type { ImageModel } from "../../src/types.ts";
 import { defineProvider, modelsDevModels, withInputLimits } from "../define.ts";
 import { googleThinkingLevels } from "../families/google.ts";
-import { modelsDevCost, modelsDevImageModels, modelsDevModelsOfType } from "../sources/models-dev.ts";
+import { modelsDevImageModels } from "../sources/models-dev.ts";
 
 // Rolling aliases take their metadata from the model they currently point to.
 export const GOOGLE_ALIAS_TARGETS: Record<string, string> = {
@@ -13,30 +13,21 @@ export const GOOGLE_ALIAS_TARGETS: Record<string, string> = {
 
 export default defineProvider({
 	id: "google",
-	models: (ctx) => {
-		const sources = new Map(
-			modelsDevModelsOfType(ctx.sources.modelsDev, "google", "chat").map((model) => [model.id, model]),
-		);
-		return modelsDevModels(ctx, "google", {
+	models: (ctx) =>
+		modelsDevModels(ctx, "google", {
 			api: "google-generative-ai",
 			baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+			aliases: GOOGLE_ALIAS_TARGETS,
 			recordReasoning: false,
-			map: (model, aliasSource) => {
-				const target = GOOGLE_ALIAS_TARGETS[model.id];
-				const source = (target && sources.get(target)) || aliasSource;
+			map: (model, source) => {
 				const thinkingLevelMap = googleThinkingLevels(model.id, source.reasoningOptions);
 				return {
 					...model,
-					reasoning: source.reasoning,
 					...(thinkingLevelMap ? { thinkingLevelMap } : {}),
-					input: source.imageInput ? ["text", "image"] : ["text"],
-					cost: modelsDevCost(source.cost),
-					contextWindow: source.contextWindow || 4096,
-					maxTokens: GOOGLE_STREAMING_MAX_OUTPUT_OVERRIDES[model.id] ?? (source.maxTokens || 4096),
+					maxTokens: GOOGLE_STREAMING_MAX_OUTPUT_OVERRIDES[model.id] ?? model.maxTokens,
 				};
 			},
-		});
-	},
+		}),
 	images: (ctx): ImageModel<"google-images">[] =>
 		modelsDevImageModels(ctx.sources.modelsDev, "google")
 			.filter((source) => source.status !== "deprecated")

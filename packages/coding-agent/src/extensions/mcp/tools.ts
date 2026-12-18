@@ -1,7 +1,7 @@
 /**
  * Adapts MCP tools to pi tool definitions.
  *
- * Results map onto pi's model-facing content (text and images). Text over 20KB keeps its start and
+ * Results map onto pi's model-facing content (text, images and audio). Text over 20KB keeps its start and
  * end with the middle cut out, like Codex does, and the full text is saved to a temp file the model
  * can read. Binary resources other than images are saved to temp files too, and resource links name
  * the `read_mcp_resource` tool. Codemode scripts receive the whole `CallToolResult` without `_meta`
@@ -11,7 +11,7 @@
  */
 
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
-import type { ImageContent, JsonValue, TextContent } from "@earendil-works/pi-ai";
+import type { InputContent, JsonValue, TextContent } from "@earendil-works/pi-ai";
 import {
 	type CallToolResult,
 	createMcpResultSchema,
@@ -66,7 +66,7 @@ export interface McpToolCaller {
 	callTool(name: string, args: Record<string, unknown>, options: McpRequestOptions): Promise<CallToolResult>;
 }
 
-function textOf(content: readonly (TextContent | ImageContent)[]): string {
+function textOf(content: readonly InputContent[]): string {
 	return content
 		.filter((block): block is TextContent => block.type === "text")
 		.map((block) => block.text)

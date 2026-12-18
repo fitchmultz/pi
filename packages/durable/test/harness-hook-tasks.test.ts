@@ -163,8 +163,19 @@ describe("onYield tasks", () => {
 		await opened.harness.close(context);
 	});
 
+	it("continue with an audio attachment intact", async () => {
+		const audio = { type: "audio", data: "AQID", mimeType: "audio/wav" } as const;
+		const { setup } = setupWith("onYield", { result: { continue: [audio] } });
+		setup.faux.setResponses([fauxAssistantMessage([fauxText("first")]), fauxAssistantMessage([fauxText("second")])]);
+		const opened = await open(setup);
+		await (await opened.root.submit({ type: "input", content: "go" }, context)).wait(context);
+		const entries = await allEntries(opened.root);
+		expect(entries.findLast((entry) => entry.model?.[0]?.role === "user")?.model?.[0]?.content).toEqual([audio]);
+		await opened.harness.close(context);
+	});
+
 	it("ignore a continuation that holds no valid user input", async () => {
-		for (const input of [5, [], [{ type: "text" }], [{ type: "image", data: "x" }]]) {
+		for (const input of [5, [], [{ type: "text" }], [{ type: "image", data: "x" }], [{ type: "audio", data: "x" }]]) {
 			const { setup } = setupWith("onYield", { result: { continue: input } as YieldDecision });
 			setup.faux.setResponses([fauxAssistantMessage([fauxText("first")])]);
 			const opened = await open(setup);

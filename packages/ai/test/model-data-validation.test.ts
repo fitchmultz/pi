@@ -419,6 +419,16 @@ describe("generated model data validation", () => {
 		expect(validate).toThrow("invalid output modalities");
 		image.output = ["text"];
 		expect(validate).toThrow("invalid output modalities");
+		image.output = ["image", "audio"];
+		expect(validate).toThrow("invalid output modalities");
+	});
+
+	it("accepts audio in chat input modalities", () => {
+		const fixture = createFixture();
+		const model = fixture.values["chat:model-a"] as Record<string, unknown>;
+		model.input = ["text", "image", "audio"];
+		writeFixtureData(fixture.dataDir, fixture.structure, fixture.values);
+		expect(() => validateModelDataDirectory(fixture.structure, fixture.dataDir)).not.toThrow();
 	});
 
 	it("rejects output modalities on chat models", () => {

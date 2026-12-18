@@ -126,7 +126,10 @@ describe("--agent-dir at startup", () => {
 						baseUrl: "http://127.0.0.1:9/v1",
 						api: "openai-completions",
 						apiKey: "test",
-						models: [{ id: "agent-dir-model" }],
+						models: [
+							{ id: "agent-dir-model", input: ["text", "audio"] },
+							{ id: "agent-dir-vision", input: ["text", "image"] },
+						],
 					},
 				},
 			}),
@@ -135,6 +138,8 @@ describe("--agent-dir at startup", () => {
 		const { stdout, stderr } = await runNode(cliPath, ["--list-models", "agent-dir", "--agent-dir", "agent"], dir);
 
 		expect(stderr).toBe("");
-		expect(stdout).toContain("agent-dir-model");
+		expect(stdout).toMatch(/images +audio/);
+		expect(stdout).toMatch(/agent-dir-model .* no +yes/);
+		expect(stdout).toMatch(/agent-dir-vision .* yes +no/);
 	}, 60_000);
 });

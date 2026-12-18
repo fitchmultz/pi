@@ -88,6 +88,15 @@ function renderCustomMessage(entry: CustomMessageEntry): string {
 }
 
 describe("HTML export of a background completion", () => {
+	it("renders audio in a player without putting the recording in readable text", () => {
+		const audio = { type: "audio" as const, mimeType: "audio/wav", data: "QUJDRA==" };
+		const entry = { ...foreign, content: [audio] };
+		const html = loadRenderEntry(entry)(entry);
+		expect(html).toContain("<audio controls");
+		expect(html).toContain(`data:audio/wav;base64,${audio.data}`);
+		expect(html.replace(/<[^>]*>/g, "")).not.toContain(audio.data);
+	});
+
 	it("keeps the completion's text, its image, and its nested call record", () => {
 		const html = loadRenderEntry(completion)(completion);
 

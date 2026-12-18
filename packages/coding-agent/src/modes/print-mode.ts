@@ -6,10 +6,17 @@
  * - `pi --mode json "prompt"` - JSON event stream
  */
 
-import { type AssistantMessage, type ImageContent, isPersistentDeadlineExceeded } from "@earendil-works/pi-ai";
+import {
+	type AssistantMessage,
+	type ImageContent,
+	isPersistentDeadlineExceeded,
+	type MediaContent,
+} from "@earendil-works/pi-ai";
 import { notifyCliReady } from "../cli/restart-protocol.ts";
+import type { QueuedPrompt } from "../core/agent-session.ts";
 import type { AgentSessionRuntime } from "../core/agent-session-runtime.ts";
 import { flushRawStdout, waitForRawStdoutBackpressure, writeRawStdout } from "../core/output-guard.ts";
+import { promptAttachments } from "../core/prompt-attachments.ts";
 import { killTrackedDetachedChildren } from "../utils/shell.ts";
 import { writeDiagnosticsToStderr } from "./diagnostics-stderr.ts";
 import { toJsonEvent } from "./json-event.ts";
@@ -26,6 +33,8 @@ export interface PrintModeOptions {
 	initialMessage?: string;
 	/** Images to attach to the initial message */
 	initialImages?: ImageContent[];
+	/** Ordered media for the initial message, replacing initialImages. */
+	initialAttachments?: MediaContent[];
 }
 
 /**
@@ -33,9 +42,10 @@ export interface PrintModeOptions {
  * Sends prompts to the agent and outputs the result.
  */
 export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: PrintModeOptions): Promise<number> {
-	const { mode, messages = [], initialMessage, initialImages } = options;
-	let pending: Array<{ text: string; images?: ImageContent[] }> = [
-		...(initialMessage ? [{ text: initialMessage, images: initialImages }] : []),
+	const { mode, messages = [], initialMessage, initialAttachments, initialImages } = options;
+	const media = initialAttachments ?? initialImages;
+	let pending: QueuedPrompt[] = [
+		...(initialMessage || media?.length ? [{ text: initialMessage ?? "", ...promptAttachments(media) }] : []),
 		...messages.map((text) => ({ text })),
 	];
 	let restored = false;
@@ -101,7 +111,8 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 							message &&
 							typeof message === "object" &&
 							typeof message.text === "string" &&
-							(message.images === undefined || Array.isArray(message.images)),
+							(message.images === undefined || Array.isArray(message.images)) &&
+							(message.attachments === undefined || Array.isArray(message.attachments)),
 					)
 				)
 					throw new Error("Invalid native print working-session buffers");
@@ -169,12 +180,13 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 		await notifyCliReady();
 
 		// Restored accepted buffers wait for an explicit new native input, never startup replay.
-		if (!restored || initialMessage || messages.length) {
+		if (!restored || initialMessage || media?.length || messages.length) {
 			while (pending.length) {
 				while (session.workingSessionGate.reserved) await session.workingSessionGate.waitForRelease();
-				const message = pending.shift()!;
-				if (message.images) await session.prompt(message.text, { images: message.images });
-				else await session.prompt(message.text);
+				const { text, attachments, images } = pending.shift()!;
+				const parts = attachments ?? images;
+				if (parts) await session.prompt(text, promptAttachments(parts));
+				else await session.prompt(text);
 			}
 		}
 

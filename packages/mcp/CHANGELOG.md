@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- `toLlmContent()` and `toMcpModelContent()` now pass through audio blocks and embedded audio resources instead of replacing them with text.
+
 ### Changed
 
 - Every `McpClient.close()` call, including one from an `onClose` listener, now settles when the transport has finished closing, and rejects if closing it failed. Before, only the first call waited for the transport.

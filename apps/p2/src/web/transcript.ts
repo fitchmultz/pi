@@ -1,5 +1,5 @@
 import type { JsonValue } from "@earendil-works/chord/json";
-import type { AssistantMessage, ImageContent, TextContent, ToolResultMessage } from "@earendil-works/pi-ai";
+import type { AssistantMessage, InputContent, Message, ToolResultMessage } from "@earendil-works/pi-ai";
 import type {
 	AgentState,
 	CompactionFailure,
@@ -130,17 +130,18 @@ function queuedAgentText(kind: string, data: unknown): string | undefined {
 	return message && `${message.from.name}: ${message.text}`;
 }
 
-function text(content: string | readonly { type: string; text?: string }[]): string {
-	return typeof content === "string"
-		? content
-		: content
-				.filter((part) => part.type === "text")
-				.map((part) => part.text ?? "")
-				.join("\n");
+function text(content: Message["content"]): string {
+	if (typeof content === "string") return content;
+	const lines: string[] = [];
+	for (const part of content) {
+		if (part.type === "text") lines.push(part.text);
+		else if (part.type === "audio") lines.push(`[Audio: ${part.mimeType}]`);
+	}
+	return lines.join("\n");
 }
 
 /** The images of a message's content as shown (references from the chat view, src/runtime/entry-images.ts). */
-function imagesOf(content: readonly (TextContent | ImageContent)[]): ShownImage[] {
+function imagesOf(content: readonly InputContent[]): ShownImage[] {
 	return content.flatMap((part) => (part.type === "image" ? [shownImage(part)] : []));
 }
 

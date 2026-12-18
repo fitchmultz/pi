@@ -51,12 +51,12 @@ import type {
 	Api,
 	AssistantMessage,
 	AuthResult,
-	ImageContent,
+	InputContent,
+	MediaContent,
 	Message,
 	Model,
 	ProviderHeaders,
 	SystemMessage,
-	TextContent,
 	ToolResultMessage,
 	Usage,
 	UserMessage,
@@ -152,6 +152,7 @@ import { type BashExecutionMessage, type CustomMessage, convertToLlm } from "./m
 import { ModelRegistry } from "./model-registry.ts";
 import type { ModelRuntime } from "./model-runtime.ts";
 import { type NestedCallSummary, NestedToolCallRunner } from "./nested-tool-calls.ts";
+import { eventAttachments, type PromptAttachments, promptAttachments } from "./prompt-attachments.ts";
 import type { PromptProgress } from "./prompt-progress.ts";
 import { expandPromptTemplate, type PromptTemplate } from "./prompt-templates.ts";
 import { clearConfigValueCache } from "./resolve-config-value.ts";
@@ -407,14 +408,14 @@ export interface ExtensionBindings {
 
 export type QueuedInputDisposition = "handled" | "queued";
 export type PromptDisposition = QueuedInputDisposition | "started";
-export type QueuedPrompt = { text: string; images?: ImageContent[] };
+export type QueuedPrompt = { text: string } & PromptAttachments;
+
+type PreparedPrompt = { text: string; attachments?: MediaContent[] };
 
 /** Options for AgentSession.prompt() */
-export interface PromptOptions {
+export interface PromptOptions extends PromptAttachments {
 	/** Whether to dispatch extension commands and expand skill commands and prompt templates (default: true) */
 	expandPromptTemplates?: boolean;
-	/** Image attachments */
-	images?: ImageContent[];
 	/** When streaming, how to queue the message: "steer" (interrupt) or "followUp" (wait). Required if streaming. */
 	streamingBehavior?: "steer" | "followUp";
 	/** Source of input for extension input event handlers. Defaults to "interactive". */
@@ -1558,7 +1559,7 @@ export class AgentSession {
 	}
 
 	/** The image normalization every tool result gets, with the model's resize policy and the image setting. */
-	private async _normalizeImages(content: (TextContent | ImageContent)[]): Promise<(TextContent | ImageContent)[]> {
+	private async _normalizeImages(content: InputContent[]): Promise<InputContent[]> {
 		const resizeOptions = this._limitsModel()?.inputLimits?.images?.resize;
 		return normalizeToolResultImages(content, {
 			autoResizeImages: this.settingsManager.getImageAutoResize(),
@@ -2382,7 +2383,9 @@ export class AgentSession {
 			// so they get the same resize as idle prompts with the current model's limits (#11738).
 			if (this._queuedMessagesWithImages.has(event.message)) {
 				this._queuedMessagesWithImages.delete(event.message);
-				await this._normalizeQueuedMessageImages(event.message);
+				if (typeof event.message.content !== "string") {
+					event.message.content = await this._normalizePromptImages(event.message.content);
+				}
 			}
 		}
 
@@ -3775,14 +3778,11 @@ export class AgentSession {
 		} else {
 			// Normalize images after before_agent_start so extension-driven model selection
 			// determines the resize profile used for the request and history.
-			const normalized = await this._normalizePromptImages(trigger.images);
-			const text =
-				normalized.hints.length > 0 ? `${trigger.prompt}\n\n${normalized.hints.join("\n")}` : trigger.prompt;
-			messages.push({
-				role: "user",
-				content: [{ type: "text", text }, ...normalized.images],
-				timestamp: Date.now(),
-			});
+			const content = await this._normalizePromptImages([
+				{ type: "text", text: trigger.prompt },
+				...(trigger.attachments ?? trigger.images ?? []),
+			]);
+			messages.push({ role: "user", content, timestamp: Date.now() });
 		}
 		if (!this._warnedUnavailableSavedMcpTools) {
 			const missingMcpTools = this._pendingSavedMcpTools();
@@ -3864,35 +3864,16 @@ export class AgentSession {
 		return requestedContinue ? "auto" : "queued";
 	}
 
-	private async _runInputHandlers(
-		text: string,
-		images: ImageContent[] | undefined,
-		source: InputSource,
-		streamingBehavior?: "steer" | "followUp",
-	): Promise<{ text: string; images: ImageContent[] | undefined } | undefined> {
-		if (!this._extensionRunner.hasHandlers("input")) {
-			return { text, images };
-		}
-
-		const inputResult = await this._extensionRunner.emitInput(text, images, source, streamingBehavior);
-		if (inputResult.action === "handled") {
-			return undefined;
-		}
-		if (inputResult.action === "transform") {
-			return { text: inputResult.text, images: inputResult.images ?? images };
-		}
-		return { text, images };
-	}
-
-	private async _normalizePromptImages(
-		images: ImageContent[] | undefined,
-	): Promise<{ images: ImageContent[]; hints: string[] }> {
-		if (!images) return { images: [], hints: [] };
-
-		const normalizedImages: ImageContent[] = [];
+	private async _normalizePromptImages(content: InputContent[]): Promise<InputContent[]> {
+		if (!content.some((part) => part.type === "image")) return content;
+		const normalized: InputContent[] = [];
 		const hints: string[] = [];
-		for (const image of images) {
-			const processed = await processImage(Buffer.from(image.data, "base64"), image.mimeType, {
+		for (const part of content) {
+			if (part.type !== "image") {
+				normalized.push(part);
+				continue;
+			}
+			const processed = await processImage(Buffer.from(part.data, "base64"), part.mimeType, {
 				autoResizeImages: this.settingsManager.getImageAutoResize(),
 				resizeOptions: this._limitsModel()?.inputLimits?.images?.resize,
 			});
@@ -3900,10 +3881,16 @@ export class AgentSession {
 				hints.push(processed.message);
 				continue;
 			}
-			normalizedImages.push({ type: "image", data: processed.data, mimeType: processed.mimeType });
+			normalized.push({ type: "image", data: processed.data, mimeType: processed.mimeType });
 			hints.push(...processed.hints);
 		}
-		return { images: normalizedImages, hints };
+		if (hints.length > 0) {
+			const first = normalized[0];
+			const text = hints.join("\n");
+			if (first?.type === "text") normalized[0] = { ...first, text: `${first.text}\n\n${text}` };
+			else normalized.unshift({ type: "text", text });
+		}
+		return normalized;
 	}
 
 	/**
@@ -3960,13 +3947,13 @@ export class AgentSession {
 		// Reserve the context through async input hooks and auth checks so tree navigation cannot
 		// start meanwhile (#9154).
 		this._promptPreflightCount++;
-		let prepared: { text: string; images: ImageContent[] | undefined } | undefined;
+		let prepared: PreparedPrompt | undefined;
 		try {
 			prepared = await this._preparePrompt(text, options, signal);
 			if (!prepared || signal?.aborted) return;
 			// A prompt sent while a run streams is queued into it, without requiring a model and auth.
 			if (this.isStreaming) {
-				await this._queuePrompt(runner, prepared.text, prepared.images, options);
+				await this._queuePrompt(runner, prepared, options);
 				return;
 			}
 			await this._validateModelAndAuth();
@@ -3979,11 +3966,13 @@ export class AgentSession {
 		// agent.prompt() after before_agent_start ran and nextTurn messages were consumed. No await
 		// separates this check from _startRun marking the run active, so only one prompt can start.
 		if (this.isStreaming) {
-			await this._queuePrompt(runner, prepared.text, prepared.images, options);
+			await this._queuePrompt(runner, prepared, options);
 			return;
 		}
-		await this._startRun(runner, { messageType: "user", prompt: prepared.text, images: prepared.images }, () =>
-			preflightResult?.("started"),
+		await this._startRun(
+			runner,
+			{ messageType: "user", prompt: prepared.text, ...eventAttachments(prepared.attachments) },
+			() => preflightResult?.("started"),
 		);
 	}
 
@@ -4000,32 +3989,29 @@ export class AgentSession {
 		text: string,
 		options?: PromptOptions,
 		signal?: AbortSignal,
-	): Promise<{ text: string; images: ImageContent[] | undefined } | undefined> {
-		const expandPromptTemplates = options?.expandPromptTemplates ?? true;
-		const preflightResult = options?.preflightResult;
-
-		// Emit input event for extension interception (before skill/template expansion)
-		const processedInput = await this._runInputHandlers(
+	): Promise<PreparedPrompt | undefined> {
+		let attachments = options?.attachments ?? options?.images;
+		// Emit input before skill/template expansion.
+		const input = await this._extensionRunner.emitInput(
 			text,
-			options?.images,
+			attachments,
 			options?.source ?? "interactive",
 			this.isStreaming ? options?.streamingBehavior : undefined,
 		);
-		if (!processedInput) {
-			preflightResult?.("handled");
+		if (input.action === "handled") {
+			options?.preflightResult?.("handled");
 			return undefined;
 		}
 		if (signal?.aborted) return undefined;
-		const { text: currentText, images: currentImages } = processedInput;
-
-		// Expand skill commands (/skill:name args) and prompt templates (/template args)
-		let expandedText = currentText;
-		if (expandPromptTemplates) {
-			expandedText = this._expandSkillCommand(expandedText);
-			expandedText = expandPromptTemplate(expandedText, [...this.promptTemplates]);
+		if (input.action === "transform") {
+			text = input.text;
+			attachments = input.attachments ?? input.images;
 		}
-
-		return { text: expandedText, images: currentImages };
+		if (options?.expandPromptTemplates ?? true) {
+			text = this._expandSkillCommand(text);
+			text = expandPromptTemplate(text, [...this.promptTemplates]);
+		}
+		return { text, attachments };
 	}
 
 	/** Best effort only: submission still resolves and validates current credentials. */
@@ -4078,8 +4064,7 @@ export class AgentSession {
 	/** Queue an expanded prompt into the active run by its streamingBehavior; throws without one. */
 	private async _queuePrompt(
 		runner: ExtensionRunner,
-		text: string,
-		images: ImageContent[] | undefined,
+		prompt: PreparedPrompt,
 		options: PromptOptions | undefined,
 	): Promise<void> {
 		if (!options?.streamingBehavior) {
@@ -4087,7 +4072,7 @@ export class AgentSession {
 				"Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.",
 			);
 		}
-		await this._queueUserMessage(runner, options.streamingBehavior, text, images);
+		await this._queueUserMessage(runner, options.streamingBehavior, prompt);
 		options.preflightResult?.("queued");
 	}
 
@@ -4153,7 +4138,7 @@ export class AgentSession {
 
 	private async _queueUserInput(
 		text: string,
-		images: ImageContent[] | undefined,
+		attachments: MediaContent[] | undefined,
 		behavior: "steer" | "followUp",
 		source: InputSource,
 	): Promise<QueuedInputDisposition> {
@@ -4162,18 +4147,9 @@ export class AgentSession {
 			this._throwIfExtensionCommand(text);
 		}
 
-		const processedInput = await this._runInputHandlers(
-			text,
-			images,
-			source,
-			this.isStreaming ? behavior : undefined,
-		);
-		if (!processedInput) return "handled";
-
-		let expandedText = this._expandSkillCommand(processedInput.text);
-		expandedText = expandPromptTemplate(expandedText, [...this.promptTemplates]);
-
-		await this._queueUserMessage(runner, behavior, expandedText, processedInput.images);
+		const prepared = await this._preparePrompt(text, { attachments, source, streamingBehavior: behavior });
+		if (!prepared) return "handled";
+		await this._queueUserMessage(runner, behavior, prepared);
 		return "queued";
 	}
 
@@ -4182,17 +4158,17 @@ export class AgentSession {
 	 * Delivered after the current assistant turn finishes executing its tool calls,
 	 * before the next LLM call.
 	 * Expands skill commands and prompt templates. Errors on extension commands.
-	 * @param images Optional image attachments to include with the message
+	 * @param attachments Optional ordered images and audio to include with the message
 	 * @param options Input source; defaults to interactive
 	 * @throws Error if text is an extension command
 	 */
 	async steer(
 		text: string,
-		images?: ImageContent[],
+		attachments?: MediaContent[],
 		options?: { source?: InputSource },
 	): Promise<QueuedInputDisposition> {
 		return this.workingSessionGate.run(() =>
-			this._queueUserInput(text, images, "steer", options?.source ?? "interactive"),
+			this._queueUserInput(text, attachments, "steer", options?.source ?? "interactive"),
 		);
 	}
 
@@ -4200,17 +4176,17 @@ export class AgentSession {
 	 * Queue a follow-up message to be processed after the agent finishes.
 	 * Delivered only when agent has no more tool calls or steering messages.
 	 * Expands skill commands and prompt templates. Errors on extension commands.
-	 * @param images Optional image attachments to include with the message
+	 * @param attachments Optional ordered images and audio to include with the message
 	 * @param options Input source; defaults to interactive
 	 * @throws Error if text is an extension command
 	 */
 	async followUp(
 		text: string,
-		images?: ImageContent[],
+		attachments?: MediaContent[],
 		options?: { source?: InputSource },
 	): Promise<QueuedInputDisposition> {
 		return this.workingSessionGate.run(() =>
-			this._queueUserInput(text, images, "followUp", options?.source ?? "interactive"),
+			this._queueUserInput(text, attachments, "followUp", options?.source ?? "interactive"),
 		);
 	}
 
@@ -4218,18 +4194,17 @@ export class AgentSession {
 	private async _queueUserMessage(
 		runner: ExtensionRunner,
 		behavior: "steer" | "followUp",
-		text: string,
-		images?: ImageContent[],
+		{ text, attachments = [] }: PreparedPrompt,
 	): Promise<void> {
 		this.workingSessionGate.admitTurn(runner);
 		const queue = behavior === "steer" ? this._steeringMessages : this._followUpMessages;
 		queue.push(text);
-		const content: (TextContent | ImageContent)[] = [{ type: "text", text }];
-		if (images) {
-			content.push(...images);
-		}
-		const message: AgentMessage = { role: "user", content, timestamp: Date.now() };
-		if (images?.length) this._queuedMessagesWithImages.add(message);
+		const message: UserMessage = {
+			role: "user",
+			content: [{ type: "text", text }, ...attachments],
+			timestamp: Date.now(),
+		};
+		if (attachments.some((part) => part.type === "image")) this._queuedMessagesWithImages.add(message);
 		this.agent[behavior](message);
 		this._emitQueueUpdate();
 	}
@@ -4344,21 +4319,6 @@ export class AgentSession {
 			}
 			this._resolveIdleWaitIfIdle();
 		}
-	}
-
-	/** Replace a queued user message's images in place with normalized ones, appending hints to its text. */
-	private async _normalizeQueuedMessageImages(message: UserMessage): Promise<void> {
-		if (typeof message.content === "string") return;
-		const [first, ...rest] = message.content;
-		if (first?.type !== "text") return;
-		const images = rest.filter((block): block is ImageContent => block.type === "image");
-		const normalized = await this._normalizePromptImages(images);
-		const text = normalized.hints.length > 0 ? `${first.text}\n\n${normalized.hints.join("\n")}` : first.text;
-		message.content = [
-			{ type: "text", text },
-			...rest.filter((block) => block.type !== "image"),
-			...normalized.images,
-		];
 	}
 
 	/**
@@ -4501,33 +4461,14 @@ export class AgentSession {
 	 * @param options.expandPromptTemplates Whether to dispatch extension commands and expand skill commands and prompt templates. Default: false.
 	 */
 	async sendUserMessage(
-		content: string | (TextContent | ImageContent)[],
+		content: string | InputContent[],
 		options?: { deliverAs?: "steer" | "followUp"; expandPromptTemplates?: boolean },
 	): Promise<void> {
-		// Normalize content to text string + optional images
-		let text: string;
-		let images: ImageContent[] | undefined;
-
-		if (typeof content === "string") {
-			text = content;
-		} else {
-			const textParts: string[] = [];
-			images = [];
-			for (const part of content) {
-				if (part.type === "text") {
-					textParts.push(part.text);
-				} else {
-					images.push(part);
-				}
-			}
-			text = textParts.join("\n");
-			if (images.length === 0) images = undefined;
-		}
-
-		await this.prompt(text, {
+		const attachments = typeof content === "string" ? undefined : content.filter((part) => part.type !== "text");
+		await this.prompt(contentText(content), {
 			expandPromptTemplates: options?.expandPromptTemplates ?? false,
 			streamingBehavior: options?.deliverAs,
-			images,
+			attachments: attachments?.length ? attachments : undefined,
 			source: "extension",
 		});
 	}
@@ -4572,7 +4513,7 @@ export class AgentSession {
 		return this._pendingNextTurnMessages.length > 0;
 	}
 
-	/** Editable user input, including undelivered images and prompts held during manual compaction. */
+	/** Editable user input, including attachments and prompts held during manual compaction. */
 	getQueuedUserPrompts(): { steering: QueuedPrompt[]; followUp: QueuedPrompt[] } {
 		const queues = this.agent.getQueuedMessages();
 		const prompts = (messages: AgentMessage[]): QueuedPrompt[] => {
@@ -4580,15 +4521,19 @@ export class AgentSession {
 			for (const message of messages) {
 				if (message.role !== "user") continue;
 				const { content } = message;
-				const images = typeof content === "string" ? undefined : content.filter((part) => part.type === "image");
-				result.push({ text: contentText(content, ""), images });
+				const attachments =
+					typeof content === "string" ? undefined : content.filter((part) => part.type !== "text");
+				result.push({ text: contentText(content, ""), ...promptAttachments(attachments) });
 			}
 			return result;
 		};
 		const steering = prompts(queues.steering);
 		const followUp = prompts(queues.followUp);
 		for (const { behavior, text, options } of this._compactionPrompts) {
-			(behavior === "steer" ? steering : followUp).push({ text, images: options.images });
+			(behavior === "steer" ? steering : followUp).push({
+				text,
+				...promptAttachments(options.attachments ?? options.images),
+			});
 		}
 		return { steering, followUp };
 	}

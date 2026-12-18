@@ -370,6 +370,13 @@
         return '';
       }
 
+      function renderAudio(content) {
+        if (!Array.isArray(content)) return '';
+        return content.filter(c => c.type === 'audio').map(audio =>
+          `<audio controls preload="none" src="data:${escapeHtml(audio.mimeType)};base64,${escapeHtml(audio.data)}"></audio>`
+        ).join('');
+      }
+
       function renderMessageImages(content) {
         const images = Array.isArray(content) ? content.filter(c => c.type === 'image') : [];
         if (images.length === 0) return '';
@@ -1246,6 +1253,7 @@
           }
         }
 
+        html += renderAudio(result?.content);
         html += renderNestedCallsHtml(result?.nestedCalls);
         html += '</div>';
         return html;
@@ -1376,9 +1384,8 @@
             const skillBlock = parseSkillBlock(text);
 
             if (skillBlock) {
-              // Collect images from content array
-              const images = Array.isArray(content) ? content.filter(c => c.type === 'image') : [];
-              const hasUserContent = skillBlock.userMessage || images.length > 0;
+              const media = renderMessageImages(content) + renderAudio(content);
+              const hasUserContent = skillBlock.userMessage || media;
               let html = `<div class="skill-user-entry" id="${entryDomId}">${copyBtnHtml}${tsHtml}`;
 
               // Skill invocation (collapsed by default, click to expand)
@@ -1391,7 +1398,7 @@
               // User message (separate block if present)
               if (hasUserContent) {
                 html += '<div class="user-message">';
-                html += renderMessageImages(images);
+                html += media;
                 if (skillBlock.userMessage) {
                   html += `<div class="markdown-content">${safeMarkedParse(skillBlock.userMessage)}</div>`;
                 }
@@ -1405,7 +1412,7 @@
             // No skill block - normal user message
             let html = `<div class="user-message" id="${entryDomId}">${copyBtnHtml}${tsHtml}`;
 
-            html += renderMessageImages(content);
+            html += renderMessageImages(content) + renderAudio(content);
 
             if (text.trim()) {
               html += `<div class="markdown-content">${safeMarkedParse(text)}</div>`;
@@ -1503,7 +1510,7 @@
           return `<div class="hook-message${hidden ? ' hook-message-hidden' : ''}" id="${entryDomId}">${tsHtml}
             <div class="hook-type">[${escapeHtml(entry.customType)}]${hidden ? ' · Hidden in terminal' : ''}</div>
             <div class="markdown-content">${safeMarkedParse(extractContent(entry.content))}</div>
-            ${renderMessageImages(entry.content)}
+            ${renderMessageImages(entry.content)}${renderAudio(entry.content)}
             ${renderNestedCallsHtml(entry.details?.nestedCalls)}
           </div>`;
         }

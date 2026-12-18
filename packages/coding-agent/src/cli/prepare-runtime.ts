@@ -6,7 +6,6 @@
  */
 
 import { createInterface } from "node:readline";
-import type { ImageContent } from "@earendil-works/pi-ai";
 import { setCapabilityOverrides, takeProgramResumeToken } from "@earendil-works/pi-tui/primitives";
 import chalk from "chalk";
 import {
@@ -81,7 +80,7 @@ import {
 	loadWindowsUpdate,
 } from "./commands.lazy.ts";
 import { processFileArguments } from "./file-processor.ts";
-import { buildInitialMessage } from "./initial-message.ts";
+import { buildInitialMessage, type InitialMessageResult } from "./initial-message.ts";
 import { createProjectTrustContext } from "./project-trust.ts";
 import { parseRestartHandoff, RESTART_HANDOFF_ENV, reportRestartStartup } from "./restart-protocol.ts";
 import { consumeWorkingSessionEnvironment, startWorkingSessionControl } from "./working-session-control.ts";
@@ -128,23 +127,17 @@ function isPlainRuntimeMetadataCommand(parsed: Args): boolean {
 	return !parsed.print && parsed.mode === undefined && (parsed.help === true || parsed.listModels !== undefined);
 }
 
-async function prepareInitialMessage(
-	parsed: Args,
-	stdinContent?: string,
-): Promise<{
-	initialMessage?: string;
-	initialImages?: ImageContent[];
-}> {
+async function prepareInitialMessage(parsed: Args, stdinContent?: string): Promise<InitialMessageResult> {
 	if (parsed.fileArgs.length === 0) {
 		return buildInitialMessage({ parsed, stdinContent });
 	}
 
-	// AgentSession resizes these after extension hooks select the request model.
-	const { text, images } = await processFileArguments(parsed.fileArgs, { autoResizeImages: false });
+	// AgentSession resizes images after extension hooks select the request model.
+	const { text, images, attachments } = await processFileArguments(parsed.fileArgs, { autoResizeImages: false });
 	return buildInitialMessage({
 		parsed,
 		fileText: text,
-		fileImages: images,
+		fileAttachments: attachments ?? images,
 		stdinContent,
 	});
 }
@@ -1094,7 +1087,7 @@ export async function prepareRuntime(cliArgs: string[], options?: MainOptions) {
 	}
 	time("readPipedStdin");
 
-	const { initialMessage, initialImages } = await prepareInitialMessage(parsed, stdinContent);
+	const { initialMessage, initialAttachments } = await prepareInitialMessage(parsed, stdinContent);
 	time("prepareInitialMessage");
 	initTheme(runtime.services.settingsManager.getTheme(), appMode === "interactive");
 	time("initTheme");
@@ -1150,7 +1143,7 @@ export async function prepareRuntime(cliArgs: string[], options?: MainOptions) {
 		startupBenchmark,
 		parsed,
 		initialMessage,
-		initialImages,
+		initialAttachments,
 		managedRestart,
 		restartStartup,
 		migratedProviders,

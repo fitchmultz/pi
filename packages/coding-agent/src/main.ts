@@ -17,7 +17,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 		startupBenchmark,
 		parsed,
 		initialMessage,
-		initialImages,
+		initialAttachments,
 		managedRestart,
 		restartStartup,
 		migratedProviders,
@@ -40,7 +40,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 			modelFallbackMessage: runtime.session.model ? undefined : runtime.modelFallbackMessage,
 			autoTrustOnReloadCwd,
 			initialMessage,
-			initialImages,
+			initialAttachments,
 			initialMessages: parsed.messages,
 			verbose: parsed.verbose,
 			tuiMode: parsed.tuiMode,
@@ -75,7 +75,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 			mode: appMode === "json" ? "json" : "text",
 			messages: parsed.messages,
 			initialMessage,
-			initialImages,
+			initialAttachments,
 		});
 		stopThemeWatcher();
 		restoreStdout();

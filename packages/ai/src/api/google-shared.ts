@@ -5,6 +5,8 @@
 import {
 	BlockedReason,
 	type Content,
+	createFunctionResponsePartFromBase64,
+	createPartFromBase64,
 	FinishReason,
 	FunctionCallingConfigMode,
 	type GenerateContentConfig,
@@ -20,7 +22,6 @@ import { calculateCost, clampThinkingLevel } from "../models.ts";
 import type {
 	AssistantMessage,
 	FetchFunction,
-	ImageContent,
 	Model,
 	SimpleStreamOptions,
 	StopReason,
@@ -38,7 +39,7 @@ import { appendAssistantMessageDiagnostic } from "../utils/diagnostics.ts";
 import { formatProviderError, normalizeProviderError } from "../utils/error-body.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
-import { getSystemMessageText, renderSystemMessageUpdate } from "../utils/text.ts";
+import { contentText, getSystemMessageText, renderSystemMessageUpdate } from "../utils/text.ts";
 import {
 	getCurrentTools,
 	getInitialSystemMessage,
@@ -923,6 +924,14 @@ function supportsMultimodalFunctionResponse(modelId: string): boolean {
 	return true;
 }
 
+/** Use the documented MIME names for Gemini Developer API and Vertex without changing stored media. */
+export function googleMediaMimeType(mimeType: string, api: GoogleChatApi): string {
+	// https://docs.cloud.google.com/gemini/platform/models/capabilities/audio-understanding
+	if (api === "google-vertex") return mimeType === "audio/aac" ? "audio/x-aac" : mimeType;
+	// https://aistudio.google.com/docs/audio
+	return mimeType === "audio/mp4" ? "audio/m4a" : mimeType;
+}
+
 /**
  * Convert internal messages to Gemini Content[] format.
  */
@@ -968,12 +977,7 @@ export function convertMessages<T extends GoogleApiType>(model: Model<T>, contex
 							if (item.type === "text") {
 								return { text: sanitizeSurrogates(item.text) };
 							}
-							return {
-								inlineData: {
-									mimeType: item.mimeType,
-									data: item.data,
-								},
-							};
+							return createPartFromBase64(item.data, googleMediaMimeType(item.mimeType, model.api));
 						});
 			if (parts.length === 0) continue;
 			const lastContent = contents[contents.length - 1];
@@ -1049,37 +1053,26 @@ export function convertMessages<T extends GoogleApiType>(model: Model<T>, contex
 			lastContentWasSystemUpdate = false;
 		} else if (msg.role === "toolResult") {
 			lastContentWasSystemUpdate = false;
-			// Extract text and image content
-			const textContent = msg.content.filter((c): c is TextContent => c.type === "text");
-			const textResult = textContent.map((c) => c.text).join("\n");
-			const imageContent = model.input.includes("image")
-				? msg.content.filter((c): c is ImageContent => c.type === "image")
-				: [];
-
-			const hasText = textResult.trim().length > 0;
-			const hasImages = imageContent.length > 0;
-
-			// Gemini 3+ models support multimodal function responses with images nested inside
-			// functionResponse.parts. Claude and other non-Gemini models behind Cloud Code Assist /
-			// Gemini < 3 still needs a separate user image turn.
-			const modelSupportsMultimodalFunctionResponse = supportsMultimodalFunctionResponse(model.id);
-
-			// Use "output" key for success, "error" key for errors as per SDK documentation
-			const responseValue = hasText ? sanitizeSurrogates(textResult) : hasImages ? "(see attached image)" : "";
-
-			const imageParts: Part[] = imageContent.map((imageBlock) => ({
-				inlineData: {
-					mimeType: imageBlock.mimeType,
-					data: imageBlock.data,
-				},
-			}));
+			const textResult = contentText(msg.content);
+			const media = msg.content.filter((c) => c.type !== "text");
+			const firstType = media[0]?.type;
+			const mediaLabel = media.some((block) => block.type !== firstType) ? "media" : firstType;
+			const responseValue = textResult.trim()
+				? sanitizeSurrogates(textResult)
+				: mediaLabel
+					? `(see attached ${mediaLabel})`
+					: "";
+			const mediaParts = media.map((block) =>
+				createFunctionResponsePartFromBase64(block.data, googleMediaMimeType(block.mimeType, model.api)),
+			);
+			const nestMedia = supportsMultimodalFunctionResponse(model.id);
 
 			const includeId = requiresToolCallId(model.id);
 			const functionResponsePart: Part = {
 				functionResponse: {
 					name: msg.toolName,
 					response: msg.isError ? { error: responseValue } : { output: responseValue },
-					...(hasImages && modelSupportsMultimodalFunctionResponse && { parts: imageParts }),
+					...(mediaParts.length && nestMedia && { parts: mediaParts }),
 					...(includeId ? { id: msg.toolCallId } : {}),
 				},
 			};
@@ -1096,11 +1089,11 @@ export function convertMessages<T extends GoogleApiType>(model: Model<T>, contex
 				});
 			}
 
-			// For Gemini < 3, add images in a separate user message
-			if (hasImages && !modelSupportsMultimodalFunctionResponse) {
+			// Gemini < 3 requires a separate user turn for tool media.
+			if (mediaParts.length && !nestMedia) {
 				contents.push({
 					role: "user",
-					parts: [{ text: "Tool result image:" }, ...imageParts],
+					parts: [{ text: `Tool result ${mediaLabel}:` }, ...mediaParts],
 				});
 			}
 		}

@@ -604,6 +604,21 @@ describe("Google AI Ultra plan replay", () => {
 			expected: "",
 		},
 		{
+			name: "grouped text followed by audio and image in their original media order",
+			content: [
+				{ type: "text" as const, text: "one" },
+				{ type: "audio" as const, mimeType: "audio/mp4", data: "bTRh" },
+				{ type: "image" as const, mimeType: "image/png", data: imageData },
+				{ type: "text" as const, text: "two" },
+			],
+			isError: false,
+			expected: [
+				{ type: "text", text: "one\ntwo" },
+				{ type: "audio", mime_type: "audio/m4a", data: "bTRh" },
+				{ type: "image", mime_type: "image/png", data: imageData },
+			],
+		},
+		{
 			name: "empty text with image",
 			content: [
 				{ type: "text" as const, text: "" },

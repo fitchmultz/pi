@@ -12,11 +12,11 @@ A script may start with an options line. It must be the first line; an options l
 // @options: {"max_output_tokens": 2000, "timeout_ms": 60000}
 ```
 
-- `max_output_tokens` (default 6000) limits the output. Longer output keeps its start and end. The result links to an **omitted output** file containing only the missing middle and a **full output** file containing the complete text. Read the omitted file to recover just the missing content. Use `offset` and `limit` to page normal lines. For lines over 50 KiB, slice the result of `await tools.read({ path })` without `limit` if the file fits in 1 MiB. For larger files with long lines, use `bash` to extract a byte range. A script fails when its output passes 16777216 characters of text and base64 image data or 100000 `text()`, `image()`, and `console` calls; write large data to a file with a tool instead.
+- `max_output_tokens` (default 6000) limits the output. Longer output keeps its start and end. The result links to an **omitted output** file containing only the missing middle and a **full output** file containing the complete text. Read the omitted file to recover just the missing content. Use `offset` and `limit` to page normal lines. For lines over 50 KiB, slice the result of `await tools.read({ path })` without `limit` if the file fits in 1 MiB. For larger files with long lines, use `bash` to extract a byte range. A script fails when its output passes 16 Mi characters of text, 100 Mi base64 characters of images and audio combined, or 100000 output items; write large data to a file with a tool instead.
 - `timeout_ms` is a hard deadline for the whole script, including any wait for a free worker. It is unset by default. Image generation can take minutes, so do not set a short deadline for scripts that generate images.
 - `background` (default `false`) runs the script after the tool call returns. See [Background scripts](#background-scripts).
 
-The result starts with `Script completed` or `Script failed`, the wall time, and the output. Text and image items appear in order, each on its own line. When the output has more than one text item (from `text()` or `return`), each starts with a `==> text N/M <==` line. `console` calls follow in one `<console_output>` block with one line per call. A failed script keeps its partial output, followed by `Script error:`, the error, and a list of calls in order. Consecutive calls with the same name and status show a count, such as `read (ok) ×3`. Tool calls are real: calls made before a failure are not undone. Calls still running when the script ends are cancelled, and unawaited promises are discarded.
+The result starts with `Script completed` or `Script failed`, the wall time, and the output. Text, images and audio appear in order, each on its own line. When the output has more than one text item (from `text()` or `return`), each starts with a `==> text N/M <==` line. `console` calls follow in one `<console_output>` block with one line per call. A failed script keeps its partial output, followed by `Script error:`, the error, and a list of calls in order. Consecutive calls with the same name and status show a count, such as `read (ok) ×3`. Tool calls are real: calls made before a failure are not undone. Calls still running when the script ends are cancelled, and unawaited promises are discarded.
 
 ## Background scripts
 
@@ -74,7 +74,7 @@ What other calls resolve to depends on the tool:
 
 - Tools with an output schema resolve to a structured value. `bash` resolves to `{ output, truncated, full_output_path?, full_output_error?, exit_code, wall_time_seconds }`, also for non-zero exit codes. Its `output` is not limited to the 2000 lines or 50KB the model sees: it holds up to 1 MiB, and longer output keeps its first and last 512 KiB around an omission marker, with `truncated` set and the full output in `full_output_path`. When the full output could not be saved (for example a full temp directory), `full_output_error` says why and `output` holds only the retained tail.
 - MCP tools resolve to their `CallToolResult`, including `isError` and `structuredContent`.
-- `read` resolves to the file's text, or to an image block for an image. See [Read files](#read-files).
+- `read` resolves to the file's text or an image or audio block. See [Read files](#read-files).
 - Other tools, such as `edit` and `write`, resolve to their text output.
 
 A call that fails without a structured value, is blocked, or gets invalid arguments rejects with an `Error` that carries the tool's error text. A `bash` timeout rejects rather than returning an `exit_code`. For independent calls, use `show()` to print each result or error, or `Promise.allSettled()` to filter the results yourself. `Promise.all()` rejects on the first failure: one missing file (`ENOENT`) can end the script before you see the other results.
@@ -109,7 +109,7 @@ src/retry.ts:12: export function retry(
 
 - The label is the tool's name and the call's arguments as JSON, cut after 200 characters.
 - A failed call prints `FAILED:` and its error text. `show()` does not throw for it, and the other calls are not affected.
-- A string result is printed as it is unless the call supplies shorter display text, such as the page from `read`. An image block is shown with `image()` after its `note`. An MCP result prints its content blocks, after a `FAILED:` line when `isError` is set. Other objects print as one line of JSON. A string field with a line break, such as the `output` of `bash`, follows under its name as it is.
+- A string result is printed as it is unless the call supplies shorter display text, such as the page from `read`. An image or audio block follows its `note` as an attachment. An MCP result prints its content blocks, after a `FAILED:` line when `isError` is set. Other objects print as one line of JSON. A string field with a line break, such as the `output` of `bash`, follows under its name as it is.
 - For the original tool promise, `show()` displays a structured result’s `image` block (`{ type: "image", data, mimeType }`) separately from its metadata. Only shown images are decoded. If Pi cannot decode an image, it prints a diagnostic and keeps the metadata as text. If the decoder converts an image (for example, BMP to PNG), only the displayed image changes. The settled value still contains the original data.
 - `show()` resolves to the `Promise.allSettled()` results of the calls, so the script can still branch on them: `settled[1].status === "rejected"`.
 
@@ -125,10 +125,11 @@ What `tools.read()` resolves to:
 |---|---|
 | A text file within 2000 lines and 50KB | The file's text. |
 | A longer file, without `limit` | All the text from `offset` (default: the first line) to the end, when that is at most 1 MiB. `JSON.parse(await tools.read({ path }))` gets the whole file. |
-| Any file, with `limit` | The text the model would see: the lines, then, when more remain, a notice that gives the next offset and, when at most five pages remain, the offsets of all of them. |
+| Any text file, with `limit` | The text the model would see: the lines, then, when more remain, a notice that gives the next offset and, when at most five pages remain, the offsets of all of them. |
 | More than 1 MiB from `offset` to the end | The text the model would see: the first 2000 lines or 50KB, then the notice. Read the rest by `offset`, or use `bash`. |
 | An `offset` past the end | It does not reject: a note with the line count, then the last lines of the file. |
 | A `json` selection | The formatted selection, by the same rules: all of it up to 1 MiB without `limit`. |
+| [Audio](usage.md#ask-about-audio) | An audio block `{ type: "audio", data, mimeType, note }`. Use `await show(tools.read({ path: "clip.wav" }))` to send it to the model without printing base64. |
 | An image | An image block `{ type: "image", data, mimeType, note }` that `image()` shows. `data` is the base64 image the model would see and `note` the text that goes with it, such as resize hints. |
 
 For a longer file, `await show(tools.read({ path }))` prints the same page and continuation notice as a direct `read`. The fulfilled value still holds the full text when the table above says it does. `text(value)` and `return` use the value the script supplies, subject to the script output budget.
@@ -171,7 +172,7 @@ interface ModelInfo {
   id: string;
   name: string;
   api: string;
-  input: ("text" | "image")[];
+  input: ("text" | "image" | "audio")[];
   contextWindow?: number;
   [key: string]: unknown;
 }

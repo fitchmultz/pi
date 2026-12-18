@@ -43,8 +43,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function isModalityList(value: unknown): value is ("text" | "image")[] {
-	return Array.isArray(value) && value.length > 0 && value.every((entry) => entry === "text" || entry === "image");
+function isModalityList(value: unknown, direction: "input" | "output"): value is string[] {
+	return (
+		Array.isArray(value) &&
+		value.length > 0 &&
+		value.every((entry) => entry === "text" || entry === "image" || (direction === "input" && entry === "audio"))
+	);
 }
 
 function readJsonObject(path: string, description: string, errors: string[]): Record<string, unknown> | undefined {
@@ -155,9 +159,9 @@ function validateModelValue(
 	}
 	if (typeof value.name !== "string" || value.name.length === 0) errors.push(`${label} has no model name`);
 	if (typeof value.baseUrl !== "string") errors.push(`${label} has no baseUrl string`);
-	if (!isModalityList(value.input)) errors.push(`${label} has invalid input modalities`);
+	if (!isModalityList(value.input, "input")) errors.push(`${label} has invalid input modalities`);
 	if (value.type === "image") {
-		if (!isModalityList(value.output) || !value.output.includes("image")) {
+		if (!isModalityList(value.output, "output") || !value.output.includes("image")) {
 			errors.push(`${label} has invalid output modalities`);
 		}
 	} else if (value.output !== undefined) {

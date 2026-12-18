@@ -1,6 +1,6 @@
 import { open } from "node:fs/promises";
 import { createInterface } from "node:readline";
-import type { ImageContent, TextContent, ToolResultMessage } from "@earendil-works/pi-ai";
+import type { InputContent, TextContent, ToolResultMessage } from "@earendil-works/pi-ai";
 import { parseSessionEntries } from "../../core/journal-entries.ts";
 import type { FileEntry, ReadonlySessionManager } from "../../core/session-manager.ts";
 
@@ -16,7 +16,7 @@ export function markTerminalReplies(callId: string, block: TextContent, jobIds: 
 }
 
 /** A replacement or an in-place edit by an extension invalidates the original block. */
-export function shownJobIds(callId: string, block: TextContent | ImageContent): string[] {
+export function shownJobIds(callId: string, block: InputContent): string[] {
 	if (block.type !== "text") return [];
 	const reply = terminalReplies.get(block);
 	return reply?.callId === callId && reply.text === block.text ? reply.jobIds : [];

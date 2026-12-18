@@ -3,7 +3,7 @@
  */
 
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import { contentText, type Message, type NestedToolCalls } from "@earendil-works/pi-ai";
+import { contentText, type InputContent, type Message, type NestedToolCalls } from "@earendil-works/pi-ai";
 import { sliceHead } from "../tools/truncate.ts";
 
 // ============================================================================
@@ -116,6 +116,16 @@ function truncateForSummary(text: string, maxChars: number): string {
 	return `${sliceHead(text, maxChars)}\n\n[... ${truncatedChars} more characters truncated]`;
 }
 
+function summaryInputText(content: string | InputContent[]): string {
+	if (typeof content === "string") return content;
+	let text = "";
+	for (const part of content) {
+		if (part.type === "text") text += part.text;
+		else if (part.type === "audio") text += `[Audio: ${part.mimeType}]`;
+	}
+	return text;
+}
+
 /**
  * Serialize LLM messages to text for summarization.
  * This prevents the model from treating it as a conversation to continue.
@@ -135,7 +145,7 @@ export function serializeConversation(messages: Message[]): string {
 
 	for (const msg of messages) {
 		if (msg.role === "user") {
-			const content = contentText(msg.content, "");
+			const content = summaryInputText(msg.content);
 			if (content) parts.push(`[User]: ${content}`);
 		} else if (msg.role === "assistant") {
 			const toolCalls: string[] = [];
@@ -157,7 +167,7 @@ export function serializeConversation(messages: Message[]): string {
 				parts.push(`[Assistant tool calls]: ${toolCalls.join("; ")}`);
 			}
 		} else if (msg.role === "toolResult") {
-			const content = contentText(msg.content, "");
+			const content = summaryInputText(msg.content);
 			if (content) {
 				parts.push(`[Tool result]: ${truncateForSummary(content, TOOL_RESULT_MAX_CHARS)}`);
 			}

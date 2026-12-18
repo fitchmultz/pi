@@ -1,19 +1,21 @@
 /**
- * Process @file CLI arguments into text content and image attachments
+ * Process @file CLI arguments into text content and media attachments
  */
 
 import { access, readFile, stat } from "node:fs/promises";
-import type { ImageContent } from "@earendil-works/pi-ai";
+import type { ImageContent, MediaContent } from "@earendil-works/pi-ai";
 import chalk from "chalk";
 import { resolve } from "path";
+import { promptAttachments } from "../core/prompt-attachments.ts";
 import { resolveReadPath } from "../core/tools/path-utils.ts";
 import { processImage } from "../utils/image-process.ts";
-import { detectSupportedImageMimeTypeFromFile } from "../utils/mime.ts";
+import { detectSupportedMediaMimeTypeFromFile } from "../utils/mime.ts";
 import { stripBom } from "../utils/text.ts";
 
 export interface ProcessedFiles {
 	text: string;
 	images: ImageContent[];
+	attachments?: MediaContent[];
 }
 
 export interface ProcessFileOptions {
@@ -21,11 +23,11 @@ export interface ProcessFileOptions {
 	autoResizeImages?: boolean;
 }
 
-/** Process @file arguments into text content and image attachments */
+/** Keep media in argument order, with a file reference in the prompt for each attachment. */
 export async function processFileArguments(fileArgs: string[], options?: ProcessFileOptions): Promise<ProcessedFiles> {
 	const autoResizeImages = options?.autoResizeImages ?? true;
 	let text = "";
-	const images: ImageContent[] = [];
+	const media: MediaContent[] = [];
 
 	for (const fileArg of fileArgs) {
 		// Expand and resolve path (handles ~ expansion and macOS screenshot Unicode spaces)
@@ -46,11 +48,15 @@ export async function processFileArguments(fileArgs: string[], options?: Process
 			continue;
 		}
 
-		const mimeType = await detectSupportedImageMimeTypeFromFile(absolutePath);
+		const mimeType = await detectSupportedMediaMimeTypeFromFile(absolutePath);
 
 		if (mimeType) {
-			// Handle image file
 			const content = await readFile(absolutePath);
+			if (mimeType.startsWith("audio/")) {
+				media.push({ type: "audio", mimeType, data: content.toString("base64") });
+				text += `<file name="${absolutePath}"></file>\n`;
+				continue;
+			}
 			const processed = await processImage(content, mimeType, { autoResizeImages });
 
 			if (!processed.ok) {
@@ -58,12 +64,11 @@ export async function processFileArguments(fileArgs: string[], options?: Process
 				continue;
 			}
 
-			const attachment: ImageContent = {
+			media.push({
 				type: "image",
 				mimeType: processed.mimeType,
 				data: processed.data,
-			};
-			images.push(attachment);
+			});
 
 			// Add text reference to image with optional processing hints
 			if (processed.hints.length > 0) {
@@ -84,5 +89,6 @@ export async function processFileArguments(fileArgs: string[], options?: Process
 		}
 	}
 
-	return { text, images };
+	const { images = [], attachments } = promptAttachments(media);
+	return { text, images, attachments };
 }

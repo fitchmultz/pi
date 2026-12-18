@@ -4,9 +4,10 @@ import type {
 	Response,
 	ResponseConfigurationUpdateItemParam,
 	ResponseCreateParamsStreaming,
+	ResponseCustomToolCallOutput,
 	ResponseFailedEvent,
 	ResponseInput,
-	ResponseInputContent,
+	ResponseInputAudioURL,
 	ResponseInputImage,
 	ResponseInputItem,
 	ResponseInputText,
@@ -29,7 +30,7 @@ import { wroteProviderSummary } from "../provider-summary.ts";
 import type {
 	Api,
 	AssistantMessage,
-	ImageContent,
+	InputContent,
 	JsonObject,
 	Message,
 	Model,
@@ -73,6 +74,7 @@ import {
 	resolveGrammarConstrainedSampling,
 	resolveJsonSchemaStrictSampling,
 } from "./constrained-sampling.ts";
+import { responsesAudio } from "./openai-audio.ts";
 import { withoutInheritedOpenAILongContextTier } from "./openai-catalog.ts";
 import { transformMessages } from "./transform-messages.ts";
 
@@ -253,17 +255,27 @@ function convertVideoCallOutput(name: VideoCallName, callId: string, result: Too
 	};
 }
 
-type ToolResultOutputContent = Array<ResponseInputText | ResponseInputImage>;
+type InputPart = ResponseInputText | ResponseInputImage | ResponseInputAudioURL;
 
-function convertToolResultOutput(content: readonly (TextContent | ImageContent)[]): string | ToolResultOutputContent {
-	// transformMessages has already replaced images for models that cannot see them.
-	if (!content.some((block) => block.type === "image")) {
+// The SDK accepts audio in user messages but still narrows both tool output arrays.
+type MediaToolOutput = Omit<ResponseInputItem.FunctionCallOutput | ResponseCustomToolCallOutput, "output"> & {
+	output: string | InputPart[];
+};
+
+function convertInputPart(block: InputContent): InputPart {
+	if (block.type === "text") return { type: "input_text", text: sanitizeSurrogates(block.text) };
+	if (block.type === "audio") return responsesAudio(block);
+	return { type: "input_image", detail: "auto", image_url: `data:${block.mimeType};base64,${block.data}` };
+}
+
+function convertToolResultOutput(content: readonly InputContent[]): string | InputPart[] {
+	if (content.every((block) => block.type === "text")) {
 		const text = sanitizeSurrogates(contentText(content));
 		return text.trim() ? text : "(no tool output)";
 	}
 
-	// Join adjacent text as on prior requests, but never move a caption across an image.
-	const output: ToolResultOutputContent = [];
+	// Join adjacent text as on prior requests, but never move a caption across media.
+	const output: InputPart[] = [];
 	const parts: string[] = [];
 	const flushText = () => {
 		if (parts.length === 0) return;
@@ -277,11 +289,7 @@ function convertToolResultOutput(content: readonly (TextContent | ImageContent)[
 			continue;
 		}
 		flushText();
-		output.push({
-			type: "input_image",
-			detail: "auto",
-			image_url: `data:${block.mimeType};base64,${block.data}`,
-		});
+		output.push(convertInputPart(block));
 	}
 	flushText();
 	return output;
@@ -530,7 +538,7 @@ export function recordSignedToolOutputs(message: AssistantMessage, interleavedTo
 /** Recover signed tool layouts and prefix-specific rejections in one pass over the current branch. */
 function collectResponsesReplay<TApi extends Api>(messages: readonly Message[], model: Model<TApi>) {
 	let removed: Map<string, PrefixMismatchRejection> | undefined;
-	let pendingImages: ToolResultMessage[] | undefined;
+	let pendingMedia: ToolResultMessage[] | undefined;
 	let groupedResults: Set<ToolResultMessage> | undefined;
 	const recordRejection = (id: string, prefixHash: string | undefined): void => {
 		removed ??= new Map();
@@ -547,25 +555,25 @@ function collectResponsesReplay<TApi extends Api>(messages: readonly Message[], 
 	};
 	for (const msg of messages) {
 		if (msg.role === "toolResult") {
-			const image = msg.content.findIndex((block) => block.type === "image");
-			if (image !== -1 && msg.content.findLastIndex((block) => block.type === "text") > image) {
-				pendingImages ??= [];
-				pendingImages.push(msg);
+			const media = msg.content.findIndex((block) => block.type !== "text");
+			if (media !== -1 && msg.content.findLastIndex((block) => block.type === "text") > media) {
+				pendingMedia ??= [];
+				pendingMedia.push(msg);
 			}
 			continue;
 		}
 		if (msg.role !== "assistant") continue;
 		if (msg.provider !== model.provider || msg.api !== model.api || msg.model !== model.id) continue;
-		// The first signature after an image binds its layout. Before ordered replay, all
+		// The first signature after media binds its layout. Before ordered replay, all
 		// text preceded all images. Scope the receipt to this interval, never to a session.
-		if (pendingImages && hasSignedReasoning(msg)) {
+		if (pendingMedia && hasSignedReasoning(msg)) {
 			const ordered = msg.openaiResponsesReplay?.interleavedToolOutputs;
-			for (const result of pendingImages) {
+			for (const result of pendingMedia) {
 				if (ordered?.includes(result.toolCallId)) continue;
 				groupedResults ??= new Set();
 				groupedResults.add(result);
 			}
-			pendingImages = undefined;
+			pendingMedia = undefined;
 		}
 		if (!msg.diagnostics) continue;
 		for (const diagnostic of msg.diagnostics) {
@@ -596,7 +604,7 @@ function collectResponsesReplay<TApi extends Api>(messages: readonly Message[], 
 	return {
 		removedReasoning: removed,
 		groupedResults,
-		interleavedToolOutputs: pendingImages?.map((result) => result.toolCallId),
+		interleavedToolOutputs: pendingMedia?.map((result) => result.toolCallId),
 	};
 }
 
@@ -610,7 +618,7 @@ function renderResponsesTranscript<TApi extends Api>(
 		options?.summaryBlock !== undefined && options?.supportsMidConvoSystemMessages
 			? context
 			: resolveTranscript(context, options?.supportsMidConvoSystemMessages);
-	const messages: (ResponseInputItem | VideoCallItem | VideoCallOutputItem)[] = [];
+	const messages: (ResponseInputItem | MediaToolOutput | VideoCallItem | VideoCallOutputItem)[] = [];
 
 	const normalizeIdPart = (part: string): string => {
 		const sanitized = part.replace(/[^a-zA-Z0-9_-]/g, "_");
@@ -751,19 +759,7 @@ function renderResponsesTranscript<TApi extends Api>(
 					content: [{ type: "input_text", text: sanitizeSurrogates(msg.content) }],
 				});
 			} else {
-				const content: ResponseInputContent[] = msg.content.map((item): ResponseInputContent => {
-					if (item.type === "text") {
-						return {
-							type: "input_text",
-							text: sanitizeSurrogates(item.text),
-						} satisfies ResponseInputText;
-					}
-					return {
-						type: "input_image",
-						detail: "auto",
-						image_url: `data:${item.mimeType};base64,${item.data}`,
-					} satisfies ResponseInputImage;
-				});
+				const content = msg.content.map(convertInputPart);
 				if (content.length === 0) continue;
 				messages.push({
 					role: "user",
@@ -899,7 +895,7 @@ function renderResponsesTranscript<TApi extends Api>(
 			const content = groupedResults?.has(msg)
 				? [
 						...msg.content.filter((block) => block.type === "text"),
-						...msg.content.filter((block) => block.type === "image"),
+						...msg.content.filter((block) => block.type !== "text"),
 					]
 				: msg.content;
 			const output = convertToolResultOutput(content);
@@ -927,7 +923,7 @@ function renderResponsesTranscript<TApi extends Api>(
 		messages.push({ type: "compaction_trigger" } satisfies ResponseInputItem);
 	}
 
-	// The HTTP and WebSocket SDK request types omit the native video items, but both serialize them as-is.
+	// The SDK request types omit native video variants and audio tool results; both transports serialize them as-is.
 	return {
 		input: messages as ResponseInput,
 		removedReasoning,

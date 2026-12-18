@@ -40,8 +40,8 @@
  * or I/O in the VM, nothing can ever resume it.
  * `globalsJson` lists `{ name, spread }`; `a.b` names are grouped into a frozen `a` object.
  * `bridge(kind, a, b, c, d)` with kind "call" or "global" (id, name, argsJson),
- * "output" ("text", "console", "image" or "imageField", data, length, mimeType?), or "done" (ok, valueJsonOrErrorJson, writesJson).
- * Output returns true on success, false on overflow, or an image validation error message.
+ * "output" ("text", "console", "image", "audio" or "imageField", data, length, mimeType?), or "done" (ok, valueJsonOrErrorJson, writesJson).
+ * Output returns true on success, false or null on overflow, or a media validation error message.
  *
  * Before anything else the prelude freezes the built-ins and makes the built-in globals read-only.
  * The prelude shares them with the script, so a script that patched one (for example
@@ -51,14 +51,14 @@ export const MAX_STORE_VALUE_CHARS = 256 * 1024;
 export const MAX_STORE_TOTAL_CHARS = 1024 * 1024;
 /**
  * Output one script may produce with `text()`, `image()`, and `console.*`: characters of text and
- * base64 image data, and items. The host keeps all output until the script ends, so without a
+ * base64 media data, and items. The host keeps all output until the script ends, so without a
  * limit a script that prints in a loop grows the host's memory until it crashes. The item limit
  * covers loops that print empty strings.
  */
 export const MAX_OUTPUT_CHARS = 16 * 1024 * 1024;
 export const MAX_OUTPUT_ITEMS = 100_000;
 /**
- * Separate base64 character budget for `image()` and `show()` image attachments so multiple
+ * Separate base64 character budget for `image()` and `show()` media attachments so multiple
  * screenshots do not collide with the 16 MiB text output limit. Sized to 100 MiB to match
  * Google's inline multimodal `maxRequestBytes` limit (`packages/ai/src/api/google-catalog.ts`
  * and `packages/coding-agent/src/core/request-image-budget.ts`); per-request image counts are
@@ -514,8 +514,8 @@ const PRELUDE_BODY = `
 		if (typeof result === "string") throw new TypeErrorCtor(result);
 		if (result === null) {
 			const error = new RangeErrorCtor(
-				"script image output exceeded the limit of ${MAX_OUTPUT_IMAGE_CHARS} base64 characters. " +
-					"Show fewer or resized images instead.",
+				"script " + (kind === "audio" ? "audio" : "image") + " output exceeded the limit of ${MAX_OUTPUT_IMAGE_CHARS} base64 characters. " +
+					"Show fewer or smaller attachments instead.",
 			);
 			done(false, describeError(error));
 			throw error;
@@ -602,21 +602,21 @@ const PRELUDE_BODY = `
 		return typeof value === "object" && value !== null && value.type === type;
 	}
 
-	// The text lines and image blocks show() prints for a result, in the forms tools resolve to:
+	// The text lines and media blocks show() prints for a result, in the forms tools resolve to:
 	// - a string: as it is;
-	// - an image block, as a read of an image file resolves to: its note, then the image;
+	// - an image or audio block, as a read of a media file resolves to: its note, then the attachment;
 	// - an MCP result ({ content: blocks, structuredContent?, isError? }): the blocks, as a direct call shows
 	//   them, after "FAILED:" for an error result and one line of JSON with any other fields. structuredContent
 	//   repeats the blocks and is left out;
 	// - any other object: its fields as one line of JSON, except each string field with a line break (a command's
 	//   output), which follows under its name as it is, and the bytes of an image block in the image field.
 	//   Keep the image's metadata in the JSON and show the bytes as an image, leaving the settled value intact.
-	function describeResult(value, lines, images, toolCall) {
+	function describeResult(value, lines, media, toolCall) {
 		if (typeof value === "string") {
 			lines.push(value);
-		} else if (isBlock(value, "image")) {
+		} else if (isBlock(value, "image") || isBlock(value, "audio")) {
 			if (typeof value.note === "string" && value.note !== "") lines.push(value.note);
-			images.push(value);
+			media.push(value);
 		} else if (typeof value !== "object" || value === null || Array.isArray(value)) {
 			lines.push(format(value));
 		} else if (Array.isArray(value.content) && value.content.length > 0) {
@@ -625,7 +625,7 @@ const PRELUDE_BODY = `
 			if (Object.keys(fields).length > 0) lines.push(format(fields));
 			for (const block of content) {
 				if (isBlock(block, "text") && typeof block.text === "string") lines.push(block.text);
-				else if (isBlock(block, "image")) images.push(block);
+				else if (isBlock(block, "image") || isBlock(block, "audio")) media.push(block);
 				else lines.push(format(block));
 			}
 		} else {
@@ -637,7 +637,7 @@ const PRELUDE_BODY = `
 					typeof field.data === "string" && field.data !== "" && typeof field.mimeType === "string" &&
 					field.mimeType.startsWith("image/") && field.image_url === undefined) {
 					const { data, ...metadata } = field;
-					images.push({ type: "imageField", data, mimeType: metadata.mimeType });
+					media.push({ type: "imageField", data, mimeType: metadata.mimeType });
 					field = metadata;
 				}
 				if (typeof field === "string" && field.includes("\\n")) texts.push(key + ":\\n" + field);
@@ -670,15 +670,21 @@ const PRELUDE_BODY = `
 		settled.forEach((result, index) => {
 			const call = callsByPromise.get(promises[index]);
 			const lines = call ? [callLabel(call)] : [];
-			const images = [];
+			const media = [];
 			if (result.status === "rejected") lines.push(failure(result.reason));
 			else if (call && call.display !== undefined) lines.push(call.display);
-			else describeResult(result.value, lines, images, call !== undefined);
+			else describeResult(result.value, lines, media, call !== undefined);
 			if (lines.length > 0) output("text", lines.join("\\n"));
-			for (const block of images) {
-				// An image that image() rejects must not end the script and lose the results after it.
+			for (const block of media) {
+				// A malformed attachment must not end the script and lose the results after it.
 				try {
-					if (block.type === "imageField") output("imageField", block.data, block.mimeType);
+					if (block.type === "audio") {
+						const { data, mimeType } = block;
+						if (typeof data !== "string" || typeof mimeType !== "string" || !mimeType.startsWith("audio/")) {
+							throw new TypeErrorCtor("invalid audio block: expected base64 data and an audio MIME type");
+						}
+						output("audio", data, mimeType);
+					} else if (block.type === "imageField") output("imageField", block.data, block.mimeType);
 					else image(block);
 				} catch (error) {
 					output("text", failure(error));

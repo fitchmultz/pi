@@ -523,6 +523,15 @@ export interface ImageContent {
 	mimeType: string; // e.g., "image/jpeg", "image/png"
 }
 
+export interface AudioContent {
+	type: "audio";
+	data: string; // base64 encoded audio data
+	mimeType: string; // e.g., "audio/wav", "audio/mpeg"
+}
+
+export type MediaContent = ImageContent | AudioContent;
+export type InputContent = TextContent | MediaContent;
+
 export interface ToolCall {
 	type: "toolCall";
 	id: string;
@@ -716,7 +725,7 @@ export interface SystemMessage {
 
 export interface UserMessage {
 	role: "user";
-	content: string | (TextContent | ImageContent)[];
+	content: string | InputContent[];
 	timestamp: number; // Unix timestamp in milliseconds
 }
 
@@ -741,7 +750,7 @@ export interface OpenAIResponsesReplay {
 	>;
 	/** Only function calls whose original JSON spelling differs from the portable encoding. */
 	rawToolArguments?: Record<string, { raw: string; argumentsHash: string }>;
-	/** Calls with text after images in the input since the previous signed reasoning item. */
+	/** Calls with text after images or audio in the input since the previous signed reasoning item. */
 	interleavedToolOutputs?: string[];
 }
 
@@ -821,7 +830,7 @@ export type ToolResultMessage<TDetails = JsonValue> = IsJsonCompatible<TDetails>
 			role: "toolResult";
 			toolCallId: string;
 			toolName: string;
-			content: (TextContent | ImageContent)[]; // Supports text and images
+			content: InputContent[];
 			details?: JsonRepresentation<TDetails>;
 			/** Usage from the tool execution itself, if available. Not part of main LLM context accounting. */
 			usage?: Usage;

@@ -23,9 +23,9 @@ import { SseDecoder } from "../utils/sse.ts";
 import { ToolCallArgumentsStream } from "../utils/streaming-json.ts";
 import { getSystemMessageText, renderSystemMessageUpdate } from "../utils/text.ts";
 import { getCurrentTools, resolveTranscript } from "../utils/transcript.ts";
+import { transformMessages, withoutAudio } from "../utils/transform-messages.ts";
 import { getJsonSchemaToolParameters, resolveJsonSchemaStrictSampling } from "./constrained-sampling.ts";
 import { buildBaseOptions } from "./simple-options.ts";
-import { transformMessages } from "./transform-messages.ts";
 
 const MISTRAL_TOOL_CALL_ID_LENGTH = 9;
 const MAX_MISTRAL_ERROR_BODY_CHARS = 4000;
@@ -795,7 +795,7 @@ function toChatMessages(messages: Message[], supportsImages: boolean): MistralCh
 				continue;
 			}
 			const hadImages = msg.content.some((item) => item.type === "image");
-			const content: MistralContentChunk[] = msg.content
+			const content: MistralContentChunk[] = withoutAudio(msg.content, msg.role)
 				.filter((item) => item.type === "text" || supportsImages)
 				.map((item) => {
 					if (item.type === "text") return { type: "text", text: sanitizeSurrogates(item.text) };
@@ -847,7 +847,7 @@ function toChatMessages(messages: Message[], supportsImages: boolean): MistralCh
 		}
 
 		const toolContent: MistralContentChunk[] = [];
-		const textResult = msg.content
+		const textResult = withoutAudio(msg.content, msg.role)
 			.filter((part) => part.type === "text")
 			.map((part) => (part.type === "text" ? sanitizeSurrogates(part.text) : ""))
 			.join("\n");

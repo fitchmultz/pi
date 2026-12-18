@@ -68,6 +68,7 @@ import {
 	type TranscriptContext,
 	withoutInitialSystemMessage,
 } from "../utils/transcript.ts";
+import { splitErrorToolResultImages, transformMessages, withoutAudio } from "../utils/transform-messages.ts";
 import { isTransportFetch } from "../utils/transport-fetch.ts";
 import {
 	adjustMaxTokensForThinking,
@@ -83,7 +84,6 @@ import {
 	markStrictToolLimitsExceeded,
 	planStrictTools,
 } from "./strict-tool-limits.ts";
-import { splitErrorToolResultImages, transformMessages } from "./transform-messages.ts";
 
 export type BedrockThinkingDisplay = "summarized" | "omitted";
 
@@ -1083,7 +1083,7 @@ function convertMessages(
 				if (typeof m.content === "string") {
 					content.push(createRequiredTextBlock(m.content));
 				} else {
-					for (const c of m.content) {
+					for (const c of withoutAudio(m.content, m.role)) {
 						switch (c.type) {
 							case "text": {
 								const textBlock = createNonBlankTextBlock(c.text);
@@ -1192,7 +1192,7 @@ function convertMessages(
 					toolResults.push({
 						toolResult: {
 							toolUseId: toolMsg.toolCallId,
-							content: convertToolResultContent(split?.content ?? toolMsg.content),
+							content: convertToolResultContent(split?.content ?? withoutAudio(toolMsg.content, toolMsg.role)),
 							status: toolMsg.isError ? ToolResultStatus.ERROR : ToolResultStatus.SUCCESS,
 						},
 					});

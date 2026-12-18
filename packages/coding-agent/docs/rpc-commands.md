@@ -4,6 +4,12 @@ This reference lists commands accepted on stdin in [RPC mode](rpc.md). Each comm
 
 ## Prompting
 
+`prompt`, `steer` and `follow_up` accept an ordered `attachments` array of [image and audio blocks](message-types.md#audiocontent). Use `attachments` for [audio](usage.md#ask-about-audio) or mixed media. The `images` field still works for images alone.
+
+```json
+{"type":"prompt","message":"What changed in the second verse?","attachments":[{"type":"audio","mimeType":"audio/wav","data":"base64-encoded-data"}]}
+```
+
 ### prompt
 
 Send a user prompt to the agent. The command response is emitted after the prompt is accepted, queued, or handled. Events continue streaming asynchronously after acceptance.

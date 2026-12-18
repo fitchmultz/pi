@@ -1,5 +1,11 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { AssistantMessage, ImageContent, ToolResultMessage } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { parseArgs } from "../src/cli/args.ts";
+import { processFileArguments } from "../src/cli/file-processor.ts";
+import { buildInitialMessage } from "../src/cli/initial-message.ts";
 import type { AgentSessionEvent, SessionShutdownEvent } from "../src/index.ts";
 import { runPrintMode } from "../src/modes/print-mode.ts";
 
@@ -103,6 +109,45 @@ afterEach(() => {
 });
 
 describe("runPrintMode", () => {
+	it("attaches @file audio and images in argument order to only the first prompt", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-print-media-"));
+		try {
+			const recording = join(dir, "recording.bin");
+			const picture = join(dir, "picture.png");
+			const wav = "UklGRigAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQQAAAAA/wAB";
+			const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
+			writeFileSync(recording, wav, "base64");
+			writeFileSync(picture, png, "base64");
+			const parsed = parseArgs([`@${recording}`, `@${picture}`, "compare", "next"]);
+			const files = await processFileArguments(parsed.fileArgs, { autoResizeImages: false });
+			const initial = buildInitialMessage({
+				parsed,
+				fileText: files.text,
+				fileAttachments: files.attachments ?? files.images,
+			});
+			const runtimeHost = createRuntimeHost(createAssistantMessage({ text: "done" }));
+			await runPrintMode(runtimeHost as unknown as Parameters<typeof runPrintMode>[0], {
+				mode: "json",
+				...initial,
+				messages: parsed.messages,
+			});
+			expect(runtimeHost.session.prompt.mock.calls).toEqual([
+				[
+					`<file name="${recording}"></file>\n<file name="${picture}"></file>\n\ncompare`,
+					{
+						attachments: [
+							{ type: "audio", mimeType: "audio/wav", data: wav },
+							{ type: "image", mimeType: "image/png", data: png },
+						],
+					},
+				],
+				["next"],
+			]);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
 	it("emits session_shutdown in text mode", async () => {
 		const runtimeHost = createRuntimeHost(createAssistantMessage({ text: "done" }));
 		const { session } = runtimeHost;

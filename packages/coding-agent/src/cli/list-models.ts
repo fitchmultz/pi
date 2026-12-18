@@ -65,6 +65,7 @@ export async function listModels(
 		maxOut: formatTokenCount(m.maxTokens),
 		thinking: m.reasoning ? "yes" : "no",
 		images: m.input.includes("image") ? "yes" : "no",
+		audio: m.input.includes("audio") ? "yes" : "no",
 	}));
 
 	const headers = {
@@ -74,6 +75,7 @@ export async function listModels(
 		maxOut: "max-out",
 		thinking: "thinking",
 		images: "images",
+		audio: "audio",
 	};
 
 	const widths = {
@@ -83,6 +85,7 @@ export async function listModels(
 		maxOut: Math.max(headers.maxOut.length, ...rows.map((r) => r.maxOut.length)),
 		thinking: Math.max(headers.thinking.length, ...rows.map((r) => r.thinking.length)),
 		images: Math.max(headers.images.length, ...rows.map((r) => r.images.length)),
+		audio: Math.max(headers.audio.length, ...rows.map((r) => r.audio.length)),
 	};
 
 	// Print header
@@ -93,6 +96,7 @@ export async function listModels(
 		headers.maxOut.padEnd(widths.maxOut),
 		headers.thinking.padEnd(widths.thinking),
 		headers.images.padEnd(widths.images),
+		headers.audio.padEnd(widths.audio),
 	].join("  ");
 	console.log(headerLine);
 
@@ -105,6 +109,7 @@ export async function listModels(
 			row.maxOut.padEnd(widths.maxOut),
 			row.thinking.padEnd(widths.thinking),
 			row.images.padEnd(widths.images),
+			row.audio.padEnd(widths.audio),
 		].join("  ");
 		console.log(line);
 	}

@@ -5,7 +5,7 @@
  * and converting the ANSI output to HTML.
  */
 
-import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
+import type { InputContent } from "@earendil-works/pi-ai";
 import { type Component, type Keybinding, Text } from "@earendil-works/pi-tui";
 import type { Theme } from "../../core/theme/theme.ts";
 import { keyHint, keyText } from "../../modes/interactive/components/keybinding-hints.ts";
@@ -40,7 +40,7 @@ export interface ToolHtmlRenderer {
 	renderResult(
 		toolCallId: string,
 		toolName: string,
-		result: Array<{ type: string; text?: string; data?: string; mimeType?: string }>,
+		result: InputContent[],
 		details: unknown,
 		isError: boolean,
 		durationMs?: number,
@@ -158,7 +158,7 @@ export function createToolHtmlRenderer(deps: ToolHtmlRendererDeps): ToolHtmlRend
 		renderResult(
 			toolCallId: string,
 			toolName: string,
-			result: Array<{ type: string; text?: string; data?: string; mimeType?: string }>,
+			result: InputContent[],
 			details: unknown,
 			isError: boolean,
 			durationMs?: number,
@@ -169,10 +169,8 @@ export function createToolHtmlRenderer(deps: ToolHtmlRendererDeps): ToolHtmlRend
 					return undefined;
 				}
 
-				// Build AgentToolResult from content array
-				// Cast content since session storage uses generic object types
 				const agentToolResult = {
-					content: result as (TextContent | ImageContent)[],
+					content: result,
 					details,
 					isError,
 				};

@@ -8,7 +8,7 @@ import {
 	type Api,
 	getCurrentSystemMessage,
 	getProviderSummaryStandIn,
-	type ImageContent,
+	type MediaContent,
 	type Model,
 	type Provider,
 	type ProviderHeaders,
@@ -20,6 +20,7 @@ import type { ResourceDiagnostic } from "../diagnostics.ts";
 import type { KeybindingsConfig } from "../keybindings.ts";
 import type { ModelRegistry } from "../model-registry.ts";
 import type { ScopedModel } from "../model-resolver.ts";
+import { eventAttachments, promptAttachments, replacePromptImages } from "../prompt-attachments.ts";
 import type { SessionManager } from "../session-manager.ts";
 import { getToolExposureSetting, type Settings } from "../settings-manager.ts";
 import {
@@ -178,7 +179,7 @@ function isUserBashEventResult(value: unknown): value is UserBashEventResult {
 
 /** The message that starts a run: the before_agent_start event without its prompt fields. */
 export type BeforeAgentStartTrigger =
-	| Pick<BeforeAgentStartUserEvent, "messageType" | "prompt" | "images">
+	| Pick<BeforeAgentStartUserEvent, "messageType" | "prompt" | "images" | "attachments">
 	| Pick<BeforeAgentStartCustomEvent, "messageType" | "message">;
 
 /** Combined result from all before_agent_start handlers. */
@@ -2178,14 +2179,14 @@ export class ExtensionRunner {
 	/** Emit input event. Transforms chain, "handled" short-circuits. */
 	async emitInput(
 		text: string,
-		images: ImageContent[] | undefined,
+		attachments: MediaContent[] | undefined,
 		source: InputSource,
 		streamingBehavior?: "steer" | "followUp",
 	): Promise<InputEventResult> {
 		if (!this.hasHandlers("input")) return { action: "continue" };
 		const ctx = this.createContext();
 		let currentText = text;
-		let currentImages = images;
+		let currentAttachments = attachments;
 
 		for (const { ext, handlers } of snapshotEventHandlers(this.extensions, "input")) {
 			for (const handler of handlers) {
@@ -2193,7 +2194,7 @@ export class ExtensionRunner {
 					const event: InputEvent = {
 						type: "input",
 						text: currentText,
-						images: currentImages,
+						...eventAttachments(currentAttachments),
 						source,
 						streamingBehavior,
 					};
@@ -2201,7 +2202,8 @@ export class ExtensionRunner {
 					if (result?.action === "handled") return result;
 					if (result?.action === "transform") {
 						currentText = result.text;
-						currentImages = result.images ?? currentImages;
+						if (result.attachments) currentAttachments = result.attachments;
+						else if (result.images) currentAttachments = replacePromptImages(currentAttachments, result.images);
 					}
 				} catch (err) {
 					this.emitError({
@@ -2213,8 +2215,8 @@ export class ExtensionRunner {
 				}
 			}
 		}
-		return currentText !== text || currentImages !== images
-			? { action: "transform", text: currentText, images: currentImages }
+		return currentText !== text || currentAttachments !== attachments
+			? { action: "transform", text: currentText, ...promptAttachments(currentAttachments) }
 			: { action: "continue" };
 	}
 }

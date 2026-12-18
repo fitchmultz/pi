@@ -80,7 +80,7 @@ const GPT_6_3_ASTRA: Model<"openai-responses"> = {
 	provider: "openai",
 	baseUrl: BASE_URL,
 	reasoning: true,
-	input: ["text", "image"],
+	input: ["text", "image", "audio"],
 	cost: withOpenAiLongContextPricing(OPENAI_STANDARD_COSTS["gpt-6.3-astra"]),
 	contextWindow: OPENAI_LONG_CONTEXT_INPUT_THRESHOLD,
 	maxTokens: 128000,
@@ -95,7 +95,7 @@ export default defineProvider({
 			modelsDevModels(ctx, "openai", {
 				api: "openai-responses",
 				baseUrl: BASE_URL,
-				// Audio models are only served on Chat Completions.
+				// Audio output models are only served on Chat Completions.
 				protocol: "responses",
 				include: (source) => !UNSUPPORTED_MODEL_IDS.has(source.id),
 				map: correctUpstream,

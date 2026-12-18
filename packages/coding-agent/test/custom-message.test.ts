@@ -86,11 +86,34 @@ describe("CustomMessageComponent", () => {
 	});
 });
 
-describe("CustomMessageComponent images", () => {
+describe("CustomMessageComponent attachments", () => {
 	const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a9foAAAAASUVORK5CYII=";
 
 	afterEach(() => {
 		resetCapabilitiesCache();
+	});
+
+	test("shows audio once under default and custom renderers without an image protocol", () => {
+		initTheme("dark");
+		setCapabilities({ images: null, trueColor: true, hyperlinks: false });
+		const audio = { type: "audio" as const, data: "YWJjZA==", mimeType: "audio/wav" };
+		const message: CustomMessage = {
+			role: "custom",
+			customType: "background",
+			content: [audio],
+			display: true,
+			timestamp: Date.now(),
+		};
+		for (const renderer of [undefined, () => new Text("finished", 0, 0)]) {
+			const component = new CustomMessageComponent(message, renderer);
+			component.setShowImages(false);
+			component.setCompactView(true);
+			expect(component.render(40).map(stripAnsi).join("\n")).toContain("[audio]");
+			component.setExpanded(true);
+			const lines = component.render(40).map(stripAnsi).join("\n");
+			expect(lines.match(/\[audio\]/g)).toHaveLength(1);
+			expect(lines).not.toContain(audio.data);
+		}
 	});
 
 	test("draws the image blocks of a message below its custom renderer", () => {

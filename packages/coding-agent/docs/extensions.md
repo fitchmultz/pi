@@ -663,14 +663,14 @@ Background tool runs started with `ctx.runInBackground()` need no handler: the s
 
 Fired before a run starts, after input handling and expansion. Can inject a message and/or modify the system prompt.
 
-`event.messageType` says what started the run: `"user"` for a prompt or `pi.sendUserMessage()`, with `prompt` and `images`; `"custom"` for `pi.sendMessage(..., { triggerTurn: true })` while idle, with the starting `message` and no `prompt`.
+`event.messageType` says what started the run: `"user"` for a prompt or `pi.sendUserMessage()`, with `prompt` and the same media fields as [`input`](#input); `"custom"` for `pi.sendMessage(..., { triggerTurn: true })` while idle, with the starting `message` and no `prompt`.
 
 On Fitch Pi, use [`ctx.getPendingTools?.()`](#ctxgetpendingtools--ctxgetpendingmcptools) to find tools to register before the run starts. MCP extensions can use `ctx.getPendingMcpTools?.()` to find the MCP tools still needed after a working-session restore.
 
 ```typescript
 pi.on("before_agent_start", async (event, ctx) => {
   // event.messageType - "user" | "custom"
-  // event.prompt, event.images - user's prompt text and images (messageType "user")
+  // event.prompt, event.attachments, event.images - user input (messageType "user")
   // event.message - the custom message that starts the run (messageType "custom")
   // event.systemPrompt - current chained system prompt for this handler
   //   (includes changes from earlier before_agent_start handlers)
@@ -1173,6 +1173,8 @@ Returning `undefined` continues to the next handler, then local execution if non
 
 #### input
 
+For [audio](usage.md#ask-about-audio) or mixed input, use `event.attachments` in both `input` and `before_agent_start`. Return `attachments` in an `input` transform to replace the ordered media. On mixed input, `event.images` contains just the images. Returning only `images` replaces those images and preserves the audio.
+
 Fired when user input is received, after extension commands are checked but before skill and template expansion. The event sees the raw input text, so `/skill:foo` and `/template` are not yet expanded.
 
 **Processing order:**
@@ -1185,7 +1187,7 @@ Fired when user input is received, after extension commands are checked but befo
 ```typescript
 pi.on("input", async (event, ctx) => {
   // event.text - raw input (before skill/template expansion)
-  // event.images - attached images, if any
+  // event.attachments - ordered media when audio is present; event.images - images only
   // event.source - "interactive" (typed), "rpc" (API), or "extension" (via sendUserMessage)
   // event.streamingBehavior - "steer" | "followUp" | undefined
   //   undefined when idle, "steer" for mid-stream interrupts,

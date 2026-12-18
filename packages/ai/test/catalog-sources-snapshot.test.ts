@@ -56,6 +56,47 @@ describe("catalog sources snapshot", () => {
 		expect(generatedProviderIds).toEqual(registeredProviderIds);
 	});
 
+	it("advertises native Gemini and Astra audio without enabling unsupported routes", () => {
+		const { sources } = readCatalogSourcesSnapshot(CATALOG_SOURCES_SNAPSHOT_PATH);
+		const catalogs = buildCatalog(PROVIDERS, sources, true);
+		for (const provider of ["openai", "openai-codex", "cloudflare-ai-gateway", "azure"]) {
+			const { chat } = catalogs[provider];
+			expect(chat.find((model) => model.id === "gpt-6.3-astra")?.input, provider).toContain("audio");
+			expect(chat.find((model) => model.id === "gpt-6.2-astra")?.input, provider).not.toContain("audio");
+		}
+		for (const provider of ["google", "google-vertex", "google-ai-ultra"]) {
+			expect(catalogs[provider].chat.find((model) => model.id === "gemini-4-neon")?.input, provider).toContain(
+				"audio",
+			);
+		}
+		expect(catalogs.google.chat.find((model) => model.id === "gemma-4-31b-it")?.input).not.toContain("audio");
+		for (const { chat, image, classifier } of Object.values(catalogs)) {
+			const completions = chat.filter((model) => model.api === "openai-completions");
+			expect([...image, ...classifier, ...completions].filter((model) => model.input.includes("audio"))).toEqual([]);
+		}
+	});
+
+	it("maps both models.dev audio input forms on Responses, including models not in the snapshot", () => {
+		const { sources } = readCatalogSourcesSnapshot(CATALOG_SOURCES_SNAPSHOT_PATH);
+		const models = sources.modelsDev.openai.models!;
+		const id = "gpt-6.3-astra-healthcare";
+		models[id] = {
+			...models["gpt-6.2-astra-healthcare"],
+			id,
+			modalities: { input: ["text", "audio"], output: ["text"] },
+		};
+		models["gpt-6.3-astra"] = {
+			...models["gpt-6.2-astra"],
+			id: "gpt-6.3-astra",
+			modalities: { input: ["text", "image", "audio/wav"], output: ["text"] },
+		};
+		const { openai, azure } = buildCatalog(PROVIDERS, sources, true);
+		for (const { chat } of [openai, azure]) {
+			expect(chat.find((model) => model.id === id)?.input).toEqual(["text", "audio"]);
+			expect(chat.find((model) => model.id === "gpt-6.3-astra")?.input).toEqual(["text", "image", "audio"]);
+		}
+	});
+
 	it("tracks accessed models.dev keys and trims unreferenced providers", () => {
 		const sources = createMinimalSources({
 			usedA: { models: {} },

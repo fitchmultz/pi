@@ -10,6 +10,7 @@ import type {
 	ImageContent,
 	ImagesContext,
 	ImagesOptions,
+	InputContent,
 	ModelType,
 	ModelTypeMap,
 	TextContent,
@@ -27,6 +28,8 @@ import {
 	createStandbyCodemodeWorker,
 	findToolNamed,
 	loadQuickJSWasm,
+	MAX_OUTPUT_IMAGE_CHARS,
+	MAX_OUTPUT_ITEMS,
 	MAX_STORE_TOTAL_CHARS,
 	parseCodemodeSource,
 	pendingNamespaceOf,
@@ -613,10 +616,33 @@ const DEFAULT_MAX_OUTPUT_TOKENS = 6000;
 /** Characters per token when estimating. */
 const CHARS_PER_TOKEN = 4;
 
-/** Like the script's `text()`: strings as is, other values as compact JSON. */
-function valueText(value: unknown): string {
-	if (typeof value === "string") return value;
-	return JSON.stringify(value) ?? String(value);
+/** Pi displays the sandbox's raw return value like text(), except for a returned audio attachment. */
+function appendReturnValue(output: CodemodeOutputItem[], value: unknown): void {
+	const block = value as ScriptValue;
+	if (block?.type !== "audio") {
+		output.push({ type: "text", text: typeof value === "string" ? value : (JSON.stringify(value) ?? String(value)) });
+		return;
+	}
+	const { data, mimeType, note } = block;
+	const base64 = typeof data === "string" ? data.replace(/\s+/g, "") : "";
+	if (
+		typeof mimeType !== "string" ||
+		!mimeType.startsWith("audio/") ||
+		base64.length % 4 !== 0 ||
+		!/^[A-Za-z0-9+/]+={0,2}$/.test(base64)
+	) {
+		output.push({ type: "text", text: "[Audio omitted: expected base64 data and an audio MIME type.]" });
+		return;
+	}
+	// A return value hasn't passed through the VM's output counters like show() attachments have.
+	const chars = output.reduce((sum, item) => sum + (item.type === "text" ? 0 : item.data.length), base64.length);
+	const caption = typeof note === "string" && note !== "" ? note : undefined;
+	if (chars > MAX_OUTPUT_IMAGE_CHARS || output.length + (caption ? 2 : 1) > MAX_OUTPUT_ITEMS) {
+		output.push({ type: "text", text: "[Audio omitted: script output limit exceeded.]" });
+		return;
+	}
+	if (caption) output.push({ type: "text", text: caption });
+	output.push({ type: "audio", data: base64, mimeType });
 }
 
 /**
@@ -625,13 +651,13 @@ function valueText(value: unknown): string {
  * value), each starts with a `==> text N/M <==` line. `console.*` lines follow all other output in
  * one `<console_output>` block.
  */
-function formatOutput(output: readonly CodemodeOutputItem[]): (TextContent | ImageContent)[] {
+function formatOutput(output: readonly CodemodeOutputItem[]): InputContent[] {
 	const total = output.filter((item) => item.type === "text" && !item.console).length;
-	const items: (TextContent | ImageContent)[] = [];
+	const items: InputContent[] = [];
 	const consoleLines: string[] = [];
 	let index = 0;
 	for (const item of output) {
-		if (item.type === "image") {
+		if (item.type !== "text") {
 			items.push(item);
 		} else if (item.console) {
 			consoleLines.push(item.text);
@@ -651,9 +677,9 @@ function formatOutput(output: readonly CodemodeOutputItem[]): (TextContent | Ima
  * at the last non-empty part, not the joined text: reading the end of a growing concatenation makes
  * V8 copy it on every item, which is quadratic (#10678).
  */
-function joinAdjacentText(items: (TextContent | ImageContent)[]): (TextContent | ImageContent)[] {
+function joinAdjacentText(items: InputContent[]): InputContent[] {
 	if (items.length <= 1) return items;
-	const joined: (TextContent | ImageContent)[] = [];
+	const joined: InputContent[] = [];
 	let parts: string[] = [];
 	let lastPart = "";
 	const flush = () => {
@@ -727,7 +753,7 @@ const IMAGE_EXTENSIONS: Record<string, string> = {
  * image but has no other way to reach its bytes: scripts cannot write files, and `write` only takes
  * text. Images shown more than once are saved once.
  */
-async function saveImages(items: (TextContent | ImageContent)[]): Promise<(TextContent | ImageContent)[]> {
+async function saveImages(items: InputContent[]): Promise<InputContent[]> {
 	const labels = new Map<string, Promise<string>>();
 	const label = async ({ data, mimeType }: ImageContent): Promise<string> => {
 		const bytes = Buffer.from(data, "base64");
@@ -744,7 +770,7 @@ async function saveImages(items: (TextContent | ImageContent)[]): Promise<(TextC
 		}
 	};
 	const result = await Promise.all(
-		items.map(async (item): Promise<(TextContent | ImageContent)[]> => {
+		items.map(async (item): Promise<InputContent[]> => {
 			if (item.type !== "image") return [item];
 			let pending = labels.get(item.data);
 			if (!pending) {
@@ -783,15 +809,13 @@ export function describeSpill(text: string): { lineCount: number; hasLongLine: b
 
 /**
  * Apply the token budget: when the combined text exceeds it, the text items become one
- * item that keeps the start and end of the text, and images follow it. The full text is written to
+ * item that keeps the start and end of the text, and media follow it. The full text is written to
  * a temp file, with a separate file for just the omitted middle.
  */
 async function truncateOutput(
-	items: (TextContent | ImageContent)[],
+	items: InputContent[],
 	maxTokens: number,
-): Promise<
-	{ items: (TextContent | ImageContent)[] } & Pick<CodemodeToolDetails, "fullOutputPath" | "omittedOutputPath">
-> {
+): Promise<{ items: InputContent[] } & Pick<CodemodeToolDetails, "fullOutputPath" | "omittedOutputPath">> {
 	const texts = items.filter((item): item is TextContent => item.type === "text").map((item) => item.text);
 	const combined = texts.join("\n");
 	const budget = maxTokens * CHARS_PER_TOKEN;
@@ -813,7 +837,7 @@ async function truncateOutput(
 			? `\n\n[Full output: ${spilled.path} (${full.hint})]`
 			: `\n\n[Could not save the full output: ${spilled.error}]`;
 	return {
-		items: [{ type: "text", text }, ...items.filter((item) => item.type === "image")],
+		items: [{ type: "text", text }, ...items.filter((item) => item.type !== "text")],
 		...("path" in spilled ? { fullOutputPath: spilled.path } : {}),
 		...("path" in recovery ? { omittedOutputPath: recovery.path } : {}),
 	};
@@ -1183,10 +1207,7 @@ function startScript(
 			if (call.status === "running") calls[index] = { ...call, status: "cancelled" };
 		}
 		const scriptOutput = [...result.output];
-		if (result.ok) {
-			// pi extension: a returned value is appended like text().
-			if (result.value !== undefined) scriptOutput.push({ type: "text", text: valueText(result.value) });
-		}
+		if (result.ok && result.value !== undefined) appendReturnValue(scriptOutput, result.value);
 		const items = formatOutput(scriptOutput);
 		const details = snapshot();
 		if (!result.ok) {
@@ -1205,7 +1226,7 @@ function startScript(
 			joinAdjacentText(items),
 			sourceOptions.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
 		);
-		// After truncation, which joins the text items and moves images after them, so each path stays
+		// After truncation, which joins the text items and moves media after them, so each path stays
 		// next to its image and is never cut.
 		const output = truncated.items.some((item) => item.type === "image")
 			? joinAdjacentText(await saveImages(truncated.items))

@@ -24,7 +24,11 @@ import type {
 	Usage,
 } from "@earendil-works/pi-ai/compat";
 import { completeSimple } from "@earendil-works/pi-ai/compat";
-import { type ContextUsageEstimate, calculateContextTokens } from "@earendil-works/pi-ai/utils/estimate";
+import {
+	type ContextUsageEstimate,
+	calculateContextTokens,
+	estimateInputContentChars,
+} from "@earendil-works/pi-ai/utils/estimate";
 import { convertToLlm } from "../messages.ts";
 import {
 	buildSessionProjection,
@@ -276,24 +280,6 @@ export function shouldCompact(contextTokens: number, contextWindow: number, sett
 // Cut point detection
 // ============================================================================
 
-const ESTIMATED_IMAGE_CHARS = 4800;
-
-function estimateTextAndImageContentChars(content: string | Array<{ type: string; text?: string }>): number {
-	if (typeof content === "string") {
-		return content.length;
-	}
-
-	let chars = 0;
-	for (const block of content) {
-		if (block.type === "text" && block.text) {
-			chars += block.text.length;
-		} else if (block.type === "image") {
-			chars += ESTIMATED_IMAGE_CHARS;
-		}
-	}
-	return chars;
-}
-
 /**
  * Maximum ratio of replay-signature-inclusive tokens to `keepRecentTokens` allowed
  * before compaction moves the cut point forward. Keeps ordinary encrypted reasoning
@@ -330,7 +316,7 @@ function estimateMessageChars(
 	switch (message.role) {
 		case "system": {
 			const system = message as SystemMessage;
-			chars = estimateTextAndImageContentChars(system.content);
+			chars = estimateInputContentChars(system.content);
 			if (system.sections) {
 				for (const section of Object.values(system.sections)) {
 					if (section) chars += section.length;
@@ -349,12 +335,6 @@ function estimateMessageChars(
 					: 0;
 			return Math.ceil(chars / 4) + summaryTokens;
 		}
-		case "user": {
-			chars = estimateTextAndImageContentChars(
-				(message as { content: string | Array<{ type: string; text?: string }> }).content,
-			);
-			return Math.ceil(chars / 4);
-		}
 		case "assistant": {
 			const assistant = message as AssistantMessage;
 			for (const block of assistant.content) {
@@ -371,9 +351,10 @@ function estimateMessageChars(
 			}
 			return Math.ceil(chars / 4);
 		}
+		case "user":
 		case "custom":
 		case "toolResult": {
-			chars = estimateTextAndImageContentChars(message.content);
+			chars = estimateInputContentChars(message.content);
 			return Math.ceil(chars / 4);
 		}
 		case "bashExecution": {

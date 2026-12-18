@@ -338,7 +338,7 @@ describe("MCP tools", () => {
 		const blocks = [
 			{ type: "resource_link" as const, uri: "file:///a", name: "a" },
 			{ type: "resource" as const, resource: { uri: "file:///b", text: "b text" } },
-			{ type: "audio" as const, data: "", mimeType: "audio/wav" },
+			{ type: "audio" as const, data: "YXVk", mimeType: "audio/wav" },
 		];
 		expect(
 			await convertMcpResult("docs", "t", {
@@ -350,7 +350,7 @@ describe("MCP tools", () => {
 			content: [
 				{ type: "text", text: '[Resource file:///a "a"]' },
 				{ type: "text", text: "b text" },
-				{ type: "text", text: "[audio audio/wav omitted]" },
+				{ type: "audio", data: "YXVk", mimeType: "audio/wav" },
 			],
 			details: { server: "docs", tool: "t" },
 			// Scripts get the server's blocks as sent, without `_meta`.
@@ -427,9 +427,9 @@ describe("MCP tools", () => {
 		const lines = Array.from({ length: 3000 }, (_, index) => `line ${index + 1}`);
 		const full = lines.join("\n");
 		const image = { type: "image" as const, data: "AAAA", mimeType: "image/png" };
-		const result = { content: [{ type: "text" as const, text: full }, image] };
+		const audio = { type: "audio" as const, data: "YXVk", mimeType: "audio/wav" };
+		const result = { content: [{ type: "text" as const, text: full }, image, audio] };
 		const converted = await convertMcpResult("docs", "snapshot", result, { saveOutput });
-		expect(converted.content).toHaveLength(2);
 		const text = (converted.content[0] as { text: string }).text;
 		// Codex's format: a header, the start and end of the text, then the file with the full text.
 		expect(text).toMatch(
@@ -440,7 +440,7 @@ describe("MCP tools", () => {
 		expect(text).toMatch(/…\d+ chars truncated…/);
 		expect(text.endsWith("line 3000\n\n[Full output: /tmp/full.txt (read it with offset/limit)]")).toBe(true);
 		expect(Buffer.byteLength(text)).toBeLessThan(21 * 1024);
-		expect(converted.content[1]).toEqual(image);
+		expect(converted.content.slice(1)).toEqual([image, audio]);
 		expect(converted.details).toEqual({ server: "docs", tool: "snapshot", fullOutputPath: "/tmp/full.txt" });
 		expect(saved).toEqual([full]);
 		expect(converted.structuredContent).toEqual(result);

@@ -6,10 +6,11 @@
 
 import { type ChildProcess, spawn } from "node:child_process";
 import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
-import type { ImageContent } from "@earendil-works/pi-ai";
+import type { MediaContent } from "@earendil-works/pi-ai";
 import type { PromptDisposition, QueuedInputDisposition, SessionStats } from "../../core/agent-session.ts";
 import type { BashResult } from "../../core/bash-executor.ts";
 import type { CompactionResult } from "../../core/compaction/index.ts";
+import { promptAttachments } from "../../core/prompt-attachments.ts";
 import type { SessionEntry, SessionTreeNode } from "../../core/session-manager.ts";
 import type { JsonAgentSessionEvent } from "../json-event.ts";
 import { attachJsonlLineReader, serializeJsonLine } from "./jsonl.ts";
@@ -197,26 +198,31 @@ export class RpcClient {
 	 */
 	async prompt(
 		message: string,
-		images?: ImageContent[],
+		attachments?: MediaContent[],
 		streamingBehavior?: "steer" | "followUp",
 	): Promise<PromptDisposition> {
-		const response = await this.send({ type: "prompt", message, images, streamingBehavior });
+		const response = await this.send({
+			type: "prompt",
+			message,
+			...promptAttachments(attachments),
+			streamingBehavior,
+		});
 		return this.getData<{ disposition: PromptDisposition }>(response).disposition;
 	}
 
 	/**
 	 * Queue a steering message to interrupt the agent mid-run.
 	 */
-	async steer(message: string, images?: ImageContent[]): Promise<QueuedInputDisposition> {
-		const response = await this.send({ type: "steer", message, images });
+	async steer(message: string, attachments?: MediaContent[]): Promise<QueuedInputDisposition> {
+		const response = await this.send({ type: "steer", message, ...promptAttachments(attachments) });
 		return this.getData<{ disposition: QueuedInputDisposition }>(response).disposition;
 	}
 
 	/**
 	 * Queue a follow-up message to be processed after the agent finishes.
 	 */
-	async followUp(message: string, images?: ImageContent[]): Promise<QueuedInputDisposition> {
-		const response = await this.send({ type: "follow_up", message, images });
+	async followUp(message: string, attachments?: MediaContent[]): Promise<QueuedInputDisposition> {
+		const response = await this.send({ type: "follow_up", message, ...promptAttachments(attachments) });
 		return this.getData<{ disposition: QueuedInputDisposition }>(response).disposition;
 	}
 
@@ -513,9 +519,13 @@ export class RpcClient {
 	/**
 	 * Send prompt and wait for completion, returning all events.
 	 */
-	async promptAndWait(message: string, images?: ImageContent[], timeout = 60000): Promise<JsonAgentSessionEvent[]> {
+	async promptAndWait(
+		message: string,
+		attachments?: MediaContent[],
+		timeout = 60000,
+	): Promise<JsonAgentSessionEvent[]> {
 		const eventsPromise = this.collectEvents(timeout);
-		await this.prompt(message, images);
+		await this.prompt(message, attachments);
 		return eventsPromise;
 	}
 

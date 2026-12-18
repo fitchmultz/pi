@@ -775,6 +775,33 @@ describe.each(Object.keys(BACKENDS))("%s backend", (name) => {
 			]);
 		});
 
+		it("shows audio from read and MCP as ordered attachments without changing the settled values (PIF-405)", async () => {
+			const audio = { type: "audio", data: "UklGRgAAAABXQVZF", mimeType: "audio/wav" };
+			const file = { ...audio, note: "Read audio file [audio/wav]" };
+			const image = { type: "image", data: PNG, mimeType: "image/png" };
+			const clip = { content: [{ type: "text", text: "clip" }, image, audio], structuredContent: { audio } };
+			const sandbox = createSandbox([
+				{ name: "read", execute: () => file },
+				{ name: "mcp__audio__clip", execute: () => clip },
+			]);
+			const result = await sandbox.execute(
+				'return await show(tools.read({ path: "sample.wav" }), tools.mcp.audio.clip());',
+			);
+			expect(result.output).toEqual([
+				{ type: "text", text: `read {"path":"sample.wav"}\n${file.note}` },
+				audio,
+				{ type: "text", text: "mcp__audio__clip\nclip" },
+				image,
+				audio,
+			]);
+			expect(result.ok && result.value).toEqual([file, clip].map((value) => ({ status: "fulfilled", value })));
+			expect(await sandbox.execute("return await tools.read()")).toMatchObject({
+				ok: true,
+				value: file,
+				output: [],
+			});
+		});
+
 		it("shows a structured image field without changing the settled value or hiding metadata", async () => {
 			const data =
 				"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
@@ -1220,9 +1247,10 @@ describe.each(Object.keys(BACKENDS))("%s backend", (name) => {
 			expect(multi.output.filter((item) => item.type === "image")).toHaveLength(3);
 			expect(multi.output.filter((item) => item.type === "text")).toHaveLength(1);
 
-			// Exceeding MAX_OUTPUT_IMAGE_CHARS fails with an image-specific RangeError even if caught.
+			// Audio and images share MAX_OUTPUT_IMAGE_CHARS, even if the script catches the error.
 			const bigLoop = await sandbox.execute(`
 				const p = "iVBORw0KGgoA" + "A".repeat(4 << 20);
+				await show({ type: "audio", data: "UklGRgAAAABXQVZF" + "A".repeat(4 << 20), mimeType: "audio/wav" });
 				for (;;) { try { image("data:image/png;base64," + p); } catch {} }
 			`);
 			expect(bigLoop).toMatchObject({
@@ -1233,12 +1261,13 @@ describe.each(Object.keys(BACKENDS))("%s backend", (name) => {
 					message: expect.stringContaining("script image output exceeded"),
 				},
 			});
-			const imageChars = bigLoop.output.reduce(
-				(sum, item) => sum + (item.type === "image" ? item.data.length : 0),
+			expect(bigLoop.output[0].type).toBe("audio");
+			const mediaChars = bigLoop.output.reduce(
+				(sum, item) => sum + (item.type === "text" ? 0 : item.data.length),
 				0,
 			);
-			expect(imageChars).toBeLessThanOrEqual(MAX_OUTPUT_IMAGE_CHARS);
-			expect(imageChars).toBeGreaterThan(MAX_OUTPUT_IMAGE_CHARS - (5 << 20));
+			expect(mediaChars).toBeLessThanOrEqual(MAX_OUTPUT_IMAGE_CHARS);
+			expect(mediaChars).toBeGreaterThan(MAX_OUTPUT_IMAGE_CHARS - (5 << 20));
 		});
 
 		it("rejects execute after close", async () => {

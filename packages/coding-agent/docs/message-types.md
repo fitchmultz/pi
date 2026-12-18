@@ -36,6 +36,21 @@ interface ImageContent {
 
 `data` is base64-encoded image data. `mimeType` identifies its media type, such as `image/png` or `image/jpeg`.
 
+### AudioContent
+
+```typescript
+interface AudioContent {
+  type: "audio";
+  data: string;
+  mimeType: string;
+}
+
+type MediaContent = ImageContent | AudioContent;
+type InputContent = TextContent | MediaContent;
+```
+
+Use base64-encoded [audio](usage.md#ask-about-audio) bytes for `data` and a media type such as `audio/wav` for `mimeType`.
+
 ### ThinkingContent
 
 ```typescript
@@ -112,7 +127,7 @@ The leading system message declares the initial prompt and tools. Later system m
 ```typescript
 interface UserMessage {
   role: "user";
-  content: string | (TextContent | ImageContent)[];
+  content: string | InputContent[];
   timestamp: number;
 }
 ```
@@ -180,7 +195,7 @@ interface ToolResultMessage<TDetails = any> {
   role: "toolResult";
   toolCallId: string;
   toolName: string;
-  content: (TextContent | ImageContent)[];
+  content: InputContent[];
   details?: TDetails;
   usage?: Usage;
   nestedCalls?: NestedToolCalls;
@@ -247,7 +262,7 @@ Created when an extension sends a context message.
 interface CustomMessage<T = unknown> {
   role: "custom";
   customType: string;
-  content: string | (TextContent | ImageContent)[];
+  content: string | InputContent[];
   display: boolean;
   details?: T;
   timestamp: number;

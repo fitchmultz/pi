@@ -1,10 +1,10 @@
 import { isUtf8 } from "node:buffer";
 import type { Stats } from "node:fs";
-import type { ImageContent, ModelImageResizeOptions, TextContent } from "@earendil-works/pi-ai";
+import type { ImageContent, InputContent, ModelImageResizeOptions } from "@earendil-works/pi-ai";
 import { type FileHandle, open as fsOpen } from "fs/promises";
 import { type Static, Type } from "typebox";
 import { processImage } from "../../utils/image-process.ts";
-import { detectSupportedImageMimeType } from "../../utils/mime.ts";
+import { detectSupportedAudioMimeType, detectSupportedMediaMimeType, MEDIA_HEADER_BYTES } from "../../utils/mime.ts";
 import { markNormalizedImage } from "../../utils/tool-result-images.ts";
 import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
 import { localMissingPathLookup, withMissingPathHint } from "./missing-path.ts";
@@ -44,8 +44,8 @@ export const readToolSystemPromptContribution = {
 export type ReadToolInput = Static<typeof readSchema>;
 
 /**
- * Result for programmatic callers such as codemode scripts: the text for text files, and an image
- * block for images that codemode's `image()` accepts. `note` is the text that goes with the image,
+ * Result for programmatic callers such as codemode scripts: the text for text files, and a media
+ * block for images and audio. `note` is the text that goes with the attachment,
  * such as resize hints. Property descriptions are left out so the type stays on one line in tool
  * descriptions.
  *
@@ -59,6 +59,7 @@ export type ReadToolInput = Static<typeof readSchema>;
 const readOutputSchema = Type.Union([
 	Type.String(),
 	Type.Object({ type: Type.Literal("image"), data: Type.String(), mimeType: Type.String(), note: Type.String() }),
+	Type.Object({ type: Type.Literal("audio"), data: Type.String(), mimeType: Type.String(), note: Type.String() }),
 ]);
 
 export type ReadToolOutput = Static<typeof readOutputSchema>;
@@ -70,6 +71,8 @@ export interface ReadToolDetails {
 	 * the model gets pi-ai's placeholder per request, so the stored result stays right after a model switch.
 	 */
 	imageUnsupportedByModel?: string;
+	/** Like imageUnsupportedByModel, a display-only warning for the model selected at read time. */
+	audioUnsupportedByModel?: string;
 }
 
 /**
@@ -117,11 +120,11 @@ export interface ReadToolOptions {
 	operations?: ReadOperations;
 }
 
-/** The image block and its note, or the text for text files and images that could not be processed. */
-function toReadOutput(content: (TextContent | ImageContent)[]): ReadToolOutput {
+/** The attachment and its note, or the text for text files and images that could not be processed. */
+function toReadOutput(content: InputContent[]): ReadToolOutput {
 	const text = content.find((block) => block.type === "text")?.text ?? "";
-	const image = content.find((block) => block.type === "image");
-	return image ? { type: "image", data: image.data, mimeType: image.mimeType, note: text } : text;
+	const media = content.find((block) => block.type !== "text");
+	return media ? { ...media, note: text } : text;
 }
 
 /** A final newline terminates the last line; it doesn't create another page to read. */
@@ -501,17 +504,13 @@ class LineScanner {
 	}
 }
 
-type ReadResult = { kind: "image"; mimeType: string; buffer: Buffer } | { kind: "text"; selection: SelectedLines };
+type ReadResult = { kind: "media"; mimeType: string; buffer: Buffer } | { kind: "text"; selection: SelectedLines };
 
-function checkImageSelection(json: ReadJsonOptions | undefined): void {
-	if (json !== undefined) throw new Error("JSON selection is not supported for images. Omit json to read this image.");
-}
-
-function sniffImage(buffer: Buffer, json: ReadJsonOptions | undefined): string | null {
-	// Match detectSupportedImageMimeTypeFromFile's header window, including its animated PNG check.
-	const mimeType = detectSupportedImageMimeType(buffer.subarray(0, 4100));
-	if (mimeType) checkImageSelection(json);
-	return mimeType;
+function checkMediaSelection(mimeType: string | null, json: ReadJsonOptions | undefined): void {
+	if (!mimeType || json === undefined) return;
+	if (mimeType.startsWith("audio/"))
+		throw new Error("JSON selection is not supported for audio. Omit json to read this audio.");
+	throw new Error("JSON selection is not supported for images. Omit json to read this image.");
 }
 
 function checkAbort(signal: AbortSignal | undefined): void {
@@ -529,18 +528,27 @@ async function readCustom(
 ): Promise<ReadResult> {
 	const mimeType = await ops.detectImageMimeType?.(path);
 	if (mimeType) {
-		checkImageSelection(json);
-		return { kind: "image", mimeType, buffer: await ops.readFile(path) };
+		checkMediaSelection(mimeType, json);
+		return { kind: "media", mimeType, buffer: await ops.readFile(path) };
 	}
 	if (json !== undefined) {
-		const formatted = extractReadJson((await ops.readFile(path)).toString("utf8"), json);
+		const bytes = await ops.readFile(path);
+		checkMediaSelection(detectSupportedAudioMimeType(bytes, path), json);
+		const formatted = extractReadJson(bytes.toString("utf8"), json);
 		return { kind: "text", selection: selectJson(formatted, start, limit) };
 	}
-	const select = async (from: number, count?: number) => {
+	const select = async (from: number, count?: number): Promise<ReadResult> => {
 		const scanner = new LineScanner(from, count);
+		let audioType: string | null | undefined;
+		const audio: Buffer[] = [];
+		const scan = (bytes: Buffer, reusable: boolean) => {
+			if (audioType === undefined) audioType = detectSupportedAudioMimeType(bytes, path);
+			if (audioType) audio.push(reusable ? Buffer.from(bytes) : bytes);
+			else scanner.scan(bytes, reusable);
+		};
 		if (ops.createReadStream) {
 			// Coalesce tiny provider chunks and carry any unfinished UTF-8 sequence into the next scan.
-			const buf = Buffer.allocUnsafe(64 * 1024);
+			const buf = Buffer.allocUnsafe(MEDIA_HEADER_BYTES);
 			let used = 0;
 			for await (const chunk of ops.createReadStream(path, { signal })) {
 				checkAbort(signal);
@@ -551,22 +559,25 @@ async function readCustom(
 					offset += length;
 					if (used === buf.length) {
 						const end = completeBytes(buf);
-						scanner.scan(buf.subarray(0, end), true);
+						scan(buf.subarray(0, end), true);
 						buf.copyWithin(0, end);
 						used -= end;
 					}
 				}
 			}
-			scanner.scan(buf.subarray(0, used), false);
+			scan(buf.subarray(0, used), false);
 		} else {
-			scanner.scan(await ops.readFile(path), false);
+			scan(await ops.readFile(path), false);
 		}
-		return scanner.finish();
+		if (audioType)
+			return { kind: "media", mimeType: audioType, buffer: audio.length === 1 ? audio[0] : Buffer.concat(audio) };
+		return { kind: "text", selection: scanner.finish() };
 	};
-	const selection = await select(start, limit);
+	const result = await select(start, limit);
 	checkAbort(signal);
-	const from = resolveStart(selection, start, limit);
-	return { kind: "text", selection: from === start ? selection : await select(from) };
+	if (result.kind === "media") return result;
+	const from = resolveStart(result.selection, start, limit);
+	return from === start ? result : select(from);
 }
 
 /** Read up to the size at open, or until EOF for pipes and files such as /proc entries. */
@@ -692,7 +703,8 @@ async function readLocal(
 			used += n;
 		} while (size !== Infinity && used < buffer.length);
 		if (size > CHUNK_BYTES && used > 0) {
-			mimeType = sniffImage(buffer.subarray(0, used), json);
+			mimeType = detectSupportedMediaMimeType(buffer.subarray(0, used), path);
+			checkMediaSelection(mimeType, json);
 			if (!mimeType && json === undefined) {
 				const scanner = new LineScanner(start, limit, undefined, checkpoints);
 				let selection = await readChunks(handle, size, scanner, buffer, used, signal);
@@ -704,7 +716,7 @@ async function readLocal(
 				}
 				return { kind: "text", selection };
 			}
-			// Image processing and JSON selection both require the whole document.
+			// Attachments and JSON selection both require the whole document.
 			const parts = [buffer.subarray(0, used)];
 			while (used < size) {
 				const part = Buffer.allocUnsafe(Math.min(CHUNK_BYTES, size - used));
@@ -721,8 +733,11 @@ async function readLocal(
 		await handle.close();
 	}
 	checkAbort(signal);
-	if (mimeType === undefined) mimeType = sniffImage(buffer, json);
-	if (mimeType) return { kind: "image", mimeType, buffer };
+	if (mimeType === undefined) {
+		mimeType = detectSupportedMediaMimeType(buffer, path);
+		checkMediaSelection(mimeType, json);
+	}
+	if (mimeType) return { kind: "media", mimeType, buffer };
 	if (json !== undefined) {
 		return { kind: "text", selection: selectJson(extractReadJson(buffer.toString("utf8"), json), start, limit) };
 	}
@@ -754,7 +769,7 @@ export function createReadToolDefinition(
 	return {
 		name: "read",
 		label: "read",
-		description: `Read text or attach an image (jpg, png, gif, webp, bmp). Text pages show up to ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024} KiB, with a [Showing ...] notice when capped. Use offset to continue. In codemode, omit limit to get the full text from offset to the end when it fits in ${STRUCTURED_MAX_BYTES / (1024 * 1024)} MiB. Setting limit (even ${DEFAULT_MAX_LINES}) returns a page. Use json.path/json.fields to select a JSON/JSONC subtree or object fields; the same rules apply to the formatted selection.`,
+		description: `Read text or attach an image (jpg, png, gif, webp, bmp) or audio (wav, mp3, m4a, ogg, webm, flac, aiff, aac). Text pages show up to ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024} KiB, with a [Showing ...] notice when capped. Use offset to continue. In codemode, omit limit to get the full text from offset to the end when it fits in ${STRUCTURED_MAX_BYTES / (1024 * 1024)} MiB. Setting limit (even ${DEFAULT_MAX_LINES}) returns a page. Use json.path/json.fields to select a JSON/JSONC subtree or object fields; the same rules apply to the formatted selection.`,
 		promptSnippet: readToolSystemPromptContribution.snippet,
 		promptGuidelines: [...readToolSystemPromptContribution.guidelines],
 		parameters: readSchema,
@@ -774,7 +789,8 @@ export function createReadToolDefinition(
 			}
 			// Set for a read whose programmatic result is more than its page: see readOutputSchema.
 			let uncutText: string | undefined;
-			return new Promise<{ content: (TextContent | ImageContent)[]; details: ReadToolDetails | undefined }>(
+			return new Promise<{ content: InputContent[]; details: ReadToolDetails | undefined }>(
+				// Reject immediately even when a custom file operation ignores the abort signal.
 				(resolve, reject) => {
 					if (signal?.aborted) {
 						reject(new Error("Operation aborted"));
@@ -800,9 +816,17 @@ export function createReadToolDefinition(
 								? await readCustom(ops, absolutePath, offset - 1, limit, json, signal)
 								: await readLocal(absolutePath, offset - 1, limit, json, signal);
 							if (aborted) return;
-							let content: (TextContent | ImageContent)[];
+							let content: InputContent[];
 							let details: ReadToolDetails | undefined;
-							if (result.kind === "image") {
+							if (result.kind === "media" && result.mimeType.startsWith("audio/")) {
+								content = [
+									{ type: "text", text: `Read audio file [${result.mimeType}]` },
+									{ type: "audio", data: result.buffer.toString("base64"), mimeType: result.mimeType },
+								];
+								if (ctx?.model && !ctx.model.input.includes("audio")) {
+									details = { audioUnsupportedByModel: ctx.model.id };
+								}
+							} else if (result.kind === "media") {
 								const { buffer, mimeType } = result;
 								const resizeOptions = ctx?.model?.inputLimits?.images?.resize ?? fallbackResizeOptions;
 								const processed = await processImage(buffer, mimeType, {

@@ -200,6 +200,51 @@ describe("fitContextImagesToRequestLimit", () => {
 	const img2 = makeNoisyPngBase64(320, 200, 2);
 	const img3 = makeNoisyPngBase64(320, 200, 3);
 
+	it("budgets audio bytes oldest first without applying image count or resize limits to audio", async () => {
+		const audio = { type: "audio" as const, data: Buffer.alloc(3000).toString("base64"), mimeType: "audio/wav" };
+		const model = makeModel({
+			input: ["text", "audio"],
+			inputLimits: { maxRequestBytes: 5000 },
+		});
+		const context = normalizeContext({
+			messages: [
+				{ role: "user", timestamp: 1, content: [audio] },
+				{ ...toolResultWithImage("call", img1), content: [audio] },
+			],
+		});
+		const cache = createRequestImageFitCache();
+		const fitted = await fitContextImagesToRequestLimit(model, context, cache);
+		expect(fitted.messages[0].content).toEqual([
+			{ type: "text", text: "[Audio omitted: exceeds model request size limit.]" },
+		]);
+		expect(fitted.messages[1].content).toEqual([audio]);
+		expect(context.messages[0].content).toEqual([audio]);
+		const mixed = normalizeContext({
+			messages: [{ role: "user", timestamp: 1, content: [audio, imagePart("YWJj"), audio] }],
+		});
+		const mixedModel = makeModel({
+			input: ["text", "image", "audio"],
+			inputLimits: { maxRequestBytes: 9000, images: { maxPerMessage: 1, maxPerRequest: 1, maxBase64Bytes: 4 } },
+		});
+		expect(await fitContextImagesToRequestLimit(mixedModel, mixed, cache)).toBe(mixed);
+		expect(cache.size).toBe(0);
+	});
+
+	it("projects unsupported audio before sizing images and preserves the original for a model switch", async () => {
+		const audio = { type: "audio" as const, data: Buffer.alloc(3000).toString("base64"), mimeType: "audio/wav" };
+		const image = imagePart("YWJj");
+		const context = normalizeContext({
+			messages: [{ role: "user", timestamp: 1, content: [audio, image] }],
+		});
+		const model = makeModel({ inputLimits: { maxRequestBytes: 500 } });
+		const fitted = await fitContextImagesToRequestLimit(model, context);
+		expect(fitted.messages[0].content).toEqual([
+			{ type: "text", text: "(audio omitted: model does not support audio)" },
+			image,
+		]);
+		expect(context.messages[0].content).toEqual([audio, image]);
+	});
+
 	it("returns the exact same context untouched when request fits inside maxRequestBytes (even with large local toolResult details)", async () => {
 		const model = makeModel({
 			inputLimits: { maxRequestBytes: img1.length * 4, images: { maxPerRequest: 10 } },

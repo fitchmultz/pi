@@ -77,6 +77,54 @@ function buildEmptyToolResult(toolCallId: string, timestamp: number, text = ""):
 }
 
 describe("openai-completions convertMessages", () => {
+	it("PIF-405: sends WAV and MP3 as user parts, including after tools, without relabeling other formats", () => {
+		const { compat: _compat, ...baseModel } = getModel("openai", "gpt-4o-mini");
+		const model: Model<"openai-completions"> = {
+			...baseModel,
+			id: "gpt-audio-1.5",
+			api: "openai-completions",
+			input: ["text", "audio"],
+		};
+		const context = normalizeContext({
+			messages: [
+				{
+					role: "user",
+					content: [
+						{ type: "audio", mimeType: "audio/mp4", data: "YQ==" },
+						{ type: "audio", mimeType: "audio/mpeg", data: "Yg==" },
+					],
+					timestamp: 1,
+				},
+				{
+					role: "assistant",
+					content: [{ type: "toolCall", id: "clip", name: "read", arguments: {} }],
+					api: model.api,
+					provider: model.provider,
+					model: model.id,
+					usage: emptyUsage,
+					stopReason: "toolUse",
+					timestamp: 2,
+				},
+				{ ...buildToolResult("clip", 3), content: [{ type: "audio", mimeType: "audio/x-wav", data: "Yw==" }] },
+			],
+		});
+		expect(convertMessages(model, context, compat)).toMatchObject([
+			{
+				role: "user",
+				content: [
+					{ type: "text", text: expect.stringContaining("audio omitted") },
+					{ type: "input_audio", input_audio: { format: "mp3", data: "Yg==" } },
+				],
+			},
+			{ role: "assistant" },
+			{ role: "tool", tool_call_id: "clip", content: "(see attached audio)" },
+			{
+				role: "user",
+				content: [{ type: "text" }, { type: "input_audio", input_audio: { format: "wav", data: "Yw==" } }],
+			},
+		]);
+	});
+
 	// Regression test for https://github.com/earendil-works/pi/issues/9797
 	it("omits empty text parts from user messages with images", () => {
 		const { compat: _compat, ...baseModel } = getModel("openai", "gpt-4o-mini");
