@@ -20,7 +20,7 @@
 // plugin's folder, whose facets' relative imports outside it (a repository's shared code) are read for the facets'
 // rule too.
 
-import { existsSync, readdirSync, realpathSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -52,6 +52,7 @@ import {
 } from "typescript/ast/is";
 import { serverFS } from "typescript/fs";
 import { API } from "typescript/sync";
+import { termuxCompiler } from "../../../scripts/termux-compiler.ts";
 
 // The API takes every file system callback or a sentinel for it; the ones not served from memory read the disk.
 const OS_FILE_SYSTEM = {
@@ -134,8 +135,7 @@ function parsed<T>(files: readonly string[], check: (sourceOf: (file: string) =>
 	});
 	const api = new API({
 		cwd: FOLDERS[0]!,
-		// TypeScript has no Android package; the Termux installer links the native compiler here.
-		tsserverPath: process.platform === "android" ? realpathSync(join(P4, "../../node_modules/.bin/tsc")) : undefined,
+		tsserverPath: termuxCompiler,
 		fs: {
 			...OS_FILE_SYSTEM,
 			fileExists: (name) => (resolve(name) === config ? true : serverFS.useOS),

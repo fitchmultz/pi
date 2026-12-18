@@ -7,6 +7,7 @@
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
+import { termuxCompiler } from "./termux-compiler.ts";
 
 // typescript's exports leave out its bin: found through its package.json, which they include.
 const require = createRequire(import.meta.url);
@@ -56,10 +57,9 @@ process.exit(failed.length === 0 ? 0 : 1);
 function run(name, cwd, args) {
 	const started = performance.now();
 	return new Promise((done) => {
-		// On Termux the installer points .bin/tsc at the prepared compiler; the npm launcher has no Android binary.
 		const options = { cwd, stdio: ["ignore", "pipe", "pipe"] };
-		const child = process.platform === "android" && args[0] === TSC
-			? spawn(join(ROOT, "node_modules/.bin/tsc"), args.slice(1), options)
+		const child = termuxCompiler && args[0] === TSC
+			? spawn(termuxCompiler, args.slice(1), options)
 			: spawn(process.execPath, args, options);
 		const output = [];
 		child.stdout.on("data", (chunk) => output.push(chunk));

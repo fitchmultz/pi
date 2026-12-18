@@ -1,7 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { relative, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { SyntaxKind } from "typescript/ast";
 import {
 	isCallExpression,
@@ -13,6 +12,7 @@ import {
 	isStringLiteral,
 } from "typescript/ast/is";
 import { API } from "typescript/sync";
+import { termuxCompiler } from "./termux-compiler.ts";
 
 // Candidates: tracked and untracked .ts files (.gitignore respected, declaration files left out) whose text has a
 // relative specifier ending in .js anywhere. Only those are parsed: parsing every file took seconds; the parse then
@@ -45,11 +45,7 @@ if (files.length === 0) process.exit(0);
 const failures = [];
 
 // Each candidate parsed on its own: only its syntax is walked, so no project or program is needed.
-const api = new API({
-	cwd: process.cwd(),
-	tsserverPath: process.platform === "android"
-		? realpathSync(fileURLToPath(new URL("../node_modules/.bin/tsc", import.meta.url))) : undefined,
-});
+const api = new API({ cwd: process.cwd(), tsserverPath: termuxCompiler });
 
 try {
 	for (const file of files.sort()) {

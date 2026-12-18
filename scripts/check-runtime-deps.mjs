@@ -1,9 +1,8 @@
 #!/usr/bin/env node
 
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { isBuiltin } from "node:module";
 import { isAbsolute, join, relative, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { SyntaxKind } from "typescript/ast";
 import {
 	isCallExpression,
@@ -19,6 +18,7 @@ import {
 import { serverFS } from "typescript/fs";
 import { API } from "typescript/sync";
 import { getPublicWorkspacePackages } from "./release-packages.mjs";
+import { termuxCompiler } from "./termux-compiler.ts";
 
 // The API takes every file system callback or a sentinel for it; the ones not served from memory read the disk.
 const OS_FILE_SYSTEM = {
@@ -117,8 +117,7 @@ const fallbackConfigs = new Set(
 );
 const api = new API({
 	cwd: process.cwd(),
-	tsserverPath: process.platform === "android"
-		? realpathSync(fileURLToPath(new URL("../node_modules/.bin/tsc", import.meta.url))) : undefined,
+	tsserverPath: termuxCompiler,
 	fs: {
 		...OS_FILE_SYSTEM,
 		fileExists: (fileName) => (fallbackConfigs.has(resolve(fileName)) ? true : serverFS.useOS),

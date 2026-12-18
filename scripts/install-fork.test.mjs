@@ -15,7 +15,7 @@ import { lockForkSelector } from "../packages/coding-agent/src/utils/fork-releas
 import { smokeTestCodingAgent } from "./coding-agent-smoke.mjs";
 import { produceArtifactSet } from "./package-artifacts.mjs";
 import {
-	activateRelease, installFrozenConsumer, installRelease, isolatedEnvironment, main, prepareTermuxCompiler, pruneReleases, releaseIdentity, resolveBuildTools,
+	activateRelease, installBuildDependencies, installFrozenConsumer, installRelease, isolatedEnvironment, main, prepareTermuxCompiler, pruneReleases, releaseIdentity, resolveBuildTools,
 } from "./install-fork.mjs";
 
 const name = "@earendil-works/pi-coding-agent";
@@ -29,6 +29,7 @@ test("runs the installer CLI through a symlinked path", (t) => {
 	symlinkSync(fileURLToPath(new URL("./install-fork.mjs", import.meta.url)), entry);
 	const output = execFileSync(tools.node, [entry, "--help"], { env: f.env, encoding: "utf8" });
 	assert.match(output, /Usage: node scripts\/install-fork\.mjs/);
+	assert.match(output, /Termux x64.*Go >=1\.27/);
 	assert.match(output, /termux-compiler\/<key>\/tsc/);
 });
 
@@ -794,13 +795,13 @@ test("Termux isolation rejects missing PREFIX or Bash before running npm", (t) =
 	}
 });
 
-function makeTermuxCompilerLock(f, { id, version, gitHead, blocked }) {
-	const name = `@typescript/typescript-linux-${process.arch}`;
+function makeTermuxCompilerLock(f, { id, version, gitHead, blocked, os = "linux", arch = process.arch }) {
+	const name = `@typescript/typescript-${os}-${arch}`;
 	const sourceRoot = join(f.root, `compiler-pkg-${id}`);
 	const directory = join(sourceRoot, "packages/compiler");
 	mkdirSync(join(directory, "lib"), { recursive: true });
 	writeFileSync(join(directory, "package.json"), JSON.stringify({
-		name, version, gitHead, os: ["linux"], cpu: [process.arch],
+		name, version, gitHead, os: [os], cpu: [arch],
 		scripts: { postinstall: "node -e 'process.exit(27)'" },
 	}));
 	writeFileSync(join(directory, "lib/tsc"), blocked
@@ -815,12 +816,35 @@ function makeTermuxCompilerLock(f, { id, version, gitHead, blocked }) {
 		lockfileVersion: 3,
 		packages: {
 			[`node_modules/${name}`]: {
-				version, resolved: `file:${tarball}`, optional: true, os: ["linux"], cpu: [process.arch],
+				version, resolved: `file:${tarball}`, optional: true, os: [os], cpu: [arch],
 				integrity: `sha512-${createHash("sha512").update(readFileSync(tarball)).digest("base64")}`,
 			},
 		},
 	});
 }
+
+test("Termux arm64 installs the locked Android compiler without the Linux workaround", (t) => {
+	const f = fixture(t);
+	const source = join(f.root, "source");
+	mkdirSync(source);
+	const lock = JSON.parse(makeTermuxCompilerLock(f, { id: "android", version: "1.2.3", os: "android", arch: "arm64" }));
+	const name = "@typescript/typescript-android-arm64";
+	const manifest = { private: true, optionalDependencies: { [name]: "1.2.3" } };
+	lock.packages[""] = manifest;
+	writeFileSync(join(source, "package.json"), JSON.stringify(manifest));
+	writeFileSync(join(source, "package-lock.json"), JSON.stringify(lock));
+	for (const [property, value] of Object.entries({ platform: "android", arch: "arm64" })) {
+		const original = Object.getOwnPropertyDescriptor(process, property);
+		t.after(() => Object.defineProperty(process, property, original));
+		Object.defineProperty(process, property, { value, configurable: true });
+	}
+	const env = { ...f.env, npm_config_offline: "true", npm_config_os: "android", npm_config_cpu: "arm64", npm_config_omit: "optional" };
+	installBuildDependencies(source, tools, env, f.cache);
+	const binary = join(source, "node_modules", name, "lib/tsc");
+	assert.equal(execFileSync(binary, ["--version"], { env, encoding: "utf8" }).trim(), "Version 1.2.3");
+	assert.equal(existsSync(join(source, "node_modules/.termux-compiler")), false);
+	assert.equal(existsSync(join(f.cache, "termux-compiler")), false);
+});
 
 function prepareTermuxWorkdir(workdir, lock) {
 	mkdirSync(join(workdir, "node_modules/.bin"), { recursive: true });
@@ -845,42 +869,37 @@ test("Termux compiler refuses a nonprivate cache directory without changing its 
 
 for (const blocked of [false, true]) {
 	test(`Termux compiler preserves frozen inputs without scripts, caches rebuilds and allows cleanup (${blocked ? "fanotify rebuild" : "published artifact"})`, {
-		skip: blocked && process.platform === "darwin",
+		skip: blocked && process.platform === "darwin" && spawnSync("go", ["version"]).status !== 0,
 	}, (t) => {
 		const f = fixture(t);
 		let gitHead = "a".repeat(40);
 		let secondGitHead;
-		let originalWatcher;
-		let watcher;
 		if (blocked) {
 			const module = join(f.root, "go-source");
-			mkdirSync(join(module, "cmd/tsgo"), { recursive: true });
-			mkdirSync(join(module, "internal/fswatch"), { recursive: true });
-			writeFileSync(join(module, "go.mod"), "module github.com/microsoft/typescript-go\n\ngo 1.21\n");
-			watcher = join(module, "internal/fswatch/fanotify_linux.go");
-			originalWatcher = "package fswatch\n\nfunc init() { fanotifyAvailable() }\n\nfunc fanotifyAvailable() bool {\n\tpanic(\"forbidden fanotify probe\")\n}\n";
-			writeFileSync(watcher, originalWatcher);
-			const mainGo = join(module, "cmd/tsgo/main.go");
+			const modulePath = "github.com/microsoft/TypeScript/tsc";
+			mkdirSync(join(module, "cmd/tsc"), { recursive: true });
+			writeFileSync(join(module, "go.mod"), `module ${modulePath}\n\ngo 1.21\n`);
+			const mainGo = join(module, "cmd/tsc/main.go");
 			const writeMain = (version) => writeFileSync(mainGo, `package main
-import ("fmt"; _ "github.com/microsoft/typescript-go/internal/fswatch")
+import "fmt"
 func main() { fmt.Println(${JSON.stringify(`Version ${version}`)}) }
 `);
 			const git = (args) => execFileSync("git", args, { cwd: module, env: f.env, encoding: "utf8" }).trim();
 			git(["init", "--quiet"]);
 			// A file proxy lets real Go own cache permissions and checksum verification offline.
 			const proxy = join(f.root, "proxy");
-			const versions = join(proxy, "github.com/microsoft/typescript-go/@v");
+			const versions = join(proxy, "github.com/microsoft/!type!script/tsc/@v");
 			mkdirSync(versions, { recursive: true });
 			const publishCommit = (version, timestamp) => {
 				writeMain(version);
-				git(["add", "go.mod", "cmd", "internal"]);
+				git(["add", "go.mod", "cmd"]);
 				git(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "-m", `compiler fixture ${version}`]);
 				const head = git(["rev-parse", "HEAD"]);
 				const pseudo = `v0.0.0-${timestamp}-${head.slice(0, 12)}`;
 				const info = JSON.stringify({ Version: pseudo, Time: "2026-01-01T00:00:00Z", Origin: { Hash: head } });
 				for (const query of [head, pseudo]) writeFileSync(join(versions, `${query}.info`), info);
 				writeFileSync(join(versions, `${pseudo}.mod`), readFileSync(join(module, "go.mod")));
-				git(["archive", "--format=zip", `--prefix=github.com/microsoft/typescript-go@${pseudo}/`, "--output", join(versions, `${pseudo}.zip`), "HEAD"]);
+				git(["archive", "--format=zip", `--prefix=${modulePath}@${pseudo}/`, "--output", join(versions, `${pseudo}.zip`), "HEAD"]);
 				return head;
 			};
 			gitHead = publishCommit("1.2.3", "20260101000000");
@@ -904,7 +923,6 @@ func main() { fmt.Println(${JSON.stringify(`Version ${version}`)}) }
 		if (!blocked) {
 			assert.equal(existsSync(compilerCache), false);
 		} else {
-			assert.equal(readFileSync(watcher, "utf8"), originalWatcher);
 			assert.equal(statSync(compilerCache).mode & 0o777, 0o700);
 			const cachedEntries = readdirSync(compilerCache);
 			assert.equal(cachedEntries.length, 1);

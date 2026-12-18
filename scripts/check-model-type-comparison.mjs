@@ -4,11 +4,11 @@
 // or a call on the right is caught without running a syntax plugin over the whole repository.
 // Usage: node scripts/check-model-type-comparison.mjs
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { isBinaryExpression, isEqualityOperator, isPropertyAccessExpression, isStringLiteral } from "typescript/ast/is";
 import { API } from "typescript/sync";
+import { termuxCompiler } from "./termux-compiler.ts";
 
 const FILES = [
 	"scripts/model-catalog-protocol.ts",
@@ -39,11 +39,7 @@ const files = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--
 	.filter((file) => file !== "" && !SKIPPED.test(file) && existsSync(file));
 
 const found = [];
-const api = new API({
-	cwd: process.cwd(),
-	tsserverPath: process.platform === "android"
-		? realpathSync(fileURLToPath(new URL("../node_modules/.bin/tsc", import.meta.url))) : undefined,
-});
+const api = new API({ cwd: process.cwd(), tsserverPath: termuxCompiler });
 try {
 	for (const file of files) {
 		const text = readFileSync(file, "utf8");

@@ -3,7 +3,7 @@
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
-	chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync,
+	chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync,
 	renameSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import { findPackageJSON } from "node:module";
@@ -20,12 +20,9 @@ import { produceArtifactSet } from "./package-artifacts.mjs";
 
 const receiptFile = "fork-release.json";
 const restartWorker = "dist/bundle/cli-worker.js";
-const termuxCompilerModule = "github.com/microsoft/typescript-go";
-const termuxCompilerWatcherPath = "internal/fswatch/fanotify_linux.go";
-const termuxCompilerPatchPattern = /func fanotifyAvailable\(\) bool \{[\s\S]*?\n\}/;
-const termuxCompilerPatchReplacement = "func fanotifyAvailable() bool {\n\treturn false\n}";
+const termuxCompilerModule = "github.com/microsoft/TypeScript/tsc";
 const termuxCompilerBuildArgs = ["build", "-mod=readonly", "-buildvcs=false", "-trimpath", "-tags=noembed"];
-const termuxCompilerTarget = "./cmd/tsgo";
+const termuxCompilerTarget = "./cmd/tsc";
 
 function run(command, args, options = {}) {
 	console.log(`$ ${[command, ...args].join(" ")}`);
@@ -100,9 +97,6 @@ function termuxCompilerCacheSpec({ version, gitHead, goEnv }) {
 		goos: goEnv.GOOS,
 		goarch: goEnv.GOARCH,
 		cgoEnabled: goEnv.CGO_ENABLED,
-		watcherPath: termuxCompilerWatcherPath,
-		patchPattern: termuxCompilerPatchPattern.source,
-		patchReplacement: termuxCompilerPatchReplacement,
 		buildArgs: termuxCompilerBuildArgs,
 		target: termuxCompilerTarget,
 	})).digest("hex").slice(0, 16);
@@ -177,8 +171,13 @@ function saveCachedTermuxCompiler(compilerCacheRoot, cacheKey, binary) {
 	}
 }
 
+export function installBuildDependencies(source, tools, env, cacheDir) {
+	run(tools.node, [tools.npm, "ci", "--ignore-scripts", "--include=optional", "--no-audit", "--no-fund"], { cwd: source, env });
+	// TypeScript ships an Android arm64 compiler, but no Android x64 package.
+	if (process.platform === "android" && process.arch === "x64") prepareTermuxCompiler(source, tools, env, cacheDir);
+}
+
 export function prepareTermuxCompiler(source, tools, env, cacheDir) {
-	// TypeScript 7 has no Android package. Use the lockfile-pinned Linux compiler.
 	const name = `@typescript/typescript-linux-${process.arch}`;
 	const key = `node_modules/${name}`;
 	const locked = JSON.parse(readFileSync(join(source, "package-lock.json"), "utf8")).packages[key];
@@ -202,7 +201,7 @@ export function prepareTermuxCompiler(source, tools, env, cacheDir) {
 		if (!/^[a-f0-9]{40}$/.test(gitHead ?? "")) throw new Error("Missing pinned TypeScript source commit");
 		const goEnv = {
 			...env,
-			GOOS: process.platform === "android" ? "android" : "linux",
+			GOOS: process.platform,
 			GOARCH: process.arch === "x64" ? "amd64" : process.arch,
 			CGO_ENABLED: process.platform === "android" && process.arch === "x64" ? "1" : "0",
 			GOTOOLCHAIN: "local", GOWORK: "off", GOFLAGS: "-modcacherw",
@@ -221,26 +220,17 @@ export function prepareTermuxCompiler(source, tools, env, cacheDir) {
 			console.log("Android blocked the compiler's fanotify probe; reusing cached Termux compiler.");
 			replaceFileAtomically(cachedBinary, binary, 0o755);
 		} else {
-			console.log("Android blocked the compiler's fanotify probe; rebuilding the pinned source (requires Go >=1.26).");
+			console.log("Android blocked the compiler's fanotify probe; rebuilding the pinned source (requires Go >=1.27).");
 			const downloaded = JSON.parse(run("go", ["mod", "download", "-json", `${termuxCompilerModule}@${gitHead}`], {
 				cwd: directory, env: goEnv, stdio: "pipe",
 			}));
 			if (downloaded.Origin?.Hash !== gitHead || !downloaded.Sum || !downloaded.Dir) {
 				throw new Error("Downloaded TypeScript source does not match the pinned commit");
 			}
-			const buildSource = join(directory, "source");
-			rmSync(buildSource, { recursive: true, force: true });
-			cpSync(downloaded.Dir, buildSource, { recursive: true });
-			const watcher = join(buildSource, termuxCompilerWatcherPath);
-			const contents = readFileSync(watcher, "utf8");
-			const patched = contents.replace(termuxCompilerPatchPattern, termuxCompilerPatchReplacement);
-			if (patched === contents) throw new Error("Cannot disable the compiler's fanotify probe");
-			// ponytail: build-only compiler uses inotify; use an official Android artifact when published.
-			chmodSync(watcher, 0o644);
-			writeFileSync(watcher, patched);
+			// The Android build skips fanotify in the compiler itself.
 			const compiled = join(directory, "tsc");
 			run("go", [...termuxCompilerBuildArgs, "-o", compiled, termuxCompilerTarget], {
-				cwd: buildSource, env: goEnv,
+				cwd: downloaded.Dir, env: goEnv,
 			});
 			renameSync(compiled, binary);
 		}
@@ -500,8 +490,8 @@ model-data snapshot using create-source-archive.sh and build:offline. An optiona
 --source-archive with its adjacent source.commit reuses an already frozen input.
 No fetch or model generation. npm may download frozen dependencies. Requires macOS,
 Linux or Termux, Node 22.23.5+ (22.x), 24.22.3+ (24.x), or >=26.13.1 with npm
-installed alongside it, Git, bash, tar, gzip, and tmux. Termux also needs Go >=1.26
-when Android blocks the compiler's fanotify probe and no cached compiler matches.
+installed alongside it, Git, bash, tar, gzip, and tmux. Termux x64 needs Go >=1.27
+and clang when Android blocks the compiler's fanotify probe and no cache matches.
 
 --source-archive <file> Use a frozen source archive and adjacent source.commit
 --stage                 Build/install/validate without changing the selector
@@ -516,7 +506,7 @@ when Android blocks the compiler's fanotify probe and no cached compiler matches
 --cache-dir <directory> Private cache state shared by builds. Default: ~/.cache/pi-fork
                         npm-cache/ holds integrity-checked packages; npm-logs/<attempt>/
                         keeps a failed build's npm debug logs; termux-compiler/<key>/tsc
-                        caches a rebuilt Termux TypeScript compiler. Remove any of them
+                        caches a rebuilt Termux x64 compiler. Remove any of them
                         when no update or installation is running.
 -h, --help              Show this help
 
@@ -631,8 +621,7 @@ export async function main(args = process.argv.slice(2), repoRoot = resolve(dirn
 			copyFileSync(archive, join(directory, "source.tar.gz"));
 			writeFileSync(join(directory, "source.commit"), `${commit}\n`);
 			run("tmux", ["-V"], { env }); // Missing tmux must fail, not silently skip the acceptance tests.
-			run(tools.node, [tools.npm, "ci", "--ignore-scripts", "--no-audit", "--no-fund"], { cwd: source, env });
-			if (process.platform === "android") prepareTermuxCompiler(source, tools, env, cacheDir);
+			installBuildDependencies(source, tools, env, cacheDir);
 			run(tools.node, [tools.npm, "run", "build:offline"], { cwd: source, env });
 			const artifactSet = produceArtifactSet({
 				repoRoot: source, outDir: join(directory, "artifacts"), build: false,
