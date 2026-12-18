@@ -3504,6 +3504,90 @@ describe("Google Interactions stored result recovery", () => {
 		interaction: { id: "fg", status: "in_progress" },
 	};
 
+	it("confirms a closed signed thought and tool once when GET splits the streamed summary", async () => {
+		const thought: Interactions.ThoughtStep = {
+			type: "thought",
+			signature: "signed",
+			summary: [
+				{ type: "text", text: "Checking " },
+				{ type: "text", text: "the result" },
+			],
+		};
+		const call: Interactions.FunctionCallStep = {
+			type: "function_call",
+			id: "edit",
+			name: tool.name,
+			arguments: { region: "west" },
+		};
+		const { fetch, requests } = stub(
+			sse(
+				created,
+				begin(0, { type: "thought" }),
+				delta(0, { type: "thought_summary", content: { type: "text", text: "Checking the " } }),
+				delta(0, { type: "thought_summary", content: { type: "text", text: "result" } }),
+				delta(0, { type: "thought_signature", signature: "signed" }),
+				end(0),
+				begin(1, call),
+				end(1),
+			),
+			Response.json({ id: "fg", status: "requires_action", steps: [thought, call] }),
+		);
+		const events = send(fetch, [initial]);
+		const received = [];
+		for await (const event of events) received.push(event.type);
+		const result = await events.result();
+		expect(result.stopReason).toBe("toolUse");
+		expect(result.googleInteractionsReplay?.steps).toEqual([thought, call]);
+		expect(result.content).toEqual([
+			{ type: "thinking", thinking: "Checking the result", thinkingSignature: "signed" },
+			{ type: "toolCall", id: call.id, name: call.name, arguments: call.arguments },
+		]);
+		expect(received).toEqual([
+			"start",
+			"thinking_start",
+			"thinking_delta",
+			"thinking_delta",
+			"thinking_end",
+			"toolcall_start",
+			"toolcall_end",
+			"done",
+		]);
+		expect(requests.map((request) => request.method)).toEqual(["POST", "GET"]);
+	});
+
+	it.each(["text", "metadata", "image", "signature"])("rejects a stored thought with different %s", async (change) => {
+		const { fetch, requests } = stub(
+			sse(
+				created,
+				begin(0, { type: "thought", signature: "signed", summary: [{ type: "text", text: "one two" }] }),
+				end(0),
+			),
+			Response.json({
+				id: "fg",
+				status: "completed",
+				steps: [
+					{
+						type: "thought",
+						signature: change === "signature" ? "other" : "signed",
+						summary: [
+							{ type: "text", text: "one " },
+							...(change === "image" ? [{ type: "image", data: imageData, mime_type: "image/png" }] : []),
+							{
+								type: "text",
+								text: change === "text" ? "too" : "two",
+								...(change === "metadata" && { annotations: [] }),
+							},
+						],
+					},
+				],
+			}),
+		);
+		const result = await send(fetch, [initial]).result();
+		expect(isRetryableAssistantError(result)).toBe(true);
+		expect(result.googleInteractionsReplay).toBeUndefined();
+		expect(requests).toHaveLength(2);
+	});
+
 	it("recovers the missing suffix and terminal usage from the same job, even when the first GET arrives too early", async () => {
 		const notReady = rejection(500, "Result not ready");
 		notReady.headers.set("retry-after", "0");
@@ -3514,7 +3598,15 @@ describe("Google Interactions stored result recovery", () => {
 				id: "fg",
 				status: "completed",
 				usage: billedUsage,
-				steps: [{ type: "model_output", content: [{ type: "text", text: "first last" }] }],
+				steps: [
+					{
+						type: "model_output",
+						content: [
+							{ type: "text", text: "fir" },
+							{ type: "text", text: "st last" },
+						],
+					},
+				],
 			}),
 			answer("following"),
 		);
@@ -3589,7 +3681,10 @@ describe("Google Interactions stored result recovery", () => {
 	it("finishes an open model step and a partial thought summary without repeating emitted text", async () => {
 		const thought: Interactions.ThoughtStep = {
 			type: "thought",
-			summary: [{ type: "text", text: "checking" }],
+			summary: [
+				{ type: "text", text: "che" },
+				{ type: "text", text: "cking" },
+			],
 			signature: "signed",
 		};
 		const text = { type: "model_output", content: [{ type: "text", text: "answer" }] };

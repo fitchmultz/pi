@@ -511,6 +511,44 @@ interface OpenStep {
 	arguments?: ToolCallArgumentsStream;
 }
 
+function appendContent(parts: Interactions.Content[], part: Interactions.Content): void {
+	const last = parts.at(-1);
+	if (last?.type === "text" && part.type === "text" && valuesEqual({ ...last, text: part.text }, part)) {
+		last.text += part.text;
+	} else {
+		parts.push({ ...part });
+	}
+}
+
+// Google can split the same text differently in SSE and GET. Compare runs without changing signed replay.
+function textRuns(parts: Interactions.Content[] | undefined): Interactions.Content[] | undefined {
+	if (!parts || parts.length < 2) return parts;
+	const runs: Interactions.Content[] = [];
+	for (const part of parts) appendContent(runs, part);
+	return runs;
+}
+
+/** Return only a verified trailing text suffix; undefined means a different step. */
+function missingText(
+	streamed: Interactions.Content[] | undefined,
+	stored: Interactions.Content[] | undefined,
+): string | undefined {
+	const prefix = textRuns(streamed);
+	const complete = textRuns(stored);
+	if (valuesEqual(prefix, complete)) return "";
+	const last = complete?.at(-1);
+	if (last?.type !== "text") return undefined;
+	const partial = prefix?.at(-1);
+	if (!partial) return complete?.length === 1 ? last.text : undefined;
+	if (partial.type !== "text" || !last.text.startsWith(partial.text)) return undefined;
+	if (
+		!valuesEqual({ ...partial, text: last.text }, last) ||
+		!valuesEqual(prefix?.slice(0, -1), complete?.slice(0, -1))
+	)
+		return undefined;
+	return last.text.slice(partial.text.length);
+}
+
 /** Accumulate one hop's indexed SSE steps and expose their portable blocks as they arrive. */
 export class InteractionSteps {
 	private readonly steps = new Map<number, OpenStep>();
@@ -564,9 +602,7 @@ export class InteractionSteps {
 			case "text": {
 				if (step.type !== "model_output") break;
 				step.content ??= [];
-				const last = step.content.at(-1);
-				if (last?.type === "text") last.text += delta.text;
-				else step.content.push({ type: "text", text: delta.text });
+				appendContent(step.content, delta);
 				this.appendText(block?.type === "text" ? block : this.startText(entry), delta.text);
 				break;
 			}
@@ -575,9 +611,7 @@ export class InteractionSteps {
 				const content = delta.content;
 				if (content.type !== "text" && content.type !== "image") break;
 				step.summary ??= [];
-				const last = step.summary.at(-1);
-				if (last?.type === "text" && content.type === "text") last.text += content.text;
-				else step.summary.push({ ...content });
+				appendContent(step.summary, content);
 				if (content.type === "text") this.appendThinking(block, content.text);
 				break;
 			}
@@ -683,24 +717,32 @@ export class InteractionSteps {
 			const stored = current[i];
 			const { step } = entry;
 			const block = entry.blocks.at(-1);
-			if (step.type === "model_output" && stored?.type === "model_output") {
-				const text = stored.content?.at(-1);
-				const prefix = block?.type === "text" ? block.block.text : !step.content?.length ? "" : undefined;
-				if (prefix !== undefined && text?.type === "text" && text.text.startsWith(prefix) && text.text !== prefix) {
-					this.delta(index, { type: "text", text: text.text.slice(prefix.length) });
+			if (
+				step.type === "model_output" &&
+				stored?.type === "model_output" &&
+				valuesEqual({ ...step, content: stored.content }, stored)
+			) {
+				const suffix = missingText(step.content, stored.content);
+				if (suffix !== undefined && (!suffix || block?.type === "text" || !step.content?.length)) {
+					if (suffix) this.appendText(block?.type === "text" ? block : this.startText(entry), suffix);
+					this.stop(index);
+					continue;
 				}
 			}
-			if (block?.type === "thinking" && stored?.type === "thought") {
-				const summary = stored.summary?.at(-1);
-				const prefix = block.block.thinking;
-				if (summary?.type === "text" && summary.text.startsWith(prefix) && summary.text !== prefix) {
-					this.delta(index, {
-						type: "thought_summary",
-						content: { type: "text", text: summary.text.slice(prefix.length) },
-					});
-				}
-				if (!block.block.thinkingSignature && stored.signature) {
-					this.delta(index, { type: "thought_signature", signature: stored.signature });
+			if (step.type === "thought" && stored?.type === "thought") {
+				const signature = step.signature ?? (block?.type === "thinking" ? stored.signature : undefined);
+				const suffix = missingText(step.summary, stored.summary);
+				if (
+					suffix !== undefined &&
+					(!suffix || block?.type === "thinking") &&
+					valuesEqual({ ...step, signature, summary: stored.summary }, stored)
+				) {
+					if (block?.type === "thinking") {
+						this.appendThinking(block, suffix);
+						block.block.thinkingSignature = signature;
+					}
+					this.stop(index);
+					continue;
 				}
 			}
 			if (
