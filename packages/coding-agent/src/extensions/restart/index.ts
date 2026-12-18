@@ -480,18 +480,20 @@ export function createManagedRestart(
 					{ triggerTurn: false },
 				);
 			}
-			if (messageSource === "shell") {
-				api?.sendMessage(
-					{
-						customType: "restart-continuation",
-						content: `[Restart continuation]\nShell handoff (not user input):\n${handoff.message}`,
-						display: true,
-					},
-					{ triggerTurn: true },
-				);
-			} else {
+			if (messageSource === "user") {
 				api?.sendUserMessage(`[Restart continuation]\n${handoff.message}`, { expandPromptTemplates: false });
+				return;
 			}
+			// Older workers did not distinguish shell requests from /restart in the editor.
+			const label = messageSource === "shell" ? "Shell handoff (not user input)" : "Source unknown";
+			api?.sendMessage(
+				{
+					customType: "restart-continuation",
+					content: `[Restart continuation]\n${label}:\n${handoff.message}`,
+					display: true,
+				},
+				{ triggerTurn: true },
+			);
 		},
 		interrupt(reason = "the run was interrupted.") {
 			cancel(reason);

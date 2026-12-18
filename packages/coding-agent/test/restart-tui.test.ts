@@ -625,6 +625,45 @@ export default function(pi) {
 		},
 	);
 
+	it.each(["shell", "editor"])("labels a legacy %s continuation as source unknown", async (source) => {
+		const f = fixture();
+		// Older workers wrote the same v1 snapshot for both paths, without restartMessageSource.
+		const legacy = join(f.root, "legacy.mjs");
+		writeFileSync(
+			legacy,
+			`import { readFileSync, writeFileSync } from "node:fs";
+if (process.env.PI_RESTART_HANDOFF) {
+  const { workingSession } = JSON.parse(process.env.PI_RESTART_HANDOFF);
+  const state = JSON.parse(readFileSync(workingSession, "utf8"));
+  delete state.restartMessageSource;
+  writeFileSync(workingSession, JSON.stringify(state));
+}`,
+		);
+		const message = "Shell handoff (not user input): keep this text";
+		const restartCommand =
+			source === "shell"
+				? `${quote(process.execPath)} ${quote(cli)} restart --message ${quote(message)}`
+				: undefined;
+		const env = { NODE_OPTIONS: `--import=${pathToFileURL(legacy).href}` };
+		f.start(f.extension("v1", { restartCommand }), { env });
+		if (source === "editor") {
+			await f.wait((rows) => rows.some((row) => row.event === "settled"));
+			f.keys(`/restart ${message}`, "Enter");
+		}
+		await f.wait((rows) => rows.filter((row) => row.event === "settled").length === 2);
+		const prompts = f.read().filter((row) => row.event === "prompt");
+		expect(prompts).toHaveLength(2);
+		const content = `[Restart continuation]\nSource unknown:\n${message}`;
+		expect(prompts[1]).toMatchObject({ messageType: "custom", text: content });
+		const entries = readFileSync(prompts[1].sessionFile, "utf8")
+			.trim()
+			.split("\n")
+			.map((line) => JSON.parse(line) as { customType?: string });
+		expect(entries.filter((entry) => entry.customType === "restart-continuation")).toMatchObject([
+			{ type: "custom_message", content, display: true },
+		]);
+	});
+
 	it("/restart works and refuses an unsent draft through the control socket", async () => {
 		const f = fixture();
 		f.start(f.extension("v1"));

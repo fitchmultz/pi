@@ -18,6 +18,7 @@ In the TUI, `/restart` does the same. Without text, the replacement waits for in
 
 - `/restart <text>` in the editor sends your text as a user message.
 - `pi restart --message <text>` from a shell sends a visible `restart-continuation` custom message. It supplies context, not user approval. Extensions receive `before_agent_start` with `messageType: "custom"` and `event.message` instead of `event.prompt`.
+- When upgrading from a worker that did not record the source, Pi cannot distinguish these two paths. It preserves the text from either one in a visible `restart-continuation` custom message labelled `Source unknown`.
 
 Requests require a saved session. Ephemeral sessions, stale session IDs, invalid runtime/extension paths, unsent editor drafts, and pending input that would be lost are refused. Drafts or pending input arriving after queueing cancel the restart rather than being discarded. An external editor or blocking dialog postpones restart; a returned draft cancels it. Interrupting the run, retry, or compaction cancels a pending restart. Normal quit and termination signals never request a replacement.
 
