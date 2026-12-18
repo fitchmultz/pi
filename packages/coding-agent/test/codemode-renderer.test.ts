@@ -99,6 +99,7 @@ describe("codemode renderer", () => {
 	it.each([
 		"Warning: truncated output (original token count: 50)\nTotal output lines: 6\n\n…50 tokens truncated…",
 		"Warning: truncated output (original token count: 157)\nTotal output lines: 8\n\nScript error:\nPrinted by script\n…132 tokens truncated…mous> (codemode.js:2:69)",
+		"Warning: truncated output (original token count: 285)\nTotal output lines: 9\n\nxxx…210 tokens truncated…yyy\nScript error:\nQuoted by the exception",
 		"Script error:\nError: real failure\nScript error:\nQuoted by the exception",
 	])("does not attribute a missing or ambiguous error to a printed label (%#)", (output) => {
 		const text = render(
