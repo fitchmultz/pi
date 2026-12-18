@@ -1558,7 +1558,7 @@ export class InteractiveMode {
 					rawKeyHint("!", "to run bash"),
 					rawKeyHint("!!", "to run bash (no context)"),
 					hint("app.message.followUp", "to queue follow-up"),
-					hint("app.message.dequeue", "to edit all queued messages"),
+					hint("app.message.dequeue", "to edit queued prompts"),
 					hint("app.clipboard.pasteImage", "to paste files on macOS, images, or text"),
 					rawKeyHint("drop files", "to attach"),
 				].join("\n");
@@ -5881,9 +5881,9 @@ export class InteractiveMode {
 	private handleDequeue(): void {
 		const restored = this.restoreQueuedMessagesToEditor({ scope: "user" });
 		if (restored === 0) {
-			this.showStatus("No queued messages to restore");
+			this.showStatus("No queued prompts to restore");
 		} else {
-			this.showStatus(`Restored ${restored} queued message${restored > 1 ? "s" : ""} to editor`);
+			this.showStatus(`Restored ${restored} queued prompt${restored > 1 ? "s" : ""} to editor`);
 		}
 	}
 
@@ -6151,16 +6151,12 @@ export class InteractiveMode {
 				this.pendingMessagesContainer.addChild(new TruncatedText(text, 1, 0));
 			}
 			const dequeueHint = this.getAppKeyDisplay("app.message.dequeue");
-			const hintText = theme.fg("dim", `↳ ${dequeueHint} to edit all queued messages`);
+			const hintText = theme.fg("dim", `↳ ${dequeueHint} to edit queued prompts`);
 			this.pendingMessagesContainer.addChild(new TruncatedText(hintText, 1, 0));
 		}
 	}
 
-	private restoreQueuedMessagesToEditor(options?: {
-		abort?: boolean;
-		currentText?: string;
-		scope?: "all" | "user";
-	}): number {
+	private restoreQueuedMessagesToEditor(options?: { abort?: boolean; scope?: "all" | "user" }): number {
 		if (options?.abort) this.options?.managedRestart?.interrupt();
 		const { steering, followUp } = this.clearAllQueues(options?.scope);
 		const allQueued = [...steering, ...followUp];
@@ -6172,7 +6168,7 @@ export class InteractiveMode {
 			return 0;
 		}
 		const queuedText = allQueued.join("\n\n");
-		const currentText = options?.currentText ?? this.editor.getExpandedText?.() ?? this.editor.getText();
+		const currentText = this.editor.getExpandedText?.() ?? this.editor.getText();
 		const combinedText = [queuedText, currentText].filter((t) => t.trim()).join("\n\n");
 		this.editor.setText(combinedText);
 		this.updatePendingMessagesDisplay();
@@ -8553,7 +8549,7 @@ export class InteractiveMode {
 | \`${copyMessage}\` | Copy selection or last assistant message |
 | \`${reply}\` | Quote selected transcript text in the editor (fullscreen) |
 | \`${followUp}\` | Queue follow-up message |
-| \`${dequeue}\` | Restore queued messages |
+| \`${dequeue}\` | Restore queued prompts |
 | \`${pasteImage}\` | Paste files on macOS, images, or text from clipboard |
 | \`/\` | Slash commands |
 | \`!\` | Run bash command |

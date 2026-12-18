@@ -137,6 +137,9 @@
 ### Fixed
 
 - Steering typed during automatic compaction now reaches the resumed turn instead of sometimes arriving one turn late.
+- `Alt+Up` restores queued prompts for editing without dropping background completions. SDK hosts can do the same with `session.clearQueue("user")`.
+- Cancelling a run as it ends or waits to retry no longer lets a detached job wake the model later. Pi still records the completion, even after resume.
+- `pi restart --message` now delivers a visible shell handoff, not a user instruction. `/restart <text>` still sends your message. Startup failures are reported separately.
 - Truncated `bash` and `powershell` results now show the beginning and end of the saved log on nonzero exit, so later output doesn’t hide the first diagnostic.
 - Untracked `.DS_Store` files no longer prevent cleanup of old Git package versions on macOS.
 - `read`, `ls`, `find`, and `grep` now load [directory instructions](docs/configuration.md#directory-instructions-during-a-session) in linked Git worktrees so the next edit can proceed if the rules are unchanged.
