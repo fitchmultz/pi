@@ -1,3 +1,4 @@
+// vitest: isolated (the first loadout only creates a standby if no earlier file warmed the process-wide pool)
 import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

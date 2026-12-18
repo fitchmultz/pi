@@ -1323,13 +1323,12 @@ async function loadExtensionsInternal(
 	cwd: string,
 	eventBus?: EventBus,
 	runtime?: ExtensionRuntime,
-	useCache = false,
+	cacheToken?: ExtensionCacheToken,
 	wrapImport?: ImportWrapper,
 ): Promise<LoadExtensionsResult> {
 	const extensions: Extension[] = [];
 	const errors: Array<{ path: string; error: string }> = [];
 	const warnings: Array<{ path: string; warning: string }> = [];
-	const cacheToken = useCache ? useExtensionCacheCwd(cwd) : undefined;
 	const generation = cacheToken?.generation ?? ++latestImportGeneration;
 	const resolvedCwd = cacheToken?.cwd ?? resolvePath(cwd);
 	const resolvedEventBus = eventBus ?? createEventBus();
@@ -1372,17 +1371,18 @@ export async function loadExtensions(
 
 /**
  * Load extensions and keep their imported code for later loads in this process, until
- * `clearExtensionCache()`. `wrapImport` runs the import of an extension's code, with the extension's
- * resolved path. It is not called when the code comes from the cache.
+ * `clearExtensionCache()`. Prepare imports after selecting the working directory, since switching
+ * directories clears any primed package HEADs. The returned wrapper runs only on cache misses.
  */
 export async function loadExtensionsCached(
 	paths: string[],
 	cwd: string,
 	eventBus?: EventBus,
 	runtime?: ExtensionRuntime,
-	wrapImport?: ImportWrapper,
+	prepareImports?: (paths: string[]) => ImportWrapper,
 ): Promise<LoadExtensionsResult> {
-	return loadExtensionsInternal(paths, cwd, eventBus, runtime, true, wrapImport);
+	const cacheToken = useExtensionCacheCwd(cwd);
+	return loadExtensionsInternal(paths, cwd, eventBus, runtime, cacheToken, prepareImports?.(paths));
 }
 
 function isExtensionFile(name: string): boolean {
