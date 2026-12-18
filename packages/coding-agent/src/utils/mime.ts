@@ -1,4 +1,7 @@
-import { open } from "node:fs/promises";
+import { type FileHandle, open } from "node:fs/promises";
+import { extname } from "node:path";
+import { DOCUMENT_MIME_TYPES } from "@earendil-works/pi-ai/utils/document";
+import { zipDocumentMimeType } from "./document-file.ts";
 
 const IMAGE_TYPE_SNIFF_BYTES = 4100;
 // Match the first buffered read of a remote stream. WebM metadata can precede its track declarations.
@@ -28,12 +31,31 @@ export function detectSupportedImageMimeType(buffer: Uint8Array): string | null 
 export function detectSupportedMediaMimeType(buffer: Uint8Array, filePath?: string): string | null {
 	return (
 		detectSupportedImageMimeType(buffer.subarray(0, IMAGE_TYPE_SNIFF_BYTES)) ??
-		detectRecordingMimeType(buffer, filePath)
+		detectNonImageMediaMimeType(buffer, filePath)
 	);
 }
 
-/** Audio and video share containers. Classify them together, even when image detection is delegated. */
-export function detectRecordingMimeType(bytes: Uint8Array, filePath?: string): string | null {
+/** Also used by custom operations that delegate image detection. ZIPs still need a directory check. */
+export function detectNonImageMediaMimeType(buffer: Uint8Array, filePath?: string): string | null {
+	const recording = detectRecordingMimeType(buffer, filePath);
+	if (recording) return recording;
+	if (startsWithAscii(buffer, 0, "%PDF-") && buffer[6] === 0x2e && buffer.length >= 8) return DOCUMENT_MIME_TYPES.pdf;
+	if (startsWithAscii(buffer, 0, "{\\rtf1")) return DOCUMENT_MIME_TYPES.rtf;
+	if (startsWithAscii(buffer, 0, "PK\x03\x04") && /\.(?:docx|dotx|xlsx|pptx|odt|odp|ods)$/i.test(filePath ?? "")) {
+		return "application/zip";
+	}
+	// Legacy Word, Excel and PowerPoint share the Compound File Binary container.
+	if (startsWithAscii(buffer, 0, "\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1")) {
+		const ext = extname(filePath ?? "")
+			.slice(1)
+			.toLowerCase();
+		if (ext === "doc" || ext === "xls" || ext === "ppt") return DOCUMENT_MIME_TYPES[ext];
+	}
+	return null;
+}
+
+/** Audio and video share containers. Classify them together. */
+function detectRecordingMimeType(bytes: Uint8Array, filePath?: string): string | null {
 	const buffer = bytes.subarray(0, MEDIA_HEADER_BYTES);
 	if (startsWithAscii(buffer, 0, "RIFF") && startsWithAscii(buffer, 8, "WAVE")) return "audio/wav";
 	if (startsWithAscii(buffer, 0, "RIFF") && startsWithAscii(buffer, 8, "AVI ")) return "video/x-msvideo";
@@ -156,19 +178,28 @@ export function getPngBytesDimensions(buffer: Uint8Array): { width: number; heig
 }
 
 export async function detectSupportedImageMimeTypeFromFile(filePath: string): Promise<string | null> {
-	return detectSupportedImageMimeType(await readMediaHeader(filePath, IMAGE_TYPE_SNIFF_BYTES));
+	return readMediaHeader(filePath, IMAGE_TYPE_SNIFF_BYTES, detectSupportedImageMimeType);
 }
 
 export async function detectSupportedMediaMimeTypeFromFile(filePath: string): Promise<string | null> {
-	return detectSupportedMediaMimeType(await readMediaHeader(filePath, MEDIA_HEADER_BYTES), filePath);
+	return readMediaHeader(filePath, MEDIA_HEADER_BYTES, async (header, handle) => {
+		const mimeType = detectSupportedMediaMimeType(header, filePath);
+		return mimeType === "application/zip"
+			? zipDocumentMimeType(filePath, header, handle, (await handle.stat()).size)
+			: mimeType;
+	});
 }
 
-async function readMediaHeader(filePath: string, length: number): Promise<Buffer> {
+async function readMediaHeader(
+	filePath: string,
+	length: number,
+	detect: (header: Buffer, handle: FileHandle) => string | null | Promise<string | null>,
+): Promise<string | null> {
 	const fileHandle = await open(filePath, "r");
 	try {
 		const buffer = Buffer.allocUnsafe(length);
 		const { bytesRead } = await fileHandle.read(buffer, 0, length, 0);
-		return buffer.subarray(0, bytesRead);
+		return await detect(buffer.subarray(0, bytesRead), fileHandle);
 	} finally {
 		await fileHandle.close();
 	}

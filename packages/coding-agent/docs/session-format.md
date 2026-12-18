@@ -13,9 +13,9 @@ For programmatic creation, persistence, and tree navigation, see the [`SessionMa
 
 By default, `<session-id>` is a UUID. Callers can supply a custom ID through the SDK or `--session-id`. For `<path>`, Pi removes the leading path separator and replaces `/`, `\\`, and `:` with `-`.
 
-### Video references
+### Video and document references
 
-Local [video](usage.md#ask-about-video) attached with `@file` or `read` stays on disk. The journal records its canonical path, size, modification time and any explicit options. Keep the original file available for replay. Video supplied as canonical base64 uses a blob regardless of size. Non-canonical base64, such as data containing whitespace, stays inline unchanged.
+A local [video](usage.md#ask-about-video) or [document](usage.md#ask-about-documents) attached with `@file` or `read` stays on disk. The journal records its canonical path, size, modification time and any explicit options. Keep the original file available for replay. Inline video and documents supplied as canonical base64 use blobs regardless of size. Non-canonical base64, such as data containing whitespace, stays inline unchanged.
 
 ### Image and audio blobs
 
@@ -31,9 +31,9 @@ The filename combines the SHA-256 of the raw bytes and an extension: `png`, `jpg
 - For a configured custom session directory outside that root, sessions within it share the custom directory's `blobs/`.
 - An explicitly opened file outside either root writes to `blobs/` next to the file. Reads check there first, then look in ancestor `blobs/` directories up to the home directory or before the filesystem root. This lets Pi read or import a nested journal from another custom session directory.
 
-Pi uses the journal's real path to choose its blob store. Reads reject symlinked blob files and directories and verify checksums before returning ordinary image or audio blocks with base64 `data`. A write of the original attachment replaces a corrupt blob or a blob-file symlink without following it. If a blob is missing, the transcript shows a text block such as `[Audio unavailable: missing blob …]`. Metadata reads do not open blob files. Rewrites and forks within the same store preserve the reference even when the blob is missing; copying a journal across stores requires the referenced blobs.
+Pi uses the journal's real path to choose its blob store. Reads reject symlinked blob files and directories and verify checksums before returning attachment blocks with base64 `data`. A write of the original attachment replaces a corrupt blob or a blob-file symlink without following it. If a blob is missing, the transcript shows a text block such as `[Audio unavailable: missing blob …]`. Metadata reads do not open blob files. Rewrites and forks within the same store preserve the reference even when the blob is missing; copying a journal across stores requires the referenced blobs.
 
-Back up a raw journal with its referenced blobs. To share a standalone file, use `/export`: JSON, JSONL and HTML exports embed the available images and audio. Deleting a journal leaves its blobs in place because other sessions can still reference them.
+Back up a raw journal with its referenced blobs. Use `/export` to embed available images and audio in JSON, JSONL or HTML. JSON and JSONL keep document attachments, including file references. HTML shows only the document name and any page selection. Deleting a journal leaves its blobs in place because other sessions can still reference them.
 
 ## Deleting Sessions
 
@@ -264,7 +264,7 @@ Extension-injected messages that DO participate in LLM context.
 ```
 
 Fields:
-- `content`: String or [`InputContent[]`](message-types.md#videocontent) (same as UserMessage)
+- `content`: String or [`InputContent[]`](message-types.md#documentattachment) (same as UserMessage)
 - `display`: `true` = show in TUI with distinct styling, `false` = hidden
 - `details`: Optional extension-specific metadata (not sent to LLM)
 

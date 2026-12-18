@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import {
 	cleanupSessionResources,
+	type DocumentAttachment,
 	type FetchFunction,
 	type Message,
 	normalizeContext,
@@ -12,6 +13,7 @@ import {
 	type VideoOptions,
 } from "@earendil-works/pi-ai";
 import { getModel } from "@earendil-works/pi-ai/compat";
+import { DOCUMENT_MIME_TYPES } from "@earendil-works/pi-ai/utils/document";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	createAgentSessionFromServices,
@@ -24,6 +26,7 @@ import { clearConfigValueCacheEntry } from "../src/core/resolve-config-value.ts"
 import { createAgentSession } from "../src/core/sdk.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
 import { runPrintMode } from "../src/modes/print-mode.ts";
+import * as mediaFile from "../src/utils/media-file.ts";
 
 const neon = getModel("google", "gemini-4-neon");
 const bytes = Buffer.from("local video test bytes");
@@ -172,7 +175,7 @@ describe("video lifetime", () => {
 	});
 });
 
-describe("ModelRuntime video request projection", () => {
+describe("ModelRuntime file request projection", () => {
 	let dir: string;
 	let runtime: ModelRuntime;
 
@@ -195,10 +198,155 @@ describe("ModelRuntime video request projection", () => {
 		return { requests, options: { fetch, maxRetries: 0 } };
 	}
 
+	async function document(name: string, format: "pdf" | "docx", content: string): Promise<DocumentAttachment> {
+		const filename = `${name}.${format}`;
+		const path = join(dir, filename);
+		writeFileSync(path, content);
+		return {
+			type: "document",
+			filename,
+			mimeType: DOCUMENT_MIME_TYPES[format],
+			source: await mediaFile.mediaFileSource(path),
+		};
+	}
+
 	afterEach(async () => {
+		vi.restoreAllMocks();
 		await runtime.dispose();
 		rmSync(dir, { recursive: true, force: true });
 		cleanupSessionResources();
+	});
+
+	it("chains mixed files without reopening them and replays an edited page selection", async () => {
+		const { requests, options } = await setup();
+		const opts = { ...options, sessionId: "mixed-files" };
+		const pdf = await document("pages", "pdf", "%PDF-pages");
+		const word = await document("report", "docx", "office");
+		const clip = fileVideo(join(dir, "movie.mp4"));
+		const prompt = (startPage: number): UserMessage => ({
+			role: "user",
+			content: [{ ...pdf, options: { startPage } }, { type: "text", text: "Compare" }, clip, word],
+			timestamp: 1,
+		});
+		const open = vi.spyOn(mediaFile, "openMediaFile");
+		const first = prompt(1);
+		const reply = await runtime.completeSimple(neon, { messages: [first] }, opts);
+		expect(reply.responseId).toBe("turn-1");
+		expect(requests[0].input[0]).toMatchObject({
+			content: [
+				{
+					type: "document",
+					mime_type: DOCUMENT_MIME_TYPES.pdf,
+					data: Buffer.from("%PDF-pages").toString("base64"),
+				},
+				{ type: "text", text: "Compare" },
+				{ type: "video", data: bytes.toString("base64") },
+				{ type: "document", mime_type: DOCUMENT_MIME_TYPES.docx, data: Buffer.from("office").toString("base64") },
+			],
+		});
+		expect(open).toHaveBeenCalledTimes(3);
+		const next: UserMessage = { role: "user", content: "and then?", timestamp: 2 };
+		await runtime.completeSimple(neon, { messages: [first, reply, next] }, opts);
+		expect(requests[1]).toMatchObject({ previous_interaction_id: "turn-1", input: [{ type: "user_input" }] });
+		expect(open).toHaveBeenCalledTimes(3);
+		await runtime.completeSimple(neon, { messages: [prompt(2), reply, next] }, opts);
+		expect(requests[2]).not.toHaveProperty("previous_interaction_id");
+		expect(requests[2].input[0]).toHaveProperty("content.0.processing.page_options.start_page", 2);
+		expect(open).toHaveBeenCalledTimes(6);
+		expect(JSON.stringify(requests)).not.toContain(dir);
+		expect(first.content).toEqual(prompt(1).content);
+	});
+
+	it("checks tool document support and wire fit before reads and reports stale files in place", async () => {
+		await setup();
+		const old = await document("old", "pdf", "a".repeat(400));
+		const current = await document("new", "pdf", "b".repeat(400));
+		const missing = await document("missing", "docx", "docx");
+		rmSync(join(dir, missing.filename));
+		const changed = await document("changed", "pdf", "%PDF-old");
+		writeFileSync(join(dir, changed.filename), "%PDF-updated");
+		const open = vi.spyOn(mediaFile, "openMediaFile");
+		const model = { ...getModel("openai", "gpt-6.3-astra"), inputLimits: { maxRequestBytes: 1200 } };
+		const context = normalizeContext({
+			messages: [
+				{
+					role: "toolResult",
+					toolName: "read",
+					toolCallId: "read",
+					isError: false,
+					timestamp: 1,
+					content: [old, { ...missing, options: { startPage: 2 } }, missing, changed, current],
+				},
+			],
+		});
+		const prepared = await runtime.video.prepare(model, context, {});
+		expect(prepared.messages.at(-1)?.content).toMatchObject([
+			{ type: "text", text: expect.stringMatching(/document omitted.*request size/i) },
+			{ type: "text", text: expect.stringMatching(/tool document omitted: .*page ranges/i) },
+			{ type: "text", text: expect.stringMatching(/tool document omitted: .*missing/i) },
+			{ type: "text", text: expect.stringMatching(/tool document omitted: .*changed/i) },
+			{ type: "document", filename: current.filename, data: Buffer.from("b".repeat(400)).toString("base64") },
+		]);
+		expect(open).toHaveBeenCalledTimes(3);
+		expect(open).not.toHaveBeenCalledWith(old.source);
+		expect(JSON.stringify(prepared)).not.toContain(dir);
+	});
+
+	it("shares Google Files across videos and documents, uploading only what the gateway needs", async () => {
+		await setup();
+		const large = await document("large", "pdf", "a".repeat(1100));
+		const small = await document("small", "docx", "b".repeat(500));
+		const clip = fileVideo(join(dir, "movie.mp4"), { processing: "auto" });
+		const model = {
+			...neon,
+			baseUrl: "https://gateway.ai.cloudflare.com/v1/account/gateway/google-ai-studio/v1beta",
+			inputLimits: { maxRequestBytes: 2100 },
+		};
+		const uploads: string[] = [];
+		const deleted: string[] = [];
+		const google = "https://generativelanguage.googleapis.com";
+		const fetch: FetchFunction = async (input, init) => {
+			const request = new Request(input, init);
+			if (request.method === "DELETE") {
+				deleted.push(request.url);
+				return Response.json({});
+			}
+			if (request.headers.get("x-goog-upload-command") === "start") {
+				return new Response(null, { headers: { "x-goog-upload-url": `${google}/upload/test` } });
+			}
+			uploads.push(await request.text());
+			const name = `files/${uploads.length}`;
+			return Response.json({ file: { name, state: "ACTIVE", uri: `${google}/v1beta/${name}` } });
+		};
+		const prepare = async (content: UserMessage["content"]) => {
+			const context = normalizeContext({ messages: [{ role: "user", content, timestamp: 1 }] });
+			const request = await runtime.video.prepare(model, context, { fetch, apiKey: "test-key" });
+			return request.messages.at(-1)?.content;
+		};
+		const projected = await prepare([clip, large, small]);
+		expect(projected).toMatchObject([
+			{ type: "video", source: { uri: `${google}/v1beta/files/1` } },
+			{ type: "document", source: { uri: `${google}/v1beta/files/2` } },
+			{ type: "document", data: Buffer.from("b".repeat(500)).toString("base64") },
+		]);
+		expect(await prepare([clip, large, small])).toEqual(projected);
+		expect(await prepare([clip, large])).toHaveProperty("1.data", Buffer.from("a".repeat(1100)).toString("base64"));
+		expect(large.source?.kind).toBe("file");
+		writeFileSync(join(dir, large.filename), "new contents");
+		expect(await prepare([clip, large, small])).toHaveProperty("1.text", expect.stringContaining("changed"));
+		const pages = await document("pages", "pdf", "p".repeat(700));
+		const other = await document("other", "pdf", "q".repeat(1000));
+		const first = { ...pages, options: { endPage: 1 } };
+		const second = { ...pages, options: { startPage: 2 } };
+		const uri = `${google}/v1beta/files/3`;
+		expect(await prepare([first, other, second])).toMatchObject([
+			{ source: { uri }, options: first.options },
+			{ data: Buffer.from("q".repeat(1000)).toString("base64") },
+			{ source: { uri }, options: second.options },
+		]);
+		expect(uploads).toEqual([bytes.toString(), "a".repeat(1100), "p".repeat(700)]);
+		await runtime.dispose();
+		expect(deleted.sort()).toEqual([1, 2, 3].map((id) => `${model.baseUrl}/files/${id}`));
 	});
 
 	it("projects local bytes only for a capable request and keeps the saved reference usable on a switch", async () => {

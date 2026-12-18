@@ -29,6 +29,7 @@ import type {
 	Api,
 	AssistantMessage,
 	CacheRetention,
+	DocumentAttachment,
 	ImageContent,
 	JsonObject,
 	Message,
@@ -50,6 +51,7 @@ import type {
 	VideoContent,
 } from "../types.ts";
 import { appendAssistantMessageDiagnostic } from "../utils/diagnostics.ts";
+import { DOCUMENT_MIME_TYPES, documentFilename, documentOmission } from "../utils/document.ts";
 import { withCauseDetail } from "../utils/error-body.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { shortHash } from "../utils/hash.ts";
@@ -75,7 +77,7 @@ import {
 	resolveTranscript,
 	type TranscriptContext,
 } from "../utils/transcript.ts";
-import { splitErrorToolResultImages, transformMessages, withoutAudio } from "../utils/transform-messages.ts";
+import { splitErrorToolResultMedia, transformMessages, withoutAudio } from "../utils/transform-messages.ts";
 import { videoWireMimeType } from "../utils/video.ts";
 import type { UnsupportedStrictSchemaKeywordCheck } from "./constrained-sampling.ts";
 import { buildCopilotDynamicHeaders, hasCopilotVisionInput } from "./github-copilot-headers.ts";
@@ -164,13 +166,22 @@ const fromClaudeCodeName = (name: string, tools?: Tool[]) => {
 	return name;
 };
 
-function convertImageBlock(image: ImageContent) {
+function convertInputBlock(block: TextContent | ImageContent | DocumentAttachment, role: "user" | "toolResult") {
+	if (block.type === "text") return { type: "text" as const, text: sanitizeSurrogates(block.text) };
+	if (block.type === "document") {
+		if (block.data === undefined) return documentOmission(role, "model requires inline document data");
+		return {
+			type: "document" as const,
+			title: documentFilename(block.filename),
+			source: { type: "base64" as const, media_type: DOCUMENT_MIME_TYPES.pdf, data: block.data },
+		};
+	}
 	return {
 		type: "image" as const,
 		source: {
 			type: "base64" as const,
-			media_type: image.mimeType as "image/jpeg" | "image/png" | "image/gif" | "image/webp",
-			data: image.data,
+			media_type: block.mimeType as "image/jpeg" | "image/png" | "image/gif" | "image/webp",
+			data: block.data,
 		},
 	};
 }
@@ -183,42 +194,13 @@ function convertVideoBlock(video: Extract<VideoContent, { data: string }>): Cont
 	} as unknown as ContentBlockParam;
 }
 
-/**
- * Convert content blocks to Anthropic API format
- */
-function convertContentBlocks(content: (TextContent | ImageContent)[]):
-	| string
-	| Array<
-			| { type: "text"; text: string }
-			| {
-					type: "image";
-					source: {
-						type: "base64";
-						media_type: "image/jpeg" | "image/png" | "image/gif" | "image/webp";
-						data: string;
-					};
-			  }
-	  > {
-	// If only text blocks, return as concatenated string for simplicity
-	const hasImages = content.some((c) => c.type === "image");
-	if (!hasImages) {
-		return sanitizeSurrogates(content.map((c) => (c as TextContent).text).join("\n"));
+function convertToolResultContent(content: (TextContent | ImageContent | DocumentAttachment)[]) {
+	if (content.every((block) => block.type === "text")) {
+		return sanitizeSurrogates(content.map((block) => block.text).join("\n"));
 	}
 
-	// If we have images, convert to content block array
-	const blocks = content.map((block) => {
-		if (block.type === "text") {
-			return {
-				type: "text" as const,
-				text: sanitizeSurrogates(block.text),
-			};
-		}
-		return convertImageBlock(block);
-	});
-
-	// If only images (no text), add placeholder text block
-	const hasText = blocks.some((b) => b.type === "text");
-	if (!hasText) {
+	const blocks = content.map((block) => convertInputBlock(block, "toolResult"));
+	if (content.every((block) => block.type === "image")) {
 		blocks.unshift({
 			type: "text" as const,
 			text: "(see attached image)",
@@ -1876,14 +1858,7 @@ function convertMessages(
 						const video = inlineVideo(item, "user", model);
 						return video.type === "text" ? video : convertVideoBlock(video);
 					}
-					if (item.type === "text") {
-						return {
-							type: "text",
-							text: sanitizeSurrogates(item.text),
-						};
-					} else {
-						return convertImageBlock(item);
-					}
+					return convertInputBlock(item, "user");
 				});
 				const filteredBlocks = blocks.filter((b) => {
 					if (b.type === "text") {
@@ -1969,7 +1944,7 @@ function convertMessages(
 		} else if (msg.role === "toolResult") {
 			// Collect all consecutive toolResult messages, needed for z.ai Anthropic endpoint.
 			const toolResults: ContentBlockParam[] = [];
-			// MiniMax videos and images from Anthropic error results (#10794) belong outside
+			// MiniMax videos and attachments from Anthropic error results (#10794) belong outside
 			// tool_result, after every result in this turn.
 			const attachments: ContentBlockParam[] = [];
 			let j = i;
@@ -1982,15 +1957,18 @@ function convertMessages(
 					attachments.push(convertVideoBlock(video));
 					return { type: "text" as const, text: "(see attached video)" };
 				});
-				const split = splitErrorToolResultImages({ ...toolMsg, content });
+				const split = splitErrorToolResultMedia({ ...toolMsg, content });
 				toolResults.push({
 					type: "tool_result",
 					tool_use_id: toolMsg.toolCallId,
-					content: convertContentBlocks(split?.content ?? content),
+					content: convertToolResultContent(split?.content ?? content),
 					is_error: toolMsg.isError,
 				});
 				if (split) {
-					attachments.push({ type: "text", text: split.caption }, ...split.images.map(convertImageBlock));
+					attachments.push(
+						{ type: "text", text: split.caption },
+						...split.attachments.map((item) => convertInputBlock(item, "toolResult")),
+					);
 				}
 				j++;
 			}
@@ -2019,6 +1997,7 @@ function convertMessages(
 					lastBlock &&
 					(lastBlock.type === "text" ||
 						lastBlock.type === "image" ||
+						lastBlock.type === "document" ||
 						lastBlock.type === "tool_result" ||
 						lastBlock.type === "tool_addition" ||
 						lastBlock.type === "tool_removal")

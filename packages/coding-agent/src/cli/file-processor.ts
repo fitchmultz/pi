@@ -9,10 +9,11 @@ import { resolve } from "path";
 import { promptAttachments } from "../core/prompt-attachments.ts";
 import { resolveReadPath } from "../core/tools/path-utils.ts";
 import { audioInputByteLimit, checkAudioInputSize } from "../utils/audio-input.ts";
+import { localDocument } from "../utils/document-file.ts";
 import { processImage } from "../utils/image-process.ts";
+import { mediaFileSource } from "../utils/media-file.ts";
 import { detectSupportedMediaMimeTypeFromFile } from "../utils/mime.ts";
 import { stripBom } from "../utils/text.ts";
-import { videoFileSource } from "../utils/video-file.ts";
 
 export interface ProcessedFiles {
 	text: string;
@@ -54,8 +55,15 @@ export async function processFileArguments(fileArgs: string[], options?: Process
 
 		const mimeType = await detectSupportedMediaMimeTypeFromFile(absolutePath);
 
+		if (mimeType?.startsWith("application/")) {
+			const document = await localDocument(absolutePath, mimeType, stats);
+			media.push(document);
+			text += `<file name="${document.filename}"></file>\n`;
+			continue;
+		}
+
 		if (mimeType?.startsWith("video/")) {
-			media.push({ type: "video", mimeType, source: await videoFileSource(absolutePath, stats) });
+			media.push({ type: "video", mimeType, source: await mediaFileSource(absolutePath, stats) });
 			text += `<file name="${absolutePath}"></file>\n`;
 			continue;
 		}

@@ -44,6 +44,35 @@ describe("serializeConversation", () => {
 		expect(estimateTokens(messages[0]!)).toBe(estimateTokens(messages[1]!));
 	});
 
+	it("counts documents and summarizes their names without bytes or private paths (PIF-409)", () => {
+		const document = { type: "document" as const, filename: "station.pdf", mimeType: "application/pdf" };
+		const messages: Message[] = [
+			{
+				role: "user",
+				timestamp: 1,
+				content: [
+					{ ...document, filename: "C:\\private\\station.pdf", data: "YWJj".repeat(10000) },
+					{ type: "text", text: " compare" },
+				],
+			},
+			{
+				role: "toolResult",
+				timestamp: 2,
+				toolCallId: "1",
+				toolName: "read",
+				isError: false,
+				content: [
+					{ ...document, source: { kind: "file", path: "/private/station.pdf", size: 30000, mtimeMs: 42 } },
+				],
+			},
+		];
+		expect(serializeConversation(messages)).toBe(
+			"[User]: [Document: station.pdf] compare\n\n[Tool result]: [Document: station.pdf]",
+		);
+		expect(estimateTokens(messages[1]!)).toBeGreaterThan(0);
+		expect(estimateTokens(messages[0]!)).toBe(estimateTokens(messages[1]!) + 2);
+	});
+
 	it("should truncate long tool results", () => {
 		const longContent = "x".repeat(5000);
 		const messages: Message[] = [

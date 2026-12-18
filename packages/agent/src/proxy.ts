@@ -15,6 +15,7 @@ import {
 	ToolCallArgumentsStream,
 	type TranscriptContext,
 } from "@earendil-works/pi-ai";
+import { projectGatewayMessages } from "@earendil-works/pi-ai/utils/transform-messages";
 
 /**
  * Proxy event types - server sends these with partial field stripped to reduce bandwidth.
@@ -153,7 +154,7 @@ export function streamProxy(
 				},
 				body: JSON.stringify({
 					model,
-					context,
+					context: { ...context, messages: projectGatewayMessages(context.messages, model) },
 					options: buildProxyRequestOptions(options),
 				}),
 				signal: options.signal,

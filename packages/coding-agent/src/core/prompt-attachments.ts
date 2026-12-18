@@ -1,4 +1,5 @@
-import { type ImageContent, isVideoContent, type MediaContent } from "@earendil-works/pi-ai";
+import { type ImageContent, isDocumentAttachment, isVideoContent, type MediaContent } from "@earendil-works/pi-ai";
+import type { QueuedPrompt } from "./agent-session.ts";
 
 export interface PromptAttachments {
 	/** Ordered media. When supplied, replaces `images` rather than adding to it. */
@@ -10,6 +11,7 @@ export interface PromptAttachments {
 /** Validate an attachment from an RPC command or a saved draft. */
 export function isMediaContent(value: unknown): value is MediaContent {
 	if (!value || typeof value !== "object" || !("type" in value)) return false;
+	if (value.type === "document") return isDocumentAttachment(value);
 	if (value.type === "video") return isVideoContent(value);
 	return (
 		(value.type === "image" || value.type === "audio") &&
@@ -17,6 +19,23 @@ export function isMediaContent(value: unknown): value is MediaContent {
 		typeof value.mimeType === "string" &&
 		"data" in value &&
 		typeof value.data === "string"
+	);
+}
+
+/** Validate a prompt restored from an interactive or print working session. */
+export function isQueuedPrompt(value: unknown): value is QueuedPrompt {
+	return (
+		!!value &&
+		typeof value === "object" &&
+		"text" in value &&
+		typeof value.text === "string" &&
+		(!("images" in value) ||
+			value.images === undefined ||
+			(Array.isArray(value.images) &&
+				value.images.every((part) => isMediaContent(part) && part.type === "image"))) &&
+		(!("attachments" in value) ||
+			value.attachments === undefined ||
+			(Array.isArray(value.attachments) && value.attachments.every(isMediaContent)))
 	);
 }
 

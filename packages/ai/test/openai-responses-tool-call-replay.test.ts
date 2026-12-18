@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { prepareResponsesPrompt, recordSignedToolOutputs } from "../src/api/openai-responses-shared.ts";
+import {
+	OPENAI_RESPONSES_TOOL_CALL_PROVIDERS,
+	prepareResponsesPrompt,
+	recordSignedToolOutputs,
+} from "../src/api/openai-responses-shared.ts";
 import { getModel, normalizeContext } from "../src/compat.ts";
-import type { AssistantMessage, ToolResultMessage, Usage } from "../src/types.ts";
+import type { Api, AssistantMessage, Model, ToolResultMessage, Usage } from "../src/types.ts";
 
 const usage: Usage = {
 	input: 0,
@@ -25,7 +29,7 @@ function toolResult(toolCallId: string, toolName: string, content: ToolResultMes
 
 describe("OpenAI Responses tool call replay", () => {
 	const model = getModel("openai-codex", "gpt-6.2-sol");
-	function prepare(content: ToolResultMessage["content"], target = model, ...replies: AssistantMessage[]) {
+	function prepare(content: ToolResultMessage["content"], target: Model<Api> = model, ...replies: AssistantMessage[]) {
 		const assistant: AssistantMessage = {
 			role: "assistant",
 			content: [
@@ -49,7 +53,7 @@ describe("OpenAI Responses tool call replay", () => {
 			],
 		});
 
-		return prepareResponsesPrompt(target, context, new Set(["openai-codex"]), {
+		return prepareResponsesPrompt(target, context, OPENAI_RESPONSES_TOOL_CALL_PROVIDERS, {
 			grammarToolInputProperties: new Map([["codemode", "code"]]),
 		});
 	}
@@ -86,7 +90,7 @@ describe("OpenAI Responses tool call replay", () => {
 	const firstImage = { type: "input_image", detail: "auto", image_url: "data:image/png;base64,YQ==" };
 	const secondImage = { type: "input_image", detail: "auto", image_url: "data:image/jpeg;base64,Yg==" };
 
-	function sign(content: ToolResultMessage["content"], target = model): AssistantMessage {
+	function sign(content: ToolResultMessage["content"], target: Model<Api> = model): AssistantMessage {
 		const thinkingSignature = JSON.stringify({
 			type: "reasoning",
 			id: "rs_example",
@@ -147,6 +151,28 @@ describe("OpenAI Responses tool call replay", () => {
 		const reply = sign(mixed, astra);
 		expect(reply.openaiResponsesReplay?.interleavedToolOutputs).toEqual(["call_1|fc_1", "call_2|ctc_2"]);
 		expect(replay(mixed, astra, reply).slice(0, initial.length)).toEqual(initial);
+	});
+
+	it("PIF-409: preserves documents in signed function and custom tool output without extra user turns", () => {
+		const astra = getModel("openai", "gpt-6.3-astra");
+		const mimeType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+		const mixed: ToolResultMessage["content"] = [
+			{ type: "document", filename: "C:\\private\\news.docx", mimeType, data: "UEs=" },
+			{ type: "text", text: "Preview" },
+			first,
+		];
+		const initial = replay(mixed, astra);
+		expect(initial.filter((item) => "role" in item && item.role === "user")).toHaveLength(1);
+		for (const type of ["function_call_output", "custom_tool_call_output"]) {
+			expect(initial.find((item) => item.type === type)).toMatchObject({
+				output: [
+					{ type: "input_file", filename: "news.docx", file_data: `data:${mimeType};base64,UEs=` },
+					{ type: "input_text", text: "Preview" },
+					firstImage,
+				],
+			});
+		}
+		expect(replay(mixed, astra, sign(mixed, astra)).slice(0, initial.length)).toEqual(initial);
 	});
 
 	it("keeps the signed prefix stable when filtering an empty block would change a joined caption", () => {

@@ -11,8 +11,8 @@ import {
 	type ReadOperations,
 	type ReadToolInput,
 } from "../src/core/tools/read.ts";
+import { matchesMediaFile, mediaFileSource } from "../src/utils/media-file.ts";
 import { detectSupportedMediaMimeType } from "../src/utils/mime.ts";
-import { matchesVideoFile, videoFileSource } from "../src/utils/video-file.ts";
 
 const mp4 = Buffer.from("000000186674797069736f6d0000020069736f6d69736f320000000866726565000000086d646174", "hex");
 
@@ -41,10 +41,10 @@ describe("native video input", () => {
 		expect(result.structuredContent).toStrictEqual({ ...video, note });
 		expect(result.details).toEqual({ videoUnsupportedByModel: "text-only" });
 		expect(tool.outputSchema && Check(tool.outputSchema, result.structuredContent)).toBe(true);
-		const identity = await videoFileSource(link);
-		expect(matchesVideoFile(identity, statSync(path))).toBe(true);
+		const identity = await mediaFileSource(link);
+		expect(matchesMediaFile(identity, statSync(path))).toBe(true);
 		truncateSync(path, mp4.length);
-		expect(matchesVideoFile(identity, statSync(path))).toBe(false);
+		expect(matchesMediaFile(identity, statSync(path))).toBe(false);
 	});
 
 	it("preserves explicit video options, normalizes timestamps, and allows native high frame rates", async () => {

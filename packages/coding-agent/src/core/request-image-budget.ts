@@ -39,7 +39,7 @@ const OMITTED_PER_IMAGE_LIMIT_TEXT = "[Image omitted: exceeds model per-image li
 const OMITTED_WEBP_UNSUPPORTED_TEXT = "[Image omitted: could not convert WebP image for this model.]";
 
 function requestSizeOmission(part: InputContent): string {
-	const label = part.type === "video" ? "Video" : part.type === "audio" ? "Audio" : "Image";
+	const label = part.type.charAt(0).toUpperCase() + part.type.slice(1);
 	return `[${label} omitted: exceeds model request size limit.]`;
 }
 
@@ -70,7 +70,8 @@ export function resolveEffectiveImageRequestLimits(model: Model<Api>): Effective
 		? Math.floor(model.inputLimits.maxRequestBytes)
 		: undefined;
 	if (!model.input.includes("image")) {
-		return (model.input.includes("audio") || model.input.includes("video")) && maxRequestBytes !== undefined
+		return maxRequestBytes !== undefined &&
+			(model.input.includes("audio") || model.input.includes("video") || model.input.includes("document"))
 			? { maxRequestBytes, supportsWebp: true }
 			: undefined;
 	}
@@ -223,7 +224,7 @@ function jsonBytes(value: unknown): number {
 	return Buffer.byteLength(JSON.stringify(value), "utf8");
 }
 
-/** Size a transcript before allocating local video payloads. URI and client references stay references. */
+/** Size a transcript before allocating local media payloads. URI and client references stay references. */
 export function measureInlineRequestBytes(messages: readonly Message[]): number {
 	let bytes = 2 + Math.max(0, messages.length - 1);
 	for (const message of messages) bytes += measureWireMessageBytes(message);
@@ -292,7 +293,7 @@ function roughWireUpperBoundBytes(messages: readonly Message[]): number {
 			} else {
 				for (const part of message.content) {
 					if (part.type === "text") nonMediaChars += part.text.length + 32;
-					else if (part.type === "video") mediaBytes += slotSerializedBytes(part);
+					else if (part.type === "video" || part.type === "document") mediaBytes += slotSerializedBytes(part);
 					else mediaBytes += part.data.length + part.mimeType.length + 64;
 				}
 			}
@@ -329,10 +330,11 @@ interface MediaSlot {
 	exhausted: boolean;
 }
 
-function slotSerializedBytes(part: InputContent, notePart?: TextContent): number {
-	// Base64 is ASCII and needs no JSON escaping. Never stringify a whole video to measure it.
+/** Measure a single part for incremental updates to the inline request size. */
+export function slotSerializedBytes(part: InputContent, notePart?: TextContent): number {
+	// Base64 is ASCII and needs no JSON escaping. Never stringify whole attachments to measure them.
 	let bytes: number;
-	if (part.type === "video" && part.source?.kind === "file") {
+	if ((part.type === "video" || part.type === "document") && part.source?.kind === "file") {
 		bytes = jsonBytes({ ...part, source: undefined, data: "" }) + base64EncodedByteLength(part.source.size);
 	} else if (part.type !== "text" && part.data !== undefined) {
 		bytes = jsonBytes({ ...part, data: "" }) + part.data.length;
@@ -638,21 +640,20 @@ export async function fitContextImagesToRequestLimit(
 	if (maxRequestBytes !== undefined && totalBytes > maxRequestBytes) {
 		// Phase 2: if text/tool history alone exceeds the limit, media changes cannot make the request fit.
 		let nonMediaBytes = totalBytes;
-		const recordings: { slot: MediaSlot; extraBytes: number }[] = [];
+		const fixedMedia: { slot: MediaSlot; extraBytes: number }[] = [];
 		for (const slot of slots) {
 			if (slot.dropped) continue;
 			const omittedBytes = slotSerializedBytes({ type: "text", text: requestSizeOmission(slot.currentPart) });
 			const extraBytes = Math.max(0, slot.currentBytes - omittedBytes);
 			nonMediaBytes -= extraBytes;
-			if (slot.currentPart.type === "audio" || slot.currentPart.type === "video")
-				recordings.push({ slot, extraBytes });
+			if (slot.currentPart.type !== "image") fixedMedia.push({ slot, extraBytes });
 		}
 		if (nonMediaBytes <= maxRequestBytes) {
-			// Audio and video cannot shrink. Keep the newest recordings that fit even with every image omitted,
-			// so an impossible recording never drives unrelated images through the resize tiers.
+			// Reserve space for the newest recordings and documents that fit with every image omitted.
+			// An impossible attachment must not drive unrelated images through the resize tiers.
 			let availableBytes = maxRequestBytes - nonMediaBytes;
-			for (let i = recordings.length - 1; i >= 0; i--) {
-				const { slot, extraBytes } = recordings[i]!;
+			for (let i = fixedMedia.length - 1; i >= 0; i--) {
+				const { slot, extraBytes } = fixedMedia[i]!;
 				if (extraBytes <= availableBytes) {
 					availableBytes -= extraBytes;
 					continue;
@@ -727,11 +728,18 @@ export async function fitContextImagesToRequestLimit(
 				}
 			}
 
-			// Phase 5: omit oldest media first. Audio and video are never resized or transcoded.
+			// Phase 5: omit oldest media first. Only images can be resized or transcoded.
 			for (const slot of slots) {
 				if (totalBytes <= maxRequestBytes) break;
 				if (slot.dropped) continue;
 				totalBytes += dropSlot(slot, requestSizeOmission(slot.currentPart));
+				changed = true;
+			}
+		} else {
+			// Avoid reading local documents for a request that cannot fit even without media.
+			for (const { slot } of fixedMedia) {
+				if (slot.currentPart.type !== "document" || slot.currentPart.source?.kind !== "file") continue;
+				dropSlot(slot, requestSizeOmission(slot.currentPart));
 				changed = true;
 			}
 		}

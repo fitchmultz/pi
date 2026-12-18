@@ -78,9 +78,10 @@ describe("structured inputs", () => {
 		assert.deepEqual(second?.type === "user" && [second.author, second.peer], [undefined, undefined]);
 	});
 
-	it("shows audio and video in place as text, never as images, for inputs and tool results", () => {
+	it("shows audio, video and documents in place as text, never as images, for inputs and tool results", () => {
 		const audio = { type: "audio", mimeType: "audio/wav", data: "UklGRg==" };
 		const video = { type: "video", mimeType: "video/mp4", data: "AAAAIGZ0eXA=" };
+		const pdf = { type: "document", filename: "map.pdf", mimeType: "application/pdf", data: "JVBERi0=" };
 		const file = {
 			type: "video",
 			mimeType: "video/webm",
@@ -89,23 +90,26 @@ describe("structured inputs", () => {
 		const input = entry({
 			id: 1,
 			kind: "pi.user",
-			model: user([{ type: "text", text: "Compare" }, audio, video, { type: "text", text: "Do they match?" }]),
+			model: user([{ type: "text", text: "Compare" }, audio, pdf, video, { type: "text", text: "Do they match?" }]),
 		});
-		const content = [audio, file];
+		const content = [audio, file, pdf];
 		const result = entry({
 			id: 2,
 			kind: "pi.tool-result",
 			model: [{ role: "toolResult", toolCallId: "1", toolName: "read", content, isError: false, timestamp: 1 }],
 		});
-		const queued = { id: 3, mode: "followUp", content: [video, audio] };
+		const queued = { id: 3, mode: "followUp", content: [video, pdf, audio] };
 		const { items, queued: queue } = buildTranscript(wholeView(view([input, result], [queued])));
 		const [first, second] = items;
 		assert.ok(first?.type === "user" && second?.type === "tool");
-		assert.equal(first.text, "Compare\n[Audio: audio/wav]\n[Video: video/mp4]\nDo they match?");
+		assert.equal(
+			first.text,
+			"Compare\n[Audio: audio/wav]\n[Document: application/pdf]\n[Video: video/mp4]\nDo they match?",
+		);
 		assert.deepEqual(first.images, []);
-		assert.equal(second.tool.output, "[Audio: audio/wav]\n[Video: video/webm]");
+		assert.equal(second.tool.output, "[Audio: audio/wav]\n[Video: video/webm]\n[Document: application/pdf]");
 		assert.deepEqual(second.tool.images, []);
-		assert.equal(queue[0]?.text, "[Video: video/mp4]\n[Audio: audio/wav]");
+		assert.equal(queue[0]?.text, "[Video: video/mp4]\n[Document: application/pdf]\n[Audio: audio/wav]");
 	});
 
 	it("escapes names and titles in the sender block", () => {

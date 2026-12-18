@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { parseArgs as parseUtilArgs } from "node:util";
-import type { ImageContent } from "@earendil-works/pi-ai";
+import type { DocumentAttachment, ImageContent } from "@earendil-works/pi-ai";
 import { compressImageLosslessly } from "../utils/image-lossless.ts";
 import { type ImageResizeOptions, resizeImage } from "../utils/image-resize.ts";
 import { resolvePath } from "../utils/paths.ts";
@@ -70,8 +70,8 @@ export interface OptimizedExportEntries {
 	assets: ExportImageAsset[];
 	/** Update inline image blocks in `entries` from current `assets` values. */
 	syncInlineBlocks: () => void;
-	/** Replace inline image blocks in `entries` with `{ type: "image", imageRef, mimeType }`. */
-	toRefEntries: () => SessionEntry[];
+	/** Project the HTML viewer's image references and document labels without changing archive entries. */
+	toHtmlEntries: (documentLabel: (document: DocumentAttachment) => string) => SessionEntry[];
 }
 
 export interface StructuredExportOptions {
@@ -178,8 +178,11 @@ function hashImageKey(mimeType: string, data: string): string {
 
 type ContentArray = Exclude<ContextEditableContent, string>;
 
-function hasImageBlock(content: ContextEditableContent): content is ContentArray {
-	return Array.isArray(content) && content.some((part) => part.type === "image");
+function hasExportMedia(content: ContextEditableContent, includeDocuments: boolean): content is ContentArray {
+	return (
+		Array.isArray(content) &&
+		content.some((part) => part.type === "image" || (includeDocuments && part.type === "document"))
+	);
 }
 
 function isContentBearingMessage(
@@ -188,8 +191,16 @@ function isContentBearingMessage(
 	return message.role === "user" || message.role === "toolResult" || message.role === "custom";
 }
 
-function mapEntryImageContent(entry: SessionEntry, transform: <T extends ContentArray>(content: T) => T): SessionEntry {
-	if (entry.type === "message" && isContentBearingMessage(entry.message) && hasImageBlock(entry.message.content)) {
+function mapEntryMedia(
+	entry: SessionEntry,
+	transform: <T extends ContentArray>(content: T) => T,
+	includeDocuments = false,
+): SessionEntry {
+	if (
+		entry.type === "message" &&
+		isContentBearingMessage(entry.message) &&
+		hasExportMedia(entry.message.content, includeDocuments)
+	) {
 		return {
 			...entry,
 			message: {
@@ -198,13 +209,17 @@ function mapEntryImageContent(entry: SessionEntry, transform: <T extends Content
 			} as typeof entry.message,
 		};
 	}
-	if (entry.type === "custom_message" && hasImageBlock(entry.content)) {
+	if (entry.type === "custom_message" && hasExportMedia(entry.content, includeDocuments)) {
 		return {
 			...entry,
 			content: transform(entry.content),
 		};
 	}
-	if (entry.type === "context_edit" && entry.replacement && hasImageBlock(entry.replacement.content)) {
+	if (
+		entry.type === "context_edit" &&
+		entry.replacement &&
+		hasExportMedia(entry.replacement.content, includeDocuments)
+	) {
 		return {
 			...entry,
 			replacement: {
@@ -240,7 +255,7 @@ export async function optimizeEntriesImagesLossless(entries: readonly SessionEnt
 			return block;
 		}) as T;
 
-	const clonedEntries = entries.map((entry) => mapEntryImageContent(entry, cloneContent));
+	const clonedEntries = entries.map((entry) => mapEntryMedia(entry, cloneContent));
 
 	// Run lossless PNG -> WebP compression once per unique image, then deduplicate again on final bytes.
 	const assets: ExportImageAsset[] = [];
@@ -287,7 +302,7 @@ export async function optimizeEntriesImagesLossless(entries: readonly SessionEnt
 	};
 	syncInlineBlocks();
 
-	const toRefEntries = (): SessionEntry[] => {
+	const toHtmlEntries = (documentLabel: (document: DocumentAttachment) => string): SessionEntry[] => {
 		const blockToRef = new Map<ImageContent, { imageRef: string; mimeType: string }>();
 		for (const slot of slots) {
 			const asset = assets[slot.assetIndex]!;
@@ -295,6 +310,7 @@ export async function optimizeEntriesImagesLossless(entries: readonly SessionEnt
 		}
 		const mapContent = <T extends ContentArray>(content: T): T =>
 			content.map((part) => {
+				if (part.type === "document") return { type: "document", label: documentLabel(part) };
 				if (part.type !== "image") return part;
 				const ref = blockToRef.get(part);
 				return ref
@@ -302,10 +318,10 @@ export async function optimizeEntriesImagesLossless(entries: readonly SessionEnt
 					: part;
 			}) as T;
 
-		return clonedEntries.map((entry) => mapEntryImageContent(entry, mapContent));
+		return clonedEntries.map((entry) => mapEntryMedia(entry, mapContent, true));
 	};
 
-	return { entries: clonedEntries, assets, syncInlineBlocks, toRefEntries };
+	return { entries: clonedEntries, assets, syncInlineBlocks, toHtmlEntries };
 }
 
 /**

@@ -1,8 +1,13 @@
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createContext, runInContext } from "node:vm";
-import { fauxAssistantMessage, type VideoContent } from "@earendil-works/pi-ai";
+import { gunzipSync } from "node:zlib";
+import { type DocumentAttachment, fauxAssistantMessage, type VideoContent } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
-import type { CustomMessageEntry, SessionEntry } from "../src/core/session-manager.ts";
+import { exportFromFile } from "../src/core/export-html/index.ts";
+import { CURRENT_SESSION_VERSION, type CustomMessageEntry, type SessionEntry } from "../src/core/session-manager.ts";
+import { initTheme } from "../src/core/theme/theme.ts";
 
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a9foAAAAASUVORK5CYII=";
 
@@ -89,6 +94,104 @@ function renderCustomMessage(entry: CustomMessageEntry): string {
 }
 
 describe("HTML export of a background completion", () => {
+	it("exports document names and selected pages without packing document bytes or sources into the viewer", async () => {
+		initTheme("dark");
+		const dir = mkdtempSync(join(tmpdir(), "pi-export-documents-"));
+		try {
+			const timestamp = new Date(0).toISOString();
+			const header = { type: "session", version: CURRENT_SESSION_VERSION, id: "doc-test", timestamp, cwd: dir };
+			const content: DocumentAttachment[] = [
+				{
+					type: "document",
+					filename: "C:\\test-private\\report <1>.pdf",
+					mimeType: "application/pdf",
+					data: "JVBERi0xLjQ=",
+					options: { startPage: 2, endPage: 5 },
+				},
+				{
+					type: "document",
+					filename: "notes.doc",
+					mimeType: "application/msword",
+					source: { kind: "file", path: "/secret/notes.doc", size: 90, mtimeMs: 1 },
+				},
+				{
+					type: "document",
+					filename: "link.pdf",
+					mimeType: "application/pdf",
+					source: { kind: "uri", uri: "https://secret.example/clip" },
+					options: { startPage: 4 },
+				},
+			];
+			const entries: SessionEntry[] = [
+				{
+					type: "message",
+					id: "user",
+					timestamp,
+					parentId: null,
+					message: { role: "user", timestamp: 0, content },
+				},
+				{ ...foreign, parentId: "user", content },
+				{
+					type: "message",
+					id: "result",
+					parentId: foreign.id,
+					timestamp,
+					message: {
+						role: "toolResult",
+						toolCallId: "read-1",
+						toolName: "read",
+						timestamp: 0,
+						isError: false,
+						content,
+					},
+				},
+				{
+					type: "context_edit",
+					id: "edit",
+					parentId: "result",
+					targetId: "user",
+					timestamp,
+					replacement: { content },
+				},
+			];
+			const journal = join(dir, "session.jsonl");
+			writeFileSync(journal, `${[header, ...entries].map((entry) => JSON.stringify(entry)).join("\n")}\n`);
+			const html = readFileSync(await exportFromFile(journal, join(dir, "out.html")), "utf8");
+			const [, encoding, data] = html.match(
+				/<script id="session-data" type="application\/json"( data-encoding="gzip")?>([^<]+)<\/script>/,
+			)!;
+			const payload = Buffer.from(data, "base64");
+			const json = (encoding ? gunzipSync(payload) : payload).toString("utf8");
+			expect(json).not.toMatch(/JVBERi0xLjQ=|test-private|secret/);
+			const {
+				entries: [user, custom, result],
+			}: { entries: SessionEntry[] } = JSON.parse(json);
+			const render = loadRenderEntry(result);
+			const assistant: SessionEntry = {
+				type: "message",
+				id: "assistant",
+				parentId: "user",
+				timestamp,
+				message: fauxAssistantMessage({
+					type: "toolCall",
+					id: "read-1",
+					name: "read",
+					arguments: { path: "input" },
+				}),
+			};
+			for (const entry of [user, custom, assistant]) {
+				const rendered = render(entry);
+				expect(rendered).toMatch(/report &lt;1&gt;\.pdf, pages 2–5.*notes\.doc.*link\.pdf, from page 4/s);
+				expect(rendered).not.toMatch(/<audio|<video|data:application|<1>/);
+			}
+			const archive = readFileSync(await exportFromFile(journal, join(dir, "out.json")), "utf8");
+			expect(archive).toContain("JVBERi0xLjQ=");
+			expect(archive).toContain("/secret/notes.doc");
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
 	it("embeds inline video in a video player, never as audio or readable base64", () => {
 		const video: VideoContent = { type: "video", mimeType: "video/mp4", data: "dmlkZW8=" };
 		const entry = { ...foreign, content: [video] };

@@ -20,7 +20,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { isJsonValue } from "@earendil-works/chord/json";
-import { fauxAssistantMessage, type VideoContent } from "@earendil-works/pi-ai";
+import { type DocumentAttachment, fauxAssistantMessage, type VideoContent } from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { exportFromFile, exportSessionToHtml } from "../../src/core/export-html/index.ts";
 import { resolveBlobDir } from "../../src/core/journal-images.ts";
@@ -199,6 +199,25 @@ it("leaves noncanonical video data untouched instead of silently changing its by
 	expect(SessionManager.open(manager.getSessionFile()!).getEntry(id)).toMatchObject({ message: { content } });
 });
 
+async function verifyJournalRestart(manager: SessionManager, data: string) {
+	const h = await createHarness({ sessionManager: manager });
+	try {
+		const hold = await h.session.acquireWorkingSession();
+		try {
+			const artifact = join(dir, "restart.json");
+			writeWorkingSession(artifact, hold.state);
+			expect(readFileSync(artifact, "utf8")).not.toContain(data);
+			const saved = readWorkingSession(artifact);
+			expect(openWorkingSession(saved).getBranch()).toEqual(manager.getBranch());
+			return saved;
+		} finally {
+			await hold.release();
+		}
+	} finally {
+		h.cleanup();
+	}
+}
+
 it("stores tiny videos as blobs and restores references and explicit options across forks and restart", async () => {
 	const writer = SessionManager.create(dir, dir);
 	const bytes = Buffer.from("tiny video");
@@ -244,28 +263,70 @@ it("stores tiny videos as blobs and restores references and explicit options acr
 	const fork = SessionManager.forkFrom(path, dir, join(dir, "copy"));
 	expect(fork.getBranch()).toEqual(expected);
 	expect(readFileSync(fork.getSessionFile()!, "utf8")).not.toContain(data);
-	const h = await createHarness({ sessionManager: manager });
-	try {
-		const hold = await h.session.acquireWorkingSession();
-		try {
-			const artifact = join(dir, "restart.json");
-			writeWorkingSession(artifact, hold.state);
-			expect(readFileSync(artifact, "utf8")).not.toContain(data);
-			expect(openWorkingSession(readWorkingSession(artifact)).getBranch()).toEqual(expected);
-			const pending = { role: "user", timestamp: 3, content: [file, inline] };
-			expect(copyWorkingSession({ ...hold.state, steering: [pending] }).steering).toEqual([pending]);
-			expect(() =>
-				copyWorkingSession({ ...hold.state, steering: [{ ...pending, content: [{ ...file, data }] }] }),
-			).toThrow("steering[0].content[0]");
-		} finally {
-			await hold.release();
-		}
-	} finally {
-		h.cleanup();
-	}
+	const saved = await verifyJournalRestart(manager, data);
+	const pending = { role: "user", timestamp: 3, content: [file, inline] };
+	expect(copyWorkingSession({ ...saved, steering: [pending] }).steering).toEqual([pending]);
+	expect(() => copyWorkingSession({ ...saved, steering: [{ ...pending, content: [{ ...file, data }] }] })).toThrow(
+		"steering[0].content[0]",
+	);
 	rmSync(join(dir, "blobs", ref));
 	expect(SessionManager.open(path).getEntry(id)).toMatchObject({
 		message: { content: [file, { type: "text", text: `[Video unavailable: missing blob ${ref}]` }, uri] },
+	});
+});
+
+it("keeps document names, page selections and order across lazy history, fork, export and restart (PIF-409)", async () => {
+	const bytes = Buffer.from("%PDF-1.7\n%%EOF\n");
+	const ref = `${createHash("sha256").update(bytes).digest("hex")}.bin`;
+	const metadata = { type: "document" as const, mimeType: "application/pdf", filename: "station.pdf" };
+	const inline: DocumentAttachment = {
+		...metadata,
+		data: bytes.toString("base64"),
+		options: { startPage: 2, endPage: 3 },
+	};
+	const file: DocumentAttachment = {
+		...metadata,
+		source: { kind: "file", path: join(dir, metadata.filename), size: bytes.length, mtimeMs: 42.5 },
+	};
+	const uri: DocumentAttachment = { ...metadata, source: { kind: "uri", uri: "gs://bucket/station.pdf" } };
+	const renamed: DocumentAttachment = { ...metadata, data: inline.data, filename: "other.pdf" };
+	const writer = SessionManager.create(dir, dir);
+	const id = writer.appendMessage({ role: "user", timestamp: 1, content: [file, inline, uri] });
+	writer.appendMessage({
+		role: "toolResult",
+		toolCallId: "call",
+		toolName: "read",
+		isError: false,
+		timestamp: 2,
+		content: [{ type: "text", text: "second copy" }, renamed],
+	});
+	const path = writer.getSessionFile()!;
+	const raw = readFileSync(path, "utf8");
+	expect(raw).not.toContain(inline.data);
+	expect(JSON.parse(raw.split("\n")[1]!).message.content).toEqual([
+		file,
+		{ ...metadata, options: inline.options, blobRef: ref },
+		uri,
+	]);
+	expect(readdirSync(join(dir, "blobs"))).toEqual([ref]);
+	expect(readFileSync(join(dir, "blobs", ref))).toEqual(bytes);
+	const manager = SessionManager.open(path, dir);
+	expect(manager.getEntry(id, { images: "defer" })).toMatchObject({
+		message: { content: [file, { ...inline, data: "" }, uri] },
+	});
+	const expected = manager.getBranch();
+	expect(expected).toMatchObject([
+		{ message: { content: [file, inline, uri] } },
+		{ message: { content: [{ type: "text", text: "second copy" }, renamed] } },
+	]);
+	expect(SessionManager.forkFrom(path, dir, join(dir, "copy")).getBranch()).toEqual(expected);
+	expect(loadEntriesFromFile(exportSessionToJsonl(manager, join(dir, "export.jsonl"))).slice(1)).toEqual(expected);
+	const saved = await verifyJournalRestart(manager, inline.data);
+	const invalid = { role: "user", timestamp: 3, content: [{ ...file, data: inline.data }] };
+	expect(() => copyWorkingSession({ ...saved, steering: [invalid] })).toThrow("steering[0].content[0]");
+	rmSync(join(dir, "blobs", ref));
+	expect(SessionManager.open(path).getEntry(id)).toMatchObject({
+		message: { content: [file, { type: "text", text: `[Document unavailable: missing blob ${ref}]` }, uri] },
 	});
 });
 

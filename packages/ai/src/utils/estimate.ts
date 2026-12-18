@@ -35,7 +35,7 @@ export function estimateInputContentChars(content: string | readonly { type: str
 	let chars = 0;
 	for (const block of content) {
 		if (block.type === "text") chars += block.text?.length ?? 0;
-		else if (block.type === "image" || block.type === "audio" || block.type === "video")
+		else if (block.type === "image" || block.type === "audio" || block.type === "video" || block.type === "document")
 			chars += ESTIMATED_MEDIA_CHARS;
 	}
 	return chars;

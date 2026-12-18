@@ -27,6 +27,42 @@ function reply(events: object[] = [], transformations: object[] = []) {
 	});
 }
 
+it("PIF-409: sends inline files in user order without exposing local references", async () => {
+	const pdf = { type: "document", filename: "/private/report.pdf", mimeType: "application/pdf" } as const;
+	const transcript = normalizeContext({
+		messages: [
+			{
+				...user,
+				content: [
+					{ ...pdf, data: "JVBERg==" },
+					{ type: "text", text: "Compare" },
+					{ ...pdf, source: { kind: "file", path: pdf.filename, size: 4, mtimeMs: 1 } },
+				],
+			},
+		],
+	});
+	const requests: ResponseInput[] = [];
+	const result = await openai(model, transcript, {
+		apiKey: "sk-test",
+		transport: "sse",
+		fetch: async (_, init) => {
+			requests.push(JSON.parse(String(init?.body)).input);
+			return reply();
+		},
+	}).result();
+	expect(result.stopReason, result.errorMessage).toBe("stop");
+	expect(requests[0]).toEqual([
+		{
+			role: "user",
+			content: [
+				{ type: "input_file", filename: "report.pdf", file_data: "data:application/pdf;base64,JVBERg==" },
+				{ type: "input_text", text: "Compare" },
+				{ type: "input_text", text: "(document omitted: model requires inline document data)" },
+			],
+		},
+	]);
+});
+
 it.each(["openai", "codex"])("PIF-405: sends recordings in place on %s and omits unplayable history", async (route) => {
 	const transcript = normalizeContext({
 		messages: [

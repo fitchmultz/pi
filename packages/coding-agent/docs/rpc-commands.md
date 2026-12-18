@@ -4,7 +4,13 @@ This reference lists commands accepted on stdin in [RPC mode](rpc.md). Each comm
 
 ## Prompting
 
-`prompt`, `steer` and `follow_up` accept an ordered `attachments` array of [image, audio and video blocks](message-types.md#videocontent). For [video](usage.md#ask-about-video), send base64 `data` with a `mimeType` such as `video/mp4`. The `images` field still works for images alone.
+`prompt`, `steer` and `follow_up` accept an ordered `attachments` array of [image, audio, video and document blocks](message-types.md#documentattachment). For [video](usage.md#ask-about-video), send base64 `data` with a `mimeType` such as `video/mp4`. The `images` field still works for images alone.
+
+For an inline [document](usage.md#ask-about-documents), include its filename:
+
+```json
+{"type":"prompt","message":"Compare the totals.","attachments":[{"type":"document","filename":"report.pdf","mimeType":"application/pdf","data":"base64-encoded-data"}]}
+```
 
 ```json
 {"type":"prompt","message":"What changed in the second verse?","attachments":[{"type":"audio","mimeType":"audio/wav","data":"base64-encoded-data"}]}

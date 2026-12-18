@@ -121,11 +121,16 @@ export interface CodemodeToolOptions {
 }
 
 const TEXT_OUTPUT_SCHEMA: CodemodeJsonSchema = { type: "string" };
-const VIDEO_HANDLE_SCHEMA = Type.Object({
-	type: Type.Literal("video"),
+const HANDLE_FIELDS = {
 	handle: Type.String(),
 	mimeType: Type.String(),
 	note: Type.String(),
+};
+const VIDEO_HANDLE_SCHEMA = Type.Object({ type: Type.Literal("video"), ...HANDLE_FIELDS });
+const DOCUMENT_HANDLE_SCHEMA = Type.Object({
+	type: Type.Literal("document"),
+	filename: Type.String(),
+	...HANDLE_FIELDS,
 });
 
 export const codemodeSchema = Type.Object({
@@ -208,9 +213,12 @@ export function toCodemodeDeclaration(
 		const variants: { properties?: { type?: { const?: string } } }[] = outputSchema.anyOf;
 		outputSchema = {
 			...outputSchema,
-			anyOf: variants.map((variant) =>
-				variant.properties?.type?.const === "video" ? VIDEO_HANDLE_SCHEMA : variant,
-			),
+			anyOf: variants.map((variant) => {
+				const type = variant.properties?.type?.const;
+				if (type === "video") return VIDEO_HANDLE_SCHEMA;
+				if (type === "document") return DOCUMENT_HANDLE_SCHEMA;
+				return variant;
+			}),
 		};
 	}
 	return {

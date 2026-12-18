@@ -9,6 +9,7 @@ import type {
 	ResponseFailedEvent,
 	ResponseInput,
 	ResponseInputAudioURL,
+	ResponseInputFile,
 	ResponseInputImage,
 	ResponseInputItem,
 	ResponseInputText,
@@ -78,6 +79,7 @@ import {
 	resolveJsonSchemaStrictSampling,
 } from "./constrained-sampling.ts";
 import { withoutInheritedOpenAILongContextTier } from "./openai-catalog.ts";
+import { openAIFile } from "./openai-file.ts";
 
 export { OPENAI_RESPONSES_CLIENT_VIDEO_TOOL_NAMES } from "../utils/media.ts";
 
@@ -265,7 +267,7 @@ function convertVideoCallOutput(name: VideoCallName, callId: string, result: Too
 	};
 }
 
-type InputPart = ResponseInputText | ResponseInputImage | ResponseInputAudioURL;
+type InputPart = ResponseInputText | ResponseInputImage | ResponseInputAudioURL | ResponseInputFile;
 
 // The SDK accepts audio in user messages but still narrows both tool output arrays.
 type MediaToolOutput = Omit<ResponseInputItem.FunctionCallOutput | ResponseCustomToolCallOutput, "output"> & {
@@ -280,6 +282,10 @@ function convertInputPart(
 	if (block.type === "text") return { type: "input_text", text: sanitizeSurrogates(block.text) };
 	if (block.type === "audio")
 		return { type: "input_audio", audio_url: responsesAudioPrefix(block.mimeType) + block.data };
+	if (block.type === "document") {
+		const part = openAIFile(block, role);
+		return part.type === "file" ? { type: "input_file", ...part.file } : { type: "input_text", text: part.text };
+	}
 	if (block.type === "video") {
 		if (block.source?.kind !== "client") {
 			return { type: "input_text", text: videoOmission(role, "requires a client video reference").text };

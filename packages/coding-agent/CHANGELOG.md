@@ -14,6 +14,7 @@
 
 ### Added
 
+- Attach [PDFs and Office files](docs/usage.md#ask-about-documents) with `@file` or `read`. On supported Gemini models, `offset` and `limit` select pages or slides.
 - Attach [video](docs/usage.md#ask-about-video) with `@file`, `read` or SDK and RPC `attachments`. Local clips stay on disk and the selected model handles them directly.
 - Send [audio](docs/usage.md#ask-about-audio) with CLI `@file`, `read` or SDK and RPC `attachments`. Check `pi --list-models` for audio support.
 - Select text in a fullscreen answer or tool result and click [Reply](docs/terminal-setup.md#reply-to-selected-text) to quote it in your draft. Start a new line before the next selection to answer it separately. The SDK exports `formatReplyBlock()` and `parseReplyBlock()` for the same plain-text format, including ordered quote and reply pairs.

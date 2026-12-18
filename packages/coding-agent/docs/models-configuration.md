@@ -52,7 +52,7 @@ Each `models` entry adds a model to the provider. An entry whose `id` matches an
 | `baseUrl` | string |  | Overrides the provider baseUrl. |
 | `reasoning` | boolean | `false` | Whether the model supports thinking. |
 | `thinkingLevelMap` | object |  | Provider value sent for each thinking level. A string is sent to the provider; null hides the level. Levels left out use the provider's default value for off through high; xhigh and max are opt-in and only offered when mapped to a string. |
-| `input` | `("text" \| "image" \| "audio" \| "video")[]` | `["text"]` |  |
+| `input` | `("text" \| "image" \| "audio" \| "video" \| "document")[]` | `["text"]` |  |
 | `inputLimits` | [object](#input-limits) |  |  |
 | `cost` | object |  |  |
 | `cost.input` | number |  | Required. Input cost in USD per million tokens. |
@@ -84,7 +84,7 @@ Each `modelOverrides` key is the ID of a built-in or extension model. Unknown ID
 | `name` | string |  | Display name, also matched by --model patterns. |
 | `reasoning` | boolean |  | Whether the model supports thinking. |
 | `thinkingLevelMap` | object |  | Provider value sent for each thinking level. A string is sent to the provider; null hides the level. Levels left out use the provider's default value for off through high; xhigh and max are opt-in and only offered when mapped to a string. |
-| `input` | `("text" \| "image" \| "audio" \| "video")[]` |  |  |
+| `input` | `("text" \| "image" \| "audio" \| "video" \| "document")[]` |  |  |
 | `inputLimits` | [object](#input-limits) |  |  |
 | `cost` | object |  |  |
 | `cost.input` | number |  | Input cost in USD per million tokens. |

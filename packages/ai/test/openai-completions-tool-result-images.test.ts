@@ -77,6 +77,48 @@ function buildEmptyToolResult(toolCallId: string, timestamp: number, text = ""):
 }
 
 describe("openai-completions convertMessages", () => {
+	it("PIF-409: sends only PDFs as file parts, including after tool results", () => {
+		const { compat: _compat, ...baseModel } = getModel("openai", "gpt-4o-mini");
+		const model: Model<"openai-completions"> = {
+			...baseModel,
+			api: "openai-completions",
+			input: ["text", "image", "document"],
+		};
+		const pdf = {
+			type: "document",
+			filename: "/local/scan.pdf",
+			mimeType: "application/pdf",
+			data: "JVBERg==",
+		} as const;
+		const context = normalizeContext({
+			messages: [
+				{
+					role: "user",
+					content: [pdf, { ...pdf, mimeType: "application/msword", filename: "letter.doc" }],
+					timestamp: 1,
+				},
+				{
+					role: "assistant",
+					content: [{ type: "toolCall", id: "scan", name: "read", arguments: {} }],
+					api: model.api,
+					provider: model.provider,
+					model: model.id,
+					usage: emptyUsage,
+					stopReason: "toolUse",
+					timestamp: 2,
+				},
+				{ ...buildToolResult("scan", 3), content: [pdf] },
+			],
+		});
+		const file = { type: "file", file: { filename: "scan.pdf", file_data: "data:application/pdf;base64,JVBERg==" } };
+		expect(convertMessages(model, context, compat)).toMatchObject([
+			{ role: "user", content: [file, { type: "text", text: expect.stringContaining("document omitted") }] },
+			{ role: "assistant" },
+			{ role: "tool", tool_call_id: "scan", content: "(see attached document)" },
+			{ role: "user", content: [{ type: "text" }, file] },
+		]);
+	});
+
 	it("PIF-405: sends WAV and MP3 as user parts, including after tools, without relabeling other formats", () => {
 		const { compat: _compat, ...baseModel } = getModel("openai", "gpt-4o-mini");
 		const model: Model<"openai-completions"> = {

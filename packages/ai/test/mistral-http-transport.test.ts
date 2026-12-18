@@ -3,7 +3,8 @@ import { Type } from "typebox";
 import { describe, expect, it } from "vitest";
 import { stream as streamMistral } from "../src/api/mistral-conversations.ts";
 import { getModel, normalizeContext } from "../src/compat.ts";
-import type { Api, FetchFunction, Model, ProviderResponse } from "../src/types.ts";
+import { fauxAssistantMessage, fauxToolCall } from "../src/providers/faux.ts";
+import type { Api, DocumentAttachment, FetchFunction, Model, ProviderResponse } from "../src/types.ts";
 import { formatUserAgent } from "../src/utils/identity.ts";
 
 const PI_USER_AGENT = formatUserAgent();
@@ -180,6 +181,66 @@ describe("Mistral HTTP transport", () => {
 				],
 			},
 		]);
+	});
+
+	it("keeps documents between their captions in user and tool messages without requiring image support", async () => {
+		const model = getModel("mistral", "codestral-latest");
+		const pdf: DocumentAttachment = {
+			type: "document",
+			filename: "/reports/report.pdf",
+			mimeType: "application/pdf",
+			data: "JVBERg==",
+		};
+		const docx: DocumentAttachment = {
+			type: "document",
+			filename: "notes.docx",
+			mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+			data: "UEsDBA==",
+		};
+		const before = { type: "text" as const, text: "Before" };
+		const after = { type: "text" as const, text: "After" };
+		const context = normalizeContext({
+			messages: [
+				{ role: "user", content: [before, pdf, after], timestamp: 1 },
+				fauxAssistantMessage(fauxToolCall("read", {}, { id: "abc123456" }), { stopReason: "toolUse" }),
+				{
+					role: "toolResult",
+					toolCallId: "abc123456",
+					toolName: "read",
+					content: [before, docx, after],
+					isError: false,
+					timestamp: 3,
+				},
+			],
+		});
+		let request: unknown;
+		const message = await streamMistral(model, context, {
+			apiKey: "test",
+			fetch: async (_url, init) => {
+				request = JSON.parse(String(init?.body));
+				return createSseResponse([createTerminalEvent()]);
+			},
+		}).result();
+		expect(message.stopReason).toBe("stop");
+		expect(request).toHaveProperty("messages.0.content", [
+			before,
+			{ type: "document_url", document_name: "report.pdf", document_url: "data:application/pdf;base64,JVBERg==" },
+			after,
+		]);
+		expect(request).toHaveProperty("messages.2", {
+			role: "tool",
+			name: "read",
+			tool_call_id: "abc123456",
+			content: [
+				before,
+				{
+					type: "document_url",
+					document_name: docx.filename,
+					document_url: `data:${docx.mimeType};base64,UEsDBA==`,
+				},
+				after,
+			],
+		});
 	});
 
 	it("serializes assistant thinking, tool calls, and tool results for replay", async () => {

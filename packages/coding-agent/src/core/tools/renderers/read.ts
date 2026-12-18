@@ -122,12 +122,20 @@ function formatReadResult(
 	isError: boolean,
 	keyHint: KeybindingHints["keyHint"],
 ): string {
-	const { videoUnsupportedByModel, audioUnsupportedByModel, imageUnsupportedByModel } = result.details ?? {};
+	const {
+		documentUnsupportedByModel,
+		documentUnsupportedReason,
+		videoUnsupportedByModel,
+		audioUnsupportedByModel,
+		imageUnsupportedByModel,
+	} = result.details ?? {};
 	const unsupportedBy = videoUnsupportedByModel ?? audioUnsupportedByModel ?? imageUnsupportedByModel;
 	const media = videoUnsupportedByModel ? "video" : audioUnsupportedByModel ? "audio" : "images";
-	const warning = unsupportedBy
-		? `\n${theme.fg("warning", `[${unsupportedBy} does not support ${media}; it saw a placeholder instead]`)}`
-		: "";
+	const warning = documentUnsupportedByModel
+		? `\n${theme.fg("warning", `[${documentUnsupportedByModel} received a placeholder: ${documentUnsupportedReason ?? "model does not support documents"}]`)}`
+		: unsupportedBy
+			? `\n${theme.fg("warning", `[${unsupportedBy} does not support ${media}; it saw a placeholder instead]`)}`
+			: "";
 	if (!options.expanded && !isError) {
 		return warning;
 	}

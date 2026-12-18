@@ -26,6 +26,7 @@ import {
 import { calculateCost, clampThinkingLevel } from "../models.ts";
 import type {
 	AssistantMessage,
+	DocumentAttachment,
 	FetchFunction,
 	InputContent,
 	Model,
@@ -44,6 +45,7 @@ import type {
 	VideoOptions,
 } from "../types.ts";
 import { appendAssistantMessageDiagnostic } from "../utils/diagnostics.ts";
+import { documentOmission, documentPageRange } from "../utils/document.ts";
 import { formatProviderError, normalizeProviderError } from "../utils/error-body.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { GEMINI_4_HELIUM_ID, GEMINI_HELIUM_ID, isGeminiHeliumModelId } from "../utils/gemini.ts";
@@ -946,14 +948,21 @@ function supportsMultimodalFunctionResponse(model: Model<GoogleApiType>, video: 
 	return true;
 }
 
-type GoogleVideo = VideoContent & { source?: { kind: "uri"; uri: string }; options: VideoOptions };
+type GoogleFile = (DocumentAttachment | (VideoContent & { options: VideoOptions })) & {
+	source?: { kind: "uri"; uri: string };
+};
 
 /** Only bytes and provider-readable URIs are meaningful on either Gemini wire API. */
 export function projectGoogleInput(
 	model: Model<GoogleChatApi>,
 	block: InputContent,
 	role: "user" | "toolResult",
-): Exclude<InputContent, VideoContent> | GoogleVideo {
+): Exclude<InputContent, VideoContent | DocumentAttachment> | GoogleFile {
+	if (block.type === "document") {
+		if (!block.source) return block;
+		if (block.source.kind === "uri") return { ...block, source: block.source };
+		return documentOmission(role, "local file has not been prepared for Gemini");
+	}
 	if (block.type !== "video") return block;
 	const reason = googleVideoUnsupportedReason(model, block);
 	if (reason) return videoOmission(role, reason);
@@ -970,11 +979,17 @@ const VIDEO_LAYERS = {
 	transcript: VideoMetadataContentLayer.TRANSCRIPT,
 };
 
-function generateVideoPart(modelId: string, video: GoogleVideo): FunctionResponsePart {
-	const part = video.source
-		? createFunctionResponsePartFromUri(video.source.uri, video.mimeType)
-		: createFunctionResponsePartFromBase64(video.data, video.mimeType);
-	const { resolution, processing, startSec, endSec, fps, layers } = video.options;
+function generateFilePart(modelId: string, file: GoogleFile): FunctionResponsePart {
+	const part = file.source
+		? createFunctionResponsePartFromUri(file.source.uri, file.mimeType)
+		: createFunctionResponsePartFromBase64(file.data, file.mimeType);
+	if (file.type === "document") {
+		// Setting documentMetadata changes the default content layers, even without a range.
+		const range = documentPageRange(file.options);
+		if (range) part.documentMetadata = { startPage: range.startPage, endPage: range.endPage };
+		return part;
+	}
+	const { resolution, processing, startSec, endSec, fps, layers } = file.options;
 	if (resolution) {
 		part.mediaResolution = {
 			level:
@@ -983,7 +998,7 @@ function generateVideoPart(modelId: string, video: GoogleVideo): FunctionRespons
 					: PartMediaResolutionLevel.MEDIA_RESOLUTION_LOW,
 		};
 	}
-	if (hasVideoMetadata(video.options)) {
+	if (hasVideoMetadata(file.options)) {
 		part.videoMetadata = {
 			...(startSec !== undefined && { startOffset: `${startSec}s` }),
 			...(endSec !== undefined && { endOffset: `${endSec}s` }),
@@ -1050,7 +1065,7 @@ export function convertMessages<T extends GoogleApiType>(model: Model<T>, contex
 							if (item.type === "text") {
 								return { text: sanitizeSurrogates(item.text) };
 							}
-							if (item.type === "video") return generateVideoPart(model.id, item);
+							if (item.type === "video" || item.type === "document") return generateFilePart(model.id, item);
 							return createPartFromBase64(item.data, item.mimeType);
 						});
 			if (parts.length === 0) continue;
@@ -1138,8 +1153,8 @@ export function convertMessages<T extends GoogleApiType>(model: Model<T>, contex
 					? `(see attached ${mediaLabel})`
 					: "";
 			const mediaParts = media.map((block) =>
-				block.type === "video"
-					? generateVideoPart(model.id, block)
+				block.type === "video" || block.type === "document"
+					? generateFilePart(model.id, block)
 					: createFunctionResponsePartFromBase64(block.data, block.mimeType),
 			);
 			const nestMedia = supportsMultimodalFunctionResponse(

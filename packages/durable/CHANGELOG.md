@@ -8,6 +8,7 @@
 
 ### Added
 
+- `onYield` continuations accept document attachments.
 - `onYield` continuations accept inline video and video references.
 - Codemode keeps audio attachments when it truncates long text output.
 - Host Session, Harness and Conversation commits accept `{ admission: true }` as a third argument to check the assembled batch, including document revisions, before committing. A confirmed refusal throws `StorageCapacityError` without failing the Session; the callback is not replayed. Use only before external effects.

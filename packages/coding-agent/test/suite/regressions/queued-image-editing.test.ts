@@ -1,4 +1,10 @@
-import { fauxAssistantMessage, type ImageContent, type MediaContent, type VideoContent } from "@earendil-works/pi-ai";
+import {
+	type DocumentAttachment,
+	fauxAssistantMessage,
+	type ImageContent,
+	type MediaContent,
+	type VideoContent,
+} from "@earendil-works/pi-ai";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { VirtualTerminal } from "../../../../tui/test/virtual-terminal.ts";
 import type { AgentSessionRuntime } from "../../../src/core/agent-session-runtime.ts";
@@ -91,6 +97,31 @@ async function busyTerminal(options: HarnessOptions = {}) {
 }
 
 describe("editing queued media prompts", () => {
+	test("an editable document marker survives undo and sends the document in the edited order", async () => {
+		const { session, screen, key, draft, setDraft, release, delivered } = await busyTerminal({
+			models: [{ id: "docs", input: ["text", "image", "document"] }],
+		});
+		const doc: DocumentAttachment = {
+			type: "document",
+			filename: "brief.pdf",
+			mimeType: "application/pdf",
+			data: "JVBERi0=",
+		};
+		await session.steer("", [image, doc]);
+		await vi.waitFor(() => expect(screen()).toContain("Steering: [image] [document]"));
+		key("\x1b[1;3A");
+		expect(draft()).toBe("[image #1] [document #2]");
+		key("\x7f");
+		expect(draft().trim()).toBe("[image #1]");
+		key("\x1f");
+		expect(draft()).toBe("[image #1] [document #2]");
+		setDraft("[document #2] [image #1]");
+		key("\x1b\r");
+		await vi.waitFor(() => expect(session.getFollowUpMessages()).toEqual([""]));
+		release();
+		expect(await delivered).toEqual([{ type: "text", text: "" }, doc, image]);
+	});
+
 	test("video queue previews, marker editing and resubmission never turn a video into an image or audio", async () => {
 		const { session, screen, key, draft, release, delivered } = await busyTerminal({
 			models: [{ id: "vision", input: ["text", "video"] }],
@@ -296,7 +327,14 @@ describe("editing queued media prompts", () => {
 			source: { kind: "file", path: "/clips/example.mp4", size: 30, mtimeMs: 123 },
 			options: { startSec: 1, endSec: 2, fps: 4 },
 		};
-		await session.followUp("later", [otherImage]);
+		const document: DocumentAttachment = {
+			type: "document",
+			filename: "brief.pdf",
+			mimeType: "application/pdf",
+			source: { kind: "file", path: "/reports/brief.pdf", size: 90, mtimeMs: 456 },
+			options: { startPage: 1, endPage: 2 },
+		};
+		await session.followUp("later", [otherImage, document]);
 		await session.steer("first", [image, audio, video]);
 		key("literal [image #1] [audio #3] [video #5]");
 		key("\x1b");
@@ -311,14 +349,17 @@ describe("editing queued media prompts", () => {
 		});
 		const ui = await openTerminal(restored, agentDir);
 		try {
-			expect(ui.draft()).toContain("[image #2] [audio #4] [video #6] [image #7]");
+			expect(ui.draft()).toContain("[image #2] [audio #4] [video #6] [image #7] [document #8]");
 			const snapshot = await restored.acquireWorkingSession();
 			await snapshot.release();
 			expect(snapshot.state.mode?.data).toMatchObject({
-				draftAttachments: expect.arrayContaining([["[video #6]", video]]),
+				draftAttachments: expect.arrayContaining([
+					["[video #6]", video],
+					["[document #8]", document],
+				]),
 			});
-			// Delete the video marker before submission: the draft should never open the file.
-			ui.setDraft(ui.draft().replace("[video #6]", ""));
+			// Delete file markers before submission: the draft should never open the files.
+			ui.setDraft(ui.draft().replace("[video #6]", "").replace("[document #8]", ""));
 			ui.key("\r");
 			expect(await delivered).toEqual([
 				{ type: "text", text: "first\n\nlater\n\nliteral [image #1] [audio #3] [video #5]" },

@@ -111,7 +111,8 @@
                         "text",
                         "image",
                         "audio",
-                        "video"
+                        "video",
+                        "document"
                       ]
                     },
                     "default": [
@@ -241,7 +242,8 @@
                           "text",
                           "image",
                           "audio",
-                          "video"
+                          "video",
+                          "document"
                         ]
                       }
                     },

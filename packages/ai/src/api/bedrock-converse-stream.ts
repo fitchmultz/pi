@@ -52,6 +52,7 @@ import type {
 	ToolResultMessage,
 } from "../types.ts";
 import { appendAssistantMessageDiagnostic } from "../utils/diagnostics.ts";
+import { bedrockDocumentFormat, documentOmission } from "../utils/document.ts";
 import { normalizeProviderError } from "../utils/error-body.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { providerHeadersToRecord } from "../utils/headers.ts";
@@ -69,7 +70,7 @@ import {
 	withoutInitialSystemMessage,
 } from "../utils/transcript.ts";
 import {
-	splitErrorToolResultImages,
+	splitErrorToolResultMedia,
 	transformMessages,
 	videoOmission,
 	withoutAudio,
@@ -1057,30 +1058,11 @@ const videoFormats = new Map<string, VideoFormat>([
 	["video/x-flv", "flv"],
 ]);
 
-// Converse accepts the same text, image and video members in user and tool-result content.
-function convertInputContent(
-	content: InputContent[],
-	role: "user" | "toolResult",
-	model: Model<"bedrock-converse-stream">,
-) {
-	const result: (ContentBlock.TextMember | ContentBlock.ImageMember | ContentBlock.VideoMember)[] = [];
-	for (const c of withoutAudio(content, role)) {
-		if (c.type === "image") {
-			result.push({ image: createImageBlock(c.mimeType, c.data) });
-		} else if (c.type === "video") {
-			const block = inlineVideo(c, role, model);
-			const format = videoFormats.get(videoWireMimeType(c.mimeType, model.api));
-			if (block.type === "text") result.push({ text: block.text });
-			else if (!format) result.push({ text: videoOmission(role, "unsupported Converse video format").text });
-			else result.push({ video: { format, source: { bytes: base64ToBytes(block.data) } } });
-		} else if (c.type === "text") {
-			const textBlock = createNonBlankTextBlock(c.text);
-			if (textBlock) result.push(textBlock);
-		}
-	}
-	if (result.length === 0) result.push({ text: EMPTY_TEXT_PLACEHOLDER });
-	return result;
-}
+type InputBlock =
+	| ContentBlock.TextMember
+	| ContentBlock.ImageMember
+	| ContentBlock.VideoMember
+	| ContentBlock.DocumentMember;
 
 function convertMessages(
 	context: TranscriptContext,
@@ -1094,6 +1076,44 @@ function convertMessages(
 		model,
 		normalizeToolCallId,
 	);
+	let documentNumber = 0;
+
+	// Converse takes the same input blocks in user messages and tool results.
+	function convertInputContent(content: InputContent[], role: "user" | "toolResult") {
+		const blocks: InputBlock[] = [];
+		const initialDocumentNumber = documentNumber;
+		for (const c of withoutAudio(content, role)) {
+			if (c.type === "image") {
+				blocks.push({ image: createImageBlock(c.mimeType, c.data) });
+			} else if (c.type === "video") {
+				const block = inlineVideo(c, role, model);
+				const format = videoFormats.get(videoWireMimeType(c.mimeType, model.api));
+				if (block.type === "text") blocks.push({ text: block.text });
+				else if (!format) blocks.push({ text: videoOmission(role, "unsupported Converse video format").text });
+				else blocks.push({ video: { format, source: { bytes: base64ToBytes(block.data) } } });
+			} else if (c.type === "document") {
+				const format = bedrockDocumentFormat(c.mimeType);
+				if (c.data === undefined)
+					blocks.push({ text: documentOmission(role, "model requires inline document data").text });
+				else if (!format)
+					blocks.push({ text: documentOmission(role, "unsupported Converse document format").text });
+				else {
+					// AWS requires a restricted name and recommends a neutral label over untrusted filenames.
+					const name = `Document ${++documentNumber}`;
+					blocks.push({ document: { format, name, source: { bytes: base64ToBytes(c.data) } } });
+				}
+			} else if (c.type === "text") {
+				const textBlock = createNonBlankTextBlock(c.text);
+				if (textBlock) blocks.push(textBlock);
+			}
+		}
+		if (blocks.length === 0) blocks.push({ text: EMPTY_TEXT_PLACEHOLDER });
+		// https://docs.aws.amazon.com/bedrock/latest/userguide/conversation-inference.html
+		if (documentNumber !== initialDocumentNumber && !blocks.some((block) => block.text !== undefined)) {
+			blocks.push({ text: "(see attached document)" });
+		}
+		return blocks;
+	}
 
 	function appendMessage(role: ConversationRole, content: ContentBlock[]): void {
 		const previous = result.at(-1);
@@ -1112,7 +1132,7 @@ function convertMessages(
 				const content =
 					typeof m.content === "string"
 						? [createRequiredTextBlock(m.content)]
-						: convertInputContent(m.content, m.role, model);
+						: convertInputContent(m.content, m.role);
 				appendMessage(ConversationRole.USER, content);
 				break;
 			}
@@ -1197,24 +1217,21 @@ function convertMessages(
 				// Bedrock requires all tool results to be in one message
 				const toolResults: ContentBlock[] = [];
 				// Claude rejects error tool results that contain anything but text, so for Claude their
-				// images follow all tool results of the turn (#10794). Other models keep them in place.
-				const errorImages: ContentBlock[] = [];
+				// attachments follow all tool results of the turn (#10794). Other models keep them in place.
+				const errorAttachments: InputContent[] = [];
 				let j = i;
 				while (j < transformedMessages.length && transformedMessages[j].role === "toolResult") {
 					const toolMsg = transformedMessages[j] as ToolResultMessage;
-					const split = isAnthropicClaudeModel(model) ? splitErrorToolResultImages(toolMsg) : undefined;
+					const split = isAnthropicClaudeModel(model) ? splitErrorToolResultMedia(toolMsg) : undefined;
 					toolResults.push({
 						toolResult: {
 							toolUseId: toolMsg.toolCallId,
-							content: convertInputContent(split?.content ?? toolMsg.content, toolMsg.role, model),
+							content: convertInputContent(split?.content ?? toolMsg.content, toolMsg.role),
 							status: toolMsg.isError ? ToolResultStatus.ERROR : ToolResultStatus.SUCCESS,
 						},
 					});
 					if (split) {
-						errorImages.push(
-							{ text: split.caption },
-							...split.images.map((image) => ({ image: createImageBlock(image.mimeType, image.data) })),
-						);
+						errorAttachments.push({ type: "text", text: split.caption }, ...split.attachments);
 					}
 					j++;
 				}
@@ -1222,7 +1239,8 @@ function convertMessages(
 				// Skip the messages we've already processed
 				i = j - 1;
 
-				appendMessage(ConversationRole.USER, [...toolResults, ...errorImages]);
+				if (errorAttachments.length) toolResults.push(...convertInputContent(errorAttachments, "toolResult"));
+				appendMessage(ConversationRole.USER, toolResults);
 				break;
 			}
 			default:

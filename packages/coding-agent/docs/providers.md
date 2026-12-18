@@ -243,7 +243,7 @@ The account ID can also be stored in the credential's `env` object.
 
 ### Google Gemini
 
-Select [Gemini Helium](https://aistudio.google.com/docs/latest-model) with `pi --model google/gemini-helium` or `/model`. The `google` provider also accepts `google/gemini-4-helium` as an alias. Helium accepts text, images, [audio](usage.md#ask-about-audio) and [video](usage.md#ask-about-video). Choose `minimal`, `low`, `medium`, `high` or `xhigh` with `/thinking`.
+Select [Gemini Helium](https://aistudio.google.com/docs/latest-model) with `pi --model google/gemini-helium` or `/model`. The `google` provider also accepts `google/gemini-4-helium` as an alias. Helium accepts text, images, [documents](usage.md#ask-about-documents), [audio](usage.md#ask-about-audio) and [video](usage.md#ask-about-video). Choose `minimal`, `low`, `medium`, `high` or `xhigh` with `/thinking`.
 
 Helium defaults to Interactions. Use [`/google-api`](models-configuration.md#switch-the-google-api-during-an-outage) to check the current selection or switch to GenerateContent. Both APIs use the configured `google` provider. For [Cloudflare AI Gateway](https://developers.cloudflare.com/ai-gateway/usage/providers/google-ai-studio/), keep the same model ID and set `providers.google.baseUrl` in `models.json` to the gateway's `/google-ai-studio/v1beta` endpoint with gateway credentials in `headers`.
 

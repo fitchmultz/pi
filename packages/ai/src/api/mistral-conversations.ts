@@ -1,6 +1,7 @@
 import { calculateCost, clampThinkingLevel } from "../models.ts";
 import type {
 	AssistantMessage,
+	InputContent,
 	Message,
 	Model,
 	SimpleStreamOptions,
@@ -13,6 +14,7 @@ import type {
 	ToolCall,
 	TranscriptContext,
 } from "../types.ts";
+import { documentFilename, documentOmission } from "../utils/document.ts";
 import { truncateErrorText } from "../utils/error-body.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { shortAlphanumericId9 } from "../utils/hash.ts";
@@ -23,7 +25,7 @@ import { SseDecoder } from "../utils/sse.ts";
 import { ToolCallArgumentsStream } from "../utils/streaming-json.ts";
 import { getSystemMessageText, renderSystemMessageUpdate } from "../utils/text.ts";
 import { getCurrentTools, resolveTranscript } from "../utils/transcript.ts";
-import { projectTextAndImages, transformMessages } from "../utils/transform-messages.ts";
+import { transformMessages, withoutAudio, withoutVideo } from "../utils/transform-messages.ts";
 import { getJsonSchemaToolParameters, resolveJsonSchemaStrictSampling } from "./constrained-sampling.ts";
 import { buildBaseOptions } from "./simple-options.ts";
 
@@ -44,6 +46,7 @@ export interface MistralOptions extends StreamOptions {
 type MistralContentChunk =
 	| { type: "text"; text: string }
 	| { type: "image_url"; imageUrl: string }
+	| { type: "document_url"; documentUrl: string; documentName: string }
 	| { type: "thinking"; thinking: Array<{ type: "text"; text: string }> };
 
 type MistralRequestToolCall = {
@@ -510,7 +513,7 @@ function buildChatPayload(
 	const payload: MistralChatPayload = {
 		model: model.id,
 		stream: true,
-		messages: toChatMessages(messages, model.input.includes("image")),
+		messages: toChatMessages(messages),
 	};
 
 	const currentTools = getCurrentTools(context.messages);
@@ -779,7 +782,21 @@ function stripSymbolKeys(value: unknown): unknown {
 	return value;
 }
 
-function toChatMessages(messages: Message[], supportsImages: boolean): MistralChatMessage[] {
+function inputChunks(content: InputContent[], role: "user" | "toolResult"): MistralContentChunk[] {
+	return withoutVideo(withoutAudio(content, role), role).map((item): MistralContentChunk => {
+		if (item.type === "text") return { type: "text", text: sanitizeSurrogates(item.text) };
+		if (item.type === "image") return { type: "image_url", imageUrl: `data:${item.mimeType};base64,${item.data}` };
+		// https://docs.mistral.ai/studio/document-processing/document-qna
+		if (item.data === undefined) return documentOmission(role, "requires inline document data");
+		return {
+			type: "document_url",
+			documentName: documentFilename(item.filename),
+			documentUrl: `data:${item.mimeType};base64,${item.data}`,
+		};
+	});
+}
+
+function toChatMessages(messages: Message[]): MistralChatMessage[] {
 	const result: MistralChatMessage[] = [];
 
 	for (const [index, msg] of messages.entries()) {
@@ -794,20 +811,8 @@ function toChatMessages(messages: Message[], supportsImages: boolean): MistralCh
 				result.push({ role: "user", content: sanitizeSurrogates(msg.content) });
 				continue;
 			}
-			const hadImages = msg.content.some((item) => item.type === "image");
-			const content: MistralContentChunk[] = projectTextAndImages(msg.content, msg.role)
-				.filter((item) => item.type === "text" || supportsImages)
-				.map((item) => {
-					if (item.type === "text") return { type: "text", text: sanitizeSurrogates(item.text) };
-					return { type: "image_url", imageUrl: `data:${item.mimeType};base64,${item.data}` };
-				});
-			if (content.length > 0) {
-				result.push({ role: "user", content });
-				continue;
-			}
-			if (hadImages && !supportsImages) {
-				result.push({ role: "user", content: "(image omitted: model does not support images)" });
-			}
+			const content = inputChunks(msg.content, msg.role);
+			if (content.length > 0) result.push({ role: "user", content });
 			continue;
 		}
 
@@ -846,52 +851,32 @@ function toChatMessages(messages: Message[], supportsImages: boolean): MistralCh
 			continue;
 		}
 
-		const toolContent: MistralContentChunk[] = [];
-		const textResult = projectTextAndImages(msg.content, msg.role)
-			.filter((part) => part.type === "text")
-			.map((part) => (part.type === "text" ? sanitizeSurrogates(part.text) : ""))
-			.join("\n");
-		const hasImages = msg.content.some((part) => part.type === "image");
-		const toolText = buildToolResultText(textResult, hasImages, supportsImages, msg.isError);
-		toolContent.push({ type: "text", text: toolText });
-		for (const part of msg.content) {
-			if (!supportsImages) continue;
-			if (part.type !== "image") continue;
-			toolContent.push({
-				type: "image_url",
-				imageUrl: `data:${part.mimeType};base64,${part.data}`,
-			});
-		}
 		result.push({
 			role: "tool",
 			toolCallId: msg.toolCallId,
 			name: msg.toolName,
-			content: toolContent,
+			content: toolResultChunks(inputChunks(msg.content, msg.role), msg.isError),
 		});
 	}
 
 	return result;
 }
 
-function buildToolResultText(text: string, hasImages: boolean, supportsImages: boolean, isError: boolean): string {
-	const trimmed = text.trim();
-	const errorPrefix = isError ? "[tool error] " : "";
-
-	if (trimmed.length > 0) {
-		const imageSuffix = hasImages && !supportsImages ? "\n[tool image omitted: model does not support images]" : "";
-		return `${errorPrefix}${trimmed}${imageSuffix}`;
+function toolResultChunks(chunks: MistralContentChunk[], isError: boolean): MistralContentChunk[] {
+	if (chunks.some((chunk) => chunk.type === "document_url")) {
+		if (isError) chunks.unshift({ type: "text", text: "[tool error]" });
+		return chunks;
 	}
 
-	if (hasImages) {
-		if (supportsImages) {
-			return isError ? "[tool error] (see attached image)" : "(see attached image)";
-		}
-		return isError
-			? "[tool error] (image omitted: model does not support images)"
-			: "(image omitted: model does not support images)";
-	}
-
-	return isError ? "[tool error] (no tool output)" : "(no tool output)";
+	// Preserve the cached wire layout of earlier text and image results.
+	const images = chunks.filter((chunk) => chunk.type === "image_url");
+	const text = chunks
+		.filter((chunk) => chunk.type === "text")
+		.map((chunk) => chunk.text)
+		.join("\n")
+		.trim();
+	const output = text || (images.length ? "(see attached image)" : "(no tool output)");
+	return [{ type: "text", text: isError ? `[tool error] ${output}` : output }, ...images];
 }
 
 function mapToolChoice(

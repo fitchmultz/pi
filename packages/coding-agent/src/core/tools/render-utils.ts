@@ -1,5 +1,6 @@
 import { pathToFileURL } from "node:url";
-import type { InputContent } from "@earendil-works/pi-ai";
+import type { DocumentOptions, InputContent, VideoContent } from "@earendil-works/pi-ai";
+import { documentFilename } from "@earendil-works/pi-ai/utils/document";
 import {
 	type Container,
 	getCapabilities,
@@ -59,23 +60,34 @@ export function normalizeDisplayText(text: string): string {
 	return text.replace(/\r/g, "");
 }
 
-export function getTextOutput(
-	result: { content: Array<{ type: string; text?: string; data?: string; mimeType?: string }> } | undefined,
-	showImages: boolean,
-): string {
+/** Name an attachment without displaying its source path, provider URI, or contents. */
+export function documentLabel(filename: string, options?: DocumentOptions): string {
+	const name = stripAnsi(documentFilename(filename)).replace(/\p{Cc}/gu, "");
+	const { startPage = 1, endPage } = options ?? {};
+	if (endPage === undefined)
+		return options?.startPage === undefined ? `[Document: ${name}]` : `[Document: ${name}, from page ${startPage}]`;
+	const pages = endPage === startPage ? `page ${startPage}` : `pages ${startPage}–${endPage}`;
+	return `[Document: ${name}, ${pages}]`;
+}
+
+/** Tool previews can also receive partial content from a streaming tool. */
+export type ToolOutputBlock =
+	| VideoContent
+	| { type: string; text?: string; data?: string; mimeType?: string; filename?: string; options?: DocumentOptions };
+
+export function getTextOutput(result: { content: ToolOutputBlock[] } | undefined, showImages: boolean): string {
 	if (!result) return "";
 
-	const textBlocks = result.content.filter((c) => c.type === "text" || c.type === "audio" || c.type === "video");
+	const textBlocks: string[] = [];
+	for (const part of result.content) {
+		if (part.type === "text") textBlocks.push(part.text ?? "");
+		else if (part.type === "document") textBlocks.push(documentLabel(part.filename ?? "", part.options));
+		else if (part.type === "video") textBlocks.push(`[Video: ${part.mimeType ?? "video/unknown"}]`);
+		else if (part.type === "audio") textBlocks.push(`[Audio: ${part.mimeType ?? "audio/unknown"}]`);
+	}
 	const imageBlocks = result.content.filter((c) => c.type === "image");
 
-	let output = textBlocks
-		.map((c) => {
-			if (c.type === "video") return `[Video: ${c.mimeType ?? "video/unknown"}]`;
-			if (c.type === "audio") return `[Audio: ${c.mimeType ?? "audio/unknown"}]`;
-			return c.text || "";
-		})
-		.map((text) => sanitizeBinaryOutput(stripAnsi(text)).replace(/\r/g, ""))
-		.join("\n");
+	let output = textBlocks.map((text) => sanitizeBinaryOutput(stripAnsi(text)).replace(/\r/g, "")).join("\n");
 
 	const caps = getCapabilities();
 	if (imageBlocks.length > 0 && (!caps.images || !showImages)) {

@@ -51,7 +51,7 @@ function isModalityList(value: unknown, direction: "input" | "output"): value is
 			(entry) =>
 				entry === "text" ||
 				entry === "image" ||
-				(direction === "input" && (entry === "audio" || entry === "video")),
+				(direction === "input" && (entry === "audio" || entry === "video" || entry === "document")),
 		)
 	);
 }

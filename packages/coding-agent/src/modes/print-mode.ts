@@ -16,7 +16,7 @@ import { notifyCliReady } from "../cli/restart-protocol.ts";
 import type { QueuedPrompt } from "../core/agent-session.ts";
 import type { AgentSessionRuntime } from "../core/agent-session-runtime.ts";
 import { flushRawStdout, waitForRawStdoutBackpressure, writeRawStdout } from "../core/output-guard.ts";
-import { promptAttachments } from "../core/prompt-attachments.ts";
+import { isQueuedPrompt, promptAttachments } from "../core/prompt-attachments.ts";
 import { killTrackedDetachedChildren } from "../utils/shell.ts";
 import { writeDiagnosticsToStderr } from "./diagnostics-stderr.ts";
 import { toJsonEvent } from "./json-event.ts";
@@ -117,17 +117,7 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 			readiness: () => {},
 			capture: () => pending,
 			restore: (data) => {
-				if (
-					!Array.isArray(data) ||
-					!data.every(
-						(message) =>
-							message &&
-							typeof message === "object" &&
-							typeof message.text === "string" &&
-							(message.images === undefined || Array.isArray(message.images)) &&
-							(message.attachments === undefined || Array.isArray(message.attachments)),
-					)
-				)
+				if (!Array.isArray(data) || !data.every(isQueuedPrompt))
 					throw new Error("Invalid native print working-session buffers");
 				pending = [...data, ...pending];
 				restored = true;

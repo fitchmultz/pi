@@ -1,6 +1,8 @@
 import type {
 	Api,
 	AssistantMessage,
+	AudioContent,
+	DocumentAttachment,
 	ImageContent,
 	InputContent,
 	JsonObject,
@@ -9,9 +11,17 @@ import type {
 	TextContent,
 	ToolCall,
 	ToolResultMessage,
+	UserMessage,
 	VideoContent,
 	VideoSource,
 } from "../types.ts";
+import {
+	documentByteLength,
+	documentFilename,
+	documentOmission,
+	documentRequestLimits,
+	documentUnsupportedReason,
+} from "./document.ts";
 import { getGeminiVersion } from "./gemini.ts";
 import { getRecordedVideoCall, parseVideoReadMedia, projectAudio } from "./media.ts";
 import { contentText } from "./text.ts";
@@ -43,16 +53,37 @@ export interface SplitErrorToolResult {
  */
 export function splitErrorToolResultImages(msg: ToolResultMessage): SplitErrorToolResult | undefined {
 	if (!msg.isError) return undefined;
-	const images = msg.content.filter((block): block is ImageContent => block.type === "image");
-	if (images.length === 0) return undefined;
+	const split = splitErrorAttachments(msg, projectTextAndImages(msg.content, msg.role));
+	if (!split) return undefined;
+	return { content: split.content, caption: split.caption, images: split.attachments };
+}
+
+/** Claude requires text-only error results; preserve the order of images and inline documents after them. */
+export function splitErrorToolResultMedia(msg: ToolResultMessage) {
+	if (!msg.isError) return undefined;
+	const content = withoutVideo(withoutAudio(msg.content, msg.role), msg.role).map((block) =>
+		block.type === "document" && block.data === undefined
+			? documentOmission(msg.role, "model requires inline document data")
+			: block,
+	);
+	return splitErrorAttachments(msg, content);
+}
+
+function splitErrorAttachments<T extends ImageContent | Extract<DocumentAttachment, { data: string }>>(
+	msg: ToolResultMessage,
+	content: (TextContent | T)[],
+) {
+	const attachments = content.filter((block): block is T => block.type !== "text");
+	if (attachments.length === 0) return undefined;
+	const documents = attachments.some((block) => block.type === "document");
 	return {
 		content: replaceMediaWithPlaceholder(
-			projectTextAndImages(msg.content, msg.role),
+			content,
 			(block) => block.type === "text",
-			ERROR_TOOL_IMAGE_PLACEHOLDER,
+			documents ? "(attachment follows the tool results)" : ERROR_TOOL_IMAGE_PLACEHOLDER,
 		),
-		caption: `Images from the error result of tool call ${msg.toolCallId} (${msg.toolName}):`,
-		images,
+		caption: `${documents ? "Attachments" : "Images"} from the error result of tool call ${msg.toolCallId} (${msg.toolName}):`,
+		attachments,
 	};
 }
 
@@ -83,13 +114,13 @@ function replaceMediaWithPlaceholder<T extends InputContent, K extends T>(
 }
 
 /** Omit unsupported audio without dropping videos from multimodal requests. */
-export function withoutAudio(
-	content: InputContent[],
+export function withoutAudio<T extends InputContent>(
+	content: T[],
 	role: "user" | "toolResult",
-): (TextContent | ImageContent | VideoContent)[] {
+): (TextContent | Exclude<T, AudioContent>)[] {
 	return replaceMediaWithPlaceholder(
 		content,
-		(block) => block.type !== "audio",
+		(block): block is Exclude<T, AudioContent> => block.type !== "audio",
 		role === "user" ? USER_AUDIO_PLACEHOLDER : TOOL_AUDIO_PLACEHOLDER,
 	);
 }
@@ -111,15 +142,27 @@ export function withoutVideo<T extends InputContent>(
 	);
 }
 
+/** Project unsupported documents without dropping or widening other attachment types. */
+export function withoutDocuments<T extends InputContent>(
+	content: T[],
+	role: "user" | "toolResult",
+): (TextContent | Exclude<T, DocumentAttachment>)[] {
+	return replaceMediaWithPlaceholder(
+		content,
+		(block): block is Exclude<T, DocumentAttachment> => block.type !== "document",
+		documentOmission(role).text,
+	);
+}
+
 /** Project content for adapters whose wire format only carries text and images. */
 export function projectTextAndImages(
 	content: InputContent[],
 	role: "user" | "toolResult",
 ): (TextContent | ImageContent)[] {
-	return withoutVideo(withoutAudio(content, role), role);
+	return withoutDocuments(withoutVideo(withoutAudio(content, role), role), role);
 }
 
-/** Pi gateways handle image support on the server but cannot resolve local video references. */
+/** Pi gateways handle image support on the server but require inline videos and documents. */
 export function projectGatewayMessages(messages: Message[], model: Model<Api>): Message[] {
 	return projectInput(messages, model, "gateway");
 }
@@ -133,11 +176,14 @@ function matchesModel(message: AssistantMessage, model: Model<Api>): boolean {
 	return message.provider === model.provider && message.api === model.api && message.model === model.id;
 }
 
+type DocumentMessage = { index: number; message: UserMessage | ToolResultMessage; content: InputContent[] };
+
 function projectInput(messages: Message[], model: Model<Api>, media: "gateway" | "all"): Message[] {
 	const omitAudio = !model.input.includes("audio");
 	const omitVideo = !model.input.includes("video");
 	const omitImages = media === "all" && !model.input.includes("image");
 	let foreignVideoReadCallIds: Set<string> | undefined;
+	let documentMessages: DocumentMessage[] | undefined;
 	let result: Message[] | undefined;
 	for (const [index, msg] of messages.entries()) {
 		// Old journals and untyped custom tools can omit content. Normalize it before replay.
@@ -165,10 +211,20 @@ function projectInput(messages: Message[], model: Model<Api>, media: "gateway" |
 		if (msg.role === "toolResult" && foreignVideoReadCallIds?.has(msg.toolCallId)) {
 			content = redactForeignVideoRead(content);
 		}
-		if (omitAudio) content = withoutAudio(content, msg.role);
-		else content = projectAudio(content, model.api);
-		if (omitVideo) content = withoutVideo(content, msg.role);
-		else if (media === "gateway") {
+		// Discover modalities together so a text-only result needs just one pass and no copies.
+		let audio = false;
+		let video = false;
+		let images = false;
+		let documents = false;
+		for (const block of content) {
+			if (block.type === "audio") audio = true;
+			else if (block.type === "video") video = true;
+			else if (block.type === "image") images = true;
+			else if (block.type === "document") documents = true;
+		}
+		if (audio) content = omitAudio ? withoutAudio(content, msg.role) : projectAudio(content, model.api);
+		if (video && omitVideo) content = withoutVideo(content, msg.role);
+		else if (video && media === "gateway") {
 			content = replaceMediaWithPlaceholder(
 				content,
 				(block): block is Exclude<InputContent, { source: VideoSource }> =>
@@ -176,12 +232,56 @@ function projectInput(messages: Message[], model: Model<Api>, media: "gateway" |
 				videoOmission(msg.role, "gateway requires inline video").text,
 			);
 		}
-		if (omitImages) content = withoutImages(content, msg.role);
+		if (images && omitImages) content = withoutImages(content, msg.role);
+		if (documents) {
+			if (!model.input.includes("document")) content = withoutDocuments(content, msg.role);
+			else {
+				documentMessages ??= [];
+				documentMessages.push({ index, message: msg, content });
+			}
+		}
 		if (content === msg.content) continue;
 		result ??= messages.slice();
 		result[index] = { ...msg, content };
 	}
+	if (documentMessages) {
+		// Apply request-wide limits newest first, but leave each kept block in its original position.
+		const project = documentProjector(model, media);
+		for (const { index, message, content } of documentMessages.reverse()) {
+			let updated: InputContent[] | undefined;
+			for (let i = content.length - 1; i >= 0; i--) {
+				const block = content[i];
+				if (block.type !== "document") continue;
+				const projected = project(block, message.role);
+				if (projected === block) continue;
+				updated ??= content.slice();
+				updated[i] = projected;
+			}
+			if (!updated) continue;
+			result ??= messages.slice();
+			result[index] = { ...message, content: updated };
+		}
+	}
 	return result ?? messages;
+}
+
+function documentProjector(model: Model<Api>, media: "gateway" | "all") {
+	const { maxCount = Infinity, maxBytes = Infinity } = documentRequestLimits(model);
+	let count = 0;
+	let bytes = 0;
+	return (block: DocumentAttachment, role: "user" | "toolResult"): DocumentAttachment | TextContent => {
+		const reason = documentUnsupportedReason(model, block);
+		if (reason) return documentOmission(role, reason);
+		if (media === "gateway" && block.source) return documentOmission(role, "gateway requires inline documents");
+		if (count >= maxCount) return documentOmission(role, `request accepts at most ${maxCount} documents`);
+		const size = maxBytes === Infinity ? 0 : (documentByteLength(block) ?? 0);
+		if (bytes + size > maxBytes) return documentOmission(role, "combined document size exceeds the request limit");
+		count++;
+		bytes += size;
+		if (media !== "gateway") return block;
+		const filename = documentFilename(block.filename);
+		return filename === block.filename ? block : { ...block, filename };
+	};
 }
 
 function withoutImages(content: InputContent[], role: "user" | "toolResult"): InputContent[] {

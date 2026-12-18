@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { type Api, type Model, ModelsError, type VideoContent } from "@earendil-works/pi-ai";
 import { getModel } from "@earendil-works/pi-ai/compat";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { GoogleVideoFiles } from "../src/core/video/google-files.ts";
+import { GoogleFiles } from "../src/core/video/google-files.ts";
 
 const google = "https://generativelanguage.googleapis.com";
 const gateway = "https://gateway.ai.cloudflare.com/v1/account/gateway/google-ai-studio";
@@ -19,12 +19,12 @@ const file = (id: string, state = "ACTIVE") => ({
 	expirationTime: new Date(Date.now() + 60_000).toISOString(),
 });
 
-describe("Google video files", () => {
-	let files = new GoogleVideoFiles();
+describe("Google Files", () => {
+	let files = new GoogleFiles();
 
 	afterEach(async () => {
 		await files.dispose();
-		files = new GoogleVideoFiles();
+		files = new GoogleFiles();
 		vi.useRealTimers();
 	});
 

@@ -943,6 +943,40 @@ describe("ToolExecutionComponent parity", () => {
 		expect(stripAnsi(component.render(width).join("\n"))).toContain("hidden content");
 	});
 
+	test("shows the reason a selected page was omitted and keeps the saved document label on expansion", () => {
+		const component = new ToolExecutionComponent(
+			"read",
+			"read-page",
+			{ path: "notes.pdf", offset: 3, limit: 1 },
+			{ showImages: false },
+			createReadToolDefinition(process.cwd()),
+			createFakeTui(),
+			process.cwd(),
+		);
+		const doc = {
+			type: "document" as const,
+			filename: "/private/notes.pdf",
+			mimeType: "application/pdf",
+			options: { startPage: 3, endPage: 3 },
+			data: "JVBERi0=",
+		};
+		component.updateResult({
+			content: [doc],
+			details: {
+				documentUnsupportedByModel: "example",
+				documentUnsupportedReason: "document page ranges require Gemini",
+			},
+			isError: false,
+		});
+		const collapsed = stripAnsi(component.render(160).join("\n"));
+		expect(collapsed).toContain("example");
+		expect(collapsed).toContain("document page ranges require Gemini");
+		component.setExpanded(true);
+		const expanded = stripAnsi(component.render(160).join("\n"));
+		expect(expanded).toContain("[Document: notes.pdf, page 3]");
+		expect(expanded).not.toMatch(/JVBERi0=|\/private\//);
+	});
+
 	test("renders video labels without opening files and keeps the read warning visible while collapsed", () => {
 		const video = {
 			type: "video",

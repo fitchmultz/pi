@@ -23,6 +23,7 @@ import {
 	formatExpandMoreHint,
 	formatToolCallWithArgs,
 	getTextOutput as getRenderedTextOutput,
+	type ToolOutputBlock,
 } from "../../../core/tools/render-utils.ts";
 import { editRenderers } from "../../../core/tools/renderers/edit.ts";
 import { VisualLinePreview } from "../../../core/tools/visual-line-preview.ts";
@@ -71,7 +72,7 @@ export class ToolExecutionComponent extends Container {
 	/** Partial arguments and invalidations can both wait for the next visible render. */
 	private displayPending = false;
 	private result?: {
-		content: Array<{ type: string; text?: string; data?: string; mimeType?: string }>;
+		content: ToolOutputBlock[];
 		isError: boolean;
 		details?: any;
 		durationMs?: number;
@@ -202,7 +203,7 @@ export class ToolExecutionComponent extends Container {
 
 	updateResult(
 		result: {
-			content: Array<{ type: string; text?: string; data?: string; mimeType?: string }>;
+			content: ToolOutputBlock[];
 			details?: any;
 			isError: boolean;
 			/** Execution time of a final result. */

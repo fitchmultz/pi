@@ -16,8 +16,8 @@ import { getModel } from "@earendil-works/pi-ai/compat";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ClientVideoRuntime } from "../src/core/video/client.ts";
 import { VideoRuntime } from "../src/core/video/runtime.ts";
+import { mediaFileSource } from "../src/utils/media-file.ts";
 import * as outputFiles from "../src/utils/output-files.ts";
-import { videoFileSource } from "../src/utils/video-file.ts";
 
 const model = getModel("openai", "gpt-6.3-astra")!;
 let client: ClientVideoRuntime;
@@ -123,7 +123,7 @@ describe.runIf(installed)("Astra client media", () => {
 			"ffv1",
 			path,
 		]);
-		video = { type: "video", mimeType: "video/x-matroska", source: await videoFileSource(path) };
+		video = { type: "video", mimeType: "video/x-matroska", source: await mediaFileSource(path) };
 	});
 	afterEach(() => rmSync(folder, { recursive: true, force: true }));
 

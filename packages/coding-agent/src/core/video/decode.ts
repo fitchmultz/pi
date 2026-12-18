@@ -7,7 +7,7 @@ import { promisify } from "node:util";
 import type { OpenAIClientVideoMedia, OpenAIClientVideoMetadata } from "@earendil-works/pi-ai";
 import { type Static, Type } from "typebox";
 import { Guard } from "typebox/guard";
-import { matchesVideoFile, type VideoFile, videoFileSource } from "../../utils/video-file.ts";
+import { type MediaFile, matchesMediaFile, mediaFileSource } from "../../utils/media-file.ts";
 
 export const metadataParameters = Type.Object({ video_id: Type.String() }, { additionalProperties: false });
 const dimension = Type.Integer({ minimum: 1 });
@@ -91,7 +91,7 @@ const demuxerOptions = [
 
 type ReadParameters = Static<typeof readParameters>;
 type Crop = NonNullable<NonNullable<ReadParameters["frames"]>["crop"]>;
-export type ClientVideoReference = VideoFile & { videoId: string; fpsOverride?: number };
+export type ClientVideoReference = MediaFile & { videoId: string; fpsOverride?: number };
 type VideoProbe = {
 	metadata: OpenAIClientVideoMetadata;
 	containerStart: number;
@@ -158,7 +158,7 @@ async function decode(
 }
 
 /** Stable across replays, without sending the source path to the model. */
-export function clientVideoId({ path, size, mtimeMs }: VideoFile, fpsOverride?: number): string {
+export function clientVideoId({ path, size, mtimeMs }: MediaFile, fpsOverride?: number): string {
 	const digest = createHash("sha256")
 		.update(JSON.stringify([path, size, mtimeMs, fpsOverride]))
 		.digest("hex")
@@ -170,9 +170,9 @@ function unavailable(): never {
 	throw new Error("The local video is unavailable. Attach a readable video file.");
 }
 
-export async function assertSameClientVideo(source: VideoFile): Promise<void> {
+export async function assertSameClientVideo(source: MediaFile): Promise<void> {
 	const stats = await stat(source.path).catch(unavailable);
-	if (!matchesVideoFile(source, stats)) {
+	if (!matchesMediaFile(source, stats)) {
 		throw new Error("The local video changed. Attach it again.");
 	}
 }
@@ -187,13 +187,13 @@ const rate = (value: unknown): number | undefined => {
 };
 
 export async function probeClientVideo(
-	path: string | VideoFile,
+	path: string | MediaFile,
 	signal: AbortSignal | undefined,
 	fpsOverride?: number,
 	videoId?: string,
 ): Promise<ClientVideoSource> {
 	signal?.throwIfAborted();
-	const source = typeof path === "string" ? await videoFileSource(path).catch(unavailable) : path;
+	const source = typeof path === "string" ? await mediaFileSource(path).catch(unavailable) : path;
 	if (typeof path !== "string") await assertSameClientVideo(source);
 	const { stdout } = await decode(
 		"ffprobe",

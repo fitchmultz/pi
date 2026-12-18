@@ -70,11 +70,16 @@ function mergeModels(baseline: readonly AnyModel[], dynamic: readonly AnyModel[]
 		const builtin = merged.get(key);
 		if (builtin && builtin.api === normalized.api && builtin.baseUrl === normalized.baseUrl) {
 			const missing = builtin.input.filter(
-				(input) => (input === "audio" || input === "video") && !normalized.input.includes(input),
+				(input) =>
+					(input === "audio" || input === "video" || input === "document") && !normalized.input.includes(input),
 			);
 			if (missing.length) normalized = { ...normalized, input: [...normalized.input, ...missing] };
 			const maxRequestBytes = builtin.inputLimits?.maxRequestBytes;
-			if (builtin.input.includes("video") && maxRequestBytes && !normalized.inputLimits?.maxRequestBytes) {
+			if (
+				(builtin.input.includes("video") || builtin.input.includes("document")) &&
+				maxRequestBytes &&
+				!normalized.inputLimits?.maxRequestBytes
+			) {
 				normalized = { ...normalized, inputLimits: { ...normalized.inputLimits, maxRequestBytes } };
 			}
 		}

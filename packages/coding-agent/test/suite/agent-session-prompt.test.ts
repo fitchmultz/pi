@@ -172,9 +172,15 @@ describe("AgentSession prompt characterization", () => {
 		expect(sawImage).toBe(true);
 	});
 
-	it("preserves ordered audio through image-only and mixed input transforms", async () => {
+	it("preserves ordered audio and documents through image-only and mixed input transforms", async () => {
 		const image = { type: "image" as const, data: TINY_PNG_BASE64, mimeType: "image/png" };
 		const replacement = { ...image, mimeType: "image/jpeg" };
+		const doc = {
+			type: "document" as const,
+			filename: "dispatch.docx",
+			mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+			source: { kind: "uri" as const, uri: "https://example.org/dispatch.docx" },
+		};
 		const events: (InputEvent | BeforeAgentStartEvent)[] = [];
 		const harness = await createHarness({
 			extensionFactories: [
@@ -195,18 +201,19 @@ describe("AgentSession prompt characterization", () => {
 		});
 		harnesses.push(harness);
 		harness.setResponses([fauxAssistantMessage("ok")]);
-		await harness.session.prompt("compare", { attachments: [audio, image], images: [image] });
+		await harness.session.prompt("compare", { attachments: [audio, image, doc], images: [image] });
 
 		expect(events).toMatchObject([
-			{ attachments: [audio, image], images: [image] },
-			{ attachments: [audio, replacement], images: [replacement] },
-			{ attachments: [audio, replacement, audio], images: [replacement] },
+			{ attachments: [audio, image, doc], images: [image] },
+			{ attachments: [audio, replacement, doc], images: [replacement] },
+			{ attachments: [audio, replacement, doc, audio], images: [replacement] },
 		]);
 		expect(processImage).toHaveBeenCalledTimes(1);
 		expect(harness.session.messages.find((message) => message.role === "user")?.content).toEqual([
 			{ type: "text", text: "compare" },
 			audio,
 			{ ...replacement, data: Buffer.from("normalized").toString("base64") },
+			doc,
 			audio,
 		]);
 	});

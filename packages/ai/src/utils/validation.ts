@@ -2,6 +2,7 @@ import {
 	arr,
 	type CoercingValidator,
 	compile,
+	int,
 	lit,
 	num,
 	obj,
@@ -14,7 +15,11 @@ import {
 	type Validator,
 } from "@earendil-works/pi-schema";
 import { formats } from "@earendil-works/pi-schema/formats";
-import type { Tool, ToolCall, VideoContent } from "../types.ts";
+import type { DocumentAttachment, Tool, ToolCall, VideoContent } from "../types.ts";
+
+const FileSourceSchema = obj({ kind: lit("file"), path: str(), size: num(), mtimeMs: num() });
+const UriSourceSchema = obj({ kind: lit("uri"), uri: str() });
+const MEDIA_PAYLOAD_ALTERNATIVES = [{ required: ["data"] }, { required: ["source"] }];
 
 const VideoOptionsSchema = obj({
 	startSec: opt(num()),
@@ -25,11 +30,7 @@ const VideoOptionsSchema = obj({
 	processing: opt(oneOf(["auto", "static", "agentic"])),
 });
 
-const VideoSourceSchema = union([
-	obj({ kind: lit("file"), path: str(), size: num(), mtimeMs: num() }),
-	obj({ kind: lit("uri"), uri: str() }),
-	obj({ kind: lit("client"), videoId: str() }),
-]);
+const VideoSourceSchema = union([FileSourceSchema, UriSourceSchema, obj({ kind: lit("client"), videoId: str() })]);
 
 export type VideoOptions = Static<typeof VideoOptionsSchema>;
 export type VideoSource = Static<typeof VideoSourceSchema>;
@@ -44,7 +45,7 @@ export const VideoContentSchema = {
 		options: VideoOptionsSchema,
 	},
 	required: ["type", "mimeType"],
-	oneOf: [{ required: ["data"] }, { required: ["source"] }],
+	oneOf: MEDIA_PAYLOAD_ALTERNATIVES,
 };
 
 let videoValidator: Validator | undefined;
@@ -53,6 +54,37 @@ let videoValidator: Validator | undefined;
 export function isVideoContent(value: unknown): value is VideoContent {
 	videoValidator ??= compile(VideoContentSchema);
 	return videoValidator.check(value);
+}
+
+const DocumentOptionsSchema = obj({
+	startPage: opt(int({ minimum: 1 })),
+	endPage: opt(int({ minimum: 1 })),
+});
+const DocumentSourceSchema = union([FileSourceSchema, UriSourceSchema]);
+
+export type DocumentOptions = Static<typeof DocumentOptionsSchema>;
+export type DocumentSource = Static<typeof DocumentSourceSchema>;
+
+export const DocumentAttachmentSchema = {
+	type: "object",
+	properties: {
+		type: lit("document"),
+		filename: str(),
+		mimeType: str(),
+		data: str(),
+		source: DocumentSourceSchema,
+		options: DocumentOptionsSchema,
+	},
+	required: ["type", "filename", "mimeType"],
+	oneOf: MEDIA_PAYLOAD_ALTERNATIVES,
+};
+
+let documentValidator: Validator | undefined;
+
+/** Validate document input at untyped boundaries, including deferred inline data. */
+export function isDocumentAttachment(value: unknown): value is DocumentAttachment {
+	documentValidator ??= compile(DocumentAttachmentSchema);
+	return documentValidator.check(value);
 }
 
 // Match the provider error body budget without loading the HTTP error handlers in the validator.

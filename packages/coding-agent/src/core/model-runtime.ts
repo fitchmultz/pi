@@ -121,7 +121,7 @@ import {
 import { isCommandConfigValue, resolveConfigValue } from "./resolve-config-value.ts";
 import { settleRuntimeCleanup } from "./runtime-cleanup.ts";
 import { RuntimeCredentials } from "./runtime-credentials.ts";
-import { canonicalVideoContext } from "./video/prepare.ts";
+import { canonicalFileContext } from "./video/prepare.ts";
 import { VideoRuntime } from "./video/runtime.ts";
 import {
 	createVirtualModel,
@@ -139,12 +139,12 @@ interface PreparedStreamContext {
 	prepareFullContext?: () => Promise<TranscriptContext>;
 }
 
-function requestMedia(messages: readonly Message[]): "video" | "other" | undefined {
+function requestMedia(messages: readonly Message[]): "file" | "other" | undefined {
 	let media: "other" | undefined;
 	for (const message of messages) {
 		if ((message.role === "user" || message.role === "toolResult") && Array.isArray(message.content)) {
 			for (const part of message.content) {
-				if (part.type === "video") return "video";
+				if (part.type === "video" || part.type === "document") return "file";
 				if (part.type !== "text") media = "other";
 			}
 		}
@@ -1259,14 +1259,14 @@ export class ModelRuntime implements Models {
 			!options.cacheWarm &&
 			options.sessionId !== undefined;
 		const canonicalContext =
-			deltaEligible && media === "video" ? await canonicalVideoContext(summaryTranscript) : summaryTranscript;
-		if (media === "video") options.signal = this.withLifetime(options.signal);
-		const fitContext = async (input: TranscriptContext): Promise<TranscriptContext> => {
-			const context = media === "video" ? await this.video.prepare(model, input, options) : input;
-			return fitContextImagesToRequestLimit(model, context, this.requestImageFitCache, options.signal);
-		};
+			deltaEligible && media === "file" ? await canonicalFileContext(summaryTranscript) : summaryTranscript;
+		if (media === "file") options.signal = this.withLifetime(options.signal);
+		const fitContext = (input: TranscriptContext): Promise<TranscriptContext> =>
+			media === "file"
+				? this.video.prepare(model, input, options, this.requestImageFitCache)
+				: fitContextImagesToRequestLimit(model, input, this.requestImageFitCache, options.signal);
 
-		if (deltaEligible && media && (media === "video" || resolveEffectiveImageRequestLimits(model) !== undefined)) {
+		if (deltaEligible && media && (media === "file" || resolveEffectiveImageRequestLimits(model) !== undefined)) {
 			const anchor = resolveGoogleInteractionsThreadAnchor(model, summaryTranscript.messages);
 			if (anchor && anchor.messageIndex < summaryTranscript.messages.length - 1) {
 				const prefix = canonicalContext.messages.slice(0, anchor.messageIndex + 1);

@@ -9,6 +9,26 @@ const OSC133_ZONE_FINAL = "\x1b]133;C\x07";
 const BG_RESET = "\x1b[49m";
 
 describe("UserMessageComponent", () => {
+	test("shows document names and selected pages without paths, bytes or image support", () => {
+		initTheme("dark");
+		const component = new UserMessageComponent("", undefined, 1, [], undefined, undefined, {
+			attachments: [
+				{
+					type: "document",
+					filename: "/private/brief.pdf",
+					mimeType: "application/pdf",
+					source: { kind: "uri", uri: "https://private.example/file" },
+					options: { startPage: 2, endPage: 4 },
+				},
+				{ type: "document", filename: "C:\\secret\\a.doc", mimeType: "application/msword", data: "YWJjZA==" },
+			],
+			showImages: false,
+		});
+		expect(stripAnsi(component.render(100).join("\n")).trim()).toBe(
+			"[Document: brief.pdf, pages 2–4] [Document: a.doc]",
+		);
+	});
+
 	test("counts mixed audio and video without displaying inline bytes or reference targets", () => {
 		initTheme("dark");
 		const component = new UserMessageComponent("", undefined, 1, [], undefined, undefined, {

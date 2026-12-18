@@ -9,6 +9,7 @@ import {
 	cleanupSessionResources,
 	createAssistantMessageEventStream,
 	createProvider,
+	type DocumentAttachment,
 	type FetchFunction,
 	type ImageContent,
 	type JsonObject,
@@ -201,6 +202,89 @@ describe("fitContextImagesToRequestLimit", () => {
 	const img1 = makeNoisyPngBase64(320, 200, 1);
 	const img2 = makeNoisyPngBase64(320, 200, 2);
 	const img3 = makeNoisyPngBase64(320, 200, 3);
+
+	const pdf = { type: "document", filename: "résumé.pdf", mimeType: "application/pdf" } as const;
+	const file = { kind: "file", path: "/private/report.pdf", size: 3001, mtimeMs: 123 } as const;
+
+	it("sizes local documents as inline data, including page options, and URIs as references", async () => {
+		const options = { startPage: 2, endPage: 3 };
+		const local: DocumentAttachment = { ...pdf, source: file, options };
+		const inline: DocumentAttachment = { ...pdf, data: Buffer.alloc(file.size).toString("base64"), options };
+		const uri: DocumentAttachment = { ...pdf, source: { kind: "uri", uri: "https://example.com/report.pdf" } };
+		const context = normalizeContext({
+			messages: [{ role: "user", timestamp: 1, content: [uri, local] }],
+		});
+		const maxRequestBytes = Buffer.byteLength(JSON.stringify([{ role: "user", content: [uri, inline] }]));
+		expect(measureInlineRequestBytes(context.messages)).toBe(maxRequestBytes);
+		const model = makeModel({ input: ["text", "document"], inputLimits: { maxRequestBytes } });
+		expect(await fitContextImagesToRequestLimit(model, context)).toBe(context);
+		const smaller = { ...model, inputLimits: { maxRequestBytes: 500 } };
+		const fitted = await fitContextImagesToRequestLimit(smaller, context);
+		expect(fitted.messages[0].content).toEqual([
+			uri,
+			{ type: "text", text: "[Document omitted: exceeds model request size limit.]" },
+		]);
+		expect(context.messages[0].content).toEqual([uri, local]);
+	});
+
+	it("keeps the newest documents and recordings in order across user and tool messages", async () => {
+		const data = Buffer.alloc(file.size).toString("base64");
+		const audio = { type: "audio", mimeType: "audio/wav", data } as const;
+		const video: VideoContent = { type: "video", mimeType: "video/mp4", data };
+		const old: DocumentAttachment = { ...pdf, data };
+		const latest: DocumentAttachment = { ...pdf, source: file };
+		const caption = { type: "text", text: "compare" } as const;
+		const context = normalizeContext({
+			messages: [
+				{ role: "user", timestamp: 1, content: [audio, old] },
+				{ ...toolResultWithImage("docs", img1), content: [video, caption, latest] },
+			],
+		});
+		const model = makeModel({
+			input: ["text", "audio", "video", "document"],
+			inputLimits: { maxRequestBytes: 9000 },
+		});
+		const fitted = await fitContextImagesToRequestLimit(model, context);
+		expect(fitted.messages[0].content).toEqual([
+			{ type: "text", text: "[Audio omitted: exceeds model request size limit.]" },
+			{ type: "text", text: "[Document omitted: exceeds model request size limit.]" },
+		]);
+		expect(fitted.messages[1]).toBe(context.messages[1]);
+		expect(measureInlineRequestBytes(fitted.messages)).toBeLessThanOrEqual(9000);
+	});
+
+	it("omits an unfit local document before resizing a fitting image", async () => {
+		const document: DocumentAttachment = { ...pdf, source: { ...file, size: img1.length } };
+		const image = imagePart(img1);
+		const context = normalizeContext({ messages: [{ role: "user", timestamp: 1, content: [image, document] }] });
+		const model = makeModel({
+			input: ["text", "image", "document"],
+			inputLimits: { maxRequestBytes: img1.length + 500 },
+		});
+		const cache = createRequestImageFitCache();
+		const fitted = await fitContextImagesToRequestLimit(model, context, cache);
+		expect(fitted.messages[0].content).toEqual([
+			image,
+			{ type: "text", text: "[Document omitted: exceeds model request size limit.]" },
+		]);
+		expect(cache.size).toBe(0);
+	});
+
+	it("does not request local document bytes when text alone exceeds the limit", async () => {
+		const document: DocumentAttachment = { ...pdf, source: file };
+		const text = { type: "text", text: "x".repeat(1000) } as const;
+		const image = imagePart(img1);
+		const context = normalizeContext({
+			messages: [{ role: "user", timestamp: 1, content: [text, document, image] }],
+		});
+		const model = makeModel({ input: ["text", "image", "document"], inputLimits: { maxRequestBytes: 500 } });
+		const fitted = await fitContextImagesToRequestLimit(model, context);
+		expect(fitted.messages[0].content).toEqual([
+			text,
+			{ type: "text", text: "[Document omitted: exceeds model request size limit.]" },
+			image,
+		]);
+	});
 
 	it("budgets audio bytes oldest first without applying image count or resize limits to audio", async () => {
 		const audio = { type: "audio" as const, data: Buffer.alloc(3000).toString("base64"), mimeType: "audio/wav" };

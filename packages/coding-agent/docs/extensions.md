@@ -1173,7 +1173,7 @@ Returning `undefined` continues to the next handler, then local execution if non
 
 #### input
 
-For [audio](usage.md#ask-about-audio), [video](usage.md#ask-about-video) or mixed input, use `event.attachments` in both `input` and `before_agent_start`. Return `attachments` in an `input` transform to replace the ordered media. On mixed input, `event.images` contains just the images. Returning only `images` replaces those images and preserves audio and video.
+For [documents](usage.md#ask-about-documents), [audio](usage.md#ask-about-audio), [video](usage.md#ask-about-video) or mixed input, use `event.attachments` in both `input` and `before_agent_start`. Return `attachments` in an `input` transform to replace the ordered media. On mixed input, `event.images` contains just the images. Returning only `images` replaces those images and preserves other attachments.
 
 Fired when user input is received, after extension commands are checked but before skill and template expansion. The event sees the raw input text, so `/skill:foo` and `/template` are not yet expanded.
 
@@ -1187,7 +1187,7 @@ Fired when user input is received, after extension commands are checked but befo
 ```typescript
 pi.on("input", async (event, ctx) => {
   // event.text - raw input (before skill/template expansion)
-  // event.attachments - ordered media when audio or video is present; event.images - images only
+  // event.attachments - ordered media when a non-image attachment is present; event.images - images only
   // event.source - "interactive" (typed), "rpc" (API), or "extension" (via sendUserMessage)
   // event.streamingBehavior - "steer" | "followUp" | undefined
   //   undefined when idle, "steer" for mid-stream interrupts,
@@ -2614,7 +2614,7 @@ pi.registerTool({
 });
 ```
 
-`ReadOperations.createReadStream` is optional. When it returns the file as an async iterable of chunks (a Node `Readable` works), `read` keeps only the lines it shows in memory, so large files can be read with `offset`/`limit`; without it, and for a `json` selection, `read` loads the whole file through `readFile`.
+`ReadOperations.createReadStream` is optional. When it returns the file as an async iterable of chunks (a Node `Readable` works), `read` keeps only the lines it shows in memory, so large text files can be read with `offset`/`limit`; without it, and for a `json` selection, `read` loads the whole file through `readFile`. Custom operations return [documents](usage.md#ask-about-documents) inline instead of referring to a local path.
 
 The file tools take a path as written first. When it names nothing, `read`, `edit`, `ls`, `grep` and `find` try the spellings a model commonly gets wrong (a plain space for U+202F in macOS screenshot names, U+00A0 or U+3000 for a plain space, decomposed accents, a curly apostrophe); `write` never does. With custom operations they learn that a path names nothing from `exists` answering `false` (`ls`, `find`), or from `access` (`read`, `edit`) or `isDirectory` (`grep`) rejecting with an error whose `code` is `ENOENT`; any other rejection (`ENOTDIR` included) ends the lookup and is reported for the spelling it happened on. Without custom operations the tools look locally by `lstat`, so a folder or a dangling link named as written wins too. The `test -r` above fails alike for a missing and an unreadable file, so its read tries no other spelling.
 

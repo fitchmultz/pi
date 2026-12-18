@@ -11,6 +11,7 @@ import {
 	readModelDataStructure,
 	validateModelDataDirectory,
 } from "../scripts/model-data.ts";
+import { MODEL_INPUT_MODALITIES } from "../src/providers/model-schema.ts";
 
 const GENERATED_AT = "2026-07-23T10:00:00.000Z";
 const temporaryRoots: string[] = [];
@@ -419,14 +420,17 @@ describe("generated model data validation", () => {
 		expect(validate).toThrow("invalid output modalities");
 		image.output = ["text"];
 		expect(validate).toThrow("invalid output modalities");
-		image.output = ["image", "audio"];
-		expect(validate).toThrow("invalid output modalities");
+		for (const modality of ["audio", "video", "document"]) {
+			image.output = ["image", modality];
+			expect(validate).toThrow("invalid output modalities");
+		}
 	});
 
-	it("accepts audio in chat input modalities", () => {
+	it("accepts every model input modality, including documents, in generated chat data", () => {
 		const fixture = createFixture();
 		const model = fixture.values["chat:model-a"] as Record<string, unknown>;
-		model.input = ["text", "image", "audio"];
+		expect(MODEL_INPUT_MODALITIES).toContain("document");
+		model.input = MODEL_INPUT_MODALITIES;
 		writeFixtureData(fixture.dataDir, fixture.structure, fixture.values);
 		expect(() => validateModelDataDirectory(fixture.structure, fixture.dataDir)).not.toThrow();
 	});
