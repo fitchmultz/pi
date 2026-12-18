@@ -355,6 +355,8 @@ export interface AgentSessionConfig {
 	customTools?: ToolDefinition[];
 	/** Canonical model/auth runtime used by coding-agent internals. */
 	modelRuntime: ModelRuntime;
+	/** @internal Direct SDK sessions own the runtime they create, not a host's shared runtime. */
+	ownsModelRuntime?: boolean;
 	/** Keeps the prompt cache entry of the last session request warm. */
 	cacheWarmer?: Pick<CacheWarmer, "cancel" | "status" | "onAgentSettled" | "onModeChanged" | "onWarmed">;
 	/** Initial active built-in tool names. Default: [read, bash, edit, write] */
@@ -705,6 +707,8 @@ export class AgentSession {
 	private _extensionErrorUnsubscriber?: () => void;
 
 	private _modelRuntime: ModelRuntime;
+	private readonly _ownsModelRuntime: boolean;
+	private _modelRuntimeDisposal?: Promise<void>;
 	private readonly _modelRegistry: ModelRegistry;
 	private _prewarmInFlight = false;
 	private readonly _agentDir: string;
@@ -758,6 +762,7 @@ export class AgentSession {
 		this._customTools = config.customTools ?? [];
 		this._cwd = config.cwd;
 		this._modelRuntime = config.modelRuntime;
+		this._ownsModelRuntime = config.ownsModelRuntime ?? false;
 		this._modelRegistry = new ModelRegistry(config.modelRuntime);
 		this._cacheWarmer = config.cacheWarmer;
 		if (this._cacheWarmer) {
@@ -2685,10 +2690,10 @@ export class AgentSession {
 	}
 
 	/**
-	 * Remove all listeners and disconnect from agent.
-	 * Call this when completely done with the session.
+	 * Disconnect synchronously. Await the returned promise to finish cleanup of an owned model runtime.
 	 */
-	dispose(): void {
+	dispose(): void | Promise<void> {
+		if (this._disposed) return this._modelRuntimeDisposal;
 		this._disposed = true;
 		this._compactionPrompts = [];
 		this._compactionFlushAbortController?.abort();
@@ -2728,6 +2733,12 @@ export class AgentSession {
 			this.settingsManager.runWorkingSessionActivity = undefined;
 		}
 		cleanupSessionResources(this.sessionManager.getCacheSessionId());
+		if (this._ownsModelRuntime) {
+			this._modelRuntimeDisposal = this._modelRuntime.dispose();
+			// Existing callers can still dispose synchronously; awaiters receive any cleanup error.
+			void this._modelRuntimeDisposal.catch(() => {});
+			return this._modelRuntimeDisposal;
+		}
 	}
 
 	// =========================================================================
@@ -4158,7 +4169,7 @@ export class AgentSession {
 	 * Delivered after the current assistant turn finishes executing its tool calls,
 	 * before the next LLM call.
 	 * Expands skill commands and prompt templates. Errors on extension commands.
-	 * @param attachments Optional ordered images and audio to include with the message
+	 * @param attachments Optional ordered media to include with the message
 	 * @param options Input source; defaults to interactive
 	 * @throws Error if text is an extension command
 	 */
@@ -4176,7 +4187,7 @@ export class AgentSession {
 	 * Queue a follow-up message to be processed after the agent finishes.
 	 * Delivered only when agent has no more tool calls or steering messages.
 	 * Expands skill commands and prompt templates. Errors on extension commands.
-	 * @param attachments Optional ordered images and audio to include with the message
+	 * @param attachments Optional ordered media to include with the message
 	 * @param options Input source; defaults to interactive
 	 * @throws Error if text is an extension command
 	 */

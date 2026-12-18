@@ -1,5 +1,5 @@
 import { type Context, withTelemetry } from "@earendil-works/chord/context";
-import { copyJson, type JsonRepresentation } from "@earendil-works/chord/json";
+import { copyJson } from "@earendil-works/chord/json";
 import {
 	createTypedSpanStarter,
 	NOOP_TELEMETRY_CONTEXT,
@@ -15,6 +15,7 @@ import {
 	appendInput,
 	applyBoundary,
 	hasQueuedReset,
+	type InboxContent,
 	InboxDoc,
 	isDisplayOnly,
 	isStale,
@@ -25,7 +26,7 @@ import {
 } from "./inbox.ts";
 import { LiveDoc } from "./live.ts";
 import { DURABLE_TELEMETRY_SCHEMA } from "./telemetry.ts";
-import type { InputEntry, SettledSubmissionRecord, Submission, SubmissionDraft, UserInput } from "./types.ts";
+import type { InputEntry, SettledSubmissionRecord, Submission, SubmissionDraft } from "./types.ts";
 import { closedError, Waiters } from "./util.ts";
 
 type AbortResult = "aborted" | "already_placed" | "settled";
@@ -295,7 +296,7 @@ export async function admitSubmission(
 		if (draft.type === "write") items.push({ id, mode: "write", entry: value as JsonObject });
 		else {
 			const mode = draft.whenBusy === "steer" ? "steer" : "followUp";
-			const content = value as JsonRepresentation<UserInput>;
+			const content = value as InboxContent;
 			const entry = draft.entry === undefined ? {} : { entry: pickInputEntry(draft.entry) };
 			items.push({ id, mode, content, ...entry, ...(draft.onAbort === "keep" ? { onAbort: "keep" as const } : {}) });
 		}

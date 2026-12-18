@@ -1,17 +1,21 @@
 import type { Draft } from "@earendil-works/chord/delta";
 import { copyJson, type JsonRepresentation } from "@earendil-works/chord/json";
+import type { JsonInputContent } from "@earendil-works/pi-ai";
 import { defineDoc } from "../documents.ts";
 import { UserEntry } from "../entries.ts";
 import { StorageCapacityError } from "../errors.ts";
 import type { ConversationId, EntryDraft, EntryId, EntryRecord, JsonObject, SubmissionId, Tx } from "../types.ts";
 import type { InputEntry, QueueMode, Settings, UserInput } from "./types.ts";
 
+/** A user message after omitting undefined properties for storage. */
+export type InboxContent = string | JsonInputContent[];
+
 /** A queued submission: user input for a run, with the entry it is placed as when not `pi.user`, or an entry write. */
 export type InboxItem =
 	| {
 			id: SubmissionId;
 			mode: "steer" | "followUp";
-			content: JsonRepresentation<UserInput>;
+			content: InboxContent;
 			entry?: JsonRepresentation<InputEntry>;
 			/** Submitted with `onAbort: "keep"`: an abort leaves it queued. */
 			onAbort?: "keep";
@@ -124,7 +128,7 @@ export async function applyBoundary(
 		if (queueMode !== "all" && placedModes.has(item.mode)) continue;
 		let entry: EntryRecord;
 		try {
-			entry = await appendInput(tx, conversationId, item.content as UserInput, item.entry as InputEntry, now, true);
+			entry = await appendInput(tx, conversationId, item.content, item.entry as InputEntry, now, true);
 		} catch (error) {
 			if (!(error instanceof StorageCapacityError) || item.id === admitting) throw error;
 			tx.settleSubmission(item.id, { status: "unanswered", reason: "input_too_large", detail: error.message });

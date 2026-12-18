@@ -66,16 +66,17 @@ function mergeModels(baseline: readonly AnyModel[], dynamic: readonly AnyModel[]
 			normalizeGoogleModel(restoreKimiK3CacheWriteCost(normalizeCloudflareModel(model))),
 		);
 		const key = `${getModelType(normalized)}\0${normalized.id}`;
-		// pi.dev omits audio. Carry it over only for the same built-in route, before models.json overrides.
+		// pi.dev omits native media metadata. Restore it only on the same route, before models.json overrides.
 		const builtin = merged.get(key);
-		if (
-			builtin &&
-			builtin.api === normalized.api &&
-			builtin.baseUrl === normalized.baseUrl &&
-			builtin.input.includes("audio") &&
-			!normalized.input.includes("audio")
-		) {
-			normalized = { ...normalized, input: [...normalized.input, "audio"] };
+		if (builtin && builtin.api === normalized.api && builtin.baseUrl === normalized.baseUrl) {
+			const missing = builtin.input.filter(
+				(input) => (input === "audio" || input === "video") && !normalized.input.includes(input),
+			);
+			if (missing.length) normalized = { ...normalized, input: [...normalized.input, ...missing] };
+			const maxRequestBytes = builtin.inputLimits?.maxRequestBytes;
+			if (builtin.input.includes("video") && maxRequestBytes && !normalized.inputLimits?.maxRequestBytes) {
+				normalized = { ...normalized, inputLimits: { ...normalized.inputLimits, maxRequestBytes } };
+			}
 		}
 		merged.set(key, normalized);
 	};

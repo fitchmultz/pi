@@ -12,6 +12,12 @@ export function minimaxModels(ctx: ProviderContext, source: string, baseUrl: str
 		recordReasoning: false,
 		include: (model) => !HIDDEN_MODEL_IDS.has(model.id),
 		map: (model, source) => {
+			// M4 video predates its modalities entry in models.dev.
+			// https://platform.minimax.io/docs/api-reference/text-anthropic-api
+			if (source.videoInput || model.id === "MiniMax-M4" || model.id === "MiniMax-M4-Highspeed") {
+				model.input.push("video");
+				model.inputLimits = { maxRequestBytes: 128_000_000 };
+			}
 			// Models with effort levels (e.g. MiniMax-M3.1-Flash) take adaptive thinking with
 			// output_config.effort and reject thinking.type="disabled" (no "none" effort, so off is null).
 			const thinkingLevelMap = getEffortThinkingLevelMap(source.reasoningOptions ?? []);

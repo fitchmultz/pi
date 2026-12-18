@@ -20,6 +20,11 @@ export function moonshotModels(ctx: ProviderContext, source: string, baseUrl: st
 		baseUrl,
 		map: (model, source): Model<"openai-completions"> => {
 			const isKimiK3 = isKimiK3FamilyId(model.id);
+			// https://platform.kimi.ai/docs/guide/use-kimi-vision-model
+			if (isKimiK3 && source.videoInput) {
+				model.input.push("video");
+				model.inputLimits = { maxRequestBytes: 100 * 1024 * 1024 };
+			}
 			return {
 				...model,
 				reasoning: isKimiK3 || source.reasoning,

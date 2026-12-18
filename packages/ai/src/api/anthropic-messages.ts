@@ -47,6 +47,7 @@ import type {
 	ToolCall,
 	ToolResultMessage,
 	Usage,
+	VideoContent,
 } from "../types.ts";
 import { appendAssistantMessageDiagnostic } from "../utils/diagnostics.ts";
 import { withCauseDetail } from "../utils/error-body.ts";
@@ -75,8 +76,10 @@ import {
 	type TranscriptContext,
 } from "../utils/transcript.ts";
 import { splitErrorToolResultImages, transformMessages, withoutAudio } from "../utils/transform-messages.ts";
+import { videoWireMimeType } from "../utils/video.ts";
 import type { UnsupportedStrictSchemaKeywordCheck } from "./constrained-sampling.ts";
 import { buildCopilotDynamicHeaders, hasCopilotVisionInput } from "./github-copilot-headers.ts";
+import { inlineVideo } from "./inline-video.ts";
 import {
 	adjustMaxTokensForThinking,
 	buildBaseOptions,
@@ -170,6 +173,14 @@ function convertImageBlock(image: ImageContent) {
 			data: image.data,
 		},
 	};
+}
+
+function convertVideoBlock(video: Extract<VideoContent, { data: string }>): ContentBlockParam {
+	// MiniMax extends the Anthropic Messages API with a base64 video block.
+	return {
+		type: "video",
+		source: { type: "base64", media_type: videoWireMimeType(video.mimeType, "anthropic-messages"), data: video.data },
+	} as unknown as ContentBlockParam;
 }
 
 /**
@@ -487,6 +498,7 @@ function recordThreadReply(
 	// (transformMessages adds placeholder results for trailing tool calls).
 	const reply = convertMessages(
 		transformMessages([output], model, normalizeToolCallId),
+		model,
 		claudeCodeToolNames,
 		undefined,
 		allowEmptySignature,
@@ -1604,6 +1616,7 @@ function buildParams(
 	}
 	const converted = convertMessages(
 		sentMessages,
+		model,
 		claudeCodeToolNames,
 		cacheControl,
 		compat.allowEmptySignature,
@@ -1763,15 +1776,6 @@ function normalizeToolCallId(id: string): string {
 	return id.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64);
 }
 
-function convertToolResult(msg: ToolResultMessage, content = msg.content): ContentBlockParam {
-	return {
-		type: "tool_result",
-		tool_use_id: msg.toolCallId,
-		content: convertContentBlocks(withoutAudio(content, msg.role)),
-		is_error: msg.isError,
-	};
-}
-
 interface ConvertedAnthropicMessages {
 	messages: MessageParam[];
 	assistantLevels: Map<number, AnthropicEffort>;
@@ -1783,6 +1787,7 @@ type ToolChangeBlock = BetaRequestToolRemovalBlock | BetaRequestToolAdditionBloc
 
 function convertMessages(
 	transformedMessages: Message[],
+	model: Model<"anthropic-messages">,
 	claudeCodeToolNames: boolean,
 	cacheControl?: CacheControlEphemeral,
 	allowEmptySignature = false,
@@ -1867,6 +1872,10 @@ function convertMessages(
 				}
 			} else {
 				const blocks: ContentBlockParam[] = withoutAudio(msg.content, msg.role).map((item) => {
+					if (item.type === "video") {
+						const video = inlineVideo(item, "user", model);
+						return video.type === "text" ? video : convertVideoBlock(video);
+					}
 					if (item.type === "text") {
 						return {
 							type: "text",
@@ -1960,16 +1969,28 @@ function convertMessages(
 		} else if (msg.role === "toolResult") {
 			// Collect all consecutive toolResult messages, needed for z.ai Anthropic endpoint.
 			const toolResults: ContentBlockParam[] = [];
-			// Anthropic rejects error tool results that contain anything but text, so their images follow
-			// all tool results of the turn, which must come first in the user message (#10794).
-			const errorImages: ContentBlockParam[] = [];
+			// MiniMax videos and images from Anthropic error results (#10794) belong outside
+			// tool_result, after every result in this turn.
+			const attachments: ContentBlockParam[] = [];
 			let j = i;
 			while (j < transformedMessages.length && transformedMessages[j].role === "toolResult") {
 				const toolMsg = transformedMessages[j] as ToolResultMessage;
-				const split = splitErrorToolResultImages(toolMsg);
-				toolResults.push(convertToolResult(toolMsg, split?.content));
+				const content = withoutAudio(toolMsg.content, toolMsg.role).map((item) => {
+					if (item.type !== "video") return item;
+					const video = inlineVideo(item, toolMsg.role, model);
+					if (video.type === "text") return video;
+					attachments.push(convertVideoBlock(video));
+					return { type: "text" as const, text: "(see attached video)" };
+				});
+				const split = splitErrorToolResultImages({ ...toolMsg, content });
+				toolResults.push({
+					type: "tool_result",
+					tool_use_id: toolMsg.toolCallId,
+					content: convertContentBlocks(split?.content ?? content),
+					is_error: toolMsg.isError,
+				});
 				if (split) {
-					errorImages.push({ type: "text", text: split.caption }, ...split.images.map(convertImageBlock));
+					attachments.push({ type: "text", text: split.caption }, ...split.images.map(convertImageBlock));
 				}
 				j++;
 			}
@@ -1979,7 +2000,7 @@ function convertMessages(
 
 			params.push({
 				role: "user",
-				content: [...toolResults, ...errorImages],
+				content: [...toolResults, ...attachments],
 			});
 		}
 	}

@@ -17,6 +17,33 @@ describe("serializeConversation", () => {
 		expect(estimateTokens(messages[1]!)).toBeLessThan(audio.data.length / 4);
 	});
 
+	it("marks video in summaries without serializing bytes or file metadata", () => {
+		const messages: Message[] = [
+			{
+				role: "user",
+				timestamp: 1,
+				content: [{ type: "video", mimeType: "video/mp4", data: "YWJj".repeat(10000) }],
+			},
+			{
+				role: "toolResult",
+				timestamp: 2,
+				toolCallId: "1",
+				toolName: "read",
+				isError: false,
+				content: [
+					{
+						type: "video",
+						mimeType: "video/webm",
+						source: { kind: "file", path: "/private/recording.webm", mtimeMs: 42, size: 30000 },
+					},
+				],
+			},
+		];
+		expect(serializeConversation(messages)).toBe("[User]: [Video: video/mp4]\n\n[Tool result]: [Video: video/webm]");
+		expect(estimateTokens(messages[0]!)).toBeGreaterThan(0);
+		expect(estimateTokens(messages[0]!)).toBe(estimateTokens(messages[1]!));
+	});
+
 	it("should truncate long tool results", () => {
 		const longContent = "x".repeat(5000);
 		const messages: Message[] = [

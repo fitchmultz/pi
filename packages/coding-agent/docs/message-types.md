@@ -44,12 +44,37 @@ interface AudioContent {
   data: string;
   mimeType: string;
 }
-
-type MediaContent = ImageContent | AudioContent;
-type InputContent = TextContent | MediaContent;
 ```
 
 Use base64-encoded [audio](usage.md#ask-about-audio) bytes for `data` and a media type such as `audio/wav` for `mimeType`.
+
+### VideoContent
+
+```typescript
+type VideoContent = { type: "video"; mimeType: string; options?: VideoOptions } & (
+  | { data: string; source?: never }
+  | { source: VideoSource; data?: never }
+);
+
+type VideoSource =
+  | { kind: "file"; path: string; size: number; mtimeMs: number }
+  | { kind: "uri"; uri: string }
+  | { kind: "client"; videoId: string };
+
+interface VideoOptions {
+  startSec?: number;
+  endSec?: number;
+  fps?: number;
+  resolution?: "low" | "high";
+  layers?: ("frames" | "audio" | "transcript")[];
+  processing?: "auto" | "static" | "agentic";
+}
+
+type MediaContent = ImageContent | AudioContent | VideoContent;
+type InputContent = TextContent | MediaContent;
+```
+
+Use base64 `data` for inline clips. Pi records local videos as file references and resolves them for the selected model at request time. URI and client references are provider-specific. See [video input and options](usage.md#ask-about-video).
 
 ### ThinkingContent
 

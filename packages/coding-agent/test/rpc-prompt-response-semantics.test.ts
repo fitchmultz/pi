@@ -490,9 +490,11 @@ describe("RPC prompt response semantics", () => {
 	it("delivers ordered attachments on RPC prompts, steering and follow-ups", async () => {
 		const { lineHandler, runtimeHost, cleanup } = await startRpcMode({ withAuth: true, responseDelayMs: 0 });
 		const audio = { type: "audio", data: "YXVk", mimeType: "audio/wav" };
+		const video = { type: "video", data: "AAAAFGZ0eXBpc29tAAAAAGlzb20=", mimeType: "video/mp4", options: { fps: 2 } };
+		const attachments = [video, audio];
 		try {
 			for (const type of ["prompt", "steer", "follow_up"]) {
-				lineHandler(JSON.stringify({ id: type, type, message: type, attachments: [audio] }));
+				lineHandler(JSON.stringify({ id: type, type, message: type, attachments }));
 				await vi.waitFor(() =>
 					expect(parseOutputLines(rpcIo.outputLines)).toContainEqual(
 						expect.objectContaining({ id: type, success: true }),
@@ -502,12 +504,32 @@ describe("RPC prompt response semantics", () => {
 			}
 			expect(runtimeHost.session.messages.find((m) => m.role === "user")?.content).toEqual([
 				{ type: "text", text: "prompt" },
-				audio,
+				...attachments,
 			]);
 			expect(runtimeHost.session.getQueuedUserPrompts()).toEqual({
-				steering: [{ text: "steer", attachments: [audio] }],
-				followUp: [{ text: "follow_up", attachments: [audio] }],
+				steering: [{ text: "steer", attachments }],
+				followUp: [{ text: "follow_up", attachments }],
 			});
+		} finally {
+			await cleanup();
+		}
+	});
+
+	it("rejects ambiguous video before starting or queueing any RPC input (PIF-406)", async () => {
+		const { lineHandler, runtimeHost, cleanup } = await startRpcMode({ withAuth: true, responseDelayMs: 0 });
+		const video = { type: "video", mimeType: "video/mp4", data: "YWJj", source: { kind: "client", videoId: "v1" } };
+		try {
+			for (const type of ["prompt", "steer", "follow_up"]) {
+				lineHandler(JSON.stringify({ id: type, type, message: type, attachments: [video] }));
+				await vi.waitFor(() =>
+					expect(parseOutputLines(rpcIo.outputLines)).toContainEqual(
+						expect.objectContaining({ id: type, success: false, error: expect.stringMatching(/attachment/i) }),
+					),
+				);
+			}
+			expect(runtimeHost.session.messages.some((message) => message.role === "user")).toBe(false);
+			expect(runtimeHost.session.pendingMessageCount).toBe(0);
+			expect(rpcIo.outputLines.join("")).not.toContain(video.data);
 		} finally {
 			await cleanup();
 		}
@@ -790,6 +812,33 @@ describe("RPC shutdown triggers", () => {
 		vi.mocked(started.runtimeHost.dispose).mockImplementation(() => disposeFinished);
 		return { ...started, exitSpy, finishDispose };
 	}
+
+	it.each([
+		["EOF", 1],
+		["SIGTERM", 143],
+		["SIGHUP", 129],
+	] as const)("reports a failed unlink and finishes RPC teardown on %s", async (trigger, code) => {
+		const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
+		const kill = vi.mocked(killTrackedDetachedChildren).mockClear();
+		const { runtimeHost, exitSpy, cleanup } = await startWithSlowDispose();
+		const dispose = vi
+			.mocked(runtimeHost.dispose)
+			.mockRejectedValueOnce(
+				new AggregateError([new Error("unlink /private/clip")], "Failed to remove temporary video files."),
+			);
+		try {
+			if (trigger === "EOF") process.stdin.emit("end");
+			else process.emit(trigger);
+			await vi.waitFor(() => expect(exitSpy).toHaveBeenCalledWith(code));
+			expect(stderr).toHaveBeenCalledWith(expect.stringContaining("Failed to remove temporary video files."));
+			expect(stderr.mock.calls.flat().join(" ")).not.toContain("/private/clip");
+			expect(rpcIo.outputLines).toEqual([]);
+			expect(process.stdin.pause).toHaveBeenCalled();
+			expect(kill.mock.invocationCallOrder.at(-1)).toBeGreaterThan(dispose.mock.invocationCallOrder[0]);
+		} finally {
+			await cleanup();
+		}
+	});
 
 	// fcatuhe's report on #11599: Paseo closes stdin and sends SIGTERM together.
 	it("lets a shutdown started by stdin EOF finish when one SIGTERM follows", async () => {

@@ -820,6 +820,24 @@ describe.each(Object.keys(BACKENDS))("%s backend", (name) => {
 			]);
 		});
 
+		it("shows only the video handle after the note and keeps ordinary video metadata as JSON (PIF-406)", async () => {
+			const video = { type: "video", handle: "clip", mimeType: "video/mp4", note: "Read video file" };
+			const metadata = { type: "video", codec: "av1" };
+			const sandbox = createSandbox([
+				{ name: "clip", execute: () => video },
+				{ name: "info", execute: () => metadata },
+			]);
+			const result = await sandbox.execute(
+				"const [clip] = await show(tools.clip(), tools.info()); return clip.value;",
+			);
+			expect(result.output).toEqual([
+				{ type: "text", text: "clip\nRead video file" },
+				{ type: "video", handle: "clip" },
+				{ type: "text", text: `info\n${JSON.stringify(metadata)}` },
+			]);
+			expect(result.ok && result.value).toEqual(video);
+		});
+
 		it("shows a structured image field without changing the settled value or hiding metadata", async () => {
 			const data =
 				"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
@@ -1238,7 +1256,8 @@ describe.each(Object.keys(BACKENDS))("%s backend", (name) => {
 					},
 				});
 				const chars = result.output.reduce(
-					(sum, item) => sum + (item.type === "text" ? item.text.length : item.data.length),
+					(sum, item) =>
+						sum + (item.type === "text" ? item.text.length : item.type === "video" ? 0 : item.data.length),
 					0,
 				);
 				expect(chars).toBeLessThanOrEqual(MAX_OUTPUT_CHARS);
@@ -1281,7 +1300,7 @@ describe.each(Object.keys(BACKENDS))("%s backend", (name) => {
 			});
 			expect(bigLoop.output[0].type).toBe("audio");
 			const mediaChars = bigLoop.output.reduce(
-				(sum, item) => sum + (item.type === "text" ? 0 : item.data.length),
+				(sum, item) => sum + (item.type === "image" || item.type === "audio" ? item.data.length : 0),
 				0,
 			);
 			expect(mediaChars).toBeLessThanOrEqual(MAX_OUTPUT_IMAGE_CHARS);

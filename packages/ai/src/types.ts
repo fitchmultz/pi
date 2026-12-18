@@ -3,9 +3,11 @@ import type {
 	ResponseClockCall,
 	ResponseClockCallOutput,
 	ResponseCurrentTimeReminder,
+	ResponseInputItem,
 	ResponseOutputMessage,
 	ResponseOutputText,
 	ResponseReasoningDeadline,
+	ResponseVideoMediaInput,
 } from "openai/resources/responses/responses.js";
 import type { AnthropicOptions } from "./api/anthropic-messages.ts";
 import type { AzureOpenAIResponsesOptions } from "./api/azure-openai-responses.ts";
@@ -40,6 +42,7 @@ import type {
 import type { AssistantMessageDiagnostic } from "./utils/diagnostics.ts";
 import type { AssistantMessageEventStream } from "./utils/event-stream.ts";
 import type { ClientIdentity } from "./utils/identity.ts";
+import type { VideoOptions, VideoSource } from "./utils/validation.ts";
 
 export type {
 	AnthropicAllowedFallbackModel,
@@ -71,6 +74,7 @@ export type {
 	ThinkingLevelMap,
 } from "./providers/model-schema.ts";
 export type { AssistantMessageEventStream } from "./utils/event-stream.ts";
+export type { VideoOptions, VideoSource } from "./utils/validation.ts";
 
 export type KnownApi =
 	| "openai-completions"
@@ -529,8 +533,24 @@ export interface AudioContent {
 	mimeType: string; // e.g., "audio/wav", "audio/mpeg"
 }
 
-export type MediaContent = ImageContent | AudioContent;
+/** Base64 bytes or a reference. Local files are resolved for the selected model at request time. */
+export type VideoContent = {
+	type: "video";
+	mimeType: string;
+	/** Only explicit choices are persisted. Defaults depend on the destination model. */
+	options?: VideoOptions;
+} & ({ data: string; source?: never } | { data?: never; source: VideoSource });
+
+export type OpenAIClientVideoMetadata = ResponseInputItem.ClientVideoMetadataCallOutput.Output;
+export type OpenAIClientVideoMedia = ResponseVideoMediaInput;
+
+export type MediaContent = ImageContent | AudioContent | VideoContent;
 export type InputContent = TextContent | MediaContent;
+
+/** Strict JSON omits the optional `never` key that makes video data and source mutually exclusive. */
+export type JsonInputContent<T extends InputContent = InputContent> = {
+	[K in keyof T as T[K] extends undefined ? never : K]: T[K];
+};
 
 export interface ToolCall {
 	type: "toolCall";
@@ -750,7 +770,7 @@ export interface OpenAIResponsesReplay {
 	>;
 	/** Only function calls whose original JSON spelling differs from the portable encoding. */
 	rawToolArguments?: Record<string, { raw: string; argumentsHash: string }>;
-	/** Calls with text after images or audio in the input since the previous signed reasoning item. */
+	/** Calls with text after media in the input since the previous signed reasoning item. */
 	interleavedToolOutputs?: string[];
 }
 

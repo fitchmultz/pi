@@ -16,7 +16,7 @@ import {
 	withOpenAiLongContextPricing,
 } from "../families/openai.ts";
 import { WORKERS_AI_COMPAT, workersAiFlash1214 } from "./cloudflare-workers-ai.ts";
-import { OPENAI_DECISIONS_MODELS } from "./openai.ts";
+import { enableOpenAiVideo, OPENAI_DECISIONS_MODELS } from "./openai.ts";
 
 /** models.dev lists gateway models as `<upstream>/<id>`; route each upstream to its passthrough. */
 function routeGatewayModel(model: ChatModel): ChatModel | undefined {
@@ -115,6 +115,7 @@ export default defineProvider({
 		if (model.api === "openai-responses") {
 			mergeCompat(model as Model<"openai-responses">, { supportsStrictMode: true });
 			// The /openai passthrough forwards requests to OpenAI unchanged.
+			enableOpenAiVideo(model);
 			enableOpenAiNoneEffort(model);
 		}
 		if (model.api === "anthropic-messages") {

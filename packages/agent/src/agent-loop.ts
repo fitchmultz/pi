@@ -296,7 +296,7 @@ async function runLoop(
 			const executedToolBatch =
 				message.stopReason === "length"
 					? await failToolCallsFromTruncatedMessage(message, toolCalls, emit)
-					: await executeToolCalls(currentContext, message, config, signal, emit);
+					: await executeToolCalls(currentContext, message, toolCalls, config, signal, emit);
 			toolResults.push(...executedToolBatch.messages);
 			hasMoreToolCalls = !executedToolBatch.terminate;
 
@@ -426,7 +426,13 @@ async function streamAssistantResponse(
 	const resolvedApiKey =
 		(config.getApiKey ? await config.getApiKey(config.model.provider) : undefined) || config.apiKey;
 
-	const { getPersistentOptions, persistent: requested, renewPersistentDeadline: renewal, ...options } = config;
+	const {
+		getPersistentOptions,
+		persistent: requested,
+		renewPersistentDeadline: renewal,
+		resolveNativeTool: _resolveNativeTool,
+		...options
+	} = config;
 	const live = getPersistentOptions?.(config.model, context, llmContext);
 	const persistent = (live?.persistent ?? requested) && supportsPersistentMode(config.model);
 	const renewPersistentDeadline = live?.renewPersistentDeadline ?? renewal;
@@ -582,24 +588,30 @@ async function failToolCallsFromTruncatedMessage(
 	return { messages, terminate: false };
 }
 
-/**
- * Execute tool calls from an assistant message.
- */
+type ResolvedToolCall = {
+	toolCall: AgentToolCall;
+	tool: AgentTool | undefined;
+};
+
+/** Resolve each call once so scheduling and execution use the same tool. */
 async function executeToolCalls(
 	currentContext: AgentContext,
 	assistantMessage: AssistantMessage,
+	toolCalls: AgentToolCall[],
 	config: AgentLoopConfig,
 	signal: AbortSignal | undefined,
 	emit: AgentEventSink,
 ): Promise<ExecutedToolCallBatch> {
-	const toolCalls = assistantMessage.content.filter((c) => c.type === "toolCall");
-	const hasSequentialToolCall = toolCalls.some(
-		(tc) => currentContext.tools?.find((t) => t.name === tc.name)?.executionMode === "sequential",
-	);
-	if (config.toolExecution === "sequential" || hasSequentialToolCall) {
-		return executeToolCallsSequential(currentContext, assistantMessage, toolCalls, config, signal, emit);
+	const calls = toolCalls.map((toolCall) => ({
+		toolCall,
+		tool:
+			config.resolveNativeTool?.(toolCall, currentContext) ??
+			currentContext.tools?.find((tool) => tool.name === toolCall.name),
+	}));
+	if (config.toolExecution === "sequential" || calls.some(({ tool }) => tool?.executionMode === "sequential")) {
+		return executeToolCallsSequential(currentContext, assistantMessage, calls, config, signal, emit);
 	}
-	return executeToolCallsParallel(currentContext, assistantMessage, toolCalls, config, signal, emit);
+	return executeToolCallsParallel(currentContext, assistantMessage, calls, config, signal, emit);
 }
 
 type ExecutedToolCallBatch = {
@@ -610,7 +622,7 @@ type ExecutedToolCallBatch = {
 async function executeToolCallsSequential(
 	currentContext: AgentContext,
 	assistantMessage: AssistantMessage,
-	toolCalls: AgentToolCall[],
+	toolCalls: ResolvedToolCall[],
 	config: AgentLoopConfig,
 	signal: AbortSignal | undefined,
 	emit: AgentEventSink,
@@ -618,7 +630,8 @@ async function executeToolCallsSequential(
 	const finalizedCalls: FinalizedToolCallOutcome[] = [];
 	const messages: ToolResultMessage[] = [];
 
-	for (const toolCall of toolCalls) {
+	for (const call of toolCalls) {
+		const { toolCall } = call;
 		await emit({
 			type: "tool_execution_start",
 			toolCallId: toolCall.id,
@@ -626,7 +639,7 @@ async function executeToolCallsSequential(
 			args: toolCall.arguments,
 		});
 
-		const preparation = await prepareToolCall(currentContext, assistantMessage, toolCall, config, signal);
+		const preparation = await prepareToolCall(currentContext, assistantMessage, call, config, signal);
 		let finalized: FinalizedToolCallOutcome;
 		if (preparation.kind === "immediate") {
 			finalized = {
@@ -662,14 +675,15 @@ async function executeToolCallsSequential(
 async function executeToolCallsParallel(
 	currentContext: AgentContext,
 	assistantMessage: AssistantMessage,
-	toolCalls: AgentToolCall[],
+	toolCalls: ResolvedToolCall[],
 	config: AgentLoopConfig,
 	signal: AbortSignal | undefined,
 	emit: AgentEventSink,
 ): Promise<ExecutedToolCallBatch> {
 	const finalizedCalls: FinalizedToolCallEntry[] = [];
 
-	for (const toolCall of toolCalls) {
+	for (const call of toolCalls) {
+		const { toolCall } = call;
 		await emit({
 			type: "tool_execution_start",
 			toolCallId: toolCall.id,
@@ -677,7 +691,7 @@ async function executeToolCallsParallel(
 			args: toolCall.arguments,
 		});
 
-		const preparation = await prepareToolCall(currentContext, assistantMessage, toolCall, config, signal);
+		const preparation = await prepareToolCall(currentContext, assistantMessage, call, config, signal);
 		if (preparation.kind === "immediate") {
 			const finalized = {
 				toolCall,
@@ -778,10 +792,9 @@ function prepareToolCallArguments(tool: AgentTool<any>, toolCall: AgentToolCall)
 async function prepareToolCall(
 	currentContext: AgentContext,
 	assistantMessage: AssistantMessage,
-	toolCall: AgentToolCall,
+	{ toolCall, tool }: ResolvedToolCall,
 	config: ToolCallHooks,
 	signal: AbortSignal | undefined,
-	tools: readonly AgentTool<any>[] = currentContext.tools ?? [],
 ): Promise<PreparedToolCall | ImmediateToolCallOutcome> {
 	// Once aborted, skip preparation and the hooks; callers still record this result, so no call
 	// is left without one (#9986).
@@ -792,7 +805,6 @@ async function prepareToolCall(
 			isError: true,
 		};
 	}
-	const tool = tools.find((t) => t.name === toolCall.name);
 	if (!tool) {
 		let message: string | undefined;
 		try {
@@ -889,7 +901,8 @@ export interface RunToolCallOptions extends ToolCallHooks {
  */
 export async function runToolCall(toolCall: AgentToolCall, options: RunToolCallOptions): Promise<AgentToolCallOutcome> {
 	const { assistantMessage, context, signal } = options;
-	const preparation = await prepareToolCall(context, assistantMessage, toolCall, options, signal, options.tools);
+	const tool = options.tools.find((t) => t.name === toolCall.name);
+	const preparation = await prepareToolCall(context, assistantMessage, { toolCall, tool }, options, signal);
 	if (preparation.kind === "immediate") {
 		return { toolCall, result: preparation.result, isError: preparation.isError };
 	}

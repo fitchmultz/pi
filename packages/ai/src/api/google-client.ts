@@ -3,15 +3,13 @@ import type { AnyModel, BaseModel, FetchFunction, ProviderHeaders, ProviderReque
 import { headersToRecord, providerHeadersToRecord, removedProviderHeaderNames } from "../utils/headers.ts";
 import { type ClientIdentity, getIdentityHeaders } from "../utils/identity.ts";
 import { retryProviderRequest } from "../utils/provider-retry.ts";
+import { cloudflareGoogleAiStudioBase } from "../utils/request-limits.ts";
 
 const MAX_HEADER_TIMEOUT_MS = 0x7fffffff;
 
-const CLOUDFLARE_AI_GATEWAY_GOOGLE_AI_STUDIO_URL_PATTERN =
-	/^https:\/\/(?:gateway\.ai\.cloudflare\.com\/v1\/[^/]+\/[^/]+|workers-binding\.ai\/ai-gateway\/gateways\/[^/]+)\/google-ai-studio(?:\/|$)/;
-
 /** Whether `baseUrl` targets a Cloudflare AI Gateway `/google-ai-studio` passthrough (HTTPS or Workers AI binding). */
 export function isCloudflareGoogleAiStudioUrl(baseUrl: string | undefined): boolean {
-	return baseUrl !== undefined && CLOUDFLARE_AI_GATEWAY_GOOGLE_AI_STUDIO_URL_PATTERN.test(baseUrl);
+	return baseUrl !== undefined && cloudflareGoogleAiStudioBase(baseUrl) !== undefined;
 }
 
 /**

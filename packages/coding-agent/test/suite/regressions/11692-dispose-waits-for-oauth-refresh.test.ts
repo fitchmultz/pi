@@ -198,6 +198,28 @@ describe("regression #11692: OAuth refresh in flight at shutdown", () => {
 		await catalogRefresh;
 	});
 
+	it("saves a rotated token before reporting failed video cleanup", async () => {
+		const login = rotatingLogin();
+		const modelRuntime = await createModelRuntime(login);
+		const catalogRefresh = modelRuntime.refresh({ allowNetwork: true, providers: [providerId] });
+		await login.refreshStarted;
+
+		const failure = new AggregateError([new Error("unlink failed")], "Temporary video cleanup failed");
+		vi.spyOn(modelRuntime.video.client, "dispose").mockRejectedValueOnce(failure);
+		let settled = false;
+		const cleanup = modelRuntime.dispose().catch((error: unknown) => {
+			settled = true;
+			return error;
+		});
+		await settle();
+		const returnedEarly = settled;
+		login.respond();
+		expect(await cleanup).toBe(failure);
+		expect(returnedEarly).toBe(false);
+		await expectSavedRotation(login);
+		await catalogRefresh;
+	});
+
 	it("dispose waits for a refresh started on a model runtime that session replacements retired", async () => {
 		const login = rotatingLogin();
 		const { runtime, modelRuntime } = await createReplacingSessionRuntime(login);

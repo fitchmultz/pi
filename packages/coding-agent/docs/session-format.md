@@ -13,9 +13,13 @@ For programmatic creation, persistence, and tree navigation, see the [`SessionMa
 
 By default, `<session-id>` is a UUID. Callers can supply a custom ID through the SDK or `--session-id`. For `<path>`, Pi removes the leading path separator and replaces `/`, `\\`, and `:` with `-`.
 
+### Video references
+
+Local [video](usage.md#ask-about-video) attached with `@file` or `read` stays on disk. The journal records its canonical path, size, modification time and any explicit options. Keep the original file available for replay. Video supplied as canonical base64 uses a blob regardless of size. Non-canonical base64, such as data containing whitespace, stays inline unchanged.
+
 ### Image and audio blobs
 
-Fitch Pi stores images and audio larger than 32 KiB of decoded bytes as binary files when their base64 is canonical. Attachments at or below 32 KiB, non-canonical base64, and unchanged records in existing journals stay inline. The journal uses `blobRef` instead of `data` for an external attachment:
+Fitch Pi stores images and audio larger than 32 KiB of decoded bytes as binary files when their base64 is canonical. Images and audio at or below 32 KiB, non-canonical base64, and unchanged records in existing journals stay inline. The journal uses `blobRef` instead of `data` for an external attachment:
 
 ```json
 {"type":"image","mimeType":"image/png","blobRef":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.png"}
@@ -260,7 +264,7 @@ Extension-injected messages that DO participate in LLM context.
 ```
 
 Fields:
-- `content`: String or [`InputContent[]`](message-types.md#audiocontent) (same as UserMessage)
+- `content`: String or [`InputContent[]`](message-types.md#videocontent) (same as UserMessage)
 - `display`: `true` = show in TUI with distinct styling, `false` = hidden
 - `details`: Optional extension-specific metadata (not sent to LLM)
 

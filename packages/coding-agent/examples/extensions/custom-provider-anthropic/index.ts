@@ -46,7 +46,7 @@ import {
 	type ToolResultMessage,
 	type TranscriptContext,
 } from "@earendil-works/pi-ai";
-import { withoutAudio } from "@earendil-works/pi-ai/utils/transform-messages";
+import { projectTextAndImages } from "@earendil-works/pi-ai/utils/transform-messages";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 // =============================================================================
@@ -193,7 +193,7 @@ function sanitizeSurrogates(text: string): string {
 function convertContentBlocks(
 	input: InputContent[],
 ): string | Array<{ type: "text"; text: string } | { type: "image"; source: any }> {
-	const content = withoutAudio(input, "toolResult");
+	const content = projectTextAndImages(input, "toolResult");
 	const hasImages = content.some((c) => c.type === "image");
 	if (!hasImages) {
 		return sanitizeSurrogates(content.map((c) => (c as TextContent).text).join("\n"));
@@ -232,7 +232,7 @@ function convertMessages(messages: Message[], isOAuth: boolean, _tools?: Tool[])
 					params.push({ role: "user", content: sanitizeSurrogates(msg.content) });
 				}
 			} else {
-				const blocks: ContentBlockParam[] = withoutAudio(msg.content, msg.role).map((item) =>
+				const blocks: ContentBlockParam[] = projectTextAndImages(msg.content, msg.role).map((item) =>
 					item.type === "text"
 						? { type: "text" as const, text: sanitizeSurrogates(item.text) }
 						: {

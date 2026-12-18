@@ -52,7 +52,7 @@ function greyPng(width: number, height: number): Uint8Array {
 /** Show text and media types, including each PNG's dimensions from its header. */
 function describe(item: InputContent): string {
 	if (item.type === "text") return JSON.stringify(item.text);
-	if (item.type === "audio") return item.mimeType;
+	if (item.type !== "image") return item.mimeType;
 	const view = new DataView(Uint8Array.from(atob(item.data), (char) => char.charCodeAt(0)).buffer);
 	return `${view.getUint32(16)}x${view.getUint32(20)} ${item.mimeType}`;
 }

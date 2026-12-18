@@ -63,7 +63,7 @@ function omitted(mimeType: string, reason: string): FittedImage {
 
 /**
  * `content` with each image fitted by `fitImage` (malformed base64 is left out as an image that cannot be prepared);
- * text and audio stay where they are. `unchanged` when every image came back as it was.
+ * non-image items stay where they are. `unchanged` when every image came back as it was.
  */
 export async function fitImages<T extends InputContent>(
 	content: readonly T[],

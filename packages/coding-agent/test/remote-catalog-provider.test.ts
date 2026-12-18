@@ -89,7 +89,7 @@ async function refreshProvider(
 afterEach(() => vi.restoreAllMocks());
 
 describe("remote catalog provider", () => {
-	it("keeps built-in audio input on matching fetched and restored routes", async () => {
+	it("keeps built-in audio and video on matching fetched and restored routes", async () => {
 		const providers = [...builtinProviders(), googleAiUltraProvider({ clientId: "test", clientSecret: "test" })];
 		const fetch = vi.spyOn(globalThis, "fetch");
 		for (const id of [
@@ -104,7 +104,7 @@ describe("remote catalog provider", () => {
 			const source = providers.find((provider) => provider.id === id)!;
 			const modelId = id.startsWith("google") ? "gemini-4-neon" : "gpt-6.3-astra";
 			const original = source.getModels().find((model) => model.id === modelId)!;
-			const remote = { ...original, name: "Published", input: ["text", "image"] };
+			const remote = { ...original, name: "Published", input: ["text", "image"], inputLimits: undefined };
 			fetch.mockResolvedValueOnce(Response.json([remote]));
 			const store = new InMemoryModelsStore();
 			const provider = withRemoteCatalog(source);
@@ -113,12 +113,15 @@ describe("remote catalog provider", () => {
 			await refreshProvider(restored, store, { allowNetwork: false });
 			for (const candidate of [provider, restored]) {
 				const model = candidate.getModels().find((entry) => entry.id === modelId);
-				expect(model, id).toMatchObject({ name: "Published", input: ["text", "image", "audio"] });
+				expect(model, id).toMatchObject({ name: "Published", input: original.input });
+				if (original.input.includes("video")) {
+					expect(model?.inputLimits?.maxRequestBytes, id).toBe(original.inputLimits?.maxRequestBytes);
+				}
 			}
 		}
 	});
 
-	it("does not transfer audio to a changed endpoint or API", async () => {
+	it("does not transfer audio or video to a changed endpoint or API", async () => {
 		const source = openaiProvider();
 		const original = source.getModels().find((model) => model.id === "gpt-6.3-astra")!;
 		const provider = withRemoteCatalog(source);

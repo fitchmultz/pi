@@ -1,10 +1,11 @@
+import type * as Google from "@google/genai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const googleGenAiMock = vi.hoisted(() => ({
 	constructorCalls: [] as Array<Record<string, unknown>>,
 }));
 
-vi.mock("@google/genai", () => {
+vi.mock("@google/genai", async (importOriginal) => {
 	class GoogleGenAI {
 		models = {
 			generateContentStream: async function* () {
@@ -30,29 +31,7 @@ vi.mock("@google/genai", () => {
 		}
 	}
 
-	return {
-		BlockedReason: {
-			BLOCKED_REASON_UNSPECIFIED: "BLOCKED_REASON_UNSPECIFIED",
-			SAFETY: "SAFETY",
-			OTHER: "OTHER",
-			BLOCKLIST: "BLOCKLIST",
-			PROHIBITED_CONTENT: "PROHIBITED_CONTENT",
-			IMAGE_SAFETY: "IMAGE_SAFETY",
-			MODEL_ARMOR: "MODEL_ARMOR",
-			JAILBREAK: "JAILBREAK",
-		},
-		GoogleGenAI,
-		ResourceScope: {
-			COLLECTION: "COLLECTION",
-		},
-		ThinkingLevel: {
-			THINKING_LEVEL_UNSPECIFIED: "THINKING_LEVEL_UNSPECIFIED",
-			MINIMAL: "MINIMAL",
-			LOW: "LOW",
-			MEDIUM: "MEDIUM",
-			HIGH: "HIGH",
-		},
-	};
+	return { ...(await importOriginal<typeof Google>()), GoogleGenAI };
 });
 
 import { stream as streamGoogleVertex } from "../src/api/google-vertex.ts";

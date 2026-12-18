@@ -87,6 +87,8 @@ export interface AgentSessionServices {
 	cwd: string;
 	agentDir: string;
 	modelRuntime: ModelRuntime;
+	/** @internal The host owns the default runtime, but not one supplied by the caller. */
+	ownsModelRuntime?: boolean;
 	settingsManager: SettingsManager;
 	resourceLoader: ResourceLoader;
 	diagnostics: AgentSessionRuntimeDiagnostic[];
@@ -211,6 +213,7 @@ export async function createAgentSessionServices(
 		cwd,
 		agentDir,
 		modelRuntime,
+		ownsModelRuntime: options.modelRuntime === undefined,
 		settingsManager,
 		resourceLoader,
 		diagnostics,

@@ -1,6 +1,59 @@
-import { type CoercingValidator, compile, parseJsonPointer } from "@earendil-works/pi-schema";
+import {
+	arr,
+	type CoercingValidator,
+	compile,
+	lit,
+	num,
+	obj,
+	oneOf,
+	opt,
+	parseJsonPointer,
+	type Static,
+	str,
+	union,
+	type Validator,
+} from "@earendil-works/pi-schema";
 import { formats } from "@earendil-works/pi-schema/formats";
-import type { Tool, ToolCall } from "../types.ts";
+import type { Tool, ToolCall, VideoContent } from "../types.ts";
+
+const VideoOptionsSchema = obj({
+	startSec: opt(num()),
+	endSec: opt(num()),
+	fps: opt(num()),
+	resolution: opt(oneOf(["low", "high"])),
+	layers: opt(arr(oneOf(["frames", "audio", "transcript"]))),
+	processing: opt(oneOf(["auto", "static", "agentic"])),
+});
+
+const VideoSourceSchema = union([
+	obj({ kind: lit("file"), path: str(), size: num(), mtimeMs: num() }),
+	obj({ kind: lit("uri"), uri: str() }),
+	obj({ kind: lit("client"), videoId: str() }),
+]);
+
+export type VideoOptions = Static<typeof VideoOptionsSchema>;
+export type VideoSource = Static<typeof VideoSourceSchema>;
+
+export const VideoContentSchema = {
+	type: "object",
+	properties: {
+		type: lit("video"),
+		mimeType: str(),
+		data: str(),
+		source: VideoSourceSchema,
+		options: VideoOptionsSchema,
+	},
+	required: ["type", "mimeType"],
+	oneOf: [{ required: ["data"] }, { required: ["source"] }],
+};
+
+let videoValidator: Validator | undefined;
+
+/** Check an untyped attachment without coercion. Deferred journal previews can have empty data. */
+export function isVideoContent(value: unknown): value is VideoContent {
+	videoValidator ??= compile(VideoContentSchema);
+	return videoValidator.check(value);
+}
 
 // Match the provider error body budget without loading the HTTP error handlers in the validator.
 const MAX_ARGUMENT_ECHO_CHARS = 4000;

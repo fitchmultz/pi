@@ -129,6 +129,7 @@ describe("--agent-dir at startup", () => {
 						models: [
 							{ id: "agent-dir-model", input: ["text", "audio"] },
 							{ id: "agent-dir-vision", input: ["text", "image"] },
+							{ id: "agent-dir-video", input: ["text", "video"] },
 						],
 					},
 				},
@@ -138,8 +139,9 @@ describe("--agent-dir at startup", () => {
 		const { stdout, stderr } = await runNode(cliPath, ["--list-models", "agent-dir", "--agent-dir", "agent"], dir);
 
 		expect(stderr).toBe("");
-		expect(stdout).toMatch(/images +audio/);
-		expect(stdout).toMatch(/agent-dir-model .* no +yes/);
-		expect(stdout).toMatch(/agent-dir-vision .* yes +no/);
+		expect(stdout).toMatch(/images +audio +video/);
+		expect(stdout).toMatch(/agent-dir-model .* no +yes +no/);
+		expect(stdout).toMatch(/agent-dir-vision .* yes +no +no/);
+		expect(stdout).toMatch(/agent-dir-video .* no +no +yes/);
 	}, 60_000);
 });

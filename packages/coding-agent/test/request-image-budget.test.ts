@@ -18,6 +18,7 @@ import {
 	type ToolResultMessage,
 	type TranscriptContext,
 	type UserMessage,
+	type VideoContent,
 } from "@earendil-works/pi-ai";
 import {
 	stream as interactionsStream,
@@ -32,6 +33,7 @@ import {
 	createRequestImageFitCache,
 	fitClassifierImagesForModel,
 	fitContextImagesToRequestLimit,
+	measureInlineRequestBytes,
 	resolveEffectiveImageRequestLimits,
 } from "../src/core/request-image-budget.ts";
 import { compressImageLosslessly, encodeLosslessWebp } from "../src/utils/image-lossless.ts";
@@ -296,6 +298,81 @@ describe("fitContextImagesToRequestLimit", () => {
 			image,
 		]);
 		expect(context.messages[0].content).toEqual([audio, image]);
+	});
+
+	it("measures video files as inline data and prepared references only at their serialized size", async () => {
+		const file = {
+			type: "video",
+			mimeType: "video/mp4",
+			source: { kind: "file", path: "/private/clip.mp4", size: 3001, mtimeMs: 123 },
+			options: { fps: 2 },
+		} satisfies VideoContent;
+		const inline: VideoContent = {
+			type: "video",
+			mimeType: file.mimeType,
+			data: Buffer.alloc(file.source.size).toString("base64"),
+			options: file.options,
+		};
+		const uri: VideoContent = { type: "video", mimeType: file.mimeType, source: { kind: "uri", uri: "gs://b/v" } };
+		const client: VideoContent = {
+			type: "video",
+			mimeType: file.mimeType,
+			source: { kind: "client", videoId: "id" },
+		};
+		const context = (video: VideoContent) =>
+			normalizeContext({
+				messages: [
+					{ role: "user", timestamp: 1, content: [uri, video] },
+					{ ...toolResultWithImage("call", img1, { local: img1 }), content: [client] },
+				],
+			});
+		const prepared = context(uri);
+		const bytes = measureInlineRequestBytes(prepared.messages);
+		expect(bytes).toBe(
+			Buffer.byteLength(
+				JSON.stringify([
+					{ role: "user", content: [uri, uri] },
+					{ role: "toolResult", toolCallId: "call", toolName: "read", isError: false, content: [client] },
+				]),
+			),
+		);
+		expect(measureInlineRequestBytes(context(file).messages)).toBe(
+			measureInlineRequestBytes(context(inline).messages),
+		);
+		expect(measureInlineRequestBytes(context(file).messages)).toBeGreaterThan(4000);
+		const model = makeModel({ input: ["text", "video"], inputLimits: { maxRequestBytes: 500 } });
+		expect(await fitContextImagesToRequestLimit(model, prepared)).toBe(prepared);
+		expect((await fitContextImagesToRequestLimit(model, context(inline))).messages[0].content).toEqual([
+			uri,
+			{ type: "text", text: "[Video omitted: exceeds model request size limit.]" },
+		]);
+		const unsupported = await fitContextImagesToRequestLimit(makeModel(), prepared);
+		expect(unsupported.messages.map((message) => message.content)).toEqual([
+			[{ type: "text", text: "(video omitted: model does not support video)" }],
+			[{ type: "text", text: "(tool video omitted: model does not support video)" }],
+		]);
+		expect(prepared.messages.map((message) => message.content)).toEqual([[uri, uri], [client]]);
+	});
+
+	it("omits unfit video before resizing images and keeps the original for a model switch", async () => {
+		const video: VideoContent = { type: "video", mimeType: "video/mp4", data: "YWJj".repeat(img1.length) };
+		const image = imagePart(img1);
+		const context = normalizeContext({ messages: [{ role: "user", timestamp: 1, content: [image, video] }] });
+		const model = makeModel({
+			input: ["text", "image", "video"],
+			inputLimits: { maxRequestBytes: img1.length + 500 },
+		});
+		const cache = createRequestImageFitCache();
+		const fitted = await fitContextImagesToRequestLimit(model, context, cache);
+		expect(fitted.messages[0].content).toEqual([
+			image,
+			{ type: "text", text: "[Video omitted: exceeds model request size limit.]" },
+		]);
+		expect(cache.size).toBe(0);
+		expect(context.messages[0].content).toEqual([image, video]);
+		expect(
+			await fitContextImagesToRequestLimit({ ...model, inputLimits: { maxRequestBytes: 2_000_000 } }, context),
+		).toBe(context);
 	});
 
 	it("returns the exact same context untouched when request fits inside maxRequestBytes (even with large local toolResult details)", async () => {
@@ -1066,7 +1143,7 @@ describe("Google Interactions delta image budgeting in ModelRuntime", () => {
 			provider: "google-delta-test",
 			baseUrl: "https://gateway.ai.cloudflare.com/v1/acc/workos/google-ai-studio/v1beta",
 			reasoning: true,
-			input: ["text", "image"],
+			input: ["text", "image", "video"],
 			cost: { input: 3, output: 15, cacheRead: 0.15, cacheWrite: 0 },
 			contextWindow: 1_000_000,
 			maxTokens: 65_536,
@@ -1404,34 +1481,18 @@ describe("Google Interactions delta image budgeting in ModelRuntime", () => {
 		}
 	});
 
-	it("combines delta image budgeting with watch_video-style onPayload video injection and 404 full fallback", async () => {
+	it("retains native video alongside fitted images on Interactions delta and 404 full replay", async () => {
 		const maxRequestBytes = Math.floor(imgA.length * 1.6);
-		const { runtime, model } = await createInteractionsRuntime(maxRequestBytes);
+		const { runtime, model: registered } = await createInteractionsRuntime(maxRequestBytes);
+		// A custom endpoint without the Files API keeps the video inline even during full replay.
+		const model = { ...registered, baseUrl: "https://delta.example/v1beta" };
 		const { bodies, fetch } = createStubFetch(
-			sseToolCall("turn-1", "call_wv", "watch_video", { path: "demo.mp4" }),
+			sseToolCall("turn-1", "call_1", "read", { path: "demo.mp4" }),
 			sseText("turn-2", "watched"),
 			Response.json({ error: { message: "Not found", code: "not_found" } }, { status: 404 }),
 			sseText("turn-3-replayed", "replayed"),
 		);
-		const watchVideoTool: Tool = {
-			name: "watch_video",
-			description: "Watch video",
-			parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
-		};
-		const onPayload = (payload: unknown) => {
-			const req = payload as InteractionsRequestBody;
-			if (!Array.isArray(req.input)) return payload;
-			let changed = false;
-			const nextInput = req.input.map((step) => {
-				if (step.type !== "function_result" || step.name !== "watch_video" || !Array.isArray(step.result)) {
-					return step;
-				}
-				changed = true;
-				return { ...step, result: [...step.result, { type: "video", mime_type: "video/mp4", data: "dmlkZW8=" }] };
-			});
-			return changed ? { ...req, input: nextInput } : payload;
-		};
-		const opts = { fetch, sessionId: "combined-video-delta", maxRetries: 0, onPayload };
+		const opts = { fetch, sessionId: "combined-video-delta", maxRetries: 0 };
 
 		const u1: UserMessage = {
 			role: "user",
@@ -1440,35 +1501,30 @@ describe("Google Interactions delta image budgeting in ModelRuntime", () => {
 		};
 		const turn1 = await runtime.completeSimple(
 			model,
-			{ systemPrompt: "sys", tools: [watchVideoTool], messages: [u1] },
+			{ systemPrompt: "sys", tools: [readTool], messages: [u1] },
 			opts,
 		);
 
-		const wvResult: ToolResultMessage = {
-			role: "toolResult",
-			toolCallId: "call_wv",
-			toolName: "watch_video",
-			isError: false,
-			content: [{ type: "text", text: "summary" }, imagePart(imgB)],
-			timestamp: 2,
-		};
+		const result = toolResultWithImage("call_1", imgB);
+		const video: VideoContent = { type: "video", mimeType: "video/mp4", data: "dmlkZW8=" };
+		result.content.push(video);
 		const turn2 = await runtime.completeSimple(
 			model,
-			{ systemPrompt: "sys", tools: [watchVideoTool], messages: [u1, turn1, wvResult] },
+			{ systemPrompt: "sys", tools: [readTool], messages: [u1, turn1, result] },
 			opts,
 		);
 		expect(turn2.responseId).toBe("turn-2");
-		// Prefix imgA stayed untouched; delta sent imgB + injected video + previous_interaction_id.
+		// Prefix imgA stayed untouched; delta sent imgB + video + previous_interaction_id.
 		expect(bodies[1]!.previous_interaction_id).toBe("turn-1");
 		expect(bodies[1]!.input).toHaveLength(1);
 		expect(bodies[1]!.input?.[0]?.result?.find((p) => p.type === "image")?.data).toBe(imgB);
-		expect(bodies[1]!.input?.[0]?.result?.some((p) => p.type === "video")).toBe(true);
+		expect(bodies[1]!.input?.[0]?.result?.find((p) => p.type === "video")?.data).toBe(video.data);
 
 		// Turn 3 gets 404 on turn-2 -> full fallback refits imgA so full request + video fits, and re-attaches video!
 		const u3: UserMessage = { role: "user", content: "what did you see?", timestamp: 3 };
 		const turn3 = await runtime.completeSimple(
 			model,
-			{ systemPrompt: "sys", tools: [watchVideoTool], messages: [u1, turn1, wvResult, turn2, u3] },
+			{ systemPrompt: "sys", tools: [readTool], messages: [u1, turn1, result, turn2, u3] },
 			opts,
 		);
 		expect(turn3.responseId).toBe("turn-3-replayed");
@@ -1480,7 +1536,7 @@ describe("Google Interactions delta image budgeting in ModelRuntime", () => {
 		expect(bodies[3]!.input).toHaveLength(5);
 		expect(bodies[3]!.input?.[0]?.content?.find((p) => p.type === "image")?.data?.length).toBeLessThan(imgA.length);
 		expect(bodies[3]!.input?.[2]?.result?.find((p) => p.type === "image")?.data).toBe(imgB);
-		expect(bodies[3]!.input?.[2]?.result?.some((p) => p.type === "video")).toBe(true);
+		expect(bodies[3]!.input?.[2]?.result?.find((p) => p.type === "video")?.data).toBe(video.data);
 		expect(Buffer.byteLength(JSON.stringify(bodies[3]), "utf8")).toBeLessThanOrEqual(maxRequestBytes);
 	});
 

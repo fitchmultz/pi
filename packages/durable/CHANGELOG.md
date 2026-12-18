@@ -8,6 +8,7 @@
 
 ### Added
 
+- `onYield` continuations accept inline video and video references.
 - Codemode keeps audio attachments when it truncates long text output.
 - Host Session, Harness and Conversation commits accept `{ admission: true }` as a third argument to check the assembled batch, including document revisions, before committing. A confirmed refusal throws `StorageCapacityError` without failing the Session; the callback is not replayed. Use only before external effects.
 - In code mode, `show(tools.read(...))` prints continuation notices while `await tools.read(...)` still returns the file text. `tools.tool_search({ query, limit?, namespace? })` finds callable tools without loading them for the model. Scripts now get distinct errors for model-only and inactive tools, including after a restart.

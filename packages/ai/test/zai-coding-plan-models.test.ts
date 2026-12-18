@@ -15,7 +15,7 @@ it("exposes GLM-5.3-Flash on the China Coding Plan catalog", () => {
 		api: "openai-completions",
 		baseUrl: "https://open.bigmodel.cn/api/coding/paas/v4",
 		reasoning: true,
-		input: ["text", "image"],
+		input: ["text", "image", "video"],
 		cost: { input: 0.15, output: 0.5, cacheRead: 0.03, cacheWrite: 0 },
 		contextWindow: 1000000,
 		maxTokens: 131072,
@@ -61,7 +61,7 @@ it("exposes GLM-5.3+ on Z.AI via OpenAI Responses with verified compat defaults"
 		provider: "zai-coding-cn",
 		api: "openai-completions",
 		baseUrl: "https://open.bigmodel.cn/api/coding/paas/v4",
-		input: ["text", "image"],
+		input: ["text", "image", "video"],
 		compat: {
 			thinkingFormat: "zai",
 			zaiToolStream: true,

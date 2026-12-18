@@ -65,11 +65,15 @@ export function getTextOutput(
 ): string {
 	if (!result) return "";
 
-	const textBlocks = result.content.filter((c) => c.type === "text" || c.type === "audio");
+	const textBlocks = result.content.filter((c) => c.type === "text" || c.type === "audio" || c.type === "video");
 	const imageBlocks = result.content.filter((c) => c.type === "image");
 
 	let output = textBlocks
-		.map((c) => (c.type === "audio" ? `[Audio: ${c.mimeType ?? "audio/unknown"}]` : c.text || ""))
+		.map((c) => {
+			if (c.type === "video") return `[Video: ${c.mimeType ?? "video/unknown"}]`;
+			if (c.type === "audio") return `[Audio: ${c.mimeType ?? "audio/unknown"}]`;
+			return c.text || "";
+		})
 		.map((text) => sanitizeBinaryOutput(stripAnsi(text)).replace(/\r/g, ""))
 		.join("\n");
 

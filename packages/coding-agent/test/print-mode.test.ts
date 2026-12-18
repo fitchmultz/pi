@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseArgs } from "../src/cli/args.ts";
 import { processFileArguments } from "../src/cli/file-processor.ts";
 import { buildInitialMessage } from "../src/cli/initial-message.ts";
+import * as outputGuard from "../src/core/output-guard.ts";
 import type { AgentSessionEvent, SessionShutdownEvent } from "../src/index.ts";
 import { runPrintMode } from "../src/modes/print-mode.ts";
 
@@ -233,6 +234,57 @@ describe("runPrintMode", () => {
 		});
 		expect(code).toBe(1);
 		expect(error).toHaveBeenCalledWith(expect.stringContaining("/persistent renew"));
+	});
+
+	it.each(["text", "json"] as const)("drains %s output and reports a failed unlink only on stderr", async (mode) => {
+		const runtimeHost = createRuntimeHost(createAssistantMessage({ text: "done" }));
+		const failure = new AggregateError(
+			[new Error("unlink /private/clip")],
+			"Failed to remove temporary video files.",
+		);
+		runtimeHost.dispose.mockRejectedValueOnce(failure);
+		const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
+		const drain = vi.spyOn(outputGuard, "flushRawStdout");
+		const listeners = process.listeners("SIGTERM");
+		const code = await runPrintMode(runtimeHost as unknown as Parameters<typeof runPrintMode>[0], {
+			mode,
+			initialMessage: "go",
+		});
+		expect(code).toBe(1);
+		expect(stderr).toHaveBeenCalledWith(expect.stringContaining(failure.message));
+		expect(stderr.mock.calls.flat().join(" ")).not.toContain("/private/clip");
+		expect(drain).toHaveBeenCalledOnce();
+		expect(process.listeners("SIGTERM")).toEqual(listeners);
+	});
+
+	it("keeps the repeated-signal escape while a failed disposal drains stdout", async () => {
+		const runtimeHost = createRuntimeHost(createAssistantMessage({ text: "done" }));
+		const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
+		const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
+		const blocked = Promise.withResolvers<void>();
+		const drain = vi.spyOn(outputGuard, "flushRawStdout").mockReturnValue(blocked.promise);
+		const disposal = Promise.withResolvers<void>();
+		runtimeHost.dispose.mockReturnValue(disposal.promise);
+		const listeners = process.listeners("SIGHUP");
+		const run = runPrintMode(runtimeHost as unknown as Parameters<typeof runPrintMode>[0], {
+			mode: "text",
+			initialMessage: "go",
+		});
+		try {
+			await vi.waitFor(() => expect(runtimeHost.dispose).toHaveBeenCalledOnce());
+			process.emit("SIGHUP");
+			disposal.reject(new AggregateError([], "Failed to remove temporary video files."));
+			await vi.waitFor(() => expect(drain).toHaveBeenCalledOnce());
+			expect(exit).not.toHaveBeenCalled();
+			process.emit("SIGHUP");
+			expect(exit).toHaveBeenCalledWith(129);
+		} finally {
+			blocked.resolve();
+			await run;
+		}
+		expect(runtimeHost.dispose).toHaveBeenCalledOnce();
+		expect(stderr).toHaveBeenCalledOnce();
+		expect(process.listeners("SIGHUP")).toEqual(listeners);
 	});
 
 	// A signal during the final disposal used to hit no handler and kill pi mid-dispose.

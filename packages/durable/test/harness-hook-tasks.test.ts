@@ -4,7 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { JsonValue } from "@earendil-works/chord/json";
-import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxText, fauxToolCall, type InputContent } from "@earendil-works/pi-ai";
 import {
 	type AfterToolsDecision,
 	defineExtension,
@@ -163,19 +163,37 @@ describe("onYield tasks", () => {
 		await opened.harness.close(context);
 	});
 
-	it("continue with an audio attachment intact", async () => {
-		const audio = { type: "audio", data: "AQID", mimeType: "audio/wav" } as const;
-		const { setup } = setupWith("onYield", { result: { continue: [audio] } });
+	it("continue with inline media and video references intact", async () => {
+		const content: InputContent[] = [
+			{ type: "audio", data: "AQID", mimeType: "audio/wav" },
+			{ type: "video", data: "dmlk", mimeType: "video/mp4" },
+			{
+				type: "video",
+				mimeType: "video/mp4",
+				source: { kind: "file", path: "/tmp/clip.mp4", size: 123, mtimeMs: 456 },
+				options: { startSec: 2, endSec: 4 },
+			},
+			{ type: "video", mimeType: "video/webm", source: { kind: "uri", uri: "https://example.org/clip.webm" } },
+			{ type: "video", mimeType: "video/mp4", source: { kind: "client", videoId: "clip" } },
+		];
+		const { setup } = setupWith("onYield", { result: { continue: content } });
 		setup.faux.setResponses([fauxAssistantMessage([fauxText("first")]), fauxAssistantMessage([fauxText("second")])]);
 		const opened = await open(setup);
 		await (await opened.root.submit({ type: "input", content: "go" }, context)).wait(context);
 		const entries = await allEntries(opened.root);
-		expect(entries.findLast((entry) => entry.model?.[0]?.role === "user")?.model?.[0]?.content).toEqual([audio]);
+		expect(entries.findLast((entry) => entry.model?.[0]?.role === "user")?.model?.[0]?.content).toEqual(content);
 		await opened.harness.close(context);
 	});
 
 	it("ignore a continuation that holds no valid user input", async () => {
-		for (const input of [5, [], [{ type: "text" }], [{ type: "image", data: "x" }], [{ type: "audio", data: "x" }]]) {
+		for (const input of [
+			5,
+			[],
+			[{ type: "text" }],
+			[{ type: "image", data: "x" }],
+			[{ type: "audio", data: "x" }],
+			[{ type: "video", mimeType: "video/mp4", source: { kind: "file", path: "/tmp/clip.mp4" } }],
+		]) {
 			const { setup } = setupWith("onYield", { result: { continue: input } as YieldDecision });
 			setup.faux.setResponses([fauxAssistantMessage([fauxText("first")])]);
 			const opened = await open(setup);

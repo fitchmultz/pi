@@ -3,6 +3,8 @@
  * execute.lazy.ts so the sandbox runtime can warm after the tool becomes active.
  */
 
+import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type { AgentTool, AgentToolCallOutcome, AgentToolResult } from "@earendil-works/pi-agent-core";
 import type {
 	AnyModel,
@@ -15,6 +17,7 @@ import type {
 	ModelTypeMap,
 	TextContent,
 	Usage,
+	VideoContent,
 } from "@earendil-works/pi-ai";
 import {
 	type CodemodeNonCallableTool,
@@ -616,9 +619,18 @@ const DEFAULT_MAX_OUTPUT_TOKENS = 6000;
 /** Characters per token when estimating. */
 const CHARS_PER_TOKEN = 4;
 
-/** Pi displays the sandbox's raw return value like text(), except for a returned audio attachment. */
-function appendReturnValue(output: CodemodeOutputItem[], value: unknown): void {
+/** Pi displays the sandbox's raw return value like text(), except for audio and video attachments. */
+function appendReturnValue(
+	output: CodemodeOutputItem[],
+	value: unknown,
+	videos: ReadonlyMap<string, VideoContent>,
+): void {
 	const block = value as ScriptValue;
+	if (block?.type === "video" && typeof block.handle === "string" && videos.has(block.handle)) {
+		if (typeof block.note === "string" && block.note !== "") output.push({ type: "text", text: block.note });
+		output.push({ type: "video", handle: block.handle });
+		return;
+	}
 	if (block?.type !== "audio" || !Object.hasOwn(block, "data")) {
 		output.push({ type: "text", text: typeof value === "string" ? value : (JSON.stringify(value) ?? String(value)) });
 		return;
@@ -635,7 +647,10 @@ function appendReturnValue(output: CodemodeOutputItem[], value: unknown): void {
 		return;
 	}
 	// A return value hasn't passed through the VM's output counters like show() attachments have.
-	const chars = output.reduce((sum, item) => sum + (item.type === "text" ? 0 : item.data.length), base64.length);
+	const chars = output.reduce(
+		(sum, item) => sum + (item.type === "image" || item.type === "audio" ? item.data.length : 0),
+		base64.length,
+	);
 	const caption = typeof note === "string" && note !== "" ? note : undefined;
 	if (chars > MAX_OUTPUT_IMAGE_CHARS || output.length + (caption ? 2 : 1) > MAX_OUTPUT_ITEMS) {
 		output.push({ type: "text", text: "[Audio omitted: script output limit exceeded.]" });
@@ -651,13 +666,18 @@ function appendReturnValue(output: CodemodeOutputItem[], value: unknown): void {
  * value), each starts with a `==> text N/M <==` line. `console.*` lines follow all other output in
  * one `<console_output>` block.
  */
-function formatOutput(output: readonly CodemodeOutputItem[]): InputContent[] {
+function formatOutput(
+	output: readonly CodemodeOutputItem[],
+	videos: ReadonlyMap<string, VideoContent>,
+): InputContent[] {
 	const total = output.filter((item) => item.type === "text" && !item.console).length;
 	const items: InputContent[] = [];
 	const consoleLines: string[] = [];
 	let index = 0;
 	for (const item of output) {
-		if (item.type !== "text") {
+		if (item.type === "video") {
+			items.push(videos.get(item.handle) ?? { type: "text", text: "[Video unavailable]" });
+		} else if (item.type !== "text") {
 			items.push(item);
 		} else if (item.console) {
 			consoleLines.push(item.text);
@@ -849,9 +869,35 @@ async function truncateOutput(
  * as MCP results with `isError`); any other tool resolves to its text content. Other failures
  * reject with the tool's error text.
  */
-function toScriptValue(tool: AgentTool<any>, outcome: AgentToolCallOutcome): unknown {
+function toScriptValue(
+	tool: AgentTool<any>,
+	outcome: AgentToolCallOutcome,
+	videos: Map<string, VideoContent>,
+): unknown {
 	const { result } = outcome;
-	if (tool.outputSchema && result.structuredContent !== undefined) return result.structuredContent;
+	if (tool.outputSchema && result.structuredContent !== undefined) {
+		const value = result.structuredContent;
+		if (!result.content.some((item) => item.type === "video")) return value;
+		// Only a matching native attachment authorizes a source. Never open a path from script JSON.
+		const project = (item: unknown) => {
+			const block = item as ScriptValue;
+			if (block?.type !== "video") return item;
+			const video = result.content.find(
+				(candidate): candidate is VideoContent =>
+					candidate.type === "video" &&
+					candidate.mimeType === block.mimeType &&
+					candidate.data === block.data &&
+					isDeepStrictEqual(candidate.source, block.source) &&
+					isDeepStrictEqual(candidate.options, block.options),
+			);
+			if (!video) return item;
+			const handle = randomUUID();
+			videos.set(handle, video);
+			return { type: "video", handle, mimeType: video.mimeType, note: block.note };
+		};
+		const block = value as ScriptValue;
+		return Array.isArray(block?.content) ? { ...block, content: block.content.map(project) } : project(value);
+	}
 	const text = textOf(result);
 	if (outcome.isError) throw new Error(text || `Tool "${tool.name}" failed`);
 	return text;
@@ -1021,6 +1067,7 @@ function startScript(
 ): ScriptRun {
 	const startedAt = performance.now();
 	const calls: CodemodeNestedCall[] = [];
+	const videos = new Map<string, VideoContent>();
 	let finalStatuses: Map<string, string> | undefined;
 	// Usage of the script's `models.*` calls. Nested tool calls report theirs through the session.
 	let modelUsage: Usage | undefined;
@@ -1065,7 +1112,7 @@ function startScript(
 					: {}),
 			};
 			publish();
-			const value = toScriptValue(tool, outcome);
+			const value = toScriptValue(tool, outcome, videos);
 			if (!outcome.isError && typeof value === "string") {
 				if (!sourceOptions.background && tool.name === "background_command" && !callSignal.aborted) {
 					const block = outcome.result.content[0];
@@ -1207,8 +1254,8 @@ function startScript(
 			if (call.status === "running") calls[index] = { ...call, status: "cancelled" };
 		}
 		const scriptOutput = [...result.output];
-		if (result.ok && result.value !== undefined) appendReturnValue(scriptOutput, result.value);
-		const items = formatOutput(scriptOutput);
+		if (result.ok && result.value !== undefined) appendReturnValue(scriptOutput, result.value, videos);
+		const items = formatOutput(scriptOutput, videos);
 		const details = snapshot();
 		if (!result.ok) {
 			const error = formatError(result, calls);

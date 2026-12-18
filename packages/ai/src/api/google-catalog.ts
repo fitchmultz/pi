@@ -1,6 +1,9 @@
 import type { GoogleCompat } from "../providers/compat-schema.ts";
 import type { AnyModel } from "../types.ts";
 import { isGemini4OrLaterModelId, isModelType } from "../utils/model-operations.ts";
+import { GOOGLE_MAX_REQUEST_BYTES } from "../utils/request-limits.ts";
+
+export { GOOGLE_MAX_REQUEST_BYTES };
 
 export {
 	getGeminiVersion,
@@ -12,12 +15,6 @@ export {
 const CANONICAL_GOOGLE_BASE_URL = "https://generativelanguage.googleapis.com/v1beta";
 const LEGACY_GOOGLE_MAX_REQUEST_BYTES = 20 * 1024 * 1024;
 export const GEMINI_4_NEON_ID = "gemini-4-neon";
-
-/**
- * Gemini Developer API inline request payload limit (100 MiB).
- * Raised from 20 MB on 2026-01-08: https://aistudio.google.com/docs/changelog
- */
-export const GOOGLE_MAX_REQUEST_BYTES = 100 * 1024 * 1024;
 
 /**
  * Gemini 4 Carbon and Argon support 65,536 output tokens on streaming requests,

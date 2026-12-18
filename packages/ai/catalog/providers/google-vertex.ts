@@ -17,6 +17,9 @@ export default defineProvider({
 				const thinkingLevelMap = googleThinkingLevels(model.id, source.reasoningOptions);
 				return {
 					...model,
+					// GenerateContent HTTP payload limit, distinct from the per-attachment limit.
+					// https://docs.cloud.google.com/gemini/platform/models/capabilities/video-understanding
+					inputLimits: { maxRequestBytes: 500 * 1024 * 1024 },
 					...(thinkingLevelMap ? { thinkingLevelMap } : {}),
 					cost: {
 						input: source.cost.input || 0,

@@ -122,6 +122,7 @@ export interface AgentOptions {
 	onPayload?: SimpleStreamOptions["onPayload"];
 	onResponse?: SimpleStreamOptions["onResponse"];
 	onProviderStreamEvent?: SimpleStreamOptions["onProviderStreamEvent"];
+	resolveNativeTool?: AgentLoopConfig["resolveNativeTool"];
 	formatMissingToolError?: AgentLoopConfig["formatMissingToolError"];
 	beforeToolCall?: (context: BeforeToolCallContext, signal?: AbortSignal) => Promise<BeforeToolCallResult | undefined>;
 	afterToolCall?: (context: AfterToolCallContext, signal?: AbortSignal) => Promise<AfterToolCallResult | undefined>;
@@ -231,6 +232,7 @@ export class Agent {
 	public onPayload?: SimpleStreamOptions["onPayload"];
 	public onResponse?: SimpleStreamOptions["onResponse"];
 	public onProviderStreamEvent?: SimpleStreamOptions["onProviderStreamEvent"];
+	public resolveNativeTool?: AgentLoopConfig["resolveNativeTool"];
 	public formatMissingToolError?: AgentLoopConfig["formatMissingToolError"];
 	public beforeToolCall?: (
 		context: BeforeToolCallContext,
@@ -275,6 +277,7 @@ export class Agent {
 		this.onPayload = runtimeOptions.onPayload;
 		this.onResponse = runtimeOptions.onResponse;
 		this.onProviderStreamEvent = runtimeOptions.onProviderStreamEvent;
+		this.resolveNativeTool = runtimeOptions.resolveNativeTool;
 		this.formatMissingToolError = runtimeOptions.formatMissingToolError;
 		this.beforeToolCall = runtimeOptions.beforeToolCall;
 		this.afterToolCall = runtimeOptions.afterToolCall;
@@ -585,6 +588,7 @@ export class Agent {
 			maxRetryDelayMs: this.maxRetryDelayMs,
 			identity: this.identity,
 			toolExecution: this.toolExecution,
+			resolveNativeTool: this.resolveNativeTool,
 			formatMissingToolError: this.formatMissingToolError,
 			beforeToolCall: this.beforeToolCall,
 			afterToolCall: this.afterToolCall,

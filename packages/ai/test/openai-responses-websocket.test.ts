@@ -386,21 +386,44 @@ describe("openai-responses WebSocket mode", () => {
 			});
 			harness.onSend((socket) => emitSimpleReply(socket, "resp_done", "msg_done", "Done"));
 
-			const model = createOpenAIModel({ id: "gpt-6.3-astra", compat: undefined });
+			const model = createOpenAIModel({ id: "gpt-6.3-astra", input: ["text", "video"], compat: undefined });
 			const options = { sessionId: "ws-video-delta", transport: "websocket-cached" as const };
+			const tools = [{ type: "video_read", execution: "client" }];
+			const reference = { type: "input_video_reference", execution: "client", video_id: "video_1" };
 			const stream = (context: TranscriptContext) =>
 				api === "openai-responses"
 					? streamOpenAIResponses(model, context, { ...options, apiKey: "sk-test-key" })
 					: streamOpenAICodexResponses(
 							{ ...model, api, provider: "openai-codex", baseUrl: "https://chatgpt.com/backend-api" },
 							context,
-							{ ...options, apiKey: `aaa.${codexTokenPayload}.bbb` },
+							{
+								...options,
+								apiKey: `aaa.${codexTokenPayload}.bbb`,
+								// Low-level callers can supply the native protocol in their own payload hook.
+								onPayload(payload) {
+									const body = payload as { input: object[] };
+									return { ...body, tools, input: [{ role: "user", content: [reference] }, ...body.input] };
+								},
+							},
 						);
-			const initial = normalizeContext({ messages: [{ role: "user", content: "Watch", timestamp: 1 }] });
+			const initial = normalizeContext({
+				messages: [
+					{
+						role: "user",
+						content:
+							api === "openai-responses"
+								? [{ type: "video", mimeType: "video/mp4", source: { kind: "client", videoId: "video_1" } }]
+								: "Watch",
+						timestamp: 1,
+					},
+				],
+			});
 			const first = await stream(initial).result();
 			expect(first.stopReason, first.errorMessage).toBe("toolUse");
+			expect(harness.sent[0]?.payload).toMatchObject({ tools, include: ["reasoning.encrypted_content"] });
+			expect(harness.sent[0]?.payload.input).toContainEqual({ role: "user", content: [reference] });
 
-			const metadata = { duration_seconds: 1 };
+			const metadata = { duration_seconds: 1, width: 320, height: 240, source_fps: 24, has_audio: false };
 			const video = { frames: [{ timestamp_seconds: 0, image_url: "data:image/jpeg;base64,aW1hZ2U=" }] };
 			const second = await stream(
 				normalizeContext({

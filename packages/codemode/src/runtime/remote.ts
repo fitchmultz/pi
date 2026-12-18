@@ -157,7 +157,9 @@ export function serveCodemodeRemote(
 			switch (typed.type) {
 				case "output": {
 					buffered.push(typed);
-					bufferedChars += typed.item.type === "text" ? typed.item.text.length : typed.item.data.length;
+					const { item } = typed;
+					const value = item.type === "text" ? item.text : item.type === "video" ? item.handle : item.data;
+					bufferedChars += value.length;
 					if (buffered.length >= FLUSH_ITEMS || bufferedChars >= FLUSH_CHARS) {
 						exchange(takeBuffer()).then(reply, () => end(undefined));
 					}

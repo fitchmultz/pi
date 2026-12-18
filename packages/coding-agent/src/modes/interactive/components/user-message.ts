@@ -1,4 +1,4 @@
-import type { ImageContent, MediaContent } from "@earendil-works/pi-ai";
+import type { ImageContent, InputContent, MediaContent } from "@earendil-works/pi-ai";
 import { Container, Markdown, type MarkdownTheme } from "@earendil-works/pi-tui";
 import type { MarkdownTransformer } from "../../../core/extensions/types.ts";
 import { theme } from "../../../core/theme/theme.ts";
@@ -12,8 +12,21 @@ export interface UserMessageImageOptions extends MessageImageDisplayOptions {
 	attachments?: readonly MediaContent[];
 }
 
-export function audioAttachmentLabel(count: number): string {
-	return count === 1 ? "[audio]" : `[${count} audio clips]`;
+/** In the transcript images have their own preview; queued prompts need a label for them too. */
+export function attachmentLabels(content: readonly InputContent[], context: "message" | "queue" = "message"): string {
+	let images = 0;
+	let audio = 0;
+	let videos = 0;
+	for (const part of content) {
+		if (part.type === "image") images++;
+		else if (part.type === "audio") audio++;
+		else if (part.type === "video") videos++;
+	}
+	const labels: string[] = [];
+	if (context === "queue" && images) labels.push(images === 1 ? "[image]" : `[${images} images]`);
+	if (audio) labels.push(audio === 1 ? "[audio]" : `[${audio} audio clips]`);
+	if (videos) labels.push(videos === 1 ? "[video]" : `[${videos} videos]`);
+	return labels.join(" ");
 }
 
 const OSC133_ZONE_START = "\x1b]133;A\x07";
@@ -31,7 +44,7 @@ export class UserMessageComponent extends Container {
 	private messageId?: string;
 	private timestamp?: string;
 	private attachedImages: readonly ImageContent[];
-	private readonly audioCount: number;
+	private readonly mediaLabel: string;
 	private markdownChild?: Markdown;
 	private imagesContainer: MessageImagesContainer;
 	private zoneLines?: { source: readonly string[]; lines: string[] };
@@ -54,7 +67,7 @@ export class UserMessageComponent extends Container {
 		this.timestamp = timestamp;
 		const attachments = imageOptions?.attachments ?? imageOptions?.images ?? [];
 		this.attachedImages = attachments.filter((part) => part.type === "image");
-		this.audioCount = attachments.length - this.attachedImages.length;
+		this.mediaLabel = attachmentLabels(attachments);
 		this.imagesContainer = new MessageImagesContainer((s) => theme.fg("toolOutput", s), imageOptions);
 		this.rebuild();
 		this.imagesContainer.sync(this.text, this.attachedImages, true);
@@ -76,7 +89,7 @@ export class UserMessageComponent extends Container {
 	private rebuild(): void {
 		this.clear();
 		this.markdownChild = undefined;
-		if (this.text.length > 0 || (this.attachedImages.length === 0 && !this.audioCount)) {
+		if (this.text.length > 0 || (this.attachedImages.length === 0 && !this.mediaLabel)) {
 			// The Markdown pads and colors its own background: a Box around it would keep a second full-width copy of every
 			// line, with identical output.
 			this.markdownChild = new Markdown(
@@ -102,8 +115,8 @@ export class UserMessageComponent extends Container {
 			);
 			this.addChild(this.markdownChild);
 		}
-		if (this.audioCount) {
-			this.addChild(new ThemedText(() => theme.fg("dim", audioAttachmentLabel(this.audioCount)), this.outputPad, 0));
+		if (this.mediaLabel) {
+			this.addChild(new ThemedText(() => theme.fg("dim", this.mediaLabel), this.outputPad, 0));
 		}
 		this.addChild(this.imagesContainer);
 	}
@@ -117,7 +130,7 @@ export class UserMessageComponent extends Container {
 			return lines;
 		}
 		const textLineCount =
-			this.audioCount || this.imagesContainer.hasImages() ? this.markdownChild.render(width).length : lines.length;
+			this.mediaLabel || this.imagesContainer.hasImages() ? this.markdownChild.render(width).length : lines.length;
 		if (textLineCount === 0) {
 			return lines;
 		}

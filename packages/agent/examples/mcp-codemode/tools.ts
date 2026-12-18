@@ -155,8 +155,10 @@ export function createCodemodeTool(
 			const sandbox = new CodemodeSandbox({ tools: sandboxTools, timeoutMs: 120_000 });
 			try {
 				const result = await sandbox.execute(params.code, { signal });
-				// Items from text(), console.*, and image(), in order. They have pi-ai's content shapes.
-				const content: InputContent[] = [...result.output];
+				// This example never issues video handles, so it cannot resolve them to attachments.
+				const content = result.output.map<InputContent>((item) =>
+					item.type === "video" ? { type: "text", text: "[Video unavailable]" } : item,
+				);
 				if (result.ok && result.value !== undefined) {
 					const value = typeof result.value === "string" ? result.value : JSON.stringify(result.value);
 					content.push({ type: "text", text: value });

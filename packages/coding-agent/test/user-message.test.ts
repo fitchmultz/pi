@@ -9,6 +9,19 @@ const OSC133_ZONE_FINAL = "\x1b]133;C\x07";
 const BG_RESET = "\x1b[49m";
 
 describe("UserMessageComponent", () => {
+	test("counts mixed audio and video without displaying inline bytes or reference targets", () => {
+		initTheme("dark");
+		const component = new UserMessageComponent("", undefined, 1, [], undefined, undefined, {
+			attachments: [
+				{ type: "video", mimeType: "video/mp4", data: "YXNkZg==" },
+				{ type: "audio", mimeType: "audio/wav", data: "YWJj" },
+				{ type: "video", mimeType: "video/mp4", source: { kind: "client", videoId: "client-video" } },
+			],
+			showImages: false,
+		});
+		expect(stripAnsi(component.render(80).join("\n")).trim()).toBe("[audio] [2 videos]");
+	});
+
 	test("shows audio without a caption or image protocol and never renders its bytes", () => {
 		initTheme("dark", false);
 		const audio = { type: "audio" as const, data: "YXVk", mimeType: "audio/wav" };

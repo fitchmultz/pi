@@ -13,7 +13,7 @@ try {
   await session.prompt("What files are in the current directory?");
   console.log(session.getLastAssistantText());
 } finally {
-  session.dispose();
+  await session.dispose();
 }
 ```
 
@@ -76,9 +76,9 @@ See the checked [sessions example](../examples/sdk/11-sessions.ts) for creating,
 
 `cwd` selects the workspace used for project resource discovery, context files, session grouping, and built-in tool paths. Pass it explicitly when the target differs from `process.cwd()`.
 
-`session.dispose()` aborts active work, invalidates extension contexts, disconnects from the agent, and removes event listeners. Call it when the session is no longer needed.
+`session.dispose()` immediately aborts active work, invalidates extension contexts, disconnects from the agent, and removes event listeners. Use `await session.dispose()` before exiting so the model runtime created by `createAgentSession()` can finish credential writes and clean up temporary videos and Gemini uploads. If you supply a shared `modelRuntime`, call `await modelRuntime.dispose()` after its last session.
 
-`AgentSessionRuntime` adds `newSession()`, `switchSession()`, `fork()`, and `importFromJsonl()`. Each operation replaces the active `AgentSession` and recreates services for the target working directory. A replaced model runtime is disposed, so a factory must return either a new one or the same one every time, never an earlier one.
+`AgentSessionRuntime` adds `newSession()`, `switchSession()`, `fork()`, and `importFromJsonl()`. Each operation replaces the active `AgentSession` and recreates services for the target working directory. A replaced model runtime is disposed, so a factory must return either a new one or the same one every time, never an earlier one. At exit, `await runtime.dispose()` also disposes the current model runtime if `createAgentSessionServices()` created it. A shared runtime you supplied remains yours to dispose.
 
 Startup, replacement and reload are exclusive through the last rebind or `withSession` callback. While one is in progress or the runtime is exiting, a competing replacement returns `{ cancelled: true }` before any hooks run, and `session.reload()` rejects. Neither request is queued. A disposed session cannot reload. Process exit closes admission immediately and finishes any admitted change before disposing the current session.
 
@@ -110,7 +110,7 @@ See [Background commands](background-command.md) for tool parameters, storage, c
 
 `prompt()` handles extension commands and expands file-based prompt templates before ordinary user messages enter the agent. For an accepted agent run, it resolves after the run finishes, including automatic retries.
 
-Pass images and [audio](usage.md#ask-about-audio) in order as [`MediaContent[]`](message-types.md#audiocontent): `session.prompt(text, { attachments })`, `session.steer(text, attachments)` or `session.followUp(text, attachments)`. `attachments` takes precedence over the image-only `images` option.
+Pass images, [audio](usage.md#ask-about-audio) and [video](usage.md#ask-about-video) in order as [`MediaContent[]`](message-types.md#videocontent): `session.prompt(text, { attachments })`, `session.steer(text, attachments)` or `session.followUp(text, attachments)`. `attachments` takes precedence over the image-only `images` option.
 
 A prompt sent while the session is already streaming must specify whether it should steer the current run or follow it. Calling `prompt()` without that choice rejects rather than guessing. This also applies to prompts sent while the session is idle: if another prompt starts a run while this one runs its `input` handlers or auth checks, for example two `prompt()` calls in the same tick, it is queued into that run or rejected the same way.
 
@@ -118,7 +118,7 @@ A steering message enters after the current assistant turn and its tool calls. A
 
 `session.clearQueue("user")` withdraws user prompts from both queues for editing, like [Alt+Up](usage.md#change-direction). Queued custom messages, including background completions, keep their order. `session.clearQueue()` clears both queues entirely, like RPC [`clear_queue`](rpc-commands.md#clear_queue). Both forms return only prompt text as `{ steering, followUp }`.
 
-To edit prompts with attachments, call `session.getQueuedUserPrompts()` immediately before clearing. It returns `{ steering, followUp }` without removing anything. Each prompt has `text` and, when present, `attachments` for audio or mixed media, or `images` for images alone. Pass `prompt.attachments ?? prompt.images` with the edited text to `steer()` or `followUp()`.
+To edit prompts with attachments, call `session.getQueuedUserPrompts()` immediately before clearing. It returns `{ steering, followUp }` without removing anything. Each prompt has `text` and, when present, `attachments` for audio, video or mixed media, or `images` for images alone. Pass `prompt.attachments ?? prompt.images` with the edited text to `steer()` or `followUp()`.
 
 `abort()` stops the active operation and waits for the session to become idle. `waitForIdle()` waits without aborting it.
 

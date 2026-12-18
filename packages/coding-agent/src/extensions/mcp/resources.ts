@@ -6,7 +6,7 @@
  * Listings are JSON, as in Codex: `{ server?, resources: [{ server, ...resource }], nextCursor? }`.
  * With a `server`, one page is listed and `cursor` continues it; without, every page of every server.
  * MCP App resources (`ui://` URIs and `profile=mcp-app` HTML) are left out, since they are user
- * interfaces for hosts that render them, and so are icons. Read resources become text, images and audio for
+ * interfaces for hosts that render them, and so are icons. Read resources become text, images, audio and video for
  * the model; non-image binary resources are saved to temp files. Scripts get the JSON payloads.
  */
 

@@ -58,6 +58,21 @@ describe("OAuthAuth adapters", { concurrent: false }, () => {
 		});
 	});
 
+	it("offers Astra video only with an API key, even after switching credentials", async () => {
+		const credentials = new InMemoryCredentialStore();
+		const models = createModels({ credentials });
+		models.setProvider(openaiProvider());
+		await credentials.modify("openai", async () => ({ type: "oauth", access: "t", refresh: "r", expires: Infinity }));
+		for (const catalog of [await models.getAvailable("openai"), await models.getAllAvailable("openai")]) {
+			expect(catalog.find((model) => model.id === "gpt-6.3-astra")?.input).toEqual(["text", "image", "audio"]);
+			expect(catalog.some((model) => model.type === "classifier")).toBe(false);
+		}
+		await credentials.modify("openai", async () => ({ type: "api_key", key: "test" }));
+		for (const catalog of [await models.getAvailable("openai"), await models.getAllAvailable("openai")]) {
+			expect(catalog.find((model) => model.id === "gpt-6.3-astra")?.input).toContain("video");
+		}
+	});
+
 	it("openai-codex toAuth derives the api key from the access token", async () => {
 		const auth = await openaiCodexOAuth.toAuth({ type: "oauth", access: "token", refresh: "r", expires: 0 });
 		expect(auth).toEqual({ apiKey: "token" });

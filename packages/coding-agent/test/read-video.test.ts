@@ -1,0 +1,164 @@
+import { mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Check } from "typebox/value";
+import { afterAll, describe, expect, it } from "vitest";
+import { processFileArguments } from "../src/cli/file-processor.ts";
+import type { ExtensionToolContext } from "../src/core/extensions/types.ts";
+import {
+	createReadTool,
+	createReadToolDefinition,
+	type ReadOperations,
+	type ReadToolInput,
+} from "../src/core/tools/read.ts";
+import { detectSupportedMediaMimeType } from "../src/utils/mime.ts";
+import { matchesVideoFile, videoFileSource } from "../src/utils/video-file.ts";
+
+const mp4 = Buffer.from("000000186674797069736f6d0000020069736f6d69736f320000000866726565000000086d646174", "hex");
+
+describe("native video input", () => {
+	const cwd = mkdtempSync(join(tmpdir(), "pi-read-video-"));
+	afterAll(() => rmSync(cwd, { recursive: true, force: true }));
+
+	it("keeps a large local clip file-backed in both CLI and read results, including through a symlink", async () => {
+		const path = join(cwd, "clip.mp4");
+		const link = join(cwd, "link");
+		writeFileSync(path, mp4);
+		truncateSync(path, 1024 * 1024);
+		symlinkSync(path, link);
+		const { size, mtimeMs } = statSync(path);
+		const source = { kind: "file", path: realpathSync(path), size, mtimeMs };
+		const video = { type: "video", mimeType: "video/mp4", source };
+		const args = await processFileArguments([link]);
+		expect(args.attachments).toStrictEqual([video]);
+		expect(args.images).toEqual([]);
+		expect(args.text).toBe(`<file name="${link}"></file>\n`);
+		const tool = createReadToolDefinition(cwd);
+		const ctx = { cwd, model: { id: "text-only", input: ["text"] } } as unknown as ExtensionToolContext;
+		const result = await tool.execute("read", { path: "link" }, undefined, undefined, ctx);
+		const note = "Read video file [video/mp4]";
+		expect(result.content).toStrictEqual([{ type: "text", text: note }, video]);
+		expect(result.structuredContent).toStrictEqual({ ...video, note });
+		expect(result.details).toEqual({ videoUnsupportedByModel: "text-only" });
+		expect(tool.outputSchema && Check(tool.outputSchema, result.structuredContent)).toBe(true);
+		const identity = await videoFileSource(link);
+		expect(matchesVideoFile(identity, statSync(path))).toBe(true);
+		truncateSync(path, mp4.length);
+		expect(matchesVideoFile(identity, statSync(path))).toBe(false);
+	});
+
+	it("preserves explicit video options, normalizes timestamps, and allows native high frame rates", async () => {
+		const path = join(cwd, "options.mp4");
+		writeFileSync(path, mp4);
+		const tool = createReadTool(cwd);
+		const video: ReadToolInput["video"] = {
+			start: "01:02.25",
+			end: "1:02:03.125",
+			fps: 120,
+			layers: ["frames", "audio", "frames"],
+			resolution: "high",
+			processing: "static",
+		};
+		const input = { path, video };
+		expect(Check(tool.parameters, input)).toBe(true);
+		expect(Check(tool.parameters, { path, video: { model: "override" } })).toBe(false);
+		const result = await tool.execute("read", input);
+		expect(result.content[1]).toMatchObject({
+			type: "video",
+			options: {
+				startSec: 62.25,
+				endSec: 3723.125,
+				fps: 120,
+				layers: ["frames", "audio"],
+				resolution: "high",
+				processing: "static",
+			},
+		});
+		const empty = await tool.execute("read", { path, video: {} });
+		expect(empty.content[1]).not.toHaveProperty("options");
+	});
+
+	it("sniffs custom operations once and attaches inline data rather than a local path", async () => {
+		const bytes = Buffer.concat([mp4, Buffer.alloc(70_000, 35)]);
+		const ops: ReadOperations = { access: async () => {}, readFile: async () => bytes };
+		const stream: ReadOperations = {
+			...ops,
+			readFile: async () => {
+				throw new Error("unexpected second read");
+			},
+			async *createReadStream() {
+				yield bytes.subarray(0, 3);
+				yield bytes.subarray(3);
+			},
+		};
+		for (const operations of [ops, stream]) {
+			const tool = createReadTool(cwd, { operations });
+			const result = await tool.execute("read", { path: "remote", video: { start: 1, end: "2.5s" } });
+			expect(result.content[1]).toStrictEqual({
+				type: "video",
+				mimeType: "video/mp4",
+				data: bytes.toString("base64"),
+				options: { startSec: 1, endSec: 2.5 },
+			});
+		}
+		await expect(
+			createReadTool(cwd, { operations: ops }).execute("json", { path: "remote", json: {} }),
+		).rejects.toThrow(/JSON selection.*video/);
+	});
+
+	it("stops a custom stream as soon as the encoded video exceeds its inline request limit", async () => {
+		const operations: ReadOperations = {
+			access: async () => {},
+			readFile: async () => {
+				throw new Error("unexpected second read");
+			},
+			async *createReadStream() {
+				yield Buffer.concat([mp4, Buffer.alloc(65536 - mp4.length)]);
+				yield Buffer.alloc(3);
+				throw new Error("read past the inline byte limit");
+			},
+		};
+		const tool = createReadToolDefinition(cwd, { operations });
+		// 87,384 base64 characters can hold 65,538 bytes.
+		const ctx = {
+			cwd,
+			model: { api: "openai-completions", input: ["video"], inputLimits: { maxRequestBytes: 87384 } },
+		} as unknown as ExtensionToolContext;
+		await expect(tool.execute("read", { path: "remote" }, undefined, undefined, ctx)).rejects.toThrow(
+			/inline size limit/,
+		);
+	});
+
+	it("rejects malformed or incompatible selections rather than silently ignoring them", async () => {
+		const path = join(cwd, "test.mp4");
+		writeFileSync(path, mp4);
+		const tool = createReadTool(cwd);
+		await expect(tool.execute("read", { path, json: {} })).rejects.toThrow(/JSON selection.*video/);
+		await expect(tool.execute("read", { path, video: { start: "0:65" } })).rejects.toThrow(/start/);
+		await expect(tool.execute("read", { path, video: { start: 6, end: 6 } })).rejects.toThrow(/earlier/);
+		await expect(tool.execute("read", { path, video: { fps: 0 } })).rejects.toThrow(/fps/);
+		await expect(tool.execute("read", { path, video: { layers: [] } })).rejects.toThrow(/layers/);
+		await expect(tool.execute("read", { path, video: { fps: 2, processing: "auto" } })).rejects.toThrow(/processing/);
+		writeFileSync(path, "not a video");
+		await expect(tool.execute("read", { path, video: { fps: 2 } })).rejects.toThrow(/video/);
+	});
+
+	it("identifies container signatures, not filename extensions or unrelated ISO formats", () => {
+		const fixtures: [string, string | null][] = [
+			["0000001466747970717420200000000071742020", "video/quicktime"],
+			["0000001466747970336770350000000033677035", "video/3gpp"],
+			["00000014667479704d345620000000004d345620", "video/mp4"],
+			["000000146674797061766966000000006d696631", null],
+			["1a45dfa38b4282886d6174726f736b611654ae6b85ae83838101", "video/x-matroska"],
+			["464c5601050000000900000000", "video/x-flv"],
+			["464c5601040000000900000000", null],
+			["000001ba440004000401", "video/mpeg"],
+			["3026b2758e66cf11a6d900aa0062ce6cc0ef19bc4d5bcf11a8fd00805f5c442b", "video/x-ms-wmv"],
+		];
+		for (const [header, expected] of fixtures) {
+			expect(detectSupportedMediaMimeType(Buffer.from(header, "hex"), "input.mp4")).toBe(expected);
+		}
+		expect(detectSupportedMediaMimeType(Buffer.from("0000000877696465", "hex"), "old.mov")).toBe("video/quicktime");
+		expect(detectSupportedMediaMimeType(Buffer.from("text"), "test.mov")).toBeNull();
+	});
+});

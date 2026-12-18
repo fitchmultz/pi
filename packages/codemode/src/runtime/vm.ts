@@ -506,11 +506,15 @@ function runVm(vm: QuickJS, options: StartVmOptions, clock?: VirtualClock, prelu
 				post({ type: "output", item: { type: "imageField", data: value.toString(), mimeType: mime.toString() } });
 				return vm.true;
 			}
-			// Check text length before copying an oversized string out of the VM.
+			// Video handles are strings, not media bytes. Charge them to the text budget.
 			outputChars += length;
 			outputItems++;
 			if (outputChars > MAX_OUTPUT_CHARS || outputItems > MAX_OUTPUT_ITEMS) return vm.false;
 			const text = value.toString();
+			if (kind === "video") {
+				post({ type: "output", item: { type: "video", handle: text } });
+				return vm.true;
+			}
 			post({
 				type: "output",
 				item: kind === "console" ? { type: "text", text, console: true } : { type: "text", text },

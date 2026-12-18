@@ -83,6 +83,7 @@ function streamInteractions(
 	return runStream(model, options?.signal, async (events, output) => {
 		if (model.provider === "google-ai-ultra") {
 			const source = await openPlanStream(model, context, output, options);
+			events.push({ type: "start", partial: output });
 			const { reason, steps } = await readInteraction(source, model, events, output, options);
 			output.stopReason = reason;
 			output.googleInteractionsReplay = replayMetadata(output, steps);
@@ -102,6 +103,8 @@ function streamInteractions(
 				!options?.background &&
 				strict.hasTools &&
 				strict.choice !== "none" &&
+				// Argument streaming turns Gemini's server-side video navigation into an unnamed client tool call.
+				!steps.some(usesDynamicVideo) &&
 				Boolean(model.baseUrl) &&
 				/\/v1(?:beta|alpha)(?:\/|$)/i.test(model.baseUrl);
 			const original: Request = {
@@ -325,6 +328,7 @@ function streamInteractions(
 			const interaction = await open((params) =>
 				request.send((client, opts) => client.interactions.create({ ...params, stream: false }, opts)),
 			);
+			events.push({ type: "start", partial: output });
 			output.responseId = interaction.id;
 			output.responseModel = interaction.model;
 			output.rawStopReason = interaction.status;
@@ -351,6 +355,8 @@ function streamInteractions(
 				client.interactions.create({ ...params, stream: true, automatic_continuation: false }, opts),
 			);
 		let source = await open(sendHop);
+		// HTTP auth failures must be the first event for command credential refresh.
+		events.push({ type: "start", partial: output });
 		const finalPayload = wire.payload;
 		const payloadMaxOutput = finalPayload.generation_config?.max_output_tokens;
 		const hookChangedMaxOutput = payloadMaxOutput !== initialPayloadMaxOutput;
@@ -763,6 +769,7 @@ export function fetchDeferred(
 		const request = createInteractionClient(model, options);
 		// The GET response can include the originally submitted steps. Filter those below.
 		const interaction = await request.send((client, opts) => client.interactions.get(handle.id, {}, opts));
+		events.push({ type: "start", partial: output });
 		output.responseId = interaction.id;
 		output.responseModel = interaction.model;
 		output.rawStopReason = interaction.status;
@@ -830,7 +837,6 @@ function runStream(
 	};
 	void (async () => {
 		try {
-			events.push({ type: "start", partial: output });
 			await run(events, output);
 			signal?.throwIfAborted();
 			const reason = output.stopReason;
@@ -888,6 +894,15 @@ function createInteractionClient(model: InteractionModel, options?: ProviderRequ
 }
 
 const strictToolSessions = createStrictToolLimitSessionTracker();
+
+function usesDynamicVideo(step: Interactions.Step): boolean {
+	if (step.type === "processing_call") return true;
+	const blocks = step.type === "user_input" ? step.content : step.type === "function_result" ? step.result : undefined;
+	return (
+		Array.isArray(blocks) &&
+		blocks.some((block) => block.type === "video" && (block.processing === "agentic" || block.processing === "auto"))
+	);
+}
 
 function prepareTranscript(
 	model: InteractionModel,

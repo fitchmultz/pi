@@ -122,8 +122,9 @@ function formatReadResult(
 	isError: boolean,
 	keyHint: KeybindingHints["keyHint"],
 ): string {
-	const unsupportedBy = result.details?.audioUnsupportedByModel ?? result.details?.imageUnsupportedByModel;
-	const media = result.details?.audioUnsupportedByModel ? "audio" : "images";
+	const { videoUnsupportedByModel, audioUnsupportedByModel, imageUnsupportedByModel } = result.details ?? {};
+	const unsupportedBy = videoUnsupportedByModel ?? audioUnsupportedByModel ?? imageUnsupportedByModel;
+	const media = videoUnsupportedByModel ? "video" : audioUnsupportedByModel ? "audio" : "images";
 	const warning = unsupportedBy
 		? `\n${theme.fg("warning", `[${unsupportedBy} does not support ${media}; it saw a placeholder instead]`)}`
 		: "";

@@ -32,7 +32,7 @@ import { getProviderEnvValue } from "../utils/provider-env.ts";
 import { SseDecoder } from "../utils/sse.ts";
 import { ToolCallArgumentsStream } from "../utils/streaming-json.ts";
 import { ownedSlice } from "../utils/text.ts";
-import { downgradeUnsupportedAudio } from "../utils/transform-messages.ts";
+import { projectGatewayMessages } from "../utils/transform-messages.ts";
 
 export interface PiMessagesOptions extends StreamOptions {
 	reasoning?: ThinkingLevel;
@@ -389,7 +389,7 @@ export const stream: StreamFunction<"pi-messages", PiMessagesOptions> = (
 				url.searchParams.set("debug", "1");
 			}
 
-			const messages = downgradeUnsupportedAudio(context.messages, model);
+			const messages = projectGatewayMessages(context.messages, model);
 			let payload: unknown = {
 				model: model.id,
 				context: messages === context.messages ? context : { ...context, messages },

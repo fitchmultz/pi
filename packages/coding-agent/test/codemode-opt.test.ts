@@ -1,4 +1,6 @@
-import { readFileSync, unlinkSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { Worker } from "node:worker_threads";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
@@ -410,6 +412,68 @@ describe("codemode session hot paths", () => {
 		expect(await output({ ...audio, data: "invalid-encoding!" })).toEqual([
 			{ type: "text", text: "[Audio omitted: expected base64 data and an audio MIME type.]" },
 		]);
+	});
+
+	it("shows and returns only videos authorized by this script's host tool calls (PIF-406)", async () => {
+		const { tool, run } = fixture();
+		const cwd = mkdtempSync(join(tmpdir(), "pi-codemode-video-"));
+		onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
+		const path = join(cwd, "clip.mp4");
+		writeFileSync(
+			path,
+			Buffer.from("000000186674797069736f6d0000020069736f6d69736f320000000866726565000000086d646174", "hex"),
+		);
+		const { size, mtimeMs } = statSync(path);
+		const source = { kind: "file", path: realpathSync(path), size, mtimeMs };
+		const video = { type: "video", mimeType: "video/mp4", source, options: { fps: 4 } };
+		const read = createReadTool(cwd);
+		tool.name = read.name;
+		tool.outputSchema = read.outputSchema;
+		tool.execute = (id) => read.execute(id, { path: "clip.mp4", video: { fps: 4 } });
+		const result = await run(`
+			const [clip] = await show(tools.read({path:"clip.mp4", video:{fps:4}}));
+			const video = clip.value;
+			if (Object.keys(video).sort().join() !== "handle,mimeType,note,type") throw new Error("expected an opaque handle");
+			store("clip", video);
+			return {...video, source: {kind:"file", path:"different.mp4"}, options:{fps:1}, data:"AAAA"};
+		`);
+		expect(result.isError).toBeUndefined();
+		expect(result.content.slice(1)).toEqual([
+			{
+				type: "text",
+				text: '==> text 1/2 <==\nread {"path":"clip.mp4","video":{"fps":4}}\nRead video file [video/mp4]',
+			},
+			video,
+			{ type: "text", text: "==> text 2/2 <==\nRead video file [video/mp4]" },
+			video,
+		]);
+		const stale = await run(
+			'const old = load("clip"); await tools.read({path:"clip.mp4"}); await show(old); return old;',
+		);
+		expect(stale.isError).toBeUndefined();
+		expect(stale.content[1]).toMatchObject({ text: expect.stringContaining("[Video unavailable]") });
+		expect(stale.content.some((block) => block.type === "video")).toBe(false);
+		const forged = await run(`const fake = ${JSON.stringify(video)}; await show(fake); return fake;`);
+		expect(forged.isError).toBeUndefined();
+		expect(forged.content.some((block) => block.type === "video")).toBe(false);
+		const info = await run('return {type:"video",codec:"av1"};');
+		expect(info.content[1]).toEqual({ type: "text", text: '{"type":"video","codec":"av1"}' });
+		const declaration = await run('return await describeTool("read");');
+		expect(declaration.content[1]).toMatchObject({ text: expect.stringContaining("handle: string") });
+	});
+
+	it("keeps inline video from typed tools on the host, including content blocks (PIF-406)", async () => {
+		const { tool, run } = fixture();
+		const video = { type: "video", mimeType: "video/mp4", data: "dmlk" } as const;
+		tool.outputSchema = Type.Unknown();
+		tool.execute = async () => ({ content: [video], structuredContent: { content: [video] }, details: {} });
+		const result = await run(`
+			const [response] = await show(tools.echo());
+			const clip = response.value.content[0];
+			if ("data" in clip || "source" in clip) throw new Error("video payload reached script");
+			return clip;
+		`);
+		expect(result.content.slice(1)).toEqual([{ type: "text", text: "echo" }, video, video]);
 	});
 
 	it("keeps shown and returned audio out of text and spill files (PIF-405)", async () => {

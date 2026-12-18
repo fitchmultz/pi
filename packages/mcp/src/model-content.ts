@@ -1,5 +1,5 @@
 /**
- * The model-facing content of an MCP result as pi's coding agent shows it: text, images and audio, embedded text resources
+ * The model-facing content of an MCP result as pi's coding agent shows it: text and media, embedded text resources
  * as text, binary resources saved where the model can read them, and resource links that name the tool reading them.
  */
 
@@ -14,7 +14,7 @@ import {
 
 /** How {@link toMcpModelContent} handles what the model cannot read inline. */
 export interface McpModelContentOptions {
-	/** Saves binary resources other than images. Audio also stays inline, even without a saver. */
+	/** Saves binary resources other than images. Audio and video also stay inline, even without a saver. */
 	saveOutput?: McpOutputSaver;
 	/** The tool that reads the server's resources, which resource links then name. */
 	readResourceTool?: string;
@@ -66,7 +66,7 @@ async function blockToContent(
 			status = `could not be saved: ${reason}`;
 		}
 		const notice: LlmContent = { type: "text", text: `[Binary resource ${uri} (${kind}) ${status}]` };
-		return inline.type === "audio" ? [notice, inline] : [notice];
+		return inline.type === "text" ? [notice] : [notice, inline];
 	}
 	return [inline];
 }

@@ -4,6 +4,7 @@
 
 ### Added
 
+- `Agent.prompt()` and tool results accept video. `resolveNativeTool` lets hosts handle provider-native calls separately from declared tools.
 - `Agent.prompt()` accepts audio alongside images in attachment order, and tools can return audio blocks.
 - `Agent.clearQueuedUserMessages()` removes user messages from both queues without discarding queued custom messages.
 - `finishTurn` can check which single-text tool results reached the stream unchanged. `removeFollowUp()` withdraws one queued message by identity without clearing other work.
