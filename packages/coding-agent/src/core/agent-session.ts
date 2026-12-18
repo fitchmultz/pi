@@ -4533,19 +4533,16 @@ export class AgentSession {
 		});
 	}
 
-	/**
-	 * Clear all queued messages and return them.
-	 * Useful for restoring to editor when user aborts.
-	 * @returns Object with steering and followUp arrays
-	 */
-	clearQueue(): { steering: string[]; followUp: string[] } {
+	/** Clear both queues and return the prompt text. Editing clears only user prompts, leaving notifications queued. */
+	clearQueue(scope: "all" | "user" = "all"): { steering: string[]; followUp: string[] } {
 		this.workingSessionGate.beforeMutation();
 		const steering = [...this.getSteeringMessages()];
 		const followUp = [...this.getFollowUpMessages()];
 		this._steeringMessages = [];
 		this._followUpMessages = [];
 		this._compactionPrompts = [];
-		this.agent.clearAllQueues();
+		if (scope === "user") this.agent.clearQueuedUserMessages();
+		else this.agent.clearAllQueues();
 		this._emitQueueUpdate();
 		return { steering, followUp };
 	}

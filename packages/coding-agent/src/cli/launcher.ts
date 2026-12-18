@@ -598,7 +598,7 @@ export async function runCliLauncher(
 		if (args.length === 2 && (args[1] === "--help" || args[1] === "-h")) {
 			console.log(`Usage: pi restart [--message <text>] [-e <extension> ...] [--runtime <package-dir>]
 Queue a restart from a managed interactive Pi shell tool; activation waits for final idle.
-  --message <text>         Submit a labelled continuation once after startup.
+  --message <text>         Send a shell continuation once after startup as a visible custom message.
   -e, --extension <path>   Replace explicit extensions; omit to preserve them.
   --runtime <dir>          Pin dist/bundle/cli-worker.js for later restarts.
   -h, --help              Show this help.

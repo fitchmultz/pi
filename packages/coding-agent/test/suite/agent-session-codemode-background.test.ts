@@ -954,6 +954,8 @@ describe("codemode background runs", () => {
 			second.release();
 			await vi.waitFor(() => expect(storeEntries(harness)).toHaveLength(2));
 			expect(await listWork(harness)).toEqual([]);
+			await harness.session.steer("draft");
+			expect(harness.session.clearQueue("user")).toEqual({ steering: ["draft"], followUp: [] });
 			expect(harness.session.agent.getQueuedMessages().steering).toMatchObject([
 				{ role: "custom", details: { runId: "second" } },
 			]);

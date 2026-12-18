@@ -34,10 +34,12 @@ You can send more input while Pi is working:
 |---|---|
 | Adjust the current task | Type a message and press `Enter` |
 | Add work after the current task | Type a message and press `Alt+Enter` |
-| Return queued messages to the editor | Press `Alt+Up` |
+| Return queued prompts to the editor | Press `Alt+Up` |
 | Stop the current task | Press `Escape` |
 
-A message sent with `Enter` waits until the current response and its tool calls finish, then guides the next response. A follow-up sent with `Alt+Enter` waits until Pi finishes the current task. Aborting returns queued messages to the editor.
+A message sent with `Enter` waits until the current response and its tool calls finish, then guides the next response. You can also steer while Pi automatically compacts the conversation. A follow-up sent with `Alt+Enter` waits until Pi finishes the current task.
+
+`Alt+Up` returns queued prompts to the editor without interrupting the task or removing queued background completions. `Escape` stops the active response, clears both queues and returns the prompt text to the editor.
 
 Windows Terminal reserves some Alt shortcuts. See [Terminal Setup](terminal-setup.md) for the Windows alternatives.
 

@@ -75,7 +75,7 @@ const APP_KEYBINDINGS = {
 	},
 	"app.message.dequeue": {
 		defaultKeys: windowsKeybindings ? "alt+q" : "alt+up",
-		description: "Restore queued messages",
+		description: "Restore queued prompts",
 	},
 	"app.clipboard.pasteImage": {
 		defaultKeys: windowsKeybindings ? ["alt+v", "ctrl+v"] : "ctrl+v",

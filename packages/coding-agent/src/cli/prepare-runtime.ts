@@ -680,7 +680,7 @@ export async function prepareRuntime(cliArgs: string[], options?: MainOptions) {
 		!parsed.help &&
 		parsed.listModels === undefined &&
 		!isEnvFlagEnabled(process.env.PI_STARTUP_BENCHMARK)
-			? createManagedRestart()
+			? createManagedRestart(saved?.restartMessageSource)
 			: undefined;
 	if (managedRestart) {
 		// Lifecycle control is always present in managed sessions, even with -ne.
