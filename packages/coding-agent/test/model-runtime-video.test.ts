@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setImmediate } from "node:timers/promises";
 import {
 	cleanupSessionResources,
 	type FetchFunction,
@@ -11,10 +12,18 @@ import {
 	type VideoOptions,
 } from "@earendil-works/pi-ai";
 import { getModel } from "@earendil-works/pi-ai/compat";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	createAgentSessionFromServices,
+	createAgentSessionRuntime,
+	createAgentSessionServices,
+} from "../src/core/agent-session-runtime.ts";
 import { AuthStorage } from "../src/core/auth-storage.ts";
 import { ModelRuntime } from "../src/core/model-runtime.ts";
 import { clearConfigValueCacheEntry } from "../src/core/resolve-config-value.ts";
+import { createAgentSession } from "../src/core/sdk.ts";
+import { SessionManager } from "../src/core/session-manager.ts";
+import { runPrintMode } from "../src/modes/print-mode.ts";
 
 const neon = getModel("google", "gemini-4-neon");
 const bytes = Buffer.from("local video test bytes");
@@ -40,6 +49,104 @@ function interaction(id: string): Response {
 		headers: { "content-type": "text/event-stream" },
 	});
 }
+
+describe("video lifetime", () => {
+	let dir: string;
+	const clip: VideoContent = { type: "video", mimeType: "video/mp4", data: bytes.toString("base64") };
+	const uri = "https://generativelanguage.googleapis.com/v1beta/files/clip";
+	let operations: string[];
+
+	beforeEach(() => {
+		dir = mkdtempSync(join(tmpdir(), "pi-video-owner-"));
+		writeFileSync(join(dir, "auth.json"), JSON.stringify({ google: { type: "api_key", key: "test-key" } }));
+		operations = [];
+		const fetch: FetchFunction = async (input, init) => {
+			const request = new Request(input, init);
+			if (request.method === "DELETE" && request.url === uri) {
+				await setImmediate();
+				operations.push("deleted");
+				return Response.json({});
+			}
+			switch (request.headers.get("x-goog-upload-command")) {
+				case "start":
+					return new Response(null, {
+						headers: { "x-goog-upload-url": "https://generativelanguage.googleapis.com/upload/test" },
+					});
+				case "upload, finalize":
+					operations.push(await request.text());
+					return Response.json({ file: { name: "files/clip", state: "ACTIVE", uri } });
+				default:
+					if ((await request.text()).includes(uri)) operations.push("used");
+					return interaction("video-lifetime");
+			}
+		};
+		vi.stubGlobal("fetch", fetch);
+	});
+
+	afterEach(() => {
+		vi.unstubAllGlobals();
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	function createHost(modelRuntime?: ModelRuntime) {
+		return createAgentSessionRuntime(
+			async ({ cwd, agentDir, sessionManager }) => {
+				const services = await createAgentSessionServices({ cwd, agentDir, modelRuntime });
+				const created = await createAgentSessionFromServices({ services, sessionManager, model: neon });
+				return { ...created, services };
+			},
+			{ cwd: dir, agentDir: dir, sessionManager: SessionManager.inMemory(dir) },
+		);
+	}
+
+	it("waits for uploaded clips to be deleted on normal print-mode exit", async () => {
+		const runtime = await createHost();
+		expect(
+			await runPrintMode(runtime, { mode: "text", initialMessage: "Describe", initialAttachments: [clip] }),
+		).toBe(0);
+		expect(operations).toEqual([bytes.toString(), "used", "deleted"]);
+	});
+
+	it("cleans up a standalone SDK session's own uploads", async () => {
+		const { session } = await createAgentSession({
+			cwd: dir,
+			agentDir: dir,
+			sessionManager: SessionManager.inMemory(dir),
+			model: neon,
+		});
+		try {
+			await session.prompt("Describe", { attachments: [clip] });
+		} finally {
+			const first = session.dispose();
+			await session.dispose();
+			await first;
+		}
+		expect(operations).toEqual([bytes.toString(), "used", "deleted"]);
+	});
+
+	it("keeps an injected runtime and its uploads usable across replacements and host disposal", async () => {
+		const modelRuntime = await ModelRuntime.create({ authPath: join(dir, "auth.json"), modelsPath: null });
+		try {
+			const host = await createHost(modelRuntime);
+			await host.session.prompt("Describe", { attachments: [clip] });
+			await host.newSession();
+			await host.dispose();
+			const { session } = await createAgentSession({
+				cwd: dir,
+				agentDir: dir,
+				sessionManager: SessionManager.inMemory(dir),
+				model: neon,
+				modelRuntime,
+			});
+			await session.prompt("Describe again", { attachments: [clip] });
+			await session.dispose();
+			expect(operations).toEqual([bytes.toString(), "used", "used"]);
+		} finally {
+			await modelRuntime.dispose();
+		}
+		expect(operations.at(-1)).toBe("deleted");
+	});
+});
 
 describe("ModelRuntime video request projection", () => {
 	let dir: string;

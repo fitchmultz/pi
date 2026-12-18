@@ -150,8 +150,8 @@ export class AgentSessionRuntime {
 	private readonly createRuntime: CreateAgentSessionRuntimeFactory;
 	/** `type\0message` of every diagnostic takeUnreportedDiagnostics() returned so far. */
 	private readonly reportedDiagnosticKeys = new Set<string>();
-	/** Credential writes still in progress on model runtimes that a session replacement retired. */
-	private readonly retiredCredentialWrites = new Set<Promise<void>>();
+	/** Credential writes and video cleanup still in progress on retired model runtimes. */
+	private readonly retiredCleanups = new Set<Promise<void>>();
 	private finalization?: (session: AgentSession) => Promise<void>;
 	private strictFinalization = false;
 
@@ -301,8 +301,8 @@ export class AgentSessionRuntime {
 		// A factory may give every session the same model runtime; only a replaced one is retired.
 		if (result.services.modelRuntime !== previousModelRuntime) {
 			const settling = previousModelRuntime.dispose();
-			this.retiredCredentialWrites.add(settling);
-			void settling.finally(() => this.retiredCredentialWrites.delete(settling));
+			this.retiredCleanups.add(settling);
+			void settling.finally(() => this.retiredCleanups.delete(settling));
 		}
 	}
 
@@ -624,7 +624,7 @@ export class AgentSessionRuntime {
 	 * may already have spent the old single-use refresh token, so exiting before the new one is saved
 	 * would lose the login (#11692). `disposition` is read when the quit event is built; see
 	 * {@link SessionShutdownEvent.disposition}. A torn-down session still runs finalization and
-	 * settles credential writes, including those of retired runtimes, without repeating shutdown.
+	 * waits for model runtime cleanup, including retired runtimes, without repeating shutdown.
 	 */
 	async dispose(options: { disposition?: () => ShutdownDisposition | undefined } = {}): Promise<void> {
 		const disposal = this.lifecycle.beginDisposal();
@@ -660,10 +660,13 @@ export class AgentSessionRuntime {
 			await this.finalization?.(session);
 			if (kind === "live") {
 				this.beforeSessionInvalidate?.();
-				session.dispose();
+				const pending = session.dispose();
 				this.state = { kind: "tornDown", parts };
+				if (pending) await pending;
 			}
-			await Promise.all([this.services.modelRuntime.settleCredentialWrites(), ...this.retiredCredentialWrites]);
+			const { modelRuntime, ownsModelRuntime } = parts.services;
+			const cleanup = ownsModelRuntime ? modelRuntime.dispose() : modelRuntime.settleCredentialWrites();
+			await Promise.all([cleanup, ...this.retiredCleanups]);
 		});
 	}
 }

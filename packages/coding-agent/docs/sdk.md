@@ -13,7 +13,7 @@ try {
   await session.prompt("What files are in the current directory?");
   console.log(session.getLastAssistantText());
 } finally {
-  session.dispose();
+  await session.dispose();
 }
 ```
 
@@ -76,9 +76,9 @@ See the checked [sessions example](../examples/sdk/11-sessions.ts) for creating,
 
 `cwd` selects the workspace used for project resource discovery, context files, session grouping, and built-in tool paths. Pass it explicitly when the target differs from `process.cwd()`.
 
-`session.dispose()` aborts active work, invalidates extension contexts, disconnects from the agent, and removes event listeners. Call it when the session is no longer needed.
+`session.dispose()` immediately aborts active work, invalidates extension contexts, disconnects from the agent, and removes event listeners. Use `await session.dispose()` before exiting so the model runtime created by `createAgentSession()` can finish credential writes and clean up temporary videos and Gemini uploads. If you supply a shared `modelRuntime`, call `await modelRuntime.dispose()` after its last session.
 
-`AgentSessionRuntime` adds `newSession()`, `switchSession()`, `fork()`, and `importFromJsonl()`. Each operation replaces the active `AgentSession` and recreates services for the target working directory. A replaced model runtime is disposed, so a factory must return either a new one or the same one every time, never an earlier one.
+`AgentSessionRuntime` adds `newSession()`, `switchSession()`, `fork()`, and `importFromJsonl()`. Each operation replaces the active `AgentSession` and recreates services for the target working directory. A replaced model runtime is disposed, so a factory must return either a new one or the same one every time, never an earlier one. At exit, `await runtime.dispose()` also disposes the current model runtime if `createAgentSessionServices()` created it. A shared runtime you supplied remains yours to dispose.
 
 Startup, replacement and reload are exclusive through the last rebind or `withSession` callback. While one is in progress or the runtime is exiting, a competing replacement returns `{ cancelled: true }` before any hooks run, and `session.reload()` rejects. Neither request is queued. A disposed session cannot reload. Process exit closes admission immediately and finishes any admitted change before disposing the current session.
 

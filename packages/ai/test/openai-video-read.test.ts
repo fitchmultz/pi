@@ -260,6 +260,28 @@ describe("OpenAI Responses native video tools", () => {
 		]);
 	});
 
+	it("restores implicit client execution before streaming and replaying video reads", async () => {
+		const { execution: _execution, ...implicit } = readCall;
+		const assistant = await streamCalls(
+			[implicit, functionCall],
+			[{ ...implicit, status: "in_progress" }, functionCall],
+		).result();
+		expect(assistant.content).toMatchObject([
+			{ type: "toolCall", name: "video_read_call", arguments: readArguments },
+			{ type: "toolCall", name: "lookup" },
+		]);
+		const items = replay(assistant, [
+			result("video_read_call", "call_2|vrc_2", JSON.stringify(video)),
+			result("lookup", "call_3|fc_3", "found"),
+		]);
+		expect(items[0]).toEqual(readCall);
+		expect(items[2]).toMatchObject({ type: "video_read_call_output", execution: "client", output: video });
+
+		const hosted = await streamCalls([{ ...implicit, file_id: "file-1" }]).result();
+		expect(hosted.stopReason, hosted.errorMessage).toBe("stop");
+		expect(hosted.content).toEqual([]);
+	});
+
 	it("does not surface server-executed calls as client tool calls", async () => {
 		const output = await streamCalls(
 			[metadataCall, readCall].map((call) => ({ ...call, execution: "server" })),

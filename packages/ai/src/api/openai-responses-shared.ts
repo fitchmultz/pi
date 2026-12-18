@@ -224,6 +224,15 @@ function isVideoCallItem(item: ResponseOutputItem | VideoCallItem): item is Vide
 	return isVideoCallName(item.type);
 }
 
+// ResponseVideoReadCall can omit execution; replay requires it. Normalize both streaming events
+// so an in-progress read keeps its place among parallel calls, without claiming a hosted file.
+function normalizeVideoRead(item: ResponseOutputItem): ResponseOutputItem {
+	if (item.type === "video_read_call" && item.execution == null && item.video_id && item.file_id == null) {
+		return { ...item, execution: "client" };
+	}
+	return item;
+}
+
 function videoCallArguments(name: VideoCallName, payload: JsonObject): JsonObject {
 	const { video_id, start_seconds, end_seconds, modalities, frames, compression } = payload;
 	if (name === "video_metadata_call") return { video_id };
@@ -1346,7 +1355,7 @@ export async function processResponsesStream<TApi extends Api>(
 		if (event.type === "response.created") {
 			output.responseId = event.response.id;
 		} else if (event.type === "response.output_item.added") {
-			createSlot(event.output_index, event.item as ResponseOutputItem | VideoCallItem);
+			createSlot(event.output_index, normalizeVideoRead(event.item));
 		} else if (event.type === "response.reasoning_summary_text.delta") {
 			const slot = getSlot(event.output_index, "thinking");
 			if (!slot) continue;
@@ -1417,7 +1426,7 @@ export async function processResponsesStream<TApi extends Api>(
 			if (slot?.input.kind !== "custom") continue;
 			pushToolCallDelta(slot, closeCustomInput(slot.block, slot.input, event.input));
 		} else if (event.type === "response.output_item.done") {
-			const item = event.item as ResponseOutputItem | VideoCallItem;
+			const item = normalizeVideoRead(event.item);
 			recordTiming(item, event.output_index);
 			applyMessagePhaseStopReason(item);
 			const slot = getOrCreateSlot(event.output_index, item);

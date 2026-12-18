@@ -1,28 +1,33 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { type ChildProcess, execFileSync, spawnSync } from "node:child_process";
+import { channel } from "node:diagnostics_channel";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	type JsonObject,
 	type Message,
 	normalizeContext,
+	type StreamOptions,
 	type ToolCall,
 	type VideoContent,
 } from "@earendil-works/pi-ai";
 import { getModel } from "@earendil-works/pi-ai/compat";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ClientVideoRuntime } from "../src/core/video/client.ts";
+import type { ClientVideoRuntime } from "../src/core/video/client.ts";
+import { VideoRuntime } from "../src/core/video/runtime.ts";
 import * as outputFiles from "../src/utils/output-files.ts";
 import { videoFileSource } from "../src/utils/video-file.ts";
 
 const model = getModel("openai", "gpt-6.3-astra")!;
 let client: ClientVideoRuntime;
+let runtime: VideoRuntime;
 beforeEach(() => {
-	client = new ClientVideoRuntime();
+	runtime = new VideoRuntime();
+	client = runtime.client;
 });
 afterEach(async () => {
-	await client.dispose();
+	await runtime.dispose();
 	vi.restoreAllMocks();
 });
 
@@ -40,15 +45,15 @@ function ids(messages: Message[]): string[] {
 	});
 }
 
-function native(video_id: string, type: "video_read_call" | "video_metadata_call", index = 1) {
+function native(video_id: string, type: "video_read_call" | "video_metadata_call") {
 	const args: JsonObject =
 		type === "video_metadata_call"
 			? { video_id }
 			: { video_id, start_seconds: 0, end_seconds: 1, modalities: ["frames"] };
 	const item = {
 		type,
-		call_id: `call_${index}`,
-		id: `item_${index}`,
+		call_id: "call_1",
+		id: "item_1",
 		execution: "client",
 		status: "completed",
 		...args,
@@ -161,11 +166,30 @@ describe.runIf(installed)("Astra client media", () => {
 		expect(existsSync(temporary)).toBe(true);
 		await client.dispose();
 		expect(existsSync(temporary)).toBe(false);
-		const restored = new ClientVideoRuntime();
+		const restored = new VideoRuntime();
 		try {
-			expect(ids((await restored.prepare(model, original)).messages)).toEqual([id]);
+			expect(ids((await restored.prepare(model, original, {})).messages)).toEqual([id]);
 		} finally {
 			await restored.dispose();
+		}
+	});
+
+	it("awaits the remaining temporary deletions when one unlink fails", async () => {
+		const restricted = mkdtempSync(join(folder, "restricted-"));
+		const writable = mkdtempSync(join(folder, "writable-"));
+		const inline = { type: "video", mimeType: video.mimeType, data: readFileSync(path).toString("base64") } as const;
+		vi.stubEnv("TMPDIR", restricted);
+		await client.prepare(model, prompt(inline));
+		vi.stubEnv("TMPDIR", writable);
+		await client.prepare(model, prompt({ ...inline, options: { fps: 2 } }));
+		expect(readdirSync(restricted)).toHaveLength(1);
+		expect(readdirSync(writable)).toHaveLength(1);
+		chmodSync(restricted, 0o500);
+		try {
+			await client.dispose();
+			expect(readdirSync(writable)).toEqual([]);
+		} finally {
+			chmodSync(restricted, 0o700);
 		}
 	});
 
@@ -179,36 +203,108 @@ describe.runIf(installed)("Astra client media", () => {
 		expect(ids((await second).messages)).toHaveLength(1);
 	});
 
-	it("keeps cancellation and file changes between tool execution and request fitting out of media", async () => {
+	async function scheduledRead(signal?: AbortSignal) {
 		const original = prompt(video);
-		const [video_id] = ids((await client.prepare(model, original)).messages);
-		const cancel = new AbortController();
-		const input: object[] = [
+		const [video_id] = ids((await runtime.prepare(model, original, {})).messages);
+		const read = native(video_id, "video_read_call");
+		const input = [
 			{ role: "user", content: [{ type: "input_video_reference", execution: "client", video_id }] },
-		];
-		for (const index of [1, 2]) {
-			const read = native(video_id, "video_read_call", index);
-			input.push(read.item, {
+			read.item,
+			{
 				type: "video_read_call_output",
 				execution: "client",
 				call_id: read.item.call_id,
 				status: "completed",
-				output: await read.execute(original.messages, index === 1 ? cancel.signal : undefined),
-			});
-		}
+				output: await read.execute(original.messages, signal),
+			},
+		];
+		return async (signal?: AbortSignal) => {
+			const options: StreamOptions = { signal };
+			await runtime.prepare(model, original, options);
+			const { onPayload } = options;
+			assert(onPayload);
+			return () => onPayload({ input }, model);
+		};
+	}
+
+	const withFrames = {
+		input: [
+			expect.anything(),
+			expect.anything(),
+			{
+				output: {
+					frames: [expect.objectContaining({ image_url: expect.stringContaining("data:image/png;base64,") })],
+				},
+			},
+		],
+	};
+
+	it("decodes on the next prompt even if the tool's turn was cancelled before fitting", async () => {
+		const cancel = new AbortController();
+		const prepare = await scheduledRead(cancel.signal);
 		cancel.abort();
+		const apply = await prepare(new AbortController().signal);
+		expect(await apply()).toMatchObject(withFrames);
+	});
+
+	it("revalidates the file between preparation and fitting", async () => {
+		const prepare = await scheduledRead();
+		const apply = await prepare();
 		writeFileSync(path, "changed");
-		const result = await client.apply({ input }, model);
+		const result = await apply();
 		expect(result).toMatchObject({
-			input: [
-				input[0],
-				input[1],
-				{ output: expect.stringMatching(/cancelled/i) },
-				input[3],
-				{ output: expect.stringMatching(/changed/i) },
-			],
+			input: [expect.anything(), expect.anything(), { output: expect.stringMatching(/changed/i) }],
 		});
 		expect(JSON.stringify(result)).not.toContain("private clip");
+	});
+
+	// Abort only after the real ffmpeg process has started, without depending on the clip's decode time.
+	function nextDecoder() {
+		const children = channel("child_process");
+		const started = Promise.withResolvers<ChildProcess>();
+		const observe = (message: unknown) => {
+			const { process } = message as { process: ChildProcess };
+			process.once("spawn", () => {
+				if (process.spawnfile === "ffmpeg") started.resolve(process);
+			});
+		};
+		children.subscribe(observe);
+		return started.promise.finally(() => children.unsubscribe(observe));
+	}
+
+	it.each(["abort", "dispose"] as const)(
+		"stops the active decoder on %s and never caches cancellation",
+		async (action) => {
+			const prepare = await scheduledRead();
+			const cancel = new AbortController();
+			const apply = await prepare(cancel.signal);
+			const started = nextDecoder();
+			const pending = expect(apply()).rejects.toMatchObject({ name: "AbortError" });
+			const child = await started;
+			if (action === "abort") cancel.abort();
+			else await runtime.dispose();
+			await pending;
+			expect(child.killed).toBe(true);
+			if (action === "abort") {
+				const replay = await prepare();
+				expect(await replay()).toMatchObject(withFrames);
+			}
+		},
+	);
+
+	it("keeps a shared decode alive for the other request", async () => {
+		const prepare = await scheduledRead();
+		const cancel = new AbortController();
+		const first = await prepare(cancel.signal);
+		const second = await prepare();
+		const started = nextDecoder();
+		const pending = expect(first()).rejects.toMatchObject({ name: "AbortError" });
+		const other = second();
+		const child = await started;
+		cancel.abort();
+		await pending;
+		expect(await other).toMatchObject(withFrames);
+		expect(child.killed).toBe(false);
 	});
 
 	it("fits a partial tile to the final payload and replays only that exact call without decoding history", async () => {

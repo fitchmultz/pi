@@ -37,11 +37,11 @@ export class VideoRuntime {
 				return prepareVideos(context, () => "Sign in with ChatGPT does not support video");
 			}
 			const prepared = await this.client.prepare(model, context, options.signal);
-			const { onPayload } = options;
+			const { onPayload, signal } = options;
 			// Fit native video_read outputs against the final payload, including changes from extensions.
 			options.onPayload = async (payload, target) => {
 				const replacement = await onPayload?.(payload, target);
-				return this.client.apply(replacement === undefined ? payload : replacement, model);
+				return this.client.apply(replacement === undefined ? payload : replacement, model, signal);
 			};
 			return prepared;
 		}

@@ -734,6 +734,7 @@ export async function createAgentSessionWithDiagnostics(
 		resourceLoader,
 		customTools: options.customTools,
 		modelRuntime,
+		ownsModelRuntime: options.modelRuntime === undefined,
 		cacheWarmer,
 		initialActiveToolNames,
 		usesDefaultTools:

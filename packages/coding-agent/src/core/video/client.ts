@@ -146,21 +146,21 @@ export class ClientVideoRuntime {
 			parameters: readParameters,
 			execute: async (_id, params, signal) => {
 				const source = await resolve(params.video_id, signal);
-				return textResult(this.reads.schedule(item, source, params, signal));
+				return textResult(this.reads.schedule(item, source, params));
 			},
 		};
 		return tool;
 	}
 
-	apply(payload: unknown, model: Model<Api>): Promise<unknown> {
-		return this.reads.apply(payload, model.inputLimits?.maxRequestBytes);
+	apply(payload: unknown, model: Model<Api>, signal?: AbortSignal): Promise<unknown> {
+		return this.reads.apply(payload, model.inputLimits?.maxRequestBytes, signal);
 	}
 
 	async dispose(): Promise<void> {
 		this.sources.clear();
-		this.reads.clear();
+		await this.reads.dispose();
 		const files = await Promise.allSettled(this.temporary.values());
-		await Promise.all(files.map((file) => file.status === "fulfilled" && rm(file.value, { force: true })));
+		await Promise.allSettled(files.map((file) => file.status === "fulfilled" && rm(file.value, { force: true })));
 		this.temporary.clear();
 	}
 }

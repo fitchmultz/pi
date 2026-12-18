@@ -82,7 +82,7 @@ describe.runIf(installed)("local Astra decoding", () => {
 			);
 			assert(read?.output.audio);
 			expect(read.output.audio.start_seconds).toBe(start_seconds);
-			expect(read.output.frames[0].timestamp_seconds).toBe(start_seconds);
+			expect(read.output.frames?.[0].timestamp_seconds).toBe(start_seconds);
 			const pcm = unpack(read.output.audio.audio_url).subarray(44);
 			const onset = (2 - start_seconds) * 24000 * 4;
 			expect(pcm.subarray(0, onset).some(Boolean)).toBe(false);
@@ -91,21 +91,23 @@ describe.runIf(installed)("local Astra decoding", () => {
 		}
 	});
 
-	it("reads narration past the end of the video track", async () => {
+	it("reads narration past the picture without sending an empty frames array", async () => {
 		const source = await delayedSoundtrack("narration.mov");
 		expect(source.metadata.duration_seconds).toBe(8);
-		const read = await readClientVideo(
-			source,
-			{ video_id: source.videoId, start_seconds: 5.5, end_seconds: 9, modalities: ["audio"] },
-			budget,
-			undefined,
-		);
-		assert(read?.output.audio);
-		expect(read.output.frames).toEqual([]);
-		expect(read.output.audio.start_seconds).toBe(5.5);
-		const pcm = unpack(read.output.audio.audio_url).subarray(44);
-		expect(pcm.length).toBe(2.5 * 24000 * 4);
-		expect(pcm.subarray(-96).some(Boolean)).toBe(true);
+		for (const modalities of [["audio"], ["frames", "audio"]] as const) {
+			const read = await readClientVideo(
+				source,
+				{ video_id: source.videoId, start_seconds: 5.5, end_seconds: 9, modalities: [...modalities] },
+				budget,
+				undefined,
+			);
+			assert(read?.output.audio);
+			expect(read.output).not.toHaveProperty("frames");
+			expect(read.output.audio.start_seconds).toBe(5.5);
+			const pcm = unpack(read.output.audio.audio_url).subarray(44);
+			expect(pcm.length).toBe(2.5 * 24000 * 4);
+			expect(pcm.subarray(-96).some(Boolean)).toBe(true);
+		}
 	});
 
 	it("reads the requested interval, crops before resizing, and pads only after the audio cutoff", async () => {
@@ -130,7 +132,7 @@ describe.runIf(installed)("local Astra decoding", () => {
 		expect(source.metadata).toEqual({ duration_seconds: 1, width: 160, height: 96, source_fps: 8, has_audio: true });
 		const frames = { fps: 4, crop: { x: 80, y: 0, width: 80, height: 96 }, size: { width: 40, height: 30 } };
 		const read = await readClientVideo(source, { ...interval, frames, compression: 0.05 }, budget, undefined);
-		assert(read?.output.audio);
+		assert(read?.output.audio && read.output.frames);
 		expect(read.output.frames.map((f) => f.timestamp_seconds)).toEqual([0.25, 0.5]);
 		const png = unpack(read.output.frames[0].image_url);
 		expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([40, 30]);
@@ -149,6 +151,7 @@ describe.runIf(installed)("local Astra decoding", () => {
 			undefined,
 		);
 		assert(short?.output.audio);
+		expect(short.output).not.toHaveProperty("frames");
 		const pcm = unpack(short.output.audio.audio_url).subarray(44);
 		expect(pcm.length).toBe(1200); // The minimum 12.5 ms of stereo 24 kHz PCM16.
 		expect(pcm.subarray(0, 96).some(Boolean)).toBe(true);
@@ -163,6 +166,50 @@ describe.runIf(installed)("local Astra decoding", () => {
 		await expect(probeClientVideo(path, undefined)).rejects.toThrow(
 			/^Could not decode the local video\. Check the file or export it again\.$/,
 		);
+	});
+
+	it.each([
+		{ size: "1920x1080", fps: 30, seconds: 5 },
+		{ size: "3840x2160", fps: 60, seconds: 1 },
+	])("budgets the selected 1 fps output of $size at $fps fps", async ({ size, fps, seconds }) => {
+		const path = join(folder, `${size}.mp4`);
+		ffmpeg(["-f", "lavfi", "-i", `color=blue:s=${size}:r=${fps}:d=${seconds + 1}`, "-c:v", "mpeg4", path]);
+		const source = await probeClientVideo(path, undefined);
+		const read = await readClientVideo(
+			source,
+			{
+				video_id: source.videoId,
+				start_seconds: 0,
+				end_seconds: seconds,
+				modalities: ["frames"],
+				frames: { fps: 1, size: { width: 768, height: 432 } },
+			},
+			32 * budget,
+			undefined,
+		);
+		assert(read?.output.frames);
+		expect(read.output.frames.map((frame) => frame.timestamp_seconds)).toEqual(
+			Array.from({ length: seconds }, (_, i) => i),
+		);
+		const png = unpack(read.output.frames[0].image_url);
+		expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([768, 432]);
+	});
+
+	it("accepts 16,384 selected frames and rejects an extra frame instead of silently truncating", async () => {
+		const path = join(folder, "many.mp4");
+		ffmpeg(["-f", "lavfi", "-i", "color=blue:s=16x16:r=128:d=129", "-c:v", "mpeg4", path]);
+		const source = await probeClientVideo(path, undefined);
+		async function count(end_seconds: number) {
+			const read = await readClientVideo(
+				source,
+				{ video_id: source.videoId, start_seconds: 0, end_seconds, modalities: ["frames"] },
+				32 * budget,
+				undefined,
+			);
+			return read?.output.frames?.length;
+		}
+		expect(await count(128)).toBe(16_384);
+		await expect(count(128 + 1 / 128)).rejects.toThrow(/shorter interval/);
 	});
 
 	it("keeps real VFR timestamps across seeks and lets an explicit FPS override automatic sampling without duplicating frames", async () => {
@@ -185,7 +232,7 @@ describe.runIf(installed)("local Astra decoding", () => {
 		expect(source.videoId).not.toBe(clientVideoId(source, 60));
 		const params = { ...interval, video_id: source.videoId, frames: { fps: 2 }, start_seconds: 0, end_seconds: 2 };
 		const full = await readClientVideo(source, params, budget, undefined);
-		assert(full);
+		assert(full?.output.frames);
 		expect(full.output.audio).toBeUndefined();
 		const times = Array.from({ length: 120 }, (_, i) => i)
 			.filter((i) => i < 60 || i % 3 === 0)
@@ -197,7 +244,7 @@ describe.runIf(installed)("local Astra decoding", () => {
 			budget,
 			undefined,
 		);
-		expect(seek?.output.frames.map((frame) => frame.timestamp_seconds)).toEqual(
+		expect(seek?.output.frames?.map((frame) => frame.timestamp_seconds)).toEqual(
 			times.filter((t) => t >= 0.009 && t < 0.9),
 		);
 		expect(await readClientVideo(source, { ...params, modalities: ["audio"] }, budget, undefined)).toBeUndefined();
@@ -242,7 +289,7 @@ describe.runIf(installed)("local Astra decoding", () => {
 				budget,
 				undefined,
 			);
-			expect(read?.output.frames.map((frame) => frame.timestamp_seconds)).toEqual(
+			expect(read?.output.frames?.map((frame) => frame.timestamp_seconds)).toEqual(
 				times.filter((t) => t >= start_seconds && t < end_seconds),
 			);
 		}
@@ -268,7 +315,7 @@ describe.runIf(installed)("local Astra decoding", () => {
 				limit,
 				undefined,
 			);
-			assert(read);
+			assert(read?.output.frames);
 			expect(read.bytes + tileMessageBytes(read.tileNotice)).toBeLessThanOrEqual(limit);
 			const png = unpack(read.output.frames[0].image_url);
 			expect(png[24]).toBe(16);

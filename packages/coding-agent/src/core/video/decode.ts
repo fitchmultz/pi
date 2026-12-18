@@ -45,14 +45,12 @@ export const readParameters = Type.Object(
 );
 
 export type ClientVideoRead = {
-	output: {
-		frames: NonNullable<OpenAIClientVideoMedia["frames"]>;
-		audio?: NonNullable<OpenAIClientVideoMedia["audio"]>;
-	};
+	output: OpenAIClientVideoMedia;
 	bytes: number;
 	audioBytes: number;
 	tileNotice?: string;
 };
+type Frames = NonNullable<OpenAIClientVideoMedia["frames"]>;
 
 // A video_read_call_output can contain media or text, but not both.
 export const tileMessage = (content: string): { role: "user"; content: string } => ({
@@ -72,8 +70,10 @@ const mediaItemLimit = 50 * MiB;
 const decodeTimeoutMs = 30_000;
 // DCI 8K frames are at most 8192 pixels wide.
 const maxFrameDimension = 8192;
-// 256 Mi pixels cap raw RGBA decode output at 1 GiB.
+// Bound the total pixels in the selected, cropped and resized output.
 const maxSlicePixels = 256 * MiB;
+// ResponseVideoMediaInput.frames: https://developers.openai.com/api/reference/resources/responses/methods/create/
+const maxReadFrames = 16_384;
 const audioRate = 24_000;
 const audioChannels = 2;
 const pcmBytesPerSecond = audioRate * audioChannels * 2;
@@ -339,21 +339,6 @@ const wav = (pcm: Buffer): Buffer => {
 	return Buffer.concat([header, pcm]);
 };
 
-function frameLimit(
-	{ width, height }: { width: number; height: number },
-	duration: number,
-	sourceFps: number,
-	requestedFps?: number,
-): number {
-	// Clip-wide averages estimate work, not the cadence of a variable-rate interval.
-	const estimatedFrames = Math.ceil(duration * Math.min(requestedFps ?? sourceFps, sourceFps)) + 1;
-	const limit = Math.floor(maxSlicePixels / (width * height));
-	if (width > maxFrameDimension || height > maxFrameDimension || estimatedFrames > limit) {
-		throw new Error(shortSlice);
-	}
-	return limit;
-}
-
 type FramePlan = { filters: string; maxFrames: number };
 
 function samplingFilter(fps: number, videoStart: number, tick: number): string {
@@ -394,10 +379,11 @@ function framePlan(params: ReadParameters, source: ClientVideoSource, duration: 
 	const { crop, size, fps: automaticFps } = params.frames ?? {};
 	const fps = source.fpsOverride ?? automaticFps;
 	const output = size ?? crop ?? metadata;
-	const maxFrames = Math.min(
-		frameLimit(metadata, duration, metadata.source_fps),
-		frameLimit(output, duration, metadata.source_fps, fps),
-	);
+	if (Math.max(metadata.width, metadata.height, output.width, output.height) > maxFrameDimension) {
+		throw new Error(shortSlice);
+	}
+	// FFmpeg streams the source frames through select. Only the filtered PNGs are buffered.
+	const maxFrames = Math.min(maxReadFrames, Math.floor(maxSlicePixels / (output.width * output.height)));
 	const filters = timelineFilters(source, params.start_seconds, duration, fps);
 	if (crop !== undefined) {
 		if (crop.x + crop.width > metadata.width || crop.y + crop.height > metadata.height) {
@@ -469,13 +455,13 @@ function encodeFrame(png: Buffer, timestamp_seconds: number, budget: number, fir
 	};
 }
 
-async function readFrames(slice: DecodeSlice): Promise<ClientVideoRead["output"]["frames"]> {
+async function readFrames(slice: DecodeSlice): Promise<Frames> {
 	const { input, start, end, filters, signal } = slice;
 	let remaining = slice.budget;
 	if (remaining < 1024) {
 		throw new Error(shortSlice);
 	}
-	const frames: ClientVideoRead["output"]["frames"] = [];
+	const frames: Frames = [];
 	const { stdout, stderr } = await decode(
 		"ffmpeg",
 		[
@@ -487,7 +473,7 @@ async function readFrames(slice: DecodeSlice): Promise<ClientVideoRead["output"]
 			"-an",
 			"-vf",
 			filters,
-			// A variable-rate burst can exceed the average-FPS estimate. Detect overflow without truncating silently.
+			// Count actual output even for variable-rate bursts. One extra frame signals overflow.
 			"-frames:v",
 			String(slice.maxFrames + 1),
 			"-fps_mode",
@@ -554,7 +540,7 @@ async function readFrameRegion(
 	source: ClientVideoSource,
 	params: ReadParameters,
 	slice: DecodeSlice,
-): Promise<Pick<ClientVideoRead, "tileNotice"> & Pick<ClientVideoRead["output"], "frames">> {
+): Promise<{ frames: Frames; tileNotice?: string }> {
 	let crop = nativeRegion(source, params);
 	const target =
 		params.frames?.crop === undefined ? "the full frame" : `the requested crop ${JSON.stringify(params.frames.crop)}`;
@@ -611,7 +597,7 @@ export async function readClientVideo(
 		"-i",
 		source.path,
 	];
-	const output: ClientVideoRead["output"] = { frames: [] };
+	const output: OpenAIClientVideoMedia = {};
 	let audioBytes = 0;
 	let remaining = budget - 128;
 	if (params.modalities.includes("audio") && source.metadata.has_audio) {
@@ -633,11 +619,11 @@ export async function readClientVideo(
 			budget: remaining,
 			signal,
 		});
-		output.frames = region.frames;
+		if (region.frames.length) output.frames = region.frames;
 		tileNotice = region.tileNotice;
 	}
 	await assertSameClientVideo(source);
-	if (output.frames.length === 0 && output.audio === undefined) {
+	if (!output.frames && !output.audio) {
 		return undefined;
 	}
 	return {

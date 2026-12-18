@@ -2,6 +2,7 @@
 import { constants } from "node:buffer";
 import type { Static } from "typebox";
 import { Guard } from "typebox/guard";
+import { raceWithAbortSignal } from "../../utils/abort.ts";
 import {
 	type ClientVideoRead,
 	type ClientVideoSource,
@@ -15,8 +16,12 @@ import {
 type Slice = Omit<ClientVideoRead, "output"> & { output: ClientVideoRead["output"] | string };
 type Read = {
 	itemId?: string;
-	videoId: string;
-	state: { kind: "pending"; decode: (bytes: number) => Promise<Slice> } | { kind: "started"; result: Promise<Slice> };
+	source: ClientVideoSource;
+	params: Static<typeof readParameters>;
+	state:
+		| { kind: "pending" }
+		| { kind: "decoding"; controller: AbortController; result: Promise<Slice>; waiters: number }
+		| { kind: "cached"; slice: Slice };
 	bytes: number;
 };
 
@@ -29,6 +34,43 @@ function diagnostic(output: string): Slice {
 	return { output, audioBytes: 0, bytes: Buffer.byteLength(JSON.stringify(output)) };
 }
 
+async function decode(read: Read, bytes: number, signal: AbortSignal): Promise<Slice> {
+	try {
+		const slice = await readClientVideo(read.source, read.params, bytes, signal);
+		signal.throwIfAborted();
+		return slice ?? diagnostic("No requested media is available. Try another interval or modality.");
+	} catch (error) {
+		signal.throwIfAborted();
+		return diagnostic(
+			error instanceof Error ? error.message : "Could not decode this video. Try a shorter interval.",
+		);
+	}
+}
+
+// A cache warm and the foreground turn may need the same slice. Only the last waiter can cancel its decoder.
+async function getSlice(read: Read, bytes: number, signal?: AbortSignal): Promise<Slice> {
+	signal?.throwIfAborted();
+	if (read.state.kind === "cached") return read.state.slice;
+	if (read.state.kind === "pending") {
+		const controller = new AbortController();
+		read.state = { kind: "decoding", controller, result: decode(read, bytes, controller.signal), waiters: 0 };
+	}
+	const task = read.state;
+	task.waiters++;
+	try {
+		const slice = await raceWithAbortSignal(task.result, signal);
+		signal?.throwIfAborted();
+		read.state = { kind: "cached", slice };
+		return slice;
+	} finally {
+		if (--task.waiters === 0 && read.state === task) {
+			read.state = { kind: "pending" };
+			task.controller.abort();
+			await task.result.catch(() => {});
+		}
+	}
+}
+
 export class ClientVideoReads {
 	private readonly reads = new Map<string, Read>();
 	private bytes = 0;
@@ -38,33 +80,20 @@ export class ClientVideoReads {
 		item: { call_id: string; id?: string },
 		source: ClientVideoSource,
 		params: Static<typeof readParameters>,
-		signal?: AbortSignal,
 	): string {
 		this.bytes -= this.reads.get(item.call_id)?.bytes ?? 0;
 		this.reads.set(item.call_id, {
 			itemId: item.id,
-			videoId: source.videoId,
+			source,
+			params,
 			bytes: 0,
-			state: {
-				kind: "pending",
-				async decode(bytes) {
-					try {
-						signal?.throwIfAborted();
-						const read = await readClientVideo(source, params, bytes, signal);
-						return read ?? diagnostic("No requested media is available. Try another interval or modality.");
-					} catch (error) {
-						if (signal?.aborted) return diagnostic("Video read cancelled. Retry this interval.");
-						return diagnostic(
-							error instanceof Error ? error.message : "Could not decode this video. Try a shorter interval.",
-						);
-					}
-				},
-			},
+			state: { kind: "pending" },
 		});
 		return replay;
 	}
 
-	async apply(payload: unknown, limit = Infinity): Promise<unknown> {
+	async apply(payload: unknown, limit = Infinity, signal?: AbortSignal): Promise<unknown> {
+		signal?.throwIfAborted();
 		if (!this.reads.size || !Guard.IsObjectNotArray(payload) || !Array.isArray(payload.input)) return payload;
 		const items: unknown[] = payload.input;
 		const matches = this.match(items);
@@ -76,10 +105,7 @@ export class ClientVideoReads {
 		// Newest first. A tile notice is a separate input item: the output can hold either media or text.
 		for (const { index, item, callId, read } of matches.reverse()) {
 			const available = remaining + replayBytes;
-			if (read.state.kind === "pending") {
-				read.state = { kind: "started", result: read.state.decode(available) };
-			}
-			const slice = await read.state.result;
+			const slice = await getSlice(read, available, signal);
 			const bytes = slice.bytes + tileMessageBytes(slice.tileNotice);
 			if (!read.bytes && this.reads.get(callId) === read) {
 				read.bytes = bytes;
@@ -117,7 +143,12 @@ export class ClientVideoReads {
 			if (item.execution !== "client" || typeof item.call_id !== "string") continue;
 			if (item.type === "video_read_call") {
 				const read = this.reads.get(item.call_id);
-				if (read && read.itemId === item.id && read.videoId === item.video_id && references.has(read.videoId)) {
+				if (
+					read &&
+					read.itemId === item.id &&
+					read.source.videoId === item.video_id &&
+					references.has(read.source.videoId)
+				) {
 					calls.set(item.call_id, read);
 				}
 			} else if (item.type === "video_read_call_output" && item.output === replay) {
@@ -137,8 +168,15 @@ export class ClientVideoReads {
 		}
 	}
 
-	clear(): void {
+	async dispose(): Promise<void> {
+		const pending: Promise<Slice>[] = [];
+		for (const { state } of this.reads.values()) {
+			if (state.kind !== "decoding") continue;
+			state.controller.abort();
+			pending.push(state.result);
+		}
 		this.reads.clear();
 		this.bytes = 0;
+		await Promise.allSettled(pending);
 	}
 }
