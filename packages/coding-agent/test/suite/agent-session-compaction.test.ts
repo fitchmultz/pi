@@ -16,6 +16,7 @@ import { estimateTokens } from "../../src/core/compaction/index.ts";
 import type { CompactionEntry } from "../../src/core/session-manager.ts";
 import { createToolSearchExtension, type ExtensionAPI } from "../../src/index.ts";
 import { createHarness, getMessageText, getUserTexts, type Harness } from "./harness.ts";
+import { createTestInteractiveView } from "./ui-harness.ts";
 
 type SessionWithCompactionInternals = {
 	_checkCompaction: (assistantMessage: AssistantMessage, skipAbortedCheck?: boolean) => Promise<boolean>;
@@ -693,7 +694,7 @@ describe("AgentSession compaction characterization", () => {
 		},
 	);
 
-	it("includes steering queued during compaction in the resumed assistant request", async () => {
+	it.each(["session", "editor"])("includes %s steering during compaction in the resumed request", async (source) => {
 		const largeTool: AgentTool = {
 			name: "large_result",
 			label: "Large result",
@@ -718,6 +719,12 @@ describe("AgentSession compaction characterization", () => {
 			tools: [largeTool],
 			extensionFactories: [
 				(pi) => {
+					pi.on("input", (event) => {
+						if (event.streamingBehavior === "steer") return { action: "transform", text: `steer: ${event.text}` };
+					});
+					pi.on("input", (event) => {
+						if (event.text === "steer: turn") return { action: "transform", text: "change direction" };
+					});
 					pi.on("session_before_compact", async (event) => {
 						markCompactionStarted();
 						await compactionReleased;
@@ -734,13 +741,14 @@ describe("AgentSession compaction characterization", () => {
 			],
 		});
 		harnesses.push(harness);
-		let resumedRequest = "";
+		const editor = source === "editor" ? await createTestInteractiveView(harness) : undefined;
+		let resumedUsers: string[] = [];
 		harness.setResponses([
 			fauxAssistantMessage(`old-history:${"a".repeat(800)}`),
 			fauxAssistantMessage(`recent-history:${"b".repeat(800)}`),
 			fauxAssistantMessage(fauxToolCall("large_result", {}), { stopReason: "toolUse" }),
 			(context) => {
-				resumedRequest = JSON.stringify(context.messages);
+				resumedUsers = context.messages.filter((message) => message.role === "user").map(getMessageText);
 				return fauxAssistantMessage("finished after compaction");
 			},
 			fauxAssistantMessage("finished after delayed steering"),
@@ -750,11 +758,12 @@ describe("AgentSession compaction characterization", () => {
 		await harness.session.prompt("seed recent history");
 		const promptPromise = harness.session.prompt("run the large tool");
 		await compactionStarted;
-		await harness.session.steer("change direction");
+		if (editor) await editor.submit("turn");
+		else await harness.session.steer("turn");
 		releaseCompaction();
 		await promptPromise;
 
-		expect(resumedRequest).toContain("change direction");
+		expect(resumedUsers).toContain("change direction");
 		expect(harness.faux.state.callCount).toBe(4);
 	});
 

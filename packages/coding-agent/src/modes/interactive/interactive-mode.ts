@@ -4154,8 +4154,9 @@ export class InteractiveMode {
 				}
 			}
 
-			// Queue input during compaction (extension commands execute immediately)
-			if (this.session.isCompacting) {
+			// An active run polls steering as soon as auto-compaction finishes. Start input
+			// hooks now; waiting for compaction_end can miss that poll.
+			if (this.session.isCompacting && !this.session.isStreaming) {
 				if (this.isExtensionCommand(text)) {
 					this.editor.addToHistory?.(text);
 					this.editor.setText("");
