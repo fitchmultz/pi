@@ -18,7 +18,7 @@ import type {
 } from "../types.ts";
 import { formatProviderError, normalizeProviderError } from "../utils/error-body.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
-import { providerHeadersToRecord } from "../utils/headers.ts";
+import { providerHeadersToRecord, removedProviderHeaderNames } from "../utils/headers.ts";
 import { getIdentityHeaders } from "../utils/identity.ts";
 import { isContextOverflow } from "../utils/overflow.ts";
 import { retryProviderRequest } from "../utils/provider-retry.ts";
@@ -27,13 +27,18 @@ import { createGoogleClient, createGoogleFetch, resolveGoogleApiKey, retryGoogle
 import { classifyGoogleInteractionsError } from "./google-interactions-errors.ts";
 import {
 	type GoogleInteractionsReplay,
-	type GoogleInteractionsThreadAnchor,
 	InteractionSteps,
 	isModelStep,
 	isSyntheticToolSearchCall,
 	projectTranscript,
 	replayMetadata,
 } from "./google-interactions-steps.ts";
+import {
+	type GoogleInteractionsHandoff,
+	type GoogleInteractionsThreadAnchor,
+	type PersistedThreadCandidate,
+	resolveGoogleInteractionsThreadAnchor,
+} from "./google-interactions-thread.ts";
 import {
 	appendGoogleStrictToolFallbackDiagnostic,
 	applyGoogleServiceTierPricing,
@@ -92,12 +97,26 @@ function streamInteractions(
 		}
 
 		const request = createInteractionClient(model, options);
+		const canTrack = options?.store !== false && !options?.disableContinuation && !options?.cacheWarm;
+		const sessionId = canTrack ? options?.sessionId : undefined;
+		const ownerFor = sessionId !== undefined ? await request.threadOwner() : undefined;
+		const owner = ownerFor?.(model.id);
+		const key = owner === undefined ? undefined : JSON.stringify([sessionId, owner]);
+		const entry = key === undefined ? undefined : threadState.get(key);
+		const memory = entry?.kind === "anchor" ? entry : undefined;
+		const previous =
+			sessionId !== undefined
+				? resolveGoogleInteractionsThreadAnchor(model, context.messages, memory)?.anchor
+				: undefined;
+		let handoff =
+			previous?.handoff ??
+			(previous && previous.model !== model.id ? { model: previous.model, id: previous.id } : undefined);
 		let activeContext = context;
 		let fullContextResolved = false;
 		let stateRelaxed = false;
 		const initialPayloadMaxOutput = options?.maxTokens ?? model.maxTokens;
 		const buildCanonicalState = (sourceContext: TranscriptContext, relaxed = false) => {
-			const strict = prepareTranscript(model, sourceContext, options, relaxed);
+			const strict = prepareTranscript(model, sourceContext, options, relaxed, handoff);
 			const steps = strict.steps;
 			// Google Interactions rejects generation_config.stream_function_call_arguments on v1 endpoints.
 			const streamToolArgs =
@@ -138,7 +157,7 @@ function streamInteractions(
 			const projected =
 				canonical === activeContext
 					? state.steps
-					: prepareTranscript(model, canonical, options, stateRelaxed).steps;
+					: prepareTranscript(model, canonical, options, stateRelaxed, handoff).steps;
 			const steps = projected.length === state.steps.length ? projected : state.steps;
 			prefix = {
 				wire: state.steps,
@@ -164,34 +183,25 @@ function streamInteractions(
 			}
 		};
 
-		const effectiveStore = options?.cacheWarm ? false : (options?.store ?? true);
-		const canTrack =
-			effectiveStore && !options?.disableContinuation && !options?.cacheWarm && options?.sessionId !== undefined;
-		const sessionId = canTrack ? options?.sessionId : undefined;
-		const owner = sessionId !== undefined ? await request.threadOwner() : undefined;
-		const key = owner === undefined ? undefined : JSON.stringify([sessionId, owner]);
-		const entry = key === undefined ? undefined : threadState.get(key);
 		let delta: Interactions.Step[] | undefined;
 		let previousId: string | undefined;
-		if (canTrack && owner !== undefined) {
-			if (entry?.kind === "anchor") {
-				delta = await getDelta(entry, state.original, await getPrefix(), owner, "memory");
-				if (delta) previousId = entry.id;
-			}
-			const saved = state.strict.threadAnchor;
-			if (
-				!previousId &&
-				saved &&
-				!(entry?.kind === "rejected" && entry.id === saved.id) &&
-				!(
-					entry?.kind === "anchor" &&
-					entry.prefixCount === saved.prefixCount &&
-					entry.prefixHash === saved.prefixHash
-				)
-			) {
-				delta = await getDelta(saved, state.original, await getPrefix(), owner, "persisted");
-				if (delta) previousId = saved.id;
-			}
+		if (previous && ownerFor) {
+			// Both model fields in the stored digest belong to the source. Only the hash
+			// uses that identity; the wire request always uses the selected model's settings.
+			const source = previous.model === model.id ? state.original : { ...state.original, model: previous.model };
+			delta = await getDelta(
+				previous,
+				source,
+				await getPrefix(),
+				ownerFor(previous.model),
+				memory?.prefixHash === previous.prefixHash ? "memory" : "persisted",
+			);
+			if (delta && !(entry?.kind === "rejected" && entry.id === previous.id)) previousId = previous.id;
+		}
+		if (!delta && handoff) {
+			// Unverified native steps must not reach a payload hook or a full request.
+			handoff = undefined;
+			state = buildCanonicalState(activeContext);
 		}
 
 		if (!previousId) {
@@ -401,8 +411,8 @@ function streamInteractions(
 				const { compact, steps } = await getPrefix();
 				const history = (compact ?? steps).concat(nativeSteps);
 				const prefixHash = await hashPrefix(wire.chained ? state.original : finalPayload, history, owner);
-				setThreadEntry(key, { kind: "anchor", sessionId, id: finalId, prefixCount: history.length, prefixHash });
-				thread = { prefixCount: history.length, prefixHash };
+				thread = { prefixCount: history.length, prefixHash, ...(handoff && { handoff }) };
+				setThreadEntry(key, { kind: "anchor", sessionId, id: finalId, model: model.id, ...thread });
 			}
 			output.googleInteractionsReplay = replayMetadata(output, nativeSteps, thread);
 		};
@@ -892,13 +902,16 @@ function createInteractionClient(model: InteractionModel, options?: ProviderRequ
 		serviceTier: () => tier,
 		threadOwner: async () => {
 			const headers = new Headers(providerHeadersToRecord(model.headers, options?.headers));
+			const removed = removedProviderHeaderNames(model.headers, options?.headers);
+			const alias = headers.get("cf-aig-byok-alias");
 			const credentials = await hashJson([
 				apiKey,
-				headers.get("x-goog-api-key"),
+				removed.has("x-goog-api-key") ? false : headers.get("x-goog-api-key"),
 				headers.get("cf-aig-authorization"),
 				headers.get("authorization"),
+				...(alias !== null ? [alias] : []),
 			]);
-			return JSON.stringify([model.provider, model.baseUrl, credentials, model.id]);
+			return (modelId: string) => JSON.stringify([model.provider, model.baseUrl, credentials, modelId]);
 		},
 	};
 }
@@ -924,14 +937,20 @@ function prepareTranscript(
 	context: TranscriptContext,
 	options?: GoogleInteractionsOptions,
 	relaxed = false,
+	handoff?: GoogleInteractionsHandoff,
 ) {
 	const choice = options?.toolChoice;
-	const projected = projectTranscript(model, context, {
-		supportsStrictMode: supportsGoogleStrictToolSampling(model) && choice !== "none",
-		disablePreferred: relaxed || strictToolSessions.hasExceeded(options?.sessionId),
-		applyClaudeLimits: false,
-		preserveOptionalProperties: true,
-	});
+	const projected = projectTranscript(
+		model,
+		context,
+		{
+			supportsStrictMode: supportsGoogleStrictToolSampling(model) && choice !== "none",
+			disablePreferred: relaxed || strictToolSessions.hasExceeded(options?.sessionId),
+			applyClaudeLimits: false,
+			preserveOptionalProperties: true,
+		},
+		handoff,
+	);
 	return {
 		...projected,
 		choice: projected.hasTools
@@ -1079,13 +1098,7 @@ function restoreIncompleteFallback(output: AssistantMessage, fallback: Incomplet
 }
 
 type ThreadEntry =
-	| {
-			kind: "anchor";
-			sessionId: string;
-			id: string;
-			prefixCount: number;
-			prefixHash: string;
-	  }
+	| ({ kind: "anchor"; sessionId: string } & PersistedThreadCandidate)
 	| {
 			kind: "rejected";
 			sessionId: string;

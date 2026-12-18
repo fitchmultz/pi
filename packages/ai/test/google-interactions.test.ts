@@ -2,7 +2,7 @@ import type { Interactions } from "@google/genai";
 import { afterEach, describe, expect, it } from "vitest";
 import { GEMINI_4_NEON_ID } from "../src/api/google-catalog.ts";
 import { fetchDeferred, type GoogleInteractionsOptions, stream, streamSimple } from "../src/api/google-interactions.ts";
-import { resolveGoogleInteractionsThreadAnchor } from "../src/api/google-interactions-steps.ts";
+import { resolveGoogleInteractionsThreadAnchor } from "../src/api/google-interactions-thread.ts";
 import { getEffectiveCacheRetention } from "../src/cache-warming.ts";
 import { getModel } from "../src/compat.ts";
 import { createModels, getMidConvoToolSupport } from "../src/models.ts";
@@ -152,8 +152,9 @@ function send(
 	messages: Context["messages"],
 	options?: GoogleInteractionsOptions,
 	tools = [tool],
+	selected: Model<"google-interactions"> = model,
 ) {
-	return stream(model, normalizeContext({ systemPrompt: "initial system instruction", tools, messages }), {
+	return stream(selected, normalizeContext({ systemPrompt: "initial system instruction", tools, messages }), {
 		apiKey: "offline-key",
 		fetch,
 		sessionId: "session",
@@ -1003,6 +1004,191 @@ describe("Google Interactions request projection", () => {
 });
 
 describe("Google Interactions stored history", () => {
+	const helium = { ...model, id: "gemini-helium" };
+	const thought = { type: "thought", signature: "dGhvdWdodA==" } as const;
+	const call = {
+		type: "function_call",
+		id: "native:lookup/1",
+		name: tool.name,
+		arguments: { region: "west" },
+		signature: "Y2FsbA==",
+	} as const;
+	const signedTurn = (id = "neon-call") =>
+		sse(begin(0, thought), end(0), begin(1, call), end(1), completed(id, "requires_action"));
+	const result = { ...toolResult(call.id), isError: false, content: [{ type: "text" as const, text: "Found" }] };
+
+	it("hands a native tool result to the selected model and preserves the mixed signed prefix across resume and eviction", async () => {
+		const { fetch, bodies } = stub(
+			signedTurn(),
+			answer("helium"),
+			answer("helium-again"),
+			rejection(404, "Expired"),
+			answer("neon"),
+			answer("continued"),
+		);
+		const first = await send(fetch, [initial]).result();
+		const history = [initial, first, result];
+		cleanupSessionResources();
+		const second = await send(fetch, structuredClone(history), { thinkingLevel: "minimal" }, [tool], helium).result();
+		expect(bodies[1]).toMatchObject({
+			model: helium.id,
+			generation_config: { thinking_level: "minimal" },
+			previous_interaction_id: "neon-call",
+			input: [{ type: "function_result", name: tool.name, call_id: call.id, result: result.content }],
+		});
+		expect(bodies[1].generation_config?.stop_sequences).toBeUndefined();
+		const followUp = [...history, second, next];
+		cleanupSessionResources();
+		const third = await send(fetch, followUp, undefined, [tool], helium).result();
+		const back = [...followUp, third, prompt("Back to Neon")];
+		const fourth = await send(fetch, back).result();
+		const continued = await send(fetch, [...back, fourth, next]).result();
+		expect(continued.stopReason).toBe("stop");
+		expect(bodies.map((body) => body.previous_interaction_id)).toEqual([
+			undefined,
+			"neon-call",
+			"helium",
+			"helium-again",
+			undefined,
+			"neon",
+		]);
+		expect(bodies[4].model).toBe(model.id);
+		expect(bodies[4].input?.slice(1, 4)).toEqual([thought, call, ...bodies[1].input!]);
+	});
+
+	it("keeps a later model's native call ID and continues the mixed thread after an empty incomplete turn", async () => {
+		const { fetch, bodies } = stub(
+			answer("neon"),
+			signedTurn("helium-call"),
+			rejection(404, "Expired"),
+			answer("resolved"),
+			sse(completed("empty", "incomplete")),
+			answer("recovered"),
+		);
+		const first = await send(fetch, [initial]).result();
+		const second = await send(fetch, [initial, first, next], undefined, [tool], helium).result();
+		const history = [initial, first, next, second, result];
+		const resolved = await send(fetch, history).result();
+		expect(bodies[2]).toMatchObject({
+			previous_interaction_id: "helium-call",
+			input: [{ type: "function_result", call_id: call.id }],
+		});
+		const empty = await send(fetch, [...history, resolved, next]).result();
+		await send(fetch, [...history, resolved, next, empty, prompt("Retry")]).result();
+		expect(bodies[3].input?.slice(-3)).toEqual([thought, call, ...bodies[2].input!]);
+		expect(bodies[5].previous_interaction_id).toBe("resolved");
+	});
+
+	it("uses the selected branch's source rather than a matching older target-side answer", async () => {
+		const { fetch, bodies } = stub(answer("older"), answer("source"), answer("target"));
+		await send(fetch, [initial]).result();
+		const source = await send(fetch, [initial], undefined, [tool], helium).result();
+		await send(fetch, [initial, source, next]).result();
+		expect(bodies[2]).toMatchObject({ model: model.id, previous_interaction_id: "source" });
+	});
+
+	it("does not reach through an unrelated empty fallback to resurrect the previous model's ID", async () => {
+		const { fetch, bodies } = stub(
+			answer("old-target"),
+			answer("source"),
+			sse(completed("empty", "incomplete")),
+			answer("reply"),
+		);
+		await send(fetch, [initial], undefined, [tool], helium).result();
+		const source = await send(fetch, [initial]).result();
+		const history = [initial, source, next];
+		const empty = await send(fetch, history, { store: false }, [tool], helium).result();
+		await send(fetch, [...history, empty, next], undefined, [tool], helium).result();
+		expect(bodies[3].previous_interaction_id).toBeUndefined();
+	});
+
+	it.each(["unchained", "edited"] as const)(
+		"does not resurrect the target's earlier handoff after a matching %s answer",
+		async (kind) => {
+			const { fetch, bodies } = stub(
+				answer("source"),
+				answer("old-target"),
+				kind === "edited"
+					? sse(
+							begin(0, thought),
+							end(0),
+							begin(1, { type: "model_output", content: [{ type: "text", text: "answer" }] }),
+							end(1),
+							completed("other"),
+						)
+					: answer("other"),
+				answer("continued"),
+			);
+			const first = await send(fetch, [initial]).result();
+			const prefix = [initial, first, next];
+			await send(fetch, prefix, undefined, [tool], helium).result();
+			const other = await send(fetch, prefix, { store: false }, [tool], helium).result();
+			if (kind === "edited") other.content = other.content.filter((block) => block.type !== "thinking");
+			await send(fetch, [...prefix, other, next], undefined, [tool], helium).result();
+			expect(bodies[1].previous_interaction_id).toBe("source");
+			expect(bodies[3].previous_interaction_id).toBeUndefined();
+			expect(bodies[3].input).toHaveLength(5);
+		},
+	);
+
+	it.each<{
+		change: string;
+		target?: Model<"google-interactions">;
+		options?: GoogleInteractionsOptions;
+	}>([
+		{ change: "endpoint", target: { ...helium, baseUrl: "https://other.example/v1beta" } },
+		{ change: "key", options: { apiKey: "other-key" } },
+		{ change: "gateway alias", options: { headers: { "CF-AIG-BYOK-Alias": "other" } } },
+		{ change: "removed key header", options: { headers: { "x-goog-api-key": null } } },
+		{ change: "user" },
+		{ change: "assistant" },
+		{ change: "native signature" },
+		{ change: "source model" },
+		{ change: "other API" },
+		{ change: "other provider" },
+		{ change: "incompatible model", target: { ...model, id: "gemini-3.8-flash" } },
+		{ change: "storage disabled", options: { store: false } },
+		{ change: "continuation disabled", options: { disableContinuation: true } },
+	])(
+		"uses only portable full input on the selected model after a change to $change",
+		async ({ change, target = helium, options }) => {
+			const { fetch, bodies } = stub(signedTurn(), answer("fresh"));
+			const first = await send(fetch, [initial]).result();
+			if (change === "assistant") first.content.push({ type: "text", text: "Edited" });
+			if (change === "native signature")
+				first.googleInteractionsReplay!.steps[0] = { ...thought, signature: "changed" };
+			if (change === "source model") first.model = "gemini-4-carbon";
+			if (change === "other API") first.api = "google-generative-ai";
+			if (change === "other provider") first.provider = "other";
+			const history = [change === "user" ? prompt("edited") : initial, first, result];
+			await send(fetch, history, options, [tool], target).result();
+			expect(bodies[1].model).toBe(target.id);
+			expect(bodies[1].previous_interaction_id).toBeUndefined();
+			expect(bodies[1].input?.[0].type).toBe("user_input");
+			const projected = bodies[1].input?.[1];
+			expect(projected).toMatchObject({ type: "function_call", signature: "skip_thought_signature_validator" });
+			expect(bodies[1].input?.at(-1)).toMatchObject({
+				type: "function_result",
+				call_id: projected?.type === "function_call" ? projected.id : undefined,
+			});
+		},
+	);
+
+	it("keeps a portable prefix portable when switching again after a credential change", async () => {
+		const { fetch, bodies } = stub(signedTurn(), answer("fresh"), answer("carbon"), answer("back"));
+		const first = await send(fetch, [initial]).result();
+		const history = [initial, first, result];
+		const options = { apiKey: "other-key" };
+		const second = await send(fetch, history, options, [tool], helium).result();
+		const third = await send(fetch, [...history, second, next], options, [tool], {
+			...model,
+			id: "gemini-4-carbon",
+		}).result();
+		cleanupSessionResources();
+		await send(fetch, [...history, second, next, third, next], options).result();
+		expect(bodies.map((body) => body.previous_interaction_id)).toEqual([undefined, undefined, "fresh", "carbon"]);
+	});
+
 	it("preserves audio in a tool delta and the full replay after the stored turn expires", async () => {
 		const { fetch, bodies } = stub(
 			toolAnswer("recording"),
@@ -2060,6 +2246,7 @@ describe("Google Interactions onPayload chaining and fallback", () => {
 			messageIndex: 2,
 			anchor: {
 				id: "turn-1",
+				model: model.id,
 				prefixCount: turn1.googleInteractionsReplay!.thread!.prefixCount,
 				prefixHash: turn1.googleInteractionsReplay!.thread!.prefixHash,
 			},
@@ -2071,12 +2258,12 @@ describe("Google Interactions onPayload chaining and fallback", () => {
 			resolveGoogleInteractionsThreadAnchor(model, [...baseMessages.slice(0, 3), aborted, next])?.anchor.id,
 		).toBe("turn-1");
 
-		// Incomplete, edited, cross-model, or google-ai-ultra messages yield undefined.
+		// Incomplete, edited, incompatible, or google-ai-ultra messages yield undefined.
 		const incomplete: AssistantMessage = { ...turn1, stopReason: "length", rawStopReason: "incomplete" };
 		expect(resolveGoogleInteractionsThreadAnchor(model, [initial, incomplete, next])).toBeUndefined();
 		const edited: AssistantMessage = { ...turn1, content: [{ type: "text", text: "edited" }] };
 		expect(resolveGoogleInteractionsThreadAnchor(model, [initial, edited, next])).toBeUndefined();
-		const otherModel: AssistantMessage = { ...turn1, model: "gemini-4-carbon" };
+		const otherModel: AssistantMessage = { ...turn1, model: "gemini-3.8-flash" };
 		expect(resolveGoogleInteractionsThreadAnchor(model, [initial, otherModel, next])).toBeUndefined();
 		expect(
 			resolveGoogleInteractionsThreadAnchor({ ...model, provider: "google-ai-ultra" }, baseMessages),

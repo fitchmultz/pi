@@ -19,6 +19,15 @@ export function getGeminiVersion(modelId: string): { major: number; minor: numbe
 	};
 }
 
+/** Gemini 4 chat models share conversation state. https://aistudio.google.com/docs/choosing-a-model */
+export function isGemini4TextModelId(modelId: string): boolean {
+	const id = modelId.toLowerCase();
+	if (id.startsWith("deep-research-") || /(?:^|-)image(?:$|-)/.test(id)) {
+		return false;
+	}
+	return getGeminiVersion(id)?.major === 4;
+}
+
 /** Whether the model ID identifies Gemini 4 or later, including prefixed and minor-version IDs. */
 export function isGemini4OrLaterModelId(modelId: string): boolean {
 	return (getGeminiVersion(modelId)?.major ?? 0) >= 4;
