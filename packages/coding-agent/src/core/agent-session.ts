@@ -155,6 +155,7 @@ import { type NestedCallSummary, NestedToolCallRunner } from "./nested-tool-call
 import { eventAttachments, type PromptAttachments, promptAttachments } from "./prompt-attachments.ts";
 import type { PromptProgress } from "./prompt-progress.ts";
 import { expandPromptTemplate, type PromptTemplate } from "./prompt-templates.ts";
+import { fitContextImagesToRequestLimit } from "./request-image-budget.ts";
 import { clearConfigValueCache } from "./resolve-config-value.ts";
 import {
 	DefaultResourceLoader,
@@ -412,6 +413,25 @@ export type QueuedInputDisposition = "handled" | "queued";
 export type PromptDisposition = QueuedInputDisposition | "started";
 export type QueuedPrompt = { text: string } & PromptAttachments;
 
+function promptLabels(messages: readonly AgentMessage[], saved?: string[]): Map<UserMessage, string> {
+	const labels = new Map<UserMessage, string>();
+	for (const message of messages) {
+		if (message.role === "user") labels.set(message, saved?.[labels.size] ?? contentText(message.content, ""));
+	}
+	return labels;
+}
+
+function userPrompts(messages: readonly AgentMessage[]): QueuedPrompt[] {
+	const prompts: QueuedPrompt[] = [];
+	for (const message of messages) {
+		if (message.role !== "user") continue;
+		const { content } = message;
+		const attachments = typeof content === "string" ? undefined : content.filter((part) => part.type !== "text");
+		prompts.push({ text: contentText(content, ""), ...promptAttachments(attachments) });
+	}
+	return prompts;
+}
+
 type PreparedPrompt = { text: string; attachments?: MediaContent[] };
 
 /** Options for AgentSession.prompt() */
@@ -610,18 +630,15 @@ export class AgentSession {
 	private _idleWaitPromise: Promise<void> | undefined;
 	private _resolveIdleWait: (() => void) | undefined;
 
-	/** Tracks pending steering messages for UI display. Removed when delivered. */
-	private _steeringMessages: string[] = [];
-	/** Tracks pending follow-up messages for UI display. Removed when delivered. */
-	private _followUpMessages: string[] = [];
+	/** Identical captions (including image-only prompts) can be in both queues while another is in flight. */
+	private _steeringMessages = new Map<UserMessage, string>();
+	private _followUpMessages = new Map<UserMessage, string>();
 	/** Prompts queued while manual compaction is running; flushed once compaction finishes. */
 	private _compactionPrompts: Array<{ text: string; options: PromptOptions; behavior: "steer" | "followUp" }> = [];
 	/** Covers an active or reserved compaction-prompt flush; keeps isIdle false and aborts on session.abort()/dispose(). */
 	private _compactionFlushAbortController: AbortController | undefined = undefined;
 	/** Monotonic counter incremented on session.abort() so an aborted compaction never flushes queued prompts later. */
 	private _sessionAbortGeneration = 0;
-	/** Queued user messages whose images are normalized when they are delivered. */
-	private _queuedMessagesWithImages = new WeakSet<AgentMessage>();
 	/** Messages queued to be included with the next user prompt as context ("asides"). */
 	private _pendingNextTurnMessages: CustomMessage[] = [];
 	/** Context-only custom messages queued during a run, flushed once the current turn's tool results are in. */
@@ -786,6 +803,15 @@ export class AgentSession {
 		this._installAgentBoundaryHooks();
 		this._installHiddenDeclarationsProjection();
 		this._installAgentForcedPromptProjection();
+		this.agent.prepareSteering = (messages, model, signal) => this._prepareSteering(messages, model, signal);
+		this.agent.onSteeringChange = ({ kind, messages }) => {
+			if (kind === "restored") {
+				this._steeringMessages = new Map([...promptLabels(messages), ...this._steeringMessages]);
+			} else {
+				for (const message of messages) this._steeringMessages.delete(message);
+			}
+			this._emitQueueUpdate();
+		};
 		this.agent.preparePersistentRequest = (model, context, transcript) =>
 			this._preparePersistentRequest(model, context, transcript);
 
@@ -992,8 +1018,8 @@ export class AgentSession {
 				defaultToolModifiers: this._defaultToolModifiers,
 				steering: queues.steering,
 				followUp: queues.followUp,
-				steeringText: this._steeringMessages,
-				followUpText: this._followUpMessages,
+				steeringText: [...this._steeringMessages.values()],
+				followUpText: [...this._followUpMessages.values()],
 				nextTurn: this._pendingNextTurnMessages,
 				pendingCustom: this._pendingCustomMessages,
 				pendingBash: this._pendingBashMessages,
@@ -1050,23 +1076,11 @@ export class AgentSession {
 		this._restoredWorkingSession = true;
 		this._warnedUnavailableSavedMcpTools = false;
 		this.agent.restoreQueuedMessages(memory);
-		// Snapshot copies have new identities. Only queued inputs need delivery-time processing;
-		// the initial prompt has already been normalized before message_start.
-		for (const queue of [memory.steering, memory.followUp]) {
-			for (const message of queue) {
-				if (
-					message.role === "user" &&
-					typeof message.content !== "string" &&
-					message.content.some((block) => block.type === "image")
-				) {
-					this._queuedMessagesWithImages.add(message);
-				}
-			}
-		}
+		// Snapshot copies have new identities. Bind the display labels to those same queued messages.
+		this._steeringMessages = promptLabels(memory.steering, memory.steeringText);
+		this._followUpMessages = promptLabels(memory.followUp, memory.followUpText);
 		this.agent.steeringMode = memory.steeringMode;
 		this.agent.followUpMode = memory.followUpMode;
-		this._steeringMessages = memory.steeringText;
-		this._followUpMessages = memory.followUpText;
 		this._pendingNextTurnMessages = memory.nextTurn;
 		this._pendingCustomMessages = memory.pendingCustom;
 		this._pendingBashMessages = memory.pendingBash;
@@ -2250,8 +2264,8 @@ export class AgentSession {
 	private _emitQueueUpdate(): void {
 		this._emit({
 			type: "queue_update",
-			steering: [...this.getSteeringMessages()],
-			followUp: [...this.getFollowUpMessages()],
+			steering: this.getSteeringMessages(),
+			followUp: this.getFollowUpMessages(),
 		});
 	}
 
@@ -2370,24 +2384,9 @@ export class AgentSession {
 		// This ensures the UI sees the updated queue state
 		if (event.type === "message_start" && event.message.role === "user") {
 			this._overflowRecoveryAttempted = false;
-			const messageText = contentText(event.message.content, "");
-			// Check steering queue first
-			const steeringIndex = this._steeringMessages.indexOf(messageText);
-			if (steeringIndex !== -1) {
-				this._steeringMessages.splice(steeringIndex, 1);
+			if (this._steeringMessages.delete(event.message) || this._followUpMessages.delete(event.message)) {
 				this._emitQueueUpdate();
-			} else {
-				// Check follow-up queue
-				const followUpIndex = this._followUpMessages.indexOf(messageText);
-				if (followUpIndex !== -1) {
-					this._followUpMessages.splice(followUpIndex, 1);
-					this._emitQueueUpdate();
-				}
-			}
-			// Normalize queued images at delivery, before events and persistence see the message,
-			// so they get the same resize as idle prompts with the current model's limits (#11738).
-			if (this._queuedMessagesWithImages.has(event.message)) {
-				this._queuedMessagesWithImages.delete(event.message);
+				// Live submissions and initial prompts have already been normalized (#11738).
 				if (typeof event.message.content !== "string") {
 					event.message.content = await this._normalizePromptImages(event.message.content);
 				}
@@ -3875,7 +3874,34 @@ export class AgentSession {
 		return requestedContinue ? "auto" : "queued";
 	}
 
-	private async _normalizePromptImages(content: InputContent[]): Promise<InputContent[]> {
+	private async _prepareSteering(
+		messages: readonly UserMessage[],
+		model: Model<Api>,
+		signal?: AbortSignal,
+	): Promise<UserMessage[] | undefined> {
+		const prepared = messages.slice();
+		let hasMedia = false;
+		for (const [index, message] of messages.entries()) {
+			const { content } = message;
+			if (typeof content === "string" || !content.some((part) => part.type !== "text")) continue;
+			hasMedia = true;
+			// Keep the original editable until the transport takes ownership, and reusable on rejection.
+			prepared[index] = { ...message, content: await this._normalizePromptImages(content, model, signal) };
+		}
+		if (!hasMedia) return prepared;
+		// A steer has no separate media projection. If fitting would change the journal copy,
+		// let the regular request path send the fitted input while preserving the original in history.
+		const context = normalizeContext({ messages: prepared });
+		return (await fitContextImagesToRequestLimit(model, context, undefined, signal)) === context
+			? prepared
+			: undefined;
+	}
+
+	private async _normalizePromptImages(
+		content: InputContent[],
+		model = this._limitsModel(),
+		signal?: AbortSignal,
+	): Promise<InputContent[]> {
 		if (!content.some((part) => part.type === "image")) return content;
 		const normalized: InputContent[] = [];
 		const hints: string[] = [];
@@ -3886,7 +3912,8 @@ export class AgentSession {
 			}
 			const processed = await processImage(Buffer.from(part.data, "base64"), part.mimeType, {
 				autoResizeImages: this.settingsManager.getImageAutoResize(),
-				resizeOptions: this._limitsModel()?.inputLimits?.images?.resize,
+				resizeOptions: model?.inputLimits?.images?.resize,
+				signal,
 			});
 			if (!processed.ok) {
 				hints.push(processed.message);
@@ -4166,8 +4193,7 @@ export class AgentSession {
 
 	/**
 	 * Queue a steering message while the agent is running.
-	 * Delivered after the current assistant turn finishes executing its tool calls,
-	 * before the next LLM call.
+	 * Submitted during generation when supported, otherwise delivered after the current tool batch.
 	 * Expands skill commands and prompt templates. Errors on extension commands.
 	 * @param attachments Optional ordered media to include with the message
 	 * @param options Input source; defaults to interactive
@@ -4209,13 +4235,12 @@ export class AgentSession {
 	): Promise<void> {
 		this.workingSessionGate.admitTurn(runner);
 		const queue = behavior === "steer" ? this._steeringMessages : this._followUpMessages;
-		queue.push(text);
 		const message: UserMessage = {
 			role: "user",
 			content: [{ type: "text", text }, ...attachments],
 			timestamp: Date.now(),
 		};
-		if (attachments.some((part) => part.type === "image")) this._queuedMessagesWithImages.add(message);
+		queue.set(message, text);
 		this.agent[behavior](message);
 		this._emitQueueUpdate();
 	}
@@ -4489,8 +4514,8 @@ export class AgentSession {
 		this.workingSessionGate.beforeMutation();
 		const steering = [...this.getSteeringMessages()];
 		const followUp = [...this.getFollowUpMessages()];
-		this._steeringMessages = [];
-		this._followUpMessages = [];
+		this._steeringMessages.clear();
+		this._followUpMessages.clear();
 		this._compactionPrompts = [];
 		if (scope === "user") this.agent.clearQueuedUserMessages();
 		else this.agent.clearAllQueues();
@@ -4500,7 +4525,7 @@ export class AgentSession {
 
 	/** Number of pending messages (includes both steering and follow-up) */
 	get pendingMessageCount(): number {
-		return this._steeringMessages.length + this._followUpMessages.length + this._compactionPrompts.length;
+		return this._steeringMessages.size + this._followUpMessages.size + this._compactionPrompts.length;
 	}
 
 	/** Whether any queued messages, deferred custom messages, or deferred settled turns are waiting. */
@@ -4524,22 +4549,16 @@ export class AgentSession {
 		return this._pendingNextTurnMessages.length > 0;
 	}
 
+	/** Sent to a running response, but not yet committed to the transcript or available for editing. */
+	getSubmittedSteeringPrompts(): QueuedPrompt[] {
+		return userPrompts(this.agent.submittedSteering);
+	}
+
 	/** Editable user input, including attachments and prompts held during manual compaction. */
 	getQueuedUserPrompts(): { steering: QueuedPrompt[]; followUp: QueuedPrompt[] } {
 		const queues = this.agent.getQueuedMessages();
-		const prompts = (messages: AgentMessage[]): QueuedPrompt[] => {
-			const result: QueuedPrompt[] = [];
-			for (const message of messages) {
-				if (message.role !== "user") continue;
-				const { content } = message;
-				const attachments =
-					typeof content === "string" ? undefined : content.filter((part) => part.type !== "text");
-				result.push({ text: contentText(content, ""), ...promptAttachments(attachments) });
-			}
-			return result;
-		};
-		const steering = prompts(queues.steering);
-		const followUp = prompts(queues.followUp);
+		const steering = userPrompts(queues.steering);
+		const followUp = userPrompts(queues.followUp);
 		for (const { behavior, text, options } of this._compactionPrompts) {
 			(behavior === "steer" ? steering : followUp).push({
 				text,
@@ -4551,18 +4570,18 @@ export class AgentSession {
 
 	/** Get pending steering messages (read-only) */
 	getSteeringMessages(): readonly string[] {
-		if (this._compactionPrompts.length === 0) return this._steeringMessages;
+		if (this._compactionPrompts.length === 0) return [...this._steeringMessages.values()];
 		return [
-			...this._steeringMessages,
+			...this._steeringMessages.values(),
 			...this._compactionPrompts.filter((entry) => entry.behavior === "steer").map((entry) => entry.text),
 		];
 	}
 
 	/** Get pending follow-up messages (read-only) */
 	getFollowUpMessages(): readonly string[] {
-		if (this._compactionPrompts.length === 0) return this._followUpMessages;
+		if (this._compactionPrompts.length === 0) return [...this._followUpMessages.values()];
 		return [
-			...this._followUpMessages,
+			...this._followUpMessages.values(),
 			...this._compactionPrompts.filter((entry) => entry.behavior === "followUp").map((entry) => entry.text),
 		];
 	}

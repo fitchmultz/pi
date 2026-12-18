@@ -277,6 +277,38 @@ describe("AI telemetry", () => {
 		]);
 	});
 
+	it("counts every response in a steered request once without changing each message's usage", async () => {
+		const telemetry = new InMemoryTelemetryContext();
+		const { models, streamEvents } = setup();
+		const first = message();
+		const next = message();
+		streamEvents.splice(
+			1,
+			0,
+			{ type: "steered", message: first, input: [], partial: next },
+			{ type: "steered", message: next, input: [], partial: message() },
+		);
+		await telemetry.startSpan({ name: "caller" }, (span) =>
+			models.completeSimple(model, { messages: [] }, { telemetry: span }),
+		);
+		await settled(telemetry);
+		expect(telemetry.getSpans()[1].attributes).toMatchObject({
+			"usage.input": 33,
+			"usage.output": 66,
+			"usage.cache_read": 99,
+			"usage.cache_write": 132,
+			"cost.total": 3,
+		});
+		expect(
+			telemetry
+				.getMetrics()
+				.filter(({ kind }) => kind === "counter")
+				.map(({ value }) => value),
+		).toEqual([33, 66, 99, 132, 3]);
+		expect(first.usage).toEqual(message().usage);
+		expect(next.usage).toEqual(message().usage);
+	});
+
 	it("supports a tracing-only span without metric capabilities", async () => {
 		const adapter = new InMemoryTelemetryContext();
 		const { models } = setup();

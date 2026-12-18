@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { AssistantMessage } from "../src/types.ts";
 import { AssistantMessageEventStream, EventStream } from "../src/utils/event-stream.ts";
 
@@ -118,6 +118,24 @@ function message(timestamp: number, durationMs?: number): AssistantMessage {
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 describe("AssistantMessageEventStream timing", () => {
+	it("times each steered response from its own start", async () => {
+		const clock = vi.spyOn(performance, "now").mockReturnValue(100);
+		try {
+			const stream = new AssistantMessageEventStream();
+			const parent = message(Date.now());
+			stream.push({ type: "start", partial: parent });
+			clock.mockReturnValue(120);
+			const child = message(Date.now());
+			stream.push({ type: "steered", message: parent, input: [], partial: child });
+			clock.mockReturnValue(150);
+			stream.push({ type: "done", reason: "stop", message: child });
+			expect(parent.durationMs).toBe(20);
+			expect((await stream.result()).durationMs).toBe(30);
+		} finally {
+			clock.mockRestore();
+		}
+	});
+
 	it("sets durationMs on the final done or error message of a response it saw start", async () => {
 		const done = new AssistantMessageEventStream();
 		const answer = message(Date.now());
