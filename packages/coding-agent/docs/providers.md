@@ -247,6 +247,14 @@ Select [Gemini Helium](https://aistudio.google.com/docs/latest-model) with `pi -
 
 Helium defaults to Interactions. Use [`/google-api`](models-configuration.md#switch-the-google-api-during-an-outage) to check the current selection or switch to GenerateContent. Both APIs use the configured `google` provider. For [Cloudflare AI Gateway](https://developers.cloudflare.com/ai-gateway/usage/providers/google-ai-studio/), keep the same model ID and set `providers.google.baseUrl` in `models.json` to the gateway's `/google-ai-studio/v1beta` endpoint with gateway credentials in `headers`.
 
+#### Resumable Gemini requests
+
+Pi streams in the foreground by default. If the connection drops, Pi can continue from a [checkpoint](https://aistudio.google.com/docs/long-decode#streaming) when no newer output has arrived, or recover a missing ending from a matching stored interaction.
+
+Keep normal streaming for everyday coding. For an expensive answer, run `/gemini-resumable on` or start Pi with `--gemini-resumable`, then turn it off afterward. Pi never switches modes based on duration. Google [runs the request in the background](https://aistudio.google.com/docs/background-execution), so updates can arrive less often. If the connection drops, Pi automatically reconnects or retrieves the result when possible. Otherwise, configured retries apply. Stopping a request never retries it.
+
+This applies only to stored Gemini Helium and Gemini 4+ requests on the `google` provider's Interactions API. It does not switch models or APIs. Use `/gemini-resumable status` to check the session setting, `/gemini-resumable off` to turn it off, or `/gemini-resumable` to toggle it.
+
 ### Google Vertex AI
 
 Use a Google Cloud API key:

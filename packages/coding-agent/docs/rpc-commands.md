@@ -35,7 +35,7 @@ With images:
 {"type": "prompt", "message": "New instruction", "streamingBehavior": "steer"}
 ```
 
-- `"steer"`: Queue the message while the agent is running. It is delivered after the current assistant turn finishes executing its tool calls, before the next LLM call.
+- `"steer"`: [Redirect the active task](#steer).
 - `"followUp"`: Wait until the agent finishes. Message is delivered only when agent stops.
 
 If the agent is streaming and no `streamingBehavior` is specified, the command returns an error.
@@ -57,7 +57,7 @@ The `images` field is optional. Each image uses `ImageContent` format: `{"type":
 
 ### steer
 
-Queue a steering message while the agent is running. It is delivered after the current assistant turn finishes executing its tool calls, before the next LLM call. Skill commands and prompt templates are expanded. Extension commands are not allowed (use `prompt` instead).
+Queue a message to [redirect the active task](usage.md#change-direction). On supported GPT-6 WebSockets, it can take effect while the model is answering. Otherwise it guides the next response after the current tool calls finish. Skill commands and prompt templates are expanded. Extension commands are not allowed (use `prompt` instead).
 
 ```json
 {"type": "steer", "message": "Stop and do this instead"}
@@ -118,7 +118,7 @@ Response:
 
 ### clear_queue
 
-Clear both the steering and follow-up queues, including queued custom messages. The response contains only the prompt text. Unlike [Alt+Up](usage.md#change-direction) in the editor, this also removes queued background completions.
+Clear both the steering and follow-up queues, including queued custom messages. This cannot withdraw steering already sent to the provider. The response contains only the prompt text. Unlike [Alt+Up](usage.md#change-direction) in the editor, this also removes queued background completions.
 
 ```json
 {"type": "clear_queue"}
@@ -363,8 +363,8 @@ Control how steering messages (from `steer`) are delivered.
 ```
 
 Modes:
-- `"all"`: Deliver all steering messages after the current assistant turn finishes executing its tool calls
-- `"one-at-a-time"`: Deliver one steering message per completed assistant turn (default)
+- `"all"`: Deliver all queued steering messages together
+- `"one-at-a-time"`: Deliver one queued steering message per response (default)
 
 Response:
 ```json

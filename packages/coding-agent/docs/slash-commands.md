@@ -12,6 +12,7 @@ Extensions, prompt templates, and skills can add commands. The command menu in P
 | `/compact-view [on\|off\|hybrid\|toggle]` | Cycle compact view off → on → hybrid → off without an argument; otherwise select a mode or use binary `toggle` (hybrid → off) |
 | `/cv [on\|off\|hybrid\|toggle]` | Alias for `/compact-view` |
 | `/model [provider/model]` | Select a model |
+| `/gemini-resumable [on\|off\|status]` | Toggle or check [resumable Gemini requests](providers.md#resumable-gemini-requests) for this session |
 | `/thinking [level]` | Set the thinking level |
 | `/scoped-models` | Configure the models used by interactive cycling |
 | `/login [provider]` | Add provider authentication |

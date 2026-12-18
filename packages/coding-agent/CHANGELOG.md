@@ -14,6 +14,8 @@
 
 ### Added
 
+- [Steer an answer in progress](docs/usage.md#change-direction) with `Enter`, the SDK or RPC on GPT-6 Responses WebSockets through OpenAI API keys or Cloudflare AI Gateway.
+- [Switch Gemini 4 models](docs/models.md#select-a-model) on Interactions without resending matching stored history. For long answers, [`/gemini-resumable on`](docs/providers.md#resumable-gemini-requests) or `--gemini-resumable` lets this session reconnect to Google's running request.
 - Attach [PDFs and Office files](docs/usage.md#ask-about-documents) with `@file` or `read`. On supported Gemini models, `offset` and `limit` select pages or slides.
 - Attach [video](docs/usage.md#ask-about-video) with `@file`, `read` or SDK and RPC `attachments`. Local clips stay on disk and the selected model handles them directly.
 - Send [audio](docs/usage.md#ask-about-audio) with CLI `@file`, `read` or SDK and RPC `attachments`. Check `pi --list-models` for audio support.
