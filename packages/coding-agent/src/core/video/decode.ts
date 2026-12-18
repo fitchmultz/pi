@@ -67,7 +67,8 @@ const MiB = 1024 * 1024;
 // https://developers.openai.com/api/docs/guides/tools-video-understanding
 export const clientVideoAudioBudget = 64 * MiB;
 const mediaItemLimit = 50 * MiB;
-// Bound each ffmpeg slice decode to 30 seconds.
+// Keep the existing 30 s recovery deadline: a stalled probe or decode can emit no bytes
+// and never hit maxBuffer. Kill it so Astra can retry with a shorter interval.
 const decodeTimeoutMs = 30_000;
 // DCI 8K frames are at most 8192 pixels wide.
 const maxFrameDimension = 8192;
@@ -90,7 +91,7 @@ const demuxerOptions = [
 
 type ReadParameters = Static<typeof readParameters>;
 type Crop = NonNullable<NonNullable<ReadParameters["frames"]>["crop"]>;
-export type ClientVideoReference = VideoFile & { videoId: string; fps?: number };
+export type ClientVideoReference = VideoFile & { videoId: string; fpsOverride?: number };
 type VideoProbe = {
 	metadata: OpenAIClientVideoMetadata;
 	containerStart: number;
@@ -157,9 +158,9 @@ async function decode(
 }
 
 /** Stable across replays, without sending the source path to the model. */
-export function clientVideoId({ path, size, mtimeMs }: VideoFile, fps?: number): string {
+export function clientVideoId({ path, size, mtimeMs }: VideoFile, fpsOverride?: number): string {
 	const digest = createHash("sha256")
-		.update(JSON.stringify([path, size, mtimeMs, fps]))
+		.update(JSON.stringify([path, size, mtimeMs, fpsOverride]))
 		.digest("hex")
 		.slice(0, 32);
 	return `video_${digest}`;
@@ -188,7 +189,7 @@ const rate = (value: unknown): number | undefined => {
 export async function probeClientVideo(
 	path: string | VideoFile,
 	signal: AbortSignal | undefined,
-	fps?: number,
+	fpsOverride?: number,
 	videoId?: string,
 ): Promise<ClientVideoSource> {
 	signal?.throwIfAborted();
@@ -218,7 +219,7 @@ export async function probeClientVideo(
 	}
 	const probe = readProbe(result);
 	await assertSameClientVideo(source);
-	return { ...source, ...probe, videoId: videoId ?? clientVideoId(source, fps), fps };
+	return { ...source, ...probe, videoId: videoId ?? clientVideoId(source, fpsOverride), fpsOverride };
 }
 
 const isVideoStream = (stream: Record<string, unknown>): boolean =>
@@ -231,40 +232,32 @@ function readProbe(result: unknown): VideoProbe {
 			? result.streams.filter(Guard.IsObjectNotArray)
 			: [];
 	const video = streams.find(isVideoStream) ?? {};
+	const audio = streams.find((stream) => stream.codec_type === "audio");
 	const format = Guard.IsObjectNotArray(result) && Guard.IsObjectNotArray(result.format) ? result.format : {};
 	const start = Number(format.start_time);
 	const containerStart = Number.isFinite(start) ? start : 0;
-	const offset = Number(video.start_time) - containerStart;
-	const videoStart = Number.isFinite(offset) ? offset : 0;
+	// Stream durations exclude leading gaps. Compare the ends of the two tracks we decode
+	// on the container timeline, using the container duration only for missing durations.
+	const timeline = (stream: Record<string, unknown>) => {
+		const offset = Number(stream.start_time) - containerStart;
+		const begin = Number.isFinite(offset) ? offset : 0;
+		const length = positive(stream.duration);
+		return { begin, end: length === undefined ? (positive(format.duration) ?? 0) : begin + length };
+	};
+	const { begin: videoStart, end: videoEnd } = timeline(video);
+	const duration = audio ? Math.max(videoEnd, timeline(audio).end) : videoEnd;
+	const width = positive(video.width);
+	const height = positive(video.height);
+	const fps = rate(video.avg_frame_rate) ?? rate(video.r_frame_rate);
+	if (width === undefined || height === undefined || fps === undefined || duration <= 0) {
+		throw new Error("The file has no readable video stream with a known duration and frame rate.");
+	}
 	return {
 		containerStart,
 		videoStart,
 		videoTick: rate(video.time_base) ?? 1e-6,
-		metadata: readVideoMetadata(
-			video,
-			videoStart,
-			format.duration,
-			streams.some((stream) => stream.codec_type === "audio"),
-		),
+		metadata: { duration_seconds: duration, width, height, source_fps: fps, has_audio: audio !== undefined },
 	};
-}
-
-function readVideoMetadata(
-	video: Record<string, unknown>,
-	videoStart: number,
-	containerDuration: unknown,
-	hasAudio: boolean,
-): OpenAIClientVideoMetadata {
-	const width = positive(video.width);
-	const height = positive(video.height);
-	const fps = rate(video.avg_frame_rate) ?? rate(video.r_frame_rate);
-	// Reads are container-relative, but the stream duration excludes any leading audio.
-	const streamDuration = positive(video.duration);
-	const duration = streamDuration === undefined ? positive(containerDuration) : streamDuration + videoStart;
-	if (width === undefined || height === undefined || fps === undefined || duration === undefined) {
-		throw new Error("The file has no readable video stream with a known duration and frame rate.");
-	}
-	return { duration_seconds: duration, width, height, source_fps: fps, has_audio: hasAudio };
 }
 
 const base64Size = (bytes: number): number => 4 * Math.ceil(bytes / 3);
@@ -277,6 +270,7 @@ function checkClientVideoMediaSize(
 	firstFrame = false,
 ): number {
 	const bytes = mediaPrefixes[kind].length + base64Size(rawBytes);
+	// OpenAI's 50 MiB limit counts PNG bytes before base64, but the entire encoded audio data URL.
 	if (bytes > budget || (kind === "image" ? rawBytes > mediaItemLimit : bytes > mediaItemLimit)) {
 		throw firstFrame ? new FrameOverflow() : new Error(shortSlice);
 	}
@@ -398,7 +392,7 @@ function timelineFilters(
 function framePlan(params: ReadParameters, source: ClientVideoSource, duration: number): FramePlan {
 	const { metadata } = source;
 	const { crop, size, fps: automaticFps } = params.frames ?? {};
-	const fps = source.fps ?? automaticFps;
+	const fps = source.fpsOverride ?? automaticFps;
 	const output = size ?? crop ?? metadata;
 	const maxFrames = Math.min(
 		frameLimit(metadata, duration, metadata.source_fps),
@@ -452,7 +446,8 @@ async function readAudio(
 			"0:a:0",
 			"-vn",
 			"-af",
-			`atrim=start=0:end=${seconds.toFixed(9)},aresample=${audioRate},atrim=end_sample=${samples},apad=whole_len=${minAudioSamples}`,
+			// Raw PCM drops timestamps. Fill silence from the requested seek point to the first sample.
+			`atrim=start=0:end=${seconds.toFixed(9)},aresample=${audioRate}:first_pts=0,atrim=end_sample=${samples},apad=whole_len=${minAudioSamples}`,
 			"-ac",
 			String(audioChannels),
 			"-f",

@@ -48,6 +48,66 @@ describe.runIf(installed)("local Astra decoding", () => {
 	});
 	afterAll(() => rmSync(folder, { recursive: true, force: true }));
 
+	async function delayedSoundtrack(name: string) {
+		const path = join(folder, name);
+		// Picture spans [0, 5), while the uncompressed tone spans [2, 8).
+		ffmpeg([
+			"-f",
+			"lavfi",
+			"-i",
+			"color=blue:s=80x48:r=2:d=5",
+			"-itsoffset",
+			"2",
+			"-f",
+			"lavfi",
+			"-i",
+			"sine=f=440:r=24000:d=6",
+			"-c:v",
+			"mpeg4",
+			"-c:a",
+			"pcm_s16le",
+			path,
+		]);
+		return probeClientVideo(path, undefined);
+	}
+
+	it("keeps delayed audio aligned with the frames, including after a seek", async () => {
+		const source = await delayedSoundtrack("late.mov");
+		for (const start_seconds of [0, 1.5]) {
+			const read = await readClientVideo(
+				source,
+				{ ...interval, video_id: source.videoId, start_seconds, end_seconds: 4 },
+				budget,
+				undefined,
+			);
+			assert(read?.output.audio);
+			expect(read.output.audio.start_seconds).toBe(start_seconds);
+			expect(read.output.frames[0].timestamp_seconds).toBe(start_seconds);
+			const pcm = unpack(read.output.audio.audio_url).subarray(44);
+			const onset = (2 - start_seconds) * 24000 * 4;
+			expect(pcm.subarray(0, onset).some(Boolean)).toBe(false);
+			expect(pcm.subarray(onset, onset + 96).some(Boolean)).toBe(true);
+			expect(pcm.length).toBe((4 - start_seconds) * 24000 * 4);
+		}
+	});
+
+	it("reads narration past the end of the video track", async () => {
+		const source = await delayedSoundtrack("narration.mov");
+		expect(source.metadata.duration_seconds).toBe(8);
+		const read = await readClientVideo(
+			source,
+			{ video_id: source.videoId, start_seconds: 5.5, end_seconds: 9, modalities: ["audio"] },
+			budget,
+			undefined,
+		);
+		assert(read?.output.audio);
+		expect(read.output.frames).toEqual([]);
+		expect(read.output.audio.start_seconds).toBe(5.5);
+		const pcm = unpack(read.output.audio.audio_url).subarray(44);
+		expect(pcm.length).toBe(2.5 * 24000 * 4);
+		expect(pcm.subarray(-96).some(Boolean)).toBe(true);
+	});
+
 	it("reads the requested interval, crops before resizing, and pads only after the audio cutoff", async () => {
 		const path = join(folder, "test clip.mp4");
 		ffmpeg([
