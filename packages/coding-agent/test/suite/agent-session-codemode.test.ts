@@ -1648,7 +1648,9 @@ describe("codemode options and store", () => {
 		expect(results).toHaveLength(2);
 		expect(results.filter((entry) => !entry.isError)).toHaveLength(1);
 		expect(results.filter((entry) => entry.isError)).toHaveLength(1);
-		const failure = resultText(results.find((entry) => entry.isError)!);
+		const failed = results.find((entry) => entry.isError)!;
+		expect(failed.details).toMatchObject({ errorPreview: expect.stringMatching(/^store is full: 600015\/1048576/) });
+		const failure = resultText(failed);
 		expect(failure).toContain("store is full: 600015/1048576 UTF-16 code units used");
 		expect(failure).toContain(
 			"Store writes were not saved. Do not repeat completed tool effects; retry only the store changes.",

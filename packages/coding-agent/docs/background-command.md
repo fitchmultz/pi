@@ -25,7 +25,7 @@ Use it for long tests, builds and watches; do not add `&` or repeatedly poll for
 | `activeOnly` | Status lists only: include starting/running jobs; default `false` |
 | `offset` | Nonnegative integer offset after filtering; default `0` |
 
-The model's `start` receipt includes the job ID and `logFile` without repeating the command. The expanded card, `codemode` result and status by ID still include the full command.
+The model's `start` receipt includes the job ID and `logFile` without repeating the command. The expanded card, `codemode` result and status by ID still include the full command. In `codemode`, `tools.background_command(args)` returns that JSON text; parse it with `JSON.parse(...)` to read fields.
 
 Status with an ID returns a readable output tail capped at 16KB/100 lines. Without an ID, it lists at most 20 jobs newest first, with `total` and `nextOffset`. Read the returned absolute `logFile` for full output. Status is a snapshot, not a wait.
 

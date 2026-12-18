@@ -16,7 +16,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxToolCall, getCurrentTools, type TranscriptContext } from "@earendil-works/pi-ai";
 import { getModel } from "@earendil-works/pi-ai/compat";
 import lockfile from "proper-lockfile";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -1335,12 +1335,20 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 	it("preserves the complete start record for scripts (PIF-360)", async () => {
 		const h = await codemodeHarness();
 		const { command } = held(h);
+		let declaredDescription: string | undefined;
 		const code = `const job = JSON.parse(await tools.background_command(${JSON.stringify({ action: "start", command })})); return job.command;`;
 		h.setResponses([
-			fauxAssistantMessage(fauxToolCall("codemode", { code }), { stopReason: "toolUse" }),
+			(context: TranscriptContext) => {
+				declaredDescription = getCurrentTools(context.messages).find(
+					(tool) => tool.name === "background_command",
+				)?.description;
+				return fauxAssistantMessage(fauxToolCall("codemode", { code }), { stopReason: "toolUse" });
+			},
 			fauxAssistantMessage("Launched"),
 		]);
 		await h.session.prompt("Start");
+		// PIF-400: native tool declaration tells scripts to parse the JSON text result.
+		expect(declaredDescription).toContain("JSON.parse(await tools.background_command(args))");
 		expect(getMessageText(getToolResult(h, "codemode"))).toContain(command);
 	});
 	it("acknowledges just the job shown by codemode, including on resume", async () => {

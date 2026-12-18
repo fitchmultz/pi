@@ -147,12 +147,14 @@
 - Fixed text print mode losing the final reply or error after a context-only message or failed overflow recovery.
 - Background Codemode completions now commit and steer an ongoing wake-up turn without waiting for its answer. One-shot print and JSON runs explain that exit cancels unfinished scripts.
 - Fixed mismatched call IDs after a Codemode timeout and missing terminal diagnostics in long nested errors. Store commit failures now report the largest current keys and attempted write size.
+- Failed `codemode` cards now show the script error before nested calls, so compact view no longer shows a successful call in place of the failure (PIF-400).
 - `ls` stops checking entries on cancellation and releases abort listeners when a directory cannot be listed (PIF-383).
 - `tool_search` shows how to call tools through `codemode` when their direct declarations are hidden (PIF-384).
 - `read` gives direct calls and scripts the same shell-quoted path for recovering oversized lines after `change_dir` (PIF-385).
 - `grep` respects ignore files with positive globs and recommends `rg -U` for multiline patterns (PIF-386).
 - `read` rejects zero, negative, and fractional offsets and limits instead of suggesting invalid continuation offsets (PIF-387).
 - `background_command` explains on `action` that `status` without an ID lists jobs (PIF-388).
+- `background_command` documents that `codemode` returns JSON text to parse with `JSON.parse()` (PIF-400).
 - Separated compaction retention cut-point sizing (`estimateContentTokens()` for visible conversation against `keepRecentTokens`) from full replay-signature context accounting (`estimateTokens()` with a 4x replay ceiling in `findCutPoint()` / `findProjectedCutPoint()`), so ordinary encrypted reasoning signatures no longer starve retained conversation history while pathological reasoning-heavy tails still trigger compaction and context-budget checks.
 - `grep` keeps the first match in view on long lines. `read` no longer prompts for an empty page after a final newline.
 - `grep`, `find`, and `ls` no longer suggest increasing the result count when the byte limit already cuts the output short.

@@ -143,6 +143,8 @@ export interface CodemodeNestedCall {
 
 export interface CodemodeToolDetails {
 	calls: CodemodeNestedCall[];
+	/** Bounded first line of the script failure, independent of printed or truncated output. */
+	errorPreview?: string;
 	/** Set on the receipt of a background script: the run whose completion carries the result. */
 	background?: { runId: string };
 	/** Temp file with the full text output, when the output was truncated. */

@@ -45,7 +45,7 @@ import {
 import { createNodePiImages } from "@earendil-works/pi-durable/images/pi-images/node";
 import { getCodemodeWorkerSpecifier, getQuickJSWasmPath } from "../../config.ts";
 import type { ExtensionToolContext, PendingNamespace, ToolNamespace } from "../../core/extensions/types.ts";
-import { previewNestedError } from "../../core/nested-tool-calls.ts";
+import { NESTED_CALL_LIMITS, previewNestedError } from "../../core/nested-tool-calls.ts";
 import type { SessionEntry } from "../../core/session-manager.ts";
 import { allowsToolCaller } from "../../core/tool-callers.ts";
 import {
@@ -287,6 +287,10 @@ const MODEL_TYPES: ReadonlySet<string> = new Set<ModelType>(["chat", "image", "c
 
 function truncateText(text: string, maxChars: number): string {
 	return text.length > maxChars ? `${sliceHead(text, maxChars - 3)}...` : text;
+}
+
+function previewScriptError(error: string): string {
+	return truncateText(error.split("\n", 1)[0], NESTED_CALL_LIMITS.maxErrorChars);
 }
 
 function previewArgs(args: unknown): string {
@@ -861,6 +865,7 @@ function formatCommitFailure(
 	);
 	return {
 		...result,
+		details: { ...result.details, errorPreview: result.details.errorPreview ?? previewScriptError(message) },
 		content: [
 			...content,
 			{
@@ -1072,7 +1077,7 @@ function startScript(
 					{ type: "text", text: `Script failed\nWall time ${waited} seconds\nOutput:\n` },
 					{ type: "text", text: `Script error:\n${error}\n\nThe script did not start.` },
 				],
-				details: snapshot(),
+				details: { ...snapshot(), errorPreview: previewScriptError(error) },
 				isError: true,
 			};
 		}
@@ -1172,7 +1177,12 @@ function startScript(
 			if (result.value !== undefined) scriptOutput.push({ type: "text", text: valueText(result.value) });
 		}
 		const items = formatOutput(scriptOutput);
-		if (!result.ok) items.push({ type: "text", text: `Script error:\n${formatError(result, calls)}` });
+		const details = snapshot();
+		if (!result.ok) {
+			const error = formatError(result, calls);
+			details.errorPreview = previewScriptError(error);
+			items.push({ type: "text", text: `Script error:\n${error}` });
+		}
 		if (generatedImages > 0 && !items.some((item) => item.type === "image")) {
 			items.push({
 				type: "text",
@@ -1191,7 +1201,6 @@ function startScript(
 			: truncated.items;
 		const wallTime = ((performance.now() - startedAt) / 1000).toFixed(1);
 		const header = `${result.ok ? "Script completed" : "Script failed"}\nWall time ${wallTime} seconds\nOutput:\n`;
-		const details = snapshot();
 		if (result.ok && !signal?.aborted && finalStatuses) {
 			for (const block of output) {
 				if (block.type !== "text") continue;

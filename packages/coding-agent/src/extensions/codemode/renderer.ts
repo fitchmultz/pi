@@ -140,12 +140,6 @@ export const codemodeRenderers: Pick<
 		const timerText = toolTimerText(context, options.isPartial);
 		const component = (context.lastComponent as Container | undefined) ?? new Container();
 		component.clear();
-		const block = callsBlock(result.details?.calls ?? [], options.expanded, theme, context.keyHint);
-		if (block) {
-			component.addChild(new Spacer(1));
-			component.addChild(new Text(block, 0, 0));
-		}
-
 		// Drop the "Script completed\nWall time ...\nOutput:\n" header. Rejected input (invalid options)
 		// has no header.
 		const [first, ...rest] = result.content;
@@ -153,6 +147,27 @@ export const codemodeRenderers: Pick<
 		const output = options.isPartial
 			? ""
 			: getTextOutput({ ...result, content: hasHeader ? rest : result.content }, context.showImages).trim();
+		// Compact view keeps just the first result row. The script may have caught a nested error.
+		if (context.isError && !options.isPartial && !options.expanded && hasHeader) {
+			const reason = getTextOutput(
+				{ content: [{ type: "text", text: result.details?.errorPreview }] },
+				false,
+			).trim();
+			component.addChild(new Spacer(1));
+			component.addChild(
+				new VisualLinePreview({
+					text: theme.fg("error", `✗ ${replaceTabs(reason) || "Script failed"}`),
+					maxVisualLines: 1,
+					keep: "start",
+				}),
+			);
+		}
+		const block = callsBlock(result.details?.calls ?? [], options.expanded, theme, context.keyHint);
+		if (block) {
+			component.addChild(new Spacer(1));
+			component.addChild(new Text(block, 0, 0));
+		}
+
 		appendToolOutputPreview(component, output, {
 			expanded: options.expanded,
 			isError: context.isError,
