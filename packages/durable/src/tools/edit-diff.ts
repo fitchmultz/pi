@@ -178,14 +178,14 @@ function countOccurrences(content: string, text: string): number {
 }
 
 function scanUpToTwoMatches(content: string, match: TextMatch, fromIndex: number): void {
-	for (
-		let i = content.indexOf(match.text, fromIndex);
-		i !== -1 && match.occurrences < 2;
-		i = content.indexOf(match.text, i + match.text.length)
-	) {
+	let cursor = fromIndex;
+	while (match.occurrences < 2) {
+		const i = content.indexOf(match.text, cursor);
+		if (i === -1) return;
 		if (match.index === -1) match.index = i;
 		match.occurrences++;
-		match.next = i + match.text.length;
+		cursor = i + match.text.length;
+		match.next = cursor;
 	}
 }
 

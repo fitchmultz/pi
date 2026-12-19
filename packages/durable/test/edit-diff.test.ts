@@ -106,9 +106,10 @@ describe("fuzzy edit matching", () => {
 			oldText: `item${1000 + index}`,
 			newText: `next${1000 + index}`,
 		}));
-		const repeatedItems = `${manyDuplicates.map((edit) => edit.oldText).join(" ")} `.repeat(4);
+		const repeatedItems =
+			`${manyDuplicates.map((edit) => edit.oldText).join(" ")} `.repeat(2) + "x".repeat(4 * 1024 * 1024);
 		expect(() => applyEditsToNormalizedContent(repeatedItems, manyDuplicates, "items.txt")).toThrow(
-			"Found 4 occurrences of edits[0] in items.txt.",
+			"Found 2 occurrences of edits[0] in items.txt.",
 		);
 	});
 });
