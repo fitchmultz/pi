@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Model } from "@earendil-works/pi-ai";
 import type { ScrollViewScrollbar, TerminalCapabilities, WheelScrollLines } from "@earendil-works/pi-tui";
@@ -614,7 +615,7 @@ export class SettingsManager {
 		const project = this.getProjectSettings();
 		const merged = deepMergeSettings(global, project);
 		for (const field of ["packages", "extensions", "skills", "prompts", "themes"] as const) {
-			if (JSON.stringify(this.settings[field]) === JSON.stringify(merged[field])) continue;
+			if (isDeepStrictEqual(this.settings[field], merged[field])) continue;
 			(global as Record<string, unknown>)[field] = structuredClone(this.settings[field]);
 			delete project[field];
 		}

@@ -51,6 +51,8 @@ type ProxySerializableStreamOptions = Pick<
 	| "samplingParams"
 	| "maxTokens"
 	| "reasoning"
+	| "persistent"
+	| "renewPersistentDeadline"
 	| "cacheRetention"
 	| "sessionId"
 	| "disableContinuation"
@@ -95,6 +97,8 @@ function buildProxyRequestOptions(options: ProxyStreamOptions): ProxySerializabl
 		samplingParams: options.samplingParams,
 		maxTokens: options.maxTokens,
 		reasoning: options.reasoning,
+		persistent: options.persistent,
+		renewPersistentDeadline: options.renewPersistentDeadline,
 		cacheRetention: options.cacheRetention,
 		sessionId: options.sessionId,
 		disableContinuation: options.disableContinuation,

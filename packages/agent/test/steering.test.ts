@@ -245,6 +245,42 @@ describe("Agent steering on the Responses transport", () => {
 		]);
 	});
 
+	it.each(["message_start", "message_end"] as const)(
+		"restores only unjournaled corrections if the first correction's %s listener fails",
+		async (failure) => {
+			agent.steeringMode = "all";
+			const first = user("first");
+			const second = user("second");
+			agent.prepareSteering = async (batch) => batch.map((message) => user(`prepared ${message.content}`));
+			agent.subscribe((event) => {
+				if (event.type === failure && event.message.role === "user" && event.message.content === "prepared first")
+					throw new Error("listener failed");
+			});
+			sockets.onSend((socket) => {
+				socket.emitMessage({ type: "response.steer.accepted", steer });
+				socket.emitMessage({
+					type: "response.completed",
+					response: { id: "parent", status: "completed", output: [] },
+				});
+				emitSimpleReply(socket, "child", "msg", "Done");
+			});
+			agent.streamFunction = (model, context, options) => {
+				agent.steer(first);
+				agent.steer(second);
+				return streamSimple(model, context, options);
+			};
+			await agent.prompt("start");
+			expect(agent.state.errorMessage).toBe("listener failed");
+			expect(agent.state.messages.filter((m) => m.role === "user").slice(1)).toEqual(
+				failure === "message_end" ? [user("prepared first")] : [],
+			);
+			const pending = agent.getQueuedMessages().steering;
+			expect(pending).toEqual(failure === "message_end" ? [second] : [first, second]);
+			expect(pending.at(-1)).toBe(second);
+			expect(agent.submittedSteering).toEqual([]);
+		},
+	);
+
 	it("restores every unjournaled correction in order if a parent message_end listener fails", async () => {
 		const first = user("first");
 		const second = user("same");

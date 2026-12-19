@@ -98,6 +98,20 @@ export const OPENAI_RESPONSES_TOOL_CALL_PROVIDERS: ReadonlySet<string> = new Set
 
 export type PersistentRoute = "hosted" | "disabled" | "update";
 
+/** Resolve the clock and its declarations before the adapter projects the transcript. */
+export function prepareResponsesOptions<T extends StreamOptions & PersistentOptions>(
+	options: T | undefined,
+	context: TranscriptContext,
+	signIn: boolean,
+): T | undefined {
+	if (!options?.preparePersistent || options.cacheWarm) return options;
+	return {
+		...options,
+		preparePersistent: undefined,
+		renewPersistentDeadline: options.preparePersistent(signIn, context),
+	};
+}
+
 /** A hosted clock belongs to the entire public Responses window, including compaction.
  * Sign in with ChatGPT rejects both hosted clocks and configuration_update.
  */

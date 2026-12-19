@@ -238,7 +238,10 @@ export class Agent {
 	private readonly steeringQueue: PendingMessageQueue;
 	private readonly followUpQueue: PendingMessageQueue;
 	private steeringWakeup?: AbortController;
-	private readonly submissions = new Map<UserMessage[], { queued: UserMessage[]; prepared: UserMessage[] }>();
+	private readonly submissions = new Map<
+		UserMessage[],
+		{ queued: UserMessage[]; prepared: UserMessage[]; committed: number }
+	>();
 
 	/** Whether the current hooks allow new input to inherit this request's context and payload unchanged. */
 	canSteer?: () => boolean;
@@ -393,7 +396,7 @@ export class Agent {
 
 	/** Sent but not yet committed steering is no longer editable. */
 	get submittedSteering(): readonly UserMessage[] {
-		return [...this.submissions.values()].flatMap(({ queued }) => queued);
+		return [...this.submissions.values()].flatMap(({ queued, committed }) => queued.slice(committed));
 	}
 
 	/** Queue a correction for the active response if supported, otherwise for the next turn. */
@@ -688,15 +691,11 @@ export class Agent {
 						if (this.submissions.delete(input)) this.restoreSteering(queued);
 					};
 					if (!this.steeringQueue.submit(queued, () => send(input, restore))) return;
-					this.submissions.set(input, { queued, prepared });
+					this.submissions.set(input, { queued, prepared, committed: 0 });
 					this.onSteeringChange?.({ kind: "sent", messages: queued });
 				},
 			},
-			commit: (input) => {
-				const { prepared } = this.submissions.get(input)!;
-				this.submissions.delete(input);
-				return prepared;
-			},
+			commit: (input) => this.submissions.get(input)!.prepared,
 		};
 	};
 
@@ -781,6 +780,14 @@ export class Agent {
 			case "message_end":
 				this._state.streamingMessage = undefined;
 				this._state.messages.push(event.message);
+				// Successors can already be streaming. Acknowledge just this correction before listeners run.
+				if (event.message.role === "user" && this.submissions.size) {
+					const [input, batch] = this.submissions.entries().next().value!;
+					if (batch.prepared[batch.committed] === event.message) {
+						batch.committed++;
+						if (batch.committed === batch.prepared.length) this.submissions.delete(input);
+					}
+				}
 				if (event.message.role === "assistant" && this.activeRun && this.submissions.size === 0)
 					this.activeRun.hasPendingPersistentRequest = false;
 				break;

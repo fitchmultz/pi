@@ -1,4 +1,4 @@
-import { setKeybindings } from "@earendil-works/pi-tui";
+import { getKeybindings, setKeybindings } from "@earendil-works/pi-tui";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { KeybindingsManager } from "../src/core/keybindings.ts";
 import { initTheme } from "../src/core/theme/theme.ts";
@@ -11,7 +11,9 @@ describe("thinking selector", () => {
 	});
 
 	beforeEach(() => {
+		const previous = getKeybindings();
 		setKeybindings(new KeybindingsManager());
+		return () => setKeybindings(previous);
 	});
 
 	it("keeps the current thinking level marked while browsing", () => {

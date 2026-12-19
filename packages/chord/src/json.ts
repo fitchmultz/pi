@@ -94,19 +94,14 @@ function defineData(target: object, key: PropertyKey, value: JsonValue): void {
 export function isJsonValue(value: unknown): value is JsonValue;
 export function isJsonValue(value: unknown, options: CheckJsonOptions): boolean;
 export function isJsonValue(value: unknown, options?: CheckJsonOptions): boolean {
-	return check(value, undefined, options?.omitUndefinedProperties === true, options?.validateContainer);
+	return check(value, undefined, options);
 }
 
-function check(
-	value: unknown,
-	ancestors: Set<object> | undefined,
-	omitUndefinedProperties: boolean,
-	validateContainer?: (value: object) => boolean,
-): boolean {
+function check(value: unknown, ancestors: Set<object> | undefined, options?: CheckJsonOptions): boolean {
 	if (value === null || typeof value === "string" || typeof value === "boolean") return true;
 	if (typeof value === "number") return Number.isFinite(value);
 	if (typeof value !== "object") return false;
-	if (validateContainer && !validateContainer(value)) return false;
+	if (options?.validateContainer && !options.validateContainer(value)) return false;
 	if (Array.isArray(value)) {
 		if (Object.getPrototypeOf(value) !== Array.prototype) return false;
 		const keys = Reflect.ownKeys(value);
@@ -121,7 +116,7 @@ function check(
 					descriptor === undefined ||
 					!descriptor.enumerable ||
 					!("value" in descriptor) ||
-					!check(descriptor.value, active, omitUndefinedProperties, validateContainer)
+					!check(descriptor.value, active, options)
 				) {
 					return false;
 				}
@@ -142,8 +137,8 @@ function check(
 		for (const key of keys) {
 			const descriptor = Object.getOwnPropertyDescriptor(value, key);
 			if (descriptor === undefined || !descriptor.enumerable || !("value" in descriptor)) return false;
-			if (descriptor.value === undefined && omitUndefinedProperties) continue;
-			if (!check(descriptor.value, active, omitUndefinedProperties, validateContainer)) return false;
+			if (descriptor.value === undefined && options?.omitUndefinedProperties === true) continue;
+			if (!check(descriptor.value, active, options)) return false;
 		}
 		return true;
 	} finally {

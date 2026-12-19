@@ -1,8 +1,8 @@
 // The coding app's own registries and view tokens (`@earendil-works/p4/v1/web/coding`, target §19, §20).
-// Page-only: entries carry components. The rail's look is two component tokens that only render a headless model
-// (`rail-model.ts`), so every rule lives in the model; a plugin replaces one through `Components`, the first in plugin
-// order winning. The start composer and the session frame are tokens too, so another app starts and shows sessions
-// the way the coding app does.
+// Page-only: entries carry components. The rail's look is component tokens that only render a model (the rail's
+// headless `rail-model.ts`, the foot's `rail-foot.tsx`), so every rule lives in the model; a plugin replaces one
+// through `Components`, the first declared replacement in plugin order winning. The start composer, the session frame
+// and its who-is-here chip are tokens too, so another app starts and shows sessions the way the coding app does.
 
 import type {
 	ChildPresence,
@@ -14,11 +14,15 @@ import type {
 	ThingId,
 	WorkspaceId,
 } from "@earendil-works/p4/v1";
-import { type Links, type PreHold, plugin } from "@earendil-works/p4/v1/web";
+import { type Links, type PreHold, plugin, type Target } from "@earendil-works/p4/v1/web";
 import type { ComponentType } from "react";
 import { codingPlugin } from "./plugin.ts";
+import type { RailFootModel } from "./rail-foot.tsx";
 import type { RailModel } from "./rail-model.ts";
+import type { SessionTabs } from "./session-tabs.ts";
 
+export { type DrawerSwipe, useDrawerSwipe } from "./drawer-swipe.ts";
+export type { RailFootFrame, RailFootModel } from "./rail-foot.tsx";
 export type {
 	HeldLevel,
 	LevelAnswer,
@@ -32,6 +36,14 @@ export type {
 	RailSelection,
 	RowMenu,
 } from "./rail-model.ts";
+export {
+	type SessionTab,
+	type SessionTabEntry,
+	type SessionTabPick,
+	type SessionTabs,
+	type SessionTabThings,
+	useSessionTabs,
+} from "./session-tabs.ts";
 
 /** How the reader stands at a place a rail row shows: a children list's, its own access apart (`RailRow.access`). */
 export type RowPresence =
@@ -71,6 +83,8 @@ export type RailRow =
 			readonly kindTitle?: string;
 			readonly from: WorkspaceId | null;
 			readonly letIn: boolean;
+			/** Whether the reader may share it here (`ThingListRow.shares`), which moving it also asks. */
+			readonly shares: boolean;
 			readonly fixed: boolean;
 			/** Kept from a config file (target §8, "Kept things"): no Move or Delete, as a fixed one. */
 			readonly kept: boolean;
@@ -79,30 +93,31 @@ export type RailRow =
 	  };
 
 /**
- * A group of the rail, such as Inbox, Pinned or the tree of places. `section` draws it from the rail's model
- * (a plugin's section draws rows with `RailRowView`, so they open and have the row menu) and holds what it draws: the
- * rail stays mounted for the app's whole life (a phone's drawer keeps it while closed), so what a section holds stays
- * held and its drawer reopens with nothing sent. `model.level(held)` gives every row: the tree alone leaves out
+ * A part of the rail at its slot: in the header, draw an Elanor IconButton with an accessible label; in the body, draw
+ * rows through `RailRowView` so they open and have the row menu. A supplied title always draws above a body group.
+ * Pinned draws its own label only when there are pins.
+ *
+ * A section holds what it draws. The rail stays mounted for the app's whole life, so the phone drawer reopens
+ * with nothing sent. `model.level(held)` gives every row. The tree alone leaves out
  * sessions shown in Pinned. A refused Pinned list draws nothing and the menus offer neither Pin nor Unpin.
  */
 export type CodingRailSection = {
-	/** Its id: `<plugin>.<name>` (`pi.coding.pinned-section`, `pi.coding.places`, `acme.boards.recent`). */
-	readonly id: string;
-	/** Its heading, drawn above it whatever it draws; none: no heading (Pinned draws its own, only with pins). */
-	readonly title?: MessageData;
-	/** Its slot: Inbox 4, Pinned 10, Places 50; ties in plugin order. */
+	/** Its name: `<plugin>.<name>` (`pi.coding.pinned-section`, `pi.coding.places`, `acme.boards.recent`). */
+	readonly part: string;
+	/** Within its slot: Search 2, Inbox 4 in the header, Pinned 10, Places 50 in the body. Ties in plugin order. */
 	readonly order: number;
-	/** Draws the section; `root` is the place the rail is drawn from (an Opens with's place, else Pi). */
-	readonly section: ComponentType<{ readonly root: WorkspaceId; readonly model: RailModel }>;
-};
+	/** Draws the part; `root` is the place the rail is drawn from (an Opens with's place, else Pi). */
+	readonly component: ComponentType<{ readonly root: WorkspaceId; readonly model: RailModel }>;
+} & ({ readonly slot: "header"; readonly title?: never } | { readonly slot: "body"; readonly title?: MessageData });
 
 /**
- * Every plugin's rail sections, by `order`, ties in plugin order; an id contributed twice is reported, the first
+ * Every plugin's rail sections, by `order`, ties in plugin order; a `part` contributed twice is reported, the first
  * kept.
  */
+// 2: `part` and `component` (they were `id` and `section`), `slot` required (it was `"body"` when left out).
 export const CodingRailSections = codingPlugin.registry<readonly CodingRailSection[], readonly CodingRailSection[]>(
 	"rail-sections",
-	{ version: 1 },
+	{ version: 2 },
 );
 
 /**
@@ -162,11 +177,25 @@ export const CodingRailActions = codingPlugin.registry<readonly RailAction[], re
 /** The coding app's web maker: its component tokens. */
 const codingWeb = plugin("pi.coding");
 
+/**
+ * The id of the coding app's title bar item opening the rail on a phone (☰, `TitleBarItem`'s `id`), for a
+ * `TitleBarView` replacement that leaves it out or places it elsewhere. Without it the rail still opens by a swipe from
+ * the screen's start edge; in a phone bar shared with the host the rail's button is the host's left slot instead
+ * (`usePhoneNavigation`), no item.
+ */
+export const RailOpenItem = "pi.coding.rail-open";
+
 /** The rail: the sections its model gives, the switches, "+ New" at its root; desktop sidebar or phone drawer. */
 export const RailView = codingWeb.component<{ readonly model: RailModel }>("rail-view");
 
 /** One rail row over the model. Pin and Unpin belong to the built-in row view, not a replacement's menu. */
 export const RailRowView = codingWeb.component<{ readonly row: RailRow; readonly model: RailModel }>("rail-row-view");
+
+/**
+ * The rail's foot below the rail, the sidebar's or the phone drawer's, over its model (`RailFootModel`: where it is
+ * drawn, Pi's Settings, Inbox, the things switch); the built-in draws the Pi mark, Collapse, the things switch and ⚙.
+ */
+export const RailFootView = codingWeb.component<{ readonly model: RailFootModel }>("rail-foot-view");
 
 /** What `StartComposer` takes: the place its Where starts at, and what follows the send that made a session. */
 export type StartComposerProps = {
@@ -198,3 +227,36 @@ export type SessionFrameProps = { readonly session: SessionId };
  * address; several on one page keep theirs apart.
  */
 export const SessionFrame = codingWeb.component<SessionFrameProps>("session-frame");
+
+/** What the coding app's main area shows, for its title: a session, or the focus (a place, a thing, a person, a group). */
+export type CodingScreenShows =
+	| { readonly kind: "session"; readonly session: SessionId }
+	| { readonly kind: "focus"; readonly target: Target };
+
+/** What `CodingScreenTitle` takes: what shows, and the built-in title (`BuiltIn`), for a replacement to fall back on. */
+export type CodingScreenTitleProps = {
+	readonly shows: CodingScreenShows;
+	readonly BuiltIn: ComponentType<{ readonly shows: CodingScreenShows }>;
+};
+
+/**
+ * The coding app's title in the window's title bar while its rail is out of view (a phone, a collapsed sidebar): the
+ * built-in renders a `TitleBarTitle` of the session (its status mark, its name, the place it is in) or of the focus
+ * (its kind's icon, its name, its place). A replacement renders a `TitleBarTitle` of its own, none, or `BuiltIn`.
+ */
+export const CodingScreenTitle = codingWeb.component<CodingScreenTitleProps>("screen-title");
+
+/**
+ * A session's tabs on a phone, above the view shown (the built-in: the transcript pinned, the other views scrolling, a
+ * "+" adding a view and the layers button bringing back a thing), over the area's tabs (`SessionTabs`, the same model
+ * `useSessionTabs` gives anywhere in the area). A replacement may draw nothing here and the tabs elsewhere: Back from
+ * any view returns to the transcript. The built-in tab is an Elanor `Tabs.Tab`: the area holds the strip in
+ * `Tabs.Root`, its value the shown pane.
+ */
+export const SessionStripView = codingWeb.component<{ readonly tabs: SessionTabs }>("session-strip-view");
+
+/**
+ * Who is in a session, the chip above its composer (`session-here.tsx`): the others here, how many have access, or,
+ * alone, Share's person-add glyph; its press opens Share.
+ */
+export const SessionHere = codingWeb.component<{ readonly session: SessionId }>("session-here");

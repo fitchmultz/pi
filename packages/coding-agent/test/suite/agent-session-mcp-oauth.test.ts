@@ -172,27 +172,27 @@ describe("AgentSession MCP OAuth", () => {
 	});
 
 	/**
-	 * Hold a free loopback port for a sign-in that must listen on it. Release it right before that sign-in:
-	 * Linux gives a released port to the next server that asks for any port about once in 7,000 times, and
-	 * `setup` starts such a server.
+	 * Reserve the callback port until setup has started its own server. A parallel test can still
+	 * take it between release and sign-in, so retry if sign-in fails before opening the browser.
 	 */
-	async function holdFreePort(): Promise<{ port: number; release: () => Promise<void> }> {
-		const holder = createServer();
-		await new Promise<void>((resolve) => holder.listen(0, "127.0.0.1", resolve));
-		const release = () => new Promise<void>((resolve) => holder.close(() => resolve()));
-		cleanups.push(release);
-		return { port: (holder.address() as AddressInfo).port, release };
+	async function loginOnFreePort(oauth: (port: number) => McpOAuthConfig) {
+		for (let attempt = 1; ; attempt++) {
+			const holder = createServer();
+			await new Promise<void>((resolve) => holder.listen(0, "127.0.0.1", resolve));
+			const port = (holder.address() as AddressInfo).port;
+			const result = await setup("follow", oauth(port)).finally(() => holder[Symbol.asyncDispose]());
+			await result.harness.session.prompt("/mcp login issues");
+			if (result.opened.length > 0 || attempt === 5) return { ...result, port };
+		}
 	}
 
 	it("uses the configured callback URL and scope", async () => {
-		const callbackPort = await holdFreePort();
-		const callbackUrl = `http://localhost:${callbackPort.port}/callback`;
-		const { harness, notifications, opened } = await setup("follow", { callbackUrl, scope: "issues:read" });
-
-		await callbackPort.release();
-		await harness.session.prompt("/mcp login issues");
+		const { harness, notifications, opened, port } = await loginOnFreePort((port) => ({
+			callbackUrl: `http://localhost:${port}/callback`,
+			scope: "issues:read",
+		}));
 		expect(notifications.at(-1)).toBe('Signed in to MCP server "issues" (1 tools).');
-		expect(opened[0].searchParams.get("redirect_uri")).toBe(callbackUrl);
+		expect(opened[0].searchParams.get("redirect_uri")).toBe(`http://localhost:${port}/callback`);
 		expect(opened[0].searchParams.get("scope")).toBe("issues:read");
 		expect(getMessageText(await callWhoami(harness))).toBe("token access-1");
 	});
@@ -217,12 +217,12 @@ describe("AgentSession MCP OAuth", () => {
 		expect(notifications.at(-1)).toBe('Signed in to MCP server "issues" (1 tools).');
 		expect(opened[0].searchParams.get("redirect_uri")).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/oauth\/done$/);
 
-		const { port, release } = await holdFreePort();
-		const fixed = await setup("follow", { callbackUrl: "http://127.0.0.1/oauth/done", callbackPort: port });
-		await release();
-		await fixed.harness.session.prompt("/mcp login issues");
+		const fixed = await loginOnFreePort((port) => ({
+			callbackUrl: "http://127.0.0.1/oauth/done",
+			callbackPort: port,
+		}));
 		expect(fixed.notifications.at(-1)).toBe('Signed in to MCP server "issues" (1 tools).');
-		expect(fixed.opened[0].searchParams.get("redirect_uri")).toBe(`http://127.0.0.1:${port}/oauth/done`);
+		expect(fixed.opened[0].searchParams.get("redirect_uri")).toBe(`http://127.0.0.1:${fixed.port}/oauth/done`);
 	});
 
 	it("gives up on pi mcp login after --timeout, also while the authorization server hangs", async () => {

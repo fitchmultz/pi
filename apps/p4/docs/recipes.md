@@ -1113,7 +1113,7 @@ closed (`Drawer.Portal keepMounted`, hidden and inert), so its holds, folds and 
 a drawer reopened or a navigation inside the app sends nothing. The example is the coding app's rail:
 `plugins/coding/app-frame.tsx` (the drawer kept mounted), `plugins/coding/rail-sections.tsx` (a component per open
 level, each holding that level) and `plugins/coding/rail-data.tsx` (what outlives the rail's components: which levels
-are open). A group of your own in the coding rail holds in its `section` the same way ([my own group in the coding
+are open). A group of your own in the coding rail holds in its `component` the same way ([my own group in the coding
 rail](#i-want-my-own-group-in-the-coding-rail)).
 
 - A tree holds what is open: a component per open level, holding it; a folded level draws from its parent's rows and
@@ -1293,8 +1293,9 @@ export function MotdSettings({ held, readOnly }: ThingSettingsProps<typeof MotdK
 - Each control needs its tick: without it a row is read only, never hidden.
 - A Settings face can show in a pane (a session's area shows a kind with no view of its own by its face): a row that
   opens a sheet or another page is a button or a link (`onChoose`, `href`), so a press on it there is that open alone.
-- An install-wide setting uses `PiSettings` (`/v1/web`), owners only. Its row appears in This Pi by default, or in
-  Pi's Things section with `section: "things"`.
+- An install-wide setting uses `PiSettings` (`/v1/web`), owners only: `self.contribute(PiSettings, [{ slot:
+  "this-pi", part: "acme.sync.account", order: 20, component: SyncAccountRow }])`, in This Pi (`slot: "this-pi"`,
+  after the chrome's Plugins 10 and Policy 11 by `order`) or after Pi's things (`slot: "things"`).
 
 See: target [§20 "A place's Settings"](target-api.md#a-places-settings), [apps.md "Settings
 screens"](apps.md#settings-screens).
@@ -1361,9 +1362,9 @@ See: target [§20](target-api.md#20-writing-an-app-the-coding-app) ("The rail").
 
 ### I want my own group in the coding rail
 
-Contribute your group to `CodingRailSections` (`/v1/web/coding`). The rail draws groups by `order`. The coding
-plugin gives Pinned order 10 and Places (the tree) order 50. Set `order` to put your group above, between or below
-those two.
+Contribute your group to `CodingRailSections` (`/v1/web/coding`) at `slot: "body"`, named by its `part` and drawn by
+its `component`. The rail draws groups by `order`. The coding plugin gives Pinned order 10 and Places (the tree) order
+50. Set `order` to put your group above, between or below those two.
 
 The rail draws `title` above your group even when the group draws nothing. If your group can be empty, omit `title`
 and draw the label yourself, as Pinned does. Draw nothing while the group is empty.
@@ -1388,10 +1389,11 @@ function TeamsSection({ root, model }: { readonly root: WorkspaceId; readonly mo
 	}
 }
 export const TEAMS_SECTION: CodingRailSection = {
-	id: teamPlugin.id("teams"),
+	slot: "body",
+	part: teamPlugin.id("teams"),
 	title: messages.message("teams"),
 	order: 20,
-	section: TeamsSection,
+	component: TeamsSection,
 };
 // rc-team/web.tsx
 	self.contribute(CodingRailSections, [TEAMS_SECTION]);
@@ -1804,7 +1806,8 @@ import { callerKey } from "@earendil-works/p4/v1/server";
   });
 ```
 
-- A move needs Move here and at `from`, the caller let in on the thing at `from`, the thing not hidden on the way and
+- A move needs Move here and at `from`, Share's check on the thing at `from` (Share there and Admin on it: a move
+  changes who gets it), the thing not hidden on the way and
   not fixed, and one thing of an `override` kind a place; a fixed thing is never removed or moved (`fixedStays`).
 - What comes from above is hidden here, not removed (`hideThing`, Hide); a thing of an `override` kind is never
   hidden (make one here instead), but in a quiet place (`showsThings: false`) one may be shown again.
@@ -1815,7 +1818,7 @@ See: target [§8](target-api.md#8-workspaces-and-their-workspace-kinds).
 ### I want people to move a workspace
 
 A workspace moves with everything below it in one commit: `moveWorkspace({ workspace, to })` on its parent's
-`Workspace`, with Move there and at `to`; `MovePreview { parent, workspace, to }` (held, live, nothing written) says
+`Workspace`, with Move there and at `to` and Share in the workspace (a move changes who gets it); `MovePreview { parent, workspace, to }` (held, live, nothing written) says
 first what stops coming down. Ids, places, role rows and transcripts stay. On the page, `MoveDialog` picks a destination, shows the report and
 moves; a row's Move to opens it, on a desktop and a phone alike.
 
@@ -3132,15 +3135,29 @@ import { TitleBarItem } from "@earendil-works/p4/v1/web/chrome";
   for one opening a popup of its own (`aria-haspopup`).
 - In a hosted view (a pane's view) an item renders nothing: only the page's top view fills the bar.
 - `TitleBarTitle { title, subtitle?, icon? }` names the screen in the bar after the items: a heading, the icon before
-  it, the title on the bar's text baseline (centred on the bar as the host's controls are, whatever the subtitle), the
-  subtitle under it in Elanor's smallest UI type and the secondary colour, within the bar; any content. It
-  takes only the room the items leave, never making one fold: as that room shrinks it truncates, drops its icon below 8rem, and goes below 4rem (the title's own width, a container query: the bar's room, not the viewport's). The latest mounted shows; with none the bar has no title. Give one only where nothing else on
-  screen names what shows: the coding app's rail selects the session or the focus, so it gives a title only while the
-  rail is out of view (a phone, a collapsed sidebar: `plugins/coding/screen-title.tsx`).
+  it, the title on the bar's text baseline, the subtitle in the secondary colour. Give any content. The title takes
+  only the room the items leave, never making one fold. On a standalone phone `subtitle / title` shares one line.
+  The subtitle and slash disappear at 11rem or less of room, the heading below 4rem. Other separate bars put the
+  subtitle under the title, drop the icon below 8rem and hide the whole title below 4rem. These widths are the
+  title's own, not the viewport's. A shared desktop row lifts the title to fit the subtitle, takes the content's
+  width up to eight large control heights (20rem) and truncates without either width cutoff.
+  The latest mounted title shows; with none the bar has no title. Give one only where nothing else on screen names
+  what shows: the coding app's rail selects the session or the focus, so it gives a title only while the rail is out
+  of view (a phone, a collapsed sidebar: `plugins/coding/screen-title.tsx`).
 - The built-in apps put in the bar only what must stay in reach (the coding app's ☰ on a phone) and, while their rail
   is out of view, the screen's title.
 - A control on every page, not one screen's, is a `TitleBarItem` your page hold renders ([`page.md`](page.md) "Phone
   and desktop"): it shows after the app's and the screen's items and folds first.
+- To draw in the window's top row, set `extendIntoTitleBar: true` in `appView` instead of `chrome: "app"`
+  ([`apps.md`](apps.md) "The chrome around an app"). Use `<PaneLayout extendIntoTitleBar />` for the grid at the
+  top of the app. A control of the app's shell can also go in the row itself, not as an item: use the free space, which
+  `useTitleRow()` gives (`free()`, the spans left by the host's controls and the chrome's slots; `watch(changed)`; `null`
+  under a separate bar, including on phones and in the macOS and Windows apps). Make the control a region while it
+  is mounted, `useTitleRowRegion(element)`, so what else is drawn in the row
+  (a session's tabs) keeps out of it. Mark it `--app-region: no-drag` where it isn't a button or link itself: the row
+  around it drags the window.
+
+  See [the row an app shares](page.md#phone-and-desktop) for a `RowControls` example.
 
 Test your items where they show: `[data-title-bar] <your hook>` (folded ones are under `[data-title-bar-panel]` while
 ⋯ is open; a title under `[data-title-bar-title]`). Where the bar sits in an app's window is the chrome's to test (`plugins/chrome/test/frame.test.ts`).
@@ -3489,7 +3506,7 @@ import { messages } from "./messages.ts";
 import { tallyPlugin } from "./plugin.ts";
 
   // A button in the row below the field: it writes a request into the message, where the caret is.
-  composerPart(self, { slot: "footer", part: tallyPlugin.id("count-it"), button: CountIt });
+  composerPart(self, { slot: "footer", part: tallyPlugin.id("count-it"), component: CountIt });
 
 /** The composer button: inserts "Count it" and gives the focus back to the text. */
 function CountIt({ insert, focus }: ComposerButtonProps) {

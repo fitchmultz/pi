@@ -510,7 +510,9 @@ async function streamAssistantResponse(
 
 				case "steered": {
 					await finish(event.message);
-					for (const message of queue?.commit(event.input) ?? event.input) {
+					// The provider accepted the batch, but the Agent journals each message separately.
+					const corrections = queue?.commit(event.input) ?? event.input;
+					for (const message of corrections) {
 						await appendInput(message, context, newMessages, emit);
 					}
 					await start(event.partial);

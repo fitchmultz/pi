@@ -3,6 +3,7 @@ import {
 	type ChildLines,
 	type Component,
 	dispatchMouseToChildLines,
+	RENDERED_CHILD_LINES,
 	renderChildLines,
 	type TuiMouseDispatchResult,
 	type TuiMouseEvent,
@@ -93,6 +94,7 @@ export class Box implements Component {
 
 	render(width: number): readonly string[] {
 		if (this.children.length === 0) {
+			this.childLines = undefined;
 			return [];
 		}
 
@@ -162,6 +164,10 @@ export class Box implements Component {
 
 	[CHILD_LAYOUT](): ChildLayoutNode | undefined {
 		return this.childLines?.layout(this.paddingY);
+	}
+
+	[RENDERED_CHILD_LINES](): ChildLines | undefined {
+		return this.paddingY === 0 ? this.childLines : undefined;
 	}
 
 	/** Format one cache miss. Overrides must depend only on the line, width and box styling. */

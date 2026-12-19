@@ -391,8 +391,8 @@ type OverlayFocusRestorePolicy = "clear" | "preserve";
 /** Container's method that renders its children without joining their lines, see Container[RENDER_CHILD_LINES]. */
 const RENDER_CHILD_LINES = Symbol("renderChildLines");
 
-/** Container's method that returns the child lines of its last render, see getRenderedChildLines. */
-const RENDERED_CHILD_LINES = Symbol("renderedChildLines");
+/** Component method that returns the child lines of its last render, see getRenderedChildLines. */
+export const RENDERED_CHILD_LINES: unique symbol = Symbol("renderedChildLines");
 
 /**
  * One child's output in a container's {@link ChildLines}: the lines a component rendered, or the child lines of a
@@ -454,6 +454,11 @@ export class ChildLines {
 			path.push(index);
 			if (entry.kind === "nested") {
 				current = entry.childLines;
+				continue;
+			}
+			const nested = getRenderedChildLines(current.children[index]!);
+			if (nested && nested !== current && nested.height === entry.lines.length) {
+				current = nested;
 				continue;
 			}
 			let textBefore = 0;
@@ -530,8 +535,13 @@ function followPath(
 				? { row, lines: entry.lines }
 				: undefined;
 		}
-		if (entry.kind !== "nested") return undefined;
-		current = entry.childLines;
+		if (entry.kind === "nested") {
+			current = entry.childLines;
+			continue;
+		}
+		const nested = getRenderedChildLines(current.children[index]!);
+		if (!nested || nested === current || nested.height !== entry.lines.length) return undefined;
+		current = nested;
 	}
 	return undefined;
 }
@@ -589,12 +599,18 @@ function isPlainContainer(component: Component): component is Container {
 	return component instanceof Container && component.render === containerRender;
 }
 
+interface RenderedChildLinesComponent extends Component {
+	[RENDERED_CHILD_LINES](): ChildLines | undefined;
+}
+
 /**
- * The child lines a container kept from its last render, undefined for any other component. They describe what
+ * The child lines a component kept from its last render, undefined for any other component. They describe what
  * render() returned only when nothing changed its output; callers check that the height matches what they laid out.
  */
 export function getRenderedChildLines(component: Component): ChildLines | undefined {
-	return component instanceof Container ? component[RENDERED_CHILD_LINES]() : undefined;
+	return typeof (component as Partial<RenderedChildLinesComponent>)[RENDERED_CHILD_LINES] === "function"
+		? (component as RenderedChildLinesComponent)[RENDERED_CHILD_LINES]()
+		: undefined;
 }
 
 /**

@@ -243,6 +243,7 @@ export {
 	type TmuxClientCapabilities,
 } from "./terminal-image.ts";
 export {
+	type ChildLines,
 	type Component,
 	Container,
 	CURSOR_MARKER,
@@ -256,6 +257,7 @@ export {
 	type OverlayMargin,
 	type OverlayOptions,
 	type OverlayUnfocusOptions,
+	RENDERED_CHILD_LINES,
 	renderFakeCursor,
 	type SizeValue,
 	type TUI,

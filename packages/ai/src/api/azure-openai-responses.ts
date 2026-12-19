@@ -32,6 +32,7 @@ import {
 	OPENAI_CONFIGURATION_UPDATE_REQUEST_EFFORT,
 	OPENAI_RESPONSES_TOOL_CALL_PROVIDERS,
 	type PersistentRoute,
+	prepareResponsesOptions,
 	prepareResponsesPrompt,
 	processResponsesStream,
 	recordSignedToolOutputs,
@@ -64,28 +65,14 @@ export const stream: StreamFunction<"azure-openai-responses", AzureOpenAIRespons
 	options?: AzureOpenAIResponsesOptions,
 ): AssistantMessageEventStream => {
 	const stream = new AssistantMessageEventStream();
-	const normalizedContext = resolveOpenAIResponsesContext(
-		model,
-		context,
-		model.compat?.supportsMidConvoSystemMessages,
-	);
-
 	// Start async processing
 	(async () => {
-		const deploymentName = resolveDeploymentName(model, options);
-		const { persistentRoute, configurationUpdateEffort, metadata } = resolveResponsesReasoning(
-			model,
-			normalizedContext,
-			options,
-			false,
-		);
 		const output: AssistantMessage = {
 			role: "assistant",
 			content: [],
 			api: "azure-openai-responses" as Api,
 			provider: model.provider,
 			model: model.id,
-			...metadata,
 			usage: {
 				input: 0,
 				output: 0,
@@ -104,6 +91,20 @@ export const stream: StreamFunction<"azure-openai-responses", AzureOpenAIRespons
 			if (!apiKey) {
 				throw new Error(`No API key for provider: ${model.provider}`);
 			}
+			options = prepareResponsesOptions(options, context, false);
+			const normalizedContext = resolveOpenAIResponsesContext(
+				model,
+				context,
+				model.compat?.supportsMidConvoSystemMessages,
+			);
+			const deploymentName = resolveDeploymentName(model, options);
+			const { persistentRoute, configurationUpdateEffort, metadata } = resolveResponsesReasoning(
+				model,
+				normalizedContext,
+				options,
+				false,
+			);
+			Object.assign(output, metadata);
 			const cacheRetention = resolveOpenAICacheRetention(options?.cacheRetention, options?.env);
 			const cacheSessionId = cacheRetention === "none" ? undefined : options?.sessionId;
 			const client = createClient(model, apiKey, options, cacheSessionId);

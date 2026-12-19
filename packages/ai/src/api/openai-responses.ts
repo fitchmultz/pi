@@ -40,6 +40,7 @@ import {
 	OPENAI_RESPONSES_TOOL_CALL_PROVIDERS,
 	type OpenAIResponsesStreamOptions,
 	type PersistentRoute,
+	prepareResponsesOptions,
 	prepareResponsesPrompt,
 	processResponsesStream,
 	recordSignedToolOutputs,
@@ -141,10 +142,7 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 			if (options?.providerSummary !== undefined && signIn) {
 				throw new Error("Sign in with ChatGPT does not support OpenAI compaction_trigger");
 			}
-			if (options?.preparePersistent && !options.cacheWarm) {
-				const { preparePersistent, ...rest } = options;
-				options = { ...rest, renewPersistentDeadline: preparePersistent(signIn, context) };
-			}
+			options = prepareResponsesOptions(options, context, signIn);
 			const normalizedContext = resolveOpenAIResponsesContext(model, context, compat.supportsMidConvoSystemMessages);
 			const { persistentRoute, configurationUpdateEffort, metadata } = resolveResponsesReasoning(
 				model,
@@ -344,7 +342,6 @@ export const streamSimple: StreamFunction<"openai-responses", SimpleStreamOption
 
 	const base = {
 		...buildBaseOptions(model, context, options, options?.apiKey),
-		preparePersistent: options?.preparePersistent,
 		toolChoice: options?.toolChoice,
 	} satisfies OpenAIResponsesOptions;
 	const clampedReasoning = options?.reasoning ? clampThinkingLevel(model, options.reasoning) : undefined;

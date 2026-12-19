@@ -25,30 +25,22 @@ describe("resolveConfigValue", () => {
 		if (existsSync(tempDir)) rmSync(tempDir, { recursive: true });
 		clearConfigValueCache();
 		vi.restoreAllMocks();
+		vi.unstubAllEnvs();
 	});
 
 	test("resolves literals, environment templates, and escapes", () => {
-		process.env.TEST_CONFIG_LEFT = "left";
-		process.env.TEST_CONFIG_RIGHT = "right";
-		try {
-			expect(resolveConfigValue("literal-key")).toBe("literal-key");
-			expect(resolveConfigValue("$TEST_CONFIG_LEFT")).toBe("left");
-			expect(resolveConfigValue("$" + "{TEST_CONFIG_LEFT}_$TEST_CONFIG_RIGHT")).toBe("left_right");
-			expect(resolveConfigValue("$$TEST_CONFIG_LEFT")).toBe("$TEST_CONFIG_LEFT");
-			expect(resolveConfigValue("$!literal-$TEST_CONFIG_RIGHT")).toBe("!literal-right");
-		} finally {
-			delete process.env.TEST_CONFIG_LEFT;
-			delete process.env.TEST_CONFIG_RIGHT;
-		}
+		vi.stubEnv("TEST_CONFIG_LEFT", "left");
+		vi.stubEnv("TEST_CONFIG_RIGHT", "right");
+		expect(resolveConfigValue("literal-key")).toBe("literal-key");
+		expect(resolveConfigValue("$TEST_CONFIG_LEFT")).toBe("left");
+		expect(resolveConfigValue("$" + "{TEST_CONFIG_LEFT}_$TEST_CONFIG_RIGHT")).toBe("left_right");
+		expect(resolveConfigValue("$$TEST_CONFIG_LEFT")).toBe("$TEST_CONFIG_LEFT");
+		expect(resolveConfigValue("$!literal-$TEST_CONFIG_RIGHT")).toBe("!literal-right");
 	});
 
 	test("uses credential-scoped environment before process.env", () => {
-		process.env.TEST_CONFIG_SCOPED = "process";
-		try {
-			expect(resolveConfigValue("$TEST_CONFIG_SCOPED", { TEST_CONFIG_SCOPED: "credential" })).toBe("credential");
-		} finally {
-			delete process.env.TEST_CONFIG_SCOPED;
-		}
+		vi.stubEnv("TEST_CONFIG_SCOPED", "process");
+		expect(resolveConfigValue("$TEST_CONFIG_SCOPED", { TEST_CONFIG_SCOPED: "credential" })).toBe("credential");
 	});
 
 	test("executes shell commands and trims their output", () => {
@@ -97,14 +89,10 @@ describe("resolveConfigValue", () => {
 	});
 
 	test("does not cache environment values", () => {
-		process.env.TEST_CONFIG_DYNAMIC = "first";
-		try {
-			expect(resolveConfigValue("$TEST_CONFIG_DYNAMIC")).toBe("first");
-			process.env.TEST_CONFIG_DYNAMIC = "second";
-			expect(resolveConfigValue("$TEST_CONFIG_DYNAMIC")).toBe("second");
-		} finally {
-			delete process.env.TEST_CONFIG_DYNAMIC;
-		}
+		vi.stubEnv("TEST_CONFIG_DYNAMIC", "first");
+		expect(resolveConfigValue("$TEST_CONFIG_DYNAMIC")).toBe("first");
+		vi.stubEnv("TEST_CONFIG_DYNAMIC", "second");
+		expect(resolveConfigValue("$TEST_CONFIG_DYNAMIC")).toBe("second");
 	});
 
 	test("uncached resolution executes a command on every call", () => {

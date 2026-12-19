@@ -17,6 +17,7 @@
 
 - Fixed `createMcpResultSchema()` hoisting root `$id` and preserving nested subschema `$id` resource boundaries when relocating `$ref`/`$dynamicRef`, form-urlencoded `client_id` and `client_secret` in `client_secret_basic` per RFC 6749 §2.3.1, and validated `registration_endpoint` through `secureEndpoint()` in `registerClient()`.
 - Fixed `McpClient.connect()` reporting success after the connection closed during initialization. It now rejects with `McpConnectionClosedError`, keeps the client closed, and notifies close listeners only once.
+- Loading the package no longer loads undici: the OAuth callback server requires `node:http` instead of importing it, whose ES module facade reads the builtin's lazy `WebSocket` getters (about 20 ms in every process loading the package)
 
 ## [1.10.0] - 2026-12-11
 

@@ -1387,9 +1387,7 @@ export class AgentSession {
 			if (this._hiddenDeclarationsRaw.has(tool.name)) continue;
 			const entry = this._toolDefinitions.get(tool.name);
 			if (!entry) continue;
-			const hook =
-				entry.definition.directCallError ??
-				(tool.name === "codemode" && entry.definition.reachesTools ? codemodeDirectCallError : undefined);
+			const hook = entry.definition.directCallError;
 			// Prefer a search that can load the tool over the built-in script hint, in either declaration order.
 			if (!hook || (canSearch && hook === codemodeDirectCallError)) continue;
 			loadout ??= this._toolLoadout(tools);
@@ -1953,8 +1951,8 @@ export class AgentSession {
 	 */
 	private _projectRoutedModelPrompt(
 		context: AgentContext,
-		selectedModel: Model<any>,
-		routedModel: Model<any>,
+		selectedModel: Model<Api>,
+		routedModel: Model<Api>,
 	): AgentContext {
 		const options = this._runSystemPromptOptions ?? this._currentBaseSystemPromptOptions();
 		if (options.forceSystemPrompt !== undefined) return context;
@@ -4769,7 +4767,7 @@ export class AgentSession {
 		return this.workingSessionGate.run(() => this._setModel(model, options));
 	}
 
-	private async _setModel(model: Model<any>, options: ModelMutationOptions): Promise<void> {
+	private async _setModel(model: Model<Api>, options: ModelMutationOptions): Promise<void> {
 		if (!(await this._modelRuntime.checkAuth(model.provider))) {
 			throw new Error(`No API key for ${model.provider}/${model.id}`);
 		}

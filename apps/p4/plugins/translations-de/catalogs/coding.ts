@@ -52,7 +52,9 @@ export const catalog = {
 		expandRail: "Seitenleiste ausklappen",
 		resizeRail: "Größe der Seitenleiste ändern",
 		settings: "Einstellungen",
+		home: "Startseite",
 		inbox: "Posteingang",
+		inboxSubtitle: "Anfragen aus deinen Arbeitsbereichen",
 		inboxCount: (count: string, single: boolean) =>
 			single ? `Posteingang, ${count} offene Anfrage` : `Posteingang, ${count} offene Anfragen`,
 		inboxBadgeOverflow: "99+",

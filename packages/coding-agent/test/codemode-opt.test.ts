@@ -26,6 +26,7 @@ import {
 	type CodemodeToolDetails,
 	createCodemodeToolDefinition,
 } from "../src/extensions/codemode/tool.ts";
+import { convertMcpResult } from "../src/extensions/mcp/tools.ts";
 
 afterEach(() => {
 	vi.useRealTimers();
@@ -461,6 +462,79 @@ describe("codemode session hot paths", () => {
 		expect(info.content[1]).toEqual({ type: "text", text: '{"type":"video","codec":"av1"}' });
 		const declaration = await run('return await describeTool("read");');
 		expect(declaration.content[1]).toMatchObject({ text: expect.stringContaining("handle: string") });
+	});
+
+	it("shows embedded MCP media without printing blobs or discarding the structured result", async () => {
+		const { tool, run } = fixture();
+		const video = { uri: "docs://media/clip.mp4", mimeType: "video/mp4", blob: "dmlk" };
+		const audio = { uri: "docs://media/a.wav", mimeType: "audio/wav", blob: "YXVk" };
+		const pdf = { uri: "docs://media/a.pdf", mimeType: "application/pdf", blob: "JVBERg==" };
+		tool.outputSchema = Type.Unknown();
+		tool.execute = () =>
+			convertMcpResult(
+				"docs",
+				"media",
+				{
+					content: [video, audio, pdf].map((resource) => ({ type: "resource", resource })),
+					structuredContent: { count: 3 },
+				},
+				{ saveOutput: async () => "/tmp/media" },
+			);
+		const result = await run(`
+			const [reply] = await show(tools.echo());
+			const { content, structuredContent } = reply.value;
+			await show(content[1], content[2].resource);
+			return [structuredContent.count, content[0].resource.uri, content[1].resource.blob.length];
+		`);
+		expect(result.isError).toBeUndefined();
+		expect(result.content).toContainEqual({ type: "video", mimeType: video.mimeType, data: video.blob });
+		const sound = { type: "audio", mimeType: audio.mimeType, data: audio.blob };
+		expect(result.content.filter((block) => block.type === "audio")).toEqual([sound, sound]);
+		const text = result.content
+			.filter((block) => block.type === "text")
+			.map((block) => block.text)
+			.join("\\n");
+		expect(text).toContain(JSON.stringify([3, video.uri, audio.blob.length]));
+		for (const resource of [video, audio, pdf]) expect(text).not.toContain(resource.blob);
+
+		tool.name = "read_mcp_resource";
+		tool.execute = async () => ({
+			content: [{ type: "video", data: video.blob, mimeType: video.mimeType }],
+			structuredContent: { server: "docs", uri: video.uri, contents: [video] },
+			details: {},
+		});
+		const read = await run(`
+			const [reply] = await show(tools.read_mcp_resource());
+			return reply.value.contents[0];
+		`);
+		expect(read.isError).toBeUndefined();
+		const clip = { type: "video", data: video.blob, mimeType: video.mimeType };
+		expect(read.content.filter((block) => block.type === "video")).toEqual([clip, clip]);
+	});
+
+	it("authorizes only matching embedded document bytes and preserves the resource URI", async () => {
+		const { tool, run } = fixture();
+		const doc = { type: "document", filename: "report.pdf", data: "JVBERg==", mimeType: "application/pdf" } as const;
+		const resource = { uri: "docs://report.pdf", mimeType: doc.mimeType, blob: doc.data };
+		tool.outputSchema = Type.Unknown();
+		tool.execute = async () => ({
+			content: [doc],
+			structuredContent: {
+				content: [
+					{ type: "resource", resource },
+					{ type: "resource", resource: { ...resource, blob: "ZmFrZQ==" } },
+				],
+			},
+			details: {},
+		});
+		const result = await run(`
+			const [response] = await show(tools.echo());
+			const [real, other] = response.value.content;
+			if (real.resource.blob || other.resource.handle) throw new Error("incorrect resource projection");
+			return real.resource;
+		`);
+		expect(result.isError).toBeUndefined();
+		expect(result.content.filter((block) => block.type === "document")).toEqual([doc, doc]);
 	});
 
 	it("keeps inline video from typed tools on the host, including content blocks (PIF-406)", async () => {

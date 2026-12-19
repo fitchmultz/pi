@@ -19,8 +19,12 @@ what the app shows: the rail, the start screen, a session's area, Settings and t
 - **Commands** in Cmd+K: New session, Open settings, Pin session, Unpin session, Rename project…, Archive project,
   Delete project…, Restore project…, Show sidebar, Hide sidebar, Close side panel; and Open row menu (Shift+F10 or the
   ContextMenu key on a focused rail row).
-- **Extension points** for other plugins' pages (`/v1/web/coding`): rail sections, row looks and menu items
+- **Extension points** for other plugins' pages (`/v1/web/coding`; all of Pi Roam's: `pi:ui-extension-points`): rail
+  sections (use `slot: "header"` for an icon button, omit it for a group below New), row looks and menu items
   (`CodingRailSections`, `CodingRailRows`, `CodingRailActions`), and the component tokens `RailView`, `RailRowView`,
+  `RailFootView` (the rail's foot over its model), `SessionStripView` (a session's tabs on a phone, over
+  `useSessionTabs()`, the area's tabs every part of it reads; `useDrawerSwipe` for a drawer of its own),
+  `CodingScreenTitle` (the title bar's title while the rail is out of view), `RailOpenItem` (☰'s title bar item id),
   `StartComposer` (another app starts sessions with it) and `SessionFrame` (another app shows a whole session).
 
 ## For agents
@@ -42,26 +46,29 @@ return workspace;
 ```
 
 ## For people
-- **The rail** (a sidebar on a desktop, a drawer behind ☰ or a swipe on a phone): "+ New" starts a session at the
-  rail's root, its ⋯ offers New Project and the other kinds recommended there, and New Thing…; the search (magnifier)
-  finds sessions by title and messages by text. **More sessions** below the matching titles shows the next twelve.
-  Below the toolbar are **Pinned** (your pinned sessions, newest activity first) and the tree from the root, each
-  place's sessions newest first, then its places by name.
-  **Inbox** counts requests waiting for you and sits just below the tree, directly above **Archive**, which lists
-  archived places and sessions with Restore and Delete.
+- **The rail** (a sidebar on a desktop, a drawer behind the left button or a swipe on a phone) has **Search** and **Inbox** at
+  the top right. Search finds sessions by title and messages by text. **More sessions** shows the next twelve
+  matching titles. A blue dot on Inbox means requests are waiting for you. In the phone bar shared with Radius,
+  Inbox is in the menu on the right instead. A dot on the menu signals waiting requests.
+  Below, **+ New** starts a session at the rail's root. Its ⋯ offers New Project, other recommended kinds and
+  **New Thing…**. **Pinned** lists your pinned sessions by most recent activity. The tree follows, with each
+  place's sessions newest first, then its places by name. The root's **Archive** lists archived places and
+  sessions with Restore and Delete.
 - **A row's menu** (right click or ⋯; on a phone ⋯): Pin or Unpin, Open in <app>, New in <place>…, Rename, Move…,
   Copy link, Share…, Disable here or Enable here (a thing from above), plugins' items, Settings, then apart Archive and
   Delete…. Each only where your role allows it.
-- **The rail's foot** has the Pi mark on the left, with Collapse beside it on desktop. On the right, Things shows
-  each level's things and Settings opens or closes Global settings. The collapsed sidebar stacks Inbox, Settings and
-  Expand above the mark. The sidebar's width and collapse are kept per person on the device.
+- **The rail's foot** has the Pi mark on the left, a link to Home, with Collapse beside it on desktop. On a phone, the
+  command menu (⌘) comes first in the group on the right, before Things and Settings.
+  Things shows each level's things and Settings opens or closes Global settings.
+  The collapsed sidebar stacks Settings and Expand above the mark.
+  The sidebar's width and collapse are kept per person on the device.
 - **The start screen** ("What do you want to do?"): its Where says where the session is made and works: "Work without
   a project" (a scratch folder), "Work in <folder>", or "Work on <project>", with Change folder. Pick the model, write
   the first message and Send: the session is made and the message is its first input. Attached files upload into the
   new session once it is made. Without a model yet, Send keeps the message and asks you to sign in to a provider.
 - **A project**: made from New Project (its folder, model and Private); opening it shows the start composer there.
   Rename, Archive and Delete are its row's ⋯ or Cmd+K's project commands; Archive and Delete of the session shown open
-  the next session at that level.
+  the start composer of its project (or wherever it was).
 - **A session's area**: the transcript (Chat) and the views opened beside it (Files, Terminals, things) in a pane grid
   you drag, split and resize, kept per session; on a phone one view under a strip of tabs. "+" after a pane's tabs
   opens a view; the layers button brings back a thing not shown. In a session frame with a header, **Things · N**
@@ -72,8 +79,12 @@ return workspace;
   A lock marks a Private session. Open Share to see the full list, with the people here now first.
 - **Settings**: a place's or thing's Settings show in the app's main area, reached from a row's ⋯ Settings or Cmd+K's
   Open settings.
-- **Inbox** opens in the main area. **Waiting for me** groups requests by workspace. **History** appears when
-  you have closed requests and shows who responded when available. Select a request to open it in a sheet on
+- **Inbox** opens in the main area and brings together requests from your workspaces.
+  Its toolbar icon stays highlighted while open. Press it again to return to the tab you were using.
+  **Waiting for me** lists requests from all workspaces together, newest first. Each row shows the
+  workspace and the session name when available. **Waiting for me** shows the count
+  only when at least one request is waiting. **History** appears when you have closed requests
+  and shows who responded when available. Select a request to open it in a sheet on
   desktop or on its own page on a phone. Open conversation takes you to the card in the conversation that asked.
 
 ## Rules
@@ -90,6 +101,7 @@ return workspace;
 - The rail orders projects by name; there is no manual order.
 
 ## More
+The page-side extension points of this plugin and every other, with code: `pi:ui-extension-points`.
 `pi:apps` (the coding app, "Settings screens", "Searching sessions and messages from the rail", "Opening the
 conversation from the Inbox", "The rail's extension points"), `pi:target-api` ("20. Writing an app: the coding app",
 "8. Workspaces and their workspace kinds"), `pi:sessions`. Related plugins: `pi.sessions` (sessions, session

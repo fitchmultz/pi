@@ -2532,6 +2532,8 @@ export interface Extension {
 	supportsLiveSteering?: true;
 	/** See {@link InlineExtension}. */
 	replaceable?: boolean;
+	/** Factory subscriptions to detach if this extension fails to load or is replaced. */
+	factorySubscriptions?: Set<() => void>;
 	sourceInfo: SourceInfo;
 	handlers: Map<string, HandlerFn[]>;
 	tools: Map<string, RegisteredTool>;

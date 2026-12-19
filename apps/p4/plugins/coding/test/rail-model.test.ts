@@ -319,8 +319,8 @@ describe("the rail model's things", () => {
 describe("the rail model's sections and switch", () => {
 	it("keeps the registry's order", () => {
 		assert.deepEqual(
-			modelOf("pluginSection").sections.map((section) => section.id),
-			["pi.coding.pinned-section", PROJECTS.id, "pi.coding.places"],
+			modelOf("pluginSection").sections.map((section) => section.part),
+			["pi.coding.pinned-section", PROJECTS.part, "pi.coding.places"],
 		);
 		assert.deepEqual(modelOf("noSections").sections, []);
 	});
@@ -382,6 +382,7 @@ describe("the rail model's links and the apps they open in", () => {
 		name: "Pinned",
 		from: null,
 		letIn,
+		shares: true,
 		fixed: false,
 		kept: false,
 		hidden: false,
@@ -467,6 +468,7 @@ describe("the rail model's mentions", () => {
 		name: "Release plan",
 		from: null,
 		letIn: true,
+		shares: true,
 		fixed: false,
 		kept: false,
 		hidden: false,
@@ -541,6 +543,24 @@ describe("the rail model's menus", () => {
 		assert.deepEqual(menuOf(model, levels, rowAt(model, levels, RAIL.pi, RAIL.project)), [
 			"pi.coding.copy-link",
 			"pi.coding.settings",
+		]);
+	});
+
+	// The security review before the release: a move changes who gets a place, so only who may share it moves it.
+	it("Move only with the place's own Share too; Archive and Remove by the parent's Move alone", () => {
+		const { fixture, model } = stateOf("tree");
+		const levels = new Map(fixture.levels);
+		levels.set(RAIL.project, {
+			...levels.get(RAIL.project)!,
+			may: mayOf({ rename: true, move: true, hide: true, share: false }),
+		});
+		assert.deepEqual(menuOf(model, levels, rowAt(model, levels, RAIL.pi, RAIL.project)), [
+			"pi.coding.new",
+			"pi.coding.rename",
+			"pi.coding.copy-link",
+			"pi.coding.settings",
+			"pi.coding.archive",
+			"pi.coding.remove",
 		]);
 	});
 
@@ -635,6 +655,14 @@ describe("the rail model's menus", () => {
 
 	it("a thing the reader only manages is never moved, still removed", () => {
 		const { fixture, model } = stateOf("managedRow");
+		const things = readyThings(model, fixture, RAIL.project);
+		const items = menuOf(model, fixture.levels, rowsIn(things.here)[0]!);
+		assert.ok(Array.isArray(items) && !items.includes("pi.coding.move") && items.includes("pi.coding.remove"));
+	});
+
+	// The security review before the release: a move changes who gets a thing, so only who may share it moves it.
+	it("a thing the reader may not share is never moved, still removed", () => {
+		const { fixture, model } = stateOf("unsharedRow");
 		const things = readyThings(model, fixture, RAIL.project);
 		const items = menuOf(model, fixture.levels, rowsIn(things.here)[0]!);
 		assert.ok(Array.isArray(items) && !items.includes("pi.coding.move") && items.includes("pi.coding.remove"));
@@ -742,7 +770,7 @@ describe("the rail model's pins", () => {
 });
 
 describe("a row in Pinned", () => {
-	it("reads its parent for Move and opens the next session at that level on Archive", async () => {
+	it("reads its parent for Move and opens its parent on Archive", async () => {
 		const { fixture, model } = stateOf("pinned");
 		const row = {
 			...rowAt(model, fixture.levels, RAIL.project, RAIL.fixDeploy),
@@ -769,8 +797,8 @@ describe("a row in Pinned", () => {
 		await archive.run(context);
 		assert.deepEqual(
 			fixture.calls[0],
-			{ act: "leave", arg: { session: row.workspace, next: RAIL.rateLimit } },
-			"Archive opens the next session of the pinned row's own level",
+			{ act: "leave", arg: { session: row.workspace, place: RAIL.project } },
+			"Archive opens the pinned row's own parent",
 		);
 	});
 });
@@ -791,21 +819,33 @@ describe("the rail model's leaving session", () => {
 		else assert.fail(`${id} runs nothing`);
 	}
 
-	it("Archive and Delete leave for the session below, the last one for the one above, before the call", async () => {
+	it("Archive and Delete leave for the session's parent (its start composer), before the call", async () => {
 		const { fixture, model } = stateOf("tree");
 		await runOn(fixture, model, RAIL.project, RAIL.fixDeploy, "pi.coding.archive");
 		await runOn(fixture, model, RAIL.project, RAIL.rateLimit, "pi.coding.remove");
+		await runOn(fixture, model, RAIL.experiments, "ws-board-work" as WorkspaceId, "pi.coding.archive");
 		assert.deepEqual(fixture.calls, [
-			{ act: "leave", arg: { session: RAIL.fixDeploy, next: RAIL.rateLimit } },
+			{ act: "leave", arg: { session: RAIL.fixDeploy, place: RAIL.project } },
 			{ act: "archive", arg: { workspace: RAIL.fixDeploy, archived: true } },
-			{ act: "leave", arg: { session: RAIL.rateLimit, next: RAIL.fixDeploy } },
+			{ act: "leave", arg: { session: RAIL.rateLimit, place: RAIL.project } },
 			{ act: "remove", arg: { workspace: RAIL.rateLimit } },
+			{ act: "leave", arg: { session: "ws-board-work", place: RAIL.experiments } },
+			{ act: "archive", arg: { workspace: "ws-board-work", archived: true } },
 		]);
 	});
 
-	it("no other session at its level, or its level not in: nothing to leave for (the page goes up)", async () => {
+	it("hands the rail's focus to the session below, the last one's to the one above, none while its level loads", () => {
 		const { fixture, model } = stateOf("tree");
-		await runOn(fixture, model, RAIL.experiments, "ws-board-work" as WorkspaceId, "pi.coding.archive");
+		const sessions = { kind: "ready", value: fixture.levels.get(RAIL.project)! } as const;
+		const fix = rowAt(model, fixture.levels, RAIL.project, RAIL.fixDeploy);
+		const rate = rowAt(model, fixture.levels, RAIL.project, RAIL.rateLimit);
+		assert.equal(nextOf(fix, sessions), RAIL.rateLimit);
+		assert.equal(nextOf(rate, sessions), RAIL.fixDeploy);
+		assert.equal(nextOf(fix, { kind: "loading" }), undefined);
+	});
+
+	it("leaves for the parent also with the session's level not in", async () => {
+		const { fixture, model } = stateOf("tree");
 		const row = rowAt(model, fixture.levels, RAIL.project, RAIL.fixDeploy);
 		const own = level(RAIL.fixDeploy, row.path, { kind: KINDS.session, makes: [] });
 		const menu = model.menus.menu(row, {
@@ -816,10 +856,10 @@ describe("the rail model's leaving session", () => {
 		if (menu.kind !== "ready") assert.fail("menu not ready");
 		const archive = itemIn(menu, "pi.coding.archive");
 		if (archive.kind === "run") await archive.run(context);
-		assert.deepEqual(
-			fixture.calls.map((call) => call.act),
-			["archive", "archive"],
-		);
+		assert.deepEqual(fixture.calls, [
+			{ act: "leave", arg: { session: RAIL.fixDeploy, place: RAIL.project } },
+			{ act: "archive", arg: { workspace: RAIL.fixDeploy, archived: true } },
+		]);
 	});
 });
 
@@ -838,27 +878,6 @@ describe("the rail model's + New and ⚙", () => {
 });
 
 describe("the rail model's caches", () => {
-	it("the menu and focus share one lookup of the next session", () => {
-		const { fixture, model } = stateOf("pinned");
-		const held = fixture.levels.get(RAIL.project)!;
-		const row = rowAt(model, fixture.levels, RAIL.project, RAIL.fixDeploy);
-		let reads = 0;
-		const children = held.children!.map((child) => ({
-			...child,
-			get kind() {
-				reads++;
-				return child.kind;
-			},
-		}));
-		const project = { ...held, children };
-		const menu = menuAt(model, new Map(fixture.levels).set(RAIL.project, project), row);
-		assert.equal(menu.kind, "ready");
-		assert.ok(reads > 0);
-		const before = reads;
-		assert.equal(nextOf(row, { kind: "ready", value: project }), RAIL.rateLimit);
-		assert.equal(reads, before, "focus does not scan the siblings again");
-	});
-
 	it("keeps no held level, child, its row and mention, children list or listed thing alive once its holders let go of them", async () => {
 		const refs = (() => {
 			const { fixture, model } = stateOf("things");
@@ -897,6 +916,7 @@ describe("the rail's selection", () => {
 			name: "Coding tools",
 			from: workspace === RAIL.pi ? null : RAIL.pi,
 			letIn: true,
+			shares: true,
 			fixed: false,
 			kept: false,
 			hidden: false,

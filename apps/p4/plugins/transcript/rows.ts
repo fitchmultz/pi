@@ -10,7 +10,7 @@ import { ChatEntry } from "@earendil-works/p4/v1/sessions";
 import type { AssistantMessage, EntryRecord, TranscriptItem } from "@earendil-works/p4/v1/web";
 import type { EntryId } from "@earendil-works/pi-durable";
 import { isStandalone, listedArgs, listedCalls, type Standalone } from "./cards.ts";
-import { answerOf, entryTime } from "./content.ts";
+import { answerOf, contextText, entryTime } from "./content.ts";
 import type { NestedCall } from "./contract.web.ts";
 import { type Detail, groupsNotes } from "./detail.ts";
 import { type LiveSlices, showsQueuedInput } from "./live-store.ts";
@@ -137,7 +137,14 @@ export type Row =
 	| { readonly kind: "nested"; readonly key: string; readonly call: CallRef; readonly toolCall: string }
 	/** Another plugin's entry kind, drawn by its renderer (or its model message). */
 	| { readonly kind: "entry"; readonly key: string; readonly entry: EntryRecord }
-	| { readonly kind: "marker"; readonly key: string; readonly entry: EntryRecord; readonly marks: MarkerKind }
+	| {
+			readonly kind: "marker";
+			readonly key: string;
+			readonly entry: EntryRecord;
+			readonly marks: MarkerKind;
+			/** The committed text this marker can open. Checked once, not every time the row scrolls into view. */
+			readonly view?: "summary" | "note" | undefined;
+	  }
 	/** An answer that failed: its error, as a notice. */
 	| { readonly kind: "failed"; readonly key: string; readonly entry: EntryRecord };
 
@@ -191,8 +198,13 @@ export function messageEntry(row: AnyRow): EntryId | undefined {
 	return row.kind === "answer" || row.kind === "user" || row.kind === "entry" ? row.entry.id : undefined;
 }
 
-/** Committed messages keep their scroll anchor even when their streaming/render key changes. */
+/**
+ * A row's scroll anchor, which names that row only: committed messages by their entry (also when their streaming/render
+ * key changes), a run's row by its last step (its key follows the row before it, so the run right below the window's
+ * edge takes another key once an earlier page arrives, and the run before it takes its key: `afterKey`).
+ */
 export function scrollAnchor(row: AnyRow): string {
+	if (row.kind === "activity") return `run:${stepId(row.steps.at(-1)!)}`;
 	const entry = messageEntry(row);
 	return entry === undefined ? row.key : `entry:${entry}`;
 }
@@ -324,14 +336,27 @@ export function committedRows(
 			case KNOWN.compaction: {
 				activity.flush();
 				const key = afterKey("cmp", rows.at(-1)!.key);
-				rows.push(cache.row(key, [entry], () => ({ kind: "marker", key, entry, marks: "compacted" })));
+				rows.push(
+					cache.row(key, [entry], () => ({
+						kind: "marker",
+						key,
+						entry,
+						marks: "compacted",
+						view: contextText(entry) === undefined ? undefined : "summary",
+					})),
+				);
 				break;
 			}
 			case KNOWN.reset: {
 				activity.flush();
 				const key = `m:${entry.id}`;
-				const marks = entry.model === undefined ? "reset" : "handoff";
-				rows.push(cache.row(key, [entry], () => ({ kind: "marker", key, entry, marks })));
+				rows.push(
+					cache.row(key, [entry], () =>
+						contextText(entry) === undefined
+							? { kind: "marker", key, entry, marks: "reset" }
+							: { kind: "marker", key, entry, marks: "handoff", view: "note" },
+					),
+				);
 				break;
 			}
 			default: {

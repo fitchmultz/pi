@@ -281,7 +281,7 @@ function packagePath(directory) {
 	return join(directory, "node_modules", codingAgentName);
 }
 
-export function readVerifiedRelease(directory) {
+function readVerifiedRelease(directory) {
 	const receipt = JSON.parse(readFileSync(join(directory, receiptFile), "utf8"));
 	if (receipt.validated !== true || releaseIdentity(receipt) !== basename(directory)) {
 		throw new Error(`Not a validated fork release: ${directory}`);

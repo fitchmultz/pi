@@ -6,25 +6,16 @@ import type {
 	ProviderHeaders,
 	SimpleStreamOptions,
 	StreamFunction,
-	StreamOptions,
 	TranscriptContext,
 } from "../types.ts";
 import type { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { providerHeadersToRecord } from "../utils/headers.ts";
 import { type ClientIdentity, getIdentityHeaders } from "../utils/identity.ts";
 import { getProviderEnvValue } from "../utils/provider-env.ts";
-import type { GoogleApiThinkingLevel } from "./google-shared.ts";
-import { getGoogleBudget, resolveGoogleSimpleThinking, streamGoogle } from "./google-shared.ts";
+import { type GoogleOptions, getGoogleBudget, resolveGoogleSimpleThinking, streamGoogle } from "./google-shared.ts";
 import { buildBaseOptions } from "./simple-options.ts";
 
-export interface GoogleVertexOptions extends StreamOptions {
-	toolChoice?: "auto" | "none" | "any";
-	thinking?: {
-		enabled: boolean;
-		budgetTokens?: number; // -1 for dynamic, 0 to disable
-		level?: GoogleApiThinkingLevel;
-		includeThoughts?: boolean;
-	};
+export interface GoogleVertexOptions extends GoogleOptions {
 	project?: string;
 	location?: string;
 }

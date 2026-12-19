@@ -66,7 +66,9 @@ export const messages = codingPlugin.messages({
 		expandRail: "Expand sidebar",
 		resizeRail: "Resize the sidebar",
 		settings: "Settings",
+		home: "Home",
 		inbox: "Inbox",
+		inboxSubtitle: "Requests from your workspaces",
 		inboxCount: (count: string, single: boolean) =>
 			single ? `Inbox, ${count} request waiting` : `Inbox, ${count} requests waiting`,
 		inboxBadgeOverflow: "99+",

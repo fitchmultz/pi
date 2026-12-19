@@ -1759,7 +1759,9 @@ export class ModelRuntime implements Models {
 		const providers = [...refresh.providers.keys()].filter((id) => this.providerRefreshes.get(id) === refresh);
 		if (!options.signal?.aborted) {
 			for (const id of providers) this.recomposeProvider(id);
-			this.updateModelSnapshot(providers);
+			// A scoped refresh must keep the last credential-filtered selection until availability
+			// succeeds. Publishing the raw catalog here or after refresh exposes excluded models on abort.
+			if (options.providers === undefined) this.updateModelSnapshot(providers);
 		}
 		const signal = operationSignal(options.signal);
 		// Full-store metadata belongs to the full caller, never to a provider's readiness promise.
@@ -1808,7 +1810,7 @@ export class ModelRuntime implements Models {
 				});
 				const providerErrors = new Map(result.errors);
 				if (this.providerRefreshes.get(id) === refresh && !providerSignal.aborted) {
-					this.updateModelSnapshot([id]);
+					if (options.providers === undefined) this.updateModelSnapshot([id]);
 					try {
 						const error = await this.refreshProviderAvailability(id, providerSignal, tolerateAuthFailure);
 						if (error) providerErrors.set(id, error);

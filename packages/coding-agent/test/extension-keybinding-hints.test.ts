@@ -1,6 +1,6 @@
 // Issue #4748: extensions that import keyText/keyHint can resolve their own package copy, which does not see the
 // host's keybindings. The host passes its own keyText/keyHint to renderers instead.
-import { setKeybindings, Text, type TUI } from "@earendil-works/pi-tui";
+import { getKeybindings, setKeybindings, Text, type TUI } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { beforeAll, describe, expect, test } from "vitest";
 import type { KeybindingHints, ToolDefinition } from "../src/core/extensions/types.ts";
@@ -23,7 +23,9 @@ describe("host keybinding hints for extensions", () => {
 	beforeAll(() => {
 		initTheme("dark");
 		// A user override proves the hints read the host's configured keybindings, not the defaults.
+		const previous = getKeybindings();
 		setKeybindings(new KeybindingsManager({ "app.tools.expand": "ctrl+e" }));
+		return () => setKeybindings(previous);
 	});
 
 	test("tool renderers receive keyText and keyHint in the render context", () => {

@@ -607,6 +607,16 @@ const PRELUDE_BODY = `
 			(type === "document" && (typeof value.handle === "string" || typeof value.data === "string" || value.source?.kind));
 	}
 
+	// Format MCP resource wrappers without changing the structured result scripts receive.
+	function displayBlock(value) {
+		const resource = value?.type === "resource" ? value.resource : value;
+		if (resource !== value && isMediaBlock(resource)) return resource;
+		if (typeof resource?.uri !== "string" || typeof resource.blob !== "string") return value;
+		const { blob, ...metadata } = resource;
+		const type = typeof resource.mimeType === "string" && resource.mimeType.split("/", 1)[0].toLowerCase();
+		return type === "audio" || type === "image" ? { type, mimeType: resource.mimeType, data: blob } : metadata;
+	}
+
 	// The text lines and media blocks show() prints for a result, in the forms tools resolve to:
 	// - a string: as it is;
 	// - a media block or handle: its note, then the attachment;
@@ -617,6 +627,10 @@ const PRELUDE_BODY = `
 	//   output), which follows under its name as it is, and the bytes of an image block in the image field.
 	//   Keep the image's metadata in the JSON and show the bytes as an image, leaving the settled value intact.
 	function describeResult(value, lines, media, toolCall) {
+		if (value?.server && value.uri && Array.isArray(value.contents) && value.contents.length) {
+			const { contents, ...fields } = value;
+			value = { ...fields, content: contents };
+		}
 		if (typeof value === "string") {
 			lines.push(value);
 		} else if (isMediaBlock(value)) {
@@ -628,7 +642,8 @@ const PRELUDE_BODY = `
 			const { content, structuredContent, isError, ...fields } = value;
 			if (isError === true) lines.push("FAILED:");
 			if (Object.keys(fields).length > 0) lines.push(format(fields));
-			for (const block of content) {
+			for (const item of content) {
+				const block = displayBlock(item);
 				if (block?.type === "text" && typeof block.text === "string") lines.push(block.text);
 				else if (isMediaBlock(block)) media.push(block);
 				else lines.push(format(block));
@@ -678,7 +693,7 @@ const PRELUDE_BODY = `
 			const media = [];
 			if (result.status === "rejected") lines.push(failure(result.reason));
 			else if (call && call.display !== undefined) lines.push(call.display);
-			else describeResult(result.value, lines, media, call !== undefined);
+			else describeResult(displayBlock(result.value), lines, media, call !== undefined);
 			if (lines.length > 0) output("text", lines.join("\\n"));
 			for (const block of media) {
 				// A malformed attachment must not end the script and lose the results after it.

@@ -13,12 +13,13 @@ import {
 	type Target,
 	useMe,
 	useNarrowViewport,
+	useSheet,
 	useWorkspace,
 	type ViewRoute,
 } from "@earendil-works/p4/v1/web";
 import { useViewOrder, type ViewPick } from "@earendil-works/p4/v1/web/kit";
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
-import { AppFrame } from "./app-frame.tsx";
+import { AppFrame, BelowTitleRow, Inset } from "./app-frame.tsx";
 import { type CodingRoute, INBOX, MAIN } from "./app-route.ts";
 import styles from "./coding.module.css";
 import { AppCommands } from "./commands.tsx";
@@ -33,11 +34,11 @@ import {
 	StartPlaceProvider,
 	useRailModel,
 } from "./rail-data.tsx";
-import { RailFoot, type RailFootProps } from "./rail-foot.tsx";
+import { RailFoot, type RailFootFrame } from "./rail-foot.tsx";
 import { RailInboxProvider } from "./rail-inbox.tsx";
 import { FocusTitle } from "./screen-title.tsx";
 import { RoutedSessionFrame } from "./session-frame.tsx";
-import { codingManage, useSettingsExit } from "./settings-route.tsx";
+import { codingManage, useRailExit } from "./settings-route.tsx";
 import { Start, StartOpener } from "./start.tsx";
 
 /** What the app reads of Pi at home: its id. */
@@ -54,12 +55,30 @@ export function CodingAppView({ root, path, focus, route }: AppProps<CodingRoute
 	// Going up to Global can change the rail's root. The return from Settings belongs to the app, not the rail.
 	const main = useMainArea(railRoot, path, focus, route);
 	// At home with Pi's hold refused or failed: said, never a blank screen.
-	if (pi.kind === "unavailable") return <NotAvailable />;
-	if (pi.kind === "failed") return <ErrorLine text={pi.error} />;
+	if (pi.kind === "unavailable")
+		return (
+			<BelowTitleRow>
+				<NotAvailable />
+			</BelowTitleRow>
+		);
+	if (pi.kind === "failed")
+		return (
+			<BelowTitleRow>
+				<ErrorLine text={pi.error} />
+			</BelowTitleRow>
+		);
 	if (railRoot === undefined || main === null) return null;
 	// One rail per root: another root starts it afresh.
 	return (
-		<Frame closeGlobal={main.closeGlobal} focus={focus} key={railRoot} path={path} railRoot={railRoot} route={route}>
+		<Frame
+			closeGlobal={main.closeGlobal}
+			closeInbox={main.closeInbox}
+			focus={focus}
+			key={railRoot}
+			path={path}
+			railRoot={railRoot}
+			route={route}
+		>
 			{main.content}
 		</Frame>
 	);
@@ -69,6 +88,7 @@ export function CodingAppView({ root, path, focus, route }: AppProps<CodingRoute
 function Frame({
 	children,
 	closeGlobal,
+	closeInbox,
 	railRoot,
 	path,
 	focus,
@@ -76,17 +96,20 @@ function Frame({
 }: {
 	readonly children: ReactNode;
 	readonly closeGlobal: (() => void) | undefined;
+	readonly closeInbox: (() => void) | undefined;
 	readonly railRoot: WorkspaceId;
 	readonly path: readonly PathRow[];
 	readonly focus: Target | null;
 	readonly route: ViewRoute<CodingRoute>;
 }) {
 	const openStart = useCallback((place: WorkspaceId) => route.go({ kind: "start", place }), [route]);
+	// The phone drawer's sheet: the frame draws it, the rail's Archive and Delete… of the shown session close it.
+	const drawer = useSheet();
 	// Where the start composer makes its session while it shows: the rail selects it.
 	const [startPlace, setStartPlace] = useState<WorkspaceId>();
 	const [pins, setPins] = useState<ShownPins>();
 	const routedInbox = route.value.kind === "inbox";
-	const model = useRailModel(railRoot, path, routedInbox ? null : focus, startPlace, pins);
+	const model = useRailModel(railRoot, path, routedInbox ? null : focus, startPlace, pins, drawer.close);
 	const view = useMemo(() => <RailView model={model} />, [model]);
 	const rail = (
 		<RailPinsProvider shown={pins} report={setPins}>
@@ -99,17 +122,12 @@ function Frame({
 	const narrow = useNarrowViewport();
 	const railInbox = useMemo(() => {
 		if (person === undefined) return undefined;
-		const open = () => {
-			// On a phone the move also dismisses the drawer, even at the same address.
-			if (narrow || route.value.kind !== "inbox") route.go(INBOX);
-			else if (route.value.request !== undefined) route.replace(INBOX);
-		};
-		return { open, count: inbox.count, current: routedInbox, narrow };
-	}, [inbox.count, narrow, person, route, routedInbox]);
+		return { open: () => route.go(INBOX), close: closeInbox, count: inbox.count, narrow };
+	}, [closeInbox, inbox.count, narrow, person, route]);
 	// The rail's things switch, toggled in the foot.
 	const { showThings, setShowThings } = model;
 	const foot = useCallback(
-		(frame: RailFootProps["frame"]) => (
+		(frame: RailFootFrame) => (
 			<RailFoot closeGlobal={closeGlobal} frame={frame} setShowThings={setShowThings} showThings={showThings} />
 		),
 		[closeGlobal, showThings, setShowThings],
@@ -119,20 +137,22 @@ function Frame({
 			<StartOpener.Provider value={openStart}>
 				<StartPlaceProvider value={setStartPlace}>
 					<RailInboxProvider value={railInbox}>
-						<AppFrame foot={foot} rail={rail}>
+						<AppFrame drawer={drawer} foot={foot} rail={rail}>
 							<AppCommands focus={focus} path={path} railRoot={railRoot} route={route} />
 							{routedInbox ? (
-								person === undefined ? (
-									<NotAvailable />
-								) : (
-									<InboxView
-										back={() => route.replace(INBOX)}
-										inbox={inbox}
-										key={person}
-										request={route.value.request}
-										select={(request) => route.go({ kind: "inbox", request })}
-									/>
-								)
+								<Inset>
+									{person === undefined ? (
+										<NotAvailable />
+									) : (
+										<InboxView
+											back={() => route.replace(INBOX)}
+											inbox={inbox}
+											key={person}
+											request={route.value.request}
+											select={(request) => route.go({ kind: "inbox", request })}
+										/>
+									)}
+								</Inset>
 							) : (
 								<CanPinProvider value={pins !== undefined}>{children}</CanPinProvider>
 							)}
@@ -144,7 +164,7 @@ function Frame({
 	);
 }
 
-/** Every screen is inset from the frame's edges except a session, which insets itself. */
+/** The main area's screen for the current route. The frame draws Inbox itself, from the rail's data. */
 function useMainArea(
 	root: WorkspaceId | undefined,
 	path: readonly PathRow[],
@@ -168,9 +188,9 @@ function useMainArea(
 	}, [straySide, route]);
 	const hosted = focus !== null && kind !== "start" && kind !== "inbox" && session === undefined;
 	const pick = useViewOrder(hosted ? focus : undefined, { where: "tab" });
-	const close = useSettingsExit(focus, path.at(-1)?.workspace, route, hosted ? pick : undefined);
+	const close = useRailExit(focus, path.at(-1)?.workspace, route, hosted ? pick : undefined);
 	if (root === undefined) return null;
-	if (kind === "inbox") return { closeGlobal: undefined, content: null };
+	if (kind === "inbox") return { closeInbox: close, content: null };
 	if (
 		(kind === "settings" || pick.kind === "settings") &&
 		(focus === null || focus.kind === "workspace" || focus.kind === "thing")
@@ -241,22 +261,32 @@ function OrdinaryArea({
 	readonly pick: ViewPick;
 }) {
 	// A message destination that no longer names a session must say so at the requested address.
-	if (route.value.kind === "message" && session === undefined) return <NotAvailable />;
+	if (route.value.kind === "message" && session === undefined)
+		return (
+			<BelowTitleRow>
+				<NotAvailable />
+			</BelowTitleRow>
+		);
 	// The start screen asked for ("New session" anywhere in the app), with its Where preset; else the app's own start.
-	if (route.value.kind === "start") return <Start key={route.value.place} place={route.value.place} />;
+	if (route.value.kind === "start")
+		return (
+			<BelowTitleRow>
+				<Start key={route.value.place} place={route.value.place} />
+			</BelowTitleRow>
+		);
 	// A session draws in the app's own frame.
 	if (session !== undefined) return <RoutedSessionFrame key={session} route={route} session={session} />;
-	if (focus === null) return <Start place={root} />;
+	if (focus === null)
+		return (
+			<BelowTitleRow>
+				<Start place={root} />
+			</BelowTitleRow>
+		);
 	return (
 		<Inset>
 			<HostedFocus pick={pick} route={route} target={focus} />
 		</Inset>
 	);
-}
-
-/** A screen of the main area inset from the frame's edges, as the chrome insets a view under its bar. */
-function Inset({ children }: { readonly children: ReactNode }) {
-	return <div className={styles.inset}>{children}</div>;
 }
 
 /** The focus's ordinary view in the main area, named in the title bar while the rail is out of view. */

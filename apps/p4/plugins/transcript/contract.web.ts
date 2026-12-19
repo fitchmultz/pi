@@ -104,6 +104,53 @@ export type SessionComposerHandle = ComposerHandle & {
 export const SessionComposer = transcriptWeb.component<SessionComposerProps>("session-composer");
 
 /**
+ * What the session composer's footer row shows, each part its own element: `pickers` (the model and thinking pickers,
+ * or the choice as text for a reader who may not change it), `location` (where the conversation works: the sessions
+ * plugin's `SessionLocation` as a computer icon, a press moving it for a holder of Configure), `figures` (the context's
+ * use and the conversation's cost), and `BuiltIn`, the built-in row, for a replacement to fall back on.
+ */
+export type ComposerFooterViewProps = {
+	readonly pickers: ReactNode;
+	readonly location: ReactNode;
+	readonly figures: ReactNode;
+	readonly BuiltIn: ComponentType<ComposerFooterViewProps>;
+};
+
+/**
+ * The session composer's footer row (the built-in: the pickers at its start, the location and the figures at its end).
+ * A replacement draws the parts it wants where it wants them, or renders `BuiltIn` with a part left out
+ * (`<BuiltIn {...props} location={null} />`).
+ */
+export const ComposerFooterView = transcriptWeb.component<ComposerFooterViewProps>("composer-footer-view");
+
+/**
+ * What an answer's foot gets, the whole row under a finished answer: the data to draw it from (`answer`: its key and
+ * its Markdown as the agent wrote it, mentions in their written form, what Copy copies; `time`: when it was answered,
+ * `dateTime` for a `<time>` and `label` in the reader's words, `null` where an entry has none; `quote`: quotes it into
+ * the host's composer, `null` where the host offers no quoting; `arrived`: it was written in while it showed, so the
+ * built-in foot fades in after its last letter), the built-in pieces drawn from that data (`copy`, Elanor's copy button
+ * with its tooltip; `quoteButton`; `timeNode`), and `BuiltIn`, the built-in foot. The foot's element, its spacing
+ * from the text above and its layout are its own: nothing around it adds any.
+ */
+export type AnswerFootProps = {
+	readonly answer: { readonly key: string; readonly markdown: string };
+	readonly time: { readonly dateTime: string; readonly label: string } | null;
+	readonly quote: (() => void) | null;
+	readonly arrived: boolean;
+	readonly copy: ReactNode;
+	readonly quoteButton: ReactNode | null;
+	readonly timeNode: ReactNode | null;
+	readonly BuiltIn: ComponentType<AnswerFootProps>;
+};
+
+/**
+ * The row under a finished answer in every transcript (the built-in: Copy and Quote at its start, the time at its end,
+ * a large gap under the text, fading in after a written-in answer's last letter). A replacement draws the whole row:
+ * from the data, from the pieces, or `BuiltIn` with a piece left out (`<BuiltIn {...props} quoteButton={null} />`).
+ */
+export const AnswerFoot = transcriptWeb.component<AnswerFootProps>("answer-foot");
+
+/**
  * What the composer is placed with. Layout for the placing view: the composer fills its place, its field's frame on
  * the place's edges, as Elanor's composer lines up with the content around it. `--transcript-composer-hang: 1`
  * (inherited) on a place with room at its sides hangs the field out of it by its text inset (Elanor's `--composer-hang`
@@ -1016,10 +1063,10 @@ export type TextItem = {
  * or `spaces` is reported and left out.
  */
 export type ComposerPart =
-	| { readonly slot: "controls"; readonly part: string; readonly button: ComponentType<ComposerButtonProps> }
-	| { readonly slot: "footer"; readonly part: string; readonly button: ComponentType<ComposerButtonProps> }
-	| { readonly slot: "below"; readonly part: string; readonly button: ComponentType<ComposerButtonProps> }
-	| { readonly slot: "attach"; readonly part: string; readonly attacher: ComponentType<AttacherProps> }
+	| { readonly slot: "controls"; readonly part: string; readonly component: ComponentType<ComposerButtonProps> }
+	| { readonly slot: "footer"; readonly part: string; readonly component: ComponentType<ComposerButtonProps> }
+	| { readonly slot: "below"; readonly part: string; readonly component: ComponentType<ComposerButtonProps> }
+	| { readonly slot: "attach"; readonly part: string; readonly component: ComponentType<AttacherProps> }
 	| {
 			readonly slot: "suggestions";
 			readonly part: string;
@@ -1030,10 +1077,12 @@ export type ComposerPart =
 	  };
 
 /** Every plugin's composer parts, by part name in plugin order (the first wins a name; a second is reported). */
+// 2: the button slots' `component` (it was `button`).
+// 3: the `attach` slot's `component` (it was `attacher`).
 export const ComposerParts = transcriptPlugin.registry<
 	readonly ComposerPart[],
 	ReadonlyMap<string, TableItem<ComposerPart>>
->("composer-parts", { version: 1 });
+>("composer-parts", { version: 3 });
 
 /** Contributes `part` to every composer that takes its slot. */
 export function composerPart(self: FacetSelf, part: ComposerPart): void {

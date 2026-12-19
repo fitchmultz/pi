@@ -54,7 +54,7 @@ import type { ComponentProps } from "react";
 import { AddThing as AddThingView } from "./add-thing.tsx";
 import { AppCannotShowView } from "./app-cannot-show.tsx";
 import { ConfirmPopover as ConfirmPopoverView } from "./confirm-popover.tsx";
-import { TargetCommands } from "./contract.web.ts";
+import { QrCode, TargetCommands, TitledPage } from "./contract.web.ts";
 import { ErrorLine as ErrorLineView } from "./error-line.tsx";
 import { FromLabel as FromLabelView } from "./from-label.tsx";
 import { GroupScreen } from "./group-view.tsx";
@@ -69,6 +69,7 @@ import { PersonDetails as PersonDetailsView, PersonName as PersonNameView } from
 import { PersonScreen } from "./person-view.tsx";
 import { PickerShell as PickerShellView } from "./picker-shell.tsx";
 import { PrivateChoice as PrivateChoiceView } from "./private-choice.tsx";
+import { QrImage } from "./qr-image.tsx";
 import { QuestionForm } from "./question-form.tsx";
 import { MakeDescription, MakeForm, RoleDescription, RoleForm } from "./request-actions.tsx";
 import { ChoiceFormView, RequestCardView, RequestSheetView } from "./request-card.tsx";
@@ -79,6 +80,7 @@ import { ShareRows } from "./share-rows.tsx";
 import { FramedSheet } from "./sheet-frame.tsx";
 import { TargetCommandsView, targetCommands } from "./target-commands.tsx";
 import { TitleRow as TitleRowView } from "./title-row.tsx";
+import { TitledPageView } from "./titled-page.tsx";
 import { HereRowsView } from "./workspace-settings.tsx";
 
 export default defineFacet((_host, self) => {
@@ -93,10 +95,12 @@ export default defineFacet((_host, self) => {
 		componentOf(ConfirmSheet, ConfirmSheetView),
 		componentOf(ConfirmPopover, ConfirmPopoverView),
 		componentOf(Settings, SettingsView),
+		componentOf(TitledPage, TitledPageView),
 		componentOf(AppCannotShow, AppCannotShowView),
 		componentOf(AddThing, AddThingView),
 		componentOf(PrivateChoice, PrivateChoiceView),
 		componentOf(ManageDialog, ManageDialogView),
+		componentOf(QrCode, QrImage),
 		componentOf(FromLabel, FromLabelView),
 		// One Share: the Settings faces' rows, in the sheet every other way in opens.
 		componentOf(Share, ShareSheetRows),

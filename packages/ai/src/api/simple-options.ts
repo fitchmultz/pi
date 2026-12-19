@@ -74,6 +74,7 @@ export function buildBaseOptions(
 		...(!options?.cacheWarm && (options?.persistent !== undefined || options?.renewPersistentDeadline !== undefined)
 			? { persistent: options.persistent, renewPersistentDeadline: options.renewPersistentDeadline }
 			: {}),
+		...(!options?.cacheWarm && options?.preparePersistent ? { preparePersistent: options.preparePersistent } : {}),
 		providerSummary: options?.providerSummary,
 		headers: options?.headers,
 		identity: options?.identity,

@@ -713,7 +713,6 @@ function createExtensionAPI(
 ): { api: ExtensionAPI; commit: () => void; discard: () => void } {
 	const pendingFlagValues = new Map<string, boolean | string>();
 	const pendingRuntimeChanges: Array<() => void> = [];
-	const loadingUnsubscribers: Array<() => void> = [];
 	let state: "loading" | "active" | "failed" = "loading";
 	const assertActive = () => {
 		if (state === "failed") {
@@ -731,7 +730,6 @@ function createExtensionAPI(
 	const clearPending = () => {
 		pendingFlagValues.clear();
 		pendingRuntimeChanges.length = 0;
-		loadingUnsubscribers.length = 0;
 	};
 
 	const api = {
@@ -1070,8 +1068,15 @@ function createExtensionAPI(
 						});
 					}
 				};
-				const unsubscribe = runtime.trackEventBusSubscription(eventBus.on(channel, reportingHandler));
-				if (state === "loading") loadingUnsubscribers.push(unsubscribe);
+				const off = eventBus.on(channel, reportingHandler);
+				const unsubscribe = runtime.trackEventBusSubscription(() => {
+					extension.factorySubscriptions?.delete(unsubscribe);
+					off();
+				});
+				if (state === "loading") {
+					extension.factorySubscriptions ??= new Set();
+					extension.factorySubscriptions.add(unsubscribe);
+				}
 				return unsubscribe;
 			},
 		},
@@ -1092,7 +1097,7 @@ function createExtensionAPI(
 		discard: () => {
 			if (state !== "loading") return;
 			state = "failed";
-			for (const unsubscribe of loadingUnsubscribers) unsubscribe();
+			for (const unsubscribe of extension.factorySubscriptions ?? []) unsubscribe();
 			clearPending();
 		},
 	};

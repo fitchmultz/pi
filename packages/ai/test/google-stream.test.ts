@@ -52,6 +52,22 @@ afterEach(() => {
 });
 
 describe("Google SDK streaming protocol", () => {
+	it.each(["flex", "priority", "ultrafast"])(
+		"projects the supported Developer API tier for %s",
+		async (serviceTier) => {
+			const fetch = respond([{ candidates: [{ content: { parts: [{ text: "OK" }] }, finishReason: "STOP" }] }]);
+			const result = await streamGoogleSimple(
+				{ ...model("google-generative-ai"), provider: "google", id: "gemini-4-neon" },
+				context,
+				{ apiKey: "test-key", serviceTier },
+			).result();
+			expect(result.stopReason, result.errorMessage).toBe("stop");
+			expect(JSON.parse(String(fetch.mock.calls[0][1]?.body)).serviceTier).toBe(
+				serviceTier === "ultrafast" ? undefined : serviceTier,
+			);
+		},
+	);
+
 	it("preserves block transitions, replay signatures, tool IDs and cached/thinking usage", async () => {
 		const fetch = respond([
 			{

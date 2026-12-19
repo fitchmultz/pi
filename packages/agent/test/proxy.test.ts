@@ -30,6 +30,25 @@ afterEach(() => {
 });
 
 describe("streamProxy", () => {
+	it("forwards persistent mode and a one-request deadline renewal", async () => {
+		let body = "";
+		vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+			body = String(init.body);
+			return new Response(`data: ${JSON.stringify({ type: "done", reason: "stop", usage })}\n\n`);
+		});
+		await streamProxy(
+			{ ...model, id: "gpt-6.3-astra", compat: { supportsPersistentMode: true } },
+			normalizeContext({ messages: [] }),
+			{
+				authToken: "test-token",
+				proxyUrl: "https://proxy.example.com",
+				persistent: true,
+				renewPersistentDeadline: true,
+			},
+		).result();
+		expect(JSON.parse(body).options).toEqual({ persistent: true, renewPersistentDeadline: true });
+	});
+
 	it("keeps inline attachments in order but never sends local or URI document references to the proxy", async () => {
 		const inline: DocumentAttachment = {
 			type: "document",

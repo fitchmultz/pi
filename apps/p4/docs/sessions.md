@@ -332,8 +332,12 @@ being written stays plain to avoid running the highlighter on each delta. A clos
 block settles; if the answer ends without a closing fence, the last line can remain plain. An answer of only thinking
 has no answer row: its run's line reports it shown (`answeredAt`), as the read mark counts it an answer. Where the conversation changed, a `marker` row
 (Elanor's `Marker`): between rules for the context (compacted, handed off, begun anew), at the start for a stop.
-A `pi.reset` entry with a model message marks “Context handed off”, one without it “New context”
-(`rows/marker-row.tsx`). Neither a handoff note nor a compaction summary appears in the transcript: both are for the model.
+A `pi.reset` entry with a note marks “Context handed off”, one without it “New context” (`rows/marker-row.tsx`).
+The transcript never prints the note or a compaction summary. In a session with tabs, “View note” on a handoff and
+“View summary” on a completed compaction open the committed text in a read-only tab. Each tab names the original
+conversation and entry in its address, not the current main conversation or the tool call. Opening the same entry
+again focuses its tab. The title uses the entry id (unique across the session, not a count of summaries) to tell
+tabs apart without loading their contents. Opening the tab reads just that entry with the conversation's Read tick.
 A picture in a message or a call's result opens the transcript's picture viewer (Elanor's `ImageViewer`,
 `picture-viewer.tsx`; one per transcript and per steps view, outside the rows) as a sheet, so Back closes it; it steps
 through that message's or result's pictures, also those its grid counts instead of showing. A picture whose bytes
@@ -403,11 +407,20 @@ the reader scrolled away from the end; a press glides to the end (`list/glide.ts
 in `movement.scroll`'s time, at once under reduced motion), keeps the focus where it was, and the button stays for a
 press and a release once there. Rows changing above the reader keep the first visible row in place, by the list's own hand in every browser
 (`overflow-anchor: none`: Chromium's anchoring keeps no row after a jump into rows not drawn yet). Under the reader's
-gesture (a finger or the mouse down, a fling's, wheel's or key's scroll still going), a correction is a transform of the
-rows, written to the position once the scroll settles, or at once near the edge it would push the rows past: Safari
-scrolls on its own thread, and a position written meanwhile is undone by the scroll's next step. The first row (the edge)
+gesture (a finger or the mouse down, a fling's, wheel's or key's scroll still going) nothing writes the position: Safari
+scrolls on its own thread, and a position written meanwhile is undone by the scroll's next step (the rows jump by it and
+back). While earlier entries may still come, the list keeps a reserve above its first row (`RESERVE`): a row growing
+above the reader (an earlier page arriving among them) takes from it and a row shrinking adds to it, so the rows on
+screen stay with no write; once the gesture settled one write puts the reserve back to its size and keeps the view (a
+view resting in it goes to the first row), and with the conversation's start loaded it goes. A correction the reserve
+can't take is a transform of the rows, written once the scroll settles. The gesture settles once no scroll came for
+150 ms and two frames after that; a timer or frame a long task held back waits again (`list/gesture.ts`), since the
+input held back by the task comes after it. The first row (the edge)
 is never the anchor: it stays first as an earlier page arrives below it, and a reader kept by it at the top would be
-carried page by page to the conversation's start.
+carried page by page to the conversation's start. The rows kept are known by their `data-scroll-anchor` (a message by
+its entry, a run's row by its last step), never by their element alone: a run's row is keyed after the row before it, so
+once an earlier page arrives above the run right below the edge, the run before it takes its key and its element. The
+first visible row's next two rows are kept as fallbacks, for a row that leaves (a gap filled).
 
 **Components** (the transcript's tokens, `/v1/web/transcript`, swappable one by one):
 - `Transcript { session, conversation, revealEntry?, onShown?, onQuote? }`: the rows only. No Read: it says so. The reader's own

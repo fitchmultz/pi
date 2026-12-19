@@ -4,7 +4,15 @@
 
 import { collectedByKey, defineFacet, Translations } from "@earendil-works/p4/v1";
 import { SessionWorkspace } from "@earendil-works/p4/v1/sessions";
-import { Components, componentOf, pageHold, StepsIcon, workspaceView } from "@earendil-works/p4/v1/web";
+import {
+	Components,
+	CompressIcon,
+	componentOf,
+	MoveUpIcon,
+	pageHold,
+	StepsIcon,
+	workspaceView,
+} from "@earendil-works/p4/v1/web";
 import { preferenceView } from "@earendil-works/p4/v1/web/preferences";
 import { PathChipPart } from "./answer-chips.tsx";
 import { AttachDropZone } from "./attach-drop.tsx";
@@ -13,12 +21,17 @@ import { codemodeWords } from "./codemode-card.ts";
 import { InColumn } from "./column.tsx";
 import { compactCompletion } from "./compact-completion.tsx";
 import { MessageComposer } from "./composer.tsx";
+import { ComposerFooterImpl } from "./composer-footer.tsx";
 import { composerKeys } from "./composer-keys.ts";
 import { composerParts } from "./composer-parts.ts";
+import { type ContextSpot, contextRoute, NotePane, SummaryPane } from "./context-route.ts";
+import { ContextTabName, ContextView } from "./context-view.tsx";
 import { SessionView } from "./contract.ts";
 import {
+	AnswerFoot,
 	AttachDrop,
 	Composer,
+	ComposerFooterView,
 	ComposerParts,
 	type EntryRendererEntry,
 	EntryRenderers,
@@ -56,6 +69,7 @@ import { DetailCommandHold, menuCommands } from "./menu-commands.tsx";
 import { MessageSenderLine } from "./message-sender.tsx";
 import { messages } from "./messages.ts";
 import { requestEntries } from "./request-entries.tsx";
+import { AnswerFootImpl } from "./rows/answer-foot.tsx";
 import { WorkingMarkView } from "./rows/working-mark.tsx";
 import { ScriptDetail } from "./script-detail.tsx";
 import { SessionCommandsView } from "./session-commands.tsx";
@@ -87,6 +101,8 @@ export default defineFacet((host, self) => {
 		componentOf(Transcript, (props: TranscriptProps) => <TranscriptView {...props} parts={parts} />),
 		componentOf(SessionComposer, (props: SessionComposerProps) => <SessionComposerView {...props} models={models} />),
 		componentOf(Composer, MessageComposer),
+		componentOf(ComposerFooterView, ComposerFooterImpl),
+		componentOf(AnswerFoot, AnswerFootImpl),
 		componentOf(TranscriptColumn, InColumn),
 		componentOf(TranscriptDock, TranscriptDockView),
 		componentOf(SenderLine, MessageSenderLine),
@@ -107,6 +123,26 @@ export default defineFacet((host, self) => {
 			component: (props: SidePartProps<StepsSpot | undefined>) => <StepsView {...props} models={models} />,
 			route: stepsRoute,
 			opens: "open",
+		}),
+		sidePart({
+			token: SummaryPane,
+			tabName: (props) => <ContextTabName {...props} title="summaryTab" />,
+			title: messages.message("compactionSummary"),
+			icon: CompressIcon,
+			component: (props: SidePartProps<ContextSpot | undefined>) => <ContextView {...props} kind="pi.compaction" />,
+			route: contextRoute,
+			opens: "open",
+			tabs: "each",
+		}),
+		sidePart({
+			token: NotePane,
+			tabName: (props) => <ContextTabName {...props} title="handoffTab" />,
+			title: messages.message("handoffNote"),
+			icon: MoveUpIcon,
+			component: (props: SidePartProps<ContextSpot | undefined>) => <ContextView {...props} kind="pi.reset" />,
+			route: contextRoute,
+			opens: "open",
+			tabs: "each",
 		}),
 	]);
 	workspaceView(self, {

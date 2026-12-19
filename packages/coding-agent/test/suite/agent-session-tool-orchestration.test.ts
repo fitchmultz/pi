@@ -206,6 +206,15 @@ describe("AgentSession tool orchestration", () => {
 			extensionFactories: [
 				orchestratorExtension,
 				(pi) => {
+					// A replacement gateway may accept structured calls, not JavaScript.
+					pi.registerTool({
+						name: "codemode",
+						label: "codemode",
+						description: "Run another tool by name",
+						parameters: Type.Object({ tool: Type.String() }),
+						reachesTools: () => "all",
+						execute: async (_id, { tool }, _signal, _onUpdate, ctx) => (await ctx.executeTool(tool, {})).result,
+					});
 					pi.registerTool({
 						name: "guide",
 						label: "guide",

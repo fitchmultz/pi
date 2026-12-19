@@ -260,6 +260,35 @@ describe("Gemini native video", () => {
 		]);
 	});
 
+	it("keeps parallel Vertex responses together before separate video turns", () => {
+		const target = { ...vertex, id: "gemini-helium" };
+		const calls = ["first", "second"].map((id) => fauxToolCall("read", {}, { id }));
+		const transcript = normalizeContext({
+			messages: [
+				{ role: "user", content: "Compare", timestamp: 0 },
+				fauxAssistantMessage(calls, { stopReason: "toolUse" }),
+				...calls.map(({ id }) => ({
+					role: "toolResult" as const,
+					toolCallId: id,
+					toolName: "read",
+					content: [
+						{ type: "text" as const, text: id },
+						{ ...inline, data: btoa(id) },
+					],
+					isError: false,
+					timestamp: 1,
+				})),
+				{ role: "user", content: "Continue", timestamp: 2 },
+			],
+		});
+		const contents = convertMessages(target, transcript);
+		expect(contents[2].parts?.map((part) => part.functionResponse?.id)).toEqual(["first", "second"]);
+		expect(contents.slice(3, 5).map((turn) => turn.parts?.[1].inlineData?.data)).toEqual(
+			calls.map(({ id }) => btoa(id)),
+		);
+		expect(contents[5].parts).toEqual([{ text: "Continue" }]);
+	});
+
 	it("places video after the function response on Vertex models without nested video", () => {
 		const contents = convertMessages({ ...vertex, id: "gemini-3-flash-preview" }, context(inline, inline));
 		expect(contents[2].parts?.[0]?.functionResponse?.parts).toBeUndefined();
