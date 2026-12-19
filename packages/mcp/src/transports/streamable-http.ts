@@ -98,20 +98,21 @@ export async function consumeSseStream(stream: ReadableStream<Uint8Array>, optio
 	let skipLeadingLf = false;
 	const consumeLines = (text: string) => {
 		let start = 0;
-		for (let i = 0; i < text.length; i++) {
-			const char = text[i];
-			if (char !== "\r" && char !== "\n") continue;
-			processLine(pendingLine + text.slice(start, i));
+		// Advance each search only past its own match, even for long runs of just one delimiter.
+		let cr = text.indexOf("\r");
+		let lf = text.indexOf("\n");
+		while (cr !== -1 || lf !== -1) {
+			const end = cr !== -1 && (lf === -1 || cr < lf) ? cr : lf;
+			processLine(pendingLine + text.slice(start, end));
 			pendingLine = "";
 			pendingLineBytes = 0;
-			if (char === "\r") {
-				if (i + 1 < text.length) {
-					if (text[i + 1] === "\n") i++;
-				} else {
-					skipLeadingLf = true;
-				}
+			start = end + 1;
+			if (end === cr) {
+				if (start === text.length) skipLeadingLf = true;
+				if (start === lf) start++;
+				cr = text.indexOf("\r", start);
 			}
-			start = i + 1;
+			if (lf !== -1 && lf < start) lf = text.indexOf("\n", start);
 		}
 		const rest = text.slice(start);
 		pendingLine += rest;

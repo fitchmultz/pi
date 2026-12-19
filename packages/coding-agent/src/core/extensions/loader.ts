@@ -34,10 +34,13 @@ import { time } from "../timings.ts";
 import type { ModelRouteRequest, VirtualModelDefinition } from "../virtual-models.ts";
 import { settledHandler } from "./settled-handler.ts";
 import type {
+	ContextEventResult,
+	ContextWithSystemEvent,
 	EntryRenderer,
 	Extension,
 	ExtensionAPI,
 	ExtensionFactory,
+	ExtensionHandler,
 	ExtensionRuntime,
 	ExtensionVirtualModel,
 	LoadExtensionsResult,
@@ -556,6 +559,21 @@ function getAliases(): Record<string, string> {
 
 type HandlerFn = (...args: unknown[]) => Promise<unknown>;
 
+const contextProjections = new WeakSet<object>();
+
+/** Internal built-ins only: never mutate or retain the transcript or anything reached through it. */
+export function registerContextProjection(
+	pi: ExtensionAPI,
+	handler: ExtensionHandler<ContextWithSystemEvent, ContextEventResult>,
+): void {
+	contextProjections.add(handler);
+	pi.on("context_with_system", handler);
+}
+
+export function isContextProjection(handler: HandlerFn): boolean {
+	return contextProjections.has(handler);
+}
+
 let extensionCacheCwd: string | undefined;
 let latestImportGeneration = -1;
 let extensionCacheGeneration: number | undefined;
@@ -737,6 +755,7 @@ function createExtensionAPI(
 		on(event: string, handler: HandlerFn): () => void {
 			assertActive();
 			const registeredHandler: HandlerFn = (...args) => handler(...args);
+			if (event === "context_with_system" && isContextProjection(handler)) contextProjections.add(registeredHandler);
 			const list = extension.handlers.get(event) ?? [];
 			list.push(registeredHandler);
 			extension.handlers.set(event, list);

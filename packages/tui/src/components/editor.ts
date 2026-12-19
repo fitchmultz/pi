@@ -18,6 +18,7 @@ import {
 	cjkBreakRegex,
 	getGraphemeSegmenter,
 	getWordSegmenter,
+	isPrintableAscii,
 	isWhitespaceChar,
 	sliceByColumn,
 	visibleWidth,
@@ -39,6 +40,10 @@ function isPasteMarker(segment: string): boolean {
 	return segment.length >= 10 && PASTE_MARKER_SINGLE.test(segment);
 }
 
+function mayHaveMarkers(text: string, validIds: Set<number>, atomicMarkers: readonly string[]): boolean {
+	return atomicMarkers.length > 0 || (validIds.size > 0 && text.includes("[paste #"));
+}
+
 /**
  * A segmenter that wraps Intl.Segmenter and merges graphemes that fall
  * within live paste markers and host-provided markers into single atomic
@@ -50,7 +55,7 @@ function segmentWithMarkers(
 	validIds: Set<number>,
 	atomicMarkers: readonly string[],
 ): Intl.Segments | Intl.SegmentData[] {
-	if (atomicMarkers.length === 0 && (validIds.size === 0 || !text.includes("[paste #"))) {
+	if (!mayHaveMarkers(text, validIds, atomicMarkers)) {
 		return baseSegmenter.segment(text);
 	}
 
@@ -139,6 +144,20 @@ export function wordWrapLine(line: string, maxWidth: number, preSegmented?: Intl
 	}
 
 	const chunks: TextChunk[] = [];
+	if (!preSegmented && isPrintableAscii(line)) {
+		// Columns and indices coincide. Before a forced break, prefer the last complete run of spaces.
+		const width = Math.max(1, Math.floor(maxWidth));
+		let start = 0;
+		while (start + width < line.length) {
+			let end = start + width;
+			while (end > start && (line[end - 1] !== " " || line[end] === " ")) end--;
+			if (end === start) end = start + width;
+			chunks.push({ text: line.slice(start, end), startIndex: start, endIndex: end });
+			start = end;
+		}
+		chunks.push({ text: line.slice(start), startIndex: start, endIndex: line.length });
+		return chunks;
+	}
 	const segments = preSegmented ?? [...graphemeSegmenter.segment(line)];
 
 	let currentWidth = 0;
@@ -1896,11 +1915,11 @@ export class Editor implements Component, Focusable {
 			const line = lines[i] || "";
 			let lineChunks = chunks.get(line) ?? (reusable ? previous.chunks.get(line) : undefined);
 			if (!lineChunks) {
-				// A line that fits is one row; only longer lines are segmented and wrapped.
-				lineChunks =
-					visibleWidth(line) <= width
-						? [{ text: line, startIndex: 0, endIndex: line.length }]
-						: wordWrapLine(line, width, [...this.segment(line, "grapheme")]);
+				const segments =
+					mayHaveMarkers(line, pasteIds, this.atomicMarkers) && visibleWidth(line) > width
+						? [...segmentWithMarkers(line, graphemeSegmenter, pasteIds, this.atomicMarkers)]
+						: undefined;
+				lineChunks = wordWrapLine(line, width, segments);
 			}
 			chunks.set(line, lineChunks);
 			firstRows.push(rows.length);

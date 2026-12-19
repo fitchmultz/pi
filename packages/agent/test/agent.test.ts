@@ -233,16 +233,20 @@ describe("Agent", () => {
 		path.description = "latest";
 		await agent.prompt("three");
 		await agent.prompt("four");
+		agent.subscribe((event) => {
+			if (event.type === "turn_start") path.description = "during admission";
+		});
+		await agent.prompt("five");
 
-		expect(requests).toHaveLength(4);
-		for (const [index, description] of ["original", "changed", "latest", "latest"].entries()) {
+		expect(requests).toHaveLength(5);
+		for (const [index, description] of ["original", "changed", "latest", "latest", "during admission"].entries()) {
 			expect(requests[index][0].parameters).toHaveProperty(
 				"properties.options.properties.path.description",
 				description,
 			);
 		}
 		const updates = agent.state.messages.filter((message) => message.role === "system");
-		expect(updates.map((message) => message.toolsRemoved)).toEqual([undefined, undefined, undefined]);
+		expect(updates.map((message) => message.toolsRemoved)).toEqual([undefined, undefined, undefined, undefined]);
 	});
 
 	it("merges tool changes into a pending system message", async () => {

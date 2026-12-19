@@ -880,12 +880,13 @@ export function prepareCompaction(
 	pathEntries: SessionEntry[],
 	settings: CompactionSettings,
 	hiddenDeclarations?: ReadonlySet<string>,
+	projection?: SessionProjection,
 ): CompactionPreparation | undefined {
 	if (pathEntries.length > 0 && pathEntries[pathEntries.length - 1].type === "compaction") {
 		return undefined;
 	}
 
-	const projection = buildSessionProjection(pathEntries);
+	projection ??= buildSessionProjection(pathEntries);
 	const projectedEntries = projection.entries;
 	const sourceEntries = projectedEntries.map((entry) => entry.sourceEntry);
 	// The newest compaction is projected first. Older compaction entries can still

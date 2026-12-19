@@ -366,18 +366,18 @@ function declareToolChanges(context: AgentContext, pendingMessages: AgentMessage
 		}
 	}
 	const pending = pendingMessages[systemIndex] as SystemMessage | undefined;
-	const baseline = pending
-		? pendingMessages.map((message, index) =>
-				index === systemIndex ? withToolChanges(pending, NO_CHANGES) : message,
-			)
-		: pendingMessages;
-	const changes = getToolStateChanges(getCurrentTools([...context.messages, ...baseline]), context.tools ?? []);
+	// Admission events and steering can mutate schemas in place before the first request.
+	// Recheck live definitions, but only earlier pending system messages can change the baseline.
+	const previous = getCurrentTools(
+		systemIndex > 0 ? [...context.messages, ...pendingMessages.slice(0, systemIndex)] : context.messages,
+	);
+	const changes = getToolStateChanges(previous, context.tools ?? []);
 	const unchanged = changes.toolsAdded.length === 0 && changes.toolsRemoved.length === 0;
 
 	if (pending) {
 		// Keep the caller's message object when it already declares no tool changes.
 		if (unchanged && !pending.toolsAdded?.length && !pending.toolsRemoved?.length) return pendingMessages;
-		return baseline.map((message, index) => (index === systemIndex ? withToolChanges(pending, changes) : message));
+		return pendingMessages.with(systemIndex, withToolChanges(pending, changes));
 	}
 	if (unchanged) return pendingMessages;
 	const update = withToolChanges({ role: "system", content: "", timestamp: Date.now() }, changes);
@@ -385,8 +385,6 @@ function declareToolChanges(context: AgentContext, pendingMessages: AgentMessage
 	const index = insertIndex === -1 ? pendingMessages.length : insertIndex;
 	return [...pendingMessages.slice(0, index), update, ...pendingMessages.slice(index)];
 }
-
-const NO_CHANGES: ToolStateChanges = { toolsAdded: [], toolsRemoved: [] };
 
 /** Copy a system message with its tool fields replaced by `changes`; empty lists omit the field. */
 function withToolChanges(message: SystemMessage, { toolsAdded, toolsRemoved }: ToolStateChanges): SystemMessage {

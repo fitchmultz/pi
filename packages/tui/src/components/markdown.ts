@@ -549,10 +549,7 @@ const LATEX_MARKDOWN_EXTENSIONS: readonly TokenizerExtension[] = [
 		name: "latex",
 		level: "inline",
 		start(source) {
-			const indices = [source.indexOf("$"), source.indexOf("\\("), source.indexOf("\\[")].filter(
-				(index) => index >= 0,
-			);
-			return indices.length > 0 ? Math.min(...indices) : undefined;
+			return /\$|\\[([]/.exec(source)?.index;
 		},
 		tokenizer: tokenizeInlineLatex,
 	},
@@ -648,6 +645,7 @@ const shellMathParser = createMarkdownParser(
 	LATEX_MARKDOWN_EXTENSIONS.filter((extension) => extension.name !== "quotedShellWord"),
 );
 const markdownParser = createMarkdownParser(LATEX_MARKDOWN_EXTENSIONS);
+const plainMarkdownParser = createMarkdownParser([]);
 
 /** Blocks and last-table cells a later lex may take its inline tokens from. */
 interface InlineCache {
@@ -675,7 +673,10 @@ interface LexResult {
  * reused as a whole: trimPartialClosingFences rewrites it in place.
  */
 function lexReusingInline(source: string, previous: InlineCache | undefined): LexResult {
-	const lexer = new Lexer(markdownParser.defaults);
+	// Marked scans the remaining text for each extension before every inline text token. Quoted shell
+	// words need a dollar; without one, only backslash-delimited math can still match.
+	const parser = source.includes("$") ? markdownParser : source.includes("\\") ? shellMathParser : plainMarkdownParser;
+	const lexer = new Lexer(parser.defaults);
 	const tokens = lexer.tokens;
 	// lex() normalizes line endings before its block pass; blockTokens() does not.
 	lexer.blockTokens(source.replace(/\r\n?/g, "\n"), tokens);

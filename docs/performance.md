@@ -4,6 +4,40 @@ Offline source-owner benchmark harness (`scripts/performance/run.mjs`) and froze
 
 ## Key measured deltas
 
+### Runtime, TUI, Durable, MCP, and session compute multipliers (2026-12-19)
+
+Compared `4e33ad6644` against the optimized runtime, TUI, Durable, MCP, schema, and session paths on Apple M5 Max (18 cores, 128 GiB, Darwin 27.2.0 arm64, Node 26.15.1; 1-minute load median 14.92, range 4.24–44.83). Alternating fresh-process pairs reversed order between rounds without CPU profiling, recording 438 custom processes (23,580 timed operations, 0 errors, 12,105/12,105 SHA-256 or normalized payload witness matches) plus 50/50 verified official harness processes (280 SHA-256 proofs).
+
+| Workload | n/side | Before p50/p95/p99, ms | After p50/p95/p99, ms | Throughput, ops/s | Speedup |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| SDK turn after 300 disposed sessions (`WorkingSessionGate`) | 700 | 21.95 / 28.58 / 41.19 | 2.04 / 4.07 / 6.81 | 43.06 → 399.04 | 11.31× |
+| Structural tool-declaration diff (300 tools) | 1,400 | 1.04 / 1.22 / 1.30 | 0.334 / 0.386 / 0.463 | 929.24 → 2,925.37 | 3.13× |
+| Single-pass strict tool schema conversion (300 tools) | 1,400 | 2.59 / 3.41 / 3.68 | 1.27 / 1.70 / 1.98 | 369.09 → 739.60 | 2.01× |
+| Responses WebSocket serialized prefix reuse (500 msgs + image) | 1,050 | 0.279 / 0.444 / 0.495 | 0.162 / 0.265 / 0.282 | 3,269.73 → 5,460.22 | 1.73× |
+| Read-only `registerContextProjection` (2,500 msgs) | 1,050 | 1.66 / 2.05 / 2.19 | 0.0513 / 0.0769 / 0.119 | 580.55 → 18,980.92 | 33.11× |
+| Fullscreen incremental search append (7,000 rows) | 840 | 13.46 / 15.70 / 17.39 | 0.178 / 0.259 / 0.310 | 73.21 → 5,008.26 | 76.16× |
+| Streaming 1,024-line Go code fence (`SourceText.slice`) | 840 | 23.22 / 61.97 / 85.77 | 4.22 / 17.95 / 35.66 | 32.29 → 156.72 | 6.41× |
+| Fullscreen selection copy (3,584 rows) | 700 | 24.65 / 35.28 / 47.05 | 1.32 / 1.72 / 1.97 | 39.18 → 739.20 | 18.95× |
+| Editor keystroke wrap (44k printable ASCII) | 840 | 4.60 / 12.58 / 20.60 | 0.268 / 0.450 / 0.835 | 172.61 → 3,254.85 | 17.63× |
+| Markdown render without `$`/`\` extensions (128 KiB prose) | 700 | 148.53 / 191.35 / 284.80 | 19.77 / 49.44 / 96.45 | 6.86 → 41.57 | 7.21× |
+| Durable `LineScanner` full 32 MiB scan / 50-line page | 140 | 310.37 / 340.94 / 356.97 / 87.64 (p50) | 55.00 / 67.48 / 77.07 / 51.37 (p50) | 3.47 → 18.01 / 11.65 → 19.01 | 5.04× / 1.55× |
+| Durable 128 fuzzy edits (512 KiB) / localized 8 MiB edit | 105 / 140 | 127.25 / 222.04 / 300.46 / 52.33 (p50) | 41.24 / 96.48 / 128.93 / 25.09 (p50) | 7.39 → 22.46 / 18.24 → 33.40 | 3.00× / 2.10× |
+| POSIX `RemoteExecutionEnv.listDir` (50k entries) | 105 | 43.47 / 68.16 / 71.35 | 32.56 / 56.08 / 58.42 | 21.76 → 27.11 | 1.37× |
+| Schema `uniqueItems` primitive set check (4k distinct strings) | 210 | 33.96 / 37.39 / 37.70 | 0.0793 / 0.138 / 0.221 | 29.14 → 11,553.06 | 426.40× |
+| MCP loopback Streamable HTTP SSE + 4 MiB output limit | 105 | 20.06 / 24.26 / 25.63 | 6.59 / 10.50 / 12.26 | 48.84 → 143.34 | 3.06× |
+| MCP 4 MiB middle truncation (`limitMcpContent`) | 210 | 6.93 / 7.90 / 8.13 | 0.385 / 0.440 / 0.459 | 147.94 → 2,519.75 | 18.17× |
+| Cold `tool_search` BM25 index + query (300 MCP tools) | 140 | 6.81 / 8.06 / 9.09 | 2.82 / 4.35 / 4.81 | 142.64 → 338.59 | 2.44× |
+| `prepareCompaction` reuse of active `SessionProjection` (10k entries) | 210 | 1.34 / 1.94 / 2.59 | 0.912 / 1.40 / 2.00 | 703.63 → 1,018.50 | 1.49× |
+| Branch summary shared-prefix blob skip (128 MiB blobs, back 20) | 105 | 53.12 / 53.88 / 54.64 | 46.33 / 48.34 / 49.21 | 18.93 → 21.50 | 1.15× |
+| Compressed `.json.zst` session export + count (5k entries) | 105 | 123.03 / 130.10 / 134.40 | 14.42 / 15.79 / 16.32 | 8.16 → 68.98 | 8.55× |
+| Bundled RPC `get_state` / `./headless` SDK startup (p50 / p95) | 15 | 285.94 / 382.34 / 199.28 / 260.91 | 210.00 / 316.57 / 124.23 / 225.86 | 3.57 → 4.47 / 5.03 → 7.39 | 1.36× / 1.60× |
+
+- **Official harness (`scripts/performance/run.mjs --groups durable,ai,env-client`, 5 alternating pairs × 7 calls):** `edit-exact` 234.72 → 63.91 ms (3.67×), `edit-fuzzy` 225.70 → 51.63 ms (4.37×), `edit-diff` 350.81 → 178.09 ms (1.97×), `ai-common/tools` 1.74 → 0.955 ms (1.83×), `ai-common/agent` 4.28 → 1.56 ms (2.75×), `env-list` 118.17 → 88.64 ms (1.33×); `repair`, `transform`, `estimate`, and `validate` remained flat within sub-0.1 ms resolution.
+- **Stacked ablations (7 fresh processes × 15 complete cycles per stage, 105 cycles/stage, 100% witness parity):**
+  - **SDK host turn pipeline** (300 disposed sessions, 20 KiB deterministic streamed tool call, 1,500-message projection, 200 strict-preferred tools, WebSocket continuation prep): `A0` baseline 69.70 / 112.74 / 129.64 ms (14.55 turns/s) → `A1` shared `WorkingSessionGate` `AsyncLocalStorage` 15.32 / 39.85 / 47.15 ms (3.56×) → `A2` structural tool diff + single-pass strict schemas 9.85 / 34.91 / 47.08 ms (1.61× step, 5.71× cumulative) → `A3` read-only context projection 9.13 / 33.89 / 41.43 ms (1.31× step, 7.50× cumulative) → `A4` WebSocket serialized prefix reuse 7.29 / 28.88 / 36.07 ms (91.04 turns/s, **9.68× cumulative**; CPU −36.50 ms/turn, peak RSS −89.16 MiB).
+  - **Interactive TUI turn cycle** (4 streaming updates to a 512-line code fence with active search, 8 editor keystrokes on a 30k-char line, 2,000-row selection copy): `B0` baseline 142.01 / 158.75 / 182.21 ms (6.91 cycles/s) → `B1` binary-search `SourceText.slice` 117.96 / 129.34 / 130.85 ms (1.21×) → `B2` incremental fullscreen search corpus 51.14 / 57.65 / 60.14 ms (2.30× step, 2.78× cumulative) → `B3` printable-ASCII editor wrapping 31.21 / 34.24 / 35.51 ms (1.63× step, 4.53× cumulative) → `B4` bulk printable-ASCII selection copy 16.79 / 20.42 / 23.76 ms (58.06 cycles/s, **8.43× cumulative**; CPU −132.48 ms/cycle, peak RSS −184.64 MiB).
+- **Resource reductions & caveats:** branch navigation across 128 MiB of unreferenced shared-prefix media blobs verified span/blob integrity without base64-hydrating skipped prefix entries, cutting external memory delta 197.67 → 19.00 MiB and peak RSS 389.00 → 214.98 MiB; MCP 4 MiB ASCII truncation avoided `Buffer.from` copies (heap delta 1.283 → 0.002 MiB, external delta 3.980 → 0.000 MiB) while non-ASCII outputs count UTF-8 continuation bytes in 63-word `Uint32Array` SWAR blocks; all 210 `.json.zst` exports matched decompressed SHA-256 `a86d56f8e9febfdc59726c847bbdca0e3366500449dd2e858651d5da0adad7e0`. Twenty-two of 26 paired ranges did not overlap; 50-line `LineScanner` paging, POSIX `listDir`, and warm-FS startup (`14rpc` won 15/15 pairs, `14sdk` won 14/15 pairs) overlapped under background host load, and `uniqueItems` 426× applies strictly to primitive elements rather than object/array structural equality.
+
 ### Codemode runtime, discovery, and host execution (2026-12-16)
 
 Compared `fc213bf0e` against the optimized `packages/codemode` runtime/discovery and `coding-agent` extension on Apple M5 Max (18 cores, Node 26.15.0) across interleaved A/B production-bundle and TypeScript-source runs (500-session telemetry showed 87.9% / 91.7% of consecutive `codemode` calls arrive within 30 s / 45 s).

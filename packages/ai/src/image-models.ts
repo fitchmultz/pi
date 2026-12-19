@@ -20,12 +20,18 @@ type BuiltinImageModel<
 > = Catalog[TProvider][TModelId] extends ImageModel<infer TApi extends ImageApi> ? ImageModel<TApi> : never;
 
 const imageModelsByProvider = new Map<string, Map<string, ImageModel<ImageApi>>>();
-for (const [provider, models] of Object.entries(IMAGE_MODELS)) {
+let imageProviders: BuiltinImageProvider[] | undefined;
+
+function providerModels(provider: keyof Catalog): Map<string, ImageModel<ImageApi>> | undefined {
+	const cached = imageModelsByProvider.get(provider);
+	if (cached) return cached;
+	if (!Object.hasOwn(IMAGE_MODELS, provider)) return undefined;
 	const imageModels = new Map<string, ImageModel<ImageApi>>();
-	for (const model of Object.values(models as Record<string, ImageModel<ImageApi>>)) {
+	for (const model of Object.values(IMAGE_MODELS[provider] as Record<string, ImageModel<ImageApi>>)) {
 		imageModels.set(model.id, model);
 	}
-	if (imageModels.size > 0) imageModelsByProvider.set(provider, imageModels);
+	imageModelsByProvider.set(provider, imageModels);
+	return imageModels;
 }
 
 /** @deprecated Static catalog read. Use `getBuiltinImageModel` from "@earendil-works/pi-ai/providers/all" or `Models.getModelOfType("image", ...)`. */
@@ -33,18 +39,22 @@ export function getImageModel<TProvider extends BuiltinImageProvider, TModelId e
 	provider: TProvider,
 	modelId: TModelId,
 ): BuiltinImageModel<TProvider, TModelId> {
-	return imageModelsByProvider.get(provider)?.get(modelId as string) as BuiltinImageModel<TProvider, TModelId>;
+	return providerModels(provider)?.get(modelId as string) as BuiltinImageModel<TProvider, TModelId>;
 }
 
 /** @deprecated Static catalog read. Use `Models.getProviders()`. */
 export function getImageProviders(): BuiltinImageProvider[] {
-	return Array.from(imageModelsByProvider.keys()) as BuiltinImageProvider[];
+	// Keep catalog order even if individual providers were requested out of order.
+	imageProviders ??= (Object.keys(IMAGE_MODELS) as (keyof Catalog)[]).filter(
+		(provider): provider is BuiltinImageProvider => Boolean(providerModels(provider)?.size),
+	);
+	return [...imageProviders];
 }
 
 /** @deprecated Static catalog read. Use `getBuiltinImageModels` from "@earendil-works/pi-ai/providers/all" or `Models.getModelsOfType("image")`. */
 export function getImageModels<TProvider extends BuiltinImageProvider>(
 	provider: TProvider,
 ): BuiltinImageModel<TProvider, ImageModelIds<TProvider>>[] {
-	const models = imageModelsByProvider.get(provider);
+	const models = providerModels(provider);
 	return models ? (Array.from(models.values()) as BuiltinImageModel<TProvider, ImageModelIds<TProvider>>[]) : [];
 }

@@ -1057,7 +1057,7 @@ async function processWebSocketStream(
 			(options?.transport === "websocket-cached" || options?.transport === "auto");
 		// ChatGPT Codex Responses rejects `store: true` ("Store must be set to false").
 		// WebSocket continuation still works via connection-scoped previous_response_id state.
-		const { body: requestBody } = buildWebSocketContinuationBody(entry, fullBody, useCachedContext);
+		const { body: requestBody, snapshot } = buildWebSocketContinuationBody(entry, fullBody, useCachedContext);
 		const stats = cacheSessionId ? getOrCreateWebSocketDebugStats(cacheSessionId) : undefined;
 		if (stats) {
 			stats.websocketFallbackActive = false;
@@ -1121,9 +1121,11 @@ async function processWebSocketStream(
 			);
 			recordWebSocketContinuationState(
 				entry,
-				fullBody as unknown as Record<string, unknown>,
+				fullBody,
 				output.responseId,
 				structuredClone(responseItems),
+				undefined,
+				snapshot,
 			);
 		}
 	} catch (error) {

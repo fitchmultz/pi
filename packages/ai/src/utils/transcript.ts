@@ -226,29 +226,82 @@ export function toToolDeclaration(tool: Tool): Tool {
 	};
 }
 
-function jsonEqual(left: unknown, right: unknown): boolean {
+// TypeBox and pi-schema produce ordinary objects. Defer custom serializers and boxed
+// values to JSON itself: a toJSON method must run only once, even on a changed tool.
+function needsSnapshot(value: unknown): boolean {
+	if (value !== null && typeof value === "object") {
+		const prototype = Object.getPrototypeOf(value);
+		return (
+			(prototype !== Object.prototype && prototype !== Array.prototype && prototype !== null) ||
+			typeof (value as { toJSON?: unknown }).toJSON === "function"
+		);
+	}
+	return (
+		typeof value === "bigint" ||
+		typeof value === "function" ||
+		typeof value === "symbol" ||
+		(typeof value === "number" && !Number.isFinite(value))
+	);
+}
+
+/** Undefined means a schema needs native JSON conversion before comparison. */
+function jsonEqual(left: unknown, right: unknown, schema = false): boolean | undefined {
+	if (schema && (needsSnapshot(left) || needsSnapshot(right))) return undefined;
 	if (left === right) return true;
 	if (typeof left !== "object" || left === null || typeof right !== "object" || right === null) return false;
 	if (Array.isArray(left)) {
-		return (
-			Array.isArray(right) &&
-			left.length === right.length &&
-			left.every((item, index) => jsonEqual(item, right[index]))
-		);
+		if (!Array.isArray(right) || left.length !== right.length) return false;
+		for (let i = 0; i < left.length; i++) {
+			const a = left[i];
+			const b = right[i];
+			const equal = jsonEqual(schema ? (a ?? null) : a, schema ? (b ?? null) : b, schema);
+			if (equal !== true) return equal;
+		}
+		return true;
 	}
 	if (Array.isArray(right)) return false;
-	const leftRecord = left as Record<string, unknown>;
-	const rightRecord = right as Record<string, unknown>;
-	const keys = Object.keys(leftRecord);
-	return (
-		keys.length === Object.keys(rightRecord).length &&
-		keys.every((key) => Object.hasOwn(rightRecord, key) && jsonEqual(leftRecord[key], rightRecord[key]))
-	);
+	const a = left as Record<string, unknown>;
+	const b = right as Record<string, unknown>;
+	let matched = 0;
+	for (const key of Object.keys(a)) {
+		const present = Object.prototype.propertyIsEnumerable.call(b, key);
+		if (present) matched++;
+		else if (!schema) return false;
+		const equal = jsonEqual(a[key], present ? b[key] : undefined, schema);
+		if (equal !== true) return equal;
+	}
+	const keys = Object.keys(b);
+	if (matched === keys.length) return true;
+	if (!schema) return false;
+	for (const key of keys) {
+		if (Object.prototype.propertyIsEnumerable.call(a, key)) continue;
+		const equal = jsonEqual(undefined, b[key], true);
+		if (equal !== true) return equal;
+	}
+	return true;
 }
 
 /** Compare the interfaces visible to the model, ignoring executable fields and schema key order. */
 export function declarationsEqual(left: Tool, right: Tool): boolean {
-	return jsonEqual(toToolDeclaration(left), toToolDeclaration(right));
+	return compareDeclarations(left, right);
+}
+
+function compareDeclarations(left: Tool, right: Tool, added?: Tool[]): boolean {
+	const same =
+		left.name === right.name &&
+		left.description === right.description &&
+		jsonEqual(left.constrainedSampling, right.constrainedSampling) === true &&
+		jsonEqual(left.parameters, right.parameters, true);
+	if (same === true) return true;
+	if (same === undefined) {
+		const previous = toToolDeclaration(left);
+		const current = toToolDeclaration(right);
+		if (jsonEqual(previous, current) === true) return true;
+		added?.push(current);
+	} else {
+		added?.push(toToolDeclaration(right));
+	}
+	return false;
 }
 
 export interface ToolStateChanges {
@@ -258,18 +311,22 @@ export interface ToolStateChanges {
 
 /** Compare two complete tool states. A same-name addition replaces its definition in place. */
 export function getToolStateChanges(previous: readonly Tool[], current: readonly Tool[]): ToolStateChanges {
-	const currentNames = new Set(current.map((tool) => tool.name));
-	// The map selects the last previous definition; filtering keeps each array's order and duplicates.
-	const previousTools = new Map(
-		previous.filter((tool) => currentNames.has(tool.name)).map((tool) => [tool.name, toToolDeclaration(tool)]),
-	);
-	return {
-		toolsAdded: current.map(toToolDeclaration).filter((tool) => {
-			const previousTool = previousTools.get(tool.name);
-			return previousTool === undefined || !jsonEqual(previousTool, tool);
-		}),
-		toolsRemoved: previous.filter((tool) => !currentNames.has(tool.name)).map((tool) => ({ name: tool.name })),
-	};
+	// Compare against the last previous definition; preserve order and duplicates in both arrays.
+	const previousTools = new Map<string, Tool>();
+	for (const tool of previous) previousTools.set(tool.name, tool);
+	const currentNames = new Set<string>();
+	const toolsAdded: Tool[] = [];
+	for (const tool of current) {
+		currentNames.add(tool.name);
+		const before = previousTools.get(tool.name);
+		if (before) compareDeclarations(before, tool, toolsAdded);
+		else toolsAdded.push(toToolDeclaration(tool));
+	}
+	const toolsRemoved: ToolReference[] = [];
+	for (const { name } of previous) {
+		if (!currentNames.has(name)) toolsRemoved.push({ name });
+	}
+	return { toolsAdded, toolsRemoved };
 }
 
 /**

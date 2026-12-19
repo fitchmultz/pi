@@ -243,7 +243,7 @@ export const ModelsJsonSchemas = {
 	classifierOverride: ClassifierOverrideSchema,
 };
 
-const validateModelsConfig = Compile(ModelsConfigSchema);
+let validateModelsConfig: ReturnType<typeof Compile<typeof ModelsConfigSchema>> | undefined;
 
 /**
  * models.json with its models entries left open. Each entry matches one of three schemas; errors are
@@ -334,6 +334,7 @@ function deepFreeze<T>(value: T): T {
 
 /** One immutable load of models.json. */
 export class ModelConfig {
+	private static validated?: { content: string; providers: Record<string, ModelsJsonProvider> };
 	private readonly providers: ReadonlyMap<string, ModelsJsonProvider>;
 	private readonly error: string | undefined;
 
@@ -356,6 +357,11 @@ export class ModelConfig {
 			);
 		}
 
+		// Startup and refresh both read the file. Reuse only a successful, deeply frozen parse;
+		// always check current disk contents and give each snapshot its own map.
+		if (ModelConfig.validated?.content === content) {
+			return new ModelConfig(new Map(Object.entries(ModelConfig.validated.providers)));
+		}
 		let parsed: unknown;
 		try {
 			parsed = JSON.parse(stripJsonComments(stripBom(content)));
@@ -366,16 +372,14 @@ export class ModelConfig {
 			);
 		}
 
+		validateModelsConfig ??= Compile(ModelsConfigSchema);
 		if (!validateModelsConfig.Check(parsed)) {
 			const errors = modelsConfigErrors(parsed).join("\n") || "Unknown schema error";
 			return new ModelConfig(new Map(), `Invalid models.json schema:\n${errors}\n\nFile: ${path}`);
 		}
 
-		const providers = new Map<string, ModelsJsonProvider>();
-		for (const [providerId, provider] of Object.entries(parsed.providers)) {
-			providers.set(providerId, deepFreeze(provider));
-		}
-		return new ModelConfig(providers);
+		ModelConfig.validated = { content, providers: deepFreeze(parsed.providers) };
+		return new ModelConfig(new Map(Object.entries(parsed.providers)));
 	}
 
 	getProvider(providerId: string): ModelsJsonProvider | undefined {

@@ -13,6 +13,7 @@ import {
 	hasNonAdditiveToolChanges,
 	hasToolRedefinitions,
 	normalizeContext,
+	toToolDeclaration,
 } from "../src/utils/transcript.ts";
 
 function tool(name: string, description = `${name} tool`): Tool {
@@ -162,6 +163,33 @@ describe("system message replay", () => {
 		const after = { ...before, parameters: { properties: {}, type: "object" } };
 		expect(declarationsEqual(before, after)).toBe(true);
 		expect(getToolStateChanges([before], [after])).toEqual({ toolsAdded: [], toolsRemoved: [] });
+	});
+
+	test("compares live schema metadata as persisted JSON, including omitted fields and sparse arrays", () => {
+		const examples: unknown[] = [undefined, Symbol("ignored"), Number.NaN];
+		examples[4] = { toJSON: (key: string) => key };
+		const live = {
+			...tool("read"),
+			parameters: {
+				type: "object",
+				[Symbol("metadata")]: true,
+				unused: undefined,
+				render: () => "not persisted",
+				examples,
+				properties: { path: { type: "string", description: undefined } },
+			},
+		};
+		const saved = toToolDeclaration(live);
+		expect(saved.parameters).toEqual({
+			type: "object",
+			examples: [null, null, null, null, "4"],
+			properties: { path: { type: "string" } },
+		});
+		expect(declarationsEqual(live, saved)).toBe(true);
+		expect(declarationsEqual(saved, live)).toBe(true);
+		expect(getToolStateChanges([saved], [live]).toolsAdded).toEqual([]);
+		live.parameters.properties.path.type = "integer";
+		expect(getToolStateChanges([saved], [live]).toolsAdded).toEqual([toToolDeclaration(live)]);
 	});
 
 	test("replays a same-name definition update in place while removing and appending other tools", () => {

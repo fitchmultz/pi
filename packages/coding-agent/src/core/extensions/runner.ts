@@ -33,6 +33,7 @@ import { type Theme, theme } from "../theme/theme.ts";
 import { allowsModelCaller, allowsToolCaller } from "../tool-callers.ts";
 import type { VirtualModelDefinition } from "../virtual-models.ts";
 import type { WorkingSessionReadiness, WorkingSessionSaveEvent } from "../working-session.ts";
+import { isContextProjection } from "./loader.ts";
 import { settledHandler } from "./settled-handler.ts";
 import type {
 	AgentBeforeSettleEvent,
@@ -1942,8 +1943,15 @@ export class ExtensionRunner {
 	): Promise<AgentMessage[]> {
 		if (!this.hasHandlers("context") && !this.hasHandlers("context_with_system")) return messages;
 		const ctx = this.createContext();
-		let currentMessages = structuredClone(messages);
-		// Associate only the host's isolation copies, never replacements returned by handlers.
+		// A context handler can change subscriptions before the second phase. Otherwise
+		// check and dispatch the very same snapshot so a new handler never sees shared data.
+		const projections = this.hasHandlers("context")
+			? undefined
+			: snapshotEventHandlers(this.extensions, "context_with_system");
+		let currentMessages = projections?.every(({ handlers }) => handlers.every(isContextProjection))
+			? messages
+			: structuredClone(messages);
+		// Associate the exact input (original or isolation copy), never replacements returned by handlers.
 		if (receiptCopies) {
 			for (const source of receiptCopies.keys()) {
 				const index = messages.lastIndexOf(source);
@@ -1981,7 +1989,7 @@ export class ExtensionRunner {
 			}
 		}
 
-		for (const { ext, handlers } of snapshotEventHandlers(this.extensions, "context_with_system")) {
+		for (const { ext, handlers } of projections ?? snapshotEventHandlers(this.extensions, "context_with_system")) {
 			for (const handler of handlers) {
 				try {
 					const hadLeadingSystemMessage = currentMessages[0]?.role === "system";

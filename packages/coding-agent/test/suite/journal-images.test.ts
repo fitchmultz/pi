@@ -22,6 +22,7 @@ import { gunzipSync } from "node:zlib";
 import { isJsonValue } from "@earendil-works/chord/json";
 import { type DocumentAttachment, fauxAssistantMessage, type VideoContent } from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { collectEntriesForBranchSummary, prepareCompaction } from "../../src/core/compaction/index.ts";
 import { exportFromFile, exportSessionToHtml } from "../../src/core/export-html/index.ts";
 import { resolveBlobDir } from "../../src/core/journal-images.ts";
 import { exportSessionToJsonl } from "../../src/core/session-export.ts";
@@ -599,6 +600,76 @@ function journal() {
 	writeFileSync(path, original);
 	return { path, original, old, anchor, expected, first, second };
 }
+
+it("checks both paths but only hydrates the branch being left after the common ancestor", () => {
+	const writer = SessionManager.create(dir, dir);
+	const image = { ...largeImage, data: "YWJj" };
+	const root = writer.appendMessage({ role: "user", timestamp: 1, content: [largeImage] });
+	const target = writer.appendMessage({ role: "user", timestamp: 2, content: [image] });
+	writer.branch(root);
+	const first = writer.appendMessage({ role: "user", timestamp: 3, content: [image] });
+	const last = writer.appendMessage({ role: "user", timestamp: 4, content: [image, largeImage] });
+	const path = writer.getSessionFile()!;
+	const manager = SessionManager.open(path);
+	const collect = () => collectEntriesForBranchSummary(manager, last, target);
+	expect(collect()).toEqual({ commonAncestorId: root, entries: [writer.getEntry(first), writer.getEntry(last)] });
+
+	// An eager read would have cached both unused entries for the rest of this synchronous turn.
+	const blob = join(dir, "blobs", blobRef);
+	writeFileSync(blob, "corrupt");
+	expect(collect).toThrow("SHA-256 mismatch");
+	writeFileSync(blob, largeBytes);
+	writeFileSync(path, readFileSync(path, "utf8").replace(image.data, "eHl6"));
+	expect(collect).toThrow("Session journal changed");
+});
+
+it("prepares the same compaction from active media and deferred ancestry as from the full branch", () => {
+	const { path } = journal();
+	const manager = SessionManager.open(path);
+	const edited = manager.appendMessage({ role: "user", timestamp: 3, content: "replace me" });
+	manager.appendContextEdit(edited, { content: [largeImage] });
+	manager.appendMessage({ role: "user", timestamp: 4, content: "keep me" });
+	const settings = { enabled: true, keepRecentTokens: 1, reserveTokens: 100 };
+	const preparation = prepareCompaction(
+		manager.getBranch({ images: "defer" }),
+		settings,
+		undefined,
+		manager.buildSessionProjection(),
+	);
+	expect(preparation?.turnPrefixMessages).toContainEqual({ role: "user", timestamp: 3, content: [largeImage] });
+	expect(preparation).toStrictEqual(prepareCompaction(manager.getBranch(), settings));
+});
+
+it.each([false, true])("hydrates inactive media only for a compaction hook (registered: %s)", async (hook) => {
+	const { path, old, expected } = journal();
+	const manager = SessionManager.open(path);
+	manager.appendMessage({ role: "user", timestamp: 3, content: "keep this" });
+	let historicalEntry: unknown;
+	const harness = await createHarness({
+		sessionManager: manager,
+		settings: { compaction: { keepRecentTokens: 1 } },
+		extensionFactories: [
+			(pi) => {
+				if (hook) {
+					pi.on("session_before_compact", (event) => {
+						historicalEntry = event.branchEntries.find((entry) => entry.id === old);
+					});
+				}
+			},
+		],
+	});
+	try {
+		harness.setResponses([fauxAssistantMessage("new summary")]);
+		await harness.session.compact();
+		expect(historicalEntry).toEqual(hook ? expected.oldEntry : undefined);
+		if (!hook) {
+			writeFileSync(path, readFileSync(path, "utf8").replace("eHl6", "QUJD"));
+			expect(() => manager.getEntry(old)).toThrow("Session journal changed");
+		}
+	} finally {
+		harness.cleanup();
+	}
+});
 
 it("keeps inactive image bytes on disk and restores plain JSON for context, tree, exports, working-session save and fork", async () => {
 	const { path, original, old, anchor, expected, first, second } = journal();

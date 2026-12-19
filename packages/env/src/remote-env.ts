@@ -69,15 +69,30 @@ export async function remotePath(connection: Connection): Promise<PlatformPath> 
 	return nodePlatform(await connection.info()).platform === "win32" ? win32 : posix;
 }
 
-function toInfo(path: string, remote: RemoteFileInfo, paths: PlatformPath): Result<FileInfo, FileError> {
+function toInfo(path: string, remote: RemoteFileInfo, paths: PlatformPath, name?: string): Result<FileInfo, FileError> {
 	if (remote.kind === "other") return err(new FileError("invalid", "Unsupported file type", path));
 	return ok({
-		name: paths.basename(path),
+		name: name ?? paths.basename(path),
 		path,
 		kind: remote.kind,
 		size: remote.size,
 		mtimeMs: remote.mtimeSec * 1000 + remote.mtimeNsec / 1e6,
 	});
+}
+
+function sortPosixEntries(entries: RemoteDirEntry[]): RemoteDirEntry[] {
+	// UTF-16 code units have UTF-8 byte order for BMP names without surrogates. Astral characters can
+	// sort before U+E000 in UTF-16, and lossy names need their original bytes.
+	if (entries.every(({ name, raw }) => raw === undefined && !/[\ud800-\udfff]/.test(name))) {
+		return entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+	}
+	return entries
+		.map((entry) => ({
+			entry,
+			key: entry.raw === undefined ? Buffer.from(entry.name, "utf8") : Buffer.from(entry.raw),
+		}))
+		.sort((a, b) => Buffer.compare(a.key, b.key))
+		.map(({ entry }) => entry);
 }
 
 function concat(chunks: readonly Uint8Array[], total: number): Uint8Array {
@@ -723,25 +738,19 @@ export class RemoteExecutionEnv implements ExecutionEnv {
 			// fails the listing. libuv sorts names by their bytes on POSIX; on Windows it keeps the file system's order, which
 			// the daemon reports.
 			const paths = await remotePath(this.connection);
-			const ordered =
-				paths === posix
-					? entries
-							.map((entry) => ({
-								entry,
-								key: entry.raw === undefined ? Buffer.from(entry.name, "utf8") : Buffer.from(entry.raw),
-							}))
-							.sort((a, b) => Buffer.compare(a.key, b.key))
-							.map(({ entry }) => entry)
-					: entries;
+			const ordered = paths === posix ? sortPosixEntries(entries) : entries;
+			const prefix = resolved === "/" ? "/" : `${resolved}/`;
 			const infos: FileInfo[] = [];
 			for (const entry of ordered) {
 				if (context.abortSignal?.aborted) throw new FileError("aborted", "aborted", resolved);
-				const entryPath = paths.resolve(resolved, entry.name);
+				const { name } = entry;
+				const child = paths === posix && name !== "" && name !== "." && name !== ".." && !name.includes("/");
+				const entryPath = child ? prefix + name : paths.resolve(resolved, name);
 				if (entry.error !== undefined) {
 					if (entry.error.code === "ENOENT") continue;
 					throw toFileError(new RemoteError(entry.error), entryPath);
 				}
-				const info = toInfo(entryPath, entry.info!, paths);
+				const info = toInfo(entryPath, entry.info!, paths, child ? name : undefined);
 				if (info.ok) infos.push(info.value);
 			}
 			return infos;

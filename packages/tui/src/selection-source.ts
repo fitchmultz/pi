@@ -6,7 +6,14 @@ import {
 	SelectionSourceTracker,
 	selectionRunMarker,
 } from "./selection-markers.ts";
-import { extractAnsiCode, getGraphemeSegmenter, sliceByColumn, stripTerminalSequences, visibleWidth } from "./utils.ts";
+import {
+	extractAnsiCode,
+	getGraphemeSegmenter,
+	isPrintableAscii,
+	sliceByColumn,
+	stripTerminalSequences,
+	visibleWidth,
+} from "./utils.ts";
 
 interface SourceSpan {
 	start: number;
@@ -21,6 +28,7 @@ export class SourceText {
 	readonly text: string;
 	readonly spans: readonly SourceSpan[];
 	readonly allowUnmappedDecorations: boolean;
+	readonly #ordered: boolean;
 
 	constructor(
 		text: string,
@@ -30,11 +38,22 @@ export class SourceText {
 		this.text = text;
 		this.spans = spans;
 		this.allowUnmappedDecorations = allowUnmappedDecorations;
+		// All internal transforms emit disjoint spans in display order. The public constructor also accepts caller spans.
+		this.#ordered = spans.length < 2 || spans.every((span, i) => i === 0 || spans[i - 1].end <= span.start);
 	}
 
 	slice(start: number, end = this.text.length): SourceText {
 		const spans: SourceSpan[] = [];
-		for (const span of this.spans) {
+		let first = 0;
+		let high = this.#ordered ? this.spans.length : 0;
+		while (first < high) {
+			const mid = (first + high) >>> 1;
+			if (this.spans[mid].end <= start) first = mid + 1;
+			else high = mid;
+		}
+		for (let i = first; i < this.spans.length; i++) {
+			const span = this.spans[i];
+			if (this.#ordered && span.start >= end) break;
 			const from = Math.max(start, span.start);
 			const to = Math.min(end, span.end);
 			if (to <= from) continue;
@@ -86,13 +105,19 @@ export class SourceText {
 	lines(text: string, firstLine = 0): SourceText {
 		const rawLines = this.text.split("\n");
 		const parts: SourceText[] = [];
-		let offset = rawLines.slice(0, firstLine).reduce((total, line) => total + line.length + 1, 0);
+		let offset = 0;
+		for (let i = 0; i < firstLine && i < rawLines.length; i++) offset += rawLines[i].length + 1;
 		for (const [index, line] of text.split("\n").entries()) {
 			const raw = rawLines[firstLine + index] ?? "";
 			const start = raw.lastIndexOf(line);
 			if (start < 0) return new SourceText(text, []);
-			if (index > 0) parts.push(this.slice(offset - 1, offset));
-			parts.push(this.slice(offset + start, offset + start + line.length));
+			let from = offset + start;
+			if (index > 0) {
+				// Without dedentation, include the preceding newline in the same slice.
+				if (start === 0 && this.#ordered) from--;
+				else parts.push(this.slice(offset - 1, offset));
+			}
+			parts.push(this.slice(from, offset + start + line.length));
 			offset += raw.length + 1;
 		}
 		return SourceText.concat(parts);
@@ -422,6 +447,31 @@ export function copySelectionSource(lines: readonly string[], selection: readonl
 		let mappedRow = false;
 		let rowDocument: SelectionDocument | undefined;
 		let mixedDocuments = false;
+		const collect = (text: string, from: number, to: number) => {
+			const run = tracker.run;
+			const source = run && selectedSource(run.id);
+			if (source) mappedRow = true;
+			if (to <= from) return;
+			if (!source) {
+				if (activeSources.size === 0) fallback += text.slice(from, to);
+				return;
+			}
+			if (rowDocument && rowDocument !== source.source.document) mixedDocuments = true;
+			rowDocument = source.source.document;
+			if (run.kind === "generated") {
+				if (run.start === run.end) selectedPrefix = true;
+				else generated.set(run, source);
+				return;
+			}
+			if (!source.ranges.length) parts.push(source);
+			const start = run.kind === "identity" ? run.offset + from : run.start;
+			const end = run.kind === "identity" ? run.offset + to : run.end;
+			const previous = source.ranges[source.ranges.length - 1];
+			if (previous && start <= previous.end && end >= previous.start) {
+				previous.start = Math.min(previous.start, start);
+				previous.end = Math.max(previous.end, end);
+			} else source.ranges.push({ start, end });
+		};
 		for (let i = 0; i < line.length; ) {
 			const ansi = extractAnsiCode(line, i);
 			if (ansi) {
@@ -447,35 +497,22 @@ export function copySelectionSource(lines: readonly string[], selection: readonl
 			let textEnd = line.indexOf("\x1b", i);
 			if (textEnd < 0) textEnd = line.length;
 			if (textEnd === i) textEnd++;
-			for (const { segment } of getGraphemeSegmenter().segment(line.slice(i, textEnd))) {
-				const width = visibleWidth(segment);
-				const selected = column >= columns.start && column + width <= columns.end;
-				const run = tracker.run;
-				const source = run && selectedSource(run.id);
-				if (source) {
-					mappedRow = true;
-					if (selected) {
-						if (rowDocument && rowDocument !== source.source.document) mixedDocuments = true;
-						rowDocument = source.source.document;
-						if (run.kind === "generated") {
-							if (run.start === run.end) selectedPrefix = true;
-							else generated.set(run, source);
-						} else {
-							if (!source.ranges.length) parts.push(source);
-							const start = run.kind === "identity" ? run.offset : run.start;
-							const end = run.kind === "identity" ? run.offset + segment.length : run.end;
-							const previous = source.ranges[source.ranges.length - 1];
-							if (previous && start <= previous.end && end >= previous.start) {
-								previous.start = Math.min(previous.start, start);
-								previous.end = Math.max(previous.end, end);
-							} else source.ranges.push({ start, end });
-						}
-					}
-				} else if (selected && activeSources.size === 0) {
-					fallback += segment;
+			const chunk = line.slice(i, textEnd);
+			if (isPrintableAscii(chunk)) {
+				// No markers inside this run, and every cell is one UTF-16 unit.
+				const from = Math.max(0, Math.ceil(columns.start - column));
+				const to = Math.min(chunk.length, Math.floor(columns.end - column));
+				collect(chunk, from, to);
+				tracker.advance(chunk.length);
+				column += chunk.length;
+			} else {
+				for (const { segment } of getGraphemeSegmenter().segment(chunk)) {
+					const width = visibleWidth(segment);
+					const selected = column >= columns.start && column + width <= columns.end;
+					collect(segment, 0, selected ? segment.length : 0);
+					tracker.advance(segment.length);
+					column += width;
 				}
-				tracker.advance(segment.length);
-				column += width;
 			}
 			i = textEnd;
 		}

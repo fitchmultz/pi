@@ -98,6 +98,7 @@ import type { CacheWarmer, CacheWarmingStatus } from "./cache-warmer.ts";
 import {
 	type CompactionPreparation,
 	type CompactionResult,
+	type CompactionSettings,
 	calculateContextTokens,
 	collectEntriesForBranchSummary,
 	compact,
@@ -4985,6 +4986,24 @@ export class AgentSession {
 	// Compaction
 	// =========================================================================
 
+	private _prepareCompaction(settings: CompactionSettings) {
+		// Only extensions need historical media. Token accounting uses branch metadata and the active projection.
+		const branchEntries = this._extensionRunner.hasHandlers("session_before_compact")
+			? this.sessionManager.getBranch()
+			: undefined;
+		const pathEntries = branchEntries ?? this.sessionManager.getBranch({ images: "defer" });
+		const alreadyCompacted = pathEntries.at(-1)?.type === "compaction";
+		const preparation = alreadyCompacted
+			? undefined
+			: prepareCompaction(
+					pathEntries,
+					settings,
+					this._hiddenDeclarations,
+					this.sessionManager.buildSessionProjection(),
+				);
+		return { preparation, branchEntries, alreadyCompacted };
+	}
+
 	/** Generate Pi's built-in compaction summary for manual and automatic compaction. */
 	private async _runDefaultCompaction(
 		preparation: CompactionPreparation,
@@ -5060,13 +5079,9 @@ export class AgentSession {
 			}
 
 			const settings = this.settingsManager.getCompactionSettings(model);
-			const pathEntries = this.sessionManager.getBranch();
-
-			const preparation = prepareCompaction(pathEntries, settings, this._hiddenDeclarations);
+			const { preparation, branchEntries, alreadyCompacted } = this._prepareCompaction(settings);
 			if (!preparation) {
-				// Check why we can't compact
-				const lastEntry = pathEntries[pathEntries.length - 1];
-				if (lastEntry?.type === "compaction") {
+				if (alreadyCompacted) {
 					throw new Error("Already compacted");
 				}
 				throw new Error("Nothing to compact (session too small)");
@@ -5074,11 +5089,11 @@ export class AgentSession {
 
 			let extensionCompaction: ExtensionCompactionResult | undefined;
 
-			if (this._extensionRunner.hasHandlers("session_before_compact")) {
+			if (branchEntries) {
 				const result = (await this._extensionRunner.emit({
 					type: "session_before_compact",
 					preparation,
-					branchEntries: pathEntries,
+					branchEntries,
 					customInstructions,
 					reason: "manual",
 					willRetry: false,
@@ -5499,8 +5514,7 @@ export class AgentSession {
 				return false;
 			}
 
-			const pathEntries = this.sessionManager.getBranch();
-			const preparation = prepareCompaction(pathEntries, settings, this._hiddenDeclarations);
+			const { preparation, branchEntries } = this._prepareCompaction(settings);
 			if (!preparation) {
 				return false;
 			}
@@ -5513,11 +5527,11 @@ export class AgentSession {
 
 			let extensionCompaction: ExtensionCompactionResult | undefined;
 
-			if (this._extensionRunner.hasHandlers("session_before_compact")) {
+			if (branchEntries) {
 				const extensionResult = (await this._extensionRunner.emit({
 					type: "session_before_compact",
 					preparation,
-					branchEntries: pathEntries,
+					branchEntries,
 					customInstructions: undefined,
 					reason,
 					willRetry,

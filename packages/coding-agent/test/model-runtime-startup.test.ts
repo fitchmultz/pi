@@ -33,6 +33,24 @@ function gatedCommand() {
 	};
 }
 
+it("leaves an unconfigured provider's catalog unloaded when publishing availability", async () => {
+	vi.stubEnv("OPENAI_API_KEY", undefined);
+	const runtime = await ModelRuntime.create({
+		credentials: AuthStorage.inMemory(),
+		modelsPath: null,
+		refreshOnCreate: false,
+	});
+	try {
+		const catalog = vi.spyOn(runtime.getProvider("openai")!, "getModels");
+		await runtime.getAvailable();
+		expect(catalog).not.toHaveBeenCalled();
+		await runtime.setRuntimeApiKey("openai", "test-key");
+		expect(runtime.getAvailableSnapshot().some((model) => model.provider === "openai")).toBe(true);
+	} finally {
+		await runtime.dispose();
+	}
+});
+
 it("starts the selected provider before an unrelated command finishes, then joins it for catalog and auth reads", async () => {
 	const gate = gatedCommand();
 	const runtime = await ModelRuntime.create({

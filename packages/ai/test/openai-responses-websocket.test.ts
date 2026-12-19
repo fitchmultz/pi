@@ -252,6 +252,43 @@ describe("openai-responses WebSocket mode", () => {
 		expect(harness.sockets[0]?.closed).toBe(true);
 	});
 
+	it("records a delta's full prefix once and re-reads input retained by a payload hook", async () => {
+		const model = createOpenAIModel();
+		const options = { sessionId: "ws-snapshot", apiKey: "sk-test" };
+		const prompt = { role: "user" as const, content: "start", timestamp: 1 };
+		const next = { ...prompt, content: "next" };
+		for (const id of ["one", "two", "three", "four"]) {
+			harness.onSend((socket) => emitSimpleReply(socket, id, `msg_${id}`, "ok"));
+		}
+		const first = await streamOpenAIResponses(model, normalizeContext({ messages: [prompt] }), options).result();
+		const messages = [prompt, first, next];
+		const stringify = vi.spyOn(JSON, "stringify");
+		const second = await streamOpenAIResponses(model, normalizeContext({ messages }), options).result();
+		const serialized = stringify.mock.calls.map(([value]) => value);
+		stringify.mockRestore();
+		expect(serialized.filter((value) => value?.role === "user" && value.content[0].text === "start")).toHaveLength(1);
+		messages.push(second, next);
+		let retained!: { text: string };
+		const third = await streamOpenAIResponses(model, normalizeContext({ messages }), {
+			...options,
+			onPayload(payload) {
+				retained = (payload as { input: { content: { text: string }[] }[] }).input[0].content[0];
+			},
+			onProviderStreamEvent() {
+				retained.text = "edited";
+			},
+		}).result();
+		messages.push(third, next);
+		await streamOpenAIResponses(model, normalizeContext({ messages }), options).result();
+		expect(harness.sent.map(({ payload }) => payload.previous_response_id)).toEqual([
+			undefined,
+			"one",
+			"two",
+			undefined,
+		]);
+		expect(harness.sent[3].payload.input).toHaveLength(7);
+	});
+
 	it.each(["openai-responses", "openai-codex-responses"] as const)(
 		"sends real native video results in the continuation delta (%s)",
 		async (api) => {

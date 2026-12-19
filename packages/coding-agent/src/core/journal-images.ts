@@ -776,7 +776,7 @@ function cloneEntryContent(entry: SessionEntry, mapPart: (part: object) => unkno
 	}
 }
 
-function readSpan(span: Extract<MediaSource, { kind: "span" }>, handle: OpenJournal): string {
+function readSpanBytes(span: Extract<MediaSource, { kind: "span" }>, handle: OpenJournal): Buffer {
 	const { journal } = span;
 	const changed = () => new Error(`Session journal changed; cannot read historical media: ${journal.path}`);
 	if (handle.dev !== journal.dev || handle.ino !== journal.ino || BigInt(span.offset + span.length) > handle.size) {
@@ -790,6 +790,11 @@ function readSpan(span: Extract<MediaSource, { kind: "span" }>, handle: OpenJour
 	}
 	// dev/ino and size alone cannot distinguish same-length in-place rewrites.
 	if (crc32(bytes) !== span.crc) throw changed();
+	return bytes;
+}
+
+function readSpan(span: Extract<MediaSource, { kind: "span" }>, handle: OpenJournal): string {
+	const bytes = readSpanBytes(span, handle);
 	return span.encoding === "base64-text" ? bytes.toString("latin1") : JSON.parse(bytes.toString("utf8"));
 }
 
@@ -810,17 +815,42 @@ export function materializeJournalEntry(entry: SessionEntry): SessionEntry {
 	return materializeJournalEntries([entry])[0]!;
 }
 
-/** Materialize a batch of entries while reusing at most one open descriptor per backing journal file. */
-export function materializeJournalEntries(entries: readonly SessionEntry[]): SessionEntry[] {
+function withJournalHandles<T>(read: (handleFor: (journal: Journal) => OpenJournal) => T): T {
 	const handles = new Map<string, OpenJournal>();
 	try {
-		return entries.map((entry) => materializeEntry(entry, handles));
+		return read((journal) => {
+			let handle = handles.get(journal.path);
+			if (!handle) {
+				handle = openJournal(journal);
+				handles.set(journal.path, handle);
+			}
+			return handle;
+		});
 	} finally {
 		for (const handle of handles.values()) closeSync(handle.fd);
 	}
 }
 
-function materializeEntry(entry: SessionEntry, handles: Map<string, OpenJournal>): SessionEntry {
+/** Check uncached media on a traversed path without cloning entries or encoding unused payloads. */
+export function verifyJournalEntriesIntegrity(entries: readonly SessionEntry[]): void {
+	withJournalHandles((handleFor) => {
+		for (const entry of entries) {
+			const record = records.get(entry);
+			if (!record || record.hydrated?.deref()) continue;
+			for (const source of record.sources) {
+				if (source?.kind === "span") readSpanBytes(source, handleFor(source.journal));
+				else if (source?.kind === "blob") readBlob(source);
+			}
+		}
+	});
+}
+
+/** Materialize a batch of entries while reusing at most one open descriptor per backing journal file. */
+export function materializeJournalEntries(entries: readonly SessionEntry[]): SessionEntry[] {
+	return withJournalHandles((handleFor) => entries.map((entry) => materializeEntry(entry, handleFor)));
+}
+
+function materializeEntry(entry: SessionEntry, handleFor: (journal: Journal) => OpenJournal): SessionEntry {
 	const record = records.get(entry);
 	if (!record) return entry;
 	const cached = record.hydrated?.deref();
@@ -832,12 +862,7 @@ function materializeEntry(entry: SessionEntry, handles: Map<string, OpenJournal>
 		if (!source) continue;
 		const block = blocks[index]!;
 		if (source.kind === "span") {
-			let handle = handles.get(source.journal.path);
-			if (!handle) {
-				handle = openJournal(source.journal);
-				handles.set(source.journal.path, handle);
-			}
-			block.data = readSpan(source, handle);
+			block.data = readSpan(source, handleFor(source.journal));
 		} else {
 			const bytes = readBlob(source);
 			if (bytes) block.data = bytes.toString("base64");

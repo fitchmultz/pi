@@ -71,10 +71,28 @@ function getLineEndingAt(content: string, offset: number): "\r\n" | "\n" | "\r" 
  * - Normalize special Unicode spaces to regular space
  */
 export function normalizeForFuzzyMatch(text: string): string {
-	return normalizeUnicode(text)
-		.split("\n")
-		.map((line) => line.replace(/[^\S\r\n]+$/u, ""))
-		.join("\n");
+	// Skip clean ASCII spans. Batch nearby changes, but only cut at LF: a combining character can
+	// compose with its ASCII predecessor, never across a newline.
+	const change = /[^\x00-\x7f]|[ \t\v\f](?=\n|$)/g;
+	const parts: string[] = [];
+	let from = 0;
+	for (let match = change.exec(text); match; match = change.exec(text)) {
+		const start = lineStartBefore(text, match.index);
+		const newline = text.indexOf("\n", match.index + 64 * 1024);
+		const end = newline === -1 ? text.length : newline;
+		const block = text.slice(start, end);
+		const normalized = /[^\x00-\x7f]/.test(block) ? normalizeUnicode(block) : block;
+		// Only try each run once, even for long runs of indentation.
+		const trimmed = normalized.replace(/(?<![^\S\r\n])[^\S\r\n]+(?=\n|$)/gu, "");
+		if (trimmed !== block) {
+			parts.push(text.slice(from, start), trimmed);
+			from = end;
+		}
+		change.lastIndex = end + 1;
+	}
+	if (parts.length === 0) return text;
+	parts.push(text.slice(from));
+	return parts.join("");
 }
 
 function normalizeUnicode(text: string): string {
@@ -107,15 +125,14 @@ interface MatchedEdit {
 export type TextReplacement = Pick<MatchedEdit, "matchIndex" | "matchLength" | "newText">;
 
 function applyReplacements(content: string, replacements: TextReplacement[]): string {
-	let result = content;
-	for (let i = replacements.length - 1; i >= 0; i--) {
-		const replacement = replacements[i];
-		result =
-			result.substring(0, replacement.matchIndex) +
-			replacement.newText +
-			result.substring(replacement.matchIndex + replacement.matchLength);
+	const parts: string[] = [];
+	let position = 0;
+	for (const replacement of replacements) {
+		parts.push(content.slice(position, replacement.matchIndex), replacement.newText);
+		position = replacement.matchIndex + replacement.matchLength;
 	}
-	return result;
+	parts.push(content.slice(position));
+	return parts.join("");
 }
 
 /** Find an original code-point boundary, then verify that normalization does not cross it. */
@@ -142,26 +159,91 @@ function originalLineOffset(line: string, offset: number): number {
 	);
 }
 
-function originalFuzzyOffset(content: string, fuzzyContent: string, offset: number, side: "start" | "end"): number {
+interface TextMatch {
+	text: string;
+	index: number;
+	occurrences: number;
+	next: number;
+}
+
+/** Find each literal's first match and count its non-overlapping occurrences, independently of other literals. */
+function findMatches(content: string, texts: string[]): Map<string, TextMatch> {
+	const matches = new Map<string, TextMatch>();
+	for (const text of texts) {
+		// split("") counts UTF-16 code units, with no extra element on either side; empty fuzzyOldText never fuzzy-matches (index: -1).
+		matches.set(text, {
+			text,
+			index: -1,
+			occurrences: text === "" ? content.length - 1 : 0,
+			next: 0,
+		});
+	}
+	// One alternative must never hide another at the same position. In sorted order, a prefix conflict
+	// in a batch first appears between neighbors. Search whole literals, not potentially common prefixes.
+	const keys = Array.from(matches.keys())
+		.filter((key) => key !== "")
+		.sort();
+	for (let start = 0; start < keys.length; ) {
+		let end = start + 1;
+		let length = keys[start].length;
+		// V8 rejects large regular expressions (e.g. two 64 KiB literals). Batch smaller edits and
+		// leave long literals and singletons to indexOf, which has no pattern size limit.
+		while (end < keys.length && length + keys[end].length <= 16 * 1024 && !keys[end].startsWith(keys[end - 1])) {
+			length += keys[end++].length;
+		}
+		if (end === start + 1) {
+			const match = matches.get(keys[start])!;
+			match.index = content.indexOf(match.text);
+			for (let i = match.index; i !== -1; i = content.indexOf(match.text, i + match.text.length)) {
+				match.occurrences++;
+			}
+		} else {
+			const literals = keys.slice(start, end).map((key) => key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+			const pattern = new RegExp(literals.join("|"), "g");
+			for (let hit = pattern.exec(content); hit; hit = pattern.exec(content)) {
+				// A different edit can start inside this match.
+				pattern.lastIndex = hit.index + 1;
+				const match = matches.get(hit[0])!;
+				if (hit.index < match.next) continue;
+				if (match.index === -1) match.index = hit.index;
+				match.occurrences++;
+				match.next = hit.index + match.text.length;
+			}
+		}
+		start = end;
+	}
+	return matches;
+}
+
+/** Index only requested boundaries, advancing both line cursors once even for edits in reverse order. */
+function fuzzyOffsetLookup(content: string, fuzzyContent: string, offsets: number[]) {
+	if (content === fuzzyContent) return (offset: number) => offset;
+	const lines = new Map<
+		number,
+		{ originalStart: number; originalEnd: number; fuzzyStart: number; fuzzyEnd: number }
+	>();
+	offsets.sort((a, b) => a - b);
 	let originalStart = 0;
 	let fuzzyStart = 0;
-	// Fuzzy normalization preserves LF boundaries; reuse its line lengths while scanning original offsets.
-	while (originalStart <= content.length) {
+	for (let i = 0; i < offsets.length; ) {
 		const originalNewline = content.indexOf("\n", originalStart);
 		const fuzzyNewline = fuzzyContent.indexOf("\n", fuzzyStart);
 		const originalEnd = originalNewline === -1 ? content.length : originalNewline;
 		const fuzzyEnd = fuzzyNewline === -1 ? fuzzyContent.length : fuzzyNewline;
-		const fuzzyLineLength = fuzzyEnd - fuzzyStart;
-		const localOffset = offset - fuzzyStart;
-		if (localOffset <= fuzzyLineLength) {
-			// Starting at a newline skips its preceding spaces; ending there leaves those spaces intact.
-			if (side === "start" && localOffset === fuzzyLineLength) return originalEnd;
-			return originalStart + originalLineOffset(content.slice(originalStart, originalEnd), localOffset);
+		if (offsets[i] <= fuzzyEnd) {
+			const line = { originalStart, originalEnd, fuzzyStart, fuzzyEnd };
+			while (i < offsets.length && offsets[i] <= fuzzyEnd) lines.set(offsets[i++], line);
 		}
 		originalStart = originalEnd + 1;
 		fuzzyStart = fuzzyEnd + 1;
 	}
-	throw new Error("Replacement range is outside the original content.");
+	// Check normalization boundaries in edit order, so earlier failures take precedence.
+	return (offset: number, side: "start" | "end"): number => {
+		const { originalStart, originalEnd, fuzzyStart, fuzzyEnd } = lines.get(offset)!;
+		// Starting at a newline skips its preceding spaces; ending there leaves those spaces intact.
+		if (side === "start" && offset === fuzzyEnd) return originalEnd;
+		return originalStart + originalLineOffset(content.slice(originalStart, originalEnd), offset - fuzzyStart);
+	};
 }
 
 export interface Edit {
@@ -218,7 +300,7 @@ function getNoChangeError(path: string, totalEdits: number): Error {
  * Apply one or more exact-text replacements to LF-normalized content.
  *
  * All edits are matched against the same original content. Replacements are
- * then applied in reverse order so offsets remain stable. Fuzzy boundaries are
+ * then joined with the unchanged slices in file order. Fuzzy boundaries are
  * mapped back to the original content so only the matched spans change.
  */
 export function applyEditsToNormalizedContent(
@@ -242,32 +324,35 @@ export function applyEditsToNormalizedContent(
 
 	const matchedEdits: MatchedEdit[] = [];
 	const fuzzyContent = normalizeForFuzzyMatch(normalizedContent);
+	const oldTexts = normalizedEdits.map((edit) => edit.oldText);
+	const fuzzyTexts = oldTexts.map(normalizeForFuzzyMatch);
+	// Even an exact match must be unique after normalization. Share the search when the file is unchanged.
+	const unchanged = fuzzyContent === normalizedContent;
+	const exact = findMatches(normalizedContent, unchanged ? oldTexts.concat(fuzzyTexts) : oldTexts);
+	const fuzzy = unchanged ? exact : findMatches(fuzzyContent, fuzzyTexts);
+	const offsets: number[] = [];
+	for (let i = 0; i < oldTexts.length; i++) {
+		if (exact.get(oldTexts[i])!.index !== -1) continue;
+		const { index, text } = fuzzy.get(fuzzyTexts[i])!;
+		if (index !== -1) offsets.push(index, index + text.length);
+	}
+	const originalOffset = fuzzyOffsetLookup(normalizedContent, fuzzyContent, offsets);
 	for (let i = 0; i < normalizedEdits.length; i++) {
 		const edit = normalizedEdits[i];
-		const fuzzyOldText = normalizeForFuzzyMatch(edit.oldText);
-		const exactIndex = normalizedContent.indexOf(edit.oldText);
-		const usedFuzzyMatch = exactIndex === -1;
-		const matchIndex = usedFuzzyMatch
-			? fuzzyOldText.length > 0
-				? fuzzyContent.indexOf(fuzzyOldText)
-				: -1
-			: exactIndex;
-		const matchLength = usedFuzzyMatch ? fuzzyOldText.length : edit.oldText.length;
-		if (matchIndex === -1) {
+		const exactMatch = exact.get(edit.oldText)!;
+		const fuzzyMatch = fuzzy.get(fuzzyTexts[i])!;
+		const usedFuzzyMatch = exactMatch.index === -1;
+		const { index, text } = usedFuzzyMatch ? fuzzyMatch : exactMatch;
+		if (index === -1) {
 			throw getNotFoundError(path, i, normalizedEdits.length);
 		}
 
-		const occurrences = fuzzyContent.split(fuzzyOldText).length - 1;
-		if (occurrences > 1) {
-			throw getDuplicateError(path, i, normalizedEdits.length, occurrences);
+		if (fuzzyMatch.occurrences > 1) {
+			throw getDuplicateError(path, i, normalizedEdits.length, fuzzyMatch.occurrences);
 		}
 
-		const matchStart = usedFuzzyMatch
-			? originalFuzzyOffset(normalizedContent, fuzzyContent, matchIndex, "start")
-			: matchIndex;
-		const matchEnd = usedFuzzyMatch
-			? originalFuzzyOffset(normalizedContent, fuzzyContent, matchIndex + matchLength, "end")
-			: matchIndex + matchLength;
+		const matchStart = usedFuzzyMatch ? originalOffset(index, "start") : index;
+		const matchEnd = usedFuzzyMatch ? originalOffset(index + text.length, "end") : index + text.length;
 		matchedEdits.push({
 			editIndex: i,
 			matchIndex: matchStart,

@@ -67,9 +67,8 @@ import {
 	createGrammarToolInputProperties,
 	type GrammarToolInputJsonBuffer,
 	getGrammarToolInput,
-	getJsonSchemaToolParameters,
 	resolveGrammarConstrainedSampling,
-	resolveJsonSchemaStrictSampling,
+	resolveJsonSchemaTool,
 } from "./constrained-sampling.ts";
 import { buildCopilotDynamicHeaders, hasCopilotVisionInput } from "./github-copilot-headers.ts";
 import { inlineVideo } from "./inline-video.ts";
@@ -1467,13 +1466,13 @@ function convertTools(
 			};
 		}
 
-		const strict = resolveJsonSchemaStrictSampling(tool, compat.supportsStrictMode !== false);
+		const { parameters, strict } = resolveJsonSchemaTool(tool, compat.supportsStrictMode !== false);
 		return {
 			type: "function",
 			function: {
 				name: tool.name,
 				description: tool.description,
-				parameters: getJsonSchemaToolParameters(tool, strict) as Record<string, unknown>,
+				parameters,
 				// Only include strict if provider supports it. Some reject unknown fields.
 				...(compat.supportsStrictMode !== false && { strict: strict ?? false }),
 			},
