@@ -16,10 +16,42 @@ import { transcriptWorld } from "./transcript-stand-ins.tsx";
 
 const SESSION = ids.session("message-reveal");
 
-function scroller() {
+function topSpacerHeight(element: HTMLElement): number {
+	const spacer = element.querySelector<HTMLElement>('[data-transcript-spacer="top"]');
+	return Number.parseFloat(spacer?.style.height ?? "") || 0;
+}
+
+function modelScrollerGeometry(element: HTMLElement, contentHeight = 800): void {
+	Object.defineProperty(element, "scrollHeight", {
+		configurable: true,
+		get: () => topSpacerHeight(element) + contentHeight,
+	});
+	const content = element.firstElementChild as HTMLElement | null;
+	if (content !== null && !("modeledRects" in content)) {
+		Object.defineProperty(content, "modeledRects", { value: true });
+		const observer = new MutationObserver(() => {
+			for (const child of content.children) {
+				const row = child as HTMLElement;
+				if (!row.hasAttribute("data-scroll-anchor") || "modeledRect" in row) continue;
+				Object.defineProperty(row, "modeledRect", { value: true });
+				row.getBoundingClientRect = () => new DOMRect(0, topSpacerHeight(element) - element.scrollTop, 600, 0);
+			}
+		});
+		observer.observe(content, { childList: true });
+		for (const child of content.children) {
+			const row = child as HTMLElement;
+			if (!row.hasAttribute("data-scroll-anchor") || "modeledRect" in row) continue;
+			Object.defineProperty(row, "modeledRect", { value: true });
+			row.getBoundingClientRect = () => new DOMRect(0, topSpacerHeight(element) - element.scrollTop, 600, 0);
+		}
+	}
+}
+
+function scroller(contentHeight = 800) {
 	return waitFor(() => {
 		const element = document.querySelector<HTMLElement>("[data-transcript-scroller]");
 		assert.ok(element);
+		modelScrollerGeometry(element, contentHeight);
 		return element;
 	});
 }
@@ -189,12 +221,12 @@ it("scrolling after an in-window reveal resumes earlier paging", async () => {
 		const element = await scroller();
 		await waitFor(() => {
 			assert.ok(element.querySelector(`[data-reveal-entry="${w.tail}"]`));
-			assert.equal(element.scrollTop, 0);
+			assert.equal(element.scrollTop, topSpacerHeight(element));
 		});
 		assert.equal(w.requests.length, 0, "placing the held hit asks for no page");
-		Object.defineProperty(element, "scrollHeight", { value: 2400 });
+		modelScrollerGeometry(element, 2400);
 		fireEvent.wheel(element, { deltaY: -120 });
-		element.scrollTop = 100;
+		element.scrollTop = topSpacerHeight(element) + 100;
 		fireEvent.scroll(element);
 		await waitFor(() => assert.equal(w.replies.length, 1));
 		assert.equal(w.requests[0]?.limit, 100, "the reader's scroll asks for one ordinary page");
@@ -259,8 +291,7 @@ it("Back resumes a pending reveal over the chrome's restore to the end", async (
 			return <Transcript session={SESSION} conversation={ROOT_CONVERSATION} revealEntry={reveal} />;
 		}
 		w.page.render(<AddressedTranscript />);
-		const element = await scroller();
-		Object.defineProperty(element, "scrollHeight", { value: 2400 });
+		const element = await scroller(2400);
 		navigate("/-/message");
 		await w.page.screen.findByText("Finding message…");
 		const reads = () => w.requests.filter((query) => query.maxEntry === target || query.minEntry === target).length;
@@ -271,11 +302,11 @@ it("Back resumes a pending reveal over the chrome's restore to the end", async (
 		await w.page.screen.findByText("Finding message…");
 		await waitFor(() => assert.equal(reads(), 4));
 		element.dataset.restoring = "end";
-		element.scrollTop = 1600;
+		element.scrollTop = topSpacerHeight(element) + 1600;
 		pending.resolve();
 		await waitFor(() => {
 			assert.ok(document.querySelector(`[data-reveal-entry="${target}"]`));
-			assert.equal(element.scrollTop, 0);
+			assert.equal(element.scrollTop, Math.max(0, topSpacerHeight(element) - 200));
 		});
 		assert.equal(element.dataset.restoring, "end", "placed while the chrome still restores to the end");
 	} finally {
@@ -301,19 +332,19 @@ for (const input of ["a wheel", "a key"] as const)
 				return <Transcript session={SESSION} conversation={ROOT_CONVERSATION} revealEntry={reveal} />;
 			}
 			w.page.render(<AddressedTranscript />);
-			const element = await scroller();
-			Object.defineProperty(element, "scrollHeight", { value: 2400 });
+			const element = await scroller(2400);
 			navigate("/-/message");
 			await w.page.screen.findByText("Finding message…");
 			if (input === "a wheel") fireEvent.wheel(element, { deltaY: -120 });
 			else fireEvent.keyDown(element, { key: "PageUp" });
-			element.scrollTop = 900;
+			const scrolled = topSpacerHeight(element) + 900;
+			element.scrollTop = scrolled;
 			fireEvent.scroll(element);
 			pending.resolve();
 			await waitFor(() => assert.ok(document.querySelector(`[data-reveal-entry="${target}"]`)));
 			// A reveal would steer in the next frames: the message takes no position.
 			for (let i = 0; i < 3; i++) await new Promise((resolve) => requestAnimationFrame(resolve));
-			assert.equal(element.scrollTop, 900, "where the reader scrolled it");
+			assert.equal(element.scrollTop, scrolled, "where the reader scrolled it");
 		} finally {
 			pending.resolve();
 			await w.close(context);

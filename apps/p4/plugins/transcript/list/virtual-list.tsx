@@ -453,8 +453,7 @@ export function VirtualList<R extends { readonly key: string }>(props: VirtualLi
 		const s = state.current;
 		if (element === null || gestured() || element.clientHeight === 0) return;
 		if (s.owner.kind !== "place" && s.owner.kind !== "end") return;
-		const laidOut = topSpacer.current !== null && topSpacer.current.getBoundingClientRect().width > 0;
-		const size = latest.current.more && laidOut ? RESERVE : 0;
+		const size = latest.current.more ? RESERVE : 0;
 		const shown = Math.max(element.scrollTop + s.pending, s.reserve);
 		if (s.pending === 0 && s.reserve === size && shown === element.scrollTop) return;
 		dropHeld();
@@ -695,13 +694,7 @@ export function VirtualList<R extends { readonly key: string }>(props: VirtualLi
 		const s = state.current;
 		const element = scroller.current;
 		if (element === null) return;
-		// Not laid out (jsdom lays out no boxes, so the top spacer adds no scrollHeight): drop the reserve once sized.
-		if (
-			element.clientHeight > 0 &&
-			s.reserve !== 0 &&
-			(topSpacer.current === null || topSpacer.current.getBoundingClientRect().width === 0)
-		)
-			setReserve(0);
+		// A padding not laid out (no style sheet: jsdom) reads as no number: no room then.
 		if (content.current !== null)
 			s.origin = Number.parseFloat(getComputedStyle(content.current).paddingBlockStart) || 0;
 		const entered = [...s.entered];
