@@ -4455,7 +4455,11 @@ export class InteractiveMode {
 						for (const diagnostic of diagnostics) diagnostic.afterId = id;
 					});
 				}
-				if (event.message.role === "user") break;
+				if (event.message.role === "user") {
+					this.updatePendingMessagesDisplay();
+					this.ui.requestRender();
+					break;
+				}
 				// The session saves the result right after this event; from then on, history renders the row.
 				if (event.message.role === "toolResult") this.pendingTools.delete(event.message.toolCallId);
 				if (this.streamingComponent && event.message.role === "assistant") {

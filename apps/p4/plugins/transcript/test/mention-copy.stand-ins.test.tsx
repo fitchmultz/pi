@@ -21,22 +21,22 @@ const PLAN: MentionPart = {
 	label: "plan.md",
 };
 
-let page: PageStandIns | undefined;
-
-beforeEach(async () => {
-	page = await pageStandIns(
-		{ tree: { workspace: ids.workspace("pi"), kind: ids.kind("pi.things.pi"), name: "Root" } },
-		context,
-	);
-});
-
-afterEach(async () => {
-	const opened = page;
-	page = undefined;
-	await opened?.close(context);
-});
-
 describe("a paste of copied chips on stand-ins", () => {
+	let page: PageStandIns | undefined;
+
+	beforeEach(async () => {
+		page = await pageStandIns(
+			{ tree: { workspace: ids.workspace("pi"), kind: ids.kind("pi.things.pi"), name: "Root" } },
+			context,
+		);
+	});
+
+	afterEach(async () => {
+		const opened = page;
+		page = undefined;
+		await opened?.close(context);
+	});
+
 	it("pastes a copy's words and mentions as words and chips", () => {
 		const value = pastedValue("See /home/me/plan.md now.", (lines) => `${lines} lines`, ["See ", PLAN, " now."]);
 		assert.deepEqual(

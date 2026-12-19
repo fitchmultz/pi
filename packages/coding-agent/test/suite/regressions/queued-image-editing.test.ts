@@ -150,6 +150,7 @@ describe("editing queued media prompts", () => {
 			expect(h.eventsOfType("agent_settled")).toMatchObject([{ aborted: true }]);
 		} else {
 			await vi.waitFor(() => expect(session.messages.filter((message) => message.role === "user")).toHaveLength(2));
+			await vi.waitFor(() => expect(ui.screen()).not.toContain("Steering (sent)"));
 			expect(session.getFollowUpMessages()).toEqual(["same"]);
 			expect(session.pendingMessageCount).toBe(1);
 			ui.key("\x1b[1;3A");
