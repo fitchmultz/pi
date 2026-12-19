@@ -406,6 +406,37 @@ describe("Agent steering on the Responses transport", () => {
 		expect(agent.submittedSteering).toEqual([]);
 		expect(agent.state.messages.at(-1)).toMatchObject({ stopReason: "aborted" });
 	});
+
+	it("excludes already-committed corrections from peekQueuedMessages during batch message_end", async () => {
+		agent.steeringMode = "all";
+		const first = user("first");
+		const second = user("second");
+		const previews: unknown[] = [];
+		agent.subscribe((event) => {
+			if (
+				event.type === "message_end" &&
+				event.message.role === "user" &&
+				(event.message.content === "first" || event.message.content === "second")
+			) {
+				previews.push(agent.peekQueuedMessages());
+			}
+		});
+		sockets.onSend((socket) => {
+			socket.emitMessage({ type: "response.steer.accepted", steer });
+			socket.emitMessage({
+				type: "response.completed",
+				response: { id: "parent", status: "completed", output: [] },
+			});
+			emitSimpleReply(socket, "child", "msg", "Done");
+		});
+		agent.streamFunction = (requestModel, context, options) => {
+			agent.steer(first);
+			agent.steer(second);
+			return streamSimple(requestModel, context, options);
+		};
+		await agent.prompt("start");
+		expect(previews).toEqual([[second], []]);
+	});
 });
 
 it.each([

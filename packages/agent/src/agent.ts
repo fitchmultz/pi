@@ -459,7 +459,7 @@ export class Agent {
 	/** Preview the messages selected for the next turn without consuming them. */
 	peekQueuedMessages(): AgentMessage[] {
 		const submitted = this.submissions.values().next().value;
-		if (submitted) return submitted.queued.slice();
+		if (submitted) return submitted.queued.slice(submitted.committed);
 		const steering = this.steeringQueue.peek();
 		return steering.length > 0 ? steering : this.followUpQueue.peek();
 	}
