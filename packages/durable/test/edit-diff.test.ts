@@ -101,5 +101,14 @@ describe("fuzzy edit matching", () => {
 				"zeros.txt",
 			),
 		).toThrow("Found 256 occurrences of edits[5] in zeros.txt.");
+
+		const manyDuplicates = Array.from({ length: 512 }, (_, index) => ({
+			oldText: `item${1000 + index}`,
+			newText: `next${1000 + index}`,
+		}));
+		const repeatedItems = `${manyDuplicates.map((edit) => edit.oldText).join(" ")} `.repeat(4);
+		expect(() => applyEditsToNormalizedContent(repeatedItems, manyDuplicates, "items.txt")).toThrow(
+			"Found 4 occurrences of edits[0] in items.txt.",
+		);
 	});
 });

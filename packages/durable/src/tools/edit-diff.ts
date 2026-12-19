@@ -168,18 +168,28 @@ interface TextMatch {
 
 const escapeRegExp = (key: string): string => key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-function countRemainingMatches(content: string, match: TextMatch, fromIndex: number): void {
+function countOccurrences(content: string, text: string): number {
+	if (text === "") return content.length - 1;
+	let count = 0;
+	for (let i = content.indexOf(text); i !== -1; i = content.indexOf(text, i + text.length)) {
+		count++;
+	}
+	return count;
+}
+
+function scanUpToTwoMatches(content: string, match: TextMatch, fromIndex: number): void {
 	for (
 		let i = content.indexOf(match.text, fromIndex);
-		i !== -1;
+		i !== -1 && match.occurrences < 2;
 		i = content.indexOf(match.text, i + match.text.length)
 	) {
 		if (match.index === -1) match.index = i;
 		match.occurrences++;
+		match.next = i + match.text.length;
 	}
 }
 
-/** Find each literal's first match and count its non-overlapping occurrences, independently of other literals. */
+/** Find each literal's first match and whether a second non-overlapping occurrence exists. */
 function findMatches(content: string, texts: string[]): Map<string, TextMatch> {
 	const matches = new Map<string, TextMatch>();
 	for (const text of texts) {
@@ -206,11 +216,10 @@ function findMatches(content: string, texts: string[]): Map<string, TextMatch> {
 		}
 		if (end - start <= 2) {
 			for (let k = start; k < end; k++) {
-				countRemainingMatches(content, matches.get(keys[k])!, 0);
+				scanUpToTwoMatches(content, matches.get(keys[k])!, 0);
 			}
 		} else {
-			let active = keys.slice(start, end);
-			let pattern = new RegExp(active.map(escapeRegExp).join("|"), "g");
+			const pattern = new RegExp(keys.slice(start, end).map(escapeRegExp).join("|"), "g");
 			for (let hit = pattern.exec(content); hit; hit = pattern.exec(content)) {
 				// A different edit can start inside this match, though never at hit.index in a prefix-free batch.
 				const nextScan = hit.index + 1;
@@ -221,18 +230,15 @@ function findMatches(content: string, texts: string[]): Map<string, TextMatch> {
 					match.occurrences++;
 					match.next = hit.index + match.text.length;
 				}
-				// Evict self-overlapping or frequent duplicates to non-overlapping indexOf so repetitive runs never rescan O(N * L).
-				if (overlapping || match.occurrences >= 4) {
-					countRemainingMatches(content, match, match.next);
-					active = active.filter((key) => key !== match.text);
-					if (active.length <= 2) {
-						for (const key of active) {
-							const remaining = matches.get(key)!;
-							countRemainingMatches(content, remaining, Math.max(nextScan, remaining.next));
+				// Switch the batch to bounded indexOf on the first self-overlap or duplicate without recompiling the alternation.
+				if (overlapping || match.occurrences >= 2) {
+					for (let k = start; k < end; k++) {
+						const remaining = matches.get(keys[k])!;
+						if (remaining.occurrences < 2) {
+							scanUpToTwoMatches(content, remaining, Math.max(nextScan, remaining.next));
 						}
-						break;
 					}
-					pattern = new RegExp(active.map(escapeRegExp).join("|"), "g");
+					break;
 				}
 				pattern.lastIndex = nextScan;
 			}
@@ -375,7 +381,7 @@ export function applyEditsToNormalizedContent(
 		}
 
 		if (fuzzyMatch.occurrences > 1) {
-			throw getDuplicateError(path, i, normalizedEdits.length, fuzzyMatch.occurrences);
+			throw getDuplicateError(path, i, normalizedEdits.length, countOccurrences(fuzzyContent, fuzzyTexts[i]));
 		}
 
 		const matchStart = usedFuzzyMatch ? originalOffset(index, "start") : index;
