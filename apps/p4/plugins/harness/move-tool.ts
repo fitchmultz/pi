@@ -2,10 +2,10 @@
 // workspace with everything in it, or a thing living at a place, to another place, as a person does with the Move
 // dialog; and read first what a workspace's move would take. Each acts as the agents: a workspace through its parent's
 // `Workspace` (`moveWorkspace`, `parentWithMove`), a thing through the destination's (`moveThing`, from where
-// `ThingPlace` says it lives), so their role decides (Move where it is and in `to`, as the commit checks again). Unlike
-// removing and archiving, a move may take the agents' own session or a place above it: the subtree keeps its ids, its
-// transcripts and the role rows written in it, so their work goes on, and what they lose from above is what the
-// report says. A workspace's report is `MovePreview`'s, read under the move's own check (refused as the move would
+// `ThingPlace` says it lives), so their role decides (Move where it is and in `to`, and Share on what moves: Admin of
+// it, as the commit checks again). Unlike removing and archiving, a move may take a place above the agents' session
+// they are Admin of: the subtree keeps its ids, its transcripts and the role rows written in it, so their work goes
+// on, and what they lose from above is what the report says. A workspace's report is `MovePreview`'s, read under the move's own check (refused as the move would
 // be), before the move and in the agents' words (`MoveTaken`). The kinds' move options (`moveOption`, the page's) are
 // not run: a moved session keeps its location and model. Each name is read before the write, for its card.
 
@@ -122,10 +122,11 @@ export function moveTool() {
 		description:
 			"Moves a workspace with everything in it (`workspace` alone: " +
 			PLACE_FROM +
-			"; this session or a place above it too) or a thing living at a place (`thing`: a row with " +
+			") or a thing living at a place (`thing`: a row with " +
 			`\`from: "here"\` of ${agentTool(Workspace.name, "things")}; \`workspace\` is where it lives, found when left ` +
 			`out) into the place \`to\` (${PLACE_FROM}). Your role decides: Move where it is now (a workspace: in ` +
-			"its parent) and in `to`. A moved workspace keeps its ids, transcripts and what lives in it; what came down " +
+			"its parent) and in `to`, and Admin of what moves (what you made, or were given Admin on): a move changes " +
+			"who gets it, as sharing does. A moved workspace keeps its ids, transcripts and what lives in it; what came down " +
 			"to it from its old place (things, people's access) stops and the new place's starts. A moved session keeps " +
 			"its location and model, which may then be unavailable (`choices`): changing them is the person's, or yours " +
 			`for any session you may configure (${SESSION_CONFIGURE} with \`session\`). Before moving a workspace, call ` +
@@ -166,12 +167,15 @@ export function previewMoveTool() {
 type Checked = ParentMove & { readonly report: MoveTaken };
 
 /**
- * Moving `workspace` into `to` as the agents, checked: present there, Move in its parent and in `to`, and what it
- * would take (`MovePreview`, which refuses the rest as the move would: a leaf, itself or below it).
+ * Moving `workspace` into `to` as the agents, checked: present there, Move in its parent and in `to`, Share in it, and
+ * what it would take (`MovePreview`, which refuses the rest as the move would: a leaf, itself or below it).
  */
 async function checked(workspace: WorkspaceId, to: WorkspaceId, ctx: Ctx<P4Principal>): Promise<Checked> {
 	const parent = await parentWithMove(workspace, "move", ctx);
 	await destination(to, workspace, ctx);
+	// Present there (`parentWithMove`), so held; Share is the move's own check, said in the agents' words.
+	const own = await unlessNotGiven(ctx.get(Workspace, { workspace }));
+	if (own === undefined || withTicks(own, "share") === undefined) throw notAdmin(workspace);
 	const preview = await ctx.get(MovePreview, { parent: parent.parent, workspace, to });
 	// Let go before the move: held across it, the preview reads the whole report again on the move's own change.
 	try {
@@ -204,6 +208,8 @@ async function moveThing(thing: ThingId, at: WorkspaceId | undefined, to: Worksp
 	if (answer?.kind !== "ready" || answer.placement !== "here") throw notLivingAt(thing, at);
 	await moveAt(from, thing, "move", ctx);
 	const into = await destination(to, thing, ctx);
+	// Share on it where it lives, as its row there says: the move's own check, said in the agents' words.
+	if (!answer.row.shares) throw notAdmin(thing);
 	await into.moveThing({ thing, from }, ctx);
 	const details: MovedDetails = { name: answer.row.name, moved: "thing" };
 	const moved: Moved = { moved: true };
@@ -220,6 +226,13 @@ async function destination(to: WorkspaceId, target: string, ctx: Ctx<P4Principal
 		throw forbidden(`you may not move ${target} into ${to}: your role there gives no Move (ask a person)`);
 	}
 	return move;
+}
+
+/** The refusal of a move of `target` the agents aren't Admin of: a move changes who gets it, so needs Share on it. */
+function notAdmin(target: string): Error {
+	return forbidden(
+		`you may not move ${target}: you aren't its Admin, and a move changes who gets it, as sharing does (ask a person)`,
+	);
 }
 
 /** `report` in the agents' words (see `MoveTaken`). */

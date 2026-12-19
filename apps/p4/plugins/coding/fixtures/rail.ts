@@ -209,7 +209,7 @@ export const railFixtures = {
 			things: {
 				[RAIL.project]: ready([
 					thing(RAIL.defaults, KINDS.defaults, "Defaults", null, { fixed: true }),
-					thing(RAIL.plan, KINDS.document, "Release plan", null),
+					thing(RAIL.plan, KINDS.document, "Release plan", null, { shares: true }),
 					thing(RAIL.tools, KINDS.tools, "Coding tools", RAIL.pi),
 					thing(RAIL.anthropic, KINDS.provider, "Anthropic", RAIL.pi),
 					thing(RAIL.openai, KINDS.openai, "OpenAI", RAIL.pi),
@@ -269,7 +269,19 @@ export const railFixtures = {
 			levels: treeLevels(),
 			expanded: [RAIL.project],
 			switches: { showThings: true },
-			things: { [RAIL.project]: ready([thing(RAIL.plan, KINDS.document, "Release plan", null, { letIn: false })]) },
+			things: {
+				[RAIL.project]: ready([
+					thing(RAIL.plan, KINDS.document, "Release plan", null, { letIn: false, shares: true }),
+				]),
+			},
+		}),
+	/** Things on, a row the reader is let in on but may not share (Move here, no Admin on it). */
+	unsharedRow: () =>
+		fixture({
+			levels: treeLevels(),
+			expanded: [RAIL.project],
+			switches: { showThings: true },
+			things: { [RAIL.project]: ready([thing(RAIL.plan, KINDS.document, "Release plan", null)]) },
 		}),
 	/** Things on, a thing kept from a config file (Move here: none offered on it). */
 	keptRow: () =>
@@ -358,16 +370,17 @@ export const FIXTURE_GROUPING: KindGrouping = kindGrouping({
 
 /** The coding plugin's own sections, as its web facet contributes them (their components stand-ins). */
 export const BUILT_IN_SECTIONS: readonly CodingRailSection[] = [
-	{ id: "pi.coding.pinned-section", order: 10, section: Stub },
-	{ id: "pi.coding.places", order: 50, section: Stub },
+	{ slot: "body", part: "pi.coding.pinned-section", order: 10, component: Stub },
+	{ slot: "body", part: "pi.coding.places", order: 50, component: Stub },
 ];
 
 /** A plugin's section, Projects and sessions, before Places, under its own title. */
 export const PROJECTS: CodingRailSection = {
-	id: "acme.pins.projects",
+	slot: "body",
+	part: "acme.pins.projects",
 	title: messages.message("rail"),
 	order: 20,
-	section: Stub,
+	component: Stub,
 };
 
 /** The mention types on the fixtures' page: workspaces, sessions and documents (no other thing kind is mentionable). */
@@ -591,8 +604,8 @@ function fixture(state: State): RailFixture {
 		setSwitches: record("setSwitches"),
 		toggle: record("toggle"),
 		copyLink: record("copyLink"),
-		leave: (session, next) => {
-			calls.push({ act: "leave", arg: { session, next } });
+		leave: (session, place) => {
+			calls.push({ act: "leave", arg: { session, place } });
 		},
 	};
 	// The state's levels as the views would hold them: answered at once (one answer per level), nothing held.

@@ -20,6 +20,7 @@
 
 ### Fixed
 
+- Preserved in-flight steering, persistent deadline renewal, and native tool execution hooks across `ProxyAgent` adapters and `agentLoopContinue()` calls, and stopped executing trailing tool calls after a live WebSocket steering submission redirects the turn.
 - `Agent.reset()` now drops queued deadline renewals without disabling persistent mode. `preparePersistentRequest` can decline a queued renewal with `renewPersistentDeadline: false`.
 - Fixed `agentLoop()` and `agentLoopContinue()` streams never ending, and leaving an unhandled rejection, when the run throws, for example from `prepareRequest`. The stream now ends with an error assistant message (`aborted` after cancellation), `turn_end` and `agent_end`, and `result()` keeps the messages accepted before the failure.
 

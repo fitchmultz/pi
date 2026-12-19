@@ -55,8 +55,6 @@ export class Coercer {
 	private readonly dropState = newPassState();
 	private readonly convertState = newPassState();
 	private readonly coerceState = newPassState();
-	// Re-run without conjuncts only when a drop conflicts with constraints elsewhere in the schema.
-	private descendConjuncts = true;
 
 	constructor(compiler: Compiler, schema: unknown) {
 		this.c = compiler;
@@ -69,17 +67,8 @@ export class Coercer {
 		try {
 			const withoutNulls = this.dropOptionalNulls(value, this.schema, base);
 			const result = this.coerceTypes(this.convert(this.schema, base, withoutNulls), this.schema, base);
-			if (withoutNulls === value || this.passes(this.schema, base, result) === true) return result;
-			resetPassState(this.dropState);
-			this.descendConjuncts = false;
-			let baseWithoutNulls: unknown;
-			try {
-				baseWithoutNulls = this.dropOptionalNulls(value, this.schema, base);
-			} finally {
-				this.descendConjuncts = true;
-			}
-			if (withoutNulls === baseWithoutNulls) return result;
-			const reconciled = this.repairDroppedNulls(this.schema, base, baseWithoutNulls, withoutNulls, result);
+			// Only the original input still has every dropped property a sibling or ancestor may require.
+			const reconciled = this.repairDroppedNulls(this.schema, base, value, withoutNulls, result);
 			if (reconciled !== withoutNulls) {
 				resetPassState(this.convertState);
 				resetPassState(this.coerceState);
@@ -178,13 +167,10 @@ export class Coercer {
 	private dropOptionalNulls(value: unknown, schema: unknown, base: string): unknown {
 		if (!isSchemaObject(schema)) return value;
 		const b = this.baseOf(schema, base);
-		if (this.descendConjuncts && this.c.draft === "7" && typeof schema.$ref === "string") {
+		if (this.c.draft === "7" && typeof schema.$ref === "string") {
 			return this.dropRefNulls(value, schema.$ref, b);
 		}
 		if (Array.isArray(schema.allOf)) {
-			// A member can require an otherwise optional sibling property and vice versa.
-			// Keep the whole object as the repair baseline, not just the member's properties.
-			if (!this.descendConjuncts) return value;
 			for (const member of schema.allOf) value = this.dropOptionalNulls(value, member, b);
 		}
 		if (Array.isArray(value)) {
@@ -221,7 +207,7 @@ export class Coercer {
 				value = this.dropBranchNulls(schema, value, schema.oneOf, b);
 			}
 		}
-		if (this.descendConjuncts && typeof schema.$ref === "string") {
+		if (typeof schema.$ref === "string") {
 			value = this.dropRefNulls(value, schema.$ref, b);
 		}
 		return value;
@@ -229,8 +215,8 @@ export class Coercer {
 
 	/**
 	 * Keeps `dropped` when `schema` accepts its converted value; otherwise searches `Explainer` error paths (across all
-	 * union branches, retracting any key whose restored form fails its own schema) over nulls dropped by `$ref` or
-	 * `allOf` descent, then falls back to `orig` (pass 1 without those conjuncts) and prunes nulls that fail.
+	 * union branches, retracting any key whose restored form fails its own schema) over dropped nulls, then falls back
+	 * to the original input and prunes nulls that fail.
 	 */
 	private repairDroppedNulls(
 		schema: unknown,
@@ -367,13 +353,11 @@ export class Coercer {
 		};
 		for (const [key, property] of Object.entries(properties)) {
 			if (!Object.hasOwn(value, key)) continue;
-			const isRef = isSchemaObject(property) && typeof property.$ref === "string";
 			if (
 				value[key] === null &&
 				!required.has(key) &&
-				(this.descendConjuncts || !isRef) &&
 				this.passes(property, base, null) === false &&
-				(!this.descendConjuncts || !this.isUnresolvedTarget(property, base))
+				!this.isUnresolvedTarget(property, base)
 			) {
 				out ??= { ...value };
 				delete out[key];
@@ -409,12 +393,10 @@ export class Coercer {
 			if (candidate === value) continue;
 			const converted = this.coerceTypes(this.convert(schema, base, candidate), schema, base);
 			if (this.passes(schema, base, converted) === true) return candidate;
-			if (this.descendConjuncts) {
-				const repaired = this.repairDroppedNulls(schema, base, value, candidate, converted);
-				if (repaired !== value && repaired !== candidate) {
-					const repairedConverted = this.coerceTypes(this.convert(schema, base, repaired), schema, base);
-					if (this.passes(schema, base, repairedConverted) === true) return repaired;
-				}
+			const repaired = this.repairDroppedNulls(schema, base, value, candidate, converted);
+			if (repaired !== value && repaired !== candidate) {
+				const repairedConverted = this.coerceTypes(this.convert(schema, base, repaired), schema, base);
+				if (this.passes(schema, base, repairedConverted) === true) return repaired;
 			}
 		}
 		return value;
@@ -888,12 +870,18 @@ function restoreAtPointer(
 	orig: unknown,
 	cur: unknown,
 	segments: readonly string[],
-	atObject: boolean,
+	atContainer: boolean,
 	prefix: readonly string[],
 	restoredPaths?: string[],
 ): unknown {
 	if (segments.length === 0) {
-		if (atObject && isObject(orig) && isObject(cur) && orig !== cur) {
+		if (!atContainer || orig === cur) return cur;
+		// uniqueItems points at the array, not at the dropped fields that made two items identical.
+		if (Array.isArray(orig) && Array.isArray(cur)) {
+			restoredPaths?.push(formatJsonPointer(prefix));
+			return orig;
+		}
+		if (isObject(orig) && isObject(cur)) {
 			for (const key of Object.keys(orig)) {
 				if (!Object.hasOwn(cur, key)) {
 					restoredPaths?.push(formatJsonPointer([...prefix, key]));
@@ -904,7 +892,7 @@ function restoreAtPointer(
 		return cur;
 	}
 	const [head, ...rest] = segments as [string, ...string[]];
-	if (rest.length === 0 && !atObject) {
+	if (rest.length === 0 && !atContainer) {
 		if (isObject(orig) && isObject(cur) && Object.hasOwn(orig, head) && !Object.hasOwn(cur, head)) {
 			restoredPaths?.push(formatJsonPointer([...prefix, head]));
 			return { ...cur, [head]: orig[head] };
@@ -912,13 +900,13 @@ function restoreAtPointer(
 		return cur;
 	}
 	if (isObject(orig) && isObject(cur) && Object.hasOwn(orig, head) && Object.hasOwn(cur, head)) {
-		const updated = restoreAtPointer(orig[head], cur[head], rest, atObject, [...prefix, head], restoredPaths);
+		const updated = restoreAtPointer(orig[head], cur[head], rest, atContainer, [...prefix, head], restoredPaths);
 		return updated === cur[head] ? cur : { ...cur, [head]: updated };
 	}
 	if (Array.isArray(orig) && Array.isArray(cur)) {
 		const idx = Number(head);
 		if (Number.isInteger(idx) && idx >= 0 && idx < orig.length && idx < cur.length) {
-			const updated = restoreAtPointer(orig[idx], cur[idx], rest, atObject, [...prefix, head], restoredPaths);
+			const updated = restoreAtPointer(orig[idx], cur[idx], rest, atContainer, [...prefix, head], restoredPaths);
 			if (updated !== cur[idx]) {
 				const copy = cur.slice();
 				copy[idx] = updated;
@@ -938,7 +926,8 @@ function restoreMissingFromErrors(
 	let next = cur;
 	for (const err of errors) {
 		const segments = parseJsonPointer(err.path);
-		next = restoreAtPointer(orig, next, segments, err.keyword === "minProperties", [], restoredPaths);
+		const atContainer = err.keyword === "minProperties" || err.keyword === "uniqueItems";
+		next = restoreAtPointer(orig, next, segments, atContainer, [], restoredPaths);
 	}
 	return next;
 }

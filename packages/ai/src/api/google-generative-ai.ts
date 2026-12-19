@@ -34,6 +34,8 @@ export const streamSimple: StreamFunction<"google-generative-ai", SimpleStreamOp
 	const base = {
 		...buildBaseOptions(model, context, options, apiKey),
 		toolChoice: options?.toolChoice,
+		serviceTier:
+			options?.serviceTier === "flex" || options?.serviceTier === "priority" ? options.serviceTier : undefined,
 	} satisfies GoogleOptions;
 	return stream(model, context, {
 		...base,

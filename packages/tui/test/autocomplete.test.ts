@@ -1199,5 +1199,23 @@ echo "src/"
 			const applied = provider.applyCompletion([line], 0, cursorCol, item!, result!.prefix);
 			assert.strictEqual(applied.lines[0], '"my folder/test.txt"');
 		});
+
+		test(
+			"does not deadlock when fd writes more than a pipe buffer to stderr",
+			{ skip: process.platform === "win32" },
+			async () => {
+				const fakeFd = join(baseDir, "fake-fd.mjs");
+				writeFileSync(
+					fakeFd,
+					`#!${process.execPath}\nprocess.stderr.write("warning\\n".repeat(30_000));\nprocess.stdout.write("matched.txt\\n");\n`,
+				);
+				chmodSync(fakeFd, 0o755);
+
+				const provider = new CombinedAutocompleteProvider([], baseDir, fakeFd);
+				const result = await getSuggestions(provider, ["@matched"], 0, "@matched".length);
+				assert.notEqual(result, null);
+				assert.ok(result!.items.some((item) => item.label === "matched.txt"));
+			},
+		);
 	});
 });

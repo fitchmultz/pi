@@ -1,9 +1,11 @@
+import OpenAI from "openai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	getOpenAICodexWebSocketDebugStats,
 	stream as streamOpenAICodexResponses,
 } from "../src/api/openai-codex-responses.ts";
 import { type OpenAIResponsesOptions, stream as streamOpenAIResponses } from "../src/api/openai-responses.ts";
+import { NativeResponsesWS } from "../src/api/openai-responses-websocket.ts";
 import { getCacheWarmingRequestOptions } from "../src/cache-warming.ts";
 import { createModels } from "../src/models.ts";
 import { cloudflareAIGatewayProvider } from "../src/providers/cloudflare-ai-gateway.ts";
@@ -113,6 +115,44 @@ describe("openai-responses WebSocket mode", () => {
 		cleanupSessionResources(sessionId);
 		expect.soft(harness.sockets.map((socket) => socket.closed)).toEqual([true, true]);
 		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it("lets a leased response finish after session cleanup without re-pooling its socket", async () => {
+		const options = { apiKey: "sk-test", sessionId: "shared" };
+		const request = () => streamOpenAIResponses(createOpenAIModel(), normalizeContext({ messages: [] }), options);
+		harness.onSend((socket) => socket.emitMessage({ type: "response.created", response: { id: "active" } }));
+		const active = request();
+		expect((await active[Symbol.asyncIterator]().next()).value.type).toBe("start");
+		const [leased] = harness.sockets;
+		cleanupSessionResources(options.sessionId);
+		expect(leased.closed).toBe(false);
+		harness.onSend((socket) => emitSimpleReply(socket, "next", "msg", "ok"));
+		expect((await request().result()).responseId).toBe("next");
+		leased.emitMessage({ type: "response.completed", response: { id: "active", status: "completed", output: [] } });
+		expect((await active.result()).stopReason).toBe("stop");
+		expect(harness.sockets.map((socket) => socket.closed)).toEqual([true, false]);
+	});
+
+	it("settles an active iterator when the native close event arrives asynchronously", async () => {
+		vi.stubGlobal(
+			"WebSocket",
+			class extends WebSocket {
+				override close(code?: number, reason?: string) {
+					queueMicrotask(() => super.close(code, reason));
+				}
+			},
+		);
+		const ws = new NativeResponsesWS(new OpenAI({ apiKey: "sk-test" }), { headers: {} });
+		await new Promise<void>((resolve) => ws.socket.once("open", resolve));
+		const iterator = ws.stream();
+		expect((await iterator.next()).value.type).toBe("open");
+		const pending = iterator.next();
+		ws.dispose();
+		const step = await Promise.race([
+			pending,
+			new Promise<undefined>((resolve) => setImmediate(() => resolve(undefined))),
+		]);
+		expect(step?.value?.type).toBe("close");
 	});
 
 	it("keeps hosted deadline items in the WebSocket baseline and sends renewal only in the delta", async () => {
@@ -457,6 +497,8 @@ describe("openai-responses WebSocket mode", () => {
 			websocketFallbackActive: false,
 			sseFallbacks: 0,
 		});
+		cleanupSessionResources(sessionId);
+		expect(getOpenAICodexWebSocketDebugStats(sessionId)).toBeUndefined();
 	});
 
 	it("keeps Codex reuse and fallback local to the endpoint even for the same account", async () => {

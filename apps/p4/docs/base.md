@@ -37,6 +37,7 @@ after 1, 2, 4, 8 and 16 s, then it gives up), the
 | `shipped-docs.ts` (`SHIPPED_DOCS`, `statShippedDoc`, `readShippedDoc`, `/v1/server`) | the base's docs agents read, `pi:<topic>` (the docs plugin's tools): the overview `docs/pi-roam.md`, the plugin guides, the guides they link and the references (`target-api`, `things`, `sessions` read by section only); each file in `package.json`'s `files`, read through the plugin-file reader at Pi Roam's own folder (a doc answered whole within a plugin text's bound, `PLUGIN_TEXT_MAX`; a section-only one read as large as it is, `readOwnFile`, its sections each within that bound; `readShippedDocAt` and the reader's `readPluginFileAt` give the text with the path it was read at, from one open); a topic not in the list reads nothing. A shipped doc stands alone: its relative links name shipped files only, the rest are repository addresses (`test/shipped-docs.test.ts`) |
 | `applying.ts`, `apply-records.ts`, `base-code.ts`, `observed-plugins.ts`, `plugin-failures.ts` | the apply path, its record, base-change detection, the plugins view |
 | `page-plugins.ts`, `page-plugins-server.ts`, `web/page-plugins.ts` | the owner's pages' reports of web facets that failed to load there, into the plugins view's failures |
+| `page-errors.ts`, `page-errors-server.ts`, `page-errors-store.ts`, `web/page-errors.ts`, `api/v1/shared/report-sink.ts` | the errors signed-in people's pages hit while they run (render errors, uncaught errors and rejections, `reportError`): collected by the page's entry, mapped on the server to their plugins' files through the published scripts (Chord's `pagePosition`), kept in memory as the plugins view's `pageErrors` (target-api §21) |
 | `links.ts`, `route-recovery.ts`, `closing-link.ts`, `current-workers.ts` | open links per sign-in; restarts held against an unsettled start; each session's current worker |
 | `install.ts`, `codemode-worker.ts` | checkout or release layout, the worker's entry and V8 flags |
 | `daemons.ts` | pi-env's daemons (`piEnvDaemons`, through `/v1/server` and `/v1/worker`): `PI_ROAM_PI_ENV_DAEMONS` (a directory laid out as pi-env's `bin/`), the only place when set (set but naming no directory, or empty, throws); else this machine's own is a checkout's cargo build (`npm run build:daemon` in `packages/env`: release, then debug), then the installed pi-env's `bin/`, which a release carries for every supported system. Another system's daemon (`for(system)`, an SSH host's once its system is detected) comes from the variable's directory when set, else the installed `bin/` (a checkout's build only for this machine's system). A daemon is a regular file, through valid links. Resolved at each call, so a facet's setup can read it |
@@ -195,14 +196,17 @@ contribute(host, controlPlugin.id("stop"), (self) => {
   `WorkerRunnerWraps` composed over it in plugin order. The route, the status's pids (`pi-roam stop`), the apply's
   workers step and `testServer.workers` all ask it (`ServerRuntime.runner`).
 - **`LocalRunner`** forks one process per session (`<data directory>/workers/<id>`), one operation at a time per
-  session, and kills a start not ready in 60 s (`START_MS`, `plugins/runner/local-runner.ts`). A crash fails the session
-  until `retry` or an apply; a stop suspends it until `retry`.
+  session, and kills a start not ready in 60 s (`START_MS`, `plugins/runner/local-runner.ts`). A crash fails the session,
+  as does a second lost link within a minute (below); a failed session recovers by itself after a backoff (1 s,
+  doubling with each failure within the hour, up to 10 minutes: `RETRY_MS`, `RETRY_MAX_MS`, `FAILURES_MS`), or at once
+  on `retry` or an apply, so a person's input that crashes the worker never keeps the session from everyone; a stop
+  suspends it until `retry`.
 - **A lost link** of a running worker (the server's heartbeat closed it: the worker stalled; or the worker's own:
   the server stalled, and the worker closed and exited 0) is no crash: the worker gets 5 s to exit (`GRACE_MS`), and
   its session's next start forks a new one (the route resolves a held session again once its link dropped; Durable
   runs on what the old worker's close or crash left). A second lost link within a minute of that recovery
   (`RECOVERY_MS`, measured on the monotonic clock: on a stalled server a timer runs late) fails the session, "lost its
-  link (closed by the server) again within 60 s of the last", so a worker that loses every link does not restart in a
+  link (closed by the server) again within 60 s of the last", which recovers after the backoff above, so a worker that loses every link does not restart in a tight
   loop (Chord's workers follow the same rule). A reload the loss interrupts is listed `failed` with that reason: the
   next worker runs the new code, but the apply did not reach this one. A link lost before `ready` is a failed start; a
   non-zero exit after the worker's own close is a crash. A server's close stops every worker, starting or running: it
@@ -507,7 +511,10 @@ is marked so the next start serves the earlier copy. The Plugins page's source p
   address and its history, links, sheets, popups, the viewport), `testing/` `/v1/testing`'s helpers (`testing/page/`
   `/v1/testing/page`'s). No file is the server's alone yet: `server/` appears with the first. A host's folder imports
   no other host's folder, `shared/` imports none, and no other host's entry reaches a host's folder
-  (`test/api-surface.test.ts`).
+  (`test/api-surface.test.ts`), but through an entry point it loads only to read its names: the server loads
+  `/v1/worker` whole (`NAMED_MODULES` in `server.ts`, about 8 MB once) so that its builds of the worker facets read
+  the names from the module instead of bundling it (about 180 ms at the first worker start after each server start);
+  it calls nothing of it.
 - **Instances:** each process hands plugins its own instance of the base's entry points (`SERVER_MODULES` in
   `server.ts`, `WORKER_MODULES` in `worker.ts`); a contract is no such module: each importer bundles its copy, so
   editing it is a reload of its importers, never a restart. The import rules are [plugins.md](plugins.md) §1.
@@ -566,7 +573,8 @@ Test what a plugin contributes to the base at the lowest tier that runs it: a co
 - **Lazy:** the page base builds at the first page request or apply, base records at the first apply (or once the
   owner holds `ControlPlugins`). A server that served no page and applied nothing has paid for neither.
 - **A worker start** is a fork, a lock, a store and plugin evaluation; the compile cache is flushed, so the next
-  starts warm. The runner's stand-in process (`plugins/runner/test/stand-in.ts`) takes the worker's real IPC envelope
+  starts warm. Facets compile from their code kept in the cache directory's `v8/` (Chord's `CodeCache`, the server's
+  and every worker's: the start message names it), written after a facet's first run. The runner's stand-in process (`plugins/runner/test/stand-in.ts`) takes the worker's real IPC envelope
   from `src/api/v1/shared/control.ts` through `test/worker-control.ts`, without loading all of `/v1/server` per fork.
 - **The composed runner** is recomposed only when the runner or a wrap changes.
 

@@ -2,11 +2,13 @@ import {
 	Box,
 	CHILD_LAYOUT,
 	type ChildLayoutNode,
+	type ChildLines,
 	type Component,
 	Container,
 	isDeferredScrollLayout,
 	isImageLine,
 	MouseRegion,
+	RENDERED_CHILD_LINES,
 	Spacer,
 	Text,
 	type TuiMouseEvent,
@@ -324,5 +326,9 @@ export class ChatContainer extends Container {
 
 	override [CHILD_LAYOUT](): ChildLayoutNode | undefined {
 		return this.presentation[CHILD_LAYOUT]();
+	}
+
+	override [RENDERED_CHILD_LINES](): ChildLines | undefined {
+		return this.presentation[RENDERED_CHILD_LINES]();
 	}
 }

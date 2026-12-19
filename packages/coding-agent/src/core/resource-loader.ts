@@ -218,6 +218,7 @@ function omitReplacedExtensions(
 			}
 			return true;
 		}
+		for (const unsubscribe of extension.factorySubscriptions ?? []) unsubscribe();
 		if (extension.path.startsWith(BUILTIN_PATH_PREFIX)) {
 			const builtinName = extension.path.slice(BUILTIN_PATH_PREFIX.length);
 			const [kind, rawName] = replacement.name.split(":", 2);

@@ -85,6 +85,7 @@ import {
 	clampMaxTokensToContext,
 	clampReasoning,
 	clampThinkingBudgetToAnswerRoom,
+	thinkingBudgetForLevel,
 } from "./simple-options.ts";
 import {
 	hasExceededStrictToolLimits,
@@ -1391,7 +1392,7 @@ function buildAdditionalModelRequestFields(
 	model: Model<"bedrock-converse-stream">,
 	options: BedrockOptions,
 	inferenceMaxTokens?: number,
-): Record<string, any> | undefined {
+): DocumentType | undefined {
 	if (!model.reasoning) {
 		return undefined;
 	}
@@ -1436,35 +1437,20 @@ function buildAdditionalModelRequestFields(
 			};
 		}
 
-		const defaultBudgets: Record<ThinkingLevel, number> = {
-			minimal: 1024,
-			low: 2048,
-			medium: 8192,
-			high: 16384,
-			xhigh: 16384, // Budget-based Claude clamps extended levels to high
-			max: 16384,
-		};
-
-		// Custom budgets only cover token-based levels through high.
-		const level = options.reasoning === "xhigh" || options.reasoning === "max" ? "high" : options.reasoning;
-		const requestedBudget = options.thinkingBudgets?.[level] ?? defaultBudgets[options.reasoning];
+		const requestedBudget = thinkingBudgetForLevel(options.reasoning, options.thinkingBudgets);
 		const budget = clampClaudeThinkingBudget(requestedBudget, inferenceMaxTokens ?? model.maxTokens);
 		if (budget === undefined) {
 			return undefined;
 		}
 
-		const result: Record<string, any> = {
+		return {
 			thinking: {
 				type: "enabled",
 				budget_tokens: budget,
 				...(display !== undefined ? { display } : {}),
 			},
+			...((options.interleavedThinking ?? true) && { anthropic_beta: ["interleaved-thinking-2025-05-14"] }),
 		};
-		if (options.interleavedThinking ?? true) {
-			result.anthropic_beta = ["interleaved-thinking-2025-05-14"];
-		}
-
-		return result;
 	}
 
 	if (candidates.some((s) => s.includes("gpt-oss"))) {

@@ -67,6 +67,7 @@ import { combineUsage } from "../../core/usage-totals.ts";
 import { raceWithAbortSignal } from "../../utils/abort.ts";
 import { writeOutputFile } from "../../utils/output-files.ts";
 import { markTerminalReplies, shownJobIds } from "../background-command/receipts.ts";
+import { projectMcpResource, READ_MCP_RESOURCE_TOOL } from "../mcp/tools.ts";
 import {
 	Bm25Ranker,
 	createToolSearchDocument,
@@ -761,11 +762,14 @@ function formatError(result: Extract<CodemodeResult, { ok: false }>, calls: read
 }
 
 /** Write the full text output to a temp file, like bash does for truncated output. */
-async function spillOutput(text: string, prefix = "pi-codemode"): Promise<{ path: string } | { error: string }> {
+async function spillOutput(
+	text: string,
+	prefix = "pi-codemode",
+): Promise<{ kind: "saved"; path: string } | { kind: "failed"; error: string }> {
 	try {
-		return { path: await writeOutputFile(prefix, ".txt", text) };
+		return { kind: "saved", path: await writeOutputFile(prefix, ".txt", text) };
 	} catch (error) {
-		return { error: error instanceof Error ? error.message : String(error) };
+		return { kind: "failed", error: error instanceof Error ? error.message : String(error) };
 	}
 }
 
@@ -858,17 +862,17 @@ async function truncateOutput(
 	let text = `Warning: truncated output (original token count: ${Math.ceil(combined.length / CHARS_PER_TOKEN)})\nTotal output lines: ${full.lineCount}\n\n${head}…${Math.ceil(omitted.length / CHARS_PER_TOKEN)} tokens truncated…${tail}`;
 	const [spilled, recovery] = await Promise.all([spillOutput(combined), spillOutput(omitted, "pi-codemode-omitted")]);
 	text +=
-		"path" in recovery
+		recovery.kind === "saved"
 			? `\n\n[Omitted output: ${recovery.path} (only the missing middle; ${full.hasLongLine ? describeSpill(omitted).hint : full.hint})]`
 			: `\n\n[Could not save the omitted output: ${recovery.error}]`;
 	text +=
-		"path" in spilled
+		spilled.kind === "saved"
 			? `\n\n[Full output: ${spilled.path} (${full.hint})]`
 			: `\n\n[Could not save the full output: ${spilled.error}]`;
 	return {
 		items: [{ type: "text", text }, ...items.filter((item) => item.type !== "text")],
-		...("path" in spilled ? { fullOutputPath: spilled.path } : {}),
-		...("path" in recovery ? { omittedOutputPath: recovery.path } : {}),
+		...(spilled.kind === "saved" ? { fullOutputPath: spilled.path } : {}),
+		...(recovery.kind === "saved" ? { omittedOutputPath: recovery.path } : {}),
 	};
 }
 
@@ -888,8 +892,22 @@ function toScriptValue(
 		const value = result.structuredContent;
 		if (!result.content.some((item) => item.type === "video" || item.type === "document")) return value;
 		// Only a matching native attachment authorizes a source. Never open a path from script JSON.
+		const issue = (attachment: HandledAttachment, note?: unknown) => {
+			const handle = randomUUID();
+			attachments.set(handle, attachment);
+			return {
+				type: attachment.type,
+				handle,
+				mimeType: attachment.mimeType,
+				...(attachment.type === "document" ? { filename: attachment.filename } : {}),
+				note,
+			};
+		};
 		const project = (item: unknown) => {
 			const block = item as ScriptValue;
+			if (block?.type === "resource") {
+				return { ...block, resource: projectMcpResource(block.resource, result.content, issue) };
+			}
 			if (block?.type !== "video" && block?.type !== "document") return item;
 			const { type } = block;
 			const attachment = result.content.find(
@@ -902,17 +920,12 @@ function toScriptValue(
 					isDeepStrictEqual(candidate.options, block.options),
 			);
 			if (!attachment) return item;
-			const handle = randomUUID();
-			attachments.set(handle, attachment);
-			return {
-				type: attachment.type,
-				handle,
-				mimeType: attachment.mimeType,
-				...(attachment.type === "document" ? { filename: attachment.filename } : {}),
-				note: block.note,
-			};
+			return issue(attachment, block.note);
 		};
 		const block = value as ScriptValue;
+		if (tool.name === READ_MCP_RESOURCE_TOOL && Array.isArray(block?.contents)) {
+			return { ...block, contents: block.contents.map((item) => projectMcpResource(item, result.content, issue)) };
+		}
 		return Array.isArray(block?.content) ? { ...block, content: block.content.map(project) } : project(value);
 	}
 	const text = textOf(result);

@@ -10,7 +10,6 @@ import { afterEach, describe, it } from "node:test";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/p4/v1";
 import { DESKTOP, PHONE, type Viewport } from "@earendil-works/p4/v1/testing";
 import { waitFor } from "@testing-library/dom";
-import { DEPLOY_FIX } from "../../../test/coding-stand-ins.tsx";
 import { HOSTS, type SubagentsWorld, subagentsStandIns } from "./subagents-stand-ins.tsx";
 
 let w: SubagentsWorld | undefined;
@@ -92,13 +91,11 @@ describe("a subagent's states on the page, on stand-ins", () => {
 	it("the main agent's instructions stay as written once main moved (phone)", async () => {
 		const host = HOSTS[1]!;
 		w = await subagentsStandIns({ address: host.address(""), viewport: PHONE }, context);
-		const { page, agent, conversations, subagent } = w;
+		const { page, conversations, subagent, setMain } = w;
 		await present(`${host.root} [data-composer]`);
 		const reviewer = await subagent("reviewer");
 		const branch = await conversations.writes.branch({}, context);
-		agent.setMain(branch);
-		// The real setMain also publishes the session summary, where the frame reads main.
-		page.behavior.setFacts(DEPLOY_FIX, { summary: { run: "idle", busy: 0, answeredAt: 0, main: branch } });
+		setMain(branch);
 		await present(`${host.root} [data-transcript="${branch}"]`);
 		await page.user.click(await present(`${host.root} [data-subagents-summary]`));
 		await page.user.click(await present(`[data-subagents-list] [data-subagents-row="reviewer"] button`));

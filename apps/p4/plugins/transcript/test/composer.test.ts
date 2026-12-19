@@ -6,8 +6,8 @@
 // page load; a long paste goes in as a chip and is sent as its text; `@` suggests the workspace's people and inserts a
 // mention; an answer's Quote quotes it into the composer; Stop takes Send's place only for a holder with Stop, only
 // while the field is empty, and Escape stops a run; the model picker in the footer sets the main conversation's model
-// for a holder of Configure, a refused pick says why beside it, and a narrow composer leaves the model's provider out
-// and cuts the model's name before the level, and no model to answer (none offered, none chosen, with Choose model
+// for a holder of Configure, a refused pick says why beside it, and a narrow composer leaves the model's provider out,
+// shortens the thinking level ("med") and cuts the model's name before the level, and no model to answer (none offered, none chosen, with Choose model
 // opening the picker, or the choice no longer offered) is said above the field, Choose model focusing the list's search
 // on a desktop and on a phone taking the keyboard down and leaving the search unfocused; the reader's own queued
 // messages taken back (Cancel drops one, Edit puts one back in the composer, the rest of the queue runs, its
@@ -397,14 +397,24 @@ describe("the composer", { skip: BROWSER_SKIP }, () => {
 				"a refused send comes back with its reason above the field and its text in it",
 				{ skip: look.viewport.phone === true },
 				async () => {
+					const b = w.world.page.browser;
 					await w.show();
 					await w.world.shows("[data-composer] [data-message]");
-					await w.world.page.browser.click("[data-message]");
-					// Longer than a message may be (1,000,000 characters): the feed's schema refuses it.
-					await w.world.page.browser.call("Input.insertText", { text: "x".repeat(1_000_001) });
-					await w.world.page.browser.click("[data-composer-send]");
+					await b.click("[data-message]");
+					// Longer than a message may be (1,000,000 characters): the feed's schema refuses it. Pasted, as a person
+					// gives that much, it goes in as a chip (eleven lines); typed in as one input, the editor held the page's
+					// thread for about 30 s, as long as the link's heartbeat waits, which then closed it.
+					await b.evaluate(`(() => {
+						const data = new DataTransfer();
+						data.setData("text/plain", Array.from({ length: 11 }, () => "x".repeat(91_000)).join("\\n"));
+						document.querySelector("[data-message]").dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+					})()`);
+					const chip = '[data-message] [data-chip-kind="paste"]';
+					await w.world.shows(chip);
+					await b.click("[data-composer-send]");
 					await w.world.shows('[data-composer] [data-notice="negative"]');
-					assert.ok((await field(w.world)).length >= 1_000_001, "the text came back");
+					await w.world.shows(chip);
+					assert.match(await b.text(chip), /11 lines/, "the text came back, its chip in the field");
 				},
 			);
 
@@ -909,7 +919,7 @@ describe("the composer", { skip: BROWSER_SKIP }, () => {
 				}
 			});
 
-			it("the footer's model shows its provider in brackets; a narrow composer leaves it out and cuts the name before the level", async () => {
+			it("the footer's model shows its provider in brackets; a narrow composer leaves it out, shortens the level and cuts the name before the level", async () => {
 				const provider = await testModelProvider(
 					w.world.page.server,
 					{ workspace: w.world.team, by: w.world.page.as },
@@ -929,6 +939,19 @@ describe("the composer", { skip: BROWSER_SKIP }, () => {
 					// The text as drawn: a provider left out by the stylesheet is not in it.
 					const label = await b.evaluate<string>(`document.querySelector(${JSON.stringify(trigger)}).innerText`);
 					assert.equal(label.includes("("), !look.viewport.phone, `the footer's model reads "${label}"`);
+					// A narrow composer shortens the thinking level; its list keeps the full names. Picked here: an earlier
+					// case may have left the model at another level.
+					await b.click(level);
+					await b.click('[data-providers-levels] [data-providers-level="medium"]');
+					await b.wait(`document.querySelector(${JSON.stringify(levelText)}).innerText.startsWith("med")`);
+					const levelLabel = await b.evaluate<string>(
+						`document.querySelector(${JSON.stringify(levelText)}).innerText`,
+					);
+					assert.equal(
+						levelLabel,
+						look.viewport.phone ? "med" : "medium",
+						`the footer's level reads "${levelLabel}"`,
+					);
 					await checkLocation(w.world, "[data-sessions-location]");
 					// Both labels fit on one line, the location and figures on the next.
 					await b.evaluate(`document.querySelector("[data-composer]").style.inlineSize = "240px"`);

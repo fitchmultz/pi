@@ -272,8 +272,13 @@ class NativeWebSocketAdapter {
 		this._addListener(event, listener, wrapped);
 	}
 
-	/** Detaches every DOM listener registered through this adapter from the underlying socket. */
-	dispose(): void {
+	/** Close the SDK side before detaching the native listeners, without waiting for the network handshake. */
+	dispose(code: number, reason: string): void {
+		if (!this._lastCloseEvent) {
+			for (const listeners of this._listenerMap.get("close")?.values() ?? []) {
+				for (const listener of listeners) listener({ code, reason });
+			}
+		}
 		for (const [event, byListener] of this._listenerMap.entries()) {
 			for (const wrappedList of byListener.values()) {
 				for (const wrapped of wrappedList) {
@@ -408,7 +413,7 @@ export class NativeResponsesWS extends ResponsesWSBase<NativeWebSocketAdapter> {
 		try {
 			this.close({ code, reason });
 		} catch {}
-		this.socket?.dispose();
+		this.socket?.dispose(code, reason);
 	}
 }
 
@@ -503,23 +508,19 @@ export class ResponsesWebSocketPool {
 	}
 
 	closeConnections(sessionId?: string, reason = "session_cleanup"): void {
-		if (sessionId !== undefined) {
-			this._retryAfter.delete(sessionId);
-			const entries = this._sessions.get(sessionId);
-			if (!entries) return;
-			for (const entry of entries.values()) {
-				this._disposeEntry(entry, reason);
-			}
-			this._sessions.delete(sessionId);
+		if (sessionId === undefined) {
+			for (const id of this._sessions.keys()) this.closeConnections(id, reason);
+			this._retryAfter.clear();
 			return;
 		}
-		for (const entries of this._sessions.values()) {
-			for (const entry of entries.values()) {
-				this._disposeEntry(entry, reason);
-			}
+		this._retryAfter.delete(sessionId);
+		const entries = this._sessions.get(sessionId);
+		if (!entries) return;
+		// Forks can share a cache ID. Active requests still own their sockets until release.
+		this._sessions.delete(sessionId);
+		for (const entry of entries.values()) {
+			if (entry.occupancy.kind === "idle") this._disposeEntry(entry, reason);
 		}
-		this._sessions.clear();
-		this._retryAfter.clear();
 	}
 
 	async acquire(params: ConnectionOptions): Promise<ResponsesWebSocketLease> {
@@ -655,7 +656,7 @@ export class ResponsesWebSocketPool {
 			entry,
 			reused,
 			release: ({ keep } = {}) => {
-				if (!keep || entry.ws.socket.readyState !== 1) {
+				if (!keep || entry.ws.socket.readyState !== 1 || this._sessions.get(sessionId)?.get(identity) !== entry) {
 					this._evict(sessionId, identity, entry);
 					return;
 				}

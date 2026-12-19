@@ -11,7 +11,7 @@
  */
 
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
-import type { InputContent, JsonValue, TextContent } from "@earendil-works/pi-ai";
+import type { DocumentAttachment, InputContent, JsonValue, TextContent, VideoContent } from "@earendil-works/pi-ai";
 import {
 	type CallToolResult,
 	createMcpResultSchema,
@@ -78,6 +78,23 @@ export interface ConvertMcpResultOptions {
 	saveOutput?: McpOutputSaver;
 	/** Whether the server's resources can be read with `read_mcp_resource`, which resource links then name. */
 	readableResources?: boolean;
+}
+
+/** Project an MCP blob only when the tool also delivered the corresponding native attachment. */
+export function projectMcpResource(
+	value: unknown,
+	content: readonly InputContent[],
+	issue: (attachment: VideoContent | DocumentAttachment) => object,
+): unknown {
+	// Structured tool output is arbitrary JSON. An embedded resource authorizes bytes, never a local path.
+	if (!value || typeof value !== "object" || !("blob" in value) || !("mimeType" in value)) return value;
+	const { blob, ...metadata } = value;
+	if (typeof blob !== "string") return value;
+	const attachment = content.find(
+		(item): item is VideoContent | DocumentAttachment =>
+			(item.type === "video" || item.type === "document") && item.data === blob && item.mimeType === value.mimeType,
+	);
+	return attachment ? { ...metadata, ...issue(attachment) } : value;
 }
 
 /** Convert an MCP result. `isError` results become error results that keep the structured result. */

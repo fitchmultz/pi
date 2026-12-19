@@ -162,11 +162,6 @@ function isDemoted(entry: McpServerEntry, tool: McpTool): boolean {
 	return getMcpToolExposure(entry.config, tool.name) === "direct" && !isMcpInputSchemaDeclarable(tool.inputSchema);
 }
 
-/** Whether some of the server's tools are declared to the model, so the first prompt waits for them. */
-function hasDirectTools(entry: McpServerEntry): boolean {
-	return configuredExposures(entry).has("direct");
-}
-
 /** Whether some of the server's tools are reached through codemode or tool_search. */
 function hasIndirectTools(entry: McpServerEntry): boolean {
 	const exposures = configuredExposures(entry);
@@ -1275,7 +1270,9 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 			const ready = servers.flatMap((server) => {
 				if (!server.ready || !isEnabled(server)) return [];
 				const prefix = `${mcpNamespace(server.entry.name)}__`;
-				return savedResources || savedTools.some((name) => name.startsWith(prefix)) || hasDirectTools(server.entry)
+				return savedResources ||
+					savedTools.some((name) => name.startsWith(prefix)) ||
+					configuredExposures(server.entry).has("direct")
 					? [server.ready]
 					: [];
 			});

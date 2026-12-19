@@ -226,16 +226,29 @@ export function toToolDeclaration(tool: Tool): Tool {
 	};
 }
 
-/**
- * Whether two tools declare the same interface to the model.
- *
- * Both sides go through {@link toToolDeclaration} first: its JSON round-trip drops the
- * schema metadata keys (TypeBox's non-enumerable kind marks) and `undefined` fields that a structural comparison would see, and
- * builds both objects with the same key order, so comparing the serialized declarations
- * is exact. This avoids a deep-equal dependency in a browser-safe package.
- */
+function jsonEqual(left: unknown, right: unknown): boolean {
+	if (left === right) return true;
+	if (typeof left !== "object" || left === null || typeof right !== "object" || right === null) return false;
+	if (Array.isArray(left)) {
+		return (
+			Array.isArray(right) &&
+			left.length === right.length &&
+			left.every((item, index) => jsonEqual(item, right[index]))
+		);
+	}
+	if (Array.isArray(right)) return false;
+	const leftRecord = left as Record<string, unknown>;
+	const rightRecord = right as Record<string, unknown>;
+	const keys = Object.keys(leftRecord);
+	return (
+		keys.length === Object.keys(rightRecord).length &&
+		keys.every((key) => Object.hasOwn(rightRecord, key) && jsonEqual(leftRecord[key], rightRecord[key]))
+	);
+}
+
+/** Compare the interfaces visible to the model, ignoring executable fields and schema key order. */
 export function declarationsEqual(left: Tool, right: Tool): boolean {
-	return JSON.stringify(toToolDeclaration(left)) === JSON.stringify(toToolDeclaration(right));
+	return jsonEqual(toToolDeclaration(left), toToolDeclaration(right));
 }
 
 export interface ToolStateChanges {
@@ -248,14 +261,12 @@ export function getToolStateChanges(previous: readonly Tool[], current: readonly
 	const currentNames = new Set(current.map((tool) => tool.name));
 	// The map selects the last previous definition; filtering keeps each array's order and duplicates.
 	const previousTools = new Map(
-		previous
-			.filter((tool) => currentNames.has(tool.name))
-			.map((tool) => [tool.name, JSON.stringify(toToolDeclaration(tool))]),
+		previous.filter((tool) => currentNames.has(tool.name)).map((tool) => [tool.name, toToolDeclaration(tool)]),
 	);
 	return {
 		toolsAdded: current.map(toToolDeclaration).filter((tool) => {
 			const previousTool = previousTools.get(tool.name);
-			return previousTool === undefined || previousTool !== JSON.stringify(tool);
+			return previousTool === undefined || !jsonEqual(previousTool, tool);
 		}),
 		toolsRemoved: previous.filter((tool) => !currentNames.has(tool.name)).map((tool) => ({ name: tool.name })),
 	};

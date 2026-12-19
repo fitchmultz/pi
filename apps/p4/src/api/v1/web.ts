@@ -39,6 +39,8 @@ export { ChevronRightIcon } from "@earendil-works/elanor-icons-react/chevron-rig
 export { CloseIcon } from "@earendil-works/elanor-icons-react/close";
 export { CloseSmallIcon } from "@earendil-works/elanor-icons-react/close-small";
 export { CloudIcon } from "@earendil-works/elanor-icons-react/cloud";
+export { CloudOffIcon } from "@earendil-works/elanor-icons-react/cloud-off";
+export { CloudSyncIcon } from "@earendil-works/elanor-icons-react/cloud-sync";
 export { CodeIcon } from "@earendil-works/elanor-icons-react/code";
 export { CompressIcon } from "@earendil-works/elanor-icons-react/compress";
 export { ComputerIcon } from "@earendil-works/elanor-icons-react/computer";
@@ -70,6 +72,7 @@ export { KeepOffIcon } from "@earendil-works/elanor-icons-react/keep-off";
 export { KeyIcon } from "@earendil-works/elanor-icons-react/key";
 export { KeyboardIcon } from "@earendil-works/elanor-icons-react/keyboard";
 export { KeyboardArrowDownIcon } from "@earendil-works/elanor-icons-react/keyboard-arrow-down";
+export { KeyboardCommandKeyIcon } from "@earendil-works/elanor-icons-react/keyboard-command-key";
 export { LanIcon } from "@earendil-works/elanor-icons-react/lan";
 export { LayersIcon } from "@earendil-works/elanor-icons-react/layers";
 export { LinkIcon } from "@earendil-works/elanor-icons-react/link";
@@ -88,7 +91,9 @@ export { PersonIcon } from "@earendil-works/elanor-icons-react/person";
 export { PersonAddIcon } from "@earendil-works/elanor-icons-react/person-add";
 export { PersonRemoveIcon } from "@earendil-works/elanor-icons-react/person-remove";
 export { PlugConnectIcon } from "@earendil-works/elanor-icons-react/plug-connect";
+export { PolicyIcon } from "@earendil-works/elanor-icons-react/policy";
 export { PublicIcon } from "@earendil-works/elanor-icons-react/public";
+export { PublishedWithChangesIcon } from "@earendil-works/elanor-icons-react/published-with-changes";
 export { RedoIcon } from "@earendil-works/elanor-icons-react/redo";
 export { RefreshIcon } from "@earendil-works/elanor-icons-react/refresh";
 export { ReplyIcon } from "@earendil-works/elanor-icons-react/reply";
@@ -162,6 +167,7 @@ export {
 	type PersonViewProps,
 	PickerShell,
 	PickRow,
+	type PiSetting,
 	PiSettings,
 	PrivateChoice,
 	pageHold,

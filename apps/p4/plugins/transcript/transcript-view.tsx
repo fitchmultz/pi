@@ -47,6 +47,7 @@ import type { KeptHeights } from "./list/heights.ts";
 import { VirtualList } from "./list/virtual-list.tsx";
 import type { LiveStore } from "./live-store.ts";
 import { ChipsProvider } from "./mention-chip.tsx";
+import { copyWithMentions } from "./mention-copy.ts";
 import { messages } from "./messages.ts";
 import { PathMentions, PathMentionsContext } from "./path-mentions.ts";
 import { ConversationPathReader } from "./path-reader.tsx";
@@ -318,6 +319,7 @@ function Conversation(
 	if (request !== undefined && !addressed) setAddressed(true);
 	const deferEarlier = addressed || request !== undefined;
 	const items = useSyncExternalStore(model.subscribe, () => model.items());
+	const more = useSyncExternalStore(model.subscribe, () => model.earlier() !== "start");
 	const sparse = useSyncExternalStore(model.subscribe, () => model.loadGapsManually());
 	const loadGapsManually = deferEarlier || sparse;
 	const cards = useRegistry(ToolCards);
@@ -488,6 +490,7 @@ function Conversation(
 									className={styles.transcript}
 									aria-label={t("sessionView")}
 									data-transcript={conversation}
+									onCopy={copyWithMentions}
 								>
 									{pending ? <Text role="status">{t("findingMessage")}</Text> : null}
 									<VirtualList
@@ -502,6 +505,7 @@ function Conversation(
 										reveal={reveal}
 										deferEarlier={deferEarlier}
 										onEarlier={onEarlier}
+										more={more}
 										toEndLabel={t("toEnd")}
 										scrollerRef={(element) => {
 											scroller.current = element;

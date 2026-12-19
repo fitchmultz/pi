@@ -1,4 +1,4 @@
-import type { generateImages as generateImagesGoogleFunction } from "../../api/google-images.ts";
+import { googleImagesApi } from "../../api/google-images.lazy.ts";
 import type { generateImages as generateChatImagesOpenRouterFunction } from "../../api/openrouter-chat-images.ts";
 import type { generateImages as generateImagesOpenRouterFunction } from "../../api/openrouter-images.ts";
 import { piImageApi } from "../../api/pi-image.lazy.ts";
@@ -20,13 +20,9 @@ interface OpenRouterImagesProviderModule {
 	generateImages: typeof generateImagesOpenRouterFunction;
 }
 
-interface GoogleImagesProviderModule {
-	generateImages: typeof generateImagesGoogleFunction;
-}
-
 let openRouterChatImagesProviderModulePromise: Promise<OpenRouterChatImagesProviderModule> | undefined;
 let openRouterImagesProviderModulePromise: Promise<OpenRouterImagesProviderModule> | undefined;
-let googleImagesProviderModulePromise: Promise<GoogleImagesProviderModule> | undefined;
+const googleImages = googleImagesApi();
 
 function createLazyLoadErrorImages(model: ImageModel<ImageApi>, error: unknown): AssistantImages {
 	return {
@@ -52,13 +48,6 @@ function loadOpenRouterImagesProviderModule(): Promise<OpenRouterImagesProviderM
 		(module) => module as OpenRouterImagesProviderModule,
 	);
 	return openRouterImagesProviderModulePromise;
-}
-
-function loadGoogleImagesProviderModule(): Promise<GoogleImagesProviderModule> {
-	googleImagesProviderModulePromise ||= import("../../api/google-images.ts").then(
-		(module) => module as GoogleImagesProviderModule,
-	);
-	return googleImagesProviderModulePromise;
 }
 
 export const generateChatImagesOpenRouter: ImagesFunction<ImagesOptions> = async (
@@ -93,8 +82,7 @@ export const generateImagesGoogle: ImagesFunction<ImagesOptions> = async (
 	options?: ImagesOptions,
 ) => {
 	try {
-		const module = await loadGoogleImagesProviderModule();
-		return await module.generateImages(model, context, options);
+		return await googleImages.generateImages(model, context, options);
 	} catch (error) {
 		return createLazyLoadErrorImages(model, error);
 	}

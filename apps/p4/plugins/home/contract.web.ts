@@ -2,7 +2,7 @@
 // so they draw Global's things, the act, the lockup (still or building), the provider choice and the mark's flight as
 // Home does instead of copying them; and what other plugins add to Home (`HomeParts`), so Home names none of them.
 // Components are tokens, drawn by Home's web facet (one identity on the page, a live apply changes them everywhere);
-// besides them only types, the parts' registry and Craft an app's address, no code of Home's to copy.
+// besides them only types and the parts' registry, no code of Home's to copy.
 import { collect, type FacetSelf, type TableItem } from "@earendil-works/p4/v1";
 import type { ComponentType } from "react";
 import type { ActProps } from "./act.tsx";
@@ -22,8 +22,6 @@ export type { ActHead, ActProps, SheetKind } from "./act.tsx";
 export type { MiniKind, MiniProps } from "./act-mini.tsx";
 export type { PixelGlyph } from "./app-tile.tsx";
 export type { BuildingLogoProps } from "./building-logo.tsx";
-/** Craft an app's destination (TBD: a placeholder, the coding app, until the app builder exists; it may move or go). */
-export { CRAFT_PATH } from "./destinations.ts";
 export type {
 	GlobalThing,
 	GlobalThings,
@@ -91,7 +89,7 @@ export const MarkFlight = homeWeb.component<MarkFlightProps>("mark-flight");
 
 /**
  * Another plugin's tile beside Coding: its title in the reader's language, its icon on the brand's pixel grid (lit in
- * the logo's colours once a model provider is in), and the address it opens.
+ * the logo's colours from the start), and the address it opens.
  */
 export type HomeTile = { readonly title: string; readonly glyph: PixelGlyph; readonly path: string };
 
@@ -100,14 +98,19 @@ export type HomeTileProps = { readonly onTile: (tile: HomeTile | null) => void }
 
 /**
  * One plugin's part of Home, by the place it takes: the tile beside Coding (`tile`: drawing nothing, it tells Home its
- * tile through `onTile`; the first in plugin order counts), drawn as Coding's is: on a new Pi it asks for a model
- * provider first, then opens; Session defaults' act offers it as the way out beside Continue.
+ * tile through `onTile`; the first in plugin order counts), drawn as Coding's is but needing no model provider: lit
+ * and opening its address when pressed, also on a new Pi before one is in.
  */
-export type HomePart = { readonly slot: "tile"; readonly part: string; readonly way: ComponentType<HomeTileProps> };
+export type HomePart = {
+	readonly slot: "tile";
+	readonly part: string;
+	readonly component: ComponentType<HomeTileProps>;
+};
 
 /** Every plugin's parts of Home, by part name in plugin order (the first wins a name; a second is reported). */
+// 3: `component` (it was `way`).
 export const HomeParts = homePlugin.registry<readonly HomePart[], ReadonlyMap<string, TableItem<HomePart>>>("parts", {
-	version: 2,
+	version: 3,
 });
 
 /** Contributes `part` to Home. */

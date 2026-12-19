@@ -646,38 +646,49 @@ export class AgentSessionRuntime {
 		const { kind, parts } = this.state;
 		const { session } = parts;
 		await session.workingSessionGate.finalExit(async () => {
-			if (kind === "live") {
-				const cancellation = session.cancelWorkingSession("Native runtime is exiting");
-				session.extensionRunner.cancelPendingUI();
-				await cancellation;
-				const disposition = options.disposition?.();
-				const event: SessionShutdownEvent = {
-					type: "session_shutdown",
-					reason: "quit",
-					...(disposition ? { disposition } : {}),
-				};
-				if (this.strictFinalization) {
-					await session.abort();
-					await session.extensionRunner.emitShutdownStrict(event);
-				} else {
-					// The handlers run while the turn settles: a tool that ignores cancellation must not
-					// delay them, and one that ends when a handler stops its work still gets its result saved.
-					const turnSettled = settleWithin(session.abort(), QUIT_TURN_SETTLE_MS);
-					await Promise.all([emitSessionShutdownEvent(session.extensionRunner, event), turnSettled]);
+			let finalized = false;
+			try {
+				if (kind === "live") {
+					const cancellation = session.cancelWorkingSession("Native runtime is exiting");
+					session.extensionRunner.cancelPendingUI();
+					await cancellation;
+					const disposition = options.disposition?.();
+					const event: SessionShutdownEvent = {
+						type: "session_shutdown",
+						reason: "quit",
+						...(disposition ? { disposition } : {}),
+					};
+					if (this.strictFinalization) {
+						await session.abort();
+						await session.extensionRunner.emitShutdownStrict(event);
+					} else {
+						// The handlers run while the turn settles: a tool that ignores cancellation must not
+						// delay them, and one that ends when a handler stops its work still gets its result saved.
+						const turnSettled = settleWithin(session.abort(), QUIT_TURN_SETTLE_MS);
+						await Promise.all([emitSessionShutdownEvent(session.extensionRunner, event), turnSettled]);
+					}
 				}
+				await this.finalization?.(session);
+				finalized = true;
+			} finally {
+				// A cleanup failure must not replace the reason a strict exit could not be certified.
+				const cleanup = this.retireOnExit({ kind, parts });
+				await (finalized ? cleanup : cleanup.catch(() => {}));
 			}
-			await this.finalization?.(session);
-			if (kind === "live") {
-				this.beforeSessionInvalidate?.();
-				this.trackRetirement(session.dispose());
-				this.state = { kind: "tornDown", parts };
-			}
-			const { modelRuntime, ownsModelRuntime } = parts.services;
-			const cleanup = ownsModelRuntime ? modelRuntime.dispose() : modelRuntime.settleCredentialWrites();
-			const settling = settleRuntimeCleanup(cleanup, ...this.retiredCleanups);
-			this.retiredCleanups.clear();
-			await settling;
 		});
+	}
+
+	private async retireOnExit({ kind, parts }: RuntimeState): Promise<void> {
+		if (kind === "live") {
+			this.beforeSessionInvalidate?.();
+			this.trackRetirement(parts.session.dispose());
+			this.state = { kind: "tornDown", parts };
+		}
+		const { modelRuntime, ownsModelRuntime } = parts.services;
+		const cleanup = ownsModelRuntime ? modelRuntime.dispose() : modelRuntime.settleCredentialWrites();
+		const settling = settleRuntimeCleanup(cleanup, ...this.retiredCleanups);
+		this.retiredCleanups.clear();
+		await settling;
 	}
 }
 

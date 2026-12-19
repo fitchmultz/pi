@@ -7,6 +7,7 @@ import type {
 	ResponseStreamEvent,
 } from "openai/resources/responses/responses.js";
 import { clampThinkingLevel, getMidConvoToolSupport, supportsPersistentMode } from "../models.ts";
+import { registerSessionResourceCleanup } from "../session-resources.ts";
 import type {
 	Api,
 	AssistantMessage,
@@ -40,6 +41,7 @@ import {
 	convertResponsesMessages,
 	getOpenAIProviderSummaryBlock,
 	OPENAI_RESPONSES_TOOL_CALL_PROVIDERS,
+	prepareResponsesOptions,
 	prepareResponsesPrompt,
 	processResponsesStream,
 	recordSignedToolOutputs,
@@ -250,11 +252,6 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 	options?: OpenAICodexResponsesOptions,
 ): AssistantMessageEventStream => {
 	const stream = new AssistantMessageEventStream();
-	const normalizedContext = resolveOpenAIResponsesContext(
-		model,
-		context,
-		model.compat?.supportsMidConvoSystemMessages,
-	);
 
 	(async () => {
 		const persistent = options?.persistent && !options.cacheWarm && supportsPersistentMode(model);
@@ -286,6 +283,12 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 			}
 
 			const { accountId, memberId } = extractCodexAccount(apiKey);
+			options = prepareResponsesOptions(options, context, false);
+			const normalizedContext = resolveOpenAIResponsesContext(
+				model,
+				context,
+				model.compat?.supportsMidConvoSystemMessages,
+			);
 			const grammarToolInputProperties = createGrammarToolInputProperties(
 				getDeclaredTools(normalizedContext.messages),
 				model.compat?.supportsOpenAIGrammarTools ?? false,
@@ -963,6 +966,7 @@ export interface OpenAICodexWebSocketDebugStats {
 
 const codexWebSocketPool = new ResponsesWebSocketPool({ cleanupCloseReason: "debug_close" });
 const websocketDebugStats = new Map<string, OpenAICodexWebSocketDebugStats>();
+registerSessionResourceCleanup(resetOpenAICodexWebSocketDebugStats);
 
 function getOrCreateWebSocketDebugStats(sessionId: string): OpenAICodexWebSocketDebugStats {
 	let stats = websocketDebugStats.get(sessionId);
@@ -990,7 +994,7 @@ export function getOpenAICodexWebSocketDebugStats(sessionId: string): OpenAICode
 }
 
 export function resetOpenAICodexWebSocketDebugStats(sessionId?: string): void {
-	if (sessionId) {
+	if (sessionId !== undefined) {
 		websocketDebugStats.delete(sessionId);
 		return;
 	}

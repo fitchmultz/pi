@@ -1,10 +1,12 @@
 // The agents' `move` and `preview-move` tools (`move-tool.ts`) on a real session's worker with a faux model, called
-// from scripts: a place (the places test plugin's workspace) moved from one place where the agents are Editors into
-// another, its report read first and answered again by the move (a document and a person that came only from the old
-// place); the agents' own session moved into a place, their work going on after it; a document a person made in their
-// session moved into a place. Each call's details carry the name read before the move. Refused: no Move in `to` (for a
+// from scripts, the agents Admin of what moves (a move needs Share on it, beside Move where it is and in `to`): a place
+// (the places test plugin's workspace) moved from one place where the agents are Editors into another, its report read
+// first and answered again by the move (a document and a person that came only from the old place); the agents' own
+// session moved into a place, their work going on after it; a document a person made at a place the agents are Admin
+// of moved into another. Each call's details carry the name read before the move. Refused: no Move in `to` (for a
 // workspace and a thing), no Move where it is, a `to` or a workspace they have no role in (one refusal, existing or
-// not), a thing they can't reach (one refusal, also one named with a place it doesn't live at), a move into itself (the
+// not), a thing they can't reach (one refusal, also one named with a place it doesn't live at), a workspace or a thing
+// they aren't Admin of (in their words, for the move and its preview), a move into itself (the
 // move's own check, through the report), and a call naming neither `workspace` nor `thing`. Mutation rules: `test/things/mutations.ts` (`MOVE`).
 
 import assert from "node:assert/strict";
@@ -70,11 +72,11 @@ const place = (parent: WorkspaceId, name: string) =>
 	);
 
 /** Gives harness `harness`'s agents role `role` at `workspace`. */
-const give = (workspace: WorkspaceId, role: "editor" | "viewer", harness: TestHarness = h) =>
+const give = (workspace: WorkspaceId, role: "admin" | "editor" | "viewer", harness: TestHarness = h) =>
 	store.setRole({ workspace, party: agentsOf(harness), role, source: by(), by: by() }, context);
 
 /** A place right below Pi where the session's agents have role `role`. */
-async function placeWithAgents(name: string, role: "editor" | "viewer"): Promise<WorkspaceId> {
+async function placeWithAgents(name: string, role: "admin" | "editor" | "viewer"): Promise<WorkspaceId> {
 	const made = await place(pi, name);
 	await give(made, role);
 	return made;
@@ -115,6 +117,7 @@ describe("move from a script", () => {
 		const from = await placeWithAgents("From", "editor");
 		const into = await placeWithAgents("Into", "editor");
 		const moved = await place(from, "Moved");
+		await give(moved, "admin");
 		await ownersDocument(from, "Lost");
 		const bob = await person(t, { name: "Bob", in: [from] }, context);
 		const answers = await script(`
@@ -147,9 +150,11 @@ describe("move from a script", () => {
 		const own = await testHarness(t, { plugins: [TEST_PLACES] }, context);
 		try {
 			const project = await place(pi, "Project");
-			// Move at the session's parent (Pi) and in the place, as an Admin's agents would have.
+			// Move at the session's parent (Pi) and in the place, as an Admin's agents would have, and Admin of the
+			// session: a move changes who gets it, so its agents, Editors in it, may not move it.
 			await give(pi, "editor", own);
 			await give(project, "editor", own);
+			await give(own.workspace, "admin", own);
 			const moved = await script(
 				`return await tools.pi__things__workspace__move({ workspace: "${own.workspace}", to: "${project}" });`,
 				own,
@@ -166,9 +171,10 @@ describe("move from a script", () => {
 		}
 	});
 
-	it("moves a document a person made in the session into a place", async () => {
+	it("moves a document a person made at a place they are Admin of into another place", async () => {
 		const shelf = await placeWithAgents("Shelf", "editor");
-		const plan = await ownersDocument(h.workspace, "Plan");
+		const desk = await placeWithAgents("Desk", "admin");
+		const plan = await ownersDocument(desk, "Plan");
 		const answer = await script(
 			`return await tools.pi__things__workspace__move({ thing: "${plan}", to: "${shelf}" });`,
 		);
@@ -179,8 +185,9 @@ describe("move from a script", () => {
 	it("writes the moved thing's and place's names, read before, as the calls' details", async () => {
 		const shelf = await placeWithAgents("Cupboard", "editor");
 		const crate = await place(shelf, "Crate");
+		await give(crate, "admin");
 		const box = await placeWithAgents("Box", "editor");
-		const note = await ownersDocument(h.workspace, "Note");
+		const note = await ownersDocument(await placeWithAgents("Drawer", "admin"), "Note");
 		const extension = await thingsExtension(h.host, context);
 		const tool = extension.tools!.find(({ name }) => name === MOVE_TOOL)!;
 		const written: unknown[] = [];
@@ -203,6 +210,8 @@ describe("move from a script", () => {
 	it("refuses no Move in `to` or where it is, what it can't reach, a move into itself, and a call not naming one", async () => {
 		const outer = await placeWithAgents("Outer", "editor");
 		const mine = await place(outer, "Mine");
+		// Admin of Mine and what is below it, so the moves of them are refused for their other reasons alone.
+		await give(mine, "admin");
 		const inner = await place(mine, "Inner");
 		const viewed = await placeWithAgents("Viewed", "viewer");
 		const below = await place(viewed, "Below");
@@ -210,6 +219,8 @@ describe("move from a script", () => {
 		const unseen = await place(pi, "Unseen");
 		const elsewhere = await ownersDocument(unseen, "Elsewhere");
 		const doc = await ownersDocument(h.workspace, "Doc");
+		// An Editor's in Outer, with Move there and in Mine: not its Admin.
+		const plain = await place(outer, "Plain");
 		const why = await script(`
 			const why = (call) => call.then(() => "moved", (e) => e.message);
 			const move = tools.pi__things__workspace__move;
@@ -224,6 +235,9 @@ describe("move from a script", () => {
 				placeAway: await why(move({ workspace: "${unseen}", to: "${mine}" })),
 				thingAway: await why(move({ thing: "${elsewhere}", to: "${mine}" })),
 				thingGone: await why(move({ thing: "t_nothing", to: "${mine}" })),
+				placeNotAdmin: await why(move({ workspace: "${plain}", to: "${mine}" })),
+				previewNotAdmin: await why(tools.pi__things__workspace__preview_move({ workspace: "${plain}", to: "${mine}" })),
+				thingNotAdmin: await why(move({ thing: "${doc}", to: "${mine}" })),
 				intoItself: await why(move({ workspace: "${mine}", to: "${inner}" })),
 				neither: await why(move({ to: "${mine}" })),
 				elsewhere: await why(move({ workspace: "${inner}", thing: "${doc}", to: "${mine}" })),
@@ -245,7 +259,7 @@ describe("move from a script", () => {
 			new RegExp(`^you may not move ${there}: your role where it lives gives no Move`),
 		);
 		const noPlace = (workspace: string) =>
-			`${workspace} is no place you have a role in (pi__things__workspace__workspaces lists them)`;
+			`${workspace} is no place you have a role in (pi__things__workspace__workspaces lists them; pi__things__workspace__ask_role asks for one)`;
 		assert.deepEqual(
 			[why.toAway, why.toGone, why.placeAway],
 			[noPlace(unseen), noPlace("w_nothing"), noPlace(unseen)],
@@ -253,6 +267,13 @@ describe("move from a script", () => {
 		);
 		assert.match(String(why.thingAway), new RegExp(`^${elsewhere} is no thing living at a place that you can reach`));
 		assert.equal(why.thingGone, String(why.thingAway).replace(elsewhere, "t_nothing"));
+		const notAdmin = (target: string) =>
+			`you may not move ${target}: you aren't its Admin, and a move changes who gets it, as sharing does (ask a person)`;
+		assert.deepEqual(
+			[why.placeNotAdmin, why.previewNotAdmin, why.thingNotAdmin],
+			[notAdmin(plain), notAdmin(plain), notAdmin(doc)],
+			"not Admin of what moves: refused in their words",
+		);
 		assert.match(String(why.intoItself), /can't move into itself or below it/);
 		assert.match(String(why.neither), /^give `to` and `workspace`/, "neither a place nor a thing");
 		assert.match(
@@ -261,8 +282,15 @@ describe("move from a script", () => {
 			"a thing named with a place it doesn't live at: the one refusal",
 		);
 		assert.deepEqual(
-			[await parentOf(inner), await parentOf(below), await parentOf(mine), await homeOf(doc), await homeOf(there)],
-			[mine, viewed, outer, h.workspace, viewed],
+			[
+				await parentOf(inner),
+				await parentOf(below),
+				await parentOf(mine),
+				await parentOf(plain),
+				await homeOf(doc),
+				await homeOf(there),
+			],
+			[mine, viewed, outer, outer, h.workspace, viewed],
 		);
 	});
 });

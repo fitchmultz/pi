@@ -149,6 +149,7 @@
 
 ### Fixed
 
+- Isolated staged `/reload` resource loaders from active session listeners until activation succeeds, awaited async `AgentSession.dispose()` and `ModelRuntime.dispose()` in `AgentSessionRuntime`, serialized concurrent SettingsManager `reload()` and `flush()` calls across global and project settings, anchored `ChatContainer` message boundaries across terminal resizes and `Ctrl+G` external-editor transcripts, and surfaced actionable `pi-codemode` worker crashes instead of retrying deterministic startup errors.
 - `/resume`, `/clone` and `/fork` now use the destination branch’s model and thinking level instead of reapplying CLI launch flags.
 - `grep` and `find` honor `.gitignore` outside Git repositories and stop applying parent rules inside nested repositories.
 - `tool_search` and Codemode now agree on callable names when a newly loaded tool has the same name as another tool’s alias.
@@ -326,6 +327,7 @@
 - Managed restart failures report the last startup step reached by the replacement and, if it also fails, the previous worker.
 - Fixed every request failing when an MCP tool with `direct` exposure has a parameter name providers reject (`$vectorSearch`); such a tool is reached from codemode instead, including when settings, explicit activation, or a restored session request a direct declaration
 - Searching for a full MCP tool name with `tool_search` no longer loads a similar tool from another server when the requested tool is missing (PIF-356).
+- Fixed the thinking level selectors showing token budgets (`high` as ~16k tokens, `xhigh` as ~32k) that most models do not use: adaptive Claude, GPT-5 and Gemini 3 models take an effort level, and budget-based models send 16k tokens for `xhigh` too. The selectors now describe the levels without token counts
 - Fixed the `powershell` and `bash` tools on Windows looking their shell up before every command, which started `where.exe` (and for Git outside `Program Files` also `git var`) and blocked pi for ~100 to 250 ms each time: they keep the shell found, including a Store (MSIX) `pwsh.exe`, and look again only once its file is gone (a `pwsh` command took ~456 ms, now ~331 ms). Linux and macOS are unchanged
 - Fixed file tools dropping a leading `@` from paths: `read` of `@types/global.d.ts` failed on `types/global.d.ts`, and `write` created a new `types/` directory. Tools now use the path as given; custom tools no longer need to strip a leading `@` ([#12758](https://github.com/earendil-works/pi/issues/12758))
 - Fixed file tools turning Unicode spaces in a path into plain ones, so a file whose name holds one could not be read or written: `会議　メモ.md` (U+3000) became `会議 メモ.md`. `write` takes the path as written; `read`, `edit`, `ls`, `grep` and `find` try it as written first, then the macOS variants (U+202F before AM/PM, NFD, a curly apostrophe), then the path with plain spaces and its variants, varying only the spelling given (a `file://` URL's decoded path), never the cwd. An entry named as written (also a read-only file, a folder, a dangling link, or a file where a folder was expected) always wins, so the tool reports why it can't open it, on the spelling it happened on, instead of using another file; on a match by another spelling, `edit`'s message and patch name it. With custom operations, `access` (`read`, `edit`) and `isDirectory` (`grep`) report a path that names nothing by rejecting with code `ENOENT`, and `exists` (`ls`, `find`) by answering `false`; an `edit` keeps its place in the file mutation queue while it looks its file up
@@ -342,6 +344,7 @@
 - Fixed `Ctrl+G` in fullscreen mode showing only the first line of the conversation while the external editor is open. Pi now shows the full transcript and reuses it on subsequent launches and normal exit.
 - Fixed Gemini Helium (`gemini-helium`), `gemini-pro-latest` and other Gemini models whose IDs have no version getting a token budget instead of a thinking level, no tool call IDs and no strict tools on the `google` and `google-vertex` providers. For such models in `models.json`, set `compat.thinkingConfig`, `compat.requiresToolCallId` and `compat.supportsStrictMode`
 - Fixed `gemini-flash-latest` offering the `minimal` thinking level, which Google rejects, and `gemini-flash-latest` and `gemini-flash-lite-latest` showing wrong prices
+- Fixed a bug where signing in to one provider or refreshing its catalog could make the model selector show models your account couldn’t use on another provider
 
 ### Removed
 

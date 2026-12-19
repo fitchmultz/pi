@@ -4,7 +4,7 @@
 // face's own state, never stored or in the address. A reader inert here (only on the path to where they are present)
 // sees nothing.
 
-import { Button, Text } from "@earendil-works/elanor-react";
+import { Button } from "@earendil-works/elanor-react";
 import {
 	compareNames,
 	type KindName,
@@ -27,6 +27,7 @@ import {
 	LockIcon,
 	MoveDialog,
 	overrideStateOf,
+	type PiSetting,
 	PiSettings,
 	RowHeading,
 	RowList,
@@ -74,6 +75,7 @@ import { ShareRows } from "./share-rows.tsx";
 import { ThingRowSheet } from "./thing-row-sheet.tsx";
 import styles from "./thing-settings.module.css";
 import { PlaceName } from "./thing-title.tsx";
+import { PageHeader } from "./titled-page.tsx";
 import { INFO } from "./workspace-info.ts";
 
 /** Workspace `workspace`'s Settings face, its Manage rows those `manage` names (see the file's head). */
@@ -143,7 +145,7 @@ function Face({
 	const owner = me?.kind === "person" && me.owner;
 	return (
 		<div className={styles.face} data-things-workspace-settings={workspace}>
-			<SettingsUp to={parent} />
+			<SettingsUp target={{ kind: "workspace", workspace }} to={parent} />
 			{titled === "host" ? null : <Head parent={parentName} workspace={workspace} />}
 			{pi && me?.kind === "person" ? (
 				<>
@@ -164,7 +166,7 @@ function Face({
 							rows={shown.rows}
 							workspace={workspace}
 						/>
-						{pi && owner ? <PiSettingsRows section="things" /> : null}
+						{pi && owner ? <PiSettingsRows slot="things" /> : null}
 						{ready?.can.make === undefined ? null : (
 							<ActionRow
 								data={{ "data-things-new-here": "" }}
@@ -246,17 +248,11 @@ function Head({ workspace, parent }: { readonly workspace: WorkspaceId; readonly
 	if (info === undefined) return null;
 	const kind = title === undefined ? "" : text(title);
 	return (
-		<div className={styles.head} data-things-head="">
-			<span className={styles.kindIcon}>
-				<Icon />
-			</span>
-			<div className={styles.headText}>
-				<PlaceName workspace={workspace} />
-				<Text className={styles.line}>
-					{info.parent === null || parent === undefined ? kind : t("kindIn", kind, parent)}
-				</Text>
-			</div>
-		</div>
+		<PageHeader
+			Icon={Icon}
+			title={<PlaceName workspace={workspace} />}
+			subtitle={info.parent === null || parent === undefined ? kind : t("kindIn", kind, parent)}
+		/>
 	);
 }
 
@@ -647,7 +643,7 @@ function ThisPi({ pi }: { readonly pi: WorkspaceId }) {
 				{t("thisPi")} · {t("ownersOnly")}
 			</RowHeading>
 			<RowList data={{ "data-things-this-pi": "" }}>
-				<PiSettingsRows />
+				<PiSettingsRows slot="this-pi" />
 				<AllPeopleRow />
 				<AllGroupsRow pi={pi} />
 				<AllLinksRow />
@@ -656,9 +652,10 @@ function ThisPi({ pi }: { readonly pi: WorkspaceId }) {
 	);
 }
 
-function PiSettingsRows({ section }: { readonly section?: "things" }) {
+/** The plugins' `PiSettings` rows of `slot`, in order. */
+function PiSettingsRows({ slot }: { readonly slot: PiSetting["slot"] }) {
 	const rows = useRegistry(PiSettings) ?? [];
-	return rows.filter((row) => row.section === section).map(({ key, component: Row }) => <Row key={key} />);
+	return rows.filter((row) => row.slot === slot).map(({ part, component: Row }) => <Row key={part} />);
 }
 
 /**
@@ -724,7 +721,8 @@ function Manage({
 	if (info?.present !== true) return null;
 	const movable = move !== undefined && info.parent !== null;
 	const opens = offered.includes("opensWith") && choices.length > 0;
-	const moves = movable && offered.includes("move");
+	// A move changes who gets the workspace: only who may share it moves it (`moveWorkspace`'s check).
+	const moves = movable && ready?.can.share !== undefined && offered.includes("move");
 	const archives = movable && offered.includes("archive");
 	const deletes = movable && offered.includes("delete");
 	return (

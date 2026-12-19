@@ -675,8 +675,10 @@ describe("AgentSessionRuntime characterization", () => {
 		"withholds completed-exit evidence for %s",
 		async (scenario) => {
 			let failing = true;
+			const listener = vi.fn();
 			let veto = scenario === "blocker";
 			const { runtime, tempDir } = await createRuntimeForTest((pi) => {
+				pi.events.on("probe", listener);
 				pi.on("session_shutdown", () => {
 					if (failing && scenario === "shutdown failure") throw new Error("shutdown persistence failed");
 				});
@@ -685,6 +687,10 @@ describe("AgentSessionRuntime characterization", () => {
 					return { blockers: veto ? ["Independent native owner still running"] : [] };
 				});
 			});
+			const bus = runtime.services.resourceLoader.getEventBus!();
+			bus.emit("probe", null);
+			expect(listener).toHaveBeenCalledOnce();
+			const dispose = vi.spyOn(runtime.services.modelRuntime, "dispose");
 			const exitPath = join(realpathSync(tempDir), "completed.json");
 			vi.stubEnv("PI_WORKING_SESSION_SOCKET", "");
 			vi.stubEnv("PI_WORKING_SESSION_EXIT_PATH", exitPath);
@@ -697,6 +703,9 @@ describe("AgentSessionRuntime characterization", () => {
 					);
 				expect(existsSync(exitPath)).toBe(false);
 				expect(existsSync(`${exitPath}.state`)).toBe(false);
+				bus.emit("probe", null);
+				expect(listener).toHaveBeenCalledOnce();
+				expect(dispose).toHaveBeenCalledOnce();
 			} finally {
 				failing = false;
 				veto = true;

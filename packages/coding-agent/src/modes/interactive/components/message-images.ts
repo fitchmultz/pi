@@ -191,8 +191,8 @@ export class MessageImagesContainer extends Container {
 	private loadGeneration = 0;
 	/** Set once the viewport walk has activated this container. */
 	private activatedInViewport = false;
-	/** Stored candidate paths + key for deferred file loading. */
-	private pendingFileLoad?: { candidatePaths: string[]; pathsKey: string };
+	/** Stored candidate paths for deferred file loading. */
+	private pendingFileLoad?: string[];
 	private activeLoadPromise?: Promise<void>;
 
 	constructor(fallbackColor: (text: string) => string, options: MessageImageDisplayOptions = {}) {
@@ -220,7 +220,7 @@ export class MessageImagesContainer extends Container {
 		const pending = this.pendingFileLoad;
 		if (pending) {
 			this.pendingFileLoad = undefined;
-			this.startFileLoad(pending.candidatePaths, pending.pathsKey);
+			this.startFileLoad(pending);
 		}
 		return this.activeLoadPromise;
 	}
@@ -349,15 +349,15 @@ export class MessageImagesContainer extends Container {
 
 		// When deferring file loads, store the candidate paths and wait for activation.
 		if (this.shouldDeferFileLoad() && !this.activatedInViewport) {
-			this.pendingFileLoad = { candidatePaths, pathsKey };
+			this.pendingFileLoad = candidatePaths;
 			return;
 		}
 
 		this.pendingFileLoad = undefined;
-		this.startFileLoad(candidatePaths, pathsKey);
+		this.startFileLoad(candidatePaths);
 	}
 
-	private startFileLoad(candidatePaths: string[], _pathsKey: string): void {
+	private startFileLoad(candidatePaths: string[]): void {
 		const cwd = this.cwd;
 		if (!cwd) return;
 		const generation = ++this.loadGeneration;

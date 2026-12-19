@@ -150,10 +150,6 @@ async function withoutTemplates<T>(list: () => Promise<T>, empty: T): Promise<T>
 	}
 }
 
-function listTemplates(client: McpClient, options: McpRequestOptions = {}): Promise<ResourceTemplate[]> {
-	return withoutTemplates(() => client.listResourceTemplates(options), []);
-}
-
 /** One configured server. Reconnects lazily when a call finds the connection gone. */
 export class McpServerConnection implements McpToolCaller, McpResourceServer {
 	readonly entry: McpServerEntry;
@@ -300,7 +296,7 @@ export class McpServerConnection implements McpToolCaller, McpResourceServer {
 	}
 
 	allResourceTemplates(options: McpRequestOptions): Promise<ResourceTemplate[]> {
-		return this.withClient((client) => listTemplates(client, options), true);
+		return this.withClient((client) => withoutTemplates(() => client.listResourceTemplates(options), []), true);
 	}
 
 	/**

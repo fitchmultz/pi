@@ -6,7 +6,9 @@ import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AuthStorage } from "../src/core/auth-storage.ts";
 import { ExtensionRunner } from "../src/core/extensions/runner.ts";
+import { PackageResolver } from "../src/core/package-resolver.ts";
 import { DefaultResourceLoader, loadProjectContextFiles } from "../src/core/resource-loader.ts";
+import { resolveSessionExecutionCwd } from "../src/core/session-cwd.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
 import type { Skill } from "../src/core/skills.ts";
@@ -33,6 +35,21 @@ describe("DefaultResourceLoader", () => {
 	});
 
 	describe("reload", () => {
+		it("keeps both package roots when equivalent resource overrides reorder keys", async () => {
+			const settings = SettingsManager.inMemory({ packages: ["./shared"] }, { projectTrusted: true });
+			settings.setProjectPackages([{ source: "./local", extensions: ["**/*.ts"] }]);
+			settings.applyOverrides({ packages: [{ extensions: ["**/*.ts"], source: "./local" }] });
+			const paths = [join(agentDir, "shared"), join(cwd, ".pi", "local")].map((dir) => {
+				mkdirSync(join(dir, "extensions"), { recursive: true });
+				const path = join(dir, "extensions", "test.ts");
+				writeFileSync(path, "export default function() {}");
+				return path;
+			});
+			const resolver = new PackageResolver({ cwd, agentDir, settingsManager: settings });
+			const resources = await resolver.resolve();
+			expect(resources.extensions.map((ext) => ext.path).sort()).toEqual(paths.sort());
+		});
+
 		it("resolves each skill path once per reload and sees files removed between reloads", async () => {
 			const path = join(tempDir, "sample.md");
 			writeFileSync(path, "---\nname: sample\ndescription: Example\n---\nExample.");
@@ -1419,6 +1436,9 @@ export default function(pi: ExtensionAPI) {
 				join(customDir, "src", "index.ts"),
 			]);
 			expect(replacedLoader.getExtensions().errors).toEqual([]);
+			const manager = SessionManager.inMemory(cwd);
+			manager.appendCustomEntry("change-working-dir", { dir: customDir });
+			expect(resolveSessionExecutionCwd(manager, cwd, replacedLoader.getEventBus())).toBe(cwd);
 			expect(replacedLoader.getExtensions().warnings?.map((w) => w.path)).toEqual(["builtin:change-working-dir"]);
 
 			// Regression from fitchmultz/pi#675: after migration, a /cwd-only extension must not drop change_dir.

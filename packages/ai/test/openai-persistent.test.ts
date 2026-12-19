@@ -1,5 +1,6 @@
 import { Type } from "typebox";
 import { describe, expect, it } from "vitest";
+import { streamSimple as azure } from "../src/api/azure-openai-responses.ts";
 import { streamSimple as codex } from "../src/api/openai-codex-responses.ts";
 import { streamSimple as responses } from "../src/api/openai-responses.ts";
 import { buildBaseOptions } from "../src/api/simple-options.ts";
@@ -58,7 +59,7 @@ async function request(
 	options: SimpleStreamOptions,
 	output: object[] = [answer],
 	expired = false,
-	provider: "openai" | "openai-codex" = "openai",
+	provider: "openai" | "openai-codex" | "azure" = "openai",
 ) {
 	const context = normalizeContext({ messages });
 	let payload: Payload | undefined;
@@ -79,7 +80,7 @@ async function request(
 		},
 	];
 	const params: SimpleStreamOptions = {
-		apiKey: provider === "openai" ? "sk-test" : token,
+		apiKey: provider === "openai-codex" ? token : "sk-test",
 		transport: "sse",
 		onPayload: (body) => {
 			payload = body as Payload;
@@ -92,7 +93,9 @@ async function request(
 	};
 	const message = await (provider === "openai-codex"
 		? codex(getModel(provider, "gpt-6.3-astra"), context, params)
-		: responses(getModel(provider, "gpt-6.3-astra"), context, params)
+		: provider === "azure"
+			? azure({ ...getModel(provider, "gpt-6.3-astra"), baseUrl: "https://test.openai.azure.com" }, context, params)
+			: responses(getModel(provider, "gpt-6.3-astra"), context, params)
 	).result();
 	expect(message.stopReason, message.errorMessage).not.toBe("error");
 	if (!payload) throw new Error("Request missing");
@@ -100,6 +103,32 @@ async function request(
 }
 
 describe("Astra persistent reasoning", () => {
+	it.each(["openai", "azure", "openai-codex"] as const)(
+		"prepares the persistent transcript once before sending to %s",
+		async (provider) => {
+			const signIns: boolean[] = [];
+			const { payload } = await request(
+				[user],
+				{
+					persistent: true,
+					preparePersistent(signIn, transcript) {
+						signIns.push(signIn);
+						transcript.messages = [{ ...user, content: "prepared" }];
+						return true;
+					},
+				},
+				[answer],
+				false,
+				provider,
+			);
+			expect(signIns).toEqual([false]);
+			expect(payload.input[0]).toMatchObject({ role: "user", content: [{ text: "prepared" }] });
+			if (provider !== "openai-codex") {
+				expect(payload.input.at(-1)).toMatchObject({ type: "configuration_update", reasoning: { experimental } });
+			}
+		},
+	);
+
 	it("never sends an unsent clock and prompt withdrawn by a dispatch hook, including on full replay", async () => {
 		const initial: Message = {
 			role: "system",

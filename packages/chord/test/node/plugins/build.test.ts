@@ -5,7 +5,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, readFile, realpath, rm, symlink } from "node:fs/promises";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { BACKGROUND_CONTEXT as context } from "../../../src/context/index.ts";
 import {
 	type BuildOptions,
@@ -661,7 +661,11 @@ describe("building a facet: files the app's API publishes (ERNDL-1704)", () => {
 				'import { NotesChip, Notes } from "@acme/app/v3/web/notes";\nexport default { setup: () => [NotesChip, Notes] };',
 		});
 		const { plugin } = await discovered(root, "mine");
-		const worker = script(await buildFacet(plugin, "worker", publishing("worker", dir), context));
+		const hostExports = new HostExports({ dir, conditions: [] }, { "@acme/app/v3": { local: true } });
+		const reads = vi.spyOn(hostExports, "names");
+		const worker = script(await buildFacet(plugin, "worker", { ...publishing("worker", dir), hostExports }, context));
+		// The contract imports the host once. A second read means the metafile check repeated the build.
+		expect(reads).toHaveBeenCalledOnce();
 		const contract = join(dir, "plugins/notes/contract.ts");
 		const names = join(dir, "plugins/notes/names.ts");
 		expect(worker.copied).toEqual([contract, names]);
@@ -672,7 +676,9 @@ describe("building a facet: files the app's API publishes (ERNDL-1704)", () => {
 		expect(worker.source).not.toContain('"@acme/app/v3/notes"');
 		expect(worker.api).toEqual({ name: "@acme/app", version: "v3" });
 		const web = script(await buildFacet(plugin, "web", publishing("web", dir), context));
-		expect(web.copied).toEqual([contract, join(dir, "plugins/notes/contract.web.ts"), names]);
+		const copies = [contract, join(dir, "plugins/notes/contract.web.ts"), names];
+		expect(web.copied).toEqual(copies);
+		expect(web.inputs.map(({ file }) => file)).toEqual(expect.arrayContaining(copies));
 	});
 
 	it("refuses a direct path import of a private file inside api.files.dir", async () => {
@@ -681,7 +687,7 @@ describe("building a facet: files the app's API publishes (ERNDL-1704)", () => {
 		const root = await tempRoot();
 		const target = join(dir, "src/private.ts");
 		await writePlugin(root, "sneaky", {
-			"worker.ts": `import { secret } from ${JSON.stringify(target)};\nexport default { setup: () => secret };`,
+			"worker.ts": `import { Notes } from "@acme/app/v3/notes";\nimport { secret } from ${JSON.stringify(target)};\nexport default { setup: () => [Notes, secret] };`,
 		});
 		const { plugin } = await discovered(root, "sneaky");
 		expect(errors(await buildFacet(plugin, "worker", publishing("worker", dir), context))).toEqual([

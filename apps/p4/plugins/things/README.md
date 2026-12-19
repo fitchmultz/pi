@@ -23,6 +23,7 @@ and the forms people answer an agent's requests with.
 - **Request forms** for Question, Give role and Make, and the shared cards and sheets for plugin requests.
   The transcript card shows the waiting label. A sheet opened from that card repeats the request icon and title
   and shows the outcome when it arrives. The Inbox shows the waiting label in the detail view.
+- **TitledPage** (`/v1/web/things`) gives pages such as Inbox the Settings column, icon, read-only title and subtitle.
 - The page's shared parts other plugins draw with: rows, sheets, pickers, confirm popovers, "Not available", the
   title row, what an app shows for a place it can't show.
 
@@ -83,6 +84,7 @@ Give role or Make card a person answers.
 - The owners' overviews and a person's management are owners' only; the machine's owner always stays an owner.
 
 ## More
+The page-side extension points of this plugin and every other, with code: `pi:ui-extension-points`.
 
 `pi:things`, `pi:target-api` ("10. People: persons, groups, invites", "11. Roles: who may", "A place's Settings",
 "13. Requests and the Inbox"), `pi:apps` ("Settings screens"), `pi:names` (the words); related plugins: `pi.harness`

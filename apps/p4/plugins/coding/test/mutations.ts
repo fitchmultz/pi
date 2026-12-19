@@ -425,14 +425,14 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a phone's view tabs keep a readable width, however many there are",
 		file: `${C}/coding.module.css`,
-		find: "\tflex: none;\n\tmin-inline-size: 6.5rem;",
-		replace: "\tflex: 1 1 0;\n\tmin-inline-size: 0;",
+		find: ".stripViews .stripTab {\n\tflex: none;",
+		replace: ".stripViews .stripTab {\n\tflex: 1 1 0;",
 		tests: STRIP,
-		fails: "tabs keep their min width",
+		fails: "tabs fit their labels",
 	},
 	{
 		rule: "the shown tab scrolls into view when it changes",
-		file: `${C}/session-strip.tsx`,
+		file: `${C}/session-strip-view.tsx`,
 		find: 'tab?.scrollIntoView({ block: "nearest", inline: "nearest" });',
 		replace: "",
 		tests: STRIP,
@@ -442,7 +442,7 @@ const MUTATIONS: readonly Mutation[] = [
 		rule: "ERNDL-1314: a pane of one view shows its one tab",
 		file: "plugins/layout/tab-bar.tsx",
 		find: BAND,
-		replace: `\tif (shown.length === 1 && panes.get(shown[0]!)!.closable) return null;\n${BAND}`,
+		replace: `\tif (tabs.length === 1 && tabs[0]!.closable) return null;\n${BAND}`,
 		tests: AREA,
 		fails: "its one tab",
 	},
@@ -450,7 +450,7 @@ const MUTATIONS: readonly Mutation[] = [
 		rule: "the transcript alone shows its one tab",
 		file: "plugins/layout/tab-bar.tsx",
 		find: BAND,
-		replace: `\tif (shown.length === 1 && !panes.get(shown[0]!)!.closable) return null;\n${BAND}`,
+		replace: `\tif (tabs.length === 1 && !tabs[0]!.closable) return null;\n${BAND}`,
 		tests: AREA,
 		fails: "the transcript alone under its one tab",
 	},
@@ -694,8 +694,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "4b a thing the reader isn't let in on is never moved",
 		file: `${C}/rail-model.ts`,
-		find: "if (here && move !== undefined && !row.fixed && !row.kept && row.letIn)",
-		replace: "if (here && move !== undefined && !row.fixed && !row.kept)",
+		find: "if (here && move !== undefined && !row.fixed && !row.kept && row.letIn && row.shares)",
+		replace: "if (here && move !== undefined && !row.fixed && !row.kept && row.shares)",
 		tests: MODEL,
 	},
 
@@ -717,10 +717,10 @@ const MUTATIONS: readonly Mutation[] = [
 	},
 
 	{
-		rule: "4b a repeated id is reported and dropped",
+		rule: "4b a repeated name is reported and dropped",
 		file: `${C}/registries.ts`,
-		find: "if (taken === undefined) byId.set(entry.id, { entry, plugin });",
-		replace: "byId.set(entry.id, { entry, plugin });",
+		find: "if (taken === undefined) byName.set(name, { entry, plugin });",
+		replace: "byName.set(name, { entry, plugin });",
 		tests: [`${C}/test/registries.test.ts`],
 	},
 	{
@@ -1052,12 +1052,12 @@ const MUTATIONS: readonly Mutation[] = [
 		fails: "Unpin skips the plugin's copy",
 	},
 	{
-		rule: "Archive and focus share one neighbour lookup",
+		rule: "Archive and Delete of the shown session open its parent's start composer",
 		file: `${C}/rail-model.ts`,
-		find: "if (kept?.session === row.workspace) return kept.next;",
+		find: "if (row.workspaceKind === SessionWorkspace.name) act.leave(row.workspace, row.path.at(-2)!);",
 		replace: "",
 		tests: MODEL,
-		fails: "focus does not scan the siblings again",
+		fails: "Archive and Delete leave for the session's parent (its start composer), before the call",
 	},
 	{
 		rule: "Unpin only on a pinned row",
@@ -1122,6 +1122,20 @@ const MUTATIONS: readonly Mutation[] = [
 		replace: `row?.presence.kind === "present" ? document.querySelector('[data-coding-pinned-item="' + session + '"]') !== null : undefined`,
 		tests: [`${C}/test/commands.stand-ins.test.tsx`],
 		fails: "Unpin follows the mark behind a fold",
+	},
+	{
+		rule: "the security review: a place's Move only with its own Share",
+		file: `${C}/rail-model.ts`,
+		find: "need only Move above.\n\tif (own.may.share)",
+		replace: "need only Move above.\n\tif (true)",
+		tests: MODEL,
+	},
+	{
+		rule: "the security review: a thing's Move only where the reader may share it",
+		file: `${C}/rail-model.ts`,
+		find: "&& row.letIn && row.shares)",
+		replace: "&& row.letIn)",
+		tests: MODEL,
 	},
 ];
 

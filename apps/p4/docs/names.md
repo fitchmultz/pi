@@ -63,7 +63,7 @@ table, query, list) mean what `packages/chord/docs/design.md` §2 says. A new wo
 | held | the object a ready hold gives page code: `data` (the members `read` names), `can` (a snapshot per granted tick), `plain` | ref (the raw reference stays inside the base) |
 | read | the state members a holder or a registration names: what its hold follows and what `held.data` has | follow (Chord's word, inside the base) |
 | page slot | state a plugin keeps for the page's life, per part, across a plugin reload (`pageSlot`) | page state, store |
-| registration fields | `id`, `component`, `icon`; a part as `{ component, read? }` | `view`, `app`, `View`, `Icon` |
+| registration fields | `id`, `component`, `icon`; a part as `{ component, read? }`; an entry a place registry draws at its place as `{ slot, part, order?, component }` (page.md, "Extending the page: three mechanisms") | `view`, `app`, `View`, `Icon` |
 | mention type | what a mention can name, declared once by its owner (`defineMentionType`): `pi.mentions.party`, a thing kind's | |
 | entry | one item in a transcript: a message, a tool call, a marker | |
 | run | the agent's work from an input to its answer | |
@@ -96,6 +96,9 @@ table, query, list) mean what `packages/chord/docs/design.md` §2 says. A new wo
 | layout | the pane grid: splits, tabs, chips on a phone | |
 | chrome | the page's frame: title bar, statuses, account | shell |
 | title bar | the window's one top row, the chrome's: beside an app window's controls, the statuses and the account at its end, the page's items and title where it gives any (`TitleBarItem`, `TitleBarTitle`) | top bar, header, toolbar |
+| title row (the window's) | the window's top row an app shares with the chrome (`appView`'s `extendIntoTitleBar: true`, on desktop web and in the Radius shell); the bar lies over the app's top in it (`useTitleRow`; not a screen's own title row, the kit's `TitleRow` component) | shared bar, titlebar |
+| region (of the title row) | what is taken in the title row: the host's controls (everything outside the titlebar area), the chrome's slots, a control an app's shell puts there (`useTitleRowRegion`); the row less its regions is its free space | reserved area, inset |
+| up, down (a pane grid's tabs) | where a grid drawing in the title row (`extendIntoTitleBar`) puts the bands of its top groups: in the row, or each in its group below the row; one decision for the whole grid | in, below |
 | ⋯ (the bar's) | where the title bar folds the items that don't fit: a popover on a desktop, a sheet on a phone | overflow menu, more, drawer |
 | plugin source | where plugins come from besides the Pi's plugin folders: an npm package, a git repository or a folder, added on the Plugins page ("Add plugin"), by `pi-roam plugin install`, an agent's tool, or listed in `pi.json`'s `plugins.sources` (target §21, "Plugin sources") | package, extension, repository (for the source itself) |
 

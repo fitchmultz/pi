@@ -157,6 +157,13 @@ describe("system message replay", () => {
 		expect(declarationsEqual(tool("a"), { ...tool("a"), constrainedSampling: false })).toBe(false);
 	});
 
+	test("changing only schema key order does not redeclare a tool", () => {
+		const before = { ...tool("read"), parameters: { type: "object", properties: {} } };
+		const after = { ...before, parameters: { properties: {}, type: "object" } };
+		expect(declarationsEqual(before, after)).toBe(true);
+		expect(getToolStateChanges([before], [after])).toEqual({ toolsAdded: [], toolsRemoved: [] });
+	});
+
 	test("replays a same-name definition update in place while removing and appending other tools", () => {
 		const previous = [tool("a"), tool("b"), tool("c")];
 		const current = [tool("b", "changed"), tool("c"), tool("d")];

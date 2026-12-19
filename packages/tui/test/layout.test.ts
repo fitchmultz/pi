@@ -18,7 +18,7 @@ import {
 	setSixelEncoder,
 } from "../src/terminal-image.ts";
 import { type Component, Container } from "../src/tui.ts";
-import { getGraphemeSegmenter, stripTerminalSequences } from "../src/utils.ts";
+import { getGraphemeSegmenter, stripTerminalSequences, truncateToWidth } from "../src/utils.ts";
 
 function visibleLines(lines: string[]): string[] {
 	return lines.map((line) => stripTerminalSequences(line).trimEnd());
@@ -503,6 +503,40 @@ describe("viewport layout", () => {
 		document.children[3] = new Text(`replaced ${WORDS}`, 0, 0);
 		topLine(scrollView, 15);
 		assert.strictEqual(scrollView.scrollTop, row);
+	});
+
+	it("anchors per child inside a zero-vertical-padding Box across width resizes", () => {
+		const box = new Box(1, 0);
+		for (let i = 0; i < 8; i++) {
+			const text = `card-${i} ${"x".repeat(80)}`;
+			box.addChild({ render: (width) => [truncateToWidth(text, width, "...")], invalidate: () => {} });
+		}
+		box.addChild(new Text("TARGET_ROW", 0, 0));
+		for (let i = 0; i < 20; i++) box.addChild(new Text(`after-${i}`, 0, 0));
+
+		const document = new Container();
+		document.addChild(box);
+		const scrollView = new ScrollView(document, { follow: "end", primary: true });
+
+		topLine(scrollView, 80);
+		scrollView.scrollTo(8);
+		assert.strictEqual(topLine(scrollView, 80)?.trim(), "TARGET_ROW");
+		assert.strictEqual(topLine(scrollView, 30)?.trim(), "TARGET_ROW");
+		assert.strictEqual(scrollView.scrollTop, 8);
+		assert.strictEqual(topLine(scrollView, 80)?.trim(), "TARGET_ROW");
+		assert.strictEqual(scrollView.scrollTop, 8);
+
+		// A Box with vertical padding keeps its padded lines opaque so top padding rows cannot shift child anchors.
+		const padded = new Box(1, 1);
+		padded.addChild(new Text(`alpha ${WORDS}`, 0, 0));
+		padded.addChild(new Text("PADDED_TARGET", 0, 0));
+		const paddedDoc = new Container();
+		paddedDoc.addChild(padded);
+		const paddedScroll = new ScrollView(paddedDoc, { follow: "end", primary: true });
+		topLine(paddedScroll, 40);
+		paddedScroll.scrollTo(0);
+		assert.strictEqual(topLine(paddedScroll, 40), "");
+		assert.strictEqual(topLine(paddedScroll, 20), "");
 	});
 
 	it("renders a proportional glyph scrollbar with an expanded active thumb", async () => {

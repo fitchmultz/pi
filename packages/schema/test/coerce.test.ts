@@ -751,6 +751,28 @@ describe("member keywords across the passes", () => {
 		});
 	}
 
+	it.each([
+		{ form: "inline", offset: { type: "integer" } },
+		{ form: "$ref", offset: { $ref: "#/$defs/Offset" } },
+	])("restores a dropped $form property only when a sibling requires it", ({ offset }) => {
+		const schema = {
+			type: "object",
+			properties: { count: { type: "integer" }, offset, note: { type: "string" } },
+			$defs: { Offset: { type: "integer" } },
+		};
+		const page = compile({ ...schema, dependentRequired: { count: ["offset"] } }, { coerce: true });
+		expect(page.parse({ count: 12, offset: null, note: null })).toEqual({
+			ok: true,
+			value: { count: 12, offset: 0 },
+		});
+		expect(page.parse({ offset: null, note: null })).toEqual({ ok: true, value: {} });
+		const choice = compile(
+			{ ...schema, oneOf: [{ required: ["count"] }, { required: ["offset"] }] },
+			{ coerce: true },
+		);
+		expect(choice.parse({ offset: null, note: null })).toEqual({ ok: true, value: { offset: 0 } });
+	});
+
 	it("preserves null-to-string conversion on $ref properties needed by sibling union, allOf, minProperties, or dependentRequired constraints", () => {
 		const oneOfSibling = compile(
 			{

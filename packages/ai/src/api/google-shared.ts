@@ -21,6 +21,7 @@ import {
 	type Part,
 	PartMediaResolutionLevel,
 	RequestCacheControlMode,
+	ServiceTier,
 	type ThinkingConfig,
 	VideoMetadataContentLayer,
 } from "@google/genai";
@@ -49,13 +50,7 @@ import { appendAssistantMessageDiagnostic } from "../utils/diagnostics.ts";
 import { documentOmission, documentPageRange } from "../utils/document.ts";
 import { formatProviderError, normalizeProviderError } from "../utils/error-body.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
-import {
-	GEMINI_4_HELIUM_ID,
-	GEMINI_HELIUM_ID,
-	isGemini3OrLaterById,
-	isGeminiHeliumModelId,
-	usesThinkingLevelById,
-} from "../utils/gemini.ts";
+import { GEMINI_4_HELIUM_ID, GEMINI_HELIUM_ID, isGeminiHeliumModelId } from "../utils/gemini.ts";
 import {
 	googleVideoOptions,
 	googleVideoUnsupportedReason,
@@ -81,6 +76,7 @@ import {
 	retryGoogleRequest,
 	sendsToGeminiApi,
 } from "./google-client.ts";
+import { getGeminiMajorVersion, isGemini3OrLaterById, usesThinkingLevelById } from "./google-model-id.ts";
 import { createStrictToolLimitSessionTracker, planStrictTools, type StrictToolPlan } from "./strict-tool-limits.ts";
 import { canReplayGoogleThoughtSignature, transformMessages } from "./transform-messages.ts";
 
@@ -92,6 +88,8 @@ type GoogleChatApi = GoogleApiType | "google-interactions";
 /** Request options both Google adapters accept. */
 export interface GoogleOptions extends StreamOptions {
 	toolChoice?: "auto" | "none" | "any";
+	/** Gemini Developer API only. */
+	serviceTier?: "flex" | "priority";
 	thinking?: {
 		enabled: boolean;
 		budgetTokens?: number; // -1 for dynamic, 0 to disable
@@ -605,7 +603,7 @@ export function shouldDisableGoogleCacheWrites(
 	model: Model<GoogleChatApi>,
 	retention: StreamOptions["cacheRetention"],
 ): boolean {
-	return retention === "none" && getGeminiVersion(model.id)?.major === 4 && sendsToGeminiApi(model);
+	return retention === "none" && getGeminiMajorVersion(model.id) === 4 && sendsToGeminiApi(model);
 }
 
 function buildParams(
@@ -642,6 +640,10 @@ function buildParams(
 		automaticContinuation: false,
 		// Opt out of Gemini Developer API request logging; @google/genai rejects `store` on Vertex.
 		...(sendsToGeminiApi(model) && { store: false }),
+		...(options.serviceTier &&
+			sendsToGeminiApi(model) && {
+				serviceTier: options.serviceTier === "flex" ? ServiceTier.FLEX : ServiceTier.PRIORITY,
+			}),
 		...(shouldDisableGoogleCacheWrites(model, options.cacheRetention) && {
 			cacheControl: { mode: RequestCacheControlMode.OFF },
 		}),
@@ -883,7 +885,7 @@ function resolveThoughtSignature(isSameProviderAndModel: boolean, signature: str
 export const SKIP_THOUGHT_SIGNATURE_VALIDATOR = "skip_thought_signature_validator";
 
 export function needsGoogleThoughtSignatureSkip(model: Model<GoogleChatApi>): boolean {
-	const major = getGeminiVersion(model.id)?.major;
+	const major = getGeminiMajorVersion(model.id);
 	return sendsToGeminiApi(model) && (major === undefined || major >= 3) && !model.id.startsWith("deep-research-");
 }
 
@@ -946,7 +948,7 @@ export function supportsGoogleMidConvoSystemMessages<T extends GoogleApiType>(mo
 }
 
 function supportsMultimodalFunctionResponse(model: Model<GoogleApiType>, video: boolean): boolean {
-	const geminiMajorVersion = getGeminiVersion(model.id)?.major;
+	const geminiMajorVersion = getGeminiMajorVersion(model.id);
 	if (video && model.api === "google-vertex") {
 		return supportsVertexVideoToolResults(model.id);
 	}
@@ -1045,8 +1047,10 @@ export function convertMessages<T extends GoogleApiType>(model: Model<T>, contex
 	const sendsSkipValue = needsGoogleThoughtSignatureSkip(model);
 
 	let lastContentWasSystemUpdate = false;
+	let functionResponses: Part[] | undefined;
 
 	for (const msg of transformedMessages) {
+		if (msg.role !== "toolResult") functionResponses = undefined;
 		if (msg.role === "system") {
 			const updateText = renderSystemMessageUpdate(msg);
 			if (!updateText) continue;
@@ -1179,17 +1183,13 @@ export function convertMessages<T extends GoogleApiType>(model: Model<T>, contex
 				},
 			};
 
-			// Cloud Code Assist API requires all function responses to be in a single user turn.
-			// Check if the last content is already a user turn with function responses and merge.
-			const lastContent = contents[contents.length - 1];
-			if (lastContent?.role === "user" && lastContent.parts?.some((p) => p.functionResponse)) {
-				lastContent.parts.push(functionResponsePart);
-			} else {
-				contents.push({
-					role: "user",
-					parts: [functionResponsePart],
-				});
+			// Keep all parallel responses in one turn, ahead of any separate media turns.
+			// https://docs.cloud.google.com/gemini/platform/models/tools/function-calling
+			if (!functionResponses) {
+				functionResponses = [];
+				contents.push({ role: "user", parts: functionResponses });
 			}
+			functionResponses.push(functionResponsePart);
 
 			// Older models require a separate user turn for tool media.
 			if (mediaParts.length && !nestMedia) {
