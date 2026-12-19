@@ -79,7 +79,7 @@ export function ModelPickerView({
 				</span>
 				{value !== null && levelsShown(chosen) ? (
 					<span className={`${partClass("thinking", variant)} ${styles.text}`} data-providers-picker="read">
-						<LevelText level={value.thinking} />
+						<LevelText level={value.thinking} variant={variant} />
 					</span>
 				) : null}
 			</Group>
@@ -303,8 +303,8 @@ const SHORT_LEVELS: Partial<Record<ThinkingLevel, string>> = { minimal: "min", m
  * A chosen thinking level's text: its name, and in a narrow toolbar (a phone's composer, `model-picker.module.css`) its
  * short form where it has one. The lists and the trigger's name keep the full names.
  */
-function LevelText({ level }: { readonly level: ThinkingLevel }) {
-	const short = SHORT_LEVELS[level];
+function LevelText({ level, variant }: { readonly level: ThinkingLevel; readonly variant: ModelPickerVariant }) {
+	const short = variant === "ghost" ? SHORT_LEVELS[level] : undefined;
 	if (short === undefined) return level;
 	return (
 		<>
@@ -700,7 +700,7 @@ function PickLevel({
 				ref={focus.trigger}
 				variant={variant}
 			>
-				<Dropdown.Value>{(level: ThinkingLevel) => <LevelText level={level} />}</Dropdown.Value>
+				<Dropdown.Value>{(level: ThinkingLevel) => <LevelText level={level} variant={variant} />}</Dropdown.Value>
 			</LevelTrigger>
 			<Dropdown.Portal>
 				<Dropdown.Positioner>

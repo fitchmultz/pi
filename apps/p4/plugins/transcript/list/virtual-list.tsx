@@ -453,7 +453,8 @@ export function VirtualList<R extends { readonly key: string }>(props: VirtualLi
 		const s = state.current;
 		if (element === null || gestured() || element.clientHeight === 0) return;
 		if (s.owner.kind !== "place" && s.owner.kind !== "end") return;
-		const size = latest.current.more ? RESERVE : 0;
+		const laidOut = topSpacer.current !== null && topSpacer.current.getBoundingClientRect().width > 0;
+		const size = latest.current.more && laidOut ? RESERVE : 0;
 		const shown = Math.max(element.scrollTop + s.pending, s.reserve);
 		if (s.pending === 0 && s.reserve === size && shown === element.scrollTop) return;
 		dropHeld();
@@ -575,6 +576,7 @@ export function VirtualList<R extends { readonly key: string }>(props: VirtualLi
 			const top = Math.max(0, Math.min(wanted, element.scrollHeight - view));
 			const still = row != null && Math.abs(element.scrollTop - top) <= 1;
 			if (!still && s.gesture?.pressed !== true) write(top);
+			place();
 			// The rows around the message are drawn, whatever range the edge rule kept (it keeps one only while it draws
 			// the viewport, which the rows' estimates may misjudge).
 			if (target < s.range[0] || target >= s.range[1]) {
@@ -597,7 +599,7 @@ export function VirtualList<R extends { readonly key: string }>(props: VirtualLi
 				redraw((n) => n + 1);
 			});
 		},
-		[own, write],
+		[own, place, write],
 	);
 
 	/**
@@ -668,7 +670,7 @@ export function VirtualList<R extends { readonly key: string }>(props: VirtualLi
 				else if (s.owner.kind === "place") keepPlace();
 				rebase();
 			}
-			place();
+			if (target === undefined) place();
 			seek();
 		},
 		[keepPlace, own, pin, place, rebase, seek, steer],
@@ -693,7 +695,13 @@ export function VirtualList<R extends { readonly key: string }>(props: VirtualLi
 		const s = state.current;
 		const element = scroller.current;
 		if (element === null) return;
-		// A padding not laid out (no style sheet: jsdom) reads as no number: no room then.
+		// Not laid out (jsdom lays out no boxes, so the top spacer adds no scrollHeight): drop the reserve once sized.
+		if (
+			element.clientHeight > 0 &&
+			s.reserve !== 0 &&
+			(topSpacer.current === null || topSpacer.current.getBoundingClientRect().width === 0)
+		)
+			setReserve(0);
 		if (content.current !== null)
 			s.origin = Number.parseFloat(getComputedStyle(content.current).paddingBlockStart) || 0;
 		const entered = [...s.entered];
