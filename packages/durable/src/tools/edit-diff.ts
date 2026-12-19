@@ -166,6 +166,19 @@ interface TextMatch {
 	next: number;
 }
 
+const escapeRegExp = (key: string): string => key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+function countRemainingMatches(content: string, match: TextMatch, fromIndex: number): void {
+	for (
+		let i = content.indexOf(match.text, fromIndex);
+		i !== -1;
+		i = content.indexOf(match.text, i + match.text.length)
+	) {
+		if (match.index === -1) match.index = i;
+		match.occurrences++;
+	}
+}
+
 /** Find each literal's first match and count its non-overlapping occurrences, independently of other literals. */
 function findMatches(content: string, texts: string[]): Map<string, TextMatch> {
 	const matches = new Map<string, TextMatch>();
@@ -187,27 +200,41 @@ function findMatches(content: string, texts: string[]): Map<string, TextMatch> {
 		let end = start + 1;
 		let length = keys[start].length;
 		// V8 rejects large regular expressions (e.g. two 64 KiB literals). Batch smaller edits and
-		// leave long literals and singletons to indexOf, which has no pattern size limit.
+		// leave long literals and small pairs to indexOf, which has no pattern size limit.
 		while (end < keys.length && length + keys[end].length <= 16 * 1024 && !keys[end].startsWith(keys[end - 1])) {
 			length += keys[end++].length;
 		}
-		if (end === start + 1) {
-			const match = matches.get(keys[start])!;
-			match.index = content.indexOf(match.text);
-			for (let i = match.index; i !== -1; i = content.indexOf(match.text, i + match.text.length)) {
-				match.occurrences++;
+		if (end - start <= 2) {
+			for (let k = start; k < end; k++) {
+				countRemainingMatches(content, matches.get(keys[k])!, 0);
 			}
 		} else {
-			const literals = keys.slice(start, end).map((key) => key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-			const pattern = new RegExp(literals.join("|"), "g");
+			let active = keys.slice(start, end);
+			let pattern = new RegExp(active.map(escapeRegExp).join("|"), "g");
 			for (let hit = pattern.exec(content); hit; hit = pattern.exec(content)) {
-				// A different edit can start inside this match.
-				pattern.lastIndex = hit.index + 1;
+				// A different edit can start inside this match, though never at hit.index in a prefix-free batch.
+				const nextScan = hit.index + 1;
 				const match = matches.get(hit[0])!;
-				if (hit.index < match.next) continue;
-				if (match.index === -1) match.index = hit.index;
-				match.occurrences++;
-				match.next = hit.index + match.text.length;
+				const overlapping = hit.index < match.next;
+				if (!overlapping) {
+					if (match.index === -1) match.index = hit.index;
+					match.occurrences++;
+					match.next = hit.index + match.text.length;
+				}
+				// Evict self-overlapping or frequent duplicates to non-overlapping indexOf so repetitive runs never rescan O(N * L).
+				if (overlapping || match.occurrences >= 4) {
+					countRemainingMatches(content, match, match.next);
+					active = active.filter((key) => key !== match.text);
+					if (active.length <= 2) {
+						for (const key of active) {
+							const remaining = matches.get(key)!;
+							countRemainingMatches(content, remaining, Math.max(nextScan, remaining.next));
+						}
+						break;
+					}
+					pattern = new RegExp(active.map(escapeRegExp).join("|"), "g");
+				}
+				pattern.lastIndex = nextScan;
 			}
 		}
 		start = end;

@@ -73,4 +73,33 @@ describe("fuzzy edit matching", () => {
 			"Found 4 occurrences of the text in f.",
 		);
 	});
+
+	it("evicts self-overlapping repetitive duplicates without O(N * L) regex rescanning", () => {
+		const content = `${"0".repeat(1024 * 1024)}end\nalpha\nbeta\ngamma\ndelta`;
+		const zeros = "0".repeat(4096);
+		expect(() =>
+			applyEditsToNormalizedContent(
+				content,
+				[
+					{ oldText: zeros, newText: "Z" },
+					{ oldText: "end", newText: "END" },
+				],
+				"zeros.txt",
+			),
+		).toThrow("Found 256 occurrences of edits[0] in zeros.txt.");
+		expect(() =>
+			applyEditsToNormalizedContent(
+				content,
+				[
+					{ oldText: "alpha", newText: "ALPHA" },
+					{ oldText: "beta", newText: "BETA" },
+					{ oldText: "gamma", newText: "GAMMA" },
+					{ oldText: "delta", newText: "DELTA" },
+					{ oldText: "end", newText: "END" },
+					{ oldText: zeros, newText: "Z" },
+				],
+				"zeros.txt",
+			),
+		).toThrow("Found 256 occurrences of edits[5] in zeros.txt.");
+	});
 });
