@@ -29,21 +29,16 @@ function modelScrollerGeometry(element: HTMLElement, contentHeight = 800): void 
 	const content = element.firstElementChild as HTMLElement | null;
 	if (content !== null && !("modeledRects" in content)) {
 		Object.defineProperty(content, "modeledRects", { value: true });
-		const observer = new MutationObserver(() => {
+		const modelRows = () => {
 			for (const child of content.children) {
 				const row = child as HTMLElement;
 				if (!row.hasAttribute("data-scroll-anchor") || "modeledRect" in row) continue;
 				Object.defineProperty(row, "modeledRect", { value: true });
 				row.getBoundingClientRect = () => new DOMRect(0, topSpacerHeight(element) - element.scrollTop, 600, 0);
 			}
-		});
-		observer.observe(content, { childList: true });
-		for (const child of content.children) {
-			const row = child as HTMLElement;
-			if (!row.hasAttribute("data-scroll-anchor") || "modeledRect" in row) continue;
-			Object.defineProperty(row, "modeledRect", { value: true });
-			row.getBoundingClientRect = () => new DOMRect(0, topSpacerHeight(element) - element.scrollTop, 600, 0);
-		}
+		};
+		new MutationObserver(modelRows).observe(content, { childList: true });
+		modelRows();
 	}
 }
 
