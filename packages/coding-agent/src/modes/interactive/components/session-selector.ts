@@ -763,33 +763,42 @@ type SessionsLoader = (onProgress?: SessionListProgress, signal?: AbortSignal) =
 /** Show the first rows immediately, then publish at most one cumulative snapshot per frame.
  * The loader's return value supersedes any queued snapshot, without waiting for the timer.
  */
-async function loadWithProgress(loader: SessionsLoader, signal: AbortSignal, publish: SessionListProgress) {
+async function loadWithProgress(loader: SessionsLoader, controller: AbortController, publish: SessionListProgress) {
+	const { signal } = controller;
 	let timer: ReturnType<typeof setTimeout> | undefined;
-	let pending: readonly SessionInfo[] | undefined;
-	let loaded = 0;
-	let total = 0;
-	let shownRows = false;
 	const cancel = () => clearTimeout(timer);
-	const flush = () => {
-		timer = undefined;
-		shownRows ||= !!pending?.length;
-		publish(loaded, total, pending);
-		pending = undefined;
-	};
 	signal.addEventListener("abort", cancel, { once: true });
 	try {
-		return await loader((count, size, sessions) => {
-			if (signal.aborted) return;
-			loaded = count;
-			total = size;
-			pending = sessions ?? pending;
-			if (!shownRows && pending?.length) {
-				cancel();
-				flush();
-			} else {
-				timer ??= setTimeout(flush, 40);
-			}
-		}, signal);
+		return await new Promise<SessionInfo[]>((resolve, reject) => {
+			let pending: readonly SessionInfo[] | undefined;
+			let loaded = 0;
+			let total = 0;
+			let shownRows = false;
+			const flush = () => {
+				timer = undefined;
+				shownRows ||= !!pending?.length;
+				try {
+					publish(loaded, total, pending);
+				} catch (error) {
+					// A timer runs outside the loader's promise. Report the original error even if it ignores abort.
+					reject(error);
+					controller.abort(error);
+				}
+				pending = undefined;
+			};
+			loader((count, size, sessions) => {
+				if (signal.aborted) return;
+				loaded = count;
+				total = size;
+				pending = sessions ?? pending;
+				if (!shownRows && pending?.length) {
+					cancel();
+					flush();
+				} else {
+					timer ??= setTimeout(flush, 40);
+				}
+			}, signal).then(resolve, reject);
+		});
 	} finally {
 		cancel();
 		signal.removeEventListener("abort", cancel);
@@ -1154,7 +1163,7 @@ export class SessionSelectorComponent extends ListContainer implements Focusable
 
 		try {
 			const loader = scope === "current" ? this.currentSessionsLoader : this.allSessionsLoader;
-			const loadedSessions = await loadWithProgress(loader, controller.signal, onProgress);
+			const loadedSessions = await loadWithProgress(loader, controller, onProgress);
 			if (!isActive()) return;
 			const existing = scope === "current" ? this.currentSessions : this.allSessions;
 			const sessions = hasFullTextActivity() ? mergeSessionLists(existing, loadedSessions) : loadedSessions;
@@ -1226,7 +1235,7 @@ export class SessionSelectorComponent extends ListContainer implements Focusable
 		};
 
 		try {
-			const fullTextSessions = await loadWithProgress(loader, controller.signal, onProgress);
+			const fullTextSessions = await loadWithProgress(loader, controller, onProgress);
 			if (!isActive()) return;
 			const existing = scope === "current" ? this.currentSessions : this.allSessions;
 			const merged = mergeSessionLists(existing, fullTextSessions);

@@ -1,7 +1,10 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { setKeybindings } from "@earendil-works/pi-tui";
 import { beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { KeybindingsManager } from "../src/core/keybindings.ts";
-import type { SessionInfo, SessionListProgress } from "../src/core/session-manager.ts";
+import { type SessionInfo, type SessionListProgress, SessionManager } from "../src/core/session-manager.ts";
 import { initTheme } from "../src/core/theme/theme.ts";
 import { SessionSelectorComponent } from "../src/modes/interactive/components/session-selector.ts";
 import * as paths from "../src/utils/paths.ts";
@@ -97,6 +100,46 @@ describe("session selector search selection", () => {
 		vi.advanceTimersByTime(100);
 		expect(updates).toHaveBeenCalledTimes(3);
 		for (const row of rows) expect(canonicalize.mock.calls.filter(([path]) => path === row.path)).toHaveLength(1);
+		selector.dispose();
+	});
+
+	it("reports a delayed tree failure and stops publishing even if the loader ignores cancellation", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-selector-"));
+		onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+		writeFileSync(join(dir, "broken.jsonl"), '{"type":"session","id":"broken","parentSession":{}}\n');
+		const malformed = await SessionManager.listAllSummaries(dir);
+		expect(malformed).toHaveLength(1);
+		const first = makeSession("first", "first row", 1);
+		const done = Promise.withResolvers<SessionInfo[]>();
+		let progress!: SessionListProgress;
+		let signal!: AbortSignal;
+		const selector = new SessionSelectorComponent(
+			async () => [],
+			(callback, loadSignal) => {
+				progress = callback!;
+				signal = loadSignal!;
+				return done.promise;
+			},
+			() => {},
+			() => {},
+			() => {},
+			() => {},
+		);
+		await flushPromises();
+		useProgressTimers();
+		selector.handleInput("\t");
+		progress(1, 3, [first]);
+		progress(2, 3, [first, ...malformed]);
+		expect(selector.getSessionList().getSelectedSessionPath()).toBe(first.path);
+		expect(() => vi.advanceTimersByTime(50)).not.toThrow();
+		await flushPromises();
+		expect(signal.aborted).toBe(true);
+		expect(selector.render(120).join("\n")).toContain("Failed to load sessions:");
+		progress(3, 3, [first]);
+		done.resolve([first]);
+		await flushPromises();
+		vi.advanceTimersByTime(50);
+		expect(selector.getSessionList().getSelectedSessionPath()).toBeUndefined();
 		selector.dispose();
 	});
 
