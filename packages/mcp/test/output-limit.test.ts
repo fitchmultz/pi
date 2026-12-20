@@ -97,7 +97,7 @@ describe("limitMcpContent", () => {
 		}
 	});
 
-	it("matches exact code-point and line counts across multi-block SWAR spans and pure-ASCII logs", async () => {
+	it("matches exact code-point and line counts across mixed UTF-8 spans and pure-ASCII logs", async () => {
 		for (let align = 0; align < 7; align++) {
 			const prefix = "x".repeat(align);
 			const mixed = `${prefix}${"aé界😀\ud800\n".repeat(4500)}tail`;

@@ -55,37 +55,6 @@ interface MiddleTruncation {
 	totalLines: number;
 }
 
-/** Count UTF-8 continuation bytes (`10xxxxxx`) in `buf[start..end)` four bytes at a time. */
-function countContinuationBytes(buf: Buffer, start: number, end: number): number {
-	let continuations = 0;
-	let offset = buf.byteOffset + start;
-	const limit = buf.byteOffset + end;
-	while (offset < limit && (offset & 3) !== 0) {
-		if ((buf[offset - buf.byteOffset] & 0xc0) === 0x80) continuations++;
-		offset++;
-	}
-	const wordCount = (limit - offset) >>> 2;
-	if (wordCount > 0) {
-		const words = new Uint32Array(buf.buffer, offset, wordCount);
-		let wordIndex = 0;
-		while (wordIndex < wordCount) {
-			// 4 lanes * 63 max per lane = 252 <= 255, keeping the final 4-lane byte sum overflow-free.
-			const blockEnd = Math.min(wordCount, wordIndex + 63);
-			let lanes = 0;
-			for (; wordIndex < blockEnd; wordIndex++) {
-				const w = words[wordIndex];
-				lanes += ((w & ~(w << 1)) >>> 7) & 0x01010101;
-			}
-			continuations += Math.imul(lanes, 0x01010101) >>> 24;
-		}
-		offset += wordCount << 2;
-	}
-	for (let i = offset - buf.byteOffset; i < end; i++) {
-		if ((buf[i] & 0xc0) === 0x80) continuations++;
-	}
-	return continuations;
-}
-
 /**
  * Keep the start and the end of `text`, half of `maxBytes` each, and replace the middle with a
  * `…N chars truncated…` marker. Cuts only at character boundaries. Undefined when `text` fits.
@@ -117,7 +86,10 @@ function truncateMiddle(text: string, maxBytes: number): MiddleTruncation | unde
 	const head = buf.subarray(0, headEnd).toString("utf-8");
 	const tail = buf.subarray(tailStart).toString("utf-8");
 	// Each encoded code point (including a replacement for a lone surrogate) has one lead byte.
-	const removedChars = tailStart - headEnd - countContinuationBytes(buf, headEnd, tailStart);
+	let removedChars = 0;
+	for (let i = headEnd; i < tailStart; i++) {
+		if ((buf[i] & 0xc0) !== 0x80) removedChars++;
+	}
 	// A final newline ends the last line instead of starting another.
 	let lines = buf[buf.length - 1] === 0x0a ? 0 : 1;
 	for (let i = buf.indexOf(0x0a); i !== -1; i = buf.indexOf(0x0a, i + 1)) lines++;

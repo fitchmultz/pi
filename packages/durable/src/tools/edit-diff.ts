@@ -163,10 +163,7 @@ interface TextMatch {
 	text: string;
 	index: number;
 	occurrences: number;
-	next: number;
 }
-
-const escapeRegExp = (key: string): string => key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 function countOccurrences(content: string, text: string): number {
 	if (text === "") return content.length - 1;
@@ -177,15 +174,14 @@ function countOccurrences(content: string, text: string): number {
 	return count;
 }
 
-function scanUpToTwoMatches(content: string, match: TextMatch, fromIndex: number): void {
-	let cursor = fromIndex;
+function scanUpToTwoMatches(content: string, match: TextMatch): void {
+	let cursor = 0;
 	while (match.occurrences < 2) {
 		const i = content.indexOf(match.text, cursor);
 		if (i === -1) return;
 		if (match.index === -1) match.index = i;
 		match.occurrences++;
 		cursor = i + match.text.length;
-		match.next = cursor;
 	}
 }
 
@@ -193,57 +189,15 @@ function scanUpToTwoMatches(content: string, match: TextMatch, fromIndex: number
 function findMatches(content: string, texts: string[]): Map<string, TextMatch> {
 	const matches = new Map<string, TextMatch>();
 	for (const text of texts) {
+		if (matches.has(text)) continue;
 		// split("") counts UTF-16 code units, with no extra element on either side; empty fuzzyOldText never fuzzy-matches (index: -1).
-		matches.set(text, {
+		const match: TextMatch = {
 			text,
 			index: -1,
 			occurrences: text === "" ? content.length - 1 : 0,
-			next: 0,
-		});
-	}
-	// One alternative must never hide another at the same position. In sorted order, a prefix conflict
-	// in a batch first appears between neighbors. Search whole literals, not potentially common prefixes.
-	const keys = Array.from(matches.keys())
-		.filter((key) => key !== "")
-		.sort();
-	for (let start = 0; start < keys.length; ) {
-		let end = start + 1;
-		let length = keys[start].length;
-		// V8 rejects large regular expressions (e.g. two 64 KiB literals). Batch smaller edits and
-		// leave long literals and small pairs to indexOf, which has no pattern size limit.
-		while (end < keys.length && length + keys[end].length <= 16 * 1024 && !keys[end].startsWith(keys[end - 1])) {
-			length += keys[end++].length;
-		}
-		if (end - start <= 2) {
-			for (let k = start; k < end; k++) {
-				scanUpToTwoMatches(content, matches.get(keys[k])!, 0);
-			}
-		} else {
-			const pattern = new RegExp(keys.slice(start, end).map(escapeRegExp).join("|"), "g");
-			for (let hit = pattern.exec(content); hit; hit = pattern.exec(content)) {
-				// A different edit can start inside this match, though never at hit.index in a prefix-free batch.
-				const nextScan = hit.index + 1;
-				const match = matches.get(hit[0])!;
-				const overlapping = hit.index < match.next;
-				if (!overlapping) {
-					if (match.index === -1) match.index = hit.index;
-					match.occurrences++;
-					match.next = hit.index + match.text.length;
-				}
-				// Switch the batch to bounded indexOf on the first self-overlap or duplicate without recompiling the alternation.
-				if (overlapping || match.occurrences >= 2) {
-					for (let k = start; k < end; k++) {
-						const remaining = matches.get(keys[k])!;
-						if (remaining.occurrences < 2) {
-							scanUpToTwoMatches(content, remaining, Math.max(nextScan, remaining.next));
-						}
-					}
-					break;
-				}
-				pattern.lastIndex = nextScan;
-			}
-		}
-		start = end;
+		};
+		if (text !== "") scanUpToTwoMatches(content, match);
+		matches.set(text, match);
 	}
 	return matches;
 }

@@ -74,7 +74,7 @@ describe("fuzzy edit matching", () => {
 		);
 	});
 
-	it("evicts self-overlapping repetitive duplicates without O(N * L) regex rescanning", () => {
+	it("counts repetitive and multi-edit duplicates via bounded indexOf without rescanning", () => {
 		const content = `${"0".repeat(1024 * 1024)}end\nalpha\nbeta\ngamma\ndelta`;
 		const zeros = "0".repeat(4096);
 		expect(() =>
