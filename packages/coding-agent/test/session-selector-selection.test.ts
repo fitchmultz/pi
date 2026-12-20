@@ -1,9 +1,20 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { setKeybindings } from "@earendil-works/pi-tui";
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { KeybindingsManager } from "../src/core/keybindings.ts";
-import type { SessionInfo, SessionListProgress } from "../src/core/session-manager.ts";
+import { type SessionInfo, type SessionListProgress, SessionManager } from "../src/core/session-manager.ts";
 import { initTheme } from "../src/core/theme/theme.ts";
 import { SessionSelectorComponent } from "../src/modes/interactive/components/session-selector.ts";
+import * as paths from "../src/utils/paths.ts";
+
+function useProgressTimers(): void {
+	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+	onTestFinished(() => {
+		vi.useRealTimers();
+	});
+}
 
 async function flushPromises(): Promise<void> {
 	await new Promise<void>((resolve) => {
@@ -45,6 +56,131 @@ describe("session selector search selection", () => {
 
 	beforeEach(() => {
 		setKeybindings(new KeybindingsManager());
+	});
+
+	it("batches All snapshots, resolves each path once and finishes with the complete threaded order", async () => {
+		const parent = makeSession("batch-parent", "parent row", 1);
+		const other = makeSession("batch-other", "other row", 2);
+		const child = { ...makeSession("batch-child", "child row", 3), parentSessionPath: parent.path };
+		const rows = [child, other, parent];
+		const expected = (await createSelector(rows, [])).render(120);
+		const canonicalize = vi.spyOn(paths, "canonicalizePath");
+		const done = Promise.withResolvers<SessionInfo[]>();
+		let progress!: SessionListProgress;
+		const selector = new SessionSelectorComponent(
+			async () => [],
+			(callback) => {
+				progress = callback!;
+				return done.promise;
+			},
+			() => {},
+			() => {},
+			() => {},
+			() => {},
+		);
+		await flushPromises();
+		useProgressTimers();
+		selector.handleInput("\t");
+		const list = selector.getSessionList();
+		const updates = vi.spyOn(list, "setSessions");
+		progress(1, 100);
+		progress(2, 100, [parent]);
+		expect(list.getSelectedSessionPath()).toBe(parent.path);
+		for (let i = 3; i <= 90; i++) progress(i, 100, [other, parent]);
+		progress(91, 100);
+		expect(updates).toHaveBeenCalledOnce();
+		vi.advanceTimersByTime(50);
+		expect(list.getSelectedSessionPath()).toBe(other.path);
+		expect(selector.render(120).join("\n")).toContain("91/100");
+		progress(100, 100, rows);
+		done.resolve(rows);
+		await flushPromises();
+		expect(list.render(120)).toEqual(expected);
+		expect(list.getSelectedSessionPath()).toBe(parent.path);
+		vi.advanceTimersByTime(100);
+		expect(updates).toHaveBeenCalledTimes(3);
+		for (const row of rows) expect(canonicalize.mock.calls.filter(([path]) => path === row.path)).toHaveLength(1);
+		selector.dispose();
+	});
+
+	it("reports a delayed tree failure and stops publishing even if the loader ignores cancellation", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-selector-"));
+		onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+		writeFileSync(join(dir, "broken.jsonl"), '{"type":"session","id":"broken","parentSession":{}}\n');
+		const malformed = await SessionManager.listAllSummaries(dir);
+		expect(malformed).toHaveLength(1);
+		const first = makeSession("first", "first row", 1);
+		const done = Promise.withResolvers<SessionInfo[]>();
+		let progress!: SessionListProgress;
+		let signal!: AbortSignal;
+		const selector = new SessionSelectorComponent(
+			async () => [],
+			(callback, loadSignal) => {
+				progress = callback!;
+				signal = loadSignal!;
+				return done.promise;
+			},
+			() => {},
+			() => {},
+			() => {},
+			() => {},
+		);
+		await flushPromises();
+		useProgressTimers();
+		selector.handleInput("\t");
+		progress(1, 3, [first]);
+		progress(2, 3, [first, ...malformed]);
+		expect(selector.getSessionList().getSelectedSessionPath()).toBe(first.path);
+		expect(() => vi.advanceTimersByTime(50)).not.toThrow();
+		await flushPromises();
+		expect(signal.aborted).toBe(true);
+		expect(selector.render(120).join("\n")).toContain("Failed to load sessions:");
+		progress(3, 3, [first]);
+		done.resolve([first]);
+		await flushPromises();
+		vi.advanceTimersByTime(50);
+		expect(selector.getSessionList().getSelectedSessionPath()).toBeUndefined();
+		selector.dispose();
+	});
+
+	it("coalesces All search snapshots and publishes every final match before the next frame", async () => {
+		const rows = Array.from({ length: 6 }, (_, i) => makeSession(`search-${i}`, `row ${i}`, i));
+		const matches = rows.map((row) => ({ ...row, allMessagesText: "needle" }));
+		const done = Promise.withResolvers<SessionInfo[]>();
+		let progress!: SessionListProgress;
+		const selector = new SessionSelectorComponent(
+			async () => [],
+			async () => rows,
+			() => {},
+			() => {},
+			() => {},
+			() => {},
+			{
+				allFullTextLoader: (callback) => {
+					progress = callback!;
+					return done.promise;
+				},
+			},
+		);
+		selector.handleInput("\t");
+		await flushPromises();
+		useProgressTimers();
+		const list = selector.getSessionList();
+		const updates = vi.spyOn(list, "setSessions");
+		for (const char of "needle") selector.handleInput(char);
+		for (let i = 1; i <= 4; i++) progress(i, 6, matches.slice(0, i));
+		expect(updates).toHaveBeenCalledOnce();
+		expect(list.getSelectedSessionPath()).toBe(rows[0]!.path);
+		vi.advanceTimersByTime(50);
+		expect(list.render(120).join("\n")).toContain("row 3");
+		progress(5, 6, matches.slice(0, 5));
+		done.resolve(matches);
+		await flushPromises();
+		const rendered = list.render(120).join("\n");
+		for (const row of rows) expect(rendered).toContain(row.firstMessage);
+		vi.advanceTimersByTime(100);
+		expect(updates).toHaveBeenCalledTimes(3);
+		selector.dispose();
 	});
 
 	// Regression test for #12245: the /login fix applied to /resume.
@@ -169,6 +305,7 @@ describe("session selector search selection", () => {
 		// Merging by path must preserve summaryMatch so it never flickers out while full text hydrates.
 		const { isSummary: _u, ...unrelatedFullBase } = unrelatedSummary;
 		const { isSummary: _d, ...deepFullBase } = deepOnlySummary;
+		useProgressTimers();
 		fullTextProgress?.(1, 3, [
 			{
 				...unrelatedFullBase,
@@ -190,14 +327,19 @@ describe("session selector search selection", () => {
 				allMessagesText: "initial setup and later a deep discussion about alpha migration",
 			},
 		]);
+		vi.advanceTimersByTime(50);
 		const renderedDuringHydration = selector.render(120).join("\n");
 		expect(renderedDuringHydration).toContain("First Prompt Match");
 		expect(renderedDuringHydration).toContain("Unrelated Title");
 
 		// Cancelling aborts the in-flight full-text loader cleanly.
+		fullTextProgress?.(3, 3, [unrelatedFullBase]);
+		const updates = vi.spyOn(list, "setSessions");
 		expect(fullTextSignal?.aborted).toBe(false);
 		list.handleInput("\x1b");
 		expect(fullTextSignal?.aborted).toBe(true);
+		vi.advanceTimersByTime(100);
+		expect(updates).not.toHaveBeenCalled();
 
 		resolveFullText?.([]);
 		await flushPromises();

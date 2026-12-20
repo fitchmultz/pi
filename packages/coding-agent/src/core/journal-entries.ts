@@ -1,6 +1,6 @@
 import { closeSync, openSync, readSync } from "node:fs";
 import { crc32 } from "node:zlib";
-import type { JsonObject, JsonValue, SystemMessage } from "@earendil-works/pi-ai";
+import type { AssistantMessage, JsonObject, JsonValue, SystemMessage } from "@earendil-works/pi-ai";
 import { hasDeferredJournalImages } from "./journal-images.ts";
 import { instructionChange } from "./scoped-instruction-entries.ts";
 import type { CompactionEntry, FileEntry } from "./session-manager.ts";
@@ -132,6 +132,18 @@ export class JournalHistory {
 }
 
 const deferredInstructions = new WeakMap<FileEntry, ReturnType<typeof instructionChange>>();
+const deferredToolCallIds = new WeakMap<AssistantMessage, readonly string[]>();
+
+/** Pair historical results without reopening the assistant's text, reasoning and arguments. */
+export function journalToolCallIds(message: AssistantMessage): readonly string[] {
+	const saved = deferredToolCallIds.get(message);
+	if (saved) return saved;
+	const ids: string[] = [];
+	for (const block of message.content ?? []) {
+		if (block?.type === "toolCall") ids.push(block.id);
+	}
+	return ids;
+}
 
 /** An ordinary read's absence of a scope is significant: don't open its journal line to check again. */
 export function journalInstructionChange(entry: FileEntry) {
@@ -144,6 +156,11 @@ function deferPayload({ entry, offset, length, crc }: HistoricalLine, path: stri
 	if (!target || typeof target !== "object") return;
 	const change = instructionChange(entry);
 	if (change !== undefined) deferredInstructions.set(entry, change);
+	const assistant = entry.type === "message" && entry.message.role === "assistant" ? entry.message : undefined;
+	// Journal records are unvalidated. Do not traverse malformed content while opening an unrelated branch.
+	if (assistant && Array.isArray(assistant.content)) {
+		deferredToolCallIds.set(assistant, journalToolCallIds(assistant));
+	}
 	const keys =
 		entry.type === "custom" ? ["data"] : ["content", "details", "googleInteractionsReplay", "openaiResponsesReplay"];
 	const fields = keys.filter((key) => Object.hasOwn(target, key));
@@ -167,6 +184,7 @@ function deferPayload({ entry, offset, length, crc }: HistoricalLine, path: stri
 			Object.defineProperty(target, key, { value: Reflect.get(restored, key), writable: true });
 		}
 		deferredInstructions.delete(entry);
+		if (assistant) deferredToolCallIds.delete(assistant);
 	}
 	for (const key of fields) {
 		Object.defineProperty(target, key, {

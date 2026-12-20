@@ -42,8 +42,13 @@ function formatSessionDate(date: Date): string {
 }
 
 /** Comparison key for a session file path; follows symlinks and ignores case on Windows. */
-function getSessionPathKey(path: string): string {
-	return getPathComparisonKey(canonicalizePath(path));
+function getSessionPathKey(path: string, keys?: Map<string, string>): string {
+	let key = keys?.get(path);
+	if (key === undefined) {
+		key = getPathComparisonKey(canonicalizePath(path));
+		keys?.set(path, key);
+	}
+	return key;
 }
 
 function sortSessionInfos(sessions: SessionInfo[]): SessionInfo[] {
@@ -240,20 +245,19 @@ interface FlatSessionNode {
  * Build a tree structure from sessions based on parentSessionPath.
  * Returns root nodes sorted by modified date (descending).
  */
-function buildSessionTree(sessions: SessionInfo[]): SessionTreeNode[] {
+function buildSessionTree(sessions: SessionInfo[], pathKeys: Map<string, string>): SessionTreeNode[] {
 	const byPath = new Map<string, SessionTreeNode>();
 
 	for (const session of sessions) {
-		const sessionPath = getSessionPathKey(session.path);
+		const sessionPath = getSessionPathKey(session.path, pathKeys);
 		byPath.set(sessionPath, { session, children: [], latestActivity: session.modified.getTime() });
 	}
 
 	const roots: SessionTreeNode[] = [];
 
 	for (const session of sessions) {
-		const sessionPath = getSessionPathKey(session.path);
-		const node = byPath.get(sessionPath)!;
-		const parentPath = session.parentSessionPath ? getSessionPathKey(session.parentSessionPath) : undefined;
+		const node = byPath.get(pathKeys.get(session.path)!)!;
+		const parentPath = session.parentSessionPath ? getSessionPathKey(session.parentSessionPath, pathKeys) : undefined;
 
 		if (parentPath && byPath.has(parentPath)) {
 			byPath.get(parentPath)!.children.push(node);
@@ -339,6 +343,7 @@ class SessionList implements Component, Focusable {
 	private showPath = false;
 	private confirmingDeletePath: string | null = null;
 	private currentSessionPathKey?: string;
+	private readonly pathKeys = new Map<string, string>();
 	public onSelect?: (sessionPath: string) => void;
 	public onCancel?: () => void;
 	public onExit: () => void = () => {};
@@ -377,7 +382,9 @@ class SessionList implements Component, Focusable {
 		this.sortMode = sortMode;
 		this.nameFilter = nameFilter;
 		this.keybindings = keybindings;
-		this.currentSessionPathKey = currentSessionFilePath ? getSessionPathKey(currentSessionFilePath) : undefined;
+		this.currentSessionPathKey = currentSessionFilePath
+			? getSessionPathKey(currentSessionFilePath, this.pathKeys)
+			: undefined;
 		this.filterSessions("");
 
 		// Handle Enter in search input - select current item
@@ -389,6 +396,10 @@ class SessionList implements Component, Focusable {
 				}
 			}
 		};
+	}
+
+	clearPathKeys(): void {
+		this.pathKeys.clear();
 	}
 
 	setSortMode(sortMode: SortMode): void {
@@ -435,7 +446,7 @@ class SessionList implements Component, Focusable {
 
 		if (this.sortMode === "threaded" && !trimmed) {
 			// Threaded mode without search: show tree structure
-			const roots = buildSessionTree(nameFiltered);
+			const roots = buildSessionTree(nameFiltered, this.pathKeys);
 			this.filteredSessions = flattenSessionTree(roots);
 		} else {
 			// Other modes or with search: flat list
@@ -468,9 +479,9 @@ class SessionList implements Component, Focusable {
 		this.setConfirmingDeletePath(selected.session.path);
 	}
 
-	private isCurrentSessionPath(path: string): boolean {
+	private isCurrentSessionPath(path: string, keys?: Map<string, string>): boolean {
 		if (!this.currentSessionPathKey) return false;
-		return getSessionPathKey(path) === this.currentSessionPathKey;
+		return getSessionPathKey(path, keys) === this.currentSessionPathKey;
 	}
 
 	invalidate(): void {}
@@ -516,7 +527,7 @@ class SessionList implements Component, Focusable {
 			const session = node.session;
 			const isSelected = i === this.selectedIndex;
 			const isConfirmingDelete = session.path === this.confirmingDeletePath;
-			const isCurrent = this.isCurrentSessionPath(session.path);
+			const isCurrent = this.isCurrentSessionPath(session.path, this.pathKeys);
 
 			// Build tree prefix
 			const prefix = this.buildTreePrefix(node);
@@ -748,6 +759,51 @@ class SessionList implements Component, Focusable {
 }
 
 type SessionsLoader = (onProgress?: SessionListProgress, signal?: AbortSignal) => Promise<SessionInfo[]>;
+
+/** Show the first rows immediately, then publish at most one cumulative snapshot per frame.
+ * The loader's return value supersedes any queued snapshot, without waiting for the timer.
+ */
+async function loadWithProgress(loader: SessionsLoader, controller: AbortController, publish: SessionListProgress) {
+	const { signal } = controller;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const cancel = () => clearTimeout(timer);
+	signal.addEventListener("abort", cancel, { once: true });
+	try {
+		return await new Promise<SessionInfo[]>((resolve, reject) => {
+			let pending: readonly SessionInfo[] | undefined;
+			let loaded = 0;
+			let total = 0;
+			let shownRows = false;
+			const flush = () => {
+				timer = undefined;
+				shownRows ||= !!pending?.length;
+				try {
+					publish(loaded, total, pending);
+				} catch (error) {
+					// A timer runs outside the loader's promise. Report the original error even if it ignores abort.
+					reject(error);
+					controller.abort(error);
+				}
+				pending = undefined;
+			};
+			loader((count, size, sessions) => {
+				if (signal.aborted) return;
+				loaded = count;
+				total = size;
+				pending = sessions ?? pending;
+				if (!shownRows && pending?.length) {
+					cancel();
+					flush();
+				} else {
+					timer ??= setTimeout(flush, 40);
+				}
+			}, signal).then(resolve, reject);
+		});
+	} finally {
+		cancel();
+		signal.removeEventListener("abort", cancel);
+	}
+}
 
 /**
  * Delete a session file, trying the `trash` CLI first, then falling back to unlink
@@ -1106,9 +1162,8 @@ export class SessionSelectorComponent extends ListContainer implements Focusable
 		};
 
 		try {
-			const loadedSessions = await (scope === "current"
-				? this.currentSessionsLoader(onProgress, controller.signal)
-				: this.allSessionsLoader(onProgress, controller.signal));
+			const loader = scope === "current" ? this.currentSessionsLoader : this.allSessionsLoader;
+			const loadedSessions = await loadWithProgress(loader, controller, onProgress);
 			if (!isActive()) return;
 			const existing = scope === "current" ? this.currentSessions : this.allSessions;
 			const sessions = hasFullTextActivity() ? mergeSessionLists(existing, loadedSessions) : loadedSessions;
@@ -1180,7 +1235,7 @@ export class SessionSelectorComponent extends ListContainer implements Focusable
 		};
 
 		try {
-			const fullTextSessions = await loader(onProgress, controller.signal);
+			const fullTextSessions = await loadWithProgress(loader, controller, onProgress);
 			if (!isActive()) return;
 			const existing = scope === "current" ? this.currentSessions : this.allSessions;
 			const merged = mergeSessionLists(existing, fullTextSessions);
@@ -1225,6 +1280,7 @@ export class SessionSelectorComponent extends ListContainer implements Focusable
 
 	private async refreshSessionsAfterMutation(): Promise<void> {
 		this.cancelLoads();
+		this.sessionList.clearPathKeys();
 		this.currentSessions = null;
 		this.allSessions = null;
 		this.currentFullTextLoaded = false;

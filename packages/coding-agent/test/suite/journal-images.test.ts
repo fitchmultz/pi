@@ -24,7 +24,7 @@ import { type DocumentAttachment, fauxAssistantMessage, type VideoContent } from
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { collectEntriesForBranchSummary, prepareCompaction } from "../../src/core/compaction/index.ts";
 import { exportFromFile, exportSessionToHtml } from "../../src/core/export-html/index.ts";
-import { resolveBlobDir } from "../../src/core/journal-images.ts";
+import { type Journal, parseDeferredJournalLine, resolveBlobDir } from "../../src/core/journal-images.ts";
 import { exportSessionToJsonl } from "../../src/core/session-export.ts";
 import {
 	listAllSessionSummaries,
@@ -1075,6 +1075,34 @@ it("supports Official-Pi-safe getBranch(fromId, { images: 'defer' }) for active 
 		{ id: rootId, message: { content: [rootImg] } },
 		{ id: sideId, message: { content: [sideImg] } },
 	]);
+});
+
+it("splices only unescaped JSON ASCII across unaligned byte groups and their tails", () => {
+	const journal: Journal = { path: join(dir, "test.jsonl"), dev: 0n, ino: 0n, blobStore: { kind: "agent", dir } };
+	const prefix = '{"type":"message","message":{"role":"user","content":[{"type":"image","data":"';
+	const source = Buffer.from(`${prefix}${"A".repeat(293)}"}]}}`);
+	const start = prefix.length;
+	const positions = [0, 1, ...Array.from({ length: 16 }, (_, i) => 18 + i), 289, 290, 291, 292];
+	const mismatches: number[][] = [];
+	for (const position of positions) {
+		for (let byte = 0; byte <= 255; byte++) {
+			if (byte === 0x22) continue; // Raw quotes terminate the field before validation.
+			source[start + position] = byte;
+			let spliced = false;
+			try {
+				parseDeferredJournalLine(source, 0, journal, (slice) => {
+					spliced = slice.length < source.length;
+					return slice.toString("utf8");
+				});
+			} catch (error) {
+				// Unescaped controls and invalid escapes must reach the ordinary JSON parser.
+				if (!(error instanceof SyntaxError)) throw error;
+			}
+			if (spliced !== (byte >= 0x20 && byte <= 0x7f && byte !== 0x5c)) mismatches.push([position, byte]);
+		}
+		source[start + position] = 0x41;
+	}
+	expect(mismatches).toEqual([]);
 });
 
 it("splices unescaped base64 image spans before JSON.parse while leaving non-image data fields intact", () => {

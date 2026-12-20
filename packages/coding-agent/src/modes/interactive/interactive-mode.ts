@@ -111,6 +111,7 @@ import {
 	configureHttpDispatcher,
 	formatHttpIdleTimeoutMs,
 } from "../../core/http-dispatcher.ts";
+import { journalToolCallIds } from "../../core/journal-entries.ts";
 import { materializeJournalEntries } from "../../core/journal-images.ts";
 import { type AppKeybinding, KeybindingsManager } from "../../core/keybindings.ts";
 import { createCompactionSummaryMessage, createCustomMessage } from "../../core/messages.ts";
@@ -533,9 +534,7 @@ function indexTranscript(entries: readonly SessionEntry[], paged = false): Trans
 		} else if (entry.type === "message" && entry.message.role === "assistant") {
 			lastAssistantIndex = i;
 			if (!paged) continue;
-			for (const block of entry.message.content ?? []) {
-				if (block.type === "toolCall") calls.set(block.id, i);
-			}
+			for (const id of journalToolCallIds(entry.message)) calls.set(id, i);
 		} else if (paged && entry.type === "message" && entry.message.role === "toolResult") {
 			// Hook cards may be journaled between a call and any of its parallel results.
 			const owner = calls.get(entry.message.toolCallId);
@@ -565,11 +564,7 @@ function indexTranscript(entries: readonly SessionEntry[], paged = false): Trans
 			latestEdits.get(entry.id)?.replacement === null
 		) {
 			omitted.add(entry.id);
-			for (const block of entry.message.content) {
-				if (block.type === "toolCall") {
-					omittedToolCallIds.add(block.id);
-				}
-			}
+			for (const id of journalToolCallIds(entry.message)) omittedToolCallIds.add(id);
 		} else if (
 			entry.type === "message" &&
 			entry.message.role === "toolResult" &&
