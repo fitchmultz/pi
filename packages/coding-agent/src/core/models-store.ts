@@ -8,7 +8,8 @@ import { FileAuthStorageBackend, readStorageFileSnapshot } from "./auth-storage.
 type StoredModels = Record<string, ModelsStoreEntry>;
 
 type ModelsFileReadState = {
-	data: StoredModels;
+	content: string;
+	data?: StoredModels;
 	revision?: string;
 };
 
@@ -44,12 +45,13 @@ export class FileModelsStore implements ModelsStore {
 	private readonly storage: FileAuthStorageBackend;
 	private readonly path: string;
 	private readonly readState: ModelsFileReadState;
+	private readonly batches = new WeakMap<object, Promise<StoredModels>>();
 
 	constructor(path: string = join(getAgentDir(), "models-store.json")) {
 		this.path = normalizePath(path);
 		this.storage = new FileAuthStorageBackend(this.path);
 		this.readState =
-			sharedModelsFileReadState?.path === this.path ? sharedModelsFileReadState.readState : { data: {} };
+			sharedModelsFileReadState?.path === this.path ? sharedModelsFileReadState.readState : { content: "" };
 		if (!sharedModelsFileReadState) {
 			sharedModelsFileReadState = { path: this.path, readState: this.readState };
 		}
@@ -59,24 +61,44 @@ export class FileModelsStore implements ModelsStore {
 		return content ? (JSON.parse(stripBom(content)) as StoredModels) : {};
 	}
 
-	private updateReadState(data: StoredModels, revision?: string): void {
-		this.readState.data = data;
+	private updateReadState(content: string, revision?: string): void {
+		this.readState.content = content;
+		this.readState.data = undefined;
 		this.readState.revision = revision;
 	}
 
-	private async readLatest(options?: ModelsStoreOperationOptions): Promise<StoredModels> {
-		options?.signal?.throwIfAborted();
+	private readLatest(): string {
 		const revision = getFileRevision(this.path);
-		if (revision !== undefined && revision === this.readState.revision) return this.readState.data;
+		if (revision !== undefined && revision === this.readState.revision) return this.readState.content;
 		const snapshot = readStorageFileSnapshot(this.path);
-		const data = this.parse(snapshot.content);
-		this.updateReadState(data, snapshot.revision);
-		return data;
+		this.updateReadState(snapshot.content, snapshot.revision);
+		return snapshot.content;
+	}
+
+	private async readEntries(batch?: object): Promise<StoredModels> {
+		const content = this.readLatest();
+		// Providers can retain and publish nested model objects. Give each restore its own
+		// parse of the JSON, never references into the public read cache.
+		if (batch) return this.parse(content);
+		this.readState.data ??= this.parse(content);
+		return this.readState.data;
 	}
 
 	async read(providerId: string, options?: ModelsStoreOperationOptions): Promise<ModelsStoreEntry | undefined> {
-		const entry = (await this.readLatest(options))[providerId];
 		options?.signal?.throwIfAborted();
+		const batch = options?.readBatch;
+		let pending = batch && this.batches.get(batch);
+		if (!pending) {
+			pending = this.readEntries(batch);
+			if (batch) this.batches.set(batch, pending);
+		}
+		const entries = await pending;
+		options?.signal?.throwIfAborted();
+		const entry = entries[providerId];
+		if (batch) {
+			delete entries[providerId];
+			return entry;
+		}
 		return entry ? structuredClone(entry) : undefined;
 	}
 
@@ -84,7 +106,8 @@ export class FileModelsStore implements ModelsStore {
 		const { result: latest, revision } = await this.storage.withLockAsyncWithRevision(async (content) => {
 			const current = this.parse(content);
 			current[providerId] = structuredClone(entry);
-			return { result: current, next: JSON.stringify(current) };
+			const next = JSON.stringify(current);
+			return { result: next, next };
 		}, options);
 		this.updateReadState(latest, revision);
 	}
@@ -93,7 +116,8 @@ export class FileModelsStore implements ModelsStore {
 		const { result: latest, revision } = await this.storage.withLockAsyncWithRevision(async (content) => {
 			const current = this.parse(content);
 			delete current[providerId];
-			return { result: current, next: JSON.stringify(current) };
+			const next = JSON.stringify(current);
+			return { result: next, next };
 		}, options);
 		this.updateReadState(latest, revision);
 	}

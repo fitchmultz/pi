@@ -2616,6 +2616,7 @@ export class AgentSession {
 			};
 			await this._extensionRunner.emit(extensionEvent);
 		} else if (event.type === "message_update") {
+			if (!this._extensionRunner.hasHandlers("message_update", event.assistantMessageEvent.type)) return;
 			const extensionEvent: MessageUpdateEvent = {
 				type: "message_update",
 				message: event.message,

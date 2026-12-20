@@ -1801,6 +1801,7 @@ export class ModelRuntime implements Models {
 				);
 			}
 		}
+		const readBatch = providers.length > 1 ? {} : undefined;
 		await Promise.all(
 			[...refresh.providers].map(async ([id, ready]) => {
 				if (this.providerRefreshes.get(id) !== refresh || signal.aborted) {
@@ -1810,6 +1811,7 @@ export class ModelRuntime implements Models {
 				const providerSignal = AbortSignal.any([signal, ready.controller.signal]);
 				const result = await this.models.refresh({
 					...options,
+					readBatch,
 					providers: [id],
 					allowNetwork: options.allowNetwork ?? this.modelNetworkEnabled,
 					signal: providerSignal,

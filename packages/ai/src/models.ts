@@ -111,6 +111,8 @@ export interface RefreshModelsContext {
 }
 
 export interface ModelsRefreshOptions {
+	/** @internal Share one catalog revision when the host schedules each provider separately. */
+	readBatch?: object;
 	allowNetwork?: boolean;
 	/** Restrict refresh to these provider IDs. Unknown and static providers are ignored. */
 	providers?: readonly string[];
@@ -626,8 +628,9 @@ class ModelsImpl implements MutableModels {
 		force: boolean | undefined,
 		generation: number,
 		signal: AbortSignal,
+		readBatch?: object,
 	): Promise<void> {
-		const stored = await this.modelsStore.read(provider.id, { signal });
+		const stored = await this.modelsStore.read(provider.id, { signal, readBatch });
 		await provider.refreshModels({
 			credential,
 			stored: stored ? withKnownModelTypes(this.storeIsolatesEntries ? stored : structuredClone(stored)) : undefined,
@@ -650,6 +653,7 @@ class ModelsImpl implements MutableModels {
 				provider.refreshModels !== undefined && (!selected || selected.has(provider.id)),
 		);
 
+		const readBatch = options.readBatch ?? (refreshable.length > 1 ? {} : undefined);
 		const refresh = Promise.all(
 			refreshable.map(async (provider) => {
 				const { generation, controller } = this.beginProviderRefresh(provider.id);
@@ -664,7 +668,15 @@ class ModelsImpl implements MutableModels {
 					}
 
 					// Restore cached provider state before auth resolution or network access.
-					await this.runProviderRefreshPhase(provider, storedCredential, false, undefined, generation, signal);
+					await this.runProviderRefreshPhase(
+						provider,
+						storedCredential,
+						false,
+						undefined,
+						generation,
+						signal,
+						readBatch,
+					);
 					if (credentialError !== undefined) throw credentialError;
 					if (!allowNetwork || signal.aborted) return;
 

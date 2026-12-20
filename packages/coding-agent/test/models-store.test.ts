@@ -6,6 +6,8 @@ import { join } from "node:path";
 import type { Model } from "@earendil-works/pi-ai";
 import lockfile from "proper-lockfile";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { AuthStorage } from "../src/core/auth-storage.ts";
+import { ModelRuntime } from "../src/core/model-runtime.ts";
 import { FileModelsStore } from "../src/core/models-store.ts";
 import { atomicWriteFileSync } from "../src/utils/atomic-file.ts";
 
@@ -198,5 +200,45 @@ describe("FileModelsStore", () => {
 
 		await store.delete("one");
 		expect((await store.read("one"))?.models.map((entry) => entry.id)).toEqual(["restored-writer"]);
+	});
+
+	it("restores all startup providers from one isolated revision per refresh", async () => {
+		const path = join(sharedTempDir, "startup.json");
+		const store = new FileModelsStore(path);
+		const catalog = (id: string) =>
+			JSON.stringify({
+				openai: { models: [model("openai", id)], lastModified: Date.now() + 100_000 },
+				anthropic: { models: [model("anthropic", id)], lastModified: Date.now() + 100_000 },
+			});
+		writeFileSync(path, catalog("old"));
+		const runtime = await ModelRuntime.create({
+			credentials: AuthStorage.inMemory(),
+			modelsPath: null,
+			modelsStore: store,
+			refreshOnCreate: false,
+		});
+		const stat = vi.spyOn(fs, "statSync");
+		const clone = vi.spyOn(globalThis, "structuredClone");
+		syncBuiltinESMExports();
+		const refresh = async (id: string) => {
+			stat.mockClear();
+			clone.mockClear();
+			const result = await runtime.refresh({ allowNetwork: false });
+			expect(result.errors.size).toBe(0);
+			expect(stat.mock.calls.filter(([p]) => p === path)).toHaveLength(1);
+			expect(
+				clone.mock.calls.filter(
+					([value]) => (value as { models?: { id: string }[] } | null)?.models?.[0]?.id === id,
+				),
+			).toHaveLength(0);
+			const restored = runtime.getModel("openai", id);
+			expect(restored).toBeDefined();
+			if (restored) restored.cost.input = 99;
+			expect((await store.read("openai"))?.models[0]).toMatchObject({ id, cost: { input: 0 } });
+		};
+		await refresh("old");
+		await refresh("old");
+		writeFileSync(path, catalog("newer"));
+		await refresh("newer");
 	});
 });

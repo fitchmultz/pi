@@ -1,3 +1,4 @@
+import { type Stats, statSync } from "node:fs";
 import { canonicalizePath, getPathComparisonKey } from "../utils/paths.ts";
 import type { PathMetadata } from "./package-manager.ts";
 
@@ -47,6 +48,33 @@ export function isSyntheticPath(path: string): boolean {
 /** Key for deduplicating resource paths: synthetic paths as-is, file paths via realpath and platform casing. */
 export function getResourcePathKey(path: string): string {
 	return isSyntheticPath(path) ? path : getPathComparisonKey(canonicalizePath(path));
+}
+
+/** One discovery pass. A later reload must see changed symlinks and newly installed files. */
+export class ResourcePathCache {
+	private readonly keys = new Map<string, string>();
+	private readonly stats = new Map<string, Stats | undefined>();
+
+	key(path: string): string {
+		let key = this.keys.get(path);
+		if (key === undefined) {
+			key = getResourcePathKey(path);
+			this.keys.set(path, key);
+		}
+		return key;
+	}
+
+	stat(path: string): Stats | undefined {
+		if (!this.stats.has(path)) {
+			try {
+				this.stats.set(path, statSync(path, { throwIfNoEntry: false }));
+			} catch {
+				// Match existsSync for inaccessible paths and non-directory ancestors.
+				this.stats.set(path, undefined);
+			}
+		}
+		return this.stats.get(path);
+	}
 }
 
 export function createSourceInfo(path: string, metadata: PathMetadata): SourceInfo {

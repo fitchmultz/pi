@@ -43,11 +43,19 @@ function queryGitHead(dir: string): Promise<string | undefined> {
 }
 
 type HeadStamp = (string | bigint | undefined)[];
+type HeadState = { stamp: HeadStamp; oid?: string; packedRef?: string };
 
-/** Track the files Git could consult, without interpreting their object IDs or packed ref formats. */
-function readHeadStamp({ headPath, commonGitDir }: GitPaths): HeadStamp | undefined {
+/** Track loose refs by content, larger files by revision. Leave unusual layouts to Git. */
+function readHeadStamp({ repoDir, headPath, commonGitDir }: GitPaths): HeadState | undefined {
 	const gitDir = dirname(headPath);
 	const dirs = gitDir === commonGitDir ? [gitDir] : [gitDir, commonGitDir];
+	if (
+		lstatSync(join(repoDir, ".git")).isSymbolicLink() ||
+		!lstatSync(join(commonGitDir, "objects")).isDirectory() ||
+		!lstatSync(join(commonGitDir, "refs")).isDirectory() ||
+		dirs.some((dir) => !lstatSync(dir).isDirectory())
+	)
+		return;
 	const stamp: HeadStamp = [];
 	function recordFile(path: string): boolean {
 		let stat: BigIntStats | undefined;
@@ -68,56 +76,100 @@ function readHeadStamp({ headPath, commonGitDir }: GitPaths): HeadStamp | undefi
 		return text;
 	}
 
+	recordFile(join(gitDir, "commondir"));
 	recordFile(join(commonGitDir, "config"));
-	recordFile(join(commonGitDir, "packed-refs"));
-	for (const dir of dirs) recordText(join(dir, "reftable", "tables.list"));
+	const packed = recordFile(join(commonGitDir, "packed-refs"));
+	let reftable = false;
+	for (const dir of dirs) {
+		if (recordText(join(dir, "reftable", "tables.list")) !== undefined) reftable = true;
+	}
 
 	let text = recordText(headPath);
 	if (text === undefined) return undefined;
 	const seen = new Set<string>();
-	while (text?.startsWith("ref:")) {
+	while (text.startsWith("ref:")) {
 		const ref = text.slice(4).trimStart();
-		if (!ref.startsWith("refs/") || ref.includes("..") || ref.includes("\\") || seen.has(ref)) return undefined;
+		if (reftable && ref === "refs/heads/.invalid") return { stamp };
+		// Git's SYMREF_MAXDEPTH counts HEAD and the terminal ref (refs/refs-internal.h).
+		if (
+			seen.size >= 4 ||
+			seen.has(ref) ||
+			!ref.startsWith("refs/") ||
+			/\/\.|\/\/|\.\.|\.lock(?:\/|$)|[./]$|@\{|[\p{Cc}\s~^:?*[\]\\]/u.test(ref)
+		)
+			return undefined;
 		seen.add(ref);
-		text = undefined;
-		// Git decides which namespace is shared. Track both candidates rather than guessing.
-		for (const dir of dirs) {
-			const candidate = recordText(join(dir, ref));
-			if (candidate?.startsWith("ref:")) {
-				if (text !== undefined && text !== candidate) return undefined;
-				text = candidate;
+		// https://git-scm.com/docs/gitglossary#def_per_worktree_ref
+		const perWorktree = /^refs\/(?:bisect|rewritten|worktree)\//.test(ref);
+		text = recordText(join(perWorktree ? gitDir : commonGitDir, ref));
+		if (text === undefined) return { stamp, packedRef: packed && !reftable ? ref : undefined };
+	}
+	return { stamp, oid: reftable ? undefined : text };
+}
+
+function readHeadOid({ commonGitDir }: GitPaths, { oid, packedRef }: HeadState): string | undefined {
+	if (!oid && !packedRef) return;
+	// Check format on a cache miss only. Unknown extensions can change how refs are read.
+	const config = readFileSync(join(commonGitDir, "config"), "utf8");
+	let format = "sha1";
+	let extensions = false;
+	for (const raw of config.split("\n")) {
+		const line = raw.trim().toLowerCase();
+		if (!line || line.startsWith("#") || line.startsWith(";")) continue;
+		if (line.startsWith("[")) {
+			if (/^\[\s*include/.test(line)) return;
+			extensions = /^\[\s*extensions\s*\]/.test(line);
+		} else if (extensions) {
+			if (/^objectformat\s*=\s*sha256$/.test(line)) format = "sha256";
+			else if (!/^refstorage\s*=\s*files$/.test(line)) return;
+		} else if (/^repositoryformatversion\b/.test(line) && !/^repositoryformatversion\s*=\s*[01]$/.test(line)) return;
+	}
+	if (packedRef) {
+		const packed = readFileSync(join(commonGitDir, "packed-refs"), "utf8");
+		for (const line of packed.split("\n")) {
+			if (line.startsWith("#") || line.startsWith("^")) continue;
+			const separator = line.indexOf(" ");
+			if (separator > 0 && line.slice(separator + 1) === packedRef) {
+				oid = line.slice(0, separator);
+				break;
 			}
 		}
 	}
-	return stamp;
+	if (oid?.length === (format === "sha256" ? 64 : 40) && /^[\da-f]+$/i.test(oid)) return oid.toLowerCase();
 }
 
-/** Ask Git once per checkout state; share the in-flight query with concurrent source checks. */
+/** Share the answer, including an in-flight fallback Git query, until checkout state changes. */
 export function createGitHeadReader() {
 	const heads = new Map<string, { stamp: HeadStamp; head: Promise<string | undefined> }>();
 	return (dir: string): Promise<string | undefined> => {
 		let stamp: HeadStamp | undefined;
+		let oid: string | undefined;
 		try {
-			if (!process.env.GIT_DIR && !process.env.GIT_COMMON_DIR) {
+			if (process.env.GIT_DIR === undefined && process.env.GIT_COMMON_DIR === undefined) {
 				const paths = readGitPaths(dir);
-				if (paths) stamp = readHeadStamp(paths);
+				const state = paths && readHeadStamp(paths);
+				stamp = state?.stamp;
+				const cached = heads.get(dir);
+				if (
+					stamp &&
+					cached &&
+					stamp.length === cached.stamp.length &&
+					stamp.every((value, i) => value === cached.stamp[i])
+				)
+					return cached.head;
+				if (paths && state) oid = readHeadOid(paths, state);
 			}
 		} catch {
 			// An unreadable or unsupported layout still gets Git's answer, without caching.
+			stamp = undefined;
 		}
-		const cached = heads.get(dir);
-		if (
-			stamp &&
-			cached &&
-			stamp.length === cached.stamp.length &&
-			stamp.every((value, i) => value === cached.stamp[i])
-		)
-			return cached.head;
-		const head = queryGitHead(dir).catch(() => {
-			// An execution error is not a cached answer (and a newer query may already own this entry).
-			if (heads.get(dir)?.head === head) heads.delete(dir);
-			return undefined;
-		});
+		const head = oid
+			? Promise.resolve(oid)
+			: queryGitHead(dir).catch(() => {
+					// An execution error is not a cached answer (and a newer query may already own this entry).
+					if (heads.get(dir)?.head === head) heads.delete(dir);
+					return undefined;
+				});
 		if (stamp) heads.set(dir, { stamp, head });
 		else heads.delete(dir);
 		return head;

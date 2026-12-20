@@ -14,6 +14,7 @@
 
 ### Added
 
+- Filter [`message_update`](docs/extensions.md#message_start--message_update--message_end) by assistant event type and [`provider_stream_event`](docs/extensions.md#provider_stream_event) by provider ID. [`context_with_system`](docs/extensions.md#context_with_system) handlers can opt into a shared transcript with `{ readOnly: true }`.
 - [Steer an answer in progress](docs/usage.md#change-direction) with `Enter`, the SDK or RPC on GPT-6 Responses WebSockets through OpenAI API keys or Cloudflare AI Gateway.
 - [Switch Gemini 4 models](docs/models.md#select-a-model) on Interactions without resending matching stored history. If the connection drops, Pi [tries to recover the answer](docs/providers.md#google-gemini) before retrying.
 - Attach [PDFs and Office files](docs/usage.md#ask-about-documents) with `@file` or `read`. On supported Gemini models, `offset` and `limit` select pages or slides.

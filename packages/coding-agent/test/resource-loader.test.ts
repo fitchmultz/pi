@@ -35,6 +35,33 @@ describe("DefaultResourceLoader", () => {
 	});
 
 	describe("reload", () => {
+		it("shares canonical paths between package discovery and loading, then rechecks symlinks on reload", async () => {
+			const paths = ["one", "two"].map((name) => {
+				const path = join(agentDir, `${name}.md`);
+				writeFileSync(path, `---\nname: ${name}\ndescription: Example\n---\nExample.`);
+				return path;
+			});
+			const alias = join(agentDir, "alias.md");
+			symlinkSync(paths[0], alias);
+			const settingsManager = SettingsManager.inMemory({ skills: [alias, ...paths] });
+			const loader = new DefaultResourceLoader({ cwd, agentDir, settingsManager });
+			const realpath = vi.spyOn(fs, "realpathSync");
+			syncBuiltinESMExports();
+			try {
+				await loader.reload();
+				expect(loader.getSkills().skills.map((skill) => skill.filePath)).toEqual([alias, paths[1]]);
+				expect(realpath.mock.calls.filter(([p]) => p === alias)).toHaveLength(1);
+				rmSync(alias);
+				symlinkSync(paths[1], alias);
+				await loader.reload();
+				expect(loader.getSkills().skills.map((skill) => skill.filePath)).toEqual([alias, paths[0]]);
+				expect(realpath.mock.calls.filter(([p]) => p === alias)).toHaveLength(2);
+			} finally {
+				realpath.mockRestore();
+				syncBuiltinESMExports();
+			}
+		});
+
 		it("keeps both package roots when equivalent resource overrides reorder keys", async () => {
 			const settings = SettingsManager.inMemory({ packages: ["./shared"] }, { projectTrusted: true });
 			settings.setProjectPackages([{ source: "./local", extensions: ["**/*.ts"] }]);
@@ -204,23 +231,30 @@ describe("DefaultResourceLoader", () => {
 		});
 
 		// #11088
-		it("should warn once about a failing install when project trust is resolved", async () => {
-			vi.stubEnv("PI_OFFLINE", "");
-			const loader = new DefaultResourceLoader({
-				cwd,
-				agentDir,
-				settingsManager: SettingsManager.inMemory({
-					packages: ["npm:broken-package"],
-					npmCommand: [process.execPath, "-e", "process.exit(1)"],
-				}),
-			});
+		it.each([false, true])(
+			"warns once about a failing install when project trust is resolved (bare: %s)",
+			async (bare) => {
+				vi.stubEnv("PI_OFFLINE", "");
+				const loader = new DefaultResourceLoader({
+					noExtensions: bare,
+					noSkills: bare,
+					noPromptTemplates: bare,
+					noThemes: bare,
+					cwd,
+					agentDir,
+					settingsManager: SettingsManager.inMemory({
+						packages: ["npm:broken-package"],
+						npmCommand: [process.execPath, "-e", "process.exit(1)"],
+					}),
+				});
 
-			await loader.reload({ resolveProjectTrust: async () => false });
+				await loader.reload({ resolveProjectTrust: async () => false });
 
-			const warnings = loader.getExtensions().warnings ?? [];
-			expect(warnings).toHaveLength(1);
-			expect(warnings[0].path).toBe("npm:broken-package");
-		});
+				const warnings = loader.getExtensions().warnings ?? [];
+				expect(warnings).toHaveLength(1);
+				expect(warnings[0].path).toBe("npm:broken-package");
+			},
+		);
 
 		it("should fail when an extension package manifest cannot be parsed", async () => {
 			const packageRoot = join(tempDir, "invalid-extension-package");
