@@ -21,6 +21,8 @@ export interface ModelsStoreEntry {
 
 export interface ModelsStoreOperationOptions {
 	signal?: AbortSignal;
+	/** @internal Identity of one multi-provider restore, never reused for network refreshes. */
+	readBatch?: object;
 }
 
 /** Persistent model catalogs keyed by provider ID. */

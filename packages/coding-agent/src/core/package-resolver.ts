@@ -10,14 +10,7 @@ import { CONFIG_DIR_NAME } from "../config.ts";
 import { spawnProcessSync } from "../utils/child-process.ts";
 import { isOfflineModeEnabled } from "../utils/env-flags.ts";
 import { type GitSource, parseGitUrl } from "../utils/git.ts";
-import {
-	canonicalizePath,
-	getPathComparisonKey,
-	isLocalPath,
-	normalizePath,
-	pathsEqual,
-	resolvePath,
-} from "../utils/paths.ts";
+import { getPathComparisonKey, isLocalPath, normalizePath, pathsEqual, resolvePath } from "../utils/paths.ts";
 import { stripBom } from "../utils/text.ts";
 import { loadPackageManager } from "./package-manager.lazy.ts";
 import {
@@ -29,7 +22,7 @@ import {
 } from "./pi-manifest.ts";
 import { addIgnoreRules, type IgnoreMatcher, toPosixPath } from "./resource-ignore.ts";
 import type { PackageSource, SettingsManager } from "./settings-manager.ts";
-import { BUILTIN_PATH_PREFIX, getResourcePathKey, isSyntheticPath } from "./source-info.ts";
+import { BUILTIN_PATH_PREFIX, isSyntheticPath, ResourcePathCache } from "./source-info.ts";
 export function getEnv(): NodeJS.ProcessEnv {
 	if (process.platform !== "linux" || Object.keys(process.env).length > 0) {
 		return process.env;
@@ -232,6 +225,7 @@ export function getPackageIdentity(source: string, resolveLocalPath?: (path: str
 }
 
 interface ResourceAccumulator {
+	paths: ResourcePathCache;
 	extensions: Map<string, { metadata: PathMetadata; enabled: boolean }>;
 	skills: Map<string, { metadata: PathMetadata; enabled: boolean }>;
 	prompts: Map<string, { metadata: PathMetadata; enabled: boolean }>;
@@ -681,16 +675,18 @@ function isPathInside(parent: string, child: string): boolean {
 	);
 }
 
-function resolvePackageChangelogPath(packageRoot: string, manifest: PiManifest | null): string | undefined {
+function resolvePackageChangelogPath(
+	packageRoot: string,
+	manifest: PiManifest | null,
+	paths: ResourcePathCache,
+): string | undefined {
 	const changelogPath = manifest?.changelogPath ?? "CHANGELOG.md";
 	if (!changelogPath) return undefined;
 
 	const resolvedPath = resolve(packageRoot, changelogPath);
 	if (!existsSync(resolvedPath)) return undefined;
 
-	const canonicalPackageRoot = canonicalizePath(packageRoot);
-	const canonicalChangelogPath = canonicalizePath(resolvedPath);
-	if (!isPathInside(canonicalPackageRoot, canonicalChangelogPath)) return undefined;
+	if (!isPathInside(paths.key(packageRoot), paths.key(resolvedPath))) return undefined;
 
 	try {
 		return statSync(resolvedPath).isFile() ? resolvedPath : undefined;
@@ -919,8 +915,11 @@ export class PackageResolver {
 		}
 	}
 
-	async resolve(onMissing?: (source: string) => Promise<MissingSourceAction>): Promise<ResolvedPaths> {
-		const accumulator = this.createAccumulator();
+	async resolve(
+		onMissing?: (source: string) => Promise<MissingSourceAction>,
+		paths = new ResourcePathCache(),
+	): Promise<ResolvedPaths> {
+		const accumulator = this.createAccumulator(paths);
 		const { global: globalSettings, project: projectSettings } = this.settingsManager.getResourceSettings();
 
 		// Collect all packages with scope (project first so cwd resources win collisions)
@@ -992,8 +991,9 @@ export class PackageResolver {
 	async resolveExtensionSources(
 		sources: string[],
 		options?: { local?: boolean; temporary?: boolean },
+		paths = new ResourcePathCache(),
 	): Promise<ResolvedPaths> {
-		const accumulator = this.createAccumulator();
+		const accumulator = this.createAccumulator(paths);
 		const scope: SourceScope = options?.temporary ? "temporary" : options?.local ? "project" : "user";
 		// `-e builtin:<name>` loads a built-in extension; the resource loader reports unknown names.
 		for (const source of sources.filter((source) => source.startsWith(BUILTIN_PATH_PREFIX))) {
@@ -1402,7 +1402,7 @@ export class PackageResolver {
 		metadata: PathMetadata,
 		manifest = readPiManifest(join(packageRoot, "package.json")),
 	): boolean {
-		const changelogPath = resolvePackageChangelogPath(packageRoot, manifest);
+		const changelogPath = resolvePackageChangelogPath(packageRoot, manifest, accumulator.paths);
 		if (changelogPath) {
 			metadata.changelogPath = changelogPath;
 		} else {
@@ -1816,8 +1816,9 @@ export class PackageResolver {
 		}
 	}
 
-	private createAccumulator(): ResourceAccumulator {
+	private createAccumulator(paths: ResourcePathCache): ResourceAccumulator {
 		return {
+			paths,
 			extensions: new Map(),
 			skills: new Map(),
 			prompts: new Map(),
@@ -1838,7 +1839,7 @@ export class PackageResolver {
 
 			const seen = new Set<string>();
 			return resolved.filter((entry) => {
-				const pathKey = getResourcePathKey(entry.path);
+				const pathKey = accumulator.paths.key(entry.path);
 				if (seen.has(pathKey)) return false;
 				seen.add(pathKey);
 				return true;

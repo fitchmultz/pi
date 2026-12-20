@@ -63,6 +63,7 @@ export type {
 	ContextEventResult,
 	ContextUsage,
 	ContextWithSystemEvent,
+	ContextWithSystemSubscriptionOptions,
 	CustomEntryDraft,
 	CustomMessageEntryDraft,
 	CustomToolCallEvent,
@@ -133,6 +134,7 @@ export type {
 	MessageRenderOptions,
 	MessageStartEvent,
 	MessageUpdateEvent,
+	MessageUpdateSubscriptionOptions,
 	ModelSelectEvent,
 	ModelSelectSource,
 	NormalizedBuildSystemPromptOptions,
@@ -148,6 +150,7 @@ export type {
 	ProviderConfig,
 	ProviderModelConfig,
 	ProviderStreamEvent,
+	ProviderStreamEventSubscriptionOptions,
 	ReadToolCallEvent,
 	ReadToolResultEvent,
 	// Commands

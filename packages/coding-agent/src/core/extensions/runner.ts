@@ -33,7 +33,7 @@ import { type Theme, theme } from "../theme/theme.ts";
 import { allowsModelCaller, allowsToolCaller } from "../tool-callers.ts";
 import type { VirtualModelDefinition } from "../virtual-models.ts";
 import type { WorkingSessionReadiness, WorkingSessionSaveEvent } from "../working-session.ts";
-import { isContextProjection } from "./loader.ts";
+import { getStreamFilter, isContextProjection } from "./loader.ts";
 import { settledHandler } from "./settled-handler.ts";
 import type {
 	AgentBeforeSettleEvent,
@@ -468,6 +468,8 @@ const noOpUIContext: ExtensionUIContext = {
 export class ExtensionRunner {
 	private readonly extensionUIContexts = new WeakMap<ExtensionUIContext, Map<Extension, ExtensionUIContext>>();
 	private readonly handlerCounts = new Map<string, number>();
+	// A missing filter means at least one subscription receives every value.
+	private readonly streamFilters = new Map<string, Set<string>>();
 	private extensions: Extension[];
 	private runtime: ExtensionRuntime;
 	private uiContext: ExtensionUIContext;
@@ -540,10 +542,14 @@ export class ExtensionRunner {
 				}
 			}
 		}
+		this.updateStreamFilter("message_update");
+		this.updateStreamFilter("provider_stream_event");
 		this.runtime.onHandlersChanged = (eventType, delta) => {
 			const next = (this.handlerCounts.get(eventType) ?? 0) + delta;
 			if (next > 0) this.handlerCounts.set(eventType, next);
 			else this.handlerCounts.delete(eventType);
+			if (eventType === "message_update" || eventType === "provider_stream_event")
+				this.updateStreamFilter(eventType);
 		};
 		// A handler still running when its session is replaced must not report into the replacement's UI.
 		this.runtime.reportError = (error) => {
@@ -1042,8 +1048,27 @@ export class ExtensionRunner {
 		);
 	}
 
-	hasHandlers(eventType: string): boolean {
-		return (this.handlerCounts.get(eventType) ?? 0) > 0;
+	private updateStreamFilter(eventType: string): void {
+		this.streamFilters.delete(eventType);
+		if (!this.handlerCounts.has(eventType)) return;
+		const values = new Set<string>();
+		for (const extension of this.extensions) {
+			const handlers = extension.handlers.get(eventType);
+			if (!handlers) continue;
+			for (const handler of handlers) {
+				const filter = getStreamFilter(handler);
+				if (!filter) return;
+				for (const value of filter) values.add(value);
+			}
+		}
+		this.streamFilters.set(eventType, values);
+	}
+
+	hasHandlers(eventType: string, streamValue?: string): boolean {
+		return (
+			this.handlerCounts.has(eventType) &&
+			(streamValue === undefined || (this.streamFilters.get(eventType)?.has(streamValue) ?? true))
+		);
 	}
 
 	/** Check current subscriptions: an extension may add or remove a hook during a response. */
@@ -1702,7 +1727,13 @@ export class ExtensionRunner {
 		event: TEvent,
 		requestModel?: Model<Api>,
 	): Promise<RunnerEmitResult<TEvent>> {
-		if (!this.hasHandlers(event.type)) {
+		const streamValue =
+			event.type === "message_update"
+				? event.assistantMessageEvent.type
+				: event.type === "provider_stream_event"
+					? event.provider
+					: undefined;
+		if (!this.hasHandlers(event.type, streamValue)) {
 			return undefined as RunnerEmitResult<TEvent>;
 		}
 		const ctx = this.createContext(undefined, requestModel);
@@ -1711,6 +1742,7 @@ export class ExtensionRunner {
 
 		for (const { ext, handlers } of snapshotEventHandlers(this.extensions, event.type)) {
 			for (const handler of handlers) {
+				if (streamValue !== undefined && getStreamFilter(handler)?.has(streamValue) === false) continue;
 				if (event.type === "session_start" && this.uiSignal.aborted) {
 					return result as RunnerEmitResult<TEvent>;
 				}

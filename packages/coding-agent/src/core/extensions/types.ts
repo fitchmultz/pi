@@ -1062,6 +1062,23 @@ export interface ContextWithSystemEvent {
 	messages: AgentMessage[];
 }
 
+export interface MessageUpdateSubscriptionOptions {
+	assistantMessageEventTypes?: readonly AssistantMessageEvent["type"][];
+}
+
+export interface ProviderStreamEventSubscriptionOptions {
+	providers?: readonly string[];
+}
+
+export interface ContextWithSystemSubscriptionOptions {
+	/**
+	 * Opt into a shared, uncloned transcript view. A read-only handler must never mutate
+	 * `event.messages` or any reachable object in place; to change the request transcript,
+	 * return `{ messages }` built with copy-on-write / fresh arrays and modified entries.
+	 */
+	readOnly?: boolean;
+}
+
 /** Fired before a provider request is sent. Can replace the payload. */
 export interface BeforeProviderRequestEvent {
 	type: "before_provider_request";
@@ -1845,7 +1862,11 @@ export interface ExtensionAPI {
 	): () => void;
 	on(event: "session_tree", handler: ExtensionHandler<SessionTreeEvent>): () => void;
 	on(event: "context", handler: ExtensionHandler<ContextEvent, ContextEventResult>): () => void;
-	on(event: "context_with_system", handler: ExtensionHandler<ContextWithSystemEvent, ContextEventResult>): () => void;
+	on(
+		event: "context_with_system",
+		handler: ExtensionHandler<ContextWithSystemEvent, ContextEventResult>,
+		options?: ContextWithSystemSubscriptionOptions,
+	): () => void;
 	on(
 		event: "cache_warming_decision",
 		handler: ExtensionHandler<CacheWarmingDecisionEvent, CacheWarmingDecisionEventResult>,
@@ -1856,7 +1877,11 @@ export interface ExtensionAPI {
 	): () => void;
 	on(event: "before_provider_headers", handler: ExtensionHandler<BeforeProviderHeadersEvent>): () => void;
 	on(event: "after_provider_response", handler: ExtensionHandler<AfterProviderResponseEvent>): () => void;
-	on(event: "provider_stream_event", handler: ExtensionHandler<ProviderStreamEvent>): () => void;
+	on(
+		event: "provider_stream_event",
+		handler: ExtensionHandler<ProviderStreamEvent>,
+		options?: ProviderStreamEventSubscriptionOptions,
+	): () => void;
 	on(
 		event: "before_agent_start",
 		handler: ExtensionHandler<BeforeAgentStartEvent, BeforeAgentStartEventResult>,
@@ -1873,7 +1898,11 @@ export interface ExtensionAPI {
 	on(event: "turn_start", handler: ExtensionHandler<TurnStartEvent>): () => void;
 	on(event: "turn_end", handler: ExtensionHandler<TurnEndEvent, TurnEndEventResult>): () => void;
 	on(event: "message_start", handler: ExtensionHandler<MessageStartEvent>): () => void;
-	on(event: "message_update", handler: ExtensionHandler<MessageUpdateEvent>): () => void;
+	on(
+		event: "message_update",
+		handler: ExtensionHandler<MessageUpdateEvent>,
+		options?: MessageUpdateSubscriptionOptions,
+	): () => void;
 	on(event: "message_end", handler: ExtensionHandler<MessageEndEvent, MessageEndEventResult>): () => void;
 	on(event: "tool_execution_start", handler: ExtensionHandler<ToolExecutionStartEvent>): () => void;
 	on(event: "tool_execution_update", handler: ExtensionHandler<ToolExecutionUpdateEvent>): () => void;

@@ -41,6 +41,7 @@ import {
 	PackageResolver,
 	type PathMetadata,
 	type ProgressCallback,
+	type ResolvedPaths,
 	type ResolvedResource,
 } from "./package-resolver.ts";
 import type { PromptTemplate } from "./prompt-templates.ts";
@@ -48,13 +49,14 @@ import { loadPromptTemplates } from "./prompt-templates.ts";
 import { isExternalChangeWorkingDirSourceInfo } from "./session-cwd.ts";
 import { SettingsManager } from "./settings-manager.ts";
 import type { Skill } from "./skills.ts";
-import { isMcpSkillsPath, loadSkills, ResourcePathCache } from "./skills.ts";
+import { isMcpSkillsPath, loadSkills } from "./skills.ts";
 import {
 	BUILTIN_PATH_PREFIX,
 	createSourceInfo,
 	getResourcePathKey,
 	getSyntheticPathSource,
 	isSyntheticPath,
+	ResourcePathCache,
 	type SourceInfo,
 } from "./source-info.ts";
 import { resetTimings } from "./timings.ts";
@@ -739,12 +741,12 @@ export class DefaultResourceLoader implements ResourceLoader {
 		}
 	}
 
-	async loadProjectTrustExtensions(): Promise<LoadExtensionsResult> {
+	async loadProjectTrustExtensions(paths = new ResourcePathCache()): Promise<LoadExtensionsResult> {
 		// Force untrusted project settings for the bootstrap pass. This keeps project-local
 		// extensions/packages out while still loading user/global and temporary CLI extensions.
 		this.settingsManager.setProjectTrusted(false);
 		await this.settingsManager.reload();
-		return this.loadCurrentExtensionSet({ includeInlineFactories: true });
+		return this.loadCurrentExtensionSet(paths);
 	}
 
 	/** Only the unmodified default loader can prepare an isolated replacement. */
@@ -837,9 +839,10 @@ export class DefaultResourceLoader implements ResourceLoader {
 			clearExtensionCache();
 		}
 
+		const paths = new ResourcePathCache();
 		let preTrustExtensions: LoadExtensionsResult | undefined;
 		if (options?.resolveProjectTrust && !saved) {
-			preTrustExtensions = await this.loadProjectTrustExtensions();
+			preTrustExtensions = await this.loadProjectTrustExtensions(paths);
 			const projectTrusted = await options.resolveProjectTrust({ extensionsResult: preTrustExtensions });
 			this.settingsManager.setProjectTrusted(projectTrusted);
 		}
@@ -847,10 +850,7 @@ export class DefaultResourceLoader implements ResourceLoader {
 		// reload() preserves SettingsManager.projectTrusted and reloads settings for that trust state.
 		await this.settingsManager.reload();
 		if (saved) this.settingsManager.restoreWorkingSession(saved.settings, saved.settingsLayers);
-		const resolvedPaths = await this.packageManager.resolve();
-		const cliExtensionPaths = await this.packageManager.resolveExtensionSources(this.additionalExtensionPaths, {
-			temporary: true,
-		});
+		const { resolvedPaths, cliExtensionPaths } = await this.resolveResources(paths);
 		const installWarnings = collectPackageInstallWarnings(
 			resolvedPaths.installFailures,
 			cliExtensionPaths.installFailures,
@@ -880,7 +880,6 @@ export class DefaultResourceLoader implements ResourceLoader {
 		const enabledPrompts = getEnabledPaths(resolvedPaths.prompts);
 		const enabledThemes = getEnabledPaths(resolvedPaths.themes);
 
-		const paths = new ResourcePathCache();
 		const enabledSkills = enabledSkillResources.map((resource) => this.mapSkillPath(resource, metadataByPath, paths));
 
 		// Add CLI paths metadata
@@ -1021,25 +1020,36 @@ export class DefaultResourceLoader implements ResourceLoader {
 		this.loaded = true;
 	}
 
-	private async loadCurrentExtensionSet(options: { includeInlineFactories: boolean }): Promise<LoadExtensionsResult> {
-		const resolvedPaths = await this.packageManager.resolve();
-		const cliExtensionPaths = await this.packageManager.resolveExtensionSources(this.additionalExtensionPaths, {
-			temporary: true,
-		});
+	private async resolveResources(
+		paths: ResourcePathCache,
+	): Promise<{ resolvedPaths: ResolvedPaths; cliExtensionPaths: ResolvedPaths }> {
+		const resolvedPaths = await this.packageManager.resolve(undefined, paths);
+		const cliExtensionPaths = await this.packageManager.resolveExtensionSources(
+			this.additionalExtensionPaths,
+			{ temporary: true },
+			paths,
+		);
+		return { resolvedPaths, cliExtensionPaths };
+	}
+
+	private async loadCurrentExtensionSet(paths: ResourcePathCache): Promise<LoadExtensionsResult> {
+		const { resolvedPaths, cliExtensionPaths } = await this.resolveResources(paths);
 		const enabledExtensions = resolvedPaths.extensions.filter((r) => r.enabled).map((r) => r.path);
 		const cliEnabledExtensions = cliExtensionPaths.extensions.filter((r) => r.enabled).map((r) => r.path);
 		const deferExternalChangeWorkingDir =
 			(this.builtinExtensions.has("change-working-dir") &&
 				!this.disabledBuiltinExtensions.has("change-working-dir")) ||
-			(options.includeInlineFactories && this.extensionFactories.some(isInlineChangeWorkingDir));
+			this.extensionFactories.some(isInlineChangeWorkingDir);
 		// Built-in extensions wait for the final pass: project settings can disable them, and a loaded
 		// extension cannot be unloaded. External `pi-change-working-dir` waits alongside it so an active
 		// built-in replacement never collides with a preloaded event-bus responder during rollout.
-		const paths = (
-			this.noExtensions ? cliEnabledExtensions : this.mergePaths(cliEnabledExtensions, enabledExtensions)
+		const enabled = (
+			this.noExtensions ? cliEnabledExtensions : this.mergePaths(cliEnabledExtensions, enabledExtensions, paths)
 		).filter((path) => !path.startsWith(BUILTIN_PATH_PREFIX));
 		const resources = [...resolvedPaths.extensions, ...cliExtensionPaths.extensions];
-		const extensionPaths = deferExternalChangeWorkingDir ? omitStandaloneChangeWorkingDir(paths, resources) : paths;
+		const extensionPaths = deferExternalChangeWorkingDir
+			? omitStandaloneChangeWorkingDir(enabled, resources, paths)
+			: enabled;
 		const metadataByPath = new Map(resources.map(({ path, metadata }) => [path, metadata]));
 		const packageWarnings = collectExtensionPackageWarnings(extensionPaths, metadataByPath);
 		const installWarnings = collectPackageInstallWarnings(
@@ -1052,10 +1062,6 @@ export class DefaultResourceLoader implements ResourceLoader {
 			this.rememberImports(paths, settingsMetadata),
 		);
 		mergeExtensionWarnings(extensionsResult, [...installWarnings, ...packageWarnings]);
-		if (!options.includeInlineFactories) {
-			return extensionsResult;
-		}
-
 		const inlineExtensions = await this.loadExtensionFactories(extensionsResult.runtime);
 		extensionsResult.extensions.push(...inlineExtensions.extensions);
 		extensionsResult.errors.push(...inlineExtensions.errors);

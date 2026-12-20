@@ -34,13 +34,11 @@ import { time } from "../timings.ts";
 import type { ModelRouteRequest, VirtualModelDefinition } from "../virtual-models.ts";
 import { settledHandler } from "./settled-handler.ts";
 import type {
-	ContextEventResult,
-	ContextWithSystemEvent,
+	ContextWithSystemSubscriptionOptions,
 	EntryRenderer,
 	Extension,
 	ExtensionAPI,
 	ExtensionFactory,
-	ExtensionHandler,
 	ExtensionRuntime,
 	ExtensionVirtualModel,
 	LoadExtensionsResult,
@@ -49,8 +47,10 @@ import type {
 	MarkdownTransformer,
 	MarkdownTransformerOptions,
 	MessageRenderer,
+	MessageUpdateSubscriptionOptions,
 	PendingNamespace,
 	ProviderConfig,
+	ProviderStreamEventSubscriptionOptions,
 	RegisteredCommand,
 	ToolDefinition,
 	ToolNamespace,
@@ -559,15 +559,11 @@ function getAliases(): Record<string, string> {
 
 type HandlerFn = (...args: unknown[]) => Promise<unknown>;
 
-const contextProjections = new WeakSet<object>();
+const contextProjections = new WeakSet<HandlerFn>();
+const streamFilters = new WeakMap<HandlerFn, ReadonlySet<string>>();
 
-/** Internal built-ins only: never mutate or retain the transcript or anything reached through it. */
-export function registerContextProjection(
-	pi: ExtensionAPI,
-	handler: ExtensionHandler<ContextWithSystemEvent, ContextEventResult>,
-): void {
-	contextProjections.add(handler);
-	pi.on("context_with_system", handler);
+export function getStreamFilter(handler: HandlerFn): ReadonlySet<string> | undefined {
+	return streamFilters.get(handler);
 }
 
 export function isContextProjection(handler: HandlerFn): boolean {
@@ -752,10 +748,23 @@ function createExtensionAPI(
 
 	const api = {
 		// Registration methods - write to extension
-		on(event: string, handler: HandlerFn): () => void {
+		on(
+			event: string,
+			handler: HandlerFn,
+			options?: ContextWithSystemSubscriptionOptions &
+				MessageUpdateSubscriptionOptions &
+				ProviderStreamEventSubscriptionOptions,
+		): () => void {
 			assertActive();
 			const registeredHandler: HandlerFn = (...args) => handler(...args);
-			if (event === "context_with_system" && isContextProjection(handler)) contextProjections.add(registeredHandler);
+			if (event === "context_with_system" && options?.readOnly === true) contextProjections.add(registeredHandler);
+			const filter =
+				event === "message_update"
+					? options?.assistantMessageEventTypes
+					: event === "provider_stream_event"
+						? options?.providers
+						: undefined;
+			if (filter?.length) streamFilters.set(registeredHandler, new Set(filter));
 			const list = extension.handlers.get(event) ?? [];
 			list.push(registeredHandler);
 			extension.handlers.set(event, list);

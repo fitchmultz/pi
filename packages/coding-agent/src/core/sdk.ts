@@ -648,7 +648,7 @@ export async function createAgentSessionWithDiagnostics(
 			sessionRef.current?.notifyPromptProgress(progress);
 		}
 		const runner = extensionRunnerRef.current;
-		if (!runner?.hasHandlers("provider_stream_event")) return;
+		if (!runner?.hasHandlers("provider_stream_event", model.provider)) return;
 		await runner.emit(
 			{ data, type: "provider_stream_event", provider: model.provider, api: model.api, model: model.id },
 			model,

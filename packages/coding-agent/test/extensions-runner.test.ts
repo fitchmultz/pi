@@ -18,6 +18,7 @@ import {
 import { ExtensionRunner, emitProjectTrustEvent } from "../src/core/extensions/runner.ts";
 import type {
 	ExtensionActions,
+	ExtensionAPI,
 	ExtensionContextActions,
 	ExtensionFactory,
 	ExtensionUIContext,
@@ -29,6 +30,7 @@ import type { ModelRegistry } from "../src/core/model-registry.ts";
 import type { ScopedModel } from "../src/core/model-resolver.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
 import { buildSystemPrompt } from "../src/core/system-prompt.ts";
+import { assistantMsg } from "./utilities.ts";
 
 describe("ExtensionRunner", () => {
 	let tempDir: string;
@@ -599,6 +601,46 @@ describe("ExtensionRunner", () => {
 			expect(ctx.mode).toBe("tui");
 			expect(ctx.hasUI).toBe(true);
 		});
+	});
+
+	it("shares read-only projections and isolates mixed subscriptions, even for the same callback", async () => {
+		const runtime = createExtensionRuntime();
+		let api!: ExtensionAPI;
+		const extension = await loadExtensionFromFactory(
+			(pi) => {
+				api = pi;
+			},
+			tempDir,
+			createEventBus(),
+			runtime,
+		);
+		const runner = new ExtensionRunner([extension], runtime, tempDir, sessionManager, modelRegistry);
+		const message = { role: "user" as const, content: "original", timestamp: 0 };
+		const messages = [message];
+		const receipts = new Map([[message, message]]);
+		const observe = vi.fn();
+		api.on("context_with_system", observe, { readOnly: true });
+		const replacement = [{ ...message, content: "replacement" }];
+		api.on("context_with_system", () => ({ messages: replacement }), { readOnly: true });
+		const clone = vi.spyOn(globalThis, "structuredClone");
+		try {
+			expect(await runner.emitContext(messages, receipts)).toBe(replacement);
+			expect(observe.mock.calls[0][0].messages).toBe(messages);
+			expect(receipts.get(message)).toBe(message);
+			expect(clone.mock.calls.some(([value]) => value === messages)).toBe(false);
+			expect(message.content).toBe("original");
+			for (const phase of ["context_with_system", "context"] as const) {
+				const off = phase === "context" ? api.on("context", observe) : api.on("context_with_system", observe);
+				await runner.emitContext(messages, receipts);
+				expect(receipts.get(message)).not.toBe(message);
+				expect(receipts.get(message)).toEqual(message);
+				off();
+			}
+			await runner.emitContext(messages, receipts);
+			expect(receipts.get(message)).toBe(message);
+		} finally {
+			clone.mockRestore();
+		}
 	});
 
 	it("returns the original transcript without constructing context or cloning when no transforms exist", async () => {
@@ -1587,6 +1629,54 @@ describe("ExtensionRunner", () => {
 	});
 
 	describe("emit fast path", () => {
+		it("filters streaming subscriptions before building context and honors live changes", async () => {
+			const runtime = createExtensionRuntime();
+			let api!: ExtensionAPI;
+			const selected = vi.fn();
+			const extension = await loadExtensionFromFactory(
+				(pi) => {
+					api = pi;
+					pi.on("message_update", selected, { assistantMessageEventTypes: ["text_start"] });
+					pi.on("provider_stream_event", selected, { providers: ["anthropic"] });
+				},
+				tempDir,
+				createEventBus(),
+				runtime,
+			);
+			const runner = new ExtensionRunner([extension], runtime, tempDir, sessionManager, modelRegistry);
+			const create = vi.spyOn(runner, "createContext");
+			const message = assistantMsg("hi");
+			const delta = {
+				type: "message_update",
+				message,
+				assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "hi", partial: message },
+			} as const;
+			const start = {
+				...delta,
+				assistantMessageEvent: { type: "text_start", contentIndex: 0, partial: message },
+			} as const;
+			const openai = {
+				type: "provider_stream_event",
+				provider: "openai",
+				api: "openai-responses",
+				model: "test",
+				data: {},
+			} as const;
+			const anthropic = { ...openai, provider: "anthropic", api: "anthropic-messages" } as const;
+			await runner.emit(delta);
+			await runner.emit(openai);
+			expect(create).not.toHaveBeenCalled();
+			const all = vi.fn();
+			const off = api.on("message_update", all);
+			api.on("provider_stream_event", all, { providers: [] });
+			for (const event of [start, delta, openai, anthropic]) await runner.emit(event);
+			expect(selected.mock.calls.map(([event]) => event)).toEqual([start, anthropic]);
+			expect(all.mock.calls.map(([event]) => event)).toEqual([start, delta, openai, anthropic]);
+			off();
+			expect(runner.hasHandlers("message_update", "text_delta")).toBe(false);
+			expect(runner.hasHandlers("message_update", "text_start")).toBe(true);
+		});
+
 		it("short-circuits emit() without allocating ExtensionContext when no handlers listen, and tracks dynamic pi.on()/unsubscribe", async () => {
 			let received = 0;
 			const extCode = `

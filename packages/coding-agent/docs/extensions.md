@@ -817,6 +817,8 @@ Fired for message lifecycle updates.
 - `message_update` fires for assistant streaming updates.
 - `message_end` handlers can return `{ message }` to replace the finalized message. The replacement must keep the same `role`.
 
+In Fitch Pi, pass `{ assistantMessageEventTypes: ["toolcall_start", "toolcall_end"] }` as the third argument to `pi.on("message_update", handler, options)` to receive only those `event.assistantMessageEvent.type` values. Omitting the list or passing `[]` receives every update. Pi skips extension context creation when no subscription matches.
+
 ```typescript
 pi.on("message_start", async (event, ctx) => {
   // event.message
@@ -910,6 +912,8 @@ pi.on("context", async (event, ctx) => {
 
 Fired before each LLM call, after every `context` handler has run and Pi has restored the prompt and tool state. `event.messages` is the full transcript, including the leading system message and any mid-conversation prompt or tool patches (see [Session Format](session-format.md#sessionmessageentry)). The returned messages are sent as they are: this hook owns the prompt and tool declarations for the request.
 
+In Fitch Pi, `pi.on("context_with_system", handler, { readOnly: true })` opts into a shared transcript. Never mutate `event.messages` or anything reachable from it, even after the handler returns. To change the request, return `{ messages }` with a new array and copies of any entries or nested objects you change. Unchanged entries can be reused. Pi skips the deep copy only when every `context_with_system` listener opts in and there are no `context` listeners.
+
 ```typescript
 import { getCurrentSystemMessage } from "@earendil-works/pi-ai";
 
@@ -981,6 +985,8 @@ Coverage depends on provider and transport. Some providers report empty headers 
 #### provider_stream_event
 
 Fired for each parsed provider stream event before Pi normalizes it. Notification-only and not persisted.
+
+In Fitch Pi, `pi.on("provider_stream_event", handler, { providers: ["anthropic"] })` receives only events whose `event.provider` exactly matches a listed provider ID. Omitting the list or passing `[]` receives every provider.
 
 ```typescript
 pi.on("provider_stream_event", (event, ctx) => {

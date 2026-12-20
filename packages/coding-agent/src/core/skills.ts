@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, type Stats, statSync } from "fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "fs";
 import ignore from "ignore";
 import { basename, dirname, join, relative, resolve } from "path";
 import { CONFIG_DIR_NAME, getAgentDir } from "../config.ts";
@@ -6,7 +6,7 @@ import { parseFrontmatter } from "../utils/frontmatter.ts";
 import { isPathWithin, resolvePath } from "../utils/paths.ts";
 import type { ResourceDiagnostic } from "./diagnostics.ts";
 import { addIgnoreRules, type IgnoreMatcher, toPosixPath } from "./resource-ignore.ts";
-import { createSyntheticSourceInfo, getResourcePathKey, type SourceInfo } from "./source-info.ts";
+import { createSyntheticSourceInfo, ResourcePathCache, type SourceInfo } from "./source-info.ts";
 
 /** Max name length per spec */
 const MAX_NAME_LENGTH = 64;
@@ -404,33 +404,6 @@ export function formatSkillsForPrompt(skills: Skill[], fileReadTool: "read" | "b
 	lines.push("</available_skills>");
 
 	return lines.join("\n");
-}
-
-/** One discovery pass. A later reload must see changed symlinks and newly installed files. */
-export class ResourcePathCache {
-	private readonly keys = new Map<string, string>();
-	private readonly stats = new Map<string, Stats | undefined>();
-
-	key(path: string): string {
-		let key = this.keys.get(path);
-		if (key === undefined) {
-			key = getResourcePathKey(path);
-			this.keys.set(path, key);
-		}
-		return key;
-	}
-
-	stat(path: string): Stats | undefined {
-		if (!this.stats.has(path)) {
-			try {
-				this.stats.set(path, statSync(path, { throwIfNoEntry: false }));
-			} catch {
-				// Match existsSync for inaccessible paths and non-directory ancestors.
-				this.stats.set(path, undefined);
-			}
-		}
-		return this.stats.get(path);
-	}
 }
 
 export function isMcpSkillsPath(agentDir: string, targetPath: string, paths = new ResourcePathCache()): boolean {

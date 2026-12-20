@@ -1,5 +1,14 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	symlinkSync,
+	utimesSync,
+	writeFileSync,
+} from "node:fs";
 import fsp from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
@@ -54,7 +63,7 @@ async function expectCurrentHead(path: string): Promise<void> {
 	expect(await describeLoadedSource({ kind: "package", path })).toEqual({ commit: git(path, "rev-parse", "HEAD") });
 }
 
-/** Check twice: exactly one Git lookup for each new state, none for the repeat. */
+/** Check twice: count subprocesses independently of the Git oracle. */
 async function expectCachedHead(path: string, calls: number): Promise<void> {
 	await expectCurrentHead(path);
 	await expectCurrentHead(path);
@@ -63,41 +72,41 @@ async function expectCachedHead(path: string, calls: number): Promise<void> {
 
 it("refreshes Git's answer when a loose ref changes or only packed-refs changes", async () => {
 	init();
-	await expectCachedHead(repo, 1);
+	await expectCachedHead(repo, 0);
 	git(repo, "commit", "--allow-empty", "-m", "second");
-	await expectCachedHead(repo, 2);
+	await expectCachedHead(repo, 0);
 	git(repo, "pack-refs", "--all");
-	await expectCachedHead(repo, 3);
+	await expectCachedHead(repo, 0);
 	git(repo, "update-ref", "refs/heads/main", "HEAD^");
 	git(repo, "pack-refs", "--all");
-	await expectCachedHead(repo, 4);
+	await expectCachedHead(repo, 0);
 	const nested = join(repo, "nested");
 	mkdirSync(nested);
 	expect(await describeLoadedSource({ kind: "package", path: nested })).toEqual({});
-	expectGitCalls(4);
+	expectGitCalls(0);
 });
 
 it.each(["sha1", "sha256"])("refreshes a detached %s HEAD", async (format) => {
 	init(`--object-format=${format}`);
 	git(repo, "commit", "--allow-empty", "-m", "second");
 	git(repo, "switch", "--detach");
-	await expectCachedHead(repo, 1);
+	await expectCachedHead(repo, 0);
 	git(repo, "switch", "--detach", "HEAD^");
-	await expectCachedHead(repo, 2);
+	await expectCachedHead(repo, 0);
 });
 
 it("reads linked worktree branches and worktree-private refs from their respective directories", async () => {
 	init();
 	const linked = join(root, "linked");
 	git(repo, "worktree", "add", "-b", "linked", linked);
-	await expectCachedHead(linked, 1);
+	await expectCachedHead(linked, 0);
 	git(linked, "commit", "--allow-empty", "-m", "second");
-	await expectCachedHead(linked, 2);
+	await expectCachedHead(linked, 0);
 	git(linked, "update-ref", "refs/worktree/current", "HEAD^");
 	git(linked, "symbolic-ref", "HEAD", "refs/worktree/current");
-	await expectCachedHead(linked, 3);
+	await expectCachedHead(linked, 0);
 	git(linked, "update-ref", "refs/worktree/current", "refs/heads/linked");
-	await expectCachedHead(linked, 4);
+	await expectCachedHead(linked, 0);
 });
 
 it("resolves a submodule's relative gitfile", async () => {
@@ -106,7 +115,7 @@ it("resolves a submodule's relative gitfile", async () => {
 	git(root, "init", parent);
 	git(parent, "-c", "protocol.file.allow=always", "submodule", "add", repo, "module");
 	expect(readFileSync(join(parent, "module", ".git"), "utf8")).toMatch(/^gitdir: \.\./);
-	await expectCachedHead(join(parent, "module"), 1);
+	await expectCachedHead(join(parent, "module"), 0);
 });
 
 it("tracks both a symbolic ref's target and changes to the symbolic ref itself", async () => {
@@ -114,11 +123,38 @@ it("tracks both a symbolic ref's target and changes to the symbolic ref itself",
 	git(repo, "branch", "original");
 	git(repo, "symbolic-ref", "refs/heads/alias", "refs/heads/main");
 	git(repo, "symbolic-ref", "HEAD", "refs/heads/alias");
-	await expectCachedHead(repo, 1);
+	await expectCachedHead(repo, 0);
 	git(repo, "commit", "--allow-empty", "-m", "second");
-	await expectCachedHead(repo, 2);
+	await expectCachedHead(repo, 0);
 	git(repo, "symbolic-ref", "refs/heads/alias", "refs/heads/original");
-	await expectCachedHead(repo, 3);
+	await expectCachedHead(repo, 0);
+});
+
+it.each(["GIT_DIR", "GIT_COMMON_DIR"])("asks Git when %s overrides the checkout", async (name) => {
+	init();
+	const other = join(root, "other");
+	git(root, "clone", repo, other);
+	git(other, "commit", "--allow-empty", "-m", "override");
+	vi.stubEnv(name, join(other, ".git"));
+	await expectCurrentHead(repo);
+	expectGitCalls(1);
+});
+
+it("leaves symlinks and malformed loose refs to Git rather than reading a packed predecessor", async () => {
+	init();
+	git(repo, "pack-refs", "--all");
+	git(repo, "switch", "-c", "newer");
+	git(repo, "commit", "--allow-empty", "-m", "second");
+	git(repo, "symbolic-ref", "HEAD", "refs/heads/main");
+	const main = join(repo, ".git", "refs", "heads", "main");
+	symlinkSync("newer", main);
+	await expectCurrentHead(repo);
+	expectGitCalls(1);
+	rmSync(main);
+	writeFileSync(main, "z".repeat(40));
+	expect(() => git(repo, "rev-parse", "HEAD")).toThrow();
+	expect(await describeLoadedSource({ kind: "package", path: repo })).toEqual({});
+	expectGitCalls(2);
 });
 
 it("caches an unborn branch until its first commit", async () => {
@@ -128,7 +164,7 @@ it("caches an unborn branch until its first commit", async () => {
 	expect(await describeLoadedSource({ kind: "package", path: repo })).toEqual({});
 	expectGitCalls(1);
 	git(repo, "commit", "--allow-empty", "-m", "first on branch");
-	await expectCachedHead(repo, 2);
+	await expectCachedHead(repo, 1);
 });
 
 it.each(["cycle", "traversal"])("does not cache a %s", async (layout) => {
@@ -149,12 +185,12 @@ it.each(["cycle", "traversal"])("does not cache a %s", async (layout) => {
 
 it("leaves an unsupported ref storage format to Git, even with a readable loose branch", async () => {
 	init();
-	await expectCachedHead(repo, 1);
+	await expectCachedHead(repo, 0);
 	git(repo, "config", "core.repositoryFormatVersion", "1");
 	git(repo, "config", "extensions.refStorage", "unknown");
 	expect(() => git(repo, "rev-parse", "HEAD")).toThrow();
 	expect(await describeLoadedSource({ kind: "package", path: repo })).toEqual({});
-	expectGitCalls(2);
+	expectGitCalls(1);
 });
 
 it("reuses Git's reftable HEAD until the common or worktree table list changes", async ({ skip }) => {
@@ -180,14 +216,15 @@ it("reuses Git's reftable HEAD until the common or worktree table list changes",
 	expectGitCalls(4);
 });
 
-it("starts Git HEAD queries during primeLoadedSources and reuses them in importRemembered", async () => {
+it("starts fallback Git queries during primeLoadedSources and reuses them in importRemembered", async () => {
 	init();
+	git(repo, "symbolic-ref", "HEAD", "refs/heads/unborn");
 	const source = { kind: "package" as const, path: repo };
 	primeLoadedSources([source, source]);
 	await vi.waitFor(() => expectGitCalls(1));
 	const loaded = await importRemembered(source, async () => "ok");
 	expect(loaded).toBe("ok");
-	await expectCurrentHead(repo);
+	expect(await describeLoadedSource(source)).toEqual({});
 	expectGitCalls(1);
 });
 
@@ -226,7 +263,7 @@ it.each(["startup", "project switch"])("primes pre-trust packages and rechecks c
 	expect(errors).toEqual([]);
 	expect(extensions.map((extension) => extension.path)).toEqual([join(repo, "index.ts"), join(second, "index.ts")]);
 	expect(await findStaleSources(extensions)).toEqual([]);
-	expectGitCalls(3);
+	expectGitCalls(0);
 });
 
 it("skips re-hashing unchanged extension files on repeated findStaleSources checks and detects edits", async () => {
