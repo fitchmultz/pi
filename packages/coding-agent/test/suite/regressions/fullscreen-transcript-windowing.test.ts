@@ -4,7 +4,7 @@ import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { VirtualTerminal } from "../../../../tui/test/virtual-terminal.ts";
 import type { AgentSessionRuntime } from "../../../src/core/agent-session-runtime.ts";
 import * as cacheStats from "../../../src/core/cache-stats.ts";
-import { SessionManager } from "../../../src/core/session-manager.ts";
+import { type SessionEntry, SessionManager } from "../../../src/core/session-manager.ts";
 import type { Settings } from "../../../src/core/settings-manager.ts";
 import type { ChatContainer } from "../../../src/modes/interactive/components/activity.ts";
 import { InteractiveMode } from "../../../src/modes/interactive/interactive-mode.ts";
@@ -99,6 +99,7 @@ async function openInteractiveSession(
 		chatContainer: ChatContainer;
 		renderer: InteractiveMode["renderer"];
 		transcriptScrollView: ScrollView;
+		transcriptIndex: { unitOffsets: WeakMap<SessionEntry, number>; omitted: ReadonlySet<string> };
 		rebuildChatFromMessages(): void;
 		defaultEditor: Editor;
 		switchTuiMode(mode: "regular" | "fullscreen"): boolean;
@@ -288,6 +289,57 @@ describe("fullscreen progressive transcript hydration", () => {
 		expect(cards).toBe(1);
 		expect(scansBeforeCard).toBe(0);
 		expect(misses).toHaveBeenCalledTimes(1);
+	});
+
+	test("indexes deferred parallel calls and discarded retries without reading historical payloads", async () => {
+		const seed = await harnessWith();
+		const sm = SessionManager.create(seed.tempDir);
+		const text = "archived reply ".repeat(400);
+		sm.appendMessage(fauxAssistantMessage(text));
+		const calls = ["first", "last", "failed"].map((id) => fauxToolCall("bash", { command: `echo ${id}` }, { id }));
+		const result = (id: string) =>
+			sm.appendMessage({
+				role: "toolResult",
+				toolName: "bash",
+				toolCallId: id,
+				content: [{ type: "text", text: `${id} output` }],
+				isError: false,
+				timestamp: 1,
+			});
+		sm.appendMessage(fauxAssistantMessage([{ type: "text", text }, ...calls.slice(0, 2)], { stopReason: "toolUse" }));
+		const first = result("first");
+		sm.appendCustomEntry("progress", "between results");
+		const last = result("last");
+		const failed = sm.appendMessage(
+			fauxAssistantMessage([{ type: "text", text }, calls[2]!], { stopReason: "error" }),
+		);
+		const discarded = result("failed");
+		sm.appendContextEdit(failed, null);
+		sm.appendContextEdit(discarded, null);
+		sm.appendCompaction("summary", null, 100);
+		for (let i = 0; i < 50; i++) sm.appendMessage(fauxAssistantMessage(`recent ${i}`));
+		const file = sm.getSessionFile()!;
+		// Every deferred content read opens its journal line and replaces the getter with a data property.
+		const deferred = (entries: SessionEntry[]) =>
+			entries.filter(
+				(e) =>
+					e.type === "message" &&
+					e.message.role === "assistant" &&
+					Object.getOwnPropertyDescriptor(e.message, "content")?.get,
+			);
+		const { harness, internals, terminal, chatText } = await openInteractiveSession(file, "fullscreen");
+		const entries = harness.session.sessionManager.getBranch({ images: "defer" });
+		const { unitOffsets, omitted } = internals.transcriptIndex;
+		expect(unitOffsets.get(entries.find((e) => e.id === first)!)).toBe(1);
+		expect(unitOffsets.get(entries.find((e) => e.id === last)!)).toBe(3);
+		expect(omitted.has(failed)).toBe(true);
+		expect(omitted.has(discarded)).toBe(true);
+		expect(deferred(entries)).toHaveLength(3);
+		terminal.sendInput(SCROLL_TO_TOP);
+		await terminal.waitForRender(internals.renderer);
+		expect(deferred(entries).map((entry) => entry.id)).toEqual([failed]);
+		expect(chatText()).toContain("last output");
+		expect(chatText()).not.toContain("failed output");
 	});
 
 	test("keeps a registered card at the page cut with the call and its saved result", async () => {

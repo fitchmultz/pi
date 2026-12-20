@@ -4,6 +4,22 @@ Offline source-owner benchmark harness (`scripts/performance/run.mjs`) and froze
 
 ## Key measured deltas
 
+### Session resume (2026-12-20)
+
+Alternating fresh Node 26.15.1 processes on Apple M5 Max, comparing unbundled builds of `db2f97230a` and the resume changes. Times are medians in milliseconds (min–max). The input was an isolated copy of 9,088 journals (44.6 GB), with warm summary indexes and parent paths in the indexes rebased to the copy.
+
+| Work timed | Pairs | Before | After |
+| --- | ---: | ---: | ---: |
+| Tab to the final threaded All list and first render of those rows | 5 | 8,841.4 (8,340.8–10,500.2) | 263.2 (226.0–292.7) |
+| Full-text search in one 609-journal directory, including file reads | 5 | 774.5 (742.3–829.6) | 516.3 (497.9–538.0) |
+| Open, project context and index a 266-prompt branch | 7 | 1,288.8 (1,157.9–1,386.6) | 870.8 (822.2–914.5) |
+| Paged transcript indexing alone on that branch | 7 | 435.2 (380.7–498.7) | 23.2 (21.6–26.3) |
+| Open, project context and index a 5.1 GB inline-image journal | 7 | 1,479.6 (1,339.4–1,668.7) | 1,350.1 (1,190.9–1,644.0) |
+| Validate 100 × 12 MiB of base64 with varying alignment | 7 | 124.7 (117.0–148.5) | 99.8 (97.5–123.5) |
+
+- Drive `SessionSelectorComponent` with `SessionManager.listAllSummaries`, then compare all flattened IDs, depths and connector flags. The same 92 snapshots produced 93 → 2 nonempty list updates, with the first rows ready at 107.5 → 93.1 ms and all 9,087 rows identical. Type `fix` with `listAll` as the full-text loader on the directory subset: 63 → 12 list updates, same 47 initial and 556 final matches in the same final order. Full-text loading remains query-independent; raw line checks would miss escaped text, cross-message matches and metadata.
+- Use `SessionManager.open`, `buildSessionContext`, `getBranch({ images: "defer" })` and `indexTranscript(branch, true)`; exclude UI construction and painting. Compare all branch IDs, group offsets and omission flags. In separate instrumented runs, the index alone reopened the 58,336-entry journal 14,662 → 0 times (125,229,702 → 0 bytes) and the image journal 2,985 → 0 times. Both indexes matched. The image journal still has to be read in full; its total times overlap. The validator measurement isolates `isUnescapedPrintableAscii` after ten warmups, checking every return value.
+
 ### Runtime, TUI, Durable, MCP, and session compute multipliers (2026-12-19)
 
 Compared `4e33ad6644` against the optimized runtime, TUI, Durable, MCP, schema, and session paths on Apple M5 Max (18 cores, 128 GiB, Darwin 27.2.0 arm64, Node 26.15.1; 1-minute load median 14.92, range 4.24–44.83). Alternating fresh-process pairs reversed order between rounds without CPU profiling, recording 438 custom processes (23,580 timed operations, 0 errors, 12,105/12,105 SHA-256 or normalized payload witness matches) plus 50/50 verified official harness processes (280 SHA-256 proofs).

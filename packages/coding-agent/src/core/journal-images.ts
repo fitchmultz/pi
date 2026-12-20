@@ -436,14 +436,22 @@ function isUnescapedPrintableAscii(bytes: Buffer, start: number, end: number): b
 		const byte = bytes[pos++]!;
 		if (byte < 0x20 || byte >= 0x80) return false;
 	}
-	const words = (end - pos) >> 2;
+	// Round down to complete 16-byte groups; the byte loop handles the tail.
+	const words = ((end - pos) >>> 2) & ~3;
 	if (words > 0) {
 		const i32 = new Int32Array(bytes.buffer, bytes.byteOffset + pos, words);
-		for (let i = 0; i < words; i++) {
-			const word = i32[i]!;
-			if (((word | (word - 0x20202020)) & SWAR_NON_PRINTABLE_MASK) !== 0) return false;
+		// A high bit in any word or subtraction rejects the whole 16-byte group.
+		// Test the four independent lanes together to avoid branching on every word.
+		for (let i = 0; i < words; i += 4) {
+			const a = i32[i]!;
+			const b = i32[i + 1]!;
+			const c = i32[i + 2]!;
+			const d = i32[i + 3]!;
+			const high = a | b | c | d;
+			const low = (a - 0x20202020) | (b - 0x20202020) | (c - 0x20202020) | (d - 0x20202020);
+			if (((high | low) & SWAR_NON_PRINTABLE_MASK) !== 0) return false;
 		}
-		pos += words << 2;
+		pos += words * 4;
 	}
 	while (pos < end) {
 		const byte = bytes[pos++]!;
