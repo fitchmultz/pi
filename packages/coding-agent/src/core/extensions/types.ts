@@ -1062,6 +1062,11 @@ export interface ContextWithSystemEvent {
 	messages: AgentMessage[];
 }
 
+type DeepReadonly<T> = { readonly [K in keyof T]: DeepReadonly<T[K]> };
+
+/** Shared transcript view for copy-on-write `context_with_system` handlers. */
+export type ReadonlyContextWithSystemEvent = DeepReadonly<ContextWithSystemEvent>;
+
 export interface MessageUpdateSubscriptionOptions {
 	assistantMessageEventTypes?: readonly AssistantMessageEvent["type"][];
 }
@@ -1865,7 +1870,12 @@ export interface ExtensionAPI {
 	on(
 		event: "context_with_system",
 		handler: ExtensionHandler<ContextWithSystemEvent, ContextEventResult>,
-		options?: ContextWithSystemSubscriptionOptions,
+		options?: ContextWithSystemSubscriptionOptions & { readOnly?: false },
+	): () => void;
+	on(
+		event: "context_with_system",
+		handler: ExtensionHandler<ReadonlyContextWithSystemEvent, DeepReadonly<ContextEventResult>>,
+		options: ContextWithSystemSubscriptionOptions,
 	): () => void;
 	on(
 		event: "cache_warming_decision",

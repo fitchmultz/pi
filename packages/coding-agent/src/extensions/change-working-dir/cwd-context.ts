@@ -1,4 +1,4 @@
-import type { ContextWithSystemEvent, ExtensionAPI, ExtensionContext } from "../../core/extensions/types.ts";
+import type { ExtensionAPI, ExtensionContext, ReadonlyContextWithSystemEvent } from "../../core/extensions/types.ts";
 import type { SessionEntry } from "../../core/session-manager.ts";
 import { diffSystemPromptSections, type SystemPromptSections } from "../../core/system-prompt.ts";
 import { isRecord } from "./native-paths.ts";
@@ -11,7 +11,7 @@ interface Snapshot {
 	presentation: "full" | "delta";
 }
 
-type Messages = ContextWithSystemEvent["messages"];
+type Messages = ReadonlyContextWithSystemEvent["messages"];
 type DirectoryUpdate = Snapshot & { timestamp: number };
 type Presentation = "system" | "user";
 
@@ -172,7 +172,7 @@ function present(messages: Messages, carried: Carried, mode: Presentation, sessi
 	const [first, ...others] = head.filter((message) => message.role === "system");
 	const later = [...head.filter((message) => message.role !== "system"), ...messages.slice(head.length)];
 	const lead = first && leadingSystem(first, carried.start, sessionCwd);
-	const result: Messages = lead ? [lead] : [];
+	const result: Messages[number][] = lead ? [lead] : [];
 	// Diff only the directory sections, in the order the model sees them. A null patch
 	// explicitly tells the model a section was removed, even if it never existed.
 	let previous: SystemPromptSections = {};

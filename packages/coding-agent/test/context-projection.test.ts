@@ -42,6 +42,27 @@ it("shares untouched messages only while the built-in cwd projection runs alone"
 	expect(projected[1]).toBe(result);
 	expect(receipts.get(result)).toBe(result);
 
+	// Type-check forbidden writes without dispatching them against the live transcript.
+	api.on(
+		"context_with_system",
+		(event) => {
+			// @ts-expect-error A shared transcript cannot be shortened in place.
+			event.messages.pop();
+			const message = event.messages[1];
+			if (message.role === "toolResult") {
+				// @ts-expect-error The nested content array is also shared.
+				message.content[0] = { type: "text", text: "edited" };
+				const block = message.content[0];
+				// @ts-expect-error Content blocks cannot be edited in place either.
+				if (block.type === "text") block.text = "edited";
+			}
+		},
+		{ readOnly: true },
+	)();
+	const offCopy = api.on("context_with_system", (event) => ({ messages: [...event.messages] }), { readOnly: true });
+	expect((await project())[1]).toBe(result);
+	offCopy();
+
 	const off = api.on("context_with_system", (event) => {
 		const copy = event.messages[1];
 		if (copy.role !== "toolResult") throw new Error("expected result");

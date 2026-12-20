@@ -912,7 +912,7 @@ pi.on("context", async (event, ctx) => {
 
 Fired before each LLM call, after every `context` handler has run and Pi has restored the prompt and tool state. `event.messages` is the full transcript, including the leading system message and any mid-conversation prompt or tool patches (see [Session Format](session-format.md#sessionmessageentry)). The returned messages are sent as they are: this hook owns the prompt and tool declarations for the request.
 
-In Fitch Pi, `pi.on("context_with_system", handler, { readOnly: true })` opts into a shared transcript. Never mutate `event.messages` or anything reachable from it, even after the handler returns. To change the request, return `{ messages }` with a new array and copies of any entries or nested objects you change. Unchanged entries can be reused. Pi skips the deep copy only when every `context_with_system` listener opts in and there are no `context` listeners.
+In Fitch Pi, `pi.on("context_with_system", handler, { readOnly: true })` opts into a shared transcript. TypeScript infers `ReadonlyContextWithSystemEvent` for the callback. Never mutate `event.messages` or anything reachable from it, even after the handler returns. To change the request, return `{ messages }` with a new array and copies of any entries or nested objects you change. Unchanged entries can be reused. Pi skips the deep copy only when every `context_with_system` listener opts in and there are no `context` listeners.
 
 ```typescript
 import { getCurrentSystemMessage } from "@earendil-works/pi-ai";
