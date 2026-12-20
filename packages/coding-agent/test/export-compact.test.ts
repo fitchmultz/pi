@@ -8,6 +8,7 @@ import { parseArgs } from "../src/cli/args.ts";
 import { createAgentSessionRuntime } from "../src/core/agent-session-runtime.ts";
 import { createAgentSessionFromServices, createAgentSessionServices } from "../src/core/agent-session-services.ts";
 import { exportFromFile } from "../src/core/export-html/index.ts";
+import { batchJsonChunks } from "../src/core/session-archive.ts";
 import {
 	countExportStreamBytes,
 	exportSessionToDataFile,
@@ -441,7 +442,9 @@ describe("compact lossless session exports", () => {
 					? generateJsonSessionChunks({ header, entries, leafId: manager.getLeafId() })
 					: generateJsonlChunks([header, ...entries]);
 			const unbatched = [...chunks];
-			const maxSizeBytes = await countExportStreamBytes(unbatched, compression);
+			const unbatchedBytes = await countExportStreamBytes(unbatched, compression);
+			const maxSizeBytes = await countExportStreamBytes(batchJsonChunks(unbatched), compression);
+			expect(maxSizeBytes).toBeLessThanOrEqual(unbatchedBytes);
 			await exportSessionToDataFile(manager, output, { maxSizeBytes });
 			const compressed = readFileSync(output);
 			expect(compressed.byteLength).toBe(maxSizeBytes);
