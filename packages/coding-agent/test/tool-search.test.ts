@@ -23,6 +23,22 @@ function tool(name: string, description: string, properties: Record<string, unkn
 }
 
 describe("search index lifetime", () => {
+	it("tracks edits to documents sharing namespace text without changing their peers", () => {
+		const ranker = new Bm25Ranker();
+		const first = { name: "first", text: "harvest", namespaceName: "farm", namespaceText: "weather" };
+		const second = { ...first, name: "second" };
+		const hits = (query: string) => ranker.rank(query, [first, second], 2).map((match) => match.name);
+		expect(hits("weather")).toEqual(["first", "second"]);
+		first.namespaceText = "irrigation";
+		expect(hits("weather")).toEqual(["second"]);
+		first.namespaceName = "market";
+		expect(hits("+market harvest")).toEqual(["first"]);
+		first.text = "produce";
+		expect(hits("harvest")).toEqual(["second"]);
+		first.name = "renamed";
+		expect(hits("produce")).toEqual(["renamed"]);
+	});
+
 	it("shares both views across wrappers and invalidates changed tool and namespace fields", () => {
 		const entry = tool("fruit", "Harvest", { field: { type: "string", description: "orchards" } });
 		const namespace = { name: "farm", description: "irrigation", instructions: "weather" };

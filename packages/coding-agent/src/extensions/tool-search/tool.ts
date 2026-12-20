@@ -89,7 +89,6 @@ interface SearchEntry {
 	instructions?: string;
 	declarable: boolean;
 	doc: ToolSearchDocument;
-	indexed: IndexedDocument;
 	scoped?: ToolSearchDocument;
 }
 
@@ -124,10 +123,8 @@ function searchEntry(tool: SearchTool, namespace?: ToolNamespace): SearchEntry {
 		instructions: namespace?.instructions,
 		declarable: isMcpInputSchemaDeclarable(parameters),
 		doc,
-		indexed: indexDocument(doc),
 	};
 	searchEntries.set(parameters, entry);
-	indexes.set(doc, entry.indexed);
 	return entry;
 }
 
@@ -139,10 +136,7 @@ export function createToolSearchDocument(
 ): ToolSearchDocument {
 	const entry = searchEntry(tool, namespace);
 	if (!scoped) return entry.doc;
-	if (!entry.scoped) {
-		entry.scoped = { ...entry.doc, namespaceText: undefined };
-		indexes.set(entry.scoped, { ...entry.indexed, namespaceTerms: new Set() });
-	}
+	entry.scoped ??= { ...entry.doc, namespaceText: undefined };
 	return entry.scoped;
 }
 
@@ -227,8 +221,7 @@ function queryNames(query: string, words: readonly NameWord[]): Set<string> {
 }
 
 /** A document split into the fields the ranker weighs differently. */
-interface IndexedDocument {
-	name: string;
+interface IndexedDocument extends ToolSearchDocument {
 	suffixes: readonly string[];
 	/** Terms of the name, for example `mcp`, `app`, `thread`, `read` for `mcp__app__thread_read`. */
 	nameTerms: ReadonlySet<string>;
@@ -246,28 +239,68 @@ interface IndexedDocument {
 	textStems: ReadonlySet<string>;
 }
 
-function indexDocument(document: ToolSearchDocument): IndexedDocument {
-	const textCounts = new Map<string, number>();
-	for (const term of tokenize(document.text)) textCounts.set(term, (textCounts.get(term) ?? 0) + 1);
-	const segments = document.name.split("__");
-	const toolTerms = nameTerms(document.name);
-	const namespace = document.namespaceName ?? "";
-	const namespaceTerms = nameTerms(namespace);
-	return {
-		name: document.name,
-		suffixes: nameSuffixes(document.name),
-		nameTerms: new Set(toolTerms),
-		hasMcpNameTerm:
-			toolTerms.includes("mcp", document.name.startsWith("mcp__") ? 1 : 0) ||
-			namespaceTerms.includes("mcp", namespace.startsWith("mcp_") ? 1 : 0),
-		localNameTerms: [...new Set(tokenize(segments[segments.length - 1]))],
-		textCounts,
-		textLength: [...textCounts.values()].reduce((sum, count) => sum + count, 0),
-		namespaceNameTerms: new Set(namespaceTerms),
-		namespaceTerms: new Set(tokenize(document.namespaceText ?? "")),
-		nameStems: new Set([...toolTerms, ...namespaceTerms].map(relevanceStem)),
-		textStems: new Set([...textCounts.keys()].map(relevanceStem)),
+function indexDocuments(documents: readonly ToolSearchDocument[]): IndexedDocument[] {
+	// Share work across a cold catalog without retaining server instructions or schema words globally.
+	const namespaceNames = new Map<string, { terms: ReadonlySet<string>; hasMcp: boolean }>();
+	const namespaces = new Map<string, ReadonlySet<string>>();
+	const stems = new Map<string, string>();
+	const stem = (term: string) => {
+		let value = stems.get(term);
+		if (value === undefined) {
+			value = relevanceStem(term);
+			stems.set(term, value);
+		}
+		return value;
 	};
+	return documents.map((document) => {
+		const { name, text, namespaceName = "", namespaceText = "" } = document;
+		const cached = indexes.get(document);
+		if (
+			cached &&
+			cached.name === name &&
+			cached.text === text &&
+			cached.namespaceName === namespaceName &&
+			cached.namespaceText === namespaceText
+		) {
+			return cached;
+		}
+		let namespace = namespaceNames.get(namespaceName);
+		if (!namespace) {
+			const terms = nameTerms(namespaceName);
+			namespace = {
+				terms: new Set(terms),
+				hasMcp: terms.includes("mcp", namespaceName.startsWith("mcp_") ? 1 : 0),
+			};
+			namespaceNames.set(namespaceName, namespace);
+		}
+		let namespaceTerms = namespaces.get(namespaceText);
+		if (!namespaceTerms) {
+			namespaceTerms = new Set(tokenize(namespaceText));
+			namespaces.set(namespaceText, namespaceTerms);
+		}
+		const terms = tokenize(text);
+		const textCounts = new Map<string, number>();
+		for (const term of terms) textCounts.set(term, (textCounts.get(term) ?? 0) + 1);
+		const toolTerms = nameTerms(name);
+		const indexed = {
+			name,
+			text,
+			namespaceName,
+			namespaceText,
+			suffixes: nameSuffixes(name),
+			nameTerms: new Set(toolTerms),
+			hasMcpNameTerm: toolTerms.includes("mcp", name.startsWith("mcp__") ? 1 : 0) || namespace.hasMcp,
+			localNameTerms: [...new Set(tokenize(name.split("__").at(-1)!))],
+			textCounts,
+			textLength: terms.length,
+			namespaceNameTerms: namespace.terms,
+			namespaceTerms,
+			nameStems: new Set([...toolTerms, ...namespace.terms].map(stem)),
+			textStems: new Set([...textCounts.keys()].map(stem)),
+		};
+		indexes.set(document, indexed);
+		return indexed;
+	});
 }
 
 /** One Porter stem per lowercase ASCII word (plus `evalu` -> `eval`) for relevance matching. */
@@ -323,7 +356,7 @@ export class Bm25Ranker {
 		const names = nameWords(query);
 		const required = names.filter((word) => word.required);
 		if ((queryTerms.size === 0 && required.length === 0) || documents.length === 0 || limit <= 0) return [];
-		const indexed = documents.map((document) => indexes.get(document) ?? indexDocument(document));
+		const indexed = indexDocuments(documents);
 		const averageLength = indexed.reduce((sum, document) => sum + document.textLength, 0) / indexed.length || 1;
 		const idf = new Map(
 			[...queryTerms].map((term) => {

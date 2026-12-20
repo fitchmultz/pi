@@ -2,8 +2,9 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { getImageModel } from "../src/image-models.ts";
+import { getImageModel, getImageModels, getImageProviders } from "../src/image-models.ts";
 import { generateImages } from "../src/images.ts";
+import { IMAGE_MODELS } from "../src/models.generated.ts";
 import type { ImageContent, ImageModel, ImagesContext, ProviderImagesOptions } from "../src/types.ts";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -47,6 +48,14 @@ async function handleImageInput<TApi extends string>(model: ImageModel<TApi>, op
 	expect(response.stopReason, `Error: ${response.errorMessage}`).toBe("stop");
 	expect(response.output.some((item) => item.type === "image")).toBe(true);
 }
+
+it("lists nonempty image providers in catalog order after individual lookups", () => {
+	const expected = Object.entries(IMAGE_MODELS)
+		.filter(([, models]) => Object.keys(models).length > 0)
+		.map(([provider]) => provider);
+	expect(getImageModels("radius")).toEqual(Object.values(IMAGE_MODELS.radius));
+	expect(getImageProviders()).toEqual(expected);
+});
 
 describe("Images E2E Tests", () => {
 	describe.skipIf(!process.env.OPENROUTER_API_KEY)(

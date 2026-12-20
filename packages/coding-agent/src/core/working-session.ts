@@ -975,16 +975,21 @@ export class SessionLifecycle {
 	}
 }
 
+type SessionActivity = { foreground: boolean };
+
+// Node copies every AsyncLocalStorage key into new async frames. Share one immutable
+// stack; each gate's active set selects its own frames without retaining the gate.
+const activityStack = new AsyncLocalStorage<readonly SessionActivity[]>();
+
 /** Single native admission gate; no sleep policy or polling. */
 export class WorkingSessionGate {
-	private readonly context = new AsyncLocalStorage<Array<{ foreground: boolean }>>();
-	private readonly activity = new Set<{ foreground: boolean }>();
+	private readonly activity = new Set<SessionActivity>();
 	private held?: WorkingSessionReservation;
 	onIdle?: () => void;
 	lifecycle = new SessionLifecycle();
 
 	get inActivity(): boolean {
-		return this.context.getStore()?.some((activity) => this.activity.has(activity)) ?? false;
+		return activityStack.getStore()?.some((activity) => this.activity.has(activity)) ?? false;
 	}
 	get busy(): boolean {
 		return [...this.activity].some((activity) => !activity.foreground);
@@ -1027,7 +1032,7 @@ export class WorkingSessionGate {
 	tryBeginShutdown(): boolean {
 		const lifecycle = this.lifecycle;
 		if (!lifecycle.available || this.held || !lifecycle.isCurrent?.(this)) return false;
-		const caller = this.context.getStore();
+		const caller = activityStack.getStore();
 		for (const activity of this.activity) {
 			if (!caller?.includes(activity)) return false;
 		}
@@ -1069,7 +1074,7 @@ export class WorkingSessionGate {
 		};
 		const listener = lifetime && addAbortListener(lifetime, finish);
 		try {
-			return await this.context.run([...(this.context.getStore() ?? []), activity], action);
+			return await activityStack.run([...(activityStack.getStore() ?? []), activity], action);
 		} finally {
 			listener?.[Symbol.dispose]();
 			finish();
@@ -1086,7 +1091,7 @@ export class WorkingSessionGate {
 			queueMicrotask(() => this.onIdle?.());
 		};
 		try {
-			const result = this.context.run([...(this.context.getStore() ?? []), activity], action);
+			const result = activityStack.run([...(activityStack.getStore() ?? []), activity], action);
 			if (result instanceof Promise) void result.finally(finish);
 			else finish();
 		} catch (error) {
@@ -1096,7 +1101,7 @@ export class WorkingSessionGate {
 	}
 
 	foreground(): () => void {
-		const activities = this.context.getStore() ?? [];
+		const activities = activityStack.getStore()?.filter((activity) => this.activity.has(activity)) ?? [];
 		const previous = activities.map((activity) => activity.foreground);
 		for (const activity of activities) activity.foreground = true;
 		return () => {
@@ -1114,7 +1119,8 @@ export class WorkingSessionGate {
 		this.closeTurnAdmission();
 		const restore = this.foreground();
 		try {
-			return await this.context.exit(action);
+			const others = activityStack.getStore()?.filter((activity) => !this.activity.has(activity)) ?? [];
+			return await activityStack.run(others, action);
 		} finally {
 			restore();
 		}

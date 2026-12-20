@@ -8,6 +8,7 @@ import { type ImageResizeOptions, resizeImage } from "../utils/image-resize.ts";
 import { resolvePath } from "../utils/paths.ts";
 import {
 	base64EncodedByteLength,
+	batchJsonChunks,
 	compressExportBytes,
 	countExportStreamBytes,
 	decompressExportBytes,
@@ -536,9 +537,11 @@ export async function exportSessionToDataFile(
 		optimized.syncInlineBlocks();
 		const allEntries: readonly object[] =
 			trailing.length > 0 ? [...optimized.entries, ...trailing] : optimized.entries;
-		return target.format === "json"
-			? generateJsonSessionChunks({ header, entries: allEntries, leafId })
-			: generateJsonlChunks([header, ...allEntries]);
+		const chunks =
+			target.format === "json"
+				? generateJsonSessionChunks({ header, entries: allEntries, leafId })
+				: generateJsonlChunks([header, ...allEntries]);
+		return target.compression === "none" ? chunks : batchJsonChunks(chunks);
 	};
 
 	if (options?.maxSizeBytes !== undefined) {

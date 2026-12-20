@@ -311,6 +311,23 @@ export function resolveJsonSchemaStrictSampling(
 	return resolveStrictJsonSchema(tool, supportsStrictMode, isUnsupportedKeyword, options) ? true : undefined;
 }
 
+/** Resolve the wire flag and schema together, retaining the conversion used to decide strictness. */
+export function resolveJsonSchemaTool(
+	tool: Tool,
+	supportsStrictMode: boolean,
+	defaultStrict: boolean | null = false,
+): { parameters: Record<string, unknown>; strict: boolean | null } {
+	// A strict default still converts a "prefer" fallback. Only "require" wraps conversion failures.
+	if (defaultStrict && !requiresJsonSchemaStrictSampling(tool)) {
+		return { parameters: makeStrictJsonSchema(tool.parameters), strict: true };
+	}
+	const schema = resolveStrictJsonSchema(tool, supportsStrictMode);
+	return {
+		parameters: (schema ?? tool.parameters) as Record<string, unknown>,
+		strict: schema ? true : defaultStrict,
+	};
+}
+
 export function resolveGrammarConstrainedSampling(
 	tool: Tool,
 	supportsOpenAIGrammarTools: boolean,

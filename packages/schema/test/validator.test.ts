@@ -120,6 +120,23 @@ describe("values", () => {
 		).toBe(false);
 	});
 
+	it("compares primitive uniqueItems with strict equality in large arrays", () => {
+		const { check } = compile({ type: "array", uniqueItems: true });
+		const numbers = Array.from({ length: 4000 }, (_, i) => i);
+		expect(check([...numbers, "1", 1n, null, false, undefined, Number.NaN, Number.NaN])).toBe(true);
+		expect(check([...numbers, -0])).toBe(false);
+		expect(check([...numbers, 3456])).toBe(false);
+	});
+
+	it("compares nested values and byte views structurally among primitive uniqueItems", () => {
+		const { check } = compile({ type: "array", uniqueItems: true });
+		const items = [0, 1, "1", true, null, { a: [1], b: 2 }, [1], Uint8Array.of(1), new Int8Array([1])];
+		expect(check(items)).toBe(true);
+		for (const duplicate of [null, { b: 2, a: [1] }, [1], Uint8Array.of(1), new Int8Array([1])]) {
+			expect(check([...items, duplicate])).toBe(false);
+		}
+	});
+
 	it("checks properties named like Object.prototype members as own properties", () => {
 		const validator = compile({
 			type: "object",

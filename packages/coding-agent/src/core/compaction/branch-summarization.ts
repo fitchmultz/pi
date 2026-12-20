@@ -9,6 +9,7 @@ import type { AgentMessage, StreamFn, ThinkingLevel } from "@earendil-works/pi-a
 import type { RetryCallbacks, RetryPolicy } from "@earendil-works/pi-ai";
 import { contentText } from "@earendil-works/pi-ai";
 import type { Model, Usage } from "@earendil-works/pi-ai/compat";
+import { materializeJournalEntries, verifyJournalEntriesIntegrity } from "../journal-images.ts";
 import {
 	convertToLlm,
 	createBranchSummaryMessage,
@@ -129,35 +130,32 @@ export function collectEntriesForBranchSummary(
 		return { entries: [], commonAncestorId: null };
 	}
 
-	// Find common ancestor (deepest node that's on both paths)
-	const oldPath = new Set(session.getBranch(oldLeafId).map((e) => e.id));
+	const oldPath = session.getBranch(oldLeafId, { images: "defer" });
 	// getBranch(undefined) would return the current branch, so the root has an empty path.
-	const newLeafPath = newLeafId === null ? [] : session.getBranch(newLeafId);
-
-	// newLeafPath is root-first, so iterate backwards to find deepest common ancestor
-	let commonAncestorId: string | null = null;
-	for (let i = newLeafPath.length - 1; i >= 0; i--) {
-		if (oldPath.has(newLeafPath[i].id)) {
-			commonAncestorId = newLeafPath[i].id;
-			break;
-		}
+	const newPath = newLeafId === null ? [] : session.getBranch(newLeafId, { images: "defer" });
+	// Both paths are root-first and each entry has a single parent.
+	let shared = 0;
+	while (shared < oldPath.length && shared < newPath.length && oldPath[shared].id === newPath[shared].id) {
+		shared++;
 	}
+	const commonAncestorId = oldPath[shared - 1]?.id ?? null;
 
 	// Collect entries from old leaf back to common ancestor
 	const entries: SessionEntry[] = [];
 	let current: string | null = oldLeafId;
 
 	while (current && current !== commonAncestorId) {
-		const entry = session.getEntry(current);
+		const entry = session.getEntry(current, { images: "defer" });
 		if (!entry) break;
 		entries.push(entry);
 		current = entry.parentId;
 	}
 
-	// Reverse to get chronological order
-	entries.reverse();
-
-	return { entries, commonAncestorId };
+	// Preserve the original integrity checks in path order, checking the shared prefix only once.
+	verifyJournalEntriesIntegrity(oldPath.slice(0, shared));
+	const materialized = materializeJournalEntries(entries.reverse());
+	verifyJournalEntriesIntegrity(newPath.slice(shared));
+	return { entries: materialized, commonAncestorId };
 }
 
 // ============================================================================

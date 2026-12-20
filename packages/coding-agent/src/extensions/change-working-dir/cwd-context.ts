@@ -1,3 +1,4 @@
+import { registerContextProjection } from "../../core/extensions/loader.ts";
 import type { ContextWithSystemEvent, ExtensionAPI, ExtensionContext } from "../../core/extensions/types.ts";
 import type { SessionEntry } from "../../core/session-manager.ts";
 import { diffSystemPromptSections, type SystemPromptSections } from "../../core/system-prompt.ts";
@@ -288,7 +289,7 @@ export function registerCwdContext(
 		event.systemPromptOptions.sections.cwd = event.systemPromptOptions.cwd;
 	});
 
-	pi.on("context_with_system", (event, ctx) => {
+	registerContextProjection(pi, (event, ctx) => {
 		prefix = refreshPrefix(prefix, ctx);
 		return {
 			messages: present(event.messages, prefix.carried, presentationFor(ctx.model), ctx.cwd),

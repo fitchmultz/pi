@@ -74,9 +74,8 @@ import {
 	closeGrammarToolInputJson,
 	type GrammarToolInputJsonBuffer,
 	getGrammarToolInput,
-	getJsonSchemaToolParameters,
 	resolveGrammarConstrainedSampling,
-	resolveJsonSchemaStrictSampling,
+	resolveJsonSchemaTool,
 } from "./constrained-sampling.ts";
 import { withoutInheritedOpenAILongContextTier } from "./openai-catalog.ts";
 import { openAIFile } from "./openai-file.ts";
@@ -1097,15 +1096,14 @@ export function convertResponsesTools(tools: readonly Tool[], options?: ConvertR
 			continue;
 		}
 
-		const constrainedStrict = resolveJsonSchemaStrictSampling(tool, supportsStrictMode);
-		const strict = constrainedStrict ?? defaultStrict;
+		const { parameters, strict } = resolveJsonSchemaTool(tool, supportsStrictMode, defaultStrict);
 		const functionTool: Omit<Extract<OpenAITool, { type: "function" }>, "strict"> & {
 			strict?: Extract<OpenAITool, { type: "function" }>["strict"];
 		} = {
 			type: "function",
 			name: tool.name,
 			description: tool.description,
-			parameters: getJsonSchemaToolParameters(tool, strict === true) as Record<string, unknown>,
+			parameters,
 			...(options?.toolSearchResult ? { defer_loading: true } : {}),
 		};
 		if (supportsStrictMode) {

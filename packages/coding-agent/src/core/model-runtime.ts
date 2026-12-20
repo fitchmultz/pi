@@ -577,17 +577,23 @@ export class ModelRuntime implements Models {
 			if (error) authErrors.set(id, error);
 			else authErrors.delete(id);
 		}
-		const availableById = new Map(
-			available
-				.filter((model) => current.has(model.provider))
-				.map((model) => [`${model.provider}\0${model.id}`, model]),
-		);
+		const availableByProvider = new Map<string, Map<string, Model<Api>>>();
+		for (const model of available) {
+			if (!current.has(model.provider)) continue;
+			let models = availableByProvider.get(model.provider);
+			if (!models) {
+				models = new Map();
+				availableByProvider.set(model.provider, models);
+			}
+			models.set(model.id, model);
+		}
 		this.snapshot = {
 			available: this.rebuildAvailable((id) => {
 				if (!current.has(id)) return complete ? [] : undefined;
-				return this.models
-					.getModels(id)
-					.flatMap((model) => availableById.get(`${model.provider}\0${model.id}`) ?? []);
+				// Preserve catalog order without materializing catalogs for unconfigured providers.
+				const models = availableByProvider.get(id);
+				if (!models) return [];
+				return this.models.getModels(id).flatMap((model) => models.get(model.id) ?? []);
 			}),
 			configuredProviders,
 			storedProviders,

@@ -203,6 +203,21 @@ export function* generateJsonSessionChunks(payload: {
 	yield emit(`],"leafId":${JSON.stringify(payload.leafId)}}\n`);
 }
 
+/** Amortize async compressor writes without splitting records or joining an oversized JSONL line. */
+export function* batchJsonChunks(chunks: Iterable<string>): Generator<string> {
+	const batchChars = 128 * 1024;
+	let batch = "";
+	for (const chunk of chunks) {
+		if (batch && batch.length + chunk.length > batchChars) {
+			yield batch;
+			batch = "";
+		}
+		if (chunk.length >= batchChars) yield chunk;
+		else batch += chunk;
+	}
+	if (batch) yield batch;
+}
+
 /** Serialize an array of records as newline-delimited UTF-8 JSONL bytes without building one giant JS string. */
 export function encodeJsonlBytes(items: readonly object[]): Buffer<ArrayBuffer> {
 	const chunks: Buffer[] = [];

@@ -1,7 +1,13 @@
 import { Input } from "./components/input.ts";
 import { getKeybindings } from "./keybindings.ts";
 import type { Component, Focusable } from "./tui.ts";
-import { getGraphemeSegmenter, stripTerminalSequences, truncateToWidth, visibleWidth } from "./utils.ts";
+import {
+	getGraphemeSegmenter,
+	isPrintableAscii,
+	stripTerminalSequences,
+	truncateToWidth,
+	visibleWidth,
+} from "./utils.ts";
 
 const segmenter = getGraphemeSegmenter();
 
@@ -29,13 +35,15 @@ export interface AltScreenSearchMatch {
 	segments: AltScreenSearchSegment[];
 }
 
-const PRINTABLE_ASCII = /^[\x20-\x7e]*$/;
-
-function buildSearchCorpus(lines: readonly string[]): SearchCorpus {
+function buildSearchCorpus(lines: readonly string[], firstRow = 0, previous?: SearchCorpus): SearchCorpus {
 	const chunks: string[] = [];
-	const spans: SearchSourceSpan[] = [];
-	let textLength = 0;
-	let pendingSeparator = false;
+	const spans = previous?.spans ?? [];
+	while (spans.length && spans[spans.length - 1].row >= firstRow) spans.pop();
+	// A row ends with a pending separator only if there was text anywhere before the boundary.
+	// The separator itself isn't in the corpus until the next non-whitespace grapheme arrives.
+	const prefixLength = spans.at(-1)?.textEnd ?? 0;
+	let textLength = prefixLength;
+	let pendingSeparator = prefixLength > 0;
 
 	const appendSeparator = (): void => {
 		if (!pendingSeparator) return;
@@ -44,13 +52,13 @@ function buildSearchCorpus(lines: readonly string[]): SearchCorpus {
 		pendingSeparator = false;
 	};
 
-	for (let row = 0; row < lines.length; row++) {
+	for (let row = firstRow; row < lines.length; row++) {
 		const line = stripTerminalSequences(lines[row] ?? "");
 		let column = 0;
 
 		// Rendered transcripts are overwhelmingly ASCII. Index complete non-space
 		// runs at once instead of segmenting and allocating one mapping per cell.
-		if (PRINTABLE_ASCII.test(line)) {
+		if (isPrintableAscii(line)) {
 			let index = 0;
 			while (index < line.length) {
 				if (line.charCodeAt(index) === 0x20) {
@@ -102,7 +110,7 @@ function buildSearchCorpus(lines: readonly string[]): SearchCorpus {
 		if (textLength > 0) pendingSeparator = true;
 	}
 
-	return { text: chunks.join(""), spans };
+	return { text: (previous?.text.slice(0, prefixLength) ?? "") + chunks.join(""), spans };
 }
 
 function normalizeQuery(query: string): string {
@@ -152,25 +160,22 @@ export interface AltScreenSearchResult {
 	changed: boolean;
 }
 
-/** Cache the searchable corpus and matches while rendered transcript lines remain unchanged. */
+/** Reindex only the changed suffix, but search the whole corpus for matches spanning the boundary. */
 export class AltScreenSearchIndex {
-	private sourceLines: string[] | undefined;
+	private readonly sourceLines: string[] = [];
 	private corpus: SearchCorpus | undefined;
 	private normalizedQuery: string | undefined;
 	private matches: AltScreenSearchMatch[] = [];
 
 	search(lines: readonly string[], query: string): AltScreenSearchResult {
-		let sourceChanged = this.sourceLines?.length !== lines.length;
-		if (!sourceChanged && this.sourceLines) {
-			for (let index = 0; index < lines.length; index++) {
-				if (this.sourceLines[index] === lines[index]) continue;
-				sourceChanged = true;
-				break;
-			}
-		}
+		const commonLength = Math.min(this.sourceLines.length, lines.length);
+		let firstRow = 0;
+		while (firstRow < commonLength && this.sourceLines[firstRow] === lines[firstRow]) firstRow++;
+		const sourceChanged = firstRow !== lines.length || firstRow !== this.sourceLines.length;
 		if (sourceChanged || !this.corpus) {
-			this.sourceLines = Array.from(lines);
-			this.corpus = buildSearchCorpus(lines);
+			this.corpus = buildSearchCorpus(lines, firstRow, this.corpus);
+			for (let i = firstRow; i < lines.length; i++) this.sourceLines[i] = lines[i];
+			this.sourceLines.length = lines.length;
 		}
 
 		const normalizedQuery = normalizeQuery(query);

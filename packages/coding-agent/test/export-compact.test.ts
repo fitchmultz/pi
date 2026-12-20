@@ -3,12 +3,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createContext, runInContext } from "node:vm";
 import { gunzipSync, gzipSync, zstdDecompressSync } from "node:zlib";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { parseArgs } from "../src/cli/args.ts";
 import { createAgentSessionRuntime } from "../src/core/agent-session-runtime.ts";
 import { createAgentSessionFromServices, createAgentSessionServices } from "../src/core/agent-session-services.ts";
 import { exportFromFile } from "../src/core/export-html/index.ts";
+import { batchJsonChunks } from "../src/core/session-archive.ts";
 import {
+	countExportStreamBytes,
 	exportSessionToDataFile,
 	generateJsonlChunks,
 	generateJsonSessionChunks,
@@ -416,6 +418,43 @@ describe("compact lossless session exports", () => {
 			await runtime.dispose();
 		}
 	});
+
+	it.each(["json.gz", "json.zst", "jsonl.gz", "jsonl.zst"])(
+		"matches unbatched %s bytes and the exact compressed size limit across large and small records",
+		async (suffix) => {
+			const dir = mkdtempSync(join(tmpdir(), "pi-export-batches-"));
+			tempDirs.push(dir);
+			// Keep the regenerated export header identical to the original session header.
+			vi.useFakeTimers({ toFake: ["Date"] });
+			onTestFinished(() => {
+				vi.useRealTimers();
+			});
+			const manager = SessionManager.inMemory(dir);
+			for (let i = 0; i < 300; i++) {
+				manager.appendMessage({ role: "user", timestamp: i, content: "界🌍\n".repeat(i === 180 ? 40000 : 220) });
+			}
+			const output = join(dir, `out.${suffix}`);
+			const { compression, format } = parseExportTarget(output);
+			const header = manager.getHeader()!;
+			const entries = manager.getNormalizedBranch();
+			const chunks =
+				format === "json"
+					? generateJsonSessionChunks({ header, entries, leafId: manager.getLeafId() })
+					: generateJsonlChunks([header, ...entries]);
+			const unbatched = [...chunks];
+			const unbatchedBytes = await countExportStreamBytes(unbatched, compression);
+			const maxSizeBytes = await countExportStreamBytes(batchJsonChunks(unbatched), compression);
+			expect(maxSizeBytes).toBeLessThanOrEqual(unbatchedBytes);
+			await exportSessionToDataFile(manager, output, { maxSizeBytes });
+			const compressed = readFileSync(output);
+			expect(compressed.byteLength).toBe(maxSizeBytes);
+			const decoded = compression === "gzip" ? gunzipSync(compressed) : zstdDecompressSync(compressed);
+			expect(decoded.equals(Buffer.from(unbatched.join("")))).toBe(true);
+			await expect(exportSessionToDataFile(manager, output, { maxSizeBytes: maxSizeBytes - 1 })).rejects.toThrow(
+				"Cannot fit export within",
+			);
+		},
+	);
 
 	it("keeps lossless output under --max-size, shrinks largest images only when needed, and fails clearly when impossible", async () => {
 		initTheme("dark");

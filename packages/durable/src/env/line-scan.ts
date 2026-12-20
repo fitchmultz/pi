@@ -18,18 +18,15 @@ export class LineScanner {
 	readonly #endLine: number;
 	#position = 0;
 	#newlines = 0;
-	#lineStart = 0;
 	#start: number | undefined;
 	#end: number | undefined;
 	#firstLineEnd: number | undefined;
-	#lastLineStart: number | undefined;
+	#lastLineStart = 0;
 	#selectedBytes = 0;
 	#firstLineBytes = 0;
 	#selection: InstanceType<typeof TextDecoder> | undefined;
 	#firstLine: InstanceType<typeof TextDecoder> | undefined;
-	/** The first bytes, held until it is known whether they are a byte-order mark. */
-	#head: number[] | undefined = [];
-	#bom = false;
+	readonly #head = new Uint8Array(3);
 
 	/** `startLine` and `endLine` must be non-negative integers with `endLine > startLine`; `endLine` absent: to the end. */
 	constructor(startLine: number, endLine = Number.POSITIVE_INFINITY) {
@@ -44,46 +41,38 @@ export class LineScanner {
 	}
 
 	push(chunk: Uint8Array): void {
-		if (this.#head !== undefined) {
-			const take = Math.min(3 - this.#head.length, chunk.length);
-			this.#head.push(...chunk.subarray(0, take));
-			if (this.#head.length < 3) return;
-			this.#releaseHead();
-			chunk = chunk.subarray(take);
-		}
-		this.#process(chunk);
-	}
-
-	#releaseHead(): void {
-		const head = Uint8Array.from(this.#head ?? []);
-		this.#head = undefined;
-		this.#bom = startsWithBom(head);
-		this.#process(head);
-	}
-
-	#process(chunk: Uint8Array): void {
 		const base = this.#position;
-		let from = 0;
+		if (base < 3 && this.#startLine === 0) this.#head.set(chunk.subarray(0, 3 - base), base);
+		let line = this.#newlines;
 		for (let index = chunk.indexOf(NEWLINE); index !== -1; index = chunk.indexOf(NEWLINE, index + 1)) {
-			// The newline ends line `this.#newlines`. It belongs to the selection between selected lines only.
-			this.#feed(chunk, base, from, index);
-			const line = this.#newlines;
+			line++;
+			if (line < this.#startLine || line > this.#endLine) continue;
 			const position = base + index;
-			if (line === this.#startLine) this.#endFirstLine(position);
-			if (line === this.#endLine - 1) this.#endSelection(position);
-			this.#feed(chunk, base, index, index + 1);
-			from = index + 1;
-			this.#newlines++;
-			this.#lineStart = position + 1;
-			if (this.#newlines === this.#startLine) this.#begin(this.#lineStart);
-			if (this.#newlines === this.#endLine - 1) this.#lastLineStart = this.#lineStart;
+			if (line === this.#startLine) this.#begin(position + 1);
+			if (line === this.#startLine + 1) this.#firstLineEnd = position;
+			if (line === this.#endLine) this.#end = position;
+			else this.#lastLineStart = position + 1;
 		}
-		this.#feed(chunk, base, from, chunk.length);
+		this.#newlines = line;
 		this.#position += chunk.length;
+		if (this.#selection === undefined) return;
+
+		// Each range is contiguous: include internal newlines, exclude the terminating one. Flush at each
+		// boundary even when an incomplete sequence precedes the newline.
+		const from = Math.max(0, this.#start! - base);
+		if (this.#firstLine !== undefined) {
+			const bytes = chunk.subarray(from, (this.#firstLineEnd ?? this.#position) - base);
+			this.#firstLineBytes += decodedBytes(
+				this.#firstLine.decode(bytes, { stream: this.#firstLineEnd === undefined }),
+			);
+			if (this.#firstLineEnd !== undefined) this.#firstLine = undefined;
+		}
+		const bytes = chunk.subarray(from, (this.#end ?? this.#position) - base);
+		this.#selectedBytes += decodedBytes(this.#selection.decode(bytes, { stream: this.#end === undefined }));
+		if (this.#end !== undefined) this.#selection = undefined;
 	}
 
 	finish(): LineScan {
-		if (this.#head !== undefined) this.#releaseHead();
 		const size = this.#position;
 		if (this.#start === undefined) {
 			return {
@@ -96,50 +85,32 @@ export class LineScanner {
 				firstLineBytes: 0,
 			};
 		}
-		if (this.#firstLineEnd === undefined) this.#endFirstLine(size);
-		if (this.#end === undefined) this.#endSelection(size);
+		if (this.#firstLine !== undefined) {
+			this.#firstLineBytes += decodedBytes(this.#firstLine.decode());
+			this.#firstLine = undefined;
+			this.#firstLineEnd = size;
+		}
+		if (this.#selection !== undefined) {
+			this.#selectedBytes += decodedBytes(this.#selection.decode());
+			this.#selection = undefined;
+			this.#end = size;
+		}
+		// Both decoders retain U+FEFF. Whole-file decoding drops only the mark at file offset zero.
+		const bomBytes = this.#start === 0 && startsWithBom(this.#head) ? 3 : 0;
 		return {
 			newlines: this.#newlines,
 			start: this.#start,
 			end: this.#end ?? size,
 			firstLineEnd: this.#firstLineEnd ?? size,
-			// A selection that reaches past the last line ends with the last line.
-			lastLineStart: this.#lastLineStart ?? this.#lineStart,
-			selectedBytes: this.#selectedBytes,
-			firstLineBytes: this.#firstLineBytes,
+			lastLineStart: this.#lastLineStart,
+			selectedBytes: this.#selectedBytes - bomBytes,
+			firstLineBytes: this.#firstLineBytes - bomBytes,
 		};
 	}
 
 	#begin(start: number): void {
 		this.#start = start;
-		if (this.#startLine === this.#endLine - 1) this.#lastLineStart = start;
 		this.#selection = rangeDecoder();
 		this.#firstLine = rangeDecoder();
-	}
-
-	#endFirstLine(position: number): void {
-		this.#firstLineEnd = position;
-		if (this.#firstLine !== undefined) this.#firstLineBytes += decodedBytes(this.#firstLine.decode());
-		this.#firstLine = undefined;
-	}
-
-	#endSelection(position: number): void {
-		this.#end = position;
-		if (this.#selection !== undefined) this.#selectedBytes += decodedBytes(this.#selection.decode());
-		this.#selection = undefined;
-	}
-
-	/** Feed `chunk[from, to)`, which starts at file offset `base`, to the decoders of the ranges still open. */
-	#feed(chunk: Uint8Array, base: number, from: number, to: number): void {
-		// Decoding the whole file drops a leading byte-order mark.
-		if (this.#bom && base + from < 3) from = Math.min(to, 3 - base);
-		if (to <= from) return;
-		const bytes = chunk.subarray(from, to);
-		if (this.#selection !== undefined) {
-			this.#selectedBytes += decodedBytes(this.#selection.decode(bytes, { stream: true }));
-		}
-		if (this.#firstLine !== undefined) {
-			this.#firstLineBytes += decodedBytes(this.#firstLine.decode(bytes, { stream: true }));
-		}
 	}
 }

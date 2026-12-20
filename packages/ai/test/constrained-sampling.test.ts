@@ -1,6 +1,6 @@
 import type { ResponseStreamEvent } from "openai/resources/responses/responses.js";
 import { Type } from "typebox";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
 	appendGrammarToolInputJsonDelta,
 	closeGrammarToolInputJson,
@@ -89,6 +89,23 @@ function captureToolCallEvents(stream: AssistantMessageEventStream): {
 }
 
 describe("constrained tool sampling", () => {
+	it("reuses a single strict conversion and preserves the Responses default on fallback", () => {
+		const tool = makeTool({ constrainedSampling: { type: "json_schema", strict: "prefer" } });
+		const clone = vi.spyOn(globalThis, "structuredClone");
+		try {
+			const [converted] = convertResponsesTools([tool], { strict: null });
+			expect(converted).toMatchObject({ strict: true, parameters: { additionalProperties: false } });
+			expect(clone.mock.calls.filter(([schema]) => schema === tool.parameters)).toHaveLength(1);
+		} finally {
+			clone.mockRestore();
+		}
+		const unsupported = { ...tool, parameters: { type: "object", additionalProperties: true } };
+		expect(convertResponsesTools([unsupported], { strict: null })[0]).toMatchObject({ strict: null });
+		expect(() => convertResponsesTools([unsupported], { strict: true })).toThrow(
+			/^schema-valued or true additionalProperties is unsupported$/,
+		);
+	});
+
 	it("converts supported constraints and falls back when unsupported", () => {
 		expect(
 			convertResponsesTools([makeTool({ constrainedSampling: { type: "json_schema", strict: "prefer" } })])[0],

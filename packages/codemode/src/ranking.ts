@@ -151,7 +151,7 @@ function indexDocument(document: SearchDocument, namespaces: Map<string, Readonl
 	return indexed;
 }
 
-const wordSegmenter = new Intl.Segmenter(undefined, { granularity: "word" });
+let wordSegmenter: Intl.Segmenter | undefined;
 
 const STOP_WORDS: ReadonlySet<string> = new Set([
 	"a",
@@ -204,9 +204,9 @@ function unicodeWords(text: string): string[] {
 		.replace(/[^\p{L}\p{M}\p{N}]+/gu, " ");
 	// The segmenter costs about 15 times a split. Plain ASCII splits into the same words at spaces, so only other
 	// text, such as Chinese written without spaces, goes through it.
-	return /^[a-z0-9 ]*$/.test(normalized)
-		? normalized.split(" ")
-		: Array.from(wordSegmenter.segment(normalized), (segment) => (segment.isWordLike ? segment.segment : ""));
+	if (/^[a-z0-9 ]*$/.test(normalized)) return normalized.split(" ");
+	wordSegmenter ??= new Intl.Segmenter(undefined, { granularity: "word" });
+	return Array.from(wordSegmenter.segment(normalized), (segment) => (segment.isWordLike ? segment.segment : ""));
 }
 
 /** Naive singular form, so `issues` matches `issue` and `searches` matches `search`. */

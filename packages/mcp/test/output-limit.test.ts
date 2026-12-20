@@ -76,4 +76,42 @@ describe("limitMcpContent", () => {
 		expect(Buffer.byteLength(tail)).toBeLessThanOrEqual(MCP_OUTPUT_MAX_BYTES / 2);
 		expect(Array.from(head).length + Array.from(tail).length + Number(marker[1])).toBe(Array.from(text).length);
 	});
+
+	it("counts decoded code points and lines at every UTF-8 cut position", async () => {
+		const half = MCP_OUTPUT_MAX_BYTES / 2;
+		for (const char of ["a", "é", "界", "😀", "\ud800", "\udc00"]) {
+			for (let offset = 0; offset < Buffer.byteLength(char); offset++) {
+				for (const ending of ["", "\n", "\n\n"]) {
+					const head = "a".repeat(half - offset);
+					const tail = "z".repeat(half - offset - ending.length) + ending;
+					const middle = `${char}é界😀\ud800.\udc00${ending}${char}`;
+					const text = head + middle + tail;
+					const limited = textOf((await limitMcpContent([{ type: "text", text }])).content);
+					const lines = text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
+					const count = Array.from(Buffer.from(middle).toString()).length;
+					expect(limited).toBe(
+						`Warning: truncated output (original token count: ${Math.ceil(Buffer.byteLength(text) / 4)})\nTotal output lines: ${lines}\n\n${head}…${count} chars truncated…${tail}`,
+					);
+				}
+			}
+		}
+	});
+
+	it("matches exact code-point and line counts across mixed UTF-8 spans and pure-ASCII logs", async () => {
+		for (let align = 0; align < 7; align++) {
+			const prefix = "x".repeat(align);
+			const mixed = `${prefix}${"aé界😀\ud800\n".repeat(4500)}tail`;
+			const limited = textOf((await limitMcpContent([{ type: "text", text: mixed }])).content);
+			const buf = Buffer.from(mixed, "utf-8");
+			const isBoundary = (index: number) => index >= buf.length || (buf[index] & 0xc0) !== 0x80;
+			let headEnd = Math.floor(MCP_OUTPUT_MAX_BYTES / 2);
+			while (headEnd > 0 && !isBoundary(headEnd)) headEnd--;
+			let tailStart = buf.length - (MCP_OUTPUT_MAX_BYTES - Math.floor(MCP_OUTPUT_MAX_BYTES / 2));
+			while (tailStart < buf.length && !isBoundary(tailStart)) tailStart++;
+			const expectedRemoved = Array.from(buf.subarray(headEnd, tailStart).toString("utf-8")).length;
+			const expectedLines = mixed.split("\n").length - (mixed.endsWith("\n") ? 1 : 0);
+			expect(limited).toContain(`Total output lines: ${expectedLines}\n`);
+			expect(limited).toContain(`…${expectedRemoved} chars truncated…`);
+		}
+	});
 });

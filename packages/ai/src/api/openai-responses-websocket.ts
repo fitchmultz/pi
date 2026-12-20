@@ -677,6 +677,11 @@ export class ResponsesWebSocketPool {
 	}
 }
 
+interface ContinuationSnapshot {
+	requestKey: string;
+	serializedInput: readonly string[];
+}
+
 /**
  * Build an incremental `previous_response_id` payload when the current request extends the
  * connection's previous request and output items without changing the prefix.
@@ -685,7 +690,7 @@ export function buildWebSocketContinuationBody<TBody extends Record<string, unkn
 	entry: PooledResponsesWebSocketConnection | undefined,
 	fullBody: TBody,
 	enabled: boolean,
-): { body: TBody; isDelta: boolean } {
+): { body: TBody; isDelta: boolean; snapshot?: ContinuationSnapshot } {
 	const continuation = entry?.continuation;
 	if (!enabled || !continuation || !continuation.responseId) {
 		return { body: fullBody, isDelta: false };
@@ -700,17 +705,19 @@ export function buildWebSocketContinuationBody<TBody extends Record<string, unkn
 	}
 
 	// A pending steer explicitly takes the new request's settings, on the same model and prefix.
+	const requestKey = continuation.pending ? undefined : JSON.stringify(rest);
 	const settingsMatch = continuation.pending
 		? continuation.pending.model === rest.model
-		: JSON.stringify(rest) === continuation.requestKey;
+		: requestKey === continuation.requestKey;
 	const serializedInput = input.map((item) => JSON.stringify(item));
+	const snapshot = requestKey === undefined ? undefined : { requestKey, serializedInput };
 	if (
 		!settingsMatch ||
 		serializedInput.length < continuation.baselineItems.length ||
 		!continuation.baselineItems.every((item, index) => item === serializedInput[index])
 	) {
 		if (entry) entry.continuation = undefined;
-		return { body: fullBody, isDelta: false };
+		return { body: fullBody, isDelta: false, snapshot };
 	}
 
 	return {
@@ -720,6 +727,7 @@ export function buildWebSocketContinuationBody<TBody extends Record<string, unkn
 			input: input.slice(continuation.baselineItems.length),
 		},
 		isDelta: true,
+		snapshot,
 	};
 }
 
@@ -737,6 +745,7 @@ export function recordWebSocketContinuationState(
 	responseId: string,
 	responseItems: ResponseInput,
 	pending?: PendingSteering,
+	snapshot?: ContinuationSnapshot,
 ): void {
 	if (!entry) return;
 	const { input, previous_response_id: _prev, max_output_tokens: _maxOutputTokens, ...rest } = fullBody;
@@ -744,8 +753,10 @@ export function recordWebSocketContinuationState(
 	// Converting the assistant reply alone synthesizes results the server hasn't seen yet.
 	const serverOutput = responseItems.filter((item) => !TOOL_RESULT_ITEM_TYPES.has(item.type));
 	entry.continuation = {
-		requestKey: JSON.stringify(rest),
-		baselineItems: [...input, ...serverOutput].map((item) => JSON.stringify(item)),
+		requestKey: snapshot?.requestKey ?? JSON.stringify(rest),
+		baselineItems: snapshot
+			? [...snapshot.serializedInput, ...serverOutput.map((item) => JSON.stringify(item))]
+			: [...input, ...serverOutput].map((item) => JSON.stringify(item)),
 		responseId,
 		pending,
 	};
@@ -1166,6 +1177,8 @@ export async function processOpenAIResponsesWebSocket(
 						output.responseId,
 						responseItems,
 						pendingTools,
+						// Steering rebuilds the input. A payload hook may still own and edit nested values.
+						!options.onPayload && effectiveInput === fullBody.input ? continuation.snapshot : undefined,
 					);
 				}
 				break;

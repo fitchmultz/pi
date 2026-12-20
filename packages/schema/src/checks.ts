@@ -512,7 +512,23 @@ export function containsCheck(check: Check, min: number, max: number): Check {
 /** `uniqueItems` (`v` is an array). */
 export function uniqueCheck(v: unknown): boolean {
 	const list = v as unknown[];
-	for (let i = 1; i < list.length; i++) for (let j = 0; j < i; j++) if (deepEqual(list[i], list[j])) return false;
+	if (list.length <= 8) {
+		for (let i = 1; i < list.length; i++) for (let j = 0; j < i; j++) if (deepEqual(list[i], list[j])) return false;
+		return true;
+	}
+	const primitives = new Set<unknown>();
+	const objects: object[] = [];
+	for (let i = 0; i < list.length; i++) {
+		const item = list[i];
+		if (typeof item === "object" && item !== null) {
+			for (const previous of objects) if (deepEqual(item, previous)) return false;
+			objects.push(item);
+		} else if (!Number.isNaN(item)) {
+			// Set treats NaNs as equal; deepEqual compares primitives with ===.
+			if (primitives.has(item)) return false;
+			primitives.add(item);
+		}
+	}
 	return true;
 }
 

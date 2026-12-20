@@ -23,6 +23,7 @@ import {
 } from "../../cli/restart-protocol.ts";
 import { detectInstallChange } from "../../config.ts";
 import type { AgentSession } from "../../core/agent-session.ts";
+import { registerContextProjection } from "../../core/extensions/loader.ts";
 import type { ExtensionAPI, ExtensionContext, ManagedHost, ShutdownDisposition } from "../../core/extensions/types.ts";
 import type { StaleSource } from "../../core/loaded-sources.ts";
 import { getGitUpdateMarkerPath } from "../../core/package-resolver.ts";
@@ -425,7 +426,7 @@ export function createManagedRestart(
 		// system message without recording it. A window recorded then still has no `restart` in
 		// that message; keep sending the same text there so its cached prefix and thinking blocks
 		// stay valid. The window's next compaction records the section and ends this.
-		pi.on("context_with_system", (event) => {
+		registerContextProjection(pi, (event) => {
 			if (!ctx) return;
 			const first = event.messages[0];
 			if (first?.role !== "system" || first.sections?.restart !== undefined) return;

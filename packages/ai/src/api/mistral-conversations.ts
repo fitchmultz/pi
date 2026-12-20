@@ -26,7 +26,7 @@ import { ToolCallArgumentsStream } from "../utils/streaming-json.ts";
 import { getSystemMessageText, renderSystemMessageUpdate } from "../utils/text.ts";
 import { getCurrentTools, resolveTranscript } from "../utils/transcript.ts";
 import { transformMessages, withoutAudio, withoutVideo } from "../utils/transform-messages.ts";
-import { getJsonSchemaToolParameters, resolveJsonSchemaStrictSampling } from "./constrained-sampling.ts";
+import { resolveJsonSchemaTool } from "./constrained-sampling.ts";
 import { buildBaseOptions } from "./simple-options.ts";
 
 const MISTRAL_TOOL_CALL_ID_LENGTH = 9;
@@ -753,13 +753,13 @@ function serializeMistralToolArgumentsDelta(rawArgs: unknown): string | undefine
 
 function toFunctionTools(tools: Tool[], supportsStrictMode: boolean): MistralFunctionTool[] {
 	return tools.map((tool) => {
-		const strict = resolveJsonSchemaStrictSampling(tool, supportsStrictMode);
+		const { parameters, strict } = resolveJsonSchemaTool(tool, supportsStrictMode);
 		return {
 			type: "function",
 			function: {
 				name: tool.name,
 				description: tool.description,
-				parameters: stripSymbolKeys(getJsonSchemaToolParameters(tool, strict)) as Record<string, unknown>,
+				parameters: stripSymbolKeys(parameters) as Record<string, unknown>,
 				strict: strict ?? false,
 			},
 		};
