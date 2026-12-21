@@ -9,8 +9,10 @@
 import { spawnSync } from "node:child_process";
 import { once } from "node:events";
 import {
+	closeSync,
 	existsSync,
 	mkdirSync,
+	openSync,
 	readdirSync,
 	readFileSync,
 	realpathSync,
@@ -18,18 +20,22 @@ import {
 	rmSync,
 	statSync,
 	symlinkSync,
+	utimesSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { Worker } from "node:worker_threads";
+import lockfile from "proper-lockfile";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ENV_AGENT_DIR } from "../src/config.ts";
 import { clearExtensionCache, loadExtensions } from "../src/core/extensions/loader.ts";
 import { findStaleSources } from "../src/core/loaded-sources.ts";
-import { DefaultPackageManager, parsePackageSource } from "../src/core/package-manager.ts";
+import { DefaultPackageManager, getGitUpdateMarkerPath, parsePackageSource } from "../src/core/package-manager.ts";
 import { DefaultResourceLoader } from "../src/core/resource-loader.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
 import { resolveGitPackagePath } from "../src/index.ts";
+import { handlePackageCommand } from "../src/package-manager-cli.ts";
 import type { GitSource } from "../src/utils/git.ts";
 import * as gitCheckout from "../src/utils/git-checkout.ts";
 import { allowNetwork } from "./test-network-env.ts";
@@ -175,6 +181,87 @@ describe("DefaultPackageManager git update", () => {
 	});
 
 	describe("normal updates (no force-push)", () => {
+		it("updates only requested sources in four workers and reports failures after healthy siblings finish", async () => {
+			setupRemoteAndInstall();
+			const root = dirname(installedDir);
+			const names = ["broken", "one", "two", "three", "four", "five", "unrequested", "unlisted"];
+			const sources = names.map((name) => `git:github.com/test/${name}`);
+			for (const name of names) git(["clone", remoteDir, join(root, name)], tempDir);
+			git(["remote", "set-url", "origin", join(tempDir, "missing")], join(root, "broken"));
+			const old = getCurrentCommit(remoteDir);
+			const next = createCommit(remoteDir, "extension.ts", "// v2", "Advance all clones");
+			vi.stubEnv(ENV_AGENT_DIR, agentDir);
+			vi.stubEnv("GIT_ALLOW_PROTOCOL", "file");
+			const settings = JSON.stringify({ packages: [gitSource, ...sources.slice(0, -1)] });
+			writeFileSync(join(agentDir, "settings.json"), settings);
+			const scan = vi.spyOn(DefaultPackageManager.prototype, "listUnlistedPackages");
+			const log = vi.spyOn(console, "log").mockImplementation(() => {});
+			const error = vi.spyOn(console, "error").mockImplementation(() => {});
+			const progress = DefaultPackageManager.prototype.setProgressCallback;
+			let active = 0;
+			let peak = 0;
+			vi.spyOn(DefaultPackageManager.prototype, "setProgressCallback").mockImplementation(function (
+				this: DefaultPackageManager,
+				callback,
+			) {
+				progress.call(this, (event) => {
+					if (event.type === "start") peak = Math.max(peak, ++active);
+					if (event.type === "complete" || event.type === "error") active--;
+					callback?.(event);
+				});
+			});
+			const exitCode = process.exitCode;
+			try {
+				await handlePackageCommand([
+					"update",
+					"--no-approve",
+					sources[0],
+					`${sources[1]}@${old}`,
+					...sources.slice(2, 6),
+					"npm:missing",
+				]);
+				expect(process.exitCode).toBe(1);
+				expect(peak).toBe(4);
+				expect(active).toBe(0);
+				expect(scan).toHaveBeenCalledOnce();
+				expect(error.mock.calls.flat().join("\n")).toContain(sources[0]);
+				expect(error.mock.calls.flat().join("\n")).toContain("No matching package found for npm:missing");
+				for (const name of names.slice(1, 6)) {
+					expect(getCurrentCommit(join(root, name))).toBe(next);
+					expect(log.mock.calls.flat().join("\n")).toContain(
+						`git:github.com/test/${name} ${old.slice(0, 7)} -> ${next.slice(0, 7)}`,
+					);
+				}
+				for (const name of ["extension", "unrequested", "unlisted", "broken"]) {
+					expect(getCurrentCommit(join(root, name))).toBe(old);
+				}
+				expect(getFileContent(agentDir, "settings.json")).toBe(settings);
+				process.exitCode = undefined;
+				log.mockClear();
+				scan.mockClear();
+				await handlePackageCommand(["update", "--no-approve", ...sources.slice(1, 4)]);
+				expect(process.exitCode).toBeUndefined();
+				expect(scan).toHaveBeenCalledOnce();
+				for (const source of sources.slice(1, 4)) {
+					expect(log.mock.calls.flat().join("\n")).toContain(`${source} unchanged`);
+				}
+			} finally {
+				process.exitCode = exitCode;
+			}
+		});
+
+		it("waits for an overlapping Git writer before updating the checkout", async () => {
+			setupRemoteAndInstall();
+			const next = createCommit(remoteDir, "extension.ts", "// next", "Update");
+			const release = await lockfile.lock(getGitUpdateMarkerPath(installedDir), { realpath: false });
+			const results = await Promise.allSettled([
+				packageManager.update(gitSource),
+				new Promise<void>((resolve) => setTimeout(resolve, 100)).then(() => release()),
+			]);
+			expect(results.map((result) => result.status)).toEqual(["fulfilled", "fulfilled"]);
+			expect(getCurrentCommit(installedDir)).toBe(next);
+		});
+
 		it("should skip reset, clean, and install when already up to date", async () => {
 			mkdirSync(remoteDir, { recursive: true });
 			initGitRepo(remoteDir);
@@ -516,7 +603,7 @@ require("./extensions/${name}.js");`,
 			}
 			// Both are past the rollback window: only the real ignored edit protects its generation.
 			expect(existsSync(first)).toBe(true);
-			expect(existsSync(`${first}.state`)).toBe(false);
+			expect(readdirSync(`${first}.state`)).toEqual([]);
 			expect(getFileContent(first, ".local")).toBe("keep");
 			expect(existsSync(releases[0])).toBe(false);
 			expect(releases.slice(1).every((path) => existsSync(path))).toBe(true);
@@ -597,6 +684,39 @@ require("./extensions/${name}.js");`,
 			expect(existsSync(gen2)).toBe(true);
 			expect(existsSync(gen3)).toBe(true);
 		});
+
+		it.skipIf(spawnSync("lsof", ["-v"]).error)(
+			"prunes only old abandoned staging clones, preserving selectors, state, open files and local work",
+			async () => {
+				await installFresh();
+				const root = dirname(installedDir);
+				const dirs = ["orphan", "active", "linked", "pinned", "edited", "recent", "commit"].map((name) =>
+					join(root, `.pi-git-${name}`),
+				);
+				const [orphan, active, linked, pinned, edited, recent, committed] = dirs;
+				for (const dir of dirs) git(["clone", remoteDir, dir], tempDir);
+				git(["config", "user.email", "test@test.com"], committed);
+				git(["config", "user.name", "Test"], committed);
+				createCommit(committed, "local", "unpublished", "Keep my local commit");
+				symlinkSync(basename(linked), join(root, "other"));
+				mkdirSync(`${pinned}.state`);
+				writeFileSync(join(edited, ".git/info/exclude"), ".local\n");
+				writeFileSync(join(edited, ".local"), "keep");
+				for (const dir of dirs) if (dir !== recent) utimesSync(dir, 1, 1);
+				const fd = openSync(join(active, "late.mjs"), "r");
+				try {
+					await packageManager.update();
+					expect(existsSync(orphan)).toBe(false);
+					for (const dir of dirs.slice(1)) expect(existsSync(dir), dir).toBe(true);
+					expect(getFileContent(edited, ".local")).toBe("keep");
+				} finally {
+					closeSync(fd);
+				}
+				await packageManager.update();
+				expect(existsSync(active)).toBe(false);
+				expect(getFileContent(committed, "local")).toBe("unpublished");
+			},
+		);
 	});
 
 	describe.runIf(gitCheckout.supportsGitExchange())("atomic Git activation (PEA-252)", () => {
@@ -712,19 +832,6 @@ for (const file of ["dist/agent/shell.js", "node_modules/dep/index.js"]) {
 			expect(getFileContent(installedDir, "dist/agent/shell.js")).toBe("tracked");
 			expect(getFileContent(savedFiles(), "dist/agent/shell.js")).toBe("old");
 			expect(getFileContent(savedFiles(), ".env")).toBe("private");
-		});
-
-		it("excludes competing targeted updates during bulk preparation and releases the lock afterward", async () => {
-			setupLiveInstall();
-			createCommit(remoteDir, "extension.ts", "// next", "Update");
-			const stage = gitCheckout.stageGitCheckout;
-			vi.spyOn(gitCheckout, "stageGitCheckout").mockImplementationOnce(async (...args) => {
-				await expect(packageManager.update(gitSource)).rejects.toMatchObject({ code: "ELOCKED" });
-				await stage(...args);
-			});
-			await packageManager.update();
-			await packageManager.update(gitSource);
-			expect(getFileContent(installedDir, "extension.ts")).toBe("// next");
 		});
 
 		it("preserves edits made during preparation and leaves incomplete repairs retryable", async () => {

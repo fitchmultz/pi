@@ -9,13 +9,14 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
+import lockfile from "proper-lockfile";
 import { createModelDataManifest } from "../packages/ai/scripts/model-data.ts";
 import { removeForkNpmLogs } from "../packages/coding-agent/src/utils/fork-npm-cache.ts";
 import { lockForkSelector } from "../packages/coding-agent/src/utils/fork-release-store.ts";
 import { smokeTestCodingAgent } from "./coding-agent-smoke.mjs";
 import { produceArtifactSet } from "./package-artifacts.mjs";
 import {
-	activateRelease, installBuildDependencies, installFrozenConsumer, installRelease, isolatedEnvironment, main, prepareTermuxCompiler, pruneReleases, releaseIdentity, resolveBuildTools,
+	activateRelease, installBuildDependencies, installFrozenConsumer, installRelease, isolatedEnvironment, main, prepareTermuxCompiler, pruneReleases, releaseIdentity, resolveBuildTools, smokeTestFork,
 } from "./install-fork.mjs";
 
 const name = "@earendil-works/pi-coding-agent";
@@ -439,6 +440,35 @@ test("a real npm install failure leaves the selector unchanged and keeps npm's p
 	assert.ok(contents.some((log) => log.includes("verbose title npm ci") && /^\d+ error /m.test(log)), "failed npm ci log is retained");
 });
 
+test("parallel fork smoke checks drain other children before deleting a failed candidate", {
+	skip: process.platform === "android",
+}, async (t) => {
+	const f = fixture(t);
+	const source = join(f.root, "source");
+	const candidate = join(f.releases, releaseIdentity(receipt()));
+	const marker = join(f.root, "finished");
+	await assert.rejects(installRelease({ ...f, receipt: receipt() }, async (directory) => {
+		for (const pkg of packages(f)) {
+			const installed = join(directory, "node_modules", pkg.name);
+			mkdirSync(dirname(installed), { recursive: true });
+			symlinkSync(pkg.directory, installed);
+		}
+		mkdirSync(join(source, "scripts"));
+		writeFileSync(join(source, "scripts/smoke-test-background-command-bundle.mjs"), "process.exit(23);");
+		mkdirSync(join(source, "node_modules/vitest"), { recursive: true });
+		writeFileSync(join(source, "node_modules/vitest/vitest.mjs"), `
+import { existsSync, writeFileSync } from "node:fs";
+setTimeout(() => {
+	if (existsSync(process.env.PI_TEST_CLI)) writeFileSync(${JSON.stringify(marker)}, "finished");
+}, 250);
+`);
+		await smokeTestFork(directory, source, tools, f.env);
+	}), /Command failed \(23\)/);
+	assert.equal(readFileSync(marker, "utf8"), "finished");
+	assert.equal(existsSync(candidate), false);
+	assertPreserved(f);
+});
+
 test("an installed CLI smoke failure leaves selector/config/journals intact", async (t) => {
 	const f = fixture(t);
 	await assert.rejects(installRelease({ ...f, receipt: receipt() }, installFixture(f, { brokenCli: true })), /Command failed/);
@@ -658,22 +688,18 @@ test("prune is a separate operation and requires an explicit keep count", async 
 	assertPreserved(f);
 });
 
-test("prune cannot delete a runtime selected after its protection snapshot", async (t) => {
+test("a competing activation rechecks its candidate after prune releases the lock", async (t) => {
 	const f = fixture(t);
 	const a = await stagedRelease(f, "1", 1_000);
 	const b = await stagedRelease(f, "2", 1_001);
 	await activateRelease(f.releases, a.identity, f.selector);
 	let activation;
 	await pruneReleases({ releases: f.releases, selector: f.selector, keep: 0 }, () => {
-		// A different process tries to select B after prune has read its protected links.
-		activation = spawnSync(tools.node, [fileURLToPath(new URL("./install-fork.mjs", import.meta.url)),
-			"--activate", b.identity, "--releases", f.releases, "--selector", f.selector], {
-			env: f.env, encoding: "utf8",
-		});
+		// Try to select B after prune has read its protected links.
+		activation = assert.rejects(activateRelease(f.releases, b.identity, f.selector), { code: "ENOENT" });
 		return "";
 	});
-	assert.equal(activation.status, 1);
-	assert.match(activation.stderr, /Lock file is already being held/);
+	await activation;
 	assert.ok(existsSync(f.selector), "Pruning must never leave the selected runtime dangling");
 	assert.equal(readlinkSync(f.selector), join(a.directory, "node_modules", name));
 	assert.equal(existsSync(b.directory), false);
@@ -683,6 +709,11 @@ test("prune cannot delete a runtime selected after its protection snapshot", asy
 test("installation, activation, rollback and pruning honor the updater's selector lock", async (t) => {
 	const f = fixture(t);
 	const candidate = validatedRelease(f, "1", 1_000);
+	// Exercise retry exhaustion against a real held lock without waiting through five full backoffs.
+	const acquire = lockfile.lock;
+	t.mock.method(lockfile, "lock", (file, options) => acquire(file, {
+		...options, retries: { ...options.retries, minTimeout: 1, maxTimeout: 1 },
+	}));
 	const release = await lockForkSelector(f.selector);
 	try {
 		await assert.rejects(installRelease({ ...f, receipt: receipt() }, () => assert.fail("must not build")), { code: "ELOCKED" });

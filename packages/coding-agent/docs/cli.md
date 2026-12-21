@@ -9,7 +9,7 @@ pi [options] [--] [@files...] [messages...]
 pi install <source> [options]
 pi remove <source> [options]
 pi uninstall <source> [options]
-pi update [target] [options]
+pi update [target...] [options]
 pi list
 pi config [options]
 pi auth login <provider> [--api-key] [--no-browser]
@@ -342,9 +342,14 @@ An explicitly configured custom updater takes precedence.
 | Update Pi | `pi update` |
 | Build, validate, and select latest fitchmultz/pi main | `pi update --fork` |
 | Update all installed packages | `pi update --extensions` |
-| Update one installed package | `pi update <source>` |
+| Update specific installed packages | `pi update <source> [source...]` |
 | Refresh model catalogs | `pi update --models` |
 | Update Pi and all installed packages | `pi update --all` |
+
+For example, `pi update git:github.com/user/repo npm:@foo/bar` updates only those
+packages. Sources match by package identity: a ref on the command line does not
+override the configured ref or change settings. If a target fails, Pi finishes the
+other requested updates, reports each outcome, and exits nonzero.
 
 On an immutable fork installation, the fork updater checks remote `main` against
 the active release receipt (`commit`, Node version, platform, and architecture)

@@ -1405,6 +1405,48 @@ if(args.includes("install")) process.exit(23);
 		}
 	});
 
+	it("continues after a failed npm target and leaves unrequested and pinned versions alone", async () => {
+		const npm = join(tempDir, "npm.cjs");
+		const settings = {
+			packages: ["npm:broken", "npm:healthy", "npm:fixed@1.0.0", "npm:other"],
+			npmCommand: [process.execPath, npm],
+		};
+		writeFileSync(join(agentDir, "settings.json"), JSON.stringify(settings));
+		writeFileSync(
+			npm,
+			`const fs = require("node:fs");
+const path = require("node:path");
+const args = process.argv.slice(2);
+if (args.includes("broken@latest")) process.exit(19);
+const root = args[args.indexOf("--prefix") + 1];
+for (const spec of args.slice(1, args.indexOf("--prefix"))) {
+	const dir = path.join(root, "node_modules", spec.split("@")[0]);
+	fs.mkdirSync(dir, { recursive: true });
+	fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({version: "2.0.0"}));
+}`,
+		);
+		const log = vi.spyOn(console, "log").mockImplementation(() => {});
+		const error = vi.spyOn(console, "error").mockImplementation(() => {});
+		await runPackageCommandDirectly(["update", "npm:broken", "npm:healthy", "npm:fixed"]);
+		expect(process.exitCode).toBe(1);
+		expect(error.mock.calls.flat().join("\n")).toContain("npm:broken:");
+		expect(log.mock.calls.flat().join("\n")).toContain("npm:healthy (none) -> 2.0.0");
+		expect(log.mock.calls.flat().join("\n")).toContain("npm:fixed@1.0.0 skipped (pinned)");
+		expect(readdirSync(join(agentDir, "npm", "node_modules"))).toEqual(["healthy"]);
+	});
+
+	it.each([
+		["self", "npm:foo"],
+		["npm:foo", "pi"],
+		["--all", "npm:foo", "npm:bar"],
+		["--fork", "npm:foo", "npm:bar"],
+	])("rejects a mixed update target starting with %s", async (...args) => {
+		const error = vi.spyOn(console, "error").mockImplementation(() => {});
+		await runPackageCommandDirectly(["update", ...args]);
+		expect(process.exitCode).toBe(1);
+		expect(error.mock.calls.flat().join("\n")).toContain("cannot be combined");
+	});
+
 	it("suggests the configured source when update input omits the npm prefix", async () => {
 		const settingsPath = join(agentDir, "settings.json");
 		writeFileSync(settingsPath, JSON.stringify({ packages: ["npm:pi-formatter"] }, null, 2));

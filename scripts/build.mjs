@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import { readFileSync, realpathSync } from "node:fs";
+import { availableParallelism } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -17,7 +18,7 @@ const { values, positionals } = parseArgs({
 if (values.help) {
 	console.log(`Usage: node scripts/build.mjs [--offline] [package...]
 
-Build runtime packages and their local dependencies in topological order, with up to two builds at once.
+Build runtime packages and their local dependencies in topological order, with up to six builds at once (two on Android).
 --offline  Use already hydrated model data; do not refresh the catalog.
 -h, --help Show this help.
 
@@ -56,12 +57,14 @@ if (positionals.length === 0) {
 }
 
 const localNames = new Set([...selectedDirs].map((dir) => packages.get(dir).name));
+// Leave room for compiler workers. Android builds share a tighter memory budget.
+const concurrency = process.platform === "android" ? 2 : Math.min(6, Math.max(2, Math.floor(availableParallelism() / 2)));
 const pending = new Map([...packages].filter(([dir]) => selectedDirs.has(dir)));
 const finished = new Set();
 const running = new Map();
 while (pending.size > 0 || running.size > 0) {
 	for (const [name, pkg] of pending) {
-		if (running.size >= 2) break;
+		if (running.size >= concurrency) break;
 		if (Object.keys(pkg.dependencies ?? {}).some((dependency) => localNames.has(dependency) && !finished.has(dependency))) {
 			continue;
 		}

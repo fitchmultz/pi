@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
+import { once } from "node:events";
 import {
 	chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync,
 	renameSync, rmSync, statSync, symlinkSync, writeFileSync,
@@ -266,6 +267,35 @@ export function installFrozenConsumer(directory, artifactSet, lockDirectory, too
 	}
 	writeFileSync(join(directory, "package-lock.json"), `${JSON.stringify(lock, null, "\t")}\n`);
 	run(tools.node, [tools.npm, "ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"], { cwd: directory, env });
+}
+
+export async function smokeTestFork(directory, source, tools, env) {
+	const cli = join(packagePath(directory), "dist/bundle/cli.js");
+	const check = async (args, options = {}) => {
+		console.log(`$ ${[tools.node, ...args].join(" ")}`);
+		const child = spawn(tools.node, args, { cwd: env.HOME, env, stdio: "inherit", ...options });
+		const [code, signal] = await once(child, "close");
+		if (code !== 0) throw new Error(`Command failed (${signal ?? code}): ${args.join(" ")}`);
+	};
+	// The background and restart tests create private homes and the SDK smoke uses
+	// its own temporary entry and HOME. Only --help uses the installer home directly.
+	const checks = [
+		() => check([cli, "--help"]),
+		() => check([join(source, "scripts/smoke-test-background-command-bundle.mjs"), cli]),
+		() => check([join(source, "node_modules/vitest/vitest.mjs"), "run", "test/restart-tui.test.ts", "--maxWorkers=1"], {
+			cwd: join(source, "packages/coding-agent"),
+			env: { ...env, PI_TEST_CLI: cli },
+		}),
+		// Start the other children before running the synchronous SDK smoke.
+		() => smokeTestCodingAgent(directory, tools.node),
+	];
+	if (process.platform === "android") {
+		for (const runCheck of checks) await runCheck();
+		return;
+	}
+	// Never remove a failed candidate or release its lock while another smoke still uses it.
+	const results = await Promise.allSettled(checks.map(async (runCheck) => runCheck()));
+	for (const result of results) if (result.status === "rejected") throw result.reason;
 }
 
 export function releaseIdentity(receipt) {
@@ -628,14 +658,7 @@ export async function main(args = process.argv.slice(2), repoRoot = resolve(dirn
 				source: { commit, dirty: false }, npmOptions: { node: tools.node, npm: tools.npm, env },
 			});
 			installFrozenConsumer(directory, artifactSet, join(source, "packages/coding-agent/install-lock"), tools, env);
-			smokeTestCodingAgent(directory, tools.node);
-			const cli = join(packagePath(directory), "dist/bundle/cli.js");
-			run(tools.node, [cli, "--help"], { cwd: env.HOME, env });
-			run(tools.node, [join(source, "scripts/smoke-test-background-command-bundle.mjs"), cli], { cwd: env.HOME, env });
-			run(tools.node, [join(source, "node_modules/vitest/vitest.mjs"), "run", "test/restart-tui.test.ts", "--maxWorkers=1"], {
-				cwd: join(source, "packages/coding-agent"),
-				env: { ...env, PI_TEST_CLI: cli },
-			});
+			await smokeTestFork(directory, source, tools, env);
 		});
 		removeForkNpmLogs(env.npm_config_logs_dir);
 		console.log(JSON.stringify(result, null, 2));
