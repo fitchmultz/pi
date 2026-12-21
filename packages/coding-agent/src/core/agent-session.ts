@@ -772,6 +772,7 @@ export class AgentSession {
 	private _baseSystemPromptOptions!: NormalizedBuildSystemPromptOptions;
 	/** Prompt options after before_agent_start mutations for the active run. */
 	private _runSystemPromptOptions?: NormalizedBuildSystemPromptOptions;
+	private _runContextFilesReplaced = false;
 	private _runPersistentClockMode: "client" | "none" = "none";
 	private _persistentPromptOverridden = false;
 	private _contextUsageCache?: { sessionId: string; leaf: SessionEntry; value: ContextUsage };
@@ -1884,7 +1885,12 @@ export class AgentSession {
 			const run = this._runSystemPromptOptions;
 			if (
 				run &&
-				DefaultResourceLoader.refreshGlobalContext(this._resourceLoader, this._baseSystemPromptOptions, run)
+				DefaultResourceLoader.refreshGlobalContext(
+					this._resourceLoader,
+					this._baseSystemPromptOptions,
+					run,
+					this._runContextFilesReplaced,
+				)
 			) {
 				const update = buildSystemPromptUpdate(getCurrentSystemMessage(this.state.messages)?.sections ?? {}, run);
 				if (update) this._appendRequestSystemUpdate(update);
@@ -3780,6 +3786,7 @@ export class AgentSession {
 			if (this._agentRunAbortRequested) this._finishCancelledRetry();
 			this._failedResponse = undefined;
 			this._runSystemPromptOptions = undefined;
+			this._runContextFilesReplaced = false;
 			this._runPersistentClockMode = "none";
 			this._persistentPromptOverridden = false;
 			this._flushPendingBashMessages();
@@ -3865,6 +3872,7 @@ export class AgentSession {
 		}
 		const updateMessage = this._preparePromptAndToolLoadout(result.systemPromptOptions);
 		this._runSystemPromptOptions = result.systemPromptOptions;
+		this._runContextFilesReplaced = result.contextFilesReplaced;
 		if (updateMessage) messages.unshift(updateMessage);
 		return messages;
 	}

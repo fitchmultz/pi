@@ -681,6 +681,7 @@ export class DefaultResourceLoader implements ResourceLoader {
 		loader: ResourceLoader,
 		base: { contextFiles: ContextFile[] },
 		run?: { contextFiles: ContextFile[] },
+		contextFilesReplaced = false,
 	): boolean {
 		if (
 			!(loader instanceof DefaultResourceLoader) ||
@@ -707,6 +708,8 @@ export class DefaultResourceLoader implements ResourceLoader {
 				);
 				if (index < 0) return false;
 			} else {
+				// An explicit replacement can be empty even when the inherited list was empty too.
+				if (contextFilesReplaced) return false;
 				// No inherited global entry to match: don't insert a new one through a filtered list.
 				const paths = new Set(run.contextFiles.map((file) => file.path));
 				if (run.contextFiles.some(isGlobal) || base.contextFiles.some((file) => !paths.has(file.path)))

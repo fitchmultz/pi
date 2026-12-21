@@ -203,6 +203,29 @@ describe("PIF-363: path-scoped instructions in SDK requests", () => {
 			expect(await contents()).toEqual(["recreated", "workspace instruction"]);
 		});
 
+		it.each(["filtered", "inherited"])("handles a new global file with an empty %s list", async (kind) => {
+			await setup(
+				{
+					extensionFactories: [
+						(pi) => {
+							pi.on("before_agent_start", ({ systemPromptOptions }) => {
+								if (kind === "filtered") systemPromptOptions.contextFiles = [];
+							});
+							pi.on("tool_result", () => {
+								writeFileSync(join(session.agentDir, "AGENTS.md"), "new global");
+							});
+						},
+					],
+				},
+				"",
+			);
+			rmSync(join(session.agentDir, "AGENTS.md"));
+			const continuation = await run(fauxToolCall("ls", {}));
+			expect(contextSection(requests[0])).toBeUndefined();
+			if (kind === "filtered") expect(contextSection(continuation)).toBeUndefined();
+			else expect(contextSection(continuation)).toContain("new global");
+		});
+
 		it.each(["file", "filter", "section", "prompt"])(
 			"keeps an extension's %s override for this run only",
 			async (kind) => {
