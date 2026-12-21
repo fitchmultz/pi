@@ -6,7 +6,7 @@ Fitch Pi is built for work that spans several sessions. You can restart the agen
 - **Understand what survives a restart:** read [working sessions](packages/coding-agent/docs/working-session.md), [restart](packages/coding-agent/docs/restart.md) and [background commands](packages/coding-agent/docs/background-command.md).
 - **Trace a change:** find the feature below, then follow its source path and docs. [AGENTS.md](AGENTS.md) maps the repo and contributor checks.
 
-Personal fork of [earendil-works/pi](https://github.com/earendil-works/pi), synchronized through upstream `main` `d6289fde777d750b04edb8c9a3aee991b1dc827f` (past release [v1.11.0](https://github.com/earendil-works/pi/releases/tag/v1.11.0)). Everything not listed below follows upstream behavior and public APIs; integration history lives in `git log` and package `CHANGELOG.md` files.
+Personal fork of [earendil-works/pi](https://github.com/earendil-works/pi), synchronized through upstream `main` `617e7da0bd6958c390fb4c2fa78b03a7fb4313e1` (past release [v1.11.0](https://github.com/earendil-works/pi/releases/tag/v1.11.0)). Everything not listed below follows upstream behavior and public APIs; integration history lives in `git log` and package `CHANGELOG.md` files.
 
 Supported and tested desktop platforms are **Apple Silicon macOS** and **Linux (`x64`/`arm64`)**, plus **Android/Termux** device support. Windows and Intel macOS are not supported or tested.
 
