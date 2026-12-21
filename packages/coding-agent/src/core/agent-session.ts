@@ -1880,6 +1880,15 @@ export class AgentSession {
 		this.agent.prepareRequest = async (request, signal) => {
 			const failed = this._failedResponse;
 			this._failedResponse = undefined;
+			// Retries and queued continuations also prepare a request, but skip prepareNextTurn.
+			const run = this._runSystemPromptOptions;
+			if (
+				run &&
+				DefaultResourceLoader.refreshGlobalContext(this._resourceLoader, this._baseSystemPromptOptions, run)
+			) {
+				const update = buildSystemPromptUpdate(getCurrentSystemMessage(this.state.messages)?.sections ?? {}, run);
+				if (update) this._appendRequestSystemUpdate(update);
+			}
 			const prepare = async () => {
 				// A restored selection or active worktree scope can outlive its instructions across compaction, including a retained-tail cut.
 				if (this._resourceLoader.loadScopedContextFiles) {
@@ -2102,14 +2111,11 @@ export class AgentSession {
 			const nextContext = previousSnapshot?.context ?? context;
 			this._syncPersistentClock();
 			const baseOptions = this._currentBaseSystemPromptOptions();
-			const runOptions = this._runSystemPromptOptions ?? baseOptions;
-			const options = normalizeBuildSystemPromptOptions({
-				...runOptions,
-				model: this._promptModel(),
-				selectedTools: this.getActiveToolNames(),
-				toolSnippets: { ...baseOptions.toolSnippets, ...runOptions.toolSnippets },
-				toolGuidelines: { ...baseOptions.toolGuidelines, ...runOptions.toolGuidelines },
-			});
+			// Readers retained from before_agent_start are bound to this run's options.
+			const options = this._runSystemPromptOptions ?? normalizeBuildSystemPromptOptions(baseOptions);
+			options.selectedTools = this.getActiveToolNames();
+			options.toolSnippets = { ...baseOptions.toolSnippets, ...options.toolSnippets };
+			options.toolGuidelines = { ...baseOptions.toolGuidelines, ...options.toolGuidelines };
 			const updateMessage = this._preparePromptAndToolLoadout(options, nextContext.messages);
 			// Keep session.systemPrompt and ctx.getSystemPrompt() in step with what the provider sees.
 			this._runSystemPromptOptions = options;
@@ -3004,11 +3010,15 @@ export class AgentSession {
 			...(clock && !declared ? { toolsAdded: [toToolDeclaration(clock)] } : {}),
 			...(!clock && declared ? { toolsRemoved: [{ name: "clock" }] } : {}),
 		};
+		this._appendRequestSystemUpdate(update);
+		transcript.messages = [...transcript.messages, update];
+		context.messages.push(update);
+	}
+
+	private _appendRequestSystemUpdate(update: SystemMessage): void {
 		const id = this.sessionManager.appendMessage(update);
 		this._entryIdsByMessage.set(update, id);
 		this.agent.state.messages.push(update);
-		transcript.messages = [...transcript.messages, update];
-		context.messages.push(update);
 	}
 
 	/** Current thinking level */
@@ -3802,6 +3812,7 @@ export class AgentSession {
 		}
 		this._syncPersistentClock();
 		const baseOptions = this._currentBaseSystemPromptOptions();
+		DefaultResourceLoader.refreshGlobalContext(this._resourceLoader, baseOptions);
 		const prompt = { ...baseOptions, sections: { ...baseOptions.sections } };
 		refreshPersistentPrompt(prompt, this);
 		const generatedGuidance = prompt.sections.persistent_mode;

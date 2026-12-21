@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import {
 	fauxAssistantMessage,
 	fauxToolCall,
+	getCurrentSystemMessage,
 	getCurrentSystemPrompt,
 	type TranscriptContext,
 } from "@earendil-works/pi-ai";
@@ -105,6 +106,136 @@ describe("PIF-363: path-scoped instructions in SDK requests", () => {
 			.map(getMessageText)
 			.join("\n");
 	}
+
+	describe("live global instructions", () => {
+		function contextSection(request: TranscriptContext) {
+			return getCurrentSystemMessage(request.messages)?.sections?.project_context;
+		}
+
+		it("updates the same session before hooks, tool continuations and retries without rewriting the prefix", async () => {
+			const starts: string[] = [];
+			const effective: string[] = [];
+			const projected: string[] = [];
+			let review!: () => string;
+			await setup({
+				settingsManager: SettingsManager.inMemory({ retry: { enabled: true, baseDelayMs: 1 } }),
+				extensionFactories: [
+					(pi) => {
+						pi.on("before_agent_start", ({ systemPromptOptions }, ctx) => {
+							starts.push(systemPromptOptions.contextFiles[0].content);
+							review = () => ctx.getContextFilesForDirectory!(root)[0].content;
+							systemPromptOptions.sections.extra = "run guidance";
+						});
+						pi.on(
+							"context_with_system",
+							({ messages }, ctx) => {
+								effective.push(ctx.getEffectiveSystemPromptOptions!().contextFiles![0].content);
+								projected.push(getCurrentSystemPrompt(messages));
+							},
+							{ readOnly: true },
+						);
+					},
+				],
+			});
+			const path = join(session.agentDir, "AGENTS.md");
+			const first = await run();
+			writeFileSync(path, "new run");
+			writeFileSync(join(root, "AGENTS.md"), "not reloaded");
+			expect(review()).toBe("agent instruction");
+			harness.setResponses([
+				(context) => {
+					requests.push(context);
+					writeFileSync(path, "after tool");
+					return fauxAssistantMessage([fauxToolCall("bash", { command: "true" })], { stopReason: "toolUse" });
+				},
+				(context) => {
+					requests.push(context);
+					writeFileSync(path, "on retry");
+					return fauxAssistantMessage("", { stopReason: "error", errorMessage: "overloaded_error" });
+				},
+				capture(fauxAssistantMessage("done")),
+			]);
+			await session.prompt("continue");
+			expect(review()).toBe("on retry");
+			const last = await run();
+			expect(starts).toEqual(["agent instruction", "new run", "on retry"]);
+			expect(effective).toEqual(["agent instruction", "new run", "after tool", "on retry", "on retry"]);
+			expect(projected).toEqual(requests.map(({ messages }) => getCurrentSystemPrompt(messages)));
+			for (const [i, prompt] of projected.entries()) {
+				expect(contextSection(requests[i])).toContain(effective[i]);
+				expect(prompt).toContain("workspace instruction");
+				expect(prompt).toContain("run guidance");
+			}
+			expect(last.messages[0]).toEqual(first.messages[0]);
+			const patches = session.messages.flatMap((m) => (m.role === "system" && m.sections ? [m.sections] : []));
+			expect(patches.slice(1).map(Object.keys)).toEqual([
+				["project_context"],
+				["project_context"],
+				["project_context"],
+			]);
+		});
+
+		it("refreshes a restored global file with startup precedence while keeping the saved local snapshot", async () => {
+			await setup();
+			await run();
+			const path = join(session.agentDir, "AGENTS.md");
+			const override = join(session.agentDir, "AGENTS.override.md");
+			const hold = await session.acquireWorkingSession();
+			await hold.release();
+			session.dispose();
+			writeFileSync(override, "\uFEFFglobal override");
+			writeFileSync(join(root, "AGENTS.md"), "not reloaded");
+			({ session } = await createAgentSession({
+				workingSession: hold.state,
+				modelRuntime: harness.session.modelRuntime,
+			}));
+			await session.bindExtensions({});
+			const contents = async () => {
+				await run();
+				return session.getEffectiveSystemPromptOptions().contextFiles!.map((file) => file.content);
+			};
+			expect(await contents()).toEqual(["global override", "workspace instruction"]);
+			rmSync(override);
+			expect(await contents()).toEqual(["agent instruction", "workspace instruction"]);
+			rmSync(path);
+			expect(await contents()).toEqual(["workspace instruction"]);
+			writeFileSync(path, "recreated");
+			expect(await contents()).toEqual(["recreated", "workspace instruction"]);
+		});
+
+		it.each(["file", "filter", "section", "prompt"])(
+			"keeps an extension's %s override for this run only",
+			async (kind) => {
+				await setup({
+					extensionFactories: [
+						(pi) => {
+							pi.on("before_agent_start", (event) => {
+								if (event.messageType !== "user" || event.prompt !== "replace") return;
+								if (kind === "prompt") return { systemPrompt: "replacement" };
+								if (kind === "filter") event.systemPromptOptions.contextFiles = [];
+								else if (kind === "section") event.systemPromptOptions.sections.project_context = "replacement";
+								else event.systemPromptOptions.contextFiles[0].content = "replacement";
+							});
+						},
+					],
+				});
+				if (kind === "filter") rmSync(join(session.agentDir, "AGENTS.md"));
+				harness.setResponses([
+					() => {
+						writeFileSync(join(session.agentDir, "AGENTS.md"), "new file");
+						return fauxAssistantMessage([fauxToolCall("ls", {})], { stopReason: "toolUse" });
+					},
+					capture(fauxAssistantMessage("done")),
+				]);
+				await session.prompt("replace");
+				if (kind === "prompt") expect(getCurrentSystemPrompt(requests[0].messages)).toBe("replacement");
+				else if (kind === "filter") expect(contextSection(requests[0])).toBeUndefined();
+				else expect(contextSection(requests[0])).toContain("replacement");
+				expect(getCurrentSystemPrompt(requests[0].messages)).not.toContain("\nnew file\n");
+				expect(contextSection(await run())).toContain("new file");
+			},
+		);
+	});
 
 	describe("PIF-401: visible context files for an extension", () => {
 		it("keeps startup order and selects only the requested directory's delivered rules after change_dir", async () => {
@@ -424,6 +555,7 @@ describe("PIF-363: path-scoped instructions in SDK requests", () => {
 		expect(readFileSync(join(sub, "new"), "utf8")).toBe("ok");
 		expect(instructions(result)).not.toContain("instruction");
 		expect(getCurrentSystemPrompt(result.messages)).not.toContain("workspace instruction");
+		expect(getCurrentSystemPrompt(result.messages)).not.toContain("agent instruction");
 	});
 
 	it("never infers file targets from shell text or failed calls", async () => {
@@ -448,6 +580,7 @@ describe("PIF-363: path-scoped instructions in SDK requests", () => {
 		await setup({ agentsFilesOverride: () => ({ agentsFiles: [] }) });
 		const result = await run(fauxToolCall("read", { path: "repo/sub/file" }));
 		expect(getCurrentSystemPrompt(result.messages)).not.toContain("workspace instruction");
+		expect(getCurrentSystemPrompt(result.messages)).not.toContain("agent instruction");
 		expect(instructions(result)).not.toContain("child instruction");
 	});
 
