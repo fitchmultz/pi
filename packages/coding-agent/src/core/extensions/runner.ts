@@ -187,6 +187,7 @@ export type BeforeAgentStartTrigger =
 interface BeforeAgentStartCombinedResult {
 	messages: NonNullable<BeforeAgentStartEventResult["message"]>[];
 	systemPromptOptions: NormalizedBuildSystemPromptOptions;
+	contextFilesReplaced: boolean;
 }
 
 /**
@@ -2121,6 +2122,7 @@ export class ExtensionRunner {
 		systemPromptOptions: BuildSystemPromptOptions,
 	): Promise<BeforeAgentStartCombinedResult> {
 		const currentOptions = normalizeBuildSystemPromptOptions(systemPromptOptions);
+		const inheritedFiles = currentOptions.contextFiles;
 		let lastLiveModel = this.getModel();
 		const syncLiveModelIfSwitched = (): void => {
 			const liveModel = this.getModel();
@@ -2185,7 +2187,11 @@ export class ExtensionRunner {
 		}
 
 		syncLiveModelIfSwitched();
-		return { messages, systemPromptOptions: currentOptions };
+		return {
+			messages,
+			systemPromptOptions: currentOptions,
+			contextFilesReplaced: currentOptions.contextFiles !== inheritedFiles,
+		};
 	}
 
 	async emitResourcesDiscover(

@@ -909,8 +909,28 @@ function createExtensionAPI(
 		},
 
 		sendUserMessage(content, options): void {
-			assertActive();
-			runtime.sendUserMessage(content, options);
+			if (!options?.onResult) {
+				assertActive();
+				runtime.sendUserMessage(content, options);
+				return;
+			}
+			// One settlement, even if an accepted turn later fails. Never await the observer in a handler.
+			const { promise, resolve } = Promise.withResolvers<Parameters<typeof options.onResult>[0]>();
+			void promise.then(options.onResult).catch((error) => {
+				runtime.reportError({
+					extensionPath: extension.path,
+					event: "send_user_message",
+					error: error instanceof Error ? error.message : String(error),
+					stack: error instanceof Error ? error.stack : undefined,
+				});
+			});
+			try {
+				assertActive();
+				runtime.sendUserMessage(content, { ...options, onResult: resolve });
+			} catch (error) {
+				resolve("rejected");
+				throw error;
+			}
 		},
 
 		appendEntry(customType: string, data?: unknown): void {

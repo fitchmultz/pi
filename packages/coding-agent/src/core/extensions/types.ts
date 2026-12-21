@@ -59,6 +59,7 @@ import type {
 } from "@earendil-works/pi-tui";
 import type { Static, TSchema } from "typebox";
 import type { Theme } from "../../core/theme/theme.ts";
+import type { PromptDisposition } from "../agent-session.ts";
 import type { BackgroundWorkEvent, BackgroundWorkEventResult } from "../background-work.ts";
 import type { BashResult } from "../bash-executor.ts";
 import type { CacheWarmingDecisionEvent, CacheWarmingDecisionEventResult } from "../cache-warmer.ts";
@@ -2004,13 +2005,18 @@ export interface ExtensionAPI {
 	): void;
 
 	/**
-	 * Send a user message to the agent. Always triggers a turn.
+	 * Send a user message without waiting for a turn to finish.
 	 * When the agent is streaming, use deliverAs to specify how to queue the message.
 	 * Set expandPromptTemplates to dispatch extension commands and expand skill commands and prompt templates.
 	 */
 	sendUserMessage(
 		content: string | InputContent[],
-		options?: { deliverAs?: "steer" | "followUp"; expandPromptTemplates?: boolean },
+		options?: {
+			deliverAs?: "steer" | "followUp";
+			expandPromptTemplates?: boolean;
+			/** Reports native dispatch once. Only started and queued confirm submission to the agent. */
+			onResult?: (disposition: PromptDisposition | "rejected") => void;
+		},
 	): void;
 
 	/** Append a custom entry to the session for state persistence (not sent to LLM). */
@@ -2368,10 +2374,7 @@ export type SendMessageHandler = <T = unknown>(
 	options?: { triggerTurn?: boolean; deliverAs?: "steer" | "followUp" | "nextTurn" },
 ) => void;
 
-export type SendUserMessageHandler = (
-	content: string | InputContent[],
-	options?: { deliverAs?: "steer" | "followUp"; expandPromptTemplates?: boolean },
-) => void;
+export type SendUserMessageHandler = ExtensionAPI["sendUserMessage"];
 
 export type AppendEntryHandler = <T = unknown>(customType: string, data?: T) => void;
 

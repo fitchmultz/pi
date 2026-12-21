@@ -676,6 +676,53 @@ export class DefaultResourceLoader implements ResourceLoader {
 		return { agentsFiles: this.agentsFiles };
 	}
 
+	/** Refresh only the default loader's global entry, retaining each snapshot's local files. */
+	static refreshGlobalContext(
+		loader: ResourceLoader,
+		base: { contextFiles: ContextFile[] },
+		run?: { contextFiles: ContextFile[] },
+		contextFilesReplaced = false,
+	): boolean {
+		if (
+			!(loader instanceof DefaultResourceLoader) ||
+			loader.getAgentsFiles !== DefaultResourceLoader.prototype.getAgentsFiles ||
+			loader.noContextFiles ||
+			loader.agentsFilesOverride
+		) {
+			return false;
+		}
+		const next = loadContextFileFromDir(loader.agentDir);
+		const isGlobal = (file: ContextFile) => dirname(file.path) === loader.agentDir;
+		const first = base.contextFiles[0];
+		const previous = first && isGlobal(first) ? first : undefined;
+		if (previous?.path === next?.path && previous?.content === next?.content) return false;
+
+		const refresh = (files: ContextFile[], index = 0) =>
+			files.toSpliced(index, files[index] && isGlobal(files[index]) ? 1 : 0, ...(next ? [{ ...next }] : []));
+		// A handler may reorder the files, replace the global entry or filter it out for this run.
+		if (run) {
+			let index = 0;
+			if (previous) {
+				index = run.contextFiles.findIndex(
+					(file) => file.path === previous.path && file.content === previous.content,
+				);
+				if (index < 0) return false;
+			} else {
+				// An explicit replacement can be empty even when the inherited list was empty too.
+				if (contextFilesReplaced) return false;
+				// No inherited global entry to match: don't insert a new one through a filtered list.
+				const paths = new Set(run.contextFiles.map((file) => file.path));
+				if (run.contextFiles.some(isGlobal) || base.contextFiles.some((file) => !paths.has(file.path)))
+					return false;
+			}
+			run.contextFiles = refresh(run.contextFiles, index);
+		}
+		// A working-session restore can have a different global entry from the freshly loaded one.
+		base.contextFiles = refresh(base.contextFiles);
+		loader.agentsFiles = refresh(loader.agentsFiles);
+		return true;
+	}
+
 	get loadScopedContextFiles(): ResourceLoader["loadScopedContextFiles"] {
 		// An SDK override owns the context list. Don't bypass its filtering on local tool calls.
 		if (this.noContextFiles || this.agentsFilesOverride || !this.settingsManager.isProjectTrusted()) return undefined;
