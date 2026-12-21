@@ -18,6 +18,18 @@ A script may start with an options line. It must be the first line; an options l
 
 The result starts with `Script completed` or `Script failed`, the wall time, and the output. Text and attachments appear in order, each on its own line. When the output has more than one text item (from `text()` or `return`), each starts with a `==> text N/M <==` line. `console` calls follow in one `<console_output>` block with one line per call. A failed script keeps its partial output, followed by `Script error:`, the error, and a list of calls in order. Consecutive calls with the same name and status show a count, such as `read (ok) ×3`. Tool calls are real: calls made before a failure are not undone. Calls still running when the script ends are cancelled, and unawaited promises are discarded.
 
+### Repair a parse error
+
+If JavaScript failed to parse before anything ran, the error includes a repair ID. To correct the script without resending it, call `codemode` with just one line, using that ID:
+
+```js
+// @repair: {"id":"d0ea1c84","oldText":"return total + ;","newText":"return total;"}
+```
+
+`oldText` must be nonempty and match exactly once in the script body. Escape line breaks as `\n`. The replacement is literal and can be empty. A valid edit consumes the ID and runs the corrected script with its original options, including `background`. A new parse error gives a new ID. Runtime errors never offer a repair, even if they say `SyntaxError`.
+
+Only the latest parse failure is available, in memory on the current session branch. After navigation, reload or restart, send the full corrected script instead.
+
 ## Background scripts
 
 Add `"background": true` to the options line when a script is slow and the rest of the turn does not need its result:

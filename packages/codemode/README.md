@@ -387,7 +387,7 @@ A run has no deadline unless `timeoutMs` is given. Result numbers must run 1, 2,
 
 | kind      | meaning                                                                     |
 | --------- | --------------------------------------------------------------------------- |
-| `script`  | the script threw or failed to parse; `stack` points at `codemode.js:<line>` |
+| `script`  | the script threw or failed to parse; `stack` points at `codemode.js:<line>`. `error.phase` is `"parse"` only when `execute()` confirms nothing ran because parsing failed. Runtime errors omit it, even for `SyntaxError`. |
 | `timeout` | the deadline expired or the interrupt budget ran out; VM shutdown was requested |
 | `aborted` | `options.signal` fired or `close()` was called; VM shutdown was requested |
 | `sandbox` | the VM or its transport failed, for example a wasm trap, a missing worker file, or a failed remote |

@@ -18,6 +18,7 @@ import {
 	CODEMODE_TOOL_NAME,
 	type CodemodeToolOptions,
 	codemodePromptModes,
+	codemodeRepairs,
 	createCodemodeSection,
 	createCodemodeToolDefinition,
 	isCodemodeHiddenDirectTool,
@@ -47,6 +48,12 @@ function readInlineBudget(pi: ExtensionAPI): number {
 export function createCodemodeExtension(options: CodemodeExtensionOptions = {}): ExtensionFactory {
 	return (pi) => {
 		pi.registerMessageRenderer(CODEMODE_BACKGROUND_COMPLETION_TYPE, codemodeBackgroundMessageRenderer);
+		pi.on("session_tree", (_event, ctx) => {
+			codemodeRepairs.delete(ctx.sessionManager);
+		});
+		pi.on("session_shutdown", (_event, ctx) => {
+			codemodeRepairs.delete(ctx.sessionManager);
+		});
 		const getMode = () => options.mode ?? readMode(pi);
 		// The direct tools active when the last `codemode` section was written; undefined before the first.
 		let listed: ReadonlySet<string> | undefined;

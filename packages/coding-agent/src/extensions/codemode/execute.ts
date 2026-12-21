@@ -35,6 +35,7 @@ import {
 	MAX_OUTPUT_IMAGE_CHARS,
 	MAX_OUTPUT_ITEMS,
 	MAX_STORE_TOTAL_CHARS,
+	type ParsedCodemodeSource,
 	parseCodemodeSource,
 	pendingNamespaceOf,
 	renderToolSample,
@@ -85,6 +86,7 @@ import {
 	type CodemodeToolDetails,
 	type CodemodeToolInput,
 	type CodemodeToolOptions,
+	codemodeRepairs,
 	getCodemodeCallableTools,
 	oneShotBackgroundGuidance,
 	toCodemodeDeclaration,
@@ -978,6 +980,49 @@ function formatCommitFailure(
 	};
 }
 
+const REPAIR_PREFIX = "// @repair:";
+
+function repairHint(id = "ID from parse error"): string {
+	return `To retry with one exact, unique replacement, send only this line to codemode:\n${REPAIR_PREFIX} {"id":"${id}","oldText":"unique text","newText":"replacement"}`;
+}
+
+function repairSource(
+	input: string,
+	ctx: ExtensionToolContext | undefined,
+	owner: object,
+): ParsedCodemodeSource | string {
+	const line = input.trim();
+	if (!line.startsWith(REPAIR_PREFIX) || /[\r\n]/.test(line)) return repairHint();
+	let edit: ScriptValue;
+	try {
+		edit = JSON.parse(line.slice(REPAIR_PREFIX.length));
+	} catch {
+		return repairHint();
+	}
+	if (typeof edit?.id !== "string" || typeof edit.oldText !== "string" || typeof edit.newText !== "string") {
+		return repairHint();
+	}
+	const { id, oldText, newText } = edit;
+	const session = ctx?.sessionManager;
+	const pending = codemodeRepairs.get(owner);
+	if (
+		!pending ||
+		pending.id !== id ||
+		pending.sessionId !== session?.getSessionId() ||
+		(pending.leafId && !session?.getBranch({ images: "defer" }).some((entry) => entry.id === pending.leafId))
+	) {
+		return "Unknown or expired repair ID on this branch. Use the latest parse error's ID or send the full corrected script.";
+	}
+	const { code } = pending;
+	const index = code.indexOf(oldText);
+	if (!oldText || index < 0 || code.indexOf(oldText, index + 1) !== -1) {
+		return "oldText must be nonempty and match exactly once in the script. Include unique surrounding text and retry with the same ID.";
+	}
+	// Claim before yielding, even when the new call will run in the background.
+	codemodeRepairs.delete(owner);
+	return { code: code.slice(0, index) + newText + code.slice(index + oldText.length), options: pending.options };
+}
+
 /**
  * Run one script. Without a session context (a plain Agent or a direct call) there are no session
  * tools to call, `store()` starts empty, and writes are dropped.
@@ -989,13 +1034,22 @@ export async function executeCodemode(
 	onUpdate: ((result: AgentToolResult<CodemodeToolDetails>) => void) | undefined,
 	ctx: ExtensionToolContext | undefined,
 	options: CodemodeToolOptions = {},
+	standalone: object = options,
 ): Promise<AgentToolResult<CodemodeToolDetails>> {
-	const { code, options: sourceOptions } = parseCodemodeSource(input.code, { background: true });
+	const owner = ctx?.sessionManager ?? standalone;
+	let source = parseCodemodeSource(input.code, { background: true });
+	if (source.code.trimStart().startsWith(REPAIR_PREFIX)) {
+		const repaired = repairSource(input.code, ctx, owner);
+		if (typeof repaired === "string") {
+			return { content: [{ type: "text", text: repaired }], details: { calls: [] }, isError: true };
+		}
+		source = repaired;
+	}
+	const { code, options: sourceOptions } = source;
 	if (sourceOptions.background) return startBackgroundCodemode(toolCallId, code, sourceOptions, ctx, options);
 	const run = startScript(toolCallId, code, sourceOptions, signal, onUpdate, ctx, options);
 	const result = await run.finished;
-	const quotaError = run.commit();
-	return quotaError ? formatCommitFailure(result, quotaError) : result;
+	return run.commit(result, owner) ?? result;
 }
 
 function startBackgroundCodemode(
@@ -1023,10 +1077,7 @@ function startBackgroundCodemode(
 		const result = await run.finished;
 		return {
 			...result,
-			commit: () => {
-				const quotaError = run.commit();
-				return quotaError ? formatCommitFailure(result, quotaError) : undefined;
-			},
+			commit: () => run.commit(result, ctx.sessionManager),
 		};
 	});
 	const guidance =
@@ -1042,12 +1093,14 @@ function startBackgroundCodemode(
 	};
 }
 
-/** A started script, with the store write that must happen once at a safe write boundary. */
+/** A started script, with session changes deferred until delivery. */
 interface ScriptRun {
-	/** The formatted result, without the script's store writes applied. */
 	finished: Promise<AgentToolResult<CodemodeToolDetails>>;
-	/** Apply store writes; returns an error message without writing if the merged branch exceeds quota. */
-	commit: () => string | undefined;
+	/** Publish a repair or apply store writes, returning a replacement result if needed. */
+	commit: (
+		output: AgentToolResult<CodemodeToolDetails>,
+		owner: object,
+	) => AgentToolResult<CodemodeToolDetails> | undefined;
 }
 
 interface CachedToolSample extends Pick<AgentTool, "name" | "description" | "parameters" | "outputSchema"> {
@@ -1327,8 +1380,21 @@ function startScript(
 			...(result.ok ? {} : { isError: true }),
 		};
 	})();
-	// Store writes wait for a safe session write boundary; a failed script never writes.
-	const commit = (): string | undefined => {
+	const commit: ScriptRun["commit"] = (output, owner) => {
+		if (result && !result.ok && result.error.phase === "parse") {
+			const id = randomUUID().slice(0, 8);
+			const session = ctx?.sessionManager;
+			codemodeRepairs.set(owner, {
+				id,
+				code,
+				options: sourceOptions,
+				sessionId: session?.getSessionId(),
+				leafId: session?.getLeafId(),
+			});
+			// Keep the retry instruction visible even when the script's output budget cut the error short.
+			const text = `\nNothing ran. ${repairHint(id)}`;
+			return { ...output, content: [...output.content, { type: "text", text }] };
+		}
 		if (!result?.ok) return undefined;
 		let writes = result.storeWrites;
 		const entries = Object.entries(writes.set);
@@ -1340,7 +1406,7 @@ function startScript(
 			if (set.length === 0 && deleted.length === 0) return undefined;
 			writes = { set: Object.fromEntries(set), delete: deleted };
 			const error = storeCommitError(current, writes);
-			if (error) return error;
+			if (error) return formatCommitFailure(output, error);
 		}
 		options.appendEntry?.(CODEMODE_STORE_ENTRY_TYPE, writes);
 		return undefined;
