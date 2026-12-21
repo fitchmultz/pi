@@ -117,12 +117,15 @@ else finish();
 }
 
 test("builds every runtime package after its dependencies with bounded overlap, native PWD and AI model-data mode", async (t) => {
-	for (const offline of [false, true]) {
+	for (const [platform, cores, expectedPeak, offline] of [["android", 16, 2, false], ["linux", 6, 3, true], ["darwin", 8, 4, true]]) {
 		const fixture = await createBuildFixture(t);
 		// Observe the scheduler's own children. Their nested compiler scripts can start far apart on a busy runner.
 		const observer = join(fixture.root, "observe.cjs");
 		await writeFile(observer, `
 const { subscribe } = require("node:diagnostics_channel");
+Object.defineProperty(process, "platform", { value: ${JSON.stringify(platform)} });
+require("node:os").availableParallelism = () => ${cores};
+require("node:module").syncBuiltinESMExports();
 let active = 0;
 let peak = 0;
 subscribe("child_process", ({ process: child }) => {
@@ -144,7 +147,8 @@ process.once("exit", () => require("node:fs").writeFileSync(1, JSON.stringify({ 
 		}
 		const { active, peak } = JSON.parse(result.stdout);
 		assert.equal(active, 0, "all owned builds must finish");
-		assert.equal(peak, 2, "overlap independent builds without exceeding two active children");
+		// Four packages have no dependencies, so all four can start on larger hosts.
+		assert.equal(peak, expectedPeak, `${platform} with ${cores} CPUs`);
 	}
 });
 

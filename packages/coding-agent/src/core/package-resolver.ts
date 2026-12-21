@@ -127,7 +127,7 @@ export interface PackageManager {
 	installAndPersist(source: string, options?: { local?: boolean }): Promise<void>;
 	remove(source: string, options?: { local?: boolean }): Promise<void>;
 	removeAndPersist(source: string, options?: { local?: boolean }): Promise<boolean>;
-	update(source?: string): Promise<void>;
+	update(source?: string | readonly string[]): Promise<void>;
 	listConfiguredPackages(): ConfiguredPackage[];
 	listUnlistedPackages(): UnlistedPackage[];
 	resolveExtensionSources(

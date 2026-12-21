@@ -21,6 +21,7 @@ import { spawnProcessSync } from "./child-process.ts";
 // path is a relative selector; neither npm's build directory nor its absolute links ever move.
 const GIT_STAGE_PREFIX = ".pi-git-";
 const generationName = /^\.pi-git-[a-zA-Z0-9]{6}$/;
+const ABANDONED_STAGE_AGE_MS = 60 * 60 * 1000;
 
 /** Never enumerate an in-progress build, its metadata or saved local files as another package. */
 export function isGitGenerationEntry(name: string): boolean {
@@ -215,6 +216,85 @@ export function latestPreviousGitCheckout(live: string, selected: string): strin
 	return latestDir;
 }
 
+function inspectGit(dir: string, args: string[]): string | undefined {
+	const result = spawnProcessSync("git", ["--no-optional-locks", ...args], {
+		cwd: dir,
+		encoding: "utf8",
+		stdio: "pipe",
+	});
+	return result.status === 0 ? result.stdout : undefined;
+}
+
+// Older Pi versions also retired edited generations by removing their state. A name and
+// age alone cannot distinguish those saved working trees from interrupted staging clones.
+function isRedundantClone(dir: string, installed: string): boolean {
+	if (existsSync(join(dir, ".git", "worktrees"))) return false;
+	const status = inspectGit(dir, ["status", "--porcelain", "-z", "--ignored=matching", "--untracked-files=normal"]);
+	if (status === undefined) return false;
+	for (const entry of status.split("\0")) {
+		if (!entry || entry === "!! node_modules/") continue;
+		if ((entry.startsWith("!! ") || entry.startsWith("?? ")) && basename(entry.slice(3)) === ".DS_Store") continue;
+		return false;
+	}
+	// A clean working tree can still hold unpublished commits, branches or a stash.
+	const refs = inspectGit(dir, ["show-ref", "--head", "--hash"]);
+	if (!refs) return false;
+	return inspectGit(installed, ["rev-list", "-1", ...refs.trim().split("\n"), "--not", "--all"]) === "";
+}
+
+async function pruneAbandonedStages(root: string): Promise<void> {
+	const entries = readdirSync(root, { withFileTypes: true });
+	// Before publication a stage has no state, but its writer still holds the install lock.
+	// We already hold one such lock. Leave the sweep to the last writer in this directory.
+	if (entries.filter((entry) => entry.name.endsWith(".pi-update-incomplete.lock")).length > 1) return;
+	const cutoff = Date.now() - ABANDONED_STAGE_AGE_MS;
+	const stages = entries.filter((entry) => {
+		const { name } = entry;
+		if (!entry.isDirectory() || !generationName.test(name)) return false;
+		const dir = join(root, name);
+		if (lstatSync(`${dir}.state`, { throwIfNoEntry: false })) return false;
+		const stat = lstatSync(dir, { throwIfNoEntry: false });
+		return stat?.isDirectory() && stat.mtimeMs < cutoff;
+	});
+	if (!stages.length) return;
+
+	const selected = new Set<string>();
+	const installed = new Map<string, string>();
+	for (const entry of entries) {
+		if (!entry.isSymbolicLink()) continue;
+		const link = join(root, entry.name);
+		selected.add(basename(readlinkSync(link)));
+		const checkout = selectedGitCheckout(link);
+		if (!checkout) continue;
+		const origin = inspectGit(checkout, ["remote", "get-url", "origin"]);
+		if (origin) installed.set(origin, checkout);
+	}
+	const abandoned = stages.filter(({ name }) => {
+		if (selected.has(name)) return false;
+		const dir = join(root, name);
+		if (!lstatSync(join(dir, ".git"), { throwIfNoEntry: false })?.isDirectory()) return readdirSync(dir).length === 0;
+		const origin = inspectGit(dir, ["remote", "get-url", "origin"]);
+		const checkout = origin && installed.get(origin);
+		return checkout && isRedundantClone(dir, checkout);
+	});
+	if (!abandoned.length) return;
+	// Like fork release pruning, check open files, working directories and command lines.
+	// Missing process inspection tools must not turn uncertainty into permission to delete.
+	const options = { encoding: "utf8", maxBuffer: Infinity } as const;
+	const files = spawnProcessSync("lsof", ["-nP", "-Fn"], options);
+	const commands = spawnProcessSync("ps", ["-axww", "-o", "args="], options);
+	if (files.status !== 0 || commands.status !== 0) return;
+	for (const { name } of abandoned) {
+		if (files.stdout.includes(name) || commands.stdout.includes(name)) continue;
+		const dir = join(root, name);
+		if (lstatSync(`${dir}.state`, { throwIfNoEntry: false })) continue;
+		const stat = lstatSync(dir, { throwIfNoEntry: false });
+		if (!stat?.isDirectory() || stat.mtimeMs >= cutoff) continue;
+		if (existsSync(join(dir, ".git"))) await rm(dir, { recursive: true, force: true });
+		else removeEmptyDirectory(dir);
+	}
+}
+
 /** Under the per-install lock, retain the selected and previous generations plus active or edited ones. */
 export async function pruneGitCheckouts(
 	live: string,
@@ -230,7 +310,8 @@ export async function pruneGitCheckouts(
 			deferred = true;
 			continue;
 		}
-		if (readFileSync(join(state, "stamp"), "utf8") !== checkoutStamp(dir)) {
+		const edited = readFileSync(join(state, "stamp"), "utf8") !== checkoutStamp(dir);
+		if (edited) {
 			retained(dir);
 		} else {
 			await rm(dir, { recursive: true });
@@ -239,8 +320,10 @@ export async function pruneGitCheckouts(
 		// Pi's bookkeeping, leaving unknown contents in the sidecar alone.
 		unlinkSync(join(state, "owner"));
 		unlinkSync(join(state, "stamp"));
-		removeEmptyDirectory(state);
+		// Leave the sidecar as evidence that this was intentionally saved, not abandoned.
+		if (!edited) removeEmptyDirectory(state);
 	}
+	await pruneAbandonedStages(dirname(live));
 	return { deferred };
 }
 

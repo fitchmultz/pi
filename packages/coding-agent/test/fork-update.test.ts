@@ -913,16 +913,23 @@ appendFileSync(${JSON.stringify(invocationsFile)}, JSON.stringify({ script: proc
 		expect(existsSync(`${selector}.lock`)).toBe(false);
 	});
 
-	it("fails before fetching or claiming the store while an installer holds the selector lock", async () => {
+	it("waits for the installer to release the selector before fetching or claiming the store", async () => {
 		const release = await lockForkSelector(selector);
-		try {
-			await expect(runForkUpdate()).rejects.toMatchObject({ code: "ELOCKED" });
-		} finally {
-			await release();
-		}
-		expect(childProcess.spawnProcess).not.toHaveBeenCalled();
-		expect(readlinkSync(selector)).toBe(oldPackage);
-		expect(existsSync(join(root, "real-home/.local/share/pi-fork/releases/.owner-selector"))).toBe(false);
+		const [update, held] = await Promise.allSettled([
+			runForkUpdate(),
+			new Promise<void>((resolve) => setTimeout(resolve, 100)).then(async () => {
+				try {
+					expect(childProcess.spawnProcess).not.toHaveBeenCalled();
+					expect(readlinkSync(selector)).toBe(oldPackage);
+					expect(existsSync(join(root, "real-home/.local/share/pi-fork/releases/.owner-selector"))).toBe(false);
+				} finally {
+					await release();
+				}
+			}),
+		]);
+		if (held.status === "rejected") throw held.reason;
+		if (update.status === "rejected") throw update.reason;
+		expect(childProcess.spawnProcess).toHaveBeenCalled();
 	});
 
 	it("refuses a store owned by another selector before fetching or changing the installation", async () => {

@@ -60,7 +60,7 @@ type UpdateTarget =
 	| { type: "all" }
 	| { type: "self" }
 	| { type: "fork" }
-	| { type: "extensions"; source?: string }
+	| { type: "extensions"; sources?: string[] }
 	| { type: "models" };
 
 const DEFAULT_INSTALLER_API_BASE = "https://pi.dev/api/installer/releases";
@@ -260,7 +260,7 @@ function getPackageCommandUsage(command: PackageCommand): string {
 		case "remove":
 			return `${APP_NAME} remove <source> [-l] [--approve|--no-approve]`;
 		case "update":
-			return `${APP_NAME} update [source|self|pi] [--self|--fork|--extensions|--models|--all] [--extension <source>] [--approve|--no-approve] [--force]`;
+			return `${APP_NAME} update [source...|self|pi] [--self|--fork|--extensions|--models|--all] [--extension <source>] [--approve|--no-approve] [--force]`;
 		case "list":
 			return `${APP_NAME} list [--approve|--no-approve]`;
 	}
@@ -346,7 +346,7 @@ Short forms:
   ${APP_NAME} update --fork         Build, validate, and select latest fork main
   ${APP_NAME} update --all          Update pi and all extensions
   ${APP_NAME} update --models       Refresh model catalogs only
-  ${APP_NAME} update <source>       Update one package
+  ${APP_NAME} update <source>...    Update only the named packages, using their configured refs
   ${APP_NAME} update pi             Update pi only (self works as alias to pi)
 
 On an immutable fork installation, self-updates use the fork updater unless
@@ -399,7 +399,7 @@ function parsePackageCommand(args: string[]): PackageCommandOptions | undefined 
 	let invalidArgument: string | undefined;
 	let missingOptionValue: string | undefined;
 	let conflictingOptions: string | undefined;
-	let source: string | undefined;
+	const positionals: string[] = [];
 	let selfFlag = false;
 	let forkFlag = false;
 	let extensionsFlag = false;
@@ -508,16 +508,21 @@ function parsePackageCommand(args: string[]): PackageCommandOptions | undefined 
 			continue;
 		}
 
-		if (!source) {
-			source = arg;
-		} else {
+		if (positionals.length && command !== "update") {
 			invalidArgument = invalidArgument ?? arg;
 		}
+		positionals.push(arg);
 	}
 
+	const [source] = positionals;
 	let updateTarget: UpdateTarget | undefined;
 	let showExtensionsSkippedNote = false;
-	if (command === "update") {
+	if (command === "update" && positionals.some((item) => !item.trim())) {
+		conflictingOptions = "Update sources cannot be empty or whitespace-only.";
+	} else if (command === "update") {
+		if (positionals.length > 1 && positionals.some((item) => item === "self" || item === "pi")) {
+			conflictingOptions = "self and pi cannot be combined with other positional update targets";
+		}
 		if (allFlag && (selfFlag || extensionsFlag || modelsFlag || extensionFlagSource)) {
 			conflictingOptions =
 				conflictingOptions ?? "--all cannot be combined with --self, --extensions, --models, or --extension";
@@ -548,7 +553,7 @@ function parsePackageCommand(args: string[]): PackageCommandOptions | undefined 
 			if (source) {
 				conflictingOptions = conflictingOptions ?? "--extension cannot be combined with a positional source";
 			}
-			updateTarget = { type: "extensions", source: extensionFlagSource };
+			updateTarget = { type: "extensions", sources: [extensionFlagSource] };
 		} else if (source) {
 			const sourceIsSelf = source === "self" || source === "pi";
 			if (sourceIsSelf) {
@@ -559,7 +564,7 @@ function parsePackageCommand(args: string[]): PackageCommandOptions | undefined 
 						conflictingOptions ??
 						"positional update targets cannot be combined with --self, --extensions, or --all";
 				}
-				updateTarget = { type: "extensions", source };
+				updateTarget = { type: "extensions", sources: positionals };
 			}
 		} else if (allFlag) {
 			updateTarget = { type: "all" };
@@ -1333,7 +1338,18 @@ export async function handlePackageCommand(
 					);
 				}
 				if (updateTargetIncludesExtensions(target)) {
-					const updateSource = target.type === "extensions" ? target.source : undefined;
+					const sources = target.type === "extensions" ? target.sources : undefined;
+					if (sources && sources.length > 1) {
+						try {
+							await packageManager.update(sources);
+						} finally {
+							if (isOfflineModeEnabled()) console.log(chalk.yellow("Skipped package updates (offline mode)"));
+							for (const message of updatedPackages) console.log(message);
+							printUnlistedPackagesPointer(packageManager);
+						}
+						return true;
+					}
+					const updateSource = sources?.[0];
 					await packageManager.update(updateSource);
 					// Only claim "up to date" when the update actually checked and nothing warned.
 					if (isOfflineModeEnabled()) {

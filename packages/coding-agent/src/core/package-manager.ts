@@ -29,6 +29,7 @@ import {
 } from "../utils/git-checkout.ts";
 import { getPathComparisonKey, markPathIgnoredByCloudSync, pathsEqual } from "../utils/paths.ts";
 import { stripBom } from "../utils/text.ts";
+import { UPDATE_LOCK_RETRIES } from "../utils/update-lock.ts";
 import { isStdoutTakenOver } from "./output-guard.ts";
 import {
 	type ConfiguredPackage,
@@ -468,131 +469,133 @@ export class DefaultPackageManager extends PackageResolver implements PackageMan
 		return removedFromSettings || installedOnDisk;
 	}
 
-	async update(source?: string): Promise<void> {
-		const globalSettings = this.settingsManager.getGlobalSettings();
-		const projectSettings = this.settingsManager.getProjectSettings();
-		const identity = source ? this.getPackageIdentity(source) : undefined;
-		let matched = false;
+	async update(source?: string | readonly string[]): Promise<void> {
+		const user = this.settingsManager.getGlobalSettings().packages ?? [];
+		const project = this.settingsManager.getProjectSettings().packages ?? [];
+		const requested = typeof source === "string" ? [source] : source;
+		const identities = requested && new Map(requested.map((item) => [this.getPackageIdentity(item), item]));
+		const missing = new Map(identities);
 		const updateSources: ConfiguredUpdateSource[] = [];
-		const userSources = (globalSettings.packages ?? []).map((pkg) => ({ pkg, scope: "user" as const }));
-
-		for (const pkg of globalSettings.packages ?? []) {
-			const sourceStr = typeof pkg === "string" ? pkg : pkg.source;
-			if (identity && this.getPackageIdentity(sourceStr, "user") !== identity) continue;
-			matched = true;
-			updateSources.push({ source: sourceStr, scope: "user" });
-		}
-		for (const pkg of projectSettings.packages ?? []) {
-			const sourceStr = typeof pkg === "string" ? pkg : pkg.source;
-			if (identity && this.getPackageIdentity(sourceStr, "project") !== identity) continue;
-			matched = true;
-			// A filtering delta over a user package loads from the user install, which is updated above.
-			if (this.findAutoloadDeltaBase(pkg, "project", userSources)) continue;
-			updateSources.push({ source: sourceStr, scope: "project" });
+		const userSources = user.map((pkg) => ({ pkg, scope: "user" as const }));
+		const projectSources = project.map((pkg) => ({ pkg, scope: "project" as const }));
+		for (const { pkg, scope } of [...userSources, ...projectSources]) {
+			const configured = this.getPackageSourceString(pkg);
+			if (identities) {
+				const identity = this.getPackageIdentity(configured, scope);
+				if (!identities.has(identity)) continue;
+				missing.delete(identity);
+			}
+			// A filtering delta loads from the user install, which is updated above.
+			if (this.findAutoloadDeltaBase(pkg, scope, userSources)) continue;
+			updateSources.push({ source: configured, scope });
 		}
 
-		if (source && !matched) {
-			throw new Error(
-				this.buildNoMatchingPackageMessage(source, [
-					...(globalSettings.packages ?? []),
-					...(projectSettings.packages ?? []),
-				]),
-			);
+		const errors: Error[] | undefined = requested && requested.length > 1 ? [] : undefined;
+		for (const item of missing.values()) {
+			const error = new Error(this.buildNoMatchingPackageMessage(item, [...user, ...project]));
+			if (!errors) throw error;
+			errors.push(error);
 		}
 
-		await this.updateConfiguredSources(updateSources);
+		await this.updateConfiguredSources(updateSources, errors);
+		if (errors?.length) throw new AggregateError(errors, errors.map((error) => error.message).join("\n"));
 	}
 
-	private async updateConfiguredSources(sources: ConfiguredUpdateSource[]): Promise<void> {
-		if (isOfflineModeEnabled() || sources.length === 0) {
-			return;
-		}
+	private async updateConfiguredSources(sources: ConfiguredUpdateSource[], errors?: Error[]): Promise<void> {
+		if (isOfflineModeEnabled() || sources.length === 0) return;
 
 		const npmCandidates: NpmUpdateTarget[] = [];
 		const gitCandidates: GitUpdateTarget[] = [];
+		const results = new Map<ConfiguredUpdateSource, UpdatedPackage | Error>();
+		const onFailure = (entry: ConfiguredUpdateSource, error: unknown) => {
+			if (!errors) throw error;
+			results.set(entry, error instanceof Error ? error : new Error(String(error)));
+		};
 
 		for (const entry of sources) {
 			const parsed = parsePackageSource(entry.source);
 			// Pinned npm versions are fixed. Pinned git refs are configured checkout targets,
 			// so include them to reconcile an existing clone when the configured ref changes.
-			if (parsed.type === "npm") {
-				if (!parsed.pinned) {
-					npmCandidates.push({ ...entry, parsed });
-				}
+			if (parsed.type === "npm" && !parsed.pinned) {
+				npmCandidates.push({ ...entry, parsed });
 			} else if (parsed.type === "git") {
 				gitCandidates.push({ ...entry, parsed });
+			} else if (errors) {
+				this.emitProgress({
+					type: "result",
+					action: "update",
+					source: entry.source,
+					message: `${entry.source} skipped (${parsed.type === "npm" ? "pinned" : "local"})`,
+				});
 			}
 		}
 
 		const npmCheckTasks = npmCandidates.map((entry) => async () => {
-			const check = await this.shouldUpdateNpmSource(entry.parsed, entry.scope);
-			return {
-				entry: { ...entry, installedVersion: check.installedVersion, targetVersion: check.targetVersion },
-				shouldUpdate: check.shouldUpdate,
-			};
+			try {
+				const check = await this.shouldUpdateNpmSource(entry.parsed, entry.scope);
+				entry.installedVersion = check.installedVersion;
+				entry.targetVersion = check.targetVersion;
+				return check.shouldUpdate;
+			} catch (error) {
+				onFailure(entry, error);
+				return false;
+			}
 		});
 		const npmCheckResults = await this.runWithConcurrency(npmCheckTasks, UPDATE_CHECK_CONCURRENCY);
-		const userNpmUpdates: NpmUpdateTarget[] = [];
-		const projectNpmUpdates: NpmUpdateTarget[] = [];
-		const npmUpdates = npmCheckResults.filter((result) => result.shouldUpdate);
-		for (const result of npmUpdates) {
-			if (result.entry.scope === "user") {
-				userNpmUpdates.push(result.entry);
-			} else {
-				projectNpmUpdates.push(result.entry);
+		const npmUpdates = npmCandidates.filter((_, index) => npmCheckResults[index]);
+		const tasks: Promise<unknown>[] = [];
+		for (const scope of ["user", "project"] as const) {
+			const entries = npmUpdates.filter((entry) => entry.scope === scope);
+			if (!entries.length) continue;
+			if (!errors) {
+				tasks.push(this.updateNpmBatch(entries, scope));
+				continue;
 			}
-		}
-
-		const tasks: Promise<void>[] = [];
-		if (userNpmUpdates.length > 0) {
-			tasks.push(this.updateNpmBatch(userNpmUpdates, "user"));
-		}
-		if (projectNpmUpdates.length > 0) {
-			tasks.push(this.updateNpmBatch(projectNpmUpdates, "project"));
-		}
-		const gitUpdates: UpdatedPackage[] = [];
-		if (gitCandidates.length > 0) {
-			const gitTasks = gitCandidates.map(
-				(entry) => async () =>
-					this.withProgress("update", entry.source, `Updating ${entry.source}...`, async () => {
-						const targetDir = this.getGitInstallPath(entry.parsed, entry.scope);
-						const from = await this.getGitHead(targetDir);
-						await this.updateGit(entry.parsed, entry.scope);
-						const to = await this.getGitHead(targetDir);
-						if (from !== to) {
-							gitUpdates.push({ source: entry.source, type: "git", scope: entry.scope, from, to });
-						}
-					}),
+			// One failed spec must not block other explicit targets, but npm writers share
+			// a package.json and node_modules within each scope.
+			const installs = entries.map(
+				(entry) => () => this.updateNpmBatch([entry], scope).catch((error) => onFailure(entry, error)),
 			);
-			tasks.push(this.runWithConcurrency(gitTasks, GIT_UPDATE_CONCURRENCY).then(() => {}));
+			tasks.push(this.runWithConcurrency(installs, 1));
 		}
-
+		const gitTasks = gitCandidates.map(
+			(entry) => () =>
+				this.withProgress("update", entry.source, `Updating ${entry.source}...`, async () => {
+					const targetDir = this.getGitInstallPath(entry.parsed, entry.scope);
+					const from = await this.getGitHead(targetDir);
+					await this.updateGit(entry.parsed, entry.scope);
+					const to = await this.getGitHead(targetDir);
+					if (from !== to) results.set(entry, { ...entry, type: "git", from, to });
+				}).catch((error) => onFailure(entry, error)),
+		);
+		tasks.push(this.runWithConcurrency(gitTasks, GIT_UPDATE_CONCURRENCY));
 		await Promise.all(tasks);
 
-		const updated: UpdatedPackage[] = [];
-		for (const { entry } of npmUpdates) {
+		for (const entry of npmUpdates) {
+			if (results.has(entry)) continue;
 			const installedPath = this.getManagedNpmInstallPath(entry.parsed, entry.scope);
 			const to = existsSync(installedPath) ? this.getInstalledNpmVersion(installedPath) : undefined;
 			if (to !== entry.installedVersion) {
-				updated.push({ source: entry.source, type: "npm", scope: entry.scope, from: entry.installedVersion, to });
+				results.set(entry, { ...entry, type: "npm", from: entry.installedVersion, to });
 			}
 		}
-		// Keep git results in configured order, independent of completion order.
-		for (const entry of gitCandidates) {
-			const update = gitUpdates.find((u) => u.source === entry.source && u.scope === entry.scope);
-			if (update) updated.push(update);
-		}
 
-		// Report each changed package, e.g. "npm:foo 1.2.0 -> 1.3.0".
-		for (const pkg of updated) {
+		// Keep results in configured order, independent of worker completion order.
+		for (const entry of [...npmCandidates, ...gitCandidates]) {
+			const result = results.get(entry);
+			const label = entry.source + (entry.scope === "project" ? " (project)" : "");
+			if (result instanceof Error) {
+				errors?.push(new Error(`${label}: ${result.message}`, { cause: result }));
+				continue;
+			}
+			if (!result && !errors) continue;
 			const format = (value: string | undefined) =>
-				value === undefined ? "(none)" : pkg.type === "git" ? value.slice(0, 7) : value;
-			const scope = pkg.scope === "project" ? " (project)" : "";
+				value === undefined ? "(none)" : result?.type === "git" ? value.slice(0, 7) : value;
 			this.emitProgress({
 				type: "result",
 				action: "update",
-				source: pkg.source,
-				message: `${pkg.source}${scope} ${format(pkg.from)} -> ${format(pkg.to)}`,
+				source: entry.source,
+				message: result ? `${label} ${format(result.from)} -> ${format(result.to)}` : `${label} unchanged`,
 			});
 		}
 	}
@@ -1089,7 +1092,10 @@ export class DefaultPackageManager extends PackageResolver implements PackageMan
 		if (!existsSync(targetDir) && gitRoot) this.ensureGitIgnore(gitRoot);
 		mkdirSync(dirname(targetDir), { recursive: true });
 		// The marker and its lock stay beside the checkout when its directory is exchanged.
-		const release = await lockfile.lock(getGitUpdateMarkerPath(targetDir), { realpath: false });
+		const release = await lockfile.lock(getGitUpdateMarkerPath(targetDir), {
+			realpath: false,
+			retries: UPDATE_LOCK_RETRIES,
+		});
 		try {
 			if (lstatSync(targetDir, { throwIfNoEntry: false })?.isSymbolicLink() && !selectedGitCheckout(targetDir)) {
 				throw new Error(`Refusing to update an unmanaged Git symlink: ${targetDir}`);
@@ -1317,7 +1323,7 @@ export class DefaultPackageManager extends PackageResolver implements PackageMan
 		const targetDir = this.getGitInstallPath(source, scope);
 		if (!existsSync(dirname(targetDir))) return;
 		const markerPath = getGitUpdateMarkerPath(targetDir);
-		const release = await lockfile.lock(markerPath, { realpath: false });
+		const release = await lockfile.lock(markerPath, { realpath: false, retries: UPDATE_LOCK_RETRIES });
 		try {
 			rmSync(targetDir, { recursive: true, force: true });
 			rmSync(markerPath, { force: true });

@@ -1,13 +1,14 @@
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import lockfile from "proper-lockfile";
+import { UPDATE_LOCK_RETRIES } from "./update-lock.ts";
 
 /** Hold `<selector>.lock`, the mutation lock shared by fork updates and every installer operation. */
 export function lockForkSelector(selector: string): Promise<() => Promise<void>> {
 	// Lock the selector link itself, not the release it selects. Synchronous builds can block
 	// heartbeats, so a held lock is never stolen based on age. The update interval must be
 	// explicit: it defaults to half the stale time, and Node runs an infinite timer after 1 ms.
-	return lockfile.lock(selector, { realpath: false, stale: Infinity, update: 1000 });
+	return lockfile.lock(selector, { realpath: false, stale: Infinity, update: 1000, retries: UPDATE_LOCK_RETRIES });
 }
 
 /** Called under the selector lock, before any release-store mutation. */
