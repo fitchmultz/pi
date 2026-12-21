@@ -35,7 +35,7 @@
  * The VM reports `started` with its fingerprint before the script runs, and `idle` with the number of calls issued
  * after each drain, so the host can check a replay step by step.
  */
-import { Intrinsics, JSException, type JSValueHandle, MAX_STACK_SIZE, QuickJS } from "quickjs-wasi";
+import { EvalFlags, Intrinsics, JSException, type JSValueHandle, MAX_STACK_SIZE, QuickJS } from "quickjs-wasi";
 import type { CodemodeError } from "../types.ts";
 import type { CodemodeWasmModule } from "../wasm.ts";
 import {
@@ -280,6 +280,16 @@ function syntaxErrorExcerpt(code: string): string {
 		return `\n    at codemode.js:${location[1]}:${index + 1}${excerpt}${hint ? `\n${hint}` : ""}`;
 	}
 	return "";
+}
+
+/** A script can close the wrapper and throw during evalCode itself. Check the exact source without running it. */
+function failsToParse(vm: QuickJS, source: string): boolean {
+	try {
+		vm.evalCode(source, "codemode.js", EvalFlags.COMPILE_ONLY).dispose();
+		return false;
+	} catch (error) {
+		return error instanceof JSException && error.name === "SyntaxError";
+	}
 }
 
 function describeException(error: JSException, code?: string): string {
@@ -602,13 +612,19 @@ function runVm(vm: QuickJS, options: StartVmOptions, clock?: VirtualClock, prelu
 
 		// The prefix shares the first line with the script so reported line numbers
 		// match the script as written.
+		const source = `${SCRIPT_PREFIX}${data.code}\n})`;
 		let fn: JSValueHandle;
 		try {
-			fn = vm.evalCode(`${SCRIPT_PREFIX}${data.code}\n})`, "codemode.js");
+			fn = vm.evalCode(source, "codemode.js");
 		} catch (error) {
 			if (!(error instanceof JSException)) throw error;
 			// Replays retain their original diagnostics as well as the original prelude.
-			post({ type: "done", ok: false, error: describeException(error, clock ? undefined : data.code) });
+			post({
+				type: "done",
+				ok: false,
+				error: describeException(error, clock ? undefined : data.code),
+				...(!clock && error.name === "SyntaxError" && failsToParse(vm, source) ? { phase: "parse" } : {}),
+			});
 			return session;
 		}
 		vm.callFunction(run, api, fn).dispose();

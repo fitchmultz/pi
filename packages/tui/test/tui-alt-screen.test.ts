@@ -22,6 +22,7 @@ import { Text } from "../src/components/text.ts";
 import { VStack } from "../src/components/v-stack.ts";
 import { onAsyncImageReady, setAsyncImageTranscoder } from "../src/image-encoding.ts";
 import { getKeybindings, KeybindingsManager, setKeybindings, TUI_KEYBINDINGS } from "../src/keybindings.ts";
+import { persistKittyImageCache } from "../src/kitty-unicode.ts";
 import { copySelectionSource, renderForSelectionReader } from "../src/selection-source.ts";
 import {
 	encodeKitty,
@@ -4194,7 +4195,14 @@ describe("TuiAltScreen", () => {
 
 		setCapabilities({ images: "kitty", kittyPlaceholders: true, trueColor: true, hyperlinks: true });
 		setCellDimensions({ widthPx: 10, heightPx: 18 });
-		t.after(() => {
+		const terminal = new VirtualTerminal(30, 5);
+		const tui = new TuiAltScreen(terminal);
+		// An empty PNG drains the cache's write queue without adding a file.
+		const drain = () => persistKittyImageCache(99999, { base64Png: "", columns: 1, rows: 1 });
+		t.after(async () => {
+			// Printing the full document on stop would queue writes for the remaining offscreen images.
+			tui.stop({ preserveScreen: true });
+			await drain();
 			if (originalXdg === undefined) delete process.env.XDG_CACHE_HOME;
 			else process.env.XDG_CACHE_HOME = originalXdg;
 			resetCapabilitiesCache();
@@ -4202,8 +4210,6 @@ describe("TuiAltScreen", () => {
 			rmSync(cacheDir, { recursive: true, force: true });
 		});
 
-		const terminal = new VirtualTerminal(30, 5);
-		const tui = new TuiAltScreen(terminal);
 		const container = new Container();
 
 		// Valid 1x1 PNG so Kitty placeholder path is taken without transcoding.
@@ -4227,9 +4233,7 @@ describe("TuiAltScreen", () => {
 		tui.addChild(container);
 		tui.start();
 		await terminal.waitForRender(tui);
-
-		// Let async .kimg writes complete.
-		await new Promise((resolve) => setTimeout(resolve, 100));
+		await drain();
 
 		const kimgDir = join(cacheDir, "pi", "kitty-images");
 		const listKimgFiles = (): string[] => {
@@ -4252,15 +4256,13 @@ describe("TuiAltScreen", () => {
 		tui.scrollToTop();
 		tui.renderNow();
 		await terminal.waitForRender(tui);
-		await new Promise((resolve) => setTimeout(resolve, 100));
+		await drain();
 
 		const afterScrollFiles = listKimgFiles();
 		assert.ok(
 			afterScrollFiles.length > initialFiles.length,
 			`Scrolling to top should persist newly visible .kimg files (before: ${initialFiles.length}, after: ${afterScrollFiles.length})`,
 		);
-
-		tui.stop();
 	});
 
 	it("activates visible images inside a nested ScrollView without double-rendering", async () => {

@@ -4,6 +4,7 @@
 
 ### Added
 
+- [`execute()` results](README.md#results) set `error.phase` to `"parse"` when the sandbox confirms the script failed to parse before execution.
 - `show()` forwards documents by handle without copying file contents into the sandbox.
 - `show()` can forward video from tool results by handle without copying the clip into the sandbox.
 - `show()` now forwards audio blocks from tools and MCP results as attachments instead of printing their base64 data.

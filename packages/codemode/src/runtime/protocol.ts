@@ -1,4 +1,4 @@
-import type { CodemodeDuring, CodemodeNonCallableReason, CodemodeOutputItem } from "../types.ts";
+import type { CodemodeDuring, CodemodeError, CodemodeNonCallableReason, CodemodeOutputItem } from "../types.ts";
 import type { CodemodeWasmModule } from "../wasm.ts";
 
 /**
@@ -84,7 +84,8 @@ export type WorkerToHostMessage =
 	 * is the result the VM was processing when the script finished (0: its first run) and the calls issued by then.
 	 */
 	| { type: "done"; ok: true; value: string | undefined; writes: string; during?: CodemodeDuring }
-	| { type: "done"; ok: false; error: ScriptErrorJson; during?: CodemodeDuring }
+	// Keep the VM's phase outside the script-controlled error JSON.
+	| { type: "done"; ok: false; error: ScriptErrorJson; phase?: CodemodeError["phase"]; during?: CodemodeDuring }
 	/** The VM failed outside the script's control, for example a wasm trap. */
 	| { type: "crash"; message: string }
 	/** Deterministic mode, before the script runs: what the VM is, so a replay can refuse a different one. */

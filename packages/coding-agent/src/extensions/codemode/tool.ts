@@ -26,7 +26,7 @@
 
 import { join } from "node:path";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
-import type { CodemodeJsonSchema, CodemodeTool } from "@earendil-works/pi-codemode";
+import type { CodemodeJsonSchema, CodemodeTool, ParsedCodemodeSource } from "@earendil-works/pi-codemode";
 import {
 	codemodeMember,
 	codemodeToolNames,
@@ -60,6 +60,12 @@ export const CODEMODE_TOOL_NAME = "codemode";
 
 /** The mode that produced each prompt's codemode section, including SDK overrides. */
 export const codemodePromptModes = new WeakMap<NormalizedBuildSystemPromptOptions["sections"], CodemodeMode>();
+
+/** Only the latest unconsumed parser rejection, owned by a live session or a standalone tool. */
+export const codemodeRepairs = new WeakMap<
+	object,
+	ParsedCodemodeSource & { id: string; sessionId?: string; leafId?: string | null }
+>();
 
 /** Custom entry type holding one script's `store()` writes: {@link CodemodeStoreEntryData}. */
 export const CODEMODE_STORE_ENTRY_TYPE = "codemode-store";
@@ -359,6 +365,7 @@ function scheduleStandby(): void {
 export function createCodemodeToolDefinition(
 	options: CodemodeToolOptions = {},
 ): ToolDefinition<typeof codemodeSchema, CodemodeToolDetails | undefined> {
+	const standalone = {};
 	return {
 		name: CODEMODE_TOOL_NAME,
 		label: CODEMODE_TOOL_NAME,
@@ -378,7 +385,7 @@ export function createCodemodeToolDefinition(
 		constrainedSampling: { type: "grammar", variants: { openai_lark: CODEMODE_SOURCE_GRAMMAR } },
 		// A call may arrive before speculative warmup finishes.
 		execute: async (toolCallId, params, signal, onUpdate, ctx) =>
-			(await loadCodemodeExecutor()).executeCodemode(toolCallId, params, signal, onUpdate, ctx, options),
+			(await loadCodemodeExecutor()).executeCodemode(toolCallId, params, signal, onUpdate, ctx, options, standalone),
 		...codemodeRenderers,
 	};
 }
