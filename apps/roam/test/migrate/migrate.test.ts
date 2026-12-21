@@ -112,6 +112,40 @@ describe("changing nothing", () => {
 				assert.equal(storeOf(store).schema, 3);
 			});
 		}
+
+		for (const { path, storeInTarget } of [
+			{ path: "Server", storeInTarget: "store.sqlite" },
+			{ path: "server/Store.sqlite", storeInTarget: "" },
+			{ path: "Workers", storeInTarget: join("s1", "store.sqlite") },
+			{ path: "workers/s1/Store.sqlite", storeInTarget: "" },
+		]) {
+			it(`${run} refuses a differently cased link at ${path} without converting its store`, async () => {
+				const source = join(data, path.toLowerCase());
+				const link = join(data, path);
+				const target = join(root, "linked");
+				await rename(source, target);
+				await symlink(target, link);
+				const store = storeInTarget === "" ? target : join(target, storeInTarget);
+				const before = await readFile(store);
+				const aliasesSource = await lstat(source).then(
+					() => true,
+					(error: NodeJS.ErrnoException) => {
+						if (error.code === "ENOENT") return false;
+						throw error;
+					},
+				);
+				const expected =
+					path.toLowerCase().startsWith("workers") || aliasesSource ? "symbolic link" : "no server/store.sqlite";
+				await assert.rejects(
+					migrateDataDir(data, { dryRun }),
+					(error) => error instanceof Refusal && error.message.includes(expected),
+				);
+				assert.deepEqual((await readdir(root)).sort(), ["data", "linked"]);
+				assert.equal(await readlink(link), target);
+				assert.deepEqual(await readFile(store), before);
+				assert.equal(storeOf(store).schema, 3);
+			});
+		}
 	}
 
 	it("a dry run leaves a swap a crash cut off for the next migration", async () => {

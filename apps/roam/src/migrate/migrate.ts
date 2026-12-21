@@ -6,6 +6,7 @@
 // failed check stops before that swap, the directory as it was; a dry run does everything but the swap and removes
 // the copy. A swap cut off (the copy marked complete, the directory gone) is finished by the next non-dry run.
 
+import type { Stats } from "node:fs";
 import { chmod, copyFile, lstat, mkdir, readdir, readlink, rename, rm, symlink } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
@@ -105,6 +106,7 @@ async function refuseUnmigratable(dataDir: string): Promise<void> {
 		throw new Refusal([`${dataDir} holds no Pi's data (no server/store.sqlite)`]);
 	}
 	if ((await lstat(dataDir)).isSymbolicLink()) throw new Refusal([`${dataDir} is a symbolic link`]);
+	await refuseLinkedStorePaths(dataDir);
 	const reply = await askServer(dataDir, { kind: "status" }, ASK_MS);
 	if (reply.kind !== "none") throw new Refusal([`a server holds ${dataDir}: stop it first (pi-roam stop)`]);
 	if (await exists(stagedDir(dataDir))) {
@@ -112,6 +114,26 @@ async function refuseUnmigratable(dataDir: string): Promise<void> {
 			`${dataDir} holds data staged by a restore: start the pre-reset build once to take it, or remove ${stagedDir(dataDir)}`,
 		]);
 	}
+}
+
+/** Refuses symbolic links at the exact paths `convertCopy` opens (handling case-insensitive volumes). */
+async function refuseLinkedStorePaths(root: string): Promise<void> {
+	const server = await refuseIfSymbolicLink(join(root, "server"));
+	if (server?.isDirectory()) await refuseIfSymbolicLink(join(root, "server", "store.sqlite"));
+	const workers = await refuseIfSymbolicLink(join(root, "workers"));
+	if (workers?.isDirectory()) {
+		for (const session of await readdir(join(root, "workers"))) {
+			const sessionDir = await refuseIfSymbolicLink(join(root, "workers", session));
+			if (sessionDir?.isDirectory()) await refuseIfSymbolicLink(join(root, "workers", session, "store.sqlite"));
+		}
+	}
+}
+
+/** Calls `lstat` on `path` (ignoring `ENOENT`) and refuses symbolic links. */
+async function refuseIfSymbolicLink(path: string): Promise<Stats | undefined> {
+	const entry = await statLink(path);
+	if (entry?.isSymbolicLink()) throw new Refusal([`${path} is a symbolic link on a store path`]);
+	return entry;
 }
 
 /**
@@ -126,13 +148,14 @@ async function copyDirectory(from: string, to: string, relative: readonly string
 		const source = join(from, name);
 		const target = join(to, name);
 		const entry = await lstat(source);
-		const store = name.endsWith(".sqlite");
+		const store = name.toLowerCase().endsWith(".sqlite");
 		if (entry.isDirectory()) {
 			await privateDirectory(target);
 			await copyDirectory(source, target, parts);
 		} else if (entry.isSymbolicLink()) {
 			// Conversion opens the copy's stores for writing. A link would write through to the original.
-			if (store || (parts[0] === "server" && parts.length === 1) || (parts[0] === "workers" && parts.length <= 2)) {
+			const top = parts[0]?.toLowerCase();
+			if (store || (top === "server" && parts.length === 1) || (top === "workers" && parts.length <= 2)) {
 				throw new Refusal([`${source} is a symbolic link on a store path`]);
 			}
 			await symlink(await readlink(source), target);
@@ -168,6 +191,7 @@ async function backupStore(source: string, target: string): Promise<void> {
 
 /** Converts every store of the copy, gives it the reset's store schema through Chord, and checks it. */
 async function convertCopy(copy: string, manifests: Manifests, context: Context) {
+	await refuseLinkedStorePaths(copy);
 	const stores: { readonly store: string; readonly lines: readonly string[] }[] = [];
 	const workers = join(copy, "workers");
 	const paths = [join("server", "store.sqlite")];
@@ -210,13 +234,15 @@ function stamp(date: Date): string {
 	return date.toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15);
 }
 
+/** Calls `lstat` on `path`, returning `undefined` when it does not exist. */
+async function statLink(path: string): Promise<Stats | undefined> {
+	return lstat(path).catch((error: NodeJS.ErrnoException) => {
+		if (error.code === "ENOENT") return undefined;
+		throw error;
+	});
+}
+
 /** Whether `path` exists (a link too, whatever it leads to). */
 async function exists(path: string): Promise<boolean> {
-	return lstat(path).then(
-		() => true,
-		(error: NodeJS.ErrnoException) => {
-			if (error.code === "ENOENT") return false;
-			throw error;
-		},
-	);
+	return (await statLink(path)) !== undefined;
 }
