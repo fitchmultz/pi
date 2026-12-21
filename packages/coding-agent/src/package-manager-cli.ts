@@ -517,7 +517,9 @@ function parsePackageCommand(args: string[]): PackageCommandOptions | undefined 
 	const [source] = positionals;
 	let updateTarget: UpdateTarget | undefined;
 	let showExtensionsSkippedNote = false;
-	if (command === "update") {
+	if (command === "update" && positionals.some((item) => !item.trim())) {
+		conflictingOptions = "Update sources cannot be empty or whitespace-only.";
+	} else if (command === "update") {
 		if (positionals.length > 1 && positionals.some((item) => item === "self" || item === "pi")) {
 			conflictingOptions = "self and pi cannot be combined with other positional update targets";
 		}

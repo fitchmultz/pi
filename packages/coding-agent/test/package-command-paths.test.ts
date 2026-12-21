@@ -1436,6 +1436,20 @@ for (const spec of args.slice(1, args.indexOf("--prefix"))) {
 	});
 
 	it.each([
+		["", "npm:foo"],
+		["npm:foo", " \t "],
+	])("rejects blank update sources before dispatch: %j %j", async (...args) => {
+		const error = vi.spyOn(console, "error").mockImplementation(() => {});
+		vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ packageName: PACKAGE_NAME, version: VERSION })));
+		const update = vi.spyOn(DefaultPackageManager.prototype, "update").mockResolvedValue();
+		await runPackageCommandDirectly(["update", ...args]);
+		expect(process.exitCode).toBe(1);
+		expect(error.mock.calls.flat().join("\n")).toContain("Update sources cannot be empty");
+		expect(fetch).not.toHaveBeenCalled();
+		expect(update).not.toHaveBeenCalled();
+	});
+
+	it.each([
 		["self", "npm:foo"],
 		["npm:foo", "pi"],
 		["--all", "npm:foo", "npm:bar"],

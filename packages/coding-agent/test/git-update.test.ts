@@ -690,10 +690,10 @@ require("./extensions/${name}.js");`,
 			async () => {
 				await installFresh();
 				const root = dirname(installedDir);
-				const dirs = ["orphan", "active", "linked", "pinned", "edited", "recent", "commit"].map((name) =>
+				const dirs = ["orphan", "active", "linked", "pinned", "edited", "recent", "commit", "output"].map((name) =>
 					join(root, `.pi-git-${name}`),
 				);
-				const [orphan, active, linked, pinned, edited, recent, committed] = dirs;
+				const [orphan, active, linked, pinned, edited, recent, committed, output] = dirs;
 				for (const dir of dirs) git(["clone", remoteDir, dir], tempDir);
 				git(["config", "user.email", "test@test.com"], committed);
 				git(["config", "user.name", "Test"], committed);
@@ -702,6 +702,11 @@ require("./extensions/${name}.js");`,
 				mkdirSync(`${pinned}.state`);
 				writeFileSync(join(edited, ".git/info/exclude"), ".local\n");
 				writeFileSync(join(edited, ".local"), "keep");
+				// Older Pi removed the sidecar when saving an edited checkout, even for ignored dist files.
+				writeFileSync(join(output, ".git/info/exclude"), "dist/\n");
+				mkdirSync(join(output, "dist"));
+				writeFileSync(join(output, "dist/index.js"), "// local edit");
+				expect(git(["status", "--porcelain", "--ignored=matching"], output)).toBe("!! dist/");
 				for (const dir of dirs) if (dir !== recent) utimesSync(dir, 1, 1);
 				const fd = openSync(join(active, "late.mjs"), "r");
 				try {
@@ -715,6 +720,7 @@ require("./extensions/${name}.js");`,
 				await packageManager.update();
 				expect(existsSync(active)).toBe(false);
 				expect(getFileContent(committed, "local")).toBe("unpublished");
+				expect(getFileContent(output, "dist/index.js")).toBe("// local edit");
 			},
 		);
 	});

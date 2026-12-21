@@ -232,7 +232,7 @@ function isRedundantClone(dir: string, installed: string): boolean {
 	const status = inspectGit(dir, ["status", "--porcelain", "-z", "--ignored=matching", "--untracked-files=normal"]);
 	if (status === undefined) return false;
 	for (const entry of status.split("\0")) {
-		if (!entry || entry === "!! node_modules/" || entry === "!! dist/") continue;
+		if (!entry || entry === "!! node_modules/") continue;
 		if ((entry.startsWith("!! ") || entry.startsWith("?? ")) && basename(entry.slice(3)) === ".DS_Store") continue;
 		return false;
 	}
