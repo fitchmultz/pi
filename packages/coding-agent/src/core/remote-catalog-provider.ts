@@ -165,7 +165,7 @@ export type PersonalizeCatalog = (
 // Spreading a provider reads its chatApis getter, loading every single-API catalog at startup.
 function withCatalog(
 	provider: Provider,
-	catalog: Pick<Provider, "getModels" | "getAllModels" | "refreshModels" | "refreshModelsAuth">,
+	catalog: Pick<Provider, "getModels" | "getAllModels" | "getDefaultModelId" | "refreshModels" | "refreshModelsAuth">,
 ): Provider {
 	return Object.defineProperties(
 		{},
@@ -254,6 +254,7 @@ export function withRemoteCatalog(
 	return withCatalog(provider, {
 		getModels,
 		getAllModels,
+		getDefaultModelId: provider.getDefaultModelId?.bind(provider),
 		// pi.dev serves the catalog, so a stale provider login must not block or fail its refresh.
 		refreshModelsAuth: "configured",
 		refreshModels: async (context) => {
@@ -392,6 +393,7 @@ export function withPersonalizedCatalog(
 	return withCatalog(provider, {
 		getModels,
 		getAllModels,
+		getDefaultModelId: provider.getDefaultModelId?.bind(provider),
 		refreshModels: async (context) => {
 			const restored = migrateOpenRouterChatImageApi(
 				(context.stored?.models ?? []).filter((model) => model.provider === provider.id),

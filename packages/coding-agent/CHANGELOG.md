@@ -148,6 +148,7 @@
 - pi's `User-Agent`, to providers and in its own requests, ends in `pi-coding-agent`: `pi/<version> (<platform>; <runtime>; <arch>) pi-coding-agent`
 - The `codemode` tool's description says scripts have no Node or browser APIs (`process`, `require`, `fs`, `fetch`, timers), so models stop calling them in scripts
 - The Google AI Ultra plan's default model is Gemini Helium (`gemini-helium`), was Gemini 4 Hydrogen
+- When you use Radius, Pi now defaults to the model Radius recommends for your account. An explicit selection, a resumed session’s model, or a saved preference takes precedence
 
 ### Fixed
 
@@ -330,6 +331,7 @@
 - Fixed every request failing when an MCP tool with `direct` exposure has a parameter name providers reject (`$vectorSearch`); such a tool is reached from codemode instead, including when settings, explicit activation, or a restored session request a direct declaration
 - Searching for a full MCP tool name with `tool_search` no longer loads a similar tool from another server when the requested tool is missing (PIF-356).
 - Fixed the thinking level selectors showing token budgets (`high` as ~16k tokens, `xhigh` as ~32k) that most models do not use: adaptive Claude, GPT-5 and Gemini 3 models take an effort level, and budget-based models send 16k tokens for `xhigh` too. The selectors now describe the levels without token counts
+- Fixed the chat giving no sign that earlier messages are gone after a compaction while the session is open: the redrawn chat started at the first kept message, with the summary further down. The top of the chat now shows a box saying the earlier messages were compacted into the summary below and that `/tree` shows the full history. A reopened session already starts with the summary and shows no box
 - Fixed the `powershell` and `bash` tools on Windows looking their shell up before every command, which started `where.exe` (and for Git outside `Program Files` also `git var`) and blocked pi for ~100 to 250 ms each time: they keep the shell found, including a Store (MSIX) `pwsh.exe`, and look again only once its file is gone (a `pwsh` command took ~456 ms, now ~331 ms). Linux and macOS are unchanged
 - Fixed file tools dropping a leading `@` from paths: `read` of `@types/global.d.ts` failed on `types/global.d.ts`, and `write` created a new `types/` directory. Tools now use the path as given; custom tools no longer need to strip a leading `@` ([#12758](https://github.com/earendil-works/pi/issues/12758))
 - Fixed file tools turning Unicode spaces in a path into plain ones, so a file whose name holds one could not be read or written: `会議　メモ.md` (U+3000) became `会議 メモ.md`. `write` takes the path as written; `read`, `edit`, `ls`, `grep` and `find` try it as written first, then the macOS variants (U+202F before AM/PM, NFD, a curly apostrophe), then the path with plain spaces and its variants, varying only the spelling given (a `file://` URL's decoded path), never the cwd. An entry named as written (also a read-only file, a folder, a dangling link, or a file where a folder was expected) always wins, so the tool reports why it can't open it, on the spelling it happened on, instead of using another file; on a match by another spelling, `edit`'s message and patch name it. With custom operations, `access` (`read`, `edit`) and `isDirectory` (`grep`) report a path that names nothing by rejecting with code `ENOENT`, and `exists` (`ls`, `find`) by answering `false`; an `edit` keeps its place in the file mutation queue while it looks its file up
@@ -347,6 +349,7 @@
 - Fixed Gemini Helium (`gemini-helium`), `gemini-pro-latest` and other Gemini models whose IDs have no version getting a token budget instead of a thinking level, no tool call IDs and no strict tools on the `google` and `google-vertex` providers. For such models in `models.json`, set `compat.thinkingConfig`, `compat.requiresToolCallId` and `compat.supportsStrictMode`
 - Fixed `gemini-flash-latest` offering the `minimal` thinking level, which Google rejects, and `gemini-flash-latest` and `gemini-flash-lite-latest` showing wrong prices
 - Fixed a bug where signing in to one provider or refreshing its catalog could make the model selector show models your account couldn’t use on another provider
+- Fixed a bug where cancelling a provider’s catalog refresh could leave removed models in the selector or cause Pi to use outdated model settings
 
 ### Removed
 

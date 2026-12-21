@@ -206,6 +206,12 @@ export interface Provider<TApi extends Api = Api> {
 	getAllModels?(): readonly ProviderModel<TApi>[];
 
 	/**
+	 * Recommended chat model for the current account, if known. Read synchronously
+	 * from memory, without I/O. Dynamic providers update it in refreshModels().
+	 */
+	getDefaultModelId?(): string | undefined;
+
+	/**
 	 * Dynamic providers only: restore `context.stored` and optionally fetch a newer list using
 	 * the effective credential. Implementations retain their previous list on failure, publish
 	 * persistence and synchronous state changes through `context.publish()`, and honor the
@@ -1209,6 +1215,8 @@ export interface CreateProviderOptions<TApi extends Api = Api> {
 	 * publishes it transactionally and drops models of unknown types.
 	 */
 	fetchModels?: (context: RefreshModelsContext) => Promise<readonly ProviderModel<TApi>[]>;
+	/** Optional provider-recommended default chat model id. See `Provider.getDefaultModelId`. */
+	getDefaultModelId?: () => string | undefined;
 	/** Credential-specific chat model availability. See `Provider.filterModels`. */
 	filterModels?: (models: readonly Model<TApi>[], credential: Credential | undefined) => readonly Model<TApi>[];
 	/** Credential-specific availability across every model type. See `Provider.filterAllModels`. */
@@ -1343,6 +1351,7 @@ export function createProvider<TApi extends Api = Api>(input: CreateProviderOpti
 		auth: input.auth,
 		getModels: getChatModels,
 		getAllModels,
+		getDefaultModelId: input.getDefaultModelId,
 		refreshModels: fetchModels
 			? async (context) => {
 					if (context.stored) {

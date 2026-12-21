@@ -839,10 +839,17 @@ function renderResponsesTranscript<TApi extends Api>(
 	let previousReply: { id?: string; automaticSuccessor?: string; end: number } | undefined;
 	// Result messages don't record their source model; follow the rendered call, not just the tool name.
 	const pendingVideoCalls = new Map<string, VideoCallName>();
+	// Keep parallel tool outputs contiguous; flush video references after the batch.
+	const pendingVideos: ResponseClientVideoReference[] = [];
+	const flushPendingVideos = (): void => {
+		if (pendingVideos.length === 0) return;
+		messages.push({ role: "user", content: pendingVideos.splice(0) });
+	};
 	const videoIds = new Set<string>();
 	let hasVideoCalls = false;
 	for (const msg of transformedMessages) {
 		const isLeadingSystemMessage = sourceIndex++ === 0 && msg.role === "system";
+		if (msg.role !== "toolResult") flushPendingVideos();
 		if (msg.role === "system") {
 			// transformMessages keeps system messages in order, so their position matches the transcript.
 			const anchorsToolChanges = systemIndex++ >= transcriptTools.foldedSystemMessages;
@@ -1044,10 +1051,11 @@ function renderResponsesTranscript<TApi extends Api>(
 					output,
 				});
 			}
-			if (videos) messages.push({ role: "user", content: videos });
+			if (videos) pendingVideos.push(...videos);
 		}
 		if (!isLeadingSystemMessage) msgIndex++;
 	}
+	flushPendingVideos();
 	if (options?.configurationUpdateEffort !== undefined) {
 		commitConfigurationUpdate(planConfigurationUpdate(options.configurationUpdateEffort));
 	}

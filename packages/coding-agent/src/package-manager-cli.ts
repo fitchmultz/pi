@@ -1232,13 +1232,13 @@ export async function handlePackageCommand(
 
 	const packageManager = new DefaultPackageManager({ cwd, agentDir, settingsManager });
 
-	// Update result events describe a changed package, e.g. "npm:foo 1.2.0 -> 1.3.0".
-	const updatedPackages: string[] = [];
+	// Update result events describe changed packages (plus unchanged/skipped/stale entries for multi-source updates).
+	const updateResults: string[] = [];
 	// Progress messages are warnings, e.g. npm reinstalled the old version from stale registry metadata.
 	let warningCount = 0;
 	packageManager.setProgressCallback((event) => {
 		if (event.type === "result" && event.action === "update" && event.message) {
-			updatedPackages.push(event.message);
+			updateResults.push(event.message);
 		} else if (event.type === "start") {
 			process.stdout.write(chalk.dim(`${event.message}\n`));
 		} else if (event.type === "progress" && event.message) {
@@ -1344,7 +1344,7 @@ export async function handlePackageCommand(
 							await packageManager.update(sources);
 						} finally {
 							if (isOfflineModeEnabled()) console.log(chalk.yellow("Skipped package updates (offline mode)"));
-							for (const message of updatedPackages) console.log(message);
+							for (const message of updateResults) console.log(message);
 							printUnlistedPackagesPointer(packageManager);
 						}
 						return true;
@@ -1354,7 +1354,7 @@ export async function handlePackageCommand(
 					// Only claim "up to date" when the update actually checked and nothing warned.
 					if (isOfflineModeEnabled()) {
 						console.log(chalk.yellow("Skipped package updates (offline mode)"));
-					} else if (updatedPackages.length === 0 && warningCount > 0) {
+					} else if (updateResults.length === 0 && warningCount > 0) {
 						console.log(
 							chalk.yellow(
 								updateSource
@@ -1362,16 +1362,16 @@ export async function handlePackageCommand(
 									: "No packages were updated, see the warnings above",
 							),
 						);
-					} else if (updatedPackages.length === 0) {
+					} else if (updateResults.length === 0) {
 						console.log(
 							chalk.green(
 								updateSource ? `${updateSource} is already up to date` : "Packages are already up to date",
 							),
 						);
 					} else {
-						const count = updatedPackages.length;
+						const count = updateResults.length;
 						console.log(chalk.green(`Updated ${count} package${count === 1 ? "" : "s"}:`));
-						for (const message of updatedPackages) {
+						for (const message of updateResults) {
 							console.log(`  ${message}`);
 						}
 					}

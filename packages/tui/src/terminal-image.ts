@@ -56,11 +56,6 @@ export interface SixelEncodeRequest {
 }
 
 /**
- * Encodes source base64 image data into a DEC Sixel DCS sequence (`\x1bP...q...\x1b\\`)
- * sized to the requested pixel box, or returns null if it cannot.
- * Called synchronously during rendering.
- */
-/**
  * Encode an image to a Sixel DCS sequence (`\x1bP...q...\x1b\\`).
  * Encoders should include DEC raster attributes (`"Pan;Pad;Ph;Pv`); `renderImage` inserts
  * `"1;1;<widthPx>;<heightPx>` automatically when an encoder omits them.

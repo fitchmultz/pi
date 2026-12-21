@@ -77,7 +77,7 @@ Binding for Chord v2 (`packages/chord/src/`) and its tests, when writing and whe
   - `packages/tui` (`node:test`): `node --test test/specific.test.ts`
 - `apps/p2` is checked separately: `cd apps/p2 && npm run check` and `npm test` (Node 26 for TUI, `CHROMIUM_BIN` for browser, `--use-mock-keychain` on macOS). Build the `pi-env` daemon (`npm --prefix packages/env run build:daemon`) before running `p2` or its `@` file completion tests, and after changes to `packages/env/daemon`.
 - Run `npm run build` when tests load `dist/` (full Chord and Durable suites). In `packages/coding-agent/test/suite/`, use `test/suite/harness.ts` + faux provider (no paid APIs). Tag issue regression tests with the issue number, write ad-hoc scripts to `/tmp` (remove when done), and ensure every test fails when the protected behavior breaks.
-- Pi Roam's test files (`apps/p4`, stand-ins included) run only through its runner: `cd apps/p4 && npm test -- <files>` (`--name <pattern>` for some cases, `--node-arg <arg>` for a Node argument such as a loader hook), never `node --test <file>` and never with your own `TMPDIR`. The runner gives every run a temporary folder of its own; in a system temporary folder with many entries every plugin build a test makes takes seconds instead of milliseconds, since esbuild lists each ancestor folder in full (`apps/p4/docs/testing.md`, "Running the suite").
+- Pi Roam's test files (`apps/roam`, stand-ins included) run only through its runner: `cd apps/roam && npm test -- <files>` (`--name <pattern>` for some cases, `--node-arg <arg>` for a Node argument such as a loader hook), never `node --test <file>` and never with your own `TMPDIR`. The runner gives every run a temporary folder of its own; in a system temporary folder with many entries every plugin build a test makes takes seconds instead of milliseconds, since esbuild lists each ancestor folder in full (`apps/roam/docs/testing.md`, "Running the suite").
 
 ## Dependency and Install Security
 
@@ -113,7 +113,7 @@ Before writing or reviewing plugin code in `apps/p2` (server and worker facets, 
 
 ## Working on Pi Roam
 
-Work on Pi Roam (`apps/p4`: its base, its plugins, its docs) starts by reading [apps/p4/docs/README.md](apps/p4/docs/README.md), then the reading path it gives for your role, in order, in full. Follow them.
+Work on Pi Roam (`apps/roam`: its base, its plugins, its docs) starts by reading [apps/roam/docs/README.md](apps/roam/docs/README.md), then the reading path it gives for your role, in order, in full. Follow them.
 
 ## Building p2's web UI
 

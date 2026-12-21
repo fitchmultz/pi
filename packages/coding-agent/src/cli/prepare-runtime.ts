@@ -988,6 +988,28 @@ export async function prepareRuntime(cliArgs: string[], options?: MainOptions) {
 			}
 		}
 
+		if (isInitialRuntime) {
+			setCapabilityOverrides(settingsManager.getTerminalCapabilityOverrides());
+			applyHttpProxySettings(settingsManager.getGlobalSettings().httpProxy);
+			configureHttpDispatcher(settingsManager.getHttpIdleTimeoutMs());
+		}
+
+		// These commands need extension flags or the catalog, not a session or its account default.
+		if (parsed.help || parsed.listModels !== undefined) {
+			writeDiagnosticsToStderr(deduplicateDiagnostics([...startupSettingsDiagnostics, ...diagnostics]));
+			if (parsed.help) {
+				const flags = resourceLoader
+					.getExtensions()
+					.extensions.flatMap((extension) => Array.from(extension.flags.values()));
+				printHelp(flags);
+			} else {
+				const pattern = typeof parsed.listModels === "string" ? parsed.listModels : undefined;
+				const { listModels } = await loadModelList();
+				await listModels(modelRuntime, pattern, AbortSignal.timeout(15_000));
+			}
+			process.exit(0);
+		}
+
 		const created = await createSessionFromPreparedServices(
 			{
 				services,
@@ -1056,9 +1078,6 @@ export async function prepareRuntime(cliArgs: string[], options?: MainOptions) {
 	) {
 		await runtime.services.modelRuntime.waitForStartup();
 	}
-	setCapabilityOverrides(runtime.services.settingsManager.getTerminalCapabilityOverrides());
-	applyHttpProxySettings(runtime.services.settingsManager.getGlobalSettings().httpProxy);
-	configureHttpDispatcher(runtime.services.settingsManager.getHttpIdleTimeoutMs());
 
 	// Taking them marks them reported, so the modes do not report them again after a session replacement.
 	const startupDiagnostics = deduplicateDiagnostics([
@@ -1066,23 +1085,6 @@ export async function prepareRuntime(cliArgs: string[], options?: MainOptions) {
 		...runtime.takeUnreportedDiagnostics(),
 	]);
 	const hasRuntimeErrors = runtime.diagnostics.some((diagnostic) => diagnostic.type === "error");
-
-	if (parsed.help) {
-		writeDiagnosticsToStderr(startupDiagnostics);
-		const extensionFlags = runtime.services.resourceLoader
-			.getExtensions()
-			.extensions.flatMap((extension) => Array.from(extension.flags.values()));
-		printHelp(extensionFlags);
-		process.exit(0);
-	}
-
-	if (parsed.listModels !== undefined) {
-		writeDiagnosticsToStderr(startupDiagnostics);
-		const searchPattern = typeof parsed.listModels === "string" ? parsed.listModels : undefined;
-		const { listModels } = await loadModelList();
-		await listModels(runtime.services.modelRuntime, searchPattern, AbortSignal.timeout(15_000));
-		process.exit(0);
-	}
 
 	// Read piped stdin content (if any) - skip for RPC mode which uses stdin for JSON-RPC
 	let stdinContent: string | undefined;
@@ -1121,7 +1123,7 @@ export async function prepareRuntime(cliArgs: string[], options?: MainOptions) {
 	time("createAgentSession");
 
 	if (appMode !== "interactive" && !runtime.session.model) {
-		console.error(chalk.red(formatNoModelsAvailableMessage()));
+		console.error(chalk.red(runtime.modelFallbackMessage ?? formatNoModelsAvailableMessage()));
 		process.exit(1);
 	}
 

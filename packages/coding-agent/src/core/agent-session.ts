@@ -1777,6 +1777,10 @@ export class AgentSession {
 			}
 			for (const message of this._pendingInstructions(run.instructionDirs)) {
 				await this.sendCustomMessage(message, { triggerTurn: false });
+				if (this._disposed || run.controller.signal.aborted) {
+					this._backgroundRuns.delete(run.runId);
+					return true;
+				}
 			}
 			if (this._backgroundDeliveryPaused) return false;
 			const completion: CustomMessage<BackgroundToolMessageDetails> = {

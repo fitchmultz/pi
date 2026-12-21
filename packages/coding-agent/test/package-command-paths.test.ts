@@ -1435,6 +1435,133 @@ for (const spec of args.slice(1, args.indexOf("--prefix"))) {
 		expect(readdirSync(join(agentDir, "npm", "node_modules"))).toEqual(["healthy"]);
 	});
 
+	it("does not report a warned npm source as unchanged during multi-source update", async () => {
+		const npmRoot = join(agentDir, "npm");
+		for (const name of ["stale", "fresh", "current"]) {
+			const pkgDir = join(npmRoot, "node_modules", name);
+			mkdirSync(pkgDir, { recursive: true });
+			writeFileSync(join(pkgDir, "package.json"), JSON.stringify({ name, version: "1.0.0" }));
+		}
+		const npm = join(tempDir, "npm-stale.cjs");
+		writeFileSync(
+			join(agentDir, "settings.json"),
+			JSON.stringify({
+				packages: ["npm:stale", "npm:fresh", "npm:current"],
+				npmCommand: [process.execPath, npm],
+			}),
+		);
+		writeFileSync(
+			npm,
+			`const fs = require("node:fs");
+const path = require("node:path");
+const args = process.argv.slice(2);
+if (args[0] === "view") {
+	const target = args[1] === "current" ? "1.0.0" : "1.0.1";
+	process.stdout.write(JSON.stringify(target));
+	process.exit(0);
+}
+const root = args[args.indexOf("--prefix") + 1];
+for (const spec of args.slice(1, args.indexOf("--prefix"))) {
+	if (spec === "fresh@latest") {
+		fs.writeFileSync(path.join(root, "node_modules", "fresh", "package.json"), JSON.stringify({ name: "fresh", version: "1.0.1" }));
+	}
+}`,
+		);
+		const stdoutWrites: string[] = [];
+		const write = vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+			stdoutWrites.push(String(chunk));
+			return true;
+		});
+		const log = vi.spyOn(console, "log").mockImplementation(() => {});
+		const error = vi.spyOn(console, "error").mockImplementation(() => {});
+		try {
+			await runPackageCommandDirectly(["update", "npm:stale", "npm:fresh", "npm:current"]);
+			const stdout = stdoutWrites.join("");
+			const lines = log.mock.calls.flat().join("\n");
+			expect(stdout).toContain("npm:stale is still 1.0.0 (registry reports 1.0.1)");
+			expect(lines).not.toContain("npm:stale unchanged");
+			expect(lines).toContain("npm:stale was not updated, see the warnings above");
+			expect(lines).toContain("npm:fresh 1.0.0 -> 1.0.1");
+			expect(lines).toContain("npm:current unchanged");
+			expect(error).not.toHaveBeenCalled();
+			expect(process.exitCode).toBeUndefined();
+		} finally {
+			write.mockRestore();
+			log.mockRestore();
+			error.mockRestore();
+		}
+	});
+
+	it.each(["user", "project"] as const)(
+		"tracks stale npm status per scope when the same source is configured in both user and project (%s stale)",
+		async (staleScope) => {
+			const userPkgDir = join(agentDir, "npm", "node_modules", "shared");
+			const projectPkgDir = join(projectDir, ".pi", "npm", "node_modules", "shared");
+			const otherPkgDir = join(agentDir, "npm", "node_modules", "other");
+			mkdirSync(userPkgDir, { recursive: true });
+			mkdirSync(projectPkgDir, { recursive: true });
+			mkdirSync(otherPkgDir, { recursive: true });
+			writeFileSync(
+				join(userPkgDir, "package.json"),
+				JSON.stringify({ name: "shared", version: staleScope === "user" ? "1.0.0" : "1.0.1" }),
+			);
+			writeFileSync(
+				join(projectPkgDir, "package.json"),
+				JSON.stringify({ name: "shared", version: staleScope === "project" ? "1.0.0" : "1.0.1" }),
+			);
+			writeFileSync(join(otherPkgDir, "package.json"), JSON.stringify({ name: "other", version: "1.0.0" }));
+			const npm = join(tempDir, `npm-dual-scope-${staleScope}.cjs`);
+			writeFileSync(
+				join(agentDir, "settings.json"),
+				JSON.stringify({
+					packages: ["npm:shared", "npm:other"],
+					npmCommand: [process.execPath, npm],
+				}),
+			);
+			writeFileSync(
+				join(projectDir, ".pi", "settings.json"),
+				JSON.stringify({
+					packages: ["npm:shared"],
+					npmCommand: [process.execPath, npm],
+				}),
+			);
+			writeFileSync(
+				npm,
+				`const args = process.argv.slice(2);
+if (args[0] === "view") {
+	process.stdout.write(JSON.stringify(args[1] === "shared" ? "1.0.1" : "1.0.0"));
+	process.exit(0);
+}`,
+			);
+			const stdoutWrites: string[] = [];
+			const write = vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+				stdoutWrites.push(String(chunk));
+				return true;
+			});
+			const log = vi.spyOn(console, "log").mockImplementation(() => {});
+			const error = vi.spyOn(console, "error").mockImplementation(() => {});
+			try {
+				await runPackageCommandDirectly(["update", "--approve", "npm:shared", "npm:other"]);
+				const stdout = stdoutWrites.join("");
+				const lines = log.mock.calls.flat().join("\n").split("\n");
+				const staleLabel = staleScope === "project" ? "npm:shared (project)" : "npm:shared";
+				const currentLabel = staleScope === "project" ? "npm:shared" : "npm:shared (project)";
+				expect(stdout).toContain(`${staleLabel} is still 1.0.0 (registry reports 1.0.1)`);
+				expect(lines).toContain(`${staleLabel} was not updated, see the warnings above`);
+				expect(lines).not.toContain(`${staleLabel} unchanged`);
+				expect(lines).toContain(`${currentLabel} unchanged`);
+				expect(lines).not.toContain(`${currentLabel} was not updated, see the warnings above`);
+				expect(lines).toContain("npm:other unchanged");
+				expect(error).not.toHaveBeenCalled();
+				expect(process.exitCode).toBeUndefined();
+			} finally {
+				write.mockRestore();
+				log.mockRestore();
+				error.mockRestore();
+			}
+		},
+	);
+
 	it.each([
 		["", "npm:foo"],
 		["npm:foo", " \t "],

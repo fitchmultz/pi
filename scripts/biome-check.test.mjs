@@ -112,7 +112,7 @@ test("model type check catches direct chat comparisons across line breaks and in
 		[mockedSuite]: `model.type === "chat";\nmodel.type != 'chat';`,
 		"packages/coding-agent/src/core/model.ts": `model.type\n\t!== "chat";\nmodel.type == "chat";`,
 		"packages/ai/catalog/build.ts": `"chat" /* optional type */ === getModel("a", "b").type;`,
-		"apps/p4/plugins/example/page.tsx": `const page = <span>{"chat" !==\n model?.type}</span>;`,
+		"apps/roam/plugins/example/page.tsx": `const page = <span>{"chat" !==\n model?.type}</span>;`,
 	};
 	for (const [file, content] of Object.entries(files)) {
 		const path = join(options.cwd, file);
@@ -146,7 +146,7 @@ for (const engine of ["native", "wasm"]) {
 }
 `);
 			await mkdir(join(cwd, "plugins"));
-			// As in p4's host-bridge stand-ins, HTML lint is enabled but formatting is off by default.
+			// As in Pi Roam's host-bridge stand-ins, HTML lint is enabled but formatting is off by default.
 			const html = "<html lang=\"en\"><body><p>Stand-in</p></body></html>\n";
 			const standIn = join(cwd, "plugins/stand-in.html");
 			const source = join(cwd, "plugins/format-only.ts");

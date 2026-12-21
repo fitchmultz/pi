@@ -177,7 +177,7 @@ export interface CreateAgentSessionResult {
 	extensionsResult: LoadExtensionsResult;
 	/** Non-fatal setup diagnostics collected while creating the session */
 	diagnostics: AgentSessionRuntimeDiagnostic[];
-	/** Warning if session was restored with a different model than saved */
+	/** Model discovery or restoration warning, or login guidance if no model is available. */
 	modelFallbackMessage?: string;
 }
 
@@ -408,29 +408,13 @@ export async function createAgentSessionWithDiagnostics(
 		modelRuntime.getModel(provider, modelId),
 	);
 
-	// If session has data, try to restore model from it
-	if (!saved && !model && hasExistingSession && sessionModel) {
-		const restoredModel = modelRuntime.getModel(sessionModel.provider, sessionModel.modelId);
-		// A failed auth check is not missing auth; keep the session's provider instead of silently switching.
-		if (
-			restoredModel &&
-			(modelRuntime.hasConfiguredAuth(restoredModel.provider) ||
-				modelRuntime.getAuthCheckError(restoredModel.provider))
-		) {
-			model = restoredModel;
-		}
-		if (!model) {
-			modelFallbackMessage = `Could not restore model ${sessionModel.provider}/${sessionModel.modelId} (${explainUnavailable(sessionModel.provider, sessionModel.modelId)})`;
-		}
-	}
-
-	// If still no model, use findInitialModel (checks settings default, then provider defaults)
 	if (!saved && !model) {
 		const defaultProvider = settingsManager.getDefaultProvider();
 		const defaultModelId = settingsManager.getDefaultModel();
 		const result = await findInitialModel({
 			scopedModels: [],
 			isContinuing: hasExistingSession,
+			sessionModel: hasExistingSession ? sessionModel : undefined,
 			defaultProvider,
 			defaultModelId,
 			defaultThinkingLevel: settingsManager.getDefaultThinkingLevel(),
@@ -438,19 +422,31 @@ export async function createAgentSessionWithDiagnostics(
 			modelRuntime,
 		});
 		model = result.model;
+		modelFallbackMessage = result.fallbackMessage;
 		if (!model) {
-			modelFallbackMessage = formatNoModelsAvailableMessage();
+			modelFallbackMessage = [modelFallbackMessage, formatNoModelsAvailableMessage()].filter(Boolean).join(" ");
 		} else {
-			// findInitialModel selects a usable saved default, so another selection means it was refused.
+			// findInitialModel prefers a usable session model over the saved default; only report a refused
+			// default when neither the session model nor the saved default was selected.
+			const restoredSessionModel =
+				hasExistingSession &&
+				sessionModel !== undefined &&
+				model.provider === sessionModel.provider &&
+				model.id === sessionModel.modelId;
 			if (
 				!modelFallbackMessage &&
+				!restoredSessionModel &&
 				defaultProvider &&
 				defaultModelId &&
 				(model.provider !== defaultProvider || model.id !== defaultModelId)
 			) {
 				modelFallbackMessage = `Could not use saved default model ${defaultProvider}/${defaultModelId} (${explainUnavailable(defaultProvider, defaultModelId)})`;
 			}
-			if (modelFallbackMessage) modelFallbackMessage += `. Using ${model.provider}/${model.id}`;
+			if (modelFallbackMessage) {
+				modelFallbackMessage += modelFallbackMessage.endsWith(".")
+					? ` Using ${model.provider}/${model.id}`
+					: `. Using ${model.provider}/${model.id}`;
+			}
 		}
 	}
 
