@@ -3,7 +3,7 @@ import {
 	anthropicMaxImagesPerRequest,
 	applyAnthropicAllowedFallbackModels,
 } from "../../src/api/anthropic-catalog.ts";
-import type { Model } from "../../src/types.ts";
+import type { Model, ModelCost } from "../../src/types.ts";
 import { addMissing, defineProvider, mergeCompat, mergeThinking, modelsDevModels, withInputLimits } from "../define.ts";
 import {
 	CLAUDE_55_THINKING_LEVELS,
@@ -13,7 +13,13 @@ import {
 } from "../families/anthropic.ts";
 
 const MODELS_WITH_1M_CONTEXT = new Set(["claude-opus-4-6", "claude-sonnet-4-6"]);
-const MODELS_55 = new Set(["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]);
+const MODELS_55 = new Set([
+	"claude-opus-5-5",
+	"claude-sonnet-5-5",
+	"claude-haiku-5-5",
+	"claude-opus-5-6",
+	"claude-sonnet-5-6",
+]);
 
 // Released 2026-11-09; models.dev does not list it for Anthropic yet.
 // https://platform.claude.com/docs/en/models/fable-5-2/whats-new-fable-5-2
@@ -32,6 +38,25 @@ const CLAUDE_FABLE_5_2: Model<"anthropic-messages"> = {
 	thinkingLevelMap: { off: null },
 };
 
+// The committed models.dev snapshot predates both 5.6 models and their always-on thinking metadata.
+// https://platform.claude.com/docs/en/models/opus-5-6/overview
+// https://platform.claude.com/docs/en/models/sonnet-5-6/overview
+function claude56(family: "Opus" | "Sonnet", cost: ModelCost): Model<"anthropic-messages"> {
+	return {
+		id: `claude-${family.toLowerCase()}-5-6`,
+		name: `Claude ${family} 5.6`,
+		api: "anthropic-messages",
+		baseUrl: "https://api.anthropic.com",
+		provider: "anthropic",
+		reasoning: true,
+		input: ["text", "image", "document"],
+		cost,
+		contextWindow: 1000000,
+		maxTokens: 128000,
+		thinkingLevelMap: { ...CLAUDE_55_THINKING_LEVELS, off: null },
+	};
+}
+
 export default defineProvider({
 	id: "anthropic",
 	models: (ctx) =>
@@ -45,7 +70,11 @@ export default defineProvider({
 					return model;
 				},
 			}),
-			[CLAUDE_FABLE_5_2],
+			[
+				CLAUDE_FABLE_5_2,
+				claude56("Opus", { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 }),
+				claude56("Sonnet", { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 }),
+			],
 		),
 	finalize: (model) => {
 		if (model.api !== "anthropic-messages") return;

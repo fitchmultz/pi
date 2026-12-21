@@ -48,21 +48,6 @@ export interface PlanStrictToolsOptions {
 const CLAUDE_STRICT_TOOL_LIMITS: Readonly<StrictToolBudget> = { tools: 20, unionParameters: 16 };
 
 /**
- * Claude rejects a request whose strict tools exceed its limits with one of these messages. The last two report the
- * counted limits above; the first reports a compiled grammar size that no count predicts.
- */
-const STRICT_TOOL_LIMIT_ERROR_MESSAGES = [
-	"The compiled grammar is too large",
-	"Too many strict tools (",
-	"Schemas contains too many parameters with union types (",
-];
-
-/** Returns true when a provider error message says the request's strict tools exceed the provider's limits. */
-export function isStrictToolLimitErrorMessage(message: string): boolean {
-	return STRICT_TOOL_LIMIT_ERROR_MESSAGES.some((limitMessage) => message.includes(limitMessage));
-}
-
-/**
  * Plans strict JSON-schema sampling across one request's tool definitions, building each candidate
  * strict schema at most once. When `applyClaudeLimits` is enabled (default), tools with
  * `strict: "require"` reserve their share up front so `strict: "prefer"` tools cannot crowd them out;
@@ -181,25 +166,4 @@ export function createStrictToolLimitSessionTracker(): StrictToolLimitSessionTra
 		},
 		hasExceeded: (sessionId) => sessionId !== undefined && sessions.has(sessionId),
 	};
-}
-
-/**
- * Sessions whose strict tools Claude rejected for exceeding its limits. Their later requests send `strict: "prefer"`
- * tools non-strict right away: the tool set rarely changes between turns, so trying strict again would only repeat
- * the rejection, and switching back to strict later would rewrite the tool definitions and miss the prompt cache.
- * Shared by the Anthropic and Bedrock providers, which run the same Claude limits.
- */
-const claudeStrictToolLimitSessions = createStrictToolLimitSessionTracker();
-
-/**
- * Records that a session's strict tools exceeded Claude's limits; does nothing without a session. Keeps at most
- * `MAX_SESSIONS_OVER_STRICT_TOOL_LIMITS` sessions.
- */
-export function markStrictToolLimitsExceeded(sessionId: string | undefined): void {
-	claudeStrictToolLimitSessions.markExceeded(sessionId);
-}
-
-/** Returns true when an earlier request of this session had its strict tools rejected for exceeding Claude's limits. */
-export function hasExceededStrictToolLimits(sessionId: string | undefined): boolean {
-	return claudeStrictToolLimitSessions.hasExceeded(sessionId);
 }

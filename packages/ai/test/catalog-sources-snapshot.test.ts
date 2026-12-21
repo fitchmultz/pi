@@ -159,6 +159,8 @@ describe("catalog sources snapshot", () => {
 			["cloudflare-ai-gateway", "o3-mini", false],
 			["cloudflare-ai-gateway", "claude-opus-5-5", true],
 			["anthropic", "claude-sonnet-5-5", true],
+			["anthropic", "claude-opus-5-6", true],
+			["anthropic", "claude-sonnet-5-6", true],
 			["amazon-bedrock", "us.anthropic.claude-opus-5-5", true],
 			["amazon-bedrock", "amazon.nova-2-lite-v1:0", true],
 			["amazon-bedrock", "openai.gpt-6-astra", false],

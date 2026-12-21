@@ -6,8 +6,6 @@
 
 - Embedded `video/*` resources now reach the model as video instead of text placeholders.
 - `toLlmContent()` and `toMcpModelContent()` now pass through audio blocks and embedded audio resources instead of replacing them with text.
-- `startMcpSignIn()` and `completeMcpSignIn()` take a `fetch` option: discovery, client registration, the code exchange and a refresh before the browser step go through it, for applications whose requests must leave from another machine
-- `createMcpAuthProvider()` takes a `fetch` option for the refresh before an access token expires, which used `globalThis.fetch` even when the transport had another fetch
 
 ### Changed
 
@@ -17,6 +15,16 @@
 
 - Fixed `createMcpResultSchema()` hoisting root `$id` and preserving nested subschema `$id` resource boundaries when relocating `$ref`/`$dynamicRef`, form-urlencoded `client_id` and `client_secret` in `client_secret_basic` per RFC 6749 §2.3.1, and validated `registration_endpoint` through `secureEndpoint()` in `registerClient()`.
 - Fixed `McpClient.connect()` reporting success after the connection closed during initialization. It now rejects with `McpConnectionClosedError`, keeps the client closed, and notifies close listeners only once.
+
+## [1.11.0] - 2026-12-21
+
+### Added
+
+- `startMcpSignIn()` and `completeMcpSignIn()` take a `fetch` option: discovery, client registration, the code exchange and a refresh before the browser step go through it, for applications whose requests must leave from another machine
+- `createMcpAuthProvider()` takes a `fetch` option for the refresh before an access token expires, which used `globalThis.fetch` even when the transport had another fetch
+
+### Fixed
+
 - Loading the package no longer loads undici: the OAuth callback server requires `node:http` instead of importing it, whose ES module facade reads the builtin's lazy `WebSocket` getters (about 20 ms in every process loading the package)
 
 ## [1.10.0] - 2026-12-11

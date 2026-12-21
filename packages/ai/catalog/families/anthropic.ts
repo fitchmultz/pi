@@ -2,32 +2,12 @@
 // Ids appear dashed (claude-opus-4-8), dotted (claude-opus-4.8), prefixed
 // (anthropic/claude-opus-4.8), and dated (claude-opus-5-20260723).
 
+import { stripClaudePrefix } from "../../src/api/anthropic-catalog.ts";
 import type { Model, ThinkingLevelMap } from "../../src/types.ts";
 import { type ChatModel, mergeCompat, mergeThinking, type ProviderContext } from "../define.ts";
 import { normalizeModelsDevModel } from "../sources/models-dev.ts";
 
-function stripPrefix(modelId: string): string {
-	return modelId.toLowerCase().replace(/^~?anthropic\//, "");
-}
-
-/** Models that accept per-message `output_config` effort changes. */
-export function supportsClaudeMidConvoEffort(modelId: string): boolean {
-	const id = stripPrefix(modelId);
-	return (
-		/^claude-opus-(?:5|5[.-]5)(?:-\d{8})?$/.test(id) ||
-		/^claude-(?:sonnet|haiku)-5[.-]5(?:-\d{8})?$/.test(id) ||
-		/^claude-(?:fable|mythos)-5[.-][12](?:-\d{8})?$/.test(id)
-	);
-}
-
-/** Models that accept system messages and tool changes after the conversation starts. */
-export function supportsClaudeMidConvoChanges(modelId: string): boolean {
-	return (
-		/^claude-opus-(?:4[.-]8|5(?:[.-]5)?)(?:-\d{8})?$/.test(modelId) ||
-		/^claude-(?:sonnet|haiku)-5[.-]5(?:-\d{8})?$/.test(modelId) ||
-		/^claude-(?:fable|mythos)-5(?:[.-][12])?(?:-\d{8})?$/.test(modelId)
-	);
-}
+export { supportsClaudeMidConvoChanges, supportsClaudeMidConvoEffort } from "../../src/api/anthropic-catalog.ts";
 
 /** Enable per-message effort changes. */
 export function enableClaudeMidConvoEffort(model: Model<"anthropic-messages">): void {
@@ -140,12 +120,12 @@ function cannotTurnThinkingOff(model: ChatModel, ctx: ProviderContext): boolean 
 }
 
 function anthropicModelId(modelId: string): string {
-	return stripPrefix(modelId)
+	return stripClaudePrefix(modelId)
 		.replace(/[-:](?:batch|fast)$/, "")
 		.replace(/(\d)\.(\d)/g, "$1-$2");
 }
 
-/** models.dev may list Opus 5.5, Sonnet 5.5, and Haiku 5.5 before their effort metadata is complete. */
+/** models.dev may list Opus 5.5/5.6, Sonnet 5.5/5.6, and Haiku 5.5 before their effort metadata is complete. */
 export const CLAUDE_55_THINKING_LEVELS: ThinkingLevelMap = {
 	minimal: null,
 	low: "low",

@@ -150,6 +150,31 @@ describe("Cloudflare Anthropic passthrough positional defaults", () => {
 		(model) => model.api === "anthropic-messages" && model.baseUrl === CLOUDFLARE_AI_GATEWAY_ANTHROPIC_BASE_URL,
 	);
 
+	it.each(["claude-opus-5-6", "claude-sonnet-5-6"])("restores Claude defaults on a %s gateway overlay", (id) => {
+		const base = routedAnthropic.find((model) => model.id === "claude-sonnet-5-5");
+		if (!base) throw new Error("Missing Cloudflare claude-sonnet-5-5");
+		const gateway = normalizeCloudflareModel({
+			...base,
+			id,
+			compat: { sendSessionAffinityHeaders: true },
+			thinkingLevelMap: undefined,
+			promptCache: undefined,
+		});
+		expect(gateway).toMatchObject({
+			compat: {
+				sendSessionAffinityHeaders: true,
+				supportsStrictTools: true,
+				supportsMidConvoSystemMessages: true,
+				supportsMidConvoToolChanges: true,
+				supportsMidConvoEffort: true,
+				forceAdaptiveThinking: true,
+				supportsTemperature: false,
+			},
+			thinkingLevelMap: { off: null },
+			promptCache: { short: 300, long: 3600 },
+		});
+	});
+
 	it("match direct Anthropic for every Cloudflare /anthropic passthrough model", () => {
 		const direct = new Map(getBuiltinModels("anthropic").map((model) => [model.id, claudePositional(model)]));
 		const actual = routedAnthropic.map((model) => ({
