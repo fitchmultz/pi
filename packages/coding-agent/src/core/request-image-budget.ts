@@ -736,9 +736,14 @@ export async function fitContextImagesToRequestLimit(
 				changed = true;
 			}
 		} else {
-			// Avoid reading local documents for a request that cannot fit even without media.
+			// Avoid reading local documents or videos for a request that cannot fit even without media.
 			for (const { slot } of fixedMedia) {
-				if (slot.currentPart.type !== "document" || slot.currentPart.source?.kind !== "file") continue;
+				if (
+					(slot.currentPart.type !== "document" && slot.currentPart.type !== "video") ||
+					slot.currentPart.source?.kind !== "file"
+				) {
+					continue;
+				}
 				dropSlot(slot, requestSizeOmission(slot.currentPart));
 				changed = true;
 			}

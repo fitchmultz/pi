@@ -150,6 +150,47 @@ describe("OpenAI Responses native video tools", () => {
 		]);
 	});
 
+	it("keeps parallel tool outputs contiguous before follow-up video references", async () => {
+		const notesCall = {
+			...functionCall,
+			name: "read",
+			id: "fc_4",
+			call_id: "call_4",
+			arguments: '{"path":"notes.txt"}',
+		};
+		const assistant = await streamCalls([functionCall, notesCall]).result();
+		const clip = result("lookup", "call_3|fc_3", "Clip ready");
+		clip.content.push(attachment);
+		const notes = result("read", "call_4|fc_4", "Notes text");
+
+		expect(replay(assistant, [clip, notes], videoModel)).toMatchObject([
+			functionCall,
+			notesCall,
+			{ type: "function_call_output", call_id: "call_3", output: expect.stringContaining("Clip ready") },
+			{ type: "function_call_output", call_id: "call_4", output: "Notes text" },
+			{ role: "user", content: [reference] },
+		]);
+
+		const secondClip = result("read", "call_4|fc_4", "Second clip");
+		secondClip.content.push({ ...attachment, source: { kind: "client", videoId: "second" } });
+		expect(
+			convertResponsesMessages(
+				videoModel,
+				normalizeContext({
+					messages: [assistant, clip, secondClip, { role: "user", content: "Compare both", timestamp: 3 }],
+				}),
+				OPENAI_RESPONSES_TOOL_CALL_PROVIDERS,
+			),
+		).toMatchObject([
+			functionCall,
+			notesCall,
+			{ type: "function_call_output", call_id: "call_3", output: expect.stringContaining("Clip ready") },
+			{ type: "function_call_output", call_id: "call_4", output: expect.stringContaining("Second clip") },
+			{ role: "user", content: [reference, { ...reference, video_id: "second" }] },
+			{ role: "user", content: [{ type: "input_text", text: "Compare both" }] },
+		]);
+	});
+
 	it("does not send unprepared video bytes, paths or foreign URIs as images", () => {
 		const clips: VideoContent[] = [
 			{ type: "video", mimeType: "video/mp4", data: "PRIVATE_BYTES" },

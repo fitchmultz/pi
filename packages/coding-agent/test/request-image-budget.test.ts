@@ -37,8 +37,10 @@ import {
 	measureInlineRequestBytes,
 	resolveEffectiveImageRequestLimits,
 } from "../src/core/request-image-budget.ts";
+import { VideoRuntime } from "../src/core/video/runtime.ts";
 import { compressImageLosslessly, encodeLosslessWebp } from "../src/utils/image-lossless.ts";
 import { processImage } from "../src/utils/image-process.ts";
+import { mediaFileSource } from "../src/utils/media-file.ts";
 import { loadSharp } from "../src/utils/sharp.ts";
 
 /** Build a valid, noisy PNG of width×height with a deterministic seed so Photon decodes and compresses it cleanly. */
@@ -284,6 +286,53 @@ describe("fitContextImagesToRequestLimit", () => {
 			{ type: "text", text: "[Document omitted: exceeds model request size limit.]" },
 			image,
 		]);
+	});
+
+	it("does not request local video bytes when text alone exceeds the limit", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-video-over-budget-"));
+		const runtime = new VideoRuntime();
+		try {
+			const videoPath = join(dir, "clip.mp4");
+			writeFileSync(videoPath, "fake-video");
+			const source = await mediaFileSource(videoPath);
+			const video: VideoContent = { type: "video", mimeType: "video/mp4", source };
+			const uri: VideoContent = {
+				type: "video",
+				mimeType: "video/mp4",
+				source: { kind: "uri", uri: "gs://b/v" },
+			};
+			const text = { type: "text", text: "x".repeat(1000) } as const;
+			const image = imagePart(img1);
+			const context = normalizeContext({
+				messages: [{ role: "user", timestamp: 1, content: [text, uri, video, image] }],
+			});
+			const localOnly = normalizeContext({
+				messages: [{ role: "user", timestamp: 1, content: [text, video, image] }],
+			});
+			const model = makeModel({
+				api: "openai-completions",
+				provider: "custom",
+				baseUrl: "https://example.invalid/v1",
+				input: ["text", "image", "video"],
+				inputLimits: { maxRequestBytes: 500 },
+			});
+			const fitted = await fitContextImagesToRequestLimit(model, context);
+			expect(fitted.messages[0].content).toEqual([
+				text,
+				uri,
+				{ type: "text", text: "[Video omitted: exceeds model request size limit.]" },
+				image,
+			]);
+			const prepared = await runtime.prepare(model, localOnly, {});
+			expect(prepared.messages[0].content).toEqual([
+				text,
+				{ type: "text", text: "[Video omitted: exceeds model request size limit.]" },
+				image,
+			]);
+		} finally {
+			await runtime.dispose();
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 
 	it("budgets audio bytes oldest first without applying image count or resize limits to audio", async () => {

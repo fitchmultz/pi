@@ -1,12 +1,14 @@
-import { writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { fauxAssistantMessage, fauxToolCall, getCurrentSystemPrompt, type TextContent } from "@earendil-works/pi-ai";
 import type { ClassifierModel, ToolResultMessage, Usage } from "@earendil-works/pi-ai/compat";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createEventBus } from "../../src/core/event-bus.ts";
 import type { BackgroundToolMessageDetails, ExtensionAPI, ToolDefinition } from "../../src/core/extensions/types.ts";
 import type { CustomMessage } from "../../src/core/messages.ts";
+import type { ScopedContextTargets } from "../../src/core/resource-loader.ts";
 import type { CustomEntry } from "../../src/core/session-manager.ts";
 import { createToolDefinitionFromAgentTool } from "../../src/core/tools/tool-definition-wrapper.ts";
 import { getUsageCostBreakdown } from "../../src/core/usage-totals.ts";
@@ -17,6 +19,7 @@ import {
 	CODEMODE_STORE_ENTRY_TYPE,
 	type CodemodeToolDetails,
 } from "../../src/extensions/codemode/tool.ts";
+import { createTestExtensionsResult, createTestResourceLoader } from "../utilities.ts";
 import { createHarness, getMessageText, getToolResult, type Harness, type HarnessOptions } from "./harness.ts";
 
 const BACKGROUND = '// @options: {"background": true}\n';
@@ -1146,6 +1149,139 @@ describe("codemode background runs", () => {
 		run.finish();
 		await waitForCompletion(harness, "test-background");
 	});
+
+	it.each(["cancel", "dispose"] as const)(
+		"does not deliver a completion or trigger a turn when %s runs during pending-instruction delivery",
+		async (action) => {
+			let subDirs: Array<{ dir: string; content: string }> = [];
+			const eventBus = createEventBus();
+			const runStarted = Promise.withResolvers<void>();
+			const finishRun = Promise.withResolvers<void>();
+			const queuedStarted = Promise.withResolvers<void>();
+			const finishQueued = Promise.withResolvers<void>();
+			const firstTool: ToolDefinition = {
+				name: "scoped_run",
+				label: "scoped_run",
+				description: "Reads two scoped directories in a background run",
+				parameters: Type.Object({}),
+				execute: async (_toolCallId, _params, _signal, _onUpdate, ctx) => {
+					ctx.runInBackground("first-bg", async () => {
+						await ctx.executeTool("read", { path: join(subDirs[0]!.dir, "note.txt") });
+						await ctx.executeTool("read", { path: join(subDirs[1]!.dir, "note.txt") });
+						runStarted.resolve();
+						await finishRun.promise;
+						return { content: [{ type: "text", text: "first output" }], details: undefined };
+					});
+					return { content: [{ type: "text", text: "started first" }], details: undefined };
+				},
+			};
+			const queuedTool: ToolDefinition = {
+				name: "queued_run",
+				label: "queued_run",
+				description: "Second background run queued behind the first",
+				parameters: Type.Object({}),
+				execute: async (_toolCallId, _params, _signal, _onUpdate, ctx) => {
+					ctx.runInBackground("second-bg", async () => {
+						queuedStarted.resolve();
+						await finishQueued.promise;
+						return { content: [{ type: "text", text: "second output" }], details: undefined };
+					});
+					return { content: [{ type: "text", text: "started second" }], details: undefined };
+				},
+			};
+			const extensionsResult = await createTestExtensionsResult(
+				[toolExtension(firstTool), toolExtension(queuedTool)],
+				process.cwd(),
+				eventBus,
+			);
+			const baseLoader = createTestResourceLoader({ extensionsResult, eventBus });
+			const resourceLoader = {
+				...baseLoader,
+				loadScopedContextFiles: (targets: ScopedContextTargets) => ({
+					files: subDirs
+						.filter(({ dir }) => targets.has(dir))
+						.map(({ dir, content }) => ({ path: join(dir, "AGENTS.md"), content })),
+					missing: new Set<string>(),
+				}),
+			};
+			const harness = await createHarness({
+				initialActiveToolNames: ["read", "scoped_run", "queued_run"],
+				resourceLoader,
+			});
+			harnesses.push(harness);
+
+			const root = realpathSync(harness.tempDir);
+			subDirs = ["a", "b"].map((name) => {
+				const dir = join(root, name);
+				mkdirSync(dir, { recursive: true });
+				writeFileSync(join(dir, "note.txt"), `note ${name}`);
+				return { dir, content: `rule ${name}` };
+			});
+
+			await promptTool(harness, "scoped_run", ["first foreground done"]);
+			await runStarted.promise;
+			await promptTool(harness, "queued_run", ["second foreground done"]);
+			await queuedStarted.promise;
+
+			const instructionSending = Promise.withResolvers<void>();
+			const releaseInstruction = Promise.withResolvers<void>();
+			let instructionCalls = 0;
+			const originalSendCustomMessage = harness.session.sendCustomMessage.bind(harness.session);
+			const sendSpy = vi.spyOn(harness.session, "sendCustomMessage").mockImplementation(async (message, options) => {
+				instructionCalls++;
+				if (instructionCalls === 1) {
+					instructionSending.resolve();
+					await releaseInstruction.promise;
+				}
+				return originalSendCustomMessage(message, options);
+			});
+			try {
+				finishRun.resolve();
+				await instructionSending.promise;
+				finishQueued.resolve();
+				await vi.waitFor(async () =>
+					expect((await listWork(harness)).map((item) => item.description)).toContain(
+						"second-bg run is awaiting delivery",
+					),
+				);
+				const agentStartsBefore = harness.eventsOfType("agent_start").length;
+				harness.setResponses([fauxAssistantMessage("after second")]);
+
+				if (action === "cancel") {
+					const work = await harness.session.getBackgroundWork();
+					const firstWork = work.find((item) => item.description.startsWith("first-bg "));
+					expect(firstWork).toBeDefined();
+					await firstWork!.cancel();
+				} else {
+					harness.session.dispose();
+				}
+
+				releaseInstruction.resolve();
+
+				if (action === "cancel") {
+					const secondCompletion = await waitForCompletion(harness, "second-bg");
+					expect(completionText(secondCompletion)).toBe("second output");
+					await vi.waitFor(() => expect(harness.session.getLastAssistantText()).toBe("after second"));
+					await harness.session.waitForIdle();
+					expect(await listWork(harness)).toEqual([]);
+					expect(completions(harness, "first-bg")).toHaveLength(0);
+					expect(instructionCalls).toBe(1);
+					expect(harness.eventsOfType("agent_start")).toHaveLength(agentStartsBefore + 1);
+				} else {
+					await vi.waitFor(async () => expect(await listWork(harness)).toEqual([]));
+					await flush();
+					expect(completions(harness, "first-bg")).toHaveLength(0);
+					expect(completions(harness, "second-bg")).toHaveLength(0);
+					expect(instructionCalls).toBe(1);
+					expect(harness.eventsOfType("agent_start")).toHaveLength(agentStartsBefore);
+					expect(harness.getPendingResponseCount()).toBe(1);
+				}
+			} finally {
+				releaseInstruction.resolve();
+				sendSpy.mockRestore();
+			}
+		},
+	);
 
 	it("aborts the work of a run when the session is disposed", async () => {
 		const gate = createGatedTool();
