@@ -185,7 +185,15 @@ function projectInput(messages: Message[], model: Model<Api>, media: "gateway" |
 	let foreignVideoReadCallIds: Set<string> | undefined;
 	let documentMessages: DocumentMessage[] | undefined;
 	let result: Message[] | undefined;
-	for (const [index, msg] of messages.entries()) {
+	for (const [index, original] of messages.entries()) {
+		let msg = original;
+		// Pi gateways send whole messages rather than projecting provider-native content blocks.
+		if (media === "gateway" && msg.role === "assistant" && msg.streamTiming !== undefined) {
+			const { streamTiming: _, ...message } = msg;
+			result ??= messages.slice();
+			msg = message;
+			result[index] = msg;
+		}
 		// Old journals and untyped custom tools can omit content. Normalize it before replay.
 		if (msg.content == null) {
 			result ??= messages.slice();

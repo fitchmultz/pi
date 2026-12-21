@@ -2603,6 +2603,8 @@ describe("openai-codex streaming", () => {
 		const result = await resultPromise;
 		expect(result.stopReason).toBe("error");
 		expect(result.errorMessage).toBe("WebSocket idle timeout after 50ms");
+		expect(result.durationMs).toBe(50);
+		expect(result.streamTiming).toEqual({ lastEventMs: 0, terminal: "interrupted" });
 		expect(fetchMock).not.toHaveBeenCalled();
 	});
 

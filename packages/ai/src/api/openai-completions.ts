@@ -322,12 +322,14 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 			const { data: openaiStream, response } = await retryProviderRequest(
 				() => client.chat.completions.create(params, requestOptions).withResponse(),
 				{
+					stream,
 					maxRetries: options?.maxRetries,
 					maxRetryDelayMs: options?.maxRetryDelayMs,
 					signal: options?.signal,
 					onErrorResponse: (errorResponse) => options?.onResponse?.(errorResponse, model),
 				},
 			);
+			stream.recordResponse();
 			await options?.onResponse?.({ status: response.status, headers: headersToRecord(response.headers) }, model);
 			stream.push({ type: "start", partial: output });
 

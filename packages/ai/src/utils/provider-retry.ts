@@ -1,4 +1,4 @@
-import type { ProviderResponse } from "../types.ts";
+import type { AssistantMessageEventStream, ProviderResponse } from "../types.ts";
 import { formatProviderError, normalizeProviderError } from "./error-body.ts";
 import { headersToRecord } from "./headers.ts";
 import { isProviderLimitError } from "./retry.ts";
@@ -6,6 +6,7 @@ import { isProviderLimitError } from "./retry.ts";
 const DEFAULT_MAX_RETRY_DELAY_MS = 60_000;
 
 interface ProviderRetryOptions {
+	stream?: AssistantMessageEventStream;
 	maxRetries?: number;
 	maxRetryDelayMs?: number;
 	signal?: AbortSignal;
@@ -86,20 +87,23 @@ function createAbortError(): Error {
 	return error;
 }
 
-function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
+function abortableSleep(ms: number, { signal, stream }: ProviderRetryOptions): Promise<void> {
 	return new Promise((resolve, reject) => {
 		if (signal?.aborted) {
 			reject(createAbortError());
 			return;
 		}
 
+		const start = performance.now();
 		const onAbort = () => {
 			clearTimeout(timeout);
+			stream?.recordBackoff(start, false);
 			reject(createAbortError());
 		};
 		const timeout = setTimeout(
 			() => {
 				signal?.removeEventListener("abort", onAbort);
+				stream?.recordBackoff(start, true);
 				resolve();
 			},
 			Math.max(0, ms),
@@ -131,6 +135,8 @@ export async function retryProviderRequest<T>(
 		} catch (error) {
 			if (options.signal?.aborted) throw createAbortError();
 			if (isProviderError(error) && error.status !== undefined) {
+				// Only HTTP adapters forward SDK error responses. WebSocket errors can also carry a status.
+				if (options.onErrorResponse) options.stream?.recordResponse();
 				const headers = error.headers ? headersToRecord(error.headers) : {};
 				await options.onErrorResponse?.({ status: error.status, headers });
 			}
@@ -148,7 +154,7 @@ export async function retryProviderRequest<T>(
 
 			const retryIndex = maxRetries - retriesRemaining;
 			retriesRemaining--;
-			await abortableSleep(getRetryDelayMs(error, retryIndex, options.maxRetryDelayMs), options.signal);
+			await abortableSleep(getRetryDelayMs(error, retryIndex, options.maxRetryDelayMs), options);
 		}
 	}
 }

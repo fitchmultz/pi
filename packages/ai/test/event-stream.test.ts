@@ -124,13 +124,19 @@ describe("AssistantMessageEventStream timing", () => {
 			const stream = new AssistantMessageEventStream();
 			const parent = message(Date.now());
 			stream.push({ type: "start", partial: parent });
+			clock.mockReturnValue(105);
+			stream.push({ type: "thinking_delta", delta: "a", contentIndex: 0, partial: parent });
 			clock.mockReturnValue(120);
 			const child = message(Date.now());
 			stream.push({ type: "steered", message: parent, input: [], partial: child });
+			clock.mockReturnValue(138);
+			stream.push({ type: "toolcall_start", contentIndex: 0, partial: child });
 			clock.mockReturnValue(150);
 			stream.push({ type: "done", reason: "stop", message: child });
 			expect(parent.durationMs).toBe(20);
+			expect(parent.streamTiming).toEqual({ firstOutputMs: 5, lastOutputMs: 5 });
 			expect((await stream.result()).durationMs).toBe(30);
+			expect(child.streamTiming).toEqual({ firstOutputMs: 18, lastOutputMs: 18 });
 		} finally {
 			clock.mockRestore();
 		}
@@ -160,10 +166,14 @@ describe("AssistantMessageEventStream timing", () => {
 		await sleep(20);
 		const inner = new AssistantMessageEventStream();
 		const answer = message(Date.now());
+		inner.push({ type: "text_delta", delta: "a", contentIndex: 0, partial: answer });
 		inner.push({ type: "done", reason: "stop", message: answer });
 		const measured = answer.durationMs;
+		const timing = answer.streamTiming;
+		outer.push({ type: "text_delta", delta: "a", contentIndex: 0, partial: answer });
 		outer.push({ type: "done", reason: "stop", message: answer });
 		expect(answer.durationMs).toBe(measured);
+		expect(answer.streamTiming).toBe(timing);
 		expect(measured).toBeLessThan(20);
 
 		const preset = message(Date.now(), 1234);
@@ -173,8 +183,11 @@ describe("AssistantMessageEventStream timing", () => {
 
 	it("leaves a message untimed when it started before the stream, such as a fetched deferred result", () => {
 		const fetched = message(Date.now() - 60_000);
-		new AssistantMessageEventStream().push({ type: "done", reason: "stop", message: fetched });
+		const stream = new AssistantMessageEventStream();
+		stream.push({ type: "text_delta", delta: "a", contentIndex: 0, partial: fetched });
+		stream.push({ type: "done", reason: "stop", message: fetched });
 		expect(fetched.durationMs).toBeUndefined();
+		expect(fetched.streamTiming).toBeUndefined();
 	});
 
 	it("does not time a message pushed after the stream completed", () => {

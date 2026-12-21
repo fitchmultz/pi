@@ -1,4 +1,4 @@
-import type { AssistantMessage, AssistantMessageEvent } from "../types.ts";
+import type { AssistantMessage, AssistantMessageEvent, AssistantStreamTiming } from "../types.ts";
 
 class FifoQueue<T> {
 	private incoming: T[] = [];
@@ -97,6 +97,7 @@ export class EventStream<T, R = T> implements AsyncIterable<T> {
 export class AssistantMessageEventStream extends EventStream<AssistantMessageEvent, AssistantMessage> {
 	readonly #startedAt = Date.now();
 	#startedAtMonotonic = performance.now();
+	#timing?: AssistantStreamTiming;
 
 	constructor() {
 		super(
@@ -113,12 +114,49 @@ export class AssistantMessageEventStream extends EventStream<AssistantMessageEve
 	}
 
 	override push(event: AssistantMessageEvent): void {
+		if (this.done) return;
 		if (event.type === "steered") {
 			this.#time(event.message);
 			this.#startedAtMonotonic = performance.now();
+			this.#timing = undefined;
 		} else if (event.type === "done") this.#time(event.message);
 		else if (event.type === "error") this.#time(event.error);
+		else if (
+			event.type === "toolcall_start" ||
+			((event.type === "text_delta" || event.type === "thinking_delta" || event.type === "toolcall_delta") &&
+				event.delta)
+		) {
+			const timing = this.#observations();
+			const now = this.#elapsed();
+			timing.firstOutputMs ??= now;
+			if (timing.lastOutputMs !== undefined) {
+				timing.maxOutputGapMs = Math.max(timing.maxOutputGapMs ?? 0, now - timing.lastOutputMs);
+			}
+			timing.lastOutputMs = now;
+		}
 		super.push(event);
+	}
+
+	/** Record HTTP response arrival independently of the normalized start event. */
+	recordResponse(): void {
+		this.#observations().firstResponseMs ??= this.#elapsed();
+	}
+
+	/** Called before provider hooks, even for events that emit no output. */
+	recordProviderEvent(terminal?: "completed" | "error"): void {
+		const timing = this.#observations();
+		timing.lastEventMs = this.#elapsed();
+		timing.terminal = terminal;
+	}
+
+	recordStreamEnd(reason: "eof" | "interrupted"): void {
+		this.#observations().terminal = reason;
+	}
+
+	recordBackoff(start: number, retried: boolean): void {
+		const timing = this.#observations();
+		timing.retryDelayMs = (timing.retryDelayMs ?? 0) + (performance.now() - start);
+		if (retried) timing.retryCount = (timing.retryCount ?? 0) + 1;
 	}
 
 	override end(result?: AssistantMessage): void {
@@ -126,9 +164,23 @@ export class AssistantMessageEventStream extends EventStream<AssistantMessageEve
 		super.end(result);
 	}
 
+	#observations(): AssistantStreamTiming {
+		this.#timing ??= {};
+		return this.#timing;
+	}
+
+	#elapsed(): number {
+		return Math.max(0, Math.round(performance.now() - this.#startedAtMonotonic));
+	}
+
 	#time(message: AssistantMessage): void {
 		if (this.done || message.durationMs !== undefined || message.timestamp < this.#startedAt) return;
-		message.durationMs = Math.max(0, Math.round(performance.now() - this.#startedAtMonotonic));
+		message.durationMs = this.#elapsed();
+		if (this.#timing) {
+			if (this.#timing.retryDelayMs !== undefined) this.#timing.retryDelayMs = Math.round(this.#timing.retryDelayMs);
+			message.streamTiming ??= this.#timing;
+			this.#timing = undefined;
+		}
 	}
 }
 
