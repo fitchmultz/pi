@@ -228,7 +228,7 @@ final class PiUITests: XCTestCase {
 
 	/// The app under test's bundle, beside the tests' runner.
 	private static var bundle: URL {
-		Bundle.main.bundleURL.deletingLastPathComponent().appending(path: "Pi Roam.app")
+		Bundle.main.bundleURL.deletingLastPathComponent().appending(path: "Pi Roam Dev.app")
 	}
 
 	/// Opens a deep link naming a Pi id no relay knows with the app under test, with `configuration`: of the built
@@ -432,7 +432,7 @@ final class PiUITests: XCTestCase {
 	///
 	/// The app launched last of its bundle id: XCUIAutomation ends any other at launch.
 	private var running: NSRunningApplication? {
-		NSRunningApplication.runningApplications(withBundleIdentifier: "com.earendil.pi.dev")
+		NSRunningApplication.runningApplications(withBundleIdentifier: "com.earendil.pi-roam.dev")
 			.max { ($0.launchDate ?? .distantPast) < ($1.launchDate ?? .distantPast) }
 	}
 
@@ -459,7 +459,7 @@ final class PiUITests: XCTestCase {
 		XCTAssertTrue(toggle.exists, "dev's switch")
 		XCTAssertEqual(toggle.value as? Int, 1, "on: dev runs")
 		XCTAssertFalse(toggle.isEnabled, "a Debug build starts and stops no Pi")
-		XCTAssertTrue(menu.menuItems["Quit Pi Roam"].exists)
+		XCTAssertTrue(menu.menuItems["Quit Pi Roam Dev"].exists, "the dev app names itself")
 		// The arrow keys move AppKit's highlight onto the row, Return opens its Pi.
 		dev.hover()
 		app.typeKey(.downArrow, modifierFlags: [])
@@ -600,7 +600,7 @@ final class PiUITests: XCTestCase {
 		let bar = barHeight
 		app.menuBars.menuItems["Enter Full Screen"].click()
 		wait(until: "in full screen") { [window] in window.exists && window.frame.height > windowed.height + 50 }
-		let appMenu = app.menuBars.menuBarItems["Pi Roam"]
+		let appMenu = app.menuBars.menuBarItems["Pi Roam Dev"]
 		// The pointer in the middle: the menu bar away, the window buttons hidden.
 		window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).hover()
 		wait(until: "the menu bar away") { !appMenu.isHittable }

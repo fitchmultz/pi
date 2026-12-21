@@ -3,13 +3,13 @@
 // images, written to the session's machine), with `models` listing those models.
 // A switch is no tick: Edit flips one in the store's commit (`switchTool`), so flips at once by several people or
 // calls all hold. `disabled` holds only the switches the kind knows (`MODEL_SWITCHES`: the tools' and `manage`, the
-// kind's own tools for the agents, last); one absent is on. Pi ships none: a person makes one where its agents should
-// have them, all on unless switched off.
+// kind's own tools for the agents, last); one absent is on. Pi seeds one, all on (`seed`); a person makes one nearer to
+// override it.
 //
 // Agents switch them only at Admin: it changes what agents may do. Data only: every facet imports it.
 
 import { admin, arr, bool, editor, type IdOf, method, obj, oneOf, str, viewer } from "@earendil-works/pi-roam/v1";
-import { AgentToolsV1, MANAGE } from "@earendil-works/pi-roam/v1/harness";
+import { AgentTools, MANAGE } from "@earendil-works/pi-roam/v1/harness";
 import { messages } from "./messages.ts";
 import { modelToolsPlugin } from "./plugin.ts";
 
@@ -47,7 +47,7 @@ export const Disabled = arr(ModelSwitch);
 export const ModelToolsKind = modelToolsPlugin.thing("tools", {
 	// One of the agent tools, under their heading in Settings. No members of its own: implementing it at version 1
 	// leaves the kind's contract as it was (a test pins it).
-	implements: AgentToolsV1,
+	implements: AgentTools,
 	version: 1,
 	// Override here: people at Editor make one nearer, agents only at Admin (it changes what agents may do).
 	make: { atLeast: { people: editor, agents: admin } },
@@ -68,6 +68,7 @@ export const ModelToolsKind = modelToolsPlugin.thing("tools", {
 		},
 	},
 	input: obj({ disabled: Disabled }),
+	seed: { name: "Model tools", input: { disabled: [] } },
 });
 
 /** A model tools thing's id. */

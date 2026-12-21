@@ -3,7 +3,7 @@ import Foundation
 import Synchronization
 import XCTest
 
-/// The packaged app (`build/Pi Roam.app`, else the one `PI_APP` names) in a home of its own, and the Pi it starts
+/// The packaged app (`build/Pi Roam Dev.app`, else the one `PI_APP` names) in a home of its own, and the Pi it starts
 /// there, which end with the test runner.
 ///
 /// The home is a short root `/private/tmp/pi-roam-app-XXXX`, as a socket's path has at most 103 bytes. The app is
@@ -58,17 +58,21 @@ final class PackagedApp {
 	/// - Throws: `Failure` when the app under test has no executable or bundle id, the runner is sandboxed, or the root
 	///   or the wrapper cannot be made.
 	static func make() throws -> PackagedApp {
-		// `PI_APP` (to xcodebuild: `TEST_RUNNER_PI_APP`), else this checkout's `build/Pi Roam.app`.
+		// `PI_APP` (to xcodebuild: `TEST_RUNNER_PI_APP`), else this checkout's `build/Pi Roam Dev.app`, the dev
+		// variant's, which scripts/package-app.sh builds by default.
 		let url = URL(
 			filePath: ProcessInfo.processInfo.environment["PI_APP"]
-				?? URL(filePath: #filePath).appending(path: "../../../build/Pi Roam.app").standardized.path,
+				?? URL(filePath: #filePath).appending(path: "../../../build/Pi Roam Dev.app").standardized.path,
 			directoryHint: .isDirectory)
-		let appExecutable = url.appending(path: "Contents/MacOS/Pi Roam")
+		// Either variant: its executable and bundle id read from the bundle.
+		guard let bundle = Bundle(url: url), let appExecutable = bundle.executableURL else {
+			throw Failure("no app with an executable at \(url.path)")
+		}
 		guard let executable = realPath(appExecutable) else {
 			let reason = String(cString: strerror(errno))
 			throw Failure("no app executable at \(appExecutable.path): \(reason)")
 		}
-		guard let id = Bundle(url: url)?.bundleIdentifier else { throw Failure("no bundle id in \(url.path)") }
+		guard let id = bundle.bundleIdentifier else { throw Failure("no bundle id in \(url.path)") }
 		var template = Array("/private/tmp/pi-roam-app-XXXX".utf8CString)
 		guard
 			let path = template.withUnsafeMutableBufferPointer({ mkdtemp($0.baseAddress).map { String(cString: $0) } })
@@ -366,7 +370,7 @@ final class AppLog {
 		stream.arguments = [
 			// The timeout ends a stream whose runner was killed.
 			"stream", "--style", "ndjson", "--level", "info", "--timeout", "20m", "--predicate",
-			#"subsystem == "com.earendil.pi" AND (category == "window" OR category == "local-pi")"#,
+			#"subsystem == "com.earendil.pi-roam" AND (category == "window" OR category == "local-pi")"#,
 		]
 		let pipe = Pipe()
 		stream.standardOutput = pipe

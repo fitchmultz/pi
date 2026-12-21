@@ -9,6 +9,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { BACKGROUND_CONTEXT as context, type JsonObject, type WorkspaceId } from "@earendil-works/pi-roam/v1";
+import { MyPreferences } from "@earendil-works/pi-roam/v1/preferences";
 import {
 	BROWSER_SKIP,
 	DESKTOP,
@@ -19,7 +20,7 @@ import {
 } from "@earendil-works/pi-roam/v1/testing";
 import { address, areaWorld, noErrors } from "../../../test/coding-area.ts";
 import type { CodingWorld } from "../../../test/coding-world.ts";
-import { at, meOver } from "../../../test/page-tools.ts";
+import { at } from "../../../test/page-tools.ts";
 import { TranscriptAnswer } from "../../../test/plugins/transcript-answer/contract.ts";
 
 /** The steps view's part: its pane is `side:<part>`, its address piece `~side/<part>/…`. */
@@ -58,8 +59,11 @@ function running(w: CodingWorld, on: boolean): Promise<void> {
 /** The run's line (the last one). */
 const LINE = "[data-transcript-activity]";
 
-/** An expression: the steps the view shows, in order, as `<tool>:<id>`. */
-const SHOWN_STEPS = `[...document.querySelectorAll("[data-transcript-steps] [data-step]")].map((step) => step.dataset.transcriptStep + ":" + step.dataset.step)`;
+/** The visible steps view: a phone can hold both a hidden `keepMounted` pane and an open sheet. */
+const VISIBLE_STEPS = `[...document.querySelectorAll("[data-transcript-steps]")].find((el) => el.checkVisibility())`;
+
+/** An expression: the steps the visible view shows, in order, as `<tool>:<id>`. */
+const SHOWN_STEPS = `[...(${VISIBLE_STEPS}?.querySelectorAll("[data-step]") ?? [])].map((step) => step.dataset.transcriptStep + ":" + step.dataset.step)`;
 
 /** The steps the view shows: each one's tool and id, in order. */
 async function shownSteps(page: OpenedPage): Promise<readonly { readonly tool: string; readonly id: string }[]> {
@@ -70,9 +74,9 @@ async function shownSteps(page: OpenedPage): Promise<readonly { readonly tool: s
 	});
 }
 
-/** The run the view shows (its `data-transcript-steps`). */
+/** The run the visible view shows (its `data-transcript-steps`). */
 function shownRun(page: OpenedPage): Promise<string> {
-	return page.browser.evaluate<string>(`document.querySelector("[data-transcript-steps]").dataset.transcriptSteps`);
+	return page.browser.evaluate<string>(`${VISIBLE_STEPS}.dataset.transcriptSteps`);
 }
 
 /** Presses ↑ in the focused element: the line turns back one item. */
@@ -91,19 +95,15 @@ function front(page: OpenedPage): Promise<string> {
 	return page.browser.evaluate<string>(`document.querySelector(${JSON.stringify(LINE)}).dataset.value`);
 }
 
-/** Changes transcript detail through the person's preference editor and waits for the saved choice. */
+/** Saves the person's transcript detail preference through the server for subsequent views. */
 async function pickDetail(page: OpenedPage, level: 1 | 2 | 3 | 4): Promise<void> {
-	const preference = "pi.transcript.detail";
-	const choice = `[data-preference-choice="${preference}"]`;
-	await page.open(meOver("/", "preferences"));
-	await page.browser.click(choice);
-	await page.browser.wait(
-		`document.querySelector(${JSON.stringify(choice)})?.getAttribute("aria-expanded") === "true"`,
-	);
-	await page.browser.click(`[data-preference-options][data-open] [data-preference-option="${level}"]`);
-	const label = ["Answers only", "Standard", "With thinking", "Every step"][level - 1];
-	await page.browser.wait(
-		`document.querySelector(${JSON.stringify(choice)})?.textContent.trim() === ${JSON.stringify(label)}`,
+	await page.server.host.root(
+		async (ctx) => {
+			const mine = await ctx.get(MyPreferences, { key: "pi.transcript.detail" });
+			await mine.set({ version: 1, value: level }, ctx);
+		},
+		context,
+		{ principal: page.as },
 	);
 }
 
@@ -199,11 +199,11 @@ for (const { name, viewport, phone } of LOOKS) {
 				);
 				await page.browser.click(line);
 				const callLink = await stepsLink(page, deployFix, run);
-				await page.browser.wait(`document.querySelector("[data-transcript-steps]")?.checkVisibility()`);
+				await page.browser.wait(`${VISIBLE_STEPS} !== undefined`);
 				assert.deepEqual(await shownSteps(page), [{ tool: "bash", id: run }], "only the after-text call is shown");
 				const stepLink = address(deployFix, ["~side", STEPS, ROOT_CONVERSATION, previousRun, run]);
 				await page.open(stepLink);
-				await page.browser.wait(`document.querySelector('[data-step="${run}"][data-open]') !== null`);
+				await page.browser.wait(`${VISIBLE_STEPS}?.querySelector('[data-step="${run}"][data-open]') != null`);
 				assert.deepEqual(
 					await shownSteps(page),
 					[{ tool: "bash", id: run }],
@@ -222,12 +222,12 @@ for (const { name, viewport, phone } of LOOKS) {
 				assert.deepEqual(merged.at(-1), { tool: "bash", id: run });
 				if (!phone) await page.browser.wait(`document.querySelector('${LINE}[aria-expanded="true"]') !== null`);
 				await page.open(stepLink);
-				await page.browser.wait(`document.querySelector('[data-step="${run}"][data-open]') !== null`);
+				await page.browser.wait(`${VISIBLE_STEPS}?.querySelector('[data-step="${run}"][data-open]') != null`);
 				assert.deepEqual(await shownSteps(page), merged, "the selected live call opens in the merged run");
 				await pickDetail(page, 2);
 				await page.open(stepLink);
 				await page.browser.wait(
-					`${SHOWN_STEPS}.length === 1 && document.querySelector('[data-step="${run}"][data-open]')`,
+					`${SHOWN_STEPS}.length === 1 && ${VISIBLE_STEPS}?.querySelector('[data-step="${run}"][data-open]') != null`,
 				);
 				assert.deepEqual(
 					await shownSteps(page),
@@ -292,34 +292,27 @@ for (const { name, viewport, phone } of LOOKS) {
 					`document.querySelector(${JSON.stringify(LINE)}).dataset.value === ${JSON.stringify(selected?.id)}`,
 				);
 				await page.browser.enter();
-				const opened = `[data-transcript-steps] [data-step="${selected!.id}"][data-open]`;
-				await page.browser.wait(`document.querySelector(${JSON.stringify(opened)}) !== null`);
+				const opened = `${VISIBLE_STEPS}?.querySelector('[data-step="${selected!.id}"][data-open]') != null`;
+				await page.browser.wait(opened);
 				const stepLink = await stepsLink(page, deployFix, lead!.id, selected!.id);
 
 				for (const level of [2, 3, 4] as const) {
 					await pickDetail(page, level);
 					await page.open(noteLink);
-					await page.browser.wait(
-						`${SHOWN_STEPS}.length === 1 && document.querySelector("[data-transcript-steps]")?.checkVisibility()`,
-					);
+					await page.browser.wait(`${SHOWN_STEPS}.length === 1 && ${VISIBLE_STEPS} !== undefined`);
 					assert.deepEqual(
 						await shownSteps(page),
 						firstRun,
 						`the note-led link still shows its call at detail ${level}`,
 					);
 					await page.open(stepLink);
-					await page.browser.wait(
-						`document.querySelector("[data-transcript-steps]")?.checkVisibility() && ${SHOWN_STEPS}.length > 0`,
-					);
+					await page.browser.wait(`${VISIBLE_STEPS} !== undefined && ${SHOWN_STEPS}.length > 0`);
 					assert.deepEqual(
 						await shownSteps(page),
 						[selected, newest],
 						`the saved step selects its run at detail ${level}`,
 					);
-					assert.equal(
-						await page.browser.evaluate(`document.querySelector(${JSON.stringify(opened)}) !== null`),
-						true,
-					);
+					assert.equal(await page.browser.evaluate(opened), true);
 					if (!phone && level === 2) {
 						await page.browser.wait(
 							`[...document.querySelectorAll("${LINE}")].map((line) => line.getAttribute("aria-expanded")).join() === "false,true"`,
@@ -339,11 +332,11 @@ for (const { name, viewport, phone } of LOOKS) {
 
 				await page.open(address(deployFix));
 				await page.browser.click(`button[data-transcript-step-row][data-value="${selected!.id}"]`);
-				await page.browser.wait(`document.querySelector(${JSON.stringify(opened)}) !== null`);
+				await page.browser.wait(opened);
 				const singleStepLink = await stepsLink(page, deployFix, selected!.id, selected!.id);
 				await pickDetail(page, 1);
 				await page.open(singleStepLink);
-				await page.browser.wait(`${SHOWN_STEPS}.length === 5 && document.querySelector(${JSON.stringify(opened)})`);
+				await page.browser.wait(`${SHOWN_STEPS}.length === 5 && ${opened}`);
 				assert.deepEqual(await shownSteps(page), merged, "a detail 4 step opens in the merged run at detail 1");
 				noErrors(w);
 			} finally {

@@ -1,12 +1,12 @@
 # Pi Roam for macOS
 
-The macOS app of Pi Roam, `Pi Roam.app`: native windows that show the page of a Pi running on this Mac, or of one of
-the Radius account the default Pi is signed in to, each signed in as its owner, with the window buttons, Back and
-Forward, Home and the Pi switcher floating over the page and the page told where they are (its safe areas); File > New
-Window opens another, the switcher switches a window to another of this Mac's Pis or of the account's. The plan and the
-decisions are in ERNDL-1084 ("macOS app: skeleton") and, for several Pis, ERNDL-1693. SwiftUI with SwiftUI's
-`WebView`, macOS 26.2 or newer (the first with WebKit 26.2, whose Navigation API Pi Roam's page needs), Apple Silicon
-only.
+The macOS app of Pi Roam, `Pi Roam.app` (and its dev variant, `Pi Roam Dev.app`: "Variants", below): native windows that
+show the page of a Pi running on this Mac, or of one of the Radius account the default Pi is signed in to, each signed
+in as its owner, with the window buttons, Back and Forward, Home and the Pi switcher floating over the page and the page
+told where they are (its safe areas); File > New Window opens another, the switcher switches a window to another of this
+Mac's Pis or of the account's. The plan and the decisions are in ERNDL-1084 ("macOS app: skeleton") and, for several
+Pis, ERNDL-1693. SwiftUI with SwiftUI's `WebView`, macOS 26.2 or newer (the first with WebKit 26.2, whose Navigation API
+Pi Roam's page needs), Apple Silicon only.
 
 ## Build and run
 
@@ -15,8 +15,8 @@ Start a Pi from this checkout (in `apps/roam`, with Node 26.15.1 or newer: `node
 
 ```sh
 cd apps/roam-mac
-xcodebuild -scheme Pi -derivedDataPath build/dd build      # build/dd/Build/Products/Debug/Pi Roam.app
-open "build/dd/Build/Products/Debug/Pi Roam.app"
+xcodebuild -scheme Pi -derivedDataPath build/dd build      # build/dd/Build/Products/Debug/Pi Roam Dev.app
+open "build/dd/Build/Products/Debug/Pi Roam Dev.app"
 ```
 
 Or `make run`: it builds the app, starts the default Pi from this checkout unless it runs and runs the app in the
@@ -38,7 +38,7 @@ below.
 ```sh
 xcodebuild test -scheme Pi -testPlan UITests             # the UI tests (or ⌘U in Xcode: the scheme Pi's test plan)
 xcodebuild test -scheme Pi -testPlan UITests -only-testing:PiUITests/PiUITests/<test>
-xcodebuild test -scheme Pi -testPlan PackagedApp -derivedDataPath build/apptests   # the packaged app's start (build/Pi Roam.app, else TEST_RUNNER_PI_APP=<app>; package-app.sh runs it)
+xcodebuild test -scheme Pi -testPlan PackagedApp -derivedDataPath build/apptests   # the packaged app's start (build/Pi Roam Dev.app, else TEST_RUNNER_PI_APP=<app>; package-app.sh runs it)
 scripts/test-pikit.sh                                    # the package's tests, no Xcode project (windows open briefly, no pointer; in Xcode: the scheme PiKit)
 scripts/test-scripts.sh                                  # the release scripts' tests (scripts/test/)
 shellcheck scripts/*.sh scripts/test/*.sh && shfmt -d scripts   # the scripts' lint and format
@@ -135,10 +135,10 @@ How the tests are written (owner, 2026-11-27 and 2026-11-28; the Windows app fol
 ## Performance
 
 ```sh
-xcodebuild test -scheme Pi -testPlan Performance -derivedDataPath build/apptests   # launch time and memory of build/Pi Roam.app (else TEST_RUNNER_PI_APP=<app>)
+xcodebuild test -scheme Pi -testPlan Performance -derivedDataPath build/apptests   # launch time and memory of build/Pi Roam Dev.app (else TEST_RUNNER_PI_APP=<app>)
 ```
 
-It needs `build/Pi Roam.app` (`scripts/package-app.sh`) or the app `TEST_RUNNER_PI_APP` names, and an idle Mac. The plan
+It needs `build/Pi Roam Dev.app` (`scripts/package-app.sh`) or the app `TEST_RUNNER_PI_APP` names, and an idle Mac. The plan
 runs only `testLaunchPerformance()` of `AppTests/LaunchTests.swift`, which says how it runs; the `PackagedApp` plan
 runs the two start tests beside it. XCTest prints each metric's average, relative standard deviation and values over 5
 launches that attach to a running Pi: `Duration (ApplicationFirstFramePresentationResponsive)` ends when the app
@@ -149,8 +149,9 @@ Until the page-shown signpost comes, the start test prints one page-shown time f
 ## Package
 
 ```sh
-scripts/package-app.sh             # build/Pi Roam.app as it ships: build, payload, unsigned app, signed, smoke test
-scripts/dmg.sh "build/Pi Roam.app"  # build/dist/Pi-Roam.dmg of the signed app (volume "Pi Roam"), at most 150 MB
+scripts/package-app.sh                 # build/Pi Roam Dev.app as it ships: build, payload, unsigned app, signed, smoke test
+scripts/dmg.sh "build/Pi Roam Dev.app"  # build/dist/Pi-Roam-Dev.dmg of the signed app (volume "Pi Roam Dev"), at most 150 MB
+PI_VARIANT=public scripts/package-app.sh   # build/Pi Roam.app, the public variant (dmg.sh: build/dist/Pi-Roam.dmg)
 scripts/nightly-daemons.sh ../../packages/env  # the nightly's pi-env daemons into packages/env/bin, which package-app.sh needs
 ```
 
@@ -199,11 +200,12 @@ test plan ("Starting the Pi", below):
   v26.15.1 of the darwin-arm64 Node piece (the official build, checked against `scripts/pins/pins.env`); the Pi Roam
   piece's `node_modules` (Pi Roam, its dependencies, esbuild) with its links replaced by what they name, every pi-env
   piece's daemon and the Node piece's esbuild; and `build.json`, which build this is.
-- `scripts/build-app.sh` makes the Release app without signing it and puts the payload in. `PI_FEED_URL` and
-  `PI_SPARKLE_PUBLIC_KEY` in the environment, the update channel's appcast and EdDSA public key, go into its
-  `Info.plist`: both, or neither for an app with no updater; one alone fails the build. Its version is the commit's:
-  `CFBundleVersion` the committer time in UTC to the minute (`202612100214`), which Sparkle orders builds by, the short
-  version that day (`2026.12.10`).
+- `scripts/build-app.sh` makes the Release app of the variant `PI_VARIANT` names (dev by default, "Variants"), in
+  derived data of that variant's own (`build/dd-<variant>`), without signing it and puts the payload in. `PI_FEED_URL`
+  and `PI_SPARKLE_PUBLIC_KEY` in the environment, the update channel's appcast and EdDSA public key, go into its
+  `Info.plist`: both, or neither for an app with no updater; one alone fails the build. Its `CFBundleVersion` is the
+  commit's committer time in UTC to the minute (`202612100214`), which Sparkle orders builds by; its short version, the
+  one people read, Pi Roam's (`apps/roam/package.json`'s `version`, `1.10.0`), which each of its releases raises.
 - `scripts/sign-app.sh <app>` signs under the release's signing policy. Before the first signature it checks the app
   against ordinary packaging mistakes: no special file, no link leaving its folder, the update policy, the bundle id,
   the pinned Node, and native code (Mach-O, ELF, PE) only where it belongs (the app's executable, Sparkle, the payload's
@@ -233,19 +235,18 @@ start one with `pi-roam`).
 
 - **Where the app runs** is the app's own step at launch, before the start (`AppMove.swift`, `AppLocation.swift`,
   `Relaunch.swift`). From a read-only volume (its mounted disk image, or a path macOS translocated it to) it first
-  offers to move itself to Applications (`/Applications/Pi Roam.app`, else `~/Applications/Pi Roam.app`) and relaunch
-  from there (owner, 2026-12-05): from the DMG the runtime is copied across volumes, file by file with every hash
-  checked, where from Applications it is one APFS clone (the figures: `AppLocation.swift`). The move copies the app with
-  `ditto`, takes the quarantine off every file (else macOS translocates it again), renames it into place (a copy of
-  itself there, the same bundle id, goes to the Trash unless it runs; any other app there, another bundle id under the
-  name `Pi Roam.app`, is left as it is and stops the move, the alert naming it as the Finder does and saying to move it
-  to the Trash or rename it, then open Pi Roam again (owner, 2026-12-15); both asked again once the copy is ready),
-  starts it once this one quit and ejects the disk image; an app still running a minute after it was to quit is neither
-  relaunched nor ejected. Not Now, or a move that failed or stopped, goes on with the start from where the app is; so
-  does a moved app that could not be set to start from Applications, which the alert says apart. Once the copy is in
-  place, a `Pi.app` there of this app from before the rename (the same bundle id) goes to the Trash too, unless it runs;
-  p2's `Pi.app` (another bundle id) and anything else of that name are never touched, and a `Pi.app` that could not go
-  stays without stopping anything (`AppLocation.move`).
+  offers to move itself to Applications under its own name (`/Applications/Pi Roam.app`, else
+  `~/Applications/Pi Roam.app`; the dev variant's `Pi Roam Dev.app`) and relaunch from there (owner, 2026-12-05): from
+  the DMG the runtime is copied across volumes, file by file with every hash checked, where from Applications it is one
+  APFS clone (the figures: `AppLocation.swift`). The move copies the app with `ditto`, takes the quarantine off every
+  file (else macOS translocates it again), renames it into place (a copy of itself there, the same bundle id, goes to
+  the Trash unless it runs; any other app there, another bundle id under its name, is left as it is and stops the move,
+  the alert naming it as the Finder does and saying to move it to the Trash or rename it, then open Pi Roam again
+  (owner, 2026-12-15); both asked again once the copy is ready), starts it once this one quit and ejects the disk image;
+  an app still running a minute after it was to quit is neither relaunched nor ejected. Not Now, or a move that failed
+  or stopped, goes on with the start from where the app is; so does a moved app that could not be set to start from
+  Applications, which the alert says apart. The two variants, of names and bundle ids of their own, move beside each
+  other; p2's `Pi.app` (`com.earendil.pi`) is another app (`AppLocation.move`).
 - **When.** The default Pi at launch unless the person left it switched off, and every Pi left switched on at a launch
   at login ("In the background"); any Pi of this Mac when the person asks: a pick of a Pi that does not run (as the
   directory last saw it) in a menu of Pis (the switcher, the Dock's menu, the menu bar item), whose window opens at once
@@ -291,15 +292,70 @@ the test products, which an ad hoc app without the hardened runtime honours: the
 data of its own (`build/apptests`), with no Debug products. A window off screen (another app in full screen) shows no
 page, as WebKit draws nothing there: the wait fails, with the app's log, the Pi's server log and a screenshot attached.
 
+## Variants
+
+The app comes in two variants, side by side on one Mac, each defined once, in `Config/App.xcconfig`
+(`PI_PRODUCT_NAME_<variant>`, `PI_BUNDLE_ID_<variant>`, `PI_APP_ICON_<variant>`), which the build and the scripts
+(`scripts/variant.sh`) read:
+
+| | dev | public |
+| -- | -- | -- |
+| App | `Pi Roam Dev.app`, named "Pi Roam Dev" | `Pi Roam.app`, named "Pi Roam" |
+| Bundle id and URL scheme | `com.earendil.pi-roam.dev` | `com.earendil.pi-roam` |
+| Icon | `App/AppIconDev.icon`: the Pi logo in colourless glass | `App/AppIcon.icon`: the Pi logo in colour |
+| Files (CI, dl) | `Pi-Roam-Dev.dmg`, `Pi-Roam-Dev-<version>.dmg` | `Pi-Roam.dmg`, `Pi-Roam-<version>.dmg` |
+| dl.earendil.com app and channels | `pi-roam-mac-dev`: `nightly`, `test` | `pi-roam-mac`: `stable` |
+| Command-line install's channel on dl (`pi-roam`) | `nightly` | `stable` |
+| GitHub environment | `pi-roam-mac-dev-release`, no reviewers | `pi-roam-mac-release`, its reviewers approve `sign`, `publish-app` and `publish-cli` |
+| Sparkle key pair | its own | its own |
+
+Both variants run the same Pis, Pi Roam's own on this Mac, as `pi-roam` in Terminal does: by name (`pi-roam
+[--pi <name>]`, listed with `pi-roam list --json`), their data in `~/Library/Application Support/Pi/pis`, their config
+and plugins in `~/.config/pi`, the default Pi on 8799. They share the runtime copies too
+(`~/Library/Application Support/Pi/runtime/<key>/`): each build is copied under the hash of its manifest, and nothing
+removes a copy but the staging folders of a crashed one, under the copies' lock (`Runtime.swift`), so neither app takes
+away the copy the other's Pi runs from (pruning, ERNDL-1385, is to keep every copy a running Pi uses). With both apps
+open, a Pi runs once: the app that finds it running uses it as it is (its start's `ask`, `LocalPi.swift`), whichever
+app or command started it, whatever build it runs from; a stop from either app (its switch, or Stop as it quits) stops
+it for both, and the other's windows wait for it as for any Pi that went away. Each app keeps its own user defaults
+(its bundle id's): which Pis it switched on, its windows, its menu bar item.
+
+**For testers of the earlier dev app** (`Pi Roam.app` with the bundle id `com.earendil.pi.dev`, updating from
+`https://dl.earendil.com/pi-mac-dev/nightly`): it gets no update to either variant, as Sparkle updates an app only
+from its own feed to its own bundle id. Install Pi Roam Dev fresh from its channel's DMG, then move the old app to the
+Trash. Its Pis are the new apps' Pis too (`~/Library/Application Support/Pi/pis`, their config in `~/.config/pi`):
+nothing to move.
+
+The app names itself by its display name wherever it says its own name (`AppName.swift`, read once): About, Quit,
+Allow … to Open at Login…, the menu bar item's VoiceOver name, the move to Applications' alerts and the update reminder
+("Quit Pi Roam Dev" in the dev app), the string catalog's keys holding `%@` for it.
+
+Every local build is the dev variant: Xcode's, `make`'s, the tests'. A script builds, signs or checks the variant
+`PI_VARIANT` names (`dev`, the default, or `public`), `xcodebuild` builds it with `PI_VARIANT=public`. The tests' targets
+are the dev app's (`com.earendil.pi-roam.dev.apptests`, `com.earendil.pi-roam.dev.uitests`). Both variants have Pi
+Roam's version (`apps/roam/package.json`) as their short version, and the commit's minute as `CFBundleVersion`. The
+workflow keeps each variant's dl app, environment and Sparkle public key (`DEV_*`, `PUBLIC_*`), which
+`scripts/release-keys.sh` reads too. p2's `Pi.app` (`com.earendil.pi`, installed as "Pi Classic") is another app to
+both.
+
 ## CI
 
-One workflow, `.github/workflows/pi-roam-mac-release.yml` (ERNDL-1089), tests, builds and checks the app for the run's
-own commit, and on main signs and publishes it. Its header lists the jobs and what each does; the decisions behind them:
+One workflow, `.github/workflows/pi-roam-mac-release.yml` (ERNDL-1089), tests, builds and checks the app for a commit,
+and on main signs and publishes it. Its header lists the jobs and what each does; the decisions behind them:
 
-- A run publishes only its own commit, and only when `plan` finds it newer than the channel's build (git's history and
-  the version, `scripts/channel.sh`) and `ci.yml` passed for it: a red `ci.yml` means no build that night, and no older
-  commit is signed in its place (owner, 2026-12-08). `plan` asks before anything is built, so no notarization is spent
-  on a build no one gets (owner, 2026-12-10); a scheduled run that publishes nothing builds nothing.
+- A run builds one commit: its dispatch's `ref` (a commit, a branch such as `stable`, a release tag), else its own,
+  which for a run on main is main's head; `plan` resolves it and every job checks it out. The commit must hold this
+  release setup (`scripts/variant.sh`): `plan` refuses an older one, which could not build the variants. The run
+  itself stays on the ref it was started on, main for a publish: dl takes a publish only from this workflow on main.
+- The channel picks the variant: `stable` the public app, `nightly` and `test` the dev app; a run that publishes
+  nothing builds the dev app.
+- A run publishes its commit only when main holds it (on every channel: a `stable` branch or a tag must name a commit of
+  main), `plan` finds it newer than the channel's build (git's history and the version, `scripts/channel.sh`) and
+  `ci.yml` passed for it (`ci.yml` runs on pushes to main and to tags `v*.*.*`; a commit with still no run of it after 3
+  minutes, the wait for a dispatch right after a push, fails a dispatch's `plan` and has a scheduled run publish
+  nothing): a red `ci.yml` means no build that night, and no older commit is signed in its place (owner, 2026-12-08). A
+  channel with no build yet takes any commit. `plan` asks before anything is built, so no notarization is spent on a
+  build no one gets (owner, 2026-12-10); a scheduled run that publishes nothing builds nothing.
 - pi-ai's model data is gitignored and fetched from catalogs upstream that change by the hour and sometimes refuse a
   request (an HTTP 429 failed a run's test). `model-data` fetches it once, so the run builds and tests one snapshot, and
   one refusal costs a retry, not the run.
@@ -309,60 +365,81 @@ own commit, and on main signs and publishes it. Its header lists the jobs and wh
 - `verify` checks the DMG that ships and the app copied out of it: what it checks is what people install.
   `verify-ad-hoc` is a job of its own rather than a mode of `verify`, so each reads straight through and no job
   without keys waits for one with keys.
-- Neither publish waits for the other; each asks its channel again under that channel's lock (one publish per channel
-  at a time, never cut off, as dl's guarantees assume).
+- Neither publish waits for the other; each asks its channel again under that channel's lock (one publish per dl app and
+  channel at a time, never cut off, as dl's guarantees assume).
 - Timeouts are 20 minutes, a few times each job's usual time: `sign` and `publish-app` 45 (notarization's waits, the
   deltas), `plan` 50 (it waits up to 45 for `ci.yml`).
 
-A `test` dispatch publishes none of the pieces; the tar stays an artifact of about 360 MB for 30 days.
+A `nightly` or `stable` run that publishes puts the pieces on the same channel of dl's `pi-roam`, the command-line
+install's; a `test` dispatch publishes none of them (`pi-roam` has no `test` channel), and the tar stays an artifact
+of about 360 MB for 30 days.
 
 The nightly schedule, pull requests and pushes are paused; the workflow runs only when dispatched:
 
 ```sh
-gh workflow run pi-roam-mac-release.yml --ref main -f channel=test       # publishes main's tip to the test channel
-gh workflow run pi-roam-mac-release.yml --ref <branch or tag>             # builds and checks that ref, signed ad hoc
+gh workflow run pi-roam-mac-release.yml --ref main -f channel=test                  # main's head to the test channel
+gh workflow run pi-roam-mac-release.yml --ref main -f channel=stable -f ref=stable  # branch stable's commit to stable
+gh workflow run pi-roam-mac-release.yml --ref <branch or tag>                        # builds and checks that ref, ad hoc
 ```
 
 Only main signs and publishes. When `plan` publishes nothing because `ci.yml` failed for the commit, make `ci.yml`
 green for it first (`gh run rerun <id> --failed` for a flaky test, a fix for a real failure); then rerun the run if it
 is the same commit, or start a new run if it is a newer one. `channel=test` is no dry run: it signs, notarizes and
-publishes to the `test` channel; `channel=nightly` ships to the installed nightlies.
+publishes to the `test` channel; `channel=nightly` ships to the installed nightlies, `channel=stable` to the installed
+public apps. Re-enabled, the schedule publishes main's head as the nightly, unattended: the dev environment has no
+reviewers.
 
-Only `sign`, `publish-app` and `publish-cli` hold keys, all in the environment `p2-mac-release`, which deploys from main
-only, and only when `plan` says the run publishes: `sign` the certificate and the notary key, `publish-app` the
-channel's Sparkle key and GitHub's OIDC tokens for dl, `publish-cli` those tokens alone (dl requires the token's
-`environment` claim). They run only Apple's and Sparkle's tools and the checkout's scripts, nothing of the app; the
-workflow, the scripts and the code they sign are one commit. The team and the kind of certificate are the workflow's
-(`RELEASE_TEAM`, `RELEASE_IDENTITY`), so changing the environment alone cannot change what is signed. dl.earendil.com
-takes the channels of `pi-mac-dev` and `pi-roam` only from a run of `pi-roam-mac-release.yml` on main in that
-environment (earendil-pkg's `src/dl/config.ts`; it still takes the file's former name, `p4-mac-release.yml`, until a
-run under the new one has published): GitHub's token names the run's top-level workflow, so a publish reached from any
-other workflow is refused, and the file keeps its name.
+Only `sign`, `publish-app` and `publish-cli` hold keys, and only when `plan` says the run publishes: `sign` and
+`publish-app` and `publish-cli` in the variant's environment, each deploying from main only. `sign`
+holds the certificate and the notary key, `publish-app` the variant's Sparkle key and GitHub's OIDC tokens for dl,
+`publish-cli` those tokens alone (dl requires the token's `environment` claim). They run only Apple's and Sparkle's
+tools and the checkout's scripts, nothing of the app; the scripts and the code they sign are one commit. The team and
+the kind of certificate are the workflow's (`RELEASE_TEAM`, `RELEASE_IDENTITY`), so changing an environment alone
+cannot change what is signed. dl.earendil.com takes a variant's channels only from a run of `pi-roam-mac-release.yml`
+on main in that variant's environment, and `pi-roam`'s `nightly` only from one in the dev variant's, its `stable` only
+from one in the public variant's (earendil-pkg's `src/dl/config.ts`): GitHub's token names the run's top-level workflow, so a publish reached from any other workflow is
+refused, and the file keeps its name.
 
-`scripts/release-keys.sh` uploads those keys as the environment's secrets, each checked first:
+`scripts/release-keys.sh dev|public <command>` uploads those keys as the variant's environment's secrets, each checked
+first:
 
-- `request-certificate` makes the signing key and a CSR to upload to Apple; `upload-certificate <file.cer>` checks
-  Apple's certificate against that key, the workflow's team and kind, and Apple's Developer ID G2 intermediate (its
-  chain to the Apple roots macOS trusts), then uploads both. It also imports them into the login keychain (the backup,
-  and local release signing through `.env`), warns unless local signing then finds exactly that one identity (after a
-  renewal the old certificate is there too: delete it), and deletes the pending key.
-- `upload-notary-key <AuthKey_ID.p8> <issuer ID>` uploads an App Store Connect API key once notarytool accepted it.
-- `upload-sparkle-key` uploads the Sparkle key in the login keychain, only when its public key is the workflow's. It
-  never makes one: a new key would stop the installed apps' updates.
-- `create-environment` creates the environment with deployments from main only; `status` lists which secrets
-  are uploaded and when, never their values.
+- The certificate, one of two ways. The identity CI signs with (Earendil Works GmbH's, `6R72WLY85S`) is already in the
+  login keychain of whoever signs locally: `upload-keychain-certificate` uploads it to the variant's environment,
+  checked as below (exactly one valid identity of the workflow's team and kind, issued by Apple's Developer ID G2
+  intermediate), its key taken out of `security export`'s export of the keychain's identities, which macOS asks the
+  person to allow; run once per variant. A new certificate instead: `request-certificate` makes the signing key and a
+  CSR to upload to Apple, one for both variants; `upload-certificate <file.cer>` checks Apple's certificate against that
+  key, the workflow's team and kind, and Apple's Developer ID G2 intermediate (its chain to the Apple roots macOS
+  trusts), then uploads both. Run once per variant with the same file: the first also imports them into the login
+  keychain (the backup, and local release signing through `.env`) and warns unless local signing then finds exactly that
+  one identity (after a renewal the old certificate is there too: delete it); the second deletes the pending key.
+- `upload-notary-key <AuthKey_ID.p8> <issuer ID>` uploads an App Store Connect API key once notarytool accepted it,
+  once per variant.
+- `make-sparkle-key` makes the variant's Sparkle key pair in the login keychain (its account the variant's dl app),
+  uploads the private key and prints the public key, for the workflow's `<VARIANT>_SPARKLE_PUBLIC_KEY`; the private key
+  goes into a password manager. It refuses while the account has a key or the workflow trusts one.
+- `upload-sparkle-key` uploads the variant's Sparkle key in the login keychain, only when its public key is the
+  workflow's. It never makes one: a new key would stop the installed apps' updates.
+- `create-environment` creates the variant's environment with deployments from main only; the public variant's also
+  gets the signed-in `gh` user as its required reviewer (self-review allowed, so one person can approve their own
+  run). More reviewers are added in GitHub: the repository's Settings › Environments › `pi-roam-mac-release` ›
+  Required reviewers. `status` lists which secrets are uploaded and when, never their values, and the environment's
+  protection rules: its reviewers and its branch policy.
+
+Until a variant's key pair is made, the workflow holds a placeholder for its public key, and `plan` fails a run that
+would publish that variant.
 
 Run it yourself in a terminal, not through an agent: the keys go from files and the keychain straight into `gh secret
 set`, never to the output. Its header lists the commands.
 
-The app moves between the jobs as `scripts/app-zip.sh`'s zip, checked by its sha256 and its names (all inside
-`Pi Roam.app/`) before it is unpacked into a fresh folder; Pi Roam's build as `pi-roam-build.tar`, which `build-app`
-and `publish-cli` check the same way with `scripts/unpack-build.sh` (only the manifest and its pieces, no link); the
-signing keychain is `scripts/keychain.sh`'s. A run leaves `pi-roam-build.tar` (30 days when it publishes, else 7),
-`Pi-Roam-unsigned.zip` (7 days) and `pi-roam-model-data` (3 days); a run that signs also `Pi-Roam.dmg` (30 days) and
-`Pi-contents` (90 days); every run `build-daemons`' `pi-env-*` daemons (the repository's default retention), which
-`build-pi-roam` takes. The files have no space in their names, unlike the app: dl takes none (earendil-pkg's
-`src/dl/names.ts`), and one name serves the build, CI and dl.
+The app moves between the jobs as `scripts/app-zip.sh`'s zip, checked by its sha256 and its names (all inside the
+variant's app, `Pi Roam Dev.app/`) before it is unpacked into a fresh folder; Pi Roam's build as `pi-roam-build.tar`,
+which `build-app` and `publish-cli` check the same way with `scripts/unpack-build.sh` (only the manifest and its pieces,
+no link); the signing keychain is `scripts/keychain.sh`'s. A run leaves `pi-roam-build.tar` (30 days when it publishes,
+else 7), `<file name>-unsigned.zip` (`Pi-Roam-Dev-unsigned.zip`, 7 days) and `pi-roam-model-data` (3 days); a run that
+signs also `<file name>.dmg` (30 days) and `Pi-contents` (90 days); every run `build-daemons`' `pi-env-*` daemons (the
+repository's default retention), which `build-pi-roam` takes. The files have no space in their names, unlike the app: dl
+takes none (earendil-pkg's `src/dl/names.ts`), and one name serves the build, CI and dl.
 
 ### The contents report
 
@@ -379,16 +456,17 @@ DMG's 150 MB is `dmg.sh`'s and `verify`'s.
 There is no secret scan of the app (owner, 2026-12-10): what it holds comes from the repository, which GitHub's secret
 scanning covers, and from npm, which is public; the build job has no secret.
 
-To report on a local build: `scripts/contents.sh "build/Pi Roam.app" build/dist/Pi-Roam.dmg
-https://dl.earendil.com/pi-mac-dev/nightly <folder>` (the diff needs `gh`'s sign-in).
+To report on a local build: `scripts/contents.sh "build/Pi Roam Dev.app" build/dist/Pi-Roam-Dev.dmg
+https://dl.earendil.com/pi-roam-mac-dev/nightly <folder>` (the diff needs `gh`'s sign-in). A channel with no build yet
+gives a report without a diff.
 
 ## Updates
 
 A packaged build with a feed updates itself through Sparkle 2.10.1 (ERNDL-1383; the macOS part of the Updater is
-ERNDL-1218). It checks the channel's signed appcast (`https://dl.earendil.com/pi-mac-dev/<channel>/appcast.xml`,
-ERNDL-1608) every 4 hours and at launch when the last check is older, and downloads in the background. The updater
-starts once the app stays where it is: after the move to Applications was offered (not from the read-only disk image,
-where Sparkle cannot replace the app, yet a failed check counts as its last).
+ERNDL-1218). It checks the channel's signed appcast (`https://dl.earendil.com/<dl app>/<channel>/appcast.xml`, the
+variant's app and channel, ERNDL-1608) every 4 hours and at launch when the last check is older, and downloads in the
+background. The updater starts once the app stays where it is: after the move to Applications was offered (not from the
+read-only disk image, where Sparkle cannot replace the app, yet a failed check counts as its last).
 
 - **Check for Updates…** follows **About Pi Roam** in the app menu, and is in the menu bar item's menu too (both places:
   the item may be hidden; from there the app comes forward first, so Sparkle's window is not behind another app's).
@@ -404,13 +482,11 @@ where Sparkle cannot replace the app, yet a failed check counts as its last).
   away, or is never shown, if its update does. Another update replaces the waiting one, its question too, and gets its
   own week. The week counts while the app runs: Sparkle's installer installs the update whenever the app ends, so no
   update waits across a launch.
-- **An installed `Pi.app` stays `Pi.app`:** an update installs the new build where the app is, under the name it has
-  there (Sparkle finds `Pi Roam.app` in the update by its bundle id, `Autoupdate/SUInstaller.m`). Sparkle's renaming
-  of an installed app (`SPARKLE_NORMALIZE_INSTALLED_APPLICATION_NAME`) is a setting of Sparkle's own build, off in the
-  framework the app embeds, with no Info.plist key, and it would take the installed app's own name, `Pi`. The app's
-  menu bar name and its alerts say Pi Roam all the same; the Finder shows the file's name. Moving the new DMG's app to
-  Applications puts `Pi Roam.app` there and the old `Pi.app` in the Trash, unless it runs ("Starting the Pi", "Where
-  the app runs").
+- **An installed app keeps its name:** an update installs the new build where the app is, under the name it has there
+  (Sparkle finds the app in the update by its bundle id, `Autoupdate/SUInstaller.m`), also one the person renamed.
+  Sparkle's renaming of an installed app (`SPARKLE_NORMALIZE_INSTALLED_APPLICATION_NAME`) is a setting of Sparkle's
+  own build, off in the framework the app embeds, with no Info.plist key. The app's menu bar name is the build's all the
+  same; the Finder shows the file's name.
 - **Settings:** Sparkle's keys in `App/Info.plist`. The feed and the key come from the build (`PI_FEED_URL` and
   `PI_SPARKLE_PUBLIC_KEY`, Xcode build settings), so a Debug build, or a package built without them, has no updater and
   no such menu items; a feed that is no http(s) URL with a host, or a key Sparkle refuses, leaves the updater
@@ -425,11 +501,11 @@ where Sparkle cannot replace the app, yet a failed check counts as its last).
 
 ### Publishing an update
 
-CI's publish-app job (ERNDL-1384) puts a verified DMG on its channel on dl.earendil.com (ERNDL-1608), the app
-`pi-mac-dev`: `nightly`, which installed nightlies follow, and `test`, to try a change to publishing, or an update end
-to end, first. A channel holds its feed (`<channel>/appcast.xml`) and its files (`<channel>/files/`), and answers its
-current build as JSON (`<channel>`). The job holds the channel's Sparkle key and its OIDC tokens for dl, nothing else,
-and runs:
+CI's publish-app job (ERNDL-1384) puts a verified DMG on its channel on dl.earendil.com (ERNDL-1608): the dev app's
+`pi-roam-mac-dev` has `nightly`, which installed nightlies follow, and `test`, to try a change to publishing, or an
+update end to end, first; the public app's `pi-roam-mac` has `stable`. A channel holds its feed
+(`<channel>/appcast.xml`) and its files (`<channel>/files/`), and answers its current build as JSON (`<channel>`). The
+job holds the variant's Sparkle key and its OIDC tokens for dl, nothing else, and runs:
 
 - `scripts/sparkle-tools.sh`: Sparkle's command-line tools of the version the app embeds, from Sparkle's Swift package
   artifact checked against the sha256 in `scripts/pins/pins.env` (one version with `PiKit/Package.swift`);
@@ -441,12 +517,12 @@ and runs:
   Sparkle's `generate_appcast` writes the new item (its minimum macOS and Apple silicon read from the bundle) with those
   deltas and the signed feed, which keeps the 7 newest versions (owner, 2026-12-08). An installed app more than 3
   builds behind downloads the DMG; Sparkle checks a delta where it is applied, and an app that cannot apply one
-  downloads the DMG too. It names a delta after the new app, `Pi Roam<new>-<old>.delta`; dl takes no space in a name, so
-  `appcast.sh` renames each `Pi-Roam<new>-<old>.delta`, its URL in the feed with it, and signs the feed again. It
-  checks what that made on its own: the signatures, the other items exactly as listed, exactly one delta from each
-  downloaded build. The sizes go to the job's summary. A build is `Pi-Roam-<version>.dmg` on the channel, holding
-  `Pi Roam.app`; the channel's oldest builds are `Pi-<version>.dmg`, holding `Pi.app`, and new builds get deltas from
-  them as from any other;
+  downloads the DMG too. It names a delta after the new app, `Pi Roam Dev<new>-<old>.delta`; dl takes no space in a
+  name, so `appcast.sh` renames each `Pi-Roam-Dev<new>-<old>.delta`, its URL in the feed with it, and signs the feed
+  again. It checks what that made on its own: the signatures, the other items exactly as listed, exactly one delta
+  from each downloaded build. The sizes go to the job's summary. A build is `Pi-Roam-Dev-<version>.dmg` on the
+  channel, holding `Pi Roam Dev.app` (the public app's `Pi-Roam-<version>.dmg`, holding `Pi Roam.app`). A channel's
+  first build has no feed to read, and gets a feed of one item;
 - `scripts/publish-app.sh`: uploads the DMG and the deltas, a file over 64 MiB in parts (no request body may pass the
   `earendil.com` zone's 100 MB; earendil-pkg's README, "Large files, in parts"), then the feed, which moves the channel
   (each request with its own GitHub OIDC token for dl; a 5xx answer is tried again), and checks that the channel serves
@@ -454,7 +530,7 @@ and runs:
 
 Whether a run publishes is `scripts/channel.sh`'s answer: only a commit ahead of the channel's in git's history whose
 version is higher too. `plan` asks before anything is built (only a newer commit is signed), `publish-app`
-again once it holds the channel's lock (one publish per channel at a time), and hands the channel's
+again once it holds the channel's lock (one publish per dl app and channel at a time), and hands the channel's
 version to `appcast.sh`, whose feed must be in that state: a run that another run's publish overtook publishes nothing,
 and a re-run of this run after it published fails, for a person to look.
 
@@ -602,13 +678,14 @@ https://radius.earendil.com/artifact/01ma7cvk06epqb5yvrparh4jsq). A link either 
   Pi's windows on screen, a link that opens nothing leaves Pi in front, not the browser; a launch by a link that opens
   nothing leaves the app running with no window, in the Dock (a click there opens the default window, SwiftUI's own
   reopen).
-- **The scheme** is the app's bundle identifier (`com.earendil.pi.dev`), declared in `App/Info.plist`'s
-  `CFBundleURLTypes` as `$(PRODUCT_BUNDLE_IDENTIFIER)` (role Editor; Xcode has no `INFOPLIST_KEY_` setting for it).
-  `sign-app.sh` checks the bundle id and Sparkle's keys only, so the key passes it as it is.
+- **The scheme** is the app's bundle identifier (`com.earendil.pi-roam`, the dev app's `com.earendil.pi-roam.dev`), so
+  each variant opens the links of its own scheme, declared in `App/Info.plist`'s `CFBundleURLTypes` as
+  `$(PRODUCT_BUNDLE_IDENTIFIER)` (role Editor; Xcode has no `INFOPLIST_KEY_` setting for it). `sign-app.sh` checks the
+  bundle id and Sparkle's keys only, so the key passes it as it is.
 - **The offer** (planned, not built yet): "Open in Pi" beside a shared Pi's link, made by the Radius shell or by the
-  radius plugin's page; either may offer the release's scheme and the dev build's.
+  radius plugin's page; either may offer the public app's scheme and the dev app's.
 - **The deep link**, the one URL form: `<bundle id>://open/<pi id>/<route>?<query>#<fragment>` (`DeepLink.swift`).
-  For example `com.earendil.pi.dev://open/01a27dfb-bc79-7167-abde-65baaf6a6e4f/at/w/ws?app=pi.coding.app` names the
+  For example `com.earendil.pi-roam://open/01a27dfb-bc79-7167-abde-65baaf6a6e4f/at/w/ws?app=pi.coding.app` names the
   Pi `01a27dfb-…` (a Radius server id) and the route `/at/w/ws?app=pi.coding.app`; `…://open/<id>` alone is the route
   `/`, `…://open/<id>?app=x` the route `/?app=x`; a fragment is the route's. It names the Pi by its id, not by a link
   to it (owner): the offer knows the Pi's id, while an address for it is a relay's own (a tunnel's host, which another
@@ -851,7 +928,6 @@ PiWindow.swift): the view graph keeps a strong one past a switch and a close, an
   ⌘[). Each item reads where the window in front can go as a focused value (`historyMoves(of:)`), not by observing the
   page: a menu item observes only as its menu opens, and its key would act on the state it had then (⌘[ after Home did
   nothing until the menu was opened).
-- **The trackpad's swipe** (WebKit's, two fingers) while the page is shown.
 - **The mouse's side buttons** over the window and its full-screen bar, the fourth Back, the fifth Forward; the page no
   longer gets them as its own mouse events. SwiftUI has no API for them and no menu item takes them: the app's look at
   the events does (`SideButtons.swift`).
@@ -949,9 +1025,6 @@ to an address of the Pi that answers a file to save (`Content-Disposition: attac
   page, and the window does not move. The answer is a frame and its way to the app old: a control the page paints in
   that time under a resting pointer can lose a press to a drag. While the page is covered, the whole bar drags the
   window.
-- The trackpad's swipe is WebKit's, offered wherever WebKit's list has an item that way: on the first page after a
-  sign-in, where Back is disabled, a swipe back is offered all the same, and the page swipes back to where it was (the
-  sign-in's document is refused, `PageNavigation.swift`).
 - The toolbar's flexible space, which makes the bar 52 points tall, takes right-clicks across the middle of the bar:
   the page gets no context menu there.
 - A navigation the page starts right after a download's click (a second download among them) replaces the download
@@ -974,23 +1047,25 @@ to an address of the Pi that answers a file to save (`Content-Disposition: attac
   `BridgeOutbox.swift`, `PagePointer.swift`, `PageRoute.swift`, `PageSignIn.swift`, `ChildProcess.swift`,
   `CommandChannel.swift`, `LocalSocket.swift`, `LocalPiState.swift`, `RadiusAccountSignInState.swift`,
   `BackgroundState.swift`, `LoginEnvironment.swift`, `Pi.swift`, `PiConnection.swift`, `PiDataStore.swift`,
-  `PiDirectoryState.swift`, `Quarantine.swift`, `RadiusCommands.swift`, `RadiusConnection.swift`, `DeepLink.swift`,
-  `LinkFailure.swift`, `PiLookUp.swift`, `Runtime.swift`, `AppLocation.swift`, `Relaunch.swift`, `UpdateMachine.swift`,
-  `Logger+Pi.swift`) import no AppKit, WebKit, SwiftUI or Sparkle and stay nonisolated, a rule reviews hold. Two import
-  no UI either but are `@MainActor`, the window's actor: `PageModel.swift` (the window's table run over a `PageView`:
-  what the window does, testable without WebKit) and `SignInGroup.swift` (a Pi's windows signing in); their run's tasks
-  call back into them, which a nonisolated class could not. `PageHost.swift` is the WebKit side of the page (the
-  `WebPage`, its navigations mapped to `PageModel`'s events), and `PiWindowModel.swift` composes the two and follows the
-  window. The window's states (`WindowState.swift`) are ERNDL-1474's "The window's states" with ERNDL-1185's recovery,
-  shared with the Windows app and checked against the traces of `apps/roam/plugins/host-bridge/spec/reference-window.ts`;
-  the bridge's wire format is `apps/roam/plugins/host-bridge/spec/schemas.ts`, and the unit tests load its conformance
-  cases from `apps/roam/plugins/host-bridge/spec/fixture/`, run through `PageModel`. Each file says what it is for in its
-  first comment.
+  `PiDirectoryState.swift`, `Quarantine.swift`, `AppName.swift`, `RadiusCommands.swift`, `RadiusConnection.swift`,
+  `DeepLink.swift`, `LinkFailure.swift`, `PiLookUp.swift`, `Runtime.swift`, `AppLocation.swift`, `Relaunch.swift`,
+  `UpdateMachine.swift`, `Logger+Pi.swift`) import no AppKit, WebKit, SwiftUI or Sparkle and stay nonisolated, a rule
+  reviews hold. Two import no UI either but are `@MainActor`, the window's actor: `PageModel.swift` (the window's table
+  run over a `PageView`: what the window does, testable without WebKit) and `SignInGroup.swift` (a Pi's windows signing
+  in); their run's tasks call back into them, which a nonisolated class could not. `PageHost.swift` is the WebKit side
+  of the page (the `WebPage`, its navigations mapped to `PageModel`'s events), and `PiWindowModel.swift` composes the
+  two and follows the window. The window's states (`WindowState.swift`) are ERNDL-1474's "The window's states" with
+  ERNDL-1185's recovery, shared with the Windows app and checked against the traces of
+  `apps/roam/plugins/host-bridge/spec/reference-window.ts`; the bridge's wire format is
+  `apps/roam/plugins/host-bridge/spec/schemas.ts`, and the unit tests load its conformance cases from
+  `apps/roam/plugins/host-bridge/spec/fixture/`, run through `PageModel`. Each file says what it is for in its first
+  comment.
 - `Pi.xcodeproj`: a thin project with the app target (`App/`: the entry point, the icon and the asset catalog), the
   UI tests (`UITests/`) and the packaged app's tests (`AppTests/`). Swift Package Manager alone builds no app bundle
   and runs no UI tests. Its build settings are all in `Config/*.xcconfig`, its folders are synchronized with the disk,
   so adding a file never changes the project file.
-- The bundle identifier is `com.earendil.pi.dev`, so it never collides with an installed app (`com.earendil.pi`).
+- The bundle identifier is the variant's ("Variants"): `com.earendil.pi-roam.dev` for every local build, so it never
+  collides with an installed public app (`com.earendil.pi-roam`) nor with p2's (`com.earendil.pi`).
 - Over a full-screen window the bar with the window buttons stays see-through: the page keeps its top bar in the bar's
   row, the app passes the clicks and scrolls there on to the page (`FullScreenClickForwarder.swift`); hiding the bar's
   background is the one use of a macOS internal, a view's class name (`FullScreenBackground.swift`).

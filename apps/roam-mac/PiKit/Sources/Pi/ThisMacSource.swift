@@ -40,16 +40,23 @@ final class ThisMacSource: PiSource {
 	/// The names owners gave the running Pis at Radius, by their data directories' paths.
 	@ObservationIgnored private var radiusNames: [String: String] = [:]
 
-	/// How long `pi-roam list` may take: it asks each Pi's sockets, at most a few seconds each when one does not
-	/// answer.
+	/// How long `pi-roam list` may take.
+	@ObservationIgnored private let deadline: Duration
+
+	/// How long `pi-roam list` may take by default: it asks each Pi's sockets, at most a few seconds each when one does
+	/// not answer.
 	static let deadline = Duration.seconds(10)
 
 	/// This Mac's Pis as `pi-roam` lists them, the default Pi in the home folder `home` (the app's) always among them,
-	/// their Radius server ids kept in `defaults`.
-	init(roam: PiRoamCommand, home: URL = .homeDirectory, defaults: UserDefaults = .standard) {
+	/// their Radius server ids kept in `defaults`; `pi-roam list` at most `deadline`.
+	init(
+		roam: PiRoamCommand, home: URL = .homeDirectory, defaults: UserDefaults = .standard,
+		deadline: Duration = ThisMacSource.deadline
+	) {
 		self.roam = roam
 		self.home = home
 		self.defaults = defaults
+		self.deadline = deadline
 	}
 
 	/// This Mac's Pis, by their names.
@@ -59,7 +66,7 @@ final class ThisMacSource: PiSource {
 
 	func refresh() async {
 		do {
-			let outcome = try await roam.run(["list", "--json"], deadline: Self.deadline)
+			let outcome = try await roam.run(["list", "--json"], deadline: deadline)
 			guard outcome.end == .exited(0) else {
 				throw ListFailure.ended(outcome.end, line: outcome.lastErrorLine)
 			}

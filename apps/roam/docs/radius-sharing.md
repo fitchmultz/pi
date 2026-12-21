@@ -83,7 +83,7 @@ The relay's answer to the host link's upgrade already carries forward templates 
   random and the Pi's own: it stays across reconnects, and a Pi registered again under another account gets a new
   one, which ends the old links.
 
-The radius plugin keeps both with the registration they belong to (`remote.ts`, the `remote` document's version 2), so
+The radius plugin keeps both with the registration they belong to (`remote.ts`, the `remote` document), so
 they hold across reconnects and restarts and go with a new server id; they are this Pi's public addresses while
 remote access is on and the Pi signed in to Radius (whether the link is up at this moment or not). The things layer
 offers one place to ask for them, the registry `PublicAddresses` (`/v1/server`, one contribution of each kind, best
@@ -123,10 +123,11 @@ token, only carries it.
 
 A person may open a Pi in the Mac app instead of the browser through a deep link that names the Pi by its id at its
 relay and the route of its page: `<bundle id>://open/<pi id>/<route>?<query>`, as
-`com.earendil.pi://open/01a27dfb-…/at/w/<ws>?app=pi.coding.app`. Whoever makes the link (an "Open in Pi" button)
-knows the id; for Radius it is the Pi's server id, which the Pi makes itself (`remote.ts`, `serverOf`). The app
-doesn't read the id: it asks the Pi it runs (its command channel) which Pi that is, and each relay plugin answers for
-the ids it knows. The registry `PiRelays` (`/v1/server`, the things layer's) holds every relay plugin's `PiRelay`
+`com.earendil.pi-roam://open/01a27dfb-…/at/w/<ws>?app=pi.coding.app` (the dev app's `com.earendil.pi-roam.dev://…`).
+Whoever makes the link (an "Open in Pi" button) knows the id; for Radius it is the Pi's server id, which the Pi
+makes itself (`remote.ts`, `serverOf`). The app doesn't read the id: it asks the Pi it runs (its command channel)
+which Pi that is, and each relay plugin answers for the ids it knows. The registry `PiRelays` (`/v1/server`, the things
+layer's) holds every relay plugin's `PiRelay`
 (today `lookUp`, given the id alone; opening a Pi and listing a relay's Pis join it later), asked in plugin order as
 Chord's `Authenticators`: the first answer wins, a relay that throws (also before it makes its promise) is reported
 and skipped, and none is started once the lookup is cancelled. A route that is no page's is `notClaimed` before any
