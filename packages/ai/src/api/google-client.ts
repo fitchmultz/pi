@@ -1,5 +1,12 @@
 import { GoogleGenAI, type HttpOptions } from "@google/genai";
-import type { AnyModel, BaseModel, FetchFunction, ProviderHeaders, ProviderRequestOptions } from "../types.ts";
+import type {
+	AnyModel,
+	AssistantMessageEventStream,
+	BaseModel,
+	FetchFunction,
+	ProviderHeaders,
+	ProviderRequestOptions,
+} from "../types.ts";
 import { headersToRecord, providerHeadersToRecord, removedProviderHeaderNames } from "../utils/headers.ts";
 import { type ClientIdentity, getIdentityHeaders } from "../utils/identity.ts";
 import { retryProviderRequest } from "../utils/provider-retry.ts";
@@ -77,6 +84,7 @@ export function createGoogleFetch<TModel extends AnyModel>(
 	model: TModel,
 	options: ProviderRequestOptions<TModel> | undefined,
 	onFailedHeaders?: (headers: Headers | undefined) => void,
+	stream?: AssistantMessageEventStream,
 ): FetchFunction {
 	const baseFetch = options?.fetch ?? globalThis.fetch;
 	const timeoutMs = options?.timeoutMs;
@@ -129,6 +137,7 @@ export function createGoogleFetch<TModel extends AnyModel>(
 			response = await baseFetch(requestInput, requestInit);
 		}
 
+		stream?.recordResponse();
 		if (!response.ok) {
 			onFailedHeaders?.(new Headers(response.headers));
 		}
@@ -159,6 +168,7 @@ export function retryGoogleRequest<T, TModel extends AnyModel = AnyModel>(
 	model: TModel,
 	options?: Pick<ProviderRequestOptions<TModel>, "maxRetries" | "maxRetryDelayMs" | "signal" | "onResponse">,
 	getFailureHeaders?: () => Headers | undefined,
+	stream?: AssistantMessageEventStream,
 ): Promise<T> {
 	return retryProviderRequest(
 		async () => {
@@ -172,6 +182,7 @@ export function retryGoogleRequest<T, TModel extends AnyModel = AnyModel>(
 			}
 		},
 		{
+			stream,
 			maxRetries: options?.maxRetries,
 			maxRetryDelayMs: options?.maxRetryDelayMs,
 			signal: options?.signal,

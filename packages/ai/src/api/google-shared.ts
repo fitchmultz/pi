@@ -171,9 +171,15 @@ export function streamGoogle(
 			let lastFailedHeaders: Headers | undefined;
 			let lastFinishMessage: string | undefined;
 			const providerLabel = api === "google-vertex" ? "Google Vertex" : "Google";
-			const googleFetch = createGoogleFetch(providerLabel, model, options, (headers) => {
-				lastFailedHeaders = headers;
-			});
+			const googleFetch = createGoogleFetch(
+				providerLabel,
+				model,
+				options,
+				(headers) => {
+					lastFailedHeaders = headers;
+				},
+				stream,
+			);
 			// createGoogleFetch already reports every HTTP response with its real headers to options.onResponse.
 			const retryOptions = {
 				maxRetries: options?.maxRetries,
@@ -201,6 +207,7 @@ export function streamGoogle(
 						model,
 						retryOptions,
 						() => lastFailedHeaders,
+						stream,
 					);
 					break;
 				} catch (error) {
@@ -496,6 +503,7 @@ export function streamGoogle(
 					model,
 					retryOptions,
 					() => lastFailedHeaders,
+					stream,
 				);
 			}
 

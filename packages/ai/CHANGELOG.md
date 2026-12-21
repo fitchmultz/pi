@@ -4,6 +4,7 @@
 
 ### Added
 
+- [`AssistantMessage.streamTiming`](../coding-agent/docs/message-types.md#stream-timing) records response and output timing, provider retry delays, and how Google Interactions and Codex streams ended.
 - [Google Interactions](README.md#google-interactions) can reuse stored history across Gemini 4 model switches and recover interrupted streams. Use `background: true, stream: true` for a resumable stream instead of polling.
 - `cacheRetention: "none"` opts individual Gemini 4 Developer API requests out of cache writes on Interactions and GenerateContent without disabling reads.
 - `DocumentAttachment` carries files, URIs or inline data in prompts and tool results. Models advertise native document input through `input`.

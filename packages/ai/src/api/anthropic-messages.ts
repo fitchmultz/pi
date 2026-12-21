@@ -858,6 +858,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 			const send = (body: MessageCreateParamsStreaming) => {
 				thinkingBlocksSent = countThinkingBlocks(body.messages);
 				return retryProviderRequest(() => client.beta.messages.create(body, requestOptions).asResponse(), {
+					stream,
 					maxRetries: options?.maxRetries,
 					maxRetryDelayMs: options?.maxRetryDelayMs,
 					signal: options?.signal,
@@ -926,6 +927,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 					});
 				}
 			}
+			stream.recordResponse();
 			await options?.onResponse?.({ status: response.status, headers: headersToRecord(response.headers) }, model);
 			stream.push({ type: "start", partial: output });
 

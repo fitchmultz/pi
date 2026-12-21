@@ -207,6 +207,8 @@ interface AssistantMessage {
   rawStopReason?: string;
   endTurn?: boolean;
   timestamp: number;
+  durationMs?: number;
+  streamTiming?: AssistantStreamTiming;
 }
 ```
 
@@ -237,6 +239,19 @@ interface DeferredHandle {
   data?: JsonValue;
 }
 ```
+
+#### Stream timing
+
+`durationMs` measures the response from stream creation to its final message, even on error or with no output. A steered successor starts its own clock. Forwarding preserves the original measurements. Pi does not time messages that predate the stream.
+
+`streamTiming` contains only local observations, never provider payloads or headers. Missing fields mean unobserved, not zero. Times are rounded monotonic milliseconds from the same start as `durationMs`, except for the two intervals noted below.
+
+- `firstResponseMs`: first HTTP response seen by the adapter, including a failed attempt. A WebSocket start is not an HTTP response.
+- `firstOutputMs`, `lastOutputMs`: first and last nonempty text, thinking or tool argument delta, or tool call start. `maxOutputGapMs` is the longest interval **between** such updates. Subtract `lastOutputMs` from `durationMs` to measure time after the last update.
+- On Google Interactions and Codex Responses, `lastEventMs` includes parsed lifecycle and error events. `terminal` describes the last stream ending: `completed` (provider completion frame, even for incomplete or failed generation), `error` (explicit error or response failure), `eof` (ended without a terminal frame), or `interrupted` (read or decoding failed). Check `stopReason` for the actual outcome: recovery can succeed after a disconnect.
+- `retryCount` counts retries after provider backoff. `retryDelayMs` is the total interval spent waiting, including interrupted waits. These cover Pi's shared provider retries and Codex backoff, not agent retries or route changes.
+
+These observations include local processing time. They do not measure network latency in isolation or control retries, timeouts or replay.
 
 ### ToolResultMessage
 

@@ -797,6 +797,25 @@ export interface OpenAIResponsesReplay {
 	steeringBeforeTools?: { parentId: string; offset: number; hashes: string[] };
 }
 
+/** Local observations, in monotonic milliseconds from the same start as durationMs. Missing means unobserved. */
+export interface AssistantStreamTiming {
+	/** First HTTP response seen by the adapter, including a failed attempt. */
+	firstResponseMs?: number;
+	/** Nonempty text, thinking or tool argument deltas, and tool call starts. */
+	firstOutputMs?: number;
+	lastOutputMs?: number;
+	/** Longest interval between two such updates, excluding initial and trailing waits. */
+	maxOutputGapMs?: number;
+	/** Last parsed provider event, including lifecycle and error events. */
+	lastEventMs?: number;
+	/** Last observed stream ending: provider terminal frame, error frame, premature EOF or failed read. */
+	terminal?: "completed" | "error" | "eof" | "interrupted";
+	/** Provider retries after backoff, excluding agent retries and route changes. */
+	retryCount?: number;
+	/** Total time spent in provider backoff, including interrupted waits. */
+	retryDelayMs?: number;
+}
+
 export interface AssistantMessage {
 	persistent?: boolean;
 	persistentDeadline?: { deadline: string; reason: "activated" | "turn_start" | "updated" };
@@ -842,6 +861,8 @@ export interface AssistantMessage {
 	 * for deferred results fetched later.
 	 */
 	durationMs?: number;
+	/** Session diagnostics only, never part of provider replay. */
+	streamTiming?: AssistantStreamTiming;
 }
 
 /** A tool call that another tool made while it ran, for example from a codemode script. */

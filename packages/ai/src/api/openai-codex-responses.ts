@@ -172,18 +172,21 @@ function validateRetryDelayMs(delayMs: number, options?: StreamOptions): number 
 	return delayMs;
 }
 
-function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+function sleep(ms: number, stream: AssistantMessageEventStream, signal?: AbortSignal): Promise<void> {
 	return new Promise((resolve, reject) => {
 		if (signal?.aborted) {
 			reject(new Error("Request was aborted"));
 			return;
 		}
+		const start = performance.now();
 		const onAbort = () => {
 			clearTimeout(timeout);
+			stream.recordBackoff(start, false);
 			reject(new Error("Request was aborted"));
 		};
 		const timeout = setTimeout(() => {
 			signal?.removeEventListener("abort", onAbort);
+			stream.recordBackoff(start, true);
 			resolve();
 		}, ms);
 		signal?.addEventListener("abort", onAbort, { once: true });
@@ -490,12 +493,13 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 							throw new Error(`Codex SSE response headers timed out after ${httpTimeoutMs}ms`);
 						throw error;
 					}
-					await sleep(BASE_DELAY_MS * 2 ** attempt++, options?.signal);
+					await sleep(BASE_DELAY_MS * 2 ** attempt++, stream, options?.signal);
 					continue;
 				} finally {
 					combinedSignal.cleanup();
 				}
 
+				stream.recordResponse();
 				await options?.onResponse?.({ status: response.status, headers: headersToRecord(response.headers) }, model);
 				if (!response.ok) {
 					const failure = parseErrorResponse(response, await response.text());
@@ -507,6 +511,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 					const delay = getRetryAfterDelayMs(response.headers);
 					await sleep(
 						delay === undefined ? BASE_DELAY_MS * 2 ** attempt : validateRetryDelayMs(delay, options),
+						stream,
 						options?.signal,
 					);
 					attempt++;
@@ -738,7 +743,8 @@ async function processStream(
 ): Promise<void> {
 	await processResponsesStream(
 		mapCodexEvents(
-			parseSSE(response, options?.signal),
+			parseSSE(response, stream, options?.signal),
+			stream,
 			output,
 			model,
 			requestServiceTier,
@@ -831,19 +837,24 @@ function extractCodexEventError(event: Record<string, unknown>): { code?: string
 
 async function* mapCodexEvents(
 	events: AsyncIterable<Record<string, unknown>>,
+	stream: AssistantMessageEventStream,
 	output: AssistantMessage,
 	model: Model<"openai-codex-responses">,
 	requestServiceTier: RequestBody["service_tier"],
 	onProviderStreamEvent: StreamOptions["onProviderStreamEvent"] | undefined,
 ): AsyncGenerator<ResponseStreamEvent> {
 	for await (const event of events) {
+		const type = typeof event.type === "string" ? event.type : undefined;
+		const completed = type === "response.done" || type === "response.completed" || type === "response.incomplete";
+		stream.recordProviderEvent(
+			completed ? "completed" : type === "error" || type === "response.failed" ? "error" : undefined,
+		);
 		try {
 			await onProviderStreamEvent?.(event, model);
 		} catch (error) {
 			// Keep callback failures out of Codex's WebSocket retry and SSE fallback path.
 			throw new ProviderStreamEventCallbackError(error);
 		}
-		const type = typeof event.type === "string" ? event.type : undefined;
 		if (!type) continue;
 
 		if (type === "error") {
@@ -862,7 +873,7 @@ async function* mapCodexEvents(
 			}
 		}
 
-		if (type === "response.done" || type === "response.completed" || type === "response.incomplete") {
+		if (completed) {
 			const response = (event as { response?: { status?: unknown; end_turn?: unknown } }).response;
 			if (typeof response?.end_turn === "boolean") {
 				output.endTurn = response.end_turn;
@@ -876,6 +887,7 @@ async function* mapCodexEvents(
 
 		yield event as unknown as ResponseStreamEvent;
 	}
+	stream.recordStreamEnd("eof");
 }
 
 function normalizeCodexStatus(status: unknown): CodexResponseStatus | undefined {
@@ -887,7 +899,11 @@ function normalizeCodexStatus(status: unknown): CodexResponseStatus | undefined 
 // SSE Parsing
 // ============================================================================
 
-async function* parseSSE(response: Response, signal?: AbortSignal): AsyncGenerator<Record<string, unknown>> {
+async function* parseSSE(
+	response: Response,
+	stream: AssistantMessageEventStream,
+	signal?: AbortSignal,
+): AsyncGenerator<Record<string, unknown>> {
 	if (!response.body) return;
 
 	const reader = response.body.getReader();
@@ -930,6 +946,9 @@ async function* parseSSE(response: Response, signal?: AbortSignal): AsyncGenerat
 
 			if (done) break;
 		}
+	} catch (error) {
+		stream.recordStreamEnd("interrupted");
+		throw error;
 	} finally {
 		signal?.removeEventListener("abort", onAbort);
 		try {
@@ -1036,6 +1055,7 @@ async function processWebSocketStream(
 ): Promise<void> {
 	const wsHeaders = headersToRecord(headers);
 	const { ws, entry, reused, release } = await codexWebSocketPool.acquire({
+		stream,
 		url,
 		headers: wsHeaders,
 		sessionId: cacheSessionId,
@@ -1084,6 +1104,7 @@ async function processWebSocketStream(
 					idleTimeoutMs,
 				});
 			} catch (error) {
+				stream.recordStreamEnd("interrupted");
 				if (error instanceof ResponsesWebSocketProtocolError) {
 					throw new CodexProtocolError(
 						`Invalid Codex WebSocket JSON: ${formatThrownValue(error.cause ?? error)}`,
@@ -1095,7 +1116,14 @@ async function processWebSocketStream(
 		};
 		await processResponsesStream(
 			startWebSocketOutputOnFirstEvent(
-				mapCodexEvents(codexTurnEvents(), output, model, requestBody.service_tier, options?.onProviderStreamEvent),
+				mapCodexEvents(
+					codexTurnEvents(),
+					stream,
+					output,
+					model,
+					requestBody.service_tier,
+					options?.onProviderStreamEvent,
+				),
 				onStart,
 			),
 			output,

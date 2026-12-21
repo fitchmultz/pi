@@ -476,6 +476,7 @@ function waitForResponsesWSOpen(ws: NativeResponsesWS, signal: AbortSignal): Pro
 }
 
 interface ConnectionOptions {
+	stream?: AssistantMessageEventStream;
 	sessionId?: string;
 	identity: string;
 	client?: OpenAI;
@@ -610,7 +611,7 @@ export class ResponsesWebSocketPool {
 						throw wrapOpenAITransportError(error, signal);
 					}
 				},
-				{ signal, maxRetries: params.maxRetries ?? 2 },
+				{ signal, maxRetries: params.maxRetries ?? 2, stream: params.stream },
 			);
 		} catch (error) {
 			if (!params.signal?.aborted) this.deferOpen(sessionId, url, identity, connectTimeoutMs);
@@ -1018,6 +1019,7 @@ export async function processOpenAIResponsesWebSocket(
 		openaiWebSocketPool
 			.acquire({
 				...route,
+				stream: run.stream,
 				sessionId,
 				signal: options.signal,
 				connectTimeoutMs,

@@ -94,7 +94,7 @@ function streamInteractions(
 ): AssistantMessageEventStream {
 	return runStream(model, options?.signal, async (events, output) => {
 		if (model.provider === "google-ai-ultra") {
-			const source = await openPlanStream(model, context, output, options);
+			const source = await openPlanStream(model, context, output, events, options);
 			events.push({ type: "start", partial: output });
 			const { reason, steps } = await readInteraction(source, model, events, output, options);
 			output.stopReason = reason;
@@ -102,7 +102,7 @@ function streamInteractions(
 			return;
 		}
 
-		const request = createInteractionClient(model, options);
+		const request = createInteractionClient(model, options, events);
 		const canTrack = options?.store !== false && !options?.disableContinuation && !options?.cacheWarm;
 		const sessionId = canTrack ? options?.sessionId : undefined;
 		const ownerFor = sessionId !== undefined ? await request.threadOwner() : undefined;
@@ -581,6 +581,7 @@ async function openPlanStream(
 	model: InteractionModel,
 	context: TranscriptContext,
 	output: AssistantMessage,
+	events: AssistantMessageEventStream,
 	options?: GoogleInteractionsOptions,
 ): Promise<AsyncIterable<SseEvent>> {
 	const headers = new Headers(
@@ -626,7 +627,7 @@ async function openPlanStream(
 		payload.tools === strict.tools &&
 		payload.generation_config?.tool_choice === "validated";
 	const url = `${model.baseUrl.replace(/\/+$/u, "")}/interactions:createPerUserQuota`;
-	const googleFetch = createGoogleFetch("Google", model, options);
+	const googleFetch = createGoogleFetch("Google", model, options, undefined, events);
 	for (;;) {
 		const body = JSON.stringify(payload);
 		try {
@@ -646,6 +647,7 @@ async function openPlanStream(
 						: new GoogleInteractionsResponseError(status, responseHeaders, error.message);
 				},
 				{
+					stream: events,
 					maxRetries: options?.maxRetries,
 					maxRetryDelayMs: options?.maxRetryDelayMs,
 					signal: options?.signal,
@@ -742,11 +744,16 @@ async function readInteraction(
 	try {
 		for (;;) {
 			let event: SseEvent;
+			let eof = false;
 			try {
 				const next = await iterator.next();
-				if (next.done) throw new Error("Google Interactions stream ended before a terminal response event");
+				if (next.done) {
+					eof = true;
+					throw new Error("Google Interactions stream ended before a terminal response event");
+				}
 				event = next.value;
 			} catch (error) {
+				events.recordStreamEnd(eof ? "eof" : "interrupted");
 				options?.signal?.throwIfAborted();
 				if (error instanceof Error && error.name === "AbortError") throw error;
 				if (background) {
@@ -786,6 +793,13 @@ async function readInteraction(
 				lost = { error };
 				break;
 			}
+			events.recordProviderEvent(
+				event.event_type === "interaction.completed"
+					? "completed"
+					: event.event_type === "error"
+						? "error"
+						: undefined,
+			);
 			const previousUsage = usage;
 			const previousTier = tier;
 			// A foreground checkpoint regenerates every subsequent step, even a partial tool call.
@@ -1034,14 +1048,24 @@ function runStream(
 	return events;
 }
 
-function createInteractionClient(model: InteractionModel, options?: ProviderRequestOptions<Model<Api>>) {
+function createInteractionClient(
+	model: InteractionModel,
+	options?: ProviderRequestOptions<Model<Api>>,
+	events?: AssistantMessageEventStream,
+) {
 	const apiKey = resolveGoogleApiKey(model, options?.apiKey, options?.headers);
 	if (!apiKey) throw new Error(`No API key for provider: ${model.provider}`);
 	let failedHeaders: Headers | undefined;
 	let tier: string | undefined;
-	const googleFetch = createGoogleFetch("Google Interactions", model, options, (headers) => {
-		failedHeaders = headers;
-	});
+	const googleFetch = createGoogleFetch(
+		"Google Interactions",
+		model,
+		options,
+		(headers) => {
+			failedHeaders = headers;
+		},
+		events,
+	);
 	const client = createGoogleClient(model, apiKey, options?.headers, options?.identity, async (input, init) => {
 		const response = await googleFetch(input, init);
 		tier = response.headers.get("x-gemini-service-tier") ?? undefined;
@@ -1062,6 +1086,7 @@ function createInteractionClient(model: InteractionModel, options?: ProviderRequ
 				maxRetryDelayMs: options?.maxRetryDelayMs,
 			},
 			() => failedHeaders,
+			events,
 		);
 	return {
 		send,
