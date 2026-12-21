@@ -92,6 +92,8 @@ interface NpmUpdateTarget extends ConfiguredUpdateSource {
 	installedVersion?: string;
 	/** Newer version reported by the registry, if the lookup succeeded. */
 	targetVersion?: string;
+	/** True when npm left the previously installed version in place despite a newer registry version. */
+	stale?: boolean;
 }
 
 interface GitUpdateTarget extends ConfiguredUpdateSource {
@@ -580,24 +582,30 @@ export class DefaultPackageManager extends PackageResolver implements PackageMan
 			}
 		}
 
-		// Keep results in configured order, independent of worker completion order.
-		for (const entry of [...npmCandidates, ...gitCandidates]) {
+		const emitResult = (entry: ConfiguredUpdateSource, stale: boolean) => {
 			const result = results.get(entry);
 			const label = entry.source + (entry.scope === "project" ? " (project)" : "");
 			if (result instanceof Error) {
 				errors?.push(new Error(`${label}: ${result.message}`, { cause: result }));
-				continue;
+				return;
 			}
-			if (!result && !errors) continue;
+			if (!result && !errors) return;
 			const format = (value: string | undefined) =>
 				value === undefined ? "(none)" : result?.type === "git" ? value.slice(0, 7) : value;
 			this.emitProgress({
 				type: "result",
 				action: "update",
 				source: entry.source,
-				message: result ? `${label} ${format(result.from)} -> ${format(result.to)}` : `${label} unchanged`,
+				message: result
+					? `${label} ${format(result.from)} -> ${format(result.to)}`
+					: stale
+						? `${label} was not updated, see the warnings above`
+						: `${label} unchanged`,
 			});
-		}
+		};
+		// Keep results in configured order, independent of worker completion order.
+		for (const entry of npmCandidates) emitResult(entry, Boolean(entry.stale));
+		for (const entry of gitCandidates) emitResult(entry, false);
 	}
 
 	private async getGitHead(targetDir: string): Promise<string | undefined> {
@@ -662,11 +670,13 @@ export class DefaultPackageManager extends PackageResolver implements PackageMan
 			if (versionAfter !== entry.installedVersion) {
 				continue;
 			}
+			entry.stale = true;
+			const label = scope === "project" ? `${entry.source} (project)` : entry.source;
 			this.emitProgress({
 				type: "progress",
 				action: "update",
 				source: entry.source,
-				message: `${entry.source} is still ${versionAfter} (registry reports ${entry.targetVersion}); npm registry metadata may be stale, try again in a few minutes`,
+				message: `${label} is still ${versionAfter} (registry reports ${entry.targetVersion}); npm registry metadata may be stale, try again in a few minutes`,
 			});
 		}
 	}
