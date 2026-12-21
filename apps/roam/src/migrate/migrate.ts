@@ -4,9 +4,9 @@
 // each store given the reset's Chord store schema by Chord itself and checked (`check-store.ts`); then the directory
 // becomes the backup (`<data>.pre-reset-<time>`) and the copy takes its place, the cache moved over. A refusal or a
 // failed check stops before that swap, the directory as it was; a dry run does everything but the swap and removes
-// the copy. A swap cut off (the copy marked complete, the directory gone) is finished by the next run.
+// the copy. A swap cut off (the copy marked complete, the directory gone) is finished by the next non-dry run.
 
-import { copyFile, lstat, readdir, readlink, rename, rm, symlink } from "node:fs/promises";
+import { chmod, copyFile, lstat, mkdir, readdir, readlink, rename, rm, symlink } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
@@ -47,33 +47,41 @@ export async function migrateDataDir(
 ): Promise<MigrationReport> {
 	const manifests = options.manifests ?? { pre: PRERESET, target: RESET };
 	const copy = `${dataDir}.migrating`;
-	if (await finishedSwap(dataDir, copy)) return { stores: [], backup: undefined };
+	if (await finishedSwap(dataDir, copy, options.dryRun)) return { stores: [], backup: undefined };
 	await refuseUnmigratable(dataDir);
-	await rm(copy, { recursive: true, force: true });
+	await mkdir(copy, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => {
+		if (error.code !== "EEXIST") throw error;
+		throw new Refusal([`${copy} already exists: remove it if it is from an interrupted or unrelated run`]);
+	});
+	let stores: MigrationReport["stores"];
 	try {
+		await chmod(copy, 0o700);
 		await copyDirectory(dataDir, copy, []);
-		const stores = await convertCopy(copy, manifests, context);
+		stores = await convertCopy(copy, manifests, context);
 		if (options.dryRun) return { stores, backup: undefined };
 		await writePrivate(join(copy, COMPLETE), "");
-		const backupDir = `${dataDir}.pre-reset-${stamp(options.now ?? new Date())}`;
-		await rename(dataDir, backupDir);
-		await swapIn(dataDir, copy, backupDir);
-		return { stores, backup: backupDir };
 	} finally {
 		if (options.dryRun || !(await exists(join(copy, COMPLETE)))) await rm(copy, { recursive: true, force: true });
 	}
+	const backupDir = `${dataDir}.pre-reset-${stamp(options.now ?? new Date())}`;
+	await rename(dataDir, backupDir);
+	await swapIn(dataDir, copy, backupDir);
+	return { stores, backup: backupDir };
 }
 
 /**
  * Finishes a swap a crash cut off: the copy marked complete and the directory gone (renamed to its backup). Answers
  * whether it did; refuses a complete copy beside a directory (nobody knows which is newer).
  */
-async function finishedSwap(dataDir: string, copy: string): Promise<boolean> {
+async function finishedSwap(dataDir: string, copy: string, dryRun: boolean): Promise<boolean> {
 	if (!(await exists(join(copy, COMPLETE)))) return false;
 	if (await exists(dataDir)) {
 		throw new Refusal([
 			`${copy} is a converted copy marked complete beside ${dataDir}: remove the one you don't want`,
 		]);
+	}
+	if (dryRun) {
+		throw new Refusal([`an interrupted migration of ${dataDir} is waiting to finish: rerun without --dry-run`]);
 	}
 	const backups = (await readdir(dirname(dataDir)))
 		.filter((name) => name.startsWith(`${basename(dataDir)}.pre-reset-`))
@@ -96,6 +104,7 @@ async function refuseUnmigratable(dataDir: string): Promise<void> {
 	if (!(await exists(join(dataDir, "server", "store.sqlite")))) {
 		throw new Refusal([`${dataDir} holds no Pi's data (no server/store.sqlite)`]);
 	}
+	if ((await lstat(dataDir)).isSymbolicLink()) throw new Refusal([`${dataDir} is a symbolic link`]);
 	const reply = await askServer(dataDir, { kind: "status" }, ASK_MS);
 	if (reply.kind !== "none") throw new Refusal([`a server holds ${dataDir}: stop it first (pi-roam stop)`]);
 	if (await exists(stagedDir(dataDir))) {
@@ -106,22 +115,29 @@ async function refuseUnmigratable(dataDir: string): Promise<void> {
 }
 
 /**
- * Copies directory `from` (the data directory's entry at the names `relative`) into `to`: each store through SQLite's backup
- * (its WAL taken in), links as they are, other files as they are; the data directory's cache, sockets and SQLite's
- * side files left out, and the backup plugin's upload heads (the converted stores begin a new upload).
+ * Copies directory `from` (at `relative` below the data directory) into the new directory `to`: each store through
+ * SQLite's backup (its WAL taken in), links outside store paths and other files as they are. Leaves out the cache,
+ * sockets, SQLite's side files and the backup plugin's upload heads (the converted stores begin a new upload).
  */
 async function copyDirectory(from: string, to: string, relative: readonly string[]): Promise<void> {
-	await privateDirectory(to);
 	for (const name of await readdir(from)) {
 		const parts = [...relative, name];
 		if (skipped(parts)) continue;
 		const source = join(from, name);
 		const target = join(to, name);
 		const entry = await lstat(source);
-		if (entry.isDirectory()) await copyDirectory(source, target, parts);
-		else if (entry.isSymbolicLink()) await symlink(await readlink(source), target);
-		else if (entry.isSocket()) continue;
-		else if (name.endsWith(".sqlite")) await backupStore(source, target);
+		const store = name.endsWith(".sqlite");
+		if (entry.isDirectory()) {
+			await privateDirectory(target);
+			await copyDirectory(source, target, parts);
+		} else if (entry.isSymbolicLink()) {
+			// Conversion opens the copy's stores for writing. A link would write through to the original.
+			if (store || (parts[0] === "server" && parts.length === 1) || (parts[0] === "workers" && parts.length <= 2)) {
+				throw new Refusal([`${source} is a symbolic link on a store path`]);
+			}
+			await symlink(await readlink(source), target);
+		} else if (entry.isSocket()) continue;
+		else if (store) await backupStore(source, target);
 		else await copyFile(source, target);
 	}
 }

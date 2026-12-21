@@ -1,13 +1,14 @@
 // `pi-roam migrate` over a data directory (`src/migrate/migrate.ts`, ERNDL-1192): the directory itself never edited
 // (a converted, checked copy takes its place, the old one kept beside it, the cache moved over, the backup's upload
-// heads left out); a dry run changes nothing and leaves no copy; a refusal changes nothing; a swap cut off is finished
-// by the next run; and the reset build's start refuses a pre-reset directory (`pre-reset-check.ts`).
+// heads left out); an existing working directory and linked stores are refused; a dry run changes nothing, even
+// after a swap cut off; and the reset build's start refuses a pre-reset directory (`pre-reset-check.ts`).
 
 import assert from "node:assert/strict";
 import { lstat, mkdir, readdir, readFile, readlink, rename, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { beforeEach, describe, it } from "node:test";
+import { Refusal } from "../../src/migrate/convert-store.ts";
 import { migrateDataDir } from "../../src/migrate/migrate.ts";
 import { refusePreResetData } from "../../src/migrate/pre-reset-check.ts";
 import { caseFolder, catalogOf, preResetStore, recordTable } from "./fixture.ts";
@@ -46,6 +47,14 @@ function storeOf(path: string): { schema: unknown; coding: unknown } {
 	}
 }
 
+/** As if the run stopped right after renaming the directory, before installing the copy or moving the cache. */
+async function interruptedSwap(): Promise<void> {
+	await migrateDataDir(data, { dryRun: false, now: NOW });
+	await rename(join(data, "cache"), join(`${data}${BACKUP}`, "cache"));
+	await rename(data, `${data}.migrating`);
+	await writeFile(join(`${data}.migrating`, ".migrated"), "");
+}
+
 describe("a run", () => {
 	it("puts a converted, checked copy in the directory's place and keeps the old one beside it", async () => {
 		const report = await migrateDataDir(data, { dryRun: false, now: NOW });
@@ -64,18 +73,60 @@ describe("a run", () => {
 	});
 
 	it("finishes a swap a crash cut off: the copy marked complete, the directory gone", async () => {
-		await migrateDataDir(data, { dryRun: false, now: NOW });
-		// As if the run stopped right after renaming the directory: the converted copy, marked, not in place yet.
-		await rename(data, `${data}.migrating`);
-		await writeFile(join(`${data}.migrating`, ".migrated"), "");
+		await interruptedSwap();
 		const report = await migrateDataDir(data, { dryRun: false });
 		assert.deepEqual(report, { stores: [], backup: undefined });
 		assert.deepEqual(storeOf(join(data, "server", "store.sqlite")).schema, 4);
+		assert.equal(await readFile(join(data, "cache", "node", "x"), "utf8"), "cached");
 		await assert.rejects(lstat(join(data, ".migrated")));
 	});
 });
 
 describe("changing nothing", () => {
+	for (const dryRun of [true, false]) {
+		const run = dryRun ? "a dry run" : "a migration";
+		it(`${run} leaves an unmarked working directory alone`, async () => {
+			const copy = `${data}.migrating`;
+			await mkdir(copy);
+			await writeFile(join(copy, "keep"), "unrelated");
+			await assert.rejects(
+				migrateDataDir(data, { dryRun }),
+				(error) => error instanceof Refusal && error.message.includes(`${copy} already exists`),
+			);
+			assert.equal(await readFile(join(copy, "keep"), "utf8"), "unrelated");
+			assert.deepEqual(await readdir(copy), ["keep"]);
+		});
+
+		for (const path of ["", "server", "server/store.sqlite", "workers", "workers/s1", "workers/s1/store.sqlite"]) {
+			it(`${run} refuses a link at ${path || "the data directory"} without converting its store`, async () => {
+				const link = join(data, path);
+				const target = join(root, "linked");
+				await rename(link, target);
+				await symlink(target, link);
+				const store = join(data, path.startsWith("workers") ? "workers/s1/store.sqlite" : "server/store.sqlite");
+				const before = await readFile(store);
+				await assert.rejects(migrateDataDir(data, { dryRun }), Refusal);
+				assert.deepEqual((await readdir(root)).sort(), ["data", "linked"]);
+				assert.equal(await readlink(link), target);
+				assert.deepEqual(await readFile(store), before);
+				assert.equal(storeOf(store).schema, 3);
+			});
+		}
+	}
+
+	it("a dry run leaves a swap a crash cut off for the next migration", async () => {
+		await interruptedSwap();
+		await assert.rejects(
+			migrateDataDir(data, { dryRun: true }),
+			(error) => error instanceof Refusal && error.message.includes("without --dry-run"),
+		);
+		assert.deepEqual((await readdir(root)).sort(), ["data.migrating", `data${BACKUP}`]);
+		assert.equal(await readFile(join(`${data}.migrating`, ".migrated"), "utf8"), "");
+		assert.equal(storeOf(join(`${data}.migrating`, "server", "store.sqlite")).schema, 4);
+		assert.equal(storeOf(join(`${data}${BACKUP}`, "server", "store.sqlite")).schema, 3);
+		assert.equal(await readFile(join(`${data}${BACKUP}`, "cache", "node", "x"), "utf8"), "cached");
+	});
+
 	it("a dry run converts and checks the copy, then removes it: the directory stays as it was", async () => {
 		const report = await migrateDataDir(data, { dryRun: true });
 		assert.equal(report.backup, undefined);
