@@ -40,16 +40,16 @@ const isDocsOnlyPath = (path) =>
 		path === "packages/tui/native/darwin/README.md" ||
 		/^packages\/chord\/src\/.+\/README\.md$/.test(path));
 
-const allSuites = ["coding-agent", "other", "durable", "chord", "p4"];
+const allSuites = ["coding-agent", "other", "durable", "chord", "roam"];
 
 function selectSuites(files) {
-	// P4 has its own Linux page suite. The workspace dependency test checks its
+	// Pi Roam has its own Linux page suite. The workspace dependency test checks its
 	// shared inputs along with the CLI's private and transitive consumers.
 	const suites = new Set();
 	for (const path of files) {
 		if (isDocsOnlyPath(path)) continue;
-		if (path.startsWith("apps/p4/")) {
-			suites.add("p4");
+		if (path.startsWith("apps/roam/")) {
+			suites.add("roam");
 			continue;
 		}
 		const pkg = /^packages\/([^/]+)\//.exec(path)?.[1];
@@ -59,7 +59,7 @@ function selectSuites(files) {
 		suites.add("coding-agent");
 		if (pkg !== "coding-agent" && pkg !== "evals") suites.add("other");
 		if (pkg === "ai" || pkg === "codemode") suites.add("durable");
-		if (pkg === "ai" || pkg === "codemode" || pkg === "mcp") suites.add("p4");
+		if (pkg === "ai" || pkg === "codemode" || pkg === "mcp") suites.add("roam");
 	}
 	return allSuites.filter((suite) => suites.has(suite));
 }
@@ -73,7 +73,7 @@ function testMatrix(suites) {
 		include: suites.flatMap((name) => [
 			...(name === "coding-agent" || name === "other" ? [lane(name, "24", "ubuntu-latest")] : []),
 			lane(name, "26", "ubuntu-latest"),
-			...(name === "p4" ? [] : [lane(name, "26", "macos-latest")]),
+			...(name === "roam" ? [] : [lane(name, "26", "macos-latest")]),
 		]),
 	};
 }
@@ -154,7 +154,7 @@ try {
 		if (process.env.GITHUB_OUTPUT) {
 			const platform = (os) => matrix.include.filter((lane) => lane.os === os);
 			const mac = platform("macos-latest");
-			const runtime = suites.some((name) => name !== "p4");
+			const runtime = suites.some((name) => name !== "roam");
 			const required = matrix.include.map((lane) => lane.label);
 			if (runtime) required.push("mcp-conformance");
 			appendFileSync(process.env.GITHUB_OUTPUT, [

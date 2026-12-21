@@ -259,6 +259,49 @@ describe("extension provider model lifecycle", () => {
 		}
 	});
 
+	it("keeps only previously available IDs with current definitions after a cancelled scoped refresh", async () => {
+		const tempDir = mkdtempSync(join(tmpdir(), "pi-scoped-catalog-"));
+		const modelsPath = join(tempDir, "models.json");
+		const writeCatalog = (baseUrl: string, ids: string[]) => {
+			const gateway = { baseUrl, api: "openai-completions", apiKey: "test-key", models: ids.map((id) => ({ id })) };
+			writeFileSync(modelsPath, JSON.stringify({ providers: { gateway } }));
+		};
+		try {
+			const credentials = AuthStorage.inMemory();
+			writeCatalog("https://old.example/v1", ["removed", "kept"]);
+			const runtime = await ModelRuntime.create({
+				credentials,
+				modelsStore: new InMemoryModelsStore(),
+				modelsPath,
+			});
+			const available = () => runtime.getAvailableSnapshot().filter((model) => model.provider === "gateway");
+			expect(available().map((model) => model.id)).toEqual(["removed", "kept"]);
+
+			writeCatalog("https://new.example/v1", ["kept", "added"]);
+			const controller = new AbortController();
+			// Fitch Pi races ModelConfig.load() against options.signal, so abort once the updated catalog
+			// reaches availability checking to match the post-recomposition cancellation contract.
+			const read = credentials.read.bind(credentials);
+			const readSpy = vi.spyOn(credentials, "read").mockImplementation(async (providerId, options) => {
+				if (providerId === "gateway") controller.abort();
+				return read(providerId, options);
+			});
+			try {
+				const refresh = runtime.refresh({ providers: ["gateway"], allowNetwork: false, signal: controller.signal });
+				expect((await refresh).aborted).toBe(true);
+			} finally {
+				readSpy.mockRestore();
+			}
+			expect(runtime.getModels("gateway").map((model) => model.id)).toEqual(["kept", "added"]);
+			expect(available()).toMatchObject([{ id: "kept", baseUrl: "https://new.example/v1" }]);
+
+			await runtime.refresh({ providers: ["gateway"], allowNetwork: false });
+			expect(available().map((model) => model.id)).toEqual(["kept", "added"]);
+		} finally {
+			rmSync(tempDir, { recursive: true, force: true });
+		}
+	});
+
 	it("applies models.json overrides above native providers", async () => {
 		const tempDir = mkdtempSync(join(tmpdir(), "pi-native-provider-"));
 		const modelsPath = join(tempDir, "models.json");

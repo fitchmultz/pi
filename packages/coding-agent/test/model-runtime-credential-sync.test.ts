@@ -584,9 +584,24 @@ describe("ModelRuntime credential synchronization", () => {
 		const started = new Promise<void>((resolve) => {
 			markStarted = resolve;
 		});
-		const registered = provider("cancelled-availability");
-		registered.getModels = () => [model(registered.id), { ...model(registered.id), id: "excluded" }];
-		registered.filterModels = (models) => models.slice(0, 1);
+		const id = "cancelled-availability";
+		let catalog = [model(id), { ...model(id), id: "removed" }, { ...model(id), id: "excluded" }];
+		const registered = provider(id, {
+			refreshModels: async ({ publish }) => {
+				if (!blockAvailability) return;
+				await publish({
+					update: () => {
+						catalog = [
+							{ ...model(id), contextWindow: 2000 },
+							{ ...model(id), id: "added" },
+							{ ...model(id), id: "excluded" },
+						];
+					},
+				});
+			},
+		});
+		registered.getModels = () => catalog;
+		registered.filterModels = (models) => models.filter((entry) => entry.id !== "excluded");
 		if (registered.auth.apiKey) {
 			registered.auth.apiKey.check = async ({ credential }) => {
 				if (blockAvailability) {
@@ -598,12 +613,8 @@ describe("ModelRuntime credential synchronization", () => {
 		}
 		const runtime = await runtimeWithProvider(registered);
 		await runtime.setRuntimeApiKey(registered.id, "key");
-		const visibleIds = () =>
-			runtime
-				.getAvailableSnapshot()
-				.filter((m) => m.provider === registered.id)
-				.map((m) => m.id);
-		expect(visibleIds()).toEqual(["dynamic"]);
+		const visible = () => runtime.getAvailableSnapshot().filter((entry) => entry.provider === id);
+		expect(visible().map((entry) => entry.id)).toEqual(["dynamic", "removed"]);
 		blockAvailability = true;
 		const controller = new AbortController();
 		const refresh = runtime.refresh({
@@ -612,12 +623,11 @@ describe("ModelRuntime credential synchronization", () => {
 			signal: controller.signal,
 		});
 		await started;
-		const duringRefresh = visibleIds();
+		expect(visible()).toMatchObject([{ id: "dynamic", contextWindow: 2000 }]);
 		controller.abort();
 
 		await expect(refresh).resolves.toMatchObject({ aborted: true });
-		expect(duringRefresh).toEqual(["dynamic"]);
-		expect(visibleIds()).toEqual(["dynamic"]);
+		expect(visible()).toMatchObject([{ id: "dynamic", contextWindow: 2000 }]);
 	});
 
 	it("does not run network refresh inside the credential operation chain", async () => {

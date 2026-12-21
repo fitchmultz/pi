@@ -397,7 +397,11 @@ export class ModelRuntime implements Models {
 		for (const [providerId, provider] of this.defaultBuiltins) this.builtins.set(providerId, provider);
 		this.modelCredentials = {
 			read: (id, options) => {
-				options?.signal?.throwIfAborted();
+				if (options?.signal?.aborted) {
+					return Promise.reject(
+						options.signal.reason ?? new DOMException("The operation was aborted.", "AbortError"),
+					);
+				}
 				return this.ignoresStoredCredentials(id) && !credentials.hasRuntimeApiKey(id)
 					? Promise.resolve(undefined)
 					: credentials.read(id, options);
@@ -637,6 +641,27 @@ export class ModelRuntime implements Models {
 			}
 			throw error;
 		});
+	}
+
+	/**
+	 * Both models.json and a provider refresh can change the catalog before an availability
+	 * check runs. Cancellation does not roll those changes back.
+	 * Keep eligibility by provider and ID, not by model object: a removed ID disappears,
+	 * a retained ID uses its current definition, and a new ID waits for approval.
+	 * Unlike updateModelSnapshot(), this never infers eligibility from configured auth.
+	 */
+	private filterCatalogProviders(providerIds: readonly string[]): void {
+		const ids = new Set(providerIds);
+		this.snapshot = {
+			...this.snapshot,
+			available: this.rebuildAvailable((id) => {
+				if (!ids.has(id)) return undefined;
+				const approved = this.availableByProvider.get(id);
+				if (!approved || approved.length === 0) return [];
+				const approvedIds = new Set(approved.map((model) => model.id));
+				return this.models.getModels(id).filter((model) => approvedIds.has(model.id));
+			}),
+		};
 	}
 
 	private async refreshProviderAvailability(
@@ -1766,8 +1791,10 @@ export class ModelRuntime implements Models {
 		if (!options.signal?.aborted) {
 			for (const id of providers) this.recomposeProvider(id);
 			// A scoped refresh must keep the last credential-filtered selection until availability
-			// succeeds. Publishing the raw catalog here or after refresh exposes excluded models on abort.
+			// succeeds. Matching approved IDs against the current catalog drops removed models and
+			// refreshes retained definitions without exposing unapproved new ones on abort.
 			if (options.providers === undefined) this.updateModelSnapshot(providers);
+			else this.filterCatalogProviders(providers);
 		}
 		const signal = operationSignal(options.signal);
 		// Full-store metadata belongs to the full caller, never to a provider's readiness promise.
@@ -1817,14 +1844,17 @@ export class ModelRuntime implements Models {
 					signal: providerSignal,
 				});
 				const providerErrors = new Map(result.errors);
-				if (this.providerRefreshes.get(id) === refresh && !providerSignal.aborted) {
-					if (options.providers === undefined) this.updateModelSnapshot([id]);
-					try {
-						const error = await this.refreshProviderAvailability(id, providerSignal, tolerateAuthFailure);
-						if (error) providerErrors.set(id, error);
-					} catch (error) {
-						if (!providerSignal.aborted)
-							providerErrors.set(id, error instanceof Error ? error : new Error(String(error)));
+				if (this.providerRefreshes.get(id) === refresh) {
+					if (options.providers !== undefined) this.filterCatalogProviders([id]);
+					if (!providerSignal.aborted) {
+						if (options.providers === undefined) this.updateModelSnapshot([id]);
+						try {
+							const error = await this.refreshProviderAvailability(id, providerSignal, tolerateAuthFailure);
+							if (error) providerErrors.set(id, error);
+						} catch (error) {
+							if (!providerSignal.aborted)
+								providerErrors.set(id, error instanceof Error ? error : new Error(String(error)));
+						}
 					}
 				}
 				for (const [providerId, error] of providerErrors) errors.set(providerId, error);

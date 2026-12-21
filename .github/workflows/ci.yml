@@ -72,7 +72,7 @@ jobs:
       - name: Install dependencies
         run: npm ci --ignore-scripts
 
-      # Docs and P4 manifests can change without selecting the coding-agent lane.
+      # Docs and Pi Roam manifests can change without selecting the coding-agent lane.
       - name: Check fork documentation and workspace test coverage
         run: ./test.sh -- node --test scripts/check-fork-doc-links.test.mjs scripts/ci-scope.test.mjs
 
@@ -133,7 +133,7 @@ jobs:
         run: |
           case "${{ matrix.name }}" in
             coding-agent|durable|chord) node scripts/build.mjs "${{ matrix.name }}" ;;
-            p4) node scripts/build.mjs env mcp ;;
+            roam) node scripts/build.mjs env mcp ;;
             *) npm run build ;;
           esac
 
@@ -162,60 +162,50 @@ jobs:
         if: matrix.name == 'coding-agent'
         run: ./test.sh -- node scripts/smoke-test-background-command-bundle.mjs packages/coding-agent/dist/bundle/cli.js
 
-      - name: p4 repository checks
-        if: matrix.name == 'p4'
-        working-directory: apps/p4
+      - name: Pi Roam repository checks
+        if: matrix.name == 'roam'
+        working-directory: apps/roam
         run: >-
           ../../test.sh -- npm test -- --serial
           test/api-surface.test.ts test/mutation-paths.test.ts test/assert-operands.test.ts
-          plugins/translations-de/test/catalogs.test.ts test/entry-points.test.ts
+          plugins/translations/test/catalogs.test.ts test/entry-points.test.ts
           test/testing-register.test.ts test/plugin-api-boundary.test.ts test/plugin-kit.test.ts
           test/plugin-scaffold.test.ts test/plugin-check.test.ts test/plugin-commands.test.ts
           plugins/control/test/new-plugin.test.ts
 
-      # The root check already covers p4's lint and types. Compare the scaffold
+      # The root check already covers Pi Roam's lint and types. Compare the scaffold
       # to the checked-in example without writing over it.
-      - name: p4 recipes and example plugin
-        if: matrix.name == 'p4'
-        working-directory: apps/p4
+      - name: Pi Roam recipes and example plugin
+        if: matrix.name == 'roam'
+        working-directory: apps/roam
         run: |
           ../../test.sh -- npm run test:recipes
           ../../test.sh -- npm run test:examples
           ../../test.sh -- npm run examples:write -- --out "$RUNNER_TEMP/hello"
           diff -r "$RUNNER_TEMP/hello" examples/hello
 
-      - name: p4 page tests
-        if: matrix.name == 'p4'
-        run: ./test.sh -- npm --prefix apps/p4 run test:page
+      - name: Pi Roam page tests
+        if: matrix.name == 'roam'
+        run: ./test.sh -- npm --prefix apps/roam run test:page
 
-      # The test hook uses experimental Node APIs. Check p4's minimum and
-      # release versions in the same scoped lane as the current Node 26.
-      - name: Setup p4 minimum Node
-        if: matrix.name == 'p4'
+      # The test hook uses experimental Node APIs. Check Pi Roam's floor and
+      # release Node version (both 26.15.1) in the same scoped lane as Node 26.
+      - name: Setup Pi Roam floor Node
+        if: matrix.name == 'roam'
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "26.3.1"
+          node-version: "26.15.1"
 
-      - name: p4 test hook on minimum Node
-        if: matrix.name == 'p4'
-        run: ./test.sh -- npm --prefix apps/p4 test -- test/testing-register.test.ts
-
-      - name: Setup p4 release Node
-        if: matrix.name == 'p4'
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "26.13.1"
-
-      - name: p4 test hook on release Node
-        if: matrix.name == 'p4'
-        run: ./test.sh -- npm --prefix apps/p4 test -- test/testing-register.test.ts
+      - name: Pi Roam test hook on floor Node
+        if: matrix.name == 'roam'
+        run: ./test.sh -- npm --prefix apps/roam test -- test/testing-register.test.ts
 
       - name: Build the pi-env daemon
         if: matrix.name == 'other'
         run: npm run build:daemon --workspace packages/env
 
       - name: Test
-        if: matrix.name != 'p4'
+        if: matrix.name != 'roam'
         run: ./test.sh -- scripts/test-suite.sh "${{ matrix.name }}" "${{ matrix.node }}"
 
   mac-capacity:

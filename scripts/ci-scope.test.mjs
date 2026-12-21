@@ -91,7 +91,7 @@ esac
 	return { repo, git, write, remove, commit, base, invoke, push };
 }
 
-const all = ["coding-agent", "other", "durable", "chord", "p4"];
+const all = ["coding-agent", "other", "durable", "chord", "roam"];
 
 function assertPlanned(result, suites) {
 	assert.equal(result.status, 0, result.stderr);
@@ -100,7 +100,7 @@ function assertPlanned(result, suites) {
 	assert.equal(plan.docsOnly, docsOnly);
 	const outputs = Object.fromEntries(result.output.trim().split("\n").map((line) => line.split("=")));
 	assert.equal(outputs["docs-only"], String(docsOnly));
-	const runtime = suites.filter((name) => name !== "p4");
+	const runtime = suites.filter((name) => name !== "roam");
 	assert.equal(outputs.runtime, String(runtime.length > 0));
 	const required = plan.matrix.include.map((lane) => lane.label);
 	if (runtime.length) required.push("mcp-conformance");
@@ -112,7 +112,7 @@ function assertPlanned(result, suites) {
 	assert.deepEqual(mac.map((job) => job.label), runtime.map((name) => `test (${name} / Node 26, macos)`));
 	assert.equal(outputs["mac-suites"], runtime.join(","));
 	const expected = suites.flatMap((name) => {
-		const targets = name === "p4" ? ["ubuntu-latest/26"] : ["ubuntu-latest/26", "macos-latest/26"];
+		const targets = name === "roam" ? ["ubuntu-latest/26"] : ["ubuntu-latest/26", "macos-latest/26"];
 		if (name === "coding-agent" || name === "other") targets.push("ubuntu-latest/24");
 		return targets.map((target) => `${name}/${target}`);
 	});
@@ -140,11 +140,11 @@ test("restricts the matrix only when all changed paths are classified", (t) => {
 		["packages/evals/test/fixture.ts", ["coding-agent"]],
 		["packages/tui/src/tui.ts", ["coding-agent", "other"]],
 		["packages/agent/src/agent.ts", ["coding-agent", "other"]],
-		["apps/p4/src/page.ts", ["p4"]],
-		["apps/p4/package.json", ["p4"]],
-		["packages/mcp/src/client.ts", ["coding-agent", "other", "p4"]],
-		["packages/ai/catalog/providers/openai.ts", ["coding-agent", "other", "durable", "p4"]],
-		["packages/codemode/src/runtime/host.ts", ["coding-agent", "other", "durable", "p4"]],
+		["apps/roam/src/page.ts", ["roam"]],
+		["apps/roam/package.json", ["roam"]],
+		["packages/mcp/src/client.ts", ["coding-agent", "other", "roam"]],
+		["packages/ai/catalog/providers/openai.ts", ["coding-agent", "other", "durable", "roam"]],
+		["packages/codemode/src/runtime/host.ts", ["coding-agent", "other", "durable", "roam"]],
 		["packages/chord/src/index.ts", all],
 		["packages/env/docs/platform-paths.json", all],
 		["packages/schema/src/index.ts", all],
@@ -163,14 +163,14 @@ test("restricts the matrix only when all changed paths are classified", (t) => {
 	f.remove("packages/coding-agent/src/cli.ts");
 	f.write("packages/ai/src/moved.ts");
 	const head = f.commit();
-	assertPlanned(f.invoke(["--event", "pull_request", "--base", base, "--head", head]), ["coding-agent", "other", "durable", "p4"]);
+	assertPlanned(f.invoke(["--event", "pull_request", "--base", base, "--head", head]), ["coding-agent", "other", "durable", "roam"]);
 });
 
 test("scoped changes still test every consuming workspace, including private and transitive consumers", (t) => {
 	const f = createRepoFixture(t);
 	const workspaces = ["packages", "apps"].flatMap((parent) =>
 		readdirSync(join(repoRoot, parent))
-			.filter((dir) => parent === "packages" || dir === "p4")
+			.filter((dir) => parent === "packages" || dir === "roam")
 			.filter((dir) => existsSync(join(repoRoot, parent, dir, "package.json")))
 			.map((dir) => {
 				const pkg = JSON.parse(readFileSync(join(repoRoot, parent, dir, "package.json"), "utf8"));
@@ -232,7 +232,7 @@ test("pull_request compares against merge-base so concurrent main runtime commit
 	f.write("packages/coding-agent/src/cli/launcher.ts", "export const mainChanged = true;\n");
 	const mainHead = f.commit("main runtime commit");
 
-	assertPlanned(f.invoke(["--event", "pull_request", "--base", mainHead, "--head", prHead]), ["coding-agent", "other", "durable", "p4"]);
+	assertPlanned(f.invoke(["--event", "pull_request", "--base", mainHead, "--head", prHead]), ["coding-agent", "other", "durable", "roam"]);
 });
 
 test("PIF-365: coalesced pushes cover every first-parent change since verified main, including reverts and merges", (t) => {
@@ -255,7 +255,7 @@ test("PIF-365: coalesced pushes cover every first-parent change since verified m
 	// green second parent may replace the nearest successful main baseline.
 	ci.runs.unshift({ ...ci.runs[0], head_sha: f.base }, { ...ci.runs[0], head_sha: topic });
 	const result = f.push(before, head, ci);
-	assertPlanned(result, ["coding-agent", "other", "durable", "p4"]);
+	assertPlanned(result, ["coding-agent", "other", "durable", "roam"]);
 	assert.deepEqual(JSON.parse(result.stdout).files.sort(), ["README.md", "packages/ai/src/a.ts", "packages/coding-agent/src/b.ts"]);
 	assert.match(result.summary, new RegExp(baseline));
 	assertPlanned(f.push(before, head), []);
@@ -425,7 +425,7 @@ test("ci-gate accepts a verified matrix skip but still requires independent push
 	}).status;
 	assert.equal(check({}), 0);
 	assert.equal(check({ MCP_RESULT: "skipped" }), 0);
-	// P4-only changes require the Linux lane but no runtime suites or MCP.
+	// Pi Roam-only changes require the Linux lane but no runtime suites or MCP.
 	assert.equal(check({ SKIP_MATRIX: "false", TEST_RESULT: "success", MCP_RESULT: "skipped" }), 0);
 	for (const changes of [
 		{ SCOPE_RESULT: "failure" }, { BUILD_CHECK_RESULT: "skipped" }, { MCP_RESULT: "failure" },
