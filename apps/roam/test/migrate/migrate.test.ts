@@ -72,6 +72,36 @@ describe("a run", () => {
 		assert.equal(await readlink(join(data, "plugin-sources", "s")), join(data, "plugin-copies", "c"));
 	});
 
+	it("backs up uppercase .SQLITE WAL databases without copying their sidecars", async () => {
+		const extra = join(data, "extra.SQLITE");
+		const writer = new DatabaseSync(extra);
+		try {
+			writer.exec("PRAGMA journal_mode = WAL; CREATE TABLE items (value TEXT NOT NULL);");
+			writer.prepare("INSERT INTO items (value) VALUES (?)").run("from-wal");
+			assert.ok(await lstat(`${extra}-wal`));
+			assert.ok(await lstat(`${extra}-shm`));
+			await migrateDataDir(data, { dryRun: false, now: NOW });
+		} finally {
+			writer.close();
+		}
+		const entries = await readdir(data);
+		assert.ok(entries.includes("extra.SQLITE"));
+		assert.ok(!entries.includes("extra.SQLITE-wal"));
+		assert.ok(!entries.includes("extra.SQLITE-shm"));
+		const migrated = new DatabaseSync(extra, { readOnly: true });
+		try {
+			assert.deepEqual(
+				migrated
+					.prepare("SELECT value FROM items")
+					.all()
+					.map((row) => row.value),
+				["from-wal"],
+			);
+		} finally {
+			migrated.close();
+		}
+	});
+
 	it("finishes a swap a crash cut off: the copy marked complete, the directory gone", async () => {
 		await interruptedSwap();
 		const report = await migrateDataDir(data, { dryRun: false });

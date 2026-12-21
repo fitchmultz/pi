@@ -168,7 +168,7 @@ async function copyDirectory(from: string, to: string, relative: readonly string
 /** Whether the entry at `parts` (its names below the data directory) stays out of the copy (see `copyDirectory`). */
 function skipped(parts: readonly string[]): boolean {
 	if (parts.length === 1 && parts[0] === "cache") return true;
-	if (/\.sqlite-(wal|shm|journal)$/.test(parts.at(-1)!)) return true;
+	if (/\.sqlite-(wal|shm|journal)$/i.test(parts.at(-1)!)) return true;
 	// The backup's heads: `backup/<target>/…` and `workers/<session>/backup/<target>/…`; its pause stays.
 	const at = parts.indexOf("backup");
 	return (
