@@ -2,7 +2,8 @@
 // paused, with the root conversation; work resumes once what the agent holds is applied and ready (no holding given:
 // at once); a submit reaches the model the session chose, its request naming Pi Roam, and as its own entry takes none
 // of the kinds the transcript draws itself; the always-installed extensions are in every conversation;
-// the worker counts busy while a sleep is armed; tool results' images are fitted before they are stored; a kind's hooks
+// the worker counts busy while a sleep is armed; a worker opened on a crash's store mid-run has Durable's open read
+// its settings without a report; tool results' images are fitted before they are stored; a kind's hooks
 // apply while one of its things is held (a block, target §12's gate as a part, a let go waking a parked call to be
 // checked again, install order, a running phase keeping its hooks, an image an `afterTool` returns fitted, a throwing
 // `afterTool` reported, a throwing `beforeTool` a block).
@@ -10,6 +11,10 @@
 // A case reaching the server to change grants or reload things gets its own server (`ownWorld`).
 
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { after, afterEach, before, describe, it, mock } from "node:test";
 import { deflateSync } from "node:zlib";
 import { createContextKey, withContextValue } from "@earendil-works/chord/context";
@@ -31,9 +36,9 @@ import {
 	type Writable,
 	withCancel,
 } from "@earendil-works/pi-roam/v1";
-import { MachineV1 } from "@earendil-works/pi-roam/v1/environments";
+import { Machine } from "@earendil-works/pi-roam/v1/environments";
 import type { MentionTypeName } from "@earendil-works/pi-roam/v1/mentions";
-import { ModelProviderV2 } from "@earendil-works/pi-roam/v1/providers";
+import { ModelProvider } from "@earendil-works/pi-roam/v1/providers";
 import {
 	builtInPlugin,
 	ids,
@@ -134,7 +139,7 @@ type Own = NonNullable<ReturnType<KnownSettings["conversations"]["get"]>>;
 const CALLER = createContextKey<object>("test caller");
 
 /** A model provider the models get later (its thing's id is its provider's name). */
-const LATE = ids.thing("late-1", ModelProviderV2);
+const LATE = ids.thing("late-1", ModelProvider);
 
 /** Whether Durable's scheduling runs (work resumed). */
 const scheduling = async (w: HarnessWorld) => (await (await w.harness(context)).durable.inspect(context)).scheduling;
@@ -1928,6 +1933,36 @@ describe("a worker restart", () => {
 			await first.close(context);
 		}
 	});
+
+	it("after a crash mid-run, Durable's open reads the harness's settings without a report", async (t) => {
+		// Durable's open publishes the commit that puts the cut-off run back to pending, and reads the harness's settings
+		// for it: their selection names code mode, which must exist by then (else a reported TypeError).
+		const first = await toolsWorld();
+		world = first;
+		const id = await submitRun(await first.harness(context), "r-crash");
+		await entered.promise;
+		// What a crash now leaves on disk: the store as it is, the run's tasks running.
+		const crashed = join(await mkdtemp(join(tmpdir(), "pi-roam-crash-")), "store.sqlite");
+		t.after(() => rm(dirname(crashed), { recursive: true, force: true }));
+		{
+			using db = new DatabaseSync(first.path, { readOnly: true });
+			db.exec(`VACUUM INTO '${crashed.replaceAll("'", "''")}'`);
+		}
+		await first.close(context);
+		const reported: string[] = [];
+		mock.method(console, "error", (...args: unknown[]) => void reported.push(args.join(" ")));
+		try {
+			world = await toolsWorld({ at: crashed });
+			assert.equal(await settled(await world.harness(context), id), "done");
+			assert.deepEqual(
+				reported.filter((line) => line.includes("pi-roam harness")),
+				[],
+				"no harness report while Durable opens on a crash's store",
+			);
+		} finally {
+			mock.restoreAll();
+		}
+	});
 });
 
 describe("deadlines at a restart", () => {
@@ -3056,7 +3091,7 @@ describe("a tool's environment", () => {
 		const read = createCodingTools().tools!.find(({ name }) => name === "read")!;
 		world = await harnessWorld(context, {
 			holding: holdingOf({ [ModelProviderKind.name]: [PROVIDER], [Files.name]: [] }),
-			settings: { ...SETTINGS, location: { machine: ids.thing("nowhere", MachineV1), folder: ids.folder("/w") } },
+			settings: { ...SETTINGS, location: { machine: ids.thing("nowhere", Machine), folder: ids.folder("/w") } },
 			facets: [partFacet("test.files", Files, () => ({ tools: [{ ...read, direct: true }] }))],
 		});
 		const harness = await world.harness(context);
@@ -3075,8 +3110,8 @@ describe("a tool's environment", () => {
 describe("where a conversation works", () => {
 	it("moves at once: a run under way takes the new place from its next tool call, and the next run starts there", async () => {
 		const Files = testNames.thing("files", { version: 1, ticks: {}, input: obj({}) });
-		const START = { machine: ids.thing("box", MachineV1), folder: ids.folder("/start") };
-		const MOVED = { machine: ids.thing("box", MachineV1), folder: ids.folder("/moved") };
+		const START = { machine: ids.thing("box", Machine), folder: ids.folder("/start") };
+		const MOVED = { machine: ids.thing("box", Machine), folder: ids.folder("/moved") };
 		// Each call's environment: its folder as its id and working folder (no tool here reads a file).
 		const seen: (string | undefined)[] = [];
 		// Where the harness says the main conversation works, as each call saw it.
@@ -3468,7 +3503,7 @@ describe("a pair only loading keeps its give, for a bounded time", () => {
 
 describe("the main conversation (the settings' `main`)", () => {
 	it("is the one the settings name: a send without a conversation and the session's location follow it", async () => {
-		const location = { machine: ids.thing("this-device", MachineV1), folder: ids.folder("/work") };
+		const location = { machine: ids.thing("this-device", Machine), folder: ids.folder("/work") };
 		const settings = { ...SETTINGS, location };
 		world = await harnessWorld(context, { settings, holding: holdingOf({}) });
 		const harness = await world.harness(context);

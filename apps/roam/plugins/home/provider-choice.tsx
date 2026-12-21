@@ -5,14 +5,16 @@
 // (pressed again, or Escape, folds them; opening another's folds them too, so one is open at most); while signing in
 // the same skeleton holds "Waiting for you to sign in…" (none while a step under it asks for a key or shows a code)
 // and a ghost Cancel, focus on it (Cancel puts the button back and focuses it; the ring shows there only when the
-// press was the keyboard's); signed in, how many models came. A signed-in built-in provider is made in Pi here; Radius's
+// press was the keyboard's); once the attempt has the provider's address, Auth's steps under the card show it as a
+// link with "Waiting for you to sign in…" under it instead (the way there where the host or the browser refused the
+// tab the press opened); signed in, how many models came. A signed-in built-in provider is made in Pi here; Radius's
 // card is Radius's own sign-in (`RadiusSignIn`), which signs the Pi in, Radius then making its models provider (no Radius
 // card without the Radius plugin's thing); signed in with Radius's models off, its press opens Radius's Settings
 // instead. `onSignedIn` hands the flight its source, the card's mark.
 
 import type { IdOf, KindName, WorkspaceId } from "@earendil-works/pi-roam/v1";
 import { type AttemptId, flowOf } from "@earendil-works/pi-roam/v1/auth";
-import { BUILT_IN_PROVIDERS, builtInKindOf, ModelProviderV5 } from "@earendil-works/pi-roam/v1/providers";
+import { BUILT_IN_PROVIDERS, builtInKindOf, ModelProvider } from "@earendil-works/pi-roam/v1/providers";
 import { RadiusAccount, RadiusModels } from "@earendil-works/pi-roam/v1/radius";
 import {
 	AddThing,
@@ -107,7 +109,7 @@ export function ProviderChoice({ pi, radius, models, onSignedIn }: ProviderChoic
 				</SignInResume>
 				{adding ? (
 					<AddThing
-						kind={ModelProviderV5}
+						kind={ModelProvider}
 						onAdded={() => {
 							setAdding(false);
 							onSignedIn(NO_SOURCE);

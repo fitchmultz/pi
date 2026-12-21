@@ -131,13 +131,7 @@ export const InviteExpires = int({ min: MINUTE, max: 90 * DAY });
  * `makeWorkspace`.
  */
 export const Workspace = thingsPlugin.remote("workspace", {
-	// 2: `makeWorkspace` takes no starter things. 3: `removeGroup`. 4: the row facts leave `info` for `activity`. 5: the
-	// plugin roles offered here (`roles`, given by `share`), which `setRole` checks `extras` against; `moveReport` and
-	// `invitePreview` leave for the objects `MovePreview` and `InvitePreview`, `InviteAgents`; a child row's `leaf`.
-	// 6: people with Request may raise a request. 7: a present child row's own access (`RowAccess`). 8: `inviteLink`.
-	// 9: `setRole` changes the rung only (no `extras`); `setRoleExtra` one plugin role. 10: `takeBack` (an elevation
-	// here); a present child row's `elevated` (`RowAccess`).
-	version: 10,
+	version: 1,
 	// `""` is Pi, resolved on the server: a page starts a reader's tree at `useWorkspace(PI_WORKSPACE)` without naming
 	// Pi's id (a param can't be optional: Chord's params are required scalars).
 	params: { workspace: WorkspaceId },
@@ -259,7 +253,7 @@ export const Workspace = thingsPlugin.remote("workspace", {
 		/**
 		 * Ends invite link `invite`, made here, at once (a newcomer mid-sign-in included); `removePeople` also unsets the
 		 * rows it wrote and removes the persons it made whom nothing else keeps. A session's agents take its people only
-		 * while the link is open and its people shown (`InviteLink`), checked in the commit (`linkNotOpen`).
+		 * while its people are shown (`InviteLink`: open, or used up or expired), checked in the commit (`linkNotShown`).
 		 */
 		revokeInvite: method(obj({ invite: str<InviteId>(), removePeople: bool() })),
 		/** Makes a group this workspace manages; answers its id (no row: Share gives it one). */

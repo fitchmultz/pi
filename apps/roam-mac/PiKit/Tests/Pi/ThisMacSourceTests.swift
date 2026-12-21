@@ -269,7 +269,14 @@ import Testing
 /// The real Pi Roam of this checkout, from source with `PI_ROAM_NODE`, else the login shell's Node, on a temporary
 /// home: a Pi that started once and stopped (its data folder holds `server/`, as Pi Roam lists it), one running, and a
 /// folder of one never started (left out).
-@Suite(.timeLimit(.minutes(2))) @MainActor struct ThisMacSourceRealPiRoamTests {
+///
+/// One test at a time, each run of pi-roam given `deadline`: a pi-roam from source on a loaded CI runner (Node's start,
+/// its TypeScript stripped as it loads) outlasts the app's 10 s (CI saw `list` time out while another test of this
+/// suite ran).
+@Suite(.serialized, .timeLimit(.minutes(3))) @MainActor struct ThisMacSourceRealPiRoamTests {
+	/// How long each run of pi-roam may take here: the app's runtime copy is built, this one runs from source.
+	private static let deadline = Duration.seconds(60)
+
 	/// The environment Pi Roam runs in, with the folder of `PI_ROAM_NODE` first on its `PATH` when that is set.
 	///
 	/// CI sets `PI_ROAM_NODE` to its pinned Node, which Pi Roam accepts, as the UI tests take theirs; without it, the
@@ -307,11 +314,11 @@ import Testing
 		defer { held.close() }
 		let roam = PiRoamCommand(.checkout(Checkout.root), home: home, environment: Self.environment)
 		// Pi Roam's first start from source reads its whole module graph from a cold disk: on a CI runner that alone
-		// can outlast the list's deadline (`ThisMacSource.deadline`, the app's). One start first, unbounded by it, so
-		// the list's own run is what that deadline bounds.
+		// can outlast the list's deadline (`deadline`). One start first, unbounded by it, so the list's own run is what
+		// that deadline bounds.
 		let warm = try await roam.run(["--version"], deadline: .seconds(90))
 		#expect(warm.end == .exited(0), "pi-roam --version: \(warm.end), \(warm.lastErrorLine ?? "")")
-		let source = ThisMacSource(roam: roam, home: home)
+		let source = ThisMacSource(roam: roam, home: home, deadline: Self.deadline)
 		await source.refresh()
 		guard case .loaded(let listed) = source.listing else {
 			Issue.record("pi-roam list --json answered: \(source.listing)")

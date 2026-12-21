@@ -1,4 +1,5 @@
-# Builds the Debug Pi Roam.app and runs it in the foreground against a Pi Roam server from this checkout. See README.md.
+# Builds the Debug Pi Roam Dev.app (the dev variant) and runs it in the foreground against a Pi Roam server from this
+# checkout. See README.md.
 #
 #   make run          start the default Pi in the background unless it runs, then the app (Ctrl-C quits the app)
 #   make run PI=...   the same for the Pi of that name (pi-roam --pi); the app lists it, pick it in the window's
@@ -13,7 +14,7 @@ REPO_ROOT := $(abspath $(CHECKOUT)/../..)
 NODE ?= $(or $(PI_ROAM_NODE),$(wildcard /opt/homebrew/opt/node@26/bin/node),node)
 PI ?=
 
-APP_BIN := build/dd/Build/Products/Debug/Pi Roam.app/Contents/MacOS/Pi Roam
+APP_BIN := build/dd/Build/Products/Debug/Pi Roam Dev.app/Contents/MacOS/Pi Roam Dev
 PI_ROAM = cd "$(CHECKOUT)" && $(NODE) --conditions=source --disable-warning=ExperimentalWarning src/bin.ts
 PI_ARGS = $(if $(PI),--pi "$(PI)")
 
