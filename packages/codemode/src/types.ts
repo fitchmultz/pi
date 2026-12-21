@@ -80,6 +80,8 @@ export type CodemodeErrorKind =
 
 export interface CodemodeError {
 	kind: CodemodeErrorKind;
+	/** Set only when execute() confirmed that the script failed to parse before any of it ran. */
+	phase?: "parse";
 	name?: string;
 	message: string;
 	stack?: string;

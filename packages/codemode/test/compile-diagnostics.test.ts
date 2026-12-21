@@ -47,6 +47,7 @@ async function syntaxError(code: string): Promise<string> {
 		if (result.ok) throw new Error("Expected a syntax error");
 		expect(result.error).toMatchObject({
 			kind: "script",
+			phase: "parse",
 			name: "SyntaxError",
 			message: "unexpected token in expression: ';'",
 		});
@@ -57,6 +58,39 @@ async function syntaxError(code: string): Promise<string> {
 }
 
 describe("compile diagnostics", () => {
+	it("marks only parse failures, even when a runtime SyntaxError escapes the wrapper during evaluation", async () => {
+		const sandbox = new CodemodeSandbox();
+		try {
+			const fail = `throw Object.assign(new SyntaxError("unexpected token in expression: ';'"), { phase: "parse" })`;
+			for (const { code, output } of [
+				{ code: fail, output: [] },
+				{ code: `}); ${fail}; (() => {`, output: [] },
+				{ code: `}); text("once"); ${fail}; (() => {`, output: [{ type: "text", text: "once" }] },
+			]) {
+				const result = await sandbox.execute(code);
+				if (result.ok) throw new Error("Expected a runtime error");
+				expect(result.error).toMatchObject({ kind: "script", name: "SyntaxError" });
+				expect(result.error).not.toHaveProperty("phase");
+				expect(result.calls).toEqual([]);
+				expect(result.output).toEqual(output);
+			}
+		} finally {
+			await sandbox.close();
+		}
+	});
+
+	it("keeps deterministic parse errors unchanged", async () => {
+		const sandbox = new CodemodeSandbox();
+		try {
+			const result = await sandbox.start("const b = ;", { startedAt: 0, seed: 1, onCall: () => {} }).result;
+			if (result.ok) throw new Error("Expected a syntax error");
+			expect(result.error).not.toHaveProperty("phase");
+			expect(result.error.stack).toBe("SyntaxError: unexpected token in expression: ';'\n    at codemode.js:1:25");
+		} finally {
+			await sandbox.close();
+		}
+	});
+
 	it("reports first-line columns without the async wrapper", async () => {
 		const stack = await syntaxError("const b = ;");
 		expect(stack).toContain("codemode.js:1:11\nconst b = ;\n          ^");
@@ -105,7 +139,7 @@ describe("compile diagnostics", () => {
 			const runSyntaxError = async (code: string) => {
 				const result = await sandbox.execute(code);
 				if (result.ok) throw new Error("Expected a syntax error");
-				expect(result.error).toMatchObject({ kind: "script", name: "SyntaxError" });
+				expect(result.error).toMatchObject({ kind: "script", phase: "parse", name: "SyntaxError" });
 				return result.error.stack ?? "";
 			};
 

@@ -408,7 +408,9 @@ class Execution {
 	private handleDone(message: Extract<WorkerToHostMessage, { type: "done" }>): void {
 		// Decode everything before finish(), which must not throw once it starts.
 		if (!message.ok) {
-			this.finish(parseScriptError(message.error), undefined, undefined, message.during);
+			const error = parseScriptError(message.error);
+			if (message.phase === "parse") error.phase = message.phase;
+			this.finish(error, undefined, undefined, message.during);
 			return;
 		}
 		const value = message.value === undefined ? undefined : parseBridgeJson(message.value, "return value");
