@@ -17,7 +17,6 @@
 ### Changed
 
 - Reuse Node worker threads after clean disposal. Each script still runs in a fresh QuickJS VM.
-- `CODEMODE_DESCRIPTION` says the sandbox has no Node or browser APIs (`process`, `require`, `fs`, `fetch`, timers), so models stop writing `process.cwd()` and the like into scripts
 
 ### Fixed
 
@@ -26,6 +25,12 @@
 - Store quota errors now report current usage, attempted write size and the largest keys so scripts can free space selectively.
 - Fixed `show()` printing base64 for a structured result’s `image` field when the host supplies `prepareImageField` to `execute()`. It keeps the image metadata in the text and the complete block in the settled result.
 - Fixed `CodemodeSandbox` worker startup failing with `ENOENT: process.cwd failed` on Node after the main thread's launch directory is deleted while `process.cwd()` remains cached; `workerLauncher()` now detects a missing kernel cwd via `realpathSync.native(".")`, resolves relative string `workerUrl` values on Node before changing directories, and re-attaches a recreated path or falls back to the filesystem root (`tmpdir()` / `homedir()` if unavailable).
+
+## [1.11.0] - 2026-12-21
+
+### Changed
+
+- `CODEMODE_DESCRIPTION` says the sandbox has no Node or browser APIs (`process`, `require`, `fs`, `fetch`, timers), so models stop writing `process.cwd()` and the like into scripts
 
 ## [1.10.0] - 2026-12-11
 

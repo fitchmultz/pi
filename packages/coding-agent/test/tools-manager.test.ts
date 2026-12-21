@@ -48,14 +48,17 @@ function redirectResponse(location: string): Response {
 }
 
 describe("getLatestVersion", () => {
-	it("resolves the version from the release page redirect", async () => {
+	it("resolves the release redirect without sending the client token to GitHub", async () => {
 		const fetchMock = vi.fn(async () => redirectResponse("https://github.com/sharkdp/fd/releases/tag/v10.4.2"));
 		vi.stubGlobal("fetch", fetchMock);
 
 		await expect(getLatestVersion("sharkdp/fd")).resolves.toBe("10.4.2");
 		expect(fetchMock).toHaveBeenCalledWith(
 			"https://github.com/sharkdp/fd/releases/latest",
-			expect.objectContaining({ redirect: "manual" }),
+			expect.objectContaining({
+				redirect: "manual",
+				headers: { "User-Agent": expect.stringMatching(/^pi\/\S+ \([^)]+\)$/) },
+			}),
 		);
 	});
 

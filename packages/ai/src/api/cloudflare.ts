@@ -1,7 +1,12 @@
 import type { AnthropicMessagesCompat, AnyModel, Api, Model } from "../types.ts";
 import { isModelType } from "../utils/model-operations.ts";
 import { CLOUDFLARE_AI_GATEWAY_MAX_REQUEST_BYTES } from "../utils/request-limits.ts";
-import { ANTHROPIC_IMAGE_INPUT_LIMITS, anthropicMaxImagesPerRequest } from "./anthropic-catalog.ts";
+import {
+	ANTHROPIC_IMAGE_INPUT_LIMITS,
+	anthropicMaxImagesPerRequest,
+	supportsClaudeMidConvoChanges,
+	supportsClaudeMidConvoEffort,
+} from "./anthropic-catalog.ts";
 import {
 	OPENAI_EXPLICIT_PROMPT_CACHE_TTL,
 	OPENAI_RESPONSES_INPUT_LIMITS,
@@ -102,23 +107,6 @@ const CLAUDE_TEMPERATURE_UNSUPPORTED_FRAGMENTS = [
 	"mythos-5-2",
 	"mythos-5.2",
 ];
-
-function supportsCloudflareClaudeMidConvoSystemMessages(modelId: string): boolean {
-	return (
-		/^claude-opus-(?:4[.-]8|5(?:[.-]5)?)(?:-\d{8})?$/.test(modelId) ||
-		/^claude-(?:sonnet|haiku)-5[.-]5(?:-\d{8})?$/.test(modelId) ||
-		/^claude-(?:fable|mythos)-5(?:[.-][12])?(?:-\d{8})?$/.test(modelId)
-	);
-}
-
-function supportsCloudflareClaudeMidConvoEffort(modelId: string): boolean {
-	const id = modelId.toLowerCase();
-	return (
-		/^claude-opus-(?:5|5[.-]5)(?:-\d{8})?$/.test(id) ||
-		/^claude-(?:sonnet|haiku)-5[.-]5(?:-\d{8})?$/.test(id) ||
-		/^claude-(?:fable|mythos)-5[.-][12](?:-\d{8})?$/.test(id)
-	);
-}
 
 function normalizeCloudflareInputLimits(model: Model<Api>): Model<Api>["inputLimits"] {
 	if (!model.input.includes("image") || !CLOUDFLARE_AI_GATEWAY_URL_PATTERN.test(model.baseUrl)) {
@@ -227,7 +215,7 @@ export function normalizeCloudflareModel<TModel extends AnyModel>(model: TModel)
 	if (model.api !== "anthropic-messages" || !CLOUDFLARE_AI_GATEWAY_ANTHROPIC_URL_PATTERN.test(model.baseUrl)) {
 		return inputLimitsChanged ? { ...model, inputLimits } : model;
 	}
-	if (!supportsCloudflareClaudeMidConvoSystemMessages(model.id)) {
+	if (!supportsClaudeMidConvoChanges(model.id)) {
 		const anthropicCompat = model.compat as AnthropicMessagesCompat | undefined;
 		const needsStrictTools = anthropicCompat?.supportsStrictTools === undefined;
 		if (!inputLimitsChanged && !needsStrictTools) return model;
@@ -237,7 +225,7 @@ export function normalizeCloudflareModel<TModel extends AnyModel>(model: TModel)
 			...(needsStrictTools ? { compat: { supportsStrictTools: true, ...anthropicCompat } } : {}),
 		};
 	}
-	const midConvoEffort = supportsCloudflareClaudeMidConvoEffort(model.id);
+	const midConvoEffort = supportsClaudeMidConvoEffort(model.id);
 	const lowerId = model.id.toLowerCase();
 	const temperatureUnsupported = CLAUDE_TEMPERATURE_UNSUPPORTED_FRAGMENTS.some((fragment) =>
 		lowerId.includes(fragment),

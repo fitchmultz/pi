@@ -11,18 +11,23 @@
 - `Agent.clearQueuedUserMessages()` removes user messages from both queues without discarding queued custom messages.
 - `finishTurn` can check which single-text tool results reached the stream unchanged. `removeFollowUp()` withdraws one queued message by identity without clearing other work.
 - Added per-agent persistent reasoning and one-shot deadline renewal. Fixed thinking resumes at its saved level when persistent mode ends.
-- `AgentLoopConfig.missingToolError` (also on `Agent` and `runToolCall()`'s options): the error text of a call naming a tool the loop does not have, instead of `Tool <name> not found`, so an app can say where such a tool is
 
 ### Changed
 
 - Reuse normalized tool definitions during native agent-loop comparisons.
-- `DEFAULT_AGENT_IDENTITY` sets `client: "pi-agent-core"`, so agent requests end their `User-Agent` in `pi-agent-core`. It overrides a `client` set on the `Models` identity; pass `identity.client` to `Agent` to set your own
 
 ### Fixed
 
 - Preserved in-flight steering, persistent deadline renewal, and native tool execution hooks across `ProxyAgent` adapters and `agentLoopContinue()` calls, and stopped executing trailing tool calls after a live WebSocket steering submission redirects the turn.
 - `Agent.reset()` now drops queued deadline renewals without disabling persistent mode. `preparePersistentRequest` can decline a queued renewal with `renewPersistentDeadline: false`.
 - Fixed `agentLoop()` and `agentLoopContinue()` streams never ending, and leaving an unhandled rejection, when the run throws, for example from `prepareRequest`. The stream now ends with an error assistant message (`aborted` after cancellation), `turn_end` and `agent_end`, and `result()` keeps the messages accepted before the failure.
+
+## [1.11.0] - 2026-12-21
+
+### Added
+
+- `AgentLoopConfig.missingToolError` (also on `Agent` and `runToolCall()`'s options): the error text of a call naming a tool the loop does not have, instead of `Tool <name> not found`, so an app can say where such a tool is
+
 
 ## [1.10.0] - 2026-12-11
 

@@ -1,5 +1,31 @@
 import type { AnthropicMessagesCompat, Api, Model } from "../types.ts";
 
+/** Gateways may prefix a Claude model id with `anthropic/` or `~anthropic/`. */
+export function stripClaudePrefix(modelId: string): string {
+	return modelId.toLowerCase().replace(/^~?anthropic\//, "");
+}
+
+/** Models that accept per-message `output_config` effort changes. */
+export function supportsClaudeMidConvoEffort(modelId: string): boolean {
+	const id = stripClaudePrefix(modelId);
+	return (
+		/^claude-opus-5(?:[.-][56])?(?:-\d{8})?$/.test(id) ||
+		/^claude-sonnet-5[.-][56](?:-\d{8})?$/.test(id) ||
+		/^claude-haiku-5[.-]5(?:-\d{8})?$/.test(id) ||
+		/^claude-(?:fable|mythos)-5[.-][12](?:-\d{8})?$/.test(id)
+	);
+}
+
+/** Models that accept system messages and tool changes after the conversation starts. */
+export function supportsClaudeMidConvoChanges(modelId: string): boolean {
+	return (
+		/^claude-opus-(?:4[.-]8|5(?:[.-][56])?)(?:-\d{8})?$/.test(modelId) ||
+		/^claude-sonnet-5[.-][56](?:-\d{8})?$/.test(modelId) ||
+		/^claude-haiku-5[.-]5(?:-\d{8})?$/.test(modelId) ||
+		/^claude-(?:fable|mythos)-5(?:[.-][12])?(?:-\d{8})?$/.test(modelId)
+	);
+}
+
 /**
  * Anthropic server-side fallback targets allowed per primary model.
  * Kept in a leaf module without runtime dependencies so catalog generation and runtime

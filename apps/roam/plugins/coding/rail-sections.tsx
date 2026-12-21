@@ -563,8 +563,11 @@ const WorkspaceItem = memo(function WorkspaceItem({
 	);
 });
 
-/** What shows below a workspace's row: its level while open (see `WorkspaceItem`), nothing while folded. */
-function Below({ row, model }: PlaceLevelProps) {
+/**
+ * What shows below a workspace's row: its level while open (see `WorkspaceItem`; a pinned session's things too,
+ * `rail-pinned.tsx`), nothing while folded.
+ */
+export function Below({ row, model }: PlaceLevelProps) {
 	const opening = model.state.useOpening(row.workspace);
 	if (row.presence.kind === "inert")
 		return (
@@ -585,8 +588,9 @@ function Below({ row, model }: PlaceLevelProps) {
 }
 
 /**
- * An open session's own things (things on), by group as a place's, from its listing held while it is open; an empty
- * session says so where a thing's name would start, quieter than a row, so it never reads as a session.
+ * An open session's own things (things on), from its listing held while it is open: its content, and with all things
+ * shown the others by group as a place's; an empty session says so where a thing's name would start, quieter than a
+ * row, so it never reads as a session.
  */
 function SessionThingsLevel({ row, model }: PlaceLevelProps) {
 	const { t } = useMessages(messages);
@@ -596,7 +600,8 @@ function SessionThingsLevel({ row, model }: PlaceLevelProps) {
 		model.source.useThings(row.workspace),
 		model.source.useGrouping(),
 	);
-	if (things.kind === "ready" && things.content.length + things.here.length === 0)
+	const all = model.thingsShown === "all";
+	if (things.kind === "ready" && things.content.length + (all ? things.here.length : 0) === 0)
 		return (
 			<Text className={`${styles.quiet} ${styles.sessionNote}`} data-coding-empty-note="">
 				{t("noThings")}
@@ -608,7 +613,8 @@ function SessionThingsLevel({ row, model }: PlaceLevelProps) {
 				{things.kind === "ready"
 					? things.content.map((each) => <ThingItem key={each.thing} model={model} row={each} />)
 					: null}
-				<ThingRows level={row.workspace} model={model} things={things} />
+				{/* Its loading and failure lines whatever is shown; its groups only with all things shown. */}
+				{all || things.kind !== "ready" ? <ThingRows level={row.workspace} model={model} things={things} /> : null}
 			</SideNavigation.List>
 		</SideNavigation.Root>
 	);

@@ -142,6 +142,28 @@ describe("Bedrock preferred strict tool fallback", () => {
 		expect(bedrockMock.inputs).toHaveLength(1);
 	});
 
+	it("reports a rejected schema keyword separately from the strict tool limits", async () => {
+		const message =
+			"tools.lookup.input_schema: property 'x-order' at '#/properties/value' is not supported, because it is not a JSON Schema keyword. Remove it.";
+		bedrockMock.respond = (attempt) =>
+			attempt === 1 ? Promise.reject(sdkError("ValidationException", message)) : successResponse();
+		const preferred = {
+			...tool("lookup", "prefer"),
+			parameters: Type.Object({ value: Type.String({ "x-order": 1 }) }),
+		};
+		const result = await run([preferred, tool("required", "require")]);
+
+		expect(result.stopReason).toBe("stop");
+		expect(result.diagnostics?.[0]).toMatchObject({
+			type: "bedrock_strict_tools_fallback",
+			details: { reason: "strict_tool_schema_unsupported" },
+		});
+		expect(strictFlags()).toEqual([
+			[true, true],
+			[undefined, true],
+		]);
+	});
+
 	it("does not retry other validation errors", async () => {
 		bedrockMock.respond = () => Promise.reject(sdkError("ValidationException", "messages: field required"));
 

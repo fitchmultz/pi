@@ -75,12 +75,7 @@
 - Added `ToolDefinition.callers` to distinguish tools the model can call from tools that scripts and other tools can call. Tool search respects those routes, and codemode explains failures to call known model-only or inactive tools. See [Tool exposure](docs/extensions.md#tool-exposure).
 - Added `pi.registerMarkdownRenderDecorator()` to style assistant replies during the cached Markdown render, without reparsing terminal styling. See [Markdown render decorators](docs/extensions.md#piregistermarkdownrenderdecoratorcreatedecorator).
 - `models.json` `compat.supportsTemperature` accepts `"effort-none"`, which sends `temperature` only when the request's reasoning effort is `none` on `openai-completions`, `openai-responses`, and `azure-openai-responses`, and means `false` on other APIs. See [models-configuration.md](docs/models-configuration.md)
-- Added the `markdown.showLinkUrls` setting ("Show link URLs" in `/settings`) to print link targets next to clickable links
-- Added `ModelRuntime.dispose()`, which stops a model runtime's catalog refreshes and auth resolution and resolves when its credential writes in progress have finished. `AgentSessionRuntime` calls it on a model runtime that a session replacement retires; a factory that gives every session the same model runtime keeps it usable, and must not return a retired one again ([#11692](https://github.com/earendil-works/pi/issues/11692))
-- Added decision and image models to `models.json`: entries declare them with `"type": "classifier"` or `"type": "image"` and their own `api`, on any provider. Every built-in decision and image API serves providers without an implementation of their own, as the chat APIs do; a provider's own implementation still wins. An entry on a built-in API of another model type is rejected instead of becoming a broken model. Older pi versions ignore `type` and add such an entry as a chat model ([#12140](https://github.com/earendil-works/pi/issues/12140))
 - Added `imageModelOverrides` and `classifierModelOverrides` to `models.json` providers ([#11223](https://github.com/earendil-works/pi/issues/11223)). Fitch Pi still accepts `classifierOverrides` for classifier headers. If both maps set the same header, `classifierModelOverrides` wins.
-- Added `ToolDefinition.directCallError(name, loadout)`: while the tool is active, it gives the error text of the model's direct call of a tool the turn does not have, instead of `Tool <name> not found`
-- When you use the Radius provider, the footer shows `(sub)` for membership credits or `(payg)` for pay-as-you-go credits next to the estimated session cost. The label appears only when the latest HTTP 2xx response Pi observed was for the selected model. Pi warns you as soon as Radius reports a switch from membership to pay-as-you-go credits on that model, without waiting for the stream to finish
 
 ### Changed
 
@@ -141,15 +136,7 @@
 - Managed restarts no longer print the fullscreen transcript to shell scrollback before reopening it. Normal quits still follow `fullscreenExitOutput`.
 - Stale-extension checks reuse Git's answer for an unchanged package checkout instead of starting Git on every check. This includes linked worktrees and reftable checkouts.
 - The `codemode` description is fixed across sessions, and tells the model to look up APIs with `api()` before first use. The tools scripts can call move to a `codemode` system prompt section, which names them and lists their namespaces one line each, including the namespaces of deferred tools; connected MCP servers with script-callable tools listed in that section appear there with their summary instead of in `mcp_servers`. `codemode.inlineBudget` defaults to 0 (was 3000); tools that `"mode": "only"` hides from the model are still listed with their declarations and guidelines. See [Find tools](docs/codemode.md#find-tools)
-- `@` file completion in the editor inserts selected files and folders as plain paths, without the `@` ([#12758](https://github.com/earendil-works/pi/issues/12758))
-- The `powershell` tool sets `POWERSHELL_TELEMETRY_OPTOUT=1` unless the environment already sets it: PowerShell 7 (`pwsh`) skips its startup telemetry, which saves ~25 ms of the ~330 ms each `pwsh` command takes to start
-- Extension and resource paths (settings, `--extension`, package manifests) no longer have their Unicode spaces replaced with ASCII spaces, so `my　extension.ts` (U+3000) loads; leading and trailing whitespace is still trimmed as before. The `normalizeUnicodeSpaces` option of the internal path helpers is removed
-- The `read` tool names the file in an image result (`Read image file shots/a.png [image/png]` instead of `Read image file [image/png]`), so after several image reads the model can tell which image came from which file
 - When the model calls an undeclared tool directly, Pi suggests an exact `tool_search` query if search can load it, or the exact `codemode` call if scripts can reach it.
-- pi's `User-Agent`, to providers and in its own requests, ends in `pi-coding-agent`: `pi/<version> (<platform>; <runtime>; <arch>) pi-coding-agent`
-- The `codemode` tool's description says scripts have no Node or browser APIs (`process`, `require`, `fs`, `fetch`, timers), so models stop calling them in scripts
-- The Google AI Ultra plan's default model is Gemini Helium (`gemini-helium`), was Gemini 4 Hydrogen
-- When you use Radius, Pi now defaults to the model Radius recommends for your account. An explicit selection, a resumed session’s model, or a saved preference takes precedence
 
 ### Fixed
 
@@ -331,6 +318,50 @@
 - Managed restart failures report the last startup step reached by the replacement and, if it also fails, the previous worker.
 - Fixed every request failing when an MCP tool with `direct` exposure has a parameter name providers reject (`$vectorSearch`); such a tool is reached from codemode instead, including when settings, explicit activation, or a restored session request a direct declaration
 - Searching for a full MCP tool name with `tool_search` no longer loads a similar tool from another server when the requested tool is missing (PIF-356).
+- Fixed `Ctrl+G` in fullscreen mode showing only the first line of the conversation while the external editor is open. Pi now shows the full transcript and reuses it on subsequent launches and normal exit.
+
+### Removed
+
+- Removed the `discover_tools` builtin, its `instructionGroupsExtension` export and the `pi.refreshTools()` extension method. Extensions keep optional tools out of the prompt with `exposure: "deferred"`, and `tool_search` loads them on demand. On resume, a tool that discovery hid before it was ever declared comes back like a newly registered tool.
+- Removed the fork's temporary passive cache tracing: `PI_CACHE_TRACE_DIR` and `PI_CACHE_TRACE_SESSION_ID` no longer record anything, SDK sessions no longer attach trace provenance to requests, and `scripts/cache-trace-report.mjs` and the cache-tracing guide are gone. Cache warming and cache statistics are unchanged.
+
+## [1.11.0] - 2026-12-21
+
+### New Features
+
+- **Decision and image models in `models.json`**: declare them with `"type": "classifier"` or `"type": "image"` on any provider, and adjust built-in ones with `classifierModelOverrides` and `imageModelOverrides`. See [Declare decision and image models](docs/models.md#declare-decision-and-image-models) and [Use decision models](docs/models.md#use-decision-models).
+- **New models**: Claude Opus 5.6 and Claude Sonnet 5.6 on the `anthropic` provider, and Gemini Helium, now the Google AI Ultra plan's default. See [Google AI Ultra plan](docs/subscriptions.md#google-ai-ultra-plan).
+- **Radius picks your default model and shows your billing**: without a session or saved model, Pi uses the model Radius recommends for your account; the footer shows `(sub)` or `(payg)` next to the session cost, and Pi warns when Radius switches to pay-as-you-go credits. See [Radius](docs/providers.md#radius).
+- **`@` file completion inserts plain paths**: selected files and folders go into the prompt without the `@`, and file tools keep a leading `@` and Unicode spaces in paths (`@types/global.d.ts`, `会議　メモ.md`).
+- **Faster long transcripts and long prompts**: streaming frames are spaced by their cost so rendering takes at most about half a core, unchanged components cost no work per frame, and in a 1,000-line prompt Up takes 0.5 ms instead of 365 ms.
+- **Clickable Markdown file links**: links to file paths open as `file://` links, links the terminal can't open render as plain text, and the `markdown.showLinkUrls` setting prints link targets next to clickable links. See [Terminal and display](docs/settings.md#terminal-and-display).
+
+### Added
+
+- Added the `markdown.showLinkUrls` setting ("Show link URLs" in `/settings`) to print link targets next to clickable links
+- Added `ModelRuntime.dispose()`, which stops a model runtime's catalog refreshes and auth resolution and resolves when its credential writes in progress have finished. `AgentSessionRuntime` calls it on a model runtime that a session replacement retires; a factory that gives every session the same model runtime keeps it usable, and must not return a retired one again ([#11692](https://github.com/earendil-works/pi/issues/11692))
+- Added decision and image models to `models.json`: entries declare them with `"type": "classifier"` or `"type": "image"` and their own `api`, on any provider. Every built-in decision and image API serves providers without an implementation of their own, as the chat APIs do; a provider's own implementation still wins. An entry on a built-in API of another model type is rejected instead of becoming a broken model. Older pi versions ignore `type` and add such an entry as a chat model ([#12140](https://github.com/earendil-works/pi/issues/12140))
+- Added `imageModelOverrides` and `classifierModelOverrides` to `models.json` providers: the `modelOverrides` of image and decision models ([#11223](https://github.com/earendil-works/pi/issues/11223))
+- Added `ToolDefinition.directCallError(name, loadout)`: while the tool is active, it gives the error text of the model's direct call of a tool the turn does not have, instead of `Tool <name> not found`
+- Added Claude Opus 5.6 (`claude-opus-5-6`) and Claude Sonnet 5.6 (`claude-sonnet-5-6`) to the `anthropic` provider, with effort levels `low` to `max`
+- Added Cloudflare's Clef 2 decision model (`@cf/cloudflare/clef-2`) to `cloudflare-workers-ai`, with up to 32 images per request ([#13210](https://github.com/earendil-works/pi/issues/13210))
+- The Radius browser sign-in also takes the pasted redirect URL, and falls back to a free port when its callback port is taken
+- When you use the Radius provider, the footer shows `(sub)` for membership credits or `(payg)` for pay-as-you-go credits next to the estimated session cost. The label appears only when the latest HTTP 2xx response Pi observed was for the selected model. Pi warns you as soon as Radius reports a switch from membership to pay-as-you-go credits on that model, without waiting for the stream to finish
+
+### Changed
+
+- `@` file completion in the editor inserts selected files and folders as plain paths, without the `@` ([#12758](https://github.com/earendil-works/pi/issues/12758))
+- The `powershell` tool sets `POWERSHELL_TELEMETRY_OPTOUT=1` unless the environment already sets it: PowerShell 7 (`pwsh`) skips its startup telemetry, which saves ~25 ms of the ~330 ms each `pwsh` command takes to start
+- Extension and resource paths (settings, `--extension`, package manifests) no longer have their Unicode spaces replaced with ASCII spaces, so `my　extension.ts` (U+3000) loads; leading and trailing whitespace is still trimmed as before. The `normalizeUnicodeSpaces` option of the internal path helpers is removed
+- The `read` tool names the file in an image result (`Read image file shots/a.png [image/png]` instead of `Read image file [image/png]`), so after several image reads the model can tell which image came from which file
+- While `codemode` is active, the model's direct call of a tool only scripts reach (an MCP tool behind code mode, a `codemode` or `deferred` tool not loaded) fails with "Tool X is not available as a direct tool call: call it from a codemode script, as `await tools.X(args)`" instead of "Tool X not found"
+- The `codemode` tool's description says scripts have no Node or browser APIs (`process`, `require`, `fs`, `fetch`, timers), so models stop calling them in scripts
+- The Google AI Ultra plan's default model is Gemini Helium (`gemini-helium`), was Gemini 4 Hydrogen
+- When you use Radius, Pi now defaults to the model Radius recommends for your account. An explicit selection, a resumed session’s model, or a saved preference takes precedence
+- The OAuth sign-in landing page follows the system's light or dark appearance (was dark only)
+
+### Fixed
+
 - Fixed the thinking level selectors showing token budgets (`high` as ~16k tokens, `xhigh` as ~32k) that most models do not use: adaptive Claude, GPT-5 and Gemini 3 models take an effort level, and budget-based models send 16k tokens for `xhigh` too. The selectors now describe the levels without token counts
 - Fixed the chat giving no sign that earlier messages are gone after a compaction while the session is open: the redrawn chat started at the first kept message, with the summary further down. The top of the chat now shows a box saying the earlier messages were compacted into the summary below and that `/tree` shows the full history. A reopened session already starts with the summary and shows no box
 - Fixed the `powershell` and `bash` tools on Windows looking their shell up before every command, which started `where.exe` (and for Git outside `Program Files` also `git var`) and blocked pi for ~100 to 250 ms each time: they keep the shell found, including a Store (MSIX) `pwsh.exe`, and look again only once its file is gone (a `pwsh` command took ~456 ms, now ~331 ms). Linux and macOS are unchanged
@@ -346,16 +377,21 @@
 - Fixed `models.json` override `headers` losing to a header of the same name on an extension's model definition, although override metadata wins; override headers now apply last
 - Fixed a `models.json` or extension chat model on llama.cpp's API going to pi's generic client, without llama.cpp's own request handling, until llama.cpp had listed its first model; and requests on an API switching clients when a catalog refresh removed the provider's last model on it. Providers now list the APIs they implement (`Provider.chatApis`, `classifierApis`, `imageApis`), and pi routes by that list as well as by the provider's models
 - Fixed a decision model with an API its provider does not implement being sent to the provider's classifier anyway (on llama.cpp, a misspelled API ran `llama-cpp-classify`): it now fails with "has no classifier implementation"
-- Fixed `Ctrl+G` in fullscreen mode showing only the first line of the conversation while the external editor is open. Pi now shows the full transcript and reuses it on subsequent launches and normal exit.
+- Fixed `Ctrl+G` in fullscreen mode leaving only the first line of the conversation visible while the external editor is open. It now clears terminal scrollback and prints the full transcript
 - Fixed Gemini Helium (`gemini-helium`), `gemini-pro-latest` and other Gemini models whose IDs have no version getting a token budget instead of a thinking level, no tool call IDs and no strict tools on the `google` and `google-vertex` providers. For such models in `models.json`, set `compat.thinkingConfig`, `compat.requiresToolCallId` and `compat.supportsStrictMode`
 - Fixed `gemini-flash-latest` offering the `minimal` thinking level, which Google rejects, and `gemini-flash-latest` and `gemini-flash-lite-latest` showing wrong prices
 - Fixed a bug where signing in to one provider or refreshing its catalog could make the model selector show models your account couldn’t use on another provider
 - Fixed a bug where cancelling a provider’s catalog refresh could leave removed models in the selector or cause Pi to use outdated model settings
-
-### Removed
-
-- Removed the `discover_tools` builtin, its `instructionGroupsExtension` export and the `pi.refreshTools()` extension method. Extensions keep optional tools out of the prompt with `exposure: "deferred"`, and `tool_search` loads them on demand. On resume, a tool that discovery hid before it was ever declared comes back like a newly registered tool.
-- Removed the fork's temporary passive cache tracing: `PI_CACHE_TRACE_DIR` and `PI_CACHE_TRACE_SESSION_ID` no longer record anything, SDK sessions no longer attach trace provenance to requests, and `scripts/cache-trace-report.mjs` and the cache-tracing guide are gone. Cache warming and cache statistics are unchanged.
+- Fixed Claude Opus 5.6 and Sonnet 5.6 rejecting a whole request when a tool's schema has a keyword outside JSON Schema (such as OpenAPI's `nullable`), and their `schema_enforcement_failed` stop reason failing with "Unhandled stop reason": such tools are sent non-strict and the request is retried
+- Fixed Radius credentials being sent to a gateway other than the one that issued them (after `PI_RADIUS_GATEWAY` changed, for example), and a cached Radius catalog of another gateway being restored: such credentials now ask you to sign in to Radius again, and such catalogs are fetched again
+- Fixed checking a provider's auth (for the model list, for example) being able to refresh an expired OAuth token ([#11692](https://github.com/earendil-works/pi/issues/11692))
+- Fixed accepting an autocomplete item while its list was stale (a key typed before the refreshed list arrived) replacing the wrong range of text ([#12758](https://github.com/earendil-works/pi/issues/12758))
+- Fixed long transcripts pinning a core while a message streams: content frames are now spaced by their recent cost, so rendering takes at most about half a core ([#7730](https://github.com/earendil-works/pi/issues/7730), [#9549](https://github.com/earendil-works/pi/issues/9549), [#13053](https://github.com/earendil-works/pi/pull/13053))
+- Fixed slow cursor movement and typing in the editor with a long prompt: in a 1,000-line prompt Up takes 0.5 ms instead of 365 ms and typing 0.8 ms instead of 92 ms ([#8029](https://github.com/earendil-works/pi/issues/8029), [#13054](https://github.com/earendil-works/pi/pull/13054))
+- Fixed the editor's undo history growing without bound when typing into a large prompt: it keeps the last 1,000 steps ([#13059](https://github.com/earendil-works/pi/pull/13059))
+- Fixed fullscreen copying the whole transcript twice on every streaming frame ([#13064](https://github.com/earendil-works/pi/pull/13064))
+- Fixed fuzzy model search ranking the wrong model for a model word followed by its version: `opus55` found Claude Sonnet 5.5 before Claude Opus 5.5
+- Fixed fullscreen losing the scroll position when the terminal width changes ([#13255](https://github.com/earendil-works/pi/issues/13255))
 
 ## [1.10.0] - 2026-12-11
 

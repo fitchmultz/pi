@@ -24,6 +24,7 @@ function selectionRow(attention: SelectionRow["attention"], answered: number, re
 		touchedAt: answeredAt,
 		attention,
 		summary: { run: "idle", busy: 0, answeredAt, main: ROOT_MAIN },
+		kinds: [],
 		marks: read === undefined ? {} : { [ReadAt.name]: read },
 		g: "",
 		m1: false,
@@ -39,7 +40,8 @@ function selectionRow(attention: SelectionRow["attention"], answered: number, re
 /** The same session as a level's child: its presence, present. */
 function childPresence(row: SelectionRow): Extract<ChildPresence, { kind: "present" }> {
 	const { touchedAt, attention, summary, marks } = row;
-	return { kind: "present", touchedAt, attention, summary, access: { private: false, count: 0, elevated: 0 }, marks };
+	const access = { private: false, count: 0, elevated: 0 };
+	return { kind: "present", touchedAt, attention, summary, access, kinds: [], marks };
 }
 
 describe("a session row's status", () => {
