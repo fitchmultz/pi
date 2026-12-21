@@ -1821,8 +1821,9 @@ pi.sendUserMessage("/review src/index.ts", { expandPromptTemplates: true });
   - `"steer"` - [Redirects the active response](usage.md#change-direction) when supported, or queues the message for after the current tool calls
   - `"followUp"` - Waits for agent to finish all tools
 - `expandPromptTemplates` - Dispatch extension commands and expand skill commands and prompt templates. Defaults to `false`.
+- `onResult` (Fitch Pi) - Called once when Pi knows how the input was dispatched, without waiting for a model response. `"started"` means Pi started a run; `"queued"` means Pi accepted the input into a queue, including during compaction. Neither guarantees completion. `"handled"` means an input handler or command took over, so model input is unconfirmed. `"rejected"` means Pi did not submit the input. Pi still reports extension errors.
 
-When not streaming, the message is sent immediately and triggers a new turn. When streaming without `deliverAs`, the message is rejected and Pi reports an extension error.
+`pi.sendUserMessage()` returns `void`. When streaming without `deliverAs`, the message is rejected and Pi reports an extension error. Sends from `agent_settled` are dispatched after the handlers finish, so do not wait for `onResult` inside the handler. A host without callback support can still accept the message. If no result arrives, treat submission as unknown and do not resend automatically.
 
 See [send-user-message.ts](../examples/extensions/send-user-message.ts) for a complete example.
 

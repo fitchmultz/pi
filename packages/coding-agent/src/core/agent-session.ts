@@ -131,6 +131,7 @@ import {
 	type MessageUpdateEvent,
 	type RegisteredTool,
 	type ReplacedSessionContext,
+	type SendUserMessageHandler,
 	type SessionBeforeCompactResult,
 	type SessionBeforeTreeResult,
 	type SessionBoundaryDraft,
@@ -447,9 +448,11 @@ export interface PromptOptions extends PromptAttachments {
 	streamingBehavior?: "steer" | "followUp";
 	/** Source of input for extension input event handlers. Defaults to "interactive". */
 	source?: InputSource;
-	/** Internal hook used by RPC mode to observe how an accepted prompt was dispatched. Not called if the prompt is rejected. */
+	/** Internal hook for RPC and extension sends. Not called if the prompt is rejected. */
 	preflightResult?: (disposition: PromptDisposition) => void;
 }
+
+type DispatchPromptOptions = PromptOptions & { preflightRejected?: () => void };
 
 /** Options for model/thinking mutations. */
 export interface ModelMutationOptions {
@@ -685,7 +688,7 @@ export class AgentSession {
 	private _lastAssistantMessage: AssistantMessage | undefined;
 	private _lastActivityOutcome: AgentActivityOutcome = "completed";
 	private _isEmittingAgentSettled = false;
-	private readonly _deferredSettledActions: Array<() => Promise<void>> = [];
+	private readonly _deferredSettledActions: Array<{ action: () => Promise<void>; onError?: () => void }> = [];
 	private readonly _settledBatches = new Set<{ remaining: number }>();
 
 	private _resourceLoader: ResourceLoader;
@@ -2302,12 +2305,17 @@ export class AgentSession {
 		}
 	}
 
-	private _emitQueueUpdate(): void {
-		this._emit({
-			type: "queue_update",
-			steering: this.getSteeringMessages(),
-			followUp: this.getFollowUpMessages(),
-		});
+	private _emitQueueUpdate(preflightResult?: PromptOptions["preflightResult"]): void {
+		try {
+			this._emit({
+				type: "queue_update",
+				steering: this.getSteeringMessages(),
+				followUp: this.getFollowUpMessages(),
+			});
+		} finally {
+			// The queue already owns this input, even if a notification listener throws.
+			preflightResult?.("queued");
+		}
 	}
 
 	private async _emitSessionCompact(
@@ -2372,7 +2380,7 @@ export class AgentSession {
 			const batch = { remaining: deferred.length };
 			this._settledBatches.add(batch);
 			try {
-				for (const action of deferred) {
+				for (const { action, onError } of deferred) {
 					// An accepted wake belongs to this session, not its extension generation. Keep
 					// it pending through reload so the incoming runner cannot replay it too.
 					// A run started by the incoming startup hook must not wait on its own caller.
@@ -2385,6 +2393,7 @@ export class AgentSession {
 						this.workingSessionGate.admitTurn(this._extensionRunner);
 						await action();
 					} catch (err) {
+						onError?.();
 						this._extensionRunner.emitError({
 							extensionPath: "<runtime>",
 							event: "agent_settled",
@@ -4005,11 +4014,11 @@ export class AgentSession {
 		return this.workingSessionGate.run(() => this._prompt(text, options));
 	}
 
-	private async _prompt(text: string, options?: PromptOptions, signal?: AbortSignal): Promise<void> {
+	private async _prompt(text: string, options?: DispatchPromptOptions, signal?: AbortSignal): Promise<void> {
 		if (signal?.aborted) return;
 		const runner = this._extensionRunner;
 		if (this._isEmittingAgentSettled) {
-			this._deferTurn(runner, () => this.prompt(text, options));
+			this._deferTurn(runner, () => this.prompt(text, options), options?.preflightRejected);
 			return;
 		}
 		const expandPromptTemplates = options?.expandPromptTemplates ?? true;
@@ -4074,9 +4083,9 @@ export class AgentSession {
 		);
 	}
 
-	private _deferTurn(runner: ExtensionRunner, action: () => Promise<void>): void {
+	private _deferTurn(runner: ExtensionRunner, action: () => Promise<void>, onError?: () => void): void {
 		if (!runner.isDrainingSettledHandler) this.workingSessionGate.admitTurn(runner);
-		this._deferredSettledActions.push(action);
+		this._deferredSettledActions.push({ action, onError });
 	}
 
 	/**
@@ -4170,8 +4179,7 @@ export class AgentSession {
 				"Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.",
 			);
 		}
-		await this._queueUserMessage(runner, options.streamingBehavior, prompt);
-		options.preflightResult?.("queued");
+		await this._queueUserMessage(runner, options.streamingBehavior, prompt, options.preflightResult);
 	}
 
 	/**
@@ -4292,6 +4300,7 @@ export class AgentSession {
 		runner: ExtensionRunner,
 		behavior: "steer" | "followUp",
 		{ text, attachments = [] }: PreparedPrompt,
+		preflightResult?: PromptOptions["preflightResult"],
 	): Promise<void> {
 		this.workingSessionGate.admitTurn(runner);
 		const queue = behavior === "steer" ? this._steeringMessages : this._followUpMessages;
@@ -4303,18 +4312,17 @@ export class AgentSession {
 		queue.set(message, text);
 		this._trackQueuedImages(message);
 		this.agent[behavior](message);
-		this._emitQueueUpdate();
+		this._emitQueueUpdate(preflightResult);
 	}
 
 	/**
 	 * Hold a prompt submitted with `streamingBehavior` while manual compaction is running
 	 * so it runs automatically once compaction completes.
 	 */
-	private _queueCompactionPrompt(text: string, options: PromptOptions, behavior: "steer" | "followUp"): void {
-		const { preflightResult, ...restOptions } = options;
+	private _queueCompactionPrompt(text: string, options: DispatchPromptOptions, behavior: "steer" | "followUp"): void {
+		const { preflightResult, preflightRejected: _reject, ...restOptions } = options;
 		this._compactionPrompts.push({ text, options: restOptions, behavior });
-		this._emitQueueUpdate();
-		preflightResult?.("queued");
+		this._emitQueueUpdate(preflightResult);
 	}
 
 	/**
@@ -4561,13 +4569,21 @@ export class AgentSession {
 		content: string | InputContent[],
 		options?: { deliverAs?: "steer" | "followUp"; expandPromptTemplates?: boolean },
 	): Promise<void> {
+		await this._sendUserMessage(content, options);
+	}
+
+	private async _sendUserMessage(...[content, options]: Parameters<SendUserMessageHandler>): Promise<void> {
 		const attachments = typeof content === "string" ? undefined : content.filter((part) => part.type !== "text");
-		await this.prompt(contentText(content), {
+		const onResult = options?.onResult;
+		const prompt: DispatchPromptOptions = {
 			expandPromptTemplates: options?.expandPromptTemplates ?? false,
 			streamingBehavior: options?.deliverAs,
 			attachments: attachments?.length ? attachments : undefined,
 			source: "extension",
-		});
+			preflightResult: onResult,
+			preflightRejected: onResult && (() => onResult("rejected")),
+		};
+		await this.prompt(contentText(content), prompt);
 	}
 
 	/** Clear both queues and return the prompt text. Editing clears only user prompts, leaving notifications queued. */
@@ -5919,7 +5935,8 @@ export class AgentSession {
 					});
 				},
 				sendUserMessage: (content, options) => {
-					this.sendUserMessage(content, options).catch((err) => {
+					this._sendUserMessage(content, options).catch((err) => {
+						options?.onResult?.("rejected");
 						runner.emitError({
 							extensionPath: "<runtime>",
 							event: "send_user_message",

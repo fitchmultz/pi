@@ -93,6 +93,146 @@ describe("AgentSession queue characterization", () => {
 		expect(harness.session.messages).toEqual([]);
 	});
 
+	it("reports a started extension prompt before the provider responds and isolates observer errors", async () => {
+		let api!: ExtensionAPI;
+		const harness = await createHarness({
+			extensionFactories: [
+				(pi) => {
+					api = pi;
+				},
+			],
+		});
+		harnesses.push(harness);
+		const events: string[] = [];
+		const observed = Promise.withResolvers<void>();
+		harness.session.extensionRunner.onError(({ error }) => events.push(error));
+		harness.setResponses([
+			() => {
+				events.push("provider");
+				return fauxAssistantMessage("done");
+			},
+		]);
+		const result = api.sendUserMessage("start", {
+			onResult: (value) => {
+				events.push(value);
+				observed.resolve();
+				throw new Error("observer failed");
+			},
+		});
+		expect(result).toBeUndefined();
+		await observed.promise;
+		await harness.session.waitForIdle();
+		expect(events[0]).toBe("started");
+		expect(events).toContain("observer failed");
+		expect(events).toContain("provider");
+		expect(getAssistantTexts(harness)).toEqual(["done"]);
+	});
+
+	it("distinguishes handled input from a rejected extension prompt and still reports the error", async () => {
+		let api!: ExtensionAPI;
+		const harness = await createHarness({
+			withConfiguredAuth: false,
+			extensionFactories: [
+				(pi) => {
+					api = pi;
+					pi.on("input", ({ text }) => (text === "consume" ? { action: "handled" } : { action: "continue" }));
+				},
+			],
+		});
+		harnesses.push(harness);
+		const errors: string[] = [];
+		harness.session.extensionRunner.onError(({ event }) => errors.push(event));
+		const send = (text: string) => new Promise<string>((onResult) => api.sendUserMessage(text, { onResult }));
+		expect(await send("consume")).toBe("handled");
+		expect(await send("no auth")).toBe("rejected");
+		expect(errors).toEqual(["send_user_message"]);
+		expect(getUserTexts(harness)).toEqual([]);
+	});
+
+	it("reports a compaction queue receipt once even when the later dispatch is handled", async () => {
+		const events: string[] = [];
+		const harness = await createHarness({
+			settings: { compaction: { keepRecentTokens: 1 } },
+			extensionFactories: [
+				(pi) => {
+					pi.on("session_before_compact", ({ preparation }) => {
+						pi.sendUserMessage("queued", { deliverAs: "followUp", onResult: (value) => events.push(value) });
+						return {
+							compaction: {
+								summary: "summary",
+								firstKeptEntryId: preparation.firstKeptEntryId,
+								tokensBefore: preparation.tokensBefore,
+								details: {},
+							},
+						};
+					});
+					pi.on("input", ({ source }) => {
+						if (source === "extension") {
+							events.push("dispatch");
+							return { action: "handled" };
+						}
+					});
+				},
+			],
+		});
+		harnesses.push(harness);
+		harness.setResponses([fauxAssistantMessage("one"), fauxAssistantMessage("two")]);
+		await harness.session.prompt("first");
+		await harness.session.prompt("second");
+		await harness.session.compact();
+		await harness.session.waitForIdle();
+		expect(events).toEqual(["queued", "dispatch"]);
+	});
+
+	it("reports deferred submissions at dispatch, including a rejection after settlement", async () => {
+		const results: string[] = [];
+		let sent = false;
+		const harness = await createHarness({
+			extensionFactories: [
+				(pi) => {
+					pi.on("agent_settled", () => {
+						if (sent) return;
+						sent = true;
+						pi.sendUserMessage("next", { onResult: (value) => results.push(value) });
+						pi.sendUserMessage("last", { onResult: (value) => results.push(value) });
+					});
+					pi.on("input", ({ text }) => {
+						if (text === "last") harness.session.workingSessionGate.closeTurnAdmission();
+					});
+				},
+			],
+		});
+		harnesses.push(harness);
+		harness.setResponses([fauxAssistantMessage("first"), fauxAssistantMessage("second")]);
+		await harness.session.prompt("start");
+		expect(getUserTexts(harness)).toEqual(["start", "next"]);
+		expect(results).toEqual(["started", "rejected"]);
+	});
+
+	it("reports queued once during preparation even if a queue listener fails after submission", async () => {
+		const results: string[] = [];
+		const errors: string[] = [];
+		const harness = await createHarness({
+			extensionFactories: [
+				(pi) => {
+					pi.on("before_agent_start", () => {
+						pi.sendUserMessage("steer", { deliverAs: "steer", onResult: (value) => results.push(value) });
+					});
+				},
+			],
+		});
+		harnesses.push(harness);
+		harness.session.extensionRunner.onError(({ error }) => errors.push(error));
+		harness.session.subscribe((event) => {
+			if (event.type === "queue_update" && event.steering.length) throw new Error("queue listener failed");
+		});
+		harness.setResponses([fauxAssistantMessage("reply")]);
+		await harness.session.prompt("start");
+		expect(getUserTexts(harness)).toEqual(["start", "steer"]);
+		expect(errors).toEqual(["queue listener failed"]);
+		expect(results).toEqual(["queued"]);
+	});
+
 	it("delivers extension-origin steering messages before the next LLM call", async () => {
 		let extensionApi: ExtensionAPI | undefined;
 		const waiting = await createWaitingHarness({
@@ -116,14 +256,14 @@ describe("AgentSession queue characterization", () => {
 		]);
 
 		await waitForToolStart;
-		await new Promise((resolve) => setTimeout(resolve, 0));
-
-		extensionApi?.sendUserMessage("steer now", { deliverAs: "steer" });
+		const results: string[] = [];
+		extensionApi?.sendUserMessage("steer now", { deliverAs: "steer", onResult: (value) => results.push(value) });
 		releaseToolExecution();
 		await promptPromise;
 
 		expect(getUserTexts(harness)).toEqual(["start", "steer now"]);
 		expect(getAssistantTexts(harness)).toContain("saw steer");
+		expect(results).toEqual(["queued"]);
 	});
 
 	it("delivers follow-up messages only after the current run finishes", async () => {
