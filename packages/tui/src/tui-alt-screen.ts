@@ -2025,7 +2025,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 				const result = overlay.result ?? (overlay.hit ? undefined : this.dispatchMouseToLayout(clickEvent));
 				if (result) {
 					const render = this.applyMouseDispatchResult(clickEvent, result);
-					this.clearTextSelection();
+					// A click consumed by a control must not start a double-click word selection.
+					this.resetTextSelection();
 					if (render) this.requestRender();
 					return;
 				}

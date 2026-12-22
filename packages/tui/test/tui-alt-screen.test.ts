@@ -3568,7 +3568,7 @@ describe("TuiAltScreen", () => {
 		tui.stop();
 	});
 
-	it("dispatches clicks to nested mouse regions without breaking drag selection", async () => {
+	it("dispatches repeated clicks to nested mouse regions without copying text or breaking drag selection", async () => {
 		const terminal = new RecordingTerminal(20, 2);
 		const tui = new TuiAltScreen(terminal);
 		let clicks = 0;
@@ -3584,14 +3584,17 @@ describe("TuiAltScreen", () => {
 
 		terminal.sendInput("\x1b[<0;2;1M");
 		terminal.sendInput("\x1b[<0;2;1m");
+		terminal.sendInput("\x1b[<0;2;1M");
+		terminal.sendInput("\x1b[<0;2;1m");
 		await terminal.waitForRender(tui);
-		assert.strictEqual(clicks, 1);
+		assert.strictEqual(clicks, 2);
+		assert.ok(terminal.events.every((event) => event.type !== "write" || !event.data.includes("\x1b]52;c;")));
 
 		terminal.sendInput("\x1b[<0;1;1M");
 		terminal.sendInput("\x1b[<32;4;2M");
 		terminal.sendInput("\x1b[<0;4;2m");
 		await terminal.waitForRender(tui);
-		assert.strictEqual(clicks, 1);
+		assert.strictEqual(clicks, 2);
 		assert.ok(terminal.events.some((event) => event.type === "write" && event.data.includes("\x1b]52;c;")));
 		tui.stop();
 	});

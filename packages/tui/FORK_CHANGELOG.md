@@ -4,6 +4,7 @@
 
 ### Added
 
+- `ScrollView.holdPosition()` keeps the current top row when expanding content, without disabling follow-end if the content still fits.
 - `Editor.atomicMarkers` lets hosts mark text such as `[image #1]` for editing as a single unit. Undo restores removed markers, and `onSubmit` receives the configured markers alongside the text.
 - Added `TuiAltScreen.getCompletedSelectionText(view)` for source text captured on release and `Editor.insertTextAt()` for undoable draft edits that preserve pastes and optionally place the cursor.
 - Added `TerminalCapabilities.inlineUrls` to show Markdown destinations alongside linked labels and leave fullscreen link activation to the terminal.
@@ -33,6 +34,7 @@
 
 ### Fixed
 
+- Repeated clicks on a fullscreen control that handles clicks but not presses no longer select and copy its label.
 - Fixed fullscreen scroll anchoring and `TuiMainScreen.restorePrintedTranscript()` across terminal width changes by propagating per-child line boundaries through unpadded `Box` wrappers (`RENDERED_CHILD_LINES`), and prevented unread `fd` `stderr` output from stalling `@` file autocomplete.
 - Stopped idle tmux client polling when only cached offscreen uploads remain. Returning to an image rechecks the attached clients.
 - Fixed tmux image capability detection latching SIXEL from unrelated or previously attached clients (causing `SIXEL IMAGE (WxH)+++...` fallback grids in Ghostty): probe the pane's own session clients via `tmux list-clients`, recognize Kitty-placeholder-capable outer clients even when outer terminal environment variables are absent, require all attached display clients to advertise `sixel` before selecting SIXEL, re-probe capabilities dynamically on focus-in, resize, and client changes, and invalidate cached image render state on protocol changes.

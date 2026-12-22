@@ -93,6 +93,11 @@ export class ScrollView extends Container {
 		return this.followingEnd;
 	}
 
+	/** Keep the current top on the next layout. Unlike disableFollow, resume following if still at the end. */
+	holdPosition(): void {
+		this.followingEnd = false;
+	}
+
 	get viewportHeight(): number {
 		return this.currentViewportHeight;
 	}

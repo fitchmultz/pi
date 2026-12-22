@@ -999,7 +999,7 @@ describe("fullscreen progressive transcript hydration", () => {
 		expect(switched.chatText()).toContain("Prompt marker 001");
 	});
 
-	function buildToolLoop(cwd: string): string {
+	function buildToolLoop(cwd: string, rounds = 120): string {
 		const sm = SessionManager.create(cwd);
 		sm.appendMessage({ role: "user", content: "Earlier prompt", timestamp: 1 });
 		sm.appendMessage(fauxAssistantMessage("Earlier reply"));
@@ -1010,9 +1010,9 @@ describe("fullscreen progressive transcript hydration", () => {
 		});
 		// A skill invocation without a user message has no prompt marker.
 		sm.appendMessage({ role: "user", content: '<skill name="test" location="test">\nbody\n</skill>', timestamp: 2 });
-		// Create 120 tool rounds in a single user turn (> 250 entries, > 64-entry lookback),
+		// By default, create 120 tool rounds in a single user turn (> 250 entries, > 64-entry lookback),
 		// with a custom entry recorded between each assistant toolCall and its toolResult.
-		for (let round = 1; round <= 120; round++) {
+		for (let round = 1; round <= rounds; round++) {
 			const callId = `call_${round}`;
 			sm.appendMessage({
 				...fauxAssistantMessage([fauxToolCall("bash", { command: `echo round-${round}` }, { id: callId })], {
@@ -1278,6 +1278,54 @@ describe("fullscreen progressive transcript hydration", () => {
 			await run;
 		}
 	});
+
+	test.each(["following", "last row", "scrolled", "fits"])(
+		"PIF-423 keeps a clicked Activity heading in place (%s)",
+		async (state) => {
+			const seed = await harnessWith();
+			const file = buildToolLoop(seed.tempDir, state === "fits" ? 1 : 120);
+			if (state !== "last row") {
+				SessionManager.open(file).appendMessage(fauxAssistantMessage("Final reply\nMore detail\nConclusion"));
+			}
+			const { terminal, internals, viewportText } = await openInteractiveSession(file, "fullscreen", [], {
+				compactView: true,
+				height: state === "fits" ? 40 : 20,
+			});
+			const { renderer, transcriptScrollView, chatContainer } = internals;
+			// Mount the whole turn before returning to live output.
+			terminal.sendInput(SCROLL_TO_TOP);
+			await terminal.waitForRender(renderer);
+			terminal.sendInput(SCROLL_TO_BOTTOM);
+			await terminal.waitForRender(renderer);
+			if (state === "scrolled") {
+				terminal.sendInput("\x1b[<64;4;5M");
+				await terminal.waitForRender(renderer);
+			}
+			const top = transcriptScrollView.scrollTop;
+			expect(transcriptScrollView.isFollowingEnd).toBe(state !== "scrolled");
+			const heading = locate(terminal, "▸ Activity");
+			// Click inside the word: the one-cell arrow cannot expose accidental double-click selection.
+			const target = locate(terminal, "ctivity");
+			const click = async () => {
+				terminal.sendInput(`\x1b[<0;${target}M`);
+				terminal.sendInput(`\x1b[<0;${target}m`);
+				await terminal.waitForRender(renderer);
+			};
+			const render = vi.spyOn(chatContainer, "render");
+			const layout = vi.spyOn(transcriptScrollView, "updateLayout");
+			await click();
+			expect(transcriptScrollView.scrollTop).toBe(top);
+			expect(locate(terminal, "▾ Activity")).toBe(heading);
+			if (state !== "last row") expect(viewportText()).toContain("round-1");
+			expect(transcriptScrollView.isFollowingEnd).toBe(state === "fits");
+			expect(render).toHaveBeenCalledTimes(1);
+			expect(layout).toHaveBeenCalledTimes(1);
+			await click();
+			expect(locate(terminal, "▸ Activity")).toBe(heading);
+			if (state !== "last row") expect(viewportText()).toContain("Final reply");
+			expect(transcriptScrollView.isFollowingEnd).toBe(state !== "scrolled");
+		},
+	);
 
 	test("limits collapsed Activity backfill to a page and loads the turn in one prompt jump", async () => {
 		const seed = await harnessWith();
