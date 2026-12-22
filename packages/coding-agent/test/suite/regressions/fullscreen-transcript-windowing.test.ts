@@ -1304,9 +1304,11 @@ describe("fullscreen progressive transcript hydration", () => {
 			const top = transcriptScrollView.scrollTop;
 			expect(transcriptScrollView.isFollowingEnd).toBe(state !== "scrolled");
 			const heading = locate(terminal, "▸ Activity");
+			// Click inside the word: the one-cell arrow cannot expose accidental double-click selection.
+			const target = locate(terminal, "ctivity");
 			const click = async () => {
-				terminal.sendInput(`\x1b[<0;${heading}M`);
-				terminal.sendInput(`\x1b[<0;${heading}m`);
+				terminal.sendInput(`\x1b[<0;${target}M`);
+				terminal.sendInput(`\x1b[<0;${target}m`);
 				await terminal.waitForRender(renderer);
 			};
 			const render = vi.spyOn(chatContainer, "render");

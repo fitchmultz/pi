@@ -140,7 +140,7 @@
 
 ### Fixed
 
-- In fullscreen compact view, opening an Activity keeps its heading under the pointer instead of jumping to the last tool call. Closing it resumes following live output if you’re back at the bottom.
+- In fullscreen compact view, opening an Activity keeps its heading under the pointer instead of jumping to the last tool call. A quick second click closes it instead of selecting the label. Closing it resumes following live output if you’re back at the bottom.
 - Isolated staged `/reload` resource loaders from active session listeners until activation succeeds, awaited async `AgentSession.dispose()` and `ModelRuntime.dispose()` in `AgentSessionRuntime`, serialized concurrent SettingsManager `reload()` and `flush()` calls across global and project settings, anchored `ChatContainer` message boundaries across terminal resizes and `Ctrl+G` external-editor transcripts, and surfaced actionable `pi-codemode` worker crashes instead of retrying deterministic startup errors.
 - `/resume`, `/clone` and `/fork` now use the destination branch’s model and thinking level instead of reapplying CLI launch flags.
 - `grep` and `find` honor `.gitignore` outside Git repositories and stop applying parent rules inside nested repositories.
