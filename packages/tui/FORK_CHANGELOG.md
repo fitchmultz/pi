@@ -4,6 +4,7 @@
 
 ### Added
 
+- `ScrollView.holdPosition()` keeps the current top row when expanding content, without disabling follow-end if the content still fits.
 - `Editor.atomicMarkers` lets hosts mark text such as `[image #1]` for editing as a single unit. Undo restores removed markers, and `onSubmit` receives the configured markers alongside the text.
 - Added `TuiAltScreen.getCompletedSelectionText(view)` for source text captured on release and `Editor.insertTextAt()` for undoable draft edits that preserve pastes and optionally place the cursor.
 - Added `TerminalCapabilities.inlineUrls` to show Markdown destinations alongside linked labels and leave fullscreen link activation to the terminal.

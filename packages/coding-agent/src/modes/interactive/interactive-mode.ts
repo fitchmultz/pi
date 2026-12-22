@@ -1507,6 +1507,7 @@ export class InteractiveMode {
 			onBeforeScrollToStart: () => this.ensureFullTranscriptMounted(),
 		});
 		this.transcriptScrollView = viewport.transcript;
+		this.chatContainer.onActivityExpand = () => viewport.transcript.holdPosition();
 		this.fullscreenLayoutRoot = viewport.root;
 		this.mountInteractiveTui(this.renderer, [
 			this.documentContainer,

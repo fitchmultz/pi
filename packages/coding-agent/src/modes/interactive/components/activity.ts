@@ -32,14 +32,16 @@ class Activity extends Container {
 	private readonly calls: (ToolExecutionComponent | BashExecutionComponent)[] = [];
 	private readonly statuses: ReturnType<BashExecutionComponent["getActivityStatus"]>[] = [];
 	private readonly heading = new Text("", 0, 0);
-	private readonly toggle = new MouseRegion(this.heading, (event) => {
-		if (event.type !== "click" || event.button !== "left") return undefined;
-		this.setExpanded(!this.expanded);
-		return { handled: true };
-	});
+	private readonly toggle: MouseRegion;
 
-	constructor(expanded: boolean) {
+	constructor(expanded: boolean, onExpand?: () => void) {
 		super();
+		this.toggle = new MouseRegion(this.heading, (event) => {
+			if (event.type !== "click" || event.button !== "left") return undefined;
+			if (!this.expanded) onExpand?.();
+			this.setExpanded(!this.expanded);
+			return { handled: true };
+		});
 		this.setExpanded(expanded);
 	}
 
@@ -122,6 +124,8 @@ class ChatPresentation extends Box {
 
 /** Group presentation only: transcript children stay available for insertion and live updates. */
 export class ChatContainer extends Container {
+	/** Called only when opening an Activity by clicking its heading. */
+	onActivityExpand?: () => void;
 	/** Backfill sparse history during its first fullscreen layout, before the viewport is painted. */
 	fillFirstPage?: (rows: number) => boolean;
 	/** Only fullscreen, following the tail without an active selection or search. */
@@ -303,7 +307,9 @@ export class ChatContainer extends Container {
 				child instanceof CompactionSummaryMessageComponent
 			) {
 				if (!group) {
-					group = this.groups.get(child) ?? new Activity(this.expanded || this.compactView === "hybrid");
+					group =
+						this.groups.get(child) ??
+						new Activity(this.expanded || this.compactView === "hybrid", this.onActivityExpand);
 					group.rebuild();
 					groups.set(child, group);
 					children.push(group);
