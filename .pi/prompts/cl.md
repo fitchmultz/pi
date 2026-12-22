@@ -1,7 +1,7 @@
 ---
 description: Audit changelog entries before release
 ---
-Audit changelog entries for all commits since the last release.
+Audit upstream changelog entries for all commits since the last release. Exclude fork-only changes: those belong in each affected package’s `FORK_CHANGELOG.md` per the [changelog rules](../../AGENTS.md#changelog).
 
 ## Process
 

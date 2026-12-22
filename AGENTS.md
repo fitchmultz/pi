@@ -125,7 +125,12 @@ For testing pi's interactive mode, load and follow [.pi/skills/interactive-testi
 
 ## Changelog
 
-Contributors leave changelogs alone; authorized maintainers append under `## [Unreleased]` (`### Breaking Changes`, `### Added`, `### Changed`, `### Fixed`, `### Removed`) in `packages/*/CHANGELOG.md` for work targeting `main`, keeping released sections immutable and linking the target repo (`[#123](https://github.com/earendil-works/pi/issues/123)` or `by [@username](https://github.com/username)`).
+Contributors leave changelogs to authorized maintainers. For changes targeting `main`:
+
+- **Fitch Pi:** Use `packages/<name>/FORK_CHANGELOG.md` in each affected package. Start a new file with `# Fitch Pi changelog`. Also record user-facing `ai`, `agent` and `tui` changes in `packages/coding-agent/FORK_CHANGELOG.md` for startup and `/changelog`.
+- **Upstream:** Use `packages/<name>/CHANGELOG.md` for upstream work only. Keep released sections immutable and never send fork-only entries upstream.
+
+Append under `## [Unreleased]` in the appropriate subsection (`### Breaking Changes`, `### Added`, `### Changed`, `### Fixed`, `### Removed`). Link issues in the target repository (e.g. `[#123](https://github.com/fitchmultz/pi/issues/123)` for the fork) and credit contributors with `by [@username](https://github.com/username)`.
 
 ## Releasing
 

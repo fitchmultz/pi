@@ -74,7 +74,7 @@ Tests must catch credible failures or protect independently meaningful contracts
 
 For guidance-only or other docs-only changes, inspect the complete diff and validate affected links, commands and policy consistency; do not rebuild unchanged runtime code or add source-string tests. Required hooks, CI checks and repository review rules still apply.
 
-Contributors must not edit `CHANGELOG.md`. Authorized maintainers follow the [changelog procedures in AGENTS.md](AGENTS.md#changelog).
+Contributors must not edit `CHANGELOG.md` or `FORK_CHANGELOG.md`. Authorized maintainers follow the [changelog procedures in AGENTS.md](AGENTS.md#changelog).
 
 If you are adding a new provider to `packages/ai`, follow the [provider checklist](.pi/skills/add-llm-provider.md), including its required test matrix.
 

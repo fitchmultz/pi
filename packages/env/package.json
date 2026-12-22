@@ -20,6 +20,7 @@
 		"docs",
 		"README.md",
 		"CHANGELOG.md",
+		"FORK_CHANGELOG.md",
 		"THIRD_PARTY_NOTICES.md"
 	],
 	"scripts": {

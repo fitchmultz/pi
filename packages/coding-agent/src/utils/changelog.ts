@@ -159,12 +159,12 @@ export function parseChangelog(changelogPath: string): ChangelogEntry[] {
 }
 
 /**
- * Get the fork's own entries. They stay under "## [Unreleased]" because the released sections mirror
- * upstream's, so parseChangelog never returns them. The section is headed as fork changes and its relative
- * links point at the fork repository, pinned to the installed commit. Returns undefined when it has no entries.
+ * Read the [Unreleased] section of FORK_CHANGELOG.md beside the package's CHANGELOG.md.
+ * Pin relative links to the installed fork commit. Return undefined when there are no fork entries.
  */
 export function getForkChangelog(changelogPath: string, commit: string): string | undefined {
-	const section = readSections(changelogPath).find(({ heading }) => /^##\s+\[Unreleased\]/.test(heading));
+	const forkPath = path.join(path.dirname(changelogPath), "FORK_CHANGELOG.md");
+	const section = readSections(forkPath).find(({ heading }) => /^##\s+\[Unreleased\]/.test(heading));
 	const entries = section?.text.slice(section.heading.length).trim();
 	if (!entries) {
 		return undefined;

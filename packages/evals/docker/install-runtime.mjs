@@ -45,7 +45,7 @@ for (const packageName of artifactNames) {
 	for (const entry of readdirSync(packageDirectory, { withFileTypes: true })) {
 		if (
 			(entry.isDirectory() && ["docs", "examples", "src", "test", "tests"].includes(entry.name)) ||
-			(entry.isFile() && /^(?:readme|changelog)(?:\..+)?$/i.test(entry.name))
+			(entry.isFile() && /^(?:readme|changelog|fork_changelog)(?:\..+)?$/i.test(entry.name))
 		) {
 			rmSync(join(packageDirectory, entry.name), { force: true, recursive: true });
 		}
