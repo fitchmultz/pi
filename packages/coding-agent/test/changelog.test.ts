@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -60,37 +60,39 @@ describe("normalizeChangelogLinks", () => {
 describe("getForkChangelog", () => {
 	const commit = "3c5823a7110f5ab73ae782aed162289eac7e3c89";
 	let tempDir: string;
-
-	function writeChangelog(lines: string[]): string {
-		const changelogPath = join(tempDir, "CHANGELOG.md");
-		writeFileSync(changelogPath, lines.join("\n"));
-		return changelogPath;
-	}
+	let changelogPath: string;
+	let forkPath: string;
 
 	beforeEach(() => {
 		tempDir = mkdtempSync(join(tmpdir(), "pi-fork-changelog-"));
+		changelogPath = join(tempDir, "CHANGELOG.md");
+		forkPath = join(tempDir, "FORK_CHANGELOG.md");
+		writeFileSync(changelogPath, "## [Unreleased]\n\n- Upstream only\n\n## [1.5.1]\n\n- Released change\n");
 	});
 
 	afterEach(() => {
 		rmSync(tempDir, { recursive: true, force: true });
 	});
 
-	test("returns the unreleased entries headed as fork changes, with relative links pinned to the fork commit", () => {
-		const changelogPath = writeChangelog([
-			"# Changelog",
-			"",
-			"## [Unreleased]",
-			"",
-			"### Added",
-			"",
-			"- Added managed restart. See [Restart](docs/restart.md#work-that-outlives-a-worker) ([#251](https://github.com/fitchmultz/pi/issues/251))",
-			"- Kept an upstream fix ([#11060](https://github.com/earendil-works/pi/issues/11060))",
-			"",
-			"## [1.5.1] - 2026-11-09",
-			"",
-			"- Released change. See [Settings](docs/settings.md)",
-			"",
-		]);
+	test("returns only the fork's unreleased entries, with relative links pinned to the fork commit", () => {
+		writeFileSync(
+			forkPath,
+			[
+				"# Fitch Pi changelog",
+				"",
+				"## [Unreleased]",
+				"",
+				"### Added",
+				"",
+				"- Added managed restart. See [Restart](docs/restart.md#work-that-outlives-a-worker) ([#251](https://github.com/fitchmultz/pi/issues/251))",
+				"- Kept an upstream fix ([#11060](https://github.com/earendil-works/pi/issues/11060))",
+				"",
+				"## [1.5.1] - 2026-11-09",
+				"",
+				"- Released change. See [Settings](docs/settings.md)",
+				"",
+			].join("\n"),
+		);
 
 		expect(getForkChangelog(changelogPath, commit)).toBe(
 			[
@@ -104,11 +106,17 @@ describe("getForkChangelog", () => {
 		);
 	});
 
-	test("returns undefined when the changelog has no unreleased entries", () => {
-		expect(
-			getForkChangelog(writeChangelog(["## [Unreleased]", "", "## [1.5.1]", "", "- Released change"]), commit),
-		).toBe(undefined);
-		expect(getForkChangelog(writeChangelog(["## [1.5.1]", "", "- Released change"]), commit)).toBe(undefined);
+	test("never falls back to upstream entries when the fork changelog is missing or unreadable", () => {
+		expect(getForkChangelog(changelogPath, commit)).toBeUndefined();
+		mkdirSync(forkPath);
+		expect(getForkChangelog(changelogPath, commit)).toBeUndefined();
+	});
+
+	test("returns undefined when the fork changelog has no unreleased entries", () => {
+		writeFileSync(forkPath, "## [Unreleased]\n\n## [1.5.1]\n\n- Released change");
+		expect(getForkChangelog(changelogPath, commit)).toBeUndefined();
+		writeFileSync(forkPath, "## [1.5.1]\n\n- Released change");
+		expect(getForkChangelog(changelogPath, commit)).toBeUndefined();
 	});
 });
 

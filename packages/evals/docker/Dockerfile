@@ -15,6 +15,7 @@ FROM builder AS without-docs-install
 RUN rm -rf \
     /opt/evaluator/install/node_modules/@earendil-works/pi-coding-agent/README.md \
     /opt/evaluator/install/node_modules/@earendil-works/pi-coding-agent/CHANGELOG.md \
+    /opt/evaluator/install/node_modules/@earendil-works/pi-coding-agent/FORK_CHANGELOG.md \
     /opt/evaluator/install/node_modules/@earendil-works/pi-coding-agent/docs \
     /opt/evaluator/install/node_modules/@earendil-works/pi-coding-agent/examples
 

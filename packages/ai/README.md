@@ -2168,7 +2168,7 @@ Update `packages/ai/README.md`:
 
 #### 8. Changelog
 
-Add an entry to `packages/ai/CHANGELOG.md` under `## [Unreleased]`:
+Contributors leave changelogs to authorized maintainers. For a fork provider, add an entry under `## [Unreleased]` in `packages/ai/FORK_CHANGELOG.md` and `packages/coding-agent/FORK_CHANGELOG.md`. For upstream work, use the corresponding `CHANGELOG.md` files. Example:
 
 ```markdown
 ### Added

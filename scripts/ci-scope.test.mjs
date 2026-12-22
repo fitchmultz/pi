@@ -203,6 +203,7 @@ test("marks pure documentation changes docsOnly=true while keeping workflow and 
 	f.write("docs/sdk.md", "updated docs\n");
 	f.write(".pi/notes/session.md", "note\n");
 	f.write("packages/coding-agent/CHANGELOG.md", "entry\n");
+	f.write("packages/coding-agent/FORK_CHANGELOG.md", "fork entry\n");
 	const docsHead = f.commit("docs only");
 	assertPlanned(f.invoke(["--event", "pull_request", "--base", f.base, "--head", docsHead]), []);
 

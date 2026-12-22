@@ -47,9 +47,9 @@ Self-update commands recognize the fork receipt and follow fork main. An explici
 `PI_SELF_UPDATE_COMMAND` or `selfUpdateCommand` takes precedence. Use
 `pi update --fork` to select the fork updater explicitly.
 
-The fork's own changes are the `[Unreleased]` entries of the changelog. On a fork
-installation, `/changelog` lists them last, under "Fork changes", after upstream's
-releases. The first new session after an update to another fork commit shows them
+On a fork installation, `/changelog` lists upstream releases from `CHANGELOG.md`,
+then the `[Unreleased]` entries from the coding agent's [FORK_CHANGELOG.md](../FORK_CHANGELOG.md)
+under "Fork changes". The first new session after an update to another fork commit shows them
 once under "What's New", or as a one-line notice with `collapseChangelog`. Relative
 links in these entries open the fork repository at the installed commit.
 

@@ -34,7 +34,7 @@ const isDocsOnlyPath = (path) =>
 		(path.startsWith("docs/") && path.endsWith(".md")) ||
 		path.startsWith(".pi/notes/") ||
 		/^packages\/(?!coding-agent\/)[^/]+\/README\.md$/.test(path) ||
-		/^packages\/[^/]+\/(CHANGELOG\.md|containerization\.md)$/.test(path) ||
+		/^packages\/[^/]+\/(CHANGELOG|FORK_CHANGELOG|containerization)\.md$/.test(path) ||
 		/^packages\/(?!coding-agent\/|chord\/)[^/]+\/docs\/.+\.md$/.test(path) ||
 		/^packages\/[^/]+\/THIRD_PARTY_NOTICES\//.test(path) ||
 		path === "packages/tui/native/darwin/README.md" ||

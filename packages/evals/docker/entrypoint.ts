@@ -39,14 +39,14 @@ function assertWorkspace(): void {
 		for (const entry of readdirSync(packageDirectory, { withFileTypes: true })) {
 			if (
 				(entry.isDirectory() && ["docs", "examples", "src", "test", "tests"].includes(entry.name)) ||
-				(entry.isFile() && /^(?:readme|changelog)(?:\..+)?$/i.test(entry.name))
+				(entry.isFile() && /^(?:readme|changelog|fork_changelog)(?:\..+)?$/i.test(entry.name))
 			) {
 				throw new Error(`Internal dependency documentation is model-visible: ${packageName}/${entry.name}`);
 			}
 		}
 	}
 	if (variant === "without_docs") {
-		for (const name of ["README.md", "CHANGELOG.md", "docs", "examples"]) {
+		for (const name of ["README.md", "CHANGELOG.md", "FORK_CHANGELOG.md", "docs", "examples"]) {
 			if (existsSync(join(codingAgentDir, name))) throw new Error(`without_docs contains coding-agent ${name}.`);
 		}
 		return;
@@ -55,6 +55,7 @@ function assertWorkspace(): void {
 	for (const path of [
 		join(codingAgentDir, "README.md"),
 		join(codingAgentDir, "CHANGELOG.md"),
+		join(codingAgentDir, "FORK_CHANGELOG.md"),
 		join(codingAgentDir, "docs/models.md"),
 		join(codingAgentDir, "examples/README.md"),
 	]) {

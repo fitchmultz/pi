@@ -53,4 +53,4 @@ Most providers reuse an existing API such as `openai-completions`; skip this ste
 ## 7. Documentation
 
 - `packages/ai/README.md`: add to providers table, document options/auth, add env vars.
-- Authorized maintainers: add an entry under `## [Unreleased]` in `packages/ai/CHANGELOG.md` and the user-facing coding-agent changelog. Upstream contributors leave changelogs to maintainers, per [CONTRIBUTING.md](../../CONTRIBUTING.md).
+- Authorized maintainers: for a fork provider, add entries under `## [Unreleased]` in `packages/ai/FORK_CHANGELOG.md` and `packages/coding-agent/FORK_CHANGELOG.md`. Use the sibling `CHANGELOG.md` files only for upstream work. [Contributors](../../CONTRIBUTING.md) leave changelogs to maintainers.

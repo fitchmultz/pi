@@ -149,6 +149,7 @@
 		"docs",
 		"README.md",
 		"CHANGELOG.md",
+		"FORK_CHANGELOG.md",
 		"src/delta/README.md"
 	],
 	"scripts": {

@@ -301,7 +301,11 @@ describe("InteractiveMode fork changelog", () => {
 		packageDir = mkdtempSync(join(tmpdir(), "pi-fork-changelog-"));
 		writeFileSync(
 			join(packageDir, "CHANGELOG.md"),
-			`# Changelog\n\n## [Unreleased]\n\n- Fork change\n\n${releaseNotes}\n\n## [0.0.1]\n\n- First release\n`,
+			`# Changelog\n\n## [Unreleased]\n\n- Upstream only\n\n${releaseNotes}\n\n## [0.0.1]\n\n- First release\n`,
+		);
+		writeFileSync(
+			join(packageDir, "FORK_CHANGELOG.md"),
+			"# Fitch Pi changelog\n\n## [Unreleased]\n\n- Fork change\n",
 		);
 		vi.stubEnv("PI_PACKAGE_DIR", packageDir);
 		settingsManager = SettingsManager.fromStorage(new InMemorySettingsStorage());
@@ -364,6 +368,7 @@ describe("InteractiveMode fork changelog", () => {
 			rendered.indexOf(text),
 		);
 
+		expect(rendered).not.toContain("Upstream only");
 		expect(positions[0]).toBeGreaterThan(-1);
 		expect(positions).toEqual([...positions].sort((a, b) => a - b));
 		expect(rendered.lastIndexOf("Fork change")).toBeGreaterThan(positions[2]);
