@@ -409,6 +409,13 @@ export interface SelectionColumns {
 	end: number;
 }
 
+/** Read the selected terminal cells without styles, private source markers, or image placeholders. */
+export function displayedSelectionLine(line: string, start: number, end: number): string {
+	return stripKittyUnicodePlaceholders(
+		stripTerminalSequences(sliceByColumn(line, start, Math.max(0, end - start), true)),
+	);
+}
+
 interface SelectedSource {
 	source: SelectionSource;
 	ranges: SourceRange[];
@@ -421,13 +428,7 @@ export function copySelectionSource(lines: readonly string[], selection: readonl
 	const generated = new Map<SourceRange, SelectedSource>();
 	let selectedPrefix = false;
 	const displayedText = () =>
-		selection
-			.map(({ row, start, end }) =>
-				stripKittyUnicodePlaceholders(
-					stripTerminalSequences(sliceByColumn(lines[row] ?? "", start, Math.max(0, end - start), true)),
-				).trimEnd(),
-			)
-			.join("\n");
+		selection.map(({ row, start, end }) => displayedSelectionLine(lines[row] ?? "", start, end).trimEnd()).join("\n");
 	const selectedSource = (id: number): SelectedSource | undefined => {
 		let selected = sources.get(id);
 		if (!selected) {

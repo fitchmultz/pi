@@ -6,6 +6,7 @@ import { Box } from "../src/components/box.ts";
 import { HStack } from "../src/components/h-stack.ts";
 import { Image } from "../src/components/image.ts";
 import { Markdown } from "../src/components/markdown.ts";
+import { ScrollView } from "../src/components/scroll-view.ts";
 import { Text } from "../src/components/text.ts";
 import { SELECTION_SOURCE_END } from "../src/selection-markers.ts";
 import { copySelectionSource, renderForSelectionReader } from "../src/selection-source.ts";
@@ -34,6 +35,41 @@ We still need a **wall-power measurement** to know the actual electricity cost. 
 **No settings changed yet.**`;
 
 describe("source-aware fullscreen selection", () => {
+	it("reads mounted rows beyond both viewport edges without moving the view or copying (PMX-310)", async () => {
+		const terminal = new VirtualTerminal(18, 3);
+		let copies = 0;
+		const tui = new TuiAltScreen(terminal, undefined, undefined, {
+			copySelection: async () => {
+				copies++;
+				return true;
+			},
+		});
+		const text = new Text("outside\n  \x1b[32m測試 first\x1b[0m\nsecond\nthird\nfourth\nfifth\noutside", 0, 0);
+		const view = new ScrollView(text, { scrollbar: "always" });
+		tui.setLayoutRoot(view);
+		const range = { startRow: -1, startCol: 2, endRow: 3, endCol: 3 };
+		assert.equal(tui.getTranscriptSelection(view, range), undefined);
+		tui.start();
+		try {
+			await terminal.waitForRender(tui);
+			view.scrollTo(2);
+			await terminal.waitForRender(tui);
+			assert.deepEqual(tui.getTranscriptSelection(view, range), {
+				displayed: "測試 first\nsecond\nthird\nfourth\nfif",
+				source: "測試 first\nsecond\nthird\nfourth\nfif",
+			});
+			assert.equal(tui.getTranscriptSelection(view, { ...range, startRow: -3 }), undefined);
+			assert.equal(tui.getTranscriptSelection(view, { ...range, endRow: 5 }), undefined);
+			assert.equal(tui.getTranscriptSelection(view, { ...range, startRow: 4 }), undefined);
+			assert.equal(tui.getTranscriptSelection(view, { ...range, endCol: 19 }), undefined);
+			assert.equal(view.scrollTop, 2);
+			assert.equal(tui.hasActiveSelection(), false);
+			assert.equal(copies, 0);
+		} finally {
+			tui.stop();
+		}
+	});
+
 	it("copies text across a Kitty placeholder row without copying its cells or removing adjacent accents", async (t) => {
 		setCapabilities({
 			images: "kitty",

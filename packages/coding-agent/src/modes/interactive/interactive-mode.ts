@@ -3454,6 +3454,10 @@ export class InteractiveMode {
 				this.ui.requestRender();
 			},
 			getEditorText: () => this.editor.getExpandedText?.() ?? this.editor.getText(),
+			getTranscriptSelection: (range) =>
+				this.renderer instanceof TuiAltScreen && this.transcriptScrollView
+					? this.renderer.getTranscriptSelection(this.transcriptScrollView, range)
+					: undefined,
 			editor: (title, prefill) => this.showExtensionEditor(title, prefill),
 			addAutocompleteProvider: (factory) => {
 				this.autocompleteProviderWrappers.push(factory);

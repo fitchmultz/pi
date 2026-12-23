@@ -55,6 +55,8 @@ import type {
 	OverlayHandle,
 	OverlayOptions,
 	ProgramStatus,
+	TranscriptSelection,
+	TranscriptSelectionRange,
 	TUI,
 } from "@earendil-works/pi-tui";
 import type { Static, TSchema } from "typebox";
@@ -272,6 +274,9 @@ export interface ExtensionUIContext {
 
 	/** Get the current text from the core input editor. */
 	getEditorText(): string;
+
+	/** Read displayed cells and their source in the mounted fullscreen transcript, without selecting or copying. */
+	getTranscriptSelection?(range: TranscriptSelectionRange): TranscriptSelection | undefined;
 
 	/** Show a multi-line editor for text editing. */
 	editor(title: string, prefill?: string): Promise<string | undefined>;

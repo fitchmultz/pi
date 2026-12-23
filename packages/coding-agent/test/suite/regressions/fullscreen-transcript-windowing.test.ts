@@ -1051,6 +1051,48 @@ describe("fullscreen progressive transcript hydration", () => {
 		terminal.sendInput(`\x1b[<0;${end}m`);
 	}
 
+	test("extensions can read a partial assistant selection without changing the draft or highlighting it (PMX-310)", async () => {
+		const seed = await harnessWith();
+		const sm = SessionManager.create(seed.tempDir);
+		const excerpt = `**Begin** ${"wrapped ".repeat(12)}source.\n\n\`\`\`ts\n  const value = 42;\n\`\`\`\n\nEnd`;
+		sm.appendMessage(fauxAssistantMessage(`Before. ${excerpt} after.`));
+		const { harness, terminal, internals } = await openInteractiveSession(sm.getSessionFile()!, "fullscreen");
+		const ui = harness.session.extensionRunner.getUIContext();
+		const { renderer, transcriptScrollView } = internals;
+		if (!(renderer instanceof TuiAltScreen)) throw new Error("Expected fullscreen");
+		ui.setEditorText("existing draft");
+		await terminal.waitForRender(renderer);
+		const lines = terminal.getViewport();
+		const startRow = lines.findIndex((line) => line.includes("Begin"));
+		const endRow = lines.findIndex((line) => line.includes("End after."));
+		expect(startRow).toBeGreaterThanOrEqual(0);
+		expect(endRow).toBeGreaterThan(startRow + 1);
+		const startCol = lines[startRow]!.indexOf("Begin");
+		const endCol = lines[endRow]!.indexOf("End") + 3;
+		const displayed = lines.slice(startRow, endRow + 1);
+		displayed[0] = displayed[0]!.slice(startCol);
+		displayed[displayed.length - 1] = displayed.at(-1)!.slice(0, endCol);
+		const range = { startRow, startCol, endRow, endCol };
+		const expected = { displayed: displayed.map((line) => line.trimEnd()).join("\n"), source: excerpt };
+		expect(ui.getTranscriptSelection?.(range)).toEqual(expected);
+
+		// Follow the same terminal selection as the start scrolls out of view.
+		const top = transcriptScrollView.scrollTop;
+		terminal.resize(terminal.columns, 9);
+		await terminal.waitForRender(renderer);
+		const shift = transcriptScrollView.scrollTop - top;
+		expect(startRow - shift).toBeLessThan(0);
+		const render = vi.spyOn(internals.chatContainer, "render");
+		expect(ui.getTranscriptSelection?.({ ...range, startRow: startRow - shift, endRow: endRow - shift })).toEqual(
+			expected,
+		);
+		expect(render).not.toHaveBeenCalled();
+		expect(ui.getEditorText()).toBe("existing draft");
+		expect(renderer.hasActiveSelection()).toBe(false);
+		expect(internals.switchTuiMode("regular")).toBe(true);
+		expect(ui.getTranscriptSelection?.(range)).toBeUndefined();
+	});
+
 	test("Reply defers to overlays and leaves a remapped key alone outside transcript selections", async () => {
 		const seed = await harnessWith();
 		const sm = SessionManager.create(seed.tempDir);

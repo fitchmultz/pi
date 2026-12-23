@@ -271,7 +271,13 @@ export {
 	type TuiStopOptions,
 	type ViewportTUI,
 } from "./tui.ts";
-export { type AsyncTmuxCapabilityProbe, TuiAltScreen, type TuiAltScreenOptions } from "./tui-alt-screen.ts";
+export {
+	type AsyncTmuxCapabilityProbe,
+	type TranscriptSelection,
+	type TranscriptSelectionRange,
+	TuiAltScreen,
+	type TuiAltScreenOptions,
+} from "./tui-alt-screen.ts";
 export { TuiMainScreen, type TuiMainScreenRenderState } from "./tui-main-screen.ts";
 // Utilities
 export {

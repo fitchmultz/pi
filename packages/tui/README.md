@@ -270,6 +270,8 @@ The TUI appends a full SGR reset and OSC 8 reset at the end of each rendered lin
 
 `tui.getCompletedSelectionText(scrollView)` returns the source captured at mouse release, even if the view reflows or streams new output. It returns `undefined` during a drag, for a different view, or after `tui.resetTextSelection()`. It does not depend on copy-on-select.
 
+`tui.getTranscriptSelection(scrollView, { startRow, startCol, endRow, endCol })` reads `{ displayed, source }` from the current layout without scrolling, rendering, changing the selection, or touching the clipboard. Coordinates are zero-based terminal cells, with both rows included and `endCol` exclusive. Rows above or below the viewport are relative to the current scroll position and must still be mounted. Invalid or unavailable ranges return `undefined`. `displayed` omits styles, image placeholders, the scrollbar and trailing padding, but keeps display wraps. Compare it with the terminal selection to detect a changed frame before using `source`, which follows the fullscreen copy rules above.
+
 A component that caches lines derived from a `Text` or `Markdown` must keep that instance, so the source stays available, and must rebuild its cache when `render()` returns a different array. The array changes with the width and between a fullscreen frame and other callers, so a cache keyed only by width would hand a frame's annotated lines to another caller. If the instance is created for one render and discarded, pass its lines through `stripSelectionMetadata` from `@earendil-works/pi-tui`: the lines then stay identical between frames and copy as displayed text. It preserves ANSI styles and hyperlinks.
 
 ### Mouse Input
