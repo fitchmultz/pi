@@ -39,6 +39,7 @@ export interface LayoutBox {
 	lineOffset?: number;
 	scrollView?: ScrollView;
 	scrollContentLines?: readonly string[];
+	paintedScrollbarColumn?: number;
 	layer: number;
 }
 
@@ -339,6 +340,7 @@ export function getScrollbarGeometry(box: LayoutBox, includeHiddenAuto = false):
 function paintScrollbar(box: LayoutBox, frame: LayoutFrame): void {
 	const geometry = getScrollbarGeometry(box);
 	if (!geometry || !box.scrollView) return;
+	box.paintedScrollbarColumn = geometry.column;
 	const { lines: screen, width: totalWidth } = frame;
 
 	for (let offset = 0; offset < geometry.trackHeight; offset++) {

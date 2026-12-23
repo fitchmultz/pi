@@ -535,15 +535,19 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		const layout = this.currentLayout;
 		if (!layout) return undefined;
 		const box = getScrollViewBox(layout, view);
-		if (!box?.scrollContentLines || !box.clip.height || !box.clip.width) return undefined;
+		if (!box?.clip.height || !box.clip.width) return undefined;
+		// Scrolling updates view.scrollTop immediately, and a prepend also replaces box.scrollContentLines.
+		// The child's position and this frame's render cache still describe what the terminal shows.
+		const content = box.children[0]!;
+		const lines = layout.renderCache.get(content.component)?.get(content.rect.width);
+		if (!lines) return undefined;
 		const { startRow, startCol, endRow, endCol } = range;
-		const offset = view.scrollTop - box.rect.y;
-		const first = startRow + offset;
-		const last = endRow + offset;
+		const first = startRow - content.rect.y;
+		const last = endRow - content.rect.y;
 		if (
 			![startRow, startCol, endRow, endCol].every(Number.isSafeInteger) ||
 			first < 0 ||
-			last >= box.scrollContentLines.length ||
+			last >= lines.length ||
 			first > last ||
 			startCol < 0 ||
 			startCol >= layout.width ||
@@ -554,18 +558,18 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			return undefined;
 
 		const left = box.clip.x;
-		const right = getScrollbarGeometry(box)?.column ?? left + box.clip.width;
+		const right = box.paintedScrollbarColumn ?? left + box.clip.width;
 		const selection: SelectionColumns[] = [];
 		const displayed: string[] = [];
 		for (let row = first; row <= last; row++) {
 			const start = (row === first ? Math.max(left, startCol) : left) - box.rect.x;
 			const end = (row === last ? Math.min(right, endCol) : right) - box.rect.x;
 			selection.push({ row, start, end });
-			displayed.push(displayedSelectionLine(box.scrollContentLines[row]!, start, end).replace(/[ \t]+$/, ""));
+			displayed.push(displayedSelectionLine(lines[row]!, start, end).replace(/[ \t]+$/, ""));
 		}
 		return {
 			displayed: displayed.join("\n").trimEnd(),
-			source: copySelectionSource(box.scrollContentLines, selection),
+			source: copySelectionSource(lines, selection),
 		};
 	}
 

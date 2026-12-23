@@ -35,6 +35,59 @@ We still need a **wall-power measurement** to know the actual electricity cost. 
 **No settings changed yet.**`;
 
 describe("source-aware fullscreen selection", () => {
+	it("resolves identical link labels against the painted rows until the next frame (#839)", async (t) => {
+		setCapabilities({ images: null, trueColor: false, hyperlinks: true });
+		t.after(resetCapabilitiesCache);
+		const terminal = new VirtualTerminal(24, 1);
+		const tui = new TuiAltScreen(terminal);
+		const box = new Box(0, 0);
+		const first = "[docs](https://example.com/first)";
+		const second = "[docs](https://example.com/second)";
+		box.addChild(new Markdown(first, 0, 0, defaultMarkdownTheme));
+		box.addChild(new Markdown(second, 0, 0, defaultMarkdownTheme));
+		const view = new ScrollView(box);
+		tui.setLayoutRoot(view);
+		const range = { startRow: 0, startCol: 0, endRow: 0, endCol: 4 };
+		const read = () => tui.getTranscriptSelection(view, range);
+		tui.start();
+		try {
+			await terminal.waitForRender(tui);
+			assert.deepEqual(read(), { displayed: "docs", source: first });
+			view.scrollTo(1);
+			assert.deepEqual(read(), { displayed: "docs", source: first });
+			await terminal.waitForRender(tui);
+			assert.deepEqual(read(), { displayed: "docs", source: second });
+
+			tui.prependScrollViewContent(view, () => box.children.unshift(new Text("older", 0, 0)));
+			assert.deepEqual(read(), { displayed: "docs", source: second });
+			tui.requestRender();
+			await terminal.waitForRender(tui);
+			assert.deepEqual(read(), { displayed: "docs", source: second });
+		} finally {
+			tui.stop();
+		}
+	});
+
+	it("clips the last cell only when the scrollbar was painted (#839)", async () => {
+		const terminal = new VirtualTerminal(10, 1);
+		const tui = new TuiAltScreen(terminal);
+		const view = new ScrollView(new Text("0123456789\nmore", 0, 0), { scrollbar: "auto" });
+		tui.setLayoutRoot(view);
+		const range = { startRow: 0, startCol: 0, endRow: 0, endCol: 10 };
+		tui.start();
+		try {
+			await terminal.waitForRender(tui);
+			view.setScrollbarActive(true);
+			assert.equal(terminal.getViewport()[0], "0123456789");
+			assert.equal(tui.getTranscriptSelection(view, range)?.displayed, "0123456789");
+			await terminal.waitForRender(tui);
+			assert.equal(terminal.getViewport()[0], "012345678█");
+			assert.equal(tui.getTranscriptSelection(view, range)?.displayed, "012345678");
+		} finally {
+			tui.stop();
+		}
+	});
+
 	it("reads mounted rows beyond both viewport edges without moving the view or copying (PMX-310)", async () => {
 		const terminal = new VirtualTerminal(18, 3);
 		let copies = 0;
