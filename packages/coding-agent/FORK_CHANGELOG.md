@@ -14,6 +14,7 @@
 
 ### Added
 
+- Extensions can read the displayed text and source of a terminal selection with `ctx.ui.getTranscriptSelection?.(range)` in fullscreen mode.
 - [Repair a Codemode parse error](docs/codemode.md#repair-a-parse-error) with one exact replacement instead of resending the script.
 - Filter [`message_update`](docs/extensions.md#message_start--message_update--message_end) by assistant event type and [`provider_stream_event`](docs/extensions.md#provider_stream_event) by provider ID. [`context_with_system`](docs/extensions.md#context_with_system) handlers can opt into a shared transcript with `{ readOnly: true }`.
 - [Steer an answer in progress](docs/usage.md#change-direction) with `Enter`, the SDK or RPC on GPT-6 Responses WebSockets through OpenAI API keys or Cloudflare AI Gateway.

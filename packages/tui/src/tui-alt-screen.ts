@@ -35,7 +35,12 @@ import {
 	type ScrollbarGeometry,
 } from "./layout.ts";
 import { getLayoutNode } from "./layout-node.ts";
-import { copySelectionSource, renderForSelectionReader, type SelectionColumns } from "./selection-source.ts";
+import {
+	copySelectionSource,
+	displayedSelectionLine,
+	renderForSelectionReader,
+	type SelectionColumns,
+} from "./selection-source.ts";
 import type { Terminal } from "./terminal.ts";
 import {
 	deleteAllKittyImages,
@@ -255,6 +260,20 @@ interface TmuxClientTracking {
 }
 
 export type AsyncTmuxCapabilityProbe = () => boolean | TmuxCapabilities | Promise<boolean | TmuxCapabilities>;
+
+/** Zero-based terminal cells. Rows are inclusive and may extend above or below the viewport. */
+export interface TranscriptSelectionRange {
+	startRow: number;
+	startCol: number;
+	endRow: number;
+	/** Exclusive column on the last row. */
+	endCol: number;
+}
+
+export interface TranscriptSelection {
+	displayed: string;
+	source: string;
+}
 
 export interface TuiAltScreenOptions {
 	/**
@@ -509,6 +528,49 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	/** Source selected in this view at mouse release, even if later frames rewrap or replace its rows. */
 	getCompletedSelectionText(view: ScrollView): string | undefined {
 		return this.selectionAnchor?.scrollView === view ? this.completedSelectionText : undefined;
+	}
+
+	/** Resolve terminal cells against the mounted transcript without rendering, selecting, or copying. */
+	getTranscriptSelection(view: ScrollView, range: TranscriptSelectionRange): TranscriptSelection | undefined {
+		const layout = this.currentLayout;
+		if (!layout) return undefined;
+		const box = getScrollViewBox(layout, view);
+		if (!box?.clip.height || !box.clip.width) return undefined;
+		// Scrolling updates view.scrollTop immediately, and a prepend also replaces box.scrollContentLines.
+		// The child's position and this frame's render cache still describe what the terminal shows.
+		const content = box.children[0]!;
+		const lines = layout.renderCache.get(content.component)?.get(content.rect.width);
+		if (!lines) return undefined;
+		const { startRow, startCol, endRow, endCol } = range;
+		const first = startRow - content.rect.y;
+		const last = endRow - content.rect.y;
+		if (
+			![startRow, startCol, endRow, endCol].every(Number.isSafeInteger) ||
+			first < 0 ||
+			last >= lines.length ||
+			first > last ||
+			startCol < 0 ||
+			startCol >= layout.width ||
+			endCol < 0 ||
+			endCol > layout.width ||
+			(first === last && startCol >= endCol)
+		)
+			return undefined;
+
+		const left = box.clip.x;
+		const right = box.paintedScrollbarColumn ?? left + box.clip.width;
+		const selection: SelectionColumns[] = [];
+		const displayed: string[] = [];
+		for (let row = first; row <= last; row++) {
+			const start = (row === first ? Math.max(left, startCol) : left) - box.rect.x;
+			const end = (row === last ? Math.min(right, endCol) : right) - box.rect.x;
+			selection.push({ row, start, end });
+			displayed.push(displayedSelectionLine(lines[row]!, start, end).replace(/[ \t]+$/, ""));
+		}
+		return {
+			displayed: displayed.join("\n").trimEnd(),
+			source: copySelectionSource(lines, selection),
+		};
 	}
 
 	/** Copy the active fullscreen text selection, if any, using the configured selection clipboard path. */

@@ -3230,6 +3230,10 @@ ctx.ui.setHiddenThinkingLabel();  // Restore default
 // Raw terminal input (interactive mode only); return { consume: true } to swallow it
 const unsubscribe = ctx.ui.onTerminalInput((data) => undefined);
 
+// Fitch Pi: read a terminal selection from the last fullscreen transcript layout.
+// Rows and columns are zero-based terminal cells. Both rows are included; endCol is exclusive.
+const selection = ctx.ui.getTranscriptSelection?.({ startRow: 2, startCol: 3, endRow: 4, endCol: 12 });
+
 // Terminal title
 ctx.ui.setTitle("pi - my-project");
 
@@ -3288,6 +3292,8 @@ ctx.ui.theme.fg("accent", "styled text");  // Access current theme
 ```
 
 Custom working-indicator frames are rendered verbatim. If you want colors, add them to the frame strings yourself, for example with `ctx.ui.theme.fg(...)`.
+
+`ctx.ui.getTranscriptSelection?.(range)` returns `{ displayed, source }` without changing the selection or clipboard. Compare `displayed` (plain selected rows without trailing padding or scrollbar) with the terminal selection before using `source` (the same text Pi would copy). Rows may be negative or past the viewport after scrolling, relative to the current viewport. Unsupported hosts, regular mode, and ranges outside mounted content return `undefined`.
 
 ### Autocomplete Providers
 
