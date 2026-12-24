@@ -323,10 +323,15 @@ export function loadPromptTemplates(options: LoadPromptTemplatesOptions): LoadPr
  * Returns the expanded content or the original text if not a template.
  */
 export function expandPromptTemplate(text: string, templates: PromptTemplate[]): string {
-	if (!text.startsWith("/")) return text;
+	return tryExpandPromptTemplate(text, templates) ?? text;
+}
+
+/** Unlike ordinary chat, command-only callers must be able to distinguish an unknown template. */
+export function tryExpandPromptTemplate(text: string, templates: readonly PromptTemplate[]): string | undefined {
+	if (!text.startsWith("/")) return undefined;
 
 	const match = text.match(/^\/([^\s]+)(?:\s+([\s\S]*))?$/);
-	if (!match) return text;
+	if (!match) return undefined;
 
 	const templateName = match[1];
 	const argsString = match[2] ?? "";
@@ -337,5 +342,5 @@ export function expandPromptTemplate(text: string, templates: PromptTemplate[]):
 		return substituteArgs(template.content, args);
 	}
 
-	return text;
+	return undefined;
 }

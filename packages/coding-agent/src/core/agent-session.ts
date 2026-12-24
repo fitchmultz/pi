@@ -160,7 +160,7 @@ import type { ModelRuntime } from "./model-runtime.ts";
 import { type NestedCallSummary, NestedToolCallRunner } from "./nested-tool-calls.ts";
 import { eventAttachments, type PromptAttachments, promptAttachments } from "./prompt-attachments.ts";
 import type { PromptProgress } from "./prompt-progress.ts";
-import { expandPromptTemplate, type PromptTemplate } from "./prompt-templates.ts";
+import { type PromptTemplate, tryExpandPromptTemplate } from "./prompt-templates.ts";
 import { fitContextImagesToRequestLimit } from "./request-image-budget.ts";
 import { clearConfigValueCache } from "./resolve-config-value.ts";
 import {
@@ -196,7 +196,7 @@ import {
 	DEFAULT_TOOL_NAMES,
 	type SettingsManager,
 } from "./settings-manager.ts";
-import type { SlashCommandInfo } from "./slash-commands.ts";
+import type { SlashCommandInfo, SlashCommandResult } from "./slash-commands.ts";
 import { BUILTIN_PATH_PREFIX, createSyntheticSourceInfo, isSyntheticPath, type SourceInfo } from "./source-info.ts";
 import {
 	type BuildSystemPromptOptions,
@@ -452,7 +452,12 @@ export interface PromptOptions extends PromptAttachments {
 	preflightResult?: (disposition: PromptDisposition) => void;
 }
 
-type DispatchPromptOptions = PromptOptions & { preflightRejected?: () => void };
+type DispatchPromptOptions = PromptOptions & {
+	preflightRejected?: () => void;
+	command?:
+		| { kind: "invocation"; runner: ExtensionRunner; report: (result: SlashCommandResult) => void }
+		| { kind: "expanded"; text: string };
+};
 
 /** Options for model/thinking mutations. */
 export interface ModelMutationOptions {
@@ -4022,6 +4027,21 @@ export class AgentSession {
 		return this.workingSessionGate.run(() => this._prompt(text, options));
 	}
 
+	/** Dispatch a non-builtin slash command from the TUI. Never send an unrecognized command as a prompt. */
+	runPromptCommand(text: string): Promise<SlashCommandResult> {
+		if (!/^\/\S/.test(text)) return Promise.resolve({ kind: "rejected", detail: "Expected a slash command." });
+		const { promise, resolve } = Promise.withResolvers<SlashCommandResult>();
+		const rejected = () => resolve({ kind: "rejected", detail: "Could not submit the prompt." });
+		const options: DispatchPromptOptions = {
+			command: { kind: "invocation", runner: this._extensionRunner, report: resolve },
+			streamingBehavior: "steer",
+			preflightResult: (disposition) => resolve({ kind: disposition === "handled" ? "handled" : "submitted" }),
+			preflightRejected: rejected,
+		};
+		void this.prompt(text, options).catch(rejected);
+		return promise;
+	}
+
 	private async _prompt(text: string, options?: DispatchPromptOptions, signal?: AbortSignal): Promise<void> {
 		if (signal?.aborted) return;
 		const runner = this._extensionRunner;
@@ -4031,10 +4051,13 @@ export class AgentSession {
 		}
 		const expandPromptTemplates = options?.expandPromptTemplates ?? true;
 		const preflightResult = options?.preflightResult;
+		const command = options?.command;
+		// A deferred invocation cannot be resolved against another runner's commands.
+		if (command?.kind === "invocation") this.workingSessionGate.admitTurn(command.runner);
 		// Handle extension commands first (execute immediately, even during streaming)
 		// Extension commands manage their own LLM interaction via pi.sendMessage()
-		if (expandPromptTemplates && text.startsWith("/")) {
-			const handled = await this._tryExecuteExtensionCommand(text);
+		if (expandPromptTemplates && command?.kind !== "expanded" && text.startsWith("/")) {
+			const handled = await this._tryExecuteExtensionCommand(text, command?.report);
 			if (handled) {
 				// Extension command executed, no prompt to send
 				preflightResult?.("handled");
@@ -4044,6 +4067,15 @@ export class AgentSession {
 		if (signal?.aborted) return;
 
 		this.workingSessionGate.admitTurn(runner);
+		if (command?.kind === "invocation") {
+			// Resolve before acknowledging a queue, but let input hooks see the original invocation.
+			const expanded = this._expandPromptCommand(text);
+			if (!expanded?.trim()) {
+				command.report({ kind: "rejected", detail: "Unknown or unavailable command." });
+				return;
+			}
+			options = { ...options, command: { kind: "expanded", text: expanded } };
+		}
 		if (this._branchSummaryAbortController !== undefined) {
 			throw new Error(
 				"Cannot submit a prompt while compaction is in progress. Wait for compaction to finish and retry.",
@@ -4102,7 +4134,7 @@ export class AgentSession {
 	 */
 	private async _preparePrompt(
 		text: string,
-		options?: PromptOptions,
+		options?: DispatchPromptOptions,
 		signal?: AbortSignal,
 	): Promise<PreparedPrompt | undefined> {
 		let attachments = options?.attachments ?? options?.images;
@@ -4118,13 +4150,20 @@ export class AgentSession {
 			return undefined;
 		}
 		if (signal?.aborted) return undefined;
+		const original = text;
 		if (input.action === "transform") {
 			text = input.text;
 			attachments = input.attachments ?? input.images;
 		}
-		if (options?.expandPromptTemplates ?? true) {
-			text = this._expandSkillCommand(text);
-			text = expandPromptTemplate(text, [...this.promptTemplates]);
+		const command = options?.command;
+		if (command?.kind === "expanded" && text === original) {
+			text = command.text;
+		} else if (options?.expandPromptTemplates ?? true) {
+			const expanded = this._expandPromptCommand(text);
+			if (command && text.trimStart().startsWith("/") && !expanded?.trim()) {
+				throw new Error("Unknown or unavailable command.");
+			}
+			text = expanded ?? text;
 		}
 		return { text, attachments };
 	}
@@ -4193,7 +4232,10 @@ export class AgentSession {
 	/**
 	 * Try to execute an extension command. Returns true if command was found and executed.
 	 */
-	private async _tryExecuteExtensionCommand(text: string): Promise<boolean> {
+	private async _tryExecuteExtensionCommand(
+		text: string,
+		report?: (result: SlashCommandResult) => void,
+	): Promise<boolean> {
 		// Parse command name and args
 		const spaceIndex = text.indexOf(" ");
 		const commandName = spaceIndex === -1 ? text.slice(1) : text.slice(1, spaceIndex);
@@ -4204,6 +4246,7 @@ export class AgentSession {
 
 		// Get command context from extension runner (includes session control methods)
 		const ctx = this._extensionRunner.createCommandContext();
+		if (report) ctx.reportCommandResult = report;
 
 		try {
 			await command.handler(args, ctx);
@@ -4219,20 +4262,15 @@ export class AgentSession {
 		}
 	}
 
-	/**
-	 * Expand skill commands (/skill:name args) to their full content.
-	 * Returns the expanded text, or the original text if not a skill command or skill not found.
-	 * Emits errors via extension runner if file read fails.
-	 */
-	private _expandSkillCommand(text: string): string {
-		if (!text.startsWith("/skill:")) return text;
+	private _expandPromptCommand(text: string): string | undefined {
+		if (!text.startsWith("/skill:")) return tryExpandPromptTemplate(text, this.promptTemplates);
 
 		const spaceIndex = text.indexOf(" ");
 		const skillName = spaceIndex === -1 ? text.slice(7) : text.slice(7, spaceIndex);
 		const args = spaceIndex === -1 ? "" : text.slice(spaceIndex + 1).trim();
 
 		const skill = this.resourceLoader.getSkills().skills.find((s) => s.name === skillName);
-		if (!skill) return text; // Unknown skill, pass through
+		if (!skill) return tryExpandPromptTemplate(text, this.promptTemplates);
 
 		try {
 			const content = readFileSync(skill.filePath, "utf-8");
@@ -4246,7 +4284,7 @@ export class AgentSession {
 				event: "skill_expansion",
 				error: err instanceof Error ? err.message : String(err),
 			});
-			return text; // Return original on error
+			return undefined;
 		}
 	}
 
@@ -4817,9 +4855,12 @@ export class AgentSession {
 	}
 
 	private async _setModel(model: Model<Api>, options: ModelMutationOptions): Promise<void> {
-		if (!(await this._modelRuntime.checkAuth(model.provider))) {
+		const signal = this._extensionRunner.uiSignal;
+		if (!(await this._modelRuntime.checkAuth(model.provider, { signal }))) {
 			throw new Error(`No API key for ${model.provider}/${model.id}`);
 		}
+		// A reload can replace the runner while credentials are being checked.
+		signal.throwIfAborted();
 
 		const previousModel = this.model;
 		const thinkingLevel = this._getThinkingLevelForModelSwitch(model);

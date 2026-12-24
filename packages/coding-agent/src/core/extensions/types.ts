@@ -88,7 +88,7 @@ import type {
 	UsageEntry,
 } from "../session-manager.ts";
 import type { Settings } from "../settings-manager.ts";
-import type { SlashCommandInfo } from "../slash-commands.ts";
+import type { SlashCommandInfo, SlashCommandResult } from "../slash-commands.ts";
 import type { SourceInfo } from "../source-info.ts";
 import type { BuildSystemPromptOptions, NormalizedBuildSystemPromptOptions } from "../system-prompt.ts";
 import type { BashOperations } from "../tools/bash.ts";
@@ -274,6 +274,9 @@ export interface ExtensionUIContext {
 
 	/** Get the current text from the core input editor. */
 	getEditorText(): string;
+
+	/** Run a complete slash invocation in the TUI without submitting the editor or falling back to chat. */
+	runSlashCommand?(input: string): Promise<SlashCommandResult>;
 
 	/** Read displayed cells and their source in the mounted fullscreen transcript, without selecting or copying. */
 	getTranscriptSelection?(range: TranscriptSelectionRange): TranscriptSelection | undefined;
@@ -521,6 +524,9 @@ export interface ExtensionToolContext extends ExtensionContext {
  * Includes session control methods only safe in user-initiated commands.
  */
 export interface ExtensionCommandContext extends ExtensionContext {
+	/** Report an explicit outcome to runSlashCommand. Without one, the caller only knows the command was handled. */
+	reportCommandResult?(result: SlashCommandResult): void;
+
 	setPersistent?(enabled: boolean): void;
 	queuePersistentDeadlineRenewal?(): void;
 
