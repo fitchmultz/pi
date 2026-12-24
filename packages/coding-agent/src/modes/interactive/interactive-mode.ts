@@ -4145,11 +4145,12 @@ export class InteractiveMode {
 		if (text === "/login" || text.startsWith("/login ")) {
 			const providerRef = text.startsWith("/login ") ? text.slice(7).trim() : undefined;
 			clearSubmittedEditor();
-			return this.handleLoginCommand(providerRef).then(() => handled);
+			return this.handleLoginCommand(providerRef, source);
 		}
 		if (text === "/logout") {
-			this.showOAuthSelector("logout");
-			return clearSubmittedEditor();
+			const result = this.showOAuthSelector("logout");
+			clearSubmittedEditor();
+			return result;
 		}
 		if (text === "/new") {
 			return transition(() => this.handleClearCommand());
@@ -7497,9 +7498,10 @@ export class InteractiveMode {
 	}
 
 	private async getLogoutProviderOptions(): Promise<AuthSelectorProvider[]> {
-		return (await this.session.modelRuntime.listCredentials({ signal: AbortSignal.timeout(15_000) }))
+		const runtime = this.session.modelRuntime;
+		return (await runtime.listCredentials({ signal: AbortSignal.timeout(15_000) }))
 			.map(({ providerId, type }): AuthSelectorProvider => {
-				const provider = this.session.modelRuntime.getProvider(providerId);
+				const provider = runtime.getProvider(providerId);
 				return {
 					id: providerId,
 					name: provider?.name ?? providerId,
@@ -7511,27 +7513,27 @@ export class InteractiveMode {
 			.sort(compareProviders);
 	}
 
-	private async handleLoginCommand(providerRef?: string): Promise<void> {
-		if (!providerRef) {
-			this.showLoginAuthTypeSelector();
-			return;
-		}
+	private async handleLoginCommand(
+		providerRef?: string,
+		source: "editor" | "extension" = "editor",
+	): Promise<SlashCommandResult> {
+		if (!providerRef) return this.showLoginAuthTypeSelector();
 
 		const providerOptions = findMatchingProviders(this.getLoginProviderOptions(), providerRef);
 		if (providerOptions.length === 1) {
-			await this.startProviderLogin(providerOptions[0]!);
-			return;
+			// The dialog opens synchronously. Report it without waiting for the user to finish signing in.
+			const login = this.startProviderLogin(providerOptions[0]!);
+			if (source === "editor") await login;
+			else void login.catch((error: unknown) => this.showError(String(error)));
+			return { kind: "interactive" };
 		}
 
 		if (providerOptions.length > 1) {
 			const providerIds = new Set(providerOptions.map((provider) => provider.id));
-			if (providerIds.size === 1) {
-				this.showLoginAuthTypeSelector(providerOptions);
-				return;
-			}
+			if (providerIds.size === 1) return this.showLoginAuthTypeSelector(providerOptions);
 		}
 
-		this.showLoginProviderSelector(undefined, providerRef);
+		return this.showLoginProviderSelector(undefined, providerRef);
 	}
 
 	/** `onBack` reopens the selector the login was started from when the user cancels it. */
@@ -7549,7 +7551,7 @@ export class InteractiveMode {
 		}
 	}
 
-	private showLoginAuthTypeSelector(providerOptions?: AuthSelectorProvider[]): void {
+	private showLoginAuthTypeSelector(providerOptions?: AuthSelectorProvider[]): SlashCommandResult {
 		// The top-level selector offers Radius directly, as its last option.
 		const radiusOption = providerOptions
 			? undefined
@@ -7575,15 +7577,12 @@ export class InteractiveMode {
 
 		if (options.length === 0) {
 			this.showStatus("No login methods available.");
-			return;
+			return { kind: "handled" };
 		}
 
 		if (providerOptions && options.length === 1) {
-			const providerOption = providerOptions[0];
-			if (providerOption) {
-				void this.startProviderLogin(providerOption);
-			}
-			return;
+			void this.startProviderLogin(providerOptions[0]!);
+			return { kind: "interactive" };
 		}
 
 		const title = providerOptions?.[0]
@@ -7623,9 +7622,13 @@ export class InteractiveMode {
 					: new ExtensionSelectorComponent(title, options, onSelect, onCancel);
 			return { component: selector, focus: selector, dispose: () => selector.dispose() };
 		});
+		return { kind: "interactive" };
 	}
 
-	private showLoginProviderSelector(authType?: AuthSelectorProvider["authType"], initialSearchInput?: string): void {
+	private showLoginProviderSelector(
+		authType?: AuthSelectorProvider["authType"],
+		initialSearchInput?: string,
+	): SlashCommandResult {
 		const providerOptions = this.getLoginProviderOptions(authType);
 		if (providerOptions.length === 0) {
 			const message =
@@ -7635,7 +7638,7 @@ export class InteractiveMode {
 						? "No API key providers available."
 						: "No login providers available.";
 			this.showStatus(message);
-			return;
+			return { kind: "handled" };
 		}
 
 		this.showSelector((done) => {
@@ -7669,30 +7672,31 @@ export class InteractiveMode {
 			);
 			return { component: selector, focus: selector, dispose: () => selector.dispose() };
 		});
+		return { kind: "interactive" };
 	}
 
-	private async showOAuthSelector(mode: "login" | "logout"): Promise<void> {
+	private async showOAuthSelector(mode: "login" | "logout"): Promise<SlashCommandResult> {
 		return this.session.workingSessionGate.run(() => this._showOAuthSelector(mode));
 	}
 
-	private async _showOAuthSelector(mode: "login" | "logout"): Promise<void> {
-		if (mode === "login") {
-			this.showLoginAuthTypeSelector();
-			return;
-		}
+	private async _showOAuthSelector(mode: "login" | "logout"): Promise<SlashCommandResult> {
+		if (mode === "login") return this.showLoginAuthTypeSelector();
 
+		const runner = this.session.extensionRunner;
 		let providerOptions: AuthSelectorProvider[];
 		try {
 			providerOptions = await this.getLogoutProviderOptions();
 		} catch (error) {
+			if (runner.isRetiring) return { kind: "rejected" };
 			this.showError(`Could not read stored credentials: ${error instanceof Error ? error.message : String(error)}`);
-			return;
+			return { kind: "rejected", detail: "Could not read stored credentials." };
 		}
+		if (runner.isRetiring) return { kind: "rejected" };
 		if (providerOptions.length === 0) {
 			this.showStatus(
 				"No stored credentials to remove. /logout only removes credentials saved by /login; environment variables and models.json config are unchanged.",
 			);
-			return;
+			return { kind: "handled" };
 		}
 
 		this.showSelector((done) => {
@@ -7735,6 +7739,7 @@ export class InteractiveMode {
 			);
 			return { component: selector, focus: selector, dispose: () => selector.dispose() };
 		});
+		return { kind: "interactive" };
 	}
 
 	private async completeProviderAuthentication(

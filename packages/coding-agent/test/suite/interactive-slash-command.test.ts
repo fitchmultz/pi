@@ -3,7 +3,10 @@ import { join } from "node:path";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createSyntheticSourceInfo } from "../../src/core/source-info.ts";
+import { ExtensionSelectorComponent } from "../../src/modes/interactive/components/extension-selector.ts";
+import { LoginDialogComponent } from "../../src/modes/interactive/components/login-dialog.ts";
 import { ModelSelectorComponent } from "../../src/modes/interactive/components/model-selector.ts";
+import { OAuthSelectorComponent } from "../../src/modes/interactive/components/oauth-selector.ts";
 import { ThinkingSelectorComponent } from "../../src/modes/interactive/components/thinking-selector.ts";
 import { createHarness, getUserTexts, type HarnessOptions } from "./harness.ts";
 import { createTestInteractiveView } from "./ui-harness.ts";
@@ -62,6 +65,60 @@ describe("TUI slash command submission", () => {
 		expect(view.editorContainer.children[0]).toBeInstanceOf(selector);
 		expect(ui.getEditorText()).toBe("local");
 		expect(faux.state.callCount).toBe(0);
+	});
+
+	it.each([
+		["/login", ExtensionSelectorComponent],
+		["/login no-match", OAuthSelectorComponent],
+		["/login fixture", LoginDialogComponent],
+	] as const)("reports the terminal interaction opened by %s", async (command, component) => {
+		const { run, session, models, view, ui } = await terminal();
+		const runtime = session.modelRuntime;
+		vi.spyOn(runtime, "getProviders").mockReturnValue([
+			{
+				...runtime.getProvider(models[0].provider)!,
+				id: "fixture",
+				name: "Fixture",
+				auth: { apiKey: { name: "Ambient", resolve: async () => undefined } },
+			},
+		]);
+		ui.setEditorText("local");
+		expect(await run(command)).toEqual({ kind: "interactive" });
+		expect(view.editorContainer.children[0]).toBeInstanceOf(component);
+		expect(ui.getEditorText()).toBe("local");
+	});
+
+	it("waits for the logout choices and reports interaction only when a selector opens", async () => {
+		const { run, session, view, ui } = await terminal();
+		const list = vi.spyOn(session.modelRuntime, "listCredentials").mockResolvedValueOnce([]);
+		ui.setEditorText("local");
+		const initial = view.editorContainer.children[0];
+		expect((await run("/logout")).kind).toBe("handled");
+		expect(view.editorContainer.children[0]).toBe(initial);
+		list.mockRejectedValueOnce(new Error("private error"));
+		expect(await run("/logout")).toEqual({ kind: "rejected", detail: "Could not read stored credentials." });
+		expect(view.editorContainer.children[0]).toBe(initial);
+		list.mockImplementationOnce(async () => {
+			await new Promise((resolve) => setImmediate(resolve));
+			return [{ providerId: "fixture", type: "api_key" }];
+		});
+		expect(await run("/logout")).toEqual({ kind: "interactive" });
+		expect(view.editorContainer.children[0]).toBeInstanceOf(OAuthSelectorComponent);
+		expect(ui.getEditorText()).toBe("local");
+	});
+
+	it("does not open an outgoing session's delayed logout selector after reload", async () => {
+		const { run, session, view } = await terminal();
+		const release = Promise.withResolvers<void>();
+		vi.spyOn(session.modelRuntime, "listCredentials").mockImplementationOnce(async () => {
+			await release.promise;
+			return [{ providerId: "fixture", type: "api_key" }];
+		});
+		const result = run("/logout");
+		await session.reload();
+		release.resolve();
+		expect((await result).kind).toBe("rejected");
+		expect(view.editorContainer.children[0]).not.toBeInstanceOf(OAuthSelectorComponent);
 	});
 
 	it("preserves command arguments and never treats unknown or non-command input as chat", async () => {
