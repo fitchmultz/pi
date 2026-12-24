@@ -43,6 +43,7 @@ export class StatusIndicator extends Loader {
 
 	dispose(): void {
 		this.stop();
+		this.renderTarget = undefined;
 	}
 }
 

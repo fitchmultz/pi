@@ -1,0 +1,74 @@
+import assert from "node:assert";
+import { describe, it, type TestContext } from "node:test";
+import { Loader } from "../src/components/loader.ts";
+import { TuiAltScreen } from "../src/tui-alt-screen.ts";
+import { VirtualTerminal } from "./virtual-terminal.ts";
+
+function startLoader(t: TestContext): Loader {
+	const tui = new TuiAltScreen(new VirtualTerminal());
+	const loader = new Loader(
+		tui,
+		(s) => s,
+		(s) => s,
+		"Working",
+	);
+	t.after(() => {
+		loader.stop();
+		tui.stop({ preserveScreen: true });
+	});
+	return loader;
+}
+
+function frame(loader: Loader): string {
+	return loader.render(40)[1]!.trim();
+}
+
+describe("Loader", () => {
+	it("keeps the full first interval, then aligns staggered ticks without aligning glyphs", (t) => {
+		t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: 79 });
+		const first = startLoader(t);
+		assert.equal(frame(first), "⠋ Working");
+		t.mock.timers.tick(79);
+		assert.equal(frame(first), "⠋ Working");
+		t.mock.timers.tick(1);
+		assert.equal(frame(first), "⠙ Working");
+
+		t.mock.timers.tick(10);
+		const second = startLoader(t);
+		t.mock.timers.tick(71); // 240 ms: only the first loader is on the grid yet.
+		assert.equal(frame(first), "⠹ Working");
+		assert.equal(frame(second), "⠋ Working");
+		t.mock.timers.tick(9);
+		assert.equal(frame(second), "⠙ Working");
+		t.mock.timers.tick(70);
+		assert.equal(frame(first), "⠹ Working");
+		assert.equal(frame(second), "⠙ Working");
+		t.mock.timers.tick(1); // 320 ms: both advance once.
+		assert.equal(frame(first), "⠸ Working");
+		assert.equal(frame(second), "⠹ Working");
+	});
+
+	it("advances once after a stall, skips no glyphs, and cancels pending ticks on stop or restart", (t) => {
+		t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"] });
+		const loader = startLoader(t);
+		t.mock.timers.tick(80);
+		t.mock.timers.setTime(479);
+		t.mock.timers.tick(0);
+		assert.equal(frame(loader), "⠹ Working");
+		t.mock.timers.tick(80);
+		assert.equal(frame(loader), "⠹ Working");
+		t.mock.timers.tick(1);
+		assert.equal(frame(loader), "⠸ Working");
+
+		loader.stop();
+		t.mock.timers.tick(100);
+		assert.equal(frame(loader), "⠸ Working");
+		loader.start();
+		t.mock.timers.tick(40);
+		loader.start();
+		t.mock.timers.tick(79);
+		assert.equal(frame(loader), "⠸ Working");
+		t.mock.timers.tick(1);
+		assert.equal(frame(loader), "⠼ Working");
+	});
+});

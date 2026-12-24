@@ -80,6 +80,7 @@
 
 ### Changed
 
+- Default spinners update together so multiple sessions can share a display refresh. Each still advances independently every 80 ms on average. In fullscreen, Pi reuses the chat transcript when only the editor spinner changes.
 - `/resume` shows All sessions faster on large archives and batches search updates. Fullscreen restore no longer rereads archived assistant replies just to pair tool calls with their results.
 - RPC and print mode defer loading interactive components and package installation code. Credential and header commands and `fd`/`rg` checks no longer block the event loop. Forking a current-format session copies its history in one pass.
 - [Tool search](docs/cli.md#tool-search) uses Porter stemming and matches `evaluate` to `eval`. Partial matches still require more than half the query terms and a tool or server name match. Pi recommends short searches and shows exact retries and inline `codemode` calls.
