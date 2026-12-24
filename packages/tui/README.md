@@ -561,6 +561,8 @@ loader.setMessage("Still loading...");
 loader.stop();
 ```
 
+Leave `loader.renderTarget` unset for a loader mounted as a child. If a mounted component embeds the loader in its own output instead, set `loader.renderTarget` to that component so updates repaint it. Set it back to `undefined` when the component stops embedding the loader.
+
 ### CancellableLoader
 
 Extends Loader with Escape key handling and an AbortSignal for cancelling async operations.

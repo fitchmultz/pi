@@ -224,87 +224,69 @@ describe("createInteractiveTui", () => {
 		expect([terminal.startCount, terminal.stopCount]).toEqual([2, 2]);
 	});
 
-	it("keeps the working spinner live while unfocused after a fullscreen renderer switch", async () => {
-		const terminal = new RecordingTerminal(40, 8);
-		const renderer = createInteractiveTui({
-			tuiMode: "regular",
-			showHardwareCursor: false,
-			logDirectory: "/tmp",
-			terminal,
-		});
-		const settingsSelector: Component = {
-			render: () => ["settings"],
-			invalidate: () => {},
-		};
-		renderer.addChild(settingsSelector);
-
-		type SwitchContext = {
-			runtimeHost: {
-				session: {
-					settingsManager: {
-						getFullscreenCopyOnSelect: () => boolean;
-						getFullscreenWheelScrollLines: () => WheelScrollLines;
-					};
-				};
-			};
-			renderer: ReturnType<typeof createInteractiveTui>;
-			ui: TUI;
-			activeStatusIndicator: StatusIndicator | undefined;
-			fullscreenLayoutRoot: Component;
-			options: { tuiMode?: TuiMode };
-			themeController: { rebindTui: () => void };
-			extensionTerminalInputSubscriptions: Set<never>;
-		};
-		const context = Object.assign(Object.create(InteractiveMode.prototype), {
-			runtimeHost: {
-				session: {
-					settingsManager: { getFullscreenCopyOnSelect: () => true, getFullscreenWheelScrollLines: () => "auto" },
-				},
-			},
-			renderer,
-			ui: undefined as unknown as TUI,
-			activeStatusIndicator: undefined as StatusIndicator | undefined,
-			fullscreenLayoutRoot: settingsSelector,
-			options: { tuiMode: "regular" as TuiMode },
-			themeController: { rebindTui: () => {} },
-			extensionTerminalInputSubscriptions: new Set<never>(),
-		}) as SwitchContext;
-		context.ui = createInteractiveTuiReference(() => context.renderer);
-		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-		const indicator = new WorkingStatusIndicator(
-			context.ui,
-			"Working",
-			{ frames: ["1", "2", "3", "4", "5", "6"], intervalMs: 25 },
-			(text) => text,
+	it("keeps the unfocused spinner live without re-rendering chat after renderer and editor switches", async () => {
+		const harness = await createHarness({ settings: { quietStartup: true } });
+		const terminal = new RecordingTerminal(60, 15);
+		const mode = new InteractiveMode(
+			{
+				session: harness.session,
+				services: { agentDir: harness.tempDir },
+				setBeforeSessionInvalidate() {},
+				setRebindSession() {},
+			} as unknown as AgentSessionRuntime,
+			{ terminal, tuiMode: "regular" },
 		);
-		context.activeStatusIndicator = indicator;
-
-		const { switchTuiMode } = InteractiveMode.prototype as unknown as {
-			switchTuiMode(this: SwitchContext, mode: TuiMode, restoreProgress?: boolean): boolean;
+		const view = mode as unknown as {
+			renderer: InteractiveMode["renderer"];
+			chatContainer: Container;
+			createExtensionUIContext: InteractiveMode["createExtensionUIContext"];
+			handleEvent: InteractiveMode["handleEvent"];
+			switchTuiMode(mode: TuiMode): boolean;
 		};
-
 		try {
-			renderer.start();
-			await terminal.waitForRender(context.renderer);
-			expect(switchTuiMode.call(context, "fullscreen", false)).toBe(true);
-			await terminal.waitForRender(context.renderer);
+			await mode.init();
+			const ui = view.createExtensionUIContext();
+			const renderChat = vi.spyOn(view.chatContainer, "render");
+			view.chatContainer.addChild(new Text("Earlier message", 0, 0));
+			vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+			ui.setWorkingIndicator({ intervalMs: 25 });
+			await view.handleEvent({ type: "turn_start" });
+			await terminal.waitForRender(view.renderer);
+			expect(view.switchTuiMode("fullscreen")).toBe(true);
+			await terminal.waitForRender(view.renderer);
+			const screen = () => terminal.getViewport().join("\n");
+			expect(screen()).toContain("Earlier message");
+			expect(screen()).toContain("── ⠋ Working");
+			expect(renderChat).toHaveBeenCalled();
 
-			expect(indicator.renderInBorder(30)).toBe("1 Working");
+			const tick = async (expected: string) => {
+				renderChat.mockClear();
+				vi.advanceTimersByTime(25);
+				await terminal.waitForRender(view.renderer);
+				expect(screen()).toContain(expected);
+				expect(screen()).toContain("Earlier message");
+				expect(renderChat).not.toHaveBeenCalled();
+			};
 			terminal.sendInput("\x1b[O");
-
-			vi.advanceTimersByTime(25);
-			expect(indicator.renderInBorder(30)).toBe("2 Working");
-			vi.advanceTimersByTime(25);
-			expect(indicator.renderInBorder(30)).toBe("3 Working");
-
+			await tick("── ⠙ Working");
+			await tick("── ⠹ Working");
 			terminal.sendInput("\x1b[I");
 			terminal.sendInput("\x1b[O");
-			vi.advanceTimersByTime(25);
-			expect(indicator.renderInBorder(30)).toBe("4 Working");
+			await tick("── ⠸ Working");
+
+			ui.setEditorComponent((tui, theme) => new Editor(tui, theme));
+			await terminal.waitForRender(view.renderer);
+			await tick("\n ⠼ Working");
+			ui.setEditorComponent(undefined);
+			await terminal.waitForRender(view.renderer);
+			await tick("── ⠴ Working");
+			await view.handleEvent({ type: "agent_end", messages: [], willRetry: false });
+			await terminal.waitForRender(view.renderer);
+			expect(screen()).not.toContain("Working");
 		} finally {
-			indicator.dispose();
+			await mode.stop("resume-hint");
 			vi.useRealTimers();
-			context.renderer.stop();
+			harness.cleanup();
 		}
 	});
 });
@@ -733,8 +715,7 @@ type StatusEditor = {
 };
 
 type ClearStatusContext = {
-	activeStatusIndicator: { kind: StatusIndicatorKind; dispose: () => void } | undefined;
-	activeWorkingIndicatorEmbedded: boolean;
+	activeStatusIndicator: { kind: StatusIndicatorKind; dispose: () => void; renderTarget?: StatusEditor } | undefined;
 	statusContainer: Container;
 	defaultEditor: StatusEditor;
 	editor: Partial<StatusEditor>;
@@ -759,7 +740,6 @@ describe("clear-on-shrink status spacing", () => {
 		const editor: StatusEditor = { embedWorkingStatus, setWorkingStatusIndicator: vi.fn() };
 		const context: ClearStatusContext = {
 			activeStatusIndicator: undefined,
-			activeWorkingIndicatorEmbedded: false,
 			statusContainer: new Container(),
 			defaultEditor: { embedWorkingStatus: true, setWorkingStatusIndicator: vi.fn() },
 			editor,
@@ -780,7 +760,7 @@ describe("clear-on-shrink status spacing", () => {
 			for (const indicator of indicators) {
 				interactiveModePrototype.showStatusIndicator.call(context, indicator);
 				expect(context.activeStatusIndicator).toBe(indicator);
-				expect(context.activeWorkingIndicatorEmbedded).toBe(embedWorkingStatus);
+				expect(indicator.renderTarget).toBe(embedWorkingStatus ? editor : undefined);
 				if (embedWorkingStatus) {
 					expect(editor.setWorkingStatusIndicator).toHaveBeenLastCalledWith(indicator);
 					expect(context.statusContainer.children).toHaveLength(0);
@@ -799,8 +779,7 @@ describe("clear-on-shrink status spacing", () => {
 			const dispose = vi.fn();
 			const editor: StatusEditor = { embedWorkingStatus: true, setWorkingStatusIndicator: vi.fn() };
 			const context: ClearStatusContext = {
-				activeStatusIndicator: { kind, dispose },
-				activeWorkingIndicatorEmbedded: true,
+				activeStatusIndicator: { kind, dispose, renderTarget: editor },
 				statusContainer: new Container(),
 				defaultEditor: editor,
 				editor,
@@ -827,7 +806,6 @@ describe("clear-on-shrink status spacing", () => {
 			const customEditor = { embedWorkingStatus: false, setWorkingStatusIndicator: vi.fn() };
 			const context: ClearStatusContext = {
 				activeStatusIndicator: { kind: "working", dispose: vi.fn() },
-				activeWorkingIndicatorEmbedded: false,
 				statusContainer: new Container(),
 				defaultEditor,
 				editor: customEditor,

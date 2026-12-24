@@ -5361,23 +5361,25 @@ describe("TuiAltScreen", () => {
 			(s) => s,
 			(s) => s,
 			"Working...",
+			{ intervalMs: 80 },
 		);
 		statusContainer.addChild(loader);
 
 		const scrollView = new ScrollView(transcript, { follow: "end", primary: true });
-		const layout = new VStack([{ component: scrollView, grow: 1 }, { component: statusContainer }]);
+		const layout = new VStack([{ component: scrollView, basis: 0, grow: 1 }, { component: statusContainer }]);
 		tui.setLayoutRoot(layout);
 		tui.start();
 		try {
 			await terminal.waitForRender(tui);
 			const initialRenders = transcriptRenders;
 			assert.ok(initialRenders >= 1);
+			assert.strictEqual(terminal.getViewport().at(-1)?.trim(), "⠋ Working...");
 
-			// Advance Loader spinner several ticks: statusContainer updates, transcript stays cached.
-			t.mock.timers.tick(80);
-			await terminal.waitForRender(tui);
-			t.mock.timers.tick(80);
-			await terminal.waitForRender(tui);
+			for (const frame of ["⠙", "⠹"]) {
+				t.mock.timers.tick(80);
+				await terminal.waitForRender(tui);
+				assert.strictEqual(terminal.getViewport().at(-1)?.trim(), `${frame} Working...`);
+			}
 			assert.strictEqual(transcriptRenders, initialRenders, "Loader ticks must not re-render unchanged transcript");
 		} finally {
 			loader.stop();

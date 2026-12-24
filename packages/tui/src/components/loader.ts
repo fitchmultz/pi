@@ -1,4 +1,4 @@
-import type { TUI } from "../tui.ts";
+import type { Component, TUI } from "../tui.ts";
 import { Text } from "./text.ts";
 
 export interface LoaderIndicatorOptions {
@@ -15,12 +15,15 @@ const DEFAULT_INTERVAL_MS = 80;
  * Loader component that updates with an optional spinning animation.
  */
 export class Loader extends Text {
+	/** Mounted component to repaint when it embeds the loader instead of mounting it as a child. */
+	renderTarget?: Component;
+
 	private frames = [...DEFAULT_FRAMES];
 	private intervalMs = DEFAULT_INTERVAL_MS;
 	private currentFrame = 0;
-	private intervalId: NodeJS.Timeout | null = null;
+	private animationTimer: NodeJS.Timeout | null = null;
 	private ui: TUI | null = null;
-	private renderIndicatorVerbatim = false;
+	private customIndicator = false;
 	private spinnerColorFn: (str: string) => string;
 	private messageColorFn: (str: string) => string;
 	private message: string = "Loading...";
@@ -50,9 +53,9 @@ export class Loader extends Text {
 	}
 
 	stop(): void {
-		if (this.intervalId) {
-			clearInterval(this.intervalId);
-			this.intervalId = null;
+		if (this.animationTimer) {
+			clearInterval(this.animationTimer);
+			this.animationTimer = null;
 		}
 	}
 
@@ -67,7 +70,7 @@ export class Loader extends Text {
 	}
 
 	setIndicator(indicator?: LoaderIndicatorOptions): void {
-		this.renderIndicatorVerbatim = indicator !== undefined;
+		this.customIndicator = indicator !== undefined;
 		this.frames = indicator?.frames !== undefined ? [...indicator.frames] : [...DEFAULT_FRAMES];
 		this.intervalMs = indicator?.intervalMs && indicator.intervalMs > 0 ? indicator.intervalMs : DEFAULT_INTERVAL_MS;
 		this.currentFrame = 0;
@@ -79,15 +82,29 @@ export class Loader extends Text {
 		if (this.frames.length <= 1) {
 			return;
 		}
-		this.intervalId = setInterval(() => {
+		const advance = () => {
 			this.currentFrame = (this.currentFrame + 1) % this.frames.length;
 			this.updateDisplay();
-		}, this.intervalMs).unref();
+		};
+		if (this.customIndicator) {
+			this.animationTimer = setInterval(advance, this.intervalMs).unref();
+			return;
+		}
+
+		// Keep the first frame for a full interval, then align redraws across processes, not glyphs.
+		// Rounding to the nearest boundary avoids a second tick immediately after an early timer or stall.
+		const tick = () => {
+			const now = Date.now();
+			const next = (Math.round(now / DEFAULT_INTERVAL_MS) + 1) * DEFAULT_INTERVAL_MS;
+			this.animationTimer = setTimeout(tick, next - now).unref();
+			advance();
+		};
+		this.animationTimer = setTimeout(tick, DEFAULT_INTERVAL_MS).unref();
 	}
 
 	protected getRenderedIndicator(): string {
 		const frame = this.frames[this.currentFrame] ?? "";
-		return this.renderIndicatorVerbatim ? frame : this.spinnerColorFn(frame);
+		return this.customIndicator ? frame : this.spinnerColorFn(frame);
 	}
 
 	private updateDisplay(): void {
@@ -96,7 +113,7 @@ export class Loader extends Text {
 		this.setText(`${indicator}${this.messageColorFn(this.message)}`);
 		if (this.ui) {
 			if (this.ui.requestComponentRender) {
-				this.ui.requestComponentRender(this);
+				this.ui.requestComponentRender(this.renderTarget ?? this);
 			} else {
 				this.ui.requestRender();
 			}

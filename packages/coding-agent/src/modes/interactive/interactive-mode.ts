@@ -897,7 +897,6 @@ export class InteractiveMode {
 		return { consume: true };
 	};
 	private activeStatusIndicator: StatusIndicator | undefined = undefined;
-	private activeWorkingIndicatorEmbedded = false;
 	private readonly idleStatus = new IdleStatus();
 	private workingMessage: string | undefined = undefined;
 	private prefillProgressMessage: string | undefined = undefined;
@@ -3087,22 +3086,19 @@ export class InteractiveMode {
 
 	private setEditorWorkingStatusIndicator(indicator: StatusIndicator | undefined): boolean {
 		this.defaultEditor.setWorkingStatusIndicator(undefined);
-		if (!isEmbeddedStatus(this.editor)) return false;
-		this.editor.setWorkingStatusIndicator(indicator);
-		return true;
+		const editor = isEmbeddedStatus(this.editor) ? this.editor : undefined;
+		// The border indicator isn't a layout child. Target its editor so the transcript stays cached.
+		if (indicator) indicator.renderTarget = editor;
+		editor?.setWorkingStatusIndicator(indicator);
+		return editor !== undefined;
 	}
 
 	private showStatusIndicator(indicator: StatusIndicator): void {
 		this.activeStatusIndicator?.dispose();
 		this.activeStatusIndicator = indicator;
-		this.activeWorkingIndicatorEmbedded = false;
 		this.statusContainer.clear();
 		this.setEditorWorkingStatusIndicator(undefined);
-		if (this.setEditorWorkingStatusIndicator(indicator)) {
-			this.activeWorkingIndicatorEmbedded = true;
-			return;
-		}
-		this.statusContainer.addChild(indicator);
+		if (!this.setEditorWorkingStatusIndicator(indicator)) this.statusContainer.addChild(indicator);
 	}
 
 	private clearStatusIndicator(kind?: StatusIndicator["kind"]): void {
@@ -3110,10 +3106,9 @@ export class InteractiveMode {
 			return;
 		}
 		const clearedIndicator = this.activeStatusIndicator;
-		const clearedIndicatorWasEmbedded = this.activeWorkingIndicatorEmbedded;
+		const clearedIndicatorWasEmbedded = clearedIndicator?.renderTarget !== undefined;
 		clearedIndicator?.dispose();
 		this.activeStatusIndicator = undefined;
-		this.activeWorkingIndicatorEmbedded = false;
 		this.statusContainer.clear();
 		this.setEditorWorkingStatusIndicator(undefined);
 		if (
@@ -3700,8 +3695,7 @@ export class InteractiveMode {
 		if (!dialogOpen) this.editorContainer.addChild(this.editor as Component);
 		if (this.activeStatusIndicator) {
 			this.statusContainer.clear();
-			this.activeWorkingIndicatorEmbedded = this.setEditorWorkingStatusIndicator(this.activeStatusIndicator);
-			if (!this.activeWorkingIndicatorEmbedded) {
+			if (!this.setEditorWorkingStatusIndicator(this.activeStatusIndicator)) {
 				this.statusContainer.addChild(this.activeStatusIndicator);
 			}
 		}
