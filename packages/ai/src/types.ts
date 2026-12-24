@@ -14,6 +14,7 @@ import type { AzureOpenAIResponsesOptions } from "./api/azure-openai-responses.t
 import type { BedrockOptions } from "./api/bedrock-converse-stream.ts";
 import type { GoogleOptions } from "./api/google-generative-ai.ts";
 import type { GoogleInteractionsOptions, GoogleInteractionsReplay } from "./api/google-interactions.ts";
+import type { GoogleInteractionsThreadAnchor } from "./api/google-interactions-thread.ts";
 import type { GoogleVertexOptions } from "./api/google-vertex.ts";
 import type { MistralOptions } from "./api/mistral-conversations.ts";
 import type { OpenAICodexResponsesOptions } from "./api/openai-codex-responses.ts";
@@ -324,6 +325,11 @@ export interface StreamOptions extends ProviderRequestOptions<Model<Api>> {
 	 * the entire conversation instead of continuing from a server-side thread anchor.
 	 */
 	prepareFullContext?: () => Promise<TranscriptContext>;
+	/** @internal Request-local handoff between Google Interactions and the runtime that prepared its uploads. */
+	googleFiles?: {
+		onStored(thread: GoogleInteractionsThreadAnchor, uris: ReadonlySet<string>): void;
+		invalidate(name: string, chained: boolean): boolean;
+	};
 	/**
 	 * Optional unfitted canonical transcript corresponding to `context` when wire-level image
 	 * budgeting transformed images before dispatch. Adapters that persist continuation prefix

@@ -251,6 +251,8 @@ Helium defaults to Interactions. Use [`/google-api`](models-configuration.md#swi
 
 Pi streams Interactions responses in the foreground. If the connection drops, Pi automatically continues from a [checkpoint](https://aistudio.google.com/docs/long-decode#streaming) when no newer output has arrived, or checks whether Google saved the missing part of the answer. If recovery fails, normal retry settings apply. Time spent checking for a saved answer counts toward the retry delay. Pi never retries a request you stop.
 
+Saved Interactions conversations can depend on uploaded videos and documents, even for text-only follow-ups. Pi leaves those uploads on Google until [Google deletes them after 48 hours](https://ai.google.dev/gemini-api/docs/files). Resuming a healthy conversation doesn't upload the files again. If an upload expires or Google rejects it before accepting the request, Pi rebuilds the conversation once from the saved inputs. Keep local originals in place: Pi sends a notice instead of a missing or changed file.
+
 ### Google Vertex AI
 
 Use a Google Cloud API key:

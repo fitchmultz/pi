@@ -204,7 +204,12 @@ function streamInteractions(
 				ownerFor(previous.model),
 				memory?.prefixHash === previous.prefixHash ? "memory" : "persisted",
 			);
-			if (delta && !(entry?.kind === "rejected" && entry.id === previous.id)) previousId = previous.id;
+			if (
+				delta &&
+				!(entry?.kind === "rejected" && entry.id === previous.id) &&
+				(previous.filesExpireAt ?? Infinity) > Date.now()
+			)
+				previousId = previous.id;
 		}
 		if (!delta && handoff) {
 			// Unverified native steps must not reach a payload hook or a full request.
@@ -329,6 +334,7 @@ function streamInteractions(
 		}
 
 		let reading = false;
+		let repairedFile = false;
 		async function open<T>(send: (params: Request) => Promise<T>): Promise<T> {
 			for (;;) {
 				reading = false;
@@ -338,8 +344,20 @@ function streamInteractions(
 					options?.signal?.throwIfAborted();
 					// HTTP fallback applies only to the initial POST, never a GET or a hook after acceptance.
 					if (reading && !(error instanceof RejectedPreviousInteraction)) throw error;
-					if (previousId && isRejectedPreviousId(error)) {
-						if (key !== undefined && sessionId !== undefined) {
+					const deniedFile = request.deniedFile(error);
+					if (deniedFile) {
+						if (
+							!wire.usesProjectedInput ||
+							!options?.googleFiles?.invalidate(`files/${deniedFile}`, wire.chained) ||
+							repairedFile
+						)
+							throw error;
+						repairedFile = true;
+						// A full request can itself contain a rejected cached URI. Refit it from the originals.
+						fullContextResolved = false;
+					}
+					if (deniedFile || (previousId && isRejectedPreviousId(error))) {
+						if (previousId && key !== undefined && sessionId !== undefined) {
 							setThreadEntry(key, { kind: "rejected", sessionId, id: previousId });
 						}
 						previousId = undefined;
@@ -453,6 +471,17 @@ function streamInteractions(
 				const history = (compact ?? steps).concat(nativeSteps);
 				const prefixHash = await hashPrefix(wire.chained ? state.original : finalPayload, history, owner);
 				thread = { prefixCount: history.length, prefixHash, ...(handoff && { handoff }) };
+				if (wire.chained && previous?.filesExpireAt !== undefined) thread.filesExpireAt = previous.filesExpireAt;
+				if (options?.googleFiles) {
+					// usesProjectedInput guarantees step input, including any admitted function-result media.
+					const uris = new Set<string>();
+					for (const step of finalPayload.input as Interactions.Step[]) {
+						for (const block of inputBlocks(step) ?? []) {
+							if ((block.type === "video" || block.type === "document") && block.uri) uris.add(block.uri);
+						}
+					}
+					if (uris.size) options.googleFiles.onStored(thread, uris);
+				}
 				setThreadEntry(key, { kind: "anchor", sessionId, id: finalId, model: model.id, ...thread });
 			}
 			output.googleInteractionsReplay = replayMetadata(output, nativeSteps, thread);
@@ -550,6 +579,7 @@ export const streamSimple: StreamFunction<"google-interactions", SimpleStreamOpt
 		context,
 		{
 			...buildBaseOptions(model, context, options),
+			googleFiles: options?.googleFiles,
 			background: Boolean(options?.deferred),
 			serviceTier:
 				options?.serviceTier === "flex" || options?.serviceTier === "priority" ? options.serviceTier : "standard",
@@ -1041,7 +1071,10 @@ function runStream(
 			events.push({ type: "done", reason, message: output });
 		} catch (error) {
 			output.stopReason = signal?.aborted ? "aborted" : "error";
-			output.errorMessage = formatProviderError(normalizeProviderError(error));
+			const normalized = normalizeProviderError(error);
+			output.errorMessage = FILE_DENIAL.test(normalized.message)
+				? "403 Google Interactions could not access an uploaded file."
+				: formatProviderError(normalized);
 			events.push({ type: "error", reason: output.stopReason, error: output });
 		}
 	})();
@@ -1090,6 +1123,12 @@ function createInteractionClient(
 		);
 	return {
 		send,
+		deniedFile: (error: unknown) => {
+			// A hook can throw before the SDK returns a stream, even after an HTTP 200.
+			if (!failedHeaders) return undefined;
+			const { status, message } = normalizeProviderError(error);
+			return status === 403 ? FILE_DENIAL.exec(message)?.[1] : undefined;
+		},
 		result: (id: string, kind: "foreground" | "background") => {
 			// Google can return 500 while the just-finished interaction is becoming readable.
 			const get = (signal?: AbortSignal) =>
@@ -1413,6 +1452,9 @@ async function hashJson(value: unknown): Promise<string> {
 	const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(value)));
 	return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
+
+// The Interactions SDK prefixes HTTP errors with their status; streamed errors have just the message.
+const FILE_DENIAL = /^(?:403 )?You do not have permission to access the File ([a-z0-9-]+) or it may not exist\.$/;
 
 const REJECTED_PREVIOUS_INTERACTION_400_PATTERN =
 	/previous_interaction_id\s+must\s+point\s+to|cannot\s+continue\s+from\s+an?\s+[\w-]+\s+(?:or\s+[\w-]+\s+)?interaction|previous[_\s]+interaction[_\s]+id\b[^.\n"]*?\bnot\s+found/i;
