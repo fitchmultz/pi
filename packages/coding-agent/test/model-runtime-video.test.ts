@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
@@ -41,55 +41,111 @@ function user(video: VideoContent): UserMessage {
 	return { role: "user", content: [{ type: "text", text: "Describe" }, video], timestamp: 1 };
 }
 
-function interaction(id: string): Response {
-	const events = [
-		{ event_type: "step.start", index: 0, step: { type: "model_output" } },
-		{ event_type: "step.delta", index: 0, delta: { type: "text", text: "ok" } },
-		{ event_type: "step.stop", index: 0 },
-		{ event_type: "interaction.completed", interaction: { id, status: "completed" } },
-	];
+function interaction(id: string, readPath?: string): Response {
+	const events = readPath
+		? [
+				{
+					event_type: "step.start",
+					index: 0,
+					step: { type: "function_call", name: "read", id: "call-1", arguments: { path: readPath } },
+				},
+				{ event_type: "step.stop", index: 0 },
+				{ event_type: "interaction.completed", interaction: { id, status: "requires_action" } },
+			]
+		: [
+				{ event_type: "step.start", index: 0, step: { type: "model_output" } },
+				{ event_type: "step.delta", index: 0, delta: { type: "text", text: "ok" } },
+				{ event_type: "step.stop", index: 0 },
+				{ event_type: "interaction.completed", interaction: { id, status: "completed" } },
+			];
 	return new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""), {
 		headers: { "content-type": "text/event-stream" },
 	});
 }
 
+const google = "https://generativelanguage.googleapis.com";
+const fileUri = (id: string) => `${google}/v1beta/files/${id}`;
+
+function fileDenied(id: string): Response {
+	return Response.json(
+		{
+			error: {
+				message: `You do not have permission to access the File ${id} or it may not exist.`,
+				code: "permission_denied",
+			},
+		},
+		{ status: 403 },
+	);
+}
+
+// A stored interaction still needs every File in its ancestry, even on a text-only POST.
+function geminiFiles(readPath?: string) {
+	type Block = { type: string; uri?: string };
+	type Payload = { previous_interaction_id?: string; input: { type: string; content?: Block[]; result?: Block[] }[] };
+	const requests: Payload[] = [];
+	const uploads: Buffer[] = [];
+	const deleted: string[] = [];
+	const active = new Set<string>();
+	const threads = new Map<string, string[]>();
+	const fetch: FetchFunction = async (input, init) => {
+		const request = new Request(input, init);
+		if (request.method === "DELETE") {
+			await setImmediate();
+			deleted.push(request.url);
+			active.delete(request.url);
+			return Response.json({});
+		}
+		switch (request.headers.get("x-goog-upload-command")) {
+			case "start":
+				return new Response(null, { headers: { "x-goog-upload-url": `${google}/upload/test?signature=private` } });
+			case "upload, finalize": {
+				uploads.push(Buffer.from(await request.arrayBuffer()));
+				const id = `upload-${uploads.length}`;
+				const uri = fileUri(id);
+				active.add(uri);
+				return Response.json({ file: { name: `files/${id}`, uri, state: "ACTIVE" } });
+			}
+		}
+		const body = (await request.json()) as Payload;
+		requests.push(body);
+		const previous = body.previous_interaction_id;
+		const files = previous ? [...threads.get(previous)!] : [];
+		for (const step of body.input) {
+			for (const block of step.content ?? step.result ?? []) {
+				if (block.uri) files.push(block.uri);
+			}
+		}
+		const missing = files.find((uri) => !active.has(uri));
+		if (missing) return fileDenied(missing.split("/").at(-1)!);
+		const id = `turn-${requests.length}`;
+		threads.set(id, files);
+		return interaction(id, requests.length === 1 ? readPath : undefined);
+	};
+	return { fetch, requests, uploads, deleted, active };
+}
+
 describe("video lifetime", () => {
 	let dir: string;
-	const clip: VideoContent = { type: "video", mimeType: "video/mp4", data: bytes.toString("base64") };
-	const uri = "https://generativelanguage.googleapis.com/v1beta/files/clip";
-	let operations: string[];
+	const clip = { type: "video", mimeType: "video/mp4", data: bytes.toString("base64") } satisfies VideoContent;
+	let server: ReturnType<typeof geminiFiles>;
 
 	beforeEach(() => {
 		dir = mkdtempSync(join(tmpdir(), "pi-video-owner-"));
 		writeFileSync(join(dir, "auth.json"), JSON.stringify({ google: { type: "api_key", key: "test-key" } }));
-		operations = [];
-		const fetch: FetchFunction = async (input, init) => {
-			const request = new Request(input, init);
-			if (request.method === "DELETE" && request.url === uri) {
-				await setImmediate();
-				operations.push("deleted");
-				return Response.json({});
-			}
-			switch (request.headers.get("x-goog-upload-command")) {
-				case "start":
-					return new Response(null, {
-						headers: { "x-goog-upload-url": "https://generativelanguage.googleapis.com/upload/test" },
-					});
-				case "upload, finalize":
-					operations.push(await request.text());
-					return Response.json({ file: { name: "files/clip", state: "ACTIVE", uri } });
-				default:
-					if ((await request.text()).includes(uri)) operations.push("used");
-					return interaction("video-lifetime");
-			}
-		};
-		vi.stubGlobal("fetch", fetch);
+		server = geminiFiles();
+		vi.stubGlobal("fetch", server.fetch);
 	});
 
 	afterEach(() => {
 		vi.unstubAllGlobals();
 		rmSync(dir, { recursive: true, force: true });
 	});
+
+	function expectClipCleanedUp() {
+		expect(server.uploads).toEqual([bytes]);
+		expect(server.requests[0].input[0].content).toContainEqual(expect.objectContaining({ uri: fileUri("upload-1") }));
+		expect(server.deleted).toEqual([fileUri("upload-1")]);
+	}
 
 	function createHost(modelRuntime?: ModelRuntime) {
 		return createAgentSessionRuntime(
@@ -107,7 +163,7 @@ describe("video lifetime", () => {
 		expect(
 			await runPrintMode(runtime, { mode: "text", initialMessage: "Describe", initialAttachments: [clip] }),
 		).toBe(0);
-		expect(operations).toEqual([bytes.toString(), "used", "deleted"]);
+		expectClipCleanedUp();
 	});
 
 	it.each(["active", "retired"])("finishes Gemini cleanup before reporting %s unlink errors", async (state) => {
@@ -121,7 +177,7 @@ describe("video lifetime", () => {
 		}
 		await host.session.prompt("Describe", { attachments: [clip] });
 		await expect(host.dispose()).rejects.toBe(failure);
-		expect(operations).toEqual([bytes.toString(), "used", "deleted"]);
+		expectClipCleanedUp();
 	});
 
 	it("reports both runtime failures when a replacement and its predecessor cannot clean up", async () => {
@@ -148,7 +204,120 @@ describe("video lifetime", () => {
 			await session.dispose();
 			await first;
 		}
-		expect(operations).toEqual([bytes.toString(), "used", "deleted"]);
+		expectClipCleanedUp();
+	});
+
+	it("cleans up a successful upload when the assistant entry cannot be saved", async () => {
+		const sessionManager = SessionManager.create(dir, join(dir, "sessions"));
+		const file = sessionManager.getSessionFile()!;
+		const { session } = await createAgentSession({ cwd: dir, agentDir: dir, sessionManager, model: neon });
+		try {
+			session.subscribe((event) => {
+				if (
+					event.type === "message_end" &&
+					event.message.role === "assistant" &&
+					event.message.stopReason === "stop"
+				) {
+					renameSync(file, `${file}.saved`);
+					mkdirSync(file);
+				}
+			});
+			await expect(session.prompt("Describe", { attachments: [clip] })).rejects.toThrow(/EISDIR/);
+		} finally {
+			await session.dispose();
+		}
+		expectClipCleanedUp();
+	});
+
+	it("keeps a read result across disposal and reopens the original only to repair a lost upload", async () => {
+		const path = join(dir, "movie.mp4");
+		const mp4 = Buffer.from(
+			"000000186674797069736f6d0000020069736f6d69736f320000000866726565000000086d646174",
+			"hex",
+		);
+		writeFileSync(path, mp4);
+		server = geminiFiles("movie.mp4");
+		vi.stubGlobal("fetch", server.fetch);
+		const sessions = join(dir, "sessions");
+		const manager = SessionManager.create(dir, sessions);
+		const file = manager.getSessionFile()!;
+		async function run(sessionManager: SessionManager, prompt: string) {
+			const { session } = await createAgentSession({
+				cwd: dir,
+				agentDir: dir,
+				model: neon,
+				sessionManager,
+				tools: ["read"],
+			});
+			try {
+				await session.prompt(prompt);
+				expect(session.messages.at(-1)).toMatchObject({ role: "assistant", stopReason: "stop" });
+			} finally {
+				await session.dispose();
+			}
+		}
+		await run(manager, "Read movie.mp4");
+		expect(server.requests[1]).toMatchObject({
+			previous_interaction_id: "turn-1",
+			input: [{ type: "function_result", result: [{ type: "text" }, { type: "video", uri: fileUri("upload-1") }] }],
+		});
+		await run(SessionManager.open(file, sessions), "What else?");
+		expect(server.requests.map((request) => request.previous_interaction_id)).toEqual([
+			undefined,
+			"turn-1",
+			"turn-2",
+		]);
+		expect(server.uploads).toEqual([mp4]);
+		expect(server.deleted).toEqual([]);
+
+		// An already-deleted upload from an older worker, or an early provider expiry.
+		server.active.clear();
+		await run(SessionManager.open(file, sessions), "Check again");
+		expect(server.requests[3].previous_interaction_id).toBe("turn-3");
+		expect(server.requests[4]).not.toHaveProperty("previous_interaction_id");
+		expect(server.requests[4].input).toContainEqual(
+			expect.objectContaining({
+				type: "function_result",
+				result: expect.arrayContaining([expect.objectContaining({ type: "video", uri: fileUri("upload-2") })]),
+			}),
+		);
+		await run(SessionManager.open(file, sessions), "And now?");
+		expect(server.requests[5].previous_interaction_id).toBe("turn-5");
+		expect(server.requests).toHaveLength(6);
+		expect(server.uploads).toEqual([mp4, mp4]);
+		expect(server.deleted).toEqual([]);
+		expect(readFileSync(file, "utf8")).not.toMatch(/upload-[12]|signature=private|test-key/);
+	});
+
+	it("adopts a shared upload only when a file-backed conversation uses it", async () => {
+		const modelRuntime = await ModelRuntime.create({ authPath: join(dir, "auth.json"), modelsPath: null });
+		try {
+			const ephemeral = await createAgentSession({
+				cwd: dir,
+				agentDir: dir,
+				sessionManager: SessionManager.inMemory(dir),
+				model: neon,
+				modelRuntime,
+			});
+			await ephemeral.session.prompt("Describe", { attachments: [clip] });
+			await ephemeral.session.prompt("Other", {
+				attachments: [{ ...clip, data: Buffer.from("other").toString("base64") }],
+			});
+			await ephemeral.session.dispose();
+			const saved = await createAgentSession({
+				cwd: dir,
+				agentDir: dir,
+				sessionManager: SessionManager.create(dir, join(dir, "sessions")),
+				model: neon,
+				modelRuntime,
+			});
+			await saved.session.prompt("Describe again", { attachments: [clip] });
+			await saved.session.dispose();
+		} finally {
+			await modelRuntime.dispose();
+		}
+		expect(server.uploads).toEqual([bytes, Buffer.from("other")]);
+		expect(server.deleted).toEqual([fileUri("upload-2")]);
 	});
 
 	it("keeps an injected runtime and its uploads usable across replacements and host disposal", async () => {
@@ -167,11 +336,13 @@ describe("video lifetime", () => {
 			});
 			await session.prompt("Describe again", { attachments: [clip] });
 			await session.dispose();
-			expect(operations).toEqual([bytes.toString(), "used", "used"]);
+			expect(server.uploads).toEqual([bytes]);
+			expect(server.requests).toHaveLength(2);
+			expect(server.deleted).toEqual([]);
 		} finally {
 			await modelRuntime.dispose();
 		}
-		expect(operations.at(-1)).toBe("deleted");
+		expectClipCleanedUp();
 	});
 });
 
@@ -304,7 +475,6 @@ describe("ModelRuntime file request projection", () => {
 		};
 		const uploads: string[] = [];
 		const deleted: string[] = [];
-		const google = "https://generativelanguage.googleapis.com";
 		const fetch: FetchFunction = async (input, init) => {
 			const request = new Request(input, init);
 			if (request.method === "DELETE") {
@@ -446,8 +616,131 @@ describe("ModelRuntime file request projection", () => {
 		expect(JSON.stringify(requests)).not.toContain(dir);
 	});
 
+	it("replaces only the rejected URI when sending the full conversation from the same runtime", async () => {
+		await setup();
+		const server = geminiFiles();
+		const options = { fetch: server.fetch, maxRetries: 0, sessionId: "full" };
+		const one = fileVideo(join(dir, "one.mp4"), { processing: "agentic" });
+		const two = fileVideo(join(dir, "two.mp4"), { processing: "auto" });
+		const messages: Message[] = [{ role: "user", content: [one, two], timestamp: 1 }];
+		expect((await runtime.completeSimple(neon, { messages }, options)).stopReason).toBe("stop");
+		server.active.delete(fileUri("upload-1"));
+		const reply = await runtime.completeSimple(neon, { messages }, options);
+		expect(reply.stopReason).toBe("stop");
+		expect(server.requests).toHaveLength(3);
+		expect(server.requests[2].input[0].content).toMatchObject([
+			{ uri: fileUri("upload-2"), processing: "agentic" },
+			{ uri: fileUri("upload-3"), processing: "auto" },
+		]);
+		expect(server.uploads).toEqual([bytes, bytes, bytes]);
+	});
+
+	it("skips an expired chain after a text turn and does not upload a changed original", async () => {
+		await setup();
+		const server = geminiFiles();
+		const options = { fetch: server.fetch, maxRetries: 0, sessionId: "expired" };
+		const path = join(dir, "clip.mp4");
+		const messages: Message[] = [user(fileVideo(path, { processing: "auto" }))];
+		const next: UserMessage = { role: "user", content: "continue", timestamp: 2 };
+		for (let turn = 0; turn < 2; turn++) {
+			const reply = await runtime.completeSimple(neon, { messages }, options);
+			expect(reply.stopReason).toBe("stop");
+			messages.push(reply, next);
+		}
+		expect(server.requests[1].previous_interaction_id).toBe("turn-1");
+		vi.spyOn(Date, "now").mockReturnValue(Date.now() + 48 * 60 * 60 * 1000);
+		server.active.clear();
+		writeFileSync(path, "different video");
+		const reply = await runtime.completeSimple(neon, { messages }, options);
+		expect(reply.stopReason).toBe("stop");
+		expect(server.requests).toHaveLength(3);
+		expect(server.requests[2]).not.toHaveProperty("previous_interaction_id");
+		expect(server.requests[2].input[0].content).toMatchObject([
+			{ text: "Describe" },
+			{ text: expect.stringContaining("changed") },
+		]);
+		expect(server.uploads).toEqual([bytes]);
+	});
+
+	it("never restarts an accepted request when a later continuation POST loses file access", async () => {
+		await setup();
+		const server = geminiFiles();
+		let posts = 0;
+		const fetch: FetchFunction = async (input, init) => {
+			const request = new Request(input, init);
+			if (!request.url.includes("/interactions")) return server.fetch(request);
+			if (++posts > 1) return fileDenied("upload-1");
+			const interaction = { id: "partial", status: "requires_continuation", continuation_token: "more" };
+			return new Response(`data: ${JSON.stringify({ event_type: "interaction.completed", interaction })}\n\n`, {
+				headers: { "content-type": "text/event-stream" },
+			});
+		};
+		const first = user(fileVideo(join(dir, "clip.mp4"), { processing: "auto" }));
+		const reply = await runtime.completeSimple(
+			neon,
+			{ messages: [first] },
+			{ fetch, maxRetries: 0, sessionId: "accepted" },
+		);
+		expect(reply).toMatchObject({
+			stopReason: "error",
+			responseId: "partial",
+			errorMessage: expect.stringContaining("403"),
+		});
+		expect(reply.errorMessage).not.toContain("upload-1");
+		expect(posts).toBe(2);
+		expect(server.uploads).toEqual([bytes]);
+	});
+
+	it("does not retry an ordinary 403 or an inaccessible caller-supplied URI", async () => {
+		await setup();
+		const server = geminiFiles();
+		const options = { fetch: server.fetch, maxRetries: 0, sessionId: "denied" };
+		const first = user(fileVideo(join(dir, "clip.mp4"), { processing: "auto" }));
+		const reply = await runtime.completeSimple(neon, { messages: [first] }, options);
+		const next: UserMessage = { role: "user", content: "continue", timestamp: 2 };
+		const denied = vi.fn(async () =>
+			Response.json({ error: { code: "permission_denied", message: "Access denied" } }, { status: 403 }),
+		);
+		const error = await runtime.completeSimple(
+			neon,
+			{ messages: [first, reply, next] },
+			{ ...options, fetch: denied },
+		);
+		expect(error.errorMessage).toContain("Access denied");
+		expect(denied).toHaveBeenCalledTimes(1);
+		const remote = user({ type: "video", mimeType: "video/mp4", source: { kind: "uri", uri: fileUri("external") } });
+		const result = await runtime.completeSimple(neon, { messages: [first, reply, remote] }, options);
+		expect(result.stopReason).toBe("error");
+		expect(server.requests).toHaveLength(2);
+		expect(server.requests[1].previous_interaction_id).toBe("turn-1");
+		expect(server.uploads).toHaveLength(1);
+	});
+
+	it("stops after one file repair and keeps the rejected IDs out of errors", async () => {
+		await setup();
+		const server = geminiFiles();
+		const fetch: FetchFunction = async (input, init) => {
+			const response = await server.fetch(input, init);
+			server.active.clear();
+			return response;
+		};
+		const first = user(fileVideo(join(dir, "clip.mp4"), { processing: "auto" }));
+		const reply = await runtime.completeSimple(
+			neon,
+			{ messages: [first] },
+			{ fetch, maxRetries: 0, sessionId: "twice" },
+		);
+		expect(reply.stopReason).toBe("error");
+		expect(reply.errorMessage).toContain("403");
+		expect(reply.errorMessage).not.toMatch(/upload-[12]/);
+		expect(server.requests).toHaveLength(2);
+		expect(server.uploads).toHaveLength(2);
+		await runtime.dispose();
+		expect(server.deleted.sort()).toEqual([fileUri("upload-1"), fileUri("upload-2")]);
+	});
+
 	it.each(["upload", "poll", "inference"])(
-		"refreshes command credentials on %s rejection and skips uploads on resume",
+		"refreshes command credentials on %s rejection and cleans up unsaved uploads",
 		async (failure) => {
 			const keyFile = join(dir, "key");
 			writeFileSync(keyFile, "stale");
@@ -506,12 +799,6 @@ describe("ModelRuntime file request projection", () => {
 			await runtime.dispose();
 			expect(deleted).toContain(`${base}/v1beta/files/rotated`);
 			expect(deleted).toHaveLength(failure === "upload" ? 1 : 2);
-			cleanupSessionResources();
-			await setup("rotated");
-			const next: UserMessage = { role: "user", content: "continue", timestamp: 2 };
-			const resumed = await runtime.completeSimple(neon, { messages: [...messages, reply, next] }, opts);
-			expect(resumed.errorMessage).toBeUndefined();
-			expect(requests[1].previous_interaction_id).toBe("turn-1");
 			expect(sent).toEqual(deleted.map(() => bytes.toString()));
 		},
 	);

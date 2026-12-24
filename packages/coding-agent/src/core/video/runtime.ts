@@ -34,7 +34,7 @@ interface UploadCandidate {
 /** File references stay in history. Only the current request gets bytes, a Files URI or a client video ID. */
 export class VideoRuntime {
 	readonly client = new ClientVideoRuntime();
-	private readonly files = new GoogleFiles();
+	readonly files = new GoogleFiles();
 
 	async prepare(
 		model: Model<Api>,

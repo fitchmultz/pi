@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { type Api, type Model, ModelsError, type StreamOptions } from "@earendil-works/pi-ai";
+import { type Api, type Model, ModelsError, type StreamOptions, type TranscriptContext } from "@earendil-works/pi-ai";
+import type { GoogleInteractionsThreadAnchor } from "@earendil-works/pi-ai/api/google-interactions-thread";
 import { isRecord } from "@earendil-works/pi-ai/api/json-request";
 import {
 	googleFilesBaseUrl,
@@ -48,7 +49,46 @@ export class GoogleFiles {
 	private readonly cache = new Map<string, Resource>();
 	private readonly pending = new Map<string, Upload>();
 	private readonly cleanup = new Set<Resource>();
+	private readonly awaitingSave = new WeakMap<GoogleInteractionsThreadAnchor, Resource[]>();
 	private readonly lifetime = new AbortController();
+
+	/** A successful POST alone is not a saved conversation. Match only the files on its final payload. */
+	onStored(thread: GoogleInteractionsThreadAnchor, uris: ReadonlySet<string>): void {
+		const files: Resource[] = [];
+		for (const resource of this.cache.values()) {
+			if (!uris.has(`${GOOGLE}/v1beta/${resource.name}`)) continue;
+			thread.filesExpireAt = Math.min(thread.filesExpireAt ?? Infinity, resource.expires);
+			if (this.cleanup.has(resource)) files.push(resource);
+		}
+		if (files.length) this.awaitingSave.set(thread, files);
+	}
+
+	/** Saved branches can outlive this runtime. Google expires their uploads instead. */
+	retain(thread: GoogleInteractionsThreadAnchor): void {
+		const files = this.awaitingSave.get(thread);
+		if (!files) return;
+		this.awaitingSave.delete(thread);
+		for (const file of files) this.cleanup.delete(file);
+	}
+
+	/** Stop reusing the denied File without changing ownership of any outstanding cleanup. */
+	invalidate(name: string, chained: boolean, context: TranscriptContext): boolean {
+		let hasOriginal = false;
+		for (const message of context.messages) {
+			if ((message.role !== "user" && message.role !== "toolResult") || typeof message.content === "string")
+				continue;
+			for (const part of message.content) {
+				if (part.type !== "video" && part.type !== "document") continue;
+				if (part.source?.kind === "uri" && part.source.uri === `${GOOGLE}/v1beta/${name}`) return false;
+				if (part.data !== undefined || part.source?.kind === "file") hasOriginal = true;
+			}
+		}
+		for (const [key, resource] of this.cache) {
+			if (resource.name === name) return this.cache.delete(key);
+		}
+		// On resume the previous worker's URI is only on Google's side of the chain.
+		return chained && hasOriginal;
+	}
 
 	/** Return a request-only URI, an omission reason, or undefined to leave inline handling to the caller. */
 	async prepare(
@@ -172,7 +212,10 @@ export class GoogleFiles {
 				throw new FilesError(`Gemini Files API did not return an active ${kind}`);
 			}
 			const expiration = metadata.expirationTime ?? initial.expirationTime;
-			if (typeof expiration === "string") resource.expires = Date.parse(expiration);
+			if (typeof expiration === "string") {
+				const expires = Date.parse(expiration);
+				if (Number.isFinite(expires)) resource.expires = expires;
+			}
 			this.cache.set(key, resource);
 			return metadata.uri;
 		} catch (error) {

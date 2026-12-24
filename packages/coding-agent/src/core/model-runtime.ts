@@ -75,6 +75,7 @@ import {
 import { resolveGoogleInteractionsThreadAnchor } from "@earendil-works/pi-ai/api/google-interactions-thread";
 import * as builtinProviderCatalog from "@earendil-works/pi-ai/providers/all";
 import { personalizeOpenRouterCatalog } from "@earendil-works/pi-ai/providers/openrouter";
+import { googleFilesBaseUrl } from "@earendil-works/pi-ai/utils/google-video";
 import {
 	assertChatModel,
 	assertClassifierInputSupported,
@@ -1294,6 +1295,21 @@ export class ModelRuntime implements Models {
 			media === "file"
 				? this.video.prepare(model, input, options, this.requestImageFitCache)
 				: fitContextImagesToRequestLimit(model, input, this.requestImageFitCache, options.signal);
+		let fullContextPromise: Promise<TranscriptContext> | undefined;
+		const prepareFullContext = (): Promise<TranscriptContext> => {
+			fullContextPromise ??= fitContext(summaryTranscript);
+			return fullContextPromise;
+		};
+		if (media === "file" && model.api === "google-interactions" && googleFilesBaseUrl(model)) {
+			const files = this.video.files;
+			options.googleFiles = {
+				onStored: (thread, uris) => files.onStored(thread, uris),
+				invalidate: (name, chained) => {
+					fullContextPromise = undefined;
+					return files.invalidate(name, chained, summaryTranscript);
+				},
+			};
+		}
 
 		if (deltaEligible && media && (media === "file" || resolveEffectiveImageRequestLimits(model) !== undefined)) {
 			const anchor = resolveGoogleInteractionsThreadAnchor(model, summaryTranscript.messages);
@@ -1321,18 +1337,14 @@ export class ModelRuntime implements Models {
 								],
 							} as TranscriptContext);
 
-				let fullContextPromise: Promise<TranscriptContext> | undefined;
-				const prepareFullContext = (): Promise<TranscriptContext> => {
-					fullContextPromise ??= fitContext(summaryTranscript);
-					return fullContextPromise;
-				};
 				return { context: deltaContext, canonicalContext, prepareFullContext };
 			}
 		}
 
-		const fittedContext = await fitContext(summaryTranscript);
+		const fittedContext = await prepareFullContext();
 		return {
 			context: fittedContext,
+			...(options.googleFiles && { prepareFullContext }),
 			...(deltaEligible && fittedContext !== canonicalContext ? { canonicalContext } : {}),
 		};
 	}

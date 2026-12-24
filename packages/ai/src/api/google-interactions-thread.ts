@@ -11,6 +11,8 @@ export interface GoogleInteractionsHandoff {
 export interface GoogleInteractionsThreadAnchor {
 	prefixCount: number;
 	prefixHash: string;
+	/** Earliest expiry (Unix ms) of an upload in this chain. Never persist the File URI. */
+	filesExpireAt?: number;
 	/** First switch in the chain. Earlier history keeps its original model's replay rules. */
 	handoff?: GoogleInteractionsHandoff;
 }

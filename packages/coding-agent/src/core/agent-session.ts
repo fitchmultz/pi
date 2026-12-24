@@ -2475,6 +2475,14 @@ export class AgentSession {
 
 			if (event.message.role === "assistant") {
 				const assistantMsg = event.message as AssistantMessage;
+				const thread = assistantMsg.googleInteractionsReplay?.thread;
+				if (
+					thread &&
+					this.sessionManager.isPersisted() &&
+					(assistantMsg.stopReason === "stop" || assistantMsg.stopReason === "toolUse")
+				) {
+					this._modelRuntime.video.files.retain(thread);
+				}
 				this._lastAssistantMessage = assistantMsg;
 				const request = this._openAIRequest;
 				this._openAIRequest = undefined;
