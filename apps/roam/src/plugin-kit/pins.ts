@@ -12,7 +12,7 @@ export const TOOL_PINS = {
 	"@testing-library/user-event": "14.6.14",
 	"@types/node": "22.20.5",
 	jsdom: "31.0.1",
-	typescript: "7.1.1-rc",
+	typescript: "7.1.2",
 } as const;
 
 /** The Node the repository needs: Pi Roam's `engines.node`. */
