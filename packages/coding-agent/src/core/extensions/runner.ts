@@ -748,6 +748,7 @@ export class ExtensionRunner {
 	}
 
 	private wrapUIPromptContext(ui: ExtensionUIContext): ExtensionUIContext {
+		const sessionId = ui.runSlashCommand && this.sessionManager.getSessionId();
 		const wrapped: ExtensionUIContext = {
 			...ui,
 			select: (title, options, opts) => this.withUIPrompt("select", title, () => ui.select(title, options, opts)),
@@ -771,6 +772,12 @@ export class ExtensionRunner {
 					"setToolsExpanded",
 				].includes(String(property));
 				return (...args: unknown[]) => {
+					if (
+						property === "runSlashCommand" &&
+						(this.isRetiring || this.sessionManager.getSessionId() !== sessionId)
+					) {
+						return Promise.resolve({ kind: "rejected", detail: "Session is changing." });
+					}
 					// A dialog continuation may have captured ui or an individual method before replacement.
 					this.assertActive();
 					// Shutdown handlers can still read the outgoing UI, but cancelled prompts must not

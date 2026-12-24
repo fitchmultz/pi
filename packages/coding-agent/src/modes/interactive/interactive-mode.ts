@@ -102,6 +102,7 @@ import type {
 	MarkdownTransformer,
 	ProjectTrustContext,
 	ReplacedSessionContext,
+	SlashCommandResult,
 	UserBashEventResult,
 	WorkingIndicatorOptions,
 } from "../../core/extensions/index.ts";
@@ -3449,6 +3450,7 @@ export class InteractiveMode {
 				this.ui.requestRender();
 			},
 			getEditorText: () => this.editor.getExpandedText?.() ?? this.editor.getText(),
+			runSlashCommand: (input) => this.runSlashCommand(input),
 			getTranscriptSelection: (range) =>
 				this.renderer instanceof TuiAltScreen && this.transcriptScrollView
 					? this.renderer.getTranscriptSelection(this.transcriptScrollView, range)
@@ -4024,169 +4026,179 @@ export class InteractiveMode {
 		}
 	}
 
+	private async runSlashCommand(input: string): Promise<SlashCommandResult> {
+		const text = input.trim();
+		const session = this.session;
+		try {
+			return await session.workingSessionGate.run(async () => {
+				session.workingSessionGate.admitTurn(session.extensionRunner);
+				InteractiveMode.cancelEmptySessionResumeHint(this);
+				return this.dispatchBuiltinSlashCommand(text, "extension") ?? session.runPromptCommand(text);
+			});
+		} catch {
+			return { kind: "rejected", detail: "Command unavailable in this session." };
+		}
+	}
+
+	private dispatchBuiltinSlashCommand(
+		text: string,
+		source: "editor" | "extension",
+	): SlashCommandResult | Promise<SlashCommandResult> | undefined {
+		const handled = { kind: "handled" } as const;
+		const clearSubmittedEditor = () => {
+			if (source === "editor") this.editor.setText("");
+			return handled;
+		};
+		const transition = async (action: () => Promise<void>): Promise<SlashCommandResult> => {
+			if (source === "editor" && !this.setSessionEditorText("")) return { kind: "rejected" };
+			await action();
+			return handled;
+		};
+		const select = (open: () => void): SlashCommandResult => {
+			// Some selectors have no choices and show a status instead.
+			const previous = this.activeSelectorToken;
+			open();
+			clearSubmittedEditor();
+			return this.activeSelectorToken !== previous ? { kind: "interactive" } : handled;
+		};
+		const compactViewCommand = text.match(/^\/(?:compact-view|cv)(?=\s|$)/);
+		if (compactViewCommand) {
+			const action = text.slice(compactViewCommand[0].length).trim();
+			clearSubmittedEditor();
+			if (!action) {
+				this.setCompactView(this.compactView === false ? true : this.compactView === true ? "hybrid" : false);
+				return { kind: "applied" };
+			}
+			if (action !== "on" && action !== "off" && action !== "hybrid" && action !== "toggle") {
+				const detail = "Usage: /compact-view [on|off|hybrid|toggle]";
+				this.showWarning(detail);
+				return { kind: "rejected", detail };
+			}
+			this.setCompactView(
+				action === "hybrid" ? "hybrid" : action === "toggle" ? !this.compactView : action === "on",
+			);
+			return { kind: "applied" };
+		}
+		if (text === "/settings") {
+			return select(() => this.showSettingsSelector());
+		}
+		if (text === "/scoped-models") {
+			clearSubmittedEditor();
+			this.showModelsSelector();
+			return { kind: "interactive" };
+		}
+		if (text === "/model" || text.startsWith("/model ")) {
+			const searchTerm = text.startsWith("/model ") ? text.slice(7).trim() : undefined;
+			clearSubmittedEditor();
+			return this.handleModelCommand(searchTerm);
+		}
+		if (text === "/thinking" || text.startsWith("/thinking ")) {
+			const searchTerm = text.startsWith("/thinking ") ? text.slice(10).trim() : undefined;
+			clearSubmittedEditor();
+			return this.handleThinkingCommand(searchTerm);
+		}
+		if (text === "/export" || text.startsWith("/export ")) {
+			return this.handleExportCommand(text).then(clearSubmittedEditor);
+		}
+		if (text === "/import" || text.startsWith("/import ")) {
+			return transition(() => this.handleImportCommand(text));
+		}
+		if (text === "/share") {
+			return this.handleShareCommand().then(clearSubmittedEditor);
+		}
+		if (text === "/bug" || text.startsWith("/bug ")) {
+			const hint = text.slice("/bug".length).trim();
+			clearSubmittedEditor();
+			return this.handleBugCommand(hint ? hint : undefined).then(() => handled);
+		}
+		if (text === "/copy") {
+			return this.handleCopyCommand().then(clearSubmittedEditor);
+		}
+		if (text === "/name" || text.startsWith("/name ")) {
+			this.handleNameCommand(text);
+			return clearSubmittedEditor();
+		}
+		if (text === "/session") {
+			this.handleSessionCommand();
+			return clearSubmittedEditor();
+		}
+		if (text === "/changelog") {
+			this.handleChangelogCommand();
+			return clearSubmittedEditor();
+		}
+		if (text === "/hotkeys") {
+			this.handleHotkeysCommand();
+			return clearSubmittedEditor();
+		}
+		if (text === "/fork") {
+			return select(() => this.showUserMessageSelector());
+		}
+		if (text === "/clone") {
+			return transition(() => this.handleCloneCommand(source));
+		}
+		if (text === "/tree") {
+			return select(() => this.showTreeSelector());
+		}
+		if (text === "/trust") {
+			return select(() => this.showTrustSelector());
+		}
+		if (text === "/login" || text.startsWith("/login ")) {
+			const providerRef = text.startsWith("/login ") ? text.slice(7).trim() : undefined;
+			clearSubmittedEditor();
+			return this.handleLoginCommand(providerRef).then(() => handled);
+		}
+		if (text === "/logout") {
+			this.showOAuthSelector("logout");
+			return clearSubmittedEditor();
+		}
+		if (text === "/new") {
+			return transition(() => this.handleClearCommand());
+		}
+		if (text === "/compact" || text.startsWith("/compact ")) {
+			const customInstructions = text.startsWith("/compact ") ? text.slice(9).trim() : undefined;
+			return transition(() => this.handleCompactCommand(customInstructions));
+		}
+		if (text === "/reload") {
+			return transition(() => this.handleReloadCommand());
+		}
+		if (text === "/debug") {
+			this.handleDebugCommand();
+			return clearSubmittedEditor();
+		}
+		if (text === "/arminsayshi") {
+			this.handleArminSaysHi();
+			return clearSubmittedEditor();
+		}
+		if (RADIUS_INTRO_ENABLED && text === "/radius") {
+			this.playRadius();
+			return clearSubmittedEditor();
+		}
+		if (text === "/dementedelves") {
+			this.handleDementedDelves();
+			return clearSubmittedEditor();
+		}
+		if (text === "/resume") {
+			return select(() => this.showSessionSelector());
+		}
+		if (text === "/quit") {
+			clearSubmittedEditor();
+			return this.shutdown().then(() => handled);
+		}
+		return undefined;
+	}
+
 	private setupEditorSubmitHandler(): void {
 		const submit = this.asWorkingSessionActivity(async (text: string, markers?: readonly string[]) => {
 			InteractiveMode.cancelEmptySessionResumeHint(this);
 			text = text.trim();
 			if (!text) return;
 
-			// Handle commands
-			const compactViewCommand = text.match(/^\/(?:compact-view|cv)(?=\s|$)/);
-			if (compactViewCommand) {
-				const action = text.slice(compactViewCommand[0].length).trim();
-				this.editor.setText("");
-				if (!action) {
-					this.setCompactView(this.compactView === false ? true : this.compactView === true ? "hybrid" : false);
+			if (text.startsWith("/")) {
+				const builtin = this.dispatchBuiltinSlashCommand(text, "editor");
+				if (builtin) {
+					await builtin;
 					return;
 				}
-				if (action !== "on" && action !== "off" && action !== "hybrid" && action !== "toggle") {
-					this.showWarning("Usage: /compact-view [on|off|hybrid|toggle]");
-					return;
-				}
-				this.setCompactView(
-					action === "hybrid" ? "hybrid" : action === "toggle" ? !this.compactView : action === "on",
-				);
-				return;
-			}
-			if (text === "/settings") {
-				this.showSettingsSelector();
-				this.editor.setText("");
-				return;
-			}
-			if (text === "/scoped-models") {
-				this.editor.setText("");
-				await this.showModelsSelector();
-				return;
-			}
-			if (text === "/model" || text.startsWith("/model ")) {
-				const searchTerm = text.startsWith("/model ") ? text.slice(7).trim() : undefined;
-				this.editor.setText("");
-				await this.handleModelCommand(searchTerm);
-				return;
-			}
-			if (text === "/thinking" || text.startsWith("/thinking ")) {
-				const searchTerm = text.startsWith("/thinking ") ? text.slice(10).trim() : undefined;
-				this.editor.setText("");
-				this.handleThinkingCommand(searchTerm);
-				return;
-			}
-			if (text === "/export" || text.startsWith("/export ")) {
-				await this.handleExportCommand(text);
-				this.editor.setText("");
-				return;
-			}
-			if (text === "/import" || text.startsWith("/import ")) {
-				if (this.setSessionEditorText("")) return this.handleImportCommand(text);
-				return;
-			}
-			if (text === "/share") {
-				await this.handleShareCommand();
-				this.editor.setText("");
-				return;
-			}
-			if (text === "/bug" || text.startsWith("/bug ")) {
-				const hint = text.slice("/bug".length).trim();
-				this.editor.setText("");
-				await this.handleBugCommand(hint ? hint : undefined);
-				return;
-			}
-			if (text === "/copy") {
-				await this.handleCopyCommand();
-				this.editor.setText("");
-				return;
-			}
-			if (text === "/name" || text.startsWith("/name ")) {
-				this.handleNameCommand(text);
-				this.editor.setText("");
-				return;
-			}
-			if (text === "/session") {
-				this.handleSessionCommand();
-				this.editor.setText("");
-				return;
-			}
-			if (text === "/changelog") {
-				this.handleChangelogCommand();
-				this.editor.setText("");
-				return;
-			}
-			if (text === "/hotkeys") {
-				this.handleHotkeysCommand();
-				this.editor.setText("");
-				return;
-			}
-			if (text === "/fork") {
-				this.showUserMessageSelector();
-				this.editor.setText("");
-				return;
-			}
-			if (text === "/clone") {
-				if (this.setSessionEditorText("")) return this.handleCloneCommand();
-				return;
-			}
-			if (text === "/tree") {
-				this.showTreeSelector();
-				this.editor.setText("");
-				return;
-			}
-			if (text === "/trust") {
-				this.showTrustSelector();
-				this.editor.setText("");
-				return;
-			}
-			if (text === "/login" || text.startsWith("/login ")) {
-				const providerRef = text.startsWith("/login ") ? text.slice(7).trim() : undefined;
-				this.editor.setText("");
-				await this.handleLoginCommand(providerRef);
-				return;
-			}
-			if (text === "/logout") {
-				this.showOAuthSelector("logout");
-				this.editor.setText("");
-				return;
-			}
-			if (text === "/new") {
-				if (this.setSessionEditorText("")) return this.handleClearCommand();
-				return;
-			}
-			if (text === "/compact" || text.startsWith("/compact ")) {
-				const customInstructions = text.startsWith("/compact ") ? text.slice(9).trim() : undefined;
-				if (this.setSessionEditorText("")) return this.handleCompactCommand(customInstructions);
-				return;
-			}
-			if (text === "/reload") {
-				if (this.setSessionEditorText("")) return this.handleReloadCommand();
-				return;
-			}
-			if (text === "/debug") {
-				this.handleDebugCommand();
-				this.editor.setText("");
-				return;
-			}
-			if (text === "/arminsayshi") {
-				this.handleArminSaysHi();
-				this.editor.setText("");
-				return;
-			}
-			if (RADIUS_INTRO_ENABLED && text === "/radius") {
-				this.playRadius();
-				this.editor.setText("");
-				return;
-			}
-			if (text === "/dementedelves") {
-				this.handleDementedDelves();
-				this.editor.setText("");
-				return;
-			}
-			if (text === "/resume") {
-				this.showSessionSelector();
-				this.editor.setText("");
-				return;
-			}
-			if (text === "/quit") {
-				this.editor.setText("");
-				await this.shutdown();
-				return;
 			}
 
 			// Handle bash command (! for normal, !! for excluded from context)
@@ -6390,11 +6402,8 @@ export class InteractiveMode {
 			if (this.activeSelectorToken !== token) return;
 			this.activeSelectorToken = undefined;
 			this.activeSelectorDispose = undefined;
-			// The editor missed invalidations while the selector replaced it, such as a theme change.
-			this.editor.invalidate();
-			this.editorContainer.clear();
-			this.editorContainer.addChild(this.editor);
-			this.ui.setFocus(this.editor);
+			// A command can open a selector over an extension question, not just the editor.
+			this.showTopExtensionDialog();
 		};
 		const created = create(done);
 		dispose = created.dispose;
@@ -6664,41 +6673,42 @@ export class InteractiveMode {
 		});
 	}
 
-	private handleThinkingCommand(searchTerm?: string): void {
+	private handleThinkingCommand(searchTerm?: string): SlashCommandResult {
 		const availableLevels = this.session.getAvailableThinkingLevels();
 		if (!searchTerm) {
 			this.showThinkingSelector();
-			return;
+			return { kind: "interactive" };
 		}
 
 		const normalized = searchTerm.trim().toLowerCase();
 		const level = availableLevels.find((candidate) => candidate.toLowerCase() === normalized);
 		if (!level) {
 			this.showError(`Unknown thinking level "${searchTerm}". Available levels: ${availableLevels.join(", ")}.`);
-			return;
+			return { kind: "rejected", detail: `Available thinking levels: ${availableLevels.join(", ")}.` };
 		}
 
-		this.selectThinkingLevel(level, false);
+		return this.selectThinkingLevel(level, false);
 	}
 
-	private showThinkingStatus(level: ThinkingLevel, persist: boolean): void {
-		this.showStatus(
-			this.session.persistent
-				? `Persistent mode is on (fixed thinking paused until /persistent off; fallback set to ${level})`
-				: persist
-					? `Default thinking level: ${level}`
-					: `Thinking level: ${level}`,
-		);
+	private showThinkingStatus(level: ThinkingLevel, persist: boolean): string {
+		const detail = this.session.persistent
+			? `Persistent mode is on (fixed thinking paused until /persistent off; fallback set to ${level})`
+			: persist
+				? `Default thinking level: ${level}`
+				: `Thinking level: ${level}`;
+		this.showStatus(detail);
+		return detail;
 	}
 
-	private selectThinkingLevel(level: ThinkingLevel, persist: boolean): void {
+	private selectThinkingLevel(level: ThinkingLevel, persist: boolean): SlashCommandResult {
 		try {
 			this.session.setThinkingLevel(level, { persist });
 			this.footer.invalidate();
 			this.updateEditorBorderColor();
-			this.showThinkingStatus(level, persist);
+			return { kind: "applied", detail: this.showThinkingStatus(level, persist) };
 		} catch (error) {
 			this.showError(error instanceof Error ? error.message : String(error));
+			return { kind: "rejected", detail: "Could not change the thinking level." };
 		}
 	}
 
@@ -6723,27 +6733,35 @@ export class InteractiveMode {
 		});
 	}
 
-	private async handleModelCommand(searchTerm?: string): Promise<void> {
+	private async handleModelCommand(searchTerm?: string): Promise<SlashCommandResult> {
 		if (!searchTerm) {
 			this.showModelSelector();
-			return;
+			return { kind: "interactive" };
 		}
 
+		const session = this.session;
+		const runner = session.extensionRunner;
 		const model = await this.findExactModelMatch(searchTerm);
+		if (runner.isRetiring || session !== this.session || this.runtimeExiting) return { kind: "rejected" };
 		if (model) {
 			try {
-				await this.session.setModel(model, { persist: false });
-				this.footer.invalidate();
-				this.updateEditorBorderColor();
-				this.showStatus(`Model: ${model.id}`);
-				void this.maybeWarnAboutAnthropicSubscriptionAuth(model);
+				await session.setModel(model, { persist: false });
+				if (!runner.isRetiring && session === this.session) {
+					this.footer.invalidate();
+					this.updateEditorBorderColor();
+					this.showStatus(`Model: ${model.id}`);
+					void this.maybeWarnAboutAnthropicSubscriptionAuth(model);
+				}
+				return { kind: "applied", detail: `Model: ${model.provider}/${model.id}` };
 			} catch (error) {
+				if (runner.isRetiring || session !== this.session) return { kind: "rejected" };
 				this.showError(error instanceof Error ? error.message : String(error));
+				return { kind: "rejected", detail: "Could not switch models." };
 			}
-			return;
 		}
 
 		this.showModelSelector(searchTerm);
+		return { kind: "interactive" };
 	}
 
 	private async findExactModelMatch(searchTerm: string): Promise<Model<any> | undefined> {
@@ -7128,7 +7146,7 @@ export class InteractiveMode {
 		});
 	}
 
-	private async handleCloneCommand(): Promise<void> {
+	private async handleCloneCommand(source: "editor" | "extension"): Promise<void> {
 		const leafId = this.sessionManager.getLeafId();
 		if (!leafId) {
 			this.showStatus("Nothing to clone yet");
@@ -7142,7 +7160,7 @@ export class InteractiveMode {
 				return;
 			}
 
-			if (this.setSessionEditorText("")) this.showStatus("Cloned to new session");
+			if (source === "extension" || this.setSessionEditorText("")) this.showStatus("Cloned to new session");
 		} catch (error: unknown) {
 			this.showError(error instanceof Error ? error.message : String(error));
 		}

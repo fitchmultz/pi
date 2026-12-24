@@ -3,6 +3,13 @@ import type { SourceInfo } from "./source-info.ts";
 
 export type SlashCommandSource = "extension" | "prompt" | "skill";
 
+/** Dispatch outcome, not completion of a queued restart, interaction, or model response. */
+export interface SlashCommandResult {
+	kind: "applied" | "interactive" | "queued" | "handled" | "submitted" | "rejected";
+	/** Short, user-facing feedback. Never include command arguments, transcripts or raw errors. */
+	detail?: string;
+}
+
 export interface SlashCommandInfo {
 	name: string;
 	description?: string;

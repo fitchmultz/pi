@@ -20,6 +20,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { MANAGED_PROTOCOL_VERSION, requestRestart } from "../src/cli/restart-protocol.ts";
 import type { SessionStartEvent } from "../src/core/extensions/types.ts";
 import type { TuiMode } from "../src/core/settings-manager.ts";
+import type { SlashCommandResult } from "../src/core/slash-commands.ts";
 
 const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const cli = process.env.PI_TEST_CLI ?? join(packageDir, "dist", "bundle", "cli.js");
@@ -53,6 +54,7 @@ interface Receipt {
 	disposition?: string | null;
 	at?: number;
 	outcome?: string;
+	command?: SlashCommandResult;
 }
 
 function fixture(rootDir = tmpdir()) {
@@ -124,6 +126,12 @@ export default function(pi) {
   while (!existsSync(${JSON.stringify(join(root, "release-command"))})) await new Promise(r=>setTimeout(r,10));
   pi.appendEntry('admitted-work',{completed:true});
   record('admitted-complete',ctx);
+ } });
+ pi.registerCommand('request-restart', { handler:async (_args,ctx) => {
+  ctx.ui.setEditorText('local draft');
+  record('refusal',ctx,{command:await ctx.ui.runSlashCommand('/restart'),text:ctx.ui.getEditorText()});
+  ctx.ui.setEditorText('');
+  record('request',ctx,{command:await ctx.ui.runSlashCommand('/restart')});
  } });
  pi.on('session_start', (start,ctx) => {
   ${nested ? `writeFileSync(${JSON.stringify(nested.exitPath)},'primary-owned-sentinel',{mode:0o600});` : ""}
@@ -690,6 +698,23 @@ if (process.env.PI_RESTART_HANDOFF) {
 			text: "[Restart continuation]\nShell handoff (not user input): Continue the task once",
 		});
 		expect(f.read().filter((r) => r.event === "work")).toHaveLength(2);
+	});
+
+	it("reports a draft refusal and a queued restart through the native slash command API", async () => {
+		const f = fixture();
+		f.start(f.extension("v1"));
+		await f.wait((rows) => rows.some((row) => row.event === "settled"));
+		const first = f.read().find((row) => row.event === "start")!;
+		f.keys("/request-restart", "Enter");
+		await f.wait((rows) => rows.some((row) => row.event === "host-ready" && row.accepted && row.pid !== first.pid));
+		const rows = f.read();
+		expect(rows.find((row) => row.event === "refusal")).toMatchObject({
+			command: { kind: "rejected", detail: expect.stringContaining("unsent editor text") },
+			text: "local draft",
+		});
+		expect(rows.find((row) => row.event === "request")?.command?.kind).toBe("queued");
+		expect(rows.findLast((row) => row.event === "start")?.sessionId).toBe(first.sessionId);
+		expect(rows.filter((row) => row.event === "prompt")).toHaveLength(1);
 	});
 
 	it("rejects an extension wakeup during terminal stop and hands off the same session", async () => {

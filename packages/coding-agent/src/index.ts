@@ -183,6 +183,7 @@ export type {
 	SessionTreeEvent,
 	ShutdownDisposition,
 	SlashCommandInfo,
+	SlashCommandResult,
 	SlashCommandSource,
 	SourceInfo,
 	SystemPromptModel,

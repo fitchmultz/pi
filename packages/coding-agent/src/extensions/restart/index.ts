@@ -54,6 +54,9 @@ type Readiness = { kind: "ready"; sessionFile: string } | { kind: "wait" } | { k
 
 type RestartIntent = { request: RestartRequest; messageSource?: WorkingSession["restartMessageSource"] };
 
+/** Only these fixed reasons are safe to return to another UI. */
+class RestartRefusal extends Error {}
+
 type WorkerPhase =
 	| { kind: "starting"; inherited: boolean }
 	| { kind: "accepted" }
@@ -323,15 +326,15 @@ export function createManagedRestart(
 	};
 	const queue = (value: unknown, source: NonNullable<WorkingSession["restartMessageSource"]>): string => {
 		const request = parseRestartRequest(value);
-		if (!ctx || shutdown) throw new Error("Restart control is unavailable in this session");
-		if (pending || phase.kind === "committed") throw new Error("A restart is already queued");
+		if (!ctx || shutdown) throw new RestartRefusal("Restart control is unavailable in this session");
+		if (pending || phase.kind === "committed") throw new RestartRefusal("A restart is already queued");
 		if (request.sessionId && request.sessionId !== ctx.sessionManager.getSessionId())
 			throw new Error("Restart request belongs to a different session");
 		const sessionFile = ctx.sessionManager.getSessionFile();
 		if (!sessionFile || !existsSync(sessionFile))
-			throw new Error("Restart requires a saved session; ephemeral sessions cannot restart");
+			throw new RestartRefusal("Restart requires a saved session; ephemeral sessions cannot restart");
 		if (input().pendingInput || ctx.ui.getEditorText().length > 0)
-			throw new Error("Handle unsent editor text or pending input before restarting");
+			throw new RestartRefusal("Handle unsent editor text or pending input before restarting");
 		if (request.runtime) getRestartRuntimeWorker(request.runtime);
 		for (const path of request.extensions ?? []) {
 			if (!path.startsWith("builtin:") && !existsSync(path))
@@ -444,8 +447,14 @@ export function createManagedRestart(
 			description: "Restart Pi on the same saved session; optional text continues afterward",
 			handler: async (message, context) => {
 				try {
-					context.ui.notify(queue(message.trim() ? { message } : {}, "user"), "info");
+					const detail = queue(message.trim() ? { message } : {}, "user");
+					context.reportCommandResult?.({ kind: "queued", detail });
+					context.ui.notify(detail, "info");
 				} catch (error) {
+					context.reportCommandResult?.({
+						kind: "rejected",
+						detail: error instanceof RestartRefusal ? error.message : "Restart request refused.",
+					});
 					context.ui.notify(error instanceof Error ? error.message : String(error), "error");
 				}
 			},

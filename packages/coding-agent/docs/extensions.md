@@ -3177,6 +3177,29 @@ const choice = await ctx.ui.select("Deploy to production?", ["Deploy", "Deploy a
 });
 ```
 
+### Run a slash command
+
+In Fitch Pi's TUI, use `ctx.ui.runSlashCommand?.(input)` for a command the user requested. Pass the complete invocation, including `/` and any arguments. Pi uses the editor's built-in commands, then registered extension commands, then skills and prompt templates. It does not submit or clear the current draft, take its attachments or add the invocation to editor history. Commands can still interact with the editor themselves.
+
+```typescript
+const result = await ctx.ui.runSlashCommand?.("/thinking high");
+```
+
+If the method is absent, the host does not support command dispatch. Do not fall back to `pi.sendUserMessage()` or simulate keystrokes. Unknown commands and unavailable expansions are rejected instead of sent as chat. Ordinary editor input and `pi.sendUserMessage()` keep their existing behavior.
+
+`result.kind` describes dispatch:
+
+- `applied`: Pi made the change, such as selecting an exact model.
+- `interactive`: Pi opened a selector in the terminal. For example, `/model` with no exact match opens the model picker.
+- `queued`: A command such as `/restart` was accepted for later execution. It can still be cancelled.
+- `submitted`: An expanded prompt started a run or entered a queue. This does not wait for a model response.
+- `handled`: A command or input hook took over without confirming an outcome. Check the terminal for details.
+- `rejected`: Pi refused the request, for example because a restart would lose an unsent draft.
+
+`result.detail`, when present, is a short message for the caller. Registered commands can supply an explicit outcome with `ctx.reportCommandResult?.({ kind: "applied", detail: "Paused" })`. Only the first result counts. Use fixed messages or known safe values, never raw arguments, errors or session contents.
+
+As with `pi.sendUserMessage()`, don't await dispatch inside `agent_settled`: Pi defers prompts until its handlers finish. If confirmation is lost, check the session before trying again.
+
 ### Widgets, Status, and Footer
 
 ```typescript
