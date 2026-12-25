@@ -145,6 +145,8 @@
 
 ### Fixed
 
+- OpenAI Responses [compaction](docs/compaction.md#provider-summary-block) now includes recent reasoning in the encrypted summary before the conversation changes, including when keeping a user turn or no recent messages.
+- Cache warming stops when persistent mode or an incompatible thinking level changes. A failed or cancelled retry no longer hides the last completed request's prompt size.
 - Pi reconnects when a reused OpenAI or Codex WebSocket drops before the first event, then resumes sending only new input. Provider summaries and cache warming use a separate connection so they don't interrupt the conversation.
 - Pi now retries temporary server failures reported during an OpenAI-compatible stream, while still stopping when the account has run out of quota.
 - Resuming a [Gemini conversation](docs/providers.md#google-gemini) after a restart no longer fails because Pi deleted an uploaded video or document. Pi reuses the upload until it expires and can recover from an earlier deletion.

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { resolveProviderSummary, supportsProviderSummary } from "../src/provider-summary.ts";
+import { getProviderSummaryScope, resolveProviderSummary, supportsProviderSummary } from "../src/provider-summary.ts";
 import type { AssistantMessage, JsonObject, Message, Model, SystemMessage } from "../src/types.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
 
@@ -54,7 +54,10 @@ function contextWith(block: JsonObject) {
 describe("provider summary", () => {
 	it("is supported by Anthropic Messages models with per-message effort on routes that keep system messages in place", () => {
 		expect(supportsProviderSummary(writer)).toBe(true);
+		expect(getProviderSummaryScope(writer)).toBe("prefix");
 		expect(supportsProviderSummary({ ...writer, compat: {} })).toBe(false);
+		expect(getProviderSummaryScope({ ...writer, compat: {} })).toBeUndefined();
+		expect(getProviderSummaryScope({ ...writer, api: "openai-completions", compat: {} })).toBeUndefined();
 		expect(supportsProviderSummary({ ...writer, api: "openai-completions", compat: {} })).toBe(false);
 		// A route that folds later system messages or tool changes into the leading one cannot send a block.
 		expect(
@@ -79,11 +82,15 @@ describe("provider summary", () => {
 			},
 		};
 		expect(supportsProviderSummary(openaiWriter)).toBe(true);
+		expect(getProviderSummaryScope(openaiWriter)).toBe("window");
+		expect(getProviderSummaryScope({ ...openaiWriter, api: "openai-codex-responses" })).toBe("window");
+		expect(getProviderSummaryScope({ ...openaiWriter, api: "azure-openai-responses" })).toBe("window");
 		expect(
 			supportsProviderSummary({ ...openaiWriter, api: "openai-codex-responses", provider: "openai-codex" }),
 		).toBe(true);
 		expect(supportsProviderSummary({ ...openaiWriter, api: "azure-openai-responses", provider: "azure" })).toBe(true);
 		expect(supportsProviderSummary({ ...openaiWriter, compat: {} })).toBe(false);
+		expect(getProviderSummaryScope({ ...openaiWriter, compat: {} })).toBeUndefined();
 		expect(
 			supportsProviderSummary({
 				...openaiWriter,

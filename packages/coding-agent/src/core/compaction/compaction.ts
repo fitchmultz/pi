@@ -28,7 +28,9 @@ import {
 	type ContextUsageEstimate,
 	calculateContextTokens,
 	estimateInputContentChars,
+	withoutSummarizedThinking,
 } from "@earendil-works/pi-ai/utils/estimate";
+import { getProviderSummaryBoundary } from "@earendil-works/pi-ai/utils/transform-messages";
 import { convertToLlm } from "../messages.ts";
 import {
 	buildSessionProjection,
@@ -262,8 +264,17 @@ export function estimateProjectedContextTokens(
 			? lead.providerSummary.outputTokens
 			: 0;
 	let tokens = (currentSystem ? estimateTokens(currentSystem, hiddenDeclarations) : 0) + summaryTokens;
-	for (const message of projection.messages) {
-		if (message.role !== "system") tokens += estimateTokens(message, hiddenDeclarations);
+	const boundary = getProviderSummaryBoundary(
+		projection.messages,
+		lead?.role === "system" ? lead.providerSummary?.scope : undefined,
+	);
+	for (let i = 0; i < projection.messages.length; i++) {
+		const message = projection.messages[i];
+		if (message.role === "system") continue;
+		tokens += estimateTokens(
+			i < boundary && message.role === "assistant" ? withoutSummarizedThinking(message) : message,
+			hiddenDeclarations,
+		);
 	}
 	return { tokens, usageTokens: 0, trailingTokens: tokens, lastUsageIndex: null };
 }

@@ -30,6 +30,8 @@ import type {
 	Model,
 	OpenAIResponsesReplay,
 	PersistentOptions,
+	ProviderSummary,
+	ProviderSummaryScope,
 	StopReason,
 	StreamOptions,
 	SystemMessage,
@@ -68,7 +70,7 @@ import {
 	resolveTranscriptTools,
 	type TranscriptToolSupport,
 } from "../utils/transcript.ts";
-import { transformMessages, videoOmission } from "../utils/transform-messages.ts";
+import { getProviderSummaryBoundary, transformMessages, videoOmission } from "../utils/transform-messages.ts";
 import {
 	appendGrammarToolInputJsonDelta,
 	closeGrammarToolInputJson,
@@ -380,20 +382,27 @@ export interface OpenAIResponsesStreamOptions {
 	failedResponseError?: (event: ResponseFailedEvent) => Error;
 }
 
+/** The provider summary record on the leading system message, if this model wrote it. */
+export function getOpenAIProviderSummary(
+	model: Model<Api>,
+	messages: TranscriptContext["messages"],
+): ProviderSummary | undefined {
+	const summary = getInitialSystemMessage(messages)?.providerSummary;
+	return summary && wroteProviderSummary(model, summary) ? summary : undefined;
+}
+
 /** The opaque compaction item on the leading system message, if this model wrote it. */
 export function getOpenAIProviderSummaryBlock(
 	model: Model<Api>,
 	messages: TranscriptContext["messages"],
 ): JsonObject | undefined {
-	const summary = getInitialSystemMessage(messages)?.providerSummary;
-	return summary && wroteProviderSummary(model, summary) ? summary.block : undefined;
+	return getOpenAIProviderSummary(model, messages)?.block;
 }
 
 /**
  * Resolve transcript system messages for OpenAI Responses. When a leading system message carries
  * a `providerSummary` block written by this model and mid-conversation system messages are enabled,
- * leave leading tool updates unfolded so the leading tool list stays unchanged before the block and
- * summarized tool changes follow the block.
+ * leave leading tool updates unfolded so the leading tool list stays unchanged.
  */
 export function resolveOpenAIResponsesContext(
 	model: Model<Api>,
@@ -467,8 +476,10 @@ export interface ConvertResponsesMessagesOptions {
 	 * and to apply to the next reply.
 	 */
 	configurationUpdateEffort?: string;
-	/** Opaque OpenAI `compaction` item returned by an earlier `compaction_trigger` request, emitted after the leading system message. */
+	/** Opaque OpenAI `compaction` item returned by an earlier `compaction_trigger` request. */
 	summaryBlock?: JsonObject;
+	/** Window blocks follow the retained tail instead of preceding it. */
+	summaryScope?: ProviderSummaryScope;
 	/** Append `{ type: "compaction_trigger" }` as the final input item to request a provider summary block. */
 	compactionTrigger?: boolean;
 }
@@ -834,7 +845,6 @@ function renderResponsesTranscript<TApi extends Api>(
 	const instructionRole = model.reasoning && compat?.supportsDeveloperRole !== false ? "developer" : "system";
 
 	let msgIndex = 0;
-	let sourceIndex = 0;
 	let systemIndex = 0;
 	let previousReply: { id?: string; automaticSuccessor?: string; end: number } | undefined;
 	// Result messages don't record their source model; follow the rendered call, not just the tool name.
@@ -847,8 +857,11 @@ function renderResponsesTranscript<TApi extends Api>(
 	};
 	const videoIds = new Set<string>();
 	let hasVideoCalls = false;
-	for (const msg of transformedMessages) {
-		const isLeadingSystemMessage = sourceIndex++ === 0 && msg.role === "system";
+	const summary = options?.summaryBlock as unknown as ResponseInputItem | undefined;
+	const boundary = summary ? getProviderSummaryBoundary(transformedMessages, options?.summaryScope) : -1;
+	for (let index = 0; index < transformedMessages.length; index++) {
+		const msg = transformedMessages[index];
+		const isLeadingSystemMessage = index === 0 && msg.role === "system";
 		if (msg.role !== "toolResult") flushPendingVideos();
 		if (msg.role === "system") {
 			// transformMessages keeps system messages in order, so their position matches the transcript.
@@ -867,8 +880,10 @@ function renderResponsesTranscript<TApi extends Api>(
 			if (text.length > 0) {
 				messages.push({ role: instructionRole, content: sanitizeSurrogates(text) });
 			}
-			if (isLeadingSystemMessage && options?.summaryBlock) {
-				messages.push(options.summaryBlock as unknown as ResponseInputItem);
+			if (summary && (boundary < 0 ? isLeadingSystemMessage : index === boundary)) {
+				messages.push(summary);
+				// The checkpoint does not carry configuration updates from the retained tail.
+				previousEffort = undefined;
 			}
 		} else if (msg.role === "user") {
 			if (typeof msg.content === "string") {
@@ -931,7 +946,8 @@ function renderResponsesTranscript<TApi extends Api>(
 				if (i === msg.content.length) break;
 				const block = msg.content[i];
 				if (block.type === "thinking") {
-					if (block.thinkingSignature) {
+					// The compactor saw this reasoning under its original prefix. Replaying it after the cut would invalidate it.
+					if (block.thinkingSignature && index > boundary) {
 						const reasoningItem = JSON.parse(block.thinkingSignature) as ResponseReasoningItem;
 						const rejection = reasoningItem.id ? removedReasoning?.get(reasoningItem.id) : undefined;
 						if (!rejection?.legacyCompactionOnly || options?.summaryBlock === undefined) {

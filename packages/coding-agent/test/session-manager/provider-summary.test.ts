@@ -227,6 +227,61 @@ describe("SessionManager provider summary block", () => {
 		]);
 	});
 
+	it("keeps window scope, signatures and only one copy of tail tools across resume and a retain-none rollover", () => {
+		const manager = SessionManager.create(dir, dir);
+		const summary: CompactionProviderSummary = {
+			provider: "openai-codex",
+			api: "openai-codex-responses",
+			model: "gpt-6.3-astra",
+			block: { type: "compaction", id: "cmp_1", encrypted_content: "encrypted" },
+			scope: "window",
+			seconds: 1,
+		};
+		manager.appendMessage(system("Base", [tool("read")]));
+		manager.appendMessage(user("one"));
+		manager.appendMessage(system("", [tool("early")]));
+		const tail = manager.appendMessage(user("two"));
+		manager.appendMessage(system("", [tool("late")]));
+		const reply = assistant("kept");
+		const thinkingSignature = "ciphertext".repeat(1000);
+		manager.appendMessage({
+			...reply,
+			provider: summary.provider,
+			api: summary.api,
+			model: summary.model,
+			content: [{ type: "thinking", thinking: "", thinkingSignature }, ...reply.content],
+		});
+		manager.appendCompaction("first", tail, 1000, undefined, true, undefined, summary);
+		const reopened = SessionManager.open(manager.getSessionFile()!);
+		const projection = reopened.buildSessionProjection();
+		expect(describeMessages(projection.messages)).toEqual([
+			"system+block +read",
+			"system +early",
+			"user: two",
+			"system +late",
+			"assistant: kept",
+			"system",
+			"summary: first",
+		]);
+		expect(projection.messages[0]).toMatchObject({ providerSummary: { scope: "window", block: summary.block } });
+		expect(projection.messages[4]).toMatchObject({ content: [{ thinkingSignature }, ...reply.content] });
+		expect(projection.messages[5]).toMatchObject({ providerSummaryBoundary: true });
+		const visible = { ...projection, messages: projection.messages.with(4, reply) };
+		expect(estimateProjectedContextTokens(projection, reopened.getBranch()).tokens).toBe(
+			estimateProjectedContextTokens(visible, reopened.getBranch()).tokens,
+		);
+
+		const marker = reopened.appendCustomEntry("rollover", {});
+		reopened.appendCompaction("second", marker, 2000, undefined, true, undefined, {
+			...summary,
+			block: { type: "compaction", id: "cmp_2", encrypted_content: "new" },
+		});
+		const next = reopened.buildSessionProjection().messages;
+		expect(describeMessages(next)).toEqual(["system+block +read", "system +early,late", "system", "summary: second"]);
+		expect(next[0]).toMatchObject({ providerSummary: { scope: "window", block: { id: "cmp_2" } } });
+		expect(next[2]).toMatchObject({ providerSummaryBoundary: true });
+	});
+
 	it("preserves cacheIdentity and projects outputTokens into context estimates across disk resume", () => {
 		const manager = SessionManager.create(dir, dir);
 		manager.appendMessage(system("prompt", [tool("lookup")]));
