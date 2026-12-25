@@ -349,16 +349,6 @@
       let filterMode = 'default';
       let searchQuery = '';
 
-      function hasTextContent(content) {
-        if (typeof content === 'string') return content.trim().length > 0;
-        if (Array.isArray(content)) {
-          for (const c of content) {
-            if (c.type === 'text' && c.text && c.text.trim().length > 0) return true;
-          }
-        }
-        return false;
-      }
-
       function extractContent(content) {
         if (typeof content === 'string') return content;
         if (Array.isArray(content)) {
@@ -543,7 +533,7 @@
           // Hide assistant messages with only tool calls (no text) unless error/aborted
           if (entry.type === 'message' && entry.message.role === 'assistant') {
             const msg = entry.message;
-            const hasText = hasTextContent(msg.content);
+            const hasText = msg.content.some(block => block.type === 'text');
             const isErrorOrAborted = msg.stopReason && msg.stopReason !== 'stop' && msg.stopReason !== 'toolUse';
             if (!hasText && !isErrorOrAborted) return false;
           }
@@ -1428,12 +1418,14 @@
           }
 
           if (msg.role === 'assistant') {
+            // The exporter has already removed invisible text and thinking blocks.
+            if (!msg.content.length && msg.stopReason !== 'aborted' && msg.stopReason !== 'error') return '';
             let html = `<div class="assistant-message" id="${entryDomId}">${copyBtnHtml}${tsHtml}`;
 
             for (const block of msg.content) {
-              if (block.type === 'text' && block.text.trim()) {
+              if (block.type === 'text') {
                 html += `<div class="assistant-text markdown-content">${safeMarkedParse(block.text)}</div>`;
-              } else if (block.type === 'thinking' && block.thinking.trim()) {
+              } else if (block.type === 'thinking') {
                 html += `<div class="thinking-block">
                   <div class="thinking-text">${escapeHtml(block.thinking)}</div>
                   <div class="thinking-collapsed">Thinking ...</div>

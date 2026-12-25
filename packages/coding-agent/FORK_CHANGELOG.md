@@ -145,6 +145,8 @@
 
 ### Fixed
 
+- Invisible assistant text no longer creates blank messages, splits compact Activity groups, adds terminal prompt markers, or displaces the last visible answer in `/copy`. Tree and HTML previews use the same `pi-tui` `hasVisibleText` check.
+- The custom footer example caches usage totals by session and leaf. It defers media when refreshing totals so redraws do not reload image blobs.
 - OpenAI Responses [compaction](docs/compaction.md#provider-summary-block) now includes recent reasoning in the encrypted summary before the conversation changes, including when keeping a user turn or no recent messages.
 - Cache warming stops when persistent mode or an incompatible thinking level changes. A failed or cancelled retry no longer hides the last completed request's prompt size.
 - Pi reconnects when a reused OpenAI or Codex WebSocket drops before the first event, then resumes sending only new input. Provider summaries and cache warming use a separate connection so they don't interrupt the conversation.

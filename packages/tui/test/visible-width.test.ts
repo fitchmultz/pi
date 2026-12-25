@@ -1,6 +1,81 @@
 import assert from "node:assert";
 import { describe, it } from "node:test";
-import { getGraphemeSegmenter, sliceByColumn, stripTerminalSequences, visibleWidth } from "../src/utils.ts";
+import {
+	getGraphemeSegmenter,
+	hasVisibleText,
+	sliceByColumn,
+	stripTerminalSequences,
+	visibleWidth,
+} from "../src/utils.ts";
+
+describe("hasVisibleText", () => {
+	const invisible = [
+		"",
+		" \t\r\n",
+		"\u00a0",
+		"\u3000",
+		"\u0000\u0007\u001f\u007f\u0085",
+		"\x1b",
+		"\t\x1b[32m \u200d\x1b[0m",
+		"\ufeff",
+		"\u00ad",
+		"\u034f",
+		"\u180e",
+		"\u061c",
+		"\uffa0",
+		"\u115f",
+		"\u1160",
+		"\u3164",
+		"\u{e0001}\u{e0061}\u{e007f}",
+		"\u200b \u200b",
+		"\u200b\u00a0\u200b",
+		" \u200d",
+		" \ufe0f",
+		"\u00a0\u0301",
+		"\x1b[31m\x1b[0m",
+		"\x1b[31m \x1b[0m",
+		"\x1b]8;;https://example.com\x07\x1b]8;;\x07",
+		"\x1b]8;;https://example.com\x1b\\ \x1b]8;;\x1b\\",
+	];
+	for (const [start, end] of [
+		[0x200b, 0x200f],
+		[0x2028, 0x202f],
+		[0x2060, 0x206f],
+	]) {
+		for (let code = start; code <= end; code++) invisible.push(String.fromCodePoint(code));
+	}
+	for (const text of invisible) {
+		const codes = Array.from(text, (char) => `U+${char.codePointAt(0)!.toString(16)}`).join(" ");
+		it(`ignores ${codes || "empty text"}`, () => assert.strictEqual(hasVisibleText(text), false));
+	}
+
+	for (const text of [
+		"hello",
+		"\x1b[31",
+		"\x00\x1b[31m界\x1b[0m",
+		"!",
+		"---",
+		"界",
+		"👨‍👩‍👧‍👦",
+		"❤️",
+		"🇨🇦",
+		"👩🏾‍💻",
+		"\u093e",
+		"e\u0301",
+		"\u2800",
+		"\u200ba\u200b",
+		"\x1b[31m x \x1b[0m",
+		"\x1b]8;;https://example.com\x07link\x1b]8;;\x07",
+	]) {
+		it(`finds visible text in ${JSON.stringify(text)}`, () => assert.strictEqual(hasVisibleText(text), true));
+	}
+
+	it("stops at the first visible ASCII character without segmenting the rest of a styled message", (t) => {
+		const segment = t.mock.method(getGraphemeSegmenter(), "segment");
+		assert.strictEqual(hasVisibleText("\t\x1b[1m e\u0301\x1b[0m"), true);
+		assert.strictEqual(segment.mock.callCount(), 0);
+	});
+});
 
 describe("visibleWidth", () => {
 	it("measures styled ASCII without counting escape sequences", () => {

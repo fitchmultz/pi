@@ -772,7 +772,7 @@ Response:
 
 ### get_last_assistant_text
 
-Get the text content of the last assistant message. Messages without text from an aborted or failed turn, or that only call tools, are skipped.
+Get the text of the last assistant reply. Pi skips invisible text blocks and looks past replies containing only invisible text, tool calls, or an interruption without text. A normally completed reply with no text blocks still returns `null`.
 
 ```json
 {"type": "get_last_assistant_text"}

@@ -58,4 +58,4 @@ export {
 	setCapabilityOverrides,
 } from "./terminal-image.ts";
 export { type Component, Container } from "./tui.ts";
-export { replaceControlCharacters, truncateToWidth } from "./utils.ts";
+export { hasVisibleText, replaceControlCharacters, truncateToWidth } from "./utils.ts";

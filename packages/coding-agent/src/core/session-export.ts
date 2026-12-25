@@ -3,6 +3,7 @@ import { existsSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { parseArgs as parseUtilArgs } from "node:util";
 import type { DocumentAttachment, ImageContent } from "@earendil-works/pi-ai";
+import { hasVisibleText } from "@earendil-works/pi-tui/primitives";
 import { compressImageLosslessly } from "../utils/image-lossless.ts";
 import { type ImageResizeOptions, resizeImage } from "../utils/image-resize.ts";
 import { resolvePath } from "../utils/paths.ts";
@@ -319,7 +320,19 @@ export async function optimizeEntriesImagesLossless(entries: readonly SessionEnt
 					: part;
 			}) as T;
 
-		return clonedEntries.map((entry) => mapEntryMedia(entry, mapContent, true));
+		return clonedEntries.map((entry) => {
+			// The standalone viewer can't import pi-tui. Filter its copy, never the journal or JSON exports.
+			if (entry.type === "message" && entry.message.role === "assistant") {
+				const content = entry.message.content.filter((block) => {
+					if (block.type === "text") return hasVisibleText(block.text);
+					if (block.type === "thinking") return hasVisibleText(block.thinking);
+					return true;
+				});
+				if (content.length === entry.message.content.length) return entry;
+				return { ...entry, message: { ...entry.message, content } };
+			}
+			return mapEntryMedia(entry, mapContent, true);
+		});
 	};
 
 	return { entries: clonedEntries, assets, syncInlineBlocks, toHtmlEntries };

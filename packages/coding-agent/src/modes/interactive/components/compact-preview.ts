@@ -1,4 +1,10 @@
-import { type Component, type Container, type TuiMouseEvent, truncateToWidth } from "@earendil-works/pi-tui";
+import {
+	type Component,
+	type Container,
+	hasVisibleText,
+	type TuiMouseEvent,
+	truncateToWidth,
+} from "@earendil-works/pi-tui";
 import { theme } from "../../../core/theme/theme.ts";
 import { stripAnsi } from "../../../utils/ansi.ts";
 
@@ -46,7 +52,7 @@ export class CompactPreview {
 		) {
 			return cached.lines;
 		}
-		const rows = source.flatMap((line, y) => (INLINE_IMAGE.test(line) || stripAnsi(line).trim() ? [y] : []));
+		const rows = source.flatMap((line, y) => (INLINE_IMAGE.test(line) || hasVisibleText(line) ? [y] : []));
 		const second = rows.find((y) => y > rows[0] && y >= resultStart) ?? rows[1];
 		this.rows = [rows[0], second].filter((y) => y !== undefined);
 		this.nativeHeight = source.length;

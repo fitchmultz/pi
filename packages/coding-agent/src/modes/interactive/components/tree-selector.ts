@@ -5,6 +5,7 @@ import {
 	decodePrintableKey,
 	type Focusable,
 	getKeybindings,
+	hasVisibleText,
 	Input,
 	type Keybinding,
 	MouseRegion,
@@ -16,6 +17,7 @@ import {
 	visibleWidth,
 	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
+import { visibleAssistantText } from "../../../core/messages.ts";
 import type { SessionTreeNode } from "../../../core/session-manager.ts";
 import { theme } from "../../../core/theme/theme.ts";
 import { formatReadLineRange } from "../../../core/tools/render-utils.ts";
@@ -352,8 +354,8 @@ class TreeList implements Component {
 			// Skip assistant messages with only tool calls (no text) unless error/aborted
 			// Always show current leaf so active position is visible
 			if (entry.type === "message" && entry.message.role === "assistant" && !isCurrentLeaf) {
-				const msg = entry.message as { stopReason?: string; content?: unknown };
-				const hasText = this.hasTextContent(msg.content);
+				const msg = entry.message;
+				const hasText = msg.content.some((block) => block.type === "text" && hasVisibleText(block.text));
 				const isErrorOrAborted = msg.stopReason && msg.stopReason !== "stop" && msg.stopReason !== "toolUse";
 				// Only hide if no text AND not an error/aborted message
 				if (!hasText && !isErrorOrAborted) {
@@ -574,7 +576,9 @@ class TreeList implements Component {
 			case "message": {
 				const msg = entry.message;
 				parts.push(msg.role);
-				if ("content" in msg && msg.content) {
+				if (msg.role === "assistant") {
+					parts.push(this.extractContent(visibleAssistantText(msg)));
+				} else if ("content" in msg && msg.content) {
 					parts.push(this.extractContent(msg.content));
 				}
 				if (msg.role === "bashExecution") {
@@ -789,14 +793,13 @@ class TreeList implements Component {
 					const content = normalize(this.extractContent(msgWithContent.content));
 					result = theme.fg("accent", "user: ") + content;
 				} else if (role === "assistant") {
-					const msgWithContent = msg as { content?: unknown; stopReason?: string; errorMessage?: string };
-					const textContent = normalize(this.extractContent(msgWithContent.content));
+					const textContent = normalize(this.extractContent(visibleAssistantText(msg)));
 					if (textContent) {
 						result = theme.fg("success", "assistant: ") + textContent;
-					} else if (msgWithContent.stopReason === "aborted") {
+					} else if (msg.stopReason === "aborted") {
 						result = theme.fg("success", "assistant: ") + theme.fg("muted", "(aborted)");
-					} else if (msgWithContent.errorMessage) {
-						const errMsg = normalize(msgWithContent.errorMessage).slice(0, 80);
+					} else if (msg.errorMessage) {
+						const errMsg = normalize(msg.errorMessage).slice(0, 80);
 						result = theme.fg("success", "assistant: ") + theme.fg("error", errMsg);
 					} else {
 						result = theme.fg("success", "assistant: ") + theme.fg("muted", "(no content)");
@@ -913,11 +916,10 @@ class TreeList implements Component {
 			case "message":
 				if (entry.message.role === "bashExecution") {
 					text = entry.message.command;
+				} else if (entry.message.role === "assistant") {
+					text = visibleAssistantText(entry.message) || entry.message.errorMessage;
 				} else if ("content" in entry.message) {
 					text = this.extractFullContent(entry.message.content);
-					if (!text && entry.message.role === "assistant") {
-						text = entry.message.errorMessage;
-					}
 				}
 				break;
 			case "custom_message":
@@ -931,20 +933,7 @@ class TreeList implements Component {
 				break;
 		}
 
-		return text?.trim() ? text : undefined;
-	}
-
-	private hasTextContent(content: unknown): boolean {
-		if (typeof content === "string") return content.trim().length > 0;
-		if (Array.isArray(content)) {
-			for (const c of content) {
-				if (typeof c === "object" && c !== null && "type" in c && c.type === "text") {
-					const text = (c as { text?: string }).text;
-					if (text && text.trim().length > 0) return true;
-				}
-			}
-		}
-		return false;
+		return text && hasVisibleText(text) ? text : undefined;
 	}
 
 	private formatToolCall(name: string, args: Record<string, unknown>): string {

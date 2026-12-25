@@ -6,6 +6,7 @@ import { gunzipSync } from "node:zlib";
 import { type DocumentAttachment, fauxAssistantMessage, type VideoContent } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
 import { exportFromFile } from "../src/core/export-html/index.ts";
+import { optimizeEntriesImagesLossless } from "../src/core/session-export.ts";
 import { CURRENT_SESSION_VERSION, type CustomMessageEntry, type SessionEntry } from "../src/core/session-manager.ts";
 import { initTheme } from "../src/core/theme/theme.ts";
 
@@ -92,6 +93,30 @@ function renderCustomMessage(entry: CustomMessageEntry): string {
 	expect(html).toContain("unrelated");
 	return html;
 }
+
+it("omits silent assistant cards and invisible preview blocks without changing the session", async () => {
+	const base = { type: "message" as const, timestamp: new Date(0).toISOString() };
+	const blocks = [
+		{ type: "text" as const, text: "\u200b \u200b" },
+		{ type: "thinking" as const, thinking: "\x1b[31m \u200d\x1b[0m" },
+	];
+	const silent = { ...base, id: "silent", parentId: null, message: fauxAssistantMessage(blocks) };
+	const reply = {
+		...base,
+		id: "reply",
+		parentId: silent.id,
+		message: fauxAssistantMessage([...blocks, { type: "text", text: "Answer" }]),
+	};
+	const optimized = await optimizeEntriesImagesLossless([silent, reply]);
+	const [first, second] = optimized.toHtmlEntries(() => "");
+	const render = loadRenderEntry(first);
+	expect(render(first)).toBe("");
+	expect(render(second)).toContain("Answer");
+	expect(render(second)).not.toContain("thinking-block");
+	expect(second).toMatchObject({ message: { content: [{ type: "text", text: "Answer" }] } });
+	expect(silent.message.content).toEqual(blocks);
+	expect(optimized.entries).toEqual([silent, reply]);
+});
 
 describe("HTML export of a background completion", () => {
 	it("exports document names and selected pages without packing document bytes or sources into the viewer", async () => {

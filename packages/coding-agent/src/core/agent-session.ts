@@ -154,7 +154,7 @@ import { preconnectSessionHttp } from "./http-dispatcher.ts";
 import { resolveJournalBlobStore } from "./journal-images.ts";
 import { findStaleSources, type StaleSource } from "./loaded-sources.ts";
 import { createToolNameMatcher, isMcpToolName } from "./mcp-servers.ts";
-import { type BashExecutionMessage, type CustomMessage, convertToLlm } from "./messages.ts";
+import { type BashExecutionMessage, type CustomMessage, convertToLlm, visibleAssistantText } from "./messages.ts";
 import { ModelRegistry } from "./model-registry.ts";
 import type { ModelRuntime } from "./model-runtime.ts";
 import { type NestedCallSummary, NestedToolCallRunner } from "./nested-tool-calls.ts";
@@ -7166,34 +7166,18 @@ export class AgentSession {
 	// Utilities
 	// =========================================================================
 
-	/**
-	 * Get text content of the last assistant reply.
-	 * Useful for /copy command.
-	 * @returns Text content, or undefined if no assistant message exists or the last reply has no text
-	 */
+	/** Get the last assistant reply for /copy, skipping invisible text and interrupted turns without text. */
 	getLastAssistantText(): string | undefined {
-		const lastAssistant = this.messages
-			.slice()
-			.reverse()
-			.find((m) => {
-				if (m.role !== "assistant") return false;
-				const msg = m as AssistantMessage;
-				// Skip messages without text from a turn that did not end normally: aborted, failed or only
-				// calling tools (#12119). A reply that ended normally stays the last reply even without text.
-				if (msg.stopReason !== "stop" && !msg.content.some((c) => c.type === "text" && c.text.trim())) return false;
-				return true;
-			});
-
-		if (!lastAssistant) return undefined;
-
-		let text = "";
-		for (const content of (lastAssistant as AssistantMessage).content) {
-			if (content.type === "text") {
-				text += content.text;
-			}
+		const messages = this.messages;
+		for (let i = messages.length - 1; i >= 0; i--) {
+			const message = messages[i];
+			if (message.role !== "assistant") continue;
+			const text = visibleAssistantText(message);
+			if (text) return text.trim();
+			// A normally completed reply with no text blocks still ends the search (#12119).
+			if (message.stopReason === "stop" && !message.content.some((block) => block.type === "text")) return undefined;
 		}
-
-		return text.trim() || undefined;
+		return undefined;
 	}
 
 	// =========================================================================
