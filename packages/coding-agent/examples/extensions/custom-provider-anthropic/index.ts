@@ -24,10 +24,12 @@
 import Anthropic, { type ClientOptions } from "@anthropic-ai/sdk";
 import type { ContentBlockParam, MessageCreateParamsStreaming } from "@anthropic-ai/sdk/resources/messages.js";
 import {
+	type AnthropicEffort,
 	type Api,
 	type AssistantMessage,
 	type AssistantMessageEventStream,
 	calculateCost,
+	clampThinkingLevel,
 	collapseSystemMessages,
 	createAssistantMessageEventStream,
 	getCurrentSystemPrompt,
@@ -337,6 +339,28 @@ function mapStopReason(reason: string): StopReason {
 	}
 }
 
+function mapReasoningToEffort(model: Model<Api>, level: SimpleStreamOptions["reasoning"]): AnthropicEffort | undefined {
+	if (!level) return undefined;
+	const clamped = clampThinkingLevel(model, level);
+	const mapped = model.thinkingLevelMap?.[clamped];
+	if (typeof mapped === "string") return mapped as AnthropicEffort;
+	switch (clamped) {
+		case "minimal":
+		case "low":
+			return "low";
+		case "medium":
+			return "medium";
+		case "high":
+			return "high";
+		case "xhigh":
+			return "xhigh";
+		case "max":
+			return "max";
+		default:
+			return undefined;
+	}
+}
+
 function streamCustomAnthropic(
 	model: Model<Api>,
 	context: TranscriptContext,
@@ -373,7 +397,7 @@ function streamCustomAnthropic(
 			const isOAuth = isOAuthToken(apiKey);
 
 			// Configure client based on auth type
-			const betaFeatures = ["fine-grained-tool-streaming-2025-05-14", "interleaved-thinking-2025-05-14"];
+			const betaFeatures = ["fine-grained-tool-streaming-2025-05-14"];
 			const clientOptions: ClientOptions = {
 				baseURL: model.baseUrl,
 				dangerouslyAllowBrowser: true,
@@ -442,19 +466,13 @@ function streamCustomAnthropic(
 				params.tools = convertTools(tools, isOAuth);
 			}
 
-			// Handle thinking/reasoning
-			if (options?.reasoning && model.reasoning) {
-				const defaultBudgets: Record<string, number> = {
-					minimal: 1024,
-					low: 4096,
-					medium: 10240,
-					high: 20480,
-				};
-				const customBudget = options.thinkingBudgets?.[options.reasoning as keyof typeof options.thinkingBudgets];
-				params.thinking = {
-					type: "enabled",
-					budget_tokens: customBudget ?? defaultBudgets[options.reasoning] ?? 10240,
-				};
+			// Handle adaptive thinking/reasoning (neither registered Claude 5 model supports "off")
+			if (model.reasoning && (options?.reasoning || model.thinkingLevelMap?.off === null)) {
+				params.thinking = { type: "adaptive", display: "summarized" };
+				const effort = mapReasoningToEffort(model, options?.reasoning);
+				if (effort) {
+					params.output_config = { effort };
+				}
 			}
 
 			const anthropicStream = client.messages.stream({ ...params }, { signal: options?.signal });
@@ -591,6 +609,15 @@ export default function (pi: ExtensionAPI) {
 				id: "claude-opus-5-5",
 				name: "Claude Opus 5.5 (Custom)",
 				reasoning: true,
+				thinkingLevelMap: {
+					off: null,
+					minimal: null,
+					low: "low",
+					medium: "medium",
+					high: "high",
+					xhigh: "xhigh",
+					max: "max",
+				},
 				input: ["text", "image"],
 				cost: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
 				contextWindow: 1000000,
@@ -600,6 +627,11 @@ export default function (pi: ExtensionAPI) {
 				id: "claude-fable-5-2",
 				name: "Claude Fable 5.2 (Custom)",
 				reasoning: true,
+				thinkingLevelMap: {
+					off: null,
+					xhigh: "xhigh",
+					max: "max",
+				},
 				input: ["text", "image"],
 				cost: { input: 8, output: 40, cacheRead: 0.2, cacheWrite: 10 },
 				contextWindow: 1000000,
