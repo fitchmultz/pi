@@ -112,7 +112,17 @@ function extractBody(error: SdkErrorShape): string | undefined {
 
 function pickBodyText(error: SdkErrorShape): string | undefined {
 	if (typeof error.body === "string") return error.body;
-	if (isPlainNonEmptyObject(error.error)) return safeJsonStringify(error.error);
+	if (isPlainNonEmptyObject(error.error)) {
+		const body = safeJsonStringify(error.error);
+		if (body.length <= MAX_PROVIDER_ERROR_BODY_CHARS) return body;
+		// Keep retry signals ahead of a long message, regardless of wire key order.
+		const { type, code } = error.error;
+		return safeJsonStringify({
+			...(typeof type === "string" || typeof type === "number" ? { type } : {}),
+			...(typeof code === "string" || typeof code === "number" ? { code } : {}),
+			...error.error,
+		});
+	}
 	const responseBody = error.$response?.body;
 	if (typeof responseBody === "string") return responseBody;
 	if (isReadableStreamLike(responseBody)) return undefined;
@@ -138,7 +148,7 @@ function isReadableStreamLike(value: unknown): boolean {
  * classes fail the prototype check, while parsed JSON bodies (plain objects
  * by construction) still pass.
  */
-function isPlainNonEmptyObject(value: unknown): boolean {
+function isPlainNonEmptyObject(value: unknown): value is Record<string, unknown> {
 	if (typeof value !== "object" || value === null) return false;
 	const proto = Object.getPrototypeOf(value);
 	if (proto !== Object.prototype && proto !== null) return false;
