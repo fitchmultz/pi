@@ -1111,6 +1111,29 @@ describe("cache warming", () => {
 		expect(longDecision.action).toBe("warm");
 	});
 
+	it.each(["error", "aborted"] as const)(
+		"uses the last completed prompt size after a retry ends with %s",
+		(stopReason) => {
+			const branch = branchWithPrompt(200_000);
+			branch.push({
+				type: "message",
+				id: "retry",
+				parentId: "a",
+				timestamp: new Date(1).toISOString(),
+				message: {
+					...response(adaptiveModel, stopReason),
+					usage: { ...warmUsage, cacheRead: 0, output: 0, totalTokens: 0 },
+				},
+			});
+			const { warmer } = fakeRuntime({ branch });
+			const req = request();
+			warmer.start(req, current, req);
+			warmer.onAgentSettled();
+			expect(warmer.status).toMatchObject({ state: "scheduled", decision: { action: "warm" } });
+			warmer.cancel();
+		},
+	);
+
 	it("keeps idle warming active across turn_end boundaries and context refreshes with custom messages", async () => {
 		const model = adaptiveModel;
 		const credentials = AuthStorage.inMemory();
@@ -1216,7 +1239,29 @@ describe("cache warming", () => {
 			if (!customEntry) throw new Error("Expected persisted custom_message entry");
 			sessionManager.appendContextEdit(customEntry.id, { content: "Edited metadata tag" });
 			session.refreshContext();
-			expect(session.cacheWarmingStatus).toEqual({ state: "inactive", reason: "conversation context changed" });
+			const stale = { state: "inactive", reason: "conversation context changed" };
+			expect(session.cacheWarmingStatus).toEqual(stale);
+
+			await session.prompt("Use request-level effort.");
+			expect(session.cacheWarmingStatus?.state).toBe("scheduled");
+			session.setThinkingLevel("low");
+			expect(session.cacheWarmingStatus).toEqual(stale);
+
+			const astra = getBuiltinModel("openai", "gpt-6.3-astra");
+			await credentials.modify(astra.provider, async () => ({ type: "api_key", key: "sk-offline" }));
+			await session.setModel(getBuiltinModel("openai", "gpt-6-luna"));
+			session.setThinkingLevel("high");
+			await session.prompt("Use in-conversation effort.");
+			session.setThinkingLevel("medium");
+			expect(session.cacheWarmingStatus?.state).toBe("scheduled");
+			session.setThinkingLevel("off");
+			expect(session.cacheWarmingStatus).toEqual(stale);
+
+			await session.setModel(astra);
+			await session.prompt("Use fixed reasoning.");
+			expect(session.cacheWarmingStatus?.state).toBe("scheduled");
+			session.setPersistent(true);
+			expect(session.cacheWarmingStatus).toEqual(stale);
 		} finally {
 			modelRuntime.streamSimple = origStream;
 			session.dispose();

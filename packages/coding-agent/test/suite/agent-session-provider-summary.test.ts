@@ -141,6 +141,173 @@ describe("AgentSession provider summary block", () => {
 		while (harnesses.length > 0) harnesses.pop()?.cleanup();
 	});
 
+	it.each(["user", "none"] as const)("summarizes the whole Responses window for a %s cut", async (keep) => {
+		const harness = await createHarness({
+			settings: { compaction: { enabled: false } },
+			extensionFactories: [
+				(pi) => {
+					pi.on("turn_end", (_event, ctx) => {
+						const users = ctx.sessionManager
+							.getBranch()
+							.filter((entry) => entry.type === "message" && entry.message.role === "user");
+						if (users.length !== 2) return;
+						return {
+							entries: [
+								{
+									type: "compaction",
+									summary: "recovery",
+									firstKeptEntryId: keep === "user" ? users[1].id : null,
+									providerSummary: {},
+								},
+							],
+						};
+					});
+				},
+			],
+		});
+		harnesses.push(harness);
+		const requests = useSummaryModel(harness);
+		const model = { ...getModel("openai", "gpt-6.3-astra"), provider: harness.getModel().provider };
+		await harness.session.setModel(model);
+		harness.setResponses([
+			fauxAssistantMessage("answer one"),
+			fauxAssistantMessage("answer two"),
+			blockReply(harness),
+		]);
+		await harness.session.prompt("one");
+		await harness.session.prompt("two");
+
+		const summary = requests.find((request) => request.options?.providerSummary);
+		expect(summary?.messages.map(getMessageText)).toEqual(
+			expect.arrayContaining(["one", "answer one", "two", "answer two"]),
+		);
+		expect(getCompactions(harness)[0].providerSummary).toMatchObject({ block, scope: "window" });
+		const projected = harness.sessionManager.buildSessionProjection().messages;
+		expect(projected[0]).toMatchObject({ providerSummary: { scope: "window" } });
+		expect(projected.slice(-2)).toMatchObject([{ providerSummaryBoundary: true }, { role: "compactionSummary" }]);
+		expect(projected.filter((message) => message.role === "user").map(getMessageText)).toEqual(
+			keep === "user" ? ["two"] : [],
+		);
+	});
+
+	it("uses the last completed reply's settings for a window summary after a failed retry", async () => {
+		const harness = await createHarness({
+			settings: { compaction: { keepRecentTokens: 1 } },
+			extensionFactories: [
+				(pi) => {
+					pi.on("session_before_compact", (event) => {
+						const first = event.branchEntries.find(
+							(entry) => entry.type === "message" && entry.message.role === "assistant",
+						);
+						if (!first) throw new Error("expected a retained reply");
+						return {
+							compaction: {
+								summary: "recovery",
+								firstKeptEntryId: first.id,
+								tokensBefore: event.preparation.tokensBefore,
+								providerSummary: {},
+							},
+						};
+					});
+				},
+			],
+		});
+		harnesses.push(harness);
+		const requests = useSummaryModel(harness);
+		const model = { ...getModel("openai-codex", "gpt-6.3-astra"), provider: harness.getModel().provider };
+		await harness.session.setModel(model);
+		const writer = { provider: model.provider, api: model.api, model: model.id };
+		harness.sessionManager.appendMessage({ role: "system", content: "Test", timestamp: 1 });
+		harness.sessionManager.appendMessage({ role: "user", content: "one", timestamp: 2 });
+		harness.sessionManager.appendMessage({ ...fauxAssistantMessage("first"), ...writer, thinkingLevel: "low" });
+		harness.sessionManager.appendMessage({ role: "user", content: "two", timestamp: 3 });
+		harness.sessionManager.appendMessage({
+			...fauxAssistantMessage("last"),
+			...writer,
+			thinkingLevel: "high",
+			serviceTier: "priority",
+		});
+		harness.sessionManager.appendMessage({
+			...fauxAssistantMessage([], { stopReason: "error", errorMessage: "network error" }),
+			...writer,
+			thinkingLevel: "medium",
+		});
+		harness.session.refreshContext();
+		harness.session.setThinkingLevel("low");
+		harness.setResponses([blockReply(harness)]);
+		await harness.session.compact();
+		expect(requests[0].options).toMatchObject({ providerSummary: {}, reasoning: "high", serviceTier: "priority" });
+	});
+
+	it("PIF-443: compacts the whole Astra window and replays the checkpoint after its literal tail", async () => {
+		const harness = await createHarness({
+			settings: { compaction: { enabled: false } },
+			extensionFactories: [compactAtTurns([2, 4], { providerSummary: {} })],
+		});
+		harnesses.push(harness);
+		const model = { ...getModel("openai", "gpt-6.3-astra"), baseUrl: "https://responses.test" };
+		harness.session.agent.state.model = model;
+		await harness.authStorage.modify("openai", async () => ({ type: "api_key", key: "sk-test-key" }));
+		const requests: JsonObject[][] = [];
+		let turn = 0;
+		const fetch: typeof globalThis.fetch = async (_url, init) => {
+			const input: JsonObject[] = JSON.parse(String(init?.body)).input;
+			requests.push(input);
+			const compact = input.at(-1)?.type === "compaction_trigger";
+			if (!compact) turn++;
+			const output = compact
+				? [{ type: "compaction", id: `cmp_${turn}`, encrypted_content: `summary_${turn}` }]
+				: [
+						{ type: "reasoning", id: `rs_${turn}`, encrypted_content: `thought_${turn}`, summary: [] },
+						{
+							type: "message",
+							id: `msg_${turn}`,
+							role: "assistant",
+							status: "completed",
+							phase: "final_answer",
+							content: [{ type: "output_text", text: `answer ${turn}` }],
+						},
+					];
+			const events = [
+				...output.map((item, output_index) => ({ type: "response.output_item.done", output_index, item })),
+				{ type: "response.completed", response: { id: `resp_${requests.length}`, status: "completed", output } },
+			];
+			return new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""), {
+				headers: { "content-type": "text/event-stream" },
+			});
+		};
+		harness.session.agent.streamFunction = (target, context, options) =>
+			streamSimple(target, context, { ...options, apiKey: "sk-test-key", transport: "sse", fetch });
+
+		for (const question of ["one", "two", "three", "four", "five"]) {
+			harness.session.refreshContext();
+			await harness.session.prompt(question);
+		}
+		const ids = requests.map((input) => input.flatMap((item) => (item.id ? [item.id] : [])));
+		expect(ids).toEqual([
+			[],
+			["rs_1", "msg_1"],
+			["rs_1", "msg_1", "rs_2", "msg_2"],
+			["msg_2", "cmp_2"],
+			["msg_2", "cmp_2", "rs_3", "msg_3"],
+			["msg_2", "cmp_2", "rs_3", "msg_3", "rs_4", "msg_4"],
+			["msg_4", "cmp_4"],
+		]);
+		for (const index of [3, 6]) {
+			const input = requests[index];
+			const checkpoint = input.findIndex((item) => item.type === "compaction");
+			expect(input[checkpoint + 1]).toMatchObject({
+				role: "user",
+				content: [{ text: expect.stringContaining("summary before turn") }],
+			});
+		}
+		const retained = harness.sessionManager.buildSessionProjection().messages.find((m) => m.role === "assistant");
+		expect(retained?.content[0]).toMatchObject({
+			type: "thinking",
+			thinkingSignature: expect.stringContaining("rs_4"),
+		});
+	});
+
 	it("asks for the block with the request that produced the first kept turn, and replays that turn after it", async () => {
 		const harness = await createHarness({
 			tools: [lookup],

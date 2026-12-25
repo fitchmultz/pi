@@ -8,6 +8,7 @@ import type {
 	JsonObject,
 	Message,
 	Model,
+	ProviderSummaryScope,
 	TextContent,
 	ToolCall,
 	ToolResultMessage,
@@ -172,7 +173,20 @@ export function downgradeUnsupportedMedia(messages: Message[], model: Model<Api>
 	return projectInput(messages, model, "all");
 }
 
-function matchesModel(message: AssistantMessage, model: Model<Api>): boolean {
+/** Index of the full-window checkpoint, or -1 when replaying a prefix block or no block. */
+export function getProviderSummaryBoundary(
+	messages: readonly { role: string; providerSummaryBoundary?: true }[],
+	scope: ProviderSummaryScope | undefined,
+): number {
+	return scope === "window"
+		? messages.findLastIndex((message) => message.role === "system" && message.providerSummaryBoundary)
+		: -1;
+}
+
+export function matchesModel(
+	message: Pick<AssistantMessage, "provider" | "api" | "model">,
+	model: Model<Api>,
+): boolean {
 	return message.provider === model.provider && message.api === model.api && message.model === model.id;
 }
 
