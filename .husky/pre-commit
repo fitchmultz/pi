@@ -8,11 +8,6 @@ node scripts/check-lockfile-commit.mjs
 node scripts/biome-check.mjs --write-staged "$fixes"
 npm run check
 
-# p2 has its own Biome and TypeScript configs outside the root check.
-if [ -d apps/p2 ] && ! git diff --cached --quiet --no-renames -- apps/p2 packages package.json package-lock.json tsconfig.json tsconfig.base.json; then
-  npm --prefix apps/p2 run check
-fi
-
 # Never pick up edits or newly staged paths made during checks.
 if ! git diff --cached --quiet "$before"; then
   echo "Index changed during pre-commit checks. Review staged changes and retry." >&2

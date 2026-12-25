@@ -55,15 +55,17 @@ export function verifiedRun({ repo, head, base, tree, labels }, get) {
 	const { jobs, total_count: count } = get(`actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=100`, "PR CI jobs");
 	if (jobs.length !== count) return rerun("incomplete PR CI job list");
 	if (labels.length === 0) return rerun("no matrix lanes selected");
+	// Match the full matrix label, including the shard index and count. No single Roam job proves the whole suite.
+	const byName = Map.groupBy(jobs, (job) => job.name);
 	for (const name of ["scope", "ci-gate", ...labels]) {
-		const matches = jobs.filter((job) => job.name === name);
-		if (matches.length === 0) return rerun(`missing PR job: ${name}`);
+		const matches = byName.get(name);
+		if (!matches) return rerun(`missing PR job: ${name}`);
 		if (matches.length !== 1) return rerun(`duplicate PR job: ${name}`);
 		if (matches[0].conclusion !== "success") return rerun(`PR job did not pass: ${name}`);
 	}
 
 	// On pull_request, github.sha is the tested merge commit; run.head_sha is the branch tip.
-	const scope = jobs.find((job) => job.name === "scope");
+	const [scope] = byName.get("scope");
 	const checkouts = scope.steps?.filter((step) => /^Checkout [0-9a-f]{40}$/.test(step.name));
 	if (checkouts?.length !== 1) return rerun("missing or ambiguous PR checkout step");
 	if (checkouts[0].conclusion !== "success") return rerun("PR checkout did not pass");

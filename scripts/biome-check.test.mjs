@@ -171,13 +171,12 @@ for (const engine of ["native", "wasm"]) {
 			for (const file of ["biome-check.mjs", "check-lockfile-commit.mjs"]) {
 				await symlink(join(root, "scripts", file), join(cwd, "scripts", file));
 			}
-			await mkdir(join(cwd, "apps/p2"), { recursive: true });
-			await write("package.json", JSON.stringify({ scripts: { check: "echo ROOT_CHECK" } }));
-			await write("apps/p2/package.json", JSON.stringify({ scripts: { check: "exit 1" } }));
+			const check = (command) => write("package.json", JSON.stringify({ scripts: { check: command } }));
+			await check("echo ROOT_CHECK && exit 1");
 			const src = "packages/ai/src";
 			await mkdir(join(cwd, src), { recursive: true });
 			const dirty = `${src}/dirty.ts`;
-			const renamed = `${src}/renamed "π"\nfile.ts`;
+			const renamed = `${src}/renamed [ab] "π"\nfile.ts`;
 			const removed = `${src}/removed.ts`;
 			const raw = "export function value() {\n  return 1\n}\n";
 			const formatted = "export function value() {\n\treturn 1;\n}\n";
@@ -204,6 +203,13 @@ for (const engine of ["native", "wasm"]) {
 			assert.equal(await read(renamed), "unstaged\n");
 			assert.equal(git("show", `:${renamed}`), raw);
 
+			// A staged addition deleted from disk is also partial. A retry must never stage the deletion.
+			await rm(join(cwd, renamed));
+			const missing = hook();
+			assert.notEqual(missing.status, 0);
+			assert.match(missing.stderr, /partially staged/);
+			assert.equal(git("show", `:${renamed}`), raw);
+
 			await write(renamed, raw);
 			if (engine === "native") {
 				const killed = join(cwd, "killed");
@@ -222,11 +228,10 @@ for (const engine of ["native", "wasm"]) {
 			git("config", "color.diff", "always");
 			git("config", "core.whitespace", "tab-in-indent");
 			git("config", "apply.whitespace", "fix");
-			await write("apps/p2/package.json", JSON.stringify({ scripts: { check: 'echo P2_CHECK && echo later >> "$EDIT_FILE"' } }));
+			await check('echo ROOT_CHECK && echo later >> "$EDIT_FILE"');
 			const result = hook({ ...options.env, EDIT_FILE: join(cwd, renamed) });
 			assert.equal(result.status, 0, result.stdout + result.stderr);
 			assert.match(result.stdout, /ROOT_CHECK/);
-			assert.match(result.stdout, /P2_CHECK/);
 			assert.equal(await read(renamed), `${formatted}later\n`);
 			assert.equal(git("show", `:${renamed}`), formatted);
 			assert.equal(await read(dirty), raw);
@@ -237,13 +242,13 @@ for (const engine of ["native", "wasm"]) {
 
 			// An empty formatter input must not fall back to checking "." with --write.
 			git("restore", "--staged", "--", renamed, `${src}/old.ts`, `${src}/link.ts`, textLink);
-			await write("apps/p2/package.json", JSON.stringify({ scripts: { check: "echo P2_CHECK" } }));
+			await check("echo ROOT_CHECK");
 			const deletion = hook();
 			assert.equal(deletion.status, 0, deletion.stdout + deletion.stderr);
-			assert.match(deletion.stdout, /P2_CHECK/);
+			assert.match(deletion.stdout, /ROOT_CHECK/);
 			assert.equal(await read(dirty), raw);
 
-			await write("package.json", JSON.stringify({ scripts: { check: `git add ${dirty} && echo later >> ${dirty}` } }));
+			await check(`git add ${dirty} && echo later >> ${dirty}`);
 			const concurrent = hook();
 			assert.notEqual(concurrent.status, 0);
 			assert.match(concurrent.stderr, /index changed/i);

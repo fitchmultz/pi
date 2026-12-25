@@ -200,7 +200,7 @@ function Run(props: {
 /**
  * The run's committed steps (from the rows built as the transcript builds them) and, while it is the run going on, the
  * streaming answer's; a run the loaded entries don't hold is further back (`FurtherBack`), or not there once the
- * conversation's start is loaded. Exported for its stand-in test, which renders it inside a transcript's shared parts.
+ * conversation's start is loaded. Exported for its component test, which renders it inside a transcript's shared parts.
  */
 export function Steps({ spot }: { readonly spot: StepsSpot }) {
 	const { t } = useMessages(messages);
@@ -250,7 +250,7 @@ export function Steps({ spot }: { readonly spot: StepsSpot }) {
 			: shownStep;
 	useShowRun(session, spot.conversation, highlight);
 	const going = busy && (live !== undefined || row === current);
-	// As p2's activity panel: until the reader opens or closes a step, the pressed step is open, else the newest call
+	// Until the reader opens or closes a step, the pressed step is open, else the newest call
 	// still running (it closes as it ends and the next one opens); their first open or close takes over.
 	const running = going ? runningCall(steps, streaming) : undefined;
 	const followed = selected ?? running;

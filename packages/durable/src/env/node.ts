@@ -770,6 +770,9 @@ export class NodeExecutionEnv implements ExecutionEnv {
 		return await new Promise((resolvePromise) => {
 			let settled = false;
 			let timedOut = false;
+			// How long after spawn() returned the process exited, and the same as the deadline saw it (unset if it still ran then).
+			let exitedAfterMs: number | undefined;
+			let exitedBeforeDeadlineAfterMs: number | undefined;
 			let callbackError: ExecutionError | undefined;
 			let spillError: ExecutionError | undefined;
 			let child: ReturnType<typeof spawn> | undefined;
@@ -877,6 +880,7 @@ export class NodeExecutionEnv implements ExecutionEnv {
 				});
 			};
 
+			let startedAt: number;
 			try {
 				child = spawn(program, args, {
 					cwd,
@@ -889,9 +893,13 @@ export class NodeExecutionEnv implements ExecutionEnv {
 					stdio: [stdinCommand === undefined ? "ignore" : "pipe", "pipe", "pipe"],
 					windowsHide: true,
 				});
+				// The process runs once spawn() returns: its run time and the deadline count from here, not from after the
+				// setup below, and not the work of spawn() itself.
+				startedAt = performance.now();
 				if (child.pid) this.activeKills.add(onAbort);
-				// A kill that landed while the command was starting a process can miss that process.
 				child.once("exit", () => {
+					exitedAfterMs = performance.now() - startedAt;
+					// A kill that landed while the command was starting a process can miss that process.
 					if (killed && child?.pid) killProcessGroupAfterExit(child.pid);
 				});
 				if (stdinCommand !== undefined) {
@@ -907,11 +915,14 @@ export class NodeExecutionEnv implements ExecutionEnv {
 			timeoutId =
 				timeoutMs === undefined
 					? undefined
-					: setTimeout(() => {
-							timedOut = true;
-							onAbort();
-						}, timeoutMs);
-
+					: setTimeout(
+							() => {
+								timedOut = true;
+								exitedBeforeDeadlineAfterMs = exitedAfterMs;
+								onAbort();
+							},
+							timeoutMs - (performance.now() - startedAt),
+						);
 			if (signal) {
 				if (signal.aborted) onAbort();
 				else signal.addEventListener("abort", onAbort, { once: true });
@@ -954,6 +965,10 @@ export class NodeExecutionEnv implements ExecutionEnv {
 						settle(err(callbackError));
 						return;
 					}
+					// A process killed by a signal (e.g. OOM killer) has no exit code; map it
+					// to the conventional 128 + signal number so callers do not mistake it
+					// for a successful exit.
+					const exitCode = code ?? (exitSignal ? 128 + (osConstants.signals[exitSignal] ?? 0) : 1);
 					const interrupted = timedOut
 						? new ExecutionError("timeout", `timeout:${options?.timeout}`)
 						: signal?.aborted
@@ -961,6 +976,9 @@ export class NodeExecutionEnv implements ExecutionEnv {
 							: undefined;
 					if (interrupted !== undefined) {
 						if (spillPath !== undefined) interrupted.spillPath = spillPath;
+						if (timedOut && exitedBeforeDeadlineAfterMs !== undefined) {
+							interrupted.exited = { exitCode, afterMs: exitedBeforeDeadlineAfterMs };
+						}
 						settle(err(interrupted));
 						return;
 					}
@@ -968,10 +986,6 @@ export class NodeExecutionEnv implements ExecutionEnv {
 						settle(err(spillError));
 						return;
 					}
-					// A process killed by a signal (e.g. OOM killer) has no exit code; map it
-					// to the conventional 128 + signal number so callers do not mistake it
-					// for a successful exit.
-					const exitCode = code ?? (exitSignal ? 128 + (osConstants.signals[exitSignal] ?? 0) : 1);
 					settle(ok({ exitCode, ...(spillPath === undefined ? {} : { spillPath }) }));
 				},
 				(error: Error) => settle(err(new ExecutionError("spawn_error", error.message, error))),

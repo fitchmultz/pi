@@ -118,10 +118,8 @@ export const RowAccess = obj({ private: bool(), count: int({ min: 0 }), elevated
 export type RowAccess = Static<typeof RowAccess>;
 
 /**
- * How the caller stands at a workspace a list shows: present (its facts, its own access, the kinds of the things living
- * right there that they are let in on, fixed ones left out, sorted and each once (`kinds`: no ids or names, so a page
- * knows what a workspace holds before it lists its things), and every mark the caller has on it) or inert (on a path to
- * where they are present, not present there: its id, kind and name only; target §8).
+ * How the caller stands at a workspace a list shows: present (its facts, its own access and every mark the caller has
+ * on it) or inert (on a path to where they are present, not present there: its id, kind and name only; target §8).
  */
 export const ChildPresence = union([
 	obj({
@@ -130,7 +128,6 @@ export const ChildPresence = union([
 		attention: oneOf(...ATTENTION),
 		summary: RowSummary,
 		access: RowAccess,
-		kinds: arr(KindName),
 		marks: RowMarks,
 	}),
 	obj({ kind: lit("inert") }),
@@ -756,8 +753,9 @@ export const ArchivedList = thingsPlugin.remote("archived-list", {
 /**
  * One screen's list of a registered Selection (`useSelection`; target §14, "Selections"): `selection` its registered
  * name, `workspace` the workspace it runs under (`PI_WORKSPACE`: Pi), `screen` whose paging window it is (never whose
- * eyes: the viewer is the caller), paged. The viewer is a person present in `workspace` (a Selection of thing kinds an
- * owner's only), or the server (present everywhere, every row, no marks); an unknown name is denied.
+ * eyes: the viewer is the caller), paged. The viewer is a person present in `workspace` (shown the workspaces they have a
+ * role at and the things on which their role gives a tick), or the server (present everywhere, every row, no marks); an
+ * unknown name is denied.
  */
 export const SelectionList = thingsPlugin.remote("selection-list", {
 	version: 1,

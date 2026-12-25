@@ -64,17 +64,30 @@ function selectSuites(files) {
 	return allSuites.filter((suite) => suites.has(suite));
 }
 
+const ROAM_SHARDS = 4;
+
 function testMatrix(suites) {
 	const lane = (name, node, os) => ({
 		name, node, os,
 		label: `test (${name} / Node ${node}${os === "macos-latest" ? ", macos" : ""})`,
 	});
 	return {
-		include: suites.flatMap((name) => [
-			...(name === "coding-agent" || name === "other" ? [lane(name, "24", "ubuntu-latest")] : []),
-			lane(name, "26", "ubuntu-latest"),
-			...(name === "roam" ? [] : [lane(name, "26", "macos-latest")]),
-		]),
+		include: suites.flatMap((name) => {
+			if (name === "roam") {
+				return Array.from({ length: ROAM_SHARDS }, (_, index) => {
+					const shard = `${index + 1}/${ROAM_SHARDS}`;
+					return {
+						name, node: "26", os: "ubuntu-latest", shard, roamChecks: index === 0,
+						label: `test (roam / Node 26, ${shard})`,
+					};
+				});
+			}
+			return [
+				...(name === "coding-agent" || name === "other" ? [lane(name, "24", "ubuntu-latest")] : []),
+				lane(name, "26", "ubuntu-latest"),
+				lane(name, "26", "macos-latest"),
+			];
+		}),
 	};
 }
 
