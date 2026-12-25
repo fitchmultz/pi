@@ -43,20 +43,11 @@ export function estimateMediaTokens(block: MediaContent, model?: Model<Api>): nu
 	switch (block.type) {
 		case "video": {
 			if (!google) return fallback;
-			const {
-				startSec = 0,
-				endSec,
-				fps = 1,
-				resolution,
-				processing,
-				layers,
-			} = googleVideoOptions(model, block.options);
+			const { startSec = 0, endSec, fps = 1, resolution, layers } = googleVideoOptions(model, block.options);
 			const seconds = Math.min(endSec ?? Infinity, block.durationSec ?? Infinity) - startSec;
 			if (!Number.isFinite(seconds) || seconds <= 0) return fallback;
-			if (processing === "auto" || processing === "agentic") {
-				// Dynamic requests load selected moments. Bound the initial allowance until measured usage arrives.
-				return Math.min(32_000, Math.ceil(seconds * 50));
-			}
+			// Auto uses static sampling for short clips. Budget the same for variable agentic
+			// sampling until usage arrives. https://aistudio.google.com/docs/video-understanding
 			const frames = !layers || layers.includes("frames") ? Math.ceil(seconds * Math.min(fps, 24)) : 0;
 			const perFrame = modern ? (resolution === "high" ? 280 : 70) : resolution === "low" ? 66 : 258;
 			const audio = !layers || layers.includes("audio") ? Math.ceil(seconds * audioRate) : 0;

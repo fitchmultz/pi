@@ -31,10 +31,12 @@ describe("media context estimates", () => {
 			);
 			expect(estimateMediaTokens({ ...video, options: { ...options, layers: ["audio"] } }, model)).toBe(23 * 25);
 			expect(estimateMediaTokens({ ...video, options: { processing: "static" } }, model)).toBe(60 * (280 + 25));
-			expect(estimateMediaTokens(video, model)).toBe(60 * 50);
+			expect(estimateMediaTokens(video, model)).toBe(60 * (280 + 25));
 			for (const processing of ["auto", "agentic"] as const) {
-				expect(estimateMediaTokens({ ...video, options: { processing } }, model)).toBe(60 * 50);
-				expect(estimateMediaTokens({ ...video, durationSec: 3600, options: { processing } }, model)).toBe(32_000);
+				expect(estimateMediaTokens({ ...video, options: { processing } }, model)).toBe(18_300);
+				expect(estimateMediaTokens({ ...video, durationSec: 3600, options: { processing } }, model)).toBe(
+					3600 * (280 + 25),
+				);
 			}
 			expect(estimateMediaTokens(audio, model)).toBe(1500);
 			expect(estimateMediaTokens(image, model)).toBe(1120);
