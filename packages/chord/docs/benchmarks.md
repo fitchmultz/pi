@@ -1957,10 +1957,9 @@ trees alternating, the medians (each run's figures in `/tmp/rework/1304/r4/bench
   with their closures and its step (the previous version's ticks mapped to its own); an older version's images are
   composed only when a stored row or an older consumer asks for it (round 3: round 2 composed every older version's
   images at every `evolve`, quadratic in the history's length, 762 µs and 13.2 KiB per added version).
+
 ## A base change answers restart needed (2026-11-29; ERNDL-1294, D129, D130, D136, D154, D172, D179, D191, D207)
 
-
-## A base change answers restart needed (2026-11-29; ERNDL-1294, D129, D130, D136, D154, D172)
 An apply rebuilds no base: it answers the changed base files (`restartNeeded`); it first reads and hashes every file the
 watcher tracks (in 64 KiB steps, ended by a read of nothing or by a short read once the size `fstat` gave is in) and
 lists every tracked directory, so every save completed before it counts, without trusting a timestamp (D136, D172, D179;

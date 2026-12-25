@@ -847,19 +847,20 @@ not whether plugins can be composed without hot reload.
 
 ### Repository anchors
 
-- [Authoritative decisions](../redesign-decisions.md).
 - [Concept walkthrough](../chord-next-walkthrough.md).
 - [Complete walkthrough](../p3-walkthrough.md).
 - [Loader model](../plugin-loading.md), §§1–7, 14.
-- [Chord links](../../../../packages/chord/src/old/link.ts),
-  [wire](../../../../packages/chord/src/old/wire.ts),
-  [connections](../../../../packages/chord/src/old/connection.ts),
-  [hosts](../../../../packages/chord/src/old/host.ts),
-  [Node manager](../../../../packages/chord/src/old/manager.ts).
 - [Durable Cloudflare storage][repo-storage];
   [storage usage](../../../../packages/durable/README.md#storage).
 - [Cloudflare codemode](../../../../packages/codemode/src/cloudflare.ts),
   [remote protocol](../../../../packages/codemode/src/runtime/remote.ts).
+
+### Earlier repository references (historical source paths, not present in this checkout)
+
+- Authoritative decisions: `apps/p2/docs/redesign-decisions.md`.
+- Chord links, wire, connections, hosts and Node manager: `packages/chord/src/old/link.ts`,
+  `packages/chord/src/old/wire.ts`, `packages/chord/src/old/connection.ts`,
+  `packages/chord/src/old/host.ts`, `packages/chord/src/old/manager.ts`.
 
 ### Platform documentation
 

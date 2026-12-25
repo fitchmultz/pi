@@ -440,7 +440,7 @@ export default defineFacet((host) => {
   a call) updates only what still exists: [`things.md`](things.md) "Footguns".
 
 Test it: [a kind's server side](#i-want-to-test-my-kinds-server-side). See: target
-[§3](target-api.md#3-things-definething),
+[§3](target-api.md#3-things-pluginpluginthing),
 [§4](target-api.md#4-a-things-server-side-thingserver-and-the-plugins-store).
 
 ### I want to say who may do what: ticks and their rungs
@@ -471,7 +471,7 @@ import { messages } from "./messages.ts";
 
 Test: `rc-tally/test/server.test.ts`, "who gets what".
 
-See: target [§3](target-api.md#3-things-definething), [§11](target-api.md#11-roles-who-may).
+See: target [§3](target-api.md#3-things-pluginpluginthing), [§11](target-api.md#11-roles-who-may).
 
 ### I want a tick read at the place my thing is opened through
 
@@ -525,7 +525,7 @@ Test: `rc-tally/test/server.test.ts`, "counting many at once, read at the place 
 `test/things/here-ticks.test.ts` (Admin at Pi, a project's Editor, a session's Participant and Editor, a None on the
 thing, no presence, a Private place).
 
-See: target [§3](target-api.md#3-things-definething), [§11](target-api.md#11-roles-who-may).
+See: target [§3](target-api.md#3-things-pluginpluginthing), [§11](target-api.md#11-roles-who-may).
 
 ### I want to say who may make one, and what a make hands over
 
@@ -576,7 +576,7 @@ import { TallyKind } from "../contract.ts";
   });
 ```
 
-See: target [§3](target-api.md#3-things-definething), [§8 `makes` and
+See: target [§3](target-api.md#3-things-pluginpluginthing), [§8 `makes` and
 `make`](target-api.md#makes-and-make).
 
 ### I want a setting on a thing
@@ -656,7 +656,7 @@ import { SETTINGS_READ, TallySettings } from "./tally-settings.tsx";
 
 Test: `rc-tally/test/server.test.ts`, "the goal, a setting".
 
-See: target [§3, "No settings"](target-api.md#3-things-definething),
+See: target [§3, "No settings"](target-api.md#3-things-pluginpluginthing),
 [§5](target-api.md#5-a-things-page-side-thingpage).
 
 ### I want one thing of my kind in Pi
@@ -689,7 +689,7 @@ export const MotdKind = teamPlugin.thing("motd", {
 
 Test: `rc-team/test/server.test.ts`, "the message of the day".
 
-See: target [§3](target-api.md#3-things-definething),
+See: target [§3](target-api.md#3-things-pluginpluginthing),
 [§8](target-api.md#things-a-workspace-is-made-with) (its last paragraph).
 
 ### I want my kind to be restrictable by an admin
@@ -853,7 +853,7 @@ import { it } from "node:test";
   });
 ```
 
-See: target [§3 "Events"](target-api.md#3-things-definething),
+See: target [§3 "Events"](target-api.md#3-things-pluginpluginthing),
 [§4](target-api.md#4-a-things-server-side-thingserver-and-the-plugins-store).
 
 ### I want to change a kind after it shipped
@@ -1889,7 +1889,7 @@ a time (`action.pending`), a refusal on its `ErrorLine`.
 
 Test: `rc-team/test/team-page.test.tsx`, "the may write switch".
 
-See: target [§11](target-api.md#11-roles-who-may), [§14](target-api.md#14-lists-and-locate).
+See: target [§11](target-api.md#11-roles-who-may), [§14](target-api.md#14-lists-finding-things).
 
 ### I want an object only owners hold
 
@@ -2420,7 +2420,7 @@ function Rows({ rows }: { readonly rows: readonly ChildRow[] }) {
   the page finds its path on arrival ([`page.md`](page.md)).
 
 See: target [§14](target-api.md#14-lists-finding-things),
-[§21](target-api.md#21-views-apps-routes-and-super-admin).
+[§21](target-api.md#21-views-apps-and-routes).
 
 ### I want one thing by id
 

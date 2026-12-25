@@ -43,10 +43,10 @@ await agent.prompt("Hello!");
 ### AgentMessage vs LLM Message
 
 The agent works with `AgentMessage`, a flexible type that can include:
-- Standard LLM messages (`user`, `assistant`, `toolResult`)
+- Standard LLM messages (`system`, `user`, `assistant`, `toolResult`)
 - Custom app-specific message types via declaration merging
 
-LLMs only understand `user`, `assistant`, and `toolResult`. The `convertToLlm` function bridges this gap by filtering and transforming messages before each LLM call.
+Before each LLM call, `convertToLlm` filters or transforms custom messages so only `system`, `user`, `assistant`, and `toolResult` messages reach the model.
 
 ### Message Flow
 
@@ -192,7 +192,7 @@ Use `await agent.continue("queued")` to start from queued input even when the tr
 | `agent_end` | Final event for the run. Awaited subscribers for this event still count toward settlement |
 | `turn_start` | New turn begins (one request, any automatic steering continuations, and tool executions) |
 | `turn_end` | Turn completes with assistant message and tool results |
-| `message_start` | Any message begins (user, assistant, toolResult) |
+| `message_start` | Any message begins (system, user, assistant, toolResult) |
 | `message_update` | **Assistant only.** Includes `assistantMessageEvent` with delta |
 | `message_end` | Message completes |
 | `tool_execution_start` | Tool begins |
@@ -208,15 +208,17 @@ const agent = new Agent({
   // Initial state. systemPrompt and tools become the leading system message
   // unless messages already starts with one.
   initialState: {
-    systemPrompt: string,
-    model: Model<any>,
-    thinkingLevel: "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max",
-    tools: AgentTool<any>[],
-    messages: AgentMessage[],
+    systemPrompt: "You are a helpful assistant.",
+    model,
+    thinkingLevel: "medium",
+    tools: [],
+    messages: [],
   },
 
   // Convert AgentMessage[] to LLM Message[] (required for custom message types)
-  convertToLlm: (messages) => messages.filter(...),
+  convertToLlm: (messages) => messages.filter(
+    (m) => m.role === "system" || m.role === "user" || m.role === "assistant" || m.role === "toolResult",
+  ),
 
   // Transform context before convertToLlm (for pruning, compaction)
   transformContext: async (messages, signal) => pruneOldMessages(messages),
@@ -292,7 +294,9 @@ const agent = new Agent({
 
 ```typescript
 interface AgentState {
+  readonly systemPrompt: string;
   model: Model<any>;
+  persistent: boolean;
   thinkingLevel: ThinkingLevel;
   tools: AgentTool<any>[];
   messages: AgentMessage[];
@@ -345,7 +349,10 @@ await agent.continue();
 ### State Management
 
 ```typescript
-agent.state.model = getModel("openai", "gpt-6.2-sol");
+import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
+
+models.setProvider(openaiProvider());
+agent.state.model = models.getModel("openai", "gpt-6.2-sol")!;
 agent.state.thinkingLevel = "medium";
 agent.state.tools = [myTool];
 agent.toolExecution = "sequential";
@@ -501,7 +508,7 @@ agent.state.tools = [readFileTool];
 
 ### Error Handling
 
-**Throw an error** when a tool fails. Do not return error messages as content.
+When a tool fails, throw an error or return `{ content, details, isError: true }`. Returning error text alone reports success.
 
 ```typescript
 execute: async (toolCallId, params, signal, onUpdate) => {
@@ -543,7 +550,12 @@ const agent = new Agent({
 For direct control without the Agent class:
 
 ```typescript
-import { agentLoop, agentLoopContinue } from "@earendil-works/pi-agent-core";
+import { agentLoop, agentLoopContinue, type AgentContext, type AgentLoopConfig } from "@earendil-works/pi-agent-core";
+import { createModels, type UserMessage } from "@earendil-works/pi-ai";
+import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
+
+const models = createModels();
+models.setProvider(openaiProvider());
 
 const context: AgentContext = {
   messages: [{ role: "system", content: "You are helpful.", timestamp: Date.now() }],
@@ -551,23 +563,30 @@ const context: AgentContext = {
 };
 
 const config: AgentLoopConfig = {
-  model: getModel("openai", "gpt-6.2-sol"),
-  convertToLlm: (msgs) => msgs.filter(m => ["user", "assistant", "toolResult"].includes(m.role)),
+  model: models.getModel("openai", "gpt-6.2-sol")!,
+  convertToLlm: (messages) => messages.filter(
+    (m) => m.role === "system" || m.role === "user" || m.role === "assistant" || m.role === "toolResult",
+  ),
   toolExecution: "parallel",  // overridden by per-tool executionMode if set
   beforeToolCall: async ({ toolCall, args, context }) => undefined,
   afterToolCall: async ({ toolCall, result, isError, context }) => undefined,
 };
 
-const userMessage = { role: "user", content: "Hello", timestamp: Date.now() };
+const userMessage: UserMessage = { role: "user", content: "Hello", timestamp: Date.now() };
 
 const streamFn = models.streamSimple.bind(models);
-for await (const event of agentLoop([userMessage], context, config, undefined, streamFn)) {
+const run = agentLoop([userMessage], context, config, undefined, streamFn);
+for await (const event of run) {
   console.log(event.type);
 }
 
-// Continue from existing context
-for await (const event of agentLoopContinue(context, config, undefined, streamFn)) {
-  console.log(event.type);
+// Retry a failed request from the original input, without the failed assistant message.
+const last = (await run.result()).at(-1);
+if (last?.role === "assistant" && last.stopReason === "error") {
+  const retryContext = { ...context, messages: [...context.messages, userMessage] };
+  for await (const event of agentLoopContinue(retryContext, config, undefined, streamFn)) {
+    console.log(event.type);
+  }
 }
 ```
 

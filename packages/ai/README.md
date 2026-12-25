@@ -66,7 +66,7 @@ Unified LLM API with provider collections, automatic auth resolution, token and 
 
 - **OpenAI** (including the Decisions classifier API)
 - **Ant Ling**
-- **Azure OpenAI (Responses)**
+- **Azure OpenAI** (`azure-openai-responses` or `openai-completions`, selected by the model)
 - **OpenAI Codex** (ChatGPT Plus/Pro subscription, requires OAuth, see below)
 - **Radius** (API key or OAuth, with a dynamically refreshed gateway catalog)
 - **TypeSafe** (System One classifier API)
@@ -89,7 +89,7 @@ Unified LLM API with provider collections, automatic auth resolution, token and 
 - **Baseten**
 - **Hugging Face**
 - **Moonshot AI** (with separate China provider)
-- **GitHub Copilot** (requires OAuth, see below)
+- **GitHub Copilot** (`COPILOT_GITHUB_TOKEN` or OAuth)
 - **Amazon Bedrock**
 - **OpenCode Zen**
 - **OpenCode Go**
@@ -110,14 +110,14 @@ Tool parameters are JSON Schema. The examples build them with `@earendil-works/p
 
 ## Quick Start
 
-You build a `Models` collection of providers and stream through it. The quickest start registers every built-in provider; apps that care about bundle size register individual providers instead (see [Provider Factories](#provider-factories) and [Bundling and Tree Shaking](#bundling-and-tree-shaking)).
+`builtinModels()` registers all built-in providers except `google-ai-ultra`, which requires your app's own Google OAuth client. To reduce bundle size, register individual providers instead (see [Provider Factories](#provider-factories) and [Bundling and Tree Shaking](#bundling-and-tree-shaking)).
 
 ```typescript
 import { type Context, type Tool } from '@earendil-works/pi-ai';
 import { builtinModels } from '@earendil-works/pi-ai/providers/all';
 import { obj, opt, str } from '@earendil-works/pi-schema';
 
-// A Models collection with every built-in provider registered
+// All built-in providers except google-ai-ultra (requires your own Google OAuth client)
 const models = builtinModels();
 
 // Sync lookup against the collection
@@ -139,7 +139,7 @@ const context: Context = {
   tools
 };
 
-// Option 1: Streaming with all event types.
+// Stream the response and handle all event types.
 // Auth resolves through the provider (OPENAI_API_KEY from the environment here).
 const s = models.stream(model, context);
 
@@ -202,7 +202,7 @@ const toolCalls = finalMessage.content.filter(b => b.type === 'toolCall');
 for (const call of toolCalls) {
   const result = call.name === 'get_time'
     ? new Date().toLocaleString('en-US', {
-        timeZone: call.arguments.timezone || 'UTC',
+        timeZone: typeof call.arguments.timezone === 'string' ? call.arguments.timezone : 'UTC',
         dateStyle: 'full',
         timeStyle: 'long'
       })
@@ -226,11 +226,20 @@ if (toolCalls.length > 0) {
   console.log('After tool execution:', continuation.content);
 }
 
-console.log(`Total tokens: ${finalMessage.usage.input} in, ${finalMessage.usage.output} out`);
-console.log(`Cost: $${finalMessage.usage.cost.total.toFixed(4)}`);
+console.log(`Initial response tokens: ${finalMessage.usage.input} in, ${finalMessage.usage.output} out`);
+console.log(`Initial response cost: $${finalMessage.usage.cost.total.toFixed(4)}`);
+```
 
-// Option 2: Get complete response without streaming
-const response = await models.complete(model, context);
+For a non-streaming request, use `complete()` with a fresh user message:
+
+```typescript
+import { builtinModels } from '@earendil-works/pi-ai/providers/all';
+
+const models = builtinModels();
+const model = models.getModel('openai', 'gpt-6.2-sol')!;
+const response = await models.complete(model, {
+  messages: [{ role: 'user', content: 'What is UTC?', timestamp: Date.now() }]
+});
 
 for (const block of response.content) {
   if (block.type === 'text') {
@@ -259,7 +268,7 @@ On the Gemini 4 Developer API, `cacheRetention: "none"` opts that request out of
 
 A **provider** is the runtime unit: it owns its model catalog, its auth (API key resolution, OAuth flows), and its stream behavior. A `Models` collection holds providers and routes every request to the provider that owns the model.
 
-Providers internally share **API implementations** (the wire protocols): Anthropic models use `anthropic-messages`, OpenAI uses `openai-responses`, while xAI, Groq, Cerebras, OpenRouter, and most others share `openai-completions`. Mixed-API providers (GitHub Copilot, OpenCode Zen) dispatch per model.
+Providers share **API implementations** (the wire protocols). Anthropic uses `anthropic-messages`. OpenAI and xAI use `openai-responses`; Groq and Cerebras use `openai-completions`. Mixed-API providers such as OpenRouter, GitHub Copilot and OpenCode Zen dispatch per model.
 
 ### Provider Factories
 
@@ -281,15 +290,15 @@ Provider factories import their model catalog and a lazy API wrapper. They do no
 
 ### All Built-in Providers
 
-For apps that want everything (as in Quick Start):
+As in Quick Start, `builtinModels()` registers all built-in providers except `google-ai-ultra`, which requires your app's own Google OAuth client:
 
 ```typescript
 import { builtinModels } from '@earendil-works/pi-ai/providers/all';
 
-const models = builtinModels(); // a Models collection with every built-in provider registered
+const models = builtinModels(); // excludes google-ai-ultra
 ```
 
-This imports all catalogs and every built-in provider factory. It is the heavy, explicit entrypoint. `builtinModels()` accepts the same options as `createModels()` (`credentials`, `authContext`); `builtinProviders()` returns the provider array if you want to register them on your own collection.
+This entry point imports all catalogs and provider factories. `builtinModels()` accepts the same options as `createModels()` (`credentials`, `authContext`); `builtinProviders()` returns the same providers as an array for your own collection. Neither registers `google-ai-ultra`.
 
 ### Querying Models
 
@@ -518,7 +527,7 @@ Built-in providers resolve these env vars (Node.js; in browsers pass `apiKey` ex
 | OpenAI | `OPENAI_API_KEY` |
 | Ant Ling | `ANT_LING_API_KEY` |
 | Azure OpenAI | `AZURE_OPENAI_API_KEY` + `AZURE_OPENAI_BASE_URL` (e.g. `https://{resource}.ai.azure.com`) or `AZURE_OPENAI_RESOURCE_NAME`. Supports `*.openai.azure.com`, `*.cognitiveservices.azure.com` and `*.ai.azure.com`; root endpoints auto-normalize to `/openai/v1`. Optional: `AZURE_OPENAI_API_VERSION` (default `v1`), `AZURE_OPENAI_DEPLOYMENT_NAME_MAP`. |
-| Anthropic | `ANTHROPIC_API_KEY` or `ANTHROPIC_OAUTH_TOKEN` |
+| Anthropic | `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_OAUTH_TOKEN`, or `ANTHROPIC_API_KEY`. For workload identity federation, set `ANTHROPIC_FEDERATION_RULE_ID`, `ANTHROPIC_ORGANIZATION_ID` and `ANTHROPIC_IDENTITY_TOKEN_FILE`. |
 | Radius | `RADIUS_API_KEY` |
 | TypeSafe | `TYPESAFE_API_KEY` |
 | DeepSeek | `DEEPSEEK_API_KEY` |
@@ -633,7 +642,7 @@ Tool results and user messages accept text, images, [documents](../coding-agent/
 
 If `model.input.includes('document')`, send a [`DocumentAttachment`](../coding-agent/docs/message-types.md#documentattachment) block such as `{ type: 'document', filename: 'report.pdf', mimeType: 'application/pdf', data: base64Pdf }`. Supported formats vary by API.
 
-A tool can combine text and an image:
+For a vision-capable model, a tool can combine text and an image in the result for the same call:
 
 ```typescript
 import { readFileSync } from 'fs';
@@ -644,39 +653,24 @@ const context: Context = {
 };
 
 const response = await models.complete(model, context);
+context.messages.push(response);
 
-// Check for tool calls in the response
 for (const block of response.content) {
-  if (block.type === 'toolCall') {
-    // Execute your tool with the arguments
-    // See "Validating Tool Arguments" section for validation
-    const result = await executeWeatherApi(block.arguments);
+  if (block.type !== 'toolCall') continue;
 
-    // Add tool result with text content
-    context.messages.push({
-      role: 'toolResult',
-      toolCallId: block.id,
-      toolName: block.name,
-      content: [{ type: 'text', text: JSON.stringify(result) }],
-      isError: false,
-      timestamp: Date.now()
-    });
-  }
+  const result = await executeWeatherApi(block.arguments);
+  context.messages.push({
+    role: 'toolResult',
+    toolCallId: block.id,
+    toolName: block.name,
+    content: [
+      { type: 'text', text: JSON.stringify(result) },
+      { type: 'image', data: readFileSync('chart.png', 'base64'), mimeType: 'image/png' }
+    ],
+    isError: false,
+    timestamp: Date.now()
+  });
 }
-
-// Tool results can also include images (for vision-capable models)
-const imageBuffer = readFileSync('chart.png');
-context.messages.push({
-  role: 'toolResult',
-  toolCallId: 'tool_xyz',
-  toolName: 'generate_chart',
-  content: [
-    { type: 'text', text: 'Generated chart showing temperature trends' },
-    { type: 'image', data: imageBuffer.toString('base64'), mimeType: 'image/png' }
-  ],
-  isError: false,
-  timestamp: Date.now()
-});
 ```
 
 ### Streaming Tool Calls with Partial JSON
@@ -721,39 +715,41 @@ for await (const event of s) {
 - Arrays may be incomplete
 - Nested objects may be partially populated
 - At minimum, `arguments` will be an empty object `{}`, never `undefined`
-- The Google provider does not support function call streaming. Instead, you will receive a single `toolcall_delta` event with the full arguments.
+- Google GenerateContent emits a single `toolcall_delta` with the full arguments. Google Interactions can stream incremental argument deltas.
 
 ### Validating Tool Arguments
 
 When implementing your own tool execution loop, use `validateToolCall` to validate arguments before passing them to your tools. It coerces loosely typed arguments with pi-schema (`compile(schema, { coerce: true }).parse()`), returns the coerced arguments, and throws an error listing pi-schema's errors (`path: message`) followed by the arguments it received:
 
 ```typescript
-import { validateToolCall, type Tool } from '@earendil-works/pi-ai';
+import { validateToolCall, type Context, type Tool } from '@earendil-works/pi-ai';
 
 const tools: Tool[] = [weatherTool, calculatorTool];
-const s = models.stream(model, { messages, tools });
+const context: Context = { messages, tools };
+const response = await models.complete(model, context);
+context.messages.push(response);
 
-for await (const event of s) {
-  if (event.type === 'toolcall_end') {
-    const toolCall = event.toolCall;
+for (const toolCall of response.content) {
+  if (toolCall.type !== 'toolCall') continue;
 
-    try {
-      // Validate arguments against the tool's schema (throws on invalid args)
-      const validatedArgs = validateToolCall(tools, toolCall);
-      const result = await executeMyTool(toolCall.name, validatedArgs);
-      // ... add tool result to context
-    } catch (error) {
-      // Validation failed - return error as tool result so model can retry
-      context.messages.push({
-        role: 'toolResult',
-        toolCallId: toolCall.id,
-        toolName: toolCall.name,
-        content: [{ type: 'text', text: error.message }],
-        isError: true,
-        timestamp: Date.now()
-      });
-    }
+  let text: string;
+  let isError = false;
+  try {
+    const args = validateToolCall(tools, toolCall);
+    text = await executeMyTool(toolCall.name, args);
+  } catch (error) {
+    text = error instanceof Error ? error.message : String(error);
+    isError = true;
   }
+
+  context.messages.push({
+    role: 'toolResult',
+    toolCallId: toolCall.id,
+    toolName: toolCall.name,
+    content: [{ type: 'text', text }],
+    isError,
+    timestamp: Date.now()
+  });
 }
 ```
 
@@ -778,7 +774,7 @@ All streaming events emitted during assistant message generation:
 | `toolcall_start` | Tool call begins | `contentIndex`: Position in content array |
 | `toolcall_delta` | Tool arguments streaming | `delta`: JSON chunk, `partial.content[contentIndex].arguments`: Partial parsed args |
 | `toolcall_end` | Tool call complete | `toolCall`: Complete, but not schema-validated, tool call with `id`, `name`, `arguments` |
-| `done` | Stream complete | `reason`: Stop reason ("stop", "length", "toolUse"), `message`: Final assistant message |
+| `done` | Stream complete | `reason`: Stop reason ("stop", "length", "toolUse", "deferred"), `message`: Final assistant message |
 | `error` | Error occurred | `reason`: Error type ("error" or "aborted"), `error`: AssistantMessage with partial content |
 
 Streaming events for different content blocks are not guaranteed to be contiguous. Providers may emit deltas for text, thinking, and tool calls in the same upstream chunk, and pi may surface corresponding events interleaved, for example `text_start`, `text_delta`, `toolcall_start`, `text_delta`, `toolcall_delta`. Consumers must use `contentIndex` to associate each delta/end event with its block and must not assume that a block's `*_start`/`*_delta`/`*_end` sequence is uninterrupted by events for other blocks.
@@ -1185,12 +1181,9 @@ if (hasApi(anthropicModel, 'anthropic-messages')) {
 
 // Google Gemini Thinking
 const googleModel = models.getModel('google', 'gemini-4-neon')!;
-if (hasApi(googleModel, 'google-generative-ai')) {
+if (hasApi(googleModel, 'google-interactions')) {
   await models.complete(googleModel, context, {
-    thinking: {
-      enabled: true,
-      level: 'MEDIUM'  // 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH' | 'XHIGH'
-    }
+    thinkingLevel: 'medium'  // 'minimal' | 'low' | 'medium' | 'high' | 'xhigh'
   });
 }
 ```
@@ -1225,6 +1218,7 @@ Every `AssistantMessage` includes a `stopReason` field that indicates how the ge
 - `"stop"` - This is the final message the model will produce this turn
 - `"length"` - Output hit the maximum token limit
 - `"toolUse"` - Model is calling tools and expects tool results
+- `"deferred"` - Generation continues in the background. Use the handle in `message.deferred` with `models.fetchDeferred()` or `models.cancelDeferred()`.
 - `"error"` - An error occurred during generation
 - `"aborted"` - Request was cancelled via abort signal
 
@@ -1326,27 +1320,26 @@ if (response.stopReason === 'aborted') {
 
 ### Continuing After Abort
 
-Aborted messages can be added to the conversation context and continued in subsequent requests:
+Pi omits aborted assistant messages from replay. Retry the original request, or include any partial text you need in a new user message.
 
 ```typescript
-const context = {
+import type { Context } from '@earendil-works/pi-ai';
+
+const context: Context = {
   messages: [
     { role: 'user', content: 'Explain quantum computing in detail', timestamp: Date.now() }
   ]
 };
 
-// First request gets aborted after 2 seconds
-const controller1 = new AbortController();
-setTimeout(() => controller1.abort(), 2000);
+const controller = new AbortController();
+setTimeout(() => controller.abort(), 2000);
 
-const partial = await models.complete(model, context, { signal: controller1.signal });
-
-// Add the partial response to context
-context.messages.push(partial);
-context.messages.push({ role: 'user', content: 'Please continue', timestamp: Date.now() });
-
-// Continue the conversation
-const continuation = await models.complete(model, context);
+const response = await models.complete(model, context, { signal: controller.signal });
+if (response.stopReason === 'aborted') {
+  // Retry the original input without the aborted signal.
+  const retry = await models.complete(model, context);
+  context.messages.push(retry);
+}
 ```
 
 ### Debugging Provider Payloads
@@ -1526,7 +1519,7 @@ const ollamaReasoningModel: Model<'openai-completions'> = {
 
 ### Calling API Implementations Directly
 
-The API implementations are importable on their own. Each module exports exactly `stream` and `streamSimple` with that API's full option typing. Direct calls bypass provider auth and context normalization — pass `apiKey` explicitly and wrap the context in `normalizeContext()`:
+Chat API modules export `stream` and `streamSimple` with that API's full option typing. Some also expose deferred-response operations or other helpers. Direct calls bypass provider auth and context normalization: pass `apiKey` explicitly and wrap the context in `normalizeContext()`:
 
 ```typescript
 import { normalizeContext } from '@earendil-works/pi-ai';
@@ -1553,6 +1546,7 @@ Built-in API implementations live under `./api/<api-id>`:
 | `google-vertex` | `GoogleVertexOptions` |
 | `mistral-conversations` | `MistralOptions` |
 | `bedrock-converse-stream` | `BedrockOptions` |
+| `pi-messages` | `PiMessagesOptions` |
 
 Importing an implementation module loads its SDK. The `./api/<id>.lazy` wrappers (used by the provider factories) defer that load to the first request when the runtime or bundler supports dynamic import chunking. Legacy raw API subpaths from older releases (`./anthropic`, `./google`, `./mistral`, `./openai-completions`, ...) were removed; use `@earendil-works/pi-ai/api/<api-id>`.
 
@@ -1636,6 +1630,7 @@ If `compat` is not set, the library falls back to URL-based detection. If `compa
 ```typescript
 import {
   createModels,
+  type Context,
   fauxAssistantMessage,
   fauxProvider,
   fauxText,
@@ -1651,7 +1646,7 @@ const models = createModels();
 models.setProvider(faux.provider);
 
 const model = faux.getModel();
-const context = {
+const context: Context = {
   messages: [{ role: 'user', content: 'Summarize package.json and then call echo', timestamp: Date.now() }]
 };
 
@@ -1718,14 +1713,12 @@ Notes:
 
 ## Cross-Provider Handoffs
 
-The library supports seamless handoffs between different LLM providers within the same conversation. This allows you to switch models mid-conversation while preserving context, including text, tool calls, and tool results.
+You can switch models mid-conversation. Pi adapts the transcript for the destination model:
 
-When messages from one provider are sent to a different provider, the library automatically transforms them for compatibility:
-
-- **User and tool result messages** are passed through unchanged
-- **Assistant messages from the same provider, API, and model** are preserved as-is, including thinking blocks
-- **Assistant messages from a different model** have their thinking blocks dropped. Signatures and encrypted reasoning only work with the model that produced them, and readable thinking sent as plain text makes the new model treat it as part of the reply
-- **Tool calls and regular text** are preserved unchanged
+- User and tool result messages retain their text. Pi downgrades unsupported media to text notices.
+- Pi skips errored and aborted assistant messages, including their partial content.
+- Assistant text and tool calls carry over. Pi drops thinking and signatures unless the same model or a compatible Google model can replay them.
+- When the destination API requires different tool call IDs, Pi rewrites the calls and their matching results. It supplies synthetic results for calls left unanswered before the next turn.
 
 ```typescript
 import { createModels, type Context } from '@earendil-works/pi-ai';
@@ -1756,7 +1749,7 @@ context.messages.push({ role: 'user', content: 'What was the original question?'
 const geminiResponse = await models.complete(gemini, context);
 ```
 
-All providers can handle messages from other providers — text, tool calls and results (including images), thinking blocks (dropped when the model changes), and aborted messages with partial content. This enables flexible workflows: start with a fast model, switch to a more capable one for complex reasoning, or maintain continuity across provider outages.
+If you need partial text from an interrupted response, include it explicitly in a new user message before switching models.
 
 ## System Messages
 
@@ -1870,7 +1863,7 @@ Rules:
 - `@earendil-works/pi-ai/models` exports the model runtime (`createModels`, `createProvider`, model helpers, and their types) without schema validation, built-in catalogs, or SDK implementations. Other types can still use `import type` from the root.
 - `@earendil-works/pi-ai` is the core entrypoint and does not import built-in catalogs, real provider factories, or SDK implementations, but it eagerly imports schema validation (pi-schema). Unbundled Node scripts do not tree-shake its unused exports; prefer `./models`, `./providers/faux`, and specific `./utils/*` subpaths when those are all you need.
 - `@earendil-works/pi-ai/providers/<provider>` imports that provider's catalog and lazy API wrapper only.
-- `@earendil-works/pi-ai/providers/all` imports every built-in provider factory and all catalogs. Use it only when you want the full built-in set.
+- `@earendil-works/pi-ai/providers/all` imports every built-in provider factory and all catalogs. `builtinModels()` and `builtinProviders()` exclude `google-ai-ultra`, which requires your app's own Google OAuth client.
 - With code splitting, provider SDKs stay in lazy chunks and load on first request.
 - Without code splitting, bundlers fold reachable lazy API implementations into the single bundle. A single-provider bundle then includes that provider's SDK; `providers/all` includes all statically visible SDKs. Bedrock is the exception: its AWS SDK implementation is loaded through a bundler-opaque Node-only import.
 - Importing `@earendil-works/pi-ai/api/<api-id>` directly loads that API implementation and its SDK immediately.
@@ -1926,7 +1919,7 @@ Pass `env` in stream options to scope provider configuration to a request. Value
 
 ```typescript
 const models = builtinModels();
-const model = models.getModel('cloudflare-ai-gateway', 'workers-ai/@cf/zai-org/glm-5.3')!;
+const model = models.getModel('cloudflare-ai-gateway', 'workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1214')!;
 
 const response = await models.complete(model, context, {
   env: {
@@ -1947,8 +1940,12 @@ Several providers support OAuth authentication instead of static API keys:
 - **OpenAI** (Sign in with ChatGPT: uses the ChatGPT subscription with the OpenAI API)
 - **OpenAI Codex** (ChatGPT Plus/Pro subscription, access to GPT-6.x models)
 - **GitHub Copilot** (Copilot subscription)
+- **Kimi For Coding**
+- **Meta**
 - **OpenRouter** (OAuth PKCE that mints a user-controlled API key)
-- **Google AI Ultra plan** (needs your app's own Google client, see below)
+- **Radius**
+- **xAI**
+- **Google AI Ultra plan** (requires your app's own Google OAuth client, see below)
 
 Each of these providers carries an `OAuthAuth` on `provider.auth.oauth` with three operations: `login(interaction)` uses the provider-neutral `AuthInteraction.prompt()`/`notify()` protocol and returns a credential, `refresh(credential, signal)` refreshes expiring credentials when applicable, and `toAuth(credential)` derives request auth (GitHub Copilot's per-account base URL comes from here). Provider login interactions and refresh calls always carry a concrete abort signal. Refresh is automatic: `models.getAuth(providerId)` and request paths refresh expired tokens under a credential-store lock, so concurrent requests and processes cannot double-refresh. OpenRouter's OAuth flow instead returns a permanent API key, so its refresh operation is a no-op.
 
@@ -2045,7 +2042,7 @@ The quickest way to authenticate:
 ```bash
 npx @earendil-works/pi-ai login              # interactive provider selection
 npx @earendil-works/pi-ai login anthropic    # login to specific provider
-npx @earendil-works/pi-ai list               # list available providers
+npx @earendil-works/pi-ai list               # list built-in OAuth providers
 ```
 
 Credentials are saved to `auth.json` in the current directory.
@@ -2058,7 +2055,7 @@ Provider notes:
 
 **OpenAI Codex**: Superseded by Sign in with ChatGPT on the OpenAI provider. Requires a ChatGPT Plus or Pro subscription. The library automatically handles session-based prompt caching when `sessionId` is provided unless `cacheRetention` is `"none"`. See [OpenAI Responses WebSockets](#openai-responses-websockets) for transport options. Both subscription routes use ordinary queued steering.
 
-**Azure OpenAI (Responses)**: Uses the Responses API only. Set `AZURE_OPENAI_API_KEY` and either `AZURE_OPENAI_BASE_URL` or `AZURE_OPENAI_RESOURCE_NAME`. `AZURE_OPENAI_BASE_URL` supports both `https://<resource>.openai.azure.com` and `https://<resource>.cognitiveservices.azure.com`; root endpoints are normalized to `.../openai/v1` automatically. Use `AZURE_OPENAI_API_VERSION` (defaults to `v1`) to override the API version if needed. Deployment names are treated as model IDs by default, override with `azureDeploymentName` or `AZURE_OPENAI_DEPLOYMENT_NAME_MAP` using comma-separated `model-id=deployment` pairs (for example `gpt-6.2-sol=my-deployment,gpt-6.3-astra=prod`). Legacy deployment-based URLs are intentionally unsupported.
+**Azure OpenAI**: The model selects `azure-openai-responses` or `openai-completions`. Set `AZURE_OPENAI_API_KEY` and either `AZURE_OPENAI_BASE_URL` or `AZURE_OPENAI_RESOURCE_NAME`. `AZURE_OPENAI_BASE_URL` supports `https://<resource>.openai.azure.com`, `https://<resource>.cognitiveservices.azure.com` and `https://<resource>.ai.azure.com`; root endpoints are normalized to `.../openai/v1` automatically. Use `AZURE_OPENAI_API_VERSION` (defaults to `v1`) to override the API version if needed. The model ID is the deployment name unless you set `azureDeploymentName` for the request or supply a comma-separated `AZURE_OPENAI_DEPLOYMENT_NAME_MAP` (for example `gpt-6.2-sol=my-deployment,gpt-6.3-astra=prod`). Legacy deployment-based URLs are intentionally unsupported.
 
 **GitHub Copilot**: If you get "The requested model is not supported" error, enable the model manually in VS Code: open Copilot Chat, click the model selector, select the model (warning icon), and click "Enable".
 
@@ -2103,12 +2100,12 @@ Adding a new LLM provider requires changes across multiple files. The layered la
 
 #### 2. API Implementation (`src/api/<api-id>.ts`, only for a new API)
 
-Create a new API implementation file (for example `bedrock-converse-stream.ts`) that exports exactly `stream` and `streamSimple`, plus:
+Create a chat API module (for example `bedrock-converse-stream.ts`) that exports `stream` and `streamSimple`. Some modules also expose deferred-response operations or other helpers. Include:
 
 - An options interface extending `StreamOptions` (for example `BedrockOptions`)
 - Message conversion functions to transform the `TranscriptContext` messages to provider format; read the prompt and tools from the transcript with `getInitialSystemMessage()`, `getCurrentTools()`, and `resolveTranscript()`
 - Tool conversion if the provider supports tools
-- Response parsing to emit standardized events (`text`, `tool_call`, `thinking`, `usage`, `stop`)
+- Response parsing that emits `start`, `text_*`, `thinking_*` and `toolcall_*` updates, optional `steered` events, then `done` or `error`. Setup failures may emit only `error`. Record usage on the assistant message.
 
 Add a lazy wrapper `src/api/<api-id>.lazy.ts` (`<name>Api()` via `lazyApi()`) so providers can reference the implementation without importing its SDK. Add any root-level `export type` re-exports in `src/index.ts` that should remain available from `@earendil-works/pi-ai`.
 
@@ -2164,7 +2161,7 @@ Update `docs/providers.md`:
 
 Update `packages/ai/README.md`:
 
-- Add to the Supported Providers table
+- Add to the Supported Providers list
 - Document any provider-specific options or authentication requirements
 - Add environment variable to the Environment Variables section
 

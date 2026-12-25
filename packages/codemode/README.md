@@ -16,6 +16,7 @@ See [Usage on Node and Bun](#usage-on-node-and-bun) and [Usage on Cloudflare Wor
 ## Usage on Node and Bun
 
 ```ts
+import { readFile } from "node:fs/promises";
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 
 const sandbox = new CodemodeSandbox({
@@ -25,7 +26,7 @@ const sandbox = new CodemodeSandbox({
 			name: "read",
 			execute: async (args, { signal }) => {
 				const { path } = args as { path: string };
-				return await readFile(path, "utf8");
+				return await readFile(path, { encoding: "utf8", signal });
 			},
 		},
 	],
@@ -33,11 +34,11 @@ const sandbox = new CodemodeSandbox({
 
 const result = await sandbox.execute(`
 	const source = await tools.read({ path: "package.json" });
-	text("bytes " + source.length);
+	text(source.length + " UTF-16 code units");
 	return JSON.parse(source).name;
 `);
 
-console.log(result.output); // [{ type: "text", text: "bytes 1234" }]
+console.log(result.output); // [{ type: "text", text: "1234 UTF-16 code units" }]
 if (result.ok) console.log(result.value); // "@earendil-works/pi-codemode"
 else console.error(result.error.kind, result.error.message);
 
@@ -306,6 +307,7 @@ To give an `Agent` a codemode tool, expose its other tools to the sandbox and wr
 
 ```ts
 import type { AgentTool } from "@earendil-works/pi-agent-core";
+import type { InputContent } from "@earendil-works/pi-ai";
 import {
 	type CodemodeJsonSchema,
 	CodemodeSandbox,
@@ -326,16 +328,22 @@ const sandboxTools: CodemodeTool[] = agentTools.map((tool) => ({
 	},
 }));
 
-const codemodeTool: AgentTool = {
+const parameters = obj({ code: str() });
+const codemodeTool: AgentTool<typeof parameters> = {
 	name: "codemode",
 	label: "Codemode",
 	description: `Run JavaScript that calls tools as \`await tools.<name>(args)\`. Output with text() or return.\n\n${renderDeclarations({ tools: sandboxTools })}`,
-	parameters: obj({ code: str() }),
+	parameters,
 	execute: async (_toolCallId, { code }, signal) => {
 		const sandbox = new CodemodeSandbox({ tools: sandboxTools });
 		try {
 			const result = await sandbox.execute(code, { signal });
-			const content = [...result.output];
+			const content = result.output.map<InputContent>((item) => {
+				// This example has no way to resolve attachment handles.
+				if (item.type === "video") return { type: "text", text: "[Video unavailable]" };
+				if (item.type === "document") return { type: "text", text: "[Document unavailable]" };
+				return item;
+			});
 			if (result.ok && result.value !== undefined) content.push({ type: "text", text: JSON.stringify(result.value) });
 			if (!result.ok) content.push({ type: "text", text: result.error.stack ?? result.error.message });
 			return { content, details: undefined, isError: !result.ok };
