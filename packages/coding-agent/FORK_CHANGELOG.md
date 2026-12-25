@@ -145,6 +145,8 @@
 
 ### Fixed
 
+- Compaction keeps new attachments with their tool calls and instructions until the model sees them, then uses measured prompt growth and model-specific media estimates to avoid repeated rollovers. If a clip cannot fit even in a fresh window, Pi explains how to reduce it.
+
 - Pi reconnects when a reused OpenAI or Codex WebSocket drops before the first event, then resumes sending only new input. Provider summaries and cache warming use a separate connection so they don't interrupt the conversation.
 - Pi now retries temporary server failures reported during an OpenAI-compatible stream, while still stopping when the account has run out of quota.
 - Resuming a [Gemini conversation](docs/providers.md#google-gemini) after a restart no longer fails because Pi deleted an uploaded video or document. Pi reuses the upload until it expires and can recover from an earlier deletion.

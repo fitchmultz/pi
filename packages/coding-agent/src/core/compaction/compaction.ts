@@ -16,7 +16,9 @@ import {
 	uuidv7,
 } from "@earendil-works/pi-ai";
 import type {
+	Api,
 	AssistantMessage,
+	MediaContent,
 	Model,
 	SimpleStreamOptions,
 	SystemMessage,
@@ -28,6 +30,7 @@ import {
 	type ContextUsageEstimate,
 	calculateContextTokens,
 	estimateInputContentChars,
+	estimateMediaTokens,
 } from "@earendil-works/pi-ai/utils/estimate";
 import { convertToLlm } from "../messages.ts";
 import {
@@ -189,13 +192,14 @@ function getLastAssistantUsageInfo(messages: AgentMessage[]): { usage: Usage; in
 export function estimateContextTokens(
 	messages: AgentMessage[],
 	hiddenDeclarations?: ReadonlySet<string>,
+	model?: Model<Api>,
 ): ContextUsageEstimate {
 	const usageInfo = getLastAssistantUsageInfo(messages);
 
 	if (!usageInfo) {
 		let estimated = 0;
 		for (const message of messages) {
-			estimated += estimateTokens(message, hiddenDeclarations);
+			estimated += estimateTokens(message, hiddenDeclarations, model);
 		}
 		return {
 			tokens: estimated,
@@ -208,7 +212,7 @@ export function estimateContextTokens(
 	const usageTokens = calculateContextTokens(usageInfo.usage);
 	let trailingTokens = 0;
 	for (let i = usageInfo.index + 1; i < messages.length; i++) {
-		trailingTokens += estimateTokens(messages[i], hiddenDeclarations);
+		trailingTokens += estimateTokens(messages[i], hiddenDeclarations, model);
 	}
 
 	return {
@@ -224,8 +228,9 @@ export function estimateProjectedContextTokens(
 	projection: SessionProjection,
 	branchEntries: SessionEntry[],
 	hiddenDeclarations?: ReadonlySet<string>,
+	model?: Model<Api>,
 ): ContextUsageEstimate {
-	const estimate = estimateContextTokens(projection.messages, hiddenDeclarations);
+	const estimate = estimateContextTokens(projection.messages, hiddenDeclarations, model);
 	if (estimate.lastUsageIndex !== null) {
 		let projectedMessageIndex = 0;
 		let usageEntryId: string | undefined;
@@ -263,7 +268,7 @@ export function estimateProjectedContextTokens(
 			: 0;
 	let tokens = (currentSystem ? estimateTokens(currentSystem, hiddenDeclarations) : 0) + summaryTokens;
 	for (const message of projection.messages) {
-		if (message.role !== "system") tokens += estimateTokens(message, hiddenDeclarations);
+		if (message.role !== "system") tokens += estimateTokens(message, hiddenDeclarations, model);
 	}
 	return { tokens, usageTokens: 0, trailingTokens: tokens, lastUsageIndex: null };
 }
@@ -293,8 +298,12 @@ const MAX_REPLAY_RETENTION_MULTIPLIER = 4;
  * excluding opaque provider replay signatures (`textSignature`, `thinkingSignature`,
  * `thoughtSignature`) so retention cut points budget real conversation history.
  */
-export function estimateContentTokens(message: AgentMessage, hiddenDeclarations?: ReadonlySet<string>): number {
-	return estimateMessageChars(message, false, hiddenDeclarations);
+export function estimateContentTokens(
+	message: AgentMessage,
+	hiddenDeclarations?: ReadonlySet<string>,
+	model?: Model<Api>,
+): number {
+	return estimateMessageChars(message, false, hiddenDeclarations, model);
 }
 
 /**
@@ -302,14 +311,19 @@ export function estimateContentTokens(message: AgentMessage, hiddenDeclarations?
  * replay signatures that still consume provider context budget (upstream #9409).
  * This is conservative (overestimates tokens).
  */
-export function estimateTokens(message: AgentMessage, hiddenDeclarations?: ReadonlySet<string>): number {
-	return estimateMessageChars(message, true, hiddenDeclarations);
+export function estimateTokens(
+	message: AgentMessage,
+	hiddenDeclarations?: ReadonlySet<string>,
+	model?: Model<Api>,
+): number {
+	return estimateMessageChars(message, true, hiddenDeclarations, model);
 }
 
 function estimateMessageChars(
 	message: AgentMessage,
 	includeReplaySignatures: boolean,
 	hiddenDeclarations?: ReadonlySet<string>,
+	model?: Model<Api>,
 ): number {
 	let chars = 0;
 
@@ -354,7 +368,7 @@ function estimateMessageChars(
 		case "user":
 		case "custom":
 		case "toolResult": {
-			chars = estimateInputContentChars(message.content);
+			chars = estimateInputContentChars(message.content, model);
 			return Math.ceil(chars / 4);
 		}
 		case "bashExecution": {
@@ -371,6 +385,155 @@ function estimateMessageChars(
 	}
 
 	return 0;
+}
+
+function hasMedia(message: AgentMessage): boolean {
+	return (
+		(message.role === "user" || message.role === "toolResult" || message.role === "custom") &&
+		typeof message.content !== "string" &&
+		message.content.some((block) => block.type !== "text")
+	);
+}
+
+function isCompletedReply(message: AssistantMessage): boolean {
+	return message.stopReason === "stop" || message.stopReason === "toolUse" || message.stopReason === "length";
+}
+
+/** Index of the first unsent input, including the call that owns pending results, or entries.length. */
+export function findPendingTurnStart(entries: readonly ProjectedSessionEntry[]): number {
+	let start = entries.length;
+	let resultId: string | undefined;
+	for (let i = entries.length - 1; i >= 0; i--) {
+		for (const message of entries[i].messages) {
+			if (message.role === "assistant") {
+				if (!isCompletedReply(message)) continue;
+				return resultId !== undefined &&
+					message.content.some((block) => block.type === "toolCall" && block.id === resultId)
+					? i
+					: start;
+			}
+			if (message.role === "toolResult") resultId = message.toolCallId;
+			if (message.role === "user" || message.role === "toolResult" || message.role === "custom") start = i;
+		}
+	}
+	return start;
+}
+
+/** Budget pending attachments and their entire turn separately from discretionary history. */
+export function pendingMediaTurn(
+	projection: SessionProjection,
+	model?: Model<Api>,
+	hiddenDeclarations?: ReadonlySet<string>,
+): { start: number; tokens: number } | undefined {
+	const start = findPendingTurnStart(projection.entries);
+	const messages = projection.entries.slice(start).flatMap((entry) => entry.messages);
+	if (!messages.some(hasMedia)) return undefined;
+	const system = getCurrentSystemMessage(projection.messages);
+	let tokens = system ? estimateTokens(system, hiddenDeclarations, model) : 0;
+	for (const message of messages) {
+		if (message.role !== "system") tokens += estimateTokens(message, hiddenDeclarations, model);
+	}
+	return { start, tokens };
+}
+
+function promptTokens(usage: Usage): number {
+	return usage.input + usage.cacheRead + usage.cacheWrite;
+}
+
+/**
+ * Visible tokens by projected index. Charge unexplained prompt growth once, to the latest media
+ * contribution in the span, so retaining any earlier attachment cannot evade the measured cost.
+ */
+export function computeEntryTokenWeights(
+	entries: readonly ProjectedSessionEntry[],
+	model?: Model<Api>,
+	hiddenDeclarations?: ReadonlySet<string>,
+): number[] {
+	const weights = entries.map(({ messages }) =>
+		messages.reduce((total, message) => total + estimateContentTokens(message, hiddenDeclarations, model), 0),
+	);
+	const edited = new Set<string>();
+	for (const { sourceEntry } of entries) {
+		if (sourceEntry.type === "context_edit") edited.add(sourceEntry.targetId);
+	}
+	const checkpoint = entries[0]?.sourceEntry;
+	let previous: AssistantMessage | undefined;
+	let lastMedia = -1;
+	let lastInput = -1;
+	let mediaTokens = 0;
+	let staticTokens = 0;
+	let prefixTokens = 0;
+	let fresh = checkpoint?.parentId === null;
+	const modalities = new Set<MediaContent["type"]>();
+	for (let i = 0; i < entries.length; i++) {
+		const { sourceEntry, messages } = entries[i];
+		// The projection moves a checkpoint ahead of its retained entries. The first child
+		// marks the real reset, even when it is the reply to retained, previously unseen media.
+		if (checkpoint?.type === "compaction" && sourceEntry.parentId === checkpoint.id) {
+			previous = undefined;
+			fresh = true;
+			staticTokens = prefixTokens;
+		}
+		if (
+			sourceEntry.type === "compaction" ||
+			sourceEntry.type === "model_change" ||
+			sourceEntry.type === "context_edit" ||
+			edited.has(sourceEntry.id)
+		) {
+			previous = undefined;
+			fresh = false;
+			lastMedia = -1;
+			lastInput = -1;
+			mediaTokens = 0;
+			modalities.clear();
+		}
+		for (const message of messages) {
+			if (message.role === "user" || message.role === "toolResult" || message.role === "custom") {
+				lastInput = i;
+				if (typeof message.content === "string") continue;
+				for (const block of message.content) {
+					if (block.type === "text") continue;
+					lastMedia = i;
+					mediaTokens += estimateMediaTokens(block, model);
+					modalities.add(block.type);
+					if (block.type === "video" && (!block.options?.layers || block.options.layers.includes("audio"))) {
+						modalities.add("audio");
+					}
+				}
+				continue;
+			}
+			if (message.role !== "assistant" || !isCompletedReply(message)) continue;
+			const usage = getAssistantUsage(message);
+			const comparable =
+				previous &&
+				previous.provider === message.provider &&
+				previous.api === message.api &&
+				previous.model === message.model;
+			if (lastInput >= 0 && usage && promptTokens(usage) > 0 && (comparable || (fresh && lastMedia >= 0))) {
+				const current = usage.inputTokensByModality;
+				const prior = previous?.usage.inputTokensByModality;
+				let measured = 0;
+				if (current && (prior || fresh)) {
+					for (const modality of modalities) measured += (current[modality] ?? 0) - (prior?.[modality] ?? 0);
+				}
+				const growth = promptTokens(usage) - (previous ? promptTokens(previous.usage) : 0);
+				weights[lastMedia >= 0 ? lastMedia : lastInput] += Math.max(
+					0,
+					measured > 0 ? measured - mediaTokens : growth - staticTokens,
+				);
+			}
+			previous = usage && promptTokens(usage) > 0 ? message : undefined;
+			fresh = false;
+			staticTokens = 0;
+			lastMedia = -1;
+			lastInput = -1;
+			mediaTokens = 0;
+			modalities.clear();
+		}
+		staticTokens += weights[i];
+		prefixTokens += weights[i];
+	}
+	return weights;
 }
 
 function isCutPointMessage(message: AgentMessage): boolean {
@@ -408,26 +571,6 @@ function isTurnStartEntry(entry: SessionEntry): boolean {
 		return false;
 	}
 	return sessionEntryToContextMessages(entry).some(isTurnStartMessage);
-}
-
-/**
- * Find valid cut points: indices of context-visible user-like or assistant messages.
- * Never cut at tool results (they must follow their tool call).
- * When we cut at an assistant message with tool calls, its tool results follow it
- * and will be kept.
- */
-function findValidCutPoints(entries: SessionEntry[], startIndex: number, endIndex: number): number[] {
-	const cutPoints: number[] = [];
-	for (let i = startIndex; i < endIndex; i++) {
-		const entry = entries[i];
-		if (entry.type === "compaction") {
-			continue;
-		}
-		if (sessionEntryToContextMessages(entry).some(isCutPointMessage)) {
-			cutPoints.push(i);
-		}
-	}
-	return cutPoints;
 }
 
 /**
@@ -473,64 +616,17 @@ export function findCutPoint(
 	startIndex: number,
 	endIndex: number,
 	keepRecentTokens: number,
+	model?: Model<Api>,
 ): CutPointResult {
-	const cutPoints = findValidCutPoints(entries, startIndex, endIndex);
-
-	if (cutPoints.length === 0) {
-		return { firstKeptEntryIndex: startIndex, turnStartIndex: -1, isSplitTurn: false };
-	}
-
-	// Walk backwards from newest, budgeting visible conversation against keepRecentTokens
-	// while enforcing a replay-aware ceiling so huge live signatures cannot evade compaction.
-	let accumulatedContentTokens = 0;
-	let accumulatedReplayTokens = 0;
-	const maxReplayTokens = keepRecentTokens * MAX_REPLAY_RETENTION_MULTIPLIER;
-	let cutIndex = cutPoints[0]; // Default: keep from first message (not header)
-
-	for (let i = endIndex - 1; i >= startIndex; i--) {
-		const entry = entries[i];
-		const contextMessages = sessionEntryToContextMessages(entry);
-		const contentTokens = contextMessages.reduce((sum, message) => sum + estimateContentTokens(message), 0);
-		const replayTokens = contextMessages.reduce((sum, message) => sum + estimateTokens(message), 0);
-		if (contentTokens === 0 && replayTokens === 0) continue;
-		accumulatedContentTokens += contentTokens;
-		accumulatedReplayTokens += replayTokens;
-
-		// Check if we've exceeded the visible target or strictly overflowed the replay-aware ceiling
-		const hitContentTarget = accumulatedContentTokens >= keepRecentTokens;
-		const overflowedReplayCeiling = accumulatedReplayTokens > maxReplayTokens;
-		if (hitContentTarget || overflowedReplayCeiling) {
-			// Preserve inclusive selection for visible-content cuts, but exclude entry i when replay
-			// signatures push the tail strictly past the replay ceiling (even if visible content also
-			// crossed keepRecentTokens) whenever a later valid cut exists.
-			const excludeOverflowingEntry = overflowedReplayCeiling && accumulatedReplayTokens > accumulatedContentTokens;
-			cutIndex =
-				(excludeOverflowingEntry ? cutPoints.find((candidate) => candidate > i) : undefined) ??
-				cutPoints.find((candidate) => candidate >= i) ??
-				cutPoints[cutPoints.length - 1];
-			break;
-		}
-	}
-
-	// Scan backwards from cutIndex to include adjacent metadata entries that do not affect context.
-	while (cutIndex > startIndex) {
-		const prevEntry = entries[cutIndex - 1];
-		// Stop at compaction boundaries or context-visible entries.
-		if (prevEntry.type === "compaction" || sessionEntryToContextMessages(prevEntry).length > 0) {
-			break;
-		}
-		cutIndex--;
-	}
-
-	// Determine if this is a split turn
-	const cutEntry = entries[cutIndex];
-	const startsTurn = isTurnStartEntry(cutEntry);
-	const turnStartIndex = startsTurn ? -1 : findTurnStartIndex(entries, cutIndex, startIndex);
-
+	const projection = entries.slice(startIndex, endIndex).map((sourceEntry) => ({
+		sourceEntry,
+		messages: sessionEntryToContextMessages(sourceEntry),
+	}));
+	const cut = findProjectedCutPoint(projection, 0, projection.length, keepRecentTokens, undefined, model);
 	return {
-		firstKeptEntryIndex: cutIndex,
-		turnStartIndex,
-		isSplitTurn: !startsTurn && turnStartIndex !== -1,
+		...cut,
+		firstKeptEntryIndex: startIndex + cut.firstKeptEntryIndex,
+		turnStartIndex: cut.turnStartIndex < 0 ? -1 : startIndex + cut.turnStartIndex,
 	};
 }
 
@@ -797,6 +893,9 @@ function findProjectedCutPoint(
 	endIndex: number,
 	keepRecentTokens: number,
 	hiddenDeclarations?: ReadonlySet<string>,
+	model?: Model<Api>,
+	historyLimit = Infinity,
+	pendingStart = findPendingTurnStart(entries),
 ): CutPointResult {
 	const cutPoints: number[] = [];
 	for (let i = startIndex; i < endIndex; i++) {
@@ -807,26 +906,35 @@ function findProjectedCutPoint(
 		return { firstKeptEntryIndex: startIndex, turnStartIndex: -1, isSplitTurn: false };
 	}
 
+	const pending = entries.slice(pendingStart);
+	const pendingMedia = pending.some((entry) => entry.messages.some(hasMedia));
+	const weights = computeEntryTokenWeights(entries, model, hiddenDeclarations);
 	let accumulatedContentTokens = 0;
 	let accumulatedReplayTokens = 0;
 	const maxReplayTokens = keepRecentTokens * MAX_REPLAY_RETENTION_MULTIPLIER;
 	let exceededBudget = false;
 	let cutIndex = cutPoints[0];
-	for (let i = endIndex - 1; i >= startIndex; i--) {
+	for (let i = (pendingMedia ? pendingStart : endIndex) - 1; i >= startIndex; i--) {
 		const entryMessages = entries[i].messages;
-		const contentTokens = entryMessages.reduce(
-			(sum, message) => sum + estimateContentTokens(message, hiddenDeclarations),
+		const contentTokens = weights[i];
+		const replayTokens = entryMessages.reduce(
+			(sum, message) => sum + estimateTokens(message, hiddenDeclarations, model),
 			0,
 		);
-		const replayTokens = entryMessages.reduce((sum, message) => sum + estimateTokens(message, hiddenDeclarations), 0);
 		if (contentTokens === 0 && replayTokens === 0) continue;
 		accumulatedContentTokens += contentTokens;
-		accumulatedReplayTokens += replayTokens;
+		accumulatedReplayTokens += Math.max(contentTokens, replayTokens);
 		const hitContentTarget = accumulatedContentTokens >= keepRecentTokens;
 		const overflowedReplayCeiling = accumulatedReplayTokens > maxReplayTokens;
-		if (hitContentTarget || overflowedReplayCeiling) {
+		const exceedsCapacity = accumulatedReplayTokens > historyLimit;
+		if (hitContentTarget || overflowedReplayCeiling || exceedsCapacity) {
 			exceededBudget = true;
-			const excludeOverflowingEntry = overflowedReplayCeiling && accumulatedReplayTokens > accumulatedContentTokens;
+			// Inclusive cuts are useful for text, but replaying the media that filled the
+			// window would cause another rollover before any new work could happen.
+			const excludeOverflowingEntry =
+				exceedsCapacity ||
+				(overflowedReplayCeiling && accumulatedReplayTokens > accumulatedContentTokens) ||
+				(i < pendingStart && entryMessages.some(hasMedia));
 			cutIndex =
 				(excludeOverflowingEntry ? cutPoints.find((candidate) => candidate > i) : undefined) ??
 				cutPoints.find((candidate) => candidate >= i) ??
@@ -834,6 +942,8 @@ function findProjectedCutPoint(
 			break;
 		}
 	}
+	if (pendingMedia && !exceededBudget && Number.isFinite(historyLimit)) cutIndex = pendingStart;
+	cutIndex = Math.min(cutIndex, pendingStart);
 
 	// A recovery attempt and its omission edits are context-invisible after the last
 	// visible input. Advance only for a closed suffix containing an omitted assistant
@@ -852,6 +962,7 @@ function findProjectedCutPoint(
 	);
 	const isRecoveryOmissionSuffix =
 		exceededBudget &&
+		!pendingMedia &&
 		!hasExternalReplacement &&
 		suffix.some(
 			(entry) =>
@@ -881,6 +992,8 @@ export function prepareCompaction(
 	settings: CompactionSettings,
 	hiddenDeclarations?: ReadonlySet<string>,
 	projection?: SessionProjection,
+	model?: Model<Api>,
+	mode: "manual" | "automatic" = "automatic",
 ): CompactionPreparation | undefined {
 	if (pathEntries.length > 0 && pathEntries[pathEntries.length - 1].type === "compaction") {
 		return undefined;
@@ -903,13 +1016,21 @@ export function prepareCompaction(
 		boundaryStart = prevCompactionIndex + 1;
 	}
 	const boundaryEnd = projectedEntries.length;
-	const tokensBefore = estimateProjectedContextTokens(projection, pathEntries, hiddenDeclarations).tokens;
+	const tokensBefore = estimateProjectedContextTokens(projection, pathEntries, hiddenDeclarations, model).tokens;
+	const pending = mode === "automatic" ? pendingMediaTurn(projection, model, hiddenDeclarations) : undefined;
+	const historyLimit =
+		pending && model && model.contextWindow > 0
+			? Math.max(0, model.contextWindow - settings.reserveTokens - pending.tokens)
+			: Infinity;
 	const cutPoint = findProjectedCutPoint(
 		projectedEntries,
 		boundaryStart,
 		boundaryEnd,
 		settings.keepRecentTokens,
 		hiddenDeclarations,
+		model,
+		historyLimit,
+		mode === "manual" ? boundaryEnd : pending?.start,
 	);
 
 	const firstKeptEntry = projectedEntries[cutPoint.firstKeptEntryIndex]?.sourceEntry;

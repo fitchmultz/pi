@@ -538,12 +538,18 @@ export interface ThinkingContent {
 
 export interface ImageContent {
 	type: "image";
+	/** Local token estimation hints, not provider request fields. */
+	width?: number;
+	height?: number;
+	resolution?: "low" | "medium" | "high";
 	data: string; // base64 encoded image data
 	mimeType: string; // e.g., "image/jpeg", "image/png"
 }
 
 export interface AudioContent {
 	type: "audio";
+	/** Recording length for local token estimation. */
+	durationSec?: number;
 	data: string; // base64 encoded audio data
 	mimeType: string; // e.g., "audio/wav", "audio/mpeg"
 }
@@ -553,6 +559,8 @@ type MediaPayload<TSource> = { data: string; source?: never } | { data?: never; 
 
 export type VideoContent = {
 	type: "video";
+	/** Full recording length before applying the requested clip. */
+	durationSec?: number;
 	mimeType: string;
 	/** Only explicit choices are persisted. Defaults depend on the destination model. */
 	options?: VideoOptions;
@@ -560,6 +568,9 @@ export type VideoContent = {
 
 export type DocumentAttachment = {
 	type: "document";
+	/** Local token estimation hints for the full document, before page selection. */
+	pageCount?: number;
+	resolution?: "low" | "medium" | "high";
 	filename: string;
 	mimeType: string;
 	/** Optional one-based, inclusive page bounds. Omit to request the whole document. */
@@ -594,6 +605,8 @@ export interface ToolCall {
 
 export interface Usage {
 	input: number;
+	/** Breakdown of the initial prompt, including cached input exactly once. */
+	inputTokensByModality?: Partial<Record<InputContent["type"], number>>;
 	output: number;
 	cacheRead: number;
 	cacheWrite: number;

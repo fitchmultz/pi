@@ -1,4 +1,15 @@
-import type { Api, AssistantMessage, InputContent, Message, Model, TranscriptContext, Usage } from "../types.ts";
+import type {
+	Api,
+	AssistantMessage,
+	InputContent,
+	MediaContent,
+	Message,
+	Model,
+	TranscriptContext,
+	Usage,
+} from "../types.ts";
+import { isGemini3OrLaterById } from "./gemini.ts";
+import { googleVideoOptions } from "./google-video.ts";
 import { getSystemMessageText } from "./text.ts";
 import { transformMessages } from "./transform-messages.ts";
 
@@ -14,8 +25,71 @@ export interface ContextUsageEstimate {
 }
 
 const CHARS_PER_TOKEN = 3.5;
-// Until provider usage is available, budget each attachment without tokenizing its base64.
+// Preserve the model-free estimate for callers using their own characters-per-token ratio.
 const ESTIMATED_MEDIA_CHARS = 4800;
+
+/** Context tokens, not billable units. Never decode or tokenize attachment bytes here. */
+export function estimateMediaTokens(block: MediaContent, model?: Model<Api>): number {
+	const fallback = 1200;
+	if (!model) return fallback;
+	const google = model.api.startsWith("google-") || model.id.includes("gemini-");
+	const modern = google && (isGemini3OrLaterById(model.id) || model.id.endsWith("gemini-pro-latest"));
+	const anthropic = model.api === "anthropic-messages" || model.id.includes("claude-");
+	const openai = model.api.startsWith("openai-") || model.api === "azure-openai-responses";
+	const audioRate = modern ? 25 : 32;
+
+	// https://aistudio.google.com/docs/media-resolution
+	switch (block.type) {
+		case "video": {
+			if (!google) return fallback;
+			const {
+				startSec = 0,
+				endSec,
+				fps = 1,
+				resolution,
+				processing,
+				layers,
+			} = googleVideoOptions(model, block.options);
+			const seconds = Math.min(endSec ?? Infinity, block.durationSec ?? Infinity) - startSec;
+			if (!Number.isFinite(seconds) || seconds <= 0) return fallback;
+			if (processing === "auto" || processing === "agentic") {
+				// Dynamic requests load selected moments. Bound the initial allowance until measured usage arrives.
+				return Math.min(32_000, Math.ceil(seconds * 50));
+			}
+			const frames = !layers || layers.includes("frames") ? Math.ceil(seconds * Math.min(fps, 24)) : 0;
+			const perFrame = modern ? (resolution === "high" ? 280 : 70) : resolution === "low" ? 66 : 258;
+			const audio = !layers || layers.includes("audio") ? Math.ceil(seconds * audioRate) : 0;
+			return frames * perFrame + audio;
+		}
+		case "audio": {
+			// https://developers.openai.com/api/docs/pricing (600 context tokens per minute)
+			if (!block.durationSec || (!google && !openai)) return fallback;
+			return Math.ceil(block.durationSec * (google ? audioRate : 10));
+		}
+		case "document": {
+			const end = Math.min(block.pageCount ?? Infinity, block.options?.endPage ?? Infinity);
+			const pages = end - (block.options?.startPage ?? 1) + 1;
+			if (!Number.isFinite(pages) || pages <= 0) return fallback;
+			if (google) return pages * (block.resolution === "high" ? 1120 : 560);
+			return anthropic ? pages * 1600 : fallback;
+		}
+		case "image": {
+			if (google) {
+				if (!modern) return 258;
+				return block.resolution === "low" ? 280 : block.resolution === "medium" ? 560 : 1120;
+			}
+			const { width, height } = block;
+			if (!width || !height) return fallback;
+			// https://platform.claude.com/docs/en/build-with-claude/vision
+			if (anthropic) {
+				const scale = Math.min(1, 1568 / Math.max(width, height), Math.sqrt(1_150_000 / (width * height)));
+				return Math.ceil((width * scale) / 28) * Math.ceil((height * scale) / 28);
+			}
+			// https://developers.openai.com/api/docs/guides/images-vision
+			return openai ? Math.min(1536, Math.ceil(width / 32) * Math.ceil(height / 32)) : fallback;
+		}
+	}
+}
 
 export function calculateContextTokens(usage: Usage): number {
 	return usage.totalTokens || usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
@@ -29,14 +103,25 @@ function safeJsonStringify(value: unknown): string {
 	}
 }
 
-export function estimateInputContentChars(content: string | readonly { type: string; text?: string }[]): number {
+export function estimateInputContentChars(
+	content: string | readonly ({ type: string; text?: string } | MediaContent)[],
+	model?: Model<Api>,
+	charsPerToken = 4,
+): number {
 	if (typeof content === "string") return content.length;
 
 	let chars = 0;
 	for (const block of content) {
 		if (block.type === "text") chars += block.text?.length ?? 0;
-		else if (block.type === "image" || block.type === "audio" || block.type === "video" || block.type === "document")
-			chars += ESTIMATED_MEDIA_CHARS;
+		else if (
+			block.type === "image" ||
+			block.type === "audio" ||
+			block.type === "video" ||
+			block.type === "document"
+		) {
+			// Legacy callers may pass just a discriminator. Estimation reads only optional hints.
+			chars += model ? estimateMediaTokens(block as MediaContent, model) * charsPerToken : ESTIMATED_MEDIA_CHARS;
+		}
 	}
 	return chars;
 }
@@ -45,11 +130,11 @@ export function estimateTextTokens(text: string): number {
 	return Math.ceil(text.length / CHARS_PER_TOKEN);
 }
 
-export function estimateTextAndImageContentTokens(content: string | InputContent[]): number {
-	return Math.ceil(estimateInputContentChars(content) / CHARS_PER_TOKEN);
+export function estimateTextAndImageContentTokens(content: string | InputContent[], model?: Model<Api>): number {
+	return Math.ceil(estimateInputContentChars(content, model, CHARS_PER_TOKEN) / CHARS_PER_TOKEN);
 }
 
-export function estimateMessageTokens(message: Message): number {
+export function estimateMessageTokens(message: Message, model?: Model<Api>): number {
 	let chars = 0;
 
 	if (message.role === "system") {
@@ -64,8 +149,8 @@ export function estimateMessageTokens(message: Message): number {
 			summaryTokens
 		);
 	}
-	if (message.role === "user") return estimateTextAndImageContentTokens(message.content);
-	if (message.role === "toolResult") return estimateTextAndImageContentTokens(message.content);
+	if (message.role === "user") return estimateTextAndImageContentTokens(message.content, model);
+	if (message.role === "toolResult") return estimateTextAndImageContentTokens(message.content, model);
 
 	for (const block of message.content) {
 		if (block.type === "text") {
@@ -131,7 +216,7 @@ export function estimateContextTokens(
 	const suffix = messages.slice(usageInfo ? usageInfo.index + 1 : 0);
 	const replay = model ? transformMessages(suffix, model) : suffix;
 	let trailingTokens = 0;
-	for (const message of replay) trailingTokens += estimateMessageTokens(message);
+	for (const message of replay) trailingTokens += estimateMessageTokens(message, model);
 	return {
 		tokens: usageTokens + trailingTokens,
 		usageTokens,

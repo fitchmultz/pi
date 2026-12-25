@@ -45,6 +45,7 @@ import {
 import {
 	appendGoogleStrictToolFallbackDiagnostic,
 	applyGoogleServiceTierPricing,
+	googlePromptModalities,
 	isGoogleStrictToolRejectionError,
 	needsGoogleNeonStopSequence,
 	resolveGoogleThinkingLevel,
@@ -1257,6 +1258,7 @@ function buildUsage(
 		usage.total_input_tokens > usage.initial_input_tokens;
 	const hop: Usage = {
 		input: Math.max(0, prompt - cacheRead),
+		...googlePromptModalities(usage.input_tokens_by_modality, prompt),
 		output: completion,
 		cacheRead,
 		// Interactions reports cache reads, not how much of the remaining input was written.

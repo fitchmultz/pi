@@ -1,6 +1,8 @@
 import { constants, isUtf8 } from "node:buffer";
+import { execFile } from "node:child_process";
 import type { Stats } from "node:fs";
 import { extname } from "node:path";
+import { promisify } from "node:util";
 import type {
 	DocumentAttachment,
 	ImageContent,
@@ -17,6 +19,7 @@ import {
 } from "@earendil-works/pi-ai/utils/document";
 import { googleFilesBaseUrl } from "@earendil-works/pi-ai/utils/google-video";
 import { DocumentAttachmentSchema, VideoContentSchema } from "@earendil-works/pi-ai/utils/validation";
+import { getImageDimensions } from "@earendil-works/pi-tui/primitives";
 import { type FileHandle, open as fsOpen } from "fs/promises";
 import { type Static, Type } from "typebox";
 import { audioInputByteLimit, checkAudioInputSize } from "../../utils/audio-input.ts";
@@ -546,6 +549,56 @@ type ReadResult =
 	| { kind: "document"; document: DocumentAttachment }
 	| { kind: "text"; selection: SelectedLines };
 
+const exec = promisify(execFile);
+
+/** The common PCM WAV layout has all the information in the first 44 bytes, including on remote reads. */
+function pcmDuration(buffer: Buffer): number | undefined {
+	if (
+		buffer.length < 44 ||
+		buffer.toString("ascii", 0, 4) !== "RIFF" ||
+		buffer.toString("ascii", 8, 16) !== "WAVEfmt " ||
+		buffer.readUInt16LE(20) !== 1 ||
+		buffer.toString("ascii", 36, 40) !== "data"
+	)
+		return undefined;
+	const rate = buffer.readUInt32LE(28);
+	const length = buffer.readUInt32LE(40);
+	return rate && length <= buffer.length - 44 ? length / rate : undefined;
+}
+
+/** Optional local metadata only. Missing utilities or an unreadable header must not prevent attachment. */
+async function probeMedia(path: string, mimeType: string, signal?: AbortSignal): Promise<number | undefined> {
+	const pdf = mimeType === "application/pdf";
+	const options = { signal, timeout: 3000, maxBuffer: 64 * 1024 };
+	try {
+		const { stdout } = pdf
+			? await exec("pdfinfo", [path], options)
+			: await exec(
+					"ffprobe",
+					[
+						"-v",
+						"error",
+						"-protocol_whitelist",
+						"file",
+						"-format_whitelist",
+						"mov,matroska,webm,mpeg,mpegts,avi,asf,flv,wav,mp3,flac,ogg,aac,aiff",
+						"-show_entries",
+						"format=duration",
+						"-of",
+						"csv=p=0",
+						"-i",
+						path,
+					],
+					options,
+				);
+		const value = Number(pdf ? /^Pages:\s+(\d+)/m.exec(stdout)?.[1] : stdout);
+		return Number.isFinite(value) && value > 0 ? value : undefined;
+	} catch {
+		signal?.throwIfAborted();
+		return undefined;
+	}
+}
+
 function checkMediaSelection(mimeType: string | null, json: ReadJsonOptions | undefined): void {
 	if (!mimeType || json === undefined) return;
 	if (mimeType.startsWith("audio/"))
@@ -951,6 +1004,10 @@ export function createReadToolDefinition(
 							}
 							if (result.kind === "document") {
 								const { document } = result;
+								if (document.source?.kind === "file" && document.mimeType === "application/pdf") {
+									const pages = await probeMedia(document.source.path, document.mimeType, signal);
+									if (pages) document.pageCount = pages;
+								}
 								if (offset > 1 || limit !== undefined) {
 									document.options = {};
 									if (offset > 1) document.options.startPage = offset;
@@ -964,14 +1021,26 @@ export function createReadToolDefinition(
 								}
 							} else if (result.kind === "video") {
 								if (videoOptions) result.video.options = videoOptions;
+								if (result.video.source?.kind === "file" && videoOptions?.endSec === undefined) {
+									const duration = await probeMedia(result.video.source.path, result.video.mimeType, signal);
+									if (duration) result.video.durationSec = duration;
+								}
 								content = [{ type: "text", text: `Read video file [${result.video.mimeType}]` }, result.video];
 								if (ctx?.model && !ctx.model.input.includes("video")) {
 									details = { videoUnsupportedByModel: ctx.model.id };
 								}
 							} else if (result.kind === "media" && result.mimeType.startsWith("audio/")) {
+								const durationSec =
+									pcmDuration(result.buffer) ??
+									(ops ? undefined : await probeMedia(absolutePath, result.mimeType, signal));
 								content = [
 									{ type: "text", text: `Read audio file [${result.mimeType}]` },
-									{ type: "audio", data: result.buffer.toString("base64"), mimeType: result.mimeType },
+									{
+										type: "audio",
+										data: result.buffer.toString("base64"),
+										mimeType: result.mimeType,
+										...(durationSec && { durationSec }),
+									},
 								];
 								if (ctx?.model && !ctx.model.input.includes("audio")) {
 									details = { audioUnsupportedByModel: ctx.model.id };
@@ -992,10 +1061,12 @@ export function createReadToolDefinition(
 								} else {
 									let textNote = `Read image file ${shown} [${processed.mimeType}]`;
 									if (processed.hints.length > 0) textNote += `\n${processed.hints.join("\n")}`;
+									const dimensions = getImageDimensions(processed.data, processed.mimeType);
 									const imageBlock: ImageContent = {
 										type: "image",
 										data: processed.data,
 										mimeType: processed.mimeType,
+										...(dimensions && { width: dimensions.widthPx, height: dimensions.heightPx }),
 									};
 									markNormalizedImage(imageBlock, { autoResizeImages, resizeOptions });
 									content = [{ type: "text", text: textNote }, imageBlock];

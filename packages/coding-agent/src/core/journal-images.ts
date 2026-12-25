@@ -33,6 +33,11 @@ type JournalMedia = {
 	mimeType: string;
 	filename?: string;
 	options?: VideoOptions | DocumentOptions;
+	durationSec?: number;
+	pageCount?: number;
+	width?: number;
+	height?: number;
+	resolution?: string;
 	data?: string;
 	blobRef?: unknown;
 };
@@ -223,11 +228,25 @@ function mediaBlocks(entry: FileEntry): JournalMedia[] {
 		: [];
 }
 
-function mediaMetadata({ type, mimeType, filename, options }: JournalMedia) {
+function mediaMetadata({
+	type,
+	mimeType,
+	filename,
+	options,
+	durationSec,
+	pageCount,
+	width,
+	height,
+	resolution,
+}: JournalMedia) {
 	return {
 		type,
 		mimeType,
 		...(type === "document" && { filename }),
+		...(type === "document" && pageCount !== undefined && { pageCount }),
+		...(type === "image" && width !== undefined && height !== undefined && { width, height }),
+		...((type === "image" || type === "document") && resolution !== undefined && { resolution }),
+		...((type === "audio" || type === "video") && durationSec !== undefined && { durationSec }),
 		...((type === "video" || type === "document") && options !== undefined && { options }),
 	};
 }

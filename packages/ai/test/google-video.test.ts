@@ -25,7 +25,7 @@ const model = {
 } satisfies Model<"google-interactions">;
 const generate = { ...model, api: "google-generative-ai" } as const;
 const vertex = { ...model, api: "google-vertex", provider: "google-vertex" } as const;
-const inline = { type: "video", data: "Y2xpcA==", mimeType: "video/quicktime" } satisfies VideoContent;
+const inline = { type: "video", data: "Y2xpcA==", mimeType: "video/quicktime", durationSec: 42 } satisfies VideoContent;
 const uri = "https://www.youtube.com/watch?v=9hE5-98ZeCg";
 const clip = {
 	type: "video",
