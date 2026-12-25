@@ -39,7 +39,7 @@ import {
 	applyServiceTierPricing,
 	computeReasoningPrefixHashes,
 	convertResponsesMessages,
-	getOpenAIProviderSummaryBlock,
+	getOpenAIProviderSummary,
 	OPENAI_RESPONSES_TOOL_CALL_PROVIDERS,
 	prepareResponsesOptions,
 	prepareResponsesPrompt,
@@ -636,6 +636,7 @@ function buildRequestBody(
 	// appends instructions after input, preventing cache reuse across turns (#12273).
 	// On the Codex backend, medium + a high update can reason less than request-level high (#12361).
 	// Pin the initial effort instead. The public OpenAI Responses API was not implicated.
+	const summary = getOpenAIProviderSummary(model, context.messages);
 	const { input, interleavedToolOutputs, requestTools, requestEffortBaseline, finalizePayload } =
 		prepareResponsesPrompt(model, context, OPENAI_RESPONSES_TOOL_CALL_PROVIDERS, {
 			grammarToolInputProperties,
@@ -644,7 +645,8 @@ function buildRequestBody(
 			toolOptions: { strict: null, supportsStrictMode, supportsOpenAIGrammarTools },
 			configurationUpdateEffort: model.compat?.supportsMidConvoEffort ? configurationUpdateEffort : undefined,
 			effortBaseline: "initial",
-			summaryBlock: getOpenAIProviderSummaryBlock(model, context.messages),
+			summaryBlock: summary?.block,
+			summaryScope: summary?.scope,
 			compactionTrigger: options?.providerSummary !== undefined,
 		});
 

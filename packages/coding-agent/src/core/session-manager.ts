@@ -11,6 +11,7 @@ import {
 	type JsonObject,
 	type Message,
 	type Model,
+	type ProviderSummaryScope,
 	type SystemMessage,
 	type TextContent,
 	type Tool,
@@ -150,17 +151,18 @@ export interface CompactionProviderSummary {
 	model: string;
 	/** The signed block exactly as the provider returned it. Absent when none was made. */
 	block?: JsonObject;
+	/** A window block also covers the retained tail. Older blocks cover only the prefix. */
+	scope?: ProviderSummaryScope;
 	/** Optional opaque account/credential identity set by a routing provider. */
 	cacheIdentity?: string;
 	/** Why there is no block. Absent when `block` is present. */
 	reason?: string;
 	/**
-	 * Tools that the summarized conversation added, compared with the entry's `systemMessage`. The
-	 * block restores them for its model. Pi declares them in a system message directly after the
-	 * leading one, so that its own tool state and every other model know them.
+	 * Tools added in the removed prefix. Pi declares these after the leading system message.
+	 * Changes within the retained tail stay in place, even when the block covers them.
 	 */
 	toolsAdded?: Tool[];
-	/** Tools that the summarized conversation removed, compared with the entry's `systemMessage`. */
+	/** Tools removed in the same prefix. */
 	toolsRemoved?: ToolReference[];
 	/** Seconds the request took. 0 when no request was sent. */
 	seconds: number;
@@ -662,7 +664,7 @@ function hasSummaryBlock(entry: SessionEntry | undefined): entry is SummaryBlock
 }
 
 /**
- * The messages that a provider summary block for a compaction at `firstKeptEntryId` stands for:
+ * The prefix removed by a compaction at `firstKeptEntryId`, even when the block covers more:
  * every message before the first kept message that is not a system message. Undefined when the
  * projection has no such kept message.
  */
@@ -698,12 +700,16 @@ function getSummaryBlockSystemState(
 	prunedToolNames?: ReadonlySet<string>,
 ): Pick<CompactionEntry, "systemMessage" | "providerSummary" | "toolUpdate"> {
 	const lead = getInitialSystemMessage(projection.messages);
-	const summarized = getMessagesBeforeKept(projection, firstKeptEntryId);
-	if (!lead || !summarized)
-		throw new Error("A provider summary block needs a leading system message and a kept message");
+	// Tool changes inside the retained tail replay in place, even when the block includes them.
+	const prefix = getMessagesBeforeKept(projection, firstKeptEntryId);
+	if (!lead) throw new Error("A provider summary block needs a leading system message");
+	if (!prefix && providerSummary.scope !== "window") throw new Error("A prefix summary block needs a kept message");
 	// The context before the compaction may itself start with an earlier block.
 	const { providerSummary: _earlierBlock, ...systemMessage } = lead;
-	const { toolsAdded, toolsRemoved } = getNetToolChanges(lead.toolsAdded ?? [], getCurrentTools(summarized));
+	const { toolsAdded, toolsRemoved } = getNetToolChanges(
+		lead.toolsAdded ?? [],
+		getCurrentTools(prefix ?? projection.messages),
+	);
 	const prunedRemovals = prunedToolNames?.size
 		? getCurrentTools(projection.messages)
 				.filter((tool) => prunedToolNames.has(tool.name))
@@ -908,7 +914,7 @@ function projectSummaryBlockEntries(
 	edits: Map<string, ContextEditEntry>,
 ): ProjectedSessionEntry[] {
 	const { systemMessage, providerSummary } = compaction;
-	const { provider, api, model, block, cacheIdentity, usage, toolsAdded, toolsRemoved } = providerSummary;
+	const { provider, api, model, block, scope, cacheIdentity, usage, toolsAdded, toolsRemoved } = providerSummary;
 	const timestamp = new Date(compaction.timestamp).getTime();
 	const outputTokens = usage?.output && usage.output > 0 ? usage.output : undefined;
 	const lead: AgentMessage[] = [
@@ -919,6 +925,7 @@ function projectSummaryBlockEntries(
 				api,
 				model,
 				block,
+				...(scope !== undefined ? { scope } : {}),
 				timestamp,
 				...(cacheIdentity !== undefined ? { cacheIdentity } : {}),
 				...(outputTokens !== undefined ? { outputTokens } : {}),
@@ -952,6 +959,9 @@ function projectSummaryBlockEntries(
 		if (!keptStarted) {
 			messages = messages.filter((message) => message.role !== "system");
 			keptStarted = messages.length > 0;
+		}
+		if (sourceEntry === compaction && scope === "window") {
+			messages.unshift({ role: "system", content: "", providerSummaryBoundary: true, timestamp });
 		}
 		if (sourceEntry.type === "compaction" && sourceEntry.providerSummary?.block && sourceEntry.toolUpdate) {
 			messages.push(sourceEntry.toolUpdate);
