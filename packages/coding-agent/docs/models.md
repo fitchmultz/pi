@@ -140,7 +140,7 @@ Use `inputLimits.images.resize` to control how Pi encodes new image attachments,
 Use `promptCache` to declare the provider's best-effort cache lifetime in seconds for the `short` or `long` retention tier:
 
 ```json
-{ "id": "claude-opus-5-5", "promptCache": { "short": 300, "long": 3600 } }
+{ "id": "claude-opus-5-6", "promptCache": { "short": 300, "long": 3600 } }
 ```
 
 Choose the conservative end of any published range. A model without a lifetime for the active tier is not eligible for cache warming. A `modelOverrides` entry can set `inputLimits` or `promptCache` for a built-in or extension model, including a model accessed through a validated proxy. See [`cacheWarming`](settings.md#model-and-thinking).

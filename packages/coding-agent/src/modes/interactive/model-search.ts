@@ -36,7 +36,7 @@ const splitModelLabel = (value: string): string[] =>
  * Returns the model name when it has words the ID does not, e.g. a renamed override like
  * "Gemini 4 Neon (team proxy)" for "gemini-4-neon". Names that only
  * restate the ID with different casing, separators, or a dropped namespace/version suffix
- * ("Claude Opus 5.5 (Global)" for "global.anthropic.claude-opus-5-5") return undefined.
+ * ("Claude Opus 5.6 (Global)" for "global.anthropic.claude-opus-5-6") return undefined.
  */
 export function getDistinctModelName(item: { id: string; name?: string }): string | undefined {
 	const name = item.name?.trim();

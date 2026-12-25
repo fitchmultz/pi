@@ -227,7 +227,7 @@ The account and gateway IDs can come from the process environment or the credent
 `CLOUDFLARE_API_KEY` authenticates Pi to the gateway. Upstream access can use Cloudflare unified billing, credentials stored in the gateway, or an `Authorization` header configured for the provider in `models.json`.
 
 Claude models on the `/anthropic` passthrough use Anthropic's hyphenated IDs, such as
-`claude-opus-5-5`. Other gateway APIs and providers keep their own IDs.
+`claude-opus-5-6`. Other gateway APIs and providers keep their own IDs.
 
 Supported GPT models such as `gpt-6.3-astra` and `gpt-6.2-sol` send mid-conversation system updates and newly loaded tools in place on the `/openai` passthrough.
 

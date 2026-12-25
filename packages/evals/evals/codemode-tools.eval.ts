@@ -3,7 +3,7 @@
 // integer cents), among eleven namespaces of tools that do not matter. Both loadouts get the same tools and a list of
 // the namespaces; compare correctness and the usage each run reports. A third variant moves the paging and slug
 // contract from the tool's description into its parameters' descriptions.
-//   PI_PROVIDER=anthropic PI_MODEL=claude-opus-5-5 \
+//   PI_PROVIDER=anthropic PI_MODEL=claude-opus-5-6 \
 //     npm run eval:host -w packages/evals -- evals/codemode-tools.eval.ts
 import {
 	createCodemodeExtension,

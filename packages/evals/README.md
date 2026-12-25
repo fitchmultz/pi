@@ -47,7 +47,7 @@ PI_PROVIDER=openai-codex PI_MODEL=gpt-6.2-sol \
 `evals/codemode-tools.eval.ts` runs one task in two loadouts: codemode with `api()`, and `tool_search`. The task needs more than each tool's first sentence (invoices are paged, accounts are addressed by slug, amounts are integer cents) among eleven namespaces of tools that do not matter. Both loadouts get the same tools and a list of the namespaces. A third variant runs codemode with the paging and slug contract in the parameters' descriptions instead of the tool's. Each run reports correctness and the usage of the session; read them from Vitest's JSON report:
 
 ```bash
-PI_PROVIDER=anthropic PI_MODEL=claude-opus-5-5 \
+PI_PROVIDER=anthropic PI_MODEL=claude-opus-5-6 \
   npm run eval:host -w packages/evals -- evals/codemode-tools.eval.ts --reporter=json --outputFile=/tmp/loadouts.json
 ```
 

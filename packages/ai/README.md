@@ -310,7 +310,7 @@ const provider = models.getProvider('anthropic');  // one provider
 
 const all = models.getModels();                    // every chat model across providers
 const anthropicModels = models.getModels('anthropic');
-const model = models.getModel('anthropic', 'claude-opus-5-5');
+const model = models.getModel('anthropic', 'claude-opus-5-6');
 
 for (const m of anthropicModels) {
   console.log(`${m.id}: ${m.name}`);
@@ -350,7 +350,7 @@ Dynamically listed chat models are typed `Model<Api>`. Narrow with the `hasApi()
 ```typescript
 import { hasApi } from '@earendil-works/pi-ai';
 
-const m = models.getModel('anthropic', 'claude-opus-5-5');
+const m = models.getModel('anthropic', 'claude-opus-5-6');
 if (m && hasApi(m, 'anthropic-messages')) {
   // m: Model<'anthropic-messages'> — stream options fully typed
   models.stream(m, context, { thinkingEnabled: true, effort: 'medium' });
@@ -1125,7 +1125,7 @@ Many models support thinking/reasoning capabilities where they can show their in
 
 ```typescript
 // Many models across providers support thinking/reasoning
-const model = models.getModel('anthropic', 'claude-opus-5-5')!;
+const model = models.getModel('anthropic', 'claude-opus-5-6')!;
 // or models.getModel('openai', 'gpt-6.2-sol');
 // or models.getModel('google', 'gemini-4-neon');
 // or models.getModel('xai', 'grok-4.7');
@@ -1171,7 +1171,7 @@ if (hasApi(openaiModel, 'openai-responses')) {
 }
 
 // Anthropic Thinking
-const anthropicModel = models.getModel('anthropic', 'claude-opus-5-5')!;
+const anthropicModel = models.getModel('anthropic', 'claude-opus-5-6')!;
 if (hasApi(anthropicModel, 'anthropic-messages')) {
   await models.complete(anthropicModel, context, {
     thinkingEnabled: true,
@@ -1734,7 +1734,7 @@ models.setProvider(googleProvider());
 const context: Context = { messages: [] };
 
 // Start with Claude
-const claude = models.getModel('anthropic', 'claude-opus-5-5')!;
+const claude = models.getModel('anthropic', 'claude-opus-5-6')!;
 context.messages.push({ role: 'user', content: 'What is 25 * 18?', timestamp: Date.now() });
 context.messages.push(await models.completeSimple(claude, context, { reasoning: 'medium' }));
 
@@ -1977,7 +1977,7 @@ await models.login('anthropic', 'oauth', {
 });
 
 // From here on, requests resolve and refresh the token automatically
-const model = models.getModel('anthropic', 'claude-opus-5-5')!;
+const model = models.getModel('anthropic', 'claude-opus-5-6')!;
 await models.complete(model, context);
 
 // Logout

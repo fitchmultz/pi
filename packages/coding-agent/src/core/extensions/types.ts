@@ -2129,8 +2129,8 @@ export interface ExtensionAPI {
 	 *   api: "anthropic-messages",
 	 *   models: [
 	 *     {
-	 *       id: "claude-opus-5-5",
-	 *       name: "Claude Opus 5.5 (proxy)",
+	 *       id: "claude-opus-5-6",
+	 *       name: "Claude Opus 5.6 (proxy)",
 	 *       reasoning: true,
 	 *       thinkingLevelMap: {
 	 *         off: null, minimal: null, low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "max"
