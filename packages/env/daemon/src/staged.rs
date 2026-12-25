@@ -1,41 +1,130 @@
-//! Staged writes (`write` with `stage`): the daemon keeps a `writeFile`'s chunks in memory and writes the target only
-//! when the client commits, so a connection lost or a write aborted mid-transfer leaves the target as it was.
+//! Staged writes (`write` with `stage`): keep chunks in bounded memory or a temporary file. Only a complete
+//! transfer at `commit` touches the target, so a connection lost or a write aborted midway leaves it as it was.
 
 use crate::errors::Failure;
 use crate::fs::{self, Outcome};
 use std::collections::BTreeMap;
+use std::fs::{File, OpenOptions};
+use std::io::{self, Seek, SeekFrom, Write};
 use std::ops::Range;
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
+#[cfg(windows)]
+use std::os::windows::fs::OpenOptionsExt;
+use std::path::Path;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+#[cfg(windows)]
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_FLAG_DELETE_ON_CLOSE, FILE_FLAG_OPEN_REPARSE_POINT,
+};
+
+const MAX_IN_MEMORY_WRITE_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_TOTAL_IN_MEMORY_BYTES: usize = 16 * 1024 * 1024;
+static AVAILABLE: AtomicUsize = AtomicUsize::new(MAX_TOTAL_IN_MEMORY_BYTES);
 
 /// One staged `writeFile`: its target, whether to create missing parents, and the content received so far.
 pub struct StagedWrite {
     path: String,
     parents: bool,
+    size: u64,
     content: Mutex<Content>,
 }
 
 struct Content {
-    bytes: Vec<u8>,
+    storage: Storage,
     /// The ranges filled so far, by start; they never overlap, so their total length tells whether all arrived.
-    filled: BTreeMap<usize, usize>,
-    received: usize,
+    filled: BTreeMap<u64, u64>,
+    received: u64,
+}
+
+enum Storage {
+    Memory {
+        bytes: Vec<u8>,
+        _reservation: Reservation,
+    },
+    Spool(File),
+}
+
+struct Reservation {
+    available: &'static AtomicUsize,
+    size: usize,
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        self.available.fetch_add(self.size, Ordering::Relaxed);
+    }
+}
+
+impl Storage {
+    fn new(size: u64, available: &'static AtomicUsize) -> io::Result<Self> {
+        if let Some(memory) = Self::in_memory(size, available) {
+            return Ok(memory);
+        }
+        let id = u128::from_le_bytes(crate::sys::random_bytes());
+        let path = Path::new(&crate::sys::tmpdir()).join(format!("pi-env-stage-{id:032x}"));
+        spool(&path).map(Self::Spool)
+    }
+
+    fn in_memory(size: u64, available: &'static AtomicUsize) -> Option<Self> {
+        // The wire size can far exceed physical memory even when the OS accepts a reservation.
+        if size > MAX_IN_MEMORY_WRITE_BYTES {
+            return None;
+        }
+        let size = size as usize;
+        available
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                left.checked_sub(size)
+            })
+            .ok()?;
+        let reservation = Reservation { available, size };
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(size).ok()?;
+        bytes.resize(size, 0);
+        Some(Self::Memory {
+            bytes,
+            _reservation: reservation,
+        })
+    }
+}
+
+// Let the OS reclaim the file on the last close, even on the daemon's process::exit paths.
+fn spool(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    #[cfg(windows)]
+    options
+        .share_mode(0)
+        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OPEN_REPARSE_POINT);
+    let file = options.open(path)?;
+    #[cfg(unix)]
+    std::fs::remove_file(path)?;
+    Ok(file)
 }
 
 impl StagedWrite {
-    /// A staged write of `size` bytes with `first` at its start; nothing on disk changes yet.
+    /// A staged write of `size` bytes with `first` at its start; the target is not opened yet.
     pub fn new(path: &str, parents: bool, size: u64, first: &[u8]) -> Outcome<StagedWrite> {
-        let too_large =
-            || Failure::new("ENOMEM", "ENOMEM: staged write too large for this machine").path(path);
-        let size = usize::try_from(size).map_err(|_| too_large())?;
-        let mut bytes = Vec::new();
-        // `size` comes from the wire: a size this machine cannot hold fails the request instead of aborting the daemon.
-        bytes.try_reserve_exact(size).map_err(|_| too_large())?;
-        bytes.resize(size, 0);
+        Self::with_budget(path, parents, size, first, &AVAILABLE)
+    }
+
+    fn with_budget(
+        path: &str,
+        parents: bool,
+        size: u64,
+        first: &[u8],
+        available: &'static AtomicUsize,
+    ) -> Outcome<StagedWrite> {
+        let storage = Storage::new(size, available).map_err(|e| Failure::io(&e, "stage", path))?;
         let staged = StagedWrite {
             path: path.to_string(),
             parents,
+            size,
             content: Mutex::new(Content {
-                bytes,
+                storage,
                 filled: BTreeMap::new(),
                 received: 0,
             }),
@@ -48,10 +137,10 @@ impl StagedWrite {
     /// outside the size or over one already placed fails with `EINVAL`.
     pub fn put(&self, offset: u64, chunk: &[u8]) -> Outcome<()> {
         let mut content = self.content.lock().unwrap();
-        let range = usize::try_from(offset)
-            .ok()
-            .and_then(|start| Some(start..start.checked_add(chunk.len())?))
-            .filter(|range| range.end <= content.bytes.len() && !content.overlaps(range))
+        let range = offset
+            .checked_add(chunk.len() as u64)
+            .map(|end| offset..end)
+            .filter(|range| range.end <= self.size && !content.overlaps(range))
             .ok_or_else(|| {
                 Failure::new("EINVAL", "chunk outside the staged size or over another")
                     .path(&self.path)
@@ -59,24 +148,44 @@ impl StagedWrite {
         if range.is_empty() {
             return Ok(());
         }
-        content.bytes[range.clone()].copy_from_slice(chunk);
+        match &mut content.storage {
+            Storage::Memory { bytes, .. } => {
+                bytes[range.start as usize..range.end as usize].copy_from_slice(chunk);
+            }
+            Storage::Spool(file) => {
+                file.seek(SeekFrom::Start(offset))
+                    .and_then(|_| file.write_all(chunk))
+                    .map_err(|e| Failure::io(&e, "stage", &self.path))?;
+            }
+        }
         content.filled.insert(range.start, range.end);
-        content.received += chunk.len();
+        content.received += chunk.len() as u64;
         Ok(())
     }
 
     /// Writes the whole content to the target as `write` does; refuses before touching it if bytes are missing.
     pub fn commit(&self) -> Outcome<()> {
-        let content = self.content.lock().unwrap();
-        if content.received != content.bytes.len() {
+        let mut content = self.content.lock().unwrap();
+        if content.received != self.size {
             return Err(Failure::new("EINVAL", "staged write is incomplete").path(&self.path));
         }
-        fs::write(&self.path, false, self.parents, &content.bytes).map(|_| ())
+        match &mut content.storage {
+            Storage::Memory { bytes, .. } => {
+                fs::write(&self.path, false, self.parents, bytes).map(|_| ())
+            }
+            Storage::Spool(file) => {
+                file.rewind()
+                    .map_err(|e| Failure::io(&e, "seek", &self.path))?;
+                let mut target = fs::write(&self.path, false, self.parents, &[])?;
+                io::copy(file, &mut target).map_err(|e| Failure::io(&e, "write", &self.path))?;
+                Ok(())
+            }
+        }
     }
 }
 
 impl Content {
-    fn overlaps(&self, range: &Range<usize>) -> bool {
+    fn overlaps(&self, range: &Range<u64>) -> bool {
         let before = self.filled.range(..=range.start).next_back();
         let after = self.filled.range(range.start..).next();
         before.is_some_and(|(_, &end)| end > range.start)
@@ -87,7 +196,7 @@ impl Content {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::AtomicU64;
 
     /// A folder of its own, removed when dropped, and the path of a file in it.
     struct Dir(std::path::PathBuf);
@@ -100,7 +209,7 @@ mod tests {
 
     fn target() -> (Dir, String) {
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        let dir = Dir(std::env::temp_dir().join(format!(
+        let dir = Dir(Path::new(&crate::sys::tmpdir()).join(format!(
             "pi-env-staged-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
@@ -120,6 +229,100 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"before");
         staged.commit().unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"abcdefghi");
+    }
+
+    #[test]
+    fn reserves_memory_across_writes_and_returns_it_even_when_the_first_chunk_fails() {
+        static BUDGET: AtomicUsize = AtomicUsize::new(9);
+        let (_dir, path) = target();
+        let stage =
+            |size, first: &[u8]| StagedWrite::with_budget(&path, true, size, first, &BUDGET);
+        let first = stage(6, b"abc").unwrap();
+        assert!(matches!(
+            first.content.lock().unwrap().storage,
+            Storage::Memory { .. }
+        ));
+        assert_eq!(BUDGET.load(Ordering::Relaxed), 3);
+        assert_eq!(stage(3, b"abcd").err().unwrap().code, "EINVAL");
+        assert_eq!(BUDGET.load(Ordering::Relaxed), 3);
+        let second = stage(3, b"abc").unwrap();
+        assert_eq!(BUDGET.load(Ordering::Relaxed), 0);
+        let third = stage(1, b"x").unwrap();
+        assert!(matches!(
+            third.content.lock().unwrap().storage,
+            Storage::Spool(_)
+        ));
+        drop(third);
+        assert_eq!(BUDGET.load(Ordering::Relaxed), 0);
+        drop(first);
+        assert_eq!(BUDGET.load(Ordering::Relaxed), 6);
+        drop(second);
+        assert_eq!(BUDGET.load(Ordering::Relaxed), 9);
+    }
+
+    #[test]
+    fn large_declared_sizes_spool_only_the_bytes_received() {
+        let (_dir, path) = target();
+        for size in [MAX_IN_MEMORY_WRITE_BYTES + 1, u64::MAX] {
+            let staged = StagedWrite::new(&path, true, size, b"abc").unwrap();
+            let content = staged.content.lock().unwrap();
+            let Storage::Spool(file) = &content.storage else {
+                panic!("large writes must spool");
+            };
+            assert_eq!(file.metadata().unwrap().len(), 3);
+        }
+        assert!(!Path::new(&path).exists());
+    }
+
+    #[test]
+    fn spooled_chunks_must_cover_the_file_exactly_once_in_any_order() {
+        static EMPTY: AtomicUsize = AtomicUsize::new(0);
+        let (_dir, path) = target();
+        std::fs::write(&path, "before").unwrap();
+        let staged = StagedWrite::with_budget(&path, true, 9, b"abc", &EMPTY).unwrap();
+        staged.put(6, b"ghi").unwrap();
+        for offset in [0, 2, 4, 6, 8, u64::MAX] {
+            assert_eq!(staged.put(offset, b"xyz").unwrap_err().code, "EINVAL");
+        }
+        assert_eq!(staged.commit().unwrap_err().code, "EINVAL");
+        assert_eq!(std::fs::read(&path).unwrap(), b"before");
+        staged.put(3, b"def").unwrap();
+        staged.commit().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"abcdefghi");
+    }
+
+    #[test]
+    fn the_spool_is_private_and_removed_on_close() {
+        let (_dir, path) = target();
+        let path = Path::new(&path);
+        let mut file = spool(path).unwrap();
+        #[cfg(unix)]
+        assert!(!path.exists());
+        #[cfg(windows)]
+        assert!(path.exists());
+        file.write_all(b"private").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let metadata = file.metadata().unwrap();
+            assert_eq!(metadata.mode() & 0o077, 0);
+            assert_eq!(metadata.nlink(), 0);
+        }
+        drop(file);
+        assert!(!path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_spool_never_opens_an_existing_symlink() {
+        let (dir, path) = target();
+        let link = dir.0.join("link");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert_eq!(
+            spool(&link).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert!(!Path::new(&path).exists());
     }
 
     #[test]

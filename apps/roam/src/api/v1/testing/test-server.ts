@@ -1,7 +1,7 @@
 // A plugin's test's hosts (`/v1/testing`): one facet on a host of its own, or Pi Roam's real server in the test's
 // process. Clients sign in as any principal the test names (`identities.ts`): the base has no sign-in of its own.
 
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { hostname, tmpdir, userInfo } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import {
@@ -599,7 +599,7 @@ async function startTestServer(
 			)
 				shareNames = false;
 			if (ours.has(await realpath(dir))) await linkShipped(dir, shippedLinks);
-			else await symlink(dir, join(tested, basename(dir)), "dir");
+			else await linkTested(dir, tested);
 		}
 		// Whether a copy of the chrome is among them, judged by the copy's own manifest (a folder reached by any name).
 		let chromeShipped = false;
@@ -756,6 +756,30 @@ async function startTestServer(
 		if (owned === undefined) await rm(root, { recursive: true, force: true });
 		throw error;
 	}
+}
+
+// These checkout fixtures share test code outside their own folders. Keep those imports inside a Chord
+// repository, without exposing the helpers through Pi Roam's API or giving a plugin the checkout as its root.
+const FIXTURE_HELPERS = new Map([
+	["coding-box", "test/plugins/stand-in-host.ts"],
+	["ports-carrier", "test/plugins/stand-in-host.ts"],
+	["hooks-probe", "src/api/v1/testing/places"],
+	["lists-probe", "src/api/v1/testing/places"],
+	["move-probe", "src/api/v1/testing/places"],
+	["cached-provider", "src/api/v1/testing/faux-model-provider"],
+]);
+
+async function linkTested(dir: string, tested: string): Promise<void> {
+	const name = basename(dir);
+	const repo = join(tested, name);
+	const helper = !INSTALLED && dirname(dir) === join(ROOT, "test/plugins") ? FIXTURE_HELPERS.get(name) : undefined;
+	if (helper === undefined) return symlink(dir, repo, "dir");
+	// Like symlink, refuse a second repository of the same name before writing anything into it.
+	await mkdir(repo);
+	const plugin = `test/plugins/${name}`;
+	await cp(dir, join(repo, plugin), { recursive: true });
+	await cp(join(ROOT, helper), join(repo, helper), { recursive: true });
+	await writeFile(join(repo, "package.json"), JSON.stringify({ chord: { plugins: [plugin] } }));
 }
 
 /** Links `dir` into the shipped root `root` (again at a restart: the link made before is replaced). */

@@ -104,7 +104,7 @@ File operations take `{ path }` (and the listed fields) and return `{}` unless n
 | `realpath` | | `{ path }` |
 | `write` | `append`, `parents?` (default true), `keep?`, payload | creates missing parents like Node's recursive `mkdir`, opens like `writeFile` (`w`) or `appendFile` (`a`), writes the payload; with `keep`, `{ handle }` for `writeChunk` |
 | `writeChunk` | `handle`, payload | appends to a kept write handle; after a failed chunk, later chunks fail with `EBADF` |
-| `write` with `stage` | `size`, `parents?`, payload | feature `stagedWrite`: `{ handle }` of a staged write of `size` bytes, the payload at its start; nothing on disk changes until `commit`. The daemon holds the whole content in memory meanwhile; a size it cannot reserve fails with `ENOMEM`. Closing the handle or losing the connection drops it |
+| `write` with `stage` | `size`, `parents?`, payload | feature `stagedWrite`: `{ handle }` of a staged write of `size` bytes, the payload at its start; the target stays untouched until `commit`. The daemon buffers up to 4 MiB per write and 16 MiB total in memory, otherwise using a private temporary file. Closing the handle or losing the connection releases the buffer or file |
 | `stageChunk` | `handle`, `offset`, payload | places the payload at `offset` of a staged write; chunks may arrive in any order; one outside `size` or over an earlier chunk fails with `EINVAL` |
 | `commit` | `handle` | writes a staged write's content like `write` (`w`) and drops the handle, also on failure; fails with `EINVAL` before touching the file if bytes are missing |
 | `truncate` | `size` | |
