@@ -711,9 +711,12 @@ export interface ProviderSummaryRequest {
 	instructions?: string;
 }
 
+/** A prefix excludes the retained tail. A window includes it and its reasoning. */
+export type ProviderSummaryScope = "prefix" | "window";
+
 /**
- * A summary block that a provider API wrote and signed. It stands in place of the conversation
- * it summarizes: later requests send it first, followed by the messages that were not summarized.
+ * A provider-written block. A prefix block precedes the retained messages, while a window block
+ * follows them at the compaction boundary.
  * Only the provider, API and model that wrote the block can read it.
  */
 export interface ProviderSummary {
@@ -722,6 +725,8 @@ export interface ProviderSummary {
 	model: string;
 	/** The block exactly as the provider returned it. Opaque: never edit it. */
 	block: JsonObject;
+	/** Defaults to "prefix" for previously stored blocks. */
+	scope?: ProviderSummaryScope;
 	/**
 	 * Optional opaque account/credential identity set by a routing provider (such as an account
 	 * rotator) so replay only sends the block to the account that wrote it.
@@ -772,12 +777,10 @@ export interface SystemMessage {
 	toolsAdded?: Tool[];
 	/** Tools that stop being available at this point. */
 	toolsRemoved?: ToolReference[];
-	/**
-	 * Only on the leading system message: a provider-written summary of the conversation that was
-	 * removed before the next message. The adapter whose provider, API and model wrote it sends the
-	 * block first; every other adapter ignores this field and sends the remaining messages as they are.
-	 */
+	/** Only on the leading system message. The provider, API and model that wrote the block can replay it. */
 	providerSummary?: ProviderSummary;
+	/** A window block goes here, after the retained messages and before the recovery record. */
+	providerSummaryBoundary?: true;
 	timestamp: number; // Unix timestamp in milliseconds
 }
 

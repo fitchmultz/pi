@@ -1,5 +1,13 @@
 import { hasApi } from "./models.ts";
-import type { Api, Model, ProviderSummary, SystemMessage, TranscriptContext, UserMessage } from "./types.ts";
+import type {
+	Api,
+	Model,
+	ProviderSummary,
+	ProviderSummaryScope,
+	SystemMessage,
+	TranscriptContext,
+	UserMessage,
+} from "./types.ts";
 import { getInitialSystemMessage, type TranscriptMessages } from "./utils/transcript.ts";
 
 /**
@@ -32,6 +40,12 @@ export function supportsProviderSummary(model: Model<Api>): boolean {
 		);
 	}
 	return false;
+}
+
+/** Which messages to summarize, or undefined when this route cannot replay a block. */
+export function getProviderSummaryScope(model: Model<Api>): ProviderSummaryScope | undefined {
+	if (!supportsProviderSummary(model)) return undefined;
+	return model.api === "anthropic-messages" ? "prefix" : "window";
 }
 
 /** Whether `model` wrote the summary block. Only the provider, API and model that wrote a block can read it. */

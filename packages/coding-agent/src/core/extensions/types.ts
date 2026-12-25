@@ -1721,12 +1721,12 @@ export interface SessionBeforeCompactResult {
 /** Compaction content an extension returns from `session_before_compact`. */
 export interface ExtensionCompactionResult extends CompactionResult {
 	/**
-	 * Ask Pi to also get a summary block from the provider API of the session's model for the
-	 * messages before `firstKeptEntryId`. Pi stores the block on the compaction entry
-	 * (`CompactionEntry.providerSummary`) and sends it in place of those messages, so the model
-	 * keeps the reasoning of the kept turns. `summary` is still stored and sent, after the kept
-	 * turns. When no block can be made (unsupported model, error, refusal, timeout, abort,
-	 * `reason: "overflow"`), the compaction is stored without one and behaves as without this field.
+	 * Ask the provider for a block covering the prefix before `firstKeptEntryId` (Anthropic)
+	 * or the entire active window (OpenAI Responses). Pi stores the block on
+	 * `CompactionEntry.providerSummary`. A prefix block precedes the retained turns. A window
+	 * block follows them. The extension's `summary` follows both. When no block can be made
+	 * (unsupported model, error, refusal, timeout, abort, `reason: "overflow"`), the compaction
+	 * is stored without one and behaves as without this field.
 	 */
 	providerSummary?: ProviderSummaryRequest;
 }

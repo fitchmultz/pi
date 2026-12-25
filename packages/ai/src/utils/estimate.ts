@@ -5,13 +5,14 @@ import type {
 	MediaContent,
 	Message,
 	Model,
+	ProviderSummaryScope,
 	TranscriptContext,
 	Usage,
 } from "../types.ts";
 import { isGemini3OrLaterById } from "./gemini.ts";
 import { googleVideoOptions } from "./google-video.ts";
 import { getSystemMessageText } from "./text.ts";
-import { transformMessages } from "./transform-messages.ts";
+import { getProviderSummaryBoundary, matchesModel, transformMessages } from "./transform-messages.ts";
 
 export interface ContextUsageEstimate {
 	/** Estimated total context tokens. */
@@ -166,6 +167,7 @@ export function estimateMessageTokens(message: Message, model?: Model<Api>): num
 
 function getLastAssistantUsageInfo(
 	messages: readonly Message[],
+	scope: ProviderSummaryScope | undefined,
 	model?: Model<Api>,
 ): { usage: Usage; index: number } | undefined {
 	let latestPrefixTimestamp = Number.NEGATIVE_INFINITY;
@@ -194,6 +196,8 @@ function getLastAssistantUsageInfo(
 		// A summary block replaced the conversation before the kept replies when it was written,
 		// so it counts as a prefix message of that time although its message is older.
 		const blockTimestamp = message.role === "system" ? message.providerSummary?.timestamp : undefined;
+		// Replies before the checkpoint describe the old window, even at the same timestamp.
+		if (scope === "window" && message.role === "system" && message.providerSummaryBoundary) usageInfo = undefined;
 		latestPrefixTimestamp = Math.max(
 			latestPrefixTimestamp,
 			message.timestamp,
@@ -210,19 +214,34 @@ export function estimateContextTokens(
 	model?: Model<Api>,
 ): ContextUsageEstimate {
 	const messages = "messages" in context ? context.messages : context;
-	const usageInfo = getLastAssistantUsageInfo(messages, model);
+	const lead = messages[0];
+	const summary = lead?.role === "system" ? lead.providerSummary : undefined;
+	const scope = summary && (!model || matchesModel(summary, model)) ? summary.scope : undefined;
+	const usageInfo = getLastAssistantUsageInfo(messages, scope, model);
 	const usageTokens = usageInfo ? calculateContextTokens(usageInfo.usage) : 0;
 	// Select the anchor before transforming: omitted attempts must not change its original index.
 	const suffix = messages.slice(usageInfo ? usageInfo.index + 1 : 0);
 	const replay = model ? transformMessages(suffix, model) : suffix;
+	const replayBoundary = usageInfo ? -1 : getProviderSummaryBoundary(replay, scope);
 	let trailingTokens = 0;
-	for (const message of replay) trailingTokens += estimateMessageTokens(message, model);
+	for (let i = 0; i < replay.length; i++) {
+		const message = replay[i];
+		trailingTokens += estimateMessageTokens(
+			i < replayBoundary && message.role === "assistant" ? withoutSummarizedThinking(message) : message,
+			model,
+		);
+	}
 	return {
 		tokens: usageTokens + trailingTokens,
 		usageTokens,
 		trailingTokens,
 		lastUsageIndex: usageInfo?.index ?? null,
 	};
+}
+
+/** Budget a retained reply as sent after full-window compaction, without changing the journal. */
+export function withoutSummarizedThinking(message: AssistantMessage): AssistantMessage {
+	return { ...message, content: message.content.filter((block) => block.type !== "thinking") };
 }
 
 function estimateToolsTokens(tools: readonly unknown[] | undefined): number {
