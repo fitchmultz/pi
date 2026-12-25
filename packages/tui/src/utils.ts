@@ -399,7 +399,24 @@ export function visibleWidth(str: string): number {
 
 /** Whether any non-whitespace grapheme occupies terminal cells after removing control sequences. */
 export function hasVisibleText(text: string): boolean {
-	const stripped = stripTerminalSequences(text);
+	// Streaming replies usually start with printable ASCII. Don't scan or copy the growing tail.
+	let i = 0;
+	while (i < text.length) {
+		const code = text.charCodeAt(i);
+		if (code >= 0x21 && code <= 0x7e) return true;
+		if (code === 0x20 || (code >= 0x09 && code <= 0x0d)) {
+			i++;
+		} else if (code === 0x1b) {
+			const length = ansiCodeLength(text, i);
+			if (length === 0) break;
+			i += length;
+		} else {
+			break;
+		}
+	}
+	if (i === text.length) return false;
+
+	const stripped = stripTerminalSequences(text.slice(i));
 	for (const segment of graphemesOf(stripped)) {
 		// A space can itself be the base of a cluster with a joiner or variation selector.
 		const ink = segment.trim();

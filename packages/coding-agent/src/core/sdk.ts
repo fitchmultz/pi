@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { Agent, type AgentMessage, setDefaultStreamFn, type ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Api, ModelsSimpleStreamOptions } from "@earendil-works/pi-ai";
 import { clampThinkingLevel, type Message, type Model, streamSimple } from "@earendil-works/pi-ai/compat";
+import type { ProviderCompat } from "@earendil-works/pi-ai/providers/compat-schema";
 import { isModelType } from "@earendil-works/pi-ai/utils/model-operations";
 import { getAgentDir } from "../config.ts";
 import { resolvePath } from "../utils/paths.ts";
@@ -617,14 +618,20 @@ export async function createAgentSessionWithDiagnostics(
 	};
 	// Warm only requests for the selected model. Requests a virtual selection routed, or that an
 	// extension redirected, may not be repeated by the next request, so warming them could be wasted.
-	const cacheContextIsCurrent = (requestModel: Model<any>) => {
-		const messages = agent.state.messages;
+	const cacheContextIsCurrent = (requestModel: Model<Api>) => {
+		const { messages, thinkingLevel, persistent } = agent.state;
+		const compat: ProviderCompat | undefined = requestModel.compat;
 		return () => {
 			const currentModel = agent.state.model;
 			const currentMessages = agent.state.messages;
 			return (
 				currentModel.provider === requestModel.provider &&
 				currentModel.id === requestModel.id &&
+				agent.state.persistent === persistent &&
+				// In-conversation effort changes preserve the prefix unless thinking switches on or off.
+				(compat?.supportsMidConvoEffort
+					? (agent.state.thinkingLevel === "off") === (thinkingLevel === "off")
+					: agent.state.thinkingLevel === thinkingLevel) &&
 				messages.length <= currentMessages.length &&
 				messages.every((message, index) => sameProjectedMessage(currentMessages[index], message))
 			);

@@ -15,6 +15,8 @@ describe("hasVisibleText", () => {
 		"\u00a0",
 		"\u3000",
 		"\u0000\u0007\u001f\u007f\u0085",
+		"\x1b",
+		"\t\x1b[32m \u200d\x1b[0m",
 		"\ufeff",
 		"\u00ad",
 		"\u034f",
@@ -49,6 +51,8 @@ describe("hasVisibleText", () => {
 
 	for (const text of [
 		"hello",
+		"\x1b[31",
+		"\x00\x1b[31m界\x1b[0m",
 		"!",
 		"---",
 		"界",
@@ -65,6 +69,12 @@ describe("hasVisibleText", () => {
 	]) {
 		it(`finds visible text in ${JSON.stringify(text)}`, () => assert.strictEqual(hasVisibleText(text), true));
 	}
+
+	it("stops at the first visible ASCII character without segmenting the rest of a styled message", (t) => {
+		const segment = t.mock.method(getGraphemeSegmenter(), "segment");
+		assert.strictEqual(hasVisibleText("\t\x1b[1m e\u0301\x1b[0m"), true);
+		assert.strictEqual(segment.mock.callCount(), 0);
+	});
 });
 
 describe("visibleWidth", () => {

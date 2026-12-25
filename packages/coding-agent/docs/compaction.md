@@ -337,7 +337,13 @@ pi.on("session_before_compact", async (event, ctx) => {
 
 #### Provider summary block
 
-Claude models with preserved thinking and OpenAI GPT-6+ models with encrypted reasoning check the messages preceding each reasoning block. Anthropic's Messages API and OpenAI's Responses APIs can write a signed or encrypted summary block to replace the older messages. Pi keeps the original reasoning blocks in the retained replies, but the provider decides whether to reuse them. GPT-6.3 Astra can drop them after compaction with `prefix_mismatch`. A prompt cache hit does not mean the provider accepted the reasoning.
+Claude models with preserved thinking and OpenAI GPT-6+ models with encrypted reasoning check the conversation that produced each block. A prompt cache hit does not prove that the provider accepted the reasoning. Pi keeps original replies in the session file and asks the provider to summarize while the original context is still available.
+
+`getProviderSummaryScope(model)` from `@earendil-works/pi-ai` tells extensions which messages the provider summarizes:
+
+- **OpenAI Responses (`"window"`).** Replaying recent reasoning under a changed prefix can cause `prefix_mismatch`. Pi sends the [whole active window](https://developers.openai.com/api/docs/guides/compaction), including the recent reasoning, to the compactor. On replay, Pi sends the retained messages, tool calls and results first, then the encrypted block, then the extension's recovery summary. The block is a lossy summary. Pi omits the covered reasoning items from replay and token estimates, but sends new reasoning normally.
+- **Anthropic Messages (`"prefix"`).** Pi summarizes only the request before the first kept reply. The block goes first, followed by the kept replies with their original thinking. Claude requires the kept turns to follow the summarized request [without inserting a message between them](https://platform.claude.com/docs/en/build-with-claude/compaction-thinking-blocks).
+- **Unsupported routes** return `undefined`.
 
 An extension asks Pi for a summary block by adding `providerSummary` to the compaction it returns:
 
@@ -357,32 +363,22 @@ return {
 
 Without `providerSummary`, nothing changes. With it, Pi does this before it stores the compaction entry:
 
-1. Pi sends a full snapshot of the messages before `firstKeptEntryId` to the session's current model, with the session's credentials and route. Pi rebuilds the request that the first kept message answered and adds `instructions` where supported. The provider may read matching input from its prompt cache. The model answers with the block instead of a reply. The compaction waits for this request with `maxRetries: 0` (at most 30 seconds for Anthropic's one-line summary, or 120 seconds for OpenAI Responses full-context `compaction_trigger`).
+1. Pi sends the selected messages to the session's current model with the session's credentials and route, adding `instructions` where supported. The provider may read matching input from its prompt cache. The model answers with the block instead of a reply. The compaction waits for this request with `maxRetries: 0` (at most 30 seconds for Anthropic's one-line summary, or 120 seconds for OpenAI Responses full-context `compaction_trigger`).
 2. Pi stores the entry. `summary`, `firstKeptEntryId`, `tokensBefore` and `details` are stored as returned. `providerSummary` on the entry holds the block and the record of the request. The request's usage is added to the entry's `usage`, so session totals include it.
-3. From then on, a request to that same provider, API and model starts with the block. The kept entries follow unchanged, including system messages among them. `summary` follows the kept entries. Entries after the compaction follow `summary`.
-
-```
-Entry with a block, request to the model that made it:
-
-  ┌────────┬───────┬─────┬──────┬─────┬──────┬─────────┬──────────────┐
-  │ system │ block │ ass │ tool │ ass │ tool │ summary │ new messages │
-  └────────┴───────┴─────┴──────┴─────┴──────┴─────────┴──────────────┘
-       ↑               └─────────┬────────┘
-   unchanged          entries from firstKeptEntryId
-```
+3. Requests to the same provider, API and model replay the block at the position determined by its scope. System messages among the kept entries stay in place. Entries after the compaction follow `summary`.
 
 The leading system message is the one that led the context before the compaction, stored unchanged. Every compaction keeps its tool list (see [How It Works](#how-it-works)). An entry with a block also keeps its prompt, where an entry without a block stores the prompt as it is at the compaction: a changed prompt or tool list also invalidates the kept reasoning. The summarized messages can have changed the tools and the prompt:
 
-- **Tools.** On Anthropic, the block restores the tools that the summarized messages added and removed, for the model that made it, so the summarized-tool-changes system message is not sent to that model again. On OpenAI Responses, `{ type: "compaction_trigger" }` produces an encrypted `compaction` item that does not carry earlier `additional_tools` declarations, so Pi sends those summarized tool changes right after the block. In both cases Pi stores the same changes on the entry (`providerSummary.toolsAdded`, `providerSummary.toolsRemoved`) and puts them in a system message directly after the leading one. Tool changes among the kept entries stay where they are. When compaction prunes idle `tool_search`-loaded tools, `toolUpdate` records their `toolsRemoved` after `compactionSummary` so the prefix before the summary stays unchanged while the pruned loadout is durable immediately across resume and `/tree`; otherwise `toolUpdate` is absent.
+- **Tools.** On Anthropic, the block restores the tools that the summarized messages added and removed, for the model that made it, so the summarized-tool-changes system message is not sent to that model again. On OpenAI Responses, `{ type: "compaction_trigger" }` produces an encrypted `compaction` item that does not carry earlier `additional_tools` declarations, so Pi sends the tool changes from before the retained range immediately after the leading system message. In both cases Pi stores the same changes on the entry (`providerSummary.toolsAdded`, `providerSummary.toolsRemoved`) and puts them in a system message directly after the leading one. Tool changes among the kept entries stay where they are. When compaction prunes idle `tool_search`-loaded tools, `toolUpdate` records their `toolsRemoved` after `compactionSummary` so the prefix before the summary stays unchanged while the pruned loadout is durable immediately across resume and `/tree`; otherwise `toolUpdate` is absent.
 - **Prompt sections.** The block does not restore them. Pi states the changed sections again in a system message before the next model request, after the kept entries.
 
 In messages, the context of such an entry is:
 
 ```
-[system message + providerSummary] [system message: summarized tool changes] [kept entries] [compactionSummary] [toolUpdate (pruned removals, if any)] [later entries]
+[system message + providerSummary] [system message: prefix tool changes] [kept entries] [window boundary, if any] [compactionSummary] [toolUpdate (pruned removals, if any)] [later entries]
 ```
 
-`providerSummary` on the leading system message is `{ provider, api, model, block, timestamp }` (plus optional `cacheIdentity` for routing providers and `outputTokens` from the block request's output usage). `timestamp` is the time of the compaction, in milliseconds. The kept replies reported their usage before that time, for the conversation the block replaced. Token estimates therefore do not take the usage of a kept reply as the size of this context: until the first reply after the compaction they count the messages by size plus `outputTokens`.
+`providerSummary` on the leading system message is `{ provider, api, model, block, timestamp }` (plus optional `scope`, `cacheIdentity` for routing providers and `outputTokens` from the block request's output usage). `timestamp` is the time of the compaction, in milliseconds. The kept replies reported their usage before that time, for the conversation the block replaced. Token estimates therefore do not take the usage of a kept reply as the size of this context: until the first reply after the compaction they count the messages by size plus `outputTokens`.
 
 Only the model that made a block can read it, and only below the leading system message it was made under. In these requests the block's summary text takes its place, as a user message before the first kept message (`Summary of the earlier conversation:` and the text), and the kept reasoning is not kept valid:
 
@@ -390,7 +386,7 @@ Only the model that made a block can read it, and only below the leading system 
 - a request whose conversation a `context` handler changed
 - a request with a system prompt that a `before_agent_start` handler replaced
 
-The first kept message must be an assistant message, and it must not have failed or been aborted. The block request is then the request that this message answered, sent again with `instructions`. With any other start Pi stores the compaction without a block (`reason: "cut"`): a user message, a custom message or a tool result as first kept message, no kept message at all (`firstKeptEntryId` is the compaction's own ID or an entry without a message, or `null` in a `turn_end` draft), no leading system message, or no message before the first kept one (the kept entries start where those of an earlier block started; a block written from a block alone does not keep the reasoning).
+A window summary can keep a tail starting with a user message or keep no messages at all. Its request uses the last completed reply's thinking level, service tier and persistent mode when applicable. A prefix summary requires a completed assistant reply as the first kept message and at least one non-system message before it. Both scopes require a leading system message and a nonempty conversation to summarize.
 
 Use `supportsProviderSummary(model)` from `@earendil-works/pi-ai` to check the exact model and route. Both API families require `compat.supportsMidConvoEffort` and `compat.supportsMidConvoSystemMessages`:
 
@@ -404,7 +400,7 @@ Pi never cancels the compaction and never runs its own summarizer because of `pr
 | `overflow` | The compaction's `reason` is `"overflow"`. The context does not fit the model, so the request would fail too. No request is sent. |
 | `model` | The session uses an unsupported model or a virtual model. No request is sent. |
 | `prompt` | A `before_agent_start` handler replaced the system prompt of this run. The block could not be sent later. No request is sent. |
-| `cut` | The kept entries do not start with a completed assistant message (see above). No request is sent. |
+| `cut` | No leading system message, nothing to summarize, or a prefix cut without a completed first reply. No request is sent. |
 | `aborted` | The user cancelled (Esc) while the request ran. Esc at that point stops only the request; the compaction is stored. |
 | `timeout` | The request exceeded the provider summary time limit (30 seconds on Anthropic; 120 seconds on OpenAI Responses). |
 | `error: <message>` | The request failed, for example `prompt is too long` when the messages do not fit the model. |
@@ -416,10 +412,11 @@ interface CompactionProviderSummary {
   api: string;
   model: string;
   block?: JsonObject;  // the signed block as returned; absent when none was made
+  scope?: "prefix" | "window"; // absent on older blocks, which replay as prefix blocks
   cacheIdentity?: string; // optional opaque account/credential identity set by a routing provider
   reason?: string;     // why there is no block; absent when block is present
-  toolsAdded?: Tool[];            // with a block: tools the summarized messages added
-  toolsRemoved?: ToolReference[]; // with a block: tools the summarized messages removed
+  toolsAdded?: Tool[];            // with a block: tools added in the removed prefix
+  toolsRemoved?: ToolReference[]; // with a block: tools removed in that prefix
   seconds: number;     // duration of the request; 0 when none was sent
   usage?: Usage;       // usage of the request; also included in the entry's usage
 }
@@ -432,7 +429,7 @@ The session file records whether a block was made and whether it kept the reason
 - The compaction entry: `providerSummary` as above, on every compaction that asked for a block.
 - Each assistant message from an Anthropic Messages model whose request carried reasoning blocks: a diagnostic `{ type: "anthropic_thinking_blocks", details: { sent, dropped } }` in `message.diagnostics`. `sent` counts the reasoning blocks in the request body, `dropped` the ones the API reported as dropped. After a compaction, `dropped: 0` with `sent` above 0 on the next reply means the kept reasoning stayed valid. In interactive mode, the [thinking-drop notice](settings.md#model-and-thinking) announces kept reasoning that Anthropic drops after a compaction with a block. On the direct Anthropic route Pi sends message threads when the context has no block: such a request body holds only the new messages, so the diagnostic is absent on most replies and appears on the first request after a compaction, which is sent in full.
 
-In a `context_with_system` handler, leave every message before the `compactionSummary` message as it is when the first message carries `providerSummary`. Do not change the leading system message, do not put a message between it and the kept entries, and do not change, remove or reorder the kept messages. Each of these makes the model drop the kept reasoning again; the request stays valid and nothing a handler adds is lost. State for the model belongs after the `compactionSummary` message.
+In a `context_with_system` handler, leave every message before the `compactionSummary` message as it is when the first message carries `providerSummary`. Do not change the leading system message, do not put a message between it and the kept entries, and do not change, remove or reorder the kept messages. Keep the empty system message marked `providerSummaryBoundary: true` immediately before `compactionSummary` for window blocks. Without it, Responses falls back to prefix replay. State for the model belongs after the `compactionSummary` message.
 
 #### Converting Messages to Text
 

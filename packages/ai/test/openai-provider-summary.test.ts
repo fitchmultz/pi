@@ -9,6 +9,7 @@ import { getModel, normalizeContext, streamSimple } from "../src/compat.ts";
 import { openaiCodexProvider } from "../src/providers/openai-codex.ts";
 import { cleanupSessionResources } from "../src/session-resources.ts";
 import type { AssistantMessage, JsonObject, Message, Model, SystemMessage } from "../src/types.ts";
+import { estimateContextTokens } from "../src/utils/estimate.ts";
 import { emitSimpleReply, FakeWebSocketHarness } from "./responses-websocket.ts";
 
 const lookup = { name: "lookup", description: "Look up a value", parameters: Type.Object({ key: Type.String() }) };
@@ -77,6 +78,68 @@ afterEach(() => {
 });
 
 describe("OpenAI Responses provider summary blocks", () => {
+	it.each(["openai", "openai-codex"] as const)(
+		"PIF-443: %s warms the same window checkpoint and counts only replayed reasoning",
+		async (provider) => {
+			const model = getModel(provider, "gpt-6.3-astra");
+			const harness = new FakeWebSocketHarness();
+			harness.install();
+			const lead: SystemMessage = {
+				role: "system",
+				content: "sys",
+				toolsAdded: [lookup],
+				providerSummary: {
+					provider,
+					model: model.id,
+					api: model.api,
+					block: compactionBlock,
+					scope: "window",
+					timestamp: 4,
+				},
+				timestamp: 1,
+			};
+			const kept = keptReply(model);
+			const context = normalizeContext({
+				messages: [
+					lead,
+					kept,
+					{ role: "system", content: "", toolsAdded: [ring], timestamp: 3 },
+					{ role: "system", content: "", providerSummaryBoundary: true, timestamp: 4 },
+					{ role: "user", content: "recovery", timestamp: 4 },
+					{ role: "system", content: "", toolsRemoved: [{ name: "ring" }], timestamp: 4 },
+					{ role: "user", content: "continue", timestamp: 5 },
+				],
+			});
+			const options = {
+				apiKey: provider === "openai-codex" ? makeCodexJwt() : "sk-test",
+				sessionId: "window-summary",
+				transport: "websocket",
+				reasoning: "high",
+			} as const;
+			harness.onSend((socket) => emitSimpleReply(socket, "normal", "msg_real", "OK"));
+			harness.onSend((socket) => emitSimpleReply(socket, "refresh", "msg_warm", "OK"));
+			await streamSimple(model, context, options).result();
+			await streamSimple(
+				model,
+				context,
+				getCacheWarmingRequestOptions(options, new AbortController().signal),
+			).result();
+			const input = harness.sent[0].payload.input as JsonObject[];
+			expect(harness.sent[1].payload.input).toEqual(input);
+			expect(input.filter((item) => item.type === "reasoning")).toEqual([]);
+			const checkpoint = input.findIndex((item) => item.type === "compaction");
+			expect(input.slice(0, checkpoint)).toContainEqual(expect.objectContaining({ role: "assistant" }));
+			expect(input.at(-1)).toMatchObject({ type: "configuration_update", reasoning: { effort: "high" } });
+			expect(input[checkpoint - 1]).toMatchObject({ type: "additional_tools", tools: [{ name: "ring" }] });
+			expect(input[checkpoint + 1]).toMatchObject({ role: "user", content: [{ text: "recovery" }] });
+			expect(input[checkpoint + 2]).toMatchObject({ role: "developer", content: expect.stringContaining("ring") });
+			const visible = { ...kept, content: kept.content.slice(1) };
+			expect(estimateContextTokens(context, model)).toEqual(
+				estimateContextTokens(context.messages.with(1, visible), model),
+			);
+		},
+	);
+
 	it("sends compaction_trigger on openai-responses and captures + replays the encrypted compaction item", async () => {
 		const model = getModel("openai", "gpt-6.2-sol");
 		const payloads: Array<{ input: Array<Record<string, unknown>>; max_output_tokens?: number }> = [];
@@ -476,6 +539,33 @@ describe("OpenAI Responses provider summary blocks", () => {
 		expect(summaryResult.stopReason).toBe("stop");
 		expect(summaryResult.providerSummary?.block).toEqual(compactionBlock);
 		expect(payloads[0]?.input.at(-1)).toEqual({ type: "compaction_trigger" });
+
+		const lead: SystemMessage = {
+			role: "system",
+			content: "sys",
+			timestamp: 0,
+			providerSummary: { ...summaryResult.providerSummary!, scope: "window" },
+		};
+		const kept = keptReply(model);
+		const replay = async (messages: Message[]) => {
+			const result = await streamAzureOpenAIResponsesSimple(model, normalizeContext({ messages }), {
+				apiKey: "azure-test-key",
+				env: { AZURE_OPENAI_BASE_URL: "https://example.openai.azure.com/openai/v1" },
+				fetch: async (_url, init) => {
+					payloads.push(JSON.parse(String(init?.body)));
+					return sse([
+						{ type: "response.completed", response: { id: "resp_replay", status: "completed", output: [] } },
+					]);
+				},
+			}).result();
+			expect(result.stopReason).toBe("stop");
+			return payloads.at(-1)!.input.map((item) => item.type ?? item.role);
+		};
+		const recovery: Message = { role: "user", content: "recovery", timestamp: 4 };
+		const boundary: SystemMessage = { role: "system", content: "", providerSummaryBoundary: true, timestamp: 4 };
+		expect(await replay([lead, kept, boundary, recovery])).toEqual(["developer", "message", "compaction", "user"]);
+		// A context hook can drop the marker. In that case retain both the block and the reasoning.
+		expect(await replay([lead, kept, recovery])).toEqual(["developer", "compaction", "reasoning", "message", "user"]);
 	});
 
 	it("prices onPayload-injected service_tier on openai-responses when the response omits service_tier", async () => {

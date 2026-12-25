@@ -34,11 +34,16 @@ function getCacheWarmingTiming(model: Model<Api>, options: SimpleStreamOptions |
 	return { ttlMs, delayMs, retention: getEffectiveCacheRetention(model, options) };
 }
 
-/** Prompt size of the most recent real request on the branch, as reported by the provider. */
+/** Prompt size of the most recent completed request on the branch, as reported by the provider. */
 function lastPromptTokens(entries: SessionEntry[]): number {
 	for (let index = entries.length - 1; index >= 0; index--) {
 		const entry = entries[index];
-		if (entry.type === "message" && entry.message.role === "assistant") {
+		if (
+			entry.type === "message" &&
+			entry.message.role === "assistant" &&
+			entry.message.stopReason !== "error" &&
+			entry.message.stopReason !== "aborted"
+		) {
 			const usage = entry.message.usage;
 			return usage.input + usage.cacheRead + usage.cacheWrite;
 		}

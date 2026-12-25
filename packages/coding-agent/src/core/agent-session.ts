@@ -37,13 +37,13 @@ import {
 	contentText,
 	getCurrentSystemMessage,
 	getCurrentTools,
+	getProviderSummaryScope,
 	getProviderSummaryStandIn,
 	isPersistentDeadlineExceeded,
 	normalizeContext,
 	type PersistentOptions,
 	type ProviderSummaryRequest,
 	retryDelayMs,
-	supportsProviderSummary,
 	type TranscriptContext,
 	toToolDeclaration,
 } from "@earendil-works/pi-ai";
@@ -5322,9 +5322,9 @@ export class AgentSession {
 	}
 
 	/**
-	 * Ask the session's model for a summary block of the messages before `firstKeptEntryId` (see
-	 * `ExtensionCompactionResult.providerSummary`). The request is the one that produced the first
-	 * kept message, sent again through the same context hooks, with the summary parameter added.
+	 * Request a provider block through the same context hooks as a normal turn. Anthropic
+	 * summarizes the request that produced the first kept reply. Responses includes the entire
+	 * active window so the compactor can use retained reasoning before the prefix changes.
 	 * Never throws: an outcome without a block is recorded as `reason`, and the compaction is stored
 	 * without one.
 	 */
@@ -5337,34 +5337,31 @@ export class AgentSession {
 		const record = { provider: model?.provider ?? "", api: model?.api ?? "", model: model?.id ?? "", seconds: 0 };
 		// The request that overflowed would overflow again.
 		if (reason === "overflow") return { ...record, reason: "overflow" };
-		if (!model || isVirtualModel(model) || !supportsProviderSummary(model)) return { ...record, reason: "model" };
+		const scope = model && !isVirtualModel(model) ? getProviderSummaryScope(model) : undefined;
+		if (!model || !scope) return { ...record, reason: "model" };
 		// A forced system prompt replaces the leading system message of every request, and a block is
 		// readable only below the one it was written under.
 		if (this._runSystemPromptOptions?.forceSystemPrompt !== undefined) return { ...record, reason: "prompt" };
 		const projection = this.sessionManager.buildSessionProjection();
-		const summarized = getMessagesBeforeKept(projection, firstKeptEntryId);
-		const firstKept = summarized && projection.messages[summarized.length];
-		// The provider keeps the reasoning of the kept turns only when they start with its reply to the
-		// summarized request. A failed reply is not sent again, so it cannot start them either. A block
-		// written from an earlier block alone does not keep it (measured), so messages must precede.
-		if (
-			!summarized ||
-			summarized[0]?.role !== "system" ||
-			summarized.every((message) => message.role === "system") ||
-			firstKept?.role !== "assistant" ||
-			firstKept.stopReason === "error" ||
-			firstKept.stopReason === "aborted"
-		) {
+		const summarized = scope === "window" ? projection.messages : getMessagesBeforeKept(projection, firstKeptEntryId);
+		if (!summarized || summarized[0]?.role !== "system" || summarized.every((message) => message.role === "system")) {
 			return { ...record, reason: "cut" };
 		}
 
+		const completed = (message: AgentMessage): message is AssistantMessage =>
+			message.role === "assistant" && message.stopReason !== "error" && message.stopReason !== "aborted";
+		let reply: AssistantMessage | undefined;
+		if (scope === "window") {
+			reply = summarized.findLast(completed);
+		} else {
+			// Claude binds kept thinking to the request that produced the first kept reply.
+			const firstKept = projection.messages[summarized.length];
+			if (!firstKept || !completed(firstKept)) return { ...record, reason: "cut" };
+			reply = firstKept;
+		}
+
 		const abortController = new AbortController();
-		const timeoutMs =
-			model.api === "openai-responses" ||
-			model.api === "openai-codex-responses" ||
-			model.api === "azure-openai-responses"
-				? OPENAI_PROVIDER_SUMMARY_TIMEOUT_MS
-				: PROVIDER_SUMMARY_TIMEOUT_MS;
+		const timeoutMs = scope === "window" ? OPENAI_PROVIDER_SUMMARY_TIMEOUT_MS : PROVIDER_SUMMARY_TIMEOUT_MS;
 		const timeout = AbortSignal.timeout(timeoutMs);
 		const signal = AbortSignal.any([abortController.signal, timeout]);
 		this._providerSummaryAbortController = abortController;
@@ -5374,16 +5371,13 @@ export class AgentSession {
 			const agent = this.agent;
 			const messages = agent.transformContext ? await agent.transformContext(summarized, signal) : summarized;
 			const context = normalizeContext({ messages: await agent.convertToLlm(messages) });
-			// The block stands for the request that the first kept reply answered, effort and service tier
-			// included. Either may have changed since then; only replay a tier for the same provider/model.
-			const thinkingLevel = firstKept.thinkingLevel ?? agent.state.thinkingLevel;
-			const sameModel = firstKept.provider === model.provider && firstKept.model === model.id;
-			const serviceTier = sameModel ? firstKept.serviceTier : undefined;
+			// Replay settings at the end of the selected request, not later changes made while idle.
+			const thinkingLevel = reply?.thinkingLevel ?? agent.state.thinkingLevel;
+			const sameModelReply = reply?.provider === model.provider && reply.model === model.id ? reply : undefined;
+			const serviceTier = sameModelReply?.serviceTier;
 			const codex = model.api === "openai-codex-responses";
-			const pinServiceTier =
-				serviceTier !== undefined &&
-				(codex || model.api === "openai-responses" || model.api === "azure-openai-responses");
-			const persistent = persistentHistory(model, summarized) === "hosted" || (sameModel && firstKept.persistent);
+			const pinServiceTier = serviceTier !== undefined && scope === "window";
+			const persistent = persistentHistory(model, summarized) === "hosted" || sameModelReply?.persistent;
 			if (persistent && this._persistentProtocol(model, summarized) === "responses" && !this._allowsHostedClock())
 				return { ...record, seconds: seconds(), reason: "model" };
 			const stream = await agent.streamFunction(model, context, {
@@ -5414,7 +5408,7 @@ export class AgentSession {
 			const outcome = { ...record, seconds: seconds(), usage: message.usage };
 			// A block of a request that did not end normally is not used.
 			if (message.providerSummary && message.stopReason === "stop") {
-				return { ...outcome, ...message.providerSummary };
+				return { ...outcome, ...message.providerSummary, ...(scope === "window" ? { scope } : {}) };
 			}
 			if (timeout.aborted) return { ...outcome, reason: "timeout" };
 			if (abortController.signal.aborted) return { ...outcome, reason: "aborted" };

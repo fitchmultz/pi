@@ -35,7 +35,7 @@ import {
 	applyPersistentReasoning,
 	applyServiceTierPricing,
 	computeReasoningPrefixHashes,
-	getOpenAIProviderSummaryBlock,
+	getOpenAIProviderSummary,
 	OPENAI_CONFIGURATION_UPDATE_REQUEST_EFFORT,
 	OPENAI_RESPONSES_TOOL_CALL_PROVIDERS,
 	type OpenAIResponsesStreamOptions,
@@ -402,6 +402,7 @@ function buildParams(
 	persistentRoute?: PersistentRoute,
 ) {
 	const toolSupport = getMidConvoToolSupport(model, compat);
+	const summary = getOpenAIProviderSummary(model, context.messages);
 	const prompt = prepareResponsesPrompt(model, context, OPENAI_RESPONSES_TOOL_CALL_PROVIDERS, {
 		grammarToolInputProperties,
 		supportsMidConvoSystemMessages: compat.supportsMidConvoSystemMessages,
@@ -412,7 +413,8 @@ function buildParams(
 		},
 		configurationUpdateEffort,
 		hostedClock: persistentRoute === "hosted",
-		summaryBlock: getOpenAIProviderSummaryBlock(model, context.messages),
+		summaryBlock: summary?.block,
+		summaryScope: summary?.scope,
 		compactionTrigger: options?.providerSummary !== undefined,
 	});
 	const { input, requestTools } = prompt;
