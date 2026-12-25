@@ -145,6 +145,7 @@
 
 ### Fixed
 
+- Idle sessions on macOS no longer miss completion notices when another process starts the first background command while Pi is setting up its file watcher (PIF-447).
 - Invisible assistant text no longer creates blank messages, splits compact Activity groups, adds terminal prompt markers, or displaces the last visible answer in `/copy`. Tree and HTML previews use the same `pi-tui` `hasVisibleText` check.
 - The custom footer example caches usage totals by session and leaf. It defers media when refreshing totals so redraws do not reload image blobs.
 - OpenAI Responses [compaction](docs/compaction.md#provider-summary-block) now includes recent reasoning in the encrypted summary before the conversation changes, including when keeping a user turn or no recent messages.

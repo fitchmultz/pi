@@ -12,6 +12,7 @@ export class BackgroundCommandWatch {
 	private readonly watchers = new Map<string, FSWatcher>();
 	private readonly unavailable = new Set<string>();
 	private recovery?: NodeJS.Timeout;
+	private rootScanPending = false;
 	private root: string;
 	private changed: () => void;
 
@@ -37,10 +38,19 @@ export class BackgroundCommandWatch {
 			const isParent = directory === parent;
 			this.watch(directory, (name) => name === child || (isParent && name === `${child}.lock`));
 			const next = join(directory, child);
-			if (!existsSync(next)) return new Set([directory]);
+			if (!existsSync(next)) {
+				// A non-recursive ancestor watch can miss creation and never see the jobs below it.
+				this.rootScanPending = true;
+				return new Set([directory]);
+			}
 			directory = next;
 		}
-		this.watch(this.root, (name) => /^[a-f0-9-]{36}$/.test(name));
+		// The caller scans immediately, but FSEvents may still be attaching. Give every new
+		// root watch a full recovery interval, even if the ancestor tick was about to fire.
+		if (this.watch(this.root, (name) => /^[a-f0-9-]{36}$/.test(name))) {
+			this.rootScanPending = true;
+			this.recovery?.refresh();
+		}
 		return new Set([parent, this.root]);
 	}
 
@@ -59,8 +69,12 @@ export class BackgroundCommandWatch {
 		for (const path of this.unavailable) {
 			if (!paths.has(path)) this.unavailable.delete(path);
 		}
-		if (outstanding || this.unavailable.size > 0) this.recovery ??= setInterval(this.changed, RECOVERY_MS).unref();
-		else if (this.recovery) {
+		if (outstanding || this.unavailable.size > 0 || this.rootScanPending) {
+			this.recovery ??= setInterval(() => {
+				if (this.watchers.has(this.root)) this.rootScanPending = false;
+				this.changed();
+			}, RECOVERY_MS).unref();
+		} else if (this.recovery) {
 			clearInterval(this.recovery);
 			this.recovery = undefined;
 		}
@@ -86,7 +100,7 @@ export class BackgroundCommandWatch {
 				if (disappeared) this.unavailable.delete(path);
 				else this.unavailable.add(path);
 				const failed = this.watchers.get(path);
-				// A disappeared directory needs a new ancestor watch, not ongoing polling.
+				// A disappeared directory needs a new ancestor watch.
 				if (!failed && !disappeared) return;
 				closeWatcher(failed);
 				this.watchers.delete(path);

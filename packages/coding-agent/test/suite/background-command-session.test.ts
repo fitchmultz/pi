@@ -46,6 +46,7 @@ import {
 	BackgroundCommandReceipts,
 } from "../../src/extensions/background-command/receipts.ts";
 import { createCodemodeExtension } from "../../src/extensions/codemode/index.ts";
+import { CHECK_SLEEP_WAKE_EVENT } from "../../src/extensions/persistent/index.ts";
 import { getShellEnv } from "../../src/utils/shell.ts";
 import { createTestResourceLoader } from "../utilities.ts";
 import {
@@ -196,10 +197,11 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		await vi.waitFor(() => expect(lockfile.checkSync(root, { realpath: false })).toBe(false));
 	});
 
-	it("uses no idle timer or lease and only changes the footer when the running count changes", async () => {
+	it("stops polling after watch startup and only changes the footer when the running count changes", async () => {
 		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
 		const h = await harness();
 		const root = backgroundCommandDirectory(h.sessionManager);
+		mkdirSync(root, { recursive: true });
 		const statuses: (string | undefined)[] = [];
 		h.session.extensionRunner.setUIContext(
 			createTestUiContext({
@@ -209,7 +211,10 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 			}),
 			"rpc",
 		);
-		await delay(25);
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		expect(vi.getTimerCount()).toBe(1);
+		await vi.advanceTimersByTimeAsync(5000);
+		await new Promise<void>((resolve) => setImmediate(resolve));
 		expect(vi.getTimerCount()).toBe(0);
 		expect(lockfile.checkSync(root, { realpath: false })).toBe(false);
 		expect(statuses).toEqual([]);
@@ -255,9 +260,68 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		expect(notices(h)).toMatchObject([{ details: { jobIds: [job.id] } }]);
 		expect(existsSync(owner.getSessionFile()!)).toBe(false);
 		expect(h.faux.state.callCount).toBe(0);
-		await expect
-			.poll(() => ({ locked: lockfile.checkSync(root, { realpath: false }), timers: vi.getTimerCount() }))
-			.toEqual({ locked: false, timers: 0 });
+		await expect.poll(() => lockfile.checkSync(root, { realpath: false })).toBe(false);
+		await vi.advanceTimersByTimeAsync(5000);
+		await expect.poll(() => vi.getTimerCount()).toBe(0);
+	});
+
+	// PIF-447: on macOS, fs.watch can succeed before FSEvents starts reporting changes.
+	it.each(["ancestor", "handoff", "ENOSPC", "existing root"])("recovers a missed external job: %s", async (missed) => {
+		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+		const directory = realpathSync(mkdtempSync(join(tmpdir(), "pi-background-ancestor-")));
+		roots.push(directory);
+		const sessions = join(directory, "sessions");
+		const owner = SessionManager.create(directory, sessions);
+		owner.appendMessage({ role: "user", content: "Saved session", timestamp: Date.now() });
+		const root = backgroundCommandDirectory(owner);
+		if (missed === "existing root") mkdirSync(root, { recursive: true });
+		const nativeWatch = fs.watch;
+		const watch = vi.spyOn(fs, "watch").mockImplementation((path, listener) => {
+			if (missed === "ENOSPC" && path === sessions) {
+				throw Object.assign(new Error("watch limit reached"), { code: "ENOSPC" });
+			}
+			if (missed !== "ancestor" && (path === root || path === dirname(root))) return nativeWatch(path, () => {});
+			if (missed !== "ancestor" || path !== sessions) return nativeWatch(path, listener);
+			return nativeWatch(path, (event, name) => {
+				if (name !== "background-commands") listener(event, name);
+			});
+		});
+		syncBuiltinESMExports();
+		try {
+			const h = await harness(owner);
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			if (missed !== "existing root") {
+				expect(watch).toHaveBeenCalledWith(sessions, expect.any(Function));
+				expect(existsSync(dirname(root))).toBe(false);
+			}
+			if (missed === "handoff" || missed === "ENOSPC") {
+				// Two sleep probes switch to the root and scan it again just before the ancestor timer is due.
+				await vi.advanceTimersByTimeAsync(4999);
+				mkdirSync(root, { recursive: true });
+				const bus = h.session.resourceLoader.getEventBus!();
+				bus.emit(CHECK_SLEEP_WAKE_EVENT, { sessionId: owner.getSessionId() });
+				bus.emit(CHECK_SLEEP_WAKE_EVENT, { sessionId: owner.getSessionId() });
+				// The old deadline must not consume the recovery check while FSEvents is still attaching.
+				await vi.advanceTimersByTimeAsync(1);
+				await new Promise<void>((resolve) => setImmediate(resolve));
+			}
+			if (missed !== "ancestor") expect(watch).toHaveBeenCalledWith(root, expect.any(Function));
+			h.setResponses([fauxAssistantMessage("External job consumed")]);
+			const command = "printf external";
+			const job = await startBackgroundCommand(root, command, { command, cwd: directory, env: getShellEnv() });
+			await until(() => backgroundCommandFinished(readBackgroundCommand(root, job.id)));
+			expect(notices(h)).toHaveLength(0);
+
+			await vi.advanceTimersByTimeAsync(5000);
+			await expect.poll(() => notices(h)).toMatchObject([{ details: { jobIds: [job.id] } }]);
+			await h.session.waitForIdle();
+			expect(watch).toHaveBeenCalledWith(root, expect.any(Function));
+			await vi.advanceTimersByTimeAsync(5000);
+			await expect.poll(() => vi.getTimerCount()).toBe(0);
+		} finally {
+			watch.mockRestore();
+			syncBuiltinESMExports();
+		}
 	});
 
 	it.each(["recovery timer", "SDK poll"])("delivers an external job via %s when fs.watch fails", async (trigger) => {
@@ -305,6 +369,10 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 			expect(await listWork(h)).toEqual([]);
 
 			watchesUnavailable = false;
+			await vi.advanceTimersByTimeAsync(5000);
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			// Even after a failed ancestor watch, allow one recovery check after the root watch starts.
+			expect(vi.getTimerCount()).toBe(1);
 			await vi.advanceTimersByTimeAsync(5000);
 			await new Promise<void>((resolve) => setImmediate(resolve));
 			expect(vi.getTimerCount()).toBe(0);
