@@ -48,6 +48,7 @@
 
 ### Fixed
 
+- OpenAI Responses and Codex now try a fresh [WebSocket](README.md#openai-responses-websockets) when a reused connection drops before the first event. Provider summaries and cache warming use their own socket so the next turn can still send only new input.
 - OpenAI-compatible streams now preserve error types and codes when the SDK reports a failure without an HTTP status. Retry classification recognizes transient server errors and skips exhausted quotas.
 - Google Interactions now skips expired upload chains and lets the [Pi runtime](../coding-agent/docs/providers.md#google-gemini) rebuild a request once when Google rejects a managed file before generation starts.
 - Fixed OpenAI Responses WebSocket steering when `toolChoice` is `"none"`, closed idle WebSockets on `cacheRetention: "none"` turns, scoped Gemini `cacheRetention: "none"` and `skip_thought_signature_validator` injection to Gemini Developer API endpoints, normalized `models/` prefixes consistently across Google model capability checks, and removed `JSON.stringify` key-order sensitivity from tool declaration comparisons.

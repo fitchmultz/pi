@@ -1568,11 +1568,13 @@ The Interactions API stores history by default. With `sessionId`, Pi can send ju
 
 ### OpenAI Responses WebSockets
 
-`transport: "auto"` prefers WebSockets for OpenAI Responses, Codex and the [Cloudflare AI Gateway `/openai` passthrough](https://developers.cloudflare.com/ai-gateway/usage/websockets-api/realtime-api/#openai-responses-api). Named gateway BYOK aliases, `/compat`, gateway cache warming, custom `fetch` on `openai-responses`, background requests and provider summaries stay on HTTP. Use `"sse"` to force HTTP streaming.
+`transport: "auto"` prefers WebSockets for OpenAI Responses, Codex and the [Cloudflare AI Gateway `/openai` passthrough](https://developers.cloudflare.com/ai-gateway/usage/websockets-api/realtime-api/#openai-responses-api). Named gateway BYOK aliases, `/compat`, custom `fetch` on `openai-responses` and background requests stay on HTTP. Use `"sse"` to force HTTP streaming.
 
 With `sessionId` and caching enabled, Pi reuses connections for up to five idle minutes. `"auto"` and `"websocket-cached"` can send only the new input with `previous_response_id` on the same connection, even with `store: false`. `"websocket"` sends full history. Call `cleanupSessionResources(sessionId)` when finished.
 
-Pi retries a failed handshake twice by default (`maxRetries` overrides this). Attempts and backoff share one `websocketConnectTimeoutMs` deadline. A transport failure before the first response event falls back to HTTP and defers new opens for the same session, endpoint and identity for one connection timeout (15 seconds by default). Once streaming starts, a disconnect surfaces as an error without HTTP replay.
+Provider summaries, cache warming and other `disableContinuation: true` replays use a separate, one-shot WebSocket without live steering. Pi sends the full snapshot with the original prompt cache key. The conversation keeps its connection and latest response even if the replay fails.
+
+Pi retries a failed handshake twice by default (`maxRetries` overrides this). Attempts and backoff share one `websocketConnectTimeoutMs` deadline. If a reused socket disconnects before the first event, Pi tries a fresh connection once with full input, then resumes incremental requests. Oversized frames, caller-supplied response IDs and `maxRetries: 0` skip that retry. Unrecovered transport failures before streaming fall back to HTTP and defer new opens for the same session, endpoint and identity for one connection timeout (15 seconds by default). Once streaming starts, a disconnect surfaces as an error without HTTP replay.
 
 For [GPT-6 mid-turn steering](https://developers.openai.com/api/docs/guides/steering), use the public API with an OpenAI API key or the gateway passthrough. Conversation-bound requests, automatic compaction, multi-agent requests and `disableContinuation: true` use ordinary queueing.
 

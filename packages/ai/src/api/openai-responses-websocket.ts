@@ -14,6 +14,7 @@ import type {
 	AssistantMessageEventStream,
 	Model,
 	ProviderEnv,
+	StreamOptions,
 	TranscriptContext,
 	UserMessage,
 } from "../types.ts";
@@ -491,6 +492,14 @@ interface ConnectionOptions {
 /** An earlier open failed. Use HTTP without reporting a new transport failure. */
 export class WebSocketOpenDeferred extends APIConnectionError {}
 
+/** The pooled socket failed before its first frame. Rebuild from full input without deferring the next open. */
+export class ReusedWebSocketDisconnected extends APIConnectionError {}
+
+/** Replaying on the conversation socket replaces its last response even without a previous_response_id. */
+export function isResponsesReplay(options?: StreamOptions): boolean {
+	return !!(options?.disableContinuation || options?.cacheWarm || options?.providerSummary);
+}
+
 function routeKey(url: string, identity: string): string {
 	return JSON.stringify([url, identity]);
 }
@@ -771,7 +780,7 @@ export function recordWebSocketContinuationState(
 export async function* streamResponsesWebSocketTurn(
 	ws: NativeResponsesWS,
 	requestPayload: Record<string, unknown>,
-	options?: { signal?: AbortSignal; idleTimeoutMs?: number },
+	options?: { signal?: AbortSignal; idleTimeoutMs?: number; reconnect?: boolean },
 ): AsyncGenerator<ResponsesServerEvent & Record<string, unknown>> {
 	const signal = options?.signal;
 	const idleTimeoutMs = options?.idleTimeoutMs;
@@ -780,6 +789,9 @@ export async function* streamResponsesWebSocketTurn(
 	}
 
 	const iterator = ws.stream();
+	let reconnect = options?.reconnect;
+	const disconnected = (cause: Error) =>
+		reconnect ? new ReusedWebSocketDisconnected({ message: cause.message, cause }) : cause;
 	let abortReject: ((error: Error) => void) | undefined;
 	const onAbort = () => {
 		abortReject?.(new Error("Request was aborted"));
@@ -835,6 +847,7 @@ export async function* streamResponsesWebSocketTurn(
 
 			const item = step.value;
 			if (item.type === "message") {
+				reconnect = false;
 				// Codex shares the JSON transport and has a few additional frame types.
 				yield item.message as ResponsesServerEvent & Record<string, unknown>;
 				continue;
@@ -857,11 +870,13 @@ export async function* streamResponsesWebSocketTurn(
 					yield serverEvent as ResponsesServerEvent & Record<string, unknown>;
 					return;
 				}
-				throw err.cause instanceof Error ? err.cause : err;
+				throw err.cause instanceof Error ? disconnected(err.cause) : err;
 			}
 			if (item.type === "close") {
 				const raw = ws.socket.lastCloseEvent;
-				throw createWebSocketCloseError(raw?.code ?? item.code, raw?.reason ?? item.reason, raw?.wasClean);
+				const error = createWebSocketCloseError(raw?.code ?? item.code, raw?.reason ?? item.reason, raw?.wasClean);
+				// A full replay cannot fix a frame that already exceeded the server's limit.
+				throw error.code === WEBSOCKET_MESSAGE_TOO_BIG_CLOSE_CODE ? error : disconnected(error);
 			}
 		}
 
@@ -966,7 +981,6 @@ export async function prepareOpenAIResponsesWebSocket(
 ): Promise<OpenAIResponsesWebSocketRoute | undefined> {
 	const gateway = CLOUDFLARE_AI_GATEWAY_OPENAI_URL_PATTERN.test(model.baseUrl);
 	if (model.provider !== "openai" && !(model.provider === "cloudflare-ai-gateway" && gateway)) return undefined;
-	if (gateway && options?.cacheWarm) return undefined;
 	if (options?.signal?.aborted) throw new APIUserAbortError();
 
 	// Resolve auth, org/project env vars, default headers, and explicit null suppressions via the SDK.
@@ -1011,7 +1025,8 @@ export async function processOpenAIResponsesWebSocket(
 	},
 ): Promise<void> {
 	if (options.signal?.aborted) throw new APIUserAbortError();
-	const sessionId = options.cacheRetention === "none" ? undefined : options.sessionId;
+	const replay = isResponsesReplay(options);
+	const sessionId = replay || options.cacheRetention === "none" ? undefined : options.sessionId;
 	const connectTimeoutMs = options.websocketConnectTimeoutMs ?? DEFAULT_WEBSOCKET_CONNECT_TIMEOUT_MS;
 	const idleTimeoutMs = options.timeoutMs ?? route.client.timeout;
 
@@ -1039,8 +1054,7 @@ export async function processOpenAIResponsesWebSocket(
 		generate?: boolean;
 	};
 	// A caller-supplied parent has history outside Pi's input and cannot seed an exact-prefix delta.
-	const incremental =
-		options.transport !== "websocket" && !options.disableContinuation && !params.previous_response_id;
+	const incremental = options.transport !== "websocket" && !replay && !params.previous_response_id;
 	let lease = await acquire();
 	let keepConnection = false;
 	let started = false;
@@ -1069,15 +1083,12 @@ export async function processOpenAIResponsesWebSocket(
 			lease = await acquire();
 			requestBody = fullBody;
 		}
-		if (options.disableContinuation !== true && lease.entry) {
-			lease.entry.continuation = undefined;
-		}
+		if (lease.entry) lease.entry.continuation = undefined;
 
 		steering =
 			route.supportsSteering &&
 			options.steering &&
-			!options.disableContinuation &&
-			!options.cacheWarm &&
+			!replay &&
 			/^gpt-6(?:[.-]|$)/.test(params.model ?? "") &&
 			!params.conversation &&
 			!fullBody.multi_agent &&
@@ -1085,7 +1096,11 @@ export async function processOpenAIResponsesWebSocket(
 			!params.context_management?.some((entry) => entry.type === "compaction")
 				? new ResponsesSteering(options.steering, model, lease.ws, options.signal)
 				: undefined;
-		const source = streamResponsesWebSocketTurn(lease.ws, requestBody, { signal: options.signal, idleTimeoutMs });
+		const source = streamResponsesWebSocketTurn(lease.ws, requestBody, {
+			signal: options.signal,
+			idleTimeoutMs,
+			reconnect: lease.reused && !fullBody.previous_response_id && options.maxRetries !== 0,
+		});
 		frames = source;
 		let pendingTools: PendingSteering | undefined;
 		const control = async (event: Parameters<ResponsesSteering["observe"]>[0]) => {
@@ -1194,7 +1209,7 @@ export async function processOpenAIResponsesWebSocket(
 		keepConnection = true;
 	} catch (error) {
 		const failure = wrapOpenAITransportError(error, options.signal);
-		if (!started && failure instanceof APIConnectionError) {
+		if (!started && failure instanceof APIConnectionError && !(failure instanceof ReusedWebSocketDisconnected)) {
 			openaiWebSocketPool.deferOpen(sessionId, route.url, route.identity, connectTimeoutMs);
 		}
 		throw failure;

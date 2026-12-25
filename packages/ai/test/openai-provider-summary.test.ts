@@ -1,13 +1,15 @@
 import { zstdDecompressSync } from "node:zlib";
 import { Type } from "typebox";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { streamSimple as streamAzureOpenAIResponsesSimple } from "../src/api/azure-openai-responses.ts";
 import { streamSimple as streamOpenAICodexResponsesSimple } from "../src/api/openai-codex-responses.ts";
 import { streamSimple as streamOpenAIResponsesSimple } from "../src/api/openai-responses.ts";
-import { getModel, normalizeContext } from "../src/compat.ts";
+import { getCacheWarmingRequestOptions } from "../src/cache-warming.ts";
+import { getModel, normalizeContext, streamSimple } from "../src/compat.ts";
 import { openaiCodexProvider } from "../src/providers/openai-codex.ts";
 import { cleanupSessionResources } from "../src/session-resources.ts";
 import type { AssistantMessage, JsonObject, Message, Model, SystemMessage } from "../src/types.ts";
+import { emitSimpleReply, FakeWebSocketHarness } from "./responses-websocket.ts";
 
 const lookup = { name: "lookup", description: "Look up a value", parameters: Type.Object({ key: Type.String() }) };
 const ring = { name: "ring", description: "Ring the bell", parameters: Type.Object({}) };
@@ -70,6 +72,8 @@ function keptReply(
 
 afterEach(() => {
 	cleanupSessionResources();
+	vi.unstubAllGlobals();
+	vi.restoreAllMocks();
 });
 
 describe("OpenAI Responses provider summary blocks", () => {
@@ -285,7 +289,111 @@ describe("OpenAI Responses provider summary blocks", () => {
 		expect(payloads[0]?.input.at(-1)).toEqual({ type: "compaction_trigger" });
 	});
 
-	it("sends compaction_trigger over SSE on openai-codex-responses even when transport is auto", async () => {
+	it.each(["openai-codex", "openai", "cloudflare-ai-gateway"] as const)(
+		"PIF-442: %s summaries and cache warming leave the conversation socket and continuation intact",
+		async (provider) => {
+			const harness = new FakeWebSocketHarness();
+			harness.install();
+			const model =
+				provider === "cloudflare-ai-gateway"
+					? {
+							...getModel("openai", "gpt-6.3-astra"),
+							provider,
+							baseUrl: "https://gateway.ai.cloudflare.com/v1/test/gateway/openai",
+						}
+					: getModel(provider, "gpt-6.3-astra");
+			const options = {
+				...(provider === "cloudflare-ai-gateway"
+					? { headers: { "cf-aig-authorization": "Bearer test-gateway", Authorization: null } }
+					: { apiKey: provider === "openai-codex" ? makeCodexJwt() : "sk-test" }),
+				sessionId: "summary-session",
+				transport: "auto",
+			} as const;
+			const user = { role: "user", content: "first", timestamp: 1 } as const;
+			const context = normalizeContext({ systemPrompt: "sys", tools: [lookup], messages: [user] });
+			const controller = new AbortController();
+			const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => sse([]));
+			const offer = vi.fn(async () => {});
+			harness.onSend((socket) => emitSimpleReply(socket, "ordinary", "msg_1", "OK"));
+			harness.onSend((socket) => {
+				socket.emitMessage({ type: "response.created", response: { id: "summary" } });
+				socket.emitMessage({
+					type: "response.completed",
+					response: { id: "summary", status: "completed", output: [compactionBlock] },
+				});
+			});
+			harness.onSend(() => controller.abort());
+			harness.onSend((socket) => emitSimpleReply(socket, "warm", "msg_warm", "OK"));
+			harness.onSend((socket) => emitSimpleReply(socket, "continued", "msg_2", "OK"));
+			const first = await streamSimple(model, context, options).result();
+			const summary = await streamSimple(model, context, {
+				...options,
+				providerSummary: {},
+				steering: { signal: AbortSignal.abort(), offer },
+			}).result();
+			expect(summary.providerSummary?.block, summary.errorMessage).toEqual(compactionBlock);
+			expect(offer).not.toHaveBeenCalled();
+			const cancelled = await streamSimple(model, context, {
+				...options,
+				providerSummary: {},
+				disableContinuation: true,
+				maxRetries: 0,
+				signal: controller.signal,
+			}).result();
+			expect(cancelled.stopReason).toBe("aborted");
+			const warm = await streamSimple(
+				model,
+				context,
+				getCacheWarmingRequestOptions(options, new AbortController().signal),
+			).result();
+			expect(warm.responseId, warm.errorMessage).toBe("warm");
+			expect(fetch).not.toHaveBeenCalled();
+			expect(harness.sockets.map((socket) => socket.closed)).toEqual([false, true, true, true]);
+			expect(harness.sent[3].payload.input).toEqual(harness.sent[0].payload.input);
+			expect(harness.sent[3].payload.previous_response_id).toBeUndefined();
+			expect(harness.sockets[1].headers).toEqual(harness.sockets[0].headers);
+			expect(harness.sent[1].payload.prompt_cache_key).toBe(options.sessionId);
+			expect(harness.sent[1].payload.previous_response_id).toBeUndefined();
+			expect(harness.sent[1].payload.input).toEqual([
+				...(harness.sent[0].payload.input as unknown[]),
+				{ type: "compaction_trigger" },
+			]);
+			const next = await streamSimple(
+				model,
+				normalizeContext({ messages: [...context.messages, first, { ...user, content: "next" }] }),
+				options,
+			).result();
+			expect(next.responseId).toBe("continued");
+			expect(harness.sent.map(({ socketId }) => socketId)).toEqual([1, 2, 3, 4, 1]);
+			expect(harness.sent[4].payload.previous_response_id).toBe("ordinary");
+		},
+	);
+
+	it("PIF-442: a failed summary upgrade falls back without delaying the next conversation socket", async () => {
+		const harness = new FakeWebSocketHarness();
+		harness.install();
+		const model = getModel("openai", "gpt-6.3-astra");
+		const context = normalizeContext({ messages: [{ role: "user", content: "first", timestamp: 1 }] });
+		const options = { apiKey: "sk-test", sessionId: "summary-fallback", maxRetries: 0 };
+		const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+			sse([
+				{
+					type: "response.completed",
+					response: { id: "http_summary", status: "completed", output: [compactionBlock] },
+				},
+			]),
+		);
+		harness.onConnect((socket) => socket.emitClose(1006));
+		const summary = await streamSimple(model, context, { ...options, providerSummary: {} }).result();
+		expect(summary.providerSummary?.block).toEqual(compactionBlock);
+		expect(harness.sockets).toHaveLength(1);
+		harness.onSend((socket) => emitSimpleReply(socket, "ordinary", "msg_1", "OK"));
+		expect((await streamSimple(model, context, options).result()).responseId).toBe("ordinary");
+		expect(harness.sockets).toHaveLength(2);
+		expect(fetch).toHaveBeenCalledTimes(1);
+	});
+
+	it("honors explicit SSE for a Codex compaction_trigger", async () => {
 		const model = getModel("openai-codex", "gpt-6.2-sol");
 		const payloads: Array<{ input: Array<Record<string, unknown>> }> = [];
 		const result = await streamOpenAICodexResponsesSimple(
@@ -298,7 +406,7 @@ describe("OpenAI Responses provider summary blocks", () => {
 			{
 				apiKey: makeCodexJwt(),
 				reasoning: "high",
-				transport: "auto",
+				transport: "sse",
 				disableContinuation: true,
 				providerSummary: {},
 				fetch: (async (_url: string | URL | Request, init?: RequestInit) => {

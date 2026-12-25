@@ -337,7 +337,9 @@ pi.on("session_before_compact", async (event, ctx) => {
 
 #### Provider summary block
 
-Claude models with preserved thinking and OpenAI GPT-6+ models with encrypted reasoning accept a reasoning block only while everything before it is unchanged. A compaction replaces the older messages, so the model drops the reasoning in the kept messages as well. Anthropic's Messages API and OpenAI's Responses APIs can write a signed or encrypted summary block that stands in place of the older messages and keeps that reasoning valid. An extension asks Pi for such a block by adding `providerSummary` to the compaction it returns:
+Claude models with preserved thinking and OpenAI GPT-6+ models with encrypted reasoning check the messages preceding each reasoning block. Anthropic's Messages API and OpenAI's Responses APIs can write a signed or encrypted summary block to replace the older messages. Pi keeps the original reasoning blocks in the retained replies, but the provider decides whether to reuse them. GPT-6.3 Astra can drop them after compaction with `prefix_mismatch`. A prompt cache hit does not mean the provider accepted the reasoning.
+
+An extension asks Pi for a summary block by adding `providerSummary` to the compaction it returns:
 
 ```typescript
 return {
@@ -355,7 +357,7 @@ return {
 
 Without `providerSummary`, nothing changes. With it, Pi does this before it stores the compaction entry:
 
-1. Pi sends one request to the session's current model, with the session's credentials and route. The request holds exactly the messages before `firstKeptEntryId`, built the way Pi built the request that the first kept message answered, plus `instructions`. The model answers with the block instead of a reply. The compaction waits for this request with `maxRetries: 0` (at most 30 seconds for Anthropic's one-line summary, or 120 seconds for OpenAI Responses full-context `compaction_trigger`). Unless the kept entries reach back across an earlier compaction, the request repeats one that Pi already sent, so the API reads it from the prompt cache while that cache entry lives.
+1. Pi sends a full snapshot of the messages before `firstKeptEntryId` to the session's current model, with the session's credentials and route. Pi rebuilds the request that the first kept message answered and adds `instructions` where supported. The provider may read matching input from its prompt cache. The model answers with the block instead of a reply. The compaction waits for this request with `maxRetries: 0` (at most 30 seconds for Anthropic's one-line summary, or 120 seconds for OpenAI Responses full-context `compaction_trigger`).
 2. Pi stores the entry. `summary`, `firstKeptEntryId`, `tokensBefore` and `details` are stored as returned. `providerSummary` on the entry holds the block and the record of the request. The request's usage is added to the entry's `usage`, so session totals include it.
 3. From then on, a request to that same provider, API and model starts with the block. The kept entries follow unchanged, including system messages among them. `summary` follows the kept entries. Entries after the compaction follow `summary`.
 

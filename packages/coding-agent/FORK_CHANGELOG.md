@@ -145,6 +145,7 @@
 
 ### Fixed
 
+- Pi reconnects when a reused OpenAI or Codex WebSocket drops before the first event, then resumes sending only new input. Provider summaries and cache warming use a separate connection so they don't interrupt the conversation.
 - Pi now retries temporary server failures reported during an OpenAI-compatible stream, while still stopping when the account has run out of quota.
 - Resuming a [Gemini conversation](docs/providers.md#google-gemini) after a restart no longer fails because Pi deleted an uploaded video or document. Pi reuses the upload until it expires and can recover from an earlier deletion.
 - In fullscreen compact view, opening an Activity keeps its heading under the pointer instead of jumping to the last tool call. A quick second click closes it instead of selecting the label. Closing it resumes following live output if you’re back at the bottom.

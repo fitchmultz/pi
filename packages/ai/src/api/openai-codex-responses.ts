@@ -49,8 +49,10 @@ import {
 } from "./openai-responses-shared.ts";
 import {
 	buildWebSocketContinuationBody,
+	isResponsesReplay,
 	ResponsesWebSocketPool,
 	ResponsesWebSocketProtocolError,
+	ReusedWebSocketDisconnected,
 	recordWebSocketContinuationState,
 	streamResponsesWebSocketTurn,
 	WebSocketOpenDeferred,
@@ -361,7 +363,8 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 			const websocketConnectTimeoutMs = normalizeTimeoutMs(options?.websocketConnectTimeoutMs);
 			const transport = options?.transport || "auto";
 			let startEmitted = false;
-			if (transport !== "sse" && options?.providerSummary === undefined) {
+			if (transport !== "sse") {
+				const poolSessionId = isResponsesReplay(options) ? undefined : cacheSessionId;
 				// A workspace ID is shared. Only keep a socket across token refreshes for a known member.
 				const websocketIdentity = memberId ? JSON.stringify([accountId, memberId]) : await tokenFingerprint(apiKey);
 				let websocketStarted = false;
@@ -388,7 +391,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 							},
 							httpTimeoutMs,
 							websocketConnectTimeoutMs,
-							cacheSessionId,
+							poolSessionId,
 							websocketIdentity,
 							grammarToolInputProperties,
 							options,
@@ -412,8 +415,11 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 							continue;
 						}
 						const connectionLimitBeforeStart = !websocketStarted && isWebSocketConnectionLimitReachedError(error);
-						const previousResponseNotFound = isPreviousResponseNotFoundError(error);
-						if (!aborted && previousResponseNotFound && !retriedMissingWebSocketContinuation) {
+						const lostContinuation =
+							(isPreviousResponseNotFoundError(error) &&
+								!(JSON.parse(bodyJson) as RequestBody).previous_response_id) ||
+							error instanceof ReusedWebSocketDisconnected;
+						if (!aborted && lostContinuation && !retriedMissingWebSocketContinuation) {
 							retriedMissingWebSocketContinuation = true;
 							continue;
 						}
@@ -425,7 +431,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 							throw error;
 						}
 						if (error instanceof WebSocketOpenDeferred) {
-							if (cacheSessionId) getOrCreateWebSocketDebugStats(cacheSessionId).sseFallbacks++;
+							if (poolSessionId) getOrCreateWebSocketDebugStats(poolSessionId).sseFallbacks++;
 							break;
 						}
 						appendAssistantMessageDiagnostic(
@@ -438,8 +444,8 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 								requestBytes: new TextEncoder().encode(bodyJson).byteLength,
 							}),
 						);
-						if (cacheSessionId) {
-							const stats = getOrCreateWebSocketDebugStats(cacheSessionId);
+						if (poolSessionId) {
+							const stats = getOrCreateWebSocketDebugStats(poolSessionId);
 							stats.websocketFailures++;
 							stats.lastWebSocketError = formatThrownValue(error);
 							stats.websocketFallbackActive = !websocketStarted;
@@ -450,7 +456,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 						}
 						if (websocketUrl) {
 							codexWebSocketPool.deferOpen(
-								cacheSessionId,
+								poolSessionId,
 								websocketUrl,
 								websocketIdentity,
 								websocketConnectTimeoutMs,
@@ -1071,13 +1077,12 @@ async function processWebSocketStream(
 		// Use the same immutable wire snapshot as SSE. Only materialize it for an open socket;
 		// a payload hook may have retained and changed its object while the handshake was pending.
 		const fullBody = JSON.parse(bodyJson) as RequestBody;
-		const useCachedContext =
-			options?.disableContinuation !== true &&
-			options?.providerSummary === undefined &&
-			(options?.transport === "websocket-cached" || options?.transport === "auto");
+		// A caller-supplied parent has history outside Pi's input and cannot seed an exact-prefix delta.
+		const useCachedContext = options?.transport !== "websocket" && !fullBody.previous_response_id;
 		// ChatGPT Codex Responses rejects `store: true` ("Store must be set to false").
 		// WebSocket continuation still works via connection-scoped previous_response_id state.
 		const { body: requestBody, snapshot } = buildWebSocketContinuationBody(entry, fullBody, useCachedContext);
+		if (entry) entry.continuation = undefined;
 		const stats = cacheSessionId ? getOrCreateWebSocketDebugStats(cacheSessionId) : undefined;
 		if (stats) {
 			stats.websocketFallbackActive = false;
@@ -1102,6 +1107,7 @@ async function processWebSocketStream(
 				yield* streamResponsesWebSocketTurn(ws, requestBody as unknown as Record<string, unknown>, {
 					signal: options?.signal,
 					idleTimeoutMs,
+					reconnect: reused && !fullBody.previous_response_id && options?.maxRetries !== 0,
 				});
 			} catch (error) {
 				stream.recordStreamEnd("interrupted");

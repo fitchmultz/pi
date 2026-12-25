@@ -7,6 +7,7 @@ import {
 import { type OpenAIResponsesOptions, stream as streamOpenAIResponses } from "../src/api/openai-responses.ts";
 import { NativeResponsesWS } from "../src/api/openai-responses-websocket.ts";
 import { getCacheWarmingRequestOptions } from "../src/cache-warming.ts";
+import { getModel } from "../src/compat.ts";
 import { createModels } from "../src/models.ts";
 import { cloudflareAIGatewayProvider } from "../src/providers/cloudflare-ai-gateway.ts";
 import { cleanupSessionResources } from "../src/session-resources.ts";
@@ -437,6 +438,7 @@ describe("openai-responses WebSocket mode", () => {
 		}).result();
 		expect(turn2.stopReason).toBe("stop");
 		expect(harness.sent[2]?.payload.previous_response_id).toBe("resp_1");
+		expect(harness.sent.map(({ socketId }) => socketId)).toEqual([1, 2, 1]);
 
 		// Explicit transport: "websocket" disables incremental deltas.
 		harness.onSend((socket) => emitSimpleReply(socket, "resp_3", "msg_3", "third"));
@@ -502,6 +504,45 @@ describe("openai-responses WebSocket mode", () => {
 		expect(Array.isArray(harness.sent[2]?.payload.input)).toBe(true);
 		expect((harness.sent[2]?.payload.input as unknown[]).length).toBeGreaterThan(1);
 	});
+
+	it.each(["codex", "openai", "gateway"])(
+		"PIF-445: replays a dropped %s delta on a fresh socket and resumes small deltas",
+		async (route) => {
+			const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(createSseReplyResponse("http", "unexpected"));
+			const options = { sessionId: "dropped-delta" };
+			const request = (context: TranscriptContext) =>
+				route === "codex"
+					? streamOpenAICodexResponses(getModel("openai-codex", "gpt-6.3-astra"), context, {
+							...options,
+							apiKey: `aaa.${codexTokenPayload}.bbb`,
+						})
+					: streamOpenAIResponses(route === "gateway" ? gatewayModel : createOpenAIModel(), context, {
+							...options,
+							...(route === "gateway" ? { headers: gatewayHeaders } : { apiKey: "sk-test" }),
+						});
+			const user = { role: "user", content: "first", timestamp: 1 } as const;
+			const context = normalizeContext({ messages: [user] });
+			harness.onSend((socket) => emitSimpleReply(socket, "first", "msg_1", "one"));
+			harness.onSend((socket) =>
+				route === "openai" ? socket.emitError("connection reset") : socket.emitClose(1006),
+			);
+			harness.onSend((socket) => emitSimpleReply(socket, "recovered", "msg_2", "two"));
+			harness.onSend((socket) => emitSimpleReply(socket, "next", "msg_3", "three"));
+			const first = await request(context).result();
+			context.messages.push(first, { ...user, content: "second" });
+			const second = await request(context).result();
+			expect(second.responseId, second.errorMessage).toBe("recovered");
+			context.messages.push(second, { ...user, content: "third" });
+			expect((await request(context).result()).responseId).toBe("next");
+			expect(fetchSpy).not.toHaveBeenCalled();
+			expect(harness.sent.map(({ socketId }) => socketId)).toEqual([1, 1, 2, 2]);
+			expect(harness.sent[1].payload.previous_response_id).toBe("first");
+			expect(harness.sent[2].payload.previous_response_id).toBeUndefined();
+			expect(harness.sent[2].payload.input).toHaveLength(3);
+			expect(harness.sent[3].payload.previous_response_id).toBe("recovered");
+			expect(harness.sent[3].payload.input).toHaveLength(1);
+		},
+	);
 
 	it("reconnects Codex on the next request after a midstream disconnect without replaying the partial response", async () => {
 		const sessionId = "ws-codex-reconnect";
@@ -706,8 +747,8 @@ describe("openai-responses WebSocket mode", () => {
 			env: { CLOUDFLARE_API_KEY: "gateway-token", CLOUDFLARE_ACCOUNT_ID: "acc", CLOUDFLARE_GATEWAY_ID: "gw" },
 			samplingParams: { background: false },
 		};
-		const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(createSseReplyResponse("warm", "ok"));
-		for (const id of ["first", "second", "branch"]) {
+		const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(createSseReplyResponse("http", "unexpected"));
+		for (const id of ["first", "warm", "second", "branch"]) {
 			harness.onSend((socket) => emitSimpleReply(socket, id, `msg_${id}`, "ok"));
 		}
 		const prompt = { role: "user" as const, content: "one", timestamp: 1 };
@@ -726,8 +767,10 @@ describe("openai-responses WebSocket mode", () => {
 			{ messages: [prompt, first, { ...next, content: "edit" }, second, prompt] },
 			options,
 		);
-		expect(fetchSpy).toHaveBeenCalledTimes(1);
-		expect(harness.sockets).toHaveLength(1);
+		expect(fetchSpy).not.toHaveBeenCalled();
+		expect(harness.sent.map(({ socketId }) => socketId)).toEqual([1, 2, 1, 1]);
+		expect(harness.sockets[1].closed).toBe(true);
+		expect(harness.sockets[1].headers).toEqual(harness.sockets[0].headers);
 		expect(harness.sockets[0].url).toBe("wss://gateway.ai.cloudflare.com/v1/acc/gw/openai/responses");
 		expect(harness.sockets[0].headers).toMatchObject({
 			"cf-aig-authorization": "Bearer gateway-token",
@@ -737,10 +780,11 @@ describe("openai-responses WebSocket mode", () => {
 		expect(harness.sent[0].payload).toMatchObject({ type: "response.create", model: model.id, store: false });
 		expect(harness.sent[0].payload.stream).toBeUndefined();
 		expect(harness.sent[0].payload.background).toBeUndefined();
-		expect(harness.sent[1].payload.previous_response_id).toBe("first");
-		expect(harness.sent[1].payload.input).toEqual([{ role: "user", content: [{ type: "input_text", text: "two" }] }]);
-		expect(harness.sent[2].payload.previous_response_id).toBeUndefined();
-		expect(harness.sent[2].payload.input).toHaveLength(5);
+		expect(harness.sent[1].payload).toEqual({ ...harness.sent[0].payload, max_output_tokens: 16 });
+		expect(harness.sent[2].payload.previous_response_id).toBe("first");
+		expect(harness.sent[2].payload.input).toEqual([{ role: "user", content: [{ type: "input_text", text: "two" }] }]);
+		expect(harness.sent[3].payload.previous_response_id).toBeUndefined();
+		expect(harness.sent[3].payload.input).toHaveLength(5);
 	});
 
 	it("respects the SDK's final BYOK alias and isolates sockets by signed headers", async () => {
@@ -779,14 +823,17 @@ describe("openai-responses WebSocket mode", () => {
 		expect(fetchSpy).toHaveBeenCalledTimes(1);
 	});
 
-	it("replays full gateway input over HTTP when a delta fails before streaming", async () => {
+	it.each([
+		{ code: 1009, maxRetries: undefined },
+		{ code: 1006, maxRetries: 0 },
+	])("replays full input over HTTP on gateway close $code (retries: $maxRetries)", async ({ code, maxRetries }) => {
 		const fetchSpy = vi
 			.spyOn(globalThis, "fetch")
 			.mockImplementation(async () => createSseReplyResponse("http", "ok"));
-		const options = { sessionId: "gateway-retry", headers: gatewayHeaders };
+		const options = { sessionId: "gateway-retry", headers: gatewayHeaders, maxRetries };
 		const prompt = { role: "user" as const, content: "one", timestamp: 1 };
 		harness.onSend((socket) => emitSimpleReply(socket, "first", "msg_1", "ok"));
-		harness.onSend((socket) => socket.emitClose(1009));
+		harness.onSend((socket) => socket.emitClose(code));
 		const first = await streamOpenAIResponses(
 			gatewayModel,
 			normalizeContext({ messages: [prompt] }),
@@ -795,6 +842,7 @@ describe("openai-responses WebSocket mode", () => {
 		const context = normalizeContext({ messages: [prompt, first, { ...prompt, content: "next" }] });
 		const second = await streamOpenAIResponses(gatewayModel, context, options).result();
 		expect(second.responseId).toBe("http");
+		expect(harness.sockets).toHaveLength(1);
 		expect(harness.sent[1]?.payload.previous_response_id).toBe("first");
 		expect(fetchSpy).toHaveBeenCalledTimes(1);
 		const [url, request] = fetchSpy.mock.calls[0];
@@ -805,23 +853,58 @@ describe("openai-responses WebSocket mode", () => {
 		expect(body.input).toHaveLength(3);
 	});
 
-	it("does not silently continue a caller-owned response chain on an ordinary request", async () => {
-		const model = createOpenAIModel();
-		const options = { sessionId: "caller-chain", apiKey: "sk-test" };
-		const prompt = { role: "user" as const, content: "one", timestamp: 1 };
-		harness.onSend((socket) => emitSimpleReply(socket, "first", "msg_1", "ok"));
-		harness.onSend((socket) => emitSimpleReply(socket, "second", "msg_2", "ok"));
-		const first = await streamOpenAIResponses(model, normalizeContext({ messages: [prompt] }), {
-			...options,
-			samplingParams: { previous_response_id: "caller" },
-		}).result();
-		await streamOpenAIResponses(model, normalizeContext({ messages: [prompt, first, prompt] }), options).result();
-		expect(harness.sent.map(({ payload }) => payload.previous_response_id)).toEqual(["caller", undefined]);
-		expect(harness.sent[1].payload.input).toHaveLength(3);
-	});
+	it.each(["openai", "codex"] as const)(
+		"does not silently continue a caller-owned %s response chain on an ordinary request",
+		async (route) => {
+			const prompt = { role: "user" as const, content: "one", timestamp: 1 };
+			const run = (messages: Parameters<typeof normalizeContext>[0]["messages"], withCallerParent = false) =>
+				route === "codex"
+					? streamOpenAICodexResponses(getModel("openai-codex", "gpt-6.3-astra"), normalizeContext({ messages }), {
+							sessionId: "caller-chain-codex",
+							apiKey: `aaa.${codexTokenPayload}.bbb`,
+							...(withCallerParent
+								? {
+										onPayload: (payload) => ({
+											...(payload as Record<string, unknown>),
+											previous_response_id: "caller",
+										}),
+									}
+								: {}),
+						}).result()
+					: streamOpenAIResponses(createOpenAIModel(), normalizeContext({ messages }), {
+							sessionId: "caller-chain-openai",
+							apiKey: "sk-test",
+							...(withCallerParent ? { samplingParams: { previous_response_id: "caller" } } : {}),
+						}).result();
+			harness.onSend((socket) => emitSimpleReply(socket, "seed", "msg_0", "seed"));
+			harness.onSend((socket) => emitSimpleReply(socket, "first", "msg_1", "ok"));
+			harness.onSend((socket) => emitSimpleReply(socket, "second", "msg_2", "ok"));
+			harness.onSend((socket) => emitSimpleReply(socket, "caller_2", "msg_3", "ok"));
+			harness.onSend((socket) => emitSimpleReply(socket, "fourth", "msg_4", "ok"));
+			await run([prompt]);
+			const first = await run([prompt], true);
+			const second = await run([prompt, first, prompt]);
+			await run([prompt], true);
+			await run([prompt, first, prompt, second, prompt]);
+			expect(harness.sent.map(({ payload }) => payload.previous_response_id)).toEqual([
+				undefined,
+				"caller",
+				undefined,
+				"caller",
+				undefined,
+			]);
+			expect(harness.sent[2].payload.input).toHaveLength(3);
+			expect(harness.sent[4].payload.input).toHaveLength(5);
+		},
+	);
 
-	it("does not retry a missing caller-owned parent through the gateway", async () => {
+	it.each(["gateway", "codex"] as const)("does not retry a missing caller-owned parent on %s", async (route) => {
 		const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(createSseReplyResponse("http", "ok"));
+		let retainedPayload: Record<string, unknown> | undefined;
+		harness.onConnect((socket) => {
+			delete retainedPayload?.previous_response_id;
+			socket.emitOpen();
+		});
 		harness.onSend((socket) =>
 			socket.emitMessage({
 				type: "error",
@@ -830,10 +913,27 @@ describe("openai-responses WebSocket mode", () => {
 			}),
 		);
 		harness.onSend((socket) => emitSimpleReply(socket, "unexpected", "msg", "ok"));
-		const result = await streamOpenAIResponses(gatewayModel, normalizeContext({ messages: [] }), {
-			headers: gatewayHeaders,
-			samplingParams: { previous_response_id: "caller" },
-		}).result();
+		const result =
+			route === "codex"
+				? await streamOpenAICodexResponses(
+						getModel("openai-codex", "gpt-6.3-astra"),
+						normalizeContext({ messages: [] }),
+						{
+							sessionId: "caller-missing-codex",
+							apiKey: `aaa.${codexTokenPayload}.bbb`,
+							onPayload: (payload) => {
+								retainedPayload = {
+									...(payload as Record<string, unknown>),
+									previous_response_id: "caller",
+								};
+								return retainedPayload;
+							},
+						},
+					).result()
+				: await streamOpenAIResponses(gatewayModel, normalizeContext({ messages: [] }), {
+						headers: gatewayHeaders,
+						samplingParams: { previous_response_id: "caller" },
+					}).result();
 		expect(result.errorMessage).toContain("Missing caller parent");
 		expect(harness.sent).toHaveLength(1);
 		expect(fetchSpy).not.toHaveBeenCalled();
@@ -854,7 +954,12 @@ describe("openai-responses WebSocket mode", () => {
 			{ transport: "websocket", headers: { "Cf-Aig-Byok-Alias": "other" } },
 		],
 		["background execution", gatewayModel, { samplingParams: { background: true } }],
-		["a provider summary", gatewayModel, { providerSummary: {} }],
+		["a provider summary with explicit SSE", gatewayModel, { providerSummary: {}, transport: "sse" }],
+		[
+			"a provider summary with a named key",
+			gatewayModel,
+			{ providerSummary: {}, headers: { "cf-aig-byok-alias": "other" } },
+		],
 	])("uses HTTP for %s", async (_, model, options) => {
 		vi.spyOn(globalThis, "fetch").mockResolvedValue(createSseReplyResponse("http", "ok"));
 		harness.onSend((socket) => emitSimpleReply(socket, "unexpected", "msg", "ok"));

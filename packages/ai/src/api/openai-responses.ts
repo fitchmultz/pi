@@ -51,6 +51,7 @@ import {
 	OpenAIResponsesWebSocketServerError,
 	prepareOpenAIResponsesWebSocket,
 	processOpenAIResponsesWebSocket,
+	ReusedWebSocketDisconnected,
 	toOpenAIResponsesApiError,
 	WebSocketOpenDeferred,
 } from "./openai-responses-websocket.ts";
@@ -196,10 +197,7 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 
 			const transport = options?.transport ?? "auto";
 			const websocket =
-				transport !== "sse" &&
-				!isCallerCustomFetch(options?.fetch) &&
-				!params.background &&
-				options?.providerSummary === undefined
+				transport !== "sse" && !isCallerCustomFetch(options?.fetch) && !params.background
 					? await prepareOpenAIResponsesWebSocket(client, model, options)
 					: undefined;
 
@@ -239,18 +237,16 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 								} catch (error) {
 									if (started || options?.signal?.aborted) throw error;
 									if (error instanceof WebSocketOpenDeferred) return false;
-									if (error instanceof OpenAIResponsesWebSocketServerError) {
-										if (
-											!recovered &&
-											(error.code === "websocket_connection_limit_reached" ||
-												(error.code === "previous_response_not_found" && !params.previous_response_id))
-										) {
-											recovered = true;
-											continue;
-										}
-										throw toOpenAIResponsesApiError(error);
+									const serverError = error instanceof OpenAIResponsesWebSocketServerError ? error : undefined;
+									const reconnect =
+										error instanceof ReusedWebSocketDisconnected ||
+										serverError?.code === "websocket_connection_limit_reached" ||
+										(serverError?.code === "previous_response_not_found" && !params.previous_response_id);
+									if (!recovered && reconnect) {
+										recovered = true;
+										continue;
 									}
-									throw error;
+									throw serverError ? toOpenAIResponsesApiError(serverError) : error;
 								}
 							}
 						},
