@@ -4,7 +4,7 @@
 
 1. Start with [FORK.md](FORK.md#fork-features). Its inventory maps changes from upstream Pi to source files and docs. Paths default to `packages/coding-agent/src/`; start in `core/working-session.ts` for restore, `extensions/restart/` for handoff, or `extensions/background-command/` for detached jobs.
 2. For usage and public APIs, see `packages/coding-agent/docs/`: [CLI](packages/coding-agent/docs/cli.md), [SDK](packages/coding-agent/docs/sdk.md), [extensions](packages/coding-agent/docs/extensions.md) and [providers](packages/coding-agent/docs/providers.md). The npm packages are upstream builds.
-3. For contributor workflows, use `.pi/skills/` (providers, GitHub, interactive tests, p2 UI, releases) and the rules below. For fork documentation links and anchors, run `node --test scripts/check-fork-doc-links.test.mjs`; for all script checks, run `npm run test:scripts`.
+3. For contributor workflows, use `.pi/skills/` (providers, GitHub, interactive tests, releases) and the rules below. For fork documentation links and anchors, run `node --test scripts/check-fork-doc-links.test.mjs`; for all script checks, run `npm run test:scripts`.
 
 ## Every change — mandatory evidence and pushback gate
 
@@ -75,9 +75,9 @@ Binding for Chord v2 (`packages/chord/src/`) and its tests, when writing and whe
 - Run focused tests through `./test.sh -- <command>` (or `./test.sh` / `npm test` for the full offline suite); never invoke bare `vitest` across all tests (e2e suites activate when auth env vars are set). Specific package runs:
   - Vitest: `node "$(git rev-parse --show-toplevel)/node_modules/vitest/dist/cli.js" --run test/specific.test.ts`
   - `packages/tui` (`node:test`): `node --test test/specific.test.ts`
-- `apps/p2` is checked separately: `cd apps/p2 && npm run check` and `npm test` (Node 26 for TUI, `CHROMIUM_BIN` for browser, `--use-mock-keychain` on macOS). Build the `pi-env` daemon (`npm --prefix packages/env run build:daemon`) before running `p2` or its `@` file completion tests, and after changes to `packages/env/daemon`.
 - Run `npm run build` when tests load `dist/` (full Chord and Durable suites). In `packages/coding-agent/test/suite/`, use `test/suite/harness.ts` + faux provider (no paid APIs). Tag issue regression tests with the issue number, write ad-hoc scripts to `/tmp` (remove when done), and ensure every test fails when the protected behavior breaks.
-- Pi Roam's test files (`apps/roam`, stand-ins included) run only through its runner: `cd apps/roam && npm test -- <files>` (`--name <pattern>` for some cases, `--node-arg <arg>` for a Node argument such as a loader hook), never `node --test <file>` and never with your own `TMPDIR`. The runner gives every run a temporary folder of its own; in a system temporary folder with many entries every plugin build a test makes takes seconds instead of milliseconds, since esbuild lists each ancestor folder in full (`apps/roam/docs/testing.md`, "Running the suite").
+- Build the `pi-env` daemon (`npm --prefix packages/env run build:daemon`) before running Pi Roam from source and after changes to `packages/env/daemon`.
+- Pi Roam's test files (`apps/roam`) run only through its runner: `cd apps/roam && npm test -- <files>` (`--name <pattern>` for some cases, `--slow-pages 6` to find a page test that holds only on a fast machine), never `node --test <file>` and never with your own `TMPDIR`: the runner's own temporary folder keeps every plugin build fast. Component tests (`*.test.tsx`) run in a real Chromium, found on the machine or named by `CHROMIUM_BIN`; full-page tests also need `PI_ROAM_BROWSER_TESTS=1`. Before writing a test read the first page of `apps/roam/docs/testing.md`: which kind, and what makes it good and fast. Run only the tests of what you change.
 
 ## Dependency and Install Security
 
@@ -107,17 +107,9 @@ Keep this table aligned with executable checks. Exceptions require an inline com
 
 Follow [CONTRIBUTING.md](CONTRIBUTING.md). Keep the current checkout intact during PR reviews (`gh pr view/diff`, `git show <ref>:<path>`, or a separate worktree). Label issues with `pkg:*`, post comments via `--body-file` with the prompt's AI-generated footer, and repeat `closes #N` per resolved issue (`closes #1, closes #2`).
 
-## Writing p2 plugin code
-
-Before writing or reviewing plugin code in `apps/p2` (server and worker facets, contracts, stores), read [apps/p2/docs/plugin-practices.md](apps/p2/docs/plugin-practices.md) in full and follow it.
-
 ## Working on Pi Roam
 
 Work on Pi Roam (`apps/roam`: its base, its plugins, its docs) starts by reading [apps/roam/docs/README.md](apps/roam/docs/README.md), then the reading path it gives for your role, in order, in full. Follow them.
-
-## Building p2's web UI
-
-For building or changing p2's web UI (`apps/p2`), load and follow [.pi/skills/p2-ui.md](.pi/skills/p2-ui.md).
 
 ## Testing pi Interactive Mode with tmux
 

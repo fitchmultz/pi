@@ -162,6 +162,10 @@ jobs:
         if: matrix.name == 'coding-agent'
         run: ./test.sh -- node scripts/smoke-test-background-command-bundle.mjs packages/coding-agent/dist/bundle/cli.js
 
+      - name: Build the pi-env daemon
+        if: matrix.name == 'other' || matrix.name == 'roam'
+        run: npm run build:daemon --workspace packages/env
+
       - name: Pi Roam repository checks
         if: matrix.name == 'roam'
         working-directory: apps/roam
@@ -184,9 +188,11 @@ jobs:
           ../../test.sh -- npm run examples:write -- --out "$RUNNER_TEMP/hello"
           diff -r "$RUNNER_TEMP/hello" examples/hello
 
-      - name: Pi Roam page tests
+      - name: Pi Roam component tests in Chromium
         if: matrix.name == 'roam'
-        run: ./test.sh -- npm --prefix apps/roam run test:page
+        run: |
+          chrome=$(command -v google-chrome)
+          ./test.sh -- env CHROMIUM_BIN="$chrome" npm --prefix apps/roam run test:page
 
       # The test hook uses experimental Node APIs. Check Pi Roam's floor and
       # release Node version (both 26.15.1) in the same scoped lane as Node 26.
@@ -199,10 +205,6 @@ jobs:
       - name: Pi Roam test hook on floor Node
         if: matrix.name == 'roam'
         run: ./test.sh -- npm --prefix apps/roam test -- test/testing-register.test.ts
-
-      - name: Build the pi-env daemon
-        if: matrix.name == 'other'
-        run: npm run build:daemon --workspace packages/env
 
       - name: Test
         if: matrix.name != 'roam'

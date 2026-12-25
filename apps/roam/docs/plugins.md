@@ -150,7 +150,10 @@ acme-tools/                          apps/roam/plugins/      (the root is one re
 - **Dependencies** are those of the nearest `package.json` at or above the plugin's facet files inside its repository:
   the repository's in A to D (one install for all its plugins), a workspace's own in E (`lint` its own, `format` the
   top's; installed once at the workspace top). A plugin with no `package.json` above it has none. The Plugins tab says
-  "needs install" for every plugin using a `package.json` that changed; one install of it serves them all.
+  "needs install" for every plugin using a `package.json` that changed; one install of it serves them all. Pi Roam
+  never runs npm in your folder: run `npm install` there, then Apply, which takes that install as done once npm's
+  lockfiles show it and rebuilds them; a `package.json` whose install top lists `chord.external` packages needs a
+  restart of Pi instead ([base.md](https://github.com/earendil-works/pi/blob/main/apps/roam/docs/base.md) "Plugin sources" holds the rule).
 - **A plugin repository's `package.json`** lists `@earendil-works/pi-roam` as a peer and a dev dependency (types and tests;
   the running Pi's instance is the one the plugin gets), never in `dependencies`; nor React, React DOM, Elanor or
   the other host packages (target §2, "Host packages"). Its `name` plays no role in Pi Roam. Its `tsconfig.json` extends
@@ -193,8 +196,10 @@ acme-tools/                          apps/roam/plugins/      (the root is one re
   `import { PollsKind } from "@acme/polls/contract"`): the contract is copied into your plugin, and the polls plugin
   must be installed in the Pi too for anything to serve it. Never a path into another plugin's folder or the base's
   `src/`: `test/api-surface.test.ts` refuses it for the built-ins.
-- **Tests** import `/v1*`, `/v1/testing` and their own plugin's files; built-in plugins' tests also the shared helpers
-  under `apps/roam/test/`: [testing.md](testing.md), "What runs where".
+- **Tests** are in `test/`: `<name>.test.ts` for server code, workers and pure functions, `<name>.test.tsx` for a component,
+  which runs in a real Chromium on a real server. Which one a rule needs, and what makes it good and fast:
+  [testing.md](testing.md), "Which test". They import `/v1*`, `/v1/testing`, `/v1/testing/component` and their own plugin's
+  files; built-in plugins' tests also the shared helpers under `apps/roam/test/` ("What runs where: the tiers").
 - **Built-in or under test:** a folder in `apps/roam/plugins/` is built-in, loaded by every Pi and test server; a plugin
   elsewhere is loaded with `testServer({ plugins: [dir] })` (`dir` a repository: its plugins load from a root of their
   own). A built-in folder passed there is refused as a duplicate.
@@ -615,14 +620,6 @@ Stored data starts at version 1 with Pi Roam's first release. From then on every
 column, a document, a kind's ticks or input) bumps its version, with a migration and a test that opens the old store;
 nothing is edited in place. How: [data.md](data.md).
 
-A contract's version (Chord: every change, additive ones too, bumps it) matters only where a holder can carry an older
-copy. The base's contracts (`/v1`, `/v1/server`, `/v1/worker`, `/v1/web`: host packages, `src/app.ts` `KINDS`) are
-never copied into a plugin: the server, its workers, its pages and every plugin take them from the one install, so they
-change together at an update or a restart, and a change to them keeps its version (Mario, 2026-12-21: `ChildRow`'s
-`kinds`). Its one break is at build time: a plugin's code or tests building such a value by hand miss the new field. A
-built-in plugin's contract (`/v1/<plugin>`) and a published plugin's are bundled as copies into the plugins importing
-them: a change bumps the version, with `evolve` and `accepts` for the holders still at the old one.
-
 ## 7. The shared rules
 
 **Data**
@@ -642,6 +639,31 @@ them: a change bumps the version, with `evolve` and `accepts` for the holders st
   counted and updates only rows that exist, as the notes plugin's `edit` did (it is gone, taken over by Markdown
   documents); so does a `made` hook for any row not keyed by its thing (it is retried, also after its thing left a
   workspace that went since).
+
+**Rows of a session or a person go with it.** A thing's rows go in its kind's `deleted`, a workspace's in
+`workspaceGone` (§3). A plugin that keeps rows by a session or a person clears them itself, in a step it contributes to
+`SessionRemoved` (`/v1/server/sessions`) and `PersonsRemoved` (`/v1/server`): nothing else does, and they would stay in
+the store for good.
+
+```ts
+// notes/server.ts, beside its store: `forgetSession` and `forgetPersons` delete the rows of the one gone (`deleteWhere`)
+contribute(host, notesPlugin.id("forget"), (self) => {
+	const notes = self.get(NotesStore, {});
+	self.contribute(SessionRemoved, async (session, ctx) => void (await notes.forgetSession({ session }, ctx)));
+	self.contribute(PersonsRemoved, async (persons, ctx) => void (await notes.forgetPersons({ persons: [...persons] }, ctx)));
+});
+```
+
+- **Archiving is not removing.** No step runs for an archived session: it can come back, and its rows with it. Never
+  clear them on your own when a session is archived.
+- **Safe to repeat:** after a step that threw, the steps run again, yours too.
+- A step runs only while its plugin does: what goes while the plugin is off gets no call later.
+- A write under way as the session goes can land after the step and bring a row back: where that can happen, look after
+  the write whether the session is still there (`plugins/agent-to-agent/removed.ts`).
+- **Its test**, on a `testServer` with `thingsStore`: rows for two sessions; archive one and bring it back, all rows are
+  there; `removeWorkspace` it, wait until its rows are gone, the other's stay
+  (`plugins/vcs/test/vcs-object.test.ts`, "stay with an archived session and go with one deleted for good"). A person: the
+  same with `AllPeople`'s `removePerson`, as the owner.
 
 **Lists**
 - A list member is `listOf(Row)`, backed by a `self.list` value only. It runs only while followed (a hold naming it, a

@@ -112,12 +112,13 @@ export function createLocalShellOperations(shellName: string, resolveShellConfig
 					windowsHide: true,
 				},
 			);
+			// The shell runs during stdin setup and PID tracking. Count both toward its runtime and deadline.
+			const startedAt = performance.now();
 			if (commandFromStdin) {
 				child.stdin?.on("error", () => {});
 				child.stdin?.end(command);
 			}
 			if (child.pid) trackDetachedChildPid(child.pid);
-			const startedAt = performance.now();
 			let shellExitedAfterMs: number | undefined;
 			let killed = false;
 			child.once("exit", () => {
@@ -174,13 +175,16 @@ export function createLocalShellOperations(shellName: string, resolveShellConfig
 			try {
 				// Set timeout if provided.
 				if (timeoutMs !== undefined) {
-					timeoutHandle = setTimeout(() => {
-						timedOut = true;
-						exitedBeforeDeadlineAfterMs = shellExitedAfterMs;
-						// Also when the shell already exited: on Unix the group kill still reaches background
-						// processes holding the pipes. Windows cannot find them once the shell pid is gone.
-						onAbort();
-					}, timeoutMs);
+					timeoutHandle = setTimeout(
+						() => {
+							timedOut = true;
+							exitedBeforeDeadlineAfterMs = shellExitedAfterMs;
+							// Also when the shell already exited: on Unix the group kill still reaches background
+							// processes holding the pipes. Windows cannot find them once the shell pid is gone.
+							onAbort();
+						},
+						timeoutMs - (performance.now() - startedAt),
+					);
 				}
 				// Stream stdout and stderr.
 				child.stdout?.on("data", handleData);

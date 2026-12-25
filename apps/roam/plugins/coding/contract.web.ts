@@ -45,13 +45,10 @@ export {
 	useSessionTabs,
 } from "./session-tabs.ts";
 
-/**
- * How the reader stands at a place a rail row shows: a children list's, its own access and the kinds living there apart
- * (`RailRow.access`, `RailRow.kinds`).
- */
+/** How the reader stands at a place a rail row shows: a children list's, its own access apart (`RailRow.access`). */
 export type RowPresence =
 	| Exclude<ChildPresence, { readonly kind: "present" }>
-	| Omit<Extract<ChildPresence, { readonly kind: "present" }>, "access" | "kinds">;
+	| Omit<Extract<ChildPresence, { readonly kind: "present" }>, "access">;
 
 /**
  * What a rail row is: a workspace (a level row or a session), or, in the things view, a thing listed at a level
@@ -72,11 +69,6 @@ export type RailRow =
 			 * shows it; `undefined` where none says it: an inert place, a session a Selection lists (Pinned).
 			 */
 			readonly access: RowAccess | undefined;
-			/**
-			 * The kinds of the things living right there that the reader is let in on (`ChildPresence`'s `kinds`), as its
-			 * level's children list or a Selection (Pinned) shows them; `undefined` where none says it: an inert place.
-			 */
-			readonly kinds: readonly KindName[] | undefined;
 	  }
 	| {
 			readonly kind: "thing";
@@ -119,7 +111,7 @@ export type RailRow =
 export type CodingRailSection = {
 	/** Its name: `<plugin>.<name>` (`pi.coding.pinned-section`, `pi.coding.places`, `acme.boards.recent`). */
 	readonly part: string;
-	/** Within its slot: Search 2 in the header, Pinned 10, Places 50 in the body. Ties in plugin order. */
+	/** Within its slot: Search 2 in the header, Pinned 10, Places 50, Archive 90 in the body. Ties in plugin order. */
 	readonly order: number;
 	/** Draws the part; `root` is the place the rail is drawn from (an Opens with's place, else Pi). */
 	readonly component: ComponentType<{ readonly root: WorkspaceId; readonly model: RailModel }>;

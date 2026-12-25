@@ -3,8 +3,8 @@
 // desktop's (a pane beside the conversation), on a call `test/plugins/transcript-answer` writes as Durable would: a long
 // output wraps at both widths, scrolling nothing sideways, cut to its first 12 lines until Show more
 // opens it. A call after streaming answer text shows before it is committed; saved steps links work across detail
-// levels. The line's press, its steps, a step's sections and a run going on, on page
-// stand-ins: `steps-view.stand-ins.test.tsx` (ERNDL-1768). Skipped without `PI_ROAM_BROWSER_TESTS=1` and `CHROMIUM_BIN`.
+// levels. The line's press, its steps, a step's sections and a run going on:
+// `steps-view.component.test.tsx` (ERNDL-1768). Skipped without `PI_ROAM_BROWSER_TESTS=1` and `CHROMIUM_BIN`.
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";

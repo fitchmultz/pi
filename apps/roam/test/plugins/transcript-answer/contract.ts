@@ -56,10 +56,12 @@ export const TranscriptAnswer = transcriptAnswerPlugin.remote("writer", {
 			}),
 		),
 		/**
-		 * Starts (`running`) or ends a run of `conversation` with no work shown, as Durable's live state has one: the
-		 * worker reports the conversation busy, then idle.
+		 * Starts (`running`) or ends a run of `conversation` as Durable's live state has one: the worker reports the
+		 * conversation busy (after `turns` rounds, one unless given), then idle.
 		 */
-		run: method(obj({ conversation: ConversationKey, running: bool() })),
+		run: method(obj({ conversation: ConversationKey, running: bool(), turns: opt(int({ min: 0 })) })),
+		/** Leaves a failure on `conversation` as Durable does: its `reason` (a model error unless given) and its text, if any. */
+		failed: method(obj({ conversation: ConversationKey, reason: opt(str()), detail: opt(str()) })),
 		/**
 		 * Writes a message with `thinking`, `text` and a call of `tool` to the main conversation: in the live
 		 * generation while `streaming`, otherwise as a committed run step before the tool runs (no result follows).
