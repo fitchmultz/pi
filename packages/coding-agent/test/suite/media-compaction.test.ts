@@ -7,7 +7,13 @@ import {
 } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
 import { estimateProjectedContextTokens, prepareCompaction, shouldCompact } from "../../src/core/compaction/index.ts";
-import { computeEntryTokenWeights, findCutPoint, findPendingTurnStart, SessionManager } from "../../src/index.ts";
+import {
+	computeEntryTokenWeights,
+	findCutPoint,
+	findPendingTurnStart,
+	type SessionEntry,
+	SessionManager,
+} from "../../src/index.ts";
 import { createHarness } from "./harness.ts";
 
 const settings = { enabled: true, reserveTokens: 40_000, keepRecentTokens: 20_000 };
@@ -52,6 +58,19 @@ function appendClips(manager: SessionManager) {
 }
 
 describe("media compaction", () => {
+	it("keeps only the last unanswered text input under a one-token retention budget", () => {
+		const entries: SessionEntry[] = Array.from({ length: 20 }, (_, i) => ({
+			type: "message",
+			id: `msg-${i}`,
+			parentId: i ? `msg-${i - 1}` : null,
+			timestamp: new Date(i).toISOString(),
+			message: { role: "user", content: `entry ${i}`, timestamp: i },
+		}));
+		const preparation = prepareCompaction(entries, { ...settings, keepRecentTokens: 1 });
+		expect(preparation?.firstKeptEntryId).toBe("msg-19");
+		expect(preparation?.messagesToSummarize).toHaveLength(19);
+	});
+
 	it("re-estimates a previously cheap automatic clip for the next model's static preflight", async () => {
 		const compaction = { enabled: true, reserveTokens: 1000, keepRecentTokens: 2000 };
 		const harness = await createHarness({

@@ -968,8 +968,10 @@ function findProjectedCutPoint(
 			break;
 		}
 	}
-	if (pendingMedia && !exceededBudget && Number.isFinite(historyLimit)) cutIndex = pendingStart;
-	cutIndex = Math.min(cutIndex, pendingStart);
+	if (pendingMedia) {
+		if (!exceededBudget && Number.isFinite(historyLimit)) cutIndex = pendingStart;
+		else cutIndex = Math.min(cutIndex, pendingStart);
+	}
 
 	// A recovery attempt and its omission edits are context-invisible after the last
 	// visible input. Advance only for a closed suffix containing an omitted assistant
