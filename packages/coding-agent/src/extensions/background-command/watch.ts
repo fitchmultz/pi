@@ -12,6 +12,7 @@ export class BackgroundCommandWatch {
 	private readonly watchers = new Map<string, FSWatcher>();
 	private readonly unavailable = new Set<string>();
 	private recovery?: NodeJS.Timeout;
+	private rootScanPending = false;
 	private root: string;
 	private changed: () => void;
 
@@ -59,8 +60,16 @@ export class BackgroundCommandWatch {
 		for (const path of this.unavailable) {
 			if (!paths.has(path)) this.unavailable.delete(path);
 		}
-		if (outstanding || this.unavailable.size > 0) this.recovery ??= setInterval(this.changed, RECOVERY_MS).unref();
-		else if (this.recovery) {
+		// An ancestor watch can miss storage creation and never see the jobs below it. Reconcile
+		// scans immediately after installing the root watch, but on macOS FSEvents may still be
+		// attaching. Keep one more recovery pass across that handoff.
+		if (!paths.has(this.root) && this.watchers.size > 0) this.rootScanPending = true;
+		if (outstanding || this.unavailable.size > 0 || this.rootScanPending) {
+			this.recovery ??= setInterval(() => {
+				if (this.watchers.has(this.root)) this.rootScanPending = false;
+				this.changed();
+			}, RECOVERY_MS).unref();
+		} else if (this.recovery) {
 			clearInterval(this.recovery);
 			this.recovery = undefined;
 		}
@@ -86,7 +95,7 @@ export class BackgroundCommandWatch {
 				if (disappeared) this.unavailable.delete(path);
 				else this.unavailable.add(path);
 				const failed = this.watchers.get(path);
-				// A disappeared directory needs a new ancestor watch, not ongoing polling.
+				// A disappeared directory needs a new ancestor watch.
 				if (!failed && !disappeared) return;
 				closeWatcher(failed);
 				this.watchers.delete(path);

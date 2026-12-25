@@ -46,6 +46,7 @@ import {
 	BackgroundCommandReceipts,
 } from "../../src/extensions/background-command/receipts.ts";
 import { createCodemodeExtension } from "../../src/extensions/codemode/index.ts";
+import { CHECK_SLEEP_WAKE_EVENT } from "../../src/extensions/persistent/index.ts";
 import { getShellEnv } from "../../src/utils/shell.ts";
 import { createTestResourceLoader } from "../utilities.ts";
 import {
@@ -196,10 +197,11 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		await vi.waitFor(() => expect(lockfile.checkSync(root, { realpath: false })).toBe(false));
 	});
 
-	it("uses no idle timer or lease and only changes the footer when the running count changes", async () => {
+	it("uses no idle timer or lease with a direct watch and only changes the footer when the running count changes", async () => {
 		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
 		const h = await harness();
 		const root = backgroundCommandDirectory(h.sessionManager);
+		mkdirSync(root, { recursive: true });
 		const statuses: (string | undefined)[] = [];
 		h.session.extensionRunner.setUIContext(
 			createTestUiContext({
@@ -258,6 +260,55 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		await expect
 			.poll(() => ({ locked: lockfile.checkSync(root, { realpath: false }), timers: vi.getTimerCount() }))
 			.toEqual({ locked: false, timers: 0 });
+	});
+
+	// PIF-447: on macOS, fs.watch can succeed before FSEvents starts reporting changes.
+	it.each(["ancestor", "new root"])("delivers an external job when the %s watch misses creation", async (missed) => {
+		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+		const directory = realpathSync(mkdtempSync(join(tmpdir(), "pi-background-ancestor-")));
+		roots.push(directory);
+		const sessions = join(directory, "sessions");
+		const owner = SessionManager.create(directory, sessions);
+		owner.appendMessage({ role: "user", content: "Saved session", timestamp: Date.now() });
+		const root = backgroundCommandDirectory(owner);
+		const nativeWatch = fs.watch;
+		const watch = vi.spyOn(fs, "watch").mockImplementation((path, listener) => {
+			if (missed === "new root" && (path === root || path === dirname(root))) return nativeWatch(path, () => {});
+			if (missed !== "ancestor" || path !== sessions) return nativeWatch(path, listener);
+			return nativeWatch(path, (event, name) => {
+				if (name !== "background-commands") listener(event, name);
+			});
+		});
+		syncBuiltinESMExports();
+		try {
+			const h = await harness(owner);
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			expect(watch).toHaveBeenCalledWith(sessions, expect.any(Function));
+			expect(existsSync(dirname(root))).toBe(false);
+			if (missed === "new root") {
+				// Two synchronous sleep probes switch to the root and scan it again before FSEvents attaches.
+				mkdirSync(root, { recursive: true });
+				const bus = h.session.resourceLoader.getEventBus!();
+				bus.emit(CHECK_SLEEP_WAKE_EVENT, { sessionId: owner.getSessionId() });
+				bus.emit(CHECK_SLEEP_WAKE_EVENT, { sessionId: owner.getSessionId() });
+				expect(watch).toHaveBeenCalledWith(root, expect.any(Function));
+			}
+			h.setResponses([fauxAssistantMessage("External job consumed")]);
+			const command = "printf external";
+			const job = await startBackgroundCommand(root, command, { command, cwd: directory, env: getShellEnv() });
+			await until(() => backgroundCommandFinished(readBackgroundCommand(root, job.id)));
+			expect(notices(h)).toHaveLength(0);
+
+			await vi.advanceTimersByTimeAsync(5000);
+			await expect.poll(() => notices(h)).toMatchObject([{ details: { jobIds: [job.id] } }]);
+			await h.session.waitForIdle();
+			expect(watch).toHaveBeenCalledWith(root, expect.any(Function));
+			await vi.advanceTimersByTimeAsync(5000);
+			await expect.poll(() => vi.getTimerCount()).toBe(0);
+		} finally {
+			watch.mockRestore();
+			syncBuiltinESMExports();
+		}
 	});
 
 	it.each(["recovery timer", "SDK poll"])("delivers an external job via %s when fs.watch fails", async (trigger) => {
