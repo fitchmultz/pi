@@ -16,9 +16,9 @@ A new provider touches multiple files. Work through these steps in order.
 
 Most providers reuse an existing API such as `openai-completions`; skip this step then.
 
-- `src/api/<api-id>.ts` exports exactly `stream` and `streamSimple`, plus an options interface extending `StreamOptions`.
+- `src/api/<api-id>.ts` exports `stream` and `streamSimple`. Define an options interface extending `StreamOptions`.
 - Convert messages and tools to the provider format. Read the prompt and tools from the transcript with `getInitialSystemMessage()`, `getCurrentTools()`, and `resolveTranscript()`.
-- Parse responses into standardized events (`text`, `tool_call`, `thinking`, `usage`, `stop`).
+- Emit `AssistantMessageEvent` values: `start`, then `text_*`, `thinking_*` and `toolcall_*` events (`start`, `delta`, `end` for each block), then `done` or `error`. Record usage on the assistant message.
 - Add a lazy wrapper `src/api/<api-id>.lazy.ts` (`<name>Api()` via `lazyApi()`) so providers can reference the implementation without importing its SDK.
 - Register the lazy wrapper in the builtin API list in `src/compat.ts`.
 - Add `export type` re-exports in `src/index.ts` for option types that should be available from the root entry. The `./api/*` subpath export in `package.json` already covers the new module.

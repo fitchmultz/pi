@@ -49,11 +49,12 @@ including Sol preview, are unchanged. The 8x subscription-allowance consumption 
 a monetary estimate.
 
 Request and returned tiers are observable through the existing `before_provider_request` and
-`provider_stream_event` extension hooks. This does not add a tier setting or persist tier metadata.
+`provider_stream_event` extension hooks. Pi records the effective tier in assistant messages as
+`serviceTier` when the provider reports or resolves it. These hooks do not add a tier setting.
 
 ## Connect local models
 
-Pi integrates directly with the llama.cpp router. The router discovers GGUF files and loads models on demand. Pi's `/llama` command manages the router, while `/model` selects one of its loaded models.
+Pi's `/llama` command manages the llama.cpp router. Loaded and sleeping chat models appear in `/model`. With router autoload enabled, eligible unloaded models appear too and load on demand.
 
 Follow [Local Models with llama.cpp](llama-cpp.md) for server startup, model layout, downloads, and connection troubleshooting.
 
@@ -102,7 +103,7 @@ To route a built-in provider through a proxy, set only its `baseUrl`. Its models
 ```json
 {
   "providers": {
-    "anthropic": { "baseUrl": "https://proxy.example.com/v1" }
+    "anthropic": { "baseUrl": "https://proxy.example.com" }
   }
 }
 ```
@@ -200,9 +201,11 @@ Compatibility settings should describe verified differences in the endpoint's re
 
 ## Use decision models
 
-Decision models (listed in Pi's API under the `classifier` model type) do not chat. They answer typed questions about JSON state: pick one of several choices, answer yes or no, or give a score, each with probabilities. Pi includes TypeSafe's Jev model from these providers, Cloudflare's Clef, Clef Flash, and Clef Omni models from Workers AI and OpenRouter, Clef 2 from Workers AI, OpenAI's GPT-6 Luna through the [Decisions API](https://developers.openai.com/api/docs/guides/decisions) from OpenAI and Cloudflare AI Gateway, Google's Gemini Decision 1 through the [Gemini Decisions API](https://ai.google.dev/gemini-api/docs/decisions), GPT-6 Luna Decisions and Microsoft-Decision-1 through GitHub Copilot, Gemini Decision 1 and GPT-6 Luna Decision through OpenCode Zen and Go, and Baseten's bison-1, groundhog-1, elephant-1, mammoth-1, and joey-1:
+Decision models (`classifier` in Pi's API) answer typed questions about JSON state. They pick a choice, answer yes or no, or give a score, each with probabilities.
 
-| Provider | Model IDs | Authentication |
+The table shows selected built-in decision models, including models from the [OpenAI Decisions API](https://developers.openai.com/api/docs/guides/decisions) and [Gemini Decisions API](https://ai.google.dev/gemini-api/docs/decisions). In [codemode](codemode.md#classify), use `models.getAvailableOfType("classifier")` for the current list with your credentials.
+
+| Provider | Example model IDs | Authentication |
 |---|---|---|
 | `typesafe` | `jev-latest` | `TYPESAFE_API_KEY` |
 | `openrouter` | `typesafe/jev-1.13`, `typesafe/jev-1.14`, `~typesafe/jev-latest`, `cloudflare/clef`, `cloudflare/clef-flash`, `cloudflare/clef-omni` | `OPENROUTER_API_KEY` or `/login` |
@@ -215,6 +218,7 @@ Decision models (listed in Pi's API under the `classifier` model type) do not ch
 | `google` | `gemini-decision-1` | `GEMINI_API_KEY` |
 | `baseten` | `decision-models/baseten-bison-latest`, `decision-models/baseten-groundhog-latest`, `decision-models/baseten-elephant-9b-latest`, `decision-models/baseten-mammoth-27b-latest`, `decision-models/baseten-joey-2b-latest` | `BASETEN_API_KEY` |
 | `github-copilot` | `gpt-6-luna-decisions`, `microsoft-decision-1` | `COPILOT_GITHUB_TOKEN` or `/login` |
+| `radius` | `jev`, `clef`, `gemini-decision-1`, `gpt-6-luna-decisions` | `RADIUS_API_KEY` or `/login` |
 
 Chat models on a [llama.cpp router](llama-cpp.md#classification) are also listed under the `classifier` model type.
 
@@ -224,7 +228,7 @@ The `cloudflare-ai-gateway` provider serves the same `gpt-6-luna` through the ga
 
 Which GitHub Copilot decision models an account can use depends on its plan: Microsoft-Decision-1 is limited to Business and Enterprise, and organizations can turn models off. With `/login`, pi lists only the decision models in the account's Copilot model catalog. With `COPILOT_GITHUB_TOKEN` it lists both.
 
-Decision models do not appear in `/model`. The model reaches them through the [`codemode`](cli.md#enable-codemode) tool, which is off unless an MCP server turned it on. Enable it with `"defaultTools": ["+codemode"]` in [settings](settings.md#tools). Scripts then list decision models with `models.getAvailableOfType("classifier")` and call `models.classify(model, { state, questions })`:
+Decision models do not appear in `/model`. To use them, enable [`codemode`](cli.md#enable-codemode) with `"defaultTools": ["+codemode"]` in [settings](settings.md#tools). Call `models.classify(model, { state, questions })` from a script:
 
 ```js
 const jev = await models.getModelOfType("classifier", "typesafe", "jev-latest");
@@ -238,12 +242,13 @@ const result = await models.classify(jev, {
     },
   },
 });
+if (result.stopReason !== "stop") return result.errorMessage;
 return result.answers;
 ```
 
 [Codemode](codemode.md#classify) describes the question and answer types.
 
-Decision models whose `input` includes `"image"` also judge images passed in `images`; other decision models return an error for them. Image input works with GPT-6 Luna, Gemini Decision 1, Jev from `typesafe` and `cloudflare-workers-ai`, Clef from `cloudflare-workers-ai`, the Baseten models, and OpenRouter and OpenCode models whose catalog lists image input. Jev takes PNG and JPEG images, and image input is experimental on TypeSafe's own API. Clef takes PNG, JPEG, and WebP images, at most 32 per request for Clef 2 and four for the other Clef models. Jev from `vercel-ai-gateway` takes text only.
+Image support varies by provider. Before passing `images`, check that the model entry lists `"image"` in `input`. Otherwise, the call returns an error. Jev takes PNG and JPEG images, and image input is experimental on TypeSafe's own API. Clef takes PNG, JPEG, and WebP images, at most 32 per request for Clef 2 and four for the other Clef models. Jev from `vercel-ai-gateway` takes text only.
 
 Each System One service takes images in its own request format, set by the model's `compat.imageInput`. Built-in models set it, so overriding a provider's `baseUrl` keeps it. A custom provider that proxies another service's decision models sets it in its provider-level `compat` in `models.json` (see [System One compatibility](models-configuration.md#typesafe-system-one)). OpenRouter in particular answers requests in TypeSafe's format without an error but drops the images.
 
@@ -275,7 +280,9 @@ Pi versions before decision and image entries ignore `type`: they read the secon
 
 Every built-in decision and image API works on any provider: `typesafe-system-one`, `cloudflare-workers-ai-system-one`, `openai-decisions`, `google-decisions`, `llama-cpp-classify`, and `pi-decision` for decision models, `google-images`, `openrouter-images`, `openrouter-chat-images`, and `pi-image` for image models. A provider's own implementation of an API takes precedence, such as Cloudflare's, which fills in the account ID. An entry on a built-in API of another model type is rejected, such as an entry without `type` on `typesafe-system-one`.
 
-`modelOverrides` changes chat models. `imageModelOverrides` and `classifierModelOverrides` change image and decision models, so a chat model and an image model with the same ID, such as OpenRouter's `google/gemini-3-pro-image`, can each be changed:
+Use `modelOverrides` for chat models, `imageModelOverrides` for image models and `classifierModelOverrides` for decision models. This lets you configure OpenRouter's `google/gemini-3-pro-image` chat and image entries separately.
+
+This `classifierModelOverrides` example renames `typesafe/jev-latest` to `Jev` and limits it to two images per request:
 
 ```json
 {
@@ -337,7 +344,7 @@ Use an extension when the provider needs custom streaming, model discovery, or a
 
 ### A model does not appear
 
-Confirm that its provider has usable authentication. Custom models can load from `models.json` but remain unavailable in `/model` until Pi can resolve credentials. For llama.cpp, only models currently loaded by the router appear.
+Confirm that its provider has usable authentication. Custom models can load from `models.json` but remain unavailable in `/model` until Pi can resolve credentials. For llama.cpp, [check the router's autoload setting](#connect-local-models). If autoload is off, use `/llama` to load the model first.
 
 ### A saved or selected model is unavailable
 

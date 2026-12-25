@@ -13,6 +13,8 @@ Extensions, prompt templates, and skills can add commands. The command menu in P
 | `/cv [on\|off\|hybrid\|toggle]` | Alias for `/compact-view` |
 | `/model [provider/model]` | Select a model |
 | `/thinking [level]` | Set the thinking level |
+| `/persistent [on\|off\|status\|renew]` | Toggle [Persistent reasoning](cli.md#persistent-reasoning), check its status or renew the deadline |
+| `/google-api [interactions\|generate-content\|status]` | [Switch the Google API](models-configuration.md#switch-the-google-api-during-an-outage) on this device or check the current selection |
 | `/scoped-models` | Configure the models used by interactive cycling |
 | `/login [provider]` | Add provider authentication |
 | `/logout` | Remove provider authentication |

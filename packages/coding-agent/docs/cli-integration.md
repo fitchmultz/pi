@@ -63,7 +63,7 @@ Commands are JSON objects written to stdin. Responses and events are JSON object
 
 Add an `id` to commands that need correlation. The matching response repeats that ID. Events generally have no command ID because they describe session activity rather than one request.
 
-A successful `prompt` response means the prompt was accepted, queued, or handled. It does not mean the run completed. Continue consuming events through `agent_settled` when completion matters.
+Check `data.disposition` on a successful `prompt` response. For `"started"` or `"queued"`, keep reading events through `agent_settled` to detect completion. For `"handled"`, an extension may have consumed the prompt without starting a run, so don't wait for `agent_settled`.
 
 RPC commands can change models, inspect state, manage sessions, run shell commands, and answer extension UI requests.
 

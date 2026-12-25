@@ -48,7 +48,7 @@ Read current state through `session.messages`, `session.model`, `session.thinkin
 
 For [Persistent reasoning](cli.md#persistent-reasoning), pass `persistent: true` at creation or call `session.setPersistent(true)`. Read `session.persistent` and `session.persistentProtocol` (`"responses"` for the hosted clock, `"codex"` for the client clock). `session.queuePersistentDeadlineRenewal()` renews the client budget or queues one hosted renewal on the selected branch, including across a working-session restore. `session.setPersistent(false)` resumes `session.thinkingLevel` unless a Persistent request is in flight or the current window requires hosted reasoning. Use the replacement session after switching or forking; disposed handles reject both mutations.
 
-For OpenAI Persistent requests, a custom `streamFn` that forwards the options to `ModelRuntime.streamSimple`, pi-ai's `streamSimple`, or the OpenAI Responses `stream` (`streamOpenAIResponses`) gets clock preparation automatically. If you send requests yourself and `options.preparePersistent` is present, call `options.preparePersistent(isChatGPTSignIn(model, apiKey), context)` with the effective credentials **before building the payload**. Send the updated context and use the returned boolean as `renewPersistentDeadline`. Pi rejects unprepared replies.
+For OpenAI Persistent requests, a custom `streamFn` that forwards the options to `ModelRuntime.streamSimple()`, `Models.streamSimple()`, or `stream` from `@earendil-works/pi-ai/api/openai-responses` gets clock preparation automatically. If you send requests yourself and `options.preparePersistent` is present, call `options.preparePersistent(isChatGPTSignIn(model, apiKey), context)` with the effective credentials **before building the payload**. Send the updated context and use the returned boolean as `renewPersistentDeadline`. Pi rejects unprepared replies.
 
 `session.systemPrompt` is read-only and returns the current effective system prompt, including changes that have not yet been sent to the model. `session.getEffectiveSystemPromptOptions()` returns a copy of the current run's prompt inputs, or the base inputs between runs. Tool changes are declared to the model before the next request.
 
@@ -244,7 +244,9 @@ Override entries match before the entries of the settings files. `session.reload
 
 <a id="inlineextension"></a>
 
-Inline extension factories can be supplied through `DefaultResourceLoader`. Give one an `InlineExtension` name only when it needs a stable name in diagnostics and startup output. A named inline extension with `replaceable: true` is left out when another extension registers a tool, command, or flag with a name it registers during loading, instead of both loading with a conflict. The CLI's built-in codemode, tool search, and MCP extensions are replaceable. A named entry with `builtin: true` is not an inline extension: it supplies the code of the `builtin:<name>` extension, which loads like a configured extension file. It loads by default, is listed in `pi config`, and is disabled by `-builtin:<name>` in the `extensions` setting or by `noExtensions`; `additionalExtensionPaths: ["builtin:<name>"]` loads it explicitly. It loads after project trust is resolved, so it cannot handle `project_trust`. The CLI's built-in extensions use it.
+Pass inline extension factories to `DefaultResourceLoader` through `extensionFactories`. Give a factory an `InlineExtension` name if it needs a stable name in diagnostics and startup output. Set `replaceable: true` to let another extension take its place if both register the same tool, command or flag during loading.
+
+A named entry with `builtin: true` supplies the code for `builtin:<name>` instead of an inline extension. Like a configured extension file, it loads by default and appears in `pi config`. Disable it with `-builtin:<name>` in `extensions` or with `noExtensions`. Use `additionalExtensionPaths: ["builtin:<name>"]` to load it explicitly. Built-ins load after project trust is resolved and cannot handle `project_trust`.
 
 <a id="codemode-mcp"></a>
 
@@ -252,7 +254,19 @@ Inline extension factories can be supplied through `DefaultResourceLoader`. Give
 
 `session.reload()` rebuilds the extension runtime and sends `session_start` with reason `reload` once `bindExtensions()` has been called. If a host calls `session.reload()` before `bindExtensions()`, `session_start` waits until `bindExtensions()`; the working-directory extension still resolves the branch's saved directory through the event bus in the meantime.
 
-The CLI loads `codemode`, `tool_search`, MCP, `background_command`, and `change-working-dir` as built-in extensions. SDK sessions do not; add `createCodemodeExtension()`, `createToolSearchExtension()`, `createMcpExtension()`, `createBackgroundCommandExtension()`, or `createChangeWorkingDirExtension()` to the `extensionFactories` of `DefaultResourceLoader`. Passing `tools` to `createAgentSession()` filters registered tools without loading extensions, returns a warning in `diagnostics` (and prints `console.warn` for direct `createAgentSession()` callers, while `createAgentSessionFromServices()` leaves rendering to the host) when `tools` explicitly names `codemode`, `tool_search`, `background_command`, `change_dir`, or an MCP tool (`mcp__<server>__<tool>` or MCP resource tools) while its built-in extension is not loaded. `codemode` and `tool_search` are registered inactive: enable them through the `defaultTools` setting (`["+codemode", "+tool_search"]` keeps the other default tools), or let the MCP extension activate them: `codemode` for servers with `codemode` exposure, `tool_search` for servers with `deferred` exposure. The MCP extension connects its servers on `session_start`, so call `session.bindExtensions()`. See [Codemode and MCP](../examples/sdk/14-codemode-mcp.ts).
+SDK sessions do not automatically load the CLI's built-in extensions. To use any of the five replaceable extensions, add the corresponding factories to `DefaultResourceLoader`'s `extensionFactories`:
+
+| CLI extension | SDK factory |
+|---|---|
+| `builtin:change-working-dir` | `createChangeWorkingDirExtension()` |
+| `builtin:background-command` | `createBackgroundCommandExtension()` |
+| `builtin:codemode` | `createCodemodeExtension()` |
+| `builtin:tool-search` | `createToolSearchExtension()` |
+| `builtin:mcp` | `createMcpExtension()` |
+
+The `tools` option filters registered tools without loading extensions. If you explicitly name `codemode`, `tool_search`, `background_command`, `change_dir` or an MCP tool (`mcp__<server>__<tool>` or a resource tool) without loading its extension, Pi returns a warning in `diagnostics`. `createAgentSession()` also prints it with `console.warn`; `createAgentSessionFromServices()` leaves rendering to the host.
+
+`codemode` and `tool_search` start inactive. Enable them with `"defaultTools": ["+codemode", "+tool_search"]` to keep the other defaults, or let MCP activate `codemode` for servers with `codemode` exposure and `tool_search` for those with `deferred` exposure. Call `session.bindExtensions()` so MCP can connect on `session_start`. See [Codemode and MCP](../examples/sdk/14-codemode-mcp.ts).
 
 See the focused examples for [models](../examples/sdk/02-custom-model.ts), [tools](../examples/sdk/05-tools.ts), [extensions](../examples/sdk/06-extensions.ts), and [full control](../examples/sdk/12-full-control.ts).
 

@@ -43,7 +43,7 @@ Pi saves a reference to each local document. If the file is missing, changed or 
 Run `pi --list-models` and look for `yes` in the `audio` column. Pass a recording with `@file` on the command line:
 
 ```sh
-pi --model gpt-6.3-astra @meeting.wav "What did we agree to do next?"
+pi --model openai/gpt-6.3-astra @meeting.wav "What did we agree to do next?"
 ```
 
 In the editor, `@` inserts only the path. Ask Pi to read the file. Both command-line `@file` and the `read` tool recognize WAV, MP3, M4A, Ogg audio, audio-only WebM, FLAC, AIFF/AIFC and ADTS AAC by their headers. [Codemode](codemode.md#read-files) and [MCP](mcp.md) tools can also return audio.
@@ -144,7 +144,7 @@ Use `!!` when you want to run a command without sending its output to the model.
 
 In fullscreen mode, select text in an earlier answer or tool result and click [**Reply**](terminal-setup.md#reply-to-selected-text) to quote it in your draft.
 
-Press `Ctrl+X` or run `/copy` to copy the last assistant response. Use `/export` to save the session as HTML or JSONL.
+Press `Ctrl+X` or run `/copy` to copy the last assistant response. Use `/export` to save the session as HTML, JSON or JSONL, optionally compressed with gzip or Zstandard.
 
 Use `/share` to upload the session and get a viewer link. By default, Radius authentication makes the artifact visible to your Radius organization; otherwise, Pi creates a private GitHub gist through the GitHub CLI. The [`sessionShareDestination`](settings.md#sessions-and-context) setting can force either destination. Review the session first because it can contain prompts, tool output, file contents, and credentials exposed during the conversation.
 

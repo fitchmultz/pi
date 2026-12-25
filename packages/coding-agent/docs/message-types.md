@@ -6,9 +6,9 @@ Message timestamps are Unix timestamps in milliseconds. They are different from 
 
 Source definitions:
 
-- [`packages/ai/src/types.ts`](https://github.com/earendil-works/pi/blob/main/packages/ai/src/types.ts) defines provider-facing messages and content blocks.
-- [`packages/agent/src/types.ts`](https://github.com/earendil-works/pi/blob/main/packages/agent/src/types.ts) defines the extensible `AgentMessage` union.
-- [`packages/coding-agent/src/core/messages.ts`](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/src/core/messages.ts) adds coding-agent message roles.
+- [`packages/ai/src/types.ts`](https://github.com/fitchmultz/pi/blob/main/packages/ai/src/types.ts) defines provider-facing messages and content blocks.
+- [`packages/agent/src/types.ts`](https://github.com/fitchmultz/pi/blob/main/packages/agent/src/types.ts) defines the extensible `AgentMessage` union.
+- [`packages/coding-agent/src/core/messages.ts`](https://github.com/fitchmultz/pi/blob/main/packages/coding-agent/src/core/messages.ts) adds coding-agent message roles.
 
 ## Content blocks
 
@@ -121,13 +121,14 @@ interface ToolCall {
   type: "toolCall";
   id: string;
   name: string;
-  arguments: Record<string, any>;
+  arguments: JsonObject;
   thoughtSignature?: string;
   namespace?: string;
+  argumentsError?: string;
 }
 ```
 
-`thoughtSignature` is provider-specific. `namespace` identifies an OpenAI Responses namespace for dynamically loaded or namespaced tools.
+If the model's arguments are not a valid JSON object, `arguments` is `{}` and `argumentsError` explains why validation failed. `thoughtSignature` is provider-specific. `namespace` identifies an OpenAI Responses namespace for dynamically loaded or namespaced tools.
 
 ## Usage
 
@@ -140,7 +141,9 @@ interface Usage {
   cacheRead: number;
   cacheWrite: number;
   cacheWrite1h?: number;
+  cacheWrite12h?: number;
   reasoning?: number;
+  imageOutput?: number;
   totalTokens: number;
   cost: {
     input: number;
@@ -148,11 +151,12 @@ interface Usage {
     cacheRead: number;
     cacheWrite: number;
     total: number;
+    totalFromProvider?: boolean;
   };
 }
 ```
 
-When present, `reasoning` is already included in `output`; do not add it again. `cacheWrite1h` is the subset of `cacheWrite` written with one-hour retention.
+`output` already includes `reasoning` and `imageOutput`. `cacheWrite1h` and `cacheWrite12h` are subsets of `cacheWrite` with one-hour and twelve-hour retention. When `cost.totalFromProvider` is true, `cost.total` is the provider's billed amount. Otherwise it is a catalog estimate.
 
 ## Base messages
 
@@ -163,14 +167,16 @@ interface SystemMessage {
   role: "system";
   content: string | TextContent[];
   sections?: Record<string, string | null>;
-  hostedPersistentModels?: { provider: string; api: string; model: string }[];
+  sectionAdditions?: Record<string, number[]>;
+  hostedPersistentModels?: Pick<AssistantMessage, "provider" | "api" | "model">[];
   toolsAdded?: Tool[];
   toolsRemoved?: ToolReference[];
+  providerSummary?: ProviderSummary;
   timestamp: number;
 }
 ```
 
-The leading system message declares the initial prompt and tools. Later system messages can append instructions, replace or remove named prompt sections, and add or remove tools. Replaying them in order yields the current state.
+The leading system message declares the initial prompt and tools. Later system messages can append instructions, replace or remove named prompt sections, and add or remove tools. `sectionAdditions` lists the UTF-16 start offsets of inserted bullet lines within each replacement section. Replay the full `sections` in order to recover the current state. Only the leading message can carry a [provider summary block](compaction.md#provider-summary-block).
 
 ### UserMessage
 
@@ -188,14 +194,15 @@ interface UserMessage {
 interface AssistantMessage {
   role: "assistant";
   content: (TextContent | ThinkingContent | ToolCall)[];
-  api: string;
-  provider: string;
+  api: Api;
+  provider: ProviderId;
   model: string;
   responseModel?: string;
   responseId?: string;
   cacheIdentity?: string;
   providerThinkingLevel?: string;
   thinkingLevel?: ModelThinkingLevel;
+  serviceTier?: string;
   persistent?: boolean;
   persistentDeadline?: { deadline: string; reason: "activated" | "turn_start" | "updated" };
   openaiResponsesReplay?: OpenAIResponsesReplay;
@@ -204,7 +211,10 @@ interface AssistantMessage {
   stopReason: "pending" | "stop" | "length" | "toolUse" | "error" | "aborted" | "deferred";
   deferred?: DeferredHandle;
   errorMessage?: string;
+  recoveryDurationMs?: number;
   rawStopReason?: string;
+  providerSummary?: ProviderSummary;
+  googleInteractionsReplay?: GoogleInteractionsReplay;
   endTurn?: boolean;
   timestamp: number;
   durationMs?: number;
@@ -212,11 +222,11 @@ interface AssistantMessage {
 }
 ```
 
-`responseModel` records the concrete model reported by the provider, when the provider reports one. It may equal the requested model. `responseId`, `providerThinkingLevel`, `thinkingLevel`, `diagnostics`, and `rawStopReason` preserve provider or runtime details.
+`responseModel` records the concrete model reported by the provider, when the provider reports one. It may equal the requested model. `serviceTier` records the effective provider tier when known. `recoveryDurationMs` is the time already spent recovering an error, credited against the retry delay. A response to a provider summary request carries the block in `providerSummary` and has no other content.
 
 With `persistent: true`, `thinkingLevel` is the fixed fallback. `providerThinkingLevel` is `"persistent"` for hosted Responses or `"disabled"` for client-managed effort. `persistentDeadline` records a hosted UTC cutoff when the provider emits one; continuations need not repeat it. `hostedPersistentModels` on a compaction checkpoint preserves the window even when the deadline was summarized. Expiration has `stopReason: "length"` and `rawStopReason: "incomplete.reasoning_deadline_exceeded"`.
 
-Preserve `openaiResponsesReplay` and thinking signatures when replaying the original conversation. The replay record holds native timing items, nonstandard message parts and original tool argument spelling needed to reproduce the signed prefix. Omit these provider fields and deadlines when constructing a separate, flattened conversation.
+Preserve `openaiResponsesReplay`, `googleInteractionsReplay` and thinking signatures when replaying the original conversation. The OpenAI record holds native timing items, nonstandard message parts and original tool argument spelling needed to reproduce the signed prefix. The Google record holds opaque Interactions steps for stateless replay. Omit these provider fields and deadlines when constructing a separate, flattened conversation.
 
 `cacheIdentity` is optional, non-secret, provider-scoped metadata identifying the credential or cache owner. Providers that know this identity keep it stable across responses and change it when the owner changes. It is not a request cache key. Cache notices compare two known identities to label an account transition. Missing identities remain unknown.
 
@@ -256,20 +266,23 @@ These observations include local processing time. They do not measure network la
 ### ToolResultMessage
 
 ```typescript
-interface ToolResultMessage<TDetails = any> {
-  role: "toolResult";
-  toolCallId: string;
-  toolName: string;
-  content: InputContent[];
-  details?: TDetails;
-  usage?: Usage;
-  nestedCalls?: NestedToolCalls;
-  isError: boolean;
-  timestamp: number;
-}
+type ToolResultMessage<TDetails = JsonValue> = IsJsonCompatible<TDetails> extends true
+  ? {
+      role: "toolResult";
+      toolCallId: string;
+      toolName: string;
+      content: InputContent[];
+      details?: JsonRepresentation<TDetails>;
+      usage?: Usage;
+      nestedCalls?: NestedToolCalls;
+      isError: boolean;
+      timestamp: number;
+      durationMs?: number;
+    }
+  : never;
 ```
 
-`details` is tool-specific. Optional `usage` reports nested model work performed by the tool and contributes to full-session statistics, but it is not part of the main model-call usage. `nestedCalls` records bounded metadata about calls this tool made to other tools:
+`durationMs` measures tool execution time. `details` is tool-specific. Optional `usage` reports nested model work performed by the tool and contributes to full-session statistics, but it is not part of the main model-call usage. `nestedCalls` records bounded metadata about calls this tool made to other tools:
 
 ```typescript
 interface NestedToolCalls {
@@ -327,6 +340,7 @@ Created when an extension sends a context message.
 interface CustomMessage<T = unknown> {
   role: "custom";
   customType: string;
+  followUpKey?: string;
   content: string | InputContent[];
   display: boolean;
   details?: T;
@@ -334,7 +348,7 @@ interface CustomMessage<T = unknown> {
 }
 ```
 
-Pi converts its content to a user message for model requests. `display` controls terminal rendering; `details` is not sent to the model.
+Pi converts its content to a user message for model requests. `display` controls terminal rendering; `details` is not sent to the model. `followUpKey` lets an extension acknowledge a queued follow-up at `turn_end`.
 
 ### BranchSummaryMessage
 

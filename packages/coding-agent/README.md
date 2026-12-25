@@ -93,6 +93,7 @@ Clone the repository, install its dependencies, and run Pi from source:
 git clone https://github.com/fitchmultz/pi
 cd pi
 npm install --ignore-scripts
+npm run build
 ./pi-test.sh
 ```
 

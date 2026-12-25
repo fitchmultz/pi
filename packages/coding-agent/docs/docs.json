@@ -185,6 +185,10 @@
           "path": "session-format.md"
         },
         {
+          "title": "Native Working Sessions",
+          "path": "working-session.md"
+        },
+        {
           "title": "Compaction and Branch Summaries",
           "path": "compaction.md"
         },
