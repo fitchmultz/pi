@@ -33,7 +33,6 @@ node examples/sdk/01-minimal.ts
 ## Quick Reference
 
 ```typescript
-import { getModel } from "@earendil-works/pi-ai";
 import {
   createAgentSession,
   DefaultResourceLoader,
@@ -48,7 +47,7 @@ const modelRuntime = await ModelRuntime.create();
 const { session } = await createAgentSession({ modelRuntime });
 
 // Custom model
-const model = getModel("google", "gemini-4-neon");
+const model = modelRuntime.getModel("google", "gemini-4-neon");
 const { session } = await createAgentSession({ model, thinkingLevel: "high", modelRuntime });
 
 // Modify prompt
@@ -110,7 +109,7 @@ await session.prompt("Hello");
 | `cwd` | `process.cwd()` | Working directory |
 | `agentDir` | `~/.pi/agent` | Config directory |
 | `model` | From settings/first available | Model to use |
-| `thinkingLevel` | From settings/"off" | off, low, medium, high |
+| `thinkingLevel` | From settings/"medium" (clamped) | off, minimal, low, medium, high, xhigh, max |
 | `tools` | `["read", "bash", "edit", "write"]` built-ins | Allowlist tool names across built-in, extension, and custom tools |
 | `customTools` | `[]` | Additional tool definitions |
 | `resourceLoader` | DefaultResourceLoader | Resource loader for extensions, skills, prompts, themes, and context files |

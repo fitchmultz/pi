@@ -30,7 +30,7 @@ try {
 	if (available.length > 0) {
 		const { session } = await createAgentSession({
 			model: available[0],
-			thinkingLevel: "medium", // off, low, medium, high
+			thinkingLevel: "medium", // off, minimal, low, medium, high, xhigh, max
 			modelRuntime,
 		});
 

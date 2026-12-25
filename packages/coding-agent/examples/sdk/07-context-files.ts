@@ -43,5 +43,5 @@ const { session } = await createAgentSession({
 	resourceLoader: loader,
 	sessionManager: SessionManager.inMemory(),
 });
-console.log(`Session created with ${discovered.length + 1} context files`);
+console.log(`Session created with ${discovered.length} context files`);
 await session.dispose();

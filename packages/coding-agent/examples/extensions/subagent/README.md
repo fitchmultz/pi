@@ -150,7 +150,7 @@ Project agents override user agents with the same name when `agentScope: "both"`
 | Agent | Purpose | Model | Tools |
 |-------|---------|-------|-------|
 | `scout` | Fast codebase recon | Gemini Helium | read, grep, find, ls, bash |
-| `planner` | Implementation plans | Claude Opus 5.5 | read, grep, find, ls |
+| `planner` | Implementation plans | Claude Opus 5.6 | read, grep, find, ls |
 | `reviewer` | Code review | GPT-6.3 Astra | read, grep, find, ls, bash |
 | `worker` | General-purpose | Gemini 4 Neon | (all default) |
 
