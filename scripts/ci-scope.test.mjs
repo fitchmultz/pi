@@ -92,6 +92,7 @@ esac
 }
 
 const all = ["coding-agent", "other", "durable", "chord", "roam"];
+const roamShards = ["1/4", "2/4", "3/4", "4/4"];
 
 function assertPlanned(result, suites) {
 	assert.equal(result.status, 0, result.stderr);
@@ -111,8 +112,13 @@ function assertPlanned(result, suites) {
 	assert.deepEqual(mac, plan.matrix.include.filter((job) => job.os === "macos-latest"));
 	assert.deepEqual(mac.map((job) => job.label), runtime.map((name) => `test (${name} / Node 26, macos)`));
 	assert.equal(outputs["mac-suites"], runtime.join(","));
+	const roam = linux.filter((job) => job.name === "roam");
+	assert.deepEqual(roam.map((job) => job.shard), suites.includes("roam") ? roamShards : []);
+	assert.deepEqual(roam.filter((job) => job.roamChecks).map((job) => job.shard), suites.includes("roam") ? ["1/4"] : []);
+	assert.equal(new Set(required).size, required.length);
 	const expected = suites.flatMap((name) => {
-		const targets = name === "roam" ? ["ubuntu-latest/26"] : ["ubuntu-latest/26", "macos-latest/26"];
+		if (name === "roam") return roamShards.map(() => "roam/ubuntu-latest/26");
+		const targets = ["ubuntu-latest/26", "macos-latest/26"];
 		if (name === "coding-agent" || name === "other") targets.push("ubuntu-latest/24");
 		return targets.map((target) => `${name}/${target}`);
 	});
@@ -353,9 +359,13 @@ test("PEA-245: only reuse a green same-repo PR matrix for the exact push base, t
 	assert.deepEqual(verify({ lanes: jobs.slice(0, -1) }), { kind: "rerun", reason: "missing PR job: mcp-conformance" });
 	const required = requiredJobs(f.push(base, head, successfulPush(f.base)));
 	assert.deepEqual(verify({ required }), { kind: "rerun", reason: "missing PR job: test (other / Node 24)" });
-	assert.deepEqual(verify({ required, lanes: [jobs[0], ...required.map((name) => ({ name, conclusion: "success" }))] }), {
-		kind: "reuse", id: 42,
-	});
+	const complete = [jobs[0], ...required.map((name) => ({ name, conclusion: "success" }))];
+	assert.deepEqual(verify({ required, lanes: complete }), { kind: "reuse", id: 42 });
+	for (const shard of roamShards) {
+		const label = `test (roam / Node 26, ${shard})`;
+		const lanes = complete.filter((job) => job.name !== label);
+		assert.deepEqual(verify({ required, lanes }), { kind: "rerun", reason: `missing PR job: ${label}` });
+	}
 	assert.deepEqual(verify({ lanes: [...jobs, { name: "other", conclusion: "success" }] }), { kind: "reuse", id: 42 });
 	for (const steps of [
 		undefined, [], [post], [checkout, checkout], [checkout, { ...checkout, name: `Checkout ${head}` }],
@@ -426,8 +436,9 @@ test("ci-gate accepts a verified matrix skip but still requires independent push
 	}).status;
 	assert.equal(check({}), 0);
 	assert.equal(check({ MCP_RESULT: "skipped" }), 0);
-	// Pi Roam-only changes require the Linux lane but no runtime suites or MCP.
+	// Pi Roam-only changes require every Linux shard but no runtime suites or MCP.
 	assert.equal(check({ SKIP_MATRIX: "false", TEST_RESULT: "success", MCP_RESULT: "skipped" }), 0);
+	assert.equal(check({ SKIP_MATRIX: "false", TEST_RESULT: "failure", MCP_RESULT: "skipped" }), 1);
 	for (const changes of [
 		{ SCOPE_RESULT: "failure" }, { BUILD_CHECK_RESULT: "skipped" }, { MCP_RESULT: "failure" },
 		{ SKIP_MATRIX: "false" }, { TEST_RESULT: "cancelled" },

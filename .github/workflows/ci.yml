@@ -162,12 +162,19 @@ jobs:
         if: matrix.name == 'coding-agent'
         run: ./test.sh -- node scripts/smoke-test-background-command-bundle.mjs packages/coding-agent/dist/bundle/cli.js
 
+      - name: Restore the pi-env daemon
+        if: matrix.name == 'other' || matrix.name == 'roam'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/pi-env-daemon
+          key: pi-env-daemon-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/env/daemon/src/**', 'packages/env/daemon/Cargo.*', 'packages/env/daemon/build.rs', 'packages/env/daemon/rust-toolchain.toml', 'packages/env/package.json', 'packages/env/scripts/build-daemon.mjs') }}
+
       - name: Build the pi-env daemon
         if: matrix.name == 'other' || matrix.name == 'roam'
         run: npm run build:daemon --workspace packages/env
 
       - name: Pi Roam repository checks
-        if: matrix.name == 'roam'
+        if: matrix.roamChecks
         working-directory: apps/roam
         run: >-
           ../../test.sh -- npm test -- --serial
@@ -180,7 +187,7 @@ jobs:
       # The root check already covers Pi Roam's lint and types. Compare the scaffold
       # to the checked-in example without writing over it.
       - name: Pi Roam recipes and example plugin
-        if: matrix.name == 'roam'
+        if: matrix.roamChecks
         working-directory: apps/roam
         run: |
           ../../test.sh -- npm run test:recipes
@@ -190,20 +197,23 @@ jobs:
 
       - name: Pi Roam component tests in Chromium
         if: matrix.name == 'roam'
+        env:
+          SHARD: ${{ matrix.shard }}
         run: |
           chrome=$(command -v google-chrome)
-          ./test.sh -- env CHROMIUM_BIN="$chrome" npm --prefix apps/roam run test:page
+          ./test.sh -- env CHROMIUM_BIN="$chrome" npm --prefix apps/roam run test:page -- \
+            --shard "$SHARD" --timings test/timings.github.json --concurrency 4 --browser-concurrency 2
 
       # The test hook uses experimental Node APIs. Check Pi Roam's floor and
       # release Node version (both 26.15.1) in the same scoped lane as Node 26.
       - name: Setup Pi Roam floor Node
-        if: matrix.name == 'roam'
+        if: matrix.roamChecks
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "26.15.1"
 
       - name: Pi Roam test hook on floor Node
-        if: matrix.name == 'roam'
+        if: matrix.roamChecks
         run: ./test.sh -- npm --prefix apps/roam test -- test/testing-register.test.ts
 
       - name: Test
