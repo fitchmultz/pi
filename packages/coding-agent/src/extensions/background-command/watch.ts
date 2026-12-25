@@ -45,10 +45,12 @@ export class BackgroundCommandWatch {
 			}
 			directory = next;
 		}
-		// The caller scans immediately, but FSEvents may still be attaching. Allow a full
-		// recovery interval after switching watches, even if the ancestor tick was about to fire.
-		const installed = this.watch(this.root, (name) => /^[a-f0-9-]{36}$/.test(name));
-		if (installed && this.rootScanPending) this.recovery?.refresh();
+		// The caller scans immediately, but FSEvents may still be attaching. Give every new
+		// root watch a full recovery interval, even if the ancestor tick was about to fire.
+		if (this.watch(this.root, (name) => /^[a-f0-9-]{36}$/.test(name))) {
+			this.rootScanPending = true;
+			this.recovery?.refresh();
+		}
 		return new Set([parent, this.root]);
 	}
 

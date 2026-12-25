@@ -197,7 +197,7 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		await vi.waitFor(() => expect(lockfile.checkSync(root, { realpath: false })).toBe(false));
 	});
 
-	it("uses no idle timer or lease with a direct watch and only changes the footer when the running count changes", async () => {
+	it("stops polling after watch startup and only changes the footer when the running count changes", async () => {
 		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
 		const h = await harness();
 		const root = backgroundCommandDirectory(h.sessionManager);
@@ -211,7 +211,10 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 			}),
 			"rpc",
 		);
-		await delay(25);
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		expect(vi.getTimerCount()).toBe(1);
+		await vi.advanceTimersByTimeAsync(5000);
+		await new Promise<void>((resolve) => setImmediate(resolve));
 		expect(vi.getTimerCount()).toBe(0);
 		expect(lockfile.checkSync(root, { realpath: false })).toBe(false);
 		expect(statuses).toEqual([]);
@@ -257,13 +260,13 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		expect(notices(h)).toMatchObject([{ details: { jobIds: [job.id] } }]);
 		expect(existsSync(owner.getSessionFile()!)).toBe(false);
 		expect(h.faux.state.callCount).toBe(0);
-		await expect
-			.poll(() => ({ locked: lockfile.checkSync(root, { realpath: false }), timers: vi.getTimerCount() }))
-			.toEqual({ locked: false, timers: 0 });
+		await expect.poll(() => lockfile.checkSync(root, { realpath: false })).toBe(false);
+		await vi.advanceTimersByTimeAsync(5000);
+		await expect.poll(() => vi.getTimerCount()).toBe(0);
 	});
 
 	// PIF-447: on macOS, fs.watch can succeed before FSEvents starts reporting changes.
-	it.each(["ancestor", "new root", "root after ENOSPC"])("recovers a missed external job: %s", async (missed) => {
+	it.each(["ancestor", "handoff", "ENOSPC", "existing root"])("recovers a missed external job: %s", async (missed) => {
 		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
 		const directory = realpathSync(mkdtempSync(join(tmpdir(), "pi-background-ancestor-")));
 		roots.push(directory);
@@ -271,9 +274,10 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		const owner = SessionManager.create(directory, sessions);
 		owner.appendMessage({ role: "user", content: "Saved session", timestamp: Date.now() });
 		const root = backgroundCommandDirectory(owner);
+		if (missed === "existing root") mkdirSync(root, { recursive: true });
 		const nativeWatch = fs.watch;
 		const watch = vi.spyOn(fs, "watch").mockImplementation((path, listener) => {
-			if (missed === "root after ENOSPC" && path === sessions) {
+			if (missed === "ENOSPC" && path === sessions) {
 				throw Object.assign(new Error("watch limit reached"), { code: "ENOSPC" });
 			}
 			if (missed !== "ancestor" && (path === root || path === dirname(root))) return nativeWatch(path, () => {});
@@ -286,20 +290,22 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		try {
 			const h = await harness(owner);
 			await new Promise<void>((resolve) => setImmediate(resolve));
-			expect(watch).toHaveBeenCalledWith(sessions, expect.any(Function));
-			expect(existsSync(dirname(root))).toBe(false);
-			if (missed !== "ancestor") {
+			if (missed !== "existing root") {
+				expect(watch).toHaveBeenCalledWith(sessions, expect.any(Function));
+				expect(existsSync(dirname(root))).toBe(false);
+			}
+			if (missed === "handoff" || missed === "ENOSPC") {
 				// Two sleep probes switch to the root and scan it again just before the ancestor timer is due.
 				await vi.advanceTimersByTimeAsync(4999);
 				mkdirSync(root, { recursive: true });
 				const bus = h.session.resourceLoader.getEventBus!();
 				bus.emit(CHECK_SLEEP_WAKE_EVENT, { sessionId: owner.getSessionId() });
 				bus.emit(CHECK_SLEEP_WAKE_EVENT, { sessionId: owner.getSessionId() });
-				expect(watch).toHaveBeenCalledWith(root, expect.any(Function));
 				// The old deadline must not consume the recovery check while FSEvents is still attaching.
 				await vi.advanceTimersByTimeAsync(1);
 				await new Promise<void>((resolve) => setImmediate(resolve));
 			}
+			if (missed !== "ancestor") expect(watch).toHaveBeenCalledWith(root, expect.any(Function));
 			h.setResponses([fauxAssistantMessage("External job consumed")]);
 			const command = "printf external";
 			const job = await startBackgroundCommand(root, command, { command, cwd: directory, env: getShellEnv() });
