@@ -38,10 +38,17 @@ export class BackgroundCommandWatch {
 			const isParent = directory === parent;
 			this.watch(directory, (name) => name === child || (isParent && name === `${child}.lock`));
 			const next = join(directory, child);
-			if (!existsSync(next)) return new Set([directory]);
+			if (!existsSync(next)) {
+				// A non-recursive ancestor watch can miss creation and never see the jobs below it.
+				if (this.watchers.has(directory)) this.rootScanPending = true;
+				return new Set([directory]);
+			}
 			directory = next;
 		}
-		this.watch(this.root, (name) => /^[a-f0-9-]{36}$/.test(name));
+		// The caller scans immediately, but FSEvents may still be attaching. Allow a full
+		// recovery interval after switching watches, even if the ancestor tick was about to fire.
+		const installed = this.watch(this.root, (name) => /^[a-f0-9-]{36}$/.test(name));
+		if (installed && this.rootScanPending) this.recovery?.refresh();
 		return new Set([parent, this.root]);
 	}
 
@@ -60,10 +67,6 @@ export class BackgroundCommandWatch {
 		for (const path of this.unavailable) {
 			if (!paths.has(path)) this.unavailable.delete(path);
 		}
-		// An ancestor watch can miss storage creation and never see the jobs below it. Reconcile
-		// scans immediately after installing the root watch, but on macOS FSEvents may still be
-		// attaching. Keep one more recovery pass across that handoff.
-		if (!paths.has(this.root) && this.watchers.size > 0) this.rootScanPending = true;
 		if (outstanding || this.unavailable.size > 0 || this.rootScanPending) {
 			this.recovery ??= setInterval(() => {
 				if (this.watchers.has(this.root)) this.rootScanPending = false;

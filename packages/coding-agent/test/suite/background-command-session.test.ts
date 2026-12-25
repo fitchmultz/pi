@@ -286,12 +286,16 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 			expect(watch).toHaveBeenCalledWith(sessions, expect.any(Function));
 			expect(existsSync(dirname(root))).toBe(false);
 			if (missed === "new root") {
-				// Two synchronous sleep probes switch to the root and scan it again before FSEvents attaches.
+				// Two sleep probes switch to the root and scan it again just before the ancestor timer is due.
+				await vi.advanceTimersByTimeAsync(4999);
 				mkdirSync(root, { recursive: true });
 				const bus = h.session.resourceLoader.getEventBus!();
 				bus.emit(CHECK_SLEEP_WAKE_EVENT, { sessionId: owner.getSessionId() });
 				bus.emit(CHECK_SLEEP_WAKE_EVENT, { sessionId: owner.getSessionId() });
 				expect(watch).toHaveBeenCalledWith(root, expect.any(Function));
+				// The old deadline must not consume the recovery check while FSEvents is still attaching.
+				await vi.advanceTimersByTimeAsync(1);
+				await new Promise<void>((resolve) => setImmediate(resolve));
 			}
 			h.setResponses([fauxAssistantMessage("External job consumed")]);
 			const command = "printf external";
