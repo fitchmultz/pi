@@ -112,7 +112,17 @@ function extractBody(error: SdkErrorShape): string | undefined {
 
 function pickBodyText(error: SdkErrorShape): string | undefined {
 	if (typeof error.body === "string") return error.body;
-	if (isPlainNonEmptyObject(error.error)) return safeJsonStringify(error.error);
+	if (isPlainNonEmptyObject(error.error)) {
+		const body = safeJsonStringify(error.error);
+		if (body.length <= MAX_PROVIDER_ERROR_BODY_CHARS) return body;
+		// Keep retry signals ahead of a long message, regardless of wire key order.
+		const { type, code } = error.error;
+		return safeJsonStringify({
+			...(typeof type === "string" || typeof type === "number" ? { type } : {}),
+			...(typeof code === "string" || typeof code === "number" ? { code } : {}),
+			...error.error,
+		});
+	}
 	const responseBody = error.$response?.body;
 	if (typeof responseBody === "string") return responseBody;
 	if (isReadableStreamLike(responseBody)) return undefined;
@@ -138,7 +148,7 @@ function isReadableStreamLike(value: unknown): boolean {
  * classes fail the prototype check, while parsed JSON bodies (plain objects
  * by construction) still pass.
  */
-function isPlainNonEmptyObject(value: unknown): boolean {
+function isPlainNonEmptyObject(value: unknown): value is Record<string, unknown> {
 	if (typeof value !== "object" || value === null) return false;
 	const proto = Object.getPrototypeOf(value);
 	if (proto !== Object.prototype && proto !== null) return false;
@@ -146,20 +156,20 @@ function isPlainNonEmptyObject(value: unknown): boolean {
 }
 
 /**
- * Compose a display string from a normalized error. When the message already
- * carries the body (Anthropic / `@google/genai` happy path) or no body/status
- * was extracted, the message is returned unchanged. Otherwise the status and
- * body are surfaced, with an optional provider prefix.
+ * Keep the SDK message when it already carries the body or no body was
+ * extracted. Otherwise surface the body, even for in-stream errors without
+ * an HTTP status, so retry classification can see the error type and code.
  *
  * - no prefix: `"<status>: <body>"`
  * - prefix:    `"<prefix> (<status>): <body>"`
  */
 export function formatProviderError(norm: NormalizedProviderError, prefix?: string): string {
-	if (norm.messageCarriesBody || norm.status === undefined || norm.body === undefined) {
+	if (norm.messageCarriesBody || norm.body === undefined) {
 		return prefix !== undefined && norm.status !== undefined
 			? `${prefix} (${norm.status}): ${norm.message}`
 			: norm.message;
 	}
+	if (norm.status === undefined) return norm.body;
 	return prefix !== undefined ? `${prefix} (${norm.status}): ${norm.body}` : `${norm.status}: ${norm.body}`;
 }
 

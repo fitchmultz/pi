@@ -24,7 +24,7 @@ const NON_RETRYABLE_PROVIDER_LIMIT_ERROR_PATTERN = buildProviderErrorPattern([
 	"insufficient ai gateway credits",
 	"prepayment credits are depleted",
 	"out of budget",
-	"quota exceeded",
+	"quota[ _]exceeded",
 	"billing",
 
 	// Sign in with ChatGPT: the subscription's shared usage limit, which resets

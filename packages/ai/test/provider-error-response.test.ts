@@ -7,6 +7,8 @@ import { stream as streamGoogle } from "../src/api/google-generative-ai.ts";
 import { stream as streamCompletions } from "../src/api/openai-completions.ts";
 import { stream as streamResponses } from "../src/api/openai-responses.ts";
 import type { Api, AssistantMessageEventStream, Model, ProviderResponse, StreamOptions } from "../src/types.ts";
+import { MAX_PROVIDER_ERROR_BODY_CHARS } from "../src/utils/error-body.ts";
+import { isRetryableAssistantError } from "../src/utils/retry.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
 
 const context = normalizeContext({ messages: [{ role: "user", content: "hi", timestamp: 0 }] });
@@ -79,6 +81,33 @@ const adapters: { api: Api; stream: StreamFn; headers: boolean }[] = [
 ];
 
 describe("provider error responses", () => {
+	const longMessage = "x".repeat(MAX_PROVIDER_ERROR_BODY_CHARS + 100);
+	const type = "server_error";
+	it.each([
+		{
+			error: { message: "The inference engine restarted. Retry the request.", type, code: "runtime_unavailable" },
+			retryable: true,
+		},
+		{ error: { message: "The inference engine is recovering.", type, code: "engine_recovering" }, retryable: true },
+		{ error: { message: "Account limit reached.", type, code: "insufficient_quota" }, retryable: false },
+		{ error: { message: "Account limit reached.", type, code: "quota_exceeded" }, retryable: false },
+		{ error: { message: longMessage, type, code: "runtime_unavailable" }, retryable: true },
+		{ error: { type, message: longMessage, code: "quota_exceeded" }, retryable: false },
+	])("keeps streamed OpenAI error $error.code for retry classification (%#)", async ({ error, retryable }) => {
+		const result = await streamCompletions(testModel("openai-completions", "https://example.invalid/v1"), context, {
+			apiKey: "test-key",
+			fetch: async () =>
+				new Response(`data: ${JSON.stringify({ error })}\n\n`, {
+					headers: { "content-type": "text/event-stream" },
+				}),
+		}).result();
+
+		expect(result.stopReason).toBe("error");
+		expect(isRetryableAssistantError(result)).toBe(retryable);
+		expect(result.errorMessage).toContain(error.code);
+		expect(result.errorMessage).toContain(error.message === longMessage ? "[truncated" : error.message);
+	});
+
 	for (const adapter of adapters) {
 		it(`${adapter.api} reports each failed attempt to onResponse`, async () => {
 			const { baseUrl, requests } = await startRateLimitServer();

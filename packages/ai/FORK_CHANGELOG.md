@@ -48,6 +48,7 @@
 
 ### Fixed
 
+- OpenAI-compatible streams now preserve error types and codes when the SDK reports a failure without an HTTP status. Retry classification recognizes transient server errors and skips exhausted quotas.
 - Google Interactions now skips expired upload chains and lets the [Pi runtime](../coding-agent/docs/providers.md#google-gemini) rebuild a request once when Google rejects a managed file before generation starts.
 - Fixed OpenAI Responses WebSocket steering when `toolChoice` is `"none"`, closed idle WebSockets on `cacheRetention: "none"` turns, scoped Gemini `cacheRetention: "none"` and `skip_thought_signature_validator` injection to Gemini Developer API endpoints, normalized `models/` prefixes consistently across Google model capability checks, and removed `JSON.stringify` key-order sensitivity from tool declaration comparisons.
 - Cache warming now skips uncapped Responses requests, including Sign in with ChatGPT, and persistent requests whose clock and reasoning settings cannot be replayed.
