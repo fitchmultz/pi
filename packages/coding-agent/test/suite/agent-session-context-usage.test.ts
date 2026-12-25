@@ -5,9 +5,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ExtensionAPI } from "../../src/core/extensions/types.ts";
 import { createHarness, type Harness } from "./harness.ts";
 
-function assistant(tokens: number, stopReason: AssistantMessage["stopReason"] = "stop"): AssistantMessage {
+function assistant(h: Harness, tokens: number, stopReason: AssistantMessage["stopReason"] = "stop"): AssistantMessage {
 	const message = fauxAssistantMessage("reply", { stopReason, timestamp: 1 });
-	return { ...message, usage: { ...message.usage, input: tokens, totalTokens: tokens } };
+	const { api, provider, id } = h.getModel();
+	return { ...message, api, provider, model: id, usage: { ...message.usage, input: tokens, totalTokens: tokens } };
 }
 
 function user(content: string) {
@@ -19,6 +20,15 @@ describe("AgentSession context usage", () => {
 	afterEach(() => {
 		vi.restoreAllMocks();
 		for (const harness of harnesses.splice(0)) harness.cleanup();
+	});
+
+	it.each(["provider", "api", "model"] as const)("reprices the whole projection after a %s switch", async (field) => {
+		const h = await createHarness();
+		harnesses.push(h);
+		h.sessionManager.appendMessage(assistant(h, 1000));
+		h.sessionManager.appendMessage({ ...assistant(h, 2000), [field]: "other" });
+		// Neither the mismatched receipt nor the earlier matching one represents this replay.
+		expect(h.session.getContextUsage()?.tokens).toBe(4);
 	});
 
 	it("does not rescan archived ancestry on repeated reads and isolates returned scalars", async () => {
@@ -36,7 +46,7 @@ describe("AgentSession context usage", () => {
 		];
 		for (const tokens of [null, 1100, 0]) {
 			if (tokens === 1100) {
-				manager.appendMessage(assistant(1001));
+				manager.appendMessage(assistant(h, 1001));
 				for (let i = 0; i < 99; i++) manager.appendMessage(user("x"));
 			} else if (tokens === 0) {
 				manager.resetLeaf();
@@ -62,10 +72,10 @@ describe("AgentSession context usage", () => {
 		harnesses.push(h);
 		const { session, sessionManager: manager } = h;
 		const oldUser = manager.appendMessage(user("old input"));
-		manager.appendMessage(assistant(1001));
+		manager.appendMessage(assistant(h, 1001));
 		expect(session.getContextUsage()?.tokens).toBe(1001);
 		const keptUser = manager.appendMessage(user("abcdefghijklmnopqrst"));
-		manager.appendMessage(assistant(195_000));
+		manager.appendMessage(assistant(h, 195_000));
 		const boundary = manager.appendCompaction("handoff", retain ? keptUser : null, 195_000);
 		expect(session.getContextUsage()).toEqual({ tokens: null, contextWindow: 128_000, percent: null });
 		for (const [tokens, reason] of [
@@ -73,10 +83,10 @@ describe("AgentSession context usage", () => {
 			[99_999, "aborted"],
 			[0, "stop"],
 		] as const) {
-			manager.appendMessage(assistant(tokens, reason));
+			manager.appendMessage(assistant(h, tokens, reason));
 			expect(session.getContextUsage()?.tokens).toBeNull();
 		}
-		const successful = manager.appendMessage(assistant(2007));
+		const successful = manager.appendMessage(assistant(h, 2007));
 		expect(session.getContextUsage()?.tokens).toBe(2007);
 		const trailing = manager.appendMessage(user("abcdefghijklmnopqrst"));
 		expect(session.getContextUsage()?.tokens).toBe(2012);
@@ -97,7 +107,7 @@ describe("AgentSession context usage", () => {
 		expect(session.getContextUsage()?.tokens).toBe(retain ? 18 : 11);
 		manager.appendContextEdit(successful, null);
 		expect(session.getContextUsage()?.tokens).toBeNull();
-		manager.appendMessage(assistant(900));
+		manager.appendMessage(assistant(h, 900));
 		expect(session.getContextUsage()?.tokens).toBe(900);
 	});
 
@@ -112,7 +122,7 @@ describe("AgentSession context usage", () => {
 		});
 		harnesses.push(h);
 		const { session, sessionManager: manager } = h;
-		manager.appendMessage(assistant(1001));
+		manager.appendMessage(assistant(h, 1001));
 		const leaf = manager.getLeafEntry();
 		expect(session.getContextUsage()?.contextWindow).toBe(128_000);
 		for (const contextWindow of [2000, 0, 4000]) {
@@ -140,13 +150,16 @@ describe("AgentSession context usage", () => {
 		const h = await createHarness();
 		harnesses.push(h);
 		const { session, sessionManager: manager } = h;
-		manager.appendMessage(assistant(101));
+		manager.appendMessage(assistant(h, 101));
 		const header = manager.getHeader()!;
 		const leaf = manager.getLeafEntry()!;
 		expect(session.getContextUsage()?.tokens).toBe(101);
 		const path = join(h.tempDir, "reload.jsonl");
 		for (const tokens of [407, 809]) {
-			writeFileSync(path, `${JSON.stringify(header)}\n${JSON.stringify({ ...leaf, message: assistant(tokens) })}\n`);
+			writeFileSync(
+				path,
+				`${JSON.stringify(header)}\n${JSON.stringify({ ...leaf, message: assistant(h, tokens) })}\n`,
+			);
 			manager.setSessionFile(path);
 			expect(manager.getSessionId()).toBe(header.id);
 			expect(manager.getLeafId()).toBe(leaf.id);

@@ -131,7 +131,7 @@ describe("native audio reads", () => {
 		writeFileSync(path, bytes);
 		const result = await createReadTool(cwd).execute("read", { path, limit: 1 });
 		const note = "Read audio file [audio/wav]";
-		const audio = { type: "audio", mimeType: "audio/wav", data: bytes.toString("base64") };
+		const audio = { type: "audio", mimeType: "audio/wav", data: bytes.toString("base64"), durationSec: 20 };
 		expect(result.content.map((part) => part.type)).toEqual(["text", "audio"]);
 		expect(result.content).toEqual([{ type: "text", text: note }, audio]);
 		expect(result.structuredContent).toEqual({ ...audio, note });
@@ -156,7 +156,12 @@ describe("native audio reads", () => {
 		};
 		for (const operations of [ops, stream]) {
 			const result = await createReadTool(cwd, { operations }).execute("read", { path: "audio" });
-			expect(result.content[1]).toEqual({ type: "audio", mimeType: "audio/wav", data: bytes.toString("base64") });
+			expect(result.content[1]).toEqual({
+				type: "audio",
+				mimeType: "audio/wav",
+				data: bytes.toString("base64"),
+				durationSec: 65536 / 16000,
+			});
 		}
 	});
 

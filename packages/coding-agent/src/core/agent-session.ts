@@ -75,6 +75,7 @@ import {
 	streamSimple,
 	supportsPersistentMode,
 } from "@earendil-works/pi-ai/compat";
+import { matchesModel } from "@earendil-works/pi-ai/utils/transform-messages";
 import { isMcpInputSchemaDeclarable } from "@earendil-works/pi-mcp";
 import { setTimeout as sleep } from "timers/promises";
 import {
@@ -106,6 +107,7 @@ import {
 	estimateProjectedContextTokens,
 	estimateTokens,
 	generateBranchSummary,
+	pendingMediaTurn,
 	prepareCompaction,
 	shouldCompact,
 } from "./compaction/index.ts";
@@ -554,10 +556,14 @@ function withProviderSummaryUsage(
 	return usage ? combineUsage(usage, providerSummary.usage) : providerSummary.usage;
 }
 
-function estimateMessagesTokens(messages: AgentMessage[], hiddenDeclarations?: ReadonlySet<string>): number {
+function estimateMessagesTokens(
+	messages: AgentMessage[],
+	hiddenDeclarations?: ReadonlySet<string>,
+	model?: Model<Api>,
+): number {
 	let tokens = 0;
 	for (const message of messages) {
-		tokens += estimateTokens(message, hiddenDeclarations);
+		tokens += estimateTokens(message, hiddenDeclarations, model);
 	}
 	return tokens;
 }
@@ -1867,6 +1873,7 @@ export class AgentSession {
 				projection,
 				this.sessionManager.getBranch({ images: "defer" }),
 				this._hiddenDeclarations,
+				model,
 			).tokens,
 			model.contextWindow,
 			this.settingsManager.getCompactionSettings(this.model),
@@ -1875,9 +1882,14 @@ export class AgentSession {
 
 	private async _compactBeforeNextAssistantResponse(context: AgentContext): Promise<AgentContext> {
 		const projection = this.sessionManager.buildSessionProjection();
-		// A virtual selection is checked in prepareRequest, against the model the request is routed to.
+		// Check attachments after scoped instructions, steering and routing have settled in prepareRequest.
 		const model = this.model;
-		if (!model || isVirtualModel(model) || !this._exceedsCompactionThreshold(model, projection)) {
+		if (
+			!model ||
+			isVirtualModel(model) ||
+			pendingMediaTurn(projection, model, this._hiddenDeclarations) ||
+			!this._exceedsCompactionThreshold(model, projection)
+		) {
 			return { ...context, messages: projection.messages };
 		}
 		await this._runAutoCompaction("threshold", false);
@@ -1936,7 +1948,35 @@ export class AgentSession {
 			let { previous, context, projection } = await prepare();
 			const model = previous?.model ?? this.agent.state.model;
 			const thinkingLevel = previous?.thinkingLevel ?? this.agent.state.thinkingLevel;
-			if (!isVirtualModel(model)) return { ...previous, context, model, thinkingLevel };
+			const preflight = async (target: Model<Api>) => {
+				if (target.contextWindow <= 0) return;
+				const pending = pendingMediaTurn(projection, target, this._hiddenDeclarations);
+				if (!pending && !isVirtualModel(model)) {
+					// A text follow-up can replay media sampled cheaply by the previous model.
+					const last = projection.messages.findLast((message) => message.role === "assistant");
+					if (!last || matchesModel(last, target)) return;
+				}
+				const tooLarge =
+					"Pending media and instructions exceed the fresh context window. Switch to a larger-context model or use /tree to retry with a shorter clip, lower fps or lower resolution.";
+				if (pending && pending.knownTokens > target.contextWindow) throw new Error(tooLarge);
+				if (!this._exceedsCompactionThreshold(target, projection)) return;
+				await this._runAutoCompaction("threshold", false, target);
+				({ previous, context, projection } = await prepare());
+				if (pending) {
+					const projected = estimateProjectedContextTokens(
+						projection,
+						this.sessionManager.getBranch({ images: "defer" }),
+						this._hiddenDeclarations,
+						target,
+					).tokens;
+					const variableTokens = pending.tokens - pending.knownTokens;
+					if (projected - variableTokens > target.contextWindow) throw new Error(tooLarge);
+				}
+			};
+			if (!isVirtualModel(model)) {
+				await preflight(model);
+				return { ...previous, context, model, thinkingLevel };
+			}
 
 			// The selection stays in agent state; only this request uses the routed model. A routing
 			// failure rejects, which ends the run with an error response. Only messages the user wrote
@@ -1964,10 +2004,7 @@ export class AgentSession {
 			}
 			// The route stands: the router already decided this request. The state entry does not change
 			// the projection.
-			if (this._exceedsCompactionThreshold(route.model, projection)) {
-				await this._runAutoCompaction("threshold", false);
-				({ previous, context } = await prepare());
-			}
+			await preflight(route.model);
 			context = this._projectRoutedModelPrompt(context, model, route.model);
 			return { ...previous, context, model: route.model, thinkingLevel: route.thinkingLevel };
 		};
@@ -2200,6 +2237,7 @@ export class AgentSession {
 						manager.buildSessionProjection(),
 						manager.getBranch({ images: "defer" }),
 						this._hiddenDeclarations,
+						this.model,
 					).tokens;
 					entryId = manager.appendCompaction(
 						draft.summary,
@@ -5075,7 +5113,7 @@ export class AgentSession {
 	// Compaction
 	// =========================================================================
 
-	private _prepareCompaction(settings: CompactionSettings) {
+	private _prepareCompaction(settings: CompactionSettings, requestModel?: Model<Api>) {
 		// Only extensions need historical media. Token accounting uses branch metadata and the active projection.
 		const branchEntries = this._extensionRunner.hasHandlers("session_before_compact")
 			? this.sessionManager.getBranch()
@@ -5089,6 +5127,8 @@ export class AgentSession {
 					settings,
 					this._hiddenDeclarations,
 					this.sessionManager.buildSessionProjection(),
+					requestModel ?? this.model,
+					requestModel ? "automatic" : "manual",
 				);
 		return { preparation, branchEntries, alreadyCompacted };
 	}
@@ -5257,6 +5297,7 @@ export class AgentSession {
 			const estimatedTokensAfter = estimateMessagesTokens(
 				this.sessionManager.buildSessionProjection().messages,
 				this._hiddenDeclarations,
+				model,
 			);
 
 			await this._emitSessionCompact(compactionId, fromExtension, "manual", false);
@@ -5554,10 +5595,15 @@ export class AgentSession {
 		const hasContextEdits = projection.entries.some((entry) => entry.sourceEntry.type === "context_edit");
 		const directContextTokens = assistantMessage.usage ? calculateContextTokens(assistantMessage.usage) : 0;
 		if (hasContextEdits) {
-			contextTokens = estimateProjectedContextTokens(projection, branch, this._hiddenDeclarations).tokens;
+			contextTokens = estimateProjectedContextTokens(
+				projection,
+				branch,
+				this._hiddenDeclarations,
+				messageModel ?? this.model,
+			).tokens;
 		} else if (assistantMessage.stopReason === "error" || directContextTokens === 0) {
 			const messages = this.agent.state.messages;
-			const estimate = estimateContextTokens(messages, this._hiddenDeclarations);
+			const estimate = estimateContextTokens(messages, this._hiddenDeclarations, messageModel ?? this.model);
 			// An error can be new while the response supplying its usage predates compaction.
 			if (compactionIndex >= 0 && estimate.lastUsageIndex !== null) {
 				const usageId = this._findPersistedMessageEntryId(messages[estimate.lastUsageIndex]);
@@ -5583,7 +5629,11 @@ export class AgentSession {
 	 * @param willRetry Whether to continue the interrupted turn after overflow compaction
 	 * @returns Whether the post-run loop should call `agent.continue()`
 	 */
-	private async _runAutoCompaction(reason: "overflow" | "threshold", willRetry: boolean): Promise<boolean> {
+	private async _runAutoCompaction(
+		reason: "overflow" | "threshold",
+		willRetry: boolean,
+		requestModel?: Model<Api>,
+	): Promise<boolean> {
 		if (this._extensionRunner.isRetiring || this.workingSessionGate.lifecycle.exiting) return false;
 		const model = this.model;
 		const settings = this.settingsManager.getCompactionSettings(model);
@@ -5597,7 +5647,12 @@ export class AgentSession {
 				return false;
 			}
 
-			const { preparation, branchEntries } = this._prepareCompaction(settings);
+			if (!requestModel && isVirtualModel(model)) {
+				const last = this._findLastAssistantMessage();
+				if (last) requestModel = this._modelForMessage(last);
+			}
+			const effectiveModel = requestModel ?? model;
+			const { preparation, branchEntries } = this._prepareCompaction(settings, effectiveModel);
 			if (!preparation) {
 				return false;
 			}
@@ -5663,6 +5718,18 @@ export class AgentSession {
 			}
 			abortController.signal.throwIfAborted();
 
+			if (extensionCompaction) {
+				const projection = this.sessionManager.buildSessionProjection();
+				const pending = pendingMediaTurn(projection, effectiveModel, this._hiddenDeclarations);
+				if (
+					pending &&
+					!projection.entries
+						.slice(0, pending.start + 1)
+						.some(({ sourceEntry }) => sourceEntry.id === firstKeptEntryId)
+				) {
+					throw new Error("Compaction would discard pending media before the model received it.");
+				}
+			}
 			const providerSummary = extensionCompaction?.providerSummary
 				? await this._requestProviderSummary(extensionCompaction.providerSummary, firstKeptEntryId, reason)
 				: undefined;
@@ -5685,6 +5752,7 @@ export class AgentSession {
 			const estimatedTokensAfter = estimateMessagesTokens(
 				this.sessionManager.buildSessionProjection().messages,
 				this._hiddenDeclarations,
+				effectiveModel,
 			);
 
 			await this._emitSessionCompact(compactionId, fromExtension, reason, willRetry);
@@ -7065,7 +7133,7 @@ export class AgentSession {
 
 		const tokens = usageIsUnknown
 			? null
-			: estimateProjectedContextTokens(projection, branch, this._hiddenDeclarations).tokens;
+			: estimateProjectedContextTokens(projection, branch, this._hiddenDeclarations, this.model).tokens;
 		const value: ContextUsage = {
 			tokens,
 			contextWindow,

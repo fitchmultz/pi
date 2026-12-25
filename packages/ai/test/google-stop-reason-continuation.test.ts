@@ -55,6 +55,11 @@ describe("Google CONTINUATION finish reason", () => {
 					],
 					usageMetadata: {
 						promptTokenCount: 1_000,
+						promptTokensDetails: [
+							{ modality: "VIDEO", tokenCount: 800 },
+							{ modality: "TEXT", tokenCount: 200 },
+						],
+						cacheTokensDetails: [{ modality: "VIDEO", tokenCount: 200 }],
 						cachedContentTokenCount: 200,
 						candidatesTokenCount: 0,
 						thoughtsTokenCount: 64_000,
@@ -73,6 +78,7 @@ describe("Google CONTINUATION finish reason", () => {
 					],
 					usageMetadata: {
 						promptTokenCount: 65_000,
+						promptTokensDetails: [{ modality: "TEXT", tokenCount: 65_000 }],
 						cachedContentTokenCount: 64_000,
 						candidatesTokenCount: 5_000,
 						thoughtsTokenCount: 10_000,
@@ -102,6 +108,7 @@ describe("Google CONTINUATION finish reason", () => {
 		// Combined output: 64000 + 15000 = 79000; combined reasoning: 74000; true context: 80000.
 		expect(result.usage).toEqual({
 			input: 800,
+			inputTokensByModality: { video: 800, text: 200 },
 			output: 79_000,
 			cacheRead: 200,
 			cacheWrite: 0,

@@ -374,6 +374,8 @@ describe("Coding Agent Tools", () => {
 				type: "image",
 				data: imageBlock?.data,
 				mimeType: "image/png",
+				width: 1,
+				height: 1,
 				note: getTextOutput(result),
 			});
 		});

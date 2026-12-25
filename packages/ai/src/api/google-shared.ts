@@ -258,7 +258,7 @@ export function streamGoogle(
 			// errors) and prices each hop individually (accurate per-hop cost.tiers and
 			// serviceTier while keeping Hop 1's uncached/cached prompt split for context sizing
 			// and isContextOverflow).
-			let initialPromptUsage: { input: number; cacheRead: number; promptTokens: number } | undefined;
+			let initialPromptUsage: { usage: Usage; promptTokens: number } | undefined;
 			let priorOutputTokens = 0;
 			let priorReasoningTokens = 0;
 			const priorCost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
@@ -427,11 +427,7 @@ export function streamGoogle(
 						const builtUsage = buildHopUsage(api, model, chunk.usageMetadata);
 						hopUsage = builtUsage.usage;
 						if (hopIndex === 0 || !initialPromptUsage) {
-							initialPromptUsage = {
-								input: hopUsage.input,
-								cacheRead: hopUsage.cacheRead,
-								promptTokens: builtUsage.promptTokens,
-							};
+							initialPromptUsage = builtUsage;
 						}
 						if (hopIndex === 0) {
 							output.usage = hopUsage;
@@ -439,10 +435,8 @@ export function streamGoogle(
 							const totalOutput = priorOutputTokens + hopUsage.output;
 							const totalReasoning = priorReasoningTokens + (hopUsage.reasoning ?? 0);
 							output.usage = {
-								input: initialPromptUsage.input,
+								...initialPromptUsage.usage,
 								output: totalOutput,
-								cacheRead: initialPromptUsage.cacheRead,
-								cacheWrite: 0,
 								reasoning: totalReasoning,
 								totalTokens: initialPromptUsage.promptTokens + totalOutput,
 								cost: {
@@ -575,6 +569,32 @@ export function applyGoogleServiceTierPricing(model: Model<GoogleChatApi>, usage
 	usage.cost.total = usage.cost.input + usage.cost.output + usage.cost.cacheRead + usage.cost.cacheWrite;
 }
 
+/** Both Gemini APIs report prompt totals including cache. Cache details are a subset, not more input. */
+export function googlePromptModalities(
+	details: readonly { modality?: string; tokens?: number; tokenCount?: number }[] | undefined,
+	promptTokens: number,
+): Pick<Usage, "inputTokensByModality"> {
+	if (!details?.length) return {};
+	const counts: NonNullable<Usage["inputTokensByModality"]> = {};
+	let total = 0;
+	for (const detail of details) {
+		const modality = detail.modality?.toLowerCase();
+		const tokens = detail.tokens ?? detail.tokenCount;
+		if (tokens === undefined || !Number.isFinite(tokens) || tokens < 0) continue;
+		switch (modality) {
+			case "text":
+			case "image":
+			case "document":
+			case "video":
+			case "audio":
+				counts[modality] = (counts[modality] ?? 0) + tokens;
+				total += tokens;
+		}
+	}
+	// A deferred Interactions response may report all re-prefills rather than its first prompt.
+	return total > 0 && total <= promptTokens ? { inputTokensByModality: counts } : {};
+}
+
 function buildHopUsage(
 	api: GoogleApiType,
 	model: Model<GoogleApiType>,
@@ -585,6 +605,7 @@ function buildHopUsage(
 	const thoughts = usageMetadata.thoughtsTokenCount || 0;
 	const usage: Usage = {
 		input: Math.max(0, promptTokens - cacheRead),
+		...googlePromptModalities(usageMetadata.promptTokensDetails, promptTokens),
 		output: (usageMetadata.candidatesTokenCount || 0) + thoughts,
 		cacheRead,
 		// GenerateContent reports cache reads, not how much of the remaining input was written.

@@ -192,6 +192,30 @@ export function matchesModel(
 
 type DocumentMessage = { index: number; message: UserMessage | ToolResultMessage; content: InputContent[] };
 
+/** Remove local estimates but keep provider options such as video.options.resolution. */
+function gatewayBlock(block: InputContent): InputContent {
+	switch (block.type) {
+		case "image": {
+			if (block.width === undefined && block.height === undefined && block.resolution === undefined) return block;
+			const { type, mimeType, data } = block;
+			return { type, mimeType, data };
+		}
+		case "audio":
+		case "video": {
+			if (block.durationSec === undefined) return block;
+			const { durationSec: _, ...wire } = block;
+			return wire;
+		}
+		case "document": {
+			if (block.pageCount === undefined && block.resolution === undefined) return block;
+			const { pageCount: _pages, resolution: _resolution, ...wire } = block;
+			return wire;
+		}
+		case "text":
+			return block;
+	}
+}
+
 function projectInput(messages: Message[], model: Model<Api>, media: "gateway" | "all"): Message[] {
 	const omitAudio = !model.input.includes("audio");
 	const omitVideo = !model.input.includes("video");
@@ -202,6 +226,16 @@ function projectInput(messages: Message[], model: Model<Api>, media: "gateway" |
 	for (const [index, original] of messages.entries()) {
 		let msg = original;
 		// Pi gateways send whole messages rather than projecting provider-native content blocks.
+		if (
+			media === "gateway" &&
+			(msg.role === "assistant" || msg.role === "toolResult") &&
+			msg.usage?.inputTokensByModality !== undefined
+		) {
+			const { inputTokensByModality: _, ...usage } = msg.usage;
+			msg = { ...msg, usage };
+			result ??= messages.slice();
+			result[index] = msg;
+		}
 		if (media === "gateway" && msg.role === "assistant" && msg.streamTiming !== undefined) {
 			const { streamTiming: _, ...message } = msg;
 			result ??= messages.slice();
@@ -238,12 +272,22 @@ function projectInput(messages: Message[], model: Model<Api>, media: "gateway" |
 		let video = false;
 		let images = false;
 		let documents = false;
-		for (const block of content) {
+		let wireContent: InputContent[] | undefined;
+		for (let i = 0; i < content.length; i++) {
+			const block = content[i];
 			if (block.type === "audio") audio = true;
 			else if (block.type === "video") video = true;
 			else if (block.type === "image") images = true;
 			else if (block.type === "document") documents = true;
+			if (media === "gateway" && block.type !== "text") {
+				const wire = gatewayBlock(block);
+				if (wire !== block) {
+					wireContent ??= content.slice();
+					wireContent[i] = wire;
+				}
+			}
 		}
+		content = wireContent ?? content;
 		if (audio) content = omitAudio ? withoutAudio(content, msg.role) : projectAudio(content, model.api);
 		if (video && omitVideo) content = withoutVideo(content, msg.role);
 		else if (video && media === "gateway") {

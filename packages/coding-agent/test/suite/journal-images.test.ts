@@ -140,7 +140,12 @@ it("writes exact bytes once across images, entries, and sessions, while keeping 
 });
 
 it("defers and replays inline and external audio in mixed messages, forks, exports and restarts", async () => {
-	const audio = { type: "audio" as const, mimeType: "audio/wav", data: largeBytes.toString("base64") };
+	const audio = {
+		type: "audio" as const,
+		mimeType: "audio/wav",
+		data: largeBytes.toString("base64"),
+		durationSec: 30,
+	};
 	const inline = { ...audio, data: "YWJj" };
 	const writer = SessionManager.create(dir, dir);
 	const first = writer.appendMessage({ role: "user", timestamp: 1, content: [inline, largeImage, audio] });
@@ -227,7 +232,7 @@ it("stores tiny videos as blobs and restores references and explicit options acr
 	const ref = `${createHash("sha256").update(bytes).digest("hex")}.bin`;
 	const mimeType = "video/mp4";
 	const options = { startSec: 1, endSec: 3, fps: 2 };
-	const inline: VideoContent = { type: "video", mimeType, data, options };
+	const inline: VideoContent = { type: "video", mimeType, data, options, durationSec: 10 };
 	const file: VideoContent = {
 		type: "video",
 		mimeType,
@@ -248,7 +253,7 @@ it("stores tiny videos as blobs and restores references and explicit options acr
 	expect(raw).not.toContain(data);
 	expect(JSON.parse(raw.split("\n")[1]!).message.content).toEqual([
 		file,
-		{ type: "video", mimeType, options, blobRef: ref },
+		{ type: "video", mimeType, options, durationSec: 10, blobRef: ref },
 		uri,
 	]);
 	expect(readdirSync(join(dir, "blobs"))).toEqual([ref]);
@@ -280,7 +285,7 @@ it("stores tiny videos as blobs and restores references and explicit options acr
 it("keeps document names, page selections and order across lazy history, fork, export and restart (PIF-409)", async () => {
 	const bytes = Buffer.from("%PDF-1.7\n%%EOF\n");
 	const ref = `${createHash("sha256").update(bytes).digest("hex")}.bin`;
-	const metadata = { type: "document" as const, mimeType: "application/pdf", filename: "station.pdf" };
+	const metadata = { type: "document" as const, mimeType: "application/pdf", filename: "station.pdf", pageCount: 4 };
 	const inline: DocumentAttachment = {
 		...metadata,
 		data: bytes.toString("base64"),
@@ -654,9 +659,13 @@ it("prepares the same compaction from active media and deferred ancestry as from
 		settings,
 		undefined,
 		manager.buildSessionProjection(),
+		undefined,
+		"manual",
 	);
 	expect(preparation?.turnPrefixMessages).toContainEqual({ role: "user", timestamp: 3, content: [largeImage] });
-	expect(preparation).toStrictEqual(prepareCompaction(manager.getBranch(), settings));
+	expect(preparation).toStrictEqual(
+		prepareCompaction(manager.getBranch(), settings, undefined, undefined, undefined, "manual"),
+	);
 });
 
 it.each([false, true])("hydrates inactive media only for a compaction hook (registered: %s)", async (hook) => {

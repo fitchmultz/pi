@@ -49,6 +49,7 @@
 ### Fixed
 
 - OpenAI Responses [provider summaries](../coding-agent/docs/compaction.md#provider-summary-block) can cover the entire window. Replay and token estimates omit reasoning already covered by the encrypted block. `getProviderSummaryScope(model)` reports the supported scope.
+- Context estimates now account for video sampling, audio duration, document pages and image dimensions. Gemini reports prompt tokens by modality without counting cache reads or continuation prompts twice.
 - OpenAI Responses and Codex now try a fresh [WebSocket](README.md#openai-responses-websockets) when a reused connection drops before the first event. Provider summaries and cache warming use their own socket so the next turn can still send only new input.
 - OpenAI-compatible streams now preserve error types and codes when the SDK reports a failure without an HTTP status. Retry classification recognizes transient server errors and skips exhausted quotas.
 - Google Interactions now skips expired upload chains and lets the [Pi runtime](../coding-agent/docs/providers.md#google-gemini) rebuild a request once when Google rejects a managed file before generation starts.

@@ -129,7 +129,9 @@ export const classify: ClassifierFunction<PiDecisionOptions> = async (model, con
 			model: model.id,
 			context: {
 				state: context.state,
-				...(images.length > 0 ? { images } : {}),
+				...(images.length > 0
+					? { images: images.map(({ type, mimeType, data }) => ({ type, mimeType, data })) }
+					: {}),
 				questions: context.questions,
 			},
 			...(options?.sessionId !== undefined ? { options: { sessionId: options.sessionId } } : {}),

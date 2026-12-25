@@ -2,6 +2,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import { type PiMessagesOptions, stream, streamSimple } from "../src/api/pi-messages.ts";
+import { fauxAssistantMessage } from "../src/providers/faux.ts";
 import type { Api, AssistantMessageEvent, Context, Model, StopReason, VideoContent } from "../src/types.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
 
@@ -95,6 +96,64 @@ const usage = {
 };
 
 describe("pi-messages", () => {
+	it("sends native input options without local estimation hints or usage breakdowns", async () => {
+		const { baseUrl, requests } = await startServer({ events: [{ type: "done", reason: "stop", usage }] });
+		const model = createModel(baseUrl);
+		model.input = ["text", "video", "audio", "image", "document"];
+		const measured = { ...usage, inputTokensByModality: { video: 7 } };
+		const transcript = normalizeContext({
+			messages: [
+				{
+					role: "user",
+					timestamp: 0,
+					content: [
+						{ type: "image", data: "AAAA", mimeType: "image/png", width: 256, height: 128, resolution: "high" },
+						{ type: "audio", data: "AAAA", mimeType: "audio/mpeg", durationSec: 30 },
+						{
+							type: "document",
+							data: "AAAA",
+							filename: "file.pdf",
+							mimeType: "application/pdf",
+							pageCount: 5,
+							resolution: "medium",
+						},
+					],
+				},
+				{ ...fauxAssistantMessage("reply"), usage: measured },
+				{
+					role: "toolResult",
+					toolName: "read",
+					toolCallId: "call",
+					timestamp: 2,
+					isError: false,
+					usage: measured,
+					content: [
+						{
+							type: "video",
+							mimeType: "video/mp4",
+							data: "AAAA",
+							durationSec: 30,
+							options: { resolution: "low" },
+						},
+					],
+				},
+			],
+		});
+		await stream(model, transcript, { apiKey: "test-key" }).result();
+		const body = requests[0].body;
+		expect(body).toHaveProperty("context.messages.0.content", [
+			{ type: "image", data: "AAAA", mimeType: "image/png" },
+			{ type: "audio", data: "AAAA", mimeType: "audio/mpeg" },
+			{ type: "document", data: "AAAA", filename: "file.pdf", mimeType: "application/pdf" },
+		]);
+		expect(body).toHaveProperty("context.messages.1.usage", usage);
+		expect(body).toHaveProperty("context.messages.2.usage", usage);
+		expect(body).toHaveProperty("context.messages.2.content", [
+			{ type: "video", mimeType: "video/mp4", data: "AAAA", options: { resolution: "low" } },
+		]);
+		expect(measured.inputTokensByModality).toEqual({ video: 7 });
+	});
+
 	it("forwards only supported inline videos and never forwards local file references", async () => {
 		const { baseUrl, requests } = await startServer({ events: [{ type: "done", reason: "stop", usage }] });
 		const model = createModel(baseUrl);

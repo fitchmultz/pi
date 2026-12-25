@@ -229,7 +229,7 @@ describe("Google Interactions request projection", () => {
 		const { fetch, bodies } = stub(toolAnswer("first"), answer("second"));
 		const user = prompt([
 			{ type: "text", text: "Look up this image" },
-			{ type: "image", mimeType: "image/png", data: imageData },
+			{ type: "image", mimeType: "image/png", data: imageData, width: 1, height: 1 },
 		]);
 		const first = await send(fetch, [user], { store: false }).result();
 		const result = await send(fetch, [user, first, steer, toolResult(), next], { store: false }).result();
@@ -2518,6 +2518,11 @@ describe("Google Interactions response stream", () => {
 					usage: {
 						initial_input_tokens: 1000,
 						total_input_tokens: 1200,
+						input_tokens_by_modality: [
+							{ modality: "video", tokens: 900 },
+							{ modality: "text", tokens: 100 },
+						],
+						cached_tokens_by_modality: [{ modality: "video", tokens: 900 }],
 						total_cached_tokens: 900,
 						total_output_tokens: 40,
 						total_thought_tokens: 10,
@@ -2536,6 +2541,7 @@ describe("Google Interactions response stream", () => {
 					usage: {
 						total_input_tokens: 1100,
 						total_cached_tokens: 1000,
+						input_tokens_by_modality: [{ modality: "text", tokens: 1100 }],
 						total_output_tokens: 30,
 						total_thought_tokens: 20,
 						total_tool_use_tokens: 25,
@@ -2557,6 +2563,7 @@ describe("Google Interactions response stream", () => {
 			expect(result.usage).toMatchObject({
 				input: 100,
 				cacheRead: 900,
+				inputTokensByModality: { video: 900, text: 100 },
 				output: 100,
 				reasoning: 30,
 				totalTokens: 1225,
