@@ -102,7 +102,7 @@ export function groupedModels(
 		});
 }
 
-/** Fold accents as the server does and treat separators alike: "GPT-5.2" and "GPT 5-2" become "gpt 5 2". */
+/** Fold accents as the server does and treat separators alike: "GPT-6.3" and "GPT 6-3" become "gpt 6 3". */
 function folded(text: string): string {
 	return searchWords(text).join(" ");
 }
@@ -152,7 +152,7 @@ export function rankedModels(groups: readonly ModelGroup[], query: string): read
 
 type SearchWord = { readonly text: string; readonly stem?: string };
 
-/** The version may come first in the model id: "codex52" for "gpt-5.2-codex", or the reverse. */
+/** The version may come first in the model id: "astra63" for "gpt-6.3-astra", or the reverse. */
 function searchTerm(text: string): { word: SearchWord; swapped?: SearchWord } {
 	const forward = /^([a-z]+)([0-9]+)$/.exec(text);
 	const parts = forward ?? /^([0-9]+)([a-z]+)$/.exec(text);
@@ -171,7 +171,7 @@ function scoreOf({ text: word, stem }: SearchWord, text: string): number {
 	if (word.length > text.length) return Infinity;
 	const literal = text.indexOf(word);
 	if (literal === -1) {
-		// For "opus46", try the whole "opus" as well as a greedy match starting at "op" in "Anthropic".
+		// For "opus55", try the whole "opus" as well as a greedy match starting at "op" in "Anthropic".
 		const greedy = scoreFrom(word, text, 0);
 		if (stem === undefined || greedy === Infinity) return greedy;
 		const start = text.indexOf(stem);

@@ -19,7 +19,7 @@ export function listModels(available: readonly ListedModel[], query: string | un
 	return [
 		`${matching.length} models${query === undefined ? "" : ` match ${query}`}, too many to list. By provider:`,
 		...[...counts].map(([provider, count]) => `${provider}: ${count}`),
-		"List them with action models and model set to a provider or parts of a model id, e.g. 'anthropic' or 'sonnet 4'.",
+		"List them with action models and model set to a provider or parts of a model id, e.g. 'google' or 'gemini 4'.",
 	].join("\n");
 }
 

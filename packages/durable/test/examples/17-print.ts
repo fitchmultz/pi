@@ -15,7 +15,7 @@ const context = BACKGROUND_CONTEXT;
 const prompt = process.argv[2] ?? "What is in this directory?";
 
 const models = createModels();
-let model = { provider: "openai", modelId: "gpt-6-sol" };
+let model = { provider: "openai", modelId: "gpt-6.2-sol" };
 if (process.env.OPENAI_API_KEY !== undefined) {
 	models.setProvider(openaiProvider());
 } else {

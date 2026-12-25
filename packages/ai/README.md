@@ -121,7 +121,7 @@ import { obj, opt, str } from '@earendil-works/pi-schema';
 const models = builtinModels();
 
 // Sync lookup against the collection
-const model = models.getModel('openai', 'gpt-4o-mini')!;
+const model = models.getModel('openai', 'gpt-6.2-sol')!;
 
 // Define tools with JSON Schema; pi-schema's builders also type the arguments
 const tools: Tool[] = [{
@@ -301,7 +301,7 @@ const provider = models.getProvider('anthropic');  // one provider
 
 const all = models.getModels();                    // every chat model across providers
 const anthropicModels = models.getModels('anthropic');
-const model = models.getModel('anthropic', 'claude-sonnet-4-5');
+const model = models.getModel('anthropic', 'claude-opus-5-5');
 
 for (const m of anthropicModels) {
   console.log(`${m.id}: ${m.name}`);
@@ -341,10 +341,10 @@ Dynamically listed chat models are typed `Model<Api>`. Narrow with the `hasApi()
 ```typescript
 import { hasApi } from '@earendil-works/pi-ai';
 
-const m = models.getModel('anthropic', 'claude-sonnet-4-5');
+const m = models.getModel('anthropic', 'claude-opus-5-5');
 if (m && hasApi(m, 'anthropic-messages')) {
   // m: Model<'anthropic-messages'> — stream options fully typed
-  models.stream(m, context, { thinkingEnabled: true, thinkingBudgetTokens: 2048 });
+  models.stream(m, context, { thinkingEnabled: true, effort: 'medium' });
 }
 ```
 
@@ -364,7 +364,7 @@ import {
   getBuiltinProviders,
 } from '@earendil-works/pi-ai/providers/all';
 
-const model = getBuiltinModel('openai', 'gpt-4o-mini'); // typed Model<'openai-responses'>
+const model = getBuiltinModel('openai', 'gpt-6.2-sol'); // typed Model<'openai-responses'>
 const radius = getBuiltinModel('radius', 'deepseek-v4.1-flash');   // typed Model<'pi-messages'>
 const flux = getBuiltinImageModel('openrouter', 'black-forest-labs/flux.2-pro');
 const jev = getBuiltinClassifierModel('typesafe', 'jev-latest');
@@ -383,7 +383,7 @@ Providers may have dynamic model lists (a llama.cpp server, a live OpenRouter li
 // getModels() returns the last-known list (empty before the first refresh)
 await models.refresh({ providers: ['llamacpp'] }); // refresh one provider
 await models.refresh();                            // refresh all providers concurrently, best-effort
-const fresh = models.getModel('llamacpp', 'qwen3-30b');
+const fresh = models.getModel('llamacpp', 'qwen4-35b-a3b');
 ```
 
 Static built-in providers are no-ops for `refresh()`. Radius is both static and dynamic: it ships the public `radius.pi.dev` catalog for synchronous API lookup, then overlays cached and freshly fetched `/v1/config` models when refreshed with configured auth. See [createProvider()](#createprovider) for building a dynamic provider.
@@ -790,7 +790,7 @@ Models with vision capabilities can process images. You can check if a model sup
 ```typescript
 import { readFileSync } from 'fs';
 
-const model = models.getModel('openai', 'gpt-4o-mini')!;
+const model = models.getModel('openai', 'gpt-6.2-sol')!;
 
 // Check if model supports images
 if (model.input.includes('image')) {
@@ -830,7 +830,7 @@ import { builtinModels } from '@earendil-works/pi-ai/providers/all';
 
 const models = builtinModels();
 
-const model = models.getModelOfType('image', 'openrouter', 'google/gemini-2.5-flash-image')!;
+const model = models.getModelOfType('image', 'openrouter', 'google/gemini-nano-banana-2.1')!;
 
 // Auth resolves through the provider (OPENROUTER_API_KEY here); explicit apiKey wins
 const result = await models.generateImages(model, {
@@ -890,7 +890,7 @@ The old global API (`getImageModel()` / `getImageModels()` / `getImageProviders(
 ```typescript
 import { getImageModel, generateImages } from '@earendil-works/pi-ai/compat';
 
-const model = getImageModel('openrouter', 'google/gemini-2.5-flash-image');
+const model = getImageModel('openrouter', 'google/gemini-nano-banana-2.1');
 const result = await generateImages(model, {
   input: [{ type: 'text', text: 'Generate a red circle on a plain white background.' }]
 }, {
@@ -936,8 +936,8 @@ const gateway = createProvider({
   models: [
     {
       type: 'image',
-      id: 'gemini-2.5-flash-image',
-      name: 'Gemini 2.5 Flash Image',
+      id: 'gemini-nano-banana-2.1',
+      name: 'Gemini Nano Banana 2.1',
       api: 'pi-image',
       provider: 'my-gateway',
       baseUrl: 'https://gateway.example/v1',
@@ -1093,8 +1093,8 @@ const provider = createProvider({
   auth: { apiKey: { name: 'llama.cpp', resolve: async () => ({ auth: {} }) } },
   models: [{
     type: 'classifier',
-    id: 'qwen3-4b',
-    name: 'Qwen3 4B',
+    id: 'qwen4-35b-a3b',
+    name: 'Qwen4 35B A3B',
     api: 'llama-cpp-classify',
     provider: 'local-llama',
     baseUrl: 'http://127.0.0.1:9931',
@@ -1129,9 +1129,9 @@ Many models support thinking/reasoning capabilities where they can show their in
 
 ```typescript
 // Many models across providers support thinking/reasoning
-const model = models.getModel('anthropic', 'claude-sonnet-4-5')!;
-// or models.getModel('openai', 'gpt-5-mini');
-// or models.getModel('google', 'gemini-2.5-flash');
+const model = models.getModel('anthropic', 'claude-opus-5-5')!;
+// or models.getModel('openai', 'gpt-6.2-sol');
+// or models.getModel('google', 'gemini-4-neon');
 // or models.getModel('xai', 'grok-4.7');
 
 // Check if model supports reasoning
@@ -1156,7 +1156,7 @@ for (const block of response.content) {
 }
 ```
 
-`xhigh` and `max` are model-specific, opt-in levels. Use `getSupportedThinkingLevels(model)` to determine whether a concrete model exposes either level; models such as GPT-5.6 can expose both.
+`xhigh` and `max` are model-specific, opt-in levels. Use `getSupportedThinkingLevels(model)` to determine whether a concrete model exposes either level; models such as GPT-6.3 Astra can expose both.
 
 ### Provider-Specific Options (stream/complete)
 
@@ -1165,8 +1165,8 @@ for (const block of response.content) {
 ```typescript
 import { hasApi } from '@earendil-works/pi-ai';
 
-// OpenAI Reasoning (o1, o3, gpt-5)
-const openaiModel = models.getModel('openai', 'gpt-5-mini')!;
+// OpenAI Reasoning (GPT-6)
+const openaiModel = models.getModel('openai', 'gpt-6.2-sol')!;
 if (hasApi(openaiModel, 'openai-responses')) {
   await models.complete(openaiModel, context, {
     reasoningEffort: 'medium',
@@ -1175,21 +1175,21 @@ if (hasApi(openaiModel, 'openai-responses')) {
 }
 
 // Anthropic Thinking
-const anthropicModel = models.getModel('anthropic', 'claude-sonnet-4-5')!;
+const anthropicModel = models.getModel('anthropic', 'claude-opus-5-5')!;
 if (hasApi(anthropicModel, 'anthropic-messages')) {
   await models.complete(anthropicModel, context, {
     thinkingEnabled: true,
-    thinkingBudgetTokens: 8192  // Optional token limit
+    effort: 'medium'  // Optional effort level for adaptive thinking models
   });
 }
 
 // Google Gemini Thinking
-const googleModel = models.getModel('google', 'gemini-2.5-flash')!;
+const googleModel = models.getModel('google', 'gemini-4-neon')!;
 if (hasApi(googleModel, 'google-generative-ai')) {
   await models.complete(googleModel, context, {
     thinking: {
       enabled: true,
-      budgetTokens: 8192  // -1 for dynamic, 0 to disable
+      level: 'MEDIUM'  // 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH' | 'XHIGH'
     }
   });
 }
@@ -1393,8 +1393,8 @@ import { createModels, createProvider, envApiKeyAuth, type Model } from '@earend
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy';
 
 const ollamaModel: Model<'openai-completions'> = {
-  id: 'llama-3.1-8b',
-  name: 'Llama 3.1 8B (Ollama)',
+  id: 'qwen4-35b-a3b',
+  name: 'Qwen4 35B A3B (Ollama)',
   api: 'openai-completions',
   provider: 'ollama',
   baseUrl: 'http://localhost:11434/v1',
@@ -1418,7 +1418,7 @@ const ollama = createProvider({
 const models = createModels();
 models.setProvider(ollama);
 
-await models.complete(models.getModel('ollama', 'llama-3.1-8b')!, context);
+await models.complete(models.getModel('ollama', 'qwen4-35b-a3b')!, context);
 ```
 
 For providers with real keys, `envApiKeyAuth(displayName, envVars)` gives the standard behavior (stored credential wins, then the first set env var):
@@ -1739,17 +1739,17 @@ models.setProvider(googleProvider());
 const context: Context = { messages: [] };
 
 // Start with Claude
-const claude = models.getModel('anthropic', 'claude-sonnet-4-5')!;
+const claude = models.getModel('anthropic', 'claude-opus-5-5')!;
 context.messages.push({ role: 'user', content: 'What is 25 * 18?', timestamp: Date.now() });
 context.messages.push(await models.completeSimple(claude, context, { reasoning: 'medium' }));
 
-// Switch to GPT-5 - it sees Claude's answer, but not Claude's thinking
-const gpt5 = models.getModel('openai', 'gpt-5-mini')!;
+// Switch to GPT-6 - it sees Claude's answer, but not Claude's thinking
+const gpt6 = models.getModel('openai', 'gpt-6.2-sol')!;
 context.messages.push({ role: 'user', content: 'Is that calculation correct?', timestamp: Date.now() });
-context.messages.push(await models.complete(gpt5, context));
+context.messages.push(await models.complete(gpt6, context));
 
 // Switch to Gemini
-const gemini = models.getModel('google', 'gemini-2.5-flash')!;
+const gemini = models.getModel('google', 'gemini-4-neon')!;
 context.messages.push({ role: 'user', content: 'What was the original question?', timestamp: Date.now() });
 const geminiResponse = await models.complete(gemini, context);
 ```
@@ -1801,7 +1801,7 @@ const context: Context = {
   ]
 };
 
-const model = models.getModel('openai', 'gpt-4o-mini')!;
+const model = models.getModel('openai', 'gpt-6.2-sol')!;
 const response = await models.complete(model, context);
 context.messages.push(response);
 
@@ -1816,7 +1816,7 @@ const restored: Context = JSON.parse(localStorage.getItem('conversation')!);
 restored.messages.push({ role: 'user', content: 'Tell me more about its type system', timestamp: Date.now() });
 
 // Continue with any model
-const newModel = models.getModel('anthropic', 'claude-3-5-haiku-20241022')!;
+const newModel = models.getModel('anthropic', 'claude-haiku-5-5')!;
 const continuation = await models.complete(newModel, restored);
 ```
 
@@ -1835,7 +1835,7 @@ import { anthropicProvider } from '@earendil-works/pi-ai/providers/anthropic';
 const models = createModels();
 models.setProvider(anthropicProvider());
 
-const model = models.getModel('anthropic', 'claude-3-5-haiku-20241022')!;
+const model = models.getModel('anthropic', 'claude-haiku-5-5')!;
 const response = await models.complete(model, {
   messages: [{ role: 'user', content: 'Hello!', timestamp: Date.now() }]
 }, {
@@ -1943,7 +1943,7 @@ Several providers support OAuth authentication instead of static API keys:
 
 - **Anthropic** (Claude Pro/Max subscription)
 - **OpenAI** (Sign in with ChatGPT: uses the ChatGPT subscription with the OpenAI API)
-- **OpenAI Codex** (ChatGPT Plus/Pro subscription, access to GPT-5.x Codex models)
+- **OpenAI Codex** (ChatGPT Plus/Pro subscription, access to GPT-6.x models)
 - **GitHub Copilot** (Copilot subscription)
 - **OpenRouter** (OAuth PKCE that mints a user-controlled API key)
 - **Google AI Ultra plan** (needs your app's own Google client, see below)
@@ -1978,7 +1978,7 @@ await models.login('anthropic', 'oauth', {
 });
 
 // From here on, requests resolve and refresh the token automatically
-const model = models.getModel('anthropic', 'claude-sonnet-4-5')!;
+const model = models.getModel('anthropic', 'claude-opus-5-5')!;
 await models.complete(model, context);
 
 // Logout
@@ -2056,7 +2056,7 @@ Provider notes:
 
 **OpenAI Codex**: Superseded by Sign in with ChatGPT on the OpenAI provider. Requires a ChatGPT Plus or Pro subscription. The library automatically handles session-based prompt caching when `sessionId` is provided unless `cacheRetention` is `"none"`. See [OpenAI Responses WebSockets](#openai-responses-websockets) for transport options. Both subscription routes use ordinary queued steering.
 
-**Azure OpenAI (Responses)**: Uses the Responses API only. Set `AZURE_OPENAI_API_KEY` and either `AZURE_OPENAI_BASE_URL` or `AZURE_OPENAI_RESOURCE_NAME`. `AZURE_OPENAI_BASE_URL` supports both `https://<resource>.openai.azure.com` and `https://<resource>.cognitiveservices.azure.com`; root endpoints are normalized to `.../openai/v1` automatically. Use `AZURE_OPENAI_API_VERSION` (defaults to `v1`) to override the API version if needed. Deployment names are treated as model IDs by default, override with `azureDeploymentName` or `AZURE_OPENAI_DEPLOYMENT_NAME_MAP` using comma-separated `model-id=deployment` pairs (for example `gpt-4o-mini=my-deployment,gpt-4o=prod`). Legacy deployment-based URLs are intentionally unsupported.
+**Azure OpenAI (Responses)**: Uses the Responses API only. Set `AZURE_OPENAI_API_KEY` and either `AZURE_OPENAI_BASE_URL` or `AZURE_OPENAI_RESOURCE_NAME`. `AZURE_OPENAI_BASE_URL` supports both `https://<resource>.openai.azure.com` and `https://<resource>.cognitiveservices.azure.com`; root endpoints are normalized to `.../openai/v1` automatically. Use `AZURE_OPENAI_API_VERSION` (defaults to `v1`) to override the API version if needed. Deployment names are treated as model IDs by default, override with `azureDeploymentName` or `AZURE_OPENAI_DEPLOYMENT_NAME_MAP` using comma-separated `model-id=deployment` pairs (for example `gpt-6.2-sol=my-deployment,gpt-6.3-astra=prod`). Legacy deployment-based URLs are intentionally unsupported.
 
 **GitHub Copilot**: If you get "The requested model is not supported" error, enable the model manually in VS Code: open Copilot Chat, click the model selector, select the model (warning icon), and click "Enable".
 
@@ -2076,7 +2076,7 @@ Compat is a strict superset of the root entrypoint, so a file can switch its imp
 
 | Old | New |
 |-----|-----|
-| `getModel('openai', 'gpt-4o-mini')` | `models.getModel('openai', 'gpt-4o-mini')` or `getBuiltinModel()` from `providers/all` |
+| `getModel('openai', 'gpt-6.2-sol')` | `models.getModel('openai', 'gpt-6.2-sol')` or `getBuiltinModel()` from `providers/all` |
 | `getModels('anthropic')` / `getProviders()` | `models.getModels('anthropic')` / `models.getProviders()` or `getBuiltin*` |
 | `stream(model, ctx, opts)` (env-key injection) | `models.stream(model, ctx, opts)` (provider auth resolution) |
 | `registerApiProvider({ api, stream, streamSimple })` | `createProvider({ id, auth, models, api })` + `models.setProvider()` |

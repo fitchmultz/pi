@@ -35,7 +35,7 @@ if (process.env.OPENAI_API_KEY === undefined) {
 	);
 	const harness = await Harness.open(new MemoryStorage(), { models, registry }, context);
 	const root = await harness.root(context, {
-		agent: { model: { provider: "openai", modelId: "gpt-6-sol" }, thinkingLevel: "high" },
+		agent: { model: { provider: "openai", modelId: "gpt-6.2-sol" }, thinkingLevel: "high" },
 	});
 	const liveWatch = (await harness.watchDoc(LiveDoc, root.id, context))!;
 	// Print only what each committed partial adds to the text printed so far.

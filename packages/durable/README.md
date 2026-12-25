@@ -57,7 +57,7 @@ const models = createModels();
 models.setProvider(openaiProvider()); // reads OPENAI_API_KEY
 
 const harness = await Harness.open(new MemoryStorage(), { models, registry: createRegistry() }, context);
-const root = await harness.root(context, { agent: { model: { provider: "openai", modelId: "gpt-6-sol" } } });
+const root = await harness.root(context, { agent: { model: { provider: "openai", modelId: "gpt-6.2-sol" } } });
 
 const submission = await root.submit({ type: "input", content: "What is the capital of France?" }, context);
 const settled = await submission.wait(context);
@@ -495,7 +495,7 @@ Each conversation stores what it runs with in its `pi.agent` document. `configur
 ```typescript
 await root.configure(
 	{
-		model: { provider: "openai", modelId: "gpt-6-sol" },
+		model: { provider: "openai", modelId: "gpt-6.2-sol" },
 		thinkingLevel: "high",
 		extensions: { remove: [Coding] }, // edits the host default; an array selects exactly these, in order
 		tools: [readTool, bashTool], // an array enables exactly these; { remove: [...] } drops some
@@ -1066,7 +1066,7 @@ Watches and the view see it at once. Storage gets it with the next commit that r
 Each conversation keeps token and cost totals in `docs["pi.usage"]`: per `provider/model` for model responses, and per tool name for tool results that report usage. Failed and aborted attempts count too. For the whole Session:
 
 ```typescript
-const usage = await harness.usage(context); // { models: { "openai/gpt-6-sol": Usage }, tools: {...} }
+const usage = await harness.usage(context); // { models: { "openai/gpt-6.2-sol": Usage }, tools: {...} }
 ```
 
 A host adds spend that is no entry, such as a prompt cache refresh it sends itself, with `recordUsage(tx, conversationId,
