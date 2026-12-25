@@ -2132,6 +2132,10 @@ export interface ExtensionAPI {
 	 *       id: "claude-opus-5-5",
 	 *       name: "Claude Opus 5.5 (proxy)",
 	 *       reasoning: true,
+	 *       thinkingLevelMap: {
+	 *         off: null, minimal: null, low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "max"
+	 *       },
+	 *       compat: { forceAdaptiveThinking: true, supportsTemperature: false },
 	 *       input: ["text", "image", "document"],
 	 *       cost: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
 	 *       contextWindow: 1000000,
@@ -2244,9 +2248,12 @@ export interface ProviderConfig {
 	ignoreStoredCredentials?: boolean;
 	/** Display name for the provider in UI. */
 	name?: string;
-	/** Base URL for the API endpoint. Required when defining models. */
+	/** Default API base URL. A model may supply its own baseUrl. */
 	baseUrl?: string;
-	/** API key literal, env interpolation ($ENV_VAR or ${ENV_VAR}), or leading !command. Required when defining models (unless oauth provided). */
+	/**
+	 * Optional API key literal, environment interpolation ($NAME or ${NAME}), or leading !command.
+	 * Without it, users can provide credentials through /login.
+	 */
 	apiKey?: string;
 	/** API type. Required at provider or model level when defining models. */
 	api?: Api;

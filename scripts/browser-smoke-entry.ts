@@ -6,7 +6,7 @@ import { obj, str } from "@earendil-works/pi-schema";
 
 // Keep this entry browser-safe. It is bundled by scripts/check-browser-smoke.mjs
 // to catch accidental Node-only runtime imports in browser-facing package exports.
-const model = getModel("google", "gemini-2.5-flash");
+const model = getModel("google", "gemini-4-neon");
 const schema = obj({ prompt: str() });
 const args = validateToolArguments(
 	{ name: "prompt", description: "", parameters: schema },

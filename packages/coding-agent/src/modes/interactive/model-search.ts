@@ -34,9 +34,9 @@ const splitModelLabel = (value: string): string[] =>
 
 /**
  * Returns the model name when it has words the ID does not, e.g. a renamed override like
- * "MiniMax M3 [rasmus@openrouter, parasail]" for "minimax/minimax-m3". Names that only
+ * "Gemini 4 Neon (team proxy)" for "gemini-4-neon". Names that only
  * restate the ID with different casing, separators, or a dropped namespace/version suffix
- * ("Claude Sonnet 4.5 (EU)" for "eu.anthropic.claude-sonnet-4-5-20250929-v1:0") return undefined.
+ * ("Claude Opus 5.5 (Global)" for "global.anthropic.claude-opus-5-5") return undefined.
  */
 export function getDistinctModelName(item: { id: string; name?: string }): string | undefined {
 	const name = item.name?.trim();
@@ -44,14 +44,14 @@ export function getDistinctModelName(item: { id: string; name?: string }): strin
 	const idWords = splitModelLabel(item.id);
 	const idTokens = new Set(idWords);
 	const compactId = idWords.join("");
-	// Single-character words must match a whole ID token: "4" is not covered by "mistral-small-2603".
+	// Single-character words must match a whole ID token: "3" is not covered by "qwen4-35b-a3b".
 	const isCovered = (word: string) => idTokens.has(word) || (word.length > 1 && compactId.includes(word));
 	return splitModelLabel(name).every(isCovered) ? undefined : name;
 }
 
 /**
  * The /model selector search should rank exact provider-prefixed queries before proxy-provider IDs
- * like openrouter/openai/gpt-5, so keep the bare model ID out of the leading position.
+ * like vercel-ai-gateway/zai/glm-5.4, so keep the bare model ID out of the leading position.
  */
 export function getModelSelectorSearchText(item: ModelSearchItem): string {
 	const { id, provider } = item;

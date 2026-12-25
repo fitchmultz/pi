@@ -180,7 +180,10 @@ export function builtinProviders(): Provider[] {
 	];
 }
 
-/** A `Models` collection with every built-in provider registered. */
+/**
+ * A `Models` collection with all built-in providers except `google-ai-ultra`,
+ * which requires your app's own Google OAuth client.
+ */
 export function builtinModels(options?: CreateModelsOptions): MutableModels {
 	const models = createModels(options);
 	for (const provider of builtinProviders()) {

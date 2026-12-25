@@ -571,7 +571,7 @@ export class SettingsSelectorComponent extends ListContainer {
 			{
 				id: "hide-thinking",
 				label: "Hide thinking",
-				description: "Hide thinking blocks in assistant responses",
+				description: "Hide thinking and ask supported providers to omit reasoning summaries from new replies",
 				currentValue: config.hideThinkingBlock ? "true" : "false",
 				values: ["true", "false"],
 			},
@@ -841,7 +841,7 @@ export class SettingsSelectorComponent extends ListContainer {
 		items.splice(supportsImages ? 3 : 1, 0, {
 			id: "auto-resize-images",
 			label: "Auto-resize images",
-			description: "Resize large images to 2000x2000 max for better model compatibility",
+			description: "Resize images to the model's configured limits (default 2000 × 2000 pixels).",
 			currentValue: config.autoResizeImages ? "true" : "false",
 			values: ["true", "false"],
 		});

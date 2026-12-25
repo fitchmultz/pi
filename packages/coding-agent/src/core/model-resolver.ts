@@ -82,7 +82,7 @@ export interface ModelReferenceRequest {
 	provider?: string;
 	/**
 	 * A trailing `:<suffix>` is only considered when the full text matches no model, since ids such as
-	 * OpenRouter's `qwen/qwen3-coder:exacto` contain colons.
+	 * Bedrock's `amazon.nova-2-lite-v1:0` contain colons.
 	 * - `none`: the suffix stays part of the id
 	 * - `strict`: a valid thinking level is parsed; any other suffix stays part of the id
 	 * - `lenient`: like `strict`, but an invalid suffix is dropped with a warning
@@ -229,7 +229,7 @@ function resolveText(
 
 /**
  * `provider/rest` is only a hint: the whole text may also be a model id on another provider, such as
- * gateway id `zai/glm-5` or commandcode id `xiaomi/mimo-v2.6-pro`. The named provider wins when usable,
+ * Vercel AI Gateway's `zai/glm-5.4` or `xiaomi/mimo-v2.6-pro`. The named provider wins when usable,
  * since that is what the syntax usually means; otherwise a sole usable raw match wins, since the named
  * provider could not serve the request. An unusable named match is still preferred over unusable raw
  * matches, so `--api-key` can set up the named provider.
@@ -290,7 +290,7 @@ function selectFuzzy(matches: Model<Api>[], usable: (provider: string) => boolea
 	};
 }
 
-/** Prefer aliases (`claude-sonnet-4-5`) over dated versions (`claude-sonnet-4-5-20250929`), then the latest. */
+/** Prefer the lowest provider rank, then undated aliases over IDs ending in a date, then descending ID order. */
 function bestFuzzyMatch(matches: readonly Model<Api>[]): Model<Api> | undefined {
 	// A provider's rank goes first: "qwen3.8" must not pick llama.cpp's draft model over the preset using it.
 	const lowestRank = Math.min(...matches.map((model) => model.rank ?? 0));
@@ -545,7 +545,7 @@ export function resolveCliModel(options: {
 
 	// Use the thinking level suffix only when --thinking is not explicitly provided; otherwise it
 	// stays part of the custom model id.
-	// e.g. "zai-org/GLM-5.1-FP8:high" → modelId="zai-org/GLM-5.1-FP8", fallbackThinking="high"
+	// e.g. "my-org/custom-chat:high" → modelId="my-org/custom-chat", fallbackThinking="high"
 	const modelId = cliThinking ? target.modelText : target.modelId;
 	const fallbackThinking = cliThinking ? undefined : target.thinkingLevel;
 	const fallbackModel = buildFallbackModel(target.providerModels, modelId);

@@ -47,11 +47,11 @@ const cases = [
 	{
 		name: "keeps ordinary catalog calls, retained compat, and typed payload fixtures",
 		path: mockedSuite,
-		content: `export const catalogModel = getModel("openai", "gpt-4o-mini")!;
+		content: `export const catalogModel = getModel("openai", "gpt-6.3-astra")!;
 export const payloadModel = { ...localOpenAICompletionsModel, id: "fixture", name: "Fixture" };
 
 export function withCompat() {
-	const { compat: compatibility, ...baseModel } = getModel("openai", "gpt-4o-mini")!;
+	const { compat: compatibility, ...baseModel } = getModel("openai", "gpt-6.3-astra")!;
 	return { compatibility, baseModel };
 }
 `,

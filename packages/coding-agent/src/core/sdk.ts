@@ -111,7 +111,10 @@ export interface CreateAgentSessionOptions {
 	/** Canonical model/auth runtime. Defaults to a runtime using agentDir/auth.json and models.json. */
 	modelRuntime?: ModelRuntime;
 
-	/** Model to use. Default: from settings, else first available */
+	/**
+	 * Model to use. Default: restore the branch model, then try the saved default,
+	 * provider recommendations or built-in defaults, then the first available model.
+	 */
 	model?: Model<any>;
 	/** Thinking level. Default: from settings, else 'medium' (clamped to model capabilities) */
 	thinkingLevel?: ThinkingLevel;
@@ -242,30 +245,34 @@ function getDefaultAgentDir(): string {
  *
  * @example
  * ```typescript
+ * import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
+ * import {
+ *   createAgentSession, DefaultResourceLoader, getAgentDir, SessionManager, SettingsManager,
+ * } from "@earendil-works/pi-coding-agent";
+ *
  * // Minimal - uses defaults
  * const { session } = await createAgentSession();
  *
  * // With explicit model
- * import { getModel } from '@earendil-works/pi-ai';
- * const { session } = await createAgentSession({
- *   model: getModel('google', 'gemini-4-neon'),
- *   thinkingLevel: 'high',
+ * const myModel = getBuiltinModel("google", "gemini-4-neon");
+ * const { session: explicitSession } = await createAgentSession({
+ *   model: myModel,
+ *   thinkingLevel: "xhigh",
  * });
  *
  * // Continue previous session
- * const { session, modelFallbackMessage } = await createAgentSession({
- *   continueSession: true,
+ * const { session: resumedSession, modelFallbackMessage } = await createAgentSession({
+ *   sessionManager: SessionManager.continueRecent(process.cwd()),
  * });
  *
  * // Full control
- * const loader = new DefaultResourceLoader({
- *   cwd: process.cwd(),
- *   agentDir: getAgentDir(),
- *   settingsManager: SettingsManager.create(),
- * });
+ * const cwd = process.cwd();
+ * const settingsManager = SettingsManager.create(cwd);
+ * const loader = new DefaultResourceLoader({ cwd, agentDir: getAgentDir(), settingsManager });
  * await loader.reload();
- * const { session } = await createAgentSession({
+ * const { session: customSession } = await createAgentSession({
  *   model: myModel,
+ *   settingsManager,
  *   tools: ["read", "bash"],
  *   resourceLoader: loader,
  *   sessionManager: SessionManager.inMemory(),

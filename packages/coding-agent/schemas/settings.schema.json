@@ -494,7 +494,7 @@
       "properties": {
         "autoResize": {
           "type": "boolean",
-          "description": "Resize images to 2000x2000 maximum for better model compatibility.",
+          "description": "Resize images to the model's configured limits (default 2000 × 2000 pixels).",
           "default": true
         },
         "blockImages": {
