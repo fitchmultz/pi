@@ -102,7 +102,11 @@ This monorepo contains the Pi CLI and its supporting libraries.
 | **[@earendil-works/pi-ai](packages/ai)** | Unified multi-provider LLM API (OpenAI, Anthropic, Google, etc.) |
 | **[@earendil-works/pi-durable](packages/durable)** | Durable conversation, task, and document runtime |
 | **[@earendil-works/pi-agent-core](packages/agent)** | Agent runtime with tool calling and state management |
+| **[@earendil-works/pi-codemode](packages/codemode)** | Sandboxed JavaScript runtime for calling tools |
 | **[@earendil-works/pi-coding-agent](packages/coding-agent)** | Interactive coding agent CLI |
+| **[@earendil-works/pi-env](packages/env)** | Remote execution client and daemon for Pi Durable over SSH |
+| **[@earendil-works/pi-mcp](packages/mcp)** | Standalone Model Context Protocol client |
+| **[@earendil-works/pi-schema](packages/schema)** | JSON Schema validator for drafts 7 and 2020-12 |
 | **[@earendil-works/pi-tui](packages/tui)** | Terminal UI library with differential rendering |
 
 For Slack/chat automation and workflows see [earendil-works/pi-chat](https://github.com/earendil-works/pi-chat).
@@ -111,10 +115,11 @@ For Slack/chat automation and workflows see [earendil-works/pi-chat](https://git
 
 Pi does not include a built-in permission system for restricting filesystem, process, network, or credential access. By default, it runs with the permissions of the user and process that launched it.
 
-If you need stronger boundaries, containerize or sandbox Pi. See [packages/coding-agent/docs/containerization.md](packages/coding-agent/docs/containerization.md) for three patterns:
+If you need stronger boundaries, containerize or sandbox Pi. See [packages/coding-agent/docs/containerization.md](packages/coding-agent/docs/containerization.md) for four patterns:
 
 - **Gondolin extension**: keep `pi` and provider auth on the host while routing built-in tools and `!` commands into a local Linux micro-VM.
 - **Plain Docker**: run the whole `pi` process in a local container for simple isolation.
+- **Docker Sandboxes**: run Pi in a managed sandbox while a proxy keeps provider credentials on the host.
 - **OpenShell**: run the whole `pi` process in a policy-controlled sandbox.
 
 ## Contributing
@@ -125,11 +130,11 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution guidelines and [AGENTS.m
 
 ```bash
 npm install --ignore-scripts  # Install all dependencies without running lifecycle scripts
-npm run build         # Refresh model data, then build all packages
+npm run build         # Hydrate model data from the committed catalog snapshot, then build all packages
 npm run build:offline # Rebuild using existing model data without network access
 npm run check         # Lint, format, and type check
-./test.sh            # Run tests (skips LLM-dependent tests without API keys)
-./pi-test.sh         # Run pi from sources (can be run from any directory)
+./test.sh             # Run offline tests in an isolated home (requires rg and fd)
+./pi-test.sh          # Run pi from sources (can be run from any directory)
 ```
 
 ### Using local packages outside the monorepo
@@ -140,8 +145,8 @@ Build every public package into one coherent local artifact set:
 npm run pack:packages -- --out .artifacts/pi-packages
 ```
 
-This refreshes model data before building `pi-ai`. To avoid network access when
-model data is already hydrated, pass `--offline-model-data`.
+This hydrates model data from the committed catalog snapshot before building
+`pi-ai`. Pass `--offline-model-data` to reuse already hydrated model data.
 
 Then configure an external project to consume one package and resolve all of
 its Pi dependencies from the same artifact set. npm is the default:

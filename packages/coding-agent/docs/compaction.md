@@ -392,12 +392,17 @@ Only the model that made a block can read it, and only below the leading system 
 
 The first kept message must be an assistant message, and it must not have failed or been aborted. The block request is then the request that this message answered, sent again with `instructions`. With any other start Pi stores the compaction without a block (`reason: "cut"`): a user message, a custom message or a tool result as first kept message, no kept message at all (`firstKeptEntryId` is the compaction's own ID or an entry without a message, or `null` in a `turn_end` draft), no leading system message, or no message before the first kept one (the kept entries start where those of an earlier block started; a block written from a block alone does not keep the reasoning).
 
+Use `supportsProviderSummary(model)` from `@earendil-works/pi-ai` to check the exact model and route. Both API families require `compat.supportsMidConvoEffort` and `compat.supportsMidConvoSystemMessages`:
+
+- Anthropic Messages (`anthropic-messages`) also requires `compat.supportsMidConvoToolChanges`. Supported Claude models are available through `anthropic`, `cloudflare-ai-gateway` and `github-copilot`.
+- OpenAI Responses (`openai-responses`, `openai-codex-responses`, `azure-openai-responses`) also requires `compat.supportsAdditionalTools`. Supported GPT-6 models are available through `openai`, `openai-codex`, `cloudflare-ai-gateway` and `github-copilot`. Responses ignores `instructions` and returns an opaque encrypted `compaction` item. Sign in with ChatGPT on `openai` rejects `compaction_trigger` and records `reason: "error: ..."`.
+
 Pi never cancels the compaction and never runs its own summarizer because of `providerSummary`. In each of these cases it stores the entry without a block, and the compaction behaves as without the opt-in:
 
 | `providerSummary.reason` on the entry | Cause |
 |---|---|
 | `overflow` | The compaction's `reason` is `"overflow"`. The context does not fit the model, so the request would fail too. No request is sent. |
-| `model` | No implementation for the session's model, or the session uses a virtual model. No request is sent. Implemented for `anthropic-messages` models with managed effort on routes that take system messages and tool changes inside the conversation (`compat.supportsMidConvoEffort`, `supportsMidConvoSystemMessages`, `supportsMidConvoToolChanges`) and for OpenAI Responses models (`openai-responses`, `openai-codex-responses`, `azure-openai-responses`) with `compat.supportsMidConvoEffort`, `supportsMidConvoSystemMessages`, and `supportsAdditionalTools`; `supportsProviderSummary(model)` from `@earendil-works/pi-ai` tells. In the built-in catalog these are Claude models of `anthropic` and `cloudflare-ai-gateway`, plus GPT-6+ models of `openai`, `openai-codex`, and `cloudflare-ai-gateway` (OpenAI Responses ignores `instructions` and returns an opaque encrypted `compaction` item; Sign in with ChatGPT on `openai` rejects `compaction_trigger` and records `reason: "error: ..."`). |
+| `model` | The session uses an unsupported model or a virtual model. No request is sent. |
 | `prompt` | A `before_agent_start` handler replaced the system prompt of this run. The block could not be sent later. No request is sent. |
 | `cut` | The kept entries do not start with a completed assistant message (see above). No request is sent. |
 | `aborted` | The user cancelled (Esc) while the request ran. Esc at that point stops only the request; the compaction is stored. |

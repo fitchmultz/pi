@@ -455,11 +455,12 @@ Attributes do not end the span. Returning, resolving, throwing, or rejecting fro
 A starter can compose multiple independently versioned schemas:
 
 ```typescript
-import { AGENT_TELEMETRY_SCHEMAS } from '@earendil-works/pi-agent-core';
+import { AI_TELEMETRY_SCHEMA } from '@earendil-works/pi-ai/models';
+import { DURABLE_TELEMETRY_SCHEMA } from '@earendil-works/pi-durable';
 
-const startAgentSpan = createTypedSpanStarter(
+const startPiSpan = createTypedSpanStarter(
   telemetryContext,
-  AGENT_TELEMETRY_SCHEMAS,
+  [AI_TELEMETRY_SCHEMA, DURABLE_TELEMETRY_SCHEMA],
 );
 ```
 
@@ -500,8 +501,7 @@ Package ownership is intentionally split:
 
 - `@earendil-works/pi-telemetry` owns the vendor-neutral contract, no-op and in-memory reference contexts, schema utilities, and adapter conformance suite;
 - `@earendil-works/pi-ai` accepts a parent `TelemetrySpan` through `telemetry` in provider request options and exports `AI_TELEMETRY_SCHEMA` from its root and `./models` entry points;
-- `@earendil-works/pi-durable` exports `DURABLE_TELEMETRY_SCHEMA` for short task-handler and submission spans, events, and metrics;
-- `@earendil-works/pi-agent-core` retains its existing agent-loop and session instrumentation and schemas.
+- `@earendil-works/pi-durable` exports `DURABLE_TELEMETRY_SCHEMA` for short task-handler and submission spans, events, and metrics.
 
 ```typescript
 import { AI_TELEMETRY_SCHEMA } from '@earendil-works/pi-ai/models';

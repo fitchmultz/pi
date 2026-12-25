@@ -201,9 +201,9 @@ declare const models: {
   /** One catalog entry, or undefined. */
   getModelOfType(type: ModelType, provider: string, id: string): Promise<ModelInfo | undefined>;
   /** Answer `context.questions` about `context.state`; answers are in `result.answers` by question ID. */
-  classify(model: ModelInfo, context: ClassifierContext): Promise<ClassifierResult>;
+  classify(model: Pick<ModelInfo, "provider" | "id">, context: ClassifierContext): Promise<ClassifierResult>;
   /** Generate images from `context.input` text and image blocks; show `result.output` blocks with image(). Can take minutes. */
-  generateImages(model: ModelInfo, context: ImagesContext, options?: ImagesOptions): Promise<ImagesResult>;
+  generateImages(model: Pick<ModelInfo, "provider" | "id">, context: ImagesContext, options?: ImagesOptions): Promise<ImagesResult>;
 };
 ```
 

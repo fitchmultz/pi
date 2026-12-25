@@ -117,7 +117,7 @@ const TerminalSettingsSchema = Type.Object({
 const ImageSettingsSchema = Type.Object({
 	autoResize: Type.Optional(
 		Type.Boolean({
-			description: "Resize images to 2000x2000 maximum for better model compatibility.",
+			description: "Resize images to the model's configured limits (default 2000 × 2000 pixels).",
 			default: SETTINGS_DEFAULTS.images.autoResize,
 		}),
 	),

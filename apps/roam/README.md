@@ -22,23 +22,33 @@ pi-roam paths           where the Pi keeps its files (--json: as one JSON object
 pi-roam config [check]  its config files: each layer's sources, what they may show, problems and what each owner did
                         with each entry; check reads everything again and waits for the owners (exit 1 on a problem);
                         --json
-pi-roam plugin new      make a plugin repository in a new folder (--name, --description, [--title], [--release <release>]),
-                        outside every plugin root, and add it to the running Pi as a plugin source (no Pi running: made
-                        here, then `pi-roam plugin install <folder>` after a start); the guide is
-                        docs/writing-plugins.md
-pi-roam plugin check    check a plugin's repository (the working folder by default) as Pi Roam would load it, no Pi
+pi-roam plugin new <folder> --name <name> --description <text> [--title <text>] [--release <release folder>]
+                        make a plugin repository outside every plugin root and add it to the running Pi as a source;
+                        if no Pi is running, start one and run `pi-roam plugin install <folder>` (docs/writing-plugins.md)
+pi-roam plugin check [<folder>] [--json]
+                        check a plugin's repository (the working folder by default) as Pi Roam would load it, no Pi
                         asked: one line per finding (--json: the findings), exit 1 on an error
-pi-roam plugin off|on   turn plugins off or on in the running Pi (--only: the named ones alone); refused with why when
+pi-roam plugin off|on <names…> [--only]
+                        turn plugins off or on in the running Pi (--only: the named ones alone); refused with why when
                         another plugin needs one or one needs another; a stopped Pi takes pi.json's plugins.off and
                         plugins.on
 pi-roam plugin list     the running Pi's plugins: where each comes from, on or off, what locks it (--json: for programs)
 pi-roam plugin install <source> [--yes]
                         install a plugin source (npm:, git:, a git URL, a folder) on the running Pi: it shows what it
                         found and asks first (--yes: doesn't)
-pi-roam plugin remove|update|retry [<source>]
-                        remove an added source, update one (or every source with an update), try one again
+pi-roam plugin remove <source>
+                        remove an added source, keeping its plugins' data
+pi-roam plugin update [<source>]
+                        update one source or every source with an update
+pi-roam plugin retry <source>
+                        try a source's install or link again
 pi-roam plugin check-updates|sources [--json]
                         every plugin source with its version and state; check-updates asks their registries first
+pi-roam restore [--from <folder> | --radius] [--device <id>]
+                        make a new Pi from a backup and start it; without --from or --radius, choose a source when asked
+pi-roam migrate [--dry-run]
+                        convert a stopped Pi's pre-release data, keeping the original beside it; --dry-run checks a copy
+                        without replacing the original
 ```
 
 `--pi <name>` names a Pi; without an option it is the default Pi, named `default`, on port 8799. A Pi keeps each kind

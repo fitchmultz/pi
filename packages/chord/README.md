@@ -105,7 +105,7 @@ await telemetry.startSpan({ name: 'app.request' }, async (span) => {
 
 `withTelemetry(span, context)` derives a new context; it never changes its parent, cancellation, or typed values. `traceIn(options, fn, context)` creates a callback-managed child span, and `fn` receives its derived context. Every context already supports `telemetry.addEvent()` and `telemetry.addLink()`. Values, cancellation, callback results, and rejection identities are preserved. Concurrent calls keep independent parents; there is no ambient current span. `value()`, `ContextKey`, and `withContextValue()` remain supported.
 
-These helpers operate on the standalone `Context` API. They do not yet instrument Chord hosts, methods, or network frames.
+Chord traces remote calls with `chord.call` spans and method execution with `chord.method` spans. The `chord.link.*` metrics count link activity such as bytes sent and received.
 
 ## SQLite telemetry
 

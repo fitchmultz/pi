@@ -31,8 +31,8 @@ and the scenario's tools. Models and sign-ins come from `~/.pi/agent` (`auth.jso
 - **Fake scenarios** (`catalog` or `servers` set) add `--no-mcp -e extension.ts`: the extension registers the catalog's
   servers exactly as pi's MCP extension registers real ones (names, namespaces with summaries and instructions, result
   schemas, `deferred` exposure) and answers from the scenario's `handlers`; other tools fail with "not connected".
-  `--tools codemode,mcp__*` keeps `bash` out, so the model cannot check the fake world against the real web.
-- **Live scenarios** (no `catalog`) load `builtin:mcp` with `~/.pi/agent/mcp.json`: real servers, real accounts.
+  The default is `--tools codemode,mcp__*`. A scenario can override it: `checksums` also enables `bash`.
+- **Live scenarios** (neither `catalog` nor `servers` set) load `builtin:mcp` with `~/.pi/agent/mcp.json`: real servers, real accounts.
 
 Each run writes `results/<time>-<scenario>-<model>[-tag]/`: `meta.json` (the pi arguments), `run-N.jsonl` (pi's JSON
 events), `run-N.err`, and `runs.jsonl` (one record per run). A record has the answer and the check's verdict, the
@@ -50,8 +50,8 @@ requests), output tokens, cost, wall time, the size of the `codemode` prompt sec
 
 ## Parallel runs and OAuth
 
-`--parallel N` runs N at once. Providers signed in with OAuth (`anthropic`, `openai-codex`, `github-copilot`) refuse it
-unless `--force`: parallel token refreshes can invalidate the sign-in (it happened with Anthropic). Radius is fine.
+`run` and `eval` require `--force` for `--parallel N` above 1 with `anthropic`, `openai-codex` or `github-copilot`.
+The lab checks the provider name, not the sign-in method. Concurrent OAuth token refreshes can invalidate a sign-in.
 
 ## Scenarios
 

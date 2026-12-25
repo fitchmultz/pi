@@ -47,5 +47,5 @@ const { session } = await createAgentSession({
 	resourceLoader: loader,
 	sessionManager: SessionManager.inMemory(),
 });
-console.log(`Session created with ${discovered.length + 1} prompt templates`);
+console.log(`Session created with ${discovered.length} prompt templates`);
 await session.dispose();

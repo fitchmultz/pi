@@ -150,7 +150,7 @@ If the base URL rejects the key at `/models/user` or does not have that endpoint
 
 ### Azure OpenAI
 
-The provider ID is `azure` (formerly `azure-openai-responses`). Use it as the key in `auth.json`, `models.json`, and `settings.json`, and in model references such as `--model azure/gpt-5.4`.
+The provider ID is `azure` (formerly `azure-openai-responses`). Use it as the key in `auth.json`, `models.json`, and `settings.json`, and in model references such as `--model azure/gpt-6.3-astra`.
 
 The `azure` provider serves OpenAI models through the Responses API and Microsoft Foundry models through Chat Completions, such as `azure/deepseek-v4-pro`.
 
@@ -168,7 +168,7 @@ Resource root URLs under `ai.azure.com`, `cognitiveservices.azure.com`, and `ope
 Pi sends the model ID as the deployment name. If a deployment has a different name, map it with `AZURE_OPENAI_DEPLOYMENT_NAME_MAP`:
 
 ```bash
-export AZURE_OPENAI_DEPLOYMENT_NAME_MAP=gpt-5.4=my-gpt-deployment,deepseek-v4-pro=my-deepseek
+export AZURE_OPENAI_DEPLOYMENT_NAME_MAP=gpt-6.3-astra=my-astra-deployment,deepseek-v4-pro=my-deepseek
 ```
 
 `AZURE_OPENAI_API_VERSION` overrides the API version for OpenAI models (default `v1`).
@@ -227,10 +227,9 @@ The account and gateway IDs can come from the process environment or the credent
 `CLOUDFLARE_API_KEY` authenticates Pi to the gateway. Upstream access can use Cloudflare unified billing, credentials stored in the gateway, or an `Authorization` header configured for the provider in `models.json`.
 
 Claude models on the `/anthropic` passthrough use Anthropic's hyphenated IDs, such as
-`claude-opus-5-5`. Other gateway APIs and providers keep their own IDs.
+`claude-opus-5-6`. Other gateway APIs and providers keep their own IDs.
 
-GPT models on the `/openai` passthrough send mid-conversation system updates and newly loaded
-tools in place, as direct OpenAI does, so the cached prompt prefix survives them.
+Supported GPT models such as `gpt-6.3-astra` and `gpt-6.2-sol` send mid-conversation system updates and newly loaded tools in place on the `/openai` passthrough.
 
 ### Cloudflare Workers AI
 

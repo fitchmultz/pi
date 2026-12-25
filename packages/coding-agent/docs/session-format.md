@@ -149,7 +149,7 @@ Emitted when the user changes the thinking/reasoning level.
 Records model-attributed usage that is not an assistant message and does not participate in LLM context. `kind` is an arbitrary string identifying the operation; for example, cache warming uses `"cache_warm"`. Extensions write usage entries with [`pi.appendUsage()`](extensions.md#piappendusagerecord).
 
 ```json
-{"type":"usage","id":"f6g7h8i9","parentId":"e5f6g7h8","timestamp":"2024-12-03T14:08:00.000Z","kind":"cache_warm","provider":"anthropic","model":"claude-opus-5-5","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":50000,"totalTokens":50000,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0.25,"total":0.25,"totalFromProvider":false}}}
+{"type":"usage","id":"f6g7h8i9","parentId":"e5f6g7h8","timestamp":"2024-12-03T14:08:00.000Z","kind":"cache_warm","provider":"anthropic","model":"claude-opus-5-6","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":50000,"totalTokens":50000,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0.25,"total":0.25,"totalFromProvider":false}}}
 ```
 
 Cache warming entries can include `durationMs` (the replay duration in milliseconds) and `cacheWarmMissed: true` (the replay missed most or all of the cache). Both fields are optional for older entries. Usage entries contribute to session token and cost totals. Pi hides them from the conversation tree. Consumers should treat unknown `kind` values as normal usage rather than rejecting them.

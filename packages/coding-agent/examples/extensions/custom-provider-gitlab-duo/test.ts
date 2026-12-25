@@ -3,9 +3,9 @@
  * Run: node test.ts [model-id] [--thinking]
  *
  * Examples:
- *   node test.ts                              # Test default (claude-sonnet-4-5-20250929)
- *   node test.ts gpt-5-codex                  # Test GPT-5 Codex
- *   node test.ts claude-sonnet-4-5-20250929 --thinking
+ *   node test.ts                              # Test default (claude-sonnet-5-6)
+ *   node test.ts gpt-6.2-sol                  # Test GPT-6.2 Sol
+ *   node test.ts claude-sonnet-5-6 --thinking
  */
 
 import { type Api, type Context, type Model, registerApiProvider, streamSimple } from "@earendil-works/pi-ai/compat";
@@ -17,7 +17,7 @@ import { MODELS, streamGitLabDuo } from "./index.ts";
 const MODEL_MAP = new Map(MODELS.map((m) => [m.id, m]));
 
 async function main() {
-	const modelId = process.argv[2] || "claude-sonnet-4-5-20250929";
+	const modelId = process.argv[2] || "claude-sonnet-5-6";
 	const useThinking = process.argv.includes("--thinking");
 
 	const cfg = MODEL_MAP.get(modelId);
@@ -28,7 +28,7 @@ async function main() {
 	}
 
 	// Read auth
-	const authPath = join(getAgentDir(), "extensions", "auth.json");
+	const authPath = join(getAgentDir(), "auth.json");
 	const authData = JSON.parse(readFileSync(authPath, "utf-8"));
 	const gitlabCred = authData["gitlab-duo"];
 	if (!gitlabCred?.access) {
@@ -51,6 +51,7 @@ async function main() {
 		provider: "gitlab-duo",
 		baseUrl: cfg.baseUrl,
 		reasoning: cfg.reasoning,
+		thinkingLevelMap: cfg.thinkingLevelMap,
 		input: cfg.input,
 		cost: cfg.cost,
 		contextWindow: cfg.contextWindow,

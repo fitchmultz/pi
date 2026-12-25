@@ -8,7 +8,7 @@ Minimal terminal UI framework with differential rendering and synchronized outpu
 - **Differential Rendering**: Updates only changed lines or viewport rows
 - **Application-owned Scrolling**: Alternate-screen viewport supports mouse, trackpad, and keyboard navigation
 - **Synchronized Output**: Uses CSI 2026 for atomic screen updates (no flicker)
-- **Bracketed Paste Mode**: Handles large pastes correctly with markers for >10 line pastes
+- **Bracketed Paste Mode**: Shows markers for pastes with more than 10 lines or 1,000 characters
 - **Component-based**: Simple Component interface with render() method
 - **Theme Support**: Components accept theme interfaces for customizable styling
 - **Built-in Components**: Text, TruncatedText, Input, Editor, Markdown, Loader, SelectList, SettingsList, MouseRegion, Spacer, Image, Box, Container, VStack, HStack, ScrollView
@@ -29,7 +29,17 @@ const tui: TUI = new TuiMainScreen(terminal);
 // Add components
 tui.addChild(new Text("Welcome to my app!"));
 
-import { defaultEditorTheme as editorTheme } from './test/test-themes.ts';
+const plain = (text: string) => text;
+const editorTheme = {
+  borderColor: plain,
+  selectList: {
+    selectedPrefix: plain,
+    selectedText: plain,
+    description: plain,
+    scrollInfo: plain,
+    noMatch: plain,
+  },
+};
 const editor = new Editor(tui, editorTheme);
 editor.onSubmit = (text) => {
   console.log("Submitted:", text);
@@ -168,45 +178,35 @@ Layout geometry is rebuilt for each requested frame. Stateful components are ret
 Overlays render components on top of existing content without replacing it. Useful for dialogs, menus, and modal UI.
 
 ```typescript
-// Show overlay with default options (centered, max 80 cols)
-const handle = tui.showOverlay(component);
+// For a centered overlay with default sizing, use tui.showOverlay(component).
 
 // Show overlay with custom positioning and sizing
 // Values can be numbers (absolute) or percentage strings (e.g., "50%")
 const handle = tui.showOverlay(component, {
   // Sizing
-  width: 60,              // Fixed width in columns
-  width: "80%",           // Width as percentage of terminal
+  width: "80%",           // Or a fixed width in columns, e.g. 60
   minWidth: 40,           // Minimum width floor
-  maxHeight: 20,          // Maximum height in rows
-  maxHeight: "50%",       // Maximum height as percentage of terminal
+  maxHeight: "50%",       // Or a fixed height limit in rows, e.g. 20
 
   // Anchor-based positioning (default: 'center')
   anchor: 'bottom-right', // Position relative to anchor point
   offsetX: 2,             // Horizontal offset from anchor
   offsetY: -1,            // Vertical offset from anchor
 
-  // Percentage-based positioning (alternative to anchor)
-  row: "25%",             // Vertical position (0%=top, 100%=bottom)
-  col: "50%",             // Horizontal position (0%=left, 100%=right)
+  // Instead of an anchor, set row and col to percentages (e.g. "25%", "50%")
+  // or absolute positions (e.g. 5, 10).
 
-  // Absolute positioning (overrides anchor/percent)
-  row: 5,                 // Exact row position
-  col: 10,                // Exact column position
-
-  // Margin from terminal edges
-  margin: 2,              // All sides
+  // Margin from terminal edges: use a number for all sides or set each side
   margin: { top: 1, right: 2, bottom: 1, left: 2 },
 
   // Responsive visibility
-  visible: (termWidth, termHeight) => termWidth >= 100  // Hide on narrow terminals
+  visible: (termWidth) => termWidth >= 100,  // Hide on narrow terminals
 
   // Focus behavior
   nonCapturing: true       // Don't auto-focus when shown
 });
 
 // OverlayHandle methods
-handle.hide();              // Permanently remove the overlay
 handle.setHidden(true);     // Temporarily hide (can show again)
 handle.setHidden(false);    // Show again after hiding
 handle.isHidden();          // Check if temporarily hidden
@@ -227,11 +227,8 @@ handle.unfocus({ target: null });
 // releases focus. If you want a specific component to receive input while overlays remain
 // visible, call handle.unfocus({ target: component }).
 
-// Hide topmost overlay
-tui.hideOverlay();
-
-// Check if any visible overlay is active
-tui.hasOverlay();
+tui.hasOverlay();          // Check if any visible overlay is active
+handle.hide();             // Permanently remove this overlay (tui.hideOverlay() removes the topmost one)
 ```
 
 **Anchor values**: `'center'`, `'top-left'`, `'top-right'`, `'bottom-left'`, `'bottom-right'`, `'top-center'`, `'bottom-center'`, `'left-center'`, `'right-center'`
@@ -459,9 +456,10 @@ interface EditorTheme {
 
 interface EditorOptions {
   paddingX?: number;  // Horizontal padding (default: 0)
+  autocompleteMaxVisible?: number;  // Maximum visible suggestions (default: 5)
 }
 
-const editor = new Editor(tui, theme, options?);  // tui is required for height-aware scrolling
+const editor = new Editor(tui, theme, { paddingX: 1 });  // tui is required for height-aware scrolling
 editor.onSubmit = (text) => console.log(text);
 editor.onChange = (text) => console.log("Changed:", text);
 editor.disableSubmit = true; // Disable submit temporarily
@@ -476,14 +474,14 @@ editor.getPaddingX();  // Get current padding
 - Multi-line editing with word wrap
 - Slash command autocomplete (type `/`)
 - File path autocomplete (press `Tab`)
-- Large paste handling (>10 lines creates `[paste #1 +50 lines]` marker)
+- Pastes with more than 10 lines or 1,000 characters appear as markers such as `[paste #1 +50 lines]`.
 - `editor.insertTextAt(offset, text, cursor?)` inserts visible text at a UTF-16 offset in `getText()` in one undo step, retaining pasted content. Pass a zero-based `{ line, col }` in the resulting draft to place the cursor there instead of at the end.
 - Horizontal lines above/below editor
 - Fake cursor rendering (hidden real cursor)
 
 **Key Bindings:**
 - `Enter` - Submit
-- `Shift+Enter`, `Ctrl+Enter`, or `Alt+Enter` - New line (terminal-dependent, Alt+Enter most reliable)
+- `Shift+Enter` or `Ctrl+J` inserts a newline. If your terminal cannot send these, type a backslash before `Enter`.
 - `Tab` - Autocomplete
 - `Ctrl+K` - Delete to end of line
 - `Ctrl+U` - Delete to start of line

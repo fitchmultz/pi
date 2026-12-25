@@ -19,7 +19,7 @@ Child processes inherit both markers. They are not session-specific and are not 
 
 ## Shell Tool Session Environment
 
-Commands run by the `bash` and `powershell` tools receive the current Pi session state:
+Commands run by the `bash`, `powershell` and `background_command` tools receive the current Pi session state:
 
 | Variable | Description |
 |----------|-------------|
@@ -27,7 +27,7 @@ Commands run by the `bash` and `powershell` tools receive the current Pi session
 | `PI_SESSION_FILE` | Absolute path to the current session JSONL file; unset for ephemeral sessions |
 | `PI_PROVIDER` | Currently selected model provider |
 | `PI_MODEL` | Currently selected model ID |
-| `PI_REASONING_LEVEL` | Current effective reasoning level: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max` |
+| `PI_REASONING_LEVEL` | Selected fixed thinking level (`off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`). This is the fallback while [Persistent reasoning](cli.md#persistent-reasoning) is active. |
 
 The values are resolved when each command starts. Switching models or changing the reasoning level therefore affects the next shell command without restarting Pi. `PI_PROVIDER` and `PI_MODEL` identify the selected Pi model, not a different upstream model that a router may choose internally.
 
@@ -46,7 +46,7 @@ if [ -n "$PI_SESSION_FILE" ]; then
 fi
 ```
 
-These variables are injected into the LLM-callable `bash` and `powershell` tools. They are not injected into user-entered `!` or `!!` commands.
+These variables are injected into the LLM-callable `bash`, `powershell` and `background_command` tools. They are not injected into user-entered `!` or `!!` commands.
 
 ### Custom Shell Tools
 

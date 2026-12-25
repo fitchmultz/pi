@@ -13,7 +13,7 @@ pi --resume
 
 `--continue` opens the most recent session for the current directory. `--resume` opens the session picker. In interactive mode, `/resume` opens the same picker and `/new` starts a new session.
 
-Each session records the working directory it was created in and never changes it. Pi runs a session in its working directory, so tools, `@path` references, project configuration, and context files resolve from there.
+The directory where a session starts determines its project configuration, trust and default session storage. Use `/cwd` or `change_dir` to change the active execution directory on the current branch without moving the session.
 
 | Entry point | Working directory |
 |---|---|

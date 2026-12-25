@@ -266,7 +266,7 @@ The `model` field is a full [Model](#model-object) object.
 
 ### get_available_models
 
-List all configured models.
+List available chat models with usable provider authentication.
 
 ```json
 {"type": "get_available_models"}
@@ -307,7 +307,7 @@ Set the reasoning/thinking level for models that support it.
 
 Levels: `"off"`, `"minimal"`, `"low"`, `"medium"`, `"high"`, `"xhigh"`, `"max"`
 
-`"xhigh"` and `"max"` are exposed only when supported by the selected model. Some models, including GPT-5.6, expose both.
+`"xhigh"` and `"max"` are exposed only when supported by the selected model. For example, `openai/gpt-6.3-astra` supports both `"xhigh"` and `"max"`.
 
 Response:
 ```json
@@ -340,14 +340,14 @@ List the thinking levels supported by the current model. Returns `["off"]` for a
 {"type": "get_available_thinking_levels"}
 ```
 
-Response:
+Response for `google/gemini-4-neon`, selected in the [set_model example](#set_model):
 ```json
 {
   "type": "response",
   "command": "get_available_thinking_levels",
   "success": true,
   "data": {
-    "levels": ["off", "minimal", "low", "medium", "high"]
+    "levels": ["low", "medium", "high", "xhigh"]
   }
 }
 ```
@@ -867,7 +867,7 @@ Model commands return the complete configured model definition. Costs are in US 
 {
   "id": "gemini-4-neon",
   "name": "Gemini 4 Neon",
-  "api": "google-generative-ai",
+  "api": "google-interactions",
   "provider": "google",
   "baseUrl": "https://generativelanguage.googleapis.com/v1beta",
   "reasoning": true,
@@ -890,6 +890,8 @@ Model commands return the complete configured model definition. Costs are in US 
     "max": null
   },
   "compat": {
+    "supportsMidConvoSystemMessages": true,
+    "supportsMidConvoToolChanges": true,
     "thinkingConfig": "level",
     "requiresToolCallId": true,
     "supportsStrictMode": true

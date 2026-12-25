@@ -23,7 +23,7 @@ make run-radius   # its own server connected to Radius: port 8799, data in ~/.pi
 make attach       # the p2 already running on 127.0.0.1:8788 with ~/.pi/p2
 ```
 
-A development build carries no p2. On first launch, choose a checkout in the menu bar item (**Choose p2 Checkout…**). It can be a pi-mono root or its `apps/p2`, with dependencies installed. The app then runs `node --import ./src/source.ts src/hosts/server.ts` there.
+A development build carries no p2. On first launch, choose a checkout in the menu bar item (**Choose p2 Checkout…**). It can be the Pi repository root or its `apps/p2` directory, with dependencies installed. The app then runs `node --import ./src/source.ts src/hosts/server.ts` there.
 
 If a p2 already answers on the port, the app adopts it instead: it opens that server and can restart it when it runs in dev mode.
 
@@ -75,7 +75,7 @@ This run leaves your real data and port alone:
 
 ```sh
 mkdir -m 700 /tmp/p2mac-data
-P2MAC_CHECKOUT=~/Development/pi-mono/apps/p2 P2MAC_PORT=8798 P2MAC_DATA_DIR=/tmp/p2mac-data P2MAC_FAKE=1 \
+P2MAC_CHECKOUT="$(cd ../p2 && pwd)" P2MAC_PORT=8798 P2MAC_DATA_DIR=/tmp/p2mac-data P2MAC_FAKE=1 \
   build/Pi.app/Contents/MacOS/Pi
 ```
 

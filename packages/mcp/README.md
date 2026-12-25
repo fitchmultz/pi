@@ -21,7 +21,7 @@ const client = new McpClient({
 
 await client.connect(transport);
 const tools = await client.listTools();
-const result = await client.callTool("search", { query: "MCP" });
+const result = await client.callTool("search_files", { path: "/workspace", pattern: "**/*MCP*" });
 await client.close();
 ```
 

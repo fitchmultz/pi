@@ -7,7 +7,7 @@ Behavioral evals for Pi's coding agent, built with `vitest-evals`.
 Eval definitions are flat under `evals/`:
 
 - `*.docs.eval.ts` is a documentation-lift eval. `eval:docs` runs each case in isolated `without_docs` and `with_docs` containers and reports lift.
-- Other `*.eval.ts` files are host evals. `eval:host` runs the smoke suite; `eval:audit` runs the documentation audit. They are ordinary vitest-evals suites, not paired comparisons.
+- Other `*.eval.ts` files are host evals. `eval:host` runs the smoke and codemode tool suites; `eval:audit` runs the documentation audit separately. They are ordinary vitest-evals suites, not paired comparisons.
 
 Runner code lives in `src/`:
 
@@ -21,24 +21,24 @@ Eval suites and their fixtures live under `evals/`. Image build files live in `d
 
 ## Run evals
 
-The host smoke eval, on-demand documentation audit, and documentation-lift evals need `PI_PROVIDER` and `PI_MODEL`.
+From the repository root, set `PI_PROVIDER` and `PI_MODEL` for the host evals, documentation audit and documentation comparisons. The Docker comparisons also require credentials for that provider in `$PI_CODING_AGENT_DIR/auth.json` (default: `~/.pi/agent/auth.json`), mounted read-only into each container.
 
 ```bash
-PI_PROVIDER=openai-codex PI_MODEL=gpt-5.6-sol npm run eval -w packages/evals
+PI_PROVIDER=openai-codex PI_MODEL=gpt-6.2-sol npm run eval -w packages/evals
 ```
 
-That runs the host smoke eval, then the documentation comparison. The documentation audit remains explicit because it scans every documentation page. Extra CLI flags after `--` go to `eval:docs` only.
+That runs the host suites, then the documentation comparison. The documentation audit remains explicit because it scans every documentation page. Extra CLI flags after `--` go to `eval:docs` only.
 
-Host smoke only:
+Host suites only:
 
 ```bash
-PI_PROVIDER=openai-codex PI_MODEL=gpt-5.6-sol npm run eval:host -w packages/evals
+PI_PROVIDER=openai-codex PI_MODEL=gpt-6.2-sol npm run eval:host -w packages/evals
 ```
 
 Documentation audit:
 
 ```bash
-PI_PROVIDER=openai-codex PI_MODEL=gpt-5.6-sol \
+PI_PROVIDER=openai-codex PI_MODEL=gpt-6.2-sol \
   npm run eval:audit -w packages/evals
 ```
 
@@ -47,8 +47,8 @@ PI_PROVIDER=openai-codex PI_MODEL=gpt-5.6-sol \
 `evals/codemode-tools.eval.ts` runs one task in two loadouts: codemode with `api()`, and `tool_search`. The task needs more than each tool's first sentence (invoices are paged, accounts are addressed by slug, amounts are integer cents) among eleven namespaces of tools that do not matter. Both loadouts get the same tools and a list of the namespaces. A third variant runs codemode with the paging and slug contract in the parameters' descriptions instead of the tool's. Each run reports correctness and the usage of the session; read them from Vitest's JSON report:
 
 ```bash
-PI_PROVIDER=anthropic PI_MODEL=claude-opus-5-5 npx vitest run --config vitest.evals.config.ts --project host \
-  evals/codemode-tools.eval.ts --reporter=json --outputFile=/tmp/loadouts.json
+PI_PROVIDER=anthropic PI_MODEL=claude-opus-5-6 \
+  npm run eval:host -w packages/evals -- evals/codemode-tools.eval.ts --reporter=json --outputFile=/tmp/loadouts.json
 ```
 
 ## Run documentation comparisons
@@ -58,15 +58,15 @@ From the repository root:
 ```bash
 npm run eval:docs -w packages/evals -- \
   --provider openai-codex \
-  --model gpt-5.6-sol
+  --model gpt-6.2-sol
 ```
 
-`PI_PROVIDER` and `PI_MODEL` provide the same defaults. Both values are required.
+Pass both `--provider` and `--model`, or set both `PI_PROVIDER` and `PI_MODEL`.
 
 The default is one run per variant. Increase repetitions explicitly when measuring stability:
 
 ```bash
-npm run eval:docs -w packages/evals -- \
+PI_PROVIDER=openai-codex PI_MODEL=gpt-6.2-sol npm run eval:docs -w packages/evals -- \
   evals/extensions.docs.eval.ts \
   --runs-per-variant 5
 ```
@@ -74,7 +74,7 @@ npm run eval:docs -w packages/evals -- \
 `PI_EVAL_RUNS_PER_VARIANT=5` is equivalent. Vitest filters are applied during discovery:
 
 ```bash
-npm run eval:docs -w packages/evals -- -t "adds the model"
+PI_PROVIDER=openai-codex PI_MODEL=gpt-6.2-sol npm run eval:docs -w packages/evals -- -t "adds the model"
 ```
 
 The runner:

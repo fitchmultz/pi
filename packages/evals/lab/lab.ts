@@ -16,7 +16,7 @@ import type { Scenario } from "./scenario.ts";
 const LAB = dirname(fileURLToPath(import.meta.url));
 const RESULTS = join(LAB, "results");
 const DEFAULT_PI_ROOT = resolve(LAB, "../../..");
-/** Providers signed in with OAuth: parallel runs refresh the token at once and can invalidate the sign-in. */
+/** Require --force by provider name, regardless of sign-in method: concurrent OAuth refreshes can invalidate a sign-in. */
 const OAUTH_PROVIDERS = new Set(["anthropic", "openai-codex", "github-copilot"]);
 
 const USAGE = `Usage: node lab.ts <command> ...
@@ -29,8 +29,9 @@ const USAGE = `Usage: node lab.ts <command> ...
   show <results dir> [run]          What the model wrote and got back in one run (default: the first).
   api '<json args>' [--full]        Renders api(...) over the whole catalog, e.g. '["radius"]' or '[{"query":"x"}]'.
   api --bench                       Total size of api() answers to a fixed set of searches.
-  eval <filter> [--model provider/id] [--reps N] [--parallel N] [--file evals/x.eval.ts]
+  eval <filter> [--model provider/id] [--reps N] [--parallel N] [--file evals/x.eval.ts] [--force]
       Runs an evals-package eval (default evals/codemode-tools.eval.ts, tests matching <filter>) N times.
+      For run and eval, --parallel above 1 requires --force on ${[...OAUTH_PROVIDERS].join(", ")}.
   scenarios                         Lists the scenarios.`;
 
 /** One run's record: what `report` and `show` read. */
@@ -81,7 +82,7 @@ async function run(args: string[]): Promise<void> {
 	const parallel = Number(values.parallel);
 	const provider = values.model.split("/")[0]!;
 	if (parallel > 1 && OAUTH_PROVIDERS.has(provider) && !values.force) {
-		throw new Error(`${provider} signs in with OAuth; parallel runs can invalidate the sign-in (--force to do it anyway)`);
+		throw new Error(`Parallel runs can invalidate OAuth sign-ins for ${provider} (use --force to proceed)`);
 	}
 	const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
 	const dir = join(
@@ -390,7 +391,7 @@ async function evalPackage(args: string[]): Promise<void> {
 	});
 	const [provider, ...model] = values.model.split("/");
 	if (Number(values.parallel) > 1 && OAUTH_PROVIDERS.has(provider!) && !values.force) {
-		throw new Error(`${provider} signs in with OAuth; parallel runs can invalidate the sign-in (--force to do it anyway)`);
+		throw new Error(`Parallel runs can invalidate OAuth sign-ins for ${provider} (use --force to proceed)`);
 	}
 	const dir = join(RESULTS, `${new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19)}-eval-${provider}_${model.join("_")}`);
 	mkdirSync(dir, { recursive: true });

@@ -300,8 +300,9 @@ To keep processes across managed restarts, see [Work that outlives a worker](res
         └── index.ts
 ```
 
+Declare dependencies and entry points in `package.json`:
+
 ```json
-// package.json
 {
   "name": "my-extension",
   "dependencies": {
@@ -2136,7 +2137,7 @@ Typical `sourceInfo` values:
 - `source: "sdk"` for tools passed via `createAgentSession({ customTools })`
 - extension source metadata for tools registered by extensions
 
-`pi.setActiveTools()` ignores unknown and `hidden` tools. Tools with `codemode` or `deferred` exposure stay callable from codemode scripts whether active or not.
+`pi.setActiveTools()` ignores unknown and `hidden` tools. Inactive tools with `codemode` or `deferred` exposure remain callable from codemode scripts unless their [`callers` list](#tool-exposure) excludes `"tools"`.
 
 `pi.getActiveTools()` omits pending tools, so adding to its result with `pi.setActiveTools([...pi.getActiveTools(), name])` keeps them. To replace the pending selection, pass an empty list, omit an active tool that was restored, or explicitly include the pending names you want to keep. The SDK's `session.setActiveToolsByName(names)` always drops pending names omitted from `names`.
 
@@ -2193,7 +2194,12 @@ Register or override a model provider dynamically. Useful for proxies, custom en
 
 Calls made during the extension factory function are queued and applied once the runner initialises. Calls made after that — for example from a command handler following a user setup flow — take effect immediately without requiring a `/reload`.
 
-Dynamic providers can implement `refreshModels`. Pi calls it during model refresh, publishes the returned list synchronously through the provider, and passes the canonical credential/stored-catalog/network/signal context. The extension decides whether to persist catalog metadata through generation-checked `context.publish({ persist: entry })`; live servers such as llama.cpp can return models without persisting them.
+For dynamic catalogs, implement `refreshModels(context)`. Pi supplies the credential, stored catalog, network policy and cancellation signal. How you publish the models depends on the registration:
+
+- A native `Provider` registered with `pi.registerProvider(provider)` calls `await context.publish({ update })`, where `update` synchronously replaces the in-memory catalog. `refreshModels` returns `Promise<void>`.
+- A legacy `ProviderConfig` registered with `pi.registerProvider(name, config)` returns a list of model definitions from its async callback. Pi publishes that list for you.
+
+Both forms can call `await context.publish({ persist: entry })` to save a catalog across sessions. Omit `persist` for a live catalog such as llama.cpp. Pi checks that the refresh is still current before publishing.
 
 `context.signal` is always a concrete signal and provider callbacks must pass it to blocking I/O. Public `ModelRuntime.refresh()` and `ModelRegistry.refresh()` calls accept an optional signal and are unbounded when it is omitted; extensions and applications choose their own deadlines. Cancellation stops the caller waiting even if a provider ignores the signal, but cooperation is still required to stop the underlying work.
 
@@ -2236,9 +2242,14 @@ pi.registerProvider("my-proxy", {
   api: "anthropic-messages",
   models: [
     {
-      id: "claude-opus-5-5",
-      name: "Claude Opus 5.5 (proxy)",
+      id: "claude-opus-5-6",
+      name: "Claude Opus 5.6 (proxy)",
       reasoning: true,
+      thinkingLevelMap: {
+        off: null, minimal: null, low: "low", medium: "medium",
+        high: "high", xhigh: "xhigh", max: "max"
+      },
+      compat: { forceAdaptiveThinking: true, supportsTemperature: false },
       input: ["text", "image", "document"],
       cost: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
       contextWindow: 1000000,
@@ -2248,7 +2259,7 @@ pi.registerProvider("my-proxy", {
 });
 
 // Register a live llama.cpp catalog without persisting discovered models
-pi.registerProvider("llama.cpp", {
+pi.registerProvider("local-router", {
   baseUrl: "http://localhost:9931/v1",
   apiKey: "local",
   api: "openai-completions",
@@ -2407,7 +2418,7 @@ If your custom tool mutates files, use `withFileMutationQueue()` so it participa
 
 Example failure case: your custom tool edits `foo.ts` while built-in `edit` also changes `foo.ts` in the same assistant turn. If your tool does not participate in the queue, both can read the original `foo.ts`, apply separate changes, and one of those changes is lost.
 
-Pass the real target file path to `withFileMutationQueue()`, not the raw user argument. Resolve it to an absolute path first, relative to `ctx.cwd` or your tool's working directory. For existing files, the helper canonicalizes through `realpath()`, so symlink aliases for the same file share one queue. For new files, it falls back to the resolved absolute path because there is nothing to `realpath()` yet.
+Pass the real target file path to `withFileMutationQueue()`, not the raw user argument. Resolve it to an absolute path first, relative to `ctx.executionCwd ?? ctx.cwd` or your tool's working directory. For existing files, the helper canonicalizes through `realpath()`, so symlink aliases for the same file share one queue. For new files, it falls back to the resolved absolute path because there is nothing to `realpath()` yet.
 
 Queue the entire mutation window on that target path. That includes read-modify-write logic, not just the final write.
 
@@ -2417,7 +2428,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 
 async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-  const absolutePath = resolve(ctx.cwd, params.path);
+  const absolutePath = resolve(ctx.executionCwd ?? ctx.cwd, params.path);
 
   return withFileMutationQueue(absolutePath, async () => {
     await mkdir(dirname(absolutePath), { recursive: true });

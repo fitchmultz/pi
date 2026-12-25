@@ -2,7 +2,7 @@
  * RPC Extension UI Demo
  *
  * Purpose-built extension that exercises all RPC-supported extension UI methods.
- * Designed to be loaded alongside the rpc-extension-ui-example.ts script to
+ * Designed to be loaded alongside the rpc-extension-ui.ts script to
  * demonstrate the full extension UI protocol.
  *
  * UI methods exercised:

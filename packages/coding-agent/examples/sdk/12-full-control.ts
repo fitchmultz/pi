@@ -4,7 +4,6 @@
  * Replace everything - no discovery, explicit configuration.
  */
 
-import { getModel } from "@earendil-works/pi-ai/compat";
 import {
 	createAgentSession,
 	createExtensionRuntime,
@@ -23,7 +22,7 @@ try {
 		await modelRuntime.setRuntimeApiKey("anthropic", process.env.MY_ANTHROPIC_KEY);
 	}
 
-	const model = getModel("anthropic", "claude-opus-5-5");
+	const model = modelRuntime.getModel("anthropic", "claude-opus-5-6");
 	if (!model) throw new Error("Model not found");
 
 	// In-memory settings with overrides
@@ -53,7 +52,7 @@ Available: read, bash. Be concise.`,
 		cwd,
 		agentDir: "/tmp/my-agent",
 		model,
-		thinkingLevel: "off",
+		thinkingLevel: "low",
 		modelRuntime,
 		resourceLoader,
 		tools: ["read", "bash"],

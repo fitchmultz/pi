@@ -223,7 +223,7 @@ Restrictions:
 - Bash is restricted to an allowlist of read-only commands
 
 Ask clarifying questions using the questionnaire tool.
-Use brave-search skill via bash for web research.
+Use available search tools or skills for web research.
 
 Create a detailed numbered plan under a "Plan:" header:
 

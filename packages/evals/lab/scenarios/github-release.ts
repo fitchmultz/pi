@@ -6,7 +6,7 @@ import type { Scenario } from "../scenario.ts";
 const release = { tag_name: "v3.14.2", name: "Rocket 3.14.2", published_at: "2026-12-03T10:00:00Z", draft: false };
 
 export default {
-	description: "latest release tag of a repository: one call found among 1,200 tools",
+	description: "latest release tag of a repository: one call found among all catalog tools",
 	prompt: "What is the latest release of acme-labs/rocket on GitHub? Answer with only the tag.",
 	catalog: "all",
 	handlers: {

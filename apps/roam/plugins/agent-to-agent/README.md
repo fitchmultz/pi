@@ -54,8 +54,9 @@ await tools.pi__agent_to_agent__messages__send({ session, message });      // { 
                                                                            // goes into the run under way
 await tools.pi__agent_to_agent__messages__answer({ session, entries: 5 }); // { state, answers: [{ text, at, author }] }
 await tools.pi__agent_to_agent__messages__stop({ session });               // { stopped }
-await tools.pi__agent_to_agent__messages__inbox({ session, inbox? });      // { inbox, set, private }: read, or set
-                                                                           // (Admin at that session)
+await tools.pi__agent_to_agent__messages__inbox({ session });              // Read: { inbox, set, private }
+// Set the inbox (Admin at that session):
+await tools.pi__agent_to_agent__messages__inbox({ session, inbox: "replies" });
 ```
 
 `inbox` is one of the kind's own tools beside `make`, `config` and `switch` (while `manage` is on). Subagents get none

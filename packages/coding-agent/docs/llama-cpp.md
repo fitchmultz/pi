@@ -37,7 +37,7 @@ For automatic loading, just launch:
 llama serve
 ```
 
-In most cases you do not need any extra flags as the defaults should be reasonable. For advanced usage, here are a sample of possible flags you might be interested in:
+Optional router settings:
 
 - `-ngl all` offloads all layers to the GPU. Omit it to use automatic GPU offloading.
 - `-c 32768` sets the context size in tokens. Use `-c 0` for the model's full context window, which may require substantially more memory. Context is shared across parallel server slots.
@@ -57,8 +57,6 @@ By default, models will be stored in the standard huggingface local cache direct
 ```
 
 The router also supports preset files via `--models-preset`, as described in the [server guide](https://llama.app/docs/serve#serving-multiple-models-router-mode).
-
-If you prefer manual loading, add `--no-models-autoload` to the `llama serve` command and use Pi's `/llama` command to load or unload models.
 
 ## Configure Pi
 

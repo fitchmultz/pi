@@ -321,13 +321,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
 		let panel = NSOpenPanel()
 		panel.canChooseDirectories = true
 		panel.canChooseFiles = false
-		panel.message = "Choose a pi-mono checkout or its apps/p2 directory"
+		panel.message = "Choose the Pi repository root or its apps/p2 directory."
 		NSApp.activate()
 		guard panel.runModal() == .OK, let folder = panel.url else { return }
 		guard let p2 = ServerConfig.p2Directory(folder) else {
 			let alert = NSAlert()
 			alert.messageText = "No p2 in \(folder.path)"
-			alert.informativeText = "Choose a folder that contains apps/p2/src/hosts/server.ts."
+			alert.informativeText = "Choose the Pi repository root or its apps/p2 directory."
 			alert.runModal()
 			return
 		}

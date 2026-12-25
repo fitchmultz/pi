@@ -59,7 +59,7 @@ RPC mode rejects `@file` arguments. JSON and RPC modes reserve stdout for protoc
 ## Models
 
 ```sh
-pi --model astra:high
+pi --model openai/gpt-6.3-astra:high
 ```
 
 See [Choose a Model](models.md) for model selection and [Providers](providers.md) for credentials.
@@ -107,6 +107,8 @@ See [Sessions and Context](sessions.md) for resuming, forking, naming, and stori
   Opens the current directory's existing session with the ID, or creates it otherwise. IDs accept letters, numbers, `.`, `_`, and `-`.
 - `--fork <path|id>`<br>
   Forks a session, chosen by file path or full/partial ID, into a new session in the current directory.
+- `--working-session <path>`<br>
+  Restore a private native working-session snapshot and wait for new input. See [Native Working Sessions](working-session.md).
 - `--session-dir <dir>`<br>
   Overrides storage and lookup. It takes precedence over `PI_CODING_AGENT_SESSION_DIR` and the `sessionDir` setting.
 - `--agent-dir <dir>`<br>
@@ -141,7 +143,9 @@ See [Settings](settings.md#tools) for configuring the default tool selection.
 - `-nt`, `--no-tools`<br>
   Starts with all built-in, extension, custom, and MCP tools disabled.
 
-Default enabled tools are `read`, `bash`, `edit`, and `write`, unless `defaultTools` changes them. `--tools` with plain names replaces the whole selection, so name every tool you want. Like `defaultTools`, it also accepts a list of only `+name` and `-name` entries, which adds tools to or removes them from the default selection: `pi --tools +codemode,-write` keeps the other default tools, enables `codemode`, and disables `write`. These entries take exact tool names, not `*` patterns; use `--exclude-tools` to disable tools by pattern. Plain names and `+name`/`-name` entries cannot be mixed. `/reload` enables tools newly added to `defaultTools`, but a tool removed with `-name` stays removed.
+The default core tools are `read`, `bash`, `edit` and `write`. Built-in extensions also enable `change_dir` and `background_command`. Use `defaultTools` to change this selection.
+
+`--tools` with plain names replaces the whole selection, so name every tool you want. Like `defaultTools`, it also accepts a list of only `+name` and `-name` entries, which adds tools to or removes them from the default selection: `pi --tools +codemode,-write` keeps the other default tools, enables `codemode`, and disables `write`. These entries take exact tool names, not `*` patterns; use `--exclude-tools` to disable tools by pattern. Plain names and `+name`/`-name` entries cannot be mixed. `/reload` enables tools newly added to `defaultTools`, but a tool removed with `-name` stays removed.
 
 `--tools` cannot activate a tool whose [`callers` list](extensions.md#tool-exposure) excludes the model.
 
@@ -157,7 +161,7 @@ The MCP resource tools (`list_mcp_resources`, `list_mcp_resource_templates`, `re
 
 | Built-in | Purpose |
 |---|---|
-| `read` | Read text files and supported images, or [select JSON before truncation](sdk.md#json-selection-with-read) |
+| `read` | Read text, images, audio, video and documents, or [select JSON before truncation](sdk.md#json-selection-with-read) |
 | `bash` | Run shell commands |
 | `powershell` | Run PowerShell commands on Windows |
 | `edit` | Apply exact text replacements to an existing file |
@@ -166,7 +170,7 @@ The MCP resource tools (`list_mcp_resources`, `list_mcp_resource_templates`, `re
 | `find` | Find paths using glob patterns |
 | `ls` | List directory contents |
 
-Built-in extensions also add the following tools. `change_dir` changes the working directory for subsequent file, shell, search, edit, and cooperating extension calls on the current session branch (paired with `/cwd`), and `background_command` starts, inspects, and cancels [durable background shell commands](sdk.md#background-commands); both are enabled by default for new CLI sessions. Explicit tool allowlists, saved selections, exclusions, and `-change_dir` or `-background_command` entries in `--tools` or `defaultTools` still apply; `--no-extensions` disables them, and `--no-builtin-tools` does not disable extension tools. `codemode` and `tool_search` are off by default; the MCP extension turns them on when an MCP server needs them (see [MCP](mcp.md#control-tool-exposure)). To enable them yourself, name them in `--tools` or `defaultTools`.
+`change_dir` changes the working directory for subsequent file, shell, search, edit, and cooperating extension calls on the current session branch (paired with `/cwd`), and `background_command` starts, inspects, and cancels [durable background shell commands](sdk.md#background-commands). Explicit tool allowlists, saved selections, exclusions, and `-change_dir` or `-background_command` entries in `--tools` or `defaultTools` still apply; `--no-extensions` disables them, and `--no-builtin-tools` does not disable extension tools. `codemode` and `tool_search` are off by default; the MCP extension turns them on when an MCP server needs them (see [MCP](mcp.md#control-tool-exposure)). To enable them yourself, name them in `--tools` or `defaultTools`.
 
 | Built-in extension | Purpose |
 |---|---|

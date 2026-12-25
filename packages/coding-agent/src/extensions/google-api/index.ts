@@ -3,7 +3,7 @@ import { GOOGLE_APIS, getGoogleApi, isGoogleApi, setGoogleApi } from "../../core
 
 const googleApiExtension: ExtensionFactory = (pi) => {
 	pi.registerCommand("google-api", {
-		description: "Select the Google Gemini API on this device: interactions or generate-content",
+		description: "Show or switch the Google Gemini API on this device: status, interactions or generate-content",
 		getArgumentCompletions: (prefix) =>
 			[...GOOGLE_APIS, "status"]
 				.filter((value) => value.startsWith(prefix))

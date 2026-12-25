@@ -371,21 +371,22 @@ ${chalk.bold("Usage:")}
   ${APP_NAME} [options] [--] [@files...] [messages...]
 
 ${chalk.bold("Commands:")}
-  ${APP_NAME} install <source> [-l]     Install extension source and add to settings
-  ${APP_NAME} remove <source> [-l]      Remove extension source from settings
+  ${APP_NAME} install <source> [-l]     Install a Pi package
+  ${APP_NAME} remove <source> [-l]      Remove a Pi package
   ${APP_NAME} uninstall <source> [-l]   Alias for remove
   ${APP_NAME} update [source...|self|pi] Update pi, extensions, or model catalogs
   ${APP_NAME} update --fork             Install latest fitchmultz/pi main (macOS/Linux/Termux fork selectors)
-  ${APP_NAME} list                      List installed extensions from settings
+  ${APP_NAME} list                      List configured and unlisted packages
   ${APP_NAME} config [-l]               Open TUI to enable/disable package resources (Tab switches scope)
   ${APP_NAME} auth <command>            Log in or out, print credentials, or check provider readiness
   ${APP_NAME} mcp <command>             Manage MCP servers
-  ${APP_NAME} <command> --help          Show help for install/remove/uninstall/update/list/config/auth/mcp
+  ${APP_NAME} restart [options]         Queue a restart from a managed interactive Pi shell tool
+  ${APP_NAME} <command> --help          Show help for install/remove/uninstall/update/list/config/auth/mcp/restart
 
 ${chalk.bold("Options:")}
   --provider <name>              Provider to search for --model (requires --model)
   --model <pattern>              Model pattern or ID (supports "provider/id" and optional ":<thinking>")
-  --api-key <key>                API key (defaults to env vars)
+  --api-key <key>                Temporary API-key override for --model or --models
   --system-prompt <text>         System prompt (default: coding assistant prompt)
   --append-system-prompt <text>  Append text or file contents to the system prompt (can be used multiple times)
   --mode <mode>                  Output mode: text (default), json, or rpc
@@ -400,7 +401,7 @@ ${chalk.bold("Options:")}
   --agent-dir <dir>              Config directory for settings, auth, and resources (overrides ${ENV_AGENT_DIR})
   --no-session                   Don't save session (ephemeral)
   --name, -n <name>              Set session display name
-  --models <patterns>            Comma-separated model patterns for Ctrl+P cycling
+  --models <patterns>            Comma-separated model patterns for startup and Ctrl+P cycling
                                  Supports globs (google/*, *gemini*) and fuzzy matching
   --no-tools, -nt                Disable all tools by default (built-in and extension)
   --no-builtin-tools, -nbt       Disable built-in tools by default but keep extension/custom tools enabled
@@ -484,21 +485,21 @@ ${chalk.bold("Examples:")}
   ${APP_NAME} --model google/gemini-4-neon "Help me refactor this code"
 
   # Use model with thinking level shorthand
-  ${APP_NAME} --model astra:high "Solve this complex problem"
+  ${APP_NAME} --model openai/gpt-6.3-astra:high "Solve this complex problem"
 
   # Limit model cycling to specific models
-  ${APP_NAME} --models gemini-4-neon,gpt-6.3-astra,claude-opus-5-5
+  ${APP_NAME} --models google/gemini-4-neon,openai/gpt-6.3-astra,anthropic/claude-opus-5-6
 
   # Limit to a specific provider with glob pattern
   ${APP_NAME} --models "openai-codex/*"
 
   # Cycle models with fixed thinking levels
-  ${APP_NAME} --models astra:high,helium:low
+  ${APP_NAME} --models google/gemini-4-neon:xhigh,openai/gpt-6.3-astra:high
 
   # Start with a specific thinking level
   ${APP_NAME} --thinking high "Solve this complex problem"
 
-  # Read-only mode (no file modifications possible)
+  # Limit the model to read, grep, find and ls
   ${APP_NAME} --tools read,grep,find,ls -p "Review the code in src/"
 
   # Add codemode to the default tools
@@ -529,7 +530,14 @@ ${chalk.bold("Environment Variables:")}
   AZURE_OPENAI_DEPLOYMENT_NAME_MAP - Azure OpenAI model=deployment map (comma-separated)
   DEEPSEEK_API_KEY                 - DeepSeek API key
   NVIDIA_API_KEY                   - NVIDIA NIM API key
+  COPILOT_GITHUB_TOKEN             - GitHub Copilot token
   GEMINI_API_KEY                   - Google Gemini API key
+  GOOGLE_CLOUD_API_KEY             - Google Vertex AI API key
+  GOOGLE_CLOUD_PROJECT             - Google Cloud project for Vertex AI
+  GOOGLE_CLOUD_LOCATION            - Google Cloud location for Vertex AI
+  HF_TOKEN                         - Hugging Face token
+  LLAMA_BASE_URL                   - llama.cpp server URL
+  LLAMA_API_KEY                    - Optional llama.cpp server API key
   GROQ_API_KEY                     - Groq API key
   CEREBRAS_API_KEY                 - Cerebras API key
   XAI_API_KEY                      - xAI Grok API key
@@ -538,10 +546,13 @@ ${chalk.bold("Environment Variables:")}
   BASETEN_API_KEY                  - Baseten API key
   OPENROUTER_API_KEY               - OpenRouter API key
   AI_GATEWAY_API_KEY               - Vercel AI Gateway API key
+  RADIUS_API_KEY                   - Radius API key
+  TYPESAFE_API_KEY                 - TypeSafe API key
   ZAI_API_KEY                      - ZAI Coding Plan API key (Global)
   ZAI_CODING_CN_API_KEY            - ZAI Coding Plan API key (China)
   MISTRAL_API_KEY                  - Mistral API key
   MINIMAX_API_KEY                  - MiniMax API key
+  MINIMAX_CN_API_KEY               - MiniMax API key (China)
   MOONSHOT_API_KEY                 - Moonshot AI API key
   OPENCODE_API_KEY                 - OpenCode Zen/OpenCode Go API key
   KIMI_API_KEY                     - Kimi For Coding API key

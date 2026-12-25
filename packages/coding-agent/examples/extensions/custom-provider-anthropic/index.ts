@@ -10,13 +10,13 @@
  *
  * Usage:
  *   # First install dependencies
- *   cd packages/coding-agent/examples/extensions/custom-provider && npm install
+ *   (cd packages/coding-agent/examples/extensions/custom-provider-anthropic && npm install)
  *
  *   # With OAuth (run /login custom-anthropic first)
- *   pi -e ./packages/coding-agent/examples/extensions/custom-provider
+ *   pi -e ./packages/coding-agent/examples/extensions/custom-provider-anthropic
  *
  *   # With API key
- *   CUSTOM_ANTHROPIC_API_KEY=sk-ant-... pi -e ./packages/coding-agent/examples/extensions/custom-provider
+ *   CUSTOM_ANTHROPIC_API_KEY=sk-ant-... pi -e ./packages/coding-agent/examples/extensions/custom-provider-anthropic
  *
  * Then use /model to select custom-anthropic/claude-fable-5-2
  */
@@ -606,8 +606,8 @@ export default function (pi: ExtensionAPI) {
 
 		models: [
 			{
-				id: "claude-opus-5-5",
-				name: "Claude Opus 5.5 (Custom)",
+				id: "claude-opus-5-6",
+				name: "Claude Opus 5.6 (Custom)",
 				reasoning: true,
 				thinkingLevelMap: {
 					off: null,
