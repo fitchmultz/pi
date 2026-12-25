@@ -144,6 +144,7 @@
 
 ### Fixed
 
+- Pi now retries temporary server failures reported during an OpenAI-compatible stream, while still stopping when the account has run out of quota.
 - Resuming a [Gemini conversation](docs/providers.md#google-gemini) after a restart no longer fails because Pi deleted an uploaded video or document. Pi reuses the upload until it expires and can recover from an earlier deletion.
 - In fullscreen compact view, opening an Activity keeps its heading under the pointer instead of jumping to the last tool call. A quick second click closes it instead of selecting the label. Closing it resumes following live output if you’re back at the bottom.
 - Isolated staged `/reload` resource loaders from active session listeners until activation succeeds, awaited async `AgentSession.dispose()` and `ModelRuntime.dispose()` in `AgentSessionRuntime`, serialized concurrent SettingsManager `reload()` and `flush()` calls across global and project settings, anchored `ChatContainer` message boundaries across terminal resizes and `Ctrl+G` external-editor transcripts, and surfaced actionable `pi-codemode` worker crashes instead of retrying deterministic startup errors.
