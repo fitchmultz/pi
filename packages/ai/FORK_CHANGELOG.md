@@ -127,6 +127,7 @@
 - Fixed Bedrock Converse rejecting consecutive messages with the same role, such as a tool result followed by a user update. Pi combines them without reordering content and adds any message cache point after the combined content.
 - Large unmeasured inputs on direct providers no longer reduce the output budget to one token when there is still room for a reply.
 - Fixed Google Interactions rejecting replayed video turns by preserving streamed signatures for processing calls and results.
+- Fixed strict TypeScript checks failing on the missing `undici-types` import in `gaxios` declarations.
 
 ### Removed
 

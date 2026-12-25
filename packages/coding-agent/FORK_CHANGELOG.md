@@ -327,6 +327,7 @@
 - Fixed every request failing when an MCP tool with `direct` exposure has a parameter name providers reject (`$vectorSearch`); such a tool is reached from codemode instead, including when settings, explicit activation, or a restored session request a direct declaration
 - Searching for a full MCP tool name with `tool_search` no longer loads a similar tool from another server when the requested tool is missing (PIF-356).
 - Fixed `Ctrl+G` in fullscreen mode showing only the first line of the conversation while the external editor is open. Pi now shows the full transcript and reuses it on subsequent launches and normal exit.
+- Fixed strict TypeScript checks failing on the missing `undici-types` import in `gaxios` declarations when extensions use the installed SDK.
 
 ### Removed
 
