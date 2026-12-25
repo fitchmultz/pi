@@ -900,6 +900,11 @@ describe("openai-responses WebSocket mode", () => {
 
 	it.each(["gateway", "codex"] as const)("does not retry a missing caller-owned parent on %s", async (route) => {
 		const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(createSseReplyResponse("http", "ok"));
+		let retainedPayload: Record<string, unknown> | undefined;
+		harness.onConnect((socket) => {
+			delete retainedPayload?.previous_response_id;
+			socket.emitOpen();
+		});
 		harness.onSend((socket) =>
 			socket.emitMessage({
 				type: "error",
@@ -916,10 +921,13 @@ describe("openai-responses WebSocket mode", () => {
 						{
 							sessionId: "caller-missing-codex",
 							apiKey: `aaa.${codexTokenPayload}.bbb`,
-							onPayload: (payload) => ({
-								...(payload as Record<string, unknown>),
-								previous_response_id: "caller",
-							}),
+							onPayload: (payload) => {
+								retainedPayload = {
+									...(payload as Record<string, unknown>),
+									previous_response_id: "caller",
+								};
+								return retainedPayload;
+							},
 						},
 					).result()
 				: await streamOpenAIResponses(gatewayModel, normalizeContext({ messages: [] }), {

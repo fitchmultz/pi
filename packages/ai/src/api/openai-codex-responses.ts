@@ -416,7 +416,8 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 						}
 						const connectionLimitBeforeStart = !websocketStarted && isWebSocketConnectionLimitReachedError(error);
 						const lostContinuation =
-							(isPreviousResponseNotFoundError(error) && !body.previous_response_id) ||
+							(isPreviousResponseNotFoundError(error) &&
+								!(JSON.parse(bodyJson) as RequestBody).previous_response_id) ||
 							error instanceof ReusedWebSocketDisconnected;
 						if (!aborted && lostContinuation && !retriedMissingWebSocketContinuation) {
 							retriedMissingWebSocketContinuation = true;
