@@ -40,7 +40,7 @@ export class BackgroundCommandWatch {
 			const next = join(directory, child);
 			if (!existsSync(next)) {
 				// A non-recursive ancestor watch can miss creation and never see the jobs below it.
-				if (this.watchers.has(directory)) this.rootScanPending = true;
+				this.rootScanPending = true;
 				return new Set([directory]);
 			}
 			directory = next;

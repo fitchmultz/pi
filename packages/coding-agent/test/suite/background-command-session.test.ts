@@ -263,7 +263,7 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 	});
 
 	// PIF-447: on macOS, fs.watch can succeed before FSEvents starts reporting changes.
-	it.each(["ancestor", "new root"])("delivers an external job when the %s watch misses creation", async (missed) => {
+	it.each(["ancestor", "new root", "root after ENOSPC"])("recovers a missed external job: %s", async (missed) => {
 		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
 		const directory = realpathSync(mkdtempSync(join(tmpdir(), "pi-background-ancestor-")));
 		roots.push(directory);
@@ -273,7 +273,10 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		const root = backgroundCommandDirectory(owner);
 		const nativeWatch = fs.watch;
 		const watch = vi.spyOn(fs, "watch").mockImplementation((path, listener) => {
-			if (missed === "new root" && (path === root || path === dirname(root))) return nativeWatch(path, () => {});
+			if (missed === "root after ENOSPC" && path === sessions) {
+				throw Object.assign(new Error("watch limit reached"), { code: "ENOSPC" });
+			}
+			if (missed !== "ancestor" && (path === root || path === dirname(root))) return nativeWatch(path, () => {});
 			if (missed !== "ancestor" || path !== sessions) return nativeWatch(path, listener);
 			return nativeWatch(path, (event, name) => {
 				if (name !== "background-commands") listener(event, name);
@@ -285,7 +288,7 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 			await new Promise<void>((resolve) => setImmediate(resolve));
 			expect(watch).toHaveBeenCalledWith(sessions, expect.any(Function));
 			expect(existsSync(dirname(root))).toBe(false);
-			if (missed === "new root") {
+			if (missed !== "ancestor") {
 				// Two sleep probes switch to the root and scan it again just before the ancestor timer is due.
 				await vi.advanceTimersByTimeAsync(4999);
 				mkdirSync(root, { recursive: true });
@@ -360,6 +363,10 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 			expect(await listWork(h)).toEqual([]);
 
 			watchesUnavailable = false;
+			await vi.advanceTimersByTimeAsync(5000);
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			// Even after a failed ancestor watch, allow one recovery check after the root watch starts.
+			expect(vi.getTimerCount()).toBe(1);
 			await vi.advanceTimersByTimeAsync(5000);
 			await new Promise<void>((resolve) => setImmediate(resolve));
 			expect(vi.getTimerCount()).toBe(0);
