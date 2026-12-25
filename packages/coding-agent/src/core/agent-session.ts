@@ -75,6 +75,7 @@ import {
 	streamSimple,
 	supportsPersistentMode,
 } from "@earendil-works/pi-ai/compat";
+import { matchesModel } from "@earendil-works/pi-ai/utils/transform-messages";
 import { isMcpInputSchemaDeclarable } from "@earendil-works/pi-mcp";
 import { setTimeout as sleep } from "timers/promises";
 import {
@@ -1950,7 +1951,11 @@ export class AgentSession {
 			const preflight = async (target: Model<Api>) => {
 				if (target.contextWindow <= 0) return;
 				const pending = pendingMediaTurn(projection, target, this._hiddenDeclarations);
-				if (!pending && !isVirtualModel(model)) return;
+				if (!pending && !isVirtualModel(model)) {
+					// A text follow-up can replay media sampled cheaply by the previous model.
+					const last = projection.messages.findLast((message) => message.role === "assistant");
+					if (!last || matchesModel(last, target)) return;
+				}
 				const tooLarge =
 					"Pending media and instructions exceed the fresh context window. Switch to a larger-context model or use /tree to retry with a shorter clip, lower fps or lower resolution.";
 				if (pending && pending.tokens > target.contextWindow) throw new Error(tooLarge);
@@ -5646,7 +5651,8 @@ export class AgentSession {
 				const last = this._findLastAssistantMessage();
 				if (last) requestModel = this._modelForMessage(last);
 			}
-			const { preparation, branchEntries } = this._prepareCompaction(settings, requestModel ?? model);
+			const effectiveModel = requestModel ?? model;
+			const { preparation, branchEntries } = this._prepareCompaction(settings, effectiveModel);
 			if (!preparation) {
 				return false;
 			}
@@ -5712,9 +5718,9 @@ export class AgentSession {
 			}
 			abortController.signal.throwIfAborted();
 
-			if (extensionCompaction && requestModel) {
+			if (extensionCompaction) {
 				const projection = this.sessionManager.buildSessionProjection();
-				const pending = pendingMediaTurn(projection, requestModel, this._hiddenDeclarations);
+				const pending = pendingMediaTurn(projection, effectiveModel, this._hiddenDeclarations);
 				if (
 					pending &&
 					!projection.entries
@@ -5746,7 +5752,7 @@ export class AgentSession {
 			const estimatedTokensAfter = estimateMessagesTokens(
 				this.sessionManager.buildSessionProjection().messages,
 				this._hiddenDeclarations,
-				requestModel ?? model,
+				effectiveModel,
 			);
 
 			await this._emitSessionCompact(compactionId, fromExtension, reason, willRetry);

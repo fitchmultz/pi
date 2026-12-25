@@ -6,7 +6,7 @@ import {
 	type VideoContent,
 } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
-import { prepareCompaction } from "../../src/core/compaction/index.ts";
+import { estimateProjectedContextTokens, prepareCompaction, shouldCompact } from "../../src/core/compaction/index.ts";
 import { computeEntryTokenWeights, findCutPoint, findPendingTurnStart, SessionManager } from "../../src/index.ts";
 import { createHarness } from "./harness.ts";
 
@@ -52,6 +52,114 @@ function appendClips(manager: SessionManager) {
 }
 
 describe("media compaction", () => {
+	it("re-estimates a previously cheap automatic clip for the next model's static preflight", async () => {
+		const compaction = { enabled: true, reserveTokens: 1000, keepRecentTokens: 2000 };
+		const harness = await createHarness({
+			models: [{ id: "gemini-3.1-pro-preview", input: ["text", "video"], contextWindow: 20_000 }],
+			settings: { compaction },
+			extensionFactories: [
+				(pi) => {
+					pi.on("session_before_compact", ({ preparation }) => ({
+						compaction: {
+							summary: "checkpoint",
+							firstKeptEntryId: preparation.firstKeptEntryId,
+							tokensBefore: preparation.tokensBefore,
+						},
+					}));
+				},
+			],
+		});
+		try {
+			const { session, sessionManager: manager } = harness;
+			const target = harness.getModel();
+			const clip: VideoContent = { type: "video", data: "AAAA", mimeType: "video/mp4", durationSec: 100 };
+			manager.appendMessage({ role: "user", timestamp: 1, content: [clip] });
+			manager.appendMessage({ ...reply(5000), provider: "google", api: "google-interactions" });
+			manager.appendModelChange(target.provider, target.id);
+			const projection = manager.buildSessionProjection();
+			session.agent.state.messages = projection.messages;
+			const estimate = estimateProjectedContextTokens(projection, manager.getBranch(), undefined, target);
+			expect(shouldCompact(estimate.tokens, target.contextWindow, compaction)).toBe(true);
+			let delivered = "";
+			harness.setResponses([
+				(context) => {
+					delivered = JSON.stringify(context.messages);
+					return fauxAssistantMessage("done");
+				},
+			]);
+			await session.prompt("continue");
+			expect(delivered).toContain("checkpoint");
+			expect(delivered).not.toContain("video/mp4");
+		} finally {
+			harness.cleanup();
+		}
+	});
+
+	it("attributes the first receipt after startup metadata to the first media input", () => {
+		const manager = SessionManager.inMemory();
+		manager.appendModelChange("google", model.id);
+		manager.appendThinkingLevelChange("high");
+		manager.appendMessage({ role: "user", timestamp: 1, content: [clips[0]] });
+		const answer = reply(60_100);
+		answer.usage.inputTokensByModality = { video: 60_000, text: 100 };
+		manager.appendMessage(answer);
+		expect(computeEntryTokenWeights(manager.buildSessionProjection().entries)).toEqual([0, 0, 60_000, 1]);
+	});
+
+	it("keeps the pending span across the provider summary's second checkpoint entry", () => {
+		const manager = SessionManager.inMemory();
+		manager.appendMessage({ role: "system", content: "instructions", timestamp: 1 });
+		manager.appendMessage({ role: "user", content: "read", timestamp: 2 });
+		const call = appendClips(manager);
+		const checkpoint = manager.appendCompaction("checkpoint", call, 116_480, undefined, true, undefined, {
+			provider: "openai",
+			api: "openai-responses",
+			model: "gpt-6.3-astra",
+			scope: "window",
+			block: { type: "compaction", id: "cmp_1", encrypted_content: "encrypted" },
+			seconds: 1,
+		});
+		manager.appendMessage(reply(377_043));
+		const { entries } = manager.buildSessionProjection();
+		expect(entries.filter(({ sourceEntry }) => sourceEntry.id === checkpoint)).toHaveLength(2);
+		expect(computeEntryTokenWeights(entries).reduce((a, b) => a + b, 0)).toBe(377_044);
+	});
+
+	it("refuses an extension cut past pending media during concrete model overflow recovery", async () => {
+		const harness = await createHarness({
+			models: [{ ...model, input: ["text", "video"] }],
+			settings: { compaction: { ...settings, keepRecentTokens: 1 } },
+			extensionFactories: [
+				(pi) => {
+					pi.on("session_before_compact", ({ branchEntries, preparation }) => ({
+						compaction: {
+							summary: "unsafe",
+							firstKeptEntryId: branchEntries.at(-1)!.id,
+							tokensBefore: preparation.tokensBefore,
+						},
+					}));
+				},
+			],
+		});
+		try {
+			harness.setResponses([
+				fauxAssistantMessage("old answer"),
+				fauxAssistantMessage("", { stopReason: "error", errorMessage: "prompt is too long" }),
+				fauxAssistantMessage("must not retry without media"),
+			]);
+			await harness.session.prompt("history");
+			await harness.session.prompt("inspect", { attachments: [clips[0]] });
+			expect(harness.eventsOfType("compaction_end").at(-1)).toMatchObject({
+				reason: "overflow",
+				errorMessage: expect.stringContaining("discard pending media"),
+			});
+			expect(harness.faux.state.callCount).toBe(2);
+			expect(JSON.stringify(harness.sessionManager.buildSessionProjection().messages)).toContain("video/mp4");
+		} finally {
+			harness.cleanup();
+		}
+	});
+
 	it("delivers the entire 24 fps batch before evicting it on the first rollover", async () => {
 		const harness = await createHarness({
 			models: [{ ...model, input: ["text", "video"] }],

@@ -33,7 +33,7 @@ import {
 	estimateMediaTokens,
 	withoutSummarizedThinking,
 } from "@earendil-works/pi-ai/utils/estimate";
-import { getProviderSummaryBoundary } from "@earendil-works/pi-ai/utils/transform-messages";
+import { getProviderSummaryBoundary, matchesModel } from "@earendil-works/pi-ai/utils/transform-messages";
 import { convertToLlm } from "../messages.ts";
 import {
 	buildSessionProjection,
@@ -179,10 +179,17 @@ export function getLastAssistantUsage(entries: SessionEntry[]): Usage | undefine
 	return undefined;
 }
 
-function getLastAssistantUsageInfo(messages: AgentMessage[]): { usage: Usage; index: number } | undefined {
+function getLastAssistantUsageInfo(
+	messages: AgentMessage[],
+	model?: Model<Api>,
+): { usage: Usage; index: number } | undefined {
 	for (let i = messages.length - 1; i >= 0; i--) {
-		const usage = getAssistantUsage(messages[i]);
-		if (usage) return { usage, index: i };
+		const message = messages[i];
+		if (message.role !== "assistant") continue;
+		const usage = getAssistantUsage(message);
+		// A different model may sample the same media differently. Reprice the whole
+		// projection instead of reaching past the switch for an older matching receipt.
+		if (usage) return !model || matchesModel(message, model) ? { usage, index: i } : undefined;
 	}
 	return undefined;
 }
@@ -196,7 +203,7 @@ export function estimateContextTokens(
 	hiddenDeclarations?: ReadonlySet<string>,
 	model?: Model<Api>,
 ): ContextUsageEstimate {
-	const usageInfo = getLastAssistantUsageInfo(messages);
+	const usageInfo = getLastAssistantUsageInfo(messages, model);
 
 	if (!usageInfo) {
 		let estimated = 0;
@@ -487,9 +494,11 @@ export function computeEntryTokenWeights(
 			fresh = true;
 			staticTokens = prefixTokens;
 		}
+		// Provider summaries also appear at their original position after the retained
+		// inputs. Only the checkpoint's first child resets usage, not that second copy.
 		if (
-			sourceEntry.type === "compaction" ||
-			sourceEntry.type === "model_change" ||
+			(sourceEntry.type === "compaction" && (i === 0 || sourceEntry.id !== checkpoint.id)) ||
+			(sourceEntry.type === "model_change" && (!fresh || lastInput >= 0)) ||
 			sourceEntry.type === "context_edit" ||
 			edited.has(sourceEntry.id)
 		) {

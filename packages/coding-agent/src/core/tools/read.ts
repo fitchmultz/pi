@@ -1021,7 +1021,7 @@ export function createReadToolDefinition(
 								}
 							} else if (result.kind === "video") {
 								if (videoOptions) result.video.options = videoOptions;
-								if (result.video.source?.kind === "file" && videoOptions?.endSec === undefined) {
+								if (result.video.source?.kind === "file") {
 									const duration = await probeMedia(result.video.source.path, result.video.mimeType, signal);
 									if (duration) result.video.durationSec = duration;
 								}

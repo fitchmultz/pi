@@ -239,7 +239,16 @@ describe("Pi Decision", () => {
 
 	it("forwards images when the model supports image input and rejects them on text-only models", async () => {
 		const imageModel: ClassifierModel<"pi-decision"> = { ...model, input: ["text", "image"] };
-		const images = [{ type: "image" as const, data: "AAAA", mimeType: "image/png" }];
+		const images = [
+			{
+				type: "image" as const,
+				data: "AAAA",
+				mimeType: "image/png",
+				width: 256,
+				height: 128,
+				resolution: "low" as const,
+			},
+		];
 		const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
 			new Response(
 				JSON.stringify({
@@ -265,7 +274,7 @@ describe("Pi Decision", () => {
 			model: "jev-latest",
 			context: {
 				state: context.state,
-				images,
+				images: [{ type: "image", data: "AAAA", mimeType: "image/png" }],
 				questions: context.questions,
 			},
 		});

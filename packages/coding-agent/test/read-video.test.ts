@@ -1,6 +1,9 @@
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { getModel } from "@earendil-works/pi-ai/compat";
+import { estimateMediaTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { Check } from "typebox/value";
 import { afterAll, describe, expect, it } from "vitest";
 import { processFileArguments } from "../src/cli/file-processor.ts";
@@ -19,6 +22,32 @@ const mp4 = Buffer.from("000000186674797069736f6d0000020069736f6d69736f320000000
 describe("native video input", () => {
 	const cwd = mkdtempSync(join(tmpdir(), "pi-read-video-"));
 	afterAll(() => rmSync(cwd, { recursive: true, force: true }));
+
+	it.skipIf(["ffmpeg", "ffprobe"].some((program) => spawnSync(program, ["-version"]).status !== 0))(
+		"clamps an explicit clip end to the actual local video duration",
+		async () => {
+			const path = join(cwd, "short.mp4");
+			execFileSync("ffmpeg", [
+				"-v",
+				"error",
+				"-f",
+				"lavfi",
+				"-i",
+				"color=blue:s=16x16:r=24:d=3",
+				"-c:v",
+				"mpeg4",
+				path,
+			]);
+			const { content } = await createReadTool(cwd).execute("read", {
+				path,
+				video: { end: 600, fps: 24, layers: ["frames"] },
+			});
+			const block = content[1];
+			if (block.type !== "video") throw new Error("Expected video");
+			expect(block.durationSec).toBe(3);
+			expect(estimateMediaTokens(block, getModel("google", "gemini-4-carbon"))).toBe(3 * 24 * 280);
+		},
+	);
 
 	it("keeps a large local clip file-backed in both CLI and read results, including through a symlink", async () => {
 		const path = join(cwd, "clip.mp4");
