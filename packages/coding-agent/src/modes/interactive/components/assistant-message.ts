@@ -2,6 +2,7 @@ import { type AssistantMessage, isPersistentDeadlineExceeded } from "@earendil-w
 import {
 	type Component,
 	Container,
+	hasVisibleText,
 	Markdown,
 	type MarkdownOptions,
 	type MarkdownTheme,
@@ -20,7 +21,7 @@ const OSC133_ZONE_END = "\x1b]133;B\x07";
 const OSC133_ZONE_FINAL = "\x1b]133;C\x07";
 
 function omitThinking(hidden: boolean, label: string, compact: boolean): boolean {
-	return hidden && (compact || !label.trim());
+	return hidden && (compact || !hasVisibleText(label));
 }
 
 /** The same prompt boundary for deferred history and the rendered message, including failure notices. */
@@ -50,9 +51,9 @@ export function assistantPresentation(
 	if (content.kind === "mounted") return { notice, prompt: content.visible, hasToolCalls };
 	const prompt = blocks.some(
 		(block) =>
-			(block.type === "text" && block.text.trim()) ||
+			(block.type === "text" && hasVisibleText(block.text)) ||
 			(block.type === "thinking" &&
-				block.thinking.trim() &&
+				hasVisibleText(block.thinking) &&
 				!omitThinking(content.hideThinking, content.label, content.compact)),
 	);
 	return { notice, prompt, hasToolCalls };
@@ -251,7 +252,7 @@ export class AssistantMessageComponent extends Container {
 		const assistantTextParts: string[] = [];
 		for (let i = 0; i < message.content.length; i++) {
 			const content = message.content[i];
-			if (content.type === "text" && content.text.trim()) {
+			if (content.type === "text" && hasVisibleText(content.text)) {
 				// Assistant text messages with no background - trim the text
 				// Set paddingY=0 to avoid extra spacing before tool executions
 				const text = content.text.trim();
@@ -282,7 +283,7 @@ export class AssistantMessageComponent extends Container {
 						break;
 					}
 					const thinking = thinkingContent.thinking.trim();
-					if (thinking) {
+					if (hasVisibleText(thinking)) {
 						thinkingBlocks.push(thinking);
 					}
 				}
@@ -295,7 +296,7 @@ export class AssistantMessageComponent extends Container {
 				const runIndex = thinkingRunIndex++;
 				const override = this.thinkingVisibilityOverrides.get(runIndex);
 				const hidden = override ?? this.hideThinkingBlock;
-				const hasLabel = this.hiddenThinkingLabel.trim() !== "";
+				const hasLabel = hasVisibleText(this.hiddenThinkingLabel);
 				// A hidden run with an empty label renders nothing, including no spacing. So does a run the
 				// setting hides in compact view. A run collapsed by a click keeps its label there: the label
 				// is the only place a click can expand it again.

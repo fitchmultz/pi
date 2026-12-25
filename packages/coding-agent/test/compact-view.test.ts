@@ -29,7 +29,10 @@ import { initTheme } from "../src/core/theme/theme.ts";
 import { createAllToolRenderers } from "../src/core/tools/renderers/index.ts";
 import { codemodeRenderers } from "../src/extensions/codemode/renderer.ts";
 import { ChatContainer } from "../src/modes/interactive/components/activity.ts";
-import { AssistantMessageComponent } from "../src/modes/interactive/components/assistant-message.ts";
+import {
+	AssistantMessageComponent,
+	assistantPresentation,
+} from "../src/modes/interactive/components/assistant-message.ts";
 import { BashExecutionComponent } from "../src/modes/interactive/components/bash-execution.ts";
 import { BranchSummaryMessageComponent } from "../src/modes/interactive/components/branch-summary-message.ts";
 import { CompactionSummaryMessageComponent } from "../src/modes/interactive/components/compaction-summary-message.ts";
@@ -173,7 +176,7 @@ describe("compact tool cards", () => {
 				{
 					renderShell,
 					renderCall: () => new Container(),
-					renderResult: () => new Text("status\nneeds attention", 0, 0),
+					renderResult: () => new Text("status\n\u200b \u200b\nneeds attention", 0, 0),
 				},
 				ui,
 				process.cwd(),
@@ -348,6 +351,57 @@ describe("compact tool cards", () => {
 });
 
 describe("compact Activity and messages", () => {
+	test("five silent assistant turns leave one Activity group, no prompt zones and the last visible answer", async () => {
+		const h = await createHarness({ settings: { compactView: true } });
+		try {
+			const path = join(h.tempDir, "note.txt");
+			writeFileSync(path, "ok");
+			const silent = ["\u200b", "\u2063", "\u200c\u200c\n", "\x1b[31m \x1b[0m", "\u200b \u200b"];
+			h.setResponses([
+				fauxAssistantMessage([
+					{ type: "text", text: "\u2063" },
+					{ type: "text", text: "Previous answer" },
+				]),
+				...silent.map((text, i) => {
+					const call = i < silent.length - 1;
+					return fauxAssistantMessage(
+						[
+							{ type: "thinking", thinking: " \u200d" },
+							{ type: "text", text },
+							...(call ? [fauxToolCall("read", { path })] : []),
+						],
+						{ stopReason: call ? "toolUse" : "stop" },
+					);
+				}),
+			]);
+			await h.session.prompt("first");
+			const { view } = await createTestInteractiveView(h);
+			await h.session.prompt("check the file");
+
+			const assistants = h.session.messages.filter((m) => m.role === "assistant").slice(1);
+			expect(assistants.map((m) => m.content.find((block) => block.type === "text")?.text)).toEqual(silent);
+			const rows = view.chatContainer.render(80);
+			const activity = rows.findIndex((line) => line.includes("Activity"));
+			expect(activity).toBeGreaterThanOrEqual(0);
+			expect(rows.slice(activity).map((line) => stripAnsi(line).trim())).toEqual(["▸ Activity · 4 calls"]);
+			expect(rows.slice(activity).join("")).not.toContain("\x1b]133;");
+			for (const message of assistants) {
+				expect(new AssistantMessageComponent(message).render(80)).toEqual([]);
+				expect(
+					assistantPresentation(message, {
+						kind: "deferred",
+						hideThinking: false,
+						label: "Thinking",
+						compact: true,
+					}).prompt,
+				).toBe(false);
+			}
+			expect(h.session.getLastAssistantText()).toBe("Previous answer");
+		} finally {
+			h.cleanup();
+		}
+	});
+
 	// #237: count work at the native fullscreen caller, including offscreen assistants.
 	test.each([false, true, "hybrid"] as const)(
 		"one assistant render per fullscreen frame (compact=%s)",

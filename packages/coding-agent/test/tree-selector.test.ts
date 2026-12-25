@@ -32,7 +32,7 @@ function userMessage(id: string, parentId: string | null, content: string): Sess
 }
 
 // Helper to create an assistant message entry
-function assistantMessage(id: string, parentId: string | null, text: string): SessionMessageEntry {
+function assistantMessage(id: string, parentId: string | null, ...texts: string[]): SessionMessageEntry {
 	return {
 		type: "message",
 		id,
@@ -40,7 +40,7 @@ function assistantMessage(id: string, parentId: string | null, text: string): Se
 		timestamp: new Date().toISOString(),
 		message: {
 			role: "assistant",
-			content: [{ type: "text", text }],
+			content: texts.map((text) => ({ type: "text", text })),
 			api: "anthropic-messages",
 			provider: "anthropic",
 			model: "claude-sonnet-4",
@@ -378,6 +378,32 @@ describe("TreeSelectorComponent", () => {
 	});
 
 	describe("copy", () => {
+		test("hides invisible replies but keeps the current leaf selectable without copying blank text", () => {
+			const tree = buildTree([
+				userMessage("user", null, "hello"),
+				assistantMessage("reply", "user", "\u200b".repeat(200), "Visible answer"),
+				assistantMessage("silent", "reply", "\u200b \u200b"),
+				assistantMessage("leaf", "silent", "\x1b[31m \u200d\x1b[0m"),
+			]);
+			const selector = new TreeSelectorComponent(
+				tree,
+				"leaf",
+				24,
+				() => {},
+				() => {},
+			);
+			const lines = selector.render(80).map(stripVTControlCharacters);
+			expect(lines.filter((line) => line.includes("assistant:"))).toHaveLength(2);
+			expect(lines.join("\n")).toContain("assistant: Visible answer");
+			expect(lines.join("\n")).toContain("assistant: (no content)");
+			let copied: string | undefined;
+			selector.onCopy = (text) => {
+				copied = text;
+			};
+			selector.handleInput("\x18");
+			expect(copied).toBeUndefined();
+		});
+
 		test("copies the full selected message with ctrl+x", () => {
 			const message = `${"long message ".repeat(30)}\nsecond line`;
 			const tree = buildTree([userMessage("user-1", null, "hello"), assistantMessage("asst-1", "user-1", message)]);

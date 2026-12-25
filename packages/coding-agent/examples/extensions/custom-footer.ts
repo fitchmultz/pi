@@ -32,7 +32,7 @@ export default function (pi: ExtensionAPI) {
 							let input = 0,
 								output = 0,
 								cost = 0;
-							for (const e of ctx.sessionManager.getBranch()) {
+							for (const e of ctx.sessionManager.getBranch(undefined, { images: "defer" })) {
 								if (e.type === "message" && e.message.role === "assistant") {
 									const m = e.message as AssistantMessage;
 									input += m.usage.input;

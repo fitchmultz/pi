@@ -1306,11 +1306,13 @@ Read-only access to session state: `getCwd()`, `getSessionDir()`, `getSessionId(
 For `tool_call`, this state is synchronized through the current assistant message before handlers run. In parallel tool execution mode it is still not guaranteed to include sibling tool results from the same assistant message.
 
 ```typescript
-ctx.sessionManager.getEntries()             // All entries
-ctx.sessionManager.getBranch()              // Current branch
-ctx.sessionManager.buildContextEntries()    // Active branch entries with compaction applied
-ctx.sessionManager.getLeafId()              // Current leaf entry ID
+ctx.sessionManager.getEntries({ images: "defer" })          // Metadata across all branches
+ctx.sessionManager.getBranch(undefined, { images: "defer" }) // Metadata on the current branch
+ctx.sessionManager.buildContextEntries()                     // Active branch with compaction applied
+ctx.sessionManager.getLeafId()                               // Current leaf entry ID
 ```
+
+`getEntries()` and `getBranch()` eagerly load disk-backed media by default. For counts, token usage, or other metadata, pass `{ images: "defer" }` to leave those bytes on disk. Never call the eager forms inside `render()`: a header or footer can redraw on every keystroke. Cache totals outside `render()` and refresh them when the session changes.
 
 ### ctx.modelRegistry / ctx.model / ctx.thinkingLevel / ctx.scopedModels
 
@@ -1840,7 +1842,7 @@ pi.appendEntry("status-card", { title: "Indexed files", count: 17 });
 
 // Restore on reload
 pi.on("session_start", async (_event, ctx) => {
-  for (const entry of ctx.sessionManager.getEntries()) {
+  for (const entry of ctx.sessionManager.getEntries({ images: "defer" })) {
     if (entry.type === "custom" && entry.customType === "my-state") {
       // Reconstruct from entry.data
     }
@@ -1911,7 +1913,7 @@ If multiple extensions register the same command name, Pi keeps them all and ass
 pi.registerCommand("stats", {
   description: "Show session statistics",
   handler: async (args, ctx) => {
-    const count = ctx.sessionManager.getEntries().length;
+    const count = ctx.sessionManager.getEntries({ images: "defer" }).length;
     ctx.ui.notify(`${count} entries`, "info");
   }
 });
@@ -2375,7 +2377,7 @@ export default function (pi: ExtensionAPI) {
   // Reconstruct state from the active branch
   const reconstruct = (ctx: ExtensionContext) => {
     items = [];
-    for (const entry of ctx.sessionManager.getBranch()) {
+    for (const entry of ctx.sessionManager.getBranch(undefined, { images: "defer" })) {
       if (entry.type === "message" && entry.message.role === "toolResult") {
         if (entry.message.toolName === "my_tool") {
           items = (entry.message.details as { items?: string[] } | undefined)?.items ?? [];
@@ -3212,6 +3214,8 @@ If the method is absent, the host does not support command dispatch. Do not fall
 As with `pi.sendUserMessage()`, don't await dispatch inside `agent_settled`: Pi defers prompts until its handlers finish. If confirmation is lost, check the session before trying again.
 
 ### Widgets, Status, and Footer
+
+Keep eager `getEntries()` and `getBranch()` calls out of `render()`. For header and footer statistics, [scan metadata with deferred images](#ctxsessionmanager) and render the cached result.
 
 ```typescript
 // Status in footer (persistent until cleared)

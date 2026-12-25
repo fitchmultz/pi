@@ -72,7 +72,8 @@ function shouldPollGitHead(repoDir: string): boolean {
 
 /**
  * Provides git branch and extension statuses - data not otherwise accessible to extensions.
- * Context usage on ctx.getContextUsage(), token stats on ctx.sessionManager.getEntries(), model info on ctx.model.
+ * Use ctx.getContextUsage() and ctx.model. For token stats, scan ctx.sessionManager.getEntries({ images: "defer" })
+ * outside render(). Eager getEntries() and getBranch() can read media from disk on every redraw.
  */
 export class FooterDataProvider {
 	private cwd: string;

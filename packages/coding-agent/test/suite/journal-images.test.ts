@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import {
+import fs, {
 	chmodSync,
 	copyFileSync,
 	existsSync,
@@ -16,12 +16,13 @@ import {
 	truncateSync,
 	writeFileSync,
 } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { isJsonValue } from "@earendil-works/chord/json";
 import { type DocumentAttachment, fauxAssistantMessage, type VideoContent } from "@earendil-works/pi-ai";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { collectEntriesForBranchSummary, prepareCompaction } from "../../src/core/compaction/index.ts";
 import { exportFromFile, exportSessionToHtml } from "../../src/core/export-html/index.ts";
 import { type Journal, parseDeferredJournalLine, resolveBlobDir } from "../../src/core/journal-images.ts";
@@ -377,6 +378,24 @@ it("shares the agent store across project and agent-run journals, and isolates c
 	const html = readFileSync(output, "utf8");
 	const images = /<script id="session-images" type="application\/json">(.*?)<\/script>/s.exec(html);
 	expect(Object.values(JSON.parse(images![1]!))).toEqual([{ mimeType: largeImage.mimeType, data: largeImage.data }]);
+});
+
+it("getEntries with deferred images scans metadata without opening blobs; the default reads the bytes", () => {
+	const writer = SessionManager.create(dir, dir);
+	writer.appendMessage({ role: "user", timestamp: 1, content: [largeImage] });
+	const manager = SessionManager.open(writer.getSessionFile()!);
+	const blob = join(dir, "blobs", blobRef);
+	const opens = vi.spyOn(fs, "openSync");
+	syncBuiltinESMExports();
+	try {
+		expect(manager.getEntries({ images: "defer" })).toMatchObject([{ message: { content: [{ data: "" }] } }]);
+		expect(opens.mock.calls.some(([path]) => path === blob)).toBe(false);
+		expect(manager.getEntries()).toMatchObject([{ message: { content: [largeImage] } }]);
+		expect(opens.mock.calls.some(([path]) => path === blob)).toBe(true);
+	} finally {
+		opens.mockRestore();
+		syncBuiltinESMExports();
+	}
 });
 
 it("throws on corruption only when image bytes are needed", () => {

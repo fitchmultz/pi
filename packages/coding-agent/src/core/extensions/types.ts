@@ -228,8 +228,9 @@ export interface ExtensionUIContext {
 	/** Set a custom footer component, or undefined to restore the built-in footer.
 	 *
 	 * The factory receives a FooterDataProvider for data not otherwise accessible:
-	 * git branch and extension statuses from setStatus(). Context usage is on
-	 * ctx.getContextUsage(), token stats on ctx.sessionManager.getEntries(), model info on ctx.model.
+	 * git branch and extension statuses from setStatus(). Use ctx.getContextUsage() and ctx.model.
+	 * For token stats, scan ctx.sessionManager.getEntries({ images: "defer" }) outside render().
+	 * Eager getEntries() and getBranch() can read media from disk on every redraw.
 	 */
 	setFooter(
 		factory:
@@ -237,7 +238,11 @@ export interface ExtensionUIContext {
 			| undefined,
 	): void;
 
-	/** Set a custom header component (shown at startup, above chat), or undefined to restore the built-in header. */
+	/**
+	 * Set a custom header above chat, or undefined to restore the built-in header.
+	 * Keep eager getEntries() and getBranch() calls out of render(). For metadata, pass
+	 * { images: "defer" } and cache the result outside render().
+	 */
 	setHeader(factory: ((tui: TUI, theme: Theme) => Component & { dispose?(): void }) | undefined): void;
 
 	/** Set the terminal window/tab title. */

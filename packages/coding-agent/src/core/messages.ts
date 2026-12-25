@@ -6,7 +6,8 @@
  */
 
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import type { InputContent, Message } from "@earendil-works/pi-ai";
+import type { AssistantMessage, InputContent, Message } from "@earendil-works/pi-ai";
+import { hasVisibleText } from "@earendil-works/pi-tui/primitives";
 
 export const COMPACTION_SUMMARY_PREFIX = `The conversation history before this point was compacted into the following summary:
 
@@ -78,6 +79,15 @@ declare module "@earendil-works/pi-agent-core" {
 		branchSummary: BranchSummaryMessage;
 		compactionSummary: CompactionSummaryMessage;
 	}
+}
+
+/** Join only displayed text blocks for copying and previews, before any preview length limit. */
+export function visibleAssistantText(message: AssistantMessage): string {
+	let text = "";
+	for (const block of message.content) {
+		if (block.type === "text" && hasVisibleText(block.text)) text += block.text;
+	}
+	return text;
 }
 
 /**

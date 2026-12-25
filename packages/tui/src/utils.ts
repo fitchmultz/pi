@@ -397,6 +397,17 @@ export function visibleWidth(str: string): number {
 	return width;
 }
 
+/** Whether any non-whitespace grapheme occupies terminal cells after removing control sequences. */
+export function hasVisibleText(text: string): boolean {
+	const stripped = stripTerminalSequences(text);
+	for (const segment of graphemesOf(stripped)) {
+		// A space can itself be the base of a cluster with a joiner or variation selector.
+		const ink = segment.trim();
+		if (ink.length > 0 && graphemeWidth(ink) > 0) return true;
+	}
+	return false;
+}
+
 /** Remove ANSI, OSC, and APC control sequences while preserving visible text. */
 export function stripTerminalSequences(str: string): string {
 	if (!str.includes("\x1b")) return str;
