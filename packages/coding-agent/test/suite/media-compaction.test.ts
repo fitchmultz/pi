@@ -9,6 +9,7 @@ import { describe, expect, it } from "vitest";
 import { estimateProjectedContextTokens, prepareCompaction, shouldCompact } from "../../src/core/compaction/index.ts";
 import {
 	computeEntryTokenWeights,
+	type ExtensionAPI,
 	findCutPoint,
 	findPendingTurnStart,
 	type SessionEntry,
@@ -36,6 +37,16 @@ function reply(input: number, cacheRead = 0): AssistantMessage {
 		model: model.id,
 		usage: { ...assistant.usage, input, cacheRead, totalTokens: input + cacheRead },
 	};
+}
+
+function checkpoint(pi: ExtensionAPI) {
+	pi.on("session_before_compact", ({ preparation }) => ({
+		compaction: {
+			summary: "checkpoint",
+			firstKeptEntryId: preparation.firstKeptEntryId,
+			tokensBefore: preparation.tokensBefore,
+		},
+	}));
 }
 
 function appendClips(manager: SessionManager) {
@@ -76,17 +87,7 @@ describe("media compaction", () => {
 		const harness = await createHarness({
 			models: [{ id: "gemini-3.1-pro-preview", input: ["text", "video"], contextWindow: 20_000 }],
 			settings: { compaction },
-			extensionFactories: [
-				(pi) => {
-					pi.on("session_before_compact", ({ preparation }) => ({
-						compaction: {
-							summary: "checkpoint",
-							firstKeptEntryId: preparation.firstKeptEntryId,
-							tokensBefore: preparation.tokensBefore,
-						},
-					}));
-				},
-			],
+			extensionFactories: [checkpoint],
 		});
 		try {
 			const { session, sessionManager: manager } = harness;
@@ -183,17 +184,7 @@ describe("media compaction", () => {
 		const harness = await createHarness({
 			models: [{ ...model, input: ["text", "video"] }],
 			settings: { compaction: settings },
-			extensionFactories: [
-				(pi) => {
-					pi.on("session_before_compact", ({ preparation }) => ({
-						compaction: {
-							summary: "checkpoint",
-							firstKeptEntryId: preparation.firstKeptEntryId,
-							tokensBefore: preparation.tokensBefore,
-						},
-					}));
-				},
-			],
+			extensionFactories: [checkpoint],
 		});
 		try {
 			const { session, sessionManager: manager } = harness;
@@ -228,25 +219,69 @@ describe("media compaction", () => {
 		}
 	});
 
-	it("reports an oversized unseen clip without sending or cutting it", async () => {
-		const harness = await createHarness({
-			models: [{ ...model, input: ["text", "video"] }],
-			settings: { compaction: settings },
-		});
-		try {
-			const clip = { ...clips[0], options: { ...clips[0].options, endSec: 100 } };
-			await harness.session.prompt("inspect", { attachments: [clip] });
-			expect(harness.faux.state.callCount).toBe(0);
-			expect(harness.session.messages.at(-1)).toMatchObject({
-				role: "assistant",
-				stopReason: "error",
-				errorMessage: expect.stringMatching(/shorter clip.*lower fps.*lower resolution/),
+	it.each(["agentic", "auto", "default"] as const)(
+		"compacts history before delivering an hour of %s video despite its static estimate",
+		async (processing) => {
+			const harness = await createHarness({
+				models: [{ ...model, id: "gemini-4-helium", contextWindow: 1_048_576, input: ["text", "video"] }],
+				settings: { compaction: settings },
+				extensionFactories: [checkpoint],
 			});
-			expect(JSON.stringify(harness.sessionManager.buildSessionProjection().messages)).toContain("video/mp4");
-		} finally {
-			harness.cleanup();
-		}
-	});
+			try {
+				const clip: VideoContent = {
+					type: "video",
+					data: "dmlkZW8=",
+					mimeType: "video/mp4",
+					durationSec: 3600,
+					...(processing !== "default" && { options: { processing } }),
+				};
+				let delivered = "";
+				harness.setResponses([
+					fauxAssistantMessage("old answer"),
+					(context) => {
+						delivered = JSON.stringify(context.messages);
+						return fauxAssistantMessage("inspected");
+					},
+				]);
+				await harness.session.prompt("old history");
+				await harness.session.prompt("inspect", { attachments: [clip] });
+				expect(delivered).toContain("checkpoint");
+				expect(delivered).not.toContain("old history");
+				expect(delivered).toContain("video/mp4");
+				expect(harness.session.getLastAssistantText()).toBe("inspected");
+			} finally {
+				harness.cleanup();
+			}
+		},
+	);
+
+	it.each(["static", "mixed"] as const)(
+		"rejects oversized deterministic input in a %s turn before compaction",
+		async (kind) => {
+			const harness = await createHarness({
+				models: [{ ...model, contextWindow: 1_048_576, input: ["text", "video"] }],
+				settings: { compaction: settings },
+			});
+			try {
+				const clip: VideoContent = { ...clips[0], durationSec: 3600, options: { processing: "static" } };
+				const attachments = [clip];
+				if (kind === "mixed") attachments.push({ ...clip, options: { processing: "agentic" } });
+				harness.setResponses([fauxAssistantMessage("old answer")]);
+				await harness.session.prompt("old history");
+				await harness.session.prompt("inspect", { attachments });
+				expect(harness.faux.state.callCount).toBe(1);
+				expect(harness.eventsOfType("compaction_start")).toHaveLength(0);
+				expect(harness.session.messages.at(-1)).toMatchObject({
+					role: "assistant",
+					stopReason: "error",
+					errorMessage: expect.stringMatching(/shorter clip.*lower fps.*lower resolution/),
+				});
+				expect(JSON.stringify(harness.sessionManager.buildSessionProjection().messages)).toContain("video/mp4");
+			} finally {
+				harness.cleanup();
+			}
+		},
+	);
 
 	it("prefers comparable modality usage, otherwise reconciles total prompt growth once", () => {
 		const manager = SessionManager.inMemory();

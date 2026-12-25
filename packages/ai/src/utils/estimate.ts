@@ -8,6 +8,7 @@ import type {
 	ProviderSummaryScope,
 	TranscriptContext,
 	Usage,
+	VideoContent,
 } from "../types.ts";
 import { isGemini3OrLaterById } from "./gemini.ts";
 import { googleVideoOptions } from "./google-video.ts";
@@ -29,11 +30,22 @@ const CHARS_PER_TOKEN = 3.5;
 // Preserve the model-free estimate for callers using their own characters-per-token ratio.
 const ESTIMATED_MEDIA_CHARS = 4800;
 
+function isGoogleMediaModel(model: Model<Api>): boolean {
+	return model.api.startsWith("google-") || model.id.includes("gemini-");
+}
+
+/** A static frame estimate can guide retention but cannot prove these videos will overflow. */
+export function hasVariableVideoSampling(video: VideoContent, model: Model<Api>): boolean {
+	if (!isGoogleMediaModel(model)) return false;
+	const { processing } = googleVideoOptions(model, video.options);
+	return processing === "auto" || processing === "agentic";
+}
+
 /** Context tokens, not billable units. Never decode or tokenize attachment bytes here. */
 export function estimateMediaTokens(block: MediaContent, model?: Model<Api>): number {
 	const fallback = 1200;
 	if (!model) return fallback;
-	const google = model.api.startsWith("google-") || model.id.includes("gemini-");
+	const google = isGoogleMediaModel(model);
 	const modern = google && (isGemini3OrLaterById(model.id) || model.id.endsWith("gemini-pro-latest"));
 	const anthropic = model.api === "anthropic-messages" || model.id.includes("claude-");
 	const openai = model.api.startsWith("openai-") || model.api === "azure-openai-responses";

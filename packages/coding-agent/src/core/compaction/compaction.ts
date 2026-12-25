@@ -31,6 +31,7 @@ import {
 	calculateContextTokens,
 	estimateInputContentChars,
 	estimateMediaTokens,
+	hasVariableVideoSampling,
 	withoutSummarizedThinking,
 } from "@earendil-works/pi-ai/utils/estimate";
 import { getProviderSummaryBoundary, matchesModel } from "@earendil-works/pi-ai/utils/transform-messages";
@@ -443,16 +444,24 @@ export function pendingMediaTurn(
 	projection: SessionProjection,
 	model?: Model<Api>,
 	hiddenDeclarations?: ReadonlySet<string>,
-): { start: number; tokens: number } | undefined {
+): { start: number; tokens: number; knownTokens: number } | undefined {
 	const start = findPendingTurnStart(projection.entries);
 	const messages = projection.entries.slice(start).flatMap((entry) => entry.messages);
 	if (!messages.some(hasMedia)) return undefined;
 	const system = getCurrentSystemMessage(projection.messages);
 	let tokens = system ? estimateTokens(system, hiddenDeclarations, model) : 0;
+	let variableTokens = 0;
 	for (const message of messages) {
 		if (message.role !== "system") tokens += estimateTokens(message, hiddenDeclarations, model);
+		if (!model || (message.role !== "user" && message.role !== "toolResult" && message.role !== "custom")) continue;
+		if (typeof message.content === "string") continue;
+		for (const block of message.content) {
+			if (block.type === "video" && hasVariableVideoSampling(block, model)) {
+				variableTokens += estimateMediaTokens(block, model);
+			}
+		}
 	}
-	return { start, tokens };
+	return { start, tokens, knownTokens: tokens - variableTokens };
 }
 
 function promptTokens(usage: Usage): number {
@@ -1046,6 +1055,8 @@ export function prepareCompaction(
 	const boundaryEnd = projectedEntries.length;
 	const tokensBefore = estimateProjectedContextTokens(projection, pathEntries, hiddenDeclarations, model).tokens;
 	const pending = mode === "automatic" ? pendingMediaTurn(projection, model, hiddenDeclarations) : undefined;
+	// The agent checks thresholds again after a preflight error. No cut can make this input fit.
+	if (pending && model && model.contextWindow > 0 && pending.knownTokens > model.contextWindow) return undefined;
 	const historyLimit =
 		pending && model && model.contextWindow > 0
 			? Math.max(0, model.contextWindow - settings.reserveTokens - pending.tokens)

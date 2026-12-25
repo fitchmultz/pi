@@ -1958,20 +1958,20 @@ export class AgentSession {
 				}
 				const tooLarge =
 					"Pending media and instructions exceed the fresh context window. Switch to a larger-context model or use /tree to retry with a shorter clip, lower fps or lower resolution.";
-				if (pending && pending.tokens > target.contextWindow) throw new Error(tooLarge);
+				if (pending && pending.knownTokens > target.contextWindow) throw new Error(tooLarge);
 				if (!this._exceedsCompactionThreshold(target, projection)) return;
 				await this._runAutoCompaction("threshold", false, target);
 				({ previous, context, projection } = await prepare());
-				if (
-					pending &&
-					estimateProjectedContextTokens(
+				if (pending) {
+					const projected = estimateProjectedContextTokens(
 						projection,
 						this.sessionManager.getBranch({ images: "defer" }),
 						this._hiddenDeclarations,
 						target,
-					).tokens > target.contextWindow
-				)
-					throw new Error(tooLarge);
+					).tokens;
+					const variableTokens = pending.tokens - pending.knownTokens;
+					if (projected - variableTokens > target.contextWindow) throw new Error(tooLarge);
+				}
 			};
 			if (!isVirtualModel(model)) {
 				await preflight(model);
