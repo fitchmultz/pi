@@ -853,22 +853,52 @@ describe("openai-responses WebSocket mode", () => {
 		expect(body.input).toHaveLength(3);
 	});
 
-	it("does not silently continue a caller-owned response chain on an ordinary request", async () => {
-		const model = createOpenAIModel();
-		const options = { sessionId: "caller-chain", apiKey: "sk-test" };
-		const prompt = { role: "user" as const, content: "one", timestamp: 1 };
-		harness.onSend((socket) => emitSimpleReply(socket, "first", "msg_1", "ok"));
-		harness.onSend((socket) => emitSimpleReply(socket, "second", "msg_2", "ok"));
-		const first = await streamOpenAIResponses(model, normalizeContext({ messages: [prompt] }), {
-			...options,
-			samplingParams: { previous_response_id: "caller" },
-		}).result();
-		await streamOpenAIResponses(model, normalizeContext({ messages: [prompt, first, prompt] }), options).result();
-		expect(harness.sent.map(({ payload }) => payload.previous_response_id)).toEqual(["caller", undefined]);
-		expect(harness.sent[1].payload.input).toHaveLength(3);
-	});
+	it.each(["openai", "codex"] as const)(
+		"does not silently continue a caller-owned %s response chain on an ordinary request",
+		async (route) => {
+			const prompt = { role: "user" as const, content: "one", timestamp: 1 };
+			const run = (messages: Parameters<typeof normalizeContext>[0]["messages"], withCallerParent = false) =>
+				route === "codex"
+					? streamOpenAICodexResponses(getModel("openai-codex", "gpt-6.3-astra"), normalizeContext({ messages }), {
+							sessionId: "caller-chain-codex",
+							apiKey: `aaa.${codexTokenPayload}.bbb`,
+							...(withCallerParent
+								? {
+										onPayload: (payload) => ({
+											...(payload as Record<string, unknown>),
+											previous_response_id: "caller",
+										}),
+									}
+								: {}),
+						}).result()
+					: streamOpenAIResponses(createOpenAIModel(), normalizeContext({ messages }), {
+							sessionId: "caller-chain-openai",
+							apiKey: "sk-test",
+							...(withCallerParent ? { samplingParams: { previous_response_id: "caller" } } : {}),
+						}).result();
+			harness.onSend((socket) => emitSimpleReply(socket, "seed", "msg_0", "seed"));
+			harness.onSend((socket) => emitSimpleReply(socket, "first", "msg_1", "ok"));
+			harness.onSend((socket) => emitSimpleReply(socket, "second", "msg_2", "ok"));
+			harness.onSend((socket) => emitSimpleReply(socket, "caller_2", "msg_3", "ok"));
+			harness.onSend((socket) => emitSimpleReply(socket, "fourth", "msg_4", "ok"));
+			await run([prompt]);
+			const first = await run([prompt], true);
+			const second = await run([prompt, first, prompt]);
+			await run([prompt], true);
+			await run([prompt, first, prompt, second, prompt]);
+			expect(harness.sent.map(({ payload }) => payload.previous_response_id)).toEqual([
+				undefined,
+				"caller",
+				undefined,
+				"caller",
+				undefined,
+			]);
+			expect(harness.sent[2].payload.input).toHaveLength(3);
+			expect(harness.sent[4].payload.input).toHaveLength(5);
+		},
+	);
 
-	it("does not retry a missing caller-owned parent through the gateway", async () => {
+	it.each(["gateway", "codex"] as const)("does not retry a missing caller-owned parent on %s", async (route) => {
 		const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(createSseReplyResponse("http", "ok"));
 		harness.onSend((socket) =>
 			socket.emitMessage({
@@ -878,10 +908,24 @@ describe("openai-responses WebSocket mode", () => {
 			}),
 		);
 		harness.onSend((socket) => emitSimpleReply(socket, "unexpected", "msg", "ok"));
-		const result = await streamOpenAIResponses(gatewayModel, normalizeContext({ messages: [] }), {
-			headers: gatewayHeaders,
-			samplingParams: { previous_response_id: "caller" },
-		}).result();
+		const result =
+			route === "codex"
+				? await streamOpenAICodexResponses(
+						getModel("openai-codex", "gpt-6.3-astra"),
+						normalizeContext({ messages: [] }),
+						{
+							sessionId: "caller-missing-codex",
+							apiKey: `aaa.${codexTokenPayload}.bbb`,
+							onPayload: (payload) => ({
+								...(payload as Record<string, unknown>),
+								previous_response_id: "caller",
+							}),
+						},
+					).result()
+				: await streamOpenAIResponses(gatewayModel, normalizeContext({ messages: [] }), {
+						headers: gatewayHeaders,
+						samplingParams: { previous_response_id: "caller" },
+					}).result();
 		expect(result.errorMessage).toContain("Missing caller parent");
 		expect(harness.sent).toHaveLength(1);
 		expect(fetchSpy).not.toHaveBeenCalled();

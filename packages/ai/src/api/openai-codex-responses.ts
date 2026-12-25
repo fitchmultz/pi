@@ -416,7 +416,8 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 						}
 						const connectionLimitBeforeStart = !websocketStarted && isWebSocketConnectionLimitReachedError(error);
 						const lostContinuation =
-							isPreviousResponseNotFoundError(error) || error instanceof ReusedWebSocketDisconnected;
+							(isPreviousResponseNotFoundError(error) && !body.previous_response_id) ||
+							error instanceof ReusedWebSocketDisconnected;
 						if (!aborted && lostContinuation && !retriedMissingWebSocketContinuation) {
 							retriedMissingWebSocketContinuation = true;
 							continue;
@@ -1075,10 +1076,12 @@ async function processWebSocketStream(
 		// Use the same immutable wire snapshot as SSE. Only materialize it for an open socket;
 		// a payload hook may have retained and changed its object while the handshake was pending.
 		const fullBody = JSON.parse(bodyJson) as RequestBody;
-		const useCachedContext = options?.transport !== "websocket";
+		// A caller-supplied parent has history outside Pi's input and cannot seed an exact-prefix delta.
+		const useCachedContext = options?.transport !== "websocket" && !fullBody.previous_response_id;
 		// ChatGPT Codex Responses rejects `store: true` ("Store must be set to false").
 		// WebSocket continuation still works via connection-scoped previous_response_id state.
 		const { body: requestBody, snapshot } = buildWebSocketContinuationBody(entry, fullBody, useCachedContext);
+		if (entry) entry.continuation = undefined;
 		const stats = cacheSessionId ? getOrCreateWebSocketDebugStats(cacheSessionId) : undefined;
 		if (stats) {
 			stats.websocketFallbackActive = false;
