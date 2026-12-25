@@ -56,6 +56,16 @@ describe("media context estimates", () => {
 		expect(estimateInputContentChars([video])).toBe(4800);
 	});
 
+	it("keeps unknown recording lengths and page counts bounded until a provider receipt arrives", () => {
+		const source = { kind: "uri" as const, uri: "https://example.org/media" };
+		expect(estimateMediaTokens({ type: "video", source, mimeType: "video/mp4", options: { fps: 24 } }, google)).toBe(
+			1200,
+		);
+		expect(
+			estimateMediaTokens({ type: "document", source, mimeType: "application/pdf", filename: "file.pdf" }, google),
+		).toBe(1200);
+	});
+
 	it("uses context units rather than billing multipliers for OpenAI and Claude", () => {
 		const openai = getModel("openai", "gpt-6.3-astra");
 		const claude = getModel("anthropic", "claude-sonnet-5-5");

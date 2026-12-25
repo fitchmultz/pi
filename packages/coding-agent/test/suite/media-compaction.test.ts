@@ -127,15 +127,68 @@ describe("media compaction", () => {
 		first.usage.inputTokensByModality = { video: 400, text: 600 };
 		manager.appendMessage(first);
 		manager.appendMessage({ role: "user", content: [clips[0]], timestamp: Date.now() });
+		manager.appendCustomMessageEntry("instructions", "a".repeat(4000), false);
 		const second = reply(79_000, 11_000);
 		second.usage.inputTokensByModality = { video: 60_400, text: 29_600 };
 		manager.appendMessage(second);
 		manager.appendMessage({ role: "user", content: [clips[1]], timestamp: Date.now() });
 		manager.appendMessage(reply(60_000, 110_000));
-		expect(computeEntryTokenWeights(manager.buildSessionProjection().entries)).toEqual([1, 60_000, 1, 79_999, 1]);
+		expect(computeEntryTokenWeights(manager.buildSessionProjection().entries)).toEqual([
+			1, 60_000, 1000, 1, 79_999, 1,
+		]);
 		const branch = manager.getBranch();
-		expect(findCutPoint(branch, 0, branch.length, 20_000).firstKeptEntryIndex).toBe(4);
-		expect(prepareCompaction(branch, settings)?.firstKeptEntryId).toBe(branch[4].id);
+		expect(findCutPoint(branch, 0, branch.length, 20_000).firstKeptEntryIndex).toBe(5);
+		expect(prepareCompaction(branch, settings)?.firstKeptEntryId).toBe(branch[5].id);
+	});
+
+	it.each(["call", "result"])("does not reserve a batch with an omitted %s", (omitted) => {
+		const manager = SessionManager.inMemory();
+		manager.appendMessage({ role: "user", content: "x".repeat(400_000), timestamp: 1 });
+		manager.appendMessage({ role: "user", content: "read", timestamp: 2 });
+		const call = appendClips(manager);
+		const result = manager.getBranch().find((e) => e.type === "message" && e.message.role === "toolResult")!;
+		manager.appendContextEdit(omitted === "call" ? call : result.id, null);
+		const { entries } = manager.buildSessionProjection();
+		expect(
+			entries.slice(findPendingTurnStart(entries)).flatMap((entry) => entry.messages.map((m) => m.role)),
+		).toEqual(["custom", "custom"]);
+		expect(prepareCompaction(manager.getBranch(), { ...settings, keepRecentTokens: 1 })).toBeDefined();
+	});
+
+	it("does not charge earlier retained media a second time on the first fresh reply", () => {
+		const manager = SessionManager.inMemory();
+		const first = manager.appendMessage({ role: "user", content: [clips[0]], timestamp: 1 });
+		manager.appendMessage(reply(1200));
+		appendClips(manager);
+		manager.appendCompaction("checkpoint", first, 116_480);
+		const answer = reply(61_300);
+		answer.usage.inputTokensByModality = { video: 61_200, text: 100 };
+		manager.appendMessage(answer);
+		const { entries } = manager.buildSessionProjection();
+		expect(computeEntryTokenWeights(entries).reduce((a, b) => a + b, 0)).toBe(61_301);
+	});
+
+	it("keeps an independent user prompt after an orphan result without pinning earlier history", () => {
+		const manager = SessionManager.inMemory();
+		manager.appendMessage({ role: "user", content: "x".repeat(400_000), timestamp: 1 });
+		manager.appendMessage({ role: "user", content: "read", timestamp: 2 });
+		const tool = fauxToolCall("read", {});
+		const call = manager.appendMessage(fauxAssistantMessage(tool, { stopReason: "toolUse" }));
+		manager.appendMessage({
+			role: "toolResult",
+			toolCallId: tool.id,
+			toolName: tool.name,
+			content: [{ type: "text", text: "result" }],
+			isError: false,
+			timestamp: 3,
+		});
+		manager.appendContextEdit(call, null);
+		manager.appendMessage({ role: "user", content: "Continue.", timestamp: 4 });
+		const preparation = prepareCompaction(manager.getBranch(), { ...settings, keepRecentTokens: 1 })!;
+		manager.appendCompaction("checkpoint", preparation.firstKeptEntryId, preparation.tokensBefore);
+		expect(manager.buildSessionProjection().messages.filter((m) => m.role === "user")).toEqual([
+			{ role: "user", content: "Continue.", timestamp: 4 },
+		]);
 	});
 
 	it.each(["model", "provider", "edit", "compaction"])(

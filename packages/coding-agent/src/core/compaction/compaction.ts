@@ -414,18 +414,18 @@ function isCompletedReply(message: AssistantMessage): boolean {
 /** Index of the first unsent input, including the call that owns pending results, or entries.length. */
 export function findPendingTurnStart(entries: readonly ProjectedSessionEntry[]): number {
 	let start = entries.length;
-	let resultId: string | undefined;
+	const results = new Set<string>();
 	for (let i = entries.length - 1; i >= 0; i--) {
 		for (const message of entries[i].messages) {
 			if (message.role === "assistant") {
 				if (!isCompletedReply(message)) continue;
-				return resultId !== undefined &&
-					message.content.some((block) => block.type === "toolCall" && block.id === resultId)
-					? i
-					: start;
+				if (!results.size) return start;
+				const calls = message.content.filter((block) => block.type === "toolCall");
+				return calls.length === results.size && calls.every((call) => results.has(call.id)) ? i : start;
 			}
-			if (message.role === "toolResult") resultId = message.toolCallId;
-			if (message.role === "user" || message.role === "toolResult" || message.role === "custom") start = i;
+			if (message.role === "toolResult") results.add(message.toolCallId);
+			// If an edit omitted a call or result, retain only independent inputs after the batch.
+			if (!results.size && (message.role === "user" || message.role === "custom")) start = i;
 		}
 	}
 	return start;
@@ -475,6 +475,7 @@ export function computeEntryTokenWeights(
 	let mediaTokens = 0;
 	let staticTokens = 0;
 	let prefixTokens = 0;
+	let earlierMedia = false;
 	let fresh = checkpoint?.parentId === null;
 	const modalities = new Set<MediaContent["type"]>();
 	for (let i = 0; i < entries.length; i++) {
@@ -494,6 +495,7 @@ export function computeEntryTokenWeights(
 		) {
 			previous = undefined;
 			fresh = false;
+			earlierMedia ||= lastMedia >= 0;
 			lastMedia = -1;
 			lastInput = -1;
 			mediaTokens = 0;
@@ -525,7 +527,9 @@ export function computeEntryTokenWeights(
 				const current = usage.inputTokensByModality;
 				const prior = previous?.usage.inputTokensByModality;
 				let measured = 0;
-				if (current && (prior || fresh)) {
+				// The first fresh breakdown also includes any older retained media. In that
+				// case use the whole fresh prompt minus the already weighted prefix instead.
+				if (current && (prior || (fresh && !earlierMedia))) {
 					for (const modality of modalities) measured += (current[modality] ?? 0) - (prior?.[modality] ?? 0);
 				}
 				const growth = promptTokens(usage) - (previous ? promptTokens(previous.usage) : 0);
@@ -537,6 +541,7 @@ export function computeEntryTokenWeights(
 			previous = usage && promptTokens(usage) > 0 ? message : undefined;
 			fresh = false;
 			staticTokens = 0;
+			earlierMedia ||= lastMedia >= 0;
 			lastMedia = -1;
 			lastInput = -1;
 			mediaTokens = 0;
