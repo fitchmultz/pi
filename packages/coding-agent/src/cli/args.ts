@@ -500,7 +500,7 @@ ${chalk.bold("Examples:")}
   ${APP_NAME} --thinking high "Solve this complex problem"
 
   # Limit the model to read, grep, find and ls
-  ${APP_NAME} --tools read,grep,find,ls --no-mcp -p "Review the code in src/"
+  ${APP_NAME} --tools read,grep,find,ls -p "Review the code in src/"
 
   # Add codemode to the default tools
   ${APP_NAME} --tools +codemode
