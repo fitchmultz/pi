@@ -267,7 +267,7 @@ import { resolveModelReference } from "@earendil-works/pi-coding-agent";
 
 const models = ctx.modelRegistry.getAll();
 const result = resolveModelReference(
-  { text: "anthropic/claude-sonnet-4-5:high", thinkingSuffix: "strict", fuzzy: false },
+  { text: "google/gemini-4-neon:high", thinkingSuffix: "strict", fuzzy: false },
   models,
   (provider) => models.some((model) => model.provider === provider && ctx.modelRegistry.hasConfiguredAuth(model)),
 );

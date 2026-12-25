@@ -59,7 +59,7 @@ RPC mode rejects `@file` arguments. JSON and RPC modes reserve stdout for protoc
 ## Models
 
 ```sh
-pi --model sonnet:high
+pi --model astra:high
 ```
 
 See [Choose a Model](models.md) for model selection and [Providers](providers.md) for credentials.

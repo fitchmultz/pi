@@ -10,7 +10,7 @@ A virtual model selects a model and a thinking level. A router maps that pair to
 
 ```
 selected (virtual model, virtual level)  ->  dispatched (physical model, physical level)
-jev/auto:low                             ->  anthropic/claude-sonnet-4-5:high
+jev/auto:low                             ->  openai/gpt-6.3-astra:high
 ```
 
 The virtual thinking level is an input to the router. Its meaning is up to the router; it need not correspond to a reasoning budget.
@@ -24,7 +24,7 @@ Pi keeps the two pairs apart:
 
 Providers only receive physical models. Assistant messages name the physical model, so replaying a conversation across different physical models works the same as after a manual model switch. Resuming a session restores the virtual selection from its latest `model_change` entry. If the virtual model is no longer registered, Pi falls back to the physical model that answered last.
 
-In interactive mode, the footer shows the routed model next to the selection, for example `auto • high → gpt-5.6-luna • medium`. `/session` lists the cost for each physical model.
+In interactive mode, the footer shows the routed model next to the selection, for example `auto • high → gpt-6.2-sol • medium`. `/session` lists the cost for each physical model.
 
 Context usage uses the limits of the physical model that produced the latest response, even if that response came before switching to the virtual model. Without such a response, it uses the limits declared on the virtual model, if any. Compaction checks the same limits, and again the limits of the model each request is routed to. If that model's context window is too small for the conversation, Pi compacts before sending the request; the route stays as the router chose it.
 
@@ -45,8 +45,8 @@ export default function (pi: ExtensionAPI) {
       if (request.reason !== "user" && sticky) {
         return { model: sticky.model, thinkingLevel: sticky.thinkingLevel ?? "medium" };
       }
-      const id = request.thinkingLevel === "high" ? "claude-sonnet-4-5" : "claude-haiku-4-5";
-      return { model: ctx.modelRegistry.find("anthropic", id)!, thinkingLevel: "medium" };
+      const id = request.thinkingLevel === "high" ? "gpt-6.3-astra" : "gpt-6.2-sol";
+      return { model: ctx.modelRegistry.find("openai", id)!, thinkingLevel: "medium" };
     },
   });
 }
@@ -96,8 +96,8 @@ pi.registerVirtualModel<{ phase: "plan" | "build" }>({
   name: "Phased",
   route(request, ctx) {
     const state = request.state ?? { phase: "plan" };
-    const id = state.phase === "plan" ? "claude-opus-4-5" : "claude-haiku-4-5";
-    return { model: ctx.modelRegistry.find("anthropic", id)!, thinkingLevel: "medium", state };
+    const id = state.phase === "plan" ? "gpt-6.3-astra" : "gpt-6.2-sol";
+    return { model: ctx.modelRegistry.find("openai", id)!, thinkingLevel: "medium", state };
   },
 });
 ```

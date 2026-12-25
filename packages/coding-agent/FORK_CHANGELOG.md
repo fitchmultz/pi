@@ -141,6 +141,7 @@
 - The `codemode` description is fixed across sessions, and tells the model to look up APIs with `api()` before first use. The tools scripts can call move to a `codemode` system prompt section, which names them and lists their namespaces one line each, including the namespaces of deferred tools; connected MCP servers with script-callable tools listed in that section appear there with their summary instead of in `mcp_servers`. `codemode.inlineBudget` defaults to 0 (was 3000); tools that `"mode": "only"` hides from the model are still listed with their declarations and guidelines. See [Find tools](docs/codemode.md#find-tools)
 - When the model calls an undeclared tool directly, Pi suggests an exact `tool_search` query if search can load it, or the exact `codemode` call if scripts can reach it.
 - Updated the Google SDK's packaged `protobufjs` dependency to 8.8.1, removing its postinstall script and 11 transitive packages from fork installs.
+- CLI help, documentation, and examples now use current models.
 
 ### Fixed
 

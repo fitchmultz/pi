@@ -2129,13 +2129,13 @@ export interface ExtensionAPI {
 	 *   api: "anthropic-messages",
 	 *   models: [
 	 *     {
-	 *       id: "claude-sonnet-4-20250514",
-	 *       name: "Claude 4 Sonnet (proxy)",
-	 *       reasoning: false,
-	 *       input: ["text", "image"],
-	 *       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-	 *       contextWindow: 200000,
-	 *       maxTokens: 16384
+	 *       id: "claude-opus-5-5",
+	 *       name: "Claude Opus 5.5 (proxy)",
+	 *       reasoning: true,
+	 *       input: ["text", "image", "document"],
+	 *       cost: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
+	 *       contextWindow: 1000000,
+	 *       maxTokens: 128000
 	 *     }
 	 *   ]
 	 * });

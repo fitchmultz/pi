@@ -225,7 +225,7 @@ Messages are `AgentMessage` objects (see [Message Types](message-types.md)).
 Switch to a specific model.
 
 ```json
-{"type": "set_model", "provider": "anthropic", "modelId": "claude-sonnet-4-20250514"}
+{"type": "set_model", "provider": "google", "modelId": "gemini-4-neon"}
 ```
 
 Response contains the full [Model](#model-object) object:
@@ -865,21 +865,48 @@ Model commands return the complete configured model definition. Costs are in US 
 
 ```json
 {
-  "id": "claude-sonnet-4-20250514",
-  "name": "Claude Sonnet 4",
-  "api": "anthropic-messages",
-  "provider": "anthropic",
-  "baseUrl": "https://api.anthropic.com",
+  "id": "gemini-4-neon",
+  "name": "Gemini 4 Neon",
+  "api": "google-generative-ai",
+  "provider": "google",
+  "baseUrl": "https://generativelanguage.googleapis.com/v1beta",
   "reasoning": true,
-  "input": ["text", "image"],
-  "contextWindow": 200000,
-  "maxTokens": 16384,
+  "input": ["text", "image", "audio", "video", "document"],
   "cost": {
-    "input": 3.0,
-    "output": 15.0,
-    "cacheRead": 0.3,
-    "cacheWrite": 3.75
-  }
+    "input": 3,
+    "output": 15,
+    "cacheRead": 0.15,
+    "cacheWrite": 0
+  },
+  "contextWindow": 1048576,
+  "maxTokens": 65536,
+  "thinkingLevelMap": {
+    "off": null,
+    "minimal": null,
+    "low": "low",
+    "medium": "medium",
+    "high": "high",
+    "xhigh": "xhigh",
+    "max": null
+  },
+  "compat": {
+    "thinkingConfig": "level",
+    "requiresToolCallId": true,
+    "supportsStrictMode": true
+  },
+  "inputLimits": {
+    "maxRequestBytes": 104857600,
+    "images": {
+      "maxPerRequest": 3600,
+      "resize": {
+        "maxWidth": 2000,
+        "maxHeight": 2000,
+        "maxBytes": 4718592,
+        "jpegQuality": 80
+      }
+    }
+  },
+  "type": "chat"
 }
 ```
 
