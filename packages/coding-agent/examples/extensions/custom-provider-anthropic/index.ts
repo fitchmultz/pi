@@ -18,7 +18,7 @@
  *   # With API key
  *   CUSTOM_ANTHROPIC_API_KEY=sk-ant-... pi -e ./packages/coding-agent/examples/extensions/custom-provider
  *
- * Then use /model to select custom-anthropic/claude-sonnet-4-5
+ * Then use /model to select custom-anthropic/claude-fable-5-2
  */
 
 import Anthropic, { type ClientOptions } from "@anthropic-ai/sdk";
@@ -588,22 +588,22 @@ export default function (pi: ExtensionAPI) {
 
 		models: [
 			{
-				id: "claude-opus-4-5",
-				name: "Claude Opus 4.5 (Custom)",
+				id: "claude-opus-5-5",
+				name: "Claude Opus 5.5 (Custom)",
 				reasoning: true,
 				input: ["text", "image"],
-				cost: { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
-				contextWindow: 200000,
-				maxTokens: 64000,
+				cost: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
+				contextWindow: 1000000,
+				maxTokens: 128000,
 			},
 			{
-				id: "claude-sonnet-4-5",
-				name: "Claude Sonnet 4.5 (Custom)",
+				id: "claude-fable-5-2",
+				name: "Claude Fable 5.2 (Custom)",
 				reasoning: true,
 				input: ["text", "image"],
-				cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
-				contextWindow: 200000,
-				maxTokens: 64000,
+				cost: { input: 8, output: 40, cacheRead: 0.2, cacheWrite: 10 },
+				contextWindow: 1000000,
+				maxTokens: 128000,
 			},
 		],
 

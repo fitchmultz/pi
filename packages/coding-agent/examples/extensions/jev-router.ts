@@ -3,9 +3,9 @@
  *
  * Registers `jev/auto`, which routes between three OpenAI Codex models:
  *
- * - Planning: GPT-5.6 Sol for complex work, GPT-5.6 Terra otherwise. The Jev classifier rates the
+ * - Planning: GPT-6.2 Sol for complex work, GPT-6.1 Terra otherwise. The Jev classifier rates the
  *   first user message; planning stays on the chosen model.
- * - Implementation: GPT-5.6 Luna.
+ * - Implementation: GPT-6 Luna.
  *
  * The planning model explores, plans, and makes the first edit. After the first successful `edit`
  * or `write` tool call, the next request of the same turn goes to Luna, and the session stays
@@ -23,9 +23,9 @@ import type { Message } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext, ModelRoute, ModelRouteRequest } from "@earendil-works/pi-coding-agent";
 
 const PROVIDER = "openai-codex";
-const SOL = "gpt-5.6-sol";
-const TERRA = "gpt-5.6-terra";
-const LUNA = "gpt-5.6-luna";
+const SOL = "gpt-6.2-sol";
+const TERRA = "gpt-6.1-terra";
+const LUNA = "gpt-6-luna";
 
 /** Tools whose successful result means implementation has started. */
 const EDIT_TOOLS = new Set(["edit", "write"]);
@@ -93,7 +93,7 @@ export default function (pi: ExtensionAPI) {
 		id: "auto",
 		name: "Auto (Jev)",
 		thinkingLevels: ["low", "medium", "high", "xhigh"],
-		// Shared by all three models; shown before the first response.
+		// Minimum context window across all three models; shown before the first response.
 		contextWindow: 272_000,
 		maxTokens: 128_000,
 		async route(request, ctx) {

@@ -131,7 +131,7 @@ Agents are markdown files with YAML frontmatter:
 name: my-agent
 description: What this agent does
 tools: read, grep, find, ls
-model: claude-haiku-4-5
+model: google/gemini-helium
 ---
 
 System prompt for the agent goes here.
@@ -149,10 +149,10 @@ Project agents override user agents with the same name when `agentScope: "both"`
 
 | Agent | Purpose | Model | Tools |
 |-------|---------|-------|-------|
-| `scout` | Fast codebase recon | Haiku | read, grep, find, ls, bash |
-| `planner` | Implementation plans | Sonnet | read, grep, find, ls |
-| `reviewer` | Code review | Sonnet | read, grep, find, ls, bash |
-| `worker` | General-purpose | Sonnet | (all default) |
+| `scout` | Fast codebase recon | Gemini Helium | read, grep, find, ls, bash |
+| `planner` | Implementation plans | Claude Opus 5.5 | read, grep, find, ls |
+| `reviewer` | Code review | GPT-6.3 Astra | read, grep, find, ls, bash |
+| `worker` | General-purpose | Gemini 4 Neon | (all default) |
 
 ## Workflow Prompts
 

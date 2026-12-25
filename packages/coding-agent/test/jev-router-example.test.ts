@@ -49,7 +49,7 @@ describe("jev-router example", () => {
 	async function setup(complex: number, tools: AgentTool[]) {
 		const codex = fauxProvider({
 			provider: "openai-codex",
-			models: ["gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"].map((id) => ({ id, reasoning: true })),
+			models: ["gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"].map((id) => ({ id, reasoning: true })),
 		});
 		const typesafe = createProvider({
 			id: "typesafe",
@@ -93,7 +93,9 @@ describe("jev-router example", () => {
 
 		const respond = (...messages: AssistantMessage[]) => codex.appendResponses(messages);
 		const dispatched = () =>
-			harness.session.messages.flatMap((m) => (m.role === "assistant" ? [m.model.replace("gpt-5.6-", "")] : []));
+			harness.session.messages.flatMap((m) =>
+				m.role === "assistant" ? [m.model.replace(/^gpt-6(?:\.\d+)?-/, "")] : [],
+			);
 		const phases = () =>
 			harness.sessionManager
 				.getBranch()
