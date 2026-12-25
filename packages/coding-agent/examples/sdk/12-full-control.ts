@@ -23,7 +23,7 @@ try {
 		await modelRuntime.setRuntimeApiKey("anthropic", process.env.MY_ANTHROPIC_KEY);
 	}
 
-	const model = getModel("anthropic", "claude-sonnet-4-6");
+	const model = getModel("anthropic", "claude-opus-5-5");
 	if (!model) throw new Error("Model not found");
 
 	// In-memory settings with overrides

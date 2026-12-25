@@ -2280,7 +2280,7 @@ places the expansions after the said text; pages draw chips from the data, never
   file its size (the opened file's), a path not found `failed`.
 - **Models and thinking levels** (the providers plugin's `model` and `thinking` types, `pi.providers.model` and
   `pi.providers.thinking`): a model by its model provider (the thing's id) and its id there, and a thinking level, so a
-  message names a model choice ("switch to @Claude Opus 4.5 with @thinking high") and the agent reads the ids a
+  message names a model choice ("switch to @Claude Opus 5.5 with @thinking high") and the agent reads the ids a
   `ModelChoice` takes. The models' source lists, in each place the composer's completions look in (§18, "Scopes"; a
   model two places offer once, keyed by its provider and id), those the agents working there may use
   (`SessionModels`' rows of the place's workspace: the session's own agents' in its own workspace, a new session's
@@ -6001,7 +6001,7 @@ Pickers use actor projections, not raw rows:
     returnFocus? variant? />` draws them (section 18): the model provider in use first, then those the person chose last
     on the device, then the nearest first. The picker and Change model… search on the page: each term (split on spaces
     or slashes) matches characters in order within one folded model name, id, account name or provider name. A version
-    may come first or last (`codex52` finds `gpt-5.2-codex`). A name starting with the query or a named provider comes
+    may come first or last (`astra63` finds `gpt-6.3-astra`). A name starting with the query or a named provider comes
     first, then match quality, with the groups' order breaking ties.
     Making the session checks again (`requires`, section 9).
 - **Machine picker:** `Machines { workspace }`: the machines the person may use there, as rows `MachineRow { machine,

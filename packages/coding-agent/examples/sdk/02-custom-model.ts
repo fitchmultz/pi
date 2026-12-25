@@ -9,9 +9,9 @@ import { createAgentSession, ModelRuntime } from "@earendil-works/pi-coding-agen
 const modelRuntime = await ModelRuntime.create();
 try {
 	// Option 1: Find a specific built-in model by provider/id
-	const opus = modelRuntime.getModel("anthropic", "claude-opus-4-5");
-	if (opus) {
-		console.log(`Found model: ${opus.provider}/${opus.id}`);
+	const neon = modelRuntime.getModel("google", "gemini-4-neon");
+	if (neon) {
+		console.log(`Found model: ${neon.provider}/${neon.id}`);
 	}
 
 	// Option 2: Find model via registry (includes custom models from models.json)

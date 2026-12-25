@@ -341,11 +341,8 @@ Show generated images with `image(block)`. Do not print `data` with `text()`, `c
 ```js
 // @options: {"timeout_ms": 300000}
 const googleImages = await models.getAvailableOfType("image", "google");
-const painter =
-  googleImages.find((model) => model.id === "gemini-nano-banana-2.1") ??
-  googleImages[0] ??
-  (await models.getAvailableOfType("image", "openrouter"))[0];
-if (!painter) return "No image generation model is available with current credentials.";
+const painter = googleImages.find((model) => model.id === "gemini-nano-banana-2.1") ?? googleImages[0];
+if (!painter) return "No Google image model is available with current credentials.";
 const result = await models.generateImages(painter, {
   input: [{ type: "text", text: "A red fox in the snow, watercolor" }],
 }, { aspectRatio: "16:9", size: "2K" });

@@ -66,12 +66,12 @@ await tools.pi__sessions__session__configure({ model: { provider, model: models[
   line says what the last request met resolving its key or a header.
 - **Choosing a model:** the picker in the composer lists the providers' models, the provider in use first, then those
   you chose from last on this device, then the nearest first. Search by model name, id, account or provider. You can
-  skip letters (`snnt` for Sonnet), combine terms (`anthropic/snnt`) or type a version without punctuation (`gpt52`
-  for GPT-5.2). For `openrouter/opus46`, the picker looks for `opus` together before the version digits, so Opus 4.6
-  ranks above Sonnet 4.6. Enter picks the first result. The command menu's "Change model…" uses the same search.
+  skip letters (`snnt` for Sonnet), combine terms (`anthropic/snnt`) or type a version without punctuation (`gpt63`
+  for GPT-6.3 Astra). For `anthropic/opus55`, the picker looks for `opus` together before the version digits, so Opus 5.5
+  ranks above Fable 5.2. Enter picks the first result. The command menu's "Change model…" uses the same search.
   Pick a thinking level beside the model or with "Thinking level…". A narrow composer (a phone's) shortens the chosen
   level beside the model: "min" for minimal, "med" for medium.
-- **Mentioning a model:** `@` in a message lists the models and thinking levels ("switch to @Claude Opus 4.5 with
+- **Mentioning a model:** `@` in a message lists the models and thinking levels ("switch to @Claude Opus 5.5 with
   @thinking high"); a model's chip opens its provider's Settings. A mention switches nothing: the agent does when asked.
 
 ## Rules
@@ -117,9 +117,9 @@ wins over the Pi's of the same name. The file is read live, with comments.
 {
   "providers": {
     "anthropic": { "baseUrl": "https://llm-proxy.acme.internal/anthropic", "apiKey": "!cat /run/agenix/anthropic",
-                   "modelOverrides": { "claude-sonnet-4-6": { "contextWindow": 500000 } } },
+                   "modelOverrides": { "claude-opus-5-5": { "contextWindow": 500000 } } },
     "ollama":    { "baseUrl": "http://localhost:11434/v1", "api": "openai-completions", "apiKey": "ollama",
-                   "models": [{ "id": "qwen2.5-coder:7b" }] }
+                   "models": [{ "id": "qwen4-35b-a3b" }] }
   }
 }
 ```

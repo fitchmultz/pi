@@ -248,7 +248,7 @@ function getDefaultAgentDir(): string {
  * // With explicit model
  * import { getModel } from '@earendil-works/pi-ai';
  * const { session } = await createAgentSession({
- *   model: getModel('anthropic', 'claude-opus-4-5'),
+ *   model: getModel('google', 'gemini-4-neon'),
  *   thinkingLevel: 'high',
  * });
  *

@@ -214,7 +214,7 @@ const SubagentTools = defineExtension({ name: "subagent-tools", tasks: [Anchor, 
 // ─── Host setup ─────────────────────────────────────────────────────────────
 
 const models = createModels();
-let model = { provider: "openai", modelId: "gpt-6-sol" };
+let model = { provider: "openai", modelId: "gpt-6.2-sol" };
 if (process.env.OPENAI_API_KEY !== undefined) {
 	models.setProvider(openaiProvider());
 } else {

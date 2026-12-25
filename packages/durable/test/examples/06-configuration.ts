@@ -71,7 +71,7 @@ console.log("default tools:", await tools());
 // name, so a typo cannot slip in.
 await root.configure(
 	{
-		model: { provider: "anthropic", modelId: "claude-sonnet-4-5" },
+		model: { provider: "anthropic", modelId: "claude-opus-5-5" },
 		thinkingLevel: "high",
 		tools: [write, read],
 	},

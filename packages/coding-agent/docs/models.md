@@ -72,14 +72,14 @@ Use [`models.json`](configuration.md#agent-directory) when an endpoint speaks an
       "api": "openai-completions",
       "apiKey": "ollama",
       "models": [
-        { "id": "qwen2.5-coder:7b" }
+        { "id": "qwen4-35b-a3b" }
       ]
     }
   }
 }
 ```
 
-The dummy key makes the model available to Pi; Ollama ignores it. For an authenticated endpoint, `apiKey` and header values can use `$NAME` or `${NAME}` environment interpolation, a literal value, or a leading `!command`. `$$` and `$!` produce a literal `$` and `!`. Commands in `models.json` run at request time and are not cached by Pi.
+Replace `qwen4-35b-a3b` with the local model name or alias shown by `ollama list`. The dummy key makes the model available to Pi; Ollama ignores it. For an authenticated endpoint, `apiKey` and header values can use `$NAME` or `${NAME}` environment interpolation, a literal value, or a leading `!command`. `$$` and `$!` produce a literal `$` and `!`. Commands in `models.json` run at request time and are not cached by Pi.
 
 Opening `/model` reloads the file. A `models` entry adds or replaces a model with the same type and ID on that provider; entries are chat models unless they set `type` (see [Declare decision and image models](#declare-decision-and-image-models)). Use `modelOverrides` to change metadata for an existing built-in or extension-provided chat model without replacing the provider's model list, and `imageModelOverrides` or `classifierModelOverrides` for image and decision models. Unknown override IDs are ignored.
 
@@ -88,9 +88,9 @@ Set `"hidden": true` in a chat model's `modelOverrides` entry to remove it from 
 ```json
 {
   "providers": {
-    "anthropic": {
+    "google": {
       "modelOverrides": {
-        "claude-sonnet-4-5": { "hidden": true }
+        "gemini-4-carbon": { "hidden": true }
       }
     }
   }
@@ -139,7 +139,7 @@ Use `inputLimits.images.resize` to control how Pi encodes new image attachments,
 Use `promptCache` to declare the provider's best-effort cache lifetime in seconds for the `short` or `long` retention tier:
 
 ```json
-{ "id": "claude-sonnet-5", "promptCache": { "short": 300, "long": 3600 } }
+{ "id": "claude-opus-5-5", "promptCache": { "short": 300, "long": 3600 } }
 ```
 
 Choose the conservative end of any published range. A model without a lifetime for the active tier is not eligible for cache warming. A `modelOverrides` entry can set `inputLimits` or `promptCache` for a built-in or extension model, including a model accessed through a validated proxy. See [`cacheWarming`](settings.md#model-and-thinking).
@@ -315,7 +315,7 @@ Image models generate images from a prompt and optional input images. Pi lists t
 Like decision models, image models do not appear in `/model`; the model reaches them through the [`codemode`](cli.md#enable-codemode) tool. Scripts list them with `models.getAvailableOfType("image")` and call `models.generateImages(model, { input }, options?)`. The result's `output` holds base64 image blocks, which `image()` attaches to the `codemode` result so the model sees them:
 
 ```js
-const painter = await models.getModelOfType("image", "openrouter", "google/gemini-2.5-flash-image");
+const painter = await models.getModelOfType("image", "google", "gemini-nano-banana-2.1");
 const result = await models.generateImages(
   painter,
   { input: [{ type: "text", text: "A red fox in the snow, watercolor" }] },
@@ -344,7 +344,7 @@ Confirm that its provider has usable authentication. Custom models can load from
 When Pi refuses a saved model (a session, managed restart or saved default) or an explicitly selected one (`--model`, RPC `set_model`), the message names the model and explains why:
 
 ```text
-Saved model anthropic/claude-sonnet-4-5 is not registered (built-in catalog: present; effective registry: absent; cause: models.json (~/.pi/agent/models.json) sets providers["anthropic"].modelOverrides["claude-sonnet-4-5"].hidden to true)
+Saved model google/gemini-4-carbon is not registered (built-in catalog: present; effective registry: absent; cause: models.json (~/.pi/agent/models.json) sets providers["google"].modelOverrides["gemini-4-carbon"].hidden to true)
 ```
 
 - **built-in catalog** says whether Pi's shipped model catalog lists the ID.

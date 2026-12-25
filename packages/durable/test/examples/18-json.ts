@@ -44,7 +44,7 @@ if (storageKind === "sqlite") {
 const print = (value: unknown): void => void process.stdout.write(`${JSON.stringify(value)}\n`);
 
 const models = createModels();
-let model = { provider: "openai", modelId: "gpt-6-sol" };
+let model = { provider: "openai", modelId: "gpt-6.2-sol" };
 if (process.env.OPENAI_API_KEY !== undefined) {
 	models.setProvider(openaiProvider());
 } else {

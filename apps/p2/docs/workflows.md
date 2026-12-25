@@ -68,7 +68,7 @@ const verdictSchema = {
 
 const reviews = await Promise.all(areas.map((area) =>
 	tools.agent({
-		label: area.label, model: "anthropic/claude-sonnet-5-5", tools: ["read", "bash"],
+		label: area.label, model: "google/gemini-4-neon", tools: ["read", "bash"],
 		prompt: `Review ${area.files} in ${repo} (read-only: change nothing). Focus: ${area.focus}. Report only real bugs, with the line. An empty list is fine.`,
 		schema: findingSchema,
 	}).catch((error) => ({ findings: [], error: error.message })),
@@ -76,7 +76,7 @@ const reviews = await Promise.all(areas.map((area) =>
 const candidates = reviews.flatMap((review) => review.findings).filter((finding) => finding.severity !== "low");
 const verdicts = await Promise.all(candidates.map((finding, index) =>
 	tools.agent({
-		label: `verify ${index + 1}: ${finding.title}`.slice(0, 80), model: "openai-codex/gpt-5.5", tools: ["read", "bash"],
+		label: `verify ${index + 1}: ${finding.title}`.slice(0, 80), model: "openai-codex/gpt-6.3-astra", tools: ["read", "bash"],
 		prompt: `A reviewer claims: ${finding.title} at ${finding.file}:${finding.line} in ${repo}.\n${finding.explanation}\nTry hard to refute it by reading the code and its callers (read-only). Confirm only if you can trace it concretely.`,
 		schema: verdictSchema,
 	}).catch((error) => ({ verdict: "unsure", reason: error.message })),
@@ -116,7 +116,7 @@ const plans = await Promise.all(angles.map((angle) =>
 	}),
 ));
 const verdict = await tools.agent({
-	label: "judge", model: "openai-codex/gpt-5.5", thinkingLevel: "high", tools: ["read", "bash"],
+	label: "judge", model: "openai-codex/gpt-6.3-astra", thinkingLevel: "high", tools: ["read", "bash"],
 	prompt: `${problem}\n\nScore these plans after checking their claims against the code (read-only), pick a winner, write the merged plan you would implement, and list rejected ideas with reasons.\n\n${plans.map((plan, index) => `## ${angles[index].label}\n${JSON.stringify(plan)}`).join("\n\n")}`,
 	schema: {
 		type: "object", required: ["winner", "merged", "steps", "rejected"], additionalProperties: false,

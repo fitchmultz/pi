@@ -17,7 +17,7 @@ import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
 
 const models = createModels();
 models.setProvider(anthropicProvider());
-const model = models.getModel("anthropic", "claude-sonnet-4-6");
+const model = models.getModel("anthropic", "claude-opus-5-5");
 if (!model) throw new Error("Model not found");
 
 const agent = new Agent({
@@ -345,7 +345,7 @@ await agent.continue();
 ### State Management
 
 ```typescript
-agent.state.model = getModel("openai", "gpt-4o");
+agent.state.model = getModel("openai", "gpt-6.2-sol");
 agent.state.thinkingLevel = "medium";
 agent.state.tools = [myTool];
 agent.toolExecution = "sequential";
@@ -551,7 +551,7 @@ const context: AgentContext = {
 };
 
 const config: AgentLoopConfig = {
-  model: getModel("openai", "gpt-4o"),
+  model: getModel("openai", "gpt-6.2-sol"),
   convertToLlm: (msgs) => msgs.filter(m => ["user", "assistant", "toolResult"].includes(m.role)),
   toolExecution: "parallel",  // overridden by per-tool executionMode if set
   beforeToolCall: async ({ toolCall, args, context }) => undefined,
