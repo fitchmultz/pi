@@ -1,7 +1,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, realpathSync, rmdirSync, rmSync, statSync } from "node:fs";
-import { enableCompileCache, getCompileCacheDir, constants as moduleConstants } from "node:module";
+import { enableCompileCache } from "node:module";
 import { constants } from "node:os";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -75,22 +75,6 @@ function readEnv(env: NodeJS.ProcessEnv, name: string): string | undefined {
 	return undefined;
 }
 
-function getWorkerCompileCacheDir(env: NodeJS.ProcessEnv): string | undefined {
-	if (readEnv(env, "NODE_DISABLE_COMPILE_CACHE") !== undefined) return undefined;
-	if (readEnv(env, "NODE_COMPILE_CACHE")) return undefined;
-	const result = enableCompileCache();
-	const { ENABLED, ALREADY_ENABLED } = moduleConstants.compileCacheStatus;
-	if ((result.status !== ENABLED && result.status !== ALREADY_ENABLED) || !result.directory) {
-		return undefined;
-	}
-	// When compile cache was already enabled in this process, Node returns the versioned
-	// subdirectory (<base>/<version-tag>) equal to getCompileCacheDir(). Passing that as
-	// NODE_COMPILE_CACHE would double-nest the version tag in the child, so unwrap to the
-	// base directory.
-	const activeDir = getCompileCacheDir();
-	return activeDir && result.directory === activeDir ? dirname(result.directory) : result.directory;
-}
-
 function isMaxSemiSpaceSizeToken(token: string): boolean {
 	const eqIndex = token.indexOf("=");
 	const flag = (eqIndex === -1 ? token : token.slice(0, eqIndex)).replaceAll("_", "-");
@@ -152,10 +136,7 @@ function removeRestartArtifact(path: string): void {
 }
 
 export function getCliWorkerPath(launcherPath: string): string {
-	return join(
-		dirname(launcherPath),
-		basename(launcherPath) === "cli.js" ? "cli-worker.js" : `cli${extname(launcherPath)}`,
-	);
+	return join(dirname(launcherPath), `cli-worker${extname(launcherPath)}`);
 }
 
 export function getCliRuntimePath(launcherPath: string): string {
@@ -233,13 +214,6 @@ export async function superviseCli(
 	delete env[MANAGED_INVOCATION_ENV];
 	delete env[MANAGED_PROTOCOL_ENV];
 	delete env[MANAGED_WORKER_ENV];
-	const workerCompileCacheDir = getWorkerCompileCacheDir(env);
-	if (workerCompileCacheDir) {
-		for (const key of Object.keys(env)) {
-			if (key.toUpperCase() === "NODE_COMPILE_CACHE") delete env[key];
-		}
-		env.NODE_COMPILE_CACHE = workerCompileCacheDir;
-	}
 	const signals: NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"];
 	const removers = signals.map((signal) => {
 		const handler = () => {

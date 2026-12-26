@@ -17,6 +17,10 @@ The CLI and RPC entry points set two process markers:
 
 Child processes inherit both markers. They are not session-specific and are not set automatically when Pi is embedded through the SDK.
 
+## Node.js compile cache
+
+The Node CLI caches Pi's compiled modules for faster startup. It doesn't set `NODE_COMPILE_CACHE` for commands it runs. If you set `NODE_COMPILE_CACHE` or `NODE_DISABLE_COMPILE_CACHE` before starting Pi, Pi and its child processes inherit your setting. [Restarting a worker](restart.md) keeps the original launcher's environment.
+
 ## Shell Tool Session Environment
 
 Commands run by the `bash`, `powershell` and `background_command` tools receive the current Pi session state:
