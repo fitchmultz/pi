@@ -690,14 +690,14 @@ interface TextSegment {
 	end: number;
 }
 
+// Match line bodies, including empty ones, but keep end after the original Markdown line break for copying.
 function splitLinesWithOffsets(text: string): TextSegment[] {
 	const lines: TextSegment[] = [];
 	let start = 0;
-	for (let i = 0; i < text.length; i++) {
-		if (text.charCodeAt(i) === 10) {
-			lines.push({ text: text.slice(start, i + 1), start, end: i + 1 });
-			start = i + 1;
-		}
+	for (const match of text.matchAll(/\r\n?|\n/g)) {
+		const end = match.index + match[0].length;
+		lines.push({ text: text.slice(start, match.index), start, end });
+		start = end;
 	}
 	if (start < text.length || lines.length === 0) {
 		lines.push({ text: text.slice(start), start, end: text.length });
@@ -890,19 +890,22 @@ export function alignSourceText(original: string, transformed: string): SourceTe
 	if (transformed === original) {
 		return new SourceText(transformed);
 	}
-	// Markdown normalizes bare CR and CRLF. Map those offsets directly instead of diffing thousands of blank lines.
-	if (original.includes("\r")) {
-		const normalized = new SourceText(original).replace(/\r\n?/g, "\n");
-		if (normalized.text === transformed) return normalized;
-	}
 	const origLines = splitLinesWithOffsets(original);
 	const transLines = splitLinesWithOffsets(transformed);
 	const spans: SourceSpan[] = [];
 	const stats: AlignStats = { deletedNonWhitespace: false };
 
+	const alignLine = (orig: TextSegment, trans: TextSegment): void => {
+		alignRange(spans, orig.text, orig.start, trans.text, trans.start, stats);
+		const sourceStart = orig.start + orig.text.length;
+		const start = trans.start + trans.text.length;
+		if (sourceStart < orig.end && start < trans.end) {
+			spans.push({ start, end: trans.end, sourceStart, sourceEnd: orig.end, atomic: true });
+		}
+	};
 	if (origLines.length === transLines.length) {
 		for (let i = 0; i < origLines.length; i++) {
-			alignRange(spans, origLines[i].text, origLines[i].start, transLines[i].text, transLines[i].start, stats);
+			alignLine(origLines[i], transLines[i]);
 		}
 	} else {
 		const transVisibleLines = transLines.map((line) => stripTerminalSequences(line.text));
@@ -934,7 +937,7 @@ export function alignSourceText(original: string, transformed: string): SourceTe
 		};
 		for (const [oi, ti] of lineMatches) {
 			alignHunk(oi, ti);
-			alignRange(spans, origLines[oi].text, origLines[oi].start, transLines[ti].text, transLines[ti].start, stats);
+			alignLine(origLines[oi], transLines[ti]);
 			origCursor = oi + 1;
 			transCursor = ti + 1;
 		}

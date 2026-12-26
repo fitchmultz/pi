@@ -24,7 +24,21 @@ it("maps normalized Markdown line breaks to the original CR, CRLF and LF even ac
 	const all = rows.map((_, row) => ({ row, start: 0, end: 40 }));
 	assert.equal(copySelectionSource(rows, all), original);
 	assert.equal(copySelectionSource(rows, [{ row: rows.length - 1, start: 1, end: 4 }]), "fte");
-	assert.equal(alignSourceText(original, normalize(original).replace("after", "")), undefined);
+});
+
+it("keeps mixed line endings anchored when a transform also inserts and styles text", () => {
+	const original = "before\r\r\n\nafter";
+	const md = new Markdown(original, 0, 0, defaultMarkdownTheme, undefined, {
+		transform: () => "Banner\n\n\x1b[34mbefore\x1b[0m\n\n\nafter",
+	});
+	const rows = renderForSelectionReader(() => md.render(40));
+	const body = [2, 3, 4].map((row) => ({ row, start: 0, end: 40 }));
+	assert.equal(copySelectionSource(rows, body), original);
+});
+
+it("falls back to displayed text when normalization also omits a paragraph", () => {
+	const original = "Alpha.\r\n\r\nRemove this paragraph.\r\n\r\nGamma.";
+	assert.equal(alignSourceText(original, "Alpha.\n\nGamma."), undefined);
 });
 
 it("slices only the intersecting spans without changing atomic replacements or unmapped gaps", () => {

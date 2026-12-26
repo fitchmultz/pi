@@ -144,7 +144,7 @@
 
 ### Fixed
 
-- Fixed a freeze when scrolling back to a reply with many blank lines and mixed line endings in fullscreen mode (PIF-451).
+- Fixed a freeze when scrolling back to a reply with many blank lines and mixed line endings in fullscreen mode. Copying transformed Markdown with normalized line endings no longer restores omitted paragraphs (PIF-451).
 - Pi still caches its own compiled modules for faster startup, but no longer enables Node's compile cache for every command it runs. [Explicit cache settings](docs/environment-variables.md#nodejs-compile-cache) still pass through. Relaunch Pi to pick up the change.
 - Idle sessions on macOS no longer miss completion notices when another process starts the first background command while Pi is setting up its file watcher (PIF-447).
 - Invisible assistant text no longer creates blank messages, splits compact Activity groups, adds terminal prompt markers, or displaces the last visible answer in `/copy`. Tree and HTML previews use the same `pi-tui` `hasVisibleText` check.
