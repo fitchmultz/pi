@@ -6,9 +6,9 @@
  * - Force-pushed remotes after a complete history rewrite
  */
 
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import {
+import fs, {
 	closeSync,
 	cpSync,
 	existsSync,
@@ -18,12 +18,14 @@ import {
 	readFileSync,
 	realpathSync,
 	renameSync,
+	rmdirSync,
 	rmSync,
 	statSync,
 	symlinkSync,
 	utimesSync,
 	writeFileSync,
 } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { Worker } from "node:worker_threads";
@@ -472,6 +474,28 @@ require("./extensions/${name}.js");`,
 			expect(existsSync(first)).toBe(true);
 		});
 
+		it("ignores a skill-only selector swap but detects a changed lazy import (PIF-450)", async () => {
+			await installFresh();
+			const loader = new DefaultResourceLoader({ cwd: tempDir, agentDir, settingsManager });
+			await loader.reload();
+			const { extensions, errors } = loader.getExtensions();
+			expect(errors).toEqual([]);
+			expect(extensions).toHaveLength(1);
+			const first = realpathSync(installedDir);
+			mkdirSync(join(remoteDir, "skills"));
+			const docs = createCommit(remoteDir, "skills/SKILL.md", "# Updated guidance", "Update skill");
+			await packageManager.update();
+			expect(realpathSync(installedDir)).not.toBe(first);
+			expect(getCurrentCommit(installedDir)).toBe(docs);
+			expect(await findStaleSources(extensions)).toEqual([]);
+
+			const next = createCommit(remoteDir, "late.mjs", "export default 'next';", "Update helper");
+			await packageManager.update();
+			expect(await findStaleSources(extensions)).toMatchObject([
+				{ path: installedDir, loaded: { commit: getCurrentCommit(first) }, current: { commit: next } },
+			]);
+		});
+
 		it("materializes initialized submodules on a revision switch without activating new ones", async () => {
 			await installFresh();
 			const dependency = join(tempDir, "dependency");
@@ -605,6 +629,102 @@ require("./extensions/${name}.js");`,
 			expect(warnings).toHaveLength(1);
 		});
 
+		it("finishes a retired package on update only after its last reader exits (PIF-450)", async () => {
+			await installFresh();
+			const dir = realpathSync(installedDir);
+			const helper = new URL("../src/utils/git-checkout.ts", import.meta.url).href;
+			const reader = spawn(process.execPath, [
+				"--input-type=module",
+				"-e",
+				`
+					import { pinGitImport } from ${JSON.stringify(helper)};
+					pinGitImport(${JSON.stringify(join(installedDir, "extensions/index.js"))});
+					process.stdin.resume();
+					console.log("ready");
+				`,
+			]);
+			const exited = once(reader, "exit");
+			const pin = join(`${dir}.state`, String(reader.pid));
+			try {
+				await once(reader.stdout, "data");
+				expect(existsSync(join(pin, "start"))).toBe(true);
+				expect(await packageManager.removeAndPersist(gitSource)).toBe(true);
+				expect(packageManager.listConfiguredPackages()).toEqual([]);
+				expect(existsSync(installedDir)).toBe(false);
+				await packageManager.update();
+				expect(existsSync(dir)).toBe(true);
+				expect(existsSync(pin)).toBe(true);
+			} finally {
+				reader.kill("SIGKILL"); // Leave the real PID/start-time pin behind.
+				await exited;
+			}
+			expect(existsSync(pin)).toBe(true);
+			await packageManager.update();
+			expect(existsSync(dir)).toBe(false);
+			expect(existsSync(`${dir}.state`)).toBe(false);
+		});
+
+		it("follows the configured Git root but not symlinked children while pruning (PIF-450)", async () => {
+			await installFresh();
+			const root = join(agentDir, "git");
+			const dir = realpathSync(installedDir);
+			const pin = join(`${dir}.state`, String(process.pid));
+			mkdirSync(pin);
+			await packageManager.removeAndPersist(gitSource);
+			rmdirSync(pin);
+			const host = join(root, "github.com");
+			const outside = join(tempDir, "external");
+			renameSync(host, outside);
+			symlinkSync(outside, host);
+			await packageManager.update();
+			expect(existsSync(dir)).toBe(true);
+			rmSync(host);
+			renameSync(outside, host);
+			renameSync(root, outside);
+			symlinkSync(outside, root);
+			await packageManager.update();
+			expect(existsSync(dir)).toBe(false);
+		});
+
+		it("tolerates the last package's parent disappearing during enumeration (PIF-450)", () => {
+			const parent = join(agentDir, "git");
+			mkdirSync(parent);
+			const read = fs.readdirSync;
+			const spy = vi.spyOn(fs, "readdirSync").mockImplementationOnce(() => {
+				rmdirSync(parent);
+				return read(parent, { withFileTypes: true, encoding: "buffer" });
+			});
+			syncBuiltinESMExports();
+			try {
+				expect([...gitCheckout.gitCheckoutOwnersToPrune(parent)]).toEqual([]);
+				expect(existsSync(parent)).toBe(false);
+			} finally {
+				spy.mockRestore();
+				syncBuiltinESMExports();
+			}
+		});
+
+		it("skips busy owners and saves edits left by retired readers (PIF-450)", async () => {
+			await installFresh();
+			const dir = realpathSync(installedDir);
+			const state = `${dir}.state`;
+			const pin = join(state, String(process.pid));
+			mkdirSync(pin);
+			await packageManager.removeAndPersist(gitSource);
+			writeFileSync(join(dir, "local.ts"), "keep");
+			rmSync(pin, { recursive: true });
+			const release = await lockfile.lock(getGitUpdateMarkerPath(installedDir), { realpath: false });
+			try {
+				await packageManager.update();
+				expect(existsSync(join(state, "owner"))).toBe(true);
+			} finally {
+				await release();
+			}
+			await packageManager.update();
+			expect(existsSync(join(state, "owner"))).toBe(false);
+			expect(getFileContent(dir, "local.ts")).toBe("keep");
+		});
+
 		it("prunes pins predating the live process that reused the reader PID", async (t) => {
 			if (spawnSync("ps", ["-p", String(process.pid), "-o", "lstart="]).status !== 0) t.skip();
 			await installFresh();
@@ -703,7 +823,7 @@ require("./extensions/${name}.js");`,
 			expect(existsSync(state)).toBe(false);
 		});
 
-		it("prunes unpinned retired generations on up-to-date updates while keeping rollback safety and active pins", async () => {
+		it.each(["configured", "unlisted"])("preserves pins and rollback on %s installs (PIF-450)", async (kind) => {
 			await installFresh();
 			const gen1 = realpathSync(installedDir);
 			// Pin gen1 so updates to gen2 and gen3 defer its removal.
@@ -722,6 +842,7 @@ require("./extensions/${name}.js");`,
 			expect(existsSync(gen2)).toBe(true);
 			expect(existsSync(gen3)).toBe(true);
 
+			if (kind === "unlisted") packageManager.removeSourceFromSettings(gitSource);
 			// While gen1 is still pinned, an up-to-date update keeps gen1, gen2 (rollback), and gen3 (selected).
 			await packageManager.update();
 			expect(existsSync(gen1)).toBe(true);
@@ -734,7 +855,7 @@ require("./extensions/${name}.js");`,
 			expect(existsSync(gen1)).toBe(false);
 			expect(existsSync(`${gen1}.state`)).toBe(false);
 			expect(existsSync(gen2)).toBe(true);
-			expect(existsSync(gen3)).toBe(true);
+			expect(realpathSync(installedDir)).toBe(gen3);
 		});
 
 		it.skipIf(spawnSync("lsof", ["-v"]).error)(
@@ -887,7 +1008,10 @@ require("./extensions/${name}.js");`,
 			expect(git(["status", "--porcelain", "--ignored=matching"], installedDir)).toBe("?? dist/");
 			createCommit(remoteDir, "extension.ts", "// next", "Advance");
 			await packageManager.update();
-			expect(getFileContent(savedFiles(), "dist/local.js")).toBe("// keep");
+			const saved = savedFiles();
+			await packageManager.removeAndPersist(gitSource);
+			await packageManager.update();
+			expect(getFileContent(saved, "dist/local.js")).toBe("// keep");
 		});
 
 		it("builds from the target commit and keeps tracked local changes after uninstall", async () => {

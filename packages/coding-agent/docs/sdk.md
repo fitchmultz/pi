@@ -177,7 +177,9 @@ for (const { kind, source, loaded, current } of stale) {
 }
 ```
 
-Each item has `kind` (`package` or `extension`), `source`, `scope` and `path` as in the [runtime record](session-format.md#runtime-record-piruntime), and the identities `loaded` and `current`: `version` and `commit` for a package, `sha256` of the entry file for an extension. The list is empty after `session.reload()`, which imports the extensions again, and for extensions passed as factories.
+Each item has `kind` (`package` or `extension`), `source`, `scope` and `path` as in the [runtime record](session-format.md#runtime-record-piruntime). `loaded.sha256` and `current.sha256` compare the code at import with the code on disk. For a package, the hash covers package-relative paths and contents of code, JSON and lockfiles. For a loose extension, it covers only the entry file.
+
+Package identities also report `version` and `commit` when available. These describe provenance, so a local helper edit can change `sha256` without changing either value. A Markdown-only commit does not make the package stale. The `pi.runtime` record keeps package provenance without the package hash. `session.reload()` imports extensions again and resets the comparison. Extensions passed as factories are never listed.
 
 The check is read-only. Pi asks Git for each package checkout’s commit when it first loads the package. Later checks reuse that answer while `HEAD`, its chain of loose refs, `packed-refs`, the checkout configuration, and the worktree and shared `reftable/tables.list` files stay unchanged. If Pi cannot safely track a checkout’s refs, it asks Git on each check. [Extension code that changed on disk](restart.md#extension-code-that-changed-on-disk) lists what the comparison misses.
 

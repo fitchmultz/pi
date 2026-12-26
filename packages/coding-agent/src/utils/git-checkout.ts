@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import {
 	constants,
+	type Dirent,
 	existsSync,
 	lstatSync,
 	mkdirSync,
@@ -9,6 +10,7 @@ import {
 	readlinkSync,
 	realpathSync,
 	rmdirSync,
+	statSync,
 	unlinkSync,
 	writeFileSync,
 } from "node:fs";
@@ -42,8 +44,17 @@ function checkoutOwner(dir: string): string | undefined {
 	const state = `${dir}.state`;
 	if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return undefined;
 	if (!lstatSync(state, { throwIfNoEntry: false })?.isDirectory()) return undefined;
-	const owner = join(state, "owner");
-	return existsSync(owner) ? readFileSync(owner, "utf8") : undefined;
+	if (!lstatSync(join(state, "stamp"), { throwIfNoEntry: false })?.isFile()) return undefined;
+	const marker = join(state, "owner");
+	if (!lstatSync(marker, { throwIfNoEntry: false })?.isFile()) return undefined;
+	try {
+		const owner = readFileSync(marker, "utf8");
+		return owner && owner === basename(owner) && owner !== "." && owner !== ".." ? owner : undefined;
+	} catch (error) {
+		// A sibling's writer can retire its state while we enumerate this directory.
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+		return undefined;
+	}
 }
 
 /** Only follow Pi's own sibling selectors, never an arbitrary link into another checkout. */
@@ -61,7 +72,7 @@ export function resolveGitPackagePath(filePath: string): string {
 	try {
 		for (let dir = normalize(filePath); dir !== dirname(dir); dir = dirname(dir)) {
 			const owner = checkoutOwner(dir);
-			if (!owner || owner !== basename(owner) || owner === "." || owner === "..") continue;
+			if (!owner) continue;
 			const live = join(dirname(dir), owner);
 			return selectedGitCheckout(live) ? join(live, relative(dir, filePath)) : filePath;
 		}
@@ -243,6 +254,35 @@ function checkoutStamp(dir: string): string {
 	for (const name of readdirSync(dir).sort()) if (name !== ".git" && name !== "node_modules") visit(join(dir, name));
 	for (const name of ["HEAD", "config", "refs/heads", "refs/stash"]) visit(join(dir, ".git", name));
 	return hash.digest("hex");
+}
+
+/** Find deferred removals even after their package disappeared from settings. Never descend into a checkout or backup. */
+export function* gitCheckoutOwnersToPrune(root: string): Generator<string> {
+	let entries: Dirent[];
+	try {
+		if (!statSync(root, { throwIfNoEntry: false })?.isDirectory() || existsSync(join(root, ".git"))) return;
+		entries = readdirSync(root, { withFileTypes: true });
+	} catch {
+		// An install parent may disappear as another writer finishes removing its last package.
+		return;
+	}
+	const counts = new Map<string, number>();
+	for (const entry of entries) {
+		if (!entry.isDirectory() || entry.name === "node_modules") continue;
+		const dir = join(root, entry.name);
+		if (!isGitGenerationEntry(entry.name)) {
+			yield* gitCheckoutOwnersToPrune(dir);
+			continue;
+		}
+		const owner = checkoutOwner(dir);
+		if (!owner) continue;
+		const live = join(root, owner);
+		counts.set(live, (counts.get(live) ?? 0) + 1);
+	}
+	// Avoid taking locks on healthy installs. Only the check under the lock decides what to delete.
+	for (const [live, count] of counts) {
+		if (count > 2 || !lstatSync(live, { throwIfNoEntry: false })) yield live;
+	}
 }
 
 /** A removed selector can leave builds in use by other Pi processes. */
