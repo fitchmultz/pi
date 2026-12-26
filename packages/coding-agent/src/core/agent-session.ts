@@ -1949,7 +1949,7 @@ export class AgentSession {
 			const model = previous?.model ?? this.agent.state.model;
 			const thinkingLevel = previous?.thinkingLevel ?? this.agent.state.thinkingLevel;
 			const preflight = async (target: Model<Api>) => {
-				if (target.contextWindow <= 0) return;
+				if (target.contextWindow <= 0 || !this.settingsManager.getCompactionEnabled()) return;
 				const pending = pendingMediaTurn(projection, target, this._hiddenDeclarations);
 				if (!pending && !isVirtualModel(model)) {
 					// A text follow-up can replay media sampled cheaply by the previous model.
