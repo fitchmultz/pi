@@ -110,7 +110,7 @@ Measured workloads and reproduction commands live in [Performance reproduction](
 - Implement fork features as builtin extensions in `packages/coding-agent/src/extensions/<name>/` first; patch core only when no public seam exists and record the delta above.
 - Default to upstream architecture: when upstream covers an approved outcome, delete the redundant fork path.
 - Direct registry and workspace dependencies are pinned to exact versions (`npm run check:pinned-deps`); `.npmrc` sets `save-exact=true`, `min-release-age=2`, and `min-release-age-exclude[]=@earendil-works/*`.
-- After each merge to `main`, check whether it changes guidance, an API, a fact or a minimum supported version documented by [pi-development](https://github.com/fitchmultz/pi-agent-skills/blob/main/skills/pi-development/SKILL.md). If so, [refresh the skill](https://github.com/fitchmultz/pi-agent-skills/blob/main/docs/refreshing-pi-development.md) and affected references. Raise a minimum only if the skill now requires a newer host. Never open a skill PR just to advance `metadata.fork-source`.
+- After each merge to `main`, check whether it changes guidance, an API, a fact or a minimum supported version documented by [pi-development](https://github.com/fitchmultz/pi-agent-skills/blob/main/skills/pi-development/SKILL.md). If nothing changed, skip the skill PR. Otherwise refresh the affected guidance and references. Keep `metadata.last-verified-pi` and `metadata.fork-source` at their verified minimums unless the skill requires a newer official release or fork commit.
 
 ## Remotes and history
 
