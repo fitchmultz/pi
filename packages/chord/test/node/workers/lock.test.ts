@@ -7,8 +7,8 @@ import { createHook } from "node:async_hooks";
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { subscribe, unsubscribe } from "node:diagnostics_channel";
-import { getEventListeners } from "node:events";
-import fs, {
+import { getEventListeners, once } from "node:events";
+import {
 	chmodSync,
 	closeSync,
 	constants,
@@ -22,13 +22,12 @@ import fs, {
 	utimesSync,
 } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
-import { syncBuiltinESMExports } from "node:module";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished } from "vitest";
 import { BACKGROUND_CONTEXT as context, withAbortSignal } from "../../../src/context/index.ts";
 import { processLock, processLockState } from "../../../src/node/workers/index.ts";
 import { sameDirectory } from "../../../src/node/workers/lock.ts";
@@ -392,69 +391,50 @@ describe.skipIf(!LOCKS)("children of a holder", () => {
 
 describe.skipIf(!FLOCK)("lock directories (macOS, the BSDs)", () => {
 	it("sweeps a SIGKILLed holder's old socket, leaving a live holder and a recent socket alone", async () => {
-		const orphan = lockName("orphan");
-		const recent = lockName("recent");
-		const live = lockName("live");
-		const held = await processLock(live, context);
-		try {
-			for (const name of [orphan, recent]) await killed((await holder(name, ["stay"])).process);
-			expect(existsSync(lockSocket(orphan))).toBe(true);
-			for (const name of [orphan, live]) utimesSync(lockDirectory(name), 1, 1);
-			await holder(lockName("sweep"), ["stay"]);
-			await expect.poll(() => existsSync(lockDirectory(orphan))).toBe(false);
-			expect(existsSync(lockSocket(recent))).toBe(true);
-			expect(existsSync(lockSocket(live))).toBe(true);
-			expect(await processLockState(live, context)).toBe("held");
-		} finally {
-			await held.release();
-		}
+		const { directory, take } = await sweepFixture();
+		await take("live");
+		for (const name of ["orphan", "recent"]) await killed((await take(name)).process);
+		expect(existsSync(join(directory("orphan"), "s.sock"))).toBe(true);
+		for (const name of ["orphan", "live"]) utimesSync(directory(name), 1, 1);
+		await take("sweep");
+		await expect.poll(() => existsSync(directory("orphan"))).toBe(false);
+		expect(existsSync(join(directory("recent"), "s.sock"))).toBe(true);
+		await expectListening(directory("live"));
 	});
 
 	it("removes old empty lock directories but leaves a non-socket file alone", async () => {
-		const empty = lockName("empty");
-		const occupied = lockName("occupied");
-		await (await processLock(empty, context)).release();
-		for (const name of [empty, occupied]) mkdirSync(lockDirectory(name), { mode: 0o700 });
-		closeSync(openSync(lockSocket(occupied), "wx"));
-		for (const name of [empty, occupied]) utimesSync(lockDirectory(name), 1, 1);
-		await holder(lockName("sweep-empty"), ["stay"]);
-		await expect.poll(() => existsSync(lockDirectory(empty))).toBe(false);
-		expect(statSync(lockSocket(occupied)).isFile()).toBe(true);
+		const { directory, take } = await sweepFixture();
+		for (const name of ["empty", "occupied"]) mkdirSync(directory(name), { mode: 0o700 });
+		const file = join(directory("occupied"), "s.sock");
+		closeSync(openSync(file, "wx"));
+		for (const name of ["empty", "occupied"]) utimesSync(directory(name), 1, 1);
+		await take("sweep");
+		await expect.poll(() => existsSync(directory("empty"))).toBe(false);
+		expect(statSync(file).isFile()).toBe(true);
 	});
 
 	it("leaves a replacement socket when the sweep locked an already removed directory", async () => {
-		const name = lockName("replacement");
-		const path = lockDirectory(name);
-		const live = lockName("live-replacement");
-		const held = await processLock(live, context);
-		const original = lockDirectory(live);
+		const { directory, take } = await sweepFixture();
+		await take("live");
+		const path = directory("replacement");
 		mkdirSync(path);
 		utimesSync(path, 1, 1);
 		// Force a release and a new holder between open resolving the path and returning the locked inode.
-		const open = fs.openSync;
-		const opens = vi.spyOn(fs, "openSync").mockImplementation((file, ...args) => {
-			const fd = open(file, ...args);
-			if (file === path) {
-				rmdirSync(path);
-				renameSync(original, path);
-			}
-			return fd;
-		});
-		syncBuiltinESMExports();
-		const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 120_000);
-		try {
-			await (await processLock(lockName("sweep-replaced"), context)).release();
-			clock.mockRestore();
-			await expect.poll(() => existsSync(original)).toBe(false);
-			expect(existsSync(lockSocket(name))).toBe(true);
-			expect(await processLockState(name, context)).toBe("held");
-		} finally {
-			clock.mockRestore();
-			opens.mockRestore();
-			syncBuiltinESMExports();
-			if (!existsSync(original) && existsSync(path)) renameSync(path, original);
-			await held.release();
-		}
+		await take(
+			"sweep",
+			`
+			const open = fs.openSync;
+			fs.openSync = (file, ...args) => {
+				const fd = open(file, ...args);
+				if (file === ${JSON.stringify(path)}) {
+					fs.rmdirSync(file);
+					fs.renameSync(${JSON.stringify(directory("live"))}, file);
+				}
+				return fd;
+			};`,
+		);
+		await expect.poll(() => existsSync(directory("live"))).toBe(false);
+		await expectListening(path);
 	});
 
 	it("a release removes its directory; a holder killed by a signal leaves it, and the next holder takes it as it is", async () => {
@@ -601,6 +581,43 @@ describe.skipIf(LOCKS)("a platform without process locks (AIX, SunOS)", () => {
 		);
 	});
 });
+
+/** TMPDIR cannot move a lock. Redirect just the per-user base in fresh holders, each with a fresh sweep cursor. */
+async function sweepFixture() {
+	const base = await mkdtemp("/tmp/chord-sweep-");
+	onTestFinished(() => rm(base, { recursive: true, force: true }));
+	const shared = dirname(lockDirectory("fixture"));
+	return {
+		directory: (name: string) => join(base, keyOf(name)),
+		take(name: string, beforeOpen = "") {
+			const preload = `
+				import fs from "node:fs";
+				import path from "node:path";
+				import { syncBuiltinESMExports } from "node:module";
+				const join = path.join;
+				path.join = (...parts) => {
+					const dir = join(...parts);
+					return dir === ${JSON.stringify(shared)} ? ${JSON.stringify(base)} : dir;
+				};
+				${beforeOpen}
+				syncBuiltinESMExports();`;
+			return holder(name, ["stay"], {
+				...process.env,
+				NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --import=data:text/javascript,${encodeURIComponent(preload)}`,
+			});
+		},
+	};
+}
+
+/** A live holder still accepts a waiter's connection after the sweep. */
+async function expectListening(directory: string): Promise<void> {
+	const socket = connect(join(directory, "s.sock"));
+	try {
+		await once(socket, "connect");
+	} finally {
+		socket.destroy();
+	}
+}
 
 let made = 0;
 

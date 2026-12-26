@@ -141,7 +141,8 @@ async function lockAddress(name: string): Promise<LockAddress> {
 		throw new Error(`processLock: no process locks on ${process.platform}`);
 	}
 	// Never under `TMPDIR`: it differs between a terminal, launchd, cron and `env -i`, and so would the lock.
-	const base = process.platform === "darwin" ? join(await darwinUserTemp(), "chord-lock") : `/tmp/chord-lock-${uid()}`;
+	const base =
+		process.platform === "darwin" ? join(await darwinUserTemp(), "chord-lock") : join("/tmp", `chord-lock-${uid()}`);
 	const directory = join(base, key);
 	const address = join(directory, "s.sock");
 	if (Buffer.byteLength(address) > MAX_SOCKET_PATH_BYTES) {
