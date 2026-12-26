@@ -1208,8 +1208,11 @@ export class DefaultPackageManager extends PackageResolver implements PackageMan
 	}
 
 	private async ensureGitRef(targetDir: string, fetchArgs: string[], ref: string): Promise<void> {
-		// Fetch only the ref we will reset to, avoiding unrelated branch/tag noise.
-		await this.runCommand("git", fetchArgs, { cwd: targetDir });
+		// Finish maintenance before staging copies .git, or a detached repack can remove objects mid-copy.
+		// Older Git only honors gc.autoDetach.
+		await this.runCommand("git", ["-c", "maintenance.autoDetach=false", "-c", "gc.autoDetach=false", ...fetchArgs], {
+			cwd: targetDir,
+		});
 
 		const localHead = await this.runCommandCapture("git", ["rev-parse", "HEAD"], {
 			cwd: targetDir,
