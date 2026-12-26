@@ -283,8 +283,12 @@ function inspectGit(dir: string, args: string[]): string | undefined {
 
 // A global ignore or a private .git/info/exclude rule does not classify someone's local files as build output.
 function ignoresDist(dir: string): boolean {
+	// Ask about the directory itself: "dist/" can match "dist/*" despite re-included children.
+	// Verbose check-ignore also reports negations.
+	const rule = inspectGit(dir, ["check-ignore", "-v", "--", "dist"]);
 	return (
-		inspectGit(dir, ["check-ignore", "-v", "--", "dist/"])?.startsWith(".gitignore:") === true &&
+		!!rule &&
+		/^\.gitignore:\d+:[^!]/.test(rule) &&
 		inspectGit(dir, ["ls-files", "--error-unmatch", "--", ".gitignore"]) === ".gitignore\n"
 	);
 }
@@ -310,8 +314,15 @@ function redundantRefs(dir: string, installed: string): boolean {
 				// Copying .git copies registrations too. Only the repository the worktree links back to owns it.
 				const backlink = readFileSync(file, "utf8").trimEnd();
 				if (!backlink.startsWith("gitdir: ")) return false;
-				const target = resolve(dirname(file), backlink.slice("gitdir: ".length));
-				if (realpathSync(target) === realpathSync(admin)) return false;
+				let target: string;
+				try {
+					target = realpathSync(resolve(dirname(file), backlink.slice("gitdir: ".length)));
+				} catch (error) {
+					const code = (error as NodeJS.ErrnoException).code;
+					if (code === "ENOENT" || code === "ENOTDIR") continue;
+					return false;
+				}
+				if (target === realpathSync(admin)) return false;
 			}
 		} catch {
 			return false;

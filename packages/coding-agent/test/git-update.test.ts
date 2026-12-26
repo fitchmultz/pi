@@ -722,13 +722,13 @@ require("./extensions/${name}.js");`,
 			"prunes redundant worktree registrations but protects live worktrees and private commits",
 			async () => {
 				await installFresh();
-				const dirs = ["empty1", "stale1", "copied", "linked", "unique"].map((name) =>
+				const dirs = ["empty1", "stale1", "copied", "linked", "unique", "broken"].map((name) =>
 					join(dirname(installedDir), `.pi-git-${name}`),
 				);
-				const [empty, stale, copied, live, unique] = dirs;
+				const [empty, stale, copied, live, unique, broken] = dirs;
 				for (const dir of dirs) git(["clone", remoteDir, dir], tempDir);
 				mkdirSync(join(empty, ".git/worktrees"));
-				for (const dir of [stale, live, unique]) {
+				for (const dir of [stale, live, unique, broken]) {
 					const tree = join(tempDir, basename(dir));
 					git(["worktree", "add", "--detach", tree], dir);
 					if (dir === unique) {
@@ -736,12 +736,13 @@ require("./extensions/${name}.js");`,
 						git(["config", "user.name", "Test"], tree);
 						createCommit(tree, "unpublished", "keep", "Only on detached HEAD");
 					}
-					if (dir !== live) rmSync(tree, { recursive: true });
+					if (dir === broken) writeFileSync(join(tree, ".git"), "gitdir: ../missing\n");
+					else if (dir !== live) rmSync(tree, { recursive: true });
 				}
 				cpSync(join(live, ".git/worktrees"), join(copied, ".git/worktrees"), { recursive: true });
 				for (const dir of dirs) utimesSync(dir, 1, 1);
 				await packageManager.update();
-				for (const dir of [empty, stale, copied]) expect(existsSync(dir), dir).toBe(false);
+				for (const dir of [empty, stale, copied, broken]) expect(existsSync(dir), dir).toBe(false);
 				for (const dir of [live, unique]) expect(existsSync(dir), dir).toBe(true);
 			},
 		);
@@ -834,6 +835,18 @@ require("./extensions/${name}.js");`,
 			await packageManager.update();
 			expect(gitCheckout.selectedGitCheckout(installedDir)).toBeDefined();
 			expect(readdirSync(dirname(installedDir)).some((name) => name.endsWith(".original.local"))).toBe(false);
+		});
+
+		it("saves re-included dist files during physical checkout migration", async () => {
+			setupRemoteAndInstall();
+			createCommit(remoteDir, ".gitignore", "dist/*\n!dist/local.js\n!dist/\n", "Keep local sources");
+			git(["pull", "--ff-only"], installedDir);
+			mkdirSync(join(installedDir, "dist"));
+			writeFileSync(join(installedDir, "dist/local.js"), "// keep");
+			expect(git(["status", "--porcelain", "--ignored=matching"], installedDir)).toBe("?? dist/");
+			createCommit(remoteDir, "extension.ts", "// next", "Advance");
+			await packageManager.update();
+			expect(getFileContent(savedFiles(), "dist/local.js")).toBe("// keep");
 		});
 
 		it("builds from the target commit and keeps tracked local changes after uninstall", async () => {
