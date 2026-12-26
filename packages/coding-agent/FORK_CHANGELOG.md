@@ -337,6 +337,7 @@
 - Searching for a full MCP tool name with `tool_search` no longer loads a similar tool from another server when the requested tool is missing (PIF-356).
 - Fixed `Ctrl+G` in fullscreen mode showing only the first line of the conversation while the external editor is open. Pi now shows the full transcript and reuses it on subsequent launches and normal exit.
 - Fixed strict TypeScript checks failing on the missing `undici-types` import in `gaxios` declarations when extensions use the installed SDK.
+- Fixed `resolveGitPackagePath` leaving workers on an old Git package after an update when the old build had an owner marker but no stamp (PIF-450).
 
 ### Removed
 
