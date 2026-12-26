@@ -12,7 +12,7 @@ import { limitFunction } from "p-limit";
 import { isPathWithin, StatFileCache } from "../utils/paths.ts";
 import type { Extension } from "./extensions/types.ts";
 import { createGitHeadReader } from "./git-head.ts";
-import { isSyntheticPath, type SourceInfo, type SourceScope } from "./source-info.ts";
+import { hasPackageRoot, isSyntheticPath, type SourceInfo, type SourceScope } from "./source-info.ts";
 
 /** Where an extension's code comes from: a package directory, or the entry file of an extension no package supplied. */
 export interface CodeSource {
@@ -50,8 +50,7 @@ let readGitHead = createGitHeadReader();
 
 /** The code source of an extension entry file with `sourceInfo`; without source info no package supplied it. */
 export function getCodeSource(sourceInfo: SourceInfo | undefined, entryPath: string): CodeSource {
-	if (sourceInfo?.origin !== "package" || sourceInfo.baseDir === undefined)
-		return { kind: "extension", path: entryPath };
+	if (!hasPackageRoot(sourceInfo)) return { kind: "extension", path: entryPath };
 	// Discovery visits all entry points before the first import takes the package-wide snapshot.
 	const path = sourceInfo.baseDir;
 	const dirs = packageEntryDirectories.get(path) ?? new Set<string>();

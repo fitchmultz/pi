@@ -432,6 +432,38 @@ describe("pi.runtime session record", () => {
 		expect(existsSync(runtime.session.sessionFile!)).toBe(false);
 	});
 
+	it("recognizes package metadata from SDK loaders that supply only baseDir (PIF-450)", async () => {
+		const { start, agentDir, root } = await createRuntimeForTest();
+		const { packageDir, git } = installSources(root, agentDir);
+		const runtime = await start();
+		const path = join(packageDir, "extension.ts");
+		const extension = runtime.services.resourceLoader.getExtensions().extensions.find((ext) => ext.path === path)!;
+		extension.sourceInfo = { path, source: packageDir, scope: "user", origin: "package", baseDir: packageDir };
+		await runtime.session.bindExtensions({});
+
+		const [record] = runtimeRecords(runtime.session.sessionManager.getEntries());
+		expect(record.data?.packages).toEqual([
+			{ source: packageDir, scope: "user", path: packageDir, version: "1.2.3", commit: git("rev-parse", "HEAD") },
+		]);
+		expect(record.data?.extensions.map((entry) => entry.path)).not.toContain(path);
+	});
+
+	it("records a file listed in packages as an extension with its imported hash (PIF-450)", async () => {
+		const { start, agentDir } = await createRuntimeForTest();
+		const source = "./standalone.ts";
+		const path = join(agentDir, source);
+		const code = "export default function () {}";
+		writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ packages: [source] }));
+		writeFileSync(path, code);
+		const runtime = await start();
+		writeFileSync(path, `${code}\n// edited after import`);
+		await runtime.session.bindExtensions({});
+
+		const [record] = runtimeRecords(runtime.session.sessionManager.getEntries());
+		expect(record.data?.packages).toEqual([]);
+		expect(record.data?.extensions).toContainEqual({ path, source, scope: "user", sha256: sha256(code) });
+	});
+
 	it("reports loaded sources that changed on disk, and records what was loaded, until a reload imports them again", async () => {
 		const { start, agentDir, root } = await createRuntimeForTest();
 		const { packageDir, looseExtension, git } = installSources(root, agentDir);

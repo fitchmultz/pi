@@ -177,7 +177,7 @@ for (const { kind, source, loaded, current } of stale) {
 }
 ```
 
-Each item has `kind` (`package` or `extension`), `source`, `scope` and `path` as in the [runtime record](session-format.md#runtime-record-piruntime). `loaded.sha256` and `current.sha256` compare the code at import with the code on disk. For a package, the hash covers package-relative paths and contents of code, JSON and lockfiles. For a loose extension, it covers only the entry file.
+Each item has `kind` (`package` or `extension`), `source`, `scope` and `path` as in the [runtime record](session-format.md#runtime-record-piruntime). `loaded.sha256` and `current.sha256` compare the code at import with the code on disk. For a package, the hash covers package-relative paths and contents of code, JSON and lockfiles. For a loose extension, including a single file listed in `packages`, it covers only the entry file.
 
 Package identities also report `version` and `commit` when available. These describe provenance, so a local helper edit can change `sha256` without changing either value. A Markdown-only commit does not make the package stale. The `pi.runtime` record keeps package provenance without the package hash. `session.reload()` imports extensions again and resets the comparison. Extensions passed as factories are never listed.
 
