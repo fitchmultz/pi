@@ -51,6 +51,9 @@ cleanup() {
 	local status=$?
 	trap - EXIT
 
+	if [[ "$tmux_tmpdir" == "$tmux_parent"/pi-tmux.?????? ]]; then
+		rm -rf -- "$tmux_tmpdir"
+	fi
 	case "$test_root" in
 		"$temp_parent"/pi-test.*)
 			if [[ -d "$test_root" && ! -L "$test_root" && -f "$test_root/.pi-test-owned" ]]; then
@@ -68,7 +71,23 @@ cleanup() {
 
 	exit "$status"
 }
+tmux_parent=/tmp
+if [[ ! -w "$tmux_parent" && "${PREFIX-}" == /* ]]; then
+	tmux_parent="$PREFIX/tmp"
+fi
+readonly tmux_parent
+tmux_tmpdir="$test_root/tmp"
 trap cleanup EXIT
+
+# tmux resolves symlinks before binding. Keep a long caller-chosen TMPDIR for other files.
+if [[ -w "$tmux_parent" ]] && (
+	export LC_ALL=C
+	socket="$(cd "$tmux_tmpdir" && pwd -P)/tmux-$UID/default"
+	(( ${#socket} >= 96 ))
+); then
+	tmux_tmpdir="$(mktemp -d "$tmux_parent/pi-tmux.XXXXXX")"
+fi
+readonly tmux_tmpdir
 
 # Start from an empty environment and allow only required platform and test settings.
 test_env=(
@@ -77,6 +96,8 @@ test_env=(
 	"HOME=$test_root/home"
 	"USERPROFILE=$test_root/home"
 	"TMPDIR=$test_root/tmp"
+	# env -i drops the caller's TMUX. tmux uses its own socket root, not TMPDIR.
+	"TMUX_TMPDIR=$tmux_tmpdir"
 	"TMP=$test_root/tmp"
 	"TEMP=$test_root/tmp"
 	"XDG_CONFIG_HOME=$test_root/home/.config"

@@ -29,7 +29,7 @@ const hasTmux = process.platform !== "win32" && spawnSync("tmux", ["-V"], { stdi
 const timeoutScale = process.platform === "android" ? 2 : 1;
 const testTimeout = 60_000 * timeoutScale;
 const extendedTestTimeout = 90_000 * timeoutScale;
-const resources: Array<{ root: string; socket: string }> = [];
+const resources: Array<{ root: string; socket: string; env: NodeJS.ProcessEnv }> = [];
 
 function quote(text: string): string {
 	return `'${text.replaceAll("'", "'\\''")}'`;
@@ -57,10 +57,22 @@ interface Receipt {
 	command?: SlashCommandResult;
 }
 
-function fixture(rootDir = tmpdir()) {
-	const root = realpathSync(mkdtempSync(join(rootDir, "pi-restart-tui-")));
-	const socket = `restart-${root.split("-").at(-1)}`;
-	resources.push({ root, socket });
+function fixture() {
+	// Keep both Unix sockets inside the fixture even when TMPDIR exceeds macOS's 104-byte sun_path.
+	const prefix = join(realpathSync(tmpdir()), "pi-restart-tui-");
+	const shortTmp =
+		process.platform === "android"
+			? join(process.env.PREFIX || resolve(dirname(process.execPath), ".."), "tmp")
+			: "/tmp";
+	const root = realpathSync(
+		mkdtempSync(Buffer.byteLength(`${prefix}XXXXXX/working.sock`) < 104 ? prefix : join(shortTmp, "pi-t-")),
+	);
+	const socket = join(root, "t.sock");
+	const env = { ...process.env, TMUX: undefined, TMUX_TMPDIR: root };
+	resources.push({ root, socket, env });
+	function tmux(...args: string[]) {
+		return execFileSync("tmux", ["-S", socket, ...args], { env, encoding: "utf8" });
+	}
 	const home = join(root, "home");
 	const agentDir = join(home, "agent");
 	const cwd = join(root, "work");
@@ -256,6 +268,7 @@ child.on('exit', code => {process.exitCode = code ?? 1;});
 				"-i",
 				`PATH=${process.env.PATH}`,
 				`HOME=${home}`,
+				`TMUX_TMPDIR=${root}`,
 				`PI_CODING_AGENT_DIR=${agentDir}`,
 				"PI_OFFLINE=1",
 				"TERM=xterm-256color",
@@ -284,13 +297,14 @@ child.on('exit', code => {process.exitCode = code ?? 1;});
 				script,
 				`${command.map(quote).join(" ")}\nprintf '%s\\n' "$?" > ${quote(`${status}.tmp`)}\nmv ${quote(`${status}.tmp`)} ${quote(status)}\nsleep 60\n`,
 			);
-			execFileSync("tmux", [
-				"-L",
-				socket,
+			const socketPath = tmux(
 				"-f",
 				"/dev/null",
 				"new-session",
 				"-d",
+				"-P",
+				"-F",
+				"#{socket_path}",
 				"-s",
 				"test",
 				"-x",
@@ -301,7 +315,8 @@ child.on('exit', code => {process.exitCode = code ?? 1;});
 				cwd,
 				"sh",
 				script,
-			]);
+			);
+			expect(socketPath.trim()).toBe(socket);
 		},
 		read(): Receipt[] {
 			return existsSync(log)
@@ -314,19 +329,13 @@ child.on('exit', code => {process.exitCode = code ?? 1;});
 		},
 		screen(savedScreen = false) {
 			const capture = savedScreen ? ["-a"] : ["-S", "-200"];
-			return execFileSync("tmux", ["-L", socket, "capture-pane", "-p", ...capture, "-t", "test"], {
-				encoding: "utf8",
-			});
+			return tmux("capture-pane", "-p", ...capture, "-t", "test");
 		},
 		isFullscreen() {
-			return (
-				execFileSync("tmux", ["-L", socket, "display-message", "-p", "-t", "test", "#{alternate_on}"], {
-					encoding: "utf8",
-				}).trim() === "1"
-			);
+			return tmux("display-message", "-p", "-t", "test", "#{alternate_on}").trim() === "1";
 		},
 		keys(...keys: string[]) {
-			execFileSync("tmux", ["-L", socket, "send-keys", "-t", "test", ...keys]);
+			tmux("send-keys", "-t", "test", ...keys);
 		},
 		async wait(predicate: (receipts: Receipt[]) => boolean, timeoutMs = 30_000) {
 			const pending = new Error("Terminal has not reached expected state");
@@ -352,7 +361,7 @@ child.on('exit', code => {process.exitCode = code ?? 1;});
 }
 
 afterEach(async () => {
-	for (const { root, socket } of resources.splice(0)) {
+	for (const { root, socket, env } of resources.splice(0)) {
 		const log = join(root, "receipts.jsonl");
 		const pid = existsSync(log)
 			? readFileSync(log, "utf8")
@@ -378,7 +387,7 @@ afterEach(async () => {
 				)
 				.catch(() => undefined);
 		}
-		spawnSync("tmux", ["-L", socket, "kill-server"], { stdio: "ignore" });
+		spawnSync("tmux", ["-S", socket, "kill-session", "-t", "=test"], { env, stdio: "ignore" });
 		rmSync(root, { recursive: true, force: true });
 	}
 });
@@ -393,11 +402,7 @@ describe.skipIf(!hasTmux)("managed restart in a real TUI (also supports PI_TEST_
 
 	async function checkFullscreenRestart() {
 		// #297: exercise a long TMPDIR with Node outside Termux's prefix.
-		const shortTmp =
-			process.platform === "android"
-				? join(process.env.PREFIX || resolve(dirname(process.execPath), ".."), "tmp")
-				: "/tmp";
-		const f = fixture(shortTmp);
+		const f = fixture();
 		const longTmp = join(f.root, "nested-".repeat(16));
 		mkdirSync(longTmp);
 		const socketPath = join(f.root, "working.sock");
@@ -997,11 +1002,7 @@ if (process.env.PI_RESTART_HANDOFF) {
 		const probeUrl = `http://127.0.0.1:${address.port}/delayed`;
 
 		try {
-			const shortTmp =
-				process.platform === "android"
-					? join(process.env.PREFIX || resolve(dirname(process.execPath), ".."), "tmp")
-					: "/tmp";
-			const f = fixture(shortTmp);
+			const f = fixture();
 			const settingsPath = join(f.agentDir, "settings.json");
 			const socketPath = join(f.root, "working.sock");
 			writeFileSync(

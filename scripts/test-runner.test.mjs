@@ -36,6 +36,8 @@ import { join } from "node:path";
 const [phase, ...args] = process.argv.slice(2);
 appendFileSync(new URL("observed.jsonl", import.meta.url), JSON.stringify({
 	phase, args, home: process.env.HOME,
+	tmux: process.env.TMUX, tmuxTmpdir: process.env.TMUX_TMPDIR,
+	tmuxTmpdirExists: existsSync(process.env.TMUX_TMPDIR),
 	authVisible: existsSync(join(process.env.HOME, ".pi", "agent", "auth.json")),
 	credentials: Object.fromEntries(${JSON.stringify(credentialNames)}.map(name => [name, process.env[name]])),
 }) + "\\n");
@@ -45,6 +47,8 @@ if (phase === ${JSON.stringify(failurePhase) ?? "undefined"}) process.exitCode =
 		...process.env,
 		HOME: callerHome,
 		USERPROFILE: callerHome,
+		TMUX: "/caller/socket,123,0",
+		TMUX_TMPDIR: callerHome,
 		...Object.fromEntries(credentialNames.map((name) => [name, "harmless-test-sentinel"])),
 	};
 	return {
@@ -73,6 +77,10 @@ for (const entry of ["npm test", "./test.sh"]) {
 				assert.equal(run.credentials[name], undefined, `${entry} leaked ${name} into ${run.phase}`);
 			}
 			assert.notEqual(run.home, f.callerHome);
+			assert.equal(run.tmux, undefined);
+			assert.ok(run.tmuxTmpdirExists);
+			assert.notEqual(run.tmuxTmpdir, f.callerHome);
+			assert.equal(existsSync(run.tmuxTmpdir), false);
 			assert.equal(run.authVisible, false);
 			assert.equal(existsSync(run.home), false, "isolated home must be cleaned after the run");
 		}
@@ -93,6 +101,20 @@ test("keeps a caller-chosen temporary directory and replaces macOS's per-user de
 	const defaulted = f.run("bash", ["./test.sh", "--", "node", "probe.mjs", "focused"], { TMPDIR: perUser });
 	assert.equal(defaulted.status, 0, `${defaulted.stdout}${defaulted.stderr}`);
 	assert.equal(f.observed()[1].home.startsWith("/tmp/pi-test."), true, f.observed()[1].home);
+});
+
+test("keeps tmux sockets short and private under a long TMPDIR", { skip: process.platform === "win32" }, (t) => {
+	const chosen = realpathSync(mkdtempSync(join(tmpdir(), "nested-".repeat(16))));
+	t.after(() => rmSync(chosen, { recursive: true, force: true }));
+	const f = fixture(t);
+	const result = f.run("bash", ["./test.sh", "--", "node", "probe.mjs", "focused"], { TMPDIR: chosen });
+	assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
+	const [run] = f.observed();
+	assert.ok(run.home.startsWith(`${chosen}/pi-test.`));
+	assert.equal(run.tmux, undefined);
+	assert.ok(run.tmuxTmpdirExists);
+	assert.ok(Buffer.byteLength(join(run.tmuxTmpdir, `tmux-${process.getuid()}`, "default")) < 96);
+	assert.equal(existsSync(run.tmuxTmpdir), false);
 });
 
 test("stops before workspace tests when script tests fail and returns their exit status", (t) => {
