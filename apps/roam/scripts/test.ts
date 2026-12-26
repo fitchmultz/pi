@@ -48,7 +48,7 @@
 // <logs>/<job>.log (default a new temporary folder); stdout gets one line per job as it ends, then the failed jobs'
 // logs (indented) and the totals as Node's spec reporter prints them (ℹ tests, pass, fail, cancelled, todo). Exit 1
 // if any job failed. Every job shares the run's facet build cache (`PI_ROAM_FACET_CACHE`: a new folder removed when the
-// runner exits, however it ends but a SIGKILL; one the caller named is used as it is and kept), so the checkout's plugin
+// run ends or at the next run after a SIGKILL; one the caller named is used as it is and kept), so the checkout's plugin
 // facets are built once a run.
 
 import { type ChildProcess, fork, spawn, spawnSync } from "node:child_process";
@@ -64,7 +64,6 @@ import {
 	readFileSync,
 	realpathSync,
 	renameSync,
-	rmSync,
 	writeFileSync,
 } from "node:fs";
 import { availableParallelism, tmpdir, totalmem } from "node:os";
@@ -240,15 +239,6 @@ console.log(
 
 placeDaemon();
 
-// The run's facet build cache (`PI_ROAM_FACET_CACHE`, `src/api/v1/testing/facet-cache.ts`): a directory every job shares,
-// made for this run and removed when this process exits however it ends (its end, a stop, an error it did not catch;
-// not a SIGKILL), so no kept facet outlives the run; one the caller named is used as it is and left to the caller.
-if (process.env.PI_ROAM_FACET_CACHE === undefined) {
-	const facetCache = mkdtempSync(join(tmpdir(), "pi-roam-facet-cache-"));
-	process.env.PI_ROAM_FACET_CACHE = facetCache;
-	process.on("exit", () => rmSync(facetCache, { recursive: true, force: true }));
-}
-
 const running = new Set<ChildProcess>();
 /** The jobs sent SIGTERM. */
 const terminatedJobs = new WeakSet<ChildProcess>();
@@ -257,6 +247,7 @@ let jobCount = 0;
 const runTemp = setTestTemp(() => {
 	for (const child of running) signal(child, "SIGTERM");
 });
+process.env.PI_ROAM_FACET_CACHE ??= mkdtempSync(join(runTemp, "pi-roam-facet-cache-"));
 // Session workers start with a Pi's own compile cache. A test may share just that cache across its fresh servers
 // (`warmWorkers` in test/worker-cache.ts). A nested run, too, gets its own, removed with its temporary folder.
 process.env.PI_ROAM_TEST_WORKER_CACHE = join(runTemp, "worker-cache");
