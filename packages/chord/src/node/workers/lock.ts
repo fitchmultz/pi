@@ -1,5 +1,5 @@
 // Process locks (slice 10 §3; decision "Process locks are kernel locks on macOS and the BSDs"): one live holder per
-// name, held by a kernel object that ends with the holder, so nothing is ever cleared. Linux and Android: an abstract
+// name, held by a kernel object that ends with the holder. Linux and Android: an abstract
 // socket; Windows: a named pipe. macOS and the BSDs have neither, and a socket file outlives a holder killed by a
 // signal, so there the lock is an exclusive flock on a directory per name, with a socket in it that only wakes waiters.
 
@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 import {
 	closeSync,
 	constants,
+	type Dirent,
 	fstatSync,
 	lstatSync,
 	mkdirSync,
@@ -16,6 +17,7 @@ import {
 	rmdirSync,
 	unlinkSync,
 } from "node:fs";
+import { opendir } from "node:fs/promises";
 import { connect, createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -48,6 +50,8 @@ type Taken = { readonly kind: "socket" } | { readonly kind: "flock"; readonly fd
 
 const FIRST_PAUSE_MS = 1;
 const LAST_PAUSE_MS = 100;
+
+let nextSweep = 0;
 
 /**
  * A connect nobody accepts on macOS and the BSDs: a take between its flock and its listen, a dead holder's socket
@@ -86,7 +90,13 @@ export async function processLock(name: string, context: Context): Promise<Proce
 					: undefined;
 		if (taken !== undefined) {
 			const held = holding(server, waiters, lock, taken);
-			if (lock.kind === "flock") await legacyGone(lock.legacy, context).catch(releasing(held));
+			if (lock.kind === "flock") {
+				await legacyGone(lock.legacy, context).catch(releasing(held));
+				if (Date.now() >= nextSweep) {
+					nextSweep = Date.now() + 60_000;
+					void sweepLockDirectories(lock.base).catch(() => {});
+				}
+			}
 			return held;
 		}
 		const waited = await waitWhileHeld(lock.address, lock.kind === "flock" ? UNREACHABLE : FULL_BACKLOG, context);
@@ -217,6 +227,46 @@ const O_SHLOCK = 0x10;
 const O_EXLOCK = 0x20;
 
 const EXCLUSIVE = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NONBLOCK | O_EXLOCK;
+
+const ORPHAN_GRACE_MS = 60 * 60 * 1000;
+const SWEEP_LIMIT = 64;
+
+// Resume the directory stream rather than repeatedly visiting the same long-lived holders.
+let sweepCursor: AsyncIterator<Dirent> | undefined;
+
+/** Reclaim old wakeup sockets even when their names are never taken again. */
+async function sweepLockDirectories(base: string): Promise<void> {
+	const cutoff = Date.now() - ORPHAN_GRACE_MS;
+	const cursor = sweepCursor ?? (await opendir(base))[Symbol.asyncIterator]();
+	sweepCursor = undefined;
+	for (let i = 0; i < SWEEP_LIMIT; i++) {
+		const next = await cursor.next();
+		if (next.done) return; // EOF closes the directory.
+		const entry = next.value;
+		if (!entry.isDirectory() || !/^[0-9a-f]{32}$/.test(entry.name)) continue;
+		const directory = join(base, entry.name);
+		try {
+			// Avoid even a brief "held" for probes of a fresh directory. Recheck under the flock.
+			const candidate = lstatSync(directory, { throwIfNoEntry: false });
+			if (!candidate?.isDirectory() || candidate.mtimeMs >= cutoff) continue;
+			const opened = openDirectory(directory, EXCLUSIVE | constants.O_NOFOLLOW);
+			if (opened.kind !== "open") continue;
+			try {
+				// A release can remove the inode before open takes the flock, leaving a new holder at this path.
+				if (fstatSync(opened.fd).mtimeMs >= cutoff || !sameDirectory(opened.fd, directory)) continue;
+				const socket = join(directory, "s.sock");
+				if (!lstatSync(socket, { throwIfNoEntry: false })?.isSocket()) continue;
+				unlinkSync(socket);
+				removeDirectory(directory);
+			} finally {
+				closeSync(opened.fd);
+			}
+		} catch {
+			// Cleanup is best effort; one inaccessible directory must not block the next.
+		}
+	}
+	sweepCursor = cursor;
+}
 
 function openDirectory(path: string, flags: number): Opened {
 	try {
