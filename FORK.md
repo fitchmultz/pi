@@ -110,7 +110,7 @@ Measured workloads and reproduction commands live in [Performance reproduction](
 - Implement fork features as builtin extensions in `packages/coding-agent/src/extensions/<name>/` first; patch core only when no public seam exists and record the delta above.
 - Default to upstream architecture: when upstream covers an approved outcome, delete the redundant fork path.
 - Direct registry and workspace dependencies are pinned to exact versions (`npm run check:pinned-deps`); `.npmrc` sets `save-exact=true`, `min-release-age=2`, and `min-release-age-exclude[]=@earendil-works/*`.
-- Whenever fork changes merge to `main`, update [`skills/pi-development/SKILL.md`](https://github.com/fitchmultz/pi-agent-skills/blob/main/skills/pi-development/SKILL.md) in `fitchmultz/pi-agent-skills` (`metadata.fork-source` and affected `references/`).
+- After each merge to `main`, check whether it changes guidance, an API, a fact or a minimum supported version documented by [pi-development](https://github.com/fitchmultz/pi-agent-skills/blob/main/skills/pi-development/SKILL.md). If nothing changed, skip the skill PR. Otherwise refresh the affected guidance and references. Keep `metadata.last-verified-pi` and `metadata.fork-source` at their verified minimums unless the skill requires a newer official release or fork commit.
 
 ## Remotes and history
 
@@ -134,6 +134,10 @@ npm run check
 ```
 
 Open a PR to `fitchmultz/pi`, pass CI (`scripts/ci-scope.mjs` selects affected suites on Linux and macOS; manual runs cover every suite), merge, fast-forward canonical `main`, roll out per [Install and activate](#install-and-activate), and remove the clean worktree.
+
+For an official release sync, verify that the [Pi release canary](https://github.com/fitchmultz/.github/actions/workflows/pi-canary.yml) passed across the [fleet](https://github.com/fitchmultz/.github/blob/main/fleet.json) for the exact official Pi release and merged fork commit. Dispatch the canary if needed and check both targets in its qualification artifacts. It selects the latest release and fork `main`. If either has moved, report the intended pair as unverified and request a fleet run pinned to both targets via the [reusable compatibility workflow](https://github.com/fitchmultz/.github/blob/main/.github/workflows/pi-compatibility.yml).
+
+Keep downstream development pins unless a security fix, runtime requirement, supported baseline change or feature needs an update.
 
 On `main`, [Actions concurrency](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency) keeps one push running and replaces the pending push as new ones queue. PRs cancel superseded runs per PR; manual runs and retries have separate groups. Each main run builds, checks and tests package installs. It covers every first-parent change since the last verified main run, including merges and later reversions. CI checks one page of successful main pushes and the nearest eligible ancestor's [job attempt](https://docs.github.com/en/rest/actions/workflow-jobs#list-jobs-for-a-workflow-run-attempt). Only a successful `ci-gate` with `Verify cumulative CI through <sha>` proves coverage. Missing proof or history selects every suite.
 

@@ -36,7 +36,7 @@ Unsolicited reports to `earendil-works/pi` are paused to protect maintainer time
 ## Upstream Integration
 
 - Follow [FORK.md](FORK.md) for canonical fork policy, active deltas, and verification. Default to upstream public APIs and delete redundant fork paths when upstream covers the approved outcome.
-- After merging changes to `fitchmultz/pi` `main`, update [`skills/pi-development/SKILL.md`](https://github.com/fitchmultz/pi-agent-skills/blob/main/skills/pi-development/SKILL.md) in `fitchmultz/pi-agent-skills` (`metadata.fork-source` and affected `references/`).
+- After each merge to `fitchmultz/pi` `main`, [check whether `pi-development` needs an update](FORK.md#conventions). A new fork commit alone does not require a skill PR.
 
 ## Code Quality
 
