@@ -308,21 +308,15 @@ function redundantRefs(dir: string, installed: string): boolean {
 				if (!head) return false;
 				tips.push(head.trim());
 				const file = resolve(admin, readFileSync(join(admin, "gitdir"), "utf8").trimEnd());
-				const stat = lstatSync(file, { throwIfNoEntry: false });
-				if (!stat) continue;
-				if (!stat.isFile() || basename(file) !== ".git") return false;
-				// Copying .git copies registrations too. Only the repository the worktree links back to owns it.
+				if (basename(file) !== ".git") return false;
+				if (!lstatSync(dirname(file), { throwIfNoEntry: false })) continue;
+				// A moved repository can still repair a broken backlink and recover staged-only work.
+				// Skip a copied registration only when the tree points to another existing admin directory.
+				if (!lstatSync(file).isFile()) return false;
 				const backlink = readFileSync(file, "utf8").trimEnd();
 				if (!backlink.startsWith("gitdir: ")) return false;
-				let target: string;
-				try {
-					target = realpathSync(resolve(dirname(file), backlink.slice("gitdir: ".length)));
-				} catch (error) {
-					const code = (error as NodeJS.ErrnoException).code;
-					if (code === "ENOENT" || code === "ENOTDIR") continue;
-					return false;
-				}
-				if (target === realpathSync(admin)) return false;
+				const target = realpathSync(resolve(dirname(file), backlink.slice("gitdir: ".length)));
+				if (target === realpathSync(admin) || !lstatSync(join(target, "gitdir")).isFile()) return false;
 			}
 		} catch {
 			return false;

@@ -722,13 +722,13 @@ require("./extensions/${name}.js");`,
 			"prunes redundant worktree registrations but protects live worktrees and private commits",
 			async () => {
 				await installFresh();
-				const dirs = ["empty1", "stale1", "copied", "linked", "unique", "broken"].map((name) =>
+				const dirs = ["empty1", "stale1", "copied", "linked", "unique", "nolink"].map((name) =>
 					join(dirname(installedDir), `.pi-git-${name}`),
 				);
-				const [empty, stale, copied, live, unique, broken] = dirs;
+				const [empty, stale, copied, live, unique, noLink] = dirs;
 				for (const dir of dirs) git(["clone", remoteDir, dir], tempDir);
 				mkdirSync(join(empty, ".git/worktrees"));
-				for (const dir of [stale, live, unique, broken]) {
+				for (const dir of [stale, live, unique, noLink]) {
 					const tree = join(tempDir, basename(dir));
 					git(["worktree", "add", "--detach", tree], dir);
 					if (dir === unique) {
@@ -736,14 +736,36 @@ require("./extensions/${name}.js");`,
 						git(["config", "user.name", "Test"], tree);
 						createCommit(tree, "unpublished", "keep", "Only on detached HEAD");
 					}
-					if (dir === broken) writeFileSync(join(tree, ".git"), "gitdir: ../missing\n");
+					if (dir === noLink) rmSync(join(tree, ".git"));
 					else if (dir !== live) rmSync(tree, { recursive: true });
 				}
 				cpSync(join(live, ".git/worktrees"), join(copied, ".git/worktrees"), { recursive: true });
 				for (const dir of dirs) utimesSync(dir, 1, 1);
 				await packageManager.update();
-				for (const dir of [empty, stale, copied, broken]) expect(existsSync(dir), dir).toBe(false);
-				for (const dir of [live, unique]) expect(existsSync(dir), dir).toBe(true);
+				for (const dir of [empty, stale, copied]) expect(existsSync(dir), dir).toBe(false);
+				for (const dir of [live, unique, noLink]) expect(existsSync(dir), dir).toBe(true);
+			},
+		);
+
+		it.skipIf(spawnSync("lsof", ["-v"]).error)(
+			"preserves staged work for git worktree repair after the main checkout moves",
+			async () => {
+				await installFresh();
+				const original = join(tempDir, "original");
+				const moved = join(dirname(installedDir), ".pi-git-broken");
+				const tree = join(tempDir, "linked-tree");
+				git(["clone", remoteDir, original], tempDir);
+				git(["worktree", "add", "--detach", tree], original);
+				writeFileSync(join(tree, "late.mjs"), "// staged only");
+				git(["add", "late.mjs"], tree);
+				writeFileSync(join(tree, "late.mjs"), "// working tree");
+				renameSync(original, moved);
+				utimesSync(moved, 1, 1);
+				await packageManager.update();
+				expect(existsSync(moved)).toBe(true);
+				git(["worktree", "repair"], moved);
+				expect(git(["show", ":late.mjs"], tree)).toBe("// staged only");
+				expect(getFileContent(tree, "late.mjs")).toBe("// working tree");
 			},
 		);
 
