@@ -410,6 +410,18 @@ describe.skipIf(!FLOCK)("lock directories (macOS, the BSDs)", () => {
 		}
 	});
 
+	it("removes old empty lock directories but leaves a non-socket file alone", async () => {
+		const empty = lockName("empty");
+		const occupied = lockName("occupied");
+		await (await processLock(empty, context)).release();
+		for (const name of [empty, occupied]) mkdirSync(lockDirectory(name), { mode: 0o700 });
+		closeSync(openSync(lockSocket(occupied), "wx"));
+		for (const name of [empty, occupied]) utimesSync(lockDirectory(name), 1, 1);
+		await holder(lockName("sweep-empty"), ["stay"]);
+		await expect.poll(() => existsSync(lockDirectory(empty))).toBe(false);
+		expect(statSync(lockSocket(occupied)).isFile()).toBe(true);
+	});
+
 	it("leaves a replacement socket when the sweep locked an already removed directory", async () => {
 		const name = lockName("replacement");
 		const path = lockDirectory(name);

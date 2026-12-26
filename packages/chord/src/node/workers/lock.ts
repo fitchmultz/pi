@@ -254,8 +254,7 @@ async function sweepLockDirectories(base: string): Promise<void> {
 				// A release can remove the inode before open takes the flock, leaving a new holder at this path.
 				if (fstatSync(opened.fd).mtimeMs >= cutoff || !sameDirectory(opened.fd, directory)) continue;
 				const socket = join(directory, "s.sock");
-				if (!lstatSync(socket, { throwIfNoEntry: false })?.isSocket()) continue;
-				unlinkSync(socket);
+				if (lstatSync(socket, { throwIfNoEntry: false })?.isSocket()) unlinkSync(socket);
 				removeDirectory(directory);
 			} finally {
 				closeSync(opened.fd);
