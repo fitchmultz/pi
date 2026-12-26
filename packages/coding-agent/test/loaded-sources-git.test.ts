@@ -268,6 +268,35 @@ it.each(["startup", "project switch"])("primes pre-trust packages and rechecks c
 	expectGitCalls(0);
 });
 
+it("hashes only the extension file listed in packages, not its siblings (PIF-450)", async () => {
+	const agentDir = join(realpathSync(root), "agent");
+	mkdirSync(agentDir);
+	const entry = join(agentDir, "standalone.ts");
+	const sibling = join(agentDir, "unrelated.ts");
+	writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ packages: [entry] }));
+	writeFileSync(entry, "export default function () {}");
+	writeFileSync(sibling, "// unrelated");
+
+	const read = vi.spyOn(fsp, "readFile");
+	syncBuiltinESMExports();
+	try {
+		const loader = new DefaultResourceLoader({ cwd: root, agentDir });
+		await loader.reload();
+		const { extensions, errors } = loader.getExtensions();
+		expect(errors).toEqual([]);
+		expect(extensions).toHaveLength(1);
+		writeFileSync(sibling, "// unrelated edit");
+		expect.soft(await findStaleSources(extensions)).toEqual([]);
+		expect.soft(read.mock.calls.map(([path]) => path)).not.toContain(sibling);
+
+		writeFileSync(entry, "export default function () { return 1; }");
+		expect(await findStaleSources(extensions)).toMatchObject([{ kind: "extension", path: entry }]);
+	} finally {
+		read.mockRestore();
+		syncBuiltinESMExports();
+	}
+});
+
 it("tracks local package code and dependency edits without a version or commit change (PIF-450)", async () => {
 	init();
 	const agentDir = join(root, "agent");
@@ -426,6 +455,7 @@ it.each(["package", "extension"] as const)("caches async %s reads and detects ed
 				scope: "user",
 				path: extPath,
 				baseDir: dir,
+				packageRoot: kind === "package" ? dir : undefined,
 			},
 		} as never;
 		expect(await findStaleSources([ext])).toEqual([]);

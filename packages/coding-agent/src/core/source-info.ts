@@ -11,9 +11,15 @@ export interface SourceInfo {
 	scope: SourceScope;
 	origin: SourceOrigin;
 	baseDir?: string;
+	/** Directory supplying package resources. A single file listed in `packages` has only a baseDir. */
+	packageRoot?: string;
 	changelogPath?: string;
 	/** Package source when it differs from the resource's reported source. */
 	packageSource?: string;
+}
+
+export function hasPackageRoot(info: SourceInfo | undefined): info is SourceInfo & { packageRoot: string } {
+	return info?.origin === "package" && info.packageRoot !== undefined;
 }
 
 export interface SourcePackageIdentity {
@@ -84,6 +90,7 @@ export function createSourceInfo(path: string, metadata: PathMetadata): SourceIn
 		scope: metadata.scope,
 		origin: metadata.origin,
 		baseDir: metadata.baseDir,
+		...(metadata.packageRoot ? { packageRoot: metadata.packageRoot } : {}),
 		...(metadata.changelogPath ? { changelogPath: metadata.changelogPath } : {}),
 		...(metadata.packageSource ? { packageSource: metadata.packageSource } : {}),
 	};

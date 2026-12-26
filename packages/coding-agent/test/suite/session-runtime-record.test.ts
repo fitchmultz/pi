@@ -432,6 +432,22 @@ describe("pi.runtime session record", () => {
 		expect(existsSync(runtime.session.sessionFile!)).toBe(false);
 	});
 
+	it("records a file listed in packages as an extension with its imported hash (PIF-450)", async () => {
+		const { start, agentDir } = await createRuntimeForTest();
+		const source = "./standalone.ts";
+		const path = join(agentDir, source);
+		const code = "export default function () {}";
+		writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ packages: [source] }));
+		writeFileSync(path, code);
+		const runtime = await start();
+		writeFileSync(path, `${code}\n// edited after import`);
+		await runtime.session.bindExtensions({});
+
+		const [record] = runtimeRecords(runtime.session.sessionManager.getEntries());
+		expect(record.data?.packages).toEqual([]);
+		expect(record.data?.extensions).toContainEqual({ path, source, scope: "user", sha256: sha256(code) });
+	});
+
 	it("reports loaded sources that changed on disk, and records what was loaded, until a reload imports them again", async () => {
 		const { start, agentDir, root } = await createRuntimeForTest();
 		const { packageDir, looseExtension, git } = installSources(root, agentDir);

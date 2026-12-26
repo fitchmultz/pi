@@ -47,11 +47,11 @@ On macOS, Linux, and Android, Pi builds each Git package in its own directory an
 
 Converting an existing physical checkout requires GNU `mv --exchange`. Pi saves the entire original checkout if it has staged or unstaged changes to tracked files. Otherwise it saves only untracked files, except for installed dependencies. Pi reports where it saved your files. Without exchange support, physical checkouts retain the in-place updater. Once converted, switching versions needs only a symlink rename. Windows updates in place.
 
-Pi allows one writer per Git install. Switching revisions starts from the target commit without local edits or generated files. Repairing dependencies at the same revision keeps tracked edits except for lockfile repairs. Keep your own work in a local package instead. Pi keeps the previous build, retains builds used by running Pi processes, and skips locally edited directories when pruning older versions. `pi remove` removes the selection and unused, unchanged builds. If it reports deferred cleanup, run the same command again after the sessions using the package exit.
+Pi allows one writer per Git install. Switching revisions starts from the target commit without local edits or generated files. Repairing dependencies at the same revision keeps tracked edits except for lockfile repairs. Keep your own work in a local package instead. Pi keeps the previous build, retains builds used by running Pi processes, and skips locally edited directories when pruning older versions. `pi remove` removes the selection and unused, unchanged builds. If it reports deferred cleanup, Pi finishes cleanup on the next package update after the sessions using the package exit.
 
 Fitch Pi pins a running extension to the build it loaded. To launch a worker from the current build, use [`resolveGitPackagePath(filePath)`](extensions.md#starting-workers-from-git-packages). It maps the build directory to the install path shown by `pi list` and preserves the path within the package. Removed packages, retired working trees with local edits, and unmanaged paths are left unchanged.
 
-Relative local paths resolve from the settings file that contains them. A file path loads one extension. A directory follows normal package discovery rules.
+Relative local paths resolve from the settings file that contains them. A file path loads one extension. Pi checks only that file for changes, not its parent directory. A directory follows normal package discovery rules.
 
 ## Create a package
 

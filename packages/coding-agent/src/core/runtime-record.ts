@@ -9,7 +9,7 @@ import { getBuildInfo } from "../config.ts";
 import type { Extension, ExtensionMode, SessionStartEvent } from "./extensions/types.ts";
 import { describeLoadedSource } from "./loaded-sources.ts";
 import type { ResourceLoader } from "./resource-loader.ts";
-import { getSourcePackageKey, type SourceInfo, type SourceScope } from "./source-info.ts";
+import { getSourcePackageKey, hasPackageRoot, type SourceInfo, type SourceScope } from "./source-info.ts";
 
 /** Custom entry type of the runtime record. */
 export const RUNTIME_RECORD_ENTRY = "pi.runtime";
@@ -31,7 +31,7 @@ export interface RuntimeRecordPackage {
 export interface RuntimeRecordExtension {
 	/** Entry file, or a name without a file such as `builtin:mcp` or `<inline:name>`. */
 	path: string;
-	/** Where it was found: `auto` (extension directories), `local` (settings), `cli` (`-e`), `builtin` or `inline`. */
+	/** Configured file in `packages`, or where it was found: `auto`, `local`, `cli`, `builtin` or `inline`. */
 	source: string;
 	scope: SourceScope;
 	/** SHA-256 of the entry file's bytes when it was imported. Absent for names without a file. */
@@ -78,18 +78,11 @@ export async function describeRuntime(
 		...resourceLoader.getSkills().skills.map((skill) => skill.sourceInfo),
 		...resourceLoader.getPrompts().prompts.map((prompt) => prompt.sourceInfo),
 		...resourceLoader.getThemes().themes.flatMap((theme) => theme.sourceInfo ?? []),
-	].filter((sourceInfo) => sourceInfo.origin === "package");
-	const packagePaths = new Map(
-		packageSources.flatMap(
-			(sourceInfo): Array<[string, SourceInfo & { baseDir: string }]> =>
-				sourceInfo.baseDir === undefined
-					? []
-					: [[getSourcePackageKey(sourceInfo), { ...sourceInfo, baseDir: sourceInfo.baseDir }]],
-		),
-	);
+	].filter(hasPackageRoot);
+	const packagePaths = new Map(packageSources.map((info) => [getSourcePackageKey(info), info]));
 	const [packages, looseExtensions] = await Promise.all([
 		Promise.all([...packagePaths.values()].map(describePackage)),
-		Promise.all(extensions.filter((extension) => extension.sourceInfo.origin !== "package").map(describeExtension)),
+		Promise.all(extensions.filter((extension) => !hasPackageRoot(extension.sourceInfo)).map(describeExtension)),
 	]);
 	return {
 		version: 1,
@@ -109,9 +102,9 @@ export async function describeRuntime(
 async function describePackage({
 	source,
 	scope,
-	baseDir,
-}: SourceInfo & { baseDir: string }): Promise<RuntimeRecordPackage> {
-	return { source, scope, path: baseDir, ...(await describeLoadedSource({ kind: "package", path: baseDir })) };
+	packageRoot: path,
+}: SourceInfo & { packageRoot: string }): Promise<RuntimeRecordPackage> {
+	return { source, scope, path, ...(await describeLoadedSource({ kind: "package", path })) };
 }
 
 /** An extension that no package supplied, as its entry file was imported. */
