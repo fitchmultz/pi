@@ -4,6 +4,8 @@ import {
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
+	realpathSync,
+	renameSync,
 	rmSync,
 	symlinkSync,
 	utimesSync,
@@ -266,13 +268,120 @@ it.each(["startup", "project switch"])("primes pre-trust packages and rechecks c
 	expectGitCalls(0);
 });
 
-it("skips re-hashing unchanged extension files on repeated findStaleSources checks and detects edits", async () => {
-	const extPath = join(root, "standalone.ts");
+it("tracks local package code and dependency edits without a version or commit change (PIF-450)", async () => {
+	init();
+	const agentDir = join(root, "agent");
+	mkdirSync(agentDir);
+	writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ packages: [repo] }));
+	mkdirSync(join(repo, "src"));
+	mkdirSync(join(root, "shared"));
+	symlinkSync(join(root, "shared"), join(repo, "lib"), "dir");
+	symlinkSync(repo, join(root, "shared", "parent"), "dir");
+	const manifest = { name: "fixture", version: "1.0.0", pi: { extensions: ["first.ts", "second.ts"] } };
+	writeFileSync(join(repo, "package.json"), JSON.stringify(manifest));
+	writeFileSync(join(repo, "package-lock.json"), "{}");
+	writeFileSync(join(repo, "first.ts"), 'import "./src/helper.ts"; export default function () {}');
+	writeFileSync(join(repo, "second.ts"), 'import "./src/helper.js"; export default function () {}');
+	writeFileSync(join(repo, "src/helper.ts"), 'import "./other.cjs";');
+	writeFileSync(join(repo, "src/helper.js"), 'import "../lib/helper.mjs";');
+	writeFileSync(join(repo, "lib/helper.mjs"), "// shared helper");
+	writeFileSync(join(repo, "src/other.cjs"), "// other");
+	writeFileSync(join(repo, "addon.node"), "native");
+	writeFileSync(join(repo, "module.wasm"), "wasm");
+	symlinkSync("missing.js", join(repo, "optional.js"));
+	git(repo, "add", ".");
+	git(repo, "commit", "-m", "Mixed package");
+	const loader = new DefaultResourceLoader({ cwd: root, agentDir });
+	await loader.reload();
+	const { extensions, errors } = loader.getExtensions();
+	expect(errors).toEqual([]);
+	expect(extensions).toHaveLength(2);
+	writeFileSync(join(repo, "README.md"), "New instructions");
+	mkdirSync(join(repo, "skills"));
+	writeFileSync(join(repo, "skills/eval.json"), "{}");
+	mkdirSync(join(repo, "test"));
+	writeFileSync(join(repo, "test/helper.ts"), "// test fixture");
+	for (const file of [
+		"src/helper.d.ts",
+		"src/helper.d.mts",
+		"src/helper.d.cts",
+		"renovate.json",
+		"tsconfig.build.json",
+		".oxlintrc.json",
+		".oxfmtrc.json",
+		"biome.json",
+	]) {
+		writeFileSync(join(repo, file), "{}");
+	}
+	expect(await findStaleSources(extensions)).toEqual([]);
+	renameSync(join(repo, "lib"), join(repo, "moved"));
+	expect(await findStaleSources(extensions)).toHaveLength(1);
+	renameSync(join(repo, "moved"), join(repo, "lib"));
+	for (const file of [
+		"second.ts",
+		"src/helper.ts",
+		"src/helper.js",
+		"src/other.cjs",
+		"lib/helper.mjs",
+		"addon.node",
+		"module.wasm",
+		"package-lock.json",
+		"package.json",
+	]) {
+		const path = join(repo, file);
+		const original = readFileSync(path, "utf8");
+		writeFileSync(
+			path,
+			file.endsWith(".json")
+				? JSON.stringify({ ...JSON.parse(original), dependencies: { dep: "1" } })
+				: `${original}\n// edited`,
+		);
+		const stale = await findStaleSources(extensions);
+		expect(stale, file).toHaveLength(1);
+		expect(stale[0].path).toBe(repo);
+		expect(stale[0].current.sha256).not.toEqual(stale[0].loaded.sha256);
+		writeFileSync(path, original);
+		expect(await findStaleSources(extensions), file).toEqual([]);
+	}
+});
+
+it.each(["skills", "test"])("takes one selector snapshot and includes entries under %s (PIF-450)", async (folder) => {
+	const agentDir = join(root, "agent");
+	mkdirSync(agentDir);
+	writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ packages: [repo] }));
+	const first = join(root, "first");
+	const second = join(root, "second");
+	for (const dir of [first, second]) {
+		mkdirSync(join(dir, folder), { recursive: true });
+		writeFileSync(
+			join(dir, "package.json"),
+			JSON.stringify({ pi: { extensions: ["index.ts", `${folder}/main.ts`] } }),
+		);
+		writeFileSync(join(dir, "index.ts"), "export default function () {}");
+		writeFileSync(join(dir, folder, "main.ts"), `export default function () {} // ${dir}`);
+	}
+	symlinkSync(first, repo);
+	const loader = new DefaultResourceLoader({ cwd: root, agentDir });
+	await loader.reload();
+	const { extensions, errors } = loader.getExtensions();
+	expect(errors).toEqual([]);
+	expect(extensions).toHaveLength(2);
+	const next = join(root, "next");
+	symlinkSync(second, next);
+	const beforeSwap = findStaleSources(extensions);
+	renameSync(next, repo);
+	expect(await beforeSwap).toEqual([]);
+	expect(await findStaleSources(extensions)).toMatchObject([{ path: repo }]);
+});
+
+it.each(["package", "extension"] as const)("caches async %s reads and detects edits (PIF-450)", async (kind) => {
+	const dir = realpathSync(root);
+	const extPath = join(dir, "standalone.ts");
 	writeFileSync(extPath, "export default function() {}\n");
 	const oldTime = new Date(Date.now() - 5_000);
 	utimesSync(extPath, oldTime, oldTime);
 
-	const source = { kind: "extension" as const, path: extPath };
+	const source = { kind, path: kind === "package" ? dir : extPath };
 	const readSpy = vi.spyOn(fsp, "readFile");
 	syncBuiltinESMExports();
 	try {
@@ -282,7 +391,13 @@ it("skips re-hashing unchanged extension files on repeated findStaleSources chec
 
 		const ext = {
 			resolvedPath: extPath,
-			sourceInfo: { origin: "top-level", source: extPath, scope: "user", path: extPath },
+			sourceInfo: {
+				origin: kind === "package" ? "package" : "top-level",
+				source: extPath,
+				scope: "user",
+				path: extPath,
+				baseDir: dir,
+			},
 		} as never;
 		expect(await findStaleSources([ext])).toEqual([]);
 		expect(readSpy.mock.calls.filter(([p]) => p === extPath).length).toBe(readsAfterImport);
@@ -290,7 +405,7 @@ it("skips re-hashing unchanged extension files on repeated findStaleSources chec
 		writeFileSync(extPath, "export default function() { return 1; }\n");
 		const stale = await findStaleSources([ext]);
 		expect(stale).toHaveLength(1);
-		expect(stale[0]?.path).toBe(extPath);
+		expect(stale[0]?.path).toBe(source.path);
 		expect(readSpy.mock.calls.filter(([p]) => p === extPath).length).toBe(readsAfterImport + 1);
 	} finally {
 		readSpy.mockRestore();

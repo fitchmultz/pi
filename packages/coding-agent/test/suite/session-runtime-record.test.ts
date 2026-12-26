@@ -476,8 +476,8 @@ describe("pi.runtime session record", () => {
 				path: packageDir,
 				source: packageDir,
 				scope: "user",
-				loaded: loaded.package,
-				current: current.package,
+				loaded: { ...loaded.package, sha256: expect.stringMatching(/^[0-9a-f]{64}$/) },
+				current: { ...current.package, sha256: expect.stringMatching(/^[0-9a-f]{64}$/) },
 			},
 		];
 		const staleSources = async () =>

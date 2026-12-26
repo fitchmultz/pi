@@ -7,6 +7,7 @@ import {
 	readdirSync,
 	readFileSync,
 	realpathSync,
+	rmdirSync,
 	rmSync,
 	statSync,
 	writeFileSync,
@@ -19,6 +20,7 @@ import { spawnProcess, waitForChildProcess } from "../utils/child-process.ts";
 import { isOfflineModeEnabled } from "../utils/env-flags.ts";
 import type { GitSource } from "../utils/git.ts";
 import {
+	gitCheckoutOwnersToPrune,
 	isGitGenerationEntry,
 	latestPreviousGitCheckout,
 	ownedGitCheckouts,
@@ -499,6 +501,7 @@ export class DefaultPackageManager extends PackageResolver implements PackageMan
 			errors.push(error);
 		}
 
+		await this.pruneDeferredGitCheckouts();
 		await this.updateConfiguredSources(updateSources, errors);
 		if (errors?.length) throw new AggregateError(errors, errors.map((error) => error.message).join("\n"));
 	}
@@ -1332,6 +1335,35 @@ export class DefaultPackageManager extends PackageResolver implements PackageMan
 		}
 	}
 
+	private async pruneDeferredGitCheckouts(): Promise<void> {
+		for (const scope of ["user", "project"] as const) {
+			if (scope === "project" && !this.settingsManager.isProjectTrusted()) continue;
+			const root = this.getGitInstallRoot(scope);
+			if (!root) continue;
+			for (const live of gitCheckoutOwnersToPrune(root)) {
+				// Maintenance can wait for the next update if another writer already owns this install.
+				const release = await lockfile
+					.lock(getGitUpdateMarkerPath(live), { realpath: false })
+					.catch((error: NodeJS.ErrnoException) => {
+						if (error.code !== "ELOCKED" && error.code !== "ENOENT") throw error;
+					});
+				if (!release) continue;
+				try {
+					const selected = selectedGitCheckout(live);
+					if (!selected && lstatSync(live, { throwIfNoEntry: false })) continue;
+					await pruneGitCheckouts(
+						live,
+						selected && latestPreviousGitCheckout(live, selected),
+						this.reportSavedCheckout,
+					);
+				} finally {
+					await release();
+				}
+				this.pruneEmptyGitParents(live, root);
+			}
+		}
+	}
+
 	private async removeGit(source: GitSource, scope: SourceScope): Promise<void> {
 		const targetDir = this.getGitInstallPath(source, scope);
 		if (!existsSync(dirname(targetDir))) return;
@@ -1346,7 +1378,7 @@ export class DefaultPackageManager extends PackageResolver implements PackageMan
 					type: "progress",
 					action: "remove",
 					source: targetDir,
-					message: `Cleanup deferred for ${targetDir}: retry the same remove command after sessions using it exit.`,
+					message: `Cleanup deferred for ${targetDir} until the next package update after readers exit, or retry removal then.`,
 				});
 			}
 		} finally {
@@ -1360,16 +1392,9 @@ export class DefaultPackageManager extends PackageResolver implements PackageMan
 		const resolvedRoot = resolve(installRoot);
 		let current = dirname(targetDir);
 		while (current.startsWith(resolvedRoot) && current !== resolvedRoot) {
-			if (!existsSync(current)) {
-				current = dirname(current);
-				continue;
-			}
-			const entries = readdirSync(current);
-			if (entries.length > 0) {
-				break;
-			}
 			try {
-				rmSync(current, { recursive: true, force: true });
+				// A sibling install may have started since we released the lock.
+				rmdirSync(current);
 			} catch {
 				break;
 			}
