@@ -3,8 +3,10 @@ import {
 	createAssistantMessageEventStream,
 	fauxAssistantMessage,
 	fauxToolCall,
+	type Message,
 	type VideoContent,
 } from "@earendil-works/pi-ai";
+import { estimateMediaTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { describe, expect, it } from "vitest";
 import { estimateProjectedContextTokens, prepareCompaction, shouldCompact } from "../../src/core/compaction/index.ts";
 import {
@@ -254,6 +256,31 @@ describe("media compaction", () => {
 			}
 		},
 	);
+
+	it("dispatches oversized pending media when automatic compaction is disabled", async () => {
+		const harness = await createHarness({
+			models: [{ ...model, contextWindow: 64_000, input: ["text", "video"] }],
+			settings: { compaction: { enabled: false } },
+		});
+		try {
+			const target = harness.getModel();
+			expect(estimateMediaTokens(clips[0], target)).toBeGreaterThan(target.contextWindow);
+			let request: Message[] = [];
+			harness.setResponses([
+				(context) => {
+					request = context.messages;
+					return fauxAssistantMessage("inspected");
+				},
+			]);
+			await harness.session.prompt("inspect", { attachments: [clips[0]] });
+			expect(harness.faux.state.callCount).toBe(1);
+			expect(request.findLast((message) => message.role === "user")?.content).toContainEqual(clips[0]);
+			expect(harness.session.getLastAssistantText()).toBe("inspected");
+			expect(harness.eventsOfType("compaction_start")).toHaveLength(0);
+		} finally {
+			harness.cleanup();
+		}
+	});
 
 	it.each(["static", "mixed"] as const)(
 		"rejects oversized deterministic input in a %s turn before compaction",
