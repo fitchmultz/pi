@@ -43,14 +43,15 @@ What is compared:
 | Loaded source | Compared |
 | --- | --- |
 | Installed Pi runtime (unpinned launcher invocation) | Re-resolved invocation entrypoint worker path, installed `package.json` `version`, and `fork-release.json` `commit` |
-| A package from settings that supplied an extension | `version` of its `package.json` and, if the package directory is the root of a git checkout, the checked-out commit |
+| A package from settings that supplied an extension | SHA-256 of package-relative paths and contents of code files, JSON manifests and data, and dependency lockfiles |
 | Any other extension file, including `-e` sources | SHA-256 of the entry file |
 
-These are the values of the [runtime record](session-format.md#runtime-record-piruntime). The following changes are not detected:
+An uncommitted edit to a package helper can trigger a restart even if the version and commit stay the same. A commit that changes only a README or skill Markdown does not. The [runtime record](session-format.md#runtime-record-piruntime) keeps the package version and commit for provenance. Only `getStaleSources()` reports the package code hashes.
 
-- Uncommitted edits in a package checkout.
-- Any change in a package that has neither a `version` in its `package.json` nor a git checkout of its own. Examples are a single extension file listed in `packages` and a package directory inside a larger repository.
-- An npm package that is installed again at the same version.
+The package check covers JavaScript, TypeScript, native modules and WebAssembly. It skips declaration files, common root development configs, and directory links outside the package. It skips `.git`, `node_modules`, `skills`, `test`, `tests` and `__tests__` directories unless they contain an extension entry point.
+
+Other changes that do not trigger a restart:
+
 - A changed file that an extension outside a package imports, when its entry file is unchanged.
 - An unpinned runtime update after pinning via `pi restart --runtime <dir>` from a shell tool (another `pi restart --runtime <dir>` updates the pin, and only a full CLI launch resumes tracking the original invocation path).
 

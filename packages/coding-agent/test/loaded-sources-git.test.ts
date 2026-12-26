@@ -274,9 +274,9 @@ it("tracks local package code and dependency edits without a version or commit c
 	mkdirSync(agentDir);
 	writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ packages: [repo] }));
 	mkdirSync(join(repo, "src"));
-	mkdirSync(join(root, "shared"));
-	symlinkSync(join(root, "shared"), join(repo, "lib"), "dir");
-	symlinkSync(repo, join(root, "shared", "parent"), "dir");
+	mkdirSync(join(repo, "shared"));
+	symlinkSync(join(repo, "shared"), join(repo, "lib"), "dir");
+	symlinkSync(repo, join(repo, "shared", "parent"), "dir");
 	const manifest = { name: "fixture", version: "1.0.0", pi: { extensions: ["first.ts", "second.ts"] } };
 	writeFileSync(join(repo, "package.json"), JSON.stringify(manifest));
 	writeFileSync(join(repo, "package-lock.json"), "{}");
@@ -342,6 +342,35 @@ it("tracks local package code and dependency edits without a version or commit c
 		expect(stale[0].current.sha256).not.toEqual(stale[0].loaded.sha256);
 		writeFileSync(path, original);
 		expect(await findStaleSources(extensions), file).toEqual([]);
+	}
+});
+
+it("does not scan sibling projects through a workspace link in a local package (PIF-450)", async () => {
+	const agentDir = join(root, "agent");
+	const sibling = join(root, "sibling");
+	mkdirSync(agentDir);
+	mkdirSync(sibling);
+	mkdirSync(repo);
+	writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ packages: [repo] }));
+	writeFileSync(join(repo, "package.json"), JSON.stringify({ pi: { extensions: ["index.ts"] } }));
+	writeFileSync(join(repo, "index.ts"), "export default function () {}");
+	symlinkSync(root, join(repo, "workspace"), "dir");
+	const read = vi.spyOn(fsp, "readdir");
+	syncBuiltinESMExports();
+	try {
+		const loader = new DefaultResourceLoader({ cwd: root, agentDir });
+		await loader.reload();
+		const { extensions, errors } = loader.getExtensions();
+		expect(errors).toEqual([]);
+		expect(extensions).toHaveLength(1);
+		writeFileSync(join(sibling, "unrelated.ts"), "// edit in another project");
+		expect(await findStaleSources(extensions)).toEqual([]);
+		const visited = read.mock.calls.map(([dir]) => dir);
+		expect(visited).toContain(realpathSync(repo));
+		expect(visited).not.toContain(realpathSync(sibling));
+	} finally {
+		read.mockRestore();
+		syncBuiltinESMExports();
 	}
 });
 

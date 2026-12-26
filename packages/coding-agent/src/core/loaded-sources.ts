@@ -9,7 +9,7 @@ import { existsSync, realpathSync } from "node:fs";
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 import { limitFunction } from "p-limit";
-import { StatFileCache } from "../utils/paths.ts";
+import { isPathWithin, StatFileCache } from "../utils/paths.ts";
 import type { Extension } from "./extensions/types.ts";
 import { createGitHeadReader } from "./git-head.ts";
 import { isSyntheticPath, type SourceInfo, type SourceScope } from "./source-info.ts";
@@ -184,7 +184,7 @@ async function packageCodeHash(root: string): Promise<string | undefined> {
 				const type = entry.isSymbolicLink() ? await stat(path).catch(() => undefined) : entry;
 				if (type?.isDirectory()) {
 					const target = entry.isSymbolicLink() ? await realpath(path).catch(() => undefined) : path;
-					if (target) await visit(logicalPath, target, visited);
+					if (target && isPathWithin(realRoot, target)) await visit(logicalPath, target, visited);
 					return;
 				}
 				if (!type?.isFile() || !packageCodeFile.test(name) || /\.d\.[cm]?ts$/i.test(name)) return;
