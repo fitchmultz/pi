@@ -165,6 +165,7 @@
 - Cancelling a run as it ends or waits to retry no longer lets a detached job wake the model later. Pi still records the completion, even after resume.
 - `pi restart --message` now delivers a visible shell handoff, not a user instruction. `/restart <text>` still sends your message. A handoff from an older worker that did not record the source is labelled `Source unknown`. Startup failures are reported separately.
 - Truncated `bash` and `powershell` results now show the beginning and end of the saved log on nonzero exit, so later output doesn’t hide the first diagnostic.
+- `pi update` now waits for Git to finish packing objects before copying a package, preventing intermittent `ENOENT` failures during updates (PIF-449).
 - Untracked `.DS_Store` files no longer prevent cleanup of old Git package versions on macOS.
 - `read`, `ls`, `find`, and `grep` now load [directory instructions](docs/configuration.md#directory-instructions-during-a-session) in linked Git worktrees so the next edit can proceed if the rules are unchanged.
 - Restored working sessions now check edits against the instructions actually in the saved prompt and normalize queued steering and follow-up images before delivery.

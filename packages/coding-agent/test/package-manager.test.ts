@@ -1175,6 +1175,8 @@ Content`,
 			expect(existsSync(targetDir)).toBe(false);
 		});
 
+		const fetchConfig = ["-c", "maintenance.autoDetach=false", "-c", "gc.autoDetach=false"];
+
 		it("should reconcile an existing git checkout to a pinned ref during install on platforms without exchange", async () => {
 			vi.spyOn(gitCheckout, "supportsGitExchange").mockReturnValue(false);
 			const source = "git:github.com/user/repo@v2";
@@ -1196,7 +1198,9 @@ Content`,
 
 			await packageManager.install(source);
 
-			expect(runCommandSpy).toHaveBeenCalledWith("git", ["fetch", "origin", "v2"], { cwd: targetDir });
+			expect(runCommandSpy).toHaveBeenCalledWith("git", [...fetchConfig, "fetch", "origin", "v2"], {
+				cwd: targetDir,
+			});
 			expect(runCommandSpy).toHaveBeenCalledWith("git", ["reset", "--hard", "FETCH_HEAD^{commit}"], {
 				cwd: targetDir,
 			});
@@ -1236,7 +1240,7 @@ Content`,
 
 			await packageManager.install(source);
 
-			expect(runCommandSpy).toHaveBeenCalledWith("git", fetchArgs, { cwd: targetDir });
+			expect(runCommandSpy).toHaveBeenCalledWith("git", [...fetchConfig, ...fetchArgs], { cwd: targetDir });
 			expect(runCommandSpy).toHaveBeenCalledWith("git", ["reset", "--hard", "origin/HEAD^{commit}"], {
 				cwd: targetDir,
 			});

@@ -300,10 +300,9 @@ describe("DefaultPackageManager git update", () => {
 
 			expect(statSync(installedDir).ino).toBe(inode);
 			expect(updated).toEqual([]);
-			expect(executedCommands).toContain(
-				"git fetch --prune --no-tags origin +refs/heads/main:refs/remotes/origin/main",
-			);
-			expect(executedCommands).not.toContain("git fetch --prune origin");
+			expect(executedCommands.filter((command) => command.includes(" fetch "))).toEqual([
+				"git -c maintenance.autoDetach=false -c gc.autoDetach=false fetch --prune --no-tags origin +refs/heads/main:refs/remotes/origin/main",
+			]);
 			expect(executedCommands).not.toContain("git reset --hard @{upstream}");
 			expect(executedCommands).not.toContain("git reset --hard origin/HEAD");
 			expect(executedCommands).not.toContain("git clean -fdx");
@@ -358,6 +357,26 @@ describe("DefaultPackageManager git update", () => {
 			await packageManager.installAndPersist(gitSource);
 			expect(gitCheckout.selectedGitCheckout(installedDir)).toBeDefined();
 		}
+
+		it.each(["branch", "commit"])("finishes fetch maintenance before staging a %s update (PIF-449)", async (kind) => {
+			await installFresh();
+			// Make even this tiny fetch pack loose objects, with detachment explicitly enabled.
+			git(["config", "maintenance.loose-objects.enabled", "true"], installedDir);
+			git(["config", "maintenance.loose-objects.auto", "-1"], installedDir);
+			git(["config", "maintenance.autoDetach", "true"], installedDir);
+			const next = createCommit(remoteDir, "late.mjs", "export default 'next';", "Update");
+			const source = kind === "commit" ? `${gitSource}@${next}` : gitSource;
+			settingsManager.setPackages([source]);
+			const trace = join(tempDir, "git.trace");
+			vi.stubEnv("GIT_TRACE2_EVENT", trace);
+
+			await packageManager.update(source);
+
+			expect(getCurrentCommit(installedDir)).toBe(next);
+			expect(git(["count-objects", "-v"], installedDir)).toMatch(/^in-pack: [1-9]/m);
+			expect(readFileSync(trace, "utf8")).not.toMatch(/"event":"start".*"maintenance","run".*"--detach"/);
+			expect(git(["config", "--local", "maintenance.autoDetach"], installedDir)).toBe("true");
+		});
 
 		it("keeps absolute build links valid and retires generated extension entries across releases", async () => {
 			setupFreshRemote();
