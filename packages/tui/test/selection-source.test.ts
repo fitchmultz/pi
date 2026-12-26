@@ -1,6 +1,31 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { alignSourceText, copySelectionSource, SelectionSource, SourceText } from "../src/selection-source.ts";
+import { Markdown } from "../src/components/markdown.ts";
+import {
+	alignSourceText,
+	copySelectionSource,
+	renderForSelectionReader,
+	SelectionSource,
+	SourceText,
+} from "../src/selection-source.ts";
+import { defaultMarkdownTheme } from "./test-themes.ts";
+
+it("maps normalized Markdown line breaks to the original CR, CRLF and LF even across blank lines", () => {
+	const original = `before${"\r\r\n\n".repeat(8)}after`;
+	const normalize = (text: string) => text.replace(/\r\n?/g, "\n");
+	const aligned = alignSourceText(original, normalize(original));
+	assert.ok(aligned);
+	assert.deepEqual(
+		aligned.slice(6, 9).spans.map(({ sourceStart, sourceEnd }) => original.slice(sourceStart, sourceEnd)),
+		["\r", "\r\n", "\n"],
+	);
+	const md = new Markdown(original, 0, 0, defaultMarkdownTheme, undefined, { transform: normalize });
+	const rows = renderForSelectionReader(() => md.render(40));
+	const all = rows.map((_, row) => ({ row, start: 0, end: 40 }));
+	assert.equal(copySelectionSource(rows, all), original);
+	assert.equal(copySelectionSource(rows, [{ row: rows.length - 1, start: 1, end: 4 }]), "fte");
+	assert.equal(alignSourceText(original, normalize(original).replace("after", "")), undefined);
+});
 
 it("slices only the intersecting spans without changing atomic replacements or unmapped gaps", () => {
 	const raw = new SourceText("```\r\n\tone\r\n\ttwo\r\n```").replace(/\r\n/g, "\n").replace(/\t/g, "   ");

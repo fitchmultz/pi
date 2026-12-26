@@ -890,6 +890,11 @@ export function alignSourceText(original: string, transformed: string): SourceTe
 	if (transformed === original) {
 		return new SourceText(transformed);
 	}
+	// Markdown normalizes bare CR and CRLF. Map those offsets directly instead of diffing thousands of blank lines.
+	if (original.includes("\r")) {
+		const normalized = new SourceText(original).replace(/\r\n?/g, "\n");
+		if (normalized.text === transformed) return normalized;
+	}
 	const origLines = splitLinesWithOffsets(original);
 	const transLines = splitLinesWithOffsets(transformed);
 	const spans: SourceSpan[] = [];
