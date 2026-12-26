@@ -13,7 +13,6 @@ import {
 	unlinkSync,
 	writeFileSync,
 } from "node:fs";
-import { getCompileCacheDir } from "node:module";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -653,14 +652,20 @@ process.send(1000);`,
 		expect(receipts[3]?.execArgv).toEqual([]);
 		expect(receipts[4]?.execArgv).toEqual([]);
 	});
-	it("propagates NODE_COMPILE_CACHE to spawned workers unless configured or disabled by caller env", async () => {
+	it("passes only caller-supplied compile cache settings to workers, including on restart", async () => {
 		const f = await fixture();
 		const a = f.release("A", 'if (!handoff) { select("B"); restart(); } else ready();');
-		f.release("B", "ready();");
+		const b = f.release("B", "ready();");
 		const single = f.release("single", "ready();");
 		f.select(a);
 
-		const cleanEnv = { ...process.env };
+		// Run each fixture as the runtime behind the actual bundled worker bootstrap.
+		for (const runtime of [a, b, single]) {
+			const worker = getRestartRuntimeWorker(runtime);
+			copyFileSync(worker, join(dirname(worker), "cli-runtime.js"));
+			copyFileSync(new URL("../dist/bundle/cli-worker.js", import.meta.url), worker);
+		}
+		const cleanEnv: NodeJS.ProcessEnv = { ...process.env, TMPDIR: f.root, TMP: f.root, TEMP: f.root };
 		delete cleanEnv.NODE_COMPILE_CACHE;
 		delete cleanEnv.NODE_DISABLE_COMPILE_CACHE;
 		const customCacheDir = join(f.root, "custom-compile-cache");
@@ -691,16 +696,13 @@ process.send(1000);`,
 			}),
 		).toBe(0);
 
-		const parentCacheDir = getCompileCacheDir();
-		expect(parentCacheDir).toBeTypeOf("string");
 		const receipts = f.read();
 		expect(receipts).toHaveLength(5);
-		// Initial worker and restarted worker both inherit the base cache dir and resolve the same versioned dir
-		// (Node 22 includes V8 flags like --max-semi-space-size=8 in the tag hash, so the worker's tag can differ from Vitest's).
+		expect(receipts.slice(0, 2).map((receipt) => receipt.runtime)).toEqual(["A", "B"]);
 		for (const receipt of [receipts[0]!, receipts[1]!]) {
-			expect(receipt.compileCacheEnv).toBe(dirname(parentCacheDir!));
+			expect(receipt.compileCacheEnv).toBeUndefined();
 			expect(receipt.compileCacheDir).toBeTypeOf("string");
-			expect(dirname(receipt.compileCacheDir!)).toBe(dirname(parentCacheDir!));
+			expect(dirname(receipt.compileCacheDir!)).toBe(join(f.root, "node-compile-cache"));
 		}
 		expect(receipts[1]!.compileCacheDir).toBe(receipts[0]!.compileCacheDir);
 		// Explicit caller NODE_COMPILE_CACHE is preserved untouched.
@@ -713,34 +715,52 @@ process.send(1000);`,
 			expect(receipt.compileCacheDir).toBeUndefined();
 		}
 	});
-	it("propagates the base compile cache dir without double-nesting through cli-launcher.ts", async () => {
-		const f = await fixture();
-		const a = f.release("A", "ready();");
-		const isolatedTmp = join(f.root, "tmp");
-		mkdirSync(isolatedTmp, { recursive: true });
-		const entry = join(f.root, "launch-compile-cache.mjs");
-		writeFileSync(
-			entry,
-			`
-process.argv = [process.execPath, ${JSON.stringify(join(a, "dist", "bundle", "cli.js"))}];
-await import(${JSON.stringify(new URL("../src/cli-launcher.ts", import.meta.url).href)});
+	it.each(["src/cli-launcher.ts", "dist/cli-launcher.js", "dist/bundle/cli.js"])(
+		"%s caches the worker runtime without enabling caching for child commands",
+		(launcher) => {
+			const root = realpathSync(mkdtempSync(join(tmpdir(), "pi-compile-cache-")));
+			roots.push(root);
+			const probe = join(root, "probe.mjs");
+			const report = join(root, "report.json");
+			writeFileSync(
+				probe,
+				`
+import { execFileSync } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+import { getCompileCacheDir } from 'node:module';
+export default function () {
+  const child = execFileSync(process.execPath, ['-p', 'require("node:module").getCompileCacheDir()'], { encoding: 'utf8' });
+  writeFileSync(${JSON.stringify(report)}, JSON.stringify({ worker: getCompileCacheDir(), child: child.trim() }));
+}
 `,
-		);
-		const env: NodeJS.ProcessEnv = { ...process.env, TMPDIR: isolatedTmp, TMP: isolatedTmp, TEMP: isolatedTmp };
-		delete env.NODE_COMPILE_CACHE;
-		delete env.NODE_DISABLE_COMPILE_CACHE;
-		const child = spawn(process.execPath, [entry], { env, stdio: "ignore" });
-		const code = await new Promise<number | null>((resolve, reject) => {
-			child.once("error", reject);
-			child.once("exit", (exitCode) => resolve(exitCode));
-		});
-		expect(code).toBe(0);
-		const [receipt] = f.read();
-		const expectedBase = join(isolatedTmp, "node-compile-cache");
-		expect(receipt?.compileCacheEnv).toBe(expectedBase);
-		expect(receipt?.compileCacheDir).toBeTypeOf("string");
-		expect(dirname(receipt!.compileCacheDir!)).toBe(expectedBase);
-	});
+			);
+			const env: NodeJS.ProcessEnv = {
+				...process.env,
+				TMPDIR: root,
+				TMP: root,
+				TEMP: root,
+				PI_CODING_AGENT_DIR: root,
+			};
+			delete env.NODE_COMPILE_CACHE;
+			delete env.NODE_DISABLE_COMPILE_CACHE;
+			const cli = fileURLToPath(new URL(`../${launcher}`, import.meta.url));
+			const args = [cli, "--offline", "--mode", "rpc", "--no-session", "-ne", "-e", probe];
+			if (launcher.endsWith(".ts"))
+				args.unshift("--import", new URL("../src/experimental/source-resolver.ts", import.meta.url).href);
+			const result = spawnSync(process.execPath, args, {
+				cwd: root,
+				env,
+				encoding: "utf8",
+				input: "",
+				timeout: 30_000,
+			});
+			expect(result.status, result.stderr).toBe(0);
+			const { worker, child } = JSON.parse(readFileSync(report, "utf8"));
+			expect(dirname(worker)).toBe(join(root, "node-compile-cache"));
+			expect(child).toBe("undefined");
+		},
+		30_000,
+	);
 	it("preserves the committed launcher exit code when terminal hangup delivers SIGHUP during exit teardown", async () => {
 		const f = await fixture();
 		const a = f.release("A", "ready();");
@@ -837,9 +857,9 @@ syncBuiltinESMExports();
 	it("maps worker and runtime paths for bundle and source/unbundled launchers", () => {
 		expect(getCliWorkerPath("/pkg/dist/bundle/cli.js")).toBe("/pkg/dist/bundle/cli-worker.js");
 		expect(getCliRuntimePath("/pkg/dist/bundle/cli.js")).toBe("/pkg/dist/bundle/cli-runtime.js");
-		expect(getCliWorkerPath("/pkg/src/cli-launcher.ts")).toBe("/pkg/src/cli.ts");
+		expect(getCliWorkerPath("/pkg/src/cli-launcher.ts")).toBe("/pkg/src/cli-worker.ts");
 		expect(getCliRuntimePath("/pkg/src/cli-launcher.ts")).toBe("/pkg/src/cli.ts");
-		expect(getCliWorkerPath("/pkg/dist/cli-launcher.js")).toBe("/pkg/dist/cli.js");
+		expect(getCliWorkerPath("/pkg/dist/cli-launcher.js")).toBe("/pkg/dist/cli-worker.js");
 		expect(getCliRuntimePath("/pkg/dist/cli-launcher.js")).toBe("/pkg/dist/cli.js");
 	});
 

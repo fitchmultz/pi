@@ -377,9 +377,7 @@ for (const [label, metafile, suffix, maxBytes] of [
 
 const metafiles = [cliResult.metafile, mainResult.metafile, lazyResult.metafile, codemodeWorkerResult.metafile];
 validateExternalImports(metafiles);
-// Enable V8 compile caching before loading the ESM runtime graph so direct
-// cli-worker launches (without the supervisor's NODE_COMPILE_CACHE) also cache
-// the bundled chunks.
+// Cache the runtime in this worker only. Setting NODE_COMPILE_CACHE would opt every tool subprocess in.
 const cliWorker = `#!/usr/bin/env node
 import { createRequire, enableCompileCache } from "node:module";
 

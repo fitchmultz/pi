@@ -148,7 +148,7 @@ A session window recorded before the section was saved has no `restart` in its l
 
 The local socket lives inside a private temporary directory. It is recreated on reload/session replacement and removed on shutdown. Long Unix socket paths fall back to a short temporary root: `$PREFIX/tmp` on Termux (or the Node runtime's sibling `tmp` when `PREFIX` is unset), `/tmp` elsewhere. If control cannot initialize on a fresh launch, Pi warns and remains usable without restart; a replacement launch fails so its parent can roll back. It is not a security boundary against other code running as the same user. Extensions remain trusted code; see [Security](security.md).
 
-The launcher stays loaded across worker replacements. Launcher changes require a full CLI launch. Source development uses `src/cli-launcher.ts`; `src/cli.ts` remains the ordinary worker entrypoint. The bundle emits these as `dist/bundle/cli.js` and `dist/bundle/cli-worker.js`. The installer helper `getRestartRuntimeWorker` remains exported from `dist/cli/launcher.js`.
+The launcher stays loaded across worker replacements. Launcher changes require a full CLI launch. In source development, `src/cli-launcher.ts` starts `src/cli-worker.ts`, which enables the [Node.js compile cache](environment-variables.md#nodejs-compile-cache) before loading `src/cli.ts`. The bundled equivalents are `dist/bundle/cli.js`, `cli-worker.js` and `cli-runtime.js`. The installer helper `getRestartRuntimeWorker` remains exported from `dist/cli/launcher.js`.
 
 ## Validation
 
