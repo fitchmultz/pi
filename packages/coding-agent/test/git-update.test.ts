@@ -414,6 +414,22 @@ require("./extensions/${name}.js");`,
 			expect(getFileContent(old, "extensions/legacy.js")).toContain("legacy");
 		});
 
+		it("resolves a worker path from the owner alone without pruning an unstamped checkout (PIF-450)", async () => {
+			await installFresh();
+			const first = realpathSync(installedDir);
+			const live = join(dirname(first), basename(installedDir));
+			createCommit(remoteDir, "extensions/index.js", "// updated", "Update worker");
+			await packageManager.update();
+			expect(realpathSync(installedDir)).not.toBe(first);
+			rmSync(join(`${first}.state`, "stamp"));
+
+			expect(resolveGitPackagePath(join(first, "extensions/index.js"))).toBe(join(live, "extensions/index.js"));
+
+			await packageManager.removeAndPersist(gitSource);
+			expect(existsSync(first)).toBe(true);
+			expect([...gitCheckout.gitCheckoutOwnersToPrune(dirname(first))]).toEqual([]);
+		});
+
 		it("resolves a pinned worker path through updates, but stays pinned after removal", async () => {
 			await installFresh();
 			const first = realpathSync(installedDir);

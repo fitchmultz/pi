@@ -44,7 +44,6 @@ function checkoutOwner(dir: string): string | undefined {
 	const state = `${dir}.state`;
 	if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return undefined;
 	if (!lstatSync(state, { throwIfNoEntry: false })?.isDirectory()) return undefined;
-	if (!lstatSync(join(state, "stamp"), { throwIfNoEntry: false })?.isFile()) return undefined;
 	const marker = join(state, "owner");
 	if (!lstatSync(marker, { throwIfNoEntry: false })?.isFile()) return undefined;
 	try {
@@ -256,6 +255,12 @@ function checkoutStamp(dir: string): string {
 	return hash.digest("hex");
 }
 
+// Path lookup only needs the owner. Pruning also needs a baseline to detect local edits.
+function stampedCheckoutOwner(dir: string): string | undefined {
+	const owner = checkoutOwner(dir);
+	return owner && lstatSync(join(`${dir}.state`, "stamp"), { throwIfNoEntry: false })?.isFile() ? owner : undefined;
+}
+
 /** Find deferred removals even after their package disappeared from settings. Never descend into a checkout or backup. */
 export function* gitCheckoutOwnersToPrune(root: string): Generator<string> {
 	let entries: Dirent[];
@@ -274,7 +279,7 @@ export function* gitCheckoutOwnersToPrune(root: string): Generator<string> {
 			yield* gitCheckoutOwnersToPrune(dir);
 			continue;
 		}
-		const owner = checkoutOwner(dir);
+		const owner = stampedCheckoutOwner(dir);
 		if (!owner) continue;
 		const live = join(root, owner);
 		counts.set(live, (counts.get(live) ?? 0) + 1);
@@ -291,7 +296,7 @@ export function* ownedGitCheckouts(live: string): Generator<string> {
 	for (const name of readdirSync(dirname(live))) {
 		if (!generationName.test(name)) continue;
 		const dir = join(dirname(live), name);
-		if (checkoutOwner(dir) === basename(live)) yield dir;
+		if (stampedCheckoutOwner(dir) === basename(live)) yield dir;
 	}
 }
 
