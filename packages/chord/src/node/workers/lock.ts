@@ -8,7 +8,6 @@ import { createHash } from "node:crypto";
 import {
 	closeSync,
 	constants,
-	type Dirent,
 	fstatSync,
 	lstatSync,
 	mkdirSync,
@@ -17,7 +16,7 @@ import {
 	rmdirSync,
 	unlinkSync,
 } from "node:fs";
-import { opendir } from "node:fs/promises";
+import { readdir } from "node:fs/promises";
 import { connect, createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -231,20 +230,20 @@ const EXCLUSIVE = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NONBL
 const ORPHAN_GRACE_MS = 60 * 60 * 1000;
 const SWEEP_LIMIT = 64;
 
-// Resume the directory stream rather than repeatedly visiting the same long-lived holders.
-let sweepCursor: AsyncIterator<Dirent> | undefined;
+// Remember only a name: entries can disappear between passes, and no directory handle should stay open.
+let sweepCursorName: string | undefined;
 
 /** Reclaim old wakeup sockets even when their names are never taken again. */
 async function sweepLockDirectories(base: string): Promise<void> {
 	const cutoff = Date.now() - ORPHAN_GRACE_MS;
-	const cursor = sweepCursor ?? (await opendir(base))[Symbol.asyncIterator]();
-	sweepCursor = undefined;
-	for (let i = 0; i < SWEEP_LIMIT; i++) {
-		const next = await cursor.next();
-		if (next.done) return; // EOF closes the directory.
-		const entry = next.value;
-		if (!entry.isDirectory() || !/^[0-9a-f]{32}$/.test(entry.name)) continue;
-		const directory = join(base, entry.name);
+	const names = (await readdir(base)).sort();
+	let inspected = 0;
+	for (const name of names) {
+		if (sweepCursorName !== undefined && name <= sweepCursorName) continue;
+		if (inspected++ === SWEEP_LIMIT) return;
+		sweepCursorName = name;
+		if (!/^[0-9a-f]{32}$/.test(name)) continue;
+		const directory = join(base, name);
 		try {
 			// Avoid even a brief "held" for probes of a fresh directory. Recheck under the flock.
 			const candidate = lstatSync(directory, { throwIfNoEntry: false });
@@ -265,7 +264,7 @@ async function sweepLockDirectories(base: string): Promise<void> {
 			// Cleanup is best effort; one inaccessible directory must not block the next.
 		}
 	}
-	sweepCursor = cursor;
+	sweepCursorName = undefined;
 }
 
 function openDirectory(path: string, flags: number): Opened {
