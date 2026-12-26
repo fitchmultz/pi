@@ -13,8 +13,9 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { chmod, cp, mkdtemp, rename, rm, symlink } from "node:fs/promises";
-import { basename, dirname, join, normalize, relative, sep } from "node:path";
+import { basename, dirname, join, normalize, relative, resolve, sep } from "node:path";
 import { threadId } from "node:worker_threads";
+import { atomicWriteFileSync } from "./atomic-file.ts";
 import { spawnProcessSync } from "./child-process.ts";
 
 // Generations are siblings so relative dependencies keep the same parent. The stable package
@@ -73,6 +74,42 @@ export function resolveGitPackagePath(filePath: string): string {
 const pins = new Set<string>();
 // Workers share a PID but run their own exit hooks. One must not unpin another's code.
 const reader = threadId ? `${process.pid}-${threadId}` : String(process.pid);
+let readerStart: number | undefined;
+
+function processStart(pid: number): number | undefined {
+	if (process.platform === "win32") return undefined;
+	const result = spawnProcessSync("ps", ["-p", String(pid), "-o", "lstart="], {
+		encoding: "utf8",
+		env: { ...process.env, LC_ALL: "C", TZ: "UTC" },
+	});
+	if (result.status !== 0) return undefined;
+	const start = Date.parse(`${result.stdout.trim()} GMT`);
+	return Number.isFinite(start) ? start : undefined;
+}
+
+function readPinStart(pin: string): string | undefined {
+	try {
+		return readFileSync(join(pin, "start"), "utf8");
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+		throw error;
+	}
+}
+
+function removePin(pin: string): void {
+	try {
+		const stat = lstatSync(pin);
+		if (stat.isDirectory()) {
+			const start = join(pin, "start");
+			if (existsSync(start)) unlinkSync(start);
+			removeEmptyDirectory(pin);
+		} else if (stat.isFile() && stat.size === 0) {
+			unlinkSync(pin);
+		}
+	} catch {
+		// A concurrent exit or prune can remove the pin first.
+	}
+}
 
 function removeEmptyDirectory(path: string): void {
 	try {
@@ -129,17 +166,25 @@ function pinSelectedCheckout(dir: string, live: string, pin: string): boolean {
 		mkdirSync(pin);
 		created = true;
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code !== "EEXIST" || !lstatSync(pin).isDirectory()) throw error;
+		if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+		const old = lstatSync(pin);
+		if (old.isFile() && old.size === 0) {
+			unlinkSync(pin);
+			mkdirSync(pin);
+			created = true;
+		} else if (!old.isDirectory()) throw error;
 	}
 	try {
+		// A recycled PID can also encounter its predecessor's pin while the checkout is still selected.
+		readerStart ??= processStart(process.pid);
+		const start = String(readerStart ?? "");
+		if (created || readPinStart(pin) !== start) atomicWriteFileSync(join(pin, "start"), start);
 		if (selectedGitCheckout(live) !== dir) return false;
-		if (created) {
-			if (!pins.size) process.once("exit", () => pins.forEach(removeEmptyDirectory));
-			pins.add(pin);
-		}
+		if (!pins.size) process.once("exit", () => pins.forEach(removePin));
+		pins.add(pin);
 		return true;
 	} finally {
-		if (created && !pins.has(pin)) removeEmptyDirectory(pin);
+		if (created && !pins.has(pin)) removePin(pin);
 	}
 }
 
@@ -147,13 +192,24 @@ function inUse(state: string): boolean {
 	for (const name of readdirSync(state)) {
 		const pid = /^([1-9]\d*)(?:-[1-9]\d*)?$/.exec(name)?.[1];
 		if (!pid) continue;
+		const pin = join(state, name);
 		try {
 			process.kill(Number(pid), 0);
-			return true;
 		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== "ESRCH") return true;
-			removeEmptyDirectory(join(state, name));
+			if ((error as NodeJS.ErrnoException).code === "ESRCH") {
+				removePin(pin);
+				continue;
+			}
+			if ((error as NodeJS.ErrnoException).code !== "EPERM") return true;
 		}
+		const current = processStart(Number(pid));
+		if (current === undefined) return true;
+		const stat = lstatSync(pin, { throwIfNoEntry: false });
+		if (!stat) continue;
+		const started = stat.isDirectory() ? readPinStart(pin) : undefined;
+		// Legacy empty pins give only an upper bound on their reader's start.
+		if (started ? started === String(current) : stat.mtimeMs >= current) return true;
+		removePin(pin);
 	}
 	return false;
 }
@@ -225,21 +281,63 @@ function inspectGit(dir: string, args: string[]): string | undefined {
 	return result.status === 0 ? result.stdout : undefined;
 }
 
+// A global ignore or a private .git/info/exclude rule does not classify someone's local files as build output.
+function ignoresDist(dir: string): boolean {
+	// Ask about the directory itself: "dist/" can match "dist/*" despite re-included children.
+	// Verbose check-ignore also reports negations.
+	const rule = inspectGit(dir, ["check-ignore", "-v", "--", "dist"]);
+	return (
+		!!rule &&
+		/^\.gitignore:\d+:[^!]/.test(rule) &&
+		inspectGit(dir, ["ls-files", "--error-unmatch", "--", ".gitignore"]) === ".gitignore\n"
+	);
+}
+
+function redundantRefs(dir: string, installed: string): boolean {
+	const refs = inspectGit(dir, ["show-ref", "--head", "--hash"]);
+	if (!refs) return false;
+	const tips = refs.trim().split("\n");
+	const entries = join(dir, ".git", "worktrees");
+	if (existsSync(entries)) {
+		try {
+			for (const name of readdirSync(entries)) {
+				const admin = join(entries, name);
+				if (existsSync(join(admin, "locked"))) return false;
+				// show-ref omits detached worktree HEADs, including ones whose working trees disappeared.
+				const head = inspectGit(dir, ["rev-parse", "--verify", `worktrees/${name}/HEAD`]);
+				if (!head) return false;
+				tips.push(head.trim());
+				const file = resolve(admin, readFileSync(join(admin, "gitdir"), "utf8").trimEnd());
+				if (basename(file) !== ".git") return false;
+				if (!lstatSync(dirname(file), { throwIfNoEntry: false })) continue;
+				// A moved repository can still repair a broken backlink and recover staged-only work.
+				// Skip a copied registration only when the tree points to another existing admin directory.
+				if (!lstatSync(file).isFile()) return false;
+				const backlink = readFileSync(file, "utf8").trimEnd();
+				if (!backlink.startsWith("gitdir: ")) return false;
+				const target = realpathSync(resolve(dirname(file), backlink.slice("gitdir: ".length)));
+				if (target === realpathSync(admin) || !lstatSync(join(target, "gitdir")).isFile()) return false;
+			}
+		} catch {
+			return false;
+		}
+	}
+	return inspectGit(installed, ["rev-list", "-1", ...tips, "--not", "--all"]) === "";
+}
+
 // Older Pi versions also retired edited generations by removing their state. A name and
 // age alone cannot distinguish those saved working trees from interrupted staging clones.
 function isRedundantClone(dir: string, installed: string): boolean {
-	if (existsSync(join(dir, ".git", "worktrees"))) return false;
 	const status = inspectGit(dir, ["status", "--porcelain", "-z", "--ignored=matching", "--untracked-files=normal"]);
 	if (status === undefined) return false;
 	for (const entry of status.split("\0")) {
 		if (!entry || entry === "!! node_modules/") continue;
+		if (entry === "!! dist/" && ignoresDist(dir)) continue;
 		if ((entry.startsWith("!! ") || entry.startsWith("?? ")) && basename(entry.slice(3)) === ".DS_Store") continue;
 		return false;
 	}
 	// A clean working tree can still hold unpublished commits, branches or a stash.
-	const refs = inspectGit(dir, ["show-ref", "--head", "--hash"]);
-	if (!refs) return false;
-	return inspectGit(installed, ["rev-list", "-1", ...refs.trim().split("\n"), "--not", "--all"]) === "";
+	return redundantRefs(dir, installed);
 }
 
 async function pruneAbandonedStages(root: string): Promise<void> {
@@ -329,13 +427,13 @@ export async function pruneGitCheckouts(
 
 // Keep both the index and working tree if the original has tracked edits. Otherwise
 // save only untracked files: pre-selector checkouts have no build inventory.
-async function retireOriginal(original: string, retained: (path: string) => void): Promise<void> {
+async function retireOriginal(original: string, installed: string, retained: (path: string) => void): Promise<void> {
 	const tracked = spawnProcessSync("git", ["status", "--porcelain", "--untracked-files=no"], {
 		cwd: original,
 		encoding: "utf8",
 		stdio: "pipe",
 	});
-	if (tracked.status !== 0 || tracked.stdout) {
+	if (tracked.status !== 0 || tracked.stdout || !redundantRefs(original, installed)) {
 		retained(original);
 		return;
 	}
@@ -350,9 +448,10 @@ async function retireOriginal(original: string, retained: (path: string) => void
 		retained(original);
 		return;
 	}
-	if (files.stdout) {
+	const saved = files.stdout.split("\0").filter((file) => file && (file !== "dist/" || !ignoresDist(original)));
+	if (saved.length) {
 		mkdirSync(local, { mode: 0o700 });
-		for (const file of files.stdout.split("\0").filter(Boolean)) {
+		for (const file of saved) {
 			const dest = join(local, file.replace(/\/$/, ""));
 			mkdirSync(dirname(dest), { recursive: true });
 			await rename(join(original, file), dest);
@@ -420,6 +519,6 @@ export async function stageGitCheckout(
 		await rm(stage, { recursive: true, force: true });
 		throw error;
 	}
-	if (old && !previous) await retireOriginal(link, retained);
+	if (old && !previous) await retireOriginal(link, stage, retained);
 	await pruneGitCheckouts(live, previous, retained);
 }

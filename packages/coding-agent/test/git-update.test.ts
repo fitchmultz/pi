@@ -10,6 +10,7 @@ import { spawnSync } from "node:child_process";
 import { once } from "node:events";
 import {
 	closeSync,
+	cpSync,
 	existsSync,
 	mkdirSync,
 	openSync,
@@ -585,6 +586,27 @@ require("./extensions/${name}.js");`,
 			expect(warnings).toHaveLength(1);
 		});
 
+		it("prunes pins predating the live process that reused the reader PID", async (t) => {
+			if (spawnSync("ps", ["-p", String(process.pid), "-o", "lstart="]).status !== 0) t.skip();
+			await installFresh();
+			const dir = realpathSync(installedDir);
+			const state = `${dir}.state`;
+			const pin = join(state, String(process.pid));
+			writeFileSync(pin, "");
+			gitCheckout.pinGitImport(join(dir, "extensions/index.js"));
+			expect(Number(readFileSync(join(pin, "start"), "utf8"))).toBeGreaterThan(1);
+			await packageManager.removeAndPersist(gitSource);
+			expect(existsSync(dir)).toBe(true);
+			// The old reader died without running its exit hook, and this PID now has another start time.
+			writeFileSync(join(pin, "start"), "1");
+			const legacy = join(state, `${process.pid}-123`);
+			mkdirSync(legacy);
+			utimesSync(legacy, 1, 1);
+			await packageManager.removeAndPersist(gitSource);
+			expect(existsSync(dir)).toBe(false);
+			expect(existsSync(state)).toBe(false);
+		});
+
 		it("prunes generations with only Finder metadata but retains ignored local edits", async () => {
 			await installFresh();
 			const first = realpathSync(installedDir);
@@ -627,9 +649,20 @@ require("./extensions/${name}.js");`,
 					"-e",
 					`
 				import { pinGitImport } from ${JSON.stringify(helper)};
-				import { existsSync } from "node:fs";
-				pinGitImport(${JSON.stringify(join(dir, "extensions/index.js"))});
-				if (!existsSync(${JSON.stringify(state)} + "/" + process.pid)) process.exit(1);
+				import { pinGitImport as pinAgain } from ${JSON.stringify(`${helper}?copy`)};
+				import { mkdirSync, statSync, writeFileSync } from "node:fs";
+				import { strict as assert } from "node:assert";
+				const pin = ${JSON.stringify(state)} + "/" + process.pid;
+				const marker = pin + "/start";
+				const entry = ${JSON.stringify(join(dir, "extensions/index.js"))};
+				mkdirSync(pin);
+				writeFileSync(marker, "1");
+				const stale = statSync(marker).ino;
+				pinGitImport(entry);
+				const fresh = statSync(marker);
+				assert.notEqual(fresh.ino, stale);
+				pinAgain(entry);
+				assert.equal(statSync(marker).ino, fresh.ino);
 			`,
 				],
 				{ encoding: "utf8" },
@@ -684,6 +717,77 @@ require("./extensions/${name}.js");`,
 			expect(existsSync(gen2)).toBe(true);
 			expect(existsSync(gen3)).toBe(true);
 		});
+
+		it.skipIf(spawnSync("lsof", ["-v"]).error)(
+			"prunes redundant worktree registrations but protects live worktrees and private commits",
+			async () => {
+				await installFresh();
+				const dirs = ["empty1", "stale1", "copied", "linked", "unique", "nolink"].map((name) =>
+					join(dirname(installedDir), `.pi-git-${name}`),
+				);
+				const [empty, stale, copied, live, unique, noLink] = dirs;
+				for (const dir of dirs) git(["clone", remoteDir, dir], tempDir);
+				mkdirSync(join(empty, ".git/worktrees"));
+				for (const dir of [stale, live, unique, noLink]) {
+					const tree = join(tempDir, basename(dir));
+					git(["worktree", "add", "--detach", tree], dir);
+					if (dir === unique) {
+						git(["config", "user.email", "test@test.com"], tree);
+						git(["config", "user.name", "Test"], tree);
+						createCommit(tree, "unpublished", "keep", "Only on detached HEAD");
+					}
+					if (dir === noLink) rmSync(join(tree, ".git"));
+					else if (dir !== live) rmSync(tree, { recursive: true });
+				}
+				cpSync(join(live, ".git/worktrees"), join(copied, ".git/worktrees"), { recursive: true });
+				for (const dir of dirs) utimesSync(dir, 1, 1);
+				await packageManager.update();
+				for (const dir of [empty, stale, copied]) expect(existsSync(dir), dir).toBe(false);
+				for (const dir of [live, unique, noLink]) expect(existsSync(dir), dir).toBe(true);
+			},
+		);
+
+		it.skipIf(spawnSync("lsof", ["-v"]).error)(
+			"preserves staged work for git worktree repair after the main checkout moves",
+			async () => {
+				await installFresh();
+				const original = join(tempDir, "original");
+				const moved = join(dirname(installedDir), ".pi-git-broken");
+				const tree = join(tempDir, "linked-tree");
+				git(["clone", remoteDir, original], tempDir);
+				git(["worktree", "add", "--detach", tree], original);
+				writeFileSync(join(tree, "late.mjs"), "// staged only");
+				git(["add", "late.mjs"], tree);
+				writeFileSync(join(tree, "late.mjs"), "// working tree");
+				renameSync(original, moved);
+				utimesSync(moved, 1, 1);
+				await packageManager.update();
+				expect(existsSync(moved)).toBe(true);
+				git(["worktree", "repair"], moved);
+				expect(git(["show", ":late.mjs"], tree)).toBe("// staged only");
+				expect(getFileContent(tree, "late.mjs")).toBe("// working tree");
+			},
+		);
+
+		it.skipIf(spawnSync("lsof", ["-v"]).error)(
+			"prunes a project-ignored dist build, not an unignored dist directory",
+			async () => {
+				await installFresh();
+				const local = join(dirname(installedDir), ".pi-git-source");
+				git(["clone", remoteDir, local], tempDir);
+				createCommit(remoteDir, ".gitignore", "dist/\n", "Ignore build output");
+				const built = join(dirname(installedDir), ".pi-git-build1");
+				git(["clone", remoteDir, built], tempDir);
+				for (const dir of [local, built]) {
+					mkdirSync(join(dir, "dist"));
+					writeFileSync(join(dir, "dist/index.js"), "// output");
+					utimesSync(dir, 1, 1);
+				}
+				await packageManager.update();
+				expect(existsSync(built)).toBe(false);
+				expect(getFileContent(local, "dist/index.js")).toBe("// output");
+			},
+		);
 
 		it.skipIf(spawnSync("lsof", ["-v"]).error)(
 			"prunes only old abandoned staging clones, preserving selectors, state, open files and local work",
@@ -741,6 +845,30 @@ require("./extensions/${name}.js");`,
 			createCommit(remoteDir, "extension.ts", "// next", "Retire generated extension");
 			await packageManager.update();
 			expect(existsSync(join(installedDir, "extensions/legacy.js"))).toBe(false);
+		});
+
+		it("does not create a local backup for a project's ignored dist build alone", async () => {
+			setupRemoteAndInstall();
+			createCommit(remoteDir, ".gitignore", "dist/\n", "Ignore build output");
+			git(["pull", "--ff-only"], installedDir);
+			mkdirSync(join(installedDir, "dist"));
+			writeFileSync(join(installedDir, "dist/index.js"), "// built");
+			createCommit(remoteDir, "extension.ts", "// next", "Advance");
+			await packageManager.update();
+			expect(gitCheckout.selectedGitCheckout(installedDir)).toBeDefined();
+			expect(readdirSync(dirname(installedDir)).some((name) => name.endsWith(".original.local"))).toBe(false);
+		});
+
+		it("saves re-included dist files during physical checkout migration", async () => {
+			setupRemoteAndInstall();
+			createCommit(remoteDir, ".gitignore", "dist/*\n!dist/local.js\n!dist/\n", "Keep local sources");
+			git(["pull", "--ff-only"], installedDir);
+			mkdirSync(join(installedDir, "dist"));
+			writeFileSync(join(installedDir, "dist/local.js"), "// keep");
+			expect(git(["status", "--porcelain", "--ignored=matching"], installedDir)).toBe("?? dist/");
+			createCommit(remoteDir, "extension.ts", "// next", "Advance");
+			await packageManager.update();
+			expect(getFileContent(savedFiles(), "dist/local.js")).toBe("// keep");
 		});
 
 		it("builds from the target commit and keeps tracked local changes after uninstall", async () => {
