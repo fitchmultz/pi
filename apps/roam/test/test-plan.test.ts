@@ -305,8 +305,7 @@ describe("slow cases", () => {
 });
 
 describe("the run's facet build cache", () => {
-	/** How a case's job ends: it passes, its file exits non-zero, its log can't be written, its process can't start. */
-	type Ending = "pass" | "file crash" | "log error" | "spawn error";
+	type Ending = "pass" | "file crash" | "log error" | "spawn error" | "runner killed";
 
 	/**
 	 * Runs the runner (its temporary folder `dir`) on a fixture file that writes the `PI_ROAM_FACET_CACHE` its job got and
@@ -317,7 +316,7 @@ describe("the run's facet build cache", () => {
 		dir: string,
 		ending: Ending,
 		cache: string | undefined,
-	): { readonly code: number; readonly output: string } {
+	): { readonly code: number; readonly signal: NodeJS.Signals | null; readonly output: string } {
 		const seen = join(dir, "seen.json");
 		const file = join(dir, "cache.test.mjs");
 		const code = ending === "file crash" ? 1 : 0;
@@ -334,16 +333,19 @@ describe("the run's facet build cache", () => {
 		// A folder where the job's log goes: the runner can't open the log for writing.
 		if (ending === "log error")
 			mkdirSync(join(logs, `${relative(ROAM, file).replaceAll("/", "__")}.log`), { recursive: true });
-		const preload = join(dir, "no-node.mjs");
-		writeFileSync(preload, `process.execPath = ${JSON.stringify(join(dir, "missing-node"))};`);
+		const preload = join(dir, "preload.mjs");
+		if (ending === "spawn error")
+			writeFileSync(preload, `process.execPath = ${JSON.stringify(join(dir, "missing-node"))};`);
+		if (ending === "runner killed")
+			writeFileSync(preload, `process.once("beforeExit", () => process.kill(process.pid, "SIGKILL"));`);
 		// The runner's own run, not a child of this one; its temporary folder `dir`, with or without a cache the caller
 		// names.
-		const { NODE_TEST_CONTEXT: _, PI_ROAM_FACET_CACHE: __, ...env } = process.env;
+		const { NODE_TEST_CONTEXT: _, ...env } = process.env;
 		const run = spawnSync(
 			process.execPath,
 			[
 				"--disable-warning=ExperimentalWarning",
-				...(ending === "spawn error" ? ["--import", preload] : []),
+				...(ending === "spawn error" || ending === "runner killed" ? ["--import", preload] : []),
 				RUNNER,
 				relative(ROAM, file),
 				"--no-page",
@@ -355,14 +357,36 @@ describe("the run's facet build cache", () => {
 			{
 				cwd: ROAM,
 				encoding: "utf8",
-				env: { ...env, TMPDIR: dir, ...(cache === undefined ? {} : { PI_ROAM_FACET_CACHE: cache }) },
+				env: {
+					...env,
+					TMPDIR: dir,
+					HOME: dir,
+					USERPROFILE: dir,
+					LOCALAPPDATA: dir,
+					XDG_CACHE_HOME: dir,
+					PI_ROAM_FACET_CACHE: cache,
+				},
 			},
 		);
-		return { code: run.status ?? -1, output: run.stdout + run.stderr };
+		return { code: run.status ?? -1, signal: run.signal, output: run.stdout + run.stderr };
 	}
 
 	/** The facet caches the runner made in `dir` and left. */
-	const madeIn = (dir: string): string[] => readdirSync(dir).filter((name) => name.startsWith("pi-roam-facet-cache-"));
+	const madeIn = (dir: string): string[] => globSync("**/pi-roam-facet-cache-*", { cwd: dir });
+
+	it("clears the cache of a runner killed before its exit handler ran", { skip: process.platform === "win32" }, () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-roam-test-plan-"));
+		try {
+			const killed = runWith(dir, "runner killed", undefined);
+			assert.equal(killed.signal, "SIGKILL", killed.output);
+			const { seen } = JSON.parse(readFileSync(join(dir, "seen.json"), "utf8"));
+			assert.ok(existsSync(seen));
+			assert.equal(runWith(dir, "pass", undefined).code, 0);
+			assert.equal(existsSync(seen), false, "the next run removes the abandoned cache");
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
 
 	it("gives every job a folder of its own made for the run, removed when it ends; one the caller names is kept", () => {
 		const dir = mkdtempSync(join(tmpdir(), "pi-roam-test-plan-"));
