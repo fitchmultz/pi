@@ -52,7 +52,7 @@ let readGitHead = createGitHeadReader();
 export function getCodeSource(sourceInfo: SourceInfo | undefined, entryPath: string): CodeSource {
 	if (!hasPackageRoot(sourceInfo)) return { kind: "extension", path: entryPath };
 	// Discovery visits all entry points before the first import takes the package-wide snapshot.
-	const path = sourceInfo.packageRoot;
+	const path = sourceInfo.baseDir;
 	const dirs = packageEntryDirectories.get(path) ?? new Set<string>();
 	for (let dir = dirname(relative(path, entryPath)); dir !== dirname(dir); dir = dirname(dir)) dirs.add(dir);
 	packageEntryDirectories.set(path, dirs);

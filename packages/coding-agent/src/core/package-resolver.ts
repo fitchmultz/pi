@@ -57,6 +57,7 @@ export interface PathMetadata {
 	baseDir?: string;
 	changelogPath?: string;
 	packageRoot?: string;
+	singleFilePackage?: boolean;
 	packageSource?: string;
 }
 
@@ -1138,6 +1139,7 @@ export class PackageResolver {
 			const stats = statSync(resolved);
 			if (stats.isFile()) {
 				metadata.baseDir = dirname(resolved);
+				metadata.singleFilePackage = true;
 				this.addResource(accumulator.extensions, resolved, metadata, true);
 				return;
 			}

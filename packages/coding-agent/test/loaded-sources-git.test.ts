@@ -285,6 +285,7 @@ it("hashes only the extension file listed in packages, not its siblings (PIF-450
 		const { extensions, errors } = loader.getExtensions();
 		expect(errors).toEqual([]);
 		expect(extensions).toHaveLength(1);
+		expect(extensions[0].sourceInfo).toMatchObject({ origin: "package", baseDir: agentDir });
 		writeFileSync(sibling, "// unrelated edit");
 		expect.soft(await findStaleSources(extensions)).toEqual([]);
 		expect.soft(read.mock.calls.map(([path]) => path)).not.toContain(sibling);
@@ -455,7 +456,6 @@ it.each(["package", "extension"] as const)("caches async %s reads and detects ed
 				scope: "user",
 				path: extPath,
 				baseDir: dir,
-				packageRoot: kind === "package" ? dir : undefined,
 			},
 		} as never;
 		expect(await findStaleSources([ext])).toEqual([]);

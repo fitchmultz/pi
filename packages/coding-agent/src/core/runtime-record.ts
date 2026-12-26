@@ -102,9 +102,9 @@ export async function describeRuntime(
 async function describePackage({
 	source,
 	scope,
-	packageRoot: path,
-}: SourceInfo & { packageRoot: string }): Promise<RuntimeRecordPackage> {
-	return { source, scope, path, ...(await describeLoadedSource({ kind: "package", path })) };
+	baseDir,
+}: SourceInfo & { baseDir: string }): Promise<RuntimeRecordPackage> {
+	return { source, scope, path: baseDir, ...(await describeLoadedSource({ kind: "package", path: baseDir })) };
 }
 
 /** An extension that no package supplied, as its entry file was imported. */
