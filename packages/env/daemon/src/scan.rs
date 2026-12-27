@@ -183,6 +183,11 @@ impl LineScanner {
                     }
                     Err(found) => {
                         self.newlines += found;
+                        if found > 0
+                            && let Some(last) = rfind_newline(rem)
+                        {
+                            self.line_start = base + (pos + last) as u64 + 1;
+                        }
                         break;
                     }
                 }
@@ -277,6 +282,11 @@ impl LineScanner {
                                 );
                             }
                             self.newlines += found;
+                            if found > 0
+                                && let Some(last) = rfind_newline(rem)
+                            {
+                                self.line_start = base + (pos + last) as u64 + 1;
+                            }
                             break;
                         }
                     }
@@ -469,6 +479,36 @@ mod tests {
             assert_eq!(out2["start"], 0);
             assert_eq!(out2["end"], 2);
             assert_eq!(out2["lastLineStart"], 0);
+        }
+    }
+
+    #[test]
+    fn updates_line_start_when_selection_starts_or_ends_beyond_eof() {
+        let file = b"a\nb\nc\n";
+        for chunk in [1, 2, 4, 64] {
+            // (a) Selection starting beyond EOF on a newline-terminated file.
+            let mut beyond = LineScanner::new(10, Some(15));
+            for piece in file.chunks(chunk) {
+                beyond.push(piece);
+            }
+            assert_eq!(beyond.line_start, file.len() as u64);
+            let out = beyond.finish();
+            assert_eq!(out["newlines"], 3);
+            assert_eq!(out["start"], file.len());
+            assert_eq!(out["end"], file.len());
+            assert_eq!(out["lastLineStart"], file.len());
+
+            // (b) Bounded selection extending beyond EOF on a newline-terminated file.
+            let mut spanning = LineScanner::new(0, Some(10));
+            for piece in file.chunks(chunk) {
+                spanning.push(piece);
+            }
+            assert_eq!(spanning.line_start, file.len() as u64);
+            let out = spanning.finish();
+            assert_eq!(out["newlines"], 3);
+            assert_eq!(out["start"], 0);
+            assert_eq!(out["end"], file.len());
+            assert_eq!(out["lastLineStart"], file.len());
         }
     }
 }
