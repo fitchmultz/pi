@@ -58,6 +58,7 @@ export class RpcClient {
 	private process: ChildProcess | null = null;
 	private stopReadingStdout: (() => void) | null = null;
 	private eventListeners: RpcEventListener[] = [];
+	private settlementWaiters = new Set<(error?: Error) => void>();
 	private pendingRequests: Map<string, { resolve: (response: RpcResponse) => void; reject: (error: Error) => void }> =
 		new Map();
 	private requestId = 0;
@@ -163,8 +164,10 @@ export class RpcClient {
 			});
 		});
 
+		// SIGKILL can be queued before the child's exit event. Its listener ignores a detached process.
+		this.exitError ??= new Error(`Agent process stopped. Stderr: ${this.stderr}`);
+		this.rejectPendingRequests(this.exitError);
 		this.process = null;
-		this.pendingRequests.clear();
 	}
 
 	/**
@@ -478,42 +481,16 @@ export class RpcClient {
 	 * Resolves when agent_settled event is received.
 	 */
 	waitForIdle(timeout = 60000): Promise<void> {
-		return new Promise((resolve, reject) => {
-			const timer = setTimeout(() => {
-				unsubscribe();
-				reject(new Error(`Timeout waiting for agent to become idle. Stderr: ${this.stderr}`));
-			}, timeout);
-
-			const unsubscribe = this.onEvent((event) => {
-				if (event.type === "agent_settled") {
-					clearTimeout(timer);
-					unsubscribe();
-					resolve();
-				}
-			});
-		});
+		return this.startSettlementWait(timeout).promise;
 	}
 
 	/**
 	 * Collect events until agent becomes idle.
 	 */
-	collectEvents(timeout = 60000): Promise<JsonAgentSessionEvent[]> {
-		return new Promise((resolve, reject) => {
-			const events: JsonAgentSessionEvent[] = [];
-			const timer = setTimeout(() => {
-				unsubscribe();
-				reject(new Error(`Timeout collecting events. Stderr: ${this.stderr}`));
-			}, timeout);
-
-			const unsubscribe = this.onEvent((event) => {
-				events.push(event);
-				if (event.type === "agent_settled") {
-					clearTimeout(timer);
-					unsubscribe();
-					resolve(events);
-				}
-			});
-		});
+	async collectEvents(timeout = 60000): Promise<JsonAgentSessionEvent[]> {
+		const events: JsonAgentSessionEvent[] = [];
+		await this.startSettlementWait(timeout, events).promise;
+		return events;
 	}
 
 	/**
@@ -524,14 +501,47 @@ export class RpcClient {
 		attachments?: MediaContent[],
 		timeout = 60000,
 	): Promise<JsonAgentSessionEvent[]> {
-		const eventsPromise = this.collectEvents(timeout);
-		await this.prompt(message, attachments);
-		return eventsPromise;
+		const events: JsonAgentSessionEvent[] = [];
+		const wait = this.startSettlementWait(timeout, events);
+		try {
+			// Settlement can precede the prompt response. Observe both promises from the start.
+			await Promise.all([
+				wait.promise,
+				this.prompt(message, attachments).then((disposition) => {
+					if (disposition === "handled") wait.finish();
+				}),
+			]);
+			return events;
+		} finally {
+			wait.finish();
+		}
 	}
 
 	// =========================================================================
 	// Internal
 	// =========================================================================
+
+	private startSettlementWait(timeout: number, events?: JsonAgentSessionEvent[]) {
+		const { promise, resolve, reject } = Promise.withResolvers<void>();
+		const finish = (error?: Error) => {
+			if (!this.settlementWaiters.delete(finish)) return;
+			clearTimeout(timer);
+			unsubscribe();
+			if (error) reject(error);
+			else resolve();
+		};
+		const timer = setTimeout(() => {
+			const action = events ? "collecting events" : "waiting for agent to become idle";
+			finish(new Error(`Timeout ${action}. Stderr: ${this.stderr}`));
+		}, timeout);
+		const unsubscribe = this.onEvent((event) => {
+			events?.push(event);
+			if (event.type === "agent_settled") finish();
+		});
+		this.settlementWaiters.add(finish);
+		if (this.exitError) finish(this.exitError);
+		return { promise, finish };
+	}
 
 	private handleLine(line: string): void {
 		try {
@@ -560,6 +570,7 @@ export class RpcClient {
 	}
 
 	private rejectPendingRequests(error: Error): void {
+		for (const finish of this.settlementWaiters) finish(error);
 		for (const pending of this.pendingRequests.values()) {
 			pending.reject(error);
 		}

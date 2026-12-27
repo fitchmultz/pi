@@ -7,6 +7,12 @@ import { spawn } from "node:child_process";
 import { constants as osConstants } from "node:os";
 import { StringDecoder } from "node:string_decoder";
 import { waitForChildProcess } from "../utils/child-process.ts";
+import {
+	killProcessGroupAfterExit,
+	killProcessTree,
+	trackDetachedChildPid,
+	untrackDetachedChildPid,
+} from "../utils/shell.ts";
 
 const DEFAULT_EXEC_MAX_BUFFER = Math.min(256 * 1024 * 1024, bufferConstants.MAX_STRING_LENGTH);
 const FORCE_KILL_DELAY_MS = 5000;
@@ -59,9 +65,11 @@ export async function execCommand(
 
 	const proc = spawn(command, args, {
 		cwd,
+		detached: process.platform !== "win32",
 		shell: false,
 		stdio: ["ignore", "pipe", "pipe"],
 	});
+	if (proc.pid) trackDetachedChildPid(proc.pid);
 
 	let stdout = "";
 	let stderr = "";
@@ -75,14 +83,27 @@ export async function execCommand(
 	let timeoutId: NodeJS.Timeout | undefined;
 	let forceKillId: NodeJS.Timeout | undefined;
 
+	proc.once("exit", () => {
+		if (!proc.pid) return;
+		untrackDetachedChildPid(proc.pid);
+		// Don't leave grandchildren running if the leader exits during the SIGTERM grace period.
+		if (forceKillId) killProcessGroupAfterExit(proc.pid);
+	});
 	const killProcess = () => {
-		if (killed) return;
+		if (killed || !proc.pid) return;
 		killed = true;
-		proc.kill("SIGTERM");
+		if (proc.exitCode !== null || proc.signalCode !== null) {
+			// Only the inherited pipes remain ours. The reaped leader's group ID may be reused.
+			proc.stdout?.destroy();
+			proc.stderr?.destroy();
+			return;
+		}
+		const pid = proc.pid;
+		killProcessTree(pid, "SIGTERM");
 		forceKillId = setTimeout(() => {
 			// `proc.killed` only says a signal was sent, so check whether the child actually exited.
 			if (proc.exitCode === null && proc.signalCode === null) {
-				proc.kill("SIGKILL");
+				killProcessTree(pid);
 			}
 		}, FORCE_KILL_DELAY_MS);
 	};
@@ -136,6 +157,7 @@ export async function execCommand(
 		code = 1;
 		if (!stderr) stderr = error.message;
 	} finally {
+		if (proc.pid && proc.exitCode === null && proc.signalCode === null) untrackDetachedChildPid(proc.pid);
 		clearTimeout(timeoutId);
 		clearTimeout(forceKillId);
 		options?.signal?.removeEventListener("abort", killProcess);

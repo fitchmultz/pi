@@ -2369,7 +2369,15 @@ interface ActiveBranch {
 	projection?: WeakRef<ReadonlySessionProjection>;
 }
 
-const activeBranches = new WeakMap<SessionManager, ActiveBranch>();
+const activeBranches = new WeakMap<ReadonlySessionManager, ActiveBranch>();
+
+/** Internal append-only view. Navigation and journal rewrites replace its identity; never expose it to extensions. */
+export function activeSessionBranch(manager: ReadonlySessionManager): { readonly path: readonly SessionEntry[] } {
+	const cached = activeBranches.get(manager);
+	if (cached) return cached;
+	const snapshot = manager.getBranch({ images: "defer" });
+	return activeBranches.get(manager) ?? { path: snapshot };
+}
 
 /** Internal accounting only. Never pass this view into agent state, requests or extension hooks. */
 export function projectionForAccounting(manager: SessionManager): ReadonlySessionProjection {
@@ -2406,13 +2414,7 @@ type JournalState =
 			checkSeparator?: boolean;
 	  };
 
-class JournalMediaStoreChangedError extends Error {
-	constructor(path: string) {
-		super(
-			`Session media store changed for ${path}. Restore the original path or copy the journal and its media together, then reopen the session.`,
-		);
-	}
-}
+class JournalMediaConflictError extends Error {}
 
 /**
  * Manages conversation sessions as append-only trees stored in JSONL files.
@@ -2613,7 +2615,17 @@ export class SessionManager {
 		const path = this.sessionFile;
 		const encoder = new JournalEntryEncoder();
 		atomicWriteFileSync(path, (fd) => {
-			entries = this._writeEntriesToFd(fd, path, encoder);
+			try {
+				entries = this._writeEntriesToFd(fd, path, encoder);
+			} catch (error) {
+				// The replacement fd is already open. Only inline media still needs the old journal.
+				const io = error as NodeJS.ErrnoException;
+				if (io?.code !== "ENOENT" || io.path !== path) throw error;
+				throw new JournalMediaConflictError(
+					`Cannot rebuild deleted session journal: inline media is missing. Restore ${path} and reopen the session.`,
+					{ cause: error },
+				);
+			}
 		});
 		const leaf = this.leafId;
 		this.fileEntries = entries;
@@ -2627,7 +2639,9 @@ export class SessionManager {
 		// in one journal must remain readable from the directory it was opened with.
 		const store = resolveJournalBlobStore(path, this.agentDir, this.customSessionDir);
 		if (this.journalBlobDir !== undefined && !pathsEqual(this.journalBlobDir, store.dir)) {
-			throw new JournalMediaStoreChangedError(path);
+			throw new JournalMediaConflictError(
+				`Session media store changed for ${path}. Restore the original path or copy the journal and its media together, then reopen the session.`,
+			);
 		}
 		this.journalBlobDir = store.dir;
 		return store;
@@ -2775,12 +2789,18 @@ export class SessionManager {
 				const stats = statSync(path, { bigint: true });
 				if (stats.dev === handle.dev && stats.ino === handle.ino) return { fd: handle.fd, stats };
 			} catch (error) {
-				// A removed journal is recreated by the normal append open below.
 				if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
 			}
 			this._closeAppendHandle();
 		}
-		const fd = openSync(path, checkSeparator ? "a+" : "a");
+		// Do not implicitly create an empty file: an append alone would omit the header and ancestry.
+		let fd: number;
+		try {
+			fd = openSync(path, constants.O_APPEND | (checkSeparator ? constants.O_RDWR : constants.O_WRONLY));
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+			throw error;
+		}
 		try {
 			const stats = fstatSync(fd, { bigint: true });
 			// Managers have no required close call. Share a descriptor within a burst of
@@ -2812,8 +2832,13 @@ export class SessionManager {
 			const store = media || this.journalBlobDir ? this._journalBlobStore(sessionFile) : undefined;
 			const blobStore = media ? store : undefined;
 			const stored = blobStore ? prepareJournalEntry(appended, blobStore.dir) : appended;
+			const handle = this._openAppendHandle(sessionFile, !!checkSeparator);
+			if (!handle) {
+				this._rewriteFile();
+				return;
+			}
 			const line = `${encoder.serialize(stored)}\n`;
-			const { fd, stats } = this._openAppendHandle(sessionFile, !!checkSeparator);
+			const { fd, stats } = handle;
 			const offset = Number(stats.size);
 			let needsSeparator = false;
 			if (checkSeparator && offset > 0) {
@@ -2869,10 +2894,10 @@ export class SessionManager {
 		try {
 			this._persist(entry);
 		} catch (error) {
-			// Reject a store switch or an exclusive creation conflict without accepting the new entry.
+			// Reject missing media, a store switch or an exclusive creation conflict without accepting the new entry.
 			// Post-creation write failures (#257) remain in memory so the next write can recover them.
 			if (
-				error instanceof JournalMediaStoreChangedError ||
+				error instanceof JournalMediaConflictError ||
 				(this.journal.status === "deferred" &&
 					error instanceof Error &&
 					(error as NodeJS.ErrnoException).code === "EEXIST")

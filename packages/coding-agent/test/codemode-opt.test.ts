@@ -10,7 +10,7 @@ import { Type } from "typebox";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import * as config from "../src/config.ts";
 import type { ExtensionToolContext } from "../src/core/extensions/types.ts";
-import { SessionManager } from "../src/core/session-manager.ts";
+import { activeSessionBranch, SessionManager } from "../src/core/session-manager.ts";
 import { createReadTool } from "../src/core/tools/read.ts";
 import { DEFAULT_MAX_BYTES, STRUCTURED_MAX_BYTES, splitLinesForCounting } from "../src/core/tools/truncate.ts";
 import {
@@ -18,6 +18,7 @@ import {
 	executeCodemode,
 	jsonValueEqual,
 	readCodemodeStore,
+	readCodemodeStoreMap,
 	warmCodemodeStandby,
 } from "../src/extensions/codemode/execute.ts";
 import {
@@ -682,11 +683,46 @@ describe("codemode session hot paths", () => {
 		expect(render).toHaveBeenCalledTimes(6);
 	});
 
+	it("observes an in-place replacement in a caller-owned array", () => {
+		const manager = SessionManager.inMemory();
+		manager.appendCustomEntry("root");
+		manager.appendCustomEntry(CODEMODE_STORE_ENTRY_TYPE, { set: { value: 1 }, delete: [] });
+		manager.appendCustomEntry("tail");
+		const entries = manager.getBranch({ images: "defer" });
+		expect(readCodemodeStore(entries)).toEqual({ value: 1 });
+		const middle = entries[1];
+		if (middle.type !== "custom") throw new Error("Expected store entry");
+		entries[1] = { ...middle, data: { set: { value: 2 }, delete: [] } };
+		expect(readCodemodeStore(entries)).toEqual({ value: 2 });
+	});
+
+	it("does not visit a cached branch prefix again when reading new store entries", () => {
+		const manager = SessionManager.inMemory();
+		for (let i = 0; i < 100; i++) manager.appendCustomEntry("other");
+		const { path } = activeSessionBranch(manager);
+		const visit = vi.fn();
+		path.forEach((entry, i) => {
+			Object.defineProperty(path, i, {
+				get: () => {
+					visit(i);
+					return entry;
+				},
+			});
+		});
+		expect(readCodemodeStoreMap(manager).size).toBe(0);
+		expect(visit).toHaveBeenCalledTimes(100);
+		visit.mockClear();
+		manager.appendCustomEntry(CODEMODE_STORE_ENTRY_TYPE, { set: { value: 1 }, delete: [] });
+		expect(readCodemodeStoreMap(manager).get("value")).toBe(1);
+		expect(visit).not.toHaveBeenCalled();
+	});
+
 	it("reuses the deferred branch prefix and isolates forks, switches and rewritten entries", () => {
 		const manager = SessionManager.inMemory();
 		const append = (value: number) =>
 			manager.appendCustomEntry(CODEMODE_STORE_ENTRY_TYPE, { set: { value }, delete: [] });
 		const branch = () => manager.getBranch({ images: "defer" });
+		const store = () => Object.fromEntries(readCodemodeStoreMap(manager));
 		const read = vi.fn(() => 1);
 		const root = manager.appendCustomEntry(CODEMODE_STORE_ENTRY_TYPE, {
 			set: {
@@ -698,20 +734,20 @@ describe("codemode session hot paths", () => {
 		});
 		const original = branch();
 		read.mockClear();
-		expect(readCodemodeStore(original)).toEqual({ value: 1 });
+		expect(store()).toEqual({ value: 1 });
 		const left = append(2);
 		expect(branch()[0]).toBe(original[0]);
-		expect(readCodemodeStore(branch())).toEqual({ value: 2 });
+		expect(store()).toEqual({ value: 2 });
 		expect(read).toHaveBeenCalledOnce();
 		manager.branch(root);
-		expect(readCodemodeStore(branch())).toEqual({ value: 1 });
+		expect(store()).toEqual({ value: 1 });
 		append(3);
-		expect(readCodemodeStore(branch())).toEqual({ value: 3 });
+		expect(store()).toEqual({ value: 3 });
 		manager.branch(left);
-		expect(readCodemodeStore(branch())).toEqual({ value: 2 });
+		expect(store()).toEqual({ value: 2 });
 		const rewritten = branch().map((entry) => ({ ...entry, data: { set: { value: 4 }, delete: [] } }));
 		expect(readCodemodeStore(rewritten)).toEqual({ value: 4 });
-		expect(readCodemodeStore(branch())).toEqual({ value: 2 });
+		expect(store()).toEqual({ value: 2 });
 	});
 
 	it("isolates sessions with identical root and leaf references but different middle entries", () => {
@@ -730,9 +766,9 @@ describe("codemode session hot paths", () => {
 		const other = right.getBranch({ images: "defer" });
 		expect(other[0]).toBe(root);
 		expect(other[2]).toBe(leaf);
-		expect(readCodemodeStore(branch)).toEqual({ side: "left" });
-		expect(readCodemodeStore(other)).toEqual({ side: "right" });
-		expect(readCodemodeStore(branch)).toEqual({ side: "left" });
+		expect(readCodemodeStoreMap(left).get("side")).toBe("left");
+		expect(readCodemodeStoreMap(right).get("side")).toBe("right");
+		expect(readCodemodeStoreMap(left).get("side")).toBe("left");
 	});
 
 	it("compares repeated deeply nested writes without exhausting the host stack", async () => {

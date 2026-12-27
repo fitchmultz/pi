@@ -55,7 +55,7 @@ import { createNodePiImages } from "@earendil-works/pi-durable/images/pi-images/
 import { getCodemodeWorkerSpecifier, getQuickJSWasmPath } from "../../config.ts";
 import type { ExtensionToolContext, PendingNamespace, ToolNamespace } from "../../core/extensions/types.ts";
 import { NESTED_CALL_LIMITS, previewNestedError } from "../../core/nested-tool-calls.ts";
-import type { SessionEntry } from "../../core/session-manager.ts";
+import { activeSessionBranch, type ReadonlySessionManager, type SessionEntry } from "../../core/session-manager.ts";
 import { allowsToolCaller } from "../../core/tool-callers.ts";
 import {
 	DEFAULT_MAX_BYTES,
@@ -513,25 +513,25 @@ function isStoreEntryData(data: unknown): data is CodemodeStoreEntryData {
 }
 
 interface CachedBranchStore {
-	entries: readonly SessionEntry[];
+	length: number;
 	store: ReadonlyMap<string, unknown>;
 }
 
-const rootStores = new WeakMap<SessionEntry, CachedBranchStore>();
+const branchStores = new WeakMap<ReturnType<typeof activeSessionBranch>, CachedBranchStore>();
 
-function readCodemodeStoreMap(branch: readonly SessionEntry[]): ReadonlyMap<string, unknown> {
-	const root = branch[0];
-	if (!root) return new Map();
-	// Key by the root entry so each session retains at most one prefix snapshot (never quadratic when
-	// navigating backward), while verifying every cached entry reference to prevent cross-session collisions.
-	const cached = rootStores.get(root);
-	let start = 0;
-	let base: ReadonlyMap<string, unknown> | undefined;
-	if (cached && cached.entries.length <= branch.length && cached.entries.every((entry, i) => entry === branch[i])) {
-		if (cached.entries.length === branch.length) return cached.store;
-		start = cached.entries.length;
-		base = cached.store;
-	}
+export function readCodemodeStoreMap(manager: ReadonlySessionManager): ReadonlyMap<string, unknown> {
+	// SessionManager extends this path only on append. Even branches sharing root and leaf can differ in between.
+	const branch = activeSessionBranch(manager);
+	const cached = branchStores.get(branch);
+	if (cached?.length === branch.path.length) return cached.store;
+	const store = applyStoreEntries(branch.path, cached);
+	branchStores.set(branch, { length: branch.path.length, store });
+	return store;
+}
+
+function applyStoreEntries(branch: readonly SessionEntry[], cached?: CachedBranchStore): ReadonlyMap<string, unknown> {
+	const start = cached?.length ?? 0;
+	const base = cached?.store;
 	// Never mutate a previously returned map in place: copy lazily only when new store entries exist.
 	let store: Map<string, unknown> | undefined;
 	for (let i = start; i < branch.length; i++) {
@@ -543,14 +543,12 @@ function readCodemodeStoreMap(branch: readonly SessionEntry[]): ReadonlyMap<stri
 		for (const key of entry.data.delete) store.delete(key);
 		for (const [key, value] of Object.entries(entry.data.set)) store.set(key, value);
 	}
-	const result = store ?? base ?? new Map<string, unknown>();
-	rootStores.set(root, { entries: branch.slice(), store: result });
-	return result;
+	return store ?? base ?? new Map<string, unknown>();
 }
 
 /** Values of `load()`: the `codemode-store` entries on the branch, applied from the root. */
 export function readCodemodeStore(branch: readonly SessionEntry[]): Record<string, unknown> {
-	return Object.fromEntries(readCodemodeStoreMap(branch));
+	return Object.fromEntries(applyStoreEntries(branch));
 }
 
 /** Compare JSON without recursion. Scripts can observe object key order through load(). */
@@ -1313,7 +1311,7 @@ function startScript(
 					return releaseAfterScript;
 				},
 			});
-			const store = ctx ? readCodemodeStore(ctx.sessionManager.getBranch({ images: "defer" })) : {};
+			const store = ctx ? Object.fromEntries(readCodemodeStoreMap(ctx.sessionManager)) : {};
 			result = await sandbox.execute(code, {
 				signal,
 				store,
@@ -1402,7 +1400,7 @@ function startScript(
 		const entries = Object.entries(writes.set);
 		if (entries.length === 0 && writes.delete.length === 0) return undefined;
 		if (ctx) {
-			const current = readCodemodeStoreMap(ctx.sessionManager.getBranch({ images: "defer" }));
+			const current = readCodemodeStoreMap(ctx.sessionManager);
 			const set = entries.filter(([key, value]) => !current.has(key) || !jsonValueEqual(current.get(key), value));
 			const deleted = writes.delete.filter((key) => current.has(key));
 			if (set.length === 0 && deleted.length === 0) return undefined;

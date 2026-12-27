@@ -348,6 +348,10 @@
 - Fixed `resolveGitPackagePath` leaving workers on an old Git package after an update when the old build had an owner marker but no stamp (PIF-450).
 - Pi now tracks a single extension file listed in `packages` without scanning its parent directory. Editing a sibling file no longer triggers a restart (PIF-450).
 - Running Codemode scripts now discover and call newly registered tools and see updated descriptions and schemas immediately. MCP discovery refreshes expired catalogs even without notifications, and header retries update registered tools (PIF-456).
+- Kimi Code, Meta and OpenAI Codex OAuth errors no longer echo credential responses. Cancelling a Codex request interrupts HTTP error reads, and a late cancellation no longer changes a completed proxy reply.
+- Timed-out or cancelled extension commands now stop their process trees. RPC prompt helpers stop waiting on handled prompts, failures and child exits.
+- Appending to a deleted session journal restores the header and history. Codemode reads only new store entries on the same branch, and streaming text no longer invalidates the footer on every token.
+- Fixed empty clipboard reads on macOS and recovery after a stalled Linux X11 connection.
 
 ### Removed
 

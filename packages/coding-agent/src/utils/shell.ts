@@ -309,7 +309,7 @@ function getTaskkillPath(): string {
 /**
  * Kill a process and all its children (cross-platform)
  */
-export function killProcessTree(pid: number): void {
+export function killProcessTree(pid: number, signal: "SIGTERM" | "SIGKILL" = "SIGKILL"): void {
 	if (process.platform === "win32") {
 		try {
 			const child = spawn(getTaskkillPath(), ["/F", "/T", "/PID", String(pid)], {
@@ -323,7 +323,7 @@ export function killProcessTree(pid: number): void {
 			// Ignore errors if taskkill fails.
 		}
 	} else {
-		if (process.platform === "darwin") {
+		if (process.platform === "darwin" && signal === "SIGKILL") {
 			// macOS signals group members individually after releasing the group lock. A killed
 			// child can wake its waiting shell before that shell is signalled, letting `a; b`
 			// start b during cancellation (#11252). Stop the group first to reduce this race;
@@ -336,13 +336,12 @@ export function killProcessTree(pid: number): void {
 				// A failed stop must not prevent the kill attempt or its single-process fallback.
 			}
 		}
-		// Use SIGKILL on Unix/Linux/Mac
 		try {
-			process.kill(-pid, "SIGKILL");
+			process.kill(-pid, signal);
 		} catch {
 			// Fallback to killing just the child if process group kill fails
 			try {
-				process.kill(pid, "SIGKILL");
+				process.kill(pid, signal);
 			} catch {
 				// Process already dead
 			}
@@ -351,15 +350,15 @@ export function killProcessTree(pid: number): void {
 }
 
 /**
- * Kill what is left in the process group of a command killed while its shell ran, once the shell has exited (macOS
- * only). macOS skips a process that is still being forked when it signals a group, so a kill that lands while the
+ * Kill what is left in a command's process group after its leader exits (including members that ignored SIGTERM).
+ * macOS skips a process that is still being forked when it signals a group, so a kill that lands while the
  * shell starts the next step of `a; b` misses that step, which then runs on. The shell's exit is reported only after
  * its fork returned, so the step is an ordinary group member by then. Linux signals a group under the lock that fork
  * takes to add the child, so it misses none. Only the group is signalled: the shell's pid is already reaped and may
  * name another process, while the group's id is not reused as long as the group has members.
  */
 export function killProcessGroupAfterExit(pid: number): void {
-	if (process.platform !== "darwin") return;
+	if (process.platform === "win32") return;
 	try {
 		process.kill(-pid, "SIGKILL");
 	} catch {

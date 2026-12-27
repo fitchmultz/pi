@@ -644,6 +644,41 @@ describe("SessionManager session file creation", () => {
 		rmSync(tempDir, { recursive: true, force: true });
 	});
 
+	it.each([false, true])("rebuilds a deleted journal before appending (cached handle: %s)", (cached) => {
+		const session = SessionManager.create(tempDir, tempDir);
+		const root = session.appendMessage(userMsg("first question"));
+		if (cached) session.appendMessage(assistantMsg("first reply"));
+		const file = session.getSessionFile()!;
+		rmSync(file);
+		session.appendMessage(userMsg("next question"));
+		const leaf = session.appendMessage(assistantMsg("next reply"));
+		const reopened = SessionManager.open(file);
+		expect(reopened.getHeader()).toEqual(session.getHeader());
+		expect(reopened.getBranch()).toEqual(session.getBranch());
+		expect(reopened.getEntry(root)).toBeDefined();
+		expect(reopened.getLeafId()).toBe(leaf);
+	});
+
+	it("rolls back appends when a deleted journal was the only copy of inline media", () => {
+		const session = SessionManager.create(tempDir, tempDir);
+		const leaf = session.appendMessage({
+			role: "user",
+			timestamp: Date.now(),
+			content: [{ type: "image", mimeType: "image/png", data: "aW1hZ2U=" }],
+		});
+		const file = session.getSessionFile()!;
+		const path = session.getBranch({ images: "defer" });
+		rmSync(file);
+		for (const name of ["first", "second"]) {
+			expect(() => session.appendSessionInfo(name)).toThrow(/deleted.*inline media/i);
+			expect(session.getSessionName()).toBeUndefined();
+			expect(session.getLeafId()).toBe(leaf);
+			expect(session.getBranch({ images: "defer" })).toEqual(path);
+			expect(session.getEntries({ images: "defer" })).toEqual(path);
+			expect(existsSync(file)).toBe(false);
+		}
+	});
+
 	it("keeps the latest name global across navigation, clears, reload and new sessions", () => {
 		const session = SessionManager.create(tempDir, tempDir);
 		const root = session.appendMessage(userMsg("first question"));
