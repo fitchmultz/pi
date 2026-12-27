@@ -24,14 +24,15 @@ static void tracked_free(void* pointer) {
 #undef free
 
 // Exercise the production executor with a controlled blocking callback, without X11.
-static void read_clipboard(clipboard_job* job) {
+static void read_clipboard(clipboard_request* request) {
+    clipboard_job* job = &request->result;
     job->data = tracked_calloc(5, 1);
     assert(job->data);
     memcpy(job->data, "text", 4);
     job->length = 4;
     job->format = job->operation == CLIPBOARD_IMAGE ? CLIPBOARD_BUFFER : CLIPBOARD_UTF8;
     atomic_fetch_add(&reads, 1);
-    while (!atomic_load(&released)) {
+    while (job->operation == CLIPBOARD_TEXT && !atomic_load(&released)) {
         struct timespec delay = {.tv_nsec = 1000000};
         nanosleep(&delay, 0);
     }

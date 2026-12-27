@@ -68,3 +68,4 @@
 - Fixed unused wheel input reaching the primary scroll view when a nested `ScrollView` has `overscroll: "contain"`.
 - Wheel input anywhere over the editor now scrolls open autocomplete or, when the draft overflows, scrolls the editor without moving the caret.
 - Wheel input anywhere over the settings list now scrolls settings without scrolling the background transcript.
+- Fixed empty clipboard data handling on macOS and restored subsequent clipboard reads after an X11 connection stalls on Linux.

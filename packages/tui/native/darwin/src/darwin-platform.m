@@ -112,7 +112,7 @@ static void clipboard_execute(clipboard_job* job) {
                 NSBitmapImageRep* bitmap = tiff ? [NSBitmapImageRep imageRepWithData:tiff] : nil;
                 png = bitmap ? [bitmap representationUsingType:NSBitmapImageFileTypePNG properties:@{}] : nil;
             }
-            if (png) clipboard_copy(job, png.bytes, png.length, CLIPBOARD_BUFFER);
+            if (png) clipboard_copy(job, png.length ? png.bytes : NULL, png.length, CLIPBOARD_BUFFER);
             else job->error = "Clipboard does not contain an image";
         }
     }

@@ -50,6 +50,10 @@ static void clipboard_free(void* data) {
 
 #ifdef PI_CLIPBOARD_WRITE
 static void clipboard_copy(clipboard_job* job, const void* data, size_t length, clipboard_format format) {
+    if (length && !data) {
+        job->error = "Missing clipboard data";
+        return;
+    }
     job->data = clipboard_alloc(length ? length : 1);
     if (!job->data) {
         job->error = "Out of memory";
@@ -60,7 +64,7 @@ static void clipboard_copy(clipboard_job* job, const void* data, size_t length, 
     const volatile uint8_t* source = data;
     for (size_t index = 0; index < length; index++) target[index] = source[index];
 #else
-    memcpy(job->data, data, length);
+    if (length) memcpy(job->data, data, length);
 #endif
     job->length = format == CLIPBOARD_UTF16 ? length / sizeof(uint16_t) : length;
     job->format = format;
