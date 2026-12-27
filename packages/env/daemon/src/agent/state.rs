@@ -3,49 +3,12 @@
 //! reports (`status.json`) and its log; and atomic writes. Where they are: docs/agent.md, "Files".
 
 use serde_json::{Value, json};
-use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-const MAX_FILE_NAME_BYTES: usize = 255;
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
-
-/// Build a unique sibling temp filename capped at 255 bytes (preserving uniqueness via hash when truncated).
-fn temp_file_name(base: &OsStr, pid: u32, seq: u64) -> OsString {
-    let suffix = format!(".tmp.{pid}.{seq}");
-    let raw = base.as_encoded_bytes();
-    if raw.len() + suffix.len() <= MAX_FILE_NAME_BYTES {
-        let mut name = base.to_os_string();
-        name.push(suffix);
-        return name;
-    }
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    raw.hash(&mut hasher);
-    let tail = format!("-{:016x}{suffix}", hasher.finish());
-    let keep = MAX_FILE_NAME_BYTES.saturating_sub(tail.len());
-    let mut name = if let Some(text) = base.to_str() {
-        let mut end = keep.min(text.len());
-        while end > 0 && !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        OsString::from(&text[..end])
-    } else {
-        #[cfg(unix)]
-        {
-            use std::os::unix::ffi::OsStrExt;
-            OsStr::from_bytes(&raw[..keep.min(raw.len())]).to_os_string()
-        }
-        #[cfg(not(unix))]
-        {
-            OsString::new()
-        }
-    };
-    name.push(tail);
-    name
-}
 
 /// What `agent.json` holds: where and as whom this machine is enrolled, and the service `install` set up.
 #[derive(Clone, Debug, PartialEq)]
@@ -275,10 +238,9 @@ pub fn write_atomic(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> 
     }
     #[cfg(not(unix))]
     let _ = private;
-    let base = path.file_name().unwrap_or_default();
     let (temporary, mut file): (PathBuf, File) = loop {
         let seq = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
-        let candidate = path.with_file_name(temp_file_name(base, std::process::id(), seq));
+        let candidate = path.with_file_name(format!(".pi-tmp-{}-{seq}", std::process::id()));
         match options.open(&candidate) {
             Ok(file) => break (candidate, file),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -308,6 +270,7 @@ fn absolute(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsStr;
 
     #[test]
     fn round_trips_the_enrollment_and_keeps_credentials_private() {
@@ -405,15 +368,6 @@ mod tests {
             .map(|entry| entry.unwrap().file_name())
             .collect();
         assert_eq!(entries, [OsStr::new(&long_name)]);
-        let temp_a = temp_file_name(OsStr::new(&long_name), u32::MAX, u64::MAX);
-        let temp_b = temp_file_name(OsStr::new(&long_name), u32::MAX, u64::MAX - 1);
-        assert!(temp_a.as_encoded_bytes().len() <= MAX_FILE_NAME_BYTES);
-        assert!(temp_b.as_encoded_bytes().len() <= MAX_FILE_NAME_BYTES);
-        assert_ne!(temp_a, temp_b);
-        let utf8_name = "é".repeat(127);
-        let temp_utf8 = temp_file_name(OsStr::new(&utf8_name), u32::MAX, u64::MAX);
-        assert!(temp_utf8.as_encoded_bytes().len() <= MAX_FILE_NAME_BYTES);
-        assert!(temp_utf8.to_str().is_some());
         fs::remove_dir_all(dir).unwrap();
     }
 }

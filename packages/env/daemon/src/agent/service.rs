@@ -71,17 +71,21 @@ pub fn status(state: &State, record: &ServiceRecord) -> &'static str {
 
 /// The pid of an agent running with this state, as it reported in `status.json`.
 pub fn running_agent(state: &State) -> Option<u32> {
+    running_pid(state).map(Pid::as_u32)
+}
+
+fn running_pid(state: &State) -> Option<Pid> {
     let status = state.status()?;
     if status["relay"] == "stopped" {
         return None;
     }
-    agent_pid(state).filter(|pid| *pid != std::process::id() && alive(*pid))
+    agent_pid(state).filter(|pid| pid.as_u32() != std::process::id() && alive(*pid))
 }
 
 /// Stop the service (if `record` names one) and any agent still running with this state, and wait up to 5 seconds
 /// for it to exit; returns the pid of the agent that ran.
 pub fn stop_agent(state: &State, record: Option<&ServiceRecord>) -> Option<u32> {
-    let running = running_agent(state);
+    let running = running_pid(state);
     if let Some(record) = record {
         stop(state, record);
     }
@@ -92,7 +96,7 @@ pub fn stop_agent(state: &State, record: Option<&ServiceRecord>) -> Option<u32> 
     while running.is_some_and(alive) && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    running
+    running.map(Pid::as_u32)
 }
 
 /// Instructions for `install --no-service`.
@@ -144,47 +148,49 @@ fn quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
 
+/// A validated PID in `1..=i32::MAX`, safe to pass to `libc::kill`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Pid(i32);
+
+impl Pid {
+    fn as_u32(self) -> u32 {
+        self.0 as u32
+    }
+}
+
 /// Parse a persisted PID only if it fits strictly in `1..=i32::MAX` (safe for `libc::kill`).
-fn parse_pid(value: &serde_json::Value) -> Option<u32> {
+fn parse_pid(value: &serde_json::Value) -> Option<Pid> {
     value
         .as_u64()
         .filter(|&pid| pid > 0 && pid <= i32::MAX as u64)
-        .map(|pid| pid as u32)
+        .map(|pid| Pid(pid as i32))
 }
 
 /// The pid the running agent reported in `status.json`.
-fn agent_pid(state: &State) -> Option<u32> {
+fn agent_pid(state: &State) -> Option<Pid> {
     state.status().and_then(|status| parse_pid(&status["pid"]))
 }
 
 #[cfg(unix)]
-fn alive(pid: u32) -> bool {
-    let Ok(pid) = i32::try_from(pid) else {
-        return false;
-    };
-    if pid <= 0 {
-        return false;
-    }
+fn alive(pid: Pid) -> bool {
     // SAFETY: signal 0 only checks that the process exists; pid is strictly positive.
-    unsafe { libc::kill(pid, 0) == 0 }
+    unsafe { libc::kill(pid.0, 0) == 0 }
 }
 
 #[cfg(windows)]
-fn alive(_pid: u32) -> bool {
+fn alive(_pid: Pid) -> bool {
     false
 }
 
 /// Stop an agent started without a service manager, by the pid it reported.
 fn stop_process(state: &State) {
     #[cfg(unix)]
-    if let Some(pid) = agent_pid(state)
-        .filter(|&pid| pid != std::process::id() && alive(pid))
-        .and_then(|pid| i32::try_from(pid).ok())
-        .filter(|&pid| pid > 0)
+    if let Some(pid) =
+        agent_pid(state).filter(|pid| pid.as_u32() != std::process::id() && alive(*pid))
     {
         // SAFETY: plain signal delivery to a validated strictly positive pid.
         unsafe {
-            libc::kill(pid, libc::SIGTERM);
+            libc::kill(pid.0, libc::SIGTERM);
         }
     }
     #[cfg(windows)]
@@ -717,13 +723,7 @@ mod tests {
         assert_eq!(parse_pid(&json!("123")), None);
         assert_eq!(parse_pid(&json!(1.5)), None);
         assert_eq!(parse_pid(&json!(null)), None);
-        assert_eq!(parse_pid(&json!(1)), Some(1));
-        assert_eq!(parse_pid(&json!(i32::MAX as u64)), Some(i32::MAX as u32));
-        #[cfg(unix)]
-        {
-            assert!(!alive(0));
-            assert!(!alive(u32::MAX));
-            assert!(!alive(i32::MAX as u32 + 1));
-        }
+        assert_eq!(parse_pid(&json!(1)), Some(Pid(1)));
+        assert_eq!(parse_pid(&json!(i32::MAX as u64)), Some(Pid(i32::MAX)));
     }
 }
