@@ -10,6 +10,7 @@ import { getProviderEnvValue } from "../../utils/provider-env.ts";
 import { sleep } from "../../utils/sleep.ts";
 import type { OAuthAuth, OAuthCredential, ProviderAuthInteraction } from "../types.ts";
 import { pollOAuthDeviceCodeFlow } from "./device-code.ts";
+import { readJsonResponse } from "./response-json.ts";
 import { trustedHttpUrl } from "./trusted-url.ts";
 
 const CLIENT_ID = "17e5f671-d194-4dfb-9706-5516cb48c098";
@@ -47,15 +48,6 @@ function formUrlEncode(fields: Record<string, string>): string {
 	return new URLSearchParams(fields).toString();
 }
 
-async function readJson(response: Response): Promise<Record<string, unknown> | null> {
-	try {
-		const json = await response.json();
-		return json && typeof json === "object" ? (json as Record<string, unknown>) : null;
-	} catch {
-		return null;
-	}
-}
-
 async function startDeviceAuthorization(oauthHost: string, signal: AbortSignal): Promise<DeviceAuthorization> {
 	const response = await fetch(`${oauthHost}/api/oauth/device_authorization`, {
 		method: "POST",
@@ -72,7 +64,7 @@ async function startDeviceAuthorization(oauthHost: string, signal: AbortSignal):
 		throw new Error(`Kimi Code device authorization failed with status ${response.status}`);
 	}
 
-	const json = await readJson(response);
+	const json = await readJsonResponse(response, signal);
 	const deviceCode = json?.device_code;
 	const userCode = json?.user_code;
 	const verificationUri = trustedHttpUrl(json?.verification_uri);
@@ -158,7 +150,7 @@ async function pollForToken(
 				};
 			}
 
-			const json = await readJson(response);
+			const json = await readJsonResponse(response, signal);
 			if (response.ok && typeof json?.access_token === "string") {
 				try {
 					return { status: "complete", value: parseTokenResponse(json, "poll") };
@@ -226,7 +218,7 @@ async function refreshToken(oauthHost: string, refreshTokenValue: string, signal
 			continue;
 		}
 
-		const json = await readJson(response);
+		const json = await readJsonResponse(response);
 		if (response.ok) {
 			return parseTokenResponse(json, "refresh");
 		}

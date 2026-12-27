@@ -11,6 +11,30 @@ function jsonResponse(body: unknown, status: number = 200): Response {
 	});
 }
 
+function failingBodyResponse(error: unknown, status: number = 200): Response {
+	return new Response(
+		new ReadableStream({
+			start(controller) {
+				controller.error(error);
+			},
+		}),
+		{ status, headers: { "Content-Type": "application/json" } },
+	);
+}
+
+function abortableBodyResponse(controller: AbortController, status: number = 200): Response {
+	return new Response(
+		new ReadableStream({
+			start(stream) {
+				const abort = () => stream.error(new DOMException("The operation was aborted.", "AbortError"));
+				if (controller.signal.aborted) abort();
+				else controller.signal.addEventListener("abort", abort, { once: true });
+			},
+		}),
+		{ status, headers: { "Content-Type": "application/json" } },
+	);
+}
+
 function getUrl(input: unknown): string {
 	if (typeof input === "string") return input;
 	if (input instanceof URL) return input.toString();
@@ -322,6 +346,75 @@ describe("OpenAI Codex OAuth", () => {
 		expect((rejection as Error).message).toBe("Login cancelled");
 	});
 
+	it("cancels when reading the device code response body is aborted", async () => {
+		const controller = new AbortController();
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => {
+				const response = abortableBodyResponse(controller);
+				controller.abort();
+				return response;
+			}),
+		);
+
+		await expect(
+			loginOpenAICodexDeviceCodeForTest({
+				onDeviceCode: () => {},
+				signal: controller.signal,
+			}),
+		).rejects.toThrow("Login cancelled");
+	});
+
+	it("cancels when reading a token exchange response body is aborted", async () => {
+		const controller = new AbortController();
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (input: unknown): Promise<Response> => {
+				const url = getUrl(input);
+				if (url === "https://auth.openai.com/api/accounts/deviceauth/usercode") {
+					return jsonResponse({
+						device_auth_id: "device-auth-id",
+						user_code: "ABCD-1234",
+						interval: 0,
+					});
+				}
+				if (url === "https://auth.openai.com/api/accounts/deviceauth/token") {
+					return jsonResponse({
+						authorization_code: "oauth-code",
+						code_verifier: "device-code-verifier",
+					});
+				}
+				if (url === "https://auth.openai.com/oauth/token") {
+					const response = abortableBodyResponse(controller);
+					controller.abort();
+					return response;
+				}
+				throw new Error(`Unexpected fetch URL: ${url}`);
+			}),
+		);
+
+		await expect(
+			loginOpenAICodexDeviceCodeForTest({
+				onDeviceCode: () => {},
+				signal: controller.signal,
+			}),
+		).rejects.toThrow("Login cancelled");
+	});
+
+	it("propagates token refresh body-read failures instead of reporting missing fields", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => failingBodyResponse(new Error("connection reset"))),
+		);
+
+		await expect(
+			openaiCodexOAuth.refresh(
+				{ type: "oauth", access: "access-token", refresh: "refresh-token", expires: 0 },
+				neverAbortedSignal,
+			),
+		).rejects.toThrow("connection reset");
+	});
+
 	it("times out the OpenAI Codex device code flow after 15 minutes", async () => {
 		vi.useFakeTimers();
 		const pollTimes: number[] = [];
@@ -430,6 +523,8 @@ describe("OpenAI Codex OAuth", () => {
 	it("does not echo incomplete device codes, verifiers or tokens", async () => {
 		const login = () => loginOpenAICodexDeviceCodeForTest({ onDeviceCode: () => {} });
 		vi.stubGlobal("fetch", async () => jsonResponse({ device_auth_id: "private" }));
+		await expect(login()).rejects.toThrow(/^Invalid OpenAI Codex device code response(?!.*private)/);
+		vi.stubGlobal("fetch", async () => new Response('{"device_auth_id":"private"', { status: 200 }));
 		await expect(login()).rejects.toThrow(/^Invalid OpenAI Codex device code response(?!.*private)/);
 		vi.stubGlobal(
 			"fetch",

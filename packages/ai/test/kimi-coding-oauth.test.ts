@@ -12,6 +12,30 @@ function jsonResponse(body: unknown, status: number = 200): Response {
 	});
 }
 
+function failingBodyResponse(error: unknown, status: number = 200): Response {
+	return new Response(
+		new ReadableStream({
+			start(controller) {
+				controller.error(error);
+			},
+		}),
+		{ status, headers: { "Content-Type": "application/json" } },
+	);
+}
+
+function abortableBodyResponse(controller: AbortController, status: number = 200): Response {
+	return new Response(
+		new ReadableStream({
+			start(stream) {
+				const abort = () => stream.error(new DOMException("The operation was aborted.", "AbortError"));
+				if (controller.signal.aborted) abort();
+				else controller.signal.addEventListener("abort", abort, { once: true });
+			},
+		}),
+		{ status, headers: { "Content-Type": "application/json" } },
+	);
+}
+
 function getUrl(input: unknown): string {
 	if (typeof input === "string") return input;
 	if (input instanceof URL) return input.toString();
@@ -31,9 +55,12 @@ function deviceAuthorizationResponse(overrides?: Record<string, unknown>): Respo
 	});
 }
 
-function createInteraction(events: Array<Record<string, unknown>>): ProviderAuthInteraction {
+function createInteraction(
+	events: Array<Record<string, unknown>>,
+	signal: AbortSignal = new AbortController().signal,
+): ProviderAuthInteraction {
 	return {
-		signal: new AbortController().signal,
+		signal,
 		prompt: async () => {
 			throw new Error("Kimi Code login should not prompt");
 		},
@@ -65,6 +92,59 @@ describe("Kimi Code OAuth", () => {
 			vi.stubGlobal("fetch", async () => jsonResponse(partial, status));
 			await expect(refresh()).rejects.toThrow(new RegExp(`^Kimi Code token refresh (?!.*private).*${status}`));
 		}
+	});
+
+	it("cancels when reading the device authorization response body is aborted", async () => {
+		const controller = new AbortController();
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => {
+				const response = abortableBodyResponse(controller);
+				controller.abort();
+				return response;
+			}),
+		);
+
+		await expect(kimiCodingOAuth.login(createInteraction([], controller.signal))).rejects.toThrow("Login cancelled");
+	});
+
+	it("cancels when reading a token poll response body is aborted", async () => {
+		vi.useFakeTimers();
+		const controller = new AbortController();
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (input: unknown): Promise<Response> => {
+				const url = getUrl(input);
+				if (url === `${OAUTH_HOST}/api/oauth/device_authorization`) {
+					return deviceAuthorizationResponse({ interval: 1 });
+				}
+				if (url === `${OAUTH_HOST}/api/oauth/token`) {
+					const response = abortableBodyResponse(controller);
+					controller.abort();
+					return response;
+				}
+				throw new Error(`Unexpected fetch URL: ${url}`);
+			}),
+		);
+
+		const credentialPromise = kimiCodingOAuth.login(createInteraction([], controller.signal));
+		const assertion = expect(credentialPromise).rejects.toThrow("Login cancelled");
+		await vi.advanceTimersByTimeAsync(1000);
+		await assertion;
+	});
+
+	it("propagates token refresh body-read failures instead of reporting missing fields", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => failingBodyResponse(new Error("connection reset"))),
+		);
+
+		await expect(
+			kimiCodingOAuth.refresh(
+				{ type: "oauth", access: "", refresh: "old-refresh", expires: 0 },
+				new AbortController().signal,
+			),
+		).rejects.toThrow("connection reset");
 	});
 
 	it("logs in with the device authorization flow", async () => {

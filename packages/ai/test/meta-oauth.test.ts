@@ -12,6 +12,30 @@ function jsonResponse(body: unknown, status: number = 200): Response {
 	return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 }
 
+function failingBodyResponse(error: unknown, status: number = 200): Response {
+	return new Response(
+		new ReadableStream({
+			start(controller) {
+				controller.error(error);
+			},
+		}),
+		{ status, headers: { "Content-Type": "application/json" } },
+	);
+}
+
+function abortableBodyResponse(controller: AbortController, status: number = 200): Response {
+	return new Response(
+		new ReadableStream({
+			start(stream) {
+				const abort = () => stream.error(new DOMException("The operation was aborted.", "AbortError"));
+				if (controller.signal.aborted) abort();
+				else controller.signal.addEventListener("abort", abort, { once: true });
+			},
+		}),
+		{ status, headers: { "Content-Type": "application/json" } },
+	);
+}
+
 function getUrl(input: unknown): string {
 	if (typeof input === "string") return input;
 	if (input instanceof URL) return input.toString();
@@ -19,9 +43,12 @@ function getUrl(input: unknown): string {
 	throw new Error(`Unsupported fetch input: ${String(input)}`);
 }
 
-function createInteraction(events: Array<Record<string, unknown>>): ProviderAuthInteraction {
+function createInteraction(
+	events: Array<Record<string, unknown>>,
+	signal: AbortSignal = new AbortController().signal,
+): ProviderAuthInteraction {
 	return {
-		signal: new AbortController().signal,
+		signal,
 		prompt: async () => {
 			throw new Error("Meta login should not prompt");
 		},
@@ -41,6 +68,43 @@ describe("Meta OAuth", () => {
 		await expect(metaOAuth.login(createInteraction([]))).rejects.toThrow(
 			/^Invalid Meta device authorization response(?!.*private)/,
 		);
+	});
+
+	it("propagates device authorization body-read failures", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => failingBodyResponse(new Error("connection reset"))),
+		);
+
+		await expect(metaOAuth.login(createInteraction([]))).rejects.toThrow("connection reset");
+	});
+
+	it("cancels when the device authorization response body is aborted", async () => {
+		const controller = new AbortController();
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => {
+				const response = abortableBodyResponse(controller);
+				controller.abort();
+				return response;
+			}),
+		);
+
+		await expect(metaOAuth.login(createInteraction([], controller.signal))).rejects.toThrow("Login cancelled");
+	});
+
+	it("propagates API key mint body-read failures instead of reporting a missing key", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => failingBodyResponse(new Error("connection reset"))),
+		);
+
+		await expect(
+			metaOAuth.refresh(
+				{ type: "oauth", refresh: "identity-token", access: "", expires: 1 },
+				new AbortController().signal,
+			),
+		).rejects.toThrow("connection reset");
 	});
 
 	it("logs in with the device flow and mints a Model API key", async () => {

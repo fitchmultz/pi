@@ -15,6 +15,7 @@
 
 import type { OAuthAuth, OAuthCredential, ProviderAuthInteraction } from "../types.ts";
 import { pollOAuthDeviceCodeFlow } from "./device-code.ts";
+import { readJsonResponse } from "./response-json.ts";
 import { trustedHttpUrl } from "./trusted-url.ts";
 
 // Muse Code CLI client id.
@@ -38,15 +39,6 @@ function requestSignal(signal: AbortSignal): AbortSignal {
 	return AbortSignal.any([AbortSignal.timeout(REQUEST_TIMEOUT_MS), signal]);
 }
 
-async function readJson(response: Response): Promise<Record<string, unknown> | null> {
-	try {
-		const json = await response.json();
-		return json && typeof json === "object" ? (json as Record<string, unknown>) : null;
-	} catch {
-		return null;
-	}
-}
-
 function positiveNumber(value: unknown): number | undefined {
 	return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
 }
@@ -61,7 +53,7 @@ async function startDeviceAuthorization(signal: AbortSignal): Promise<DeviceAuth
 		body: new URLSearchParams({ client_id: CLIENT_ID }).toString(),
 		signal: requestSignal(signal),
 	});
-	const json = await readJson(response);
+	const json = await readJsonResponse(response, signal);
 	if (!response.ok) {
 		throw new Error(`Meta device authorization failed with status ${response.status}`);
 	}
@@ -102,7 +94,7 @@ async function pollForIdentityToken(device: DeviceAuthorization, signal: AbortSi
 				}).toString(),
 				signal: requestSignal(signal),
 			});
-			const json = await readJson(response);
+			const json = await readJsonResponse(response, signal);
 			if (response.ok && typeof json?.access_token === "string" && json.access_token) {
 				return { status: "complete", value: json.access_token };
 			}
@@ -138,7 +130,7 @@ async function mintApiKey(identityToken: string, signal: AbortSignal): Promise<O
 		body: "{}",
 		signal: requestSignal(signal),
 	});
-	const json = await readJson(response);
+	const json = await readJsonResponse(response);
 	if (response.status === 401 || response.status === 403) {
 		// Identity token is not renewable (see file header); only a fresh device flow helps.
 		throw new Error(`Meta session expired (status ${response.status}). Run \`/login meta\` to sign in again.`);

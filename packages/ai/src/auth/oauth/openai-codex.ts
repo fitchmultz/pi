@@ -18,6 +18,7 @@ import type { LoginOptions, OAuthAuth, OAuthCredential, ProviderAuthInteraction 
 import { startOAuthCallbackServer, waitForCallbackOrManualInput } from "./callback-server.ts";
 import { pollOAuthDeviceCodeFlow } from "./device-code.ts";
 import { generatePKCE } from "./pkce.ts";
+import { readJsonResponse } from "./response-json.ts";
 
 const CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann";
 const AUTH_BASE_URL = "https://auth.openai.com";
@@ -119,13 +120,17 @@ async function fetchWithLoginCancellation(input: string, init: RequestInit): Pro
 	}
 }
 
-async function readTokenResponse(response: Response, operation: TokenOperation): Promise<OAuthToken> {
+async function readTokenResponse(
+	response: Response,
+	operation: TokenOperation,
+	loginSignal?: AbortSignal,
+): Promise<OAuthToken> {
 	if (!response.ok) {
 		await response.body?.cancel().catch(() => {});
 		throw new Error(`OpenAI Codex token ${operation} failed (${response.status})`);
 	}
 
-	const rawJson = await response.json().catch(() => null);
+	const rawJson = await readJsonResponse(response, loginSignal);
 	const json = rawJson as {
 		access_token?: string;
 		refresh_token?: string;
@@ -163,7 +168,7 @@ async function exchangeAuthorizationCode(
 		signal,
 	});
 
-	return readTokenResponse(response, "exchange");
+	return readTokenResponse(response, "exchange", signal);
 }
 
 async function refreshAccessToken(refreshToken: string, signal: AbortSignal): Promise<OAuthToken> {
@@ -204,7 +209,7 @@ async function startOpenAICodexDeviceAuth(signal: AbortSignal): Promise<DeviceAu
 		throw new Error(`OpenAI Codex device code request failed with status ${response.status}`);
 	}
 
-	const rawJson = await response.json().catch(() => null);
+	const rawJson = await readJsonResponse(response, signal);
 	const json = rawJson as {
 		device_auth_id?: string;
 		user_code?: string;
@@ -245,7 +250,7 @@ async function pollOpenAICodexDeviceAuth(device: DeviceAuthInfo, signal: AbortSi
 			});
 
 			if (response.ok) {
-				const rawJson = await response.json().catch(() => null);
+				const rawJson = await readJsonResponse(response, signal);
 				const json = rawJson as { authorization_code?: string; code_verifier?: string } | null;
 				if (!json?.authorization_code || !json.code_verifier) {
 					return {
@@ -264,7 +269,9 @@ async function pollOpenAICodexDeviceAuth(device: DeviceAuthInfo, signal: AbortSi
 				return { status: "pending" };
 			}
 
-			const json = (await response.json().catch(() => null)) as { error?: string | { code?: string } } | null;
+			const json = (await readJsonResponse(response, signal)) as {
+				error?: string | { code?: string };
+			} | null;
 			const error = json?.error;
 			const errorCode = typeof error === "object" ? error?.code : error;
 
