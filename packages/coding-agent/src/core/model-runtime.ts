@@ -1,6 +1,4 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { statSync } from "node:fs";
-import { stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
 	type AnyModel,
@@ -90,7 +88,6 @@ import {
 import { getAgentDir } from "../config.ts";
 import { operationSignal, raceWithAbortSignal } from "../utils/abort.ts";
 import { isOfflineModeEnabled } from "../utils/env-flags.ts";
-import { fileRevision, normalizePath } from "../utils/paths.ts";
 import { AuthStorage as DefaultAuthStorage } from "./auth-storage.ts";
 import { PI_GOOGLE_AI_ULTRA_CLIENT } from "./client-identity.ts";
 import { isSessionTransportFetch } from "./http-dispatcher.ts";
@@ -174,29 +171,6 @@ interface ModelRefresh {
 interface StartupRefresh {
 	provider: string;
 	ready: () => void;
-}
-
-interface InitialModelConfig {
-	config: ModelConfig;
-	revision: string | undefined;
-}
-
-function getModelConfigRevisionSync(modelsPath: string | undefined): string | undefined {
-	if (!modelsPath) return "none";
-	try {
-		return fileRevision(statSync(normalizePath(modelsPath), { bigint: true }));
-	} catch (error) {
-		return (error as NodeJS.ErrnoException).code === "ENOENT" ? "missing" : undefined;
-	}
-}
-
-async function getModelConfigRevision(modelsPath: string | undefined): Promise<string | undefined> {
-	if (!modelsPath) return "none";
-	try {
-		return fileRevision(await stat(normalizePath(modelsPath), { bigint: true }));
-	} catch (error) {
-		return (error as NodeJS.ErrnoException).code === "ENOENT" ? "missing" : undefined;
-	}
 }
 
 type ModelAvailability = Awaited<ReturnType<MutableModels["getAvailability"]>>;
@@ -444,8 +418,7 @@ export class ModelRuntime implements Models {
 		const credentials = new RuntimeCredentials(options.credentials ?? DefaultAuthStorage.create(options.authPath));
 		const modelsPath =
 			options.modelsPath === null ? undefined : (options.modelsPath ?? join(getAgentDir(), "models.json"));
-		const configRevision = getModelConfigRevisionSync(modelsPath);
-		const configPromise = ModelConfig.load(modelsPath);
+		const config = await ModelConfig.load(modelsPath);
 		const modelsStore =
 			options.modelsStore ??
 			(modelsPath
@@ -468,7 +441,6 @@ export class ModelRuntime implements Models {
 			}
 			return withRemoteCatalog(provider, options.catalogBaseUrl, builtinModelDataGeneratedAt);
 		});
-		const config = await configPromise;
 		const runtime = new ModelRuntime(
 			credentials,
 			config,
@@ -489,16 +461,10 @@ export class ModelRuntime implements Models {
 				: controller.signal
 			: options.signal;
 		try {
-			const initialConfig: InitialModelConfig = { config, revision: configRevision };
 			if (options.refreshOnCreate !== false && !refreshFromNetwork && options.startupProvider) {
-				await runtime.refreshForStartup(options.startupProvider, signal, initialConfig);
+				await runtime.refreshForStartup(options.startupProvider, signal);
 			} else if (options.refreshOnCreate !== false) {
-				await runtime.startRefresh(
-					{ allowNetwork: refreshFromNetwork, signal: runtime.withLifetime(signal) },
-					true,
-					undefined,
-					initialConfig,
-				);
+				await runtime.refresh({ allowNetwork: refreshFromNetwork, signal });
 			}
 		} finally {
 			if (timeout) clearTimeout(timeout);
@@ -1712,17 +1678,12 @@ export class ModelRuntime implements Models {
 	}
 
 	/** @internal Run the normal local refresh, but let the CLI select a known provider early. */
-	async refreshForStartup(provider: string, signal?: AbortSignal, initialConfig?: InitialModelConfig): Promise<void> {
+	async refreshForStartup(provider: string, signal?: AbortSignal): Promise<void> {
 		const ready = Promise.withResolvers<void>();
-		const refresh = this.startRefresh(
-			{ allowNetwork: false, signal: this.withLifetime(signal) },
-			true,
-			{
-				provider,
-				ready: ready.resolve,
-			},
-			initialConfig,
-		).finally(() => this.startupRefreshes.delete(refresh));
+		const refresh = this.startRefresh({ allowNetwork: false, signal: this.withLifetime(signal) }, true, {
+			provider,
+			ready: ready.resolve,
+		}).finally(() => this.startupRefreshes.delete(refresh));
 		this.startupRefreshes.add(refresh);
 		await Promise.race([ready.promise, refresh]);
 	}
@@ -1753,7 +1714,6 @@ export class ModelRuntime implements Models {
 		options: ModelsRefreshOptions,
 		tolerateAuthFailure: boolean,
 		startup?: StartupRefresh,
-		initialConfig?: InitialModelConfig,
 	): Promise<ModelsRefreshResult> {
 		if (options.signal?.aborted) return Promise.resolve({ aborted: true, errors: new Map() });
 		const refresh: ModelRefresh = { seq: ++this.refreshSeq, providers: new Map() };
@@ -1766,7 +1726,7 @@ export class ModelRuntime implements Models {
 		return (async () => {
 			let errors = new Map<string, Error>();
 			try {
-				const result = await this.runRefresh(options, refresh, tolerateAuthFailure, startup, initialConfig);
+				const result = await this.runRefresh(options, refresh, tolerateAuthFailure, startup);
 				errors = new Map(result.errors);
 				while (!options.signal?.aborted) {
 					const owners = new Map([...refresh.providers.keys()].map((id) => [id, this.providerRefreshes.get(id)!]));
@@ -1824,15 +1784,8 @@ export class ModelRuntime implements Models {
 		refresh: ModelRefresh,
 		tolerateAuthFailure: boolean,
 		startup?: StartupRefresh,
-		initialConfig?: InitialModelConfig,
 	): Promise<ModelsRefreshResult> {
-		const reuseInitial =
-			initialConfig?.revision !== undefined &&
-			(await raceWithAbortSignal(getModelConfigRevision(this.modelsPath), options.signal)) ===
-				initialConfig.revision;
-		const config = reuseInitial
-			? initialConfig.config
-			: await raceWithAbortSignal(ModelConfig.load(this.modelsPath), options.signal);
+		const config = await raceWithAbortSignal(ModelConfig.load(this.modelsPath), options.signal);
 		// Config is global; an older load must never replace an already published newer snapshot.
 		if (!options.signal?.aborted && refresh.seq > this.configRefreshSeq) {
 			this.configRefreshSeq = refresh.seq;

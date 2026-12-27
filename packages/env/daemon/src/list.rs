@@ -229,16 +229,16 @@ impl IgnoreStack {
         }
     }
 
-    fn is_ignored(&self, path: &Path, is_dir: bool) -> bool {
+    fn matched(&self, path: &Path, is_dir: bool) -> Match<()> {
         if self.git_depth == 0 {
-            return false;
+            return Match::None;
         }
         let mut exclude_match = Match::None;
         for layer in self.layers.iter().rev() {
             if let Some(gi) = &layer.git_ignore {
                 match gi.matched(path, is_dir) {
-                    Match::Ignore(_) => return true,
-                    Match::Whitelist(_) => return false,
+                    Match::Ignore(_) => return Match::Ignore(()),
+                    Match::Whitelist(_) => return Match::Whitelist(()),
                     Match::None => {}
                 }
             }
@@ -252,12 +252,13 @@ impl IgnoreStack {
             }
         }
         match exclude_match {
-            Match::Ignore(_) => true,
-            Match::Whitelist(_) => false,
-            Match::None => self
-                .global
-                .as_ref()
-                .is_some_and(|global| global.matched(path, is_dir).is_ignore()),
+            Match::Ignore(_) => Match::Ignore(()),
+            Match::Whitelist(_) => Match::Whitelist(()),
+            Match::None => match self.global.as_ref().map(|global| global.matched(path, is_dir)) {
+                Some(Match::Ignore(_)) => Match::Ignore(()),
+                Some(Match::Whitelist(_)) => Match::Whitelist(()),
+                Some(Match::None) | None => Match::None,
+            },
         }
     }
 }
@@ -448,16 +449,20 @@ impl WalkCtx<'_> {
                 continue;
             };
             let full = frame.dir.join(&name);
-            if !self.options.hidden && is_hidden(&name, &full) {
-                continue;
-            }
             let is_dir = kind == b'd';
-            if self
+            // Match ignore/whitelist rules before the hidden check so whitelisted dotfiles stay visible.
+            let ignore_match = self
                 .ignores
                 .as_ref()
-                .is_some_and(|ignores| ignores.is_ignored(&full, is_dir))
-            {
-                continue;
+                .map_or(Match::None, |ignores| ignores.matched(&full, is_dir));
+            match ignore_match {
+                Match::Ignore(_) => continue,
+                Match::Whitelist(_) => {}
+                Match::None => {
+                    if !self.options.hidden && is_hidden(&name, &full) {
+                        continue;
+                    }
+                }
             }
             let Some(rel) = relative(self.root, &full) else {
                 continue;
@@ -626,6 +631,30 @@ mod tests {
             ..options()
         });
         assert!(!entries.iter().any(|entry| entry.contains(".hidden")));
+    }
+
+    #[test]
+    fn keeps_whitelisted_hidden_entries_when_hidden_is_false() {
+        let tree = Tree::new(&[
+            "visible.txt",
+            ".hidden-dropped",
+            ".env.example",
+            ".github/ci.yml",
+            ".github/.secret",
+        ]);
+        tree.write(".git/HEAD", "ref: refs/heads/main\n");
+        tree.write(".gitignore", "!.env.example\n!.github/\n!.github/ci.yml\n");
+        let (entries, truncated) = tree.list(Options {
+            hidden: false,
+            ..options()
+        });
+        assert!(!truncated);
+        assert!(entries.contains(&"f visible.txt".to_string()));
+        assert!(entries.contains(&"f .env.example".to_string()));
+        assert!(entries.contains(&"d .github".to_string()));
+        assert!(entries.contains(&"f .github/ci.yml".to_string()));
+        assert!(!entries.contains(&"f .hidden-dropped".to_string()));
+        assert!(!entries.contains(&"f .github/.secret".to_string()));
     }
 
     #[test]
