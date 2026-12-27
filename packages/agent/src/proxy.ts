@@ -211,6 +211,11 @@ export function streamProxy(
 
 				for (const line of lines) {
 					processLine(line);
+					if (sawTerminalEvent) {
+						stream.end();
+						void reader.cancel().catch(() => {});
+						return;
+					}
 				}
 			}
 
