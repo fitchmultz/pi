@@ -23,6 +23,7 @@ describe("CodeHighlighter", () => {
 		const load = vi.spyOn(syntaxHighlight, "loadAllHighlightLanguages").mockResolvedValue();
 		const theme = getMarkdownTheme();
 		theme.highlightCode!("", "t", undefined, true);
+		theme.highlightCode!("select", "sql", undefined, true, false);
 		expect(load).not.toHaveBeenCalled();
 		const highlight = vi.spyOn(theme, "highlightCode");
 		let streaming = true;

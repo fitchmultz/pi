@@ -61,7 +61,13 @@ function getCliHighlightTheme(t: Theme): CliHighlightTheme {
 	return cachedCliHighlightTheme;
 }
 
-function highlightLines(code: string, lang?: string, previous?: readonly string[], provisional?: boolean): string[] {
+function highlightLines(
+	code: string,
+	lang?: string,
+	previous?: readonly string[],
+	provisional?: boolean,
+	openingLineComplete = true,
+): string[] {
 	const theme = getGlobalTheme();
 	if (!theme) return code.split("\n");
 	// Validate language before highlighting to avoid stderr spam from cli-highlight
@@ -72,7 +78,7 @@ function highlightLines(code: string, lang?: string, previous?: readonly string[
 	if (!validLang) {
 		// Load the extended highlight.js grammar pack lazily the first time an uncommon
 		// language is actually rendered, rather than stalling startup after initial paint.
-		if (lang && (!provisional || code) && /^[a-z0-9_+.#-]+$/i.test(lang)) {
+		if (lang && (!provisional || (openingLineComplete && code)) && /^[a-z0-9_+.#-]+$/i.test(lang)) {
 			void loadAllHighlightLanguages();
 		}
 		return code.split("\n").map((line) => theme.fg("mdCodeBlock", line));

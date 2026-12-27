@@ -828,7 +828,13 @@ export interface MarkdownTheme {
 	underline: (text: string) => string;
 	/** Highlighted lines of a code block. A Markdown component reuses the result for the same code until invalidate(). */
 	highlightCode?: {
-		(code: string, lang?: string, previous?: readonly string[], provisional?: boolean): string[];
+		(
+			code: string,
+			lang?: string,
+			previous?: readonly string[],
+			provisional?: boolean,
+			openingLineComplete?: boolean,
+		): string[];
 		/** ANSI for an empty streaming fence before there is code to highlight. */
 		emptyLine?: (lang?: string) => string;
 	};
@@ -1636,7 +1642,13 @@ export class Markdown implements Component {
 						highlighted =
 							provisional && token.text === "" && this.theme.highlightCode.emptyLine
 								? [this.theme.highlightCode.emptyLine(token.lang)]
-								: this.theme.highlightCode(token.text, token.lang, tail?.highlighted, provisional);
+								: this.theme.highlightCode(
+										token.text,
+										token.lang,
+										tail?.highlighted,
+										provisional,
+										!provisional || token.raw.includes("\n"),
+									);
 						this.blockHighlightedCode?.set(key, highlighted);
 					}
 					codeLines = highlighted;

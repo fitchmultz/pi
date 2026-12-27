@@ -130,7 +130,14 @@ export class Box implements Component {
 		const previous = !this.bgFn && cache?.width === width ? cache : undefined;
 		// Padding changes clear the cache. Key by line array so a growing sibling can move a whole
 		// block without repainting it. Keep row reuse inside the one block that's still streaming.
-		const padded = this.bgFn ? undefined : (previous?.padded ?? new WeakMap<readonly string[], string[]>());
+		const padded =
+			!this.bgFn && this.renderPaddedLine === Box.prototype.renderPaddedLine
+				? (previous?.padded ?? new WeakMap<readonly string[], string[]>())
+				: undefined;
+		// A subclass can distinguish identical rows at different positions. Preserve its original
+		// same-position reuse, including when siblings share the same array.
+		const positional = !padded && previous ? previous.childLines.joinLines() : undefined;
+		const contentStart = result.length;
 		const paint = (layout: ChildLines, prior?: ChildLines) => {
 			for (let i = 0; i < layout.entries.length; i++) {
 				const entry = layout.entries[i]!;
@@ -151,6 +158,10 @@ export class Box implements Component {
 				const start = result.length;
 				for (let row = 0; row < entry.lines.length; row++) {
 					const line = entry.lines[row]!;
+					if (positional && positional[result.length - contentStart] === line) {
+						result.push(previous!.lines[result.length]!);
+						continue;
+					}
 					result.push(
 						rows && oldLines[row] === line ? rows[row]! : this.renderPaddedLine(leftPad + line, width, used),
 					);

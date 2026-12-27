@@ -11,28 +11,44 @@ import { defaultMarkdownTheme as theme } from "./test-themes.ts";
 
 it("reuses padded child rows even when a streaming sibling moves them", () => {
 	const head = new Text("start", 0, 0);
-	const stable = new Text("stable\nrows", 0, 0);
+	let reads = 0;
+	const stable = ["stable", "rows"];
+	Object.defineProperty(stable, 0, {
+		get: () => {
+			reads++;
+			return "stable";
+		},
+	});
 	const nested = new Container();
-	nested.addChild(stable);
-	let paints = 0;
-	class CountingBox extends Box {
-		protected override renderPaddedLine(line: string, width: number, cells?: number): string {
-			if (/stable|rows/.test(line)) paints++;
-			return super.renderPaddedLine(line, width, cells);
-		}
-	}
-	const box = new CountingBox(1, 0);
+	nested.addChild({ render: () => stable, invalidate: () => {} });
+	const box = new Box(1, 0);
 	box.addChild(head);
 	box.addChild(nested);
 	const before = box.render(20);
+	reads = 0;
 	head.setText("first\nsecond");
 	const after = box.render(20);
 	assert.deepEqual(after.slice(2), before.slice(1));
-	assert.equal(paints, 2);
+	assert.equal(reads, 0);
 	box.setPaddingX(2);
 	assert.equal(box.render(20)[2], "  stable".padEnd(20));
 	assert.equal(box.render(14)[2], "  stable".padEnd(14));
-	assert.equal(paints, 6);
+	assert.equal(reads, 2);
+});
+
+it("paints each occurrence of shared child lines in a Box with custom row styling", () => {
+	class NumberedBox extends Box {
+		row = 0;
+		protected override renderPaddedLine(line: string): string {
+			return `${++this.row}: ${line}`;
+		}
+	}
+	const box = new NumberedBox(0, 0);
+	const repeated = ["same"];
+	const child = { render: () => repeated, invalidate: () => {} };
+	box.addChild(child);
+	box.addChild(child);
+	assert.deepEqual(box.render(12), ["1: same", "2: same"]);
 });
 
 describe("growing Markdown blocks", () => {
