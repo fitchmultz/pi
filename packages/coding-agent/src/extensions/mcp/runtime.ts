@@ -4,16 +4,20 @@
  * server is configured.
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
+import { hash } from "node:crypto";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import {
 	type AuthProvider,
 	type CallToolResult,
 	JSON_RPC_ERROR_CODES,
 	type ListResourcesResult,
 	type ListResourceTemplatesResult,
+	type ListToolsResult,
 	McpAuthRequiredError,
 	McpClient,
 	McpError,
@@ -41,6 +45,7 @@ import {
 import { VERSION } from "../../config.ts";
 import { resolveConfigValueOrThrow, resolveHeadersOrThrow } from "../../core/resolve-config-value.ts";
 import { sliceTail } from "../../core/tools/truncate.ts";
+import { raceWithAbortSignal } from "../../utils/abort.ts";
 import type { McpServerEntry } from "./config.ts";
 import type { McpServerLog } from "./log.ts";
 import { createMcpAuthProvider, type McpOAuthCredentialStore } from "./oauth.ts";
@@ -74,6 +79,30 @@ type ServerStatus =
 	| { state: "disconnected" | "failed"; error: string };
 
 type ServerState = ServerStatus["state"] | "closed";
+
+/** Never shared across connections, even for a public catalog. */
+interface ToolCatalog {
+	ttlMs?: number;
+	cacheScope?: ListToolsResult["cacheScope"];
+	fetchedAt: number;
+	authorization?: string;
+	invalidated: boolean;
+	refreshing?: Promise<void>;
+}
+
+function authorizationKey(token: string | undefined): string | undefined {
+	return token === undefined ? undefined : hash("sha256", token);
+}
+
+// Bind the credential actually used by the transport (including a 401 retry) to this listing.
+// A concurrent tool call can already be using a different credential when the response arrives.
+const listing = new AsyncLocalStorage<{ authorization?: string }>();
+
+class CatalogClient extends McpClient {
+	override listToolsWithMetadata(options?: McpRequestOptions): Promise<ListToolsResult> {
+		return listing.run({}, () => super.listToolsWithMetadata(options));
+	}
+}
 
 export type McpTransportFactory = (
 	entry: McpServerEntry,
@@ -165,6 +194,7 @@ export class McpServerConnection implements McpToolCaller, McpResourceServer {
 	challenge: OAuthChallenge | undefined;
 	private status: ServerStatus = { state: "connecting", error: undefined };
 	private client: McpClient | undefined;
+	private catalog: ToolCatalog | undefined;
 	private opening: Promise<McpClient> | undefined;
 	/** Closes started by `dropClient` that have not finished; `close()` waits for them. */
 	private readonly dropping = new Set<Promise<void>>();
@@ -360,6 +390,10 @@ export class McpServerConnection implements McpToolCaller, McpResourceServer {
 	private report(status: ServerStatus): void {
 		if (this.closed) return;
 		this.status = status;
+		if (status.state === "needs-auth" && this.catalog?.cacheScope === "private" && this.tools.length) {
+			this.tools = [];
+			this.onTools(this);
+		}
 		this.changed();
 	}
 
@@ -414,11 +448,23 @@ export class McpServerConnection implements McpToolCaller, McpResourceServer {
 
 	private async connectOnce(protocol: McpProtocolMode, connectTimeoutMs?: number): Promise<McpClient> {
 		const log = this.log;
-		const client = new McpClient({
+		const catalog: ToolCatalog = { fetchedAt: 0, invalidated: false };
+		const client = new CatalogClient({
 			name: "pi",
 			version: VERSION,
 			protocol,
 			requestTimeoutMs: this.timeoutMs,
+			getToolListAuthorization: () => listing.getStore()?.authorization,
+			onToolsListed: ({ tools, ttlMs, cacheScope }, fetchedAt) => {
+				Object.assign(catalog, { ttlMs, cacheScope, fetchedAt, authorization: listing.getStore()?.authorization });
+				// Initial publication waits for setup. Relists, including header retries, publish here.
+				if (this.client !== client || this.closed) return;
+				if (!isDeepStrictEqual(this.tools, tools)) {
+					this.tools = tools;
+					this.onTools(this);
+				}
+				this.report({ state: "connected", error: undefined });
+			},
 			...(connectTimeoutMs === undefined ? {} : { connectTimeoutMs: Math.min(connectTimeoutMs, this.timeoutMs) }),
 			roots: [{ uri: pathToFileURL(this.cwd).href, name: basename(this.cwd) }],
 			// Servers on the stateless revision send log messages only for requests that ask for them.
@@ -431,10 +477,24 @@ export class McpServerConnection implements McpToolCaller, McpResourceServer {
 		this.shutdown.signal.addEventListener("abort", closeClient, { once: true });
 		let transport: McpTransport | undefined;
 		try {
-			transport = this.createTransport(this.entry, this.cwd, this.authProvider);
+			const auth = this.authProvider;
+			transport = this.createTransport(
+				this.entry,
+				this.cwd,
+				auth && {
+					...auth,
+					token: async () => {
+						const token = await auth.token();
+						const request = listing.getStore();
+						if (request) request.authorization = authorizationKey(token);
+						return token;
+					},
+				},
+			);
 			await client.connect(transport);
 			client.onNotification("notifications/tools/list_changed", () => {
-				void this.refreshTools(client);
+				catalog.invalidated = true;
+				if (client === this.client) void this.refreshIfStale();
 			});
 			const stdio = transport instanceof StdioTransport ? transport : undefined;
 			client.onClose(() => this.handleClientClose(client, stdio));
@@ -443,12 +503,14 @@ export class McpServerConnection implements McpToolCaller, McpResourceServer {
 			if (this.closed) throw new Error("shut down while connecting");
 			if (client.connectionState !== "connected") throw new Error("connection closed during setup");
 			this.client = client;
+			this.catalog = catalog;
 			this.tools = tools;
 			this.hasResources = client.serverCapabilities?.resources !== undefined;
 			this.instructions = client.instructions?.trim() || undefined;
 			this.status = { state: "connected", error: undefined };
 			this.onTools(this);
 			this.changed();
+			if (catalog.invalidated) void this.refreshIfStale();
 			if (client.protocolVersion === STATELESS_PROTOCOL_VERSION && client.serverCapabilities?.tools?.listChanged) {
 				void this.watchToolChanges(client);
 			}
@@ -499,7 +561,10 @@ export class McpServerConnection implements McpToolCaller, McpResourceServer {
 					subscription.close();
 					return;
 				}
-				if (opened > 0) void this.refreshTools(client);
+				if (opened > 0 && current() && this.catalog) {
+					this.catalog.invalidated = true;
+					void this.refreshIfStale();
+				}
 				await subscription.closed;
 			} catch {
 				// A failed subscription is reopened below, like one that ended.
@@ -511,20 +576,55 @@ export class McpServerConnection implements McpToolCaller, McpResourceServer {
 		}
 	}
 
-	private async refreshTools(client: McpClient): Promise<void> {
+	/** Discovery joins an overlapping listing. Zero TTL never carries freshness to the next lookup. */
+	async refreshIfStale(): Promise<void> {
+		const { client, catalog } = this;
+		if (!client || !catalog || this.closed) return;
+		if (catalog.refreshing) return catalog.refreshing;
+		if (!catalog.invalidated && catalog.ttlMs === undefined && catalog.cacheScope !== "private") return;
+		catalog.refreshing = this.refreshTools(client, catalog).finally(() => {
+			catalog.refreshing = undefined;
+		});
+		await catalog.refreshing;
+	}
+
+	private async refreshTools(client: McpClient, catalog: ToolCatalog): Promise<void> {
+		this.pendingRequests++;
 		try {
-			const tools = await client.listTools();
-			if (this.client !== client || this.closed) return;
-			this.tools = tools;
-			this.onTools(this);
+			const signal = AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(Math.ceil(this.timeoutMs))]);
+			if (catalog.cacheScope === "private" && this.authProvider) {
+				const current = authorizationKey(await raceWithAbortSignal(this.authProvider.token(), signal));
+				if (this.client !== client || this.closed) return;
+				if (current !== catalog.authorization) {
+					catalog.invalidated = true;
+					this.tools = [];
+					this.onTools(this);
+				}
+			}
+			if (
+				!catalog.invalidated &&
+				(catalog.ttlMs === undefined || (catalog.ttlMs > 0 && Date.now() < catalog.fetchedAt + catalog.ttlMs))
+			)
+				return;
+			// A change arriving during pagination invalidates that pass, not the one after it.
+			do {
+				catalog.invalidated = false;
+				await client.listTools({ signal });
+			} while (catalog.invalidated && this.client === client && !this.closed && !signal.aborted);
 		} catch (error) {
 			// A dropped client's refresh failure must not overwrite its disconnect reason.
 			if (this.client === client) {
+				catalog.invalidated = true;
+				if (this.needsSignIn(error)) {
+					await this.dropClient(client);
+					if (!this.client) this.report({ state: "needs-auth" });
+					return;
+				}
 				this.report({ state: "connected", error: `Failed to refresh tools: ${errorMessage(error)}` });
 			}
-			return;
+		} finally {
+			this.pendingRequests--;
 		}
-		this.changed();
 	}
 
 	/** Waits for current, connecting and already-dropped clients to close, not calls on expired sessions. */

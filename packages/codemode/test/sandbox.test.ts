@@ -638,6 +638,30 @@ describe.each(Object.keys(BACKENDS))("%s backend", (name) => {
 			expect(without.ok ? "" : without.error.message).toContain("tools.mcp__docs__search does not exist.");
 		});
 
+		it("preserves function methods on pending tools and tool names on pending namespaces", async () => {
+			const result = await createSandbox().execute(
+				`return [
+					await tools.mcp.docs.search.call(null, { q: 1 }),
+					await tools.mcp.docs.search.apply(null, [{ q: 2 }]),
+					await tools.mcp.docs.search.bind(null)({ q: 3 }),
+					await tools.mcp.docs.apply({}),
+				];`,
+				{
+					pendingNamespaces: ["mcp__docs"],
+					executePending: async (name, args) => ({ name, args }),
+				},
+			);
+			expect(result).toMatchObject({
+				ok: true,
+				value: [
+					{ name: "mcp__docs__search", args: { q: 1 } },
+					{ name: "mcp__docs__search", args: { q: 2 } },
+					{ name: "mcp__docs__search", args: { q: 3 } },
+					{ name: "mcp__docs__apply", args: {} },
+				],
+			});
+		});
+
 		it("matches a namespace's members in any spelling once its tools are there", async () => {
 			const sandbox = createSandbox([{ name: "mcp__docs__search", execute: () => "found" }]);
 			const result = await sandbox.execute("return [await tools.MCP.Docs.Search(), await tools.mcp.DOCS.search()];");

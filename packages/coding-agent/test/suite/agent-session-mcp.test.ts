@@ -1,7 +1,12 @@
 import { readFileSync, rmSync } from "node:fs";
 import { fauxAssistantMessage, fauxToolCall, getCurrentTools, type TranscriptContext } from "@earendil-works/pi-ai";
 import type { SystemMessage, ToolResultMessage } from "@earendil-works/pi-ai/compat";
-import { createMcpToolName, type JsonRpcRequest, LATEST_PROTOCOL_VERSION } from "@earendil-works/pi-mcp";
+import {
+	createMcpToolName,
+	type JsonRpcRequest,
+	LATEST_PROTOCOL_VERSION,
+	STATELESS_PROTOCOL_VERSION,
+} from "@earendil-works/pi-mcp";
 import { createInMemoryTransportPair } from "@earendil-works/pi-mcp/testing";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -55,6 +60,8 @@ function createFakeServer(
 	calls: string[],
 	options: {
 		listTools?: () => unknown[];
+		ttlMs?: number;
+		headerMismatch?: boolean;
 		resources?: boolean;
 		instructions?: string;
 		initializeDelayMs?: number;
@@ -64,6 +71,13 @@ function createFakeServer(
 	const pair = createInMemoryTransportPair();
 	const respond = (request: JsonRpcRequest): unknown => {
 		switch (request.method) {
+			case "server/discover":
+				return {
+					supportedVersions: [STATELESS_PROTOCOL_VERSION],
+					capabilities: { tools: {} },
+					resultType: "complete",
+					_meta: { "io.modelcontextprotocol/serverInfo": { name: "docs", version: "1.0.0" } },
+				};
 			case "initialize":
 				return {
 					protocolVersion: LATEST_PROTOCOL_VERSION,
@@ -72,7 +86,9 @@ function createFakeServer(
 					...(instructions ? { instructions } : {}),
 				};
 			case "tools/list":
-				return { tools: listTools() };
+				return options.ttlMs === undefined
+					? { tools: listTools() }
+					: { tools: listTools(), resultType: "complete", ttlMs: options.ttlMs, cacheScope: "private" };
 			case "resources/list":
 				return {
 					resources: [
@@ -111,6 +127,11 @@ function createFakeServer(
 	pair.server.onMessage((message) => {
 		if (!("id" in message) || !("method" in message)) return;
 		const request = message as JsonRpcRequest;
+		if (request.method === "tools/call" && options.headerMismatch) {
+			options.headerMismatch = false;
+			void pair.server.send({ jsonrpc: "2.0", id: request.id, error: { code: -32020, message: "Header mismatch" } });
+			return;
+		}
 		const send = () => void pair.server.send({ jsonrpc: "2.0", id: request.id, result: respond(request) });
 		if (request.method !== "initialize" || initializeDelayMs === 0) queueMicrotask(send);
 		else if (Number.isFinite(initializeDelayMs)) setTimeout(send, initializeDelayMs);
@@ -138,6 +159,8 @@ describe("AgentSession MCP integration", () => {
 			sessionManager?: SessionManager;
 			/** Whether to wait for `mcp__docs__search` to register. Default: true. */
 			waitForTools?: boolean;
+			ttlMs?: number;
+			headerMismatch?: boolean;
 			extensionFactories?: ExtensionFactory[];
 			toolExposure?: Record<string, McpExposure>;
 			resources?: boolean;
@@ -154,6 +177,8 @@ describe("AgentSession MCP integration", () => {
 			excludedToolNames,
 			sessionManager,
 			waitForTools = true,
+			ttlMs,
+			headerMismatch,
 			extensionFactories = [],
 			toolExposure,
 			resources,
@@ -169,6 +194,7 @@ describe("AgentSession MCP integration", () => {
 			name: "docs",
 			config: {
 				url: "http://unused.invalid",
+				...(ttlMs === undefined ? {} : { protocol: STATELESS_PROTOCOL_VERSION }),
 				exposure,
 				...(toolExposure ? { toolExposure } : {}),
 				...(description ? { description } : {}),
@@ -190,7 +216,7 @@ describe("AgentSession MCP integration", () => {
 				createMcpExtension({
 					loadConfig: () => ({ servers: [entry], errors: [], ...configOptions }),
 					createTransport: () => {
-						const pair = createFakeServer(calls, { listTools, resources, instructions });
+						const pair = createFakeServer(calls, { listTools, resources, instructions, ttlMs, headerMismatch });
 						servers.push(pair.server);
 						void pair.server.start();
 						return pair.client;
@@ -701,6 +727,140 @@ describe("AgentSession MCP integration", () => {
 			expect(reachable()).toContain("mcp__docs__fail");
 		},
 	);
+
+	it("refreshes only named servers and lets broad discovery finish when a connected server stalls", async () => {
+		const servers: McpServerEntry[] = ["docs", "other"].map((name) => ({
+			name,
+			config: { url: "http://unused.invalid", protocol: STATELESS_PROTOCOL_VERSION },
+			source: "test",
+		}));
+		const counts = new Map<string, number>();
+		const harness = await createHarness({
+			initialActiveToolNames: ["read"],
+			extensionFactories: [
+				createCodemodeExtension(),
+				createMcpExtension({
+					loadConfig: () => ({ servers, errors: [] }),
+					createTransport: ({ name }) => {
+						const pair = createFakeServer([], { ttlMs: 0 });
+						const send = pair.client.send.bind(pair.client);
+						pair.client.send = async (message) => {
+							if ("method" in message && message.method === "tools/list") {
+								const count = (counts.get(name) ?? 0) + 1;
+								counts.set(name, count);
+								if (name === "other" && count > 1) return;
+							}
+							return send(message);
+						};
+						void pair.server.start();
+						return pair.client;
+					},
+				}),
+			],
+		});
+		harnesses.push(harness);
+		await harness.session.bindExtensions({ uiContext: createTestUiContext() });
+		await vi.waitFor(() => expect(harness.session.getCallableToolNames()).toContain("mcp__other__search"));
+		const run = async (code: string) => {
+			harness.setResponses([
+				fauxAssistantMessage([fauxToolCall("codemode", { code })], { stopReason: "toolUse" }),
+				fauxAssistantMessage("done"),
+			]);
+			await harness.session.prompt("go");
+			const result = toolResult(harness, "codemode");
+			expect(result.isError, getMessageText(result)).toBe(false);
+		};
+		await run(`// @options: {"timeout_ms":1000}
+			await api("read");
+			await api("mcp__docs__search");
+			await describeTool("mcp__docs__search");
+			await describeNamespace("docs");
+			await api({ query: "search", namespace: "docs" });
+			await tools.tool_search({ query: "search", namespace: "mcp__docs" });`);
+		expect(Object.fromEntries(counts)).toEqual({ docs: 6, other: 1 });
+		// A required query term can also match tools on other servers. Only an explicit namespace scopes the search.
+		await run('// @options: {"timeout_ms":1000}\nreturn await tools.tool_search({ query: "+docs search" });');
+		expect(Object.fromEntries(counts)).toEqual({ docs: 7, other: 2 });
+	});
+
+	it("aborts a tool search without waiting for a stalled catalog refresh", async () => {
+		const { harness, servers } = await setup("deferred", undefined, { ttlMs: 0 });
+		const started = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const send = servers[0].send.bind(servers[0]);
+		vi.spyOn(servers[0], "send").mockImplementationOnce(async (message) => {
+			started.resolve();
+			await release.promise;
+			await send(message);
+		});
+		harness.setResponses([
+			fauxAssistantMessage([fauxToolCall("tool_search", { query: "docs" })], { stopReason: "toolUse" }),
+			fauxAssistantMessage("done"),
+		]);
+		const prompt = harness.session.prompt("go");
+		await started.promise;
+		const aborted = harness.session.abort();
+		try {
+			const winner = await Promise.race([
+				aborted.then(() => "aborted"),
+				new Promise<string>((resolve) => setImmediate(() => resolve("still waiting"))),
+			]);
+			expect(winner).toBe("aborted");
+		} finally {
+			release.resolve();
+			await Promise.allSettled([prompt, aborted]);
+		}
+	});
+
+	it("revalidates a zero-TTL server on each discovery in one script without notifications", async () => {
+		let lists = 0;
+		const { harness } = await setup("codemode", () => [{ ...SERVER_TOOLS[0], description: `Search V${++lists}` }], {
+			ttlMs: 0,
+		});
+		const code = `
+			const first = await api("mcp__docs__search");
+			const [next] = await tools.tool_search({ query: "search" });
+			return [first, next.description];`;
+		harness.setResponses([
+			fauxAssistantMessage([fauxToolCall("codemode", { code })], { stopReason: "toolUse" }),
+			fauxAssistantMessage("done"),
+		]);
+		await harness.session.prompt("go");
+		const result = toolResult(harness, "codemode");
+		expect(result.isError, getMessageText(result)).toBe(false);
+		expect(JSON.parse((result.content[1] as { text: string }).text)).toEqual([
+			expect.stringContaining("Search V2"),
+			expect.stringContaining("Search V3"),
+		]);
+		expect(lists).toBe(3);
+		expect(harness.session.getAllTools().find((tool) => tool.name === "mcp__docs__search")?.description).toContain(
+			"Search V3",
+		);
+	});
+
+	it("publishes a header-mismatch relist to the running script before the TTL expires", async () => {
+		let lists = 0;
+		const { harness } = await setup("codemode", () => [{ ...SERVER_TOOLS[0], description: `Search V${++lists}` }], {
+			ttlMs: 60_000,
+			headerMismatch: true,
+		});
+		const code = `
+			const first = await api("mcp__docs__search");
+			await tools.mcp__docs__search({ query: "example" });
+			return [first, await api("mcp__docs__search")];`;
+		harness.setResponses([
+			fauxAssistantMessage([fauxToolCall("codemode", { code })], { stopReason: "toolUse" }),
+			fauxAssistantMessage("done"),
+		]);
+		await harness.session.prompt("go");
+		const result = toolResult(harness, "codemode");
+		expect(result.isError, getMessageText(result)).toBe(false);
+		expect(JSON.parse((result.content[1] as { text: string }).text)).toEqual([
+			expect.stringContaining("Search V1"),
+			expect.stringContaining("Search V2"),
+		]);
+		expect(lists).toBe(2);
+	});
 
 	it("lists and reads resources with Codex's resource tools", async () => {
 		const { harness, calls } = await setup("direct", undefined, { resources: true });

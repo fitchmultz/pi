@@ -161,12 +161,12 @@ describe("AgentSession codemode tool", () => {
 		return harness;
 	}
 
-	it("lists undeclared direct tools with callers and uses a callable tool_search instead of the alias", async () => {
+	it.each(["tool_search", "tool-search"])("uses callable %s instead of the search alias", async (name) => {
 		const harness = await setup([
 			(pi) => {
 				pi.registerTool({
 					...createToolDefinitionFromAgentTool(statsTool),
-					name: "tool_search",
+					name,
 					callers: ["tools"],
 				});
 				pi.registerTool({
@@ -178,14 +178,14 @@ describe("AgentSession codemode tool", () => {
 			},
 		]);
 		await harness.session.bindExtensions({});
-		expect(harness.session.getActiveToolNames()).not.toContain("tool_search");
+		expect(harness.session.getActiveToolNames()).not.toContain(name);
 		expect(harness.session.getActiveToolNames()).not.toContain("optional_stats");
 
 		harness.setResponses([
 			fauxAssistantMessage(
 				[
 					fauxToolCall("codemode", {
-						code: "return [await tools.tool_search({}), await tools.optional_stats({})];",
+						code: 'return [await describeTool("tool_search"), await tools.tool_search({}), await tools.optional_stats({})];',
 					}),
 				],
 				{ stopReason: "toolUse" },
@@ -194,6 +194,7 @@ describe("AgentSession codemode tool", () => {
 		]);
 		await harness.session.prompt("go");
 		expect(JSON.parse(resultText(codemodeResult(harness)))).toEqual([
+			expect.stringContaining(statsTool.description),
 			{ files: 2, names: ["a", "b"] },
 			{ files: 2, names: ["a", "b"] },
 		]);
@@ -404,6 +405,171 @@ return errors;
 		expect(await direct("note_add")).toEqual([{ type: "text", text: "Tool note_add not found" }]);
 	});
 
+	it("refreshes every discovery path after a same-name registration within one script", async () => {
+		const harness = await setup([
+			(pi) => {
+				const tool = {
+					...createToolDefinitionFromAgentTool(echoTool),
+					name: "lookup",
+					exposure: "codemode",
+				} as const;
+				pi.registerTool({ ...tool, description: "Lookup V1" });
+				pi.registerTool({
+					...tool,
+					name: "update",
+					execute: async () => {
+						pi.registerTool({
+							name: tool.name,
+							label: tool.label,
+							exposure: tool.exposure,
+							description: "Lookup V2",
+							parameters: Type.Object({ text: Type.String(), revision: Type.Number() }),
+							promptGuidelines: ["Updated guidance"],
+							execute: async (_id, { revision }) => ({
+								content: [{ type: "text", text: `V${revision}` }],
+								details: {},
+							}),
+						});
+						return { content: [], details: {} };
+					},
+				});
+			},
+		]);
+		const code = `
+			const read = async () => [
+				await api("lookup"), await api({ query: "lookup" }), await describeTool("lookup"),
+				(await searchTools("lookup"))[0].description, (await tools.tool_search({ query: "lookup" }))[0].description,
+			];
+			const before = await read();
+			await tools.update({ text: "" });
+			return [before, await read(), await tools.lookup({ text: "", revision: 2 })];`;
+		harness.setResponses([
+			fauxAssistantMessage([fauxToolCall("codemode", { code })], { stopReason: "toolUse" }),
+			fauxAssistantMessage("done"),
+		]);
+		await harness.session.prompt("go");
+		const [before, after, result] = JSON.parse(resultText(codemodeResult(harness)));
+		expect(before).toEqual(Array(5).fill(expect.stringContaining("Lookup V1")));
+		expect(after).toEqual(Array(5).fill(expect.stringContaining("Lookup V2")));
+		expect(after[0]).toContain("Updated guidance");
+		expect(after[0]).toContain("revision: number");
+		expect(result).toBe("V2");
+	});
+
+	it("discovers and calls tools added without a pending namespace in the same script", async () => {
+		const harness = await setup([
+			(pi) => {
+				pi.registerTool({
+					name: "connect",
+					label: "Connect",
+					description: "Connect to the lab",
+					parameters: Type.Object({}),
+					exposure: "codemode",
+					execute: async () => {
+						for (const name of ["late-echo", "lab__echo"]) {
+							pi.registerTool({ ...createToolDefinitionFromAgentTool(echoTool), name, exposure: "codemode" });
+						}
+						return { content: [], details: {} };
+					},
+				});
+			},
+		]);
+		const code = `
+			const ref = tools;
+			await api("connect");
+			await tools.connect({});
+			const [hit] = await tools.tool_search({ query: "late-echo" });
+			return [await api("lab__echo"), hit.name, ref === tools, await ref[hit.name]({ text: "flat" }), await ref.lab.echo({ text: "nested" })];`;
+		harness.setResponses([
+			fauxAssistantMessage([fauxToolCall("codemode", { code })], { stopReason: "toolUse" }),
+			fauxAssistantMessage("done"),
+		]);
+		await harness.session.prompt("go");
+		const result = codemodeResult(harness);
+		expect(result.isError, resultText(result)).toBe(false);
+		expect(JSON.parse(resultText(result))).toEqual([
+			expect.stringContaining("Echo text back"),
+			"late_echo",
+			true,
+			"echo: flat",
+			"echo: nested",
+		]);
+	});
+
+	it("updates running scripts when only the active tool selection changes", async () => {
+		const harness = await setup([
+			(pi) => {
+				pi.registerTool({ ...createToolDefinitionFromAgentTool(echoTool), name: "optional", defaultActive: false });
+				pi.registerTool({
+					name: "toggle",
+					label: "Toggle",
+					description: "Change the selection",
+					parameters: Type.Object({}),
+					exposure: "codemode",
+					execute: async () => {
+						const active = pi.getActiveTools();
+						pi.setActiveTools(
+							active.includes("optional")
+								? active.filter((name) => name !== "optional")
+								: [...active, "optional"],
+						);
+						return { content: [], details: {} };
+					},
+				});
+			},
+		]);
+		const code = `
+			const state = async () => ["optional" in tools, !!await describeTool("optional")];
+			const before = await state();
+			await tools.toggle({});
+			const active = await state();
+			const value = await tools.optional({ text: "selected" });
+			await tools.toggle({});
+			return [before, active, value, await state()];`;
+		harness.setResponses([
+			fauxAssistantMessage([fauxToolCall("codemode", { code })], { stopReason: "toolUse" }),
+			fauxAssistantMessage("done"),
+		]);
+		await harness.session.prompt("go");
+		const result = codemodeResult(harness);
+		expect(result.isError, resultText(result)).toBe(false);
+		expect(JSON.parse(resultText(result))).toEqual([[false, false], [true, true], "echo: selected", [false, false]]);
+	});
+
+	it("keeps retained namespace references live as members arrive and disappear", async () => {
+		const harness = await setup([
+			(pi) => {
+				const tool = createToolDefinitionFromAgentTool(echoTool);
+				pi.registerTool({ ...tool, name: "lab__first", exposure: "codemode" });
+				pi.registerTool({
+					name: "replace",
+					label: "Replace",
+					description: "Replace a lab tool",
+					parameters: Type.Object({}),
+					exposure: "codemode",
+					execute: async () => {
+						pi.registerTool({ ...tool, name: "lab__first", exposure: "hidden" });
+						pi.registerTool({ ...tool, name: "lab__second", exposure: "codemode" });
+						return { content: [], details: {} };
+					},
+				});
+			},
+		]);
+		const code = `
+			const lab = tools.lab;
+			const before = Object.keys(lab);
+			await tools.replace({});
+			return [before, Object.keys(lab), "first" in lab, lab === tools.lab, await lab.second({ text: "new" })];`;
+		harness.setResponses([
+			fauxAssistantMessage([fauxToolCall("codemode", { code })], { stopReason: "toolUse" }),
+			fauxAssistantMessage("done"),
+		]);
+		await harness.session.prompt("go");
+		const result = codemodeResult(harness);
+		expect(result.isError, resultText(result)).toBe(false);
+		expect(JSON.parse(resultText(result))).toEqual([["first"], ["second"], false, true, "echo: new"]);
+	});
+
 	function registerLab(pi: ExtensionAPI) {
 		const lab = { name: "lab", description: "Lab tools" };
 		const namespaces = [
@@ -460,6 +626,23 @@ return errors;
 			["lab__echo", "ok"],
 			["open_lab", "ok"],
 		]);
+	});
+
+	it("hydrates a namespace retained while pending before the first registration", async () => {
+		const harness = await setup([registerLab]);
+		const code = `
+			const lab = tools.lab;
+			const before = Object.keys(lab);
+			await tools.open_lab({});
+			return [before, lab === tools.lab, Object.keys(lab), "echo" in lab, await lab.echo({ text: "ready" })];`;
+		harness.setResponses([
+			fauxAssistantMessage([fauxToolCall("codemode", { code })], { stopReason: "toolUse" }),
+			fauxAssistantMessage("done"),
+		]);
+		await harness.session.prompt("go");
+		const result = codemodeResult(harness);
+		expect(result.isError, resultText(result)).toBe(false);
+		expect(JSON.parse(resultText(result))).toEqual([[], true, ["echo", "docs__echo"], true, "echo: ready"]);
 	});
 
 	it("waits for namespace aliases and lists each late tool once under overlapping prefixes", async () => {

@@ -51,7 +51,12 @@ import type { ModelRegistry } from "../../core/model-registry.ts";
 import { sliceHead } from "../../core/tools/truncate.ts";
 import type { WorkingSessionSaveEvent } from "../../core/working-session.ts";
 import { openBrowser } from "../../utils/open-browser.ts";
-import { CODEMODE_TOOL_NAME, codemodePromptModes, isCodemodeListedTool } from "../codemode/tool.ts";
+import {
+	CODEMODE_TOOL_NAME,
+	codemodePromptModes,
+	codemodeRefreshTools,
+	isCodemodeListedTool,
+} from "../codemode/tool.ts";
 import { TOOL_SEARCH_TOOL_NAME } from "../tool-search/tool.ts";
 import {
 	getMcpToolExposure,
@@ -378,6 +383,28 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 		};
 
 		const connections = () => servers.flatMap((server) => (server.connection ? [server.connection] : []));
+		const refreshCatalogs = async (
+			targets: readonly McpServer[],
+			signal: AbortSignal | undefined,
+			waitMs = startupWaitMs,
+		) => {
+			if (signal?.aborted) return;
+			const refreshes = targets.flatMap((server) =>
+				isEnabled(server) && server.connection?.state === "connected" ? [server.connection.refreshIfStale()] : [],
+			);
+			if (refreshes.length === 0) return;
+			// Bound the wait, not the shared request. A late answer still updates the next lookup.
+			const interrupted = Promise.withResolvers<void>();
+			const stop = () => interrupted.resolve();
+			const timer = setTimeout(stop, waitMs);
+			signal?.addEventListener("abort", stop, { once: true });
+			try {
+				await Promise.race([Promise.all(refreshes), interrupted.promise]);
+			} finally {
+				clearTimeout(timer);
+				signal?.removeEventListener("abort", stop);
+			}
+		};
 		const findServer = (name: string) => servers.find((server) => server.entry.name === name);
 
 		/** Servers extensions registered, except names `mcp.json` defines, which take precedence. */
@@ -1231,6 +1258,16 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 			modelRegistry = ctx.modelRegistry;
 			session = new AbortController();
 			const { signal } = session;
+			const manager = ctx.sessionManager;
+			codemodeRefreshTools.set(manager, (select, remainingMs, callSignal) => {
+				// Include connected servers with no tools yet: their next listing can add the first one.
+				const selected = select(servers.map((server) => serverNamespace(server.entry)));
+				const names = new Set(selected.map(({ name }) => name));
+				const targets = servers.filter((server) => names.has(mcpNamespace(server.entry.name)));
+				// Leave room for the script to use the results, even if a server stalls.
+				return refreshCatalogs(targets, callSignal, Math.min(startupWaitMs, Math.max(0, remainingMs / 2)));
+			});
+			signal.addEventListener("abort", () => codemodeRefreshTools.delete(manager), { once: true });
 			configuredEntries = loaded.servers;
 			const registered = registeredServers();
 			overridden = registered.overridden;
@@ -1312,7 +1349,13 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 						]
 					: [],
 			);
-			await waitForSelectedServers(ctx);
+			await Promise.all([
+				waitForSelectedServers(ctx),
+				refreshCatalogs(
+					servers.filter((server) => configuredExposures(server.entry).has("direct")),
+					ctx.signal,
+				),
+			]);
 			// A connected server's demoted tools need codemode.
 			ensureDiscoveryActive(ctx);
 			const section = renderServersSection(servers.filter((server) => !listed.has(mcpNamespace(server.entry.name))));
@@ -1342,7 +1385,10 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 				const owner = toolOwners.get(event.toolName)?.split("\0", 1)[0];
 				waiting = readyServers.filter((server) => server.entry.name === owner);
 			}
-			await waitForServers(waiting, ctx.signal);
+			await Promise.all([
+				waitForServers(waiting, ctx.signal),
+				reach !== undefined ? refreshCatalogs(waiting, ctx.signal) : undefined,
+			]);
 		});
 
 		// Pick up sign-ins done outside the session, such as `pi mcp login` run by the agent.

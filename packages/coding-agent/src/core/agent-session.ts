@@ -754,6 +754,7 @@ export class AgentSession {
 
 	// Tool registry for extension getTools/setTools
 	private _toolRegistry: Map<string, AgentTool> = new Map();
+	private toolRegistryVersion = 0;
 	private readonly _persistentClock = createPersistentClock(this);
 	private _openAIRequest?: { model: Model<Api>; signIn: boolean };
 	/** Created on the first `ctx.executeTool()` call or background run. */
@@ -3243,7 +3244,14 @@ export class AgentSession {
 
 	private _setActiveTools(toolNames: string[]): void {
 		this._toolLoadoutDirty = false;
+		const previous = this.agent.state.tools;
 		const selectedTools = this._applyToolLoadout(toolNames, this._runSystemPromptOptions);
+		if (
+			previous.length !== selectedTools.length ||
+			previous.some((tool, index) => tool.name !== selectedTools[index])
+		) {
+			this.toolRegistryVersion++;
+		}
 		for (const name of this._pendingToolNames) {
 			if (!this._isToolUnavailable(name)) this._pendingToolNames.delete(name);
 		}
@@ -6077,6 +6085,7 @@ export class AgentSession {
 				},
 				getActiveTools: () => this.getActiveToolNames(),
 				getAllTools: () => this.getAllTools(),
+				getToolRegistryVersion: () => this.toolRegistryVersion,
 				getSettings: () => this.settingsManager.getSettings(),
 				setActiveTools: (toolNames) => this._setActiveToolsFromExtension(toolNames),
 				refreshTools: (registeredToolName?: string) =>
@@ -6189,6 +6198,7 @@ export class AgentSession {
 
 	/** Rebuild `_toolDefinitions`, prompt metadata, and `_toolRegistry` from current registrations and filters. */
 	private _syncToolRegistry(): AgentTool[] {
+		this.toolRegistryVersion++;
 		this._toolDefinitions = new Map();
 		this._nonDeclarableMcpTools = new Set();
 		this._modelExcludedDeclarations = new Set();
@@ -6252,6 +6262,7 @@ export class AgentSession {
 		if (!entry) return false;
 
 		this._applyRegisteredTool(entry);
+		this.toolRegistryVersion++;
 		return true;
 	}
 

@@ -23,7 +23,7 @@
  * with a successful "done".
  *
  * Evaluates to a function `(bridge, toolsJson, globalsJson, storeJson, pendingJson, nonCallableJson, prepareImageFields) => { settle, run, stalled }`.
- * `settle(id, ok, payload, propertiesJson, display)` settles call `id`. A successful call keeps `display` for
+ * `settle(id, ok, payload, propertiesJson, display, updatedTools)` settles call `id`. A successful call keeps `display` for
  * `show()`; a rejection's `Error` gets the own properties of `propertiesJson` except `name`, `message`, and `stack`.
  * `toolsJson` lists `{ name, jsName, description }`: `tools[jsName]` and `tools[name]` call the
  * tool, and `ALL_TOOLS` lists `{ name: jsName, description }`. `tools.a__b.c` and `tools.a.b.c` also call
@@ -172,6 +172,7 @@ const LOCKDOWN_BODY = `
 		}
 	})();`;
 
+// QuickJS retains function source. Omit indentation and comments to fit the 512 KiB heap, preserving line numbers.
 const PRELUDE_BODY = `
 	const stringify = JSON.stringify;
 	const parse = JSON.parse;
@@ -264,25 +265,11 @@ const PRELUDE_BODY = `
 		};
 	}
 
-	const tools = Object.create(null);
-	const allTools = [];
-	for (const { name, jsName, description } of parse(toolsJson)) {
-		const fn = caller("call", name);
-		// The host resolves script keys across the whole callable set before sending them.
-		if (!(jsName in tools)) {
-			tools[jsName] = fn;
-			allTools.push(Object.freeze({ name: jsName, description }));
-		}
-		if (!(name in tools)) tools[name] = fn;
-	}
-	Object.freeze(tools);
-	Object.freeze(allTools);
-
 	const nonCallableTools = Object.create(null);
 	for (const { name, jsName, reason } of parse(nonCallableJson)) {
 		const info = { name, reason };
 		for (const key of [jsName, name]) {
-			if (!Object.hasOwn(tools, key) && !Object.hasOwn(nonCallableTools, key)) {
+			if (!Object.hasOwn(nonCallableTools, key)) {
 				Object.defineProperty(nonCallableTools, key, { value: info });
 			}
 		}
@@ -294,11 +281,15 @@ const PRELUDE_BODY = `
 	// \`in\` checks still work. \`comparable\` is pi-codemode's \`comparableName\`.
 	const comparable = (name) => name.toLowerCase().replace(/[^a-z0-9]/g, "");
 	const member = (label, key) => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(key) ? label + "." + key : label + "[" + stringify(key) + "]";
-	function guard(target, label, names, hint, fallback, apply, nonCallable) {
+	// Only the host can change the live table. A script cannot seal it and prevent a later update.
+	const deny = () => false;
+	const readOnly = { set: deny, defineProperty: deny, deleteProperty: deny, setPrototypeOf: deny, preventExtensions: deny };
+	function guard(target, label, names, hint, fallback, apply, nonCallable, pendingTool) {
 		return new Proxy(target, {
+			...(target === tools || apply ? readOnly : {}),
 			apply,
 			get(object, property, receiver) {
-				if (typeof property !== "string" || Object.hasOwn(object, property)) {
+				if (typeof property !== "string" || Object.hasOwn(object, property) || (pendingTool && !names.length && property in object)) {
 					return Reflect.get(object, property, receiver);
 				}
 				// Only an exact unavailable name wins here; a near match must not shadow a callable member.
@@ -329,22 +320,46 @@ const PRELUDE_BODY = `
 	}
 	// A host with \`api()\` (pi-codemode's discovery) is pointed at it; it answers a namespace or a search alike.
 	const hasApi = parse(globalsJson).some((global) => global.name === "api");
-	const toolNames = allTools.map((tool) => tool.name);
 	const toolsHint = (prefix) => (property) =>
 		hasApi ? 'await api("' + prefix + property + '") shows the APIs it may mean.' : "ALL_TOOLS lists every tool.";
 
 	// Models often write a namespace as a member: tools.a__b.c (or tools.a.b.c) calls tools.a__b__c. A namespace is a
-	// frozen function holding the tools below it, never listed in tools; calling it, as models also do, says what to call.
+	// read-only function holding the tools below it, never listed in tools; calling it, as models also do, says what to call.
 	// Names compare by their \`__\`-separated segments, each but for case and punctuation: \`tools.MCP.Docs.search\` is
 	// \`mcp__docs__search\`.
 	const segmentsOf = (name) => name.split("__").map(comparable);
 	const startsWith = (segments, start) => start.every((segment, index) => segments[index] === segment);
-	const toolSegments = toolNames.map(segmentsOf);
 	const namespaces = new Map();
-	function namespaceOf(prefix) {
-		if (namespaces.has(prefix)) return namespaces.get(prefix);
-		const members = () => {};
-		const keys = [];
+	const views = new Map();
+	const tools = Object.create(null);
+	const toolNames = [];
+	let allTools, toolSegments;
+	function installTools(json) {
+		for (const key of Object.keys(tools)) delete tools[key];
+		toolNames.length = 0;
+		allTools = [];
+		for (const { name, jsName, description } of parse(json)) {
+			const fn = caller("call", name);
+			// The host resolves script keys across the whole callable set before sending them.
+			if (!(jsName in tools)) {
+				tools[jsName] = fn;
+				toolNames.push(jsName);
+				allTools.push(Object.freeze({ name: jsName, description }));
+			}
+			if (!(name in tools)) tools[name] = fn;
+		}
+		Object.freeze(allTools);
+		toolSegments = toolNames.map(segmentsOf);
+		namespaces.clear();
+		// A script may retain a namespace even while its last member is withdrawn.
+		for (const [prefix, { members, keys, proxy, pending }] of views) {
+			for (const key of keys) delete members[key];
+			keys.length = 0;
+			fillNamespace(prefix, members, keys);
+			if (keys.length || pending) namespaces.set(prefix, proxy);
+		}
+	}
+	function fillNamespace(prefix, members, keys) {
 		const segments = segmentsOf(prefix);
 		toolNames.forEach((name, index) => {
 			if (toolSegments[index].length <= segments.length || !startsWith(toolSegments[index], segments)) return;
@@ -353,26 +368,38 @@ const PRELUDE_BODY = `
 			keys.push(key);
 			// A punctuation-insensitive namespace match must not shadow the exact flat key.
 			const value = tools[prefix + "__" + key] ?? tools[name];
-			Object.defineProperty(members, key, { value, enumerable: true });
+			Object.defineProperty(members, key, { value, enumerable: true, configurable: true });
 		});
+	}
+	function namespaceOf(prefix) {
+		if (namespaces.has(prefix)) return namespaces.get(prefix);
+		const members = () => {};
+		const keys = [];
+		fillNamespace(prefix, members, keys);
 		const label = member("tools", prefix);
-		const called = () => {
+		const pending = keys.length === 0 ? pendingOf(prefix, members) : undefined;
+		const called = (_object, self, args) => {
+			if (!keys.length && pending?.tool) return Reflect.apply(pending.tool, self, args);
+			if (!keys.length && pending) throw new TypeErrorCtor(label + " is a namespace, not a tool: call one of its tools, " + label + ".<tool>(args).");
+			if (!keys.length) throw new TypeErrorCtor(label + " has no tools.");
 			throw new TypeErrorCtor(
 				label + " is a namespace, not a tool: call one of its tools, " + member(label, keys[0]) + "(args). " +
 					(hasApi ? 'await api("' + prefix + '") shows them.' : "ALL_TOOLS lists every tool."),
 			);
 		};
-		const value =
-			keys.length === 0
-				? pendingOf(prefix)
-				: guard(
-						Object.freeze(members),
-						label,
-						keys,
-						toolsHint(prefix + "__"),
-						(property) => namespaceOf(prefix + "__" + property),
-						called,
-					);
+		const value = keys.length || pending
+			? guard(
+				members,
+				label,
+				keys,
+				toolsHint(prefix + "__"),
+				(property) => namespaceOf(prefix + "__" + property),
+				called,
+				undefined,
+				pending?.tool,
+			)
+			: undefined;
+		if (value) views.set(prefix, { members, keys, proxy: value, pending });
 		namespaces.set(prefix, value);
 		return value;
 	}
@@ -381,33 +408,21 @@ const PRELUDE_BODY = `
 	// such namespace. It also holds the names below it (\`tools.mcp.a.b\` for a tool \`a__b\`). A namespace on the way to
 	// one (\`mcp\` and \`mcp__docs\` for \`mcp__docs\`) holds such names below it and cannot be called.
 	const pendingNamespaces = parse(pendingJson).map((name) => ({ name, segments: segmentsOf(name) }));
-	function pendingOf(prefix) {
+	function pendingOf(prefix, members) {
 		const segments = segmentsOf(prefix);
 		let under;
 		for (const namespace of pendingNamespaces) {
 			const below = segments.length > namespace.segments.length && startsWith(segments, namespace.segments);
 			if (below && (under === undefined || namespace.segments.length > under.segments.length)) under = namespace;
 		}
-		if (under === undefined && !pendingNamespaces.some((namespace) => startsWith(namespace.segments, segments))) return undefined;
-		const label = "tools." + prefix;
-		const target =
-			under === undefined
-				? () => {}
-				: caller("call", [under.name, ...prefix.split("__").slice(under.segments.length)].join("__"));
-		return new Proxy(target, {
-			get(object, property, receiver) {
-				if (typeof property !== "string" || property === "then" || property === "toJSON") return undefined;
-				if (under !== undefined && property in object) return Reflect.get(object, property, receiver);
-				const found = namespaceOf(prefix + "__" + property);
-				if (found === undefined) throw new TypeErrorCtor(label + "." + property + " does not exist.");
-				return found;
-			},
-			apply(object, self, args) {
-				if (under !== undefined) return Reflect.apply(object, self, args);
-				throw new TypeErrorCtor(label + " is a namespace, not a tool: call one of its tools, " + label + ".<tool>(args).");
-			},
-		});
+		if (under) return { tool: caller("call", [under.name, ...prefix.split("__").slice(under.segments.length)].join("__")) };
+		if (!pendingNamespaces.some((namespace) => startsWith(namespace.segments, segments))) return undefined;
+		// A pending namespace can have tools called name or length.
+		delete members.name;
+		delete members.length;
+		return {};
 	}
+	installTools(toolsJson);
 	const toolsProxy = guard(tools, "tools", toolNames, toolsHint(""), namespaceOf, undefined, nonCallableTools);
 
 	const globalNamespaces = new Map();
@@ -728,7 +743,7 @@ const PRELUDE_BODY = `
 	Object.freeze(console);
 
 	Object.defineProperty(globalThis, "tools", { value: toolsProxy, enumerable: true });
-	Object.defineProperty(globalThis, "ALL_TOOLS", { value: allTools, enumerable: true });
+	Object.defineProperty(globalThis, "ALL_TOOLS", { get: () => allTools, enumerable: true });
 	Object.defineProperty(globalThis, "console", { value: console, enumerable: true });
 	Object.defineProperty(globalThis, "text", { value: text, enumerable: true });
 	Object.defineProperty(globalThis, "image", { value: image, enumerable: true });
@@ -736,10 +751,11 @@ const PRELUDE_BODY = `
 	Object.defineProperty(globalThis, "show", { value: show, enumerable: true });
 
 	return {
-		settle(id, ok, payload, propertiesJson, display) {
+		settle(id, ok, payload, propertiesJson, display, updatedTools) {
 			const entry = pending.get(id);
 			if (!entry) return;
 			pending.delete(id);
+			if (updatedTools !== undefined) installTools(updatedTools);
 			if (!ok) {
 				const error = new ErrorCtor(payload);
 				if (propertiesJson !== undefined) {
@@ -800,7 +816,7 @@ const PRELUDE_BODY = `
 			return true;
 		},
 	};
-})`;
+})`.replace(/^[\t ]+(?:\/\/.*)?/gm, "");
 
 export const LOCKDOWN_SOURCE = STRICT_MODE + LOCKDOWN_BODY;
 // Durable fingerprints the complete source. Keep its bytes and both variants' stack line numbers identical.
