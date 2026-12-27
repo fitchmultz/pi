@@ -107,6 +107,20 @@ describe("Meta OAuth", () => {
 		).rejects.toThrow("connection reset");
 	});
 
+	it.each([401, 403])("reports session expiry when a %i mint response body fails to read", async (status) => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => failingBodyResponse(new Error("connection reset"), status)),
+		);
+
+		await expect(
+			metaOAuth.refresh(
+				{ type: "oauth", refresh: "identity-token", access: "", expires: 1 },
+				new AbortController().signal,
+			),
+		).rejects.toThrow(`Meta session expired (status ${status}). Run \`/login meta\` to sign in again.`);
+	});
+
 	it("logs in with the device flow and mints a Model API key", async () => {
 		vi.useFakeTimers();
 		const startTime = new Date("2026-09-03T00:00:00Z");

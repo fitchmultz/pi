@@ -130,14 +130,16 @@ async function mintApiKey(identityToken: string, signal: AbortSignal): Promise<O
 		body: "{}",
 		signal: requestSignal(signal),
 	});
-	const json = await readJsonResponse(response);
 	if (response.status === 401 || response.status === 403) {
+		await response.body?.cancel().catch(() => {});
 		// Identity token is not renewable (see file header); only a fresh device flow helps.
 		throw new Error(`Meta session expired (status ${response.status}). Run \`/login meta\` to sign in again.`);
 	}
 	if (!response.ok) {
+		await response.body?.cancel().catch(() => {});
 		throw new Error(`Meta API key mint failed with status ${response.status}`);
 	}
+	const json = await readJsonResponse(response);
 	const apiKey = json?.api_key;
 	if (typeof apiKey !== "string" || !apiKey) {
 		const actionUrl = trustedHttpUrl(json?.action_url);
