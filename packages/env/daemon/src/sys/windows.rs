@@ -1598,8 +1598,9 @@ pub fn path_identity(path: &str, metadata: &Metadata, follow: bool) -> (u64, u64
     if handle == INVALID_HANDLE_VALUE {
         return identity(metadata);
     }
-    // SAFETY: a valid handle and a zeroed buffer for the call to fill.
+    // SAFETY: an all-zero BY_HANDLE_FILE_INFORMATION is valid.
     let mut information: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: `handle` is a valid handle and `information` is a writable buffer for the call to fill.
     let found = unsafe { GetFileInformationByHandle(handle, &mut information) } != 0;
     // SAFETY: the handle opened above.
     unsafe { CloseHandle(handle) };

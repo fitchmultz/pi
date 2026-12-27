@@ -191,8 +191,9 @@ fn any_unreliable(targets: &[Target]) -> bool {
             let Ok(name) = CString::new(candidate) else {
                 break;
             };
-            // SAFETY: a NUL-terminated path and a zeroed statfs buffer for the call to fill.
+            // SAFETY: an all-zero statfs is valid.
             let mut info: libc::statfs = unsafe { std::mem::zeroed() };
+            // SAFETY: `name` is a NUL-terminated path and `info` is a valid writable buffer for the call to fill.
             if unsafe { libc::statfs(name.as_ptr(), &mut info) } != 0 {
                 continue;
             }
