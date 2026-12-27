@@ -70,6 +70,17 @@ fn load_global_gitignore(root: &Path) -> Option<Arc<Gitignore>> {
     load_gitignore_file(root, &path)
 }
 
+fn has_io_error(err: &ignore::Error) -> bool {
+    match err {
+        ignore::Error::Io(_) => true,
+        ignore::Error::Partial(errs) => errs.iter().any(has_io_error),
+        ignore::Error::WithLineNumber { err, .. }
+        | ignore::Error::WithPath { err, .. }
+        | ignore::Error::WithDepth { err, .. } => has_io_error(err),
+        _ => false,
+    }
+}
+
 fn load_gitignore_file(base_dir: &Path, file_path: &Path) -> Option<Arc<Gitignore>> {
     let stamp = FileStamp::of(file_path)?;
     let key = (base_dir.to_path_buf(), file_path.to_path_buf());
@@ -82,8 +93,12 @@ fn load_gitignore_file(base_dir: &Path, file_path: &Path) -> Option<Arc<Gitignor
         }
     }
     let mut builder = GitignoreBuilder::new(base_dir);
-    let _ = builder.add(file_path);
+    let io_failed = builder.add(file_path).as_ref().is_some_and(has_io_error);
     let matcher = Arc::new(builder.build().unwrap_or_else(|_| Gitignore::empty()));
+    if io_failed {
+        // Do not cache failed or partial reads so subsequent listings retry once permissions recover.
+        return (!matcher.is_empty()).then_some(matcher);
+    }
     let mut cache = ignore_cache().lock().unwrap();
     if cache.files.len() >= FILE_CACHE_CAPACITY && !cache.files.contains_key(&key) {
         cache.files.clear();
@@ -768,10 +783,16 @@ mod tests {
 
     #[test]
     fn reloads_global_gitignore_when_file_changes() {
-        let tree = Tree::new(&["repo/keep.txt", "repo/drop.pi_global_a", "repo/drop.pi_global_b"]);
+        let tree = Tree::new(&[
+            "repo/keep.txt",
+            "repo/drop.pi_global_a",
+            "repo/drop.pi_global_b",
+        ]);
         tree.write("repo/.git/HEAD", "ref: refs/heads/main\n");
-        let global_ignore = tree.0.join("global.ignore");
-        let cfg = tree.0.join("gitconfig");
+        let fake_home = tree.0.join("home");
+        fs::create_dir_all(&fake_home).unwrap();
+        let global_ignore = fake_home.join("global.ignore");
+        let cfg = fake_home.join(".gitconfig");
         fs::write(&global_ignore, "*.pi_global_a\n").unwrap();
         fs::write(
             &cfg,
@@ -780,7 +801,10 @@ mod tests {
         .unwrap();
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "list::tests::reloads_global_gitignore_child"])
-            .env("GIT_CONFIG_GLOBAL", &cfg)
+            .env("HOME", &fake_home)
+            .env_remove("GIT_CONFIG_GLOBAL")
+            .env_remove("GIT_CONFIG_SYSTEM")
+            .env_remove("XDG_CONFIG_HOME")
             .env("PI_ENV_TEST_GLOBAL_IGNORE_ROOT", tree.0.join("repo"))
             .env("PI_ENV_TEST_GLOBAL_IGNORE_FILE", &global_ignore)
             .status()

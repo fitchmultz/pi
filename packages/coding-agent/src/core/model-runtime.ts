@@ -1826,18 +1826,6 @@ export class ModelRuntime implements Models {
 		startup?: StartupRefresh,
 		initialConfig?: InitialModelConfig,
 	): Promise<ModelsRefreshResult> {
-		const signal = operationSignal(options.signal);
-		// Only CLI startup refreshes (startupProvider) overlap credential enumeration with config
-		// verification; SDK ModelRuntime.create() and general refresh() preserve config load ->
-		// catalog publish -> credential list order.
-		const startStored = () =>
-			options.providers
-				? undefined
-				: this.credentials.list({ signal }).then(
-						(credentials) => ({ credentials }),
-						(error: unknown) => ({ error: error instanceof Error ? error : new Error(String(error)) }),
-					);
-		const earlyStored = startup && initialConfig && !options.signal?.aborted ? startStored() : undefined;
 		const reuseInitial =
 			initialConfig?.revision !== undefined &&
 			(await raceWithAbortSignal(getModelConfigRevision(this.modelsPath), options.signal)) ===
@@ -1867,7 +1855,14 @@ export class ModelRuntime implements Models {
 			if (options.providers === undefined) this.updateModelSnapshot(providers);
 			else this.filterCatalogProviders(providers);
 		}
-		const stored = earlyStored ?? startStored();
+		const signal = operationSignal(options.signal);
+		// Full-store metadata belongs to the full caller, never to a provider's readiness promise.
+		const stored = options.providers
+			? undefined
+			: this.credentials.list({ signal }).then(
+					(credentials) => ({ credentials }),
+					(error: unknown) => ({ error: error instanceof Error ? error : new Error(String(error)) }),
+				);
 		const errors = new Map<string, Error>();
 		// Provider readiness follows catalog publication and auth filtering. Signal the CLI early only
 		// while this pass still owns its entire selection; otherwise startRefresh joins the successors.
