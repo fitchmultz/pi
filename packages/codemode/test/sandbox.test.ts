@@ -528,19 +528,38 @@ describe.each(Object.keys(BACKENDS))("%s backend", (name) => {
 			expect(local.ok ? "" : local.error.message).toBe("later is not initialized");
 		});
 
-		it("reports an exact inactive tool before treating its name as a namespace", async () => {
+		it("only blocks an exact inactive flat name before matching a callable spelling", async () => {
+			const sandbox = newSandbox({
+				tools: [{ name: "Lab__search", execute: () => "found" }],
+				nonCallable: [{ name: "lab__search", reason: "inactive" }],
+			});
+			expect(await sandbox.execute("return await tools.LAB__search();")).toMatchObject({ ok: true, value: "found" });
+			const result = await sandbox.execute("return await tools.lab__search();");
+			expect(result.ok ? "" : result.error.message).toContain("lab__search is inactive in this session");
+		});
+
+		it("reports an inactive namespace name on call without hiding its tools", async () => {
 			const sandbox = newSandbox({
 				tools: [{ name: "docs__search", execute: () => "found" }],
 				nonCallable: [{ name: "docs", reason: "inactive" }],
 			});
-			const result = await sandbox.execute("return tools.docs;");
+			const result = await sandbox.execute("return tools.docs();");
 			expect(result.ok ? "" : result.error.message).toBe(
 				"tools.docs cannot be called because docs is inactive in this session.",
 			);
-			expect(await sandbox.execute("return await tools.docs__search();")).toMatchObject({
-				ok: true,
-				value: "found",
-			});
+			expect(await sandbox.execute("return [await tools.docs__search(), await tools.docs.search()];")).toMatchObject(
+				{
+					ok: true,
+					value: ["found", "found"],
+				},
+			);
+			const pending = newSandbox({ nonCallable: [{ name: "docs", reason: "inactive" }] });
+			expect(
+				await pending.execute("return await tools.docs.search();", {
+					pendingNamespaces: ["docs"],
+					executePending: async (name) => name,
+				}),
+			).toMatchObject({ ok: true, value: "docs__search" });
 		});
 
 		it("reads a dotted namespace as the flat tool names below it", async () => {

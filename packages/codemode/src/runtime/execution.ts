@@ -176,14 +176,24 @@ function checkGlobals(globals: readonly CodemodeDeclaredGlobal[]): void {
 /** Callbacks of a host-controlled run: its calls go to the caller, which answers them with `deliver()`. */
 type Control = Pick<CodemodeRunOptions, "onStarted" | "onCall" | "onIdle">;
 
-function scriptTools(tools: readonly CodemodeDeclaredTool[], deterministic = false): VmStartData["tools"] {
+function scriptTools(
+	{ tools, nonCallable }: Pick<ExecutionOptions, "tools" | "nonCallable">,
+	deterministic = false,
+): Pick<VmStartData, "tools" | "nonCallable"> {
 	// Deterministic runs supply their own unique script keys for replay.
 	const keys = deterministic ? undefined : codemodeToolNames(tools);
-	return tools.map((tool) => ({
-		name: tool.name,
-		jsName: tool.jsName ?? keys?.get(tool.name) ?? toCodemodeIdentifier(tool.name),
-		description: tool.description ?? "",
-	}));
+	return {
+		tools: tools.map((tool) => ({
+			name: tool.name,
+			jsName: tool.jsName ?? keys?.get(tool.name) ?? toCodemodeIdentifier(tool.name),
+			description: tool.description ?? "",
+		})),
+		nonCallable: nonCallable?.map(({ name, jsName, reason }) => ({
+			name,
+			jsName: jsName ?? toCodemodeIdentifier(name),
+			reason,
+		})),
+	};
 }
 
 interface ExecutionOptions {
@@ -258,16 +268,7 @@ class Execution {
 
 		const data: VmStartData = {
 			code: options.code,
-			tools: scriptTools(options.tools, !!options.control),
-			...(options.nonCallable?.length
-				? {
-						nonCallable: options.nonCallable.map(({ name, jsName, reason }) => ({
-							name,
-							jsName: jsName ?? toCodemodeIdentifier(name),
-							reason,
-						})),
-					}
-				: {}),
+			...scriptTools(options, !!options.control),
 			globals: options.globals.map((global) => ({ name: global.name, spread: global.spread === true })),
 			pendingNamespaces: [...options.pendingNamespaces],
 			...(options.executors.prepareImageField ? { prepareImageFields: true } : {}),
@@ -482,7 +483,7 @@ class Execution {
 			const updates = this.executors.getToolUpdates?.();
 			if (updates) {
 				reply.tools = JSON.stringify(scriptTools(updates));
-				this.executors.tools = new Map(updates.map((tool) => [tool.name, tool]));
+				this.executors.tools = new Map(updates.tools.map((tool) => [tool.name, tool]));
 			}
 		} catch (error) {
 			this.finish({ kind: "sandbox", message: errorMessage(error) });

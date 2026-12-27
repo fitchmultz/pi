@@ -536,6 +536,78 @@ return errors;
 		expect(JSON.parse(resultText(result))).toEqual([[false, false], [true, true], "echo: selected", [false, false]]);
 	});
 
+	it.each([true, false])("reports a deactivated exact name with a fuzzy sibling present: %s", async (withSibling) => {
+		let siblingCalls = 0;
+		const harness = await setup([
+			(pi) => {
+				const tool = createToolDefinitionFromAgentTool(statsTool);
+				pi.registerTool({
+					...tool,
+					name: "lab__get_stats",
+					execute: async () => {
+						pi.setActiveTools(pi.getActiveTools().filter((name) => name !== "lab__get_stats"));
+						return { content: [], details: {} };
+					},
+				});
+				if (!withSibling) return;
+				pi.registerTool({
+					...tool,
+					name: "Lab__getstats",
+					execute: async () => {
+						siblingCalls++;
+						return { content: [], details: {} };
+					},
+				});
+			},
+		]);
+		const code = `
+			await tools.lab__get_stats({});
+			const errors = [];
+			try { await tools.lab__get_stats({}); } catch (error) { errors.push(error.message); }
+			try { await tools.lab.get_stats({}); } catch (error) { errors.push(error.message); }
+			try { await tools.Lab.get_stats({}); } catch (error) { errors.push(error.message); }
+			try { void tools.unknown; } catch (error) { errors.push(error.message); }
+			return errors;`;
+		harness.setResponses([
+			fauxAssistantMessage([fauxToolCall("codemode", { code })], { stopReason: "toolUse" }),
+			fauxAssistantMessage("done"),
+		]);
+		await harness.session.prompt("go");
+		const result = codemodeResult(harness);
+		expect(result.isError, resultText(result)).toBe(false);
+		expect(siblingCalls).toBe(0);
+		expect(JSON.parse(resultText(result))).toEqual([
+			"tools.lab__get_stats cannot be called because lab__get_stats is inactive in this session.",
+			"tools.lab.get_stats cannot be called because lab__get_stats is inactive in this session.",
+			"tools.Lab.get_stats cannot be called because lab__get_stats is inactive in this session.",
+			expect.stringContaining("tools.unknown does not exist."),
+		]);
+	});
+
+	it("keeps nested tools callable when the tool named like their namespace is inactive", async () => {
+		const harness = await setup([
+			(pi) => {
+				const tool = createToolDefinitionFromAgentTool(statsTool);
+				pi.registerTool({ ...tool, name: "lab__reports", defaultActive: false });
+				pi.registerTool({ ...tool, name: "lab__reports__search" });
+			},
+		]);
+		const code = `
+			const result = await tools.lab.reports.search({});
+			try { await tools.lab.reports({}); } catch (error) { return [result.files, error.message]; }`;
+		harness.setResponses([
+			fauxAssistantMessage([fauxToolCall("codemode", { code })], { stopReason: "toolUse" }),
+			fauxAssistantMessage("done"),
+		]);
+		await harness.session.prompt("go");
+		const result = codemodeResult(harness);
+		expect(result.isError, resultText(result)).toBe(false);
+		expect(JSON.parse(resultText(result))).toEqual([
+			2,
+			expect.stringContaining("lab__reports is inactive in this session"),
+		]);
+	});
+
 	it("keeps retained namespace references live as members arrive and disappear", async () => {
 		const harness = await setup([
 			(pi) => {

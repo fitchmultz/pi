@@ -1258,8 +1258,7 @@ function startScript(
 			const pending = createPendingCalls(ctx, options, rows);
 			const { snapshot, globals, searchTool } = createDiscovery(ctx, pending, options, startedAt + deadline);
 			let published = snapshot();
-			const { sessionTools } = published;
-			const sandboxToolsFor = ({ tools, keys, guidelines, useSearchAlias }: typeof published): CodemodeTool[] => {
+			const sandboxToolsFor = ({ tools, keys, guidelines, useSearchAlias, sessionTools }: typeof published) => {
 				const declarations: CodemodeTool[] = tools.map((tool) => ({
 					name: tool.name,
 					description: toolSample(tool, keys.get(tool.name)!, guidelines?.get(tool.name)),
@@ -1267,14 +1266,10 @@ function startScript(
 						rows.run(rows.start(tool.name, args), tool, args, callSignal, setDisplay),
 				}));
 				if (useSearchAlias) declarations.unshift(searchTool);
-				return declarations;
-			};
-			const sandboxTools = sandboxToolsFor(published);
-			let nonCallable: CodemodeNonCallableTool[] | undefined;
-			if (sessionTools) {
-				const callableNames = new Set(sandboxTools.map((tool) => tool.name));
+				if (!sessionTools) return { tools: declarations };
+				const callableNames = new Set(declarations.map((tool) => tool.name));
 				const active = new Set(sessionTools.active);
-				nonCallable = sessionTools.all.flatMap<CodemodeNonCallableTool>(({ name, exposure, callers }) => {
+				const nonCallable = sessionTools.all.flatMap<CodemodeNonCallableTool>(({ name, exposure, callers }) => {
 					if (
 						callableNames.has(name) ||
 						exposure === "hidden" ||
@@ -1288,10 +1283,10 @@ function startScript(
 						{ name, reason: isActive && !allowsToolCaller(callers, exposure, true) ? "model-only" : "inactive" },
 					];
 				});
-			}
+				return { tools: declarations, nonCallable };
+			};
 			sandbox = new CodemodeSandbox({
-				tools: sandboxTools,
-				nonCallable,
+				...sandboxToolsFor(published),
 				globals: [
 					...globals,
 					...(options.models && ctx

@@ -61,6 +61,8 @@ A tool's `execute(args, context)` can call `context.setDisplay?.(text)` to give 
 
 Pass `nonCallable: [{ name: "tool-search", reason: "model-only" }]` to explain why a known tool cannot be called. Reading `tools.tool_search` or `tools["tool-search"]` throws a `TypeError` directing the model to call it outside codemode. Use `reason: "inactive"` for a tool that is inactive in the session, and pass `jsName` to override the default identifier. These entries are absent from `ALL_TOOLS` and `"name" in tools` is false unless a callable tool owns that name.
 
+If an unavailable tool shares a name with a namespace, reading the name returns the namespace. For example, `tools.docs.search()` still works when `docs` is inactive, and `tools.docs()` reports why it cannot be called.
+
 `timeoutMs: Infinity` disables the deadline; the script then runs until it settles or `signal` aborts it. A script that waits on a promise nothing can settle (no tool call pending, and the VM has no timers or I/O) fails right away instead of hanging.
 
 `memoryLimitBytes` caps the VM's heap. Allocations beyond it fail inside the script as `InternalError: out of memory`.

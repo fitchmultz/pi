@@ -108,7 +108,7 @@ export type HostToWorkerMessage =
 		id: number;
 		ok: boolean;
 		payload: string | undefined;
-		/** JSON-encoded replacement for `VmStartData.tools` before the script resumes. */
+		/** JSON-encoded replacement for `VmStartData`'s `tools` and `nonCallable` before the script resumes. */
 		tools?: string;
 		/** When `ok`, text `show()` prints instead of formatting the result. */
 		display?: string;

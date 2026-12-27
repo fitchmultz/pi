@@ -265,16 +265,6 @@ const PRELUDE_BODY = `
 		};
 	}
 
-	const nonCallableTools = Object.create(null);
-	for (const { name, jsName, reason } of parse(nonCallableJson)) {
-		const info = { name, reason };
-		for (const key of [jsName, name]) {
-			if (!Object.hasOwn(nonCallableTools, key)) {
-				Object.defineProperty(nonCallableTools, key, { value: info });
-			}
-		}
-	}
-
 	// A member spelled like exactly one member but for case and punctuation is that member: models trained on other
 	// harnesses write tools.Bash for tools.bash. Only then the fallback (a namespace below) is asked. Reading any other
 	// member that does not exist throws an error that names the close matches, instead of a later "not a function".
@@ -284,7 +274,24 @@ const PRELUDE_BODY = `
 	// Only the host can change the live table. A script cannot seal it and prevent a later update.
 	const deny = () => false;
 	const readOnly = { set: deny, defineProperty: deny, deleteProperty: deny, setPrototypeOf: deny, preventExtensions: deny };
-	function guard(target, label, names, hint, fallback, apply, nonCallable, pendingTool) {
+	function unavailable(name) {
+		const direct = nonCallableTools[name];
+		if (direct || !name.includes("__")) return direct;
+		// Match namespace segments loosely but never hide a callable tool over a near match on the final member.
+		const parts = name.split("__");
+		const property = parts.pop();
+		const segments = parts.map(comparable);
+		const key = Object.keys(nonCallableTools).find((key) =>
+			key.split("__").slice(segments.length).join("__") === property && startsWith(segmentsOf(key), segments));
+		if (key !== undefined) return nonCallableTools[key];
+	}
+	function cannotCall(label, info) {
+		if (info.reason === "model-only") {
+			throw new TypeErrorCtor(label + " cannot be called from a codemode script (" + info.name + " is a direct model-only tool). Call " + info.name + " directly outside codemode.");
+		}
+		throw new TypeErrorCtor(label + " cannot be called because " + info.name + " is inactive in this session.");
+	}
+	function guard(target, label, names, prefix, fallback, apply, pendingTool) {
 		return new Proxy(target, {
 			...(target === tools || apply ? readOnly : {}),
 			apply,
@@ -292,14 +299,8 @@ const PRELUDE_BODY = `
 				if (typeof property !== "string" || Object.hasOwn(object, property) || (pendingTool && !names.length && property in object)) {
 					return Reflect.get(object, property, receiver);
 				}
-				// Only an exact unavailable name wins here; a near match must not shadow a callable member.
-				const info = nonCallable?.[property];
-				if (info?.reason === "model-only") {
-					throw new TypeErrorCtor("tools." + property + " cannot be called from a codemode script (" + info.name + " is a direct model-only tool). Call " + info.name + " directly outside codemode.");
-				}
-				if (info?.reason === "inactive") {
-					throw new TypeErrorCtor("tools." + property + " cannot be called because " + info.name + " is inactive in this session.");
-				}
+				const info = prefix === "" ? nonCallableTools[property] : prefix && unavailable(prefix + property);
+				if (info) return fallback(property) ?? cannotCall(label + "." + property, info);
 				if (property in Object.prototype || property === "then" || property === "toJSON") {
 					return Reflect.get(object, property, receiver);
 				}
@@ -312,7 +313,7 @@ const PRELUDE_BODY = `
 				let message = label + "." + property + " does not exist.";
 				if (close.length > 0) message += " Did you mean " + close.slice(0, 5).map((name) => member(label, name)).join(", ") + "?";
 				else if (names.length <= 20) message += " Available: " + names.join(", ") + ".";
-				if (hint) message += " " + hint(property);
+				if (prefix !== undefined) message += " " + toolsHint(prefix + property);
 				message += ' Check for a member with "' + property + '" in ' + label + ".";
 				throw new TypeErrorCtor(message);
 			},
@@ -320,8 +321,8 @@ const PRELUDE_BODY = `
 	}
 	// A host with \`api()\` (pi-codemode's discovery) is pointed at it; it answers a namespace or a search alike.
 	const hasApi = parse(globalsJson).some((global) => global.name === "api");
-	const toolsHint = (prefix) => (property) =>
-		hasApi ? 'await api("' + prefix + property + '") shows the APIs it may mean.' : "ALL_TOOLS lists every tool.";
+	const toolsHint = (name) =>
+		hasApi ? 'await api("' + name + '") shows the APIs it may mean.' : "ALL_TOOLS lists every tool.";
 
 	// Models often write a namespace as a member: tools.a__b.c (or tools.a.b.c) calls tools.a__b__c. A namespace is a
 	// read-only function holding the tools below it, never listed in tools; calling it, as models also do, says what to call.
@@ -333,12 +334,18 @@ const PRELUDE_BODY = `
 	const views = new Map();
 	const tools = Object.create(null);
 	const toolNames = [];
-	let allTools, toolSegments;
-	function installTools(json) {
+	let allTools, toolSegments, nonCallableTools;
+	function installTools({ tools: declared, nonCallable = [] }) {
+		nonCallableTools = Object.create(null);
+		for (const { name, jsName, reason } of nonCallable) {
+			const info = { name, reason };
+			nonCallableTools[jsName] ??= info;
+			nonCallableTools[name] ??= info;
+		}
 		for (const key of Object.keys(tools)) delete tools[key];
 		toolNames.length = 0;
 		allTools = [];
-		for (const { name, jsName, description } of parse(json)) {
+		for (const { name, jsName, description } of declared) {
 			const fn = caller("call", name);
 			// The host resolves script keys across the whole callable set before sending them.
 			if (!(jsName in tools)) {
@@ -355,8 +362,7 @@ const PRELUDE_BODY = `
 		for (const [prefix, { members, keys, proxy, pending }] of views) {
 			for (const key of keys) delete members[key];
 			keys.length = 0;
-			fillNamespace(prefix, members, keys);
-			if (keys.length || pending) namespaces.set(prefix, proxy);
+			if (fillNamespace(prefix, members, keys) || pending) namespaces.set(prefix, proxy);
 		}
 	}
 	function fillNamespace(prefix, members, keys) {
@@ -370,15 +376,22 @@ const PRELUDE_BODY = `
 			const value = tools[prefix + "__" + key] ?? tools[name];
 			Object.defineProperty(members, key, { value, enumerable: true, configurable: true });
 		});
+		// Keep unavailable members addressable for diagnostics without listing them as callable.
+		return keys.length > 0 || Object.keys(nonCallableTools).some((name) => {
+			const parts = segmentsOf(name);
+			return parts.length > segments.length && startsWith(parts, segments);
+		});
 	}
 	function namespaceOf(prefix) {
 		if (namespaces.has(prefix)) return namespaces.get(prefix);
 		const members = () => {};
 		const keys = [];
-		fillNamespace(prefix, members, keys);
+		const known = fillNamespace(prefix, members, keys);
 		const label = member("tools", prefix);
 		const pending = keys.length === 0 ? pendingOf(prefix, members) : undefined;
 		const called = (_object, self, args) => {
+			const info = unavailable(prefix);
+			if (info) cannotCall(label, info);
 			if (!keys.length && pending?.tool) return Reflect.apply(pending.tool, self, args);
 			if (!keys.length && pending) throw new TypeErrorCtor(label + " is a namespace, not a tool: call one of its tools, " + label + ".<tool>(args).");
 			if (!keys.length) throw new TypeErrorCtor(label + " has no tools.");
@@ -387,15 +400,14 @@ const PRELUDE_BODY = `
 					(hasApi ? 'await api("' + prefix + '") shows them.' : "ALL_TOOLS lists every tool."),
 			);
 		};
-		const value = keys.length || pending
+		const value = known || pending
 			? guard(
 				members,
 				label,
 				keys,
-				toolsHint(prefix + "__"),
+				prefix + "__",
 				(property) => namespaceOf(prefix + "__" + property),
 				called,
-				undefined,
 				pending?.tool,
 			)
 			: undefined;
@@ -422,8 +434,8 @@ const PRELUDE_BODY = `
 		delete members.length;
 		return {};
 	}
-	installTools(toolsJson);
-	const toolsProxy = guard(tools, "tools", toolNames, toolsHint(""), namespaceOf, undefined, nonCallableTools);
+	installTools({ tools: parse(toolsJson), nonCallable: parse(nonCallableJson) });
+	const toolsProxy = guard(tools, "tools", toolNames, "", namespaceOf);
 
 	const globalNamespaces = new Map();
 	for (const { name, spread } of parse(globalsJson)) {
@@ -755,7 +767,7 @@ const PRELUDE_BODY = `
 			const entry = pending.get(id);
 			if (!entry) return;
 			pending.delete(id);
-			if (updatedTools !== undefined) installTools(updatedTools);
+			if (updatedTools !== undefined) installTools(parse(updatedTools));
 			if (!ok) {
 				const error = new ErrorCtor(payload);
 				if (propertiesJson !== undefined) {
