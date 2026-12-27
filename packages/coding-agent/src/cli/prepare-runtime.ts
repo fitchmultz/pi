@@ -895,6 +895,7 @@ export async function prepareRuntime(cliArgs: string[], options?: MainOptions) {
 						}
 					: undefined,
 			resourceLoaderOptions: {
+				trackLoadedSources: !parsed.help && parsed.listModels === undefined,
 				packageCommandOutput,
 				onPackageProgress,
 				additionalExtensionPaths: resolvedExtensionPaths,

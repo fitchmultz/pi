@@ -47,6 +47,13 @@ export const WEBSOCKET_MESSAGE_TOO_BIG_CLOSE_CODE = 1009;
 const WEBSOCKET_STRIPPED_HEADERS = new Set(["accept", "content-type", "x-stainless-retry-count"]);
 
 type DOMWebSocketListener = (event: unknown) => void;
+type SocketListener = (...args: never[]) => void;
+type SocketSubscription =
+	| [event: "open", listener: () => void]
+	| [event: "message", listener: (data: string | ArrayBuffer | ArrayBufferView, isBinary: boolean) => void]
+	| [event: "close", listener: (code: number, reason: string) => void]
+	| [event: "error", listener: (err: Error) => void]
+	| [event: string, listener: (...args: unknown[]) => void];
 
 interface RawNativeWebSocket {
 	readyState?: number;
@@ -199,7 +206,7 @@ function decodeSyncWebSocketPayload(data: unknown): string | undefined {
  */
 class NativeWebSocketAdapter {
 	private readonly _ws: RawNativeWebSocket;
-	private readonly _listenerMap = new Map<string, Map<(...args: any[]) => void, DOMWebSocketListener[]>>();
+	private readonly _listenerMap = new Map<string, Map<SocketListener, DOMWebSocketListener[]>>();
 	private _opened = false;
 	private _closed = false;
 	private _lastCloseEvent?: { code?: number; reason?: string; wasClean?: boolean };
@@ -245,31 +252,24 @@ class NativeWebSocketAdapter {
 		} catch {}
 	}
 
-	on(event: "open", listener: () => void): void;
-	on(event: "message", listener: (data: string | ArrayBuffer | ArrayBufferView, isBinary: boolean) => void): void;
-	on(event: "close", listener: (code: number, reason: string) => void): void;
-	on(event: "error", listener: (err: Error) => void): void;
-	on(event: string, listener: (...args: any[]) => void): void;
-	on(event: string, listener: (...args: any[]) => void): void {
-		const wrapped = this._wrapListener(event, listener);
-		this._addListener(event, listener, wrapped);
+	on(...subscription: SocketSubscription): void {
+		this._addListener(subscription[0], subscription[1], this._wrapListener(...subscription));
 	}
 
-	off(event: string, listener: (...args: any[]) => void): void {
+	off(event: string, listener: SocketListener): void {
 		const wrappedListeners = this._listenerMap.get(event)?.get(listener);
 		const wrapped = wrappedListeners?.[wrappedListeners.length - 1];
 		if (!wrapped) return;
 		this._removeListener(event, listener, wrapped);
 	}
 
-	once(event: string, listener: (...args: any[]) => void): void {
-		let fired = false;
-		const wrapped = this._wrapListener(event, (...args: any[]) => {
-			if (fired) return;
-			fired = true;
+	once(...subscription: SocketSubscription): void {
+		const [event, listener] = subscription;
+		const handle = this._wrapListener(...subscription);
+		const wrapped: DOMWebSocketListener = (raw) => {
 			this._removeListener(event, listener, wrapped);
-			listener(...args);
-		});
+			handle(raw);
+		};
 		this._addListener(event, listener, wrapped);
 	}
 
@@ -294,7 +294,7 @@ class NativeWebSocketAdapter {
 		this._addListener(event, wrapped, wrapped);
 	}
 
-	private _addListener(event: string, listener: (...args: any[]) => void, wrapped: DOMWebSocketListener): void {
+	private _addListener(event: string, listener: SocketListener, wrapped: DOMWebSocketListener): void {
 		this._ws.addEventListener(event, wrapped);
 		let byListener = this._listenerMap.get(event);
 		if (!byListener) {
@@ -309,7 +309,7 @@ class NativeWebSocketAdapter {
 		}
 	}
 
-	private _removeListener(event: string, listener: (...args: any[]) => void, wrapped: DOMWebSocketListener): void {
+	private _removeListener(event: string, listener: SocketListener, wrapped: DOMWebSocketListener): void {
 		const byListener = this._listenerMap.get(event);
 		const wrappedListeners = byListener?.get(listener);
 		const index = wrappedListeners?.lastIndexOf(wrapped) ?? -1;
@@ -320,7 +320,7 @@ class NativeWebSocketAdapter {
 		if (byListener.size === 0) this._listenerMap.delete(event);
 	}
 
-	private _wrapListener(event: string, listener: (...args: any[]) => void): DOMWebSocketListener {
+	private _wrapListener(...[event, listener]: SocketSubscription): DOMWebSocketListener {
 		switch (event) {
 			case "open":
 				return () => listener();
@@ -363,7 +363,8 @@ class NativeWebSocketAdapter {
 					listener(extractNativeWebSocketError(ev));
 				};
 			default:
-				return listener;
+				// Platform-specific event names receive the raw DOM event.
+				return listener as DOMWebSocketListener;
 		}
 	}
 }
@@ -507,6 +508,7 @@ function routeKey(url: string, identity: string): string {
 /** Session-scoped WebSockets for `openai-responses` and `openai-codex-responses`. */
 export class ResponsesWebSocketPool {
 	private readonly _sessions = new Map<string, Map<string, PooledResponsesWebSocketConnection>>();
+	private readonly _pending = new Map<string, Set<AbortController>>();
 	private readonly _retryAfter = new Map<string, Map<string, number>>();
 	private readonly _cleanupCloseReason: string;
 
@@ -519,10 +521,14 @@ export class ResponsesWebSocketPool {
 
 	closeConnections(sessionId?: string, reason = "session_cleanup"): void {
 		if (sessionId === undefined) {
-			for (const id of this._sessions.keys()) this.closeConnections(id, reason);
+			for (const id of new Set([...this._sessions.keys(), ...this._pending.keys()]))
+				this.closeConnections(id, reason);
 			this._retryAfter.clear();
 			return;
 		}
+		const opening = this._pending.get(sessionId);
+		this._pending.delete(sessionId);
+		for (const controller of opening ?? []) controller.abort();
 		this._retryAfter.delete(sessionId);
 		const entries = this._sessions.get(sessionId);
 		if (!entries) return;
@@ -551,9 +557,32 @@ export class ResponsesWebSocketPool {
 			}
 		}
 
-		const ws = await this._connect(params);
+		if (!sessionId) {
+			const ws = await this._connect(params);
+			return { ws, reused: false, release: () => ws.dispose(1000, "done") };
+		}
+		const controller = new AbortController();
+		const opening = this._pending.get(sessionId) ?? new Set<AbortController>();
+		opening.add(controller);
+		this._pending.set(sessionId, opening);
+		const signal = params.signal ? AbortSignal.any([params.signal, controller.signal]) : controller.signal;
+		let ws: NativeResponsesWS;
+		try {
+			ws = await this._connect({ ...params, signal });
+			if (signal.aborted) {
+				ws.dispose(1000, "aborted");
+				throw new APIUserAbortError();
+			}
+		} catch (error) {
+			// Session cleanup is not a transport failure. Do not replay the request over HTTP.
+			if (controller.signal.aborted) throw new APIUserAbortError();
+			throw error;
+		} finally {
+			opening.delete(controller);
+			if (!opening.size && this._pending.get(sessionId) === opening) this._pending.delete(sessionId);
+		}
 		// Only claim a vacant slot. Another cold handshake may have won it while we awaited open.
-		if (!sessionId || this._sessions.get(sessionId)?.has(identity)) {
+		if (this._sessions.get(sessionId)?.has(identity)) {
 			return { ws, reused: false, release: () => ws.dispose(1000, "done") };
 		}
 		const entry: PooledResponsesWebSocketConnection = {
@@ -575,8 +604,13 @@ export class ResponsesWebSocketPool {
 	/** Only transport failures before the first response event should delay the next open. */
 	deferOpen(sessionId: string | undefined, url: string, identity: string, connectTimeoutMs?: number): void {
 		if (!sessionId) return;
+		const now = performance.now();
+		for (const [id, entries] of this._retryAfter) {
+			for (const [route, until] of entries) if (until <= now) entries.delete(route);
+			if (!entries.size) this._retryAfter.delete(id);
+		}
 		const routes = this._retryAfter.get(sessionId) ?? new Map<string, number>();
-		const until = performance.now() + (connectTimeoutMs || DEFAULT_WEBSOCKET_CONNECT_TIMEOUT_MS);
+		const until = now + (connectTimeoutMs || DEFAULT_WEBSOCKET_CONNECT_TIMEOUT_MS);
 		routes.set(routeKey(url, identity), until);
 		this._retryAfter.set(sessionId, routes);
 	}
@@ -682,6 +716,7 @@ export class ResponsesWebSocketPool {
 						SESSION_WEBSOCKET_IDLE_TTL_MS,
 					),
 				};
+				entry.occupancy.timer.unref?.();
 			},
 		};
 	}

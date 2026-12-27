@@ -106,7 +106,7 @@ File operations take `{ path }` (and the listed fields) and return `{}` unless n
 | `writeChunk` | `handle`, payload | appends to a kept write handle; after a failed chunk, later chunks fail with `EBADF` |
 | `write` with `stage` | `size`, `parents?`, payload | feature `stagedWrite`: `{ handle }` of a staged write of `size` bytes, the payload at its start; the target stays untouched until `commit`. The daemon buffers up to 4 MiB per write and 16 MiB total in memory, otherwise using a private temporary file. Closing the handle or losing the connection releases the buffer or file |
 | `stageChunk` | `handle`, `offset`, payload | places the payload at `offset` of a staged write; chunks may arrive in any order; one outside `size` or over an earlier chunk fails with `EINVAL` |
-| `commit` | `handle` | writes a staged write's content like `write` (`w`) and drops the handle, also on failure; fails with `EINVAL` before touching the file if bytes are missing |
+| `commit` | `handle` | drops the handle even on failure; missing bytes fail with `EINVAL` before touching the target. Both memory-backed and spooled writes follow symlinks and atomically replace regular files using a sibling temporary file. This requires write access to the destination directory. Other hard links retain the old file. On Unix, only the original read, write and execute bits are copied (`mode & 0o777`) |
 | `truncate` | `size` | |
 | `fsync` | | |
 | `fsyncdir` | | feature `fsyncdir`: flushes the directory's list of names (`flushDir`); a path that is no directory fails with `ENOTDIR` |

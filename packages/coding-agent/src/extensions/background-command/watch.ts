@@ -82,6 +82,8 @@ export class BackgroundCommandWatch {
 
 	close(): void {
 		clearInterval(this.recovery);
+		this.recovery = undefined;
+		this.rootScanPending = false;
 		for (const watcher of this.watchers.values()) closeWatcher(watcher);
 		this.watchers.clear();
 		this.unavailable.clear();

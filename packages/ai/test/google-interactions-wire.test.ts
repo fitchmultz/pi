@@ -142,6 +142,23 @@ describe("PIF-374: AI Ultra SSE at EOF", () => {
 			fetch: async () => new Response(bytes, { headers: { "content-type": "text/event-stream" } }),
 		}).result();
 
+	it("PIF-455: stops repeated CR/LF in decoded Interactions text deltas", async () => {
+		const frames = [
+			{ event_type: "step.start", index: 0, step: { type: "model_output", content: [] } },
+			...["start\r", "\n".repeat(512)].map((text) => ({
+				event_type: "step.delta",
+				index: 0,
+				delta: { type: "text", text },
+			})),
+			completed,
+		];
+		const result = await send(
+			new TextEncoder().encode(frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join("")),
+		);
+		expect(result.errorMessage).toContain("consecutive line breaks");
+		expect(isRetryableAssistantError(result)).toBe(true);
+	});
+
 	it("reports a retryable premature end at every byte cut before the last brace", async () => {
 		for (let cut = 0; cut < frame.length; cut++) {
 			const result = await send(frame.slice(0, cut));

@@ -48,6 +48,9 @@
 
 ### Fixed
 
+- Gemini streams stop with a retryable error after more than 512 consecutive CR/LF characters. Spaces and indentation do not count. Rejected response hooks release the HTTP body.
+- Session cleanup closes pending OpenAI Responses WebSocket handshakes. Idle sockets no longer keep the process running.
+
 - OpenAI Responses [provider summaries](../coding-agent/docs/compaction.md#provider-summary-block) can cover the entire window. Replay and token estimates omit reasoning already covered by the encrypted block. `getProviderSummaryScope(model)` reports the supported scope.
 - Context estimates now account for video sampling, audio duration, document pages and image dimensions. Gemini reports prompt tokens by modality without counting cache reads or continuation prompts twice.
 - OpenAI Responses and Codex now try a fresh [WebSocket](README.md#openai-responses-websockets) when a reused connection drops before the first event. Provider summaries and cache warming use their own socket so the next turn can still send only new input.

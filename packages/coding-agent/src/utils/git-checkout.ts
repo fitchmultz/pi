@@ -188,7 +188,8 @@ function pinSelectedCheckout(dir: string, live: string, pin: string): boolean {
 		// A recycled PID can also encounter its predecessor's pin while the checkout is still selected.
 		readerStart ??= processStart(process.pid);
 		const start = String(readerStart ?? "");
-		if (created || readPinStart(pin) !== start) atomicWriteFileSync(join(pin, "start"), start);
+		if (created || readPinStart(pin) !== start)
+			atomicWriteFileSync(join(pin, "start"), start, undefined, { fsync: false });
 		if (selectedGitCheckout(live) !== dir) return false;
 		if (!pins.size) process.once("exit", () => pins.forEach(removePin));
 		pins.add(pin);

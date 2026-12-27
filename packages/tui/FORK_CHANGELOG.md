@@ -37,6 +37,8 @@
 
 ### Fixed
 
+- Fullscreen startup reuses the tmux client snapshot, and main-screen resizes refresh it without blocking input. Flushing image encoders waits for work started before a reset.
+
 - Fullscreen Markdown selection now matches lines across CR, CRLF and LF endings, avoiding freezes on long runs of blank lines and keeping omitted paragraphs out of copied text (PIF-451).
 - Repeated clicks on a fullscreen control that handles clicks but not presses no longer select and copy its label.
 - Fixed fullscreen scroll anchoring and `TuiMainScreen.restorePrintedTranscript()` across terminal width changes by propagating per-child line boundaries through unpadded `Box` wrappers (`RENDERED_CHILD_LINES`), and prevented unread `fd` `stderr` output from stalling `@` file autocomplete.

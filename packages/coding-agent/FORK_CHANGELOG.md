@@ -144,6 +144,12 @@
 
 ### Fixed
 
+- Manual restarts restore unsent editor drafts without submitting them. Automatic upgrades still wait for an empty editor.
+- Help and model listings skip extension code hashing. Git package startup avoids duplicate metadata checks and disk flushes for transient reader pins.
+- Gemini stops runaway blank-line streams with a retryable error. OpenAI Responses closes pending WebSocket connections when the session ends.
+- Fullscreen startup reuses tmux detection. Main-screen resizes refresh capabilities asynchronously, and image work drains cleanly across resets.
+- Cancelling a shell command while its working directory is being checked prevents the shell from starting. Idle Git watchers no longer keep Pi running.
+
 - Fixed a freeze when scrolling back to a reply with many blank lines and mixed line endings in fullscreen mode. Copying transformed Markdown with normalized line endings no longer restores omitted paragraphs (PIF-451).
 - Pi still caches its own compiled modules for faster startup, but no longer enables Node's compile cache for every command it runs. [Explicit cache settings](docs/environment-variables.md#nodejs-compile-cache) still pass through. Relaunch Pi to pick up the change.
 - Idle sessions on macOS no longer miss completion notices when another process starts the first background command while Pi is setting up its file watcher (PIF-447).

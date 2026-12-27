@@ -35,6 +35,7 @@ vi.mock("fs", async (importOriginal) => {
 			return watcher;
 		},
 		watchFile: (path: fs.PathLike, options: fs.WatchFileOptions & { bigint?: false }, listener: fs.StatsListener) => {
+			expect(options.persistent).toBe(false);
 			activeWatchFiles.set(String(path), listener);
 			const watcher = original.watchFile(mapVirtualPath(path), options, listener);
 			if (vi.isFakeTimers()) original.unwatchFile(mapVirtualPath(path), listener);
@@ -364,11 +365,14 @@ describe("FooterDataProvider reftable branch detection", () => {
 			const providerWithInternals = provider as unknown as {
 				headWatcher: FSWatcher | null;
 			};
+			const scheduled = vi.spyOn(globalThis, "setTimeout");
 			const originalWatcher = providerWithInternals.headWatcher;
 			expect(originalWatcher).not.toBeNull();
 			expect(originalWatcher?.listenerCount("error")).toBeGreaterThan(0);
 
 			originalWatcher?.emit("error", new Error("simulated EMFILE"));
+			expect(scheduled.mock.results.at(-1)?.value.hasRef()).toBe(false);
+			scheduled.mockRestore();
 			expect(providerWithInternals.headWatcher).toBeNull();
 
 			await vi.advanceTimersByTimeAsync(4999);

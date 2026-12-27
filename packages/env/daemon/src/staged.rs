@@ -5,10 +5,10 @@ use crate::errors::Failure;
 use crate::fs::{self, Outcome};
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
-use std::io::{self, Seek, SeekFrom, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 #[cfg(unix)]
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 #[cfg(windows)]
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::Path;
@@ -101,7 +101,11 @@ fn spool(path: &Path) -> io::Result<File> {
         .custom_flags(FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OPEN_REPARSE_POINT);
     let file = options.open(path)?;
     #[cfg(unix)]
-    std::fs::remove_file(path)?;
+    if let Err(error) = std::fs::remove_file(path) {
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        return Err(error);
+    }
     Ok(file)
 }
 
@@ -158,30 +162,102 @@ impl StagedWrite {
                     .map_err(|e| Failure::io(&e, "stage", &self.path))?;
             }
         }
-        content.filled.insert(range.start, range.end);
+        let mut start = range.start;
+        if let Some((&left, &end)) = content.filled.range(..start).next_back()
+            && end == start
+        {
+            content.filled.remove(&left);
+            start = left;
+        }
+        let end = content.filled.remove(&range.end).unwrap_or(range.end);
+        content.filled.insert(start, end);
         content.received += chunk.len() as u64;
         Ok(())
     }
 
-    /// Writes the whole content to the target as `write` does; refuses before touching it if bytes are missing.
+    /// Publish a complete transfer, regardless of where the chunks were buffered.
     pub fn commit(&self) -> Outcome<()> {
         let mut content = self.content.lock().unwrap();
         if content.received != self.size {
             return Err(Failure::new("EINVAL", "staged write is incomplete").path(&self.path));
         }
         match &mut content.storage {
-            Storage::Memory { bytes, .. } => {
-                fs::write(&self.path, false, self.parents, bytes).map(|_| ())
-            }
+            Storage::Memory { bytes, .. } => publish(bytes.as_slice(), &self.path, self.parents),
             Storage::Spool(file) => {
                 file.rewind()
                     .map_err(|e| Failure::io(&e, "seek", &self.path))?;
-                let mut target = fs::write(&self.path, false, self.parents, &[])?;
-                io::copy(file, &mut target).map_err(|e| Failure::io(&e, "write", &self.path))?;
-                Ok(())
+                publish(file, &self.path, self.parents)
             }
         }
     }
+}
+
+// Copy across filesystems before the atomic replace. Never unlink a name we didn't create.
+fn publish(mut source: impl Read, path: &str, parents: bool) -> Outcome<()> {
+    let target = Path::new(path);
+    if let Some(parent) = target
+        .parent()
+        .filter(|p| parents && !p.as_os_str().is_empty())
+    {
+        fs::mkdir_recursive(parent)
+            .map_err(|e| Failure::io(&e, "mkdir", &parent.to_string_lossy()))?;
+    }
+    replace(&mut source, target).map_err(|e| Failure::io(&e, "write", path))
+}
+
+fn replace(source: &mut impl Read, target: &Path) -> io::Result<()> {
+    // Let the OS diagnose loops. A dangling relative link still names the file to create.
+    let mut destination = target.to_path_buf();
+    let permissions = match std::fs::metadata(target) {
+        Ok(metadata) => {
+            destination = std::fs::canonicalize(target)?;
+            if metadata.is_file() {
+                // Preserve writeFile's permission check without truncating the original.
+                let file = OpenOptions::new().write(true).open(&destination)?;
+                Some(file.metadata()?.permissions())
+            } else if metadata.is_dir() {
+                None // rename will reject the directory.
+            } else {
+                // Never replace a device or pipe with a regular file.
+                let mut file = OpenOptions::new().write(true).open(&destination)?;
+                return io::copy(source, &mut file).map(drop);
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            while std::fs::symlink_metadata(&destination).is_ok_and(|m| m.is_symlink()) {
+                let link = std::fs::read_link(&destination)?;
+                destination.pop();
+                destination.push(link);
+            }
+            None
+        }
+        Err(error) => return Err(error),
+    };
+    let id = u128::from_le_bytes(crate::sys::random_bytes());
+    let temporary = destination.with_file_name(format!(".pi-env-stage-{id:032x}"));
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    if permissions.is_some() {
+        options.mode(0o600);
+    }
+    let mut file = options.open(&temporary)?;
+    let result = (|| {
+        io::copy(source, &mut file)?;
+        if let Some(permissions) = permissions {
+            // The replacement inode belongs to the daemon, not necessarily the original owner.
+            #[cfg(unix)]
+            let permissions = std::fs::Permissions::from_mode(permissions.mode() & 0o777);
+            file.set_permissions(permissions)?;
+        }
+        file.sync_all()
+    })();
+    drop(file);
+    let result = result.and_then(|_| std::fs::rename(&temporary, destination));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result
 }
 
 impl Content {
@@ -289,6 +365,93 @@ mod tests {
         staged.put(3, b"def").unwrap();
         staged.commit().unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"abcdefghi");
+    }
+
+    #[test]
+    fn memory_pressure_does_not_change_hard_link_semantics() {
+        static BUDGET: AtomicUsize = AtomicUsize::new(3);
+        let (dir, path) = target();
+        let link = dir.0.join("link");
+        let buffered = StagedWrite::with_budget(&path, true, 3, b"new", &BUDGET).unwrap();
+        let spooled = StagedWrite::with_budget(&path, true, 3, b"new", &BUDGET).unwrap();
+        for staged in [buffered, spooled] {
+            std::fs::write(&path, b"old").unwrap();
+            std::fs::hard_link(&path, &link).unwrap();
+            staged.commit().unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), b"new");
+            assert_eq!(std::fs::read(&link).unwrap(), b"old");
+            std::fs::remove_file(&link).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replacement_preserves_execute_permissions_without_setuid() {
+        static EMPTY: AtomicUsize = AtomicUsize::new(0);
+        let (_dir, path) = target();
+        std::fs::write(&path, b"old").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o4755)).unwrap();
+        let mode = || std::fs::metadata(&path).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(mode(), 0o4755);
+        StagedWrite::with_budget(&path, true, 3, b"new", &EMPTY)
+            .unwrap()
+            .commit()
+            .unwrap();
+        assert_eq!(mode(), 0o755);
+    }
+
+    #[test]
+    fn spooled_replacement_publishes_only_the_complete_file() {
+        static EMPTY: AtomicUsize = AtomicUsize::new(0);
+        let (dir, path) = target();
+        std::fs::write(&path, b"old").unwrap();
+        let mut old = File::open(&path).unwrap();
+        let staged = StagedWrite::with_budget(&path, true, 5, b"a", &EMPTY).unwrap();
+        for offset in [4, 3, 1, 2] {
+            staged.put(offset, b"b").unwrap();
+        }
+        assert_eq!(staged.content.lock().unwrap().filled.len(), 1);
+        staged.commit().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"abbbb");
+        let mut previous = Vec::new();
+        old.read_to_end(&mut previous).unwrap();
+        assert_eq!(previous, b"old");
+        assert_eq!(dir.0.read_dir().unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn spool_follows_relative_links_even_when_the_destination_is_missing() {
+        static EMPTY: AtomicUsize = AtomicUsize::new(0);
+        let (dir, path) = target();
+        std::os::unix::fs::symlink("destination", &path).unwrap();
+        let destination = dir.0.join("destination");
+        for data in [b"new", b"old"] {
+            StagedWrite::with_budget(&path, true, 3, data, &EMPTY)
+                .unwrap()
+                .commit()
+                .unwrap();
+            assert!(Path::new(&path).is_symlink());
+            assert_eq!(std::fs::read(&destination).unwrap(), data);
+        }
+    }
+
+    #[test]
+    fn failed_spool_publish_leaves_no_sibling_file() {
+        static EMPTY: AtomicUsize = AtomicUsize::new(0);
+        let (dir, path) = target();
+        std::fs::create_dir(&path).unwrap();
+        let staged = StagedWrite::with_budget(&path, true, 1, b"x", &EMPTY).unwrap();
+        let mut content = staged.content.lock().unwrap();
+        let Storage::Spool(file) = &mut content.storage else {
+            panic!("expected spool")
+        };
+        file.rewind().unwrap();
+        assert!(replace(file, Path::new(&path)).is_err());
+        // The copy succeeded before rename rejected the directory.
+        assert_eq!(file.stream_position().unwrap(), 1);
+        assert!(Path::new(&path).is_dir());
+        assert_eq!(dir.0.read_dir().unwrap().count(), 1);
     }
 
     #[test]

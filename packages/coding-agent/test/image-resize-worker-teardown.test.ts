@@ -1,6 +1,6 @@
 import { Worker } from "node:worker_threads";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { resizeImage } from "../src/utils/image-resize.ts";
+import { encodeDisplayImageInWorker, resizeImage } from "../src/utils/image-resize.ts";
 import { loadSharp } from "../src/utils/sharp.ts";
 
 // Small 1x1 red PNG image (base64) - same fixture as image-resize-callers.test.ts.
@@ -11,6 +11,33 @@ describe("image resize worker teardown", () => {
 	afterEach(() => {
 		vi.useRealTimers();
 		vi.restoreAllMocks();
+	});
+
+	it("PIF-455: unreferences display workers and waits for shutdown between bursts", async () => {
+		const request = {
+			op: "encode-sixel",
+			base64Data: TINY_PNG_BASE64,
+			mimeType: "image/png",
+			widthPx: 1,
+			heightPx: 1,
+		} as const;
+		const ref = vi.spyOn(Worker.prototype, "ref");
+		const unref = vi.spyOn(Worker.prototype, "unref");
+		const post = vi.spyOn(Worker.prototype, "postMessage");
+		const terminate = Worker.prototype.terminate;
+		const held = Promise.withResolvers<number>();
+		const stop = vi.spyOn(Worker.prototype, "terminate").mockReturnValueOnce(held.promise);
+		await encodeDisplayImageInWorker(request);
+		const next = encodeDisplayImageInWorker(request);
+		await Promise.resolve();
+		expect.soft(post).toHaveBeenCalledTimes(1);
+		expect.soft(ref.mock.contexts).toContain(post.mock.contexts[0]);
+		expect.soft(ref.mock.invocationCallOrder[0]).toBeLessThan(unref.mock.invocationCallOrder[0]);
+		expect.soft(unref.mock.contexts).toContain(post.mock.contexts[0]);
+		held.resolve(terminate.call(stop.mock.contexts[0]));
+		await next;
+		expect(post.mock.contexts[1]).not.toBe(post.mock.contexts[0]);
+		await stop.mock.results.at(-1)!.value;
 	});
 
 	// Issue #10695: the resize wrapper did not await terminate(), so serial image reads

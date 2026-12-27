@@ -199,11 +199,7 @@ class DisplayWorker {
 			if (this.jobs.size === 0) {
 				// Release Photon's WASM linear memory once the concurrent burst drains, awaiting termination
 				// before a future spawn so overlapping shutdowns cannot hit Node 24 macOS abort (#10695).
-				if (displayWorker === this) displayWorker = undefined;
-				displayWorkerClosing = this.worker.terminate().then(
-					() => undefined,
-					() => undefined,
-				);
+				this.close();
 			}
 		});
 		this.worker.once("error", (error) => this.disconnected(error));
@@ -213,29 +209,38 @@ class DisplayWorker {
 	encode(request: DisplayImageRequest): Promise<string | null> {
 		const id = ++this.nextId;
 		return new Promise((resolve, reject) => {
+			if (this.jobs.size === 0) this.worker.ref();
 			this.jobs.set(id, { resolve, reject });
 			this.worker.postMessage({ id, request });
 		});
 	}
 
+	private close(): void {
+		if (displayWorker !== this) return;
+		displayWorker = undefined;
+		this.worker.unref();
+		const closed = () => {
+			displayWorkerClosing = undefined;
+		};
+		displayWorkerClosing = this.worker.terminate().then(closed, closed);
+	}
+
 	private disconnected(error: Error): void {
-		if (displayWorker === this) displayWorker = undefined;
+		this.close();
 		for (const job of this.jobs.values()) job.reject(error);
 		this.jobs.clear();
 	}
 }
 
 let displayWorker: DisplayWorker | undefined;
-let displayWorkerClosing: Promise<void> = Promise.resolve();
+let displayWorkerClosing: Promise<void> | undefined;
 
 /** Try the shared display worker, then the in-process fallback. */
 async function dispatchDisplayImage(request: DisplayImageRequest): Promise<string | null> {
 	for (const entry of imageWorkerEntries) {
 		try {
-			if (!displayWorker) {
-				await displayWorkerClosing;
-				displayWorker ??= new DisplayWorker(entry);
-			}
+			while (displayWorkerClosing) await displayWorkerClosing;
+			displayWorker ??= new DisplayWorker(entry);
 			return await displayWorker.encode(request);
 		} catch {
 			// The entry may be missing from a compiled executable.

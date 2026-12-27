@@ -101,7 +101,7 @@ export interface RefreshCapabilitiesResult {
 
 type CapabilitiesCache =
 	| { kind: "empty" }
-	| { kind: "detected"; value: TerminalCapabilities; lastRefreshedAt?: number }
+	| { kind: "detected"; value: TerminalCapabilities; lastRefreshedAt?: number; startupSnapshot?: TmuxCapabilities }
 	| { kind: "manual"; value: TerminalCapabilities };
 
 const DEFAULT_TMUX_REFRESH_MIN_INTERVAL_MS = 200;
@@ -559,12 +559,30 @@ export function detectCapabilities(tmuxProbe: TmuxCapabilityProbe = probeTmuxCap
 
 export function getCapabilities(): TerminalCapabilities {
 	if (capabilitiesCache.kind === "empty") {
-		capabilitiesCache = {
-			kind: "detected",
-			value: detectWithOverrides(probeTmuxCapabilities, capabilityOverrides),
-		};
+		let startupSnapshot: TmuxCapabilities | undefined;
+		const value = detectWithOverrides(() => {
+			startupSnapshot = probeTmuxCapabilities();
+			return startupSnapshot;
+		}, capabilityOverrides);
+		capabilitiesCache = { kind: "detected", value, startupSnapshot };
 	}
 	return capabilitiesCache.value;
+}
+
+/** The CLI may have already probed the pane while preparing the first frame. */
+export function takeStartupTmuxSnapshot(): TmuxCapabilities | undefined {
+	if (capabilitiesCache.kind !== "detected") return;
+	const snapshot = capabilitiesCache.startupSnapshot;
+	capabilitiesCache.startupSnapshot = undefined;
+	return snapshot;
+}
+
+export function tmuxRefreshThrottled(minIntervalMs = DEFAULT_TMUX_REFRESH_MIN_INTERVAL_MS): boolean {
+	return (
+		capabilitiesCache.kind === "detected" &&
+		capabilitiesCache.lastRefreshedAt !== undefined &&
+		Date.now() - capabilitiesCache.lastRefreshedAt < minIntervalMs
+	);
 }
 
 /**
@@ -579,14 +597,8 @@ export function refreshCapabilities(options: RefreshCapabilitiesOptions = {}): R
 	if (!isTmuxEnvironment() && !tmuxProbe) {
 		return { capabilities: getCapabilities(), changed: false, cellDimensionsChanged: false };
 	}
-	const now = Date.now();
-	if (
-		!force &&
-		capabilitiesCache.kind === "detected" &&
-		capabilitiesCache.lastRefreshedAt !== undefined &&
-		now - capabilitiesCache.lastRefreshedAt < minIntervalMs
-	) {
-		return { capabilities: capabilitiesCache.value, changed: false, cellDimensionsChanged: false };
+	if (!force && tmuxRefreshThrottled(minIntervalMs)) {
+		return { capabilities: getCapabilities(), changed: false, cellDimensionsChanged: false };
 	}
 	const previous = capabilitiesCache.kind === "empty" ? undefined : capabilitiesCache.value;
 	const previousCell = getCellDimensions();
@@ -596,7 +608,7 @@ export function refreshCapabilities(options: RefreshCapabilitiesOptions = {}): R
 	capabilitiesCache = {
 		kind: "detected",
 		value: next,
-		...(previous !== undefined ? { lastRefreshedAt: now } : {}),
+		...(previous !== undefined ? { lastRefreshedAt: Date.now() } : {}),
 	};
 	const changed = previous !== undefined && !capabilitiesEqual(previous, next);
 	const cellDimensionsChanged =

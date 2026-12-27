@@ -805,7 +805,13 @@ require("./extensions/${name}.js");`,
 					`
 				import { pinGitImport } from ${JSON.stringify(helper)};
 				import { pinGitImport as pinAgain } from ${JSON.stringify(`${helper}?copy`)};
-				import { mkdirSync, statSync, writeFileSync } from "node:fs";
+				import fs, { mkdirSync, statSync, writeFileSync } from "node:fs";
+				import { syncBuiltinESMExports } from "node:module";
+				import { atomicWriteFileSync } from ${JSON.stringify(new URL("../src/utils/atomic-file.ts", import.meta.url).href)};
+				let syncs = 0;
+				const sync = fs.fsyncSync;
+				fs.fsyncSync = fd => { syncs++; sync(fd); };
+				syncBuiltinESMExports();
 				import { strict as assert } from "node:assert";
 				const pin = ${JSON.stringify(state)} + "/" + process.pid;
 				const marker = pin + "/start";
@@ -814,6 +820,9 @@ require("./extensions/${name}.js");`,
 				writeFileSync(marker, "1");
 				const stale = statSync(marker).ino;
 				pinGitImport(entry);
+				assert.equal(syncs, 0);
+				atomicWriteFileSync(${JSON.stringify(join(tempDir, "durable"))}, "durable");
+				assert.equal(syncs, 1);
 				const fresh = statSync(marker);
 				assert.notEqual(fresh.ino, stale);
 				pinAgain(entry);

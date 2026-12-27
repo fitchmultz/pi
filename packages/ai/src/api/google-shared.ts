@@ -71,6 +71,7 @@ import { requiresJsonSchemaStrictSampling, resolveStrictJsonSchema } from "./con
 import { getGeminiVersion, isGemini4OrLaterModelId } from "./google-catalog.ts";
 import {
 	createGoogleFetch,
+	createGoogleLineBreakGuard,
 	formatGoogleStopError,
 	isCloudflareGoogleAiStudioUrl,
 	retryGoogleRequest,
@@ -186,6 +187,8 @@ export function streamGoogle(
 				maxRetryDelayMs: options?.maxRetryDelayMs,
 				signal: options?.signal,
 			};
+			const controller = new AbortController();
+			const checkLineBreaks = createGoogleLineBreakGuard(controller);
 			const client = createClient(googleFetch);
 			let disablePreferredStrictTools = googleStrictToolLimitSessions.hasExceeded(options?.sessionId);
 			let baseParams: GenerateContentParameters;
@@ -197,6 +200,15 @@ export function streamGoogle(
 				if (nextParams !== undefined) {
 					baseParams = nextParams as GenerateContentParameters;
 				}
+				// The SDK releases its reader lock but doesn't cancel the HTTP body on early return.
+				const signal = baseParams.config?.abortSignal;
+				baseParams = {
+					...baseParams,
+					config: {
+						...baseParams.config,
+						abortSignal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
+					},
+				};
 				try {
 					googleStream = await retryGoogleRequest(
 						() => {
@@ -298,6 +310,7 @@ export function streamGoogle(
 										? currentBlock.textSignature
 										: undefined;
 							if (part.text !== undefined) {
+								checkLineBreaks(part.text);
 								const isThinking = isThinkingPart(part);
 								const hasDistinctSignature =
 									Boolean(currentSignature) &&

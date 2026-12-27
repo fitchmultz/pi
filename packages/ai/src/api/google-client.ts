@@ -14,6 +14,23 @@ import { cloudflareGoogleAiStudioBase } from "../utils/request-limits.ts";
 
 const MAX_HEADER_TIMEOUT_MS = 0x7fffffff;
 
+// Count decoded output, not SSE framing, JSON escapes, indentation or table padding.
+export function createGoogleLineBreakGuard(abort?: AbortController): (text: string) => void {
+	let consecutive = 0;
+	return (text) => {
+		for (let i = 0; i < text.length; i++) {
+			if (text[i] !== "\r" && text[i] !== "\n") {
+				consecutive = 0;
+			} else if (++consecutive > 512) {
+				abort?.abort();
+				throw new Error(
+					"Google stream ended without a finish reason: more than 512 consecutive line breaks. Retry the request.",
+				);
+			}
+		}
+	};
+}
+
 /** Whether `baseUrl` targets a Cloudflare AI Gateway `/google-ai-studio` passthrough (HTTPS or Workers AI binding). */
 export function isCloudflareGoogleAiStudioUrl(baseUrl: string | undefined): boolean {
 	return baseUrl !== undefined && cloudflareGoogleAiStudioBase(baseUrl) !== undefined;
@@ -141,7 +158,12 @@ export function createGoogleFetch<TModel extends AnyModel>(
 		if (!response.ok) {
 			onFailedHeaders?.(new Headers(response.headers));
 		}
-		await options?.onResponse?.({ status: response.status, headers: headersToRecord(response.headers) }, model);
+		try {
+			await options?.onResponse?.({ status: response.status, headers: headersToRecord(response.headers) }, model);
+		} catch (error) {
+			void response.body?.cancel().catch(() => {});
+			throw error;
+		}
 		return response;
 	};
 }

@@ -9,9 +9,8 @@ export type GitPaths = {
 };
 
 /** Resolve the metadata at this exact checkout, including relative submodule and worktree gitfiles. */
-export function readGitPaths(repoDir: string): GitPaths | undefined {
+export function readGitPaths(repoDir: string, stat = statSync(join(repoDir, ".git"))): GitPaths | undefined {
 	let gitDir = join(repoDir, ".git");
-	const stat = statSync(gitDir);
 	if (stat.isFile()) {
 		const file = readFileSync(gitDir, "utf8").trimEnd();
 		if (!file.startsWith("gitdir: ") || file.length === 8) return undefined;
@@ -50,10 +49,9 @@ function readHeadStamp({ repoDir, headPath, commonGitDir }: GitPaths): HeadState
 	const gitDir = dirname(headPath);
 	const dirs = gitDir === commonGitDir ? [gitDir] : [gitDir, commonGitDir];
 	if (
-		lstatSync(join(repoDir, ".git")).isSymbolicLink() ||
 		!lstatSync(join(commonGitDir, "objects")).isDirectory() ||
 		!lstatSync(join(commonGitDir, "refs")).isDirectory() ||
-		dirs.some((dir) => !lstatSync(dir).isDirectory())
+		dirs.some((dir) => dir !== join(repoDir, ".git") && !lstatSync(dir).isDirectory())
 	)
 		return;
 	const stamp: HeadStamp = [];
@@ -145,8 +143,12 @@ export function createGitHeadReader() {
 		let stamp: HeadStamp | undefined;
 		let oid: string | undefined;
 		try {
-			if (process.env.GIT_DIR === undefined && process.env.GIT_COMMON_DIR === undefined) {
-				const paths = readGitPaths(dir);
+			// One lstat establishes ownership and handles ordinary .git directories.
+			// A package nested inside another checkout must not inherit its parent's HEAD.
+			const git = lstatSync(join(dir, ".git"), { throwIfNoEntry: false });
+			if (!git) return Promise.resolve(undefined);
+			if (!git.isSymbolicLink() && process.env.GIT_DIR === undefined && process.env.GIT_COMMON_DIR === undefined) {
+				const paths = readGitPaths(dir, git);
 				const state = paths && readHeadStamp(paths);
 				stamp = state?.stamp;
 				const cached = heads.get(dir);

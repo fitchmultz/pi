@@ -481,6 +481,8 @@ export interface DefaultResourceLoaderOptions {
 	additionalPromptTemplatePaths?: string[];
 	additionalThemePaths?: string[];
 	extensionFactories?: InlineExtension[];
+	/** @internal One-shot CLI commands exit before creating a session or runtime record. */
+	trackLoadedSources?: boolean;
 	noExtensions?: boolean;
 	/** Built-in extensions not to load, by name (such as `mcp`), even when settings or `-e` enable them. */
 	disabledBuiltinExtensions?: string[];
@@ -1124,10 +1126,15 @@ export class DefaultResourceLoader implements ResourceLoader {
 
 	/** An import wrapper that remembers each imported extension's package or entry file as it is on disk right before the import. */
 	private rememberImports(paths: string[], metadataByPath: Map<string, PathMetadata>): ImportWrapper {
-		const sourceFor = (path: string) =>
-			getCodeSource(this.findSourceInfoForPath(path, undefined, metadataByPath), path);
-		primeLoadedSources(paths.map((path) => sourceFor(this.resolveExtensionLoadPath(path))));
-		return (extensionPath, importFactory) => importRemembered(sourceFor(extensionPath), importFactory);
+		if (this.options.trackLoadedSources === false) return (_path, importFactory) => importFactory();
+		const sources = new Map(
+			paths.map((path) => {
+				const resolved = this.resolveExtensionLoadPath(path);
+				return [resolved, getCodeSource(this.findSourceInfoForPath(resolved, undefined, metadataByPath), resolved)];
+			}),
+		);
+		primeLoadedSources(sources.values());
+		return (extensionPath, importFactory) => importRemembered(sources.get(extensionPath)!, importFactory);
 	}
 
 	/** Load extension paths: files from disk and `builtin:<name>` paths from the built-in extensions. */

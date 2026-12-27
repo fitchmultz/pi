@@ -191,12 +191,13 @@ export function createManagedRestart(
 		server = undefined;
 		if (process.env[RESTART_SOCKET_ENV] === socketPath) delete process.env[RESTART_SOCKET_ENV];
 		if (directory) rmSync(directory, { recursive: true, force: true });
+		directory = undefined;
+		socketPath = undefined;
 		ctx = undefined;
 	};
 	const readiness = (context: ExtensionContext): Readiness => {
 		const state = input();
-		if (state.pendingInput || context.ui.getEditorText().length > 0)
-			return { kind: "refuse", reason: "handle unsent editor text or pending input first." };
+		if (state.pendingInput) return { kind: "refuse", reason: "handle pending input first." };
 		if (!started || !context.isIdle() || context.hasPendingMessages() || state.busy) return { kind: "wait" };
 		const sessionFile = context.sessionManager.getSessionFile();
 		if (!sessionFile || !existsSync(sessionFile)) return { kind: "refuse", reason: "the session is not saved." };
@@ -282,6 +283,9 @@ export function createManagedRestart(
 		// A restart aborts in-process background runs and non-detached extension work, which the idle test does not see.
 		if ((await current.getBackgroundWork()).some((item) => !item.survivesRestart)) return STALE_QUIET_MS;
 		if (ctx !== context || shutdown || pending || phase.kind === "committed") return STALE_QUIET_MS;
+		// Manual restarts carry drafts through the TUI working-session participant.
+		// Automatic upgrades must still leave an active editor alone.
+		if (context.ui.getEditorText().length > 0) return STALE_QUIET_MS;
 		const ready = readiness(context);
 		if (ready.kind === "ready") {
 			commit(
@@ -333,8 +337,7 @@ export function createManagedRestart(
 		const sessionFile = ctx.sessionManager.getSessionFile();
 		if (!sessionFile || !existsSync(sessionFile))
 			throw new RestartRefusal("Restart requires a saved session; ephemeral sessions cannot restart");
-		if (input().pendingInput || ctx.ui.getEditorText().length > 0)
-			throw new RestartRefusal("Handle unsent editor text or pending input before restarting");
+		if (input().pendingInput) throw new RestartRefusal("Handle pending input before restarting");
 		if (request.runtime) getRestartRuntimeWorker(request.runtime);
 		for (const path of request.extensions ?? []) {
 			if (!path.startsWith("builtin:") && !existsSync(path))
@@ -386,9 +389,17 @@ export function createManagedRestart(
 						}
 					});
 				});
+				const control = server;
 				await new Promise<void>((resolve, reject) => {
-					server!.once("error", reject);
-					server!.listen(socketPath, resolve);
+					control.once("error", reject);
+					control.listen(socketPath, () => {
+						control.off("error", reject);
+						control.on("error", (error) => {
+							if (server === control) context.ui.notify(`Restart control error: ${error.message}`, "warning");
+						});
+						control.unref();
+						resolve();
+					});
 				});
 				process.env[RESTART_SOCKET_ENV] = socketPath;
 			} catch (error) {

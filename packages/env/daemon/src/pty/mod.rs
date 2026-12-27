@@ -299,12 +299,8 @@ pub fn run(
             }
             Ok(Message::Eof(_)) => ended = true,
             Ok(Message::Exit(exit)) => {
-                status = Some(Ok(exit));
+                status = Some(exit.reap());
                 idle_until = Some(Instant::now() + EXIT_GRACE);
-            }
-            Ok(Message::WaitFailed(error)) => {
-                status = Some(Err(error));
-                idle_until = Some(Instant::now());
             }
             Ok(Message::Cancel) => {
                 aborted = true;

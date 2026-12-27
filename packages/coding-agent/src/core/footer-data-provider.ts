@@ -271,7 +271,7 @@ export class FooterDataProvider {
 				this.scheduleRefresh();
 			}
 		};
-		watchFile(filePath, { interval: 1000 }, listener);
+		watchFile(filePath, { interval: 1000, persistent: false }, listener);
 		this.watchedFiles.push({ path: filePath, listener });
 	}
 
@@ -283,7 +283,7 @@ export class FooterDataProvider {
 		this.gitWatcherRetryTimer = setTimeout(() => {
 			this.gitWatcherRetryTimer = null;
 			this.setupGitWatcher();
-		}, FS_WATCH_RETRY_DELAY_MS);
+		}, FS_WATCH_RETRY_DELAY_MS).unref();
 	}
 
 	private handleGitWatcherError(): void {

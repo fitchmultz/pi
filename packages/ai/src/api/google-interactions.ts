@@ -25,7 +25,13 @@ import { isContextOverflow } from "../utils/overflow.ts";
 import { retryProviderRequest } from "../utils/provider-retry.ts";
 import { DEFAULT_AGENT_RETRY_BASE_DELAY_MS } from "../utils/retry.ts";
 import { SseDecoder } from "../utils/sse.ts";
-import { createGoogleClient, createGoogleFetch, resolveGoogleApiKey, retryGoogleRequest } from "./google-client.ts";
+import {
+	createGoogleClient,
+	createGoogleFetch,
+	createGoogleLineBreakGuard,
+	resolveGoogleApiKey,
+	retryGoogleRequest,
+} from "./google-client.ts";
 import { classifyGoogleInteractionsError } from "./google-interactions-errors.ts";
 import {
 	type GoogleInteractionsReplay,
@@ -771,6 +777,7 @@ async function readInteraction(
 	let token: string | undefined;
 	let id: string | undefined;
 	let tier: string | undefined;
+	const checkLineBreaks = createGoogleLineBreakGuard();
 	let iterator = source[Symbol.asyncIterator]();
 	try {
 		for (;;) {
@@ -889,6 +896,9 @@ async function readInteraction(
 					steps.start(event.index, structuredClone(event.step));
 					break;
 				case "step.delta":
+					if (event.delta.type === "text") checkLineBreaks(event.delta.text);
+					if (event.delta.type === "thought_summary" && event.delta.content?.type === "text")
+						checkLineBreaks(event.delta.content.text);
 					steps.delta(event.index, event.delta);
 					usage = event.metadata?.total_usage ?? usage;
 					break;

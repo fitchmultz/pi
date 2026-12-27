@@ -52,8 +52,13 @@ export function resolveFileTarget(path: string): string {
 	return resolveFileTarget(resolve(dirname(path), target));
 }
 
-/** Replace a file only after its complete contents have been written and synced. */
-export function atomicWriteFileSync(path: string, content: string | ((fd: number) => void), createMode = 0o600): void {
+/** Sync before publication by default. Only transient process pins can skip durability. */
+export function atomicWriteFileSync(
+	path: string,
+	content: string | ((fd: number) => void),
+	createMode = 0o600,
+	{ fsync = true }: { fsync?: boolean } = {},
+): void {
 	const destination = resolveFileTarget(path);
 	const existing = statSync(destination, { throwIfNoEntry: false });
 	if (existing) accessSync(destination, constants.W_OK);
@@ -76,7 +81,7 @@ export function atomicWriteFileSync(path: string, content: string | ((fd: number
 			else content(fd);
 			// Writing or changing ownership can clear special mode bits.
 			fchmodSync(fd, existing ? existing.mode & 0o7777 : createMode);
-			fsyncSync(fd);
+			if (fsync) fsyncSync(fd);
 		} finally {
 			closeSync(fd);
 		}
