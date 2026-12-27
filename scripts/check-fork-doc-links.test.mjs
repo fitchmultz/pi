@@ -13,6 +13,7 @@ const remarkValidateLinks = path.join(repoRoot, "node_modules/remark-validate-li
 
 const FORK_OWNED_DOCS = [
 	"AGENTS.md",
+	"AGENTS.override.md",
 	"CONTRIBUTING.md",
 	"FORK.md",
 	"README.md",

@@ -20,7 +20,7 @@ Pi's core exists to be minimal and to be extensible so that it can be influenced
 
 Using AI to write code is fine. Submitting AI-generated slop without understanding it is not.
 
-If you use an agent, run it from the `pi` root directory so it picks up `AGENTS.md` automatically. Your agent must follow the rules and guidelines in that file.
+If you use an agent, run it from the `pi` root directory. Follow [AGENTS.override.md](AGENTS.override.md) for this fork, and also follow [AGENTS.md](AGENTS.md) when touching upstream-owned packages or preparing upstream work. Pi loads the override in place of the upstream file.
 
 ## Contribution Gate
 
@@ -74,7 +74,7 @@ Tests must catch credible failures or protect independently meaningful contracts
 
 For guidance-only or other docs-only changes, inspect the complete diff and validate affected links, commands and policy consistency; do not rebuild unchanged runtime code or add source-string tests. Required hooks, CI checks and repository review rules still apply.
 
-Contributors must not edit `CHANGELOG.md` or `FORK_CHANGELOG.md`. Authorized maintainers follow the [changelog procedures in AGENTS.md](AGENTS.md#changelog).
+Contributors must not edit `CHANGELOG.md` or `FORK_CHANGELOG.md`. Authorized maintainers follow the [fork changelog procedures](AGENTS.override.md#changelog).
 
 If you are adding a new provider to `packages/ai`, follow the [provider checklist](.pi/skills/add-llm-provider.md), including its required test matrix.
 
