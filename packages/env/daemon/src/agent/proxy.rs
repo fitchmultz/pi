@@ -165,12 +165,16 @@ impl HttpChannel {
 
     /// The relay ended the channel, or the host connection was lost: stop relaying.
     pub fn end(&self) {
-        self.ended.store(true, Ordering::SeqCst);
+        {
+            // Hold `credit` across storing `ended` and notifying so `take_credit` cannot miss the wakeup.
+            let _credit = self.credit.lock().unwrap();
+            self.ended.store(true, Ordering::SeqCst);
+            self.credited.notify_all();
+        }
         self.body.lock().unwrap().take();
         if let Some(local) = self.local.lock().unwrap().as_ref() {
             let _ = local.shutdown(Shutdown::Both);
         }
-        self.credited.notify_all();
     }
 
     /// Take up to `wanted` bytes of credit, waiting for some; `None` once the channel ended.
@@ -700,5 +704,42 @@ mod tests {
                 ("X-Forwarded-Proto".to_string(), "https".to_string()),
             ]
         );
+    }
+
+    #[test]
+    fn ending_a_channel_never_misses_a_credit_waiter() {
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        for _ in 0..2000 {
+            let channel = Arc::new(HttpChannel {
+                body: Mutex::new(None),
+                credit: Mutex::new(0),
+                credited: Condvar::new(),
+                ended: AtomicBool::new(false),
+                local: Mutex::new(None),
+            });
+            let (done_tx, done_rx) = mpsc::channel();
+            let waiter = {
+                let channel = channel.clone();
+                let barrier = barrier.clone();
+                thread::spawn(move || {
+                    barrier.wait();
+                    let result = channel.take_credit(1);
+                    let _ = done_tx.send(result);
+                })
+            };
+            barrier.wait();
+            channel.end();
+            let result = match done_rx.recv_timeout(Duration::from_secs(2)) {
+                Ok(result) => result,
+                Err(_) => {
+                    channel.credit(1);
+                    channel.end();
+                    let _ = waiter.join();
+                    panic!("take_credit missed end() wakeup");
+                }
+            };
+            assert_eq!(result, None);
+            waiter.join().unwrap();
+        }
     }
 }
