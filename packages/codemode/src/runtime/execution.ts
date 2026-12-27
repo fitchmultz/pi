@@ -260,19 +260,37 @@ function nonCallableMatches(
 	return true;
 }
 
+function projectTools(
+	tools: readonly Pick<CodemodeDeclaredTool, "name" | "jsName" | "description">[],
+	deterministic: boolean,
+): VmStartData["tools"] {
+	// Deterministic runs supply their own unique script keys for replay.
+	const keys = deterministic ? undefined : codemodeToolNames(tools);
+	return tools.map((tool) => ({
+		name: tool.name,
+		jsName: tool.jsName ?? keys?.get(tool.name) ?? toCodemodeIdentifier(tool.name),
+		description: tool.description ?? "",
+	}));
+}
+
+function projectNonCallable(
+	nonCallable: readonly Pick<CodemodeNonCallableTool, "name" | "jsName" | "reason">[],
+): NonNullable<VmStartData["nonCallable"]> {
+	return nonCallable.map(({ name, jsName, reason }) => ({
+		name,
+		jsName: jsName ?? toCodemodeIdentifier(name),
+		reason,
+	}));
+}
+
 function prepareTools(tools: readonly CodemodeDeclaredTool[], useComputedKeys: boolean): PreparedTools {
-	const keys = useComputedKeys ? codemodeToolNames(tools) : undefined;
 	const snapshot = tools.map((tool) => ({
 		tool,
 		name: tool.name,
 		jsName: tool.jsName,
 		description: tool.description,
 	}));
-	const entries = snapshot.map((item) => ({
-		name: item.name,
-		jsName: item.jsName ?? keys?.get(item.name) ?? toCodemodeIdentifier(item.name),
-		description: item.description ?? "",
-	}));
+	const entries = projectTools(snapshot, !useComputedKeys);
 	return { snapshot, tools: entries, toolsJson: JSON.stringify(entries) };
 }
 
@@ -292,11 +310,7 @@ function prepareNonCallable(
 		jsName: entry.jsName,
 		reason: entry.reason,
 	}));
-	const entries = snapshot.map(({ name, jsName, reason }) => ({
-		name,
-		jsName: jsName ?? toCodemodeIdentifier(name),
-		reason,
-	}));
+	const entries = projectNonCallable(snapshot);
 	return { snapshot, nonCallable: entries, nonCallableJson: JSON.stringify(entries) };
 }
 
@@ -304,19 +318,9 @@ function scriptTools(
 	{ tools, nonCallable }: { tools: readonly CodemodeDeclaredTool[]; nonCallable?: readonly CodemodeNonCallableTool[] },
 	deterministic = false,
 ): Pick<VmStartData, "tools" | "nonCallable"> {
-	// Deterministic runs supply their own unique script keys for replay.
-	const keys = deterministic ? undefined : codemodeToolNames(tools);
 	return {
-		tools: tools.map((tool) => ({
-			name: tool.name,
-			jsName: tool.jsName ?? keys?.get(tool.name) ?? toCodemodeIdentifier(tool.name),
-			description: tool.description ?? "",
-		})),
-		nonCallable: nonCallable?.map(({ name, jsName, reason }) => ({
-			name,
-			jsName: jsName ?? toCodemodeIdentifier(name),
-			reason,
-		})),
+		tools: projectTools(tools, deterministic),
+		nonCallable: nonCallable ? projectNonCallable(nonCallable) : undefined,
 	};
 }
 

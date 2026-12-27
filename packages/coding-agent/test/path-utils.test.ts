@@ -16,7 +16,6 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
 	expandPath,
 	findExisting,
-	isInsideGitRepo,
 	isInsideGitRepoSync,
 	localEntry,
 	readCandidates,
@@ -438,19 +437,16 @@ describe("path-utils", () => {
 	});
 
 	describe("isInsideGitRepoSync", () => {
-		it("detects git root creation and removal without returning stale cached results", async () => {
+		it("detects git root creation and removal without returning stale cached results", () => {
 			const root = mkdtempSync(join(tmpdir(), "pi-git-repo-cache-"));
 			const nested = join(root, "a", "b");
 			mkdirSync(nested, { recursive: true });
 			try {
 				expect(isInsideGitRepoSync(nested)).toBe(false);
-				expect(await isInsideGitRepo(nested)).toBe(false);
 				mkdirSync(join(root, ".git"));
 				expect(isInsideGitRepoSync(nested)).toBe(true);
-				expect(await isInsideGitRepo(nested)).toBe(true);
 				rmSync(join(root, ".git"), { recursive: true, force: true });
 				expect(isInsideGitRepoSync(nested)).toBe(false);
-				expect(await isInsideGitRepo(nested)).toBe(false);
 			} finally {
 				rmSync(root, { recursive: true, force: true });
 			}

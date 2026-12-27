@@ -264,8 +264,9 @@ function pathExistsSync(filePath: string): boolean {
 }
 
 /**
- * Synchronous counterpart of {@link isInsideGitRepo}. Positive hits are cached by
- * discovered git root and revalidated with a single `accessSync` check on `.git`.
+ * Inside a repository, let rg and fd stop parent ignore rules at nested repos (#5960).
+ * Outside, both need --no-require-git to honor .gitignore in source archives.
+ * Positive hits are cached by discovered git root and revalidated with a single `accessSync` check on `.git`.
  */
 export function isInsideGitRepoSync(directory: string): boolean {
 	const cachedRoot = gitRootCache.get(directory);
@@ -288,14 +289,6 @@ export function isInsideGitRepoSync(directory: string): boolean {
 		if (parent === current) return false;
 		current = parent;
 	}
-}
-
-/**
- * Inside a repository, let rg and fd stop parent ignore rules at nested repos (#5960).
- * Outside, both need --no-require-git to honor .gitignore in source archives.
- */
-export async function isInsideGitRepo(directory: string): Promise<boolean> {
-	return isInsideGitRepoSync(directory);
 }
 
 /**
