@@ -11,7 +11,6 @@ import { headersToRecord, providerHeadersToRecord, removedProviderHeaderNames } 
 import { type ClientIdentity, getIdentityHeaders } from "../utils/identity.ts";
 import { retryProviderRequest } from "../utils/provider-retry.ts";
 import { cloudflareGoogleAiStudioBase } from "../utils/request-limits.ts";
-import { GenerateContentClient } from "./google-generate-content-stream.ts";
 
 const MAX_HEADER_TIMEOUT_MS = 0x7fffffff;
 
@@ -94,8 +93,7 @@ export function createGoogleClient(
 		httpOptions.headers = headers;
 	}
 
-	const Client = model.api === "google-generative-ai" ? GenerateContentClient : GoogleGenAI;
-	return new Client({ apiKey, httpOptions });
+	return new GoogleGenAI({ apiKey, httpOptions });
 }
 
 export function createGoogleFetch<TModel extends AnyModel>(

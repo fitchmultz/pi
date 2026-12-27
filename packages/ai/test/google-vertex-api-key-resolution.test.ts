@@ -7,8 +7,6 @@ const googleGenAiMock = vi.hoisted(() => ({
 
 vi.mock("@google/genai", async (importOriginal) => {
 	class GoogleGenAI {
-		protected readonly apiClient = { clientOptions: {} };
-
 		models = {
 			generateContentStream: async function* () {
 				yield {

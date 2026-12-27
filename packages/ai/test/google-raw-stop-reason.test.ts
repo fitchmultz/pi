@@ -11,8 +11,6 @@ const googleGenAiMock = vi.hoisted(() => ({
 
 vi.mock("@google/genai", async (importOriginal) => {
 	class GoogleGenAI {
-		protected readonly apiClient = { clientOptions: {} };
-
 		constructor(config: Record<string, unknown>) {
 			googleGenAiMock.constructorCalls.push(config);
 		}
