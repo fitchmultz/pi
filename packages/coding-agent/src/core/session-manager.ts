@@ -2701,11 +2701,14 @@ export class SessionManager {
 	private _openAppendHandle(path: string, checkSeparator: boolean) {
 		const handle = this.appendHandle;
 		if (handle) {
-			const stats = statSync(path, { bigint: true, throwIfNoEntry: false });
-			if (stats?.dev === handle.dev && stats.ino === handle.ino) {
-				// A descriptor opened before chmod would otherwise bypass a newly read-only journal.
+			try {
+				// Honor chmod, then check that the writable path still names our descriptor.
 				accessSync(path, constants.W_OK);
-				return { fd: handle.fd, stats };
+				const stats = statSync(path, { bigint: true });
+				if (stats.dev === handle.dev && stats.ino === handle.ino) return { fd: handle.fd, stats };
+			} catch (error) {
+				// A removed journal is recreated by the normal append open below.
+				if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
 			}
 			this._closeAppendHandle();
 		}
