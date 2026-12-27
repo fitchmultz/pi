@@ -7,6 +7,7 @@ import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { after, before, describe, it, type TestContext } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
@@ -55,14 +56,13 @@ async function startServer(
 	return { child, ready };
 }
 
-async function readClipboard(method: string, env: NodeJS.ProcessEnv, retryDisplay?: string): Promise<ReaderResult> {
+async function readClipboard(method: string, env: NodeJS.ProcessEnv): Promise<ReaderResult> {
 	const { stdout } = await exec(
 		process.execPath,
 		[
 			join(fixtures, "clipboard-reader.cjs"),
 			join(native, "prebuilds", `linux-${process.arch}`, "linux-platform-x11.node"),
 			method,
-			...(retryDisplay ? [retryDisplay] : []),
 		],
 		{ env, timeout: 6000 },
 	);
@@ -256,19 +256,16 @@ describe("native Linux clipboard", { skip: !dependenciesAvailable, timeout: 6000
 		});
 	}
 
-	for (const method of ["getText", "getImage", "recover"]) {
+	for (const method of ["getText", "getImage"]) {
 		it(`keeps JS responsive during stalled X11 connection setup: ${method}`, async (t) => {
-			const retry = method === "recover" ? await startX11(t) : undefined;
 			const sockets = new Set<Socket>();
 			let connections = 0;
 			const server = createServer((socket) => {
 				connections++;
 				sockets.add(socket);
 				socket.on("data", () => {}); // Accept setup bytes without replying.
-				if (!retry) {
-					const timer = setTimeout(() => socket.destroy(), 300);
-					t.after(() => clearTimeout(timer));
-				}
+				const timer = setTimeout(() => socket.destroy(), 300);
+				t.after(() => clearTimeout(timer));
 				socket.on("close", () => sockets.delete(socket));
 			});
 			t.after(async () => {
@@ -281,14 +278,82 @@ describe("native Linux clipboard", { skip: !dependenciesAvailable, timeout: 6000
 			assert.ok(address && typeof address !== "string" && address.port > 6000);
 			const env = { ...process.env, DISPLAY: `127.0.0.1:${address.port - 6000}` };
 			const started = performance.now();
-			// An empty clipboard (null) distinguishes a successful retry from unavailable (undefined).
-			const result = await readClipboard(retry ? "getText" : method, env, retry?.env.DISPLAY);
+			const result = await readClipboard(method, env);
 			assert.ok(performance.now() - started < 3500, "The worker must return after the connection closes");
-			assert.deepEqual(result, retry ? { ok: true, value: null } : { ok: true, unavailable: true });
+			assert.deepEqual(result, { ok: true, unavailable: true });
 			assert.ok(connections > 0, "The helper must reach the stalled X11 server");
 			assert.equal(sockets.size, 0, "The failed connection must be closed");
 		});
 	}
+
+	it("recovers a stalled X11 read after the abandoned connection closes", async (t) => {
+		const retry = await startX11(t);
+		const sockets = new Set<Socket>();
+		let connections = 0;
+		const server = createServer((socket) => {
+			connections++;
+			sockets.add(socket);
+			socket.on("data", () => {}); // Accept setup bytes without replying.
+			socket.on("close", () => sockets.delete(socket));
+		});
+		t.after(async () => {
+			for (const socket of sockets) socket.destroy();
+			await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+		});
+		server.listen(0, "127.0.0.1");
+		await once(server, "listening");
+		const address = server.address();
+		assert.ok(address && typeof address !== "string" && address.port > 6000);
+		const env = { ...process.env, DISPLAY: `127.0.0.1:${address.port - 6000}` };
+		const started = performance.now();
+		const child = spawn(
+			process.execPath,
+			[
+				join(fixtures, "clipboard-reader.cjs"),
+				join(native, "prebuilds", `linux-${process.arch}`, "linux-platform-x11.node"),
+				"getText",
+				retry.env.DISPLAY,
+			],
+			{ env, stdio: ["ignore", "pipe", "pipe", "ipc"], timeout: 6000 },
+		);
+		t.after(() => {
+			if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+		});
+		assert.ok(child.stdout && child.stderr, "The clipboard reader must expose its output");
+		let stdout = "";
+		let stderr = "";
+		child.stdout.on("data", (data: Buffer) => {
+			stdout += data.toString();
+		});
+		child.stderr.on("data", (data: Buffer) => {
+			stderr += data.toString();
+		});
+		const closed = once(child, "close");
+		const firstEvent = await Promise.race([
+			once(child, "message").then(([message]) => ({ message })),
+			closed.then(([code, signal]) => ({ code, signal })),
+		]);
+		if (!("message" in firstEvent)) {
+			assert.fail(
+				`The clipboard reader exited before timing out (${firstEvent.code ?? firstEvent.signal}): ${stderr || stdout}`,
+			);
+		}
+		assert.equal(firstEvent.message, "timed-out");
+		// Keep the reader alive until the server observes the shutdown, so process exit cannot hide a leaked socket.
+		const closeDeadline = performance.now() + 1000;
+		while (sockets.size > 0) {
+			assert.ok(performance.now() < closeDeadline, "The abandoned X11 socket must close before the reader exits");
+			await delay(10);
+		}
+		assert.equal(child.exitCode, null, "The reader must still be running when the abandoned socket closes");
+		assert.ok(child.send("retry"), "The reader must accept the retry signal");
+		const [code, signal] = await closed;
+		assert.equal(code, 0, `The clipboard reader exited with ${code ?? signal}: ${stderr}`);
+		// An empty clipboard (null) distinguishes a successful retry from unavailable (undefined).
+		assert.deepEqual(JSON.parse(stdout) as ReaderResult, { ok: true, value: null });
+		assert.ok(performance.now() - started < 3500, "The worker must return after the connection closes");
+		assert.ok(connections > 0, "The helper must reach the stalled X11 server");
+	});
 
 	it("decodes X11 STRING as Latin-1", async (t) => {
 		const { env } = await startX11(t);

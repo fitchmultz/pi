@@ -13,6 +13,9 @@ try {
 	let value = await pending;
 	if (process.argv[4]) {
 		assert.equal(value, undefined);
+		assert.ok(process.send, "Retry reads must run with an IPC channel");
+		process.send("timed-out");
+		await new Promise((resolve) => process.once("message", resolve));
 		process.env.DISPLAY = process.argv[4];
 		value = await helper[process.argv[3]]();
 	}
