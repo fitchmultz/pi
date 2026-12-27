@@ -358,7 +358,6 @@ struct WalkCtx<'a> {
 
 struct DirFrame {
     dir: PathBuf,
-    ignore_dir: PathBuf,
     entries: std::vec::IntoIter<(OsString, fs::FileType)>,
     pushed_ignore: bool,
 }
@@ -412,19 +411,14 @@ impl WalkCtx<'_> {
     fn walk(&mut self) -> Result<(), Failure> {
         let mut stack: Vec<DirFrame> = Vec::new();
         if let Some(opened) = self.open_dir(self.root)? {
-            let ignore_root = self
-                .ignores
-                .as_ref()
-                .map_or_else(|| self.root.to_path_buf(), |ignores| ignores.root.clone());
             let pushed_ignore = if let Some(ignores) = &mut self.ignores {
-                ignores.push(&ignore_root, opened.has_gitignore, opened.has_git, opened.has_jj);
+                ignores.push(self.root, opened.has_gitignore, opened.has_git, opened.has_jj);
                 true
             } else {
                 false
             };
             stack.push(DirFrame {
                 dir: self.root.to_path_buf(),
-                ignore_dir: ignore_root,
                 entries: opened.entries.into_iter(),
                 pushed_ignore,
             });
@@ -456,13 +450,12 @@ impl WalkCtx<'_> {
                 continue;
             };
             let full = frame.dir.join(&name);
-            let ignore_full = self.ignores.as_ref().map(|_| frame.ignore_dir.join(&name));
             let is_dir = kind == b'd';
             // Match ignore/whitelist rules before the hidden check so whitelisted dotfiles stay visible.
-            let ignore_match = match (&self.ignores, &ignore_full) {
-                (Some(ignores), Some(path)) => ignores.matched(path, is_dir),
-                _ => Match::None,
-            };
+            let ignore_match = self
+                .ignores
+                .as_ref()
+                .map_or(Match::None, |ignores| ignores.matched(&full, is_dir));
             match ignore_match {
                 Match::Ignore(_) => continue,
                 Match::Whitelist(_) => {}
@@ -488,16 +481,14 @@ impl WalkCtx<'_> {
             self.listing.payload.push(0);
             self.listing.count += 1;
             if is_dir && let Some(opened) = self.open_dir(&full)? {
-                let ignore_dir = ignore_full.unwrap_or_else(|| full.clone());
                 let pushed_ignore = if let Some(ignores) = &mut self.ignores {
-                    ignores.push(&ignore_dir, opened.has_gitignore, opened.has_git, opened.has_jj);
+                    ignores.push(&full, opened.has_gitignore, opened.has_git, opened.has_jj);
                     true
                 } else {
                     false
                 };
                 stack.push(DirFrame {
                     dir: full,
-                    ignore_dir,
                     entries: opened.entries.into_iter(),
                     pushed_ignore,
                 });
@@ -521,18 +512,21 @@ pub fn list(root: &str, options: &Options, aborted: &dyn Fn() -> bool) -> Result
         )
         .path(root));
     }
+    let started = Instant::now();
     let root_path = Path::new(root);
-    let ignores = options.gitignore.then(|| {
-        // Canonicalize the root for ignore ancestry/matching (matching `ignore::dir::add_parents`)
-        // while keeping emitted paths relative to the caller's `root`.
-        let ignore_root = fs::canonicalize(root_path).unwrap_or_else(|_| root_path.to_path_buf());
-        IgnoreStack::new(&ignore_root)
-    });
+    // Canonicalize once so ignore ancestry, matching, and emitted relative paths share one root
+    // without allocating a parallel path per entry.
+    let walk_root = if options.gitignore {
+        fs::canonicalize(root_path).unwrap_or_else(|_| root_path.to_path_buf())
+    } else {
+        root_path.to_path_buf()
+    };
+    let ignores = options.gitignore.then(|| IgnoreStack::new(&walk_root));
     let mut ctx = WalkCtx {
-        root: root_path,
+        root: &walk_root,
         options,
         aborted,
-        started: Instant::now(),
+        started,
         ignores,
         listing: Listing {
             payload: Vec::new(),
