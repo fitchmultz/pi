@@ -223,7 +223,8 @@ fn reuse(request: &Request, response: &Head, framing: Framing) -> Option<Duratio
                     .any(|token| token.trim().eq_ignore_ascii_case("close"))
         })
     };
-    if response.version != 1
+    if request.method.eq_ignore_ascii_case("CONNECT")
+        || response.version != 1
         || response.status == 101
         || framing == Framing::UntilClose
         || close(&request.headers)
@@ -243,5 +244,46 @@ fn reuse(request: &Request, response: &Head, framing: Framing) -> Option<Duratio
         Some(seconds) if seconds <= 1 => None,
         Some(seconds) => Some(IDLE_LIMIT.min(Duration::from_secs(seconds - 1))),
         None => Some(IDLE_LIMIT),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn never_reuses_connect_tunnels() {
+        let head = Head {
+            status: 200,
+            version: 1,
+            headers: Vec::new(),
+        };
+        for method in ["CONNECT", "connect"] {
+            let request = Request {
+                method: method.into(),
+                origin: Origin {
+                    secure: false,
+                    host: "127.0.0.1".into(),
+                    port: 443,
+                },
+                target: "example.com:443".into(),
+                headers: Vec::new(),
+                timeout: DEFAULT_TIMEOUT,
+            };
+            let framing = http1::framing(&request.method, &head);
+            assert_eq!(reuse(&request, &head, framing), None, "{method}");
+        }
+        let get = Request {
+            method: "GET".into(),
+            origin: Origin {
+                secure: false,
+                host: "127.0.0.1".into(),
+                port: 80,
+            },
+            target: "/".into(),
+            headers: Vec::new(),
+            timeout: DEFAULT_TIMEOUT,
+        };
+        assert_eq!(reuse(&get, &head, Framing::Length(0)), Some(IDLE_LIMIT));
     }
 }
