@@ -895,7 +895,9 @@ mod tests {
         let url = format!("wss://localhost:{}/", address.port());
         let (socket, _) = connect(tls, &url, &[], &[]).unwrap();
         // Wait until the server finishes accept() and stops reading, then fill the kernel send+recv
-        // buffers in nonblocking mode so the timed TLS write starts with 0 bytes free and hits SO_SNDTIMEO.
+        // buffers in nonblocking mode until they stay full past Linux's delayed-ACK maximum: ACKs for
+        // already-received data free send-buffer space after the first WouldBlock, so the timed TLS
+        // write must start with that space filled too to hit SO_SNDTIMEO instead of the deadline check.
         let accept_deadline = Instant::now() + Duration::from_secs(3);
         while !peer_accepted.load(Ordering::Acquire) {
             assert!(
@@ -906,8 +908,9 @@ mod tests {
         }
         socket.probe.set_nonblocking(true).unwrap();
         let mut filled = false;
-        let fill_deadline = Instant::now() + Duration::from_secs(3);
-        let mut consecutive_would_block = 0;
+        let fill_deadline = Instant::now() + Duration::from_secs(5);
+        let fill_settle = Duration::from_millis(500);
+        let mut last_progress = Instant::now();
         while Instant::now() < fill_deadline {
             match socket
                 .ws
@@ -915,15 +918,13 @@ mod tests {
                 .unwrap()
                 .send(WsMessage::Binary(vec![0x42u8; 16 * 1024].into()))
             {
-                Ok(()) => consecutive_would_block = 0,
+                Ok(()) => last_progress = Instant::now(),
                 Err(Error::Io(error)) if error.kind() == io::ErrorKind::WouldBlock => {
-                    consecutive_would_block += 1;
-                    if consecutive_would_block >= 2 {
+                    if last_progress.elapsed() >= fill_settle {
                         filled = true;
                         break;
                     }
-                    // Let macOS loopback finish draining into the peer's receive buffer so both buffers stay full.
-                    std::thread::sleep(Duration::from_millis(20));
+                    std::thread::sleep(Duration::from_millis(10));
                 }
                 Err(error) => panic!("unexpected error while filling TLS send buffer: {error:?}"),
             }
