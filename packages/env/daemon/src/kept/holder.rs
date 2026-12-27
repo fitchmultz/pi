@@ -283,13 +283,8 @@ fn collect(holder: &Holder, messages: Receiver<Message>) {
             }
             Ok(Message::Eof(_)) => ended = true,
             Ok(Message::Exit(exit)) => {
-                status = Some(crate::sys::exit_code(exit));
+                status = Some(exit.reap().map(crate::sys::exit_code).unwrap_or(-1));
                 idle_until = Some(Instant::now() + EXIT_GRACE);
-            }
-            // Waiting failed, so the exit code is unknown; the session was killed.
-            Ok(Message::WaitFailed(_)) => {
-                status = Some(-1);
-                idle_until = Some(Instant::now());
             }
             Ok(Message::Cancel | Message::Kill) | Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,

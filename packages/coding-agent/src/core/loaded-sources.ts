@@ -5,7 +5,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { existsSync, realpathSync } from "node:fs";
+import { realpathSync } from "node:fs";
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 import { limitFunction } from "p-limit";
@@ -47,6 +47,7 @@ const packageEntryDirectories = new Map<string, Set<string>>();
 const extensionSha256Cache = new StatFileCache<string>();
 const packageVersionCache = new StatFileCache<string | undefined>();
 let readGitHead = createGitHeadReader();
+const primedHeads = new Map<string, ReturnType<typeof readGitHead>>();
 
 /** The code source of an extension entry file with `sourceInfo`; without source info no package supplied it. */
 export function getCodeSource(sourceInfo: SourceInfo | undefined, entryPath: string): CodeSource {
@@ -64,10 +65,12 @@ export function getCodeSource(sourceInfo: SourceInfo | undefined, entryPath: str
  * `git rev-parse HEAD` queries overlap with each other and with extension evaluation.
  */
 export function primeLoadedSources(sources: Iterable<CodeSource>): void {
+	// Only reuse primed metadata until the first yield. An earlier extension's
+	// factory can change a later package's checkout before its import.
+	if (!primedHeads.size) queueMicrotask(() => primedHeads.clear());
 	for (const source of sources) {
-		if (source.kind === "package" && !loadedSources.has(source.path) && existsSync(join(source.path, ".git"))) {
-			void readGitHead(source.path).catch(() => {});
-		}
+		if (source.kind !== "package" || loadedSources.has(source.path) || primedHeads.has(source.path)) continue;
+		primedHeads.set(source.path, readGitHead(source.path));
 	}
 }
 
@@ -92,6 +95,7 @@ export async function importRemembered<T>(
 /** Forget every remembered source. The extension cache was cleared, so the next load imports the code again. */
 export function forgetLoadedSources(): void {
 	loadedSources.clear();
+	primedHeads.clear();
 	packageEntryDirectories.clear();
 	extensionSha256Cache.clear();
 	packageVersionCache.clear();
@@ -199,10 +203,7 @@ async function packageCodeHash(root: string): Promise<string | undefined> {
 
 async function readPackageProvenance(path: string): Promise<SourceIdentity> {
 	// A package inside another checkout, such as an npm install, does not own its parent's commit.
-	const [version, commit] = await Promise.all([
-		readPackageVersion(path),
-		existsSync(join(path, ".git")) ? readGitHead(path) : undefined,
-	]);
+	const [version, commit] = await Promise.all([readPackageVersion(path), primedHeads.get(path) ?? readGitHead(path)]);
 	return { ...(version === undefined ? {} : { version }), ...(commit === undefined ? {} : { commit }) };
 }
 

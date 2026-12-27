@@ -79,12 +79,25 @@ pub fn kill_all(groups: &Groups) {
 pub enum Message {
     Data(usize, Vec<u8>),
     Eof(usize),
-    Exit(ExitStatus),
-    WaitFailed(String),
+    Exit(Exited),
     /// Abort: the command settles as `aborted`.
     Cancel,
     /// Kill without aborting, as `cleanup()` does: the command settles with the killed process's status.
     Kill,
+}
+
+/// Keep the leader's pid reserved until all operations on its group have finished.
+pub struct Exited {
+    child: Child,
+    result: std::io::Result<()>,
+}
+
+impl Exited {
+    pub fn reap(mut self) -> Result<ExitStatus, String> {
+        self.result
+            .and(self.child.wait())
+            .map_err(|error| error.to_string())
+    }
 }
 
 /// Cancellation of one request, registered before the request runs so a cancel that arrives first is not lost.
@@ -241,7 +254,7 @@ pub struct Ending {
     pub registered: Registered,
 }
 
-/// Reap `child` on a thread of its own, which sends its exit to `sender`. With `ending`, what the child started in its
+/// Wait for exit without reaping. The receiver reaps after unregistering the group. With `ending`, the child's
 /// group is killed once it exits, before the exit is sent. A thread that cannot start hands the child back with the
 /// error, so the caller kills and reaps it.
 pub fn start_waiter(
@@ -255,19 +268,11 @@ pub fn start_waiter(
         let Ok(mut child) = take.recv() else {
             return;
         };
-        let status = match &ending {
-            None => child.wait(),
-            Some(ending) => {
-                let exited = sys::wait_for_exit(&mut child);
-                // After a failed wait, ending the group kills the program, so the reap below still returns.
-                ending.registered.end(&ending.groups);
-                exited.and(child.wait())
-            }
-        };
-        let _ = sender.send(match status {
-            Ok(status) => Message::Exit(status),
-            Err(error) => Message::WaitFailed(error.to_string()),
-        });
+        let result = sys::wait_for_exit(&mut child);
+        if let Some(ending) = ending {
+            ending.registered.end(&ending.groups);
+        }
+        let _ = sender.send(Message::Exit(Exited { child, result }));
     });
     match started {
         Ok(_) => {
@@ -441,8 +446,10 @@ pub fn run(
     let abandon = |mut child: Child, error: std::io::Error| {
         stop.store(true, Ordering::SeqCst);
         registered.end(groups);
+        if sys::wait_for_exit(&mut child).is_ok() {
+            sys::kill_group_after_exit(pid);
+        }
         let _ = child.wait();
-        sys::kill_group_after_exit(pid);
         Failure::new("spawn_error", error.to_string())
     };
     let stdout = child.stdout.take().unwrap();
@@ -490,30 +497,33 @@ pub fn run(
         }
     };
     let mut ended = [false, false];
-    let mut status: Option<Result<ExitStatus, String>> = None;
+    let mut exited = None;
     // When the process exited, if before a timeout or abort: then only what it left running held the pipes.
     let mut exited_before_interruption: Option<Duration> = None;
     let mut idle_until: Option<Instant> = None;
     let mut timed_out = false;
     let mut aborted = false;
     let mut killed = false;
-    let kill = |killed: &mut bool| {
+    let kill = |killed: &mut bool, exited: &Option<Exited>| {
         if !*killed {
             *killed = true;
             registered.kill(groups);
+            if exited.as_ref().is_some_and(|exit| exit.result.is_ok()) {
+                sys::kill_group_after_exit(pid);
+            }
         }
     };
     if control.killed.load(Ordering::SeqCst) {
-        kill(&mut killed);
+        kill(&mut killed, &exited);
     }
     loop {
         let now = Instant::now();
         // Node's timer stays armed until the command settles, including the grace period after exit.
         if !timed_out && deadline.is_some_and(|deadline| now >= deadline) {
             timed_out = true;
-            kill(&mut killed);
+            kill(&mut killed, &exited);
         }
-        if status.is_some() && ended[0] && ended[1] {
+        if exited.is_some() && ended[0] && ended[1] {
             break;
         }
         if idle_until.is_some_and(|idle| now >= idle) {
@@ -555,10 +565,10 @@ pub fn run(
                 if let Some(spill) = &mut spill {
                     spill.push(&bytes, tmpdir);
                     if spill.failed.is_some() {
-                        kill(&mut killed);
+                        kill(&mut killed, &exited);
                     }
                 }
-                if status.is_some() {
+                if exited.is_some() {
                     idle_until = Some(Instant::now() + EXIT_STDIO_GRACE);
                 }
             }
@@ -567,22 +577,24 @@ pub fn run(
                 if !timed_out && !aborted {
                     exited_before_interruption = Some(started.elapsed());
                 }
-                // A kill that landed while the command was starting a process can miss that process.
-                if killed {
+                // A kill during fork can miss a descendant that keeps writing.
+                // Signal again immediately, before waiting for the pipes to drain.
+                if killed && exit.result.is_ok() {
                     sys::kill_group_after_exit(pid);
                 }
-                status = Some(Ok(exit));
-                idle_until = Some(Instant::now() + EXIT_STDIO_GRACE);
-            }
-            Ok(Message::WaitFailed(error)) => {
-                status = Some(Err(error));
-                idle_until = Some(Instant::now());
+                if exit.result.is_err() {
+                    kill(&mut killed, &exited);
+                    idle_until = Some(Instant::now());
+                } else {
+                    idle_until = Some(Instant::now() + EXIT_STDIO_GRACE);
+                }
+                exited = Some(exit);
             }
             Ok(Message::Cancel) => {
                 aborted = true;
-                kill(&mut killed);
+                kill(&mut killed, &exited);
             }
-            Ok(Message::Kill) => kill(&mut killed),
+            Ok(Message::Kill) => kill(&mut killed, &exited),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
@@ -590,11 +602,13 @@ pub fn run(
     // Like Node destroying its streams: readers stop within 100 ms, so the pipes close even if a descendant still holds
     // them.
     stop.store(true, Ordering::SeqCst);
-    // What the command left running in the background (`server &`, `start /b server`) keeps running once it settled, as
-    // Node leaves it; only a kill while it runs reaches it.
-    if let Some(group) = registered.forget(groups) {
-        group.release();
-    }
+    let status = exited.map(|exit| {
+        // Keep the pid reserved through the entire drain, including late aborts.
+        if let Some(group) = registered.forget(groups) {
+            group.release();
+        }
+        exit.reap()
+    });
     emit(&mut pending, 0, decoders[0].decode(&[], true));
     emit(&mut pending, 1, decoders[1].decode(&[], true));
     if let Some(pending) = &mut pending
@@ -700,6 +714,22 @@ mod tests {
         let (result, stdout) = exec(argv, &sys::tmpdir(), None, &Control::default());
         assert_eq!(result.unwrap()["exitCode"], 3);
         assert_eq!(stdout.trim(), "out");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_leader_stays_unreaped_while_a_descendant_holds_stdio() {
+        // A live parent (including a zombie) still owns its pid. Once reaped, the
+        // background shell is reparented and the pid is no longer safe to signal.
+        let script = r#"leader=$$; (while kill -0 "$leader" 2>/dev/null; do echo tick; sleep 0.02; done; echo reaped) & exit 3"#;
+        let (result, stdout) = exec(
+            &["sh", "-c", script],
+            &sys::tmpdir(),
+            Some(Duration::from_secs(1)),
+            &Control::default(),
+        );
+        assert!(!stdout.contains("reaped"));
+        assert_eq!(result.unwrap_err().code, "timeout");
     }
 
     // pi #11613: a timeout after the process exited, while what it left running kept writing, keeps its exit code.

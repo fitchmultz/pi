@@ -26,15 +26,18 @@ import {
 	getCellDimensions,
 	getImageLineExtent,
 	getMaxImageRows,
+	isAutoDetectedCapabilities,
 	isImageLine,
 	isSixelImageLine,
 	isTmuxEnvironment,
+	probeTmuxCapabilitiesAsync,
 	refreshCapabilities,
 	setCellDimensions,
 	sixelFallbackLine,
 	stripImageSequences,
 	type TerminalCapabilities,
 	type TmuxCapabilityProbe,
+	tmuxRefreshThrottled,
 } from "./terminal-image.ts";
 import {
 	extractAnsiCode,
@@ -980,9 +983,40 @@ export abstract class TuiBase extends Container implements TUI {
 		this.resetRenderState();
 	}
 
+	private tmuxRefresh?: { queued: boolean };
+
+	private async refreshTmuxAfterResize(force: boolean): Promise<void> {
+		if (!isAutoDetectedCapabilities() || (!force && tmuxRefreshThrottled())) return;
+		if (this.tmuxRefresh) {
+			this.tmuxRefresh.queued = true;
+			return;
+		}
+		const pending = { queued: false };
+		this.tmuxRefresh = pending;
+		try {
+			do {
+				pending.queued = false;
+				const snapshot = await probeTmuxCapabilitiesAsync().catch(() => undefined);
+				if (this.tmuxRefresh !== pending || !isAutoDetectedCapabilities()) return;
+				if (pending.queued) continue;
+				if (snapshot && this.applyTmuxProbe(() => snapshot, force)) {
+					this.queryCellSize();
+					this.requestRender();
+				}
+			} while (pending.queued);
+		} finally {
+			if (this.tmuxRefresh === pending) this.tmuxRefresh = undefined;
+		}
+	}
+
 	protected refreshTerminalCapabilities(force: boolean): boolean {
 		const tmuxProbe = this.getTmuxCapabilityProbe();
-		if (!isTmuxEnvironment() && !tmuxProbe) return false;
+		if (tmuxProbe) return this.applyTmuxProbe(tmuxProbe, force);
+		if (isTmuxEnvironment()) void this.refreshTmuxAfterResize(force);
+		return false;
+	}
+
+	private applyTmuxProbe(tmuxProbe: TmuxCapabilityProbe, force: boolean): boolean {
 		const { capabilities, changed, cellDimensionsChanged } = refreshCapabilities({ force, tmuxProbe });
 		if (changed) {
 			this.onCapabilitiesChanged(capabilities);
@@ -1498,6 +1532,7 @@ export abstract class TuiBase extends Container implements TUI {
 
 	stop(options: TuiStopOptions = {}): void {
 		this.stopped = true;
+		this.tmuxRefresh = undefined;
 		process.off("exit", this.exitRestoreHandler);
 		this.cancelRenderTimer();
 		this.renderRequested = false;

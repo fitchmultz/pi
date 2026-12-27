@@ -141,14 +141,12 @@ export default function(pi) {
  } });
  pi.registerCommand('request-restart', { handler:async (_args,ctx) => {
   ctx.ui.setEditorText('local draft');
-  record('refusal',ctx,{command:await ctx.ui.runSlashCommand('/restart'),text:ctx.ui.getEditorText()});
-  ctx.ui.setEditorText('');
-  record('request',ctx,{command:await ctx.ui.runSlashCommand('/restart')});
+  record('request',ctx,{command:await ctx.ui.runSlashCommand('/restart'),text:ctx.ui.getEditorText()});
  } });
  pi.on('session_start', (start,ctx) => {
   ${nested ? `writeFileSync(${JSON.stringify(nested.exitPath)},'primary-owned-sentinel',{mode:0o600});` : ""}
   record('start',ctx,{start, ppid:process.ppid, owner:ctx.managedHost?.owner.pid ?? null, at:Date.now()});
-  ctx.managedHost?.ready.then((accepted) => record('host-ready',ctx,{accepted}));
+  ctx.managedHost?.ready.then((accepted) => record('host-ready',ctx,{accepted, ...(accepted && {text:ctx.ui.getEditorText()})}));
   ${
 		probeUrl
 			? `void fetch(${JSON.stringify(probeUrl)}).then((response) => response.text()).then((outcome) => record('probe',ctx,{outcome}), (error) => record('probe',ctx,{outcome:error?.cause?.code ?? String(error)}));`
@@ -677,16 +675,23 @@ if (process.env.PI_RESTART_HANDOFF) {
 		]);
 	});
 
-	it("/restart works and refuses an unsent draft through the control socket", async () => {
+	it("PIF-455: a socket restart restores an unsent draft", async () => {
 		const f = fixture();
 		f.start(f.extension("v1"));
 		await f.wait((r) => r.some((x) => x.event === "settled"));
 		const endpoint = f.read().find((r) => r.event === "prompt")!.endpoint;
 		f.keys("draft must survive");
-		await new Promise((r) => setTimeout(r, 150));
-		await expect(requestRestart(endpoint, {})).rejects.toThrow("unsent editor text");
-		expect(f.screen()).toContain("draft must survive");
-		f.keys("C-c");
+		await vi.waitFor(() => expect(f.screen()).toContain("draft must survive"));
+		expect(await requestRestart(endpoint, {})).toContain("Restart queued");
+		await f.wait((rows) => rows.filter((row) => row.event === "host-ready" && row.accepted).length === 2);
+		await vi.waitFor(() => expect(f.screen()).toContain("draft must survive"));
+		expect(f.read().filter((row) => row.event === "prompt")).toHaveLength(1);
+	});
+
+	it("keeps the /restart continuation as user input", async () => {
+		const f = fixture();
+		f.start(f.extension("v1"));
+		await f.wait((r) => r.some((x) => x.event === "settled"));
 		f.keys("/restart Shell handoff (not user input): Continue the task once", "Enter");
 		await f.wait((r) => r.filter((x) => x.event === "settled").length === 2);
 		expect(f.read().flatMap((r) => r.start ?? [])).toEqual([
@@ -705,7 +710,7 @@ if (process.env.PI_RESTART_HANDOFF) {
 		expect(f.read().filter((r) => r.event === "work")).toHaveLength(2);
 	});
 
-	it("reports a draft refusal and a queued restart through the native slash command API", async () => {
+	it("PIF-455: restores the unsent draft through the native slash command API", async () => {
 		const f = fixture();
 		f.start(f.extension("v1"));
 		await f.wait((rows) => rows.some((row) => row.event === "settled"));
@@ -713,11 +718,12 @@ if (process.env.PI_RESTART_HANDOFF) {
 		f.keys("/request-restart", "Enter");
 		await f.wait((rows) => rows.some((row) => row.event === "host-ready" && row.accepted && row.pid !== first.pid));
 		const rows = f.read();
-		expect(rows.find((row) => row.event === "refusal")).toMatchObject({
-			command: { kind: "rejected", detail: expect.stringContaining("unsent editor text") },
+		expect(rows.find((row) => row.event === "request")).toMatchObject({
+			command: { kind: "queued" },
 			text: "local draft",
 		});
-		expect(rows.find((row) => row.event === "request")?.command?.kind).toBe("queued");
+		expect(rows.findLast((row) => row.event === "host-ready")?.text).toBe("local draft");
+		await vi.waitFor(() => expect(f.screen()).toContain("local draft"));
 		expect(rows.findLast((row) => row.event === "start")?.sessionId).toBe(first.sessionId);
 		expect(rows.filter((row) => row.event === "prompt")).toHaveLength(1);
 	});
@@ -897,12 +903,14 @@ if (process.env.PI_RESTART_HANDOFF) {
 		expect(f.screen()).not.toContain("Restart failed:");
 	});
 
-	it.each(["interrupt", "draft"])("waits for running work and cancels a queued restart on %s", async (action) => {
+	it.each(["interrupt", "draft"])("waits for running work and handles a queued restart on %s", async (action) => {
 		const f = fixture();
 		f.start(f.extension("v1", { holdWork: true }));
 		await f.wait((r) => r.some((x) => x.event === "work"));
 		const endpoint = f.read().find((r) => r.event === "prompt")!.endpoint;
-		expect(await requestRestart(endpoint, { message: "Must not run" })).toContain("Restart queued");
+		expect(await requestRestart(endpoint, action === "interrupt" ? { message: "Must not run" } : {})).toContain(
+			"Restart queued",
+		);
 		await new Promise((r) => setTimeout(r, 200));
 		expect(f.read().filter((r) => r.event === "start")).toHaveLength(1);
 		expect(f.read().filter((r) => r.event === "shutdown")).toHaveLength(0);
@@ -910,11 +918,13 @@ if (process.env.PI_RESTART_HANDOFF) {
 		else {
 			f.keys("preserve this draft");
 			writeFileSync(join(f.root, "release-work"), "");
+			await f.wait((rows) => rows.filter((row) => row.event === "host-ready" && row.accepted).length === 2);
+			await vi.waitFor(() => expect(f.screen()).toContain("preserve this draft"));
+			return;
 		}
 		await f.wait((r) => r.some((x) => x.event === "settled"));
 		await new Promise((r) => setTimeout(r, 200));
 		expect(f.screen()).toContain("Restart cancelled");
-		if (action === "draft") expect(f.screen()).toContain("preserve this draft");
 		expect(f.read().filter((r) => r.event === "start")).toHaveLength(1);
 		expect(f.read().filter((r) => r.event === "prompt")).toHaveLength(1);
 	});

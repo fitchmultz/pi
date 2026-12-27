@@ -228,12 +228,8 @@ pub fn run(
             Ok(Message::Exit(exit)) => {
                 // The waiter already ended the group; nothing is left to kill.
                 killed = true;
-                status = Some(Ok(exit));
+                status = Some(exit.reap());
                 idle_until = Some(Instant::now() + EXIT_STDIO_GRACE);
-            }
-            Ok(Message::WaitFailed(error)) => {
-                status = Some(Err(error));
-                idle_until = Some(Instant::now());
             }
             Ok(Message::Cancel) => {
                 aborted = true;

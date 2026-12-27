@@ -52,6 +52,39 @@ afterEach(() => {
 });
 
 describe("Google SDK streaming protocol", () => {
+	it("PIF-455: stops repeated CR/LF across chunks, without treating indentation as a loop", async () => {
+		const run = async (pieces: string[]) => {
+			const fetch = respond([
+				...pieces.map((text) => ({ candidates: [{ content: { parts: [{ text }] } }] })),
+				{ candidates: [{ finishReason: "STOP" }] },
+			]);
+			const result = await streamGoogle(model("google-generative-ai"), context, { apiKey: "test-key" }).result();
+			expect(fetch.mock.calls[0][1]?.signal?.aborted).toBe(result.stopReason === "error");
+			return result;
+		};
+		const breaks = "\r\n".repeat(256);
+		const padded = ["before", breaks, " ".repeat(8192), breaks, "\t".repeat(4096), "after"];
+		const valid = await run(padded);
+		expect(valid.stopReason).toBe("stop");
+		expect(valid.content[0]).toMatchObject({ text: padded.join("") });
+		const failure = await run(["before\r", "\n", ...Array<string>(256).fill("\r\n"), "never"]);
+		expect(failure.errorMessage).toContain("consecutive line breaks");
+		expect(isRetryableAssistantError(failure)).toBe(true);
+	});
+
+	it("PIF-455: cancels the unread HTTP body when a response hook rejects", async () => {
+		const cancel = vi.fn();
+		const result = await streamGoogle(model("google-generative-ai"), context, {
+			apiKey: "test-key",
+			fetch: async () => new Response(new ReadableStream({ cancel })),
+			onResponse: async () => {
+				throw new Error("hook rejected");
+			},
+		}).result();
+		expect(result.errorMessage).toContain("hook rejected");
+		expect(cancel).toHaveBeenCalledOnce();
+	});
+
 	it.each(["flex", "priority", "ultrafast"])(
 		"projects the supported Developer API tier for %s",
 		async (serviceTier) => {

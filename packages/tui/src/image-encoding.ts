@@ -52,6 +52,8 @@ class ImageEncoding<Args extends unknown[]> {
 
 	constructor(maxChars: number) {
 		this.cache = new LRUCache<string, EncodedResult, { args: Args }>({
+			// Encoders have no abort signal. Eviction must not settle fetch before the actual work.
+			ignoreFetchAbort: true,
 			max: MAX_ENCODED_IMAGE_ENTRIES,
 			maxSize: maxChars,
 			sizeCalculation: (entry, key) => Math.max(1, key.length + (entry.value?.length ?? 0)),
@@ -69,7 +71,6 @@ class ImageEncoding<Args extends unknown[]> {
 	reset(): void {
 		this.generation++;
 		this.cache.clear();
-		this.inflight.clear();
 	}
 
 	hasPending(): boolean {

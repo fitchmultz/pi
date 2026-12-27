@@ -5,7 +5,7 @@ import {
 	stream as streamOpenAICodexResponses,
 } from "../src/api/openai-codex-responses.ts";
 import { type OpenAIResponsesOptions, stream as streamOpenAIResponses } from "../src/api/openai-responses.ts";
-import { NativeResponsesWS } from "../src/api/openai-responses-websocket.ts";
+import { NativeResponsesWS, SESSION_WEBSOCKET_IDLE_TTL_MS } from "../src/api/openai-responses-websocket.ts";
 import { getCacheWarmingRequestOptions } from "../src/cache-warming.ts";
 import { getModel } from "../src/compat.ts";
 import { createModels } from "../src/models.ts";
@@ -91,6 +91,30 @@ describe("openai-responses WebSocket mode", () => {
 		vi.unstubAllEnvs();
 		vi.unstubAllGlobals();
 		vi.restoreAllMocks();
+	});
+
+	it("PIF-455: cleanup closes a cold socket before it can enter the pool", async () => {
+		const timers = vi.spyOn(globalThis, "setTimeout");
+		const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(createSseReplyResponse("unexpected", "SSE"));
+		const request = () =>
+			streamOpenAIResponses(createOpenAIModel(), normalizeContext({ messages: [] }), {
+				sessionId: "pending",
+				apiKey: "sk-test",
+				maxRetries: 0,
+			}).result();
+		const connecting = Promise.withResolvers<void>();
+		harness.onConnect(() => connecting.resolve());
+		const pending = request();
+		await connecting.promise;
+		cleanupSessionResources("pending");
+		const [socket] = harness.sockets;
+		expect(socket.closed).toBe(true);
+		expect((await pending).stopReason).not.toBe("stop");
+		expect(fetch).not.toHaveBeenCalled();
+		harness.onSend((socket) => emitSimpleReply(socket, "next", "msg", "ok"));
+		expect((await request()).responseId).toBe("next");
+		const idle = timers.mock.calls.findLastIndex(([, ms]) => ms === SESSION_WEBSOCKET_IDLE_TTL_MS);
+		expect(timers.mock.results[idle]?.value.hasRef()).toBe(false);
 	});
 
 	it("PIF-371: pools only one concurrent cold handshake and cleans up both sockets", async () => {

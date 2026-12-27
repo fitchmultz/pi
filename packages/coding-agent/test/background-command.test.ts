@@ -17,6 +17,7 @@ import {
 	startBackgroundCommand,
 } from "../src/extensions/background-command/jobs.ts";
 import { backgroundCommandOutputTail } from "../src/extensions/background-command/output-tail.ts";
+import { BackgroundCommandWatch } from "../src/extensions/background-command/watch.ts";
 import { getShellEnv } from "../src/utils/shell.ts";
 
 const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
@@ -40,6 +41,24 @@ describe("detached background commands", { timeout: 120_000 }, () => {
 			if (!backgroundCommandFinished(job)) await cancelBackgroundCommand(jobs, job.id);
 		rmSync(root, { recursive: true, force: true });
 	});
+	it("PIF-455: re-arms recovery after closing a missing-root watch", () => {
+		vi.useFakeTimers();
+		const changed = vi.fn();
+		const watch = new BackgroundCommandWatch(jobs, changed);
+		try {
+			watch.watchJobs(watch.watchStorage(), [], false);
+			watch.close();
+			watch.watchJobs(new Set(), [], false);
+			expect(vi.getTimerCount()).toBe(0);
+			watch.watchJobs(watch.watchStorage(), [], false);
+			vi.advanceTimersByTime(5000);
+			expect(changed).toHaveBeenCalledOnce();
+		} finally {
+			watch.close();
+			vi.useRealTimers();
+		}
+	});
+
 	const start = (command: string, options?: { timeout?: number; signal?: AbortSignal }) =>
 		startBackgroundCommand(jobs, command, { command, cwd: root, env: getShellEnv() }, options);
 	const writeStartingJob = (command: string) => {

@@ -3,8 +3,10 @@
  */
 
 import assert from "node:assert";
-import { execFileSync, spawnSync } from "node:child_process";
+import cp, { execFileSync, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { channel } from "node:diagnostics_channel";
+import { syncBuiltinESMExports } from "node:module";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
@@ -14,6 +16,7 @@ import { Image, setImageTranscoder } from "../src/components/image.ts";
 import {
 	createImageContentKey,
 	flushPendingImageEncodings,
+	hasPendingImageEncodings,
 	MAX_ENCODED_IMAGE_CHARS,
 	MAX_ENCODED_IMAGE_ENTRIES,
 	onAsyncImageReady,
@@ -71,7 +74,10 @@ import {
 	stripImageSequences,
 } from "../src/terminal-image.ts";
 import { compositeTuiLine } from "../src/tui.ts";
+import { TuiAltScreen } from "../src/tui-alt-screen.ts";
+import { TuiMainScreen } from "../src/tui-main-screen.ts";
 import { sliceByColumn, stripTerminalSequences, visibleWidth } from "../src/utils.ts";
+import { VirtualTerminal } from "./virtual-terminal.ts";
 
 const ENV_KEYS = [
 	"TERM",
@@ -266,6 +272,46 @@ describe("isImageLine", () => {
 });
 
 describe("detectCapabilities", () => {
+	it("PIF-455: fullscreen reuses startup detection and main-screen resize probes asynchronously", (t) => {
+		const spawned = channel("child_process");
+		let asyncCalls = 0;
+		const count = () => {
+			asyncCalls++;
+		};
+		const sync = t.mock.method(cp, "execFileSync", () => "PANE\t$1\t1\t9x18\tall\n");
+		syncBuiltinESMExports();
+		spawned.subscribe(count);
+		t.after(() => {
+			spawned.unsubscribe(count);
+			sync.mock.restore();
+			syncBuiltinESMExports();
+			resetCapabilitiesCache();
+		});
+		withEnv({ TMUX: "/tmp/pi-no-server,0,0", TERM: "tmux-256color" }, () => {
+			resetCapabilitiesCache();
+			getCapabilities();
+			const fullscreen = new TuiAltScreen(new VirtualTerminal());
+			fullscreen.start();
+			fullscreen.stop();
+			assert.equal(sync.mock.callCount(), 1);
+			assert.equal(asyncCalls, 0, "startup should reuse the detected client set");
+
+			resetCapabilitiesCache();
+			const terminal = new VirtualTerminal();
+			const main = new TuiMainScreen(terminal);
+			main.start();
+			try {
+				const initial = sync.mock.callCount();
+				terminal.resize(90, 24);
+				terminal.resize(100, 24);
+				assert.equal(sync.mock.callCount(), initial);
+				assert.equal(asyncCalls, 1);
+			} finally {
+				main.stop();
+			}
+		});
+	});
+
 	it("defaults to hyperlinks: false for unknown terminals", () => {
 		withEnv({}, () => {
 			const caps = detectCapabilities();
@@ -1509,6 +1555,27 @@ describe("asynchronous Image rendering", () => {
 		setImageTranscoder(undefined);
 		setSixelEncoder(undefined);
 		resetCapabilitiesCache();
+	});
+
+	it("PIF-455: reset drains the old encoder without delivering stale results", async () => {
+		const work = Promise.withResolvers<string>();
+		setAsyncImageTranscoder(() => work.promise);
+		pngEncoding.encode("old", () => assert.fail("stale callback"), "png", "image/png");
+		setAsyncImageTranscoder(undefined);
+		let drained = false;
+		const flush = flushPendingImageEncodings().then(() => {
+			drained = true;
+		});
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		try {
+			assert.equal(hasPendingImageEncodings(), true);
+			assert.equal(drained, false);
+		} finally {
+			work.resolve("old");
+			await flush;
+		}
+		assert.equal(pngEncoding.peek("old"), undefined);
+		assert.equal(hasPendingImageEncodings(), false);
 	});
 
 	it("clears deferred pendingEncode when a PNG re-renders wider and fits natively", async (t) => {

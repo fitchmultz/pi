@@ -124,7 +124,10 @@ impl Gate {
         self.held.fetch_add(1, Ordering::SeqCst);
         let delivered = deliver();
         self.output.wait_for_room(stop);
-        *self.released_at.lock().unwrap() = Some(Instant::now());
+        {
+            let mut released = self.released_at.lock().unwrap();
+            *released = (*released).max(Some(Instant::now()));
+        }
         self.held.fetch_sub(1, Ordering::SeqCst);
         delivered
     }
@@ -148,6 +151,15 @@ mod tests {
     use crate::frame::EVENT;
     use serde_json::json;
     use std::thread;
+
+    #[test]
+    fn a_later_release_is_never_overwritten_by_an_earlier_timestamp() {
+        let gate = Gate::new(&Arc::new(Output::default()));
+        let later = Instant::now() + Duration::from_secs(1);
+        *gate.released_at.lock().unwrap() = Some(later);
+        gate.pass(&AtomicBool::new(false), || true);
+        assert_eq!(*gate.released_at.lock().unwrap(), Some(later));
+    }
 
     #[test]
     fn extend_grace_covers_full_window_after_backpressure_release() {

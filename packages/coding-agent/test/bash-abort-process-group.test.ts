@@ -1,8 +1,10 @@
+import cp from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createLocalBashOperations } from "../src/core/tools/bash.ts";
 
 function groupHasMembers(group: number): boolean {
@@ -15,6 +17,25 @@ function groupHasMembers(group: number): boolean {
 }
 
 describe.skipIf(process.platform === "win32")("aborting a bash command", () => {
+	it("PIF-455: does not spawn when aborted during cwd validation", async () => {
+		const spawn = vi.spyOn(cp, "spawn");
+		syncBuiltinESMExports();
+		try {
+			const controller = new AbortController();
+			const command = "echo must-not-start";
+			const pending = createLocalBashOperations().exec(command, tmpdir(), {
+				signal: controller.signal,
+				onData: () => {},
+			});
+			controller.abort();
+			await expect(pending).rejects.toThrow("aborted");
+			expect(spawn.mock.calls.some(([, args]) => Array.isArray(args) && args.includes(command))).toBe(false);
+		} finally {
+			spawn.mockRestore();
+			syncBuiltinESMExports();
+		}
+	});
+
 	// Each round aborts at the first output, which arrives while the shell starts `sleep`. macOS can miss a process that
 	// is being forked when it kills a group; most rounds miss that moment, so several run.
 	it("also stops the step the shell is starting", async () => {

@@ -67,6 +67,7 @@ import {
 	type TerminalCapabilities,
 	type TmuxCapabilities,
 	type TmuxClientCapabilities,
+	takeStartupTmuxSnapshot,
 } from "./terminal-image.ts";
 import {
 	type Component,
@@ -701,8 +702,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 					hasActiveViewer?: boolean;
 			  }
 			| undefined;
-		if (this.probeTmuxCapabilities && this.canRefreshTmuxCapabilities()) {
-			const initial = this.probeTmuxCapabilities();
+		if (this.canRefreshTmuxCapabilities()) {
+			const initial = this.probeTmuxCapabilities?.() ?? takeStartupTmuxSnapshot() ?? probeTmuxCapabilitiesAsync();
 			if (initial instanceof Promise) {
 				initialTracking = { initialSnapshot: initial };
 				capabilities = refreshCapabilities({

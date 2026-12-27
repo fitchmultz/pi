@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import {
+import fs, {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -216,6 +216,43 @@ it("reuses Git's reftable HEAD until the common or worktree table list changes",
 	await expectCurrentHead(linked);
 	await expectCurrentHead(linked);
 	expectGitCalls(4);
+});
+
+it("PIF-455: reads Git metadata once across priming duplicate entries and starting the import", async () => {
+	init();
+	const source = { kind: "package" as const, path: repo };
+	const read = vi.spyOn(fs, "readFileSync");
+	syncBuiltinESMExports();
+	try {
+		primeLoadedSources([source, source]);
+		await importRemembered(source, async () => "loaded");
+		expect(read.mock.calls.filter(([path]) => path === join(repo, ".git", "HEAD"))).toHaveLength(1);
+	} finally {
+		read.mockRestore();
+		syncBuiltinESMExports();
+	}
+});
+
+it("PIF-455: one-shot CLI discovery still loads flags without hashing package code", async () => {
+	init();
+	const agentDir = join(root, "agent");
+	mkdirSync(agentDir);
+	writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ packages: [repo] }));
+	writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "test", pi: { extensions: ["index.ts"] } }));
+	writeFileSync(join(repo, "index.ts"), "export default pi => pi.registerFlag('example', {type: 'boolean'})");
+	const unused = join(realpathSync(repo), "lazy.ts");
+	writeFileSync(unused, "// registered but not imported");
+	const read = vi.spyOn(fsp, "readFile");
+	syncBuiltinESMExports();
+	try {
+		const loader = new DefaultResourceLoader({ cwd: root, agentDir, trackLoadedSources: false });
+		await loader.reload();
+		expect(loader.getExtensions().extensions[0].flags.has("example")).toBe(true);
+		expect(read.mock.calls.map(([path]) => path)).not.toContain(unused);
+	} finally {
+		read.mockRestore();
+		syncBuiltinESMExports();
+	}
 });
 
 it("starts fallback Git queries during primeLoadedSources and reuses them in importRemembered", async () => {
