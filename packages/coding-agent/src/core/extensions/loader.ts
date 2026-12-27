@@ -426,6 +426,8 @@ function getBundleVirtualModules(): Record<string, unknown> {
 	const piAiOauthShim = path.join(virtualDir, "pi-ai-oauth.js");
 	const piAiProvidersAllShim = path.join(virtualDir, "pi-ai-providers-all.js");
 	const piAiProvidersOpenaiShim = path.join(virtualDir, "pi-ai-providers-openai.js");
+	const piAiProvidersOpenaiCodexShim = path.join(virtualDir, "pi-ai-providers-openai-codex.js");
+	const piAiUtilsEstimateShim = path.join(virtualDir, "pi-ai-utils-estimate.js");
 	const typeboxShim = path.join(virtualDir, "typebox.js");
 	const typeboxCompileShim = path.join(virtualDir, "typebox-compile.js");
 	const typeboxValueShim = path.join(virtualDir, "typebox-value.js");
@@ -446,6 +448,8 @@ function getBundleVirtualModules(): Record<string, unknown> {
 		"@earendil-works/pi-ai/oauth": piAiOauthShim,
 		"@earendil-works/pi-ai/providers/all": piAiProvidersAllShim,
 		"@earendil-works/pi-ai/providers/openai": piAiProvidersOpenaiShim,
+		"@earendil-works/pi-ai/providers/openai-codex": piAiProvidersOpenaiCodexShim,
+		"@earendil-works/pi-ai/utils/estimate": piAiUtilsEstimateShim,
 		"@earendil-works/pi-coding-agent": codingAgentShim,
 		"@earendil-works/pi-coding-agent/sdk": codingAgentShim,
 		"@earendil-works/pi-coding-agent/headless": path.join(bundleDir, "headless.js"),
@@ -457,6 +461,8 @@ function getBundleVirtualModules(): Record<string, unknown> {
 		"@mariozechner/pi-ai/oauth": piAiOauthShim,
 		"@mariozechner/pi-ai/providers/all": piAiProvidersAllShim,
 		"@mariozechner/pi-ai/providers/openai": piAiProvidersOpenaiShim,
+		"@mariozechner/pi-ai/providers/openai-codex": piAiProvidersOpenaiCodexShim,
+		"@mariozechner/pi-ai/utils/estimate": piAiUtilsEstimateShim,
 		"@mariozechner/pi-coding-agent": codingAgentShim,
 	};
 
@@ -520,6 +526,14 @@ function getAliases(): Record<string, string> {
 		"ai/dist/providers/openai.js",
 		"@earendil-works/pi-ai/providers/openai",
 	);
+	const piAiProvidersOpenaiCodexEntry = resolveWorkspaceOrImport(
+		"ai/dist/providers/openai-codex.js",
+		"@earendil-works/pi-ai/providers/openai-codex",
+	);
+	const piAiUtilsEstimateEntry = resolveWorkspaceOrImport(
+		"ai/dist/utils/estimate.js",
+		"@earendil-works/pi-ai/utils/estimate",
+	);
 
 	_aliases = {
 		"@earendil-works/pi-coding-agent/sdk": piCodingAgentEntry,
@@ -533,6 +547,8 @@ function getAliases(): Record<string, string> {
 		),
 		"@earendil-works/pi-ai/providers/all": piAiProvidersEntry,
 		"@earendil-works/pi-ai/providers/openai": piAiProvidersOpenaiEntry,
+		"@earendil-works/pi-ai/providers/openai-codex": piAiProvidersOpenaiCodexEntry,
+		"@earendil-works/pi-ai/utils/estimate": piAiUtilsEstimateEntry,
 		"@earendil-works/pi-ai/compat": piAiCompatEntry,
 		"@earendil-works/pi-ai/models": piAiModelsEntry,
 		"@earendil-works/pi-ai/oauth": piAiOauthEntry,
@@ -542,6 +558,8 @@ function getAliases(): Record<string, string> {
 		"@mariozechner/pi-tui": piTuiEntry,
 		"@mariozechner/pi-ai/providers/all": piAiProvidersEntry,
 		"@mariozechner/pi-ai/providers/openai": piAiProvidersOpenaiEntry,
+		"@mariozechner/pi-ai/providers/openai-codex": piAiProvidersOpenaiCodexEntry,
+		"@mariozechner/pi-ai/utils/estimate": piAiUtilsEstimateEntry,
 		"@mariozechner/pi-ai/compat": piAiCompatEntry,
 		"@mariozechner/pi-ai/models": piAiModelsEntry,
 		"@mariozechner/pi-ai/oauth": piAiOauthEntry,

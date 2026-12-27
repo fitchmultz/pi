@@ -148,15 +148,37 @@ function normalizeName(name: string): string {
 		.replace(/[^a-z0-9_$]/g, "_");
 }
 
+const NAME_MEMO_CAPACITY = 2048;
+
+function memoizeNameList(fn: (name: string) => readonly string[]): (name: string) => readonly string[] {
+	const cache = new Map<string, readonly string[]>();
+	return (name: string) => {
+		const cached = cache.get(name);
+		if (cached !== undefined) {
+			cache.delete(name);
+			cache.set(name, cached);
+			return cached;
+		}
+		const computed = fn(name);
+		cache.set(name, computed);
+		if (cache.size > NAME_MEMO_CAPACITY) {
+			cache.delete(cache.keys().next().value!);
+		}
+		return computed;
+	};
+}
+
 /**
  * Spellings that name a tool: its full name or a suffix after a `__` separator, so
  * `thread_read` and `app__thread_read` both name `mcp__app__thread_read`. A `__` separator may be
  * written `_`, as models do: `app_thread_read` and `app thread read` name it too.
  */
-function nameSuffixes(name: string): string[] {
+const nameSuffixes = memoizeNameList((name: string): string[] => {
 	const segments = normalizeName(name).split("__");
 	return segments.map((_, index) => segments.slice(index).join("__").replace(/_+/g, "_"));
-}
+});
+
+const tokenizeName = memoizeNameList((name: string): string[] => tokenize(name));
 
 /** A query word that names a tool or a server instead of describing one. */
 interface NameWord {
@@ -176,12 +198,12 @@ const SEPARATOR_NAME = /^(?:mcp__)?([-_]+)$/i;
 const SERVER_EDGES = /^[^\p{L}\p{M}\p{N}_$-]+|[^\p{L}\p{M}\p{N}_$-]+$/gu;
 
 /** MCP also allows server names made entirely of separators, mapping `-` to `_` in the namespace. */
-function nameTerms(name: string): string[] {
+const nameTerms = memoizeNameList((name: string): string[] => {
 	const terms = tokenize(name, "name");
 	const separators = SEPARATOR_NAME.exec(name)?.[1];
 	if (separators) terms.push(separators.replaceAll("-", "_"));
 	return terms;
-}
+});
 
 /**
  * The words of a query that name a tool or a server: each `+word`, each word with an underscore, as
@@ -374,7 +396,9 @@ export class Bm25Ranker {
 		// Name terms of every tool the query names, ranked or not.
 		const namedTerms = [
 			...named.map((document) => document.nameTerms),
-			...otherNames.filter((name) => nameSuffixes(name).some(matchesName)).map((name) => new Set(tokenize(name))),
+			...otherNames
+				.filter((name) => nameSuffixes(name).some(matchesName))
+				.map((name) => new Set(tokenizeName(name))),
 		];
 		// Every term belongs to the name of a tool the query names: the query names tools and describes none.
 		const onlyNames =

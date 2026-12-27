@@ -653,6 +653,30 @@ describe.each(Object.keys(BACKENDS))("%s backend", (name) => {
 			expect(sandbox.unregisterTool("echo")).toBe(true);
 			expect(await sandbox.execute("return 'echo' in tools")).toMatchObject({ ok: true, value: false });
 		});
+
+		it("reflects mutable tool metadata changes on the next execution", async () => {
+			const mutable: CodemodeTool = {
+				name: "dynamic",
+				description: "initial description",
+				execute: () => "ok",
+			};
+			const sandbox = createSandbox([mutable]);
+			expect(await sandbox.execute("return ALL_TOOLS.find((t) => t.name === 'dynamic')?.description")).toMatchObject(
+				{
+					ok: true,
+					value: "initial description",
+				},
+			);
+			mutable.description = "updated description";
+			expect(
+				await sandbox.execute(
+					"return { name: ALL_TOOLS[0]?.name, desc: ALL_TOOLS[0]?.description, ok: await tools.dynamic() }",
+				),
+			).toMatchObject({
+				ok: true,
+				value: { name: "dynamic", desc: "updated description", ok: "ok" },
+			});
+		});
 	});
 
 	describe("show", () => {

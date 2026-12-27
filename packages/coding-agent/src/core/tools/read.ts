@@ -229,6 +229,19 @@ const CHUNK_BYTES = 512 * 1024;
 const INDEX_MIN_BYTES = 256 * 1024;
 const CHECKPOINT_LINES = 1024;
 const INDEX_CAPACITY = 16;
+const MEDIA_PROBE_CAPACITY = 64;
+
+function statsMatch(old: Stats, stats: Stats): boolean {
+	return (
+		old.dev === stats.dev &&
+		old.ino === stats.ino &&
+		old.size === stats.size &&
+		old.mtimeMs === stats.mtimeMs &&
+		old.ctimeMs === stats.ctimeMs
+	);
+}
+
+const mediaProbeCache = new Map<string, { stats: Stats; value: number | undefined }>();
 
 interface FileLines {
 	totalFileLines: number;
@@ -247,15 +260,7 @@ function cachedIndex(path: string, stats: Stats): LineIndex | undefined {
 	const index = indexes.get(path);
 	if (!index) return;
 	indexes.delete(path);
-	const old = index.stats;
-	if (
-		old.dev !== stats.dev ||
-		old.ino !== stats.ino ||
-		old.size !== stats.size ||
-		old.mtimeMs !== stats.mtimeMs ||
-		old.ctimeMs !== stats.ctimeMs
-	)
-		return;
+	if (!statsMatch(index.stats, stats)) return;
 	indexes.set(path, index);
 	return index;
 }
@@ -544,9 +549,9 @@ class LineScanner {
 }
 
 type ReadResult =
-	| { kind: "media"; mimeType: string; buffer: Buffer }
-	| { kind: "video"; video: VideoContent }
-	| { kind: "document"; document: DocumentAttachment }
+	| { kind: "media"; mimeType: string; buffer: Buffer; stats?: Stats }
+	| { kind: "video"; video: VideoContent; stats?: Stats }
+	| { kind: "document"; document: DocumentAttachment; stats?: Stats }
 	| { kind: "text"; selection: SelectedLines };
 
 const exec = promisify(execFile);
@@ -567,7 +572,31 @@ function pcmDuration(buffer: Buffer): number | undefined {
 }
 
 /** Optional local metadata only. Missing utilities or an unreadable header must not prevent attachment. */
-async function probeMedia(path: string, mimeType: string, signal?: AbortSignal): Promise<number | undefined> {
+async function probeMedia(
+	path: string,
+	mimeType: string,
+	stats: Stats | undefined,
+	signal?: AbortSignal,
+): Promise<number | undefined> {
+	signal?.throwIfAborted();
+	const cacheKey = stats ? `${mimeType}\0${path}` : undefined;
+	if (cacheKey && stats) {
+		const cached = mediaProbeCache.get(cacheKey);
+		if (cached) {
+			mediaProbeCache.delete(cacheKey);
+			if (statsMatch(cached.stats, stats)) {
+				mediaProbeCache.set(cacheKey, cached);
+				return cached.value;
+			}
+		}
+	}
+	const save = (value: number | undefined) => {
+		if (!cacheKey || !stats) return;
+		mediaProbeCache.set(cacheKey, { stats, value });
+		if (mediaProbeCache.size > MEDIA_PROBE_CAPACITY) {
+			mediaProbeCache.delete(mediaProbeCache.keys().next().value!);
+		}
+	};
 	const pdf = mimeType === "application/pdf";
 	const options = { signal, timeout: 3000, maxBuffer: 64 * 1024 };
 	try {
@@ -592,9 +621,12 @@ async function probeMedia(path: string, mimeType: string, signal?: AbortSignal):
 					options,
 				);
 		const value = Number(pdf ? /^Pages:\s+(\d+)/m.exec(stdout)?.[1] : stdout);
-		return Number.isFinite(value) && value > 0 ? value : undefined;
+		const parsed = Number.isFinite(value) && value > 0 ? value : undefined;
+		if (parsed !== undefined) save(parsed);
+		return parsed;
 	} catch {
 		signal?.throwIfAborted();
+		// Never cache errors or timeouts so transient failures and newly installed utilities retry.
 		return undefined;
 	}
 }
@@ -879,10 +911,14 @@ async function readLocal(
 		checkMediaSelection(mimeType, json);
 		if (mimeType?.startsWith("application/")) {
 			if (mimeType === "application/zip") mimeType = await zipDocumentMimeType(path, header, handle, stats.size);
-			return { kind: "document", document: await localDocument(path, mimeType, stats) };
+			return { kind: "document", document: await localDocument(path, mimeType, stats), stats };
 		}
 		if (mimeType?.startsWith("video/")) {
-			return { kind: "video", video: { type: "video", mimeType, source: await mediaFileSource(path, stats) } };
+			return {
+				kind: "video",
+				video: { type: "video", mimeType, source: await mediaFileSource(path, stats) },
+				stats,
+			};
 		}
 		const audioLimit = mimeType?.startsWith("audio/") ? audioInputByteLimit(mimeType, model) : undefined;
 		if (audioLimit !== undefined) checkAudioInputSize(path, size === Infinity ? used : size, audioLimit);
@@ -916,7 +952,7 @@ async function readLocal(
 		await handle.close();
 	}
 	checkAbort(signal);
-	if (mimeType) return { kind: "media", mimeType, buffer };
+	if (mimeType) return { kind: "media", mimeType, buffer, stats };
 	if (json !== undefined) {
 		return { kind: "text", selection: selectJson(extractReadJson(buffer.toString("utf8"), json), start, limit) };
 	}
@@ -1005,7 +1041,12 @@ export function createReadToolDefinition(
 							if (result.kind === "document") {
 								const { document } = result;
 								if (document.source?.kind === "file" && document.mimeType === "application/pdf") {
-									const pages = await probeMedia(document.source.path, document.mimeType, signal);
+									const pages = await probeMedia(
+										document.source.path,
+										document.mimeType,
+										result.stats,
+										signal,
+									);
 									if (pages) document.pageCount = pages;
 								}
 								if (offset > 1 || limit !== undefined) {
@@ -1022,7 +1063,12 @@ export function createReadToolDefinition(
 							} else if (result.kind === "video") {
 								if (videoOptions) result.video.options = videoOptions;
 								if (result.video.source?.kind === "file") {
-									const duration = await probeMedia(result.video.source.path, result.video.mimeType, signal);
+									const duration = await probeMedia(
+										result.video.source.path,
+										result.video.mimeType,
+										result.stats,
+										signal,
+									);
 									if (duration) result.video.durationSec = duration;
 								}
 								content = [{ type: "text", text: `Read video file [${result.video.mimeType}]` }, result.video];
@@ -1032,7 +1078,7 @@ export function createReadToolDefinition(
 							} else if (result.kind === "media" && result.mimeType.startsWith("audio/")) {
 								const durationSec =
 									pcmDuration(result.buffer) ??
-									(ops ? undefined : await probeMedia(absolutePath, result.mimeType, signal));
+									(ops ? undefined : await probeMedia(absolutePath, result.mimeType, result.stats, signal));
 								content = [
 									{ type: "text", text: `Read audio file [${result.mimeType}]` },
 									{

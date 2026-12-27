@@ -1,4 +1,4 @@
-import { constants, lstatSync } from "node:fs";
+import { accessSync, constants, lstatSync } from "node:fs";
 import { access, lstat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { normalizePath, resolvePath } from "../../utils/paths.ts";
@@ -251,17 +251,51 @@ export function firstLocalCandidate(candidates: readonly PathCandidate[]): PathC
 	return found ?? candidates[0];
 }
 
+const GIT_ROOT_CACHE_CAPACITY = 128;
+const gitRootCache = new Map<string, string>();
+
+function pathExistsSync(filePath: string): boolean {
+	try {
+		accessSync(filePath, constants.F_OK);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Synchronous counterpart of {@link isInsideGitRepo}. Positive hits are cached by
+ * discovered git root and revalidated with a single `accessSync` check on `.git`.
+ */
+export function isInsideGitRepoSync(directory: string): boolean {
+	const cachedRoot = gitRootCache.get(directory);
+	if (cachedRoot !== undefined) {
+		gitRootCache.delete(directory);
+		if (pathExistsSync(join(cachedRoot, ".git"))) {
+			gitRootCache.set(directory, cachedRoot);
+			return true;
+		}
+	}
+	for (let current = directory; ; ) {
+		if (pathExistsSync(join(current, ".git"))) {
+			gitRootCache.set(directory, current);
+			if (gitRootCache.size > GIT_ROOT_CACHE_CAPACITY) {
+				gitRootCache.delete(gitRootCache.keys().next().value!);
+			}
+			return true;
+		}
+		const parent = dirname(current);
+		if (parent === current) return false;
+		current = parent;
+	}
+}
+
 /**
  * Inside a repository, let rg and fd stop parent ignore rules at nested repos (#5960).
  * Outside, both need --no-require-git to honor .gitignore in source archives.
  */
 export async function isInsideGitRepo(directory: string): Promise<boolean> {
-	for (let current = directory; ; ) {
-		if (await pathExists(join(current, ".git"))) return true;
-		const parent = dirname(current);
-		if (parent === current) return false;
-		current = parent;
-	}
+	return isInsideGitRepoSync(directory);
 }
 
 /**

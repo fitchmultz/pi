@@ -13,7 +13,7 @@ import {
 	findExisting,
 	hasGitPathSegment,
 	isAbsence,
-	isInsideGitRepo,
+	isInsideGitRepoSync,
 	localEntry,
 	lookupFailure,
 	pathExists,
@@ -274,7 +274,7 @@ export function createFindToolDefinition(
 							throw await searchError(searchPath, error.message);
 						});
 						if (signal?.aborted) return;
-						if (!(await isInsideGitRepo(realSearchPath))) args.push("--no-require-git");
+						if (!isInsideGitRepoSync(realSearchPath)) args.push("--no-require-git");
 
 						// fd --glob matches against the basename unless --full-path is set; in --full-path
 						// mode it matches against the absolute candidate path.

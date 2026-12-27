@@ -595,4 +595,43 @@ describe("ModelRuntime refresh cost", () => {
 		};
 		expect(await catalogReadsPerRefresh(30)).toBe(await catalogReadsPerRefresh(1));
 	});
+
+	it("re-reads models.json during startup refresh when the file changes after the initial snapshot", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-startup-config-edit-"));
+		const modelsPath = join(dir, "models.json");
+		const makeConfig = (baseUrl: string) =>
+			JSON.stringify({
+				providers: {
+					"edited-startup": {
+						baseUrl,
+						api: "openai-completions",
+						apiKey: "test-key",
+						models: [{ id: "m1", name: "M1" }],
+					},
+				},
+			});
+		writeFileSync(modelsPath, makeConfig("https://old.test"));
+		const realLoad = ModelConfig.load.bind(ModelConfig);
+		let mutated = false;
+		const loadSpy = vi.spyOn(ModelConfig, "load").mockImplementation(async (path) => {
+			const config = await realLoad(path);
+			if (!mutated) {
+				mutated = true;
+				writeFileSync(modelsPath, makeConfig("https://new.test"));
+			}
+			return config;
+		});
+		try {
+			const runtime = await ModelRuntime.create({
+				credentials: AuthStorage.inMemory(),
+				modelsPath,
+				startupProvider: "edited-startup",
+			});
+			expect(loadSpy).toHaveBeenCalledTimes(2);
+			expect(runtime.getModel("edited-startup", "m1")?.baseUrl).toBe("https://new.test");
+		} finally {
+			loadSpy.mockRestore();
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
 });

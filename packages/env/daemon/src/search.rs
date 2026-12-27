@@ -98,6 +98,8 @@ struct Corpus {
     names: Vec<u8>,
     /// In walk order: a directory comes before its entries.
     entries: Vec<Entry>,
+    /// Direct children range in `entries` per directory (`ROOT` for root entries).
+    children: HashMap<u32, std::ops::Range<u32>>,
     /// `max_entries` ended the walk.
     truncated: bool,
 }
@@ -123,9 +125,9 @@ impl Corpus {
     }
 
     /// The path of entry `index` below directory `from` (`ROOT`: the searched directory), into `path`.
-    fn path_into(&self, index: u32, from: u32, path: &mut String) {
+    fn path_into(&self, index: u32, from: u32, path: &mut String, chain: &mut Vec<u32>) {
         path.clear();
-        let mut chain = Vec::new();
+        chain.clear();
         let mut at = index;
         while at != from && at != ROOT {
             chain.push(at);
@@ -141,7 +143,8 @@ impl Corpus {
 
     fn path(&self, index: u32) -> String {
         let mut path = String::new();
-        self.path_into(index, ROOT, &mut path);
+        let mut chain = Vec::new();
+        self.path_into(index, ROOT, &mut path, &mut chain);
         path
     }
 
@@ -555,6 +558,11 @@ fn record(shared: &Shared, pending: &Pending, found: &[Found]) -> (u32, usize) {
         });
         recorded += 1;
     }
+    if recorded > 0 {
+        corpus
+            .children
+            .insert(pending.dir, first..first + recorded as u32);
+    }
     if recorded < found.len() {
         corpus.truncated = true;
     }
@@ -582,22 +590,39 @@ impl Search {
             let queue = self.shared.queue.lock().unwrap();
             queue.pending.is_empty() && queue.busy == 0
         };
-        let found = if rest.is_empty() {
-            children(&corpus, scope, limit)
-                .into_iter()
-                .map(|index| (index, false))
-                .collect()
+        let (found, pattern, mut matcher) = if rest.is_empty() {
+            (
+                children(&corpus, scope, limit)
+                    .into_iter()
+                    .map(|index| (index, false))
+                    .collect(),
+                None,
+                None,
+            )
         } else {
-            rank(&corpus, scope, rest, limit)
+            let pattern = Pattern::parse(rest, CaseMatching::Ignore, Normalization::Smart);
+            let mut matcher = Matcher::new(Config::DEFAULT.match_paths());
+            let ranked = rank(&corpus, scope, rest, &pattern, &mut matcher, limit);
+            (ranked, Some(pattern), Some(matcher))
         };
-        let pattern = Pattern::parse(rest, CaseMatching::Ignore, Normalization::Smart);
-        let mut matcher = Matcher::new(Config::DEFAULT.match_paths());
+        let below = if scope == ROOT {
+            0
+        } else {
+            corpus.path(scope).chars().count() + 1
+        };
+        let mut chain = Vec::new();
         let matches: Vec<Value> = found
             .into_iter()
             .map(|(index, by_name)| {
                 let entry = &corpus.entries[index as usize];
-                let path = corpus.path(index);
-                let marks = marks(&corpus, &path, scope, &pattern, by_name, &mut matcher);
+                let mut path = String::new();
+                corpus.path_into(index, ROOT, &mut path, &mut chain);
+                let marks = match (pattern.as_ref(), matcher.as_mut()) {
+                    (Some(pattern), Some(matcher)) => {
+                        marks(&path, below, pattern, by_name, matcher)
+                    }
+                    _ => (0..below as u32).collect(),
+                };
                 if marks.is_empty() {
                     json!({ "path": path, "dir": entry.dir })
                 } else {
@@ -642,19 +667,13 @@ impl Search {
 /// with its `/`), then the rest's match, in the entry's name when its name ranked it (`by_name`), else in its path
 /// below the folder.
 fn marks(
-    corpus: &Corpus,
     path: &str,
-    scope: u32,
+    below: usize,
     pattern: &Pattern,
     by_name: bool,
     matcher: &mut Matcher,
 ) -> Vec<u32> {
     let chars: Vec<char> = path.chars().collect();
-    let below = if scope == ROOT {
-        0
-    } else {
-        corpus.path(scope).chars().count() + 1
-    };
     let mut found: Vec<u32> = (0..below as u32).collect();
     let name = chars
         .iter()
@@ -705,17 +724,19 @@ fn scope<'a>(corpus: &Corpus, text: &'a str) -> (u32, &'a str) {
         }
         let mut folded = None;
         let mut exact = None;
-        for (index, entry) in corpus.entries.iter().enumerate() {
-            if entry.parent != at || !entry.dir {
+        let range = corpus.children.get(&at).cloned().unwrap_or(0..0);
+        for index in range {
+            let entry = &corpus.entries[index as usize];
+            if !entry.dir {
                 continue;
             }
-            let name = corpus.name(index as u32);
+            let name = corpus.name(index);
             if name == segment {
-                exact = Some(index as u32);
+                exact = Some(index);
                 break;
             }
             if folded.is_none() && name.eq_ignore_ascii_case(segment) {
-                folded = Some(index as u32);
+                folded = Some(index);
             }
         }
         let Some(found) = exact.or(folded) else {
@@ -729,8 +750,11 @@ fn scope<'a>(corpus: &Corpus, text: &'a str) -> (u32, &'a str) {
 
 /// The entries of directory `scope`: directories first, hidden names last, then by name.
 fn children(corpus: &Corpus, scope: u32, limit: usize) -> Vec<u32> {
-    let mut found: Vec<u32> = (0..corpus.entries.len() as u32)
-        .filter(|index| corpus.entries[*index as usize].parent == scope)
+    let mut found: Vec<u32> = corpus
+        .children
+        .get(&scope)
+        .cloned()
+        .unwrap_or(0..0)
         .collect();
     found.sort_by_cached_key(|index| {
         let name = corpus.name(*index);
@@ -847,12 +871,11 @@ struct Name<'a> {
 }
 
 impl<'a> Query<'a> {
-    fn new(pattern: &'a Pattern, text: &str) -> Self {
+    fn new(pattern: &'a Pattern, text: &str, matcher: &mut Matcher) -> Self {
         let plain = |atom: &Atom| atom.kind == AtomKind::Fuzzy && !atom.negative;
         let name = match pattern.atoms.as_slice() {
             [atom] if plain(atom) && !text.contains('/') => {
-                let mut matcher = Matcher::new(Config::DEFAULT.match_paths());
-                let perfect = u32::from(atom.score(atom.needle_text(), &mut matcher).unwrap_or(0));
+                let perfect = u32::from(atom.score(atom.needle_text(), matcher).unwrap_or(0));
                 Some(Name {
                     atom,
                     folded: atom
@@ -944,16 +967,22 @@ fn top(cost: u8, exact: bool) -> u32 {
 const OUT: u8 = u8::MAX;
 
 /// The best `limit` entries below `scope` for `text`, best first, each with whether its own name ranked it.
-fn rank(corpus: &Corpus, scope: u32, text: &str, limit: usize) -> Vec<(u32, bool)> {
-    let pattern = Pattern::parse(text, CaseMatching::Ignore, Normalization::Smart);
-    let query = Query::new(&pattern, text);
-    let mut matcher = Matcher::new(Config::DEFAULT.match_paths());
+fn rank(
+    corpus: &Corpus,
+    scope: u32,
+    text: &str,
+    pattern: &Pattern,
+    matcher: &mut Matcher,
+    limit: usize,
+) -> Vec<(u32, bool)> {
+    let query = Query::new(pattern, text, matcher);
     let mut best = Best {
         top: BinaryHeap::new(),
         folder: None,
         limit,
     };
     let mut path = String::new();
+    let mut chain = Vec::new();
     let mut buffer = Vec::new();
     let mut name_buffer = Vec::new();
     let count = query.words.as_ref().map_or(0, Vec::len);
@@ -1001,17 +1030,17 @@ fn rank(corpus: &Corpus, scope: u32, text: &str, limit: usize) -> Vec<(u32, bool
             index,
         };
         if !inherited {
-            corpus.path_into(index, scope, &mut path);
+            corpus.path_into(index, scope, &mut path, &mut chain);
             let Some(score) = query
                 .pattern
-                .score(Utf32Str::new(&path, &mut buffer), &mut matcher)
+                .score(Utf32Str::new(&path, &mut buffer), matcher)
             else {
                 continue;
             };
             candidate.score = score;
         }
         let named = match &query.name {
-            Some(word) => word.of(name, &mut name_buffer, entry.dir, &mut matcher),
+            Some(word) => word.of(name, &mut name_buffer, entry.dir, matcher),
             None => Named::No,
         };
         match named {
@@ -1359,6 +1388,20 @@ mod tests {
         let sub = start(tree.0.join("sub"), options(&json!({})).unwrap(), 1).unwrap();
         settle(&sub);
         assert_eq!(paths(&sub, "log", 5), ["keep.log"]);
+    }
+
+    #[test]
+    fn reuses_parent_child_index_and_marks_on_deep_scope() {
+        let tree = Tree::new(&[
+            "a/b/c/target.ts",
+            "a/b/other.ts",
+            "x/y/z.ts",
+        ]);
+        let search = tree.open(json!({}));
+        assert_eq!(paths(&search, "a/b/c/", 10), ["a/b/c/target.ts"]);
+        assert_eq!(marked(&search, "a/b/c/tgt", 1), ["[a][/][b][/][c][/][t]ar[g]et.[t]s"]);
+        assert_eq!(paths(&search, "a/b/c/target", 5), ["a/b/c/target.ts"]);
+        assert_eq!(paths(&search, "a/b/", 10), ["a/b/c/", "a/b/other.ts"]);
     }
 
     #[test]
