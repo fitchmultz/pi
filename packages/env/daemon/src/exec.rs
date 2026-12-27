@@ -20,6 +20,9 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 const EXIT_STDIO_GRACE: Duration = Duration::from_millis(100);
+/// How long output may still drain after a timeout, abort or kill once the process exited. A hard wall-clock
+/// cutoff, unlike `EXIT_STDIO_GRACE`: a descendant outside the command's session can keep writing without pause.
+const INTERRUPTED_STDIO_DRAIN: Duration = Duration::from_millis(100);
 /// How often a delivery waiting for the link to drain looks again.
 const UNSENT_POLL: Duration = Duration::from_millis(20);
 
@@ -505,6 +508,7 @@ pub fn run(
     // When the process exited, if before a timeout or abort: then only what it left running held the pipes.
     let mut exited_before_interruption: Option<Duration> = None;
     let mut idle_until: Option<Instant> = None;
+    let mut drain_cutoff: Option<Instant> = None;
     let mut timed_out = false;
     let mut aborted = false;
     let mut killed = false;
@@ -527,7 +531,15 @@ pub fn run(
             timed_out = true;
             kill(&mut killed, &exited);
         }
-        if exited.is_some() && ended[0] && ended[1] {
+        // A kill reaches the command's session, not a descendant that left it (`setsid`). Once the process exited,
+        // bound the post-interruption drain by a fixed wall-clock cutoff, independent of its output resetting the
+        // idle grace.
+        if drain_cutoff.is_none() && (timed_out || aborted || killed) && exited.is_some() {
+            drain_cutoff = Some(now + INTERRUPTED_STDIO_DRAIN);
+        }
+        if exited.is_some()
+            && (ended[0] && ended[1] || drain_cutoff.is_some_and(|cutoff| now >= cutoff))
+        {
             break;
         }
         if idle_until.is_some_and(|idle| now >= idle) {
@@ -555,6 +567,9 @@ pub fn run(
         }
         if let Some(idle) = idle_until {
             wait = wait.min(idle.saturating_duration_since(now));
+        }
+        if let Some(cutoff) = drain_cutoff {
+            wait = wait.min(cutoff.saturating_duration_since(now));
         }
         if let Some(pending) = pending.as_ref().filter(|pending| !pending.is_empty()) {
             wait = wait.min(if unsent.load(Ordering::SeqCst) > 0 {
@@ -724,6 +739,8 @@ mod tests {
     const LEADER_PID_ENV: &str = "PI_ENV_TEST_LEADER_PID";
     #[cfg(unix)]
     const READY_FILE_ENV: &str = "PI_ENV_TEST_READY_FILE";
+    #[cfg(unix)]
+    const DETACHED_READY_ENV: &str = "PI_ENV_TEST_DETACHED_READY";
 
     #[cfg(unix)]
     #[test]
@@ -882,6 +899,67 @@ mod tests {
             started.elapsed()
         );
         cleanup.alive.take();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "started by a_timeout_bounds_the_drain_from_a_detached_writer"]
+    fn detached_writer() {
+        let Ok(ready) = std::env::var(DETACHED_READY_ENV) else {
+            return;
+        };
+        // Leave the command's session, as a daemonized descendant does; stdout stays the command's pipe.
+        // SAFETY: `setsid` takes no arguments and only affects this process.
+        assert!(unsafe { libc::setsid() } >= 0, "setsid failed");
+        let mut ready = OpenOptions::new().write(true).open(ready).unwrap();
+        let _ = ready.write_all(b"1\n");
+        drop(ready);
+        let mut stdout = std::io::stdout();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if stdout.write_all(b"tick\n").is_err() || stdout.flush().is_err() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_timeout_bounds_the_drain_from_a_detached_writer() {
+        let prefix = Path::new(&sys::tmpdir()).join("pi-env-detached-");
+        let folder = sys::mkdtemp(&prefix.to_string_lossy()).unwrap();
+        let ready = Path::new(&folder)
+            .join("ready.fifo")
+            .to_string_lossy()
+            .into_owned();
+        let fifo = std::ffi::CString::new(ready.as_str()).unwrap();
+        // SAFETY: `fifo` is a valid NUL-terminated path in our temp directory.
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        let helper = std::env::current_exe()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let script = r#"PI_ENV_TEST_DETACHED_READY="$2" "$1" --ignored --exact exec::tests::detached_writer & read _ < "$2"; sleep 5"#;
+        let started = Instant::now();
+        let (result, stdout) = exec(
+            &["sh", "-c", script, "sh", &helper, &ready],
+            &folder,
+            Some(Duration::from_millis(1500)),
+            &Control::default(),
+        );
+        let elapsed = started.elapsed();
+        let _ = std::fs::remove_dir_all(&folder);
+        assert!(
+            stdout.contains("tick"),
+            "detached writer never wrote: {stdout:?}"
+        );
+        let failure = result.unwrap_err().to_json();
+        assert_eq!(failure["code"], "timeout");
+        assert!(
+            elapsed < Duration::from_millis(3500),
+            "timeout waited {elapsed:?} for a detached writer that writes for 5 s"
+        );
     }
 
     #[test]
