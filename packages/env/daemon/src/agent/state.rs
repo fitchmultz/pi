@@ -3,9 +3,49 @@
 //! reports (`status.json`) and its log; and atomic writes. Where they are: docs/agent.md, "Files".
 
 use serde_json::{Value, json};
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+const MAX_FILE_NAME_BYTES: usize = 255;
+static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+
+/// Build a unique sibling temp filename capped at 255 bytes (preserving uniqueness via hash when truncated).
+fn temp_file_name(base: &OsStr, pid: u32, seq: u64) -> OsString {
+    let suffix = format!(".tmp.{pid}.{seq}");
+    let raw = base.as_encoded_bytes();
+    if raw.len() + suffix.len() <= MAX_FILE_NAME_BYTES {
+        let mut name = base.to_os_string();
+        name.push(suffix);
+        return name;
+    }
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    raw.hash(&mut hasher);
+    let tail = format!("-{:016x}{suffix}", hasher.finish());
+    let keep = MAX_FILE_NAME_BYTES.saturating_sub(tail.len());
+    let mut name = if let Some(text) = base.to_str() {
+        let mut end = keep.min(text.len());
+        while end > 0 && !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        OsString::from(&text[..end])
+    } else {
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            OsStr::from_bytes(&raw[..keep.min(raw.len())]).to_os_string()
+        }
+        #[cfg(not(unix))]
+        {
+            OsString::new()
+        }
+    };
+    name.push(tail);
+    name
+}
 
 /// What `agent.json` holds: where and as whom this machine is enrolled, and the service `install` set up.
 #[derive(Clone, Debug, PartialEq)]
@@ -220,15 +260,14 @@ fn write_json(path: &Path, value: &Value, private: bool) -> Result<(), String> {
     write_atomic(path, &text, private).map_err(|error| format!("{}: {error}", path.display()))
 }
 
-/// Write `bytes` to a temporary file beside `path` and rename it over `path`, so readers see the old or the new
-/// content, never a part. `private` files are readable by their owner only.
+/// Write `bytes` to a unique temporary file beside `path` and rename it over `path`, so readers see the old or the
+/// new content, never a part. `private` files are readable by their owner only.
 pub fn write_atomic(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let temporary = path.with_extension(format!("tmp{}", std::process::id()));
     let mut options = OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -236,8 +275,17 @@ pub fn write_atomic(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> 
     }
     #[cfg(not(unix))]
     let _ = private;
+    let base = path.file_name().unwrap_or_default();
+    let (temporary, mut file): (PathBuf, File) = loop {
+        let seq = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
+        let candidate = path.with_file_name(temp_file_name(base, std::process::id(), seq));
+        match options.open(&candidate) {
+            Ok(file) => break (candidate, file),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    };
     let result = (|| {
-        let mut file: File = options.open(&temporary)?;
         file.write_all(bytes)?;
         file.sync_all()?;
         fs::rename(&temporary, path)
@@ -298,6 +346,74 @@ mod tests {
                 .mode();
             assert_eq!(mode & 0o777, 0o600);
         }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn concurrent_atomic_writes_never_clobber_or_leave_temps() {
+        let dir = std::env::temp_dir().join(format!(
+            "pi-env-state-concurrent-{}-{}",
+            std::process::id(),
+            NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("shared.json");
+        let payloads: Vec<Vec<u8>> = (0..16)
+            .map(|id| format!("{id:02x}:{}", "x".repeat(4096)).into_bytes())
+            .collect();
+        std::thread::scope(|scope| {
+            for payload in &payloads {
+                let target = &target;
+                scope.spawn(move || {
+                    for _ in 0..25 {
+                        write_atomic(target, payload, true).unwrap();
+                    }
+                });
+            }
+        });
+        let final_bytes = fs::read(&target).unwrap();
+        assert!(payloads.contains(&final_bytes), "corrupted final file");
+        let entries: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(entries, ["shared.json"]);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&target).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn write_atomic_handles_long_service_filenames_within_255_bytes() {
+        let dir = std::env::temp_dir().join(format!(
+            "pi-env-state-long-{}-{}",
+            std::process::id(),
+            NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let long_name = format!("{}.service", "a".repeat(235));
+        assert_eq!(long_name.len(), 243);
+        let target = dir.join(&long_name);
+        write_atomic(&target, b"[Unit]\n", false).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"[Unit]\n");
+        let entries: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(entries, [OsStr::new(&long_name)]);
+        let temp_a = temp_file_name(OsStr::new(&long_name), u32::MAX, u64::MAX);
+        let temp_b = temp_file_name(OsStr::new(&long_name), u32::MAX, u64::MAX - 1);
+        assert!(temp_a.as_encoded_bytes().len() <= MAX_FILE_NAME_BYTES);
+        assert!(temp_b.as_encoded_bytes().len() <= MAX_FILE_NAME_BYTES);
+        assert_ne!(temp_a, temp_b);
+        let utf8_name = "é".repeat(127);
+        let temp_utf8 = temp_file_name(OsStr::new(&utf8_name), u32::MAX, u64::MAX);
+        assert!(temp_utf8.as_encoded_bytes().len() <= MAX_FILE_NAME_BYTES);
+        assert!(temp_utf8.to_str().is_some());
         fs::remove_dir_all(dir).unwrap();
     }
 }

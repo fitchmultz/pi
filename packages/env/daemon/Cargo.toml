@@ -47,3 +47,12 @@ windows-sys = { version = "=0.61.2", features = [
 lto = true
 codegen-units = 1
 strip = true
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+non_ascii_idents = "deny"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+undocumented_unsafe_blocks = "deny"

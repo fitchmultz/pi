@@ -144,18 +144,29 @@ fn quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
 
+/// Parse a persisted PID only if it fits strictly in `1..=i32::MAX` (safe for `libc::kill`).
+fn parse_pid(value: &serde_json::Value) -> Option<u32> {
+    value
+        .as_u64()
+        .filter(|&pid| pid > 0 && pid <= i32::MAX as u64)
+        .map(|pid| pid as u32)
+}
+
 /// The pid the running agent reported in `status.json`.
 fn agent_pid(state: &State) -> Option<u32> {
-    state
-        .status()
-        .and_then(|status| status["pid"].as_u64())
-        .map(|pid| pid as u32)
+    state.status().and_then(|status| parse_pid(&status["pid"]))
 }
 
 #[cfg(unix)]
 fn alive(pid: u32) -> bool {
-    // SAFETY: signal 0 only checks that the process exists.
-    unsafe { libc::kill(pid as i32, 0) == 0 }
+    let Ok(pid) = i32::try_from(pid) else {
+        return false;
+    };
+    if pid <= 0 {
+        return false;
+    }
+    // SAFETY: signal 0 only checks that the process exists; pid is strictly positive.
+    unsafe { libc::kill(pid, 0) == 0 }
 }
 
 #[cfg(windows)]
@@ -166,10 +177,14 @@ fn alive(_pid: u32) -> bool {
 /// Stop an agent started without a service manager, by the pid it reported.
 fn stop_process(state: &State) {
     #[cfg(unix)]
-    if let Some(pid) = agent_pid(state).filter(|pid| alive(*pid) && *pid != std::process::id()) {
-        // SAFETY: plain signal delivery to the agent's own process.
+    if let Some(pid) = agent_pid(state)
+        .filter(|&pid| pid != std::process::id() && alive(pid))
+        .and_then(|pid| i32::try_from(pid).ok())
+        .filter(|&pid| pid > 0)
+    {
+        // SAFETY: plain signal delivery to a validated strictly positive pid.
         unsafe {
-            libc::kill(pid as i32, libc::SIGTERM);
+            libc::kill(pid, libc::SIGTERM);
         }
     }
     #[cfg(windows)]
@@ -179,10 +194,21 @@ fn stop_process(state: &State) {
 /// Run a command; its stdout, or an error with its stderr. (Termux needs no service manager.)
 #[cfg(not(target_os = "android"))]
 fn run(program: &str, args: &[&str]) -> Result<String, String> {
-    let output = Command::new(program)
+    let mut command = Command::new(program);
+    command
         .args(args)
         .stdin(Stdio::null())
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let child = {
+        #[cfg(unix)]
+        let _spawn = crate::sys::spawn_guard();
+        command
+            .spawn()
+            .map_err(|error| format!("{program}: {error}"))?
+    };
+    let output = child
+        .wait_with_output()
         .map_err(|error| format!("{program}: {error}"))?;
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
@@ -544,6 +570,7 @@ mod platform {
                 Ok(())
             });
         }
+        let _spawn = crate::sys::spawn_guard();
         command
             .spawn()
             .map_err(|error| format!("starting the agent: {error}"))?;
@@ -672,5 +699,31 @@ mod platform {
             .replace('<', "&lt;")
             .replace('>', "&gt;")
             .replace('"', "&quot;")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn rejects_invalid_or_out_of_range_pids() {
+        assert_eq!(parse_pid(&json!(0)), None);
+        assert_eq!(parse_pid(&json!(-1)), None);
+        assert_eq!(parse_pid(&json!(u32::MAX)), None);
+        assert_eq!(parse_pid(&json!(4_294_967_296_u64)), None);
+        assert_eq!(parse_pid(&json!(i32::MAX as u64 + 1)), None);
+        assert_eq!(parse_pid(&json!("123")), None);
+        assert_eq!(parse_pid(&json!(1.5)), None);
+        assert_eq!(parse_pid(&json!(null)), None);
+        assert_eq!(parse_pid(&json!(1)), Some(1));
+        assert_eq!(parse_pid(&json!(i32::MAX as u64)), Some(i32::MAX as u32));
+        #[cfg(unix)]
+        {
+            assert!(!alive(0));
+            assert!(!alive(u32::MAX));
+            assert!(!alive(i32::MAX as u32 + 1));
+        }
     }
 }
