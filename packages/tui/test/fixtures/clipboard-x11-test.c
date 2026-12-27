@@ -4,6 +4,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <errno.h>
+#include <unistd.h>
+#include <X11/Xauth.h>
 
 // Track only allocations made by the clipboard implementation, not libxcb.
 // This makes the partial-transfer leak regression deterministic, unlike RSS.
@@ -38,14 +43,62 @@ static void tracked_free(void* pointer) {
     free(pointer);
 }
 
+// Observe the real destination without ever contacting a desktop display owned by the host.
+static const char* expected_socket;
+static bool attempted;
+static int checked_connect(int fd, const struct sockaddr* address, socklen_t length) {
+    if (!expected_socket) return connect(fd, address, length);
+    assert(address->sa_family == AF_UNIX);
+    const char* path = ((const struct sockaddr_un*)address)->sun_path;
+    assert(strcmp(*path ? path : path + 1, expected_socket) == 0);
+    attempted = true;
+    errno = ECONNREFUSED;
+    return -1;
+}
+
+static char* checked_authority_name(void);
+static int checked_access(const char* path, int mode);
+#define XauFileName checked_authority_name
+#define access checked_access
+#define connect checked_connect
 #define realloc tracked_realloc
 #define free tracked_free
 #include "../../native/linux/src/linux-platform-x11.c"
 #undef realloc
 #undef free
+#undef connect
+#undef access
+#undef XauFileName
+
+static char* checked_authority_name(void) {
+    assert(pthread_mutex_trylock(&worker_mutex) == EBUSY);
+    return XauFileName();
+}
+
+static int checked_access(const char* path, int mode) {
+    // Another worker can overwrite libXau's borrowed name as soon as the lock is released.
+    assert(pthread_mutex_trylock(&worker_mutex) == 0);
+    assert(path != XauFileName());
+    pthread_mutex_unlock(&worker_mutex);
+    return access(path, mode);
+}
 
 int main(int argc, char** argv) {
     if (argc != 2) return 1;
+    if (strcmp(argv[1], "unix-display") == 0) {
+        const char* displays[] = {"unix:0", "unix:7.0"};
+        const char* sockets[] = {"/tmp/.X11-unix/X0", "/tmp/.X11-unix/X7"};
+        for (size_t i = 0; i < 2; i++) {
+            assert(setenv("DISPLAY", displays[i], 1) == 0);
+            expected_socket = sockets[i];
+            attempted = false;
+            x11_clipboard clipboard;
+            assert(!open_clipboard(&clipboard, NULL));
+            assert(attempted);
+        }
+        puts("validated");
+        return 0;
+    }
     if (strcmp(argv[1], "metadata") == 0) {
         xcb_atom_t atom = XCB_ATOM_STRING;
         property_data chunk = {
@@ -82,7 +135,7 @@ int main(int argc, char** argv) {
     }
     if (strcmp(argv[1], "text") == 0 || strcmp(argv[1], "image") == 0) {
         x11_clipboard clipboard;
-        assert(open_clipboard(&clipboard));
+        assert(open_clipboard(&clipboard, NULL));
         property_data result = {0};
         bool received = read_selection(&clipboard, strcmp(argv[1], "image") == 0, &result);
         close_clipboard(&clipboard);
@@ -95,7 +148,7 @@ int main(int argc, char** argv) {
     }
 
     x11_clipboard clipboard;
-    assert(open_clipboard(&clipboard));
+    assert(open_clipboard(&clipboard, NULL));
     xcb_connection_t* connection = clipboard.connection;
     xcb_atom_t text = intern_atom(&clipboard, "UTF8_STRING");
     xcb_atom_t image = intern_atom(&clipboard, "image/png");

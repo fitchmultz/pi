@@ -10,7 +10,12 @@ try {
 	const helper = require(process.argv[2]);
 	const pending = helper[process.argv[3]]();
 	assert.ok(pending instanceof Promise, "Native reads must return promises");
-	const value = await pending;
+	let value = await pending;
+	if (process.argv[4]) {
+		assert.equal(value, undefined);
+		process.env.DISPLAY = process.argv[4];
+		value = await helper[process.argv[3]]();
+	}
 	const bytes = typeof value === "string" || Buffer.isBuffer(value) ? Buffer.from(value) : undefined;
 	console.log(JSON.stringify({
 		ok: true,

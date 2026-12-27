@@ -27,7 +27,7 @@ async function waitFor(predicate) {
 		await once(worker, "message");
 		await worker.terminate();
 		const helper = require(addon);
-		assert.equal(helper.state(), "1,1,1", "The detached operation survives environment teardown");
+		assert.equal(helper.state(), "1,2,0", "The detached reader owns its request but releases the slot");
 		helper.release();
 		await waitFor(() => helper.state() === "1,0,0");
 		assert.equal(await helper.getText(), "text");
@@ -51,14 +51,16 @@ async function waitFor(predicate) {
 	assert.ok(performance.now() - concurrentStarted < 1500, "Concurrent reads and filesystem I/O must remain available");
 	assert.equal(await pending, undefined);
 	assert.ok(performance.now() - started < 4500, "The shared worker must leave its bounded wait");
-	assert.equal(helper.state(), "1,1,1", "Only one private reader may remain blocked");
+	assert.deepEqual(await helper.getImage(), Buffer.from("text"), "A stalled reader must not block a healthy retry");
+	assert.equal(helper.state(), "2,2,0", "Only the abandoned request and its data remain");
+	assert.equal(await helper.getText(), undefined);
 	assert.equal(await helper.getImage(), undefined);
-	assert.equal(helper.state(), "1,1,1", "Another request must not start another private reader");
+	assert.equal(helper.state(), "3,4,0", "Two stalled readers cap outstanding work");
 	helper.release();
-	await waitFor(() => helper.state() === "1,0,0");
+	await waitFor(() => helper.state() === "3,0,0");
 	assert.equal(await helper.getText(), "text");
 	assert.deepEqual(await helper.getImage(), Buffer.from("text"));
-	assert.equal(helper.state(), "3,0,0", "Late and successful results must all be freed");
+	assert.equal(helper.state(), "5,0,0", "Late and successful results must all be freed");
 	console.log("passed");
 })().catch((error) => {
 	console.error(error);

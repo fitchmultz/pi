@@ -1,9 +1,38 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createRequire, Module } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { getNativeClipboard, getNativePlatformHelper } from "../src/native-platform.ts";
+
+test("Darwin safely copies empty clipboard data", { skip: process.platform !== "darwin" }, (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "pi-clipboard-darwin-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const executable = join(dir, "clipboard-test");
+	execFileSync("xcrun", [
+		"clang",
+		"-std=c11",
+		"-Wall",
+		"-Wextra",
+		"-Werror",
+		"-fobjc-arc",
+		"-fsanitize=address,undefined",
+		"-fno-sanitize-recover=all",
+		"-framework",
+		"AppKit",
+		"-framework",
+		"CoreGraphics",
+		"-framework",
+		"Foundation",
+		fileURLToPath(new URL("./fixtures/clipboard-darwin-test.m", import.meta.url)),
+		"-o",
+		executable,
+	]);
+	execFileSync(executable);
+});
 
 test("Linux ARM64 prebuild supports 64 KB system pages", () => {
 	const binary = readFileSync(

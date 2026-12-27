@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { type ChildProcessWithoutNullStreams, execFile, execFileSync, spawn, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { after, before, describe, it, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -55,13 +55,14 @@ async function startServer(
 	return { child, ready };
 }
 
-async function readClipboard(method: string, env: NodeJS.ProcessEnv): Promise<ReaderResult> {
+async function readClipboard(method: string, env: NodeJS.ProcessEnv, retryDisplay?: string): Promise<ReaderResult> {
 	const { stdout } = await exec(
 		process.execPath,
 		[
 			join(fixtures, "clipboard-reader.cjs"),
 			join(native, "prebuilds", `linux-${process.arch}`, "linux-platform-x11.node"),
 			method,
+			...(retryDisplay ? [retryDisplay] : []),
 		],
 		{ env, timeout: 6000 },
 	);
@@ -71,14 +72,24 @@ async function readClipboard(method: string, env: NodeJS.ProcessEnv): Promise<Re
 describe("native Linux clipboard", { skip: !dependenciesAvailable, timeout: 60000 }, () => {
 	let directory: string;
 
-	async function startX11(t: TestContext) {
+	async function startX11(t: TestContext, authority?: string) {
+		const env = authority ? { ...process.env, XAUTHORITY: authority } : process.env;
 		const { child, ready } = await startServer(
 			t,
 			"Xvfb",
-			["-displayfd", "1", "-screen", "0", "640x480x24", "-nolisten", "tcp"],
-			process.env,
+			[
+				"-displayfd",
+				"1",
+				"-screen",
+				"0",
+				"640x480x24",
+				"-nolisten",
+				"tcp",
+				...(authority ? ["-auth", authority] : []),
+			],
+			env,
 		);
-		return { child, env: { ...process.env, DISPLAY: `:${ready}` } };
+		return { child, env: { ...env, DISPLAY: `:${ready}` } };
 	}
 
 	before(() => {
@@ -88,6 +99,8 @@ describe("native Linux clipboard", { skip: !dependenciesAvailable, timeout: 6000
 			...flags,
 			join(fixtures, "clipboard-x11-test.c"),
 			"-lxcb",
+			"-lXau",
+			"-lXdmcp",
 			"-ldl",
 			"-o",
 			join(directory, "x11-test"),
@@ -114,6 +127,20 @@ describe("native Linux clipboard", { skip: !dependenciesAvailable, timeout: 6000
 		assert.equal(execFileSync(join(directory, "x11-test"), ["metadata"], { encoding: "utf8" }).trim(), "validated");
 	});
 
+	it("routes unix:0 and unix:7.0 to the numbered X11 sockets", () => {
+		assert.equal(
+			execFileSync(join(directory, "x11-test"), ["unix-display"], { encoding: "utf8" }).trim(),
+			"validated",
+		);
+	});
+
+	it("reads the numbered Unix display with and without a screen suffix", async (t) => {
+		const { env } = await startX11(t);
+		for (const DISPLAY of [`unix${env.DISPLAY}`, `unix${env.DISPLAY}.0`]) {
+			assert.deepEqual(await readClipboard("getText", { ...env, DISPLAY }), { ok: true, value: null });
+		}
+	});
+
 	for (const mode of ["concurrent", "process-exit", "worker-exit"]) {
 		it(`bounds private clipboard work and preserves cleanup: ${mode}`, async () => {
 			const { stdout } = await exec(
@@ -125,17 +152,123 @@ describe("native Linux clipboard", { skip: !dependenciesAvailable, timeout: 6000
 		});
 	}
 
-	for (const method of ["getText", "getImage"]) {
+	function authorityEntry(method: string, display = "", data = randomBytes(16)) {
+		const protocol = Buffer.from(method);
+		const number = Buffer.from(display);
+		// FamilyWild with empty address: Xvfb chooses its own display at startup.
+		return Buffer.concat([
+			Buffer.from([255, 255, 0, 0, 0, number.length]),
+			number,
+			Buffer.from([0, protocol.length]),
+			protocol,
+			Buffer.from([0, data.length]),
+			data,
+		]);
+	}
+
+	it("looks up the nonzero Xauthority display number from a direct X7 socket path", async (t) => {
+		const server = join(directory, "server.auth");
+		const client = join(directory, "client.auth");
+		const seven = authorityEntry("MIT-MAGIC-COOKIE-1", "7");
+		writeFileSync(server, seven, { mode: 0o600 });
+		// A wildcard lookup would select the wrong first cookie.
+		writeFileSync(client, Buffer.concat([authorityEntry("MIT-MAGIC-COOKIE-1", "0"), seven]), { mode: 0o600 });
+		const { env } = await startX11(t, server);
+		const socket = join(directory, "X7");
+		symlinkSync(`/tmp/.X11-unix/X${env.DISPLAY.slice(1)}`, socket);
+		for (const DISPLAY of [socket, `unix:${socket}.0`]) {
+			assert.deepEqual(
+				await readClipboard("getText", { ...env, DISPLAY, XAUTHORITY: client }),
+				{ ok: true, value: null },
+				DISPLAY,
+			);
+		}
+	});
+
+	it("uses wildcard Xauthority matching for direct socket paths without a display number", async (t) => {
+		const authority = join(directory, "socket.auth");
+		writeFileSync(authority, authorityEntry("MIT-MAGIC-COOKIE-1", "7"), { mode: 0o600 });
+		const { env } = await startX11(t, authority);
+		const socket = join(directory, "display.socket");
+		symlinkSync(`/tmp/.X11-unix/X${env.DISPLAY.slice(1)}`, socket);
+		for (const DISPLAY of [socket, `unix:${socket}`, `unix:${relative(process.cwd(), socket)}`, `${socket}.0`]) {
+			assert.deepEqual(await readClipboard("getText", { ...env, DISPLAY }), { ok: true, value: null }, DISPLAY);
+		}
+	});
+
+	it("prefers valid XDM authorization even when a valid MIT record comes first", async (t) => {
+		const authority = join(directory, "xdm.auth");
+		const data = randomBytes(16);
+		data[8] = 0;
+		const xdm = authorityEntry("XDM-AUTHORIZATION-1", "", data);
+		writeFileSync(authority, xdm, { mode: 0o600 });
+		const { env } = await startX11(t, authority);
+		assert.deepEqual(await readClipboard("getText", env), { ok: true, value: null });
+		const client = join(directory, "prefer-xdm.auth");
+		const mit = authorityEntry("MIT-MAGIC-COOKIE-1");
+		const malformed = authorityEntry("XDM-AUTHORIZATION-1", "", Buffer.alloc(8));
+		for (const records of [
+			[mit, xdm],
+			[malformed, mit, xdm],
+		]) {
+			writeFileSync(client, Buffer.concat(records), { mode: 0o600 });
+			assert.deepEqual(await readClipboard("getText", { ...env, XAUTHORITY: client }), { ok: true, value: null });
+		}
+	});
+
+	it("uses the MIT cookie when an earlier XDM record has a bad length or key", async (t) => {
+		const server = join(directory, "mit.auth");
+		const client = join(directory, "mixed.auth");
+		const mit = authorityEntry("MIT-MAGIC-COOKIE-1");
+		writeFileSync(server, mit, { mode: 0o600 });
+		const { env } = await startX11(t, server);
+		for (const data of [Buffer.alloc(8), Buffer.alloc(16, 1)]) {
+			const xdm = authorityEntry("XDM-AUTHORIZATION-1", "", data);
+			writeFileSync(client, Buffer.concat([xdm, mit]), { mode: 0o600 });
+			assert.deepEqual(await readClipboard("getText", { ...env, XAUTHORITY: client }), { ok: true, value: null });
+		}
+	});
+
+	for (const protocol of ["tcp", "inet", "inet6", "unix"]) {
+		it(`honors ${protocol}/ with an empty DISPLAY host when both transports are available`, async (t) => {
+			const connections: string[] = [];
+			function listener(transport: string) {
+				const server = createServer((socket) => {
+					connections.push(transport);
+					socket.destroy();
+				});
+				t.after(() => {
+					server.close();
+				});
+				return server;
+			}
+			const tcp = listener("tcp");
+			tcp.listen(0, protocol === "inet6" ? "::1" : "127.0.0.1");
+			await once(tcp, "listening");
+			const address = tcp.address();
+			assert.ok(address && typeof address !== "string" && address.port > 6000);
+			const display = address.port - 6000;
+			const local = listener("unix");
+			local.listen(`\0/tmp/.X11-unix/X${display}`);
+			await once(local, "listening");
+			await readClipboard("getText", { ...process.env, DISPLAY: `${protocol}/:${display}` });
+			assert.deepEqual(connections, [protocol === "unix" ? "unix" : "tcp"]);
+		});
+	}
+
+	for (const method of ["getText", "getImage", "recover"]) {
 		it(`keeps JS responsive during stalled X11 connection setup: ${method}`, async (t) => {
+			const retry = method === "recover" ? await startX11(t) : undefined;
 			const sockets = new Set<Socket>();
 			let connections = 0;
 			const server = createServer((socket) => {
 				connections++;
 				sockets.add(socket);
 				socket.on("data", () => {}); // Accept setup bytes without replying.
-				// libxcb owns setup blocking; release it after checking the JS timer.
-				const timer = setTimeout(() => socket.destroy(), 300);
-				t.after(() => clearTimeout(timer));
+				if (!retry) {
+					const timer = setTimeout(() => socket.destroy(), 300);
+					t.after(() => clearTimeout(timer));
+				}
 				socket.on("close", () => sockets.delete(socket));
 			});
 			t.after(async () => {
@@ -148,9 +281,10 @@ describe("native Linux clipboard", { skip: !dependenciesAvailable, timeout: 6000
 			assert.ok(address && typeof address !== "string" && address.port > 6000);
 			const env = { ...process.env, DISPLAY: `127.0.0.1:${address.port - 6000}` };
 			const started = performance.now();
-			const result = await readClipboard(method, env);
+			// An empty clipboard (null) distinguishes a successful retry from unavailable (undefined).
+			const result = await readClipboard(retry ? "getText" : method, env, retry?.env.DISPLAY);
 			assert.ok(performance.now() - started < 3500, "The worker must return after the connection closes");
-			assert.deepEqual(result, { ok: true, unavailable: true });
+			assert.deepEqual(result, retry ? { ok: true, value: null } : { ok: true, unavailable: true });
 			assert.ok(connections > 0, "The helper must reach the stalled X11 server");
 			assert.equal(sockets.size, 0, "The failed connection must be closed");
 		});
