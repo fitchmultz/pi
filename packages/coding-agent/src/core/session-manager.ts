@@ -34,7 +34,6 @@ import {
 	readdirSync,
 	readFileSync,
 	readSync,
-	realpathSync,
 	type Stats,
 	statSync,
 	unlinkSync,
@@ -2407,20 +2406,10 @@ type JournalState =
 			checkSeparator?: boolean;
 	  };
 
-function canonicalBlobDir(store: Journal["blobStore"]): string {
-	try {
-		return realpathSync(store.dir);
-	} catch (error) {
-		// resolveJournalBlobStore already joined "blobs" to the canonical parent.
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") return store.dir;
-		throw error;
-	}
-}
-
 class JournalMediaStoreChangedError extends Error {
 	constructor(path: string) {
 		super(
-			`Session media store changed for ${path}. To preserve blob integrity, restore the original symlink or copy the journal and its media together, then reopen the session.`,
+			`Session media store changed for ${path}. Restore the original path or copy the journal and its media together, then reopen the session.`,
 		);
 	}
 }
@@ -2500,7 +2489,6 @@ export class SessionManager {
 		const explicitPath = resolvePath(sessionFile);
 		if (existsSync(explicitPath)) {
 			const blobStore = resolveJournalBlobStore(explicitPath, this.agentDir, this.customSessionDir);
-			const blobDir = canonicalBlobDir(blobStore);
 			const entries = preloadedFileEntries ?? readResolvedJournalEntries(explicitPath, "defer", blobStore);
 
 			// If file was empty, initialize it with a valid session header. If it was
@@ -2511,14 +2499,14 @@ export class SessionManager {
 				}
 				this.newSession();
 				this.sessionFile = explicitPath;
-				this.journalBlobDir = blobDir;
+				this.journalBlobDir = blobStore.dir;
 				this._rewriteFile();
 				return;
 			}
 
 			this._closeAppendHandle();
 			this.sessionFile = explicitPath;
-			this.journalBlobDir = blobDir;
+			this.journalBlobDir = blobStore.dir;
 			const migrated = this._loadEntries(entries);
 			if (migrated) this._rewriteFile();
 			else {
@@ -2638,11 +2626,10 @@ export class SessionManager {
 		// Hard links can share an inode but have different stores. All blob references
 		// in one journal must remain readable from the directory it was opened with.
 		const store = resolveJournalBlobStore(path, this.agentDir, this.customSessionDir);
-		const dir = canonicalBlobDir(store);
-		if (this.journalBlobDir !== undefined && !pathsEqual(this.journalBlobDir, dir)) {
+		if (this.journalBlobDir !== undefined && !pathsEqual(this.journalBlobDir, store.dir)) {
 			throw new JournalMediaStoreChangedError(path);
 		}
-		this.journalBlobDir = dir;
+		this.journalBlobDir = store.dir;
 		return store;
 	}
 
