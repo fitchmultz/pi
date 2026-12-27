@@ -68,8 +68,8 @@ async function startDeviceAuthorization(oauthHost: string, signal: AbortSignal):
 	});
 
 	if (!response.ok) {
-		const text = await response.text().catch(() => "");
-		throw new Error(`Kimi Code device authorization failed with status ${response.status}${text ? `: ${text}` : ""}`);
+		await response.body?.cancel().catch(() => {});
+		throw new Error(`Kimi Code device authorization failed with status ${response.status}`);
 	}
 
 	const json = await readJson(response);
@@ -78,7 +78,9 @@ async function startDeviceAuthorization(oauthHost: string, signal: AbortSignal):
 	const verificationUri = trustedHttpUrl(json?.verification_uri);
 	const verificationUriComplete = trustedHttpUrl(json?.verification_uri_complete);
 	if (typeof deviceCode !== "string" || typeof userCode !== "string" || !verificationUri || !verificationUriComplete) {
-		throw new Error(`Invalid Kimi Code device authorization response: ${JSON.stringify(json)}`);
+		throw new Error(
+			"Invalid Kimi Code device authorization response: expected device_code, user_code, verification_uri and verification_uri_complete",
+		);
 	}
 
 	const interval = json?.interval;
@@ -112,7 +114,9 @@ function parseTokenResponse(json: Record<string, unknown> | null, operation: str
 		!Number.isFinite(expiresIn) ||
 		expiresIn <= 0
 	) {
-		throw new Error(`Kimi Code token ${operation} response missing fields: ${JSON.stringify(json)}`);
+		throw new Error(
+			`Kimi Code token ${operation} response missing fields: expected access_token, refresh_token and expires_in`,
+		);
 	}
 	return {
 		access: accessToken,
@@ -147,10 +151,10 @@ async function pollForToken(
 			});
 
 			if (response.status >= 500) {
-				const text = await response.text().catch(() => "");
+				await response.body?.cancel().catch(() => {});
 				return {
 					status: "failed",
-					message: `Kimi Code device token request failed with status ${response.status}${text ? `: ${text}` : ""}`,
+					message: `Kimi Code device token request failed with status ${response.status}`,
 				};
 			}
 
@@ -164,7 +168,6 @@ async function pollForToken(
 			}
 
 			const error = json?.error;
-			const description = typeof json?.error_description === "string" ? `: ${json.error_description}` : "";
 			if (error === "authorization_pending") {
 				return { status: "pending" };
 			}
@@ -183,7 +186,7 @@ async function pollForToken(
 			}
 			return {
 				status: "failed",
-				message: `Kimi Code device token request failed (status ${response.status})${typeof error === "string" ? `: ${error}${description}` : ""}`,
+				message: `Kimi Code device token request failed (status ${response.status})`,
 			};
 		},
 	});
@@ -230,8 +233,7 @@ async function refreshToken(oauthHost: string, refreshTokenValue: string, signal
 
 		// Unauthorized: the stored credential is dead; Models clears it and prompts re-login.
 		if (response.status === 401 || response.status === 403 || json?.error === "invalid_grant") {
-			const description = typeof json?.error_description === "string" ? `: ${json.error_description}` : "";
-			throw new Error(`Kimi Code token refresh unauthorized (status ${response.status})${description}`);
+			throw new Error(`Kimi Code token refresh unauthorized (status ${response.status})`);
 		}
 
 		if (isRetryableRefreshFailure(response) && attempt < REFRESH_MAX_RETRIES) {
@@ -239,8 +241,7 @@ async function refreshToken(oauthHost: string, refreshTokenValue: string, signal
 			continue;
 		}
 
-		const text = JSON.stringify(json);
-		throw new Error(`Kimi Code token refresh failed with status ${response.status}${text ? `: ${text}` : ""}`);
+		throw new Error(`Kimi Code token refresh failed with status ${response.status}`);
 	}
 
 	throw lastError ?? new Error("Kimi Code token refresh failed");

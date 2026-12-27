@@ -36,6 +36,13 @@ describe("Meta OAuth", () => {
 		vi.useRealTimers();
 	});
 
+	it("does not echo a device code when the verification URL is missing", async () => {
+		vi.stubGlobal("fetch", async () => jsonResponse({ device_code: "private", user_code: "private" }));
+		await expect(metaOAuth.login(createInteraction([]))).rejects.toThrow(
+			/^Invalid Meta device authorization response(?!.*private)/,
+		);
+	});
+
 	it("logs in with the device flow and mints a Model API key", async () => {
 		vi.useFakeTimers();
 		const startTime = new Date("2026-09-03T00:00:00Z");

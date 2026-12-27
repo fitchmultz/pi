@@ -47,14 +47,6 @@ async function readJson(response: Response): Promise<Record<string, unknown> | n
 	}
 }
 
-function errorDetail(json: Record<string, unknown> | null): string {
-	for (const key of ["error_description", "detail", "message", "error"]) {
-		const value = json?.[key];
-		if (typeof value === "string" && value.trim()) return `: ${value.trim()}`;
-	}
-	return "";
-}
-
 function positiveNumber(value: unknown): number | undefined {
 	return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
 }
@@ -71,13 +63,15 @@ async function startDeviceAuthorization(signal: AbortSignal): Promise<DeviceAuth
 	});
 	const json = await readJson(response);
 	if (!response.ok) {
-		throw new Error(`Meta device authorization failed with status ${response.status}${errorDetail(json)}`);
+		throw new Error(`Meta device authorization failed with status ${response.status}`);
 	}
 	const deviceCode = json?.device_code;
 	const userCode = json?.user_code;
 	const verificationUri = trustedHttpUrl(json?.verification_uri_complete) ?? trustedHttpUrl(json?.verification_uri);
 	if (typeof deviceCode !== "string" || !deviceCode || typeof userCode !== "string" || !userCode || !verificationUri) {
-		throw new Error(`Invalid Meta device authorization response: ${JSON.stringify(json)}`);
+		throw new Error(
+			"Invalid Meta device authorization response: expected device_code, user_code and a verification URI",
+		);
 	}
 	return {
 		deviceCode,
@@ -124,7 +118,7 @@ async function pollForIdentityToken(device: DeviceAuthorization, signal: AbortSi
 				default:
 					return {
 						status: "failed",
-						message: `Meta device token request failed with status ${response.status}${errorDetail(json)}`,
+						message: `Meta device token request failed with status ${response.status}`,
 					};
 			}
 		},
@@ -147,12 +141,10 @@ async function mintApiKey(identityToken: string, signal: AbortSignal): Promise<O
 	const json = await readJson(response);
 	if (response.status === 401 || response.status === 403) {
 		// Identity token is not renewable (see file header); only a fresh device flow helps.
-		throw new Error(
-			`Meta session expired (status ${response.status}). Run \`/login meta\` to sign in again.${errorDetail(json)}`,
-		);
+		throw new Error(`Meta session expired (status ${response.status}). Run \`/login meta\` to sign in again.`);
 	}
 	if (!response.ok) {
-		throw new Error(`Meta API key mint failed with status ${response.status}${errorDetail(json)}`);
+		throw new Error(`Meta API key mint failed with status ${response.status}`);
 	}
 	const apiKey = json?.api_key;
 	if (typeof apiKey !== "string" || !apiKey) {

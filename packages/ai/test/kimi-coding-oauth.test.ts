@@ -49,6 +49,24 @@ describe("Kimi Code OAuth", () => {
 		vi.useRealTimers();
 	});
 
+	it("keeps partial credentials and echoed secrets out of login and refresh failures", async () => {
+		const partial = { device_code: "private", access_token: "private", error_description: "Bearer private" };
+		vi.stubGlobal("fetch", async () => jsonResponse(partial));
+		await expect(kimiCodingOAuth.login(createInteraction([]))).rejects.toThrow(
+			/^Invalid Kimi Code device authorization response(?!.*private)/,
+		);
+		const refresh = () =>
+			kimiCodingOAuth.refresh(
+				{ type: "oauth", access: "", refresh: "private", expires: 0 },
+				new AbortController().signal,
+			);
+		await expect(refresh()).rejects.toThrow(/^Kimi Code token refresh response missing fields(?!.*private)/);
+		for (const status of [400, 401]) {
+			vi.stubGlobal("fetch", async () => jsonResponse(partial, status));
+			await expect(refresh()).rejects.toThrow(new RegExp(`^Kimi Code token refresh (?!.*private).*${status}`));
+		}
+	});
+
 	it("logs in with the device authorization flow", async () => {
 		vi.useFakeTimers();
 		const startTime = new Date("2026-07-20T00:00:00Z");

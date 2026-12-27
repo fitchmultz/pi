@@ -427,7 +427,25 @@ describe("OpenAI Codex OAuth", () => {
 		expect(pollTimes).toHaveLength(3);
 	});
 
-	it("includes the response body in OpenAI Codex device auth poll failures", async () => {
+	it("does not echo incomplete device codes, verifiers or tokens", async () => {
+		const login = () => loginOpenAICodexDeviceCodeForTest({ onDeviceCode: () => {} });
+		vi.stubGlobal("fetch", async () => jsonResponse({ device_auth_id: "private" }));
+		await expect(login()).rejects.toThrow(/^Invalid OpenAI Codex device code response(?!.*private)/);
+		vi.stubGlobal(
+			"fetch",
+			vi
+				.fn()
+				.mockResolvedValueOnce(jsonResponse({ device_auth_id: "id", user_code: "code", interval: 1 }))
+				.mockResolvedValueOnce(jsonResponse({ authorization_code: "private" })),
+		);
+		await expect(login()).rejects.toThrow(/^Invalid OpenAI Codex device auth token response(?!.*private)/);
+		vi.stubGlobal("fetch", async () => jsonResponse({ refresh_token: "private" }));
+		await expect(
+			openaiCodexOAuth.refresh({ type: "oauth", access: "", refresh: "private", expires: 0 }, neverAbortedSignal),
+		).rejects.toThrow(/^OpenAI Codex token refresh response missing fields(?!.*private)/);
+	});
+
+	it("reports the HTTP status without the device auth poll response body", async () => {
 		vi.stubGlobal(
 			"fetch",
 			vi.fn(async (input: unknown): Promise<Response> => {
@@ -440,7 +458,7 @@ describe("OpenAI Codex OAuth", () => {
 					});
 				}
 				if (url === "https://auth.openai.com/api/accounts/deviceauth/token") {
-					return jsonResponse({ error: "server_error", error_description: "try again later" }, 500);
+					return jsonResponse({ error: "server_error", error_description: "Bearer private" }, 500);
 				}
 				throw new Error(`Unexpected fetch URL: ${url}`);
 			}),
@@ -450,9 +468,7 @@ describe("OpenAI Codex OAuth", () => {
 			loginOpenAICodexDeviceCodeForTest({
 				onDeviceCode: () => {},
 			}),
-		).rejects.toThrow(
-			'OpenAI Codex device auth failed with status 500: {"error":"server_error","error_description":"try again later"}',
-		);
+		).rejects.toThrow(/^OpenAI Codex device auth failed with status 500$/);
 	});
 
 	it("does not write token refresh failures to stderr", async () => {
@@ -463,7 +479,7 @@ describe("OpenAI Codex OAuth", () => {
 				return new Response(
 					JSON.stringify({
 						error: {
-							message: "Could not validate your token. Please try signing in again.",
+							message: "Could not validate your token: private",
 							type: "invalid_request_error",
 						},
 					}),
@@ -482,7 +498,7 @@ describe("OpenAI Codex OAuth", () => {
 				},
 				neverAbortedSignal,
 			),
-		).rejects.toThrow(/OpenAI Codex token refresh failed \(401\).*Could not validate your token/);
+		).rejects.toThrow(/^OpenAI Codex token refresh failed \(401\)$/);
 		expect(consoleError).not.toHaveBeenCalled();
 	});
 
