@@ -1,3 +1,7 @@
+function isJsonObject(json: unknown): json is Record<string, unknown> {
+	return typeof json === "object" && json !== null;
+}
+
 /**
  * Parse a JSON object from an OAuth response body without hiding body-read failures.
  *
@@ -11,10 +15,14 @@ export async function readJsonResponse(
 ): Promise<Record<string, unknown> | null> {
 	try {
 		const json: unknown = await response.json();
-		return json && typeof json === "object" ? (json as Record<string, unknown>) : null;
+		return isJsonObject(json) ? json : null;
 	} catch (error) {
-		if (error instanceof SyntaxError) return null;
-		if (loginSignal?.aborted) throw new Error("Login cancelled");
+		if (error instanceof SyntaxError) {
+			return null;
+		}
+		if (loginSignal?.aborted === true) {
+			throw new Error("Login cancelled", { cause: error });
+		}
 		throw error;
 	}
 }

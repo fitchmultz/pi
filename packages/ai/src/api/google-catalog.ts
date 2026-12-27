@@ -1,5 +1,4 @@
-import type { GoogleCompat } from "../providers/compat-schema.ts";
-import type { AnyModel } from "../types.ts";
+import type { AnyModel, Model } from "../types.ts";
 import { isGemini4OrLaterModelId, isModelType } from "../utils/model-operations.ts";
 import { GOOGLE_MAX_REQUEST_BYTES } from "../utils/request-limits.ts";
 
@@ -25,41 +24,63 @@ export const GOOGLE_STREAMING_MAX_OUTPUT_OVERRIDES: Readonly<Record<string, numb
 	"gemini-4-argon": 65536,
 };
 
+type GoogleModel = Model<"google-generative-ai" | "google-interactions">;
+function isCanonicalGoogleModel(model: AnyModel): model is GoogleModel {
+	return (
+		model.provider === "google" &&
+		isModelType(model, "chat") &&
+		(model.api === "google-generative-ai" || model.api === "google-interactions") &&
+		model.baseUrl === CANONICAL_GOOGLE_BASE_URL
+	);
+}
+
+function googleCompat(current: GoogleModel["compat"], useInteractions: boolean): GoogleModel["compat"] {
+	if (
+		useInteractions &&
+		(current?.supportsMidConvoSystemMessages === undefined || current.supportsMidConvoToolChanges === undefined)
+	) {
+		return { supportsMidConvoSystemMessages: true, supportsMidConvoToolChanges: true, ...current };
+	}
+	return current;
+}
+function googleLimits(model: GoogleModel): GoogleModel["inputLimits"] {
+	return model.inputLimits?.maxRequestBytes === LEGACY_GOOGLE_MAX_REQUEST_BYTES
+		? { ...model.inputLimits, maxRequestBytes: GOOGLE_MAX_REQUEST_BYTES }
+		: model.inputLimits;
+}
+function googleStreamingMaxTokens(model: GoogleModel): number {
+	return model.maxTokens === 32768
+		? (GOOGLE_STREAMING_MAX_OUTPUT_OVERRIDES[model.id] ?? model.maxTokens)
+		: model.maxTokens;
+}
+
 /**
  * Apply canonical Gemini Developer API catalog corrections without overwriting
  * custom endpoints or limits. API selection is a runtime default; catalog
  * hydration preserves the published API for older consumers.
  */
 export function normalizeGoogleModel(model: AnyModel, options?: { preserveApi?: boolean }): AnyModel {
-	if (
-		model.provider !== "google" ||
-		!isModelType(model, "chat") ||
-		(model.api !== "google-generative-ai" && model.api !== "google-interactions") ||
-		model.baseUrl !== CANONICAL_GOOGLE_BASE_URL
-	) {
+	if (!isCanonicalGoogleModel(model)) {
 		return model;
 	}
 
-	const streamingMaxTokens = GOOGLE_STREAMING_MAX_OUTPUT_OVERRIDES[model.id];
-	const nextMaxTokens =
-		streamingMaxTokens !== undefined && model.maxTokens === 32768 ? streamingMaxTokens : model.maxTokens;
-	const currentMaxRequestBytes = model.inputLimits?.maxRequestBytes;
-	const nextInputLimits =
-		currentMaxRequestBytes === LEGACY_GOOGLE_MAX_REQUEST_BYTES
-			? { ...model.inputLimits, maxRequestBytes: GOOGLE_MAX_REQUEST_BYTES }
-			: model.inputLimits;
-	const isGemini4OrLater = isGemini4OrLaterModelId(model.id);
-	const api = !options?.preserveApi && isGemini4OrLater ? "google-interactions" : model.api;
-	// The API check above narrows to Google, but Model<Api> does not correlate api and compat.
-	const currentCompat = model.compat as GoogleCompat | undefined;
-	const compat =
-		!options?.preserveApi &&
-		isGemini4OrLater &&
-		(currentCompat?.supportsMidConvoSystemMessages === undefined ||
-			currentCompat?.supportsMidConvoToolChanges === undefined)
-			? { supportsMidConvoSystemMessages: true, supportsMidConvoToolChanges: true, ...currentCompat }
-			: currentCompat;
+	const nextMaxTokens = googleStreamingMaxTokens(model);
+	const nextInputLimits = googleLimits(model);
+	const { preserveApi } = options ?? {};
+	const useInteractions = preserveApi !== true && isGemini4OrLaterModelId(model.id);
+	const api = useInteractions ? "google-interactions" : model.api;
+	const compat = googleCompat(model.compat, useInteractions);
 
+	return applyGoogleDefaults(model, api, compat, nextMaxTokens, nextInputLimits);
+}
+
+function applyGoogleDefaults(
+	model: GoogleModel,
+	api: GoogleModel["api"],
+	compat: GoogleModel["compat"],
+	nextMaxTokens: number,
+	nextInputLimits: GoogleModel["inputLimits"],
+): GoogleModel {
 	if (
 		api === model.api &&
 		compat === model.compat &&

@@ -1,4 +1,4 @@
-import { randomUUID } from "crypto";
+import { randomUUID } from "node:crypto";
 import {
 	accessSync,
 	closeSync,
@@ -13,24 +13,42 @@ import {
 	realpathSync,
 	renameSync,
 	rmSync,
+	type Stats,
 	statSync,
 	writeFileSync,
-} from "fs";
-import { dirname, isAbsolute, resolve } from "path";
+} from "node:fs";
+import { dirname, isAbsolute, resolve } from "node:path";
+
+export function fileErrorCode(error: unknown): unknown {
+	return typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
+}
 
 /** Private capability files cannot follow links or expose contents to another user. */
 export function assertPrivateFilePath(path: string): void {
-	if (!process.getuid) throw new Error("Working-session capability files require POSIX ownership checks");
-	if (!isAbsolute(path) || realpathSync(dirname(path)) !== resolve(dirname(path)))
+	if (!process.getuid) {
+		throw new Error("Working-session capability files require POSIX ownership checks");
+	}
+	if (!isAbsolute(path) || realpathSync(dirname(path)) !== resolve(dirname(path))) {
 		throw new Error("Working-session paths must be absolute with a real parent directory");
+	}
 	const parent = lstatSync(dirname(path));
-	if (!parent.isDirectory()) throw new Error("Working-session parent must be a directory");
+	if (!parent.isDirectory()) {
+		throw new Error("Working-session parent must be a directory");
+	}
 	const existing = lstatSync(path, { throwIfNoEntry: false });
-	if (existing && !existing.isFile()) throw new Error("Working-session destination must be a regular file");
-	if (parent.uid !== process.getuid() || (parent.mode & 0o022) !== 0)
+	if (existing && !existing.isFile()) {
+		throw new Error("Working-session destination must be a regular file");
+	}
+	assertOwnership(parent, existing, process.getuid());
+}
+
+function assertOwnership(parent: Stats, existing: Stats | undefined, uid: number): void {
+	if (parent.uid !== uid || (parent.mode & 0o022) !== 0) {
 		throw new Error("Working-session directory must be owned by this user and not writable by others");
-	if (existing && (existing.uid !== parent.uid || (existing.mode & 0o077) !== 0))
+	}
+	if (existing && (existing.uid !== parent.uid || (existing.mode & 0o077) !== 0)) {
 		throw new Error("Working-session destination must be a private regular file owned by this user");
+	}
 }
 
 /** Resolve existing or dangling file symlinks without creating their targets. */
@@ -38,18 +56,36 @@ export function resolveFileTarget(path: string): string {
 	try {
 		return realpathSync(path);
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+		if (fileErrorCode(error) !== "ENOENT") {
+			throw error;
+		}
 	}
 	// Follow dangling symlinks too, without replacing the link itself.
 	let target: string;
 	try {
 		target = readlinkSync(path);
 	} catch (error) {
-		const code = (error as NodeJS.ErrnoException).code;
-		if (code === "ENOENT" || code === "EINVAL") return path;
+		const code = fileErrorCode(error);
+		if (code === "ENOENT" || code === "EINVAL") {
+			return path;
+		}
 		throw error;
 	}
 	return resolveFileTarget(resolve(dirname(path), target));
+}
+
+function copyOwnership(fd: number, existing: Stats): void {
+	const created = fstatSync(fd);
+	if (created.uid === existing.uid && created.gid === existing.gid) {
+		return;
+	}
+	try {
+		fchownSync(fd, existing.uid, existing.gid);
+	} catch (error) {
+		if (fileErrorCode(error) !== "EPERM") {
+			throw error;
+		}
+	}
 }
 
 /** Sync before publication by default. Only transient process pins can skip durability. */
@@ -61,27 +97,27 @@ export function atomicWriteFileSync(
 ): void {
 	const destination = resolveFileTarget(path);
 	const existing = statSync(destination, { throwIfNoEntry: false });
-	if (existing) accessSync(destination, constants.W_OK);
+	if (existing) {
+		accessSync(destination, constants.W_OK);
+	}
 	const temporary = `${destination}.${randomUUID()}.tmp`;
 	const fd = openSync(temporary, "wx", 0o600);
 	try {
 		try {
 			if (existing) {
-				const created = fstatSync(fd);
-				if (created.uid !== existing.uid || created.gid !== existing.gid) {
-					try {
-						fchownSync(fd, existing.uid, existing.gid);
-					} catch (error) {
-						if ((error as NodeJS.ErrnoException).code !== "EPERM") throw error;
-					}
-				}
+				copyOwnership(fd, existing);
 			}
 			// ponytail: ACLs, xattrs and security labels are not replicated; add platform-specific copying if required.
-			if (typeof content === "string") writeFileSync(fd, content, "utf8");
-			else content(fd);
+			if (typeof content === "string") {
+				writeFileSync(fd, content, "utf8");
+			} else {
+				content(fd);
+			}
 			// Writing or changing ownership can clear special mode bits.
 			fchmodSync(fd, existing ? existing.mode & 0o7777 : createMode);
-			if (fsync) fsyncSync(fd);
+			if (fsync) {
+				fsyncSync(fd);
+			}
 		} finally {
 			closeSync(fd);
 		}

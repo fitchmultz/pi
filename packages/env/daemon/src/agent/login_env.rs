@@ -2,9 +2,9 @@
 //! `/usr/bin:/bin:/usr/sbin:/sbin`), while commands of a session should see what an SSH login gives them. The agent
 //! therefore runs the login shell once at startup, `$SHELL -l -c 'env -0'`, and takes its environment as its own.
 
-use std::io::Read;
-use std::process::{Command, Stdio};
-use std::sync::mpsc;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 /// How long the login shell may take; a slower one leaves the agent's environment as it is.
@@ -62,7 +62,7 @@ fn login_shell() -> String {
 /// The login shell's output, read until it ends, or until the shell exited and EXIT_GRACE passed, or TIMEOUT: a
 /// background job the login files started may hold stdout open forever.
 fn capture(shell: &str) -> Result<Vec<(String, String)>, String> {
-    let mut child = {
+    let child = {
         let _spawn = crate::sys::spawn_guard();
         Command::new(shell)
             .args(["-l", "-c", &format!("printf '%s' {MARKER}; env -0")])
@@ -72,17 +72,33 @@ fn capture(shell: &str) -> Result<Vec<(String, String)>, String> {
             .spawn()
             .map_err(|error| format!("{shell}: {error}"))?
     };
-    let mut stdout = child.stdout.take().unwrap();
-    let (chunks, received) = mpsc::channel::<Vec<u8>>();
-    // Left behind (blocked on the pipe) when a background job keeps it open.
-    std::thread::spawn(move || {
-        let mut buffer = [0u8; 64 * 1024];
-        while let Ok(read) = stdout.read(&mut buffer) {
-            if read == 0 || chunks.send(buffer[..read].to_vec()).is_err() {
-                return;
-            }
-        }
-    });
+    let bytes = read_output(child).map_err(|error| format!("{shell}: {error}"))?;
+    parse(&bytes).ok_or_else(|| {
+        format!(
+            "{shell} -l printed no environment within {} s",
+            TIMEOUT.as_secs()
+        )
+    })
+}
+
+fn read_output(mut child: Child) -> Result<Vec<u8>, String> {
+    let (chunks, received) = mpsc::channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    let reader = child
+        .stdout
+        .take()
+        .ok_or_else(|| std::io::Error::other("missing stdout pipe"))
+        .and_then(|stdout| {
+            let stop = Arc::clone(&stop);
+            std::thread::Builder::new().spawn(move || {
+                crate::sys::read_pipe(stdout, &stop, |bytes| chunks.send(bytes.to_vec()).is_ok());
+            })
+        })
+        .map_err(|error| {
+            drop(child.kill());
+            drop(child.wait());
+            format!("cannot start output reader: {error}")
+        })?;
     let deadline = Instant::now() + TIMEOUT;
     let mut exited_at: Option<Instant> = None;
     let mut bytes = Vec::new();
@@ -101,16 +117,15 @@ fn capture(shell: &str) -> Result<Vec<(String, String)>, String> {
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
+    // A background job may still hold stdout. Stop the polling reader and join it before
+    // adopt() mutates the process environment, even when the pipe never reaches EOF.
+    stop.store(true, Ordering::SeqCst);
     if exited_at.is_none() {
         let _ = child.kill();
     }
     let _ = child.wait();
-    parse(&bytes).ok_or_else(|| {
-        format!(
-            "{shell} -l printed no environment within {} s",
-            TIMEOUT.as_secs()
-        )
-    })
+    reader.join().map_err(|_panic| "output reader panicked")?;
+    Ok(bytes)
 }
 
 /// The `KEY=VALUE` entries after the marker, NUL-separated.
@@ -168,5 +183,31 @@ mod tests {
         assert!(variables.iter().any(|(key, _)| key == "PATH"));
         assert!(started.elapsed() < Duration::from_secs(5));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn closes_the_reader_even_when_a_background_job_holds_stdout()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::io::{ErrorKind, Write, pipe};
+        use std::os::fd::OwnedFd;
+
+        // Hold a copy of the shell's stdout as a job started by `.profile` would.
+        let (reader, mut writer) = pipe()?;
+        let mut child = {
+            let _spawn = crate::sys::spawn_guard();
+            Command::new("/bin/sh")
+                .args(["-c", "printf hello"])
+                .stdout(writer.try_clone()?)
+                .spawn()?
+        };
+        child.stdout = Some(OwnedFd::from(reader).into());
+        let started = Instant::now();
+        assert_eq!(read_output(child)?, b"hello");
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(
+            writer.write(b"x").unwrap_err().kind(),
+            ErrorKind::BrokenPipe
+        );
+        Ok(())
     }
 }

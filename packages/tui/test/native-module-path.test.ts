@@ -50,7 +50,7 @@ describe("getNativeModuleCandidates", () => {
 		const fixtureRoot = realpathSync(mkdtempSync(join(tmpdir(), "pi-tui-exports-")));
 		try {
 			const pkgDir = join(fixtureRoot, "node_modules", "@earendil-works", "pi-tui");
-			const nativePath = join("native", "darwin", "prebuilds", "darwin-arm64", "pi_tui_clipboard.node");
+			const nativePath = join("native", "darwin", "prebuilds", "darwin-arm64", "darwin-platform.node");
 			mkdirSync(join(pkgDir, "dist"), { recursive: true });
 			mkdirSync(dirname(join(pkgDir, nativePath)), { recursive: true });
 			copyFileSync(new URL("../package.json", import.meta.url), join(pkgDir, "package.json"));
@@ -86,6 +86,15 @@ describe("getNativeModuleCandidates", () => {
 				["@earendil-works/pi-tui/package.json", join(pkgDir, "package.json")],
 				[`@earendil-works/pi-tui/${nativePath.replaceAll("\\", "/")}`, join(pkgDir, nativePath)],
 			];
+			for (const arch of ["x64", "arm64"]) {
+				for (const libc of ["gnu", "musl"]) {
+					const path = `native/linux/prebuilds/linux-${arch}-${libc}/linux-platform-x11.node`;
+					const installed = join(pkgDir, path);
+					mkdirSync(dirname(installed), { recursive: true });
+					copyFileSync(new URL(`../${path}`, import.meta.url), installed);
+					expected.push([`@earendil-works/pi-tui/${path}`, installed]);
+				}
+			}
 
 			for (const [specifier, target] of expected) {
 				assert.equal(req.resolve(specifier), target, `createRequire.resolve failed for ${specifier}`);

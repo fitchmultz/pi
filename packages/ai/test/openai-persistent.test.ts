@@ -4,8 +4,9 @@ import { streamSimple as azure } from "../src/api/azure-openai-responses.ts";
 import { streamSimple as codex } from "../src/api/openai-codex-responses.ts";
 import { streamSimple as responses } from "../src/api/openai-responses.ts";
 import { buildBaseOptions } from "../src/api/simple-options.ts";
-import { getModel, persistentHistory, supportsPersistentMode } from "../src/compat.ts";
-import type { Message, SimpleStreamOptions } from "../src/types.ts";
+import { persistentHistory, supportsPersistentMode } from "../src/compat.ts";
+import { getBuiltinModel } from "../src/providers/all.ts";
+import type { Message, SimpleStreamOptions, TranscriptContext } from "../src/types.ts";
 import { isRecoverableLength } from "../src/utils/overflow.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
 
@@ -38,9 +39,59 @@ const spacedCall = {
 const experimental = { persistent: { deadline: "24h" } };
 const token = `test.${Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "test" } })).toString("base64url")}.test`;
 interface Payload {
-	reasoning?: { effort?: string };
+	reasoning?: Record<string, unknown>;
 	tools?: { type: string }[];
-	input: { type?: string }[];
+	input: Record<string, unknown>[];
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null;
+}
+
+function parsePayload(body: unknown): Payload {
+	if (!isRecord(body) || !Array.isArray(body.input)) {
+		throw new Error("Expected payload with input array");
+	}
+	const input: Record<string, unknown>[] = [];
+	for (const entry of body.input) {
+		if (!isRecord(entry)) {
+			throw new Error("Expected payload input item");
+		}
+		input.push(entry);
+	}
+	let tools: { type: string }[] | undefined;
+	if (Array.isArray(body.tools)) {
+		tools = [];
+		for (const entry of body.tools) {
+			if (!isRecord(entry) || typeof entry.type !== "string") {
+				throw new Error("Expected tool with string type");
+			}
+			tools.push({ ...entry, type: entry.type });
+		}
+	}
+	let reasoningValue: Record<string, unknown> | undefined;
+	if (isRecord(body.reasoning)) {
+		reasoningValue = body.reasoning;
+	}
+	return { ...body, reasoning: reasoningValue, tools, input };
+}
+
+function streamForProvider(
+	provider: "openai" | "openai-codex" | "azure",
+	context: TranscriptContext,
+	params: SimpleStreamOptions,
+) {
+	if (provider === "openai-codex") {
+		return codex(getBuiltinModel(provider, "gpt-6.3-astra"), context, params);
+	}
+	if (provider === "azure") {
+		return azure(
+			{ ...getBuiltinModel(provider, "gpt-6.3-astra"), baseUrl: "https://test.openai.azure.com" },
+			context,
+			params,
+		);
+	}
+	return responses(getBuiltinModel(provider, "gpt-6.3-astra"), context, params);
 }
 
 function toolResult(toolName: string, toolCallId: string): Message {
@@ -83,7 +134,7 @@ async function request(
 		apiKey: provider === "openai-codex" ? token : "sk-test",
 		transport: "sse",
 		onPayload: (body) => {
-			payload = body as Payload;
+			payload = parsePayload(body);
 		},
 		fetch: async () =>
 			new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""), {
@@ -91,43 +142,53 @@ async function request(
 			}),
 		...options,
 	};
-	const message = await (provider === "openai-codex"
-		? codex(getModel(provider, "gpt-6.3-astra"), context, params)
-		: provider === "azure"
-			? azure({ ...getModel(provider, "gpt-6.3-astra"), baseUrl: "https://test.openai.azure.com" }, context, params)
-			: responses(getModel(provider, "gpt-6.3-astra"), context, params)
-	).result();
+	const message = await streamForProvider(provider, context, params).result();
 	expect(message.stopReason, message.errorMessage).not.toBe("error");
-	if (!payload) throw new Error("Request missing");
+	if (!payload) {
+		throw new Error("Request missing");
+	}
 	return { message, payload };
 }
 
 describe("Astra persistent reasoning", () => {
-	it.each(["openai", "azure", "openai-codex"] as const)(
+	async function runPreparedPersistent(provider: "openai" | "azure" | "openai-codex") {
+		const signIns: boolean[] = [];
+		const { payload } = await request(
+			[user],
+			{
+				persistent: true,
+				preparePersistent(signIn, transcript) {
+					signIns.push(signIn);
+					transcript.messages.splice(0, transcript.messages.length, {
+						role: "user",
+						content: "prepared",
+						timestamp: 0,
+					});
+					return true;
+				},
+			},
+			[answer],
+			false,
+			provider,
+		);
+		return { signIns, payload };
+	}
+
+	it.each(["openai", "azure"] as const)(
 		"prepares the persistent transcript once before sending to %s",
 		async (provider) => {
-			const signIns: boolean[] = [];
-			const { payload } = await request(
-				[user],
-				{
-					persistent: true,
-					preparePersistent(signIn, transcript) {
-						signIns.push(signIn);
-						transcript.messages = [{ ...user, content: "prepared" }];
-						return true;
-					},
-				},
-				[answer],
-				false,
-				provider,
-			);
+			const { signIns, payload } = await runPreparedPersistent(provider);
 			expect(signIns).toEqual([false]);
 			expect(payload.input[0]).toMatchObject({ role: "user", content: [{ text: "prepared" }] });
-			if (provider !== "openai-codex") {
-				expect(payload.input.at(-1)).toMatchObject({ type: "configuration_update", reasoning: { experimental } });
-			}
+			expect(payload.input.at(-1)).toMatchObject({ type: "configuration_update", reasoning: { experimental } });
 		},
 	);
+
+	it("prepares the persistent transcript once before sending to openai-codex", async () => {
+		const { signIns, payload } = await runPreparedPersistent("openai-codex");
+		expect(signIns).toEqual([false]);
+		expect(payload.input[0]).toMatchObject({ role: "user", content: [{ text: "prepared" }] });
+	});
 
 	it("never sends an unsent clock and prompt withdrawn by a dispatch hook, including on full replay", async () => {
 		const initial: Message = {
@@ -169,7 +230,7 @@ describe("Astra persistent reasoning", () => {
 		const first = await request([user], { persistent: true }, items);
 		const tail = await request([user, first.message, user], { persistent: true }, [...timing.slice(1), answer]);
 		const retained = [tail.message, user];
-		expect(persistentHistory(getModel("openai", "gpt-6.3-astra"), retained)).toBe("hosted");
+		expect(persistentHistory(getBuiltinModel("openai", "gpt-6.3-astra"), retained)).toBe("hosted");
 		const hosted = await request(retained, { persistent: true });
 		expect(hosted.payload.tools).toEqual([{ type: "clock" }]);
 		expect(hosted.payload.input.slice(0, -1)).toEqual([...timing.slice(1), answer]);
@@ -262,16 +323,19 @@ describe("Astra persistent reasoning", () => {
 	it("anchors only hosted timing items around portable blocks and retains noncanonical argument spelling", async () => {
 		const output = [timing[0], reasoning, timing[1], answer, timing[2], spacedCall, timing[3]];
 		const { message } = await request([user], { persistent: true }, output);
+		const anyString: unknown = expect.any(String);
 		expect(message.openaiResponsesReplay).toEqual({
 			contentLength: 3,
 			timingItems: timing.map((item, beforeContentIndex) => ({ beforeContentIndex, item })),
-			rawToolArguments: { "read_1|fc_1": { raw: spacedCall.arguments, argumentsHash: expect.any(String) } },
+			rawToolArguments: { "read_1|fc_1": { raw: spacedCall.arguments, argumentsHash: anyString } },
 		});
 		const result = toolResult("read", "read_1|fc_1");
 		const { payload } = await request([user, message, result], { persistent: true });
 		expect(payload.input.slice(1, -1)).toEqual(output);
 		const block = message.content.at(-1);
-		if (block?.type !== "toolCall") throw new Error("Missing call");
+		if (block?.type !== "toolCall") {
+			throw new Error("Missing call");
+		}
 		block.arguments.n = 2;
 		const edited = await request([user, message, result], { persistent: true });
 		expect(edited.payload.input).toContainEqual({ ...spacedCall, arguments: '{"n":2}' });
@@ -299,12 +363,13 @@ describe("Astra persistent reasoning", () => {
 		const first = await request([user], { persistent: true }, items);
 		const history = [user, first.message, user];
 		const { message } = await request(history, { persistent: true }, [reasoning, item], true);
+		const anyString: unknown = expect.any(String);
 		expect(message.openaiResponsesReplay).toEqual({
 			contentLength: 2,
 			timingItems: [],
 			messages: {
 				1: {
-					textHash: expect.any(String),
+					textHash: anyString,
 					status: "incomplete",
 					parts: [
 						{ type: "output_text", length: 3, annotations },
@@ -314,7 +379,9 @@ describe("Astra persistent reasoning", () => {
 			},
 		});
 		const block = message.content[1];
-		if (block.type !== "text") throw new Error("Missing text");
+		if (block.type !== "text") {
+			throw new Error("Missing text");
+		}
 		expect(block.text).toBe("A𠮷No.");
 		const next = await request([...history, message, user], { persistent: true });
 		expect(next.payload.input.at(-2)).toEqual(item);
@@ -419,12 +486,12 @@ describe("Astra persistent reasoning", () => {
 
 	it("gates the capability on the generated model and strips both options when warming", async () => {
 		for (const provider of ["openai", "openai-codex", "cloudflare-ai-gateway", "azure"] as const) {
-			expect(supportsPersistentMode(getModel(provider, "gpt-6.3-astra")!), provider).toBe(true);
+			expect(supportsPersistentMode(getBuiltinModel(provider, "gpt-6.3-astra")), provider).toBe(true);
 		}
-		expect(supportsPersistentMode(getModel("openai", "gpt-6.2-astra")!)).toBe(false);
+		expect(supportsPersistentMode(getBuiltinModel("openai", "gpt-6.2-astra"))).toBe(false);
 		const options = { persistent: true, renewPersistentDeadline: true, cacheWarm: true };
 		const base = buildBaseOptions(
-			getModel("openai", "gpt-6.3-astra")!,
+			getBuiltinModel("openai", "gpt-6.3-astra"),
 			normalizeContext({ messages: [user] }),
 			options,
 		);

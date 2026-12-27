@@ -45,7 +45,7 @@ function supported(model: Model<Api>): string[] {
 	return Object.entries(DOCUMENT_MIME_TYPES)
 		.filter(
 			([filename, mimeType]) =>
-				!documentUnsupportedReason(model, { type: "document", filename, mimeType, data: "YQ==" }),
+				documentUnsupportedReason(model, { type: "document", filename, mimeType, data: "YQ==" }) === undefined,
 		)
 		.map(([format]) => format);
 }
@@ -53,8 +53,9 @@ function supported(model: Model<Api>): string[] {
 describe("native document formats", () => {
 	it("uses the model capability first and keeps portable attachments for custom and gateway APIs", () => {
 		expect(supported({ ...gemini, input: ["text"] })).toEqual([]);
-		for (const api of ["pi-messages", "faux"])
+		for (const api of ["pi-messages", "faux"]) {
 			expect(supported({ ...gemini, api })).toEqual(Object.keys(DOCUMENT_MIME_TYPES));
+		}
 		for (const mimeType of ["text/plain", "text/csv", "application/json", "application/octet-stream"]) {
 			expect(documentUnsupportedReason(gemini, { ...local("pdf"), mimeType })).toContain("format");
 		}

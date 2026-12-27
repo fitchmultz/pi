@@ -4,7 +4,7 @@ import { isAbsolute, join } from "node:path";
 /** Termux owns Bash; version-managed Node installations need not contain a shell. */
 export function getTermuxBash(): string {
 	const prefix = process.env.PREFIX;
-	if (!prefix || !isAbsolute(prefix)) {
+	if (prefix === undefined || !isAbsolute(prefix)) {
 		throw new Error("Termux requires an absolute PREFIX pointing to its native installation.");
 	}
 	const bash = join(prefix, "bin/bash");

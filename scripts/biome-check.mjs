@@ -78,6 +78,7 @@ if (hasNativeBinary) {
 	if (result.error) throw result.error;
 	// The pinned launcher reports success on signals (biomejs/biome#12251). Even zero files produce a summary.
 	if (result.status === 0 && !result.stdout.length) throw new Error("Biome exited without reporting a result");
+	if (!changed && result.status === 0 && /\bChecked 0 files\b/.test(result.stdout.toString())) throw new Error("Biome checked no files");
 	writeFileSync(1, result.stdout);
 	if (result.status === 0) saveFixes();
 	process.exit(result.status ?? 1);
@@ -205,5 +206,6 @@ try {
 	workspace.free();
 }
 console.log(`Biome WASM: checked ${checked} files; ${failures} diagnostics.`);
+if (!changed && checked === 0) throw new Error("Biome checked no files");
 if (failures > 0) process.exitCode = 1;
 else saveFixes();

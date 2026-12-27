@@ -20,11 +20,15 @@ async function readGoogleApi(path: string, signal?: AbortSignal): Promise<Google
 	try {
 		raw = await readFile(path, { encoding: "utf8", signal });
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+		if (typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT") {
+			return undefined;
+		}
 		throw error;
 	}
 	const value: unknown = JSON.parse(raw);
-	if (typeof value === "object" && value !== null && "api" in value && isGoogleApi(value.api)) return value.api;
+	if (typeof value === "object" && value !== null && "api" in value && isGoogleApi(value.api)) {
+		return value.api;
+	}
 	throw new Error(`${path} must set "api" to "interactions" or "generate-content".`);
 }
 
@@ -36,10 +40,14 @@ export async function getGoogleApi(
 	const globalDir = getHomeAgentDir();
 	if (!pathsEqual(agentDir, globalDir)) {
 		const api = await readGoogleApi(join(agentDir, FILE_NAME), signal);
-		if (api) return { api, source: "agent directory" };
+		if (api !== undefined) {
+			return { api, source: "agent directory" };
+		}
 	}
 	const api = await readGoogleApi(join(globalDir, FILE_NAME), signal);
-	if (api) return { api, source: "device" };
+	if (api !== undefined) {
+		return { api, source: "device" };
+	}
 }
 
 /** Change the device selection atomically so other processes can read it on their next request. */
@@ -63,7 +71,9 @@ export async function resolveRequestModel(
 		return model;
 	}
 	const selected = await getGoogleApi(agentDir, signal);
-	if (!selected) return model;
+	if (!selected) {
+		return model;
+	}
 	const api = selected.api === "interactions" ? "google-interactions" : "google-generative-ai";
 	return api === model.api ? model : { ...model, api };
 }

@@ -27,12 +27,17 @@ on:
       - 'packages/coding-agent/install-lock/**'
       - 'packages/ai/scripts/**'
       - 'packages/ai/src/**'
+      - 'packages/ai/catalog/**'
+      - 'tsconfig.base.json'
+      - 'packages/*/tsconfig*.json'
       - 'scripts/update-model-catalog-pin.mjs'
       - 'scripts/build.mjs'
       - 'scripts/compile.mjs'
       - 'scripts/run-script.mjs'
       - 'scripts/pack-nix-packages.mjs'
       - 'scripts/package-artifacts.mjs'
+      - 'scripts/package-files.mjs'
+      - 'scripts/build-coding-agent-bundle.mjs'
       - 'scripts/npm-command.mjs'
       - 'scripts/release-packages.mjs'
       - 'scripts/package-workspaces.mjs'
@@ -107,6 +112,7 @@ jobs:
         env:
           REVISION: ${{ needs.pin.outputs.revision }}
         run: |
+          set -euo pipefail
           printf '{\n  "revision": "%s"\n}\n' "${REVISION}" > nix/model-catalog.json
 
       - name: Install Nix
@@ -123,6 +129,7 @@ jobs:
 
       - name: Smoke-test
         run: |
+          set -euo pipefail
           ./result/bin/pi --version
           ./result/bin/pi --help > /dev/null
           if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then

@@ -66,13 +66,17 @@ function applyTarget(state: SelectionState, target: string | undefined): { state
 }
 
 function savedSelection(entry: unknown, data: unknown): SavedSelection {
-	const dir: unknown = typeof data === "object" && data !== null && "dir" in data ? data.dir : undefined;
-	const invalidEntry = entry !== undefined && (data === null || typeof data !== "object");
-	const invalidDir = dir !== undefined && (typeof dir !== "string" || !isAbsolute(dir));
-	if (invalidEntry || invalidDir) {
+	if (entry !== undefined && (data === null || typeof data !== "object")) {
 		return { valid: false, dir: undefined };
 	}
-	return { valid: true, dir: typeof dir === "string" ? dir : undefined };
+	const dir: unknown = typeof data === "object" && data !== null && "dir" in data ? data.dir : undefined;
+	if (dir === undefined) {
+		return { valid: true, dir: undefined };
+	}
+	if (typeof dir !== "string" || !isAbsolute(dir)) {
+		return { valid: false, dir: undefined };
+	}
+	return { valid: true, dir };
 }
 
 export function restoreFromEntry(
@@ -130,6 +134,21 @@ function admittedTarget(path: string, current: string): string {
 	return target;
 }
 
+function previousTreeCwd(
+	alreadyAttached: boolean,
+	currentCwd: string,
+	ctx: ExtensionContext,
+	oldLeafId: string | null,
+): string {
+	if (alreadyAttached) {
+		return currentCwd;
+	}
+	if (oldLeafId === null) {
+		return ctx.cwd;
+	}
+	return restoreFromEntry(ctx.sessionManager, ctx.cwd, oldLeafId).directory ?? ctx.cwd;
+}
+
 export function createSelection(pi: ExtensionAPI): Selection {
 	let state = unattached();
 
@@ -167,11 +186,7 @@ export function createSelection(pi: ExtensionAPI): Selection {
 
 	const restoreTree = (ctx: ExtensionContext, oldLeafId: string | null): void => {
 		const alreadyAttached = state.session?.sessionManager === ctx.sessionManager;
-		const previous = alreadyAttached
-			? current(ctx)
-			: oldLeafId === null
-				? ctx.cwd
-				: (restoreFromEntry(ctx.sessionManager, ctx.cwd, oldLeafId).directory ?? ctx.cwd);
+		const previous = previousTreeCwd(alreadyAttached, current(ctx), ctx, oldLeafId);
 		if (attach(ctx)) {
 			restore(ctx);
 		}

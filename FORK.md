@@ -107,11 +107,66 @@ Measured workloads and reproduction commands live in [Performance reproduction](
 
 ## Conventions
 
-- Apply the [Agentic Engineering Baseline](https://fitchhub.com/standards/agent-baseline.md) to fork-owned additions and integration seams only. Preserve upstream conventions elsewhere. See the [fork rules](AGENTS.override.md#fork-engineering-baseline).
+- Apply the [Agentic Engineering Baseline](https://fitchhub.com/standards/agent-baseline.md) to fork-owned additions and integration seams only. Preserve upstream conventions elsewhere. See the [Standards Adoption Record](#standards-adoption-record) and [fork rules](AGENTS.override.md#fork-engineering-baseline).
 - Implement fork features as builtin extensions in `packages/coding-agent/src/extensions/<name>/` first; patch core only when no public seam exists and record the delta above.
 - Default to upstream architecture: when upstream covers an approved outcome, delete the redundant fork path.
 - Direct registry and workspace dependencies are pinned to exact versions (`npm run check:pinned-deps`); `.npmrc` sets `save-exact=true`, `min-release-age=2`, and `min-release-age-exclude[]=@earendil-works/*`.
 - After each merge to `main`, check whether it changes guidance, an API, a fact or a minimum supported version documented by [pi-development](https://github.com/fitchmultz/pi-agent-skills/blob/main/skills/pi-development/SKILL.md). If nothing changed, skip the skill PR. Otherwise refresh the affected guidance and references. Keep `metadata.last-verified-pi` and `metadata.fork-source` at their verified minimums unless the skill requires a newer official release or fork commit.
+
+## Standards Adoption Record
+
+Baseline Appendix B provenance record (adopted `2026-12-27`, upstream base `v1.12.0` / `145f6b3a1f9239e82e587ad60a17290227ae1b55`):
+
+### Pinned standards corpus
+
+| Standard | Version / Status | Notes |
+| --- | --- | --- |
+| [Agentic Engineering Baseline](https://fitchhub.com/standards/agent-baseline/v1.5.md) | `v1.5` (enforced on fork-owned surfaces) | Applies to fork-added files and integration seams; upstream files stay syncable |
+| [Strict Oxlint and Oxfmt Engineering Standard](https://fitchhub.com/standards/oxlint-oxfmt/v6.2.md) | `v6.2` (type-aware Oxlint enforced; upstream Biome formatting retained) | Uses `v6.2` defaults (`import/no-cycle` `ignoreTypes: true`, `no-param-reassign` `props: false`, `complexity` 15 prod / 20 test modified, `max-depth` 4 prod / 5 test, `max-params` 7 prod / 8 test, `max-lines` 1000 prod / off test) with zero standing baseline waivers |
+| [Rust Engineering Standard](https://fitchhub.com/standards/rust/v2.2.md) | `v2.2` (mixed ownership: `packages/env/daemon`) | Rust 2024 (`1.100.1`), selected crate-wide lints, `cargo deny`, debug and release tests, and nightly Linux x64 ASan. The upstream crate does not apply all Appendix A.1 lints or deny `unsafe_code` crate-wide. |
+| [ISO C23 Engineering Standard](https://fitchhub.com/standards/c23/v1.2.md) | `v1.2` (enforced on `packages/tui/native/{linux,darwin}`) | `-std=c23`, strict warnings as errors, hardened flags, static analysis, ASan/UBSan, and separate TSan runs with `TSAN_OPTIONS=halt_on_error=1` |
+| Python `v1.4` / Swift `6` | N/A | 0 fork-owned source files |
+
+### Ownership partition
+
+Baseline §1 distinguishes three levels of ownership. This scope does not require a waiver.
+
+1. **Untouched upstream files** follow upstream conventions and checks. The repository retains upstream Biome formatting (`@biomejs/biome@2.3.5` and `@biomejs/wasm-nodejs@2.3.5` on Termux).
+2. **Fork additions** follow the full applicable checks. `scripts/fork-sources.mjs` compares the working tree with the upstream base above to identify every fork-added TS/JS file. All run under the type-aware Oxlint v6.2 profile, with no explicit `any` and no inline suppressions in production. The root TypeScript project covers package sources and tests. The strict `scripts/tsconfig.json` project covers fork scripts and JavaScript fixtures. Fork-owned native addons, shell scripts, and workflows use the checks below.
+3. **Patched upstream targets** have mixed ownership. `packages/env/daemon` and modified upstream TypeScript files retain the upstream crate or file lint profile so future syncs do not require unrelated rewrites. Review and test fork-touched hunks and integration seams against Baseline Axes 1–4: machine-verifiable invariants, zero undefined behavior, deterministic lifetimes, and minimal surface area.
+
+`.oxlintrc.json` denies warnings, ignores ESLint disable directives, and reports unused directives as errors. `scripts/check-oxlint-fork.mjs` fails fast where `tsrs-lint` has no published binary (including Android/Termux). Run the full check on Linux, macOS, or CI. Tool-specific exceptions in `.oxlintrc.json` and `.github/actionlint.yaml` are distinct from standing baseline waivers in `scripts/waivers.json` (none active).
+
+### Negative tests and quality exceptions
+
+Only `*.test-d.{ts,mts,cts}` and `*.spec-d.{ts,mts,cts}` may use `@ts-expect-error`, with a description of at least 10 characters. Only negative runtime tests may use `// oxlint-disable-next-line rule -- QX-NNN: reason` immediately before the covered token. The checker verifies the test path, named rules, reason, line adjacency, and ID against the records below. Review verifies the operation and rationale. No directive may disable `typescript/no-explicit-any`.
+
+**QX-001: Working-session boundary tests.** Oxlint 1.99.0 reports `typescript/no-unsafe-type-assertion` on three casts in [working-session.test.ts](packages/coding-agent/test/suite/working-session.test.ts). Typed fixtures cannot represent these inputs without widening the contracts under test. Only these casts bypass the rule:
+
+1. Malformed and proxied payloads passed to `restoreWorkingSession` must be rejected without changing session state.
+2. A `getWorkingSessionResources` launch callback returning `extensions: [7]` must fail validation without changing the journal.
+3. A live opaque extension message with the undeclared role `"owner-private"` passed through `steer`, `followUp`, and `appendMessage` must survive a working-session round trip in both queues and the journal.
+
+Remove each directive when the boundary accepts its fixture without an unsafe cast.
+
+**QX-002: Caller-owned async notification listeners.** At the synchronous upstream `AgentSession._emit` boundary, `WorkingSessionGate.callback` cannot await a listener without changing notification order. Catching its rejection would suppress Node's native `unhandledRejection` behavior. Oxlint 1.99.0 reports `typescript/no-floating-promises` on the call that leaves the rejection visible. [`.oxlintrc.json`](.oxlintrc.json) uses `allowForKnownSafeCalls` only for `observeAsyncCallback` defined in [working-session.ts](packages/coding-agent/src/core/working-session.ts). The helper returns `promise.finally(finish)` so activity is released exactly once, whether the listener resolves or rejects. [working-session-gate.test.ts](packages/coding-agent/test/working-session-gate.test.ts) checks cleanup and native rejection reporting. Other calls remain checked, with no production inline suppressions. Remove the exception if upstream takes ownership of async listener completion or rejection.
+
+### Native C23, Objective-C, and Rust upgrades
+
+- **`packages/tui/native/linux`:** Split into four ABI-versioned prebuilds (`linux-x64-gnu`, `linux-x64-musl`, `linux-arm64-gnu`, `linux-arm64-musl`) targeting glibc 2.28 and musl 1.2.5 (with 64 KiB arm64 load-segment alignment), compiled with `-std=c23`, strict warnings as errors, and hardened linker flags (`-fstack-protector-strong`, `-Wl,-z,defs`, `-Wl,-z,noexecstack`, `-Wl,-z,now`, `-Wl,-z,nodelete`, version script). Verified via `packages/tui/native/linux/build.sh --verify` (`readelf` checks in CI) and `packages/tui/test/native-clipboard-linux.test.ts` (optimized, ASan/UBSan, TSan, and Clang static analysis).
+- **`packages/tui/native/darwin`:** Compiled with `-std=c23 -fobjc-arc -fobjc-arc-exceptions`, strict Objective-C/C warnings as errors (`-Wall -Wextra -Werror -Wpedantic -Wswitch-enum -Wformat=2 -Wconversion -Wsign-conversion -Wshadow`), LTO, and hidden visibility, verified by `packages/tui/test/native-platform.test.ts` (Clang static analyzer with `-analyzer-werror`, ASan/UBSan, TSan, and `-O2 -DNDEBUG`).
+- **`packages/env/daemon`:** `Cargo.toml` sets `clippy::all = "deny"` (including `missing_safety_doc`) and explicitly denies `undocumented_unsafe_blocks`, `default_union_representation`, and `non_send_fields_in_send_ty`. Rust denies `unsafe_op_in_unsafe_fn`, `ffi_unwind_calls`, `dead_code_pub_in_binary`, `unfulfilled_lint_expectations`, `unused_must_use`, and `non_ascii_idents`. Upstream FFI blocks remain subject to these checks. `.github/workflows/env.yml` sets `CARGO_BUILD_WARNINGS=deny`, runs debug and release tests, checks dependencies against `packages/env/daemon/deny.toml`, and runs AddressSanitizer (`-Zsanitizer=address`) on Linux x64 with a pinned nightly.
+
+### Executable gates
+
+Wired in `scripts/check.mjs` (`npm run check`) and CI (see the full mapping in [AGENTS.override.md](AGENTS.override.md#rule-enforcement)):
+
+- `node scripts/check-oxlint-fork.mjs` (`npm run check` step `fork oxlint`): type-aware `oxlint@1.99.0` + `tsrs@7.1.0` over `scripts/fork-sources.mjs`, with membership checked against `tsconfig.json` and `scripts/tsconfig.json`.
+- `node scripts/check-fork-standards.mjs` (`npm run check` step `fork standards`): AST checks for explicit `any` (including JavaScript JSDoc types) and inline suppressions under the negative test policy above, plus waiver schema, unique ID, and expiry validation.
+- `tsc --build scripts/tsconfig.json` (`npm run check` step `tsc fork scripts`): strict `checkJs`, `noUncheckedIndexedAccess`, and `exactOptionalPropertyTypes` across all fork-added scripts via `scripts/tsconfig.imports.json`.
+- `node scripts/check-declarations.mjs` (`npm run check` step `declarations`): `skipLibCheck: false` verification across tracked and non-ignored untracked `*.d.ts`, `*.d.mts`, and `*.d.cts` files and module-augmentation targets in `tsconfig.declarations.json` and `tsconfig.declarations.roam.json`.
+- `node scripts/check-shell-and-workflows.mjs` (`npm run check` step `shell and workflows`): `shellcheck` across fork-owned shell scripts and `actionlint` (`.github/actionlint.yaml`) across fork-owned GitHub Actions workflows.
+- `packages/tui/native/linux/build.sh --verify` (`.github/workflows/ci.yml` build job) and `cargo fmt --check`, `cargo clippy --locked --all-targets --all-features -- -D warnings`, `cargo test --release --locked`, nightly ASan, and `cargo deny --locked --workspace check` (`.github/workflows/env.yml`).
 
 ## Remotes and history
 
@@ -166,6 +221,6 @@ node scripts/install-fork.mjs --prune --keep 5
 
 ## Testing
 
-- `npm run check` checks packages and Pi Roam in parallel. It runs read-only Biome (changed files locally; all files in CI or with `npm run check:all`; native + Termux WASM parity + GritQL plugins), model-type comparison checks (`scripts/check-model-type-comparison.mjs`), Pi Roam machine/mutation path checks, pinned/runtime dep checks, relative `.ts` import checks, entry-graph budgets, install-lock verification, TypeScript (`tsc --noEmit`), and browser smoke. `npm run test:scripts` runs repository script/policy contract suites.
+- `npm run check` checks packages and Pi Roam in parallel. It runs read-only Biome (changed files locally; all files in CI or with `npm run check:all`; native + Termux WASM parity + GritQL plugins), declaration checks (`scripts/check-declarations.mjs`), shell and workflow linting (`scripts/check-shell-and-workflows.mjs`), fork standards checks (`scripts/check-fork-standards.mjs`), type-aware fork Oxlint (`scripts/check-oxlint-fork.mjs`), strict fork script type-checking (`tsc --build scripts/tsconfig.json`), model-type comparison checks (`scripts/check-model-type-comparison.mjs`), Pi Roam machine/mutation path checks, pinned/runtime dep checks, relative `.ts` import checks, entry-graph budgets, install-lock verification, TypeScript (`tsc --noEmit`), and browser smoke. `npm run test:scripts` runs repository script/policy contract suites.
 - `./test.sh` (`npm test`) runs offline package suites in an isolated HOME (`/tmp` socket-safe root on macOS); pass `./test.sh -- <command>` for focused runs.
 - `packages/env` daemon suites require `npm run build:daemon --workspace packages/env`; standalone Bun binary regressions (`compiled-extension-packages.test.ts`) run when `PI_TEST_COMPILED_CLI=/path/to/pi` is set (`--compile-autoload-package-json --no-compile-autoload-bunfig --no-compile-autoload-dotenv`).

@@ -19,7 +19,9 @@ describe("AgentSession context usage", () => {
 	const harnesses: Harness[] = [];
 	afterEach(() => {
 		vi.restoreAllMocks();
-		for (const harness of harnesses.splice(0)) harness.cleanup();
+		for (const harness of harnesses.splice(0)) {
+			harness.cleanup();
+		}
 	});
 
 	it.each(["provider", "api", "model"] as const)("reprices the whole projection after a %s switch", async (field) => {
@@ -35,7 +37,9 @@ describe("AgentSession context usage", () => {
 		const h = await createHarness();
 		harnesses.push(h);
 		const { session, sessionManager: manager } = h;
-		for (let i = 0; i < 20_000; i++) manager.appendCustomEntry("archived", i);
+		for (let i = 0; i < 20_000; i++) {
+			manager.appendCustomEntry("archived", i);
+		}
 		manager.appendCompaction("handoff", null, 300_000);
 
 		// Count real native scans, not elapsed time: this guards repeated work without a timing threshold.
@@ -47,7 +51,9 @@ describe("AgentSession context usage", () => {
 		for (const tokens of [null, 1100, 0]) {
 			if (tokens === 1100) {
 				manager.appendMessage(assistant(h, 1001));
-				for (let i = 0; i < 99; i++) manager.appendMessage(user("x"));
+				for (let i = 0; i < 99; i++) {
+					manager.appendMessage(user("x"));
+				}
 			} else if (tokens === 0) {
 				manager.resetLeaf();
 			}
@@ -56,13 +62,18 @@ describe("AgentSession context usage", () => {
 				contextWindow: 128_000,
 				percent: tokens === null ? null : (tokens / 128_000) * 100,
 			};
-			const first = session.getContextUsage()!;
+			const first = session.getContextUsage();
+			if (!first) {
+				throw new Error("Expected context usage");
+			}
 			expect(first).toEqual(expected);
 			const initialScans = scans.map((scan) => scan.mock.calls.length);
 			first.tokens = -1;
 			first.contextWindow = -1;
 			first.percent = -1;
-			for (let i = 0; i < 9; i++) expect(session.getContextUsage()).toEqual(expected);
+			for (let i = 0; i < 9; i++) {
+				expect(session.getContextUsage()).toEqual(expected);
+			}
 			expect(scans.map((scan) => scan.mock.calls.length)).toEqual(initialScans);
 		}
 	});
@@ -71,44 +82,45 @@ describe("AgentSession context usage", () => {
 		const h = await createHarness();
 		harnesses.push(h);
 		const { session, sessionManager: manager } = h;
+		const tokens = () => session.getContextUsage()?.tokens;
 		const oldUser = manager.appendMessage(user("old input"));
 		manager.appendMessage(assistant(h, 1001));
-		expect(session.getContextUsage()?.tokens).toBe(1001);
+		expect(tokens()).toBe(1001);
 		const keptUser = manager.appendMessage(user("abcdefghijklmnopqrst"));
 		manager.appendMessage(assistant(h, 195_000));
 		const boundary = manager.appendCompaction("handoff", retain ? keptUser : null, 195_000);
 		expect(session.getContextUsage()).toEqual({ tokens: null, contextWindow: 128_000, percent: null });
-		for (const [tokens, reason] of [
+		for (const [inputTokens, reason] of [
 			[99_999, "error"],
 			[99_999, "aborted"],
 			[0, "stop"],
 		] as const) {
-			manager.appendMessage(assistant(h, tokens, reason));
-			expect(session.getContextUsage()?.tokens).toBeNull();
+			manager.appendMessage(assistant(h, inputTokens, reason));
+			expect(tokens()).toBeNull();
 		}
 		const successful = manager.appendMessage(assistant(h, 2007));
-		expect(session.getContextUsage()?.tokens).toBe(2007);
+		expect(tokens()).toBe(2007);
 		const trailing = manager.appendMessage(user("abcdefghijklmnopqrst"));
-		expect(session.getContextUsage()?.tokens).toBe(2012);
+		expect(tokens()).toBe(2012);
 		const edited = manager.appendContextEdit(trailing, { content: "x" });
 		// Later edits invalidate provider usage: summary=2, successful reply=2, replacement=1,
 		// three invalid-usage replies=6; the retained user/reply add another 5+2.
-		expect(session.getContextUsage()?.tokens).toBe(retain ? 18 : 11);
+		expect(tokens()).toBe(retain ? 18 : 11);
 		expect(manager.getEntry(trailing)).toMatchObject({ message: { content: "abcdefghijklmnopqrst" } });
 		manager.branch(successful);
-		expect(session.getContextUsage()?.tokens).toBe(2007);
+		expect(tokens()).toBe(2007);
 		manager.branch(boundary);
-		expect(session.getContextUsage()?.tokens).toBeNull();
+		expect(tokens()).toBeNull();
 		manager.branch(oldUser);
-		expect(session.getContextUsage()?.tokens).toBe(3);
+		expect(tokens()).toBe(3);
 		manager.resetLeaf();
-		expect(session.getContextUsage()?.tokens).toBe(0);
+		expect(tokens()).toBe(0);
 		manager.branch(edited);
-		expect(session.getContextUsage()?.tokens).toBe(retain ? 18 : 11);
+		expect(tokens()).toBe(retain ? 18 : 11);
 		manager.appendContextEdit(successful, null);
-		expect(session.getContextUsage()?.tokens).toBeNull();
+		expect(tokens()).toBeNull();
 		manager.appendMessage(assistant(h, 900));
-		expect(session.getContextUsage()?.tokens).toBe(900);
+		expect(tokens()).toBe(900);
 	});
 
 	it("adopts changed model limits without changing the selected leaf", async () => {
@@ -151,8 +163,11 @@ describe("AgentSession context usage", () => {
 		harnesses.push(h);
 		const { session, sessionManager: manager } = h;
 		manager.appendMessage(assistant(h, 101));
-		const header = manager.getHeader()!;
-		const leaf = manager.getLeafEntry()!;
+		const header = manager.getHeader();
+		const leaf = manager.getLeafEntry();
+		if (!header || !leaf) {
+			throw new Error("Expected header and leaf entry");
+		}
 		expect(session.getContextUsage()?.tokens).toBe(101);
 		const path = join(h.tempDir, "reload.jsonl");
 		for (const tokens of [407, 809]) {

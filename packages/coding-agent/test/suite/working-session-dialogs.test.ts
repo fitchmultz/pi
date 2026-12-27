@@ -1,19 +1,58 @@
-import { CancellableLoader, type Component, Text, type TUI } from "@earendil-works/pi-tui";
+import { CancellableLoader, type Component, Container, Text, type TUI } from "@earendil-works/pi-tui";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { VirtualTerminal } from "../../../tui/test/virtual-terminal.ts";
-import type { AgentSessionRuntime } from "../../src/core/agent-session-runtime.ts";
 import type { ExtensionContext } from "../../src/core/extensions/types.ts";
 import { initTheme } from "../../src/core/theme/theme.ts";
-import type { CustomEditor } from "../../src/modes/interactive/components/custom-editor.ts";
+import { CustomEditor } from "../../src/modes/interactive/components/custom-editor.ts";
 import { InteractiveMode } from "../../src/modes/interactive/interactive-mode.ts";
 import { createHarness, type Harness } from "./harness.ts";
+import { createTestAgentSessionRuntime } from "./ui-harness.ts";
+
+interface DialogViewState {
+	isInitialized: boolean;
+	isShuttingDown: boolean;
+	defaultEditor: CustomEditor;
+	ui: TUI;
+	editorContainer: { children: Component[] };
+	rebindCurrentSession: () => Promise<void>;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null;
+}
+
+function assertDialogViewState(value: unknown): asserts value is DialogViewState {
+	if (
+		!isRecord(value) ||
+		typeof value.isInitialized !== "boolean" ||
+		typeof value.isShuttingDown !== "boolean" ||
+		!(value.defaultEditor instanceof CustomEditor) ||
+		!isRecord(value.ui) ||
+		typeof value.ui.setFocus !== "function" ||
+		typeof value.ui.dispatchInput !== "function" ||
+		!(value.editorContainer instanceof Container) ||
+		typeof value.rebindCurrentSession !== "function"
+	) {
+		throw new Error("InteractiveMode instance did not expose expected dialog view state");
+	}
+}
+
+function nextImmediate(): Promise<void> {
+	return new Promise<void>((resolve) => {
+		setImmediate(resolve);
+	});
+}
 
 describe("Working-session admission with stacked extension dialogs", () => {
 	const harnesses: Harness[] = [];
 	const modes: InteractiveMode[] = [];
-	afterEach(() => {
-		while (modes.length) modes.pop()!.stop("resume-hint");
-		while (harnesses.length) harnesses.pop()!.cleanup();
+	afterEach(async () => {
+		while (modes.length > 0) {
+			await modes.pop()?.stop("resume-hint");
+		}
+		while (harnesses.length > 0) {
+			harnesses.pop()?.cleanup();
+		}
 	});
 
 	async function setup() {
@@ -31,23 +70,10 @@ describe("Working-session admission with stacked extension dialogs", () => {
 		initTheme("dark");
 		const terminal = new VirtualTerminal(80, 40);
 		const status = vi.spyOn(terminal, "setProgramStatus");
-		const mode = new InteractiveMode(
-			{
-				session: h.session,
-				setBeforeSessionInvalidate() {},
-				setRebindSession() {},
-			} as unknown as AgentSessionRuntime,
-			{ terminal, tuiMode: "regular" },
-		);
+		const mode = new InteractiveMode(createTestAgentSessionRuntime(h), { terminal, tuiMode: "regular" });
 		modes.push(mode);
-		const view = mode as unknown as {
-			isInitialized: boolean;
-			isShuttingDown: boolean;
-			defaultEditor: CustomEditor;
-			ui: TUI;
-			editorContainer: { children: Component[] };
-			rebindCurrentSession(): Promise<void>;
-		};
+		const view: unknown = mode;
+		assertDialogViewState(view);
 		view.isInitialized = true;
 		// No process stdin in this fixture; native dialog/draft readiness remains active.
 		view.isShuttingDown = true;
@@ -57,7 +83,7 @@ describe("Working-session admission with stacked extension dialogs", () => {
 
 	it.each(["synchronous", "cache-promise"])("disposes early-completed %s components", async (completion) => {
 		const { ctx, view } = await setup();
-		const dispose = vi.fn();
+		const dispose = vi.fn<() => void>();
 		let loader: CancellableLoader | undefined;
 		try {
 			await expect(
@@ -73,12 +99,17 @@ describe("Working-session admission with stacked extension dialogs", () => {
 						dispose();
 						original();
 					};
-					if (completion === "synchronous") done("cached");
-					else void Promise.resolve().then(() => done("cached"));
+					if (completion === "synchronous") {
+						done("cached");
+					} else {
+						queueMicrotask(() => {
+							done("cached");
+						});
+					}
 					return loader;
 				}),
 			).resolves.toBe("cached");
-			await new Promise<void>((resolve) => setImmediate(resolve));
+			await nextImmediate();
 			expect(dispose).toHaveBeenCalledTimes(1);
 			expect(view.editorContainer.children[0]).toBe(view.defaultEditor);
 		} finally {
@@ -86,9 +117,9 @@ describe("Working-session admission with stacked extension dialogs", () => {
 		}
 	});
 
-	it.each(["success", "rejection"])("retains the editor while an asynchronous factory awaits %s", async (outcome) => {
+	async function setupAsyncFactoryDraft() {
 		const { ctx, view } = await setup();
-		const factory = Promise.withResolvers<void>();
+		const factory = Promise.withResolvers<undefined>();
 		let close!: (value: string) => void;
 		view.defaultEditor.setText("original ");
 		const opening = ctx.ui.custom<string>(async (_ui, _theme, _keys, done) => {
@@ -96,19 +127,27 @@ describe("Working-session admission with stacked extension dialogs", () => {
 			await factory.promise;
 			return new Text("ASYNC PREVIEW");
 		});
-		const settled = opening.catch((error: Error) => error.message);
+		const settled = opening.catch((error: unknown) => (error instanceof Error ? error.message : String(error)));
 		view.ui.setFocus(view.defaultEditor);
 		view.ui.dispatchInput("new typed draft");
 		expect(view.defaultEditor.getText()).toBe("original new typed draft");
-		if (outcome === "success") {
-			factory.resolve();
-			await vi.waitFor(() => expect(view.editorContainer.children[0]).not.toBe(view.defaultEditor));
-			close("closed");
-			expect(await settled).toBe("closed");
-		} else {
-			factory.reject(new Error("unavailable"));
-			expect(await settled).toBe("unavailable");
-		}
+		return { view, factory, settled, close: (value: string) => close(value) };
+	}
+
+	it("retains the editor while an asynchronous factory awaits success", async () => {
+		const { view, factory, settled, close } = await setupAsyncFactoryDraft();
+		factory.resolve(undefined);
+		await vi.waitFor(() => expect(view.editorContainer.children[0]).not.toBe(view.defaultEditor));
+		close("closed");
+		expect(await settled).toBe("closed");
+		expect(view.defaultEditor.getText()).toBe("original new typed draft");
+		expect(view.editorContainer.children[0]).toBe(view.defaultEditor);
+	});
+
+	it("retains the editor while an asynchronous factory awaits rejection", async () => {
+		const { view, factory, settled } = await setupAsyncFactoryDraft();
+		factory.reject(new Error("unavailable"));
+		expect(await settled).toBe("unavailable");
 		expect(view.defaultEditor.getText()).toBe("original new typed draft");
 		expect(view.editorContainer.children[0]).toBe(view.defaultEditor);
 	});
@@ -133,8 +172,8 @@ describe("Working-session admission with stacked extension dialogs", () => {
 
 	it("counts an early-closed asynchronous factory until its component is disposed", async () => {
 		const { h, ctx } = await setup();
-		const factory = Promise.withResolvers<void>();
-		const dispose = vi.fn();
+		const factory = Promise.withResolvers<undefined>();
+		const dispose = vi.fn<() => void>();
 		await ctx.ui.custom<string>(async (_ui, _theme, _keys, done) => {
 			done("early");
 			await factory.promise;
@@ -145,12 +184,12 @@ describe("Working-session admission with stacked extension dialogs", () => {
 			acquired = true;
 			return hold;
 		});
-		await new Promise<void>((resolve) => setImmediate(resolve));
+		await nextImmediate();
 		expect(acquired).toBe(false);
-		factory.resolve();
+		factory.resolve(undefined);
 		const hold = await acquiring;
 		try {
-			await new Promise<void>((resolve) => setImmediate(resolve));
+			await nextImmediate();
 			expect(dispose).toHaveBeenCalledTimes(1);
 			expect(hold.sleepReady).toBe(true);
 		} finally {
@@ -192,7 +231,7 @@ describe("Working-session admission with stacked extension dialogs", () => {
 			acquired = true;
 			return hold;
 		});
-		await new Promise<void>((resolve) => setImmediate(resolve));
+		await nextImmediate();
 		expect(acquired).toBe(false);
 
 		abort.abort();
@@ -205,7 +244,7 @@ describe("Working-session admission with stacked extension dialogs", () => {
 		view.ui.dispatchInput("\r");
 		await expect(third).resolves.toBe("editor answer");
 		expect(status).toHaveBeenLastCalledWith(expect.objectContaining({ state: "blocked", message: "Second" }));
-		await new Promise<void>((resolve) => setImmediate(resolve));
+		await nextImmediate();
 		expect(acquired).toBe(false);
 		expect(h.session.extensionRunner.hasPendingUI).toBe(true);
 		view.ui.dispatchInput("input answer");
@@ -224,7 +263,7 @@ describe("Working-session admission with stacked extension dialogs", () => {
 	// #9909: closing a hidden inline component must not dismiss a confirm above it.
 	it("removes a hidden custom component without granting a save or replacing the top dialog", async () => {
 		const { h, ctx, view, status } = await setup();
-		const dispose = vi.fn();
+		const dispose = vi.fn<() => void>();
 		let done!: (result: string) => void;
 		const component = Object.assign(new Text("Custom form"), { dispose });
 		const custom = ctx.ui.custom<string>((_ui, _theme, _keys, finish) => {
@@ -246,7 +285,7 @@ describe("Working-session admission with stacked extension dialogs", () => {
 		expect(status).toHaveBeenLastCalledWith(
 			expect.objectContaining({ state: "blocked", kind: "permission", message: "Keep waiting?" }),
 		);
-		await new Promise<void>((resolve) => setImmediate(resolve));
+		await nextImmediate();
 		expect(acquired).toBe(false);
 		view.ui.dispatchInput("\x1b");
 		await expect(confirm).resolves.toBe(false);

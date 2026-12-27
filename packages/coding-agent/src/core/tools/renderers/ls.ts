@@ -64,7 +64,7 @@ export const lsRenderers: Pick<ToolDefinition<any, any>, "renderCall" | "renderR
 	},
 	renderResult(result, options, theme, context) {
 		const text = (context.lastComponent as Text | undefined) ?? new Text("", 0, 0);
-		text.setText(formatLsResult(result as any, options, theme, context.showImages, context.keyHint));
+		text.setText(formatLsResult(result, options, theme, context.showImages, context.keyHint));
 		return text;
 	},
 };

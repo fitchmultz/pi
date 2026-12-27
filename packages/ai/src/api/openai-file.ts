@@ -7,7 +7,9 @@ export function openAIFile(
 	document: DocumentAttachment,
 	role: "user" | "toolResult",
 ): ChatCompletionContentPart.File | TextContent {
-	if (document.data === undefined) return documentOmission(role, "model requires inline document data");
+	if (document.data === undefined) {
+		return documentOmission(role, "model requires inline document data");
+	}
 	return {
 		type: "file",
 		file: {

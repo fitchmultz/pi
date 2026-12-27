@@ -1,7 +1,11 @@
+import assert from "node:assert/strict";
+import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { Connection } from "../../src/connection.ts";
 
-const [scenario, phase] = process.argv.slice(2);
+const scenario = process.argv.at(2);
+const phase = process.argv.at(3);
+assert.ok(scenario !== undefined && phase !== undefined, "Expected a scenario and phase");
 const daemon = fileURLToPath(new URL("./corrupt-daemon.mjs", import.meta.url));
 const connection = new Connection({ command: [process.execPath, daemon, scenario, phase] });
 try {
@@ -13,7 +17,9 @@ try {
 		console.log(JSON.stringify({ status: "accepted", json: result.json, payload: [...result.payload] }));
 	}
 } catch (error) {
-	console.log(JSON.stringify({ status: "rejected", name: error.name, code: error.code }));
+	const name = error instanceof Error ? error.name : undefined;
+	const code = typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
+	console.log(JSON.stringify({ status: "rejected", name, code }));
 } finally {
-	connection.close();
+	await connection.close();
 }

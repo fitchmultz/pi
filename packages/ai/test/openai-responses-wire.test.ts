@@ -1,14 +1,65 @@
-import type { ResponseInput } from "openai/resources/responses/responses.js";
 import { describe, expect, it, vi } from "vitest";
 import { streamSimple as azure } from "../src/api/azure-openai-responses.ts";
 import { streamSimple as codex } from "../src/api/openai-codex-responses.ts";
 import { streamSimple as openai } from "../src/api/openai-responses.ts";
 import { getCacheWarmingRequestOptions, isCacheWarmingReplayable } from "../src/cache-warming.ts";
 import { getBuiltinModel } from "../src/providers/all.ts";
-import type { Message, SimpleStreamOptions } from "../src/types.ts";
+import type { Message, SimpleStreamOptions, TranscriptContext } from "../src/types.ts";
 import { isRetryableAssistantError, retryAssistantCall } from "../src/utils/retry.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
 import { transformMessages } from "../src/utils/transform-messages.ts";
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null;
+}
+
+function asRecord(value: unknown, label = "object"): Record<string, unknown> {
+	if (!isRecord(value) || Array.isArray(value)) {
+		throw new Error(`Expected ${label}`);
+	}
+	return Object.fromEntries(Object.entries(value));
+}
+
+function asRecordArray(value: unknown, label = "array of objects"): Record<string, unknown>[] {
+	if (!Array.isArray(value)) {
+		throw new Error(`Expected ${label}`);
+	}
+	return value.map((entry) => asRecord(entry, label));
+}
+
+function parseJsonObject(body: RequestInit["body"]): Record<string, unknown> {
+	if (typeof body !== "string") {
+		throw new Error("Expected JSON string request body");
+	}
+	return asRecord(JSON.parse(body), "JSON object body");
+}
+
+function parseRequestInput(body: RequestInit["body"]): Record<string, unknown>[] {
+	return asRecordArray(parseJsonObject(body).input, "request input");
+}
+
+function streamForRoute(
+	route: "openai" | "azure" | "codex",
+	transcript: TranscriptContext,
+	options: SimpleStreamOptions,
+) {
+	if (route === "codex") {
+		return codex(codexModel, transcript, options);
+	}
+	if (route === "azure") {
+		return azure(
+			{
+				...model,
+				api: "azure-openai-responses",
+				provider: "azure",
+				baseUrl: "https://example.openai.azure.com",
+			},
+			transcript,
+			options,
+		);
+	}
+	return openai(model, transcript, options);
+}
 
 const model = getBuiltinModel("openai", "gpt-6.3-astra");
 const codexModel = { ...getBuiltinModel("openai-codex", "gpt-6.3-astra"), baseUrl: "https://example.test" };
@@ -41,12 +92,12 @@ it("PIF-409: sends inline files in user order without exposing local references"
 			},
 		],
 	});
-	const requests: ResponseInput[] = [];
+	const requests: Record<string, unknown>[][] = [];
 	const result = await openai(model, transcript, {
 		apiKey: "sk-test",
 		transport: "sse",
 		fetch: async (_, init) => {
-			requests.push(JSON.parse(String(init?.body)).input);
+			requests.push(parseRequestInput(init?.body));
 			return reply();
 		},
 	}).result();
@@ -84,24 +135,25 @@ it.each(["openai", "codex"])("PIF-405: sends recordings in place on %s and omits
 			},
 		],
 	});
-	const requests: ResponseInput[] = [];
+	const requests: Record<string, unknown>[][] = [];
 	const options: SimpleStreamOptions = {
 		apiKey: route === "codex" ? apiKey : "sk-test",
 		transport: "sse",
 		fetch: async (_, init) => {
-			requests.push(JSON.parse(String(init?.body)).input);
+			requests.push(parseRequestInput(init?.body));
 			return reply();
 		},
 	};
 	const stream = route === "codex" ? codex(codexModel, transcript, options) : openai(model, transcript, options);
 	const result = await stream.result();
 	expect(result.stopReason, result.errorMessage).toBe("stop");
-	expect(requests[0].filter((item) => "role" in item && item.role === "user")).toEqual([
+	const omittedAudio: unknown = expect.stringContaining("audio omitted");
+	expect(requests[0].filter((item) => item.role === "user")).toEqual([
 		{
 			role: "user",
 			content: [
-				{ type: "input_text", text: expect.stringContaining("audio omitted") },
-				{ type: "input_text", text: expect.stringContaining("audio omitted") },
+				{ type: "input_text", text: omittedAudio },
+				{ type: "input_text", text: omittedAudio },
 			],
 		},
 		{
@@ -124,53 +176,62 @@ it("bounds each inline recording by its complete 50 MiB Responses data URL, incl
 	const oversized = { ...fitting, data: `${data}AAAA` };
 	const messages: Message[] = [{ ...user, content: [fitting, oversized] }];
 	const [projected] = transformMessages(messages, model);
-	if (typeof projected.content === "string") throw new Error("Expected audio blocks");
+	if (typeof projected.content === "string") {
+		throw new Error("Expected audio blocks");
+	}
 	expect(projected.content.map((part) => part.type)).toEqual(["audio", "text"]);
-	expect(projected.content[1]).toMatchObject({ text: expect.stringContaining("50 MiB") });
+	const sizeLimitText: unknown = expect.stringContaining("50 MiB");
+	expect(projected.content[1]).toMatchObject({ text: sizeLimitText });
 	expect(messages[0].content).toEqual([fitting, oversized]);
 });
 
 describe("PIF-366: cache warming needs a capped, reproducible prompt", () => {
-	it.each([
-		{ apiKey: "sk-key", persistent: false, eligible: true },
-		{ apiKey: "chatgpt-sign-in", persistent: false, eligible: false },
-		{ apiKey: "sk-key", persistent: true, eligible: false },
-	])("checks the native $apiKey request with persistent=$persistent", async ({ apiKey, persistent, eligible }) => {
+	async function runPair(requestKey: string, persistent: boolean) {
 		const requests: Record<string, unknown>[] = [];
 		const options: SimpleStreamOptions = {
-			apiKey,
+			apiKey: requestKey,
 			persistent,
 			reasoning: "high",
 			fetch: async (_, init) => {
-				requests.push(JSON.parse(String(init?.body)));
+				requests.push(parseJsonObject(init?.body));
 				return reply();
 			},
 		};
 		const warm = getCacheWarmingRequestOptions(options, new AbortController().signal);
-		for (const request of [options, warm]) {
-			expect((await openai(model, context, request).result()).stopReason).toBe("stop");
+		for (const req of [options, warm]) {
+			expect((await openai(model, context, req).result()).stopReason).toBe("stop");
 		}
-		const [original, replay] = requests;
-		if (persistent) {
-			expect(original.tools).toContainEqual({ type: "clock" });
-			expect(replay.tools).toBeUndefined();
-			expect(replay.reasoning).not.toEqual(original.reasoning);
-		} else if (!eligible) {
-			expect(replay).not.toHaveProperty("max_output_tokens");
-		} else {
-			expect(replay).toEqual({ ...original, max_output_tokens: 16 });
-		}
-		expect(isCacheWarmingReplayable(model, options)).toBe(eligible);
+		return { options, original: requests[0], replay: requests[1] };
+	}
+
+	it("replays an eligible sk-key non-persistent request with max_output_tokens=16", async () => {
+		const { options, original, replay } = await runPair("sk-key", false);
+		expect(replay).toEqual({ ...original, max_output_tokens: 16 });
+		expect(isCacheWarmingReplayable(model, options)).toBe(true);
+	});
+
+	it("marks chatgpt-sign-in non-persistent requests ineligible without capping max_output_tokens", async () => {
+		const { options, replay } = await runPair("chatgpt-sign-in", false);
+		expect(replay).not.toHaveProperty("max_output_tokens");
+		expect(isCacheWarmingReplayable(model, options)).toBe(false);
+	});
+
+	it("marks persistent requests ineligible and strips clock/persistent reasoning on warm", async () => {
+		const { options, original, replay } = await runPair("sk-key", true);
+		expect(original.tools).toContainEqual({ type: "clock" });
+		expect(replay.tools).toBeUndefined();
+		expect(replay.reasoning).not.toEqual(original.reasoning);
+		expect(isCacheWarmingReplayable(model, options)).toBe(false);
 	});
 
 	it("excludes Codex routes that omit max_output_tokens", async () => {
 		const uncapped = { ...codexModel, compat: { ...codexModel.compat, supportsMaxOutputTokens: false } };
-		const requests: object[] = [];
+		const requests: Record<string, unknown>[] = [];
 		const options: SimpleStreamOptions = {
 			apiKey,
 			transport: "sse",
 			fetch: async (_, init) => {
-				requests.push(JSON.parse(String(init?.body)));
+				requests.push(parseJsonObject(init?.body));
 				return reply();
 			},
 		};
@@ -188,7 +249,7 @@ describe("PIF-368: Codex HTTP retries", () => {
 		[429, "usage_limit_reached"],
 		[429, "usage_not_included"],
 	] as const)("stops at the first %i %s", async (status, code) => {
-		const fetch = vi.fn(async () =>
+		const fetch = vi.fn<typeof globalThis.fetch>(async () =>
 			Response.json(
 				{ error: { code, message: "Rejected" } },
 				{
@@ -205,7 +266,7 @@ describe("PIF-368: Codex HTTP retries", () => {
 
 	it.each([0, 1])("recovers from transient throttling with %i provider retries", async (maxRetries) => {
 		const fetch = vi
-			.fn(async () => reply())
+			.fn<typeof globalThis.fetch>(async () => reply())
 			.mockResolvedValueOnce(
 				Response.json(
 					{
@@ -224,63 +285,70 @@ describe("PIF-368: Codex HTTP retries", () => {
 	});
 });
 
-it.each(["openai", "azure", "codex"])("PIF-370: evicts only the rejected post-hook prefix on %s", async (route) => {
-	const messages: Message[] = [user];
-	const sent: ResponseInput[] = [];
-	const options: SimpleStreamOptions = {
-		apiKey: route === "codex" ? apiKey : "sk-test",
+it.each(["openai", "azure", "codex"] as const)(
+	"PIF-370: evicts only the rejected post-hook prefix on %s",
+	async (route) => {
+		const messages: Message[] = [user];
+		const sent: Record<string, unknown>[][] = [];
+		const options: SimpleStreamOptions = {
+			apiKey: route === "codex" ? apiKey : "sk-test",
+			transport: "sse",
+			fetch: async (_, init) => {
+				sent.push(parseRequestInput(init?.body));
+				if (sent.length === 1) {
+					return reply([
+						{
+							type: "response.output_item.done",
+							output_index: 0,
+							item: { type: "reasoning", id: "rs_dead", summary: [], encrypted_content: "opaque" },
+						},
+					]);
+				}
+				if (sent.length === 2) {
+					return reply([], [{ type: "reasoning", id: "rs_dead", action: "removed", reason: "prefix_mismatch" }]);
+				}
+				return reply();
+			},
+		};
+		const turn = async () => {
+			const transcript = normalizeContext({ messages });
+			const stream = streamForRoute(route, transcript, options);
+			const output = await stream.result();
+			expect(output.stopReason, output.errorMessage).toBe("stop");
+			messages.push(output, user);
+		};
+		await turn();
+		options.onPayload = (payload) => {
+			const body = asRecord(payload, "payload");
+			const input = asRecordArray(body.input, "payload input");
+			return Object.freeze({ ...body, input: Object.freeze([{ role: "developer", content: "edit" }, ...input]) });
+		};
+		await turn();
+		await turn();
+		await turn();
+		delete options.onPayload;
+		await turn();
+		expect(sent.map((input) => input.flatMap((item) => (item.type === "reasoning" ? [item.id] : [])))).toEqual([
+			[],
+			["rs_dead"],
+			[],
+			[],
+			["rs_dead"],
+		]);
+	},
+);
+
+it("cancels the unread Responses body when an onResponse hook rejects", async () => {
+	const cancel = vi.fn<() => void>();
+	const result = await openai(model, context, {
+		apiKey: "sk-test",
 		transport: "sse",
-		fetch: async (_, init) => {
-			sent.push(JSON.parse(String(init?.body)).input);
-			if (sent.length === 1)
-				return reply([
-					{
-						type: "response.output_item.done",
-						output_index: 0,
-						item: { type: "reasoning", id: "rs_dead", summary: [], encrypted_content: "opaque" },
-					},
-				]);
-			if (sent.length === 2)
-				return reply([], [{ type: "reasoning", id: "rs_dead", action: "removed", reason: "prefix_mismatch" }]);
-			return reply();
+		fetch: async () => new Response(new ReadableStream({ cancel })),
+		onResponse: async () => {
+			throw new Error("hook rejected");
 		},
-	};
-	const turn = async () => {
-		const transcript = normalizeContext({ messages });
-		const stream =
-			route === "codex"
-				? codex(codexModel, transcript, options)
-				: route === "azure"
-					? azure(
-							{
-								...model,
-								api: "azure-openai-responses",
-								provider: "azure",
-								baseUrl: "https://example.openai.azure.com",
-							},
-							transcript,
-							options,
-						)
-					: openai(model, transcript, options);
-		const output = await stream.result();
-		expect(output.stopReason, output.errorMessage).toBe("stop");
-		messages.push(output, user);
-	};
-	await turn();
-	options.onPayload = (payload) => {
-		const body = payload as { input: ResponseInput };
-		return Object.freeze({ ...body, input: Object.freeze([{ role: "developer", content: "edit" }, ...body.input]) });
-	};
-	await turn();
-	await turn();
-	await turn();
-	delete options.onPayload;
-	await turn();
-	expect(sent.map((input) => input.flatMap((item) => (item.type === "reasoning" ? [item.id] : [])))).toEqual([
-		[],
-		["rs_dead"],
-		[],
-		[],
-		["rs_dead"],
-	]);
+	}).result();
+	expect(result.stopReason).toBe("error");
+	expect(result.errorMessage).toContain("hook rejected");
+	expect(cancel).toHaveBeenCalledOnce();
 });

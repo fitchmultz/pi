@@ -2,9 +2,18 @@
 #define PI_CLIPBOARD_H
 
 #include "napi.h"
+#if __has_include(<stdckdint.h>)
+#include <stdckdint.h>
+#elif defined(_MSC_VER) && !defined(__clang__)
+#include <intsafe.h>
+#define ckd_add(result, a, b) FAILED(SizeTAdd((a), (b), (result)))
+#define ckd_mul(result, a, b) FAILED(SizeTMult((a), (b), (result)))
+#else
+#define ckd_add(result, a, b) __builtin_add_overflow((a), (b), (result))
+#define ckd_mul(result, a, b) __builtin_mul_overflow((a), (b), (result))
+#endif
 #ifndef _WIN32
 #include <stdlib.h>
-#include <string.h>
 #endif
 
 typedef enum { CLIPBOARD_TEXT, CLIPBOARD_IMAGE, CLIPBOARD_WRITE, CLIPBOARD_FILES } clipboard_operation;
@@ -32,7 +41,8 @@ typedef struct {
 // Only this function runs on the worker thread. It must not call N-API.
 static void clipboard_execute(clipboard_job* job);
 
-static void* clipboard_alloc(size_t size) {
+static inline void* clipboard_alloc(size_t size) {
+    if (!size) return nullptr;
 #ifdef _WIN32
     return GlobalAlloc(GPTR, size);
 #else
@@ -40,7 +50,7 @@ static void* clipboard_alloc(size_t size) {
 #endif
 }
 
-static void clipboard_free(void* data) {
+static inline void clipboard_free(void* data) {
 #ifdef _WIN32
     if (data) GlobalFree(data);
 #else
@@ -49,7 +59,7 @@ static void clipboard_free(void* data) {
 }
 
 #ifdef PI_CLIPBOARD_WRITE
-static void clipboard_copy(clipboard_job* job, const void* data, size_t length, clipboard_format format) {
+static inline void clipboard_copy(clipboard_job* job, const void* data, size_t length, clipboard_format format) {
     if (length && !data) {
         job->error = "Missing clipboard data";
         return;
@@ -71,83 +81,116 @@ static void clipboard_copy(clipboard_job* job, const void* data, size_t length, 
 }
 #endif
 
-static void PI_NAPI_CALL execute_clipboard_work(napi_env env, void* data) {
+static inline void PI_NAPI_CALL execute_clipboard_work(napi_env env, void* data) {
     (void)env;
     clipboard_execute(data);
 }
 
-static int create_clipboard_paths_value(
+static inline napi_status create_clipboard_paths_value(
     napi_env env,
     const clipboard_job* job,
     napi_create_string_utf8_fn create_string,
     napi_value* result
 ) {
-    napi_create_array_fn create_array = (napi_create_array_fn)node_symbol("napi_create_array");
-    napi_set_element_fn set_element = (napi_set_element_fn)node_symbol("napi_set_element");
-    if (!create_array || !set_element || create_array(env, result) != 0) return 1;
+    napi_create_array_fn create_array;
+    PI_LOAD_SYMBOL(create_array, "napi_create_array");
+    napi_set_element_fn set_element;
+    PI_LOAD_SYMBOL(set_element, "napi_set_element");
+    if (!create_array || !set_element || !create_string || create_array(env, result) != napi_ok) {
+        return napi_generic_failure;
+    }
+    if (!job->length) return napi_ok;
+    if (!job->data || job->length > PTRDIFF_MAX) return napi_invalid_arg;
 
     const char* cursor = job->data;
     const char* end = cursor + job->length;
     for (uint32_t index = 0; cursor < end; index++) {
         const char* terminator = cursor;
         while (terminator < end && *terminator != '\0') terminator++;
-        if (terminator == end) return 1;
+        if (terminator == end || index == UINT32_MAX) return napi_invalid_arg;
 
-        napi_value item = 0;
-        if (create_string(env, cursor, (size_t)(terminator - cursor), &item) != 0 ||
-            set_element(env, *result, index, item) != 0) {
-            return 1;
+        napi_value item;
+        if (create_string(env, cursor, (size_t)(terminator - cursor), &item) != napi_ok ||
+            set_element(env, *result, index, item) != napi_ok) {
+            return napi_generic_failure;
         }
         cursor = terminator + 1;
     }
-    return 0;
+    return napi_ok;
 }
 
-static void PI_NAPI_CALL complete_clipboard_work(napi_env env, int status, void* data) {
-    clipboard_job* job = data;
-    napi_create_string_utf8_fn create_string = (napi_create_string_utf8_fn)node_symbol("napi_create_string_utf8");
-    napi_value result = undefined_value(env);
-    if (status != 0) job->error = "Clipboard operation cancelled";
-    if (!job->error && job->operation != CLIPBOARD_WRITE) {
-        if (job->format == CLIPBOARD_EMPTY) {
-            result = null_value(env);
-        } else if (job->format == CLIPBOARD_PATHS) {
-            status = create_clipboard_paths_value(env, job, create_string, &result);
-        } else if (job->format == CLIPBOARD_BUFFER) {
-            napi_create_buffer_copy_fn create_buffer = (napi_create_buffer_copy_fn)node_symbol("napi_create_buffer_copy");
-            status = create_buffer(env, job->length, job->data, 0, &result);
-        } else if (job->format == CLIPBOARD_UTF16) {
-            napi_create_string_utf16_fn create_utf16 = (napi_create_string_utf16_fn)node_symbol("napi_create_string_utf16");
-            status = create_utf16(env, job->data, job->length, &result);
-        } else if (job->format == CLIPBOARD_UTF8 || job->format == CLIPBOARD_LATIN1) {
-            napi_create_string_utf8_fn create_text = job->format == CLIPBOARD_LATIN1
-                ? (napi_create_string_utf8_fn)node_symbol("napi_create_string_latin1") : create_string;
-            status = create_text(env, job->data, job->length, &result);
+static inline napi_status create_clipboard_value(
+    napi_env env, const clipboard_job* job, napi_create_string_utf8_fn create_string, napi_value* result
+) {
+    switch (job->format) {
+        case CLIPBOARD_UNAVAILABLE: // Includes successful writes.
+            *result = undefined_value(env);
+            break;
+        case CLIPBOARD_EMPTY:
+            *result = null_value(env);
+            break;
+        case CLIPBOARD_PATHS:
+            return create_clipboard_paths_value(env, job, create_string, result);
+        case CLIPBOARD_BUFFER: {
+            napi_create_buffer_copy_fn create_buffer;
+            PI_LOAD_SYMBOL(create_buffer, "napi_create_buffer_copy");
+            return create_buffer ? create_buffer(env, job->length, job->data, nullptr, result) : napi_generic_failure;
         }
-        if (status != 0) job->error = "Could not create clipboard value";
+        case CLIPBOARD_UTF16: {
+            napi_create_string_utf16_fn create_utf16;
+            PI_LOAD_SYMBOL(create_utf16, "napi_create_string_utf16");
+            return create_utf16 ? create_utf16(env, job->data, job->length, result) : napi_generic_failure;
+        }
+        case CLIPBOARD_LATIN1:
+        case CLIPBOARD_UTF8:
+            if (job->format == CLIPBOARD_LATIN1) PI_LOAD_SYMBOL(create_string, "napi_create_string_latin1");
+            return create_string ? create_string(env, job->data, job->length, result) : napi_generic_failure;
+    }
+    return *result ? napi_ok : napi_generic_failure;
+}
+
+static inline void PI_NAPI_CALL complete_clipboard_work(napi_env env, napi_status status, void* data) {
+    clipboard_job* job = data;
+    napi_create_string_utf8_fn create_string;
+    PI_LOAD_SYMBOL(create_string, "napi_create_string_utf8");
+    napi_value result = nullptr;
+    if (status != napi_ok) job->error = "Clipboard operation cancelled";
+    if (!job->error && create_clipboard_value(env, job, create_string, &result) != napi_ok) {
+        job->error = "Could not create clipboard value";
     }
     if (job->error) {
-        napi_create_error_fn create_error = (napi_create_error_fn)node_symbol("napi_create_error");
+        napi_create_error_fn create_error;
+        PI_LOAD_SYMBOL(create_error, "napi_create_error");
         napi_value message;
-        create_string(env, job->error, NAPI_AUTO_LENGTH, &message);
-        create_error(env, 0, message, &result);
+        if (!create_string || create_string(env, job->error, NAPI_AUTO_LENGTH, &message) != napi_ok) {
+            result = undefined_value(env);
+        } else if (!create_error || create_error(env, nullptr, message, &result) != napi_ok) {
+            result = message;
+        }
     }
-    napi_settle_deferred_fn settle = (napi_settle_deferred_fn)node_symbol(
-        job->error ? "napi_reject_deferred" : "napi_resolve_deferred"
-    );
-    settle(env, job->deferred, result);
-    napi_async_work_fn delete_work = (napi_async_work_fn)node_symbol("napi_delete_async_work");
-    delete_work(env, job->work);
+    napi_settle_deferred_fn settle;
+    PI_LOAD_SYMBOL(settle, job->error ? "napi_reject_deferred" : "napi_resolve_deferred");
+    bool settled = settle && result && settle(env, job->deferred, result) == napi_ok;
+    napi_async_work_fn delete_work;
+    PI_LOAD_SYMBOL(delete_work, "napi_delete_async_work");
+    bool deleted = delete_work && delete_work(env, job->work) == napi_ok;
     clipboard_free(job->data);
     clipboard_free(job);
+    if (!settled) fail(env, "Could not settle clipboard promise");
+    else if (!deleted) fail(env, "Could not delete clipboard work");
 }
 
-static napi_value queue_clipboard(napi_env env, napi_callback_info info, clipboard_operation operation) {
-    napi_create_async_work_fn create_work = (napi_create_async_work_fn)node_symbol("napi_create_async_work");
-    napi_async_work_fn queue_work = (napi_async_work_fn)node_symbol("napi_queue_async_work");
-    napi_async_work_fn delete_work = (napi_async_work_fn)node_symbol("napi_delete_async_work");
-    napi_create_promise_fn create_promise = (napi_create_promise_fn)node_symbol("napi_create_promise");
-    napi_create_string_utf8_fn create_string = (napi_create_string_utf8_fn)node_symbol("napi_create_string_utf8");
+static inline napi_value queue_clipboard(napi_env env, napi_callback_info info, clipboard_operation operation) {
+    napi_create_async_work_fn create_work;
+    PI_LOAD_SYMBOL(create_work, "napi_create_async_work");
+    napi_async_work_fn queue_work;
+    PI_LOAD_SYMBOL(queue_work, "napi_queue_async_work");
+    napi_async_work_fn delete_work;
+    PI_LOAD_SYMBOL(delete_work, "napi_delete_async_work");
+    napi_create_promise_fn create_promise;
+    PI_LOAD_SYMBOL(create_promise, "napi_create_promise");
+    napi_create_string_utf8_fn create_string;
+    PI_LOAD_SYMBOL(create_string, "napi_create_string_utf8");
     if (!create_work || !queue_work || !delete_work || !create_promise || !create_string) {
         return fail(env, "Async clipboard API unavailable");
     }
@@ -156,24 +199,31 @@ static napi_value queue_clipboard(napi_env env, napi_callback_info info, clipboa
     job->operation = operation;
 #ifdef PI_CLIPBOARD_WRITE
     if (operation == CLIPBOARD_WRITE) {
-        napi_get_cb_info_fn get_info = (napi_get_cb_info_fn)node_symbol("napi_get_cb_info");
+        napi_get_cb_info_fn get_info;
+        PI_LOAD_SYMBOL(get_info, "napi_get_cb_info");
 #ifdef _WIN32
-        napi_get_value_string_utf16_fn get_string = (napi_get_value_string_utf16_fn)node_symbol("napi_get_value_string_utf16");
+        napi_get_value_string_utf16_fn get_string;
+        PI_LOAD_SYMBOL(get_string, "napi_get_value_string_utf16");
         size_t unit_size = sizeof(uint16_t);
 #else
-        napi_get_value_string_utf8_fn get_string = (napi_get_value_string_utf8_fn)node_symbol("napi_get_value_string_utf8");
+        napi_get_value_string_utf8_fn get_string;
+        PI_LOAD_SYMBOL(get_string, "napi_get_value_string_utf8");
         size_t unit_size = 1;
 #endif
         size_t argc = 1;
-        napi_value argument = 0;
-        if (!get_info || !get_string || get_info(env, info, &argc, &argument, 0, 0) != 0 || argc == 0 ||
-            get_string(env, argument, 0, 0, &job->length) != 0) {
+        napi_value argument = nullptr;
+        if (!get_info || !get_string || get_info(env, info, &argc, &argument, nullptr, nullptr) != napi_ok || argc == 0 ||
+            get_string(env, argument, nullptr, 0, &job->length) != napi_ok) {
             clipboard_free(job);
             return fail(env, "setText requires a string");
         }
-        job->data = job->length < SIZE_MAX / unit_size
-            ? clipboard_alloc((job->length + 1) * unit_size) : 0;
-        if (!job->data || get_string(env, argument, job->data, job->length + 1, &job->length) != 0) {
+        size_t capacity, bytes;
+        if (ckd_add(&capacity, job->length, 1u) || ckd_mul(&bytes, capacity, unit_size)) {
+            clipboard_free(job);
+            return fail(env, "Clipboard text is too large");
+        }
+        job->data = clipboard_alloc(bytes);
+        if (!job->data || get_string(env, argument, job->data, capacity, &job->length) != napi_ok) {
             clipboard_free(job->data);
             clipboard_free(job);
             return fail(env, "Could not read clipboard text");
@@ -182,11 +232,11 @@ static napi_value queue_clipboard(napi_env env, napi_callback_info info, clipboa
 #else
     (void)info;
 #endif
-    napi_value name = 0;
-    napi_value promise = 0;
-    if (create_string(env, "pi.clipboard", NAPI_AUTO_LENGTH, &name) != 0 ||
-        create_work(env, 0, name, execute_clipboard_work, complete_clipboard_work, job, &job->work) != 0 ||
-        create_promise(env, &job->deferred, &promise) != 0 || queue_work(env, job->work) != 0) {
+    napi_value name = nullptr;
+    napi_value promise = nullptr;
+    if (create_string(env, "pi.clipboard", NAPI_AUTO_LENGTH, &name) != napi_ok ||
+        create_work(env, nullptr, name, execute_clipboard_work, complete_clipboard_work, job, &job->work) != napi_ok ||
+        create_promise(env, &job->deferred, &promise) != napi_ok || queue_work(env, job->work) != napi_ok) {
         if (job->work) delete_work(env, job->work);
         clipboard_free(job->data);
         clipboard_free(job);
@@ -195,16 +245,16 @@ static napi_value queue_clipboard(napi_env env, napi_callback_info info, clipboa
     return promise;
 }
 
-static napi_value PI_NAPI_CALL get_clipboard_text(napi_env env, napi_callback_info info) {
+static inline napi_value PI_NAPI_CALL get_clipboard_text(napi_env env, napi_callback_info info) {
     return queue_clipboard(env, info, CLIPBOARD_TEXT);
 }
 
-static napi_value PI_NAPI_CALL get_clipboard_image(napi_env env, napi_callback_info info) {
+static inline napi_value PI_NAPI_CALL get_clipboard_image(napi_env env, napi_callback_info info) {
     return queue_clipboard(env, info, CLIPBOARD_IMAGE);
 }
 
 #ifdef PI_CLIPBOARD_WRITE
-static napi_value PI_NAPI_CALL set_clipboard_text(napi_env env, napi_callback_info info) {
+static inline napi_value PI_NAPI_CALL set_clipboard_text(napi_env env, napi_callback_info info) {
     return queue_clipboard(env, info, CLIPBOARD_WRITE);
 }
 #endif

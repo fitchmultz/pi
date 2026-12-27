@@ -13,7 +13,9 @@ function assertMissingKernelCwd(): void {
 	try {
 		realpathSync.native(".");
 	} catch (error) {
-		if (typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT") return;
+		if (typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT") {
+			return;
+		}
 		throw error;
 	}
 	throw new Error("Expected realpathSync.native('.') to fail with ENOENT");
@@ -31,7 +33,9 @@ try {
 			process.chdir(executeDir);
 			const cachedExecuteCwd = process.cwd();
 			rmSync(executeDir, { recursive: true, force: true });
-			if (process.cwd() !== cachedExecuteCwd) throw new Error("Expected cached process.cwd() before execute()");
+			if (process.cwd() !== cachedExecuteCwd) {
+				throw new Error("Expected cached process.cwd() before execute()");
+			}
 			assertMissingKernelCwd();
 			const executed = await sandbox.execute('return await tools.ping({ from: "execute" });');
 			const executeRecoveredCwd = realpathSync.native(".");
@@ -40,7 +44,9 @@ try {
 			process.chdir(startDir);
 			const cachedStartCwd = process.cwd();
 			rmSync(startDir, { recursive: true, force: true });
-			if (process.cwd() !== cachedStartCwd) throw new Error("Expected cached process.cwd() before start()");
+			if (process.cwd() !== cachedStartCwd) {
+				throw new Error("Expected cached process.cwd() before start()");
+			}
 			assertMissingKernelCwd();
 			const run = sandbox.start('return await tools.ping({ from: "start" });', {
 				startedAt: 0,
@@ -73,7 +79,9 @@ try {
 			const cachedCwd = process.cwd();
 			rmSync(launchDir, { recursive: true, force: true });
 			mkdirSync(launchDir);
-			if (process.cwd() !== cachedCwd) throw new Error("Expected cached process.cwd()");
+			if (process.cwd() !== cachedCwd) {
+				throw new Error("Expected cached process.cwd()");
+			}
 			assertMissingKernelCwd();
 			const result = await sandbox.execute("return 42");
 			console.log(
@@ -96,7 +104,9 @@ try {
 			process.cwd();
 			renameSync(launchDir, renamedDir);
 			const expectedCwd = realpathSync.native(renamedDir);
-			if (realpathSync.native(".") !== expectedCwd) throw new Error("Expected kernel cwd to follow rename");
+			if (realpathSync.native(".") !== expectedCwd) {
+				throw new Error("Expected kernel cwd to follow rename");
+			}
 			const result = await sandbox.execute("return 7");
 			console.log(
 				JSON.stringify({
@@ -122,7 +132,9 @@ try {
 			process.chdir(launchDir);
 			const cachedCwd = process.cwd();
 			rmSync(launchDir, { recursive: true, force: true });
-			if (process.cwd() !== cachedCwd) throw new Error("Expected cached process.cwd()");
+			if (process.cwd() !== cachedCwd) {
+				throw new Error("Expected cached process.cwd()");
+			}
 			assertMissingKernelCwd();
 			const result = await sandbox.execute("return 1");
 			console.log(

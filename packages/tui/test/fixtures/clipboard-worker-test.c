@@ -1,7 +1,13 @@
-#include <assert.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
+
+#define CHECK(expr) do { \
+    if (!(expr)) { \
+        fprintf(stderr, "%s:%d: check failed: %s\n", __FILE__, __LINE__, #expr); \
+        abort(); \
+    } \
+} while (false)
 
 static atomic_int allocations, reads;
 static atomic_bool released;
@@ -27,14 +33,14 @@ static void tracked_free(void* pointer) {
 static void read_clipboard(clipboard_request* request) {
     clipboard_job* job = &request->result;
     job->data = tracked_calloc(5, 1);
-    assert(job->data);
+    CHECK(job->data);
     memcpy(job->data, "text", 4);
     job->length = 4;
     job->format = job->operation == CLIPBOARD_IMAGE ? CLIPBOARD_BUFFER : CLIPBOARD_UTF8;
     atomic_fetch_add(&reads, 1);
     while (job->operation == CLIPBOARD_TEXT && !atomic_load(&released)) {
         struct timespec delay = {.tv_nsec = 1000000};
-        nanosleep(&delay, 0);
+        nanosleep(&delay, nullptr);
     }
 }
 
@@ -47,12 +53,14 @@ static napi_value release_reader(napi_env env, napi_callback_info info) {
 static napi_value get_state(napi_env env, napi_callback_info info) {
     (void)info;
     char state[80];
-    pthread_mutex_lock(&worker_mutex);
-    snprintf(state, sizeof(state), "%d,%d,%d", atomic_load(&reads), atomic_load(&allocations), worker_busy);
-    pthread_mutex_unlock(&worker_mutex);
-    napi_create_string_utf8_fn create_string = (napi_create_string_utf8_fn)node_symbol("napi_create_string_utf8");
-    napi_value result = 0;
-    create_string(env, state, NAPI_AUTO_LENGTH, &result);
+    CHECK(pthread_mutex_lock(&worker_mutex) == 0);
+    int written = snprintf(state, sizeof(state), "%d,%d,%d", atomic_load(&reads), atomic_load(&allocations), worker_busy);
+    CHECK(pthread_mutex_unlock(&worker_mutex) == 0);
+    CHECK(written >= 0 && (size_t)written < sizeof(state));
+    napi_create_string_utf8_fn create_string;
+    PI_LOAD_SYMBOL(create_string, "napi_create_string_utf8");
+    napi_value result;
+    CHECK(create_string && create_string(env, state, NAPI_AUTO_LENGTH, &result) == napi_ok);
     return result;
 }
 

@@ -59,9 +59,11 @@ function maxBase64Chars(type: string): number {
 
 /** Maximum base64 length for an inline Responses recording, with the canonical MIME prefix reserved. */
 export function responsesAudioMaxBase64Chars(api: Api, mimeType: string): number | undefined {
-	if (!isResponsesApi(api)) return undefined;
+	if (!isResponsesApi(api)) {
+		return undefined;
+	}
 	const type = recordingType(mimeType);
-	return type && maxBase64Chars(type);
+	return type === undefined ? undefined : maxBase64Chars(type);
 }
 
 function projectOpenAIAudio(api: Api, mimeType: string, base64Length: number): string | TextContent {
@@ -71,7 +73,9 @@ function projectOpenAIAudio(api: Api, mimeType: string, base64Length: number): s
 			? type
 			: { type: "text", text: "(audio omitted: Chat Completions requires WAV or MP3)" };
 	}
-	if (!type) return { type: "text", text: "(audio omitted: Responses requires WAV, MP3, M4A, WebM or Ogg)" };
+	if (type === undefined) {
+		return { type: "text", text: "(audio omitted: Responses requires WAV, MP3, M4A, WebM or Ogg)" };
+	}
 	if (base64Length > maxBase64Chars(type)) {
 		return { type: "text", text: "(audio omitted: Responses inline audio exceeds 50 MiB)" };
 	}
@@ -79,23 +83,31 @@ function projectOpenAIAudio(api: Api, mimeType: string, base64Length: number): s
 }
 
 function audioProjector(api: Api) {
-	if (api === "openai-completions" || isResponsesApi(api)) return projectOpenAIAudio;
+	if (api === "openai-completions" || isResponsesApi(api)) {
+		return projectOpenAIAudio;
+	}
 	if (api === "google-vertex" || api === "google-generative-ai" || api === "google-interactions") {
 		return projectGoogleAudio;
 	}
-	return undefined;
+	return;
 }
 
 /** Fit and serialize the same audio blocks without building a data URL just to measure it. */
 export function projectAudio(content: InputContent[], api: Api): InputContent[] {
 	const project = audioProjector(api);
-	if (!project) return content;
+	if (!project) {
+		return content;
+	}
 	let projected: InputContent[] | undefined;
 	for (let index = 0; index < content.length; index++) {
 		const block = content[index];
-		if (block.type !== "audio") continue;
+		if (block.type !== "audio") {
+			continue;
+		}
 		const mimeType = project(api, block.mimeType, block.data.length);
-		if (mimeType === block.mimeType) continue;
+		if (mimeType === block.mimeType) {
+			continue;
+		}
 		projected ??= content.slice();
 		projected[index] = typeof mimeType === "string" ? { ...block, mimeType } : mimeType;
 	}
@@ -110,7 +122,9 @@ function projectGoogleAudio(api: Api, mimeType: string): string | TextContent {
 		return { type: "text", text: "(audio omitted: Gemini requires a specific audio MIME type)" };
 	}
 	// https://docs.cloud.google.com/gemini/platform/models/capabilities/audio-understanding
-	if (api === "google-vertex") return type === "audio/aac" ? "audio/x-aac" : type;
+	if (api === "google-vertex") {
+		return type === "audio/aac" ? "audio/x-aac" : type;
+	}
 	// https://aistudio.google.com/docs/audio
 	return type === "audio/mp4" ? "audio/m4a" : type;
 }
@@ -131,19 +145,33 @@ export function isVideoCallName(name: string): name is VideoCallName {
 
 /** Recover a native call only when its recorded wire item matches the tool call. */
 export function getRecordedVideoCall(toolCall: ToolCall): VideoCallItem | undefined {
-	if (!isVideoCallName(toolCall.name) || !toolCall.thoughtSignature) return undefined;
+	if (!isVideoCallName(toolCall.name) || toolCall.thoughtSignature === undefined || toolCall.thoughtSignature === "") {
+		return undefined;
+	}
 	const [callId, itemId] = toolCall.id.split("|");
 	const raw = parseVideoJsonObject(toolCall.thoughtSignature);
-	if (raw?.type === toolCall.name && raw.execution === "client" && raw.call_id === callId && raw.id === itemId) {
-		return raw as VideoCallItem;
+	if (matchesVideoCall(raw, toolCall.name, callId, itemId)) {
+		return raw;
 	}
 	return undefined;
 }
 
+function matchesVideoCall(
+	raw: JsonObject | undefined,
+	name: VideoCallName,
+	callId: string,
+	itemId: string | undefined,
+): raw is VideoCallItem {
+	return raw?.type === name && raw.execution === "client" && raw.call_id === callId && raw.id === itemId;
+}
+
+function isParsedObject(value: unknown): value is JsonObject {
+	return value !== null && typeof value === "object" && !Array.isArray(value);
+}
 export function parseVideoJsonObject(text: string): JsonObject | undefined {
 	try {
 		const value: unknown = JSON.parse(text);
-		return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as JsonObject) : undefined;
+		return isParsedObject(value) ? value : undefined;
 	} catch {
 		return undefined;
 	}

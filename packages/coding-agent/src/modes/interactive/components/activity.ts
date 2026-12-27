@@ -37,8 +37,12 @@ class Activity extends Container {
 	constructor(expanded: boolean, onExpand?: () => void) {
 		super();
 		this.toggle = new MouseRegion(this.heading, (event) => {
-			if (event.type !== "click" || event.button !== "left") return undefined;
-			if (!this.expanded) onExpand?.();
+			if (event.type !== "click" || event.button !== "left") {
+				return;
+			}
+			if (!this.expanded) {
+				onExpand?.();
+			}
 			this.setExpanded(!this.expanded);
 			return { handled: true };
 		});
@@ -65,42 +69,62 @@ class Activity extends Container {
 
 	append(spacers: Component[], child: Component): void {
 		this.content.children.push(...spacers, child);
-		if (child instanceof ToolExecutionComponent || child instanceof BashExecutionComponent) this.calls.push(child);
-		else this.updates++;
+		if (child instanceof ToolExecutionComponent || child instanceof BashExecutionComponent) {
+			this.calls.push(child);
+		} else {
+			this.updates++;
+		}
 	}
 
 	override render(width: number): readonly string[] {
 		// Status can change without a membership change, even when the activity is collapsed.
 		for (let i = 0; i < this.calls.length; i++) {
-			const status = this.calls[i]!.getActivityStatus();
+			const status = this.calls[i].getActivityStatus();
 			if (this.statuses[i] !== status) {
 				this.statuses[i] = status;
 				this.headingWidth = undefined;
 			}
 		}
-		if (this.headingWidth === width) return super.render(width);
+		if (this.headingWidth === width) {
+			return super.render(width);
+		}
 		this.headingWidth = width;
+		this.updateHeading(width);
+		return super.render(width);
+	}
+
+	private updateHeading(width: number): void {
 		const calls = this.calls.length;
 		const updates = this.updates;
-		let running = 0;
-		let failed = 0;
-		let cancelled = 0;
-		for (const status of this.statuses) {
-			if (status === "running") running++;
-			if (status === "error") failed++;
-			if (status === "cancelled") cancelled++;
-		}
+		const { running, failed, cancelled } = this.countStatuses();
 		const counts = [
-			calls ? `${calls} call${calls === 1 ? "" : "s"}` : "",
-			updates ? `${updates} update${updates === 1 ? "" : "s"}` : "",
-			running ? `${running} running` : "",
-			failed ? theme.fg("error", `${failed} failed`) : "",
-			cancelled ? theme.fg("warning", `${cancelled} cancelled`) : "",
+			calls > 0 ? `${calls} call${calls === 1 ? "" : "s"}` : "",
+			updates > 0 ? `${updates} update${updates === 1 ? "" : "s"}` : "",
+			running > 0 ? `${running} running` : "",
+			failed > 0 ? theme.fg("error", `${failed} failed`) : "",
+			cancelled > 0 ? theme.fg("warning", `${cancelled} cancelled`) : "",
 		].filter(Boolean);
 		this.heading.setText(
 			truncateToWidth(theme.fg("muted", `${this.expanded ? "▾" : "▸"} Activity · ${counts.join(" · ")}`), width),
 		);
-		return super.render(width);
+	}
+
+	private countStatuses() {
+		let running = 0;
+		let failed = 0;
+		let cancelled = 0;
+		for (const status of this.statuses) {
+			if (status === "running") {
+				running++;
+			}
+			if (status === "error") {
+				failed++;
+			}
+			if (status === "cancelled") {
+				cancelled++;
+			}
+		}
+		return { running, failed, cancelled };
 	}
 }
 
@@ -112,11 +136,12 @@ class ChatPresentation extends Box {
 
 	protected override renderPaddedLine(line: string, width: number, cells?: number): string {
 		// Image continuation rows must stay empty for offscreen anchor recovery.
-		if (/^ *$/.test(line)) return "";
+		if (/^ *$/.test(line)) {
+			return "";
+		}
 		// Prompt navigation and fullscreen filtering require semantic markers at byte zero.
-		const padded = ChatPresentation.padding(width)
-			? line.replace(/^ ((?:\x1b\]133;[ABC](?:\x07|\x1b\\))+)/, "$1 ")
-			: line;
+		const padded =
+			ChatPresentation.padding(width) > 0 ? line.replace(/^ ((?:\x1b\]133;[ABC](?:\x07|\x1b\\))+)/, "$1 ") : line;
 		// Printing padding after image placement can wrap or overwrite the image's cells.
 		return isImageLine(padded) ? padded.replace(/ +$/, "") : super.renderPaddedLine(padded, width, cells);
 	}
@@ -148,14 +173,18 @@ export class ChatContainer extends Container {
 	}
 
 	setCompactView(compactView: CompactView): void {
-		if (this.compactView !== compactView) this.groupInputs = [];
+		if (this.compactView !== compactView) {
+			this.groupInputs = [];
+		}
 		this.compactView = compactView;
 		this.setExpanded(this.expanded);
 	}
 
 	setExpanded(expanded: boolean): void {
 		this.expanded = expanded;
-		for (const group of this.groups.values()) group.setExpanded(expanded || this.compactView === "hybrid");
+		for (const group of this.groups.values()) {
+			group.setExpanded(expanded || this.compactView === "hybrid");
+		}
 	}
 
 	override clear(): void {
@@ -172,7 +201,9 @@ export class ChatContainer extends Container {
 		super.invalidate();
 		this.renderedWidth = undefined;
 		// Groups aren't in the source tree. Repaint their themed headings without invalidating content twice.
-		for (const group of this.groups.values()) group.invalidateHeading();
+		for (const group of this.groups.values()) {
+			group.invalidateHeading();
+		}
 	}
 
 	get hasDeferredRows(): boolean {
@@ -182,27 +213,32 @@ export class ChatContainer extends Container {
 	/** Caller uses the same anchored prepend as for older, not-yet-mounted session entries. */
 	showOlderRows(count: number): void {
 		this.start = Math.max(0, this.start - count);
-		this.presentation.children = this.start ? this.projected.slice(this.start) : this.projected;
+		this.presentation.children = this.start > 0 ? this.projected.slice(this.start) : this.projected;
 	}
 
 	/** A short or collapsed tail can leave older turns visible even while following the end. */
 	hasRowsAfter(component: Component, minimum: number): boolean {
 		const layout = this.presentation[CHILD_LAYOUT]();
-		if (!layout) return false;
+		if (!layout) {
+			return false;
+		}
+		const contains = (child: Component) =>
+			child === component || (child instanceof Activity && child.content.children.includes(component));
 		let rows = 0;
 		for (let i = layout.children.length - 1; i >= 0; i--) {
 			const child = layout.children[i];
-			if (child === component || (child instanceof Activity && child.content.children.includes(component))) {
+			if (contains(child)) {
 				return rows >= minimum;
 			}
-			rows += layout.heights[i]!;
+			rows += layout.heights[i];
 		}
 		// A summary above the reflow window has the entire measured suffix after it.
-		if (this.start && rows >= minimum) {
+		if (this.start > 0 && rows >= minimum) {
 			for (let i = 0; i < this.start; i++) {
 				const child = this.projected[i];
-				if (child === component || (child instanceof Activity && child.content.children.includes(component)))
+				if (contains(child)) {
 					return true;
+				}
 			}
 		}
 		return false;
@@ -211,11 +247,13 @@ export class ChatContainer extends Container {
 	/** Keep retained groups' expansion state. Inactive groups won't be rebuilt on the next render. */
 	removeTranscriptRange(start: number, count: number): void {
 		const removed = this.children.splice(start, count);
-		if (this.compactView) {
+		if (this.compactView !== false) {
 			const discarded = new Set(removed);
 			for (const child of removed) {
 				const group = this.groups.get(child);
-				if (!group) continue;
+				if (!group) {
+					continue;
+				}
 				this.groups.delete(child);
 				// A summary can share the last group with a tool or update before the cutoff.
 				const next = group.content.children.find((row) => !(row instanceof Spacer) && !discarded.has(row));
@@ -236,7 +274,9 @@ export class ChatContainer extends Container {
 			const fill = this.fillFirstPage;
 			this.fillFirstPage = undefined;
 			// Collapsed activity can stay one row however many older pages we mount.
-			if (fill(lines.length)) lines = this.renderChat(width);
+			if (fill(lines.length)) {
+				lines = this.renderChat(width);
+			}
 		}
 		return lines;
 	}
@@ -251,39 +291,60 @@ export class ChatContainer extends Container {
 		// Compare identities, not just length: retry, hydration and diagnostics splice the source array.
 		// An assistant's first visible delta can also move it into the presentation without a splice.
 		const visible = (child: Component) =>
-			this.compactView && child instanceof AssistantMessageComponent && child.isEmpty() ? undefined : child;
+			this.compactView !== false && child instanceof AssistantMessageComponent && child.isEmpty()
+				? undefined
+				: child;
 		if (
 			this.children.length !== this.groupInputs.length ||
 			this.children.some((child, i) => this.groupInputs[i] !== visible(child))
 		) {
-			const first = this.start ? this.projected[this.start] : undefined;
+			const first = this.start > 0 ? this.projected[this.start] : undefined;
 			this.groupInputs = this.children.map(visible);
-			this.projected = this.compactView ? this.groupActivity() : [...this.children];
+			this.projected = this.compactView !== false ? this.groupActivity() : [...this.children];
 			this.start = first ? Math.max(0, this.projected.indexOf(first)) : 0;
-			this.presentation.children = this.start ? this.projected.slice(this.start) : this.projected;
+			this.presentation.children = this.start > 0 ? this.projected.slice(this.start) : this.projected;
 		}
 		if (isDeferredScrollLayout() && this.renderedWidth !== width) {
-			const height = this.reflowHeight?.();
-			const previous = this.presentation[CHILD_LAYOUT]();
-			// Use measured child boundaries, never a cut through a wrapped paragraph or an image.
-			// Render a second screen for upward scrolling. The new width may yield fewer rows.
-			if (
-				height &&
-				previous &&
-				previous.children.length === this.presentation.children.length &&
-				previous.children.every((child, i) => child === this.presentation.children[i])
-			) {
-				let rows = 0;
-				let i = previous.children.length;
-				while (i > 0 && rows < height * 2) rows += previous.heights[--i]!;
-				if (i > 0) {
-					this.start += i;
-					this.presentation.children = this.projected.slice(this.start);
-				}
-			}
+			this.deferOlderRows();
 		}
 		this.renderedWidth = width;
 		return this.presentation.render(width);
+	}
+
+	private deferOlderRows(): void {
+		const height = this.reflowHeight?.();
+		const previous = this.presentation[CHILD_LAYOUT]();
+		// Use measured child boundaries, never a cut through a wrapped paragraph or an image.
+		// Render a second screen for upward scrolling. The new width may yield fewer rows.
+		if (
+			height !== undefined &&
+			height !== 0 &&
+			previous &&
+			previous.children.length === this.presentation.children.length &&
+			previous.children.every((child, i) => child === this.presentation.children[i])
+		) {
+			let rows = 0;
+			let i = previous.children.length;
+			while (i > 0 && rows < height * 2) {
+				rows += previous.heights[--i];
+			}
+			if (i > 0) {
+				this.start += i;
+				this.presentation.children = this.projected.slice(this.start);
+			}
+		}
+	}
+
+	private isActivity(child: Component): boolean {
+		return (
+			this.activity.has(child) ||
+			child instanceof ToolExecutionComponent ||
+			child instanceof BashExecutionComponent ||
+			child instanceof CustomMessageComponent ||
+			child instanceof CustomEntryComponent ||
+			child instanceof BranchSummaryMessageComponent ||
+			child instanceof CompactionSummaryMessageComponent
+		);
 	}
 
 	private groupActivity(): Component[] {
@@ -292,20 +353,14 @@ export class ChatContainer extends Container {
 		let group: Activity | undefined;
 		let spacers: Component[] = [];
 		for (const child of this.groupInputs) {
-			if (!child) continue;
+			if (!child) {
+				continue;
+			}
 			if (child instanceof Spacer) {
 				spacers.push(child);
 				continue;
 			}
-			if (
-				this.activity.has(child) ||
-				child instanceof ToolExecutionComponent ||
-				child instanceof BashExecutionComponent ||
-				child instanceof CustomMessageComponent ||
-				child instanceof CustomEntryComponent ||
-				child instanceof BranchSummaryMessageComponent ||
-				child instanceof CompactionSummaryMessageComponent
-			) {
+			if (this.isActivity(child)) {
 				if (!group) {
 					group =
 						this.groups.get(child) ??

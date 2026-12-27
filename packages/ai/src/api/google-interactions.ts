@@ -691,7 +691,7 @@ async function openPlanStream(
 				},
 			);
 			if (!response.body) throw new Error(`${model.provider} response has no body`);
-			return readPlanSse(response.body);
+			return readPlanSse(response.body, options?.signal);
 		} catch (error) {
 			if (!preferred || !isGoogleStrictToolRejectionError(error)) throw error;
 			preferred = false;
@@ -712,26 +712,44 @@ async function openPlanStream(
 	}
 }
 
-async function* readPlanSse(body: ReadableStream<Uint8Array>): AsyncGenerator<SseEvent> {
+async function* readPlanSse(body: ReadableStream<Uint8Array>, signal?: AbortSignal): AsyncGenerator<SseEvent> {
 	const reader = body.getReader();
 	const sse = new SseDecoder();
+	let cancelPromise: Promise<void> | undefined;
+	const cancelReader = () => {
+		cancelPromise ??= reader.cancel().catch(() => {});
+		return cancelPromise;
+	};
+	const onAbort = () => {
+		void cancelReader();
+	};
+	signal?.addEventListener("abort", onAbort, { once: true });
 	try {
 		for (;;) {
+			signal?.throwIfAborted();
 			const { done, value } = await reader.read();
+			signal?.throwIfAborted();
 			for (const { data } of done ? sse.end() : sse.push(value)) {
 				if (!data || data === "[DONE]") continue;
+				let parsed: unknown;
 				try {
-					yield JSON.parse(data) as SseEvent;
+					parsed = JSON.parse(data);
 				} catch (error) {
 					// Only an unterminated frame can be cut short by EOF. A complete malformed event is a protocol error.
 					if (!done) throw error;
+					continue;
 				}
+				if (!isNonArrayObject(parsed) || typeof parsed.event_type !== "string") {
+					throw new Error("Invalid Google Interactions SSE event: expected an object with a string event_type");
+				}
+				yield parsed as SseEvent;
 			}
 			if (done) return;
 		}
 	} finally {
+		signal?.removeEventListener("abort", onAbort);
 		// The terminal event need not coincide with EOF. Cancel unread bytes on early exit.
-		void reader.cancel().catch(() => {});
+		await cancelReader();
 		reader.releaseLock();
 	}
 }
@@ -925,10 +943,20 @@ async function readInteraction(
 			if (event.event_type === "interaction.completed") break;
 		}
 	} finally {
-		if (background && id && !terminal) background.abandon(id);
+		if (background && id && !terminal) {
+			try {
+				await background.abandon(id);
+			} catch {
+				// Cancellation must not mask the stream's original error or abort.
+			}
+		}
 		// The SDK prefetches one frame. Closing its iterator can reject with a disconnect
 		// from that extra read, even though the terminal event was already fully processed.
-		void iterator.return?.().catch(() => {});
+		if (plan) {
+			await iterator.return?.().catch(() => {});
+		} else {
+			void iterator.return?.().catch(() => {});
+		}
 	}
 	options?.signal?.throwIfAborted();
 	// Foreground streams have no event cursor, but the answer can already be stored when the
@@ -1157,8 +1185,7 @@ function createInteractionClient(
 			return raceWithAbortSignal(get(signal), signal);
 		},
 		abandon: (id: string) => {
-			// The stream's own signal is usually already aborted; cancellation must not mask its error.
-			void client.interactions.cancel(id, {}, { retries: { strategy: "none" } }).catch(() => {});
+			return client.interactions.cancel(id, {}, { retries: { strategy: "none" } });
 		},
 		serviceTier: () => tier,
 		threadOwner: async () => {

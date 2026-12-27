@@ -11,7 +11,7 @@ export interface BackgroundWork {
 	 */
 	survivesRestart?: boolean;
 	/** Request cancellation. Resolves when requested; the work may still be stopping. */
-	cancel(): Promise<void>;
+	cancel: () => Promise<void>;
 }
 
 /** Asks each extension for the unfinished work it owns for this session. Handlers must not change state. */

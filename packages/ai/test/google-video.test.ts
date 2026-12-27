@@ -78,27 +78,38 @@ describe("Gemini native video", () => {
 		});
 	});
 
-	it.each([generate, vertex])("honors explicit static and agentic Helium video on $api", (route) => {
-		const target = { ...route, id: "gemini-helium" };
+	it("honors explicit static and agentic Helium video on google-generative-ai", () => {
+		const target = { ...generate, id: "gemini-helium" };
 		const transcript = context(
 			{ ...inline, options: { processing: "static" } },
 			{ ...inline, options: { processing: "agentic" } },
 		);
 		const contents = convertMessages(target, transcript);
 		expect(contents[0].parts?.[0]?.mediaProcessing).toBe("STATIC");
-		if (route.api === "google-vertex") {
-			expect(contents[2].parts?.[0]?.functionResponse?.parts).toBeUndefined();
-			expect(contents[3].parts?.[1]?.mediaProcessing).toBe("AGENTIC");
-		} else {
-			expect(contents[2].parts?.[0]?.functionResponse?.parts?.[0]?.mediaProcessing).toBe("AGENTIC");
-		}
+		expect(contents[2].parts?.[0]?.functionResponse?.parts?.[0]?.mediaProcessing).toBe("AGENTIC");
 		const defaults = convertMessages(target, context(inline, clip));
 		expect(defaults[0].parts?.[0]?.mediaProcessing).toBe("AUTO");
-		expect(defaults.at(-1)?.parts?.at(-1)).toMatchObject(
-			route.api === "google-vertex"
-				? { mediaProcessing: "STATIC", videoMetadata: { fps: 2 } }
-				: { functionResponse: { parts: [{ mediaProcessing: "STATIC", videoMetadata: { fps: 2 } }] } },
+		expect(defaults.at(-1)?.parts?.at(-1)).toMatchObject({
+			functionResponse: { parts: [{ mediaProcessing: "STATIC", videoMetadata: { fps: 2 } }] },
+		});
+	});
+
+	it("honors explicit static and agentic Helium video on google-vertex", () => {
+		const target = { ...vertex, id: "gemini-helium" };
+		const transcript = context(
+			{ ...inline, options: { processing: "static" } },
+			{ ...inline, options: { processing: "agentic" } },
 		);
+		const contents = convertMessages(target, transcript);
+		expect(contents[0].parts?.[0]?.mediaProcessing).toBe("STATIC");
+		expect(contents[2].parts?.[0]?.functionResponse?.parts).toBeUndefined();
+		expect(contents[3].parts?.[1]?.mediaProcessing).toBe("AGENTIC");
+		const defaults = convertMessages(target, context(inline, clip));
+		expect(defaults[0].parts?.[0]?.mediaProcessing).toBe("AUTO");
+		expect(defaults.at(-1)?.parts?.at(-1)).toMatchObject({
+			mediaProcessing: "STATIC",
+			videoMetadata: { fps: 2 },
+		});
 	});
 
 	it.each([401, 403])("reports HTTP %i before start so credentials can be refreshed", async (status) => {
@@ -137,12 +148,29 @@ describe("Gemini native video", () => {
 				},
 			});
 			const events: string[] = [];
-			for await (const event of response) events.push(event.type);
+			for await (const event of response) {
+				events.push(event.type);
+			}
 			expect(events).toEqual(["start", "done"]);
 			expect(body).toHaveProperty("tools.0.name", "read");
 			expect(body).toHaveProperty("generation_config.tool_choice", "auto");
-			if (streamArgs) expect(body).toHaveProperty("generation_config.stream_function_call_arguments", true);
-			else expect(body).not.toHaveProperty("generation_config.stream_function_call_arguments");
+			const generationConfig =
+				typeof body === "object" &&
+				body !== null &&
+				"generation_config" in body &&
+				typeof body.generation_config === "object" &&
+				body.generation_config !== null
+					? body.generation_config
+					: undefined;
+			expect(generationConfig).toBeDefined();
+			expect(generationConfig ? Object.hasOwn(generationConfig, "stream_function_call_arguments") : false).toBe(
+				streamArgs,
+			);
+			expect(
+				generationConfig && "stream_function_call_arguments" in generationConfig
+					? generationConfig.stream_function_call_arguments
+					: undefined,
+			).toBe(streamArgs ? true : undefined);
 		},
 	);
 

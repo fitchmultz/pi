@@ -28,14 +28,94 @@ import { initTheme } from "../src/core/theme/theme.ts";
 import { loadSharp } from "../src/utils/sharp.ts";
 import { claudeSonnet45 } from "./fixtures/models.ts";
 
+function requireSharp() {
+	const sharp = loadSharp();
+	if (!sharp) {
+		throw new Error("Expected sharp to be available");
+	}
+	return sharp;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null;
+}
+
+function parseJsonRecord(raw: string): Record<string, unknown> {
+	const parsed: unknown = JSON.parse(raw);
+	if (!isRecord(parsed) || Array.isArray(parsed)) {
+		throw new Error("Expected JSON object");
+	}
+	return parsed;
+}
+
+function expectString(value: unknown, label: string): string {
+	if (typeof value !== "string") {
+		throw new Error(`Expected string for ${label}`);
+	}
+	return value;
+}
+
+function expectRecord(value: unknown, label: string): Record<string, unknown> {
+	if (!isRecord(value) || Array.isArray(value)) {
+		throw new Error(`Expected object for ${label}`);
+	}
+	return value;
+}
+
+function expectArray(value: unknown, label: string): unknown[] {
+	if (!Array.isArray(value)) {
+		throw new Error(`Expected array for ${label}`);
+	}
+	return value;
+}
+
+function expectImageTable(raw: string): Record<string, { mimeType: string; data: string }> {
+	const parsed = parseJsonRecord(raw);
+	const entries: Array<[string, { mimeType: string; data: string }]> = [];
+	for (const [key, value] of Object.entries(parsed)) {
+		const record = expectRecord(value, `imageTable.${key}`);
+		entries.push([
+			key,
+			{
+				mimeType: expectString(record.mimeType, `imageTable.${key}.mimeType`),
+				data: expectString(record.data, `imageTable.${key}.data`),
+			},
+		]);
+	}
+	return Object.fromEntries(entries);
+}
+
+function expectMatchGroup(match: RegExpMatchArray | null, index: number, label: string): string {
+	const group = match?.[index];
+	if (group === undefined) {
+		throw new Error(`Expected match group for ${label}`);
+	}
+	return group;
+}
+
+function expectViewerScript(html: string): { scripts: string[]; viewerScript: string } {
+	const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+	const viewerScript = scripts.pop();
+	if (viewerScript === undefined) {
+		throw new Error("Expected viewer script");
+	}
+	return { scripts, viewerScript };
+}
+
 async function makeScreenshotPng(width: number, height: number, seed: number): Promise<Buffer> {
-	const sharp = loadSharp()!;
+	const sharp = requireSharp();
 	const rgba = Buffer.alloc(width * height * 4);
 	for (let y = 0; y < height; y++) {
 		for (let x = 0; x < width; x++) {
 			const i = (y * width + x) * 4;
 			const block = (Math.floor(x / 16) + Math.floor(y / 16) + seed) % 4;
-			rgba[i] = block === 0 ? 28 : block === 1 ? 64 + ((x + seed * 7) % 80) : 236;
+			let red = 236;
+			if (block === 0) {
+				red = 28;
+			} else if (block === 1) {
+				red = 64 + ((x + seed * 7) % 80);
+			}
+			rgba[i] = red;
 			rgba[i + 1] = block === 2 ? 120 + ((y + seed * 11) % 64) : 36;
 			rgba[i + 2] = block === 3 ? 210 : 48 + ((x ^ y) % 32);
 			rgba[i + 3] = 255;
@@ -47,7 +127,7 @@ async function makeScreenshotPng(width: number, height: number, seed: number): P
 }
 
 async function makeNoisyPng(width: number, height: number, seed: number): Promise<Buffer> {
-	const sharp = loadSharp()!;
+	const sharp = requireSharp();
 	const rgba = Buffer.alloc(width * height * 4);
 	let state = (seed * 2654435761) >>> 0;
 	for (let i = 0; i < rgba.length; i += 4) {
@@ -127,7 +207,7 @@ describe("compact lossless session exports", () => {
 		initTheme("dark");
 		const dir = mkdtempSync(join(tmpdir(), "pi-export-html-compact-"));
 		tempDirs.push(dir);
-		const sharp = loadSharp()!;
+		const sharp = requireSharp();
 
 		const legacyPng = await makeScreenshotPng(320, 240, 3);
 		const pngBase64 = legacyPng.toString("base64");
@@ -172,24 +252,35 @@ describe("compact lossless session exports", () => {
 		const dataMatch = html.match(
 			/<script id="session-data" type="application\/json" data-encoding="gzip">([^<]+)<\/script>/,
 		);
-		expect(dataMatch?.[1]).toBeDefined();
-		const decodedSession = JSON.parse(gunzipSync(Buffer.from(dataMatch![1]!, "base64")).toString("utf8")) as {
-			entries: Array<{ message?: { content: Array<{ type: string; imageRef?: string; data?: string }> } }>;
-		};
+		const encodedData = expectMatchGroup(dataMatch, 1, "session-data");
+		const decodedSession = parseJsonRecord(gunzipSync(Buffer.from(encodedData, "base64")).toString("utf8"));
+		const decodedEntries = expectArray(decodedSession.entries, "decodedSession.entries");
 		// Image blocks inside session-data reference the deduplicated table instead of repeating base64 bytes.
-		const ref0 = decodedSession.entries[0]!.message!.content[1]!;
-		const ref1 = decodedSession.entries[1]!.message!.content[1]!;
+		const ref0 = expectRecord(
+			expectArray(
+				expectRecord(expectRecord(decodedEntries[0], "entry0").message, "entry0.message").content,
+				"entry0.content",
+			)[1],
+			"ref0",
+		);
+		const ref1 = expectRecord(
+			expectArray(
+				expectRecord(expectRecord(decodedEntries[1], "entry1").message, "entry1.message").content,
+				"entry1.content",
+			)[1],
+			"ref1",
+		);
 		expect(ref0.imageRef).toBe("i0");
 		expect(ref1.imageRef).toBe("i0");
 		expect(ref0.data).toBeUndefined();
 
 		// 2. <script id="session-images"> holds exactly ONE deduplicated, losslessly compressed WebP entry.
 		const imagesMatch = html.match(/<script id="session-images" type="application\/json">([^<]+)<\/script>/);
-		expect(imagesMatch?.[1]).toBeDefined();
-		const imageTable = JSON.parse(imagesMatch![1]!) as Record<string, { mimeType: string; data: string }>;
+		const rawImages = expectMatchGroup(imagesMatch, 1, "session-images");
+		const imageTable = expectImageTable(rawImages);
 		expect(Object.keys(imageTable)).toEqual(["i0"]);
-		expect(imageTable.i0!.mimeType).toBe("image/webp");
-		const exportedBytes = Buffer.from(imageTable.i0!.data, "base64");
+		expect(imageTable.i0.mimeType).toBe("image/webp");
+		const exportedBytes = Buffer.from(imageTable.i0.data, "base64");
 		expect(exportedBytes.byteLength).toBeLessThan(legacyPng.byteLength);
 
 		// Pixel-exact lossless verification
@@ -200,8 +291,7 @@ describe("compact lossless session exports", () => {
 		expect(exportedPixels.equals(origPixels)).toBe(true);
 
 		// 3. Real template.js execution with WHATWG DecompressionStream('gzip') decompresses and hydrates images
-		const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]!);
-		const viewerScript = scripts.pop()!;
+		const { scripts, viewerScript } = expectViewerScript(html);
 		const vmContext = createContext({
 			atob,
 			Blob,
@@ -213,12 +303,12 @@ describe("compact lossless session exports", () => {
 				getElementById: (id: string) => {
 					if (id === "session-data") {
 						return {
-							textContent: dataMatch![1]!,
+							textContent: encodedData,
 							getAttribute: (name: string) => (name === "data-encoding" ? "gzip" : null),
 						};
 					}
 					if (id === "session-images") {
-						return { textContent: imagesMatch![1]! };
+						return { textContent: rawImages };
 					}
 					return null;
 				},
@@ -229,20 +319,33 @@ describe("compact lossless session exports", () => {
 		for (const vendor of scripts) {
 			runInContext(vendor, vmContext);
 		}
-		const viewer = (await runInContext(
-			viewerScript.replace(
-				"let treeNodeMap = null;",
-				"let treeNodeMap = null; return { entries, renderMessageImages };",
+		const viewer = expectRecord(
+			await runInContext(
+				viewerScript.replace(
+					"let treeNodeMap = null;",
+					"let treeNodeMap = null; return { entries, renderMessageImages };",
+				),
+				vmContext,
 			),
-			vmContext,
-		)) as {
-			entries: Array<{ message: { content: Array<{ type: string; data?: string; mimeType?: string }> } }>;
-			renderMessageImages: (content: unknown) => string;
-		};
-		expect(viewer.entries[0]!.message.content[1]!.data).toBe(imageTable.i0!.data);
-		expect(viewer.entries[1]!.message.content[1]!.data).toBe(imageTable.i0!.data);
-		expect(viewer.renderMessageImages(viewer.entries[0]!.message.content)).toContain(
-			`data:image/webp;base64,${imageTable.i0!.data}`,
+			"viewer",
+		);
+		const viewerEntries = expectArray(viewer.entries, "viewer.entries");
+		const content0 = expectArray(
+			expectRecord(expectRecord(viewerEntries[0], "viewer.entries[0]").message, "viewer.message0").content,
+			"viewer.content0",
+		);
+		const content1 = expectArray(
+			expectRecord(expectRecord(viewerEntries[1], "viewer.entries[1]").message, "viewer.message1").content,
+			"viewer.content1",
+		);
+		expect(expectRecord(content0[1], "content0[1]").data).toBe(imageTable.i0.data);
+		expect(expectRecord(content1[1], "content1[1]").data).toBe(imageTable.i0.data);
+		const renderMessageImages = viewer.renderMessageImages;
+		if (typeof renderMessageImages !== "function") {
+			throw new Error("Expected renderMessageImages function");
+		}
+		expect(Reflect.apply(renderMessageImages, viewer, [content0])).toContain(
+			`data:image/webp;base64,${imageTable.i0.data}`,
 		);
 	});
 
@@ -290,14 +393,19 @@ describe("compact lossless session exports", () => {
 		const htmlZstPath = await exportFromFile(jsonPath, join(dir, "from-json.html.zst"));
 
 		// Verify .json is valid JSON (NOT HTML!) with lossless WebP image
-		const parsedJson = JSON.parse(readFileSync(jsonPath, "utf8")) as {
-			header: SessionHeader;
-			entries: Array<{ message?: { content: Array<{ type: string; mimeType?: string }> } }>;
-			leafId: string | null;
-		};
-		expect(parsedJson.header.type).toBe("session");
-		expect(parsedJson.entries).toHaveLength(2);
-		expect(parsedJson.entries[0]!.message!.content[1]!.mimeType).toBe("image/webp");
+		const parsedJson = parseJsonRecord(readFileSync(jsonPath, "utf8"));
+		const parsedHeader = expectRecord(parsedJson.header, "parsedJson.header");
+		const parsedEntries = expectArray(parsedJson.entries, "parsedJson.entries");
+		expect(parsedHeader.type).toBe("session");
+		expect(parsedEntries).toHaveLength(2);
+		const firstImage = expectRecord(
+			expectArray(
+				expectRecord(expectRecord(parsedEntries[0], "parsedEntries[0]").message, "message").content,
+				"content",
+			)[1],
+			"firstImage",
+		);
+		expect(firstImage.mimeType).toBe("image/webp");
 		expect(parsedJson.leafId).toBeTruthy();
 
 		// Verify .gz and .zst container compression actually compresses and decompresses cleanly
@@ -310,14 +418,15 @@ describe("compact lossless session exports", () => {
 		for (const p of [jsonPath, jsonGzPath, jsonZstPath, jsonlGzPath, jsonlZstPath]) {
 			const entries = parseExportedSessionFile(p);
 			expect(entries).toHaveLength(3); // header + 2 messages
-			expect(entries[0]!.type).toBe("session");
+			expect(entries[0].type).toBe("session");
 		}
 
 		// Re-exporting a compressed `.json.zst` archive to `.json` preserves the archived header cwd and id
 		const reexportedPath = await exportFromFile(jsonZstPath, join(dir, "roundtrip.json"));
-		const reexportedDoc = JSON.parse(readFileSync(reexportedPath, "utf8")) as { header: SessionHeader };
-		expect(reexportedDoc.header.cwd).toBe(parsedJson.header.cwd);
-		expect(reexportedDoc.header.id).toBe(parsedJson.header.id);
+		const reexportedDoc = parseJsonRecord(readFileSync(reexportedPath, "utf8"));
+		const reexportedHeader = expectRecord(reexportedDoc.header, "reexportedDoc.header");
+		expect(reexportedHeader.cwd).toBe(parsedHeader.cwd);
+		expect(reexportedHeader.id).toBe(parsedHeader.id);
 
 		// Optional SessionHeader metadata (parentSession, cacheSessionId) survives `.json` export
 		const forkedJsonl = join(dir, "forked.jsonl");
@@ -346,9 +455,9 @@ describe("compact lossless session exports", () => {
 			"utf8",
 		);
 		const forkedOut = await exportFromFile(forkedJsonl, join(dir, "forked.json"));
-		const forkedDoc = JSON.parse(readFileSync(forkedOut, "utf8")) as { header: SessionHeader };
-		expect(forkedDoc.header.parentSession).toBe("/tmp/parent-session.jsonl");
-		expect(forkedDoc.header.cacheSessionId).toBe("cache-affinity-123");
+		const forkedHeader = expectRecord(parseJsonRecord(readFileSync(forkedOut, "utf8")).header, "forkedDoc.header");
+		expect(forkedHeader.parentSession).toBe("/tmp/parent-session.jsonl");
+		expect(forkedHeader.cacheSessionId).toBe("cache-affinity-123");
 
 		// Multi-line JSONL content stored in a `.json`-named file remains readable
 		const jsonlNamedJson = join(dir, "renamed-jsonl.json");
@@ -358,11 +467,18 @@ describe("compact lossless session exports", () => {
 		expect(readFileSync(exportedFromRenamed, "utf8")).toContain("<!DOCTYPE html>");
 
 		// Non-PNG assets are not decoded into retained Buffers on the default optimization path
-		const webpEntry = parsedJson.entries[0]!;
-		const opt = await optimizeEntriesImagesLossless([webpEntry as never]);
+		const exportedEntries = parseExportedSessionFile(jsonPath);
+		if (exportedEntries.length < 2) {
+			throw new Error("Expected exported session entry");
+		}
+		const webpEntry = exportedEntries[1];
+		if (webpEntry.type === "session") {
+			throw new Error("Expected non-header session entry");
+		}
+		const opt = await optimizeEntriesImagesLossless([webpEntry]);
 		expect(opt.assets).toHaveLength(1);
-		expect("sourceBytes" in opt.assets[0]!).toBe(false);
-		expect(typeof opt.assets[0]!.sourceData).toBe("string");
+		expect("sourceBytes" in opt.assets[0]).toBe(false);
+		expect(typeof opt.assets[0].sourceData).toBe("string");
 
 		// Non-session JSON and compressed HTML files are rejected instead of generating a blank session
 		const foreignJson = join(dir, "foreign.json");
@@ -435,7 +551,10 @@ describe("compact lossless session exports", () => {
 			}
 			const output = join(dir, `out.${suffix}`);
 			const { compression, format } = parseExportTarget(output);
-			const header = manager.getHeader()!;
+			const header = manager.getHeader();
+			if (!header) {
+				throw new Error("Expected session header");
+			}
 			const entries = manager.getNormalizedBranch();
 			const chunks =
 				format === "json"
@@ -525,11 +644,17 @@ describe("compact lossless session exports", () => {
 		});
 		const tightBytes = readFileSync(tightPath);
 		expect(tightBytes.byteLength).toBeLessThanOrEqual(tightCap);
-		const tightDoc = JSON.parse(tightBytes.toString("utf8")) as {
-			entries: Array<{ message: { content: Array<{ type: string; mimeType?: string }> } }>;
-		};
+		const tightDoc = parseJsonRecord(tightBytes.toString("utf8"));
+		const tightEntries = expectArray(tightDoc.entries, "tightDoc.entries");
+		const tightSmallImage = expectRecord(
+			expectArray(
+				expectRecord(expectRecord(tightEntries[0], "tightEntries[0]").message, "message").content,
+				"content",
+			)[2],
+			"tightSmallImage",
+		);
 		// Small UI image stayed lossless WebP while big noisy image shrunk to fit.
-		expect(tightDoc.entries[0]!.message.content[2]!.mimeType).toBe("image/webp");
+		expect(tightSmallImage.mimeType).toBe("image/webp");
 
 		// Impossible --max-size throws a clear actionable error rather than corrupting text
 		await expect(
@@ -544,7 +669,7 @@ describe("compact lossless session exports", () => {
 		initTheme("dark");
 		const dir = mkdtempSync(join(tmpdir(), "pi-export-context-edit-images-"));
 		tempDirs.push(dir);
-		const sharp = loadSharp()!;
+		const sharp = requireSharp();
 
 		const legacyPng = await makeScreenshotPng(320, 240, 9);
 		const pngBase64 = legacyPng.toString("base64");
@@ -581,17 +706,20 @@ describe("compact lossless session exports", () => {
 
 		// 1. JSON export losslessly converts PNG inside context_edit.replacement.content to WebP.
 		const jsonPath = await exportFromFile(sessionPath, join(dir, "out.json"));
-		const jsonDoc = JSON.parse(readFileSync(jsonPath, "utf8")) as {
-			entries: Array<{
-				type: string;
-				replacement?: { content: Array<{ type: string; mimeType?: string; data?: string }> };
-			}>;
-		};
-		const editImage = jsonDoc.entries[1]!.replacement!.content[1]!;
+		const jsonDoc = parseJsonRecord(readFileSync(jsonPath, "utf8"));
+		const jsonEntries = expectArray(jsonDoc.entries, "jsonDoc.entries");
+		const editImage = expectRecord(
+			expectArray(
+				expectRecord(expectRecord(jsonEntries[1], "jsonEntries[1]").replacement, "replacement").content,
+				"content",
+			)[1],
+			"editImage",
+		);
+		const editImageData = expectString(editImage.data, "editImage.data");
 		expect(editImage.mimeType).toBe("image/webp");
 		const [origPixels, exportedPixels] = await Promise.all([
 			sharp(legacyPng).ensureAlpha().raw().toBuffer(),
-			sharp(Buffer.from(editImage.data!, "base64")).ensureAlpha().raw().toBuffer(),
+			sharp(Buffer.from(editImageData, "base64")).ensureAlpha().raw().toBuffer(),
 		]);
 		expect(exportedPixels.equals(origPixels)).toBe(true);
 
@@ -601,22 +729,29 @@ describe("compact lossless session exports", () => {
 		const dataMatch = html.match(
 			/<script id="session-data" type="application\/json"(?: data-encoding="(gzip)")?>([^<]+)<\/script>/,
 		);
-		expect(dataMatch?.[2]).toBeDefined();
-		const rawData = Buffer.from(dataMatch![2]!, "base64");
-		const decodedSession = JSON.parse(
-			(dataMatch![1] === "gzip" ? gunzipSync(rawData) : rawData).toString("utf8"),
-		) as {
-			entries: Array<{ replacement?: { content: Array<{ type: string; imageRef?: string; data?: string }> } }>;
-		};
-		expect(decodedSession.entries[1]!.replacement!.content[1]!.imageRef).toBe("i0");
-		expect(decodedSession.entries[1]!.replacement!.content[1]!.data).toBeUndefined();
+		const encodedData = expectMatchGroup(dataMatch, 2, "session-data");
+		const dataEncoding = dataMatch?.[1];
+		const rawData = Buffer.from(encodedData, "base64");
+		const decodedSession = parseJsonRecord(
+			(dataEncoding === "gzip" ? gunzipSync(rawData) : rawData).toString("utf8"),
+		);
+		const decodedEntries = expectArray(decodedSession.entries, "decodedSession.entries");
+		const decodedEditImage = expectRecord(
+			expectArray(
+				expectRecord(expectRecord(decodedEntries[1], "decodedEntries[1]").replacement, "replacement").content,
+				"content",
+			)[1],
+			"decodedEditImage",
+		);
+		expect(decodedEditImage.imageRef).toBe("i0");
+		expect(decodedEditImage.data).toBeUndefined();
 
 		const imagesMatch = html.match(/<script id="session-images" type="application\/json">([^<]+)<\/script>/);
-		const imageTable = JSON.parse(imagesMatch![1]!) as Record<string, { mimeType: string; data: string }>;
+		const rawImages = expectMatchGroup(imagesMatch, 1, "session-images");
+		const imageTable = expectImageTable(rawImages);
 		expect(Object.keys(imageTable)).toEqual(["i0"]);
 
-		const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]!);
-		const viewerScript = scripts.pop()!;
+		const { scripts, viewerScript } = expectViewerScript(html);
 		const vmContext = createContext({
 			atob,
 			Blob,
@@ -628,12 +763,12 @@ describe("compact lossless session exports", () => {
 				getElementById: (id: string) => {
 					if (id === "session-data") {
 						return {
-							textContent: dataMatch![2]!,
-							getAttribute: (name: string) => (name === "data-encoding" ? (dataMatch![1] ?? null) : null),
+							textContent: encodedData,
+							getAttribute: (name: string) => (name === "data-encoding" ? (dataEncoding ?? null) : null),
 						};
 					}
 					if (id === "session-images") {
-						return { textContent: imagesMatch![1]! };
+						return { textContent: rawImages };
 					}
 					return null;
 				},
@@ -644,13 +779,22 @@ describe("compact lossless session exports", () => {
 		for (const vendor of scripts) {
 			runInContext(vendor, vmContext);
 		}
-		const viewer = (await runInContext(
-			viewerScript.replace("let treeNodeMap = null;", "let treeNodeMap = null; return { entries };"),
-			vmContext,
-		)) as {
-			entries: Array<{ replacement?: { content: Array<{ type: string; data?: string; mimeType?: string }> } }>;
-		};
-		expect(viewer.entries[1]!.replacement!.content[1]!.data).toBe(imageTable.i0!.data);
+		const viewer = expectRecord(
+			await runInContext(
+				viewerScript.replace("let treeNodeMap = null;", "let treeNodeMap = null; return { entries };"),
+				vmContext,
+			),
+			"viewer",
+		);
+		const viewerEntries = expectArray(viewer.entries, "viewer.entries");
+		const hydratedEditImage = expectRecord(
+			expectArray(
+				expectRecord(expectRecord(viewerEntries[1], "viewerEntries[1]").replacement, "replacement").content,
+				"content",
+			)[1],
+			"hydratedEditImage",
+		);
+		expect(hydratedEditImage.data).toBe(imageTable.i0.data);
 
 		// 3. --max-size shrinks a large image that exists ONLY in a context_edit replacement.
 		const bigNoisy = await makeNoisyPng(800, 800, 11);
@@ -776,8 +920,7 @@ describe("compact lossless session exports", () => {
 		]);
 		await exportFromFile(baseJsonlPath, baseHtmlPath);
 		const html = readFileSync(baseHtmlPath, "utf8");
-		const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]!);
-		const viewerScript = scripts.pop()!;
+		const { scripts, viewerScript } = expectViewerScript(html);
 
 		const primarySession = {
 			header: { type: "session", version: 3, id: "chunked", timestamp: "2026-12-10T00:00:00.000Z", cwd: dir },
@@ -857,17 +1000,27 @@ describe("compact lossless session exports", () => {
 		for (const vendor of scripts) {
 			runInContext(vendor, vmContext);
 		}
-		const viewer = (await runInContext(
-			viewerScript.replace("let treeNodeMap = null;", "let treeNodeMap = null; return { entries, renderedTools };"),
-			vmContext,
-		)) as {
-			entries: Array<{ id: string; message: { content: Array<{ data?: string }> } }>;
-			renderedTools?: Record<string, { callHtml?: string }>;
-		};
-		expect(viewer.entries.map((e) => e.id)).toEqual(["e1", "e2"]);
-		expect(viewer.entries[0]!.message.content[0]!.data).toBe("QUFB");
-		expect(viewer.entries[1]!.message.content[0]!.data).toBe("QkJC");
-		expect(Object.keys(viewer.renderedTools ?? {})).toEqual(["tc1", "tc2"]);
+		const viewer = expectRecord(
+			await runInContext(
+				viewerScript.replace(
+					"let treeNodeMap = null;",
+					"let treeNodeMap = null; return { entries, renderedTools };",
+				),
+				vmContext,
+			),
+			"viewer",
+		);
+		const viewerEntries = expectArray(viewer.entries, "viewer.entries");
+		const entry0 = expectRecord(viewerEntries[0], "viewerEntries[0]");
+		const entry1 = expectRecord(viewerEntries[1], "viewerEntries[1]");
+		expect(viewerEntries.map((entry) => expectRecord(entry, "viewerEntry").id)).toEqual(["e1", "e2"]);
+		expect(
+			expectRecord(expectArray(expectRecord(entry0.message, "entry0.message").content, "content")[0], "img0").data,
+		).toBe("QUFB");
+		expect(
+			expectRecord(expectArray(expectRecord(entry1.message, "entry1.message").content, "content")[0], "img1").data,
+		).toBe("QkJC");
+		expect(Object.keys(isRecord(viewer.renderedTools) ? viewer.renderedTools : {})).toEqual(["tc1", "tc2"]);
 
 		// 2. Verify streaming JSONL export + parseExportedSessionFileAsync round-trips past V8's
 		// exact MAX_STRING_LENGTH (536,870,888 chars) without ERR_STRING_TOO_LONG, while single-object
@@ -899,11 +1052,15 @@ describe("compact lossless session exports", () => {
 		const parsedJsonl = await parseExportedSessionFileAsync(oversizedJsonlGzPath);
 		expect(parsedJsonl).toHaveLength(entryCount + 1);
 		expect(parsedJsonl[0]).toEqual(header);
-		expect((parsedJsonl[entryCount] as { id: string }).id).toBe(`le-${entryCount - 1}`);
+		const lastParsed = parsedJsonl[entryCount];
+		expect(lastParsed.type === "message" ? lastParsed.id : undefined).toBe(`le-${entryCount - 1}`);
+		const firstMessage = parsedJsonl[1];
 		expect(
-			(parsedJsonl[1] as { message: { content: string } }).message.content.startsWith(
-				'日本語 🚀 "quoted" \\backslash\\ 0 ',
-			),
+			firstMessage.type === "message" &&
+				firstMessage.message.role === "user" &&
+				typeof firstMessage.message.content === "string"
+				? firstMessage.message.content.startsWith('日本語 🚀 "quoted" \\backslash\\ 0 ')
+				: false,
 		).toBe(true);
 
 		// Single-object .json rejects payloads past V8's single-string JSON.parse limit with a clear error.

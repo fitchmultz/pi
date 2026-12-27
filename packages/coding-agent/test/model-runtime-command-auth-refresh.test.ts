@@ -124,7 +124,9 @@ describe("ModelRuntime and AgentSession command credential refresh", () => {
 		vi.restoreAllMocks();
 		vi.unstubAllGlobals();
 		clearConfigValueCache();
-		for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+		for (const dir of tempDirs.splice(0)) {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 
 	function createCommandFixture(initialKey: string): {
@@ -190,7 +192,7 @@ describe("ModelRuntime and AgentSession command credential refresh", () => {
 			expect((await runtime.getAuth("anthropic"))?.auth.apiKey).toBe("sk-ant-rotated");
 			expect(fixture.readCount()).toBeGreaterThan(countAfterStartup);
 		} finally {
-			session.dispose();
+			await session.dispose();
 		}
 	});
 
@@ -213,17 +215,23 @@ describe("ModelRuntime and AgentSession command credential refresh", () => {
 			allowModelNetwork: false,
 		});
 		const builtin = runtime.getModels("amazon-bedrock").find((entry) => entry.api === "bedrock-converse-stream");
-		if (!builtin) throw new Error("Missing Bedrock model");
+		if (!builtin) {
+			throw new Error("Missing Bedrock model");
+		}
 		const authorizations: Array<string | undefined> = [];
 		const server = createServer((req, res) => {
 			authorizations.push(req.headers.authorization);
 			res.writeHead(200, { "content-type": "application/vnd.amazon.eventstream" });
 			res.end();
 		});
-		await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+		await new Promise<void>((resolve) => {
+			server.listen(0, "127.0.0.1", resolve);
+		});
 		try {
 			const address = server.address();
-			if (!address || typeof address === "string") throw new Error("Expected TCP test server address");
+			if (address === null || typeof address === "string") {
+				throw new Error("Expected TCP test server address");
+			}
 			const model = { ...builtin, baseUrl: `http://127.0.0.1:${address.port}` };
 			const context = { messages: [{ role: "user" as const, content: "ping", timestamp: Date.now() }] };
 			const statuses: number[] = [];
@@ -245,7 +253,15 @@ describe("ModelRuntime and AgentSession command credential refresh", () => {
 			expect(fetch).not.toHaveBeenCalled();
 			expect(authorizations).toHaveLength(1);
 		} finally {
-			await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+			await new Promise<void>((resolve, reject) => {
+				server.close((error) => {
+					if (error) {
+						reject(error);
+					} else {
+						resolve();
+					}
+				});
+			});
 		}
 	});
 
@@ -271,12 +287,15 @@ describe("ModelRuntime and AgentSession command credential refresh", () => {
 			modelsPath: null,
 			allowModelNetwork: false,
 		});
-		const openaiModel = runtime.getModel("cloudflare-ai-gateway", "gpt-6.3-astra")!;
+		const openaiModel = runtime.getModel("cloudflare-ai-gateway", "gpt-6.3-astra");
 		const anthropicModel = runtime
 			.getModels("cloudflare-ai-gateway")
-			.find((entry) => entry.api === "anthropic-messages")!;
+			.find((entry) => entry.api === "anthropic-messages");
 		expect(openaiModel).toBeDefined();
 		expect(anthropicModel).toBeDefined();
+		if (!openaiModel || !anthropicModel) {
+			throw new Error("Expected Cloudflare AI Gateway models");
+		}
 
 		let activeServerToken = "cf-token-a";
 		let failureStatus = 401;
@@ -310,7 +329,9 @@ describe("ModelRuntime and AgentSession command credential refresh", () => {
 					upgrades.push(headers["cf-aig-authorization"]);
 					queueMicrotask(() => this.dispatchEvent(new Event("error")));
 				}
-				close() {}
+				close() {
+					return;
+				}
 			},
 		);
 		const defaultFetch = vi.spyOn(globalThis, "fetch").mockImplementation(mockFetch);
@@ -400,8 +421,11 @@ describe("ModelRuntime and AgentSession command credential refresh", () => {
 			allowModelNetwork: false,
 		});
 
-		const classifier = runtime.getModelOfType("classifier", "typesafe", "jev-latest")!;
-		const imageModel = runtime.getModelsOfType("image", "openrouter")[0]!;
+		const classifier = runtime.getModelOfType("classifier", "typesafe", "jev-latest");
+		if (!classifier) {
+			throw new Error("Expected typesafe classifier model");
+		}
+		const imageModel = runtime.getModelsOfType("image", "openrouter")[0];
 		const classifierInput = {
 			state: { text: "Looks good" },
 			questions: {
@@ -510,7 +534,10 @@ describe("ModelRuntime and AgentSession command credential refresh", () => {
 			modelsPath: null,
 			allowModelNetwork: false,
 		});
-		const model = runtime.getModels("cloudflare-ai-gateway").find((entry) => entry.api === "openai-responses")!;
+		const model = runtime.getModels("cloudflare-ai-gateway").find((entry) => entry.api === "openai-responses");
+		if (!model) {
+			throw new Error("Expected Cloudflare openai-responses model");
+		}
 		const chatContext = {
 			messages: [{ role: "user" as const, content: "ping", timestamp: Date.now() }],
 		};
@@ -580,7 +607,10 @@ describe("ModelRuntime and AgentSession command credential refresh", () => {
 			modelsPath: null,
 			allowModelNetwork: false,
 		});
-		const model = runtime.getModels("anthropic").find((entry) => entry.api === "anthropic-messages")!;
+		const model = runtime.getModels("anthropic").find((entry) => entry.api === "anthropic-messages");
+		if (!model) {
+			throw new Error("Expected Anthropic model");
+		}
 		const chatContext = {
 			messages: [{ role: "user" as const, content: "ping", timestamp: Date.now() }],
 		};
@@ -643,7 +673,7 @@ describe("ModelRuntime and AgentSession command credential refresh", () => {
 			streamSimple: (model, _context, options) => {
 				seenFetches.push(options?.fetch);
 				const stream = createAssistantMessageEventStream();
-				void (async () => {
+				(async () => {
 					const response = await (options?.fetch ?? globalThis.fetch)("https://custom.example.test/v1/responses", {
 						headers: { authorization: `Bearer ${options?.apiKey ?? ""}` },
 					});
@@ -684,12 +714,17 @@ describe("ModelRuntime and AgentSession command credential refresh", () => {
 					};
 					stream.push({ type: "done", reason: "stop", message: msg });
 					stream.end(msg);
-				})();
+				})().catch(() => {
+					stream.end();
+				});
 				return stream;
 			},
 		});
 
-		const model = runtime.getModel("custom-cmd", "cmd-model")!;
+		const model = runtime.getModel("custom-cmd", "cmd-model");
+		if (!model) {
+			throw new Error("Expected custom-cmd model");
+		}
 		const chatContext = {
 			messages: [{ role: "user" as const, content: "ping", timestamp: Date.now() }],
 		};

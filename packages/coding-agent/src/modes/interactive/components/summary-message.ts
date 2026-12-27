@@ -15,6 +15,22 @@ import { CompactPreview } from "./compact-preview.ts";
 import { keyText } from "./keybinding-hints.ts";
 import { createMarkdownTransform } from "./markdown-transform.ts";
 
+interface SummaryMessageConfig<TMessage> {
+	message: TMessage;
+	markdownTheme?: MarkdownTheme;
+	outputPad?: number;
+	markdownTransformers?: readonly MarkdownTransformer[];
+	messageId?: string;
+	timestamp?: string;
+	compactView?: boolean;
+}
+
+export interface SummaryDisplay {
+	tag: string;
+	expandedHeader: string;
+	collapsedLabel: string;
+}
+
 /**
  * Shared base for collapsible summary message cards (`[compaction]` and `[branch]`).
  * Uses the same background color as custom messages for visual consistency.
@@ -22,23 +38,22 @@ import { createMarkdownTransform } from "./markdown-transform.ts";
 export abstract class SummaryMessageComponent<TMessage extends { summary: string }> extends Box {
 	private expanded = false;
 	protected readonly message: TMessage;
-	private markdownTheme: MarkdownTheme;
-	private markdownTransformers: readonly MarkdownTransformer[];
+	private readonly markdownTheme: MarkdownTheme;
+	private readonly markdownTransformers: readonly MarkdownTransformer[];
 	readonly messageId?: string;
-	private timestamp?: string;
+	private readonly timestamp?: string;
 	private compactView: boolean;
 	private readonly compactPreview = new CompactPreview();
 
-	/** The first six arguments are upstream's, in upstream's positions. The fork's display option follows them. */
-	constructor(
-		message: TMessage,
-		markdownTheme: MarkdownTheme = getMarkdownTheme(),
+	protected constructor({
+		message,
+		markdownTheme = getMarkdownTheme(),
 		outputPad = 1,
-		markdownTransformers: readonly MarkdownTransformer[] = [],
-		messageId?: string,
-		timestamp?: string,
+		markdownTransformers = [],
+		messageId,
+		timestamp,
 		compactView = false,
-	) {
+	}: SummaryMessageConfig<TMessage>) {
 		super(outputPad, 1, (t) => theme.bg("customMessageBg", t));
 		this.message = message;
 		this.markdownTheme = markdownTheme;
@@ -49,11 +64,7 @@ export abstract class SummaryMessageComponent<TMessage extends { summary: string
 		this.updateDisplay();
 	}
 
-	protected abstract getSummaryDisplay(): {
-		tag: string;
-		expandedHeader: string;
-		collapsedLabel: string;
-	};
+	protected abstract getSummaryDisplay(): SummaryDisplay;
 
 	setExpanded(expanded: boolean): void {
 		this.expanded = expanded;
@@ -131,7 +142,9 @@ export abstract class SummaryMessageComponent<TMessage extends { summary: string
 
 		this.addChild(
 			new MouseRegion(content, (event) => {
-				if (event.type !== "click" || event.button !== "left") return undefined;
+				if (event.type !== "click" || event.button !== "left") {
+					return;
+				}
 				this.setExpanded(!this.expanded);
 				return { handled: true };
 			}),

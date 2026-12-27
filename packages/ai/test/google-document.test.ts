@@ -85,7 +85,9 @@ describe("Gemini document input", () => {
 				sessionId: "documents",
 				fetch: async (input, init) => {
 					bodies.push(await new Request(input, init).json());
-					if (bodies.length === 1) return toolCall;
+					if (bodies.length === 1) {
+						return toolCall;
+					}
 					return sse({ event_type: "interaction.completed", interaction: { id: "next", status: "completed" } });
 				},
 			}).result();
@@ -144,11 +146,12 @@ describe("Gemini document input", () => {
 			messages: [{ ...prompt, content: [local] }, call, { ...result, content: [local] }],
 		});
 		const { steps } = projectTranscript(interactions, context, { supportsStrictMode: true, disablePreferred: false });
-		const omitted = { type: "text", text: expect.stringContaining("omitted") };
+		const omittedText: unknown = expect.stringContaining("omitted");
+		const omitted = { type: "text", text: omittedText };
 		expect(steps[0]).toHaveProperty("content", [omitted]);
 		expect(steps[2]).toHaveProperty("result", [omitted]);
 		const contents = convertMessages(model, context);
-		expect(contents[0].parts).toEqual([{ text: omitted.text }]);
+		expect(contents[0].parts).toEqual([{ text: omittedText }]);
 		expect(contents[2].parts?.[0].functionResponse?.parts).toBeUndefined();
 	});
 });

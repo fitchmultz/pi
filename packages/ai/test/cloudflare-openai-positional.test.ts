@@ -6,17 +6,24 @@ import {
 	normalizeCloudflareModel,
 } from "../src/api/cloudflare.ts";
 import { getBuiltinModels } from "../src/providers/all.ts";
-import type { AnthropicMessagesCompat, Model, OpenAIResponsesCompat } from "../src/types.ts";
+import type { Model } from "../src/types.ts";
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null;
+}
+
+function getCompatField(compat: unknown, key: string): unknown {
+	return isRecord(compat) ? compat[key] : undefined;
+}
 
 function positional(model: { compat?: unknown }) {
-	const compat = model.compat as OpenAIResponsesCompat | undefined;
 	return {
-		systemMessages: compat?.supportsMidConvoSystemMessages === true,
-		additionalTools: compat?.supportsAdditionalTools === true,
-		toolSearch: compat?.supportsToolSearch === true,
-		explicitPromptCacheMode: compat?.supportsExplicitPromptCacheMode === true,
-		effort: compat?.supportsMidConvoEffort === true,
-		temperature: compat?.supportsTemperature ?? true,
+		systemMessages: getCompatField(model.compat, "supportsMidConvoSystemMessages") === true,
+		additionalTools: getCompatField(model.compat, "supportsAdditionalTools") === true,
+		toolSearch: getCompatField(model.compat, "supportsToolSearch") === true,
+		explicitPromptCacheMode: getCompatField(model.compat, "supportsExplicitPromptCacheMode") === true,
+		effort: getCompatField(model.compat, "supportsMidConvoEffort") === true,
+		temperature: getCompatField(model.compat, "supportsTemperature") ?? true,
 	};
 }
 
@@ -56,7 +63,9 @@ describe("Cloudflare OpenAI positional defaults", () => {
 
 	it("keeps explicit values and leaves custom endpoints alone", () => {
 		const astra = routed.find((model) => model.id === "gpt-6-astra");
-		if (!astra) throw new Error("Missing Cloudflare gpt-6-astra");
+		if (!astra) {
+			throw new Error("Missing Cloudflare gpt-6-astra");
+		}
 		const optOut = normalizeCloudflareModel({ ...astra, compat: { supportsMidConvoSystemMessages: false } });
 		expect(optOut.compat).toEqual({
 			supportsMidConvoSystemMessages: false,
@@ -108,7 +117,10 @@ describe("Cloudflare OpenAI positional defaults", () => {
 		["gpt-4o", undefined],
 	] as const)("matches direct OpenAI temperature support for %s without positional features", (id, expected) => {
 		const direct = getBuiltinModels("openai").find((model) => model.id === id);
-		if (!direct || direct.api !== "openai-responses") throw new Error(`Missing OpenAI Responses model: ${id}`);
+		if (!direct) {
+			throw new Error(`Missing OpenAI Responses model: ${id}`);
+		}
+		expect(direct.api).toBe("openai-responses");
 		const gateway = normalizeCloudflareModel<Model<"openai-responses">>({
 			...direct,
 			provider: "cloudflare-ai-gateway",
@@ -120,12 +132,14 @@ describe("Cloudflare OpenAI positional defaults", () => {
 		expect(gateway.compat?.supportsMidConvoSystemMessages).toBeUndefined();
 
 		const overridden = normalizeCloudflareModel({ ...gateway, compat: { supportsTemperature: true } });
-		expect(overridden.compat?.supportsTemperature).toBe(true);
+		expect(overridden.compat.supportsTemperature).toBe(true);
 	});
 
 	it("leaves the temperature default alone for non-reasoning GPT-5 chat models", () => {
 		const base = routed.find((model) => model.id === "gpt-6-astra");
-		if (!base) throw new Error("Missing Cloudflare gpt-6-astra");
+		if (!base) {
+			throw new Error("Missing Cloudflare gpt-6-astra");
+		}
 		const gateway = normalizeCloudflareModel({
 			...base,
 			id: "gpt-5-chat",
@@ -138,11 +152,10 @@ describe("Cloudflare OpenAI positional defaults", () => {
 
 describe("Cloudflare Anthropic passthrough positional defaults", () => {
 	function claudePositional(model: { compat?: unknown }) {
-		const compat = model.compat as AnthropicMessagesCompat | undefined;
 		return {
-			systemMessages: compat?.supportsMidConvoSystemMessages === true,
-			toolChanges: compat?.supportsMidConvoToolChanges === true,
-			effort: compat?.supportsMidConvoEffort === true,
+			systemMessages: getCompatField(model.compat, "supportsMidConvoSystemMessages") === true,
+			toolChanges: getCompatField(model.compat, "supportsMidConvoToolChanges") === true,
+			effort: getCompatField(model.compat, "supportsMidConvoEffort") === true,
 		};
 	}
 
@@ -152,7 +165,9 @@ describe("Cloudflare Anthropic passthrough positional defaults", () => {
 
 	it.each(["claude-opus-5-6", "claude-sonnet-5-6"])("restores Claude defaults on a %s gateway overlay", (id) => {
 		const base = routedAnthropic.find((model) => model.id === "claude-sonnet-5-5");
-		if (!base) throw new Error("Missing Cloudflare claude-sonnet-5-5");
+		if (!base) {
+			throw new Error("Missing Cloudflare claude-sonnet-5-5");
+		}
 		const gateway = normalizeCloudflareModel({
 			...base,
 			id,
@@ -189,12 +204,14 @@ describe("Cloudflare Anthropic passthrough positional defaults", () => {
 			expect(model.inputLimits?.images?.maxPerRequest).toBe(model.contextWindow === 200000 ? 100 : 600);
 		}
 		for (const model of routedAnthropic) {
-			expect((model.compat as AnthropicMessagesCompat | undefined)?.supportsStrictTools).toBe(true);
+			expect(getCompatField(model.compat, "supportsStrictTools")).toBe(true);
 		}
 		const fable52 = routedAnthropic.find((entry) => entry.id === "claude-fable-5-2");
 		const opus5 = routedAnthropic.find((entry) => entry.id === "claude-opus-5");
-		if (!opus5) throw new Error("Missing Cloudflare claude-opus-5");
-		expect((fable52?.compat as AnthropicMessagesCompat | undefined)?.allowedFallbackModels).toEqual([
+		if (!opus5) {
+			throw new Error("Missing Cloudflare claude-opus-5");
+		}
+		expect(getCompatField(fable52?.compat, "allowedFallbackModels")).toEqual([
 			{
 				provider: "cloudflare-ai-gateway",
 				model: "claude-opus-5",

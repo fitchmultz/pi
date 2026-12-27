@@ -21,11 +21,15 @@ async function waitFor(predicate) {
 		return;
 	}
 	const [addon, mode] = process.argv.slice(2);
-	if (mode === "worker-exit") {
+	if (mode === "worker-exit" || mode === "worker-natural-exit") {
 		// The originating environment unloads while its private callback still waits.
 		const worker = new Worker(__filename, { workerData: addon });
 		await once(worker, "message");
-		await worker.terminate();
+		// Forced termination prevents Node from disposing its pending napi_deferred
+		// (ConcludeDeferred refuses JS calls during teardown). Under ASan, let the
+		// worker time out and exit naturally while the detached reader remains live.
+		if (mode === "worker-natural-exit") assert.equal((await once(worker, "exit"))[0], 0);
+		else await worker.terminate();
 		const helper = require(addon);
 		assert.equal(helper.state(), "1,2,0", "The detached reader owns its request but releases the slot");
 		helper.release();

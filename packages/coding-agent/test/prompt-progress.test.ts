@@ -1,10 +1,10 @@
 import { once } from "node:events";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import http from "node:http";
-import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Model } from "@earendil-works/pi-ai";
+import { TuiAltScreen, TuiMainScreen } from "@earendil-works/pi-tui";
 import { afterEach, beforeAll, describe, expect, test, vi } from "vitest";
 import { VirtualTerminal } from "../../tui/test/virtual-terminal.ts";
 import {
@@ -102,7 +102,7 @@ describe("prompt_progress prefill status", () => {
 	});
 
 	test("sends return_progress: true and updates InteractiveMode working status live until decode starts", async () => {
-		let capturedBody: Record<string, unknown> | undefined;
+		let capturedBody: unknown;
 		let sseResponse: http.ServerResponse | undefined;
 		let resolveRequestReceived!: () => void;
 		const requestReceived = new Promise<void>((resolve) => {
@@ -112,11 +112,11 @@ describe("prompt_progress prefill status", () => {
 		const server = http.createServer((req, res) => {
 			let body = "";
 			req.setEncoding("utf8");
-			req.on("data", (chunk) => {
-				body += chunk;
+			req.on("data", (chunk: string | Buffer) => {
+				body += typeof chunk === "string" ? chunk : chunk.toString("utf8");
 			});
 			req.on("end", () => {
-				capturedBody = JSON.parse(body) as Record<string, unknown>;
+				capturedBody = JSON.parse(body);
 				res.writeHead(200, {
 					"Content-Type": "text/event-stream",
 					"Cache-Control": "no-cache",
@@ -134,7 +134,11 @@ describe("prompt_progress prefill status", () => {
 					server.close(() => resolve());
 				}),
 		);
-		const { port } = server.address() as AddressInfo;
+		const address = server.address();
+		if (address === null || typeof address === "string") {
+			throw new Error("Expected TCP server address");
+		}
+		const { port } = address;
 
 		const tempDir = mkdtempSync(join(tmpdir(), "pi-prompt-progress-"));
 		const model: Model<"openai-completions"> = {
@@ -221,7 +225,7 @@ describe("prompt_progress prefill status", () => {
 		const terminal = new VirtualTerminal(120, 30);
 		const mode = new InteractiveMode(runtimeHost, { terminal, tuiMode: "regular" });
 		cleanups.push(async () => {
-			mode.stop();
+			await mode.stop();
 			await runtimeHost.dispose();
 			if (existsSync(tempDir)) {
 				rmSync(tempDir, { recursive: true, force: true });
@@ -229,14 +233,20 @@ describe("prompt_progress prefill status", () => {
 		});
 
 		await mode.init();
-		const { renderer } = mode as unknown as { renderer: InteractiveMode["renderer"] };
+		const renderer: unknown = Reflect.get(mode, "renderer");
+		if (!(renderer instanceof TuiMainScreen) && !(renderer instanceof TuiAltScreen)) {
+			throw new Error("Expected TUI renderer");
+		}
 		await terminal.waitForRender(renderer);
 
 		const promptPromise = runtimeHost.session.prompt("Continue investigation");
 		await requestReceived;
-		expect(capturedBody?.return_progress).toBe(true);
+		expect(capturedBody).toMatchObject({ return_progress: true });
+		if (!sseResponse) {
+			throw new Error("Expected SSE response");
+		}
 
-		sseResponse!.write(
+		sseResponse.write(
 			`data: ${JSON.stringify({
 				id: "chatcmpl-1",
 				object: "chat.completion.chunk",
@@ -262,7 +272,7 @@ describe("prompt_progress prefill status", () => {
 		expect(terminal.getViewport().join("\n")).toContain("Prefilling 110k/180k (61% · 200 tok/s · ~5m 50s left)");
 
 		// First assistant output delta immediately reverts the status indicator from Prefilling back to Working.
-		sseResponse!.write(
+		sseResponse.write(
 			`data: ${JSON.stringify({
 				id: "chatcmpl-1",
 				object: "chat.completion.chunk",
@@ -278,7 +288,7 @@ describe("prompt_progress prefill status", () => {
 			expect(viewport).toContain("Working");
 		});
 
-		sseResponse!.write(
+		sseResponse.write(
 			`data: ${JSON.stringify({
 				id: "chatcmpl-1",
 				object: "chat.completion.chunk",
@@ -288,7 +298,7 @@ describe("prompt_progress prefill status", () => {
 				usage: { prompt_tokens: 180000, completion_tokens: 2, total_tokens: 180002 },
 			})}\n\ndata: [DONE]\n\n`,
 		);
-		sseResponse!.end();
+		sseResponse.end();
 		await promptPromise;
 	});
 });

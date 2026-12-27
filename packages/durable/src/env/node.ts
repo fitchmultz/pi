@@ -346,18 +346,29 @@ function killProcessTree(pid: number): void {
 		return;
 	}
 
-	try {
-		if (process.platform === "darwin") {
-			// Stop waiting shells before killing their children so they cannot resume and run side effects.
-			process.kill(-pid, "SIGSTOP");
-		}
-		process.kill(-pid, "SIGKILL");
-	} catch {
+	let stopped = false;
+	if (process.platform === "darwin") {
+		// Stop waiting shells before killing their children so they cannot resume and run side effects.
 		try {
-			process.kill(pid, "SIGKILL");
+			process.kill(-pid, "SIGSTOP");
+			stopped = true;
 		} catch {
-			// Process already dead.
+			// Fall back to signalling the process directly below.
 		}
+	}
+	for (let retried = false; ; retried = true) {
+		try {
+			process.kill(-pid, "SIGKILL");
+			return;
+		} catch (error) {
+			if (stopped && !retried && !(isNodeError(error) && error.code === "ESRCH")) continue;
+			break;
+		}
+	}
+	try {
+		process.kill(pid, "SIGKILL");
+	} catch {
+		// Process already dead.
 	}
 }
 

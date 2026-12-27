@@ -1,12 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { getModel, streamSimple } from "../src/compat.ts";
+import { streamSimple } from "../src/compat.ts";
+import { getBuiltinModel } from "../src/providers/all.ts";
 import type { Api, Context, DocumentAttachment, InputContent, Model } from "../src/types.ts";
 import { DOCUMENT_MIME_TYPES } from "../src/utils/document.ts";
 
-const direct = getModel("anthropic", "claude-sonnet-4-6");
-const gateway = getModel("cloudflare-ai-gateway", "claude-sonnet-5-5");
-const claude = getModel("amazon-bedrock", "us.anthropic.claude-sonnet-4-5-20250929-v1:0");
-const nova = getModel("amazon-bedrock", "amazon.nova-lite-v1:0");
+const direct = getBuiltinModel("anthropic", "claude-sonnet-4-6");
+const gateway = getBuiltinModel("cloudflare-ai-gateway", "claude-sonnet-5-5");
+const claude = getBuiltinModel("amazon-bedrock", "us.anthropic.claude-sonnet-4-5-20250929-v1:0");
+const nova = getBuiltinModel("amazon-bedrock", "amazon.nova-lite-v1:0");
 const pdf: DocumentAttachment = {
 	type: "document",
 	filename: "/local/reports/one.pdf",
@@ -80,10 +81,12 @@ describe("Anthropic Messages documents", () => {
 
 	it("nests successful PDFs and moves mixed error attachments after every result in order", async () => {
 		const body = await capture(direct, [note], [pdf, note], [note, image, pdf]);
+		const compareText: unknown = expect.stringContaining("Compare");
+		const callZeroText: unknown = expect.stringContaining("call-0");
 		expect(body).toHaveProperty("messages.2.content", [
-			{ type: "tool_result", tool_use_id: "call-0", is_error: true, content: expect.stringContaining("Compare") },
+			{ type: "tool_result", tool_use_id: "call-0", is_error: true, content: compareText },
 			{ type: "tool_result", tool_use_id: "call-1", is_error: false, content: [block, note] },
-			{ type: "text", text: expect.stringContaining("call-0") },
+			{ type: "text", text: callZeroText },
 			{ type: "image", source: { type: "base64", media_type: image.mimeType, data: image.data } },
 			{ ...block, cache_control: cache },
 		]);
@@ -95,12 +98,15 @@ describe("Converse documents", () => {
 
 	it("names PDFs across the request and keeps the cache point after Claude error attachments", async () => {
 		const body = await capture(claude, [pdf], [note, pdf], [pdf, image]);
+		const documentText: unknown = expect.stringContaining("document");
+		const anyString: unknown = expect.any(String);
+		const callZeroText: unknown = expect.stringContaining("call-0");
 		expect(body).toHaveProperty("messages.0.content", [
 			{ document: { name: "Document 1", format: "pdf", source: { bytes } } },
-			{ text: expect.stringContaining("document") },
+			{ text: documentText },
 		]);
 		expect(body).toHaveProperty("messages.2.content", [
-			{ toolResult: { toolUseId: "call-0", status: "error", content: [{ text: expect.any(String) }] } },
+			{ toolResult: { toolUseId: "call-0", status: "error", content: [{ text: anyString }] } },
 			{
 				toolResult: {
 					toolUseId: "call-1",
@@ -108,7 +114,7 @@ describe("Converse documents", () => {
 					content: [{ text: "Compare" }, { document: { name: "Document 2", format: "pdf", source: { bytes } } }],
 				},
 			},
-			{ text: expect.stringContaining("call-0") },
+			{ text: callZeroText },
 			{ document: { name: "Document 3", format: "pdf", source: { bytes } } },
 			{ image: { format: "png", source: { bytes: Uint8Array.of(0, 255) } } },
 			{ cachePoint: { type: "default" } },

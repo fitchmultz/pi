@@ -25,12 +25,25 @@ import { stripBom } from "../../utils/text.ts";
 import type { SourceInfo } from "../source-info.ts";
 import { generateSystemThemeColors, SYSTEM_THEME_NAME, terminalAppearance } from "./system-theme.ts";
 import {
+	asThemeColor,
+	asThemeToken,
+	COLOR_VALUE_MAX,
+	COLOR_VALUE_MIN,
+	createThemeBgRecord,
+	createThemeColorRecord,
+	createThemeTokenRecord,
+	invalidThemeNameError,
+	isInvalidThemeName,
 	type ResolvedThemeColorValues,
+	THEME_BG_NAMES,
+	THEME_COLOR_NAMES,
+	THEME_TOKEN_NAMES,
 	THEME_TOKENS,
 	type ThemeBg,
 	type ThemeColor,
 	type ThemeColorValues,
 	type ThemeToken,
+	type ThemeTokenDescriptor,
 } from "./theme-tokens.ts";
 
 export { SYSTEM_THEME_NAME } from "./system-theme.ts";
@@ -82,38 +95,56 @@ function resolveVarRefs(
 	if (visited.has(value)) {
 		throw new Error(`Circular variable reference detected: ${value}`);
 	}
-	if (!(value in vars)) {
+	if (!Object.hasOwn(vars, value)) {
 		throw new Error(`Variable reference not found: ${value}`);
 	}
 	visited.add(value);
 	return resolveVarRefs(vars[value], vars, visited);
 }
 
-function resolveThemeColors<T extends Record<string, ColorValue>>(
-	colors: T,
-	vars: Record<string, ColorValue> = {},
-): Record<keyof T, string | number> {
-	const resolved: Record<string, string | number> = {};
-	for (const [key, value] of Object.entries(colors)) {
-		resolved[key] = resolveVarRefs(value, vars);
+function fallbackTokenFor(token: ThemeToken): ThemeToken {
+	const descriptor: ThemeTokenDescriptor = THEME_TOKENS[token];
+	if (descriptor.fallback === undefined) {
+		throw new Error(`Theme token ${token} has no value`);
 	}
-	return resolved as Record<keyof T, string | number>;
+	const fallbackToken = asThemeToken(descriptor.fallback);
+	if (fallbackToken === undefined) {
+		throw new Error(`Theme token ${token} has unresolved fallback ${descriptor.fallback}`);
+	}
+	return fallbackToken;
+}
+
+function resolveThemeColors(
+	colors: ThemeColorValues<ColorValue>,
+	vars: Record<string, ColorValue> = {},
+): ResolvedThemeColorValues<string | number> {
+	return createThemeTokenRecord<string | number>((token) => {
+		const value = colors[token];
+		if (value !== undefined) {
+			return resolveVarRefs(value, vars);
+		}
+		const fallbackToken = fallbackTokenFor(token);
+		const fallbackValue = colors[fallbackToken];
+		if (fallbackValue === undefined) {
+			throw new Error(`Theme token ${token} has unresolved fallback ${fallbackToken}`);
+		}
+		return resolveVarRefs(fallbackValue, vars);
+	});
 }
 
 function withThemeTokenFallbacks<Value>(values: ThemeColorValues<Value>): ResolvedThemeColorValues<Value> {
-	const resolved = { ...values } as Partial<ResolvedThemeColorValues<Value>>;
-	for (const [rawName, descriptor] of Object.entries(THEME_TOKENS)) {
-		if (!("fallback" in descriptor)) continue;
-		const name = rawName as ThemeToken;
-		if (resolved[name] !== undefined) continue;
-		const fallback = descriptor.fallback as ThemeToken;
-		const fallbackValue = resolved[fallback];
-		if (fallbackValue === undefined) {
-			throw new Error(`Theme token ${rawName} has unresolved fallback ${descriptor.fallback}`);
+	return createThemeTokenRecord<Value>((token) => {
+		const value = values[token];
+		if (value !== undefined) {
+			return value;
 		}
-		resolved[name] = fallbackValue;
-	}
-	return resolved as ResolvedThemeColorValues<Value>;
+		const fallbackToken = fallbackTokenFor(token);
+		const fallbackValue = values[fallbackToken];
+		if (fallbackValue === undefined) {
+			throw new Error(`Theme token ${token} has unresolved fallback ${fallbackToken}`);
+		}
+		return fallbackValue;
+	});
 }
 
 // ============================================================================
@@ -159,7 +190,9 @@ const GUESSED_DEFAULT_COLORS: Record<ThemeAppearance, { foreground: Color; backg
 function averageLightness(colors: Color[]): number | undefined {
 	// Palette colors 0-15 follow the user's terminal palette, so they say nothing about the theme.
 	const fixed = colors.filter((color) => color.kind !== "indexed" || color.index >= 16);
-	if (fixed.length === 0) return undefined;
+	if (fixed.length === 0) {
+		return undefined;
+	}
 	return fixed.reduce((sum, color) => sum + colorToOklch(color).l, 0) / fixed.length;
 }
 
@@ -167,9 +200,15 @@ function averageLightness(colors: Color[]): number | undefined {
 function detectAppearance(foregrounds: Color[], backgrounds: Color[]): ThemeAppearance | undefined {
 	const fg = averageLightness(foregrounds);
 	const bg = averageLightness(backgrounds);
-	if (fg !== undefined && bg !== undefined) return bg < fg ? "dark" : "light";
-	if (bg !== undefined) return bg < 0.5 ? "dark" : "light";
-	if (fg !== undefined) return fg > 0.5 ? "dark" : "light";
+	if (fg !== undefined && bg !== undefined) {
+		return bg < fg ? "dark" : "light";
+	}
+	if (bg !== undefined) {
+		return bg < 0.5 ? "dark" : "light";
+	}
+	if (fg !== undefined) {
+		return fg > 0.5 ? "dark" : "light";
+	}
 	return undefined;
 }
 
@@ -181,14 +220,13 @@ export class Theme {
 	readonly name?: string;
 	readonly sourcePath?: string;
 	sourceInfo?: SourceInfo;
-	private mode: TerminalColorMode;
+	private readonly mode: TerminalColorMode;
 	// Precomputed escape sequences keep fg()/bg() on the render hot path to a lookup and concat.
 	private readonly fgAnsi = new Map<ThemeColor, string>();
 	private readonly bgAnsi = new Map<ThemeBg, string>();
 	// Tokens set to "" have no color of their own; `colors` fills them from the terminal defaults.
 	private readonly concreteColors: Partial<Record<ThemeToken, Color>> = {};
-	private readonly defaultForegroundTokens: ThemeToken[] = [];
-	private readonly defaultBackgroundTokens: ThemeToken[] = [];
+	private readonly defaultBackgroundTokens = new Set<ThemeToken>();
 	// Foreground tokens rendered faint (SGR 2) on top of their color.
 	private readonly dimTokens: ReadonlySet<ThemeColor>;
 	private readonly ownAppearance: ThemeAppearance | undefined;
@@ -220,7 +258,9 @@ export class Theme {
 		// Returns the escape sequence for the token's own slot.
 		const addToken = (token: ThemeToken, value: string | number, isBackground: boolean): string => {
 			if (value === "") {
-				(isBackground ? this.defaultBackgroundTokens : this.defaultForegroundTokens).push(token);
+				if (isBackground) {
+					this.defaultBackgroundTokens.add(token);
+				}
 				return isBackground ? "\x1b[49m" : "\x1b[39m";
 			}
 			const color = parseColor(value);
@@ -228,11 +268,11 @@ export class Theme {
 			(isBackground ? concreteBackgrounds : concreteForegrounds).push(color);
 			return isBackground ? backgroundAnsi(color, mode) : foregroundAnsi(color, mode);
 		};
-		for (const [token, value] of Object.entries(foregrounds) as [ThemeColor, string | number][]) {
-			this.fgAnsi.set(token, addToken(token, value, false));
+		for (const token of THEME_COLOR_NAMES) {
+			this.fgAnsi.set(token, addToken(token, foregrounds[token], false));
 		}
-		for (const [token, value] of Object.entries(backgrounds) as [ThemeBg, string | number][]) {
-			this.bgAnsi.set(token, addToken(token, value, true));
+		for (const token of THEME_BG_NAMES) {
+			this.bgAnsi.set(token, addToken(token, backgrounds[token], true));
 		}
 		this.ownAppearance = options.appearance ?? detectAppearance(concreteForegrounds, concreteBackgrounds);
 	}
@@ -258,40 +298,40 @@ export class Theme {
 				rgb ? rgbColor(rgb.r, rgb.g, rgb.b) : fallback;
 			const foreground = toColor(terminal.foreground, guess.foreground);
 			const background = toColor(terminal.background, guess.background);
-			const colors = { ...this.concreteColors };
-			for (const token of this.defaultForegroundTokens) colors[token] = foreground;
-			for (const token of this.defaultBackgroundTokens) colors[token] = background;
-			for (const token of this.dimTokens) {
-				const color = colors[token];
-				if (color) colors[token] = mixColors(color, background, 0.4);
-			}
-			this.resolvedColors = { terminal, colors: Object.freeze(colors as Record<ThemeToken, Color>) };
+			const colors = createThemeTokenRecord<Color>((token) => {
+				const base =
+					this.concreteColors[token] ?? (this.defaultBackgroundTokens.has(token) ? background : foreground);
+				const colorToken = asThemeColor(token);
+				return colorToken !== undefined && this.dimTokens.has(colorToken) ? mixColors(base, background, 0.4) : base;
+			});
+			this.resolvedColors = { terminal, colors: Object.freeze(colors) };
 		}
 		return this.resolvedColors.colors;
 	}
 
 	style(text: string, options: ThemeStyle): string {
 		const { fg, bg } = options;
-		if (typeof fg === "string" && this.dimTokens.has(fg)) options = { ...options, dim: true };
-		return styleTextWithAnsi(
-			text,
-			fg === undefined
-				? undefined
-				: typeof fg === "string"
-					? this.tokenAnsi(this.fgAnsi, fg)
-					: foregroundAnsi(fg, this.mode),
-			bg === undefined
-				? undefined
-				: typeof bg === "string"
-					? this.tokenAnsi(this.bgAnsi, bg)
-					: backgroundAnsi(bg, this.mode),
-			options,
-		);
+		const resolvedOptions = typeof fg === "string" && this.dimTokens.has(fg) ? { ...options, dim: true } : options;
+		let fgAnsi: string | undefined;
+		if (typeof fg === "string") {
+			fgAnsi = this.tokenAnsi(this.fgAnsi, fg);
+		} else if (fg !== undefined) {
+			fgAnsi = foregroundAnsi(fg, this.mode);
+		}
+		let bgAnsi: string | undefined;
+		if (typeof bg === "string") {
+			bgAnsi = this.tokenAnsi(this.bgAnsi, bg);
+		} else if (bg !== undefined) {
+			bgAnsi = backgroundAnsi(bg, this.mode);
+		}
+		return styleTextWithAnsi(text, fgAnsi, bgAnsi, resolvedOptions);
 	}
 
 	fg(color: ThemeColor, text: string): string {
 		const ansi = this.tokenAnsi(this.fgAnsi, color);
-		if (this.dimTokens.has(color)) return `${ansi}\x1b[2m${text}\x1b[22;39m`;
+		if (this.dimTokens.has(color)) {
+			return `${ansi}\x1b[2m${text}\x1b[22;39m`;
+		}
 		return `${ansi}${text}\x1b[39m`;
 	}
 
@@ -302,7 +342,9 @@ export class Theme {
 
 	private tokenAnsi<T extends ThemeToken>(ansi: Map<T, string>, token: T): string {
 		const value = ansi.get(token);
-		if (value === undefined) throw new Error(`Unknown theme color: ${token}`);
+		if (value === undefined) {
+			throw new Error(`Unknown theme color: ${token}`);
+		}
 		return value;
 	}
 
@@ -379,8 +421,8 @@ function getBuiltinThemes(): Record<string, ThemeJson> {
 		const darkPath = path.join(themesDir, "dark.json");
 		const lightPath = path.join(themesDir, "light.json");
 		BUILTIN_THEMES = {
-			dark: JSON.parse(stripBom(fs.readFileSync(darkPath, "utf-8"))) as ThemeJson,
-			light: JSON.parse(stripBom(fs.readFileSync(lightPath, "utf-8"))) as ThemeJson,
+			dark: parseThemeJsonContent(darkPath, fs.readFileSync(darkPath, "utf-8")),
+			light: parseThemeJsonContent(lightPath, fs.readFileSync(lightPath, "utf-8")),
 		};
 	}
 	return BUILTIN_THEMES;
@@ -423,9 +465,15 @@ export function getAvailableThemesWithPaths(): ThemeInfo[] {
 	}
 
 	// The system theme comes first: it is the default and adapts to every terminal.
-	return result.sort((a, b) =>
-		a.name === SYSTEM_THEME_NAME ? -1 : b.name === SYSTEM_THEME_NAME ? 1 : a.name.localeCompare(b.name),
-	);
+	return result.sort((a, b) => {
+		if (a.name === SYSTEM_THEME_NAME) {
+			return -1;
+		}
+		if (b.name === SYSTEM_THEME_NAME) {
+			return 1;
+		}
+		return a.name.localeCompare(b.name);
+	});
 }
 
 function getCustomThemeInfos(): ThemeInfo[] {
@@ -442,7 +490,7 @@ function getCustomThemeInfos(): ThemeInfo[] {
 		const themePath = path.join(customThemesDir, file);
 		try {
 			const customTheme = loadThemeFromPath(themePath);
-			if (customTheme.name) {
+			if (customTheme.name !== undefined && customTheme.name !== "") {
 				result.push({ name: customTheme.name, path: themePath });
 			}
 		} catch {
@@ -455,18 +503,190 @@ function getCustomThemeInfos(): ThemeInfo[] {
 
 function assertThemeNameIsValid(name: string): void {
 	if (name.includes("/")) {
-		throw new Error(
-			`Invalid theme name "${name}": theme names cannot contain "/" because it is reserved for automatic light/dark theme settings.`,
-		);
+		throw invalidThemeNameError(name);
 	}
 }
 
-function parseThemeJson(label: string, json: unknown): ThemeJson {
-	if (themeJsonValidator) return themeJsonValidator(label, json);
-	if (typeof json !== "object" || json === null || !("colors" in json)) {
+interface ThemeExportSection {
+	pageBg?: ColorValue;
+	cardBg?: ColorValue;
+	infoBg?: ColorValue;
+}
+
+interface ParsedThemeJson {
+	$schema?: string;
+	name: string;
+	appearance?: ThemeAppearance;
+	vars?: Record<string, ColorValue>;
+	colors: ThemeColorValues<ColorValue>;
+	export?: ThemeExportSection;
+}
+
+const ALLOWED_TOP_LEVEL_KEYS = new Set(["$schema", "name", "appearance", "vars", "colors", "export"]);
+const ALLOWED_EXPORT_KEYS = new Set(["pageBg", "cardBg", "infoBg"]);
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isColorValue(value: unknown): value is ColorValue {
+	return (
+		typeof value === "string" ||
+		(typeof value === "number" && Number.isInteger(value) && value >= COLOR_VALUE_MIN && value <= COLOR_VALUE_MAX)
+	);
+}
+
+function assertAllowedKeys(
+	label: string,
+	section: string,
+	value: Record<string, unknown>,
+	allowed: ReadonlySet<string>,
+): void {
+	for (const key of Object.keys(value)) {
+		if (!allowed.has(key)) {
+			throw new Error(`Invalid theme "${label}": unexpected property "${section}${key}".`);
+		}
+	}
+}
+
+function defineDataProperty<T>(target: Record<string, T>, key: string, value: T): void {
+	Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
+}
+
+function parseVarsSection(label: string, value: unknown): Record<string, ColorValue> {
+	if (!isPlainObject(value)) {
+		throw new Error(`Invalid theme "${label}": expected "vars" to be an object.`);
+	}
+	const result: Record<string, ColorValue> = {};
+	for (const [key, entry] of Object.entries(value)) {
+		if (!isColorValue(entry)) {
+			throw new Error(`Invalid theme "${label}": expected "vars.${key}" to be a string or 0-255 integer.`);
+		}
+		defineDataProperty(result, key, entry);
+	}
+	return result;
+}
+
+function parseOptionalExportColor(
+	label: string,
+	value: Record<string, unknown>,
+	key: "pageBg" | "cardBg" | "infoBg",
+): ColorValue | undefined {
+	if (!Object.hasOwn(value, key) || value[key] === undefined) {
+		return undefined;
+	}
+	const entry = value[key];
+	if (!isColorValue(entry)) {
+		throw new Error(`Invalid theme "${label}": expected "export.${key}" to be a string or 0-255 integer.`);
+	}
+	return entry;
+}
+
+function parseExportSection(label: string, value: unknown): ThemeExportSection {
+	if (!isPlainObject(value)) {
+		throw new Error(`Invalid theme "${label}": expected "export" to be an object.`);
+	}
+	assertAllowedKeys(label, "export.", value, ALLOWED_EXPORT_KEYS);
+	const pageBg = parseOptionalExportColor(label, value, "pageBg");
+	const cardBg = parseOptionalExportColor(label, value, "cardBg");
+	const infoBg = parseOptionalExportColor(label, value, "infoBg");
+	return {
+		...(pageBg !== undefined ? { pageBg } : {}),
+		...(cardBg !== undefined ? { cardBg } : {}),
+		...(infoBg !== undefined ? { infoBg } : {}),
+	};
+}
+
+function parseThemeColorsObject(label: string, value: unknown): ThemeColorValues<ColorValue> {
+	if (!isPlainObject(value)) {
+		throw new Error(`Invalid theme "${label}": expected "colors" to be an object.`);
+	}
+	const allowed = new Set<string>(THEME_TOKEN_NAMES);
+	assertAllowedKeys(label, "colors.", value, allowed);
+	const colors: Partial<Record<(typeof THEME_TOKEN_NAMES)[number], ColorValue>> = {};
+	for (const token of THEME_TOKEN_NAMES) {
+		const descriptor: ThemeTokenDescriptor = THEME_TOKENS[token];
+		if (!Object.hasOwn(value, token) || value[token] === undefined) {
+			if (descriptor.fallback === undefined) {
+				throw new Error(`Invalid theme "${label}": missing required color token "${token}".`);
+			}
+			continue;
+		}
+		const entry = value[token];
+		if (!isColorValue(entry)) {
+			throw new Error(`Invalid theme "${label}": expected "colors.${token}" to be a string or 0-255 integer.`);
+		}
+		defineDataProperty(colors, token, entry);
+	}
+	if (!hasRequiredThemeColors(colors)) {
+		throw new Error(`Invalid theme "${label}": missing required color tokens.`);
+	}
+	return colors;
+}
+
+function hasRequiredThemeColors(
+	colors: Partial<Record<(typeof THEME_TOKEN_NAMES)[number], ColorValue>>,
+): colors is ThemeColorValues<ColorValue> {
+	return THEME_TOKEN_NAMES.every((token) => {
+		const descriptor: ThemeTokenDescriptor = THEME_TOKENS[token];
+		return descriptor.fallback !== undefined || Object.hasOwn(colors, token);
+	});
+}
+
+function parseAppearance(label: string, json: Record<string, unknown>): ThemeAppearance | undefined {
+	if (!Object.hasOwn(json, "appearance") || json.appearance === undefined) {
+		return undefined;
+	}
+	if (json.appearance === "dark" || json.appearance === "light") {
+		return json.appearance;
+	}
+	throw new Error(`Invalid theme "${label}": expected "appearance" to be "dark" or "light".`);
+}
+
+function parseSchemaField(label: string, json: Record<string, unknown>): string | undefined {
+	if (!Object.hasOwn(json, "$schema") || json.$schema === undefined) {
+		return undefined;
+	}
+	if (typeof json.$schema === "string") {
+		return json.$schema;
+	}
+	throw new Error(`Invalid theme "${label}": expected "$schema" to be a string.`);
+}
+
+/**
+ * Zero-typebox boundary parser paired with `theme-schema.ts` so presentations that only load
+ * built-in themes avoid importing `typebox` (~17 MB module graph). Shares `THEME_TOKENS` and
+ * `COLOR_VALUE_MIN`/`COLOR_VALUE_MAX` and matches `ThemeJsonSchema` (including top-level
+ * `additionalProperties: false`) when `setThemeJsonValidator()` has not been installed.
+ */
+function parseThemeJsonShape(label: string, json: unknown): ParsedThemeJson {
+	if (isInvalidThemeName(json)) {
+		throw invalidThemeNameError(json.name);
+	}
+	if (!isPlainObject(json) || !Object.hasOwn(json, "colors")) {
 		throw new Error(`Invalid theme "${label}": expected an object with a "colors" map.`);
 	}
-	return json as ThemeJson;
+	assertAllowedKeys(label, "", json, ALLOWED_TOP_LEVEL_KEYS);
+	if (typeof json.name !== "string" || json.name === "") {
+		throw new Error(`Invalid theme "${label}": expected a non-empty string "name".`);
+	}
+	const schema = parseSchemaField(label, json);
+	const appearance = parseAppearance(label, json);
+	return {
+		...(schema !== undefined ? { $schema: schema } : {}),
+		name: json.name,
+		...(appearance !== undefined ? { appearance } : {}),
+		...(json.vars !== undefined ? { vars: parseVarsSection(label, json.vars) } : {}),
+		colors: parseThemeColorsObject(label, json.colors),
+		...(json.export !== undefined ? { export: parseExportSection(label, json.export) } : {}),
+	};
+}
+
+function parseThemeJson(label: string, json: unknown): ThemeJson {
+	if (themeJsonValidator) {
+		return themeJsonValidator(label, json);
+	}
+	return parseThemeJsonShape(label, json);
 }
 
 function parseThemeJsonContent(label: string, content: string): ThemeJson {
@@ -474,18 +694,18 @@ function parseThemeJsonContent(label: string, content: string): ThemeJson {
 	try {
 		json = JSON.parse(stripBom(content));
 	} catch (error) {
-		throw new Error(`Failed to parse theme ${label}: ${error}`);
+		throw new Error(`Failed to parse theme ${label}: ${String(error)}`, { cause: error });
 	}
 	return parseThemeJson(label, json);
 }
 
 function loadThemeJson(name: string): ThemeJson {
 	const builtinThemes = getBuiltinThemes();
-	if (name in builtinThemes) {
+	if (Object.hasOwn(builtinThemes, name)) {
 		return builtinThemes[name];
 	}
 	const registeredTheme = registeredThemes.get(name);
-	if (registeredTheme?.sourcePath) {
+	if (registeredTheme?.sourcePath !== undefined && registeredTheme.sourcePath !== "") {
 		const content = fs.readFileSync(registeredTheme.sourcePath, "utf-8");
 		return parseThemeJsonContent(registeredTheme.sourcePath, content);
 	}
@@ -505,21 +725,15 @@ function splitThemeColors(colors: ResolvedThemeColorValues<string | number>): {
 	fgColors: Record<ThemeColor, string | number>;
 	bgColors: Record<ThemeBg, string | number>;
 } {
-	const fgColors = {} as Record<ThemeColor, string | number>;
-	const bgColors = {} as Record<ThemeBg, string | number>;
-	for (const [key, value] of Object.entries(colors)) {
-		if (THEME_TOKENS[key as ThemeToken].slot === "background") {
-			bgColors[key as ThemeBg] = value;
-		} else {
-			fgColors[key as ThemeColor] = value;
-		}
-	}
-	return { fgColors, bgColors };
+	return {
+		fgColors: createThemeColorRecord((token) => colors[token]),
+		bgColors: createThemeBgRecord((token) => colors[token]),
+	};
 }
 
 function createTheme(themeJson: ThemeJson, mode?: TerminalColorMode, sourcePath?: string): Theme {
 	const colorMode = mode ?? getTerminalColorMode();
-	const resolvedColors = withThemeTokenFallbacks(resolveThemeColors(themeJson.colors, themeJson.vars));
+	const resolvedColors = resolveThemeColors(themeJson.colors, themeJson.vars);
 	const { fgColors, bgColors } = splitThemeColors(resolvedColors);
 	return new Theme(fgColors, bgColors, colorMode, {
 		name: themeJson.name,
@@ -551,7 +765,9 @@ export function loadThemeFromPath(themePath: string, mode?: TerminalColorMode): 
 
 function loadTheme(name: string, mode?: TerminalColorMode): Theme {
 	// The system theme name is reserved: it takes precedence over custom themes of the same name.
-	if (name === SYSTEM_THEME_NAME) return createSystemTheme(mode);
+	if (name === SYSTEM_THEME_NAME) {
+		return createSystemTheme(mode);
+	}
 	const registeredTheme = registeredThemes.get(name);
 	if (registeredTheme) {
 		return registeredTheme;
@@ -573,7 +789,9 @@ export type TerminalTheme = "dark" | "light";
 export function parseAutoThemeSetting(
 	themeSetting: string | undefined,
 ): { lightTheme: string; darkTheme: string } | undefined {
-	if (!themeSetting) return undefined;
+	if (themeSetting === undefined || themeSetting === "") {
+		return undefined;
+	}
 	const slashIndex = themeSetting.indexOf("/");
 	if (slashIndex === -1 || themeSetting.indexOf("/", slashIndex + 1) !== -1) {
 		return undefined;
@@ -581,7 +799,7 @@ export function parseAutoThemeSetting(
 
 	const lightTheme = themeSetting.slice(0, slashIndex).trim();
 	const darkTheme = themeSetting.slice(slashIndex + 1).trim();
-	if (!lightTheme || !darkTheme) {
+	if (lightTheme === "" || darkTheme === "") {
 		return undefined;
 	}
 	return { lightTheme, darkTheme };
@@ -595,8 +813,12 @@ export function resolveThemeSetting(
 	if (autoTheme) {
 		return terminalTheme === "light" ? autoTheme.lightTheme : autoTheme.darkTheme;
 	}
-	if (themeSetting?.includes("/")) return undefined;
-	if (typeof themeSetting === "string") return themeSetting;
+	if (themeSetting?.includes("/") === true) {
+		return undefined;
+	}
+	if (typeof themeSetting === "string") {
+		return themeSetting;
+	}
 	return undefined;
 }
 
@@ -609,9 +831,13 @@ export function resolveThemeSetting(
  */
 export function detectColorFgBgTheme(env: NodeJS.ProcessEnv = process.env): TerminalTheme | undefined {
 	const bg = env.COLORFGBG?.split(";").at(-1)?.trim();
-	if (!bg || !/^\d{1,2}$/.test(bg)) return undefined;
+	if (bg === undefined || bg === "" || !/^\d{1,2}$/.test(bg)) {
+		return undefined;
+	}
 	const index = Number(bg);
-	if (index > 15) return undefined;
+	if (index > 15) {
+		return undefined;
+	}
 	return index <= 6 || index === 8 ? "dark" : "light";
 }
 
@@ -626,7 +852,9 @@ export function detectTerminalTheme(
 	env: NodeJS.ProcessEnv = process.env,
 ): TerminalTheme {
 	const { background, foreground } = colors;
-	if (background) return terminalAppearance(background, foreground);
+	if (background) {
+		return terminalAppearance(background, foreground);
+	}
 	return reportedScheme ?? detectColorFgBgTheme(env) ?? "dark";
 }
 
@@ -643,13 +871,22 @@ export function getTerminalTheme(): TerminalTheme {
 const THEME_KEY = Symbol.for("@earendil-works/pi-coding-agent:theme");
 const THEME_KEY_OLD = Symbol.for("@mariozechner/pi-coding-agent:theme");
 
+const EMPTY_THEME_TARGET = new Theme(
+	createThemeColorRecord(() => ""),
+	createThemeBgRecord(() => ""),
+	"truecolor",
+);
+
 // Export theme as a getter that reads from globalThis
 // This ensures all module instances (node, jiti) see the same theme
-export const theme: Theme = new Proxy({} as Theme, {
+export const theme: Theme = new Proxy(EMPTY_THEME_TARGET, {
 	get(_target, prop) {
-		const t = (globalThis as Record<symbol, Theme>)[THEME_KEY];
-		if (!t) throw new Error("Theme not initialized. Call initTheme() first.");
-		return (t as unknown as Record<string | symbol, unknown>)[prop];
+		const t = getGlobalTheme();
+		if (t === undefined) {
+			throw new Error("Theme not initialized. Call initTheme() first.");
+		}
+		const value: unknown = Reflect.get(t, prop);
+		return value;
 	},
 });
 
@@ -671,10 +908,10 @@ const registeredThemes = new Map<string, Theme>();
 
 export function setRegisteredThemes(themes: Theme[]): void {
 	registeredThemes.clear();
-	for (const theme of themes) {
-		if (theme.name) {
-			assertThemeNameIsValid(theme.name);
-			registeredThemes.set(theme.name, theme);
+	for (const entry of themes) {
+		if (entry.name !== undefined && entry.name !== "") {
+			assertThemeNameIsValid(entry.name);
+			registeredThemes.set(entry.name, entry);
 		}
 	}
 }
@@ -687,7 +924,7 @@ export function initTheme(themeName?: string, enableWatcher: boolean = false): v
 		if (enableWatcher) {
 			startThemeWatcher();
 		}
-	} catch (_error) {
+	} catch {
 		// Theme is invalid - fall back to the system theme silently
 		currentThemeName = SYSTEM_THEME_NAME;
 		setGlobalTheme(loadTheme(SYSTEM_THEME_NAME));
@@ -736,7 +973,8 @@ function startThemeWatcher(): void {
 
 	// Only watch if it's a custom theme (not built-in)
 	if (
-		!currentThemeName ||
+		currentThemeName === undefined ||
+		currentThemeName === "" ||
 		currentThemeName === "dark" ||
 		currentThemeName === "light" ||
 		currentThemeName === SYSTEM_THEME_NAME
@@ -780,7 +1018,7 @@ function startThemeWatcher(): void {
 				if (onThemeChangeCallback) {
 					onThemeChangeCallback();
 				}
-			} catch (_error) {
+			} catch {
 				// Ignore errors (file might be in invalid state while being edited)
 			}
 		}, 100);
@@ -793,11 +1031,7 @@ function startThemeWatcher(): void {
 				if (currentThemeName !== watchedThemeName) {
 					return;
 				}
-				if (!filename) {
-					scheduleReload();
-					return;
-				}
-				if (filename !== watchedFileName) {
+				if (filename !== null && filename !== "" && filename !== watchedFileName) {
 					return;
 				}
 				scheduleReload();
@@ -848,20 +1082,32 @@ export function getThemeExportColors(themeName?: string): {
 	infoBg?: string;
 } {
 	const name = themeName ?? currentThemeName ?? SYSTEM_THEME_NAME;
-	if (name === SYSTEM_THEME_NAME) return {};
+	if (name === SYSTEM_THEME_NAME) {
+		return {};
+	}
 	try {
 		const themeJson = loadThemeJson(name);
 		const exportSection = themeJson.export;
-		if (!exportSection) return {};
+		if (!exportSection) {
+			return {};
+		}
 
 		const vars = themeJson.vars ?? {};
 		// Export colors end up in CSS, which understands hex and oklch() values directly but not okhsl().
 		const resolve = (value: ColorValue | undefined): string | undefined => {
-			if (value === undefined) return undefined;
+			if (value === undefined) {
+				return undefined;
+			}
 			const resolved = resolveVarRefs(value, vars);
-			if (typeof resolved === "number") return colorToHex(indexedColor(resolved));
-			if (resolved === "") return undefined;
-			if (/^okhsl\(/i.test(resolved)) return colorToHex(parseColor(resolved));
+			if (typeof resolved === "number") {
+				return colorToHex(indexedColor(resolved));
+			}
+			if (resolved === "") {
+				return undefined;
+			}
+			if (/^okhsl\(/i.test(resolved)) {
+				return colorToHex(parseColor(resolved));
+			}
 			return resolved;
 		};
 

@@ -156,7 +156,11 @@ use libc::ptsname_r;
 
 #[cfg(target_vendor = "apple")]
 unsafe extern "C" {
-    // Available since macOS 10.13.4; libc 0.2.191 does not re-export it on Apple targets.
+    /// Available since macOS 10.13.4; libc 0.2.191 does not re-export it on Apple targets.
+    ///
+    /// # Safety
+    /// `fd` must remain an open primary PTY descriptor and `buf` must be exclusively writable
+    /// for `buflen` bytes throughout the call.
     fn ptsname_r(fd: libc::c_int, buf: *mut libc::c_char, buflen: libc::size_t) -> libc::c_int;
 }
 
@@ -173,7 +177,8 @@ fn open_pty_cloexec(size: &libc::winsize) -> io::Result<(OwnedFd, File)> {
         check(libc::unlockpt(master.as_raw_fd()))?;
     }
     let mut name = [0u8; 128];
-    // SAFETY: ptsname_r writes at most `name.len()` bytes including NUL into our buffer.
+    // SAFETY: `master` owns the valid primary PTY fd and `name` is our exclusive, writable
+    // 128-byte buffer. Both remain live while ptsname_r writes at most name.len() bytes.
     let result = unsafe { ptsname_r(master.as_raw_fd(), name.as_mut_ptr().cast(), name.len()) };
     if result != 0 {
         return Err(if result > 0 {

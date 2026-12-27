@@ -210,6 +210,9 @@ fn start(
     // A thread that cannot start fails the start; the program is killed and reaped.
     let abandon = |mut child: crate::sys::Child, error: io::Error| {
         registered.end(&groups);
+        if crate::sys::wait_for_exit(&mut child).is_ok() {
+            crate::sys::kill_group_after_exit(pid);
+        }
         let _ = child.wait();
         fail(error)
     };

@@ -10,13 +10,23 @@ import {
 } from "@earendil-works/pi-ai";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { VirtualTerminal } from "../../../../tui/test/virtual-terminal.ts";
-import type { AgentSessionRuntime } from "../../../src/core/agent-session-runtime.ts";
+import { AgentSessionRuntime } from "../../../src/core/agent-session-runtime.ts";
 import type { ExtensionUIContext } from "../../../src/core/extensions/index.ts";
 import { createAgentSession } from "../../../src/core/sdk.ts";
 import { parseWorkingSession } from "../../../src/core/working-session.ts";
 import { CustomEditor } from "../../../src/modes/interactive/components/custom-editor.ts";
 import { InteractiveMode } from "../../../src/modes/interactive/interactive-mode.ts";
 import { createHarness, type Harness, type HarnessOptions } from "../harness.ts";
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null;
+}
+
+function assertEditorView(value: unknown): asserts value is { editor: CustomEditor; defaultEditor: CustomEditor } {
+	if (!isRecord(value) || !(value.editor instanceof CustomEditor) || !(value.defaultEditor instanceof CustomEditor)) {
+		throw new Error("InteractiveMode did not expose editor and defaultEditor");
+	}
+}
 
 const image: ImageContent = {
 	type: "image",
@@ -37,25 +47,62 @@ const otherImage = {
 
 async function openTerminal(session: Harness["session"], agentDir: string, initialAttachments?: MediaContent[]) {
 	const terminal = new VirtualTerminal(90, 24);
-	const mode = new InteractiveMode(
+	const runtime = new AgentSessionRuntime(
+		session,
 		{
-			session,
-			services: { agentDir },
-			setBeforeSessionInvalidate() {},
-			setRebindSession() {},
-		} as unknown as AgentSessionRuntime,
-		{ terminal, tuiMode: "regular", initialAttachments },
+			cwd: session.sessionManager.getCwd(),
+			agentDir,
+			modelRuntime: session.modelRuntime,
+			settingsManager: session.settingsManager,
+			resourceLoader: session.resourceLoader,
+			diagnostics: [],
+		},
+		async () => {
+			throw new Error("runtime replacement is not used in this test");
+		},
 	);
+	const mode = new InteractiveMode(runtime, { terminal, tuiMode: "regular", initialAttachments });
 	await mode.init();
-	void mode.run();
-	const view = mode as unknown as { editor: CustomEditor; defaultEditor: CustomEditor };
+	const stopSentinel = new Error("stop interactive input loop");
+	let stopped = false;
+	const rejectWaiters: Array<() => void> = [];
+	const realGetUserInput = mode.getUserInput.bind(mode);
+	vi.spyOn(mode, "getUserInput").mockImplementation(() => {
+		if (stopped) {
+			return Promise.reject(stopSentinel);
+		}
+		const cancel = new Promise<never>((_resolve, reject) => {
+			rejectWaiters.push(() => {
+				reject(stopSentinel);
+			});
+		});
+		return Promise.race([realGetUserInput("prompt"), cancel]);
+	});
+	let runRejection: { reason: unknown } | undefined;
+	const runPromise = mode.run().catch((reason: unknown) => {
+		if (reason !== stopSentinel) {
+			runRejection = { reason };
+		}
+	});
+	const view: unknown = mode;
+	assertEditorView(view);
 	return {
 		key: (data: string) => terminal.sendInput(data),
 		screen: () => terminal.getViewport().join("\n"),
 		draft: () => view.editor.getExpandedText(),
 		setDraft: (text: string) => view.editor.setText(text),
 		customEditor: () => view.editor !== view.defaultEditor,
-		stop: () => mode.stop("resume-hint"),
+		stop: async () => {
+			stopped = true;
+			for (const rejectWaiter of rejectWaiters) {
+				rejectWaiter();
+			}
+			await runPromise;
+			await mode.stop("resume-hint");
+			if (runRejection !== undefined) {
+				throw runRejection.reason instanceof Error ? runRejection.reason : new Error(String(runRejection.reason));
+			}
+		},
 	};
 }
 
@@ -63,12 +110,12 @@ async function busyTerminal(options: HarnessOptions = {}) {
 	vi.stubEnv("PI_OFFLINE", "1");
 	const h = await createHarness({ models: [{ id: "vision", input: ["text", "image"] }], ...options });
 	const { session } = h;
-	const started = Promise.withResolvers<void>();
-	const release = Promise.withResolvers<void>();
+	const started = Promise.withResolvers<undefined>();
+	const release = Promise.withResolvers<undefined>();
 	const delivered = Promise.withResolvers<unknown>();
 	h.setResponses([
 		async () => {
-			started.resolve();
+			started.resolve(undefined);
 			await release.promise;
 			return fauxAssistantMessage("finished");
 		},
@@ -79,9 +126,9 @@ async function busyTerminal(options: HarnessOptions = {}) {
 	]);
 	const ui = await openTerminal(session, h.tempDir);
 	onTestFinished(async () => {
-		release.resolve();
+		release.resolve(undefined);
 		await session.waitForIdle();
-		ui.stop();
+		await ui.stop();
 		h.cleanup();
 		vi.unstubAllEnvs();
 	});
@@ -93,97 +140,147 @@ async function busyTerminal(options: HarnessOptions = {}) {
 		...ui,
 		session,
 		agentDir: h.tempDir,
-		release: release.resolve,
+		release: () => release.resolve(undefined),
 		delivered: delivered.promise,
 		appendResponses: h.appendResponses,
 	};
 }
 
-describe("editing queued media prompts", () => {
-	test.each(["commit", "abort", "commit racing abort"])("restores only uncommitted steering (%s)", async (outcome) => {
-		const h = await createHarness({ models: [{ id: "vision", input: ["text", "image"] }] });
-		const { session } = h;
-		const started = Promise.withResolvers<SimpleStreamOptions>();
-		const stream = createAssistantMessageEventStream();
-		const parent = fauxAssistantMessage("before", { responseId: "parent" });
-		const normalStream = session.agent.streamFunction;
-		session.agent.streamFunction = (_model, _context, options) => {
-			stream.push({ type: "start", partial: parent });
-			started.resolve(options!);
-			return stream;
-		};
-		const ui = await openTerminal(session, h.tempDir);
-		onTestFinished(async () => {
-			stream.push({ type: "error", reason: "aborted", error: fauxAssistantMessage("", { stopReason: "aborted" }) });
-			await session.abort();
-			ui.stop();
-			h.cleanup();
-		});
-		ui.key("start");
-		ui.key("\r");
-		const { steering, signal } = await started.promise;
-		const original = { ...image, mimeType: "image/png; charset=binary" };
-		await session.steer("same", [original]);
-		const send = vi.fn((_input: UserMessage[], _restore: () => void) => true);
-		await steering!.offer(send);
-		expect(send).toHaveBeenCalledOnce();
-		const [input, restore] = send.mock.calls[0];
-		expect(input[0].content).toEqual([{ type: "text", text: "same" }, image]);
-		expect(session.getQueuedUserPrompts().steering).toEqual([]);
-		expect(session.pendingMessageCount).toBe(0);
-		expect(h.eventsOfType("queue_update").at(-1)?.steering).toEqual([]);
-		await vi.waitFor(() => expect(ui.screen()).toContain("Steering (sent): [image] same"));
-		expect(ui.screen()).not.toContain("to edit queued prompts");
-		expect(session.clearQueue()).toEqual({ steering: [], followUp: [] });
-		await session.followUp("same", [otherImage]);
-
-		const successor = fauxAssistantMessage("after", { responseId: "successor" });
-		if (outcome !== "abort") stream.push({ type: "steered", message: parent, input, partial: successor });
-		if (outcome !== "commit") {
-			ui.key("\x1b");
-			expect(signal?.aborted).toBe(true);
-			if (outcome === "abort") restore();
-			stream.push({ type: "error", reason: "aborted", error: fauxAssistantMessage("", { stopReason: "aborted" }) });
-			await session.waitForIdle();
-			expect(session.getQueuedUserPrompts()).toEqual({ steering: [], followUp: [] });
-			expect(session.getSteeringMessages()).toEqual([]);
-			expect(h.eventsOfType("agent_settled")).toMatchObject([{ aborted: true }]);
-		} else {
-			await vi.waitFor(() => expect(session.messages.filter((message) => message.role === "user")).toHaveLength(2));
-			await vi.waitFor(() => expect(ui.screen()).not.toContain("Steering (sent)"));
-			expect(session.getFollowUpMessages()).toEqual(["same"]);
-			expect(session.pendingMessageCount).toBe(1);
-			ui.key("\x1b[1;3A");
-			stream.push({ type: "done", reason: "stop", message: successor });
-			await session.waitForIdle();
-			expect(h.eventsOfType("agent_settled")).toMatchObject([{ aborted: false }]);
+async function setupSteeringRace() {
+	const h = await createHarness({ models: [{ id: "vision", input: ["text", "image"] }] });
+	const { session } = h;
+	const started = Promise.withResolvers<SimpleStreamOptions>();
+	const stream = createAssistantMessageEventStream();
+	const parent = fauxAssistantMessage("before", { responseId: "parent" });
+	const normalStream = session.agent.streamFunction;
+	session.agent.streamFunction = (_model, _context, options) => {
+		stream.push({ type: "start", partial: parent });
+		if (!options) {
+			const error = new Error("expected stream options");
+			started.reject(error);
+			throw error;
 		}
-		if (outcome === "abort") expect(ui.draft()).toMatch(/^\[image #\d+\] \[image #\d+\]\nsame\n\nsame$/);
-		else expect(ui.draft()).toBe("[image #1]\nsame");
+		started.resolve(options);
+		return stream;
+	};
+	const ui = await openTerminal(session, h.tempDir);
+	onTestFinished(async () => {
+		stream.push({ type: "error", reason: "aborted", error: fauxAssistantMessage("", { stopReason: "aborted" }) });
+		await session.abort();
+		await ui.stop();
+		h.cleanup();
+	});
+	ui.key("start");
+	ui.key("\r");
+	const { steering, signal } = await started.promise;
+	const original = { ...image, mimeType: "image/png; charset=binary" };
+	await session.steer("same", [original]);
+	const send = vi.fn<(_input: UserMessage[], _restore: () => void) => boolean>(() => true);
+	if (!steering) {
+		throw new Error("expected steering controller");
+	}
+	await steering.offer(send);
+	expect(send).toHaveBeenCalledOnce();
+	const [input, restore] = send.mock.calls[0];
+	expect(input[0].content).toEqual([{ type: "text", text: "same" }, image]);
+	expect(session.getQueuedUserPrompts().steering).toEqual([]);
+	expect(session.pendingMessageCount).toBe(0);
+	expect(h.eventsOfType("queue_update").at(-1)?.steering).toEqual([]);
+	await vi.waitFor(() => expect(ui.screen()).toContain("Steering (sent): [image] same"));
+	expect(ui.screen()).not.toContain("to edit queued prompts");
+	expect(session.clearQueue()).toEqual({ steering: [], followUp: [] });
+	await session.followUp("same", [otherImage]);
+
+	const successor = fauxAssistantMessage("after", { responseId: "successor" });
+	return { h, session, stream, parent, normalStream, ui, signal, input, restore, successor };
+}
+
+describe("editing queued media prompts", () => {
+	test("restores only uncommitted steering (commit)", async () => {
+		const { h, session, stream, parent, ui, input, successor } = await setupSteeringRace();
+		stream.push({ type: "steered", message: parent, input, partial: successor });
+		await vi.waitFor(() => expect(session.messages.filter((message) => message.role === "user")).toHaveLength(2));
+		await vi.waitFor(() => expect(ui.screen()).not.toContain("Steering (sent)"));
+		expect(session.getFollowUpMessages()).toEqual(["same"]);
+		expect(session.pendingMessageCount).toBe(1);
+		ui.key("\x1b[1;3A");
+		stream.push({ type: "done", reason: "stop", message: successor });
+		await session.waitForIdle();
+		expect(h.eventsOfType("agent_settled")).toMatchObject([{ aborted: false }]);
+		expect(ui.draft()).toBe("[image #1]\nsame");
 		await vi.waitFor(() => expect(ui.screen()).not.toContain("Steering (sent)"));
 		const hold = await session.acquireWorkingSession();
 		try {
 			const users = session.sessionManager
 				.buildSessionContext()
 				.messages.filter((message) => message.role === "user");
-			expect(users).toHaveLength(outcome === "abort" ? 1 : 2);
-			if (outcome !== "abort") expect(users[1].content).toEqual(input[0].content);
+			expect(users).toHaveLength(2);
+			expect(users[1].content).toEqual(input[0].content);
 			expect(hold.state.steeringText).toEqual([]);
 			expect(hold.state.followUp).toEqual([]);
 		} finally {
 			await hold.release();
 		}
-		if (outcome === "abort") {
-			session.agent.streamFunction = normalStream;
-			h.setResponses([fauxAssistantMessage("received")]);
-			ui.key(" revised");
-			ui.key("\r");
-			await vi.waitFor(() =>
-				expect(session.messages.at(-2)).toMatchObject({
-					role: "user",
-					content: [{ type: "text", text: "same\n\nsame revised" }, image, otherImage],
-				}),
-			);
+	});
+
+	test("restores only uncommitted steering (abort)", async () => {
+		const { h, session, stream, normalStream, ui, signal, restore } = await setupSteeringRace();
+		ui.key("\x1b");
+		expect(signal?.aborted).toBe(true);
+		restore();
+		stream.push({ type: "error", reason: "aborted", error: fauxAssistantMessage("", { stopReason: "aborted" }) });
+		await session.waitForIdle();
+		expect(session.getQueuedUserPrompts()).toEqual({ steering: [], followUp: [] });
+		expect(session.getSteeringMessages()).toEqual([]);
+		expect(h.eventsOfType("agent_settled")).toMatchObject([{ aborted: true }]);
+		expect(ui.draft()).toMatch(/^\[image #\d+\] \[image #\d+\]\nsame\n\nsame$/);
+		await vi.waitFor(() => expect(ui.screen()).not.toContain("Steering (sent)"));
+		const hold = await session.acquireWorkingSession();
+		try {
+			const users = session.sessionManager
+				.buildSessionContext()
+				.messages.filter((message) => message.role === "user");
+			expect(users).toHaveLength(1);
+			expect(hold.state.steeringText).toEqual([]);
+			expect(hold.state.followUp).toEqual([]);
+		} finally {
+			await hold.release();
+		}
+		session.agent.streamFunction = normalStream;
+		h.setResponses([fauxAssistantMessage("received")]);
+		ui.key(" revised");
+		ui.key("\r");
+		await vi.waitFor(() =>
+			expect(session.messages.at(-2)).toMatchObject({
+				role: "user",
+				content: [{ type: "text", text: "same\n\nsame revised" }, image, otherImage],
+			}),
+		);
+	});
+
+	test("restores only uncommitted steering (commit racing abort)", async () => {
+		const { h, session, stream, parent, ui, signal, input, successor } = await setupSteeringRace();
+		stream.push({ type: "steered", message: parent, input, partial: successor });
+		ui.key("\x1b");
+		expect(signal?.aborted).toBe(true);
+		stream.push({ type: "error", reason: "aborted", error: fauxAssistantMessage("", { stopReason: "aborted" }) });
+		await session.waitForIdle();
+		expect(session.getQueuedUserPrompts()).toEqual({ steering: [], followUp: [] });
+		expect(session.getSteeringMessages()).toEqual([]);
+		expect(h.eventsOfType("agent_settled")).toMatchObject([{ aborted: true }]);
+		expect(ui.draft()).toBe("[image #1]\nsame");
+		await vi.waitFor(() => expect(ui.screen()).not.toContain("Steering (sent)"));
+		const hold = await session.acquireWorkingSession();
+		try {
+			const users = session.sessionManager
+				.buildSessionContext()
+				.messages.filter((message) => message.role === "user");
+			expect(users).toHaveLength(2);
+			expect(users[1].content).toEqual(input[0].content);
+			expect(hold.state.steeringText).toEqual([]);
+			expect(hold.state.followUp).toEqual([]);
+		} finally {
+			await hold.release();
 		}
 	});
 
@@ -247,7 +344,7 @@ describe("editing queued media prompts", () => {
 			expect(ui.screen()).not.toContain(audio.data);
 		} finally {
 			await h.session.waitForIdle();
-			ui.stop();
+			await ui.stop();
 			h.cleanup();
 			vi.unstubAllEnvs();
 		}
@@ -273,8 +370,8 @@ describe("editing queued media prompts", () => {
 	test.each(["idle", "streaming", "compacting", "custom", "switched", "reused"])(
 		"undo stops at Alt+Enter instead of binding an old caption to a new image (%s)",
 		async (state) => {
-			const started = Promise.withResolvers<void>();
-			const finish = Promise.withResolvers<void>();
+			const started = Promise.withResolvers<undefined>();
+			const finish = Promise.withResolvers<undefined>();
 			let ui!: ExtensionUIContext;
 			let custom: CustomEditor | undefined;
 			const install = () =>
@@ -288,10 +385,12 @@ describe("editing queued media prompts", () => {
 					(pi) => {
 						pi.on("session_start", (_, ctx) => {
 							ui = ctx.ui;
-							if (state === "custom" || state === "reused") install();
+							if (state === "custom" || state === "reused") {
+								install();
+							}
 						});
 						pi.on("session_before_compact", async ({ preparation: { firstKeptEntryId, tokensBefore } }) => {
-							started.resolve();
+							started.resolve(undefined);
 							await finish.promise;
 							return { compaction: { summary: "summary", firstKeptEntryId, tokensBefore, details: {} } };
 						});
@@ -300,8 +399,12 @@ describe("editing queued media prompts", () => {
 			});
 			await session.steer("caption A", [image]);
 			key("\x1b[1;3A");
-			if (state === "switched") install();
-			if (state === "reused") ui.setEditorComponent(undefined);
+			if (state === "switched") {
+				install();
+			}
+			if (state === "reused") {
+				ui.setEditorComponent(undefined);
+			}
 			expect(customEditor()).toBe(state === "custom" || state === "switched");
 			if (state !== "streaming") {
 				release();
@@ -309,19 +412,31 @@ describe("editing queued media prompts", () => {
 			}
 			const compact = state === "compacting" ? session.compact() : undefined;
 			try {
-				if (compact) await started.promise;
+				if (compact) {
+					await started.promise;
+				}
 				key("\x1b\r");
-				if (state === "streaming")
-					await vi.waitFor(() => expect(session.getFollowUpMessages()).toEqual(["caption A"]));
+				if (state === "streaming") {
+					await vi.waitFor(() => {
+						const followUps = session.getFollowUpMessages();
+						if (followUps.length !== 1 || followUps[0] !== "caption A") {
+							throw new Error(`expected ["caption A"], got ${JSON.stringify(followUps)}`);
+						}
+					});
+				}
 			} finally {
 				release();
-				finish.resolve();
+				finish.resolve(undefined);
 				await compact;
 			}
 			expect(await delivered).toEqual([{ type: "text", text: "caption A" }, image]);
 			await session.waitForIdle();
-			if (state === "switched") ui.setEditorComponent(undefined);
-			if (state === "reused") install();
+			if (state === "switched") {
+				ui.setEditorComponent(undefined);
+			}
+			if (state === "reused") {
+				install();
+			}
 			expect(customEditor()).toBe(state === "custom" || state === "reused");
 			await session.steer("caption B", [otherImage]);
 			key("\x1b[1;3A");
@@ -442,12 +557,12 @@ describe("editing queued media prompts", () => {
 			expect(ui.draft()).toContain("[image #2] [audio #4] [video #6] [image #7] [document #8]");
 			const snapshot = await restored.acquireWorkingSession();
 			await snapshot.release();
-			expect(snapshot.state.mode?.data).toMatchObject({
-				draftAttachments: expect.arrayContaining([
-					["[video #6]", video],
-					["[document #8]", document],
-				]),
-			});
+			const modeData = snapshot.state.mode?.data;
+			if (!isRecord(modeData) || !Array.isArray(modeData.draftAttachments)) {
+				throw new Error("expected saved mode draftAttachments");
+			}
+			expect(modeData.draftAttachments).toContainEqual(["[video #6]", video]);
+			expect(modeData.draftAttachments).toContainEqual(["[document #8]", document]);
 			// Delete file markers before submission: the draft should never open the files.
 			ui.setDraft(ui.draft().replace("[video #6]", "").replace("[document #8]", ""));
 			ui.key("\r");
@@ -459,8 +574,8 @@ describe("editing queued media prompts", () => {
 			]);
 		} finally {
 			await restored.waitForIdle();
-			ui.stop();
-			restored.dispose();
+			await ui.stop();
+			await restored.dispose();
 		}
 	});
 

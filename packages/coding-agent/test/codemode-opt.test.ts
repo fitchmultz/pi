@@ -7,9 +7,13 @@ import { Worker } from "node:worker_threads";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import * as codemode from "@earendil-works/pi-codemode";
 import { Type } from "typebox";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import * as config from "../src/config.ts";
+import { AuthStorage } from "../src/core/auth-storage.ts";
+import { createExtensionRuntime } from "../src/core/extensions/loader.ts";
+import { ExtensionRunner } from "../src/core/extensions/runner.ts";
 import type { ExtensionToolContext } from "../src/core/extensions/types.ts";
+import type { ModelRegistry } from "../src/core/model-registry.ts";
 import { activeSessionBranch, SessionManager } from "../src/core/session-manager.ts";
 import { createReadTool } from "../src/core/tools/read.ts";
 import { DEFAULT_MAX_BYTES, STRUCTURED_MAX_BYTES, splitLinesForCounting } from "../src/core/tools/truncate.ts";
@@ -28,6 +32,39 @@ import {
 	createCodemodeToolDefinition,
 } from "../src/extensions/codemode/tool.ts";
 import { convertMcpResult } from "../src/extensions/mcp/tools.ts";
+import { createInMemoryModelRegistry } from "./model-runtime-test-utils.ts";
+
+let testModelRegistry: ModelRegistry | undefined;
+
+beforeAll(async () => {
+	testModelRegistry = await createInMemoryModelRegistry(AuthStorage.inMemory());
+});
+
+function expectTextBlockContaining(block: unknown, expected: string): void {
+	expect(
+		typeof block === "object" &&
+			block !== null &&
+			"type" in block &&
+			block.type === "text" &&
+			"text" in block &&
+			typeof block.text === "string"
+			? block.text
+			: "",
+	).toContain(expected);
+}
+
+function expectTextBlockMatching(block: unknown, expected: RegExp): void {
+	expect(
+		typeof block === "object" &&
+			block !== null &&
+			"type" in block &&
+			block.type === "text" &&
+			"text" in block &&
+			typeof block.text === "string"
+			? block.text
+			: "",
+	).toMatch(expected);
+}
 
 afterEach(() => {
 	vi.useRealTimers();
@@ -71,24 +108,39 @@ describe("process-wide standby admission", () => {
 	// Observe replenishment without polling or advancing the idle timer.
 	function observeStandbys() {
 		const factory = codemode.createStandbyCodemodeWorker;
-		const create = vi.spyOn(codemode, "createStandbyCodemodeWorker");
+		const workers: codemode.StandbyCodemodeWorker[] = [];
+		const create = vi.spyOn(codemode, "createStandbyCodemodeWorker").mockImplementation((options) => {
+			const worker = factory(options);
+			if (worker) {
+				workers.push(worker);
+			}
+			return worker;
+		});
 		const nextStandby = () =>
 			new Promise<codemode.StandbyCodemodeWorker>((resolve, reject) => {
 				create.mockImplementationOnce((options) => {
 					const worker = factory(options);
-					if (worker) resolve(worker);
-					else reject(new Error("Expected a standby worker"));
+					if (worker) {
+						workers.push(worker);
+						resolve(worker);
+					} else {
+						reject(new Error("Expected a standby worker"));
+					}
 					return worker;
 				});
 			});
-		return { create, nextStandby };
+		return { create, factory, workers, nextStandby };
 	}
 
 	it("warms an active loadout and replenishes the standby while the first script still runs", async () => {
 		vi.stubEnv("PI_CODEMODE_MAX_WORKERS", "2");
 		const { nextStandby } = observeStandbys();
 		const first = nextStandby();
-		createCodemodeToolDefinition().prepareLoadout!({
+		const prepareLoadout = createCodemodeToolDefinition().prepareLoadout;
+		if (!prepareLoadout) {
+			throw new Error("Expected codemode prepareLoadout");
+		}
+		prepareLoadout({
 			callable: [],
 			registered: [],
 			declared: [],
@@ -117,7 +169,7 @@ describe("process-wide standby admission", () => {
 	it("handles a shared missing WASM file even when the first execution aborts before launch", async () => {
 		const missing = `${config.getQuickJSWasmPath()}.missing`;
 		vi.spyOn(config, "getQuickJSWasmPath").mockReturnValue(missing);
-		const unhandled = vi.fn();
+		const unhandled = vi.fn<(reason: unknown) => void>();
 		process.on("unhandledRejection", unhandled);
 		try {
 			const controller = new AbortController();
@@ -126,7 +178,7 @@ describe("process-wide standby admission", () => {
 			controller.abort();
 			const [aborted, failed] = await Promise.all([first, second]);
 			expect(aborted.isError).toBe(true);
-			expect(failed.content[1]).toMatchObject({ text: expect.stringContaining("ENOENT") });
+			expectTextBlockContaining(failed.content[1], "ENOENT");
 			await setImmediate();
 			expect(unhandled).not.toHaveBeenCalled();
 		} finally {
@@ -158,6 +210,7 @@ describe("process-wide standby admission", () => {
 		let result: Awaited<ReturnType<typeof run>> | undefined;
 		const second = run("return 2", controller.signal).then((value) => {
 			result = value;
+			return value;
 		});
 		const { nextStandby } = observeStandbys();
 		const next = nextStandby();
@@ -166,7 +219,7 @@ describe("process-wide standby admission", () => {
 			vi.stubEnv("PI_CODEMODE_MAX_WORKERS", "1");
 			loading.resolve(wasm);
 			await vi.advanceTimersByTimeAsync(60_000);
-			expect(result?.content[1]).toMatchObject({ text: expect.stringContaining("60 seconds") });
+			expectTextBlockContaining(result?.content[1], "60 seconds");
 		} finally {
 			controller.abort();
 			await Promise.all([first, second]);
@@ -201,7 +254,7 @@ describe("process-wide standby admission", () => {
 	it.each([1, 2])("reuses threads but gives every script a fresh VM with a limit of %i", async (limit) => {
 		vi.stubEnv("PI_CODEMODE_MAX_WORKERS", String(limit));
 		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-		const { create, nextStandby } = observeStandbys();
+		const { create, workers, nextStandby } = observeStandbys();
 		const post = vi.spyOn(Worker.prototype, "postMessage");
 		const [first] = await Promise.all([nextStandby(), run("return 1")]);
 		for (let i = 0; i < 5; i++) {
@@ -215,7 +268,6 @@ describe("process-wide standby admission", () => {
 			`);
 			expect(result.content[1]).toEqual({ type: "text", text: "undefined,undefined,undefined,true" });
 		}
-		const workers = create.mock.results.map(({ value }) => value as codemode.StandbyCodemodeWorker);
 		vi.advanceTimersByTime(44_999);
 		expect(first.dead).toBe(false);
 		vi.advanceTimersByTime(1);
@@ -226,13 +278,13 @@ describe("process-wide standby admission", () => {
 
 	it("retains only two idle workers after staggered overlapping scripts", async () => {
 		vi.stubEnv("PI_CODEMODE_MAX_WORKERS", "3");
-		const { create } = observeStandbys();
+		const { workers } = observeStandbys();
 		await warmCodemodeStandby();
 		const { tool, run: runWithTool } = fixture();
-		const started = Promise.withResolvers<void>();
-		const finish = Promise.withResolvers<void>();
+		const started = Promise.withResolvers<undefined>();
+		const finish = Promise.withResolvers<undefined>();
 		tool.execute = async () => {
-			started.resolve();
+			started.resolve(undefined);
 			await finish.promise;
 			return { content: [], details: {} };
 		};
@@ -240,9 +292,8 @@ describe("process-wide standby admission", () => {
 		await started.promise;
 		// The second script takes the replacement and leaves a third thread warming.
 		const second = await run("return 2");
-		finish.resolve();
+		finish.resolve(undefined);
 		const result = await first;
-		const workers = create.mock.results.map(({ value }) => value as codemode.StandbyCodemodeWorker);
 		try {
 			expect(second.isError).toBeUndefined();
 			expect(result.isError).toBeUndefined();
@@ -250,7 +301,9 @@ describe("process-wide standby admission", () => {
 			// If the retiring worker exits last, it replenishes the empty pool before the next test.
 			await workers[0].exited;
 		} finally {
-			for (const worker of workers) worker.dispose();
+			for (const worker of workers) {
+				worker.dispose();
+			}
 			await Promise.all(workers.map((worker) => worker.exited));
 		}
 	});
@@ -261,7 +314,10 @@ describe("process-wide standby admission", () => {
 		const [first] = await Promise.all([nextStandby(), run("return 1")]);
 		const stop = vi.spyOn(Worker.prototype, "terminate");
 		const order: string[] = [];
-		void first.exited.then(() => order.push("exit"));
+		const exitRecorded = first.exited.then(() => {
+			order.push("exit");
+			return null;
+		});
 		const next = nextStandby().then((worker) => {
 			order.push("replacement");
 			return worker;
@@ -270,6 +326,7 @@ describe("process-wide standby admission", () => {
 		expect(result.isError).toBe(true);
 		expect(stop).toHaveBeenCalledOnce();
 		expect(first.dead).toBe(true);
+		await exitRecorded;
 		const replacement = await next;
 		expect(order).toEqual(["exit", "replacement"]);
 		replacement.dispose();
@@ -283,17 +340,24 @@ describe("process-wide standby admission", () => {
 		const wasm = create.mock.calls[0][0].wasm;
 		const module = reason === "dead" ? wasm : structuredClone(wasm);
 		const load = vi.spyOn(codemode, "loadQuickJSWasm").mockResolvedValue(module);
-		const terminate = Worker.prototype.terminate;
 		const held = Promise.withResolvers<number>();
 		const stop = vi.spyOn(Worker.prototype, "terminate").mockReturnValueOnce(held.promise);
-		if (reason === "dead") standby.dispose();
+		if (reason === "dead") {
+			standby.dispose();
+		}
 		try {
 			const blocked = await run('// @options: {"timeout_ms": 50}\nreturn 2');
-			expect(blocked.content[1]).toMatchObject({ text: expect.stringContaining("while waiting for a free") });
+			expectTextBlockContaining(blocked.content[1], "while waiting for a free");
 			expect(stop).toHaveBeenCalledOnce();
-			if (reason === "dead") expect(load).not.toHaveBeenCalled();
+			expect(load.mock.calls.length > 0).toBe(reason !== "dead");
 		} finally {
-			held.resolve(terminate.call(stop.mock.contexts[0]));
+			const worker: unknown = stop.mock.contexts[0];
+			stop.mockRestore();
+			if (worker instanceof Worker) {
+				held.resolve(worker.terminate());
+			} else {
+				held.reject(new Error("Expected Worker instance"));
+			}
 			await standby.exited;
 		}
 		const [replacement, result] = await Promise.all([nextStandby(), run("return 3")]);
@@ -315,7 +379,6 @@ describe("process-wide standby admission", () => {
 		const load = vi.spyOn(codemode, "loadQuickJSWasm").mockReturnValueOnce(loading.promise);
 		const pending = run("return 2");
 		await vi.waitFor(() => expect(load).toHaveBeenCalledOnce());
-		const terminate = Worker.prototype.terminate;
 		const held = Promise.withResolvers<number>();
 		const stop = vi.spyOn(Worker.prototype, "terminate").mockReturnValueOnce(held.promise);
 		const once = vi.spyOn(Worker.prototype, "once");
@@ -326,15 +389,20 @@ describe("process-wide standby admission", () => {
 			loading.resolve(wasm);
 			const blocked = run('// @options: {"timeout_ms": 50}\nreturn 3');
 			await vi.advanceTimersByTimeAsync(50);
-			expect((await blocked).content[1]).toEqual({
-				type: "text",
-				text: expect.stringContaining("while waiting for a free codemode worker"),
-			});
+			const blockedResult = await blocked;
+			expect(Object.keys(blockedResult.content[1]).toSorted()).toEqual(["text", "type"]);
+			expectTextBlockContaining(blockedResult.content[1], "while waiting for a free codemode worker");
 			expect(once.mock.calls.some(([event]) => event === "exit")).toBe(false);
 			expect(stop).toHaveBeenCalledOnce();
 		} finally {
 			loading.resolve(wasm);
-			held.resolve(terminate.call(stop.mock.contexts[0]));
+			const worker: unknown = stop.mock.contexts[0];
+			stop.mockRestore();
+			if (worker instanceof Worker) {
+				held.resolve(worker.terminate());
+			} else {
+				held.reject(new Error("Expected Worker instance"));
+			}
 			await standby.exited;
 		}
 		expect((await pending).content[1]).toEqual({ type: "text", text: "2" });
@@ -352,17 +420,17 @@ describe("process-wide standby admission", () => {
 		const loading = Promise.withResolvers<codemode.CodemodeWasmModule>();
 		const load = vi.spyOn(codemode, "loadQuickJSWasm").mockReturnValue(loading.promise);
 		const order: number[] = [];
-		const launches = [1, 2, 3, 4].map((n) =>
-			run(`return ${n}`).then((result) => {
-				expect(result.isError).toBeUndefined();
-				order.push(n);
-			}),
-		);
+		const launches = [1, 2, 3, 4].map(async (n) => {
+			const result = await run(`return ${n}`);
+			order.push(n);
+			return result;
+		});
 		await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(3));
 		const next = nextStandby();
 		vi.stubEnv("PI_CODEMODE_MAX_WORKERS", "1");
 		loading.resolve(wasm);
-		await Promise.all(launches);
+		const results = await Promise.all(launches);
+		expect(results.every((result) => result.isError === undefined)).toBe(true);
 		expect(order).toEqual([1, 2, 3, 4]);
 		const standby = await next;
 		expect(create).toHaveBeenCalledOnce();
@@ -372,6 +440,9 @@ describe("process-wide standby admission", () => {
 });
 
 function fixture() {
+	if (!testModelRegistry) {
+		throw new Error("Expected testModelRegistry");
+	}
 	const sessionManager = SessionManager.inMemory();
 	const tool: AgentTool = {
 		name: "echo",
@@ -390,11 +461,21 @@ function fixture() {
 			isError: false,
 		};
 	};
-	const ctx: Partial<ExtensionToolContext> = { tools: [tool], sessionManager, executeTool };
+	const runtime = createExtensionRuntime();
+	runtime.getThinkingLevel = () => "off";
+	const runner = new ExtensionRunner([], runtime, process.cwd(), sessionManager, testModelRegistry);
+	const ctx: ExtensionToolContext = {
+		...runner.createContext(),
+		tools: [tool],
+		executeTool,
+		runInBackground: () => {
+			throw new Error("runInBackground is not supported in fixture");
+		},
+	};
 	const guidelines = ["First guideline"];
 	const writes: CodemodeStoreEntryData[] = [];
 	const run = (code: string, onUpdate?: Parameters<typeof executeCodemode>[3]) =>
-		executeCodemode("test", { code }, undefined, onUpdate, ctx as ExtensionToolContext, {
+		executeCodemode("test", { code }, undefined, onUpdate, ctx, {
 			getToolGuidelines: () => new Map([[tool.name, guidelines]]),
 			appendEntry: (type, data) => {
 				writes.push(data);
@@ -454,7 +535,7 @@ describe("codemode session hot paths", () => {
 			'const old = load("clip"); await tools.read({path:"clip.mp4"}); await show(old); return old;',
 		);
 		expect(stale.isError).toBeUndefined();
-		expect(stale.content[1]).toMatchObject({ text: expect.stringContaining("[Video unavailable]") });
+		expectTextBlockContaining(stale.content[1], "[Video unavailable]");
 		expect(stale.content.some((block) => block.type === "video")).toBe(false);
 		const forged = await run(`const fake = ${JSON.stringify(video)}; await show(fake); return fake;`);
 		expect(forged.isError).toBeUndefined();
@@ -462,7 +543,7 @@ describe("codemode session hot paths", () => {
 		const info = await run('return {type:"video",codec:"av1"};');
 		expect(info.content[1]).toEqual({ type: "text", text: '{"type":"video","codec":"av1"}' });
 		const declaration = await run('return await describeTool("read");');
-		expect(declaration.content[1]).toMatchObject({ text: expect.stringContaining("handle: string") });
+		expectTextBlockContaining(declaration.content[1], "handle: string");
 	});
 
 	it("shows embedded MCP media without printing blobs or discarding the structured result", async () => {
@@ -496,7 +577,9 @@ describe("codemode session hot paths", () => {
 			.map((block) => block.text)
 			.join("\\n");
 		expect(text).toContain(JSON.stringify([3, video.uri, audio.blob.length]));
-		for (const resource of [video, audio, pdf]) expect(text).not.toContain(resource.blob);
+		for (const resource of [video, audio, pdf]) {
+			expect(text).not.toContain(resource.blob);
+		}
 
 		tool.name = "read_mcp_resource";
 		tool.execute = async () => ({
@@ -587,9 +670,7 @@ describe("codemode session hot paths", () => {
 		expect(stale.isError).toBeUndefined();
 		expect(stale.content.every((block) => block.type === "text")).toBe(true);
 		const declaration = await run('return await describeTool("read");');
-		expect(declaration.content[1]).toMatchObject({
-			text: expect.stringMatching(/filename: string; handle: string;/),
-		});
+		expectTextBlockMatching(declaration.content[1], /filename: string; handle: string;/);
 	});
 
 	it("resolves inline document handles only for their original kind and keeps bytes out of text (PIF-409)", async () => {
@@ -637,7 +718,12 @@ describe("codemode session hot paths", () => {
 		const audio = { type: "audio", data, mimeType: "audio/wav" };
 		const note = "Read audio file [audio/wav]";
 		const read = createReadTool(process.cwd(), {
-			operations: { access: async () => {}, readFile: async () => Buffer.from(data, "base64") },
+			operations: {
+				access: async () => {
+					// Fixture file is always readable.
+				},
+				readFile: async () => Buffer.from(data, "base64"),
+			},
 		});
 		tool.name = read.name;
 		tool.outputSchema = read.outputSchema;
@@ -652,7 +738,9 @@ describe("codemode session hot paths", () => {
 		]);
 		const cut = await run(`// @options: {"max_output_tokens": 5}\n${code}`);
 		for (const path of [cut.details.fullOutputPath, cut.details.omittedOutputPath]) {
-			if (!path) throw new Error("Expected a text spill");
+			if (path === undefined || path === "") {
+				throw new Error("Expected a text spill");
+			}
 			onTestFinished(() => unlinkSync(path));
 			expect(readFileSync(path, "utf8")).not.toContain(audio.data);
 		}
@@ -671,15 +759,15 @@ describe("codemode session hot paths", () => {
 		expect(await sample()).toEqual(first);
 		expect(render).toHaveBeenCalledOnce();
 		tool.description = "Changed description";
-		expect(await sample()).toMatchObject({ text: expect.stringContaining("Changed description") });
+		expectTextBlockContaining(await sample(), "Changed description");
 		tool.parameters = Type.Object({ message: Type.String() });
-		expect(await sample()).toMatchObject({ text: expect.stringContaining("message: string") });
+		expectTextBlockContaining(await sample(), "message: string");
 		tool.outputSchema = Type.Number();
-		expect(await sample()).toMatchObject({ text: expect.stringContaining("Promise<number>") });
+		expectTextBlockContaining(await sample(), "Promise<number>");
 		guidelines[0] = "Changed guideline";
-		expect(await sample()).toMatchObject({ text: expect.stringContaining("Changed guideline") });
+		expectTextBlockContaining(await sample(), "Changed guideline");
 		tool.name = "repeat";
-		expect(await sample()).toMatchObject({ text: expect.stringContaining("repeat(args:") });
+		expectTextBlockContaining(await sample(), "repeat(args:");
 		expect(render).toHaveBeenCalledTimes(6);
 	});
 
@@ -691,16 +779,20 @@ describe("codemode session hot paths", () => {
 		const entries = manager.getBranch({ images: "defer" });
 		expect(readCodemodeStore(entries)).toEqual({ value: 1 });
 		const middle = entries[1];
-		if (middle.type !== "custom") throw new Error("Expected store entry");
+		if (middle.type !== "custom") {
+			throw new Error("Expected store entry");
+		}
 		entries[1] = { ...middle, data: { set: { value: 2 }, delete: [] } };
 		expect(readCodemodeStore(entries)).toEqual({ value: 2 });
 	});
 
 	it("does not visit a cached branch prefix again when reading new store entries", () => {
 		const manager = SessionManager.inMemory();
-		for (let i = 0; i < 100; i++) manager.appendCustomEntry("other");
+		for (let i = 0; i < 100; i++) {
+			manager.appendCustomEntry("other");
+		}
 		const { path } = activeSessionBranch(manager);
-		const visit = vi.fn();
+		const visit = vi.fn<(index: number) => void>();
 		path.forEach((entry, i) => {
 			Object.defineProperty(path, i, {
 				get: () => {
@@ -723,7 +815,7 @@ describe("codemode session hot paths", () => {
 			manager.appendCustomEntry(CODEMODE_STORE_ENTRY_TYPE, { set: { value }, delete: [] });
 		const branch = () => manager.getBranch({ images: "defer" });
 		const store = () => Object.fromEntries(readCodemodeStoreMap(manager));
-		const read = vi.fn(() => 1);
+		const read = vi.fn<() => number>(() => 1);
 		const root = manager.appendCustomEntry(CODEMODE_STORE_ENTRY_TYPE, {
 			set: {
 				get value() {
@@ -745,7 +837,14 @@ describe("codemode session hot paths", () => {
 		expect(store()).toEqual({ value: 3 });
 		manager.branch(left);
 		expect(store()).toEqual({ value: 2 });
-		const rewritten = branch().map((entry) => ({ ...entry, data: { set: { value: 4 }, delete: [] } }));
+		const rewritten = [];
+		for (const entry of branch()) {
+			if (entry.type === "custom") {
+				rewritten.push({ ...entry, data: { set: { value: 4 }, delete: [] } });
+			} else {
+				rewritten.push(entry);
+			}
+		}
 		expect(readCodemodeStore(rewritten)).toEqual({ value: 4 });
 		expect(store()).toEqual({ value: 2 });
 	});
@@ -757,7 +856,9 @@ describe("codemode session hot paths", () => {
 		left.appendCustomEntry("leaf");
 		const branch = left.getBranch({ images: "defer" });
 		const [root, middle, leaf] = branch;
-		if (middle.type !== "custom") throw new Error("Expected a store entry");
+		if (middle.type !== "custom") {
+			throw new Error("Expected a store entry");
+		}
 		const right = SessionManager.inMemory(process.cwd(), undefined, [
 			root,
 			{ ...middle, data: { set: { side: "right" }, delete: [] } },
@@ -796,12 +897,13 @@ describe("codemode session hot paths", () => {
 		const spy = vi.spyOn(JSON, "stringify").mockImplementation(function (
 			this: unknown,
 			value: unknown,
-			...rest: unknown[]
+			replacer?: Parameters<typeof JSON.stringify>[1],
+			space?: string | number,
 		) {
 			if (typeof value === "object" && value !== null && "tooDeep" in value) {
 				throw new RangeError("Maximum call stack size exceeded");
 			}
-			return stringify.call(this, value, ...(rest as []));
+			return stringify.call(this, value, replacer, space);
 		});
 		try {
 			const failed = await run('store("deep", { tooDeep: true })');

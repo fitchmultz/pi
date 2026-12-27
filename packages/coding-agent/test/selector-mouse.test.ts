@@ -1,4 +1,4 @@
-import type { Model } from "@earendil-works/pi-ai";
+import type { Api, Model } from "@earendil-works/pi-ai";
 import {
 	type Component,
 	ScrollView,
@@ -11,10 +11,14 @@ import {
 } from "@earendil-works/pi-tui";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { VirtualTerminal } from "../../tui/test/virtual-terminal.ts";
+import { AuthStorage } from "../src/core/auth-storage.ts";
+import { createExtensionRuntime } from "../src/core/extensions/loader.ts";
+import { ExtensionRunner } from "../src/core/extensions/runner.ts";
 import type { ExtensionCommandContext, ExtensionUIContext } from "../src/core/extensions/types.ts";
 import { KeybindingsManager } from "../src/core/keybindings.ts";
-import type { ModelRuntime } from "../src/core/model-runtime.ts";
-import type { SessionInfo, SessionTreeNode } from "../src/core/session-manager.ts";
+import { ModelRegistry } from "../src/core/model-registry.ts";
+import { ModelRuntime } from "../src/core/model-runtime.ts";
+import { type SessionInfo, SessionManager, type SessionTreeNode } from "../src/core/session-manager.ts";
 import { SETTINGS_DEFAULTS } from "../src/core/settings-defaults.ts";
 import { initTheme, theme } from "../src/core/theme/theme.ts";
 import { getSettingsListTheme } from "../src/core/theme/widgets.ts";
@@ -148,6 +152,74 @@ function treeNode(id: string, text: string, parentId: string | null = null): Ses
 	};
 }
 
+function createSettingsCallbacks(overrides: Partial<SettingsCallbacks>): SettingsCallbacks {
+	const noop = () => undefined;
+	return {
+		onAutoCompactChange: noop,
+		onShowImagesChange: noop,
+		onImageWidthCellsChange: noop,
+		onAutoResizeImagesChange: noop,
+		onBlockImagesChange: noop,
+		onEnableSkillCommandsChange: noop,
+		onSteeringModeChange: noop,
+		onFollowUpModeChange: noop,
+		onTransportChange: noop,
+		onSessionShareDestinationChange: noop,
+		onHttpIdleTimeoutMsChange: noop,
+		onCacheWarmingModeChange: noop,
+		onModelThinkingLevelChange: noop,
+		onModelThinkingLevelRemove: noop,
+		onThemeChange: noop,
+		onHideThinkingBlockChange: noop,
+		onCompactViewChange: noop,
+		onMermaidRenderingModeChange: noop,
+		onShowLinkUrlsChange: noop,
+		onCollapseChangelogChange: noop,
+		onDoubleEscapeActionChange: noop,
+		onTreeFilterModeChange: noop,
+		onShowHardwareCursorChange: noop,
+		onEditorPaddingXChange: noop,
+		onOutputPadChange: noop,
+		onAutocompleteMaxVisibleChange: noop,
+		onQuietStartupChange: noop,
+		onDefaultProjectTrustChange: noop,
+		onClearOnShrinkChange: noop,
+		onShowTerminalProgressChange: noop,
+		onTuiModeChange: noop,
+		onFullscreenExitOutputChange: noop,
+		onFullscreenScrollbarChange: noop,
+		onFullscreenCopyOnSelectChange: noop,
+		onFullscreenWheelScrollLinesChange: noop,
+		onWarningsChange: noop,
+		onNoticeChange: noop,
+		onCancel: noop,
+		...overrides,
+	};
+}
+
+async function createCommandContext(custom: ExtensionUIContext["custom"]): Promise<ExtensionCommandContext> {
+	const runtime = await ModelRuntime.create({
+		credentials: AuthStorage.inMemory(),
+		modelsPath: null,
+		refreshOnCreate: false,
+	});
+	const runner = new ExtensionRunner(
+		[],
+		createExtensionRuntime(),
+		process.cwd(),
+		SessionManager.inMemory(process.cwd()),
+		new ModelRegistry(runtime),
+	);
+	const context = runner.createCommandContext();
+	const ui: ExtensionUIContext = {
+		...runner.getUIContext(),
+		custom,
+		notify: vi.fn<ExtensionUIContext["notify"]>(),
+	};
+	Object.defineProperty(context, "ui", { value: ui, enumerable: true, configurable: true });
+	return context;
+}
+
 describe("fullscreen selector mouse input", () => {
 	beforeAll(() => {
 		initTheme("dark");
@@ -155,8 +227,13 @@ describe("fullscreen selector mouse input", () => {
 	});
 
 	it("scrolls extension choices over the header, clamps at both ends, and only selects on release", async () => {
-		const select = vi.fn();
-		const component = new ExtensionSelectorComponent("Pick a fruit", ["Apple", "Banana"], select, vi.fn());
+		const select = vi.fn<(option: string) => void>();
+		const component = new ExtensionSelectorComponent(
+			"Pick a fruit",
+			["Apple", "Banana"],
+			select,
+			vi.fn<() => void>(),
+		);
 		await withSelector(
 			() => ({ component }),
 			async (terminal, tui) => {
@@ -188,7 +265,7 @@ describe("fullscreen selector mouse input", () => {
 	});
 
 	it("keeps the animated Radius sign-in option clickable", async () => {
-		const select = vi.fn();
+		const select = vi.fn<(option: string) => void>();
 		const radius = "Sign in with Radius";
 		await withSelector(
 			(tui) => ({
@@ -198,7 +275,7 @@ describe("fullscreen selector mouse input", () => {
 					["Other", radius],
 					{ label: radius, text: radius },
 					select,
-					vi.fn(),
+					vi.fn<() => void>(),
 				),
 			}),
 			async (terminal, tui) => {
@@ -216,15 +293,18 @@ describe("fullscreen selector mouse input", () => {
 			model("model-a"),
 			model("model-b", "A deliberately long model name that wraps through BrightContinuation"),
 		];
-		const runtime: Pick<ModelRuntime, "getAvailableSnapshot" | "refresh" | "getError"> = {
-			getAvailableSnapshot: () => models,
-			refresh: async () => ({ aborted: false, errors: new Map() }),
-			getError: () => undefined,
-		};
-		const select = vi.fn();
+		const runtime = await ModelRuntime.create({
+			credentials: AuthStorage.inMemory(),
+			modelsPath: null,
+			refreshOnCreate: false,
+		});
+		vi.spyOn(runtime, "getAvailableSnapshot").mockReturnValue(models);
+		vi.spyOn(runtime, "refresh").mockResolvedValue({ aborted: false, errors: new Map() });
+		vi.spyOn(runtime, "getError").mockReturnValue(undefined);
+		const select = vi.fn<(selected: Model<Api>) => void>();
 		await withSelector(
 			(tui) => ({
-				component: new ModelSelectorComponent(tui, undefined, runtime as ModelRuntime, [], select, vi.fn()),
+				component: new ModelSelectorComponent(tui, undefined, runtime, [], select, vi.fn<() => void>()),
 			}),
 			async (terminal, tui) => {
 				const search = await prependInInput(terminal, tui, "od", "m");
@@ -248,9 +328,9 @@ describe("fullscreen selector mouse input", () => {
 	});
 
 	it("toggles a scoped model as Enter does without saving or closing the selector", async () => {
-		const onChange = vi.fn();
-		const onPersist = vi.fn();
-		const onCancel = vi.fn();
+		const onChange = vi.fn<(enabledModelIds: string[] | null) => void>();
+		const onPersist = vi.fn<(enabledModelIds: string[] | null) => void>();
+		const onCancel = vi.fn<() => void>();
 		const component = new ScopedModelsSelectorComponent(
 			{ allModels: [model("model-a"), model("model-b")], enabledModelIds: null },
 			{ onChange, onPersist, onCancel },
@@ -277,16 +357,18 @@ describe("fullscreen selector mouse input", () => {
 
 	it("scrolls resume over its search input, guards delete mode, and keeps rename input editable by touch", async () => {
 		const sessions = [session("a", "Weave Alpha", 2), session("b", "Weave Beta", 1)];
-		const select = vi.fn();
-		const renameSession = vi.fn(async () => {});
+		const select = vi.fn<(sessionPath: string) => void>();
+		const renameSession = vi.fn<(sessionPath: string, currentName: string | undefined) => Promise<void>>(
+			async () => undefined,
+		);
 		await withSelector(
 			(tui) => ({
 				component: new SessionSelectorComponent(
 					async () => sessions,
 					async () => [],
 					select,
-					vi.fn(),
-					vi.fn(),
+					vi.fn<() => void>(),
+					vi.fn<() => void>(),
 					() => tui.requestRender(),
 					{ renameSession, keybindings },
 				),
@@ -328,9 +410,9 @@ describe("fullscreen selector mouse input", () => {
 	it("scrolls tree entries over search and places the caret in the indented label input", async () => {
 		const root = treeNode("a", "First message");
 		root.children.push({ ...treeNode("b", "Second message", "a"), label: "Name" });
-		const select = vi.fn();
-		const label = vi.fn();
-		const component = new TreeSelectorComponent([root], "b", 30, select, vi.fn(), label, "a");
+		const select = vi.fn<(entryId: string) => void>();
+		const label = vi.fn<(entryId: string, label: string | undefined) => void>();
+		const component = new TreeSelectorComponent([root], "b", 30, select, vi.fn<() => void>(), label, "a");
 		await withSelector(
 			() => ({ component }),
 			async (terminal, tui) => {
@@ -362,12 +444,12 @@ describe("fullscreen selector mouse input", () => {
 	});
 
 	it("forks from the metadata line of the pressed message even when the list recenters", async () => {
-		const select = vi.fn();
+		const select = vi.fn<(entryId: string) => void>();
 		const messages = Array.from({ length: 13 }, (_, index) => ({
 			id: `message-${index + 1}`,
 			text: `A message ${index + 1}`,
 		}));
-		const component = new UserMessageSelectorComponent(messages, select, vi.fn(), "message-1");
+		const component = new UserMessageSelectorComponent(messages, select, vi.fn<() => void>(), "message-1");
 		await withSelector(
 			() => ({ component, focus: component.getMessageList() }),
 			async (terminal, tui) => {
@@ -387,7 +469,7 @@ describe("fullscreen selector mouse input", () => {
 	});
 
 	it("swallows wheel over an empty provider filter and selects the tapped auth method", async () => {
-		const select = vi.fn();
+		const select = vi.fn<(providerId: string, authType: "oauth" | "api_key") => void>();
 		const component = new OAuthSelectorComponent(
 			"login",
 			[
@@ -395,7 +477,7 @@ describe("fullscreen selector mouse input", () => {
 				{ id: "beta", name: "Acme Beta", authType: "oauth" },
 			],
 			select,
-			vi.fn(),
+			vi.fn<() => void>(),
 		);
 		await withSelector(
 			() => ({ component }),
@@ -410,7 +492,9 @@ describe("fullscreen selector mouse input", () => {
 				wheel(terminal, search, "up");
 				await terminal.waitForRender(tui);
 				findRow(terminal, "Transcript 50");
-				for (let i = 0; i < 3; i++) terminal.sendInput("\x7f");
+				for (let i = 0; i < 3; i++) {
+					terminal.sendInput("\x7f");
+				}
 				await terminal.waitForRender(tui);
 				tap(terminal, findRow(terminal, "Acme Beta"));
 				expect(select).toHaveBeenCalledExactlyOnceWith("beta", "oauth");
@@ -419,13 +503,13 @@ describe("fullscreen selector mouse input", () => {
 	});
 
 	it("scrolls over project trust details and activates the tapped trust decision", async () => {
-		const onSelect = vi.fn();
+		const onSelect = vi.fn<(choice: unknown) => void>();
 		const component = new TrustSelectorComponent({
 			cwd: "/tmp/project",
 			savedDecision: null,
 			projectTrusted: true,
 			onSelect,
-			onCancel: vi.fn(),
+			onCancel: vi.fn<() => void>(),
 		});
 		await withSelector(
 			() => ({ component }),
@@ -442,8 +526,8 @@ describe("fullscreen selector mouse input", () => {
 	});
 
 	it("scrolls thinking levels from the search line and still forwards input and row clicks", async () => {
-		const select = vi.fn();
-		const component = new ThinkingSelectorComponent("off", ["off", "low", "high"], select, vi.fn());
+		const select = vi.fn<(level: string) => void>();
+		const component = new ThinkingSelectorComponent("off", ["off", "low", "high"], select, vi.fn<() => void>());
 		await withSelector(
 			() => ({ component }),
 			async (terminal, tui) => {
@@ -459,14 +543,14 @@ describe("fullscreen selector mouse input", () => {
 	});
 
 	it("handles wheel over the settings search box and outside the settings list", async () => {
-		const onAutoCompactChange = vi.fn();
-		const onThemeChange = vi.fn();
-		const onThemePreview = vi.fn();
-		const callbacks: Pick<SettingsCallbacks, "onAutoCompactChange" | "onThemeChange" | "onThemePreview"> = {
+		const onAutoCompactChange = vi.fn<(enabled: boolean) => void>();
+		const onThemeChange = vi.fn<(themeName: string) => void>();
+		const onThemePreview = vi.fn<(themeName: string) => void>();
+		const callbacks = createSettingsCallbacks({
 			onAutoCompactChange,
 			onThemeChange,
 			onThemePreview,
-		};
+		});
 		const component = new SettingsSelectorComponent(
 			{
 				...SETTINGS_DEFAULTS,
@@ -491,7 +575,7 @@ describe("fullscreen selector mouse input", () => {
 				clearOnShrink: false,
 				showTerminalProgress: false,
 			},
-			callbacks as SettingsCallbacks,
+			callbacks,
 		);
 		await withSelector(
 			() => ({ component, focus: component.getSettingsList() }),
@@ -524,8 +608,8 @@ describe("fullscreen selector mouse input", () => {
 	});
 
 	it("routes mouse to each settings step and retains keyboard focus when it closes", async () => {
-		const selected = vi.fn();
-		const changed = vi.fn();
+		const selected = vi.fn<(values: Record<string, string>) => void>();
+		const changed = vi.fn<(id: string, value: string) => void>();
 		const select = new SettingsList(
 			[
 				{
@@ -558,7 +642,7 @@ describe("fullscreen selector mouse input", () => {
 			5,
 			getSettingsListTheme(),
 			changed,
-			vi.fn(),
+			vi.fn<() => void>(),
 		);
 		await withSelector(
 			() => ({ component: select }),
@@ -619,15 +703,18 @@ describe("fullscreen selector mouse input", () => {
 	it("routes llama.cpp menu and Hugging Face result clicks and keeps the search caret editable", async () => {
 		let menu: Promise<string | undefined>;
 		let search: Promise<string | undefined>;
+		let llamaUiRun: Promise<void> | undefined;
 		await withSelector(
 			async (tui) => {
 				const mounted = Promise.withResolvers<Component>();
 				const custom: ExtensionUIContext["custom"] = async (factory) =>
 					new Promise((resolve, reject) => {
-						void Promise.resolve(factory(tui, theme, keybindings, resolve)).then(mounted.resolve, reject);
+						Promise.resolve(factory(tui, theme, keybindings, resolve))
+							.then(mounted.resolve)
+							.catch(reject);
 					});
-				const context: { ui: Pick<ExtensionUIContext, "custom" | "notify"> } = { ui: { custom, notify: vi.fn() } };
-				void showLlamaUi(context as ExtensionCommandContext, async (ui) => {
+				const context = await createCommandContext(custom);
+				llamaUiRun = showLlamaUi(context, async (ui) => {
 					menu = ui.select("llama.cpp menu", ["First option", "Second option"]);
 					await menu;
 					search = ui.searchModels(async () => [
@@ -652,13 +739,14 @@ describe("fullscreen selector mouse input", () => {
 				findRow(terminal, "→ org/second-gguf");
 				tap(terminal, findRow(terminal, "org/first-gguf"));
 				await expect(search).resolves.toBe("org/first-gguf");
+				await llamaUiRun;
 			},
 		);
 	});
 
 	it("scrolls over the image and theme selector borders", async () => {
-		const image = vi.fn();
-		const images = new ShowImagesSelectorComponent(true, image, vi.fn());
+		const image = vi.fn<(showImages: boolean) => void>();
+		const images = new ShowImagesSelectorComponent(true, image, vi.fn<() => void>());
 		await withSelector(
 			() => ({ component: images, focus: images.getSelectList() }),
 			async (terminal, tui) => {
@@ -669,8 +757,13 @@ describe("fullscreen selector mouse input", () => {
 				expect(image).toHaveBeenCalledExactlyOnceWith(true);
 			},
 		);
-		const select = vi.fn();
-		const themes = new ThemeSelectorComponent("dark", select, vi.fn(), vi.fn());
+		const select = vi.fn<(themeName: string) => void>();
+		const themes = new ThemeSelectorComponent(
+			"dark",
+			select,
+			vi.fn<() => void>(),
+			vi.fn<(themeName: string) => void>(),
+		);
 		await withSelector(
 			() => ({ component: themes, focus: themes.getSelectList() }),
 			async (terminal, tui) => {

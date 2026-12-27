@@ -5,7 +5,7 @@
 // Usage: node scripts/check-model-type-comparison.mjs
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { matchesGlob, resolve } from "node:path";
 import { isBinaryExpression, isEqualityOperator, isPropertyAccessExpression, isStringLiteral } from "typescript/ast/is";
 import { API } from "typescript/sync";
 import { termuxCompiler } from "./termux-compiler.ts";
@@ -30,13 +30,17 @@ function comparesChat(property, literal) {
 	return isPropertyAccessExpression(property) && property.name.text === "type" && isStringLiteral(literal) && literal.text === "chat";
 }
 
-// Tracked and untracked files, .gitignore respected, as biome-check.mjs lists them; a deleted tracked file left out.
+// A tracked file may have been deleted locally. Require a live match for every configured path.
+if (!FILES.length) throw new Error("No model comparison paths configured");
 const pathspecs = FILES.map((glob) => `:(glob)${glob}`);
 const files = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ...pathspecs], {
 	encoding: "utf8",
 })
 	.split("\0")
 	.filter((file) => file !== "" && !SKIPPED.test(file) && existsSync(file));
+for (const glob of FILES) {
+	if (!files.some((file) => matchesGlob(file, glob))) throw new Error(`No model comparison files matched ${glob}`);
+}
 
 const found = [];
 const api = new API({ cwd: process.cwd(), tsserverPath: termuxCompiler });

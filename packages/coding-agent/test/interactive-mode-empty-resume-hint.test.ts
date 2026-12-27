@@ -11,30 +11,23 @@ import { formatEmptySessionResumeHint, InteractiveMode } from "../src/modes/inte
 import { stripAnsi } from "../src/utils/ansi.ts";
 import { claudeSonnet45 } from "./fixtures/models.ts";
 
-const maybeShowEmptySessionResumeHint = Reflect.get(InteractiveMode.prototype, "maybeShowEmptySessionResumeHint") as (
-	this: Record<string, unknown>,
-) => Promise<void>;
-const handleStartupSubmit = Reflect.get(InteractiveMode.prototype, "handleStartupSubmit") as (
-	this: Record<string, unknown>,
-	text: string,
-) => void;
-const handleEvent = Reflect.get(InteractiveMode.prototype, "handleEvent") as (
-	this: Record<string, unknown>,
-	event: Record<string, unknown>,
-) => Promise<void>;
-const handleClearCommand = Reflect.get(InteractiveMode.prototype, "handleClearCommand") as (
-	this: Record<string, unknown>,
-) => Promise<void>;
-const handleResumeSession = Reflect.get(InteractiveMode.prototype, "handleResumeSession") as (
-	this: Record<string, unknown>,
-	sessionPath: string,
-) => Promise<{ cancelled: boolean }>;
-const showSessionSelector = Reflect.get(InteractiveMode.prototype, "showSessionSelector") as (
-	this: Record<string, unknown>,
-) => void;
-const stopInteractive = Reflect.get(InteractiveMode.prototype, "stop") as (
-	this: Record<string, unknown>,
-) => Promise<void>;
+function getPrototypeMethod(name: string): (this: Record<string, unknown>, ...args: unknown[]) => unknown {
+	const value: unknown = Reflect.get(InteractiveMode.prototype, name);
+	if (typeof value !== "function") {
+		throw new Error(`Expected InteractiveMode.prototype.${name}`);
+	}
+	return function (this: Record<string, unknown>, ...args: unknown[]): unknown {
+		return Reflect.apply(value, this, args);
+	};
+}
+
+const maybeShowEmptySessionResumeHint = getPrototypeMethod("maybeShowEmptySessionResumeHint");
+const handleStartupSubmit = getPrototypeMethod("handleStartupSubmit");
+const handleEvent = getPrototypeMethod("handleEvent");
+const handleClearCommand = getPrototypeMethod("handleClearCommand");
+const handleResumeSession = getPrototypeMethod("handleResumeSession");
+const showSessionSelector = getPrototypeMethod("showSessionSelector");
+const stopInteractive = getPrototypeMethod("stop");
 
 let tempRoot: string | undefined;
 
@@ -43,7 +36,7 @@ beforeAll(() => {
 });
 
 afterEach(() => {
-	if (tempRoot) {
+	if (tempRoot !== undefined && tempRoot !== "") {
 		rmSync(tempRoot, { recursive: true, force: true });
 		tempRoot = undefined;
 	}
@@ -126,7 +119,7 @@ describe("InteractiveMode empty-session /resume hint", () => {
 		expect(fresh.getEntries().length).toBeGreaterThan(0);
 
 		const chatContainer = new Container();
-		const requestRender = vi.fn();
+		const requestRender = vi.fn<() => void>();
 
 		try {
 			await maybeShowEmptySessionResumeHint.call({
@@ -145,7 +138,7 @@ describe("InteractiveMode empty-session /resume hint", () => {
 				'1 saved session in this directory (latest: "maya-investigation"). Run /resume to continue.',
 			);
 		} finally {
-			session.dispose();
+			await session.dispose();
 		}
 	});
 
@@ -161,7 +154,7 @@ describe("InteractiveMode empty-session /resume hint", () => {
 
 		const fresh = SessionManager.create(cwd, sessionDir);
 		const chatContainer = new Container();
-		const requestRender = vi.fn();
+		const requestRender = vi.fn<() => void>();
 
 		// 1. CLI initialMessage provided
 		await maybeShowEmptySessionResumeHint.call({
@@ -213,7 +206,7 @@ describe("InteractiveMode empty-session /resume hint", () => {
 
 		const fresh = SessionManager.create(cwd, sessionDir);
 		const chatContainer = new Container();
-		const requestRender = vi.fn();
+		const requestRender = vi.fn<() => void>();
 
 		let capturedSignal: AbortSignal | undefined;
 		let resolveSummaries: ((sessions: SessionInfo[]) => void) | undefined;
@@ -236,8 +229,8 @@ describe("InteractiveMode empty-session /resume hint", () => {
 				pendingUserInputs: [],
 				chatContainer,
 				ui: { requestRender },
-				editor: { setText: vi.fn(), getText: () => "typed input" },
-				showStatus: vi.fn(),
+				editor: { setText: vi.fn<(text: string) => void>(), getText: () => "typed input" },
+				showStatus: vi.fn<(message: string) => void>(),
 			};
 
 			const pendingHint = maybeShowEmptySessionResumeHint.call(context);
@@ -309,27 +302,29 @@ describe("InteractiveMode empty-session /resume hint", () => {
 					isInitialized: true,
 					chatContainer: new Container(),
 					pendingTools: new Map(),
-					footer: { invalidate: vi.fn(), dispose: vi.fn() },
-					footerDataProvider: { dispose: vi.fn() },
-					programStatus: { handleEvent: vi.fn() },
+					footer: { invalidate: vi.fn<() => void>(), dispose: vi.fn<() => void>() },
+					footerDataProvider: { dispose: vi.fn<() => void>() },
+					programStatus: { handleEvent: vi.fn<(event: unknown) => void>() },
 					settingsManager: {
 						getFullscreenExitOutput: () => "clear",
 						getShowTerminalProgress: () => false,
 					},
-					themeController: { disableAutoSync: vi.fn() },
-					clearStatusIndicator: vi.fn(),
-					clearExtensionTerminalInputListeners: vi.fn(),
-					disposeActiveSelector: vi.fn(),
-					stopInteractiveTui: vi.fn(async () => {}),
-					unregisterSignalHandlers: vi.fn(),
-					showSelector: vi.fn(),
-					showStatus: vi.fn(),
-					addMessageToChat: vi.fn(),
-					updatePendingMessagesDisplay: vi.fn(),
-					ui: { requestRender: vi.fn(), terminal: { setProgress: vi.fn() } },
+					themeController: { disableAutoSync: vi.fn<() => void>() },
+					clearStatusIndicator: vi.fn<() => void>(),
+					clearExtensionTerminalInputListeners: vi.fn<() => void>(),
+					disposeActiveSelector: vi.fn<() => void>(),
+					stopInteractiveTui: vi.fn<() => Promise<void>>(async () => {
+						// No real TUI is started in this unit test.
+					}),
+					unregisterSignalHandlers: vi.fn<() => void>(),
+					showSelector: vi.fn<() => void>(),
+					showStatus: vi.fn<() => void>(),
+					addMessageToChat: vi.fn<() => void>(),
+					updatePendingMessagesDisplay: vi.fn<() => void>(),
+					ui: { requestRender: vi.fn<() => void>(), terminal: { setProgress: vi.fn<() => void>() } },
 					runtimeHost: {
-						newSession: vi.fn(async () => ({ cancelled: true })),
-						switchSession: vi.fn(async () => ({ cancelled: true })),
+						newSession: vi.fn<() => Promise<{ cancelled: boolean }>>(async () => ({ cancelled: true })),
+						switchSession: vi.fn<() => Promise<{ cancelled: boolean }>>(async () => ({ cancelled: true })),
 					},
 				};
 				await trigger.run(ctx);

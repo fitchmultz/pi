@@ -9,12 +9,25 @@ import { UserMessageComponent } from "../../src/modes/interactive/components/use
 import { initTheme } from "../../src/core/theme/theme.ts";
 import { createInteractiveTui } from "../../src/modes/interactive/tui-renderer.ts";
 
-const [columns, item, operation, tuiMode, logDirectory] = process.argv.slice(2);
+/** @import { AssistantMessage } from "@earendil-works/pi-ai" */
+const columns = process.argv.at(2);
+const item = process.argv.at(3);
+const operation = process.argv.at(4);
+const tuiMode = process.argv.at(5);
+const logDirectory = process.argv.at(6);
+assert.ok(item !== undefined && logDirectory !== undefined, "Expected a list item and log directory");
 initTheme("dark", false);
 const terminal = new VirtualTerminal(Number(columns), 8);
+if (tuiMode !== "fullscreen" && tuiMode !== "regular") {
+	throw new Error(`Unknown tuiMode: ${tuiMode ?? "missing"}`);
+}
 const renderer = createInteractiveTui({ tuiMode, terminal, showHardwareCursor: false, logDirectory });
 const chat = new ChatContainer();
 chat.setCompactView(false);
+/**
+ * @param {string} text
+ * @returns {AssistantMessage}
+ */
 const assistantMessage = (text) => ({
 	role: "assistant",
 	content: [{ type: "text", text }],
@@ -46,9 +59,9 @@ try {
 	await terminal.waitForRender(renderer);
 	console.log("initial frame settled");
 	const nextMessage = assistantMessage(`- ${item}\n  - ${item}\n    - ${item}`);
-	if (operation === "update") assistant.updateContent(nextMessage, true);
-	else if (operation === "append") chat.addChild(new AssistantMessageComponent(nextMessage));
-	else throw new Error(`Unknown operation: ${operation}`);
+	if (operation === "update") {assistant.updateContent(nextMessage, true);}
+	else if (operation === "append") {chat.addChild(new AssistantMessageComponent(nextMessage));}
+	else {throw new Error(`Unknown operation: ${operation ?? "missing"}`);}
 	renderer.requestRender();
 	await terminal.waitForRender(renderer);
 	assert.ok(terminal.getScrollBuffer().join("\n").includes(item), "updated content reached the terminal");

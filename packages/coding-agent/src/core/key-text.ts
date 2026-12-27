@@ -10,7 +10,7 @@ export interface KeyTextFormatOptions {
 
 function formatKeyPart(part: string, options: KeyTextFormatOptions): string {
 	const displayPart = process.platform === "darwin" && part.toLowerCase() === "alt" ? "option" : part;
-	return options.capitalize ? displayPart.charAt(0).toUpperCase() + displayPart.slice(1) : displayPart;
+	return options.capitalize === true ? displayPart.charAt(0).toUpperCase() + displayPart.slice(1) : displayPart;
 }
 
 export function formatKeyText(key: string, options: KeyTextFormatOptions = {}): string {
@@ -26,7 +26,9 @@ export function formatKeyText(key: string, options: KeyTextFormatOptions = {}): 
 }
 
 function formatKeys(keys: KeyId[], options: KeyTextFormatOptions = {}): string {
-	if (keys.length === 0) return "";
+	if (keys.length === 0) {
+		return "";
+	}
 	return formatKeyText(keys.join("/"), options);
 }
 

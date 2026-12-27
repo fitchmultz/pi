@@ -1,0 +1,25 @@
+{
+	"extends": "./tsconfig.json",
+	"compilerOptions": {
+		"skipLibCheck": false,
+		"noEmit": true,
+		"strict": true
+	},
+	"include": [],
+	"files": [
+		"packages/chord/test/examples/37-plugin-imports/plugins/report/env.d.ts",
+		"packages/chord/test/examples/39-browser-build/plugins/gallery/assets.d.ts",
+		"packages/chord/test/examples/49-plugin-api/plugins/ancient/env.d.ts",
+		"packages/chord/test/examples/50-plugin-imports/user/stats/env.d.ts",
+		"packages/codemode/src/cloudflare-modules.d.ts",
+		"packages/coding-agent/src/bun/quickjs-wasm.d.ts",
+		"packages/coding-agent/src/utils/highlight-js.d.ts",
+		"packages/durable/src/images/photon-wasm.d.ts",
+		"packages/durable/src/images/pi-images/wasm.d.ts",
+		"packages/durable/test-workers/cloudflare.d.ts",
+		"packages/coding-agent/src/core/keybindings.ts",
+		"packages/coding-agent/src/core/messages.ts",
+		"packages/tui/src/index.ts",
+		"packages/agent/src/index.ts"
+	]
+}

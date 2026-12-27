@@ -669,6 +669,15 @@ async function* iterateSseMessages(
 ): AsyncGenerator<AnthropicSseMessage> {
 	const reader = body.getReader();
 	const sse = new SseDecoder();
+	let cancelPromise: Promise<void> | undefined;
+	const cancelReader = () => {
+		cancelPromise ??= reader.cancel().catch(() => {});
+		return cancelPromise;
+	};
+	const onAbort = () => {
+		void cancelReader();
+	};
+	signal?.addEventListener("abort", onAbort, { once: true });
 
 	try {
 		while (true) {
@@ -677,6 +686,9 @@ async function* iterateSseMessages(
 			}
 
 			const { value, done } = await reader.read();
+			if (signal?.aborted) {
+				throw new Error("Request was aborted");
+			}
 			if (done) {
 				break;
 			}
@@ -688,7 +700,8 @@ async function* iterateSseMessages(
 			yield { ...trailingEvent, trailingAtEof: true };
 		}
 	} finally {
-		void reader.cancel().catch(() => {});
+		signal?.removeEventListener("abort", onAbort);
+		await cancelReader();
 		reader.releaseLock();
 	}
 }
@@ -937,7 +950,12 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 				}
 			}
 			stream.recordResponse();
-			await options?.onResponse?.({ status: response.status, headers: headersToRecord(response.headers) }, model);
+			try {
+				await options?.onResponse?.({ status: response.status, headers: headersToRecord(response.headers) }, model);
+			} catch (error) {
+				void response.body?.cancel().catch(() => {});
+				throw error;
+			}
 			stream.push({ type: "start", partial: output });
 
 			const openBlocks = new Map<number, OpenBlock>();

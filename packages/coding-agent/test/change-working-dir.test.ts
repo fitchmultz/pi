@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
+	type AssistantMessage,
 	fauxAssistantMessage,
 	fauxToolCall,
 	getCurrentSystemPrompt,
@@ -42,10 +43,14 @@ describe("builtin:change-working-dir and native session executionCwd", () => {
 	const tempDirs: string[] = [];
 
 	afterEach(() => {
-		while (harnesses.length > 0) harnesses.pop()?.cleanup();
+		while (harnesses.length > 0) {
+			harnesses.pop()?.cleanup();
+		}
 		while (tempDirs.length > 0) {
 			const dir = tempDirs.pop();
-			if (dir) rmSync(dir, { recursive: true, force: true });
+			if (dir !== undefined && dir !== "") {
+				rmSync(dir, { recursive: true, force: true });
+			}
 		}
 	});
 
@@ -76,12 +81,20 @@ describe("builtin:change-working-dir and native session executionCwd", () => {
 				}`,
 			);
 			const link = join(root, "linked-owner.ts");
-			if (source === "CLI symlink") symlinkSync(entry, link);
+			if (source === "CLI symlink") {
+				symlinkSync(entry, link);
+			}
+			let additionalExtensionPaths: string[] = [];
+			if (source === "CLI file") {
+				additionalExtensionPaths = [entry];
+			} else if (source === "CLI symlink") {
+				additionalExtensionPaths = [link];
+			}
 			const resourceLoader = new DefaultResourceLoader({
 				cwd: root,
 				agentDir,
 				settingsManager: SettingsManager.inMemory(source === "settings file" ? { extensions: [entry] } : {}),
-				additionalExtensionPaths: source === "CLI file" ? [entry] : source === "CLI symlink" ? [link] : [],
+				additionalExtensionPaths,
 				extensionFactories: builtInExtensions,
 			});
 
@@ -172,7 +185,7 @@ describe("builtin:change-working-dir and native session executionCwd", () => {
 			expect(session.executionCwd).toBe(root);
 			expect(statuses.get("cwd")).toBeUndefined();
 		} finally {
-			session.dispose();
+			await session.dispose();
 		}
 	});
 
@@ -241,7 +254,7 @@ describe("builtin:change-working-dir and native session executionCwd", () => {
 		expect(h.session.cwd).toBe(root);
 		expect(h.session.executionCwd).toBe(worktree);
 		expect(observedReadPaths).toEqual([join(worktree, "seed.txt")]);
-		expect(observedCtxExecutionCwds.slice(1)).toEqual(new Array(7).fill(worktree));
+		expect(observedCtxExecutionCwds.slice(1)).toEqual(Array.from({ length: 7 }, () => worktree));
 
 		expect(getMessageText(getToolResult(h, "read"))).toContain("wt-seed");
 		expect(readFileSync(join(worktree, "nested", "created.txt"), "utf8")).toBe("beta\n");
@@ -300,7 +313,9 @@ describe("builtin:change-working-dir and native session executionCwd", () => {
 				createChangeWorkingDirExtension(),
 				(pi) => {
 					pi.on("tool_call", (event) => {
-						if (event.toolName === "read") rmSync(selected, { recursive: true });
+						if (event.toolName === "read") {
+							rmSync(selected, { recursive: true });
+						}
 					});
 				},
 			],
@@ -473,7 +488,10 @@ describe("builtin:change-working-dir and native session executionCwd", () => {
 			fauxAssistantMessage("In dir-a"),
 		]);
 		await h.session.prompt("Switch to A");
-		const leafA = h.sessionManager.getLeafId()!;
+		const leafA = h.sessionManager.getLeafId();
+		if (leafA === null) {
+			throw new Error("Expected leaf id after switching to dir-a");
+		}
 		expect(h.session.executionCwd).toBe(dirA);
 
 		h.setResponses([
@@ -511,7 +529,7 @@ describe("builtin:change-working-dir and native session executionCwd", () => {
 	});
 
 	async function promptContext(h: Harness, prompt: string): Promise<TranscriptContext> {
-		const respond = vi.fn((_context: TranscriptContext) => fauxAssistantMessage("done"));
+		const respond = vi.fn<(context: TranscriptContext) => AssistantMessage>(() => fauxAssistantMessage("done"));
 		h.setResponses([respond]);
 		await h.session.prompt(prompt);
 		return respond.mock.calls[0][0];
@@ -538,11 +556,14 @@ describe("builtin:change-working-dir and native session executionCwd", () => {
 		expect(getCurrentSystemPrompt(start.messages)).toContain(`<cwd>\n${sub}\n</cwd>`);
 		expect(directoryUpdates(start)).toEqual([]);
 		const snapshot = h.sessionManager.getBranch().find((entry) => entry.type === "custom_message");
+		if (!snapshot) {
+			throw new Error("Expected directory snapshot entry");
+		}
 		expect(start.messages[1]).toMatchObject({
 			role: "system",
 			content: "",
 			sections: {},
-			timestamp: Date.parse(snapshot!.timestamp),
+			timestamp: Date.parse(snapshot.timestamp),
 		});
 		await h.session.prompt("/cwd -");
 		expect(directoryUpdates(await promptContext(h, "continue"))).toEqual([
@@ -641,10 +662,14 @@ describe("builtin:change-working-dir and native session executionCwd", () => {
 			const project = () => h.session.extensionRunner.emitContext(manager.buildSessionProjection().messages);
 			const before = await project();
 			const original = before.at(-1);
+			const snapshotEntry = manager.getEntry(snapshot);
+			if (!snapshotEntry) {
+				throw new Error("Expected snapshot entry");
+			}
 			expect(original).toMatchObject({
 				role: "system",
 				content: "",
-				timestamp: Date.parse(manager.getEntry(snapshot)!.timestamp),
+				timestamp: Date.parse(snapshotEntry.timestamp),
 			});
 			compactWithProviderSummary(h, kept);
 			const after = await project();
@@ -691,8 +716,12 @@ describe("builtin:change-working-dir and native session executionCwd", () => {
 		const root = h.tempDir;
 		mkdirSync(join(root, "sub"), { recursive: true });
 		const sub = realpathSync(join(root, "sub"));
+		const midConvoModel = h.getModel("mid-convo-system-model");
+		if (!midConvoModel) {
+			throw new Error("Expected mid-convo-system-model");
+		}
 		await h.session.setModel({
-			...h.getModel("mid-convo-system-model")!,
+			...midConvoModel,
 			compat: { supportsMidConvoSystemMessages: true },
 		});
 
@@ -713,20 +742,28 @@ describe("builtin:change-working-dir and native session executionCwd", () => {
 		]);
 		await h.session.prompt("check system update");
 
-		const systemModeMessages = capturedContexts.at(-1)!.messages;
-		expect(directoryUpdates(capturedContexts.at(-1)!)).toEqual([
+		const systemModeContext = capturedContexts.at(-1);
+		if (!systemModeContext) {
+			throw new Error("Expected captured context for system update");
+		}
+		const systemModeMessages = systemModeContext.messages;
+		expect(directoryUpdates(systemModeContext)).toEqual([
 			`Updated system prompt section "cwd":\n\n<cwd>\n${sub}\n</cwd>`,
 		]);
 		expect(getCurrentSystemPrompt(systemModeMessages)).toContain(`<cwd>\n${sub}\n</cwd>`);
 		expect(systemModeMessages[0]?.role).toBe("system");
 		expect(systemModeMessages[0]).toEqual(capturedContexts[0]?.messages[0]);
-		if (systemModeMessages[0]?.role === "system") {
-			expect(systemModeMessages[0].sections?.cwd).toBe(`<cwd>\n${root}\n</cwd>`);
-		}
+		expect(systemModeMessages[0]?.role === "system" ? systemModeMessages[0].sections?.cwd : undefined).toBe(
+			`<cwd>\n${root}\n</cwd>`,
+		);
 
 		// Switch to a model without mid-conversation system message support: snapshot renders as user-role context,
 		// keeping the leading system prompt pinned to the initial session directory.
-		await h.session.setModel(h.getModel("collapse-system-model")!);
+		const collapseModel = h.getModel("collapse-system-model");
+		if (!collapseModel) {
+			throw new Error("Expected collapse-system-model");
+		}
+		await h.session.setModel(collapseModel);
 		h.setResponses([
 			(context) => {
 				capturedContexts.push(context);
@@ -735,7 +772,11 @@ describe("builtin:change-working-dir and native session executionCwd", () => {
 		]);
 		await h.session.prompt("continue");
 
-		const userModeMessages = capturedContexts.at(-1)!.messages;
+		const userModeContext = capturedContexts.at(-1);
+		if (!userModeContext) {
+			throw new Error("Expected captured context for collapsed system model");
+		}
+		const userModeMessages = userModeContext.messages;
 		expect(getCurrentSystemPrompt(userModeMessages)).toContain(`<cwd>\n${root}\n</cwd>`);
 		expect(
 			userModeMessages.some((msg) => msg.role === "user" && getMessageText(msg).includes(`<cwd>\n${sub}\n</cwd>`)),
@@ -800,8 +841,11 @@ describe("builtin:change-working-dir and native session executionCwd", () => {
 		const readResults = h.session.messages.filter(
 			(msg): msg is ToolResultMessage => msg.role === "toolResult" && msg.toolName === "read",
 		);
-		const gatedRead = readResults.at(-2)!;
-		const nextTurnRead = readResults.at(-1)!;
+		const gatedRead = readResults.at(-2);
+		const nextTurnRead = readResults.at(-1);
+		if (!gatedRead || !nextTurnRead) {
+			throw new Error("Expected gated and next-turn read results");
+		}
 		expect(gatedRead.isError).toBe(true);
 		expect(getMessageText(gatedRead)).toContain("Skipped because change_dir failed earlier in this tool batch.");
 		expect(nextTurnRead.isError).toBe(false);
@@ -882,13 +926,13 @@ describe("builtin:change-working-dir and native session executionCwd", () => {
 	});
 
 	it("emits pi-change-working-dir:execution-cwd-changed on /cwd, change_dir, set-execution-cwd, and branch restore without no-op duplicates", async () => {
-		const events: Array<{ sessionManager: SessionManager; cwd: string }> = [];
+		const events: unknown[] = [];
 		const h = await createHarness({
 			extensionFactories: [
 				createChangeWorkingDirExtension(),
 				(pi) => {
 					pi.events.on("pi-change-working-dir:execution-cwd-changed", (value) => {
-						events.push(value as { sessionManager: SessionManager; cwd: string });
+						events.push(value);
 					});
 				},
 			],
@@ -924,7 +968,10 @@ describe("builtin:change-working-dir and native session executionCwd", () => {
 			fauxAssistantMessage("In dir-a"),
 		]);
 		await h.session.prompt("Switch to dir-a");
-		const leafA = h.sessionManager.getLeafId()!;
+		const leafA = h.sessionManager.getLeafId();
+		if (leafA === null) {
+			throw new Error("Expected leaf id after switching to dir-a");
+		}
 		expect(events).toEqual([{ sessionManager: h.sessionManager, cwd: dirA }]);
 
 		const eventBus = h.session.resourceLoader.getEventBus?.();
@@ -979,7 +1026,7 @@ describe("builtin:change-working-dir and native session executionCwd", () => {
 		const agentDir = join(root, "agent");
 		mkdirSync(join(root, subDirName), { recursive: true });
 		const subDir = realpathSync(join(root, subDirName));
-		const events: Array<{ sessionManager: unknown; cwd: unknown }> = [];
+		const events: unknown[] = [];
 		const startCwds: Array<string | undefined> = [];
 		const settingsManager = SettingsManager.inMemory();
 		const resourceLoader = new DefaultResourceLoader({
@@ -993,7 +1040,7 @@ describe("builtin:change-working-dir and native session executionCwd", () => {
 						startCwds.push(ctx.executionCwd);
 					});
 					pi.events.on("pi-change-working-dir:execution-cwd-changed", (payload) => {
-						events.push(payload as { sessionManager: unknown; cwd: unknown });
+						events.push(payload);
 					});
 				},
 			],
@@ -1037,7 +1084,7 @@ describe("builtin:change-working-dir and native session executionCwd", () => {
 			expect(session.executionCwd).toBe(subDir);
 			expect(events).toEqual([]);
 		} finally {
-			session.dispose();
+			await session.dispose();
 		}
 	});
 
@@ -1055,7 +1102,7 @@ describe("builtin:change-working-dir and native session executionCwd", () => {
 			expect(session.executionCwd).toBe(root);
 			expect(events).toEqual([{ sessionManager, cwd: root }]);
 		} finally {
-			session.dispose();
+			await session.dispose();
 		}
 	});
 });

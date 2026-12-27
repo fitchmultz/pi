@@ -13,8 +13,10 @@ describe("AgentSession system prompt host section", () => {
 			const systemMessages = harness.session.messages.filter((message) => message.role === "system");
 			expect(systemMessages).toHaveLength(1);
 
-			const head = systemMessages[0];
-			if (head?.role !== "system") throw new Error("expected leading system message");
+			const head = systemMessages.at(0);
+			if (head === undefined) {
+				throw new Error("expected leading system message");
+			}
 			const keys = Object.keys(head.sections ?? {});
 			expect(keys.indexOf("host")).toBe(keys.indexOf("cwd") + 1);
 			expect(head.sections?.cwd).toBe(`<cwd>\n${harness.tempDir.replace(/\\/g, "/")}\n</cwd>`);

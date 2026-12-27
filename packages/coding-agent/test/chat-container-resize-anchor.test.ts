@@ -22,7 +22,9 @@ class TruncatedCard implements Component {
 		return [truncateToWidth(this.content, width, "...")];
 	}
 
-	invalidate(): void {}
+	invalidate(): void {
+		// Stateless test component; nothing to invalidate.
+	}
 }
 
 class RecordingTerminal extends VirtualTerminal {

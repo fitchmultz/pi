@@ -8,11 +8,13 @@ export type ThemeTokenDescriptors = Readonly<Record<string, ThemeTokenDescriptor
 
 function defineThemeTokens<const T extends ThemeTokenDescriptors>(tokens: T): T {
 	for (const [name, descriptor] of Object.entries(tokens)) {
-		if (descriptor.fallback === undefined) continue;
-		const fallback = tokens[descriptor.fallback];
-		if (fallback === undefined) {
+		if (descriptor.fallback === undefined) {
+			continue;
+		}
+		if (!Object.hasOwn(tokens, descriptor.fallback)) {
 			throw new Error(`Theme token ${name} has unknown fallback ${descriptor.fallback}`);
 		}
+		const fallback = tokens[descriptor.fallback];
 		if (fallback.slot !== descriptor.slot) {
 			throw new Error(`Theme token ${name} has fallback ${descriptor.fallback} in a different color slot`);
 		}
@@ -119,3 +121,80 @@ export type ThemeColorValues<Value> = {
 };
 
 export type ResolvedThemeColorValues<Value> = Record<ThemeToken, Value>;
+
+export function isThemeToken(key: string): key is ThemeToken {
+	return Object.hasOwn(THEME_TOKENS, key);
+}
+
+export function isThemeColor(token: ThemeToken): token is ThemeColor {
+	return THEME_TOKENS[token].slot === "foreground";
+}
+
+export function isThemeBg(token: ThemeToken): token is ThemeBg {
+	return THEME_TOKENS[token].slot === "background";
+}
+
+export const THEME_TOKEN_NAMES: readonly ThemeToken[] = Object.keys(THEME_TOKENS).filter(isThemeToken);
+export const THEME_COLOR_NAMES: readonly ThemeColor[] = THEME_TOKEN_NAMES.filter(isThemeColor);
+export const THEME_BG_NAMES: readonly ThemeBg[] = THEME_TOKEN_NAMES.filter(isThemeBg);
+
+export function asThemeToken(token: string): ThemeToken | undefined {
+	return isThemeToken(token) ? token : undefined;
+}
+
+export function asThemeColor(token: string): ThemeColor | undefined {
+	return isThemeToken(token) && isThemeColor(token) ? token : undefined;
+}
+
+export function asThemeBg(token: string): ThemeBg | undefined {
+	return isThemeToken(token) && isThemeBg(token) ? token : undefined;
+}
+
+function hasAllKeys<Key extends string, Value>(
+	keys: readonly Key[],
+	record: Partial<Record<Key, Value>>,
+): record is Record<Key, Value> {
+	return keys.every((key) => Object.hasOwn(record, key));
+}
+
+function buildRecord<Key extends string, Value>(keys: readonly Key[], build: (key: Key) => Value): Record<Key, Value> {
+	const record: Partial<Record<Key, Value>> = {};
+	for (const key of keys) {
+		Object.defineProperty(record, key, { value: build(key), enumerable: true, writable: true, configurable: true });
+	}
+	if (!hasAllKeys(keys, record)) {
+		throw new Error("Incomplete theme token record");
+	}
+	return record;
+}
+
+export function createThemeColorRecord<Value>(build: (token: ThemeColor) => Value): Record<ThemeColor, Value> {
+	return buildRecord(THEME_COLOR_NAMES, build);
+}
+
+export function createThemeBgRecord<Value>(build: (token: ThemeBg) => Value): Record<ThemeBg, Value> {
+	return buildRecord(THEME_BG_NAMES, build);
+}
+
+export function createThemeTokenRecord<Value>(build: (token: ThemeToken) => Value): ResolvedThemeColorValues<Value> {
+	return buildRecord(THEME_TOKEN_NAMES, build);
+}
+
+export const COLOR_VALUE_MIN = 0;
+export const COLOR_VALUE_MAX = 255;
+
+export function isInvalidThemeName(json: unknown): json is { name: string } {
+	return (
+		typeof json === "object" &&
+		json !== null &&
+		"name" in json &&
+		typeof json.name === "string" &&
+		json.name.includes("/")
+	);
+}
+
+export function invalidThemeNameError(name: string): Error {
+	return new Error(
+		`Invalid theme name "${name}": theme names cannot contain "/" because it is reserved for automatic light/dark theme settings.`,
+	);
+}

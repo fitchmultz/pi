@@ -10,7 +10,99 @@ import { getPublicWorkspacePackages } from "./release-packages.mjs";
 
 const repo = fileURLToPath(new URL("../", import.meta.url));
 
-test("workspace root and subpath imports compile through a case-aliased checkout", async (t) => {
+/**
+ * @typedef {{ directory: string; name: string; version: string }} WorkspacePackage
+ * @typedef {{ phase: string; name: string; cwd: string; pwd: string; args: string[] }} BuildEvent
+ * @typedef {Record<string, unknown> & { name: string; dependencies?: Record<string, string>; scripts?: Record<string, string> }} PackageManifest
+ */
+
+/**
+ * @param {unknown} value
+ * @returns {value is Record<string, unknown>}
+ */
+function isRecord(value) {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * @param {unknown} value
+ * @returns {WorkspacePackage[]}
+ */
+function readWorkspacePackages(value) {
+	assert.ok(Array.isArray(value));
+	return value.map((entry) => {
+		assert.ok(isRecord(entry));
+		assert.ok(typeof entry.directory === "string" && typeof entry.name === "string" && typeof entry.version === "string");
+		return { directory: entry.directory, name: entry.name, version: entry.version };
+	});
+}
+
+/**
+ * @param {string} text
+ * @returns {PackageManifest}
+ */
+function parseManifest(text) {
+	/** @type {unknown} */
+	const parsed = JSON.parse(text);
+	assert.ok(isRecord(parsed) && typeof parsed.name === "string");
+	/** @type {Record<string, string> | undefined} */
+	let dependencies;
+	if (parsed.dependencies !== undefined) {
+		assert.ok(isRecord(parsed.dependencies));
+		dependencies = {};
+		for (const [key, version] of Object.entries(parsed.dependencies)) {
+			assert.ok(typeof version === "string");
+			dependencies[key] = version;
+		}
+	}
+	return dependencies === undefined
+		? { ...parsed, name: parsed.name }
+		: { ...parsed, name: parsed.name, dependencies };
+}
+
+/**
+ * @param {string} text
+ * @returns {BuildEvent[]}
+ */
+function parseBuildEvents(text) {
+	return text.trim().split("\n").map((line) => {
+		/** @type {unknown} */
+		const parsed = JSON.parse(line);
+		assert.ok(isRecord(parsed));
+		assert.ok(
+			typeof parsed.phase === "string" &&
+				typeof parsed.name === "string" &&
+				typeof parsed.cwd === "string" &&
+				typeof parsed.pwd === "string" &&
+				Array.isArray(parsed.args) &&
+				parsed.args.every((arg) => typeof arg === "string"),
+		);
+		return { phase: parsed.phase, name: parsed.name, cwd: parsed.cwd, pwd: parsed.pwd, args: parsed.args };
+	});
+}
+
+/**
+ * @param {string} text
+ * @returns {{ active: number; peak: number }}
+ */
+function parsePeakMetrics(text) {
+	/** @type {unknown} */
+	const parsed = JSON.parse(text);
+	assert.ok(isRecord(parsed) && typeof parsed.active === "number" && typeof parsed.peak === "number");
+	return { active: parsed.active, peak: parsed.peak };
+}
+
+/**
+ * @param {string} text
+ * @param {string} other
+ */
+function compareText(text, other) {
+	if (text < other) {return -1;}
+	if (text > other) {return 1;}
+	return 0;
+}
+
+await test("workspace root and subpath imports compile through a case-aliased checkout", async (t) => {
 	const temporary = await mkdtemp(join(tmpdir(), "pi-workspace-build-"));
 	t.after(() => rm(temporary, { recursive: true, force: true }));
 	const root = join(realpathSync.native(temporary), "mixed");
@@ -61,6 +153,7 @@ export const identity = (delta: Delta): SubpathDelta => delta;
 	assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
 });
 
+/** @param {import("node:test").TestContext} t */
 async function createBuildFixture(t) {
 	const temporary = await mkdtemp(join(tmpdir(), "pi-build-scheduler-"));
 	t.after(() => rm(temporary, { recursive: true, force: true }));
@@ -69,17 +162,20 @@ async function createBuildFixture(t) {
 	for (const script of ["build.mjs", "run-script.mjs"]) {
 		await writeFile(join(root, "scripts", script), await readFile(join(repo, "scripts", script), "utf8"));
 	}
-	const packages = getPublicWorkspacePackages(join(repo, "packages"));
+	const packages = readWorkspacePackages(getPublicWorkspacePackages(join(repo, "packages")));
+	/** @type {Record<string, string>} */
 	const directories = {};
 	for (const pkg of packages) {
 		const name = basename(pkg.directory);
 		directories[pkg.name] = name;
 		await mkdir(join(root, "packages", name), { recursive: true });
-		const manifest = JSON.parse(await readFile(join(pkg.directory, "package.json"), "utf8"));
-		manifest.scripts = {
-			build: "node ../../scripts/run-script.mjs compile",
-			compile: "node ../../record.cjs build",
-			"build:offline": "node ../../record.cjs build:offline",
+		const manifest = {
+			...parseManifest(await readFile(join(pkg.directory, "package.json"), "utf8")),
+			scripts: {
+				build: "node ../../scripts/run-script.mjs compile",
+				compile: "node ../../record.cjs build",
+				"build:offline": "node ../../record.cjs build:offline",
+			},
 		};
 		await writeFile(join(root, "packages", name, "package.json"), JSON.stringify(manifest));
 	}
@@ -116,8 +212,10 @@ else finish();
 	} };
 }
 
-test("builds every runtime package after its dependencies with bounded overlap, native PWD and AI model-data mode", async (t) => {
-	for (const [platform, cores, expectedPeak, offline] of [["android", 16, 2, false], ["linux", 6, 3, true], ["darwin", 8, 4, true]]) {
+await test("builds every runtime package after its dependencies with bounded overlap, native PWD and AI model-data mode", async (t) => {
+	/** @type {readonly (readonly [string, number, number, boolean])[]} */
+	const matrix = [["android", 16, 2, false], ["linux", 6, 3, true], ["darwin", 8, 4, true]];
+	for (const [platform, cores, expectedPeak, offline] of matrix) {
 		const fixture = await createBuildFixture(t);
 		// Observe the scheduler's own children. Their nested compiler scripts can start far apart on a busy runner.
 		const observer = join(fixture.root, "observe.cjs");
@@ -138,38 +236,41 @@ process.once("exit", () => require("node:fs").writeFileSync(1, JSON.stringify({ 
 			cwd: fixture.root, env: fixture.env, encoding: "utf8",
 		});
 		assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
-		const events = (await readFile(fixture.events, "utf8")).trim().split("\n").map((line) => JSON.parse(line));
+		const events = parseBuildEvents(await readFile(fixture.events, "utf8"));
 		const starts = events.filter((event) => event.phase === "start");
-		assert.deepEqual(starts.map((event) => event.name).sort(), fixture.packages.map((pkg) => basename(pkg.directory)).sort());
+		assert.deepEqual(starts.map((event) => event.name).sort(compareText), fixture.packages.map((pkg) => basename(pkg.directory)).sort(compareText));
 		for (const event of events) {
 			assert.equal(event.pwd, event.cwd);
 			assert.deepEqual(event.args, [event.name === "ai" && offline ? "build:offline" : "build"]);
 		}
-		const { active, peak } = JSON.parse(result.stdout);
+		const { active, peak } = parsePeakMetrics(result.stdout);
 		assert.equal(active, 0, "all owned builds must finish");
 		// Four packages have no dependencies, so all four can start on larger hosts.
 		assert.equal(peak, expectedPeak, `${platform} with ${cores} CPUs`);
 	}
 });
 
-test("returns the failed build status after draining owned children without starting dependents", async (t) => {
+await test("returns the failed build status after draining owned children without starting dependents", async (t) => {
 	const fixture = await createBuildFixture(t);
 	const result = spawnSync(process.execPath, [join(fixture.root, "scripts/build.mjs"), "--offline"], {
 		cwd: fixture.root, env: { ...fixture.env, FAIL_PACKAGE: "chord" }, encoding: "utf8",
 	});
 	assert.equal(result.status, 17, `${result.stdout}${result.stderr}`);
-	const events = (await readFile(fixture.events, "utf8")).trim().split("\n").map((line) => JSON.parse(line));
+	const events = parseBuildEvents(await readFile(fixture.events, "utf8"));
 	const started = events.filter((event) => event.phase === "start").map((event) => event.name);
 	assert.ok(started.includes("chord"));
 	assert.ok(started.includes("ai"));
-	const manifests = new Map(fixture.packages.map((pkg) => [basename(pkg.directory), JSON.parse(readFileSync(join(pkg.directory, "package.json"), "utf8"))]));
+	const manifests = new Map(fixture.packages.map((pkg) => [basename(pkg.directory), parseManifest(readFileSync(join(pkg.directory, "package.json"), "utf8"))]));
 	const dependents = new Set(["chord"]);
 	for (let changed = true; changed; ) {
 		changed = false;
 		for (const [name, manifest] of manifests) {
-			if (dependents.has(name)) continue;
+			if (dependents.has(name)) {continue;}
 			const dependencies = Object.keys(manifest.dependencies ?? {});
-			if ([...dependents].some((dependent) => dependencies.includes(manifests.get(dependent).name))) {
+			if ([...dependents].some((dependent) => {
+				const dependentManifest = manifests.get(dependent);
+				return dependentManifest !== undefined && dependencies.includes(dependentManifest.name);
+			})) {
 				dependents.add(name);
 				changed = true;
 			}
@@ -180,14 +281,14 @@ test("returns the failed build status after draining owned children without star
 	assert.ok(events.some((event) => event.name === "ai" && event.phase === "finish"), "the remaining child must finish before the root returns");
 });
 
-test("builds only selected packages and their transitive local dependencies when package arguments are provided", async (t) => {
+await test("builds only selected packages and their transitive local dependencies when package arguments are provided", async (t) => {
 	const fixture = await createBuildFixture(t);
 	const result = spawnSync(process.execPath, [join(fixture.root, "scripts/build.mjs"), "chord"], {
 		cwd: fixture.root, env: fixture.env, encoding: "utf8",
 	});
 	assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
-	const events = (await readFile(fixture.events, "utf8")).trim().split("\n").map((line) => JSON.parse(line));
-	const started = events.filter((event) => event.phase === "start").map((event) => event.name).sort();
+	const events = parseBuildEvents(await readFile(fixture.events, "utf8"));
+	const started = events.filter((event) => event.phase === "start").map((event) => event.name).sort(compareText);
 	assert.deepEqual(started, ["chord", "schema", "telemetry"]);
 
 	const bad = spawnSync(process.execPath, [join(fixture.root, "scripts/build.mjs"), "nonexistent-pkg"], {
@@ -197,7 +298,7 @@ test("builds only selected packages and their transitive local dependencies when
 	assert.match(bad.stderr, /Unknown package: nonexistent-pkg/);
 });
 
-test("incremental compilation reuses intact outputs, repairs partial cleans and still reports type errors", async (t) => {
+await test("incremental compilation reuses intact outputs, repairs partial cleans and still reports type errors", async (t) => {
 	const root = await mkdtemp(join(tmpdir(), "pi-incremental-"));
 	t.after(() => rm(root, { recursive: true, force: true }));
 	const cwd = join(root, "packages", "fixture");
@@ -211,7 +312,7 @@ test("incremental compilation reuses intact outputs, repairs partial cleans and 
 	const declaration = join(cwd, "dist/index.d.ts");
 	function compile() {
 		return spawnSync(process.execPath, [join(repo, "scripts/compile.mjs")], {
-			cwd, encoding: "utf8", env: { ...process.env, PATH: `${join(repo, "node_modules/.bin")}${delimiter}${process.env.PATH}` },
+			cwd, encoding: "utf8", env: { ...process.env, PATH: `${join(repo, "node_modules/.bin")}${delimiter}${process.env.PATH ?? ""}` },
 		});
 	}
 	function build() {

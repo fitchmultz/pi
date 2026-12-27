@@ -12,10 +12,12 @@ export function isGeminiHeliumModelId(modelId: string): boolean {
 export function getGeminiVersion(modelId: string): { major: number; minor: number } | undefined {
 	const match = modelId.match(/gemini(?:-live)?-(\d+)(?:\.(\d+))?/i);
 	// Google normalizes the Gemini 4 Helium alias to an unnumbered ID on both chat APIs.
-	if (!match) return isGeminiHeliumModelId(modelId) ? { major: 4, minor: 0 } : undefined;
+	if (!match) {
+		return isGeminiHeliumModelId(modelId) ? { major: 4, minor: 0 } : undefined;
+	}
 	return {
 		major: Number.parseInt(match[1], 10),
-		minor: match[2] ? Number.parseInt(match[2], 10) : 0,
+		minor: Number.parseInt(match.at(2) ?? "0", 10),
 	};
 }
 

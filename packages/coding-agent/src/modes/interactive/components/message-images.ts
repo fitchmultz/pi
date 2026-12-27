@@ -39,11 +39,15 @@ function hasSupportedImageExtension(candidate: string): boolean {
 
 function normalizeCandidatePath(raw: string): string | null {
 	let candidate = raw.trim();
-	if (!candidate || candidate.includes("\n") || candidate.includes("\r")) return null;
+	if (/[\n\r]/.test(candidate)) {
+		return null;
+	}
 	if (candidate.startsWith("<") && candidate.endsWith(">")) {
 		candidate = candidate.slice(1, -1).trim();
 	}
-	if (!candidate || REMOTE_SCHEME_RE.test(candidate)) return null;
+	if (candidate === "" || REMOTE_SCHEME_RE.test(candidate)) {
+		return null;
+	}
 	if (/^file:\/\//i.test(candidate)) {
 		try {
 			candidate = fileURLToPath(candidate);
@@ -53,7 +57,9 @@ function normalizeCandidatePath(raw: string): string | null {
 	}
 	// Strip query/fragment suffixes (e.g. Markdown links like `shot.png?v=1`)
 	const cleanForExt = candidate.replace(/[?#].*$/, "");
-	if (!hasSupportedImageExtension(cleanForExt)) return null;
+	if (!hasSupportedImageExtension(cleanForExt)) {
+		return null;
+	}
 	return cleanForExt;
 }
 
@@ -72,59 +78,78 @@ const ROOTED_PREFIX_RE = /^@?(?:~\/|\.\.?\/|\/)/;
 const EMBEDDED_ROOTED_IMAGE_PATH_RE =
 	/(?<=[\s([{:;,=])(@?(?:~\/|\.\.?\/|\/)(?:(?:\\ |\([^()/"\n]+\)|[^\s"<>()[\]`,;:])+(?<!\.(?:png|jpe?g|gif|webp|bmp))(?:\s+(?!@?(?:~\/|\.\.?\/|\/))))*(?:\\ |\([^()/"\n]+\)|[^\s"<>()[\]`,;:])+?\.(?:png|jpe?g|gif|webp|bmp))(?=$|[\s)\]}.,;:!?'>])/gi;
 
+function addQuotedPaths(quoted: string, add: (path: string) => void): void {
+	if (ROOTED_PREFIX_RE.test(quoted)) {
+		add(quoted);
+		return;
+	}
+	// For non-rooted quoted text (e.g. "check /tmp/shot.png"), prefer any embedded rooted paths
+	// instead of extracting bare relative suffixes from spaced filenames.
+	EMBEDDED_ROOTED_IMAGE_PATH_RE.lastIndex = 0;
+	let foundEmbedded = false;
+	let inner = EMBEDDED_ROOTED_IMAGE_PATH_RE.exec(quoted);
+	while (inner !== null) {
+		foundEmbedded = true;
+		add(inner[1].replace(/\\ /g, " "));
+		inner = EMBEDDED_ROOTED_IMAGE_PATH_RE.exec(quoted);
+	}
+	if (!foundEmbedded) {
+		add(quoted);
+	}
+}
+
+function addImageToken(match: RegExpExecArray, add: (path: string) => void): void {
+	// Unmatched capture groups are undefined, including every path group for remote URLs and fenced code.
+	const direct = match.at(2) ?? match.at(3) ?? match.at(4) ?? match.at(5);
+	if (direct !== undefined) {
+		add(direct);
+		return;
+	}
+	const quoted = match.at(6) ?? match.at(7);
+	if (quoted !== undefined) {
+		addQuotedPaths(quoted.replace(/\\ /g, " "), add);
+		return;
+	}
+	const bare = match.at(8) ?? match.at(9);
+	if (bare !== undefined) {
+		add(bare.replace(/\\ /g, " "));
+	}
+}
+
 /**
  * Extract deduplicated local image file paths referenced in user or assistant message text.
  * Ignores fenced code blocks and remote URLs (`http://`, `https://`, `data:`).
  */
 export function extractLocalImagePaths(text: string): string[] {
-	if (!text) return [];
-	const paths: string[] = [];
 	const seen = new Set<string>();
-	const add = (raw: string | undefined): void => {
-		if (!raw) return;
-		const normalized = normalizeCandidatePath(raw);
-		if (!normalized || seen.has(normalized)) return;
-		seen.add(normalized);
-		paths.push(normalized);
+	const add = (raw: string) => {
+		const path = normalizeCandidatePath(raw);
+		if (path !== null) {
+			seen.add(path);
+		}
 	};
-
 	IMAGE_TOKEN_RE.lastIndex = 0;
 	let match = IMAGE_TOKEN_RE.exec(text);
 	while (match !== null) {
-		if (match[1]) {
-			// Fenced code block — skip
-		} else if (match[2] || match[3]) {
-			add(match[2] ?? match[3]);
-		} else if (match[4]) {
-			add(match[4]);
-		} else if (match[5]) {
-			add(match[5]);
-		} else if (match[6] || match[7]) {
-			const quoted = (match[6] ?? match[7])!.replace(/\\ /g, " ");
-			if (ROOTED_PREFIX_RE.test(quoted)) {
-				add(quoted);
-			} else {
-				// For non-rooted quoted text (e.g. "check /tmp/shot.png"), prefer any embedded rooted paths
-				// instead of extracting bare relative suffixes from spaced filenames.
-				EMBEDDED_ROOTED_IMAGE_PATH_RE.lastIndex = 0;
-				let foundEmbedded = false;
-				let inner = EMBEDDED_ROOTED_IMAGE_PATH_RE.exec(quoted);
-				while (inner !== null) {
-					foundEmbedded = true;
-					add(inner[1]?.replace(/\\ /g, " "));
-					inner = EMBEDDED_ROOTED_IMAGE_PATH_RE.exec(quoted);
-				}
-				if (!foundEmbedded) {
-					add(quoted);
-				}
-			}
-		} else if (match[8] || match[9]) {
-			add((match[8] ?? match[9])!.replace(/\\ /g, " "));
-		}
+		addImageToken(match, add);
 		match = IMAGE_TOKEN_RE.exec(text);
 	}
+	return [...seen];
+}
 
-	return paths;
+function pathCandidates(rawPath: string): string[] {
+	const candidates = [rawPath];
+	if (rawPath.includes("%")) {
+		try {
+			const decoded = decodeURIComponent(rawPath);
+			if (decoded !== rawPath) {
+				candidates.push(decoded);
+			}
+		} catch {
+			// Ignore malformed percent sequences and try literal path only.
+		}
+	}
+	return candidates;
 }
 
 /**
@@ -132,19 +157,12 @@ export function extractLocalImagePaths(text: string): string[] {
  * Returns `null` for missing, unreadable, empty, or non-image files.
  */
 export async function loadLocalImage(rawPath: string, cwd: string): Promise<LoadedLocalImage | null> {
-	const candidates = [rawPath];
-	if (rawPath.includes("%")) {
-		try {
-			const decoded = decodeURIComponent(rawPath);
-			if (decoded !== rawPath) candidates.push(decoded);
-		} catch {
-			// Ignore malformed percent sequences and try literal path only.
-		}
-	}
-	for (const candidate of candidates) {
+	for (const candidate of pathCandidates(rawPath)) {
 		try {
 			const lookup = await findExisting(readCandidates(candidate, cwd), localEntry);
-			if (lookup.kind === "failed" || lookup.kind === "missing") continue;
+			if (lookup.kind === "failed" || lookup.kind === "missing") {
+				continue;
+			}
 			const resolved = lookup.candidate.absolutePath;
 			const fileStat = await stat(resolved);
 			if (!fileStat.isFile() || fileStat.size <= 0) {
@@ -152,7 +170,9 @@ export async function loadLocalImage(rawPath: string, cwd: string): Promise<Load
 			}
 
 			const mimeType = await detectSupportedImageMimeTypeFromFile(resolved);
-			if (!mimeType) continue;
+			if (mimeType === null || mimeType === "") {
+				continue;
+			}
 
 			const bytes = await readFile(resolved);
 			return {
@@ -167,16 +187,27 @@ export async function loadLocalImage(rawPath: string, cwd: string): Promise<Load
 	return null;
 }
 
+interface ImageSource {
+	data: string;
+	mimeType: string;
+	widthCells: number;
+	filename?: string;
+}
+
+function imageSourceKey(item: ImageSource): string {
+	return `${item.data}\0${item.mimeType}\0${item.widthCells}\0${item.filename ?? ""}`;
+}
+
 /**
  * Renders attached and local-path images inline inside user and assistant message components.
  */
 export class MessageImagesContainer extends Container {
-	private cwd?: string;
+	private readonly cwd?: string;
 	private showImages: boolean;
 	private imageWidthCells: number;
-	private onImageLoaded?: () => void;
-	private fallbackColor: (text: string) => string;
-	private deferFileLoad: boolean | (() => boolean);
+	private readonly onImageLoaded?: () => void;
+	private readonly fallbackColor: (text: string) => string;
+	private readonly deferFileLoad: boolean | (() => boolean);
 
 	private lastText = "";
 	private lastAttached: readonly ImageContent[] = [];
@@ -186,7 +217,7 @@ export class MessageImagesContainer extends Container {
 	private cachedCandidatePaths: string[] = [];
 	private lastLoadedPathsKey?: string;
 	private loadedFileImages: LoadedLocalImage[] = [];
-	private imageSources: Array<{ data: string; mimeType: string; widthCells: number; filename?: string }> = [];
+	private imageSources: ImageSource[] = [];
 	private imageComponents: Image[] = [];
 	private loadGeneration = 0;
 	/** Set once the viewport walk has activated this container. */
@@ -209,20 +240,27 @@ export class MessageImagesContainer extends Container {
 	activateInViewport(options: ViewportActivationOptions): Promise<void> | undefined {
 		// Only load local files when actually visible — never from the preload buffer,
 		// because loading inserts rows and would shift scroll position.
-		if (!options.visible) return undefined;
-		if (this.activatedInViewport) return this.activeLoadPromise;
+		if (!options.visible) {
+			return undefined;
+		}
+		if (this.activatedInViewport) {
+			return this.activeLoadPromise;
+		}
 		return this.flushPendingFileLoad();
 	}
 
 	/** Load pending local files and wait for the current load to finish. */
 	flushPendingFileLoad(): Promise<void> | undefined {
+		this.activatePendingLoad();
+		return this.activeLoadPromise;
+	}
+	private activatePendingLoad(): void {
 		this.activatedInViewport = true;
 		const pending = this.pendingFileLoad;
 		if (pending) {
 			this.pendingFileLoad = undefined;
 			this.startFileLoad(pending);
 		}
-		return this.activeLoadPromise;
 	}
 
 	private shouldDeferFileLoad(): boolean {
@@ -234,14 +272,12 @@ export class MessageImagesContainer extends Container {
 	}
 
 	setShowImages(show: boolean): void {
-		if (this.showImages === show) return;
+		if (this.showImages === show) {
+			return;
+		}
 		this.showImages = show;
 		if (!show) {
-			this.loadGeneration += 1;
-			this.pendingFileLoad = undefined;
-			this.activeLoadPromise = undefined;
-			this.lastLoadedPathsKey = undefined;
-			this.loadedFileImages = [];
+			this.resetFileLoads();
 			this.clearImages();
 			this.invalidate();
 			return;
@@ -250,14 +286,18 @@ export class MessageImagesContainer extends Container {
 	}
 
 	setImageWidthCells(widthCells: number): void {
-		if (this.imageWidthCells === widthCells) return;
+		if (this.imageWidthCells === widthCells) {
+			return;
+		}
 		this.imageWidthCells = widthCells;
 		this.rebuildChildren();
 	}
 
 	private syncImageProtocol(): void {
 		const protocol = getCapabilities().images;
-		if (this.lastImageProtocol === undefined || this.lastImageProtocol === protocol) return;
+		if (this.lastImageProtocol === undefined || this.lastImageProtocol === protocol) {
+			return;
+		}
 		const previous = this.lastImageProtocol;
 		this.lastImageProtocol = protocol;
 		if ((previous === null) !== (protocol === null)) {
@@ -280,6 +320,14 @@ export class MessageImagesContainer extends Container {
 		return super.render(width);
 	}
 
+	private resetFileLoads(): void {
+		this.loadGeneration += 1;
+		this.pendingFileLoad = undefined;
+		this.activeLoadPromise = undefined;
+		this.lastLoadedPathsKey = undefined;
+		this.loadedFileImages = [];
+	}
+
 	sync(text: string, attachedImages: readonly ImageContent[], allowFileLoad: boolean): void {
 		this.lastText = text;
 		this.lastAttached = attachedImages;
@@ -287,25 +335,17 @@ export class MessageImagesContainer extends Container {
 		this.lastImageProtocol = getCapabilities().images;
 
 		if (!this.showImages) {
-			this.loadGeneration += 1;
-			this.pendingFileLoad = undefined;
-			this.activeLoadPromise = undefined;
-			this.lastLoadedPathsKey = undefined;
-			this.loadedFileImages = [];
+			this.resetFileLoads();
 			this.clearImages();
 			return;
 		}
 
 		const hasImageProtocol = getCapabilities().images !== null;
 		if (!hasImageProtocol) {
-			this.loadGeneration += 1;
-			this.pendingFileLoad = undefined;
-			this.activeLoadPromise = undefined;
-			this.lastLoadedPathsKey = undefined;
-			this.loadedFileImages = [];
+			this.resetFileLoads();
 			// Keep plain text messages clean when the terminal has no inline image protocol;
 			// still show fallbacks for attached image blocks when there is no text.
-			if (attachedImages.length > 0 && !text.trim()) {
+			if (attachedImages.length > 0 && text.trim() === "") {
 				this.rebuildChildren();
 			} else {
 				this.clearImages();
@@ -315,8 +355,12 @@ export class MessageImagesContainer extends Container {
 
 		this.rebuildChildren();
 
-		if (!allowFileLoad || !this.cwd) return;
-		const hasAttached = attachedImages.length > 0;
+		if (allowFileLoad && this.cwd !== undefined && this.cwd !== "") {
+			this.syncFiles(this.cwd, this.extractPaths(text, attachedImages.length > 0));
+		}
+	}
+
+	private extractPaths(text: string, hasAttached: boolean): string[] {
 		let candidatePaths = this.cachedCandidatePaths;
 		if (
 			!this.lastExtractSource ||
@@ -331,9 +375,15 @@ export class MessageImagesContainer extends Container {
 			this.lastExtractSource = { text, hasAttached };
 			this.cachedCandidatePaths = candidatePaths;
 		}
-		const pathsKey = `${this.cwd}\0${candidatePaths.join("\0")}`;
+		return candidatePaths;
+	}
+
+	private syncFiles(cwd: string, candidatePaths: string[]): void {
+		const pathsKey = `${cwd}\0${candidatePaths.join("\0")}`;
 		if (pathsKey === this.lastLoadedPathsKey) {
-			if (!this.shouldDeferFileLoad() && this.pendingFileLoad) void this.flushPendingFileLoad();
+			if (!this.shouldDeferFileLoad() && this.pendingFileLoad) {
+				this.activatePendingLoad();
+			}
 			return;
 		}
 		this.lastLoadedPathsKey = pathsKey;
@@ -359,62 +409,74 @@ export class MessageImagesContainer extends Container {
 
 	private startFileLoad(candidatePaths: string[]): void {
 		const cwd = this.cwd;
-		if (!cwd) return;
+		if (cwd === undefined || cwd === "") {
+			return;
+		}
 		const generation = ++this.loadGeneration;
-		const promise = Promise.all(candidatePaths.map((candidate) => loadLocalImage(candidate, cwd))).then((results) => {
-			if (generation !== this.loadGeneration || !this.showImages || getCapabilities().images === null) {
-				return;
-			}
-			const resolvedImages: LoadedLocalImage[] = [];
-			const seenFilenames = new Set<string>();
-			for (const loaded of results) {
-				if (!loaded || seenFilenames.has(loaded.filename)) continue;
-				seenFilenames.add(loaded.filename);
-				resolvedImages.push(loaded);
-			}
-			this.loadedFileImages = resolvedImages;
-			this.rebuildChildren();
-			this.invalidate();
-			this.onImageLoaded?.();
-		});
+		const promise = this.loadFiles(candidatePaths, cwd, generation);
 		this.activeLoadPromise = promise;
-		void promise.finally(() => {
-			if (this.activeLoadPromise === promise) this.activeLoadPromise = undefined;
-		});
+		const clear = (): void => {
+			if (this.activeLoadPromise === promise) {
+				this.activeLoadPromise = undefined;
+			}
+		};
+		void promise.then(clear, clear);
+	}
+
+	private async loadFiles(candidatePaths: string[], cwd: string, generation: number): Promise<void> {
+		const results = await Promise.all(candidatePaths.map((candidate) => loadLocalImage(candidate, cwd)));
+		if (generation !== this.loadGeneration || !this.showImages || getCapabilities().images === null) {
+			return;
+		}
+		const resolvedImages: LoadedLocalImage[] = [];
+		const seenFilenames = new Set<string>();
+		for (const loaded of results) {
+			if (!loaded || seenFilenames.has(loaded.filename)) {
+				continue;
+			}
+			seenFilenames.add(loaded.filename);
+			resolvedImages.push(loaded);
+		}
+		this.loadedFileImages = resolvedImages;
+		this.rebuildChildren();
+		this.invalidate();
+		this.onImageLoaded?.();
 	}
 
 	private clearImages(): void {
-		if (this.children.length === 0 && this.imageComponents.length === 0) return;
+		if (this.children.length === 0 && this.imageComponents.length === 0) {
+			return;
+		}
 		this.clear();
 		this.imageSources = [];
 		this.imageComponents = [];
 	}
 
+	private collectSources(): ImageSource[] {
+		const seenData = new Set<string>();
+		const nextSources: ImageSource[] = [];
+		const add = (data: string, mimeType: string, filename?: string) => {
+			if (data === "" || mimeType === "" || seenData.has(data)) {
+				return;
+			}
+			seenData.add(data);
+			nextSources.push({ data, mimeType, widthCells: this.imageWidthCells, filename });
+		};
+		for (const img of this.lastAttached) {
+			add(img.data, img.mimeType);
+		}
+		for (const img of this.loadedFileImages) {
+			add(img.data, img.mimeType, img.filename);
+		}
+		return nextSources;
+	}
 	private rebuildChildren(): void {
 		if (!this.showImages) {
 			this.clearImages();
 			return;
 		}
 
-		const seenData = new Set<string>();
-		const nextSources: Array<{ data: string; mimeType: string; widthCells: number; filename?: string }> = [];
-
-		for (const img of this.lastAttached) {
-			if (!img.data || !img.mimeType || seenData.has(img.data)) continue;
-			seenData.add(img.data);
-			nextSources.push({ data: img.data, mimeType: img.mimeType, widthCells: this.imageWidthCells });
-		}
-		for (const img of this.loadedFileImages) {
-			if (!img.data || !img.mimeType || seenData.has(img.data)) continue;
-			seenData.add(img.data);
-			nextSources.push({
-				data: img.data,
-				mimeType: img.mimeType,
-				widthCells: this.imageWidthCells,
-				filename: img.filename,
-			});
-		}
-
+		const nextSources = this.collectSources();
 		// Reuse existing Image instances when inputs are unchanged so Kitty image IDs and cached PNG/Sixel data stay stable.
 		if (
 			nextSources.length === this.imageSources.length &&
@@ -422,7 +484,6 @@ export class MessageImagesContainer extends Container {
 			nextSources.every((src, idx) => {
 				const prev = this.imageSources[idx];
 				return (
-					prev !== undefined &&
 					prev.data === src.data &&
 					prev.mimeType === src.mimeType &&
 					prev.widthCells === src.widthCells &&
@@ -437,14 +498,13 @@ export class MessageImagesContainer extends Container {
 		for (let i = 0; i < this.imageSources.length; i++) {
 			const prev = this.imageSources[i];
 			const comp = this.imageComponents[i];
-			if (!prev || !comp) continue;
-			reusableByKey.set(`${prev.data}\0${prev.mimeType}\0${prev.widthCells}\0${prev.filename ?? ""}`, comp);
+			reusableByKey.set(imageSourceKey(prev), comp);
 		}
 
 		this.clear();
 		const nextComponents: Image[] = [];
 		for (const item of nextSources) {
-			const key = `${item.data}\0${item.mimeType}\0${item.widthCells}\0${item.filename ?? ""}`;
+			const key = imageSourceKey(item);
 			const component =
 				reusableByKey.get(key) ??
 				new Image(

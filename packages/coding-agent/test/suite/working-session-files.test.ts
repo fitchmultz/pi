@@ -28,21 +28,36 @@ import {
 } from "../../src/core/working-session.ts";
 import { createHarness } from "./harness.ts";
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null;
+}
+
+function requireDefined<T>(value: T | undefined, label: string): T {
+	if (value === undefined) {
+		throw new Error(`expected ${label}`);
+	}
+	return value;
+}
+
 describe("Native working-session files", () => {
 	it("retains JSON keys, numeric values, Unicode and escaping across file chunks", async () => {
 		const h = await createHarness();
 		try {
-			const data: Record<string, unknown> = JSON.parse(
+			const parsedData: unknown = JSON.parse(
 				'{"__proto__":{"kept":true},"constructor":[false,null,1.25e100],"duplicate":2}',
 			);
+			if (!isRecord(parsedData)) {
+				throw new Error("expected parsed object");
+			}
+			const data = parsedData;
 			data["\uFEFF"] = ["\uFEFF", "before\uFEFFafter", "\uFEFFprefix", "suffix\uFEFF"];
 			data.text = `${"x".repeat(65535)}\uFEFF\u{10000}${"界\uFEFF\u{10000}".repeat(14000)}\ud800\\"\n\t\udfff`;
 			h.sessionManager.appendCustomEntry("opaque", data);
 			h.session.bindWorkingSessionHost({
 				kind: "host",
-				readiness: () => {},
+				readiness: () => undefined,
 				capture: () => ({ data, negativeZero: -0 }),
-				restore: () => {},
+				restore: () => undefined,
 			});
 			const hold = await h.session.acquireWorkingSession();
 			await hold.release();
@@ -57,10 +72,12 @@ describe("Native working-session files", () => {
 			const restored = readWorkingSession(path);
 			expect(restored).toEqual(JSON.parse(duplicateKeys));
 			const opaque = restored.entries[0];
-			if (opaque?.type !== "custom") throw new Error("Missing opaque state");
-			expect(Object.hasOwn(opaque.data as object, "__proto__")).toBe(true);
+			if (opaque.type !== "custom" || !isRecord(opaque.data)) {
+				throw new Error("Missing opaque state");
+			}
+			expect(Object.hasOwn(opaque.data, "__proto__")).toBe(true);
 			expect(Object.getPrototypeOf(opaque.data)).toBe(Object.prototype);
-			expect((opaque.data as Record<string, unknown>).constructor).toEqual([false, null, 1.25e100]);
+			expect(opaque.data.constructor).toEqual([false, null, 1.25e100]);
 		} finally {
 			h.cleanup();
 		}
@@ -89,8 +106,8 @@ describe("Native working-session files", () => {
 				Buffer.concat([Buffer.from(valid.slice(0, -1)), Buffer.from([0xff]), Buffer.from("}")]),
 			]) {
 				writeFileSync(path, input);
-				expect(() => readWorkingSession(path)).toThrow();
-				expect(() => parseWorkingSession(input.toString("utf8"))).toThrow();
+				expect(() => readWorkingSession(path)).toThrow(Error);
+				expect(() => parseWorkingSession(input.toString("utf8"))).toThrow(Error);
 				expect(readFileSync(path)).toEqual(input);
 			}
 		} finally {
@@ -103,8 +120,9 @@ describe("Native working-session files", () => {
 		try {
 			const line = 'alpha\\path "quoted"\t界\uFEFF\ud800\n';
 			const payload = line.repeat(64);
-			for (let index = 0; index < 4096; index++)
+			for (let index = 0; index < 4096; index++) {
 				h.sessionManager.appendCustomEntry("escaped-history", { index, payload });
+			}
 			const hold = await h.session.acquireWorkingSession();
 			await hold.release();
 			const artifact = join(h.tempDir, "escaped-history.json");
@@ -175,7 +193,7 @@ for (const [index, entry] of state.entries.entries()) {
 				`${header}\n${entry.slice(0, -1)}\n}\n`,
 			]) {
 				writeFileSync(saved.sessionFile, input);
-				expect(() => resolveWorkingSession(saved)).toThrow();
+				expect(() => resolveWorkingSession(saved)).toThrow(Error);
 				expect(readFileSync(saved.sessionFile, "utf8")).toBe(input);
 			}
 		} finally {
@@ -194,7 +212,7 @@ for (const [index, entry] of state.entries.entries()) {
 			const original = `${JSON.stringify(source.sessionManager.getHeader())}\n${nativeRecord}\n`;
 			writeFileSync(sourcePath, original);
 			const fork = SessionManager.forkFrom(sourcePath, source.tempDir, source.tempDir);
-			const forkPath = fork.getSessionFile()!;
+			const forkPath = requireDefined(fork.getSessionFile(), "fork session file");
 			const expected = { zero: 0, overflow: null, negativeOverflow: null, nested: [null, 0] };
 			expect(fork.getEntry("native")).toMatchObject({ type: "custom", data: expected });
 			expect(readFileSync(forkPath, "utf8").split("\n")[1]).toBe(normalizedRecord);
@@ -216,8 +234,10 @@ for (const [index, entry] of state.entries.entries()) {
 			}
 
 			const entry = fork.getEntry("native");
-			if (entry?.type !== "custom") throw new Error("missing native entry");
-			(entry.data as { nested: unknown[] }).nested.push("local change");
+			if (entry?.type !== "custom" || !isRecord(entry.data) || !Array.isArray(entry.data.nested)) {
+				throw new Error("missing native entry");
+			}
+			entry.data.nested.push("local change");
 			expect(reopened.getEntry("native")).toMatchObject({ type: "custom", data: expected });
 			expect(readFileSync(forkPath, "utf8").split("\n")[1]).toBe(normalizedRecord);
 		} finally {
@@ -233,7 +253,9 @@ for (const [index, entry] of state.entries.entries()) {
 			const selected = manager.appendMessage({ role: "user", content: "selected", timestamp: 1 });
 			const abandoned = manager.appendMessage({ role: "user", content: "abandoned", timestamp: 2 });
 			const payload = "x".repeat(1024 * 1024);
-			for (let index = 0; index < 513; index++) manager.appendCustomEntry("large-history", { index, payload });
+			for (let index = 0; index < 513; index++) {
+				manager.appendCustomEntry("large-history", { index, payload });
+			}
 			manager.branch(selected);
 			h.session.refreshContext();
 			h.session.setActiveToolsByName(["read"]);
@@ -245,9 +267,9 @@ for (const [index, entry] of state.entries.entries()) {
 			const mode = { draft: "unsent", queued: ["accepted native input"] };
 			h.session.bindWorkingSessionHost({
 				kind: "host",
-				readiness: () => {},
+				readiness: () => undefined,
 				capture: () => mode,
-				restore: () => {},
+				restore: () => undefined,
 			});
 			const hold = await h.session.acquireWorkingSession();
 			const artifact = join(root, "working-session.json");
@@ -258,17 +280,25 @@ for (const [index, entry] of state.entries.entries()) {
 				await hold.release();
 			}
 			expect(statSync(artifact).size).toBeGreaterThan(constants.MAX_STRING_LENGTH);
-			if (process.platform !== "win32") expect(statSync(artifact).mode & 0o777).toBe(0o600);
+			if (process.platform !== "win32" && (statSync(artifact).mode & 0o777) !== 0o600) {
+				throw new Error(`expected 0o600 permissions, got 0o${(statSync(artifact).mode & 0o777).toString(8)}`);
+			}
 			const saved = readWorkingSession(artifact);
 			const assertHistory = (entries: SessionEntry[]) => {
 				expect(entries.map((entry) => entry.id)).toEqual(manager.getEntries().map((entry) => entry.id));
 				const large = entries.filter((entry) => entry.type === "custom" && entry.customType === "large-history");
 				expect(large).toHaveLength(513);
 				for (const [index, entry] of large.entries()) {
-					if (entry.type !== "custom") throw new Error("Missing custom entry");
-					const data = entry.data as { index: number; payload: string };
-					expect(data.index).toBe(index);
-					expect(data.payload === payload, `Full payload ${index}`).toBe(true);
+					if (
+						entry.type !== "custom" ||
+						!isRecord(entry.data) ||
+						typeof entry.data.index !== "number" ||
+						typeof entry.data.payload !== "string"
+					) {
+						throw new Error("Missing custom entry");
+					}
+					expect(entry.data.index).toBe(index);
+					expect(entry.data.payload === payload, `Full payload ${index}`).toBe(true);
 				}
 			};
 			assertHistory(saved.entries);
@@ -301,7 +331,7 @@ for (const [index, entry] of state.entries.entries()) {
 				let restoredMode: unknown;
 				session.bindWorkingSessionHost({
 					kind: "host",
-					readiness: () => {},
+					readiness: () => undefined,
 					capture: () => restoredMode,
 					restore: (value) => {
 						restoredMode = value;
@@ -310,7 +340,7 @@ for (const [index, entry] of state.entries.entries()) {
 				expect(restoredMode).toEqual(mode);
 				expect(h.faux.state.callCount).toBe(0);
 			} finally {
-				session.dispose();
+				await session.dispose();
 			}
 			expect(statSync(saved.sessionFile).mtimeMs).toBe(journalBefore.mtimeMs);
 			appendFileSync(
@@ -324,7 +354,13 @@ for (const [index, entry] of state.entries.entries()) {
 
 			// The launcher independently re-reads the same large native artifact before publishing a receipt.
 			const hash = createHash("sha256");
-			for await (const bytes of createReadStream(artifact)) hash.update(bytes);
+			const stream: AsyncIterable<unknown> = createReadStream(artifact);
+			for await (const bytes of stream) {
+				if (typeof bytes !== "string" && !(bytes instanceof Uint8Array)) {
+					throw new Error("expected string or Uint8Array stream chunk");
+				}
+				hash.update(bytes);
+			}
 			const digest = hash.digest("hex");
 			const exitPath = join(root, "completed.json");
 			const statePath = `${exitPath}.state`;
@@ -411,12 +447,16 @@ await new Promise(resolve => process.send({type: 'pi:completed', completed: {
 			renameSync(blobPath, `${blobPath}.parked`);
 			const hold = await h.session.acquireWorkingSession();
 			const artifact = join(root, "journal-working-session.json");
+			const sessionFile = requireDefined(h.session.sessionFile, "persisted session file");
 			try {
-				expect(hold.state.journal).toEqual({
-					bytes: statSync(h.session.sessionFile!).size,
-					crc32: expect.any(Number),
+				const journal = requireDefined(hold.state.journal, "working session journal attestation");
+				expect(typeof journal.crc32).toBe("number");
+				expect(journal.entryIdsSha256).toMatch(/^[a-f0-9]{64}$/);
+				expect(journal).toEqual({
+					bytes: statSync(sessionFile).size,
+					crc32: journal.crc32,
 					entryCount: 6,
-					entryIdsSha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+					entryIdsSha256: journal.entryIdsSha256,
 				});
 				expect(hold.state.entries).toEqual([]);
 				writeWorkingSession(artifact, hold.state);
@@ -426,16 +466,20 @@ await new Promise(resolve => process.send({type: 'pi:completed', completed: {
 			}
 
 			const serialized = readFileSync(artifact, "utf8");
-			const rawArtifact = JSON.parse(serialized) as Record<string, unknown>;
+			const parsedArtifact: unknown = JSON.parse(serialized);
+			if (!isRecord(parsedArtifact)) {
+				throw new Error("expected raw artifact object");
+			}
+			const rawArtifact = parsedArtifact;
 			expect(Object.hasOwn(rawArtifact, "entries")).toBe(false);
 			expect(rawArtifact.journal).toEqual(hold.state.journal);
 			expect(serialized).not.toContain(imageA.data);
 			expect(serialized).not.toContain(imageB.data);
 			expect(statSync(artifact).size).toBeLessThan(16 * 1024);
 
-			const admitted = resolveWorkingSession(artifact)!;
-			expect(readFileSync(h.session.sessionFile!, "utf8")).toContain(`"systemMessageRef":"${systemId}"`);
-			expect(readFileSync(h.session.sessionFile!, "utf8")).toContain(`"blobRef":"${blobRef}"`);
+			const admitted = requireDefined(resolveWorkingSession(artifact), "admitted working session");
+			expect(readFileSync(sessionFile, "utf8")).toContain(`"systemMessageRef":"${systemId}"`);
+			expect(readFileSync(sessionFile, "utf8")).toContain(`"blobRef":"${blobRef}"`);
 			expect(admitted.entries.find((e) => e.id === abandonedId)).toMatchObject({
 				message: {
 					content: [
@@ -486,7 +530,7 @@ await new Promise(resolve => process.send({type: 'pi:completed', completed: {
 				expect(session.sessionManager.getLeafId()).toBe(h.sessionManager.getLeafId());
 				expect(session.agent.getQueuedMessages().steering).toEqual([steering]);
 			} finally {
-				session.dispose();
+				await session.dispose();
 			}
 
 			// Reject wire artifacts carrying both `journal` and `entries`.
@@ -495,13 +539,12 @@ await new Promise(resolve => process.send({type: 'pi:completed', completed: {
 			expect(() => readWorkingSession(invalidBoth)).toThrow("Invalid native working session at entries");
 
 			// Reject journal modifications after capture.
-			const sessionFile = h.session.sessionFile!;
 			const originalJournal = readFileSync(sessionFile, "utf8");
 			writeFileSync(sessionFile, originalJournal.replace(imageA.data, "WFla".repeat(8192)));
 			expect(() => resolveWorkingSession(artifact)).toThrow("differs");
 			expect(() => openWorkingSession(admitted)).toThrow("differs");
 			writeFileSync(sessionFile, originalJournal);
-			const verified = resolveWorkingSession(artifact)!;
+			const verified = requireDefined(resolveWorkingSession(artifact), "verified working session");
 			expect(verified.leafId).toBe(h.sessionManager.getLeafId());
 
 			// Reject external in-place modifications to record data, record ID, or image bytes before capture.
@@ -551,7 +594,10 @@ await new Promise(resolve => process.send({type: 'pi:completed', completed: {
 				const forgedJournal = `${beforeMutations}${scalar}\n`;
 				writeFileSync(sessionFile, forgedJournal);
 				const forgedArtifact = join(root, "forged.json");
-				const raw = JSON.parse(readFileSync(cleanArtifact, "utf8")) as { journal: Record<string, unknown> };
+				const raw: unknown = JSON.parse(readFileSync(cleanArtifact, "utf8"));
+				if (!isRecord(raw) || !isRecord(raw.journal)) {
+					throw new Error("expected clean artifact journal record");
+				}
 				raw.journal = {
 					...raw.journal,
 					bytes: Buffer.byteLength(forgedJournal),
@@ -578,7 +624,7 @@ await new Promise(resolve => process.send({type: 'pi:completed', completed: {
 			} finally {
 				await inlineHold.release();
 			}
-			const admittedAbsent = resolveWorkingSession(inlineArtifact)!;
+			const admittedAbsent = requireDefined(resolveWorkingSession(inlineArtifact), "admitted inline session");
 			writeFileSync(absentJournalPath, "unrelated README contents\n");
 			expect(() => openAdmittedWorkingSession(admittedAbsent)).toThrow("differs");
 			expect(readFileSync(absentJournalPath, "utf8")).toBe("unrelated README contents\n");

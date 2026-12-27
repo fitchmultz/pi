@@ -14,7 +14,8 @@ async function steer(...extensionFactories: ExtensionFactory[]) {
 	h.session.agent.streamFunction = async (model, context, options) => {
 		const text = getMessageText(context.messages.at(-1));
 		const payload = (await options?.onPayload?.(text, model)) ?? text;
-		wire.push(`request:${payload}`);
+		const payloadText = typeof payload === "string" ? payload : JSON.stringify(payload);
+		wire.push(`request:${payloadText}`);
 		const stream = createAssistantMessageEventStream();
 		let reply = fauxAssistantMessage(wire.length === 1 ? "parent" : "answer");
 		stream.push({ type: "start", partial: reply });
@@ -63,7 +64,9 @@ describe("extension hooks during live steering", () => {
 		function observer(pi: ExtensionAPI) {
 			pi.on("input", ({ text, streamingBehavior }) => {
 				events.push(`input:${text}`);
-				if (streamingBehavior === "steer") return { action: "transform", text: "revised" };
+				if (streamingBehavior === "steer") {
+					return { action: "transform", text: "revised" };
+				}
 			});
 			pi.on("context", () => {
 				events.push("context");
@@ -75,7 +78,9 @@ describe("extension hooks during live steering", () => {
 				events.push("payload");
 			});
 			pi.on("message_end", ({ message }) => {
-				if (message.role !== "system") events.push(`${message.role}:${getMessageText(message)}`);
+				if (message.role !== "system") {
+					events.push(`${message.role}:${getMessageText(message)}`);
+				}
 			});
 		}
 		const result = await steer(Object.assign(observer, { supportsLiveSteering: true }));
@@ -108,13 +113,13 @@ describe("extension hooks during live steering", () => {
 		onTestFinished(h.cleanup);
 		const runner = h.session.extensionRunner;
 		expect(runner.supportsLiveSteering()).toBe(true);
-		api.on("input", () => {});
+		api.on("input", () => undefined);
 		expect(runner.supportsLiveSteering()).toBe(true);
-		const remove = api.on("context", () => {});
-		const removeSecond = api.on("context", () => {});
+		const remove = api.on("context", () => undefined);
+		const removeSecond = api.on("context", () => undefined);
 		remove();
 		expect(runner.supportsLiveSteering()).toBe(false);
-		const removeSystem = api.on("context_with_system", () => {});
+		const removeSystem = api.on("context_with_system", () => undefined);
 		removeSecond();
 		expect(runner.supportsLiveSteering()).toBe(false);
 		removeSystem();

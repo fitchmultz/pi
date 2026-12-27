@@ -76,7 +76,7 @@ export const grepRenderers: Pick<ToolDefinition<any, any>, "renderCall" | "rende
 	},
 	renderResult(result, options, theme, context) {
 		const text = (context.lastComponent as Text | undefined) ?? new Text("", 0, 0);
-		text.setText(formatGrepResult(result as any, options, theme, context.showImages, context.keyHint));
+		text.setText(formatGrepResult(result, options, theme, context.showImages, context.keyHint));
 		return text;
 	},
 };

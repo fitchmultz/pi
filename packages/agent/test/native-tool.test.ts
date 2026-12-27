@@ -40,7 +40,7 @@ it("schedules native calls by their own tool and keeps ordinary calls on the dec
 		},
 		afterToolCall: async ({ toolCall }) => {
 			trace.push(`after ${toolCall.id}`);
-			return undefined;
+			return;
 		},
 	});
 	const signed = { ...fauxToolCall("lookup", { key: "a" }, { id: "signed" }), thoughtSignature: "native" };

@@ -31,7 +31,18 @@ elif [[ "$(uname -s)" == "Darwin" ]]; then
 fi
 
 temporary_dir="$(mktemp -d "${TMPDIR:-/tmp}/pi-tui-darwin.XXXXXX")"
-trap 'rm -rf "$temporary_dir"' EXIT
+compiler_pid=
+cleanup() {
+    trap '' INT TERM
+    if [[ -n "$compiler_pid" ]]; then
+        kill -TERM -- "-$compiler_pid" 2>/dev/null || kill -TERM "$compiler_pid" 2>/dev/null || :
+        wait "$compiler_pid" 2>/dev/null || :
+    fi
+    rm -rf "$temporary_dir"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 build() {
     local arch="$1"
@@ -40,11 +51,10 @@ build() {
     local temporary_output="$temporary_dir/darwin-$arch/darwin-platform.node"
 
     mkdir -p "$(dirname "$temporary_output")"
+    set -m # Keep the compiler, linker and LTO workers in one interruptible group.
     "$compiler" \
-        -fobjc-arc \
-        -std=c11 \
-        -Wall \
-        -Wextra \
+        -std=c23 -fobjc-arc -fobjc-arc-exceptions \
+        -Wall -Wextra -Werror -Wpedantic -Wswitch-enum -Wformat=2 -Wconversion -Wsign-conversion -Wshadow \
         -Oz \
         -flto \
         -fvisibility=hidden \
@@ -58,7 +68,11 @@ build() {
         -framework CoreGraphics \
         -framework Foundation \
         "$source_file" \
-        -o "$temporary_output"
+        -o "$temporary_output" &
+    compiler_pid=$!
+    set +m
+    wait "$compiler_pid"
+    compiler_pid=
 
     mkdir -p "$output_dir"
     install -m 755 "$temporary_output" "$output_dir/darwin-platform.node"

@@ -748,12 +748,26 @@ export class McpClient {
 			const cleanup = Promise.withResolvers<void>();
 			// Set before the close listeners run, so a listener calling close() waits for the same cleanup.
 			this.closing = cleanup.promise;
-			try {
-				this.markClosed(new McpConnectionClosedError());
-				cleanup.resolve(transport?.close());
-			} catch (error) {
-				cleanup.reject(error);
-			}
+			void (async () => {
+				let failure: unknown;
+				let failed = false;
+				try {
+					this.markClosed(new McpConnectionClosedError());
+				} catch (error) {
+					failure = error;
+					failed = true;
+				}
+				try {
+					await transport?.close();
+				} catch (error) {
+					if (!failed) {
+						failure = error;
+						failed = true;
+					}
+				}
+				if (failed) cleanup.reject(failure);
+				else cleanup.resolve();
+			})();
 		}
 		await this.closing;
 	}

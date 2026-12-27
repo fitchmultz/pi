@@ -16,7 +16,8 @@ import { cpus, homedir, loadavg, release, tmpdir, totalmem } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
-import { parseArgs } from "node:util";
+import { isDeepStrictEqual, parseArgs } from "node:util";
+import { detached, terminate } from "./terminate.mjs";
 
 const directory = dirname(fileURLToPath(import.meta.url));
 const { values } = parseArgs({
@@ -33,7 +34,7 @@ const { values } = parseArgs({
 		help: { type: "boolean" },
 	},
 });
-if (values.help) {
+if (values.help === true) {
 	console.log(`node scripts/performance/run.mjs --repo ROOT --groups GROUPS --out NEW_DIRECTORY [--repeat 3] [--smoke]
 node scripts/performance/run.mjs --before ROOT --after ROOT --groups GROUPS --out NEW_DIRECTORY
 --list lists cases/inputs without executing. Groups or individual case names are comma-separated.
@@ -45,17 +46,22 @@ Build, pack, nix-pack, startup, env-daemon, env-scan and biome are explicit opt-
 const repeats = Number(values.repeat);
 assert.ok(Number.isSafeInteger(repeats) && repeats > 0, "--repeat must be a positive integer");
 const smoke = values.smoke ?? false;
+/** @typedef {{group:string, name:string, fixture:string, args:string[], env:Record<string,string>}} Benchmark */
+/** @type {Benchmark[]} */
 const cases = [];
+/** @param {string} group @param {string} name @param {string} fixture @param {string[]} args @param {Record<string,string>} env */
 function add(group, name, fixture, args = [], env = {}) {
 	cases.push({ group, name, fixture, args, env });
 }
 const samples = smoke ? "1" : "7";
 for (const mode of ["read-head", "read-page", "read-limit", "read-json", "grep-context"]) {
-	add("tools", mode, "tools.mjs", [mode, smoke ? "0.01" : mode === "read-json" ? "8" : "32", samples]);
+	const size = mode === "read-json" ? "8" : "32";
+	add("tools", mode, "tools.mjs", [mode, smoke ? "0.01" : size, samples]);
 }
-for (const mode of ["exact", "fuzzy", "diff"])
+for (const mode of ["exact", "fuzzy", "diff"]) {
 	add("tools", `edit-${mode}`, "cpu.mjs", ["edit", smoke ? "0.01" : "8", smoke ? "2" : "32", samples, mode]);
-for (const limit of [4718592, 50000])
+}
+for (const limit of [4718592, 50000]) {
 	add("images", `image-${limit}`, "cpu.mjs", [
 		"image",
 		smoke ? "40" : "1600",
@@ -64,6 +70,7 @@ for (const limit of [4718592, 50000])
 		"inprocess",
 		String(limit),
 	]);
+}
 add("ai", "ai-common", "ai.mjs", [
 	smoke ? "--smoke" : "--iterations=3",
 	`--samples=${samples}`,
@@ -74,10 +81,10 @@ add("ai", "ai-queue-control", "ai.mjs", [
 	`--samples=${samples}`,
 	"--cases=queue",
 ]);
-for (const [name, messages, bytes, burst] of [
+for (const [name, messages, bytes, burst] of /** @type {const} */ ([
 	["cached", 3000, 1024, 1],
 	["burst-1000", 20, 128, 1000],
-])
+])) {
 	add("ai", `codex-${name}`, "codex.mjs", [
 		`--messages=${smoke ? 4 : messages}`,
 		`--bytes=${smoke ? 128 : bytes}`,
@@ -85,54 +92,58 @@ for (const [name, messages, bytes, burst] of [
 		`--samples=${samples}`,
 		...(smoke ? ["--smoke"] : []),
 	]);
+}
 for (const scenario of ["stream", "wrap", "preview", "editor", "input", "tree", "mermaid", "primitives"]) {
+	const fullRuns = scenario === "tree" ? "5" : "40";
 	add("tui", `tui-${scenario}`, "tui.ts", [scenario], {
-		N: smoke ? "2" : scenario === "tree" ? "5" : "40",
+		N: smoke ? "2" : fullRuns,
 		SIZE: smoke ? "80" : "16000",
 		DEPTH: smoke ? "10" : "1000",
 		LEAVES: smoke ? "3" : "1000",
 	});
 }
 add("tui", "mermaid-65536", "tui.ts", ["mermaid"], { N: smoke ? "2" : "40", SIZE: smoke ? "80" : "65536" });
-for (const size of smoke ? [4096] : [1048576, 8388608])
+for (const size of smoke ? [4096] : [1048576, 8388608]) {
 	add("bridges", `sse-${size}`, "bridges.mjs", [
 		"sse",
 		`--size=${size}`,
 		`--repeat=${samples}`,
 		...(smoke ? ["--smoke"] : []),
 	]);
-for (const mode of ["metadata", "sandbox", "json", "http-error"]) {
-	add("bridges", `bridge-${mode}`, "bridges.mjs", [
-		mode,
-		`--repeat=${samples}`,
-		...(smoke ? ["--smoke"] : mode === "http-error" ? ["--size=8388608"] : []),
-	]);
 }
-for (const count of smoke ? [20] : [10000, 100000])
+for (const mode of ["metadata", "sandbox", "json", "http-error"]) {
+	const sizeArgs = mode === "http-error" ? ["--size=8388608"] : [];
+	add("bridges", `bridge-${mode}`, "bridges.mjs", [mode, `--repeat=${samples}`, ...(smoke ? ["--smoke"] : sizeArgs)]);
+}
+for (const count of smoke ? [20] : [10000, 100000]) {
 	for (const mode of ["projection", "name", "branch", "boundary", "context"]) {
 		add("sessions", `sessions-${mode}-${count}`, "sessions.mts", [mode, ...(smoke ? ["--smoke"] : [])], {
 			SESSION_ENTRIES: String(count),
 			SESSION_ITERATIONS: smoke ? "1" : "15",
 		});
 	}
-for (const mode of ["fork", "list", "working", "split"])
+}
+for (const mode of ["fork", "list", "working", "split"]) {
 	add("sessions", `sessions-${mode}`, "sessions.mts", [mode, ...(smoke ? ["--smoke"] : [])], {
 		SESSION_ENTRIES: smoke ? "20" : "10000",
 		SESSION_ITERATIONS: smoke ? "1" : "7",
 	});
+}
 add("durable", "history", "durable-history.ts", [smoke ? "32" : "1024,8192,65536", smoke ? "2" : "1000"]);
 add("durable", "node-longline", "durable-lines.ts", [smoke ? "1" : "1024,4096,16384", samples]);
-for (const size of smoke ? [1] : [1, 1024])
+for (const size of smoke ? [1] : [1, 1024]) {
 	add("durable", `sqlite-${size}`, "durable-storage.ts", [String(size), smoke ? "2" : "30"]);
+}
 add("env-client", "env-small", "env-client.mjs", ["probe", smoke ? "1" : "1000", "3"]);
 add("env-client", "env-tail", "env-client.mjs", ["probe", smoke ? "1" : "50", smoke ? "1025" : "524289"]);
 add("env-client", "env-list", "env-client.mjs", ["list", samples, smoke ? "20" : "50000"]);
 for (const size of smoke ? [1024] : [1048576, 4194304, 16777216]) {
 	add("env-client", `env-longline-${size}`, "env-client.mjs", ["longline", samples, String(size)]);
+	const fileCount = size === 16777216 ? "10000" : "1000";
 	add("env-daemon", `env-daemon-${size}`, "env-daemon.mjs", [
 		smoke ? "1" : "5",
 		String(size),
-		smoke ? "3" : size === 16777216 ? "10000" : "1000",
+		smoke ? "3" : fileCount,
 	]);
 }
 add("env-scan", "env-scan", "env-scan.mjs", [smoke ? "10" : "1000000", smoke ? "1" : "5"]);
@@ -154,10 +165,11 @@ add("evals", "eval-persistence", "eval-persistence.mjs", [
 	smoke ? "2" : "100,1000",
 ]);
 add("background", "background-monitor", "background.mjs", [smoke ? "3" : "1000", smoke ? "1" : "9", smoke ? "0" : "2"]);
-for (const owner of ["tool", "executor"])
+for (const owner of ["tool", "executor"]) {
 	for (const sink of ["normal", "slow"]) {
 		add("bash", `bash-${owner}-${sink}`, "bash.mjs", [sink, smoke ? "0.125" : "64", owner]);
 	}
+}
 add("pack", "pack", "artifacts.mjs", ["pack"]);
 add("nix-pack", "nix-pack", "nix-pack.mjs");
 add("build", "build", "artifacts.mjs", ["build"]);
@@ -180,13 +192,14 @@ add("qualification", "history-current-65536", "durable-history.ts", [
 	smoke ? "2" : "1000",
 	"--current-only",
 ]);
-for (const [name, mode, size, smokeSize, runs] of [
+for (const [name, mode, size, smokeSize, runs] of /** @type {const} */ ([
 	["ls-10000", "ls", "10000", "20", "7"],
 	["resources-250", "resources", "250", "3", "7"],
 	["background-1000", "background", "1000", "3", "7"],
 	["spill-64mib", "spill", "64", "0.125", "3"],
-])
+])) {
 	add("qualification", name, "tools.mjs", [mode, smoke ? smokeSize : size, smoke ? "1" : runs]);
+}
 add("qualification", "startup-bundled", "startup.mjs", [
 	"{repo}/packages/coding-agent/dist/bundle/cli.js",
 	smoke ? "1" : "9",
@@ -203,48 +216,67 @@ add(
 
 const selected = new Set(values.groups?.split(",") ?? []);
 const available = new Set(cases.flatMap((c) => [c.group, c.name]));
-for (const name of selected) assert.ok(available.has(name), `Unknown group/case: ${name}`);
-const chosen = cases.filter((c) => (selected.size === 0 ? values.list : selected.has(c.group) || selected.has(c.name)));
+for (const name of selected) {
+	assert.ok(available.has(name), `Unknown group/case: ${name}`);
+}
+const chosen = cases.filter((c) =>
+	selected.size === 0 ? values.list === true : selected.has(c.group) || selected.has(c.name),
+);
 assert.ok(chosen.length > 0, "Select --groups (or use --list)");
-if (values.list) {
+if (values.list === true) {
 	console.log(JSON.stringify(chosen, null, 2));
 	process.exit(0);
 }
-assert.ok(values.out, "--out must name a new output directory");
+assert.ok(values.out !== undefined && values.out.length > 0, "--out must name a new output directory");
+const usage = "Use --repo or both --before and --after";
+/** @type {[string,string][]} */
+const roots = [];
+if (values.repo !== undefined && values.repo.length > 0) {
+	assert.ok((values.before ?? "") === "" && (values.after ?? "") === "", usage);
+	roots.push(["repo", resolve(values.repo)]);
+} else {
+	assert.ok(
+		values.before !== undefined && values.before !== "" && values.after !== undefined && values.after !== "",
+		usage,
+	);
+	roots.push(["before", resolve(values.before)], ["after", resolve(values.after)]);
+}
+const artifactRepo =
+	values["artifact-repo"] === undefined || values["artifact-repo"] === ""
+		? undefined
+		: resolve(values["artifact-repo"]);
 assert.ok(
-	values.repo ? !values.before && !values.after : values.before && values.after,
-	"Use --repo or both --before and --after",
-);
-const roots = values.repo
-	? [["repo", resolve(values.repo)]]
-	: [
-			["before", resolve(values.before)],
-			["after", resolve(values.after)],
-		];
-assert.ok(
-	roots.length === 1 || !chosen.some((benchmark) => benchmark.group === "biome") || values["artifact-repo"],
+	roots.length === 1 || !chosen.some((benchmark) => benchmark.group === "biome") || artifactRepo !== undefined,
 	"Paired Biome runs require --artifact-repo for one fixed scan payload",
 );
 const out = resolve(values.out);
 assert.ok(!existsSync(out), "Output already exists; preserve evidence and use a new directory");
+/** @param {string | Buffer} value */
 const hash = (value) => createHash("sha256").update(value).digest("hex");
+/** @param {string} root @param {(name:string) => boolean} include */
 function hashes(root, include) {
+	/** @type {Record<string,string>} */
 	const result = {};
+	/** @param {string} path */
 	function visit(path) {
 		for (const entry of readdirSync(path, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
 			const full = join(path, entry.name);
 			if (entry.isDirectory()) {
-				if (!["node_modules", ".git", ".pi", ".artifacts", ".eval", "target", "dist"].includes(entry.name))
+				if (!["node_modules", ".git", ".pi", ".artifacts", ".eval", "target", "dist"].includes(entry.name)) {
 					visit(full);
+				}
 			} else if (entry.isFile()) {
 				const name = relative(root, full);
-				if (include(name)) result[name] = hash(readFileSync(full));
+				if (include(name)) {
+					result[name] = hash(readFileSync(full));
+				}
 			}
 		}
 	}
 	visit(root);
 	return result;
 }
+/** @param {string} root */
 function sourceIdentity(root) {
 	const revision = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
 	const sourceHashes = hashes(
@@ -277,6 +309,9 @@ try {
 	rmSync(npmScratch, { recursive: true, force: true });
 }
 mkdirSync(out, { recursive: true });
+/** @typedef {{case:string, label:string, trial:number, load:number[], log:string, status:string, verified:boolean, command:string[], cwd:string, records:unknown[], elapsedMs?:number, code?:number|string|null, error?:string}} Attempt */
+/** @type {Attempt[]} */
+const results = [];
 const manifest = {
 	schemaVersion: 2,
 	smoke,
@@ -294,141 +329,251 @@ const manifest = {
 	identities,
 	fixtureHashes,
 	cases: chosen,
-	results: [],
+	results,
 };
 function saveManifest() {
 	const path = join(out, "manifest.json");
 	writeFileSync(`${path}.tmp`, `${JSON.stringify(manifest, null, 2)}\n`);
 	renameSync(`${path}.tmp`, path);
 }
+/** @type {Map<string,unknown[]>} */
 const witnesses = new Map();
-for (const benchmark of chosen)
+
+/** @param {string} scratch */
+function redactor(scratch) {
+	/** @type {[string,string][]} */
+	const replacements = roots.map(([, path]) => [path, "<repo>"]);
+	replacements.push([scratch, "<scratch>"], [directory, "<harness>"]);
+	if (artifactRepo !== undefined) {
+		replacements.push([artifactRepo, "<payload>"]);
+	}
+	replacements.sort((a, b) => b[0].length - a[0].length);
+	return /** @param {string} input */ (input) =>
+		replacements.reduce((text, [path, marker]) => text.replaceAll(path, marker), input);
+}
+
+/** @param {string} output @param {unknown[]} records */
+function collect(output, records) {
+	for (const line of output.split("\n")) {
+		try {
+			records.push(JSON.parse(line));
+		} catch {
+			// Human-readable product output is preserved in the log, not treated as a record.
+		}
+	}
+}
+
+/** @param {import("node:stream").Readable} stream @param {Attempt} attempt @param {ReturnType<typeof redactor>} redact @param {boolean} stdout */
+function capture(stream, attempt, redact, stdout) {
+	let pending = "";
+	/** @param {boolean} final */
+	function flush(final) {
+		const end = final ? pending.length : pending.lastIndexOf("\n") + 1;
+		if (end === 0) {
+			return;
+		}
+		const output = redact(pending.slice(0, end));
+		pending = pending.slice(end);
+		appendFileSync(join(out, attempt.log), output);
+		if (stdout) {
+			collect(output, attempt.records);
+		}
+	}
+	stream.setEncoding("utf8");
+	stream.on(
+		"data",
+		/** @param {string} chunk */ (chunk) => {
+			pending += chunk;
+			flush(false);
+		},
+	);
+	stream.on("end", () => flush(true));
+}
+
+/** @typedef {{interrupted?: NodeJS.Signals}} RunState */
+/** @param {Parameters<typeof terminate>[0]} child @param {RunState} state @returns {Promise<number|string|null>} */
+function waitForClose(child, state) {
+	return new Promise((done, fail) => {
+		// Let the startup fixture drain its own detached CLI group before forcing the fixture down.
+		/** @type {NodeJS.Timeout | undefined} */
+		let force;
+		/** @param {NodeJS.Signals} signal */
+		function stop(signal) {
+			if (state.interrupted === undefined) {
+				Object.assign(state, { interrupted: signal });
+			}
+			terminate(child, "SIGTERM");
+			force ??= setTimeout(terminate, 2_000, child, "SIGKILL");
+		}
+		process.on("SIGINT", stop);
+		process.on("SIGTERM", stop);
+		/** @type {Error | undefined} */
+		let failure;
+		child.once("error", (error) => {
+			failure = error;
+		});
+		child.once("close", (status, signal) => {
+			clearTimeout(force);
+			process.off("SIGINT", stop);
+			process.off("SIGTERM", stop);
+			// A descendant can ignore SIGTERM and close both inherited pipes before the grace period ends.
+			if (state.interrupted !== undefined && detached) {
+				terminate(child, "SIGKILL");
+			}
+			if (failure !== undefined) {
+				fail(failure);
+			} else {
+				done(state.interrupted ?? signal ?? status);
+			}
+		});
+	});
+}
+
+/** @param {Benchmark} benchmark @param {Attempt} attempt @param {string} root */
+function verify(benchmark, attempt, root) {
+	const proof = attempt.records.flatMap((record) => {
+		if (typeof record !== "object" || record === null || !("verification" in record)) {
+			return [];
+		}
+		return [record.verification].filter(Boolean);
+	});
+	const { name } = benchmark;
+	assert.equal(attempt.code, 0, `${name} failed; see ${attempt.log}`);
+	assert.ok(proof.length > 0, `${name} emitted no output witness`);
+	assert.ok(
+		sourceIdentity(root).sourceSha256 === identities[attempt.label]?.sourceSha256,
+		"Measured source changed; discard this comparison",
+	);
+	// Build source changes legitimately change dist; pack comparisons must use --artifact-repo for one payload.
+	if (benchmark.group === "build" || (benchmark.group === "pack" && artifactRepo === undefined)) {
+		return;
+	}
+	const previous = witnesses.get(name);
+	if (previous === undefined) {
+		witnesses.set(name, proof);
+	} else {
+		assert.ok(isDeepStrictEqual(proof, previous), `${name}: input/output witnesses changed`);
+	}
+}
+
+/** @param {Benchmark} benchmark @param {string} root @param {string} scratch */
+function environment(benchmark, root, scratch) {
+	// Deliberate allowlist: no auth/provider variables, NODE_OPTIONS, shell startup hooks or user configuration.
+	return {
+		PATH: process.env.PATH,
+		HOME: join(scratch, "home"),
+		TMPDIR: join(scratch, "tmp"),
+		TMP: join(scratch, "tmp"),
+		TEMP: join(scratch, "tmp"),
+		PI_CODING_AGENT_DIR: join(scratch, "agent"),
+		PI_PERF_REPO: root,
+		PI_OFFLINE: "1",
+		PI_SKIP_VERSION_CHECK: "1",
+		PERF_SMOKE: smoke ? "1" : "0",
+		PI_PERF_ARTIFACT_REPO: artifactRepo ?? root,
+		PI_PERF_CARGO_HOME: process.env.CARGO_HOME ?? join(homedir(), ".cargo"),
+		PI_PERF_RUSTUP_HOME: process.env.RUSTUP_HOME ?? join(homedir(), ".rustup"),
+		npm_execpath: process.env.npm_execpath,
+		npm_config_userconfig: join(scratch, "home", ".npmrc"),
+		npm_config_globalconfig: join(scratch, "home", "global-npmrc"),
+		npm_config_offline: "true",
+		npm_config_ignore_scripts: "true",
+		PI_ENV_DAEMON: join(root, "packages/env/daemon/target/release/pi-env"),
+		...benchmark.env,
+	};
+}
+
+/** @param {Benchmark} benchmark @param {number} trial @param {[string,string]} source */
+async function run(benchmark, trial, [label, root]) {
+	const scratch = mkdtempSync(join(tmpdir(), "pi-perf-"));
+	/** @type {RunState} */
+	const state = {};
+	try {
+		for (const child of ["home", "tmp", "agent"]) {
+			mkdirSync(join(scratch, child));
+		}
+		const env = environment(benchmark, root, scratch);
+		const args = [
+			"--expose-gc",
+			"--import",
+			join(root, "packages/coding-agent/src/experimental/source-resolver.ts"),
+			"--import",
+			join(directory, "source-hook.mjs"),
+			join(directory, "fixtures", benchmark.fixture),
+			...benchmark.args.map((a) => a.replaceAll("{repo}", root)),
+		];
+		const log = `${benchmark.name}-${label}-${trial}.log`;
+		const redact = redactor(scratch);
+		const load = loadavg();
+		/** @type {Attempt} */
+		const attempt = {
+			case: benchmark.name,
+			label,
+			trial,
+			load,
+			log,
+			status: "running",
+			verified: false,
+			command: ["node", ...args.map(redact)],
+			cwd: "<repo>",
+			records: [],
+		};
+		let started;
+		try {
+			writeFileSync(join(out, log), "", { flag: "wx" });
+			manifest.results.push(attempt);
+			saveManifest();
+			started = performance.now();
+			const child = spawn(process.execPath, args, { cwd: root, env, detached, stdio: ["ignore", "pipe", "pipe"] });
+			capture(child.stdout, attempt, redact, true);
+			capture(child.stderr, attempt, redact, false);
+			const code = await waitForClose(child, state);
+			attempt.elapsedMs = performance.now() - started;
+			attempt.code = code;
+			attempt.status = "verifying";
+			saveManifest();
+			verify(benchmark, attempt, root);
+			attempt.verified = true;
+			attempt.status = "passed";
+			saveManifest();
+			console.log(`${benchmark.name} ${label} ${trial}: passed`);
+		} catch (error) {
+			attempt.status = "failed";
+			attempt.elapsedMs ??= started === undefined ? 0 : performance.now() - started;
+			attempt.error = redact(error instanceof Error ? (error.stack ?? String(error)) : String(error));
+			appendFileSync(join(out, log), `${attempt.error}\n`);
+			saveManifest();
+			if (state.interrupted !== undefined) {
+				process.exitCode = state.interrupted === "SIGINT" ? 130 : 143;
+				return false;
+			}
+			throw error;
+		}
+		return true;
+	} finally {
+		rmSync(scratch, { recursive: true, force: true });
+	}
+}
+
+/** @param {Benchmark} benchmark */
+async function runTrials(benchmark) {
 	for (let trial = 0; trial < (smoke ? 1 : repeats); trial++) {
-		const order = trial % 2 ? [...roots].reverse() : roots;
-		for (const [label, root] of order) {
-			const scratch = mkdtempSync(join(tmpdir(), "pi-perf-"));
-			for (const child of ["home", "tmp", "agent"]) mkdirSync(join(scratch, child));
-			// Deliberate allowlist: no auth/provider variables, NODE_OPTIONS, shell startup hooks or user configuration.
-			const env = {
-				PATH: process.env.PATH,
-				HOME: join(scratch, "home"),
-				TMPDIR: join(scratch, "tmp"),
-				TMP: join(scratch, "tmp"),
-				TEMP: join(scratch, "tmp"),
-				PI_CODING_AGENT_DIR: join(scratch, "agent"),
-				PI_PERF_REPO: root,
-				PI_OFFLINE: "1",
-				PI_SKIP_VERSION_CHECK: "1",
-				PERF_SMOKE: smoke ? "1" : "0",
-				PI_PERF_ARTIFACT_REPO: values["artifact-repo"] ? resolve(values["artifact-repo"]) : root,
-				PI_PERF_CARGO_HOME: process.env.CARGO_HOME ?? join(homedir(), ".cargo"),
-				PI_PERF_RUSTUP_HOME: process.env.RUSTUP_HOME ?? join(homedir(), ".rustup"),
-				npm_execpath: process.env.npm_execpath,
-				npm_config_userconfig: join(scratch, "home", ".npmrc"),
-				npm_config_globalconfig: join(scratch, "home", "global-npmrc"),
-				npm_config_offline: "true",
-				npm_config_ignore_scripts: "true",
-				PI_ENV_DAEMON: join(root, "packages/env/daemon/target/release/pi-env"),
-				...benchmark.env,
-			};
-			const args = [
-				"--expose-gc",
-				"--import",
-				join(root, "packages/coding-agent/src/experimental/source-resolver.ts"),
-				"--import",
-				join(directory, "source-hook.mjs"),
-				join(directory, "fixtures", benchmark.fixture),
-				...benchmark.args.map((a) => a.replaceAll("{repo}", root)),
-			];
-			const log = `${benchmark.name}-${label}-${trial}.log`;
-			const replacements = [
-				...roots.map(([, path]) => [path, "<repo>"]),
-				[scratch, "<scratch>"],
-				[directory, "<harness>"],
-				...(values["artifact-repo"] ? [[resolve(values["artifact-repo"]), "<payload>"]] : []),
-			].sort((a, b) => b[0].length - a[0].length);
-			const redact = (text) => replacements.reduce((text, [path, marker]) => text.replaceAll(path, marker), text);
-			const records = [];
-			const load = loadavg();
-			const attempt = {
-				case: benchmark.name,
-				label,
-				trial,
-				load,
-				log,
-				status: "running",
-				verified: false,
-				command: ["node", ...args.map(redact)],
-				cwd: "<repo>",
-				records,
-			};
-			let started;
-			try {
-				writeFileSync(join(out, log), "", { flag: "wx" });
-				manifest.results.push(attempt);
-				saveManifest();
-				started = performance.now();
-				const child = spawn(process.execPath, args, { cwd: root, env, stdio: ["ignore", "pipe", "pipe"] });
-				for (const stream of [child.stdout, child.stderr]) {
-					let pending = "";
-					const flush = (final) => {
-						const end = final ? pending.length : pending.lastIndexOf("\n") + 1;
-						if (!end) return;
-						const text = redact(pending.slice(0, end));
-						pending = pending.slice(end);
-						appendFileSync(join(out, log), text);
-						if (stream === child.stdout)
-							for (const line of text.split("\n"))
-								try {
-									records.push(JSON.parse(line));
-								} catch {
-									// Human-readable product output is preserved in the log, not treated as a record.
-								}
-					};
-					stream.setEncoding("utf8");
-					stream.on("data", (chunk) => {
-						pending += chunk;
-						flush(false);
-					});
-					stream.on("end", () => flush(true));
-				}
-				const code = await new Promise((done, fail) => {
-					child.once("error", fail);
-					child.once("close", (status, signal) => done(signal ?? status));
-				});
-				attempt.elapsedMs = performance.now() - started;
-				attempt.code = code;
-				attempt.status = "verifying";
-				saveManifest();
-				const proof = records.filter((r) => r.verification).map((r) => r.verification);
-				assert.equal(code, 0, `${benchmark.name} failed; see ${log}`);
-				assert.ok(proof.length > 0, `${benchmark.name} emitted no output witness`);
-				assert.equal(
-					sourceIdentity(root).sourceSha256,
-					identities[label].sourceSha256,
-					"Measured source changed; discard this comparison",
-				);
-				const key = benchmark.name;
-				// Build source changes legitimately change dist; pack comparisons must use --artifact-repo for one payload.
-				if (benchmark.group !== "build" && !(benchmark.group === "pack" && !values["artifact-repo"])) {
-					if (witnesses.has(key))
-						assert.deepEqual(proof, witnesses.get(key), `${key}: input/output witnesses changed`);
-					else witnesses.set(key, proof);
-				}
-				attempt.verified = true;
-				attempt.status = "passed";
-				saveManifest();
-				console.log(`${benchmark.name} ${label} ${trial}: passed`);
-			} catch (error) {
-				attempt.status = "failed";
-				attempt.elapsedMs ??= started === undefined ? 0 : performance.now() - started;
-				attempt.error = redact(error.stack ?? String(error));
-				appendFileSync(join(out, log), `${attempt.error}\n`);
-				saveManifest();
-				throw error;
-			} finally {
-				rmSync(scratch, { recursive: true, force: true });
+		const order = trial % 2 !== 0 ? [...roots].reverse() : roots;
+		for (const source of order) {
+			if (!(await run(benchmark, trial, source))) {
+				return false;
 			}
 		}
 	}
-console.log(`Saved ${manifest.results.length} serial fresh-process cases; smoke timings are not performance evidence.`);
+	return true;
+}
+for (const benchmark of chosen) {
+	if (!(await runTrials(benchmark))) {
+		break;
+	}
+}
+if (process.exitCode === undefined || process.exitCode === 0) {
+	console.log(
+		`Saved ${manifest.results.length} serial fresh-process cases; smoke timings are not performance evidence.`,
+	);
+}

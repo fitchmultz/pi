@@ -59,10 +59,15 @@ function describeMessages(messages: AgentMessage[]): string[] {
 	return messages.map((message) => {
 		if (message.role === "system") {
 			const added = message.toolsAdded?.map((entry) => entry.name).join(",");
-			return `system${message.providerSummary ? "+block" : ""}${added ? ` +${added}` : ""}`;
+			return `system${message.providerSummary ? "+block" : ""}${added !== undefined && added !== "" ? ` +${added}` : ""}`;
 		}
-		if (message.role === "compactionSummary") return `summary: ${message.summary}`;
-		if (message.role === "user") return `user: ${message.content}`;
+		if (message.role === "compactionSummary") {
+			return `summary: ${message.summary}`;
+		}
+		if (message.role === "user") {
+			const text = typeof message.content === "string" ? message.content : JSON.stringify(message.content);
+			return `user: ${text}`;
+		}
 		if (message.role === "assistant") {
 			return `assistant: ${message.content.map((part) => (part.type === "text" ? part.text : "")).join("")}`;
 		}
@@ -122,10 +127,14 @@ describe("SessionManager provider summary block", () => {
 			},
 		];
 		for (let i = 0; i < 100; i++) {
+			const previous = entries.at(-1);
+			if (!previous) {
+				throw new Error("expected previous entry");
+			}
 			entries.push({
 				type: "compaction",
 				id: String(i),
-				parentId: entries.at(-1)!.id,
+				parentId: previous.id,
 				timestamp: new Date(i).toISOString(),
 				firstKeptEntryId: "first",
 				systemMessage: system("prompt", []),
@@ -144,7 +153,9 @@ describe("SessionManager provider summary block", () => {
 		const afterId = manager.appendMessage(user("four"));
 
 		const entry = manager.getEntry(compactionId);
-		if (entry?.type !== "compaction") throw new Error("expected compaction");
+		if (entry?.type !== "compaction") {
+			throw new Error("expected compaction");
+		}
 		expect(entry.systemMessage).toEqual(system("prompt", [tool("lookup")]));
 		expect(entry.providerSummary).toEqual({ ...written, toolsAdded: [tool("ring")] });
 
@@ -178,7 +189,9 @@ describe("SessionManager provider summary block", () => {
 		]);
 
 		const file = manager.getSessionFile();
-		if (!file) throw new Error("expected a session file");
+		if (file === undefined) {
+			throw new Error("expected a session file");
+		}
 		expect(describeMessages(SessionManager.open(file).buildSessionProjection().messages)).toEqual(expected);
 		const fork = SessionManager.forkFrom(file, join(dir, "fork"), join(dir, "fork"));
 		expect(describeMessages(fork.buildSessionProjection().messages)).toEqual(expected);
@@ -252,7 +265,11 @@ describe("SessionManager provider summary block", () => {
 			content: [{ type: "thinking", thinking: "", thinkingSignature }, ...reply.content],
 		});
 		manager.appendCompaction("first", tail, 1000, undefined, true, undefined, summary);
-		const reopened = SessionManager.open(manager.getSessionFile()!);
+		const sessionFile = manager.getSessionFile();
+		if (sessionFile === undefined) {
+			throw new Error("expected a session file");
+		}
+		const reopened = SessionManager.open(sessionFile);
 		const projection = reopened.buildSessionProjection();
 		expect(describeMessages(projection.messages)).toEqual([
 			"system+block +read",
@@ -306,10 +323,15 @@ describe("SessionManager provider summary block", () => {
 		});
 
 		const file = manager.getSessionFile();
-		if (!file) throw new Error("expected a session file");
+		if (file === undefined) {
+			throw new Error("expected a session file");
+		}
 		const reopenedManager = SessionManager.open(file);
 		const reopened = reopenedManager.buildSessionProjection();
-		const lead = reopened.messages[0] as SystemMessage;
+		const lead = reopened.messages[0];
+		if (lead.role !== "system") {
+			throw new Error("expected leading system message");
+		}
 		expect(lead.providerSummary).toMatchObject({
 			provider: "chatgpt-rotate",
 			api: "openai-responses",
@@ -319,9 +341,12 @@ describe("SessionManager provider summary block", () => {
 			outputTokens: 2_500,
 		});
 
+		if (!lead.providerSummary) {
+			throw new Error("expected providerSummary");
+		}
 		const withoutOutputLead: SystemMessage = {
 			...lead,
-			providerSummary: { ...lead.providerSummary!, outputTokens: undefined },
+			providerSummary: { ...lead.providerSummary, outputTokens: undefined },
 		};
 		const withoutOutput = {
 			...reopened,

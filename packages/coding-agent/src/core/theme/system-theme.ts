@@ -31,6 +31,7 @@ import {
 	rgbColor,
 } from "@earendil-works/pi-tui/primitives";
 import type { ThemeAppearance, ThemeBg, ThemeColor, ThemeToken } from "./theme.ts";
+import { asThemeColor, createThemeTokenRecord } from "./theme-tokens.ts";
 
 export const SYSTEM_THEME_NAME = "system";
 
@@ -349,18 +350,31 @@ const FOREGROUND_TOKENS: ThemeColor[] = ["text", "userMessageText", "toolTitle"]
 /** WCAG 2 contrast ratio that body text must reach on the surfaces it is drawn on. */
 const TEXT_MINIMUM_WCAG_CONTRAST = 4.5;
 
+const PANEL_SET: ReadonlySet<ThemeToken> = new Set(PANELS);
+const FOREGROUND_TOKEN_SET: ReadonlySet<ThemeToken> = new Set(FOREGROUND_TOKENS);
+
 /** Tokens in dependency order: every surface before the tokens drawn on it. */
 const SOLVE_ORDER: ThemeToken[] = (() => {
 	const order: ThemeToken[] = [];
 	const visit = (token: ThemeToken): void => {
-		if (order.includes(token)) return;
+		if (order.includes(token)) {
+			return;
+		}
 		for (const rule of RULES) {
-			if (rule.token !== token) continue;
-			for (const surface of rule.on) if (surface !== "background") visit(surface);
+			if (rule.token !== token) {
+				continue;
+			}
+			for (const surface of rule.on) {
+				if (surface !== "background") {
+					visit(surface);
+				}
+			}
 		}
 		order.push(token);
 	};
-	for (const rule of RULES) visit(rule.token);
+	for (const rule of RULES) {
+		visit(rule.token);
+	}
 	return order;
 })();
 
@@ -424,7 +438,9 @@ export function terminalAppearance(background: RgbColor, foreground?: RgbColor):
 		if (Math.abs(foregroundL - backgroundL) > 0.05) {
 			const appearance = foregroundL > backgroundL ? "dark" : "light";
 			const best = appearance === "dark" ? whiteContrast : blackContrast;
-			if (best >= TEXT_MINIMUM_WCAG_CONTRAST) return appearance;
+			if (best >= TEXT_MINIMUM_WCAG_CONTRAST) {
+				return appearance;
+			}
 		}
 	}
 	return whiteContrast >= blackContrast ? "dark" : "light";
@@ -455,8 +471,180 @@ function saturationCurve({ saturation: { min, max } }: Family, lightness: number
 /** The target lightness for a level on a surface, or undefined where the level cannot be reached. */
 function levelTarget(level: Level, appearance: ThemeAppearance, surfaceL: number): number | undefined {
 	const curve: Curve = LEVELS[level][appearance];
-	if (surfaceL < curve.reachable[0] || surfaceL > curve.reachable[1]) return undefined;
+	if (surfaceL < curve.reachable[0] || surfaceL > curve.reachable[1]) {
+		return undefined;
+	}
 	return curve.coefficients.reduce((sum, coefficient, power) => sum + coefficient * surfaceL ** power, 0);
+}
+
+interface SystemSolveContext {
+	appearance: ThemeAppearance;
+	background: RgbColor;
+	backgroundL: number;
+	extreme: number;
+	extremeText: RgbColor;
+	lighter: boolean;
+	palette: SourceColor[] | undefined;
+	saturation: number;
+}
+
+function paintToken(token: ThemeToken, oklabL: number, context: SystemSolveContext): RgbColor {
+	const lightness = oklabToOkhslLightness(oklabL);
+	const family: Family = FAMILIES[TOKEN_FAMILIES[token]];
+	if (!context.palette) {
+		const { min, max } = family.saturation;
+		return okhslColor(family.hue, (min + (max - min) * bellWeight(lightness)) * context.saturation, lightness);
+	}
+	return anchored(context.palette[TOKEN_SLOTS[token] ?? family.slot], family, lightness, context.saturation);
+}
+
+/**
+ * The lightness a rule needs on a surface, relaxed by `t`: from 0 to 1, levels stronger than the readable
+ * floor move toward it; from 1 to 2, all levels move toward the surface itself.
+ */
+function targetLightness(
+	level: Level,
+	surfaceL: number,
+	t: number,
+	appearance: ThemeAppearance,
+	extreme: number,
+): number | undefined {
+	const reached = levelTarget(level, appearance, surfaceL);
+	if (reached === undefined && t === 0) {
+		return undefined;
+	}
+	const distance = (reached ?? extreme) - surfaceL;
+	const floor = (levelTarget(READABLE_FLOOR[appearance], appearance, surfaceL) ?? extreme) - surfaceL;
+	const compressed = Math.abs(distance) > Math.abs(floor) ? distance - (distance - floor) * Math.min(t, 1) : distance;
+	return surfaceL + compressed * (1 - Math.max(0, t - 1));
+}
+
+/**
+ * Keep a panel light enough (or dark enough) that white (or black) text still reaches the body text
+ * minimum on it. This only matters for backgrounds near mid-gray, where it barely does on the background.
+ */
+function limitPanelColor(token: ThemeToken, l: number, context: SystemSolveContext): RgbColor {
+	const readable = (color: RgbColor) => wcagContrast(context.extremeText, color) >= TEXT_MINIMUM_WCAG_CONTRAST;
+	const color = paintToken(token, l, context);
+	if (readable(color)) {
+		return color;
+	}
+	let [low, high] = [context.backgroundL, l];
+	for (let index = 0; index < 20; index++) {
+		const middle = (low + high) / 2;
+		if (readable(paintToken(token, middle, context))) {
+			low = middle;
+		} else {
+			high = middle;
+		}
+	}
+	return paintToken(token, low, context);
+}
+
+function collectRuleTargets(
+	token: ThemeToken,
+	colors: ReadonlyMap<Surface | ThemeToken, RgbColor>,
+	t: number,
+	context: SystemSolveContext,
+): number[] | undefined {
+	const targets: number[] = [];
+	for (const rule of RULES) {
+		if (rule.token !== token) {
+			continue;
+		}
+		const values = collectSurfaceTargets(
+			rule.on.map((surface) => colors.get(surface) ?? context.background),
+			rule.level,
+			t,
+			context,
+		);
+		if (!values) {
+			return undefined;
+		}
+		targets.push(...values);
+	}
+	return targets;
+}
+
+function collectSurfaceTargets(
+	surfaces: readonly RgbColor[],
+	level: Level,
+	t: number,
+	context: SystemSolveContext,
+): number[] | undefined {
+	const targets: number[] = [];
+	for (const surface of surfaces) {
+		const value = targetLightness(level, oklabLightness(surface), t, context.appearance, context.extreme);
+		if (value === undefined || value < 0 || value > 1) {
+			return undefined;
+		}
+		targets.push(value);
+	}
+	return targets;
+}
+
+function solveSystemColors(t: number, context: SystemSolveContext): Map<Surface | ThemeToken, RgbColor> | undefined {
+	const colors = new Map<Surface | ThemeToken, RgbColor>([["background", context.background]]);
+	for (const token of SOLVE_ORDER) {
+		const targets = collectRuleTargets(token, colors, t, context);
+		if (!targets) {
+			return undefined;
+		}
+		const l = context.lighter ? Math.max(...targets) : Math.min(...targets);
+		colors.set(token, PANEL_SET.has(token) ? limitPanelColor(token, l, context) : paintToken(token, l, context));
+	}
+	return colors;
+}
+
+function relaxSystemColors(context: SystemSolveContext): {
+	solved: Map<Surface | ThemeToken, RgbColor>;
+	relaxation: number;
+} {
+	const initial = solveSystemColors(0, context);
+	if (initial) {
+		return { solved: initial, relaxation: 0 };
+	}
+	// Mid-gray backgrounds cannot fit every level: relax as little as possible. Full relaxation always fits.
+	let [low, high] = [0, 2];
+	let colors = solveSystemColors(high, context);
+	for (let index = 0; index < 20; index++) {
+		const middle = (low + high) / 2;
+		const attempt = solveSystemColors(middle, context);
+		if (attempt) {
+			[high, colors] = [middle, attempt];
+		} else {
+			low = middle;
+		}
+	}
+	return { solved: colors ?? new Map<Surface | ThemeToken, RgbColor>(), relaxation: high };
+}
+
+function resolveForegroundValue(
+	token: ThemeColor,
+	solved: ReadonlyMap<Surface | ThemeToken, RgbColor>,
+	relaxation: number,
+	foreground: RgbColor | undefined,
+	context: SystemSolveContext,
+): string | undefined {
+	const surfaces = RULES.filter((rule) => rule.token === token).flatMap((rule) =>
+		rule.on.map((surface) => solved.get(surface) ?? context.background),
+	);
+	// Body text uses the terminal's own foreground where it is clearly stronger than muted text; otherwise
+	// the foreground's hue at just enough lightness.
+	let text = solved.get(token);
+	if (foreground) {
+		const targets = collectSurfaceTargets(surfaces, FOREGROUND_LEVEL, relaxation, context);
+		if (targets) {
+			const needed = context.lighter ? Math.max(...targets) : Math.min(...targets);
+			const foregroundL = oklabLightness(foreground);
+			if (context.lighter ? foregroundL >= needed : foregroundL <= needed) {
+				return "";
+			}
+			text = anchored(sourceOf(foreground), FAMILIES.neutral, oklabToOkhslLightness(needed), context.saturation);
+		}
+	}
+	// Body text keeps at least 4.5:1 on the surfaces it is drawn on, even on relaxed mid-gray backgrounds.
+	return text ? hexOf(withTextContrast(text, surfaces, context.lighter)) : undefined;
 }
 
 /**
@@ -465,123 +653,31 @@ function levelTarget(level: Level, appearance: ThemeAppearance, surfaceL: number
 export function generateSystemThemeColors(input: SystemThemeInput): SystemThemeColors {
 	const saturation = clamp(input.saturation ?? 1, 0, 1);
 	const { background, foreground } = input;
-	if (!background) return indexedColors(saturation, input.appearanceHint);
-	const palette = input.palette?.length === 16 ? input.palette.map(sourceOf) : undefined;
-
+	if (!background) {
+		return indexedColors(saturation, input.appearanceHint);
+	}
 	const appearance = terminalAppearance(background, foreground);
 	const lighter = appearance === "dark";
-	const extreme = lighter ? 1 : 0;
-	const backgroundL = oklabLightness(background);
-
-	/**
-	 * A token's color at an OKLab lightness. With a palette, the palette color's saturation applies at its
-	 * own lightness and falls off toward black and white along the family's curve, never rising above it.
-	 */
-	const paint = (token: ThemeToken, oklabL: number): RgbColor => {
-		const lightness = oklabToOkhslLightness(oklabL);
-		const family: Family = FAMILIES[TOKEN_FAMILIES[token]];
-		if (!palette) {
-			const { min, max } = family.saturation;
-			return okhslColor(family.hue, (min + (max - min) * bellWeight(lightness)) * saturation, lightness);
-		}
-		return anchored(palette[TOKEN_SLOTS[token] ?? family.slot], family, lightness, saturation);
+	const context: SystemSolveContext = {
+		appearance,
+		background,
+		backgroundL: oklabLightness(background),
+		extreme: lighter ? 1 : 0,
+		extremeText: lighter ? { r: 255, g: 255, b: 255 } : { r: 0, g: 0, b: 0 },
+		lighter,
+		palette: input.palette?.length === 16 ? input.palette.map(sourceOf) : undefined,
+		saturation,
 	};
-
-	/**
-	 * The lightness a rule needs on a surface, relaxed by `t`: from 0 to 1, levels stronger than the readable
-	 * floor move toward it; from 1 to 2, all levels move toward the surface itself.
-	 */
-	const target = (level: Level, surfaceL: number, t: number): number | undefined => {
-		const reached = levelTarget(level, appearance, surfaceL);
-		if (reached === undefined && t === 0) return undefined;
-		const distance = (reached ?? extreme) - surfaceL;
-		const floor = (levelTarget(READABLE_FLOOR[appearance], appearance, surfaceL) ?? extreme) - surfaceL;
-		const compressed =
-			Math.abs(distance) > Math.abs(floor) ? distance - (distance - floor) * Math.min(t, 1) : distance;
-		return surfaceL + compressed * (1 - Math.max(0, t - 1));
-	};
-
-	/**
-	 * Keep a panel light enough (or dark enough) that white (or black) text still reaches the body text
-	 * minimum on it. This only matters for backgrounds near mid-gray, where it barely does on the background.
-	 */
-	const extremeText = lighter ? { r: 255, g: 255, b: 255 } : { r: 0, g: 0, b: 0 };
-	const readable = (color: RgbColor) => wcagContrast(extremeText, color) >= TEXT_MINIMUM_WCAG_CONTRAST;
-	const limitPanel = (token: ThemeToken, l: number): RgbColor => {
-		const color = paint(token, l);
-		if (readable(color)) return color;
-		let [low, high] = [backgroundL, l];
-		for (let index = 0; index < 20; index++) {
-			const middle = (low + high) / 2;
-			if (readable(paint(token, middle))) low = middle;
-			else high = middle;
-		}
-		return paint(token, low);
-	};
-
-	const solve = (t: number): Map<Surface | ThemeToken, RgbColor> | undefined => {
-		const colors = new Map<Surface | ThemeToken, RgbColor>([["background", background]]);
-		for (const token of SOLVE_ORDER) {
-			const targets: number[] = [];
-			for (const rule of RULES) {
-				if (rule.token !== token) continue;
-				for (const surface of rule.on) {
-					const value = target(rule.level, oklabLightness(colors.get(surface) ?? background), t);
-					if (value === undefined || value < 0 || value > 1) return undefined;
-					targets.push(value);
-				}
-			}
-			const l = lighter ? Math.max(...targets) : Math.min(...targets);
-			colors.set(token, PANELS.includes(token as ThemeBg) ? limitPanel(token, l) : paint(token, l));
-		}
-		return colors;
-	};
-
-	let relaxation = 0;
-	let colors = solve(0);
-	if (!colors) {
-		// Mid-gray backgrounds cannot fit every level: relax as little as possible. Full relaxation always fits.
-		let [low, high] = [0, 2];
-		colors = solve(high);
-		for (let index = 0; index < 20; index++) {
-			const middle = (low + high) / 2;
-			const attempt = solve(middle);
-			if (attempt) [high, colors] = [middle, attempt];
-			else low = middle;
-		}
-		relaxation = high;
-	}
-	const solved = colors ?? new Map<Surface | ThemeToken, RgbColor>();
-	const surfacesOf = (token: ThemeToken) =>
-		RULES.filter((rule) => rule.token === token).flatMap((rule) =>
-			rule.on.map((surface) => solved.get(surface) ?? background),
-		);
-
-	const result = {} as Record<ThemeToken, string | number>;
-	for (const token of Object.keys(TOKEN_FAMILIES) as ThemeToken[]) {
+	const { solved, relaxation } = relaxSystemColors(context);
+	const result = createThemeTokenRecord<string | number>((token) => {
 		const color = solved.get(token);
-		result[token] = color ? hexOf(color) : "";
-	}
-
+		return color ? hexOf(color) : "";
+	});
 	for (const token of FOREGROUND_TOKENS) {
-		const surfaces = surfacesOf(token);
-		// Body text uses the terminal's own foreground where it is clearly stronger than muted text; otherwise
-		// the foreground's hue at just enough lightness.
-		let text = solved.get(token);
-		if (foreground) {
-			const targets = surfaces.map((surface) => target(FOREGROUND_LEVEL, oklabLightness(surface), relaxation));
-			if (targets.every((value) => value !== undefined && value >= 0 && value <= 1)) {
-				const needed = lighter ? Math.max(...(targets as number[])) : Math.min(...(targets as number[]));
-				const foregroundL = oklabLightness(foreground);
-				if (lighter ? foregroundL >= needed : foregroundL <= needed) {
-					result[token] = "";
-					continue;
-				}
-				text = anchored(sourceOf(foreground), FAMILIES.neutral, oklabToOkhslLightness(needed), saturation);
-			}
+		const resolved = resolveForegroundValue(token, solved, relaxation, foreground, context);
+		if (resolved !== undefined) {
+			result[token] = resolved;
 		}
-		// Body text keeps at least 4.5:1 on the surfaces it is drawn on, even on relaxed mid-gray backgrounds.
-		if (text) result[token] = hexOf(withTextContrast(text, surfaces, lighter));
 	}
 	return { colors: result, dim: [], appearance };
 }
@@ -620,16 +716,23 @@ function anchored(source: SourceColor, family: Family, lightness: number, satura
 function withTextContrast(color: RgbColor, surfaces: RgbColor[], lighter: boolean): RgbColor {
 	const meets = (candidate: RgbColor) =>
 		surfaces.every((surface) => wcagContrast(candidate, surface) >= TEXT_MINIMUM_WCAG_CONTRAST);
-	if (meets(color)) return color;
+	if (meets(color)) {
+		return color;
+	}
 	const { h, s, l } = okhslOf(color);
 	const at = (lightness: number) => okhslColor(h, s, lightness);
 	const extreme = lighter ? 1 : 0;
-	if (!meets(at(extreme))) return at(extreme);
+	if (!meets(at(extreme))) {
+		return at(extreme);
+	}
 	let [low, high] = [l, extreme];
 	for (let index = 0; index < 20; index++) {
 		const middle = (low + high) / 2;
-		if (meets(at(middle))) high = middle;
-		else low = middle;
+		if (meets(at(middle))) {
+			high = middle;
+		} else {
+			low = middle;
+		}
 	}
 	return at(high);
 }
@@ -640,16 +743,18 @@ function withTextContrast(color: RgbColor, surfaces: RgbColor[], lighter: boolea
  * instead of bright black, which some themes make nearly invisible. Panels have no background.
  */
 function indexedColors(saturation: number, appearance: ThemeAppearance | undefined): SystemThemeColors {
-	const colors = {} as Record<ThemeToken, string | number>;
 	const dim: ThemeColor[] = [];
-	for (const [token, familyName] of Object.entries(TOKEN_FAMILIES) as [ThemeToken, FamilyName][]) {
-		if (PANELS.includes(token as ThemeBg)) {
-			colors[token] = "";
-			continue;
+	const colors = createThemeTokenRecord<string | number>((token) => {
+		if (PANEL_SET.has(token)) {
+			return "";
 		}
+		const familyName = TOKEN_FAMILIES[token];
 		const neutral = familyName === "neutral";
-		colors[token] = !neutral && saturation > 0 ? (TOKEN_SLOTS[token] ?? FAMILIES[familyName].slot) : "";
-		if (neutral && !FOREGROUND_TOKENS.includes(token as ThemeColor)) dim.push(token as ThemeColor);
-	}
+		const colorToken = asThemeColor(token);
+		if (neutral && colorToken !== undefined && !FOREGROUND_TOKEN_SET.has(colorToken)) {
+			dim.push(colorToken);
+		}
+		return !neutral && saturation > 0 ? (TOKEN_SLOTS[token] ?? FAMILIES[familyName].slot) : "";
+	});
 	return { colors, dim, appearance };
 }

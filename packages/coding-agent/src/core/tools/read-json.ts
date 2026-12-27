@@ -25,6 +25,23 @@ export const readJsonSchema = Type.Object(
 
 export type ReadJsonOptions = Static<typeof readJsonSchema>;
 
+function isJsonObject(value: unknown): value is Record<string, unknown> {
+	return value !== null && typeof value === "object";
+}
+
+function selectJson(root: unknown, path: string): unknown {
+	let value = root;
+	for (const key of Pointer.Fragments(path)) {
+		if (!isJsonObject(value) || (Array.isArray(value) && !/^(0|[1-9]\d*)$/.test(key)) || !Object.hasOwn(value, key)) {
+			throw new Error(
+				`JSON selection: json.path ${JSON.stringify(path)} does not exist. Use an existing object key or array index.`,
+			);
+		}
+		value = value[key];
+	}
+	return value;
+}
+
 export function extractReadJson(text: string, { path = "", fields }: ReadJsonOptions): string {
 	if ((path !== "" && !path.startsWith("/")) || /~(?:[^01]|$)/.test(path)) {
 		throw new Error(
@@ -40,37 +57,19 @@ export function extractReadJson(text: string, { path = "", fields }: ReadJsonOpt
 		const separator = reason.endsWith(".") ? " " : ". ";
 		throw new Error(
 			`JSON selection requires valid JSON or JSONC: ${reason}${separator}Omit json to read plain text or code files.`,
+			{ cause: error },
 		);
 	}
 
-	for (const key of Pointer.Fragments(path)) {
-		if (
-			value === null ||
-			typeof value !== "object" ||
-			(Array.isArray(value) && !/^(0|[1-9]\d*)$/.test(key)) ||
-			!Object.hasOwn(value, key)
-		) {
-			throw new Error(
-				`JSON selection: json.path ${JSON.stringify(path)} does not exist. Use an existing object key or array index.`,
-			);
-		}
-		value = (value as Record<string, unknown>)[key];
-	}
-
+	value = selectJson(value, path);
 	if (fields !== undefined) {
 		const pickFields = (item: unknown) => {
-			if (item === null || typeof item !== "object" || Array.isArray(item)) {
+			if (!isJsonObject(item) || Array.isArray(item)) {
 				throw new Error(
 					"JSON selection: json.fields requires an object or an array containing only objects. Narrow json.path to an object or omit json.fields.",
 				);
 			}
-			const picked: Record<string, unknown> = Object.create(null);
-			for (let i = 0; i < fields.length; i++) {
-				const key = fields[i];
-				if (!Object.hasOwn(item, key)) continue;
-				picked[key] = (item as Record<string, unknown>)[key];
-			}
-			return picked;
+			return Object.fromEntries(fields.filter((key) => Object.hasOwn(item, key)).map((key) => [key, item[key]]));
 		};
 		value = Array.isArray(value) ? value.map(pickFields) : pickFields(value);
 	}

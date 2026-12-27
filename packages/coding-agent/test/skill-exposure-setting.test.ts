@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { getModel } from "@earendil-works/pi-ai/compat";
+import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
 import { Compile } from "typebox/compile";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AgentSession } from "../src/core/agent-session.ts";
@@ -25,9 +25,13 @@ describe("skillExposure setting", () => {
 		mkdirSync(join(tempDir, ".pi"), { recursive: true });
 	});
 
-	afterEach(() => {
-		while (sessions.length > 0) sessions.pop()?.dispose();
-		if (existsSync(tempDir)) rmSync(tempDir, { recursive: true, force: true });
+	afterEach(async () => {
+		while (sessions.length > 0) {
+			await sessions.pop()?.dispose();
+		}
+		if (existsSync(tempDir)) {
+			rmSync(tempDir, { recursive: true, force: true });
+		}
 	});
 
 	const writeGlobal = (settings: Settings) => writeFileSync(join(agentDir, "settings.json"), JSON.stringify(settings));
@@ -47,7 +51,7 @@ describe("skillExposure setting", () => {
 			"---",
 			`name: ${name}`,
 			`description: ${description}`,
-			...(options.disableModelInvocation ? ["disable-model-invocation: true"] : []),
+			...(options.disableModelInvocation === true ? ["disable-model-invocation: true"] : []),
 			"---",
 			"",
 			`# ${name}`,
@@ -68,7 +72,7 @@ describe("skillExposure setting", () => {
 		const { session } = await createAgentSession({
 			cwd: tempDir,
 			agentDir,
-			model: getModel("anthropic", "claude-haiku-5-5"),
+			model: getBuiltinModel("anthropic", "claude-haiku-5-5"),
 			settingsManager,
 			sessionManager: SessionManager.inMemory(tempDir),
 			resourceLoader,
@@ -118,14 +122,10 @@ describe("skillExposure setting", () => {
 		});
 
 		it("ignores malformed values and validates against SettingsSchema", () => {
-			expect(
-				SettingsManager.inMemory({ skillExposure: { release: "hidden" } } as unknown as Settings).getSkillExposure(
-					"release",
-				),
-			).toBeUndefined();
-			expect(
-				SettingsManager.inMemory({ skillExposure: ["release"] } as unknown as Settings).getSkillExposure("0"),
-			).toBeUndefined();
+			writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ skillExposure: { release: "hidden" } }));
+			expect(SettingsManager.create(tempDir, agentDir).getSkillExposure("release")).toBeUndefined();
+			writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ skillExposure: ["release"] }));
+			expect(SettingsManager.create(tempDir, agentDir).getSkillExposure("0")).toBeUndefined();
 
 			const validator = Compile(SettingsSchema);
 			expect(validator.Check({ skillExposure: { release: "manual", "ops-*": "direct" } })).toBe(true);
@@ -220,7 +220,7 @@ describe("skillExposure setting", () => {
 			const { session: initial } = await createAgentSessionFromServices({
 				services,
 				sessionManager: SessionManager.inMemory(tempDir),
-				model: getModel("anthropic", "claude-haiku-5-5"),
+				model: getBuiltinModel("anthropic", "claude-haiku-5-5"),
 			});
 			sessions.push(initial);
 
@@ -279,7 +279,7 @@ describe("skillExposure setting", () => {
 			const { session } = await createAgentSession({
 				cwd: tempDir,
 				agentDir,
-				model: getModel("anthropic", "claude-haiku-5-5"),
+				model: getBuiltinModel("anthropic", "claude-haiku-5-5"),
 				settingsManager,
 				sessionManager: SessionManager.inMemory(tempDir),
 				resourceLoader,

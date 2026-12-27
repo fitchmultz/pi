@@ -25,6 +25,7 @@ case "$suite" in
 			esac
 			scripts+=("$file")
 		done
+		(( ${#scripts[@]} > 0 )) || { echo "No script tests matched" >&2; exit 1; }
 		node --test "${scripts[@]}"
 		npm run test --workspace packages/evals
 		if [[ "${2:-}" == remaining ]]; then

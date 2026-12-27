@@ -55,9 +55,17 @@ console.log(JSON.stringify({ codes, partialBytes, file: session.getSessionFile()
 const harnesses: Harness[] = [];
 const roots: string[] = [];
 afterEach(() => {
-	for (const harness of harnesses.splice(0)) harness.cleanup();
-	for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+	for (const harness of harnesses.splice(0)) {
+		harness.cleanup();
+	}
+	for (const root of roots.splice(0)) {
+		rmSync(root, { recursive: true, force: true });
+	}
 });
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null;
+}
 
 // fitchmultz/pi#257: a failed retry of entries missed by an earlier failed append must leave a journal
 // that reopens without duplicates and that native working-session save and restore accept.
@@ -74,7 +82,12 @@ it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
 		expect(child.stderr).toBe("");
 		expect(JSON.parse(child.stdout)).toEqual(["EACCES", "EFBIG", "EFBIG"]);
 
-		const journal = join(root, readdirSync(root).find((name) => name.endsWith(".jsonl"))!);
+		const journalName = readdirSync(root).find((name) => name.endsWith(".jsonl"));
+		expect(journalName).toBeDefined();
+		if (journalName === undefined) {
+			throw new Error("expected journal file");
+		}
+		const journal = join(root, journalName);
 		const manager = SessionManager.open(journal);
 		const ids = manager.getEntries().map((entry) => entry.id);
 		expect(new Set(ids).size).toBe(ids.length);
@@ -100,9 +113,18 @@ it.runIf(process.platform === "linux").each([
 		encoding: "utf8",
 	});
 	expect(child.stderr).toBe("");
-	const { codes, partialBytes, file, records } = JSON.parse(child.stdout);
+	const parsed: unknown = JSON.parse(child.stdout);
+	if (!isRecord(parsed)) {
+		throw new Error("expected parsed object from child output");
+	}
+	const { codes, partialBytes, file, records } = parsed;
 	expect(partialBytes).toBe(4096);
 	expect(codes).toEqual(["EFBIG", "EFBIG", "ok", "ok"]);
+	expect(typeof file).toBe("string");
+	expect(Array.isArray(records)).toBe(true);
+	if (typeof file !== "string" || !Array.isArray(records)) {
+		throw new Error("expected file path and records array");
+	}
 	expect(readFileSync(file, "utf8")).toBe(records.map((record: unknown) => `${JSON.stringify(record)}\n`).join(""));
 	expect(SessionManager.open(file).buildSessionContext().messages).toMatchObject(
 		messages.map((content) => ({ content })),

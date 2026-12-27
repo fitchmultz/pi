@@ -1,4 +1,4 @@
-import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { ChildProcess, spawn, spawnSync } from "node:child_process";
 import { channel } from "node:diagnostics_channel";
 import {
 	copyFileSync,
@@ -34,14 +34,92 @@ import { createHarness } from "./suite/harness.ts";
 const roots: string[] = [];
 afterEach(() => {
 	vi.restoreAllMocks();
-	for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+	for (const root of roots.splice(0)) {
+		rmSync(root, { recursive: true, force: true });
+	}
 });
 
 const RETAINED = "The complete private session state was kept at:";
 
 function captureStderr(): () => string {
-	const error = vi.spyOn(console, "error").mockImplementation(() => {});
+	const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
 	return () => error.mock.calls.map((call) => call.join(" ")).join("\n");
+}
+
+function parseJsonObject(text: string): Record<string, unknown> {
+	const parsed: unknown = JSON.parse(text);
+	if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+		throw new Error("Expected JSON object");
+	}
+	return Object.fromEntries(Object.entries(parsed));
+}
+
+function requireStringField(record: Record<string, unknown>, key: string): string {
+	const value = record[key];
+	if (typeof value !== "string") {
+		throw new Error(`Expected string field ${key}`);
+	}
+	return value;
+}
+
+function optionalStringField(record: Record<string, unknown>, key: string): string | undefined {
+	if (!(key in record) || record[key] === undefined) {
+		return undefined;
+	}
+	const value = record[key];
+	if (typeof value !== "string") {
+		throw new Error(`Expected optional string field ${key}`);
+	}
+	return value;
+}
+
+function requireStringArrayField(record: Record<string, unknown>, key: string): string[] {
+	const value = record[key];
+	if (!Array.isArray(value) || !value.every((item): item is string => typeof item === "string")) {
+		throw new Error(`Expected string array field ${key}`);
+	}
+	return value;
+}
+
+function parseHandoff(raw: unknown): Receipt["handoff"] {
+	if (raw === undefined) {
+		return undefined;
+	}
+	if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+		throw new Error("Expected handoff object");
+	}
+	const record = Object.fromEntries(Object.entries(raw));
+	return {
+		sessionId: requireStringField(record, "sessionId"),
+		workingSession: requireStringField(record, "workingSession"),
+		message: optionalStringField(record, "message"),
+		failure: optionalStringField(record, "failure"),
+	};
+}
+
+function parseReceipt(line: string): Receipt {
+	const record = parseJsonObject(line);
+	if (typeof record.pid !== "number") {
+		throw new Error("Expected numeric pid in receipt");
+	}
+	return {
+		runtime: requireStringField(record, "runtime"),
+		pid: record.pid,
+		args: requireStringArrayField(record, "args"),
+		execArgv: requireStringArrayField(record, "execArgv"),
+		compileCacheEnv: optionalStringField(record, "compileCacheEnv"),
+		compileCacheDir: optionalStringField(record, "compileCacheDir"),
+		managedInvocation: optionalStringField(record, "managedInvocation"),
+		managedWorker: optionalStringField(record, "managedWorker"),
+		handoff: parseHandoff(record.handoff),
+	};
+}
+
+function requireWorkingSessionPath(session: { workingSession?: string }): string {
+	if (session.workingSession === undefined) {
+		throw new Error("Expected workingSession path");
+	}
+	return session.workingSession;
 }
 
 interface Receipt {
@@ -67,9 +145,12 @@ async function fixture() {
 	const state = JSON.stringify(hold.state);
 	await hold.release();
 	const defaultArtifact = join(root, "restart-state.json");
+	if (hold.state.sessionFile === undefined) {
+		throw new Error("Expected working session file");
+	}
 	const session: { sessionId: string; sessionFile: string; workingSession?: string } = {
 		sessionId: hold.state.header.id,
-		sessionFile: hold.state.sessionFile!,
+		sessionFile: hold.state.sessionFile,
 		workingSession: defaultArtifact,
 	};
 	h.cleanup();
@@ -106,14 +187,16 @@ ${body}
 			return runtime;
 		},
 		select(runtime: string) {
-			if (readable(selector)) unlinkSync(selector);
+			if (readable(selector)) {
+				unlinkSync(selector);
+			}
 			symlinkSync(join(runtime, "dist", "bundle", "cli.js"), selector);
 		},
 		read(): Receipt[] {
 			return readFileSync(log, "utf8")
 				.trim()
 				.split("\n")
-				.map((line) => JSON.parse(line) as Receipt);
+				.map((line) => parseReceipt(line));
 		},
 		async run(runtime: string, startupTimeoutMs = 3000) {
 			return superviseCli(
@@ -139,11 +222,23 @@ function useLauncherClock() {
 	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 	const children = channel("child_process");
 	const observe = (event: unknown) => {
-		const { process: child } = event as { process: ChildProcess };
+		if (
+			event === null ||
+			typeof event !== "object" ||
+			!("process" in event) ||
+			!(event.process instanceof ChildProcess)
+		) {
+			return;
+		}
+		const child = event.process;
 		child.on("message", (message) => {
-			if (typeof message !== "number") return;
+			if (typeof message !== "number") {
+				return;
+			}
 			vi.advanceTimersByTime(message);
-			if (child.connected) child.send(message, () => {});
+			if (child.connected) {
+				child.send(message, () => undefined);
+			}
 		});
 	};
 	children.subscribe(observe);
@@ -154,48 +249,66 @@ function useLauncherClock() {
 }
 
 describe("managed restart launcher", () => {
-	it.each(["complete", "metadata", "crash", "stale-worker", "missing", "replaced", "corrupt"])(
-		"attests only the current, ready, fully finalized last worker: %s",
-		async (scenario) => {
-			const f = await fixture();
-			const exitPath = join(f.root, "exit.json");
-			writeFileSync(exitPath, "stale previous launch", { mode: 0o600 });
-			const complete = `
+	async function runAttestationScenario(
+		scenario: "complete" | "metadata" | "crash" | "stale-worker" | "missing" | "replaced" | "corrupt",
+	) {
+		const f = await fixture();
+		const exitPath = join(f.root, "exit.json");
+		writeFileSync(exitPath, "stale previous launch", { mode: 0o600 });
+		const complete = `
 const statePath = process.env.PI_WORKING_SESSION_EXIT_PATH + '.state';
 writeFileSync(statePath, ${JSON.stringify(f.state)}, {mode:0o600});
 const receipt = {path:statePath,digest:${scenario === "corrupt" ? "'0'.repeat(64)" : `createHash('sha256').update(${JSON.stringify(f.state)}).digest('hex')`},sessionId:${JSON.stringify(f.session.sessionId)},pid:process.pid,worker:${scenario === "stale-worker" ? "'previous-worker'" : "process.env.PI_WORKING_SESSION_WORKER"},launch:process.env.PI_WORKING_SESSION_LAUNCH};
 await new Promise(resolve => process.send({type:'pi:completed',completed:receipt}, resolve));
 `;
-			const body =
-				scenario === "missing"
-					? "ready();"
-					: `
+		const body =
+			scenario === "missing"
+				? "ready();"
+				: `
 ${scenario === "metadata" ? "" : "await new Promise(resolve => process.send({type:'pi:ready'}, resolve));"}
 ${complete}
 ${scenario === "replaced" ? "select('B'); restart();" : `process.exit(${scenario === "crash" ? 17 : 0});`}
 `;
-			const a = f.release("A", body);
-			if (scenario === "replaced") f.release("B", "ready();");
-			f.select(a);
-			const result = superviseCli(getRestartRuntimeWorker(a), [], {
-				invocationPath: f.selector,
-				execArgv: [],
-				env: { ...process.env, PI_WORKING_SESSION_EXIT_PATH: exitPath },
-			});
-			if (scenario === "corrupt") await expect(result).rejects.toThrow("artifact mismatch");
-			else expect(await result).toBe(scenario === "crash" ? 17 : 0);
-			expect(existsSync(exitPath)).toBe(scenario === "complete");
-			if (scenario === "complete") {
-				const receipt = JSON.parse(readFileSync(exitPath, "utf8"));
-				expect(receipt).toMatchObject({
-					version: 1,
-					path: `${exitPath}.state`,
-					sessionId: f.session.sessionId,
-					launcherPid: process.pid,
-				});
-				expect(receipt.worker).toBeTypeOf("string");
-				expect(receipt.launcher).toBe(receipt.launch);
-			}
+		const a = f.release("A", body);
+		if (scenario === "replaced") {
+			f.release("B", "ready();");
+		}
+		f.select(a);
+		const result = superviseCli(getRestartRuntimeWorker(a), [], {
+			invocationPath: f.selector,
+			execArgv: [],
+			env: { ...process.env, PI_WORKING_SESSION_EXIT_PATH: exitPath },
+		});
+		return { f, exitPath, result };
+	}
+
+	it("attests a complete, ready, fully finalized last worker", async () => {
+		const { f, exitPath, result } = await runAttestationScenario("complete");
+		expect(await result).toBe(0);
+		expect(existsSync(exitPath)).toBe(true);
+		const receipt = parseJsonObject(readFileSync(exitPath, "utf8"));
+		expect(receipt).toMatchObject({
+			version: 1,
+			path: `${exitPath}.state`,
+			sessionId: f.session.sessionId,
+			launcherPid: process.pid,
+		});
+		expect(receipt.worker).toBeTypeOf("string");
+		expect(receipt.launcher).toBe(receipt.launch);
+	});
+
+	it("rejects corrupt exit attestation receipts", async () => {
+		const { exitPath, result } = await runAttestationScenario("corrupt");
+		await expect(result).rejects.toThrow("artifact mismatch");
+		expect(existsSync(exitPath)).toBe(false);
+	});
+
+	it.each(["metadata", "crash", "stale-worker", "missing", "replaced"] as const)(
+		"omits exit attestation for non-finalized worker scenario: %s",
+		async (scenario) => {
+			const { exitPath, result } = await runAttestationScenario(scenario);
+			expect(await result).toBe(scenario === "crash" ? 17 : 0);
+			expect(existsSync(exitPath)).toBe(false);
 		},
 	);
 
@@ -280,22 +393,32 @@ process.exitCode = await superviseCli(${JSON.stringify(getRestartRuntimeWorker(r
 			child.stderr.on("data", (chunk: Buffer) => {
 				output += chunk.toString();
 			});
-			const exited = new Promise<number | null>((resolve, reject) => {
+			const exited = new Promise<number | null>((resolveExit, reject) => {
 				child.once("error", reject);
-				child.once("close", (code) => resolve(code));
+				child.once("close", (code) => resolveExit(code));
 			});
+			const childPid = child.pid;
+			if (childPid === undefined) {
+				throw new Error("Expected child pid");
+			}
 			try {
 				await expect.poll(() => output, { timeout: 5000 }).toContain("Worker ready");
-				process.kill(target === "pid" ? child.pid! : -child.pid!, signal);
+				process.kill(target === "pid" ? childPid : -childPid, signal);
 				expect(await exited).toBe(0);
 				expect(output).toContain("Graceful close done");
 				expect(output.split("Signal handled once")).toHaveLength(2);
 				expect(f.read()).toHaveLength(1);
 			} finally {
 				try {
-					process.kill(-child.pid!, "SIGKILL");
+					process.kill(-childPid, "SIGKILL");
 				} catch (error) {
-					if ((error as NodeJS.ErrnoException).code !== "ESRCH") console.error(error);
+					const code =
+						error !== null && typeof error === "object" && "code" in error && typeof error.code === "string"
+							? error.code
+							: undefined;
+					if (code !== "ESRCH") {
+						console.error(error);
+					}
 				}
 			}
 		},
@@ -305,12 +428,14 @@ process.exitCode = await superviseCli(${JSON.stringify(getRestartRuntimeWorker(r
 		async (invalid) => {
 			const f = await fixture();
 			const artifact = join(f.root, "not-launcher-owned.json");
-			if (invalid !== "missing")
+			if (invalid !== "missing") {
 				writeFileSync(artifact, f.state, { mode: invalid === "nonprivate" ? 0o644 : 0o600 });
+			}
 			f.session.workingSession = invalid === "journal-only" ? undefined : artifact;
 			const runtime = f.release("A", "if (!handoff) restart({}); else ready();");
 			expect(await superviseCli(getRestartRuntimeWorker(runtime), [], { execArgv: [] })).toBe(0);
-			if (invalid !== "missing") expect(readFileSync(artifact, "utf8")).toBe(f.state);
+			const remainingContent = existsSync(artifact) ? readFileSync(artifact, "utf8") : undefined;
+			expect(remainingContent).toBe(invalid === "missing" ? undefined : f.state);
 			expect(f.read()).toHaveLength(1);
 		},
 	);
@@ -359,13 +484,14 @@ process.exitCode = await superviseCli(${JSON.stringify(getRestartRuntimeWorker(r
 				"/work",
 			),
 		).toEqual({ message: "continue", extensions: ["/work/v2.ts", "builtin:mcp"], runtime: "/work/candidate" });
-		for (const value of [
-			{ runtime: "relative" },
-			{ extensions: [1] },
-			{ checkpointTransform: "/script" },
-			{ message: "x".repeat(8193) },
-		])
-			expect(() => parseRestartRequest(value)).toThrow();
+		for (const [value, expectedMessage] of [
+			[{ runtime: "relative" }, "absolute package directory"],
+			[{ extensions: [1] }, "absolute local paths"],
+			[{ checkpointTransform: "/script" }, "Unknown restart option"],
+			[{ message: "x".repeat(8193) }, "at most 8192 characters"],
+		] as const) {
+			expect(() => parseRestartRequest(value)).toThrow(expectedMessage);
+		}
 		expect(() => parseRestartCommand(["--message"], "/work")).toThrow("Missing value");
 	});
 	it.each([
@@ -378,11 +504,13 @@ process.exitCode = await superviseCli(${JSON.stringify(getRestartRuntimeWorker(r
 		try {
 			await expect(runCliLauncher(args, "unused")).rejects.toThrow("managed interactive Pi");
 		} finally {
-			if (previous) process.env.PI_RESTART_SOCKET = previous;
+			if (previous !== undefined) {
+				process.env.PI_RESTART_SOCKET = previous;
+			}
 		}
 	});
 	it("shows restart help when --agent-dir precedes the command", async () => {
-		const log = vi.spyOn(console, "log").mockImplementation(() => {});
+		const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
 		expect(await runCliLauncher(["--agent-dir", "/tmp/profile", "restart", "--help"], "unused")).toBe(0);
 		expect(log).toHaveBeenCalledWith(expect.stringContaining("Usage: pi restart"));
 	});
@@ -395,7 +523,7 @@ process.exitCode = await superviseCli(${JSON.stringify(getRestartRuntimeWorker(r
 			"--agent-dir",
 			profile,
 			"--working-session",
-			`${f.session.workingSession}-${initial.pid}`,
+			`${requireWorkingSessionPath(f.session)}-${initial.pid}`,
 		]);
 	});
 	it("re-resolves a moved invocation symlink and replaces -e without replay", async () => {
@@ -412,7 +540,7 @@ process.exitCode = await superviseCli(${JSON.stringify(getRestartRuntimeWorker(r
 			"-e",
 			f.request.extensions[0],
 			"--working-session",
-			`${f.session.workingSession}-${receipts[0].pid}`,
+			`${requireWorkingSessionPath(f.session)}-${receipts[0].pid}`,
 		]);
 	});
 	it("pins an explicit runtime across subsequent ordinary restarts", async () => {
@@ -451,9 +579,9 @@ process.exitCode = await superviseCli(${JSON.stringify(getRestartRuntimeWorker(r
 			expect(receipts[2].handoff).toMatchObject({
 				sessionId: f.session.sessionId,
 				message: "Continue once",
-				failure: expect.any(String),
 			});
-			if (body.includes("setInterval")) expect(receipts[2].handoff?.failure).toContain("within 3 seconds");
+			expect(receipts[2].handoff?.failure).toBeTypeOf("string");
+			expect(receipts[2].handoff?.failure?.includes("within 3 seconds") ?? false).toBe(body.includes("setInterval"));
 		},
 		10_000,
 	);
@@ -478,8 +606,9 @@ ready();`,
 			f.select(a);
 			expect(await f.run(a)).toBe(0);
 			expect(f.read().map((r) => r.runtime)).toEqual(advances ? ["A", "B"] : ["A", "B", "A"]);
-			if (!advances)
-				expect(f.read().at(-1)?.handoff?.failure).toContain("Last startup step: starting the terminal.");
+			expect(f.read().at(-1)?.handoff?.failure?.includes("Last startup step: starting the terminal.") ?? false).toBe(
+				!advances,
+			);
 		},
 		10_000,
 	);
@@ -539,9 +668,9 @@ process.exitCode = await superviseCli(${JSON.stringify(getRestartRuntimeWorker(a
 		child.stderr.on("data", (chunk: Buffer) => {
 			output += chunk.toString();
 		});
-		const code = await new Promise<number | null>((resolve, reject) => {
+		const code = await new Promise<number | null>((resolveExit, reject) => {
 			child.once("error", reject);
-			child.once("close", resolve);
+			child.once("close", resolveExit);
 		});
 		expect(code).toBe(143);
 		expect(f.read().map((r) => r.runtime)).toEqual(["A", "B"]);
@@ -699,18 +828,24 @@ process.send(1000);`,
 		const receipts = f.read();
 		expect(receipts).toHaveLength(5);
 		expect(receipts.slice(0, 2).map((receipt) => receipt.runtime)).toEqual(["A", "B"]);
-		for (const receipt of [receipts[0]!, receipts[1]!]) {
+		for (const receipt of [receipts[0], receipts[1]]) {
 			expect(receipt.compileCacheEnv).toBeUndefined();
 			expect(receipt.compileCacheDir).toBeTypeOf("string");
-			expect(dirname(receipt.compileCacheDir!)).toBe(join(f.root, "node-compile-cache"));
+			if (receipt.compileCacheDir === undefined) {
+				throw new Error("Expected compileCacheDir");
+			}
+			expect(dirname(receipt.compileCacheDir)).toBe(join(f.root, "node-compile-cache"));
 		}
-		expect(receipts[1]!.compileCacheDir).toBe(receipts[0]!.compileCacheDir);
+		expect(receipts[1].compileCacheDir).toBe(receipts[0].compileCacheDir);
 		// Explicit caller NODE_COMPILE_CACHE is preserved untouched.
 		expect(receipts[2]?.compileCacheEnv).toBe(customCacheDir);
 		expect(receipts[2]?.compileCacheDir).toBeTypeOf("string");
-		expect(dirname(receipts[2]!.compileCacheDir!)).toBe(customCacheDir);
+		if (receipts[2]?.compileCacheDir === undefined) {
+			throw new Error("Expected custom compileCacheDir");
+		}
+		expect(dirname(receipts[2].compileCacheDir)).toBe(customCacheDir);
 		// Explicit NODE_DISABLE_COMPILE_CACHE (including empty string) disables compile cache in the worker.
-		for (const receipt of [receipts[3]!, receipts[4]!]) {
+		for (const receipt of [receipts[3], receipts[4]]) {
 			expect(receipt.compileCacheEnv).toBeUndefined();
 			expect(receipt.compileCacheDir).toBeUndefined();
 		}
@@ -745,8 +880,9 @@ export default function () {
 			delete env.NODE_DISABLE_COMPILE_CACHE;
 			const cli = fileURLToPath(new URL(`../${launcher}`, import.meta.url));
 			const args = [cli, "--offline", "--mode", "rpc", "--no-session", "-ne", "-e", probe];
-			if (launcher.endsWith(".ts"))
+			if (launcher.endsWith(".ts")) {
 				args.unshift("--import", new URL("../src/experimental/source-resolver.ts", import.meta.url).href);
+			}
 			const result = spawnSync(process.execPath, args, {
 				cwd: root,
 				env,
@@ -755,7 +891,9 @@ export default function () {
 				timeout: 30_000,
 			});
 			expect(result.status, result.stderr).toBe(0);
-			const { worker, child } = JSON.parse(readFileSync(report, "utf8"));
+			const parsedReport = parseJsonObject(readFileSync(report, "utf8"));
+			const worker = requireStringField(parsedReport, "worker");
+			const child = requireStringField(parsedReport, "child");
 			expect(dirname(worker)).toBe(join(root, "node-compile-cache"));
 			expect(child).toBe("undefined");
 		},
@@ -776,10 +914,12 @@ await import(${JSON.stringify(new URL("../src/cli-launcher.ts", import.meta.url)
 `,
 		);
 		const child = spawn(process.execPath, [entry], { stdio: "ignore" });
-		const outcome = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
-			child.once("error", reject);
-			child.once("exit", (code, signal) => resolve({ code, signal }));
-		});
+		const outcome = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
+			(resolveOutcome, reject) => {
+				child.once("error", reject);
+				child.once("exit", (code, signal) => resolveOutcome({ code, signal }));
+			},
+		);
 		expect(outcome).toEqual({ code: 0, signal: null });
 	});
 
@@ -802,8 +942,10 @@ await import(${JSON.stringify(new URL("../src/cli-launcher.ts", import.meta.url)
 describe("launcher short-lived fast-path", () => {
 	const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 	const bundleCliPath = join(packageDir, "dist", "bundle", "cli.js");
-	const packageVersion = (JSON.parse(readFileSync(join(packageDir, "package.json"), "utf8")) as { version: string })
-		.version;
+	const packageVersion = requireStringField(
+		parseJsonObject(readFileSync(join(packageDir, "package.json"), "utf8")),
+		"version",
+	);
 
 	function runBundledCliWithSpawnSpy(args: string[], extraEnv: Record<string, string> = {}) {
 		const root = realpathSync(mkdtempSync(join(tmpdir(), "pi-fastpath-")));
@@ -849,7 +991,13 @@ syncBuiltinESMExports();
 					.trim()
 					.split("\n")
 					.filter(Boolean)
-					.map((line) => JSON.parse(line) as { command: string; args: string[] })
+					.map((line) => {
+						const record = parseJsonObject(line);
+						return {
+							command: requireStringField(record, "command"),
+							args: requireStringArrayField(record, "args"),
+						};
+					})
 			: [];
 		return { ...result, spawns };
 	}
@@ -931,14 +1079,18 @@ export async function runCli(args) {
 		);
 		const a = f.release("A", "ready();");
 		writeFileSync(join(a, "dist", "bundle", "cli.js"), "");
-		const log = vi.spyOn(console, "log").mockImplementation(() => {});
+		const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
 
 		expect(await runCliLauncher(["--version"], join(bundleDir, "cli.js"))).toBe(0);
 		expect(await runCliLauncher(["-v"], join(bundleDir, "cli.js"))).toBe(0);
 		expect(await runCliLauncher(["--agent-dir", join(f.root, "agent"), "--version"], join(bundleDir, "cli.js"))).toBe(
 			0,
 		);
-		expect(log.mock.calls.map((call) => call[0])).toEqual(["9.8.7-fastpath", "9.8.7-fastpath", "9.8.7-fastpath"]);
+		expect(log.mock.calls.map((call): unknown => call[0])).toEqual([
+			"9.8.7-fastpath",
+			"9.8.7-fastpath",
+			"9.8.7-fastpath",
+		]);
 
 		// --version --help falls through to cli-runtime.js without installing SIGHUP ignore before runCli finishes.
 		const baselineSighup = process.listenerCount("SIGHUP");
@@ -978,7 +1130,9 @@ await import(${JSON.stringify(new URL("../src/cli-launcher.ts", import.meta.url)
 		writeFileSync(join(root, "cli-runtime.js"), "export async function runCli() { return 0; }");
 		const socket = join(root, "pi.sock");
 		const server = createServer((client) => client.once("data", () => client.end('{"ok":true,"message":"queued"}')));
-		await new Promise<void>((resolve, reject) => server.once("error", reject).listen(socket, resolve));
+		await new Promise<void>((resolveListen, reject) => {
+			server.once("error", reject).listen(socket, resolveListen);
+		});
 		vi.stubEnv("PI_RESTART_SOCKET", socket);
 		try {
 			const metadata = runCliLauncher(["--help"], launcher);
@@ -988,7 +1142,9 @@ await import(${JSON.stringify(new URL("../src/cli-launcher.ts", import.meta.url)
 			expect(process.env.PI_RESTART_SOCKET).toBe("rotated.sock");
 		} finally {
 			vi.unstubAllEnvs();
-			await new Promise<void>((resolve) => server.close(() => resolve()));
+			await new Promise<void>((resolveClose) => {
+				server.close(() => resolveClose());
+			});
 		}
 	});
 
@@ -1023,10 +1179,16 @@ await import(${JSON.stringify(new URL("../src/cli-launcher.ts", import.meta.url)
 			process.env.PI_WORKING_SESSION_SOCKET = join(f.root, "ws.sock");
 			expect(await runCliLauncher(["--help"], cli)).toBe(0);
 		} finally {
-			if (previousExitPath === undefined) delete process.env.PI_WORKING_SESSION_EXIT_PATH;
-			else process.env.PI_WORKING_SESSION_EXIT_PATH = previousExitPath;
-			if (previousSocket === undefined) delete process.env.PI_WORKING_SESSION_SOCKET;
-			else process.env.PI_WORKING_SESSION_SOCKET = previousSocket;
+			if (previousExitPath === undefined) {
+				delete process.env.PI_WORKING_SESSION_EXIT_PATH;
+			} else {
+				process.env.PI_WORKING_SESSION_EXIT_PATH = previousExitPath;
+			}
+			if (previousSocket === undefined) {
+				delete process.env.PI_WORKING_SESSION_SOCKET;
+			} else {
+				process.env.PI_WORKING_SESSION_SOCKET = previousSocket;
+			}
 		}
 
 		const receipts = f.read();

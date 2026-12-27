@@ -12,12 +12,19 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { getModel } from "@earendil-works/pi-ai/compat";
+import type { Api, Model } from "@earendil-works/pi-ai";
+import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
 import { estimateMediaTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { Check } from "typebox/value";
 import { afterAll, describe, expect, it } from "vitest";
 import { processFileArguments } from "../src/cli/file-processor.ts";
+import { AuthStorage } from "../src/core/auth-storage.ts";
+import { createExtensionRuntime } from "../src/core/extensions/loader.ts";
+import { ExtensionRunner } from "../src/core/extensions/runner.ts";
 import type { ExtensionToolContext } from "../src/core/extensions/types.ts";
+import { ModelRegistry } from "../src/core/model-registry.ts";
+import { ModelRuntime } from "../src/core/model-runtime.ts";
+import { SessionManager } from "../src/core/session-manager.ts";
 import {
 	createReadTool,
 	createReadToolDefinition,
@@ -28,6 +35,24 @@ import { matchesMediaFile, mediaFileSource } from "../src/utils/media-file.ts";
 import { detectSupportedMediaMimeType } from "../src/utils/mime.ts";
 
 const mp4 = Buffer.from("000000186674797069736f6d0000020069736f6d69736f320000000866726565000000086d646174", "hex");
+
+async function createToolContext(cwd: string, model: Model<Api>): Promise<ExtensionToolContext> {
+	const runtime = await ModelRuntime.create({
+		credentials: AuthStorage.inMemory(),
+		modelsPath: null,
+		refreshOnCreate: false,
+	});
+	const runner = new ExtensionRunner(
+		[],
+		createExtensionRuntime(),
+		cwd,
+		SessionManager.inMemory(cwd),
+		new ModelRegistry(runtime),
+	);
+	const ctx = runner.createToolContext("read", undefined);
+	Object.defineProperty(ctx, "model", { value: model, enumerable: true, configurable: true });
+	return ctx;
+}
 
 describe("native video input", () => {
 	const cwd = mkdtempSync(join(tmpdir(), "pi-read-video-"));
@@ -53,9 +78,11 @@ describe("native video input", () => {
 				video: { end: 600, fps: 24, layers: ["frames"] },
 			});
 			const block = content[1];
-			if (block.type !== "video") throw new Error("Expected video");
+			if (block.type !== "video") {
+				throw new Error("Expected video");
+			}
 			expect(block.durationSec).toBe(3);
-			expect(estimateMediaTokens(block, getModel("google", "gemini-4-carbon"))).toBe(3 * 24 * 280);
+			expect(estimateMediaTokens(block, getBuiltinModel("google", "gemini-4-carbon"))).toBe(3 * 24 * 280);
 		},
 	);
 
@@ -73,7 +100,11 @@ describe("native video input", () => {
 		expect(args.images).toEqual([]);
 		expect(args.text).toBe(`<file name="${link}"></file>\n`);
 		const tool = createReadToolDefinition(cwd);
-		const ctx = { cwd, model: { id: "text-only", input: ["text"] } } as unknown as ExtensionToolContext;
+		const ctx = await createToolContext(cwd, {
+			...getBuiltinModel("google", "gemini-4-carbon"),
+			id: "text-only",
+			input: ["text"],
+		});
 		const result = await tool.execute("read", { path: "link" }, undefined, undefined, ctx);
 		const note = "Read video file [video/mp4]";
 		expect(result.content).toStrictEqual([{ type: "text", text: note }, video]);
@@ -119,7 +150,7 @@ describe("native video input", () => {
 
 	it("sniffs custom operations once and attaches inline data rather than a local path", async () => {
 		const bytes = Buffer.concat([mp4, Buffer.alloc(70_000, 35)]);
-		const ops: ReadOperations = { access: async () => {}, readFile: async () => bytes };
+		const ops: ReadOperations = { access: async () => undefined, readFile: async () => bytes };
 		const stream: ReadOperations = {
 			...ops,
 			readFile: async () => {
@@ -147,7 +178,7 @@ describe("native video input", () => {
 
 	it("stops a custom stream as soon as the encoded video exceeds its inline request limit", async () => {
 		const operations: ReadOperations = {
-			access: async () => {},
+			access: async () => undefined,
 			readFile: async () => {
 				throw new Error("unexpected second read");
 			},
@@ -159,10 +190,12 @@ describe("native video input", () => {
 		};
 		const tool = createReadToolDefinition(cwd, { operations });
 		// 87,384 base64 characters can hold 65,538 bytes.
-		const ctx = {
-			cwd,
-			model: { api: "openai-completions", input: ["video"], inputLimits: { maxRequestBytes: 87384 } },
-		} as unknown as ExtensionToolContext;
+		const ctx = await createToolContext(cwd, {
+			...getBuiltinModel("google", "gemini-4-carbon"),
+			api: "openai-completions",
+			input: ["video"],
+			inputLimits: { maxRequestBytes: 87384 },
+		});
 		await expect(tool.execute("read", { path: "remote" }, undefined, undefined, ctx)).rejects.toThrow(
 			/inline size limit/,
 		);

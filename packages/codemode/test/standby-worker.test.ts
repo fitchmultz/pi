@@ -20,13 +20,20 @@ import {
 	type VmStartData,
 	type WorkerToHostMessage,
 } from "../src/runtime/protocol.ts";
+
 import { prepareVm, startVm } from "../src/runtime/vm.ts";
 
 const wasm = await loadQuickJSWasm();
 
+function hasWebAssemblyModule(value: unknown): value is { Module: new (bytes: Uint8Array) => CodemodeWasmModule } {
+	return typeof value === "object" && value !== null && "Module" in value && typeof value.Module === "function";
+}
+
 function prepare(options: Omit<StandbyCodemodeWorkerOptions, "wasm"> = {}) {
 	const standby = createStandbyCodemodeWorker({ wasm, ...options });
-	if (!standby) throw new Error("Expected a standby worker");
+	if (!standby) {
+		throw new Error("Expected a standby worker");
+	}
 	onTestFinished(() => {
 		standby.dispose();
 		return standby.exited;
@@ -36,7 +43,7 @@ function prepare(options: Omit<StandbyCodemodeWorkerOptions, "wasm"> = {}) {
 
 function create(options: CodemodeSandboxOptions = {}) {
 	const standby = prepare({ workerUrl: options.workerUrl, memoryLimitBytes: options.memoryLimitBytes });
-	const takeStandbyWorker = vi.fn(() => standby);
+	const takeStandbyWorker = vi.fn<NonNullable<CodemodeSandboxOptions["takeStandbyWorker"]>>(() => standby);
 	const sandbox = new CodemodeSandbox({ wasm, takeStandbyWorker, ...options });
 	onTestFinished(() => sandbox.close());
 	return { sandbox, standby, takeStandbyWorker };
@@ -45,10 +52,16 @@ function create(options: CodemodeSandboxOptions = {}) {
 describe("standby workers", () => {
 	it("keeps the exact FNV-1a prelude fingerprint and never checks out a worker for deterministic runs", async () => {
 		const { sandbox, standby, takeStandbyWorker } = create();
-		const onStarted = vi.fn();
-		const run = sandbox.start("return Date.now()", { startedAt: 42, seed: 1, onStarted, onCall: vi.fn() });
+		const onStarted = vi.fn<(summary: string) => void>();
+		const run = sandbox.start("return Date.now()", {
+			startedAt: 42,
+			seed: 1,
+			onStarted,
+			onCall: vi.fn<() => void>(),
+		});
 		expect(await run.result).toMatchObject({ ok: true, value: 42 });
-		expect(onStarted).toHaveBeenCalledWith(expect.stringContaining("prelude 98c7a1c9,"));
+		expect(onStarted).toHaveBeenCalledTimes(1);
+		expect(onStarted.mock.calls[0]?.[0]).toContain("prelude 98c7a1c9,");
 		expect(takeStandbyWorker).not.toHaveBeenCalled();
 		expect(standby.dead).toBe(false);
 	});
@@ -66,8 +79,20 @@ describe("standby workers", () => {
 		`);
 		const now = Date.now();
 		expect(standby.dead).toBe(true);
-		if (!result.ok) throw new Error(result.error.message);
-		const [elapsed, wall, origin, ...lockdown] = result.value as [number, number, number, ...boolean[]];
+		if (!result.ok) {
+			throw new Error(result.error.message);
+		}
+		if (!Array.isArray(result.value)) {
+			throw new Error("Expected array result");
+		}
+		const values: readonly unknown[] = result.value;
+		const elapsed = values[0];
+		const wall = values[1];
+		const origin = values[2];
+		const lockdown = values.slice(3);
+		if (typeof elapsed !== "number" || typeof wall !== "number" || typeof origin !== "number") {
+			throw new Error("Expected numeric timing values");
+		}
 		expect(elapsed).toBeGreaterThanOrEqual(0);
 		expect(elapsed).toBeLessThan(50);
 		expect(Math.abs(wall - now)).toBeLessThan(100);
@@ -80,7 +105,9 @@ describe("standby workers", () => {
 		const values = await Promise.all(
 			runs.map(async ({ sandbox, standby }) => {
 				const result = await sandbox.execute("return Math.random()");
-				if (!result.ok) throw new Error(result.error.message);
+				if (!result.ok) {
+					throw new Error(result.error.message);
+				}
 				expect(standby.dead).toBe(true);
 				return result.value;
 			}),
@@ -111,9 +138,25 @@ describe("standby workers", () => {
 					? (await prepareVm(options)).start(data, post)
 					: await startVm({ ...options, data, post });
 			session.dispose();
-			const [message] = messages;
-			if (message?.type !== "done" || !message.ok || !message.value) throw new Error("VM did not return a sample");
-			const [wall, origin, elapsed, random]: number[] = JSON.parse(message.value);
+			const message: WorkerToHostMessage | undefined = messages.at(0);
+			if (
+				message === undefined ||
+				message.type !== "done" ||
+				!message.ok ||
+				message.value === undefined ||
+				message.value === ""
+			) {
+				throw new Error("VM did not return a sample");
+			}
+			const parsed: unknown = JSON.parse(message.value);
+			if (
+				!Array.isArray(parsed) ||
+				parsed.length !== 4 ||
+				!parsed.every((value): value is number => typeof value === "number")
+			) {
+				throw new Error("Expected four numeric sample values");
+			}
+			const [wall, origin, elapsed, random] = parsed;
 			expect([wall, origin, elapsed]).toEqual([now, now, 0]);
 			return random;
 		};
@@ -178,13 +221,15 @@ describe("standby workers", () => {
 	describe.each(["while (true) {}", "while (true) await null"])("%s", (loop) => {
 		it.each(["aborted", "timeout"])("terminates after the running script is %s", async (kind) => {
 			const controller = new AbortController();
-			const started = Promise.withResolvers<void>();
+			const started = Promise.withResolvers<undefined>();
 			const { sandbox, standby } = create({
-				tools: [{ name: "running", execute: () => started.resolve() }],
+				tools: [{ name: "running", execute: () => started.resolve(undefined) }],
 			});
 			const pending = sandbox.execute(`tools.running(); ${loop}`, { signal: controller.signal, timeoutMs: 500 });
 			await started.promise;
-			if (kind === "aborted") controller.abort();
+			if (kind === "aborted") {
+				controller.abort();
+			}
 			expect(await pending).toMatchObject({ ok: false, error: { kind } });
 			await standby.exited;
 		});
@@ -196,37 +241,47 @@ describe("standby workers", () => {
 		const worker = new Worker(new URL("../src/runtime/worker.ts", import.meta.url), { workerData });
 		try {
 			const messages = on(worker, "message");
-			worker.postMessage({
-				type: "start",
-				data: {
-					code: "while (true) {}",
-					tools: [],
-					globals: [],
-					pendingNamespaces: [],
-					store: {},
-					memoryLimitBytes: undefined,
-				},
-			} satisfies StandbyStartMessage);
+			worker.postMessage(
+				{
+					type: "start",
+					data: {
+						code: "while (true) {}",
+						tools: [],
+						globals: [],
+						pendingNamespaces: [],
+						store: {},
+						memoryLimitBytes: undefined,
+					},
+				} satisfies StandbyStartMessage,
+				[],
+			);
 			// Simulate a delayed terminate(): the host sets the interrupt flag immediately after checkout.
 			Atomics.store(new Int32Array(interrupt), 0, 1);
 			let ready = false;
+			let readyWhenReceived = false;
+			let received: WorkerToHostMessage | undefined;
 			for await (const [message] of messages) {
-				if (isWorkerReadyMessage(message)) ready = true;
+				if (isWorkerReadyMessage(message)) {
+					ready = true;
+				}
 				if (isWorkerToHostMessage(message)) {
-					expect(ready).toBe(true);
-					expect(message).toMatchObject({ type: "crash", message: expect.stringContaining("interrupted") });
+					readyWhenReceived = ready;
+					received = message;
 					break;
 				}
 			}
+			expect(readyWhenReceived).toBe(true);
+			expect(received).toMatchObject({ type: "crash" });
+			expect(received?.type === "crash" ? received.message : "").toContain("interrupted");
 		} finally {
 			await worker.terminate();
 		}
 	});
 
 	it("accepts immediate checkout before ready and releases admission only on exit", async () => {
-		const release = vi.fn();
-		const acquireWorker = vi.fn(() => release);
-		const onWorkerStarted = vi.fn();
+		const release = vi.fn<() => void>();
+		const acquireWorker = vi.fn<() => () => void>(() => release);
+		const onWorkerStarted = vi.fn<() => void>();
 		const { sandbox, standby, takeStandbyWorker } = create({
 			acquireWorker,
 			onWorkerStarted,
@@ -234,7 +289,11 @@ describe("standby workers", () => {
 		});
 		const result = await sandbox.execute('return await tools.echo(load("key"))', { store: { key: { exact: 42 } } });
 		expect(result).toMatchObject({ ok: true, value: { exact: 42 } });
-		expect(takeStandbyWorker).toHaveBeenCalledWith({ workerUrl: expect.any(URL), wasm, memoryLimitBytes: undefined });
+		expect(takeStandbyWorker).toHaveBeenCalledTimes(1);
+		const [checkoutRequest] = takeStandbyWorker.mock.calls[0];
+		expect(checkoutRequest.workerUrl).toBeInstanceOf(URL);
+		expect(checkoutRequest.wasm).toBe(wasm);
+		expect(checkoutRequest.memoryLimitBytes).toBeUndefined();
 		expect(acquireWorker).toHaveBeenCalledBefore(takeStandbyWorker);
 		expect(onWorkerStarted).toHaveBeenCalledTimes(1);
 		await standby.exited;
@@ -242,14 +301,14 @@ describe("standby workers", () => {
 	});
 
 	it("does not reuse a claimed VM or dispose it out from under a running script", async () => {
-		const started = Promise.withResolvers<void>();
-		const resume = Promise.withResolvers<void>();
+		const started = Promise.withResolvers<undefined>();
+		const resume = Promise.withResolvers<undefined>();
 		const { sandbox, standby } = create({
 			tools: [
 				{
 					name: "wait",
 					execute() {
-						started.resolve();
+						started.resolve(undefined);
 						return resume.promise;
 					},
 				},
@@ -260,7 +319,7 @@ describe("standby workers", () => {
 		standby.dispose();
 		expect(standby.dead).toBe(false);
 		expect(await sandbox.execute("return typeof globalThis.marker")).toMatchObject({ ok: true, value: "undefined" });
-		resume.resolve();
+		resume.resolve(undefined);
 		expect(await first).toMatchObject({ ok: true, value: 42 });
 		await standby.exited;
 	});
@@ -278,10 +337,11 @@ describe("standby workers", () => {
 	});
 
 	it("discards a standby prepared with a different wasm module and runs the configured one", async () => {
-		const { WebAssembly } = globalThis as unknown as {
-			WebAssembly: { Module: new (bytes: Uint8Array) => CodemodeWasmModule };
-		};
-		const empty = new WebAssembly.Module(new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]));
+		const webAssembly: unknown = Object.getOwnPropertyDescriptor(globalThis, "WebAssembly")?.value;
+		if (!hasWebAssemblyModule(webAssembly)) {
+			throw new Error("Expected global WebAssembly.Module constructor");
+		}
+		const empty = new webAssembly.Module(new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]));
 		const cold = new CodemodeSandbox({ wasm: empty });
 		onTestFinished(() => cold.close());
 		const failure = await cold.execute("return 42");
@@ -293,7 +353,7 @@ describe("standby workers", () => {
 
 	it("drops pending replies, host bindings, store and heap between checkouts of one thread", async () => {
 		const memoryLimitBytes = 8 << 20;
-		const recycle = vi.fn(() => true);
+		const recycle = vi.fn<() => boolean>(() => true);
 		const standby = prepare({ memoryLimitBytes, recycle });
 		const options = { wasm, memoryLimitBytes, takeStandbyWorker: () => standby };
 		const late = Promise.withResolvers<string>();
@@ -303,14 +363,14 @@ describe("standby workers", () => {
 			globals: [{ name: "previous", execute: () => 1 }],
 		});
 		const current = Promise.withResolvers<string>();
-		const started = Promise.withResolvers<void>();
+		const started = Promise.withResolvers<undefined>();
 		const next = new CodemodeSandbox({
 			...options,
 			tools: [
 				{
 					name: "newTool",
 					execute() {
-						started.resolve();
+						started.resolve(undefined);
 						return current.promise;
 					},
 				},
@@ -348,7 +408,7 @@ describe("standby workers", () => {
 
 	it("physically retires a reusable thread after a heap error", async () => {
 		const memoryLimitBytes = 8 << 20;
-		const recycle = vi.fn(() => true);
+		const recycle = vi.fn<() => boolean>(() => true);
 		const standby = prepare({ memoryLimitBytes, recycle });
 		const sandbox = new CodemodeSandbox({ wasm, memoryLimitBytes, takeStandbyWorker: () => standby });
 		onTestFinished(() => sandbox.close());
@@ -357,6 +417,19 @@ describe("standby workers", () => {
 			ok: false,
 			error: { message: "out of memory" },
 		});
+		expect(recycle).toHaveBeenCalledOnce();
+		expect(standby.dead).toBe(true);
+		await standby.exited;
+	});
+
+	it("terminates a reusable thread when recycle throws", async () => {
+		const recycle = vi.fn<() => boolean>(() => {
+			throw new Error("corrupted worker");
+		});
+		const standby = prepare({ recycle });
+		const sandbox = new CodemodeSandbox({ wasm, takeStandbyWorker: () => standby });
+		onTestFinished(() => sandbox.close());
+		expect(await sandbox.execute("return 1")).toMatchObject({ ok: true, value: 1 });
 		expect(recycle).toHaveBeenCalledOnce();
 		expect(standby.dead).toBe(true);
 		await standby.exited;

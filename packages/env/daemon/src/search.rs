@@ -621,7 +621,7 @@ impl Search {
                     (Some(pattern), Some(matcher)) => {
                         marks(&path, below, pattern, by_name, matcher)
                     }
-                    _ => (0..below as u32).collect(),
+                    _ => utf16_offsets(path.chars().take(below)),
                 };
                 if marks.is_empty() {
                     json!({ "path": path, "dir": entry.dir })
@@ -698,15 +698,21 @@ fn marks(
     found.sort_unstable();
     found.dedup();
     // Character positions to UTF-16 offsets, as the client's strings count.
-    let mut offsets = Vec::with_capacity(chars.len());
-    let mut offset = 0;
-    for char in &chars {
-        offsets.push(offset);
-        offset += char.len_utf16() as u32;
-    }
+    let offsets = utf16_offsets(chars.into_iter());
     found
         .into_iter()
         .filter_map(|index| offsets.get(index as usize).copied())
+        .collect()
+}
+
+fn utf16_offsets(chars: impl Iterator<Item = char>) -> Vec<u32> {
+    let mut offset = 0;
+    chars
+        .map(|char| {
+            let start = offset;
+            offset += if char <= '\u{ffff}' { 1 } else { 2 };
+            start
+        })
         .collect()
 }
 
@@ -1328,6 +1334,8 @@ mod tests {
         assert_eq!(marked(&search, "dpx", 1), ["[D]éveloppement/[p]i/[x].md"]);
         // Offsets count UTF-16 units: the emoji takes two.
         assert_eq!(marked(&search, "by", 1), ["a😀[b]/[y].md"]);
+        let listing = search.query(&json!({ "query": "a😀b/" })).unwrap();
+        assert_eq!(listing["matches"][0]["marks"], json!([0, 1, 3, 4]));
         assert_eq!(
             marked(&search, "docs/nts", 1),
             ["[d][o][c][s][/]a/[n]o[t]e[s].md"]

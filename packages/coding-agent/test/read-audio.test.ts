@@ -5,10 +5,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import type { Api, Model } from "@earendil-works/pi-ai";
-import type { TUI } from "@earendil-works/pi-tui";
+import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
+import { TuiMainScreen } from "@earendil-works/pi-tui";
 import { afterAll, describe, expect, it, vi } from "vitest";
+import { VirtualTerminal } from "../../tui/test/virtual-terminal.ts";
 import { processFileArguments } from "../src/cli/file-processor.ts";
+import { AuthStorage } from "../src/core/auth-storage.ts";
+import { createExtensionRuntime } from "../src/core/extensions/loader.ts";
+import { ExtensionRunner } from "../src/core/extensions/runner.ts";
 import type { ExtensionToolContext } from "../src/core/extensions/types.ts";
+import { ModelRegistry } from "../src/core/model-registry.ts";
+import { ModelRuntime } from "../src/core/model-runtime.ts";
+import { SessionManager } from "../src/core/session-manager.ts";
 import { initTheme } from "../src/core/theme/theme.ts";
 import { createReadTool, createReadToolDefinition, type ReadOperations } from "../src/core/tools/read.ts";
 import { getTextOutput } from "../src/core/tools/render-utils.ts";
@@ -18,8 +26,26 @@ import { normalizeToolResultImages } from "../src/utils/tool-result-images.ts";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
 	const actual = await importOriginal<typeof fs>();
-	return { ...actual, readFile: vi.fn(actual.readFile) };
+	return { ...actual, readFile: vi.fn<typeof actual.readFile>(actual.readFile) };
 });
+
+async function createToolContext(cwd: string, model: Model<Api>): Promise<ExtensionToolContext> {
+	const runtime = await ModelRuntime.create({
+		credentials: AuthStorage.inMemory(),
+		modelsPath: null,
+		refreshOnCreate: false,
+	});
+	const runner = new ExtensionRunner(
+		[],
+		createExtensionRuntime(),
+		cwd,
+		SessionManager.inMemory(cwd),
+		new ModelRegistry(runtime),
+	);
+	const ctx = runner.createToolContext("read", undefined);
+	Object.defineProperty(ctx, "model", { value: model, enumerable: true, configurable: true });
+	return ctx;
+}
 
 function wav(samples: number): Buffer {
 	const bytes = Buffer.alloc(44 + samples * 2);
@@ -46,8 +72,13 @@ describe("native audio reads", () => {
 		const path = join(cwd, "budget.wav");
 		const bytes = wav(320000);
 		writeFileSync(path, bytes);
-		const model = { api: "custom", input: ["text", "audio"], inputLimits: { maxRequestBytes: 1024 } } as Model<Api>;
-		const ctx = { cwd, model } as ExtensionToolContext;
+		const model: Model<Api> = {
+			...getBuiltinModel("openai", "gpt-6.3-astra"),
+			api: "custom",
+			input: ["text", "audio"],
+			inputLimits: { maxRequestBytes: 1024 },
+		};
+		const ctx = await createToolContext(cwd, model);
 		const tool = createReadToolDefinition(cwd);
 		const error = /Trim the recording.*768 bytes/;
 		await expect(tool.execute("read", { path, limit: 1 }, undefined, undefined, ctx)).rejects.toThrow(error);
@@ -63,7 +94,11 @@ describe("native audio reads", () => {
 	it("reserves the Responses URL prefix but allows larger custom routes up to Node's string limit", async () => {
 		const path = join(cwd, "large.wav");
 		writeFileSync(path, wav(1));
-		const model = { api: "openai-responses", input: ["text", "audio"] } as Model<Api>;
+		const model: Model<Api> = {
+			...getBuiltinModel("openai", "gpt-6.3-astra"),
+			api: "openai-responses",
+			input: ["text", "audio"],
+		};
 		const max = Math.floor((50 * 1024 * 1024 - "data:audio/wav;base64,".length) / 4) * 3;
 		const read = vi.mocked(fs.readFile);
 		read.mockClear();
@@ -90,12 +125,14 @@ describe("native audio reads", () => {
 	});
 
 	it("stops consuming an unknown-length audio stream on overflow, without waiting for EOF", async () => {
-		const ctx = {
-			cwd,
-			model: { api: "custom", input: ["audio"], inputLimits: { maxRequestBytes: 100000 } },
-		} as unknown as ExtensionToolContext;
+		const ctx = await createToolContext(cwd, {
+			...getBuiltinModel("openai", "gpt-6.3-astra"),
+			api: "custom",
+			input: ["audio"],
+			inputLimits: { maxRequestBytes: 100000 },
+		});
 		const operations: ReadOperations = {
-			access: async () => {},
+			access: async () => undefined,
 			readFile: async () => {
 				throw new Error("must not reopen a stream");
 			},
@@ -143,7 +180,7 @@ describe("native audio reads", () => {
 
 	it("sniffs remote readFile and chunked streams without reopening them", async () => {
 		const bytes = wav(65536);
-		const ops: ReadOperations = { access: async () => {}, readFile: async () => bytes };
+		const ops: ReadOperations = { access: async () => undefined, readFile: async () => bytes };
 		const stream: ReadOperations = {
 			...ops,
 			readFile: async () => {
@@ -182,7 +219,7 @@ describe("native audio reads", () => {
 			const bytes = Buffer.from(header, "latin1");
 			writeFileSync(path, bytes);
 			expect(await detectSupportedMediaMimeTypeFromFile(path)).toBe(expected);
-			for (const operations of [undefined, { access: async () => {}, readFile: async () => bytes }]) {
+			for (const operations of [undefined, { access: async () => undefined, readFile: async () => bytes }]) {
 				const { content } = await createReadTool(cwd, { operations }).execute("read", { path });
 				expect(content[1]?.type).toBe(expected?.split("/")[0]);
 			}
@@ -193,10 +230,14 @@ describe("native audio reads", () => {
 		const path = join(cwd, "voice.wav");
 		writeFileSync(path, wav(12));
 		const tool = createReadToolDefinition(cwd);
-		const ctx = { cwd, model: { id: "vision", input: ["text", "image"] } } as unknown as ExtensionToolContext;
+		const ctx = await createToolContext(cwd, {
+			...getBuiltinModel("openai", "gpt-6.3-astra"),
+			id: "vision",
+			input: ["text", "image"],
+		});
 		const result = await tool.execute("read", { path }, undefined, undefined, ctx);
 		const block = result.content[1];
-		expect(block?.type).toBe("audio");
+		expect(block.type).toBe("audio");
 		expect(result.content[0]).toEqual({ type: "text", text: "Read audio file [audio/wav]" });
 		for (const showImages of [false, true]) {
 			expect(getTextOutput({ content: [block] }, showImages)).toBe("[Audio: audio/wav]");
@@ -208,7 +249,7 @@ describe("native audio reads", () => {
 			{ path },
 			{},
 			tool,
-			{ requestRender() {} } as TUI,
+			new TuiMainScreen(new VirtualTerminal(120, 24)),
 			cwd,
 		);
 		component.updateResult({ ...result, isError: false });

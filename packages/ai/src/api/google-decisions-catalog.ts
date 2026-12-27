@@ -23,7 +23,9 @@ export function withGoogleDecisionsModels<T extends { type?: unknown; id?: unkno
 	provider: string,
 	entries: readonly T[],
 ): Array<T | (ClassifierModel<"google-decisions"> & { type: "classifier" })> {
-	if (provider !== "google") return [...entries];
+	if (provider !== "google") {
+		return [...entries];
+	}
 	if (entries.some((entry) => entry.type === "classifier" && entry.id === GEMINI_DECISION_1_MODEL.id)) {
 		return [...entries];
 	}

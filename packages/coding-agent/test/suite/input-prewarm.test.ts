@@ -14,7 +14,9 @@ it("only starts warming when the editor enters ordinary prompt text", async () =
 	const { view } = await createTestInteractiveView(harness);
 	const warm = vi.spyOn(harness.session, "prewarmForInput").mockResolvedValue();
 	const editor = view.defaultEditor;
-	for (const text of ["   ", "  /model", "", " !pwd", "!!ls", ""]) editor.setText(text);
+	for (const text of ["   ", "  /model", "", " !pwd", "!!ls", ""]) {
+		editor.setText(text);
+	}
 	expect(warm).not.toHaveBeenCalled();
 	editor.handleInput("h");
 	editor.handleInput("i");
@@ -29,7 +31,7 @@ it("coalesces concurrent auth work and only warms the resolved HTTPS route while
 	onTestFinished(() => harness.cleanup());
 	const { session } = harness;
 	const runtime = session.modelRuntime;
-	const connect = vi.spyOn(transport, "preconnectSessionHttp").mockImplementation(() => {});
+	const connect = vi.spyOn(transport, "preconnectSessionHttp").mockImplementation(() => undefined);
 	const auth = vi.spyOn(runtime, "getAuth");
 	vi.stubEnv("PI_OFFLINE", "1");
 	runtime.setOffline(false);
@@ -52,7 +54,11 @@ it("coalesces concurrent auth work and only warms the resolved HTTPS route while
 		{ httpIdleTimeoutMs: session.settingsManager.getHttpIdleTimeoutMs(), httpProxy: undefined },
 		resolution.auth.baseUrl,
 	);
-	await session.setModel(harness.getModel("two")!);
+	const two = harness.getModel("two");
+	if (!two) {
+		throw new Error("Expected model two");
+	}
+	await session.setModel(two);
 	auth.mockRejectedValueOnce(new Error("defer to real request"));
 	await session.prewarmForInput();
 	expect(auth).toHaveBeenCalledTimes(2);
@@ -68,7 +74,7 @@ it("refreshes an expiring stored OAuth login once before the request", async () 
 	const model = harness.getModel();
 	const runtime = harness.session.modelRuntime;
 	const old = { access: "old", refresh: "old-refresh", expires: Date.now() + 30_000 };
-	const refreshToken = vi.fn(async () => ({
+	const refreshToken = vi.fn<() => Promise<typeof old>>(async () => ({
 		access: "fresh",
 		refresh: "rotated",
 		expires: Date.now() + 3_600_000,
@@ -85,7 +91,7 @@ it("refreshes an expiring stored OAuth login once before the request", async () 
 	});
 	vi.stubEnv("PI_OFFLINE", undefined);
 	runtime.setOffline(false);
-	vi.spyOn(transport, "preconnectSessionHttp").mockImplementation(() => {});
+	vi.spyOn(transport, "preconnectSessionHttp").mockImplementation(() => undefined);
 	await harness.session.prewarmForInput();
 	expect(refreshToken).toHaveBeenCalledTimes(1);
 	expect((await runtime.getAuth(model))?.auth.apiKey).toBe("fresh");

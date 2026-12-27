@@ -43,7 +43,6 @@ export function parseNpmPackOutput(output, expectedNames) {
 }
 
 export function packWorkspacePackages(packages, tarballDirectory, npmOptions = {}) {
-	mkdirSync(tarballDirectory, { recursive: true });
 	const expected = new Set();
 	for (const pkg of packages) {
 		const packageJson = JSON.parse(readFileSync(join(pkg.directory, "package.json"), "utf8"));
@@ -52,6 +51,7 @@ export function packWorkspacePackages(packages, tarballDirectory, npmOptions = {
 		expected.add(pkg.name);
 	}
 	if (packages.length === 0) return [];
+	mkdirSync(tarballDirectory, { recursive: true });
 	const output = execNpmSync([
 		"pack", ...packages.map((pkg) => pkg.directory),
 		"--workspaces=false", "--ignore-scripts", "--json", "--pack-destination", tarballDirectory,
@@ -107,13 +107,29 @@ function prepareOutputDirectory(outDir, options) {
 
 export function produceArtifactSet({ repoRoot, outDir, build = true, offlineModelData = false, force = false, source, npmOptions = {} }) {
 	const root = resolve(repoRoot);
-	const artifactDirectory = prepareOutputDirectory(outDir, { force, repoRoot: root });
+	const packages = getPublicWorkspacePackages(join(root, "packages"));
+	const names = new Set();
+	for (const { name, directory } of packages) {
+		if (typeof name !== "string" || !name.trim()) throw new Error(`Missing package name in ${directory}`);
+		if (names.has(name)) throw new Error(`Duplicate package selected for packing: ${name}`);
+		names.add(name);
+	}
+	let artifactDirectory;
+	try {
+		artifactDirectory = prepareOutputDirectory(outDir, { force, repoRoot: root });
+		return buildArtifactSet(root, packages, artifactDirectory, build, offlineModelData, source, npmOptions);
+	} catch (error) {
+		if (!outDir && artifactDirectory) rmSync(artifactDirectory, { recursive: true, force: true });
+		throw error;
+	}
+}
+
+function buildArtifactSet(root, packages, artifactDirectory, build, offlineModelData, source, npmOptions) {
 	if (build) {
 		execNpmSync(["run", "clean"], { ...npmOptions, cwd: root, stdio: "inherit" });
 		execNpmSync(["run", offlineModelData ? "build:offline" : "build"], { ...npmOptions, cwd: root, stdio: "inherit" });
 	}
 	const artifactSource = source === undefined ? getGitSource(root) : source;
-	const packages = getPublicWorkspacePackages(join(root, "packages"));
 	const packedPackages = packPackages(root, packages, join(artifactDirectory, "tarballs"), npmOptions);
 	const manifest = {
 		schemaVersion: manifestSchemaVersion,

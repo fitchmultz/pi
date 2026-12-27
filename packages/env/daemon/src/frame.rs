@@ -63,11 +63,12 @@ fn read_exact_vec(input: &mut (impl Read + ?Sized), len: usize) -> io::Result<Ve
 /// Read one frame; `None` at a clean end of input.
 pub fn read_frame(input: &mut (impl Read + ?Sized)) -> io::Result<Option<Frame>> {
     let mut length = [0u8; 4];
-    match input.read_exact(&mut length) {
+    match input.read_exact(&mut length[..1]) {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
         Err(error) => return Err(error),
     }
+    input.read_exact(&mut length[1..])?;
     let length = u32::from_be_bytes(length) as usize;
     if !(HEADER_SIZE..=MAX_FRAME).contains(&length) {
         return Err(invalid("frame length out of range"));
@@ -192,6 +193,17 @@ mod tests {
             assert_eq!(next.json, json!({ "op": "hello" }));
             assert!(read_frame(&mut input).unwrap().is_none());
         }
+    }
+
+    #[test]
+    fn only_an_empty_length_prefix_is_clean_eof() -> Result<(), Box<dyn std::error::Error>> {
+        let prefix = u32::try_from(HEADER_SIZE)?.to_be_bytes();
+        assert!(read_frame(&mut &prefix[..0])?.is_none());
+        for len in 1..prefix.len() {
+            let error = read_frame(&mut &prefix[..len]).err().unwrap();
+            assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+        }
+        Ok(())
     }
 
     #[test]

@@ -14,8 +14,8 @@ import {
 	setCapabilities,
 	setSixelEncoder,
 	Text,
-	type TUI,
 	TuiAltScreen,
+	TuiMainScreen,
 	type TuiMouseEvent,
 	truncateToWidth,
 	visibleWidth,
@@ -46,7 +46,41 @@ import { stripAnsi } from "../src/utils/ansi.ts";
 import { createHarness } from "./suite/harness.ts";
 import { createTestInteractiveView } from "./suite/ui-harness.ts";
 
-const ui = { requestRender() {} } as TUI;
+const ui = new TuiMainScreen(new VirtualTerminal(80, 24));
+
+function protocolPrefix(protocol: "kitty" | "iterm2" | "sixel"): string {
+	if (protocol === "kitty") {
+		return "\x1b_G";
+	}
+	if (protocol === "iterm2") {
+		return "\x1b]1337;File=";
+	}
+	return "\x1bP0;1q";
+}
+
+function renderInitialMessages(target: object): void {
+	const value: unknown = Reflect.get(target, "renderInitialMessages", target);
+	if (typeof value !== "function") {
+		throw new Error("Expected renderInitialMessages method");
+	}
+	Reflect.apply(value, target, []);
+}
+
+function getInteractiveRenderer(target: object): TuiAltScreen | TuiMainScreen {
+	const value: unknown = Reflect.get(target, "renderer", target);
+	if (!(value instanceof TuiAltScreen) && !(value instanceof TuiMainScreen)) {
+		throw new Error("Expected interactive renderer");
+	}
+	return value;
+}
+
+async function stopInteractiveView(target: object, output: "transcript" | "resume-hint"): Promise<void> {
+	const value: unknown = Reflect.get(target, "stop", target);
+	if (typeof value !== "function") {
+		throw new Error("Expected stop method");
+	}
+	await Reflect.apply(value, target, [output]);
+}
 const output = Array.from({ length: 30 }, (_, i) => `output ${i}: ${"界 wide ".repeat(10)}`).join("\n");
 const args = {
 	path: `directory/${"long-".repeat(30)}file.txt`,
@@ -243,11 +277,11 @@ describe("compact tool cards", () => {
 					const result = { content: [{ type: "image", data: png, mimeType: "image/png" }], isError: false };
 					const saved = structuredClone(result);
 					component.updateResult(result);
-					for (const width of [1, 12, 40]) compactRows(component, width);
+					for (const width of [1, 12, 40]) {
+						compactRows(component, width);
+					}
 					component.setExpanded(true);
-					expect(component.render(40).join("\n")).toContain(
-						protocol === "kitty" ? "\x1b_G" : protocol === "iterm2" ? "\x1b]1337;File=" : "\x1bP0;1q",
-					);
+					expect(component.render(40).join("\n")).toContain(protocolPrefix(protocol));
 					expect(result).toEqual(saved);
 				}
 			} finally {
@@ -427,21 +461,31 @@ describe("compact Activity and messages", () => {
 						[],
 						undefined,
 						undefined,
-						!!mode,
+						Boolean(mode),
 					),
 			);
-			for (const assistant of assistants) chat.addChild(assistant);
+			for (const assistant of assistants) {
+				chat.addChild(assistant);
+			}
 			const calls = assistants.map((assistant) => vi.spyOn(assistant, "render"));
 			const documents = vi.spyOn(chat, "render");
 			const frame = async () => {
 				await terminal.waitForRender(renderer);
 				expect(documents).toHaveBeenCalledTimes(1);
-				for (const call of calls) expect(call).toHaveBeenCalledTimes(1);
-				const lines = documents.mock.results[0].value as string[];
+				for (const call of calls) {
+					expect(call).toHaveBeenCalledTimes(1);
+				}
+				const rawLines: unknown = documents.mock.results[0]?.value;
+				if (!Array.isArray(rawLines) || !rawLines.every((line): line is string => typeof line === "string")) {
+					throw new Error("Expected rendered string lines");
+				}
+				const lines = rawLines;
 				expect(lines.join("\n").match(/\x1b\]133;A\x07/g)).toHaveLength(128);
 				expect(lines.join("\n").match(/\x1b\]133;B\x07\x1b\]133;C\x07/g)).toHaveLength(128);
 				documents.mockClear();
-				for (const call of calls) call.mockClear();
+				for (const call of calls) {
+					call.mockClear();
+				}
 				return lines;
 			};
 			renderer.addChild(chat);
@@ -467,7 +511,9 @@ describe("compact Activity and messages", () => {
 			} finally {
 				renderer.stop();
 				documents.mockRestore();
-				for (const call of calls) call.mockRestore();
+				for (const call of calls) {
+					call.mockRestore();
+				}
 			}
 		},
 	);
@@ -515,13 +561,13 @@ describe("compact Activity and messages", () => {
 				const render = vi.spyOn(assistant, "render");
 				for (const width of [1, 40, 80]) {
 					render.mockClear();
-					const lines = chat.render(width);
+					chat.render(width);
 					expect(render).toHaveBeenCalledTimes(empty ? 0 : 1);
 					expect(assistant.render(width).length === 0).toBe(empty);
-					if (width > 1) {
-						expect(stripAnsi(lines.join("\n")).match(/Activity/g)).toHaveLength(empty ? 1 : 2);
-					}
 					expect(chat.children).toEqual(children);
+				}
+				for (const width of [40, 80]) {
+					expect(stripAnsi(chat.render(width).join("\n")).match(/Activity/g)).toHaveLength(empty ? 1 : 2);
 				}
 				render.mockRestore();
 			}
@@ -732,8 +778,13 @@ describe("compact Activity and messages", () => {
 			message,
 			(_message, options) => {
 				seen.push(options);
-				return options.compactView && !options.expanded
-					? { render: (width) => [truncateToWidth("ordinary status", width)], invalidate() {} }
+				return options.compactView === true && !options.expanded
+					? {
+							render: (width) => [truncateToWidth("ordinary status", width)],
+							invalidate() {
+								// Nothing to invalidate in this inline stub component.
+							},
+						}
 					: new Text("ordinary status\nfull detail", 0, 0);
 			},
 			undefined,
@@ -781,7 +832,9 @@ describe("compact Activity and messages", () => {
 		const component = create(true);
 		const collapsed = () => compactRows(component, 40).map((line) => stripAnsi(line).trim());
 		expect(collapsed()).toEqual(preview);
-		for (const width of [1, 12]) compactRows(component, width);
+		for (const width of [1, 12]) {
+			compactRows(component, width);
+		}
 		click(component, 1);
 		expect(component.render(40)).toEqual(normal);
 		click(component, 0);
@@ -812,11 +865,11 @@ describe("compact Activity and messages", () => {
 				customMessage(inline)(true),
 				customEntry(inline)(true),
 			]) {
-				for (const width of [1, 12, 40]) compactRows(component, width);
+				for (const width of [1, 12, 40]) {
+					compactRows(component, width);
+				}
 				component.setExpanded(true);
-				expect(component.render(40).join("\n")).toContain(
-					protocol === "kitty" ? "\x1b_G" : protocol === "iterm2" ? "\x1b]1337;File=" : "\x1bP0;1q",
-				);
+				expect(component.render(40).join("\n")).toContain(protocolPrefix(protocol));
 			}
 		} finally {
 			setSixelEncoder(undefined);
@@ -888,7 +941,9 @@ describe("compact Activity and messages", () => {
 		const component = create(true);
 		const collapsed = () => text(compactRows(component, 60));
 		expect(collapsed()).toEqual(preview);
-		for (const width of [1, 12]) compactRows(component, width);
+		for (const width of [1, 12]) {
+			compactRows(component, width);
+		}
 
 		// Standalone card in normal view renders only the Box without a baked-in leading blank row.
 		const normal = create(false);
@@ -916,7 +971,9 @@ describe("compact Activity and messages", () => {
 			const chat = new ChatContainer();
 			chat.setCompactView(mode);
 			chat.addChild(component);
-			if (mode === true) click(chat, 0, 60);
+			if (mode === true) {
+				click(chat, 0, 60);
+			}
 			expect(text(chat.render(60))).toEqual(["▾ Activity · 1 update", ...preview]);
 		}
 		// `/compact-view` switches existing cards in place.
@@ -937,7 +994,7 @@ describe("compact Activity and messages", () => {
 			h.session.sessionManager.branchWithSummary(first, "branch summary body");
 
 			const { view, submit } = await createTestInteractiveView(h, { width: 80, height: 40 });
-			(view as unknown as { renderInitialMessages(): void }).renderInitialMessages();
+			renderInitialMessages(view);
 
 			const findLabelRow = (lines: readonly string[]) =>
 				lines.findIndex((line) => stripAnsi(line).includes("[branch]"));
@@ -992,7 +1049,9 @@ describe("compact Activity and messages", () => {
 				{ widthPx: 40, heightPx: 40 },
 			),
 		);
-		for (let i = 0; i < 30; i++) chat.addChild(new Text(`line ${i}`, 0, 0));
+		for (let i = 0; i < 30; i++) {
+			chat.addChild(new Text(`line ${i}`, 0, 0));
+		}
 		chat.addChild(
 			new Image(
 				"visible-img",
@@ -1045,12 +1104,16 @@ describe("compact Activity and messages", () => {
 			},
 		});
 		chat.addChild(userMsg);
-		for (let i = 0; i < 30; i++) chat.addChild(new Text(`line ${i}`, 0, 0));
+		for (let i = 0; i < 30; i++) {
+			chat.addChild(new Text(`line ${i}`, 0, 0));
+		}
 		renderer.addChild(chat);
 		renderer.start();
 		try {
 			await terminal.waitForRender(renderer);
-			await new Promise((resolve) => setTimeout(resolve, 40));
+			await new Promise<void>((resolve) => {
+				setTimeout(resolve, 40);
+			});
 			expect(loadCount).toBe(0);
 
 			renderer.scrollToTop();
@@ -1080,7 +1143,9 @@ describe("compact Activity and messages", () => {
 		let transcodeCalls = 0;
 		setAsyncImageTranscoder(async () => {
 			transcodeCalls++;
-			await new Promise((resolve) => setTimeout(resolve, 15));
+			await new Promise<void>((resolve) => {
+				setTimeout(resolve, 15);
+			});
 			return png1x1Base64;
 		});
 
@@ -1098,11 +1163,7 @@ describe("compact Activity and messages", () => {
 		}
 
 		const { view, terminal } = await createTestInteractiveView(h, { width: 80, height: 12 });
-		const mode = view as unknown as {
-			renderInitialMessages(): void;
-			renderer: ReturnType<typeof createInteractiveTui>;
-			stop(output?: "transcript" | "resume-hint"): Promise<void>;
-		};
+		const renderer = getInteractiveRenderer(view);
 		const writes: string[] = [];
 		const origWrite = terminal.write.bind(terminal);
 		terminal.write = (data: string) => {
@@ -1110,14 +1171,16 @@ describe("compact Activity and messages", () => {
 			origWrite(data);
 		};
 		try {
-			mode.renderInitialMessages();
-			mode.renderer.start();
-			await terminal.waitForRender(mode.renderer);
-			await new Promise((resolve) => setTimeout(resolve, 40));
+			renderInitialMessages(view);
+			renderer.start();
+			await terminal.waitForRender(renderer);
+			await new Promise<void>((resolve) => {
+				setTimeout(resolve, 40);
+			});
 			expect(transcodeCalls).toBe(0);
 
 			writes.length = 0;
-			await mode.stop("transcript");
+			await stopInteractiveView(view, "transcript");
 			expect(transcodeCalls).toBe(1);
 			const printed = writes.join("");
 			expect(printed).toContain("\x1b_G");

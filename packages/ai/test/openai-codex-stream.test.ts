@@ -4077,4 +4077,86 @@ describe("openai-codex streaming", () => {
 		expect(result.stopReason).toBe("error");
 		expect(result.errorMessage).toMatch(/^Invalid Codex SSE JSON:/);
 	});
+
+	it("rejects a valid JSON SSE frame that is not an object", async () => {
+		const model: Model<"openai-codex-responses"> = {
+			id: "test",
+			name: "test",
+			api: "openai-codex-responses",
+			provider: "openai-codex",
+			baseUrl: "https://example.test",
+			reasoning: false,
+			input: ["text"],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			contextWindow: 10000,
+			maxTokens: 1000,
+		};
+		const result = await streamOpenAICodexResponses(model, normalizeContext({ messages: [] }), {
+			apiKey: mockToken(),
+			transport: "sse",
+			fetch: async () => new Response("data: null\n\n"),
+		}).result();
+		expect(result.stopReason).toBe("error");
+		expect(result.errorMessage).toContain("Invalid Codex SSE event: expected a JSON object");
+	});
+
+	it("ignores malformed Codex error envelope fields instead of throwing or rendering NaN", async () => {
+		const model: Model<"openai-codex-responses"> = {
+			id: "test",
+			name: "test",
+			api: "openai-codex-responses",
+			provider: "openai-codex",
+			baseUrl: "https://example.test",
+			reasoning: false,
+			input: ["text"],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			contextWindow: 10000,
+			maxTokens: 1000,
+		};
+		const result = await streamOpenAICodexResponses(model, normalizeContext({ messages: [] }), {
+			apiKey: mockToken(),
+			transport: "sse",
+			fetch: async () =>
+				new Response(
+					JSON.stringify({
+						error: {
+							code: "usage_limit_reached",
+							plan_type: 123,
+							message: 42,
+							resets_at: "not-a-number",
+						},
+					}),
+					{ status: 400, headers: { "content-type": "application/json" } },
+				),
+		}).result();
+		expect(result.stopReason).toBe("error");
+		expect(result.errorMessage).toBe("You have hit your ChatGPT usage limit.");
+	});
+
+	it("cancels the unread Codex body when an onResponse hook rejects", async () => {
+		const cancel = vi.fn();
+		const model: Model<"openai-codex-responses"> = {
+			id: "test",
+			name: "test",
+			api: "openai-codex-responses",
+			provider: "openai-codex",
+			baseUrl: "https://example.test",
+			reasoning: false,
+			input: ["text"],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			contextWindow: 10000,
+			maxTokens: 1000,
+		};
+		const result = await streamOpenAICodexResponses(model, normalizeContext({ messages: [] }), {
+			apiKey: mockToken(),
+			transport: "sse",
+			fetch: async () => new Response(new ReadableStream({ cancel })),
+			onResponse: async () => {
+				throw new Error("hook rejected");
+			},
+		}).result();
+		expect(result.stopReason).toBe("error");
+		expect(result.errorMessage).toContain("hook rejected");
+		expect(cancel).toHaveBeenCalledOnce();
+	});
 });

@@ -3,7 +3,7 @@ import { it } from "node:test";
 import { wordWrapLine } from "../src/components/editor.ts";
 import { getGraphemeSegmenter, LinePadding, visibleWidth } from "../src/utils.ts";
 
-it("wraps terminal glyphs like the grapheme path, including middle-dot CJK breaks", (t) => {
+await it("wraps terminal glyphs like the grapheme path, including middle-dot CJK breaks", (t) => {
 	const simple = "a·b▸cd → hello—world  ┌─│┘•▾ ↑↓ “yes” …";
 	const segmenter = getGraphemeSegmenter();
 	for (const line of [simple, `${simple}→️👩🏽‍💻éक्‍ष🇯🇵漢字`, "·a·ab·c  d", "a→\u20dd •\u0300 ▸\u200d🌈"]) {
@@ -17,7 +17,7 @@ it("wraps terminal glyphs like the grapheme path, including middle-dot CJK break
 	assert.equal(calls.mock.callCount(), 0);
 });
 
-it("passes exact widths through styled glyph rows but measures grapheme boundaries with margins", () => {
+await it("passes exact widths through styled glyph rows but measures grapheme boundaries with margins", () => {
 	for (const [line, simple] of [
 		["\x1b[31m· • → ▸ — ▾ ─\x1b[0m", true],
 		["\u0301·→\uFE0F🧑‍💻", false],
@@ -30,7 +30,7 @@ it("passes exact widths through styled glyph rows but measures grapheme boundari
 	}
 });
 
-it("wraps ASCII at exactly the same offsets as pre-segmented graphemes", () => {
+await it("wraps ASCII at exactly the same offsets as pre-segmented graphemes", () => {
 	const check = (line: string) => {
 		const segments = [...getGraphemeSegmenter().segment(line)];
 		for (let width = 1; width <= line.length + 1; width++) {
@@ -40,7 +40,7 @@ it("wraps ASCII at exactly the same offsets as pre-segmented graphemes", () => {
 	// Every placement of leading, internal and trailing spaces in up to nine cells.
 	for (let length = 1; length <= 9; length++) {
 		for (let bits = 0; bits < 1 << length; bits++) {
-			check(Array.from({ length }, (_, i) => (bits & (1 << i) ? " " : "x")).join(""));
+			check(Array.from({ length }, (_, i) => ((bits & (1 << i)) !== 0 ? " " : "x")).join(""));
 		}
 	}
 	check(`   one   ${"abc~".repeat(64)}  two    `);

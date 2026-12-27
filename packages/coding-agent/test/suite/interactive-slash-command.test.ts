@@ -25,14 +25,27 @@ async function terminal(options: HarnessOptions = {}) {
 		prompts: [{ name: "review", description: "Review", content: "Review $1", filePath, sourceInfo }],
 		diagnostics: [],
 	});
-	return { ...harness, ...view, ui, run: ui.runSlashCommand! };
+	if (!ui.runSlashCommand) {
+		throw new Error("Expected runSlashCommand");
+	}
+	return {
+		...harness,
+		...view,
+		ui,
+		run: (input: string) => {
+			if (!ui.runSlashCommand) {
+				throw new Error("Expected runSlashCommand");
+			}
+			return ui.runSlashCommand(input);
+		},
+	};
 }
 
 describe("TUI slash command submission", () => {
 	it("runs the editor's model and thinking commands without submitting the editor", async () => {
 		const { run, ui, session, settingsManager, models, faux, submit } = await terminal();
 		ui.setEditorText("unsent draft");
-		const model = models[1]!;
+		const model = models[1];
 		expect(await run(`/model ${model.provider}/${model.id}`)).toEqual({
 			kind: "applied",
 			detail: `Model: ${model.provider}/${model.id}`,
@@ -74,9 +87,13 @@ describe("TUI slash command submission", () => {
 	] as const)("reports the terminal interaction opened by %s", async (command, component) => {
 		const { run, session, models, view, ui } = await terminal();
 		const runtime = session.modelRuntime;
+		const fixtureProvider = runtime.getProvider(models[0].provider);
+		if (!fixtureProvider) {
+			throw new Error("Expected fixture provider");
+		}
 		vi.spyOn(runtime, "getProviders").mockReturnValue([
 			{
-				...runtime.getProvider(models[0].provider)!,
+				...fixtureProvider,
 				id: "fixture",
 				name: "Fixture",
 				auth: { apiKey: { name: "Ambient", resolve: async () => undefined } },
@@ -99,7 +116,9 @@ describe("TUI slash command submission", () => {
 		expect(await run("/logout")).toEqual({ kind: "rejected", detail: "Could not read stored credentials." });
 		expect(view.editorContainer.children[0]).toBe(initial);
 		list.mockImplementationOnce(async () => {
-			await new Promise((resolve) => setImmediate(resolve));
+			await new Promise<void>((resolve) => {
+				setImmediate(resolve);
+			});
 			return [{ providerId: "fixture", type: "api_key" }];
 		});
 		expect(await run("/logout")).toEqual({ kind: "interactive" });
@@ -109,14 +128,14 @@ describe("TUI slash command submission", () => {
 
 	it("does not open an outgoing session's delayed logout selector after reload", async () => {
 		const { run, session, view } = await terminal();
-		const release = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<undefined>();
 		vi.spyOn(session.modelRuntime, "listCredentials").mockImplementationOnce(async () => {
 			await release.promise;
 			return [{ providerId: "fixture", type: "api_key" }];
 		});
 		const result = run("/logout");
 		await session.reload();
-		release.resolve();
+		release.resolve(undefined);
 		expect((await result).kind).toBe("rejected");
 		expect(view.editorContainer.children[0]).not.toBeInstanceOf(OAuthSelectorComponent);
 	});
@@ -157,8 +176,12 @@ describe("TUI slash command submission", () => {
 				(pi) => {
 					pi.on("input", ({ text }) => {
 						inputs.push(text);
-						if (text === "/review skip") return { action: "handled" };
-						if (text === "/review redirect") return { action: "transform", text: "/missing" };
+						if (text === "/review skip") {
+							return { action: "handled" };
+						}
+						if (text === "/review redirect") {
+							return { action: "transform", text: "/missing" };
+						}
 						if (text === "/skill:guide next") {
 							unlinkSync(filePath);
 							return { action: "transform", text, attachments: [] };
@@ -201,17 +224,17 @@ describe("TUI slash command submission", () => {
 
 	it("reports preflight before the provider replies and steers without pulling in an edited attachment", async () => {
 		const h = await terminal({ models: [{ id: "docs", input: ["text", "document"] }] });
-		const started = Promise.withResolvers<void>();
-		const release = Promise.withResolvers<void>();
+		const started = Promise.withResolvers<undefined>();
+		const release = Promise.withResolvers<undefined>();
 		h.setResponses([
 			async () => {
-				started.resolve();
+				started.resolve(undefined);
 				await release.promise;
 				return fauxAssistantMessage("first");
 			},
 			fauxAssistantMessage("second"),
 		]);
-		onTestFinished(() => release.resolve());
+		onTestFinished(() => release.resolve(undefined));
 		expect(await h.run("/review first")).toEqual({ kind: "submitted" });
 		await started.promise;
 		await h.session.steer("draft", [
@@ -227,7 +250,7 @@ describe("TUI slash command submission", () => {
 		expect(h.ui.getEditorText()).toBe("[document #1]\ndraft");
 		expect(editor.atomicMarkers).toEqual(["[document #1]"]);
 		expect(h.session.getQueuedUserPrompts().steering).toEqual([{ text: "Review second", images: [] }]);
-		release.resolve();
+		release.resolve(undefined);
 		await h.session.waitForIdle();
 		expect(getUserTexts(h)).toEqual(["Review first", "Review second"]);
 	});
@@ -239,8 +262,14 @@ describe("TUI slash command submission", () => {
 			extensionFactories: [
 				(pi) => {
 					pi.on("session_before_compact", async ({ preparation }, ctx) => {
-						const run = ctx.ui.runSlashCommand!;
-						results.push((await run("/missing")).kind, (await run("/review compacted")).kind);
+						const ui = ctx.ui;
+						if (!ui.runSlashCommand) {
+							throw new Error("Expected runSlashCommand");
+						}
+						results.push(
+							(await ui.runSlashCommand("/missing")).kind,
+							(await ui.runSlashCommand("/review compacted")).kind,
+						);
 						return {
 							compaction: {
 								summary: "summary",
@@ -268,8 +297,12 @@ describe("TUI slash command submission", () => {
 			extensionFactories: [
 				(pi) => {
 					pi.on("agent_settled", (_event, ctx) => {
-						if (!results.length)
-							results.push(ctx.ui.runSlashCommand!("/review next").then((result) => result.kind));
+						if (results.length === 0) {
+							if (!ctx.ui.runSlashCommand) {
+								throw new Error("Expected runSlashCommand");
+							}
+							results.push(ctx.ui.runSlashCommand("/review next").then((result) => result.kind));
+						}
 					});
 				},
 			],
@@ -298,19 +331,19 @@ describe("TUI slash command submission", () => {
 
 	it("does not apply a model switch to a replacement that took over during authentication", async () => {
 		const { run, session } = await terminal();
-		const started = Promise.withResolvers<void>();
-		const auth = Promise.withResolvers<void>();
+		const started = Promise.withResolvers<undefined>();
+		const auth = Promise.withResolvers<undefined>();
 		const check = session.modelRuntime.checkAuth.bind(session.modelRuntime);
 		vi.spyOn(session.modelRuntime, "checkAuth").mockImplementationOnce(async (...args) => {
 			const result = await check(...args);
-			started.resolve();
+			started.resolve(undefined);
 			await auth.promise;
 			return result;
 		});
 		const command = run("/model second");
 		await started.promise;
 		await session.reload();
-		auth.resolve();
+		auth.resolve(undefined);
 		expect([(await command).kind, session.model?.id]).toEqual(["rejected", "first"]);
 	});
 

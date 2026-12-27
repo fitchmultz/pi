@@ -7,7 +7,9 @@ import { theme } from "../../theme/theme.ts";
  */
 function parseDiffLine(line: string): { prefix: string; lineNum: string; content: string } | null {
 	const match = line.match(/^([+-\s])(\s*\d*)\s(.*)$/);
-	if (!match) return null;
+	if (!match) {
+		return null;
+	}
 	return { prefix: match[1], lineNum: match[2], content: match[3] };
 }
 
@@ -16,6 +18,12 @@ function parseDiffLine(line: string): { prefix: string; lineNum: string; content
  */
 function replaceTabs(text: string): string {
 	return text.replace(/\t/g, "   ");
+}
+
+function highlightChange(value: string, first: boolean): string {
+	const change = first ? value.trimStart() : value;
+	const indent = value.slice(0, value.length - change.length);
+	return change.length === 0 ? indent : indent + theme.inverse(change);
 }
 
 /**
@@ -41,29 +49,11 @@ function renderIntraLineDiff(oldContent: string, newContent: string): { removedL
 
 	for (const part of wordDiff) {
 		if (part.removed) {
-			let value = part.value;
-			// Strip leading whitespace from the first removed part
-			if (isFirstRemoved) {
-				const leadingWs = value.match(/^(\s*)/)?.[1] || "";
-				value = value.slice(leadingWs.length);
-				removedLine += leadingWs;
-				isFirstRemoved = false;
-			}
-			if (value) {
-				removedLine += theme.inverse(value);
-			}
+			removedLine += highlightChange(part.value, isFirstRemoved);
+			isFirstRemoved = false;
 		} else if (part.added) {
-			let value = part.value;
-			// Strip leading whitespace from the first added part
-			if (isFirstAdded) {
-				const leadingWs = value.match(/^(\s*)/)?.[1] || "";
-				value = value.slice(leadingWs.length);
-				addedLine += leadingWs;
-				isFirstAdded = false;
-			}
-			if (value) {
-				addedLine += theme.inverse(value);
-			}
+			addedLine += highlightChange(part.value, isFirstAdded);
+			isFirstAdded = false;
 		} else {
 			removedLine += part.value;
 			addedLine += part.value;
@@ -76,6 +66,18 @@ function renderIntraLineDiff(oldContent: string, newContent: string): { removedL
 export interface RenderDiffOptions {
 	/** File path (unused, kept for API compatibility) */
 	filePath?: string;
+}
+
+function collectLines(lines: string[], start: number, prefix: string) {
+	const collected: { lineNum: string; content: string }[] = [];
+	for (let i = start; i < lines.length; i++) {
+		const parsed = parseDiffLine(lines[i]);
+		if (parsed?.prefix !== prefix) {
+			break;
+		}
+		collected.push(parsed);
+	}
+	return collected;
 }
 
 /**
@@ -100,23 +102,10 @@ export function renderDiff(diffText: string, _options: RenderDiffOptions = {}): 
 		}
 
 		if (parsed.prefix === "-") {
-			// Collect consecutive removed lines
-			const removedLines: { lineNum: string; content: string }[] = [];
-			while (i < lines.length) {
-				const p = parseDiffLine(lines[i]);
-				if (!p || p.prefix !== "-") break;
-				removedLines.push({ lineNum: p.lineNum, content: p.content });
-				i++;
-			}
-
-			// Collect consecutive added lines
-			const addedLines: { lineNum: string; content: string }[] = [];
-			while (i < lines.length) {
-				const p = parseDiffLine(lines[i]);
-				if (!p || p.prefix !== "+") break;
-				addedLines.push({ lineNum: p.lineNum, content: p.content });
-				i++;
-			}
+			const removedLines = collectLines(lines, i, "-");
+			i += removedLines.length;
+			const addedLines = collectLines(lines, i, "+");
+			i += addedLines.length;
 
 			// Only do intra-line diffing when there's exactly one removed and one added line
 			// (indicating a single line modification). Otherwise, show lines as-is.
@@ -131,14 +120,14 @@ export function renderDiff(diffText: string, _options: RenderDiffOptions = {}): 
 
 				result.push(theme.fg("toolDiffRemoved", `-${removed.lineNum} ${removedLine}`));
 				result.push(theme.fg("toolDiffAdded", `+${added.lineNum} ${addedLine}`));
-			} else {
-				// Show all removed lines first, then all added lines
-				for (const removed of removedLines) {
-					result.push(theme.fg("toolDiffRemoved", `-${removed.lineNum} ${replaceTabs(removed.content)}`));
-				}
-				for (const added of addedLines) {
-					result.push(theme.fg("toolDiffAdded", `+${added.lineNum} ${replaceTabs(added.content)}`));
-				}
+				continue;
+			}
+			// Show all removed lines first, then all added lines
+			for (const removed of removedLines) {
+				result.push(theme.fg("toolDiffRemoved", `-${removed.lineNum} ${replaceTabs(removed.content)}`));
+			}
+			for (const added of addedLines) {
+				result.push(theme.fg("toolDiffAdded", `+${added.lineNum} ${replaceTabs(added.content)}`));
 			}
 		} else if (parsed.prefix === "+") {
 			// Standalone added line

@@ -1,7 +1,8 @@
-import { spawn } from "node:child_process";
+import { type ChildProcessByStdio, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Readable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { expect, it, onTestFinished } from "vitest";
@@ -29,9 +30,13 @@ it("delivers once across two processes sharing a session and another process res
 	const jobs = backgroundCommandDirectory(owner);
 	const fixture = fileURLToPath(new URL("./fixtures/background-command-resume.ts", import.meta.url));
 	const resolver = fileURLToPath(new URL("../src/experimental/source-resolver.ts", import.meta.url));
-	const children: ReturnType<typeof spawn>[] = [];
-	function resume(stopFile: string) {
-		const child = spawn(process.execPath, ["--import", resolver, fixture, owner.getSessionFile()!, stopFile], {
+	const sessionFile = owner.getSessionFile();
+	if (sessionFile === undefined || sessionFile === "") {
+		throw new Error("Expected session file");
+	}
+	const children: ChildProcessByStdio<null, Readable, Readable>[] = [];
+	function resume(targetSessionFile: string, stopFile: string) {
+		const child = spawn(process.execPath, ["--import", resolver, fixture, targetSessionFile, stopFile], {
 			stdio: ["ignore", "pipe", "pipe"],
 			env: { ...process.env, PI_OFFLINE: "1" },
 		});
@@ -42,18 +47,44 @@ it("delivers once across two processes sharing a session and another process res
 		const ready = new Promise<void>((resolve) => {
 			markReady = resolve;
 		});
-		child.stdout?.on("data", (chunk) => {
+		child.stdout.on("data", (chunk) => {
 			stdout += String(chunk);
-			if (stdout.includes("ready\n")) markReady();
+			if (stdout.includes("ready\n")) {
+				markReady();
+			}
 		});
-		child.stderr?.on("data", (chunk) => {
+		child.stderr.on("data", (chunk) => {
 			stderr += String(chunk);
 		});
 		const done = new Promise<number>((resolve, reject) => {
 			child.on("error", reject);
 			child.on("close", (code) => {
-				if (code !== 0) reject(new Error(`Resume failed (${code}): ${stderr}\n${stdout}`));
-				else resolve((JSON.parse(stdout.trim().split("\n").at(-1)!) as { calls: number }).calls);
+				if (code !== 0) {
+					reject(new Error(`Resume failed (${String(code)}): ${stderr}\n${stdout}`));
+				} else {
+					const lastLine = stdout.trim().split("\n").at(-1);
+					if (lastLine === undefined) {
+						reject(new Error(`Missing JSON output: ${stdout}`));
+						return;
+					}
+					let parsed: unknown;
+					try {
+						parsed = JSON.parse(lastLine);
+					} catch (error) {
+						reject(error instanceof Error ? error : new Error(String(error)));
+						return;
+					}
+					if (
+						typeof parsed !== "object" ||
+						parsed === null ||
+						!("calls" in parsed) ||
+						typeof parsed.calls !== "number"
+					) {
+						reject(new Error(`Invalid JSON output: ${lastLine}`));
+						return;
+					}
+					resolve(parsed.calls);
+				}
 			});
 		});
 		return {
@@ -68,17 +99,23 @@ it("delivers once across two processes sharing a session and another process res
 		};
 	}
 	const notices = () =>
-		SessionManager.open(owner.getSessionFile()!)
+		SessionManager.open(sessionFile)
 			.getEntries()
 			.filter((entry) => entry.type === "custom_message" && entry.customType === BACKGROUND_COMMAND_NOTICE);
 	// Runs after a timeout as well, where the test body is still waiting and a `finally` would never run.
 	onTestFinished(async () => {
-		for (const child of children) if (child.exitCode === null) child.kill("SIGKILL");
-		for (const job of listBackgroundCommands(jobs)) await cancelBackgroundCommand(jobs, job.id);
+		for (const child of children) {
+			if (child.exitCode === null) {
+				child.kill("SIGKILL");
+			}
+		}
+		for (const job of listBackgroundCommands(jobs)) {
+			await cancelBackgroundCommand(jobs, job.id);
+		}
 		rmSync(root, { recursive: true, force: true });
 	});
-	const first = resume(stopConcurrent);
-	const second = resume(stopConcurrent);
+	const first = resume(sessionFile, stopConcurrent);
+	const second = resume(sessionFile, stopConcurrent);
 	await Promise.all([first.ready, second.ready]);
 	// Neither session has seen any jobs yet. The launcher creates the storage and starts the first
 	// job outside both session processes.
@@ -96,7 +133,7 @@ it("delivers once across two processes sharing a session and another process res
 	const calls = await Promise.all([first.done, second.done]);
 	expect(calls.reduce((sum, count) => sum + count, 0)).toBe(1);
 	expect(notices()).toMatchObject([{ details: { jobIds: [job.id] } }]);
-	const third = resume(stopResumed);
+	const third = resume(sessionFile, stopResumed);
 	await third.ready;
 	writeFileSync(stopResumed, "stop");
 	expect(await third.done).toBe(0);

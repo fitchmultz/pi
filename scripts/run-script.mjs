@@ -4,11 +4,36 @@ import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 
+/**
+ * @param {unknown} manifest
+ * @param {string} name
+ */
+export function scriptCommand(manifest, name) {
+	if (typeof manifest === "object" && manifest !== null && "scripts" in manifest &&
+		typeof manifest.scripts === "object" && manifest.scripts !== null) {
+		/** @type {unknown} */
+		const command = Reflect.get(manifest.scripts, name);
+		if (typeof command === "string") {return command;}
+	}
+	return;
+}
+
+/**
+ * @param {string} cwd
+ * @param {string | undefined} command
+ * @returns {Promise<number>}
+ */
 export function runScript(cwd, command) {
+	const shell = process.env.npm_config_script_shell ?? "";
 	return new Promise((resolve) => {
+		// Preserve Node's native ERR_INVALID_ARG_TYPE for a missing workspace script.
+		if (command === undefined) {
+			Reflect.apply(spawn, undefined, [command]);
+			return;
+		}
 		const child = spawn(command, {
 			cwd,
-			shell: process.env.npm_config_script_shell || true,
+			shell: shell === "" ? true : shell,
 			stdio: "inherit",
 			env: {
 				...process.env,
@@ -23,6 +48,6 @@ export function runScript(cwd, command) {
 }
 
 if (import.meta.main) {
-	const { scripts } = JSON.parse(readFileSync("package.json", "utf8"));
-	process.exitCode = await runScript(process.cwd(), scripts[process.argv[2]]);
+	const command = scriptCommand(JSON.parse(readFileSync("package.json", "utf8")), process.argv[2] ?? "");
+	process.exitCode = await runScript(process.cwd(), command);
 }

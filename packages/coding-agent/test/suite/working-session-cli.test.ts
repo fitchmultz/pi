@@ -24,6 +24,34 @@ import { createHarness } from "./harness.ts";
 const cliPath = resolve(import.meta.dirname, "../../src/cli.ts");
 const resolverUrl = pathToFileURL(resolve(import.meta.dirname, "../../src/experimental/source-resolver.ts")).href;
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null;
+}
+
+function requireDefined<T>(value: T | undefined, label: string): T {
+	if (value === undefined) {
+		throw new Error(`expected ${label}`);
+	}
+	return value;
+}
+
+async function invokeInteractiveProtoMethod(
+	name: string,
+	receiver: object,
+	args: readonly unknown[] = [],
+): Promise<unknown> {
+	const interactiveProto: unknown = InteractiveMode.prototype;
+	if (!isRecord(interactiveProto)) {
+		throw new Error("expected InteractiveMode.prototype object");
+	}
+	const method = interactiveProto[name];
+	if (typeof method !== "function") {
+		throw new Error(`expected ${name} method`);
+	}
+	const result: unknown = Reflect.apply(method, receiver, args);
+	return await Promise.resolve(result);
+}
+
 async function runCli(args: string[], cwd: string, env: NodeJS.ProcessEnv) {
 	const child = spawn(process.execPath, ["--import", resolverUrl, cliPath, ...args], {
 		cwd,
@@ -32,10 +60,10 @@ async function runCli(args: string[], cwd: string, env: NodeJS.ProcessEnv) {
 	});
 	let stdout = "";
 	let stderr = "";
-	child.stdout.on("data", (chunk) => {
+	child.stdout.on("data", (chunk: Buffer | string) => {
 		stdout += chunk.toString();
 	});
-	child.stderr.on("data", (chunk) => {
+	child.stderr.on("data", (chunk: Buffer | string) => {
 		stderr += chunk.toString();
 	});
 	return new Promise<{ code: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string }>(
@@ -58,32 +86,48 @@ async function proxy(label: string) {
 		if (request.url === "/timeout") {
 			const timer = setTimeout(() => response.end(label), 2500);
 			response.on("close", () => clearTimeout(timer));
-		} else response.end(label);
+		} else {
+			response.end(label);
+		}
 	});
-	await new Promise<void>((done) => origin.listen(0, "127.0.0.1", done));
+	await new Promise<void>((done) => {
+		origin.listen(0, "127.0.0.1", done);
+	});
 	const originAddress = origin.address();
-	if (!originAddress || typeof originAddress === "string") throw new Error("Origin did not bind");
+	if (originAddress === null || typeof originAddress === "string") {
+		throw new Error("Origin did not bind");
+	}
 	const server = http.createServer();
 	server.on("connect", (_request, client, head) => {
 		const upstream = net.connect(originAddress.port, "127.0.0.1", () => {
 			client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
-			if (head.length) upstream.write(head);
+			if (head.length > 0) {
+				upstream.write(head);
+			}
 			client.pipe(upstream).pipe(client);
 		});
 		upstream.on("error", () => client.destroy());
 		client.on("error", () => upstream.destroy());
 		client.on("close", () => upstream.destroy());
 	});
-	await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+	await new Promise<void>((done) => {
+		server.listen(0, "127.0.0.1", done);
+	});
 	const address = server.address();
-	if (!address || typeof address === "string") throw new Error("Proxy did not bind");
+	if (address === null || typeof address === "string") {
+		throw new Error("Proxy did not bind");
+	}
 	return {
 		url: `http://127.0.0.1:${address.port}`,
 		async close() {
 			origin.closeAllConnections();
 			await Promise.all([
-				new Promise<void>((done) => server.close(() => done())),
-				new Promise<void>((done) => origin.close(() => done())),
+				new Promise<void>((done) => {
+					server.close(() => done());
+				}),
+				new Promise<void>((done) => {
+					origin.close(() => done());
+				}),
 			]);
 		},
 	};
@@ -135,7 +179,7 @@ SessionManager.prototype.getEntries = function(...args) {
 			h.sessionManager.appendCustomEntry("restore-probe", { value: "original" });
 			const hold = await h.session.acquireWorkingSession();
 			hold.state.model = { provider: "anthropic", id: "claude-haiku-5-5" };
-			hold.state.launch!.offline = true;
+			requireDefined(hold.state.launch, "launch descriptor").offline = true;
 			writeFileSync(statePath, JSON.stringify(hold.state));
 			await hold.release();
 			await client.start();
@@ -214,7 +258,7 @@ export default function(pi) {
 						await hold.release();
 					}
 				} finally {
-					session.dispose();
+					await session.dispose();
 				}
 				const args = restart ? getRestartArgs(restart) : [];
 				const result = await runCli([...args, "--working-session", statePath, "--print", "/replace"], cwd, env);
@@ -233,7 +277,9 @@ export default function(pi) {
 			const state = hold.state;
 			await hold.release();
 			const model = h.session.modelRuntime.getModel("anthropic", "claude-haiku-5-5");
-			if (!model) throw new Error("Native capture model missing");
+			if (!model) {
+				throw new Error("Native capture model missing");
+			}
 			state.model = { provider: model.provider, id: model.id };
 			const observation = join(h.tempDir, "commands.json");
 			const extension = join(h.tempDir, "observe.ts");
@@ -256,13 +302,16 @@ export default function(pi) {
 	pi.registerCommand("replace", {handler: async (_args, ctx) => {await ctx.newSession();}});
 }`,
 			);
-			state.launch!.extensions = ["builtin:mcp", extension];
-			state.launch!.offline = true;
+			const launch = requireDefined(state.launch, "launch descriptor");
+			launch.extensions = ["builtin:mcp", extension];
+			launch.offline = true;
 			state.flags = [
 				["saved-choice", "saved selection"],
 				["saved-toggle", !disabled],
 			];
-			if (disabled) state.launch!.disabledBuiltinExtensions = ["mcp"];
+			if (disabled) {
+				launch.disabledBuiltinExtensions = ["mcp"];
+			}
 			// Empty native history must not acquire synthetic model/thinking metadata on startup.
 			state.entries = [];
 			state.leafId = null;
@@ -345,34 +394,44 @@ export default function(pi) {
 		{ args: ["--build-info"], output: /"fork": null/ },
 		{ args: ["config", "--help"], output: /config/ },
 		{ args: ["update", "--help"], output: /update/ },
-		{ args: ["--print", "--no-extensions", "--no-session"], output: undefined },
-	])(
-		"keeps command routing and normal timeout validation with invalid global settings: $args",
-		async ({ args, output }) => {
-			const h = await createHarness();
-			try {
-				const agentDir = join(h.tempDir, "agent");
-				mkdirSync(agentDir);
-				writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ httpIdleTimeoutMs: "5m" }));
-				const result = await runCli(args, h.tempDir, {
-					...process.env,
-					[ENV_AGENT_DIR]: agentDir,
-					PI_OFFLINE: "1",
-				});
-				expect(result.signal).toBeNull();
-				if (output) {
-					expect(result.stderr).toBe("");
-					expect(result.code).toBe(0);
-					expect(result.stdout).toMatch(output);
-				} else {
-					expect(result.code).toBe(1);
-					expect(result.stderr).toContain("Invalid httpIdleTimeoutMs setting: 5m");
-				}
-			} finally {
-				h.cleanup();
-			}
-		},
-	);
+	])("keeps command routing with invalid global settings: $args", async ({ args, output }) => {
+		const h = await createHarness();
+		try {
+			const agentDir = join(h.tempDir, "agent");
+			mkdirSync(agentDir);
+			writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ httpIdleTimeoutMs: "5m" }));
+			const result = await runCli(args, h.tempDir, {
+				...process.env,
+				[ENV_AGENT_DIR]: agentDir,
+				PI_OFFLINE: "1",
+			});
+			expect(result.signal).toBeNull();
+			expect(result.stderr).toBe("");
+			expect(result.code).toBe(0);
+			expect(result.stdout).toMatch(output);
+		} finally {
+			h.cleanup();
+		}
+	});
+
+	it("keeps normal timeout validation with invalid global settings", async () => {
+		const h = await createHarness();
+		try {
+			const agentDir = join(h.tempDir, "agent");
+			mkdirSync(agentDir);
+			writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ httpIdleTimeoutMs: "5m" }));
+			const result = await runCli(["--print", "--no-extensions", "--no-session"], h.tempDir, {
+				...process.env,
+				[ENV_AGENT_DIR]: agentDir,
+				PI_OFFLINE: "1",
+			});
+			expect(result.signal).toBeNull();
+			expect(result.code).toBe(1);
+			expect(result.stderr).toContain("Invalid httpIdleTimeoutMs setting: 5m");
+		} finally {
+			h.cleanup();
+		}
+	});
 
 	it.each([false, true])(
 		"restores proxy and effective idle timeout before factories; caller env=%s",
@@ -398,7 +457,9 @@ export default function(pi) {
 }`,
 				);
 				const model = h.session.modelRuntime.getModel("anthropic", "claude-haiku-5-5");
-				if (!model) throw new Error("Native capture model missing");
+				if (!model) {
+					throw new Error("Native capture model missing");
+				}
 				const observation = join(h.tempDir, "factory.json");
 				const extension = join(h.tempDir, "factory.ts");
 				writeFileSync(
@@ -446,13 +507,13 @@ export default async function() {
 					expect(hold.state.settings.httpIdleTimeoutMs).toBe(10);
 					expect(hold.state.settingsLayers.global.httpIdleTimeoutMs).toBe(5000);
 					expect(hold.state.settingsLayers.global.httpProxy).toBe(savedProxy.url);
-					hold.state.launch!.trustProject = true;
+					requireDefined(hold.state.launch, "launch descriptor").trustProject = true;
 					hold.state.settingsLayers.project.extensions = ["../layer.ts"];
 					hold.state.settings.extensions = ["../layer.ts"];
 					writeFileSync(statePath, JSON.stringify(hold.state));
 					await hold.release();
 				} finally {
-					initial.session.dispose();
+					await initial.session.dispose();
 				}
 				const env: NodeJS.ProcessEnv = {
 					...process.env,
@@ -469,9 +530,13 @@ export default async function() {
 					"all_proxy",
 					"NO_PROXY",
 					"no_proxy",
-				])
+				]) {
 					delete env[key];
-				if (explicit) env.HTTP_PROXY = env.HTTPS_PROXY = callerProxy.url;
+				}
+				if (explicit) {
+					env.HTTP_PROXY = callerProxy.url;
+					env.HTTPS_PROXY = callerProxy.url;
+				}
 				const { stdout: _stdout, ...result } = await runCli(
 					["--working-session", statePath, "--help"],
 					h.tempDir,
@@ -495,47 +560,47 @@ export default async function() {
 	);
 
 	// PIF-222: managed restart handoffs reload disk settings while keeping transient overrides and single-pass loading.
-	it.each(["disk-refresh", "transient-override", "invalid-disk-json"] as const)(
-		"handles managed restart handoff settings cleanly: %s",
-		async (scenario) => {
-			const savedProxy = await proxy("saved A");
-			const diskProxy = await proxy("disk B");
-			const initialTimeout = scenario === "transient-override" ? 5000 : 10;
-			const h = await createHarness({ settings: { httpProxy: savedProxy.url, httpIdleTimeoutMs: initialTimeout } });
-			try {
-				const agentDir = join(h.tempDir, "agent");
-				mkdirSync(agentDir);
-				mkdirSync(join(h.tempDir, ".pi"));
-				const oldLayerObservation = join(h.tempDir, "old-layer-loaded");
-				const newLayerObservation = join(h.tempDir, "new-layer-loaded");
-				const transientObservation = join(h.tempDir, "transient-ext-loaded");
-				writeFileSync(
-					join(h.tempDir, "old-layer.ts"),
-					`import {writeFileSync} from "node:fs"; export default function() { writeFileSync(${JSON.stringify(oldLayerObservation)}, "old"); }`,
-				);
-				writeFileSync(
-					join(h.tempDir, "new-layer.ts"),
-					`import {writeFileSync} from "node:fs"; export default function() { writeFileSync(${JSON.stringify(newLayerObservation)}, "new"); }`,
-				);
-				const transientExtension = join(h.tempDir, "transient-ext.ts");
-				writeFileSync(
-					transientExtension,
-					`import {writeFileSync} from "node:fs"; export default function() { writeFileSync(${JSON.stringify(transientObservation)}, "transient"); }`,
-				);
+	async function runManagedRestartHandoff(scenario: "disk-refresh" | "transient-override" | "invalid-disk-json") {
+		const savedProxy = await proxy("saved A");
+		const diskProxy = await proxy("disk B");
+		const initialTimeout = scenario === "transient-override" ? 5000 : 10;
+		const h = await createHarness({ settings: { httpProxy: savedProxy.url, httpIdleTimeoutMs: initialTimeout } });
+		try {
+			const agentDir = join(h.tempDir, "agent");
+			mkdirSync(agentDir);
+			mkdirSync(join(h.tempDir, ".pi"));
+			const oldLayerObservation = join(h.tempDir, "old-layer-loaded");
+			const newLayerObservation = join(h.tempDir, "new-layer-loaded");
+			const transientObservation = join(h.tempDir, "transient-ext-loaded");
+			writeFileSync(
+				join(h.tempDir, "old-layer.ts"),
+				`import {writeFileSync} from "node:fs"; export default function() { writeFileSync(${JSON.stringify(oldLayerObservation)}, "old"); }`,
+			);
+			writeFileSync(
+				join(h.tempDir, "new-layer.ts"),
+				`import {writeFileSync} from "node:fs"; export default function() { writeFileSync(${JSON.stringify(newLayerObservation)}, "new"); }`,
+			);
+			const transientExtension = join(h.tempDir, "transient-ext.ts");
+			writeFileSync(
+				transientExtension,
+				`import {writeFileSync} from "node:fs"; export default function() { writeFileSync(${JSON.stringify(transientObservation)}, "transient"); }`,
+			);
 
-				writeFileSync(
-					join(agentDir, "settings.json"),
-					JSON.stringify({ httpProxy: savedProxy.url, httpIdleTimeoutMs: initialTimeout }),
-				);
-				writeFileSync(join(h.tempDir, ".pi", "settings.json"), JSON.stringify({ extensions: ["../old-layer.ts"] }));
+			writeFileSync(
+				join(agentDir, "settings.json"),
+				JSON.stringify({ httpProxy: savedProxy.url, httpIdleTimeoutMs: initialTimeout }),
+			);
+			writeFileSync(join(h.tempDir, ".pi", "settings.json"), JSON.stringify({ extensions: ["../old-layer.ts"] }));
 
-				const model = h.session.modelRuntime.getModel("anthropic", "claude-haiku-5-5");
-				if (!model) throw new Error("Native capture model missing");
-				const observation = join(h.tempDir, "factory.json");
-				const extension = join(h.tempDir, "factory.ts");
-				writeFileSync(
-					extension,
-					`import {existsSync, readFileSync, writeFileSync} from "node:fs";
+			const model = h.session.modelRuntime.getModel("anthropic", "claude-haiku-5-5");
+			if (!model) {
+				throw new Error("Native capture model missing");
+			}
+			const observation = join(h.tempDir, "factory.json");
+			const extension = join(h.tempDir, "factory.ts");
+			writeFileSync(
+				extension,
+				`import {existsSync, readFileSync, writeFileSync} from "node:fs";
 export default async function() {
 	if (!process.env.NATIVE_RESTART_PROBE) return;
 	const previous = existsSync(${JSON.stringify(observation)}) ? JSON.parse(readFileSync(${JSON.stringify(observation)}, "utf8")) : { calls: 0 };
@@ -550,133 +615,154 @@ export default async function() {
 		delayed,
 	}));
 }`,
-				);
+			);
 
-				const loader = new DefaultResourceLoader({
-					cwd: h.tempDir,
-					agentDir,
-					settingsManager: h.settingsManager,
-					additionalExtensionPaths: [extension],
-					noContextFiles: true,
-				});
-				await loader.reload();
-				h.session.modelRuntime.setOffline(true);
-				const initial = await createAgentSession({
-					cwd: h.tempDir,
-					agentDir,
-					model,
-					modelRuntime: h.session.modelRuntime,
-					settingsManager: h.settingsManager,
-					resourceLoader: loader,
-					sessionManager: SessionManager.inMemory(h.tempDir),
-				});
-				const statePath = join(h.tempDir, "working-session.json");
-				try {
-					if (scenario === "transient-override") {
-						h.settingsManager.applyOverrides({
-							httpIdleTimeoutMs: 10,
-							extensions: [transientExtension],
-						});
-					}
-					const hold = await initial.session.acquireWorkingSession();
-					hold.state.launch!.trustProject = true;
-					hold.state.settingsLayers.project.extensions = ["../old-layer.ts"];
-					if (scenario !== "transient-override") {
-						hold.state.settings.extensions = ["../old-layer.ts"];
-					}
-					writeFileSync(statePath, JSON.stringify(hold.state));
-					await hold.release();
-				} finally {
-					initial.session.dispose();
-				}
-
-				// Edit disk settings after capture, simulating external updates before replacement worker boot.
-				if (scenario === "disk-refresh") {
-					// Delete httpIdleTimeoutMs and switch httpProxy + project extension on disk.
-					writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ httpProxy: diskProxy.url }));
-					writeFileSync(
-						join(h.tempDir, ".pi", "settings.json"),
-						JSON.stringify({ extensions: ["../new-layer.ts"] }),
-					);
-				} else if (scenario === "transient-override") {
-					writeFileSync(
-						join(agentDir, "settings.json"),
-						JSON.stringify({ httpProxy: diskProxy.url, httpIdleTimeoutMs: 5000 }),
-					);
-					writeFileSync(join(h.tempDir, ".pi", "settings.json"), JSON.stringify({ extensions: [] }));
-				} else {
-					writeFileSync(join(agentDir, "settings.json"), "{ invalid json");
-					writeFileSync(
-						join(h.tempDir, ".pi", "settings.json"),
-						JSON.stringify({ extensions: ["../new-layer.ts"] }),
-					);
-				}
-
-				const savedState = JSON.parse(readFileSync(statePath, "utf8")) as { header: { id: string } };
-				const env: NodeJS.ProcessEnv = {
-					...process.env,
-					[ENV_AGENT_DIR]: agentDir,
-					PI_OFFLINE: "1",
-					NATIVE_RESTART_PROBE: "1",
-					[RESTART_HANDOFF_ENV]: JSON.stringify({
-						sessionId: savedState.header.id,
-						sessionFile: join(h.tempDir, "session.jsonl"),
-						workingSession: statePath,
-					}),
-				};
-				for (const key of [
-					"HTTP_PROXY",
-					"HTTPS_PROXY",
-					"http_proxy",
-					"https_proxy",
-					"ALL_PROXY",
-					"all_proxy",
-					"NO_PROXY",
-					"no_proxy",
-				])
-					delete env[key];
-
-				const result = await runCli(["--working-session", statePath, "--help"], h.tempDir, env);
-				expect(result.signal).toBeNull();
-				expect(result.code, result.stderr).toBe(0);
-				const observed = JSON.parse(readFileSync(observation, "utf8"));
-				expect(observed.calls).toBe(1);
-				if (scenario === "disk-refresh") {
-					expect(result.stderr).toBe("");
-					expect(observed).toEqual({
-						calls: 1,
-						http: diskProxy.url,
-						route: "disk B",
-						delayed: "disk B",
+			const loader = new DefaultResourceLoader({
+				cwd: h.tempDir,
+				agentDir,
+				settingsManager: h.settingsManager,
+				additionalExtensionPaths: [extension],
+				noContextFiles: true,
+			});
+			await loader.reload();
+			h.session.modelRuntime.setOffline(true);
+			const initial = await createAgentSession({
+				cwd: h.tempDir,
+				agentDir,
+				model,
+				modelRuntime: h.session.modelRuntime,
+				settingsManager: h.settingsManager,
+				resourceLoader: loader,
+				sessionManager: SessionManager.inMemory(h.tempDir),
+			});
+			const statePath = join(h.tempDir, "working-session.json");
+			try {
+				if (scenario === "transient-override") {
+					h.settingsManager.applyOverrides({
+						httpIdleTimeoutMs: 10,
+						extensions: [transientExtension],
 					});
-					expect(existsSync(newLayerObservation)).toBe(true);
-					expect(existsSync(oldLayerObservation)).toBe(false);
-				} else if (scenario === "transient-override") {
-					expect(result.stderr).toBe("");
-					expect(observed).toEqual({
-						calls: 1,
-						http: diskProxy.url,
-						route: "disk B",
-						delayed: "UND_ERR_HEADERS_TIMEOUT",
-					});
-					expect(existsSync(transientObservation)).toBe(true);
-				} else {
-					expect(result.stderr).toContain("Invalid settings file");
-					expect(observed).toEqual({
-						calls: 1,
-						http: savedProxy.url,
-						route: "saved A",
-						delayed: "UND_ERR_HEADERS_TIMEOUT",
-					});
-					expect(existsSync(newLayerObservation)).toBe(true);
 				}
+				const hold = await initial.session.acquireWorkingSession();
+				requireDefined(hold.state.launch, "launch descriptor").trustProject = true;
+				hold.state.settingsLayers.project.extensions = ["../old-layer.ts"];
+				if (scenario !== "transient-override") {
+					hold.state.settings.extensions = ["../old-layer.ts"];
+				}
+				writeFileSync(statePath, JSON.stringify(hold.state));
+				await hold.release();
 			} finally {
-				h.cleanup();
-				await Promise.all([savedProxy.close(), diskProxy.close()]);
+				await initial.session.dispose();
 			}
-		},
-		15000,
-	);
+
+			// Edit disk settings after capture, simulating external updates before replacement worker boot.
+			if (scenario === "disk-refresh") {
+				// Delete httpIdleTimeoutMs and switch httpProxy + project extension on disk.
+				writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ httpProxy: diskProxy.url }));
+				writeFileSync(join(h.tempDir, ".pi", "settings.json"), JSON.stringify({ extensions: ["../new-layer.ts"] }));
+			} else if (scenario === "transient-override") {
+				writeFileSync(
+					join(agentDir, "settings.json"),
+					JSON.stringify({ httpProxy: diskProxy.url, httpIdleTimeoutMs: 5000 }),
+				);
+				writeFileSync(join(h.tempDir, ".pi", "settings.json"), JSON.stringify({ extensions: [] }));
+			} else {
+				writeFileSync(join(agentDir, "settings.json"), "{ invalid json");
+				writeFileSync(join(h.tempDir, ".pi", "settings.json"), JSON.stringify({ extensions: ["../new-layer.ts"] }));
+			}
+
+			const parsedSavedState: unknown = JSON.parse(readFileSync(statePath, "utf8"));
+			if (
+				!isRecord(parsedSavedState) ||
+				!isRecord(parsedSavedState.header) ||
+				typeof parsedSavedState.header.id !== "string"
+			) {
+				throw new Error("expected saved working-session header id");
+			}
+			const env: NodeJS.ProcessEnv = {
+				...process.env,
+				[ENV_AGENT_DIR]: agentDir,
+				PI_OFFLINE: "1",
+				NATIVE_RESTART_PROBE: "1",
+				[RESTART_HANDOFF_ENV]: JSON.stringify({
+					sessionId: parsedSavedState.header.id,
+					sessionFile: join(h.tempDir, "session.jsonl"),
+					workingSession: statePath,
+				}),
+			};
+			for (const key of [
+				"HTTP_PROXY",
+				"HTTPS_PROXY",
+				"http_proxy",
+				"https_proxy",
+				"ALL_PROXY",
+				"all_proxy",
+				"NO_PROXY",
+				"no_proxy",
+			]) {
+				delete env[key];
+			}
+
+			const result = await runCli(["--working-session", statePath, "--help"], h.tempDir, env);
+			expect(result.signal).toBeNull();
+			expect(result.code, result.stderr).toBe(0);
+			const observed: unknown = JSON.parse(readFileSync(observation, "utf8"));
+			if (!isRecord(observed)) {
+				throw new Error("expected observed object");
+			}
+			expect(observed.calls).toBe(1);
+			return {
+				result,
+				observed,
+				savedProxyUrl: savedProxy.url,
+				diskProxyUrl: diskProxy.url,
+				newLayerLoaded: existsSync(newLayerObservation),
+				oldLayerLoaded: existsSync(oldLayerObservation),
+				transientLoaded: existsSync(transientObservation),
+			};
+		} finally {
+			h.cleanup();
+			await Promise.all([savedProxy.close(), diskProxy.close()]);
+		}
+	}
+
+	it("handles managed restart handoff settings cleanly: disk-refresh", async () => {
+		const { result, observed, diskProxyUrl, newLayerLoaded, oldLayerLoaded } =
+			await runManagedRestartHandoff("disk-refresh");
+		expect(result.stderr).toBe("");
+		expect(observed).toEqual({
+			calls: 1,
+			http: diskProxyUrl,
+			route: "disk B",
+			delayed: "disk B",
+		});
+		expect(newLayerLoaded).toBe(true);
+		expect(oldLayerLoaded).toBe(false);
+	}, 15000);
+
+	it("handles managed restart handoff settings cleanly: transient-override", async () => {
+		const { result, observed, diskProxyUrl, transientLoaded } = await runManagedRestartHandoff("transient-override");
+		expect(result.stderr).toBe("");
+		expect(observed).toEqual({
+			calls: 1,
+			http: diskProxyUrl,
+			route: "disk B",
+			delayed: "UND_ERR_HEADERS_TIMEOUT",
+		});
+		expect(transientLoaded).toBe(true);
+	}, 15000);
+
+	it("handles managed restart handoff settings cleanly: invalid-disk-json", async () => {
+		const { result, observed, savedProxyUrl, newLayerLoaded } = await runManagedRestartHandoff("invalid-disk-json");
+		expect(result.stderr).toContain("Invalid settings file");
+		expect(observed).toEqual({
+			calls: 1,
+			http: savedProxyUrl,
+			route: "saved A",
+			delayed: "UND_ERR_HEADERS_TIMEOUT",
+		});
+		expect(newLayerLoaded).toBe(true);
+	}, 15000);
 
 	it("preserves custom agentDir default session routing across SDK createAgentSession and CLI --working-session restore without ENV_AGENT_DIR", async () => {
 		const h = await createHarness();
@@ -714,7 +800,7 @@ export default function(pi) {
 				// Path B: SDK createAgentSession({ cwd, agentDir }) with ambient ENV_AGENT_DIR pointing elsewhere.
 				const sessionInB = SessionManager.create(projectB, undefined, { agentDir: customAgentDir });
 				sessionInB.appendMessage({ role: "user", content: "project b message", timestamp: 1 });
-				const sessionBPath = sessionInB.getSessionFile()!;
+				const sessionBPath = requireDefined(sessionInB.getSessionFile(), "session B file");
 
 				const runtime = await createAgentSessionRuntime(
 					async ({ cwd, agentDir, sessionManager, sessionStartEvent }) => {
@@ -756,7 +842,7 @@ export default function(pi) {
 
 					const hold = await runtime.session.acquireWorkingSession({ entries: "inline" });
 					hold.state.model = { provider: "anthropic", id: "claude-haiku-5-5" };
-					hold.state.launch!.offline = true;
+					requireDefined(hold.state.launch, "launch descriptor").offline = true;
 					const statePath = join(h.tempDir, "working-session.json");
 					writeFileSync(statePath, JSON.stringify(hold.state));
 					await hold.release();
@@ -781,6 +867,13 @@ export default function(pi) {
 					// must list and write into customAgentDir, never HOME's ~/.pi/agent.
 					const fakeHome = join(h.tempDir, "fake-home");
 					const savedHome = process.env.HOME;
+					const restoreHome = () => {
+						if (savedHome === undefined) {
+							delete process.env.HOME;
+						} else {
+							process.env.HOME = savedHome;
+						}
+					};
 					process.env.HOME = fakeHome;
 					try {
 						const projectBSummaries = await SessionManager.listSummaries(
@@ -801,11 +894,7 @@ export default function(pi) {
 
 						initTheme("dark");
 						const hintContainer = new Container();
-						const maybeShowEmptySessionResumeHint = Reflect.get(
-							InteractiveMode.prototype,
-							"maybeShowEmptySessionResumeHint",
-						) as (this: unknown) => Promise<void>;
-						await maybeShowEmptySessionResumeHint.call({
+						await invokeInteractiveProtoMethod("maybeShowEmptySessionResumeHint", {
 							options: {},
 							sessionManager: runtime.session.sessionManager,
 							session: runtime.session,
@@ -813,7 +902,7 @@ export default function(pi) {
 							isShuttingDown: false,
 							pendingUserInputs: [],
 							chatContainer: hintContainer,
-							ui: { requestRender: () => {} },
+							ui: { requestRender: () => undefined },
 						});
 						expect(hintContainer.children.flatMap((c) => c.render(160)).join("\n")).toContain(
 							"1 saved session in this directory",
@@ -824,34 +913,28 @@ export default function(pi) {
 							missingCwdSession,
 							`${JSON.stringify({ type: "session", version: 3, id: "orphan", timestamp: new Date().toISOString(), cwd: join(h.tempDir, "deleted-cwd") })}\n${JSON.stringify({ type: "message", id: "m1", parentId: null, timestamp: new Date().toISOString(), message: { role: "user", content: "orphan msg", timestamp: 1 } })}\n`,
 						);
-						const switchToForkedSession = Reflect.get(InteractiveMode.prototype, "switchToForkedSession") as (
-							this: unknown,
-							sourcePath: string,
-							cwd: string,
-						) => Promise<{ cancelled: boolean }>;
-						const forkResult = await switchToForkedSession.call(
+						const forkResult = await invokeInteractiveProtoMethod(
+							"switchToForkedSession",
 							{
 								sessionManager: runtime.session.sessionManager,
 								runtimeHost: runtime,
 								createProjectTrustContext: () => undefined,
-								showStatus: () => {},
+								showStatus: () => undefined,
 							},
-							missingCwdSession,
-							projectA,
+							[missingCwdSession, projectA],
 						);
 						expect(forkResult).toEqual({ cancelled: false });
 						expect(runtime.session.sessionManager.getSessionDir()).toBe(
 							getDefaultSessionDirPath(projectA, customAgentDir),
 						);
 						expect(
-							runtime.session.sessionManager
-								.getSessionFile()!
-								.startsWith(getDefaultSessionDirPath(projectA, customAgentDir)),
+							requireDefined(runtime.session.sessionManager.getSessionFile(), "forked session file").startsWith(
+								getDefaultSessionDirPath(projectA, customAgentDir),
+							),
 						).toBe(true);
 						expect(existsSync(join(fakeHome, ".pi", "agent", "sessions"))).toBe(false);
 					} finally {
-						if (savedHome === undefined) delete process.env.HOME;
-						else process.env.HOME = savedHome;
+						restoreHome();
 					}
 
 					// Path A (CLI): pi --working-session <path> without --agent-dir or ENV_AGENT_DIR.
@@ -867,13 +950,15 @@ export default function(pi) {
 						{ cwd: projectA, env, stdio: ["pipe", "pipe", "pipe"] },
 					);
 					let rpcStderr = "";
-					rpcChild.stderr.on("data", (chunk) => {
+					rpcChild.stderr.on("data", (chunk: Buffer | string) => {
 						rpcStderr += chunk.toString();
 					});
 					rpcChild.stdin.end();
-					const rpcCode = await new Promise<number | null>((done) => rpcChild.on("close", done));
+					const rpcCode = await new Promise<number | null>((done) => {
+						rpcChild.on("close", done);
+					});
 					expect(rpcCode, rpcStderr).toBe(0);
-					const probed = JSON.parse(readFileSync(probeOutput, "utf8"));
+					const probed: unknown = JSON.parse(readFileSync(probeOutput, "utf8"));
 					expect(probed).toEqual({
 						envAgentDir: resolve(customAgentDir),
 						sessionDir: getDefaultSessionDirPath(projectA, customAgentDir),
@@ -884,8 +969,11 @@ export default function(pi) {
 					await runtime.dispose();
 				}
 			} finally {
-				if (savedEnvAgentDir === undefined) delete process.env[ENV_AGENT_DIR];
-				else process.env[ENV_AGENT_DIR] = savedEnvAgentDir;
+				if (savedEnvAgentDir === undefined) {
+					delete process.env[ENV_AGENT_DIR];
+				} else {
+					process.env[ENV_AGENT_DIR] = savedEnvAgentDir;
+				}
 			}
 		} finally {
 			h.cleanup();

@@ -1,5 +1,6 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
-import { getModel, streamSimple } from "../src/compat.ts";
+import { streamSimple } from "../src/compat.ts";
+import { getBuiltinModel } from "../src/providers/all.ts";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "../src/providers/faux.ts";
 import type {
 	AudioContent,
@@ -32,7 +33,7 @@ const video: VideoContent = {
 	source: { kind: "file", path: "/clips/scene.mp4", size: 42, mtimeMs: 123 },
 	options: { startSec: 1, endSec: 4, resolution: "high" },
 };
-const text = (text: string): TextContent => ({ type: "text", text });
+const text = (value: string): TextContent => ({ type: "text", text: value });
 const input: InputContent[] = [text("Listen"), audio, audio, image, text("Again"), audio];
 const transcript: Message[] = [
 	{ role: "user", content: input, timestamp: 0 },
@@ -40,8 +41,8 @@ const transcript: Message[] = [
 	{ role: "toolResult", toolCallId: "call", toolName: "read", content: input, isError: false, timestamp: 1 },
 ];
 
-function model(input: ModelInputModality[]) {
-	return fauxProvider({ models: [{ id: "custom", input }] }).getModel();
+function model(modalities: ModelInputModality[]) {
+	return fauxProvider({ models: [{ id: "custom", input: modalities }] }).getModel();
 }
 
 describe("document replay", () => {
@@ -86,15 +87,16 @@ describe("document replay", () => {
 		const target = { ...model(["text", "document"]), api: "pi-messages" as const };
 		const content = [file, { ...inline, filename: "C:\\private\\map.pdf" }, { ...inline, options: { startPage: 2 } }];
 		const projected = projectGatewayMessages([{ role: "user", content, timestamp: 0 }], target);
+		const documentOmittedText: unknown = expect.stringContaining("document omitted:");
 		expect(projected[0].content).toEqual([
-			{ type: "text", text: expect.stringContaining("document omitted:") },
+			{ type: "text", text: documentOmittedText },
 			inline,
-			{ type: "text", text: expect.stringContaining("document omitted:") },
+			{ type: "text", text: documentOmittedText },
 		]);
 	});
 
 	it("keeps the newest five eligible Bedrock documents in original order across user and tool messages", () => {
-		const target = getModel("amazon-bedrock", "amazon.nova-pro-v1:0");
+		const target = getBuiltinModel("amazon-bedrock", "amazon.nova-pro-v1:0");
 		const files = Array.from({ length: 5 }, (_, i) => ({ ...inline, filename: `${i}.pdf` }));
 		const projected = transformMessages(
 			[
@@ -111,20 +113,19 @@ describe("document replay", () => {
 			],
 			target,
 		);
-		expect(projected[0].content).toEqual([
-			{ type: "text", text: expect.stringContaining("document omitted:") },
-			...files.slice(1),
-		]);
+		const documentOmittedText: unknown = expect.stringContaining("document omitted:");
+		expect(projected[0].content).toEqual([{ type: "text", text: documentOmittedText }, ...files.slice(1)]);
 		expect(projected[2].content).toEqual([inline]);
 	});
 
 	it("budgets OpenAI file bytes newest first without charging rejected slices or displacing smaller files", () => {
-		const target = getModel("openai", "gpt-6.3-astra");
+		const target = getBuiltinModel("openai", "gpt-6.3-astra");
 		const large = { ...file, source: { ...file.source, size: 30_000_000 } };
 		const latest = { ...large, filename: "latest.pdf" };
 		const content = [inline, large, text("Compare"), latest, { ...large, options: { endPage: 3 } }];
 		const projected = downgradeUnsupportedMedia([{ role: "user", content, timestamp: 0 }], target);
-		const omitted = { type: "text", text: expect.stringContaining("document omitted:") };
+		const documentOmittedText: unknown = expect.stringContaining("document omitted:");
+		const omitted = { type: "text", text: documentOmittedText };
 		expect(projected[0].content).toEqual([inline, omitted, text("Compare"), latest, omitted]);
 	});
 
@@ -228,8 +229,12 @@ describe("audio replay", () => {
 		for (const images of [true, false]) {
 			for (const audioInput of [true, false]) {
 				const modalities: ModelInputModality[] = ["text"];
-				if (images) modalities.push("image");
-				if (audioInput) modalities.push("audio");
+				if (images) {
+					modalities.push("image");
+				}
+				if (audioInput) {
+					modalities.push("audio");
+				}
 				const projected = transformMessages(transcript, model(modalities));
 				for (const index of [0, 2]) {
 					const prefix = index === 0 ? "" : "tool ";

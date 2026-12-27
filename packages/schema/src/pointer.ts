@@ -12,13 +12,17 @@ export function unescapePointerSegment(segment: string): string {
 
 /** Unescaped segments of `pointer`, or `[]` for `""` and strings not starting with `"/"`. */
 export function parseJsonPointer(pointer: string): string[] {
-	if (pointer === "" || !pointer.startsWith("/")) return [];
+	if (pointer === "" || !pointer.startsWith("/")) {
+		return [];
+	}
 	return pointer.slice(1).split("/").map(unescapePointerSegment);
 }
 
 /** Formats `segments` as a JSON Pointer (`""` when empty). */
 export function formatJsonPointer(segments: readonly string[]): string {
-	if (segments.length === 0) return "";
+	if (segments.length === 0) {
+		return "";
+	}
 	return `/${segments.map(escapePointerSegment).join("/")}`;
 }
 

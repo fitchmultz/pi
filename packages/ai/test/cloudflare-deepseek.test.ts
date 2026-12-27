@@ -5,14 +5,21 @@ import {
 	CLOUDFLARE_WORKERS_AI_BASE_URL,
 	normalizeCloudflareModel,
 } from "../src/api/cloudflare.ts";
-import { getModel, streamSimple } from "../src/compat.ts";
+import { streamSimple } from "../src/compat.ts";
 import { getSupportedThinkingLevels } from "../src/models.ts";
+import { getBuiltinModel } from "../src/providers/all.ts";
 
 const id = "@cf/deepseek-ai/deepseek-v4.1-flash-1214";
 
 describe.each([
-	{ model: getModel("cloudflare-workers-ai", id), baseUrl: CLOUDFLARE_WORKERS_AI_BASE_URL },
-	{ model: getModel("cloudflare-ai-gateway", `workers-ai/${id}`), baseUrl: CLOUDFLARE_AI_GATEWAY_COMPAT_BASE_URL },
+	{
+		model: getBuiltinModel("cloudflare-workers-ai", id),
+		baseUrl: CLOUDFLARE_WORKERS_AI_BASE_URL,
+	},
+	{
+		model: getBuiltinModel("cloudflare-ai-gateway", `workers-ai/${id}`),
+		baseUrl: CLOUDFLARE_AI_GATEWAY_COMPAT_BASE_URL,
+	},
 ])("DeepSeek V4.1 Flash 1214 on $model.provider", ({ model, baseUrl }) => {
 	it("keeps the native route, vision limits and reasoning controls across catalog refreshes", () => {
 		expect(model).toMatchObject({
@@ -28,9 +35,6 @@ describe.each([
 				requiresReasoningContentOnAssistantMessages: true,
 			},
 		});
-		if (model.provider === "cloudflare-ai-gateway") {
-			expect(model.inputLimits?.maxRequestBytes).toBe(CLOUDFLARE_AI_GATEWAY_MAX_REQUEST_BYTES);
-		}
 		expect(getSupportedThinkingLevels(model)).toEqual(["off", "low", "high", "max"]);
 		// pi.dev applies generic DeepSeek defaults and disables reasoning_effort on /compat.
 		const refreshed = normalizeCloudflareModel({
@@ -91,4 +95,9 @@ describe.each([
 			expect(payload).not.toHaveProperty("thinking");
 		},
 	);
+});
+
+it("keeps the Cloudflare AI Gateway request byte limit for DeepSeek V4.1 Flash 1214", () => {
+	const model = getBuiltinModel("cloudflare-ai-gateway", `workers-ai/${id}`);
+	expect(model.inputLimits?.maxRequestBytes).toBe(CLOUDFLARE_AI_GATEWAY_MAX_REQUEST_BYTES);
 });

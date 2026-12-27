@@ -315,8 +315,13 @@ async function* readPiMessagesEvents(
 	const reader = stream.getReader();
 	const sse = new SseDecoder();
 	// Custom options.fetch implementations may return a ReadableStream body not wired to init.signal.
+	let cancelPromise: Promise<void> | undefined;
+	const cancelReader = () => {
+		cancelPromise ??= reader.cancel().catch(() => {});
+		return cancelPromise;
+	};
 	const onAbort = () => {
-		void reader.cancel().catch(() => {});
+		void cancelReader();
 	};
 	signal?.addEventListener("abort", onAbort, { once: true });
 
@@ -341,6 +346,7 @@ async function* readPiMessagesEvents(
 		}
 	} finally {
 		signal?.removeEventListener("abort", onAbort);
+		await cancelReader();
 		reader.releaseLock();
 	}
 }
@@ -423,7 +429,12 @@ export const stream: StreamFunction<"pi-messages", PiMessagesOptions> = (
 				signal: options?.signal,
 			});
 
-			await options?.onResponse?.({ status: response.status, headers: headersToRecord(response.headers) }, model);
+			try {
+				await options?.onResponse?.({ status: response.status, headers: headersToRecord(response.headers) }, model);
+			} catch (error) {
+				void response.body?.cancel().catch(() => {});
+				throw error;
+			}
 
 			if (!response.ok) {
 				const body = await response.text();
@@ -433,15 +444,20 @@ export const stream: StreamFunction<"pi-messages", PiMessagesOptions> = (
 				throw new Error(`${model.provider} response has no body`);
 			}
 
+			let terminated = false;
 			for await (const piEvent of readPiMessagesEvents(response.body, options?.signal)) {
 				await options?.onProviderStreamEvent?.(piEvent, model);
 				options?.signal?.throwIfAborted();
 				const event = convertEvent(piEvent);
 				eventStream.push(event);
 				if (event.type === "done" || event.type === "error") {
-					eventStream.end();
-					return;
+					terminated = true;
+					break;
 				}
+			}
+			if (terminated) {
+				eventStream.end();
+				return;
 			}
 
 			throw new Error(`${model.provider} stream ended without a terminal event`);

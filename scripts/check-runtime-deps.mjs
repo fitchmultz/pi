@@ -102,7 +102,11 @@ function checkSource(source, manifest) {
 
 const packages = getPublicWorkspacePackages()
 	.map(({ directory }) => ({ directory, sourceDirectory: resolve(directory, "src") }))
-	.filter(({ sourceDirectory }) => existsSync(sourceDirectory))
+	.filter(({ sourceDirectory }) => {
+		if (existsSync(sourceDirectory)) return true;
+		failures.push(`Missing public package source directory: ${sourceDirectory}`);
+		return false;
+	})
 	.map(({ directory, sourceDirectory }) => {
 		const configPath = resolve(directory, "tsconfig.build.json");
 		return {
@@ -112,6 +116,7 @@ const packages = getPublicWorkspacePackages()
 		};
 	});
 
+if (!packages.length) throw new Error(failures.join("\n") || "No public workspace packages found");
 const fallbackConfigs = new Set(
 	packages.map(({ configPath }) => configPath).filter((path) => path.endsWith(fallbackConfigName)),
 );
@@ -131,6 +136,7 @@ try {
 		const diagnostics = project.program.getConfigFileParsingDiagnostics();
 		if (diagnostics.length > 0) throw new Error(diagnostics.map((diagnostic) => diagnostic.text).join("\n"));
 		const roots = new Set(project.parsedCommandLine.fileNames.map((file) => resolve(file)));
+		let checked = 0;
 		for (const fileName of project.program.getSourceFileNames()) {
 			if (fileName.endsWith(".d.ts") || fileName.endsWith(".json")) continue;
 			const path = relative(sourceDirectory, resolve(fileName));
@@ -141,14 +147,16 @@ try {
 				failures.push(`${fileName} is excluded from ${manifest.name}'s build but imported by it`);
 			}
 			checkSource(project.program.getSourceFile(fileName), manifest);
+			checked++;
 		}
+		if (!checked) failures.push(`No runtime source files checked in ${sourceDirectory}`);
 	}
 } finally {
 	api.close();
 }
 
 if (failures.length > 0) {
-	console.error("Undeclared runtime imports in public packages:");
+	console.error("Public package runtime dependency checks failed:");
 	for (const failure of failures) console.error(`  ${failure}`);
 	process.exit(1);
 }

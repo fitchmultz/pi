@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-test("--analyze uses the active project instructions in both passes", { skip: process.platform === "win32" }, (t) => {
+await test("--analyze uses the active project instructions in both passes", { skip: process.platform === "win32" }, (t) => {
 	const home = mkdtempSync(join(tmpdir(), "pi-transcripts-"));
 	t.after(() => rmSync(home, { recursive: true, force: true }));
 	const project = join(home, "project");
@@ -29,7 +29,7 @@ printf '%s\\n' "$@" > "$summary"
 `, { mode: 0o755 });
 
 	for (const target of [override, standard]) {
-		if (target === standard) rmSync(override);
+		if (target === standard) {rmSync(override);}
 		const output = join(home, target === override ? "fork" : "plain");
 		const script = join(import.meta.dirname, "session-transcripts.ts");
 		execFileSync(process.execPath, [script, "--analyze", "--output", output, project], { env: { HOME: home, PATH: home } });
@@ -37,7 +37,7 @@ printf '%s\\n' "$@" > "$summary"
 			const prompt = readFileSync(join(output, file), "utf8");
 			assert.ok(prompt.includes(`${globalFile}\n${target}\n`), `${file} should compare against ${target}`);
 			assert.ok(prompt.includes(`Propose project instruction changes for ${target}`));
-			if (target === override) assert.ok(!prompt.includes(standard));
+			if (target === override) {assert.ok(!prompt.includes(standard));}
 		}
 	}
 });

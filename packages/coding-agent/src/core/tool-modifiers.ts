@@ -13,10 +13,16 @@ export function isToolModifier(entry: unknown): boolean {
  */
 export function getToolListError(entries: readonly string[]): string | undefined {
 	const modifiers = entries.filter(isToolModifier);
-	if (modifiers.length === 0) return undefined;
-	if (modifiers.length < entries.length) return "tool names cannot be mixed with +name or -name entries";
+	if (modifiers.length === 0) {
+		return undefined;
+	}
+	if (modifiers.length < entries.length) {
+		return "tool names cannot be mixed with +name or -name entries";
+	}
 	const pattern = modifiers.find((entry) => entry.includes("*"));
-	if (pattern) return `+name and -name entries take exact tool names, not patterns: ${pattern}`;
+	if (pattern !== undefined) {
+		return `+name and -name entries take exact tool names, not patterns: ${pattern}`;
+	}
 	return undefined;
 }
 
@@ -27,11 +33,16 @@ export function getToolListError(entries: readonly string[]): string | undefined
 export function applyToolModifiers(base: readonly string[], entries: readonly string[]): string[] {
 	const tools = [...base];
 	for (const entry of entries) {
-		if (!isToolModifier(entry)) continue;
+		if (!isToolModifier(entry)) {
+			continue;
+		}
 		const name = entry.slice(1);
 		const index = tools.indexOf(name);
-		if (entry.startsWith("+") && index === -1 && name) tools.push(name);
-		else if (entry.startsWith("-") && index !== -1) tools.splice(index, 1);
+		if (entry.startsWith("+") && index === -1 && name !== "") {
+			tools.push(name);
+		} else if (entry.startsWith("-") && index !== -1) {
+			tools.splice(index, 1);
+		}
 	}
 	return tools;
 }

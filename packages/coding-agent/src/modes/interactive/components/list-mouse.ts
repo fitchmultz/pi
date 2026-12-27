@@ -14,10 +14,14 @@ export function handleListWheel(
 	itemCount: number,
 	onIndexChange: (index: number) => void,
 ): TuiMouseEventResult {
-	if (itemCount === 0) return UNCHANGED_LIST_WHEEL;
+	if (itemCount === 0) {
+		return UNCHANGED_LIST_WHEEL;
+	}
 	const step = (event.wheelDelta ?? 0) < 0 ? -1 : 1;
 	const index = Math.max(0, Math.min(itemCount - 1, currentIndex + step));
-	if (index === currentIndex) return UNCHANGED_LIST_WHEEL;
+	if (index === currentIndex) {
+		return UNCHANGED_LIST_WHEEL;
+	}
 	onIndexChange(index);
 	return { handled: true, render: true };
 }
@@ -32,9 +36,13 @@ export class ListContainer extends Container {
 	}
 
 	override handleMouse(event: TuiMouseEvent): ReturnType<Container["handleMouse"]> {
-		if (event.type !== "wheel") return super.handleMouse(event);
+		if (event.type !== "wheel") {
+			return super.handleMouse(event);
+		}
 		const result = this.onWheel?.(event);
-		if (!result) return undefined;
+		if (!result) {
+			return undefined;
+		}
 		// The frame, rather than a child row, owns wheel handling; never steal focus onto a non-input wrapper.
 		return {
 			handled: true,
@@ -73,11 +81,15 @@ export class ListMouseRows<Item> {
 		onPress: (item: Item) => void,
 		onClick: (item: Item) => void,
 	): TuiMouseEventResult | undefined {
-		if (event.button !== "left" || (event.type !== "press" && event.type !== "click")) return undefined;
+		if (event.button !== "left" || (event.type !== "press" && event.type !== "click")) {
+			return undefined;
+		}
 		// Highlighting a row can move the visible window before the click arrives.
 		const item = (event.type === "click" ? this.pressedItem : undefined) ?? this.rows.get(event.y);
 		this.pressedItem = event.type === "press" ? item : undefined;
-		if (item === undefined) return undefined;
+		if (item === undefined) {
+			return undefined;
+		}
 		return handleListRow(
 			event,
 			() => onPress(item),
@@ -91,7 +103,9 @@ function handleListRow(
 	onPress: () => void,
 	onClick: () => void,
 ): TuiMouseEventResult | undefined {
-	if (event.button !== "left") return undefined;
+	if (event.button !== "left") {
+		return undefined;
+	}
 	if (event.type === "press") {
 		onPress();
 		return { handled: true, focus: true };

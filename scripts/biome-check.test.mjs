@@ -24,8 +24,11 @@ export function withoutAssertion() {
 }
 `;
 
+/** @typedef {{ cwd: string; encoding: "utf8"; env: NodeJS.ProcessEnv }} ProjectOptions */
+
 // Biome enables its React rules only where the nearest package.json declares React.
 const reactManifest = { path: "packages/chord/package.json", content: '{ "dependencies": { "react": "19.3.0" } }\n' };
+/** @param {string} dependencies */
 const suppressedHook = (dependencies) => `import { useEffect } from "react";
 
 export function useTitle(title: string) {
@@ -89,6 +92,11 @@ export function withCompat() {
 	},
 ];
 
+/**
+ * @param {import("node:test").TestContext} t
+ * @param {"native" | "wasm"} engine
+ * @returns {Promise<ProjectOptions>}
+ */
 async function project(t, engine) {
 	const cwd = await mkdtemp(join(tmpdir(), "pi-biome-check-"));
 	t.after(() => rm(cwd, { recursive: true, force: true }));
@@ -100,15 +108,21 @@ async function project(t, engine) {
 		await writeFile(preload, 'Object.defineProperty(process, "platform", { value: "android" });\n');
 		env.NODE_OPTIONS = `--import=${pathToFileURL(preload).href}`;
 	}
+	/** @type {ProjectOptions} */
 	const options = { cwd, encoding: "utf8", env };
 	execFileSync("git", ["init", "--quiet"], options);
 	return options;
 }
 
-test("model type check catches direct chat comparisons across line breaks and in either order", async (t) => {
+await test("model type check catches direct chat comparisons across line breaks and in either order", async (t) => {
 	const options = await project(t, "native");
 	const check = () => spawnSync(process.execPath, [join(root, "scripts/check-model-type-comparison.mjs")], options);
 	const files = {
+		"scripts/model-catalog-protocol.ts": `model.type === "chat";`,
+		"scripts/model-catalog-protocol.test.ts": `model.type === "chat";`,
+		"packages/coding-agent/examples/example.ts": `model.type === "chat";`,
+		"packages/agent/examples/example.ts": `model.type === "chat";`,
+		"apps/roam/plugins/example/server.ts": `model.type === "chat";`,
 		[mockedSuite]: `model.type === "chat";\nmodel.type != 'chat';`,
 		"packages/coding-agent/src/core/model.ts": `model.type\n\t!== "chat";\nmodel.type == "chat";`,
 		"packages/ai/catalog/build.ts": `"chat" /* optional type */ === getModel("a", "b").type;`,
@@ -122,7 +136,7 @@ test("model type check catches direct chat comparisons across line breaks and in
 	const result = check();
 	assert.equal(result.status, 1, result.stderr);
 	assert.match(result.stderr, /Chat models may omit type/);
-	for (const file of Object.keys(files)) assert.ok(result.stderr.includes(`${file}:1:`), result.stderr);
+	for (const file of Object.keys(files)) {assert.ok(result.stderr.includes(`${file}:1:`), result.stderr);}
 	assert.ok(result.stderr.includes(`${mockedSuite}:2:`), result.stderr);
 	assert.ok(result.stderr.includes("packages/coding-agent/src/core/model.ts:3:"), result.stderr);
 
@@ -131,12 +145,16 @@ test("model type check catches direct chat comparisons across line breaks and in
 	}
 	const clean = check();
 	assert.equal(clean.status, 0, clean.stderr);
+	await rm(join(options.cwd, "scripts/model-catalog-protocol.ts"));
+	const missing = check();
+	assert.equal(missing.status, 1);
+	assert.match(missing.stderr, /No model comparison files matched scripts\/model-catalog-protocol\.ts/);
 });
 
-for (const engine of ["native", "wasm"]) {
-	test(`Biome ${engine} check`, { skip: engine === "native" && !hasNativeBinary }, async (t) => {
-		await t.test("respects independent formatting and lint support in check and write mode", async (t) => {
-			const options = await project(t, engine);
+for (const engine of /** @type {const} */ (["native", "wasm"])) {
+	await test(`Biome ${engine} check`, { skip: engine === "native" && !hasNativeBinary }, async (t) => {
+		await t.test("respects independent formatting and lint support in check and write mode", async (sub) => {
+			const options = await project(sub, engine);
 			const { cwd } = options;
 			await writeFile(join(cwd, "biome.json"), `{
 	"files": { "includes": ["plugins/**"] },
@@ -161,16 +179,23 @@ for (const engine of ["native", "wasm"]) {
 			assert.equal(await readFile(source, "utf8"), "export var answer = 42;\n");
 		});
 
-		await t.test("pre-commit fixes only fully staged regular files (PEA-245)", async (t) => {
-			const options = await project(t, engine);
+		await t.test("pre-commit fixes only fully staged regular files (PEA-245)", async (sub) => {
+			const options = await project(sub, engine);
 			const { cwd } = options;
+			/** @param {string[]} args */
 			const git = (...args) => execFileSync("git", ["--literal-pathspecs", ...args], options);
 			const hook = (env = options.env) => spawnSync("sh", [join(root, ".husky/pre-commit")], { ...options, env });
+			/**
+			 * @param {string} file
+			 * @param {string} content
+			 */
 			const write = (file, content) => writeFile(join(cwd, file), content);
+			/** @param {string} file */
 			const read = (file) => readFile(join(cwd, file), "utf8");
 			for (const file of ["biome-check.mjs", "check-lockfile-commit.mjs"]) {
 				await symlink(join(root, "scripts", file), join(cwd, "scripts", file));
 			}
+			/** @param {string} command */
 			const check = (command) => write("package.json", JSON.stringify({ scripts: { check: command } }));
 			await check("echo ROOT_CHECK && exit 1");
 			const src = "packages/ai/src";
@@ -256,8 +281,8 @@ for (const engine of ["native", "wasm"]) {
 			assert.equal(await read(dirty), `${raw}later\n`);
 		});
 
-		await t.test("staged source keeps the React lint domain of its unstaged manifest", async (t) => {
-			const options = await project(t, engine);
+		await t.test("staged source keeps the React lint domain of its unstaged manifest", async (sub) => {
+			const options = await project(sub, engine);
 			const source = "packages/chord/src/react/hooks.ts";
 			await mkdir(dirname(join(options.cwd, source)), { recursive: true });
 			await writeFile(join(options.cwd, reactManifest.path), reactManifest.content);
@@ -267,8 +292,9 @@ for (const engine of ["native", "wasm"]) {
 			assert.equal(result.status, 0, result.stdout + result.stderr);
 		});
 
-		await t.test("--changed checks quoted and untracked paths without formatting them or linting unchanged files", async (t) => {
-			const options = await project(t, engine);
+		await t.test("--changed checks quoted and untracked paths without formatting them or linting unchanged files", async (sub) => {
+			const options = await project(sub, engine);
+			/** @param {string[]} args */
 			const git = (...args) => execFileSync("git", args, options);
 			const check = () => spawnSync(process.execPath, [script, "--changed"], options);
 			const src = join(options.cwd, "packages/ai/src");
@@ -292,8 +318,8 @@ for (const engine of ["native", "wasm"]) {
 		});
 
 		for (const fixture of cases) {
-			await t.test(fixture.name, async (t) => {
-				const options = await project(t, engine);
+			await t.test(fixture.name, async (sub) => {
+				const options = await project(sub, engine);
 				for (const file of [fixture, ...(fixture.manifest ? [fixture.manifest] : [])]) {
 					const path = join(options.cwd, file.path);
 					await mkdir(dirname(path), { recursive: true });
@@ -301,8 +327,8 @@ for (const engine of ["native", "wasm"]) {
 				}
 				const result = spawnSync(process.execPath, [script], options);
 				const output = result.stdout + result.stderr;
-				assert.equal(result.status, fixture.errors ? 1 : 0, output);
-				if (fixture.message) assert.equal([...output.matchAll(fixture.message)].length, fixture.errors, output);
+				assert.equal(result.status, fixture.errors !== undefined ? 1 : 0, output);
+				if (fixture.message) {assert.equal([...output.matchAll(fixture.message)].length, fixture.errors, output);}
 			});
 		}
 	});

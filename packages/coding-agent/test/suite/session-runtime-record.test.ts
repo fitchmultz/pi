@@ -42,21 +42,54 @@ function runtimeRecords(entries: SessionEntry[]): CustomEntry<RuntimeRecordData>
 	);
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null;
+}
+
+function requireDefined<T>(value: T | undefined, label: string): T {
+	if (value === undefined) {
+		throw new Error(`expected ${label}`);
+	}
+	return value;
+}
+
+type JournalEntryRecord = { type: string; [key: string]: unknown };
+
 /** Runtime records and the probe entries of `session_start` handlers, in journal order, as `type:reason`. */
-function startTrail(entries: SessionEntry[]): string[] {
+function startTrail(entries: ReadonlyArray<SessionEntry | JournalEntryRecord>): string[] {
 	return entries.flatMap((entry) => {
-		if (entry.type !== "custom") return [];
-		if (entry.customType === RUNTIME_RECORD_ENTRY) return [`record:${(entry.data as RuntimeRecordData).trigger}`];
-		return entry.customType === PROBE_ENTRY ? [`probe:${entry.data}`] : [];
+		if (entry.type !== "custom") {
+			return [];
+		}
+		if (entry.customType === RUNTIME_RECORD_ENTRY) {
+			if (!isRecord(entry.data) || typeof entry.data.trigger !== "string") {
+				throw new Error("expected runtime record trigger");
+			}
+			return [`record:${entry.data.trigger}`];
+		}
+		if (entry.customType === PROBE_ENTRY) {
+			if (typeof entry.data !== "string") {
+				throw new Error("expected probe entry string");
+			}
+			return [`probe:${entry.data}`];
+		}
+		return [];
 	});
 }
 
-function readJournal(file: string): SessionEntry[] {
-	return readFileSync(file, "utf8")
-		.split("\n")
-		.filter(Boolean)
-		.map((line) => JSON.parse(line) as SessionEntry | { type: "session" })
-		.filter((entry): entry is SessionEntry => entry.type !== "session");
+function readJournal(file: string): JournalEntryRecord[] {
+	const entries: JournalEntryRecord[] = [];
+	for (const line of readFileSync(file, "utf8").split("\n").filter(Boolean)) {
+		const parsed: unknown = JSON.parse(line);
+		if (!isRecord(parsed) || typeof parsed.type !== "string") {
+			throw new Error(`malformed journal record: ${line}`);
+		}
+		if (parsed.type === "session") {
+			continue;
+		}
+		entries.push({ ...parsed, type: parsed.type });
+	}
+	return entries;
 }
 
 describe("pi.runtime session record", () => {
@@ -84,9 +117,13 @@ describe("pi.runtime session record", () => {
 		const faux = registerFauxProvider();
 		faux.setResponses([fauxAssistantMessage("one"), fauxAssistantMessage("two")]);
 
-		const createRuntime: CreateAgentSessionRuntimeFactory = async ({ cwd, sessionManager, sessionStartEvent }) => {
+		const createRuntime: CreateAgentSessionRuntimeFactory = async ({
+			cwd: runtimeCwd,
+			sessionManager,
+			sessionStartEvent,
+		}) => {
 			const services = await createAgentSessionServices({
-				cwd,
+				cwd: runtimeCwd,
 				agentDir,
 				resourceLoaderOptions: {
 					extensionFactories: [
@@ -110,7 +147,9 @@ describe("pi.runtime session record", () => {
 								),
 							});
 							pi.on("session_start", (event) => onSessionStart?.(event.reason));
-							if (probe === "on") pi.on("session_start", (event) => pi.appendEntry(PROBE_ENTRY, event.reason));
+							if (probe === "on") {
+								pi.on("session_start", (event) => pi.appendEntry(PROBE_ENTRY, event.reason));
+							}
 						},
 					],
 					noSkills: true,
@@ -174,11 +213,11 @@ describe("pi.runtime session record", () => {
 		const { start } = await createRuntimeForTest();
 		const runtime = await start();
 		// Reload starts the session again only for a bound host, which any binding makes.
-		const bind = () => runtime.session.bindExtensions({ shutdownHandler: () => {} });
+		const bind = () => runtime.session.bindExtensions({ shutdownHandler: () => undefined });
 
 		await bind();
 		await runtime.session.prompt("hello");
-		const firstFile = runtime.session.sessionFile!;
+		const firstFile = requireDefined(runtime.session.sessionFile, "first session file");
 		expect(readJournal(firstFile).map((entry) => (entry.type === "custom" ? entry.customType : entry.type))).toEqual(
 			expect.arrayContaining([RUNTIME_RECORD_ENTRY, PROBE_ENTRY, "message"]),
 		);
@@ -198,7 +237,7 @@ describe("pi.runtime session record", () => {
 		]);
 
 		// A fork before the first message carries the entries ahead of it, including the source's record.
-		await runtime.fork(runtime.session.getUserMessagesForForking()[0]!.entryId);
+		await runtime.fork(runtime.session.getUserMessagesForForking()[0].entryId);
 		await bind();
 		expect(runtime.session.sessionFile).not.toBe(firstFile);
 		expect(startTrail(runtime.session.sessionManager.getEntries())).toEqual([
@@ -220,13 +259,15 @@ describe("pi.runtime session record", () => {
 		const harness = await createHarness({
 			extensionFactories: [
 				(pi) => {
-					pi.on("session_start", (event) => void starts.push(event.reason));
+					pi.on("session_start", (event) => {
+						starts.push(event.reason);
+					});
 				},
 			],
 		});
 		cleanups.push(() => harness.cleanup());
 
-		await harness.session.bindExtensions({ shutdownHandler: () => {} });
+		await harness.session.bindExtensions({ shutdownHandler: () => undefined });
 		await harness.session.reload();
 
 		// Both starts happened, and neither left a record.
@@ -253,7 +294,7 @@ describe("pi.runtime session record", () => {
 			manager.appendMessage({ role: "user", content: [{ type: "text", text: `${name} question` }], timestamp });
 			manager.appendMessage({ ...fauxAssistantMessage(`${name} answer`), timestamp: timestamp + 1 });
 			manager.appendSessionInfo(name);
-			return manager.getSessionFile()!;
+			return requireDefined(manager.getSessionFile(), "saved session file");
 		};
 		const older = saved("older", Date.now() - 120_000);
 		const newer = saved("newer", Date.now() - 60_000);
@@ -286,7 +327,7 @@ describe("pi.runtime session record", () => {
 		await runtime.session.prompt("before the save");
 		const hold = await runtime.session.acquireWorkingSession();
 		await hold.release();
-		const file = hold.state.sessionFile!;
+		const file = requireDefined(hold.state.sessionFile, "working session file");
 		const saved = readFileSync(file, "utf8");
 		const entryCount = readJournal(file).length;
 
@@ -319,7 +360,7 @@ describe("pi.runtime session record", () => {
 		await runtime.session.prompt("before restart");
 		const hold = await runtime.session.acquireWorkingSession();
 		await hold.release();
-		const file = hold.state.sessionFile!;
+		const file = requireDefined(hold.state.sessionFile, "working session file");
 		const saved = readFileSync(file, "utf8");
 		const entryCount = readJournal(file).length;
 		observedStartReasons.length = 0;
@@ -366,13 +407,13 @@ describe("pi.runtime session record", () => {
 
 		await runtime.session.bindExtensions({});
 		await runtime.session.prompt("first");
-		await runtime.switchSession(runtime.session.sessionFile!);
+		await runtime.switchSession(requireDefined(runtime.session.sessionFile, "session file"));
 		await runtime.session.bindExtensions({});
 		await runtime.session.prompt("second");
 
 		const records = runtimeRecords(runtime.session.sessionManager.getEntries());
 		expect(records.map((record) => record.data?.trigger)).toEqual(["startup", "resume"]);
-		expect(records[0]!.data?.contextFiles).toEqual([
+		expect(records[0].data?.contextFiles).toEqual([
 			{ path: join(agentDir, "AGENTS.md"), bytes: contextFile.length, sha256: sha256(contextFile) },
 		]);
 		expect(requests).toHaveLength(2);
@@ -384,9 +425,16 @@ describe("pi.runtime session record", () => {
 			expect(request).not.toContain("contextFiles");
 		}
 		// The record between the two turns adds nothing: the second request extends the first by one turn.
-		const messages = requests.map((request) => (JSON.parse(request) as { messages: unknown[] }).messages);
-		expect(messages[1]!.slice(0, messages[0]!.length)).toEqual(messages[0]);
-		expect(messages[1]).toHaveLength(messages[0]!.length + 2);
+		const messages: unknown[][] = requests.map((request) => {
+			const parsed: unknown = JSON.parse(request);
+			if (!isRecord(parsed) || !Array.isArray(parsed.messages)) {
+				throw new Error("expected request messages array");
+			}
+			const list: unknown[] = parsed.messages;
+			return list;
+		});
+		expect(messages[1].slice(0, messages[0].length)).toEqual(messages[0]);
+		expect(messages[1]).toHaveLength(messages[0].length + 2);
 	});
 
 	it("describes the process, the loaded package, the loose extension and the context files", async () => {
@@ -407,7 +455,7 @@ describe("pi.runtime session record", () => {
 
 		const [record, ...others] = runtimeRecords(runtime.session.sessionManager.getEntries());
 		expect(others).toEqual([]);
-		const data = record!.data!;
+		const data = requireDefined(record.data, "runtime record data");
 		expect(data.version).toBe(1);
 		expect(data.trigger).toBe("startup");
 		expect(data.process).toEqual({ pid: process.pid, mode: "rpc", launcherPid: 4242 });
@@ -429,7 +477,7 @@ describe("pi.runtime session record", () => {
 			{ path: join(agentDir, "AGENTS.md"), bytes: Buffer.byteLength(userContext), sha256: sha256(userContext) },
 			{ path: join(cwd, "AGENTS.md"), bytes: Buffer.byteLength(projectContext), sha256: sha256(projectContext) },
 		]);
-		expect(existsSync(runtime.session.sessionFile!)).toBe(false);
+		expect(existsSync(requireDefined(runtime.session.sessionFile, "session file"))).toBe(false);
 	});
 
 	it("recognizes package metadata from SDK loaders that supply only baseDir (PIF-450)", async () => {
@@ -437,7 +485,10 @@ describe("pi.runtime session record", () => {
 		const { packageDir, git } = installSources(root, agentDir);
 		const runtime = await start();
 		const path = join(packageDir, "extension.ts");
-		const extension = runtime.services.resourceLoader.getExtensions().extensions.find((ext) => ext.path === path)!;
+		const extension = requireDefined(
+			runtime.services.resourceLoader.getExtensions().extensions.find((ext) => ext.path === path),
+			"fixture package extension",
+		);
 		extension.sourceInfo = { path, source: packageDir, scope: "user", origin: "package", baseDir: packageDir };
 		await runtime.session.bindExtensions({});
 
@@ -469,7 +520,7 @@ describe("pi.runtime session record", () => {
 		const { packageDir, looseExtension, git } = installSources(root, agentDir);
 		const runtime = await start();
 		// Reload starts the session again only for a bound host, which any binding makes.
-		const bind = () => runtime.session.bindExtensions({ shutdownHandler: () => {} });
+		const bind = () => runtime.session.bindExtensions({ shutdownHandler: () => undefined });
 		await bind();
 		const loaded = {
 			package: { version: "1.2.3", commit: git("rev-parse", "HEAD") },
@@ -494,36 +545,44 @@ describe("pi.runtime session record", () => {
 			package: { version: "1.2.4", commit: git("rev-parse", "HEAD") },
 			extension: { sha256: sha256(readFileSync(looseExtension)) },
 		};
-		const stale = [
-			{
+		const staleSources = async () =>
+			(await runtime.session.getStaleSources()).sort((a, b) => a.kind.localeCompare(b.kind));
+		const expectStaleSources = async () => {
+			const actual = await staleSources();
+			expect(actual).toHaveLength(2);
+			expect(actual[0]).toEqual({
 				kind: "extension",
 				path: looseExtension,
 				source: "auto",
 				scope: "user",
 				loaded: loaded.extension,
 				current: current.extension,
-			},
-			{
+			});
+			const pkg = actual[1];
+			expect(pkg.loaded.sha256).toMatch(/^[0-9a-f]{64}$/);
+			expect(pkg.current.sha256).toMatch(/^[0-9a-f]{64}$/);
+			expect(pkg).toEqual({
 				kind: "package",
 				path: packageDir,
 				source: packageDir,
 				scope: "user",
-				loaded: { ...loaded.package, sha256: expect.stringMatching(/^[0-9a-f]{64}$/) },
-				current: { ...current.package, sha256: expect.stringMatching(/^[0-9a-f]{64}$/) },
-			},
-		];
-		const staleSources = async () =>
-			(await runtime.session.getStaleSources()).sort((a, b) => a.kind.localeCompare(b.kind));
+				loaded: { ...loaded.package, sha256: pkg.loaded.sha256 },
+				current: { ...current.package, sha256: pkg.current.sha256 },
+			});
+		};
 		const recorded = () => {
-			const data = runtimeRecords(runtime.session.sessionManager.getEntries()).at(-1)!.data!;
+			const data = requireDefined(
+				requireDefined(runtimeRecords(runtime.session.sessionManager.getEntries()).at(-1), "runtime record").data,
+				"runtime record data",
+			);
 			return { package: data.packages[0], extension: data.extensions[0] };
 		};
-		expect(await staleSources()).toEqual(stale);
+		await expectStaleSources();
 
 		// A new session in the same process runs the code that is already imported.
 		await runtime.newSession();
 		await bind();
-		expect(await staleSources()).toEqual(stale);
+		await expectStaleSources();
 		expect(recorded()).toEqual({
 			package: { source: packageDir, scope: "user", path: packageDir, ...loaded.package },
 			extension: { path: looseExtension, source: "auto", scope: "user", ...loaded.extension },
@@ -543,12 +602,16 @@ describe("pi.runtime session record", () => {
 		mkdirSync(join(agentDir, "extensions"));
 		writeFileSync(extension, "export default function () {\n");
 		const runtime = await start();
-		const bind = () => runtime.session.bindExtensions({ shutdownHandler: () => {} });
+		const bind = () => runtime.session.bindExtensions({ shutdownHandler: () => undefined });
 		await bind();
-		const recordedPaths = () =>
-			runtimeRecords(runtime.session.sessionManager.getEntries())
-				.at(-1)!
-				.data!.extensions.map(({ path, sha256 }) => ({ path, sha256 }));
+		const recordedPaths = () => {
+			const lastRecord = requireDefined(
+				runtimeRecords(runtime.session.sessionManager.getEntries()).at(-1),
+				"runtime record",
+			);
+			const recordData = requireDefined(lastRecord.data, "runtime record data");
+			return recordData.extensions.map(({ path, sha256: hash }) => ({ path, sha256: hash }));
+		};
 		expect(recordedPaths()).toEqual([{ path: "<inline:1>" }]);
 
 		// A new session in the same process imports the file again, because no code of it was kept.

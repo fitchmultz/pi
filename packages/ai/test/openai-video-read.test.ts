@@ -140,12 +140,13 @@ describe("OpenAI Responses native video tools", () => {
 			OPENAI_RESPONSES_TOOL_CALL_PROVIDERS,
 			{ toolSupport: "changes" },
 		);
+		const secondClipText: unknown = expect.stringContaining("Second clip");
 		expect(prompt.requestTools).toEqual([declaration]);
 		expect(prompt.input).toMatchObject([
 			{ type: "additional_tools", tools: [{ type: "function", name: "lookup" }] },
 			{ role: "user", content: [reference, { type: "input_text", text: "Compare" }] },
 			functionCall,
-			{ type: "function_call_output", output: expect.stringContaining("Second clip") },
+			{ type: "function_call_output", output: secondClipText },
 			{ role: "user", content: [{ ...reference, video_id: "second" }] },
 		]);
 	});
@@ -163,16 +164,18 @@ describe("OpenAI Responses native video tools", () => {
 		clip.content.push(attachment);
 		const notes = result("read", "call_4|fc_4", "Notes text");
 
+		const clipReadyText: unknown = expect.stringContaining("Clip ready");
 		expect(replay(assistant, [clip, notes], videoModel)).toMatchObject([
 			functionCall,
 			notesCall,
-			{ type: "function_call_output", call_id: "call_3", output: expect.stringContaining("Clip ready") },
+			{ type: "function_call_output", call_id: "call_3", output: clipReadyText },
 			{ type: "function_call_output", call_id: "call_4", output: "Notes text" },
 			{ role: "user", content: [reference] },
 		]);
 
 		const secondClip = result("read", "call_4|fc_4", "Second clip");
 		secondClip.content.push({ ...attachment, source: { kind: "client", videoId: "second" } });
+		const secondClipText: unknown = expect.stringContaining("Second clip");
 		expect(
 			convertResponsesMessages(
 				videoModel,
@@ -184,8 +187,8 @@ describe("OpenAI Responses native video tools", () => {
 		).toMatchObject([
 			functionCall,
 			notesCall,
-			{ type: "function_call_output", call_id: "call_3", output: expect.stringContaining("Clip ready") },
-			{ type: "function_call_output", call_id: "call_4", output: expect.stringContaining("Second clip") },
+			{ type: "function_call_output", call_id: "call_3", output: clipReadyText },
+			{ type: "function_call_output", call_id: "call_4", output: secondClipText },
 			{ role: "user", content: [reference, { ...reference, video_id: "second" }] },
 			{ role: "user", content: [{ type: "input_text", text: "Compare both" }] },
 		]);
@@ -202,11 +205,12 @@ describe("OpenAI Responses native video tools", () => {
 			normalizeContext({ messages: [{ role: "user", content: clips, timestamp: 1 }] }),
 			OPENAI_RESPONSES_TOOL_CALL_PROVIDERS,
 		);
+		const videoOmittedText: unknown = expect.stringContaining("video omitted");
 		expect(prompt.requestTools).toEqual([]);
 		expect(prompt.input).toEqual([
 			{
 				role: "user",
-				content: clips.map(() => ({ type: "input_text", text: expect.stringContaining("video omitted") })),
+				content: clips.map(() => ({ type: "input_text", text: videoOmittedText })),
 			},
 		]);
 	});
@@ -218,9 +222,10 @@ describe("OpenAI Responses native video tools", () => {
 		for (const id of ["", `${videoId}a`, videoId]) {
 			lookup.content.push({ ...attachment, source: { kind: "client", videoId: id } });
 		}
+		const toolVideoOmittedText: unknown = expect.stringContaining("tool video omitted");
 		expect(replay(assistant, [lookup], videoModel)).toMatchObject([
 			functionCall,
-			{ type: "function_call_output", output: expect.stringContaining("tool video omitted") },
+			{ type: "function_call_output", output: toolVideoOmittedText },
 			{ role: "user", content: [{ ...reference, video_id: videoId }] },
 		]);
 	});
@@ -262,7 +267,11 @@ describe("OpenAI Responses native video tools", () => {
 			[metadataCall, functionCall, { ...readCall, compression: undefined }],
 		);
 		const events = [];
-		for await (const event of stream) if (event.type.startsWith("toolcall_")) events.push(event.type);
+		for await (const event of stream) {
+			if (event.type.startsWith("toolcall_")) {
+				events.push(event.type);
+			}
+		}
 		const assistant = await stream.result();
 
 		expect(assistant.stopReason, assistant.errorMessage).toBe("toolUse");
@@ -324,9 +333,10 @@ describe("OpenAI Responses native video tools", () => {
 	});
 
 	it("does not surface server-executed calls as client tool calls", async () => {
-		const output = await streamCalls(
-			[metadataCall, readCall].map((call) => ({ ...call, execution: "server" })),
-		).result();
+		const output = await streamCalls([
+			{ ...metadataCall, execution: "server" },
+			{ ...readCall, execution: "server" },
+		]).result();
 		expect(output.stopReason, output.errorMessage).toBe("stop");
 		expect(output.content).toEqual([]);
 	});
@@ -413,12 +423,13 @@ describe("OpenAI Responses native video tools", () => {
 		},
 	);
 
+	const fcIdMatcher: unknown = expect.stringMatching(/^fc_\w+$/);
 	it.each([
-		{ ...model, id: "gpt-5.4" },
-		{ ...model, provider: "openai" },
-	] satisfies Model<"openai-responses">[])(
-		"normalizes calls and outputs together on foreign replay ($provider/$id)",
-		async (target) => {
+		{ target: { ...model, id: "gpt-5.4" }, expectedId: undefined },
+		{ target: { ...model, provider: "openai" }, expectedId: fcIdMatcher },
+	] satisfies Array<{ target: Model<"openai-responses">; expectedId: unknown }>)(
+		"normalizes calls and outputs together on foreign replay ($target.provider/$target.id)",
+		async ({ target, expectedId }) => {
 			const output = await streamCalls([metadataCall, readCall, ordinaryReadCall]).result();
 			const items = replay(output, mixedVideoResults(), target);
 			expect(items).toMatchObject([
@@ -440,9 +451,8 @@ describe("OpenAI Responses native video tools", () => {
 				{ type: "function_call_output", call_id: "call_3", output: "ordinary result" },
 			]);
 			for (const item of items.slice(0, 2)) {
-				const id = (item as { id?: string }).id;
-				if (target.provider === model.provider) expect(id).toBeUndefined();
-				else expect(id).toMatch(/^fc_\w+$/);
+				const id = "id" in item ? item.id : undefined;
+				expect(id).toEqual(expectedId);
 			}
 		},
 	);
@@ -483,10 +493,10 @@ describe("OpenAI Responses native video tools", () => {
 				["Video unavailable", false],
 			] as const) {
 				const readResult = result("video_read_call", "call_2|vrc_2", text, isError);
-				const replayed = transformMessages([assistant, results[0], readResult, results[2]], target, (id) =>
+				const replayedCase = transformMessages([assistant, results[0], readResult, results[2]], target, (id) =>
 					id.replace("|", "_"),
 				);
-				expect(replayed[2]).toEqual({ ...readResult, toolCallId: "call_2_vrc_2" });
+				expect(replayedCase[2]).toEqual({ ...readResult, toolCallId: "call_2_vrc_2" });
 			}
 			expect(replay(assistant, results)[4]).toMatchObject({ type: "video_read_call_output", output: video });
 		},
@@ -553,7 +563,9 @@ describe("OpenAI Responses native video tools", () => {
 
 	it.each([xaiModel, model])("replays ordinary functions with native video names on $provider/$id", async (target) => {
 		const calls = OPENAI_RESPONSES_CLIENT_VIDEO_TOOL_NAMES.map((name, index) => ({
-			...functionCall,
+			type: functionCall.type,
+			status: functionCall.status,
+			arguments: functionCall.arguments,
 			name,
 			id: `fc_${index}`,
 			call_id: `call_${index}`,

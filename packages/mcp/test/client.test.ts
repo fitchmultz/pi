@@ -380,6 +380,45 @@ describe("McpClient", () => {
 		},
 	);
 
+	it("closes the transport and waits for its teardown before propagating a throwing error listener", async () => {
+		const { clientTransport, server } = await createServer();
+		const teardown = Promise.withResolvers<void>();
+		const close = vi.fn(() => teardown.promise);
+		const transport: McpTransport = {
+			start: () => clientTransport.start(),
+			send: (message) => clientTransport.send(message),
+			close,
+			onMessage: (listener) => clientTransport.onMessage(listener),
+			onError: (listener) => clientTransport.onError(listener),
+			onClose: (listener) => clientTransport.onClose(listener),
+		};
+		const client = new McpClient({ name: "test-client", version: "1.0.0" });
+		await client.connect(transport);
+		const failure = new Error("error listener failed");
+		client.onClose(() => {
+			throw new Error("close listener failed");
+		});
+		client.onError(() => {
+			throw failure;
+		});
+		const closing = client.close();
+		expect(close).toHaveBeenCalledOnce();
+		let settled = false;
+		void closing.then(
+			() => {
+				settled = true;
+			},
+			() => {
+				settled = true;
+			},
+		);
+		await Promise.resolve();
+		expect(settled).toBe(false);
+		teardown.resolve();
+		await expect(closing).rejects.toBe(failure);
+		await server.transport.close();
+	});
+
 	it("answers roots/list and dispatches notifications", async () => {
 		const { clientTransport, server } = await createServer();
 		const client = new McpClient({

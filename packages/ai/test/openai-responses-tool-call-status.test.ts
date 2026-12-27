@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { convertResponsesMessages } from "../src/api/openai-responses-shared.ts";
-import { getModel, normalizeContext } from "../src/compat.ts";
+import { normalizeContext } from "../src/compat.ts";
+import { getBuiltinModel } from "../src/providers/all.ts";
 import type { AssistantMessage, ToolResultMessage, Usage } from "../src/types.ts";
 
 const usage: Usage = {
@@ -14,7 +15,7 @@ const usage: Usage = {
 
 describe("OpenAI Responses tool call replay status", () => {
 	it("emits status: completed on replayed function_call and custom_tool_call items", () => {
-		const model = getModel("openai-codex", "gpt-6.2-sol");
+		const model = getBuiltinModel("openai-codex", "gpt-6.2-sol");
 		const assistant: AssistantMessage = {
 			role: "assistant",
 			content: [

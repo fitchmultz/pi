@@ -1,3 +1,4 @@
+import type { InputContent } from "@earendil-works/pi-ai";
 import {
 	Box,
 	CHILD_LAYOUT,
@@ -399,7 +400,7 @@ export class ToolExecutionComponent extends Container {
 			} else {
 				try {
 					const component = resultRenderer(
-						{ content: this.result.content as any, details: this.result.details },
+						{ content: this.result.content as InputContent[], details: this.result.details },
 						{ expanded: this.expanded, isPartial: this.isPartial },
 						theme,
 						this.getRenderContext(this.resultRendererComponent),

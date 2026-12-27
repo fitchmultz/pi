@@ -23,7 +23,9 @@ import { getShellEnv } from "../src/utils/shell.ts";
 const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
 /** Polls until `condition` holds. Only the test's timeout limits the wait, so a slow machine cannot fail it early. */
 async function until(condition: () => boolean) {
-	while (!condition()) await delay(25);
+	while (!condition()) {
+		await delay(25);
+	}
 }
 
 // Every test here starts a detached worker process from TypeScript source, one of them through a
@@ -37,13 +39,16 @@ describe("detached background commands", { timeout: 120_000 }, () => {
 		jobs = join(root, "jobs");
 	});
 	afterEach(async () => {
-		for (const job of listBackgroundCommands(jobs))
-			if (!backgroundCommandFinished(job)) await cancelBackgroundCommand(jobs, job.id);
+		for (const job of listBackgroundCommands(jobs)) {
+			if (!backgroundCommandFinished(job)) {
+				await cancelBackgroundCommand(jobs, job.id);
+			}
+		}
 		rmSync(root, { recursive: true, force: true });
 	});
 	it("PIF-455: re-arms recovery after closing a missing-root watch", () => {
 		vi.useFakeTimers();
-		const changed = vi.fn();
+		const changed = vi.fn<() => void>();
 		const watch = new BackgroundCommandWatch(jobs, changed);
 		try {
 			watch.watchJobs(watch.watchStorage(), [], false);
@@ -118,29 +123,38 @@ describe("detached background commands", { timeout: 120_000 }, () => {
 		// Starting the children takes 0.07 s on an idle machine and up to 7 s on a starved one, where the
 		// job's timeout can end it first. The children it did start must still be gone.
 		await until(() => existsSync(ready) || backgroundCommandFinished(readBackgroundCommand(jobs, job.id)));
+		let cancelStatus: string | undefined;
 		if (kind === "cancel") {
 			// A real state-file event resolves the request even when its deadline timer cannot run.
 			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 			try {
-				expect((await cancelBackgroundCommand(jobs, job.id)).status).toBe("cancelled");
+				cancelStatus = (await cancelBackgroundCommand(jobs, job.id)).status;
 			} finally {
 				vi.useRealTimers();
 			}
 		}
+		expect(cancelStatus).toBe(kind === "cancel" ? "cancelled" : undefined);
 		await until(() => backgroundCommandFinished(readBackgroundCommand(jobs, job.id)));
 		const done = readBackgroundCommand(jobs, job.id);
 		expect(done.status).toBe(kind === "cancel" ? "cancelled" : "timed_out");
 		expect(backgroundCommandOutputTail(done)).toContain("before stop");
 		const pids = readFileSync(childPids, "utf8").trim().split("\n").map(Number);
-		if (existsSync(ready)) expect(pids).toHaveLength(children + 2);
-		pids.push(job.pid!);
+		const readyExists = existsSync(ready);
+		expect(pids.length).toBeGreaterThanOrEqual(readyExists ? children + 2 : 1);
+		expect(pids.length).toBeLessThanOrEqual(children + 2);
+		if (job.pid === undefined) {
+			throw new Error("Expected worker pid");
+		}
+		pids.push(job.pid);
 		await until(() =>
 			pids.every((pid) => {
 				try {
 					process.kill(pid, 0);
 					return false;
 				} catch (error) {
-					if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+					if (!(error instanceof Error) || !("code" in error) || error.code !== "ESRCH") {
+						throw error;
+					}
 					return true;
 				}
 			}),
@@ -149,8 +163,9 @@ describe("detached background commands", { timeout: 120_000 }, () => {
 		expect(backgroundCommandOutputTail(done)).not.toContain("should not run");
 	});
 	it("rejects invalid timeouts without launching", async () => {
-		for (const timeout of [0, -1, Number.POSITIVE_INFINITY, 2_147_484])
+		for (const timeout of [0, -1, Number.POSITIVE_INFINITY, 2_147_484]) {
 			await expect(start("sleep 600", { timeout })).rejects.toThrow("Invalid timeout");
+		}
 		expect(listBackgroundCommands(jobs)).toEqual([]);
 	});
 	// PIF-360: a real diagnostic may even be identical to the worker's reason.
@@ -293,19 +308,22 @@ syncBuiltinESMExports();`,
 		expect(listBackgroundCommands(jobs)).toHaveLength(1);
 		expect(readFileSync(join(root, "count"), "utf8")).toBe("once\n");
 		expect(backgroundCommandOutputTail(readBackgroundCommand(jobs, id))).toBe("survived\n");
+		if (job.pid === undefined) {
+			throw new Error("Expected worker pid");
+		}
+		const workerPid = job.pid;
 		await until(() => {
 			try {
-				process.kill(job.pid!, 0);
+				process.kill(workerPid, 0);
 				return false;
 			} catch {
 				return true;
 			}
 		});
 		rmSync(join(backgroundCommandControlDirectory(join(jobs, id)), "state.json"));
-		expect(readBackgroundCommand(jobs, id)).toMatchObject({
-			status: "unknown",
-			error: expect.stringContaining("not restarted"),
-		});
+		const afterMissingState = readBackgroundCommand(jobs, id);
+		expect(afterMissingState.status).toBe("unknown");
+		expect(afterMissingState.error).toContain("not restarted");
 		expect(readFileSync(join(root, "count"), "utf8")).toBe("once\n");
 	});
 
@@ -336,7 +354,7 @@ syncBuiltinESMExports();`,
 		const statePath = join(control, "state.json");
 		writeFileSync(statePath, JSON.stringify({ pid: workerPid, status: "running" }));
 
-		const killSpy = vi.spyOn(process, "kill").mockImplementation(((pid: number, signal?: string | number) => {
+		const killSpy = vi.spyOn(process, "kill").mockImplementation((pid: number, signal?: string | number) => {
 			if (pid === workerPid && signal === 0) {
 				// Simulate the worker writing final state and exiting between initial read and liveness probe.
 				writeFileSync(
@@ -353,7 +371,7 @@ syncBuiltinESMExports();`,
 				throw err;
 			}
 			return true;
-		}) as typeof process.kill);
+		});
 		try {
 			expect(readBackgroundCommand(root, id)).toMatchObject({
 				id,
@@ -366,20 +384,19 @@ syncBuiltinESMExports();`,
 
 		// A worker that truly died without writing a terminal state still resolves to "unknown".
 		writeFileSync(statePath, JSON.stringify({ pid: workerPid, status: "running" }));
-		const deadKillSpy = vi.spyOn(process, "kill").mockImplementation(((pid: number, signal?: string | number) => {
+		const deadKillSpy = vi.spyOn(process, "kill").mockImplementation((pid: number, signal?: string | number) => {
 			if (pid === workerPid && signal === 0) {
 				const err = new Error("No such process") as NodeJS.ErrnoException;
 				err.code = "ESRCH";
 				throw err;
 			}
 			return true;
-		}) as typeof process.kill);
+		});
 		try {
-			expect(readBackgroundCommand(root, id)).toMatchObject({
-				id,
-				status: "unknown",
-				error: expect.stringContaining("exited"),
-			});
+			const afterDeadWorker = readBackgroundCommand(root, id);
+			expect(afterDeadWorker.id).toBe(id);
+			expect(afterDeadWorker.status).toBe("unknown");
+			expect(afterDeadWorker.error).toContain("exited");
 		} finally {
 			deadKillSpy.mockRestore();
 		}

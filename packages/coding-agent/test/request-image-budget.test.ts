@@ -12,7 +12,9 @@ import {
 	type DocumentAttachment,
 	type FetchFunction,
 	type ImageContent,
+	type InputContent,
 	type JsonObject,
+	type Message,
 	type Model,
 	normalizeContext,
 	type Tool,
@@ -25,7 +27,7 @@ import {
 	stream as interactionsStream,
 	streamSimple as interactionsStreamSimple,
 } from "@earendil-works/pi-ai/api/google-interactions";
-import { getModel } from "@earendil-works/pi-ai/compat";
+import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
 import { getImageDimensions } from "@earendil-works/pi-tui";
 import { afterEach, describe, expect, it } from "vitest";
 import { AuthStorage } from "../src/core/auth-storage.ts";
@@ -46,12 +48,16 @@ function makeNoisyPngBase64(width: number, height: number, seed: number): string
 	const crcTable = new Uint32Array(256);
 	for (let n = 0; n < 256; n++) {
 		let c = n;
-		for (let k = 0; k < 8; k++) c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+		for (let k = 0; k < 8; k++) {
+			c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+		}
 		crcTable[n] = c >>> 0;
 	}
 	const crc32 = (buf: Uint8Array): number => {
 		let c = 0xffffffff;
-		for (let i = 0; i < buf.length; i++) c = crcTable[(c ^ buf[i]!) & 0xff]! ^ (c >>> 8);
+		for (let i = 0; i < buf.length; i++) {
+			c = crcTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+		}
 		return (c ^ 0xffffffff) >>> 0;
 	};
 	const chunk = (type: string, data: Uint8Array): Buffer => {
@@ -121,6 +127,59 @@ function makeModel(overrides: Partial<Model<Api>> = {}): Model<Api> {
 
 function imagePart(data: string, mimeType = "image/png"): ImageContent {
 	return { type: "image", data, mimeType };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isUnknownArray(value: unknown): value is unknown[] {
+	return Array.isArray(value);
+}
+
+function parseJsonObject(text: string): Record<string, unknown> {
+	const parsed: unknown = JSON.parse(text);
+	if (!isRecord(parsed)) {
+		throw new Error("Expected JSON object");
+	}
+	return parsed;
+}
+
+function requireToolResult(message: Message | undefined): ToolResultMessage {
+	if (message?.role !== "toolResult") {
+		throw new Error("Expected toolResult message");
+	}
+	return message;
+}
+
+function requireUserMessage(message: Message | undefined): UserMessage {
+	if (message?.role !== "user") {
+		throw new Error("Expected user message");
+	}
+	return message;
+}
+
+function requireImage(part: InputContent | undefined): ImageContent {
+	if (part?.type !== "image") {
+		throw new Error("Expected image content part");
+	}
+	return part;
+}
+
+function requireSharp() {
+	const sharp = loadSharp();
+	if (!sharp) {
+		throw new Error("Expected sharp to be available");
+	}
+	return sharp;
+}
+
+async function requireLosslessWebp(pngBytes: Buffer): Promise<Uint8Array> {
+	const encoded = await encodeLosslessWebp(pngBytes);
+	if (!encoded) {
+		throw new Error("Expected lossless WebP encoding");
+	}
+	return encoded;
 }
 
 function toolResultWithImage(id: string, data: string, details?: JsonObject): ToolResultMessage {
@@ -327,10 +386,18 @@ describe("fitContextImagesToRequestLimit", () => {
 		const unsupported = { ...wav, mimeType, data: Buffer.alloc(1500).toString("base64") };
 		const context = normalizeContext({ messages: [{ role: "user", timestamp: 1, content: [wav, unsupported] }] });
 		const fitted = await fitContextImagesToRequestLimit(model, context);
-		expect(fitted.messages[0].content).toEqual([
-			wav,
-			{ type: "text", text: expect.stringContaining("audio omitted") },
-		]);
+		const fittedContent = fitted.messages[0].content;
+		if (!Array.isArray(fittedContent)) {
+			throw new Error("Expected array content");
+		}
+		expect(fittedContent).toHaveLength(2);
+		expect(fittedContent[0]).toEqual(wav);
+		expect(Object.keys(fittedContent[1]).toSorted()).toEqual(["text", "type"]);
+		expect(fittedContent[1].type).toBe("text");
+		if (fittedContent[1].type !== "text") {
+			throw new Error("Expected text omission block");
+		}
+		expect(fittedContent[1].text).toContain("audio omitted");
 		expect(context.messages[0].content).toEqual([wav, unsupported]);
 	});
 
@@ -346,10 +413,18 @@ describe("fitContextImagesToRequestLimit", () => {
 			messages: [{ ...toolResultWithImage("clip", img1), content: [image, flac] }],
 		});
 		const fitted = await fitContextImagesToRequestLimit(model, context);
-		expect(fitted.messages[0].content).toEqual([
-			image,
-			{ type: "text", text: expect.stringContaining("audio omitted") },
-		]);
+		const fittedContent = fitted.messages[0].content;
+		if (!Array.isArray(fittedContent)) {
+			throw new Error("Expected array content");
+		}
+		expect(fittedContent).toHaveLength(2);
+		expect(fittedContent[0]).toEqual(image);
+		expect(Object.keys(fittedContent[1]).toSorted()).toEqual(["text", "type"]);
+		expect(fittedContent[1].type).toBe("text");
+		if (fittedContent[1].type !== "text") {
+			throw new Error("Expected text omission block");
+		}
+		expect(fittedContent[1].text).toContain("audio omitted");
 		expect(await fitContextImagesToRequestLimit(makeModel({ input: ["text", "image", "audio"] }), context)).toBe(
 			context,
 		);
@@ -363,10 +438,18 @@ describe("fitContextImagesToRequestLimit", () => {
 		const model = makeModel({ api: "openai-responses", input: ["text", "audio"], inputLimits: { maxRequestBytes } });
 		const context = normalizeContext({ messages: [{ ...message, timestamp: 1 }] });
 		const fitted = await fitContextImagesToRequestLimit(model, context);
-		expect(fitted.messages[0].content).toEqual([
-			{ type: "text", text: "[Audio omitted: exceeds model request size limit.]" },
-			{ type: "text", text: expect.stringContaining("audio omitted") },
-		]);
+		const fittedContent = fitted.messages[0].content;
+		if (!Array.isArray(fittedContent)) {
+			throw new Error("Expected array content");
+		}
+		expect(fittedContent).toHaveLength(2);
+		expect(fittedContent[0]).toEqual({ type: "text", text: "[Audio omitted: exceeds model request size limit.]" });
+		expect(Object.keys(fittedContent[1]).toSorted()).toEqual(["text", "type"]);
+		expect(fittedContent[1].type).toBe("text");
+		if (fittedContent[1].type !== "text") {
+			throw new Error("Expected text omission block");
+		}
+		expect(fittedContent[1].text).toContain("audio omitted");
 	});
 
 	it("projects unsupported audio before sizing images and preserves the original for a model switch", async () => {
@@ -385,7 +468,7 @@ describe("fitContextImagesToRequestLimit", () => {
 	});
 
 	it("measures video files as inline data and prepared references only at their serialized size", async () => {
-		const file = {
+		const videoFile = {
 			type: "video",
 			mimeType: "video/mp4",
 			source: { kind: "file", path: "/private/clip.mp4", size: 3001, mtimeMs: 123 },
@@ -393,14 +476,18 @@ describe("fitContextImagesToRequestLimit", () => {
 		} satisfies VideoContent;
 		const inline: VideoContent = {
 			type: "video",
-			mimeType: file.mimeType,
-			data: Buffer.alloc(file.source.size).toString("base64"),
-			options: file.options,
+			mimeType: videoFile.mimeType,
+			data: Buffer.alloc(videoFile.source.size).toString("base64"),
+			options: videoFile.options,
 		};
-		const uri: VideoContent = { type: "video", mimeType: file.mimeType, source: { kind: "uri", uri: "gs://b/v" } };
+		const uri: VideoContent = {
+			type: "video",
+			mimeType: videoFile.mimeType,
+			source: { kind: "uri", uri: "gs://b/v" },
+		};
 		const client: VideoContent = {
 			type: "video",
-			mimeType: file.mimeType,
+			mimeType: videoFile.mimeType,
 			source: { kind: "client", videoId: "id" },
 		};
 		const context = (video: VideoContent) =>
@@ -420,10 +507,10 @@ describe("fitContextImagesToRequestLimit", () => {
 				]),
 			),
 		);
-		expect(measureInlineRequestBytes(context(file).messages)).toBe(
+		expect(measureInlineRequestBytes(context(videoFile).messages)).toBe(
 			measureInlineRequestBytes(context(inline).messages),
 		);
-		expect(measureInlineRequestBytes(context(file).messages)).toBeGreaterThan(4000);
+		expect(measureInlineRequestBytes(context(videoFile).messages)).toBeGreaterThan(4000);
 		const model = makeModel({ input: ["text", "video"], inputLimits: { maxRequestBytes: 500 } });
 		expect(await fitContextImagesToRequestLimit(model, prepared)).toBe(prepared);
 		expect((await fitContextImagesToRequestLimit(model, context(inline))).messages[0].content).toEqual([
@@ -494,22 +581,25 @@ describe("fitContextImagesToRequestLimit", () => {
 		const fitted = await fitContextImagesToRequestLimit(model, context, cache);
 		expect(fitted).not.toBe(context);
 
-		const m0 = fitted.messages[0] as ToolResultMessage;
-		const m1 = fitted.messages[1] as ToolResultMessage;
-		const m2 = fitted.messages[2] as ToolResultMessage;
+		const m0 = requireToolResult(fitted.messages[0]);
+		const m1 = requireToolResult(fitted.messages[1]);
+		const m2 = requireToolResult(fitted.messages[2]);
 
 		const fittedImg0 = m0.content.find((p): p is ImageContent => p.type === "image");
 		const fittedImg1 = m1.content.find((p): p is ImageContent => p.type === "image");
 		const fittedImg2 = m2.content.find((p): p is ImageContent => p.type === "image");
 
 		expect(fittedImg0).toBeDefined();
-		expect(fittedImg0!.data.length).toBeLessThan(img1.length);
+		if (!fittedImg0) {
+			throw new Error("Expected fitted image 0");
+		}
+		expect(fittedImg0.data.length).toBeLessThan(img1.length);
 		expect(m0.content.some((p) => p.type === "text" && p.text.includes("original 320x200"))).toBe(true);
 		expect(fittedImg1?.data).toBe(img2);
 		expect(fittedImg2?.data).toBe(img3);
 
 		// Original saved history objects were never mutated.
-		expect((originalMessages[0]!.content[1] as ImageContent).data).toBe(img1);
+		expect(requireImage(originalMessages[0].content[1]).data).toBe(img1);
 
 		// Second call with the same cache produces byte-identical output (prompt-cache prefix stability).
 		const fittedAgain = await fitContextImagesToRequestLimit(model, context, cache);
@@ -534,23 +624,22 @@ describe("fitContextImagesToRequestLimit", () => {
 			],
 		});
 		const fitted1 = await fitContextImagesToRequestLimit(model, turn1, cache);
-		const m0Turn1 = fitted1.messages[0] as ToolResultMessage;
+		const m0Turn1 = requireToolResult(fitted1.messages[0]);
 		const out0Turn1 = m0Turn1.content.find((p): p is ImageContent => p.type === "image");
 		expect(out0Turn1?.mimeType).toBe("image/jpeg");
-		expect(out0Turn1!.data.length).toBeLessThan(img1.length);
+		if (!out0Turn1) {
+			throw new Error("Expected fitted image in turn 1");
+		}
+		expect(out0Turn1.data.length).toBeLessThan(img1.length);
 		expect(m0Turn1.content.some((p) => p.type === "text" && p.text.includes("Multiply x coordinates"))).toBe(false);
-		expect((fitted1.messages[2] as ToolResultMessage).content.find((p) => p.type === "image")).toEqual(
-			imagePart(img3),
-		);
+		expect(requireToolResult(fitted1.messages[2]).content.find((p) => p.type === "image")).toEqual(imagePart(img3));
 
 		const turn2 = normalizeContext({
 			messages: [...turn1.messages, toolResultWithImage("call_4", img4)],
 		});
 		const fitted2 = await fitContextImagesToRequestLimit(model, turn2, cache);
 		expect(fitted2.messages[0]).toEqual(fitted1.messages[0]);
-		expect((fitted2.messages[3] as ToolResultMessage).content.find((p) => p.type === "image")).toEqual(
-			imagePart(img4),
-		);
+		expect(requireToolResult(fitted2.messages[3]).content.find((p) => p.type === "image")).toEqual(imagePart(img4));
 	});
 
 	it("enforces maxPerMessage and maxPerRequest by omitting oldest images while keeping newest", async () => {
@@ -571,18 +660,23 @@ describe("fitContextImagesToRequestLimit", () => {
 
 		const fitted = await fitContextImagesToRequestLimit(model, context);
 
-		const fittedUser = fitted.messages[2] as UserMessage;
-		const userParts = fittedUser.content as Array<{ type: string; data?: string; text?: string }>;
-		expect(userParts[0]).toEqual({ type: "text", text: "[Image omitted: exceeds model per-message image limit.]" });
-		expect(userParts[1]?.data).toBe(img2);
-		expect(userParts[2]?.data).toBe(img3);
+		const fittedUser = requireUserMessage(fitted.messages[2]);
+		if (typeof fittedUser.content === "string") {
+			throw new Error("Expected array user content");
+		}
+		expect(fittedUser.content[0]).toEqual({
+			type: "text",
+			text: "[Image omitted: exceeds model per-message image limit.]",
+		});
+		expect(requireImage(fittedUser.content[1]).data).toBe(img2);
+		expect(requireImage(fittedUser.content[2]).data).toBe(img3);
 
-		const fittedOld = fitted.messages[0] as ToolResultMessage;
+		const fittedOld = requireToolResult(fitted.messages[0]);
 		expect(fittedOld.content[1]).toEqual({
 			type: "text",
 			text: "[Image omitted: exceeds model per-request image limit.]",
 		});
-		expect((fitted.messages[1] as ToolResultMessage).content[1]).toEqual(imagePart(img2));
+		expect(requireToolResult(fitted.messages[1]).content[1]).toEqual(imagePart(img2));
 	});
 
 	it.each([1, 2])("preserves a newer image over budget with %i audio attachments", async (count) => {
@@ -642,8 +736,8 @@ describe("fitContextImagesToRequestLimit", () => {
 		});
 
 		const fitted = await fitContextImagesToRequestLimit(model, context);
-		const m0 = fitted.messages[0] as ToolResultMessage;
-		const m1 = fitted.messages[1] as ToolResultMessage;
+		const m0 = requireToolResult(fitted.messages[0]);
+		const m1 = requireToolResult(fitted.messages[1]);
 		expect(m0.content[1]).toEqual({ type: "text", text: "[Image omitted: exceeds model request size limit.]" });
 		expect(m1.content[1]).toEqual({ type: "text", text: "[Image omitted: exceeds model request size limit.]" });
 	});
@@ -680,14 +774,17 @@ describe("fitContextImagesToRequestLimit", () => {
 		});
 
 		const fitted1 = await fitContextImagesToRequestLimit(model, turn1, cache);
-		const parts0 = (fitted1.messages[0] as ToolResultMessage).content;
-		const parts1 = (fitted1.messages[1] as ToolResultMessage).content;
+		const parts0 = requireToolResult(fitted1.messages[0]).content;
+		const parts1 = requireToolResult(fitted1.messages[1]).content;
 		const out0 = parts0.find((p): p is ImageContent => p.type === "image");
 		const out1 = parts1.find((p): p is ImageContent => p.type === "image");
 
 		expect(out0).toBeDefined();
 		expect(out1).toBeDefined();
-		expect(out0!.data.length).toBeLessThan(75 * 1024);
+		if (!out0) {
+			throw new Error("Expected fitted image 0");
+		}
+		expect(out0.data.length).toBeLessThan(75 * 1024);
 		expect(Buffer.byteLength(JSON.stringify(fitted1.messages), "utf8")).toBeLessThanOrEqual(205 * 1024);
 
 		// Appending a 3rd image enters Phase 4 again; message 0 must reuse the exact same halving-tier encoding.
@@ -758,6 +855,9 @@ describe("fitContextImagesToRequestLimit", () => {
 
 		const runtimeModel = runtime.getModel("budget-test", "budget-test-model");
 		expect(runtimeModel).toBeDefined();
+		if (!runtimeModel) {
+			throw new Error("Expected budget-test model");
+		}
 
 		const context = {
 			messages: [
@@ -767,29 +867,32 @@ describe("fitContextImagesToRequestLimit", () => {
 			],
 		};
 
-		const simpleResult = await runtime.completeSimple(runtimeModel!, context);
+		const simpleResult = await runtime.completeSimple(runtimeModel, context);
 		expect(simpleResult.stopReason).toBe("stop");
 
-		const streamResult = await runtime.complete(runtimeModel!, context);
+		const streamResult = await runtime.complete(runtimeModel, context);
 		expect(streamResult.stopReason).toBe("stop");
 
 		expect(receivedContexts).toHaveLength(2);
-		expect(receivedContexts[0]!.messages).toEqual(receivedContexts[1]!.messages);
+		expect(receivedContexts[0].messages).toEqual(receivedContexts[1].messages);
 
-		const sent0 = (receivedContexts[0]!.messages[0] as ToolResultMessage).content.find(
+		const sent0 = requireToolResult(receivedContexts[0].messages[0]).content.find(
 			(p): p is ImageContent => p.type === "image",
 		);
-		const sent2 = (receivedContexts[0]!.messages[2] as ToolResultMessage).content.find(
+		const sent2 = requireToolResult(receivedContexts[0].messages[2]).content.find(
 			(p): p is ImageContent => p.type === "image",
 		);
-		expect(sent0!.data.length).toBeLessThan(img1.length);
-		expect(sent2!.data).toBe(img3);
+		if (!sent0 || !sent2) {
+			throw new Error("Expected sent images");
+		}
+		expect(sent0.data.length).toBeLessThan(img1.length);
+		expect(sent2.data).toBe(img3);
 	});
 
 	it("projects image/webp losslessly to image/png when supportsWebp is false without mutating history", async () => {
-		const sharp = loadSharp()!;
+		const sharp = requireSharp();
 		const pngBytes = Buffer.from(makeNoisyPngBase64(120, 80, 7), "base64");
-		const webpBytes = (await encodeLosslessWebp(pngBytes))!;
+		const webpBytes = await requireLosslessWebp(pngBytes);
 		const webpBase64 = Buffer.from(webpBytes).toString("base64");
 
 		const llamaModel = makeModel({
@@ -813,9 +916,11 @@ describe("fitContextImagesToRequestLimit", () => {
 			cache,
 		);
 
-		const projected = (fitted.messages[0] as ToolResultMessage).content[0];
-		expect(projected?.type).toBe("image");
-		if (projected?.type !== "image") return;
+		const projected = requireToolResult(fitted.messages[0]).content[0];
+		expect(projected.type).toBe("image");
+		if (projected.type !== "image") {
+			return;
+		}
 		expect(projected.mimeType).toBe("image/png");
 
 		const [origPixels, projPixels] = await Promise.all([
@@ -824,11 +929,11 @@ describe("fitContextImagesToRequestLimit", () => {
 		]);
 		expect(projPixels.equals(origPixels)).toBe(true);
 		// Saved history stays WebP untouched.
-		expect((originalMsg.content[0] as ImageContent).mimeType).toBe("image/webp");
+		expect(requireImage(originalMsg.content[0]).mimeType).toBe("image/webp");
 	});
 
 	it("tries lossless WebP before lossy resize when a legacy PNG exceeds maxBase64Bytes", async () => {
-		const sharp = loadSharp()!;
+		const sharp = requireSharp();
 		// Flat UI-like PNG compresses strongly with lossless WebP.
 		const width = 256;
 		const height = 256;
@@ -845,7 +950,7 @@ describe("fitContextImagesToRequestLimit", () => {
 		const pngBytes = await sharp(rgba, { raw: { width, height, channels: 4 } })
 			.png({ compressionLevel: 1 })
 			.toBuffer();
-		const webpBytes = (await encodeLosslessWebp(pngBytes))!;
+		const webpBytes = await requireLosslessWebp(pngBytes);
 		const pngBase64 = pngBytes.toString("base64");
 		const webpBase64 = Buffer.from(webpBytes).toString("base64");
 		expect(webpBase64.length).toBeLessThan(pngBase64.length);
@@ -859,12 +964,15 @@ describe("fitContextImagesToRequestLimit", () => {
 			normalizeContext({ messages: [toolResultWithImage("call_legacy", pngBase64)] }),
 		);
 
-		const out = (fitted.messages[0] as ToolResultMessage).content.find(
+		const out = requireToolResult(fitted.messages[0]).content.find(
 			(part): part is ImageContent => part.type === "image",
 		);
 		expect(out?.mimeType).toBe("image/webp");
-		expect(out!.data.length).toBeLessThanOrEqual(capBetween);
-		const outPixels = await sharp(Buffer.from(out!.data, "base64")).ensureAlpha().raw().toBuffer();
+		if (!out) {
+			throw new Error("Expected WebP image output");
+		}
+		expect(out.data.length).toBeLessThanOrEqual(capBetween);
+		const outPixels = await sharp(Buffer.from(out.data, "base64")).ensureAlpha().raw().toBuffer();
 		const origPixels = await sharp(pngBytes).ensureAlpha().raw().toBuffer();
 		expect(outPixels.equals(origPixels)).toBe(true);
 	});
@@ -897,28 +1005,34 @@ describe("fitContextImagesToRequestLimit", () => {
 			],
 		});
 		const fitted = await fitContextImagesToRequestLimit(model, threeImages);
-		const img0 = (fitted.messages[0] as ToolResultMessage).content.find(
+		const img0 = requireToolResult(fitted.messages[0]).content.find(
 			(part): part is ImageContent => part.type === "image",
-		)!;
+		);
+		if (!img0) {
+			throw new Error("Expected fitted image 0");
+		}
 		const dims0 = getImageDimensions(img0.data, img0.mimeType);
 		expect(dims0).not.toBeNull();
-		expect(dims0!.widthPx).toBeLessThanOrEqual(200);
-		expect(dims0!.heightPx).toBeLessThanOrEqual(200);
-		expect((fitted.messages[1] as ToolResultMessage).content[1]).toEqual(imagePart(smallPng));
-		expect((fitted.messages[2] as ToolResultMessage).content[1]).toEqual(imagePart(smallPng));
+		if (!dims0) {
+			throw new Error("Expected image dimensions");
+		}
+		expect(dims0.widthPx).toBeLessThanOrEqual(200);
+		expect(dims0.heightPx).toBeLessThanOrEqual(200);
+		expect(requireToolResult(fitted.messages[1]).content[1]).toEqual(imagePart(smallPng));
+		expect(requireToolResult(fitted.messages[2]).content[1]).toEqual(imagePart(smallPng));
 	});
 
 	it("sets real provider hard per-image limits in built-in catalogs without imposing 2000px caps on Gemini or OpenAI", () => {
-		const claude = getModel("anthropic", "claude-sonnet-5-5");
-		expect(claude?.inputLimits?.images).toMatchObject({
+		const claude = getBuiltinModel("anthropic", "claude-sonnet-5-5");
+		expect(claude.inputLimits?.images).toMatchObject({
 			maxBase64Bytes: 10 * 1024 * 1024,
 			maxDimension: 8000,
 			manyImagesThreshold: 20,
 			manyImagesMaxDimension: 3000,
 		});
 
-		const bedrock = getModel("amazon-bedrock", "global.anthropic.claude-sonnet-4-5-20250929-v1:0");
-		expect(bedrock?.inputLimits).toMatchObject({
+		const bedrock = getBuiltinModel("amazon-bedrock", "global.anthropic.claude-sonnet-4-5-20250929-v1:0");
+		expect(bedrock.inputLimits).toMatchObject({
 			maxRequestBytes: 20_000_000,
 			images: {
 				maxPerMessage: 20,
@@ -929,18 +1043,18 @@ describe("fitContextImagesToRequestLimit", () => {
 			},
 		});
 
-		const gemini = getModel("google", "gemini-4-neon");
-		expect(gemini?.inputLimits?.images?.maxDimension).toBeUndefined();
-		expect(gemini?.inputLimits?.images?.maxBase64Bytes).toBeUndefined();
+		const gemini = getBuiltinModel("google", "gemini-4-neon");
+		expect(gemini.inputLimits?.images?.maxDimension).toBeUndefined();
+		expect(gemini.inputLimits?.images?.maxBase64Bytes).toBeUndefined();
 
-		const openai = getModel("openai", "gpt-6-luna");
-		expect(openai?.inputLimits?.images?.maxDimension).toBeUndefined();
-		expect(openai?.inputLimits?.images?.maxBase64Bytes).toBeUndefined();
+		const openai = getBuiltinModel("openai", "gpt-6-luna");
+		expect(openai.inputLimits?.images?.maxDimension).toBeUndefined();
+		expect(openai.inputLimits?.images?.maxBase64Bytes).toBeUndefined();
 	});
 
 	it("projects WebP classifier inputs to PNG for TypeSafe System One asset mode and llama.cpp only", async () => {
 		const pngBytes = Buffer.from(makeNoisyPngBase64(64, 64, 15), "base64");
-		const webpBase64 = Buffer.from((await encodeLosslessWebp(pngBytes))!).toString("base64");
+		const webpBase64 = Buffer.from(await requireLosslessWebp(pngBytes)).toString("base64");
 		const context: ClassifierContext = {
 			state: { ok: true },
 			images: [{ type: "image", data: webpBase64, mimeType: "image/webp" }],
@@ -1002,7 +1116,9 @@ describe("fitClassifierImagesForModel", () => {
 		const crcTable = new Uint32Array(256);
 		for (let n = 0; n < 256; n++) {
 			let c = n;
-			for (let k = 0; k < 8; k++) c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+			for (let k = 0; k < 8; k++) {
+				c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+			}
 			crcTable[n] = c >>> 0;
 		}
 		const chunk = (type: string, data: Uint8Array): Buffer => {
@@ -1010,7 +1126,9 @@ describe("fitClassifierImagesForModel", () => {
 			len.writeUInt32BE(data.length, 0);
 			const payload = Buffer.concat([Buffer.from(type, "ascii"), data]);
 			let c = 0xffffffff;
-			for (let i = 0; i < payload.length; i++) c = crcTable[(c ^ payload[i]!) & 0xff]! ^ (c >>> 8);
+			for (let i = 0; i < payload.length; i++) {
+				c = crcTable[(c ^ payload[i]) & 0xff] ^ (c >>> 8);
+			}
 			const crc = Buffer.alloc(4);
 			crc.writeUInt32BE((c ^ 0xffffffff) >>> 0, 0);
 			return Buffer.concat([len, payload, crc]);
@@ -1085,8 +1203,12 @@ describe("fitClassifierImagesForModel", () => {
 		const cache = createRequestImageFitCache();
 		for (const pngOnlyModel of [jevExplicit, jevDefault, workersJev, llamaClassifier]) {
 			const fitted = await fitClassifierImagesForModel(pngOnlyModel, ctx, cache);
-			expect(fitted.images?.[0]?.mimeType).toBe("image/png");
-			expect(Buffer.from(fitted.images![0]!.data, "base64").subarray(0, 8)).toEqual(
+			const fittedImage = fitted.images?.[0];
+			expect(fittedImage?.mimeType).toBe("image/png");
+			if (!fittedImage) {
+				throw new Error("Expected fitted classifier image");
+			}
+			expect(Buffer.from(fittedImage.data, "base64").subarray(0, 8)).toEqual(
 				Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
 			);
 		}
@@ -1118,19 +1240,29 @@ describe("fitClassifierImagesForModel", () => {
 			],
 		});
 		const fittedChat = await fitContextImagesToRequestLimit(llamaChatModel, chatCtx, cache);
-		const sentImage = (fittedChat.messages[0] as UserMessage).content[1] as ImageContent;
+		const fittedUserMsg = requireUserMessage(fittedChat.messages[0]);
+		if (typeof fittedUserMsg.content === "string") {
+			throw new Error("Expected array content");
+		}
+		const sentImage = requireImage(fittedUserMsg.content[1]);
 		expect(sentImage.mimeType).toBe("image/png");
 		expect(Buffer.from(sentImage.data, "base64").subarray(0, 8)).toEqual(
 			Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
 		);
 		// Original context stays untouched as WebP.
-		expect(((chatCtx.messages[0] as UserMessage).content[1] as ImageContent).mimeType).toBe("image/webp");
+		const originalUserMsg = requireUserMessage(chatCtx.messages[0]);
+		if (typeof originalUserMsg.content === "string") {
+			throw new Error("Expected array content");
+		}
+		expect(requireImage(originalUserMsg.content[1]).mimeType).toBe("image/webp");
 	});
 
 	it("ModelRuntime.classify projects processImage WebP output back to PNG for System One assets-mode models", async () => {
 		const processed = await processImage(makeUiPngBuffer(200, 200), "image/png", { autoResizeImages: false });
 		expect(processed.ok).toBe(true);
-		if (!processed.ok) return;
+		if (!processed.ok) {
+			return;
+		}
 		expect(processed.mimeType).toBe("image/webp");
 
 		const runtime = await ModelRuntime.create({
@@ -1138,7 +1270,10 @@ describe("fitClassifierImagesForModel", () => {
 			modelsPath: null,
 			allowModelNetwork: false,
 		});
-		const jev = runtime.getModelOfType("classifier", "typesafe", "jev-latest")!;
+		const jev = runtime.getModelOfType("classifier", "typesafe", "jev-latest");
+		if (!jev) {
+			throw new Error("Expected typesafe jev-latest classifier");
+		}
 		const requests: Array<Record<string, unknown>> = [];
 		const result = await runtime.classify(
 			jev,
@@ -1149,15 +1284,28 @@ describe("fitClassifierImagesForModel", () => {
 			},
 			{
 				fetch: async (_input, init) => {
-					requests.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+					if (typeof init?.body !== "string") {
+						throw new Error("Expected string classify request body");
+					}
+					requests.push(parseJsonObject(init.body));
 					return Response.json({ answers: { q: { type: "noul", noul: 0.9 } } });
 				},
 			},
 		);
 		expect(result.stopReason).toBe("stop");
 		expect(requests).toHaveLength(1);
-		const assets = requests[0]!.assets as Record<string, { type: string; format: string; data_base64: string }>;
-		const firstAsset = Object.values(assets)[0]!;
+		const assets = requests[0].assets;
+		if (!isRecord(assets)) {
+			throw new Error("Expected assets object");
+		}
+		const firstAsset = Object.values(assets)[0];
+		if (
+			!isRecord(firstAsset) ||
+			typeof firstAsset.format !== "string" ||
+			typeof firstAsset.data_base64 !== "string"
+		) {
+			throw new Error("Expected asset record");
+		}
 		expect(firstAsset.format).toBe("png");
 		expect(Buffer.from(firstAsset.data_base64, "base64").subarray(0, 8)).toEqual(
 			Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
@@ -1194,15 +1342,11 @@ describe("Google Interactions delta image budgeting in ModelRuntime", () => {
 	}
 
 	function sseToolCall(id: string, callId = "call_1", name = "read", args: Record<string, unknown> = {}): Response {
-		return sseResponse(
-			[
-				{ event_type: "step.start", index: 0, step: { type: "function_call", id, name, arguments: args } },
-				{ event_type: "step.stop", index: 0 },
-				{ event_type: "interaction.completed", interaction: { id, status: "requires_action" } },
-			].map((ev, idx) =>
-				idx === 0 ? { ...ev, step: { type: "function_call", id: callId, name, arguments: args } } : ev,
-			),
-		);
+		return sseResponse([
+			{ event_type: "step.start", index: 0, step: { type: "function_call", id: callId, name, arguments: args } },
+			{ event_type: "step.stop", index: 0 },
+			{ event_type: "interaction.completed", interaction: { id, status: "requires_action" } },
+		]);
 	}
 
 	function sseText(id: string, text = "ok"): Response {
@@ -1247,16 +1391,134 @@ describe("Google Interactions delta image budgeting in ModelRuntime", () => {
 				},
 			}),
 		);
-		return { runtime, model: runtime.getModel("google-delta-test", "gemini-4-neon")! };
+		const registeredModel = runtime.getModel("google-delta-test", "gemini-4-neon");
+		if (!registeredModel) {
+			throw new Error("Expected google-delta-test model");
+		}
+		return { runtime, model: registeredModel };
+	}
+
+	function optionalString(record: Record<string, unknown>, key: string): string | undefined {
+		if (!(key in record) || record[key] === undefined) {
+			return undefined;
+		}
+		const value = record[key];
+		if (typeof value !== "string") {
+			throw new Error(`Expected optional string ${key}`);
+		}
+		return value;
+	}
+
+	function parseInteractionPart(item: unknown): { type: string; data?: string; text?: string; mime_type?: string } {
+		if (!isRecord(item) || typeof item.type !== "string") {
+			throw new Error("Expected interaction part object");
+		}
+		const part: { type: string; data?: string; text?: string; mime_type?: string } = { type: item.type };
+		const data = optionalString(item, "data");
+		const text = optionalString(item, "text");
+		const mimeType = optionalString(item, "mime_type");
+		if (data !== undefined) {
+			part.data = data;
+		}
+		if (text !== undefined) {
+			part.text = text;
+		}
+		if (mimeType !== undefined) {
+			part.mime_type = mimeType;
+		}
+		return part;
+	}
+
+	function parseInteractionParts(
+		raw: unknown,
+	): Array<{ type: string; data?: string; text?: string; mime_type?: string }> | undefined {
+		if (raw === undefined) {
+			return undefined;
+		}
+		if (!isUnknownArray(raw)) {
+			throw new Error("Expected interaction parts array");
+		}
+		return raw.map((item) => parseInteractionPart(item));
+	}
+
+	function parseInteractionsRequestBody(raw: unknown): InteractionsRequestBody {
+		if (!isRecord(raw) || typeof raw.model !== "string") {
+			throw new Error("Expected Interactions request body");
+		}
+		const body: InteractionsRequestBody = { model: raw.model };
+		if ("store" in raw && raw.store !== undefined) {
+			if (typeof raw.store !== "boolean") {
+				throw new Error("Expected boolean store");
+			}
+			body.store = raw.store;
+		}
+		const previousId = optionalString(raw, "previous_interaction_id");
+		if (previousId !== undefined) {
+			body.previous_interaction_id = previousId;
+		}
+		const sys = optionalString(raw, "system_instruction");
+		if (sys !== undefined) {
+			body.system_instruction = sys;
+		}
+		if ("input" in raw && raw.input !== undefined) {
+			if (!isUnknownArray(raw.input)) {
+				throw new Error("Expected input array");
+			}
+			body.input = raw.input.map((step) => {
+				if (!isRecord(step) || typeof step.type !== "string") {
+					throw new Error("Expected input step object");
+				}
+				const parsed: NonNullable<InteractionsRequestBody["input"]>[number] = { type: step.type };
+				const callId = optionalString(step, "call_id");
+				const name = optionalString(step, "name");
+				const content = parseInteractionParts(step.content);
+				const result = parseInteractionParts(step.result);
+				if (callId !== undefined) {
+					parsed.call_id = callId;
+				}
+				if (name !== undefined) {
+					parsed.name = name;
+				}
+				if (content !== undefined) {
+					parsed.content = content;
+				}
+				if (result !== undefined) {
+					parsed.result = result;
+				}
+				return parsed;
+			});
+		}
+		return body;
+	}
+
+	type CapturedInteractionsRequest = {
+		rawText: string;
+		raw: Record<string, unknown>;
+		parsed: InteractionsRequestBody;
+	};
+
+	function findStepPart(
+		body: CapturedInteractionsRequest,
+		stepIndex: number,
+		field: "content" | "result",
+		partType: string,
+	) {
+		const step = body.parsed.input?.[stepIndex];
+		const parts = step?.[field];
+		return parts?.find((part) => part.type === partType);
 	}
 
 	function createStubFetch(...responses: Response[]) {
-		const bodies: InteractionsRequestBody[] = [];
+		const bodies: CapturedInteractionsRequest[] = [];
 		const fetch: FetchFunction = async (input, init) => {
 			const request = new Request(input, init);
-			bodies.push((await request.json()) as InteractionsRequestBody);
+			const rawText = await request.text();
+			const raw = parseJsonObject(rawText);
+			bodies.push({ rawText, raw, parsed: parseInteractionsRequestBody(raw) });
 			const next = responses.shift();
-			if (!next) throw new Error("Unexpected fetch call");
+			if (!next) {
+				throw new Error("Unexpected fetch call");
+			}
 			return next;
 		};
 		return { bodies, fetch };
@@ -1291,8 +1553,8 @@ describe("Google Interactions delta image budgeting in ModelRuntime", () => {
 		);
 		expect(turn1.errorMessage).toBeUndefined();
 		expect(turn1.stopReason).toBe("toolUse");
-		expect(bodies[0]!.previous_interaction_id).toBeUndefined();
-		expect(bodies[0]!.input?.[0]?.content?.[1]?.data).toBe(imgA);
+		expect(bodies[0].raw.previous_interaction_id).toBeUndefined();
+		expect(bodies[0].parsed.input?.[0]?.content?.[1]?.data).toBe(imgA);
 
 		// Turn 2: prefix imgA + delta imgB > maxRequestBytes, but delta imgB alone fits cleanly.
 		const tr1 = toolResultWithImage("call_1", imgB);
@@ -1302,9 +1564,9 @@ describe("Google Interactions delta image budgeting in ModelRuntime", () => {
 			opts,
 		);
 		expect(turn2.responseId).toBe("turn-2");
-		expect(bodies[1]!.previous_interaction_id).toBe("turn-1");
-		expect(bodies[1]!.input).toHaveLength(1);
-		expect(bodies[1]!.input?.[0]?.result?.[1]?.data).toBe(imgB);
+		expect(bodies[1].raw.previous_interaction_id).toBe("turn-1");
+		expect(bodies[1].parsed.input).toHaveLength(1);
+		expect(bodies[1].parsed.input?.[0]?.result?.[1]?.data).toBe(imgB);
 
 		// Turn 3: prefix (imgA + imgB) far exceeds maxRequestBytes, yet prefix stays untouched and Turn 3 chains off turn-2!
 		const tr2 = toolResultWithImage("call_2", imgC);
@@ -1314,9 +1576,9 @@ describe("Google Interactions delta image budgeting in ModelRuntime", () => {
 			opts,
 		);
 		expect(turn3.responseId).toBe("turn-3");
-		expect(bodies[2]!.previous_interaction_id).toBe("turn-2");
-		expect(bodies[2]!.input).toHaveLength(1);
-		expect(bodies[2]!.input?.[0]?.result?.[1]?.data).toBe(imgC);
+		expect(bodies[2].raw.previous_interaction_id).toBe("turn-2");
+		expect(bodies[2].parsed.input).toHaveLength(1);
+		expect(bodies[2].parsed.input?.[0]?.result?.[1]?.data).toBe(imgC);
 	});
 
 	it("still budgets delta images to maxRequestBytes while keeping prefix images and prefixHash untouched", async () => {
@@ -1355,11 +1617,11 @@ describe("Google Interactions delta image budgeting in ModelRuntime", () => {
 			opts,
 		);
 		expect(turn2.responseId).toBe("turn-2");
-		expect(bodies[1]!.previous_interaction_id).toBe("turn-1");
-		expect(bodies[1]!.input).toHaveLength(2);
-		expect(bodies[1]!.input?.[0]?.result?.find((p) => p.type === "image")?.data?.length).toBeLessThan(imgB.length);
-		expect(bodies[1]!.input?.[1]?.content?.find((p) => p.type === "image")?.data).toBe(imgC);
-		expect(Buffer.byteLength(JSON.stringify(bodies[1]), "utf8")).toBeLessThanOrEqual(maxRequestBytes);
+		expect(bodies[1].raw.previous_interaction_id).toBe("turn-1");
+		expect(bodies[1].parsed.input).toHaveLength(2);
+		expect(findStepPart(bodies[1], 0, "result", "image")?.data?.length).toBeLessThan(imgB.length);
+		expect(findStepPart(bodies[1], 1, "content", "image")?.data).toBe(imgC);
+		expect(Buffer.byteLength(bodies[1].rawText, "utf8")).toBeLessThanOrEqual(maxRequestBytes);
 
 		// Turn 3 text follow-up still chains off turn-2 even though Turn 2 resized imgB on the wire,
 		// because Turn 2 recorded its prefixHash against the canonical (unfitted) session transcript.
@@ -1370,8 +1632,8 @@ describe("Google Interactions delta image budgeting in ModelRuntime", () => {
 			opts,
 		);
 		expect(turn3.responseId).toBe("turn-3");
-		expect(bodies[2]!.previous_interaction_id).toBe("turn-2");
-		expect(bodies[2]!.input).toEqual([
+		expect(bodies[2].raw.previous_interaction_id).toBe("turn-2");
+		expect(bodies[2].raw.input).toEqual([
 			{ type: "user_input", content: [{ type: "text", text: "follow-up after fitted delta" }] },
 		]);
 	});
@@ -1399,10 +1661,13 @@ describe("Google Interactions delta image budgeting in ModelRuntime", () => {
 			opts,
 		);
 		expect(turn1.responseId).toBe("turn-1");
-		expect(bodies[0]!.previous_interaction_id).toBeUndefined();
+		expect(bodies[0].raw.previous_interaction_id).toBeUndefined();
 		// Turn 1 shrunk its first image on the wire while keeping saved u1 untouched.
-		expect(bodies[0]!.input?.[0]?.content?.[1]?.data?.length).toBeLessThan(imgA.length);
-		expect((u1.content[1] as ImageContent).data).toBe(imgA);
+		expect(bodies[0].parsed.input?.[0]?.content?.[1]?.data?.length).toBeLessThan(imgA.length);
+		if (typeof u1.content === "string") {
+			throw new Error("Expected array content");
+		}
+		expect(requireImage(u1.content[1]).data).toBe(imgA);
 
 		// Turn 2 (text): chains off turn-1 using the canonical prefixHash instead of falling back to full replay.
 		const u2: UserMessage = { role: "user", content: "what was on the left?", timestamp: 2 };
@@ -1412,8 +1677,8 @@ describe("Google Interactions delta image budgeting in ModelRuntime", () => {
 			opts,
 		);
 		expect(turn2.responseId).toBe("turn-2");
-		expect(bodies[1]!.previous_interaction_id).toBe("turn-1");
-		expect(bodies[1]!.input).toEqual([
+		expect(bodies[1].raw.previous_interaction_id).toBe("turn-1");
+		expect(bodies[1].raw.input).toEqual([
 			{ type: "user_input", content: [{ type: "text", text: "what was on the left?" }] },
 		]);
 
@@ -1425,8 +1690,8 @@ describe("Google Interactions delta image budgeting in ModelRuntime", () => {
 			opts,
 		);
 		expect(turn3.responseId).toBe("turn-3");
-		expect(bodies[2]!.previous_interaction_id).toBe("turn-2");
-		expect(bodies[2]!.input).toEqual([
+		expect(bodies[2].raw.previous_interaction_id).toBe("turn-2");
+		expect(bodies[2].raw.input).toEqual([
 			{ type: "user_input", content: [{ type: "text", text: "and on the right?" }] },
 		]);
 
@@ -1442,10 +1707,10 @@ describe("Google Interactions delta image budgeting in ModelRuntime", () => {
 			opts,
 		);
 		expect(turn4.responseId).toBe("turn-4-edited");
-		expect(bodies[3]!.previous_interaction_id).toBeUndefined();
-		expect(bodies[3]!.input).toHaveLength(3);
-		expect(bodies[3]!.input?.[0]?.content?.[1]?.data?.length).toBeLessThan(imgC.length);
-		expect(Buffer.byteLength(JSON.stringify(bodies[3]), "utf8")).toBeLessThanOrEqual(maxRequestBytes);
+		expect(bodies[3].raw.previous_interaction_id).toBeUndefined();
+		expect(bodies[3].parsed.input).toHaveLength(3);
+		expect(bodies[3].parsed.input?.[0]?.content?.[1]?.data?.length).toBeLessThan(imgC.length);
+		expect(Buffer.byteLength(bodies[3].rawText, "utf8")).toBeLessThanOrEqual(maxRequestBytes);
 	});
 
 	it("refits full history when previous_interaction_id is rejected (404), when tools/system change, or when onPayload forces full replay", async () => {
@@ -1457,8 +1722,16 @@ describe("Google Interactions delta image budgeting in ModelRuntime", () => {
 			timestamp: 1,
 		};
 
+		const expectFullReplayFitted = (body: CapturedInteractionsRequest) => {
+			expect(body.raw.previous_interaction_id).toBeUndefined();
+			expect(body.parsed.input).toHaveLength(3);
+			expect(findStepPart(body, 0, "content", "image")?.data?.length).toBeLessThan(imgA.length);
+			expect(findStepPart(body, 2, "result", "image")?.data).toBe(imgB);
+			expect(Buffer.byteLength(body.rawText, "utf8")).toBeLessThanOrEqual(maxRequestBytes);
+		};
+
 		// (1) 404 rejection on previous_interaction_id triggers full-history image refit.
-		{
+		const run404Scenario = async () => {
 			const { bodies, fetch } = createStubFetch(
 				sseToolCall("turn-1", "call_1", "read"),
 				Response.json({ error: { message: "Not found", code: "not_found" } }, { status: 404 }),
@@ -1478,15 +1751,8 @@ describe("Google Interactions delta image budgeting in ModelRuntime", () => {
 				opts,
 			);
 			expect(turn2.responseId).toBe("turn-2-replayed");
-			expect(bodies[1]!.previous_interaction_id).toBe("turn-1");
-			expect(bodies[2]!.previous_interaction_id).toBeUndefined();
-			expect(bodies[2]!.input).toHaveLength(3);
-			// Prefix imgA was refitted down while newest imgB stayed full-size, and total request fits maxRequestBytes.
-			expect(bodies[2]!.input?.[0]?.content?.find((p) => p.type === "image")?.data?.length).toBeLessThan(
-				imgA.length,
-			);
-			expect(bodies[2]!.input?.[2]?.result?.find((p) => p.type === "image")?.data).toBe(imgB);
-			expect(Buffer.byteLength(JSON.stringify(bodies[2]), "utf8")).toBeLessThanOrEqual(maxRequestBytes);
+			expect(bodies[1].raw.previous_interaction_id).toBe("turn-1");
+			expectFullReplayFitted(bodies[2]);
 
 			// Turn 3 chains off the full-replayed Turn 2 anchor even though Turn 2's full replay refitted imgA.
 			const u3: UserMessage = { role: "user", content: "continue after replay", timestamp: 4 };
@@ -1496,14 +1762,14 @@ describe("Google Interactions delta image budgeting in ModelRuntime", () => {
 				opts,
 			);
 			expect(turn3.responseId).toBe("turn-3-after-replay");
-			expect(bodies[3]!.previous_interaction_id).toBe("turn-2-replayed");
-			expect(bodies[3]!.input).toEqual([
+			expect(bodies[3].raw.previous_interaction_id).toBe("turn-2-replayed");
+			expect(bodies[3].raw.input).toEqual([
 				{ type: "user_input", content: [{ type: "text", text: "continue after replay" }] },
 			]);
-		}
+		};
 
 		// (2) System prompt / tool change invalidates prefixHash (delta === undefined), triggering full-history refit before sending.
-		{
+		const runSystemChangeScenario = async () => {
 			const { bodies, fetch } = createStubFetch(
 				sseToolCall("turn-1", "call_1", "read"),
 				sseText("turn-2-sys", "ok"),
@@ -1525,16 +1791,11 @@ describe("Google Interactions delta image budgeting in ModelRuntime", () => {
 			);
 			expect(turn2.responseId).toBe("turn-2-sys");
 			expect(bodies).toHaveLength(2);
-			expect(bodies[1]!.previous_interaction_id).toBeUndefined();
-			expect(bodies[1]!.input?.[0]?.content?.find((p) => p.type === "image")?.data?.length).toBeLessThan(
-				imgA.length,
-			);
-			expect(bodies[1]!.input?.[2]?.result?.find((p) => p.type === "image")?.data).toBe(imgB);
-			expect(Buffer.byteLength(JSON.stringify(bodies[1]), "utf8")).toBeLessThanOrEqual(maxRequestBytes);
-		}
+			expectFullReplayFitted(bodies[1]);
+		};
 
 		// (3) onPayload setting store: false forces unchained full request and refits full history.
-		{
+		const runStoreFalseScenario = async () => {
 			const { bodies, fetch } = createStubFetch(
 				sseToolCall("turn-1", "call_1", "read"),
 				sseText("turn-2-nostore", "ok"),
@@ -1550,19 +1811,22 @@ describe("Google Interactions delta image budgeting in ModelRuntime", () => {
 				{ systemPrompt: "sys", tools: [readTool], messages: [u1, turn1, toolResultWithImage("call_1", imgB)] },
 				{
 					...opts,
-					onPayload: (payload) => ({ ...(payload as Record<string, unknown>), store: false }),
+					onPayload: (payload) => {
+						if (!isRecord(payload)) {
+							throw new Error("Expected payload object");
+						}
+						return { ...payload, store: false };
+					},
 				},
 			);
 			expect(turn2.responseId).toBe("turn-2-nostore");
-			expect(bodies[1]!.previous_interaction_id).toBeUndefined();
-			expect(bodies[1]!.store).toBe(false);
-			expect(bodies[1]!.input).toHaveLength(3);
-			expect(bodies[1]!.input?.[0]?.content?.find((p) => p.type === "image")?.data?.length).toBeLessThan(
-				imgA.length,
-			);
-			expect(bodies[1]!.input?.[2]?.result?.find((p) => p.type === "image")?.data).toBe(imgB);
-			expect(Buffer.byteLength(JSON.stringify(bodies[1]), "utf8")).toBeLessThanOrEqual(maxRequestBytes);
-		}
+			expect(bodies[1].raw.store).toBe(false);
+			expectFullReplayFitted(bodies[1]);
+		};
+
+		await run404Scenario();
+		await runSystemChangeScenario();
+		await runStoreFalseScenario();
 	});
 
 	it("retains native video alongside fitted images on Interactions delta and 404 full replay", async () => {
@@ -1599,10 +1863,10 @@ describe("Google Interactions delta image budgeting in ModelRuntime", () => {
 		);
 		expect(turn2.responseId).toBe("turn-2");
 		// Prefix imgA stayed untouched; delta sent imgB + video + previous_interaction_id.
-		expect(bodies[1]!.previous_interaction_id).toBe("turn-1");
-		expect(bodies[1]!.input).toHaveLength(1);
-		expect(bodies[1]!.input?.[0]?.result?.find((p) => p.type === "image")?.data).toBe(imgB);
-		expect(bodies[1]!.input?.[0]?.result?.find((p) => p.type === "video")?.data).toBe(video.data);
+		expect(bodies[1].raw.previous_interaction_id).toBe("turn-1");
+		expect(bodies[1].parsed.input).toHaveLength(1);
+		expect(findStepPart(bodies[1], 0, "result", "image")?.data).toBe(imgB);
+		expect(findStepPart(bodies[1], 0, "result", "video")?.data).toBe(video.data);
 
 		// Turn 3 gets 404 on turn-2 -> full fallback refits imgA so full request + video fits, and re-attaches video!
 		const u3: UserMessage = { role: "user", content: "what did you see?", timestamp: 3 };
@@ -1612,16 +1876,16 @@ describe("Google Interactions delta image budgeting in ModelRuntime", () => {
 			opts,
 		);
 		expect(turn3.responseId).toBe("turn-3-replayed");
-		expect(bodies[2]!.previous_interaction_id).toBe("turn-2");
-		expect(bodies[2]!.input).toEqual([
+		expect(bodies[2].raw.previous_interaction_id).toBe("turn-2");
+		expect(bodies[2].raw.input).toEqual([
 			{ type: "user_input", content: [{ type: "text", text: "what did you see?" }] },
 		]);
-		expect(bodies[3]!.previous_interaction_id).toBeUndefined();
-		expect(bodies[3]!.input).toHaveLength(5);
-		expect(bodies[3]!.input?.[0]?.content?.find((p) => p.type === "image")?.data?.length).toBeLessThan(imgA.length);
-		expect(bodies[3]!.input?.[2]?.result?.find((p) => p.type === "image")?.data).toBe(imgB);
-		expect(bodies[3]!.input?.[2]?.result?.find((p) => p.type === "video")?.data).toBe(video.data);
-		expect(Buffer.byteLength(JSON.stringify(bodies[3]), "utf8")).toBeLessThanOrEqual(maxRequestBytes);
+		expect(bodies[3].raw.previous_interaction_id).toBeUndefined();
+		expect(bodies[3].parsed.input).toHaveLength(5);
+		expect(findStepPart(bodies[3], 0, "content", "image")?.data?.length).toBeLessThan(imgA.length);
+		expect(findStepPart(bodies[3], 2, "result", "image")?.data).toBe(imgB);
+		expect(findStepPart(bodies[3], 2, "result", "video")?.data).toBe(video.data);
+		expect(Buffer.byteLength(bodies[3].rawText, "utf8")).toBeLessThanOrEqual(maxRequestBytes);
 	});
 
 	it.each([
@@ -1658,10 +1922,10 @@ describe("Google Interactions delta image budgeting in ModelRuntime", () => {
 				: await runtime.complete(model, history, { fetch, maxRetries: 0, ...opts });
 
 		expect(turn2.responseId).toBe("turn-2");
-		expect(bodies[1]!.previous_interaction_id).toBeUndefined();
-		expect(bodies[1]!.input).toHaveLength(3);
-		expect(bodies[1]!.input?.[0]?.content?.find((p) => p.type === "image")?.data?.length).toBeLessThan(imgA.length);
-		expect(bodies[1]!.input?.[2]?.result?.find((p) => p.type === "image")?.data).toBe(imgB);
-		expect(Buffer.byteLength(JSON.stringify(bodies[1]), "utf8")).toBeLessThanOrEqual(maxRequestBytes);
+		expect(bodies[1].raw.previous_interaction_id).toBeUndefined();
+		expect(bodies[1].parsed.input).toHaveLength(3);
+		expect(findStepPart(bodies[1], 0, "content", "image")?.data?.length).toBeLessThan(imgA.length);
+		expect(findStepPart(bodies[1], 2, "result", "image")?.data).toBe(imgB);
+		expect(Buffer.byteLength(bodies[1].rawText, "utf8")).toBeLessThanOrEqual(maxRequestBytes);
 	});
 });

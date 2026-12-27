@@ -3,76 +3,109 @@ import { truncateTail } from "../../core/tools/truncate.ts";
 import { MAX_PENDING_ANSI_LENGTH, splitIncompleteAnsiSuffix, stripAnsi } from "../../utils/ansi.ts";
 import { type BackgroundCommandJob, backgroundCommandFinished } from "./jobs.ts";
 
+function skipUtf8Continuation(bytes: Buffer, start: number, end: number): number {
+	let index = start;
+	while (index < end && (bytes[index] & 0xc0) === 0x80) {
+		index++;
+	}
+	return index;
+}
+
+function trimIncompleteAnsi(
+	bytes: Buffer,
+	count: number,
+	initialCursor: number,
+): { cursor: number; beforePending: number } {
+	let cursor = initialCursor;
+	const scan = skipUtf8Continuation(bytes, 0, cursor);
+	const pending = splitIncompleteAnsiSuffix(bytes.subarray(scan, cursor).toString("utf8")).pending;
+	const pendingBytes = pending.length > 0 ? Buffer.byteLength(pending, "utf8") : 0;
+	if (pendingBytes === 0 || pendingBytes > cursor) {
+		return { cursor: skipUtf8Continuation(bytes, cursor, count), beforePending: cursor };
+	}
+	const leadStart = skipUtf8Continuation(bytes, cursor, count);
+	const lead = bytes.subarray(leadStart, Math.min(count, leadStart + MAX_PENDING_ANSI_LENGTH)).toString("utf8");
+	const beforePending = cursor - pendingBytes;
+	if (!stripAnsi(pending + lead).startsWith("\u001b")) {
+		cursor = beforePending;
+	}
+	return { cursor: skipUtf8Continuation(bytes, cursor, count), beforePending };
+}
+
+function hasVisibleLinePrefix(bytes: Buffer, prefixStart: number, cursor: number, beforePending: number): boolean {
+	if (cursor <= 0) {
+		return false;
+	}
+	const lookbehindSlice = bytes.subarray(0, beforePending);
+	const lastLineBreak = Math.max(lookbehindSlice.lastIndexOf(0x0a), lookbehindSlice.lastIndexOf(0x0d));
+	if (lastLineBreak !== -1) {
+		return stripAnsi(bytes.subarray(lastLineBreak + 1, beforePending).toString("utf8")).length > 0;
+	}
+	return prefixStart > 0 || stripAnsi(lookbehindSlice.toString("utf8")).length > 0;
+}
+
+function dropPartialFirstLine(stripped: string, maxBytes: number): string {
+	const newline = stripped.indexOf("\n");
+	if (newline === -1 || newline + 1 >= stripped.length) {
+		return stripped;
+	}
+	const after = stripped.slice(newline + 1);
+	const firstLineBytes = Buffer.byteLength(stripped.slice(0, newline + 1), "utf8");
+	const afterBytes = Buffer.byteLength(after, "utf8");
+	if (afterBytes >= maxBytes || (after.trimEnd().includes("\n") && afterBytes >= firstLineBytes)) {
+		return after;
+	}
+	return stripped;
+}
+
+function decodeTailWindow(fd: number, size: number, job: BackgroundCommandJob, maxBytes: number): string {
+	const window = Math.min(size, maxBytes);
+	const offset = size - window;
+	const lookbehind = Math.min(offset, MAX_PENDING_ANSI_LENGTH);
+	const bytes = Buffer.alloc(window + lookbehind);
+	const count = readSync(fd, bytes, 0, bytes.length, offset - lookbehind);
+	const initialCursor = Math.min(lookbehind, count);
+	const { cursor, beforePending } =
+		offset > 0
+			? trimIncompleteAnsi(bytes, count, initialCursor)
+			: { cursor: initialCursor, beforePending: initialCursor };
+	const decoded = stripAnsi(
+		new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes.subarray(cursor, count), {
+			stream: !backgroundCommandFinished(job),
+		}),
+	);
+	return hasVisibleLinePrefix(bytes, offset - lookbehind, cursor, beforePending)
+		? dropPartialFirstLine(decoded, maxBytes)
+		: decoded;
+}
+
+function isInvalidTailRequest(job: BackgroundCommandJob, maxLines: number, maxBytes: number): boolean {
+	return (job.status === "unknown" && !existsSync(job.logFile)) || maxBytes <= 0 || maxLines <= 0;
+}
+
 export function backgroundCommandOutputTail(
 	job: BackgroundCommandJob,
 	{ maxLines = 100, maxBytes = 16_384 } = {},
 ): string {
-	if (job.status === "unknown" && !existsSync(job.logFile)) return "";
+	if (isInvalidTailRequest(job, maxLines, maxBytes)) {
+		return "";
+	}
 	let fd: number | undefined;
 	try {
 		fd = openSync(job.logFile, "r");
 		const size = fstatSync(fd).size;
-		if (size === 0 || maxBytes <= 0 || maxLines <= 0) return "";
-		const window = Math.min(size, maxBytes);
-		const offset = size - window;
-		const lookbehind = Math.min(offset, MAX_PENDING_ANSI_LENGTH);
-		const bytes = Buffer.alloc(window + lookbehind);
-		const count = readSync(fd, bytes, 0, bytes.length, offset - lookbehind);
-		let cursor = Math.min(lookbehind, count);
-		let beforePending = cursor;
-		if (offset > 0) {
-			let scan = 0;
-			while (scan < cursor && (bytes[scan] & 0xc0) === 0x80) scan++;
-			const pending = splitIncompleteAnsiSuffix(bytes.subarray(scan, cursor).toString("utf8")).pending;
-			if (pending.length > 0) {
-				const pendingBytes = Buffer.byteLength(pending, "utf8");
-				if (pendingBytes <= cursor) {
-					let leadStart = cursor;
-					while (leadStart < count && (bytes[leadStart] & 0xc0) === 0x80) leadStart++;
-					const lead = bytes
-						.subarray(leadStart, Math.min(count, leadStart + MAX_PENDING_ANSI_LENGTH))
-						.toString("utf8");
-					if (!stripAnsi(pending + lead).startsWith("\u001b")) {
-						cursor -= pendingBytes;
-						beforePending = cursor;
-					} else {
-						beforePending = cursor - pendingBytes;
-					}
-				}
-			}
-			while (cursor < count && (bytes[cursor] & 0xc0) === 0x80) cursor++;
+		if (size === 0) {
+			return "";
 		}
-		let stripped = stripAnsi(
-			new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes.subarray(cursor, count), {
-				stream: !backgroundCommandFinished(job),
-			}),
-		);
-		const prefixStart = offset - lookbehind;
-		const lookbehindSlice = bytes.subarray(0, beforePending);
-		const lastLineBreak = Math.max(lookbehindSlice.lastIndexOf(0x0a), lookbehindSlice.lastIndexOf(0x0d));
-		const hasVisibleLinePrefix =
-			cursor > 0 &&
-			(lastLineBreak !== -1
-				? stripAnsi(bytes.subarray(lastLineBreak + 1, beforePending).toString("utf8")).length > 0
-				: prefixStart > 0 || stripAnsi(lookbehindSlice.toString("utf8")).length > 0);
-		if (hasVisibleLinePrefix) {
-			const newline = stripped.indexOf("\n");
-			if (newline !== -1 && newline + 1 < stripped.length) {
-				const after = stripped.slice(newline + 1);
-				const firstLineBytes = Buffer.byteLength(stripped.slice(0, newline + 1), "utf8");
-				const afterBytes = Buffer.byteLength(after, "utf8");
-				if (afterBytes >= maxBytes || (after.trimEnd().includes("\n") && afterBytes >= firstLineBytes)) {
-					stripped = after;
-				}
-			}
-		}
-		return truncateTail(stripped, { maxLines, maxBytes }).content;
+		return truncateTail(decodeTailWindow(fd, size, job, maxBytes), { maxLines, maxBytes }).content;
 	} catch (error) {
 		return truncateTail(
 			stripAnsi(`Output unavailable: ${String(error).slice(0, 512)}. Inspect logFile for this job.`),
 			{ maxLines, maxBytes },
 		).content;
 	} finally {
-		if (fd !== undefined) closeSync(fd);
+		if (fd !== undefined) {
+			closeSync(fd);
+		}
 	}
 }

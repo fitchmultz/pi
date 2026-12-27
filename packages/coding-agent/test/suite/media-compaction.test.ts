@@ -75,7 +75,7 @@ describe("media compaction", () => {
 		const entries: SessionEntry[] = Array.from({ length: 20 }, (_, i) => ({
 			type: "message",
 			id: `msg-${i}`,
-			parentId: i ? `msg-${i - 1}` : null,
+			parentId: i > 0 ? `msg-${i - 1}` : null,
 			timestamp: new Date(i).toISOString(),
 			message: { role: "user", content: `entry ${i}`, timestamp: i },
 		}));
@@ -133,7 +133,7 @@ describe("media compaction", () => {
 		manager.appendMessage({ role: "system", content: "instructions", timestamp: 1 });
 		manager.appendMessage({ role: "user", content: "read", timestamp: 2 });
 		const call = appendClips(manager);
-		const checkpoint = manager.appendCompaction("checkpoint", call, 116_480, undefined, true, undefined, {
+		const checkpointId = manager.appendCompaction("checkpoint", call, 116_480, undefined, true, undefined, {
 			provider: "openai",
 			api: "openai-responses",
 			model: "gpt-6.3-astra",
@@ -143,7 +143,7 @@ describe("media compaction", () => {
 		});
 		manager.appendMessage(reply(377_043));
 		const { entries } = manager.buildSessionProjection();
-		expect(entries.filter(({ sourceEntry }) => sourceEntry.id === checkpoint)).toHaveLength(2);
+		expect(entries.filter(({ sourceEntry }) => sourceEntry.id === checkpointId)).toHaveLength(2);
 		expect(computeEntryTokenWeights(entries).reduce((a, b) => a + b, 0)).toBe(377_044);
 	});
 
@@ -153,13 +153,19 @@ describe("media compaction", () => {
 			settings: { compaction: { ...settings, keepRecentTokens: 1 } },
 			extensionFactories: [
 				(pi) => {
-					pi.on("session_before_compact", ({ branchEntries, preparation }) => ({
-						compaction: {
-							summary: "unsafe",
-							firstKeptEntryId: branchEntries.at(-1)!.id,
-							tokensBefore: preparation.tokensBefore,
-						},
-					}));
+					pi.on("session_before_compact", ({ branchEntries, preparation }) => {
+						const lastEntry = branchEntries.at(-1);
+						if (!lastEntry) {
+							throw new Error("expected branch entry");
+						}
+						return {
+							compaction: {
+								summary: "unsafe",
+								firstKeptEntryId: lastEntry.id,
+								tokensBefore: preparation.tokensBefore,
+							},
+						};
+					});
 				},
 			],
 		});
@@ -171,10 +177,9 @@ describe("media compaction", () => {
 			]);
 			await harness.session.prompt("history");
 			await harness.session.prompt("inspect", { attachments: [clips[0]] });
-			expect(harness.eventsOfType("compaction_end").at(-1)).toMatchObject({
-				reason: "overflow",
-				errorMessage: expect.stringContaining("discard pending media"),
-			});
+			const lastCompactionEnd = harness.eventsOfType("compaction_end").at(-1);
+			expect(lastCompactionEnd?.reason).toBe("overflow");
+			expect(lastCompactionEnd?.errorMessage).toContain("discard pending media");
 			expect(harness.faux.state.callCount).toBe(2);
 			expect(JSON.stringify(harness.sessionManager.buildSessionProjection().messages)).toContain("video/mp4");
 		} finally {
@@ -292,17 +297,21 @@ describe("media compaction", () => {
 			try {
 				const clip: VideoContent = { ...clips[0], durationSec: 3600, options: { processing: "static" } };
 				const attachments = [clip];
-				if (kind === "mixed") attachments.push({ ...clip, options: { processing: "agentic" } });
+				if (kind === "mixed") {
+					attachments.push({ ...clip, options: { processing: "agentic" } });
+				}
 				harness.setResponses([fauxAssistantMessage("old answer")]);
 				await harness.session.prompt("old history");
 				await harness.session.prompt("inspect", { attachments });
 				expect(harness.faux.state.callCount).toBe(1);
 				expect(harness.eventsOfType("compaction_start")).toHaveLength(0);
-				expect(harness.session.messages.at(-1)).toMatchObject({
-					role: "assistant",
-					stopReason: "error",
-					errorMessage: expect.stringMatching(/shorter clip.*lower fps.*lower resolution/),
-				});
+				const lastMessage = harness.session.messages.at(-1);
+				expect(lastMessage?.role).toBe("assistant");
+				if (lastMessage?.role !== "assistant") {
+					throw new Error("expected assistant message");
+				}
+				expect(lastMessage.stopReason).toBe("error");
+				expect(lastMessage.errorMessage).toMatch(/shorter clip.*lower fps.*lower resolution/);
 				expect(JSON.stringify(harness.sessionManager.buildSessionProjection().messages)).toContain("video/mp4");
 			} finally {
 				harness.cleanup();
@@ -335,7 +344,11 @@ describe("media compaction", () => {
 		manager.appendMessage({ role: "user", content: "x".repeat(400_000), timestamp: 1 });
 		manager.appendMessage({ role: "user", content: "read", timestamp: 2 });
 		const call = appendClips(manager);
-		const result = manager.getBranch().find((e) => e.type === "message" && e.message.role === "toolResult")!;
+		const result = manager.getBranch().find((e) => e.type === "message" && e.message.role === "toolResult");
+		expect(result).toBeDefined();
+		if (!result) {
+			throw new Error("expected toolResult entry");
+		}
 		manager.appendContextEdit(omitted === "call" ? call : result.id, null);
 		const { entries } = manager.buildSessionProjection();
 		expect(
@@ -373,7 +386,11 @@ describe("media compaction", () => {
 		});
 		manager.appendContextEdit(call, null);
 		manager.appendMessage({ role: "user", content: "Continue.", timestamp: 4 });
-		const preparation = prepareCompaction(manager.getBranch(), { ...settings, keepRecentTokens: 1 })!;
+		const preparation = prepareCompaction(manager.getBranch(), { ...settings, keepRecentTokens: 1 });
+		expect(preparation).toBeDefined();
+		if (!preparation) {
+			throw new Error("expected compaction preparation");
+		}
 		manager.appendCompaction("checkpoint", preparation.firstKeptEntryId, preparation.tokensBefore);
 		expect(manager.buildSessionProjection().messages.filter((m) => m.role === "user")).toEqual([
 			{ role: "user", content: "Continue.", timestamp: 4 },
@@ -385,15 +402,21 @@ describe("media compaction", () => {
 		(boundary) => {
 			const manager = SessionManager.inMemory();
 			const id = manager.appendMessage(reply(100));
-			if (boundary === "edit") manager.appendContextEdit(id, { content: "edited" });
+			if (boundary === "edit") {
+				manager.appendContextEdit(id, { content: "edited" });
+			}
 			if (boundary === "compaction") {
 				manager.appendCompaction("checkpoint", id, 100);
 				manager.appendMessage(reply(80_000));
 			}
 			const media = manager.appendMessage({ role: "user", content: [clips[0]], timestamp: Date.now() });
 			const answer = reply(80_100);
-			if (boundary === "model") answer.model = "other";
-			if (boundary === "provider") answer.provider = "other";
+			if (boundary === "model") {
+				answer.model = "other";
+			}
+			if (boundary === "provider") {
+				answer.provider = "other";
+			}
 			manager.appendMessage(answer);
 			const { entries } = manager.buildSessionProjection();
 			expect(computeEntryTokenWeights(entries)[entries.findIndex((entry) => entry.sourceEntry.id === media)]).toBe(

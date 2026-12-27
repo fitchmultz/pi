@@ -5,23 +5,20 @@
  */
 
 import { replaceControlCharacters } from "@earendil-works/pi-tui/primitives";
-import { type TSchema, Type } from "typebox";
+import { Type } from "typebox";
 import { registerBaseToolWrapper } from "../../core/extensions/loader.ts";
-import type { ExtensionAPI, ExtensionContext, ExtensionFactory, ToolDefinition } from "../../core/extensions/types.ts";
+import type { ExtensionAPI, ExtensionContext, ExtensionFactory } from "../../core/extensions/types.ts";
 import { createLocalBashOperations } from "../../core/tools/index.ts";
 import { normalizePath } from "../../utils/paths.ts";
 import { assertAvailable, isRecord } from "./native-paths.ts";
 import { createSelection, RESOLVE_CWD, restoreFromEntry, SET_CWD, type Selection } from "./selection.ts";
-import { createToolBinder, type ToolBinder, type WrappedDetails } from "./tool-wrapper.ts";
+import { createToolBinder, type ToolBinder } from "./tool-wrapper.ts";
 
 // The bundled SDK and package root have separate copies of this module.
 const changeWorkingDirFactoryKey = Symbol.for("@earendil-works/pi-coding-agent.changeWorkingDirFactory");
 
-interface DirectoryRequest {
-	sessionManager: ExtensionContext["sessionManager"];
-	path?: unknown;
-	allowUnavailable?: boolean | undefined;
-	result?: { cwd: string; error?: string | undefined } | undefined;
+function isSessionManagerSource(value: unknown): value is ExtensionContext["sessionManager"] {
+	return isRecord(value) && typeof value.getBranch === "function";
 }
 
 function errorMessage(error: unknown): string {
@@ -52,36 +49,35 @@ function registerLifecycle(pi: ExtensionAPI, selection: Selection, binder: ToolB
 function registerChannels(pi: ExtensionAPI, selection: Selection): void {
 	for (const event of [RESOLVE_CWD, SET_CWD]) {
 		pi.events.on(event, (value) => {
-			if (!isRecord(value)) return;
+			if (!isRecord(value)) {
+				return;
+			}
 			const ctx = selection.context();
 			if (ctx === undefined) {
 				// SDK hosts can resolve a saved directory before they bind extensions and emit session_start.
 				if (
 					event === RESOLVE_CWD &&
 					typeof value.cwd === "string" &&
-					isRecord(value.sessionManager) &&
-					typeof value.sessionManager.getBranch === "function"
+					isSessionManagerSource(value.sessionManager)
 				) {
-					const request = value as unknown as DirectoryRequest;
-					value.result = { cwd: restoreFromEntry(request.sessionManager, value.cwd).directory ?? value.cwd };
+					value.result = { cwd: restoreFromEntry(value.sessionManager, value.cwd).directory ?? value.cwd };
 				}
 				return;
 			}
-			if (value.sessionManager !== ctx.sessionManager) return;
-			const request = value as unknown as DirectoryRequest;
-			if (event === RESOLVE_CWD && request.allowUnavailable === true) {
-				request.result = { cwd: selection.current(ctx) };
+			if (value.sessionManager !== ctx.sessionManager) {
 				return;
 			}
-			let outcome: { cwd: string; error?: string | undefined };
-			try {
-				const cwd = event === SET_CWD ? selection.change(request.path, ctx) : selection.current(ctx);
-				assertAvailable(cwd);
-				outcome = { cwd };
-			} catch (error) {
-				outcome = { cwd: selection.current(ctx), error: errorMessage(error) };
+			if (event === RESOLVE_CWD && value.allowUnavailable === true) {
+				value.result = { cwd: selection.current(ctx) };
+				return;
 			}
-			request.result = outcome;
+			try {
+				const cwd = event === SET_CWD ? selection.change(value.path, ctx) : selection.current(ctx);
+				assertAvailable(cwd);
+				value.result = { cwd };
+			} catch (error) {
+				value.result = { cwd: selection.current(ctx), error: errorMessage(error) };
+			}
 		});
 	}
 }
@@ -103,12 +99,12 @@ function registerAdmission(deps: {
 		selection.attach(ctx);
 		const cwd = selection.current(ctx);
 		if (cwd === ctx.cwd) {
-			return undefined;
+			return;
 		}
 		assertAvailable(cwd);
 		const rawShellPath = pi.getSettings().shellPath;
 		const operations = createLocalBashOperations(
-			rawShellPath ? { shellPath: normalizePath(rawShellPath) } : undefined,
+			rawShellPath !== undefined && rawShellPath !== "" ? { shellPath: normalizePath(rawShellPath) } : undefined,
 		);
 		return {
 			operations: {
@@ -124,7 +120,9 @@ function registerAdmission(deps: {
 			};
 		}
 		// An SDK host may dispatch namespaced calls with the same short names as local tools.
-		if ("namespace" in event && event.namespace !== undefined) return;
+		if ("namespace" in event && event.namespace !== undefined) {
+			return;
+		}
 		// Extensions can replace a builtin with registerTool even after the session starts.
 		if (
 			wrappedTools.has(event.toolName) &&
@@ -134,11 +132,13 @@ function registerAdmission(deps: {
 		} else {
 			selection.attach(ctx);
 		}
-		return undefined;
+		return;
 	});
 	pi.on("tool_execution_end", (event) => {
 		// Nested callers receive the rejection and can recover in their own script.
-		if (event.parentToolCallId !== undefined || ("namespace" in event && event.namespace !== undefined)) return;
+		if (event.parentToolCallId !== undefined || ("namespace" in event && event.namespace !== undefined)) {
+			return;
+		}
 		if (event.toolName === "change_dir" && event.isError) {
 			failed = true;
 		}
@@ -210,7 +210,7 @@ function changeWorkingDirExtension(pi: ExtensionAPI): void {
 
 	registerBaseToolWrapper(pi, (definition) => {
 		wrappedTools.add(definition.name);
-		return binder.wrap(definition as ToolDefinition<TSchema, WrappedDetails, unknown>) as ToolDefinition;
+		return binder.wrap(definition);
 	});
 
 	registerLifecycle(pi, selection, binder);

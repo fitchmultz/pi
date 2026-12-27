@@ -57,7 +57,9 @@ export function planStrictTools(tools: readonly Tool[], options: PlanStrictTools
 	const schemas = new Map<Tool, Tool["parameters"] | null>();
 	const getStrictSchema = (tool: Tool): Tool["parameters"] | undefined => {
 		const cached = schemas.get(tool);
-		if (cached !== undefined) return cached ?? undefined;
+		if (cached !== undefined) {
+			return cached ?? undefined;
+		}
 		if (options.disablePreferred && prefersJsonSchemaStrictSampling(tool)) {
 			schemas.set(tool, null);
 			return undefined;
@@ -70,11 +72,25 @@ export function planStrictTools(tools: readonly Tool[], options: PlanStrictTools
 	};
 
 	const budget = options.applyClaudeLimits === false ? undefined : { ...CLAUDE_STRICT_TOOL_LIMITS };
+	function takeStrictSchemaShare(schema: unknown): boolean {
+		if (!budget) {
+			return true;
+		}
+		const unionParameters = countUnionParameters(schema);
+		if (budget.tools === 0 || unionParameters > budget.unionParameters) {
+			return false;
+		}
+		budget.tools--;
+		budget.unionParameters -= unionParameters;
+		return true;
+	}
 	if (budget) {
 		for (const tool of tools) {
-			if (!requiresJsonSchemaStrictSampling(tool)) continue;
+			if (!requiresJsonSchemaStrictSampling(tool)) {
+				continue;
+			}
 			const schema = getStrictSchema(tool);
-			if (schema && !takeStrictSchemaShare(budget, schema)) {
+			if (schema && !takeStrictSchemaShare(schema)) {
 				throw new Error(
 					`Tool "${tool.name}" requires strict sampling, but the tools that require it exceed Claude's limits of ${CLAUDE_STRICT_TOOL_LIMITS.tools} strict tools and ${CLAUDE_STRICT_TOOL_LIMITS.unionParameters} union-typed parameters per request.`,
 				);
@@ -84,8 +100,10 @@ export function planStrictTools(tools: readonly Tool[], options: PlanStrictTools
 
 	const tryTake = (tool: Tool): Tool["parameters"] | undefined => {
 		const schema = getStrictSchema(tool);
-		if (!schema) return undefined;
-		if (budget && !requiresJsonSchemaStrictSampling(tool) && !takeStrictSchemaShare(budget, schema)) {
+		if (!schema) {
+			return undefined;
+		}
+		if (budget && !requiresJsonSchemaStrictSampling(tool) && !takeStrictSchemaShare(schema)) {
 			return undefined;
 		}
 		return schema;
@@ -95,7 +113,9 @@ export function planStrictTools(tools: readonly Tool[], options: PlanStrictTools
 	return {
 		admit: (tool) => {
 			const schema = tryTake(tool);
-			if (schema && prefersJsonSchemaStrictSampling(tool)) hasPreferredStrictTools = true;
+			if (schema && prefersJsonSchemaStrictSampling(tool)) {
+				hasPreferredStrictTools = true;
+			}
 			return schema;
 		},
 		consume: (tool) => {
@@ -107,30 +127,33 @@ export function planStrictTools(tools: readonly Tool[], options: PlanStrictTools
 	};
 }
 
-/** Takes one strict tool definition's share from the budget; returns false, taking nothing, when it does not fit. */
-function takeStrictSchemaShare(budget: StrictToolBudget, schema: unknown): boolean {
-	const unionParameters = countUnionParameters(schema);
-	if (budget.tools === 0 || unionParameters > budget.unionParameters) return false;
-	budget.tools--;
-	budget.unionParameters -= unionParameters;
-	return true;
+function isSchemaObject(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isUnionParameter(child: unknown): boolean {
+	return isSchemaObject(child) && (Array.isArray(child.anyOf) || Array.isArray(child.type));
 }
 
 /** Counts the parameters Claude counts as unions: properties and array items with an `anyOf` or a type array, at any depth. */
 function countUnionParameters(schema: unknown): number {
-	if (typeof schema !== "object" || schema === null) return 0;
-	const { properties, items, anyOf } = schema as {
-		properties?: Record<string, unknown>;
-		items?: unknown;
-		anyOf?: unknown[];
-	};
+	if (!isSchemaObject(schema)) {
+		return 0;
+	}
+	const children = isSchemaObject(schema.properties) ? Object.values(schema.properties) : [];
+	if (schema.items !== undefined) {
+		children.push(schema.items);
+	}
 	let count = 0;
-	for (const child of [...Object.values(properties ?? {}), ...(items === undefined ? [] : [items])]) {
-		const { anyOf: union, type } = (child ?? {}) as { anyOf?: unknown; type?: unknown };
-		if (Array.isArray(union) || Array.isArray(type)) count++;
+	for (const child of children) {
+		if (isUnionParameter(child)) {
+			count++;
+		}
 		count += countUnionParameters(child);
 	}
-	for (const variant of anyOf ?? []) count += countUnionParameters(variant);
+	for (const variant of Array.isArray(schema.anyOf) ? schema.anyOf : []) {
+		count += countUnionParameters(variant);
+	}
 	return count;
 }
 
@@ -152,16 +175,23 @@ const MAX_SESSIONS_OVER_STRICT_TOOL_LIMITS = 10_000;
 export function createStrictToolLimitSessionTracker(): StrictToolLimitSessionTracker {
 	const sessions = new Set<string>();
 	registerSessionResourceCleanup((sessionId) => {
-		if (sessionId) sessions.delete(sessionId);
-		else sessions.clear();
+		if (sessionId !== undefined && sessionId !== "") {
+			sessions.delete(sessionId);
+		} else {
+			sessions.clear();
+		}
 	});
 	return {
 		markExceeded: (sessionId) => {
-			if (sessionId === undefined) return;
+			if (sessionId === undefined) {
+				return;
+			}
 			sessions.add(sessionId);
 			if (sessions.size > MAX_SESSIONS_OVER_STRICT_TOOL_LIMITS) {
 				const oldest = sessions.values().next().value;
-				if (oldest !== undefined) sessions.delete(oldest);
+				if (oldest !== undefined) {
+					sessions.delete(oldest);
+				}
 			}
 		},
 		hasExceeded: (sessionId) => sessionId !== undefined && sessions.has(sessionId),

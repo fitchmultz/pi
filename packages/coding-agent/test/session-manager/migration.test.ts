@@ -1,3 +1,4 @@
+import type * as CryptoModule from "crypto";
 import { randomUUID } from "crypto";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -8,7 +9,7 @@ import {
 } from "../../src/core/session-manager.ts";
 
 vi.mock("crypto", async (load) => {
-	const crypto = await load<typeof import("crypto")>();
+	const crypto = await load<typeof CryptoModule>();
 	return { ...crypto, randomUUID: vi.fn(crypto.randomUUID) };
 });
 

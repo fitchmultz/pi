@@ -24,6 +24,12 @@ const incremental = (name) => ["--incremental", "--tsBuildInfoFile", join(CACHE,
 /** Each step: a name, its folder and its arguments to Node. */
 const STEPS = [
 	["biome", ROOT, ["scripts/biome-check.mjs", ...BIOME_SCOPE]],
+	["declarations", ROOT, ["scripts/check-declarations.mjs"]],
+	["shell and workflows", ROOT, ["scripts/check-shell-and-workflows.mjs"]],
+	["fork standards", ROOT, ["scripts/check-fork-standards.mjs"]],
+	["fork oxlint", ROOT, ["scripts/check-oxlint-fork.mjs"]],
+	// Build imported workspace declarations under their own project settings before checking the stricter scripts.
+	["tsc fork scripts", ROOT, [TSC, "--build", "scripts/tsconfig.json"]],
 	["model type comparisons", ROOT, ["scripts/check-model-type-comparison.mjs"]],
 	["pinned deps", ROOT, ["scripts/check-pinned-deps.mjs"]],
 	["runtime deps", ROOT, ["scripts/check-runtime-deps.mjs"]],

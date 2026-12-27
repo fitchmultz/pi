@@ -29,23 +29,35 @@ type Attachment =
 	| { kind: "inline"; videoId: string; data: string }
 	| { kind: "omit"; reason: string };
 
-function attachment({ source, data, options }: VideoContent): Attachment {
-	const { startSec, endSec, layers, resolution, processing, fps } = options ?? {};
-	if (
+function hasUnsupportedAstraOptions(options: VideoContent["options"]): boolean {
+	if (!options) {
+		return false;
+	}
+	const { startSec, endSec, layers, resolution, processing, fps } = options;
+	return (
 		startSec !== undefined ||
 		endSec !== undefined ||
-		layers ||
-		resolution ||
+		layers !== undefined ||
+		resolution !== undefined ||
 		processing === "static" ||
-		(processing && fps !== undefined)
-	) {
+		(processing !== undefined && fps !== undefined)
+	);
+}
+
+function attachment({ source, data, options }: VideoContent): Attachment {
+	const fps = options?.fps;
+	if (hasUnsupportedAstraOptions(options)) {
 		return { kind: "omit", reason: "Astra supports only fps or processing ('auto' or 'agentic'), one at a time" };
 	}
 	if (fps !== undefined && !(Number.isFinite(fps) && fps > 0)) {
 		return { kind: "omit", reason: "fps must be finite and positive" };
 	}
-	if (source?.kind === "file") return { kind: "file", videoId: clientVideoId(source, fps), file: source };
-	if (data === undefined) return { kind: "omit", reason: "attach a local file or inline video for Astra" };
+	if (source?.kind === "file") {
+		return { kind: "file", videoId: clientVideoId(source, fps), file: source };
+	}
+	if (data === undefined) {
+		return { kind: "omit", reason: "attach a local file or inline video for Astra" };
+	}
 	// The temporary path changes when a journal is reopened. Keep the ID stable across that boundary.
 	const digest = createHash("sha256")
 		.update(data)
@@ -60,7 +72,9 @@ function attached(messages: readonly AgentMessage[], videoId: string): boolean {
 			(message.role === "user" || message.role === "toolResult" || message.role === "custom") &&
 			typeof message.content !== "string" &&
 			message.content.some((part) => {
-				if (part.type !== "video") return false;
+				if (part.type !== "video") {
+					return false;
+				}
 				const clip = attachment(part);
 				return clip.kind !== "omit" && clip.videoId === videoId;
 			}),
@@ -78,35 +92,50 @@ export class ClientVideoRuntime {
 	private readonly reads = new ClientVideoReads();
 
 	prepare(_model: Model<Api>, context: TranscriptContext, signal?: AbortSignal): Promise<TranscriptContext> {
-		return prepareFileMedia(context, async (video) => {
-			if (video.type !== "video") return video;
+		return prepareFileMedia(context, (video) =>
+			video.type === "video" ? this.prepareVideoPart(video, signal) : video,
+		);
+	}
+
+	private async prepareVideoPart(video: VideoContent, signal?: AbortSignal): Promise<VideoContent | string> {
+		signal?.throwIfAborted();
+		const { options, mimeType } = video;
+		const clip = attachment(video);
+		if (clip.kind === "omit") {
+			return clip.reason;
+		}
+		const { videoId } = clip;
+		try {
+			await this.ensureProbed(clip, options?.fps, signal);
 			signal?.throwIfAborted();
-			const { options, mimeType } = video;
-			const clip = attachment(video);
-			if (clip.kind === "omit") return clip.reason;
-			const { videoId } = clip;
-			try {
-				const cached = this.sources.get(videoId);
-				if (cached) {
-					await assertSameClientVideo(cached);
-				} else {
-					const file = clip.kind === "inline" ? await this.inlineFile(videoId, clip.data) : clip.file;
-					// A cancelled cache warm must not cancel another stream's probe of the same file.
-					const source = await probeClientVideo(file, signal, options?.fps, videoId);
-					this.sources.set(videoId, source);
-				}
-				signal?.throwIfAborted();
-				return { type: "video", mimeType, source: { kind: "client", videoId }, ...(options && { options }) };
-			} catch (error) {
-				signal?.throwIfAborted();
-				return error instanceof Error ? error.message : "could not inspect the video; attach it again";
-			}
-		});
+			return { type: "video", mimeType, source: { kind: "client", videoId }, ...(options && { options }) };
+		} catch (error) {
+			signal?.throwIfAborted();
+			return error instanceof Error ? error.message : "could not inspect the video; attach it again";
+		}
+	}
+
+	private async ensureProbed(
+		clip: Exclude<Attachment, { kind: "omit" }>,
+		fps: number | undefined,
+		signal: AbortSignal | undefined,
+	): Promise<void> {
+		const cached = this.sources.get(clip.videoId);
+		if (cached) {
+			await assertSameClientVideo(cached);
+			return;
+		}
+		const file = clip.kind === "inline" ? await this.inlineFile(clip.videoId, clip.data) : clip.file;
+		// A cancelled cache warm must not cancel another stream's probe of the same file.
+		const source = await probeClientVideo(file, signal, fps, clip.videoId);
+		this.sources.set(clip.videoId, source);
 	}
 
 	private inlineFile(videoId: string, data: string): Promise<string> {
 		const cached = this.temporary.get(videoId);
-		if (cached) return cached;
+		if (cached) {
+			return cached;
+		}
 		const path = writeOutputFile("pi-video", "", Buffer.from(data, "base64")).catch(() => {
 			this.temporary.delete(videoId);
 			throw new Error("Could not save the video for decoding. Check temporary disk space.");
@@ -118,7 +147,9 @@ export class ClientVideoRuntime {
 	/** Resolve only native client calls, never ordinary functions with the same name. */
 	toolForCall(call: ToolCall, messages: readonly AgentMessage[]): AgentState["tools"][number] | undefined {
 		const item = getRecordedVideoCall(call);
-		if (!item) return undefined;
+		if (!item) {
+			return undefined;
+		}
 		const resolve = async (id: string, signal?: AbortSignal) => {
 			signal?.throwIfAborted();
 			const source = this.sources.get(id);
@@ -165,7 +196,11 @@ export class ClientVideoRuntime {
 			files.filter((file) => file.status === "fulfilled").map((file) => rm(file.value, { force: true })),
 		);
 		this.temporary.clear();
-		const failures = removals.filter((result) => result.status === "rejected").map((result) => result.reason);
-		if (failures.length) throw new AggregateError(failures, "Failed to remove temporary video files.");
+		const failures = removals
+			.filter((result) => result.status === "rejected")
+			.map((result): unknown => result.reason);
+		if (failures.length > 0) {
+			throw new AggregateError(failures, "Failed to remove temporary video files.");
+		}
 	}
 }

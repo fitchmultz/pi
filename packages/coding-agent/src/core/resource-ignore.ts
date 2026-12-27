@@ -18,8 +18,12 @@ export function toPosixPath(p: string): string {
 
 function prefixIgnorePattern(line: string, prefix: string): string | null {
 	const trimmed = line.trim();
-	if (!trimmed) return null;
-	if (trimmed.startsWith("#") && !trimmed.startsWith("\\#")) return null;
+	if (trimmed === "") {
+		return null;
+	}
+	if (trimmed.startsWith("#") && !trimmed.startsWith("\\#")) {
+		return null;
+	}
 
 	let pattern = line;
 	let negated = false;
@@ -35,26 +39,30 @@ function prefixIgnorePattern(line: string, prefix: string): string | null {
 		pattern = pattern.slice(1);
 	}
 
-	const prefixed = prefix ? `${prefix}${pattern}` : pattern;
+	const prefixed = `${prefix}${pattern}`;
 	return negated ? `!${prefixed}` : prefixed;
 }
 
 export function addIgnoreRules(ig: IgnoreMatcher, dir: string, rootDir: string): void {
 	const relativeDir = relative(rootDir, dir);
-	const prefix = relativeDir ? `${toPosixPath(relativeDir)}/` : "";
+	const prefix = relativeDir !== "" ? `${toPosixPath(relativeDir)}/` : "";
 
 	for (const filename of IGNORE_FILE_NAMES) {
 		const ignorePath = join(dir, filename);
-		if (!existsSync(ignorePath)) continue;
+		if (!existsSync(ignorePath)) {
+			continue;
+		}
 		try {
 			const content = readFileSync(ignorePath, "utf-8");
 			const patterns = content
 				.split(/\r?\n/)
 				.map((line) => prefixIgnorePattern(line, prefix))
-				.filter((line): line is string => Boolean(line));
+				.filter((line): line is string => line !== null && line !== "");
 			if (patterns.length > 0) {
 				ig.add(patterns);
 			}
-		} catch {}
+		} catch {
+			// Skip unreadable ignore files.
+		}
 	}
 }

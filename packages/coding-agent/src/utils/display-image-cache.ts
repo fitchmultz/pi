@@ -29,7 +29,7 @@ export function computeDisplayCacheKey(
 	maxHeightPx: number | undefined,
 	contentKey?: string,
 ): string {
-	const digest = contentKey || createImageContentKey(base64Data);
+	const digest = contentKey === undefined || contentKey === "" ? createImageContentKey(base64Data) : contentKey;
 	const w =
 		maxWidthPx !== undefined && Number.isFinite(maxWidthPx) && maxWidthPx > 0
 			? Math.max(1, Math.round(maxWidthPx))
@@ -44,16 +44,19 @@ export function computeDisplayCacheKey(
 /** Read a cached display PNG, returning base64 on hit or null on miss/invalid/error. */
 export async function readDisplayPngCache(key: string): Promise<string | null> {
 	const bytes = await displayDiskCache.read(key);
-	if (!bytes || !bytes.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)) return null;
+	if (!bytes || !bytes.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)) {
+		return null;
+	}
 	return bytes.toString("base64");
 }
 
 /** Write a display PNG to disk with atomic rename, triggering throttled pruning. */
-export function writeDisplayPngCache(key: string, base64Png: string): Promise<void> {
+export async function writeDisplayPngCache(key: string, base64Png: string): Promise<void> {
 	const png = Buffer.from(base64Png, "base64");
-	if (!png.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)) return Promise.resolve();
-	void displayDiskCache.write(key, png);
-	return displayDiskCache.flush();
+	if (!png.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)) {
+		return;
+	}
+	await Promise.all([displayDiskCache.write(key, png), displayDiskCache.flush()]);
 }
 
 /** Flush pending writes for clean test synchronization. */

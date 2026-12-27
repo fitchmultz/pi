@@ -34,18 +34,33 @@ export function isSteeringEvent(event: ResponsesServerEvent): event is SteeringE
 	);
 }
 
+function canSteer({ content }: UserMessage): boolean {
+	if (typeof content === "string") {
+		return true;
+	}
+	return !content.some(
+		(part) =>
+			part.type === "audio" || part.type === "video" || (part.type === "document" && part.source !== undefined),
+	);
+}
+
+// The steering wire format accepts implicit user messages from response.create, too.
+function isSteerInput(input: ResponseInput): input is ResponseInput & ResponseSteerEvent["input"] {
+	return input.every((item) => "role" in item && item.role === "user");
+}
+
 /** A submission belongs to one response on one live socket. Only a successor's creation commits it. */
 export class ResponsesSteering {
 	private phase?: Phase;
 	private readonly queue: Queue;
 	private readonly model: Model<"openai-responses">;
-	private readonly socket: { send(event: ResponseSteerEvent): void };
+	private readonly socket: { send: (event: ResponseSteerEvent) => void };
 	private readonly signal?: AbortSignal;
 
 	constructor(
 		queue: Queue,
 		model: Model<"openai-responses">,
-		socket: { send(event: ResponseSteerEvent): void },
+		socket: { send: (event: ResponseSteerEvent) => void },
 		signal?: AbortSignal,
 	) {
 		this.queue = queue;
@@ -60,29 +75,28 @@ export class ResponsesSteering {
 			// The queue can be preparing attachments while the response reaches its terminal event.
 			void this.queue
 				.offer((messages, restore) => {
-					if (this.phase?.kind !== "listening" || this.phase.offer !== offer || this.signal?.aborted) return false;
-					if (!messages.length || downgradeUnsupportedMedia(messages, this.model) !== messages) return false;
-					for (const { content } of messages) {
-						if (typeof content === "string") continue;
-						if (
-							content.some(
-								(part) =>
-									part.type === "audio" || part.type === "video" || (part.type === "document" && part.source),
-							)
-						)
-							return false;
+					if (!this.isListening(offer)) {
+						return false;
+					}
+					if (
+						messages.length === 0 ||
+						downgradeUnsupportedMedia(messages, this.model) !== messages ||
+						!messages.every(canSteer)
+					) {
+						return false;
 					}
 					const input = convertResponsesMessages(
 						this.model,
 						normalizeContext({ messages }),
 						OPENAI_RESPONSES_TOOL_CALL_PROVIDERS,
 					);
-					if (input.length !== messages.length) return false;
+					if (input.length !== messages.length || !isSteerInput(input)) {
+						return false;
+					}
 					this.socket.send({
 						type: "response.steer",
 						previous_response_id: parentId,
-						// The SDK requires type:"message"; the wire accepts the same implicit user items as response.create.
-						input: input as ResponseSteerEvent["input"],
+						input,
 					});
 					this.phase = { kind: "sent", submission: { parentId, messages, input, restore } };
 					return true;
@@ -92,12 +106,17 @@ export class ResponsesSteering {
 				});
 		};
 		this.phase = { kind: "listening", signal, offer };
-		if (signal.aborted) offer();
-		else signal.addEventListener("abort", offer, { once: true });
+		if (signal.aborted) {
+			offer();
+		} else {
+			signal.addEventListener("abort", offer, { once: true });
+		}
 	}
 
 	stopListening(): void {
-		if (this.phase?.kind !== "listening") return;
+		if (this.phase?.kind !== "listening") {
+			return;
+		}
 		this.phase.signal.removeEventListener("abort", this.phase.offer);
 		this.phase = undefined;
 	}
@@ -108,9 +127,12 @@ export class ResponsesSteering {
 
 	observe(event: SteeringEvent): PendingSteering | undefined {
 		const phase = this.phase;
-		if (!phase || phase.kind === "listening" || event.steer.previous_response_id !== phase.submission.parentId)
+		if (!phase || phase.kind === "listening" || event.steer.previous_response_id !== phase.submission.parentId) {
 			return;
-		if (phase.kind === "accepted" && event.steer.id !== phase.id) return;
+		}
+		if (phase.kind === "accepted" && event.steer.id !== phase.id) {
+			return;
+		}
 		switch (event.type) {
 			case "response.steer.accepted":
 				this.phase = { kind: "accepted", submission: phase.submission, id: event.steer.id };
@@ -134,13 +156,18 @@ export class ResponsesSteering {
 		}
 	}
 
+	private isListening(offer: () => void): boolean {
+		return this.phase?.kind === "listening" && this.phase.offer === offer && this.signal?.aborted !== true;
+	}
+
 	commit(parentId: string | null | undefined): Submission {
 		const phase = this.phase;
+		const hasParent = Boolean(parentId);
 		if (
 			!phase ||
 			phase.kind === "listening" ||
-			(phase.kind === "sent" && !parentId) ||
-			(parentId && phase.submission.parentId !== parentId)
+			(phase.kind === "sent" && !hasParent) ||
+			(hasParent && phase.submission.parentId !== parentId)
 		) {
 			throw new Error("Unexpected OpenAI steering successor");
 		}
@@ -152,7 +179,9 @@ export class ResponsesSteering {
 		this.stopListening();
 		const phase = this.phase;
 		this.phase = undefined;
-		if (phase && phase.kind !== "listening") phase.submission.restore();
+		if (phase && phase.kind !== "listening") {
+			phase.submission.restore();
+		}
 	}
 }
 
@@ -164,10 +193,14 @@ export function matchPendingSteering(
 	context: TranscriptContext,
 ): OpenAIResponsesReplay["steeringBeforeTools"] {
 	const parent = context.messages.findLastIndex((msg) => msg.role === "assistant" && msg.responseId === parentId);
-	if (parent === -1 || !pending.required.length) return;
+	if (parent === -1 || pending.required.length === 0) {
+		return;
+	}
 	const results = context.messages.slice(parent + 1).filter((msg) => msg.role === "toolResult");
 	for (const stub of pending.required) {
-		if (stub.type !== "function_call_output" && stub.type !== "custom_tool_call_output") return;
+		if (stub.type !== "function_call_output" && stub.type !== "custom_tool_call_output") {
+			return;
+		}
 		// Conversion repairs orphaned calls with synthetic errors. Only real saved results fulfill a pending steer.
 		if (
 			!results.some(
@@ -175,11 +208,16 @@ export function matchPendingSteering(
 					r.toolCallId.split("|")[0] === stub.call_id &&
 					(stub.type !== "function_call_output" || r.toolName === stub.name),
 			)
-		)
+		) {
 			return;
-		if (!delta.some((item) => item.type === stub.type && item.call_id === stub.call_id)) return;
+		}
+		if (!delta.some((item) => item.type === stub.type && item.call_id === stub.call_id)) {
+			return;
+		}
 	}
 	const offset = delta.findIndex((item) => "role" in item && item.role === "user");
-	if (offset === -1 || !pending.input.every((item, index) => equal(item, delta[offset + index]))) return;
+	if (offset === -1 || !pending.input.every((item, index) => equal(item, delta[offset + index]))) {
+		return;
+	}
 	return { parentId, offset, hashes: pending.input.map((item) => shortHash(JSON.stringify(item))) };
 }

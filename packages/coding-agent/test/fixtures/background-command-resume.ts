@@ -18,7 +18,9 @@ const h = await createHarness({
 h.setResponses([fauxAssistantMessage("Completion consumed")]);
 await h.session.bindExtensions({ mode: "rpc" });
 // Allow the extension's bind-time reconcile to install its watches before the launcher starts.
-await new Promise<void>((resolve) => setImmediate(resolve));
+await new Promise<void>((resolve) => {
+	setImmediate(resolve);
+});
 console.log("ready");
 while (!existsSync(process.argv[3])) {
 	await delay(25);
@@ -26,7 +28,7 @@ while (!existsSync(process.argv[3])) {
 const jobs = backgroundCommandDirectory(h.sessionManager);
 // With no lease held, empty work means this process has observed the journal receipt. With a
 // lease held by the other process, work can be empty just because that process owns delivery.
-while (lockfile.checkSync(jobs, { realpath: false }) || (await h.session.getBackgroundWork()).length) {
+while (lockfile.checkSync(jobs, { realpath: false }) || (await h.session.getBackgroundWork()).length > 0) {
 	await delay(25);
 }
 await h.session.waitForIdle();

@@ -15,14 +15,22 @@ function referenceTerms(text: string, field: "text" | "name" = "text"): string[]
 		.replace(/[^\p{L}\p{M}\p{N}]+/gu, " ");
 	const words = /^[a-z0-9 ]*$/.test(normalized)
 		? normalized.split(" ")
-		: Array.from(segmenter.segment(normalized), (part) => (part.isWordLike ? part.segment : ""));
+		: Array.from(segmenter.segment(normalized), (part) => (part.isWordLike === true ? part.segment : ""));
 	return words
-		.filter((word) => word && (field === "name" || !stops.has(word)))
+		.filter((word) => word !== "" && (field === "name" || !stops.has(word)))
 		.map((word) => {
-			if (!/^[a-z0-9]+$/.test(word) || stops.has(word)) return word;
-			if (word.length > 4 && word.endsWith("ies")) return `${word.slice(0, -3)}y`;
-			if (word.length > 4 && /(ches|shes|sses|xes|zes)$/.test(word)) return word.slice(0, -2);
-			if (word.length > 3 && word.endsWith("s") && !word.endsWith("ss")) return word.slice(0, -1);
+			if (!/^[a-z0-9]+$/.test(word) || stops.has(word)) {
+				return word;
+			}
+			if (word.length > 4 && word.endsWith("ies")) {
+				return `${word.slice(0, -3)}y`;
+			}
+			if (word.length > 4 && /(ches|shes|sses|xes|zes)$/.test(word)) {
+				return word.slice(0, -2);
+			}
+			if (word.length > 3 && word.endsWith("s") && !word.endsWith("ss")) {
+				return word.slice(0, -1);
+			}
 			return word;
 		});
 }
@@ -32,11 +40,12 @@ function referenceRank(query: string, documents: readonly SearchDocument[], limi
 	const indexed = documents.map(({ name, text, namespaceText }) => ({
 		name,
 		identifier: referenceTerms(name),
-		local: referenceTerms(name.split("__").at(-1)!),
+		local: referenceTerms(name.split("__").at(-1) ?? ""),
 		text: referenceTerms(text),
 		namespace: referenceTerms(namespaceText ?? ""),
 	}));
-	const average = indexed.reduce((sum, doc) => sum + doc.text.length, 0) / indexed.length || 1;
+	const meanLength = indexed.reduce((sum, doc) => sum + doc.text.length, 0) / indexed.length;
+	const average = meanLength === 0 || Number.isNaN(meanLength) ? 1 : meanLength;
 	const idf = terms.map((term) => {
 		const frequency = indexed.filter(
 			(doc) => doc.identifier.includes(term) || doc.text.includes(term) || doc.namespace.includes(term),
@@ -59,10 +68,12 @@ function referenceRank(query: string, documents: readonly SearchDocument[], limi
 				(doc.identifier.includes(term) ? 3 : 0) +
 				(doc.namespace.includes(term) ? 0.5 : 0) +
 				(count * 2.2) / (count + norm);
-			if (weight > 0) covered++;
-			score += idf[index]! * weight;
+			if (weight > 0) {
+				covered++;
+			}
+			score += idf[index] * weight;
 		});
-		if (doc.local.length && doc.local.every((word) => terms.includes(word))) {
+		if (doc.local.length > 0 && doc.local.every((word) => terms.includes(word))) {
 			score += idf.reduce((sum, value) => sum + value, 0);
 		}
 		const name = normalize(doc.name);
@@ -71,7 +82,15 @@ function referenceRank(query: string, documents: readonly SearchDocument[], limi
 	});
 	return matches
 		.filter((match) => match.score > 0)
-		.sort((a, b) => b.exact - a.exact || b.covered - a.covered || b.score - a.score)
+		.sort((a, b) => {
+			if (b.exact !== a.exact) {
+				return b.exact - a.exact;
+			}
+			if (b.covered !== a.covered) {
+				return b.covered - a.covered;
+			}
+			return b.score - a.score;
+		})
 		.slice(0, limit)
 		.map((match) => match.name);
 }
@@ -96,7 +115,9 @@ describe("discovery ranking equivalence", () => {
 				.join(" "),
 		);
 		for (const field of ["text", "name"] as const) {
-			for (const text of cases) expect(tokenize(text, field)).toEqual(referenceTerms(text, field));
+			for (const text of cases) {
+				expect(tokenize(text, field)).toEqual(referenceTerms(text, field));
+			}
 		}
 	});
 
@@ -258,7 +279,13 @@ describe("full declarations within one api() answer", () => {
 			{ name: "docs__save", namespace: "docs", description: "Save documents." },
 		],
 	};
-	const api = (...args: unknown[]) => discover(catalog, "api", args) as string;
+	const api = (...args: unknown[]): string => {
+		const result = discover(catalog, "api", args);
+		if (typeof result !== "string") {
+			throw new Error("Expected api() to return a string");
+		}
+		return result;
+	};
 
 	it("emits a repeated full declaration once, without empty blocks", () => {
 		expect(api("read", "read")).toBe(api("read"));
@@ -287,7 +314,10 @@ describe("full declarations within one api() answer", () => {
 			namespaces: [{ name: "docs" }],
 			tools: [{ name: "docs__read", namespace: "docs", description: `Read. ${"detail ".repeat(900)}End.` }],
 		};
-		const text = discover(large, "api", ["docs", "docs.read", "docs.read"]) as string;
+		const text = discover(large, "api", ["docs", "docs.read", "docs.read"]);
+		if (typeof text !== "string") {
+			throw new Error("Expected api() to return a string");
+		}
 		expect(text).toContain("// Read. …");
 		expect(text.match(/End\./g)).toHaveLength(1);
 		expect(text.match(/tools\.docs__read\(/g)).toHaveLength(2);

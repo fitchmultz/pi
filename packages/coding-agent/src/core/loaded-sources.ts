@@ -51,11 +51,15 @@ const primedHeads = new Map<string, ReturnType<typeof readGitHead>>();
 
 /** The code source of an extension entry file with `sourceInfo`; without source info no package supplied it. */
 export function getCodeSource(sourceInfo: SourceInfo | undefined, entryPath: string): CodeSource {
-	if (!hasPackageRoot(sourceInfo)) return { kind: "extension", path: entryPath };
+	if (!hasPackageRoot(sourceInfo)) {
+		return { kind: "extension", path: entryPath };
+	}
 	// Discovery visits all entry points before the first import takes the package-wide snapshot.
 	const path = sourceInfo.baseDir;
 	const dirs = packageEntryDirectories.get(path) ?? new Set<string>();
-	for (let dir = dirname(relative(path, entryPath)); dir !== dirname(dir); dir = dirname(dir)) dirs.add(dir);
+	for (let dir = dirname(relative(path, entryPath)); dir !== dirname(dir); dir = dirname(dir)) {
+		dirs.add(dir);
+	}
 	packageEntryDirectories.set(path, dirs);
 	return { kind: "package", path };
 }
@@ -67,9 +71,13 @@ export function getCodeSource(sourceInfo: SourceInfo | undefined, entryPath: str
 export function primeLoadedSources(sources: Iterable<CodeSource>): void {
 	// Only reuse primed metadata until the first yield. An earlier extension's
 	// factory can change a later package's checkout before its import.
-	if (!primedHeads.size) queueMicrotask(() => primedHeads.clear());
+	if (primedHeads.size === 0) {
+		queueMicrotask(() => primedHeads.clear());
+	}
 	for (const source of sources) {
-		if (source.kind !== "package" || loadedSources.has(source.path) || primedHeads.has(source.path)) continue;
+		if (source.kind !== "package" || loadedSources.has(source.path) || primedHeads.has(source.path)) {
+			continue;
+		}
 		primedHeads.set(source.path, readGitHead(source.path));
 	}
 }
@@ -85,10 +93,14 @@ export async function importRemembered<T>(
 	source: CodeSource,
 	importCode: () => Promise<T | undefined>,
 ): Promise<T | undefined> {
-	if (loadedSources.has(source.path)) return importCode();
+	if (loadedSources.has(source.path)) {
+		return importCode();
+	}
 	const identity = await readSourceIdentity(source);
 	const code = await importCode();
-	if (code !== undefined && !loadedSources.has(source.path)) loadedSources.set(source.path, identity);
+	if (code !== undefined && !loadedSources.has(source.path)) {
+		loadedSources.set(source.path, identity);
+	}
 	return code;
 }
 
@@ -105,9 +117,13 @@ export function forgetLoadedSources(): void {
 /** The identity of `source` as this process loaded it, or as it is on disk now when it imported no code of it. */
 export async function describeLoadedSource(source: CodeSource): Promise<SourceIdentity> {
 	const loaded = loadedSources.get(source.path);
-	if (source.kind === "extension") return loaded ?? readSourceIdentity(source);
+	if (source.kind === "extension") {
+		return loaded ?? readSourceIdentity(source);
+	}
 	// The runtime record describes package provenance, including packages that supplied only skills.
-	if (!loaded) return readPackageProvenance(source.path);
+	if (!loaded) {
+		return readPackageProvenance(source.path);
+	}
 	const { sha256: _code, ...provenance } = loaded;
 	return provenance;
 }
@@ -119,7 +135,9 @@ export async function findStaleSources(extensions: Extension[]): Promise<StaleSo
 		const source = getCodeSource(sourceInfo, resolvedPath);
 		const loaded = loadedSources.get(source.path);
 		// Extensions built from a factory were never imported from disk.
-		if (!loaded || compared.has(source.path)) continue;
+		if (!loaded || compared.has(source.path)) {
+			continue;
+		}
 		compared.set(
 			source.path,
 			readSourceIdentity(source).then((current) =>
@@ -137,9 +155,11 @@ async function readSourceIdentity({ kind, path }: CodeSource): Promise<SourceIde
 		const [provenance, sha256] = await Promise.all([readPackageProvenance(path), packageCodeHash(path)]);
 		return { ...provenance, sha256 };
 	}
-	if (isSyntheticPath(path)) return {};
+	if (isSyntheticPath(path)) {
+		return {};
+	}
 	const sha256 = await fileHash(path);
-	return sha256 ? { sha256 } : {};
+	return sha256 !== undefined ? { sha256 } : {};
 }
 
 // A cold check spans every loaded package. Bound simultaneous open files, not cache hits.
@@ -173,27 +193,53 @@ async function packageCodeHash(root: string): Promise<string | undefined> {
 	}
 	const entryDirs = packageEntryDirectories.get(root);
 	const parts: string[] = [];
+	async function visitDirectory(
+		path: string,
+		logicalPath: string,
+		symlink: boolean,
+		visited: Set<string>,
+	): Promise<void> {
+		const target = symlink ? await realpath(path).catch(() => undefined) : path;
+		if (target !== undefined && isPathWithin(realRoot, target)) {
+			await visit(logicalPath, target, visited);
+		}
+	}
+
+	async function visitFile(path: string, logicalPath: string, logicalDir: string, name: string): Promise<void> {
+		if (!packageCodeFile.test(name) || /\.d\.[cm]?ts$/i.test(name)) {
+			return;
+		}
+		if (logicalDir === "" && developmentConfig.test(name)) {
+			return;
+		}
+		const digest = await fileHash(path);
+		if (digest !== undefined) {
+			parts.push(`${logicalPath}\0${digest}\0`);
+		}
+	}
+
 	async function visit(logicalDir: string, realDir: string, ancestors: Set<string>): Promise<void> {
 		// Two names for the same directory are distinct imports. Only cycles on this branch are skipped.
-		if (ancestors.has(realDir)) return;
+		if (ancestors.has(realDir)) {
+			return;
+		}
 		const visited = new Set(ancestors).add(realDir);
 		const entries = await readdir(realDir, { withFileTypes: true }).catch(() => []);
 		await Promise.all(
 			entries.map(async (entry) => {
 				const { name } = entry;
 				const logicalPath = join(logicalDir, name);
-				if (nonCodeDirectories.has(name) && !entryDirs?.has(logicalPath)) return;
-				const path = join(realDir, name);
-				const type = entry.isSymbolicLink() ? await stat(path).catch(() => undefined) : entry;
-				if (type?.isDirectory()) {
-					const target = entry.isSymbolicLink() ? await realpath(path).catch(() => undefined) : path;
-					if (target && isPathWithin(realRoot, target)) await visit(logicalPath, target, visited);
+				if (nonCodeDirectories.has(name) && entryDirs?.has(logicalPath) !== true) {
 					return;
 				}
-				if (!type?.isFile() || !packageCodeFile.test(name) || /\.d\.[cm]?ts$/i.test(name)) return;
-				if (!logicalDir && developmentConfig.test(name)) return;
-				const digest = await fileHash(path);
-				if (digest) parts.push(`${logicalPath}\0${digest}\0`);
+				const path = join(realDir, name);
+				const symlink = entry.isSymbolicLink();
+				const type = symlink ? await stat(path).catch(() => undefined) : entry;
+				if (type?.isDirectory() === true) {
+					await visitDirectory(path, logicalPath, symlink, visited);
+				} else if (type?.isFile() === true) {
+					await visitFile(path, logicalPath, logicalDir, name);
+				}
 			}),
 		);
 	}
@@ -212,8 +258,14 @@ async function readPackageVersion(packageDir: string): Promise<string | undefine
 	try {
 		return await packageVersionCache.readAsync(manifestPath, async () => {
 			const manifest: unknown = JSON.parse(await readFile(manifestPath, "utf8"));
-			const rawVersion = (manifest as { version?: unknown } | null)?.version;
-			return typeof rawVersion === "string" ? rawVersion : undefined;
+			if (
+				typeof manifest === "object" &&
+				manifest !== null &&
+				"version" in manifest &&
+				typeof manifest.version === "string"
+			) {
+				return manifest.version;
+			}
 		});
 	} catch {
 		// No manifest, or one that does not parse: the package has no version.

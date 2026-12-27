@@ -18,7 +18,6 @@ import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MANAGED_PROTOCOL_VERSION, requestRestart } from "../src/cli/restart-protocol.ts";
-import type { SessionStartEvent } from "../src/core/extensions/types.ts";
 import type { TuiMode } from "../src/core/settings-manager.ts";
 import type { SlashCommandResult } from "../src/core/slash-commands.ts";
 
@@ -37,12 +36,12 @@ function quote(text: string): string {
 
 interface Receipt {
 	event: string;
-	start?: SessionStartEvent;
+	start?: unknown;
 	pid: number;
-	version: string;
-	sessionId: string;
-	sessionFile: string;
-	endpoint: string;
+	version?: string;
+	sessionId?: string;
+	sessionFile?: string;
+	endpoint?: string;
 	text?: string;
 	messageType?: "user" | "custom";
 	calls?: number;
@@ -57,13 +56,215 @@ interface Receipt {
 	command?: SlashCommandResult;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function parseJsonObject(text: string): Record<string, unknown> {
+	const parsed: unknown = JSON.parse(text);
+	if (!isRecord(parsed)) {
+		throw new Error("Expected JSON object");
+	}
+	return parsed;
+}
+
+function requireString(record: Record<string, unknown>, key: string): string {
+	const value = record[key];
+	if (typeof value !== "string") {
+		throw new Error(`Expected string field ${key}`);
+	}
+	return value;
+}
+
+function requireNumber(record: Record<string, unknown>, key: string): number {
+	const value = record[key];
+	if (typeof value !== "number") {
+		throw new Error(`Expected number field ${key}`);
+	}
+	return value;
+}
+
+function optionalString(record: Record<string, unknown>, key: string): string | undefined {
+	if (!(key in record) || record[key] === undefined) {
+		return undefined;
+	}
+	return requireString(record, key);
+}
+
+function optionalNullableString(record: Record<string, unknown>, key: string): string | null | undefined {
+	if (!(key in record) || record[key] === undefined || record[key] === null) {
+		return record[key] === null ? null : undefined;
+	}
+	return requireString(record, key);
+}
+
+function optionalNumber(record: Record<string, unknown>, key: string): number | undefined {
+	if (!(key in record) || record[key] === undefined) {
+		return undefined;
+	}
+	return requireNumber(record, key);
+}
+
+function optionalNullableNumber(record: Record<string, unknown>, key: string): number | null | undefined {
+	if (!(key in record) || record[key] === undefined || record[key] === null) {
+		return record[key] === null ? null : undefined;
+	}
+	return requireNumber(record, key);
+}
+
+function optionalBoolean(record: Record<string, unknown>, key: string): boolean | undefined {
+	if (!(key in record) || record[key] === undefined) {
+		return undefined;
+	}
+	const value = record[key];
+	if (typeof value !== "boolean") {
+		throw new Error(`Expected boolean field ${key}`);
+	}
+	return value;
+}
+
+function parseEnvironment(raw: unknown): Record<string, string> | undefined {
+	if (raw === undefined) {
+		return undefined;
+	}
+	if (!isRecord(raw)) {
+		throw new Error("Expected environment record");
+	}
+	const env: Record<string, string> = {};
+	for (const [key, value] of Object.entries(raw)) {
+		if (typeof value !== "string") {
+			throw new Error(`Expected string env value for ${key}`);
+		}
+		env[key] = value;
+	}
+	return env;
+}
+
+function parseSlashCommandResult(raw: unknown): SlashCommandResult | undefined {
+	if (raw === undefined) {
+		return undefined;
+	}
+	if (!isRecord(raw) || typeof raw.kind !== "string") {
+		throw new Error("Expected SlashCommandResult");
+	}
+	if (raw.kind === "queued") {
+		return { kind: "queued" };
+	}
+	throw new Error(`Unexpected SlashCommandResult kind: ${raw.kind}`);
+}
+
+function parseMessageType(record: Record<string, unknown>): "user" | "custom" | undefined {
+	const messageType = optionalString(record, "messageType");
+	if (messageType !== undefined && messageType !== "user" && messageType !== "custom") {
+		throw new Error(`Unexpected messageType: ${messageType}`);
+	}
+	return messageType;
+}
+
+function parseReceipt(line: string): Receipt {
+	const record = parseJsonObject(line);
+	return {
+		event: requireString(record, "event"),
+		pid: requireNumber(record, "pid"),
+		version: optionalString(record, "version"),
+		sessionId: optionalString(record, "sessionId"),
+		sessionFile: optionalString(record, "sessionFile"),
+		endpoint: optionalString(record, "endpoint"),
+		start: record.start,
+		text: optionalString(record, "text"),
+		messageType: parseMessageType(record),
+		calls: optionalNumber(record, "calls"),
+		idle: optionalBoolean(record, "idle"),
+		environment: parseEnvironment(record.environment),
+		ppid: optionalNumber(record, "ppid"),
+		owner: optionalNullableNumber(record, "owner"),
+		accepted: optionalBoolean(record, "accepted"),
+		disposition: optionalNullableString(record, "disposition"),
+		at: optionalNumber(record, "at"),
+		outcome: optionalString(record, "outcome"),
+		command: parseSlashCommandResult(record.command),
+	};
+}
+
+function requireEndpoint(row: Receipt): string {
+	if (row.endpoint === undefined) {
+		throw new Error("Expected receipt endpoint");
+	}
+	return row.endpoint;
+}
+
+function requireSessionFile(row: Receipt): string {
+	if (row.sessionFile === undefined) {
+		throw new Error("Expected receipt sessionFile");
+	}
+	return row.sessionFile;
+}
+
+function requireReceipt(rows: Receipt[], predicate: (row: Receipt) => boolean, description: string): Receipt {
+	const found = rows.find(predicate);
+	if (!found) {
+		throw new Error(`Expected receipt: ${description}`);
+	}
+	return found;
+}
+
+function requireLastReceipt(rows: Receipt[], predicate: (row: Receipt) => boolean, description: string): Receipt {
+	const found = rows.findLast(predicate);
+	if (!found) {
+		throw new Error(`Expected last receipt: ${description}`);
+	}
+	return found;
+}
+
+async function nextLine(replies: AsyncIterableIterator<string>): Promise<string> {
+	const result = await replies.next();
+	if (result.done === true || typeof result.value !== "string") {
+		throw new Error("Expected socket reply line");
+	}
+	return result.value;
+}
+
+function parseJournalEntry(line: string): {
+	type?: string;
+	customType?: string;
+	content?: string;
+	display?: boolean;
+	data?: Record<string, unknown>;
+	message?: { role?: string };
+} {
+	const record = parseJsonObject(line);
+	let data: Record<string, unknown> | undefined;
+	if (record.data !== undefined) {
+		if (!isRecord(record.data)) {
+			throw new Error("Expected journal entry data object");
+		}
+		data = record.data;
+	}
+	let message: { role?: string } | undefined;
+	if (record.message !== undefined) {
+		if (!isRecord(record.message)) {
+			throw new Error("Expected journal entry message object");
+		}
+		message = { role: optionalString(record.message, "role") };
+	}
+	return {
+		type: optionalString(record, "type"),
+		customType: optionalString(record, "customType"),
+		content: optionalString(record, "content"),
+		display: optionalBoolean(record, "display"),
+		data,
+		message,
+	};
+}
+
 function fixture() {
 	// Keep both Unix sockets inside the fixture even when TMPDIR exceeds macOS's 104-byte sun_path.
 	const prefix = join(realpathSync(tmpdir()), "pi-restart-tui-");
-	const shortTmp =
-		process.platform === "android"
-			? join(process.env.PREFIX || resolve(dirname(process.execPath), ".."), "tmp")
-			: "/tmp";
+	const androidPrefix =
+		process.env.PREFIX !== undefined && process.env.PREFIX !== ""
+			? process.env.PREFIX
+			: resolve(dirname(process.execPath), "..");
+	const shortTmp = process.platform === "android" ? join(androidPrefix, "tmp") : "/tmp";
 	const root = realpathSync(
 		mkdtempSync(Buffer.byteLength(`${prefix}XXXXXX/working.sock`) < 104 ? prefix : join(shortTmp, "pi-t-")),
 	);
@@ -76,7 +277,9 @@ function fixture() {
 	const home = join(root, "home");
 	const agentDir = join(home, "agent");
 	const cwd = join(root, "work");
-	for (const path of [home, agentDir, cwd]) mkdirSync(path, { recursive: true });
+	for (const path of [home, agentDir, cwd]) {
+		mkdirSync(path, { recursive: true });
+	}
 	writeFileSync(
 		join(agentDir, "settings.json"),
 		JSON.stringify({
@@ -132,7 +335,7 @@ export default function(pi) {
  let queueSettledFollowup = false;
  pi.registerProvider('faux', { api: faux.api, baseUrl: faux.getModel().baseUrl, apiKey: 'faux-key', models: faux.models, streamSimple: faux.provider.streamSimple });
  const record = (event, ctx, extra = {}) => appendFileSync(${JSON.stringify(log)}, JSON.stringify({event, pid:process.pid, version:${JSON.stringify(version)}, sessionId:ctx.sessionManager.getSessionId(), sessionFile:ctx.sessionManager.getSessionFile(), endpoint:process.env.PI_RESTART_SOCKET, ...extra}) + '\\n');
- pi.registerTool({ name:'completed_work', label:'Completed work', description:'Records one completed side effect', parameters:Type.Object({}), async execute(_id,_args,signal,_update,ctx) { record('work',ctx); ${holdWork ? `while (!existsSync(${JSON.stringify(join(root, "release-work"))}) && !signal?.aborted) await new Promise(r=>setTimeout(r,10));` : ""} return {content:[{type:'text',text:'Completed'}],details:{}}; } });
+ pi.registerTool({ name:'completed_work', label:'Completed work', description:'Records one completed side effect', parameters:Type.Object({}), async execute(_id,_args,signal,_update,ctx) { record('work',ctx); ${holdWork === true ? `while (!existsSync(${JSON.stringify(join(root, "release-work"))}) && !signal?.aborted) await new Promise(r=>setTimeout(r,10));` : ""} return {content:[{type:'text',text:'Completed'}],details:{}}; } });
  pi.registerCommand('admitted-work', { description:'Finish an asynchronous native command', handler:async (_args,ctx) => {
   record('admitted',ctx,{idle:ctx.isIdle()});
   while (!existsSync(${JSON.stringify(join(root, "release-command"))})) await new Promise(r=>setTimeout(r,10));
@@ -148,13 +351,13 @@ export default function(pi) {
   record('start',ctx,{start, ppid:process.ppid, owner:ctx.managedHost?.owner.pid ?? null, at:Date.now()});
   ctx.managedHost?.ready.then((accepted) => record('host-ready',ctx,{accepted, ...(accepted && {text:ctx.ui.getEditorText()})}));
   ${
-		probeUrl
+		probeUrl !== undefined
 			? `void fetch(${JSON.stringify(probeUrl)}).then((response) => response.text()).then((outcome) => record('probe',ctx,{outcome}), (error) => record('probe',ctx,{outcome:error?.cause?.code ?? String(error)}));`
 			: ""
   }
  });
  ${
-		holdDiscover
+		holdDiscover === true
 			? `pi.on('resources_discover', async () => {
   const hold = ${JSON.stringify(join(root, "hold-discover"))};
   if (!existsSync(hold)) return;
@@ -166,7 +369,7 @@ export default function(pi) {
  pi.on('before_agent_start', async (event,ctx) => {
   const text = event.messageType === 'user' ? event.prompt : event.message.content;
   ${
-		onTerminalStop
+		onTerminalStop !== undefined
 			? `if (text === 'Seed prompt') process.stdin.once('pause', () => {
    ${
 		onTerminalStop === "wake"
@@ -186,7 +389,7 @@ export default function(pi) {
   const resumed = text.startsWith('[Restart continuation]');
   record('prompt',ctx,{text,messageType:event.messageType});
   faux.setResponses(resumed ? [fauxAssistantMessage('Continuation handled')] : [
-   fauxAssistantMessage([fauxToolCall('completed_work',{}), ${restartCommand || nested ? `fauxToolCall('bash',{command:${JSON.stringify(restartCommand ?? nested?.command)}})` : "fauxToolCall('completed_work',{})"}],{stopReason:'toolUse'}),
+   fauxAssistantMessage([fauxToolCall('completed_work',{}), ${restartCommand !== undefined || nested !== undefined ? `fauxToolCall('bash',{command:${JSON.stringify(restartCommand ?? nested?.command)}})` : "fauxToolCall('completed_work',{})"}],{stopReason:'toolUse'}),
    fauxAssistantMessage('Seed completed')
   ]);
  });
@@ -202,7 +405,7 @@ export default function(pi) {
  });
  pi.on('session_shutdown', async (event,ctx) => {
   ${
-		holdShutdown
+		holdShutdown === true
 			? `const hold = ${JSON.stringify(join(root, "hold-shutdown"))};
   if (event.disposition === 'release' && existsSync(hold)) {
    record('shutdown-held',ctx);
@@ -213,7 +416,7 @@ export default function(pi) {
   await new Promise(r=>setTimeout(r,50));
   record('shutdown',ctx,{disposition:event.disposition ?? null});
  });
- ${failSave ? "pi.on('working_session_save', () => { throw new Error('save hook failed'); });" : ""}
+ ${failSave === true ? "pi.on('working_session_save', () => { throw new Error('save hook failed'); });" : ""}
 }
 `,
 			);
@@ -229,7 +432,9 @@ export default function(pi) {
 				tuiMode?: TuiMode;
 			} = {},
 		) {
-			if (!existsSync(cli)) throw new Error(`Build the coding-agent package first: missing ${cli}`);
+			if (!existsSync(cli)) {
+				throw new Error(`Build the coding-agent package first: missing ${cli}`);
+			}
 			const script = join(root, "launch.sh");
 			let entry = cli;
 			if (options.startupTimeoutMs !== undefined) {
@@ -264,7 +469,7 @@ child.on('exit', code => {process.exitCode = code ?? 1;});
 			const command = [
 				"env",
 				"-i",
-				`PATH=${process.env.PATH}`,
+				`PATH=${process.env.PATH ?? ""}`,
 				`HOME=${home}`,
 				`TMUX_TMPDIR=${root}`,
 				`PI_CODING_AGENT_DIR=${agentDir}`,
@@ -322,7 +527,7 @@ child.on('exit', code => {process.exitCode = code ?? 1;});
 						.trim()
 						.split("\n")
 						.filter(Boolean)
-						.map((line) => JSON.parse(line) as Receipt)
+						.map((line) => parseReceipt(line))
 				: [];
 		},
 		screen(savedScreen = false) {
@@ -340,17 +545,25 @@ child.on('exit', code => {process.exitCode = code ?? 1;});
 			const reachedState = await vi
 				.waitFor(
 					() => {
-						if (predicate(this.read())) return true;
-						if (existsSync(status)) return false;
+						if (predicate(this.read())) {
+							return true;
+						}
+						if (existsSync(status)) {
+							return false;
+						}
 						throw pending;
 					},
 					{ timeout: timeoutMs * timeoutScale, interval: 100 },
 				)
 				.catch((error: unknown) => {
-					if (error !== pending) throw error;
+					if (error !== pending) {
+						throw error;
+					}
 					return false;
 				});
-			if (reachedState) return;
+			if (reachedState) {
+				return;
+			}
 			throw new Error(
 				`Terminal did not reach expected state:\n${this.screen()}\n${existsSync(log) ? readFileSync(log, "utf8") : "No receipts"}`,
 			);
@@ -358,28 +571,54 @@ child.on('exit', code => {process.exitCode = code ?? 1;});
 	};
 }
 
+function findLastStartedPid(log: string): number | undefined {
+	if (!existsSync(log)) {
+		return undefined;
+	}
+	let pid: number | undefined;
+	for (const line of readFileSync(log, "utf8").split("\n")) {
+		if (line.trim() === "") {
+			continue;
+		}
+		try {
+			const raw: unknown = JSON.parse(line);
+			if (
+				isRecord(raw) &&
+				raw.event === "start" &&
+				typeof raw.pid === "number" &&
+				Number.isInteger(raw.pid) &&
+				raw.pid > 0
+			) {
+				pid = raw.pid;
+			}
+		} catch {
+			// Ignore malformed receipt lines during teardown so worker cleanup still runs.
+		}
+	}
+	return pid;
+}
+
 afterEach(async () => {
 	for (const { root, socket, env } of resources.splice(0)) {
 		const log = join(root, "receipts.jsonl");
-		const pid = existsSync(log)
-			? readFileSync(log, "utf8")
-					.trim()
-					.split("\n")
-					.map((line) => JSON.parse(line) as Receipt)
-					.findLast((r) => r.event === "start")?.pid
-			: undefined;
+		const pid = findLastStartedPid(log);
 		const status = join(root, "exit-code");
-		if (pid && !existsSync(status)) {
+		if (pid !== undefined && !existsSync(status)) {
 			try {
 				process.kill(pid, "SIGTERM");
 			} catch (error) {
-				if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+				const code = isRecord(error) && typeof error.code === "string" ? error.code : undefined;
+				if (code !== "ESRCH") {
+					throw error;
+				}
 			}
 			// Continue with tmux cleanup if the worker does not exit after SIGTERM.
 			await vi
 				.waitFor(
 					() => {
-						if (!existsSync(status)) throw new Error("Pi has not exited");
+						if (!existsSync(status)) {
+							throw new Error("Pi has not exited");
+						}
 					},
 					{ timeout: 3000, interval: 25 },
 				)
@@ -445,15 +684,17 @@ export default function(pi) {
 				PI_WORKING_SESSION_SOCKET: socketPath,
 				PI_WORKING_SESSION_EXIT_PATH: exitPath,
 				TMPDIR: longTmp,
-				...(process.platform === "android" && process.env.PREFIX ? { PREFIX: process.env.PREFIX } : {}),
+				...(process.platform === "android" && process.env.PREFIX !== undefined && process.env.PREFIX !== ""
+					? { PREFIX: process.env.PREFIX }
+					: {}),
 			},
 			tuiMode: "fullscreen",
 		});
 		// Starts the parent TUI plus two sequential nested headless CLIs, all with JITI_FS_CACHE=0.
 		await f.wait((rows) => rows.some((row) => row.event === "settled"), 60_000);
-		const first = f.read().find((row) => row.event === "start")!;
+		const first = requireReceipt(f.read(), (row) => row.event === "start", "initial start");
 		expect(f.read().find((row) => row.event === "prompt")?.endpoint).toBeTruthy();
-		const journal = readFileSync(first.sessionFile, "utf8");
+		const journal = readFileSync(requireSessionFile(first), "utf8");
 		expect({
 			factoryEnvironment: f.read().find((row) => row.event === "factory-child")?.environment,
 			textChild: journal.includes("Nested headless completed"),
@@ -475,22 +716,28 @@ export default function(pi) {
 				socket.write(
 					`${JSON.stringify({ action: "acquire", path: join(f.root, "held.json"), boundary: "settled" })}\n`,
 				);
-				const grant = JSON.parse((await replies.next()).value!);
+				const grant = parseJsonObject(await nextLine(replies));
 				expect(grant).toMatchObject({ ok: true, sleepReady: true, guardPath: `${socketPath}.guard` });
-				expect(JSON.parse(readFileSync(grant.path, "utf8"))).toMatchObject({
+				const grantPath = requireString(grant, "path");
+				const grantGuardPath = requireString(grant, "guardPath");
+				const grantToken = requireString(grant, "token");
+				const grantWorker = requireString(grant, "worker");
+				const grantLaunch = requireString(grant, "launch");
+				const grantPid = requireNumber(grant, "pid");
+				expect(JSON.parse(readFileSync(grantPath, "utf8"))).toMatchObject({
 					mode: { kind: "tui", data: { tuiMode: "fullscreen" } },
 					settings: { tuiMode: "regular" },
 				});
-				expect(JSON.parse(readFileSync(grant.guardPath, "utf8"))).toMatchObject({
-					token: grant.token,
-					worker: grant.worker,
-					launch: grant.launch,
-					pid: grant.pid,
+				expect(JSON.parse(readFileSync(grantGuardPath, "utf8"))).toMatchObject({
+					token: grantToken,
+					worker: grantWorker,
+					launch: grantLaunch,
+					pid: grantPid,
 					valid: true,
 				});
-				socket.write(`${JSON.stringify({ action: "release", token: grant.token })}\n`);
-				expect(JSON.parse((await replies.next()).value!)).toEqual({ ok: true });
-				return grant;
+				socket.write(`${JSON.stringify({ action: "release", token: grantToken })}\n`);
+				expect(parseJsonObject(await nextLine(replies))).toEqual({ ok: true });
+				return { pid: grantPid, worker: grantWorker, launch: grantLaunch };
 			} finally {
 				socket.destroy();
 				reader.close();
@@ -499,12 +746,15 @@ export default function(pi) {
 		const before = await acquire();
 		expect(before.pid).toBe(first.pid);
 		expect(
-			await requestRestart(f.read().find((row) => row.event === "prompt")!.endpoint, {
-				message: "Continue after nested workers",
-			}),
+			await requestRestart(
+				requireEndpoint(requireReceipt(f.read(), (row) => row.event === "prompt", "initial prompt")),
+				{
+					message: "Continue after nested workers",
+				},
+			),
 		).toContain("Restart queued");
 		await f.wait((rows) => rows.filter((row) => row.event === "settled").length === 2);
-		const second = f.read().filter((row) => row.event === "start")[1]!;
+		const second = f.read().filter((row) => row.event === "start")[1];
 		expect(second.sessionId).toBe(first.sessionId);
 		expect(
 			f
@@ -522,7 +772,7 @@ export default function(pi) {
 		f.keys("/quit", "Enter");
 		await f.wait(() => existsSync(f.status));
 		expect(readFileSync(f.status, "utf8").trim()).toBe("0");
-		const completed = JSON.parse(readFileSync(exitPath, "utf8"));
+		const completed = parseJsonObject(readFileSync(exitPath, "utf8"));
 		expect(completed).toMatchObject({
 			version: 1,
 			sessionId: first.sessionId,
@@ -531,8 +781,9 @@ export default function(pi) {
 			launch: after.launch,
 			launcher: after.launch,
 		});
-		expect(completed.digest).toBe(createHash("sha256").update(readFileSync(completed.path)).digest("hex"));
-		expect(JSON.parse(readFileSync(completed.path, "utf8"))).toMatchObject({
+		const completedPath = requireString(completed, "path");
+		expect(completed.digest).toBe(createHash("sha256").update(readFileSync(completedPath)).digest("hex"));
+		expect(JSON.parse(readFileSync(completedPath, "utf8"))).toMatchObject({
 			header: { id: first.sessionId },
 			mode: { kind: "tui", data: { tuiMode: "fullscreen" } },
 			settings: { tuiMode: "regular" },
@@ -544,14 +795,10 @@ export default function(pi) {
 		expect(existsSync(`${socketPath}.guard`)).toBe(false);
 		// The journal records both workers' starts: one launcher, two processes, the replacement's
 		// record ahead of the continuation it ran.
-		const entries: Array<{
-			customType?: string;
-			data?: { trigger?: string; process: object };
-			message?: { role: string };
-		}> = readFileSync(first.sessionFile, "utf8")
+		const entries = readFileSync(requireSessionFile(first), "utf8")
 			.split("\n")
 			.filter(Boolean)
-			.map((line) => JSON.parse(line));
+			.map((line) => parseJournalEntry(line));
 		const records = entries.filter((entry) => entry.customType === "pi.runtime");
 		expect(records.map((entry) => ({ trigger: entry.data?.trigger, process: entry.data?.process }))).toEqual([
 			{ trigger: "startup", process: { pid: first.pid, mode: "tui", launcherPid: first.owner } },
@@ -562,7 +809,7 @@ export default function(pi) {
 				entry.customType === "restart-continuation" &&
 				JSON.stringify(entry).includes("Continue after nested workers"),
 		);
-		expect(entries.indexOf(records[1]!)).toBe(continuation - 1);
+		expect(entries.indexOf(records[1])).toBe(continuation - 1);
 	}
 
 	it.each([false, true])(
@@ -577,7 +824,9 @@ export default function(pi) {
 					join(candidate, "dist", "bundle", "cli-worker.js"),
 					`import {appendFileSync} from 'node:fs'; appendFileSync(${JSON.stringify(join(f.root, "candidate-starts"))}, 'started\\n'); process.exit(17);`,
 				);
-			} else symlinkSync(resolve(dirname(cli), "../.."), candidate, "dir");
+			} else {
+				symlinkSync(resolve(dirname(cli), "../.."), candidate, "dir");
+			}
 			const command = `test -z "$PI_MANAGED_CLI" && ${quote(process.execPath)} ${quote(cli)} restart --runtime ${quote(candidate)} -e ${quote(v2)} --message 'Continue the task once'`;
 			const v1 = f.extension("v1", { restartCommand: command });
 			f.start(v1, { tuiMode: "fullscreen" });
@@ -600,31 +849,30 @@ export default function(pi) {
 			expect(receipts.findIndex((r) => r.event === "shutdown")).toBeLessThan(
 				receipts.findIndex((r) => r.pid === starts[1].pid),
 			);
-			const journal = readFileSync(starts[1].sessionFile, "utf8");
+			const journal = readFileSync(requireSessionFile(starts[1]), "utf8");
 			expect(journal).toContain("Restart queued.");
 			const entries = journal
 				.trim()
 				.split("\n")
-				.map(
-					(line) =>
-						JSON.parse(line) as { customType?: string; message?: { role: string }; data?: { trigger?: string } },
-				);
+				.map((line) => parseJournalEntry(line));
 			expect(entries.filter((entry) => entry.message?.role === "user")).toHaveLength(1);
 			expect(entries.filter((entry) => entry.customType === "restart-continuation")).toEqual([
 				expect.objectContaining({ type: "custom_message", content: prompts[1].text, display: true }),
 			]);
 			expect(f.screen()).not.toContain("To resume this session:");
-			if (rollback) {
-				expect(entries.filter((entry) => entry.customType?.startsWith("restart-"))).toMatchObject([
-					{
-						type: "custom_message",
-						customType: "restart-failure",
-						content: expect.stringContaining("exited before becoming ready"),
-					},
-					{ customType: "restart-continuation" },
-				]);
-				expect(readFileSync(join(f.root, "candidate-starts"), "utf8").trim().split("\n")).toHaveLength(1);
-			}
+			const restartEntries = entries.filter((entry) => entry.customType?.startsWith("restart-") === true);
+			expect(restartEntries.map((entry) => entry.customType)).toEqual(
+				rollback ? ["restart-failure", "restart-continuation"] : ["restart-continuation"],
+			);
+			const failureEntry = restartEntries.find((entry) => entry.customType === "restart-failure");
+			expect(
+				failureEntry?.type === "custom_message" &&
+					(failureEntry.content?.includes("exited before becoming ready") ?? false),
+			).toBe(rollback);
+			const candidateStartLines = existsSync(join(f.root, "candidate-starts"))
+				? readFileSync(join(f.root, "candidate-starts"), "utf8").trim().split("\n")
+				: [];
+			expect(candidateStartLines).toHaveLength(rollback ? 1 : 0);
 			const runtimeTriggers = entries
 				.filter((entry) => entry.customType === "pi.runtime")
 				.map((entry) => entry.data?.trigger);
@@ -666,10 +914,10 @@ if (process.env.PI_RESTART_HANDOFF) {
 		expect(prompts).toHaveLength(2);
 		const content = `[Restart continuation]\nSource unknown:\n${message}`;
 		expect(prompts[1]).toMatchObject({ messageType: "custom", text: content });
-		const entries = readFileSync(prompts[1].sessionFile, "utf8")
+		const entries = readFileSync(requireSessionFile(prompts[1]), "utf8")
 			.trim()
 			.split("\n")
-			.map((line) => JSON.parse(line) as { customType?: string });
+			.map((line) => parseJournalEntry(line));
 		expect(entries.filter((entry) => entry.customType === "restart-continuation")).toMatchObject([
 			{ type: "custom_message", content, display: true },
 		]);
@@ -679,11 +927,11 @@ if (process.env.PI_RESTART_HANDOFF) {
 		const f = fixture();
 		f.start(f.extension("v1"));
 		await f.wait((r) => r.some((x) => x.event === "settled"));
-		const endpoint = f.read().find((r) => r.event === "prompt")!.endpoint;
+		const endpoint = requireEndpoint(requireReceipt(f.read(), (r) => r.event === "prompt", "prompt"));
 		f.keys("draft must survive");
 		await vi.waitFor(() => expect(f.screen()).toContain("draft must survive"));
 		expect(await requestRestart(endpoint, {})).toContain("Restart queued");
-		await f.wait((rows) => rows.filter((row) => row.event === "host-ready" && row.accepted).length === 2);
+		await f.wait((rows) => rows.filter((row) => row.event === "host-ready" && row.accepted === true).length === 2);
 		await vi.waitFor(() => expect(f.screen()).toContain("draft must survive"));
 		expect(f.read().filter((row) => row.event === "prompt")).toHaveLength(1);
 	});
@@ -694,16 +942,11 @@ if (process.env.PI_RESTART_HANDOFF) {
 		await f.wait((r) => r.some((x) => x.event === "settled"));
 		f.keys("/restart Shell handoff (not user input): Continue the task once", "Enter");
 		await f.wait((r) => r.filter((x) => x.event === "settled").length === 2);
-		expect(f.read().flatMap((r) => r.start ?? [])).toEqual([
+		expect(f.read().flatMap((r) => (r.start === undefined ? [] : [r.start]))).toEqual([
 			{ type: "session_start", reason: "startup" },
 			{ type: "session_start", reason: "startup", restoredFromWorkingSession: true },
 		]);
-		expect(
-			f
-				.read()
-				.filter((r) => r.event === "prompt")
-				.at(-1),
-		).toMatchObject({
+		expect(f.read().findLast((r) => r.event === "prompt")).toMatchObject({
 			messageType: "user",
 			text: "[Restart continuation]\nShell handoff (not user input): Continue the task once",
 		});
@@ -714,9 +957,11 @@ if (process.env.PI_RESTART_HANDOFF) {
 		const f = fixture();
 		f.start(f.extension("v1"));
 		await f.wait((rows) => rows.some((row) => row.event === "settled"));
-		const first = f.read().find((row) => row.event === "start")!;
+		const first = requireReceipt(f.read(), (row) => row.event === "start", "start");
 		f.keys("/request-restart", "Enter");
-		await f.wait((rows) => rows.some((row) => row.event === "host-ready" && row.accepted && row.pid !== first.pid));
+		await f.wait((rows) =>
+			rows.some((row) => row.event === "host-ready" && row.accepted === true && row.pid !== first.pid),
+		);
 		const rows = f.read();
 		expect(rows.find((row) => row.event === "request")).toMatchObject({
 			command: { kind: "queued" },
@@ -732,10 +977,12 @@ if (process.env.PI_RESTART_HANDOFF) {
 		const f = fixture();
 		f.start(f.extension("v1", { onTerminalStop: "wake" }), { tuiMode: "fullscreen" });
 		await f.wait((r) => r.some((x) => x.event === "settled"));
-		const first = f.read().find((r) => r.event === "start")!;
+		const first = requireReceipt(f.read(), (r) => r.event === "start", "start");
 		f.keys("/restart", "Enter");
 		await f.wait(
-			(r) => r.some((x) => x.event === "host-ready" && x.accepted && x.pid !== first.pid) || existsSync(f.status),
+			(r) =>
+				r.some((x) => x.event === "host-ready" && x.accepted === true && x.pid !== first.pid) ||
+				existsSync(f.status),
 		);
 
 		const receipts = f.read();
@@ -749,14 +996,14 @@ if (process.env.PI_RESTART_HANDOFF) {
 			sessionFile: first.sessionFile,
 			owner: first.owner,
 		});
-		expect(readFileSync(first.sessionFile, "utf8")).not.toContain('"customType":"late-wake"');
+		expect(readFileSync(requireSessionFile(first), "utf8")).not.toContain('"customType":"late-wake"');
 	});
 
 	it("releases extension work if a shutdown signal arrives during terminal stop for a restart", async () => {
 		const f = fixture();
 		f.start(f.extension("v1", { onTerminalStop: "signal" }), { tuiMode: "fullscreen" });
 		await f.wait((r) => r.some((x) => x.event === "settled"));
-		const first = f.read().find((r) => r.event === "start")!;
+		const first = requireReceipt(f.read(), (r) => r.event === "start", "start");
 		f.keys("/restart", "Enter");
 		await f.wait((r) => r.some((x) => x.event === "shutdown"));
 		expect(f.read().find((r) => r.event === "shutdown")).toMatchObject({ pid: first.pid, disposition: "release" });
@@ -770,14 +1017,14 @@ if (process.env.PI_RESTART_HANDOFF) {
 		const startupTimeoutMs = 10_000;
 		f.start(f.extension("v1", { holdDiscover: true, holdShutdown: true }), { startupTimeoutMs });
 		await f.wait((r) => r.some((x) => x.event === "host-ready") && r.some((x) => x.event === "settled"));
-		const first = f.read().find((r) => r.event === "start")!;
+		const first = requireReceipt(f.read(), (r) => r.event === "start", "start");
 		expect(first.owner).toBe(first.ppid);
 		expect(f.read().find((r) => r.event === "host-ready")?.accepted).toBe(true);
 
 		writeFileSync(join(f.root, "hold-discover"), "");
 		f.keys("/restart Must not run", "Enter");
 		await f.wait((r) => r.some((x) => x.event === "discover-held"));
-		const candidate = f.read().filter((r) => r.event === "start")[1]!;
+		const candidate = f.read().filter((r) => r.event === "start")[1];
 		expect(candidate).toMatchObject({ owner: first.owner, sessionFile: first.sessionFile });
 		expect(f.read().find((r) => r.event === "shutdown")).toMatchObject({ pid: first.pid, disposition: "handoff" });
 
@@ -787,13 +1034,19 @@ if (process.env.PI_RESTART_HANDOFF) {
 		f.keys("C-d");
 		await f.wait((r) => r.some((x) => x.event === "shutdown-held" && x.pid === candidate.pid));
 		// The launcher armed the deadline when it spawned the candidate, before the candidate's start receipt.
-		await new Promise((r) => setTimeout(r, Math.max(0, candidate.at! + startupTimeoutMs + 500 - Date.now())));
+		const candidateAt = candidate.at;
+		if (candidateAt === undefined) {
+			throw new Error("Expected candidate start timestamp");
+		}
+		await new Promise<void>((r) => {
+			setTimeout(r, Math.max(0, candidateAt + startupTimeoutMs + 500 - Date.now()));
+		});
 		rmSync(join(f.root, "hold-shutdown"));
 		await f.wait(() => existsSync(f.status));
 		expect(readFileSync(f.status, "utf8").trim(), `${f.screen()}\n${readFileSync(f.log, "utf8")}`).toBe("0");
 		const receipts = f.read();
 		expect(receipts.filter((r) => r.event === "start")).toHaveLength(2);
-		expect(receipts.filter((r) => r.event === "shutdown").at(-1)).toMatchObject({
+		expect(receipts.findLast((r) => r.event === "shutdown")).toMatchObject({
 			pid: candidate.pid,
 			disposition: "release",
 		});
@@ -807,17 +1060,17 @@ if (process.env.PI_RESTART_HANDOFF) {
 		const f = fixture();
 		f.start(f.extension("v1", { holdDiscover: true }), { startupTimeoutMs: 8_000 });
 		await f.wait((r) => r.some((x) => x.event === "host-ready") && r.some((x) => x.event === "settled"));
-		const first = f.read().find((r) => r.event === "start")!;
+		const first = requireReceipt(f.read(), (r) => r.event === "start", "start");
 
 		writeFileSync(join(f.root, "hold-discover"), "");
 		f.keys("/restart Continue after rollback", "Enter");
 		await f.wait((r) => r.some((x) => x.event === "discover-held"));
-		const candidate = f.read().filter((r) => r.event === "start")[1]!;
+		const candidate = f.read().filter((r) => r.event === "start")[1];
 		await f.wait((r) => r.some((x) => x.event === "shutdown" && x.pid === candidate.pid));
 		expect(f.read().find((r) => r.event === "shutdown" && r.pid === candidate.pid)?.disposition).toBe("provisional");
 		rmSync(join(f.root, "hold-discover"));
-		await f.wait((r) => r.some((x) => x.event === "prompt" && x.text?.startsWith("[Restart continuation]")));
-		const rollback = f.read().filter((r) => r.event === "start")[2]!;
+		await f.wait((r) => r.some((x) => x.event === "prompt" && x.text?.startsWith("[Restart continuation]") === true));
+		const rollback = f.read().filter((r) => r.event === "start")[2];
 		expect(rollback).toMatchObject({ owner: first.owner, sessionFile: first.sessionFile });
 		expect(f.read().filter((r) => r.event === "host-ready" && r.pid === rollback.pid)).toEqual([
 			expect.objectContaining({ accepted: true }),
@@ -832,10 +1085,10 @@ if (process.env.PI_RESTART_HANDOFF) {
 		expect(continuations).toEqual([
 			expect.objectContaining({ messageType: "user", text: "[Restart continuation]\nContinue after rollback" }),
 		]);
-		const entries = readFileSync(rollback.sessionFile, "utf8")
+		const entries = readFileSync(requireSessionFile(rollback), "utf8")
 			.trim()
 			.split("\n")
-			.map((line) => JSON.parse(line) as { customType?: string; content?: string });
+			.map((line) => parseJournalEntry(line));
 		const failure = entries.find((entry) => entry.customType === "restart-failure");
 		expect(failure?.content).toContain("made no startup progress within 8 seconds");
 		expect(failure?.content).toContain("Last startup step: starting extensions and discovering resources.");
@@ -861,14 +1114,16 @@ if (process.env.PI_RESTART_HANDOFF) {
 		const f = fixture();
 		f.start(f.extension("v1"));
 		await f.wait((r) => r.some((x) => x.event === "settled"));
-		const original = f.read().find((r) => r.event === "start")!;
+		const original = requireReceipt(f.read(), (r) => r.event === "start", "start");
 		f.keys("/admitted-work", "Enter");
 		await f.wait((r) => r.some((x) => x.event === "admitted"));
 		expect(f.read().find((r) => r.event === "admitted")?.idle).toBe(true);
-		const endpoint = f.read().find((r) => r.event === "prompt")!.endpoint;
+		const endpoint = requireEndpoint(requireReceipt(f.read(), (r) => r.event === "prompt", "prompt"));
 		expect(await requestRestart(endpoint, { message: "Continue after admitted work" })).toContain("Restart queued");
 		try {
-			await new Promise((r) => setTimeout(r, 300));
+			await new Promise<void>((r) => {
+				setTimeout(r, 300);
+			});
 			expect(
 				f.read().filter((r) => r.event === "shutdown"),
 				f.screen(),
@@ -893,40 +1148,52 @@ if (process.env.PI_RESTART_HANDOFF) {
 			"[Restart continuation]\nShell handoff (not user input):\nContinue after admitted work",
 		]);
 		expect(receipts.filter((r) => r.event === "work")).toHaveLength(2);
-		const entries = readFileSync(original.sessionFile, "utf8")
+		const entries = readFileSync(requireSessionFile(original), "utf8")
 			.trim()
 			.split("\n")
-			.map((line) => JSON.parse(line) as { customType?: string; data?: unknown });
+			.map((line) => parseJournalEntry(line));
 		expect(entries.filter((entry) => entry.customType === "admitted-work")).toEqual([
 			expect.objectContaining({ data: { completed: true } }),
 		]);
 		expect(f.screen()).not.toContain("Restart failed:");
 	});
 
-	it.each(["interrupt", "draft"])("waits for running work and handles a queued restart on %s", async (action) => {
+	it("waits for running work and cancels a queued restart on interrupt", async () => {
 		const f = fixture();
 		f.start(f.extension("v1", { holdWork: true }));
 		await f.wait((r) => r.some((x) => x.event === "work"));
-		const endpoint = f.read().find((r) => r.event === "prompt")!.endpoint;
-		expect(await requestRestart(endpoint, action === "interrupt" ? { message: "Must not run" } : {})).toContain(
-			"Restart queued",
-		);
-		await new Promise((r) => setTimeout(r, 200));
+		const endpoint = requireEndpoint(requireReceipt(f.read(), (r) => r.event === "prompt", "prompt"));
+		expect(await requestRestart(endpoint, { message: "Must not run" })).toContain("Restart queued");
+		await new Promise<void>((r) => {
+			setTimeout(r, 200);
+		});
 		expect(f.read().filter((r) => r.event === "start")).toHaveLength(1);
 		expect(f.read().filter((r) => r.event === "shutdown")).toHaveLength(0);
-		if (action === "interrupt") f.keys("Escape");
-		else {
-			f.keys("preserve this draft");
-			writeFileSync(join(f.root, "release-work"), "");
-			await f.wait((rows) => rows.filter((row) => row.event === "host-ready" && row.accepted).length === 2);
-			await vi.waitFor(() => expect(f.screen()).toContain("preserve this draft"));
-			return;
-		}
+		f.keys("Escape");
 		await f.wait((r) => r.some((x) => x.event === "settled"));
-		await new Promise((r) => setTimeout(r, 200));
+		await new Promise<void>((r) => {
+			setTimeout(r, 200);
+		});
 		expect(f.screen()).toContain("Restart cancelled");
 		expect(f.read().filter((r) => r.event === "start")).toHaveLength(1);
 		expect(f.read().filter((r) => r.event === "prompt")).toHaveLength(1);
+	});
+
+	it("waits for running work and preserves a draft when a queued restart runs", async () => {
+		const f = fixture();
+		f.start(f.extension("v1", { holdWork: true }));
+		await f.wait((r) => r.some((x) => x.event === "work"));
+		const endpoint = requireEndpoint(requireReceipt(f.read(), (r) => r.event === "prompt", "prompt"));
+		expect(await requestRestart(endpoint, {})).toContain("Restart queued");
+		await new Promise<void>((r) => {
+			setTimeout(r, 200);
+		});
+		expect(f.read().filter((r) => r.event === "start")).toHaveLength(1);
+		expect(f.read().filter((r) => r.event === "shutdown")).toHaveLength(0);
+		f.keys("preserve this draft");
+		writeFileSync(join(f.root, "release-work"), "");
+		await f.wait((rows) => rows.filter((row) => row.event === "host-ready" && row.accepted === true).length === 2);
+		await vi.waitFor(() => expect(f.screen()).toContain("preserve this draft"));
 	});
 
 	it("waits for settled handlers and their deferred user messages before restarting", async () => {
@@ -935,17 +1202,21 @@ if (process.env.PI_RESTART_HANDOFF) {
 		await f.wait((r) => r.some((x) => x.event === "settled"));
 		f.keys("Trigger settled followup", "Enter");
 		await f.wait((r) => r.some((x) => x.event === "settling"));
-		const endpoint = f.read().find((r) => r.event === "prompt")!.endpoint;
+		const endpoint = requireEndpoint(requireReceipt(f.read(), (r) => r.event === "prompt", "prompt"));
 		expect(await requestRestart(endpoint, { message: "Continue after followup" })).toContain("Restart queued");
 		try {
-			await new Promise((r) => setTimeout(r, 300));
+			await new Promise<void>((r) => {
+				setTimeout(r, 300);
+			});
 			expect(f.read().filter((r) => r.event === "shutdown")).toHaveLength(0);
 		} finally {
 			writeFileSync(join(f.root, "release-settled"), "");
 		}
 		await f.wait((r) => r.some((x) => x.event === "deferred-start"));
 		try {
-			await new Promise((r) => setTimeout(r, 300));
+			await new Promise<void>((r) => {
+				setTimeout(r, 300);
+			});
 			expect(f.read().filter((r) => r.event === "shutdown")).toHaveLength(0);
 		} finally {
 			writeFileSync(join(f.root, "release-deferred"), "");
@@ -958,7 +1229,7 @@ if (process.env.PI_RESTART_HANDOFF) {
 			"Deferred settled followup",
 			"[Restart continuation]\nShell handoff (not user input):\nContinue after followup",
 		]);
-		const originalPid = receipts.find((r) => r.event === "start")!.pid;
+		const originalPid = requireReceipt(receipts, (r) => r.event === "start", "start").pid;
 		expect(receipts.findIndex((r) => r.event === "shutdown")).toBeGreaterThan(
 			receipts.findLastIndex((r) => r.event === "settled" && r.pid === originalPid),
 		);
@@ -1006,9 +1277,13 @@ if (process.env.PI_RESTART_HANDOFF) {
 			const timer = setTimeout(() => response.end("ok"), 2500);
 			response.on("close", () => clearTimeout(timer));
 		});
-		await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+		await new Promise<void>((done) => {
+			server.listen(0, "127.0.0.1", done);
+		});
 		const address = server.address();
-		if (!address || typeof address === "string") throw new Error("Probe server did not bind");
+		if (address === null || typeof address === "string") {
+			throw new Error("Probe server did not bind");
+		}
 		const probeUrl = `http://127.0.0.1:${address.port}/delayed`;
 
 		try {
@@ -1046,7 +1321,9 @@ if (process.env.PI_RESTART_HANDOFF) {
 				}),
 			);
 
-			const firstEndpoint = f.read().find((row) => row.event === "prompt")!.endpoint;
+			const firstEndpoint = requireEndpoint(
+				requireReceipt(f.read(), (row) => row.event === "prompt", "first prompt"),
+			);
 			expect(await requestRestart(firstEndpoint, { message: "Check refreshed disk settings" })).toContain(
 				"Restart queued",
 			);
@@ -1065,18 +1342,23 @@ if (process.env.PI_RESTART_HANDOFF) {
 			const replies = reader[Symbol.asyncIterator]();
 			try {
 				socket.write(`${JSON.stringify({ action: "acquire", path: acquirePath, boundary: "settled" })}\n`);
-				const grant = JSON.parse((await replies.next()).value!) as { ok: boolean; token: string };
+				const grant = parseJsonObject(await nextLine(replies));
 				expect(grant.ok).toBe(true);
-				const worker2State = JSON.parse(readFileSync(acquirePath, "utf8")) as {
-					settings: Record<string, unknown>;
-					settingsLayers: { global: Record<string, unknown> };
-				};
+				const grantToken = requireString(grant, "token");
+				const worker2State = parseJsonObject(readFileSync(acquirePath, "utf8"));
+				if (
+					!isRecord(worker2State.settings) ||
+					!isRecord(worker2State.settingsLayers) ||
+					!isRecord(worker2State.settingsLayers.global)
+				) {
+					throw new Error("Expected worker2 settings and settingsLayers.global");
+				}
 				expect(worker2State.settings.httpIdleTimeoutMs).toBeUndefined();
 				expect(worker2State.settingsLayers.global.httpIdleTimeoutMs).toBeUndefined();
 				expect(worker2State.settings.retry).toEqual({ maxRetries: 7, baseDelayMs: 1000 });
 				expect(worker2State.settings.shellCommandPrefix).toBe("reloaded-prefix");
-				socket.write(`${JSON.stringify({ action: "release", token: grant.token })}\n`);
-				expect(JSON.parse((await replies.next()).value!)).toEqual({ ok: true });
+				socket.write(`${JSON.stringify({ action: "release", token: grantToken })}\n`);
+				expect(parseJsonObject(await nextLine(replies))).toEqual({ ok: true });
 			} finally {
 				socket.destroy();
 				reader.close();
@@ -1084,10 +1366,9 @@ if (process.env.PI_RESTART_HANDOFF) {
 
 			// Corrupt disk settings.json before a second restart; worker 3 must fall back cleanly and warn.
 			writeFileSync(settingsPath, "{ invalid json");
-			const secondEndpoint = f
-				.read()
-				.filter((row) => row.event === "prompt")
-				.at(-1)!.endpoint;
+			const secondEndpoint = requireEndpoint(
+				requireLastReceipt(f.read(), (row) => row.event === "prompt", "second prompt"),
+			);
 			expect(await requestRestart(secondEndpoint, { message: "Check invalid disk JSON fallback" })).toContain(
 				"Restart queued",
 			);
@@ -1106,7 +1387,9 @@ if (process.env.PI_RESTART_HANDOFF) {
 			expect(readFileSync(f.status, "utf8").trim()).toBe("0");
 		} finally {
 			server.closeAllConnections();
-			await new Promise<void>((done) => server.close(() => done()));
+			await new Promise<void>((done) => {
+				server.close(() => done());
+			});
 		}
 	}
 });

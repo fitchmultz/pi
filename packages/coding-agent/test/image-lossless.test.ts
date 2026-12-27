@@ -10,13 +10,27 @@ import { isLosslessWebpEligiblePng } from "../src/utils/mime.ts";
 import { loadSharp } from "../src/utils/sharp.ts";
 import { claudeSonnet45 } from "./fixtures/models.ts";
 
+function requireSharp() {
+	const sharp = loadSharp();
+	if (!sharp) {
+		throw new Error("Expected sharp to be available");
+	}
+	return sharp;
+}
+
 function createScreenshotLikeRgba(width: number, height: number): Uint8Array {
 	const rgba = new Uint8Array(width * height * 4);
 	for (let y = 0; y < height; y++) {
 		for (let x = 0; x < width; x++) {
 			const i = (y * width + x) * 4;
 			const panel = (Math.floor(x / 32) + Math.floor(y / 24)) % 4;
-			rgba[i] = panel === 0 ? 30 : panel === 1 ? 45 + (x % 64) : 230;
+			let red = 230;
+			if (panel === 0) {
+				red = 30;
+			} else if (panel === 1) {
+				red = 45 + (x % 64);
+			}
+			rgba[i] = red;
 			rgba[i + 1] = panel === 2 ? 120 + (y % 80) : 34;
 			rgba[i + 2] = panel === 3 ? 200 : 48 + ((x ^ y) % 32);
 			rgba[i + 3] = 255;
@@ -64,10 +78,9 @@ function injectApngActl(png: Buffer): Buffer {
 
 describe("lossless WebP image compression", () => {
 	it("compresses UI-like PNGs to strictly smaller bit-exact lossless WebP", async () => {
-		const sharp = loadSharp();
-		expect(sharp).not.toBeNull();
+		const sharp = requireSharp();
 		const rgba = createScreenshotLikeRgba(256, 256);
-		const png = await sharp!(rgba, { raw: { width: 256, height: 256, channels: 4 } })
+		const png = await sharp(rgba, { raw: { width: 256, height: 256, channels: 4 } })
 			.png({ compressionLevel: 6 })
 			.toBuffer();
 
@@ -78,31 +91,30 @@ describe("lossless WebP image compression", () => {
 		expect(result.bytes.byteLength).toBeLessThan(png.byteLength);
 
 		const [origPixels, webpPixels] = await Promise.all([
-			sharp!(png).ensureAlpha().raw().toBuffer(),
-			sharp!(result.bytes).ensureAlpha().raw().toBuffer(),
+			sharp(png).ensureAlpha().raw().toBuffer(),
+			sharp(result.bytes).ensureAlpha().raw().toBuffer(),
 		]);
 		expect(webpPixels.equals(origPixels)).toBe(true);
 	});
 
 	it("preserves ICC color profiles when converting PNG to lossless WebP", async () => {
-		const sharp = loadSharp();
-		expect(sharp).not.toBeNull();
+		const sharp = requireSharp();
 		const rgba = createScreenshotLikeRgba(128, 128);
-		const pngWithIcc = await sharp!(rgba, { raw: { width: 128, height: 128, channels: 4 } })
+		const pngWithIcc = await sharp(rgba, { raw: { width: 128, height: 128, channels: 4 } })
 			.withIccProfile("p3")
 			.png({ compressionLevel: 6 })
 			.toBuffer();
-		const origMeta = await sharp!(pngWithIcc).metadata();
+		const origMeta = await sharp(pngWithIcc).metadata();
 		expect(origMeta.icc).toBeDefined();
 
 		const result = await compressImageLosslessly(pngWithIcc, "image/png");
 		expect(result.compressed).toBe(true);
-		const webpMeta = await sharp!(result.bytes).metadata();
+		const webpMeta = await sharp(result.bytes).metadata();
 		expect(webpMeta.icc).toBeDefined();
 	});
 
 	it("skips 16-bit PNGs, APNGs, JPEGs, GIFs, and WebP inputs without modifying bytes", async () => {
-		const sharp = loadSharp()!;
+		const sharp = requireSharp();
 		const rgba = createScreenshotLikeRgba(128, 128);
 		const png = await sharp(rgba, { raw: { width: 128, height: 128, channels: 4 } })
 			.png()
@@ -134,28 +146,32 @@ describe("lossless WebP image compression", () => {
 	});
 
 	it("supports Photon fallback lossless WebP encoding and lossless WebP-to-PNG transcoding", async () => {
-		const sharp = loadSharp()!;
+		const sharp = requireSharp();
 		const rgba = createScreenshotLikeRgba(128, 128);
 		const png = await sharp(rgba, { raw: { width: 128, height: 128, channels: 4 } })
 			.png()
 			.toBuffer();
 
 		const photonWebp = await encodeLosslessWebpInProcess(png);
-		expect(photonWebp).not.toBeNull();
+		if (photonWebp === null) {
+			throw new Error("Expected Photon WebP output");
+		}
 		const [origPixels, photonPixels] = await Promise.all([
 			sharp(png).ensureAlpha().raw().toBuffer(),
-			sharp(photonWebp!).ensureAlpha().raw().toBuffer(),
+			sharp(photonWebp).ensureAlpha().raw().toBuffer(),
 		]);
 		expect(photonPixels.equals(origPixels)).toBe(true);
 
-		const roundTrippedPng = await transcodeWebpToPng(photonWebp!);
-		expect(roundTrippedPng).not.toBeNull();
-		const pngPixels = await sharp(roundTrippedPng!).ensureAlpha().raw().toBuffer();
+		const roundTrippedPng = await transcodeWebpToPng(photonWebp);
+		if (roundTrippedPng === null) {
+			throw new Error("Expected round-tripped PNG output");
+		}
+		const pngPixels = await sharp(roundTrippedPng).ensureAlpha().raw().toBuffer();
 		expect(pngPixels.equals(origPixels)).toBe(true);
 	});
 
 	it("runs lossless WebP compression in processImage even when autoResizeImages is false, without noisy hints", async () => {
-		const sharp = loadSharp()!;
+		const sharp = requireSharp();
 		const rgba = createScreenshotLikeRgba(256, 256);
 		const png = await sharp(rgba, { raw: { width: 256, height: 256, channels: 4 } })
 			.png()
@@ -163,14 +179,16 @@ describe("lossless WebP image compression", () => {
 
 		const result = await processImage(png, "image/png", { autoResizeImages: false });
 		expect(result.ok).toBe(true);
-		if (!result.ok) return;
+		if (!result.ok) {
+			return;
+		}
 		expect(result.mimeType).toBe("image/webp");
 		expect(result.hints).toEqual([]);
 		expect(Buffer.from(result.data, "base64").byteLength).toBeLessThan(png.byteLength);
 	});
 
 	it("avoids lossy resize when lossless WebP brings a within-dimension PNG below maxBytes", async () => {
-		const sharp = loadSharp()!;
+		const sharp = requireSharp();
 		const rgba = createScreenshotLikeRgba(256, 256);
 		const png = await sharp(rgba, { raw: { width: 256, height: 256, channels: 4 } })
 			.png({ compressionLevel: 1 })
@@ -190,7 +208,9 @@ describe("lossless WebP image compression", () => {
 		});
 
 		expect(result.ok).toBe(true);
-		if (!result.ok) return;
+		if (!result.ok) {
+			return;
+		}
 		expect(result.mimeType).toBe("image/webp");
 		expect(result.hints).toEqual([]);
 		const outPixels = await sharp(Buffer.from(result.data, "base64")).ensureAlpha().raw().toBuffer();
@@ -199,7 +219,7 @@ describe("lossless WebP image compression", () => {
 	});
 
 	it("compresses PNG images inside custom extension messages before appending to session history", async () => {
-		const sharp = loadSharp()!;
+		const sharp = requireSharp();
 		const rgba = createScreenshotLikeRgba(128, 128);
 		const png = await sharp(rgba, { raw: { width: 128, height: 128, channels: 4 } })
 			.png()
@@ -224,19 +244,23 @@ describe("lossless WebP image compression", () => {
 			const entries = sessionManager.getEntries();
 			const custom = entries.find((entry) => entry.type === "custom_message");
 			expect(custom?.type).toBe("custom_message");
-			if (custom?.type !== "custom_message" || !Array.isArray(custom.content)) return;
+			if (custom?.type !== "custom_message" || !Array.isArray(custom.content)) {
+				return;
+			}
 			const block = custom.content[0];
-			expect(block?.type).toBe("image");
-			if (block?.type !== "image") return;
+			expect(block.type).toBe("image");
+			if (block.type !== "image") {
+				return;
+			}
 			expect(block.mimeType).toBe("image/webp");
 			expect(Buffer.from(block.data, "base64").byteLength).toBeLessThan(png.byteLength);
 		} finally {
-			session.dispose();
+			await session.dispose();
 		}
 	});
 
 	it("drains concurrent lossless WebP bursts cleanly across queue handoffs and sharp errors", async () => {
-		const sharp = loadSharp()!;
+		const sharp = requireSharp();
 		const rgba = createScreenshotLikeRgba(128, 128);
 		const png = await sharp(rgba, { raw: { width: 128, height: 128, channels: 4 } })
 			.png()

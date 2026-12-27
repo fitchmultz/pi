@@ -1,10 +1,10 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { resetCapabilitiesCache, setCapabilities, Text, TuiAltScreen } from "@earendil-works/pi-tui";
-import type { Terminal as XtermTerminal } from "@xterm/headless";
+import xtermPkg from "@xterm/headless";
 import { afterEach, beforeAll, describe, expect, test } from "vitest";
 import { VirtualTerminal } from "../../tui/test/virtual-terminal.ts";
 import { initTheme } from "../src/core/theme/theme.ts";
@@ -43,7 +43,7 @@ describe.each(["regular", "fullscreen"] as const)("%s chat background boundary",
 					"fixture",
 					`fixture-${n}`,
 					{},
-					{ compactView: !!compactView },
+					{ compactView: Boolean(compactView) },
 					{
 						renderCall: () => new Text(`Card ${n}: ${"wide 界 call ".repeat(12)}`, 0, 0),
 						renderResult: (result) =>
@@ -63,7 +63,10 @@ describe.each(["regular", "fullscreen"] as const)("%s chat background boundary",
 			chat.addChild(new Text("AFTER CARDS", 0, 0));
 			renderer.addChild(chat);
 			const assertFrame = () => {
-				const xterm = (terminal as unknown as { xterm: XtermTerminal }).xterm;
+				const xterm: unknown = Reflect.get(terminal, "xterm");
+				if (!(xterm instanceof xtermPkg.Terminal)) {
+					throw new Error("Expected VirtualTerminal xterm instance");
+				}
 				const buffer = xterm.buffer.active;
 				let coloredInterior = 0;
 				for (let row = 0; row < terminal.rows; row++) {
@@ -71,7 +74,9 @@ describe.each(["regular", "fullscreen"] as const)("%s chat background boundary",
 					expect(line?.getCell(0)?.isBgDefault(), `left edge row ${row}`).toBe(true);
 					expect(line?.getCell(terminal.columns - 1)?.isBgDefault(), `right edge row ${row}`).toBe(true);
 					for (let column = 1; column < terminal.columns - 1; column++) {
-						if (line?.getCell(column)?.isBgDefault() === false) coloredInterior++;
+						if (line?.getCell(column)?.isBgDefault() === false) {
+							coloredInterior++;
+						}
 					}
 				}
 				expect(coloredInterior).toBeGreaterThan(terminal.columns);
@@ -137,7 +142,9 @@ describe.each([false, "hybrid"] as const)("chat gutter protocol compatibility (c
 		});
 		const chat = new ChatContainer();
 		chat.setCompactView(compactView);
-		for (let n = 0; n < 4; n++) chat.addChild(new UserMessageComponent(`Prompt ${n}`));
+		for (let n = 0; n < 4; n++) {
+			chat.addChild(new UserMessageComponent(`Prompt ${n}`));
+		}
 		expect(chat.render(40).filter((line) => line.startsWith("\x1b]133;A\x07"))).toHaveLength(4);
 		renderer.addChild(chat);
 		renderer.start();
@@ -172,7 +179,7 @@ describe.each([false, "hybrid"] as const)("chat gutter protocol compatibility (c
 			"read",
 			"image",
 			{},
-			{ compactView: !!compactView, imageWidthCells: 12 },
+			{ compactView: Boolean(compactView), imageWidthCells: 12 },
 			undefined,
 			renderer,
 			process.cwd(),
@@ -186,7 +193,10 @@ describe.each([false, "hybrid"] as const)("chat gutter protocol compatibility (c
 		expect(anchor).toBeGreaterThanOrEqual(0);
 		const nativeAnchor = tool.render(98).find((line) => line.includes("\x1b_G"));
 		expect(nativeAnchor).toBeDefined();
-		expect(lines[anchor].endsWith(nativeAnchor!)).toBe(true);
+		if (nativeAnchor === undefined) {
+			throw new Error("Expected native anchor");
+		}
+		expect(lines[anchor].endsWith(nativeAnchor)).toBe(true);
 		expect(lines.slice(anchor + 1, anchor + 4)).toEqual(["", "", ""]);
 		renderer.addChild(chat);
 		renderer.start();
@@ -223,10 +233,8 @@ describe.each(["regular", "fullscreen"] as const)("%s narrow chat renderer", (tu
 					],
 					{ encoding: "utf8", timeout: 10_000 },
 				);
-				let crashLog = "";
-				try {
-					crashLog = readFileSync(join(logDirectory, "pi-tui-crash.log"), "utf8");
-				} catch {}
+				const crashLogPath = join(logDirectory, "pi-tui-crash.log");
+				const crashLog = existsSync(crashLogPath) ? readFileSync(crashLogPath, "utf8") : "";
 				const diagnostics = [result.error?.stack, result.stdout, result.stderr, crashLog]
 					.filter(Boolean)
 					.join("\n");

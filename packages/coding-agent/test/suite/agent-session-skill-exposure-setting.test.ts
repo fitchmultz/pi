@@ -12,8 +12,15 @@ describe("skillExposure setting in agent session", () => {
 	const tempDirs: string[] = [];
 
 	afterEach(() => {
-		while (harnesses.length > 0) harnesses.pop()?.cleanup();
-		while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true });
+		while (harnesses.length > 0) {
+			harnesses.pop()?.cleanup();
+		}
+		while (tempDirs.length > 0) {
+			const dir = tempDirs.pop();
+			if (dir !== undefined) {
+				rmSync(dir, { recursive: true, force: true });
+			}
+		}
 	});
 
 	function createSkillFixture(name: string, body: string, options: { disableModelInvocation?: boolean } = {}) {
@@ -27,7 +34,7 @@ describe("skillExposure setting in agent session", () => {
 				"---",
 				`name: ${name}`,
 				`description: Description for ${name}.`,
-				...(options.disableModelInvocation ? ["disable-model-invocation: true"] : []),
+				...(options.disableModelInvocation === true ? ["disable-model-invocation: true"] : []),
 				"---",
 				"",
 				body,
@@ -51,11 +58,15 @@ describe("skillExposure setting in agent session", () => {
 		});
 		harnesses.push(h);
 		const snapshot = h.session.getEffectiveSystemPromptOptions();
-		snapshot.skills![0].sourceInfo.source = "mcp";
-		expect(h.session.getEffectiveSystemPromptOptions().skills![0].sourceInfo.source).toBe("local");
+		const snapshotSkill = snapshot.skills?.[0];
+		if (!snapshotSkill) {
+			throw new Error("Expected snapshot skill");
+		}
+		snapshotSkill.sourceInfo.source = "mcp";
+		expect(h.session.getEffectiveSystemPromptOptions().skills?.[0]?.sourceInfo.source).toBe("local");
 		h.session.setActiveToolsByName(["read"]);
 		expect(skill.sourceInfo.source).toBe("local");
-		expect(h.session.getEffectiveSystemPromptOptions().skills![0].sourceInfo.source).toBe("local");
+		expect(h.session.getEffectiveSystemPromptOptions().skills?.[0]?.sourceInfo.source).toBe("local");
 		expect(h.session.systemPrompt).toContain(skill.filePath);
 	});
 
@@ -77,7 +88,7 @@ describe("skillExposure setting in agent session", () => {
 		let expandedUserPrompt = "";
 		harness.setResponses([
 			(context) => {
-				sentSystemPrompt = getCurrentSystemPrompt(context.messages) ?? "";
+				sentSystemPrompt = getCurrentSystemPrompt(context.messages);
 				const user = context.messages.find((message) => message.role === "user");
 				expandedUserPrompt = user ? getMessageText(user) : "";
 				return fauxAssistantMessage("ok");
@@ -110,7 +121,7 @@ describe("skillExposure setting in agent session", () => {
 		let sentSystemPrompt = "";
 		harness.setResponses([
 			(context) => {
-				sentSystemPrompt = getCurrentSystemPrompt(context.messages) ?? "";
+				sentSystemPrompt = getCurrentSystemPrompt(context.messages);
 				return fauxAssistantMessage("ok");
 			},
 		]);
@@ -146,7 +157,7 @@ describe("skillExposure setting in agent session", () => {
 		let expandedUserPrompt = "";
 		harness.setResponses([
 			(context) => {
-				sentSystemPrompt = getCurrentSystemPrompt(context.messages) ?? "";
+				sentSystemPrompt = getCurrentSystemPrompt(context.messages);
 				const user = context.messages.find((message) => message.role === "user");
 				expandedUserPrompt = user ? getMessageText(user) : "";
 				return fauxAssistantMessage("ok");

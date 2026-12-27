@@ -8,6 +8,7 @@ import { PROVIDERS } from "../catalog/providers/index.ts";
 import type { CatalogSources } from "../catalog/sources/index.ts";
 import {
 	CATALOG_SOURCES_SNAPSHOT_PATH,
+	CATALOG_SOURCES_SNAPSHOT_SCHEMA_VERSION,
 	deserializeCatalogSourcesSnapshot,
 	readCatalogSourcesSnapshot,
 	trackCatalogSourceReads,
@@ -19,7 +20,9 @@ const temporaryRoots: string[] = [];
 
 afterEach(() => {
 	vi.unstubAllGlobals();
-	for (const root of temporaryRoots.splice(0)) rmSync(root, { force: true, recursive: true });
+	for (const root of temporaryRoots.splice(0)) {
+		rmSync(root, { force: true, recursive: true });
+	}
 });
 
 function createMinimalSources(modelsDev: CatalogSources["modelsDev"]): CatalogSources {
@@ -181,7 +184,10 @@ describe("catalog sources snapshot", () => {
 
 	it("maps both models.dev audio input forms on Responses, including models not in the snapshot", () => {
 		const { sources } = readCatalogSourcesSnapshot(CATALOG_SOURCES_SNAPSHOT_PATH);
-		const models = sources.modelsDev.openai.models!;
+		const models = sources.modelsDev.openai.models;
+		if (!models) {
+			throw new Error("Expected openai models in snapshot");
+		}
 		const id = "gpt-6.3-astra-healthcare";
 		models[id] = {
 			...models["gpt-6.2-astra-healthcare"],
@@ -258,6 +264,95 @@ describe("catalog sources snapshot", () => {
 
 	it("rejects snapshots with an unsupported schema version", () => {
 		expect(() => deserializeCatalogSourcesSnapshot({ schemaVersion: 999 })).toThrow(/schemaVersion/i);
+	});
+
+	it("names the failing field path for invalid nested snapshot sections", () => {
+		const snapshot = {
+			schemaVersion: CATALOG_SOURCES_SNAPSHOT_SCHEMA_VERSION,
+			capturedAt: "2026-12-06T21:00:00.000Z",
+			modelsDev: {},
+			modelsDevDecisions: {},
+			openRouter: { chat: [], images: [], classifiers: [] },
+			aiGateway: { chat: [], classifiers: [] },
+			nvidiaModelIds: [],
+			radius: { chat: [], images: [], classifiers: [] },
+		};
+		expect(deserializeCatalogSourcesSnapshot(snapshot).sources.openRouter).toEqual(snapshot.openRouter);
+		expect(() =>
+			deserializeCatalogSourcesSnapshot({
+				...snapshot,
+				openRouter: { ...snapshot.openRouter, chat: {} },
+			}),
+		).toThrow(/openRouter\.chat/);
+		expect(() =>
+			deserializeCatalogSourcesSnapshot({
+				...snapshot,
+				openRouter: { ...snapshot.openRouter, images: [null] },
+			}),
+		).toThrow(/openRouter\.images\[0\]/);
+		expect(() =>
+			deserializeCatalogSourcesSnapshot({
+				...snapshot,
+				openRouter: { ...snapshot.openRouter, chat: [{}] },
+			}),
+		).toThrow(/openRouter\.chat\[0\]\.id/);
+		expect(() =>
+			deserializeCatalogSourcesSnapshot({
+				...snapshot,
+				radius: { ...snapshot.radius, images: [{ id: "" }] },
+			}),
+		).toThrow(/radius\.images\[0\]\.id/);
+		expect(() =>
+			deserializeCatalogSourcesSnapshot({
+				...snapshot,
+				aiGateway: { chat: [], classifiers: "missing" },
+			}),
+		).toThrow(/aiGateway\.classifiers/);
+		expect(() =>
+			deserializeCatalogSourcesSnapshot({
+				...snapshot,
+				radius: { ...snapshot.radius, classifiers: [{ id: 1 }] },
+			}),
+		).toThrow(/radius\.classifiers\[0\]\.id/);
+		expect(() =>
+			deserializeCatalogSourcesSnapshot({
+				...snapshot,
+				modelsDev: { openai: { models: [] } },
+			}),
+		).toThrow(/modelsDev\.openai\.models/);
+		expect(() =>
+			deserializeCatalogSourcesSnapshot({
+				...snapshot,
+				modelsDev: {
+					openai: {
+						models: {
+							gpt: {
+								id: "gpt",
+								name: "GPT",
+								type: "chat",
+								modalities: { input: "text", output: ["text"] },
+							},
+						},
+					},
+				},
+			}),
+		).toThrow(/modelsDev\.openai\.models\.gpt\.modalities\.input/);
+		expect(() =>
+			deserializeCatalogSourcesSnapshot({
+				...snapshot,
+				modelsDevDecisions: {
+					"typesafe/jev-latest": { id: "typesafe/jev-latest", name: 5 },
+				},
+			}),
+		).toThrow(/modelsDevDecisions\.typesafe\/jev-latest\.name/);
+		expect(() =>
+			deserializeCatalogSourcesSnapshot({
+				...snapshot,
+				modelsDevDecisions: {
+					"typesafe/jev-latest": { id: "typesafe/jev-latest", name: "Jev", limit: { context: "big" } },
+				},
+			}),
+		).toThrow(/modelsDevDecisions\.typesafe\/jev-latest\.limit\.context/);
 	});
 
 	it("fails closed in --from-snapshot mode when a registered provider has no snapshot models", () => {

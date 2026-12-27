@@ -13,7 +13,9 @@ const dirs: string[] = [];
 
 afterEach(() => {
 	clearConfigValueCache();
-	for (const dir of dirs.splice(0)) rmSync(dir, { force: true, recursive: true });
+	for (const dir of dirs.splice(0)) {
+		rmSync(dir, { force: true, recursive: true });
+	}
 });
 
 function gatedCommand() {
@@ -41,7 +43,11 @@ it("leaves an unconfigured provider's catalog unloaded when publishing availabil
 		refreshOnCreate: false,
 	});
 	try {
-		const catalog = vi.spyOn(runtime.getProvider("openai")!, "getModels");
+		const openaiProvider = runtime.getProvider("openai");
+		if (!openaiProvider) {
+			throw new Error("Expected openai provider");
+		}
+		const catalog = vi.spyOn(openaiProvider, "getModels");
 		await runtime.getAvailable();
 		expect(catalog).not.toHaveBeenCalled();
 		await runtime.setRuntimeApiKey("openai", "test-key");
@@ -81,7 +87,7 @@ it("starts the selected provider before an unrelated command finishes, then join
 
 it("drains both startup passes when extension registration supersedes a pending command", async () => {
 	const gate = gatedCommand();
-	const firstList = Promise.withResolvers<void>();
+	const firstList = Promise.withResolvers<undefined>();
 	const list = gate.credentials.list.bind(gate.credentials);
 	vi.spyOn(gate.credentials, "list").mockImplementationOnce(async (options) => {
 		const entries = await list(options);
@@ -105,15 +111,17 @@ it("drains both startup passes when extension registration supersedes a pending 
 		startupProvider: "openai",
 	});
 	expect(errors).toEqual([]);
-	const settled = vi.fn();
+	const settled = vi.fn<() => void>();
 	const ready = runtime.waitForStartup().then(settled);
 	try {
 		expect((await runtime.getAuth("google"))?.auth.apiKey).toBe("extension-key");
-		await new Promise<void>((resolve) => setImmediate(resolve));
+		await new Promise<void>((resolve) => {
+			setImmediate(resolve);
+		});
 		expect(settled).not.toHaveBeenCalled();
 	} finally {
 		gate.release();
-		firstList.resolve();
+		firstList.resolve(undefined);
 		await ready;
 	}
 	expect((await runtime.getAuth("google"))?.auth.apiKey).toBe("extension-key");

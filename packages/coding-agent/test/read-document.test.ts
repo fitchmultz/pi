@@ -2,16 +2,42 @@ import { randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
+import type { Api, Model } from "@earendil-works/pi-ai";
+import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
 import { TextReader, Uint8ArrayWriter, ZipWriter } from "@zip.js/zip.js/index-native.js";
 import { Check } from "typebox/value";
 import { afterAll, describe, expect, it } from "vitest";
 import { processFileArguments } from "../src/cli/file-processor.ts";
+import { AuthStorage } from "../src/core/auth-storage.ts";
+import { createExtensionRuntime } from "../src/core/extensions/loader.ts";
+import { ExtensionRunner } from "../src/core/extensions/runner.ts";
 import type { ExtensionToolContext } from "../src/core/extensions/types.ts";
+import { ModelRegistry } from "../src/core/model-registry.ts";
+import { ModelRuntime } from "../src/core/model-runtime.ts";
+import { SessionManager } from "../src/core/session-manager.ts";
 import { createReadTool, createReadToolDefinition, type ReadOperations } from "../src/core/tools/read.ts";
 import { detectSupportedMediaMimeType } from "../src/utils/mime.ts";
 import { writeZipArchive } from "../src/utils/zip.ts";
 
 const pdf = Buffer.from("%PDF-1.7\n% synthetic\n%%EOF\n");
+
+async function createToolContext(cwd: string, model: Model<Api>): Promise<ExtensionToolContext> {
+	const runtime = await ModelRuntime.create({
+		credentials: AuthStorage.inMemory(),
+		modelsPath: null,
+		refreshOnCreate: false,
+	});
+	const runner = new ExtensionRunner(
+		[],
+		createExtensionRuntime(),
+		cwd,
+		SessionManager.inMemory(cwd),
+		new ModelRegistry(runtime),
+	);
+	const ctx = runner.createToolContext("read", undefined);
+	Object.defineProperty(ctx, "model", { value: model, enumerable: true, configurable: true });
+	return ctx;
+}
 
 describe("native document input", () => {
 	const cwd = mkdtempSync(join(tmpdir(), "pi-read-document-"));
@@ -47,10 +73,13 @@ describe("native document input", () => {
 	it("keeps inclusive page selections and warns rather than silently sending a whole file on other routes", async () => {
 		const path = join(cwd, "pages.pdf");
 		writeFileSync(path, pdf);
-		const ctx = {
-			cwd,
-			model: { api: "openai-responses", provider: "openai", id: "gpt-6.3-astra", input: ["text", "document"] },
-		} as unknown as ExtensionToolContext;
+		const ctx = await createToolContext(cwd, {
+			...getBuiltinModel("openai", "gpt-6.3-astra"),
+			api: "openai-responses",
+			provider: "openai",
+			id: "gpt-6.3-astra",
+			input: ["text", "document"],
+		});
 		const whole = await definition.execute("read", { path, offset: 1 }, undefined, undefined, ctx);
 		expect(whole.content[1]).not.toHaveProperty("options");
 		expect(whole.details).toBeUndefined();
@@ -59,10 +88,13 @@ describe("native document input", () => {
 		expect(selected.content[1]).toMatchObject({ type: "document", options: { startPage: 2, endPage: 4 } });
 		expect(selected.details?.documentUnsupportedByModel).toBe(ctx.model?.id);
 		expect(selected.details?.documentUnsupportedReason).toMatch(/page/i);
-		const google = {
-			cwd,
-			model: { api: "google-interactions", provider: "google", id: "gemini-4-neon", input: ["text", "document"] },
-		} as unknown as ExtensionToolContext;
+		const google = await createToolContext(cwd, {
+			...getBuiltinModel("google", "gemini-4-neon"),
+			api: "google-interactions",
+			provider: "google",
+			id: "gemini-4-neon",
+			input: ["text", "document"],
+		});
 		const gemini = await definition.execute("read", { path, offset: 2, limit: 3 }, undefined, undefined, google);
 		expect(gemini.content).toEqual(selected.content);
 		expect(gemini.details).toBeUndefined();
@@ -78,7 +110,14 @@ describe("native document input", () => {
 			{ name: "[Content_Types].xml", data: "<Types/>" },
 			{ name: "_rels/.rels", data: "<Relationships/>" },
 		]);
-		await expectOfficeDocument(path, "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+		const mimeType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+		const observed = await readOfficeDocument(path);
+		const doc = { type: "document", mimeType, filename: basename(path) };
+		expect(observed.cliAttachment).toMatchObject(doc);
+		expect(observed.localBlock).toMatchObject({ ...doc, source: { kind: "file" } });
+		for (const block of observed.remoteBlocks) {
+			expect(block).toMatchObject({ ...doc, data: observed.expectedBase64 });
+		}
 	});
 
 	it.each([
@@ -95,7 +134,14 @@ describe("native document input", () => {
 		await zip.add("_rels/.rels", new TextReader("<Relationships/>"));
 		await zip.add("xl/workbook.xml", new TextReader("<workbook/>"));
 		writeFileSync(path, await zip.close(comment));
-		await expectOfficeDocument(path, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+		const mimeType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+		const observed = await readOfficeDocument(path);
+		const doc = { type: "document", mimeType, filename: basename(path) };
+		expect(observed.cliAttachment).toMatchObject(doc);
+		expect(observed.localBlock).toMatchObject({ ...doc, source: { kind: "file" } });
+		for (const block of observed.remoteBlocks) {
+			expect(block).toMatchObject({ ...doc, data: observed.expectedBase64 });
+		}
 	});
 
 	it("recognizes a SheetJS-style OpenDocument spreadsheet with mimetype third", async () => {
@@ -106,15 +152,20 @@ describe("native document input", () => {
 		await zip.add("styles.xml", new TextReader("<document-styles/>"));
 		await zip.add("mimetype", new TextReader(mimeType));
 		writeFileSync(path, await zip.close());
-		await expectOfficeDocument(path, mimeType);
+		const observed = await readOfficeDocument(path);
+		const doc = { type: "document", mimeType, filename: basename(path) };
+		expect(observed.cliAttachment).toMatchObject(doc);
+		expect(observed.localBlock).toMatchObject({ ...doc, source: { kind: "file" } });
+		for (const block of observed.remoteBlocks) {
+			expect(block).toMatchObject({ ...doc, data: observed.expectedBase64 });
+		}
 	});
 
-	async function expectOfficeDocument(path: string, mimeType: string) {
+	async function readOfficeDocument(path: string) {
 		const bytes = readFileSync(path);
-		const doc = { type: "document", mimeType, filename: basename(path) };
-		expect((await processFileArguments([path])).attachments?.[0]).toMatchObject(doc);
-		expect((await tool.execute("read", { path })).content[1]).toMatchObject({ ...doc, source: { kind: "file" } });
-		const ops: ReadOperations = { access: async () => {}, readFile: async () => bytes };
+		const cliAttachment = (await processFileArguments([path])).attachments?.[0];
+		const localBlock = (await tool.execute("read", { path })).content[1];
+		const ops: ReadOperations = { access: async () => undefined, readFile: async () => bytes };
 		const stream: ReadOperations = {
 			...ops,
 			readFile: async () => {
@@ -125,14 +176,13 @@ describe("native document input", () => {
 				yield bytes.subarray(2);
 			},
 		};
+		const remoteBlocks = [];
 		for (const operations of [ops, stream]) {
 			const remote = createReadTool(cwd, { operations });
 			const result = await remote.execute("read", { path });
-			const block = result.content[1];
-			expect(block.type).toBe("document");
-			expect(block.type === "document" && block.data === bytes.toString("base64")).toBe(true);
-			expect(block).toMatchObject(doc);
+			remoteBlocks.push(result.content[1]);
 		}
+		return { cliAttachment, localBlock, remoteBlocks, expectedBase64: bytes.toString("base64") };
 	}
 
 	it("never infers Office from a ZIP signature and extension or embedded member names alone", async () => {
@@ -149,17 +199,24 @@ describe("native document input", () => {
 	] as const)(
 		"stops a %s document stream at the first byte over its native limit",
 		async (api, id, path, header, limit) => {
-			const ctx = { cwd, model: { api, id, input: ["text", "document"] } } as unknown as ExtensionToolContext;
+			const ctx = await createToolContext(cwd, {
+				...getBuiltinModel("google", "gemini-4-neon"),
+				api,
+				id,
+				input: ["text", "document"],
+			});
 			let reachedLimit = false;
 			const operations: ReadOperations = {
-				access: async () => {},
+				access: async () => undefined,
 				readFile: async () => {
 					throw new Error("unexpected second read");
 				},
 				async *createReadStream() {
 					const chunk = Buffer.alloc(65536);
 					header.copy(chunk);
-					for (let sent = 0; sent < limit; sent += chunk.length) yield chunk;
+					for (let sent = 0; sent < limit; sent += chunk.length) {
+						yield chunk;
+					}
 					reachedLimit = true;
 					yield Buffer.alloc(1);
 					throw new Error("stream advanced after exceeding the document limit");
@@ -178,13 +235,19 @@ describe("native document input", () => {
 		pdf.copy(bytes);
 		const path = "remote.pdf";
 		// Exactly 65,538 raw bytes fit in 87,384 base64 characters.
-		const model = { input: ["text", "document"], inputLimits: { maxRequestBytes: 87_384 } };
-		const inline = { cwd, model: { ...model, api: "openai-responses" } } as unknown as ExtensionToolContext;
-		const google = {
-			cwd,
-			model: { ...model, api: "google-interactions", provider: "google", id: "gemini-4-neon" },
-		} as unknown as ExtensionToolContext;
-		const ops: ReadOperations = { access: async () => {}, readFile: async () => bytes };
+		const baseModel = {
+			...getBuiltinModel("google", "gemini-4-neon"),
+			input: ["text", "document"] satisfies ("text" | "document")[],
+			inputLimits: { maxRequestBytes: 87_384 },
+		};
+		const inline = await createToolContext(cwd, { ...baseModel, api: "openai-responses" });
+		const google = await createToolContext(cwd, {
+			...baseModel,
+			api: "google-interactions",
+			provider: "google",
+			id: "gemini-4-neon",
+		});
+		const ops: ReadOperations = { access: async () => undefined, readFile: async () => bytes };
 		const stream: ReadOperations = {
 			...ops,
 			async *createReadStream() {
@@ -209,12 +272,14 @@ describe("native document input", () => {
 	});
 
 	it("does not wait for a full sniff buffer after a smaller inline budget is exceeded", async () => {
-		const ctx = {
-			cwd,
-			model: { api: "openai-responses", input: ["document"], inputLimits: { maxRequestBytes: 4096 } },
-		} as unknown as ExtensionToolContext;
+		const ctx = await createToolContext(cwd, {
+			...getBuiltinModel("openai", "gpt-6.3-astra"),
+			api: "openai-responses",
+			input: ["document"],
+			inputLimits: { maxRequestBytes: 4096 },
+		});
 		const operations: ReadOperations = {
-			access: async () => {},
+			access: async () => undefined,
 			readFile: async () => pdf,
 			async *createReadStream() {
 				yield pdf;

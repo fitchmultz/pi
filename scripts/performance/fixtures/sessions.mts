@@ -1,29 +1,32 @@
 import assert from "node:assert/strict";
+import { isDeepStrictEqual } from "node:util";
 import { closeSync, mkdtempSync, openSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
-import { fauxAssistantMessage } from "/pi-performance-source/packages/ai/src/providers/faux.ts";
-import { createAssistantMessageEventStream } from "/pi-performance-source/packages/ai/src/utils/event-stream.ts";
-import { prepareBranchEntries } from "/pi-performance-source/packages/coding-agent/src/core/compaction/branch-summarization.ts";
+import { fauxAssistantMessage } from "#pi-performance-source/packages/ai/src/providers/faux.ts";
+import { createAssistantMessageEventStream } from "#pi-performance-source/packages/ai/src/utils/event-stream.ts";
+import { prepareBranchEntries } from "#pi-performance-source/packages/coding-agent/src/core/compaction/branch-summarization.ts";
 import {
 	compact,
 	prepareCompaction,
-} from "/pi-performance-source/packages/coding-agent/src/core/compaction/compaction.ts";
+} from "#pi-performance-source/packages/coding-agent/src/core/compaction/compaction.ts";
 import {
 	type FileEntry,
 	type SessionEntry,
 	SessionManager,
-} from "/pi-performance-source/packages/coding-agent/src/core/session-manager.ts";
+} from "#pi-performance-source/packages/coding-agent/src/core/session-manager.ts";
 import {
 	copyWorkingSession,
 	copyWorkingSessionMemory,
-} from "/pi-performance-source/packages/coding-agent/src/core/working-session.ts";
-import { createHarness } from "/pi-performance-source/packages/coding-agent/test/suite/harness.ts";
+} from "#pi-performance-source/packages/coding-agent/src/core/working-session.ts";
+import { createHarness } from "#pi-performance-source/packages/coding-agent/test/suite/harness.ts";
 import { witness } from "../proof.mjs";
 
 const mode = process.argv[2] ?? "projection";
-if (mode === "boundary") process.env.PI_EXTENSION_PERFORMANCE = "1";
+if (mode === "boundary") {
+	process.env.PI_EXTENSION_PERFORMANCE = "1";
+}
 const smoke = process.argv.includes("--smoke");
 const count = Number(process.env.SESSION_ENTRIES ?? (smoke ? 20 : 10_000));
 const iterations = Number(process.env.SESSION_ITERATIONS ?? (smoke ? 1 : 25));
@@ -71,8 +74,10 @@ function history(n: number, offBranch = false, named = false): FileEntry[] {
 	return entries;
 }
 
-async function measure(name: string, operation: () => unknown | Promise<unknown>, runs = iterations): Promise<void> {
-	for (let i = 0; i < (smoke ? 0 : Math.min(3, runs)); i++) await operation();
+async function measure(name: string, operation: () => unknown, runs = iterations): Promise<void> {
+	for (let i = 0; i < (smoke ? 0 : Math.min(3, runs)); i++) {
+		await operation();
+	}
 	globalThis.gc?.();
 	const heapBefore = process.memoryUsage().heapUsed;
 	const samples: number[] = [];
@@ -82,7 +87,9 @@ async function measure(name: string, operation: () => unknown | Promise<unknown>
 		const value = await operation();
 		samples.push(performance.now() - start);
 		lastValue = value;
-		if (typeof value === "number") sink += value;
+		if (typeof value === "number") {
+			sink += value;
+		}
 	}
 	const heapAfter = process.memoryUsage().heapUsed;
 	samples.sort((a, b) => a - b);
@@ -108,28 +115,38 @@ function semantic(
 	ids = new Map<string, string>(),
 ): unknown {
 	const model = harness.getModel();
-	const text = JSON.stringify(value, function (this: { api?: string; role?: string }, key, item: unknown) {
-		if (key === "timestamp" || key === "createdAt" || key === "durationMs") return undefined;
-		// Faux prompt-token estimates include generated paths; their raw usage is logged separately.
-		if (
-			key === "usage" &&
-			this.role === "assistant" &&
-			this.api === model.api &&
-			item !== null &&
-			typeof item === "object" &&
-			"input" in item &&
-			"totalTokens" in item
-		) {
-			const { input: _input, totalTokens: _totalTokens, ...usage } = item;
-			return usage;
+	function stripUsage(item: unknown): unknown {
+		if (typeof item !== "object" || item === null || !("input" in item) || !("totalTokens" in item)) {
+			return item;
 		}
-		if (typeof item !== "string") return item;
-		if (ids.has(item)) return ids.get(item);
-		if (item === model.api) return "<faux-api>";
-		if (item === model.provider) return "<faux-provider>";
+		const { input: _input, totalTokens: _totalTokens, ...usage } = item;
+		return usage;
+	}
+	const text: unknown = JSON.stringify(value, function (this: { api?: string; role?: string }, key, item: unknown) {
+		if (["timestamp", "createdAt", "durationMs"].includes(key)) {
+			return;
+		}
+		// Faux prompt-token estimates include generated paths; their raw usage is logged separately.
+		if (key === "usage" && this.role === "assistant" && this.api === model.api) {
+			return stripUsage(item);
+		}
+		if (typeof item !== "string") {
+			return item;
+		}
+		if (ids.has(item)) {
+			return ids.get(item);
+		}
+		if (item === model.api) {
+			return "<faux-api>";
+		}
+		if (item === model.provider) {
+			return "<faux-provider>";
+		}
 		return item;
 	});
-	if (text === undefined) return undefined;
+	if (typeof text !== "string") {
+		return;
+	}
 	return JSON.parse(
 		text
 			.replaceAll(harness.tempDir, "<fixture>")
@@ -150,7 +167,9 @@ function writeJournal(path: string, entries: FileEntry[]): void {
 				chunk = "";
 			}
 		}
-		if (chunk) writeFileSync(fd, chunk);
+		if (chunk.length > 0) {
+			writeFileSync(fd, chunk);
+		}
 	} finally {
 		closeSync(fd);
 	}
@@ -174,7 +193,9 @@ if (mode === "projection") {
 		const manager = SessionManager.inMemory("/tmp", undefined, history(count, false, named));
 		assert.equal(manager.getSessionName(), named ? "old name" : undefined);
 		await measure(named ? "name-near-start" : "unnamed", () => {
-			for (let frame = 0; frame < 100; frame++) sink += manager.getSessionName()?.length ?? 0;
+			for (let frame = 0; frame < 100; frame++) {
+				sink += manager.getSessionName()?.length ?? 0;
+			}
 			return 100;
 		});
 	}
@@ -182,18 +203,16 @@ if (mode === "projection") {
 	const entries: SessionEntry[] = Array.from({ length: count }, (_, i) => ({
 		type: "message",
 		id: `msg-${i}`,
-		parentId: i ? `msg-${i - 1}` : null,
+		parentId: i !== 0 ? `msg-${i - 1}` : null,
 		timestamp: stamp,
 		message: { role: "user", content: `entry ${i}`, timestamp: i },
 	}));
 	const prepared = prepareBranchEntries(entries, 0);
-	assert.equal(prepared.messages.length, count);
-	assert.equal(prepared.messages[0].role, "user");
-	assert.equal("content" in prepared.messages[0] && prepared.messages[0].content, "entry 0");
-	assert.equal(
-		"content" in prepared.messages[count - 1] && prepared.messages[count - 1].content,
-		`entry ${count - 1}`,
-	);
+	assert.ok(prepared.messages.length === count);
+	const first = prepared.messages[0];
+	const last = prepared.messages.at(-1);
+	assert.ok(first?.role === "user" && first.content === "entry 0");
+	assert.ok(last?.role === "user" && last.content === `entry ${count - 1}`);
 	await measure("branch-preparation-full-budget", () => prepareBranchEntries(entries, 0).messages.length);
 	// The tiny smoke input needs a smaller retention budget to exercise compaction.
 	const compactionSettings = { enabled: true, reserveTokens: 16384, keepRecentTokens: smoke ? 1 : 200 };
@@ -204,8 +223,8 @@ if (mode === "projection") {
 	const compaction = prepareCompaction(entries, compactionSettings);
 	assert.ok(compaction);
 	if (smoke) {
-		assert.equal(compaction.firstKeptEntryId, `msg-${count - 1}`);
-		assert.equal(compaction.messagesToSummarize.length, count - 1);
+		assert.ok(compaction.firstKeptEntryId === `msg-${count - 1}`);
+		assert.ok(compaction.messagesToSummarize.length === count - 1);
 	}
 	witness(
 		"compaction-output",
@@ -244,17 +263,16 @@ if (mode === "projection") {
 		for (let i = 0; i < files; i++) {
 			const entries = history(count);
 			const header = entries[0];
-			assert.equal(header.type, "session");
-			if (header.type !== "session") throw new Error("header");
+			assert.ok(header?.type === "session");
 			header.id = `list-${i}`;
-			header.cwd = i % 3 ? "/tmp/other-workspace" : "/tmp";
+			header.cwd = i % 3 !== 0 ? "/tmp/other-workspace" : "/tmp";
 			writeJournal(join(directory, `session-${i}.jsonl`), entries);
 		}
 		await measure(
 			"list-custom-flat-current-cwd",
 			async () => {
 				const sessions = await SessionManager.list("/tmp", directory);
-				assert.equal(sessions.length, Math.ceil(files / 3));
+				assert.ok(sessions.length === Math.ceil(files / 3));
 				assert(sessions.every((s) => s.cwd === "/tmp" && s.allMessagesText.includes("active input")));
 				return sessions.length;
 			},
@@ -267,10 +285,12 @@ if (mode === "projection") {
 		);
 		// Activity-clock ordering remains the owner tests' contract.
 		const listed = await SessionManager.listAll(directory);
-		assert.equal(listed.length, files);
-		assert.deepEqual(
-			listed.map((session) => session.id).sort(),
-			Array.from({ length: files }, (_, i) => `list-${i}`).sort(),
+		assert.ok(listed.length === files);
+		assert.ok(
+			isDeepStrictEqual(
+				new Set(listed.map((session) => session.id)),
+				new Set(Array.from({ length: files }, (_, i) => `list-${i}`)),
+			),
 		);
 		const normalized = listed
 			.map(({ modified: _modified, ...session }) => session)
@@ -284,42 +304,46 @@ if (mode === "projection") {
 		rmSync(directory, { recursive: true });
 	}
 } else if (mode === "boundary" || mode === "context" || mode === "working") {
-	for (const hooks of mode === "boundary" ? [false, true, "readers"] : [false]) {
+	async function measureSession(hooks: boolean | "readers"): Promise<void> {
 		const manager = SessionManager.inMemory("/tmp", undefined, history(count));
 		const previews: Array<{ messages: number; pending: number; canContinue: boolean }> = [];
 		const harness = await createHarness({
 			sessionManager: manager,
 			settings: { compaction: { enabled: false } },
-			extensionFactories: hooks
-				? [
-						(pi) => {
-							pi.on("turn_end", () => {});
-							pi.on("agent_before_settle", () => {});
-							if (hooks !== "readers") return;
-							// Completion delivery and Intercom each read only the pending queue.
-							for (let i = 0; i < 2; i++) {
+			...(hooks === false
+				? {}
+				: {
+						extensionFactories: [
+							(pi) => {
+								pi.on("turn_end", () => undefined);
+								pi.on("agent_before_settle", () => undefined);
+								if (hooks !== "readers") {
+									return;
+								}
+								// Completion delivery and Intercom each read only the pending queue.
+								for (let i = 0; i < 2; i++) {
+									pi.on("turn_end", (event) => {
+										assert.equal(event.context.pendingMessages.length, 0);
+									});
+								}
+								pi.on("turn_end", (_event, ctx) => {
+									assert.equal(typeof ctx.getContextUsage()?.tokens, "number");
+								});
 								pi.on("turn_end", (event) => {
-									assert.equal(event.context.pendingMessages.length, 0);
+									const context = event.context;
+									const last = context.contextMessages.at(-1);
+									assert(last?.role === "assistant");
+									assert.deepEqual(last.content, [{ type: "text", text: "done" }]);
+									assert.equal(context.canContinue, false);
+									previews.push({
+										messages: context.contextMessages.length,
+										pending: context.pendingMessages.length,
+										canContinue: context.canContinue,
+									});
 								});
-							}
-							pi.on("turn_end", (_event, ctx) => {
-								assert.equal(typeof ctx.getContextUsage()?.tokens, "number");
-							});
-							pi.on("turn_end", (event) => {
-								const context = event.context;
-								const last = context.contextMessages.at(-1);
-								assert(last?.role === "assistant");
-								assert.deepEqual(last.content, [{ type: "text", text: "done" }]);
-								assert.equal(context.canContinue, false);
-								previews.push({
-									messages: context.contextMessages.length,
-									pending: context.pendingMessages.length,
-									canContinue: context.canContinue,
-								});
-							});
-						},
-					]
-				: undefined,
+							},
+						],
+					}),
 		});
 		let projections = 0;
 		const project = manager.buildSessionProjection.bind(manager);
@@ -329,20 +353,14 @@ if (mode === "projection") {
 		};
 		try {
 			if (mode === "boundary") {
-				await measure(
-					hooks === "readers"
-						? "prompt-context-reading-boundary-hooks"
-						: hooks
-							? "prompt-noop-boundary-hooks"
-							: "prompt-no-boundary-hooks",
-					async () => {
-						harness.setResponses([fauxAssistantMessage("done")]);
-						await harness.session.prompt("start");
-						return harness.faux.state.callCount;
-					},
-				);
+				const standard = hooks === true ? "prompt-noop-boundary-hooks" : "prompt-no-boundary-hooks";
+				await measure(hooks === "readers" ? "prompt-context-reading-boundary-hooks" : standard, async () => {
+					harness.setResponses([fauxAssistantMessage("done")]);
+					await harness.session.prompt("start");
+					return harness.faux.state.callCount;
+				});
 				if (hooks === "readers") {
-					assert.equal(previews.length, harness.faux.state.callCount);
+					assert.ok(previews.length === harness.faux.state.callCount);
 					witness("boundary-previews", { mode, count, payloadBytes, iterations }, previews);
 				}
 				witness(
@@ -362,7 +380,9 @@ if (mode === "projection") {
 			} else if (mode === "context") {
 				harness.session.getContextUsage();
 				await measure("same-leaf-context-usage-100-reads", () => {
-					for (let i = 0; i < 100; i++) sink += harness.session.getContextUsage()?.tokens ?? 0;
+					for (let i = 0; i < 100; i++) {
+						sink += harness.session.getContextUsage()?.tokens ?? 0;
+					}
 					return 100;
 				});
 				await measure("new-leaf-context-usage", () => {
@@ -396,6 +416,9 @@ if (mode === "projection") {
 		} finally {
 			harness.cleanup();
 		}
+	}
+	for (const hooks of mode === "boundary" ? ([false, true, "readers"] as const) : ([false] as const)) {
+		await measureSession(hooks);
 	}
 } else if (mode === "split") {
 	const harness = await createHarness();

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { type ChildProcess, execFileSync, spawnSync } from "node:child_process";
+import { ChildProcess, execFileSync, spawnSync } from "node:child_process";
 import { channel } from "node:diagnostics_channel";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,14 +12,14 @@ import {
 	type ToolCall,
 	type VideoContent,
 } from "@earendil-works/pi-ai";
-import { getModel } from "@earendil-works/pi-ai/compat";
+import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ClientVideoRuntime } from "../src/core/video/client.ts";
 import { VideoRuntime } from "../src/core/video/runtime.ts";
 import { mediaFileSource } from "../src/utils/media-file.ts";
 import * as outputFiles from "../src/utils/output-files.ts";
 
-const model = getModel("openai", "gpt-6.3-astra")!;
+const model = getBuiltinModel("openai", "gpt-6.3-astra");
 let client: ClientVideoRuntime;
 let runtime: VideoRuntime;
 beforeEach(() => {
@@ -37,7 +37,9 @@ function prompt(...videos: VideoContent[]) {
 
 function ids(messages: Message[]): string[] {
 	return messages.flatMap((message) => {
-		if (message.role !== "user" || typeof message.content === "string") return [];
+		if (message.role !== "user" || typeof message.content === "string") {
+			return [];
+		}
 		return message.content.map((part) => {
 			assert(part.type === "video" && part.source?.kind === "client");
 			return part.source.videoId;
@@ -95,10 +97,18 @@ it("omits incompatible attachments by role and only handles recorded native tool
 		content: [{ ...video, options: { processing: "agentic", fps: 2 } }],
 	});
 	const prepared = await client.prepare(model, context);
-	expect(prepared.messages).toMatchObject([
-		{ content: [{ type: "text", text: expect.stringMatching(/video omitted:.*local/i) }] },
-		{ content: [{ type: "text", text: expect.stringMatching(/tool video omitted:.*fps/i) }] },
-	]);
+	expect(prepared.messages).toHaveLength(2);
+	const [firstMsg, secondMsg] = prepared.messages;
+	assert(Array.isArray(firstMsg.content) && Array.isArray(secondMsg.content));
+	expect(firstMsg.content).toHaveLength(1);
+	expect(secondMsg.content).toHaveLength(1);
+	const firstPart = firstMsg.content[0];
+	const secondPart = secondMsg.content[0];
+	if (firstPart.type !== "text" || secondPart.type !== "text") {
+		throw new Error("Expected omitted video text parts");
+	}
+	expect(firstPart.text).toMatch(/video omitted:.*local/i);
+	expect(secondPart.text).toMatch(/tool video omitted:.*fps/i);
 	const metadata = native("video_unknown", "video_metadata_call");
 	expect(client.toolForCall({ ...metadata.call, thoughtSignature: undefined }, [])).toBeUndefined();
 	await expect(metadata.execute(context.messages)).rejects.toThrow(/attach/i);
@@ -155,14 +165,21 @@ describe.runIf(installed)("Astra client media", () => {
 	});
 
 	it("reuses private inline media, deletes it on dispose, and restores the same ID on a fresh runtime", async () => {
-		const writes = vi.spyOn(outputFiles, "writeOutputFile");
+		const originalWrite = outputFiles.writeOutputFile;
+		const writtenPaths: string[] = [];
+		const writes = vi.spyOn(outputFiles, "writeOutputFile").mockImplementation(async (...args) => {
+			const written = await originalWrite(...args);
+			writtenPaths.push(written);
+			return written;
+		});
 		const original = prompt({ type: "video", mimeType: video.mimeType, data: readFileSync(path).toString("base64") });
 		const prepared = await client.prepare(model, original);
 		const [id] = ids(prepared.messages);
 		expect(JSON.stringify(prepared)).not.toContain('"data"');
 		expect(ids((await client.prepare(model, original)).messages)).toEqual([id]);
 		expect(writes).toHaveBeenCalledTimes(1);
-		const temporary = await writes.mock.results[0].value;
+		const temporary = writtenPaths[0];
+		expect(temporary).toBeDefined();
 		expect(existsSync(temporary)).toBe(true);
 		await client.dispose();
 		expect(existsSync(temporary)).toBe(false);
@@ -190,7 +207,9 @@ describe.runIf(installed)("Astra client media", () => {
 		await assert.rejects(client.dispose(), (error) => {
 			assert(error instanceof AggregateError);
 			expect(error.errors).toHaveLength(count);
-			for (const path of failures) expect(error.errors).toContainEqual(expect.objectContaining({ path }));
+			for (const failedPath of failures) {
+				expect(error.errors).toContainEqual(expect.objectContaining({ path: failedPath }));
+			}
 			return true;
 		});
 		expect(paths.filter(existsSync)).toEqual(failures);
@@ -221,8 +240,8 @@ describe.runIf(installed)("Astra client media", () => {
 				output: await read.execute(original.messages, signal),
 			},
 		];
-		return async (signal?: AbortSignal) => {
-			const options: StreamOptions = { signal };
+		return async (applySignal?: AbortSignal) => {
+			const options: StreamOptions = { signal: applySignal };
 			await runtime.prepare(model, original, options);
 			const { onPayload } = options;
 			assert(onPayload);
@@ -230,24 +249,42 @@ describe.runIf(installed)("Astra client media", () => {
 		};
 	}
 
-	const withFrames = {
-		input: [
-			expect.anything(),
-			expect.anything(),
-			{
-				output: {
-					frames: [expect.objectContaining({ image_url: expect.stringContaining("data:image/png;base64,") })],
-				},
-			},
-		],
-	};
+	function getPayloadInput(payload: unknown): unknown[] {
+		assert(payload !== null && typeof payload === "object" && "input" in payload && Array.isArray(payload.input));
+		return payload.input;
+	}
+
+	function extractPngFrame(payload: unknown, expectedInputLength = 3): { input: unknown[]; imageUrl: string } {
+		const input = getPayloadInput(payload);
+		expect(input).toHaveLength(expectedInputLength);
+		expect(input[0]).toBeDefined();
+		expect(input[0]).not.toBeNull();
+		expect(input[1]).toBeDefined();
+		expect(input[1]).not.toBeNull();
+		const entry = input[2];
+		assert(
+			entry !== null &&
+				typeof entry === "object" &&
+				"output" in entry &&
+				entry.output !== null &&
+				typeof entry.output === "object" &&
+				"frames" in entry.output &&
+				Array.isArray(entry.output.frames),
+		);
+		expect(entry.output.frames).toHaveLength(1);
+		const frame: unknown = entry.output.frames[0];
+		assert(
+			frame !== null && typeof frame === "object" && "image_url" in frame && typeof frame.image_url === "string",
+		);
+		return { input, imageUrl: frame.image_url };
+	}
 
 	it("decodes on the next prompt even if the tool's turn was cancelled before fitting", async () => {
 		const cancel = new AbortController();
 		const prepare = await scheduledRead(cancel.signal);
 		cancel.abort();
 		const apply = await prepare(new AbortController().signal);
-		expect(await apply()).toMatchObject(withFrames);
+		expect(extractPngFrame(await apply()).imageUrl).toContain("data:image/png;base64,");
 	});
 
 	it("revalidates the file between preparation and fitting", async () => {
@@ -255,9 +292,15 @@ describe.runIf(installed)("Astra client media", () => {
 		const apply = await prepare();
 		writeFileSync(path, "changed");
 		const result = await apply();
-		expect(result).toMatchObject({
-			input: [expect.anything(), expect.anything(), { output: expect.stringMatching(/changed/i) }],
-		});
+		const input = getPayloadInput(result);
+		expect(input).toHaveLength(3);
+		expect(input[0]).toBeDefined();
+		expect(input[0]).not.toBeNull();
+		expect(input[1]).toBeDefined();
+		expect(input[1]).not.toBeNull();
+		const entry = input[2];
+		assert(entry !== null && typeof entry === "object" && "output" in entry && typeof entry.output === "string");
+		expect(entry.output).toMatch(/changed/i);
 		expect(JSON.stringify(result)).not.toContain("private clip");
 	});
 
@@ -266,34 +309,52 @@ describe.runIf(installed)("Astra client media", () => {
 		const children = channel("child_process");
 		const started = Promise.withResolvers<ChildProcess>();
 		const observe = (message: unknown) => {
-			const { process } = message as { process: ChildProcess };
-			process.once("spawn", () => {
-				if (process.spawnfile === "ffmpeg") started.resolve(process);
+			if (
+				message === null ||
+				typeof message !== "object" ||
+				!("process" in message) ||
+				!(message.process instanceof ChildProcess)
+			) {
+				return;
+			}
+			const child = message.process;
+			child.once("spawn", () => {
+				if (child.spawnfile === "ffmpeg") {
+					started.resolve(child);
+				}
 			});
 		};
 		children.subscribe(observe);
 		return started.promise.finally(() => children.unsubscribe(observe));
 	}
 
-	it.each(["abort", "dispose"] as const)(
-		"stops the active decoder on %s and never caches cancellation",
-		async (action) => {
-			const prepare = await scheduledRead();
-			const cancel = new AbortController();
-			const apply = await prepare(cancel.signal);
-			const started = nextDecoder();
-			const pending = expect(apply()).rejects.toMatchObject({ name: "AbortError" });
-			const child = await started;
-			if (action === "abort") cancel.abort();
-			else await runtime.dispose();
-			await pending;
-			expect(child.killed).toBe(true);
-			if (action === "abort") {
-				const replay = await prepare();
-				expect(await replay()).toMatchObject(withFrames);
-			}
-		},
-	);
+	it("stops the active decoder on abort and never caches cancellation", async () => {
+		const prepare = await scheduledRead();
+		const cancel = new AbortController();
+		const apply = await prepare(cancel.signal);
+		const started = nextDecoder();
+		const pending = Promise.resolve(apply());
+		pending.catch(() => undefined);
+		const child = await started;
+		cancel.abort();
+		await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+		expect(child.killed).toBe(true);
+		const replay = await prepare();
+		expect(extractPngFrame(await replay()).imageUrl).toContain("data:image/png;base64,");
+	});
+
+	it("stops the active decoder on dispose", async () => {
+		const prepare = await scheduledRead();
+		const cancel = new AbortController();
+		const apply = await prepare(cancel.signal);
+		const started = nextDecoder();
+		const pending = Promise.resolve(apply());
+		pending.catch(() => undefined);
+		const child = await started;
+		await runtime.dispose();
+		await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+		expect(child.killed).toBe(true);
+	});
 
 	it("keeps a shared decode alive for the other request", async () => {
 		const prepare = await scheduledRead();
@@ -301,12 +362,13 @@ describe.runIf(installed)("Astra client media", () => {
 		const first = await prepare(cancel.signal);
 		const second = await prepare();
 		const started = nextDecoder();
-		const pending = expect(first()).rejects.toMatchObject({ name: "AbortError" });
+		const pending = Promise.resolve(first());
+		pending.catch(() => undefined);
 		const other = second();
 		const child = await started;
 		cancel.abort();
-		await pending;
-		expect(await other).toMatchObject(withFrames);
+		await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+		expect(extractPngFrame(await other).imageUrl).toContain("data:image/png;base64,");
 		expect(child.killed).toBe(false);
 	});
 
@@ -333,14 +395,21 @@ describe.runIf(installed)("Astra client media", () => {
 			expect(await client.apply({ input }, target)).toEqual({ input });
 		}
 		const applied = await client.apply(payload, target);
-		expect(applied).toMatchObject({
-			input: [
-				source,
-				read.item,
-				{ output: { frames: [{ image_url: expect.stringContaining("data:image/png;base64,") }] } },
-				{ role: "user", content: expect.stringContaining("Partial video read") },
-			],
-		});
+		const appliedInput = getPayloadInput(applied);
+		expect(appliedInput).toHaveLength(4);
+		expect(appliedInput[0]).toEqual(source);
+		expect(appliedInput[1]).toEqual(read.item);
+		expect(extractPngFrame(applied, 4).imageUrl).toContain("data:image/png;base64,");
+		const noteEntry = appliedInput[3];
+		assert(
+			noteEntry !== null &&
+				typeof noteEntry === "object" &&
+				"role" in noteEntry &&
+				"content" in noteEntry &&
+				typeof noteEntry.content === "string",
+		);
+		expect(noteEntry.role).toBe("user");
+		expect(noteEntry.content).toContain("Partial video read");
 		expect(Buffer.byteLength(JSON.stringify(applied))).toBeLessThanOrEqual(target.inputLimits.maxRequestBytes);
 		expect(payload.input).toHaveLength(3);
 		rmSync(path);

@@ -40,7 +40,7 @@ function assistant(
 			usage,
 			stopReason: "stop",
 			timestamp: Date.parse(timestamp),
-			durationMs,
+			...(durationMs !== undefined ? { durationMs } : {}),
 		} satisfies AssistantMessage,
 	};
 }
@@ -66,52 +66,52 @@ function fixture(profile = ".pi/agent") {
 	};
 }
 
-test("reports multiple working directories and nested child runs unless excluded", (t) => {
-	const { write, run, cleanup } = fixture("profile");
-	t.after(cleanup);
-	write("--work-one--/main.jsonl", { id: "main", cwd: "/work/one", timestamp: recent }, [assistant("main")]);
-	write("--work-two--/main.jsonl", { id: "other", cwd: "/work/two", timestamp: recent }, [assistant("other")]);
-	write("agent-runs/main/child/nested/session.jsonl", { id: "child", cwd: "/work/one", timestamp: recent }, [
+await test("reports multiple working directories and nested child runs unless excluded", (t) => {
+	const f = fixture("profile");
+	t.after(f.cleanup);
+	f.write("--work-one--/main.jsonl", { id: "main", cwd: "/work/one", timestamp: recent }, [assistant("main")]);
+	f.write("--work-two--/main.jsonl", { id: "other", cwd: "/work/two", timestamp: recent }, [assistant("other")]);
+	f.write("agent-runs/main/child/nested/session.jsonl", { id: "child", cwd: "/work/one", timestamp: recent }, [
 		assistant("child", { model: "child-model" }),
 	]);
-	write("subagent-runs/legacy/child/session.jsonl", { id: "legacy", cwd: "/work/one", timestamp: recent }, [
+	f.write("subagent-runs/legacy/child/session.jsonl", { id: "legacy", cwd: "/work/one", timestamp: recent }, [
 		assistant("legacy", { model: "child-model" }),
 	]);
-	write(
+	f.write(
 		"--work-one--/main/81eb1e0d-8b0d-403d-891e-78f296a870c1/run-0/session.jsonl",
 		{ id: "legacy-local", cwd: "/work/one", timestamp: recent },
 		[assistant("legacy-local", { model: "child-model" })],
 	);
 
-	assert.partialDeepStrictEqual(JSON.parse(run("--no-subagents", "--json")), { total: { requests: 2 } });
-	assert.partialDeepStrictEqual(JSON.parse(run("--json")), {
+	assert.partialDeepStrictEqual(JSON.parse(f.run("--no-subagents", "--json")), { total: { requests: 2 } });
+	assert.partialDeepStrictEqual(JSON.parse(f.run("--json")), {
 		days: [{ day: today, total: { requests: 5 } }],
 		total: { requests: 5, timedRequests: 0, endToEndOutputTokensPerSecond: null },
 		providers: [{ provider: "anthropic", models: [{ model: "child-model" }, { model: "example" }] }],
 	});
-	assert.partialDeepStrictEqual(JSON.parse(run("--dir", "/work/one", "--json")), { total: { requests: 4 } });
-	assert.partialDeepStrictEqual(JSON.parse(run("-d", "/work/two", "--json")), { total: { requests: 1 } });
-	assert.match(run("--by-model"), /anthropic\/child-model/);
+	assert.partialDeepStrictEqual(JSON.parse(f.run("--dir", "/work/one", "--json")), { total: { requests: 4 } });
+	assert.partialDeepStrictEqual(JSON.parse(f.run("-d", "/work/two", "--json")), { total: { requests: 1 } });
+	assert.match(f.run("--by-model"), /anthropic\/child-model/);
 });
 
-test("filters resumed journals by modification time and individual entries by date", (t) => {
-	const { write, run, cleanup } = fixture();
-	t.after(cleanup);
+await test("filters resumed journals by modification time and individual entries by date", (t) => {
+	const f = fixture();
+	t.after(f.cleanup);
 	const yesterday = new Date(Date.parse(recent) - 86_400_000).toISOString();
-	write("--work-one--/2020-01-01T00-00-00-000Z_resumed.jsonl", { id: "resumed", cwd: "/work/one", timestamp: old }, [
+	f.write("--work-one--/2020-01-01T00-00-00-000Z_resumed.jsonl", { id: "resumed", cwd: "/work/one", timestamp: old }, [
 		assistant("old", { timestamp: old }),
 		assistant("yesterday", { timestamp: yesterday }),
 		assistant("today"),
 	]);
-	const stale = write(
+	const stale = f.write(
 		"--work-one--/2020-01-01T00-00-00-000Z_stale.jsonl",
 		{ id: "stale", cwd: "/work/one", timestamp: recent },
 		[assistant("stale")],
 	);
 	utimesSync(stale, new Date(old), new Date(old));
 
-	assert.match(run("-d", "/work/one", "-n", "2"), /GRAND TOTAL:.*\$2\.0000/);
-	assert.partialDeepStrictEqual(JSON.parse(run("--days", "2", "--json")), {
+	assert.match(f.run("-d", "/work/one", "-n", "2"), /GRAND TOTAL:.*\$2\.0000/);
+	assert.partialDeepStrictEqual(JSON.parse(f.run("--days", "2", "--json")), {
 		days: [
 			{ day: yesterday.slice(0, 10), total: { requests: 1 } },
 			{ day: today, total: { requests: 1 } },
@@ -120,9 +120,9 @@ test("filters resumed journals by modification time and individual entries by da
 	});
 });
 
-test("counts standalone usage once and uses only timed requests for response rate", (t) => {
-	const { write, run, cleanup } = fixture();
-	t.after(cleanup);
+await test("counts standalone usage once and uses only timed requests for response rate", (t) => {
+	const f = fixture();
+	t.after(f.cleanup);
 	const turn = assistant("assistant", { durationMs: 1_000 });
 	const warm: UsageEntry = {
 		type: "usage",
@@ -135,19 +135,19 @@ test("counts standalone usage once and uses only timed requests for response rat
 		usage,
 		durationMs: 3_000,
 	};
-	const parentSession = write(
+	const parentSession = f.write(
 		`--work-one--/${today}T00-00-00-000Z_main.jsonl`,
 		{ id: "main", cwd: "/work/one", timestamp: recent },
 		[turn, warm],
 	);
-	assert.match(run("-d", "/work/one", "-n", "2"), /GRAND TOTAL:.*\$2\.0000/);
+	assert.match(f.run("-d", "/work/one", "-n", "2"), /GRAND TOTAL:.*\$2\.0000/);
 
-	write("agent-runs/main/child/session.jsonl", { id: "child", cwd: "/work/one", timestamp: recent, parentSession }, [
+	f.write("agent-runs/main/child/session.jsonl", { id: "child", cwd: "/work/one", timestamp: recent, parentSession }, [
 		turn,
 		warm,
 		assistant("untimed"),
 	]);
-	assert.partialDeepStrictEqual(JSON.parse(run("--json")), {
+	assert.partialDeepStrictEqual(JSON.parse(f.run("--json")), {
 		total: {
 			requests: 3,
 			tokens: { input: 30, output: 60, cacheRead: 180, cacheWrite: 90 },
@@ -159,10 +159,10 @@ test("counts standalone usage once and uses only timed requests for response rat
 	});
 });
 
-test("counts tool and summary usage without treating tool runtime as response duration", (t) => {
-	const { write, run, cleanup } = fixture();
-	t.after(cleanup);
-	write("--work-one--/main.jsonl", { id: "main", cwd: "/work/one", timestamp: recent }, [
+await test("counts tool and summary usage without treating tool runtime as response duration", (t) => {
+	const f = fixture();
+	t.after(f.cleanup);
+	f.write("--work-one--/main.jsonl", { id: "main", cwd: "/work/one", timestamp: recent }, [
 		assistant("assistant", { durationMs: 1_000 }),
 		{
 			type: "message",
@@ -202,7 +202,7 @@ test("counts tool and summary usage without treating tool runtime as response du
 		},
 	]);
 
-	assert.partialDeepStrictEqual(JSON.parse(run("--json")), {
+	assert.partialDeepStrictEqual(JSON.parse(f.run("--json")), {
 		total: {
 			requests: 4,
 			tokens: { input: 40, output: 80, cacheRead: 240, cacheWrite: 120 },
@@ -217,24 +217,25 @@ test("counts tool and summary usage without treating tool runtime as response du
 	});
 });
 
-test("scopes copied fork usage to the original working directory", (t) => {
-	const { write, run, cleanup } = fixture();
-	t.after(cleanup);
+await test("scopes copied fork usage to the original working directory", (t) => {
+	const f = fixture();
+	t.after(f.cleanup);
 	const inherited = assistant("parent", { model: "parent-model" });
-	const parentSession = write("--work-one--/parent.jsonl", { id: "parent", cwd: "/work/one", timestamp: recent }, [
+	const parentSession = f.write("--work-one--/parent.jsonl", { id: "parent", cwd: "/work/one", timestamp: recent }, [
 		inherited,
 	]);
-	write("agent-runs/parent/child/session.jsonl", { id: "child", cwd: "/work/two", timestamp: recent, parentSession }, [
+	f.write("agent-runs/parent/child/session.jsonl", { id: "child", cwd: "/work/two", timestamp: recent, parentSession }, [
 		inherited,
 		assistant("child", { model: "child-model" }),
 	]);
 
-	assert.partialDeepStrictEqual(JSON.parse(run("--json")), { total: { requests: 2, cost: { total: 2 } } });
-	for (const [cwd, model] of [
+	assert.partialDeepStrictEqual(JSON.parse(f.run("--json")), { total: { requests: 2, cost: { total: 2 } } });
+	const scopedCases: readonly (readonly [string, string])[] = [
 		["/work/one", "parent-model"],
 		["/work/two", "child-model"],
-	]) {
-		assert.partialDeepStrictEqual(JSON.parse(run("--dir", cwd, "--json")), {
+	];
+	for (const [cwd, model] of scopedCases) {
+		assert.partialDeepStrictEqual(JSON.parse(f.run("--dir", cwd, "--json")), {
 			total: { requests: 1, cost: { total: 1 } },
 			providers: [{ models: [{ model }] }],
 		});

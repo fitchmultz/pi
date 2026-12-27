@@ -10,7 +10,8 @@ import {
 	type Model,
 	type SimpleStreamOptions,
 } from "@earendil-works/pi-ai";
-import { getModel, streamSimple } from "@earendil-works/pi-ai/compat";
+import { streamSimple } from "@earendil-works/pi-ai/compat";
+import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
 import { estimateContextTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it } from "vitest";
@@ -25,10 +26,16 @@ const lookup: AgentTool = {
 	label: "Lookup",
 	description: "Look up a value",
 	parameters: Type.Object({ key: Type.String() }),
-	execute: async (_id, params) => ({
-		content: [{ type: "text", text: `value of ${(params as { key: string }).key}` }],
-		details: undefined,
-	}),
+	execute: async (_id, params) => {
+		const key =
+			typeof params === "object" && params !== null && "key" in params && typeof params.key === "string"
+				? params.key
+				: "";
+		return {
+			content: [{ type: "text", text: `value of ${key}` }],
+			details: undefined,
+		};
+	},
 };
 
 const ring: AgentTool = {
@@ -52,17 +59,43 @@ interface SessionRequest {
  * Give the session a model that supports summary blocks, and record its requests. They go through
  * the model runtime to the faux provider, whose queue also holds the reply to each summary request.
  */
+interface ParsedResponsesRequest extends Record<string, unknown> {
+	input: JsonObject[];
+}
+
+function parseResponsesRequest(body: RequestInit["body"]): ParsedResponsesRequest {
+	if (typeof body !== "string") {
+		throw new Error("Expected string request body");
+	}
+	const parsed: unknown = JSON.parse(body);
+	if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+		throw new Error("Expected JSON object request body");
+	}
+	if (!("input" in parsed) || !Array.isArray(parsed.input)) {
+		throw new Error("Expected Responses request with input array");
+	}
+	const input = parsed.input.filter(
+		(item): item is JsonObject => typeof item === "object" && item !== null && !Array.isArray(item),
+	);
+	if (input.length !== parsed.input.length) {
+		throw new Error("Expected input entries to be JSON objects");
+	}
+	return { ...Object.fromEntries(Object.entries(parsed)), input };
+}
+
 function useSummaryModel(harness: Harness): SessionRequest[] {
 	const requests: SessionRequest[] = [];
 	const faux = harness.getModel();
-	harness.session.agent.state.model = {
+	const { agent, modelRuntime } = harness.session;
+	const summaryModel: Model<"anthropic-messages"> = {
 		...faux,
 		api: "anthropic-messages",
 		compat: { supportsMidConvoEffort: true, supportsMidConvoSystemMessages: true, supportsMidConvoToolChanges: true },
-	} as Model<"anthropic-messages">;
-	harness.session.agent.streamFunction = (model, context, options) => {
+	};
+	agent.state.model = summaryModel;
+	agent.streamFunction = (model, context, options) => {
 		requests.push({ messages: structuredClone(context.messages), options });
-		return harness.session.modelRuntime.streamSimple(harness.getModel(model.id) ?? faux, context, options);
+		return modelRuntime.streamSimple(harness.getModel(model.id) ?? faux, context, options);
 	};
 	return requests;
 }
@@ -70,9 +103,10 @@ function useSummaryModel(harness: Harness): SessionRequest[] {
 /** Record the requests of a session whose model cannot write summary blocks. */
 function recordRequests(harness: Harness): SessionRequest[] {
 	const requests: SessionRequest[] = [];
-	harness.session.agent.streamFunction = (model, context, options) => {
+	const { agent, modelRuntime } = harness.session;
+	agent.streamFunction = (model, context, options) => {
 		requests.push({ messages: structuredClone(context.messages), options });
-		return harness.session.modelRuntime.streamSimple(model, context, options);
+		return modelRuntime.streamSimple(model, context, options);
 	};
 	return requests;
 }
@@ -100,13 +134,16 @@ function describeMessages(messages: Message[]): string[] {
 	return messages.map((message) => {
 		if (message.role === "system") {
 			const added = message.toolsAdded?.map((tool) => tool.name).join(",");
-			return `system${message.providerSummary ? "+block" : ""}${added ? ` +${added}` : ""}`;
+			const summarySuffix = message.providerSummary !== undefined ? "+block" : "";
+			const addedSuffix = added !== undefined && added !== "" ? ` +${added}` : "";
+			return `system${summarySuffix}${addedSuffix}`;
 		}
 		if (message.role === "assistant") {
 			const calls = message.content.flatMap((part) =>
 				part.type === "toolCall" ? [`${part.name}(${JSON.stringify(part.arguments)})`] : [],
 			);
-			return `assistant: ${calls.join(" ") || getMessageText(message)}`;
+			const joinedCalls = calls.join(" ");
+			return `assistant: ${joinedCalls !== "" ? joinedCalls : getMessageText(message)}`;
 		}
 		return `${message.role}: ${getMessageText(message)}`;
 	});
@@ -118,7 +155,9 @@ function compactAtTurns(turns: number[], draft: { providerSummary?: { instructio
 	return (pi: ExtensionAPI) => {
 		pi.on("turn_end", (event) => {
 			turn++;
-			if (!turns.includes(turn)) return;
+			if (!turns.includes(turn)) {
+				return;
+			}
 			return {
 				entries: [
 					...event.entries,
@@ -138,7 +177,9 @@ describe("AgentSession provider summary block", () => {
 	const harnesses: Harness[] = [];
 
 	afterEach(() => {
-		while (harnesses.length > 0) harnesses.pop()?.cleanup();
+		while (harnesses.length > 0) {
+			harnesses.pop()?.cleanup();
+		}
 	});
 
 	it.each(["user", "none"] as const)("summarizes the whole Responses window for a %s cut", async (keep) => {
@@ -150,7 +191,9 @@ describe("AgentSession provider summary block", () => {
 						const users = ctx.sessionManager
 							.getBranch()
 							.filter((entry) => entry.type === "message" && entry.message.role === "user");
-						if (users.length !== 2) return;
+						if (users.length !== 2) {
+							return;
+						}
 						return {
 							entries: [
 								{
@@ -167,7 +210,7 @@ describe("AgentSession provider summary block", () => {
 		});
 		harnesses.push(harness);
 		const requests = useSummaryModel(harness);
-		const model = { ...getModel("openai", "gpt-6.3-astra"), provider: harness.getModel().provider };
+		const model = { ...getBuiltinModel("openai", "gpt-6.3-astra"), provider: harness.getModel().provider };
 		await harness.session.setModel(model);
 		harness.setResponses([
 			fauxAssistantMessage("answer one"),
@@ -199,7 +242,9 @@ describe("AgentSession provider summary block", () => {
 						const first = event.branchEntries.find(
 							(entry) => entry.type === "message" && entry.message.role === "assistant",
 						);
-						if (!first) throw new Error("expected a retained reply");
+						if (!first) {
+							throw new Error("expected a retained reply");
+						}
 						return {
 							compaction: {
 								summary: "recovery",
@@ -214,22 +259,22 @@ describe("AgentSession provider summary block", () => {
 		});
 		harnesses.push(harness);
 		const requests = useSummaryModel(harness);
-		const model = { ...getModel("openai-codex", "gpt-6.3-astra"), provider: harness.getModel().provider };
+		const model = { ...getBuiltinModel("openai-codex", "gpt-6.3-astra"), provider: harness.getModel().provider };
 		await harness.session.setModel(model);
-		const writer = { provider: model.provider, api: model.api, model: model.id };
+		const replyWriter = { provider: model.provider, api: model.api, model: model.id };
 		harness.sessionManager.appendMessage({ role: "system", content: "Test", timestamp: 1 });
 		harness.sessionManager.appendMessage({ role: "user", content: "one", timestamp: 2 });
-		harness.sessionManager.appendMessage({ ...fauxAssistantMessage("first"), ...writer, thinkingLevel: "low" });
+		harness.sessionManager.appendMessage({ ...fauxAssistantMessage("first"), ...replyWriter, thinkingLevel: "low" });
 		harness.sessionManager.appendMessage({ role: "user", content: "two", timestamp: 3 });
 		harness.sessionManager.appendMessage({
 			...fauxAssistantMessage("last"),
-			...writer,
+			...replyWriter,
 			thinkingLevel: "high",
 			serviceTier: "priority",
 		});
 		harness.sessionManager.appendMessage({
 			...fauxAssistantMessage([], { stopReason: "error", errorMessage: "network error" }),
-			...writer,
+			...replyWriter,
 			thinkingLevel: "medium",
 		});
 		harness.session.refreshContext();
@@ -245,16 +290,18 @@ describe("AgentSession provider summary block", () => {
 			extensionFactories: [compactAtTurns([2, 4], { providerSummary: {} })],
 		});
 		harnesses.push(harness);
-		const model = { ...getModel("openai", "gpt-6.3-astra"), baseUrl: "https://responses.test" };
+		const model = { ...getBuiltinModel("openai", "gpt-6.3-astra"), baseUrl: "https://responses.test" };
 		harness.session.agent.state.model = model;
 		await harness.authStorage.modify("openai", async () => ({ type: "api_key", key: "sk-test-key" }));
 		const requests: JsonObject[][] = [];
 		let turn = 0;
 		const fetch: typeof globalThis.fetch = async (_url, init) => {
-			const input: JsonObject[] = JSON.parse(String(init?.body)).input;
+			const { input } = parseResponsesRequest(init?.body);
 			requests.push(input);
 			const compact = input.at(-1)?.type === "compaction_trigger";
-			if (!compact) turn++;
+			if (!compact) {
+				turn++;
+			}
 			const output = compact
 				? [{ type: "compaction", id: `cmp_${turn}`, encrypted_content: `summary_${turn}` }]
 				: [
@@ -283,7 +330,9 @@ describe("AgentSession provider summary block", () => {
 			harness.session.refreshContext();
 			await harness.session.prompt(question);
 		}
-		const ids = requests.map((input) => input.flatMap((item) => (item.id ? [item.id] : [])));
+		const ids = requests.map((input) =>
+			input.flatMap((item) => ("id" in item && item.id !== null && item.id !== "" ? [item.id] : [])),
+		);
 		expect(ids).toEqual([
 			[],
 			["rs_1", "msg_1"],
@@ -296,16 +345,25 @@ describe("AgentSession provider summary block", () => {
 		for (const index of [3, 6]) {
 			const input = requests[index];
 			const checkpoint = input.findIndex((item) => item.type === "compaction");
-			expect(input[checkpoint + 1]).toMatchObject({
-				role: "user",
-				content: [{ text: expect.stringContaining("summary before turn") }],
-			});
+			const summaryItem = input[checkpoint + 1];
+			expect(summaryItem).toMatchObject({ role: "user" });
+			const content: unknown = summaryItem.content;
+			expect(Array.isArray(content)).toBe(true);
+			expect(content).toHaveLength(1);
+			const blockItem: unknown = Array.isArray(content) ? content[0] : undefined;
+			const summaryText =
+				typeof blockItem === "object" &&
+				blockItem !== null &&
+				"text" in blockItem &&
+				typeof blockItem.text === "string"
+					? blockItem.text
+					: undefined;
+			expect(summaryText).toContain("summary before turn");
 		}
 		const retained = harness.sessionManager.buildSessionProjection().messages.find((m) => m.role === "assistant");
-		expect(retained?.content[0]).toMatchObject({
-			type: "thinking",
-			thinkingSignature: expect.stringContaining("rs_4"),
-		});
+		const firstBlock = retained?.content[0];
+		expect(firstBlock).toMatchObject({ type: "thinking" });
+		expect(firstBlock?.type === "thinking" ? firstBlock.thinkingSignature : undefined).toContain("rs_4");
 	});
 
 	it("asks for the block with the request that produced the first kept turn, and replays that turn after it", async () => {
@@ -364,7 +422,9 @@ describe("AgentSession provider summary block", () => {
 				(pi) => {
 					// A prompt section that changes in the conversation the block summarizes.
 					pi.on("before_agent_start", (event) => {
-						if (++runs === 2) event.systemPromptOptions.sections.note = "second";
+						if (++runs === 2) {
+							event.systemPromptOptions.sections.note = "second";
+						}
 					});
 				},
 			],
@@ -408,7 +468,8 @@ describe("AgentSession provider summary block", () => {
 			"system",
 		]);
 		expect(getCurrentTools(third.messages).map((tool) => tool.name)).toEqual(["lookup", "ring"]);
-		expect(third.messages.at(-1)).toMatchObject({ sections: { note: expect.stringContaining("second") } });
+		const trailingSystem = third.messages.at(-1);
+		expect(trailingSystem?.role === "system" ? trailingSystem.sections?.note : undefined).toContain("second");
 		expect(third.messages[0]).toEqual({
 			...second.messages[0],
 			providerSummary: { ...writer(harness), block, timestamp: new Date(compaction.timestamp).getTime() },
@@ -555,7 +616,9 @@ describe("AgentSession provider summary block", () => {
 				(pi) => {
 					pi.on("turn_end", (event, ctx) => {
 						turn++;
-						if (turn !== 2) return;
+						if (turn !== 2) {
+							return;
+						}
 						const prompt = ctx.sessionManager
 							.getEntries()
 							.findLast((entry) => entry.type === "message" && entry.message.role === "user");
@@ -612,7 +675,9 @@ describe("AgentSession provider summary block", () => {
 				(pi) => {
 					pi.on("turn_end", (event) => {
 						turn++;
-						if (turn !== 2 && turn !== 3) return;
+						if (turn !== 2 && turn !== 3) {
+							return;
+						}
 						firstKeptEntryId ??= event.messageEntryId;
 						return {
 							entries: [
@@ -716,7 +781,7 @@ describe("AgentSession provider summary block", () => {
 		});
 		harnesses.push(harness);
 		const requests = useSummaryModel(harness);
-		const model = { ...getModel("openai", "gpt-6.3-astra"), provider: harness.getModel().provider };
+		const model = { ...getBuiltinModel("openai", "gpt-6.3-astra"), provider: harness.getModel().provider };
 		await harness.session.setModel(model);
 		harness.session.setThinkingLevel("high");
 		harness.sessionManager.appendMessage({ role: "system", content: "Test", timestamp: 1 });
@@ -734,11 +799,11 @@ describe("AgentSession provider summary block", () => {
 		const summary = requests.find((request) => request.options?.providerSummary);
 		expect(summary?.options?.persistent).toBe(true);
 		expect(summary?.options?.reasoning).toBeUndefined();
-		expect(summary?.messages).toContainEqual(
-			expect.objectContaining({
-				persistentDeadline: expect.objectContaining({ deadline: "2026-12-14T08:33:20.123456789Z" }),
-			}),
+		const deadlineMessage = summary?.messages.find(
+			(message) =>
+				message.role === "assistant" && message.persistentDeadline?.deadline === "2026-12-14T08:33:20.123456789Z",
 		);
+		expect(deadlineMessage).toBeDefined();
 	});
 
 	it("asks for the block at the thinking level of the first kept turn after the level changed", async () => {
@@ -751,7 +816,9 @@ describe("AgentSession provider summary block", () => {
 						const lastReply = event.branchEntries.findLast(
 							(entry) => entry.type === "message" && entry.message.role === "assistant",
 						);
-						if (!lastReply) throw new Error("expected an assistant message");
+						if (!lastReply) {
+							throw new Error("expected an assistant message");
+						}
 						return {
 							compaction: {
 								summary: "manual summary",
@@ -786,7 +853,9 @@ describe("AgentSession provider summary block", () => {
 				const lastReply = event.branchEntries.findLast(
 					(entry) => entry.type === "message" && entry.message.role === "assistant",
 				);
-				if (!lastReply) throw new Error("expected an assistant message");
+				if (!lastReply) {
+					throw new Error("expected an assistant message");
+				}
 				return {
 					compaction: {
 						summary: "manual summary",
@@ -848,7 +917,9 @@ describe("AgentSession provider summary block", () => {
 		]);
 		await switchedHarness.session.prompt("one");
 		const targetModel = switchedHarness.getModel("faux-2");
-		if (!targetModel) throw new Error("expected faux-2");
+		if (!targetModel) {
+			throw new Error("expected faux-2");
+		}
 		switchedHarness.session.agent.state.model = {
 			...targetModel,
 			api: "anthropic-messages",
@@ -874,8 +945,8 @@ describe("AgentSession provider summary block", () => {
 		async (provider, recorded, changed, expected) => {
 			const baseModel =
 				provider === "chatgpt-rotate"
-					? { ...getModel("openai", "gpt-6.2-sol"), provider: "chatgpt-rotate" }
-					: getModel(provider, "gpt-6.2-sol");
+					? { ...getBuiltinModel("openai", "gpt-6.2-sol"), provider: "chatgpt-rotate" }
+					: getBuiltinModel(provider, "gpt-6.2-sol");
 			const model = { ...baseModel, baseUrl: "https://responses.test" };
 			const token = Buffer.from(
 				JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acct_test" } }),
@@ -907,7 +978,10 @@ describe("AgentSession provider summary block", () => {
 							});
 						}
 						pi.on("before_provider_request", (event) => {
-							const { service_tier: _tier, ...payload } = event.payload as Record<string, unknown>;
+							if (typeof event.payload !== "object" || event.payload === null || Array.isArray(event.payload)) {
+								throw new Error("Expected object payload");
+							}
+							const { service_tier: _tier, ...payload } = Object.fromEntries(Object.entries(event.payload));
 							return Object.freeze({
 								...payload,
 								parallel_tool_calls: false,
@@ -927,10 +1001,10 @@ describe("AgentSession provider summary block", () => {
 						: { type: "api_key", key: apiKey },
 				);
 			}
-			const requests: Array<{ input: JsonObject[]; service_tier?: string }> = [];
+			const requests: ParsedResponsesRequest[] = [];
 			const summaryBlock = { type: "compaction", id: "cmp_1", encrypted_content: "encrypted" };
 			const fetch: typeof globalThis.fetch = async (_url, init) => {
-				requests.push(JSON.parse(String(init?.body)));
+				requests.push(parseResponsesRequest(init?.body));
 				const summary = requests.length === 2;
 				const item = summary
 					? summaryBlock
@@ -959,18 +1033,20 @@ describe("AgentSession provider summary block", () => {
 			};
 			const codexRouteModel =
 				provider === "chatgpt-rotate"
-					? { ...getModel("openai-codex", "gpt-6.2-sol"), baseUrl: model.baseUrl }
+					? { ...getBuiltinModel("openai-codex", "gpt-6.2-sol"), baseUrl: model.baseUrl }
 					: undefined;
 			harness.session.agent.streamFunction = (reqModel, context, options) => {
-				if (!codexRouteModel)
+				if (!codexRouteModel) {
 					return streamSimple(reqModel, context, { ...options, apiKey, fetch, transport: "sse" });
+				}
+				const onPayload = options?.onPayload;
 				// Routing providers expose api: "openai-responses" on the virtual model while dispatching to openai-codex-responses.
 				const inner = streamSimple(codexRouteModel, context, {
 					...options,
 					apiKey,
 					fetch,
 					transport: "sse",
-					onPayload: options?.onPayload ? (payload) => options.onPayload!(payload, reqModel) : undefined,
+					onPayload: onPayload ? (payload) => onPayload(payload, reqModel) : undefined,
 				});
 				const originalResult = inner.result.bind(inner);
 				inner.result = async () => ({
@@ -991,8 +1067,8 @@ describe("AgentSession provider summary block", () => {
 			});
 			expect(requests[1]).toMatchObject({ parallel_tool_calls: false });
 			expect(requests[1].input.at(-1)).toEqual({ type: "compaction_trigger" });
-			if (expected === undefined) expect(requests[1]).not.toHaveProperty("service_tier");
-			else expect(requests[1]).toHaveProperty("service_tier", expected);
+			expect("service_tier" in requests[1]).toBe(expected !== undefined);
+			expect(requests[1].service_tier).toBe(expected);
 			expect(getCompactions(harness)[0].providerSummary).toMatchObject({ block: summaryBlock });
 		},
 	);
@@ -1007,7 +1083,9 @@ describe("AgentSession provider summary block", () => {
 						const lastReply = event.branchEntries.findLast(
 							(entry) => entry.type === "message" && entry.message.role === "assistant",
 						);
-						if (!lastReply) throw new Error("expected an assistant message");
+						if (!lastReply) {
+							throw new Error("expected an assistant message");
+						}
 						return {
 							compaction: {
 								summary: "manual summary",
@@ -1099,7 +1177,9 @@ describe("AgentSession provider summary block", () => {
 			await harness.session.prompt("start");
 			if (reader === "another model") {
 				const other = harness.getModel("other");
-				if (!other) throw new Error("missing model");
+				if (!other) {
+					throw new Error("missing model");
+				}
 				harness.session.agent.state.model = other;
 			}
 			changeContext = reader === "a changed conversation";
@@ -1117,9 +1197,9 @@ describe("AgentSession provider summary block", () => {
 				"user: next",
 			]);
 			expect(received[0]).not.toHaveProperty("providerSummary");
-			if (reader === "a forced system prompt") {
-				expect(received[0]).toMatchObject({ role: "system", content: "forced prompt" });
-			}
+			expect(received[0]).toMatchObject(
+				reader === "a forced system prompt" ? { role: "system", content: "forced prompt" } : { role: "system" },
+			);
 		},
 	);
 
@@ -1142,7 +1222,9 @@ describe("AgentSession provider summary block", () => {
 				(pi) => {
 					pi.registerTool(idleTool);
 					pi.on("turn_end", (event) => {
-						if (!compactNext) return;
+						if (!compactNext) {
+							return;
+						}
 						compactNext = false;
 						const firstKept = event.context.contextEntries.findLast(
 							(entry) => entry.sourceEntry.type === "message" && entry.sourceEntry.message.role === "assistant",
@@ -1213,7 +1295,10 @@ describe("AgentSession provider summary block", () => {
 		harnesses.push(resumed);
 		await resumed.session.bindExtensions({});
 		expect(resumed.session.getActiveToolNames()).toEqual(["tool_search"]);
-		await resumed.session.navigateTree(preCompactionLeafId!);
+		if (preCompactionLeafId === null) {
+			throw new Error("Expected pre-compaction leaf id");
+		}
+		await resumed.session.navigateTree(preCompactionLeafId);
 		expect(resumed.session.getActiveToolNames()).toEqual(expect.arrayContaining(["tool_search", "idle_search_tool"]));
 		// Restore leaf back to the compaction entry so the next turn test runs on the compacted branch.
 		await resumed.session.navigateTree(stored.id);
@@ -1228,7 +1313,8 @@ describe("AgentSession provider summary block", () => {
 		);
 		const removalIdx = nextTurnMessages.findIndex(
 			(message) =>
-				message.role === "system" && message.toolsRemoved?.some((tool) => tool.name === "idle_search_tool"),
+				message.role === "system" &&
+				(message.toolsRemoved?.some((tool) => tool.name === "idle_search_tool") ?? false),
 		);
 		expect(summaryIdx).toBeGreaterThan(0);
 		expect(removalIdx).toBeGreaterThan(summaryIdx);
@@ -1261,7 +1347,7 @@ describe("AgentSession provider summary block", () => {
 		expect(stored.providerSummary?.cacheIdentity).toBe("acct-hash-1");
 		expect(stored.providerSummary?.usage?.output).toBeGreaterThan(0);
 		const lead = harness.sessionManager.buildSessionProjection().messages[0];
-		expect(lead?.role === "system" ? lead.providerSummary : undefined).toMatchObject({
+		expect(lead.role === "system" ? lead.providerSummary : undefined).toMatchObject({
 			cacheIdentity: "acct-hash-1",
 			outputTokens: stored.providerSummary?.usage?.output,
 		});

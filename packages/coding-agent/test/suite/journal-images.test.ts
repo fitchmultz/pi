@@ -52,6 +52,37 @@ afterEach(() => {
 	rmSync(dir, { recursive: true, force: true });
 });
 
+function requireSessionFile(manager: Pick<SessionManager, "getSessionFile">): string {
+	const file = manager.getSessionFile();
+	if (file === undefined) {
+		throw new Error("Expected session file");
+	}
+	return file;
+}
+
+function requireString(value: string | null | undefined, label: string): string {
+	if (value === undefined || value === null) {
+		throw new Error(`Expected ${label}`);
+	}
+	return value;
+}
+
+function parseJsonObject(text: string): Record<string, unknown> {
+	const parsed: unknown = JSON.parse(text);
+	if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+		throw new Error("Expected JSON object");
+	}
+	return Object.fromEntries(Object.entries(parsed));
+}
+
+function nestedContent(entry: Record<string, unknown>, field: "message" | "replacement"): unknown {
+	const container = entry[field];
+	if (typeof container !== "object" || container === null || Array.isArray(container)) {
+		return undefined;
+	}
+	return Reflect.get(container, "content");
+}
+
 const largeBytes = Buffer.alloc(32 * 1024 + 1, 0xab);
 const largeImage = Object.freeze({
 	type: "image" as const,
@@ -67,34 +98,34 @@ it("reads verified archive blobs without opening or rewriting their journals (PI
 	const options = { agentDir, customSessionDir };
 	const agent = SessionManager.create(dir, undefined, { agentDir });
 	agent.appendMessage({ role: "user", timestamp: 1, content: [largeImage] });
-	expect(readJournalImageBlob(agent.getSessionFile()!, blobRef, options)).toBe(largeImage.data);
+	expect(readJournalImageBlob(requireSessionFile(agent), blobRef, options)).toBe(largeImage.data);
 
-	const journal = join(customSessionDir, "nested", "old.jsonl");
-	mkdirSync(dirname(journal), { recursive: true });
-	writeFileSync(journal, '{"type":"session","version":1}\n');
-	const before = { bytes: readFileSync(journal), mtime: statSync(journal).mtimeMs };
+	const journalPath = join(customSessionDir, "nested", "old.jsonl");
+	mkdirSync(dirname(journalPath), { recursive: true });
+	writeFileSync(journalPath, '{"type":"session","version":1}\n');
+	const before = { bytes: readFileSync(journalPath), mtime: statSync(journalPath).mtimeMs };
 	const blobs = join(customSessionDir, "blobs");
 	const file = join(blobs, blobRef);
 	mkdirSync(join(dir, "blobs"));
 	writeFileSync(join(dir, "blobs", blobRef), largeBytes);
-	expect(readJournalImageBlob(journal, blobRef, options)).toBeUndefined();
+	expect(readJournalImageBlob(journalPath, blobRef, options)).toBeUndefined();
 	expect(existsSync(blobs)).toBe(false);
 	mkdirSync(blobs);
 	writeFileSync(file, largeBytes);
 	writeFileSync(join(customSessionDir, blobRef), largeBytes);
-	expect(readJournalImageBlob(journal, `../${blobRef}`, options)).toBeUndefined();
-	expect(readJournalImageBlob(journal, blobRef, options)).toBe(largeImage.data);
-	expect(readJournalImageBlob(journal, blobRef, { agentDir })).toBe(largeImage.data);
-	expect(existsSync(join(dirname(journal), "blobs"))).toBe(false);
+	expect(readJournalImageBlob(journalPath, `../${blobRef}`, options)).toBeUndefined();
+	expect(readJournalImageBlob(journalPath, blobRef, options)).toBe(largeImage.data);
+	expect(readJournalImageBlob(journalPath, blobRef, { agentDir })).toBe(largeImage.data);
+	expect(existsSync(join(dirname(journalPath), "blobs"))).toBe(false);
 	writeFileSync(file, "corrupt");
-	expect(() => readJournalImageBlob(journal, blobRef, options)).toThrow("SHA-256 mismatch");
+	expect(() => readJournalImageBlob(journalPath, blobRef, options)).toThrow("SHA-256 mismatch");
 	rmSync(file);
 	symlinkSync(join(dir, "blobs", blobRef), file);
-	expect(() => readJournalImageBlob(journal, blobRef, options)).toThrow("symlink");
+	expect(() => readJournalImageBlob(journalPath, blobRef, options)).toThrow("symlink");
 	rmSync(file);
 	mkdirSync(file);
-	expect(() => readJournalImageBlob(journal, blobRef, options)).toThrow("not a regular file");
-	expect({ bytes: readFileSync(journal), mtime: statSync(journal).mtimeMs }).toEqual(before);
+	expect(() => readJournalImageBlob(journalPath, blobRef, options)).toThrow("not a regular file");
+	expect({ bytes: readFileSync(journalPath), mtime: statSync(journalPath).mtimeMs }).toEqual(before);
 });
 
 it("writes exact bytes once across images, entries, and sessions, while keeping small and noncanonical data inline", () => {
@@ -107,15 +138,11 @@ it("writes exact bytes once across images, entries, and sessions, while keeping 
 	};
 	const manager = SessionManager.create(dir, dir);
 	const first = manager.appendMessage(message);
-	const path = manager.getSessionFile()!;
+	const path = requireSessionFile(manager);
 	const blobDir = join(dir, "blobs");
 	const blob = join(blobDir, blobRef);
 	expect(readFileSync(blob)).toEqual(largeBytes);
 	const firstInode = statSync(blob).ino;
-	if (process.platform !== "win32") {
-		expect(statSync(blob).mode & 0o777).toBe(0o600);
-		expect(statSync(blobDir).mode & 0o777).toBe(0o700);
-	}
 	const edit = manager.appendContextEdit(first, { content: [largeImage] });
 	const other = SessionManager.create(dir, dir);
 	other.appendMessage(message);
@@ -125,10 +152,10 @@ it("writes exact bytes once across images, entries, and sessions, while keeping 
 	const [header, persisted, persistedEdit] = readFileSync(path, "utf8")
 		.trim()
 		.split("\n")
-		.map((line) => JSON.parse(line));
+		.map((line) => parseJsonObject(line));
 	expect(header.type).toBe("session");
-	expect(persisted.message.content).toEqual([storedImage, fullThreshold, noncanonical, storedImage]);
-	expect(persistedEdit.replacement.content).toEqual([storedImage]);
+	expect(nestedContent(persisted, "message")).toEqual([storedImage, fullThreshold, noncanonical, storedImage]);
+	expect(nestedContent(persistedEdit, "replacement")).toEqual([storedImage]);
 	const reopened = SessionManager.open(path);
 	expect(reopened.getEntry(first, { images: "defer" })).toMatchObject({
 		message: { content: message.content.map(({ data: _data, ...block }) => ({ ...block, data: "" })) },
@@ -137,6 +164,15 @@ it("writes exact bytes once across images, entries, and sessions, while keeping 
 	expect(reopened.getEntry(edit)).toMatchObject({ replacement: { content: [largeImage] } });
 	expect(loadEntriesFromFile(path)[1]).toMatchObject({ message });
 	expect(message.content[0]).toEqual({ type: "image", mimeType: "image/jpeg", data: largeBytes.toString("base64") });
+});
+
+it.skipIf(process.platform === "win32")("restricts blob file and directory permissions to the owner", () => {
+	const manager = SessionManager.create(dir, dir);
+	manager.appendMessage({ role: "user", timestamp: 1, content: [largeImage] });
+	const blobDir = join(dir, "blobs");
+	const blob = join(blobDir, blobRef);
+	expect(statSync(blob).mode & 0o777).toBe(0o600);
+	expect(statSync(blobDir).mode & 0o777).toBe(0o700);
 });
 
 it("defers and replays inline and external audio in mixed messages, forks, exports and restarts", async () => {
@@ -157,7 +193,7 @@ it("defers and replays inline and external audio in mixed messages, forks, expor
 		timestamp: 2,
 		content: [audio],
 	});
-	const path = writer.getSessionFile()!;
+	const path = requireSessionFile(writer);
 	const audioRef = `${createHash("sha256").update(largeBytes).digest("hex")}.bin`;
 	expect(readFileSync(join(dir, "blobs", audioRef))).toEqual(largeBytes);
 	expect(readFileSync(path, "utf8")).not.toContain(audio.data);
@@ -203,7 +239,7 @@ it("leaves noncanonical video data untouched instead of silently changing its by
 	const video = { type: "video" as const, mimeType: "video/mp4", data: "bad!" };
 	const content = [video, { ...video, data: "YWJj\n" }];
 	const id = manager.appendMessage({ role: "user", timestamp: 1, content });
-	expect(SessionManager.open(manager.getSessionFile()!).getEntry(id)).toMatchObject({ message: { content } });
+	expect(SessionManager.open(requireSessionFile(manager)).getEntry(id)).toMatchObject({ message: { content } });
 });
 
 async function verifyJournalRestart(manager: SessionManager, data: string) {
@@ -248,10 +284,10 @@ it("stores tiny videos as blobs and restores references and explicit options acr
 		timestamp: 2,
 		content: [{ ...inline, options: { resolution: "low" } }],
 	});
-	const path = writer.getSessionFile()!;
+	const path = requireSessionFile(writer);
 	const raw = readFileSync(path, "utf8");
 	expect(raw).not.toContain(data);
-	expect(JSON.parse(raw.split("\n")[1]!).message.content).toEqual([
+	expect(nestedContent(parseJsonObject(raw.split("\n")[1]), "message")).toEqual([
 		file,
 		{ type: "video", mimeType, options, durationSec: 10, blobRef: ref },
 		uri,
@@ -269,7 +305,7 @@ it("stores tiny videos as blobs and restores references and explicit options acr
 	const expected = manager.getBranch();
 	const fork = SessionManager.forkFrom(path, dir, join(dir, "copy"));
 	expect(fork.getBranch()).toEqual(expected);
-	expect(readFileSync(fork.getSessionFile()!, "utf8")).not.toContain(data);
+	expect(readFileSync(requireSessionFile(fork), "utf8")).not.toContain(data);
 	const saved = await verifyJournalRestart(manager, data);
 	const pending = { role: "user", timestamp: 3, content: [file, inline] };
 	expect(copyWorkingSession({ ...saved, steering: [pending] }).steering).toEqual([pending]);
@@ -307,10 +343,10 @@ it("keeps document names, page selections and order across lazy history, fork, e
 		timestamp: 2,
 		content: [{ type: "text", text: "second copy" }, renamed],
 	});
-	const path = writer.getSessionFile()!;
+	const path = requireSessionFile(writer);
 	const raw = readFileSync(path, "utf8");
 	expect(raw).not.toContain(inline.data);
-	expect(JSON.parse(raw.split("\n")[1]!).message.content).toEqual([
+	expect(nestedContent(parseJsonObject(raw.split("\n")[1]), "message")).toEqual([
 		file,
 		{ ...metadata, options: inline.options, blobRef: ref },
 		uri,
@@ -340,7 +376,7 @@ it("keeps document names, page selections and order across lazy history, fork, e
 it("rejects a traversal blobRef before it can be used as a file path", () => {
 	const manager = SessionManager.create(dir, dir);
 	manager.appendMessage({ role: "user", timestamp: 1, content: [largeImage] });
-	const path = manager.getSessionFile()!;
+	const path = requireSessionFile(manager);
 	writeFileSync(path, readFileSync(path, "utf8").replace(blobRef, `../${blobRef}`));
 	expect(() => SessionManager.open(path)).toThrow("Invalid session image blobRef");
 	expect(() => loadEntriesFromFile(path)).toThrow("Invalid session image blobRef");
@@ -372,9 +408,10 @@ it("shares the agent store across project and agent-run journals, and isolates c
 	expect(existsSync(join(dirname(runPath), "blobs"))).toBe(false);
 	expect(existsSync(join(dirname(customPath), "blobs"))).toBe(false);
 
-	copyFileSync(project.getSessionFile()!, join(shared, "decoy.jsonl"));
+	const projectFile = requireSessionFile(project);
+	copyFileSync(projectFile, join(shared, "decoy.jsonl"));
 	for (const list of [listAllSessions, listAllSessionSummaries]) {
-		expect((await list(undefined, { agentDir })).map(({ path }) => path)).toEqual([project.getSessionFile()]);
+		expect((await list(undefined, { agentDir })).map(({ path }) => path)).toEqual([projectFile]);
 	}
 	expect(existsSync(join(shared, ".session-index.json"))).toBe(false);
 
@@ -382,13 +419,15 @@ it("shares the agent store across project and agent-run journals, and isolates c
 	const output = await exportFromFile(customPath, { outputPath: join(dir, "custom.html"), sessionDir: custom });
 	const html = readFileSync(output, "utf8");
 	const images = /<script id="session-images" type="application\/json">(.*?)<\/script>/s.exec(html);
-	expect(Object.values(JSON.parse(images![1]!))).toEqual([{ mimeType: largeImage.mimeType, data: largeImage.data }]);
+	expect(Object.values(parseJsonObject(requireString(images?.[1], "session images script")))).toEqual([
+		{ mimeType: largeImage.mimeType, data: largeImage.data },
+	]);
 });
 
 it("getEntries with deferred images scans metadata without opening blobs; the default reads the bytes", () => {
 	const writer = SessionManager.create(dir, dir);
 	writer.appendMessage({ role: "user", timestamp: 1, content: [largeImage] });
-	const manager = SessionManager.open(writer.getSessionFile()!);
+	const manager = SessionManager.open(requireSessionFile(writer));
 	const blob = join(dir, "blobs", blobRef);
 	const opens = vi.spyOn(fs, "openSync");
 	syncBuiltinESMExports();
@@ -406,7 +445,7 @@ it("getEntries with deferred images scans metadata without opening blobs; the de
 it("throws on corruption only when image bytes are needed", () => {
 	const manager = SessionManager.create(dir, dir);
 	const id = manager.appendMessage({ role: "user", timestamp: 1, content: [largeImage] });
-	const path = manager.getSessionFile()!;
+	const path = requireSessionFile(manager);
 	writeFileSync(join(dir, "blobs", blobRef), Buffer.alloc(largeBytes.length));
 	const reopened = SessionManager.open(path);
 	expect(reopened.getEntry(id, { images: "defer" })).toMatchObject({ message: { content: [{ data: "" }] } });
@@ -427,14 +466,14 @@ it("heals a same-size corrupt blob when appending the original image again", () 
 
 	writer.appendMessage(message);
 	expect(readFileSync(blob)).toEqual(largeBytes);
-	expect(SessionManager.open(writer.getSessionFile()!).getEntry(first)).toMatchObject({ message });
+	expect(SessionManager.open(requireSessionFile(writer)).getEntry(first)).toMatchObject({ message });
 });
 
 it.skipIf(process.platform === "win32")("rejects a blob file symlink on read and replaces the link on write", () => {
 	const writer = SessionManager.create(dir, dir);
 	const message = { role: "user" as const, timestamp: 1, content: [largeImage] };
 	const id = writer.appendMessage(message);
-	const path = writer.getSessionFile()!;
+	const path = requireSessionFile(writer);
 	const blob = join(dir, "blobs", blobRef);
 	const target = join(dir, "other-file");
 	renameSync(blob, target);
@@ -451,7 +490,7 @@ it.skipIf(process.platform === "win32")("rejects a symlinked blobs directory on 
 	const writer = SessionManager.create(dir, dir);
 	const message = { role: "user" as const, timestamp: 1, content: [largeImage] };
 	const id = writer.appendMessage(message);
-	const path = writer.getSessionFile()!;
+	const path = requireSessionFile(writer);
 	const store = join(dir, "blobs");
 	const target = join(dir, "other-dir");
 	renameSync(store, target);
@@ -489,7 +528,7 @@ it.skipIf(process.platform === "win32")(
 it("projects a missing blob as text, preserves same-store refs, and rejects cross-store copies", async () => {
 	const manager = SessionManager.create(dir, dir);
 	const id = manager.appendMessage({ role: "user", timestamp: 1, content: [largeImage] });
-	const path = manager.getSessionFile()!;
+	const path = requireSessionFile(manager);
 	rmSync(join(dir, "blobs", blobRef));
 	const reopened = SessionManager.open(path, dir);
 	const placeholder = { type: "text", text: `[Image unavailable: missing blob ${blobRef}]` };
@@ -502,14 +541,17 @@ it("projects a missing blob as text, preserves same-store refs, and rejects cros
 	const data = /<script id="session-data" type="application\/json"( data-encoding="gzip")?>([^<]+)<\/script>/.exec(
 		html,
 	);
-	const encoded = Buffer.from(data![2]!, "base64");
-	const session = JSON.parse((data![1] ? gunzipSync(encoded) : encoded).toString("utf8"));
+	const encoded = Buffer.from(requireString(data?.[2], "session data payload"), "base64");
+	const isGzip = data?.[1] !== undefined && data[1] !== "";
+	const session = parseJsonObject((isGzip ? gunzipSync(encoded) : encoded).toString("utf8"));
 	expect(session.entries).toMatchObject([{ message: { content: [placeholder] } }]);
 
-	const branch = reopened.createBranchedSession(id)!;
-	const fork = SessionManager.forkFrom(path, dir, dir).getSessionFile()!;
+	const branch = requireString(reopened.createBranchedSession(id), "branched session file");
+	const fork = requireSessionFile(SessionManager.forkFrom(path, dir, dir));
 	for (const file of [branch, fork]) {
-		expect(JSON.parse(readFileSync(file, "utf8").split("\n")[1]!).message.content).toEqual([storedImage]);
+		expect(nestedContent(parseJsonObject(readFileSync(file, "utf8").split("\n")[1]), "message")).toEqual([
+			storedImage,
+		]);
 	}
 	const target = join(dir, "external");
 	expect(() => SessionManager.forkFrom(path, dir, target)).toThrow(`missing blob ${blobRef}`);
@@ -527,8 +569,10 @@ it("preserves a missing blob reference when forking a nested journal within its 
 	rmSync(blob);
 
 	const fork = SessionManager.forkFrom(path, dir, custom);
-	const forkPath = fork.getSessionFile()!;
-	expect(JSON.parse(readFileSync(forkPath, "utf8").split("\n")[1]!).message.content).toEqual([storedImage]);
+	const forkPath = requireSessionFile(fork);
+	expect(nestedContent(parseJsonObject(readFileSync(forkPath, "utf8").split("\n")[1]), "message")).toEqual([
+		storedImage,
+	]);
 	expect(fork.getEntry(id)).toMatchObject({
 		message: { content: [{ type: "text", text: `[Image unavailable: missing blob ${blobRef}]` }] },
 	});
@@ -551,10 +595,11 @@ it("copies a nested custom journal's blobs when forking into its parent custom r
 	expect(existsSync(targetBlob)).toBe(false);
 
 	const fork = SessionManager.forkFrom(path, dir, archive);
-	expect(dirname(fork.getSessionFile()!)).toBe(archive);
+	const forkPath = requireSessionFile(fork);
+	expect(dirname(forkPath)).toBe(archive);
 	expect(readFileSync(targetBlob)).toEqual(largeBytes);
 	rmSync(sourceBlob);
-	expect(SessionManager.open(fork.getSessionFile()!, archive).getEntry(id)).toMatchObject({
+	expect(SessionManager.open(forkPath, archive).getEntry(id)).toMatchObject({
 		message: { content: [largeImage] },
 	});
 });
@@ -571,9 +616,10 @@ it("copies an ancestor archive blob when forking into a nested child destination
 	expect(existsSync(teamBlob)).toBe(false);
 
 	const fork = SessionManager.forkFrom(path, dir, team);
+	const forkPath = requireSessionFile(fork);
 	expect(readFileSync(teamBlob)).toEqual(largeBytes);
 	rmSync(archiveBlob);
-	expect(SessionManager.open(fork.getSessionFile()!, team).getEntry(id)).toMatchObject({
+	expect(SessionManager.open(forkPath, team).getEntry(id)).toMatchObject({
 		message: { content: [largeImage] },
 	});
 });
@@ -593,7 +639,7 @@ it("finds a nested custom journal's ancestor blob store for both full and branch
 	expect(readFileSync(join(target, "blobs", blobRef))).toEqual(largeBytes);
 	const branchTarget = join(dir, "branch");
 	const branch = SessionManager.open(path, branchTarget);
-	const branchPath = branch.createBranchedSession(id)!;
+	const branchPath = requireString(branch.createBranchedSession(id), "branched session file");
 	expect(readFileSync(join(branchTarget, "blobs", blobRef))).toEqual(largeBytes);
 	rmSync(join(source, "blobs", blobRef));
 	expect(fork.getEntry(id)).toMatchObject({ message: { content: [largeImage] } });
@@ -612,7 +658,7 @@ function journal() {
 	const anchor = writer.appendCustomEntry("checkpoint");
 	const kept = writer.appendMessage({ role: "user", timestamp: 2, content: [{ ...first, data: "YWJj" }] });
 	writer.appendCompaction("older conversation", kept, 123);
-	const path = writer.getSessionFile()!;
+	const path = requireSessionFile(writer);
 	const expected = {
 		oldEntry: writer.getEntry(old),
 		branch: writer.getBranch(),
@@ -633,7 +679,7 @@ it("checks both paths but only hydrates the branch being left after the common a
 	writer.branch(root);
 	const first = writer.appendMessage({ role: "user", timestamp: 3, content: [image] });
 	const last = writer.appendMessage({ role: "user", timestamp: 4, content: [image, largeImage] });
-	const path = writer.getSessionFile()!;
+	const path = requireSessionFile(writer);
 	const manager = SessionManager.open(path);
 	const collect = () => collectEntriesForBranchSummary(manager, last, target);
 	expect(collect()).toEqual({ commonAncestorId: root, entries: [writer.getEntry(first), writer.getEntry(last)] });
@@ -668,7 +714,7 @@ it("prepares the same compaction from active media and deferred ancestry as from
 	);
 });
 
-it.each([false, true])("hydrates inactive media only for a compaction hook (registered: %s)", async (hook) => {
+async function runCompactionHookCase(hook: boolean) {
 	const { path, old, expected } = journal();
 	const manager = SessionManager.open(path);
 	manager.appendMessage({ role: "user", timestamp: 3, content: "keep this" });
@@ -689,14 +735,22 @@ it.each([false, true])("hydrates inactive media only for a compaction hook (regi
 	try {
 		harness.setResponses([fauxAssistantMessage("new summary")]);
 		await harness.session.compact();
-		expect(historicalEntry).toEqual(hook ? expected.oldEntry : undefined);
-		if (!hook) {
-			writeFileSync(path, readFileSync(path, "utf8").replace("eHl6", "QUJD"));
-			expect(() => manager.getEntry(old)).toThrow("Session journal changed");
-		}
+		return { path, old, manager, historicalEntry, expectedOldEntry: expected.oldEntry };
 	} finally {
 		harness.cleanup();
 	}
+}
+
+it("hydrates inactive media for a registered compaction hook", async () => {
+	const { historicalEntry, expectedOldEntry } = await runCompactionHookCase(true);
+	expect(historicalEntry).toEqual(expectedOldEntry);
+});
+
+it("keeps inactive media deferred when no compaction hook is registered", async () => {
+	const { path, old, manager, historicalEntry } = await runCompactionHookCase(false);
+	expect(historicalEntry).toBeUndefined();
+	writeFileSync(path, readFileSync(path, "utf8").replace("eHl6", "QUJD"));
+	expect(() => manager.getEntry(old)).toThrow("Session journal changed");
 });
 
 it("keeps inactive image bytes on disk and restores plain JSON for context, tree, exports, working-session save and fork", async () => {
@@ -726,7 +780,7 @@ it("keeps inactive image bytes on disk and restores plain JSON for context, tree
 		const images = /<script id="session-images" type="application\/json">(.*?)<\/script>/s.exec(
 			readFileSync(html, "utf8"),
 		);
-		expect(Object.values(JSON.parse(images![1]))).toEqual(
+		expect(Object.values(parseJsonObject(requireString(images?.[1], "session images script")))).toEqual(
 			expect.arrayContaining([
 				{ mimeType: first.mimeType, data: first.data },
 				{ mimeType: second.mimeType, data: second.data },
@@ -753,7 +807,7 @@ it("keeps inactive image bytes on disk and restores plain JSON for context, tree
 				content: [{ type: "text", text: "界🙂" }, first, second],
 			}),
 		);
-		const fork = manager.createBranchedSession(anchor)!;
+		const fork = requireString(manager.createBranchedSession(anchor), "branched session file");
 		expect(SessionManager.open(fork).getEntry(old)).toEqual(expected.oldEntry);
 		expect(readFileSync(path, "utf8")).toBe(original);
 	} finally {
@@ -789,9 +843,9 @@ it("binds duplicate and substring image payloads on the same line to distinct by
 		content: [{ type: "text", text: "YWJjZGVm" }, dup, dup, sub],
 		timestamp: 1,
 	});
-	writer.appendMessage({ role: "assistant", content: [{ type: "text", text: "ok" }], timestamp: 2 } as never);
+	writer.appendMessage({ ...fauxAssistantMessage("ok"), timestamp: 2 });
 	writer.appendCompaction("summary", id, 1);
-	const path = writer.getSessionFile()!;
+	const path = requireSessionFile(writer);
 	const original = readFileSync(path, "utf8");
 
 	// Corrupt only the second identical image payload on disk.
@@ -811,9 +865,9 @@ it("handles mixed JSON-escaped and plain duplicate image payloads without throwi
 	const img = { type: "image" as const, mimeType: "image/jpeg", data: payload };
 	const writer = SessionManager.create(dir, dir);
 	const id = writer.appendMessage({ role: "user", content: [img, img], timestamp: 1 });
-	writer.appendMessage({ role: "assistant", content: [{ type: "text", text: "ok" }], timestamp: 2 } as never);
+	writer.appendMessage({ ...fauxAssistantMessage("ok"), timestamp: 2 });
 	writer.appendCompaction("summary", id, 1);
-	const path = writer.getSessionFile()!;
+	const path = requireSessionFile(writer);
 	const expected = writer.getEntry(id);
 	const original = readFileSync(path, "utf8");
 
@@ -832,14 +886,10 @@ it("AgentSession boundary preview keeps compaction-inactive images deferred whil
 	const activeImage = { type: "image" as const, mimeType: "image/png", data: "YWJjZGVm" };
 	const writer = SessionManager.create(dir, dir);
 	const oldId = writer.appendMessage({ role: "user", content: [oldImage], timestamp: 1 });
-	const keptId = writer.appendMessage({
-		role: "assistant",
-		content: [{ type: "text", text: "kept" }],
-		timestamp: 2,
-	} as never);
+	const keptId = writer.appendMessage({ ...fauxAssistantMessage("kept"), timestamp: 2 });
 	writer.appendCompaction("summary", keptId, 1);
 	writer.appendMessage({ role: "user", content: [activeImage], timestamp: 3 });
-	const path = writer.getSessionFile()!;
+	const path = requireSessionFile(writer);
 
 	const manager = SessionManager.open(path);
 	// Mutate only the pre-compaction image on disk BEFORE the boundary runs so any eager hydration
@@ -973,7 +1023,7 @@ it("keeps live-appended images deferred with exact byte recovery across separato
 		timestamp: 1,
 		content: [{ type: "text", text: "seed" }, existingImage],
 	});
-	const path = seed.getSessionFile()!;
+	const path = requireSessionFile(seed);
 	// Strip the trailing newline so the next append hits checkSeparator: true.
 	const withoutNewline = readFileSync(path, "utf8").replace(/\n$/, "");
 	writeFileSync(path, withoutNewline);
@@ -999,7 +1049,7 @@ it("keeps live-appended images deferred with exact byte recovery across separato
 		timestamp: 3,
 		content: [{ type: "text", text: "leaf" }, branchedImage],
 	});
-	const branchedPath = reopened.createBranchedSession(leafId)!;
+	const branchedPath = requireString(reopened.createBranchedSession(leafId), "branched session file");
 	expect(reopened.getEntries({ images: "defer" })).toMatchObject([
 		{ id: existingId, message: { content: [{ type: "text" }, { data: "" }] } },
 		{ id: appendedId, message: { content: [{ type: "text" }, { data: "" }] } },
@@ -1029,13 +1079,15 @@ it.runIf(canDenyWrites)("rebinds deferred live images when _rewriteFile() recove
 
 	const manager = SessionManager.create(dir, dir);
 	const firstId = manager.appendMessage({ role: "user", timestamp: 1, content: [firstImage, largeImage] });
-	const path = manager.getSessionFile()!;
+	const path = requireSessionFile(manager);
 	rmSync(join(dir, "blobs", blobRef));
 	const missing = { type: "text", text: `[Image unavailable: missing blob ${blobRef}]` };
 
 	chmodSync(path, 0o400);
-	expect(() => manager.appendMessage({ role: "user", timestamp: 2, content: [failedImage] })).toThrow();
-	const failedId = manager.getLeafId()!;
+	expect(() => manager.appendMessage({ role: "user", timestamp: 2, content: [failedImage] })).toThrow(
+		/EACCES|EPERM|permission/i,
+	);
+	const failedId = requireString(manager.getLeafId(), "failed leaf id");
 
 	chmodSync(path, 0o600);
 	const recoveredId = manager.appendMessage({ role: "user", timestamp: 3, content: [recoveredImage] });
@@ -1106,7 +1158,7 @@ it("supports Official-Pi-safe getBranch(fromId, { images: 'defer' }) for active 
 });
 
 it("splices only unescaped JSON ASCII across unaligned byte groups and their tails", () => {
-	const journal: Journal = { path: join(dir, "test.jsonl"), dev: 0n, ino: 0n, blobStore: { kind: "agent", dir } };
+	const testJournal: Journal = { path: join(dir, "test.jsonl"), dev: 0n, ino: 0n, blobStore: { kind: "agent", dir } };
 	const prefix = '{"type":"message","message":{"role":"user","content":[{"type":"image","data":"';
 	const source = Buffer.from(`${prefix}${"A".repeat(293)}"}]}}`);
 	const start = prefix.length;
@@ -1114,19 +1166,25 @@ it("splices only unescaped JSON ASCII across unaligned byte groups and their tai
 	const mismatches: number[][] = [];
 	for (const position of positions) {
 		for (let byte = 0; byte <= 255; byte++) {
-			if (byte === 0x22) continue; // Raw quotes terminate the field before validation.
+			if (byte === 0x22) {
+				continue;
+			} // Raw quotes terminate the field before validation.
 			source[start + position] = byte;
 			let spliced = false;
 			try {
-				parseDeferredJournalLine(source, 0, journal, (slice) => {
+				parseDeferredJournalLine(source, 0, testJournal, (slice) => {
 					spliced = slice.length < source.length;
 					return slice.toString("utf8");
 				});
 			} catch (error) {
 				// Unescaped controls and invalid escapes must reach the ordinary JSON parser.
-				if (!(error instanceof SyntaxError)) throw error;
+				if (!(error instanceof SyntaxError)) {
+					throw error;
+				}
 			}
-			if (spliced !== (byte >= 0x20 && byte <= 0x7f && byte !== 0x5c)) mismatches.push([position, byte]);
+			if (spliced !== (byte >= 0x20 && byte <= 0x7f && byte !== 0x5c)) {
+				mismatches.push([position, byte]);
+			}
 		}
 		source[start + position] = 0x41;
 	}
@@ -1177,7 +1235,7 @@ it("splices unescaped base64 image spans before JSON.parse while leaving non-ima
 		},
 		content: [{ type: "toolCall", id: "tc-1", name: "write", arguments: { data: argPayload } }],
 	});
-	const path = writer.getSessionFile()!;
+	const path = requireSessionFile(writer);
 
 	const reopened = SessionManager.open(path);
 	const deferred = reopened.getEntries({ images: "defer" });

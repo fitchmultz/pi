@@ -96,7 +96,13 @@ describe("Anthropic Messages headers with the real SDK", () => {
 
 	it("uses the resolved apiKey when x-api-key is explicitly undefined in headers", async () => {
 		const requests: Request[] = [];
-		const headers = { "x-api-key": undefined } as unknown as ProviderHeaders;
+		const headers: ProviderHeaders = {};
+		Object.defineProperty(headers, "x-api-key", {
+			value: undefined,
+			enumerable: true,
+			configurable: true,
+			writable: true,
+		});
 
 		const message = await streamAnthropic(anthropicModel, context, {
 			apiKey: "resolved-key",
@@ -147,7 +153,12 @@ describe("Anthropic Messages headers with the real SDK", () => {
 
 	it("appends fast-mode-2026-02-01 to anthropic-beta when onPayload sets speed: fast unless anthropic-beta is null", async () => {
 		const requests: Request[] = [];
-		const addFast = (payload: unknown) => ({ ...(payload as Record<string, unknown>), speed: "fast" });
+		const addFast = (payload: unknown) => {
+			if (typeof payload !== "object" || payload === null) {
+				throw new Error("Expected object payload");
+			}
+			return { ...payload, speed: "fast" };
+		};
 
 		await streamAnthropic(anthropicModel, context, {
 			apiKey: "sk-ant-oat-test-token",

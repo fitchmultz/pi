@@ -1,6 +1,6 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import { Type } from "typebox";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { stream as streamAnthropic } from "../src/api/anthropic-messages.ts";
 import { transformMessages } from "../src/api/transform-messages.ts";
 import { getModel, normalizeContext } from "../src/compat.ts";
@@ -111,6 +111,50 @@ function createResponseModelSseResponse(model: string, contentBlock: ResponseCon
 }
 
 describe("Anthropic raw SSE parsing", () => {
+	it("cancels a pending SSE read and releases the body when aborted", async () => {
+		const abort = new AbortController();
+		const cancel = vi.fn();
+		const body = new ReadableStream<Uint8Array>({
+			pull() {
+				abort.abort();
+				return new Promise(() => {});
+			},
+			cancel,
+		});
+
+		const message = await streamAnthropic(
+			getModel("anthropic", "claude-haiku-4-5"),
+			normalizeContext({ messages: [{ role: "user", content: "Hello", timestamp: 1 }] }),
+			{
+				client: createFakeAnthropicClient(new Response(body)),
+				signal: abort.signal,
+			},
+		).result();
+
+		expect(message.stopReason).toBe("aborted");
+		expect(message.errorMessage).toBe("Request was aborted");
+		expect(cancel).toHaveBeenCalledOnce();
+		expect(body.locked).toBe(false);
+	});
+
+	it("cancels the unread Anthropic body when onResponse rejects", async () => {
+		const cancel = vi.fn();
+		const message = await streamAnthropic(
+			getModel("anthropic", "claude-haiku-4-5"),
+			normalizeContext({ messages: [{ role: "user", content: "Hello", timestamp: 1 }] }),
+			{
+				client: createFakeAnthropicClient(new Response(new ReadableStream({ cancel }))),
+				onResponse: async () => {
+					throw new Error("hook rejected");
+				},
+			},
+		).result();
+
+		expect(message.stopReason).toBe("error");
+		expect(message.errorMessage).toContain("hook rejected");
+		expect(cancel).toHaveBeenCalledOnce();
+	});
+
 	it.each(["close", "error", "abort"] as const)(
 		"PIF-367: filters non-message frames and awaits the final callback, not another body read (%s)",
 		async (ending) => {
@@ -176,10 +220,8 @@ describe("Anthropic raw SSE parsing", () => {
 				expect(settled).toBe(false);
 				expect(reads).toBe(1);
 				if (ending === "error") controller.error(new Error("body failed"));
-				else {
-					if (ending === "abort") abort.abort();
-					controller.close();
-				}
+				else if (ending === "abort") abort.abort();
+				else controller.close();
 				release.resolve();
 				const message = await result;
 				expect(reads).toBe(1);

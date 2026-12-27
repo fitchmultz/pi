@@ -207,6 +207,9 @@ pub fn run(
     let abandon = |mut child: crate::sys::Child, error: std::io::Error| {
         stop.store(true, Ordering::SeqCst);
         registered.end(groups);
+        if crate::sys::wait_for_exit(&mut child).is_ok() {
+            crate::sys::kill_group_after_exit(pid);
+        }
         let _ = child.wait();
         terminals.lock().unwrap().remove(&id);
         Failure::new("spawn_error", error.to_string())

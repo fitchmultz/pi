@@ -8,6 +8,22 @@ const timestamp = "2025-01-01T00:00:00.000Z";
 const first = { role: "user" as const, content: "first request", timestamp: 1735689601000 };
 const second = { role: "user" as const, content: "second request", timestamp: 1735689602000 };
 
+function requireSessionFile(manager: SessionManager): string {
+	const file = manager.getSessionFile();
+	if (file === undefined) {
+		throw new Error("Expected session file");
+	}
+	return file;
+}
+
+function parseJsonObject(line: string): Record<string, unknown> {
+	const parsed: unknown = JSON.parse(line);
+	if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+		throw new Error("Expected JSON object line");
+	}
+	return Object.fromEntries(Object.entries(parsed));
+}
+
 // #256: replacing a legacy header must not skip migration of the fork's history.
 describe("SessionManager.forkFrom legacy migration", () => {
 	let dir: string;
@@ -40,10 +56,10 @@ describe("SessionManager.forkFrom legacy migration", () => {
 		const fork = SessionManager.forkFrom(source, target, target);
 		expect(readFileSync(source, "utf8")).toBe(original);
 		const historical = fork.getEntry("a", { images: "defer" });
-		expect(
-			historical?.type === "message" && Object.getOwnPropertyDescriptor(historical.message, "content")?.get,
-		).toBeTypeOf("function");
-		expect(readFileSync(fork.getSessionFile()!, "utf8").split("\n")[1]).toBe(record);
+		const contentDescriptor =
+			historical?.type === "message" ? Object.getOwnPropertyDescriptor(historical.message, "content") : undefined;
+		expect(contentDescriptor !== undefined && typeof Reflect.get(contentDescriptor, "get") === "function").toBe(true);
+		expect(readFileSync(requireSessionFile(fork), "utf8").split("\n")[1]).toBe(record);
 		rmSync(source);
 		expect(fork.getEntry("a")).toMatchObject({ message });
 		expect(fork.getLeafId()).toBe("b");
@@ -71,11 +87,13 @@ describe("SessionManager.forkFrom legacy migration", () => {
 			expect(entries[0].id).not.toBe(entries[1].id);
 			expect(entries.map((entry) => entry.parentId)).toEqual([null, entries[0].id]);
 			expect(fork.getLeafId()).toBe(entries[1].id);
-			for (const entry of entries) expect(fork.getEntry(entry.id)).toEqual(entry);
+			for (const entry of entries) {
+				expect(fork.getEntry(entry.id)).toEqual(entry);
+			}
 			expect(fork.getHeader()).toMatchObject({ version: 3, id: "forked", cwd: target, parentSession: sourcePath });
 			expect(readFileSync(sourcePath, "utf8")).toBe(original);
 
-			const forkPath = fork.getSessionFile()!;
+			const forkPath = requireSessionFile(fork);
 			const reopened = SessionManager.open(forkPath);
 			expect(reopened.getEntries()).toEqual(entries);
 			expect(reopened.buildSessionContext().messages).toEqual([first, second]);
@@ -120,7 +138,7 @@ describe("SessionManager.forkFrom legacy migration", () => {
 		});
 		fork.branch(entries[2].id);
 		expect(fork.buildSessionContext().messages).toEqual([first]);
-		expect(SessionManager.open(fork.getSessionFile()!).getEntries()).toEqual(entries);
+		expect(SessionManager.open(requireSessionFile(fork)).getEntries()).toEqual(entries);
 		expect(readFileSync(sourcePath, "utf8")).toBe(original);
 	});
 
@@ -134,18 +152,30 @@ describe("SessionManager.forkFrom legacy migration", () => {
 		source.appendMessage({ role: "custom", customType: "legacy-note", content: "note", display: true, timestamp: 1 });
 		source.appendLabelChange(abandoned, "other");
 		const expectedEntries = structuredClone(source.getEntries());
-		const sourcePath = source.getSessionFile()!;
+		const sourcePath = requireSessionFile(source);
 		const records = readFileSync(sourcePath, "utf8")
 			.trim()
 			.split("\n")
-			.map((line) => JSON.parse(line));
+			.map((line) => parseJsonObject(line));
 		records[0].version = version;
-		if (version === 2) records.find((entry) => entry.message?.role === "custom").message.role = "hookMessage";
+		if (version === 2) {
+			const customRecord = records.find(
+				(entry) =>
+					entry.message !== null &&
+					typeof entry.message === "object" &&
+					"role" in entry.message &&
+					entry.message.role === "custom",
+			);
+			if (!customRecord || customRecord.message === null || typeof customRecord.message !== "object") {
+				throw new Error("Expected custom message record");
+			}
+			customRecord.message = { ...customRecord.message, role: "hookMessage" };
+		}
 		const original = `${records.map((entry) => JSON.stringify(entry)).join("\n")}\n`;
 		writeFileSync(sourcePath, original);
 
 		const fork = SessionManager.forkFrom(sourcePath, dir, dir);
-		const forkPath = fork.getSessionFile()!;
+		const forkPath = requireSessionFile(fork);
 		for (const manager of [fork, SessionManager.open(forkPath)]) {
 			expect(manager.getEntries()).toEqual(expectedEntries);
 			expect(manager.getLabel(abandoned)).toBe("other");

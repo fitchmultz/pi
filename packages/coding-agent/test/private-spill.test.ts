@@ -1,4 +1,4 @@
-import { readFileSync, rmSync, statSync } from "fs";
+import { readFileSync, rmSync, statSync } from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
 import { executeBashWithOperations } from "../src/core/bash-executor.ts";
 import { OutputAccumulator } from "../src/core/tools/output-accumulator.ts";
@@ -6,7 +6,9 @@ import { DEFAULT_MAX_BYTES, STRUCTURED_MAX_BYTES } from "../src/core/tools/trunc
 
 const paths: string[] = [];
 afterEach(() => {
-	for (const path of paths.splice(0)) rmSync(path, { force: true });
+	for (const path of paths.splice(0)) {
+		rmSync(path, { force: true });
+	}
 });
 
 describe("private shell spill logs", () => {
@@ -17,7 +19,9 @@ describe("private shell spill logs", () => {
 		output.finish();
 		await output.closeTempFile();
 		const file = output.snapshot().fullOutputFile;
-		if (file?.kind !== "saved") throw new Error("Expected a saved spill");
+		if (file?.kind !== "saved") {
+			throw new Error("Expected a saved spill");
+		}
 		rmSync(file.path);
 		expect(await output.readFullOutput(STRUCTURED_MAX_BYTES)).toEqual({ content: data, truncated: false });
 	});
@@ -29,21 +33,25 @@ describe("private shell spill logs", () => {
 			let path: string;
 			if (kind === "accumulator") {
 				const output = new OutputAccumulator();
-				output.append(Buffer.from(data));
+				await output.append(Buffer.from(data));
 				output.finish();
 				await output.closeTempFile();
 				const file = output.snapshot().fullOutputFile;
-				expect(file?.kind).toBe("saved");
-				path = file?.kind === "saved" ? file.path : "";
+				if (file?.kind !== "saved") {
+					throw new Error("Expected a saved spill");
+				}
+				path = file.path;
 			} else {
-				path = (
-					await executeBashWithOperations("offline", process.cwd(), {
-						exec: async (_command, _cwd, options) => {
-							options.onData(Buffer.from(data));
-							return { exitCode: 0 };
-						},
-					})
-				).fullOutputPath!;
+				const result = await executeBashWithOperations("offline", process.cwd(), {
+					exec: async (_command, _cwd, options) => {
+						await options.onData(Buffer.from(data));
+						return { exitCode: 0 };
+					},
+				});
+				if (result.fullOutputPath === undefined) {
+					throw new Error("Expected fullOutputPath");
+				}
+				path = result.fullOutputPath;
 			}
 			paths.push(path);
 			expect(statSync(path).mode & 0o777).toBe(0o600);

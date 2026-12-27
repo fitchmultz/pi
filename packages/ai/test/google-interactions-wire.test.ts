@@ -16,7 +16,10 @@ const completed = {
 
 function success(tier?: string, event = completed) {
 	return new Response(`data: ${JSON.stringify(event)}\n\n`, {
-		headers: { "content-type": "text/event-stream", ...(tier && { "x-gemini-service-tier": tier }) },
+		headers: {
+			"content-type": "text/event-stream",
+			...(tier !== undefined && tier.length > 0 ? { "x-gemini-service-tier": tier } : {}),
+		},
 	});
 }
 
@@ -49,7 +52,7 @@ describe("PIF-369: structured Gemini quota failures", () => {
 			const failure = await streamSimple(target, context, { apiKey, headers, fetch: async () => reject() }).result();
 			expect(failure.stopReason).toBe("error");
 			expect.soft(isRetryableAssistantError(failure), failure.errorMessage).toBe(retryable);
-			const fetch = vi.fn(async () => success()).mockResolvedValueOnce(reject());
+			const fetch = vi.fn<typeof globalThis.fetch>(async () => success()).mockResolvedValueOnce(reject());
 			const result = await streamSimple(target, context, { apiKey, headers, fetch, maxRetries: 1 }).result();
 			expect.soft(fetch).toHaveBeenCalledTimes(retryable ? 2 : 1);
 			expect.soft(result.stopReason, result.errorMessage).toBe(retryable ? "stop" : "error");
@@ -91,7 +94,15 @@ it.each([
 		apiKey,
 		serviceTier,
 		fetch: async (input, init) => {
-			const body = (await new Request(input, init).json()) as { service_tier: string };
+			const body: unknown = await new Request(input, init).json();
+			if (
+				typeof body !== "object" ||
+				body === null ||
+				!("service_tier" in body) ||
+				typeof body.service_tier !== "string"
+			) {
+				throw new Error("Expected service_tier string in request body");
+			}
 			sent.push(body.service_tier);
 			return success(expected);
 		},
@@ -153,7 +164,7 @@ describe("PIF-374: AI Ultra SSE at EOF", () => {
 			completed,
 		];
 		const result = await send(
-			new TextEncoder().encode(frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join("")),
+			new TextEncoder().encode(frames.map((item) => `data: ${JSON.stringify(item)}\n\n`).join("")),
 		);
 		expect(result.errorMessage).toContain("consecutive line breaks");
 		expect(isRetryableAssistantError(result)).toBe(true);

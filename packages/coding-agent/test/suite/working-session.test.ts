@@ -8,12 +8,14 @@ import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { VirtualTerminal } from "../../../tui/test/virtual-terminal.ts";
 import { ENV_AGENT_DIR } from "../../src/config.ts";
-import type { AgentSessionRuntime } from "../../src/core/agent-session-runtime.ts";
+import type { AgentSession, AgentSessionEvent } from "../../src/core/agent-session.ts";
+import { AgentSessionRuntime } from "../../src/core/agent-session-runtime.ts";
 import { createAgentSessionFromServices, createAgentSessionServices } from "../../src/core/agent-session-services.ts";
 import type {
 	ExtensionAPI,
 	ExtensionContext,
 	ExtensionToolContext,
+	ExtensionUIContext,
 	SessionStartEvent,
 	ToolExposure,
 } from "../../src/core/extensions/types.ts";
@@ -26,10 +28,11 @@ import {
 	copyWorkingSession,
 	openWorkingSession,
 	parseWorkingSession,
+	type WorkingSession,
 	writeWorkingSession,
 } from "../../src/core/working-session.ts";
 import { createToolSearchExtension } from "../../src/extensions/tool-search/index.ts";
-import type { CustomEditor } from "../../src/modes/interactive/components/custom-editor.ts";
+import { CustomEditor } from "../../src/modes/interactive/components/custom-editor.ts";
 import { InteractiveMode } from "../../src/modes/interactive/interactive-mode.ts";
 import { createTestResourceLoader } from "../utilities.ts";
 import { createHarness, createTestUiContext, type Harness } from "./harness.ts";
@@ -42,12 +45,106 @@ function deferred() {
 	return { promise, resolve };
 }
 
+function nextImmediate(): Promise<void> {
+	return new Promise<void>((resolve) => {
+		setImmediate(resolve);
+	});
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null;
+}
+
+function parseJsonObject(raw: string): Record<string, unknown> {
+	const parsed: unknown = JSON.parse(raw);
+	if (!isRecord(parsed)) {
+		throw new Error("Expected JSON object");
+	}
+	return parsed;
+}
+
+function readReflect(target: object, key: PropertyKey, receiver: unknown): unknown {
+	const value: unknown = Reflect.get(target, key, receiver);
+	return value;
+}
+
+function createSessionRuntime(session: AgentSession, cwd: string): AgentSessionRuntime {
+	return new AgentSessionRuntime(
+		session,
+		{
+			cwd,
+			agentDir: cwd,
+			modelRuntime: session.modelRuntime,
+			settingsManager: session.settingsManager,
+			resourceLoader: session.resourceLoader,
+			diagnostics: [],
+		},
+		async () => {
+			throw new Error("runtime replacement is not used in this test");
+		},
+	);
+}
+
+interface InteractiveWorkingSessionView {
+	isInitialized: boolean;
+	isShuttingDown: boolean;
+	defaultEditor: CustomEditor;
+	ui: TUI;
+	editorContainer: { children: Array<{ handleInput?: (data: string) => void }> };
+	showOAuthSelector: (mode: "logout") => Promise<void>;
+	setupEditorSubmitHandler: () => void;
+	rebindCurrentSession: () => Promise<void>;
+}
+
+function assertInteractiveWorkingSessionView(value: unknown): asserts value is InteractiveWorkingSessionView {
+	if (
+		!isRecord(value) ||
+		typeof value.isInitialized !== "boolean" ||
+		typeof value.isShuttingDown !== "boolean" ||
+		!(value.defaultEditor instanceof CustomEditor) ||
+		!isRecord(value.ui) ||
+		!isRecord(value.editorContainer) ||
+		!Array.isArray(value.editorContainer.children) ||
+		typeof value.showOAuthSelector !== "function" ||
+		typeof value.setupEditorSubmitHandler !== "function" ||
+		typeof value.rebindCurrentSession !== "function"
+	) {
+		throw new Error("InteractiveMode instance did not expose expected working-session view state");
+	}
+}
+
+interface RestoredStartupView {
+	isInitialized: boolean;
+	restoredInputPaused: boolean;
+	pendingUserInputs: string[];
+	chatContainer: { render: (width: number) => string[] };
+	rebindCurrentSession: () => Promise<void>;
+	showStatus: (message: string) => void;
+}
+
+function assertRestoredStartupView(value: unknown): asserts value is RestoredStartupView {
+	if (
+		!isRecord(value) ||
+		typeof value.isInitialized !== "boolean" ||
+		typeof value.restoredInputPaused !== "boolean" ||
+		!Array.isArray(value.pendingUserInputs) ||
+		!isRecord(value.chatContainer) ||
+		typeof value.chatContainer.render !== "function" ||
+		typeof value.rebindCurrentSession !== "function" ||
+		typeof value.showStatus !== "function"
+	) {
+		throw new Error("InteractiveMode instance did not expose expected restored startup view state");
+	}
+}
+
 // These tests own complete SDK state and the awaited native admission/turn boundary.
 // The existing boundary suite protects scheduling but cannot protect a held save.
 describe("Native working sessions", () => {
 	const harnesses: Harness[] = [];
 	afterEach(() => {
-		while (harnesses.length) harnesses.pop()!.cleanup();
+		while (harnesses.length > 0) {
+			harnesses.pop()?.cleanup();
+		}
 	});
 
 	it("normalizes restored steering and follow-up images in place among audio (PIF-378, PIF-405)", async () => {
@@ -65,7 +162,7 @@ describe("Native working sessions", () => {
 		const hold = await h.session.acquireWorkingSession();
 		await hold.release();
 		const capture = async (session: Harness["session"]) => {
-			const requests: unknown[] = [];
+			const requests: Array<Array<Extract<AgentMessage, { role: "user" }>["content"]>> = [];
 			h.setResponses(
 				["one", "two", "three"].map((reply) => (context) => {
 					requests.push(context.messages.filter((m) => m.role === "user").map((m) => m.content));
@@ -76,16 +173,35 @@ describe("Native working sessions", () => {
 			return requests;
 		};
 		const live = await capture(h.session);
-		expect(live.at(-1)).toEqual(
-			expect.arrayContaining(
-				["steering", "follow-up"].map((label) => [
-					{ type: "text", text: expect.stringMatching(new RegExp(`${label}.*BMP`, "is")) },
-					audio,
-					{ type: "image", mimeType: "image/png", data: expect.not.stringMatching(/^Qk/) },
-					audio,
-				]),
-			),
-		);
+		const finalUserContents = live.at(-1) ?? [];
+		const isExactAudio = (block: (typeof finalUserContents)[number] extends string | Array<infer B> ? B : never) =>
+			block.type === "audio" &&
+			block.mimeType === audio.mimeType &&
+			block.data === audio.data &&
+			Object.keys(block).length === 3;
+		const isExactPngImage = (block: (typeof finalUserContents)[number] extends string | Array<infer B> ? B : never) =>
+			block.type === "image" &&
+			block.mimeType === "image/png" &&
+			!block.data.startsWith("Qk") &&
+			Object.keys(block).length === 3;
+		const isExactCaption = (
+			block: (typeof finalUserContents)[number] extends string | Array<infer B> ? B : never,
+			label: string,
+		) =>
+			block.type === "text" && new RegExp(`${label}.*BMP`, "is").test(block.text) && Object.keys(block).length === 2;
+		for (const label of ["steering", "follow-up"]) {
+			expect(
+				finalUserContents.some(
+					(content) =>
+						Array.isArray(content) &&
+						content.length === 4 &&
+						isExactCaption(content[0], label) &&
+						isExactAudio(content[1]) &&
+						isExactPngImage(content[2]) &&
+						isExactAudio(content[3]),
+				),
+			).toBe(true);
+		}
 		const { session } = await createAgentSession({
 			workingSession: parseWorkingSession(JSON.stringify(hold.state)),
 			modelRuntime: h.session.modelRuntime,
@@ -95,7 +211,7 @@ describe("Native working sessions", () => {
 			await session.bindExtensions({});
 			expect(await capture(session)).toEqual(live);
 		} finally {
-			session.dispose();
+			await session.dispose();
 		}
 	});
 
@@ -137,7 +253,7 @@ describe("Native working sessions", () => {
 				{ type: "session_start", reason: "reload" },
 			]);
 		} finally {
-			session.dispose();
+			await session.dispose();
 		}
 	});
 
@@ -164,7 +280,7 @@ describe("Native working sessions", () => {
 				excludedToolNames: ["mcp__*__drop"],
 				extensionFactories: [
 					(pi) => {
-						for (const suffix of ["keep", "drop"])
+						for (const suffix of ["keep", "drop"]) {
 							pi.registerTool({
 								name: `mcp__server__${suffix}`,
 								label: suffix,
@@ -173,6 +289,7 @@ describe("Native working sessions", () => {
 								parameters: Type.Object({}),
 								execute: async () => ({ content: [], details: {} }),
 							});
+						}
 					},
 				],
 			});
@@ -189,9 +306,10 @@ describe("Native working sessions", () => {
 				activeTools: [],
 			});
 			h.session.restoreWorkingSession(hold.state);
-			const names = h.session.getAllTools().map(({ name }) => name);
-			for (const name of ["read", "bash", "mcp__server__keep", "mcp__server__drop"])
-				expect(names.includes(name), name).toBe(expected.includes(name));
+			const names = new Set(h.session.getAllTools().map(({ name }) => name));
+			for (const name of ["read", "bash", "mcp__server__keep", "mcp__server__drop"]) {
+				expect(names.has(name), name).toBe(expected.includes(name));
+			}
 			expect(h.session.getActiveToolNames()).toEqual(hold.state.activeTools);
 			h.session.setActiveToolsByName(["mcp__server__keep"]);
 			expect(h.session.getActiveToolNames()).toEqual(
@@ -215,7 +333,9 @@ describe("Native working sessions", () => {
 					(pi) => {
 						pi.registerTool(savedTool("probe_old", "direct", { defaultActive: false }));
 						pi.registerTool(savedTool("probe_hidden", updated ? "direct" : "hidden"));
-						if (updated) pi.registerTool(savedTool("probe_new", "direct", { defaultActive: false }));
+						if (updated) {
+							pi.registerTool(savedTool("probe_new", "direct", { defaultActive: false }));
+						}
 						pi.on("session_start", () => pi.registerTool(savedTool("probe_late", "direct")));
 					},
 				],
@@ -237,7 +357,7 @@ describe("Native working sessions", () => {
 		initial.session.setActiveToolsByName([]);
 		const hold = await initial.session.acquireWorkingSession();
 		await hold.release();
-		initial.session.dispose();
+		await initial.session.dispose();
 		const { session } = await createAgentSession({
 			...options,
 			workingSession: hold.state,
@@ -255,7 +375,7 @@ describe("Native working sessions", () => {
 			await session.reload();
 			expect(session.getActiveToolNames()).toEqual(["read", "probe_late"]);
 		} finally {
-			session.dispose();
+			await session.dispose();
 		}
 	});
 
@@ -298,8 +418,8 @@ describe("Native working sessions", () => {
 			});
 			try {
 				await session.bindExtensions({});
+				expect(session.getActiveToolNames().includes(name)).toBe(change === "defaultTools");
 				if (change === "defaultTools") {
-					expect(session.getActiveToolNames()).toContain(name);
 					session.setActiveToolsByName(["read"]);
 				}
 				expect(session.getActiveToolNames()).not.toContain(name);
@@ -315,7 +435,7 @@ describe("Native working sessions", () => {
 				await session.reload();
 				expect(session.getActiveToolNames()).toContain(name);
 			} finally {
-				session.dispose();
+				await session.dispose();
 			}
 		},
 	);
@@ -359,7 +479,9 @@ describe("Native working sessions", () => {
 					pi.registerFlag("once", { type: "boolean", default: false });
 					pi.registerFlag("mode", { type: "string" });
 					pi.on("session_shutdown", (event) => {
-						if (event.reason === "reload") pi.resetFlag("once");
+						if (event.reason === "reload") {
+							pi.resetFlag("once");
+						}
 					});
 				},
 				(pi) => {
@@ -441,8 +563,9 @@ describe("Native working sessions", () => {
 		const name = "mcp__server__selected";
 		const settingsPath = join(h.tempDir, "settings.json");
 		const settingsManager = SettingsManager.create(h.tempDir, h.tempDir);
-		const observe = vi.fn();
-		const notify = vi.fn();
+		const observe =
+			vi.fn<(pending: readonly string[] | undefined, pendingMcp: readonly string[] | undefined) => void>();
+		const notify = vi.fn<(message: string, type?: "info" | "warning" | "error") => void>();
 		const loader = new DefaultResourceLoader({
 			cwd: h.tempDir,
 			agentDir: h.tempDir,
@@ -472,7 +595,9 @@ describe("Native working sessions", () => {
 			h.setResponses(Array.from({ length: 4 }, () => fauxAssistantMessage("done")));
 			await session.prompt("Record the tool on this branch");
 			const toolLeaf = session.sessionManager.getLeafId();
-			if (!toolLeaf) throw new Error("Missing tool branch leaf");
+			if (toolLeaf === null) {
+				throw new Error("Missing tool branch leaf");
+			}
 			const saved = await session.acquireWorkingSession();
 			await saved.release();
 			expect(saved.state.activeTools).toEqual(["read", name]);
@@ -497,7 +622,7 @@ describe("Native working sessions", () => {
 			session.restoreWorkingSession(saved.state);
 			await checkHiddenTool("after explicit allowlist restore");
 		} finally {
-			session.dispose();
+			await session.dispose();
 		}
 	});
 
@@ -527,7 +652,9 @@ describe("Native working sessions", () => {
 				],
 			});
 			harnesses.push(h);
-			if (defaultActive === false) h.session.setActiveToolsByName(["read", name]);
+			if (defaultActive === false) {
+				h.session.setActiveToolsByName(["read", name]);
+			}
 			const saved = await h.session.acquireWorkingSession();
 			await saved.release();
 			expect(saved.state.activeTools).toContain(name);
@@ -563,7 +690,9 @@ describe("Native working sessions", () => {
 					extensionFactories: [
 						(pi) => {
 							api = pi;
-							if (registerOnStart) pi.registerTool(savedTool(name, exposure));
+							if (registerOnStart) {
+								pi.registerTool(savedTool(name, exposure));
+							}
 							pi.on("session_start", (_event, ctx) => {
 								context = ctx;
 							});
@@ -609,10 +738,10 @@ describe("Native working sessions", () => {
 					await resaved.release();
 					expect(resaved.state.deactivatedTools).toEqual([name]);
 				} finally {
-					restored.session.dispose();
+					await restored.session.dispose();
 				}
 			} finally {
-				initial.session.dispose();
+				await initial.session.dispose();
 			}
 		},
 	);
@@ -666,7 +795,9 @@ describe("Native working sessions", () => {
 				extensionFactories: [
 					(pi) => {
 						api = pi;
-						if (availability === "hidden") pi.registerTool(savedTool(name, "hidden"));
+						if (availability === "hidden") {
+							pi.registerTool(savedTool(name, "hidden"));
+						}
 					},
 				],
 			});
@@ -728,8 +859,10 @@ describe("Native working sessions", () => {
 	it("lets before_agent_start register saved tools before admitting the restored run", async () => {
 		const mcp = "mcp__server__selected";
 		const ordinary = "saved_tools_noop";
-		const observeStartup = vi.fn();
-		const observeRecovery = vi.fn();
+		const observeStartup =
+			vi.fn<(pending: readonly string[] | undefined, pendingMcp: readonly string[] | undefined) => void>();
+		const observeRecovery =
+			vi.fn<(pending: readonly string[] | undefined, pendingMcp: readonly string[] | undefined) => void>();
 		const h = await createHarness({
 			extensionFactories: [
 				(pi) => {
@@ -787,17 +920,28 @@ describe("Native working sessions", () => {
 		]);
 		await initial.session.prompt("Shared history");
 		const sharedLeaf = initial.sessionManager.getLeafId();
-		if (!sharedLeaf) throw new Error("Missing shared branch leaf");
+		if (sharedLeaf === null) {
+			throw new Error("Missing shared branch leaf");
+		}
 		initial.session.setActiveToolsByName([...initial.session.getActiveToolNames(), missing, hidden]);
 		await initial.session.prompt("Branch with tools");
 		const toolLeaf = initial.sessionManager.getLeafId();
-		if (!toolLeaf) throw new Error("Missing tool branch leaf");
+		if (toolLeaf === null) {
+			throw new Error("Missing tool branch leaf");
+		}
 		await initial.session.navigateTree(sharedLeaf);
 		await initial.session.prompt("Sibling branch");
 
-		const observeTree = vi.fn();
-		const observeStart = vi.fn();
-		const observeRecovery = vi.fn();
+		const observeTree =
+			vi.fn<
+				(
+					pending: readonly string[] | undefined,
+					pendingMcp: readonly string[] | undefined,
+					active: string[],
+				) => void
+			>();
+		const observeStart = vi.fn<(pending: readonly string[] | undefined, active: string[]) => void>();
+		const observeRecovery = vi.fn<(pending: readonly string[] | undefined) => void>();
 		const h = await createHarness({
 			sessionManager: initial.sessionManager,
 			settings: { toolExposure: { [hidden]: "deferred" } },
@@ -821,7 +965,7 @@ describe("Native working sessions", () => {
 		const baseTools = h.session.getActiveToolNames();
 		await h.session.navigateTree(toolLeaf);
 		expect(observeTree).toHaveBeenCalledExactlyOnceWith([missing, hidden], [], baseTools);
-		const declared = vi.fn();
+		const declared = vi.fn<(tools: string[]) => void>();
 		h.setResponses([
 			({ messages }) => {
 				declared(getCurrentTools(messages).map(({ name }) => name));
@@ -878,7 +1022,7 @@ describe("Native working sessions", () => {
 		await initial.session.prompt("declare the tools");
 		const hold = await initial.session.acquireWorkingSession();
 		await hold.release();
-		initial.session.dispose();
+		await initial.session.dispose();
 		expect(hold.state.activeTools).toEqual(expect.arrayContaining(["retired", "late", "late_default"]));
 		expect(hold.state.activatedTools).toEqual(["late"]);
 		const { session } = await createAgentSession({
@@ -918,7 +1062,7 @@ describe("Native working sessions", () => {
 				resourceLoader: await loader(true),
 			});
 			try {
-				const notify = vi.fn();
+				const notify = vi.fn<(message: string, type?: "info" | "warning" | "error") => void>();
 				await explicit.session.bindExtensions({ uiContext: createTestUiContext({ notify }) });
 				h.setResponses([respond, respond]);
 				await explicit.session.prompt("before reconnect");
@@ -931,10 +1075,10 @@ describe("Native working sessions", () => {
 				await explicit.session.prompt("after reconnect");
 				expect(declared[3]).toEqual(["read", "bash", reconnecting]);
 			} finally {
-				explicit.session.dispose();
+				await explicit.session.dispose();
 			}
 		} finally {
-			session.dispose();
+			await session.dispose();
 		}
 	});
 
@@ -974,11 +1118,13 @@ describe("Native working sessions", () => {
 			});
 			const hold = await initial.session.acquireWorkingSession();
 			await hold.release();
-			initial.session.dispose();
+			await initial.session.dispose();
 			expect(hold.state.launch?.disabledBuiltinExtensions).toEqual(["mcp"]);
 			const saved = parseWorkingSession(JSON.stringify(hold.state));
 			// Older v1 artifacts omit this field and must reset the loader's supplied policy.
-			if (!disabled) delete saved.launch!.disabledBuiltinExtensions;
+			if (!disabled && saved.launch) {
+				delete saved.launch.disabledBuiltinExtensions;
+			}
 			const services = await createAgentSessionServices({
 				cwd: h.tempDir,
 				workingSession: saved,
@@ -1021,14 +1167,15 @@ describe("Native working sessions", () => {
 		harnesses.push(h);
 		const hold = await h.session.acquireWorkingSession();
 		await hold.release();
-		const saved = {
-			...hold.state,
-			...(field === "disabledBuiltinExtensions"
-				? { launch: { ...hold.state.launch, disabledBuiltinExtensions: value } }
-				: field === "defaultToolModifiers" || field === "activatedTools" || field === "deactivatedTools"
-					? { [field]: value }
-					: { [field]: { ...hold.state.prompt, hiddenTools: value } }),
-		};
+		let malformedPatch: Record<string, unknown>;
+		if (field === "disabledBuiltinExtensions") {
+			malformedPatch = { launch: { ...hold.state.launch, disabledBuiltinExtensions: value } };
+		} else if (field === "defaultToolModifiers" || field === "activatedTools" || field === "deactivatedTools") {
+			malformedPatch = { [field]: value };
+		} else {
+			malformedPatch = { [field]: { ...hold.state.prompt, hiddenTools: value } };
+		}
+		const saved = { ...hold.state, ...malformedPatch };
 		let factories = 0;
 		const loader = new DefaultResourceLoader({
 			cwd: h.tempDir,
@@ -1046,8 +1193,8 @@ describe("Native working sessions", () => {
 				workingSession: path,
 				resourceLoader: loader,
 				modelRuntime: h.session.modelRuntime,
-			}).then(({ session }) => {
-				session.dispose();
+			}).then(async ({ session }) => {
+				await session.dispose();
 				throw new Error("Malformed state admitted");
 			}),
 		).rejects.toThrow("Invalid native working session");
@@ -1078,7 +1225,11 @@ describe("Native working sessions", () => {
 		["entries[1].parentId", "missing"],
 		["steering[0].role", ""],
 		["header.version", 2],
+		["boundary", ["settled"]],
+		["steeringMode", ["all"]],
+		["followUpMode", ["all"]],
 		["thinkingLevel", "extreme"],
+		["thinkingLevel", ["high"]],
 		["launch.themes", [7]],
 		["prompt.toolSnippets.read", 7],
 	])("names the field that fails validation: %s", async (path, value) => {
@@ -1089,14 +1240,42 @@ describe("Native working sessions", () => {
 		h.session.agent.steer({ role: "user", content: "queued", timestamp: 2 });
 		const hold = await h.session.acquireWorkingSession();
 		await hold.release();
-		const saved = JSON.parse(JSON.stringify(hold.state));
+		const saved = parseJsonObject(JSON.stringify(hold.state));
 		expect(parseWorkingSession(JSON.stringify(saved))).toEqual(saved);
-		const keys = path.match(/[^.[\]]+/g)!;
-		let parent = saved as Record<string, unknown>;
-		for (const key of keys.slice(0, -1)) parent = parent[key] as Record<string, unknown>;
-		parent[keys.at(-1)!] = value;
+		const keys = path.match(/[^.[\]]+/g) ?? [];
+		expect(keys.length).toBeGreaterThan(0);
+		let parent: Record<string, unknown> = saved;
+		for (const key of keys.slice(0, -1)) {
+			const next = parent[key];
+			if (!isRecord(next)) {
+				throw new Error(`Expected container at ${key}`);
+			}
+			parent = next;
+		}
+		const leafKey = keys.at(-1);
+		if (leafKey === undefined) {
+			throw new Error(`Missing leaf key for ${path}`);
+		}
+		parent[leafKey] = value;
 		expect(() => parseWorkingSession(JSON.stringify(saved))).toThrow(
 			new Error(`Invalid native working session at ${path}`),
+		);
+	});
+
+	it("rejects non-string thinking levels on the model and scoped models", async () => {
+		const h = await createHarness();
+		harnesses.push(h);
+		const hold = await h.session.acquireWorkingSession();
+		await hold.release();
+		const saved = parseJsonObject(JSON.stringify(hold.state));
+		saved.model = { provider: "test", id: "model", thinkingLevel: ["high"] };
+		expect(() => parseWorkingSession(JSON.stringify(saved))).toThrow(
+			new Error("Invalid native working session at model.thinkingLevel"),
+		);
+		saved.model = { provider: "test", id: "model" };
+		saved.scopedModels = [{ provider: "test", id: "model", thinkingLevel: ["high"] }];
+		expect(() => parseWorkingSession(JSON.stringify(saved))).toThrow(
+			new Error("Invalid native working session at scopedModels[0].thinkingLevel"),
 		);
 	});
 
@@ -1112,7 +1291,7 @@ describe("Native working sessions", () => {
 			settingsManager,
 			extensionFactories: [
 				(pi) => {
-					for (const name of ["inactive_tool", "default_tool"])
+					for (const name of ["inactive_tool", "default_tool"]) {
 						pi.registerTool({
 							name,
 							label: name,
@@ -1121,6 +1300,7 @@ describe("Native working sessions", () => {
 							parameters: Type.Object({}),
 							execute: async () => ({ content: [], details: {} }),
 						});
+					}
 				},
 			],
 		});
@@ -1138,7 +1318,7 @@ describe("Native working sessions", () => {
 		initial.session.setActiveToolsByName(["read", "grep"]);
 		const hold = await initial.session.acquireWorkingSession();
 		await hold.release();
-		initial.session.dispose();
+		await initial.session.dispose();
 		const saved = parseWorkingSession(JSON.stringify(hold.state));
 		writeFileSync(
 			settingsPath,
@@ -1159,7 +1339,7 @@ describe("Native working sessions", () => {
 			expect(session.getActiveToolNames().sort()).toEqual(["grep", "inactive_tool", "read"]);
 			expect(h.faux.state.callCount).toBe(0);
 		} finally {
-			session.dispose();
+			await session.dispose();
 		}
 	});
 
@@ -1206,16 +1386,18 @@ describe("Native working sessions", () => {
 		]);
 		await h.session.prompt("start");
 		await vi.waitFor(() => expect(executed).toEqual(["first"]));
-		let acquired = false;
+		const state = { acquired: false };
 		const acquisition = h.session.acquireWorkingSession().then((hold) => {
-			acquired = true;
+			state.acquired = true;
 			return hold;
 		});
-		await new Promise<void>((resolve) => setImmediate(resolve));
-		const grantedWhileExecuting = acquired;
+		await nextImmediate();
+		const grantedWhileExecuting = state.acquired;
 		execution.resolve();
 		// Release a baseline's incorrectly early hold before nested result events run.
-		if (acquired) await (await acquisition).release();
+		if (grantedWhileExecuting) {
+			await (await acquisition).release();
+		}
 		const results = await Promise.all(calls);
 		const hold = await acquisition;
 		try {
@@ -1280,8 +1462,9 @@ describe("Native working sessions", () => {
 			mkdirSync(otherCwd);
 			mkdirSync(agentDir);
 			for (const dir of [h.tempDir, otherCwd]) {
-				for (const file of ["system.txt", "append.txt", "tail.txt"])
+				for (const file of ["system.txt", "append.txt", "tail.txt"]) {
 					writeFileSync(join(dir, file), `${dir === h.tempDir ? "Original" : "Wrong"} ${file}`);
+				}
 			}
 			const extension = join(h.tempDir, "rebuild.ts");
 			writeFileSync(
@@ -1318,7 +1501,7 @@ describe("Native working sessions", () => {
 				});
 				const hold = await initial.session.acquireWorkingSession();
 				await hold.release();
-				initial.session.dispose();
+				await initial.session.dispose();
 				process.chdir(otherCwd);
 				const restored = await createAgentSession({
 					workingSession: hold.state,
@@ -1348,7 +1531,7 @@ describe("Native working sessions", () => {
 						"Literal after",
 					]);
 				} finally {
-					restored.session.dispose();
+					await restored.session.dispose();
 				}
 			} finally {
 				process.chdir(originalCwd);
@@ -1421,10 +1604,9 @@ describe("Native working sessions", () => {
 					expect(session.extensionRunner.getRegisteredCommands().map((command) => command.name)).toContain(
 						"from-saved",
 					);
-					if (supplied) {
-						expect(factoryPrefix).toBe("captured");
-						expect(factoryOffline).toBe("1");
-					}
+					expect(supplied ? { factoryPrefix, factoryOffline } : {}).toEqual(
+						supplied ? { factoryPrefix: "captured", factoryOffline: "1" } : {},
+					);
 					session.settingsManager.setTheme("light");
 					await session.settingsManager.flush();
 					expect(JSON.parse(readFileSync(join(agentDir, "settings.json"), "utf8"))).toMatchObject({
@@ -1434,11 +1616,14 @@ describe("Native working sessions", () => {
 					await session.reload();
 					expect(session.settingsManager.getShellCommandPrefix()).toBe("disk");
 				} finally {
-					session.dispose();
+					await session.dispose();
 				}
 			} finally {
-				if (oldOffline === undefined) delete process.env.PI_OFFLINE;
-				else process.env.PI_OFFLINE = oldOffline;
+				if (oldOffline === undefined) {
+					delete process.env.PI_OFFLINE;
+				} else {
+					process.env.PI_OFFLINE = oldOffline;
+				}
 			}
 		},
 	);
@@ -1471,13 +1656,15 @@ describe("Native working sessions", () => {
 			const hold = await initial.session.acquireWorkingSession({ entries: "inline" });
 			expect(hold.state.launch?.agentDir).toBe(agentDir);
 			await hold.release();
-			initial.session.dispose();
+			await initial.session.dispose();
 			writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ cacheWarming: "idle", compactView: false }));
 			writeFileSync(join(h.tempDir, ".pi", "settings.json"), "{}");
 			const observed: Array<string | undefined> = [];
 			const manager = SettingsManager.create(h.tempDir, agentDir);
 			if (policyOnly) {
-				delete hold.state.launch!.trustProject;
+				if (hold.state.launch) {
+					delete hold.state.launch.trustProject;
+				}
 				manager.restoreWorkingSession(hold.state.settings, hold.state.settingsLayers);
 			}
 			const services = await createAgentSessionServices({
@@ -1508,56 +1695,65 @@ describe("Native working sessions", () => {
 					],
 				},
 			});
-			const conversation = change === "conversation" ? openWorkingSession(hold.state) : undefined;
-			conversation?.appendCustomEntry("accepted history update", { kept: true });
-			const saved = {
-				...hold.state,
-				...(change === "conversation"
-					? {
-							entries: conversation!.getEntries(),
-							leafId: conversation!.getLeafId(),
-							steering: [{ role: "user" as const, content: "new accepted queue", timestamp: 1 }],
-							steeringText: ["new accepted queue"],
-						}
-					: {}),
-				...(change === "settings"
-					? {
-							settings: { ...hold.state.settings, shellCommandPrefix: "changed factory input" },
-						}
-					: {}),
-				...(change === "resources"
-					? {
-							launch: { ...hold.state.launch!, noContextFiles: true },
-						}
-					: {}),
-			};
+			let saved: WorkingSession = hold.state;
+			if (change === "conversation") {
+				const conversation = openWorkingSession(hold.state);
+				conversation.appendCustomEntry("accepted history update", { kept: true });
+				saved = {
+					...hold.state,
+					entries: conversation.getEntries(),
+					leafId: conversation.getLeafId(),
+					steering: [{ role: "user" as const, content: "new accepted queue", timestamp: 1 }],
+					steeringText: ["new accepted queue"],
+				};
+			} else if (change === "settings") {
+				saved = {
+					...hold.state,
+					settings: { ...hold.state.settings, shellCommandPrefix: "changed factory input" },
+				};
+			} else if (change === "resources") {
+				if (!hold.state.launch) {
+					throw new Error("Expected saved launch state");
+				}
+				saved = {
+					...hold.state,
+					launch: { ...hold.state.launch, noContextFiles: true },
+				};
+			}
 			const { session } = await createAgentSessionFromServices({
 				services,
 				sessionManager: openWorkingSession(saved),
 				workingSession: saved,
 			});
 			try {
-				expect(observed).toEqual(
-					change === "settings"
-						? ["captured factory input", "changed factory input"]
-						: change === "resources"
-							? ["captured factory input", "captured factory input"]
-							: ["captured factory input"],
-				);
+				const expectedObserved: Record<typeof change, string[]> = {
+					matching: ["captured factory input"],
+					conversation: ["captured factory input"],
+					settings: ["captured factory input", "changed factory input"],
+					resources: ["captured factory input", "captured factory input"],
+				};
+				expect(observed).toEqual(expectedObserved[change]);
 				expect(manager.getCacheWarmingMode()).toBe("off");
 				expect(manager.getCompactView()).toBe("hybrid");
 				expect(session.extensionRunner.getRegisteredCommands().map((command) => command.name)).toContain(
 					"relative-owner",
 				);
-				if (change === "conversation") {
-					expect(session.agent.getQueuedMessages().steering).toEqual(saved.steering);
-					expect(session.sessionManager.getEntries()).toEqual(saved.entries);
-				}
-				if (change === "resources")
-					expect(session.resourceLoader.getWorkingSessionResources?.().noContextFiles).toBe(true);
+				expect(
+					change === "conversation"
+						? {
+								steering: session.agent.getQueuedMessages().steering,
+								entries: session.sessionManager.getEntries(),
+							}
+						: {},
+				).toEqual(change === "conversation" ? { steering: saved.steering, entries: saved.entries } : {});
+				expect(
+					change === "resources"
+						? { noContextFiles: session.resourceLoader.getWorkingSessionResources?.().noContextFiles }
+						: {},
+				).toEqual(change === "resources" ? { noContextFiles: true } : {});
 				expect(h.faux.state.callCount).toBe(0);
 			} finally {
-				session.dispose();
+				await session.dispose();
 			}
 		},
 	);
@@ -1619,7 +1815,7 @@ describe("Native working sessions", () => {
 						});
 			const hold = await initial.session.acquireWorkingSession();
 			await hold.release();
-			initial.session.dispose();
+			await initial.session.dispose();
 			expect(hold.state.launch).toMatchObject({
 				agentDir,
 				extensions: [selected],
@@ -1647,7 +1843,7 @@ describe("Native working sessions", () => {
 				expect(changed.state.launch).toMatchObject({ agentDir, trustProject: true, offline: true });
 				await changed.release();
 			} finally {
-				restored.session.dispose();
+				await restored.session.dispose();
 			}
 		},
 	);
@@ -1689,18 +1885,17 @@ describe("Native working sessions", () => {
 			resourceLoader: loader,
 		});
 		try {
-			expect(extensionsResult.errors).toEqual([
-				expect.objectContaining({
-					path: expect.stringContaining("broken"),
-					error: 'Provider broken: "api" is required when registering streamSimple.',
-				}),
-			]);
+			expect(extensionsResult.errors).toHaveLength(1);
+			expect(extensionsResult.errors[0]?.path).toContain("broken");
+			expect(extensionsResult.errors[0]?.error).toBe(
+				'Provider broken: "api" is required when registering streamSimple.',
+			);
 			expect(session.modelRuntime.getModel("router", "auto")).toMatchObject({ provider: "router", id: "auto" });
 			expect(extensionsResult.runtime.pendingProviderRegistrations).toEqual([]);
 			expect(extensionsResult.runtime.pendingNativeProviderRegistrations).toEqual([]);
 			expect(extensionsResult.runtime.pendingVirtualModelRegistrations).toEqual([]);
 		} finally {
-			session.dispose();
+			await session.dispose();
 		}
 	});
 
@@ -1749,7 +1944,7 @@ describe("Native working sessions", () => {
 					"saved-explicit",
 				);
 			} finally {
-				session.dispose();
+				await session.dispose();
 			}
 		},
 	);
@@ -1758,6 +1953,7 @@ describe("Native working sessions", () => {
 		const h = await createHarness();
 		harnesses.push(h);
 		// The declaration-merged AgentMessage contract permits an extension's own role/schema.
+		// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- QX-001: Opaque extension-role test passes an undeclared custom message through live steer, followUp, and appendMessage boundaries.
 		const opaque = { role: "owner-private", payload: { nested: [null, "opaque"] } } as unknown as Parameters<
 			SessionManager["appendMessage"]
 		>[0];
@@ -1776,12 +1972,18 @@ describe("Native working sessions", () => {
 			expect(session.agent.getQueuedMessages()).toEqual({ steering: [opaque], followUp: [opaque] });
 			expect(session.sessionManager.getEntry(leaf)).toMatchObject({ message: opaque });
 			expect(session.sessionManager.getLeafId()).toBe(leaf);
+			const roundTripped = await session.acquireWorkingSession();
+			await roundTripped.release();
+			const reparsed = parseWorkingSession(JSON.stringify(roundTripped.state));
+			expect(reparsed.steering).toEqual([opaque]);
+			expect(reparsed.followUp).toEqual([opaque]);
+			expect(reparsed.entries.find((entry) => entry.id === leaf)).toMatchObject({ message: opaque });
 			expect(h.faux.state.callCount).toBe(0);
 			expect(() =>
 				parseWorkingSession(JSON.stringify({ ...state, steering: [{ role: "user", timestamp: 1 }] })),
 			).toThrow("Invalid native");
 		} finally {
-			session.dispose();
+			await session.dispose();
 		}
 	});
 
@@ -1798,11 +2000,15 @@ describe("Native working sessions", () => {
 				timestamp: "2026-09-28T13:46:28.898Z",
 				handoff: "Continue",
 			};
-			const last = { ...seed.getEntry(first)!, id: "after001", parentId: legacy.id };
+			const firstEntry = seed.getEntry(first);
+			if (!firstEntry) {
+				throw new Error("Expected initial message entry");
+			}
+			const last = { ...firstEntry, id: "after001", parentId: legacy.id };
 			const file = join(dir, "legacy.jsonl");
 			writeFileSync(
 				file,
-				`${[seed.getHeader(), seed.getEntry(first), legacy, last].map((entry) => JSON.stringify(entry)).join("\n")}\n`,
+				`${[seed.getHeader(), firstEntry, legacy, last].map((entry) => JSON.stringify(entry)).join("\n")}\n`,
 			);
 			const h = await createHarness({ sessionManager: SessionManager.open(file, dir) });
 			harnesses.push(h);
@@ -1819,73 +2025,92 @@ describe("Native working sessions", () => {
 				expect(session.sessionManager.getEntry(legacy.id)).toEqual(legacy);
 				expect(session.sessionManager.getLeafId()).toBe(last.id);
 			} finally {
-				session.dispose();
+				await session.dispose();
 			}
 		} finally {
 			rmSync(dir, { recursive: true });
 		}
 	});
 
-	it.each(["write", "load", "write then reload"])(
+	const runUnresolvedSettingsFailureTest = async (kind: "write" | "load" | "write then reload") => {
+		const h = await createHarness();
+		harnesses.push(h);
+		let fail = true;
+		let disk = kind === "load" ? "invalid JSON" : "{}";
+		const storage: SettingsStorage = {
+			withLock(scope, fn, options) {
+				if (scope === "project") {
+					fn(undefined);
+					return;
+				}
+				if (kind.startsWith("write") && fail && options?.readOnly !== true) {
+					throw new Error("disk write failed");
+				}
+				const next = fn(disk);
+				if (next !== undefined) {
+					disk = next;
+				}
+			},
+		};
+		const settingsManager = SettingsManager.fromStorage(storage);
+		settingsManager.drainErrors();
+		const { session } = await createAgentSession({
+			cwd: h.tempDir,
+			model: h.getModel(),
+			modelRuntime: h.session.modelRuntime,
+			resourceLoader: h.session.resourceLoader,
+			settingsManager,
+		});
+		try {
+			settingsManager.setShellCommandPrefix("must persist");
+			await settingsManager.flush();
+			settingsManager.drainErrors();
+			for (let i = 0; i < 2; i++) {
+				await expect(session.acquireWorkingSession()).rejects.toThrow("settings");
+			}
+			fail = false;
+			if (kind === "load" || kind === "write then reload") {
+				disk = "{}";
+				await settingsManager.reload();
+			}
+			let reloadedPrefix: string | undefined;
+			if (kind === "write then reload") {
+				const reloaded = await session.acquireWorkingSession();
+				reloadedPrefix = reloaded.state.settings.shellCommandPrefix;
+				await reloaded.release();
+			}
+			settingsManager.setShellCommandPrefix("repaired");
+			await settingsManager.flush();
+			const hold = await session.acquireWorkingSession();
+			expect(hold.sleepReady).toBe(true);
+			const repairedPrefix = parseJsonObject(disk).shellCommandPrefix;
+			await hold.release();
+			return { reloadedPrefix, repairedPrefix };
+		} finally {
+			await session.dispose();
+		}
+	};
+
+	it.each(["write", "load"] as const)(
 		"keeps unresolved settings %s failure after diagnostics are drained",
 		async (kind) => {
-			const h = await createHarness();
-			harnesses.push(h);
-			let fail = true;
-			let disk = kind === "load" ? "invalid JSON" : "{}";
-			const storage: SettingsStorage = {
-				withLock(scope, fn, options) {
-					if (scope === "project") {
-						fn(undefined);
-						return;
-					}
-					if (kind.startsWith("write") && fail && !options?.readOnly) throw new Error("disk write failed");
-					const next = fn(disk);
-					if (next !== undefined) disk = next;
-				},
-			};
-			const settingsManager = SettingsManager.fromStorage(storage);
-			settingsManager.drainErrors();
-			const { session } = await createAgentSession({
-				cwd: h.tempDir,
-				model: h.getModel(),
-				modelRuntime: h.session.modelRuntime,
-				resourceLoader: h.session.resourceLoader,
-				settingsManager,
-			});
-			try {
-				settingsManager.setShellCommandPrefix("must persist");
-				await settingsManager.flush();
-				settingsManager.drainErrors();
-				for (let i = 0; i < 2; i++) await expect(session.acquireWorkingSession()).rejects.toThrow("settings");
-				fail = false;
-				if (kind === "load" || kind === "write then reload") {
-					disk = "{}";
-					await settingsManager.reload();
-				}
-				if (kind === "write then reload") {
-					const reloaded = await session.acquireWorkingSession();
-					expect(reloaded.state.settings.shellCommandPrefix).toBeUndefined();
-					await reloaded.release();
-				}
-				settingsManager.setShellCommandPrefix("repaired");
-				await settingsManager.flush();
-				const hold = await session.acquireWorkingSession();
-				expect(hold.sleepReady).toBe(true);
-				expect(JSON.parse(disk).shellCommandPrefix).toBe("repaired");
-				await hold.release();
-			} finally {
-				session.dispose();
-			}
+			const { repairedPrefix } = await runUnresolvedSettingsFailureTest(kind);
+			expect(repairedPrefix).toBe("repaired");
 		},
 	);
+
+	it("keeps unresolved settings write then reload failure after diagnostics are drained", async () => {
+		const { reloadedPrefix, repairedPrefix } = await runUnresolvedSettingsFailureTest("write then reload");
+		expect(reloadedPrefix).toBeUndefined();
+		expect(repairedPrefix).toBe("repaired");
+	});
 
 	it("allows display-only extension updates during a hold while refusing editor mutation", async () => {
 		const h = await createHarness();
 		harnesses.push(h);
-		const status = vi.fn();
-		const title = vi.fn();
-		const widget = vi.fn();
+		const status = vi.fn<ExtensionUIContext["setStatus"]>();
+		const title = vi.fn<ExtensionUIContext["setTitle"]>();
+		const widget = vi.fn<(key: string, content: unknown, options?: unknown) => void>();
 		await h.session.bindExtensions({
 			uiContext: createTestUiContext({ setStatus: status, setTitle: title, setWidget: widget }),
 		});
@@ -1940,7 +2165,7 @@ describe("Native working sessions", () => {
 			).rejects.toThrow("ResourceLoader persistence support");
 			expect(reload).not.toHaveBeenCalled();
 		} finally {
-			session.dispose();
+			await session.dispose();
 		}
 	});
 
@@ -1967,7 +2192,7 @@ describe("Native working sessions", () => {
 				await hold.release();
 			}
 		} finally {
-			session.dispose();
+			await session.dispose();
 		}
 	});
 
@@ -1991,7 +2216,10 @@ describe("Native working sessions", () => {
 		const journal = missing ? undefined : openWorkingSession(saved);
 		let expectedJournal = journal ? readFileSync(saved.sessionFile) : undefined;
 		const changeJournal = () => {
-			journal!.appendCustomEntry("new owner input", { retained: true });
+			if (!journal) {
+				throw new Error("Expected journal");
+			}
+			journal.appendCustomEntry("new owner input", { retained: true });
 			expectedJournal = readFileSync(saved.sessionFile);
 		};
 		let factories = 0;
@@ -2010,47 +2238,68 @@ describe("Native working sessions", () => {
 			agentDir: h.tempDir,
 			modelRuntime: h.session.modelRuntime,
 		};
-		if (boundary === "resourceLoader option getter" || boundary === "agentDir option getter") {
-			Object.defineProperty(options, boundary.startsWith("resourceLoader") ? "resourceLoader" : "agentDir", {
-				get() {
-					changeJournal();
-					return boundary.startsWith("resourceLoader") ? loader : h.tempDir;
-				},
-			});
-		} else if (boundary === "capability method getter" || boundary === "reload method getter") {
-			const method = boundary.startsWith("capability") ? "getWorkingSessionResources" : "reload";
-			const reference = loader[method];
-			Object.defineProperty(loader, method, {
-				get() {
-					changeJournal();
-					return reference;
-				},
-			});
-		} else if (boundary === "unsupported loader") {
-			loader.getWorkingSessionResources = undefined;
-		} else {
-			delete saved.launch;
-			if (boundary === "missing launch owner") delete options.agentDir;
-			else {
-				const getResources = loader.getWorkingSessionResources!;
-				loader.getWorkingSessionResources = function () {
-					expect(this).toBe(loader);
-					if (boundary === "launch-less capability callback") changeJournal();
-					return boundary === "invalid launch callback"
-						? { ...getResources.call(this), extensions: [7] as unknown as string[] }
-						: getResources.call(this);
-				};
+		let callbackMatchedLoader = false;
+		const injectBoundaryFault = () => {
+			if (boundary === "resourceLoader option getter" || boundary === "agentDir option getter") {
+				const prop = boundary.startsWith("resourceLoader") ? "resourceLoader" : "agentDir";
+				Object.defineProperty(options, prop, {
+					get() {
+						changeJournal();
+						return prop === "resourceLoader" ? loader : h.tempDir;
+					},
+				});
+				return;
 			}
-		}
+			if (boundary === "capability method getter" || boundary === "reload method getter") {
+				const method = boundary.startsWith("capability") ? "getWorkingSessionResources" : "reload";
+				const reference = loader[method];
+				Object.defineProperty(loader, method, {
+					get() {
+						changeJournal();
+						return reference;
+					},
+				});
+				return;
+			}
+			if (boundary === "unsupported loader") {
+				loader.getWorkingSessionResources = undefined;
+				return;
+			}
+			delete saved.launch;
+			if (boundary === "missing launch owner") {
+				delete options.agentDir;
+				return;
+			}
+			const baseGetResources = loader.getWorkingSessionResources?.bind(loader);
+			if (!baseGetResources) {
+				throw new Error("Expected loader.getWorkingSessionResources");
+			}
+			loader.getWorkingSessionResources = function () {
+				callbackMatchedLoader = this === loader;
+				if (boundary === "launch-less capability callback") {
+					changeJournal();
+				}
+				const resources = baseGetResources();
+				if (boundary === "invalid launch callback") {
+					// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- QX-001: Negative runtime test returns malformed extensions from getWorkingSessionResources to verify launch-callback validation.
+					return { ...resources, extensions: [7] } as unknown as ReturnType<typeof baseGetResources>;
+				}
+				return resources;
+			};
+		};
+		injectBoundaryFault();
 		await expect(
-			createAgentSession(options).then(({ session }) => {
-				session.dispose();
+			createAgentSession(options).then(async ({ session }) => {
+				await session.dispose();
 				throw new Error("Invalid state admitted");
 			}),
 		).rejects.toThrow(error);
+		const expectsCallbackReceiver =
+			boundary === "launch-less capability callback" || boundary === "invalid launch callback";
+		expect(callbackMatchedLoader).toBe(expectsCallbackReceiver);
 		expect(factories).toBe(0);
-		if (missing) expect(existsSync(saved.sessionFile)).toBe(false);
-		else expect(readFileSync(saved.sessionFile)).toEqual(expectedJournal);
+		const actualJournal = existsSync(saved.sessionFile) ? readFileSync(saved.sessionFile) : undefined;
+		expect(actualJournal).toEqual(expectedJournal);
 		expect(h.faux.state.callCount).toBe(0);
 	});
 
@@ -2063,15 +2312,20 @@ describe("Native working sessions", () => {
 			const hold = await h.session.acquireWorkingSession();
 			await hold.release();
 			const saved = { ...hold.state, launch: kind === "launch-less custom" ? undefined : hold.state.launch };
-			const nativeReload = DefaultResourceLoader.prototype.reload;
 			let reloads = 0;
 			const reload: ResourceLoader["reload"] = async (options) => {
 				reloads++;
-				expect(options?.workingSession?.header).toEqual(hold.state.header);
-				expect(options?.workingSession?.entries).toEqual(hold.state.entries);
-				const entry = options!.workingSession!.entries[0];
-				if (entry.type !== "custom") throw new Error("Missing complete history");
-				(entry.data as { nested: string[] }).nested[0] = "mutated reload input";
+				const workingSession = options?.workingSession;
+				expect(workingSession?.header).toEqual(hold.state.header);
+				expect(workingSession?.entries).toEqual(hold.state.entries);
+				const entry = workingSession?.entries[0];
+				if (entry?.type !== "custom") {
+					throw new Error("Missing complete history");
+				}
+				if (!isRecord(entry.data) || !Array.isArray(entry.data.nested)) {
+					throw new Error("Missing nested custom entry data");
+				}
+				entry.data.nested[0] = "mutated reload input";
 			};
 			class HostLoader extends DefaultResourceLoader {}
 			const loader =
@@ -2081,8 +2335,13 @@ describe("Native working sessions", () => {
 							cwd: h.tempDir,
 							agentDir: h.tempDir,
 						});
-			if (kind === "prototype override") DefaultResourceLoader.prototype.reload = reload;
-			else loader.reload = reload;
+			const prototypeReloadSpy =
+				kind === "prototype override"
+					? vi.spyOn(DefaultResourceLoader.prototype, "reload").mockImplementation(reload)
+					: undefined;
+			if (kind !== "prototype override") {
+				loader.reload = reload;
+			}
 			try {
 				const { session } = await createAgentSession({
 					workingSession: saved,
@@ -2099,10 +2358,10 @@ describe("Native working sessions", () => {
 					await recaptured.release();
 					expect(h.faux.state.callCount).toBe(0);
 				} finally {
-					session.dispose();
+					await session.dispose();
 				}
 			} finally {
-				DefaultResourceLoader.prototype.reload = nativeReload;
+				prototypeReloadSpy?.mockRestore();
 			}
 		},
 	);
@@ -2119,17 +2378,17 @@ describe("Native working sessions", () => {
 			const queues = h.session.agent.getQueuedMessages();
 			const tools = h.session.getActiveToolNames();
 			const flags = new Map(h.session.resourceLoader.getExtensions().runtime.flagValues);
-			const getter = vi.fn(() => {
+			const getter = vi.fn<() => never>(() => {
 				throw new Error("Getter must not execute");
 			});
-			const incoming = {
+			const incoming: WorkingSession = {
 				...hold.state,
 				steering: [{ role: "user" as const, content: "replacement", timestamp: 1 }],
 				activeTools: [],
 				flags: [["replacement", true]],
 			};
-			const invalidPayloads = [
-				{ entries: [{ ...hold.state.entries[0], data: { callback: () => {} } }] },
+			const invalidOverrides: Array<Record<string, unknown>> = [
+				{ entries: [{ ...hold.state.entries[0], data: { callback: () => undefined } }] },
 				{
 					entries: [
 						{
@@ -2160,49 +2419,59 @@ describe("Native working sessions", () => {
 					},
 				},
 				{ steeringMode: undefined },
-			].map((invalid) => ({ ...incoming, ...invalid }));
-			const inputs: unknown[] =
-				kind === "plain payloads"
-					? invalidPayloads
-					: kind === "root version Proxy"
-						? [
+			];
+			let inputs: unknown[];
+			switch (kind) {
+				case "plain payloads":
+					inputs = [];
+					for (const invalid of invalidOverrides) {
+						inputs.push({ ...incoming, ...invalid });
+					}
+					break;
+				case "root version Proxy":
+					inputs = [
+						new Proxy(
+							{ ...incoming, version: 2 },
+							{
+								get: (target, key, receiver) => (key === "version" ? 1 : readReflect(target, key, receiver)),
+							},
+						),
+					];
+					break;
+				case "flag tuple Proxy":
+					inputs = [
+						{
+							...incoming,
+							flags: [
+								new Proxy(["saved-flag", 42], {
+									get: (target, key, receiver) => (key === "1" ? "kept" : readReflect(target, key, receiver)),
+								}),
+							],
+						},
+					];
+					break;
+				case "history parent Proxy":
+					inputs = [
+						{
+							...incoming,
+							entries: [
 								new Proxy(
-									{ ...incoming, version: 2 },
+									{ ...hold.state.entries[0], parentId: "missing" },
 									{
 										get: (target, key, receiver) =>
-											key === "version" ? 1 : Reflect.get(target, key, receiver),
+											key === "parentId" ? null : readReflect(target, key, receiver),
 									},
 								),
-							]
-						: kind === "flag tuple Proxy"
-							? [
-									{
-										...incoming,
-										flags: [
-											new Proxy(["saved-flag", 42], {
-												get: (target, key, receiver) =>
-													key === "1" ? "kept" : Reflect.get(target, key, receiver),
-											}),
-										],
-									},
-								]
-							: [
-									{
-										...incoming,
-										entries: [
-											new Proxy(
-												{ ...hold.state.entries[0], parentId: "missing" },
-												{
-													get: (target, key, receiver) =>
-														key === "parentId" ? null : Reflect.get(target, key, receiver),
-												},
-											),
-										],
-									},
-								];
+							],
+						},
+					];
+					break;
+			}
 			for (const input of inputs) {
-				expect(() => copyWorkingSession(input)).toThrow();
-				expect(() => h.session.restoreWorkingSession(input as typeof hold.state)).toThrow();
+				expect(() => copyWorkingSession(input)).toThrow(Error);
+				// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- QX-001: Negative runtime test passes malformed and proxied payloads to restoreWorkingSession to verify runtime rejection leaves state untouched.
+				const malformedState = input as WorkingSession;
+				expect(() => h.session.restoreWorkingSession(malformedState)).toThrow(Error);
 				expect(h.session.agent.getQueuedMessages()).toEqual(queues);
 				expect(h.session.getActiveToolNames()).toEqual(tools);
 				expect(h.session.resourceLoader.getExtensions().runtime.flagValues).toEqual(flags);
@@ -2215,7 +2484,12 @@ describe("Native working sessions", () => {
 		const h = await createHarness();
 		harnesses.push(h);
 		let data: unknown = { lost: () => "callback" };
-		h.session.bindWorkingSessionHost({ kind: "host", readiness: () => {}, capture: () => data, restore: () => {} });
+		h.session.bindWorkingSessionHost({
+			kind: "host",
+			readiness: () => undefined,
+			capture: () => data,
+			restore: () => undefined,
+		});
 		await expect(h.session.acquireWorkingSession()).rejects.toThrow("strict JSON");
 		expect(h.session.workingSessionGate.reserved).toBe(false);
 		data = { kept: [null, 0, false] };
@@ -2246,7 +2520,7 @@ describe("Native working sessions", () => {
 		try {
 			expect(session.model).toBe(custom);
 		} finally {
-			session.dispose();
+			await session.dispose();
 		}
 	});
 
@@ -2254,8 +2528,9 @@ describe("Native working sessions", () => {
 		const h = await createHarness();
 		harnesses.push(h);
 		const extension = join(h.tempDir, `${kind}.ts`);
-		if (kind === "throwing")
+		if (kind === "throwing") {
 			writeFileSync(extension, `export default function() { throw new Error("owner load failed"); }`);
+		}
 		const hold = await h.session.acquireWorkingSession();
 		await hold.release();
 		const failure = await createAgentSession({
@@ -2271,14 +2546,14 @@ describe("Native working sessions", () => {
 			},
 			modelRuntime: h.session.modelRuntime,
 		}).then(
-			({ session }) => {
-				session.dispose();
-				return undefined;
+			async ({ session }) => {
+				await session.dispose();
+				return;
 			},
 			(error: unknown) => error,
 		);
 		expect(failure).toBeInstanceOf(Error);
-		expect(failure).toMatchObject({ message: expect.stringContaining(`${kind}.ts`) });
+		expect(failure instanceof Error ? failure.message : "").toContain(`${kind}.ts`);
 	});
 
 	it.each([false, true].flatMap((nullLeaf) => [false, true].map((native) => ({ nullLeaf, native }))))(
@@ -2290,7 +2565,9 @@ describe("Native working sessions", () => {
 			const abandoned = h.sessionManager.appendMessage({ role: "user", content: "abandoned branch", timestamp: 11 });
 			h.sessionManager.branch(selected);
 			const selectedLeaf = h.sessionManager.appendContextEdit(selected, { content: "edited selected branch" });
-			if (nullLeaf) h.sessionManager.resetLeaf();
+			if (nullLeaf) {
+				h.sessionManager.resetLeaf();
+			}
 			h.session.refreshContext();
 			h.session.setActiveToolsByName(["read"]);
 			h.settingsManager.applyOverrides({ shellCommandPrefix: "native unsent setting" });
@@ -2325,8 +2602,12 @@ describe("Native working sessions", () => {
 				},
 				{ role: "user", content: "fourth", timestamp: 23 },
 			];
-			for (const message of steering) h.session.agent.steer(message);
-			for (const message of followUp) h.session.agent.followUp(message);
+			for (const message of steering) {
+				h.session.agent.steer(message);
+			}
+			for (const message of followUp) {
+				h.session.agent.followUp(message);
+			}
 			await h.session.sendCustomMessage(
 				{ customType: "aside", content: "next prompt only", display: false, details: { nested: true } },
 				{ deliverAs: "nextTurn" },
@@ -2346,11 +2627,12 @@ describe("Native working sessions", () => {
 				expect(session.sessionId).toBe(h.session.sessionId);
 				expect(session.sessionManager.getLeafId()).toBe(nullLeaf ? null : selectedLeaf);
 				expect(session.sessionManager.getEntries()).toEqual(state.entries);
-				if (nullLeaf) expect(session.messages).toEqual([]);
-				else
-					expect(session.messages).toContainEqual(
-						expect.objectContaining({ role: "user", content: "edited selected branch" }),
-					);
+				expect(session.messages.length === 0).toBe(nullLeaf);
+				expect(
+					session.messages.some(
+						(message) => message.role === "user" && message.content === "edited selected branch",
+					),
+				).toBe(!nullLeaf);
 				expect(session.sessionManager.getEntry(abandoned)).toMatchObject({
 					message: { content: "abandoned branch" },
 				});
@@ -2401,40 +2683,84 @@ describe("Native working sessions", () => {
 				Object.assign(source, { unused: undefined });
 				if (native) {
 					source.flags[0] = new Proxy(source.flags[0], {
-						get: (target, key, receiver) => (key === "1" ? 42 : Reflect.get(target, key, receiver)),
+						get: (target, key, receiver) => (key === "1" ? 42 : readReflect(target, key, receiver)),
 					});
 				}
 				const input =
 					native && nullLeaf
 						? new Proxy(source, {
-								get: (target, key, receiver) => (key === "version" ? 2 : Reflect.get(target, key, receiver)),
+								get: (target, key, receiver) => (key === "version" ? 2 : readReflect(target, key, receiver)),
 							})
 						: source;
-				if (native) {
-					const owned = copyWorkingSession(input);
-					expect(owned.version).toBe(1);
-					expect(owned.flags).toEqual([["saved-flag", "kept"]]);
-				}
+				const owned = native ? copyWorkingSession(input) : undefined;
+				expect(owned ? { version: owned.version, flags: owned.flags } : {}).toEqual(
+					native ? { version: 1, flags: [["saved-flag", "kept"]] } : {},
+				);
 				session.restoreWorkingSession(input);
-				(source.steering[0] as { content: Array<{ text?: string }> }).content[0].text = "changed";
-				(source.followUp[0] as { details: { owned: string } }).details.owned = "changed";
-				(source.nextTurn[0] as { details: { nested: boolean } }).details.nested = false;
-				(source.pendingCustom[0] as { details: { nested: string[] } }).details.nested[0] = "changed";
-				(source.pendingBash[0] as { output: string }).output = "changed";
-				source.steeringText[0] = source.followUpText[0] = "changed";
-				source.allowedTools!.push("ls");
-				source.excludedTools!.length = 0;
-				source.defaultToolModifiers.push("+ls");
-				source.activeTools.push("bash");
-				source.pendingTools.length = 0;
-				source.prompt.toolSnippets.read = "changed";
-				source.prompt.toolGuidelines.read[0] = "changed";
-				source.prompt.contextFiles[0].content = "changed";
-				source.runPrompt.sections.owner = "changed";
-				source.flags[0][1] = "changed";
-				source.launch!.extensions.push("changed");
-				(source.mode.data as { nested: string[] }).nested[0] = "changed";
-				expect(session.workingSessionLaunch?.extensions).toEqual(state.launch!.extensions);
+				const mutateQueuedMessages = () => {
+					const steering0 = source.steering[0];
+					if (
+						steering0.role !== "user" ||
+						!Array.isArray(steering0.content) ||
+						steering0.content[0]?.type !== "text"
+					) {
+						throw new Error("Expected steering text block");
+					}
+					steering0.content[0].text = "changed";
+					const followUp0 = source.followUp[0];
+					if (followUp0.role !== "custom" || !isRecord(followUp0.details)) {
+						throw new Error("Expected custom follow-up details");
+					}
+					followUp0.details.owned = "changed";
+					const nextTurn0 = source.nextTurn[0];
+					if (!isRecord(nextTurn0.details)) {
+						throw new Error("Expected nextTurn details");
+					}
+					nextTurn0.details.nested = false;
+					const pendingCustom0 = source.pendingCustom[0];
+					if (!isRecord(pendingCustom0.details) || !Array.isArray(pendingCustom0.details.nested)) {
+						throw new Error("Expected pendingCustom nested details");
+					}
+					pendingCustom0.details.nested[0] = "changed";
+				};
+				const mutateSource = () => {
+					mutateQueuedMessages();
+					source.pendingBash[0].output = "changed";
+					source.steeringText[0] = "changed";
+					source.followUpText[0] = "changed";
+					if (!source.allowedTools) {
+						throw new Error("Expected allowedTools");
+					}
+					source.allowedTools.push("ls");
+					if (!source.excludedTools) {
+						throw new Error("Expected excludedTools");
+					}
+					source.excludedTools.length = 0;
+					source.defaultToolModifiers.push("+ls");
+					source.activeTools.push("bash");
+					source.pendingTools.length = 0;
+					source.prompt.toolSnippets.read = "changed";
+					source.prompt.toolGuidelines.read[0] = "changed";
+					source.prompt.contextFiles[0].content = "changed";
+					if (!source.runPrompt) {
+						throw new Error("Expected runPrompt");
+					}
+					source.runPrompt.sections.owner = "changed";
+					source.flags[0][1] = "changed";
+					if (!source.launch) {
+						throw new Error("Expected launch");
+					}
+					source.launch.extensions.push("changed");
+					if (!source.mode || !isRecord(source.mode.data) || !Array.isArray(source.mode.data.nested)) {
+						throw new Error("Expected nested mode data");
+					}
+					source.mode.data.nested[0] = "changed";
+				};
+				mutateSource();
+				if (!state.launch) {
+					throw new Error("Expected saved launch");
+				}
+				expect(session.workingSessionLaunch?.extensions).toEqual(state.launch.extensions);
 				expect(session.getActiveToolNames()).toEqual(["read"]);
 				expect(session.agent.getQueuedMessages()).toEqual({ steering, followUp });
 				const restored = await session.acquireWorkingSession();
@@ -2469,7 +2795,7 @@ describe("Native working sessions", () => {
 				await restored.release();
 				expect(h.faux.state.callCount).toBe(0);
 			} finally {
-				session.dispose();
+				await session.dispose();
 			}
 		},
 	);
@@ -2523,7 +2849,7 @@ describe("Native working sessions", () => {
 					);
 					expect(h.faux.state.callCount).toBe(0);
 				} finally {
-					session.dispose();
+					await session.dispose();
 				}
 			} finally {
 				await hold.release();
@@ -2573,7 +2899,9 @@ describe("Native working sessions", () => {
 						return { action: "continue" };
 					});
 					pi.on("agent_settled", () => {
-						if (continued) return;
+						if (continued) {
+							return;
+						}
 						continued = true;
 						pi.sendUserMessage("deferred work");
 					});
@@ -2590,19 +2918,23 @@ describe("Native working sessions", () => {
 			acquired = true;
 			return hold;
 		});
-		await new Promise<void>((resolve) => setImmediate(resolve));
+		await nextImmediate();
 		expect(acquired).toBe(false);
 		input.resolve();
 		await run;
 		const hold = await acquisition;
 		expect(h.faux.state.callCount).toBe(2);
-		expect(hold.state.entries).toEqual(
-			expect.arrayContaining([
-				expect.objectContaining({
-					message: expect.objectContaining({ content: [{ type: "text", text: "deferred complete" }] }),
-				}),
-			]),
-		);
+		expect(
+			hold.state.entries.some(
+				(entry) =>
+					entry.type === "message" &&
+					entry.message.role === "assistant" &&
+					entry.message.content.length === 1 &&
+					entry.message.content[0].type === "text" &&
+					entry.message.content[0].text === "deferred complete" &&
+					Object.keys(entry.message.content[0]).length === 2,
+			),
+		).toBe(true);
 		await hold.release();
 	});
 
@@ -2611,12 +2943,14 @@ describe("Native working sessions", () => {
 		let started = false;
 		const h = await createHarness();
 		harnesses.push(h);
-		h.session.subscribe(async (event) => {
-			if (event.type !== "agent_settled") return;
+		const listener = (event: AgentSessionEvent): unknown => {
+			if (event.type !== "agent_settled") {
+				return;
+			}
 			started = true;
-			await callback.promise;
-			h.session.sessionManager.appendCustomEntry("host callback complete", true);
-		});
+			return callback.promise.then(() => h.session.sessionManager.appendCustomEntry("host callback complete", true));
+		};
+		h.session.subscribe(listener);
 		h.setResponses([fauxAssistantMessage("question")]);
 		await h.session.prompt("start");
 		expect(started).toBe(true);
@@ -2625,7 +2959,7 @@ describe("Native working sessions", () => {
 			acquired = true;
 			return hold;
 		});
-		await new Promise<void>((resolve) => setImmediate(resolve));
+		await nextImmediate();
 		expect(acquired).toBe(false);
 		callback.resolve();
 		const hold = await acquisition;
@@ -2648,24 +2982,12 @@ describe("Native working sessions", () => {
 		});
 		harnesses.push(h);
 		initTheme("dark");
-		const mode = new InteractiveMode(
-			{
-				session: h.session,
-				setBeforeSessionInvalidate() {},
-				setRebindSession() {},
-			} as unknown as AgentSessionRuntime,
-			{ terminal: new VirtualTerminal(80, 40), tuiMode: "regular" },
-		);
-		const view = mode as unknown as {
-			isInitialized: boolean;
-			isShuttingDown: boolean;
-			defaultEditor: CustomEditor;
-			ui: TUI;
-			editorContainer: { children: Array<{ handleInput?: (data: string) => void }> };
-			showOAuthSelector(mode: "logout"): Promise<void>;
-			setupEditorSubmitHandler(): void;
-			rebindCurrentSession(): Promise<void>;
-		};
+		const mode = new InteractiveMode(createSessionRuntime(h.session, h.tempDir), {
+			terminal: new VirtualTerminal(80, 40),
+			tuiMode: "regular",
+		});
+		const view: unknown = mode;
+		assertInteractiveWorkingSessionView(view);
 		view.isInitialized = true;
 		// The fixture has no real stdin; keep actual draft/dialog checks active.
 		view.isShuttingDown = true;
@@ -2687,7 +3009,7 @@ describe("Native working sessions", () => {
 				acquired = true;
 				return hold;
 			});
-			await new Promise<void>((resolve) => setImmediate(resolve));
+			await nextImmediate();
 			expect(acquired).toBe(false);
 			factory.resolve();
 			const hold = await acquisition;
@@ -2703,7 +3025,7 @@ describe("Native working sessions", () => {
 			expect(draft.blockers).toContain("Unsent editor text");
 			await draft.release();
 			view.defaultEditor.setText("");
-			await view.defaultEditor.onSubmit?.("raw accepted input");
+			await Promise.resolve(view.defaultEditor.onSubmit?.("raw accepted input"));
 			const queued = await h.session.acquireWorkingSession();
 			expect(queued.state.mode).toMatchObject({
 				kind: "tui",
@@ -2714,7 +3036,7 @@ describe("Native working sessions", () => {
 				delivered = true;
 				return text;
 			});
-			await new Promise<void>((resolve) => setImmediate(resolve));
+			await nextImmediate();
 			expect(delivered).toBe(false);
 			await queued.release();
 			expect(await input).toBe("raw accepted input");
@@ -2723,15 +3045,11 @@ describe("Native working sessions", () => {
 				modelRuntime: h.session.modelRuntime,
 				resourceLoader: h.session.resourceLoader,
 			});
-			const restoredMode = new InteractiveMode(
-				{
-					session,
-					setBeforeSessionInvalidate() {},
-					setRebindSession() {},
-				} as unknown as AgentSessionRuntime,
-				{ terminal: new VirtualTerminal(80, 40) },
-			);
-			const restoredView = restoredMode as unknown as typeof view;
+			const restoredMode = new InteractiveMode(createSessionRuntime(session, h.tempDir), {
+				terminal: new VirtualTerminal(80, 40),
+			});
+			const restoredView: unknown = restoredMode;
+			assertInteractiveWorkingSessionView(restoredView);
 			expect(restoredView.ui.mode).toBe("regular");
 			restoredView.isInitialized = true;
 			restoredView.isShuttingDown = true;
@@ -2746,8 +3064,8 @@ describe("Native working sessions", () => {
 				expect(h.faux.state.callCount).toBe(0);
 				await restored.release();
 			} finally {
-				restoredMode.stop("resume-hint");
-				session.dispose();
+				await restoredMode.stop("resume-hint");
+				await session.dispose();
 			}
 			const logout = deferred();
 			let loggingOut = false;
@@ -2756,21 +3074,21 @@ describe("Native working sessions", () => {
 				await logout.promise;
 			});
 			await view.showOAuthSelector("logout");
-			view.editorContainer.children[0]!.handleInput?.("\r");
+			view.editorContainer.children[0].handleInput?.("\r");
 			await vi.waitFor(() => expect(loggingOut).toBe(true));
 			let loggedOutCut = false;
-			const logoutCut = h.session.acquireWorkingSession().then((hold) => {
+			const logoutCut = h.session.acquireWorkingSession().then((nextHold) => {
 				loggedOutCut = true;
-				return hold;
+				return nextHold;
 			});
-			await new Promise<void>((resolve) => setImmediate(resolve));
+			await nextImmediate();
 			expect(loggedOutCut).toBe(false);
 			logout.resolve();
 			const loggedOut = await logoutCut;
 			await loggedOut.release();
 			logoutSpy.mockRestore();
 		} finally {
-			mode.stop("resume-hint");
+			await mode.stop("resume-hint");
 		}
 	});
 
@@ -2795,27 +3113,40 @@ describe("Native working sessions", () => {
 			fauxAssistantMessage("second startup turn complete"),
 		]);
 		initTheme("dark");
-		const mode = new InteractiveMode(
-			{
-				session: h.session,
-				setBeforeSessionInvalidate() {},
-				setRebindSession() {},
-			} as unknown as AgentSessionRuntime,
-			{
-				terminal: new VirtualTerminal(80, 40),
-				tuiMode: "regular",
-				initialMessage: "first startup input",
-				initialMessages: ["second startup input"],
-			},
-		);
+		const mode = new InteractiveMode(createSessionRuntime(h.session, h.tempDir), {
+			terminal: new VirtualTerminal(80, 40),
+			tuiMode: "regular",
+			initialMessage: "first startup input",
+			initialMessages: ["second startup input"],
+		});
 		// Virtual terminals don't resume process stdin. Keep both TUIs in their normal startup state.
 		const stdin = vi.spyOn(process.stdin, "isPaused").mockReturnValue(false);
+		const stopInput = new Error("stop startup input loop");
+		let stopRequested = false;
+		let releaseInput: (() => void) | undefined;
+		vi.spyOn(mode, "getUserInput").mockImplementation(() => {
+			if (stopRequested) {
+				return Promise.reject(stopInput);
+			}
+			return new Promise<string>((_resolve, reject) => {
+				releaseInput = () => {
+					reject(stopInput);
+				};
+			});
+		});
+		let hold: Awaited<ReturnType<typeof h.session.acquireWorkingSession>> | undefined;
+		let runRejection: { reason: unknown } | undefined;
+		let runPromise: Promise<void> | undefined;
 		try {
-			const runPromise = mode.run();
+			runPromise = mode.run().catch((reason: unknown) => {
+				if (reason !== stopInput) {
+					runRejection = { reason };
+				}
+			});
 			await vi.waitFor(() => expect(h.faux.state.callCount).toBe(1));
 			const acquisition = h.session.acquireWorkingSession({ boundary: "turn" });
 			firstTurn.resolve();
-			const hold = await acquisition;
+			hold = await acquisition;
 			expect(hold.state.mode).toMatchObject({
 				kind: "tui",
 				data: {
@@ -2831,27 +3162,19 @@ describe("Native working sessions", () => {
 				modelRuntime: h.session.modelRuntime,
 				resourceLoader: h.session.resourceLoader,
 			});
-			const restoredMode = new InteractiveMode(
-				{
-					session: restoredSession,
-					setBeforeSessionInvalidate() {},
-					setRebindSession() {},
-				} as unknown as AgentSessionRuntime,
-				{
-					terminal: new VirtualTerminal(80, 40),
-					initialMessage: "third startup input",
-					initialImages: [{ type: "image", data: "aGVsbG8=", mimeType: "image/png" }],
-				},
-			);
-			const restoredView = restoredMode as unknown as {
-				isInitialized: boolean;
-				restoredInputPaused: boolean;
-				pendingUserInputs: string[];
-				chatContainer: { render(width: number): string[] };
-				rebindCurrentSession(): Promise<void>;
-				showStatus(message: string): void;
-			};
+			const restoredMode = new InteractiveMode(createSessionRuntime(restoredSession, h.tempDir), {
+				terminal: new VirtualTerminal(80, 40),
+				initialMessage: "third startup input",
+				initialImages: [{ type: "image", data: "aGVsbG8=", mimeType: "image/png" }],
+			});
+			const restoredView: unknown = restoredMode;
+			assertRestoredStartupView(restoredView);
 			restoredView.isInitialized = true;
+			const stopRestoredInput = new Error("stop restored input loop");
+			let stopRestoredRequested = false;
+			let releaseRestoredInput: (() => void) | undefined;
+			let restoredRunRejection: { reason: unknown } | undefined;
+			let restoredRunPromise: Promise<void> | undefined;
 			try {
 				await restoredView.rebindCurrentSession();
 				expect(restoredView.pendingUserInputs).toEqual(["third startup input", "second startup input"]);
@@ -2861,8 +3184,21 @@ describe("Native working sessions", () => {
 				expect(rendered).toContain("▾ Activity");
 				expect(rendered).toContain("restored activity detail");
 				const promptSpy = vi.spyOn(restoredSession, "prompt").mockResolvedValue(undefined);
-				vi.spyOn(restoredMode, "getUserInput").mockImplementation(() => new Promise<string>(() => {}));
-				void restoredMode.run();
+				vi.spyOn(restoredMode, "getUserInput").mockImplementation(() => {
+					if (stopRestoredRequested) {
+						return Promise.reject(stopRestoredInput);
+					}
+					return new Promise<string>((_resolve, reject) => {
+						releaseRestoredInput = () => {
+							reject(stopRestoredInput);
+						};
+					});
+				});
+				restoredRunPromise = restoredMode.run().catch((reason: unknown) => {
+					if (reason !== stopRestoredInput) {
+						restoredRunRejection = { reason };
+					}
+				});
 				await vi.waitFor(() =>
 					expect(promptSpy).toHaveBeenCalledWith("third startup input", {
 						images: [{ type: "image", data: "aGVsbG8=", mimeType: "image/png" }],
@@ -2872,17 +3208,32 @@ describe("Native working sessions", () => {
 				expect(restoredView.pendingUserInputs).toEqual(["second startup input"]);
 				expect(restoredView.restoredInputPaused).toBe(true);
 			} finally {
-				restoredMode.stop("resume-hint");
-				restoredSession.dispose();
+				stopRestoredRequested = true;
+				releaseRestoredInput?.();
+				await restoredRunPromise;
+				await restoredMode.stop("resume-hint");
+				await restoredSession.dispose();
+			}
+			if (restoredRunRejection !== undefined) {
+				throw restoredRunRejection.reason instanceof Error
+					? restoredRunRejection.reason
+					: new Error(String(restoredRunRejection.reason));
 			}
 
 			await hold.release();
+			hold = undefined;
 			await vi.waitFor(() => expect(h.faux.state.callCount).toBe(2));
-			void runPromise;
 		} finally {
 			stdin.mockRestore();
 			firstTurn.resolve();
-			mode.stop("resume-hint");
+			await hold?.release();
+			stopRequested = true;
+			releaseInput?.();
+			await runPromise;
+			await mode.stop("resume-hint");
+		}
+		if (runRejection !== undefined) {
+			throw runRejection.reason instanceof Error ? runRejection.reason : new Error(String(runRejection.reason));
 		}
 	});
 
@@ -2902,40 +3253,35 @@ describe("Native working sessions", () => {
 		});
 		harnesses.push(h);
 		initTheme("dark");
-		const mode = new InteractiveMode(
-			{
-				session: h.session,
-				setBeforeSessionInvalidate() {},
-				setRebindSession() {},
-			} as unknown as AgentSessionRuntime,
-			{ terminal: new VirtualTerminal(80, 40), tuiMode: "regular" },
-		);
-		const view = mode as unknown as {
-			isInitialized: boolean;
-			isShuttingDown: boolean;
-			defaultEditor: CustomEditor;
-			ui: TUI;
-			setupEditorSubmitHandler(): void;
-			rebindCurrentSession(): Promise<void>;
-		};
+		const mode = new InteractiveMode(createSessionRuntime(h.session, h.tempDir), {
+			terminal: new VirtualTerminal(80, 40),
+			tuiMode: "regular",
+		});
+		const view: unknown = mode;
+		assertInteractiveWorkingSessionView(view);
 		view.isInitialized = true;
 		view.isShuttingDown = true;
 		view.setupEditorSubmitHandler();
 		await view.rebindCurrentSession();
 		try {
-			const failed = expect(h.session.acquireWorkingSession()).rejects.toThrow("save preparation failed");
+			const failed = h.session.acquireWorkingSession().then(
+				() => undefined,
+				(error: unknown) => error,
+			);
 			await vi.waitFor(() => expect(preparing).toBe(true));
 			view.ui.setFocus(view.defaultEditor);
 			view.ui.dispatchInput("keys during failed preparation");
 			expect(view.defaultEditor.getText()).toBe("");
 			preparation.resolve();
-			await failed;
+			const failure = await failed;
+			expect(failure).toBeInstanceOf(Error);
+			expect(failure instanceof Error ? failure.message : "").toContain("save preparation failed");
 			await vi.waitFor(() => expect(view.defaultEditor.getText()).toBe("keys during failed preparation"));
-			await new Promise<void>((resolve) => setImmediate(resolve));
+			await nextImmediate();
 			expect(view.defaultEditor.getText()).toBe("keys during failed preparation");
 		} finally {
 			preparation.resolve();
-			mode.stop("resume-hint");
+			await mode.stop("resume-hint");
 		}
 	});
 
@@ -2972,13 +3318,13 @@ describe("Native working sessions", () => {
 				expect(mutate).toThrow("reserved");
 				expect(read()).toBe(initial);
 				expect(hold.invalidated.aborted).toBe(true);
-				expect(lifetime[0]!.aborted).toBe(false);
+				expect(lifetime[0].aborted).toBe(false);
 				expect(() => h.session.sessionManager.appendCustomEntry("timer", true)).toThrow("reserved");
-				expect(() => hold.assertHeld()).toThrow();
+				expect(() => hold.assertHeld()).toThrow(Error);
 			} finally {
 				await hold.release();
 			}
-			expect(lifetime[0]!.aborted).toBe(true);
+			expect(lifetime[0].aborted).toBe(true);
 			mutate();
 			await h.settingsManager.flush();
 			expect(read()).toBe(setting === "shell command prefix" ? "updated" : "gist");
@@ -3002,14 +3348,23 @@ describe("Native working sessions", () => {
 			],
 		});
 		harnesses.push(h);
-		const failed = expect(h.session.acquireWorkingSession()).rejects.toThrow("Native input or mutation during save");
+		const failed = h.session.acquireWorkingSession().then(
+			() => undefined,
+			(error: unknown) => error,
+		);
 		try {
 			await vi.waitFor(() => expect(yielded).toBe(true));
-			expect(() => extension!.appendEntry("timer", true)).toThrow("reserved");
+			if (!extension) {
+				throw new Error("Expected extension API");
+			}
+			const activeExtension = extension;
+			expect(() => activeExtension.appendEntry("timer", true)).toThrow("reserved");
 		} finally {
 			handler.resolve();
 		}
-		await failed;
+		const failure = await failed;
+		expect(failure).toBeInstanceOf(Error);
+		expect(failure instanceof Error ? failure.message : "").toContain("Native input or mutation during save");
 	});
 
 	it("expires a cancelled save's late writer and keeps the next save reserved", async () => {
@@ -3020,7 +3375,9 @@ describe("Native working sessions", () => {
 			extensionFactories: [
 				(pi) => {
 					pi.on("working_session_save", async (event) => {
-						if (++saves > 1) return;
+						if (++saves > 1) {
+							return;
+						}
 						await firstHandler.promise;
 						try {
 							event.appendEntry("late", true);
@@ -3033,18 +3390,21 @@ describe("Native working sessions", () => {
 		});
 		harnesses.push(h);
 		const cancel = new AbortController();
-		const cancelled = expect(h.session.acquireWorkingSession({ signal: cancel.signal })).rejects.toThrow(
-			"caller left",
+		const cancelled = h.session.acquireWorkingSession({ signal: cancel.signal }).then(
+			() => undefined,
+			(error: unknown) => error,
 		);
 		await vi.waitFor(() => expect(saves).toBe(1));
 		cancel.abort(new Error("caller left"));
-		await cancelled;
+		const cancelFailure = await cancelled;
+		expect(cancelFailure).toBeInstanceOf(Error);
+		expect(cancelFailure instanceof Error ? cancelFailure.message : "").toContain("caller left");
 		const hold = await h.session.acquireWorkingSession();
 		try {
 			firstHandler.resolve();
 			await vi.waitFor(() => expect(lateAppends).toEqual(["Working session save writer expired"]));
 			// Let the cancelled save finish its failure path before probing the next reservation.
-			await new Promise<void>((resolve) => setImmediate(resolve));
+			await nextImmediate();
 			expect(() => h.session.sessionManager.appendCustomEntry("during next save", true)).toThrow("reserved");
 			expect(hold.invalidated.aborted).toBe(true);
 		} finally {
@@ -3086,12 +3446,20 @@ describe("Native working sessions", () => {
 					expect(restored.getSessionFile()).toBe(journal);
 					expect(restored.getCustomSessionDir()).toBe(customDir);
 					const expectedDir = customDir ?? join(nextAgentDir, "sessions", basename(saved.sessionDir));
-					expect(dirname(restored.newSession()!)).toBe(expectedDir);
+					const nextSessionFile = restored.newSession();
+					if (nextSessionFile === undefined) {
+						throw new Error("Expected new session file path");
+					}
+					expect(dirname(nextSessionFile)).toBe(expectedDir);
 					expect(existsSync(expectedDir)).toBe(false);
 					restored.appendMessage({ role: "user", content: "New conversation", timestamp: 1 });
-					expect(existsSync(restored.getSessionFile()!)).toBe(true);
+					const activeSessionFile = restored.getSessionFile();
+					if (activeSessionFile === undefined) {
+						throw new Error("Expected active session file path");
+					}
+					expect(existsSync(activeSessionFile)).toBe(true);
 				} finally {
-					session.dispose();
+					await session.dispose();
 				}
 			} finally {
 				vi.unstubAllEnvs();
@@ -3166,7 +3534,11 @@ describe("Native working sessions", () => {
 				`${[saved.header, ...saved.entries].map((entry) => JSON.stringify(entry)).join("\n")}\n`,
 			);
 			manager.appendCustomEntry("newer", { mustRetain: true });
-			const before = readFileSync(manager.getSessionFile()!);
+			const managerSessionFile = manager.getSessionFile();
+			if (managerSessionFile === undefined) {
+				throw new Error("Expected manager session file");
+			}
+			const before = readFileSync(managerSessionFile);
 			expect(() => openWorkingSession(saved)).toThrow("differs");
 			for (const services of [false, true]) {
 				const creation = services
@@ -3189,7 +3561,7 @@ describe("Native working sessions", () => {
 							modelRuntime: h.session.modelRuntime,
 						});
 				await expect(creation).rejects.toThrow("differs");
-				expect(readFileSync(manager.getSessionFile()!)).toEqual(before);
+				expect(readFileSync(managerSessionFile)).toEqual(before);
 			}
 			expect(factories).toBe(0);
 		} finally {
@@ -3208,9 +3580,9 @@ describe("Native working sessions", () => {
 			name,
 			label: name,
 			description: `${name} helper tool`,
-			...(options.exposure ? { exposure: options.exposure } : {}),
-			...(options.snippet ? { promptSnippet: options.snippet } : {}),
-			...(options.guideline ? { promptGuidelines: [options.guideline] } : {}),
+			...(options.exposure !== undefined ? { exposure: options.exposure } : {}),
+			...(options.snippet !== undefined ? { promptSnippet: options.snippet } : {}),
+			...(options.guideline !== undefined ? { promptGuidelines: [options.guideline] } : {}),
 			parameters: Type.Object({}),
 			execute: async () => ({ content: [{ type: "text" as const, text: name }], details: {} }),
 		});
@@ -3291,7 +3663,7 @@ describe("Native working sessions", () => {
 				await hold.release();
 			}
 		} finally {
-			initial.session.dispose();
+			await initial.session.dispose();
 		}
 
 		// Simulate disk settings and extension updates before replacement worker startup.
@@ -3389,7 +3761,7 @@ describe("Native working sessions", () => {
 				await secondHold.release();
 			}
 		} finally {
-			restored.session.dispose();
+			await restored.session.dispose();
 		}
 	});
 
@@ -3415,7 +3787,9 @@ describe("Native working sessions", () => {
 						pi.registerTool(makeTool("ext_a", "direct"));
 						pi.registerTool(makeTool("ext_b", "direct"));
 						pi.registerTool(makeTool("ext_deferred", "deferred"));
-						if (includeExtraDirect) pi.registerTool(makeTool("ext_new", "direct"));
+						if (includeExtraDirect) {
+							pi.registerTool(makeTool("ext_new", "direct"));
+						}
 					},
 				],
 			});
@@ -3452,7 +3826,7 @@ describe("Native working sessions", () => {
 				await hold.release();
 			}
 		} finally {
-			initial.session.dispose();
+			await initial.session.dispose();
 		}
 
 		// Unchanged restart keeps the exact same active tool order and system prompt (cache parity).
@@ -3467,7 +3841,7 @@ describe("Native working sessions", () => {
 			expect(unchanged.session.getActiveToolNames()).toEqual(expectedUnchangedOrder);
 			expect(unchanged.session.systemPrompt).toBe(expectedPrompt);
 		} finally {
-			unchanged.session.dispose();
+			await unchanged.session.dispose();
 		}
 
 		// Changed restart before turn 1: defer ext_b, keep ext_deferred (explicitly activated),
@@ -3494,7 +3868,7 @@ describe("Native working sessions", () => {
 				"ext_new",
 			]);
 		} finally {
-			changed.session.dispose();
+			await changed.session.dispose();
 		}
 	});
 
@@ -3549,7 +3923,7 @@ describe("Native working sessions", () => {
 					await hold.release();
 				}
 			} finally {
-				initial.session.dispose();
+				await initial.session.dispose();
 			}
 
 			const restored = await createAgentSession({
@@ -3561,7 +3935,7 @@ describe("Native working sessions", () => {
 			try {
 				expect(restored.session.getActiveToolNames()).toEqual(options.tools ?? []);
 			} finally {
-				restored.session.dispose();
+				await restored.session.dispose();
 			}
 		}
 	});

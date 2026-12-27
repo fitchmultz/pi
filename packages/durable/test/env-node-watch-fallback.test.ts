@@ -13,16 +13,49 @@ const limit = vi.hoisted(() => ({ watches: Number.POSITIVE_INFINITY }));
 // The system's watch limit: past `limit.watches`, `fs.watch` fails as Linux does when inotify runs out of watches.
 vi.mock("node:fs", async (importOriginal) => {
 	const actual = await importOriginal<typeof Fs>();
-	const watch = (...args: unknown[]): Fs.FSWatcher => {
+	function watch(
+		filename: Fs.PathLike,
+		options?: Fs.WatchOptionsWithStringEncoding | BufferEncoding | null,
+		listener?: Fs.WatchListener<string>,
+	): Fs.FSWatcher;
+	function watch(
+		filename: Fs.PathLike,
+		options: Fs.WatchOptionsWithBufferEncoding | "buffer",
+		listener: Fs.WatchListener<Buffer<ArrayBuffer>>,
+	): Fs.FSWatcher;
+	function watch(
+		filename: Fs.PathLike,
+		options: Fs.WatchOptions | BufferEncoding | "buffer" | null,
+		listener: Fs.WatchListener<string | Buffer<ArrayBuffer>>,
+	): Fs.FSWatcher;
+	function watch(filename: Fs.PathLike, listener: Fs.WatchListener<string>): Fs.FSWatcher;
+	function watch(
+		filename: Fs.PathLike,
+		options?: Fs.WatchOptions | BufferEncoding | "buffer" | null | Fs.WatchListener<string>,
+		listener?:
+			| Fs.WatchListener<string>
+			| Fs.WatchListener<Buffer<ArrayBuffer>>
+			| Fs.WatchListener<string | Buffer<ArrayBuffer>>,
+	): Fs.FSWatcher {
 		if (limit.watches <= 0) {
 			throw Object.assign(new Error("ENOSPC: System limit for number of file watchers reached, watch"), {
 				code: "ENOSPC",
 			});
 		}
 		limit.watches--;
-		return Reflect.apply(actual.watch, actual, args) as Fs.FSWatcher;
-	};
-	return { ...actual, watch: watch as typeof Fs.watch };
+		if (typeof options === "function") {
+			return actual.watch(filename, options);
+		}
+		if (options === undefined) {
+			return actual.watch(filename);
+		}
+		return actual.watch(filename, options, (event, changed) => {
+			if (listener !== undefined) {
+				Reflect.apply(listener, undefined, [event, changed]);
+			}
+		});
+	}
+	return { ...actual, watch };
 });
 
 describe("NodeExecutionEnv watch fallback", () => {

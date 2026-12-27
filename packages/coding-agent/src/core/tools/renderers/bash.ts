@@ -111,14 +111,7 @@ export function createShellRenderers(prompt: string): Pick<ToolDefinition<any, a
 		renderResult(result, options, _theme, context) {
 			const timerText = toolTimerText(context, options.isPartial);
 			const component = (context.lastComponent as Container | undefined) ?? new Container();
-			rebuildBashResultRenderComponent(
-				component,
-				result as any,
-				options,
-				context.showImages,
-				timerText,
-				context.keyHint,
-			);
+			rebuildBashResultRenderComponent(component, result, options, context.showImages, timerText, context.keyHint);
 			component.invalidate();
 			return component;
 		},

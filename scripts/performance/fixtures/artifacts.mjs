@@ -5,38 +5,50 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
-import { produceArtifactSet } from "/pi-performance-source/scripts/package-artifacts.mjs";
-import { getPublicWorkspacePackages } from "/pi-performance-source/scripts/release-packages.mjs";
+import { produceArtifactSet } from "#pi-performance-source/scripts/package-artifacts.mjs";
+import { getPublicWorkspacePackages } from "#pi-performance-source/scripts/release-packages.mjs";
 import { witness } from "../proof.mjs";
 
 const repo = process.env.PI_PERF_REPO;
+assert.ok(repo !== undefined);
 const payload = process.env.PI_PERF_ARTIFACT_REPO ?? repo;
-const packages = getPublicWorkspacePackages(join(payload, "packages"));
+const packages = getPublicWorkspacePackages(join(payload, "packages")).map((pkg) => {
+	/** @type {unknown} */
+	const directory = pkg.directory;
+	/** @type {unknown} */
+	const name = pkg.name;
+	assert.ok(typeof directory === "string" && typeof name === "string");
+	return { directory, name };
+});
 const mode = process.argv[2];
 function outputHashes() {
 	return Object.fromEntries(
 		packages.map((pkg) => {
 			const hash = createHash("sha512");
 			let files = 0;
+			/** @param {string} directory */
 			function visit(directory, prefix = "") {
 				for (const name of readdirSync(directory).sort()) {
 					const path = join(directory, name);
 					const entry = statSync(path);
-					if (entry.isDirectory()) visit(path, `${prefix}${name}/`);
-					else {
+					if (entry.isDirectory()) {
+						visit(path, `${prefix}${name}/`);
+					} else {
 						hash.update(`${prefix}${name}\0${entry.mode & 0o777}\0`).update(readFileSync(path));
 						files++;
 					}
 				}
 			}
 			visit(join(pkg.directory, "dist"));
-			return [pkg.name, { files, sha512: hash.digest("hex") }];
+			return /** @type {const} */ ([pkg.name, { files, sha512: hash.digest("hex") }]);
 		}),
 	);
 }
 if (mode === "build") {
-	assert.equal(payload, repo, "Build must use its measured source root");
-	for (const pkg of packages) rmSync(join(pkg.directory, "dist"), { recursive: true, force: true });
+	assert.ok(payload === repo, "Build must use its measured source root");
+	for (const pkg of packages) {
+		rmSync(join(pkg.directory, "dist"), { recursive: true, force: true });
+	}
 	const started = performance.now();
 	const result = spawnSync(process.execPath, [join(repo, "scripts/build.mjs"), "--offline"], {
 		cwd: repo,
@@ -61,16 +73,27 @@ if (mode === "build") {
 			npmOptions: { env: { ...process.env, npm_config_offline: "true", npm_config_ignore_scripts: "true" } },
 		});
 		const elapsedMs = performance.now() - started;
+		/** @type {unknown} */
+		const packed = artifacts.packages;
+		assert.ok(Array.isArray(packed));
 		const hashes = Object.fromEntries(
-			artifacts.packages.map((pkg) => [
-				pkg.name,
-				createHash("sha512").update(readFileSync(pkg.tarballPath)).digest("hex"),
-			]),
+			packed.map(
+				/** @param {unknown} pkg */ (pkg) => {
+					assert.ok(typeof pkg === "object" && pkg !== null);
+					assert.ok("name" in pkg && typeof pkg.name === "string");
+					assert.ok("tarballPath" in pkg && typeof pkg.tarballPath === "string");
+					return [pkg.name, createHash("sha512").update(readFileSync(pkg.tarballPath)).digest("hex")];
+				},
+			),
 		);
-		assert.equal(artifacts.packages.length, packages.length);
+		assert.ok(packed.length === packages.length);
 		console.log(JSON.stringify({ mode, elapsedMs, packages: packages.length, hashes }));
-		witness(mode, inputHashes, { manifest: JSON.parse(readFileSync(artifacts.manifestPath, "utf8")), hashes });
+		/** @type {unknown} */
+		const manifest = JSON.parse(readFileSync(artifacts.manifestPath, "utf8"));
+		witness(mode, inputHashes, { manifest, hashes });
 	} finally {
 		rmSync(scratch, { recursive: true, force: true });
 	}
-} else throw new Error("Expected build or pack");
+} else {
+	throw new Error("Expected build or pack");
+}

@@ -16,7 +16,7 @@ const expectedObservations = ["without_docs", "with_docs", "with_docs", "without
 }));
 const originalArgv = process.argv;
 const originalExitCode = process.exitCode;
-let artifactDirectory: string;
+let artifactDirectory: string | undefined;
 
 beforeEach(() => {
 	vi.resetModules();
@@ -32,7 +32,7 @@ beforeEach(() => {
 		"--runs-per-variant",
 		"2",
 	];
-	vi.spyOn(console, "log").mockImplementation(() => {});
+	vi.spyOn(console, "log").mockImplementation(() => undefined);
 	vi.mocked(docker.requireEvalAuthFile).mockReturnValue("unused-auth.json");
 	vi.mocked(docker.buildImages).mockReturnValue({
 		without_docs: { name: "without-docs", id: "control" },
@@ -63,48 +63,80 @@ afterEach(async () => {
 	process.argv = originalArgv;
 	process.exitCode = originalExitCode;
 	vi.restoreAllMocks();
-	if (artifactDirectory) await rm(artifactDirectory, { recursive: true, force: true });
+	if (artifactDirectory !== undefined) {
+		await rm(artifactDirectory, { recursive: true, force: true });
+	}
 });
 
 describe("documentation comparison persistence", () => {
 	it("persists each completed failed arm before starting the next", async () => {
-		let completed = 0;
+		const journalSnapshots: Array<string | undefined> = [];
 		vi.mocked(docker.runTask).mockImplementation((context) => {
 			const journalPath = join(context.artifactDirectory, "observations.jsonl");
-			if (completed === 0) {
-				expect(existsSync(journalPath)).toBe(false);
-			} else {
-				expect(readFileSync(journalPath, "utf8")).toBe(
-					expectedObservations
-						.slice(0, completed)
-						.map((record) => `${JSON.stringify(record)}\n`)
-						.join(""),
-				);
-			}
-			completed += 1;
-			return undefined;
+			journalSnapshots.push(existsSync(journalPath) ? readFileSync(journalPath, "utf8") : undefined);
+			return;
 		});
 
 		await vi.importActual("../src/cli.ts");
 
-		expect(completed).toBe(4);
+		expect(journalSnapshots).toEqual([
+			undefined,
+			`${JSON.stringify(expectedObservations[0])}\n`,
+			expectedObservations
+				.slice(0, 2)
+				.map((record) => `${JSON.stringify(record)}\n`)
+				.join(""),
+			expectedObservations
+				.slice(0, 3)
+				.map((record) => `${JSON.stringify(record)}\n`)
+				.join(""),
+		]);
 		expect(process.exitCode).toBe(1);
+		if (artifactDirectory === undefined) {
+			throw new Error("Expected artifactDirectory to be created");
+		}
 		const persisted = await readFile(join(artifactDirectory, "observations.jsonl"), "utf8");
 		expect(persisted).toBe(expectedObservations.map((record) => `${JSON.stringify(record)}\n`).join(""));
-		const report = JSON.parse(await readFile(join(artifactDirectory, "report.json"), "utf8"));
-		expect(report.blockedPairs).toHaveLength(2);
-		expect(report.operationalTotals.map(({ runs }: { runs: number }) => runs)).toEqual([2, 2]);
+		const report: unknown = JSON.parse(await readFile(join(artifactDirectory, "report.json"), "utf8"));
+		const isReport =
+			typeof report === "object" &&
+			report !== null &&
+			"blockedPairs" in report &&
+			Array.isArray(report.blockedPairs) &&
+			"operationalTotals" in report &&
+			Array.isArray(report.operationalTotals);
+		expect(isReport).toBe(true);
+		if (
+			typeof report !== "object" ||
+			report === null ||
+			!("blockedPairs" in report) ||
+			!("operationalTotals" in report)
+		) {
+			throw new Error("Invalid report shape");
+		}
+		const blockedPairs: unknown[] = Array.isArray(report.blockedPairs) ? report.blockedPairs : [];
+		const operationalTotals: unknown[] = Array.isArray(report.operationalTotals) ? report.operationalTotals : [];
+		expect(blockedPairs).toHaveLength(2);
+		expect(
+			operationalTotals.map((entry) =>
+				typeof entry === "object" && entry !== null && "runs" in entry ? entry.runs : undefined,
+			),
+		).toEqual([2, 2]);
 	});
 
 	it("leaves earlier completed arms readable when a later arm is interrupted", async () => {
 		const interruption = new Error("task interrupted");
 		vi.mocked(docker.runTask).mockImplementation(() => {
-			if (vi.mocked(docker.runTask).mock.calls.length === 3) throw interruption;
-			return undefined;
+			if (vi.mocked(docker.runTask).mock.calls.length === 3) {
+				throw interruption;
+			}
+			return;
 		});
 
 		await expect(vi.importActual("../src/cli.ts")).rejects.toBe(interruption);
-
+		if (artifactDirectory === undefined) {
+			throw new Error("Expected artifactDirectory to be created");
+		}
 		const persisted = await readFile(join(artifactDirectory, "observations.jsonl"), "utf8");
 		expect(persisted).toBe(
 			expectedObservations

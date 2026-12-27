@@ -1,5 +1,5 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import { expect, it } from "vitest";
+import { expect, expectTypeOf, it } from "vitest";
 import { AuthStorage } from "../src/core/auth-storage.ts";
 import { createEventBus } from "../src/core/event-bus.ts";
 import { createExtensionRuntime, loadExtensionFromFactory } from "../src/core/extensions/loader.ts";
@@ -46,15 +46,15 @@ it("shares untouched messages only while the built-in cwd projection runs alone"
 	api.on(
 		"context_with_system",
 		(event) => {
-			// @ts-expect-error A shared transcript cannot be shortened in place.
-			event.messages.pop();
+			expectTypeOf(event.messages).not.toHaveProperty("pop");
+			expectTypeOf<Readonly<typeof event.messages>>().toEqualTypeOf<typeof event.messages>();
 			const message = event.messages[1];
 			if (message.role === "toolResult") {
-				// @ts-expect-error The nested content array is also shared.
-				message.content[0] = { type: "text", text: "edited" };
+				expectTypeOf<Readonly<typeof message.content>>().toEqualTypeOf<typeof message.content>();
 				const block = message.content[0];
-				// @ts-expect-error Content blocks cannot be edited in place either.
-				if (block.type === "text") block.text = "edited";
+				if (block.type === "text") {
+					expectTypeOf<Pick<typeof block, "text">>().toEqualTypeOf<{ readonly text: string }>();
+				}
 			}
 		},
 		{ readOnly: true },
@@ -65,7 +65,9 @@ it("shares untouched messages only while the built-in cwd projection runs alone"
 
 	const off = api.on("context_with_system", (event) => {
 		const copy = event.messages[1];
-		if (copy.role !== "toolResult") throw new Error("expected result");
+		if (copy.role !== "toolResult") {
+			throw new Error("expected result");
+		}
 		copy.content[0] = { type: "text", text: "edited" };
 		return { messages: [event.messages[0], { ...copy }] };
 	});

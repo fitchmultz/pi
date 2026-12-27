@@ -34,7 +34,9 @@ export function onAsyncImageReady(listener: () => void): () => void {
 /** Schedule a render notification when a deferred component resolves synchronously from cache. */
 export function notifyAsyncImageReady(): void {
 	queueMicrotask(() => {
-		for (const listener of listeners) listener();
+		for (const listener of listeners) {
+			listener();
+		}
 	});
 }
 
@@ -45,7 +47,7 @@ export function createImageContentKey(base64Data: string): string {
 
 class ImageEncoding<Args extends unknown[]> {
 	private readonly cache: LRUCache<string, EncodedResult, { args: Args }>;
-	private readonly inflight = new Set<Promise<void>>();
+	private readonly inflight = new Set<Promise<boolean>>();
 	generation = 0;
 	sync?: (...args: Args) => Result;
 	async?: (...args: Args) => Promise<Result>;
@@ -58,7 +60,9 @@ class ImageEncoding<Args extends unknown[]> {
 			maxSize: maxChars,
 			sizeCalculation: (entry, key) => Math.max(1, key.length + (entry.value?.length ?? 0)),
 			fetchMethod: async (_key, _staleValue, { context }) => {
-				if (!this.async) return { value: null };
+				if (!this.async) {
+					return { value: null };
+				}
 				try {
 					return { value: await this.async(...context.args) };
 				} catch {
@@ -79,7 +83,7 @@ class ImageEncoding<Args extends unknown[]> {
 
 	async flush(): Promise<void> {
 		while (this.inflight.size > 0) {
-			await Promise.all([...this.inflight]);
+			await Promise.all(this.inflight);
 		}
 	}
 
@@ -90,9 +94,13 @@ class ImageEncoding<Args extends unknown[]> {
 
 	encode(key: string, waiter: Waiter, ...args: Args): Result | undefined {
 		const cached = this.cache.get(key);
-		if (cached !== undefined) return cached.value;
+		if (cached !== undefined) {
+			return cached.value;
+		}
 		if (!this.async) {
-			if (!this.sync) return null;
+			if (!this.sync) {
+				return null;
+			}
 			const value = this.sync(...args);
 			this.cache.set(key, { value });
 			return value;
@@ -100,25 +108,41 @@ class ImageEncoding<Args extends unknown[]> {
 		const generation = this.generation;
 		const status: LRUCache.Status<string, EncodedResult, { args: Args }> = {};
 		const promise = this.cache.fetch(key, { context: { args }, status });
+		const tracked: { promise?: Promise<boolean> } = {};
 		const settled = promise.then(
 			(entry) => {
-				if (this.generation !== generation) return;
+				if (tracked.promise !== undefined) {
+					this.inflight.delete(tracked.promise);
+				}
+				if (this.generation !== generation) {
+					return false;
+				}
 				waiter(key, entry?.value ?? null);
+				return true;
 			},
-			() => undefined,
+			() => {
+				if (tracked.promise !== undefined) {
+					this.inflight.delete(tracked.promise);
+				}
+				return false;
+			},
 		);
+		tracked.promise = settled;
 		this.inflight.add(settled);
-		void settled.finally(() => {
-			this.inflight.delete(settled);
-		});
 		if (status.fetch !== "inflight") {
 			void promise.then(
 				() => {
-					if (this.generation !== generation) return;
+					if (this.generation !== generation) {
+						return;
+					}
 					// Notify after every coalesced waiter attached to this fetch has invalidated its lines.
 					queueMicrotask(() => {
-						if (this.generation !== generation) return;
-						for (const listener of listeners) listener();
+						if (this.generation !== generation) {
+							return;
+						}
+						for (const listener of listeners) {
+							listener();
+						}
 					});
 				},
 				() => undefined,

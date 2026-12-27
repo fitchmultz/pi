@@ -4,19 +4,92 @@ import { afterEach, describe, expect, it } from "vitest";
 import { type AnthropicOptions, stream, streamSimple } from "../src/api/anthropic-messages.ts";
 import { cleanupSessionResources } from "../src/session-resources.ts";
 import type { AssistantMessage, JsonObject, Message, Model, SystemMessage, ToolResultMessage } from "../src/types.ts";
-import { normalizeContext } from "../src/utils/transcript.ts";
+import { getInitialSystemMessage, normalizeContext } from "../src/utils/transcript.ts";
 
 const COMPACTION_BETA = "compact-2026-09-04";
 
 interface WireMessage {
 	role: string;
 	content: unknown;
-	output_config?: { effort?: string };
+	output_config?: unknown;
+}
+
+interface WireTool {
+	name: string;
+}
+
+interface CapturedRequestBody {
+	messages: WireMessage[];
+	system?: unknown;
+	tools?: WireTool[];
+	compaction?: unknown;
+	thread?: unknown;
 }
 
 interface CapturedRequest {
-	body: { messages: WireMessage[]; system?: unknown; tools?: unknown; compaction?: unknown; thread?: unknown };
+	body: CapturedRequestBody;
 	betas: string[];
+}
+
+function isWireMessage(value: unknown): value is WireMessage {
+	return (
+		typeof value === "object" &&
+		value !== null &&
+		"role" in value &&
+		typeof value.role === "string" &&
+		"content" in value
+	);
+}
+
+function isWireTool(value: unknown): value is WireTool {
+	return typeof value === "object" && value !== null && "name" in value && typeof value.name === "string";
+}
+
+function parseWireTools(value: unknown): WireTool[] | undefined {
+	if (value === undefined) {
+		return undefined;
+	}
+	if (!Array.isArray(value)) {
+		throw new Error("Expected tools array");
+	}
+	const tools: WireTool[] = [];
+	for (const entry of value) {
+		if (!isWireTool(entry)) {
+			throw new Error("Expected tool with string name");
+		}
+		tools.push(entry);
+	}
+	return tools;
+}
+
+function parseCapturedRequestBody(raw: string): CapturedRequestBody {
+	const parsed: unknown = JSON.parse(raw);
+	if (typeof parsed !== "object" || parsed === null || !("messages" in parsed) || !Array.isArray(parsed.messages)) {
+		throw new Error("Expected request body with messages array");
+	}
+	const messages: WireMessage[] = [];
+	for (const entry of parsed.messages) {
+		if (!isWireMessage(entry)) {
+			throw new Error("Expected wire message");
+		}
+		messages.push(entry);
+	}
+	const tools = "tools" in parsed ? parseWireTools(parsed.tools) : undefined;
+	return {
+		messages,
+		...("system" in parsed ? { system: parsed.system } : {}),
+		...(tools !== undefined ? { tools } : {}),
+		...("compaction" in parsed ? { compaction: parsed.compaction } : {}),
+		...("thread" in parsed ? { thread: parsed.thread } : {}),
+	};
+}
+
+function requireInitialSystemMessage(messages: readonly Message[]): SystemMessage {
+	const lead = getInitialSystemMessage(messages);
+	if (!lead) {
+		throw new Error("Expected leading system message");
+	}
+	return lead;
 }
 
 type WireEvent = { type: string } & Record<string, unknown>;
@@ -40,14 +113,27 @@ function harness(responses: Response[]) {
 	const fetch: NonNullable<AnthropicOptions["fetch"]> = async (_input, init) => {
 		const headers = new Headers(init?.headers);
 		// Bodies of 1 KiB and more are sent gzip-compressed to the direct endpoint.
-		const body =
-			headers.get("content-encoding") === "gzip"
-				? gunzipSync(init?.body as Uint8Array).toString("utf8")
-				: (init?.body as string);
+		let body: string;
+		if (headers.get("content-encoding") === "gzip") {
+			if (!(init?.body instanceof Uint8Array)) {
+				throw new Error("Expected gzipped Uint8Array body");
+			}
+			body = gunzipSync(init.body).toString("utf8");
+		} else {
+			if (typeof init?.body !== "string") {
+				throw new Error("Expected string body");
+			}
+			body = init.body;
+		}
 		const beta = headers.get("anthropic-beta");
-		requests.push({ body: JSON.parse(body), betas: beta ? beta.split(",") : [] });
+		requests.push({
+			body: parseCapturedRequestBody(body),
+			betas: beta !== null && beta.length > 0 ? beta.split(",") : [],
+		});
 		const response = responses.shift();
-		if (!response) throw new Error("No response queued");
+		if (!response) {
+			throw new Error("No response queued");
+		}
 		return response;
 	};
 	const options: AnthropicOptions = {
@@ -251,13 +337,13 @@ describe("Anthropic provider summary block", () => {
 		const h = harness([replyTo(), replyTo(), replyTo()]);
 		const messages = [user("walk the stations")];
 		const plain = normalizeContext({ systemPrompt: "You are a test assistant.", messages });
-		const lead = plain.messages[0] as SystemMessage;
-		const withBlock = {
+		const lead = requireInitialSystemMessage(plain.messages);
+		const withBlock = normalizeContext({
 			messages: [
 				{ ...lead, providerSummary: { provider: model.provider, api: model.api, model: model.id, block } },
 				...messages,
 			],
-		} as typeof plain;
+		});
 
 		await stream(model, plain, h.options).result();
 		await stream(model, plain, { ...h.options, providerSummary: {} }).result();
@@ -288,11 +374,11 @@ describe("Anthropic provider summary block", () => {
 			user("record written by the extension"),
 		];
 		const base = normalizeContext({ systemPrompt: "You are a test assistant.", tools: [lookup], messages: kept });
-		const lead = base.messages[0] as SystemMessage;
+		const lead = requireInitialSystemMessage(base.messages);
 		const contextFor = (provider: string, modelId: string) =>
-			({
+			normalizeContext({
 				messages: [{ ...lead, providerSummary: { provider, api: model.api, model: modelId, block } }, ...kept],
-			}) as typeof base;
+			});
 
 		await stream(model, base, h.options).result();
 		const reply = await stream(model, contextFor(model.provider, model.id), h.options).result();
@@ -321,8 +407,9 @@ describe("Anthropic provider summary block", () => {
 		expect(withBlock.body.tools).toEqual(withoutBlock.body.tools);
 		expect(withBlock.betas).toContain(COMPACTION_BETA);
 		// The journal records how many reasoning blocks the request carried and how many the API dropped.
+		const anyNumber: unknown = expect.any(Number);
 		expect(reply.diagnostics).toEqual([
-			{ type: "anthropic_thinking_blocks", timestamp: expect.any(Number), details: { sent: 2, dropped: 0 } },
+			{ type: "anthropic_thinking_blocks", timestamp: anyNumber, details: { sent: 2, dropped: 0 } },
 		]);
 
 		// A block another model wrote is not sent: the request is the one without a block.
@@ -343,9 +430,9 @@ describe("Anthropic provider summary block", () => {
 		const ring = { name: "ring", description: "Ring the bell", parameters: Type.Object({}) };
 		const chime = { name: "chime", description: "Play the chime", parameters: Type.Object({}) };
 		const base = normalizeContext({ systemPrompt: "You are a test assistant.", tools: [lookup], messages: [] });
-		const lead = base.messages[0] as SystemMessage;
+		const lead = requireInitialSystemMessage(base.messages);
 		const contextWith = (restated: SystemMessage) =>
-			({
+			normalizeContext({
 				messages: [
 					{ ...lead, providerSummary: { provider: model.provider, api: model.api, model: model.id, block } },
 					// Added in the summarized conversation: the block's `tool_changes` restore it.
@@ -357,7 +444,7 @@ describe("Anthropic provider summary block", () => {
 					assistant("call_7", "seventh"),
 					toolResult("call_7"),
 				],
-			}) as typeof base;
+			});
 		const addedTools = (messages: WireMessage[]) =>
 			messages.flatMap((message) =>
 				message.role === "system" && Array.isArray(message.content)
@@ -383,10 +470,7 @@ describe("Anthropic provider summary block", () => {
 		// Anything between the block and the first kept message makes Anthropic drop the kept thinking.
 		expect(toolsOnly.messages[1].role).toBe("assistant");
 		expect(addedTools(toolsOnly.messages)).toEqual(["chime"]);
-		expect((toolsOnly.tools as Array<{ name: string }>).map((tool) => tool.name)).toEqual([
-			"lookup",
-			"__pi_deferred_placeholder__",
-		]);
+		expect((toolsOnly.tools ?? []).map((tool) => tool.name)).toEqual(["lookup", "__pi_deferred_placeholder__"]);
 
 		// Text that an extension put there is not lost.
 		expect(withText.messages[1]).toEqual({ role: "system", content: [{ type: "text", text: "Extension state." }] });
@@ -408,17 +492,17 @@ describe("Anthropic provider summary block", () => {
 			constrainedSampling: { type: "json_schema" as const, strict: "prefer" as const },
 		};
 		const base = normalizeContext({ systemPrompt: "You are a test assistant.", tools: [lookup], messages: [] });
-		const lead = base.messages[0] as SystemMessage;
+		const lead = requireInitialSystemMessage(base.messages);
 		const result = await stream(
 			{ ...model, compat: { ...model.compat, supportsStrictTools: true } },
-			{
+			normalizeContext({
 				messages: [
 					{ ...lead, providerSummary: { provider: model.provider, api: model.api, model: model.id, block } },
 					{ role: "system", content: "", toolsAdded: [summarizedPrefer], timestamp: 1 },
 					assistant("call_6", "sixth"),
 					toolResult("call_6"),
 				],
-			} as typeof base,
+			}),
 			h.options,
 		).result();
 

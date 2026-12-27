@@ -71,9 +71,11 @@
 		"@types/node": "22.20.5",
 		"esbuild": "0.28.2",
 		"hast-util-from-html": "2.1.0",
+		"oxlint": "1.99.0",
 		"pnpm": "12.30.1",
 		"remark-cli": "12.0.1",
 		"remark-validate-links": "13.1.0",
+		"tsrs": "7.1.0",
 		"typescript": "7.1.2",
 		"unist-util-visit": "5.2.0",
 		"vitest": "5.1.1"

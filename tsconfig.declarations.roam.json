@@ -1,0 +1,13 @@
+{
+	"extends": "./apps/roam/tsconfig.json",
+	"compilerOptions": {
+		"skipLibCheck": false,
+		"noEmit": true,
+		"strict": true
+	},
+	"include": [],
+	"files": [
+		"apps/roam/src/api/v1/testing/in-page/built-ins.d.ts",
+		"apps/roam/src/api/v1/web/css.d.ts"
+	]
+}

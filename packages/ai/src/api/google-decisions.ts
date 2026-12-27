@@ -2,7 +2,6 @@ import type {
 	ClassifierAnswer,
 	ClassifierContext,
 	ClassifierFunction,
-	ClassifierOptions,
 	ClassifierQuestion,
 	ClassifierResult,
 } from "../types.ts";
@@ -64,8 +63,12 @@ function wireQuestion(question: ClassifierQuestion): GoogleDecisionQuestion {
 		};
 	}
 	const criteria: { true_description?: string; false_description?: string } = {};
-	if (question.criteria.true) criteria.true_description = question.criteria.true;
-	if (question.criteria.false) criteria.false_description = question.criteria.false;
+	if (question.criteria.true !== "") {
+		criteria.true_description = question.criteria.true;
+	}
+	if (question.criteria.false !== "") {
+		criteria.false_description = question.criteria.false;
+	}
 	return Object.keys(criteria).length > 0
 		? { type: "noul", instructions: question.instructions, criteria }
 		: { type: "noul", instructions: question.instructions };
@@ -91,7 +94,9 @@ function wireQuestions(questions: Record<string, ClassifierQuestion>): {
 	for (const [callerId, question] of entries) {
 		let wireKey = callerId;
 		if (!SAFE_WIRE_KEY_RE.test(wireKey) || RESERVED_OBJECT_KEYS.has(wireKey) || assigned.has(wireKey)) {
-			while (used.has(`q_${fallbackIndex}`) || assigned.has(`q_${fallbackIndex}`)) fallbackIndex++;
+			while (used.has(`q_${fallbackIndex}`) || assigned.has(`q_${fallbackIndex}`)) {
+				fallbackIndex++;
+			}
 			wireKey = `q_${fallbackIndex++}`;
 		}
 		assigned.add(wireKey);
@@ -105,7 +110,9 @@ function wireQuestions(questions: Record<string, ClassifierQuestion>): {
 function wireInput(context: ClassifierContext): unknown {
 	const state = JSON.stringify(context.state);
 	const images = context.images ?? [];
-	if (images.length === 0) return state;
+	if (images.length === 0) {
+		return state;
+	}
 	if (images.length > MAX_IMAGES) {
 		throw new Error(`${LABEL} accepts at most ${MAX_IMAGES} images, got ${images.length}`);
 	}
@@ -120,7 +127,9 @@ function wireInput(context: ClassifierContext): unknown {
 }
 
 function choiceProbabilities(value: unknown, id: string): Record<string, number> {
-	if (!isRecord(value)) throw new Error(`${LABEL} returned invalid probabilities for ${id}`);
+	if (!isRecord(value)) {
+		throw new Error(`${LABEL} returned invalid probabilities for ${id}`);
+	}
 	return Object.fromEntries(
 		Object.entries(value).map(([choice, probability]) => [
 			choice,
@@ -130,7 +139,9 @@ function choiceProbabilities(value: unknown, id: string): Record<string, number>
 }
 
 function parseAnswer(id: string, question: ClassifierQuestion, answer: Record<string, unknown>): ClassifierAnswer {
-	if (answer.type === "refusal") throw new Error(`${LABEL} refused to answer ${id}`);
+	if (answer.type === "refusal") {
+		throw new Error(`${LABEL} refused to answer ${id}`);
+	}
 	if (question.type === "choice") {
 		if (answer.type !== "choice" || typeof answer.choice !== "string") {
 			throw new Error(`${LABEL} did not return a choice answer for ${id}`);
@@ -143,14 +154,18 @@ function parseAnswer(id: string, question: ClassifierQuestion, answer: Record<st
 		};
 	}
 	if (question.type === "score") {
-		if (answer.type !== "score") throw new Error(`${LABEL} did not return a score answer for ${id}`);
+		if (answer.type !== "score") {
+			throw new Error(`${LABEL} did not return a score answer for ${id}`);
+		}
 		return {
 			type: "score",
 			score: requiredNumber(LABEL, answer.score, `score for ${id}`),
 			confidence: requiredNumber(LABEL, answer.confidence, `confidence for ${id}`),
 		};
 	}
-	if (answer.type !== "noul") throw new Error(`${LABEL} did not return a noul answer for ${id}`);
+	if (answer.type !== "noul") {
+		throw new Error(`${LABEL} did not return a noul answer for ${id}`);
+	}
 	return { type: "bool", probability: requiredNumber(LABEL, answer.noul, `probability for ${id}`) };
 }
 
@@ -158,18 +173,26 @@ function parseAnswers(
 	value: unknown,
 	keyMap: ReadonlyArray<{ callerId: string; wireKey: string; question: ClassifierQuestion }>,
 ): Record<string, ClassifierAnswer> {
-	if (!isRecord(value)) throw new Error(`${LABEL} returned an unexpected response`);
+	if (!isRecord(value)) {
+		throw new Error(`${LABEL} returned an unexpected response`);
+	}
 	return Object.fromEntries(
 		keyMap.map(({ callerId, wireKey, question }) => {
 			const answer = Object.hasOwn(value, wireKey) ? value[wireKey] : undefined;
-			if (!isRecord(answer)) throw new Error(`${LABEL} did not return an answer for ${callerId}`);
+			if (!isRecord(answer)) {
+				throw new Error(`${LABEL} did not return an answer for ${callerId}`);
+			}
 			return [callerId, parseAnswer(callerId, question, answer)];
 		}),
 	);
 }
 
+function decisionHeaders(key: string | undefined): Record<string, string> {
+	return key !== undefined && key !== "" ? { "x-goog-api-key": key } : {};
+}
+
 /** Classification through Google's Gemini Decisions API. */
-export const classify: ClassifierFunction<ClassifierOptions> = async (model, context, options) => {
+export const classify: ClassifierFunction = async (model, context, options) => {
 	const output: ClassifierResult = {
 		api: model.api,
 		provider: model.provider,
@@ -180,7 +203,9 @@ export const classify: ClassifierFunction<ClassifierOptions> = async (model, con
 	};
 
 	try {
-		if (model.api !== "google-decisions") throw new Error(`Unsupported classifier API: ${model.api}`);
+		if (model.api !== "google-decisions") {
+			throw new Error(`Unsupported classifier API: ${model.api}`);
+		}
 		const { payload: questions, keyMap } = wireQuestions(context.questions);
 		const body = await postClassifierRequest(
 			LABEL,
@@ -193,17 +218,21 @@ export const classify: ClassifierFunction<ClassifierOptions> = async (model, con
 			},
 			options,
 			undefined,
-			options?.apiKey ? { "x-goog-api-key": options.apiKey } : {},
+			decisionHeaders(options?.apiKey),
 		);
-		if (!isRecord(body)) throw new Error(`${LABEL} returned an unexpected response`);
+		if (!isRecord(body)) {
+			throw new Error(`${LABEL} returned an unexpected response`);
+		}
 		// Set before parsing answers: a request with malformed or refused answers was still billed.
 		const usage = parseClassifierUsage(body.usage, model);
-		if (usage) output.usage = usage;
+		if (usage) {
+			output.usage = usage;
+		}
 		output.answers = parseAnswers(body.answers, keyMap);
 		return output;
 	} catch (error) {
 		output.answers = {};
-		output.stopReason = options?.signal?.aborted ? "aborted" : "error";
+		output.stopReason = options?.signal?.aborted === true ? "aborted" : "error";
 		output.errorMessage = formatProviderError(normalizeProviderError(error), `${LABEL} error`);
 		return output;
 	}

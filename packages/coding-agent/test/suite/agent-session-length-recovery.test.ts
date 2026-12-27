@@ -71,8 +71,15 @@ describe("truncated tool-call recovery across session boundaries", () => {
 	const dirs: string[] = [];
 
 	afterEach(() => {
-		while (harnesses.length > 0) harnesses.pop()?.cleanup();
-		while (dirs.length > 0) rmSync(dirs.pop()!, { recursive: true, force: true });
+		while (harnesses.length > 0) {
+			harnesses.pop()?.cleanup();
+		}
+		while (dirs.length > 0) {
+			const dir = dirs.pop();
+			if (dir !== undefined) {
+				rmSync(dir, { recursive: true, force: true });
+			}
+		}
 	});
 
 	it("resumes a crashed journal without orphaned or lost results, reexecution, journal rewrites or usage loss", async () => {
@@ -127,7 +134,10 @@ describe("truncated tool-call recovery across session boundaries", () => {
 			extensionFactories: [tools, pruneTruncatedResults],
 		});
 		harnesses.push(live);
-		const liveFile = live.sessionManager.getSessionFile()!;
+		const liveFile = live.sessionManager.getSessionFile();
+		if (liveFile === undefined) {
+			throw new Error("Expected live session file");
+		}
 		const crashFile = join(dir, "crashed.jsonl");
 		// Some providers number calls per response, so the truncated call reuses the valid call's ID.
 		live.setResponses([
@@ -140,17 +150,20 @@ describe("truncated tool-call recovery across session boundaries", () => {
 			},
 		]);
 		await live.session.prompt("check status");
-		live.session.dispose();
+		await live.session.dispose();
 		expect(executions).toEqual({ outer: 1, inner: 1 });
 
 		const crashed = readFileSync(crashFile, "utf8");
 		const crashedEntries = parseSessionEntries(crashed);
 		const crashedMessages = messageEntries(crashedEntries);
 		const truncatedIndex = crashedMessages.findIndex((entry) => isLengthStop(entry.message));
-		const truncatedId = crashedMessages[truncatedIndex]!.id;
-		const truncatedResultId = crashedMessages[truncatedIndex + 1]!.id;
-		const validResult = crashedMessages.find((entry) => entry.message.role === "toolResult")!;
-		expect(crashedMessages[truncatedIndex + 1]!.message.role).toBe("toolResult");
+		const truncatedId = crashedMessages[truncatedIndex].id;
+		const truncatedResultId = crashedMessages[truncatedIndex + 1].id;
+		const validResult = crashedMessages.find((entry) => entry.message.role === "toolResult");
+		if (!validResult) {
+			throw new Error("Expected valid tool result entry");
+		}
+		expect(crashedMessages[truncatedIndex + 1].message.role).toBe("toolResult");
 		expect(validResult.message).toMatchObject({ toolCallId: "call_0", nestedCalls: { calls: [{ name: "inner" }] } });
 		expect(contextEditTargets(crashedEntries)).toEqual([truncatedResultId]);
 
@@ -190,12 +203,18 @@ describe("truncated tool-call recovery across session boundaries", () => {
 		expect(contextEditTargets(appended).sort()).toEqual([truncatedId, truncatedResultId].sort());
 		expect(appended.every((entry) => entry.type !== "context_edit" || entry.replacement === null)).toBe(true);
 
-		const reply = messageEntries(appended).find((entry) => getMessageText(entry.message) === "done")!;
+		const reply = messageEntries(appended).find((entry) => getMessageText(entry.message) === "done");
+		if (!reply) {
+			throw new Error("Expected reply entry");
+		}
 		const replyUsage = reply.message.role === "assistant" ? reply.message.usage : undefined;
+		if (!replyUsage) {
+			throw new Error("Expected reply usage");
+		}
 		const statsAfter = resumed.session.getSessionStats();
 		expect(statsBefore.cost).toBeCloseTo(0.2);
 		expect(statsAfter.cost).toBeCloseTo(statsBefore.cost);
-		expect(statsAfter.tokens.total).toBe(statsBefore.tokens.total + replyUsage!.totalTokens);
+		expect(statsAfter.tokens.total).toBe(statsBefore.tokens.total + replyUsage.totalTokens);
 	});
 
 	it("omits a navigated branch's truncated attempt without editing the branch it left", async () => {
@@ -227,9 +246,12 @@ describe("truncated tool-call recovery across session boundaries", () => {
 		const original = structuredClone(harness.sessionManager.getEntries());
 		const originalMessages = messageEntries(original);
 		const truncatedIndex = originalMessages.findIndex((entry) => isLengthStop(entry.message));
-		const truncatedId = originalMessages[truncatedIndex]!.id;
-		const truncatedResultId = originalMessages[truncatedIndex + 1]!.id;
-		const abandonedLeafId = harness.sessionManager.getLeafId()!;
+		const truncatedId = originalMessages[truncatedIndex].id;
+		const truncatedResultId = originalMessages[truncatedIndex + 1].id;
+		const abandonedLeafId = harness.sessionManager.getLeafId();
+		if (abandonedLeafId === null) {
+			throw new Error("Expected abandoned leaf id");
+		}
 
 		await harness.session.navigateTree(truncatedResultId);
 		let request: Message[] = [];
@@ -258,7 +280,7 @@ describe("truncated tool-call recovery across session boundaries", () => {
 	});
 
 	it("keeps earlier receipts and truncated pairs while a background run settles during recovery compaction", async () => {
-		const finished = Promise.withResolvers<void>();
+		const finished = Promise.withResolvers<undefined>();
 		const counts = { runs: 0, commits: 0, probes: 0 };
 		let deliveredDuringCompaction: number | undefined;
 		const completions = (harness: Harness) =>
@@ -299,17 +321,22 @@ describe("truncated tool-call recovery across session boundaries", () => {
 				},
 			});
 			pi.on("session_before_compact", async (event) => {
-				finished.resolve();
-				await new Promise((resolve) => setTimeout(resolve, 0));
+				finished.resolve(undefined);
+				await new Promise<void>((resolve) => {
+					setTimeout(resolve, 0);
+				});
 				deliveredDuringCompaction = completions(harness).length;
 				const firstUser = event.branchEntries.find(
 					(entry) => entry.type === "message" && entry.message.role === "user",
 				);
+				if (!firstUser) {
+					throw new Error("Expected first user entry");
+				}
 				return {
 					compaction: {
 						summary: "recovery summary",
 						// Keep the whole turn so the retry shows which earlier results recovery left in place.
-						firstKeptEntryId: firstUser!.id,
+						firstKeptEntryId: firstUser.id,
 						tokensBefore: event.preparation.tokensBefore,
 					},
 				};
@@ -345,7 +372,10 @@ describe("truncated tool-call recovery across session boundaries", () => {
 		expect(getMessageText(retryRequest.at(-1))).toContain("work output");
 		expect(counts).toEqual({ runs: 1, commits: 1, probes: 0 });
 		const entries = harness.sessionManager.getEntries();
-		const partial = messageEntries(entries).find((entry) => getMessageText(entry.message) === "partial answer")!;
+		const partial = messageEntries(entries).find((entry) => getMessageText(entry.message) === "partial answer");
+		if (!partial) {
+			throw new Error("Expected partial answer entry");
+		}
 		expect(contextEditTargets(entries)).toEqual([partial.id]);
 		expect(unpairedResults(retryRequest)).toEqual([]);
 		expect(resultTexts(retryRequest)).toEqual(["started", expect.stringContaining("may be truncated")]);

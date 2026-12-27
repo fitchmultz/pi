@@ -74,11 +74,17 @@ test("tool_search adds only new guidance in place, including after removal and r
 		expect(renderSystemMessageUpdate(added)).toBe(expected);
 		expect(renderSystemMessageUpdate(reloaded)).toBe(expected);
 		expect(removed.toolsRemoved).toEqual([{ name: "forecast" }]);
+		const headTools = head.sections?.tools ?? "";
+		const headRules = head.sections?.rules ?? "";
 		expect(renderSystemMessageUpdate(removed)).toBe(
-			`Updated system prompt section "tools":\n\n${head.sections?.tools}\n\nUpdated system prompt section "rules":\n\n${head.sections?.rules}`,
+			`Updated system prompt section "tools":\n\n${headTools}\n\nUpdated system prompt section "rules":\n\n${headRules}`,
 		);
 
-		const restored = SessionManager.open(h.sessionManager.getSessionFile()!, dir);
+		const sessionFile = h.sessionManager.getSessionFile();
+		if (sessionFile === undefined) {
+			throw new Error("Expected session file");
+		}
+		const restored = SessionManager.open(sessionFile, dir);
 		const replay = normalizeContext({ messages: convertToLlm(restored.buildSessionContext().messages) });
 		const saved = replay.messages.filter((message) => message.role === "system");
 		expect(saved).toEqual([head, added, removed, reloaded]);
@@ -91,7 +97,9 @@ test("tool_search adds only new guidance in place, including after removal and r
 		expect(full).toBe(getCurrentSystemPrompt(requests[2].messages));
 		expect(full).toContain(added.sections?.rules);
 		const collapsed = collapseSystemMessages(replay).messages[0];
-		if (collapsed.role !== "system") throw new Error("missing collapsed prompt");
+		if (collapsed.role !== "system") {
+			throw new Error("missing collapsed prompt");
+		}
 		expect(getSystemMessageText(collapsed)).toBe(full);
 		restored.appendCompaction("summary", null, 100);
 		const compacted = restored.buildSessionContext().messages;
@@ -109,11 +117,20 @@ test("context_with_system turning a new bullet into a continuation sends the ful
 		extensionFactories: [
 			(pi) => {
 				pi.on("before_agent_start", (event) => {
-					event.systemPromptOptions.promptGuidelines = ++run === 1 ? ["Old"] : ["Old", "New"];
+					const guidelines = ++run === 1 ? ["Old"] : ["Old", "New"];
+					event.systemPromptOptions.promptGuidelines.splice(
+						0,
+						event.systemPromptOptions.promptGuidelines.length,
+						...guidelines,
+					);
 				});
 				pi.on("context_with_system", ({ messages }) => {
 					for (const message of messages) {
-						if (message.role === "system" && message.sections?.rules) {
+						if (
+							message.role === "system" &&
+							typeof message.sections?.rules === "string" &&
+							message.sections.rules !== ""
+						) {
 							message.sections.rules = message.sections.rules.replace("- New", "  continuation");
 						}
 					}
@@ -132,9 +149,15 @@ test("context_with_system turning a new bullet into a continuation sends the ful
 		]);
 		await h.session.prompt("one");
 		await h.session.prompt("two");
-		const update = requests[0].messages.filter((message) => message.role === "system").at(-1)!;
+		const update = requests[0].messages.findLast((message) => message.role === "system");
+		if (!update) {
+			throw new Error("Expected system update message");
+		}
 		expect(renderSystemMessageUpdate(update)).toContain("- Old\n  continuation");
-		const saved = h.session.messages.filter((message) => message.role === "system").at(-1)!;
+		const saved = h.session.messages.findLast((message) => message.role === "system");
+		if (!saved) {
+			throw new Error("Expected saved system message");
+		}
 		expect(renderSystemMessageUpdate(saved)).toBe('Added to system prompt section "rules":\n\n- New');
 	} finally {
 		h.cleanup();
@@ -150,12 +173,18 @@ test("only whole insertions into generated lists use the short form", () => {
 	});
 	const previous = buildSystemPromptSections(options);
 	options.selectedTools = ["first", "middle", "last", "extra"];
-	const additions = buildSystemPromptUpdate(previous, options)!;
+	const additions = buildSystemPromptUpdate(previous, options);
+	if (!additions) {
+		throw new Error("Expected system prompt additions");
+	}
 	expect(renderSystemMessageUpdate(additions)).toBe(
 		'Added to system prompt section "tools":\n\n- middle: Two\n- extra: Four\n\nAdded to system prompt section "rules":\n\n- Middle\n- Extra',
 	);
 	const full = (name: string) => {
-		const update = buildSystemPromptUpdate(previous, options)!;
+		const update = buildSystemPromptUpdate(previous, options);
+		if (!update) {
+			throw new Error("Expected system prompt update");
+		}
 		expect(renderSystemMessageUpdate(update)).toContain(
 			`Updated system prompt section "${name}":\n\n${buildSystemPromptSections(options)[name]}`,
 		);

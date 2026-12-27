@@ -28,6 +28,10 @@ export function supportsProviderSummary(model: Model<Api>): boolean {
 			model.compat.supportsMidConvoToolChanges === true
 		);
 	}
+	return supportsResponsesSummary(model);
+}
+
+function supportsResponsesSummary(model: Model<Api>): boolean {
 	if (
 		hasApi(model, "openai-responses") ||
 		hasApi(model, "openai-codex-responses") ||
@@ -44,7 +48,9 @@ export function supportsProviderSummary(model: Model<Api>): boolean {
 
 /** Which messages to summarize, or undefined when this route cannot replay a block. */
 export function getProviderSummaryScope(model: Model<Api>): ProviderSummaryScope | undefined {
-	if (!supportsProviderSummary(model)) return undefined;
+	if (!supportsProviderSummary(model)) {
+		return undefined;
+	}
 	return model.api === "anthropic-messages" ? "prefix" : "window";
 }
 
@@ -86,7 +92,9 @@ export function getProviderSummaryStandIn(messages: TranscriptMessages): UserMes
  */
 export function resolveProviderSummary(model: Model<Api>, context: TranscriptContext): TranscriptContext {
 	const lead = getInitialSystemMessage(context.messages);
-	if (!lead?.providerSummary || wroteProviderSummary(model, lead.providerSummary)) return context;
+	if (!lead?.providerSummary || wroteProviderSummary(model, lead.providerSummary)) {
+		return context;
+	}
 	const plainLead: SystemMessage = { ...lead };
 	delete plainLead.providerSummary;
 	const firstKept = context.messages.findIndex((message) => message.role !== "system");

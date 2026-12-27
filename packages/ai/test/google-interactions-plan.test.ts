@@ -1,5 +1,5 @@
 import { Type } from "typebox";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { stream, streamSimple } from "../src/api/google-interactions.ts";
 import { getPromptCacheTtlMs } from "../src/cache-warming.ts";
 import { builtinProviders } from "../src/providers/all.ts";
@@ -26,8 +26,46 @@ function sseResponse(frames: string[]): Response {
 
 const completion = { event_type: "interaction.completed", interaction: { id: "i1", status: "completed" } };
 const completed = frame(completion);
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const sleep = (ms: number) =>
+	new Promise<void>((resolve) => {
+		setTimeout(resolve, ms);
+	});
 const imageData = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
+
+function requestUrl(input: string | URL | Request): string {
+	if (typeof input === "string") {
+		return input;
+	}
+	if (input instanceof URL) {
+		return input.href;
+	}
+	return input.url;
+}
+
+function parseJsonObject(body: RequestInit["body"]): Record<string, unknown> {
+	if (typeof body !== "string") {
+		throw new Error("Expected JSON string request body");
+	}
+	const parsed: unknown = JSON.parse(body);
+	if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+		throw new Error("Expected JSON object request body");
+	}
+	return Object.fromEntries(Object.entries(parsed));
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null;
+}
+
+function requireGoogleInteractionsModel(id: string): Model<"google-interactions"> {
+	const found = googleProvider()
+		.getModels()
+		.find((entry) => entry.id === id);
+	if (!found || found.api !== "google-interactions") {
+		throw new Error(`Expected google-interactions model ${id}`);
+	}
+	return { ...found, api: "google-interactions" };
+}
 
 describe("Google AI Ultra plan streaming", () => {
 	// Event shapes from a recorded gemini-4-hydrogen tool turn, plus a summary and a text step.
@@ -170,6 +208,42 @@ describe("Google AI Ultra plan streaming", () => {
 		expect(response.body?.locked).toBe(false);
 	});
 
+	it("cancels a pending plan SSE read when aborted", async () => {
+		const abort = new AbortController();
+		const cancel = vi.fn<() => void>();
+		const pending = Promise.withResolvers<undefined>();
+		const body = new ReadableStream<Uint8Array>({
+			pull() {
+				abort.abort();
+				return pending.promise;
+			},
+			cancel,
+		});
+		const result = await stream(model, context, {
+			headers,
+			fetch: async () => new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } }),
+			signal: abort.signal,
+			maxRetries: 0,
+		}).result();
+		expect(result.stopReason).toBe("aborted");
+		expect(cancel).toHaveBeenCalledOnce();
+		expect(body.locked).toBe(false);
+	});
+
+	it.each([
+		{ name: "null", data: "null" },
+		{ name: "array", data: "[]" },
+		{ name: "missing event_type", data: JSON.stringify({ event_type: 123 }) },
+	])("throws a protocol error for an invalid SSE event ($name)", async ({ data }) => {
+		const result = await stream(model, context, {
+			headers,
+			fetch: async () => new Response(`data: ${data}\n\n`, { status: 200 }),
+			maxRetries: 0,
+		}).result();
+		expect(result.stopReason).toBe("error");
+		expect(result.errorMessage).toContain("Invalid Google Interactions SSE event");
+	});
+
 	it("keeps the raw SSE error code", async () => {
 		const fetch: FetchFunction = async () =>
 			sseResponse([frame({ event_type: "error", error: { code: "model_overloaded", message: "Overloaded" } })]);
@@ -187,8 +261,8 @@ describe("Google AI Ultra plan requests", () => {
 		let body: Record<string, unknown> = {};
 		let request: { url: string; method: string | undefined; headers: Headers } | undefined;
 		const fetch: FetchFunction = async (url, init) => {
-			body = JSON.parse(String(init?.body));
-			request = { url: String(url), method: init?.method, headers: new Headers(init?.headers) };
+			body = parseJsonObject(init?.body);
+			request = { url: requestUrl(url), method: init?.method, headers: new Headers(init?.headers) };
 			return sseResponse([completed]);
 		};
 		const tool = {
@@ -216,7 +290,7 @@ describe("Google AI Ultra plan requests", () => {
 				headers: { ...headers, "x-remove": null, DPoP: "proof", "x-goog-api-key": "unused-header" },
 				apiKey: "unused",
 				fetch,
-				...(toolChoice && { toolChoice }),
+				...(toolChoice !== undefined ? { toolChoice } : {}),
 				reasoning: "minimal",
 				thinkingDisplay: "omitted",
 				temperature: 0.5,
@@ -232,11 +306,15 @@ describe("Google AI Ultra plan requests", () => {
 			url: `${model.baseUrl}/interactions:createPerUserQuota`,
 			method: "POST",
 		});
-		expect(Object.fromEntries(request!.headers)).toEqual({
+		if (!request) {
+			throw new Error("Expected captured request");
+		}
+		const userAgentMatcher: unknown = expect.stringMatching(/^pi\//);
+		expect(Object.fromEntries(request.headers)).toEqual({
 			accept: "text/event-stream",
 			authorization: "Bearer token",
 			"content-type": "application/json",
-			"user-agent": expect.stringMatching(/^pi\//),
+			"user-agent": userAgentMatcher,
 			"x-custom": "model-header",
 		});
 		expect(body).toEqual({
@@ -255,7 +333,7 @@ describe("Google AI Ultra plan requests", () => {
 			input: [{ type: "user_input", content: [{ type: "text", text: "Hi" }] }],
 			generation_config: {
 				max_output_tokens: 123,
-				...(toolChoice && { tool_choice: toolChoice }),
+				...(toolChoice !== undefined ? { tool_choice: toolChoice } : {}),
 				thinking_level: "low",
 				thinking_summaries: "none",
 			},
@@ -265,7 +343,7 @@ describe("Google AI Ultra plan requests", () => {
 	it("requests automatic thinking summaries by default when reasoning is enabled", async () => {
 		let body: Record<string, unknown> = {};
 		const fetch: FetchFunction = async (_url, init) => {
-			body = JSON.parse(String(init?.body));
+			body = parseJsonObject(init?.body);
 			return sseResponse([completed]);
 		};
 		const result = await streamSimple(model, context, { headers, fetch, reasoning: "high" }).result();
@@ -276,7 +354,7 @@ describe("Google AI Ultra plan requests", () => {
 	it("enforces strict JSON-schema tool sampling and rejects strict: require when unsupported", async () => {
 		let body: Record<string, unknown> = {};
 		const fetch: FetchFunction = async (_url, init) => {
-			body = JSON.parse(String(init?.body));
+			body = parseJsonObject(init?.body);
 			return sseResponse([completed]);
 		};
 		const strictTool = {
@@ -325,8 +403,8 @@ describe("Google AI Ultra plan requests", () => {
 	it("records a diagnostic when a rejected preferred schema is retried without strict sampling", async () => {
 		const choices: unknown[] = [];
 		const fetch: FetchFunction = async (_url, init) => {
-			const body = JSON.parse(String(init?.body));
-			choices.push(body.generation_config?.tool_choice);
+			const body = parseJsonObject(init?.body);
+			choices.push(isRecord(body.generation_config) ? body.generation_config.tool_choice : undefined);
 			return choices.length === 1
 				? Response.json(
 						{ error: { code: 400, message: "VALIDATED constraint has too many states" } },
@@ -349,10 +427,11 @@ describe("Google AI Ultra plan requests", () => {
 		const result = await streamSimple(model, toolContext, { headers, fetch, maxRetries: 0 }).result();
 		expect(result.stopReason).toBe("stop");
 		expect(choices).toEqual(["validated", undefined]);
+		const messageMatcher: unknown = expect.stringContaining("VALIDATED constraint has too many states");
 		expect(result.diagnostics).toMatchObject([
 			{
 				type: "google_strict_tools_fallback",
-				error: { message: expect.stringContaining("VALIDATED constraint has too many states") },
+				error: { message: messageMatcher },
 				details: { reason: "strict_tool_schema_rejected" },
 			},
 		]);
@@ -375,8 +454,8 @@ describe("Google AI Ultra plan requests", () => {
 	it("requires an app OAuth client and exposes no deferred operations or cache-warming TTL", () => {
 		const provider = googleAiUltraProvider({ clientId: "app-client", clientSecret: "app-secret" });
 		expect(builtinProviders().map(({ id }) => id)).not.toContain(provider.id);
-		expect(provider.fetchDeferred).toBeUndefined();
-		expect(provider.cancelDeferred).toBeUndefined();
+		expect(provider).not.toHaveProperty("fetchDeferred");
+		expect(provider).not.toHaveProperty("cancelDeferred");
 		expect(getPromptCacheTtlMs(model, { cacheRetention: "short" })).toBeUndefined();
 	});
 });
@@ -410,7 +489,10 @@ describe("Google AI Ultra plan request timeout", () => {
 	it("fails when the response headers do not arrive in time", async () => {
 		const fetch: FetchFunction = (_url, init) =>
 			new Promise((_resolve, reject) => {
-				init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+				init?.signal?.addEventListener("abort", () => {
+					const reason: unknown = init.signal?.reason;
+					reject(reason instanceof Error ? reason : new Error(String(reason)));
+				});
 			});
 
 		const message = await stream(model, context, { headers, fetch, timeoutMs: 20, maxRetries: 0 }).result();
@@ -448,9 +530,7 @@ describe("Google AI Ultra plan request timeout", () => {
 
 describe("Google AI Ultra plan replay", () => {
 	const planNeon = GOOGLE_AI_ULTRA_MODELS["gemini-4-neon"];
-	const googleNeon = googleProvider()
-		.getModels()
-		.find((model) => model.id === planNeon.id) as Model<"google-interactions">;
+	const googleNeon = requireGoogleInteractionsModel(planNeon.id);
 	const signedSteps = [
 		{ type: "thought", signature: "c2ln", summary: [{ type: "text", text: "Read the file." }] },
 		{ type: "function_call", id: "call_1", name: "read_file", arguments: { path: "a.py" } },

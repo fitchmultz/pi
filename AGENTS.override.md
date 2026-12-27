@@ -4,7 +4,7 @@ Pi loads `AGENTS.override.md` instead of [AGENTS.md](AGENTS.md) at the repositor
 
 ## Fork Engineering Baseline
 
-Follow the [Agentic Engineering Baseline](https://fitchhub.com/standards/agent-baseline.md) for fork-owned additions and integration seams only. Assume zero human authorship or editing. Optimize for machine-verifiable invariants, zero undefined behavior, deterministic lifetimes and minimal surface area. Preserve upstream conventions and syncability.
+Follow the [Agentic Engineering Baseline](https://fitchhub.com/standards/agent-baseline.md) and the repository [Standards Adoption Record](FORK.md#standards-adoption-record) for fork-owned additions and integration seams only. Assume zero human authorship or editing. Optimize for machine-verifiable invariants, zero undefined behavior, deterministic lifetimes and minimal surface area. Preserve upstream conventions and syncability.
 
 ## Exploring Fitch Pi
 
@@ -77,11 +77,18 @@ Unsolicited reports to `earendil-works/pi` are paused to protect maintainer time
 
 ## Rule enforcement
 
-Keep this table aligned with executable checks. Never use inline lint or type suppressions in fork-owned code. Scope exceptions in tool configuration and record the reason and expiry date there.
+Keep this table aligned with executable checks and the [Standards Adoption Record](FORK.md#standards-adoption-record). Document negative runtime test exceptions there. Scope other exceptions in tool configuration or dated entries in `scripts/waivers.json` and record the reason and expiry date there.
 
 | Rule | Enforcement |
 | --- | --- |
 | Default full-suite tests isolate HOME and credentials | `test.sh` + `scripts/test-runner.test.mjs` |
+| Fork-added TS/JS files satisfy strict type-aware Oxlint rules with zero warnings and belong to `tsconfig.json` or `scripts/tsconfig.json` | `scripts/check-oxlint-fork.mjs` + `.oxlintrc.json` + `scripts/fork-sources.mjs` (`npm run check`) |
+| No explicit `any` in fork-added TS/JS (including JSDoc) and no inline suppressions in production. Only negative runtime tests may use rule-specific `oxlint-disable-next-line` immediately before the covered token, with a reason and a `QX-NNN` ID documented in `FORK.md`. Never disable `typescript/no-explicit-any`. Described `@ts-expect-error` is limited to `*.{test,spec}-d.{ts,mts,cts}`. Waivers must have unique IDs and be valid and unexpired. | `scripts/check-fork-standards.mjs` + `.oxlintrc.json` (`npm run check`) |
+| Fork-added scripts type-check under strict `checkJs`, `noUncheckedIndexedAccess`, and `exactOptionalPropertyTypes` | `tsc --build scripts/tsconfig.json` (`npm run check`) |
+| Tracked `*.d.ts` declarations and module-augmentation targets type-check with `skipLibCheck: false` | `scripts/check-declarations.mjs` + `tsconfig.declarations.json` + `tsconfig.declarations.roam.json` (`npm run check`) |
+| Fork-owned shell scripts and GitHub Actions workflows pass static analysis | `scripts/check-shell-and-workflows.mjs` (`shellcheck` + `actionlint`, `.github/actionlint.yaml`, `npm run check`) |
+| Linux clipboard prebuilds satisfy glibc 2.28 / musl 1.2.5 ELF, symbol-version, and arm64 64 KiB page-size invariants; Darwin and Linux C23 addons pass strict warnings, static analysis, ASan/UBSan, and TSan | `packages/tui/native/linux/build.sh --verify` (`.github/workflows/ci.yml`), `packages/tui/test/native-clipboard-linux.test.ts`, `packages/tui/test/native-platform.test.ts` |
+| Rust `pi-env` daemon enforces strict lints, zero build warnings, dependency/advisory/license policy, release tests, and Linux x64 ASan | `packages/env/daemon/Cargo.toml`, `packages/env/daemon/deny.toml`, `.github/workflows/env.yml` (`cargo clippy`, `cargo deny`, `cargo test --release`, nightly `-Zsanitizer=address`) |
 | Mocked completions tests use typed fixtures instead of discarded catalog `compat` | `scripts/biome/stable-payload-fixtures.grit` + `scripts/biome-check.test.mjs` |
 | `packages/coding-agent` resolves package assets via `src/config.ts`, never `__dirname` / `import.meta.dirname` | `scripts/biome/coding-agent-asset-paths.grit` (`biome.json` override) + `scripts/biome-check.test.mjs` |
 | Chat-model checks handle omitted `type` | `scripts/check-model-type-comparison.mjs` (`npm run check`) + `scripts/biome-check.test.mjs` |

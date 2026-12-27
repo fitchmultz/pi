@@ -1,8 +1,14 @@
+import { Buffer } from "node:buffer";
+import process from "node:process";
 import { setTimeout } from "node:timers/promises";
 
 const mode = process.argv[2];
 const limit = Number(process.argv[3]);
-const write = (bytes) => new Promise((resolve) => process.stdout.write(bytes, resolve));
+/** @param {string | Uint8Array} bytes */
+const write = (bytes) =>
+	new Promise((resolve) => {
+		process.stdout.write(bytes, resolve);
+	});
 
 if (mode === "frames") {
 	await write("\r\n \t\nnot json\n{\"jsonrpc\":\"1.0\"}\n");

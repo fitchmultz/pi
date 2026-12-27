@@ -5,7 +5,22 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { installConsumer } from "./local-package-install.mjs";
 import { produceArtifactSet } from "./package-artifacts.mjs";
-import { codingAgentName, smokeTestCodingAgent } from "./coding-agent-smoke.mjs";
+import { codingAgentName, smokeTestCodingAgent, tuiPrebuildRelativePath } from "./coding-agent-smoke.mjs";
+
+test("matches the Linux TUI prebuild to the host libc", (t) => {
+	const termux = process.env.TERMUX_VERSION;
+	try {
+		delete process.env.TERMUX_VERSION;
+		t.mock.method(process.report, "getReport", () => ({ header: { glibcVersionRuntime: "2.28" } }));
+		assert.equal(tuiPrebuildRelativePath("linux", "arm64"), "native/linux/prebuilds/linux-arm64-gnu/linux-platform-x11.node");
+		t.mock.method(process.report, "getReport", () => ({ header: {} }));
+		assert.equal(tuiPrebuildRelativePath("linux", "x64"), "native/linux/prebuilds/linux-x64-musl/linux-platform-x11.node");
+		assert.equal(tuiPrebuildRelativePath("android", "arm64"), undefined);
+	} finally {
+		if (termux === undefined) delete process.env.TERMUX_VERSION;
+		else process.env.TERMUX_VERSION = termux;
+	}
+});
 
 function writePackage(directory, manifest, files) {
 	mkdirSync(directory, { recursive: true });
@@ -31,7 +46,11 @@ function createFixture(t, { importUndeclared = false } = {}) {
 			type: "module",
 			main: "./dist/index.js",
 			types: "./dist/index.d.ts",
-			exports: { ".": { types: "./dist/index.d.ts", import: "./dist/index.js" } },
+			exports: {
+				".": { types: "./dist/index.d.ts", import: "./dist/index.js" },
+				"./sdk": { types: "./dist/index.d.ts", import: "./dist/bundle/index.js" },
+				"./headless": { types: "./dist/headless.d.ts", import: "./dist/bundle/headless.js" },
+			},
 			files: ["dist"],
 			bin: { pi: "dist/bundle/cli.js" },
 		},
@@ -42,6 +61,15 @@ export class SessionManager { static inMemory() {} }
 export class ModelRuntime { static create() {} }
 `,
 			"dist/index.d.ts": "export {};\n",
+			"dist/bundle/index.js": `export function createAgentSession() {}
+export class SessionManager { static inMemory() {} }
+export class ModelRuntime { static create() {} }
+`,
+			"dist/bundle/headless.js": `export class AgentSession {}
+export class SessionManager { static inMemory() {} }
+export class ModelRuntime { static create() {} }
+export function createBackgroundCommandExtension() {}
+`,
 			"dist/cli.js": 'console.log("1.0.0");\n',
 			"dist/bundle/cli.js": 'console.log("1.0.0");\n',
 		},

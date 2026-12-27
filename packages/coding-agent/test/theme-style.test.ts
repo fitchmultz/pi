@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { colorToHex, okhslColor, styleText } from "@earendil-works/pi-tui";
 import { afterEach, describe, expect, it } from "vitest";
-import { loadThemeFromPath, setTerminalColors } from "../src/core/theme/theme.ts";
+import { getResolvedThemeColors, loadThemeFromPath, setTerminalColors } from "../src/core/theme/theme.ts";
 
 const tempDirs: string[] = [];
 
@@ -62,6 +62,30 @@ describe("theme styles", () => {
 		});
 		expect(colorToHex(theme.colors.accent)).toBe(colorToHex(okhslColor(250, 0.6, 0.55)));
 		expect(colorToHex(theme.colors.error)).toBe(colorToHex(okhslColor(20, 0.9, 0.6)));
+	});
+
+	it("does not treat Object.prototype keys as theme variables or theme names", () => {
+		expect(() =>
+			loadTheme("dark", (json) => {
+				json.colors.accent = "constructor";
+			}),
+		).toThrow("Variable reference not found: constructor");
+		const withOwnVariable = loadTheme("dark", (json) => {
+			json.vars = { ...json.vars, constructor: "#112233" };
+			json.colors.accent = "constructor";
+		});
+		expect(colorToHex(withOwnVariable.colors.accent)).toBe("#112233");
+
+		const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+		const agentDir = mkdtempSync(join(tmpdir(), "pi-theme-constructor-"));
+		tempDirs.push(agentDir);
+		try {
+			process.env.PI_CODING_AGENT_DIR = agentDir;
+			expect(() => getResolvedThemeColors("constructor")).toThrow("Theme not found: constructor");
+		} finally {
+			if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+			else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+		}
 	});
 
 	it("detects the appearance unless it is declared", () => {

@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { getModel } from "../src/compat.ts";
+import { getBuiltinModel } from "../src/providers/all.ts";
 import type { AudioContent, DocumentAttachment, ImageContent, VideoContent } from "../src/types.ts";
 import { estimateContextTokens, estimateInputContentChars, estimateMediaTokens } from "../src/utils/estimate.ts";
 
-const google = getModel("google", "gemini-4-carbon");
+const google = getBuiltinModel("google", "gemini-4-carbon");
 const audio: AudioContent = { type: "audio", mimeType: "audio/wav", data: "", durationSec: 60 };
 const image: ImageContent = { type: "image", mimeType: "image/png", data: "", width: 281, height: 280 };
 const pdf: DocumentAttachment = {
@@ -69,8 +69,8 @@ describe("media context estimates", () => {
 	});
 
 	it("uses context units rather than billing multipliers for OpenAI and Claude", () => {
-		const openai = getModel("openai", "gpt-6.3-astra");
-		const claude = getModel("anthropic", "claude-sonnet-5-5");
+		const openai = getBuiltinModel("openai", "gpt-6.3-astra");
+		const claude = getBuiltinModel("anthropic", "claude-sonnet-5-5");
 		expect(estimateMediaTokens(audio, openai)).toBe(600);
 		expect(estimateMediaTokens(image, openai)).toBe(9 * 9);
 		expect(estimateMediaTokens({ ...image, width: 4096, height: 4096 }, openai)).toBe(1536);
