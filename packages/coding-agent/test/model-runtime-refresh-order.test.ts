@@ -634,4 +634,63 @@ describe("ModelRuntime refresh cost", () => {
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
+
+	it("preserves config load -> catalog publish -> credential list order on general refresh()", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-refresh-order-"));
+		const modelsPath = join(dir, "models.json");
+		writeFileSync(
+			modelsPath,
+			JSON.stringify({
+				providers: {
+					"order-probe": {
+						baseUrl: "https://old.test",
+						api: "openai-completions",
+						apiKey: "test-key",
+						models: [{ id: "probe-model", name: "Probe" }],
+					},
+				},
+			}),
+		);
+		const events: string[] = [];
+		const baseAuth = AuthStorage.inMemory();
+		const realLoad = ModelConfig.load.bind(ModelConfig);
+		const runtime = await ModelRuntime.create({
+			credentials: baseAuth,
+			modelsPath,
+		});
+		let baseUrlSeenDuringList: string | undefined;
+		const loadSpy = vi.spyOn(ModelConfig, "load").mockImplementation(async (path) => {
+			events.push("config.load:start");
+			const config = await realLoad(path);
+			events.push("config.load:end");
+			return config;
+		});
+		const listSpy = vi.spyOn(baseAuth, "list").mockImplementation(async () => {
+			events.push("credentials.list");
+			baseUrlSeenDuringList = runtime.getModel("order-probe", "probe-model")?.baseUrl;
+			return [];
+		});
+		try {
+			writeFileSync(
+				modelsPath,
+				JSON.stringify({
+					providers: {
+						"order-probe": {
+							baseUrl: "https://fresh.test",
+							api: "openai-completions",
+							apiKey: "test-key",
+							models: [{ id: "probe-model", name: "Probe" }],
+						},
+					},
+				}),
+			);
+			await runtime.refresh({ allowNetwork: false });
+			expect(events).toEqual(["config.load:start", "config.load:end", "credentials.list"]);
+			expect(baseUrlSeenDuringList).toBe("https://fresh.test");
+		} finally {
+			listSpy.mockRestore();
+			loadSpy.mockRestore();
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
 });

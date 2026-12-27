@@ -20,7 +20,7 @@ const DEFAULT_TIMEOUT_MS: u64 = 10_000;
 const FILE_CACHE_CAPACITY: usize = 256;
 const GLOBAL_CACHE_CAPACITY: usize = 64;
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct FileStamp {
     size: u64,
     modified: Option<SystemTime>,
@@ -124,29 +124,64 @@ fn default_global_excludes_path(xdg_config_home: Option<&OsStr>, home: Option<&O
         .map(|dir| dir.join("git/ignore"))
 }
 
+fn strip_ini_comment(value: &str) -> &str {
+    let mut in_quotes = false;
+    let mut escaped = false;
+    for (idx, ch) in value.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' if in_quotes => escaped = true,
+            '"' => in_quotes = !in_quotes,
+            '#' | ';' if !in_quotes => return &value[..idx],
+            _ => {}
+        }
+    }
+    value
+}
+
 fn extract_excludes_file(data: &str, home: Option<&OsStr>) -> Option<PathBuf> {
+    let mut in_core = false;
+    let mut found = None;
     for line in data.lines() {
         let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
+            continue;
+        }
+        if let Some(after_open) = trimmed.strip_prefix('[')
+            && let Some(end) = after_open.find(']')
+        {
+            in_core = after_open[..end].trim().eq_ignore_ascii_case("core");
+            continue;
+        }
+        if !in_core {
+            continue;
+        }
         let Some((key, value)) = trimmed.split_once('=') else {
             continue;
         };
         if !key.trim().eq_ignore_ascii_case("excludesfile") {
             continue;
         }
-        let raw = value.trim().trim_matches('"').trim();
+        let raw = strip_ini_comment(value).trim().trim_matches('"').trim();
         if raw.is_empty() {
+            found = None;
             continue;
         }
-        if let Some(rest) = raw.strip_prefix('~')
+        let path = if let Some(rest) = raw.strip_prefix('~')
             && let Some(h) = home.filter(|v| !v.is_empty())
         {
             let mut path = PathBuf::from(h);
             path.push(rest.trim_start_matches(['/', '\\']));
-            return Some(path);
-        }
-        return Some(PathBuf::from(raw));
+            path
+        } else {
+            PathBuf::from(raw)
+        };
+        found = Some(path);
     }
-    None
+    found
 }
 
 fn resolve_global_excludes_path(
@@ -909,5 +944,63 @@ mod tests {
         let listing = list(&tree.0.to_string_lossy(), &options(), &|| false).unwrap();
         assert_eq!(listing.count, depth as u64 + 1);
         assert!(!listing.truncated);
+    }
+
+    #[test]
+    fn resolve_global_excludes_path_only_reads_core_section_last_wins() {
+        let tree = Tree::new(&[]);
+        let cfg = tree.0.join("gitconfig");
+        let home = tree.0.join("home");
+        fs::create_dir_all(&home).unwrap();
+        let first = tree.0.join("first.ignore");
+        let real = home.join("real.ignore");
+        fs::write(
+            &cfg,
+            format!(
+                "[other]\n\
+                 excludesfile = {}\n\
+                 [CORE]\n\
+                 excludesfile = {}\n\
+                 # excludesfile = {}\n\
+                 excludesFile = ~/real.ignore # trailing comment\n\
+                 [alias]\n\
+                 excludesfile = {}\n",
+                tree.0.join("wrong-other.ignore").display(),
+                first.display(),
+                tree.0.join("commented.ignore").display(),
+                tree.0.join("wrong-alias.ignore").display(),
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_global_excludes_path(std::slice::from_ref(&cfg), None, Some(home.as_os_str())),
+            Some(real)
+        );
+
+        // An unrelated section alone must fall back to the default global excludes path.
+        let other_only = tree.0.join("other-only");
+        fs::write(
+            &other_only,
+            format!("[other]\nexcludesfile = {}\n", first.display()),
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_global_excludes_path(&[other_only], None, Some(home.as_os_str())),
+            Some(home.join(".config/git/ignore"))
+        );
+
+        // Verify FileStamp detects edits to the resolved [core] excludes file, not [other].
+        let wrong_file = tree.0.join("wrong-other.ignore");
+        let real_file = home.join("real.ignore");
+        fs::write(&wrong_file, "*.wrong\n").unwrap();
+        fs::write(&real_file, "*.pi_ig_a\n").unwrap();
+        let initial_stamp = FileStamp::of(&real_file);
+        fs::write(&real_file, "*.pi_ig_a\n*.pi_ig_b\n").unwrap();
+        let updated_stamp = FileStamp::of(&real_file);
+        assert_ne!(initial_stamp, updated_stamp);
+        assert_eq!(
+            resolve_global_excludes_path(&[cfg], None, Some(home.as_os_str())),
+            Some(real_file)
+        );
     }
 }
