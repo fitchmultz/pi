@@ -52,7 +52,7 @@ struct DeadlineState {
 /// Wraps the raw socket below TLS so every TCP write/flush inside plain or TLS writes shares one total deadline.
 struct DeadlineStream<S> {
     inner: S,
-    state: Arc<Mutex<DeadlineState>>,
+    state: DeadlineState,
 }
 
 fn timed_out_error() -> io::Error {
@@ -60,51 +60,44 @@ fn timed_out_error() -> io::Error {
 }
 
 impl<S: WriteTimeout> DeadlineStream<S> {
-    fn new(inner: S, state: Arc<Mutex<DeadlineState>>) -> Self {
+    fn new(inner: S, state: DeadlineState) -> Self {
         Self { inner, state }
     }
 
-    fn begin_write(&self) {
-        let mut state = self.state.lock().unwrap();
-        state.deadline = state
+    fn begin_write(&mut self) {
+        self.state.deadline = self
+            .state
             .write_timeout
             .and_then(|timeout| Instant::now().checked_add(timeout));
         #[cfg(test)]
         {
-            state.raw_write_timeout = false;
+            self.state.raw_write_timeout = false;
         }
     }
 
-    fn end_write(&self) {
-        let timeout = {
-            let mut state = self.state.lock().unwrap();
-            state.deadline = None;
-            state.write_timeout
-        };
+    fn end_write(&mut self) {
+        self.state.deadline = None;
+        let timeout = self.state.write_timeout;
         let _ = self.inner.set_write_timeout(timeout);
     }
 
-    fn apply_remaining(&self) -> io::Result<bool> {
-        let (deadline, timed_out) = {
-            let state = self.state.lock().unwrap();
-            (state.deadline, state.timed_out)
-        };
-        if timed_out {
+    fn apply_remaining(&mut self) -> io::Result<bool> {
+        if self.state.timed_out {
             return Err(timed_out_error());
         }
-        let Some(deadline) = deadline else {
+        let Some(deadline) = self.state.deadline else {
             return Ok(false);
         };
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            self.state.lock().unwrap().timed_out = true;
+            self.state.timed_out = true;
             return Err(timed_out_error());
         }
         self.inner.set_write_timeout(Some(remaining))?;
         Ok(true)
     }
 
-    fn map_write_error(&self, active: bool, error: io::Error) -> io::Error {
+    fn map_write_error(&mut self, active: bool, error: io::Error) -> io::Error {
         if active
             && matches!(
                 error.kind(),
@@ -112,11 +105,10 @@ impl<S: WriteTimeout> DeadlineStream<S> {
             )
         {
             // Translate SO_SNDTIMEO's WouldBlock to TimedOut so rustls does not fall back to a blocking read_tls().
-            let mut state = self.state.lock().unwrap();
-            state.timed_out = true;
+            self.state.timed_out = true;
             #[cfg(test)]
             {
-                state.raw_write_timeout = true;
+                self.state.raw_write_timeout = true;
             }
             return timed_out_error();
         }
@@ -126,7 +118,7 @@ impl<S: WriteTimeout> DeadlineStream<S> {
 
 impl<S: Read> Read for DeadlineStream<S> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        if self.state.lock().unwrap().timed_out {
+        if self.state.timed_out {
             return Err(timed_out_error());
         }
         self.inner.read(buffer)
@@ -162,7 +154,7 @@ enum WsStream {
 }
 
 impl WsStream {
-    fn wrap(stream: Stream, state: Arc<Mutex<DeadlineState>>) -> Self {
+    fn wrap(stream: Stream, state: DeadlineState) -> Self {
         match stream {
             Stream::Plain(tcp) => WsStream::Plain(DeadlineStream::new(tcp, state)),
             Stream::Tls(tls) => {
@@ -183,21 +175,29 @@ impl WsStream {
     }
 
     #[cfg(test)]
-    fn state(&self) -> &Arc<Mutex<DeadlineState>> {
+    fn state(&self) -> &DeadlineState {
         match self {
             WsStream::Plain(stream) => &stream.state,
             WsStream::Tls(tls) => &tls.sock.state,
         }
     }
 
-    fn begin_write(&self) {
+    #[cfg(test)]
+    fn state_mut(&mut self) -> &mut DeadlineState {
+        match self {
+            WsStream::Plain(stream) => &mut stream.state,
+            WsStream::Tls(tls) => &mut tls.sock.state,
+        }
+    }
+
+    fn begin_write(&mut self) {
         match self {
             WsStream::Plain(stream) => stream.begin_write(),
             WsStream::Tls(tls) => tls.sock.begin_write(),
         }
     }
 
-    fn end_write(&self) {
+    fn end_write(&mut self) {
         match self {
             WsStream::Plain(stream) => stream.end_write(),
             WsStream::Tls(tls) => tls.sock.end_write(),
@@ -283,13 +283,13 @@ pub fn connect(
         request = request.with_sub_protocol(*protocol);
     }
     let write_timeout = super::scaled(WRITE_TIMEOUT);
-    let state = Arc::new(Mutex::new(DeadlineState {
+    let state = DeadlineState {
         deadline: None,
         write_timeout: Some(write_timeout),
         timed_out: false,
         #[cfg(test)]
         raw_write_timeout: false,
-    }));
+    };
     let stream = WsStream::wrap(stream, state);
     let config = WebSocketConfig::default()
         .max_message_size(Some(MAX_MESSAGE))
@@ -387,7 +387,7 @@ impl Socket {
         ws.get_mut().begin_write();
         let result = ws.send(message);
         #[cfg(test)]
-        if ws.get_ref().state().lock().unwrap().raw_write_timeout {
+        if ws.get_ref().state().raw_write_timeout {
             self.raw_write_timeouts
                 .fetch_add(1, std::sync::atomic::Ordering::Release);
         }
@@ -443,14 +443,7 @@ impl Socket {
     /// Bound the total wait of blocking writes and flushes (`None`: wait forever).
     #[cfg(test)]
     pub fn set_write_timeout(&self, timeout: Option<Duration>) {
-        self.ws
-            .lock()
-            .unwrap()
-            .get_ref()
-            .state()
-            .lock()
-            .unwrap()
-            .write_timeout = timeout;
+        self.ws.lock().unwrap().get_mut().state_mut().write_timeout = timeout;
         let _ = self.probe.set_write_timeout(timeout);
     }
 }
@@ -658,7 +651,6 @@ mod tests {
 
         struct TrickleWriter {
             timeouts: Rc<RefCell<Vec<Option<Duration>>>>,
-            state: Arc<Mutex<DeadlineState>>,
             written: usize,
         }
 
@@ -672,11 +664,6 @@ mod tests {
         impl Write for TrickleWriter {
             fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
                 assert!(!buffer.is_empty());
-                // Backdate a huge initial deadline by 1200 s per step so scheduler jitter cannot flake it.
-                let mut state = self.state.lock().unwrap();
-                state.deadline = state
-                    .deadline
-                    .map(|deadline| deadline - Duration::from_secs(1200));
                 self.written += 1;
                 Ok(1)
             }
@@ -687,22 +674,36 @@ mod tests {
         }
 
         let timeouts = Rc::new(RefCell::new(Vec::new()));
-        let state = Arc::new(Mutex::new(DeadlineState {
+        let state = DeadlineState {
             deadline: None,
             write_timeout: Some(Duration::from_secs(3600)),
             timed_out: false,
             raw_write_timeout: false,
-        }));
+        };
         let mut stream = DeadlineStream::new(
             TrickleWriter {
                 timeouts: timeouts.clone(),
-                state: state.clone(),
                 written: 0,
             },
             state,
         );
         stream.begin_write();
-        let error = stream.write_all(&[0u8; 32]).unwrap_err();
+        let data = [0u8; 32];
+        let mut consumed = 0;
+        let error = loop {
+            match stream.write(&data[consumed..]) {
+                Ok(written) => {
+                    consumed += written;
+                    // Backdate a huge initial deadline by 1200 s per step so scheduler jitter cannot flake it.
+                    stream.state.deadline = stream
+                        .state
+                        .deadline
+                        .map(|deadline| deadline - Duration::from_secs(1200));
+                    assert!(consumed < data.len(), "partial writes should never finish");
+                }
+                Err(error) => break error,
+            }
+        };
         stream.end_write();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
         assert!(stream.inner.written > 0 && stream.inner.written <= 4);
@@ -755,12 +756,12 @@ mod tests {
             }
         }
 
-        let state = Arc::new(Mutex::new(DeadlineState {
+        let state = DeadlineState {
             deadline: None,
             write_timeout: Some(Duration::from_millis(100)),
             timed_out: false,
             raw_write_timeout: false,
-        }));
+        };
         let mut stream = DeadlineStream::new(BlockWriter { read_called: false }, state);
         stream.begin_write();
         assert_eq!(
