@@ -196,6 +196,7 @@ it.skipIf(process.platform === "win32").each([false, true])(
 		const before = readFileSync(path, "utf8");
 		rmSync(current);
 		symlinkSync(other, current);
+		expect(() => manager.appendMessage(user("text after retarget"))).toThrow(/media store changed.*reopen/i);
 		expect(() => append(3)).toThrow(/media store changed.*reopen/i);
 		expect(manager.getLeafId()).toBe(last);
 		expect(manager.getEntries()).toEqual(accepted);
@@ -218,6 +219,24 @@ it.skipIf(process.platform === "win32").each([false, true])(
 		expect(SessionManager.open(path).getEntries()).toEqual(accepted);
 	},
 );
+
+it.skipIf(process.platform === "win32")("rejects a text append after the blobs symlink changes targets", () => {
+	const manager = SessionManager.create(dir, dir);
+	manager.appendMessage(user("initial"));
+	const path = manager.getSessionFile()!;
+	const blobs = join(dir, "blobs");
+	const targets = [join(dir, "a"), join(dir, "b")];
+	for (const target of targets) mkdirSync(target);
+	symlinkSync(targets[0]!, blobs, "dir");
+	const opened = SessionManager.open(path);
+	const last = opened.appendMessage(user("before"));
+	const before = readFileSync(path, "utf8");
+	rmSync(blobs);
+	symlinkSync(targets[1]!, blobs, "dir");
+	expect(() => opened.appendMessage(user("after"))).toThrow(/media store changed.*reopen/i);
+	expect(opened.getLeafId()).toBe(last);
+	expect(readFileSync(path, "utf8")).toBe(before);
+});
 
 it("retries missing media on the same branch after a blob sync", () => {
 	const manager = SessionManager.create(dir, dir);

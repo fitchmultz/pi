@@ -34,6 +34,7 @@ import {
 	readdirSync,
 	readFileSync,
 	readSync,
+	realpathSync,
 	type Stats,
 	statSync,
 	unlinkSync,
@@ -2406,10 +2407,20 @@ type JournalState =
 			checkSeparator?: boolean;
 	  };
 
+function canonicalBlobDir(store: Journal["blobStore"]): string {
+	try {
+		return realpathSync(store.dir);
+	} catch (error) {
+		// resolveJournalBlobStore already joined "blobs" to the canonical parent.
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return store.dir;
+		throw error;
+	}
+}
+
 class JournalMediaStoreChangedError extends Error {
 	constructor(path: string) {
 		super(
-			`Session media store changed for ${path}. Restore the original path or copy the journal and its media together, then reopen the session.`,
+			`Session media store changed for ${path}. To preserve blob integrity, restore the original symlink or copy the journal and its media together, then reopen the session.`,
 		);
 	}
 }
@@ -2489,6 +2500,7 @@ export class SessionManager {
 		const explicitPath = resolvePath(sessionFile);
 		if (existsSync(explicitPath)) {
 			const blobStore = resolveJournalBlobStore(explicitPath, this.agentDir, this.customSessionDir);
+			const blobDir = canonicalBlobDir(blobStore);
 			const entries = preloadedFileEntries ?? readResolvedJournalEntries(explicitPath, "defer", blobStore);
 
 			// If file was empty, initialize it with a valid session header. If it was
@@ -2499,14 +2511,14 @@ export class SessionManager {
 				}
 				this.newSession();
 				this.sessionFile = explicitPath;
-				this.journalBlobDir = blobStore.dir;
+				this.journalBlobDir = blobDir;
 				this._rewriteFile();
 				return;
 			}
 
 			this._closeAppendHandle();
 			this.sessionFile = explicitPath;
-			this.journalBlobDir = blobStore.dir;
+			this.journalBlobDir = blobDir;
 			const migrated = this._loadEntries(entries);
 			if (migrated) this._rewriteFile();
 			else {
@@ -2626,16 +2638,19 @@ export class SessionManager {
 		// Hard links can share an inode but have different stores. All blob references
 		// in one journal must remain readable from the directory it was opened with.
 		const store = resolveJournalBlobStore(path, this.agentDir, this.customSessionDir);
-		if (this.journalBlobDir !== undefined && !pathsEqual(this.journalBlobDir, store.dir)) {
+		const dir = canonicalBlobDir(store);
+		if (this.journalBlobDir !== undefined && !pathsEqual(this.journalBlobDir, dir)) {
 			throw new JournalMediaStoreChangedError(path);
 		}
-		this.journalBlobDir = store.dir;
+		this.journalBlobDir = dir;
 		return store;
 	}
 
 	private _writeEntriesToFd(fd: number, path: string, encoder: JournalEntryEncoder): FileEntry[] {
 		const { dev, ino } = fstatSync(fd, { bigint: true });
-		let journal: Journal | undefined;
+		let journal: Journal | undefined = this.journalBlobDir
+			? { path, dev, ino, blobStore: this._journalBlobStore(path) }
+			: undefined;
 		const entries: FileEntry[] = [];
 		const chunks: Buffer[] = [];
 		let buffered = 0;
@@ -2806,7 +2821,9 @@ export class SessionManager {
 			return;
 		}
 		try {
-			const blobStore = hasJournalMedia(appended) ? this._journalBlobStore(sessionFile) : undefined;
+			const media = hasJournalMedia(appended);
+			const store = media || this.journalBlobDir ? this._journalBlobStore(sessionFile) : undefined;
+			const blobStore = media ? store : undefined;
 			const stored = blobStore ? prepareJournalEntry(appended, blobStore.dir) : appended;
 			const line = `${encoder.serialize(stored)}\n`;
 			const { fd, stats } = this._openAppendHandle(sessionFile, !!checkSeparator);
