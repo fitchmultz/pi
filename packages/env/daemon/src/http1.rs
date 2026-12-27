@@ -90,14 +90,34 @@ pub enum Framing {
 
 /// The framing of the response to a `method` request with `head` (RFC 9112, 6.3).
 pub fn framing(method: &str, head: &Head) -> Framing {
-    if method == "HEAD" || head.status == 204 || head.status == 304 || head.status < 200 {
+    if method == "HEAD"
+        || (method == "CONNECT" && (200..=299).contains(&head.status))
+        || head.status == 204
+        || head.status == 304
+        || head.status < 200
+    {
         return Framing::Empty;
     }
-    if head
-        .header("transfer-encoding")
-        .is_some_and(|value| value.to_ascii_lowercase().contains("chunked"))
-    {
-        return Framing::Chunked;
+    let mut has_transfer_encoding = false;
+    let mut last_coding = None;
+    for (name, value) in &head.headers {
+        if name.eq_ignore_ascii_case("transfer-encoding") {
+            has_transfer_encoding = true;
+            for coding in value
+                .split(',')
+                .map(str::trim)
+                .filter(|coding| !coding.is_empty())
+            {
+                last_coding = Some(coding);
+            }
+        }
+    }
+    if has_transfer_encoding {
+        return if last_coding.is_some_and(|coding| coding.eq_ignore_ascii_case("chunked")) {
+            Framing::Chunked
+        } else {
+            Framing::UntilClose
+        };
     }
     match head
         .header("content-length")
@@ -269,6 +289,96 @@ mod tests {
             Body::new(reader, framing("GET", &head))
                 .read_to_end(&mut bytes)
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn frames_transfer_encoding_per_rfc9112_section_6_3() {
+        let head = |headers: &[(&str, &str)]| Head {
+            status: 200,
+            version: 1,
+            headers: headers
+                .iter()
+                .map(|(name, value)| (name.to_string(), value.to_string()))
+                .collect(),
+        };
+        assert_eq!(
+            framing(
+                "GET",
+                &head(&[("Transfer-Encoding", "chunked"), ("Content-Length", "5")])
+            ),
+            Framing::Chunked
+        );
+        assert_eq!(
+            framing(
+                "GET",
+                &head(&[("Transfer-Encoding", "gzip"), ("Content-Length", "5")])
+            ),
+            Framing::UntilClose
+        );
+        assert_eq!(
+            framing("GET", &head(&[("Transfer-Encoding", "gzip, chunked")])),
+            Framing::Chunked
+        );
+        assert_eq!(
+            framing("GET", &head(&[("Transfer-Encoding", "chunked, gzip")])),
+            Framing::UntilClose
+        );
+        assert_eq!(
+            framing(
+                "GET",
+                &head(&[
+                    ("Transfer-Encoding", "gzip"),
+                    ("transfer-encoding", "CHUNKED"),
+                ])
+            ),
+            Framing::Chunked
+        );
+        assert_eq!(
+            framing(
+                "GET",
+                &head(&[
+                    ("Transfer-Encoding", "chunked"),
+                    ("Transfer-Encoding", "gzip"),
+                    ("Content-Length", "5"),
+                ])
+            ),
+            Framing::UntilClose
+        );
+        assert_eq!(
+            framing(
+                "GET",
+                &head(&[
+                    ("Transfer-Encoding", "chunked"),
+                    ("Transfer-Encoding", " , "),
+                ])
+            ),
+            Framing::Chunked
+        );
+        assert_eq!(
+            framing(
+                "GET",
+                &head(&[("Transfer-Encoding", " "), ("Content-Length", "5")])
+            ),
+            Framing::UntilClose
+        );
+        assert_eq!(
+            framing(
+                "GET",
+                &head(&[("Transfer-Encoding", "xchunked"), ("Content-Length", "5")])
+            ),
+            Framing::UntilClose
+        );
+        assert_eq!(
+            framing("GET", &head(&[("Content-Length", "5")])),
+            Framing::Length(5)
+        );
+        assert_eq!(
+            framing(
+                "CONNECT",
+                &head(&[("Transfer-Encoding", "chunked"), ("Content-Length", "5")])
+            ),
+            Framing::Empty
         );
     }
 }
