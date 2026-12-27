@@ -34,6 +34,7 @@
 - Fullscreen scrolling moves matching text rows instead of writing them again, keeping the transcript and editor updates in a single frame. Custom terminal transports retain ordinary row updates unless they advertise `supportsInsertDeleteLines`.
 - Pass display pixel bounds to registered Kitty PNG transcoders. PNGs already within those bounds pass through unchanged.
 - Fullscreen frames write nothing to the terminal when the rows, images, and cursor are unchanged.
+- Typing after a large paste uses less memory, and the editor wraps lines with common bullets, arrows, and box borders faster.
 
 ### Fixed
 

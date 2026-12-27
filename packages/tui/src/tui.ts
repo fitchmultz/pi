@@ -624,8 +624,8 @@ export function getRenderedChildLines(component: Component): ChildLines | undefi
  * frame of a long fullscreen transcript copied every rendered line once per nesting level.
  * Callers must treat the returned lines as read-only, like any component's cached render output.
  *
- * Every child is rendered once per call, in order. An unchanged container allocates nothing: most
- * containers of a long transcript are unchanged in a frame. A child that returns a new array with
+ * Every child except an explicitly unchanged subtree is rendered once per call, in order. An unchanged
+ * container allocates nothing: most containers of a long transcript are unchanged in a frame. A child that returns a new array with
  * the same lines replaces its entry in `previous.entries`, so the next frame compares it by identity
  * instead of line by line. A nested plain container is kept as its own child lines, unchanged while
  * it returns the same ones.
@@ -634,6 +634,7 @@ export function renderChildLines(
 	children: readonly Component[],
 	width: number,
 	previous: ChildLines | undefined,
+	unchanged?: Component,
 ): ChildLines {
 	const count = children.length;
 	const reusable = previous?.width === width && previous.children.length === count ? previous : undefined;
@@ -641,11 +642,8 @@ export function renderChildLines(
 	let entries: ChildEntry[] | undefined = reusable ? undefined : [];
 	for (let index = 0; index < count; index++) {
 		const child = children[index]!;
-		const entry = renderEntry(
-			child,
-			width,
-			reusable?.children[index] === child ? reusable.entries[index] : undefined,
-		);
+		const prior = reusable?.children[index] === child ? reusable.entries[index] : undefined;
+		const entry = prior && child === unchanged ? prior : renderEntry(child, width, prior);
 		if (entries) {
 			entries.push(entry);
 			continue;
@@ -756,8 +754,8 @@ export class Container implements Component {
 	 * on a nested plain container, so the lines are joined once, by the outermost container. Keyed by a module symbol, so
 	 * it is not public and no subclass method can take its place by name.
 	 */
-	[RENDER_CHILD_LINES](width: number): ChildLines {
-		this.childLines = renderChildLines(this.children, width, this.childLines);
+	[RENDER_CHILD_LINES](width: number, unchanged?: Component): ChildLines {
+		this.childLines = renderChildLines(this.children, width, this.childLines, unchanged);
 		return this.childLines;
 	}
 
@@ -867,6 +865,8 @@ export interface TUI extends Component {
 	requestRender(force?: boolean): void;
 	/** Request a frame when only `component` (and its ancestors) changed, allowing layout caches for sibling subtrees to stay warm. */
 	requestComponentRender?(component: Component): void;
+	/** During handleInput, identify a subtree unaffected by this key. Other render requests take precedence. */
+	keepOnInput?(component: Component): void;
 	dispatchInput(data: string): void;
 	addInputListener(listener: TuiInputListener): () => void;
 	removeInputListener(listener: TuiInputListener): void;
@@ -923,6 +923,8 @@ export abstract class TuiBase extends Container implements TUI {
 	protected contentChanged = true;
 	/** Components explicitly marked dirty via `requestComponentRender()` when `contentChanged` is false. */
 	protected dirtyComponents: Set<Component> | undefined;
+	private inputHint?: Component;
+	protected unchangedOnInput?: Component;
 	private immediateRenderScheduled = false;
 	private renderTimer: NodeJS.Timeout | undefined;
 	private renderIdle: PromiseWithResolvers<void> | undefined;
@@ -1451,6 +1453,7 @@ export abstract class TuiBase extends Container implements TUI {
 	}
 
 	override invalidate(): void {
+		this.contentChanged = true;
 		for (const root of this.getMountedRoots()) root.invalidate();
 		for (const overlay of this.overlayStack) overlay.component.invalidate();
 	}
@@ -1586,6 +1589,15 @@ export abstract class TuiBase extends Container implements TUI {
 		this.requestFrame();
 	}
 
+	keepOnInput(component: Component): void {
+		this.inputHint = component;
+	}
+
+	/** Main-screen documents are direct children. Fullscreen uses the layout cache instead. */
+	override render(width: number): readonly string[] {
+		return this[RENDER_CHILD_LINES](width, this.unchangedOnInput).joinLines();
+	}
+
 	/**
 	 * Request a frame for a change that leaves component output unchanged, such as a scroll position. It renders at
 	 * the minimum interval, also when expensive content frames are spaced out.
@@ -1609,10 +1621,13 @@ export abstract class TuiBase extends Container implements TUI {
 
 	/** Render a frame and record its cost when it may have changed content. */
 	private renderMeasuredFrame(): void {
+		if (this.unchangedOnInput && this.dirtyComponents) this.contentChanged = true;
 		const measured = this.contentChanged;
+		if (measured) this.unchangedOnInput = undefined;
 		this.viewChangeRequested = false;
 		this.lastRenderAt = performance.now();
 		this.doRender();
+		this.unchangedOnInput = undefined;
 		if (!measured) return;
 		this.frameCosts[this.frameCostIndex] = performance.now() - this.lastRenderAt;
 		this.frameCostIndex = (this.frameCostIndex + 1) % TuiBase.FRAME_COST_SAMPLES;
@@ -1625,11 +1640,21 @@ export abstract class TuiBase extends Container implements TUI {
 		return Math.min(TuiBase.MAX_RENDER_INTERVAL_MS, Math.max(TuiBase.MIN_RENDER_INTERVAL_MS, interval));
 	}
 
-	private requestImmediateRender(): void {
+	private requestImmediateRender(unchanged?: Component): void {
 		// start() draws what changed while stopped. A forced request has already reset the render state.
 		if (this.stopped) return;
-		this.contentChanged = true;
-		this.dirtyComponents = undefined;
+		if (
+			unchanged &&
+			!this.contentChanged &&
+			!this.dirtyComponents &&
+			(!this.unchangedOnInput || this.unchangedOnInput === unchanged)
+		) {
+			this.unchangedOnInput = unchanged;
+		} else {
+			this.contentChanged = true;
+			this.dirtyComponents = undefined;
+			this.unchangedOnInput = undefined;
+		}
 		this.cancelRenderTimer();
 		this.renderRequested = true;
 		if (this.immediateRenderScheduled) return;
@@ -1757,10 +1782,12 @@ export abstract class TuiBase extends Container implements TUI {
 			if (isKeyRelease(data) && !this.focusedComponent.wantsKeyRelease) {
 				return;
 			}
+			this.inputHint = undefined;
 			this.focusedComponent.handleInput(data);
 			// Keyboard input is latency-sensitive. Avoid the throttled timer path,
 			// where even setTimeout(0) can take a full 16 ms tick on Windows.
-			this.requestImmediateRender();
+			this.requestImmediateRender(this.inputHint);
+			this.inputHint = undefined;
 		}
 	}
 

@@ -1,7 +1,34 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import { wordWrapLine } from "../src/components/editor.ts";
-import { getGraphemeSegmenter } from "../src/utils.ts";
+import { getGraphemeSegmenter, LinePadding, visibleWidth } from "../src/utils.ts";
+
+it("wraps terminal glyphs like the grapheme path, including middle-dot CJK breaks", (t) => {
+	const simple = "a·b▸cd → hello—world  ┌─│┘•▾ ↑↓ “yes” …";
+	const segmenter = getGraphemeSegmenter();
+	for (const line of [simple, `${simple}→️👩🏽‍💻éक्‍ष🇯🇵漢字`, "·a·ab·c  d", "a→\u20dd •\u0300 ▸\u200d🌈"]) {
+		const segments = [...segmenter.segment(line)];
+		for (let width = 4; width <= line.length + 1; width++) {
+			assert.deepEqual(wordWrapLine(line, width), wordWrapLine(line, width, segments));
+		}
+	}
+	const calls = t.mock.method(segmenter, "segment");
+	wordWrapLine(simple, 8);
+	assert.equal(calls.mock.callCount(), 0);
+});
+
+it("passes exact widths through styled glyph rows but measures grapheme boundaries with margins", () => {
+	for (const [line, simple] of [
+		["\x1b[31m· • → ▸ — ▾ ─\x1b[0m", true],
+		["\u0301·→\uFE0F🧑‍💻", false],
+		["\u0600", false],
+	] as const) {
+		const padding = new LinePadding(32, 1);
+		const expected = ` ${line} `;
+		assert.equal(padding.pad(line, visibleWidth(line)), expected + " ".repeat(32 - visibleWidth(expected)));
+		assert.equal(padding.exactWidth, simple);
+	}
+});
 
 it("wraps ASCII at exactly the same offsets as pre-segmented graphemes", () => {
 	const check = (line: string) => {

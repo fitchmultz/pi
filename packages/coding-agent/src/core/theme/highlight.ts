@@ -59,6 +59,9 @@ function highlightLines(code: string, lang?: string, previous?: readonly string[
 	if (!theme) return code.split("\n");
 	// Validate language before highlighting to avoid stderr spam from cli-highlight
 	const validLang = lang && supportsLanguage(lang) ? lang : undefined;
+	// Marked emits empty code while the language tag is still arriving. Keep the exact empty
+	// row styling without loading the extended grammar pack for a partial tag like "t".
+	if (provisional && code === "") return [validLang ? "" : theme.fg("mdCodeBlock", "")];
 	// Skip highlighting when no valid language is specified. cli-highlight's
 	// auto-detection is unreliable and can misidentify prose as AppleScript,
 	// LiveCodeServer, etc., coloring random English words as keywords.

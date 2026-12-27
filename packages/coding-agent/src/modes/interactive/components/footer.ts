@@ -5,7 +5,8 @@ import { getBillingLabel } from "../../../core/billing.ts";
 import { areExperimentalFeaturesEnabled } from "../../../core/experimental.ts";
 import type { ContextUsage } from "../../../core/extensions/types.ts";
 import type { ReadonlyFooterDataProvider } from "../../../core/footer-data-provider.ts";
-import { theme } from "../../../core/theme/theme.ts";
+import type { SessionEntry } from "../../../core/session-manager.ts";
+import { getGlobalTheme, theme } from "../../../core/theme/theme.ts";
 import { addUsageToTotals, createUsageTotals, type UsageTotals } from "../../../core/usage-totals.ts";
 
 /**
@@ -50,7 +51,8 @@ interface SessionStats {
 	sessionId: string;
 	leafId: string | null;
 	entryCount: number;
-	limitsModel: unknown;
+	lastEntry: SessionEntry | undefined;
+	limitsModel: AgentSession["model"];
 	usageTotals: UsageTotals;
 	latestCacheHitRate: number | undefined;
 	contextUsage: ContextUsage | undefined;
@@ -65,6 +67,7 @@ export class FooterComponent implements Component {
 	private session: AgentSession;
 	private footerData: ReadonlyFooterDataProvider;
 	private sessionStats?: SessionStats;
+	private rendered?: { inputs: readonly unknown[]; lines: string[] };
 
 	constructor(session: AgentSession, footerData: ReadonlyFooterDataProvider) {
 		this.session = session;
@@ -79,12 +82,8 @@ export class FooterComponent implements Component {
 		this.autoCompactEnabled = enabled;
 	}
 
-	/**
-	 * No-op: git branch caching now handled by provider.
-	 * Kept for compatibility with existing call sites in interactive-mode.
-	 */
 	invalidate(): void {
-		// No-op: git branch is cached/invalidated by provider
+		this.rendered = undefined;
 	}
 
 	/**
@@ -100,12 +99,11 @@ export class FooterComponent implements Component {
 	 * Entries are append-only and every append moves the leaf, so the results only change with the
 	 * session, leaf, entry count, or the model whose context window applies.
 	 */
-	private getSessionStats(): SessionStats {
+	private getSessionStats(limitsModel: AgentSession["model"]): SessionStats {
 		const sessionManager = this.session.sessionManager;
 		const entryCount = sessionManager.getEntryCount();
 		const sessionId = sessionManager.getSessionId();
 		const leafId = sessionManager.getLeafId();
-		const limitsModel = this.session.routedModel?.model ?? this.session.model;
 		const cached = this.sessionStats;
 		if (
 			cached &&
@@ -118,11 +116,22 @@ export class FooterComponent implements Component {
 			return cached;
 		}
 
-		// Calculate cumulative usage from ALL session entries (not just post-compaction messages)
-		const usageTotals = createUsageTotals();
-		let latestCacheHitRate: number | undefined;
+		// Totals include all branches. Deferred entries preserve identity on append, but reloading
+		// the same session can replace the journal. Never resume across a changed prefix.
+		const entries = sessionManager.getEntries({ images: "defer" });
+		const prefix =
+			cached &&
+			cached.session === this.session &&
+			cached.sessionId === sessionId &&
+			cached.entryCount <= entries.length &&
+			cached.lastEntry === entries[cached.entryCount - 1]
+				? cached
+				: undefined;
+		const usageTotals = prefix ? { ...prefix.usageTotals } : createUsageTotals();
+		let latestCacheHitRate = prefix?.latestCacheHitRate;
 
-		for (const entry of sessionManager.getEntries({ images: "defer" })) {
+		for (let i = prefix?.entryCount ?? 0; i < entries.length; i++) {
+			const entry = entries[i]!;
 			if (entry.type === "usage") {
 				addUsageToTotals(usageTotals, entry.usage);
 			} else if (entry.type === "message" && entry.message.role === "assistant") {
@@ -147,6 +156,7 @@ export class FooterComponent implements Component {
 			sessionId,
 			leafId,
 			entryCount,
+			lastEntry: entries.at(-1),
 			limitsModel,
 			usageTotals,
 			latestCacheHitRate,
@@ -157,22 +167,58 @@ export class FooterComponent implements Component {
 
 	render(width: number): string[] {
 		const state = this.session.state;
-		const { usageTotals, latestCacheHitRate, contextUsage } = this.getSessionStats();
+		const routed = this.session.routedModel;
+		const stats = this.getSessionStats(routed?.model ?? this.session.model);
+		const { usageTotals, latestCacheHitRate, contextUsage } = stats;
 		const contextWindow = contextUsage?.contextWindow ?? state.model?.contextWindow ?? 0;
+		const cwd = this.session.sessionManager.getCwd();
+		const home = process.env.HOME || process.env.USERPROFILE;
+		const branch = this.footerData.getGitBranch();
+		const sessionName = this.session.sessionManager.getSessionName();
+		const billingLabel = getBillingLabel(this.session);
+		const experimental = areExperimentalFeaturesEnabled();
+		const thinking = state.model?.reasoning && this.session.persistent ? "persistent" : state.thinkingLevel || "off";
+		const multipleProviders = this.footerData.getAvailableProviderCount() > 1;
+		const extensionStatuses = this.footerData.getExtensionStatuses();
+		const inputs = [
+			width,
+			stats,
+			contextWindow,
+			contextUsage?.percent,
+			cwd,
+			home,
+			branch,
+			sessionName,
+			state.model?.id,
+			state.model?.reasoning,
+			state.model?.provider,
+			thinking,
+			routed?.model.id,
+			routed?.thinkingLevel,
+			billingLabel,
+			experimental,
+			multipleProviders,
+			this.autoCompactEnabled,
+			getGlobalTheme(),
+		];
+		// The provider mutates its map in place. Snapshot insertion order too: collation can tie.
+		for (const [key, text] of extensionStatuses) inputs.push(key, text);
+		const cached = this.rendered;
+		if (cached && inputs.length === cached.inputs.length && inputs.every((input, i) => input === cached.inputs[i])) {
+			return cached.lines;
+		}
 		const contextPercentValue = contextUsage?.percent ?? 0;
 		const contextPercent = contextUsage?.percent !== null ? contextPercentValue.toFixed(1) : "?";
 
 		// Replace home directory with ~
-		let pwd = formatCwdForFooter(this.session.sessionManager.getCwd(), process.env.HOME || process.env.USERPROFILE);
+		let pwd = formatCwdForFooter(cwd, home);
 
 		// Add git branch if available
-		const branch = this.footerData.getGitBranch();
 		if (branch) {
 			pwd = `${pwd} (${branch})`;
 		}
 
 		// Add session name if set
-		const sessionName = this.session.sessionManager.getSessionName();
 		if (sessionName) {
 			pwd = `${pwd} • ${sessionName}`;
 		}
@@ -187,7 +233,6 @@ export class FooterComponent implements Component {
 			statsParts.push(`CH${latestCacheHitRate.toFixed(1)}%`);
 		}
 
-		const billingLabel = getBillingLabel(this.session);
 		if (usageTotals.cost || billingLabel) statsParts.push(`$${usageTotals.cost.toFixed(3)}`);
 		if (billingLabel) statsParts.push(billingLabel);
 
@@ -206,7 +251,7 @@ export class FooterComponent implements Component {
 			contextPercentStr = contextPercentDisplay;
 		}
 		statsParts.push(contextPercentStr);
-		if (areExperimentalFeaturesEnabled()) {
+		if (experimental) {
 			statsParts.push(`${theme.fg("dim", "•")} ${theme.bold(theme.fg("warning", "xp"))}`);
 		}
 
@@ -229,12 +274,9 @@ export class FooterComponent implements Component {
 		// Add thinking level indicator if model supports reasoning
 		let rightSideWithoutProvider = modelName;
 		if (state.model?.reasoning) {
-			const thinkingLevel = this.session.persistent ? "persistent" : state.thinkingLevel || "off";
-			rightSideWithoutProvider =
-				thinkingLevel === "off" ? `${modelName} • thinking off` : `${modelName} • ${thinkingLevel}`;
+			rightSideWithoutProvider = thinking === "off" ? `${modelName} • thinking off` : `${modelName} • ${thinking}`;
 		}
 		// A virtual model routes each request; show where the latest response went.
-		const routed = this.session.routedModel;
 		if (routed) {
 			const level = routed.thinkingLevel ? ` • ${routed.thinkingLevel}` : "";
 			rightSideWithoutProvider += ` → ${routed.model.id}${level}`;
@@ -242,7 +284,7 @@ export class FooterComponent implements Component {
 
 		// Prepend the provider in parentheses if there are multiple providers and there's enough room
 		let rightSide = rightSideWithoutProvider;
-		if (this.footerData.getAvailableProviderCount() > 1 && state.model) {
+		if (multipleProviders && state.model) {
 			rightSide = `(${state.model!.provider}) ${rightSideWithoutProvider}`;
 			if (statsLeftWidth + minPadding + visibleWidth(rightSide) > width) {
 				// Too wide, fall back
@@ -283,7 +325,6 @@ export class FooterComponent implements Component {
 		const lines = [pwdLine, dimStatsLeft + dimRemainder];
 
 		// Add extension statuses on a single line, sorted by key alphabetically
-		const extensionStatuses = this.footerData.getExtensionStatuses();
 		if (extensionStatuses.size > 0) {
 			const sortedStatuses = Array.from(extensionStatuses.entries())
 				.sort(([a], [b]) => a.localeCompare(b))
@@ -293,6 +334,7 @@ export class FooterComponent implements Component {
 			lines.push(truncateToWidth(statusLine, width, theme.fg("dim", "...")));
 		}
 
+		this.rendered = { inputs, lines };
 		return lines;
 	}
 }

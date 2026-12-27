@@ -9,7 +9,66 @@ import { Container } from "../src/tui.ts";
 import { visibleWidth, wrapTextWithAnsi } from "../src/utils.ts";
 import { defaultMarkdownTheme as theme } from "./test-themes.ts";
 
+it("reuses padded child rows even when a streaming sibling moves them", () => {
+	const head = new Text("start", 0, 0);
+	let reads = 0;
+	const stable = ["stable", "rows"];
+	Object.defineProperty(stable, 0, {
+		get: () => {
+			reads++;
+			return "stable";
+		},
+	});
+	const nested = new Container();
+	nested.addChild({ render: () => stable, invalidate: () => {} });
+	const box = new Box(1, 0);
+	box.addChild(head);
+	box.addChild(nested);
+	const before = box.render(20);
+	reads = 0;
+	head.setText("first\nsecond");
+	const after = box.render(20);
+	assert.deepEqual(after.slice(2), before.slice(1));
+	assert.equal(reads, 0);
+	box.setPaddingX(2);
+	assert.equal(box.render(20)[2], "  stable".padEnd(20));
+	assert.equal(box.render(14)[2], "  stable".padEnd(14));
+	assert.equal(reads, 2);
+});
+
+it("paints each occurrence of shared child lines in a Box with custom row styling", () => {
+	class NumberedBox extends Box {
+		row = 0;
+		protected override renderPaddedLine(line: string): string {
+			return `${++this.row}: ${line}`;
+		}
+	}
+	const box = new NumberedBox(0, 0);
+	const repeated = ["same"];
+	const child = { render: () => repeated, invalidate: () => {} };
+	box.addChild(child);
+	box.addChild(child);
+	assert.deepEqual(box.render(12), ["1: same", "2: same"]);
+});
+
 describe("growing Markdown blocks", () => {
+	it("keeps the original four arguments and output for custom highlighters", () => {
+		const calls: unknown[][] = [];
+		const custom = {
+			...theme,
+			highlightCode: (...args: unknown[]) => {
+				calls.push(args);
+				return ["custom empty code"];
+			},
+		};
+		const md = new Markdown("```t", 1, 0, custom, undefined, { isStreaming: () => true });
+		assert.match(md.render(32)[1]!, /custom empty code/);
+		assert.deepEqual(calls, [["", "t", undefined, true]]);
+		md.setText("```ts\nlet x\n```");
+		md.render(32);
+		assert.deepEqual(calls[1], ["let x", "ts", ["custom empty code"], false]);
+	});
+
 	it("wraps and paints only changed fence rows, but repaints on resize and invalidation", () => {
 		let paints = 0;
 		const style = {

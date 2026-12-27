@@ -18,7 +18,7 @@ import {
 	cjkBreakRegex,
 	getGraphemeSegmenter,
 	getWordSegmenter,
-	isPrintableAscii,
+	isSimpleWrapLine,
 	isWhitespaceChar,
 	sliceByColumn,
 	visibleWidth,
@@ -144,13 +144,25 @@ export function wordWrapLine(line: string, maxWidth: number, preSegmented?: Intl
 	}
 
 	const chunks: TextChunk[] = [];
-	if (!preSegmented && isPrintableAscii(line)) {
+	if (!preSegmented && isSimpleWrapLine(line)) {
 		// Columns and indices coincide. Before a forced break, prefer the last complete run of spaces.
 		const width = Math.max(1, Math.floor(maxWidth));
 		let start = 0;
 		while (start + width < line.length) {
 			let end = start + width;
-			while (end > start && (line[end - 1] !== " " || line[end] === " ")) end--;
+			while (end > start) {
+				const before = line[end - 1]!;
+				const after = line[end]!;
+				// Some terminals' common punctuation (notably U+00B7) also permits CJK breaks.
+				if (
+					after !== " " &&
+					(before === " " ||
+						(before > "~" && cjkBreakRegex.test(before)) ||
+						(after > "~" && cjkBreakRegex.test(after)))
+				)
+					break;
+				end--;
+			}
 			if (end === start) end = start + width;
 			chunks.push({ text: line.slice(start, end), startIndex: start, endIndex: end });
 			start = end;
@@ -448,10 +460,17 @@ export class Editor implements Component, Focusable {
 	private snappedFromCursorCol: number | null = null;
 
 	// Undo support
-	private undoStack = new UndoStack<EditorSnapshot>();
+	// Detach all mutable containers, but share immutable strings, especially multi-MB pastes.
+	private undoStack = new UndoStack<EditorSnapshot>(({ state, pastes, pasteCounter }) => ({
+		state: { ...state, lines: state.lines.slice(), atomicMarkers: state.atomicMarkers.slice() },
+		pastes: new Map(pastes),
+		pasteCounter,
+	}));
 
 	public onSubmit?: (text: string, atomicMarkers?: readonly string[]) => void;
 	public onChange?: (text: string) => void;
+	/** Host-owned document whose output is independent of character insertion. */
+	public unchangedWhileTyping?: Component;
 	public disableSubmit: boolean = false;
 
 	constructor(tui: TUI, theme: EditorTheme, options: EditorOptions = {}) {
@@ -1247,6 +1266,7 @@ export class Editor implements Component, Focusable {
 
 	// All the editor methods from before...
 	private insertCharacter(char: string, skipUndoCoalescing?: boolean): void {
+		if (this.unchangedWhileTyping) this.tui.keepOnInput?.(this.unchangedWhileTyping);
 		this.exitHistoryBrowsing();
 
 		// Undo coalescing (fish-style):
