@@ -85,22 +85,19 @@ function createClient(
 	});
 }
 
-// Only retain the SDK's GoogleAuth owner, never a client's fetch closure, headers, or stream. A fresh
-// transport also respects changes to the SDK's process-wide setDefaultBaseUrls between requests.
-interface AdcSource {
+type VertexAuth = { addAuthHeaders(headers: Headers, url?: string): Promise<void> };
+
+// Keep only the SDK's GoogleAuth owner, never a client's fetch closure, headers or stream.
+interface CachedAdc {
 	project?: string;
 	location?: string;
 	quotaProject?: string;
 	keyFilename?: string;
 	file: string;
-	dev: bigint;
-	ino: bigint;
-	size: bigint;
-	ctimeNs: bigint;
-	mtimeNs: bigint;
+	digest: string;
+	auth: VertexAuth;
 }
-
-let lastAdc: { source: AdcSource; auth: { addAuthHeaders(headers: Headers, url?: string): Promise<void> } } | undefined;
+let lastAdc: CachedAdc | undefined;
 
 class VertexAdcClient extends GenerateContentClient {
 	constructor(options: GoogleGenAIOptions) {
@@ -109,76 +106,82 @@ class VertexAdcClient extends GenerateContentClient {
 		const auth = clientOptions.auth;
 		clientOptions.auth = {
 			async addAuthHeaders(headers, url) {
-				const source = await adcSource(options);
-				const current = source && lastAdc && sameAdc(source, lastAdc.source) ? lastAdc.auth : auth;
-				// Resolve once per client, as before, including retries and continuation hops.
-				clientOptions.auth = current;
-				// GoogleAuth, not Pi, owns access-token refresh and authorization for this URL.
-				await current.addAuthHeaders(headers, url);
-				if (source && current === auth) {
-					// GoogleAuth opens the file itself, after our lookup. A rotation during that
-					// interval must not associate the new credential with the old file.
-					const after = await adcSource(options);
-					if (after && sameAdc(source, after)) lastAdc = { source, auth };
-				}
+				const adc = await fileAdc(options, auth);
+				// Resolve once per client, including retries and continuation hops. GoogleAuth
+				// owns access-token refresh and authorization for each request URL.
+				clientOptions.auth = adc?.auth ?? auth;
+				await clientOptions.auth.addAuthHeaders(headers, url);
+				if (adc) lastAdc = adc;
 			},
 		};
 	}
 }
 
-function sameAdc(a: AdcSource, b: AdcSource): boolean {
-	return (
-		a.project === b.project &&
-		a.location === b.location &&
-		a.keyFilename === b.keyFilename &&
-		a.quotaProject === b.quotaProject &&
-		a.file === b.file &&
-		a.dev === b.dev &&
-		a.ino === b.ino &&
-		a.size === b.size &&
-		a.ctimeNs === b.ctimeNs &&
-		a.mtimeNs === b.mtimeNs
-	);
-}
-
-async function adcSource(options: GoogleGenAIOptions): Promise<AdcSource | undefined> {
-	if (typeof process === "undefined") return undefined;
+async function fileAdc(options: GoogleGenAIOptions, auth: VertexAuth): Promise<CachedAdc | undefined> {
+	// Only the Node SDK exposes a GoogleAuth instance on its auth adapter. Leave other
+	// implementations on their own discovery path, including when that binding changes.
+	if (typeof process === "undefined" || !("googleAuth" in auth)) return undefined;
+	const googleAuth = auth.googleAuth;
+	if (
+		!googleAuth ||
+		typeof googleAuth !== "object" ||
+		!("fromJSON" in googleAuth) ||
+		typeof googleAuth.fromJSON !== "function" ||
+		!("cachedCredential" in googleAuth) ||
+		!("jsonContent" in googleAuth)
+	)
+		return undefined;
 	const fs = process.getBuiltinModule?.("node:fs/promises");
 	const path = process.getBuiltinModule?.("node:path");
-	if (!fs || !path) return undefined;
-	// Mirror google-auth-library's file precedence. Metadata and external account sources can
-	// change identity independently of a local file, so leave those to normal SDK discovery.
+	const crypto = process.getBuiltinModule?.("node:crypto");
+	if (!fs || !path || !crypto) return undefined;
+	// Mirror google-auth-library's file precedence. Metadata and external accounts can
+	// change identity independently of a local file, so never cache them here.
 	const env = process.env;
 	const root = process.platform === "win32" ? env.APPDATA : env.HOME && path.join(env.HOME, ".config");
+	const keyFilename = options.googleAuthOptions?.keyFilename;
 	const filename =
-		options.googleAuthOptions?.keyFilename ||
+		keyFilename ||
 		env.GOOGLE_APPLICATION_CREDENTIALS ||
 		env.google_application_credentials ||
 		(root && path.join(root, "gcloud", "application_default_credentials.json"));
 	if (!filename) return undefined;
 	try {
 		const file = path.resolve(filename);
-		const stat = await fs.stat(file, { bigint: true });
-		if (!stat.isFile()) return undefined;
-		const { dev, ino, size, ctimeNs, mtimeNs } = stat;
+		if (!(await fs.stat(file)).isFile()) return undefined;
+		// Bind the cache key and GoogleAuth to the same bytes. Reopening by path after
+		// fingerprinting would permit a symlink to switch accounts and back mid-call.
+		const bytes = await fs.readFile(file);
+		const digest = crypto.createHash("sha256").update(bytes).digest("hex");
 		const { project, location } = options;
-		const keyFilename = options.googleAuthOptions?.keyFilename;
-		const quotaProject = env.GOOGLE_CLOUD_QUOTA_PROJECT;
-		const source = { project, location, quotaProject, keyFilename, file, dev, ino, size, ctimeNs, mtimeNs };
-		if (lastAdc && sameAdc(source, lastAdc.source)) return source;
-		const config: unknown = JSON.parse(await fs.readFile(file, "utf8"));
+		// Only default discovery (not an explicit keyFilename) applies this override.
+		const quotaProject = keyFilename ? undefined : env.GOOGLE_CLOUD_QUOTA_PROJECT;
 		if (
-			config &&
-			typeof config === "object" &&
-			"type" in config &&
-			(config.type === "authorized_user" || config.type === "service_account")
-		) {
-			return source;
-		}
+			lastAdc &&
+			lastAdc.project === project &&
+			lastAdc.location === location &&
+			lastAdc.quotaProject === quotaProject &&
+			lastAdc.keyFilename === keyFilename &&
+			lastAdc.file === file &&
+			lastAdc.digest === digest
+		)
+			return lastAdc;
+		const config: unknown = JSON.parse(bytes.toString("utf8"));
+		if (
+			!config ||
+			typeof config !== "object" ||
+			!("type" in config) ||
+			(config.type !== "authorized_user" && config.type !== "service_account")
+		)
+			return undefined;
+		const credentials = quotaProject ? { ...config, quota_project_id: quotaProject } : config;
+		googleAuth.cachedCredential = googleAuth.fromJSON(credentials);
+		googleAuth.jsonContent = credentials;
+		return { project, location, quotaProject, keyFilename, file, digest, auth };
 	} catch {
 		// Preserve the SDK's errors for missing, unreadable or malformed credentials.
+		return undefined;
 	}
-	return undefined;
 }
 
 function createClientWithApiKey(

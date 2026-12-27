@@ -1,5 +1,6 @@
 // vitest: isolated (google-auth-library's HTTP client caches its fetch implementation)
 import { mkdtempSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GoogleGenAI } from "@google/genai";
@@ -158,8 +159,8 @@ describe("Google GenerateContent stream", () => {
 			await turn("other-3");
 			expect(tokens).toHaveBeenCalledTimes(3);
 
-			// Change a symlink while GoogleAuth is obtaining a token, then point it back to the
-			// original untouched inode. The in-flight request must not seed the old cache key.
+			// Redirect the symlink after Pi reads the credential but before GoogleAuth can
+			// reopen it, then restore it during token exchange. Both stats would see A.
 			const other = filename;
 			filename = join(directory, "next.json");
 			rotate("next");
@@ -170,12 +171,23 @@ describe("Google GenerateContent stream", () => {
 				symlinkSync(path, filename);
 			};
 			symlinkSync(next, filename);
-			onExchange = () => pointTo(other);
-			await turn("next-4");
+			const read = fs.readFile;
+			const files = vi.spyOn(fs, "readFile").mockImplementationOnce(async (file, options) => {
+				const bytes = await read(file, options);
+				pointTo(other);
+				return bytes;
+			});
+			onExchange = () => pointTo(next);
+			try {
+				await turn("next-4");
+				expect(files).toHaveBeenCalledOnce();
+			} finally {
+				files.mockRestore();
+			}
 			onExchange = undefined;
-			pointTo(next);
-			await turn("next-5");
-			await turn("next-5");
+			await turn("next-4");
+			pointTo(other);
+			await turn("other-5");
 		} finally {
 			vi.useRealTimers();
 			vi.unstubAllGlobals();

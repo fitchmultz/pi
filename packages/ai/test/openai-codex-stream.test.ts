@@ -768,7 +768,8 @@ describe("openai-codex streaming", () => {
 		const encoder = new TextEncoder();
 		const timers: ReturnType<typeof setTimeout>[] = [];
 		let cancelled = false;
-		const stream = new ReadableStream<Uint8Array>({
+		// Start the simulated server's clock when the request arrives, after async compression.
+		const source: UnderlyingDefaultSource<Uint8Array> = {
 			start(controller) {
 				const enqueue = (chunk: string) => {
 					if (!cancelled) controller.enqueue(encoder.encode(chunk));
@@ -825,11 +826,17 @@ describe("openai-codex streaming", () => {
 				cancelled = true;
 				for (const timer of timers) clearTimeout(timer);
 			},
-		});
+		};
 
 		vi.stubGlobal(
 			"fetch",
-			vi.fn(async () => new Response(stream, { status: 200, headers: { "content-type": "text/event-stream" } })),
+			vi.fn(
+				async () =>
+					new Response(new ReadableStream(source), {
+						status: 200,
+						headers: { "content-type": "text/event-stream" },
+					}),
+			),
 		);
 
 		const model: Model<"openai-codex-responses"> = {
