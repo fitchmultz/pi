@@ -87,10 +87,13 @@ describe("assistant stream timing at the provider boundary", () => {
 					clock.mockReturnValue(10);
 					return unavailable();
 				});
+			const firstResponse = Promise.withResolvers<void>();
+			const options = { fetch, maxRetries: 1, onResponse: () => firstResponse.resolve() };
 			const stream =
 				api === "google"
-					? google(neon, context, { apiKey: "test", fetch, maxRetries: 1 })
-					: codex(astra, context, { ...codexOptions, fetch, maxRetries: 1 });
+					? google(neon, context, { apiKey: "test", ...options })
+					: codex(astra, context, { ...codexOptions, ...options });
+			await firstResponse.promise;
 			await vi.advanceTimersByTimeAsync(99);
 			expect(fetch).toHaveBeenCalledTimes(1);
 			// The scheduler woke later than the provider's requested 100 ms.
@@ -115,12 +118,15 @@ describe("assistant stream timing at the provider boundary", () => {
 		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 		const clock = vi.spyOn(performance, "now").mockReturnValue(0);
 		const abort = new AbortController();
+		const firstResponse = Promise.withResolvers<void>();
 		const stream = codex(astra, context, {
 			...codexOptions,
 			fetch: async () => unavailable(),
+			onResponse: () => firstResponse.resolve(),
 			signal: abort.signal,
 			maxRetries: 1,
 		});
+		await firstResponse.promise;
 		await vi.advanceTimersByTimeAsync(50);
 		clock.mockReturnValue(50);
 		abort.abort();
