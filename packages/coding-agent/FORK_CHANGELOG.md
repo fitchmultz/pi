@@ -141,6 +141,7 @@
 - When the model calls an undeclared tool directly, Pi suggests an exact `tool_search` query if search can load it, or the exact `codemode` call if scripts can reach it.
 - Updated the Google SDK's packaged `protobufjs` dependency to 8.8.1, removing its postinstall script and 11 transitive packages from fork installs.
 - CLI help, documentation, and examples now use current models.
+- Typing in long chats is more responsive and uses less memory after a large paste. Streamed code blocks no longer pause the interface while the language name is still arriving.
 
 ### Fixed
 

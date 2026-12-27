@@ -52,10 +52,21 @@ it("paints each occurrence of shared child lines in a Box with custom row stylin
 });
 
 describe("growing Markdown blocks", () => {
-	it("keeps the custom highlighting of an empty fence without an empty-line renderer", () => {
-		const custom = { ...theme, highlightCode: () => ["custom empty code"] };
+	it("keeps the original four arguments and output for custom highlighters without an empty-line renderer", () => {
+		const calls: unknown[][] = [];
+		const custom = {
+			...theme,
+			highlightCode: (...args: unknown[]) => {
+				calls.push(args);
+				return ["custom empty code"];
+			},
+		};
 		const md = new Markdown("```t", 1, 0, custom, undefined, { isStreaming: () => true });
 		assert.match(md.render(32)[1]!, /custom empty code/);
+		assert.deepEqual(calls, [["", "t", undefined, true]]);
+		md.setText("```ts\nlet x\n```");
+		md.render(32);
+		assert.deepEqual(calls[1], ["let x", "ts", ["custom empty code"], false]);
 	});
 
 	it("wraps and paints only changed fence rows, but repaints on resize and invalidation", () => {

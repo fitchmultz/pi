@@ -835,7 +835,7 @@ export interface MarkdownTheme {
 			provisional?: boolean,
 			openingLineComplete?: boolean,
 		): string[];
-		/** ANSI for an empty streaming fence before there is code to highlight. */
+		/** Supply empty-fence ANSI and opt into the openingLineComplete argument. */
 		emptyLine?: (lang?: string) => string;
 	};
 	/** Prefix applied to each rendered code block line (default: "  ") */
@@ -1639,16 +1639,19 @@ export class Markdown implements Component {
 						if (provisional) this.streamingFence = tail;
 						// Marked already emits a code token for a partial language tag such as ```t.
 						// Don't resolve that tag as a language until the opening line and some code arrive.
-						highlighted =
-							provisional && token.text === "" && this.theme.highlightCode.emptyLine
-								? [this.theme.highlightCode.emptyLine(token.lang)]
-								: this.theme.highlightCode(
-										token.text,
-										token.lang,
-										tail?.highlighted,
-										provisional,
-										!provisional || token.raw.includes("\n"),
-									);
+						if (!this.theme.highlightCode.emptyLine) {
+							highlighted = this.theme.highlightCode(token.text, token.lang, tail?.highlighted, provisional);
+						} else if (provisional && token.text === "") {
+							highlighted = [this.theme.highlightCode.emptyLine(token.lang)];
+						} else {
+							highlighted = this.theme.highlightCode(
+								token.text,
+								token.lang,
+								tail?.highlighted,
+								provisional,
+								!provisional || token.raw.includes("\n"),
+							);
+						}
 						this.blockHighlightedCode?.set(key, highlighted);
 					}
 					codeLines = highlighted;
