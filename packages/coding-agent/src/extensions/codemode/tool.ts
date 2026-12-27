@@ -5,8 +5,8 @@
  * through `models.*`. Results start with a "Script completed" or "Script failed" header.
  *
  * Scripts can call the session's nested tools, as allowed by `callers` and `exposure`, also one
- * registered while the script runs under a pending namespace (`pi.registerPendingNamespace()`):
- * such a call waits for the namespace's tools. Nested calls run through the agent loop's tool
+ * registered while the script runs. A call under a pending namespace (`pi.registerPendingNamespace()`)
+ * waits for the namespace's tools. Nested calls run through the agent loop's tool
  * pipeline (`ctx.executeTool`), so validation, `tool_call`/`tool_result` hooks, and permission
  * checks apply exactly as for direct calls. Only the script's output reaches the model; nested
  * results do not.
@@ -61,6 +61,16 @@ export const CODEMODE_TOOL_NAME = "codemode";
 /** The mode that produced each prompt's codemode section, including SDK overrides. */
 export const codemodePromptModes = new WeakMap<NormalizedBuildSystemPromptOptions["sections"], CodemodeMode>();
 
+/** Session-local catalogs to revalidate before a script looks up tools. */
+export const codemodeRefreshTools = new WeakMap<
+	object,
+	(
+		select: (namespaces: ToolNamespace[]) => readonly DiscoveryNamespace[],
+		remainingMs: number,
+		signal: AbortSignal,
+	) => Promise<void>
+>();
+
 /** Only the latest unconsumed parser rejection, owned by a live session or a standalone tool. */
 export const codemodeRepairs = new WeakMap<
 	object,
@@ -98,6 +108,8 @@ export interface CodemodeToolOptions {
 	hostWaits?: boolean;
 	/** Session tool names and metadata for diagnostics about calls to unavailable tools. */
 	getSessionTools?: () => { all: ToolInfo[]; active: string[] };
+	/** Invalidate script declarations on registration, including same-name replacements. */
+	getToolRegistryVersion?: () => number;
 	/** Namespace of a tool, for `api()` and `searchTools()`. */
 	getToolNamespace?: (toolName: string) => ToolNamespace | undefined;
 	/**

@@ -489,6 +489,79 @@ describe("McpClient on the stateless revision (2026-07-28)", () => {
 		await client.close();
 	});
 
+	it("keeps the shortest tools/list TTL and the private scope across pages without changing listTools", async () => {
+		const { client, server } = await connectStateless();
+		const tools = ["first", "second"].map((name) => ({ name, inputSchema: { type: "object" } }));
+		server.setHandler("tools/list", ({ params }) => {
+			const cursor = (params as { cursor?: string } | undefined)?.cursor;
+			return {
+				tools: [tools[cursor ? 1 : 0]],
+				...(cursor ? {} : { nextCursor: "second" }),
+				ttlMs: cursor ? 60_000 : 0,
+				cacheScope: "private",
+				resultType: "complete",
+			};
+		});
+		expect(await client.listToolsWithMetadata()).toMatchObject({ tools, ttlMs: 0, cacheScope: "private" });
+		expect(await client.listTools()).toEqual(tools);
+		await client.close();
+	});
+
+	it("publishes the post-rotation restart even when a header retry listed tools in between", async () => {
+		const { clientTransport, server } = await createStatelessServer();
+		const published: string[] = [];
+		let authorization = "first";
+		const client = new McpClient({
+			name: "test-client",
+			version: "1.0.0",
+			getToolListAuthorization: () => authorization,
+			onToolsListed: ({ tools }) => published.push(tools[0].name),
+		});
+		const secondPage = Promise.withResolvers<void>();
+		const resume = Promise.withResolvers<void>();
+		let lists = 0;
+		let calls = 0;
+		server.setHandler("tools/list", async () => {
+			const number = ++lists;
+			if (number === 2) {
+				secondPage.resolve();
+				await resume.promise;
+			}
+			return {
+				tools: [{ name: `lookup${number}`, inputSchema: { type: "object" } }],
+				...(number === 1 ? { nextCursor: "more" } : {}),
+			};
+		});
+		server.setHandler("tools/call", () => {
+			if (++calls === 1) throw new McpError(-32020, "Header mismatch");
+			return { content: [] };
+		});
+		try {
+			await client.connect(clientTransport);
+			const listing = client.listTools();
+			await secondPage.promise;
+			authorization = "second";
+			await client.callTool("lookup");
+			resume.resolve();
+			expect((await listing).map(({ name }) => name)).toEqual(["lookup4"]);
+			expect(published).toEqual(["lookup3", "lookup4"]);
+		} finally {
+			resume.resolve();
+			await client.close();
+		}
+	});
+
+	it("preserves a rejected cursor error without retrying when authorization has not changed", async () => {
+		const { client, server } = await connectStateless();
+		server.setHandler("tools/list", ({ params }) => {
+			if ((params as { cursor?: string } | undefined)?.cursor) throw new McpError(-32602, "Invalid cursor");
+			return { tools: [], nextCursor: "more" };
+		});
+		await expect(client.listTools()).rejects.toMatchObject({ code: -32602, message: "Invalid cursor" });
+		expect(requestsOf(server).filter(({ method }) => method === "tools/list")).toHaveLength(2);
+		await client.close();
+	});
+
 	it("speaks only the stateless revision when pinned", async () => {
 		const { client, server } = await connectStateless({ protocol: "2026-07-28" });
 		expect(client.protocolVersion).toBe("2026-07-28");

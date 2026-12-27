@@ -346,6 +346,7 @@
 - Fixed strict TypeScript checks failing on the missing `undici-types` import in `gaxios` declarations when extensions use the installed SDK.
 - Fixed `resolveGitPackagePath` leaving workers on an old Git package after an update when the old build had an owner marker but no stamp (PIF-450).
 - Pi now tracks a single extension file listed in `packages` without scanning its parent directory. Editing a sibling file no longer triggers a restart (PIF-450).
+- Running Codemode scripts now discover and call newly registered tools and see updated descriptions and schemas immediately. MCP discovery refreshes expired catalogs even without notifications, and header retries update registered tools (PIF-456).
 
 ### Removed
 

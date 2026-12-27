@@ -86,6 +86,7 @@ import {
 	type CodemodeToolDetails,
 	type CodemodeToolInput,
 	type CodemodeToolOptions,
+	codemodeRefreshTools,
 	codemodeRepairs,
 	getCodemodeCallableTools,
 	oneShotBackgroundGuidance,
@@ -1254,26 +1255,21 @@ function startScript(
 		try {
 			// Capture callable tools, pending namespaces, and session metadata together after worker admission
 			// so tools arriving while waiting for a worker are callable and never misclassified as inactive.
-			const callable = ctx ? getCodemodeCallableTools(ctx.tools) : [];
-			const sessionTools = ctx ? options.getSessionTools?.() : undefined;
-			const guidelines = sessionTools
-				? new Map(sessionTools.all.map((tool) => [tool.name, tool.promptGuidelines ?? []] as const))
-				: options.getToolGuidelines?.();
-			const keys = codemodeToolNames(callable);
-			const sandboxTools: CodemodeTool[] = callable.map((tool) => ({
-				name: tool.name,
-				description: toolSample(tool, keys.get(tool.name)!, guidelines?.get(tool.name)),
-				execute: (args, { signal: callSignal, setDisplay }) =>
-					rows.run(rows.start(tool.name, args), tool, args, callSignal, setDisplay),
-			}));
 			const pending = createPendingCalls(ctx, options, rows);
-			const { searchTool, globals } = createDiscovery(callable, keys, pending, options, sessionTools?.all);
-			if (searchTool) sandboxTools.unshift(searchTool);
-			let nonCallable: CodemodeNonCallableTool[] | undefined;
-			if (sessionTools) {
-				const callableNames = new Set(sandboxTools.map((tool) => tool.name));
+			const { snapshot, globals, searchTool } = createDiscovery(ctx, pending, options, startedAt + deadline);
+			let published = snapshot();
+			const sandboxToolsFor = ({ tools, keys, guidelines, useSearchAlias, sessionTools }: typeof published) => {
+				const declarations: CodemodeTool[] = tools.map((tool) => ({
+					name: tool.name,
+					description: toolSample(tool, keys.get(tool.name)!, guidelines?.get(tool.name)),
+					execute: (args, { signal: callSignal, setDisplay }) =>
+						rows.run(rows.start(tool.name, args), tool, args, callSignal, setDisplay),
+				}));
+				if (useSearchAlias) declarations.unshift(searchTool);
+				if (!sessionTools) return { tools: declarations };
+				const callableNames = new Set(declarations.map((tool) => tool.name));
 				const active = new Set(sessionTools.active);
-				nonCallable = sessionTools.all.flatMap<CodemodeNonCallableTool>(({ name, exposure, callers }) => {
+				const nonCallable = sessionTools.all.flatMap<CodemodeNonCallableTool>(({ name, exposure, callers }) => {
 					if (
 						callableNames.has(name) ||
 						exposure === "hidden" ||
@@ -1287,10 +1283,10 @@ function startScript(
 						{ name, reason: isActive && !allowsToolCaller(callers, exposure, true) ? "model-only" : "inactive" },
 					];
 				});
-			}
+				return { tools: declarations, nonCallable };
+			};
 			sandbox = new CodemodeSandbox({
-				tools: sandboxTools,
-				nonCallable,
+				...sandboxToolsFor(published),
 				globals: [
 					...globals,
 					...(options.models && ctx
@@ -1323,6 +1319,12 @@ function startScript(
 				store,
 				pendingNamespaces: pending.names,
 				executePending: pending.execute,
+				getToolUpdates: () => {
+					const live = snapshot();
+					if (live === published) return undefined;
+					published = live;
+					return sandboxToolsFor(live);
+				},
 				prepareImageField,
 			});
 		} finally {
@@ -1454,8 +1456,6 @@ interface ScriptPending {
 	waitFor(names: readonly string[], signal: AbortSignal): Promise<void>;
 	/** Those still pending. */
 	stillPending(): ToolNamespace[];
-	/** Tools registered since the script started under one of them. */
-	arrived(): AgentTool<any>[];
 	/** How many of them stopped being pending so far: a catalog built before a change is stale. */
 	settled(): number;
 }
@@ -1505,10 +1505,6 @@ function createPendingCalls(
 		names,
 		waitFor: (wanted, signal) => waitForPending(named(wanted), signal),
 		stillPending: () => pending.filter((entry) => !outcomes.has(entry)).map(({ namespace }) => namespace),
-		arrived: () =>
-			ctx && names.length > 0
-				? getCodemodeCallableTools(ctx.tools).filter((tool) => pendingNamespaceOf(tool.name, names) !== undefined)
-				: [],
 		settled: () => outcomes.size,
 		execute: async (name, args, { signal, setDisplay }) => {
 			// The sandbox calls only under one of `names`, by the namespace's name and the rest as the script wrote it.
@@ -1549,85 +1545,63 @@ async function waitForPending(entries: readonly PendingNamespace[], signal: Abor
 
 /**
  * `api()`, `searchTools()`, `describeTool()`, `describeNamespace()`, and `tools.tool_search()`: lookup and ranked
- * search over the script's nested tools and their namespaces, also the tools that arrived under a pending namespace.
- * A lookup that names a pending namespace waits for it first, a minute at most; a search across namespaces answers from
- * what is there and lists the namespaces still connecting. The catalog is built on the first call and again after a
- * pending namespace settled, so scripts that look nothing up do not pay for it.
+ * search over the script's live callable tools. A named lookup waits for pending namespaces; an unscoped search
+ * notes those still connecting. Registrations and namespace settlement independently invalidate the snapshot.
  */
 function createDiscovery(
-	tools: readonly AgentTool<any>[],
-	initialKeys: ReadonlyMap<string, string>,
+	ctx: ExtensionToolContext | undefined,
 	pending: ScriptPending,
 	options: CodemodeToolOptions,
-	initialSessionTools?: readonly { name: string; namespace?: ToolNamespace; promptGuidelines?: readonly string[] }[],
-): { searchTool: CodemodeTool | undefined; globals: CodemodeTool[] } {
-	const indexFrom = (
-		entries: readonly { name: string; namespace?: ToolNamespace; promptGuidelines?: readonly string[] }[],
-	) => {
-		const namespaces = new Map<string, ToolNamespace>();
-		const guidelines = new Map<string, readonly string[]>();
-		for (const tool of entries) {
-			if (tool.namespace) namespaces.set(tool.name, tool.namespace);
-			guidelines.set(tool.name, tool.promptGuidelines ?? []);
-		}
+	expiresAt: number,
+) {
+	const capture = (settled: number, version: number | undefined) => {
+		const tools = ctx ? getCodemodeCallableTools(ctx.tools) : [];
+		const sessionTools = ctx ? options.getSessionTools?.() : undefined;
+		const guidelines = sessionTools
+			? new Map(sessionTools.all.map((tool) => [tool.name, tool.promptGuidelines ?? []] as const))
+			: options.getToolGuidelines?.();
+		const namespaces = new Map<string, ToolNamespace | undefined>();
+		for (const tool of sessionTools?.all ?? []) namespaces.set(tool.name, tool.namespace);
+		const namespaceOf = (name: string) => {
+			if (!sessionTools && !namespaces.has(name)) namespaces.set(name, options.getToolNamespace?.(name));
+			return namespaces.get(name);
+		};
 		return {
-			namespaceOf: (name: string) => namespaces.get(name),
-			guidelines,
-		};
-	};
-	let metadataSnapshot:
-		| {
-				settled: number;
-				namespaceOf: (name: string) => ToolNamespace | undefined;
-				guidelines: ReadonlyMap<string, readonly string[]> | undefined;
-		  }
-		| undefined;
-	const snapshotMetadata = () => {
-		const settled = pending.settled();
-		if (metadataSnapshot?.settled === settled) return metadataSnapshot;
-		const liveTools =
-			settled === 0 && initialSessionTools
-				? initialSessionTools
-				: (options.getSessionTools?.().all ?? initialSessionTools);
-		if (liveTools) {
-			metadataSnapshot = { settled, ...indexFrom(liveTools) };
-			return metadataSnapshot;
-		}
-		const guidelines = options.getToolGuidelines?.();
-		const namespaceCache = new Map<string, ToolNamespace | undefined>();
-		metadataSnapshot = {
 			settled,
+			version,
+			tools,
+			sessionTools,
 			guidelines,
-			namespaceOf: (name: string) => {
-				if (!namespaceCache.has(name)) namespaceCache.set(name, options.getToolNamespace?.(name));
-				return namespaceCache.get(name);
-			},
+			namespaceOf,
+			keys: codemodeToolNames(tools),
+			useSearchAlias: !tools.some((tool) => toCodemodeIdentifier(tool.name) === TOOL_SEARCH_TOOL_NAME),
+			byName: new Map(tools.map((tool) => [tool.name, tool])),
+			catalog: undefined as DiscoveryCatalog | undefined,
 		};
-		return metadataSnapshot;
 	};
-	const known = new Map(tools.map((tool) => [tool.name, tool]));
-	const allCallable = (): readonly AgentTool<any>[] => [
-		...tools,
-		...pending.arrived().filter((tool) => !known.has(tool.name)),
-	];
-	let catalog: { built: DiscoveryCatalog; settled: number } | undefined;
-	const buildCatalog = (): DiscoveryCatalog => {
-		const { namespaceOf, guidelines } = snapshotMetadata();
+	let cached: ReturnType<typeof capture> | undefined;
+	const snapshot = () => {
+		const settled = pending.settled();
+		const version = options.getToolRegistryVersion?.();
+		if (cached?.settled !== settled || cached.version !== version) cached = capture(settled, version);
+		return cached;
+	};
+	const current = (): DiscoveryCatalog => {
+		const live = snapshot();
+		if (live.catalog) return live.catalog;
 		const namespaces = new Map<string, DiscoveryNamespace>();
-		const catalogTools = allCallable().map((tool) => {
-			const namespace = namespaceOf(tool.name);
+		const catalogTools = live.tools.map((tool) => {
+			const namespace = live.namespaceOf(tool.name);
 			if (namespace && !namespaces.has(namespace.name)) namespaces.set(namespace.name, namespace);
-			return { ...toCodemodeDeclaration(tool, guidelines?.get(tool.name)), namespace: namespace?.name };
+			return { ...toCodemodeDeclaration(tool, live.guidelines?.get(tool.name)), namespace: namespace?.name };
 		});
 		for (const namespace of pending.stillPending()) {
 			namespaces.set(namespace.name, { ...(namespaces.get(namespace.name) ?? namespace), pending: true });
 		}
-		return { tools: catalogTools, namespaces: [...namespaces.values()] };
+		live.catalog = { tools: catalogTools, namespaces: [...namespaces.values()] };
+		return live.catalog;
 	};
-	const current = (): DiscoveryCatalog => {
-		if (catalog?.settled !== pending.settled()) catalog = { built: buildCatalog(), settled: pending.settled() };
-		return catalog.built;
-	};
+	const refresh = ctx && codemodeRefreshTools.get(ctx.sessionManager);
 	const ranker = new Bm25Ranker();
 	const search = async (
 		caller: string,
@@ -1646,22 +1620,28 @@ function createDiscovery(
 		if (namespace !== undefined && namespace !== null && typeof namespace !== "string") {
 			throw new Error(`${caller} namespace must be a string`);
 		}
+		if (refresh) {
+			await raceWithAbortSignal(
+				refresh(
+					(namespaces) => (namespace ? scopedNamespaces({ tools: [], namespaces }, namespace) : namespaces),
+					expiresAt - performance.now(),
+					signal,
+				),
+				signal,
+			);
+		}
 		const scope = namespace ? scopedNamespaces(current(), namespace) : undefined;
 		if (pending.names.length > 0) {
 			const targets = scope?.filter((target) => target.pending) ?? matchingNamespaces(pending.stillPending(), query);
 			const waitNames = targets.map((target) => target.name);
 			if (waitNames.length > 0) await pending.waitFor(waitNames, signal);
 		}
-		const { namespaceOf, guidelines } = snapshotMetadata();
-		const searchableTools = allCallable();
-		const documents = searchableTools.flatMap((tool) => {
+		const { tools, keys, byName, namespaceOf, guidelines } = snapshot();
+		const documents = tools.flatMap((tool) => {
 			const toolNamespace = namespaceOf(tool.name);
 			if (scope && !scope.some((target) => target.name === toolNamespace?.name)) return [];
 			return [createToolSearchDocument(tool, toolNamespace, Boolean(namespace))];
 		});
-		const added = searchableTools.length > tools.length;
-		const keys = added ? codemodeToolNames(searchableTools) : initialKeys;
-		const byName = added ? new Map(searchableTools.map((tool) => [tool.name, tool])) : known;
 		const hits = ranker.rank(query, documents, limit).map(({ name }) => {
 			const jsName = keys.get(name)!;
 			return { name: jsName, description: toolSample(byName.get(name)!, jsName, guidelines?.get(name)) };
@@ -1675,26 +1655,40 @@ function createDiscovery(
 		}
 		return hits;
 	};
-	const searchTool: CodemodeTool | undefined = tools.some(
-		(tool) => toCodemodeIdentifier(tool.name) === TOOL_SEARCH_TOOL_NAME,
-	)
-		? undefined
-		: {
-				name: TOOL_SEARCH_TOOL_NAME,
-				description:
-					"`await tools.tool_search({ query, limit?, namespace? })` finds callable tools without loading them. Returns `{ name, description }[]`.",
-				execute: (input, { signal, setDisplay }) => {
-					const args = input as ScriptValue;
-					return search("tools.tool_search()", args?.query, args, signal, setDisplay);
-				},
-			};
+	const searchTool: CodemodeTool = {
+		name: TOOL_SEARCH_TOOL_NAME,
+		description:
+			"`await tools.tool_search({ query, limit?, namespace? })` finds callable tools without loading them. Returns `{ name, description }[]`.",
+		execute: (input, { signal, setDisplay }) => {
+			const args = input as ScriptValue;
+			return search("tools.tool_search()", args?.query, args, signal, setDisplay);
+		},
+	};
 	const globals: CodemodeTool[] = DISCOVERY_GLOBALS.map((name) => ({
 		name,
 		spread: true,
 		execute: async (args, { signal, setDisplay }) => {
 			const parameters = args as unknown[];
 			if (name === "searchTools") return search("searchTools()", parameters[0], parameters[1], signal, setDisplay);
-			if (name === "describeTool" && searchTool && parameters[0] === searchTool.name) return searchTool.description;
+			if (refresh) {
+				const broad =
+					name === "api" &&
+					parameters.flat().some((arg) => {
+						const target = arg as ScriptValue;
+						return typeof target?.query === "string" && !target.namespace;
+					});
+				await raceWithAbortSignal(
+					refresh(
+						(namespaces) => (broad ? namespaces : namedNamespaces({ tools: [], namespaces }, name, parameters)),
+						expiresAt - performance.now(),
+						signal,
+					),
+					signal,
+				);
+			}
+			if (name === "describeTool" && parameters[0] === searchTool.name && snapshot().useSearchAlias) {
+				return searchTool.description;
+			}
 			const beforeWait = current();
 			const named = namedNamespaces(beforeWait, name, parameters).flatMap((namespace) =>
 				namespace.pending === true ? [namespace.name] : [],
@@ -1703,7 +1697,7 @@ function createDiscovery(
 			return discover(current(), name, parameters, beforeWait);
 		},
 	}));
-	return { searchTool, globals };
+	return { snapshot, searchTool, globals };
 }
 
 /**

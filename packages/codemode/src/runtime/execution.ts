@@ -176,6 +176,26 @@ function checkGlobals(globals: readonly CodemodeDeclaredGlobal[]): void {
 /** Callbacks of a host-controlled run: its calls go to the caller, which answers them with `deliver()`. */
 type Control = Pick<CodemodeRunOptions, "onStarted" | "onCall" | "onIdle">;
 
+function scriptTools(
+	{ tools, nonCallable }: Pick<ExecutionOptions, "tools" | "nonCallable">,
+	deterministic = false,
+): Pick<VmStartData, "tools" | "nonCallable"> {
+	// Deterministic runs supply their own unique script keys for replay.
+	const keys = deterministic ? undefined : codemodeToolNames(tools);
+	return {
+		tools: tools.map((tool) => ({
+			name: tool.name,
+			jsName: tool.jsName ?? keys?.get(tool.name) ?? toCodemodeIdentifier(tool.name),
+			description: tool.description ?? "",
+		})),
+		nonCallable: nonCallable?.map(({ name, jsName, reason }) => ({
+			name,
+			jsName: jsName ?? toCodemodeIdentifier(name),
+			reason,
+		})),
+	};
+}
+
 interface ExecutionOptions {
 	code: string;
 	tools: readonly CodemodeDeclaredTool[];
@@ -187,6 +207,7 @@ interface ExecutionOptions {
 		tools: ReadonlyMap<string, CodemodeTool>;
 		globals: ReadonlyMap<string, CodemodeTool>;
 		pending?: CodemodeExecuteOptions["executePending"];
+		getToolUpdates?: CodemodeExecuteOptions["getToolUpdates"];
 		prepareImageField?: CodemodeExecuteOptions["prepareImageField"];
 	};
 	timeoutMs: number;
@@ -245,24 +266,9 @@ class Execution {
 		}
 		if (this.finished) return;
 
-		// Deterministic runs supply their own unique script keys for replay.
-		const keys = options.control ? undefined : codemodeToolNames(options.tools);
 		const data: VmStartData = {
 			code: options.code,
-			tools: options.tools.map((tool) => ({
-				name: tool.name,
-				jsName: tool.jsName ?? keys?.get(tool.name) ?? toCodemodeIdentifier(tool.name),
-				description: tool.description ?? "",
-			})),
-			...(options.nonCallable?.length
-				? {
-						nonCallable: options.nonCallable.map(({ name, jsName, reason }) => ({
-							name,
-							jsName: jsName ?? toCodemodeIdentifier(name),
-							reason,
-						})),
-					}
-				: {}),
+			...scriptTools(options, !!options.control),
 			globals: options.globals.map((global) => ({ name: global.name, spread: global.spread === true })),
 			pendingNamespaces: [...options.pendingNamespaces],
 			...(options.executors.prepareImageField ? { prepareImageFields: true } : {}),
@@ -473,6 +479,16 @@ class Execution {
 		// Already cancelled by finish(): the record keeps "cancelled" and the
 		// VM is gone or going.
 		if (!this.pending.delete(id)) return;
+		try {
+			const updates = this.executors.getToolUpdates?.();
+			if (updates) {
+				reply.tools = JSON.stringify(scriptTools(updates));
+				this.executors.tools = new Map(updates.tools.map((tool) => [tool.name, tool]));
+			}
+		} catch (error) {
+			this.finish({ kind: "sandbox", message: errorMessage(error) });
+			return;
+		}
 		if (record) {
 			record.status = status;
 			record.durationMs = performance.now() - pending.startedAt;
@@ -598,6 +614,7 @@ export class CodemodeSandboxBase {
 				tools,
 				globals: this.globalsByName,
 				pending: options.executePending,
+				getToolUpdates: options.getToolUpdates,
 				prepareImageField: options.prepareImageField,
 			},
 			timeoutMs: options.timeoutMs ?? this.timeoutMs,

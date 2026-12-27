@@ -309,6 +309,8 @@ export interface CodemodeExecuteOptions {
 	 * the name names among them ({@link findToolNamed}), or fails the call. Without it, such calls fail as unknown tools.
 	 */
 	executePending?(name: string, args: unknown, context: CodemodeToolContext): Promise<unknown>;
+	/** Replace tools, ALL_TOOLS, and unavailable-tool diagnostics together after a host call, or return undefined if unchanged. */
+	getToolUpdates?(): { tools: readonly CodemodeTool[]; nonCallable?: readonly CodemodeNonCallableTool[] } | undefined;
 	/** Overrides the sandbox default for this execution. */
 	timeoutMs?: number;
 	/**

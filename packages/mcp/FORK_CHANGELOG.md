@@ -6,6 +6,7 @@
 
 - Embedded `video/*` resources now reach the model as video instead of text placeholders.
 - `toLlmContent()` and `toMcpModelContent()` now pass through audio blocks and embedded audio resources instead of replacing them with text.
+- `McpClient.listToolsWithMetadata()` returns the catalog with its `ttlMs` and `cacheScope`. `onToolsListed` also reports refreshes triggered by mismatched tool headers (PIF-456).
 
 ### Changed
 
