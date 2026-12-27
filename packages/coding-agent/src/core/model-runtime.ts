@@ -1827,8 +1827,9 @@ export class ModelRuntime implements Models {
 		initialConfig?: InitialModelConfig,
 	): Promise<ModelsRefreshResult> {
 		const signal = operationSignal(options.signal);
-		// Only startup refreshes overlap credential enumeration with config verification;
-		// general refresh() calls keep config load -> catalog publish -> credential list order.
+		// Only CLI startup refreshes (startupProvider) overlap credential enumeration with config
+		// verification; SDK ModelRuntime.create() and general refresh() preserve config load ->
+		// catalog publish -> credential list order.
 		const startStored = () =>
 			options.providers
 				? undefined
@@ -1836,7 +1837,7 @@ export class ModelRuntime implements Models {
 						(credentials) => ({ credentials }),
 						(error: unknown) => ({ error: error instanceof Error ? error : new Error(String(error)) }),
 					);
-		const earlyStored = initialConfig && !options.signal?.aborted ? startStored() : undefined;
+		const earlyStored = startup && initialConfig && !options.signal?.aborted ? startStored() : undefined;
 		const reuseInitial =
 			initialConfig?.revision !== undefined &&
 			(await raceWithAbortSignal(getModelConfigRevision(this.modelsPath), options.signal)) ===

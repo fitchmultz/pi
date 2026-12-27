@@ -5,7 +5,7 @@
 use crate::errors::Failure;
 use crate::frame::MAX_PAYLOAD;
 use ignore::Match;
-use ignore::gitignore::{Gitignore, GitignoreBuilder};
+use ignore::gitignore::{Gitignore, GitignoreBuilder, gitconfig_excludes_path};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
@@ -18,7 +18,6 @@ const DEFAULT_MAX_ENTRIES: u64 = 50_000;
 const DEFAULT_MAX_BYTES: u64 = 4 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS: u64 = 10_000;
 const FILE_CACHE_CAPACITY: usize = 256;
-const GLOBAL_CACHE_CAPACITY: usize = 64;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct FileStamp {
@@ -37,6 +36,9 @@ struct FileStamp {
 impl FileStamp {
     fn of(path: &Path) -> Option<Self> {
         let meta = fs::metadata(path).ok()?;
+        if !meta.is_file() {
+            return None;
+        }
         Some(Self {
             size: meta.len(),
             modified: meta.modified().ok(),
@@ -52,20 +54,9 @@ impl FileStamp {
     }
 }
 
-#[derive(Clone, PartialEq, Eq)]
-struct GlobalKey {
-    config_global: Option<OsString>,
-    config_system: Option<OsString>,
-    xdg_config_home: Option<OsString>,
-    home: Option<OsString>,
-    config_stamps: Vec<(PathBuf, Option<FileStamp>)>,
-    excludes_stamp: Option<(PathBuf, Option<FileStamp>)>,
-}
-
 #[derive(Default)]
 struct IgnoreCache {
     files: HashMap<(PathBuf, PathBuf), (FileStamp, Arc<Gitignore>)>,
-    globals: HashMap<PathBuf, (GlobalKey, Arc<Gitignore>)>,
 }
 
 fn ignore_cache() -> &'static Mutex<IgnoreCache> {
@@ -73,188 +64,10 @@ fn ignore_cache() -> &'static Mutex<IgnoreCache> {
     CACHE.get_or_init(|| Mutex::new(IgnoreCache::default()))
 }
 
-fn home_dir() -> Option<PathBuf> {
-    #[cfg(windows)]
-    {
-        std::env::var_os("USERPROFILE")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-    }
-    #[cfg(not(windows))]
-    {
-        std::env::var_os("HOME")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-    }
-}
-
-fn global_config_paths(
-    config_global: Option<&OsStr>,
-    config_system: Option<&OsStr>,
-    xdg_config_home: Option<&OsStr>,
-    home: Option<&OsStr>,
-) -> Vec<PathBuf> {
-    let mut paths = Vec::with_capacity(4);
-    if let Some(p) = config_global.filter(|v| !v.is_empty()) {
-        paths.push(PathBuf::from(p));
-    }
-    if let Some(h) = home.filter(|v| !v.is_empty()) {
-        paths.push(PathBuf::from(h).join(".gitconfig"));
-    }
-    let xdg = xdg_config_home
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| home.filter(|v| !v.is_empty()).map(|h| PathBuf::from(h).join(".config")));
-    if let Some(dir) = xdg {
-        paths.push(dir.join("git/config"));
-    }
-    let system = config_system
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/etc/gitconfig"));
-    paths.push(system);
-    paths
-}
-
-fn default_global_excludes_path(xdg_config_home: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
-    xdg_config_home
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| home.filter(|v| !v.is_empty()).map(|h| PathBuf::from(h).join(".config")))
-        .map(|dir| dir.join("git/ignore"))
-}
-
-fn strip_ini_comment(value: &str) -> &str {
-    let mut in_quotes = false;
-    let mut escaped = false;
-    for (idx, ch) in value.char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        match ch {
-            '\\' if in_quotes => escaped = true,
-            '"' => in_quotes = !in_quotes,
-            '#' | ';' if !in_quotes => return &value[..idx],
-            _ => {}
-        }
-    }
-    value
-}
-
-fn extract_excludes_file(data: &str, home: Option<&OsStr>) -> Option<PathBuf> {
-    let mut in_core = false;
-    let mut found = None;
-    for line in data.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
-            continue;
-        }
-        if let Some(after_open) = trimmed.strip_prefix('[')
-            && let Some(end) = after_open.find(']')
-        {
-            in_core = after_open[..end].trim().eq_ignore_ascii_case("core");
-            continue;
-        }
-        if !in_core {
-            continue;
-        }
-        let Some((key, value)) = trimmed.split_once('=') else {
-            continue;
-        };
-        if !key.trim().eq_ignore_ascii_case("excludesfile") {
-            continue;
-        }
-        let raw = strip_ini_comment(value).trim().trim_matches('"').trim();
-        if raw.is_empty() {
-            found = None;
-            continue;
-        }
-        let path = if let Some(rest) = raw.strip_prefix('~')
-            && let Some(h) = home.filter(|v| !v.is_empty())
-        {
-            let mut path = PathBuf::from(h);
-            path.push(rest.trim_start_matches(['/', '\\']));
-            path
-        } else {
-            PathBuf::from(raw)
-        };
-        found = Some(path);
-    }
-    found
-}
-
-fn resolve_global_excludes_path(
-    config_paths: &[PathBuf],
-    xdg_config_home: Option<&OsStr>,
-    home: Option<&OsStr>,
-) -> Option<PathBuf> {
-    for path in config_paths {
-        if let Ok(contents) = fs::read_to_string(path)
-            && let Some(found) = extract_excludes_file(&contents, home)
-        {
-            return Some(found);
-        }
-    }
-    default_global_excludes_path(xdg_config_home, home)
-}
-
-fn load_global_gitignore(root: &Path) -> Arc<Gitignore> {
-    let config_global = std::env::var_os("GIT_CONFIG_GLOBAL");
-    let config_system = std::env::var_os("GIT_CONFIG_SYSTEM");
-    let xdg_config_home = std::env::var_os("XDG_CONFIG_HOME");
-    let home = home_dir().map(PathBuf::into_os_string);
-    let config_paths = global_config_paths(
-        config_global.as_deref(),
-        config_system.as_deref(),
-        xdg_config_home.as_deref(),
-        home.as_deref(),
-    );
-    let config_stamps: Vec<(PathBuf, Option<FileStamp>)> = config_paths
-        .iter()
-        .map(|path| (path.clone(), FileStamp::of(path)))
-        .collect();
-    {
-        let cache = ignore_cache().lock().unwrap();
-        if let Some((key, matcher)) = cache.globals.get(root)
-            && key.config_global == config_global
-            && key.config_system == config_system
-            && key.xdg_config_home == xdg_config_home
-            && key.home == home
-            && key.config_stamps == config_stamps
-            && key
-                .excludes_stamp
-                .as_ref()
-                .is_none_or(|(path, stamp)| FileStamp::of(path) == *stamp)
-            && (key.excludes_stamp.is_some()
-                || default_global_excludes_path(xdg_config_home.as_deref(), home.as_deref())
-                    .and_then(|p| FileStamp::of(&p))
-                    .is_none())
-        {
-            return Arc::clone(matcher);
-        }
-    }
-    let excludes_path = resolve_global_excludes_path(&config_paths, xdg_config_home.as_deref(), home.as_deref());
-    let excludes_stamp = excludes_path.map(|path| {
-        let stamp = FileStamp::of(&path);
-        (path, stamp)
-    });
-    let (matcher, _) = GitignoreBuilder::new(root).build_global();
-    let matcher = Arc::new(matcher);
-    let key = GlobalKey {
-        config_global,
-        config_system,
-        xdg_config_home,
-        home,
-        config_stamps,
-        excludes_stamp,
-    };
-    let mut cache = ignore_cache().lock().unwrap();
-    if cache.globals.len() >= GLOBAL_CACHE_CAPACITY && !cache.globals.contains_key(root) {
-        cache.globals.clear();
-    }
-    cache.globals.insert(root.to_path_buf(), (key, Arc::clone(&matcher)));
-    matcher
+fn load_global_gitignore(root: &Path) -> Option<Arc<Gitignore>> {
+    // Use the `ignore` crate's exact resolver so the cache key and loaded matcher never diverge.
+    let path = gitconfig_excludes_path()?;
+    load_gitignore_file(root, &path)
 }
 
 fn load_gitignore_file(base_dir: &Path, file_path: &Path) -> Option<Arc<Gitignore>> {
@@ -322,6 +135,7 @@ struct IgnoreLayer {
 
 struct IgnoreStack {
     global: Option<Arc<Gitignore>>,
+    global_loaded: bool,
     root: PathBuf,
     layers: Vec<IgnoreLayer>,
     git_depth: usize,
@@ -355,9 +169,14 @@ impl IgnoreStack {
                 is_git_root,
             });
         }
-        let global = in_git.then(|| load_global_gitignore(root));
+        let global = if in_git {
+            load_global_gitignore(root)
+        } else {
+            None
+        };
         Self {
             global,
+            global_loaded: in_git,
             root: root.to_path_buf(),
             layers,
             git_depth,
@@ -375,8 +194,9 @@ impl IgnoreStack {
         let git_exclude = git_dir.and_then(|gd| load_gitignore_file(dir, &gd.join("info/exclude")));
         if is_git_root {
             self.git_depth += 1;
-            if self.global.is_none() {
-                self.global = Some(load_global_gitignore(&self.root));
+            if !self.global_loaded {
+                self.global = load_global_gitignore(&self.root);
+                self.global_loaded = true;
             }
         }
         self.layers.push(IgnoreLayer {
@@ -947,60 +767,53 @@ mod tests {
     }
 
     #[test]
-    fn resolve_global_excludes_path_only_reads_core_section_last_wins() {
-        let tree = Tree::new(&[]);
+    fn reloads_global_gitignore_when_file_changes() {
+        let tree = Tree::new(&["repo/keep.txt", "repo/drop.pi_global_a", "repo/drop.pi_global_b"]);
+        tree.write("repo/.git/HEAD", "ref: refs/heads/main\n");
+        let global_ignore = tree.0.join("global.ignore");
         let cfg = tree.0.join("gitconfig");
-        let home = tree.0.join("home");
-        fs::create_dir_all(&home).unwrap();
-        let first = tree.0.join("first.ignore");
-        let real = home.join("real.ignore");
+        fs::write(&global_ignore, "*.pi_global_a\n").unwrap();
         fs::write(
             &cfg,
-            format!(
-                "[other]\n\
-                 excludesfile = {}\n\
-                 [CORE]\n\
-                 excludesfile = {}\n\
-                 # excludesfile = {}\n\
-                 excludesFile = ~/real.ignore # trailing comment\n\
-                 [alias]\n\
-                 excludesfile = {}\n",
-                tree.0.join("wrong-other.ignore").display(),
-                first.display(),
-                tree.0.join("commented.ignore").display(),
-                tree.0.join("wrong-alias.ignore").display(),
-            ),
+            format!("[core]\nexcludesfile = {}\n", global_ignore.display()),
         )
         .unwrap();
-        assert_eq!(
-            resolve_global_excludes_path(std::slice::from_ref(&cfg), None, Some(home.as_os_str())),
-            Some(real)
-        );
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "list::tests::reloads_global_gitignore_child"])
+            .env("GIT_CONFIG_GLOBAL", &cfg)
+            .env("PI_ENV_TEST_GLOBAL_IGNORE_ROOT", tree.0.join("repo"))
+            .env("PI_ENV_TEST_GLOBAL_IGNORE_FILE", &global_ignore)
+            .status()
+            .unwrap();
+        assert!(status.success(), "child test exited with {status}");
+    }
 
-        // An unrelated section alone must fall back to the default global excludes path.
-        let other_only = tree.0.join("other-only");
-        fs::write(
-            &other_only,
-            format!("[other]\nexcludesfile = {}\n", first.display()),
-        )
-        .unwrap();
-        assert_eq!(
-            resolve_global_excludes_path(&[other_only], None, Some(home.as_os_str())),
-            Some(home.join(".config/git/ignore"))
-        );
+    #[test]
+    fn reloads_global_gitignore_child() {
+        let Some(root) = std::env::var_os("PI_ENV_TEST_GLOBAL_IGNORE_ROOT") else {
+            return;
+        };
+        let ignore_file = PathBuf::from(std::env::var_os("PI_ENV_TEST_GLOBAL_IGNORE_FILE").unwrap());
+        let root_str = PathBuf::from(root).to_string_lossy().into_owned();
+        let entries_of = || {
+            let listing = list(&root_str, &options(), &|| false).unwrap();
+            listing
+                .payload
+                .split(|b| *b == 0)
+                .filter(|r| !r.is_empty())
+                .map(|r| format!("{} {}", r[0] as char, String::from_utf8_lossy(&r[1..])))
+                .collect::<Vec<_>>()
+        };
+        let first = entries_of();
+        assert!(first.contains(&"f drop.pi_global_b".to_string()));
+        assert!(!first.contains(&"f drop.pi_global_a".to_string()));
+        assert!(first.contains(&"f keep.txt".to_string()));
 
-        // Verify FileStamp detects edits to the resolved [core] excludes file, not [other].
-        let wrong_file = tree.0.join("wrong-other.ignore");
-        let real_file = home.join("real.ignore");
-        fs::write(&wrong_file, "*.wrong\n").unwrap();
-        fs::write(&real_file, "*.pi_ig_a\n").unwrap();
-        let initial_stamp = FileStamp::of(&real_file);
-        fs::write(&real_file, "*.pi_ig_a\n*.pi_ig_b\n").unwrap();
-        let updated_stamp = FileStamp::of(&real_file);
-        assert_ne!(initial_stamp, updated_stamp);
-        assert_eq!(
-            resolve_global_excludes_path(&[cfg], None, Some(home.as_os_str())),
-            Some(real_file)
-        );
+        // Edit the global ignore file referenced by [core] excludesfile and list again.
+        fs::write(&ignore_file, "*.pi_global_a\n*.pi_global_b\n").unwrap();
+        let second = entries_of();
+        assert!(!second.contains(&"f drop.pi_global_a".to_string()));
+        assert!(!second.contains(&"f drop.pi_global_b".to_string()));
+        assert!(second.contains(&"f keep.txt".to_string()));
     }
 }

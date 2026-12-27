@@ -693,4 +693,49 @@ describe("ModelRuntime refresh cost", () => {
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
+
+	it("preserves config load -> catalog publish -> credential list order on SDK ModelRuntime.create()", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-create-order-"));
+		const modelsPath = join(dir, "models.json");
+		writeFileSync(
+			modelsPath,
+			JSON.stringify({
+				providers: {
+					"sdk-order-probe": {
+						baseUrl: "https://sdk.test",
+						api: "openai-completions",
+						apiKey: "test-key",
+						models: [{ id: "probe-model", name: "Probe" }],
+					},
+				},
+			}),
+		);
+		const events: string[] = [];
+		const baseAuth = AuthStorage.inMemory();
+		const realLoad = ModelConfig.load.bind(ModelConfig);
+		let loadCount = 0;
+		const loadSpy = vi.spyOn(ModelConfig, "load").mockImplementation(async (path) => {
+			loadCount += 1;
+			events.push(`config.load:${loadCount}:start`);
+			const config = await realLoad(path);
+			events.push(`config.load:${loadCount}:end`);
+			return config;
+		});
+		const listSpy = vi.spyOn(baseAuth, "list").mockImplementation(async () => {
+			events.push("credentials.list");
+			return [];
+		});
+		try {
+			const runtime = await ModelRuntime.create({
+				credentials: baseAuth,
+				modelsPath,
+			});
+			expect(events.slice(0, 3)).toEqual(["config.load:1:start", "config.load:1:end", "credentials.list"]);
+			expect(runtime.getModel("sdk-order-probe", "probe-model")?.baseUrl).toBe("https://sdk.test");
+		} finally {
+			listSpy.mockRestore();
+			loadSpy.mockRestore();
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
 });
