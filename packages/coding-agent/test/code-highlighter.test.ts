@@ -19,6 +19,34 @@ describe("CodeHighlighter", () => {
 		vi.useRealTimers();
 	});
 
+	it("waits for code before loading grammars for a streamed fence tag", () => {
+		const load = vi.spyOn(syntaxHighlight, "loadAllHighlightLanguages").mockResolvedValue();
+		const theme = getMarkdownTheme();
+		theme.highlightCode!("", "t", undefined, true);
+		expect(load).not.toHaveBeenCalled();
+		const highlight = vi.spyOn(theme, "highlightCode");
+		let streaming = true;
+		const markdown = new Markdown("", 1, 0, theme, undefined, { isStreaming: () => streaming });
+		for (const tag of ["t", "ty", "ts", "typescript", "typescript\n", "sql\n"]) {
+			const source = `\`\`\`${tag}`;
+			markdown.setText(source);
+			const lines = markdown.render(36);
+			expect(load).not.toHaveBeenCalled();
+			expect(highlight).not.toHaveBeenCalled();
+			expect(lines).toEqual(new Markdown(source, 1, 0, getMarkdownTheme()).render(36));
+			load.mockClear();
+		}
+		markdown.setText("```sql\nselect");
+		markdown.render(36);
+		expect(load).toHaveBeenCalledOnce();
+		markdown.setText("```sql");
+		markdown.render(36);
+		streaming = false;
+		markdown.setText("```sql");
+		markdown.render(36);
+		expect(load).toHaveBeenCalledTimes(2);
+	});
+
 	it("reuses its last result until the code, the theme or the grammars change", async () => {
 		const code = 'const page = html`<div class="x">ok</div>`;';
 		const highlighter = new CodeHighlighter();

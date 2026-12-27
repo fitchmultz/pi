@@ -2642,11 +2642,17 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			renderLayoutFrame(root, width, height, () => this.requestViewRender(), cache, sixel);
 		const dirty = this.dirtyComponents;
 		this.dirtyComponents = undefined;
-		const reusableOutput = this.contentChanged
-			? undefined
-			: dirty && this.currentLayout
-				? this.buildReusableOutputForDirty(this.currentLayout, dirty)
-				: this.currentLayout?.renderCache;
+		const unchanged = this.unchangedOnInput;
+		const widths = unchanged && this.currentLayout?.renderCache.get(unchanged);
+		const reusableOutput = unchanged
+			? widths
+				? new Map([[unchanged, widths]])
+				: undefined
+			: this.contentChanged
+				? undefined
+				: dirty && this.currentLayout
+					? this.buildReusableOutputForDirty(this.currentLayout, dirty)
+					: this.currentLayout?.renderCache;
 		this.contentChanged = false;
 		let nextLayout = layout(reusableOutput);
 		if (this.refreshSearch(nextLayout)) {

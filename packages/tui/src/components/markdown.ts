@@ -827,7 +827,11 @@ export interface MarkdownTheme {
 	strikethrough: (text: string) => string;
 	underline: (text: string) => string;
 	/** Highlighted lines of a code block. A Markdown component reuses the result for the same code until invalidate(). */
-	highlightCode?: (code: string, lang?: string, previous?: readonly string[], provisional?: boolean) => string[];
+	highlightCode?: {
+		(code: string, lang?: string, previous?: readonly string[], provisional?: boolean): string[];
+		/** ANSI for an empty streaming fence before there is code to highlight. */
+		emptyLine?: (lang?: string) => string;
+	};
 	/** Prefix applied to each rendered code block line (default: "  ") */
 	codeBlockIndent?: string;
 	/**
@@ -1627,7 +1631,12 @@ export class Markdown implements Component {
 					if (!highlighted) {
 						const provisional = !!(tail && fenced && !fence && this.options.isStreaming?.());
 						if (provisional) this.streamingFence = tail;
-						highlighted = this.theme.highlightCode(token.text, token.lang, tail?.highlighted, provisional);
+						// Marked already emits a code token for a partial language tag such as ```t.
+						// Don't resolve that tag as a language until the opening line and some code arrive.
+						highlighted =
+							provisional && token.text === "" && this.theme.highlightCode.emptyLine
+								? [this.theme.highlightCode.emptyLine(token.lang)]
+								: this.theme.highlightCode(token.text, token.lang, tail?.highlighted, provisional);
 						this.blockHighlightedCode?.set(key, highlighted);
 					}
 					codeLines = highlighted;

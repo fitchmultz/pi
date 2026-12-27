@@ -9,7 +9,39 @@ import { Container } from "../src/tui.ts";
 import { visibleWidth, wrapTextWithAnsi } from "../src/utils.ts";
 import { defaultMarkdownTheme as theme } from "./test-themes.ts";
 
+it("reuses padded child rows even when a streaming sibling moves them", () => {
+	const head = new Text("start", 0, 0);
+	const stable = new Text("stable\nrows", 0, 0);
+	const nested = new Container();
+	nested.addChild(stable);
+	let paints = 0;
+	class CountingBox extends Box {
+		protected override renderPaddedLine(line: string, width: number, cells?: number): string {
+			if (/stable|rows/.test(line)) paints++;
+			return super.renderPaddedLine(line, width, cells);
+		}
+	}
+	const box = new CountingBox(1, 0);
+	box.addChild(head);
+	box.addChild(nested);
+	const before = box.render(20);
+	head.setText("first\nsecond");
+	const after = box.render(20);
+	assert.deepEqual(after.slice(2), before.slice(1));
+	assert.equal(paints, 2);
+	box.setPaddingX(2);
+	assert.equal(box.render(20)[2], "  stable".padEnd(20));
+	assert.equal(box.render(14)[2], "  stable".padEnd(14));
+	assert.equal(paints, 6);
+});
+
 describe("growing Markdown blocks", () => {
+	it("keeps the custom highlighting of an empty fence without an empty-line renderer", () => {
+		const custom = { ...theme, highlightCode: () => ["custom empty code"] };
+		const md = new Markdown("```t", 1, 0, custom, undefined, { isStreaming: () => true });
+		assert.match(md.render(32)[1]!, /custom empty code/);
+	});
+
 	it("wraps and paints only changed fence rows, but repaints on resize and invalidation", () => {
 		let paints = 0;
 		const style = {

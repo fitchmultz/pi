@@ -592,8 +592,20 @@ export function extractAnsiCode(str: string, pos: number): { code: string; lengt
 	return length > 0 ? { code: str.substring(pos, pos + length), length } : null;
 }
 
+// One column and one UTF-16 unit each when adjacent only to other simple units. A variation
+// selector, mark, joiner or surrogate anywhere in the run sends it back to grapheme measurement.
+const terminalGlyphs = "·×«»\\u2010-\\u2027←-↙\\u2500-\\u259f▸▾●○✓✗";
+const terminalGlyph = new RegExp(`[${terminalGlyphs}]`);
+const complexPadding = new RegExp(`[^\\x00-\\x7f${terminalGlyphs}]`);
+const complexWrap = new RegExp(`[^\\x20-\\x7e${terminalGlyphs}]`);
+
+/** Whether the editor can use string indices as columns and spaces as the only whitespace. */
+export function isSimpleWrapLine(line: string): boolean {
+	return !complexWrap.test(line);
+}
+
 /**
- * Width of printable ASCII, box drawing, block elements, tabs, and ANSI escape sequences, or -1
+ * Width of printable ASCII, terminal glyphs, tabs, and ANSI escape sequences, or -1
  * for anything else. Combining marks and joiners fall back to whole-string grapheme segmentation.
  */
 function simpleVisibleWidth(str: string): number {
@@ -601,7 +613,11 @@ function simpleVisibleWidth(str: string): number {
 	let i = 0;
 	while (i < str.length) {
 		const code = str.charCodeAt(i);
-		if ((code >= 0x20 && code <= 0x7e) || (code >= 0x2500 && code <= 0x259f)) {
+		if (
+			(code >= 0x20 && code <= 0x7e) ||
+			(code >= 0x2500 && code <= 0x259f) ||
+			(code > 0x7f && terminalGlyph.test(str[i]!))
+		) {
 			width++;
 			i++;
 		} else if (code === 0x09) {
@@ -1138,7 +1154,7 @@ export class LinePadding {
 	pad(line: string, cells?: number): string {
 		const withMargins = this.margin + line + this.margin;
 		let used: number;
-		if (cells === undefined || /[^\x00-\x7f\u2500-\u259f]/.test(line)) {
+		if (cells === undefined || complexPadding.test(line)) {
 			this.exactWidth = false;
 			used = visibleWidth(withMargins);
 		} else {

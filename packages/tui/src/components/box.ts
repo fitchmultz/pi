@@ -8,12 +8,13 @@ import {
 	type TuiMouseDispatchResult,
 	type TuiMouseEvent,
 } from "../tui.ts";
-import { flattenLines, paddedLineWidths, visibleWidth } from "../utils.ts";
+import { paddedLineWidths, visibleWidth } from "../utils.ts";
 
 type RenderCache = {
-	childLines: readonly string[];
+	childLines: ChildLines;
 	width: number;
 	lines: string[];
+	padded?: WeakMap<readonly string[], string[]>;
 };
 
 /**
@@ -102,10 +103,10 @@ export class Box implements Component {
 
 		// Keep the child lines unpadded: unchanged children keep their line array, so the cache check
 		// below is one identity comparison. Padding here would create new strings every frame.
-		this.childLines = renderChildLines(this.children, contentWidth, this.childLines);
-		const childLines = this.childLines.joinLines();
+		const childLines = renderChildLines(this.children, contentWidth, this.childLines);
+		this.childLines = childLines;
 
-		if (childLines.length === 0) {
+		if (childLines.height === 0) {
 			return [];
 		}
 
@@ -126,29 +127,38 @@ export class Box implements Component {
 		}
 
 		// A background function can depend on other rows, so repaint the whole styled box on a cache miss.
-		const rowCache = !this.bgFn && cache?.width === width ? cache : undefined;
-
-		// Content: unchanged rows at the same index already have the correct padding.
-		let index = 0;
-		const paint = (layout: ChildLines) => {
-			for (const entry of layout.entries) {
+		const previous = !this.bgFn && cache?.width === width ? cache : undefined;
+		// Padding changes clear the cache. Key by line array so a growing sibling can move a whole
+		// block without repainting it. Keep row reuse inside the one block that's still streaming.
+		const padded = this.bgFn ? undefined : (previous?.padded ?? new WeakMap<readonly string[], string[]>());
+		const paint = (layout: ChildLines, prior?: ChildLines) => {
+			for (let i = 0; i < layout.entries.length; i++) {
+				const entry = layout.entries[i]!;
+				const old = prior?.entries[i];
 				if (entry.kind === "nested") {
-					paint(entry.childLines);
+					paint(entry.childLines, old?.kind === "nested" ? old.childLines : undefined);
+					continue;
+				}
+				const hit = padded?.get(entry.lines);
+				if (hit) {
+					for (const line of hit) result.push(line);
 					continue;
 				}
 				const cells = paddedLineWidths.get(entry.lines);
 				const used = cells === undefined ? undefined : leftPad.length + cells;
-				for (const line of entry.lines) {
+				const oldLines = old?.kind === "lines" ? old.lines : undefined;
+				const rows = oldLines && padded?.get(oldLines);
+				const start = result.length;
+				for (let row = 0; row < entry.lines.length; row++) {
+					const line = entry.lines[row]!;
 					result.push(
-						rowCache && rowCache.childLines[index] === line
-							? rowCache.lines[result.length]!
-							: this.renderPaddedLine(leftPad + line, width, used),
+						rows && oldLines[row] === line ? rows[row]! : this.renderPaddedLine(leftPad + line, width, used),
 					);
-					index++;
 				}
+				padded?.set(entry.lines, result.slice(start));
 			}
 		};
-		paint(this.childLines);
+		paint(childLines, previous?.childLines);
 
 		// Bottom padding
 		for (let i = 0; i < this.paddingY; i++) {
@@ -156,8 +166,7 @@ export class Box implements Component {
 		}
 
 		// Update cache
-		flattenLines(result);
-		this.cache = { childLines, width, lines: result };
+		this.cache = { childLines, width, lines: result, padded };
 
 		return result;
 	}
@@ -175,6 +184,8 @@ export class Box implements Component {
 		const padNeeded = Math.max(0, width - visLen);
 		const padded = line + " ".repeat(padNeeded);
 		// Already padded to width, so apply the background directly instead of measuring the line again.
-		return this.bgFn ? this.bgFn(padded) : padded;
+		const rendered = this.bgFn ? this.bgFn(padded) : padded;
+		Number(rendered); // Flatten the new string once, not every cached row on every frame.
+		return rendered;
 	}
 }

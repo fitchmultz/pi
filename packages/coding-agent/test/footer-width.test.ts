@@ -223,6 +223,52 @@ describe("FooterComponent width handling", () => {
 		expect(stripAnsi(footer.render(120)[1])).toContain("$1.000");
 	});
 
+	it("counts only appended usage and restarts on a replaced history", () => {
+		let reads = 0;
+		const usage = {
+			get input() {
+				reads++;
+				return 12;
+			},
+			output: 1,
+			cacheRead: 2,
+			cacheWrite: 0,
+			cost: { total: 0.5 },
+		};
+		const session = createSession({ sessionName: "", usage });
+		const footer = new FooterComponent(session, createFooterData(1));
+		footer.render(120);
+		const entries = session.sessionManager.getEntries();
+		entries.push({ type: "usage", usage: { ...usage, input: 8 } } as never);
+		reads = 0;
+		expect(stripAnsi(footer.render(120)[1])).toContain("↑20");
+		expect(reads).toBe(0);
+		entries.splice(0, 2, { type: "usage", usage: { ...usage, input: 7 } } as never);
+		expect(stripAnsi(footer.render(120)[1])).toContain("↑7");
+	});
+
+	it("reuses the last render until layout, theme, session or live statuses change", () => {
+		const options = { sessionName: "first" };
+		const session = createSession(options);
+		const data = createFooterData(1);
+		const statuses = new Map([["one", "original"]]);
+		data.getExtensionStatuses = () => statuses;
+		const footer = new FooterComponent(session, data);
+		const first = footer.render(120);
+		expect(footer.render(120)).toBe(first);
+		statuses.set("one", "replaced");
+		expect(footer.render(120)[2]).toBe("replaced");
+		expect(first[2]).toBe("original");
+		options.sessionName = "second";
+		expect(footer.render(120)[0]).toContain("second");
+		expect(footer.render(40)).toEqual(new FooterComponent(session, data).render(40));
+		footer.setAutoCompactEnabled(false);
+		expect(footer.render(120)[1]).not.toContain("(auto)");
+		const last = footer.render(120);
+		footer.invalidate();
+		expect(footer.render(120)).not.toBe(last);
+	});
+
 	it("shows the latest cache hit rate when cache usage is present", () => {
 		const session = createSession({
 			sessionName: "",

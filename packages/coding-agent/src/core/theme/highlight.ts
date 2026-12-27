@@ -7,7 +7,14 @@ import {
 } from "../../utils/syntax-highlight.ts";
 import { getGlobalTheme, type Theme } from "./theme.ts";
 
-export const syntaxRenderer = { highlight: highlightLines, languageCount: getHighlightLanguageCount };
+export const syntaxRenderer = {
+	highlight: Object.assign(highlightLines, {
+		// Known grammars return no spans for empty input; plaintext still has the code-block color.
+		emptyLine: (lang?: string) =>
+			lang && supportsLanguage(lang) ? "" : (getGlobalTheme()?.fg("mdCodeBlock", "") ?? ""),
+	}),
+	languageCount: getHighlightLanguageCount,
+};
 
 type CliHighlightTheme = Record<string, (s: string) => string>;
 
@@ -65,7 +72,7 @@ function highlightLines(code: string, lang?: string, previous?: readonly string[
 	if (!validLang) {
 		// Load the extended highlight.js grammar pack lazily the first time an uncommon
 		// language is actually rendered, rather than stalling startup after initial paint.
-		if (lang && /^[a-z0-9_+.#-]+$/i.test(lang)) {
+		if (lang && (!provisional || code) && /^[a-z0-9_+.#-]+$/i.test(lang)) {
 			void loadAllHighlightLanguages();
 		}
 		return code.split("\n").map((line) => theme.fg("mdCodeBlock", line));
