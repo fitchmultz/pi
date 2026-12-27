@@ -19,6 +19,7 @@ import type {
 	StreamOptions,
 	TranscriptContext,
 } from "../types.ts";
+import { raceWithAbortSignal } from "../utils/abort.ts";
 import { combineAbortSignals } from "../utils/abort-signals.ts";
 import {
 	appendAssistantMessageDiagnostic,
@@ -221,15 +222,24 @@ function loadNodeZlib(): typeof NodeZlib | null {
 // Returns the zstd-compressed body bytes, or null when compression is
 // unavailable (browser/Vite builds). Callers fall back to sending the
 // uncompressed JSON when this returns null.
-function compressRequestBodyZstd(bodyJson: string): Uint8Array<ArrayBuffer> | null {
+async function compressRequestBodyZstd(
+	bodyJson: string,
+	signal?: AbortSignal,
+): Promise<Uint8Array<ArrayBuffer> | null> {
 	const zlib = loadNodeZlib();
-	if (!zlib || typeof zlib.zstdCompressSync !== "function") {
+	if (!zlib || typeof zlib.zstdCompressSync !== "function" || signal?.aborted) {
 		return null;
 	}
 	try {
-		const compressed = zlib.zstdCompressSync(bodyJson, {
+		const options = {
 			params: { [zlib.constants.ZSTD_c_compressionLevel]: REQUEST_COMPRESSION_ZSTD_LEVEL },
-		});
+		};
+		// Some runtimes expose only the synchronous API. Keep their wire encoding unchanged.
+		if (typeof zlib.zstdCompress !== "function") return new Uint8Array(zlib.zstdCompressSync(bodyJson, options));
+		const compression = new Promise<Uint8Array>((resolve, reject) =>
+			zlib.zstdCompress(bodyJson, options, (error, result) => (error ? reject(error) : resolve(result))),
+		);
+		const compressed = await (signal ? raceWithAbortSignal(compression, signal) : compression);
 		// A copy owns a plain ArrayBuffer, which fetch accepts as a body under every lib.
 		return new Uint8Array(compressed);
 	} catch {
@@ -237,9 +247,15 @@ function compressRequestBodyZstd(bodyJson: string): Uint8Array<ArrayBuffer> | nu
 	}
 }
 
-function encodeSSERequest(url: string, headers: Headers, bodyJson: string): Pick<RequestInit, "headers" | "body"> {
+async function encodeSSERequest(
+	url: string,
+	headers: Headers,
+	bodyJson: string,
+	signal?: AbortSignal,
+): Promise<Pick<RequestInit, "headers" | "body">> {
 	// Only the canonical Codex endpoint is known to accept compressed requests.
-	const compressed = url === `${DEFAULT_CODEX_BASE_URL}/codex/responses` ? compressRequestBodyZstd(bodyJson) : null;
+	const compressed =
+		url === `${DEFAULT_CODEX_BASE_URL}/codex/responses` ? await compressRequestBodyZstd(bodyJson, signal) : null;
 	if (!compressed) return { headers, body: bodyJson };
 
 	const compressedHeaders = new Headers(headers);
@@ -339,6 +355,13 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 				websocketRequestId,
 			);
 			let bodyJson = JSON.stringify(body);
+			// The hook can mutate its object during the handshake. Parse the wire snapshot lazily,
+			// once across reconnects, and discard it only when a tier fallback changes the wire body.
+			let websocketBody: RequestBody | undefined;
+			const getWebSocketBody = () => {
+				websocketBody ??= JSON.parse(bodyJson) as RequestBody;
+				return websocketBody;
+			};
 			const fallBackToStandardTier = (error: CodexApiError): boolean => {
 				if (
 					error.code !== SERVICE_TIER_NOT_ALLOWED_CODE ||
@@ -356,6 +379,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 				const { service_tier: _rejectedTier, ...standardBody } = body;
 				body = standardBody;
 				bodyJson = JSON.stringify(body);
+				websocketBody = undefined;
 				delete output.responseId;
 				return true;
 			};
@@ -377,7 +401,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 						websocketUrl ??= resolveCodexWebSocketUrl(model.baseUrl);
 						await processWebSocketStream(
 							websocketUrl,
-							bodyJson,
+							getWebSocketBody,
 							websocketHeaders,
 							output,
 							stream,
@@ -416,8 +440,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 						}
 						const connectionLimitBeforeStart = !websocketStarted && isWebSocketConnectionLimitReachedError(error);
 						const lostContinuation =
-							(isPreviousResponseNotFoundError(error) &&
-								!(JSON.parse(bodyJson) as RequestBody).previous_response_id) ||
+							(isPreviousResponseNotFoundError(error) && !getWebSocketBody().previous_response_id) ||
 							error instanceof ReusedWebSocketDisconnected;
 						if (!aborted && lostContinuation && !retriedMissingWebSocketContinuation) {
 							retriedMissingWebSocketContinuation = true;
@@ -468,7 +491,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 			}
 
 			const sseUrl = resolveCodexUrl(model.baseUrl);
-			let sseRequest = encodeSSERequest(sseUrl, sseHeaders, bodyJson);
+			let sseRequest = await encodeSSERequest(sseUrl, sseHeaders, bodyJson, options?.signal);
 
 			const maxRetries = options?.maxRetries ?? DEFAULT_MAX_RETRIES;
 			// A tier rejection does not consume the retry budget for transient errors.
@@ -510,7 +533,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 				if (!response.ok) {
 					const failure = parseErrorResponse(response, await response.text());
 					if (fallBackToStandardTier(failure.error)) {
-						sseRequest = encodeSSERequest(sseUrl, sseHeaders, bodyJson);
+						sseRequest = await encodeSSERequest(sseUrl, sseHeaders, bodyJson, options?.signal);
 						continue;
 					}
 					if (failure.kind === "permanent" || attempt >= maxRetries) throw failure.error;
@@ -543,7 +566,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 					);
 				} catch (error) {
 					if (!(error instanceof CodexApiError) || !fallBackToStandardTier(error)) throw error;
-					sseRequest = encodeSSERequest(sseUrl, sseHeaders, bodyJson);
+					sseRequest = await encodeSSERequest(sseUrl, sseHeaders, bodyJson, options?.signal);
 					continue;
 				}
 
@@ -1048,7 +1071,7 @@ async function* startWebSocketOutputOnFirstEvent(
 
 async function processWebSocketStream(
 	url: string,
-	bodyJson: string,
+	getWebSocketBody: () => RequestBody,
 	headers: Headers,
 	output: AssistantMessage,
 	stream: AssistantMessageEventStream,
@@ -1076,9 +1099,7 @@ async function processWebSocketStream(
 	let keepConnection = true;
 	try {
 		if (options?.signal?.aborted) throw new Error("Request was aborted");
-		// Use the same immutable wire snapshot as SSE. Only materialize it for an open socket;
-		// a payload hook may have retained and changed its object while the handshake was pending.
-		const fullBody = JSON.parse(bodyJson) as RequestBody;
+		const fullBody = getWebSocketBody();
 		// A caller-supplied parent has history outside Pi's input and cannot seed an exact-prefix delta.
 		const useCachedContext = options?.transport !== "websocket" && !fullBody.previous_response_id;
 		// ChatGPT Codex Responses rejects `store: true` ("Store must be set to false").
