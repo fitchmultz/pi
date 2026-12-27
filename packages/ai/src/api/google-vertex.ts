@@ -1,4 +1,4 @@
-import { GoogleGenAI, type HttpOptions, ResourceScope } from "@google/genai";
+import { type GoogleGenAI, type GoogleGenAIOptions, type HttpOptions, ResourceScope } from "@google/genai";
 import type {
 	FetchFunction,
 	Model,
@@ -12,6 +12,7 @@ import type { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { providerHeadersToRecord } from "../utils/headers.ts";
 import { type ClientIdentity, getIdentityHeaders } from "../utils/identity.ts";
 import { getProviderEnvValue } from "../utils/provider-env.ts";
+import { GenerateContentClient } from "./google-generate-content-stream.ts";
 import { type GoogleOptions, getGoogleBudget, resolveGoogleSimpleThinking, streamGoogle } from "./google-shared.ts";
 import { buildBaseOptions } from "./simple-options.ts";
 
@@ -74,7 +75,7 @@ function createClient(
 	fetch?: FetchFunction,
 ): GoogleGenAI {
 	const googleAuthOptions = buildGoogleAuthOptions(env);
-	return new GoogleGenAI({
+	return new VertexAdcClient({
 		vertexai: true,
 		project,
 		location,
@@ -84,6 +85,102 @@ function createClient(
 	});
 }
 
+// Only retain the SDK's GoogleAuth owner, never a client's fetch closure, headers, or stream. A fresh
+// transport also respects changes to the SDK's process-wide setDefaultBaseUrls between requests.
+interface AdcSource {
+	project?: string;
+	location?: string;
+	quotaProject?: string;
+	keyFilename?: string;
+	file: string;
+	dev: bigint;
+	ino: bigint;
+	size: bigint;
+	ctimeNs: bigint;
+	mtimeNs: bigint;
+}
+
+let lastAdc: { source: AdcSource; auth: { addAuthHeaders(headers: Headers, url?: string): Promise<void> } } | undefined;
+
+class VertexAdcClient extends GenerateContentClient {
+	constructor(options: GoogleGenAIOptions) {
+		super(options);
+		const { clientOptions } = this.apiClient;
+		const auth = clientOptions.auth;
+		clientOptions.auth = {
+			async addAuthHeaders(headers, url) {
+				const source = await adcSource(options);
+				const current = source && lastAdc && sameAdc(source, lastAdc.source) ? lastAdc.auth : auth;
+				// Resolve once per client, as before, including retries and continuation hops.
+				clientOptions.auth = current;
+				// GoogleAuth, not Pi, owns access-token refresh and authorization for this URL.
+				await current.addAuthHeaders(headers, url);
+				if (source && current === auth) {
+					// GoogleAuth opens the file itself, after our lookup. A rotation during that
+					// interval must not associate the new credential with the old file.
+					const after = await adcSource(options);
+					if (after && sameAdc(source, after)) lastAdc = { source, auth };
+				}
+			},
+		};
+	}
+}
+
+function sameAdc(a: AdcSource, b: AdcSource): boolean {
+	return (
+		a.project === b.project &&
+		a.location === b.location &&
+		a.keyFilename === b.keyFilename &&
+		a.quotaProject === b.quotaProject &&
+		a.file === b.file &&
+		a.dev === b.dev &&
+		a.ino === b.ino &&
+		a.size === b.size &&
+		a.ctimeNs === b.ctimeNs &&
+		a.mtimeNs === b.mtimeNs
+	);
+}
+
+async function adcSource(options: GoogleGenAIOptions): Promise<AdcSource | undefined> {
+	if (typeof process === "undefined") return undefined;
+	const fs = process.getBuiltinModule?.("node:fs/promises");
+	const path = process.getBuiltinModule?.("node:path");
+	if (!fs || !path) return undefined;
+	// Mirror google-auth-library's file precedence. Metadata and external account sources can
+	// change identity independently of a local file, so leave those to normal SDK discovery.
+	const env = process.env;
+	const root = process.platform === "win32" ? env.APPDATA : env.HOME && path.join(env.HOME, ".config");
+	const filename =
+		options.googleAuthOptions?.keyFilename ||
+		env.GOOGLE_APPLICATION_CREDENTIALS ||
+		env.google_application_credentials ||
+		(root && path.join(root, "gcloud", "application_default_credentials.json"));
+	if (!filename) return undefined;
+	try {
+		const file = path.resolve(filename);
+		const stat = await fs.stat(file, { bigint: true });
+		if (!stat.isFile()) return undefined;
+		const { dev, ino, size, ctimeNs, mtimeNs } = stat;
+		const { project, location } = options;
+		const keyFilename = options.googleAuthOptions?.keyFilename;
+		const quotaProject = env.GOOGLE_CLOUD_QUOTA_PROJECT;
+		const source = { project, location, quotaProject, keyFilename, file, dev, ino, size, ctimeNs, mtimeNs };
+		if (lastAdc && sameAdc(source, lastAdc.source)) return source;
+		const config: unknown = JSON.parse(await fs.readFile(file, "utf8"));
+		if (
+			config &&
+			typeof config === "object" &&
+			"type" in config &&
+			(config.type === "authorized_user" || config.type === "service_account")
+		) {
+			return source;
+		}
+	} catch {
+		// Preserve the SDK's errors for missing, unreadable or malformed credentials.
+	}
+	return undefined;
+}
+
 function createClientWithApiKey(
 	model: Model<"google-vertex">,
 	apiKey: string,
@@ -91,7 +188,7 @@ function createClientWithApiKey(
 	identity?: ClientIdentity,
 	fetch?: FetchFunction,
 ): GoogleGenAI {
-	return new GoogleGenAI({
+	return new GenerateContentClient({
 		vertexai: true,
 		apiKey,
 		apiVersion: API_VERSION,

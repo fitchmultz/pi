@@ -3443,6 +3443,7 @@ describe("openai-codex streaming", () => {
 		vi.useFakeTimers();
 		vi.setSystemTime(new Date("2026-05-13T00:00:00Z"));
 		const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
+		const firstResponse = Promise.withResolvers<void>();
 		const token = mockToken();
 		const encoder = new TextEncoder();
 		const sse = buildSSEPayload({ status: "completed" });
@@ -3495,7 +3496,9 @@ describe("openai-codex streaming", () => {
 			apiKey: token,
 			transport: "sse",
 			maxRetries: 1,
+			onResponse: () => firstResponse.resolve(),
 		}).result();
+		await firstResponse.promise;
 		await vi.advanceTimersByTimeAsync(0);
 		expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), expectedDelay);
 
@@ -3543,6 +3546,34 @@ describe("openai-codex streaming", () => {
 		expect(result.stopReason).toBe("error");
 		expect(result.errorMessage).toBe("Server requested 2s retry delay (max: 1s)");
 		expect(fetchMock).toHaveBeenCalledTimes(1);
+	});
+
+	it("stops waiting for queued zstd work on abort without dispatching the request", async () => {
+		const entered = Promise.withResolvers<void>();
+		const controller = new AbortController();
+		const fetch = vi.fn<typeof globalThis.fetch>();
+		let finish!: () => void;
+		vi.spyOn(process.getBuiltinModule("node:zlib"), "zstdCompress").mockImplementation(
+			(_body, _options, callback) => {
+				finish = () => callback(null, Buffer.from("late result"));
+				entered.resolve();
+			},
+		);
+		const result = streamOpenAICodexResponses(buildCodexModel("test"), normalizeContext({ messages: [] }), {
+			apiKey: mockToken(),
+			transport: "sse",
+			signal: controller.signal,
+			fetch,
+		}).result();
+		await entered.promise;
+		controller.abort();
+		try {
+			expect(await result).toMatchObject({ stopReason: "aborted", errorMessage: "Request was aborted" });
+			expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
+			expect(fetch).not.toHaveBeenCalled();
+		} finally {
+			finish();
+		}
 	});
 
 	it.each([
@@ -3691,6 +3722,7 @@ describe("openai-codex streaming", () => {
 		vi.useFakeTimers();
 		vi.setSystemTime(new Date("2026-05-13T00:00:00Z"));
 		const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
+		const firstResponse = Promise.withResolvers<void>();
 		const token = mockToken();
 		const encoder = new TextEncoder();
 		const sse = buildSSEPayload({ status: "completed" });
@@ -3748,7 +3780,9 @@ describe("openai-codex streaming", () => {
 			apiKey: token,
 			transport: "sse",
 			maxRetries: 3,
+			onResponse: () => firstResponse.resolve(),
 		}).result();
+		await firstResponse.promise;
 		await vi.advanceTimersByTimeAsync(0);
 		expect(retryTimeoutDelays()).toEqual([1000]);
 
