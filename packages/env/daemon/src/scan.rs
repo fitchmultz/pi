@@ -189,6 +189,9 @@ impl LineScanner {
             }
             if self.end.is_some() && self.first_line_end.is_some() {
                 self.newlines += count_newlines(rem);
+                if let Some(last) = rfind_newline(rem) {
+                    self.line_start = base + (pos + last) as u64 + 1;
+                }
                 break;
             }
             if let Some(first_line) = self.first_line.as_mut() {
@@ -437,6 +440,35 @@ mod tests {
             assert_eq!(last["selectedBytes"], second);
             assert_eq!(last["firstLineBytes"], second);
             assert_eq!(last["end"], file.len());
+        }
+    }
+
+    #[test]
+    fn updates_line_start_after_bounded_selection_for_trailing_lines() {
+        let with_nl = b"l0\nl1\nl2\nl3\n";
+        let without_nl = b"l0\nl1\nl2\nl3";
+        for chunk in [1, 3, 64, 4096] {
+            let mut s1 = LineScanner::new(0, Some(1));
+            for piece in with_nl.chunks(chunk) {
+                s1.push(piece);
+            }
+            assert_eq!(s1.line_start, with_nl.len() as u64);
+            let out1 = s1.finish();
+            assert_eq!(out1["newlines"], 4);
+            assert_eq!(out1["start"], 0);
+            assert_eq!(out1["end"], 2);
+            assert_eq!(out1["lastLineStart"], 0);
+
+            let mut s2 = LineScanner::new(0, Some(1));
+            for piece in without_nl.chunks(chunk) {
+                s2.push(piece);
+            }
+            assert_eq!(s2.line_start, 9);
+            let out2 = s2.finish();
+            assert_eq!(out2["newlines"], 3);
+            assert_eq!(out2["start"], 0);
+            assert_eq!(out2["end"], 2);
+            assert_eq!(out2["lastLineStart"], 0);
         }
     }
 }
