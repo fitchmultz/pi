@@ -175,7 +175,8 @@ impl IgnoreStack {
         let mut git_depth = 0;
         for (dir, git_dir, is_git_root) in ancestors.into_iter().rev() {
             let git_ignore = load_gitignore_file(dir, &dir.join(".gitignore"));
-            let git_exclude = git_dir.and_then(|gd| load_gitignore_file(dir, &gd.join("info/exclude")));
+            let git_exclude =
+                git_dir.and_then(|gd| load_gitignore_file(dir, &gd.join("info/exclude")));
             if is_git_root {
                 git_depth += 1;
             }
@@ -200,7 +201,11 @@ impl IgnoreStack {
     }
 
     fn push(&mut self, dir: &Path, has_gitignore: bool, has_git: bool, has_jj: bool) {
-        let git_dir = if has_git { resolve_git_commondir(dir) } else { None };
+        let git_dir = if has_git {
+            resolve_git_commondir(dir)
+        } else {
+            None
+        };
         let is_git_root = git_dir.is_some() || has_jj;
         let git_ignore = if has_gitignore {
             load_gitignore_file(dir, &dir.join(".gitignore"))
@@ -255,7 +260,11 @@ impl IgnoreStack {
         match exclude_match {
             Match::Ignore(_) => Match::Ignore(()),
             Match::Whitelist(_) => Match::Whitelist(()),
-            Match::None => match self.global.as_ref().map(|global| global.matched(path, is_dir)) {
+            Match::None => match self
+                .global
+                .as_ref()
+                .map(|global| global.matched(path, is_dir))
+            {
                 Some(Match::Ignore(_)) => Match::Ignore(()),
                 Some(Match::Whitelist(_)) => Match::Whitelist(()),
                 Some(Match::None) | None => Match::None,
@@ -276,8 +285,7 @@ fn is_hidden(name: &OsStr, path: &Path) -> bool {
     if name.as_encoded_bytes().starts_with(b".") {
         return true;
     }
-    fs::symlink_metadata(path)
-        .is_ok_and(|meta| meta.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0)
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0)
 }
 
 pub struct Options {
@@ -412,7 +420,12 @@ impl WalkCtx<'_> {
         let mut stack: Vec<DirFrame> = Vec::new();
         if let Some(opened) = self.open_dir(self.root)? {
             let pushed_ignore = if let Some(ignores) = &mut self.ignores {
-                ignores.push(self.root, opened.has_gitignore, opened.has_git, opened.has_jj);
+                ignores.push(
+                    self.root,
+                    opened.has_gitignore,
+                    opened.has_git,
+                    opened.has_jj,
+                );
                 true
             } else {
                 false
@@ -437,7 +450,13 @@ impl WalkCtx<'_> {
             if (self.aborted)() {
                 return Err(Failure::new("aborted", "aborted"));
             }
-            if name == ".git" || self.options.exclude.iter().any(|excluded| excluded == &name) {
+            if name == ".git"
+                || self
+                    .options
+                    .exclude
+                    .iter()
+                    .any(|excluded| excluded == &name)
+            {
                 continue;
             }
             let kind = if file_type.is_symlink() {
@@ -874,7 +893,8 @@ mod tests {
         let Some(root) = std::env::var_os("PI_ENV_TEST_GLOBAL_IGNORE_ROOT") else {
             return;
         };
-        let ignore_file = PathBuf::from(std::env::var_os("PI_ENV_TEST_GLOBAL_IGNORE_FILE").unwrap());
+        let ignore_file =
+            PathBuf::from(std::env::var_os("PI_ENV_TEST_GLOBAL_IGNORE_FILE").unwrap());
         let root_str = PathBuf::from(root).to_string_lossy().into_owned();
         let entries_of = || {
             let listing = list(&root_str, &options(), &|| false).unwrap();

@@ -1392,14 +1392,13 @@ mod tests {
 
     #[test]
     fn reuses_parent_child_index_and_marks_on_deep_scope() {
-        let tree = Tree::new(&[
-            "a/b/c/target.ts",
-            "a/b/other.ts",
-            "x/y/z.ts",
-        ]);
+        let tree = Tree::new(&["a/b/c/target.ts", "a/b/other.ts", "x/y/z.ts"]);
         let search = tree.open(json!({}));
         assert_eq!(paths(&search, "a/b/c/", 10), ["a/b/c/target.ts"]);
-        assert_eq!(marked(&search, "a/b/c/tgt", 1), ["[a][/][b][/][c][/][t]ar[g]et.[t]s"]);
+        assert_eq!(
+            marked(&search, "a/b/c/tgt", 1),
+            ["[a][/][b][/][c][/][t]ar[g]et.[t]s"]
+        );
         assert_eq!(paths(&search, "a/b/c/target", 5), ["a/b/c/target.ts"]);
         assert_eq!(paths(&search, "a/b/", 10), ["a/b/c/", "a/b/other.ts"]);
     }
