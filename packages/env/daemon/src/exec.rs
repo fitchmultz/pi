@@ -20,6 +20,9 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 const EXIT_STDIO_GRACE: Duration = Duration::from_millis(100);
+/// How long output may still drain after a timeout, abort or kill once the process exited. A hard wall-clock
+/// cutoff, unlike `EXIT_STDIO_GRACE`: a descendant outside the command's session can keep writing without pause.
+const INTERRUPTED_STDIO_DRAIN: Duration = Duration::from_millis(100);
 /// How often a delivery waiting for the link to drain looks again.
 const UNSENT_POLL: Duration = Duration::from_millis(20);
 
@@ -126,6 +129,7 @@ impl Control {
     }
 }
 
+#[derive(Debug)]
 pub struct ExecRequest {
     pub command: Option<String>,
     pub argv: Option<Vec<String>>,
@@ -157,16 +161,17 @@ impl ExecRequest {
             env: json["env"].as_object().cloned().unwrap_or_default(),
             inherit_env: json["inheritEnv"].as_bool().unwrap_or(true),
             shell_path: json["shellPath"].as_str().map(str::to_string),
-            timeout: json["timeoutMs"]
-                .as_f64()
-                .map(|ms| Duration::from_secs_f64(ms / 1000.0)),
+            timeout: match &json["timeoutMs"] {
+                Value::Null => None,
+                value => Some(crate::window::non_negative_ms(value, "timeoutMs")?),
+            },
             spill: json["spill"].as_object().and_then(|spill| {
                 Some((
                     spill.get("afterBytes")?.as_u64()?,
                     spill.get("afterLines")?.as_u64()?,
                 ))
             }),
-            window: Window::from_json(&json["window"]),
+            window: Window::from_json(&json["window"])?,
         })
     }
 }
@@ -433,7 +438,9 @@ pub fn run(
         }
     }
     let registered = register(groups, group);
-    let deadline = request.timeout.map(|timeout| started + timeout);
+    let deadline = request
+        .timeout
+        .and_then(|timeout| started.checked_add(timeout));
     let stop = Arc::new(AtomicBool::new(false));
     // Without a window, output is not coalesced; reading then waits for the link.
     let gate = if request.window.is_none() {
@@ -501,6 +508,7 @@ pub fn run(
     // When the process exited, if before a timeout or abort: then only what it left running held the pipes.
     let mut exited_before_interruption: Option<Duration> = None;
     let mut idle_until: Option<Instant> = None;
+    let mut drain_cutoff: Option<Instant> = None;
     let mut timed_out = false;
     let mut aborted = false;
     let mut killed = false;
@@ -523,7 +531,15 @@ pub fn run(
             timed_out = true;
             kill(&mut killed, &exited);
         }
-        if exited.is_some() && ended[0] && ended[1] {
+        // A kill reaches the command's session, not a descendant that left it (`setsid`). Once the process exited,
+        // bound the post-interruption drain by a fixed wall-clock cutoff, independent of its output resetting the
+        // idle grace.
+        if drain_cutoff.is_none() && (timed_out || aborted || killed) && exited.is_some() {
+            drain_cutoff = Some(now + INTERRUPTED_STDIO_DRAIN);
+        }
+        if exited.is_some()
+            && (ended[0] && ended[1] || drain_cutoff.is_some_and(|cutoff| now >= cutoff))
+        {
             break;
         }
         if idle_until.is_some_and(|idle| now >= idle) {
@@ -551,6 +567,9 @@ pub fn run(
         }
         if let Some(idle) = idle_until {
             wait = wait.min(idle.saturating_duration_since(now));
+        }
+        if let Some(cutoff) = drain_cutoff {
+            wait = wait.min(cutoff.saturating_duration_since(now));
         }
         if let Some(pending) = pending.as_ref().filter(|pending| !pending.is_empty()) {
             wait = wait.min(if unsent.load(Ordering::SeqCst) > 0 {
@@ -717,19 +736,280 @@ mod tests {
     }
 
     #[cfg(unix)]
+    const LEADER_PID_ENV: &str = "PI_ENV_TEST_LEADER_PID";
+    #[cfg(unix)]
+    const READY_FILE_ENV: &str = "PI_ENV_TEST_READY_FILE";
+    #[cfg(unix)]
+    const DETACHED_READY_ENV: &str = "PI_ENV_TEST_DETACHED_READY";
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "started by the_leader_stays_unreaped_while_a_descendant_holds_stdio"]
+    fn leader_watcher() {
+        let Ok(leader) = std::env::var(LEADER_PID_ENV) else {
+            return;
+        };
+        let leader: i32 = leader.parse().unwrap();
+        let ready = std::env::var(READY_FILE_ENV).unwrap();
+        let alive_path = Path::new(&ready).with_file_name("alive.fifo");
+        let stop_path = Path::new(&ready).with_file_name("stop");
+        // Hold `alive.fifo` open for writing; the kernel closes it on process death even if zombied.
+        let mut alive = OpenOptions::new().write(true).open(&alive_path).unwrap();
+        let _ = alive.write_all(b"a");
+        let mut stdout = std::io::stdout();
+        let _ = stdout.write_all(b"tick\n");
+        let _ = stdout.flush();
+        if let Ok(mut fifo) = OpenOptions::new().write(true).open(&ready) {
+            let _ = fifo.write_all(b"1\n");
+        }
+        // Stay alive until pgroup teardown (or `stop`), even after recording `reaped`, so `alive.fifo` EOF
+        // unambiguously proves process-group kill rather than self-exit on leader reap.
+        let mut reported_reaped = false;
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while Instant::now() < deadline && !stop_path.exists() {
+            // SAFETY: signal 0 only checks that the leader (including a zombie) still exists.
+            if !reported_reaped && unsafe { libc::kill(leader, 0) } != 0 {
+                let _ = stdout.write_all(b"reaped\n");
+                let _ = stdout.flush();
+                reported_reaped = true;
+            }
+            let _ = stdout.write_all(b"tick\n");
+            let _ = stdout.flush();
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[cfg(unix)]
     #[test]
     fn the_leader_stays_unreaped_while_a_descendant_holds_stdio() {
+        use std::io::Read;
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::OpenOptionsExt;
+
+        struct Cleanup {
+            folder: String,
+            alive: Option<File>,
+        }
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                // Signal exit via a file rather than killing a recorded PID (avoids PID-reuse risk).
+                let _ = std::fs::write(Path::new(&self.folder).join("stop"), b"1");
+                if let Some(mut alive) = self.alive.take() {
+                    let deadline = Instant::now() + Duration::from_secs(1);
+                    let mut buf = [0u8; 16];
+                    while Instant::now() < deadline {
+                        match alive.read(&mut buf) {
+                            Ok(0) => break,
+                            Ok(_) => {}
+                            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                                thread::sleep(Duration::from_millis(10));
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                }
+                let _ = std::fs::remove_dir_all(&self.folder);
+            }
+        }
+
         // A live parent (including a zombie) still owns its pid. Once reaped, the
-        // background shell is reparented and the pid is no longer safe to signal.
-        let script = r#"leader=$$; (while kill -0 "$leader" 2>/dev/null; do echo tick; sleep 0.02; done; echo reaped) & exit 3"#;
+        // background helper is reparented and the pid is no longer safe to signal.
+        // Use this binary instead of forking `/bin/sleep` in a loop and synchronize
+        // through a blocking FIFO before `exit 3` (zero CPU spin, no fork churn).
+        let prefix = Path::new(&sys::tmpdir()).join("pi-env-leader-");
+        let folder = sys::mkdtemp(&prefix.to_string_lossy()).unwrap();
+        let ready = Path::new(&folder)
+            .join("ready.fifo")
+            .to_string_lossy()
+            .into_owned();
+        let alive_path = Path::new(&folder)
+            .join("alive.fifo")
+            .to_string_lossy()
+            .into_owned();
+        for path in [&ready, &alive_path] {
+            let fifo = std::ffi::CString::new(path.as_str()).unwrap();
+            // SAFETY: `fifo` is a valid NUL-terminated path in our temp directory.
+            assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        }
+        let alive_reader = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&alive_path)
+            .unwrap();
+        let mut cleanup = Cleanup {
+            folder,
+            alive: Some(alive_reader),
+        };
+        let helper = std::env::current_exe()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let script = r#"PI_ENV_TEST_LEADER_PID="$$" PI_ENV_TEST_READY_FILE="$2" "$1" --ignored --exact exec::tests::leader_watcher & read _ < "$2"; exit 3"#;
+        let started = Instant::now();
         let (result, stdout) = exec(
-            &["sh", "-c", script],
-            &sys::tmpdir(),
-            Some(Duration::from_secs(1)),
+            &["sh", "-c", script, "sh", &helper, &ready],
+            &cleanup.folder,
+            Some(Duration::from_millis(1500)),
             &Control::default(),
         );
-        assert!(!stdout.contains("reaped"));
-        assert_eq!(result.unwrap_err().code, "timeout");
+        assert!(stdout.contains("tick"), "watcher never ran: {stdout:?}");
+        assert!(
+            !stdout.contains("reaped"),
+            "leader was reaped early: {stdout:?}"
+        );
+        let failure = result.unwrap_err().to_json();
+        assert_eq!(failure["code"], "timeout");
+        assert_eq!(failure["exitCode"], 3, "leader did not exit before timeout");
+        // Verify timeout teardown closed the watcher's write end of `alive.fifo` (EOF even if zombied).
+        let alive = cleanup.alive.as_mut().unwrap();
+        let fd = alive.as_raw_fd();
+        let mut saw_alive_byte = false;
+        let mut saw_eof = false;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            let mut buf = [0u8; 16];
+            match alive.read(&mut buf) {
+                Ok(0) if saw_alive_byte => {
+                    saw_eof = true;
+                    break;
+                }
+                Ok(0) => {}
+                Ok(_) => saw_alive_byte = true,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    let wait_ms = deadline
+                        .saturating_duration_since(Instant::now())
+                        .as_millis()
+                        .min(50) as i32;
+                    let mut pfd = libc::pollfd {
+                        fd,
+                        events: libc::POLLIN | libc::POLLHUP,
+                        revents: 0,
+                    };
+                    // SAFETY: one valid pollfd for our open FIFO reader descriptor.
+                    let _ = unsafe { libc::poll(&mut pfd, 1, wait_ms) };
+                }
+                Err(error) => panic!("reading alive.fifo failed: {error}"),
+            }
+        }
+        assert!(saw_alive_byte, "watcher never opened alive.fifo");
+        assert!(saw_eof, "timeout teardown left watcher holding alive.fifo");
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "exec timeout and watcher FIFO EOF took {:?} (expected well before 60s watcher lifetime)",
+            started.elapsed()
+        );
+        cleanup.alive.take();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "started by a_timeout_bounds_the_drain_from_a_detached_writer"]
+    fn detached_writer() {
+        let Ok(ready) = std::env::var(DETACHED_READY_ENV) else {
+            return;
+        };
+        // Leave the command's session, as a daemonized descendant does; stdout stays the command's pipe.
+        // SAFETY: `setsid` takes no arguments and only affects this process.
+        assert!(unsafe { libc::setsid() } >= 0, "setsid failed");
+        let mut ready = OpenOptions::new().write(true).open(ready).unwrap();
+        let _ = ready.write_all(b"1\n");
+        drop(ready);
+        let mut stdout = std::io::stdout();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if stdout.write_all(b"tick\n").is_err() || stdout.flush().is_err() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_timeout_bounds_the_drain_from_a_detached_writer() {
+        let prefix = Path::new(&sys::tmpdir()).join("pi-env-detached-");
+        let folder = sys::mkdtemp(&prefix.to_string_lossy()).unwrap();
+        let ready = Path::new(&folder)
+            .join("ready.fifo")
+            .to_string_lossy()
+            .into_owned();
+        let fifo = std::ffi::CString::new(ready.as_str()).unwrap();
+        // SAFETY: `fifo` is a valid NUL-terminated path in our temp directory.
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        let helper = std::env::current_exe()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let script = r#"PI_ENV_TEST_DETACHED_READY="$2" "$1" --ignored --exact exec::tests::detached_writer & read _ < "$2"; sleep 5"#;
+        let started = Instant::now();
+        let (result, stdout) = exec(
+            &["sh", "-c", script, "sh", &helper, &ready],
+            &folder,
+            Some(Duration::from_millis(1500)),
+            &Control::default(),
+        );
+        let elapsed = started.elapsed();
+        let _ = std::fs::remove_dir_all(&folder);
+        assert!(
+            stdout.contains("tick"),
+            "detached writer never wrote: {stdout:?}"
+        );
+        let failure = result.unwrap_err().to_json();
+        assert_eq!(failure["code"], "timeout");
+        assert!(
+            elapsed < Duration::from_millis(3500),
+            "timeout waited {elapsed:?} for a detached writer that writes for 5 s"
+        );
+    }
+
+    #[test]
+    fn exec_request_rejects_invalid_timeout_and_window_interval() {
+        // 1e22 ms is past Unix's Instant range (i64 seconds), not Windows' (u64 seconds).
+        let huge: &[f64] = if cfg!(unix) { &[1e30, 1e22] } else { &[1e30] };
+        let mut bad_values = vec![json!(-1), json!("5")];
+        for &value in huge {
+            bad_values.push(json!(value));
+        }
+        for bad in bad_values {
+            let request = json!({
+                "command": "echo hi",
+                "cwd": sys::tmpdir(),
+                "timeoutMs": bad
+            });
+            assert_eq!(
+                ExecRequest::from_json(&request).unwrap_err().code,
+                "EINVAL",
+                "{bad}"
+            );
+            let request = json!({
+                "command": "echo hi",
+                "cwd": sys::tmpdir(),
+                "window": {
+                    "maxBytes": 1000,
+                    "maxLines": 20,
+                    "minIntervalMs": bad,
+                    "bytesPerSecond": 1000
+                }
+            });
+            assert_eq!(
+                ExecRequest::from_json(&request).unwrap_err().code,
+                "EINVAL",
+                "{bad}"
+            );
+        }
+        let ok = ExecRequest::from_json(&json!({
+            "command": "echo hi",
+            "cwd": sys::tmpdir(),
+            "timeoutMs": 0
+        }))
+        .unwrap();
+        assert_eq!(ok.timeout, Some(Duration::ZERO));
+        let omitted = ExecRequest::from_json(&json!({
+            "command": "echo hi",
+            "cwd": sys::tmpdir()
+        }))
+        .unwrap();
+        assert_eq!(omitted.timeout, None);
     }
 
     // pi #11613: a timeout after the process exited, while what it left running kept writing, keeps its exit code.
