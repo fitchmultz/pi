@@ -20,7 +20,6 @@ import type {
 	TranscriptContext,
 } from "../types.ts";
 import { raceWithAbortSignal } from "../utils/abort.ts";
-import { combineAbortSignals } from "../utils/abort-signals.ts";
 import {
 	appendAssistantMessageDiagnostic,
 	createAssistantMessageDiagnostic,
@@ -500,32 +499,41 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 					throw new Error("Request was aborted");
 				}
 
-				const headerTimeoutSignal =
-					httpTimeoutMs !== undefined && httpTimeoutMs > 0 ? AbortSignal.timeout(httpTimeoutMs) : undefined;
-				const combinedSignal = combineAbortSignals([options?.signal, headerTimeoutSignal]);
+				const deadline = httpTimeoutMs !== undefined && httpTimeoutMs > 0 ? new AbortController() : undefined;
+				const timer = deadline && setTimeout(() => deadline.abort(), httpTimeoutMs);
+				const signal =
+					deadline && options?.signal
+						? AbortSignal.any([options.signal, deadline.signal])
+						: (deadline?.signal ?? options?.signal);
 				let response: Response;
 				try {
 					response = await (options?.fetch ?? globalThis.fetch)(sseUrl, {
 						method: "POST",
 						...sseRequest,
-						signal: combinedSignal.signal,
+						signal,
 					});
+					// A fetch adapter can resolve with headers even as the caller or deadline aborts.
+					if (signal?.aborted) {
+						void response.body?.cancel().catch(() => {});
+						signal.throwIfAborted();
+					}
 				} catch (error) {
 					if (
 						options?.signal?.aborted ||
-						(!headerTimeoutSignal?.aborted && error instanceof Error && error.name === "AbortError")
+						(!deadline?.signal.aborted && error instanceof Error && error.name === "AbortError")
 					) {
 						throw new Error("Request was aborted");
 					}
 					if (attempt >= maxRetries) {
-						if (headerTimeoutSignal?.aborted)
+						if (deadline?.signal.aborted)
 							throw new Error(`Codex SSE response headers timed out after ${httpTimeoutMs}ms`);
 						throw error;
 					}
 					await sleep(BASE_DELAY_MS * 2 ** attempt++, stream, options?.signal);
 					continue;
 				} finally {
-					combinedSignal.cleanup();
+					// Only the caller can cancel after headers, including while consuming HTTP error bodies.
+					clearTimeout(timer);
 				}
 
 				stream.recordResponse();

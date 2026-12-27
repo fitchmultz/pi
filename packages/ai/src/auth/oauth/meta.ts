@@ -15,6 +15,7 @@
 
 import type { OAuthAuth, OAuthCredential, ProviderAuthInteraction } from "../types.ts";
 import { pollOAuthDeviceCodeFlow } from "./device-code.ts";
+import { readJsonResponse } from "./response-json.ts";
 import { trustedHttpUrl } from "./trusted-url.ts";
 
 // Muse Code CLI client id.
@@ -38,23 +39,6 @@ function requestSignal(signal: AbortSignal): AbortSignal {
 	return AbortSignal.any([AbortSignal.timeout(REQUEST_TIMEOUT_MS), signal]);
 }
 
-async function readJson(response: Response): Promise<Record<string, unknown> | null> {
-	try {
-		const json = await response.json();
-		return json && typeof json === "object" ? (json as Record<string, unknown>) : null;
-	} catch {
-		return null;
-	}
-}
-
-function errorDetail(json: Record<string, unknown> | null): string {
-	for (const key of ["error_description", "detail", "message", "error"]) {
-		const value = json?.[key];
-		if (typeof value === "string" && value.trim()) return `: ${value.trim()}`;
-	}
-	return "";
-}
-
 function positiveNumber(value: unknown): number | undefined {
 	return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
 }
@@ -69,15 +53,17 @@ async function startDeviceAuthorization(signal: AbortSignal): Promise<DeviceAuth
 		body: new URLSearchParams({ client_id: CLIENT_ID }).toString(),
 		signal: requestSignal(signal),
 	});
-	const json = await readJson(response);
+	const json = await readJsonResponse(response, signal);
 	if (!response.ok) {
-		throw new Error(`Meta device authorization failed with status ${response.status}${errorDetail(json)}`);
+		throw new Error(`Meta device authorization failed with status ${response.status}`);
 	}
 	const deviceCode = json?.device_code;
 	const userCode = json?.user_code;
 	const verificationUri = trustedHttpUrl(json?.verification_uri_complete) ?? trustedHttpUrl(json?.verification_uri);
 	if (typeof deviceCode !== "string" || !deviceCode || typeof userCode !== "string" || !userCode || !verificationUri) {
-		throw new Error(`Invalid Meta device authorization response: ${JSON.stringify(json)}`);
+		throw new Error(
+			"Invalid Meta device authorization response: expected device_code, user_code and a verification URI",
+		);
 	}
 	return {
 		deviceCode,
@@ -108,7 +94,7 @@ async function pollForIdentityToken(device: DeviceAuthorization, signal: AbortSi
 				}).toString(),
 				signal: requestSignal(signal),
 			});
-			const json = await readJson(response);
+			const json = await readJsonResponse(response, signal);
 			if (response.ok && typeof json?.access_token === "string" && json.access_token) {
 				return { status: "complete", value: json.access_token };
 			}
@@ -124,7 +110,7 @@ async function pollForIdentityToken(device: DeviceAuthorization, signal: AbortSi
 				default:
 					return {
 						status: "failed",
-						message: `Meta device token request failed with status ${response.status}${errorDetail(json)}`,
+						message: `Meta device token request failed with status ${response.status}`,
 					};
 			}
 		},
@@ -144,16 +130,16 @@ async function mintApiKey(identityToken: string, signal: AbortSignal): Promise<O
 		body: "{}",
 		signal: requestSignal(signal),
 	});
-	const json = await readJson(response);
 	if (response.status === 401 || response.status === 403) {
+		await response.body?.cancel().catch(() => {});
 		// Identity token is not renewable (see file header); only a fresh device flow helps.
-		throw new Error(
-			`Meta session expired (status ${response.status}). Run \`/login meta\` to sign in again.${errorDetail(json)}`,
-		);
+		throw new Error(`Meta session expired (status ${response.status}). Run \`/login meta\` to sign in again.`);
 	}
 	if (!response.ok) {
-		throw new Error(`Meta API key mint failed with status ${response.status}${errorDetail(json)}`);
+		await response.body?.cancel().catch(() => {});
+		throw new Error(`Meta API key mint failed with status ${response.status}`);
 	}
+	const json = await readJsonResponse(response);
 	const apiKey = json?.api_key;
 	if (typeof apiKey !== "string" || !apiKey) {
 		const actionUrl = trustedHttpUrl(json?.action_url);

@@ -763,6 +763,98 @@ describe("openai-codex streaming", () => {
 		expect(result.errorMessage).toBe("Codex SSE response headers timed out after 10ms");
 	});
 
+	it.each([200, 500])("classifies late HTTP %i headers as a timeout before reading the body", async (status) => {
+		const cancel = vi.fn();
+		const result = await streamOpenAICodexResponses(
+			buildCodexModel("gpt-5.1-codex"),
+			normalizeContext({ messages: [] }),
+			{
+				apiKey: mockToken(),
+				transport: "sse",
+				timeoutMs: 10,
+				maxRetries: 0,
+				fetch: async (_, init) => {
+					const signal = init!.signal!;
+					const response = new Response(
+						new ReadableStream(
+							{
+								cancel,
+								pull(controller) {
+									controller.error(signal.reason);
+								},
+							},
+							{ highWaterMark: 0 },
+						),
+						{ status },
+					);
+					// The fetch adapter resolves as the deadline fires, before its consumer can clear the timer.
+					await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+					return response;
+				},
+			},
+		).result();
+		expect(result).toMatchObject({
+			stopReason: "error",
+			errorMessage: "Codex SSE response headers timed out after 10ms",
+		});
+		expect(cancel).toHaveBeenCalledOnce();
+	});
+
+	it("keeps caller cancellation connected while reading an HTTP error body", async () => {
+		const controller = new AbortController();
+		const reading = Promise.withResolvers<AbortSignal>();
+		const body = Promise.withResolvers<string>();
+		const result = streamOpenAICodexResponses(buildCodexModel("gpt-5.1-codex"), normalizeContext({ messages: [] }), {
+			apiKey: mockToken(),
+			transport: "sse",
+			timeoutMs: 60000,
+			signal: controller.signal,
+			fetch: async (_, init) => {
+				const response = new Response(null, { status: 400 });
+				response.text = () => {
+					const signal = init!.signal!;
+					signal.addEventListener("abort", () => body.reject(signal.reason), { once: true });
+					reading.resolve(signal);
+					return body.promise;
+				};
+				return response;
+			},
+		}).result();
+		const signal = await reading.promise;
+		controller.abort();
+		body.resolve("late error");
+		expect(signal.aborted).toBe(true);
+		expect((await result).stopReason).toBe("aborted");
+		expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
+	});
+
+	it("does not apply the header deadline to a slow retryable error body", async () => {
+		let attempts = 0;
+		const result = await streamOpenAICodexResponses(
+			buildCodexModel("gpt-5.1-codex"),
+			normalizeContext({ messages: [] }),
+			{
+				apiKey: mockToken(),
+				transport: "sse",
+				timeoutMs: 10,
+				maxRetries: 1,
+				signal: new AbortController().signal,
+				fetch: async (_, init) => {
+					if (attempts++) return new Response(buildSSEPayload({ status: "completed" }));
+					const response = new Response(null, { status: 500, headers: { "retry-after": "0" } });
+					response.text = async () => {
+						await new Promise((resolve) => setTimeout(resolve, 30));
+						init?.signal?.throwIfAborted();
+						return "please retry";
+					};
+					return response;
+				},
+			},
+		).result();
+		expect(result.stopReason).toBe("stop");
+		expect(attempts).toBe(2);
+	});
+
 	it("aborts SSE body reads after response headers arrive", async () => {
 		const token = mockToken();
 		const encoder = new TextEncoder();
