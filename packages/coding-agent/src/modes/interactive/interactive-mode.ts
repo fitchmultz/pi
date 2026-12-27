@@ -4289,7 +4289,8 @@ export class InteractiveMode {
 			await this.init();
 		}
 
-		this.footer.invalidate();
+		// Stream deltas change the transcript. Footer usage comes from committed session entries.
+		if (event.type !== "message_update") this.footer.invalidate();
 		this.programStatus.handleEvent(event);
 		// The session file, and with it the resume command, appears when the first prompt is written, which
 		// happens after its message_end reaches listeners. The reply's message_start or the run's end sees it.

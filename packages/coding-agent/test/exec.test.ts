@@ -1,6 +1,10 @@
 import { constants as bufferConstants } from "node:buffer";
-import { describe, expect, it } from "vitest";
+import type { ChildProcess } from "node:child_process";
+import { channel } from "node:diagnostics_channel";
+import { once } from "node:events";
+import { describe, expect, it, vi } from "vitest";
 import { execCommand } from "../src/core/exec.ts";
+import { killTrackedDetachedChildren } from "../src/utils/shell.ts";
 
 describe("execCommand", () => {
 	// Regression test for https://github.com/earendil-works/pi/issues/11085
@@ -115,6 +119,49 @@ describe("execCommand", () => {
 	// Regression tests for https://github.com/earendil-works/pi/issues/12088
 	describe.skipIf(process.platform === "win32")("signal-terminated commands", () => {
 		const idle = ["-e", "setInterval(() => {}, 1000)"];
+
+		it("stops an extension command when Pi cleans up detached children", async () => {
+			const command = execCommand(process.execPath, ["-e", "setTimeout(() => {}, 500)"], process.cwd());
+			killTrackedDetachedChildren();
+			await expect(command).resolves.toMatchObject({ code: 137 });
+		});
+
+		it("never signals a reaped shell during its inherited-pipe grace period", async () => {
+			const controller = new AbortController();
+			const children = channel("child_process");
+			let child: ChildProcess | undefined;
+			const observe = (event: unknown) => {
+				child = (event as { process: ChildProcess }).process;
+			};
+			children.subscribe(observe);
+			const command = execCommand("sh", ["-c", "sleep 0.2 &"], process.cwd(), { signal: controller.signal });
+			children.unsubscribe(observe);
+			if (!child?.pid) throw new Error("Missing shell");
+			await once(child, "exit");
+			// Intercept any attempted signal: that process group could already have a new owner.
+			const kill = vi.spyOn(process, "kill").mockReturnValue(true);
+			try {
+				controller.abort();
+				killTrackedDetachedChildren();
+				await expect(command).resolves.toMatchObject({ killed: true });
+				expect(kill.mock.calls.filter(([pid]) => Math.abs(pid) === child?.pid)).toEqual([]);
+			} finally {
+				kill.mockRestore();
+			}
+		});
+
+		it.each(["timeout", "abort"])("stops a writing grandchild on %s", async (mode) => {
+			const script = `trap '' TERM; i=0; while [ "$i" -lt 100 ]; do echo writing; i=$((i+1)); sleep 0.01; done; echo survived`;
+			const result = await execCommand(
+				"sh",
+				["-c", 'sh -c "$1"; echo parent', "sh", script],
+				process.cwd(),
+				mode === "timeout" ? { timeout: 250 } : { signal: AbortSignal.timeout(250) },
+			);
+			expect(result.killed).toBe(true);
+			expect(result.stdout).toContain("writing");
+			expect(result.stdout).not.toContain("survived");
+		});
 
 		it("reports 128 + SIGTERM for a timeout", async () => {
 			const result = await execCommand(process.execPath, idle, process.cwd(), { timeout: 100 });

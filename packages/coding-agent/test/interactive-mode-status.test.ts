@@ -216,6 +216,19 @@ describe("InteractiveMode pending user bash output", () => {
 		initTheme("dark");
 	});
 
+	test("keeps the footer cached during streaming and refreshes it when usage is recorded", async () => {
+		const mode = createContext([]);
+		for (const text of ["one", "two"]) {
+			await mode.handleEvent({
+				type: "message_update",
+				message: { role: "assistant", content: [{ type: "text", text }] },
+			});
+		}
+		expect(mode.footer.invalidate).not.toHaveBeenCalled();
+		await mode.handleEvent({ type: "entry_appended", entry: { type: "usage", kind: "tool" } });
+		expect(mode.footer.invalidate).toHaveBeenCalledOnce();
+	});
+
 	test("ctrl+o expands user bash output in the pending area", () => {
 		const component = createPendingBashComponent();
 		const fakeThis = createContext([component]);

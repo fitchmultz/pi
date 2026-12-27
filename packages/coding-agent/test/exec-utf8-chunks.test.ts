@@ -4,10 +4,21 @@ import { PassThrough } from "node:stream";
 import { setImmediate } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
 import { execCommand } from "../src/core/exec.ts";
+import type * as ShellModule from "../src/utils/shell.ts";
+import { killProcessTree } from "../src/utils/shell.ts";
 
 vi.mock("node:child_process", async (importOriginal) => ({
 	...(await importOriginal<typeof ChildProcessModule>()),
 	spawn: vi.fn(),
+}));
+
+// The fixture never starts a process, so stub all process tracking and signalling.
+vi.mock("../src/utils/shell.ts", async (importOriginal) => ({
+	...(await importOriginal<typeof ShellModule>()),
+	killProcessTree: vi.fn(),
+	killProcessGroupAfterExit: vi.fn(),
+	trackDetachedChildPid: vi.fn(),
+	untrackDetachedChildPid: vi.fn(),
 }));
 
 // #11360: real streams control chunk boundaries without relying on OS pipe timing.
@@ -16,17 +27,18 @@ it.each(["stdout", "stderr"] as const)(
 	"discards pending %s UTF-8 bytes when either stream exceeds the cap",
 	async (stream) => {
 		const child = new ChildProcess();
+		// Synthetic PID takes the kill path; the shell signalling helpers are mocked above.
+		Object.defineProperty(child, "pid", { value: 424242 });
 		const stdout = new PassThrough();
 		const stderr = new PassThrough();
 		child.stdout = stdout;
 		child.stderr = stderr;
 		vi.mocked(spawn).mockReturnValueOnce(child);
-		vi.spyOn(child, "kill").mockImplementation(() => {
+		vi.mocked(killProcessTree).mockImplementation(() => {
 			queueMicrotask(() => {
 				child.emit("exit", null, "SIGTERM");
 				child.emit("close", null, "SIGTERM");
 			});
-			return true;
 		});
 
 		const resultPromise = execCommand("test-command", [], process.cwd(), { maxBuffer: 3 });
