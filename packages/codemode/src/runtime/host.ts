@@ -197,6 +197,7 @@ function workerLauncher(options: CodemodeSandboxOptions): VmLauncher {
 			throw new Error(`Failed to load QuickJS: ${errorMessage(error)}`);
 		}
 		const workerUrl = resolveWorkerUrl(options.workerUrl);
+		const startData = options.workerUrl === undefined ? compactWorkerStartData(data) : data;
 		const releaseWorker = options.acquireWorker?.();
 		let worker: Worker;
 		let interrupt: SharedArrayBuffer;
@@ -216,7 +217,7 @@ function workerLauncher(options: CodemodeSandboxOptions): VmLauncher {
 				({ worker, interrupt } = claimed);
 			} else {
 				interrupt = new SharedArrayBuffer(4);
-				const workerData: WorkerData = { ...compactWorkerStartData(data), wasm: module, interrupt };
+				const workerData: WorkerData = { ...startData, wasm: module, interrupt };
 				worker = new Worker(workerUrl, { workerData });
 			}
 		} catch (error) {
@@ -272,7 +273,7 @@ function workerLauncher(options: CodemodeSandboxOptions): VmLauncher {
 			if (claimed) {
 				worker.postMessage({
 					type: "start",
-					data: compactWorkerStartData(data),
+					data: startData,
 					interrupt,
 				} satisfies StandbyStartMessage);
 			}

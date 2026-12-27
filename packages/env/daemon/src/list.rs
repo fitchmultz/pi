@@ -67,7 +67,12 @@ fn ignore_cache() -> &'static Mutex<IgnoreCache> {
 fn load_global_gitignore(root: &Path) -> Option<Arc<Gitignore>> {
     // Use the `ignore` crate's exact resolver so the cache key and loaded matcher never diverge.
     let path = gitconfig_excludes_path()?;
-    load_gitignore_file(root, &path)
+    let resolved = if path.is_absolute() {
+        path
+    } else {
+        root.join(path)
+    };
+    load_gitignore_file(root, &resolved)
 }
 
 fn has_io_error(err: &ignore::Error) -> bool {
