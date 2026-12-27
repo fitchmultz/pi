@@ -66,13 +66,9 @@ fn ignore_cache() -> &'static Mutex<IgnoreCache> {
 
 fn load_global_gitignore(root: &Path) -> Option<Arc<Gitignore>> {
     // Use the `ignore` crate's exact resolver so the cache key and loaded matcher never diverge.
+    // Match `GitignoreBuilder::build_global()` by resolving relative paths against process cwd.
     let path = gitconfig_excludes_path()?;
-    let resolved = if path.is_absolute() {
-        path
-    } else {
-        root.join(path)
-    };
-    load_gitignore_file(root, &resolved)
+    load_gitignore_file(root, &path)
 }
 
 fn has_io_error(err: &ignore::Error) -> bool {
@@ -362,6 +358,7 @@ struct WalkCtx<'a> {
 
 struct DirFrame {
     dir: PathBuf,
+    ignore_dir: PathBuf,
     entries: std::vec::IntoIter<(OsString, fs::FileType)>,
     pushed_ignore: bool,
 }
@@ -415,14 +412,19 @@ impl WalkCtx<'_> {
     fn walk(&mut self) -> Result<(), Failure> {
         let mut stack: Vec<DirFrame> = Vec::new();
         if let Some(opened) = self.open_dir(self.root)? {
+            let ignore_root = self
+                .ignores
+                .as_ref()
+                .map_or_else(|| self.root.to_path_buf(), |ignores| ignores.root.clone());
             let pushed_ignore = if let Some(ignores) = &mut self.ignores {
-                ignores.push(self.root, opened.has_gitignore, opened.has_git, opened.has_jj);
+                ignores.push(&ignore_root, opened.has_gitignore, opened.has_git, opened.has_jj);
                 true
             } else {
                 false
             };
             stack.push(DirFrame {
                 dir: self.root.to_path_buf(),
+                ignore_dir: ignore_root,
                 entries: opened.entries.into_iter(),
                 pushed_ignore,
             });
@@ -454,12 +456,13 @@ impl WalkCtx<'_> {
                 continue;
             };
             let full = frame.dir.join(&name);
+            let ignore_full = self.ignores.as_ref().map(|_| frame.ignore_dir.join(&name));
             let is_dir = kind == b'd';
             // Match ignore/whitelist rules before the hidden check so whitelisted dotfiles stay visible.
-            let ignore_match = self
-                .ignores
-                .as_ref()
-                .map_or(Match::None, |ignores| ignores.matched(&full, is_dir));
+            let ignore_match = match (&self.ignores, &ignore_full) {
+                (Some(ignores), Some(path)) => ignores.matched(path, is_dir),
+                _ => Match::None,
+            };
             match ignore_match {
                 Match::Ignore(_) => continue,
                 Match::Whitelist(_) => {}
@@ -485,14 +488,16 @@ impl WalkCtx<'_> {
             self.listing.payload.push(0);
             self.listing.count += 1;
             if is_dir && let Some(opened) = self.open_dir(&full)? {
+                let ignore_dir = ignore_full.unwrap_or_else(|| full.clone());
                 let pushed_ignore = if let Some(ignores) = &mut self.ignores {
-                    ignores.push(&full, opened.has_gitignore, opened.has_git, opened.has_jj);
+                    ignores.push(&ignore_dir, opened.has_gitignore, opened.has_git, opened.has_jj);
                     true
                 } else {
                     false
                 };
                 stack.push(DirFrame {
                     dir: full,
+                    ignore_dir,
                     entries: opened.entries.into_iter(),
                     pushed_ignore,
                 });
@@ -517,12 +522,18 @@ pub fn list(root: &str, options: &Options, aborted: &dyn Fn() -> bool) -> Result
         .path(root));
     }
     let root_path = Path::new(root);
+    let ignores = options.gitignore.then(|| {
+        // Canonicalize the root for ignore ancestry/matching (matching `ignore::dir::add_parents`)
+        // while keeping emitted paths relative to the caller's `root`.
+        let ignore_root = fs::canonicalize(root_path).unwrap_or_else(|_| root_path.to_path_buf());
+        IgnoreStack::new(&ignore_root)
+    });
     let mut ctx = WalkCtx {
         root: root_path,
         options,
         aborted,
         started: Instant::now(),
-        ignores: options.gitignore.then(|| IgnoreStack::new(root_path)),
+        ignores,
         listing: Listing {
             payload: Vec::new(),
             count: 0,
@@ -714,6 +725,24 @@ mod tests {
         let (entries, _) = tree.list(options());
         assert!(!entries.contains(&"f drop.pi_ig_b".to_string()));
         assert!(entries.contains(&"f keep.txt".to_string()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn applies_anchored_parent_rules_through_symlinked_root() {
+        let tree = Tree::new(&[
+            "repo/sub/keep.txt",
+            "repo/sub/blocked.txt",
+            "repo/sub/blocked_dir/inner.txt",
+        ]);
+        tree.write("repo/.git/HEAD", "ref: refs/heads/main\n");
+        tree.write("repo/.gitignore", "/sub/blocked.txt\n/sub/blocked_dir/\n");
+        let link = tree.0.join("link_sub");
+        std::os::unix::fs::symlink(tree.0.join("repo/sub"), &link).unwrap();
+        let listing = list(&link.to_string_lossy(), &options(), &|| false).unwrap();
+        assert_eq!(listing.payload, b"fkeep.txt\0");
+        assert_eq!(listing.count, 1);
+        assert!(!listing.truncated);
     }
 
     #[cfg(unix)]

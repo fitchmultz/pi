@@ -183,20 +183,12 @@ impl LineScanner {
                     }
                     Err(found) => {
                         self.newlines += found;
-                        if found > 0
-                            && let Some(last) = rfind_newline(rem)
-                        {
-                            self.line_start = base + (pos + last) as u64 + 1;
-                        }
                         break;
                     }
                 }
             }
             if self.end.is_some() && self.first_line_end.is_some() {
                 self.newlines += count_newlines(rem);
-                if let Some(last) = rfind_newline(rem) {
-                    self.line_start = base + (pos + last) as u64 + 1;
-                }
                 break;
             }
             if let Some(first_line) = self.first_line.as_mut() {
@@ -462,7 +454,6 @@ mod tests {
             for piece in with_nl.chunks(chunk) {
                 s1.push(piece);
             }
-            assert_eq!(s1.line_start, with_nl.len() as u64);
             let out1 = s1.finish();
             assert_eq!(out1["newlines"], 4);
             assert_eq!(out1["start"], 0);
@@ -473,7 +464,6 @@ mod tests {
             for piece in without_nl.chunks(chunk) {
                 s2.push(piece);
             }
-            assert_eq!(s2.line_start, 9);
             let out2 = s2.finish();
             assert_eq!(out2["newlines"], 3);
             assert_eq!(out2["start"], 0);
@@ -491,7 +481,6 @@ mod tests {
             for piece in file.chunks(chunk) {
                 beyond.push(piece);
             }
-            assert_eq!(beyond.line_start, file.len() as u64);
             let out = beyond.finish();
             assert_eq!(out["newlines"], 3);
             assert_eq!(out["start"], file.len());
@@ -503,7 +492,6 @@ mod tests {
             for piece in file.chunks(chunk) {
                 spanning.push(piece);
             }
-            assert_eq!(spanning.line_start, file.len() as u64);
             let out = spanning.finish();
             assert_eq!(out["newlines"], 3);
             assert_eq!(out["start"], 0);
