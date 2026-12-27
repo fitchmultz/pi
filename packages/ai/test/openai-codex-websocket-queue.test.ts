@@ -22,9 +22,51 @@ const token = `aaa.${Buffer.from(
 
 afterEach(() => {
 	vi.unstubAllGlobals();
+	vi.useRealTimers();
 });
 
 describe("Codex WebSocket backlog", () => {
+	test("does not charge observer time against the next binary frame's idle deadline", async () => {
+		vi.useFakeTimers();
+		const encoder = new TextEncoder();
+		const paused = Promise.withResolvers<void>();
+		const resume = Promise.withResolvers<void>();
+		let socket!: QueueSocket;
+		class QueueSocket extends EventTarget {
+			constructor() {
+				super();
+				socket = this;
+				queueMicrotask(() => this.dispatchEvent(new Event("open")));
+			}
+			send(): void {
+				const bytes = encoder.encode('\uFEFF{"type":"response.created","response":{"id":"start"}}');
+				queueMicrotask(() => this.dispatchEvent(new MessageEvent("message", { data: bytes.buffer })));
+			}
+			close = vi.fn();
+		}
+		vi.stubGlobal("WebSocket", QueueSocket);
+		const result = stream(model, normalizeContext({ messages: [] }), {
+			apiKey: token,
+			transport: "websocket",
+			timeoutMs: 50,
+			onProviderStreamEvent: async () => {
+				paused.resolve();
+				await resume.promise;
+			},
+		}).result();
+		await paused.promise;
+		await vi.advanceTimersByTimeAsync(100);
+		resume.resolve();
+		await vi.advanceTimersByTimeAsync(49);
+		expect(socket.close).not.toHaveBeenCalled();
+		const data = encoder
+			.encode('x\uFEFF{"type":"response.completed","response":{"id":"end","status":"completed"}}')
+			.subarray(1);
+		socket.dispatchEvent(new MessageEvent("message", { data }));
+		expect(await result).toMatchObject({ stopReason: "stop", responseId: "end" });
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
 	test.each(["complete", "close", "abort"] as const)(
 		"preserves ordered observer delivery and cleanup after %s",
 		async (ending) => {

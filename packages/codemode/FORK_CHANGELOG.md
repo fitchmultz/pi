@@ -13,6 +13,7 @@
 - Added `setDisplay()` for tool executors and `display` for successful deterministic outcomes. `show()` can print a call-specific preview while the script still receives the full result.
 - Added `nonCallable` tool diagnostics to sandbox options and deterministic runs. Known model-only and inactive tools get specific errors without appearing in `tools` or `ALL_TOOLS`.
 - Exported `firstSentence()` and `HIT_DESCRIPTION_CHARS` from `@earendil-works/pi-codemode/discovery` so hosts can reuse the search preview rules.
+- Hosts can return updated tools through `getToolUpdates()` after a call so a running script sees the new `tools` and `ALL_TOOLS` before it resumes (PIF-456).
 
 ### Changed
 

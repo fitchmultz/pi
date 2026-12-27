@@ -188,13 +188,16 @@ function createWebSocketCloseError(code?: number, reason?: string, wasClean?: bo
 	});
 }
 
+// Each frame is a complete message. Non-streaming decode resets UTF-8 and BOM state between calls.
+const frameDecoder = new TextDecoder();
+
 function decodeSyncWebSocketPayload(data: unknown): string | undefined {
 	if (typeof data === "string") return data;
 	if (data instanceof ArrayBuffer) {
-		return new TextDecoder().decode(new Uint8Array(data));
+		return frameDecoder.decode(data);
 	}
 	if (ArrayBuffer.isView(data)) {
-		return new TextDecoder().decode(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
+		return frameDecoder.decode(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
 	}
 	return undefined;
 }
@@ -345,7 +348,7 @@ class NativeWebSocketAdapter {
 						this._blobQueue = prev
 							.then(() => blobLike.arrayBuffer())
 							.then((buffer) => {
-								const text = new TextDecoder().decode(new Uint8Array(buffer));
+								const text = frameDecoder.decode(buffer);
 								listener(text, false);
 							})
 							.catch(() => {});
@@ -833,9 +836,17 @@ export async function* streamResponsesWebSocketTurn(
 	};
 	signal?.addEventListener("abort", onAbort);
 
+	let timeout: ReturnType<typeof setTimeout> | undefined;
+	const onIdle = () => {
+		timeout = undefined;
+		// A consumer processing a yielded message is not waiting for the server.
+		const reject = abortReject;
+		if (!reject) return;
+		ws.dispose(1000, "idle_timeout");
+		reject(new Error(`WebSocket idle timeout after ${idleTimeoutMs}ms`));
+	};
 	const nextMessage = async () => {
 		if (signal?.aborted) throw new Error("Request was aborted");
-		let timeout: ReturnType<typeof setTimeout> | undefined;
 		const nextPromise = iterator.next();
 		if (!signal && !(idleTimeoutMs !== undefined && idleTimeoutMs > 0)) {
 			return nextPromise;
@@ -846,7 +857,9 @@ export async function* streamResponsesWebSocketTurn(
 				if (settled) return;
 				settled = true;
 				abortReject = undefined;
-				if (timeout) {
+				if (timeout?.refresh) {
+					timeout.unref();
+				} else if (timeout) {
 					clearTimeout(timeout);
 					timeout = undefined;
 				}
@@ -854,10 +867,8 @@ export async function* streamResponsesWebSocketTurn(
 			};
 			abortReject = (err) => finish(() => reject(err));
 			if (idleTimeoutMs !== undefined && idleTimeoutMs > 0) {
-				timeout = setTimeout(() => {
-					ws.dispose(1000, "idle_timeout");
-					finish(() => reject(new Error(`WebSocket idle timeout after ${idleTimeoutMs}ms`)));
-				}, idleTimeoutMs);
+				if (timeout) timeout.refresh().ref();
+				else timeout = setTimeout(onIdle, idleTimeoutMs);
 			}
 			nextPromise.then(
 				(result) => finish(() => resolve(result)),
@@ -917,6 +928,7 @@ export async function* streamResponsesWebSocketTurn(
 
 		throw new Error("WebSocket stream closed before response.completed");
 	} finally {
+		clearTimeout(timeout);
 		signal?.removeEventListener("abort", onAbort);
 		await iterator.return?.();
 	}

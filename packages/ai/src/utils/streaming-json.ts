@@ -107,6 +107,23 @@ const BACKSLASH = 0x5c;
 
 /** Incremental, tolerant JSON parser; see the module comment for its rules and costs. */
 export class StreamingJsonParser {
+	readonly #parser = new JsonParser();
+
+	/** Read the next piece of text; returns the changes it made, in order. Costs time linear in `text.length`. */
+	append(text: string): readonly JsonChange[] {
+		const changes: OpenChange[] = [];
+		this.#parser.append(text, changes);
+		return changes;
+	}
+
+	/** The value of the text read so far, or the previous snapshot while a fresh copy is not yet paid for. */
+	snapshot(): JsonValue | undefined {
+		return this.#parser.snapshot();
+	}
+}
+
+/** Tool calls only use snapshots. Without a change sink, skip paths, change records and their string copies. */
+class JsonParser {
 	#root: JsonValue | undefined = undefined;
 	#done = false;
 	readonly #stack: Frame[] = [];
@@ -119,14 +136,11 @@ export class StreamingJsonParser {
 	#dirty = false;
 	#snapshot: JsonValue | undefined = undefined;
 	/** Changes of the piece being read. */
-	#changes: OpenChange[] = [];
+	#changes: OpenChange[] | undefined;
 
-	/**
-	 * Read the next piece of text; returns the changes it made, in order. Costs time linear in `text.length`.
-	 */
-	append(text: string): readonly JsonChange[] {
+	append(text: string, changes?: OpenChange[]): void {
 		this.#credit += CREDIT_PER_APPEND + CREDIT_PER_CHARACTER * text.length;
-		this.#changes = [];
+		this.#changes = changes;
 		if (this.#string !== undefined) this.#string.change = undefined;
 		let index = 0;
 		while (index < text.length && !this.#done) {
@@ -135,7 +149,6 @@ export class StreamingJsonParser {
 			else if (this.#scalar !== "") index = this.#readScalar(text, index);
 			else this.#structural(text[index++]!);
 		}
-		return this.#changes;
 	}
 
 	/**
@@ -263,7 +276,7 @@ export class StreamingJsonParser {
 
 	/** The path of a value at `slot` in the innermost open container, when its changes are reported. */
 	#reportedPath(slot: Slot | undefined): JsonPath | undefined {
-		if (slot === undefined) return undefined;
+		if (!this.#changes || slot === undefined) return undefined;
 		if (slot.kind === "root") return [];
 		const frame = this.#stack.at(-1)!;
 		if (!frame.reportsInside) return undefined;
@@ -271,7 +284,7 @@ export class StreamingJsonParser {
 	}
 
 	#report(change: OpenChange): OpenChange {
-		this.#changes.push(change);
+		this.#changes?.push(change);
 		return change;
 	}
 
@@ -315,7 +328,7 @@ export class StreamingJsonParser {
 		if (open.path === undefined) return;
 		// Extend this string's newest change while nothing came after it; otherwise report an append.
 		const change = open.change;
-		if (change !== undefined && this.#changes.at(-1) === change) {
+		if (change !== undefined && this.#changes?.at(-1) === change) {
 			if (change.kind === "set") change.value = (change.value as string) + text;
 			else change.text += text;
 			return;
@@ -451,7 +464,7 @@ export class StreamingJsonParser {
  */
 export class ToolCallArgumentsStream {
 	#text = "";
-	#parser = new StreamingJsonParser();
+	#parser = new JsonParser();
 	#snapshot: JsonValue | undefined = undefined;
 	#arguments: ToolCall["arguments"] = {};
 
@@ -477,7 +490,7 @@ export class ToolCallArgumentsStream {
 			return { delta, arguments: delta === "" ? this.#partial() : this.append(delta) };
 		}
 		this.#text = "";
-		this.#parser = new StreamingJsonParser();
+		this.#parser = new JsonParser();
 		return { delta: undefined, arguments: this.append(text) };
 	}
 

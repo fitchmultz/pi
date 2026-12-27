@@ -2065,6 +2065,8 @@ export interface ExtensionAPI {
 
 	/** Get all configured tools with parameter schema, prompt guidelines, exposure, and source metadata. */
 	getAllTools(): ToolInfo[];
+	/** Changes when registrations are rebuilt, added or replaced, including under an existing name. */
+	getToolRegistryVersion?(): number;
 
 	/**
 	 * Declare a namespace whose tools are still coming, until `ready` settles, for example the tools of an MCP server
@@ -2506,6 +2508,7 @@ export interface ExtensionActions {
 	setLabel: SetLabelHandler;
 	getActiveTools: GetActiveToolsHandler;
 	getAllTools: GetAllToolsHandler;
+	getToolRegistryVersion?: () => number;
 	getSettings: GetSettingsHandler;
 	setActiveTools: SetActiveToolsHandler;
 	refreshTools: RefreshToolsHandler;

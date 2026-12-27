@@ -39,9 +39,9 @@ import { convertToLlm } from "../messages.ts";
 import {
 	buildSessionProjection,
 	type CompactionEntry,
-	type ProjectedSessionEntry,
+	type ReadonlyProjectedSessionEntry,
+	type ReadonlySessionProjection,
 	type SessionEntry,
-	type SessionProjection,
 	sessionEntryToContextMessages,
 } from "../session-manager.ts";
 import { SETTINGS_DEFAULTS } from "../settings-defaults.ts";
@@ -108,7 +108,7 @@ function extractFileOperations(
  * Extract AgentMessage from an entry if it produces one.
  * Returns undefined for entries that don't contribute to LLM context.
  */
-function getMessagesFromProjectedEntryForCompaction(entry: ProjectedSessionEntry): AgentMessage[] {
+function getMessagesFromProjectedEntryForCompaction(entry: ReadonlyProjectedSessionEntry): AgentMessage[] {
 	if (entry.sourceEntry.type === "compaction") return [];
 	// System messages are prompt state, not conversation; the compaction entry carries their replay.
 	return entry.messages.filter((message) => message.role !== "system");
@@ -181,7 +181,7 @@ export function getLastAssistantUsage(entries: SessionEntry[]): Usage | undefine
 }
 
 function getLastAssistantUsageInfo(
-	messages: AgentMessage[],
+	messages: readonly AgentMessage[],
 	model?: Model<Api>,
 ): { usage: Usage; index: number } | undefined {
 	for (let i = messages.length - 1; i >= 0; i--) {
@@ -219,6 +219,15 @@ export function estimateContextTokens(
 		};
 	}
 
+	return estimateFromUsage(messages, usageInfo, hiddenDeclarations, model);
+}
+
+function estimateFromUsage(
+	messages: readonly AgentMessage[],
+	usageInfo: { usage: Usage; index: number },
+	hiddenDeclarations?: ReadonlySet<string>,
+	model?: Model<Api>,
+): ContextUsageEstimate {
 	const usageTokens = calculateContextTokens(usageInfo.usage);
 	let trailingTokens = 0;
 	for (let i = usageInfo.index + 1; i < messages.length; i++) {
@@ -235,18 +244,18 @@ export function estimateContextTokens(
 
 /** Estimate projected context using usage only while its measured prefix is still valid. */
 export function estimateProjectedContextTokens(
-	projection: SessionProjection,
+	projection: ReadonlySessionProjection,
 	branchEntries: SessionEntry[],
 	hiddenDeclarations?: ReadonlySet<string>,
 	model?: Model<Api>,
 ): ContextUsageEstimate {
-	const estimate = estimateContextTokens(projection.messages, hiddenDeclarations, model);
-	if (estimate.lastUsageIndex !== null) {
+	const usageInfo = getLastAssistantUsageInfo(projection.messages, model);
+	if (usageInfo) {
 		let projectedMessageIndex = 0;
 		let usageEntryId: string | undefined;
 		for (const entry of projection.entries) {
 			const nextMessageIndex = projectedMessageIndex + entry.messages.length;
-			if (estimate.lastUsageIndex < nextMessageIndex) {
+			if (usageInfo.index < nextMessageIndex) {
 				usageEntryId = entry.sourceEntry.id;
 				break;
 			}
@@ -265,9 +274,9 @@ export function estimateProjectedContextTokens(
 				usageIsValid = (entryIndices.get(entry.targetId) ?? -1) > usageEntryIndex;
 			}
 		}
-		// Omitting a later retry attempt leaves the measured prefix unchanged;
-		// estimateContextTokens has already counted only the remaining suffix.
-		if (usageIsValid) return estimate;
+		// Price the suffix only after validating the receipt. Otherwise the full
+		// projection below already accounts for those messages.
+		if (usageIsValid) return estimateFromUsage(projection.messages, usageInfo, hiddenDeclarations, model);
 	}
 
 	const currentSystem = getCurrentSystemMessage(projection.messages);
@@ -323,7 +332,8 @@ export function estimateContentTokens(
 	hiddenDeclarations?: ReadonlySet<string>,
 	model?: Model<Api>,
 ): number {
-	return estimateMessageChars(message, false, hiddenDeclarations, model);
+	if (message.role === "assistant") return estimateAssistantTokens(message).content;
+	return estimateTokens(message, hiddenDeclarations, model);
 }
 
 /**
@@ -333,15 +343,6 @@ export function estimateContentTokens(
  */
 export function estimateTokens(
 	message: AgentMessage,
-	hiddenDeclarations?: ReadonlySet<string>,
-	model?: Model<Api>,
-): number {
-	return estimateMessageChars(message, true, hiddenDeclarations, model);
-}
-
-function estimateMessageChars(
-	message: AgentMessage,
-	includeReplaySignatures: boolean,
 	hiddenDeclarations?: ReadonlySet<string>,
 	model?: Model<Api>,
 ): number {
@@ -369,22 +370,8 @@ function estimateMessageChars(
 					: 0;
 			return Math.ceil(chars / 4) + summaryTokens;
 		}
-		case "assistant": {
-			const assistant = message as AssistantMessage;
-			for (const block of assistant.content) {
-				if (block.type === "text") {
-					chars += block.text.length + (includeReplaySignatures ? (block.textSignature?.length ?? 0) : 0);
-				} else if (block.type === "thinking") {
-					chars += block.thinking.length + (includeReplaySignatures ? (block.thinkingSignature?.length ?? 0) : 0);
-				} else if (block.type === "toolCall") {
-					chars +=
-						block.name.length +
-						JSON.stringify(block.arguments).length +
-						(includeReplaySignatures ? (block.thoughtSignature?.length ?? 0) : 0);
-				}
-			}
-			return Math.ceil(chars / 4);
-		}
+		case "assistant":
+			return estimateAssistantTokens(message).replay;
 		case "user":
 		case "custom":
 		case "toolResult": {
@@ -407,6 +394,24 @@ function estimateMessageChars(
 	return 0;
 }
 
+function estimateAssistantTokens(message: AssistantMessage) {
+	let chars = 0;
+	let signatures = 0;
+	for (const block of message.content) {
+		if (block.type === "text") {
+			chars += block.text.length;
+			signatures += block.textSignature?.length ?? 0;
+		} else if (block.type === "thinking") {
+			chars += block.thinking.length;
+			signatures += block.thinkingSignature?.length ?? 0;
+		} else if (block.type === "toolCall") {
+			chars += block.name.length + JSON.stringify(block.arguments).length;
+			signatures += block.thoughtSignature?.length ?? 0;
+		}
+	}
+	return { content: Math.ceil(chars / 4), replay: Math.ceil((chars + signatures) / 4) };
+}
+
 function hasMedia(message: AgentMessage): boolean {
 	return (
 		(message.role === "user" || message.role === "toolResult" || message.role === "custom") &&
@@ -420,7 +425,7 @@ function isCompletedReply(message: AssistantMessage): boolean {
 }
 
 /** Index of the first unsent input, including the call that owns pending results, or entries.length. */
-export function findPendingTurnStart(entries: readonly ProjectedSessionEntry[]): number {
+export function findPendingTurnStart(entries: readonly ReadonlyProjectedSessionEntry[]): number {
 	let start = entries.length;
 	const results = new Set<string>();
 	for (let i = entries.length - 1; i >= 0; i--) {
@@ -441,7 +446,7 @@ export function findPendingTurnStart(entries: readonly ProjectedSessionEntry[]):
 
 /** Budget pending attachments and their entire turn separately from discretionary history. */
 export function pendingMediaTurn(
-	projection: SessionProjection,
+	projection: ReadonlySessionProjection,
 	model?: Model<Api>,
 	hiddenDeclarations?: ReadonlySet<string>,
 ): { start: number; tokens: number; knownTokens: number } | undefined {
@@ -473,13 +478,38 @@ function promptTokens(usage: Usage): number {
  * contribution in the span, so retaining any earlier attachment cannot evade the measured cost.
  */
 export function computeEntryTokenWeights(
-	entries: readonly ProjectedSessionEntry[],
+	entries: readonly ReadonlyProjectedSessionEntry[],
 	model?: Model<Api>,
 	hiddenDeclarations?: ReadonlySet<string>,
 ): number[] {
-	const weights = entries.map(({ messages }) =>
-		messages.reduce((total, message) => total + estimateContentTokens(message, hiddenDeclarations, model), 0),
-	);
+	return entryTokenWeights(entries, model, hiddenDeclarations);
+}
+
+function entryTokenWeights(
+	entries: readonly ReadonlyProjectedSessionEntry[],
+	model?: Model<Api>,
+	hiddenDeclarations?: ReadonlySet<string>,
+	replayWeights?: number[],
+): number[] {
+	// Only assistants have replay signatures. Round per message, before summing, and
+	// keep the raw replay cost separate from measured prompt-growth adjustments below.
+	const weights = entries.map(({ messages }, index) => {
+		let content = 0;
+		let replay = 0;
+		for (const message of messages) {
+			if (message.role === "assistant") {
+				const tokens = estimateAssistantTokens(message);
+				content += tokens.content;
+				replay += tokens.replay;
+			} else {
+				const tokens = estimateTokens(message, hiddenDeclarations, model);
+				content += tokens;
+				replay += tokens;
+			}
+		}
+		if (replayWeights) replayWeights[index] = replay;
+		return content;
+	});
 	const edited = new Set<string>();
 	for (const { sourceEntry } of entries) {
 		if (sourceEntry.type === "context_edit") edited.add(sourceEntry.targetId);
@@ -910,12 +940,16 @@ export interface CompactionPreparation {
 	settings: CompactionSettings;
 }
 
-function isProjectedTurnStart(entry: ProjectedSessionEntry): boolean {
+function isProjectedTurnStart(entry: ReadonlyProjectedSessionEntry): boolean {
 	if (entry.sourceEntry.type === "compaction") return false;
 	return entry.messages.some(isTurnStartMessage);
 }
 
-function findProjectedTurnStartIndex(entries: ProjectedSessionEntry[], entryIndex: number, startIndex: number): number {
+function findProjectedTurnStartIndex(
+	entries: readonly ReadonlyProjectedSessionEntry[],
+	entryIndex: number,
+	startIndex: number,
+): number {
 	for (let i = entryIndex; i >= startIndex; i--) {
 		if (isProjectedTurnStart(entries[i])) return i;
 	}
@@ -923,7 +957,7 @@ function findProjectedTurnStartIndex(entries: ProjectedSessionEntry[], entryInde
 }
 
 function findProjectedCutPoint(
-	entries: ProjectedSessionEntry[],
+	entries: readonly ReadonlyProjectedSessionEntry[],
 	startIndex: number,
 	endIndex: number,
 	keepRecentTokens: number,
@@ -943,7 +977,8 @@ function findProjectedCutPoint(
 
 	const pending = entries.slice(pendingStart);
 	const pendingMedia = pending.some((entry) => entry.messages.some(hasMedia));
-	const weights = computeEntryTokenWeights(entries, model, hiddenDeclarations);
+	const replayWeights: number[] = [];
+	const weights = entryTokenWeights(entries, model, hiddenDeclarations, replayWeights);
 	let accumulatedContentTokens = 0;
 	let accumulatedReplayTokens = 0;
 	const maxReplayTokens = keepRecentTokens * MAX_REPLAY_RETENTION_MULTIPLIER;
@@ -952,10 +987,7 @@ function findProjectedCutPoint(
 	for (let i = (pendingMedia ? pendingStart : endIndex) - 1; i >= startIndex; i--) {
 		const entryMessages = entries[i].messages;
 		const contentTokens = weights[i];
-		const replayTokens = entryMessages.reduce(
-			(sum, message) => sum + estimateTokens(message, hiddenDeclarations, model),
-			0,
-		);
+		const replayTokens = replayWeights[i];
 		if (contentTokens === 0 && replayTokens === 0) continue;
 		accumulatedContentTokens += contentTokens;
 		accumulatedReplayTokens += Math.max(contentTokens, replayTokens);
@@ -986,9 +1018,9 @@ function findProjectedCutPoint(
 	// visible input. Advance only for a closed suffix containing an omitted assistant
 	// attempt; arbitrary metadata must not move the cut past unsent input.
 	const suffix = entries.slice(cutIndex + 1, endIndex);
-	const isIntrinsicallyVisible = (entry: ProjectedSessionEntry): boolean =>
+	const isIntrinsicallyVisible = (entry: ReadonlyProjectedSessionEntry): boolean =>
 		entry.sourceEntry.type !== "context_edit" && sessionEntryToContextMessages(entry.sourceEntry).length > 0;
-	const isOmitted = (entry: ProjectedSessionEntry): boolean =>
+	const isOmitted = (entry: ReadonlyProjectedSessionEntry): boolean =>
 		isIntrinsicallyVisible(entry) && entry.messages.length === 0;
 	const omittedSuffixIds = new Set(suffix.filter(isOmitted).map((entry) => entry.sourceEntry.id));
 	const hasExternalReplacement = suffix.some(
@@ -1028,7 +1060,7 @@ export function prepareCompaction(
 	pathEntries: SessionEntry[],
 	settings: CompactionSettings,
 	hiddenDeclarations?: ReadonlySet<string>,
-	projection?: SessionProjection,
+	projection?: ReadonlySessionProjection,
 	model?: Model<Api>,
 	mode: "manual" | "automatic" = "automatic",
 ): CompactionPreparation | undefined {

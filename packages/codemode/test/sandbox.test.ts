@@ -528,19 +528,44 @@ describe.each(Object.keys(BACKENDS))("%s backend", (name) => {
 			expect(local.ok ? "" : local.error.message).toBe("later is not initialized");
 		});
 
-		it("reports an exact inactive tool before treating its name as a namespace", async () => {
+		it("respects exact inactive names in both flat and dotted tool lookups", async () => {
+			const sandbox = newSandbox({
+				tools: [{ name: "Lab__search", execute: () => "found" }],
+				nonCallable: [{ name: "lab__search", reason: "inactive" }],
+			});
+			expect(await sandbox.execute("return [await tools.LAB__search(), await tools.Lab.search()];")).toMatchObject({
+				ok: true,
+				value: ["found", "found"],
+			});
+			for (const name of ["lab__search", "lab.search"]) {
+				const result = await sandbox.execute(`return await tools.${name}();`);
+				expect(result.ok ? "" : result.error.message).toContain("lab__search is inactive in this session");
+				expect(result.calls).toHaveLength(0);
+			}
+		});
+
+		it("reports an inactive namespace name on call without hiding its tools", async () => {
 			const sandbox = newSandbox({
 				tools: [{ name: "docs__search", execute: () => "found" }],
 				nonCallable: [{ name: "docs", reason: "inactive" }],
 			});
-			const result = await sandbox.execute("return tools.docs;");
+			const result = await sandbox.execute("return tools.docs();");
 			expect(result.ok ? "" : result.error.message).toBe(
 				"tools.docs cannot be called because docs is inactive in this session.",
 			);
-			expect(await sandbox.execute("return await tools.docs__search();")).toMatchObject({
-				ok: true,
-				value: "found",
-			});
+			expect(await sandbox.execute("return [await tools.docs__search(), await tools.docs.search()];")).toMatchObject(
+				{
+					ok: true,
+					value: ["found", "found"],
+				},
+			);
+			const pending = newSandbox({ nonCallable: [{ name: "docs", reason: "inactive" }] });
+			expect(
+				await pending.execute("return await tools.docs.search();", {
+					pendingNamespaces: ["docs"],
+					executePending: async (name) => name,
+				}),
+			).toMatchObject({ ok: true, value: "docs__search" });
 		});
 
 		it("reads a dotted namespace as the flat tool names below it", async () => {
@@ -636,6 +661,30 @@ describe.each(Object.keys(BACKENDS))("%s backend", (name) => {
 			expect(other.ok ? "" : other.error.message).toContain("tools.mcp__other__search does not exist.");
 			const without = await sandbox.execute("return tools.mcp__docs__search;");
 			expect(without.ok ? "" : without.error.message).toContain("tools.mcp__docs__search does not exist.");
+		});
+
+		it("preserves function methods on pending tools and tool names on pending namespaces", async () => {
+			const result = await createSandbox().execute(
+				`return [
+					await tools.mcp.docs.search.call(null, { q: 1 }),
+					await tools.mcp.docs.search.apply(null, [{ q: 2 }]),
+					await tools.mcp.docs.search.bind(null)({ q: 3 }),
+					await tools.mcp.docs.apply({}),
+				];`,
+				{
+					pendingNamespaces: ["mcp__docs"],
+					executePending: async (name, args) => ({ name, args }),
+				},
+			);
+			expect(result).toMatchObject({
+				ok: true,
+				value: [
+					{ name: "mcp__docs__search", args: { q: 1 } },
+					{ name: "mcp__docs__search", args: { q: 2 } },
+					{ name: "mcp__docs__search", args: { q: 3 } },
+					{ name: "mcp__docs__apply", args: {} },
+				],
+			});
 		});
 
 		it("matches a namespace's members in any spelling once its tools are there", async () => {

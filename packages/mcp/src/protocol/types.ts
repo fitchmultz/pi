@@ -125,6 +125,9 @@ export interface Tool {
 
 export interface ListToolsResult {
 	tools: Tool[];
+	/** MCP 2026-07-28 freshness hints. Zero is immediately stale. */
+	ttlMs?: number;
+	cacheScope?: "public" | "private";
 	nextCursor?: string;
 	_meta?: Record<string, unknown>;
 }

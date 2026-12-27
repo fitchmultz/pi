@@ -37,6 +37,7 @@ import {
 	LATEST_PROTOCOL_VERSION,
 	type ListResourcesResult,
 	type ListResourceTemplatesResult,
+	type ListToolsResult,
 	type LoggingLevel,
 	type McpProtocolMode,
 	type ProgressNotification,
@@ -87,6 +88,10 @@ export interface McpClientOptions extends Implementation {
 	 */
 	logLevel?: LoggingLevel;
 	requestTimeoutMs?: number;
+	/** Opaque authorization key of this listing's last attempted page, scoped to the request by the host. */
+	getToolListAuthorization?: () => string | undefined;
+	/** Published with header bindings after a complete listing, including a header-mismatch retry. */
+	onToolsListed?: (result: ListToolsResult, fetchedAt: number) => void;
 	/** Timeout of the request that opens the connection (`initialize` or `server/discover`). Default: `requestTimeoutMs`. */
 	connectTimeoutMs?: number;
 	roots?: readonly Root[] | (() => readonly Root[] | Promise<readonly Root[]>);
@@ -180,7 +185,7 @@ function validateListPage(
 	key: string,
 	value: unknown,
 	isItem: (item: Record<string, unknown>) => boolean,
-): { items: Record<string, unknown>[]; nextCursor?: string } {
+): { items: Record<string, unknown>[] } & Pick<ListToolsResult, "nextCursor" | "ttlMs" | "cacheScope"> {
 	const items = isObject(value) ? value[key] : undefined;
 	if (!isObject(value) || !Array.isArray(items)) throw invalid(`Invalid MCP ${method} result`);
 	for (const item of items) {
@@ -189,7 +194,13 @@ function validateListPage(
 	// Some servers end pagination with `null` or `""` instead of omitting the cursor.
 	const nextCursor = value.nextCursor === null || value.nextCursor === "" ? undefined : value.nextCursor;
 	if (nextCursor !== undefined && typeof nextCursor !== "string") throw invalid(`Invalid MCP ${method} cursor`);
-	return { items, ...(nextCursor === undefined ? {} : { nextCursor }) };
+	const { ttlMs, cacheScope } = value;
+	return {
+		items,
+		...(nextCursor === undefined ? {} : { nextCursor }),
+		...(typeof ttlMs === "number" && Number.isInteger(ttlMs) ? { ttlMs: Math.max(0, ttlMs) } : {}),
+		...(cacheScope === "private" || cacheScope === "public" ? { cacheScope } : {}),
+	};
 }
 
 const isTool = (tool: Record<string, unknown>) => typeof tool.name === "string" && isObject(tool.inputSchema);
@@ -264,6 +275,8 @@ function isConnectionLost(error: unknown): boolean {
 /** Thrown for an `initialize` answered with the stateless revision, which has no handshake. */
 class StatelessInitializeError extends Error {}
 
+class ToolListAuthorizationChanged extends Error {}
+
 export class McpClient {
 	readonly options: Readonly<McpClientOptions>;
 	private state: ClientState = "idle";
@@ -278,6 +291,8 @@ export class McpClient {
 	private readonly meta: StatelessRequestMeta;
 	/** `Mcp-Param-*` bindings of the tools last listed, for servers on the stateless revision. */
 	private toolHeaders = new Map<string, ToolHeaderBinding[]>();
+	private toolListSequence = 0;
+	private publishedToolList = 0;
 	/** Open `subscriptions/listen` requests by id. */
 	private subscriptions = new Map<JsonRpcId, { acknowledge(filter: SubscriptionFilter): void; end(): void }>();
 	private pending = new Map<JsonRpcId, PendingRequest>();
@@ -497,7 +512,56 @@ export class McpClient {
 	 * whose `x-mcp-header` annotations are invalid are left out and reported through `onError`.
 	 */
 	async listTools(options: McpRequestOptions = {}): Promise<Tool[]> {
-		const tools = (await this.listAll("tools/list", "tools", isTool, options)) as unknown as Tool[];
+		return (await this.listToolsWithMetadata(options)).tools;
+	}
+
+	/** One complete catalog, fresh only until the first page expires and private if any page is private. */
+	async listToolsWithMetadata(options: McpRequestOptions = {}): Promise<ListToolsResult> {
+		try {
+			return await this.readToolList(options);
+		} catch (error) {
+			// A cursor belongs to its authorization context. Restart once, without publishing partial bindings.
+			if (!(error instanceof ToolListAuthorizationChanged)) throw error;
+			return this.readToolList(options);
+		}
+	}
+
+	private async readToolList(options: McpRequestOptions): Promise<ListToolsResult> {
+		const sequence = ++this.toolListSequence;
+		const result: ListToolsResult = { tools: [] };
+		let authorization: string | undefined;
+		let firstPageAt: number | undefined;
+		const checkAuthorization = () => {
+			const key = this.options.getToolListAuthorization?.();
+			if (firstPageAt !== undefined && authorization !== key) {
+				throw new ToolListAuthorizationChanged("MCP authorization changed during tools/list");
+			}
+			authorization = key;
+		};
+		const items = await this.listAll("tools/list", "tools", isTool, options, (page) => {
+			checkAuthorization();
+			firstPageAt ??= Date.now();
+			if (page.ttlMs !== undefined || this.stateless) {
+				result.ttlMs = Math.min(result.ttlMs ?? Infinity, page.ttlMs ?? 0);
+			}
+			if (result.cacheScope !== "private" && (page.cacheScope || this.stateless)) {
+				result.cacheScope = page.cacheScope ?? "private";
+			}
+		}).catch((error: unknown) => {
+			// A new authorization may reject the old cursor instead of returning another page.
+			if (!(error instanceof ToolListAuthorizationChanged)) checkAuthorization();
+			throw error;
+		});
+		const publish = sequence > this.publishedToolList;
+		result.tools = this.bindToolHeaders(items as unknown as Tool[], publish);
+		if (publish) {
+			this.publishedToolList = sequence;
+			this.options.onToolsListed?.(result, firstPageAt!);
+		}
+		return result;
+	}
+
+	private bindToolHeaders(tools: Tool[], publish: boolean): Tool[] {
 		if (!this.stateless || !this.transport?.sendsHeaders) return tools;
 		const kept: Tool[] = [];
 		const headers = new Map<string, ToolHeaderBinding[]>();
@@ -510,7 +574,7 @@ export class McpClient {
 			if (bindings.bindings.length > 0) headers.set(tool.name, bindings.bindings);
 			kept.push(tool);
 		}
-		this.toolHeaders = headers;
+		if (publish) this.toolHeaders = headers;
 		return kept;
 	}
 
@@ -561,7 +625,7 @@ export class McpClient {
 		isItem: (item: Record<string, unknown>) => boolean,
 		cursor: string | undefined,
 		options: McpRequestOptions,
-	): Promise<{ items: Record<string, unknown>[]; nextCursor?: string }> {
+	): Promise<ReturnType<typeof validateListPage>> {
 		return validateListPage(
 			method,
 			key,
@@ -576,12 +640,14 @@ export class McpClient {
 		key: string,
 		isItem: (item: Record<string, unknown>) => boolean,
 		options: McpRequestOptions,
+		onPage?: (page: ReturnType<typeof validateListPage>) => void,
 	): Promise<Record<string, unknown>[]> {
 		const items: Record<string, unknown>[] = [];
 		const cursors = new Set<string>();
 		let cursor: string | undefined;
 		for (let pageNumber = 0; pageNumber < MAX_LIST_PAGES; pageNumber++) {
 			const page = await this.listPage(method, key, isItem, cursor, options);
+			onPage?.(page);
 			items.push(...page.items);
 			if (page.nextCursor === undefined) return items;
 			if (cursors.has(page.nextCursor))

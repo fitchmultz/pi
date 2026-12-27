@@ -188,6 +188,7 @@ import {
 	type ContextEditEntry,
 	getLatestCompactionEntry,
 	getMessagesBeforeKept,
+	projectionForAccounting,
 	type SessionEntry,
 	SessionManager,
 	type SessionProjection,
@@ -557,7 +558,7 @@ function withProviderSummaryUsage(
 }
 
 function estimateMessagesTokens(
-	messages: AgentMessage[],
+	messages: readonly AgentMessage[],
 	hiddenDeclarations?: ReadonlySet<string>,
 	model?: Model<Api>,
 ): number {
@@ -754,6 +755,7 @@ export class AgentSession {
 
 	// Tool registry for extension getTools/setTools
 	private _toolRegistry: Map<string, AgentTool> = new Map();
+	private toolRegistryVersion = 0;
 	private readonly _persistentClock = createPersistentClock(this);
 	private _openAIRequest?: { model: Model<Api>; signIn: boolean };
 	/** Created on the first `ctx.executeTool()` call or background run. */
@@ -3243,7 +3245,14 @@ export class AgentSession {
 
 	private _setActiveTools(toolNames: string[]): void {
 		this._toolLoadoutDirty = false;
+		const previous = this.agent.state.tools;
 		const selectedTools = this._applyToolLoadout(toolNames, this._runSystemPromptOptions);
+		if (
+			previous.length !== selectedTools.length ||
+			previous.some((tool, index) => tool.name !== selectedTools[index])
+		) {
+			this.toolRegistryVersion++;
+		}
 		for (const name of this._pendingToolNames) {
 			if (!this._isToolUnavailable(name)) this._pendingToolNames.delete(name);
 		}
@@ -5114,7 +5123,7 @@ export class AgentSession {
 	// =========================================================================
 
 	private _prepareCompaction(settings: CompactionSettings, requestModel?: Model<Api>) {
-		// Only extensions need historical media. Token accounting uses branch metadata and the active projection.
+		// Hooks may retain and mutate a complete branch snapshot across asynchronous work.
 		const branchEntries = this._extensionRunner.hasHandlers("session_before_compact")
 			? this.sessionManager.getBranch()
 			: undefined;
@@ -5126,7 +5135,9 @@ export class AgentSession {
 					pathEntries,
 					settings,
 					this._hiddenDeclarations,
-					this.sessionManager.buildSessionProjection(),
+					branchEntries
+						? this.sessionManager.buildSessionProjection()
+						: projectionForAccounting(this.sessionManager),
 					requestModel ?? this.model,
 					requestModel ? "automatic" : "manual",
 				);
@@ -5295,7 +5306,7 @@ export class AgentSession {
 			this._refreshFinalizedContext();
 			this._deactivatePrunedTools(pruned);
 			const estimatedTokensAfter = estimateMessagesTokens(
-				this.sessionManager.buildSessionProjection().messages,
+				projectionForAccounting(this.sessionManager).messages,
 				this._hiddenDeclarations,
 				model,
 			);
@@ -5524,7 +5535,7 @@ export class AgentSession {
 		// Automatic cases 1 and 2: context overflow.
 		// A length stop is recoverable when output ended below the model's original desired limit,
 		// independent of the configured context size or any context-clamped provider request limit.
-		const currentProjection = this.sessionManager.buildSessionProjection();
+		const currentProjection = projectionForAccounting(this.sessionManager);
 		const assistantIsProjected =
 			assistantEntryId === undefined ||
 			currentProjection.entries.some(
@@ -5719,7 +5730,7 @@ export class AgentSession {
 			abortController.signal.throwIfAborted();
 
 			if (extensionCompaction) {
-				const projection = this.sessionManager.buildSessionProjection();
+				const projection = projectionForAccounting(this.sessionManager);
 				const pending = pendingMediaTurn(projection, effectiveModel, this._hiddenDeclarations);
 				if (
 					pending &&
@@ -5750,7 +5761,7 @@ export class AgentSession {
 			this._refreshFinalizedContext();
 			this._deactivatePrunedTools(pruned);
 			const estimatedTokensAfter = estimateMessagesTokens(
-				this.sessionManager.buildSessionProjection().messages,
+				projectionForAccounting(this.sessionManager).messages,
 				this._hiddenDeclarations,
 				effectiveModel,
 			);
@@ -6077,6 +6088,7 @@ export class AgentSession {
 				},
 				getActiveTools: () => this.getActiveToolNames(),
 				getAllTools: () => this.getAllTools(),
+				getToolRegistryVersion: () => this.toolRegistryVersion,
 				getSettings: () => this.settingsManager.getSettings(),
 				setActiveTools: (toolNames) => this._setActiveToolsFromExtension(toolNames),
 				refreshTools: (registeredToolName?: string) =>
@@ -6189,6 +6201,7 @@ export class AgentSession {
 
 	/** Rebuild `_toolDefinitions`, prompt metadata, and `_toolRegistry` from current registrations and filters. */
 	private _syncToolRegistry(): AgentTool[] {
+		this.toolRegistryVersion++;
 		this._toolDefinitions = new Map();
 		this._nonDeclarableMcpTools = new Set();
 		this._modelExcludedDeclarations = new Set();
@@ -6252,6 +6265,7 @@ export class AgentSession {
 		if (!entry) return false;
 
 		this._applyRegisteredTool(entry);
+		this.toolRegistryVersion++;
 		return true;
 	}
 

@@ -23,7 +23,9 @@ import {
 } from "@earendil-works/pi-ai";
 import { randomUUID } from "crypto";
 import {
+	accessSync,
 	closeSync,
+	constants,
 	existsSync,
 	fstatSync,
 	fsyncSync,
@@ -53,6 +55,9 @@ import {
 import {
 	deferJournalBlobs,
 	deferJournalImages,
+	hasJournalMedia,
+	hasUnresolvedJournalMedia,
+	type Journal,
 	materializeJournalEntries,
 	materializeJournalEntry,
 	parseDeferredJournalLine,
@@ -319,6 +324,18 @@ export interface SessionProjection {
 	model: { provider: string; modelId: string } | null;
 }
 
+export interface ReadonlyProjectedSessionEntry {
+	readonly sourceEntry: SessionEntry;
+	readonly messages: readonly AgentMessage[];
+}
+
+export interface ReadonlySessionProjection {
+	readonly entries: readonly ReadonlyProjectedSessionEntry[];
+	readonly messages: readonly AgentMessage[];
+	readonly thinkingLevel: string;
+	readonly model: Readonly<SessionProjection["model"]>;
+}
+
 export interface SessionContext {
 	messages: AgentMessage[];
 	thinkingLevel: string;
@@ -526,7 +543,7 @@ function renewalTarget(model: Model<Api>): string {
 }
 
 function compactionRetainsConversation(
-	entries: readonly ProjectedSessionEntry[],
+	entries: readonly ReadonlyProjectedSessionEntry[],
 	firstKeptEntryId: string | null,
 ): boolean {
 	if (firstKeptEntryId === null) return false;
@@ -601,7 +618,7 @@ export function sessionEntryToContextMessages(entry: SessionEntry): AgentMessage
  * before the first prompt is stored ahead of the system message that the first prompt declares.
  */
 function getCompactionSystemState(
-	messages: AgentMessage[],
+	messages: readonly AgentMessage[],
 	timestamp: number,
 	prunedToolNames?: ReadonlySet<string>,
 ): Pick<CompactionEntry, "systemMessage" | "toolUpdate"> {
@@ -669,7 +686,7 @@ function hasSummaryBlock(entry: SessionEntry | undefined): entry is SummaryBlock
  * projection has no such kept message.
  */
 export function getMessagesBeforeKept(
-	projection: SessionProjection,
+	projection: ReadonlySessionProjection,
 	firstKeptEntryId: string | null,
 ): AgentMessage[] | undefined {
 	const firstKept = projection.entries.findLastIndex((entry) => entry.sourceEntry.id === firstKeptEntryId);
@@ -693,7 +710,7 @@ export function getMessagesBeforeKept(
  * durable immediately across resume and tree navigation.
  */
 function getSummaryBlockSystemState(
-	projection: SessionProjection,
+	projection: ReadonlySessionProjection,
 	firstKeptEntryId: string | null,
 	providerSummary: CompactionProviderSummary,
 	timestamp: number,
@@ -1169,7 +1186,7 @@ function readSessionIndexSync(dir: string): Record<string, SessionIndexEntry> {
 
 function writeSessionIndex(dir: string, entries: Record<string, SessionIndexEntry>): void {
 	try {
-		atomicWriteFileSync(join(dir, SESSION_INDEX_FILENAME), JSON.stringify(entries));
+		atomicWriteFileSync(join(dir, SESSION_INDEX_FILENAME), JSON.stringify(entries), 0o600, { fsync: false });
 	} catch {
 		// Index persistence is an optimization; listing still succeeds if the directory is read-only.
 	}
@@ -1205,10 +1222,12 @@ class SessionHeaderScanLimitError extends Error {
 	}
 }
 
-function parseSessionEntryLine(line: string): FileEntry | null {
-	if (!line.trim()) return null;
+function parseSessionEntryLine(line: string | Buffer): FileEntry | null {
 	try {
-		const entry: unknown = JSON.parse(line);
+		const entry: unknown =
+			typeof line === "string"
+				? line.trim() && JSON.parse(line)
+				: parseDeferredJournalLine(line, 0, undefined, (slice) => slice.toString("utf8"));
 		return typeof entry === "object" ? (entry as FileEntry | null) : null;
 	} catch {
 		// Skip malformed lines
@@ -1271,11 +1290,21 @@ export function readJournalEntries(
 ): FileEntry[] {
 	const resolvedFilePath = resolvePath(filePath);
 	if (!existsSync(resolvedFilePath)) return [];
+	return readResolvedJournalEntries(
+		resolvedFilePath,
+		images,
+		resolveJournalBlobStore(resolvedFilePath, agentDir, customSessionDir),
+	);
+}
 
+function readResolvedJournalEntries(
+	resolvedFilePath: string,
+	images: "defer" | undefined,
+	blobStore: Journal["blobStore"],
+): FileEntry[] {
 	const entries: FileEntry[] = [];
 	const decoder = new JournalEntryDecoder();
 	const history = new JournalHistory();
-	const blobStore = resolveJournalBlobStore(resolvedFilePath, agentDir, customSessionDir);
 	visitJournalLines(resolvedFilePath, blobStore, (bytes, offset, journal) => {
 		const header = entries[0];
 		// Migrations operate on complete records before atomically publishing the upgraded journal.
@@ -1446,7 +1475,7 @@ async function* readSessionLinesFromHandle(
 	startOffset = 0,
 	endOffset?: number,
 	signal?: AbortSignal,
-): AsyncGenerator<string> {
+): AsyncGenerator<Buffer> {
 	const buffer = Buffer.allocUnsafe(SESSION_IO_BUFFER_SIZE);
 	const pending: Buffer[] = [];
 	let position = startOffset;
@@ -1467,18 +1496,16 @@ async function* readSessionLinesFromHandle(
 		let newlineIndex = chunk.indexOf(10);
 		while (newlineIndex !== -1) {
 			const tail = chunk.subarray(lineStart, newlineIndex);
-			yield pending.length === 0
-				? tail.toString("utf8")
-				: Buffer.concat([...pending.splice(0), tail]).toString("utf8");
+			yield pending.length === 0 ? tail : Buffer.concat([...pending.splice(0), tail]);
 			lineStart = newlineIndex + 1;
 			newlineIndex = chunk.indexOf(10, lineStart);
 		}
 		if (lineStart < chunk.length) pending.push(Buffer.from(chunk.subarray(lineStart)));
 	}
-	if (pending.length > 0) yield Buffer.concat(pending).toString("utf8");
+	if (pending.length > 0) yield Buffer.concat(pending);
 }
 
-async function* readSessionLines(filePath: string, signal?: AbortSignal): AsyncGenerator<string> {
+async function* readSessionLines(filePath: string, signal?: AbortSignal): AsyncGenerator<Buffer> {
 	const file = await open(filePath, "r");
 	try {
 		yield* readSessionLinesFromHandle(file, 0, undefined, signal);
@@ -1747,10 +1774,10 @@ async function buildSessionSummary(
 ): Promise<SessionSummaryLoadResult> {
 	try {
 		signal?.throwIfAborted();
-		const stats = fileStats ?? (await stat(filePath));
+		const stats = fileStats ?? (cached ? await stat(filePath) : undefined);
 		signal?.throwIfAborted();
 
-		if (cached && indexStatMatches(cached, stats)) {
+		if (cached && stats && indexStatMatches(cached, stats)) {
 			if (!cached.valid) {
 				return { info: null, indexEntry: cached, dirty: false };
 			}
@@ -1764,7 +1791,7 @@ async function buildSessionSummary(
 			};
 		}
 
-		if (cached?.valid && cached.size > 0 && stats.ino === cached.ino && stats.size > cached.size) {
+		if (cached?.valid && cached.size > 0 && stats && stats.ino === cached.ino && stats.size > cached.size) {
 			const incremental = await tryIncrementalSessionSummary(filePath, cached, filter, signal);
 			if (incremental) return incremental;
 		}
@@ -1880,55 +1907,47 @@ async function buildSessionSummary(
 	}
 }
 
-function buildSessionIndexEntryFromEntries(entries: FileEntry[], stats: Stats): ValidSessionIndexEntry | null {
-	const first = entries[0];
-	if (!first || first.type !== "session" || typeof (first as { id?: unknown }).id !== "string") return null;
-	const header = first;
-	let messageCount = 0;
-	let firstMessage = "";
-	let name: string | undefined;
-	let lastActivityTime: number | undefined;
+/** File-wide activity, independent of the selected branch. Don't hydrate historical text on open. */
+class SessionActivity {
+	private messageCount = 0;
+	private lastActivityTime?: number;
+	private firstMessage = "";
+	private scanned = 1;
 
-	for (let i = 1; i < entries.length; i++) {
-		const entry = entries[i]!;
-		if (entry.type === "session_info") {
-			name = entry.name?.trim() || undefined;
-		}
-		if (entry.type !== "message") continue;
-		messageCount++;
-		const activityTime = getMessageActivityTime(entry);
-		if (typeof activityTime === "number") {
-			lastActivityTime = Math.max(lastActivityTime ?? 0, activityTime);
-		}
-		if (!firstMessage) {
-			const message = entry.message;
-			if (isMessageWithContent(message) && message.role === "user") {
-				const textContent = extractTextContent(message);
-				if (textContent) {
-					firstMessage = truncateFirstMessagePreview(textContent);
-				}
-			}
-		}
+	add(entry: SessionMessageEntry): void {
+		this.messageCount++;
+		if (entry.message?.role !== "user" && entry.message?.role !== "assistant") return;
+		const time = getMessageActivityTime(entry);
+		if (time !== undefined) this.lastActivityTime = Math.max(this.lastActivityTime ?? 0, time);
 	}
 
-	const cwd = typeof header.cwd === "string" ? header.cwd : "";
-	const headerTime = typeof header.timestamp === "string" ? new Date(header.timestamp).getTime() : NaN;
-	const createdMs = Number.isFinite(headerTime) ? headerTime : stats.mtimeMs;
-	return {
-		valid: true,
-		ino: stats.ino,
-		size: stats.size,
-		mtimeMs: stats.mtimeMs,
-		ctimeMs: stats.ctimeMs,
-		id: header.id,
-		cwd,
-		...(name !== undefined ? { name } : {}),
-		...(header.parentSession !== undefined ? { parentSessionPath: header.parentSession } : {}),
-		createdMs,
-		...(lastActivityTime !== undefined ? { lastActivityTime } : {}),
-		messageCount,
-		firstMessage,
-	};
+	summary(entries: FileEntry[], name: string | undefined, stats: Stats): ValidSessionIndexEntry | undefined {
+		const header = entries[0];
+		if (header?.type !== "session" || typeof (header as { id?: unknown }).id !== "string") return undefined;
+		while (!this.firstMessage && this.scanned < entries.length) {
+			const entry = entries[this.scanned]!;
+			if (entry.type === "message" && entry.message?.role === "user" && isMessageWithContent(entry.message)) {
+				this.firstMessage = truncateFirstMessagePreview(extractTextContent(entry.message));
+			}
+			this.scanned++;
+		}
+		const headerTime = typeof header.timestamp === "string" ? new Date(header.timestamp).getTime() : NaN;
+		return {
+			valid: true,
+			ino: stats.ino,
+			size: stats.size,
+			mtimeMs: stats.mtimeMs,
+			ctimeMs: stats.ctimeMs,
+			id: header.id,
+			cwd: typeof header.cwd === "string" ? header.cwd : "",
+			name,
+			parentSessionPath: header.parentSession,
+			createdMs: Number.isFinite(headerTime) ? headerTime : stats.mtimeMs,
+			lastActivityTime: this.lastActivityTime,
+			messageCount: this.messageCount,
+			firstMessage: this.firstMessage,
+		};
+	}
 }
 
 export type SessionListProgress = (
@@ -2010,11 +2029,12 @@ async function listSessionsFromDir(
 		const results = await buildSessionInfosWithConcurrency(
 			files,
 			(info) => {
+				if (!onProgress) return;
 				loaded++;
 				if (info) partialSessions.push(info);
 				const publishPartial =
 					loaded === 1 || loaded % CURRENT_SESSION_LIST_PUBLISH_INTERVAL === 0 || loaded === files.length;
-				onProgress?.(loaded, total, publishPartial ? sortSessionInfos([...partialSessions]) : undefined);
+				onProgress(loaded, total, publishPartial ? sortSessionInfos([...partialSessions]) : undefined);
 			},
 			signal,
 			filter,
@@ -2065,11 +2085,12 @@ async function listSessionSummariesFromDir(
 				if (result.dirty) {
 					dirty = true;
 				}
+				if (!onProgress) return result.info;
 				loaded++;
 				if (result.info) partialSessions.push(result.info);
 				const publishPartial =
 					loaded === 1 || loaded % CURRENT_SESSION_LIST_PUBLISH_INTERVAL === 0 || loaded === fileNames.length;
-				onProgress?.(loaded, total, publishPartial ? sortSessionInfos([...partialSessions]) : undefined);
+				onProgress(loaded, total, publishPartial ? sortSessionInfos([...partialSessions]) : undefined);
 				return result.info;
 			},
 			signal,
@@ -2187,13 +2208,14 @@ export async function listAllSessions(
 		const results = await buildSessionInfosWithConcurrency(
 			candidates,
 			(info, index) => {
+				if (!onProgress) return;
 				loaded++;
 				if (index === 0) firstCandidateLoaded = true;
 				if (info) partialSessions.push(info);
 				const publishPartial =
 					firstCandidateLoaded &&
 					(index === 0 || loaded % ALL_SESSION_LIST_PUBLISH_INTERVAL === 0 || loaded === totalFiles);
-				onProgress?.(loaded, totalFiles, publishPartial ? sortSessionInfos([...partialSessions]) : undefined);
+				onProgress(loaded, totalFiles, publishPartial ? sortSessionInfos([...partialSessions]) : undefined);
 			},
 			signal,
 			filter,
@@ -2310,13 +2332,14 @@ export async function listAllSessionSummaries(
 						dirState.dirty = true;
 					}
 				}
+				if (!onProgress) return result.info;
 				loaded++;
 				if (index === 0) firstCandidateLoaded = true;
 				if (result.info) partialSessions.push(result.info);
 				const publishPartial =
 					firstCandidateLoaded &&
 					(index === 0 || loaded % ALL_SESSION_LIST_PUBLISH_INTERVAL === 0 || loaded === totalFiles);
-				onProgress?.(loaded, totalFiles, publishPartial ? sortSessionInfos([...partialSessions]) : undefined);
+				onProgress(loaded, totalFiles, publishPartial ? sortSessionInfos([...partialSessions]) : undefined);
 				return result.info;
 			},
 			signal,
@@ -2343,6 +2366,30 @@ interface ActiveBranch {
 	path: SessionEntry[];
 	contextEntries: SessionEntry[];
 	settings: SessionContextSettings;
+	projection?: WeakRef<ReadonlySessionProjection>;
+}
+
+const activeBranches = new WeakMap<SessionManager, ActiveBranch>();
+
+/** Internal accounting only. Never pass this view into agent state, requests or extension hooks. */
+export function projectionForAccounting(manager: SessionManager): ReadonlySessionProjection {
+	const cached = activeBranches.get(manager)?.projection?.deref();
+	if (cached) return cached;
+	const projection = manager.buildSessionProjection();
+	const branch = activeBranches.get(manager);
+	if (branch && !branch.contextEntries.some(hasUnresolvedJournalMedia)) {
+		// Freeze projection-owned containers, not caller-owned journal entries or messages.
+		for (const entry of projection.entries) {
+			Object.freeze(entry.messages);
+			Object.freeze(entry);
+		}
+		Object.freeze(projection.entries);
+		Object.freeze(projection.messages);
+		Object.freeze(projection.model);
+		// Don't keep hydrated attachments alive after the consumer drops them.
+		branch.projection = new WeakRef(Object.freeze(projection));
+	}
+	return projection;
 }
 
 /**
@@ -2352,7 +2399,20 @@ interface ActiveBranch {
  */
 type JournalState =
 	| { status: "deferred" }
-	| { status: "owned"; writtenEntryCount: number; encoder: JournalEntryEncoder; checkSeparator?: boolean };
+	| {
+			status: "owned";
+			writtenEntryCount: number;
+			encoder: JournalEntryEncoder;
+			checkSeparator?: boolean;
+	  };
+
+class JournalMediaStoreChangedError extends Error {
+	constructor(path: string) {
+		super(
+			`Session media store changed for ${path}. Restore the original path or copy the journal and its media together, then reopen the session.`,
+		);
+	}
+}
 
 /**
  * Manages conversation sessions as append-only trees stored in JSONL files.
@@ -2375,13 +2435,15 @@ export class SessionManager {
 	private agentDir: string;
 	private persist: boolean;
 	private journal: JournalState = { status: "deferred" };
+	private journalBlobDir?: string;
+	private appendHandle?: { fd: number; dev: bigint; ino: bigint; release: NodeJS.Immediate };
 	private fileEntries: FileEntry[] = [];
 	private byId: Map<string, SessionEntry> = new Map();
 	private labelsById: Map<string, string> = new Map();
 	private labelTimestampsById: Map<string, string> = new Map();
 	private latestSessionInfo: SessionInfoEntry | undefined;
+	private activity = new SessionActivity();
 	private leafId: string | null = null;
-	private activeBranch: ActiveBranch | undefined;
 	private expectedJournalIdentity: { dev: bigint; ino: bigint; size: bigint } | undefined;
 
 	/**
@@ -2426,8 +2488,8 @@ export class SessionManager {
 		// Switch only after the file validates, so a rejected file never receives the current session's entries.
 		const explicitPath = resolvePath(sessionFile);
 		if (existsSync(explicitPath)) {
-			const entries =
-				preloadedFileEntries ?? readJournalEntries(explicitPath, "defer", this.agentDir, this.customSessionDir);
+			const blobStore = resolveJournalBlobStore(explicitPath, this.agentDir, this.customSessionDir);
+			const entries = preloadedFileEntries ?? readResolvedJournalEntries(explicitPath, "defer", blobStore);
 
 			// If file was empty, initialize it with a valid session header. If it was
 			// non-empty but did not parse as a pi session, fail without modifying it.
@@ -2437,11 +2499,14 @@ export class SessionManager {
 				}
 				this.newSession();
 				this.sessionFile = explicitPath;
+				this.journalBlobDir = blobStore.dir;
 				this._rewriteFile();
 				return;
 			}
 
+			this._closeAppendHandle();
 			this.sessionFile = explicitPath;
+			this.journalBlobDir = blobStore.dir;
 			const migrated = this._loadEntries(entries);
 			if (migrated) this._rewriteFile();
 			else {
@@ -2463,6 +2528,8 @@ export class SessionManager {
 		if (options?.id !== undefined) {
 			assertValidSessionId(options.id);
 		}
+		this._closeAppendHandle();
+		this.journalBlobDir = undefined;
 		this.sessionId = options?.id ?? createSessionId();
 		const timestamp = new Date().toISOString();
 		const header: SessionHeader = {
@@ -2473,12 +2540,13 @@ export class SessionManager {
 			cwd: this.cwd,
 			parentSession: options?.parentSession,
 		};
-		this.activeBranch = undefined;
+		activeBranches.delete(this);
 		this.fileEntries = [header];
 		this.byId.clear();
 		this.labelsById.clear();
 		this.labelTimestampsById.clear();
 		this.latestSessionInfo = undefined;
+		this.activity = new SessionActivity();
 		this.leafId = null;
 		this.journal = { status: "deferred" };
 
@@ -2508,11 +2576,12 @@ export class SessionManager {
 	}
 
 	private _buildIndex(): void {
-		this.activeBranch = undefined;
+		activeBranches.delete(this);
 		this.byId.clear();
 		this.labelsById.clear();
 		this.labelTimestampsById.clear();
 		this.latestSessionInfo = undefined;
+		this.activity = new SessionActivity();
 		this.leafId = null;
 		for (const entry of this.fileEntries) {
 			if (entry.type !== "session") this._indexEntry(entry);
@@ -2522,6 +2591,7 @@ export class SessionManager {
 	private _indexEntry(entry: SessionEntry): void {
 		this.byId.set(entry.id, entry);
 		this.leafId = entry.id;
+		if (entry.type === "message") this.activity.add(entry);
 		if (entry.type === "session_info") this.latestSessionInfo = entry;
 		if (entry.type === "label") {
 			if (entry.label) {
@@ -2536,6 +2606,7 @@ export class SessionManager {
 
 	private _rewriteFile(): void {
 		if (!this.persist || !this.sessionFile) return;
+		this._closeAppendHandle();
 		mkdirSync(dirname(this.sessionFile), { recursive: true });
 		// Replacing our own journal invalidates offsets into its old inode.
 		let entries: FileEntry[] = [];
@@ -2551,19 +2622,50 @@ export class SessionManager {
 		this.journal = { status: "owned", writtenEntryCount: entries.length, encoder };
 	}
 
+	private _journalBlobStore(path: string): Journal["blobStore"] {
+		// Hard links can share an inode but have different stores. All blob references
+		// in one journal must remain readable from the directory it was opened with.
+		const store = resolveJournalBlobStore(path, this.agentDir, this.customSessionDir);
+		if (this.journalBlobDir !== undefined && !pathsEqual(this.journalBlobDir, store.dir)) {
+			throw new JournalMediaStoreChangedError(path);
+		}
+		this.journalBlobDir = store.dir;
+		return store;
+	}
+
 	private _writeEntriesToFd(fd: number, path: string, encoder: JournalEntryEncoder): FileEntry[] {
 		const { dev, ino } = fstatSync(fd, { bigint: true });
-		const blobStore = resolveJournalBlobStore(path, this.agentDir, this.customSessionDir);
-		const journal = { path, blobStore, dev, ino };
+		let journal: Journal | undefined = this.journalBlobDir
+			? { path, dev, ino, blobStore: this._journalBlobStore(path) }
+			: undefined;
 		const entries: FileEntry[] = [];
+		const chunks: Buffer[] = [];
+		let buffered = 0;
+		const flush = () => {
+			if (!buffered) return;
+			writeFileSync(fd, chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, buffered));
+			chunks.length = 0;
+			buffered = 0;
+		};
 		let offset = 0;
 		for (const stored of this.fileEntries) {
-			const entry = prepareJournalEntry(stored, blobStore.dir);
+			const media = hasJournalMedia(stored);
+			if (media)
+				journal ??= {
+					path,
+					dev,
+					ino,
+					blobStore: this._journalBlobStore(path),
+				};
+			const entry = media ? prepareJournalEntry(stored, journal!.blobStore.dir) : stored;
 			const bytes = Buffer.from(`${encoder.serialize(entry)}\n`);
-			writeFileSync(fd, bytes);
-			entries.push(entry.type === "session" ? entry : deferJournalImages(entry, bytes, offset, journal));
+			if (buffered + bytes.length > SESSION_IO_BUFFER_SIZE) flush();
+			chunks.push(bytes);
+			buffered += bytes.length;
+			entries.push(media && entry.type !== "session" ? deferJournalImages(entry, bytes, offset, journal!) : entry);
 			offset += bytes.length;
 		}
+		flush();
 		return entries;
 	}
 
@@ -2629,7 +2731,7 @@ export class SessionManager {
 				changed = true;
 			}
 		}
-		if (changed) this.activeBranch = undefined;
+		if (changed) activeBranches.delete(this);
 	}
 
 	_persist(entry: SessionEntry): void {
@@ -2656,54 +2758,91 @@ export class SessionManager {
 		}
 	}
 
+	private _closeAppendHandle(): void {
+		const handle = this.appendHandle;
+		if (!handle) return;
+		this.appendHandle = undefined;
+		clearImmediate(handle.release);
+		closeSync(handle.fd);
+	}
+
+	private _openAppendHandle(path: string, checkSeparator: boolean) {
+		const handle = this.appendHandle;
+		if (handle) {
+			try {
+				// Honor chmod, then check that the writable path still names our descriptor.
+				accessSync(path, constants.W_OK);
+				const stats = statSync(path, { bigint: true });
+				if (stats.dev === handle.dev && stats.ino === handle.ino) return { fd: handle.fd, stats };
+			} catch (error) {
+				// A removed journal is recreated by the normal append open below.
+				if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+			}
+			this._closeAppendHandle();
+		}
+		const fd = openSync(path, checkSeparator ? "a+" : "a");
+		try {
+			const stats = fstatSync(fd, { bigint: true });
+			// Managers have no required close call. Share a descriptor within a burst of
+			// appends, then release it even if the SDK caller drops the manager.
+			const release = setImmediate(() => this._closeAppendHandle()).unref();
+			this.appendHandle = { fd, dev: stats.dev, ino: stats.ino, release };
+			return { fd, stats };
+		} catch (error) {
+			closeSync(fd);
+			throw error;
+		}
+	}
+
 	/** Write every accepted entry the journal lacks, so later entries never reference a missing parent. */
 	private _writeUnwritten(
 		sessionFile: string,
-		{ writtenEntryCount, checkSeparator, encoder }: Extract<JournalState, { status: "owned" }>,
+		journal: Extract<JournalState, { status: "owned" }>,
 		appended?: SessionEntry,
 	): void {
-		const unwritten = this.fileEntries.slice(writtenEntryCount);
-		if (unwritten.length === 0) return;
-		if (unwritten[0] === appended) {
-			const blobStore = resolveJournalBlobStore(sessionFile, this.agentDir, this.customSessionDir);
-			const stored = prepareJournalEntry(appended, blobStore.dir);
-			const line = `${encoder.serialize(stored)}\n`;
-			let offset = 0;
-			let dev = 0n;
-			let ino = 0n;
-			let payload: Buffer;
-			let needsSeparator = false;
-			const fd = openSync(sessionFile, checkSeparator ? "a+" : "a");
-			try {
-				const stats = fstatSync(fd, { bigint: true });
-				dev = stats.dev;
-				ino = stats.ino;
-				offset = Number(stats.size);
-				if (checkSeparator && offset > 0) {
-					const last = Buffer.allocUnsafe(1);
-					needsSeparator = readSync(fd, last, 0, 1, offset - 1) === 1 && last[0] !== 10;
-				}
-				payload = Buffer.from(needsSeparator ? `\n${line}` : line);
-				writeFileSync(fd, payload);
-			} finally {
-				closeSync(fd);
-			}
-			const bytes = needsSeparator ? payload.subarray(1) : payload;
-			const deferred = deferJournalImages(stored, bytes, needsSeparator ? offset + 1 : offset, {
-				path: sessionFile,
-				blobStore,
-				dev,
-				ino,
-			});
-			if (deferred !== appended) {
-				this.fileEntries[writtenEntryCount] = deferred;
-				this.byId.set(deferred.id, deferred);
-				this.activeBranch = undefined;
-			}
-			this.journal = { status: "owned", writtenEntryCount: this.fileEntries.length, encoder };
-		} else {
+		const { writtenEntryCount, checkSeparator, encoder } = journal;
+		if (writtenEntryCount === this.fileEntries.length) return;
+		if (!appended || this.fileEntries[writtenEntryCount] !== appended) {
 			// A failed write may have left nothing, complete records or a partial line; memory is authoritative.
 			this._rewriteFile();
+			return;
+		}
+		try {
+			const media = hasJournalMedia(appended);
+			const store = media || this.journalBlobDir ? this._journalBlobStore(sessionFile) : undefined;
+			const blobStore = media ? store : undefined;
+			const stored = blobStore ? prepareJournalEntry(appended, blobStore.dir) : appended;
+			const line = `${encoder.serialize(stored)}\n`;
+			const { fd, stats } = this._openAppendHandle(sessionFile, !!checkSeparator);
+			const offset = Number(stats.size);
+			let needsSeparator = false;
+			if (checkSeparator && offset > 0) {
+				const last = Buffer.allocUnsafe(1);
+				needsSeparator = readSync(fd, last, 0, 1, offset - 1) === 1 && last[0] !== 10;
+			}
+			const payload = needsSeparator ? `\n${line}` : line;
+			if (blobStore) {
+				const bytes = Buffer.from(payload);
+				writeFileSync(fd, bytes);
+				const deferred = deferJournalImages(
+					stored,
+					needsSeparator ? bytes.subarray(1) : bytes,
+					offset + Number(needsSeparator),
+					{ path: sessionFile, dev: stats.dev, ino: stats.ino, blobStore },
+				);
+				if (deferred !== appended) {
+					this.fileEntries[writtenEntryCount] = deferred;
+					this.byId.set(deferred.id, deferred);
+					activeBranches.delete(this);
+				}
+			} else {
+				writeFileSync(fd, payload);
+			}
+			journal.writtenEntryCount = this.fileEntries.length;
+			journal.checkSeparator = false;
+		} catch (error) {
+			this._closeAppendHandle();
+			throw error;
 		}
 	}
 
@@ -2712,11 +2851,13 @@ export class SessionManager {
 		const previousLeafId = this.leafId;
 		const previousLatestSessionInfo = this.latestSessionInfo;
 		this.fileEntries.push(entry);
+		if (entry.type === "message") this.activity.add(entry);
 		this.byId.set(entry.id, entry);
 		this.leafId = entry.id;
 		if (entry.type === "session_info") this.latestSessionInfo = entry;
-		const branch = this.activeBranch;
+		const branch = activeBranches.get(this);
 		if (branch?.fileEntries === this.fileEntries && branch.leafId === entry.parentId) {
+			branch.projection = undefined;
 			branch.leafId = entry.id;
 			branch.path.push(entry);
 			if (entry.type === "compaction") Object.assign(branch, buildBranchContext(branch.path));
@@ -2728,18 +2869,23 @@ export class SessionManager {
 		try {
 			this._persist(entry);
 		} catch (error) {
-			// Roll back memory state when initial exclusive creation refuses to overwrite an existing file.
+			// Reject a store switch or an exclusive creation conflict without accepting the new entry.
 			// Post-creation write failures (#257) remain in memory so the next write can recover them.
 			if (
-				this.journal.status === "deferred" &&
-				error instanceof Error &&
-				(error as NodeJS.ErrnoException).code === "EEXIST"
+				error instanceof JournalMediaStoreChangedError ||
+				(this.journal.status === "deferred" &&
+					error instanceof Error &&
+					(error as NodeJS.ErrnoException).code === "EEXIST")
 			) {
 				this.fileEntries.pop();
 				this.byId.delete(entry.id);
 				this.leafId = previousLeafId;
 				this.latestSessionInfo = previousLatestSessionInfo;
-				this.activeBranch = undefined;
+				activeBranches.delete(this);
+				this.activity = new SessionActivity();
+				for (const stored of this.fileEntries) {
+					if (stored.type === "message") this.activity.add(stored);
+				}
 			}
 			throw error;
 		}
@@ -2859,7 +3005,7 @@ export class SessionManager {
 		prunedToolNames?: ReadonlySet<string>,
 	): string {
 		const timestamp = new Date().toISOString();
-		const projection = this.buildSessionProjection();
+		const projection = projectionForAccounting(this);
 		const id = generateId(this.byId);
 		const entry: CompactionEntry<T> = {
 			type: "compaction",
@@ -2944,19 +3090,17 @@ export class SessionManager {
 		}
 		try {
 			const stats = statSync(this.sessionFile);
-			const indexEntry = buildSessionIndexEntryFromEntries(this.fileEntries, stats);
+			const indexEntry = this.activity.summary(this.fileEntries, this.getSessionName(), stats);
 			if (!indexEntry) return;
 			const dir = dirname(this.sessionFile);
 			const existing = readSessionIndexSync(dir);
-			const currentJsonlFiles = new Set(readdirSync(dir).filter((file) => file.endsWith(".jsonl")));
-			const nextEntries: Record<string, SessionIndexEntry> = {};
-			for (const [fileName, entry] of Object.entries(existing)) {
-				if (currentJsonlFiles.has(fileName)) {
-					nextEntries[fileName] = entry;
-				}
+			// Rename also prunes deleted journals, but never rebuilds their summaries.
+			const currentFiles = new Set(readdirSync(dir));
+			for (const fileName of Object.keys(existing)) {
+				if (!currentFiles.has(fileName)) delete existing[fileName];
 			}
-			nextEntries[basename(this.sessionFile)] = indexEntry;
-			writeSessionIndex(dir, nextEntries);
+			existing[basename(this.sessionFile)] = indexEntry;
+			writeSessionIndex(dir, existing);
 		} catch {
 			// Best-effort index maintenance; read paths reconcile lazily.
 		}
@@ -3182,16 +3326,17 @@ export class SessionManager {
 	}
 
 	private _getActiveBranch(): ActiveBranch {
-		const cached = this.activeBranch;
+		const cached = activeBranches.get(this);
 		if (cached?.fileEntries === this.fileEntries && cached.leafId === this.leafId) return cached;
 		const path = buildSessionPath(this.fileEntries, this.leafId, this.byId);
-		this.activeBranch = {
+		const branch = {
 			fileEntries: this.fileEntries,
 			leafId: this.leafId,
 			path,
 			...buildBranchContext(path),
 		};
-		return this.activeBranch;
+		activeBranches.set(this, branch);
+		return branch;
 	}
 
 	/**
@@ -3300,6 +3445,7 @@ export class SessionManager {
 			throw new Error(`Entry ${branchFromId} not found`);
 		}
 		this.leafId = branchFromId;
+		activeBranches.delete(this);
 	}
 
 	/**
@@ -3310,6 +3456,7 @@ export class SessionManager {
 	resetLeaf(): void {
 		this.beforeMutation?.();
 		this.leafId = null;
+		activeBranches.delete(this);
 	}
 
 	/**
@@ -3330,6 +3477,7 @@ export class SessionManager {
 		}
 		const fromId = this.leafId ?? "root";
 		this.leafId = branchFromId;
+		activeBranches.delete(this);
 		const entry: BranchSummaryEntry = {
 			type: "branch_summary",
 			id: generateId(this.byId),
@@ -3375,10 +3523,12 @@ export class SessionManager {
 			cacheSessionId,
 		};
 
+		this._closeAppendHandle();
 		this.fileEntries = [header, ...branchEntries];
 		this.sessionId = newSessionId;
 		if (this.persist) {
 			this.sessionFile = newSessionFile;
+			this.journalBlobDir = undefined;
 			this.journal = { status: "deferred" };
 			this._buildIndex();
 
@@ -3423,6 +3573,7 @@ export class SessionManager {
 			entries,
 		);
 		manager.sessionFile = sessionFile;
+		if (sessionFile !== undefined && verifiedJournal !== undefined) manager._journalBlobStore(sessionFile);
 		manager.expectedJournalIdentity = verifiedJournal;
 		manager.journal =
 			sessionFile !== undefined && verifiedJournal !== undefined
@@ -3442,6 +3593,7 @@ export class SessionManager {
 	/** Save boundaries force even setup-only state and entries left by failed writes to disk, or throw. */
 	flushWorkingSession(): void {
 		if (!this.persist || !this.sessionFile) return;
+		this._closeAppendHandle();
 		if (this.journal.status === "deferred") {
 			mkdirSync(dirname(this.sessionFile), { recursive: true });
 			let fd: number;
@@ -3587,7 +3739,7 @@ export class SessionManager {
 			const chunk = Buffer.allocUnsafe(SESSION_IO_BUFFER_SIZE);
 			let used = 0;
 			const { dev, ino } = fstatSync(fd, { bigint: true });
-			const blobStore = resolveJournalBlobStore(newSessionFile, options?.agentDir, sessionDir);
+			const blobStore = fork._journalBlobStore(newSessionFile);
 			// Look for available blobs nearest the source first. Only then assume a containing
 			// custom directory is the shared store for missing blobs.
 			const missing =
@@ -3663,13 +3815,31 @@ export class SessionManager {
 		const resolvedCwd = resolvePath(cwd);
 
 		try {
-			for (const file of readdirSync(dir)) {
-				if (!file.endsWith(".jsonl")) continue;
+			const files = readdirSync(dir).filter((file) => file.endsWith(".jsonl"));
+			const suffix = `_${id}.jsonl`;
+			const candidate = files.find((file) => file.endsWith(suffix));
+			const matches = (file: string) => {
 				const path = join(dir, file);
 				const header = readSessionHeaderForDiscovery(path);
-				if (header?.id !== id) continue;
-				if (filterCwd && !sessionCwdMatches(getSessionHeaderCwd(header), resolvedCwd)) continue;
-				return path;
+				return header?.id === id && (!filterCwd || sessionCwdMatches(getSessionHeaderCwd(header), resolvedCwd));
+			};
+			// The name is a hint, not an ID: a renamed copy earlier in directory order must still win.
+			const found = candidate && matches(candidate);
+			const index = found && files[0] !== candidate ? readSessionIndexSync(dir) : undefined;
+			for (const file of files) {
+				if (file === candidate) {
+					if (found) return join(dir, file);
+					continue;
+				}
+				const cached = index?.[file];
+				if (cached?.valid && cached.id !== id) {
+					try {
+						if (indexStatMatches(cached, statSync(join(dir, file)))) continue;
+					} catch {
+						// Discovery tolerates a single inaccessible or concurrently removed file.
+					}
+				}
+				if (matches(file)) return join(dir, file);
 			}
 		} catch {
 			// Exact session discovery is best-effort, matching list().

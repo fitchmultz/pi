@@ -12,6 +12,7 @@ import {
 	McpAuthRequiredError,
 	McpHttpError,
 	McpSessionExpiredError,
+	StreamableHttpTransport,
 } from "@earendil-works/pi-mcp";
 import { createInMemoryTransportPair, type InMemoryTransport } from "@earendil-works/pi-mcp/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -615,6 +616,7 @@ for await (const line of createInterface({ input: process.stdin })) {
 		requests: { method: string; params: unknown }[],
 		kind: "stay" | "exit" | "refuse" | "ignore" = "stay",
 		listChanged = false,
+		ttlMs = 0,
 	) {
 		const pair = createInMemoryTransportPair();
 		servers.push(pair.server);
@@ -650,7 +652,9 @@ for await (const line of createInterface({ input: process.stdin })) {
 						}),
 				);
 			} else if (message.method === "tools/list") {
-				reply({ result: { tools: [{ name: "echo", inputSchema: { type: "object" } }] } });
+				reply({
+					result: { tools: [{ name: "echo", inputSchema: { type: "object" } }], ttlMs, cacheScope: "public" },
+				});
 			} else {
 				reply({ result: { resultType: "complete", content: [{ type: "text", text: "ok" }] } });
 			}
@@ -760,11 +764,161 @@ for await (const line of createInterface({ input: process.stdin })) {
 		expect(ignoring.opened()).toBe(1);
 	});
 
+	it("reuses a private listing without a TTL only under the same authorization", async () => {
+		const url = "https://example.invalid/mcp";
+		let generation = 1;
+		let lists = 0;
+		const connection = new McpServerConnection({
+			entry: { name: "docs", config: { url, auth: { provider: "example" } }, source: "test" },
+			cwd: process.cwd(),
+			credentials: new McpOAuthCredentialStore(new InMemoryAuthStorageBackend()),
+			providerToken: async () => String(generation),
+			onTools: () => {},
+			createTransport: (_entry, _cwd, authProvider) =>
+				new StreamableHttpTransport({
+					url,
+					authProvider,
+					openGetStream: false,
+					fetch: async (_url, init) => {
+						const { id, method } = JSON.parse(String(init?.body));
+						if (method === "notifications/initialized") return new Response(null, { status: 202 });
+						const result =
+							method === "initialize"
+								? {
+										protocolVersion: LATEST_PROTOCOL_VERSION,
+										capabilities: { tools: {} },
+										serverInfo: { name: "docs", version: "1" },
+									}
+								: {
+										tools: [{ name: `search${++lists}`, inputSchema: { type: "object" } }],
+										cacheScope: "private",
+									};
+						return Response.json({ jsonrpc: "2.0", id, result });
+					},
+				}),
+		});
+		try {
+			await connection.getClient();
+			await connection.refreshIfStale();
+			expect(lists).toBe(1);
+			generation++;
+			await connection.refreshIfStale();
+			expect(connection.tools.map(({ name }) => name)).toEqual(["search2"]);
+			await connection.refreshIfStale();
+			expect(lists).toBe(2);
+		} finally {
+			await connection.close();
+		}
+	});
+
+	it.each(["single page", "multiple pages", "rejected cursor", "rotates twice"])(
+		"binds a private listing to its own authorization across credential rotation (%s)",
+		async (pagination) => {
+			const started = Promise.withResolvers<void>();
+			const finish = Promise.withResolvers<void>();
+			let generation = 1;
+			let lists = 0;
+			const published: string[][] = [];
+			const url = "https://example.invalid/mcp";
+			const connection = new McpServerConnection({
+				entry: {
+					name: "docs",
+					config: { url, protocol: "2026-07-28", auth: { provider: "example" } },
+					source: "test",
+				},
+				cwd: process.cwd(),
+				credentials: new McpOAuthCredentialStore(new InMemoryAuthStorageBackend()),
+				providerToken: async () => String(generation),
+				onTools: (current) => published.push(current.tools.map(({ name }) => name)),
+				createTransport: (_entry, _cwd, authProvider) =>
+					new StreamableHttpTransport({
+						url,
+						authProvider,
+						fetch: async (_url, init) => {
+							const { id, method, params } = JSON.parse(String(init?.body));
+							const reply = (result: unknown) => Response.json({ jsonrpc: "2.0", id, result });
+							if (method === "server/discover")
+								return reply({ supportedVersions: ["2026-07-28"], capabilities: { tools: {} } });
+							if (method === "tools/call") return reply({ content: [] });
+							const version =
+								new Headers(init?.headers).get("Authorization") === "Bearer 1" ? "first" : "second";
+							if (++lists === 2) {
+								started.resolve();
+								await finish.promise;
+							}
+							if (pagination === "rejected cursor" && params?.cursor) {
+								return Response.json({
+									jsonrpc: "2.0",
+									id,
+									error: { code: -32602, message: "Invalid cursor" },
+								});
+							}
+							const rotatesAgain = pagination === "rotates twice" && lists === 4;
+							if (rotatesAgain) generation++;
+							const more = (pagination !== "single page" && lists === 2) || rotatesAgain;
+							return reply({
+								tools: [{ name: version, inputSchema: { type: "object" } }],
+								...(more && !params?.cursor ? { nextCursor: "more" } : {}),
+								ttlMs: lists === 1 ? 0 : 60_000,
+								cacheScope: "private",
+							});
+						},
+					}),
+			});
+			try {
+				await connection.getClient();
+				const refresh = connection.refreshIfStale();
+				await started.promise;
+				generation++;
+				await connection.callTool("first", {}, {});
+				finish.resolve();
+				await refresh;
+				if (pagination === "rotates twice") {
+					expect(lists).toBe(5);
+					expect(published).toEqual([["first"]]);
+					expect(connection.error).toContain("authorization changed");
+				} else if (pagination !== "single page") {
+					expect(published).toEqual([["first"], ["second"]]);
+				}
+				await connection.refreshIfStale();
+				expect(connection.tools.map(({ name }) => name)).toEqual(["second"]);
+				await connection.refreshIfStale();
+				expect(lists).toBe(pagination === "rotates twice" ? 6 : pagination === "single page" ? 3 : 4);
+			} finally {
+				finish.resolve();
+				await connection.close();
+			}
+		},
+	);
+
+	it("shares overlapping listings, then revalidates exactly at expiry", async () => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		const requests: { method: string; params: unknown }[] = [];
+		const { connection } = connect({ name: "fake", config: { command: "unused" }, source: "test" }, [
+			() => createStatelessTransport(requests, "stay", false, 100),
+		]);
+		const lists = () => requests.filter((request) => request.method === "tools/list").length;
+		try {
+			await connection.getClient();
+			vi.setSystemTime(Date.now() + 99);
+			await connection.refreshIfStale();
+			expect(lists()).toBe(1);
+			vi.setSystemTime(Date.now() + 1);
+			await Promise.all([connection.refreshIfStale(), connection.refreshIfStale()]);
+			expect(lists()).toBe(2);
+			await connection.refreshIfStale();
+			expect(lists()).toBe(2);
+		} finally {
+			vi.useRealTimers();
+			await connection.close();
+		}
+	});
+
 	it("follows tool changes of MCP 2026-07-28 servers through a subscription", async () => {
 		const requests: { method: string; params: unknown }[] = [];
 		const { connection } = connect(
 			{ name: "fake", config: { command: "unused", protocol: "2026-07-28" }, source: "test" },
-			[() => createStatelessTransport(requests, "stay", true)],
+			[() => createStatelessTransport(requests, "stay", true, 60_000)],
 		);
 		await connection.getClient();
 		await vi.waitFor(() => expect(requests.map((request) => request.method)).toContain("subscriptions/listen"));

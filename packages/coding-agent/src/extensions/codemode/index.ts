@@ -63,6 +63,7 @@ export function createCodemodeExtension(options: CodemodeExtensionOptions = {}):
 				models: options.models ?? true,
 				hostWaits: options.hostWaits,
 				getSessionTools: () => ({ all: pi.getAllTools(), active: pi.getActiveTools() }),
+				getToolRegistryVersion: pi.getToolRegistryVersion,
 				getPendingNamespaces: () => pi.getPendingNamespaces(),
 				getToolNamespace: (name) => pi.getAllTools().find((tool) => tool.name === name)?.namespace,
 				getToolGuidelines: () =>

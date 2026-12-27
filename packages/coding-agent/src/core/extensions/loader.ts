@@ -991,6 +991,11 @@ function createExtensionAPI(
 			return runtime.getAllTools();
 		},
 
+		getToolRegistryVersion() {
+			assertActive();
+			return runtime.getToolRegistryVersion?.() ?? 0;
+		},
+
 		registerPendingNamespace(namespace: ToolNamespace, ready: Promise<unknown>) {
 			assertActive();
 			const entry: PendingNamespace = { namespace, ready: ready.then(() => undefined) };

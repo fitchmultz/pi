@@ -418,6 +418,7 @@ function runVm(vm: QuickJS, options: StartVmOptions, clock?: VirtualClock, prelu
 				message.payload === undefined ? vm.undefined : vm.newString(message.payload),
 				message.properties === undefined ? vm.undefined : vm.newString(message.properties),
 				message.display === undefined ? vm.undefined : vm.newString(message.display),
+				message.tools === undefined ? vm.undefined : vm.newString(message.tools),
 			);
 		});
 		drain();
