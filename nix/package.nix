@@ -147,7 +147,7 @@ stdenv.mkDerivation {
       "const fs = require('node:fs');
        const path = require('node:path');
        const supported = new Set(['darwin-arm64', 'linux-arm64-gnu', 'linux-x64-gnu']);
-       const host = process.platform + '-' + process.arch + (process.platform === 'linux' ? '-gnu' : '');
+       const host = process.platform === 'linux' ? process.platform + '-' + process.arch + '-gnu' : process.platform + '-' + process.arch;
        if (supported.has(host)) {
          const dir = '$out/lib/pi/node_modules/@earendil-works/pi-tui/native/' + process.platform + '/prebuilds/' + host;
          if (!fs.existsSync(dir)) throw new Error('Missing TUI native prebuild directory: ' + dir);

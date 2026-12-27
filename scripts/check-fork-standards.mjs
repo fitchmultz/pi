@@ -3,8 +3,10 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { getLeadingCommentRanges, isToken, SyntaxKind } from "typescript/ast";
 import { API } from "typescript/sync";
-import { forkSources as files } from "./fork-sources.mjs";
+import { getForkSources } from "./fork-sources.mjs";
 import { termuxCompiler } from "./termux-compiler.ts";
+
+const files = getForkSources();
 
 /** @import { Node } from "typescript/ast" */
 const suppression = /\b(?:biome-ignore|eslint-disable|oxlint-disable)\b|@ts-(?:ignore|nocheck|expect-error)\b/gi;

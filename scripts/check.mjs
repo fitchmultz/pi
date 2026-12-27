@@ -7,6 +7,7 @@
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
+import { ensureUpstreamBase } from "./fork-sources.mjs";
 import { termuxCompiler } from "./termux-compiler.ts";
 
 // typescript's exports leave out its bin: found through its package.json, which they include.
@@ -54,6 +55,8 @@ const STEPS = [
 	],
 ];
 
+// Fetch the pinned upstream baseline once before spawning parallel fork checks.
+ensureUpstreamBase();
 const results = await Promise.all(STEPS.map(([name, cwd, args]) => run(name, cwd, args)));
 const failed = results.filter((result) => result.code !== 0);
 for (const { name, code } of failed) console.error(`check failed: ${name} (exit ${code})`);

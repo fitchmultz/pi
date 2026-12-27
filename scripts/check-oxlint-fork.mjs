@@ -3,8 +3,10 @@ import { accessSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { API } from "typescript/sync";
-import { forkSources } from "./fork-sources.mjs";
+import { getForkSources } from "./fork-sources.mjs";
 import { termuxCompiler } from "./termux-compiler.ts";
+
+const forkSources = getForkSources();
 
 const api = new API({ cwd: process.cwd(), tsserverPath: termuxCompiler });
 try {
