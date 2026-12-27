@@ -6,6 +6,89 @@ use encoding_rs::Decoder;
 use serde_json::{Value, json};
 
 const NEWLINE: u8 = 0x0a;
+const BLOCK: usize = 64;
+
+fn count_newlines(bytes: &[u8]) -> u64 {
+    let mut count = 0u64;
+    let (chunks, remainder) = bytes.as_chunks::<BLOCK>();
+    for block in chunks {
+        let mut sub = 0u64;
+        for &b in block {
+            sub += u64::from(b == NEWLINE);
+        }
+        count += sub;
+    }
+    for &b in remainder {
+        count += u64::from(b == NEWLINE);
+    }
+    count
+}
+
+fn find_newline(bytes: &[u8]) -> Option<usize> {
+    bytes.iter().position(|&b| b == NEWLINE)
+}
+
+fn rfind_newline(bytes: &[u8]) -> Option<usize> {
+    bytes.iter().rposition(|&b| b == NEWLINE)
+}
+
+/// Returns `Ok(offset)` of the 1-based `nth` newline in `bytes`, or `Err(count)` if fewer exist.
+fn find_nth_newline_or_count(bytes: &[u8], nth: u64) -> Result<usize, u64> {
+    debug_assert!(nth >= 1);
+    let mut seen = 0u64;
+    let mut offset = 0usize;
+    let (chunks, remainder) = bytes.as_chunks::<BLOCK>();
+    for block in chunks {
+        let block_count = count_newlines(block);
+        if seen + block_count >= nth {
+            for (i, &b) in block.iter().enumerate() {
+                if b == NEWLINE {
+                    seen += 1;
+                    if seen == nth {
+                        return Ok(offset + i);
+                    }
+                }
+            }
+        }
+        seen += block_count;
+        offset += BLOCK;
+    }
+    for (i, &b) in remainder.iter().enumerate() {
+        if b == NEWLINE {
+            seen += 1;
+            if seen == nth {
+                return Ok(offset + i);
+            }
+        }
+    }
+    Err(seen)
+}
+
+struct ChunkView<'a> {
+    chunk: &'a [u8],
+    base: u64,
+    bom: bool,
+}
+
+impl ChunkView<'_> {
+    fn feed(
+        &self,
+        decoder: &mut Decoder,
+        mut from: usize,
+        to: usize,
+        total: &mut u64,
+        scratch: &mut [u8; 4096],
+    ) {
+        // Decoding the whole file drops a leading byte-order mark.
+        if self.bom && self.base + (from as u64) < 3 {
+            from = to.min((3 - self.base) as usize);
+        }
+        if to <= from {
+            return;
+        }
+        *total += decode_len(decoder, &self.chunk[from..to], false, scratch);
+    }
+}
 
 pub struct LineScanner {
     start_line: u64,
@@ -78,34 +161,174 @@ impl LineScanner {
 
     fn process(&mut self, chunk: &[u8]) {
         let base = self.position;
-        let mut from = 0;
-        let mut index = 0;
-        while let Some(found) = chunk[index..].iter().position(|byte| *byte == NEWLINE) {
-            let newline = index + found;
-            // The newline ends line `self.newlines`; it belongs to the selection between selected lines only.
-            self.feed(chunk, base, from, newline);
-            let line = self.newlines;
-            let position = base + newline as u64;
-            if line == self.start_line {
-                self.end_first_line(position);
+        let len = chunk.len();
+        let view = ChunkView {
+            chunk,
+            base,
+            bom: self.bom,
+        };
+        let mut pos = 0usize;
+        while pos < len {
+            let rem = &chunk[pos..];
+            if self.start.is_none() {
+                let need = self.start_line - self.newlines;
+                match find_nth_newline_or_count(rem, need) {
+                    Ok(rel) => {
+                        let nl = pos + rel;
+                        self.newlines = self.start_line;
+                        self.line_start = base + nl as u64 + 1;
+                        self.begin(self.line_start);
+                        pos = nl + 1;
+                        continue;
+                    }
+                    Err(found) => {
+                        self.newlines += found;
+                        break;
+                    }
+                }
             }
-            if self.is_last_line(line) {
-                self.end_selection(position);
+            if self.end.is_some() && self.first_line_end.is_some() {
+                self.newlines += count_newlines(rem);
+                break;
             }
-            self.feed(chunk, base, newline, newline + 1);
-            from = newline + 1;
-            self.newlines += 1;
-            self.line_start = position + 1;
-            if self.newlines == self.start_line {
-                self.begin(self.line_start);
+            if let Some(first_line) = self.first_line.as_mut() {
+                if let Some(rel) = find_newline(rem) {
+                    let nl = pos + rel;
+                    view.feed(
+                        first_line,
+                        pos,
+                        nl,
+                        &mut self.first_line_bytes,
+                        &mut self.scratch,
+                    );
+                    let last = self.is_last_line(self.newlines);
+                    if let Some(selection) = self.selection.as_mut() {
+                        view.feed(
+                            selection,
+                            pos,
+                            if last { nl } else { nl + 1 },
+                            &mut self.selected_bytes,
+                            &mut self.scratch,
+                        );
+                    }
+                    let nl_pos = base + nl as u64;
+                    self.end_first_line(nl_pos);
+                    if last {
+                        self.end_selection(nl_pos);
+                    }
+                    self.newlines += 1;
+                    self.line_start = nl_pos + 1;
+                    if !last && self.is_last_line(self.newlines) {
+                        self.last_line_start = Some(self.line_start);
+                    }
+                    pos = nl + 1;
+                    continue;
+                }
+                view.feed(
+                    first_line,
+                    pos,
+                    len,
+                    &mut self.first_line_bytes,
+                    &mut self.scratch,
+                );
+                if let Some(selection) = self.selection.as_mut() {
+                    view.feed(
+                        selection,
+                        pos,
+                        len,
+                        &mut self.selected_bytes,
+                        &mut self.scratch,
+                    );
+                }
+                break;
             }
-            if self.is_last_line(self.newlines) {
-                self.last_line_start = Some(self.line_start);
+            if let Some(end_line) = self.end_line {
+                let need = end_line - self.newlines;
+                if need > 1 {
+                    match find_nth_newline_or_count(rem, need - 1) {
+                        Ok(rel) => {
+                            let nl = pos + rel;
+                            if let Some(selection) = self.selection.as_mut() {
+                                view.feed(
+                                    selection,
+                                    pos,
+                                    nl + 1,
+                                    &mut self.selected_bytes,
+                                    &mut self.scratch,
+                                );
+                            }
+                            self.newlines = end_line - 1;
+                            self.line_start = base + nl as u64 + 1;
+                            self.last_line_start = Some(self.line_start);
+                            pos = nl + 1;
+                            continue;
+                        }
+                        Err(found) => {
+                            if let Some(selection) = self.selection.as_mut() {
+                                view.feed(
+                                    selection,
+                                    pos,
+                                    len,
+                                    &mut self.selected_bytes,
+                                    &mut self.scratch,
+                                );
+                            }
+                            self.newlines += found;
+                            if found > 0
+                                && let Some(last) = rfind_newline(rem)
+                            {
+                                self.line_start = base + (pos + last) as u64 + 1;
+                            }
+                            break;
+                        }
+                    }
+                }
+                if let Some(rel) = find_newline(rem) {
+                    let nl = pos + rel;
+                    if let Some(selection) = self.selection.as_mut() {
+                        view.feed(
+                            selection,
+                            pos,
+                            nl,
+                            &mut self.selected_bytes,
+                            &mut self.scratch,
+                        );
+                    }
+                    let nl_pos = base + nl as u64;
+                    self.end_selection(nl_pos);
+                    self.newlines += 1;
+                    self.line_start = nl_pos + 1;
+                    pos = nl + 1;
+                    continue;
+                }
+                if let Some(selection) = self.selection.as_mut() {
+                    view.feed(
+                        selection,
+                        pos,
+                        len,
+                        &mut self.selected_bytes,
+                        &mut self.scratch,
+                    );
+                }
+                break;
             }
-            index = newline + 1;
+            // Selection extends to EOF and first_line is already complete.
+            if let Some(selection) = self.selection.as_mut() {
+                view.feed(
+                    selection,
+                    pos,
+                    len,
+                    &mut self.selected_bytes,
+                    &mut self.scratch,
+                );
+            }
+            self.newlines += count_newlines(rem);
+            if let Some(last) = rfind_newline(rem) {
+                self.line_start = base + (pos + last) as u64 + 1;
+            }
+            break;
         }
-        self.feed(chunk, base, from, chunk.len());
-        self.position += chunk.len() as u64;
+        self.position += len as u64;
     }
 
     pub fn finish(mut self) -> Value {
@@ -157,23 +380,6 @@ impl LineScanner {
         self.end = Some(position);
         if let Some(mut decoder) = self.selection.take() {
             self.selected_bytes += decode_len(&mut decoder, &[], true, &mut self.scratch);
-        }
-    }
-
-    fn feed(&mut self, chunk: &[u8], base: u64, mut from: usize, to: usize) {
-        // Decoding the whole file drops a leading byte-order mark.
-        if self.bom && base + (from as u64) < 3 {
-            from = to.min((3 - base) as usize);
-        }
-        if to <= from {
-            return;
-        }
-        let bytes = &chunk[from..to];
-        if let Some(decoder) = &mut self.selection {
-            self.selected_bytes += decode_len(decoder, bytes, false, &mut self.scratch);
-        }
-        if let Some(decoder) = &mut self.first_line {
-            self.first_line_bytes += decode_len(decoder, bytes, false, &mut self.scratch);
         }
     }
 }
@@ -236,6 +442,61 @@ mod tests {
             assert_eq!(last["selectedBytes"], second);
             assert_eq!(last["firstLineBytes"], second);
             assert_eq!(last["end"], file.len());
+        }
+    }
+
+    #[test]
+    fn updates_line_start_after_bounded_selection_for_trailing_lines() {
+        let with_nl = b"l0\nl1\nl2\nl3\n";
+        let without_nl = b"l0\nl1\nl2\nl3";
+        for chunk in [1, 3, 64, 4096] {
+            let mut s1 = LineScanner::new(0, Some(1));
+            for piece in with_nl.chunks(chunk) {
+                s1.push(piece);
+            }
+            let out1 = s1.finish();
+            assert_eq!(out1["newlines"], 4);
+            assert_eq!(out1["start"], 0);
+            assert_eq!(out1["end"], 2);
+            assert_eq!(out1["lastLineStart"], 0);
+
+            let mut s2 = LineScanner::new(0, Some(1));
+            for piece in without_nl.chunks(chunk) {
+                s2.push(piece);
+            }
+            let out2 = s2.finish();
+            assert_eq!(out2["newlines"], 3);
+            assert_eq!(out2["start"], 0);
+            assert_eq!(out2["end"], 2);
+            assert_eq!(out2["lastLineStart"], 0);
+        }
+    }
+
+    #[test]
+    fn updates_line_start_when_selection_starts_or_ends_beyond_eof() {
+        let file = b"a\nb\nc\n";
+        for chunk in [1, 2, 4, 64] {
+            // (a) Selection starting beyond EOF on a newline-terminated file.
+            let mut beyond = LineScanner::new(10, Some(15));
+            for piece in file.chunks(chunk) {
+                beyond.push(piece);
+            }
+            let out = beyond.finish();
+            assert_eq!(out["newlines"], 3);
+            assert_eq!(out["start"], file.len());
+            assert_eq!(out["end"], file.len());
+            assert_eq!(out["lastLineStart"], file.len());
+
+            // (b) Bounded selection extending beyond EOF on a newline-terminated file.
+            let mut spanning = LineScanner::new(0, Some(10));
+            for piece in file.chunks(chunk) {
+                spanning.push(piece);
+            }
+            let out = spanning.finish();
+            assert_eq!(out["newlines"], 3);
+            assert_eq!(out["start"], 0);
+            assert_eq!(out["end"], file.len());
+            assert_eq!(out["lastLineStart"], file.len());
         }
     }
 }

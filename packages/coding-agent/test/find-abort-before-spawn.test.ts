@@ -11,17 +11,22 @@ vi.mock("../src/utils/tools-manager.ts", () => ({
 	spawnSearchTool: mocks.spawn,
 }));
 
-vi.mock("node:fs/promises", async (importOriginal) => ({
-	...(await importOriginal<typeof fs>()),
-	access: async (filePath: string) => {
+vi.mock("node:fs", async (importOriginal) => ({
+	...(await importOriginal<typeof nodeFs>()),
+	accessSync: (filePath: string) => {
 		if (!mocks.abortOnRealpath && filePath.endsWith(".git")) mocks.controller.abort();
 	},
+}));
+
+vi.mock("node:fs/promises", async (importOriginal) => ({
+	...(await importOriginal<typeof fs>()),
 	realpath: async (filePath: string) => {
 		if (mocks.abortOnRealpath) mocks.controller.abort();
 		return filePath;
 	},
 }));
 
+import type * as nodeFs from "node:fs";
 import type * as fs from "node:fs/promises";
 import { createFindToolDefinition } from "../src/core/tools/find.ts";
 

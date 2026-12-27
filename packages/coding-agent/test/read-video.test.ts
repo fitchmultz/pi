@@ -1,5 +1,15 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	mkdtempSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	statSync,
+	symlinkSync,
+	truncateSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getModel } from "@earendil-works/pi-ai/compat";
@@ -190,4 +200,91 @@ describe("native video input", () => {
 		expect(detectSupportedMediaMimeType(Buffer.from("0000000877696465", "hex"), "old.mov")).toBe("video/quicktime");
 		expect(detectSupportedMediaMimeType(Buffer.from("text"), "test.mov")).toBeNull();
 	});
+
+	it.skipIf(process.platform === "win32")(
+		"caches authoritative ffprobe results without negatively caching transient failures",
+		async () => {
+			const path = join(cwd, "probe-cache.mp4");
+			writeFileSync(path, mp4);
+			const binDir = mkdtempSync(join(tmpdir(), "pi-ffprobe-shim-"));
+			const countFile = join(binDir, "count");
+			const shim = join(binDir, "ffprobe");
+			writeFileSync(
+				shim,
+				`#!/bin/sh
+n=$(cat "${countFile}" 2>/dev/null || echo 0)
+n=$((n + 1))
+echo "$n" > "${countFile}"
+if [ "$n" -eq 1 ]; then
+  exit 1
+fi
+echo "4.5"
+`,
+			);
+			chmodSync(shim, 0o755);
+			const originalPath = process.env.PATH;
+			process.env.PATH = `${binDir}:${originalPath ?? ""}`;
+			try {
+				const tool = createReadTool(cwd);
+				const first = await tool.execute("read", { path });
+				expect(first.content[1]).not.toHaveProperty("durationSec");
+				expect(readFileSync(countFile, "utf8").trim()).toBe("1");
+
+				const second = await tool.execute("read", { path });
+				expect(second.content[1]).toMatchObject({ durationSec: 4.5 });
+				expect(readFileSync(countFile, "utf8").trim()).toBe("2");
+
+				const third = await tool.execute("read", { path });
+				expect(third.content[1]).toMatchObject({ durationSec: 4.5 });
+				expect(readFileSync(countFile, "utf8").trim()).toBe("2");
+			} finally {
+				process.env.PATH = originalPath;
+				rmSync(binDir, { recursive: true, force: true });
+			}
+		},
+	);
+
+	it.skipIf(process.platform === "win32")(
+		"does not negatively cache ffprobe timeouts",
+		{ timeout: 10000 },
+		async () => {
+			const path = join(cwd, "probe-timeout.mp4");
+			writeFileSync(path, mp4);
+			const binDir = mkdtempSync(join(tmpdir(), "pi-ffprobe-timeout-"));
+			const countFile = join(binDir, "count");
+			const shim = join(binDir, "ffprobe");
+			writeFileSync(
+				shim,
+				`#!/bin/sh
+n=$(cat "${countFile}" 2>/dev/null || echo 0)
+n=$((n + 1))
+echo "$n" > "${countFile}"
+if [ "$n" -eq 1 ]; then
+  sleep 5
+fi
+echo "6.25"
+`,
+			);
+			chmodSync(shim, 0o755);
+			const originalPath = process.env.PATH;
+			process.env.PATH = `${binDir}:${originalPath ?? ""}`;
+			try {
+				const tool = createReadTool(cwd);
+				const first = await tool.execute("read", { path });
+				expect(first.content[1]).not.toHaveProperty("durationSec");
+				expect(readFileSync(countFile, "utf8").trim()).toBe("1");
+
+				const second = await tool.execute("read", { path });
+				expect(second.content[1]).toMatchObject({ durationSec: 6.25 });
+				expect(readFileSync(countFile, "utf8").trim()).toBe("2");
+
+				const third = await tool.execute("read", { path });
+				expect(third.content[1]).toMatchObject({ durationSec: 6.25 });
+				expect(readFileSync(countFile, "utf8").trim()).toBe("2");
+			} finally {
+				process.env.PATH = originalPath;
+				rmSync(binDir, { recursive: true, force: true });
+			}
+		},
+	);
 });

@@ -15,8 +15,14 @@ export interface VmStartData {
 	code: string;
 	/** `jsName` is the identifier the script uses; `description` is listed in `ALL_TOOLS`. */
 	tools: { name: string; jsName: string; description: string }[];
+	/** Pre-serialized JSON of `tools` when the host already encoded the toolset. */
+	toolsJson?: string;
 	nonCallable?: { name: string; jsName: string; reason: CodemodeNonCallableReason }[];
+	/** Pre-serialized JSON of `nonCallable` when already encoded. */
+	nonCallableJson?: string;
 	globals: { name: string; spread: boolean }[];
+	/** Pre-serialized JSON of `globals` when already encoded. */
+	globalsJson?: string;
 	/** Namespaces whose tools may arrive while the script runs: their undeclared members call by name. */
 	pendingNamespaces: string[];
 	/** The host can decode a structured result's image field when show() emits it. */

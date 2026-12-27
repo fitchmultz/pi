@@ -1031,6 +1031,7 @@ async function createCommandSettingsManager(options: {
 					agentDir: options.agentDir,
 					settingsManager,
 					extensionFactories: options.extensionFactories,
+					trackLoadedSources: false,
 				}).loadProjectTrustExtensions()
 			: undefined;
 	for (const error of extensionsResult?.errors ?? []) {

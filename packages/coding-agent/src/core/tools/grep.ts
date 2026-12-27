@@ -11,7 +11,7 @@ import { localMissingPathLookup, withMissingPathHint } from "./missing-path.ts";
 import {
 	findExisting,
 	isAbsence,
-	isInsideGitRepo,
+	isInsideGitRepoSync,
 	localEntry,
 	lookupFailure,
 	readCandidates,
@@ -99,7 +99,7 @@ async function addDirectoryFilters(
 ): Promise<Minimatch | undefined> {
 	// rg walks the physical cwd's ancestors, even when the search root is a symlink.
 	const directory = await realpath(root);
-	if (!(await isInsideGitRepo(directory))) args.push("--no-require-git");
+	if (!isInsideGitRepoSync(directory)) args.push("--no-require-git");
 	const pattern = glob?.replace(/^(!?)(?:\.\/)+/, "$1");
 	if (!pattern || !targetsGitPath(pattern)) args.push("--glob", "!.git");
 	if (!pattern || /^(?:\*\*\/)*\*{1,2}$/.test(pattern)) return undefined;

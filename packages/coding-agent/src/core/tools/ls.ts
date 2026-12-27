@@ -135,7 +135,9 @@ async function listDirectory(
 		});
 	}
 	signal?.throwIfAborted();
-	entries.sort((a, b) => nameOf(a).toLowerCase().localeCompare(nameOf(b).toLowerCase()));
+	const sorted = entries.map((entry) => ({ entry, key: nameOf(entry).toLowerCase() }));
+	sorted.sort((a, b) => a.key.localeCompare(b.key));
+	entries = sorted.map((item) => item.entry);
 
 	// A limit of 0 would report "(empty directory)" for a nonempty directory.
 	const effectiveLimit = Math.max(1, Math.floor(limit));

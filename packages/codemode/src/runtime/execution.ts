@@ -176,31 +176,159 @@ function checkGlobals(globals: readonly CodemodeDeclaredGlobal[]): void {
 /** Callbacks of a host-controlled run: its calls go to the caller, which answers them with `deliver()`. */
 type Control = Pick<CodemodeRunOptions, "onStarted" | "onCall" | "onIdle">;
 
-function scriptTools(
-	{ tools, nonCallable }: Pick<ExecutionOptions, "tools" | "nonCallable">,
-	deterministic = false,
-): Pick<VmStartData, "tools" | "nonCallable"> {
+interface PreparedTools {
+	snapshot: readonly {
+		tool: CodemodeDeclaredTool;
+		name: string;
+		jsName: string | undefined;
+		description: string | undefined;
+	}[];
+	tools: VmStartData["tools"];
+	toolsJson: string;
+}
+
+interface PreparedGlobals {
+	snapshot: readonly { global: CodemodeDeclaredGlobal; name: string; spread: boolean }[];
+	globals: VmStartData["globals"];
+	globalsJson: string;
+}
+
+interface PreparedNonCallable {
+	snapshot: readonly {
+		entry: CodemodeNonCallableTool;
+		name: string;
+		jsName: string | undefined;
+		reason: CodemodeNonCallableTool["reason"];
+	}[];
+	nonCallable: NonNullable<VmStartData["nonCallable"]>;
+	nonCallableJson: string;
+}
+
+function toolsMatch(
+	prepared: PreparedTools | undefined,
+	tools: readonly CodemodeDeclaredTool[],
+): prepared is PreparedTools {
+	if (!prepared || prepared.snapshot.length !== tools.length) return false;
+	for (let i = 0; i < tools.length; i++) {
+		const prev = prepared.snapshot[i]!;
+		const tool = tools[i]!;
+		if (
+			prev.tool !== tool ||
+			prev.name !== tool.name ||
+			prev.jsName !== tool.jsName ||
+			prev.description !== tool.description
+		) {
+			return false;
+		}
+	}
+	return true;
+}
+
+function globalsMatch(
+	prepared: PreparedGlobals | undefined,
+	globals: readonly CodemodeDeclaredGlobal[],
+): prepared is PreparedGlobals {
+	if (!prepared || prepared.snapshot.length !== globals.length) return false;
+	for (let i = 0; i < globals.length; i++) {
+		const prev = prepared.snapshot[i]!;
+		const global = globals[i]!;
+		if (prev.global !== global || prev.name !== global.name || prev.spread !== (global.spread === true)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+function nonCallableMatches(
+	prepared: PreparedNonCallable | undefined,
+	nonCallable: readonly CodemodeNonCallableTool[] | undefined,
+): boolean {
+	if (!nonCallable?.length) return prepared === undefined;
+	if (!prepared || prepared.snapshot.length !== nonCallable.length) return false;
+	for (let i = 0; i < nonCallable.length; i++) {
+		const prev = prepared.snapshot[i]!;
+		const entry = nonCallable[i]!;
+		if (
+			prev.entry !== entry ||
+			prev.name !== entry.name ||
+			prev.jsName !== entry.jsName ||
+			prev.reason !== entry.reason
+		) {
+			return false;
+		}
+	}
+	return true;
+}
+
+function projectTools(
+	tools: readonly Pick<CodemodeDeclaredTool, "name" | "jsName" | "description">[],
+	deterministic: boolean,
+): VmStartData["tools"] {
 	// Deterministic runs supply their own unique script keys for replay.
 	const keys = deterministic ? undefined : codemodeToolNames(tools);
+	return tools.map((tool) => ({
+		name: tool.name,
+		jsName: tool.jsName ?? keys?.get(tool.name) ?? toCodemodeIdentifier(tool.name),
+		description: tool.description ?? "",
+	}));
+}
+
+function projectNonCallable(
+	nonCallable: readonly Pick<CodemodeNonCallableTool, "name" | "jsName" | "reason">[],
+): NonNullable<VmStartData["nonCallable"]> {
+	return nonCallable.map(({ name, jsName, reason }) => ({
+		name,
+		jsName: jsName ?? toCodemodeIdentifier(name),
+		reason,
+	}));
+}
+
+function prepareTools(tools: readonly CodemodeDeclaredTool[], useComputedKeys: boolean): PreparedTools {
+	const snapshot = tools.map((tool) => ({
+		tool,
+		name: tool.name,
+		jsName: tool.jsName,
+		description: tool.description,
+	}));
+	const entries = projectTools(snapshot, !useComputedKeys);
+	return { snapshot, tools: entries, toolsJson: JSON.stringify(entries) };
+}
+
+function prepareGlobals(globals: readonly CodemodeDeclaredGlobal[]): PreparedGlobals {
+	const snapshot = globals.map((global) => ({ global, name: global.name, spread: global.spread === true }));
+	const entries = snapshot.map(({ name, spread }) => ({ name, spread }));
+	return { snapshot, globals: entries, globalsJson: JSON.stringify(entries) };
+}
+
+function prepareNonCallable(
+	nonCallable: readonly CodemodeNonCallableTool[] | undefined,
+): PreparedNonCallable | undefined {
+	if (!nonCallable?.length) return undefined;
+	const snapshot = nonCallable.map((entry) => ({
+		entry,
+		name: entry.name,
+		jsName: entry.jsName,
+		reason: entry.reason,
+	}));
+	const entries = projectNonCallable(snapshot);
+	return { snapshot, nonCallable: entries, nonCallableJson: JSON.stringify(entries) };
+}
+
+function scriptTools(
+	{ tools, nonCallable }: { tools: readonly CodemodeDeclaredTool[]; nonCallable?: readonly CodemodeNonCallableTool[] },
+	deterministic = false,
+): Pick<VmStartData, "tools" | "nonCallable"> {
 	return {
-		tools: tools.map((tool) => ({
-			name: tool.name,
-			jsName: tool.jsName ?? keys?.get(tool.name) ?? toCodemodeIdentifier(tool.name),
-			description: tool.description ?? "",
-		})),
-		nonCallable: nonCallable?.map(({ name, jsName, reason }) => ({
-			name,
-			jsName: jsName ?? toCodemodeIdentifier(name),
-			reason,
-		})),
+		tools: projectTools(tools, deterministic),
+		nonCallable: nonCallable ? projectNonCallable(nonCallable) : undefined,
 	};
 }
 
 interface ExecutionOptions {
 	code: string;
-	tools: readonly CodemodeDeclaredTool[];
-	nonCallable?: readonly CodemodeNonCallableTool[];
-	globals: readonly CodemodeDeclaredGlobal[];
+	preparedTools: PreparedTools;
+	preparedNonCallable?: PreparedNonCallable;
+	preparedGlobals: PreparedGlobals;
 	pendingNamespaces: readonly string[];
 	/** Run the script's calls (a pending namespace's through `pending`); unused when `control` is set. */
 	executors: {
@@ -268,8 +396,16 @@ class Execution {
 
 		const data: VmStartData = {
 			code: options.code,
-			...scriptTools(options, !!options.control),
-			globals: options.globals.map((global) => ({ name: global.name, spread: global.spread === true })),
+			tools: options.preparedTools.tools,
+			toolsJson: options.preparedTools.toolsJson,
+			...(options.preparedNonCallable
+				? {
+						nonCallable: options.preparedNonCallable.nonCallable,
+						nonCallableJson: options.preparedNonCallable.nonCallableJson,
+					}
+				: {}),
+			globals: options.preparedGlobals.globals,
+			globalsJson: options.preparedGlobals.globalsJson,
 			pendingNamespaces: [...options.pendingNamespaces],
 			...(options.executors.prepareImageField ? { prepareImageFields: true } : {}),
 			memoryLimitBytes: options.memoryLimitBytes,
@@ -562,6 +698,9 @@ export class CodemodeSandboxBase {
 	private readonly toolsByName = new Map<string, CodemodeTool>();
 	private readonly globalsByName = new Map<string, CodemodeTool>();
 	private readonly nonCallable: readonly CodemodeNonCallableTool[] | undefined;
+	private preparedTools: PreparedTools | undefined;
+	private preparedGlobals: PreparedGlobals | undefined;
+	private preparedNonCallable: PreparedNonCallable | undefined;
 	private readonly timeoutMs: number;
 	private readonly memoryLimitBytes: number | undefined;
 	private readonly launch: VmLauncher;
@@ -570,22 +709,27 @@ export class CodemodeSandboxBase {
 
 	constructor(options: CodemodeSandboxBaseOptions, launch: VmLauncher) {
 		this.nonCallable = options.nonCallable;
+		this.preparedNonCallable = prepareNonCallable(options.nonCallable);
 		this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 		this.memoryLimitBytes = options.memoryLimitBytes;
 		this.launch = launch;
 		for (const tool of options.tools ?? []) this.registerTool(tool);
 		checkGlobals(options.globals ?? []);
 		for (const global of options.globals ?? []) this.globalsByName.set(global.name, global);
+		this.preparedGlobals = prepareGlobals([...this.globalsByName.values()]);
 	}
 
 	/** Throws if a tool with the same name is already registered. */
 	registerTool(tool: CodemodeTool): void {
 		if (this.toolsByName.has(tool.name)) throw new Error(`Tool "${tool.name}" is already registered`);
 		this.toolsByName.set(tool.name, tool);
+		this.preparedTools = undefined;
 	}
 
 	unregisterTool(name: string): boolean {
-		return this.toolsByName.delete(name);
+		const deleted = this.toolsByName.delete(name);
+		if (deleted) this.preparedTools = undefined;
+		return deleted;
 	}
 
 	get tools(): CodemodeTool[] {
@@ -604,11 +748,22 @@ export class CodemodeSandboxBase {
 	execute(code: string, options: CodemodeExecuteOptions = {}): Promise<CodemodeResult> {
 		if (this.closed) return Promise.reject(new Error("Sandbox is closed"));
 		const tools = new Map(this.toolsByName);
+		const toolList = [...tools.values()];
+		if (!toolsMatch(this.preparedTools, toolList)) {
+			this.preparedTools = prepareTools(toolList, true);
+		}
+		const globalList = [...this.globalsByName.values()];
+		if (!globalsMatch(this.preparedGlobals, globalList)) {
+			this.preparedGlobals = prepareGlobals(globalList);
+		}
+		if (!nonCallableMatches(this.preparedNonCallable, this.nonCallable)) {
+			this.preparedNonCallable = prepareNonCallable(this.nonCallable);
+		}
 		const execution = new Execution({
 			code,
-			tools: [...tools.values()],
-			nonCallable: this.nonCallable,
-			globals: [...this.globalsByName.values()],
+			preparedTools: this.preparedTools,
+			preparedNonCallable: this.preparedNonCallable,
+			preparedGlobals: this.preparedGlobals,
 			pendingNamespaces: options.pendingNamespaces ?? [],
 			executors: {
 				tools,
@@ -655,9 +810,10 @@ export class CodemodeSandboxBase {
 		checkGlobals(globals);
 		const execution = new Execution({
 			code,
-			tools,
-			nonCallable: options.nonCallable,
-			globals,
+			// Deterministic runs supply their own unique script keys for replay.
+			preparedTools: prepareTools(tools, false),
+			preparedNonCallable: prepareNonCallable(options.nonCallable),
+			preparedGlobals: prepareGlobals(globals),
 			pendingNamespaces: options.pendingNamespaces ?? [],
 			executors: { tools: new Map(), globals: new Map() },
 			timeoutMs: options.timeoutMs ?? Number.POSITIVE_INFINITY,

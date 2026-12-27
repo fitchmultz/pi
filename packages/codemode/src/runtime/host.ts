@@ -6,7 +6,26 @@ import { isMainThread, Worker } from "node:worker_threads";
 import type { CodemodeSandboxOptions, StandbyCodemodeWorker, StandbyCodemodeWorkerOptions } from "../types.ts";
 import { type CodemodeWasmModule, loadQuickJSWasm } from "../wasm.ts";
 import { CodemodeSandboxBase, errorMessage, type VmLauncher } from "./execution.ts";
-import { isWorkerReadyMessage, type StandbyStartMessage, type StandbyWorkerData, type WorkerData } from "./protocol.ts";
+import {
+	isWorkerReadyMessage,
+	type StandbyStartMessage,
+	type StandbyWorkerData,
+	type VmStartData,
+	type WorkerData,
+} from "./protocol.ts";
+
+/** Avoid structured-cloning large tool/global arrays when pre-serialized JSON is already attached. */
+function compactWorkerStartData(data: VmStartData): VmStartData {
+	if (data.toolsJson === undefined && data.globalsJson === undefined && data.nonCallableJson === undefined) {
+		return data;
+	}
+	return {
+		...data,
+		...(data.toolsJson !== undefined ? { tools: [] } : {}),
+		...(data.globalsJson !== undefined ? { globals: [] } : {}),
+		...(data.nonCallableJson !== undefined ? { nonCallable: undefined } : {}),
+	};
+}
 
 function resolveWorkerUrl(workerUrl?: string | URL): string | URL {
 	if (workerUrl !== undefined) {
@@ -178,6 +197,7 @@ function workerLauncher(options: CodemodeSandboxOptions): VmLauncher {
 			throw new Error(`Failed to load QuickJS: ${errorMessage(error)}`);
 		}
 		const workerUrl = resolveWorkerUrl(options.workerUrl);
+		const startData = options.workerUrl === undefined ? compactWorkerStartData(data) : data;
 		const releaseWorker = options.acquireWorker?.();
 		let worker: Worker;
 		let interrupt: SharedArrayBuffer;
@@ -197,7 +217,7 @@ function workerLauncher(options: CodemodeSandboxOptions): VmLauncher {
 				({ worker, interrupt } = claimed);
 			} else {
 				interrupt = new SharedArrayBuffer(4);
-				const workerData: WorkerData = { ...data, wasm: module, interrupt };
+				const workerData: WorkerData = { ...startData, wasm: module, interrupt };
 				worker = new Worker(workerUrl, { workerData });
 			}
 		} catch (error) {
@@ -250,7 +270,13 @@ function workerLauncher(options: CodemodeSandboxOptions): VmLauncher {
 			terminate(worker, interrupt);
 		};
 		try {
-			if (claimed) worker.postMessage({ type: "start", data, interrupt } satisfies StandbyStartMessage);
+			if (claimed) {
+				worker.postMessage({
+					type: "start",
+					data: startData,
+					interrupt,
+				} satisfies StandbyStartMessage);
+			}
 			options.onWorkerStarted?.(
 				claimed && standby ? standby.exited : new Promise<void>((resolve) => worker.once("exit", () => resolve())),
 			);

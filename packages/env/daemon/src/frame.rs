@@ -48,6 +48,18 @@ fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.to_string())
 }
 
+fn read_exact_vec(input: &mut (impl Read + ?Sized), len: usize) -> io::Result<Vec<u8>> {
+    if len == 0 {
+        return Ok(Vec::new());
+    }
+    let mut buf = Vec::with_capacity(len);
+    let read = (&mut *input).take(len as u64).read_to_end(&mut buf)?;
+    if read != len {
+        return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+    }
+    Ok(buf)
+}
+
 /// Read one frame; `None` at a clean end of input.
 pub fn read_frame(input: &mut (impl Read + ?Sized)) -> io::Result<Option<Frame>> {
     let mut length = [0u8; 4];
@@ -60,28 +72,23 @@ pub fn read_frame(input: &mut (impl Read + ?Sized)) -> io::Result<Option<Frame>>
     if !(HEADER_SIZE..=MAX_FRAME).contains(&length) {
         return Err(invalid("frame length out of range"));
     }
-    let mut body = vec![0u8; length];
-    input.read_exact(&mut body)?;
-    let kind = body[0];
-    let id = u32::from_be_bytes([body[1], body[2], body[3], body[4]]);
-    let json_length = u32::from_be_bytes([body[5], body[6], body[7], body[8]]) as usize;
+    let mut header = [0u8; HEADER_SIZE];
+    input.read_exact(&mut header)?;
+    let kind = header[0];
+    let id = u32::from_be_bytes([header[1], header[2], header[3], header[4]]);
+    let json_length = u32::from_be_bytes([header[5], header[6], header[7], header[8]]) as usize;
     if HEADER_SIZE + json_length > length {
         return Err(invalid("JSON length out of range"));
     }
+    let payload_length = length - HEADER_SIZE - json_length;
     // Unparseable JSON leaves the framing intact: the frame arrives with `Value::Null` and gets an error reply.
     let json = if json_length == 0 {
         Value::Object(Default::default())
     } else {
-        serde_json::from_slice(&body[HEADER_SIZE..HEADER_SIZE + json_length]).unwrap_or(Value::Null)
+        let json_bytes = read_exact_vec(input, json_length)?;
+        serde_json::from_slice(&json_bytes).unwrap_or(Value::Null)
     };
-    // Shift the payload within its owned buffer rather than allocating a second copy.
-    drop(body.drain(..HEADER_SIZE + json_length));
-    // Queued payloads must not retain arbitrary JSON metadata after the request is acknowledged.
-    let payload = if body.capacity() > body.len() * 2 {
-        body.into_boxed_slice().into_vec()
-    } else {
-        body
-    };
+    let payload = read_exact_vec(input, payload_length)?;
     Ok(Some(Frame {
         kind,
         id,

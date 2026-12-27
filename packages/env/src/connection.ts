@@ -174,14 +174,19 @@ function wellFormed(_key: string, value: unknown): unknown {
 	return typeof value === "string" ? value.toWellFormed() : value;
 }
 
-function frame(type: number, id: number, json: Json, payload: Uint8Array = new Uint8Array(0)): Buffer {
-	const body = Buffer.from(JSON.stringify(json, wellFormed), "utf8");
-	const header = Buffer.alloc(13);
-	header.writeUInt32BE(9 + body.length + payload.length, 0);
-	header.writeUInt8(type, 4);
-	header.writeUInt32BE(id, 5);
-	header.writeUInt32BE(body.length, 9);
-	return Buffer.concat([header, body, payload]);
+const EMPTY_BYTES = new Uint8Array(0);
+
+function frame(type: number, id: number, json: Json, payload: Uint8Array = EMPTY_BYTES): Buffer {
+	const jsonString = JSON.stringify(json, wellFormed);
+	const jsonLength = Buffer.byteLength(jsonString, "utf8");
+	const out = Buffer.allocUnsafe(13 + jsonLength + payload.length);
+	out.writeUInt32BE(9 + jsonLength + payload.length, 0);
+	out.writeUInt8(type, 4);
+	out.writeUInt32BE(id, 5);
+	out.writeUInt32BE(jsonLength, 9);
+	out.write(jsonString, 13, jsonLength, "utf8");
+	if (payload.length > 0) out.set(payload, 13 + jsonLength);
+	return out;
 }
 
 /** The connection failed or ended; a request may succeed once it is started again. */
@@ -246,6 +251,7 @@ class Session {
 	timer: ReturnType<typeof setInterval> | undefined;
 	live = true;
 	stderrTail = "";
+	readonly header = Buffer.allocUnsafe(13);
 
 	constructor(id: number, token: string) {
 		this.id = id;
@@ -258,6 +264,37 @@ class Session {
 			this.chunks = [Buffer.concat(this.chunks)];
 		}
 		return this.chunks[0]!.subarray(0, length);
+	}
+
+	/** Copy `length` bytes starting at `offset` directly from buffered chunks into `target`. */
+	copyRange(target: Uint8Array, offset: number, length: number): void {
+		let skip = offset;
+		let remaining = length;
+		let written = 0;
+		for (const chunk of this.chunks) {
+			if (remaining === 0) break;
+			if (skip >= chunk.length) {
+				skip -= chunk.length;
+				continue;
+			}
+			const take = Math.min(chunk.length - skip, remaining);
+			target.set(chunk.subarray(skip, skip + take), written);
+			written += take;
+			remaining -= take;
+			skip = 0;
+		}
+	}
+
+	/** Decode a UTF-8 slice without merging unrelated trailing chunks. */
+	readUtf8(offset: number, length: number): string {
+		if (length === 0) return "";
+		const first = this.chunks[0]!;
+		if (first.length >= offset + length) {
+			return first.toString("utf8", offset, offset + length);
+		}
+		const buf = Buffer.allocUnsafe(length);
+		this.copyRange(buf, offset, length);
+		return buf.toString("utf8");
 	}
 
 	consume(length: number): void {
@@ -511,20 +548,36 @@ export class Connection {
 			session.synced = true;
 		}
 		while (session.live && session.buffered >= 4) {
-			const length = session.peek(4).readUInt32BE(0);
+			const first = session.chunks[0]!;
+			let length: number;
+			if (first.length >= 4) {
+				length = first.readUInt32BE(0);
+			} else {
+				session.copyRange(session.header, 0, 4);
+				length = session.header.readUInt32BE(0);
+			}
 			if (length < 9 || length > MAX_FRAME) {
 				this.#teardown(session, lost("Corrupt frame from pi-env"));
 				return;
 			}
 			if (session.buffered < 4 + length) return;
-			const body = session.peek(4 + length).subarray(4);
-			const type = body.readUInt8(0);
-			const id = body.readUInt32BE(1);
-			const jsonLength = body.readUInt32BE(5);
+			let type: number;
+			let id: number;
+			let jsonLength: number;
+			if (first.length >= 13) {
+				type = first.readUInt8(4);
+				id = first.readUInt32BE(5);
+				jsonLength = first.readUInt32BE(9);
+			} else {
+				session.copyRange(session.header, 0, 13);
+				type = session.header.readUInt8(4);
+				id = session.header.readUInt32BE(5);
+				jsonLength = session.header.readUInt32BE(9);
+			}
 			let json: Json;
 			try {
 				if (9 + jsonLength > length) throw new Error("JSON length out of range");
-				const parsed: unknown = JSON.parse(body.subarray(9, 9 + jsonLength).toString("utf8"));
+				const parsed: unknown = JSON.parse(session.readUtf8(13, jsonLength));
 				if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
 					throw new Error("not an object");
 				json = parsed as Json;
@@ -532,8 +585,10 @@ export class Connection {
 				this.#teardown(session, lost("Corrupt frame from pi-env"));
 				return;
 			}
-			// A plain Uint8Array copy, like `NodeExecutionEnv`'s reader results, not a view of the receive buffer.
-			const payload = new Uint8Array(body.subarray(9 + jsonLength));
+			// Copy straight from buffered chunks into a plain Uint8Array without an intermediate Buffer.concat.
+			const payloadLength = length - 9 - jsonLength;
+			const payload = new Uint8Array(payloadLength);
+			if (payloadLength > 0) session.copyRange(payload, 13 + jsonLength, payloadLength);
 			session.consume(4 + length);
 			this.#dispatch(session, type, id, json, payload);
 		}
