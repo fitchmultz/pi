@@ -2,11 +2,14 @@ import {
 	appendFileSync,
 	chmodSync,
 	copyFileSync,
+	linkSync,
+	mkdirSync,
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
 	renameSync,
 	rmSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,7 +17,7 @@ import { basename, join } from "node:path";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { findCutPoint } from "../../src/core/compaction/compaction.ts";
-import { SessionManager } from "../../src/core/session-manager.ts";
+import { projectionForAccounting, SessionManager } from "../../src/core/session-manager.ts";
 
 let dir: string;
 beforeEach(() => {
@@ -138,16 +141,26 @@ it("validates filename hints and keeps earlier renamed duplicates ahead of a can
 it("shares only read-only projections until the branch, edits or checkpoint change", () => {
 	const manager = SessionManager.inMemory();
 	const id = manager.appendMessage(user("initial"));
-	const project = () => manager.buildSessionProjection({ readOnly: true });
+	const project = () => projectionForAccounting(manager);
 	const first = project();
 	expect(project()).toBe(first);
+	expect(Object.isFrozen(first)).toBe(true);
+	expect(Object.isFrozen(first.entries)).toBe(true);
+	expect(Object.isFrozen(first.messages)).toBe(true);
+	expect(Object.isFrozen(first.entries[0])).toBe(true);
+	expect(Object.isFrozen(first.entries[0]!.messages)).toBe(true);
 	const writable = manager.buildSessionProjection();
 	writable.messages.length = 0;
 	writable.entries[0]!.messages.length = 0;
 	expect(project().messages).toEqual([user("initial")]);
 	expect(project().entries[0]!.messages).toEqual([user("initial")]);
 	manager.appendContextEdit(id, { content: "edited" });
+	const edited = manager.buildSessionProjection();
+	const message = edited.messages[0]!;
+	if (message.role !== "user") throw new Error("Expected user message");
+	message.content = "caller mutation";
 	expect(project().messages).toEqual([user("edited")]);
+	expect(manager.buildSessionProjection().messages).toEqual([user("edited")]);
 	manager.branch(id);
 	expect(project().messages).toEqual([user("initial")]);
 	manager.appendCompaction("summary", null, 100);
@@ -156,6 +169,35 @@ it("shares only read-only projections until the branch, edits or checkpoint chan
 	expect(project().messages).toEqual([]);
 });
 
+it.skipIf(process.platform === "win32")(
+	"resolves the media store again when a symlink moves to another hard link",
+	() => {
+		const original = SessionManager.create(dir, dir);
+		original.appendMessage(user("start"));
+		const path = original.getSessionFile()!;
+		const second = join(dir, "other");
+		mkdirSync(second);
+		const other = join(second, "same-inode.jsonl");
+		linkSync(path, other);
+		const current = join(dir, "current.jsonl");
+		symlinkSync(path, current);
+		const manager = SessionManager.open(current);
+		const append = (byte: number) =>
+			manager.appendMessage({
+				role: "user",
+				timestamp: byte,
+				content: [{ type: "image", mimeType: "image/png", data: Buffer.alloc(40_000, byte).toString("base64") }],
+			});
+		append(1);
+		rmSync(current);
+		symlinkSync(other, current);
+		const id = append(2);
+		expect(readdirSync(join(dir, "blobs"))).toHaveLength(1);
+		expect(readdirSync(join(second, "blobs"))).toHaveLength(1);
+		expect(SessionManager.open(other).getEntry(id)).toEqual(manager.getEntry(id));
+	},
+);
+
 it("retries missing media on the same branch after a blob sync", () => {
 	const manager = SessionManager.create(dir, dir);
 	const image = { type: "image" as const, mimeType: "image/png", data: Buffer.alloc(40_000).toString("base64") };
@@ -163,7 +205,7 @@ it("retries missing media on the same branch after a blob sync", () => {
 	const blobs = join(dir, "blobs");
 	const path = join(blobs, readdirSync(blobs)[0]!);
 	renameSync(path, `${path}.pending`);
-	const project = () => manager.buildSessionProjection({ readOnly: true });
+	const project = () => projectionForAccounting(manager);
 	expect(project().messages).toMatchObject([{ content: [{ type: "text" }] }]);
 	renameSync(`${path}.pending`, path);
 	expect(project().messages).toMatchObject([{ content: [image] }]);

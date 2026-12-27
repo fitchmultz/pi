@@ -39,9 +39,9 @@ import { convertToLlm } from "../messages.ts";
 import {
 	buildSessionProjection,
 	type CompactionEntry,
-	type ProjectedSessionEntry,
+	type ReadonlyProjectedSessionEntry,
+	type ReadonlySessionProjection,
 	type SessionEntry,
-	type SessionProjection,
 	sessionEntryToContextMessages,
 } from "../session-manager.ts";
 import { SETTINGS_DEFAULTS } from "../settings-defaults.ts";
@@ -108,7 +108,7 @@ function extractFileOperations(
  * Extract AgentMessage from an entry if it produces one.
  * Returns undefined for entries that don't contribute to LLM context.
  */
-function getMessagesFromProjectedEntryForCompaction(entry: ProjectedSessionEntry): AgentMessage[] {
+function getMessagesFromProjectedEntryForCompaction(entry: ReadonlyProjectedSessionEntry): AgentMessage[] {
 	if (entry.sourceEntry.type === "compaction") return [];
 	// System messages are prompt state, not conversation; the compaction entry carries their replay.
 	return entry.messages.filter((message) => message.role !== "system");
@@ -181,7 +181,7 @@ export function getLastAssistantUsage(entries: SessionEntry[]): Usage | undefine
 }
 
 function getLastAssistantUsageInfo(
-	messages: AgentMessage[],
+	messages: readonly AgentMessage[],
 	model?: Model<Api>,
 ): { usage: Usage; index: number } | undefined {
 	for (let i = messages.length - 1; i >= 0; i--) {
@@ -223,7 +223,7 @@ export function estimateContextTokens(
 }
 
 function estimateFromUsage(
-	messages: AgentMessage[],
+	messages: readonly AgentMessage[],
 	usageInfo: { usage: Usage; index: number },
 	hiddenDeclarations?: ReadonlySet<string>,
 	model?: Model<Api>,
@@ -244,7 +244,7 @@ function estimateFromUsage(
 
 /** Estimate projected context using usage only while its measured prefix is still valid. */
 export function estimateProjectedContextTokens(
-	projection: SessionProjection,
+	projection: ReadonlySessionProjection,
 	branchEntries: SessionEntry[],
 	hiddenDeclarations?: ReadonlySet<string>,
 	model?: Model<Api>,
@@ -425,7 +425,7 @@ function isCompletedReply(message: AssistantMessage): boolean {
 }
 
 /** Index of the first unsent input, including the call that owns pending results, or entries.length. */
-export function findPendingTurnStart(entries: readonly ProjectedSessionEntry[]): number {
+export function findPendingTurnStart(entries: readonly ReadonlyProjectedSessionEntry[]): number {
 	let start = entries.length;
 	const results = new Set<string>();
 	for (let i = entries.length - 1; i >= 0; i--) {
@@ -446,7 +446,7 @@ export function findPendingTurnStart(entries: readonly ProjectedSessionEntry[]):
 
 /** Budget pending attachments and their entire turn separately from discretionary history. */
 export function pendingMediaTurn(
-	projection: SessionProjection,
+	projection: ReadonlySessionProjection,
 	model?: Model<Api>,
 	hiddenDeclarations?: ReadonlySet<string>,
 ): { start: number; tokens: number; knownTokens: number } | undefined {
@@ -478,7 +478,7 @@ function promptTokens(usage: Usage): number {
  * contribution in the span, so retaining any earlier attachment cannot evade the measured cost.
  */
 export function computeEntryTokenWeights(
-	entries: readonly ProjectedSessionEntry[],
+	entries: readonly ReadonlyProjectedSessionEntry[],
 	model?: Model<Api>,
 	hiddenDeclarations?: ReadonlySet<string>,
 ): number[] {
@@ -486,7 +486,7 @@ export function computeEntryTokenWeights(
 }
 
 function entryTokenWeights(
-	entries: readonly ProjectedSessionEntry[],
+	entries: readonly ReadonlyProjectedSessionEntry[],
 	model?: Model<Api>,
 	hiddenDeclarations?: ReadonlySet<string>,
 	replayWeights?: number[],
@@ -940,12 +940,16 @@ export interface CompactionPreparation {
 	settings: CompactionSettings;
 }
 
-function isProjectedTurnStart(entry: ProjectedSessionEntry): boolean {
+function isProjectedTurnStart(entry: ReadonlyProjectedSessionEntry): boolean {
 	if (entry.sourceEntry.type === "compaction") return false;
 	return entry.messages.some(isTurnStartMessage);
 }
 
-function findProjectedTurnStartIndex(entries: ProjectedSessionEntry[], entryIndex: number, startIndex: number): number {
+function findProjectedTurnStartIndex(
+	entries: readonly ReadonlyProjectedSessionEntry[],
+	entryIndex: number,
+	startIndex: number,
+): number {
 	for (let i = entryIndex; i >= startIndex; i--) {
 		if (isProjectedTurnStart(entries[i])) return i;
 	}
@@ -953,7 +957,7 @@ function findProjectedTurnStartIndex(entries: ProjectedSessionEntry[], entryInde
 }
 
 function findProjectedCutPoint(
-	entries: ProjectedSessionEntry[],
+	entries: readonly ReadonlyProjectedSessionEntry[],
 	startIndex: number,
 	endIndex: number,
 	keepRecentTokens: number,
@@ -1014,9 +1018,9 @@ function findProjectedCutPoint(
 	// visible input. Advance only for a closed suffix containing an omitted assistant
 	// attempt; arbitrary metadata must not move the cut past unsent input.
 	const suffix = entries.slice(cutIndex + 1, endIndex);
-	const isIntrinsicallyVisible = (entry: ProjectedSessionEntry): boolean =>
+	const isIntrinsicallyVisible = (entry: ReadonlyProjectedSessionEntry): boolean =>
 		entry.sourceEntry.type !== "context_edit" && sessionEntryToContextMessages(entry.sourceEntry).length > 0;
-	const isOmitted = (entry: ProjectedSessionEntry): boolean =>
+	const isOmitted = (entry: ReadonlyProjectedSessionEntry): boolean =>
 		isIntrinsicallyVisible(entry) && entry.messages.length === 0;
 	const omittedSuffixIds = new Set(suffix.filter(isOmitted).map((entry) => entry.sourceEntry.id));
 	const hasExternalReplacement = suffix.some(
@@ -1056,7 +1060,7 @@ export function prepareCompaction(
 	pathEntries: SessionEntry[],
 	settings: CompactionSettings,
 	hiddenDeclarations?: ReadonlySet<string>,
-	projection?: SessionProjection,
+	projection?: ReadonlySessionProjection,
 	model?: Model<Api>,
 	mode: "manual" | "automatic" = "automatic",
 ): CompactionPreparation | undefined {

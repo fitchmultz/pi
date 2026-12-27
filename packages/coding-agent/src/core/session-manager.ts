@@ -324,6 +324,18 @@ export interface SessionProjection {
 	model: { provider: string; modelId: string } | null;
 }
 
+export interface ReadonlyProjectedSessionEntry {
+	readonly sourceEntry: SessionEntry;
+	readonly messages: readonly AgentMessage[];
+}
+
+export interface ReadonlySessionProjection {
+	readonly entries: readonly ReadonlyProjectedSessionEntry[];
+	readonly messages: readonly AgentMessage[];
+	readonly thinkingLevel: string;
+	readonly model: Readonly<SessionProjection["model"]>;
+}
+
 export interface SessionContext {
 	messages: AgentMessage[];
 	thinkingLevel: string;
@@ -531,7 +543,7 @@ function renewalTarget(model: Model<Api>): string {
 }
 
 function compactionRetainsConversation(
-	entries: readonly ProjectedSessionEntry[],
+	entries: readonly ReadonlyProjectedSessionEntry[],
 	firstKeptEntryId: string | null,
 ): boolean {
 	if (firstKeptEntryId === null) return false;
@@ -606,7 +618,7 @@ export function sessionEntryToContextMessages(entry: SessionEntry): AgentMessage
  * before the first prompt is stored ahead of the system message that the first prompt declares.
  */
 function getCompactionSystemState(
-	messages: AgentMessage[],
+	messages: readonly AgentMessage[],
 	timestamp: number,
 	prunedToolNames?: ReadonlySet<string>,
 ): Pick<CompactionEntry, "systemMessage" | "toolUpdate"> {
@@ -674,7 +686,7 @@ function hasSummaryBlock(entry: SessionEntry | undefined): entry is SummaryBlock
  * projection has no such kept message.
  */
 export function getMessagesBeforeKept(
-	projection: SessionProjection,
+	projection: ReadonlySessionProjection,
 	firstKeptEntryId: string | null,
 ): AgentMessage[] | undefined {
 	const firstKept = projection.entries.findLastIndex((entry) => entry.sourceEntry.id === firstKeptEntryId);
@@ -698,7 +710,7 @@ export function getMessagesBeforeKept(
  * durable immediately across resume and tree navigation.
  */
 function getSummaryBlockSystemState(
-	projection: SessionProjection,
+	projection: ReadonlySessionProjection,
 	firstKeptEntryId: string | null,
 	providerSummary: CompactionProviderSummary,
 	timestamp: number,
@@ -2344,7 +2356,30 @@ interface ActiveBranch {
 	path: SessionEntry[];
 	contextEntries: SessionEntry[];
 	settings: SessionContextSettings;
-	projection?: WeakRef<SessionProjection>;
+	projection?: WeakRef<ReadonlySessionProjection>;
+}
+
+const activeBranches = new WeakMap<SessionManager, ActiveBranch>();
+
+/** Internal accounting only. Never pass this view into agent state, requests or extension hooks. */
+export function projectionForAccounting(manager: SessionManager): ReadonlySessionProjection {
+	const cached = activeBranches.get(manager)?.projection?.deref();
+	if (cached) return cached;
+	const projection = manager.buildSessionProjection();
+	const branch = activeBranches.get(manager);
+	if (branch && !branch.contextEntries.some(hasUnresolvedJournalMedia)) {
+		// Freeze projection-owned containers, not caller-owned journal entries or messages.
+		for (const entry of projection.entries) {
+			Object.freeze(entry.messages);
+			Object.freeze(entry);
+		}
+		Object.freeze(projection.entries);
+		Object.freeze(projection.messages);
+		Object.freeze(projection.model);
+		// Don't keep hydrated attachments alive after the consumer drops them.
+		branch.projection = new WeakRef(Object.freeze(projection));
+	}
+	return projection;
 }
 
 /**
@@ -2359,7 +2394,6 @@ type JournalState =
 			writtenEntryCount: number;
 			encoder: JournalEntryEncoder;
 			checkSeparator?: boolean;
-			media?: Journal;
 	  };
 
 /**
@@ -2391,7 +2425,6 @@ export class SessionManager {
 	private latestSessionInfo: SessionInfoEntry | undefined;
 	private activity = new SessionActivity();
 	private leafId: string | null = null;
-	private activeBranch: ActiveBranch | undefined;
 	private expectedJournalIdentity: { dev: bigint; ino: bigint; size: bigint } | undefined;
 
 	/**
@@ -2485,7 +2518,7 @@ export class SessionManager {
 			cwd: this.cwd,
 			parentSession: options?.parentSession,
 		};
-		this.activeBranch = undefined;
+		activeBranches.delete(this);
 		this.fileEntries = [header];
 		this.byId.clear();
 		this.labelsById.clear();
@@ -2521,7 +2554,7 @@ export class SessionManager {
 	}
 
 	private _buildIndex(): void {
-		this.activeBranch = undefined;
+		activeBranches.delete(this);
 		this.byId.clear();
 		this.labelsById.clear();
 		this.labelTimestampsById.clear();
@@ -2663,7 +2696,7 @@ export class SessionManager {
 				changed = true;
 			}
 		}
-		if (changed) this.activeBranch = undefined;
+		if (changed) activeBranches.delete(this);
 	}
 
 	_persist(entry: SessionEntry): void {
@@ -2740,15 +2773,10 @@ export class SessionManager {
 			return;
 		}
 		try {
-			let blobStore: Journal["blobStore"] | undefined;
-			if (hasJournalMedia(appended)) {
-				const cached = journal.media;
-				const stats = cached && statSync(sessionFile, { bigint: true, throwIfNoEntry: false });
-				blobStore =
-					cached && stats?.dev === cached.dev && stats.ino === cached.ino
-						? cached.blobStore
-						: resolveJournalBlobStore(sessionFile, this.agentDir, this.customSessionDir);
-			}
+			// A symlink can move between hard links of the same inode in different blob stores.
+			const blobStore = hasJournalMedia(appended)
+				? resolveJournalBlobStore(sessionFile, this.agentDir, this.customSessionDir)
+				: undefined;
 			const stored = blobStore ? prepareJournalEntry(appended, blobStore.dir) : appended;
 			const line = `${encoder.serialize(stored)}\n`;
 			const { fd, stats } = this._openAppendHandle(sessionFile, !!checkSeparator);
@@ -2760,19 +2788,18 @@ export class SessionManager {
 			}
 			const payload = needsSeparator ? `\n${line}` : line;
 			if (blobStore) {
-				journal.media = { path: sessionFile, dev: stats.dev, ino: stats.ino, blobStore };
 				const bytes = Buffer.from(payload);
 				writeFileSync(fd, bytes);
 				const deferred = deferJournalImages(
 					stored,
 					needsSeparator ? bytes.subarray(1) : bytes,
 					offset + Number(needsSeparator),
-					journal.media,
+					{ path: sessionFile, dev: stats.dev, ino: stats.ino, blobStore },
 				);
 				if (deferred !== appended) {
 					this.fileEntries[writtenEntryCount] = deferred;
 					this.byId.set(deferred.id, deferred);
-					this.activeBranch = undefined;
+					activeBranches.delete(this);
 				}
 			} else {
 				writeFileSync(fd, payload);
@@ -2794,7 +2821,7 @@ export class SessionManager {
 		this.byId.set(entry.id, entry);
 		this.leafId = entry.id;
 		if (entry.type === "session_info") this.latestSessionInfo = entry;
-		const branch = this.activeBranch;
+		const branch = activeBranches.get(this);
 		if (branch?.fileEntries === this.fileEntries && branch.leafId === entry.parentId) {
 			branch.projection = undefined;
 			branch.leafId = entry.id;
@@ -2819,7 +2846,7 @@ export class SessionManager {
 				this.byId.delete(entry.id);
 				this.leafId = previousLeafId;
 				this.latestSessionInfo = previousLatestSessionInfo;
-				this.activeBranch = undefined;
+				activeBranches.delete(this);
 				// A deferred journal has no accepted user or assistant message yet.
 				this.activity = new SessionActivity();
 				for (const stored of this.fileEntries) {
@@ -2944,7 +2971,7 @@ export class SessionManager {
 		prunedToolNames?: ReadonlySet<string>,
 	): string {
 		const timestamp = new Date().toISOString();
-		const projection = this.buildSessionProjection({ readOnly: true });
+		const projection = projectionForAccounting(this);
 		const id = generateId(this.byId);
 		const entry: CompactionEntry<T> = {
 			type: "compaction",
@@ -3265,16 +3292,17 @@ export class SessionManager {
 	}
 
 	private _getActiveBranch(): ActiveBranch {
-		const cached = this.activeBranch;
+		const cached = activeBranches.get(this);
 		if (cached?.fileEntries === this.fileEntries && cached.leafId === this.leafId) return cached;
 		const path = buildSessionPath(this.fileEntries, this.leafId, this.byId);
-		this.activeBranch = {
+		const branch = {
 			fileEntries: this.fileEntries,
 			leafId: this.leafId,
 			path,
 			...buildBranchContext(path),
 		};
-		return this.activeBranch;
+		activeBranches.set(this, branch);
+		return branch;
 	}
 
 	/**
@@ -3288,20 +3316,10 @@ export class SessionManager {
 	/**
 	 * Build the session context (what gets sent to the LLM).
 	 * Uses tree traversal from current leaf.
-	 * Read-only consumers can share a snapshot until the branch changes. Ordinary
-	 * callers still own their projection arrays and derived messages.
 	 */
-	buildSessionProjection(options?: { readOnly: true }): SessionProjection {
-		const branch = this._getActiveBranch();
-		const cached = options?.readOnly && branch.projection?.deref();
-		if (cached) return cached;
-		const entries = materializeJournalEntries(branch.contextEntries);
-		const projection = projectContextEntries(entries, branch.settings);
-		if (options?.readOnly && !branch.contextEntries.some(hasUnresolvedJournalMedia)) {
-			// The manager must not keep hydrated attachments alive after the consumer drops them.
-			branch.projection = new WeakRef(projection);
-		}
-		return projection;
+	buildSessionProjection(): SessionProjection {
+		const { contextEntries, settings } = this._getActiveBranch();
+		return projectContextEntries(materializeJournalEntries(contextEntries), settings);
 	}
 
 	buildSessionContext(): SessionContext {
@@ -3393,7 +3411,7 @@ export class SessionManager {
 			throw new Error(`Entry ${branchFromId} not found`);
 		}
 		this.leafId = branchFromId;
-		this.activeBranch = undefined;
+		activeBranches.delete(this);
 	}
 
 	/**
@@ -3404,7 +3422,7 @@ export class SessionManager {
 	resetLeaf(): void {
 		this.beforeMutation?.();
 		this.leafId = null;
-		this.activeBranch = undefined;
+		activeBranches.delete(this);
 	}
 
 	/**
@@ -3425,7 +3443,7 @@ export class SessionManager {
 		}
 		const fromId = this.leafId ?? "root";
 		this.leafId = branchFromId;
-		this.activeBranch = undefined;
+		activeBranches.delete(this);
 		const entry: BranchSummaryEntry = {
 			type: "branch_summary",
 			id: generateId(this.byId),
