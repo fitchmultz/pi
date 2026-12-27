@@ -30,6 +30,47 @@ afterEach(() => {
 });
 
 describe("streamProxy", () => {
+	it.each(["done", "error"] as const)("stops reading at %s even if the connection remains open", async (type) => {
+		const abort = new AbortController();
+		const cancel = vi.fn();
+		const reason = type === "done" ? "stop" : "error";
+		const terminal = { type, reason, usage, errorMessage: "original" };
+		vi.stubGlobal(
+			"fetch",
+			async () =>
+				new Response(
+					new ReadableStream({
+						start(controller) {
+							controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(terminal)}\n\n`));
+						},
+						cancel,
+					}),
+				),
+		);
+		const result = await streamProxy(model, normalizeContext({ messages: [] }), {
+			authToken: "test",
+			proxyUrl: "https://proxy.example.com",
+			signal: abort.signal,
+		}).result();
+		abort.abort();
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		expect(result.stopReason).toBe(reason);
+		expect(result.errorMessage).toBe(type === "done" ? undefined : "original");
+		expect(cancel).toHaveBeenCalledOnce();
+	});
+
+	it("ignores malformed lines after a terminal event in the same chunk", async () => {
+		vi.stubGlobal(
+			"fetch",
+			async () => new Response(`data: ${JSON.stringify({ type: "done", reason: "stop", usage })}\ndata: {\n`),
+		);
+		const result = await streamProxy(model, normalizeContext({ messages: [] }), {
+			authToken: "test",
+			proxyUrl: "https://proxy.example.com",
+		}).result();
+		expect(result.stopReason).toBe("stop");
+	});
+
 	it("forwards persistent mode and a one-request deadline renewal", async () => {
 		let body = "";
 		vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
