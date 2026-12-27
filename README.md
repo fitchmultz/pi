@@ -14,7 +14,7 @@
 
 **Fitch Pi** is my fork of [Pi](https://github.com/earendil-works/pi). You can restart Pi and resume your session while background commands keep running. The fork also adds model and provider integrations, improves terminal navigation and file editing, and runs on Android with Termux.
 
-See [FORK.md](FORK.md) for the full list of changes and [AGENTS.md](AGENTS.md) for the AI agent guide. Package names stay compatible with upstream; npm distributes upstream Pi.
+See [FORK.md](FORK.md) for the full list of changes and [AGENTS.override.md](AGENTS.override.md) for the fork's AI agent guide. Package names stay compatible with upstream; npm distributes upstream Pi.
 
 Pi is a minimal, extensible agent harness that you can make your own.
 
@@ -124,7 +124,7 @@ If you need stronger boundaries, containerize or sandbox Pi. See [packages/codin
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution guidelines and [AGENTS.md](AGENTS.md) for project-specific rules (for both humans and agents).  Longer term plans for Pi can also be found in [RFCs](https://rfc.earendil.com/keyword/pi).
+See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution guidelines, [AGENTS.override.md](AGENTS.override.md) for fork rules and [AGENTS.md](AGENTS.md) for upstream rules. Longer term plans for Pi can also be found in [RFCs](https://rfc.earendil.com/keyword/pi).
 
 ## Development
 

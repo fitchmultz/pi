@@ -20,9 +20,9 @@ Review the completed workpackage and simplify its implementation without changin
 - Remove speculative defensive programming inside trusted code. Validate at real trust boundaries; rely on types and established invariants internally.
 - Do not keep fallback behavior for states that should be impossible. Prefer fixing the invariant or type model.
 - Simplify excessive state, boolean flags, branching, indirection, and special cases. Rework the underlying representation when that is clearer.
-- Tighten TypeScript types so invalid states are unrepresentable. Avoid `any`, unnecessary assertions, broad types, and optional fields for impossible states.
-- Prefer direct, readable code over cleverness, premature abstraction, and framework-like infrastructure.
-- Delete comments that merely restate the code, but preserve comments that explain constraints, intent, or non-obvious decisions.
+- Tighten TypeScript types so invalid states are unrepresentable. Remove unnecessary assertions, broad types and optional fields for impossible states. In fork-owned code, parse `unknown` at trust boundaries and use neither `any` nor inline lint or type suppressions.
+- Assume zero human authorship or editing. Make ownership, state transitions and cleanup mechanically explicit in types and control flow.
+- Keep only comments that explain non-obvious invariants the code cannot express. Preserve required upstream documentation.
 
 ## Preserve the authorized outcome
 
@@ -47,4 +47,4 @@ After editing, review the final diff for avoidable complexity, duplication, indi
 - any unresolved material behavior decision and its concrete consequence; and
 - the validation performed and its results.
 
-Passing tests and type checks is necessary but not sufficient. Leave the affected code easier to understand and change.
+Passing tests and type checks is necessary but not sufficient. Eliminate unverified invariants, ambiguous lifetimes and unnecessary surface area.

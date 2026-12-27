@@ -17,7 +17,9 @@ and missing comparisons run all suites.`;
 const ZERO_SHA = "0".repeat(40);
 const SHA_PATTERN = /^[a-f0-9]{40}$/;
 
-const ROOT_DOC_FILES = new Set(["AGENTS.md", "CONTRIBUTING.md", "FORK.md", "LICENSE", "README.md", "SECURITY.md"]);
+const ROOT_DOC_FILES = new Set([
+	"AGENTS.md", "AGENTS.override.md", "CONTRIBUTING.md", "FORK.md", "LICENSE", "README.md", "SECURITY.md",
+]);
 
 const git = (...args) =>
 	execFileSync("git", args, {

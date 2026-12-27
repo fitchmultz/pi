@@ -9,12 +9,13 @@
  *   cwd            Working directory to extract sessions for (defaults to current)
  */
 
-import { readFileSync, readdirSync, writeFileSync, existsSync, mkdirSync } from "fs";
+import { readFileSync, readdirSync, writeFileSync, existsSync, mkdirSync, statSync } from "fs";
 import { spawn } from "child_process";
 import { createInterface } from "node:readline";
 import { homedir } from "os";
-import { join, resolve } from "path";
-import { parseSessionEntries, type SessionMessageEntry } from "../packages/coding-agent/src/core/session-manager.ts";
+import { basename, join, resolve } from "path";
+import { parseSessionEntries } from "../packages/coding-agent/src/core/journal-entries.ts";
+import type { SessionMessageEntry } from "../packages/coding-agent/src/core/session-manager.ts";
 import chalk from "chalk";
 
 const MAX_CHARS_PER_FILE = 100_000; // ~20k tokens, leaving room for prompt + analysis + output
@@ -140,6 +141,11 @@ function runSubagent(prompt: string, cwd: string): Promise<{ success: boolean }>
 	});
 }
 
+function agentsPath(dir: string): string {
+	const override = join(dir, "AGENTS.override.md");
+	return statSync(override, { throwIfNoEntry: false })?.isFile() ? override : join(dir, "AGENTS.md");
+}
+
 async function main() {
 	const args = process.argv.slice(2);
 	const analyzeFlag = args.includes("--analyze");
@@ -247,19 +253,18 @@ async function main() {
 		return;
 	}
 
-	// Find AGENTS.md files to compare against
-	const globalAgentsMd = join(homedir(), ".pi/agent/AGENTS.md");
-	const localAgentsMd = join(cwd, "AGENTS.md");
-	const agentsMdFiles = [globalAgentsMd, localAgentsMd].filter(existsSync);
-	const agentsMdSection =
-		agentsMdFiles.length > 0
-			? `STEP 1: Read the existing AGENTS.md file(s) to see what's already encoded:\n${agentsMdFiles.join("\n")}\n\nSTEP 2: `
-			: "";
+	const projectInstructions = agentsPath(cwd);
+	const instructionFiles = [agentsPath(join(homedir(), ".pi/agent")), projectInstructions].filter(existsSync);
+	const instructionContext = `Propose project instruction changes for ${projectInstructions}.
+STEP 1: Read the existing instructions to see what's already encoded:
+${instructionFiles.join("\n") || "(no instruction files found)"}`;
 
 	// Spawn subagents to analyze each file
 	const analysisPrompt = `You are analyzing session transcripts to identify recurring user instructions that could be automated.
 
-${agentsMdSection}READING THE TRANSCRIPT:
+${instructionContext}
+
+STEP 2: READING THE TRANSCRIPT:
 The transcript file is large. Read it in chunks of 1000 lines using offset/limit parameters:
 1. First: read with limit=1000 (lines 1-1000)
 2. Then: read with offset=1001, limit=1000 (lines 1001-2000)
@@ -268,11 +273,11 @@ The transcript file is large. Read it in chunks of 1000 lines using offset/limit
 
 ANALYSIS TASK:
 Look for patterns where the user repeatedly gives similar instructions. These could become:
-- AGENTS.md entries: coding style rules, behavior guidelines, project conventions
+- Project instructions: coding style rules, behavior guidelines, project conventions
 - Skills: multi-step workflows with external tools (search, browser, APIs)
 - Prompt templates: reusable prompts for common tasks
 
-Compare each pattern against the existing AGENTS.md content to determine if it's NEW or EXISTING.
+Compare each pattern against the existing instructions to determine if it's NEW or EXISTING.
 
 OUTPUT FORMAT (strict):
 Write a file with exactly this structure. Use --- as separator between patterns.
@@ -286,12 +291,12 @@ EVIDENCE:
 - "<exact quote 2>"
 - "<exact quote 3>"
 DRAFT:
-<proposed content for AGENTS.md entry, SKILL.md, or prompt template>
+<proposed content for ${basename(projectInstructions)}, SKILL.md, or prompt template>
 ---
 
 Rules:
 - Only include patterns that appear 2+ times
-- STATUS is NEW if not in AGENTS.md, EXISTING if already covered
+- STATUS is NEW if not in the instructions, EXISTING if already covered
 - EVIDENCE must contain exact quotes from the transcripts
 - DRAFT must be ready-to-use content
 - If no patterns found, write "NO PATTERNS FOUND"
@@ -343,8 +348,7 @@ Rules:
 
 	const aggregationPrompt = `You are aggregating pattern analysis results from multiple summary files.
 
-STEP 1: Read the existing AGENTS.md file(s) to understand what patterns are already encoded:
-${agentsMdFiles.length > 0 ? agentsMdFiles.join("\n") : "(no AGENTS.md files found)"}
+${instructionContext}
 
 STEP 2: Read ALL of the following summary files:
 ${summaryPaths}
@@ -354,14 +358,14 @@ STEP 3: Create a consolidated final summary that:
 2. Ranks patterns by total frequency across all files
 3. Groups by status (NEW first, then EXISTING) and type
 4. Provides the best/most complete DRAFT for each unique pattern
-5. Verify STATUS against AGENTS.md content (pattern may be marked NEW in summaries but actually exists)
+5. Verify STATUS against the existing instructions (a pattern marked NEW in summaries may already exist)
 
 OUTPUT FORMAT (strict):
 Write the final summary with this structure:
 
-# NEW PATTERNS (not yet in AGENTS.md)
+# NEW PATTERNS (not yet in the instructions)
 
-## AGENTS.MD: <pattern name>
+## ${basename(projectInstructions).toUpperCase()}: <pattern name>
 Total Frequency: <sum across all files>
 Evidence:
 - "<best quotes>"
@@ -376,11 +380,11 @@ Draft:
 
 ---
 
-# EXISTING PATTERNS (already in AGENTS.md, for reference)
+# EXISTING PATTERNS (already in the instructions, for reference)
 
 ## <pattern name>
 Total Frequency: <N>
-Already covered by: <quote relevant section from AGENTS.md>
+Already covered by: <quote relevant section from the instructions>
 
 ---
 

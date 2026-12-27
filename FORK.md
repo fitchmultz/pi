@@ -4,7 +4,7 @@ Fitch Pi is built for work that spans several sessions. You can restart the agen
 
 - **Try it:** follow the [desktop quickstart](packages/coding-agent/docs/quickstart.md#fork-installation) or [Termux setup](packages/coding-agent/docs/termux.md#install-the-fork).
 - **Understand what survives a restart:** read [working sessions](packages/coding-agent/docs/working-session.md), [restart](packages/coding-agent/docs/restart.md) and [background commands](packages/coding-agent/docs/background-command.md).
-- **Trace a change:** find the feature below, then follow its source path and docs. [AGENTS.md](AGENTS.md) maps the repo and contributor checks.
+- **Trace a change:** find the feature below, then follow its source path and docs. [AGENTS.override.md](AGENTS.override.md) maps the repo and fork contributor checks.
 
 Personal fork of [earendil-works/pi](https://github.com/earendil-works/pi), synchronized through upstream [v1.12.0](https://github.com/earendil-works/pi/releases/tag/v1.12.0) (`145f6b3a1f9239e82e587ad60a17290227ae1b55`). Everything not listed below follows upstream behavior and public APIs. See `git log` for integration history and each package’s `FORK_CHANGELOG.md` for fork changes.
 
@@ -107,6 +107,7 @@ Measured workloads and reproduction commands live in [Performance reproduction](
 
 ## Conventions
 
+- Apply the [Agentic Engineering Baseline](https://fitchhub.com/standards/agent-baseline.md) to fork-owned additions and integration seams only. Preserve upstream conventions elsewhere. See the [fork rules](AGENTS.override.md#fork-engineering-baseline).
 - Implement fork features as builtin extensions in `packages/coding-agent/src/extensions/<name>/` first; patch core only when no public seam exists and record the delta above.
 - Default to upstream architecture: when upstream covers an approved outcome, delete the redundant fork path.
 - Direct registry and workspace dependencies are pinned to exact versions (`npm run check:pinned-deps`); `.npmrc` sets `save-exact=true`, `min-release-age=2`, and `min-release-age-exclude[]=@earendil-works/*`.
@@ -119,7 +120,7 @@ Measured workloads and reproduction commands live in [Performance reproduction](
 
 ## Updating from upstream
 
-Keep `packages/<name>/CHANGELOG.md` identical to the upstream revision being merged, including its `[Unreleased]` section. Preserve the sibling `FORK_CHANGELOG.md` separately across syncs and upstream releases. See [changelog authoring](AGENTS.md#changelog).
+Keep [AGENTS.md](AGENTS.md) and each `packages/<name>/CHANGELOG.md` (including `[Unreleased]`) identical to the upstream revision being merged. Preserve [AGENTS.override.md](AGENTS.override.md) and each package's `FORK_CHANGELOG.md` across syncs and upstream releases. See [fork changelog authoring](AGENTS.override.md#changelog).
 
 ```sh
 git fetch origin

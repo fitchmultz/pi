@@ -206,6 +206,7 @@ test("scoped changes still test every consuming workspace, including private and
 
 test("marks pure documentation changes docsOnly=true while keeping workflow and schema changes docsOnly=false", (t) => {
 	const f = createRepoFixture(t);
+	f.write("AGENTS.override.md", "fork instructions\n");
 	f.write("docs/sdk.md", "updated docs\n");
 	f.write(".pi/notes/session.md", "note\n");
 	f.write("packages/coding-agent/CHANGELOG.md", "entry\n");
