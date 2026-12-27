@@ -90,7 +90,7 @@ export async function execCommand(
 		if (forceKillId) killProcessGroupAfterExit(proc.pid);
 	});
 	const killProcess = () => {
-		if (killed || !proc.pid) return;
+		if (killed) return;
 		killed = true;
 		if (proc.exitCode !== null || proc.signalCode !== null) {
 			// Only the inherited pipes remain ours. The reaped leader's group ID may be reused.
@@ -99,11 +99,17 @@ export async function execCommand(
 			return;
 		}
 		const pid = proc.pid;
-		killProcessTree(pid, "SIGTERM");
+		if (pid) {
+			killProcessTree(pid, "SIGTERM");
+		} else {
+			// A ChildProcess without a pid has no process group to signal.
+			proc.kill("SIGTERM");
+		}
 		forceKillId = setTimeout(() => {
 			// `proc.killed` only says a signal was sent, so check whether the child actually exited.
 			if (proc.exitCode === null && proc.signalCode === null) {
-				killProcessTree(pid);
+				if (pid) killProcessTree(pid);
+				else proc.kill("SIGKILL");
 			}
 		}, FORCE_KILL_DELAY_MS);
 	};
