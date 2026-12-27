@@ -11,7 +11,25 @@ use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 pub use std::process::Child;
 use std::process::{Command, ExitStatus, Stdio};
+use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Guards non-atomic FD creation (`openpty` fallback + `FD_CLOEXEC`) against concurrent child spawns.
+static SPAWN_LOCK: RwLock<()> = RwLock::new(());
+
+/// Hold while spawning a child process so a concurrent non-atomic `openpty` fallback cannot leak descriptors.
+pub fn spawn_guard() -> std::sync::RwLockReadGuard<'static, ()> {
+    SPAWN_LOCK
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Hold while creating descriptors that cannot be opened with `O_CLOEXEC` atomically.
+pub fn fd_guard() -> std::sync::RwLockWriteGuard<'static, ()> {
+    SPAWN_LOCK
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 /// libuv's name for an OS error.
 pub fn os_error_name(error: &io::Error) -> &'static str {
@@ -291,12 +309,17 @@ pub fn resolve_program(
 }
 
 fn which_bash() -> Option<String> {
-    let output = Command::new("which")
-        .arg("bash")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
+    let child = {
+        let _spawn = spawn_guard();
+        Command::new("which")
+            .arg("bash")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?
+    };
+    let output = child.wait_with_output().ok()?;
     if !output.status.success() {
         return None;
     }
@@ -382,7 +405,10 @@ pub fn spawn(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     configure(&mut command, args, launch.env, launch.inherit_env);
-    let child = command.spawn()?;
+    let child = {
+        let _spawn = spawn_guard();
+        command.spawn()?
+    };
     let group = group(&child);
     Ok((child, group))
 }
@@ -398,6 +424,7 @@ pub fn spawn_detached(program: &str, args: &[String]) -> io::Result<Child> {
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     configure(&mut command, args, &Map::new(), true);
+    let _spawn = spawn_guard();
     command.spawn()
 }
 
@@ -679,6 +706,7 @@ mod tests {
         let job: i32 = String::from_utf8(line).unwrap().trim().parse().unwrap();
         // SAFETY: plain process queries.
         assert_ne!(
+            // SAFETY: plain process query on a live child pid.
             unsafe { libc::getpgid(job) },
             child.id() as i32,
             "the job has a group of its own"
@@ -692,6 +720,7 @@ mod tests {
         }
         // SAFETY: as above.
         assert_ne!(
+            // SAFETY: signal 0 only checks that the process exists.
             unsafe { libc::kill(job, 0) },
             0,
             "the job ended with its session"

@@ -71,17 +71,21 @@ pub fn status(state: &State, record: &ServiceRecord) -> &'static str {
 
 /// The pid of an agent running with this state, as it reported in `status.json`.
 pub fn running_agent(state: &State) -> Option<u32> {
+    running_pid(state).map(Pid::as_u32)
+}
+
+fn running_pid(state: &State) -> Option<Pid> {
     let status = state.status()?;
     if status["relay"] == "stopped" {
         return None;
     }
-    agent_pid(state).filter(|pid| *pid != std::process::id() && alive(*pid))
+    agent_pid(state).filter(|pid| pid.as_u32() != std::process::id() && alive(*pid))
 }
 
 /// Stop the service (if `record` names one) and any agent still running with this state, and wait up to 5 seconds
 /// for it to exit; returns the pid of the agent that ran.
 pub fn stop_agent(state: &State, record: Option<&ServiceRecord>) -> Option<u32> {
-    let running = running_agent(state);
+    let running = running_pid(state);
     if let Some(record) = record {
         stop(state, record);
     }
@@ -92,7 +96,7 @@ pub fn stop_agent(state: &State, record: Option<&ServiceRecord>) -> Option<u32> 
     while running.is_some_and(alive) && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    running
+    running.map(Pid::as_u32)
 }
 
 /// Instructions for `install --no-service`.
@@ -144,32 +148,49 @@ fn quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
 
+/// A validated PID in `1..=i32::MAX`, safe to pass to `libc::kill`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Pid(i32);
+
+impl Pid {
+    fn as_u32(self) -> u32 {
+        self.0 as u32
+    }
+}
+
+/// Parse a persisted PID only if it fits strictly in `1..=i32::MAX` (safe for `libc::kill`).
+fn parse_pid(value: &serde_json::Value) -> Option<Pid> {
+    value
+        .as_u64()
+        .filter(|&pid| pid > 0 && pid <= i32::MAX as u64)
+        .map(|pid| Pid(pid as i32))
+}
+
 /// The pid the running agent reported in `status.json`.
-fn agent_pid(state: &State) -> Option<u32> {
-    state
-        .status()
-        .and_then(|status| status["pid"].as_u64())
-        .map(|pid| pid as u32)
+fn agent_pid(state: &State) -> Option<Pid> {
+    state.status().and_then(|status| parse_pid(&status["pid"]))
 }
 
 #[cfg(unix)]
-fn alive(pid: u32) -> bool {
-    // SAFETY: signal 0 only checks that the process exists.
-    unsafe { libc::kill(pid as i32, 0) == 0 }
+fn alive(pid: Pid) -> bool {
+    // SAFETY: signal 0 only checks that the process exists; pid is strictly positive.
+    unsafe { libc::kill(pid.0, 0) == 0 }
 }
 
 #[cfg(windows)]
-fn alive(_pid: u32) -> bool {
+fn alive(_pid: Pid) -> bool {
     false
 }
 
 /// Stop an agent started without a service manager, by the pid it reported.
 fn stop_process(state: &State) {
     #[cfg(unix)]
-    if let Some(pid) = agent_pid(state).filter(|pid| alive(*pid) && *pid != std::process::id()) {
-        // SAFETY: plain signal delivery to the agent's own process.
+    if let Some(pid) =
+        agent_pid(state).filter(|pid| pid.as_u32() != std::process::id() && alive(*pid))
+    {
+        // SAFETY: plain signal delivery to a validated strictly positive pid.
         unsafe {
-            libc::kill(pid as i32, libc::SIGTERM);
+            libc::kill(pid.0, libc::SIGTERM);
         }
     }
     #[cfg(windows)]
@@ -179,10 +200,21 @@ fn stop_process(state: &State) {
 /// Run a command; its stdout, or an error with its stderr. (Termux needs no service manager.)
 #[cfg(not(target_os = "android"))]
 fn run(program: &str, args: &[&str]) -> Result<String, String> {
-    let output = Command::new(program)
+    let mut command = Command::new(program);
+    command
         .args(args)
         .stdin(Stdio::null())
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let child = {
+        #[cfg(unix)]
+        let _spawn = crate::sys::spawn_guard();
+        command
+            .spawn()
+            .map_err(|error| format!("{program}: {error}"))?
+    };
+    let output = child
+        .wait_with_output()
         .map_err(|error| format!("{program}: {error}"))?;
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
@@ -544,6 +576,7 @@ mod platform {
                 Ok(())
             });
         }
+        let _spawn = crate::sys::spawn_guard();
         command
             .spawn()
             .map_err(|error| format!("starting the agent: {error}"))?;
@@ -672,5 +705,25 @@ mod platform {
             .replace('<', "&lt;")
             .replace('>', "&gt;")
             .replace('"', "&quot;")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn rejects_invalid_or_out_of_range_pids() {
+        assert_eq!(parse_pid(&json!(0)), None);
+        assert_eq!(parse_pid(&json!(-1)), None);
+        assert_eq!(parse_pid(&json!(u32::MAX)), None);
+        assert_eq!(parse_pid(&json!(4_294_967_296_u64)), None);
+        assert_eq!(parse_pid(&json!(i32::MAX as u64 + 1)), None);
+        assert_eq!(parse_pid(&json!("123")), None);
+        assert_eq!(parse_pid(&json!(1.5)), None);
+        assert_eq!(parse_pid(&json!(null)), None);
+        assert_eq!(parse_pid(&json!(1)), Some(Pid(1)));
+        assert_eq!(parse_pid(&json!(i32::MAX as u64)), Some(Pid(i32::MAX)));
     }
 }

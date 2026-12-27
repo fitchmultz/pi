@@ -62,13 +62,16 @@ fn login_shell() -> String {
 /// The login shell's output, read until it ends, or until the shell exited and EXIT_GRACE passed, or TIMEOUT: a
 /// background job the login files started may hold stdout open forever.
 fn capture(shell: &str) -> Result<Vec<(String, String)>, String> {
-    let mut child = Command::new(shell)
-        .args(["-l", "-c", &format!("printf '%s' {MARKER}; env -0")])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|error| format!("{shell}: {error}"))?;
+    let mut child = {
+        let _spawn = crate::sys::spawn_guard();
+        Command::new(shell)
+            .args(["-l", "-c", &format!("printf '%s' {MARKER}; env -0")])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|error| format!("{shell}: {error}"))?
+    };
     let mut stdout = child.stdout.take().unwrap();
     let (chunks, received) = mpsc::channel::<Vec<u8>>();
     // Left behind (blocked on the pipe) when a background job keeps it open.

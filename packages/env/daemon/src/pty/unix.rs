@@ -5,9 +5,12 @@ use super::{Foreground, PtyRequest, Started};
 use crate::errors::Failure;
 use crate::sys::PipeWriter;
 use serde_json::Value;
-use std::fs::File;
+use std::ffi::{CStr, OsStr};
+use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 
@@ -133,12 +136,70 @@ fn command(request: &PtyRequest) -> Command {
     }
 }
 
-/// Open the terminal and start the program in it: its master side three times (for resizing, reading and writing,
-/// duplicated before the program starts, so no failure after it leaves it running unregistered) and the program.
-fn open(request: &PtyRequest) -> io::Result<(File, File, PipeWriter<File>, std::process::Child)> {
+/// Open a PTY pair with `FD_CLOEXEC` set atomically at open time where supported, falling back to `openpty` +
+/// `fcntl(FD_CLOEXEC)` only when `O_CLOEXEC` is rejected (`EINVAL`) or unavailable on the platform.
+fn open_pty_pair(cols: u16, rows: u16) -> io::Result<(OwnedFd, File)> {
+    let size = winsize(cols, rows);
+    #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+    {
+        match open_pty_cloexec(&size) {
+            Ok(pair) => return Ok(pair),
+            Err(error) if error.raw_os_error() == Some(libc::EINVAL) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    open_pty_fallback(&size)
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use libc::ptsname_r;
+
+#[cfg(target_vendor = "apple")]
+unsafe extern "C" {
+    // Available since macOS 10.13.4; libc 0.2.191 does not re-export it on Apple targets.
+    fn ptsname_r(fd: libc::c_int, buf: *mut libc::c_char, buflen: libc::size_t) -> libc::c_int;
+}
+
+#[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+fn open_pty_cloexec(size: &libc::winsize) -> io::Result<(OwnedFd, File)> {
+    // SAFETY: posix_openpt returns a new descriptor or -1 with errno.
+    let master_fd = unsafe { libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC) };
+    check(master_fd)?;
+    // SAFETY: master_fd is a newly opened descriptor owned by this function.
+    let master = unsafe { OwnedFd::from_raw_fd(master_fd) };
+    // SAFETY: grantpt/unlockpt act on the PTY primary descriptor owned above.
+    unsafe {
+        check(libc::grantpt(master.as_raw_fd()))?;
+        check(libc::unlockpt(master.as_raw_fd()))?;
+    }
+    let mut name = [0u8; 128];
+    // SAFETY: ptsname_r writes at most `name.len()` bytes including NUL into our buffer.
+    let result = unsafe { ptsname_r(master.as_raw_fd(), name.as_mut_ptr().cast(), name.len()) };
+    if result != 0 {
+        return Err(if result > 0 {
+            io::Error::from_raw_os_error(result)
+        } else {
+            io::Error::last_os_error()
+        });
+    }
+    let path = CStr::from_bytes_until_nul(&name)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "ptsname_r missing NUL"))?;
+    let slave = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NOCTTY | libc::O_CLOEXEC)
+        .open(OsStr::from_bytes(path.to_bytes()))?;
+    // SAFETY: TIOCSWINSZ reads one winsize from a valid pointer.
+    check(unsafe { libc::ioctl(slave.as_raw_fd(), libc::TIOCSWINSZ as _, size) })?;
+    Ok((master, slave))
+}
+
+fn open_pty_fallback(size: &libc::winsize) -> io::Result<(OwnedFd, File)> {
+    // Serialize non-atomic openpty + cloexec against concurrent child spawns.
+    let _fd = crate::sys::fd_guard();
     let mut master: libc::c_int = -1;
     let mut slave: libc::c_int = -1;
-    let mut size = winsize(request.cols, request.rows);
+    let mut size = *size;
     // SAFETY: openpty writes two descriptors; the name and termios are not requested.
     check(unsafe {
         libc::openpty(
@@ -153,7 +214,13 @@ fn open(request: &PtyRequest) -> io::Result<(File, File, PipeWriter<File>, std::
     let (master, slave) = unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
     cloexec(master.as_raw_fd())?;
     cloexec(slave.as_raw_fd())?;
-    let slave = File::from(slave);
+    Ok((master, File::from(slave)))
+}
+
+/// Open the terminal and start the program in it: its master side three times (for resizing, reading and writing,
+/// duplicated before the program starts, so no failure after it leaves it running unregistered) and the program.
+fn open(request: &PtyRequest) -> io::Result<(File, File, PipeWriter<File>, std::process::Child)> {
+    let (master, slave) = open_pty_pair(request.cols, request.rows)?;
     let mut command = command(request);
     command
         .current_dir(&request.cwd)
@@ -192,8 +259,121 @@ fn open(request: &PtyRequest) -> io::Result<(File, File, PipeWriter<File>, std::
     }
     let master = File::from(master);
     let (reader, writer) = (master.try_clone()?, PipeWriter::new(master.try_clone()?)?);
-    let child = command.spawn()?;
+    let child = {
+        let _spawn = crate::sys::spawn_guard();
+        command.spawn()?
+    };
     // Only the program holds the terminal now, so reads end once it and its descendants close it.
     drop(slave);
     Ok((master, reader, writer, child))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    fn assert_cloexec_and_size(master: &OwnedFd, slave: &File, cols: u16, rows: u16) {
+        for fd in [master.as_raw_fd(), slave.as_raw_fd()] {
+            // SAFETY: fcntl F_GETFD on open descriptors owned by this test.
+            let flags = check(unsafe { libc::fcntl(fd, libc::F_GETFD) }).unwrap();
+            assert_ne!(flags & libc::FD_CLOEXEC, 0, "fd {fd} missing FD_CLOEXEC");
+        }
+        let mut actual = winsize(0, 0);
+        // SAFETY: TIOCGWINSZ writes one winsize into `actual`.
+        check(unsafe { libc::ioctl(master.as_raw_fd(), libc::TIOCGWINSZ as _, &mut actual) })
+            .unwrap();
+        assert_eq!((actual.ws_col, actual.ws_row), (cols, rows));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+    #[test]
+    fn atomic_pty_open_sets_cloexec_and_window_size() {
+        let (master, slave) = match open_pty_cloexec(&winsize(132, 43)) {
+            Ok(pair) => pair,
+            Err(error) if error.raw_os_error() == Some(libc::EINVAL) => return,
+            Err(error) => panic!("open_pty_cloexec failed: {error}"),
+        };
+        assert_cloexec_and_size(&master, &slave, 132, 43);
+    }
+
+    #[test]
+    #[ignore = "started by concurrent_pty_open_and_spawn_never_leak_pty_fds"]
+    fn check_no_inherited_pty_fd() {
+        // Enumerate every open descriptor above stderr directly so transient PTY leaks are caught at any FD number.
+        let fd_dir = if cfg!(any(target_os = "linux", target_os = "android")) {
+            "/proc/self/fd"
+        } else {
+            "/dev/fd"
+        };
+        let open_fds: Vec<libc::c_int> = std::fs::read_dir(fd_dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
+            .filter(|&fd| fd >= 3)
+            .collect();
+        // `ReadDir` is dropped before probing, so its own directory descriptor is already closed.
+        for fd in open_fds {
+            // SAFETY: F_GETFD probes whether `fd` is still open without mutating it.
+            if unsafe { libc::fcntl(fd, libc::F_GETFD) } < 0 {
+                continue;
+            }
+            let mut ws = winsize(0, 0);
+            // SAFETY: isatty and TIOCGWINSZ only inspect an open descriptor we just confirmed exists.
+            let is_pty = unsafe {
+                libc::isatty(fd) == 1 || libc::ioctl(fd, libc::TIOCGWINSZ as _, &mut ws) == 0
+            };
+            if is_pty {
+                std::process::exit(99);
+            }
+        }
+    }
+
+    #[test]
+    fn concurrent_pty_open_and_spawn_never_leak_pty_fds() {
+        struct StopOnDrop<'a>(&'a AtomicBool);
+        impl Drop for StopOnDrop<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+
+        let (pair_master, pair_slave) = open_pty_pair(80, 24).unwrap();
+        assert_cloexec_and_size(&pair_master, &pair_slave, 80, 24);
+        let done = AtomicBool::new(false);
+        let helper = std::env::current_exe()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let args = vec![
+            "--ignored".to_string(),
+            "--exact".to_string(),
+            "pty::unix::tests::check_no_inherited_pty_fd".to_string(),
+        ];
+        let tmpdir = crate::sys::tmpdir();
+        let env = serde_json::Map::new();
+        let launch = crate::sys::Launch {
+            cwd: &tmpdir,
+            env: &env,
+            inherit_env: true,
+        };
+        std::thread::scope(|scope| {
+            let _stop = StopOnDrop(&done);
+            for _ in 0..2 {
+                let done = &done;
+                scope.spawn(move || {
+                    while !done.load(Ordering::Relaxed) {
+                        let pair = open_pty_fallback(&winsize(80, 24)).unwrap();
+                        assert_cloexec_and_size(&pair.0, &pair.1, 80, 24);
+                        drop(pair);
+                    }
+                });
+            }
+            for _ in 0..64 {
+                let (mut child, _group) =
+                    crate::sys::spawn(&helper, &args, &launch, crate::sys::Input::Null).unwrap();
+                let status = child.wait().unwrap();
+                assert!(status.success(), "child inherited PTY fd: {status}");
+            }
+        });
+    }
 }

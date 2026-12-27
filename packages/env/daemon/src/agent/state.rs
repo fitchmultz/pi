@@ -6,6 +6,9 @@ use serde_json::{Value, json};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
 /// What `agent.json` holds: where and as whom this machine is enrolled, and the service `install` set up.
 #[derive(Clone, Debug, PartialEq)]
@@ -220,15 +223,14 @@ fn write_json(path: &Path, value: &Value, private: bool) -> Result<(), String> {
     write_atomic(path, &text, private).map_err(|error| format!("{}: {error}", path.display()))
 }
 
-/// Write `bytes` to a temporary file beside `path` and rename it over `path`, so readers see the old or the new
-/// content, never a part. `private` files are readable by their owner only.
+/// Write `bytes` to a unique temporary file beside `path` and rename it over `path`, so readers see the old or the
+/// new content, never a part. `private` files are readable by their owner only.
 pub fn write_atomic(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let temporary = path.with_extension(format!("tmp{}", std::process::id()));
     let mut options = OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -236,8 +238,16 @@ pub fn write_atomic(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> 
     }
     #[cfg(not(unix))]
     let _ = private;
+    let (temporary, mut file): (PathBuf, File) = loop {
+        let seq = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
+        let candidate = path.with_file_name(format!(".pi-tmp-{}-{seq}", std::process::id()));
+        match options.open(&candidate) {
+            Ok(file) => break (candidate, file),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    };
     let result = (|| {
-        let mut file: File = options.open(&temporary)?;
         file.write_all(bytes)?;
         file.sync_all()?;
         fs::rename(&temporary, path)
@@ -260,6 +270,7 @@ fn absolute(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsStr;
 
     #[test]
     fn round_trips_the_enrollment_and_keeps_credentials_private() {
@@ -298,6 +309,65 @@ mod tests {
                 .mode();
             assert_eq!(mode & 0o777, 0o600);
         }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn concurrent_atomic_writes_never_clobber_or_leave_temps() {
+        let dir = std::env::temp_dir().join(format!(
+            "pi-env-state-concurrent-{}-{}",
+            std::process::id(),
+            NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("shared.json");
+        let payloads: Vec<Vec<u8>> = (0..16)
+            .map(|id| format!("{id:02x}:{}", "x".repeat(4096)).into_bytes())
+            .collect();
+        std::thread::scope(|scope| {
+            for payload in &payloads {
+                let target = &target;
+                scope.spawn(move || {
+                    for _ in 0..25 {
+                        write_atomic(target, payload, true).unwrap();
+                    }
+                });
+            }
+        });
+        let final_bytes = fs::read(&target).unwrap();
+        assert!(payloads.contains(&final_bytes), "corrupted final file");
+        let entries: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(entries, ["shared.json"]);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&target).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn write_atomic_handles_long_service_filenames_within_255_bytes() {
+        let dir = std::env::temp_dir().join(format!(
+            "pi-env-state-long-{}-{}",
+            std::process::id(),
+            NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let long_name = format!("{}.service", "a".repeat(235));
+        assert_eq!(long_name.len(), 243);
+        let target = dir.join(&long_name);
+        write_atomic(&target, b"[Unit]\n", false).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"[Unit]\n");
+        let entries: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(entries, [OsStr::new(&long_name)]);
         fs::remove_dir_all(dir).unwrap();
     }
 }
