@@ -1290,11 +1290,21 @@ export function readJournalEntries(
 ): FileEntry[] {
 	const resolvedFilePath = resolvePath(filePath);
 	if (!existsSync(resolvedFilePath)) return [];
+	return readResolvedJournalEntries(
+		resolvedFilePath,
+		images,
+		resolveJournalBlobStore(resolvedFilePath, agentDir, customSessionDir),
+	);
+}
 
+function readResolvedJournalEntries(
+	resolvedFilePath: string,
+	images: "defer" | undefined,
+	blobStore: Journal["blobStore"],
+): FileEntry[] {
 	const entries: FileEntry[] = [];
 	const decoder = new JournalEntryDecoder();
 	const history = new JournalHistory();
-	const blobStore = resolveJournalBlobStore(resolvedFilePath, agentDir, customSessionDir);
 	visitJournalLines(resolvedFilePath, blobStore, (bytes, offset, journal) => {
 		const header = entries[0];
 		// Migrations operate on complete records before atomically publishing the upgraded journal.
@@ -2396,6 +2406,14 @@ type JournalState =
 			checkSeparator?: boolean;
 	  };
 
+class JournalMediaStoreChangedError extends Error {
+	constructor(path: string) {
+		super(
+			`Session media store changed for ${path}. Restore the original path or copy the journal and its media together, then reopen the session.`,
+		);
+	}
+}
+
 /**
  * Manages conversation sessions as append-only trees stored in JSONL files.
  *
@@ -2417,6 +2435,7 @@ export class SessionManager {
 	private agentDir: string;
 	private persist: boolean;
 	private journal: JournalState = { status: "deferred" };
+	private journalBlobDir?: string;
 	private appendHandle?: { fd: number; dev: bigint; ino: bigint; release: NodeJS.Immediate };
 	private fileEntries: FileEntry[] = [];
 	private byId: Map<string, SessionEntry> = new Map();
@@ -2469,8 +2488,8 @@ export class SessionManager {
 		// Switch only after the file validates, so a rejected file never receives the current session's entries.
 		const explicitPath = resolvePath(sessionFile);
 		if (existsSync(explicitPath)) {
-			const entries =
-				preloadedFileEntries ?? readJournalEntries(explicitPath, "defer", this.agentDir, this.customSessionDir);
+			const blobStore = resolveJournalBlobStore(explicitPath, this.agentDir, this.customSessionDir);
+			const entries = preloadedFileEntries ?? readResolvedJournalEntries(explicitPath, "defer", blobStore);
 
 			// If file was empty, initialize it with a valid session header. If it was
 			// non-empty but did not parse as a pi session, fail without modifying it.
@@ -2480,12 +2499,14 @@ export class SessionManager {
 				}
 				this.newSession();
 				this.sessionFile = explicitPath;
+				this.journalBlobDir = blobStore.dir;
 				this._rewriteFile();
 				return;
 			}
 
 			this._closeAppendHandle();
 			this.sessionFile = explicitPath;
+			this.journalBlobDir = blobStore.dir;
 			const migrated = this._loadEntries(entries);
 			if (migrated) this._rewriteFile();
 			else {
@@ -2508,6 +2529,7 @@ export class SessionManager {
 			assertValidSessionId(options.id);
 		}
 		this._closeAppendHandle();
+		this.journalBlobDir = undefined;
 		this.sessionId = options?.id ?? createSessionId();
 		const timestamp = new Date().toISOString();
 		const header: SessionHeader = {
@@ -2600,6 +2622,17 @@ export class SessionManager {
 		this.journal = { status: "owned", writtenEntryCount: entries.length, encoder };
 	}
 
+	private _journalBlobStore(path: string): Journal["blobStore"] {
+		// Hard links can share an inode but have different stores. All blob references
+		// in one journal must remain readable from the directory it was opened with.
+		const store = resolveJournalBlobStore(path, this.agentDir, this.customSessionDir);
+		if (this.journalBlobDir !== undefined && !pathsEqual(this.journalBlobDir, store.dir)) {
+			throw new JournalMediaStoreChangedError(path);
+		}
+		this.journalBlobDir = store.dir;
+		return store;
+	}
+
 	private _writeEntriesToFd(fd: number, path: string, encoder: JournalEntryEncoder): FileEntry[] {
 		const { dev, ino } = fstatSync(fd, { bigint: true });
 		let journal: Journal | undefined;
@@ -2620,7 +2653,7 @@ export class SessionManager {
 					path,
 					dev,
 					ino,
-					blobStore: resolveJournalBlobStore(path, this.agentDir, this.customSessionDir),
+					blobStore: this._journalBlobStore(path),
 				};
 			const entry = media ? prepareJournalEntry(stored, journal!.blobStore.dir) : stored;
 			const bytes = Buffer.from(`${encoder.serialize(entry)}\n`);
@@ -2773,10 +2806,7 @@ export class SessionManager {
 			return;
 		}
 		try {
-			// A symlink can move between hard links of the same inode in different blob stores.
-			const blobStore = hasJournalMedia(appended)
-				? resolveJournalBlobStore(sessionFile, this.agentDir, this.customSessionDir)
-				: undefined;
+			const blobStore = hasJournalMedia(appended) ? this._journalBlobStore(sessionFile) : undefined;
 			const stored = blobStore ? prepareJournalEntry(appended, blobStore.dir) : appended;
 			const line = `${encoder.serialize(stored)}\n`;
 			const { fd, stats } = this._openAppendHandle(sessionFile, !!checkSeparator);
@@ -2835,19 +2865,19 @@ export class SessionManager {
 		try {
 			this._persist(entry);
 		} catch (error) {
-			// Roll back memory state when initial exclusive creation refuses to overwrite an existing file.
+			// Reject a store switch or an exclusive creation conflict without accepting the new entry.
 			// Post-creation write failures (#257) remain in memory so the next write can recover them.
 			if (
-				this.journal.status === "deferred" &&
-				error instanceof Error &&
-				(error as NodeJS.ErrnoException).code === "EEXIST"
+				error instanceof JournalMediaStoreChangedError ||
+				(this.journal.status === "deferred" &&
+					error instanceof Error &&
+					(error as NodeJS.ErrnoException).code === "EEXIST")
 			) {
 				this.fileEntries.pop();
 				this.byId.delete(entry.id);
 				this.leafId = previousLeafId;
 				this.latestSessionInfo = previousLatestSessionInfo;
 				activeBranches.delete(this);
-				// A deferred journal has no accepted user or assistant message yet.
 				this.activity = new SessionActivity();
 				for (const stored of this.fileEntries) {
 					if (stored.type === "message") this.activity.add(stored);
@@ -3494,6 +3524,7 @@ export class SessionManager {
 		this.sessionId = newSessionId;
 		if (this.persist) {
 			this.sessionFile = newSessionFile;
+			this.journalBlobDir = undefined;
 			this.journal = { status: "deferred" };
 			this._buildIndex();
 
@@ -3538,6 +3569,7 @@ export class SessionManager {
 			entries,
 		);
 		manager.sessionFile = sessionFile;
+		if (sessionFile !== undefined && verifiedJournal !== undefined) manager._journalBlobStore(sessionFile);
 		manager.expectedJournalIdentity = verifiedJournal;
 		manager.journal =
 			sessionFile !== undefined && verifiedJournal !== undefined
@@ -3703,7 +3735,7 @@ export class SessionManager {
 			const chunk = Buffer.allocUnsafe(SESSION_IO_BUFFER_SIZE);
 			let used = 0;
 			const { dev, ino } = fstatSync(fd, { bigint: true });
-			const blobStore = resolveJournalBlobStore(newSessionFile, options?.agentDir, sessionDir);
+			const blobStore = fork._journalBlobStore(newSessionFile);
 			// Look for available blobs nearest the source first. Only then assume a containing
 			// custom directory is the shared store for missing blobs.
 			const missing =

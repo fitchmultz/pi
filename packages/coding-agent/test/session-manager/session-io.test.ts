@@ -2,6 +2,7 @@ import {
 	appendFileSync,
 	chmodSync,
 	copyFileSync,
+	existsSync,
 	linkSync,
 	mkdirSync,
 	mkdtempSync,
@@ -169,9 +170,9 @@ it("shares only read-only projections until the branch, edits or checkpoint chan
 	expect(project().messages).toEqual([]);
 });
 
-it.skipIf(process.platform === "win32")(
-	"resolves the media store again when a symlink moves to another hard link",
-	() => {
+it.skipIf(process.platform === "win32").each([false, true])(
+	"rejects a media store switch between hard links without accepting the append (reopened: %s)",
+	(reopen) => {
 		const original = SessionManager.create(dir, dir);
 		original.appendMessage(user("start"));
 		const path = original.getSessionFile()!;
@@ -181,7 +182,7 @@ it.skipIf(process.platform === "win32")(
 		linkSync(path, other);
 		const current = join(dir, "current.jsonl");
 		symlinkSync(path, current);
-		const manager = SessionManager.open(current);
+		let manager = SessionManager.open(current);
 		const append = (byte: number) =>
 			manager.appendMessage({
 				role: "user",
@@ -189,12 +190,32 @@ it.skipIf(process.platform === "win32")(
 				content: [{ type: "image", mimeType: "image/png", data: Buffer.alloc(40_000, byte).toString("base64") }],
 			});
 		append(1);
+		const last = append(2);
+		if (reopen) manager = SessionManager.open(current);
+		const accepted = manager.getEntries();
+		const before = readFileSync(path, "utf8");
 		rmSync(current);
 		symlinkSync(other, current);
-		const id = append(2);
-		expect(readdirSync(join(dir, "blobs"))).toHaveLength(1);
-		expect(readdirSync(join(second, "blobs"))).toHaveLength(1);
-		expect(SessionManager.open(other).getEntry(id)).toEqual(manager.getEntry(id));
+		expect(() => append(3)).toThrow(/media store changed.*reopen/i);
+		expect(manager.getLeafId()).toBe(last);
+		expect(manager.getEntries()).toEqual(accepted);
+		manager.flushWorkingSession();
+		expect(readFileSync(path, "utf8")).toBe(before);
+		expect(readdirSync(join(dir, "blobs"))).toHaveLength(2);
+		expect(existsSync(join(second, "blobs"))).toBe(false);
+		expect(SessionManager.open(path).getEntries()).toEqual(accepted);
+
+		// Reopening after copying the complete store intentionally changes the binding.
+		rmSync(other);
+		copyFileSync(path, other);
+		mkdirSync(join(second, "blobs"));
+		for (const file of readdirSync(join(dir, "blobs"))) {
+			copyFileSync(join(dir, "blobs", file), join(second, "blobs", file));
+		}
+		manager.setSessionFile(current);
+		append(3);
+		expect(SessionManager.open(other).getEntries()).toEqual(manager.getEntries());
+		expect(SessionManager.open(path).getEntries()).toEqual(accepted);
 	},
 );
 
