@@ -7,14 +7,7 @@ import {
 } from "../../utils/syntax-highlight.ts";
 import { getGlobalTheme, type Theme } from "./theme.ts";
 
-export const syntaxRenderer = {
-	highlight: Object.assign(highlightLines, {
-		// Known grammars return no spans for empty input; plaintext still has the code-block color.
-		emptyLine: (lang?: string) =>
-			lang && supportsLanguage(lang) ? "" : (getGlobalTheme()?.fg("mdCodeBlock", "") ?? ""),
-	}),
-	languageCount: getHighlightLanguageCount,
-};
+export const syntaxRenderer = { highlight: highlightLines, languageCount: getHighlightLanguageCount };
 
 type CliHighlightTheme = Record<string, (s: string) => string>;
 
@@ -61,24 +54,21 @@ function getCliHighlightTheme(t: Theme): CliHighlightTheme {
 	return cachedCliHighlightTheme;
 }
 
-function highlightLines(
-	code: string,
-	lang?: string,
-	previous?: readonly string[],
-	provisional?: boolean,
-	openingLineComplete = true,
-): string[] {
+function highlightLines(code: string, lang?: string, previous?: readonly string[], provisional?: boolean): string[] {
 	const theme = getGlobalTheme();
 	if (!theme) return code.split("\n");
 	// Validate language before highlighting to avoid stderr spam from cli-highlight
 	const validLang = lang && supportsLanguage(lang) ? lang : undefined;
+	// Marked emits empty code while the language tag is still arriving. Keep the exact empty
+	// row styling without loading the extended grammar pack for a partial tag like "t".
+	if (provisional && code === "") return [validLang ? "" : theme.fg("mdCodeBlock", "")];
 	// Skip highlighting when no valid language is specified. cli-highlight's
 	// auto-detection is unreliable and can misidentify prose as AppleScript,
 	// LiveCodeServer, etc., coloring random English words as keywords.
 	if (!validLang) {
 		// Load the extended highlight.js grammar pack lazily the first time an uncommon
 		// language is actually rendered, rather than stalling startup after initial paint.
-		if (lang && (!provisional || (openingLineComplete && code)) && /^[a-z0-9_+.#-]+$/i.test(lang)) {
+		if (lang && /^[a-z0-9_+.#-]+$/i.test(lang)) {
 			void loadAllHighlightLanguages();
 		}
 		return code.split("\n").map((line) => theme.fg("mdCodeBlock", line));

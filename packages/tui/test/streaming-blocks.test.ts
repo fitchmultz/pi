@@ -52,7 +52,7 @@ it("paints each occurrence of shared child lines in a Box with custom row stylin
 });
 
 describe("growing Markdown blocks", () => {
-	it("keeps the original four arguments and output for custom highlighters without an empty-line renderer", () => {
+	it("keeps the original four arguments and output for custom highlighters", () => {
 		const calls: unknown[][] = [];
 		const custom = {
 			...theme,

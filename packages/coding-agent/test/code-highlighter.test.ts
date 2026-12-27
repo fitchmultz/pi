@@ -21,19 +21,13 @@ describe("CodeHighlighter", () => {
 
 	it("waits for code before loading grammars for a streamed fence tag", () => {
 		const load = vi.spyOn(syntaxHighlight, "loadAllHighlightLanguages").mockResolvedValue();
-		const theme = getMarkdownTheme();
-		theme.highlightCode!("", "t", undefined, true);
-		theme.highlightCode!("select", "sql", undefined, true, false);
-		expect(load).not.toHaveBeenCalled();
-		const highlight = vi.spyOn(theme, "highlightCode");
 		let streaming = true;
-		const markdown = new Markdown("", 1, 0, theme, undefined, { isStreaming: () => streaming });
-		for (const tag of ["t", "ty", "ts", "typescript", "typescript\n", "sql\n"]) {
+		const markdown = new Markdown("", 1, 0, getMarkdownTheme(), undefined, { isStreaming: () => streaming });
+		for (const tag of ["t", "ty", "typ", "ts", "typescript", "typescript\n", "sql\n"]) {
 			const source = `\`\`\`${tag}`;
 			markdown.setText(source);
 			const lines = markdown.render(36);
 			expect(load).not.toHaveBeenCalled();
-			expect(highlight).not.toHaveBeenCalled();
 			expect(lines).toEqual(new Markdown(source, 1, 0, getMarkdownTheme()).render(36));
 			load.mockClear();
 		}
