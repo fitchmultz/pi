@@ -8,7 +8,7 @@
 
 ### Fixed
 
-- Large staged writes coalesce adjacent chunks and atomically replace regular files only after the full transfer is written. Existing hard links keep the previous file.
+- Staged writes coalesce adjacent chunks and atomically replace regular files regardless of memory pressure. Other hard links keep the previous file. Replacements preserve ordinary Unix permissions without copying special mode bits.
 - Late command timeouts and aborts keep the leader's process ID reserved until group cleanup finishes. Concurrent output readers no longer shorten each other's drain window.
 
 - Limited staged remote writes to 4 MiB of buffered content per write and 16 MiB per daemon. Larger transfers use private temporary files without changing the destination until commit.
