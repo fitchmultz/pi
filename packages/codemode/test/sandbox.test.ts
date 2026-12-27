@@ -528,14 +528,20 @@ describe.each(Object.keys(BACKENDS))("%s backend", (name) => {
 			expect(local.ok ? "" : local.error.message).toBe("later is not initialized");
 		});
 
-		it("only blocks an exact inactive flat name before matching a callable spelling", async () => {
+		it("respects exact inactive names in both flat and dotted tool lookups", async () => {
 			const sandbox = newSandbox({
 				tools: [{ name: "Lab__search", execute: () => "found" }],
 				nonCallable: [{ name: "lab__search", reason: "inactive" }],
 			});
-			expect(await sandbox.execute("return await tools.LAB__search();")).toMatchObject({ ok: true, value: "found" });
-			const result = await sandbox.execute("return await tools.lab__search();");
-			expect(result.ok ? "" : result.error.message).toContain("lab__search is inactive in this session");
+			expect(await sandbox.execute("return [await tools.LAB__search(), await tools.Lab.search()];")).toMatchObject({
+				ok: true,
+				value: ["found", "found"],
+			});
+			for (const name of ["lab__search", "lab.search"]) {
+				const result = await sandbox.execute(`return await tools.${name}();`);
+				expect(result.ok ? "" : result.error.message).toContain("lab__search is inactive in this session");
+				expect(result.calls).toHaveLength(0);
+			}
 		});
 
 		it("reports an inactive namespace name on call without hiding its tools", async () => {

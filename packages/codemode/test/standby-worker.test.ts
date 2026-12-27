@@ -48,7 +48,7 @@ describe("standby workers", () => {
 		const onStarted = vi.fn();
 		const run = sandbox.start("return Date.now()", { startedAt: 42, seed: 1, onStarted, onCall: vi.fn() });
 		expect(await run.result).toMatchObject({ ok: true, value: 42 });
-		expect(onStarted).toHaveBeenCalledWith(expect.stringContaining("prelude d4fad22e,"));
+		expect(onStarted).toHaveBeenCalledWith(expect.stringContaining("prelude 98c7a1c9,"));
 		expect(takeStandbyWorker).not.toHaveBeenCalled();
 		expect(standby.dead).toBe(false);
 	});

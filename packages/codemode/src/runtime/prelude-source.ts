@@ -371,9 +371,11 @@ const PRELUDE_BODY = `
 			if (toolSegments[index].length <= segments.length || !startsWith(toolSegments[index], segments)) return;
 			const key = name.split("__").slice(segments.length).join("__");
 			if (keys.includes(key)) return;
-			keys.push(key);
 			// A punctuation-insensitive namespace match must not shadow the exact flat key.
-			const value = tools[prefix + "__" + key] ?? tools[name];
+			const flat = prefix + "__" + key;
+			if (flat in nonCallableTools && !(flat in tools)) return;
+			keys.push(key);
+			const value = tools[flat] ?? tools[name];
 			Object.defineProperty(members, key, { value, enumerable: true, configurable: true });
 		});
 		// Keep unavailable members addressable for diagnostics without listing them as callable.
