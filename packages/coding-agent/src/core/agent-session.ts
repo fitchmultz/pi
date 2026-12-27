@@ -5114,7 +5114,7 @@ export class AgentSession {
 	// =========================================================================
 
 	private _prepareCompaction(settings: CompactionSettings, requestModel?: Model<Api>) {
-		// Only extensions need historical media. Token accounting uses branch metadata and the active projection.
+		// Hooks may retain and mutate a complete branch snapshot across asynchronous work.
 		const branchEntries = this._extensionRunner.hasHandlers("session_before_compact")
 			? this.sessionManager.getBranch()
 			: undefined;
@@ -5126,7 +5126,9 @@ export class AgentSession {
 					pathEntries,
 					settings,
 					this._hiddenDeclarations,
-					this.sessionManager.buildSessionProjection(),
+					branchEntries
+						? this.sessionManager.buildSessionProjection()
+						: this.sessionManager.buildSessionProjection({ readOnly: true }),
 					requestModel ?? this.model,
 					requestModel ? "automatic" : "manual",
 				);
@@ -5295,7 +5297,7 @@ export class AgentSession {
 			this._refreshFinalizedContext();
 			this._deactivatePrunedTools(pruned);
 			const estimatedTokensAfter = estimateMessagesTokens(
-				this.sessionManager.buildSessionProjection().messages,
+				this.sessionManager.buildSessionProjection({ readOnly: true }).messages,
 				this._hiddenDeclarations,
 				model,
 			);
@@ -5524,7 +5526,7 @@ export class AgentSession {
 		// Automatic cases 1 and 2: context overflow.
 		// A length stop is recoverable when output ended below the model's original desired limit,
 		// independent of the configured context size or any context-clamped provider request limit.
-		const currentProjection = this.sessionManager.buildSessionProjection();
+		const currentProjection = this.sessionManager.buildSessionProjection({ readOnly: true });
 		const assistantIsProjected =
 			assistantEntryId === undefined ||
 			currentProjection.entries.some(
@@ -5719,7 +5721,7 @@ export class AgentSession {
 			abortController.signal.throwIfAborted();
 
 			if (extensionCompaction) {
-				const projection = this.sessionManager.buildSessionProjection();
+				const projection = this.sessionManager.buildSessionProjection({ readOnly: true });
 				const pending = pendingMediaTurn(projection, effectiveModel, this._hiddenDeclarations);
 				if (
 					pending &&
@@ -5750,7 +5752,7 @@ export class AgentSession {
 			this._refreshFinalizedContext();
 			this._deactivatePrunedTools(pruned);
 			const estimatedTokensAfter = estimateMessagesTokens(
-				this.sessionManager.buildSessionProjection().messages,
+				this.sessionManager.buildSessionProjection({ readOnly: true }).messages,
 				this._hiddenDeclarations,
 				effectiveModel,
 			);

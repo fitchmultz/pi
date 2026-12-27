@@ -127,6 +127,12 @@ export function hasDeferredJournalImages(entry: FileEntry): boolean {
 	return Boolean(entry && typeof entry === "object" && entry.type !== "session" && records.has(entry));
 }
 
+/** Missing blobs may appear after a sync; their placeholder messages must not enter a projection cache. */
+export function hasUnresolvedJournalMedia(entry: SessionEntry): boolean {
+	const record = records.get(entry);
+	return record !== undefined && !record.hydrated?.deref();
+}
+
 /** Retain media sources when structural branch normalization changes only entry metadata. */
 export function retainDeferredJournalImages(entry: SessionEntry, copy: SessionEntry): void {
 	const record = records.get(entry);
@@ -206,7 +212,7 @@ export function visitJournalLines(
 	}
 }
 
-function mediaBlocks(entry: FileEntry): JournalMedia[] {
+function journalContent(entry: FileEntry): readonly { type: string }[] | undefined {
 	const content =
 		entry.type === "custom_message"
 			? entry.content
@@ -220,12 +226,20 @@ function mediaBlocks(entry: FileEntry): JournalMedia[] {
 					: undefined;
 	// Journal records are not schema-validated. Leave unknown block shapes alone.
 	// On disk the media block has blobRef instead of data. The reference is validated before use.
-	return Array.isArray(content)
-		? content.filter(
-				(part) =>
-					part?.type === "image" || part?.type === "audio" || part?.type === "video" || part?.type === "document",
-			)
-		: [];
+	return Array.isArray(content) ? content : undefined;
+}
+
+function isMediaBlock(part: { type: string }): part is JournalMedia {
+	return part?.type === "image" || part?.type === "audio" || part?.type === "video" || part?.type === "document";
+}
+
+/** Text-only appends need neither a blob store nor byte spans. */
+export function hasJournalMedia(entry: FileEntry): boolean {
+	return journalContent(entry)?.some(isMediaBlock) ?? false;
+}
+
+function mediaBlocks(entry: FileEntry): JournalMedia[] {
+	return journalContent(entry)?.filter(isMediaBlock) ?? [];
 }
 
 function mediaMetadata({
@@ -543,11 +557,12 @@ function findDataFieldSpan(bytes: Buffer, literal: Buffer, from: number): number
  * Parse one journal line while splicing unescaped ASCII `"data"` payloads out before `JSON.parse`,
  * avoiding multi-megabyte V8 string/object allocations for historical base64 media. Falls back to
  * full `JSON.parse` + `deferJournalImages` whenever any `"data"` field is non-media, escaped, or short.
+ * Listing has no backing journal: it only needs text and metadata, never byte spans or checksums.
  */
 export function parseDeferredJournalLine(
 	bytes: Buffer,
 	offset: number,
-	journal: Journal,
+	journal: Journal | undefined,
 	decodeUtf8: (slice: Buffer) => string,
 ): FileEntry | undefined {
 	if (bytes.length >= MIN_PREPARSE_LINE_BYTES) {
@@ -601,6 +616,9 @@ export function parseDeferredJournalLine(
 				if (!strippedText.trim()) return undefined;
 				const parsed = JSON.parse(strippedText) as FileEntry;
 				if (parsed && typeof parsed === "object" && parsed.type !== "session") {
+					// Listing reads message text and activity, never data. A record can mix
+					// large inline media with small, escaped or already externalized blocks.
+					if (!journal) return parsed;
 					const blocks = mediaBlocks(parsed);
 					if (
 						blocks.length === candidates.length &&
@@ -628,7 +646,7 @@ export function parseDeferredJournalLine(
 	const text = decodeUtf8(bytes);
 	if (!text.trim()) return undefined;
 	const parsed = JSON.parse(text) as FileEntry;
-	return parsed && typeof parsed === "object" && parsed.type !== "session"
+	return journal && parsed && typeof parsed === "object" && parsed.type !== "session"
 		? deferJournalImages(parsed, bytes, offset, journal)
 		: parsed;
 }
