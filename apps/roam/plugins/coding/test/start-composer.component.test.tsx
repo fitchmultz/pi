@@ -71,6 +71,22 @@ const makes = (page: ComponentPage) =>
 			...(args[0] as { readonly kind: string; readonly input: { readonly shared?: boolean } }),
 		}));
 
+it("restores each pane's own unsent draft in the same place", async () => {
+	const { page } = await placed(DESKTOP, true);
+	const toggle = await present("[data-test-pane]");
+	const left = await present(FIELD);
+	await page.user.type(left, "Left draft");
+	await page.user.click(toggle);
+	await waitFor(() => assert.ok(!left.isConnected));
+	const right = await present(FIELD);
+	assert.ok(!right.textContent?.includes("Left draft"));
+	await page.user.type(right, "Right draft");
+	await page.user.click(toggle);
+	await waitFor(() => assert.ok(document.querySelector(FIELD)?.textContent?.includes("Left draft")));
+	await page.user.click(toggle);
+	await waitFor(() => assert.ok(document.querySelector(FIELD)?.textContent?.includes("Right draft")));
+});
+
 for (const viewport of [PHONE, DESKTOP]) {
 	const form = viewport.phone ? "phone" : "desktop";
 

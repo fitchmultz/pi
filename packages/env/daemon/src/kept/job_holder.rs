@@ -13,13 +13,14 @@ use std::io::{self, BufReader, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const INTERRUPTED: &str = "job holder exited unexpectedly";
 const CHUNK: u64 = 256 * 1024;
 const LOG_LIMIT: u64 = 1024 * 1024;
+const CHECK_INTERVAL: Duration = Duration::from_secs(5);
 
 struct State {
     job: Value,
@@ -52,6 +53,7 @@ struct Running {
     registered: Registered,
     deadline: Option<Instant>,
     stop: Arc<AtomicBool>,
+    exited: Arc<AtomicBool>,
     reader: thread::JoinHandle<io::Result<()>>,
 }
 
@@ -157,7 +159,7 @@ fn restore(mut job: Value, scope: &str, id: &str, file: &str) -> Result<Value, F
     let Some(fields) = job.as_object_mut() else {
         return Err(jobs::unknown());
     };
-    for field in ["scope", "fileId", "holder", "stamp"] {
+    for field in ["scope", "fileId", "holder", "holderStamp", "stamp"] {
         fields.remove(field);
     }
     Ok(job)
@@ -290,7 +292,7 @@ fn run(folder: PathBuf, file: &str, json: Value) -> Result<(), Failure> {
     let state = holder.state.lock().unwrap();
     drop(json);
     let linger = remaining(state.job["endedAt"].as_u64().unwrap(), now());
-    let (mut state, _) = holder
+    let (state, _) = holder
         .changed
         .wait_timeout_while(state, linger, |s| !s.closing)
         .unwrap();
@@ -301,12 +303,7 @@ fn run(folder: PathBuf, file: &str, json: Value) -> Result<(), Failure> {
             thread::park();
         }
     }
-    state.closing = true;
-    let _drained = holder
-        .changed
-        .wait_while(state, |s| s.sending != 0)
-        .unwrap();
-    place::remove(&folder, file);
+    holder.remove(state);
     Ok(())
 }
 
@@ -346,8 +343,10 @@ fn launch(holder: &Arc<Holder>, request: ExecRequest) -> Result<Running, Failure
     let groups: Groups = Default::default();
     let registered = exec::register(&groups, group);
     let stop = Arc::new(AtomicBool::new(false));
+    let exited = Arc::new(AtomicBool::new(false));
     let abandon = |mut child: sys::Child, e| {
         stop.store(true, Ordering::SeqCst);
+        exited.store(true, Ordering::SeqCst);
         registered.end(&groups);
         if sys::wait_for_exit(&mut child).is_ok() {
             sys::kill_group_after_exit(pid);
@@ -359,7 +358,7 @@ fn launch(holder: &Arc<Holder>, request: ExecRequest) -> Result<Running, Failure
     state.job["pid"] = json!(pid);
     state.job["startedAt"] = json!(now());
     if let (Some(command), Some(stdin)) = (command.stdin_command, child.stdin.take()) {
-        let stop = stop.clone();
+        let stop = exited.clone();
         let writer = thread::Builder::new().spawn(move || {
             if let Ok(mut pipe) = sys::PipeWriter::new(stdin) {
                 pipe.write_all(command.as_bytes(), &stop);
@@ -371,9 +370,10 @@ fn launch(holder: &Arc<Holder>, request: ExecRequest) -> Result<Running, Failure
     }
     let reading = holder.clone();
     let stopped = stop.clone();
+    let done = exited.clone();
     let reader = thread::Builder::new().spawn(move || {
         let mut result = Ok(());
-        sys::drain_pipe(pipe, &stopped, |bytes| {
+        sys::drain_pipe(pipe, &stopped, &done, |bytes| {
             result = reading.write(bytes);
             result.is_ok()
         });
@@ -402,6 +402,7 @@ fn launch(holder: &Arc<Holder>, request: ExecRequest) -> Result<Running, Failure
         registered,
         deadline,
         stop,
+        exited,
         reader,
     })
 }
@@ -427,6 +428,7 @@ fn collect(holder: &Holder, mut running: Running, messages: Receiver<Message>) {
                 Err(mpsc::TryRecvError::Empty) => {
                     running.deadline = None;
                     state = "timed_out";
+                    running.stop.store(true, Ordering::SeqCst);
                     running.registered.kill(&running.groups);
                     continue;
                 }
@@ -435,15 +437,16 @@ fn collect(holder: &Holder, mut running: Running, messages: Receiver<Message>) {
             messages.recv_timeout(wait)
         };
         match event {
-            Ok(Message::Cancel) if status.is_none() && state == "exited" => {
+            Ok(Message::Cancel) if state == "exited" => {
                 state = "cancelled";
                 running.deadline = None;
+                running.stop.store(true, Ordering::SeqCst);
                 running.registered.kill(&running.groups);
             }
             Ok(Message::Exit(exit)) => {
-                running.deadline = None;
-                status = Some(exit.reap());
-                running.stop.store(true, Ordering::SeqCst);
+                // Keep the leader's identity through the drain, including for metadata repair.
+                status = Some(exit);
+                running.exited.store(true, Ordering::SeqCst);
             }
             Ok(Message::Eof(_)) => {
                 if let Some(reader) = reader.take()
@@ -454,6 +457,7 @@ fn collect(holder: &Holder, mut running: Running, messages: Receiver<Message>) {
                 }
             }
             Ok(Message::Kill) => {
+                running.stop.store(true, Ordering::SeqCst);
                 error = holder.state.lock().unwrap().job["error"]
                     .as_str()
                     .map(str::to_owned);
@@ -468,7 +472,7 @@ fn collect(holder: &Holder, mut running: Running, messages: Receiver<Message>) {
     {
         error = Some(e.to_string());
     }
-    let status = match status {
+    let status = match status.map(exec::Exited::reap) {
         Some(Ok(status)) => Some(status),
         Some(Err(e)) => {
             error = Some(e);
@@ -480,6 +484,15 @@ fn collect(holder: &Holder, mut running: Running, messages: Receiver<Message>) {
 }
 
 impl Holder {
+    fn remove(&self, mut state: MutexGuard<'_, State>) {
+        state.closing = true;
+        let _drained = self
+            .changed
+            .wait_timeout_while(state, Duration::from_secs(5), |s| s.sending != 0)
+            .unwrap();
+        place::remove(&self.folder, &self.file);
+    }
+
     fn persist(&self, state: &State) -> io::Result<()> {
         self.write_metadata(state.job.clone())
     }
@@ -488,6 +501,10 @@ impl Holder {
         meta["scope"] = json!(self.scope);
         meta["fileId"] = json!(self.file);
         meta["holder"] = json!(std::process::id());
+        #[cfg(unix)]
+        {
+            meta["holderStamp"] = json!(sys::process_stamp(std::process::id()));
+        }
         #[cfg(unix)]
         if meta["endedAt"].is_null()
             && let Some(pid) = meta["pid"].as_u64()
@@ -577,8 +594,9 @@ impl Holder {
 }
 
 fn serve(holder: &Arc<Holder>, mut listener: Listener) {
+    let mut checked = Instant::now();
     loop {
-        match listener.accept(None) {
+        match listener.accept(Some(CHECK_INTERVAL.saturating_sub(checked.elapsed()))) {
             Ok(Some(stream)) => {
                 let holder = holder.clone();
                 let _ = thread::Builder::new().spawn(move || connection(&holder, stream));
@@ -586,6 +604,28 @@ fn serve(holder: &Arc<Holder>, mut listener: Listener) {
             Ok(None) => (),
             Err(_) => thread::sleep(Duration::from_secs(1)),
         }
+        if checked.elapsed() < CHECK_INTERVAL {
+            continue;
+        }
+        checked = Instant::now();
+        let listening = listener.in_place(&holder.folder, &holder.file);
+        if listening && place::metadata(&holder.folder, &holder.file).exists() {
+            continue;
+        }
+        // Hold the same lock as removal through publication so a close cannot resurrect the job.
+        let state = holder.state.lock().unwrap();
+        if state.closing {
+            return;
+        }
+        if !listening {
+            let Ok(repaired) = Listener::bind(&holder.folder, &holder.file, &holder.scope) else {
+                continue;
+            };
+            listener = repaired;
+        } else if place::claim_folder(&holder.folder, &holder.scope).is_err() {
+            continue;
+        }
+        let _ = holder.persist(&state);
     }
 }
 
@@ -654,12 +694,7 @@ fn respond(holder: &Arc<Holder>, request: &Frame, stream: &mut Stream) -> Result
             if !state.ended() {
                 return Err(Failure::new("EBUSY", "cancel the running job first"));
             }
-            state.closing = true;
-            let _ = holder
-                .changed
-                .wait_timeout_while(state, Duration::from_secs(5), |s| s.sending != 0)
-                .unwrap();
-            place::remove(&holder.folder, &holder.file);
+            holder.remove(state);
             return Ok(Frame::new(RESULT, request.id, json!({})));
         }
         Some("attach") => {
@@ -741,6 +776,24 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn recovery_cannot_claim_a_live_holder_while_its_socket_is_missing() {
+        let scope = place::new_id();
+        let folder = place::scope_folder(&scope, true).unwrap().unwrap();
+        let file = place::job_file_id(&scope, "test");
+        let pid = std::process::id();
+        let stamp = sys::process_stamp(pid).unwrap();
+        let claim = |stamp| {
+            let meta = json!({"holder": pid, "holderStamp": stamp});
+            fs::write(place::metadata(&folder, &file), meta.to_string()).unwrap();
+            jobs::claim(&folder, &file).unwrap().is_some()
+        };
+        assert!(!claim(stamp));
+        assert!(claim(stamp - 1));
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn metadata_failure_preserves_the_callers_log() {
         let scope = place::new_id();
         let folder = place::scope_folder(&scope, true).unwrap().unwrap();
@@ -791,7 +844,7 @@ mod tests {
         let exited = AtomicBool::new(false);
         let mut output = Vec::new();
         let mut writer = Some(write);
-        sys::drain_pipe(read, &exited, |data| {
+        sys::drain_pipe(read, &AtomicBool::new(false), &exited, |data| {
             output.extend_from_slice(data);
             if let Some(mut write) = writer.take() {
                 write.write_all(b"last").unwrap();

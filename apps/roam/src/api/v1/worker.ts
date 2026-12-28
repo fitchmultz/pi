@@ -133,6 +133,8 @@ export type WorkerRuntime = {
 	readonly store: ChordStore;
 	/** The worker's private directory (its store lives in it). */
 	readonly dir: string;
+	/** This device's home, placed by the server (`ServerRuntime.home`). */
+	readonly home: string;
 	/** How long the worker may idle before it stops itself (the runner's choice, from its start). */
 	readonly idleMs: number;
 	/**

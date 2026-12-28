@@ -206,6 +206,8 @@ export const RailFootView = codingWeb.component<{ readonly model: RailFootModel 
 /** What `StartComposer` takes: the place its Where starts at, and what follows the send that made a session. */
 export type StartComposerProps = {
 	readonly place: WorkspaceId;
+	/** The draft to restore, by default `start/<place>`. Give each pane its own stable key. */
+	readonly draftKey?: string | undefined;
 	/**
 	 * Called with the session its first message made, once sent while the composer still shows; left out, the session
 	 * opens (`useLinks().open`).

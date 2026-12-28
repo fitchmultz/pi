@@ -12,7 +12,7 @@
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -251,6 +251,28 @@ await describe("PluginSkills", async () => {
 				}
 			}
 			await complete(dir);
+		}),
+
+		it("never publishes through a parent linked outside the uploads folder", async (t) => {
+			const root = await mkdtemp(join(process.env.TMPDIR ?? "/tmp", "pi-roam-skill-link-"));
+			t.after(() => rm(root, { recursive: true, force: true }));
+			const uploads = join(root, "uploads");
+			const outside = join(root, "outside");
+			await mkdir(uploads);
+			await mkdir(outside);
+			await symlink(outside, join(uploads, ".plugin-skills"), "junction");
+			const held = new SkillsHeld();
+			const skill = {
+				id: "guide",
+				text: skillDoc("description: Guide."),
+				files: [{ path: "docs/a", content: "file" }],
+			};
+			held.attachPlugins(
+				new Box(new Map([["acme", { plugin: "acme", value: [skill] }]])),
+				new Box<MachineUploader>({ folder: async () => uploads }),
+			);
+			assert.deepEqual(await held.bundled(new NodeExecutionEnv({ cwd: root }), context), []);
+			assert.deepEqual(await readdir(outside), []);
 		}),
 
 		it("skips remote cleanup after cancellation and bounds cleanup of an interrupted publish", async (t) => {
@@ -738,6 +760,11 @@ await describe("PluginSkills", async () => {
 				"bundled-guide location present in prompt",
 			);
 			assert.match(materializedPath, /\.plugin-skills\/[^/]+\/[0-9a-f]{12}\/bundled-guide\/SKILL\.md$/);
+			assert.ok(
+				materializedPath.startsWith(
+					join(workerApi.envPathsOn(process.platform, {}, server.home).uploads, ".plugin-skills"),
+				),
+			);
 			assert.match(await readFile(materializedPath, "utf8"), /Use the bundled workflow/);
 
 			// Turning off both user and project switches drops project `review`, exposes plugin `review` and keeps `bundled-guide`.

@@ -143,6 +143,7 @@ export async function topology(context: Context, idleMs = 60_000, agents: Agents
 			host,
 			store: workerStore,
 			dir: join(dataDir, "workers", session),
+			home: join(root, "home"),
 			idleMs,
 			images,
 			codemode: { worker: undefined },

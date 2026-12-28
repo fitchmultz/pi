@@ -132,13 +132,25 @@ async function prepareExecution(
 	api: ToolExecutionApi,
 	context: Context,
 ): Promise<BashExecution> {
+	const { model, thinkingLevel } = await api.agent(context);
+	// Shell environments are overlays, including on remote machines. Empty values shadow a parent Pi's
+	// identity when there is no counterpart here (Durable has no coding-agent session file).
+	const identity = {
+		PI_SESSION_ID: String(api.conversationId),
+		PI_SESSION_FILE: "",
+		PI_PROVIDER: model?.provider ?? "",
+		PI_MODEL: model?.modelId ?? "",
+		PI_REASONING_LEVEL: thinkingLevel,
+	};
 	const execution: BashExecution = {
 		command: options?.commandPrefix ? `${options.commandPrefix}\n${command}` : command,
 		cwd: requireEnv(api).cwd,
-		env: {},
+		env: { ...identity },
 		inheritEnv: true,
 	};
 	await options?.prepare?.(execution, api, context);
+	// A hook can replace the whole overlay. Keep explicit overrides and fill any missing identity fields.
+	execution.env = { ...identity, ...execution.env };
 	return execution;
 }
 
@@ -157,14 +169,13 @@ async function runCommand(
 	context: Context,
 ): Promise<ToolExecutionResult> {
 	const env = requireEnv(api);
-	const effectiveEnv = { PI_SESSION_ID: String(api.conversationId), ...execution.env };
 	let result: Awaited<ReturnType<typeof env.exec>> | undefined;
 	for (const command of commands) {
 		result = await env.exec(
 			command,
 			{
 				cwd: execution.cwd,
-				env: effectiveEnv,
+				env: execution.env,
 				inheritEnv: execution.inheritEnv,
 				timeout,
 				onOutput: (text, _context, info) => api.output(text, info.skipped),
@@ -344,7 +355,7 @@ function timeoutMessage(timeout: number, exited: ExecutionError["exited"], isDef
 			? timedOut
 			: `${timedOut}. The shell exited with code ${exited.exitCode} after ${Math.round(exited.afterMs / 100) / 10} seconds, but background processes it started kept writing output until the timeout.`;
 	if (!isDefaultTimeout) return detail;
-	return `${detail}\n\nUse background_command for long builds, tests, and watches. Pass an explicit timeout if you need the foreground result in this turn.`;
+	return `${detail}\n\nPass an explicit timeout for longer commands.`;
 }
 
 /**
@@ -358,7 +369,7 @@ export function createBashTool(options?: BashToolOptions): ToolRegistration<type
 	const limits = shellLimits(options);
 	return defineTool({
 		name: "bash",
-		description: `Execute a bash command in the current working directory. ${outputLine(limits)} For builds, test suites, or watches expected to exceed 60 seconds, use background_command from the start. Commands without an explicit timeout stop after ${DEFAULT_TIMEOUT_SECONDS} seconds; pass a timeout for longer foreground work.`,
+		description: `Execute a bash command in the current working directory. ${outputLine(limits)} Commands without an explicit timeout stop after ${DEFAULT_TIMEOUT_SECONDS} seconds; pass a timeout for longer foreground work.`,
 		parameters: bashSchema,
 		structuredOutputSchema: shellStructuredOutputSchema,
 		outputLimits: { ...limits, retain: "tail" },
@@ -385,7 +396,7 @@ export function createPowerShellTool(options?: PowerShellToolOptions): ToolRegis
 	const limits = shellLimits(options);
 	return defineTool({
 		name: "powershell",
-		description: `Execute a PowerShell command in the current working directory. ${outputLine(limits)} For builds, test suites, or watches expected to exceed 60 seconds, use background_command from the start. Commands without an explicit timeout stop after ${DEFAULT_TIMEOUT_SECONDS} seconds; pass a timeout for longer foreground work.`,
+		description: `Execute a PowerShell command in the current working directory. ${outputLine(limits)} Commands without an explicit timeout stop after ${DEFAULT_TIMEOUT_SECONDS} seconds; pass a timeout for longer foreground work.`,
 		parameters: powershellSchema,
 		structuredOutputSchema: shellStructuredOutputSchema,
 		outputLimits: { ...limits, retain: "tail" },

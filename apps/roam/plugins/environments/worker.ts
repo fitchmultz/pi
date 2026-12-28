@@ -34,6 +34,7 @@ import {
 	type PromptSection,
 	piEnvDaemons,
 	RemoteExecutionEnv,
+	WorkerRuntime,
 } from "@earendil-works/pi-roam/v1/worker";
 import {
 	type HarnessLocation,
@@ -56,7 +57,7 @@ import {
 	type MachineUploader,
 	MachineUploads,
 } from "./contract.worker.ts";
-import { localMode, thisDeviceEnvs } from "./local-mode.ts";
+import { localMode, thisDeviceEnvs, thisDeviceUploads } from "./local-mode.ts";
 import { environmentsPlugin } from "./plugin.ts";
 
 /** A machine the agent holds, of any kind. */
@@ -71,6 +72,7 @@ export default defineFacet((host, self) => {
 	thingHarness(self, ThisDevice);
 	// This device's entry comes from an object of its own, which owns the worker's daemon connection.
 	contribute(host, environmentsPlugin.id("this-device-env"), (part) => {
+		const runtime = part.registry(WorkerRuntime);
 		const envs = part.open(
 			async () =>
 				thisDeviceEnvs(mode, {
@@ -87,16 +89,11 @@ export default defineFacet((host, self) => {
 			{
 				kind: ThisDevice.name,
 				env: (_thing, _workspace, { folder }, context) => envs.value.at(folder, context.abortSignal),
-				process: (_thing, _workspace, { folder }, options) => envs.value.process(folder, options),
+				process: (_thing, _workspace, { folder }, options, context) =>
+					envs.value.process(folder, options, context.abortSignal),
 				// The worker runs on This device: its requests already leave from it.
 				fetch: (_thing, _workspace, input, init) => plainFetch(input, init),
-				// This device's own environment places the uploads, below the home its environments resolve `~` to.
-				uploads: async (_thing, _workspace, context) => {
-					const env = await envs.value.at(ROOT, context.abortSignal);
-					const home = await env.absolutePath("~", context);
-					if (!home.ok) throw home.error;
-					return envPathsOn(process.platform, process.env, home.value).uploads;
-				},
+				uploads: () => thisDeviceUploads(runtime.value.home, envPathsOn),
 			},
 		]);
 	});
@@ -140,9 +137,6 @@ export default defineFacet((host, self) => {
 		});
 	});
 });
-
-/** Where This device's environment resolves `~` from: any folder does. */
-const ROOT = "/";
 
 /**
  * An environment the part gave: the name of its machine, a program started in its folder there, a request sent from

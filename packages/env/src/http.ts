@@ -220,13 +220,16 @@ async function followRedirects(
 	let body = request.body === null ? undefined : new Uint8Array(await untilAborted(request.arrayBuffer(), signal));
 	for (let redirects = 0; ; redirects++) {
 		const response = await dispatch({ method, url, headers, body, signal, redirected: redirects > 0 });
-		const location = response.headers.get("location");
-		if (!REDIRECT_STATUSES.has(response.status) || location === null || request.redirect === "manual") {
-			return response;
+		if (!REDIRECT_STATUSES.has(response.status) || request.redirect === "manual") return response;
+		if (request.redirect === "error") {
+			await response.body?.cancel();
+			throw new TypeError("fetch failed", { cause: new Error("Unexpected redirect") });
 		}
+		const location = response.headers.get("location");
+		if (location === null) return response;
 		await response.body?.cancel();
 		const next = new URL(location, url);
-		if (request.redirect === "error" || redirects >= MAX_REDIRECTS || !/^https?:$/.test(next.protocol)) {
+		if (redirects >= MAX_REDIRECTS || !/^https?:$/.test(next.protocol)) {
 			throw new TypeError("fetch failed", { cause: new Error(`Redirect to ${next.href} not followed`) });
 		}
 		const status = response.status;

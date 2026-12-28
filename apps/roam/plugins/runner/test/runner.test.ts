@@ -134,6 +134,7 @@ async function rig(worker?: RunnerRuntime["worker"], idleMs = 60_000): Promise<R
 	// What the runner reads of the server's runtime: of its store only the queued commits, of the route its controls.
 	const runtime: RunnerRuntime = {
 		dataDir,
+		home: ids.folder(dataDir),
 		cacheDir,
 		store: { settled: () => t.settled() },
 		// The stand-in imports the base's control messages from source, as the real worker of a checkout does.

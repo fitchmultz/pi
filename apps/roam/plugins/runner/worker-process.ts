@@ -49,7 +49,7 @@ import {
  */
 export type RunnerRuntime = Pick<
 	ServerRuntime,
-	"dataDir" | "cacheDir" | "worker" | "workerIdleMs" | "workerScripts" | "excluded" | "workerReported"
+	"dataDir" | "cacheDir" | "home" | "worker" | "workerIdleMs" | "workerScripts" | "excluded" | "workerReported"
 > & {
 	readonly store: Pick<ChordStore, "settled">;
 	readonly sessions: Pick<RouteHandle<typeof Session>, "suspend" | "retry" | "recover">;

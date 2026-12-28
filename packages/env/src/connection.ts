@@ -146,7 +146,7 @@ export interface Reply {
 
 type Pending = {
 	resolve: (value: Reply) => void;
-	reject: (error: Error) => void;
+	reject: (error: unknown) => void;
 	onEvent?: (json: Json, payload: Uint8Array) => void;
 };
 
@@ -157,7 +157,7 @@ export interface RequestOptions {
 	 * after the request was sent, it sends `cancel`, and the request settles with the daemon's result or error, or with
 	 * code `aborted` if the daemon does not answer within a second.
 	 */
-	signal?: AbortSignal;
+	signal?: AbortSignal | undefined;
 	/** Progress events of the request, such as `exec` output. */
 	onEvent?: (json: Json, payload: Uint8Array) => void;
 	/** The request's id and session, for `kill`. */
@@ -596,12 +596,19 @@ export class Connection {
 
 	#dispatch(session: Session, type: number, id: number, json: Json, payload: Uint8Array): void {
 		const pending = session.pending.get(id);
+		if (pending === undefined) return;
 		if (type === EVENT) {
-			pending?.onEvent?.(json, payload);
+			try {
+				pending.onEvent?.(json, payload);
+			} catch (error) {
+				// A failed consumer cannot grant more credit. Stop its stream, not the shared reader.
+				session.pending.delete(id);
+				pending.reject(error);
+				this.#write(session, frame(CANCEL, id, {}));
+			}
 			return;
 		}
 		if (type !== RESULT && type !== ERROR) return;
-		if (pending === undefined) return;
 		session.pending.delete(id);
 		if (type === RESULT) pending.resolve({ json, payload, session: session.id });
 		else pending.reject(new RemoteError(json));

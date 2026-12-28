@@ -20,6 +20,7 @@ import { BACKGROUND_CONTEXT as context, until } from "@earendil-works/pi-roam/v1
 import {
 	Connection,
 	type ExecutionEnv,
+	envPathsOn,
 	LocalExecutionEnv,
 	NodeExecutionEnv,
 	OneThing,
@@ -40,8 +41,8 @@ import {
 	scratchRootOf,
 } from "../contract.server.ts";
 import { Machine, type MachineId, ThisDevice } from "../contract.ts";
+import { deviceEnvironment } from "../local-mode.ts";
 import environmentsServer from "../server.ts";
-import { deviceUploads } from "../this-device.ts";
 
 /** The environments plugin's root. */
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
@@ -125,9 +126,13 @@ describe("This device's host", () => {
 	it("keeps scratch in a substituted Windows home even when the profile sets LOCALAPPDATA", () => {
 		const profile = "C:\\Users\\Ann";
 		const env = { LOCALAPPDATA: "D:\\Local" };
-		const uploads = deviceUploads("win32", env, "C:\\test\\home", profile);
+		const home = "C:\\test\\home";
+		const uploads = envPathsOn("win32", deviceEnvironment(home, profile, env), home).uploads;
 		assert.equal(scratchRootOf({ uploads }), "C:\\test\\home\\AppData\\Local\\Pi\\scratch");
-		assert.equal(deviceUploads("win32", env, profile, profile), "D:\\Local\\Pi\\uploads");
+		assert.equal(
+			envPathsOn("win32", deviceEnvironment(profile, profile, env), profile).uploads,
+			"D:\\Local\\Pi\\uploads",
+		);
 	});
 
 	it("hides Pi's data and state folders as This device spells them: a link to one, its target", async () => {

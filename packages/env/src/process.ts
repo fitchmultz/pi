@@ -4,6 +4,8 @@ import { type Connection, RemoteError } from "./connection.ts";
 const WRITE_CHUNK = 1024 * 1024;
 
 export interface ProcessOptions {
+	/** Cancels the start. Once started, the process belongs to the caller until close or exit. */
+	signal?: AbortSignal | undefined;
 	/** Working directory of the program; it must exist. */
 	cwd: string;
 	/** Program and arguments, run directly without a shell. */
@@ -79,11 +81,17 @@ export class RemoteProcess {
  * released before the `process` operation.
  */
 export async function openProcess(connection: Connection, options: ProcessOptions): Promise<RemoteProcess> {
-	if (!(await connection.info()).features?.includes("process")) {
+	if (!(await connection.info(options.signal)).features?.includes("process")) {
 		throw new RemoteError({ code: "not_supported", message: "The pi-env daemon cannot run processes; update it" });
 	}
 	const abort = new AbortController();
 	const started = Promise.withResolvers<RemoteProcess>();
+	const cancelStart = () => {
+		abort.abort();
+		started.reject(new RemoteError({ code: "aborted", message: "aborted" }));
+	};
+	options.signal?.addEventListener("abort", cancelStart, { once: true });
+	if (options.signal?.aborted) cancelStart();
 	let request: { id: number; session: number } | undefined;
 	const exited = connection
 		.request(
@@ -114,5 +122,9 @@ export async function openProcess(connection: Connection, options: ProcessOption
 		.then((reply) => Number(reply.json.exitCode));
 	// Failing before it started rejects the open; afterwards, `exited` carries it.
 	exited.catch(started.reject);
-	return started.promise;
+	try {
+		return await started.promise;
+	} finally {
+		options.signal?.removeEventListener("abort", cancelStart);
+	}
 }

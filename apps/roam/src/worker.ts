@@ -241,6 +241,7 @@ async function open(
 		store,
 		dir: message.dir,
 		idleMs: message.idleMs,
+		home: message.home,
 		images,
 		codemode: { worker: codemodeWorker(cache === undefined ? undefined : dirname(cache)) },
 		close,
@@ -248,10 +249,14 @@ async function open(
 }
 
 /** A session worker's process values for `values`, with its ending (`workerEnding`) stopping it by `values.close`. */
-export function workerRuntime(values: Omit<WorkerRuntime, "end" | "atEnd" | "ending">): WorkerRuntime {
+export function workerRuntime(
+	values: Omit<WorkerRuntime, "end" | "atEnd" | "ending" | "home"> & { readonly home?: string },
+): WorkerRuntime {
 	const ending = workerEnding(values.session, values.close);
 	return {
 		...values,
+		// A standalone worker fixture without a server keeps its files in its own private directory.
+		home: values.home ?? values.dir,
 		end: ending.end,
 		atEnd: ending.atEnd,
 		get ending() {

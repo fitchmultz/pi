@@ -58,6 +58,14 @@ function createEnv(): NodeExecutionEnv {
 	return new NodeExecutionEnv({ cwd: createTempDir() });
 }
 
+const SHELL_IDENTITY = {
+	PI_SESSION_ID: "1",
+	PI_SESSION_FILE: "",
+	PI_PROVIDER: "",
+	PI_MODEL: "",
+	PI_REASONING_LEVEL: "off",
+};
+
 /** A minimal execution API: the environment, collected output and diagnostics, and nothing durable. */
 function fakeApi(
 	env: ExecutionEnv | undefined,
@@ -115,7 +123,7 @@ function fakeApi(
 		diagnostic: (diagnostic: ToolDiagnostic) => diagnostics.push(diagnostic),
 		details: async () => {},
 		// No model: `read` treats it as one that sees images.
-		agent: async () => ({}),
+		agent: async () => ({ thinkingLevel: "off" }),
 	} as unknown as ToolExecutionApi;
 	return { api, output, diagnostics };
 }
@@ -954,7 +962,7 @@ describe("durable tools", () => {
 					"try { [Console]::OutputEncoding=[System.Text.Encoding]::UTF8 } catch {}\nWrite-Output 'héllo'",
 				],
 			]);
-			expect(envs).toEqual([{ POWERSHELL_TELEMETRY_OPTOUT: "1", PI_SESSION_ID: "1" }]);
+			expect(envs).toEqual([{ POWERSHELL_TELEMETRY_OPTOUT: "1", ...SHELL_IDENTITY }]);
 		});
 
 		it("keeps the telemetry setting prepare chose", async () => {
@@ -965,7 +973,7 @@ describe("durable tools", () => {
 				},
 			});
 			await run(tool, { command: "1" }, env);
-			expect(envs).toEqual([{ POWERSHELL_TELEMETRY_OPTOUT: "0", OTHER: "x", PI_SESSION_ID: "1" }]);
+			expect(envs).toEqual([{ POWERSHELL_TELEMETRY_OPTOUT: "0", OTHER: "x", ...SHELL_IDENTITY }]);
 		});
 
 		it("falls back to Windows PowerShell and reports the last start failure", async () => {
@@ -1140,7 +1148,7 @@ describe("durable tools", () => {
 			const tool = createBashTool({ maxLines: 10, maxBytes: 4096 });
 			expect(tool.description).toContain("Returns up to 10 lines or 4KB");
 			expect(tool.description).toContain("Truncated output shows the end, plus the beginning on nonzero exit");
-			expect(tool.description).toContain("background_command");
+			expect(tool.description).not.toContain("background_command");
 			expect(tool.outputLimits).toEqual({ maxLines: 10, maxBytes: 4096, retain: "tail" });
 			const result = await run(
 				tool,
@@ -1168,6 +1176,37 @@ describe("durable tools", () => {
 			expect(result.reported).toEqual([]);
 		});
 
+		it("prepares the current agent's identity and shadows parent Pi variables in the shell", async () => {
+			const env = new NodeExecutionEnv({
+				cwd: createTempDir(),
+				shellEnv: { PI_SESSION_FILE: "/parent", PI_PROVIDER: "old", PI_MODEL: "old", PI_REASONING_LEVEL: "old" },
+			});
+			const { api, output } = fakeApi(env);
+			const active = {
+				...api,
+				agent: async (context: Context) => ({
+					...(await api.agent(context)),
+					model: { provider: "active", modelId: "new" },
+					thinkingLevel: "high" as const,
+				}),
+			};
+			const tool = createBashTool({
+				prepare: (execution) => {
+					expect(execution.env).toEqual({
+						...SHELL_IDENTITY,
+						PI_PROVIDER: "active",
+						PI_MODEL: "new",
+						PI_REASONING_LEVEL: "high",
+					});
+					execution.env.PI_MODEL = "override";
+				},
+			});
+			const command = `printf '%s:%s:%s:%s:%s' "$PI_SESSION_ID" "$PI_SESSION_FILE" "$PI_PROVIDER" "$PI_MODEL" "$PI_REASONING_LEVEL"`;
+			await tool.execute({ command }, active, BACKGROUND_CONTEXT);
+			expect(output.join("")).toBe("1::active:override:high");
+			expect((await run(createBashTool(), { command }, env)).streamed.join("")).toBe("1::::off");
+		});
+
 		it("injects PI_SESSION_ID and applies a 300s default timeout notice when timeout is omitted", async () => {
 			const seenTimeouts: (number | undefined)[] = [];
 			const seenEnvs: (Record<string, string> | undefined)[] = [];
@@ -1188,12 +1227,12 @@ describe("durable tools", () => {
 			const ok = await run(createBashTool(), { command: 'printf "%s" "$PI_SESSION_ID"' }, env);
 			expect(ok.streamed.join("")).toBe("1");
 			expect(seenTimeouts[0]).toBe(300);
-			expect(seenEnvs[0]).toEqual({ PI_SESSION_ID: "1" });
+			expect(seenEnvs[0]).toEqual(SHELL_IDENTITY);
 
 			failTimeout = true;
 			const defaultTimedOut = await runFailing(createBashTool(), { command: "sleep 1" }, env);
 			expect(defaultTimedOut.error.message).toContain("Command timed out after 300 seconds (the default limit)");
-			expect(defaultTimedOut.error.message).toContain("Use background_command for long builds, tests, and watches.");
+			expect(defaultTimedOut.error.message).not.toContain("background_command");
 			const explicitTimedOut = await runFailing(createBashTool(), { command: "sleep 1", timeout: 5 }, env);
 			expect(explicitTimedOut.error.message).toBe("Command timed out after 5 seconds");
 		});

@@ -20,6 +20,7 @@ const messages = startProbePlugin.messages({ en: { app: "Start probe" } });
 /** The start composer at the address's workspace, and the session it started, once it did. */
 function StartProbe({ path }: AppProps) {
 	const [started, setStarted] = useState<SessionId>();
+	const [otherPane, setOtherPane] = useState(false);
 	const links = useLinks();
 	const place = path.at(-1)?.workspace;
 	const pi = path[0]?.workspace;
@@ -32,7 +33,14 @@ function StartProbe({ path }: AppProps) {
 			>
 				Pi
 			</a>
-			<StartComposer onStarted={setStarted} place={place} />
+			<button type="button" data-test-pane="" onClick={() => setOtherPane(!otherPane)}>
+				Switch pane
+			</button>
+			<StartComposer
+				onStarted={setStarted}
+				place={place}
+				draftKey={otherPane ? `probe/right/${place}` : undefined}
+			/>
 			{started === undefined ? null : <output data-test-started={started} />}
 		</div>
 	);

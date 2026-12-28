@@ -161,7 +161,7 @@ export async function testPlugin(
 					if (worker === undefined) return serverStubs(tested, store, dirs, home, reader, context);
 					if (worker.facet.server !== undefined)
 						server = standInServer(tested, worker.facet.session, worker.facet.server, context);
-					return workerStubs(worker.facet, tested, store, dir, worker.images);
+					return workerStubs(worker.facet, tested, store, dir, home, worker.images);
 				},
 				...host,
 			},
@@ -295,6 +295,7 @@ function workerStubs(
 	host: Host<PiRoamPrincipal>,
 	store: ChordStore,
 	dir: string,
+	home: FolderPath,
 	images: ImageProcessor,
 ) {
 	const runtime = workerRuntime({
@@ -303,6 +304,7 @@ function workerStubs(
 		store,
 		dir,
 		idleMs: facet.idleMs ?? IDLE_MS,
+		home,
 		images,
 		// From source and from an install's compiled API alike, pi-codemode finds its own worker file.
 		codemode: { worker: undefined },

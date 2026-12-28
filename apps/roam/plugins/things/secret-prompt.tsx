@@ -103,8 +103,21 @@ export function SecretPromptQueue<Id extends string>({
 			setResponses((before) => new Map(before).set(current, response));
 		}
 	};
-	// Keep one history entry and one focus target as the field changes. Back declines only the current prompt.
-	const ended = useEffectEvent(() => finish("declined"));
+	// One history entry serves the queue. An ignored or failed open also calls ended, but showed no field.
+	const open = sheet.isOpen("secret");
+	const shown = useRef<Id | undefined>(undefined);
+	useLayoutEffect(() => {
+		if (open) {
+			shown.current = current;
+		}
+	}, [open, current]);
+	const ended = useEffectEvent(() => {
+		const dismissed = shown.current;
+		shown.current = undefined;
+		if (dismissed !== undefined && dismissed === current) {
+			finish("declined");
+		}
+	});
 	const waiting = first !== undefined;
 	useLayoutEffect(() => {
 		if (!waiting) {
@@ -122,10 +135,11 @@ export function SecretPromptQueue<Id extends string>({
 	useEffect(() => {
 		if (current === undefined) {
 			sheet.close();
-		} else {
+		} else if (!open && seconds > 0) {
+			// If the browser refused this open, try again on the next countdown tick.
 			sheet.open("secret", { ended });
 		}
-	}, [sheet, current]);
+	}, [sheet, current, open, seconds]);
 	if (!active) {
 		return null;
 	}
@@ -146,7 +160,7 @@ export function SecretPromptQueue<Id extends string>({
 					<Decline key={prompt} owner={owner} send={(ctx) => respond(prompt, undefined, ctx)} />
 				) : null,
 			)}
-			{first && sheet.isOpen("secret") && (
+			{first && open && (
 				<SheetFrame title={t("secretTitle")} onClose={() => finish("declined")}>
 					<SecretPromptForm
 						key={first.prompt}
@@ -174,7 +188,7 @@ function Decline({ owner, send }: { readonly owner?: Owned; readonly send: (ctx:
 		const scheduleRetry = () => {
 			if (!controller.signal.aborted) {
 				retry = setTimeout(attempt, delay);
-				delay *= 2;
+				delay = Math.min(delay * 2, 2_147_483_647);
 			}
 		};
 		function attempt() {

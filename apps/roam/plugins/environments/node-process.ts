@@ -38,7 +38,8 @@ export class NodeProcesses {
 	 * Starts `options.argv` in folder `cwd`: resolves once it runs, rejects when it can't start (the folder or the
 	 * program missing), on Windows, and after `close()`.
 	 */
-	async start(cwd: string, options: MachineProcessOptions): Promise<MachineProcess> {
+	async start(cwd: string, options: MachineProcessOptions, signal?: AbortSignal): Promise<MachineProcess> {
+		signal?.throwIfAborted();
 		if (process.platform === "win32") {
 			throw new Error("environments: a program on This device needs pi-env's daemon on Windows");
 		}
@@ -47,6 +48,7 @@ export class NodeProcesses {
 		if (program === undefined) throw new Error("environments: no program to start (empty argv)");
 		// No program runs unwatched: one whose watchdog can't start doesn't start either.
 		await this.#watchdog.started();
+		signal?.throwIfAborted();
 		if (this.#closed) throw new Error("environments: This device's programs were closed");
 		const child = spawn(program, args, {
 			cwd,
@@ -64,9 +66,10 @@ export class NodeProcesses {
 			// Before it runs: the start fails; after: its end comes through `close` (a failed kill changes nothing).
 			child.on("error", reject);
 		});
-		if (this.#closed) {
+		if (this.#closed || signal?.aborted) {
 			killGroup(child.pid);
 			if (child.pid !== undefined) this.#watchdog.release(child.pid);
+			signal?.throwIfAborted();
 			throw new Error("environments: This device's programs were closed");
 		}
 		return this.#track(child, options);

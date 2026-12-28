@@ -32,6 +32,7 @@ import {
 	type MessageData,
 	type NativeObserver,
 	type PiRoamPrincipal,
+	pathBelow,
 	type RegistryTable,
 	type RegistryValue,
 	reportError,
@@ -95,8 +96,12 @@ export function serveKeeper(host: FacetHost<PiRoamPrincipal>): void {
 			scratch: async ({ workspace, machine, name }, ctx) => {
 				const at = await reachMachine(await ctx.get(Things, {}), keeper.published.value, workspace, machine, ctx);
 				if (at === undefined) return null;
-				// A session's id is one name: no separator or `..` in it.
-				const path = appendedPath(scratchRootOf(at), name)!;
+				const root = scratchRootOf(at);
+				const path = appendedPath(root, name);
+				const parts = path === undefined ? undefined : pathBelow(root, path);
+				if (path === undefined || parts?.length !== 1 || parts[0] !== name || name.includes("\\")) {
+					throw invalid("args", "environments: a scratch folder needs a single name");
+				}
 				const made = await at.env.createDir(path, { recursive: true }, ctx);
 				if (!made.ok)
 					throw invalid("args", `environments: the scratch folder ${path} can't be made: ${made.error.message}`, {

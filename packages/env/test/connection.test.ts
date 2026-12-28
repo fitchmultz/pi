@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Connection, isConnectionLost, RemoteError, type Transport, type TransportEvents } from "../src/connection.ts";
 import { RemoteExecutionEnv } from "../src/remote-env.ts";
@@ -272,6 +273,92 @@ describe("Connection timeouts", () => {
 		header.writeUInt32BE(body.length, 9);
 		return Buffer.concat([header, body]);
 	}
+
+	it("keeps dispatching buffered replies when an event consumer throws", async () => {
+		let batch = () => {};
+		const connection = new Connection({
+			transport: async (token, events) => {
+				events.data(Buffer.from(`PI-ENV ${token}\n`));
+				return {
+					write(data) {
+						const bytes = Buffer.from(data);
+						if (bytes[4] !== 1) return;
+						const id = bytes.readUInt32BE(5);
+						if (id === 1) events.data(replyFrame(2, id, { protocol: 1 }));
+						if (id === 3) {
+							batch = () => events.data(Buffer.concat([replyFrame(4, 2, {}), replyFrame(2, 3, { ok: true })]));
+						}
+					},
+					close() {},
+				};
+			},
+		});
+		connections.push(connection);
+		const event = connection.request(
+			"exec",
+			{},
+			{
+				onEvent: () => {
+					throw new Error("consumer failed");
+				},
+			},
+		);
+		const other = connection.request("info", {});
+		await vi.advanceTimersByTimeAsync(0);
+		batch();
+		await expect(event).rejects.toThrow("consumer failed");
+		await expect(other).resolves.toMatchObject({ json: { ok: true } });
+	});
+
+	it.each(["open", "pread", "opendir", "readdir", "write", "stageChunk", "commit", "close"])(
+		"bounds cancellation when the daemon stops answering at %s",
+		async (stall) => {
+			const controller = new AbortController();
+			const context = withAbortSignal(controller.signal, BACKGROUND_CONTEXT);
+			const sent: string[] = [];
+			const connection = new Connection({
+				transport: async (token, events) => {
+					events.data(Buffer.from(`PI-ENV ${token}\n`));
+					return {
+						write(data) {
+							const bytes = Buffer.from(data);
+							if (bytes[4] !== 1) return;
+							const id = bytes.readUInt32BE(5);
+							const { op } = JSON.parse(bytes.toString("utf8", 13, 13 + bytes.readUInt32BE(9))) as {
+								op: string;
+							};
+							sent.push(op);
+							if (op === stall) controller.abort();
+							if (controller.signal.aborted) return;
+							events.data(
+								replyFrame(
+									2,
+									id,
+									op === "hello"
+										? { protocol: 1, os: "linux", features: ["stagedWrite"] }
+										: { handle: 1, stat: { kind: "file", size: 1 } },
+								),
+							);
+						},
+						close() {},
+					};
+				},
+			});
+			connections.push(connection);
+			const env = new RemoteExecutionEnv({ os: "linux", arch: "x64", connection, id: "test", cwd: "/" });
+			const result = ["write", "stageChunk", "commit"].includes(stall)
+				? env.writeFile("/file", new Uint8Array(600_000), context)
+				: stall === "opendir" || stall === "readdir"
+					? env.listDir("/", context)
+					: env.readTextFile("/file", context);
+			await vi.advanceTimersByTimeAsync(2500);
+			expect(sent).toContain(stall);
+			expect(await Promise.race([result, Promise.resolve("stalled")])).toMatchObject({
+				ok: false,
+				error: { code: "aborted" },
+			});
+		},
+	);
 
 	/** A transport whose daemon answers `hello` only when `answer` is called. */
 	function slowDaemon(): { connection: Connection; answer: () => void } {

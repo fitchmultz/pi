@@ -102,11 +102,19 @@ pub(super) fn claim(folder: &Path, file: &str) -> Result<Option<File>, Failure> 
     }) {
         return Ok(None);
     }
+    // A cleaner can unlink both the claim and the socket while the holder still owns the job.
+    // Don't treat a failed connect as permission to kill the group during recovery.
     if let Some(old) = metadata(folder, file)?
         && let Some(pid) = old["holder"].as_u64().and_then(|n| u32::try_from(n).ok())
         && sys::process_alive(pid)
-        && connect(folder, file).is_ok()
     {
+        #[cfg(unix)]
+        if let (Some(expected), Some(actual)) =
+            (old["holderStamp"].as_u64(), sys::process_stamp(pid))
+            && expected != actual
+        {
+            return Ok(Some(handle));
+        }
         return Ok(None);
     }
     Ok(Some(handle))

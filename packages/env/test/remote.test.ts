@@ -517,7 +517,7 @@ describe("RemoteExecutionEnv staged writes", () => {
 			}
 			return request(op, json, options);
 		});
-		return { env, file: join(env.cwd, "big.txt") };
+		return { env, connection, file: join(env.cwd, "big.txt") };
 	}
 
 	it("leaves the file as it was when the connection is lost midway", async () => {
@@ -537,15 +537,25 @@ describe("RemoteExecutionEnv staged writes", () => {
 		expect(readFileSync(file, "utf8")).toBe(before);
 	});
 
-	it("writes over the open file on a daemon without stagedWrite", async () => {
-		const { env, connection } = environment();
+	it("finishes an unstaged append before reporting cancellation", async () => {
+		const controller = new AbortController();
+		const { env, file } = staged(() => controller.abort());
+		const written = await env.appendFile("big.txt", large, withAbortSignal(controller.signal, context));
+		expect(written.ok ? "ok" : written.error.code).toBe("aborted");
+		expect(readFileSync(file).equals(Buffer.concat([Buffer.from(before), large]))).toBe(true);
+	});
+
+	it("finishes the open file before reporting cancellation on a daemon without stagedWrite", async () => {
+		const controller = new AbortController();
+		const { env, connection } = staged(() => controller.abort());
 		const info = connection.info.bind(connection);
 		vi.spyOn(connection, "info").mockImplementation(async (signal) => {
 			const { features, ...rest } = await info(signal);
 			return { ...rest, features: features?.filter((feature) => feature !== "stagedWrite") };
 		});
 		const request = vi.spyOn(connection, "request");
-		getOrThrow(await env.writeFile("big.txt", large, context));
+		const written = await env.writeFile("big.txt", large, withAbortSignal(controller.signal, context));
+		expect(written.ok ? "ok" : written.error.code).toBe("aborted");
 		expect(request.mock.calls.some(([op]) => op === "writeChunk")).toBe(true);
 		expect(request.mock.calls.some(([op]) => op === "stageChunk")).toBe(false);
 		expect(Buffer.compare(readFileSync(join(env.cwd, "big.txt")), Buffer.from(large))).toBe(0);

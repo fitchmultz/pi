@@ -194,6 +194,7 @@ export async function testHarness(
 	if (followed) await agentModel(server, place.session, settings.model!, context);
 	const at = {
 		server: server.host,
+		home: runtime.value.home,
 		session: place.session,
 		dir,
 		errors,
@@ -486,6 +487,7 @@ async function openOf(worker: Worker, context: Context): Promise<OpenHarness> {
 async function startWorker(
 	at: {
 		readonly server: Host<PiRoamPrincipal>;
+		readonly home: string;
 		readonly session: SessionId;
 		readonly dir: string;
 		readonly fixture: Facet<PiRoamPrincipal>;
@@ -516,6 +518,7 @@ async function startWorker(
 			store,
 			dir,
 			idleMs: IDLE_MS,
+			home: at.home,
 			images: await createNodePiImages({ worker: false }),
 			// From source and from an install's compiled API alike, pi-codemode finds its own worker file.
 			codemode: { worker: undefined },

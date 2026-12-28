@@ -1,3 +1,4 @@
+import { once } from "node:events";
 import {
 	chmodSync,
 	existsSync,
@@ -11,7 +12,7 @@ import {
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
-import { createServer } from "node:net";
+import { createConnection, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -517,6 +518,103 @@ describe("kept jobs client protocol", () => {
 });
 
 describe("kept jobs", () => {
+	it.skipIf(windows).each(["timed_out", "cancelled"])(
+		"still becomes %s when a detached writer outlives its leader",
+		async (state) => {
+			const place = newPlace();
+			const scope = trackScope(place, "drain");
+			const connection = connectTo(place);
+			const writer = `process.stdout.on("error", () => process.exit());
+				setInterval(() => process.stdout.write(process.ppid + "\\n"), 5);
+				setTimeout(() => process.exit(), 4000);`;
+			const job = await startJob(connection, {
+				scope,
+				id: "writing",
+				cwd: place.tmpdir,
+				command: node(`require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(writer)}],
+					{ detached: true, stdio: "inherit" }).unref()`),
+				logPath: logFile(place, "writing"),
+				...(state === "timed_out" ? { timeoutMs: 1500 } : {}),
+			});
+			// Once reparented, the writer is outside the leader's session and still feeding the pipe.
+			await until(
+				async () => readFileSync(job.logPath, "utf8").trim().split("\n").at(-1),
+				(parent) => parent !== undefined && parent !== "" && Number(parent) !== job.pid,
+			);
+			const finished =
+				state === "cancelled"
+					? await cancelJob(connection, scope, job.id)
+					: await waitJob(connection, scope, job.id);
+			expect(finished).toMatchObject({ state, exitCode: 0 });
+		},
+		10_000,
+	);
+
+	it.skipIf(windows)(
+		"repairs a lost socket and metadata without replacing the live job",
+		async () => {
+			const place = newPlace();
+			const scope = trackScope(place, "repair");
+			const connection = connectTo(place);
+			const job = await startJob(connection, {
+				scope,
+				id: "repair",
+				cwd: place.tmpdir,
+				command: [SLEEP_BIN, "30"],
+				logPath: logFile(place, "repair"),
+			});
+			const { path, metadata } = findJobMetadata(place, job.id);
+			rmSync(path.replace(/\.json$/, ".sock"));
+			expect(await getJob(connection, scope, job.id)).toMatchObject({ state: "running", pid: job.pid });
+			expect(findJobMetadata(place, job.id).metadata).toEqual(metadata);
+			rmSync(path);
+			await expect.poll(() => existsSync(path), { timeout: 10_000 }).toBe(true);
+			expect(findJobMetadata(place, job.id).metadata).toEqual(metadata);
+		},
+		25_000,
+	);
+
+	it.skipIf(windows)(
+		"expires even when an attached client stops reading",
+		async () => {
+			const place = newPlace();
+			const scope = trackScope(place, "expiry");
+			const connection = connectTo(place);
+			const id = "lingering";
+			await startJob(connection, {
+				scope,
+				id,
+				cwd: place.tmpdir,
+				command: node("process.stdout.write(Buffer.alloc(4 * 1024 * 1024))"),
+				logPath: logFile(place, id),
+			});
+			await waitJob(connection, scope, id);
+			const { path, metadata } = findJobMetadata(place, id);
+			process.kill(metadata.holder, "SIGKILL");
+			await until(
+				async () => alive(metadata.holder),
+				(running) => !running,
+			);
+			// Recover a real terminal job near the end of its original 24-hour retention period.
+			const record: unknown = JSON.parse(readFileSync(path, "utf8"));
+			if (!isJsonObject(record)) {
+				throw new Error("missing job metadata");
+			}
+			writeFileSync(path, JSON.stringify({ ...record, endedAt: Date.now() - 86_400_000 + 2500 }));
+			expect((await getJob(connection, scope, id)).state).toBe("exited");
+			const client = createConnection(path.replace(/\.json$/, ".sock"));
+			try {
+				client.write(encodeFrame(FRAME_REQUEST, 1, { protocol: 1, scope, id, op: "attach" }));
+				await once(client, "readable");
+				expect(existsSync(path)).toBe(true);
+				await expect.poll(() => existsSync(path), { timeout: 12_000 }).toBe(false);
+			} finally {
+				client.destroy();
+			}
+		},
+		20_000,
+	);
+
 	it("starts idempotently by (scope, id) across connections and concurrent calls without spawning twice", async () => {
 		const place = newPlace();
 		const scope = trackScope(place, "idempotent");

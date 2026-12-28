@@ -67,7 +67,11 @@ export class HostConnections {
 		context: Context,
 	): Promise<MachineProcess> {
 		const { connection } = await this.#connected(machine, workspace, context);
-		return this.#connecting.openProcess(connection, { ...options, cwd: location.folder });
+		return this.#connecting.openProcess(connection, {
+			...options,
+			cwd: location.folder,
+			signal: context.abortSignal,
+		});
 	}
 
 	/** An HTTP request sent from SSH host `machine`, held in `workspace`, over the host's current connection. */

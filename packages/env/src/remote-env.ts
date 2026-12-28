@@ -75,8 +75,8 @@ type RemoteFileInfo = {
 type RemoteDirEntry = { name: string; raw?: number[]; info?: RemoteFileInfo; error?: Json };
 
 /** Node's path rules of the remote system. */
-export async function remotePath(connection: Connection): Promise<PlatformPath> {
-	return nodePlatform(await connection.info()).platform === "win32" ? win32 : posix;
+export async function remotePath(connection: Connection, signal?: AbortSignal): Promise<PlatformPath> {
+	return nodePlatform(await connection.info(signal)).platform === "win32" ? win32 : posix;
 }
 
 function toInfo(path: string, remote: RemoteFileInfo, paths: PlatformPath, name?: string): Result<FileInfo, FileError> {
@@ -170,16 +170,18 @@ class Handle {
 		this.path = path;
 	}
 
-	request(op: string, json: Json = {}, options: { signal?: AbortSignal; payload?: Uint8Array } = {}) {
+	request(op: string, json: Json = {}, options: { signal?: AbortSignal | undefined; payload?: Uint8Array } = {}) {
 		return this.env.connection.request(op, { ...json, handle: this.id }, { ...options, session: this.session });
 	}
 
-	async pread(offset: number | undefined, length: number): Promise<Uint8Array> {
-		return (await this.request("pread", { ...(offset === undefined ? {} : { offset }), length })).payload;
+	async pread(offset: number | undefined, length: number, signal: AbortSignal | undefined): Promise<Uint8Array> {
+		return (await this.request("pread", { ...(offset === undefined ? {} : { offset }), length }, { signal })).payload;
 	}
 
-	async close(): Promise<void> {
-		await this.request("close").catch(() => undefined);
+	async close(signal: AbortSignal | undefined): Promise<void> {
+		// A session-bound request still sends close when already aborted, but never waits indefinitely.
+		const closed = this.request("close", {}, { signal }).catch(() => undefined);
+		if (!signal?.aborted) await closed;
 	}
 }
 
@@ -203,8 +205,12 @@ class RemoteBinaryReader implements BinaryReader {
 		const early = abortResult<FileInfo>(context.abortSignal, this.#path) ?? this.#closedResult<FileInfo>();
 		if (early) return early;
 		try {
-			const { json } = await this.#handle.request("fstat");
-			return toInfo(this.#path, json as unknown as RemoteFileInfo, await remotePath(this.#handle.env.connection));
+			const { json } = await this.#handle.request("fstat", {}, { signal: context.abortSignal });
+			return toInfo(
+				this.#path,
+				json as unknown as RemoteFileInfo,
+				await remotePath(this.#handle.env.connection, context.abortSignal),
+			);
 		} catch (error) {
 			return err(toFileError(error, this.#path));
 		}
@@ -218,7 +224,7 @@ class RemoteBinaryReader implements BinaryReader {
 		}
 		try {
 			const read = await readRange(
-				(at, size) => this.#handle.pread(at, size),
+				(at, size) => this.#handle.pread(at, size, context.abortSignal),
 				offset,
 				length,
 				READ_CHUNK,
@@ -257,10 +263,10 @@ class RemoteBinaryReader implements BinaryReader {
 		}
 	}
 
-	async close(_context: Context): Promise<void> {
+	async close(context: Context): Promise<void> {
 		if (this.#closed) return;
 		this.#closed = true;
-		await this.#handle.close();
+		await this.#handle.close(context.abortSignal);
 	}
 }
 
@@ -286,10 +292,14 @@ class RemoteDirReader implements DirReader {
 		}
 		const entries: FileInfo[] = [];
 		try {
-			const paths = await remotePath(this.#handle.env.connection);
+			const paths = await remotePath(this.#handle.env.connection, context.abortSignal);
 			// Like `NodeDirReader`, count only entries that are part of the listing.
 			while (!this.#done && entries.length < maxEntries) {
-				const { json } = await this.#handle.request("readdir", { max: maxEntries - entries.length });
+				const { json } = await this.#handle.request(
+					"readdir",
+					{ max: maxEntries - entries.length },
+					{ signal: context.abortSignal },
+				);
 				const loopAbort = abortResult<{ entries: FileInfo[]; done: boolean }>(context.abortSignal, path);
 				if (loopAbort) return loopAbort;
 				for (const entry of json.entries as RemoteDirEntry[]) {
@@ -310,10 +320,10 @@ class RemoteDirReader implements DirReader {
 		}
 	}
 
-	async close(_context: Context): Promise<void> {
+	async close(context: Context): Promise<void> {
 		if (this.#closed) return;
 		this.#closed = true;
-		await this.#handle.close();
+		await this.#handle.close(context.abortSignal);
 	}
 }
 
@@ -338,7 +348,7 @@ class RemoteTextLineReader implements TextLineReader {
 		try {
 			let newline = this.#buffered.indexOf("\n");
 			while (newline === -1 && !this.#ended) {
-				const bytes = await this.#handle.pread(this.#offset, LINE_CHUNK);
+				const bytes = await this.#handle.pread(this.#offset, LINE_CHUNK, context.abortSignal);
 				const afterReadAbort = abortResult<TextLine | undefined>(context.abortSignal, path);
 				if (afterReadAbort) return afterReadAbort;
 				this.#offset += bytes.length;
@@ -363,11 +373,11 @@ class RemoteTextLineReader implements TextLineReader {
 		}
 	}
 
-	async close(_context: Context): Promise<void> {
+	async close(context: Context): Promise<void> {
 		if (this.#closed) return;
 		this.#closed = true;
 		this.#buffered = "";
-		await this.#handle.close();
+		await this.#handle.close(context.abortSignal);
 	}
 }
 
@@ -460,8 +470,8 @@ export class RemoteExecutionEnv implements ExecutionEnv {
 		}
 	}
 
-	async #open(resolved: string, json: Json): Promise<{ handle: Handle; json: Json }> {
-		const reply = await this.connection.request("open", { path: resolved, ...json });
+	async #open(resolved: string, json: Json, signal: AbortSignal | undefined): Promise<{ handle: Handle; json: Json }> {
+		const reply = await this.connection.request("open", { path: resolved, ...json }, { signal });
 		return { handle: new Handle(this, reply.json.handle as number, reply.session, resolved), json: reply.json };
 	}
 
@@ -484,8 +494,8 @@ export class RemoteExecutionEnv implements ExecutionEnv {
 	/** Node's `readFile`, with or without UTF-8 decoding, over a file opened like `open(path, "r")`. */
 	async #readFile(path: string, encoding: boolean, context: Context): Promise<Result<Uint8Array | string, FileError>> {
 		const signal = context.abortSignal;
-		return this.#fileOp(path, context, async (resolved) => {
-			const { handle, json } = await this.#open(resolved, { mode: "read" });
+		const read = async (resolved: string) => {
+			const { handle, json } = await this.#open(resolved, { mode: "read" }, signal);
 			const aborted = () => signal?.aborted === true;
 			const abort = () => new FileError("aborted", "The operation was aborted", resolved);
 			try {
@@ -504,7 +514,7 @@ export class RemoteExecutionEnv implements ExecutionEnv {
 					let text = "";
 					while (true) {
 						if (aborted()) throw abort();
-						const bytes = await handle.pread(undefined, READ_FILE_UNKNOWN_CHUNK);
+						const bytes = await handle.pread(undefined, READ_FILE_UNKNOWN_CHUNK, signal);
 						if (bytes.length === 0) break;
 						total += bytes.length;
 						if (encoding) text += decoder.write(bytes);
@@ -515,9 +525,9 @@ export class RemoteExecutionEnv implements ExecutionEnv {
 				}
 				if (!encoding) {
 					// A single read of the whole size, or reads of 512 KiB until the size or the end of the file.
-					if (size <= READ_FILE_CHUNK) return Buffer.from(await handle.pread(0, size));
+					if (size <= READ_FILE_CHUNK) return Buffer.from(await handle.pread(0, size, signal));
 					const read = await readRange(
-						(at, length) => handle.pread(at, length),
+						(at, length) => handle.pread(at, length, signal),
 						0,
 						size,
 						READ_FILE_CHUNK,
@@ -537,7 +547,7 @@ export class RemoteExecutionEnv implements ExecutionEnv {
 				while (true) {
 					// Only read beyond the known size if a consumed full chunk shows that the file grew.
 					while (inFlight.length < READ_DEPTH && (next < size || inFlight.length === 0)) {
-						const bytes = handle.pread(next, length);
+						const bytes = handle.pread(next, length, signal);
 						bytes.catch(() => {});
 						inFlight.push(bytes);
 						next += length;
@@ -552,9 +562,10 @@ export class RemoteExecutionEnv implements ExecutionEnv {
 					first = false;
 				}
 			} finally {
-				await handle.close();
+				await handle.close(signal);
 			}
-		});
+		};
+		return this.#fileOp(path, context, read, "both");
 	}
 
 	async readTextFile(path: string, context: Context): Promise<Result<string, FileError>> {
@@ -571,12 +582,12 @@ export class RemoteExecutionEnv implements ExecutionEnv {
 		context: Context,
 	): Promise<Result<BinaryReader, FileError>> {
 		const opened = await this.#fileOp(path, context, async (resolved) => {
-			return (await this.#open(resolved, { noFollow: options?.noFollow === true })).handle;
+			return (await this.#open(resolved, { noFollow: options?.noFollow === true }, context.abortSignal)).handle;
 		});
 		if (!opened.ok) return opened;
 		const aborted = abortResult<BinaryReader>(context.abortSignal, opened.value.path);
 		if (aborted) {
-			await opened.value.close();
+			await opened.value.close(context.abortSignal);
 			return aborted;
 		}
 		return ok(new RemoteBinaryReader(opened.value));
@@ -584,12 +595,12 @@ export class RemoteExecutionEnv implements ExecutionEnv {
 
 	async openTextLineReader(path: string, context: Context): Promise<Result<TextLineReader, FileError>> {
 		const opened = await this.#fileOp(path, context, async (resolved) => {
-			return (await this.#open(resolved, { mode: "read" })).handle;
+			return (await this.#open(resolved, { mode: "read" }, context.abortSignal)).handle;
 		});
 		if (!opened.ok) return opened;
 		const aborted = abortResult<TextLineReader>(context.abortSignal, opened.value.path);
 		if (aborted) {
-			await opened.value.close();
+			await opened.value.close(context.abortSignal);
 			return aborted;
 		}
 		return ok(new RemoteTextLineReader(opened.value));
@@ -618,7 +629,8 @@ export class RemoteExecutionEnv implements ExecutionEnv {
 	}
 
 	/**
-	 * Node's `writeFile` (abort checked before each 512 KiB write) or `appendFile` (no checks, one after). Content of
+	 * Staged writes can abort between chunks. Unstaged transfers check before and after the whole write,
+	 * since interruption between chunks would tear the file or appended record. Content of
 	 * one chunk goes in one request, which the daemon writes only once it has all of it. Larger content of `writeFile`
 	 * is staged (feature `stagedWrite`): the daemon keeps the chunks and writes the file at `commit`, so a connection
 	 * lost or a write aborted midway leaves the file as it was. Otherwise, and for `appendFile`, the first request
@@ -626,21 +638,28 @@ export class RemoteExecutionEnv implements ExecutionEnv {
 	 */
 	async #write(path: string, content: string | Uint8Array, append: boolean, context: Context) {
 		const bytes = typeof content === "string" ? Buffer.from(content, "utf8") : content;
-		const signal = append ? undefined : context.abortSignal;
 		return this.#fileOp(
 			path,
 			context,
 			async (resolved) => {
 				const first = bytes.subarray(0, WRITE_CHUNK);
 				if (bytes.length <= WRITE_CHUNK) {
-					await this.connection.request("write", { path: resolved, append }, { payload: first });
+					await this.connection.request(
+						"write",
+						{ path: resolved, append },
+						{ payload: first, signal: context.abortSignal },
+					);
 					return;
 				}
-				const stage = !append && ((await this.connection.info(signal)).features?.includes("stagedWrite") ?? false);
+				const stage =
+					!append &&
+					((await this.connection.info(context.abortSignal)).features?.includes("stagedWrite") ?? false);
+				if (context.abortSignal?.aborted) throw new FileError("aborted", "The operation was aborted", resolved);
+				const signal = stage ? context.abortSignal : undefined;
 				const reply = await this.connection.request(
 					"write",
 					stage ? { path: resolved, stage, size: bytes.length } : { path: resolved, append, keep: true },
-					{ payload: first },
+					{ payload: first, signal },
 				);
 				const handle = new Handle(this, reply.json.handle as number, reply.session, resolved);
 				const inFlight: Promise<unknown>[] = [];
@@ -656,7 +675,7 @@ export class RemoteExecutionEnv implements ExecutionEnv {
 						const payload = bytes.subarray(offset, offset + WRITE_CHUNK);
 						// Staged chunks carry their offset, so the daemon may place them in any order.
 						const written = stage
-							? handle.request("stageChunk", { offset }, { payload })
+							? handle.request("stageChunk", { offset }, { payload, signal })
 							: handle.request("writeChunk", {}, { payload });
 						written.catch(() => {});
 						inFlight.push(written);
@@ -666,16 +685,17 @@ export class RemoteExecutionEnv implements ExecutionEnv {
 					// write ends before `commit` and the file stays as it was.
 					for (const written of inFlight) await written;
 					if (stage) {
+						if (signal?.aborted) throw new FileError("aborted", "The operation was aborted", resolved);
 						// The daemon drops the handle at `commit`, also when the write fails.
 						committed = true;
-						await handle.request("commit");
+						await handle.request("commit", {}, { signal });
 					}
 				} finally {
 					await Promise.allSettled(inFlight);
-					if (!committed) await handle.close();
+					if (!committed) await handle.close(context.abortSignal);
 				}
 			},
-			append ? "both" : "before",
+			"both",
 		);
 	}
 
@@ -761,21 +781,22 @@ export class RemoteExecutionEnv implements ExecutionEnv {
 
 	listDir(path: string, context: Context): Promise<Result<FileInfo[], FileError>> {
 		return this.#fileOp(path, context, async (resolved) => {
-			const { handle } = await this.#openDir(resolved);
+			const { handle } = await this.#openDir(resolved, context.abortSignal);
 			const entries: RemoteDirEntry[] = [];
 			try {
 				for (let done = false; !done; ) {
-					const { json } = await handle.request("readdir", { max: 1000 });
+					if (context.abortSignal?.aborted) throw new FileError("aborted", "aborted", resolved);
+					const { json } = await handle.request("readdir", { max: 1000 }, { signal: context.abortSignal });
 					entries.push(...(json.entries as RemoteDirEntry[]));
 					done = json.done === true;
 				}
 			} finally {
-				await handle.close();
+				await handle.close(context.abortSignal);
 			}
 			// Like `NodeExecutionEnv.listDir`, leave out entries removed between enumeration and lstat; any other entry error
 			// fails the listing. libuv sorts names by their bytes on POSIX; on Windows it keeps the file system's order, which
 			// the daemon reports.
-			const paths = await remotePath(this.connection);
+			const paths = await remotePath(this.connection, context.abortSignal);
 			const ordered = paths === posix ? sortPosixEntries(entries) : entries;
 			const prefix = resolved === "/" ? "/" : `${resolved}/`;
 			const infos: FileInfo[] = [];
@@ -825,17 +846,21 @@ export class RemoteExecutionEnv implements ExecutionEnv {
 		return openFileSearchOver(this.connection, resolved, options, context);
 	}
 
-	async #openDir(resolved: string): Promise<{ handle: Handle }> {
-		const reply = await this.connection.request("opendir", { path: resolved });
+	async #openDir(resolved: string, signal: AbortSignal | undefined): Promise<{ handle: Handle }> {
+		const reply = await this.connection.request("opendir", { path: resolved }, { signal });
 		return { handle: new Handle(this, reply.json.handle as number, reply.session, resolved) };
 	}
 
 	async openDirReader(path: string, context: Context): Promise<Result<DirReader, FileError>> {
-		const opened = await this.#fileOp(path, context, async (resolved) => (await this.#openDir(resolved)).handle);
+		const opened = await this.#fileOp(
+			path,
+			context,
+			async (resolved) => (await this.#openDir(resolved, context.abortSignal)).handle,
+		);
 		if (!opened.ok) return opened;
 		const aborted = abortResult<DirReader>(context.abortSignal, opened.value.path);
 		if (aborted) {
-			await opened.value.close();
+			await opened.value.close(context.abortSignal);
 			return aborted;
 		}
 		return ok(new RemoteDirReader(opened.value));
