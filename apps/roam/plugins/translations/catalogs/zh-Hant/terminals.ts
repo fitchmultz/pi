@@ -60,6 +60,7 @@ export const catalog = {
 		exited: (code: number) => `已結束，結束代碼 ${code}`,
 		exitedUnknown: "已結束",
 		startAgain: "在此重新開始",
+		reattach: "重新連線",
 		fit: "符合視窗大小",
 		fitTitle: "將終端機調整為此視窗的大小",
 		running: "執行中",

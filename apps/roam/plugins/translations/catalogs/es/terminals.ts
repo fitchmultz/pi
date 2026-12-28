@@ -61,6 +61,7 @@ export const catalog = {
 		exited: (code: number) => `Terminó con el código ${code}`,
 		exitedUnknown: "Terminado",
 		startAgain: "Volver a iniciar aquí",
+		reattach: "Volver a conectar",
 		fit: "Ajustar a la ventana",
 		fitTitle: "Ajustar el tamaño del terminal a esta ventana",
 		running: "En ejecución",
