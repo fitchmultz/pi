@@ -197,7 +197,8 @@ interface SelectionGesture {
 	readonly kind: "selection";
 	/** The double- or triple-clicked word or line, which dragging extends by whole words or lines. */
 	readonly unit: { granularity: "word" | "line"; range: SelectionRange } | undefined;
-	dragged: boolean;
+	/** The press cell until the pointer leaves it, independent of the clamped selection coordinates. */
+	clickPoint: { x: number; y: number } | undefined;
 	/** The OSC 8 link under the press, opened by a release without a drag. */
 	pressedUrl: string | undefined;
 	/** Scrolls the selection's view while the pointer is held past its top or bottom edge. */
@@ -2061,11 +2062,14 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		if (!isPrimaryButtonEvent(event)) return;
 		const anchorScrollView = this.selectionAnchor?.scrollView;
 		const point = this.getSelectionPoint(event, anchorScrollView);
+		const atPressCell =
+			gesture.kind === "selection" && gesture.clickPoint?.x === event.x && gesture.clickPoint.y === event.y;
 		if (event.release) {
 			if (gesture.kind !== "selection" || !this.selectionAnchor) return;
+			if (!atPressCell) this.lastClick = undefined;
 			this.updateSelectionFocus(gesture, point);
 			const isClick =
-				!gesture.dragged &&
+				atPressCell &&
 				this.selectionAnchor.scrollView === point.scrollView &&
 				this.selectionAnchor.row === point.row &&
 				this.selectionAnchor.col === point.col;
@@ -2102,7 +2106,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		}
 		if ((event.button & 32) !== 0) {
 			if (gesture.kind !== "selection" || !this.selectionAnchor) return;
-			gesture.dragged = true;
+			if (atPressCell) return;
+			gesture.clickPoint = undefined;
 			gesture.pressedUrl = undefined;
 			this.lastClick = undefined;
 			this.updateSelectionFocus(gesture, point);
@@ -2121,7 +2126,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		this.startGesture({
 			kind: "selection",
 			unit: range ? { granularity: clickCount === 2 ? "word" : "line", range } : undefined,
-			dragged: false,
+			clickPoint: event,
 			pressedUrl:
 				range || getCapabilities().inlineUrls
 					? undefined

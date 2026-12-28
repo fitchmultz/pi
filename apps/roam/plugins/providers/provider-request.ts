@@ -46,6 +46,7 @@ export async function resolveValue(
 	variables: Reference<typeof ProviderVariables>,
 	signal: AbortSignal,
 	context: Context,
+	override?: (name: string) => string | undefined,
 ): Promise<ValueOutcome> {
 	const ref = parseConfigValue(text);
 	if (ref.kind === "command") {
@@ -59,12 +60,15 @@ export async function resolveValue(
 				throw signal.reason;
 		}
 	}
-	const names = variablesOf(ref);
-	if (names.length === 0) return outcomeOf(resolveTemplate(ref.parts, () => undefined));
+	const names = variablesOf(ref).filter((name) => !override?.(name));
+	if (names.length === 0) return outcomeOf(resolveTemplate(ref.parts, (name) => override?.(name)));
 	const read = await variables.read({ names }, context);
 	if (read.stopped.length > 0) return { kind: "problem", problem: { kind: "stopped", variables: read.stopped } };
 	return outcomeOf(
-		resolveTemplate(ref.parts, (name) => (Object.hasOwn(read.values, name) ? read.values[name] : undefined)),
+		resolveTemplate(
+			ref.parts,
+			(name) => override?.(name) || (Object.hasOwn(read.values, name) ? read.values[name] : undefined),
+		),
 	);
 }
 
@@ -81,6 +85,7 @@ export async function resolveHeaders(
 	variables: Reference<typeof ProviderVariables>,
 	signal: AbortSignal,
 	context: Context,
+	override?: (name: string) => string | undefined,
 ): Promise<HeadersOutcome> {
 	const resolved: Record<string, string> = {};
 	for (const header of headers) {
@@ -88,7 +93,7 @@ export async function resolveHeaders(
 			resolved[header.name] = header.value;
 			continue;
 		}
-		const outcome = await resolveValue(header.value, variables, signal, context);
+		const outcome = await resolveValue(header.value, variables, signal, context, override);
 		if (outcome.kind === "problem") {
 			return { kind: "problem", problem: { in: "header", header: header.name, ...outcome.problem } };
 		}

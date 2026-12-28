@@ -136,6 +136,16 @@ Blocks start at the beginning of the message or after a blank line. With introdu
 
 The parser preserves response bodies, including their whitespace. A submitted quote with no response has an empty `reply`. The format describes editable text, not authenticated authorship.
 
+### Session usage
+
+`await session.getSessionUsage()` returns a `SessionUsageReport` without writing to the session or interrupting a save. This is the snapshot used by `/session`, [RPC](rpc-commands.md#get_session_usage), and live HTML exports.
+
+- `local.usage` and `local.rows` cover all branches of the main journal, including tool results, usage entries, compactions, and branch summaries. Rows group usage by provider and model.
+- `sources` contains the external rows returned by [`session_usage`](extensions.md#session_usage) handlers. The same model can appear in multiple sources.
+- `total` is Pi `Usage` across the journal and all returned rows. Check `incomplete` before treating `total.cost.total` as final. A partial source or failed handler sets it; `errors` names failed handlers.
+
+`session.getSessionStats()` stays synchronous and journal-only, as do the footer and standalone HTML exports from a journal file.
+
 <a id="background-work"></a>
 
 ### Background work

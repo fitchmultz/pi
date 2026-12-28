@@ -421,6 +421,7 @@ Other operations change the current session without replacing the runtime:
 | Idle prompt-cache refresh | `cache_warming_decision` |
 | Extension registers or removes an MCP server after startup | `mcp_servers_change` |
 | SDK host calls `session.getBackgroundWork()` | `background_work` |
+| `/session`, live HTML export, SDK `session.getSessionUsage()`, or RPC `get_session_usage` | `session_usage` |
 
 <a id="events-and-concurrency"></a>
 <a id="work-with-events"></a>
@@ -437,7 +438,7 @@ Handlers run in extension load order, then registration order. Some events notif
 | Gate | A handled input, blocked tool call, cancelled session operation, or handled `user_bash` command stops that operation's normal fallback path. |
 | Actionable boundary | Each `turn_end` or `agent_before_settle` handler sees the entries and continuation decision proposed so far. |
 | Last override | The last `cache_warming_decision` handler that returns an action wins. |
-| Collection | The `work` of every `background_work` handler is returned together. |
+| Collection | `background_work` collects all handlers' `work`; `session_usage` collects their `sources`. |
 
 Notification handlers should not perform slow work on a streaming event. Transform handlers should preserve fields they do not intentionally own, and gate handlers should fail closed when their safety decision cannot be made.
 
@@ -657,6 +658,27 @@ A host uses the list to keep a run open until the session can no longer wake on 
 The handler is a question, not an action: answer from state the extension already holds, and change nothing. It can run at any time, including while the agent is streaming and during a working-session save. A handler that throws is reported as an extension error and contributes nothing; the work of the other handlers is still returned.
 
 Background tool runs started with `ctx.runInBackground()` need no handler: the session lists them itself.
+
+#### session_usage
+
+Report model usage your extension owns for this session **outside its journal**. Never include usage already recorded by `pi.appendUsage()`, a tool result, or another contributor. Pi asks on demand, including during a working-session save. Read existing state without changing it or waiting for active work to finish.
+
+```typescript
+pi.on("session_usage", async (_event, ctx) => {
+  const { rows, runs, activeRuns, unreadable } = await readChildUsage(ctx.sessionManager.getSessionId());
+  if (!runs && !unreadable) return;
+  return {
+    sources: [{
+      id: "subagents", label: "Subagents", rows, runs, activeRuns,
+      partial: activeRuns > 0 || unreadable,
+    }],
+  };
+});
+```
+
+Return one `SessionUsageRow` per provider/model in a source: `{ provider, model, usage }`, with Pi `Usage` totals and finite, non-negative numbers. Use empty strings for unattributed work. Pi sums the rows. Each source has a stable `id` and a display `label`. Optional `runs` and `activeRuns` are counts; `note` replaces the count text. Set `partial` when more usage may arrive or records are missing.
+
+Return nothing or `{ sources: [] }` when there is no contribution. A thrown error or invalid result excludes that handler's contribution, reports an extension error, and marks the [usage report](sdk.md#session-usage) incomplete. Other handlers still contribute.
 
 ### Agent Events
 

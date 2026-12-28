@@ -4,13 +4,23 @@
 // naming none, so the pane shows the next one, not "gone". What the parts offer follows the person's access to each
 // machine as the session's machine list says it (`accessTo`): Use opens, types and kills; Read only watches.
 
-import type { Context, SessionId } from "@earendil-works/pi-roam/v1";
+import { type Context, isChordError, PluginError, type SessionId } from "@earendil-works/pi-roam/v1";
 import type { MachineAccess, MachineId } from "@earendil-works/pi-roam/v1/environments";
-import type { Action, PlainAccess, Result, ViewRoute } from "@earendil-works/pi-roam/v1/web";
+import { type Action, messageOf, type PlainAccess, type Result, type ViewRoute } from "@earendil-works/pi-roam/v1/web";
 import { type RefObject, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { TerminalId } from "./contract.ts";
 import type { MachineRows } from "./location-words.ts";
-import type { TerminalPlace, TerminalRow, Terminals, TmuxTarget } from "./own.ts";
+import { messages } from "./messages.ts";
+import {
+	type TerminalPlace,
+	type TerminalRow,
+	type Terminals,
+	TMUX_ATTACH_CHANGED,
+	TMUX_ATTACH_FAILED,
+	TMUX_ATTACH_GONE,
+	TMUX_MISSING,
+	type TmuxTarget,
+} from "./own.ts";
 import { cellsFor } from "./screen.ts";
 import type { SessionWhere } from "./session-location.ts";
 import { schemeOf } from "./terminal-theme.ts";
@@ -34,7 +44,10 @@ export type PaneControls = {
 	readonly show: (terminal: TerminalId) => void;
 	/** Kills `row`'s terminal (removes it once ended); answers busy first while a job runs in it. */
 	readonly kill: (row: TerminalRow) => void;
-	/** Opens a new terminal where ended `row` ran, in its place. */
+	/**
+	 * Opens a new terminal in ended `row`'s place: a tmux row reattaches to its saved session, falling back to a fresh
+	 * shell where `row` ran when that session is gone or can't be verified.
+	 */
 	readonly again: (row: TerminalRow) => void;
 };
 
@@ -137,7 +150,28 @@ export function usePaneControls(setup: PaneSetup): {
 			again: async (row) => {
 				const from = visit.current;
 				const again = await run(async (ctx) => {
-					const terminal = await openNew(row.location, ctx);
+					let terminal: TerminalId;
+					if (row.tmux !== undefined) {
+						try {
+							terminal = await openNewTmux(
+								{ machine: row.location.machine, folder: row.location.folder },
+								{ kind: "attach", id: row.tmux.id, name: row.tmux.name },
+								ctx,
+							);
+						} catch (error) {
+							if (!tmuxRefused(error)) throw error;
+							// The tmux session ended or isn't available: a fresh shell here is the fallback.
+							try {
+								terminal = await openNew(row.location, ctx);
+							} catch (folderError) {
+								if (!folderUnplaced(folderError)) throw folderError;
+								// The saved folder is gone or unusable: a fresh shell at the machine's home still opens.
+								terminal = await openNew({ machine: row.location.machine }, ctx);
+							}
+						}
+					} else {
+						terminal = await openNew(row.location, ctx);
+					}
 					// The ended one gives way to the new one in place: the person moved past its screen.
 					await terminals.close({ terminal: row.terminal }, ctx);
 					return terminal;
@@ -182,4 +216,27 @@ export function usableMachines(controls: PaneControls): MachineRows {
 	const at = own === undefined ? -1 : rows.findIndex((row) => row.machine === own);
 	const first = at > 0 ? rows[at] : undefined;
 	return first === undefined ? rows : [first, ...rows.slice(0, at), ...rows.slice(at + 1)];
+}
+
+/** The tmux attach refusals that fall back to a fresh shell (tmux absent, session gone or changed, unverifiable). */
+const TMUX_ATTACH_REFUSALS: ReadonlySet<string> = new Set([
+	TMUX_MISSING,
+	TMUX_ATTACH_GONE,
+	TMUX_ATTACH_CHANGED,
+	TMUX_ATTACH_FAILED,
+]);
+
+/** Whether `error` is a tmux attach refusal that a fresh shell can replace; other open failures keep the ended row. */
+function tmuxRefused(error: unknown): boolean {
+	return error instanceof PluginError && TMUX_ATTACH_REFUSALS.has(error.code);
+}
+
+/** The terminal server's refusals for a folder that is missing, not a folder, or unreadable. */
+const FOLDER_REFUSALS: ReadonlySet<string> = new Set(["folderMissing", "notAFolder", "folderUnreadable"]);
+
+/** Whether `error` is the terminal server refusing the saved folder as missing, not a folder, or unreadable. */
+function folderUnplaced(error: unknown): boolean {
+	if (!isChordError(error, "invalid") || error.reason !== "args") return false;
+	const message = messageOf(error);
+	return message !== undefined && message.namespace === messages.namespace && FOLDER_REFUSALS.has(message.key);
 }

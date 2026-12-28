@@ -501,7 +501,7 @@ it("keeps abandoned branch usage in /session while reporting cache overlap only 
 		if (typeof showSession !== "function") {
 			throw new Error("expected handleSessionCommand method");
 		}
-		Reflect.apply(showSession, context, []);
+		await Reflect.apply(showSession, context, []);
 		const output = stripAnsi(context.chatContainer.render(220).join("\n"));
 		// Real accounting retains all four recorded responses: 265k tokens and $0.99375.
 		expect(h.session.getSessionStats().tokens.cacheWrite).toBe(265_000);

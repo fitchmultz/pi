@@ -3,8 +3,8 @@
 // switches and their recovery on activation, sanitized failures and the serialized credential bound.
 
 import assert from "node:assert/strict";
-import { chmod, rename } from "node:fs/promises";
-import { dirname } from "node:path";
+import { chmod, mkdir, readFile, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import {
@@ -28,9 +28,11 @@ import { InMemoryTelemetryContext } from "@earendil-works/pi-telemetry";
 import { RecordWrites, THINGS_STORE } from "../../../test/things/faults.ts";
 import { eventually } from "../../../test/until.ts";
 import { fileVaultKeyPath, gateKeyRead } from "../../../test/vault-key.ts";
-import { DEFAULT_PROMPT_CACHE, type ProviderId } from "../contract.ts";
+import { builtInKindOf, DEFAULT_PROMPT_CACHE, type ProviderId } from "../contract.ts";
 import { serveBuiltInKind } from "../model-provider.ts";
-import { ModelProviderStore } from "../own.server.ts";
+import { ModelProviderStore, ProviderSetup, ProviderVariables } from "../own.server.ts";
+import { resolveValue } from "../provider-request.ts";
+import { authorizeShared } from "../shared-credential.ts";
 import { own } from "./own-ids.ts";
 import {
 	holdProviderSignIn,
@@ -150,7 +152,10 @@ function holdSignIn(provider: ProviderId, credential: Credential) {
 }
 
 /** The refusal of a model provider that needs a sign-in again. */
-const signInAgain = (error: { readonly code?: unknown }) => error.code === "pi.providers.sign-in-again";
+const signInAgain = (error: Error & { readonly code?: unknown }) =>
+	error.code === "pi.providers.sign-in-again" &&
+	error.message.includes(test.provider.name) &&
+	!error.message.includes(thing);
 
 /** The row's status and model ids now. */
 const rowOf = async (thing: ProviderId) => (await store.rows.one.page({ provider: thing }, 1, context)).items[0];
@@ -179,6 +184,115 @@ function credentialCounts(provider: ProviderId) {
 }
 
 const ONE_CREDENTIAL = { committed: 1, pending: 0, encrypted: 1 } as const;
+
+describe("the coding agent's auth.json", () => {
+	const previous = process.env.PI_CODING_AGENT_DIR;
+	let path: string;
+	beforeEach(async () => {
+		const directory = join(dirname(s.w.path), "agent");
+		await mkdir(directory, { mode: 0o700 });
+		process.env.PI_CODING_AGENT_DIR = directory;
+		path = join(directory, "auth.json");
+	});
+	afterEach(() => {
+		if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = previous;
+	});
+	const key = async (signal = new AbortController().signal) => {
+		const result = await authorizeShared(dirname(s.w.path), test.provider, signal, async (value, env) =>
+			resolveValue(value, await s.host.get(ProviderVariables, {}, context), signal, context, env),
+		);
+		assert.equal(result.kind, "auth");
+		return result.auth.auth.apiKey;
+	};
+	const save = (credential: Credential) =>
+		writeFile(path, JSON.stringify({ [TEST_OAUTH]: credential, another: WINNING_KEY }));
+
+	it("reads the current directory and resolves literals, scoped variables and commands only at request time", async () => {
+		await assert.rejects(key(), signInAgain);
+		await assert.rejects(stat(path), { code: "ENOENT" });
+		for (const value of ["shared", "$TOKEN", "!printf shared"]) {
+			await save({ type: "api_key", key: value, env: { TOKEN: "shared" } });
+			assert.equal(await key(), "shared");
+		}
+		process.env.PI_CODING_AGENT_DIR = join(dirname(path), "empty");
+		await assert.rejects(key(), signInAgain);
+	});
+
+	it("refreshes once across concurrent requests, under the real file's lock, leaving other logins intact", async () => {
+		const real = `${path}.real`;
+		await save(EXPIRED);
+		await rename(path, real);
+		await symlink(real, path);
+		const pause = { started: Promise.withResolvers<string>(), release: Promise.withResolvers<void>() };
+		test.state.pause = pause;
+		const requests = Promise.all([key(), key()]);
+		try {
+			await Promise.race([pause.started.promise, requests]);
+			assert.ok((await stat(`${real}.lock`)).isDirectory());
+		} finally {
+			pause.release.resolve();
+		}
+		assert.deepEqual(await requests, ["access-1", "access-1"]);
+		assert.equal(await key(), "access-1");
+		assert.equal(test.state.refreshes, 1);
+		const saved = JSON.parse(await readFile(real, "utf8"));
+		assert.equal(saved[TEST_OAUTH].refresh, "faux-refresh-1");
+		assert.deepEqual(saved.another, WINNING_KEY);
+		assert.equal((await stat(real)).mode & 0o777, 0o600);
+	});
+
+	it("persists a shared rotation after the requesting turn is canceled", async () => {
+		await save(EXPIRED);
+		const pause = { started: Promise.withResolvers<string>(), release: Promise.withResolvers<void>() };
+		test.state.pause = pause;
+		const caller = new AbortController();
+		const canceled = assert.rejects(key(caller.signal));
+		try {
+			assert.equal(await pause.started.promise, EXPIRED.refresh);
+			caller.abort(new Error("the turn was canceled"));
+			await canceled;
+			assert.ok((await stat(`${path}.lock`)).isDirectory());
+		} finally {
+			pause.release.resolve();
+		}
+		await eventually(
+			async () => JSON.parse(await readFile(path, "utf8")),
+			(data) => data[TEST_OAUTH].refresh === "faux-refresh-1",
+		);
+		assert.deepEqual(JSON.parse(await readFile(path, "utf8")).another, WINNING_KEY);
+		assert.equal(await key(), "access-1");
+		assert.equal(test.state.refreshes, 1);
+	});
+
+	it("never switches a separate Roam account to the coding-agent login, even after a refusal", async () => {
+		await save({ ...EXPIRED, access: "shared", expires: Date.now() + 3_600_000 });
+		await store.create(await holdSignIn(thing, EXPIRED), context);
+		const token = tokenOf(thing);
+		test.state.fail = true;
+		await assert.rejects(store.authorize({ provider: thing }, context), signInAgain);
+		await assert.rejects(store.authorize({ provider: thing }, context), signInAgain);
+		assert.equal(test.state.refreshes, 1);
+		assert.equal(tokenOf(thing), token);
+		assert.deepEqual(await stored(thing, (value) => JSON.parse(new TextDecoder().decode(value))), EXPIRED);
+		await store.replace(await holdSignIn(thing, WINNING_KEY), context);
+		assert.equal((await store.authorize({ provider: thing }, context)).auth.apiKey, WINNER);
+		assert.equal(await key(), "shared");
+	});
+
+	it("does not share auth.json with a user-added provider of the same kind and title", async () => {
+		await writeFile(path, JSON.stringify({ anthropic: { type: "api_key", key: "shared-anthropic" } }), {
+			mode: 0o600,
+		});
+		const ann = await s.person("Ann");
+		const separate = await s.make(ann, s.pi, builtInKindOf("anthropic")!, "Anthropic");
+		const setup = await s.host.get(ProviderSetup, { provider: separate }, context);
+		assert.notEqual(setup.setup.value.kind, "file");
+		assert.equal((await store.authorize({ provider: separate }, context)).auth.apiKey, "sk-test");
+		await rm(path, { force: true });
+		assert.equal((await store.authorize({ provider: separate }, context)).auth.apiKey, "sk-test");
+	});
+});
 
 /** Damages a synthetic credential's authentication tag without reading its contents. */
 function corruptCredential(provider: ProviderId, token: string): void {

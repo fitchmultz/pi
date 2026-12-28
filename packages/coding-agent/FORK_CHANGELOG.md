@@ -78,6 +78,7 @@
 - Added `pi.registerMarkdownRenderDecorator()` to style assistant replies during the cached Markdown render, without reparsing terminal styling. See [Markdown render decorators](docs/extensions.md#piregistermarkdownrenderdecoratorcreatedecorator).
 - `models.json` `compat.supportsTemperature` accepts `"effort-none"`, which sends `temperature` only when the request's reasoning effort is `none` on `openai-completions`, `openai-responses`, and `azure-openai-responses`, and means `false` on other APIs. See [models-configuration.md](docs/models-configuration.md)
 - Added `imageModelOverrides` and `classifierModelOverrides` to `models.json` providers ([#11223](https://github.com/earendil-works/pi/issues/11223)). Fitch Pi still accepts `classifierOverrides` for classifier headers. If both maps set the same header, `classifierModelOverrides` wins.
+- `/session` and live HTML exports show main and external costs separately, including subagents reported through [`session_usage`](docs/extensions.md#session_usage). [SDK](docs/sdk.md#session-usage) and [RPC](docs/rpc-commands.md#get_session_usage) callers can request the same breakdown and see when it is incomplete. Roam's cost popover now includes children outside the agent registry.
 
 ### Changed
 
@@ -148,7 +149,9 @@
 ### Fixed
 
 - Fixed Pi Roam provider configuration and remote catalog parity with Fitch Pi: provider-level `inputLimits` now validate, persist, and compose across built-in and custom models with model and override precedence; kept `models.json` entries honor configured display `name` values while retaining their file keys; and remote `pi.dev` catalog overlays in both coding-agent and Pi Roam share one normalization pipeline that preserves provider routing, native media inputs, shipped `maxRequestBytes`, and omitted persistent-mode and temperature compat defaults without overriding explicit values.
-
+- Foreground `bash` and `powershell` commands now contain their owned process groups on exit, timeout, cancellation, or Pi owner loss, so surviving shell descendants and nested fork storms stop with the command.
+- Roam browser tests now stop an auto-detected disposable Chromium and its helper processes when the test process dies, including on `SIGKILL`.
+- The test wrapper (`test.sh`) now contains test command process groups and removes its verified temporary home and tmux directories when the run ends, is interrupted, or a guarded non-interactive POSIX owner is killed.
 - Compaction declines an indivisible signed tail that exceeds the replay ceiling instead of retaining the oversized group.
 
 - Preserved `durationSec` on validated video attachments and `pageCount` and `resolution` on validated document attachments.
@@ -359,6 +362,8 @@
 - Appending to a deleted session journal restores the header and history. Codemode reads only new store entries on the same branch, and streaming text no longer invalidates the footer on every token.
 - Attachment reads identify tracks after long media headers and distinguish audio from video in mixed containers. Oversized requests omit avoidable attachment bytes even when text alone exceeds the limit.
 - Gemini 4 Neon now stops at Japanese as well as English user headers instead of inventing follow-up messages and tool calls.
+- Fullscreen tool cards now toggle on a single click anywhere on the card background, including the padding. Pointer movement within one terminal cell no longer cancels clicks.
+- Polling a Google background request now returns only the current response, without replaying earlier text or tool calls.
 
 ### Removed
 

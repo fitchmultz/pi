@@ -72,6 +72,7 @@ export class SecretOAuthStore implements McpOAuthServerStore {
 	readonly #thing: ThingId;
 	readonly #token: string;
 	readonly #context: Context;
+	readonly #collectors = new Set<Set<string>>();
 	#state: Promise<McpOAuthState> | undefined;
 	#turn: Promise<unknown> = Promise.resolve();
 
@@ -80,6 +81,23 @@ export class SecretOAuthStore implements McpOAuthServerStore {
 		this.#thing = thing;
 		this.#token = token;
 		this.#context = context;
+	}
+
+	/** Collect credentials for one connection or file-auth call, including both sides of a shared refresh. */
+	collect(values: Set<string>): () => void {
+		this.#collectors.add(values);
+		return () => this.#collectors.delete(values);
+	}
+
+	#record({ tokens, clientInformation }: McpOAuthState): void {
+		for (const value of [
+			tokens?.access_token,
+			tokens?.refresh_token,
+			tokens?.id_token,
+			clientInformation?.client_secret,
+		]) {
+			if (value) for (const values of this.#collectors) values.add(value);
+		}
 	}
 
 	/** The state, a copy (pi-mcp may change what it loads). */
@@ -98,11 +116,14 @@ export class SecretOAuthStore implements McpOAuthServerStore {
 				if (this.#state === reading) this.#state = undefined;
 			});
 		}
-		return structuredClone(await this.#state);
+		const state = await this.#state;
+		this.#record(state);
+		return structuredClone(state);
 	}
 
 	/** Replaces the secret with `state`, then keeps it. */
 	async save(state: McpOAuthState): Promise<void> {
+		this.#record(state);
 		const value = encodeCredential(state);
 		try {
 			await this.#secrets.replace({ thing: this.#thing, token: this.#token, value }, this.#context);

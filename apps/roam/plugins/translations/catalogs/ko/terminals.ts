@@ -60,6 +60,7 @@ export const catalog = {
 		exited: (code: number) => `코드 ${code}(으)로 종료됨`,
 		exitedUnknown: "종료됨",
 		startAgain: "여기서 다시 시작",
+		reattach: "다시 연결",
 		fit: "창에 맞추기",
 		fitTitle: "터미널 크기를 이 창에 맞춤",
 		running: "실행 중",

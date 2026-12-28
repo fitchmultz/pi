@@ -11,7 +11,7 @@
 // for the administrator's.
 
 import assert from "node:assert/strict";
-import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
@@ -30,6 +30,7 @@ import { keyedThingId, ServerRuntime, Things, thingIdFor } from "@earendil-works
 import { owner, type TestServer, testServer, within } from "@earendil-works/pi-roam/v1/testing";
 import { signInBuiltIns } from "../../../test/support.ts";
 import {
+	builtInKindOf,
 	builtInModelProviders,
 	COMPATIBLE_TYPE,
 	CompatibleKind,
@@ -39,7 +40,13 @@ import {
 	type ProviderId,
 	type ProviderTypeId,
 } from "../contract.ts";
-import { type EffectiveSetup, ModelProviderAccount, ModelProviderStore, ProviderSetup } from "../own.server.ts";
+import {
+	type EffectiveSetup,
+	ModelProviderAccount,
+	ModelProviderStore,
+	ProviderCatalog,
+	ProviderSetup,
+} from "../own.server.ts";
 import { holdProviderSignIn } from "./server-world.ts";
 
 const Anthropic = builtInModelProviders().find(({ name }) => name === "pi.providers.anthropic")!;
@@ -49,14 +56,21 @@ const ANTHROPIC_TYPE = "anthropic" as ProviderTypeId;
 let t: TestServer;
 let pi: WorkspaceId;
 let ann: PiRoamPrincipal;
+const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
 
 before(async () => {
+	process.env.PI_CODING_AGENT_DIR = "~/test-agent";
 	t = await testServer({ leaveOut: signInBuiltIns() }, context);
+	await mkdir(join(t.home, "test-agent"), { mode: 0o700 });
 	pi = await (await t.host.get(Things, {}, context)).pi({}, context);
 	ann = await owner(t, context);
 });
 
-after(() => t?.close(context));
+after(async () => {
+	if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+	else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+	await t?.close(context);
+});
 
 /** The base's config reader on the test server. */
 const reader = async () => (await t.host.registry(ServerRuntime, context)).value.config;
@@ -106,6 +120,473 @@ async function keeperEntries() {
 	const reports = await (await reader()).reports(context);
 	return reports.find(({ name }) => name === "models.json");
 }
+
+describe("the coding agent's login on a kept provider", () => {
+	const login = { type: "oauth", access: "test-access", refresh: "test-refresh", expires: Date.now() + 3_600_000 };
+	const path = () => join(t.home, "test-agent", "auth.json");
+	const save = async (entries: object) => {
+		await writeFile(`${path()}.tmp`, JSON.stringify(entries), { mode: 0o600 });
+		await rename(`${path()}.tmp`, path());
+	};
+
+	it("shows the source and signs a request with the shared OpenAI Codex subscription", async () => {
+		const id = "openai-codex";
+		const kind = builtInKindOf(id)!;
+		const provider = thingIdFor(pi, kind, id) as ProviderId;
+		await save({ [id]: login });
+		await writeModels(JSON.stringify({ providers: { [id]: { headers: { "x-test": "1" } } } }));
+		await setupOf(provider, (now) => now.kind === "file");
+		const client = await t.client(ann, context);
+		const ref = await client.get(kind.contract, { workspace: pi, thing: provider }, context);
+		const info = await until(
+			ref.info,
+			(value) => value.status === "signedIn",
+			within("shared subscription", context),
+		);
+		assert.equal(info.method, "oauth");
+		assert.deepEqual(await until(ref.source, () => true, context), { kind: "shared" });
+		const account = await t.host.get(ModelProviderAccount, { provider, providerType: id as ProviderTypeId }, context);
+		const watch = await ref.models.watch(context);
+		try {
+			const { model } = watch.value.rows[0]!;
+			const bound = await account.bound({ model }, context);
+			assert.equal(await keyOf(provider, model, bound!), login.access);
+			await rm(path());
+			await until(ref.info, (value) => value.status === "signInAgain", within("signed out", context));
+			await assert.rejects(keyOf(provider, model, bound!), {
+				code: "pi.providers.sign-in-again",
+				message: "providers: OpenAI Codex needs sign-in",
+			});
+		} finally {
+			await watch.stop();
+		}
+	});
+
+	it("changes the held picker rows and next request together when only the Copilot login changes", async () => {
+		const id = "github-copilot";
+		const kind = builtInKindOf(id)!;
+		const provider = thingIdFor(pi, kind, id) as ProviderId;
+		await save({ [id]: login });
+		await writeModels(JSON.stringify({ providers: { [id]: { headers: { "x-test": "1" } } } }));
+		await setupOf(provider, (now) => now.kind === "file");
+		const client = await t.client(ann, context);
+		const ref = await client.get(kind.contract, { workspace: pi, thing: provider }, context);
+		await until(ref.info, (value) => value.status === "signedIn", within("Copilot login", context));
+		const account = await t.host.get(ModelProviderAccount, { provider, providerType: id as ProviderTypeId }, context);
+		const watch = await ref.models.watch(context);
+		try {
+			const first = watch.value.rows[0]!.model;
+			const second = watch.value.rows[1]!.model;
+			const before = await account.bound({ model: first }, context);
+			for (const model of [first, second]) {
+				await save({
+					[id]: { ...login, access: `for-${model}`, availableModelIds: [model], availableClassifierModelIds: [] },
+				});
+				await until(
+					ref.models,
+					({ rows }) => rows.length === 1 && rows[0]?.model === model,
+					within("the new account's model", context),
+				);
+				assert.deepEqual(account.typed.value, []);
+				assert.equal(await keyOf(provider, model, (await account.bound({ model }, context))!), `for-${model}`);
+			}
+			await assert.rejects(keyOf(provider, first, before!), { code: "pi.providers.not-offered" });
+		} finally {
+			await watch.stop();
+			await rm(path());
+		}
+	});
+
+	it("reports an unsupported saved login as blocking a usable models.json key, and requests fail the same way", async () => {
+		const id = "amazon-bedrock";
+		const kind = builtInKindOf(id)!;
+		const provider = thingIdFor(pi, kind, id) as ProviderId;
+		await writeModels(JSON.stringify({ providers: { [id]: { apiKey: "bedrock-file-key" } } }));
+		await setupOf(provider, (now) => now.kind === "file");
+		const client = await t.client(ann, context);
+		try {
+			const ref = await client.get(kind.contract, { workspace: pi, thing: provider }, context);
+			const catalog = await t.host.get(ProviderCatalog, { providerType: id as ProviderTypeId }, context);
+			// A supported login proves the shared state updates before the unsupported one replaces it.
+			await save({ [id]: { type: "api_key", key: "bedrock-shared-key" } });
+			const supported = await until(
+				catalog.shared,
+				(now) => now !== null && now.method === "api_key" && !now.failed,
+				within("the supported shared login", context),
+			);
+			assert.ok(supported !== null);
+			await until(ref.source, (now) => now.kind === "shared", within("the supported shared source", context));
+			await until(
+				ref.info,
+				(now) => now.status === "signedIn" && now.method === "api_key",
+				within("the supported shared status", context),
+			);
+			await save({ [id]: login });
+			const blocked = await until(
+				catalog.shared,
+				(now) => now === null || now.digest !== supported.digest,
+				within("the unsupported shared login", context),
+			);
+			assert.ok(blocked !== null, "the unsupported login replaced the supported one");
+			assert.equal(blocked.method, "oauth");
+			assert.equal(blocked.failed, true);
+			assert.equal(blocked.models, undefined, "the unsupported login did not filter models");
+			await until(
+				ref.info,
+				(now) => now.status !== "signedIn" || ref.source.value.kind !== "shared",
+				within("the unsupported login's Settings state", context),
+			);
+			assert.deepEqual(ref.source.value, { kind: "shared" });
+			assert.equal(ref.info.value.status, "signInAgain");
+			assert.equal(ref.info.value.method, "oauth");
+			const { rows } = await until(
+				ref.models,
+				(now) => now.rows.length > 0,
+				within("the provider's models", context),
+			);
+			const model = rows[0]!.model;
+			const account = await t.host.get(
+				ModelProviderAccount,
+				{ provider, providerType: id as ProviderTypeId },
+				context,
+			);
+			const bound = await account.bound({ model }, context);
+			assert.ok(bound !== null);
+			await assert.rejects(keyOf(provider, model, bound), { code: "pi.providers.sign-in-again" });
+			// Without the saved login, the same file key signs in and signs the request.
+			await rm(path());
+			const fileSource = await until(
+				ref.source,
+				(now) => now.kind === "config-value",
+				within("the file key's source", context),
+			);
+			assert.deepEqual(fileSource, { kind: "config-value", where: "file", variables: [], command: false });
+			const after = await until(ref.info, (now) => now.status === "signedIn", within("the file key", context));
+			assert.equal(after.method, "api_key");
+			const boundAfter = await account.bound({ model }, context);
+			assert.ok(boundAfter !== null);
+			assert.equal(await keyOf(provider, model, boundAfter), "bedrock-file-key");
+		} finally {
+			await rm(path(), { force: true });
+			await writeModels(undefined);
+		}
+	});
+
+	it("resolves variables named only in auth.json from the login, process, then login shell", async () => {
+		const provider = thingIdFor(pi, Anthropic, "anthropic") as ProviderId;
+		await writeModels(JSON.stringify({ providers: { anthropic: { headers: { "x-test": "1" } } } }));
+		await setupOf(provider, (now) => now.kind === "file");
+		const store = await t.host.get(ModelProviderStore, {}, context);
+		const request = async () =>
+			(await store.catalogAuth({ provider }, within("shared variable", context))).auth.auth.apiKey;
+		const name = "PI_ROAM_TEST_AGENT_ONLY";
+		const previous = process.env[name];
+		try {
+			process.env[name] = "process";
+			await save({ anthropic: { type: "api_key", key: `$${name}`, env: { [name]: "scoped" } } });
+			assert.equal(await request(), "scoped");
+			await save({ anthropic: { type: "api_key", key: `$${name}` } });
+			assert.equal(await request(), "process");
+			delete process.env[name];
+			await save({ anthropic: { type: "api_key", key: "$PI_ROAM_TEST_UNSET_AGENT_ONLY" } });
+			await assert.rejects(request(), { code: "pi.providers.key-missing" });
+		} finally {
+			if (previous === undefined) delete process.env[name];
+			else process.env[name] = previous;
+			await rm(path(), { force: true });
+		}
+	});
+
+	it("uses a shared login's scoped env for a configured header, but not on another route", async () => {
+		const provider = thingIdFor(pi, Anthropic, "anthropic") as ProviderId;
+		const name = "PI_ROAM_TEST_HEADER_ONLY";
+		const previous = process.env[name];
+		delete process.env[name];
+		try {
+			await save({
+				anthropic: { type: "api_key", key: "shared-key", env: { [name]: "header-value", HOME: "/scoped-home" } },
+			});
+			const configure = async (entry: object) => {
+				await writeModels(JSON.stringify({ providers: { anthropic: entry } }));
+				return setupOf(provider, (now) => now.kind === "file");
+			};
+			await configure({ headers: { "x-scoped": `$${name}`, "x-home": "$HOME" } });
+			const store = await t.host.get(ModelProviderStore, {}, context);
+			const resolved = (await store.catalogAuth({ provider }, context)).auth.auth;
+			assert.deepEqual(resolved.headers, { "x-scoped": "header-value", "x-home": "/scoped-home" });
+			await configure({
+				baseUrl: "https://proxy.example",
+				apiKey: "file-key",
+				headers: { "x-scoped": `$${name}` },
+			});
+			await assert.rejects(store.catalogAuth({ provider }, context), { code: "pi.providers.key-missing" });
+		} finally {
+			if (previous === undefined) delete process.env[name];
+			else process.env[name] = previous;
+			await rm(path(), { force: true });
+		}
+	});
+
+	it("reports Vertex ADC and Bedrock credential-chain shared logins from real resolution", async () => {
+		const store = await t.host.get(ModelProviderStore, {}, context);
+		const client = await t.client(ann, context);
+		const ambient = [
+			"GOOGLE_CLOUD_API_KEY",
+			"GOOGLE_APPLICATION_CREDENTIALS",
+			"GOOGLE_CLOUD_PROJECT",
+			"GOOGLE_CLOUD_LOCATION",
+			"GCLOUD_PROJECT",
+			"AWS_BEARER_TOKEN_BEDROCK",
+			"AWS_PROFILE",
+			"AWS_ACCESS_KEY_ID",
+			"AWS_SECRET_ACCESS_KEY",
+			"AWS_SESSION_TOKEN",
+			"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+			"AWS_CONTAINER_CREDENTIALS_FULL_URI",
+			"AWS_WEB_IDENTITY_TOKEN_FILE",
+		] as const;
+		const previousEnv = new Map(ambient.map((name) => [name, process.env[name]]));
+		for (const name of ambient) delete process.env[name];
+		const vertexId = "google-vertex";
+		const vertexKind = builtInKindOf(vertexId)!;
+		const vertex = thingIdFor(pi, vertexKind, vertexId) as ProviderId;
+		const adc = join(t.home, "adc.json");
+		try {
+			await writeFile(adc, "{}");
+			await writeModels(JSON.stringify({ providers: { [vertexId]: { headers: { "x-test": "1" } } } }));
+			await setupOf(vertex, (now) => now.kind === "file");
+			await save({
+				[vertexId]: {
+					type: "api_key",
+					env: { GOOGLE_APPLICATION_CREDENTIALS: adc, GOOGLE_CLOUD_PROJECT: "p", GOOGLE_CLOUD_LOCATION: "us" },
+				},
+			});
+			const vertexRef = await client.get(vertexKind.contract, { workspace: pi, thing: vertex }, context);
+			await until(vertexRef.info, (info) => info.status === "signedIn", within("Vertex login", context));
+			assert.equal((await store.catalogAuth({ provider: vertex }, context)).auth.source, "stored credential");
+			// The ADC file changes without auth.json changing: its status follows the file.
+			await rm(adc, { force: true });
+			await until(vertexRef.info, (info) => info.status === "signInAgain", within("Vertex missing ADC", context));
+			await writeFile(adc, "{}");
+			await until(vertexRef.info, (info) => info.status === "signedIn", within("Vertex ADC restored", context));
+			await rm(path(), { force: true });
+
+			const bedrockId = "amazon-bedrock";
+			const bedrockKind = builtInKindOf(bedrockId)!;
+			const bedrock = thingIdFor(pi, bedrockKind, bedrockId) as ProviderId;
+			await writeModels(JSON.stringify({ providers: { [bedrockId]: { headers: { "x-test": "1" } } } }));
+			await setupOf(bedrock, (now) => now.kind === "file");
+			await save({ [bedrockId]: { type: "api_key" } });
+			const bedrockRef = await client.get(bedrockKind.contract, { workspace: pi, thing: bedrock }, context);
+			await until(
+				bedrockRef.info,
+				(info) => info.status === "signInAgain",
+				within("Bedrock missing credentials", context),
+			);
+			process.env.AWS_BEARER_TOKEN_BEDROCK = "bedrock-token";
+			assert.equal(
+				(await store.catalogAuth({ provider: bedrock }, context)).auth.source,
+				"AWS_BEARER_TOKEN_BEDROCK",
+			);
+			await until(bedrockRef.info, (info) => info.status === "signedIn", within("Bedrock credentials", context));
+		} finally {
+			for (const [name, value] of previousEnv) {
+				if (value === undefined) delete process.env[name];
+				else process.env[name] = value;
+			}
+			await rm(path(), { force: true });
+			await rm(adc, { force: true });
+		}
+	});
+
+	it("shares a native API explicitly named at the default address, but not another API or reroute", async () => {
+		const provider = thingIdFor(pi, Anthropic, "anthropic") as ProviderId;
+		await save({ anthropic: { type: "api_key", key: "native-key" } });
+		const store = await t.host.get(ModelProviderStore, {}, context);
+		const configure = async (entry: object) => {
+			await writeModels(JSON.stringify({ providers: { anthropic: entry } }));
+			return setupOf(provider, (now) => now.kind === "file");
+		};
+		await configure({ api: "anthropic-messages", baseUrl: "https://api.anthropic.com" });
+		assert.equal((await store.catalogAuth({ provider }, context)).auth.auth.apiKey, "native-key");
+		await configure({ api: "openai-completions", baseUrl: "https://api.anthropic.com" });
+		await assert.rejects(store.catalogAuth({ provider }, context), { code: "pi.providers.sign-in-again" });
+		await configure({ api: "anthropic-messages", baseUrl: "https://proxy.example" });
+		await assert.rejects(store.catalogAuth({ provider }, context), { code: "pi.providers.sign-in-again" });
+		await configure({
+			models: [{ id: "native-model", api: "anthropic-messages", baseUrl: "https://api.anthropic.com" }],
+		});
+		assert.equal((await store.catalogAuth({ provider }, context)).auth.auth.apiKey, "native-key");
+		await rm(path(), { force: true });
+	});
+
+	it("shares the Google AI Ultra login through model overrides and its native API at the default address", async () => {
+		const id = "google-ai-ultra";
+		const kind = builtInKindOf(id)!;
+		const provider = thingIdFor(pi, kind, id) as ProviderId;
+		await save({ [id]: login });
+		await writeModels(
+			JSON.stringify({
+				providers: {
+					[id]: { api: "google-interactions", modelOverrides: { "gemini-helium": { contextWindow: 500000 } } },
+				},
+			}),
+		);
+		await setupOf(provider, (now) => now.kind === "file");
+		const client = await t.client(ann, context);
+		const ref = await client.get(kind.contract, { workspace: pi, thing: provider }, context);
+		await until(ref.info, (value) => value.status === "signedIn", within("Google AI Ultra login", context));
+		assert.deepEqual(await until(ref.source, (value) => value.kind === "shared", context), { kind: "shared" });
+		const store = await t.host.get(ModelProviderStore, {}, context);
+		assert.deepEqual((await store.catalogAuth({ provider }, context)).auth.auth, {
+			headers: { Authorization: `Bearer ${login.access}` },
+		});
+		await rm(path(), { force: true });
+	});
+
+	it("rejects the old account when a shared command changes accounts or signs out during a request", async () => {
+		const provider = thingIdFor(pi, Anthropic, "anthropic") as ProviderId;
+		await writeModels(JSON.stringify({ providers: { anthropic: { headers: { "x-test": "1" } } } }));
+		await setupOf(provider, (now) => now.kind === "file");
+		const store = await t.host.get(ModelProviderStore, {}, context);
+		const request = async () => (await store.catalogAuth({ provider }, context)).auth.auth.apiKey;
+		const switchTo = async (entries: object) => {
+			await writeFile(`${path()}.next`, JSON.stringify(entries));
+			await save({ anthropic: { type: "api_key", key: `!mv '${path()}.next' '${path()}' && printf previous` } });
+		};
+		await switchTo({ anthropic: { type: "api_key", key: "next" } });
+		assert.equal(await request(), "next");
+		await switchTo({});
+		await assert.rejects(request(), { code: "pi.providers.sign-in-again" });
+		await rm(path());
+	});
+
+	it("shares sign-ins both ways, only using models.json in the absence of a saved credential", async () => {
+		const provider = thingIdFor(pi, Anthropic, "anthropic") as ProviderId;
+		const another = { type: "api_key", key: "other" };
+		await save({ anthropic: { type: "api_key", key: "shared" }, another });
+		const configure = async (entry: object) => {
+			await writeModels(JSON.stringify({ providers: { anthropic: entry } }));
+			return setupOf(provider, (now) => now.kind === "file");
+		};
+		const setup = await configure({ headers: { "x-test": "1" } });
+		const account = await t.host.get(ModelProviderAccount, { provider, providerType: ANTHROPIC_TYPE }, context);
+		const key = async () => keyOf(provider, SONNET, (await account.bound({ model: SONNET }, context))!);
+		assert.equal(await key(), "shared");
+		const store = await t.host.get(ModelProviderStore, {}, context);
+		const signIn = await holdProviderSignIn(
+			t.host,
+			{
+				provider,
+				providerType: ANTHROPIC_TYPE,
+				flow: flowOf(Anthropic),
+				credential: { type: "api_key", key: "from-roam" },
+			},
+			context,
+		);
+		await store.signInAt({ signIn, revision: setup.kind === "file" ? setup.revision : NO_CONFIG }, context);
+		assert.equal(await key(), "from-roam");
+		assert.deepEqual(JSON.parse(await readFile(path(), "utf8")), {
+			anthropic: { type: "api_key", key: "from-roam" },
+			another,
+		});
+		assert.equal((await store.rows.one.page({ provider }, 1, context)).items[0]?.keyFrom, "none");
+		await configure({ apiKey: "file" });
+		assert.equal(await key(), "from-roam");
+		await save({ another });
+		assert.equal(await key(), "file");
+		await configure({ headers: { "x-test": "1" } });
+		await assert.rejects(key(), { code: "pi.providers.sign-in-again" });
+		await save({ anthropic: { type: "api_key", key: "from-agent" } });
+		assert.equal(await key(), "from-agent");
+		await configure({ baseUrl: "https://api.anthropic.com" });
+		assert.equal(await key(), "from-agent");
+		await configure({ baseUrl: "https://proxy.example" });
+		await assert.rejects(key(), {
+			code: "pi.providers.sign-in-again",
+			message: "providers: Anthropic needs sign-in",
+		});
+		await rm(path());
+	});
+
+	it("retries a temporarily failing key command without another sign-in", async () => {
+		const ready = `${path()}.ready`;
+		await save({ anthropic: { type: "api_key", key: `!test -f '${ready}' && printf new-key` } });
+		await writeModels(JSON.stringify({ providers: { anthropic: { headers: { "x-test": "1" } } } }));
+		const provider = thingIdFor(pi, Anthropic, "anthropic") as ProviderId;
+		await setupOf(provider, (now) => now.kind === "file");
+		const store = await t.host.get(ModelProviderStore, {}, context);
+		await holding(async (ref) => {
+			await until(ref.info, (v) => v.status === "signedIn", within("login", context));
+			await assert.rejects(store.catalogAuth({ provider }, context), { code: "pi.providers.key-failed" });
+			await until(ref.problem, (v) => v?.kind === "failed", within("failed key", context));
+			await writeFile(ready, "");
+			assert.equal((await store.catalogAuth({ provider }, context)).auth.auth.apiKey, "new-key");
+			await until(ref.problem, (v) => v === null, within("recovery", context));
+			await until(ref.info, (v) => v.status === "signedIn", within("replacement", context));
+		});
+		await rm(ready);
+		await rm(path());
+	});
+
+	it("clears the old key's problem on account change and logout before another request", async () => {
+		const provider = thingIdFor(pi, Anthropic, "anthropic") as ProviderId;
+		await writeModels(JSON.stringify({ providers: { anthropic: { headers: { "x-test": "1" } } } }));
+		await setupOf(provider, (now) => now.kind === "file");
+		const store = await t.host.get(ModelProviderStore, {}, context);
+		await holding(async (ref) => {
+			for (const next of [{ anthropic: { type: "api_key", key: "replacement" } }, {}]) {
+				await save({ anthropic: { type: "api_key", key: "!exit 1" } });
+				await assert.rejects(store.catalogAuth({ provider }, context), { code: "pi.providers.key-failed" });
+				await until(ref.problem, (v) => v?.kind === "failed", within("key failed", context));
+				const before = store.sharedDigests.value[ANTHROPIC_TYPE]?.digest;
+				await save(next);
+				await until(store.sharedDigests, (v) => v[ANTHROPIC_TYPE]?.digest !== before, within("new login", context));
+				assert.equal(store.problems.value[provider], undefined);
+				await until(ref.problem, (v) => v === null, within("old failure gone", context));
+			}
+		});
+		await rm(path());
+	});
+
+	it("keeps a pre-existing Vault secret untouched and never selects it after logout", async () => {
+		const provider = thingIdFor(pi, Anthropic, "anthropic") as ProviderId;
+		await writeModels(JSON.stringify({ providers: { anthropic: { headers: { "x-test": "1" } } } }));
+		await setupOf(provider, (now) => now.kind === "file");
+		const store = await t.host.get(ModelProviderStore, {}, context);
+		// Recreate the row written by a default-route sign-in before account sharing.
+		await store.remove({ provider }, context);
+		const attempt = (key: string) =>
+			holdProviderSignIn(
+				t.host,
+				{
+					provider,
+					providerType: ANTHROPIC_TYPE,
+					flow: flowOf(Anthropic),
+					credential: { type: "api_key", key },
+				},
+				context,
+			);
+		await store.create(await attempt("old-vault"), context);
+		const token = async () => (await store.tokens.one.page({ provider }, 1, context)).items[0]?.token;
+		const old = await token();
+		assert.ok(old);
+		await save({ anthropic: { type: "api_key", key: "shared" } });
+		assert.equal((await store.catalogAuth({ provider }, context)).auth.auth.apiKey, "shared");
+		await rm(path());
+		await assert.rejects(store.catalogAuth({ provider }, context), { code: "pi.providers.sign-in-again" });
+		await holding(async (ref) => {
+			await until(ref.info, (v) => v.status === "signInAgain", within("logged out", context));
+			assert.equal(ref.source.value.kind, "none");
+		});
+		await store.replace(await attempt("fresh"), context);
+		assert.equal((await store.catalogAuth({ provider }, context)).auth.auth.apiKey, "fresh");
+		assert.equal(await token(), old);
+		assert.deepEqual(JSON.parse(await readFile(path(), "utf8")), { anthropic: { type: "api_key", key: "fresh" } });
+		await rm(path());
+		await writeModels(undefined);
+	});
+});
 
 describe("an entry named as a built-in provider", () => {
 	it("is kept under its derived id: its entry composed, its key the file's", async () => {

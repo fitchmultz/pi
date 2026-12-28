@@ -114,6 +114,7 @@ export const catalog = {
 					: ms < 60_000
 						? `${Math.floor(ms / 1000)} s`
 						: `${Math.floor(ms / 60_000)} min ${String(Math.floor(ms / 1000) % 60).padStart(2, "0")} s`,
+		persistentRemaining: (time: string) => `Dauerhaft · noch ${time}`,
 		elapsed: (seconds: number) =>
 			seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${String(seconds % 60).padStart(2, "0")} s`,
 		joined: (parts: readonly string[]) => parts.join(", "),
@@ -260,6 +261,9 @@ export const catalog = {
 		didntUpload: (name: string, why: string) => `${name} wurde nicht hochgeladen. ${sentence(why)}`,
 		uploadsFailed: (sentences: readonly string[]) => sentences.join(" "),
 		retry: "Erneut versuchen",
+		unsent: "Nicht gesendet",
+		dismissUnsent: "Verwerfen",
+		editUnsent: "Bearbeiten",
 		uploadGone: (name: string) =>
 			`${name} wurde nicht hochgeladen: Das Ziel des Hochladens ist hier nicht mehr verfügbar. Hänge die Datei erneut an.`,
 		uploadStranded: (names: readonly string[]) =>
@@ -270,6 +274,8 @@ export const catalog = {
 			names.length === 1
 				? `Nicht gesendet: ${names[0]} wurde vor einem Update angehängt. Hänge die Datei erneut an, oder entferne sie.`
 				: `Nicht gesendet: ${LIST.format(names)} wurden vor einem Update angehängt. Hänge sie erneut an, oder entferne sie.`,
+		uploadLost: (name: string) =>
+			`Nicht gesendet: ${name} wurde vor einem Update angehängt. Hänge die Datei erneut an, oder entferne sie.`,
 		leftOut: (names: readonly string[], limit: string) =>
 			`${names.length === 1 ? "1 Datei wurde" : `${formatNumber(names.length)} Dateien wurden`} nicht angehängt: ${LIST.format(names.map((name) => `${name} ist größer als ${limit}`))}.`,
 		dropFiles: "Dateien zum Anhängen ablegen",

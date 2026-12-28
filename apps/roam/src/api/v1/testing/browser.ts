@@ -9,7 +9,9 @@
 // its console and a screenshot. A closed socket fails every call waiting.
 
 import { type ChildProcess, execFile, spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, afterEach, beforeEach, type TestContext } from "node:test";
@@ -23,6 +25,13 @@ import { WARNING_LINE } from "./warning-line.ts";
  * sees of a Chromium it runs, not of one in a VM: there the wrapper's exit is what says it ended.
  */
 export const CHROMIUM = chromiumPath();
+
+/**
+ * Whether Chromium is auto-detected (no `CHROMIUM_BIN`): it takes the native DevTools pipe on fds 3 and 4, whose end
+ * closes it when this host dies. A `CHROMIUM_BIN` wrapper keeps the port-only contract (it may watch its parent itself or
+ * run Chromium in a VM that does not see these descriptors).
+ */
+const AUTO_DETECTED_CHROMIUM = (process.env.CHROMIUM_BIN ?? "") === "";
 
 /** Why the browser tests are skipped, or `false` when they were asked for and have a Chromium. */
 export const BROWSER_SKIP: string | false =
@@ -765,8 +774,9 @@ class DevTools {
  * The test process's Chromium: one process for every page of the process, each page in a browser context of its own.
  * Under the test runner it lives until the file's tests end (the driver's root `after` hook below closes it); outside
  * the runner until its last page closed, so a script that closed its pages exits. A process that dies without either (a
- * SIGKILL) leaves its profile (`pi-roam-browser-*`) in the temporary directory: no hook of its own runs then, and
- * `CHROMIUM_BIN`'s watchdog stops Chromium itself.
+ * SIGKILL) leaves its profile (`pi-roam-browser-*`) in the temporary directory: no hook of its own runs then. An
+ * auto-detected Chromium ends when the owner's end of its DevTools pipe closes, including on a host SIGKILL; a
+ * `CHROMIUM_BIN` wrapper keeps its own lifetime contract.
  */
 class Chromium {
 	readonly devtools: DevTools;
@@ -776,14 +786,23 @@ class Chromium {
 	#pages = 0;
 	readonly #child: ChildProcess;
 	readonly #profile: string;
+	/** An auto-detected Chromium's DevTools pipe ends: fd 3, this process writes and Chromium exits on its EOF; fd 4, drained. */
+	readonly #pipe: { readonly to: Socket; readonly from: Socket } | undefined;
 	/** Its close, once begun: when the file's tests end, its last page closed outside the runner, or it died. */
 	#closing: Promise<void> | undefined;
 
-	private constructor(devtools: DevTools, port: string, child: ChildProcess, profile: string) {
+	private constructor(
+		devtools: DevTools,
+		port: string,
+		child: ChildProcess,
+		profile: string,
+		pipe: { readonly to: Socket; readonly from: Socket } | undefined,
+	) {
 		this.devtools = devtools;
 		this.port = port;
 		this.#child = child;
 		this.#profile = profile;
+		this.#pipe = pipe;
 		running.add(this);
 		// Gone by itself (a crash, a kill): its process is waited for and its profile removed all the same.
 		devtools.onClose(() => void this.close());
@@ -798,47 +817,73 @@ class Chromium {
 			await rm(profile, { recursive: true, force: true });
 			throw fileEnd.signal.reason;
 		}
-		const child = spawn(
-			CHROMIUM,
-			[
-				"--headless=new",
-				// Headless Linux can report no pointer even while dispatching mouse events. Start with a desktop
-				// mouse (Blink's hover and fine pointer bits); size(PHONE) overrides it with touch on that page.
-				"--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4",
-				"--no-sandbox",
-				"--no-zygote",
-				"--disable-gpu",
-				"--disable-dev-shm-usage",
-				// With RenderDocument, DevTools loses the old page's pagehide warnings as leave() opens about:blank. With
-				// ScriptStreaming, a page on a new server's port parses all its scripts again on a thread of their own,
-				// though this process has them compiled.
-				"--disable-features=RenderDocument,ScriptStreaming",
-				"--hide-scrollbars",
-				// Google Chrome fetches updates of its parts in the background, over the network, and leaves the downloads
-				// in the temporary folder when it closes meanwhile.
-				"--disable-background-networking",
-				"--disable-component-update",
-				// No OS keychain for the throwaway profile: on macOS it would prompt "Keychain Not Found", also for a test
-				// that points HOME elsewhere.
-				"--use-mock-keychain",
-				"--password-store=basic",
-				"--remote-debugging-address=127.0.0.1",
-				"--remote-debugging-port=0",
-				`--user-data-dir=${profile}`,
-				"about:blank",
-			],
-			{ stdio: "ignore" },
-		);
-		const kill = () => child.kill("SIGTERM");
-		process.once("exit", kill);
-		// The start's waits end once its process exited (it never writes the port then) or the file's tests ended.
-		const exited = new AbortController();
-		child.once("exit", () => {
-			process.removeListener("exit", kill);
-			exited.abort(new Error("Browser: Chromium exited before it answered on DevTools"));
-		});
-		const ending = AbortSignal.any([exited.signal, fileEnd.signal]);
+		const pipe = AUTO_DETECTED_CHROMIUM;
+		let child: ChildProcess | undefined;
+		let ends: { readonly to: Socket; readonly from: Socket } | undefined;
+		let kill: (() => void) | undefined;
 		try {
+			child = spawn(
+				CHROMIUM,
+				[
+					"--headless=new",
+					// Headless Linux can report no pointer even while dispatching mouse events. Start with a desktop
+					// mouse (Blink's hover and fine pointer bits); size(PHONE) overrides it with touch on that page.
+					"--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4",
+					"--no-sandbox",
+					"--no-zygote",
+					"--disable-gpu",
+					"--disable-dev-shm-usage",
+					// With RenderDocument, DevTools loses the old page's pagehide warnings as leave() opens about:blank. With
+					// ScriptStreaming, a page on a new server's port parses all its scripts again on a thread of their own,
+					// though this process has them compiled.
+					"--disable-features=RenderDocument,ScriptStreaming",
+					"--hide-scrollbars",
+					// Google Chrome fetches updates of its parts in the background, over the network, and leaves the downloads
+					// in the temporary folder when it closes meanwhile.
+					"--disable-background-networking",
+					"--disable-component-update",
+					// No OS keychain for the throwaway profile: on macOS it would prompt "Keychain Not Found", also for a test
+					// that points HOME elsewhere.
+					"--use-mock-keychain",
+					"--password-store=basic",
+					// The port serves the page sockets; an auto-detected Chromium's pipe ends it if this process dies (SIGKILL).
+					...(pipe ? ["--remote-debugging-pipe"] : []),
+					"--remote-debugging-address=127.0.0.1",
+					"--remote-debugging-port=0",
+					`--user-data-dir=${profile}`,
+					"about:blank",
+				],
+				{ stdio: pipe ? ["ignore", "ignore", "ignore", "pipe", "pipe"] : "ignore" },
+			);
+			const spawned = child;
+			// A spawn failure (ENOENT, EMFILE) reports an error event and never an exit: wait for the spawn first.
+			await once(spawned, "spawn");
+			if (pipe) {
+				const to = spawned.stdio[3];
+				const from = spawned.stdio[4];
+				if (!(to instanceof Socket) || !(from instanceof Socket)) {
+					if (to instanceof Socket) to.destroy();
+					if (from instanceof Socket) from.destroy();
+					throw new Error("Browser: Chromium's DevTools pipe was not opened");
+				}
+				// Drain its output: this driver speaks DevTools over the port's WebSocket, not the pipe.
+				from.resume();
+				ends = { to, from };
+			}
+			const stopOnExit = () => spawned.kill("SIGTERM");
+			kill = stopOnExit;
+			process.once("exit", stopOnExit);
+			// The start's waits end once its process exited (it never writes the port then) or the file's tests ended.
+			const exited = new AbortController();
+			spawned.once("exit", () => {
+				process.removeListener("exit", stopOnExit);
+				exited.abort(new Error("Browser: Chromium exited before it answered on DevTools"));
+			});
+			spawned.once("error", (error) => {
+				process.removeListener("exit", stopOnExit);
+				exited.abort(error);
+			});
+			const ending = AbortSignal.any([exited.signal, fileEnd.signal]);
 			const portFile = join(profile, "DevToolsActivePort");
 			// Chromium writes the file in two steps: its port, then the browser's socket path; the poll waits for both.
 			const lines = await waiting(
@@ -852,10 +897,15 @@ class Chromium {
 			);
 			const port = lines[0]!;
 			const devtools = await DevTools.open(`ws://127.0.0.1:${port}${lines[1]}`, ending);
-			return new Chromium(devtools, port, child, profile);
+			return new Chromium(devtools, port, spawned, profile, ends);
 		} catch (error) {
-			// A Chromium that never answered has nothing to finish: no grace before its signals.
-			await stop(child, 0);
+			ends?.to.destroy();
+			ends?.from.destroy();
+			if (kill !== undefined) process.removeListener("exit", kill);
+			if (child !== undefined) {
+				// A Chromium that never answered has nothing to finish: no grace before its signals.
+				await stop(child, 0);
+			}
 			await removeProfile(profile);
 			throw error;
 		}
@@ -929,6 +979,8 @@ class Chromium {
 			if (this.devtools.open) this.devtools.call("Browser.close", {}).catch(() => {});
 			await stopped;
 			this.devtools.close();
+			this.#pipe?.to.destroy();
+			this.#pipe?.from.destroy();
 			await removeProfile(this.#profile);
 			running.delete(this);
 		})();
@@ -1093,9 +1145,7 @@ async function removeProfile(profile: string): Promise<void> {
  */
 function helpersOf(profile: string): Promise<number[]> {
 	if (process.platform === "win32") return Promise.resolve([]);
-	// The profile's path as a pattern, its own characters none read as an operator, ending the argument: never another
-	// profile whose path starts with it.
-	const pattern = `--user-data-dir=${profile.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")}( |$)`;
+	const pattern = profilePattern(profile);
 	return new Promise((resolve) => {
 		execFile("pgrep", ["-f", "--", pattern], (error, stdout) => {
 			// pgrep exits 1 when nothing matches: none running. Any other failure says nothing of them.
@@ -1113,6 +1163,14 @@ function helpersOf(profile: string): Promise<number[]> {
 	});
 }
 
+/**
+ * The pattern for a command line naming `profile` as its whole `--user-data-dir` argument: the profile's own characters
+ * none read as an operator, ending the argument, never another profile whose path starts with it.
+ */
+export function profilePattern(profile: string): string {
+	return `--user-data-dir=${profile.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")}( |$)`;
+}
+
 /** The grace a closing Chromium gets to exit by itself after `Browser.close`, and a SIGTERMed one before SIGKILL. */
 const CLOSE_GRACE = 5_000;
 
@@ -1121,7 +1179,7 @@ const CLOSE_GRACE = 5_000;
  * container, as `chromium-docker` runs it), then SIGKILL `CLOSE_GRACE` later.
  */
 async function stop(child: ChildProcess, grace: number): Promise<void> {
-	if (child.exitCode !== null || child.signalCode !== null) return;
+	if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
 	const exited = new Promise((resolve) => child.once("exit", resolve));
 	// Graces before each signal: a policy of the stop, not a wait of the test.
 	const term = setTimeout(() => child.kill("SIGTERM"), grace);

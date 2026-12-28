@@ -20,7 +20,7 @@ import type {
 	WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
 import { collect } from "@earendil-works/pi-roam/v1";
-import type { ConversationKey, Location } from "@earendil-works/pi-roam/v1/harness";
+import type { ConversationKey, Location, ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import type {
 	MentionAvailability,
 	MentionScope,
@@ -275,9 +275,11 @@ export type ComposerProps = {
 	 * Send's menu (a right click, a long press) offers both; with `chat`, to the people while chat mode is on, else to
 	 * the agent, and Send to Pi / Send to people (Mod+Enter, and Send's menu) the other way. The field empties at once; a rejected
 	 * send comes back before what was written since (several in the order they were sent), with the reason above the
-	 * field. Until it settles the message lives only in the page (a page load before then loses it). A message holding
-	 * files still uploading leaves the field too, and is sent once they landed, as their mentions (one failing puts it
-	 * back); one holding a failed upload is not sent. While it waits for its files, the composer says so above the
+	 * field. Until it settles the message is kept as pending (its request id included), so a page load brings it back
+	 * as a recovery action apart from the typed draft; a retry sends its original request id, so Durable's dedupe
+	 * places it once. A message holding files still uploading leaves the field too, and is sent once they landed, as
+	 * their mentions (one failing puts it back); one holding a failed upload is not sent. While it waits for its files,
+	 * the composer says so above the
 	 * field with their progress. Outside a session (no `where.session`: a new-session screen), every send comes with
 	 * `handOver`: the host makes the session and hands the message over to it (`HandOver`), with its held files (see
 	 * `slots`; `parts` name each by its name); a refusal before the handover puts it back here, its files held again,
@@ -285,6 +287,24 @@ export type ComposerProps = {
 	 * is fine.
 	 */
 	readonly send: (parts: readonly SendPart[], how: SendHow, context: Context, handOver?: HandOver) => Promise<unknown>;
+	/**
+	 * Whether a send this draft started was already admitted by its server, by its client request id (`AgentConversation`
+	 * `sent`): asked once for each recovery action a page load or lost answer left, to dismiss it when Durable has it.
+	 * Left out: a lost answer puts the message back in the draft, a refusal as before.
+	 */
+	readonly checkSent?: ((request: { readonly requestId: string }, context: Context) => Promise<boolean>) | undefined;
+	/**
+	 * Whether a send of `parts` is kept pending until answered, for recovery after a page load or lost answer: left
+	 * out, a session send is. The session's composer returns false for a command it intercepts (`/compact`), which never
+	 * reaches Durable and must not come back as a retry. Read at send time, as `send`.
+	 */
+	readonly recovers?: ((parts: readonly SendPart[]) => boolean) | undefined;
+	/**
+	 * The model pick a send of `parts` and `how` expects at its worker, read when its pending send record is made
+	 * (before waiting on uploads), so recovery after a page load or interrupted upload keeps the pick. Left out: none.
+	 * Read at send time, as `send`.
+	 */
+	readonly expectedModel?: ((parts: readonly SendPart[], how: SendHow) => ModelChoice | undefined) | undefined;
 	/**
 	 * Given while the agent works and the person may stop it: Stop replaces Send while the field is empty, and Escape
 	 * stops then (not while something is written). Read when pressed, as `send`.
@@ -329,8 +349,18 @@ export type ComposerProps = {
 	readonly ref?: Ref<ComposerHandle> | undefined;
 };
 
-/** How a message goes: how it reaches an agent that is working, and whom it goes to (chat mode: `people`). */
-export type SendHow = { readonly whenBusy: WhenBusy; readonly to: SendTo };
+/**
+ * How a message goes: how it reaches an agent that is working, and whom it goes to (chat mode: `people`). A retry of a
+ * recovered send also carries its original request id and expected model pick.
+ */
+export type SendHow = {
+	readonly whenBusy: WhenBusy;
+	readonly to: SendTo;
+	readonly requestId?: string;
+	readonly expectedModel?: ModelChoice;
+	/** True for a retry of a recovered pending submission: submit its literal text, never intercept a command. */
+	readonly recovery?: true;
+};
 
 /** Chat mode in a composer (see `ComposerProps.chat`): whether it is on, and its switch (one function while it stays). */
 export type ComposerChat = { readonly on: boolean; readonly toggle: () => void };
