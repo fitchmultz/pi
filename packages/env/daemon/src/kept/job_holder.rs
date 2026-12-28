@@ -692,6 +692,14 @@ impl Holder {
         record.write_all(meta.to_string().as_bytes())?;
         record.sync_all()?;
         drop(record);
+        #[cfg(test)]
+        {
+            let hook = self.finish_hook.lock().unwrap().take();
+            if let Some(hook) = hook {
+                let _ = hook.entered.send(());
+                let _ = hook.release.recv();
+            }
+        }
         fs::rename(draft, place::metadata(&self.folder, &self.file))?;
         // Publishing the record is part of the Unix launch gate. Sync its directory entry before acknowledging.
         #[cfg(unix)]
@@ -747,14 +755,6 @@ impl Holder {
         loop {
             match self.ensure_claim() {
                 ClaimState::Owned => {
-                    #[cfg(test)]
-                    {
-                        let hook = self.finish_hook.lock().unwrap().take();
-                        if let Some(hook) = hook {
-                            let _ = hook.entered.send(());
-                            let _ = hook.release.recv();
-                        }
-                    }
                     let mut state = self.state.lock().unwrap();
                     if self.relinquished.load(Ordering::SeqCst)
                         || remaining(ended_at, now()).is_zero()
@@ -1401,18 +1401,28 @@ mod tests {
         entered_rx
             .recv_timeout(Duration::from_secs(5))
             .expect("finish did not reach publication hook");
+        let (started_tx, started_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
         let removing = {
             let holder = holder.clone();
-            thread::spawn(move || holder.remove(holder.state.lock().unwrap()))
+            thread::spawn(move || {
+                let _ = started_tx.send(());
+                let result = holder.remove(holder.state.lock().unwrap());
+                let _ = done_tx.send(());
+                result
+            })
         };
-        removing.join().unwrap().unwrap();
-        assert!(holder.relinquished.load(Ordering::SeqCst));
-        assert!(!folder.exists());
-        assert!(!metadata_path.exists());
-        assert!(!draft_path.exists());
-        assert!(!claim_path.exists());
+        started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let completed_while_paused =
+            matches!(done_rx.recv_timeout(Duration::from_millis(100)), Ok(()));
         let _ = release_tx.send(());
         finishing.join().unwrap();
+        removing.join().unwrap().unwrap();
+        assert!(
+            !completed_while_paused,
+            "removal completed while publication held state"
+        );
+        assert!(holder.relinquished.load(Ordering::SeqCst));
         assert!(!folder.exists());
         assert!(!metadata_path.exists());
         assert!(!draft_path.exists());
