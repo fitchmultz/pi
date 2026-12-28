@@ -101,7 +101,17 @@ await describe("secret prompts", async () => {
 			const inbox = await ctx.get(SecretPromptInbox, {});
 			const reply = promptSecretAsAgents(ask(), withChordHost(worker.host, context));
 			const { prompt, expiresAt, serverNow, ...metadata } = await visible(inbox);
-			assert.deepEqual(metadata, { session: worker.session, title: ask().title, description: ask().description });
+			const things = await thingsStore(server.host, context);
+			const session = await things.workspace(worker.session, context);
+			assert.ok(session);
+			assert.deepEqual(metadata, {
+				session: worker.session,
+				sessionName: session.name,
+				workspace: worker.session,
+				workspaceName: session.name,
+				title: ask().title,
+				description: ask().description,
+			});
 			assert.ok(expiresAt > serverNow && expiresAt - serverNow <= ask().expiresInMs);
 			await server.host.root(
 				async (root) => {
@@ -187,7 +197,11 @@ await describe("secret prompts", async () => {
 					{ ...ask(), workspace, to: [principal.person], expiresInMs: 1000 },
 					withChordHost(worker.host, context),
 				);
-				const { prompt } = await visible(inbox);
+				const { prompt, ...view } = await visible(inbox);
+				assert.equal(view.session, worker.session);
+				assert.equal(view.workspace, workspace);
+				assert.equal(view.sessionName, (await things.workspace(worker.session, ctx))?.name);
+				assert.equal(view.workspaceName, (await things.workspace(workspace, ctx))?.name);
 				await things.unsetRole({ workspace, party }, ctx);
 				await empty(inbox);
 				assert.equal((await reply).kind, "closed");

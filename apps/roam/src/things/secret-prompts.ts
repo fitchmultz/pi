@@ -34,7 +34,6 @@ import type { Answer } from "./rules.ts";
 
 type Entry = {
 	readonly view: Omit<SecretPromptView, "serverNow"> & { readonly session: SessionId };
-	readonly workspace: WorkspaceId;
 	readonly recipients: Set<PersonId>;
 	readonly visible: Set<PersonId>;
 	readonly disarm: () => void;
@@ -107,12 +106,27 @@ export class SecretPromptOffice {
 						for (const person of recipients) {
 							await checkAccess(store, session, workspace, person, ctx);
 						}
+						// Identify both ends from the server's records, never from the worker's prompt text.
+						const { items } = await store.workspaces.ofIds.page({ workspaces: [session, workspace] }, 2, ctx);
+						const origin = items.find((row) => row.workspace === session);
+						const target = items.find((row) => row.workspace === workspace);
+						if (!origin || !target) {
+							throw refused();
+						}
 						ctx.abortSignal?.throwIfAborted();
 						const prompt = newSecretPromptId();
-						const view = { prompt, session, ...text, expiresAt: epochPlus(epochNow(), expiresInMs) };
+						const view = {
+							...text,
+							prompt,
+							session,
+							sessionName: origin.name,
+							workspace,
+							workspaceName: target.name,
+							expiresAt: epochPlus(epochNow(), expiresInMs),
+						};
 						const { promise, resolve } = Promise.withResolvers<SecretPromptOutcome>();
 						const disarm = SYSTEM_CLOCK.setTimer(() => this.#finish(entry, { kind: "expired" }), expiresInMs);
-						const entry: Entry = { workspace, recipients, view, disarm, resolve, visible: new Set() };
+						const entry: Entry = { recipients, view, disarm, resolve, visible: new Set() };
 						this.#entries.set(prompt, entry);
 						const cancel = () => this.#finish(entry, { kind: "closed", why: "worker gone" });
 						ctx.abortSignal?.addEventListener("abort", cancel, { once: true });
@@ -143,8 +157,7 @@ export class SecretPromptOffice {
 
 	async #followAccess(entry: Entry, ctx: Ctx<PiRoamPrincipal>, lifetime: Context): Promise<void> {
 		const {
-			view: { session },
-			workspace,
+			view: { session, workspace },
 			recipients,
 			visible,
 		} = entry;
@@ -196,7 +209,7 @@ export class SecretPromptOffice {
 		if (entry?.visible.has(person) !== true) {
 			throw refused();
 		}
-		await checkAccess(store, entry.view.session, entry.workspace, person, ctx);
+		await checkAccess(store, entry.view.session, entry.view.workspace, person, ctx);
 		ctx.abortSignal?.throwIfAborted();
 		if (epochNow() >= entry.view.expiresAt) {
 			this.#finish(entry, { kind: "expired" });

@@ -296,6 +296,9 @@ const SecretPromptText = {
 const SecretPromptView = obj({
 	prompt: SecretPromptId,
 	session: opt(SessionId),
+	sessionName: str(),
+	workspace: WorkspaceId,
+	workspaceName: str(),
 	...SecretPromptText,
 	expiresAt: EpochMs,
 	serverNow: EpochMs,

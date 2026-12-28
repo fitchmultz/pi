@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { epochNow, epochPlus } from "@earendil-works/pi-roam/v1";
+import { epochNow, epochPlus, PI_WORKSPACE } from "@earendil-works/pi-roam/v1";
 import { DESKTOP, PHONE } from "@earendil-works/pi-roam/v1/testing";
 import { componentPage } from "@earendil-works/pi-roam/v1/testing/component";
 import { waitFor } from "@testing-library/dom";
@@ -13,6 +13,9 @@ const serverNow = epochPlus(epochNow(), -3_600_000);
 const view = {
 	title: "Confirm sign-in",
 	description: "Use the code from your phone.",
+	sessionName: "Publish release",
+	workspace: PI_WORKSPACE,
+	workspaceName: "Website",
 	serverNow,
 	expiresAt: epochPlus(serverNow, 60_000),
 };
@@ -44,7 +47,7 @@ for (const colorScheme of ["dark", "light"] as const) {
 		const replies: (string | undefined)[] = [];
 		page.render(
 			<SecretPromptQueue
-				prompts={[{ ...view, description, prompt: "code", inputMode: "numeric" }]}
+				prompts={[{ ...view, workspace: page.team, description, prompt: "code", inputMode: "numeric" }]}
 				respond={(_id, value) => {
 					replies.push(value);
 					return Promise.resolve();
@@ -55,6 +58,10 @@ for (const colorScheme of ["dark", "light"] as const) {
 		const drawer = input.closest<HTMLElement>('[data-sheet-frame="drawer"]');
 		assert.ok(drawer);
 		const words = await page.screen.findByText(description);
+		await page.screen.findByText("Receiving session: Publish release");
+		const workspace = await page.screen.findByText(/^Workspace: Website/);
+		assert.ok(workspace.textContent.includes(page.team));
+		assert.ok(workspace.scrollWidth <= workspace.clientWidth);
 		const expiry = await page.screen.findByText(/^Expires /);
 		assert.notEqual(getComputedStyle(expiry).color, getComputedStyle(words).color);
 		assert.ok(words.scrollWidth <= words.clientWidth);
@@ -74,26 +81,89 @@ for (const colorScheme of ["dark", "light"] as const) {
 	});
 }
 
-await it("focuses the desktop password field and submits with Enter without a pointer", async () => {
+await it("keeps one sheet through the queue and returns focus after keyboard submission", async () => {
 	const page = await componentPage({ builtIns: ["things"], viewport: DESKTOP });
 	const replies: (string | undefined)[] = [];
+	const prompts = [
+		{ ...view, prompt: "one" },
+		{ ...view, prompt: "two" },
+		{ ...view, prompt: "three" },
+	];
+	const show = (waiting: typeof prompts) =>
+		page.render(
+			<>
+				<button type="button">Continue</button>
+				<SecretPromptQueue
+					prompts={waiting}
+					respond={(_id, value) => {
+						replies.push(value);
+						return Promise.resolve();
+					}}
+				/>
+			</>,
+		);
+	show([]);
+	const button = await page.screen.findByRole("button", { name: "Continue" });
+	await page.user.click(button);
+	assert.ok(document.activeElement === button);
+	show(prompts);
+	const input = await field();
+	await page.loaded();
+	assert.ok(button.isConnected);
+	const modal = input.closest('[data-sheet-frame="modal"]');
+	assert.ok(modal);
+	assert.ok(document.activeElement === input);
+	await page.screen.findByText("1 of 3");
+	await page.user.keyboard("a1b2c3{Enter}");
+	await page.screen.findByText("1 of 2");
+	assert.equal(input.value, "");
+	const next = await field();
+	assert.ok(document.activeElement === next);
+	assert.ok(modal.contains(next));
+	await page.user.keyboard("second{Control>}{Enter}{/Control}");
+	await waitFor(() => assert.ok(!next.isConnected));
+	assert.ok(page.screen.queryByText("1 of 2") === null);
+	await page.user.keyboard("third{Meta>}{Enter}{/Meta}");
+	await waitFor(() => assert.ok(document.activeElement === button));
+	assert.deepEqual(replies, ["a1b2c3", "second", "third"]);
+	noDraft("a1b2c3");
+});
+
+await it("Back clears a revealed answer, declines once, and masks the next prompt", async () => {
+	const page = await componentPage({ builtIns: ["things"], viewport: PHONE });
+	const replies: string[] = [];
 	page.render(
 		<SecretPromptQueue
-			prompts={[{ ...view, prompt: "desktop" }]}
-			respond={(_id, value) => {
-				replies.push(value);
+			prompts={[
+				{ ...view, prompt: "first" },
+				{ ...view, prompt: "second", sessionName: "Other session", workspaceName: "Other workspace" },
+			]}
+			respond={(id, value) => {
+				assert.equal(value, undefined);
+				replies.push(id);
 				return Promise.resolve();
 			}}
 		/>,
 	);
 	const input = await field();
-	await page.loaded();
-	assert.ok(input.closest('[data-sheet-frame="modal"]'));
-	assert.ok(document.activeElement === input);
-	await page.user.keyboard("a1b2c3{Enter}");
-	await waitFor(() => assert.deepEqual(replies, ["a1b2c3"]));
+	assert.equal(input.maxLength, -1);
+	await page.user.type(input, "753951");
+	await page.user.click(await page.screen.findByRole("button", { name: "Show answer" }));
+	assert.equal(input.type, "text");
+	assert.equal(input.value, "753951");
+	noDraft("753951");
+	await page.user.click(await page.screen.findByRole("button", { name: "Hide answer" }));
+	assert.equal(input.type, "password");
+	await page.user.click(await page.screen.findByRole("button", { name: "Show answer" }));
+	history.back();
+	await page.screen.findByText("Receiving session: Other session");
+	await page.screen.findByText("Workspace: Other workspace");
 	assert.equal(input.value, "");
-	noDraft("a1b2c3");
+	assert.equal((await field()).value, "");
+	history.back();
+	await waitFor(() => assert.deepEqual(replies, ["first", "second"]));
+	assert.ok(document.querySelector("[data-sheet-frame]") === null);
+	noDraft("753951");
 });
 
 await it("keeps a failed password for retry and advances on success without declining or waiting for an inbox update", async () => {
@@ -119,11 +189,14 @@ await it("keeps a failed password for retry and advances on success without decl
 	assert.equal(input.value, password);
 	noDraft(password);
 	await page.user.keyboard("{Enter}");
-	await waitFor(() => assert.ok(input.disabled));
+	await waitFor(() => assert.ok(input.readOnly));
+	assert.ok(document.activeElement === input);
 	assert.ok(document.querySelector('button[type="submit"]:is(:disabled, [aria-disabled="true"])'));
 	assert.equal(input.value, password);
 	first.reject(new Error(`Transport rejected ${password}`));
 	await page.screen.findByRole("alert");
+	assert.ok(document.activeElement === input);
+	assert.ok(!input.readOnly);
 	assert.equal(input.value, password);
 	noDraft(password);
 	await page.user.click(await page.screen.findByRole("button", { name: "Submit" }));
@@ -193,7 +266,7 @@ await it("closes and clears a stalled submission and stays dismissed when declin
 	const input = await field();
 	await page.user.type(input, "103218");
 	await page.user.keyboard("{Enter}");
-	await waitFor(() => assert.ok(input.disabled));
+	await waitFor(() => assert.ok(input.readOnly));
 	await page.user.click(await page.screen.findByRole("button", { name: "Close" }));
 	await declined.promise;
 	await stopped.promise;
@@ -201,7 +274,7 @@ await it("closes and clears a stalled submission and stays dismissed when declin
 	await waitFor(() => assert.ok(!input.isConnected));
 	answer.resolve(undefined);
 	await page.loaded();
-	assert.equal(document.querySelector('input[type="password"]'), null);
+	assert.ok(document.querySelector('input[type="password"]') === null);
 	noDraft("103218");
 });
 
@@ -232,9 +305,9 @@ await it("advances immediately, retries only the decline, and forgets IDs once t
 	await page.screen.findByText(next.title);
 	await retry.promise;
 	assert.deepEqual(calls, ["first", "first"]);
-	assert.equal(page.screen.queryByText(first.title), null);
+	assert.ok(page.screen.queryByText(first.title) === null);
 	show(undefined);
-	await waitFor(() => assert.equal(page.screen.queryByText(next.title), null));
+	await waitFor(() => assert.ok(page.screen.queryByText(next.title) === null));
 	show([first, next]);
 	await page.screen.findByText(next.title);
 	show([next]);
@@ -260,8 +333,15 @@ await it("uses the remaining server time on a fast phone clock and advances with
 		);
 	show(view.expiresAt);
 	await page.screen.findByText(view.title);
+	const timer = await page.screen.findByRole("timer");
+	const normal = getComputedStyle(timer).color;
+	const initial = timer.textContent;
+	assert.match(initial, /^Expires in \d+s$/);
 	const input = await field();
 	await page.user.type(input, "657291");
+	await waitFor(() => assert.notEqual(timer.textContent, initial), { timeout: 2500 });
+	show(epochPlus(serverNow, 5000));
+	await waitFor(() => assert.notEqual(getComputedStyle(timer).color, normal));
 	assert.equal(input.value, "657291");
 	show(epochPlus(serverNow, 150));
 	await page.screen.findByText(next.title);

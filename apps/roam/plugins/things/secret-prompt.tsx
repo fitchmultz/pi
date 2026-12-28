@@ -1,10 +1,11 @@
 // A private answer goes straight to a waiting worker. No request form, draft, or address owns it.
 
-import { Button, Field, Form, Input, Stack, Text } from "@earendil-works/elanor-react";
+import { Button, Field, Form, IconButton, Input, Separator, Stack, Text } from "@earendil-works/elanor-react";
 import {
 	type Context,
 	epochNow,
 	epochPlus,
+	PI_WORKSPACE,
 	SecretPromptInbox,
 	type SecretPromptView,
 	withAbortSignal,
@@ -18,8 +19,20 @@ import {
 	useMessages,
 	useNarrowViewport,
 	useRegistry,
+	useSheet,
+	VisibilityIcon,
+	VisibilityOffIcon,
 } from "@earendil-works/pi-roam/v1/web";
-import { type ReactElement, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import {
+	type ReactElement,
+	useCallback,
+	useEffect,
+	useEffectEvent,
+	useLayoutEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import { page } from "./page-messages.ts";
 import styles from "./request-card.module.css";
 import { RequestActions, ResponseError } from "./request-card.tsx";
@@ -69,14 +82,50 @@ export function SecretPromptQueue<Id extends string>({
 	}, [prompts]);
 	const now = Date.now();
 	const active = local?.filter(({ expiresAt }) => expiresAt > now);
-	const deadline = active?.reduce((end, { expiresAt }) => Math.min(end, expiresAt), Infinity);
+	const first = active?.find(({ prompt }) => !responses.has(prompt));
+	const seconds = first ? Math.ceil((first.expiresAt - now) / 1000) : 0;
+	// Wake at the displayed second's boundary or an earlier expiry elsewhere in the queue.
+	const tick = first ? first.expiresAt - (seconds - 1) * 1000 : now + 2_147_483_647;
+	const deadline =
+		active && active.length > 0 ? active.reduce((end, { expiresAt }) => Math.min(end, expiresAt), tick) : undefined;
 	useEffect(() => {
-		if (deadline === undefined || deadline === Infinity) {
+		if (deadline === undefined) {
 			return;
 		}
 		const timer = setTimeout(() => redraw((n) => n + 1), Math.max(0, deadline - Date.now()));
 		return () => clearTimeout(timer);
 	}, [deadline]);
+	const { t } = useMessages(page);
+	const sheet = useSheet();
+	const current = first?.prompt;
+	const finish = (response: LocalResponse) => {
+		if (current !== undefined) {
+			setResponses((before) => new Map(before).set(current, response));
+		}
+	};
+	// Keep one history entry and one focus target as the field changes. Back declines only the current prompt.
+	const ended = useEffectEvent(() => finish("declined"));
+	const waiting = first !== undefined;
+	useLayoutEffect(() => {
+		if (!waiting) {
+			return;
+		}
+		const opener = document.activeElement;
+		return () => {
+			queueMicrotask(() => {
+				if (opener instanceof HTMLElement && opener.isConnected && document.activeElement === document.body) {
+					opener.focus({ preventScroll: true });
+				}
+			});
+		};
+	}, [waiting]);
+	useEffect(() => {
+		if (current === undefined) {
+			sheet.close();
+		} else {
+			sheet.open("secret", { ended });
+		}
+	}, [sheet, current]);
 	if (!active) {
 		return null;
 	}
@@ -90,7 +139,6 @@ export function SecretPromptQueue<Id extends string>({
 	if (outstanding.size !== responses.size) {
 		setResponses(outstanding);
 	}
-	const first = active.find(({ prompt }) => !responses.has(prompt));
 	return (
 		<>
 			{Array.from(outstanding, ([prompt, response]) =>
@@ -98,14 +146,18 @@ export function SecretPromptQueue<Id extends string>({
 					<Decline key={prompt} owner={owner} send={(ctx) => respond(prompt, undefined, ctx)} />
 				) : null,
 			)}
-			{first && (
-				<SecretPromptSheet
-					key={first.prompt}
-					view={first}
-					owner={owner}
-					finish={(response) => setResponses((before) => new Map(before).set(first.prompt, response))}
-					respond={(value, ctx) => respond(first.prompt, value, ctx)}
-				/>
+			{first && sheet.isOpen("secret") && (
+				<SheetFrame title={t("secretTitle")} onClose={() => finish("declined")}>
+					<SecretPromptForm
+						key={first.prompt}
+						view={first}
+						seconds={seconds}
+						count={active.length - outstanding.size}
+						owner={owner}
+						finish={finish}
+						respond={(value, ctx) => respond(first.prompt, value, ctx)}
+					/>
+				</SheetFrame>
 			)}
 		</>
 	);
@@ -146,13 +198,17 @@ function Decline({ owner, send }: { readonly owner?: Owned; readonly send: (ctx:
 	return null;
 }
 
-function SecretPromptSheet({
+function SecretPromptForm({
 	view,
+	seconds,
+	count,
 	owner,
 	finish,
 	respond,
 }: {
 	readonly view: PromptText;
+	readonly seconds: number;
+	readonly count: number;
 	readonly owner?: Owned;
 	readonly finish: (response: LocalResponse) => void;
 	readonly respond: (value: string, context: Context) => Promise<unknown>;
@@ -163,6 +219,7 @@ function SecretPromptSheet({
 	const { pending } = action;
 	const [failed, setFailed] = useState(false);
 	const [empty, setEmpty] = useState(true);
+	const [visible, setVisible] = useState(false);
 	// Keep the value in the field alone, never in a rendered value attribute or a React update.
 	const input = useRef<HTMLInputElement>(null);
 	const sending = useRef<AbortController | null>(null);
@@ -175,6 +232,7 @@ function SecretPromptSheet({
 	}, []);
 	const fail = () => {
 		setFailed(true);
+		input.current?.focus();
 	};
 	// A transport error can quote its input. Do not hand its text to the action's error state or page reports.
 	const deliver = async (value: string, ctx: Context) => {
@@ -216,48 +274,92 @@ function SecretPromptSheet({
 		finish("declined");
 	};
 	return (
-		<SheetFrame
-			title={view.title}
-			onClose={() => {
-				cancel().catch(fail);
+		<Form
+			onFormSubmit={() => {
+				submit().catch(fail);
 			}}
 		>
-			<Form
-				onFormSubmit={() => {
-					submit().catch(fail);
-				}}
-			>
-				<Stack align="stretch" gap="medium">
+			<Stack align="stretch" gap="medium">
+				<Stack align="stretch" gap="small">
+					<Text className={styles.words}>
+						<strong>{view.title}</strong>
+					</Text>
 					{view.description !== "" && <Text className={styles.words}>{view.description}</Text>}
-					<Field.Root>
-						<Field.Label>{t("questionAnswer")}</Field.Label>
+				</Stack>
+				<Separator />
+				<Stack align="stretch" gap="xxSmall">
+					<Text className={styles.label}>{t("secretSession", view.sessionName)}</Text>
+					<Text className={styles.reason}>
+						{t("secretWorkspace", view.workspaceName)}
+						{view.workspace !== PI_WORKSPACE && (
+							<>
+								{" "}
+								· <bdi>{view.workspace}</bdi>
+							</>
+						)}
+					</Text>
+				</Stack>
+				<Field.Root>
+					<Field.Label>{t("questionAnswer")}</Field.Label>
+					<Stack direction="row" align="center" gap="small">
 						<Input
 							ref={attach}
-							type="password"
+							type={visible ? "text" : "password"}
 							autoComplete="off"
+							autoCapitalize="none"
+							autoCorrect="off"
+							spellCheck={false}
 							autoFocus={!narrow}
 							enterKeyHint="go"
 							inputMode={view.inputMode}
-							maxLength={4096}
-							required
-							disabled={pending}
+							required={!pending}
+							readOnly={pending}
+							onKeyDown={(event) => {
+								if (
+									event.key === "Enter" &&
+									(event.metaKey || event.ctrlKey) &&
+									!event.nativeEvent.isComposing
+								) {
+									event.preventDefault();
+									event.currentTarget.form?.requestSubmit();
+								}
+							}}
 							onValueChange={(value) => {
 								setEmpty(value === "");
 								setFailed(false);
 							}}
 						/>
-						<Field.Description className={styles.reason}>
-							{t("linkExpires")} {t("linkExpiresAt", view.expiresAt)}
-						</Field.Description>
-					</Field.Root>
-					{failed && <ResponseError />}
-					<RequestActions pending={false} decline={cancel}>
-						<Button disabled={empty || pending} pending={pending} type="submit">
-							{t(pending ? "questionSubmitting" : "questionSubmit")}
-						</Button>
-					</RequestActions>
-				</Stack>
-			</Form>
-		</SheetFrame>
+						<IconButton
+							type="button"
+							hierarchy="tertiary"
+							aria-label={t(visible ? "secretHide" : "secretShow")}
+							onClick={() => setVisible(!visible)}
+						>
+							{visible ? <VisibilityOffIcon /> : <VisibilityIcon />}
+						</IconButton>
+					</Stack>
+					<Field.Description className={styles.reason}>
+						<span
+							role="timer"
+							style={seconds <= 10 ? { color: "var(--semantic-color-text-negative)" } : undefined}
+						>
+							{t("secretExpires", seconds)}
+						</span>
+						{count > 1 && (
+							<>
+								{" "}
+								· <span>{t("secretQueue", count)}</span>
+							</>
+						)}
+					</Field.Description>
+				</Field.Root>
+				{failed && <ResponseError />}
+				<RequestActions pending={false} decline={cancel}>
+					<Button disabled={empty || pending} pending={pending} type="submit">
+						{t(pending ? "questionSubmitting" : "questionSubmit")}
+					</Button>
+				</RequestActions>
+			</Stack>
+		</Form>
 	);
 }
