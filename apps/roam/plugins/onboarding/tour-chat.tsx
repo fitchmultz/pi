@@ -22,7 +22,7 @@ import {
 	TranscriptDock,
 	useMarkRead,
 } from "@earendil-works/pi-roam/v1/web/transcript";
-import { type ReactNode, useId, useMemo, useRef } from "react";
+import { type ReactNode, useCallback, useId, useMemo, useRef, useState } from "react";
 import type { ChatProps } from "./step-props.ts";
 import styles from "./tour-chat.module.css";
 
@@ -57,7 +57,12 @@ export function TourChat({ session, intro, children, onOpen, share, asked }: Tou
 		}),
 		[area, onOpen],
 	);
-	const composer = useRef<SessionComposerHandle>(null);
+	const composerRef = useRef<SessionComposerHandle>(null);
+	const [composer, setComposer] = useState<SessionComposerHandle | null>(null);
+	const attachComposer = useCallback((handle: SessionComposerHandle | null) => {
+		composerRef.current = handle;
+		setComposer(handle);
+	}, []);
 	const mainHold = useMainConversation(id);
 	const main = mainHold.kind === "ready" ? mainHold.main : undefined;
 	// The object the composer holds too: the composer shows only for a reader who may send.
@@ -72,16 +77,16 @@ export function TourChat({ session, intro, children, onOpen, share, asked }: Tou
 	const transcript = (
 		<Transcript
 			conversation={main}
-			onPickModel={writes ? () => composer.current?.pickModel() : undefined}
-			onQuote={writes ? (quote) => composer.current?.quote(quote) : undefined}
-			onRetry={writes ? () => composer.current?.retry() : undefined}
+			onPickModel={writes ? () => composerRef.current?.pickModel() : undefined}
+			onQuote={writes ? (quote) => composerRef.current?.quote(quote) : undefined}
+			onRetry={composer !== null ? () => composer.retry() : undefined}
 			onShown={onShown}
 			session={id}
 		/>
 	);
 	return (
 		<SessionSideProvider value={side}>
-			<AttachDrop to={composer}>
+			<AttachDrop to={composerRef}>
 				<div className={styles.chat} data-asking={intro === null ? undefined : ""} data-tour-chat={session}>
 					{error === undefined ? null : (
 						<Notice.Root data-notice="warning" semantic="warning">
@@ -118,7 +123,7 @@ export function TourChat({ session, intro, children, onOpen, share, asked }: Tou
 						{writes && main !== undefined ? (
 							<>
 								<div className={styles.dockLine}>{share}</div>
-								<SessionComposer conversation={main} key={main} ref={composer} session={id} />
+								<SessionComposer conversation={main} key={main} ref={attachComposer} session={id} />
 							</>
 						) : null}
 					</TranscriptDock>

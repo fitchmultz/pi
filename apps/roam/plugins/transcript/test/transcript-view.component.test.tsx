@@ -25,6 +25,8 @@ import { ModelProvider } from "@earendil-works/pi-roam/v1/providers";
 import { AgentConversation, AgentKind, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import { DESKTOP, ids, PHONE, ROOT_CONVERSATION } from "@earendil-works/pi-roam/v1/testing";
 import type { ComponentPage } from "@earendil-works/pi-roam/v1/testing/component";
+import { componentOf } from "@earendil-works/pi-roam/v1/web";
+import { SessionComposer } from "@earendil-works/pi-roam/v1/web/transcript";
 import { waitFor } from "@testing-library/dom";
 import { at, codingPage, written } from "../../../test/coding-page.tsx";
 import { asAgent, modelProvider } from "../../../test/component-world.node.ts";
@@ -605,6 +607,28 @@ describe("the transcript", () => {
 		const call = page.calls.log.filter(({ method }) => method === "continueRun").at(-1);
 		assert.deepEqual(call?.args[0], { expectedModel: picked.model });
 		assert.equal(page.calls.log.filter(({ method }) => method === "submit").length, 0, "no message sent");
+	});
+
+	it("without a mounted composer, a host's Retry falls back to Send", async () => {
+		const made = await codingPage(
+			{
+				conversations: true,
+				viewport: DESKTOP,
+				components: [componentOf(SessionComposer, () => null, { replaces: true })],
+			},
+			({ pi, p3, deployFix }) => ({ address: at([pi, p3, deployFix]) }),
+		);
+		const { page, deployFix } = made;
+		const writes = await written(page, deployFix);
+		await writes.failed(
+			{ conversation: ROOT_CONVERSATION, reason: "model_error", detail: "the provider said no" },
+			context,
+		);
+		const before = page.calls.log.filter(({ method }) => method === "continueRun").length;
+		await page.user.click(await present('[data-notice="negative"] [data-notice-action="retry"]'));
+		await waitFor(() =>
+			assert.equal(page.calls.log.filter(({ method }) => method === "continueRun").length, before + 1, "continued"),
+		);
 	});
 
 	// Opus, round 2 recheck (R1): a failed answer's row was an alert, announced every time it scrolled into the band.

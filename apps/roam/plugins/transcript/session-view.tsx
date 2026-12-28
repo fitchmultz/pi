@@ -22,7 +22,7 @@ import {
 	NOT_TOLD,
 	SessionPlaceCommands,
 } from "@earendil-works/pi-roam/v1/web/sessions";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { preHoldSessionComposer } from "./composer-ahead.ts";
 import { AttachDrop, SessionComposer, type SessionComposerHandle, Transcript, TranscriptDock } from "./contract.web.ts";
 import { useMarkRead } from "./mark-read.ts";
@@ -38,7 +38,12 @@ const NO_READ = [] as const;
 export function SessionScreen({ workspace }: WorkspaceViewProps<readonly [], undefined>) {
 	// The view of the session workspace kind: its workspace is a session.
 	const session = sessionOf(workspace);
-	const composer = useRef<SessionComposerHandle>(null);
+	const composerRef = useRef<SessionComposerHandle>(null);
+	const [composer, setComposer] = useState<SessionComposerHandle | null>(null);
+	const attachComposer = useCallback((handle: SessionComposerHandle | null) => {
+		composerRef.current = handle;
+		setComposer(handle);
+	}, []);
 	// The session's main conversation (its summary's `main`: the transcript loads until the session's hold answers it)
 	// and its agent thing's refusal, told by `MainConversationOf` (which renders for the session's row facts, so this view
 	// doesn't): a switch of the session's tree moves it, and the view draws the new one.
@@ -55,7 +60,7 @@ export function SessionScreen({ workspace }: WorkspaceViewProps<readonly [], und
 	// Showing the session is being here (target §9, "Who is here"): the reader counts in its presence while it shows.
 	useHeld(SessionPresence, { session }, NO_READ);
 	return (
-		<AttachDrop to={composer}>
+		<AttachDrop to={composerRef}>
 			<div className={styles.view} data-transcript-session={session}>
 				{error === undefined ? null : (
 					<Notice.Root className={styles.notice} data-notice="warning" semantic="warning">
@@ -71,15 +76,15 @@ export function SessionScreen({ workspace }: WorkspaceViewProps<readonly [], und
 					conversation={main}
 					session={session}
 					onShown={onShown}
-					onQuote={writes ? (quote) => composer.current?.quote(quote) : undefined}
-					onPickModel={writes ? () => composer.current?.pickModel() : undefined}
-					onRetry={writes ? () => composer.current?.retry() : undefined}
+					onQuote={writes ? (quote) => composerRef.current?.quote(quote) : undefined}
+					onPickModel={writes ? () => composerRef.current?.pickModel() : undefined}
+					onRetry={composer !== null ? () => composer.retry() : undefined}
 				/>
 				<TranscriptDock>
 					{/* Whichever composer `Components` has, only for a reader who may write: a swapped one gates nothing
 					itself. Keyed by its conversation: what one composer showed (a pick, a refusal) never shows in another's. */}
 					{writes && main !== undefined ? (
-						<SessionComposer conversation={main} key={main} ref={composer} session={session} />
+						<SessionComposer conversation={main} key={main} ref={attachComposer} session={session} />
 					) : null}
 				</TranscriptDock>
 				<SessionPlaceCommands session={session} />

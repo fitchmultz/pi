@@ -56,10 +56,14 @@ export function SubagentPaneView({ session, route }: SidePartProps<ConversationK
 		agent.kind === "ready" &&
 		archived !== undefined &&
 		(archived !== true || agent.held.can.archive !== undefined);
-	const composer = useRef<SessionComposerHandle>(null);
-	const quote = useCallback((quoted: Quote) => composer.current?.quote(quoted), []);
-	const pickModel = useCallback(() => composer.current?.pickModel(), []);
-	const retry = useCallback(() => composer.current?.retry(), []);
+	const composerRef = useRef<SessionComposerHandle>(null);
+	const [composer, setComposer] = useState<SessionComposerHandle | null>(null);
+	const attachComposer = useCallback((handle: SessionComposerHandle | null) => {
+		composerRef.current = handle;
+		setComposer(handle);
+	}, []);
+	const quote = useCallback((quoted: Quote) => composerRef.current?.quote(quoted), []);
+	const pickModel = useCallback(() => composerRef.current?.pickModel(), []);
 	const address = useContext(SubagentAddress);
 	const [reveal] = usePageSlot(SubagentReveal, revealKey(session, conversation));
 	const screen = useScreenId();
@@ -73,14 +77,14 @@ export function SubagentPaneView({ session, route }: SidePartProps<ConversationK
 		if (legacy !== undefined) setMounted(mounted + 1);
 	}
 	return (
-		<AttachDrop to={composer}>
+		<AttachDrop to={composerRef}>
 			<div className={styles.pane} data-subagents-pane={conversation}>
 				<Transcript
 					conversation={conversation}
 					key={mounted}
 					onPickModel={writes ? pickModel : undefined}
 					onQuote={writes ? quote : undefined}
-					onRetry={retryable ? retry : null}
+					onRetry={retryable && composer !== null ? () => composer.retry() : null}
 					revealEntry={revealEntry}
 					revealPlacement="side"
 					session={session}
@@ -88,7 +92,12 @@ export function SubagentPaneView({ session, route }: SidePartProps<ConversationK
 				{writes ? (
 					<TranscriptDock>
 						{/* Keyed by its conversation: what one composer showed never shows in another's. */}
-						<SessionComposer conversation={conversation} key={conversation} ref={composer} session={session} />
+						<SessionComposer
+							conversation={conversation}
+							key={conversation}
+							ref={attachComposer}
+							session={session}
+						/>
 					</TranscriptDock>
 				) : null}
 			</div>
