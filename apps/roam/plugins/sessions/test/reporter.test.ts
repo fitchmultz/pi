@@ -51,6 +51,7 @@ function started(
 		/** The attachment of conversation `key` answers once this resolves. */
 		readonly held?: (key: number) => Promise<void> | undefined;
 		readonly subagents?: boolean;
+		readonly existing?: readonly number[];
 		/** The report's answer, or a failure. */
 		readonly answer?: () => Promise<{ readonly kind: "applied" }>;
 		/** Conversation `key`'s first view, in place of an idle one without entries. */
@@ -100,6 +101,9 @@ function started(
 		deadline: { value: {}, watch: async () => ({ start() {}, stop() {} }) },
 		active,
 		durable: {
+			observeCommits: () => ({ detach() {} }),
+			commit: async (scan: (tx: object) => unknown) =>
+				scan({ scanConversations: async () => ({ items: (options.existing ?? [1]).map((id) => ({ id })) }) }),
 			observeConversation: async (id: number, observer: Observer) => {
 				const wrapped = {
 					advance(call: WatchCall<ConversationView>) {
@@ -428,6 +432,23 @@ function deliver(
 const NOTHING = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
 
 describe("the session's spend", () => {
+	it("recovers spend from a pre-existing unregistered child on attachment", async () => {
+		const { spends, reports, reads } = started({
+			existing: [1, 2, 3],
+			first: (id) => (id === 3 ? spendView(3, [], { models: { m: usage(2) }, tools: {} }) : undefined),
+		});
+		await settle();
+		assert.deepEqual(
+			spends.map((spend) => spend?.conversations.map((row) => row.costs.total)),
+			[[0, 0, 2]],
+		);
+		assert.deepEqual(
+			reports[0]?.conversations?.map((row) => row.conversation),
+			[MAIN, SUB],
+		);
+		assert.deepEqual(reads, [MAIN, SUB]);
+	});
+
 	it("is published once every conversation was observed, each by kind with its newest answer", async () => {
 		const { spends, observers } = started();
 		await settle();

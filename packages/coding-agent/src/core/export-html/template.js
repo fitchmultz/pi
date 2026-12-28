@@ -65,7 +65,7 @@
       }
 
       function startViewer(data) {
-      const { header, entries, leafId: defaultLeafId, systemPrompt, tools, renderedTools } = data;
+      const { header, entries, leafId: defaultLeafId, systemPrompt, tools, renderedTools, sessionUsage } = data;
 
       // ============================================================
       // URL PARAMETER HANDLING
@@ -1583,7 +1583,17 @@
       const globalStats = computeStats(entries);
 
       function renderHeader() {
-        const totalCost = globalStats.cost.total;
+        const external = sessionUsage && (sessionUsage.sources.length || sessionUsage.errors.length);
+        let cost = `$${globalStats.cost.total.toFixed(3)}`;
+        if (external) {
+          const parts = [`Main session: $${sessionUsage.local.usage.cost.total.toFixed(3)}`];
+          for (const source of sessionUsage.sources) {
+            const subtotal = source.rows.reduce((sum, row) => sum + row.usage.cost.total, 0);
+            parts.push(`${source.label}${source.partial ? ' (partial)' : ''}: $${subtotal.toFixed(3)}`);
+          }
+          cost = `$${sessionUsage.total.cost.total.toFixed(3)}${sessionUsage.incomplete ? ' (incomplete)' : ''} (${parts.join(' · ')})`;
+          for (const error of sessionUsage.errors) cost += ` · Missing usage: ${error}`;
+        }
 
         const tokenParts = [];
         if (globalStats.tokens.input) tokenParts.push(`↑${formatTokens(globalStats.tokens.input)}`);
@@ -1616,8 +1626,8 @@
               <div class="info-item"><span class="info-label">Models:</span><span class="info-value">${escapeHtml(globalStats.models.join(', ') || 'unknown')}</span></div>
               <div class="info-item"><span class="info-label">Messages:</span><span class="info-value">${msgParts.join(', ') || '0'}</span></div>
               <div class="info-item"><span class="info-label">Tool Calls:</span><span class="info-value">${globalStats.toolCalls}</span></div>
-              <div class="info-item"><span class="info-label">Tokens:</span><span class="info-value">${tokenParts.join(' ') || '0'}</span></div>
-              <div class="info-item"><span class="info-label">Cost:</span><span class="info-value">$${totalCost.toFixed(3)}</span></div>
+              <div class="info-item"><span class="info-label">${external ? 'Tokens (main session)' : 'Tokens'}:</span><span class="info-value">${tokenParts.join(' ') || '0'}</span></div>
+              <div class="info-item"><span class="info-label">Cost:</span><span class="info-value">${escapeHtml(cost)}</span></div>
             </div>
           </div>`;
 

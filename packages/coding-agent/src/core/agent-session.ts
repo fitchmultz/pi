@@ -193,6 +193,7 @@ import {
 	SessionManager,
 	type SessionProjection,
 } from "./session-manager.ts";
+import { localSessionUsage, type SessionUsageReport, sessionUsageReport } from "./session-usage.ts";
 import {
 	applyToolModifiers,
 	type CacheWarmingMode,
@@ -4844,6 +4845,12 @@ export class AgentSession {
 		return [...runs, ...reported];
 	}
 
+	/** Journal usage plus external work reported on demand, without appending anything to the session. */
+	async getSessionUsage(): Promise<SessionUsageReport> {
+		const local = localSessionUsage(this.sessionManager.getEntries({ images: "defer" }));
+		return sessionUsageReport(local, await this._extensionRunner.emitSessionUsage());
+	}
+
 	/**
 	 * The loaded packages and extensions whose code on disk is no longer the code this process imported.
 	 * The process keeps the imported code across `/new`, `/resume` and `/fork`; `reload()` imports again.
@@ -7181,7 +7188,9 @@ export class AgentSession {
 			cwd: activeCwd,
 		});
 
+		const sessionUsage = await this.getSessionUsage();
 		return await exportSessionToHtml(this.sessionManager, this.state, {
+			sessionUsage,
 			outputPath,
 			cwd: activeCwd,
 			themeName,

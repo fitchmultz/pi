@@ -78,6 +78,7 @@
 - Added `pi.registerMarkdownRenderDecorator()` to style assistant replies during the cached Markdown render, without reparsing terminal styling. See [Markdown render decorators](docs/extensions.md#piregistermarkdownrenderdecoratorcreatedecorator).
 - `models.json` `compat.supportsTemperature` accepts `"effort-none"`, which sends `temperature` only when the request's reasoning effort is `none` on `openai-completions`, `openai-responses`, and `azure-openai-responses`, and means `false` on other APIs. See [models-configuration.md](docs/models-configuration.md)
 - Added `imageModelOverrides` and `classifierModelOverrides` to `models.json` providers ([#11223](https://github.com/earendil-works/pi/issues/11223)). Fitch Pi still accepts `classifierOverrides` for classifier headers. If both maps set the same header, `classifierModelOverrides` wins.
+- `/session` and live HTML exports show main and external costs separately, including subagents reported through [`session_usage`](docs/extensions.md#session_usage). [SDK](docs/sdk.md#session-usage) and [RPC](docs/rpc-commands.md#get_session_usage) callers can request the same breakdown and see when it is incomplete. Roam's cost popover now includes children outside the agent registry.
 
 ### Changed
 

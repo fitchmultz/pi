@@ -149,6 +149,7 @@ import {
 	sessionEntryToContextMessages,
 	type UsageEntry,
 } from "../../core/session-manager.ts";
+import { type SessionUsageSource, sumUsageRows } from "../../core/session-usage.ts";
 import type { CompactView, FullscreenExitOutput, TuiMode } from "../../core/settings-manager.ts";
 import { BUILTIN_SLASH_COMMANDS } from "../../core/slash-commands.ts";
 import { getSourcePackageKey, type SourceInfo } from "../../core/source-info.ts";
@@ -168,7 +169,7 @@ import { getEditorTheme, getMarkdownTheme } from "../../core/theme/widgets.ts";
 import { withBuiltInRenderers } from "../../core/tools/renderers/index.ts";
 import type { TruncationResult } from "../../core/tools/truncate.ts";
 import { hasTrustRequiringProjectResources, ProjectTrustStore } from "../../core/trust-manager.ts";
-import { getUsageCostBreakdown } from "../../core/usage-totals.ts";
+import { usageCostBreakdown } from "../../core/usage-totals.ts";
 import { getBranchSelection } from "../../core/virtual-models.ts";
 import { addMcpServerConfig } from "../../extensions/mcp/config.ts";
 import type { ManagedRestart } from "../../extensions/restart/index.ts";
@@ -302,6 +303,31 @@ function isExpandable(obj: unknown): obj is Expandable {
 function addChatActivity(container: Container, component: Component): void {
 	if (container instanceof ChatContainer) container.addActivity(component);
 	else container.addChild(component);
+}
+
+function usageSourceLabel({ label, note, runs, activeRuns, partial }: SessionUsageSource): string {
+	const counts = [];
+	if (runs !== undefined) counts.push(`${runs} ${runs === 1 ? "run" : "runs"}`);
+	if (activeRuns !== undefined && activeRuns > 0) counts.push(`${activeRuns} active`);
+	const qualifier = note || counts.join(", ");
+	return `${label}${qualifier ? ` (${qualifier})` : ""}${partial && !/\bpartial\b/i.test(qualifier) ? " (partial)" : ""}`;
+}
+
+function formatUsageSubtotal(label: string, usage: Usage): string {
+	const prompt = usage.input + usage.cacheRead + usage.cacheWrite;
+	const tokens = prompt + usage.output;
+	const hit = prompt > 0 ? `, ${((usage.cacheRead / prompt) * 100).toFixed(1)}% cache hit` : "";
+	const detail = tokens > 0 ? ` ${theme.fg("dim", `(${formatTokens(tokens)} tokens${hit})`)}` : "";
+	return `\n${theme.fg("dim", `${label}:`)} $${usage.cost.total.toFixed(3)}${detail}`;
+}
+
+function formatUsageRows(rows: ReturnType<typeof usageCostBreakdown>): string {
+	return rows
+		.map(
+			(entry) =>
+				`\n  ${theme.fg("dim", `${entry.key}:`)} $${entry.cost.toFixed(3)} ${theme.fg("dim", `(${formatTokens(entry.tokens)} tokens)`)}`,
+		)
+		.join("");
 }
 
 function hasSessionConversation(sessionManager: SessionManager): boolean {
@@ -4120,8 +4146,8 @@ export class InteractiveMode {
 			return clearSubmittedEditor();
 		}
 		if (text === "/session") {
-			this.handleSessionCommand();
-			return clearSubmittedEditor();
+			clearSubmittedEditor();
+			return this.handleSessionCommand().then(() => handled);
 		}
 		if (text === "/changelog") {
 			this.handleChangelogCommand();
@@ -8441,22 +8467,34 @@ export class InteractiveMode {
 		this.ui.requestRender();
 	}
 
-	private handleSessionCommand(): void {
-		const stats = this.session.getSessionStats();
+	private async handleSessionCommand(): Promise<void> {
+		const session = this.session;
+		const stats = session.getSessionStats();
 		const sessionName = this.sessionManager.getSessionName();
 		const entries = this.sessionManager.getEntries({ images: "defer" });
 		const cacheWaste = computeCacheWaste(entries, this.session.modelRuntime);
-
-		// Cost/token totals per provider/model actually used (e.g. OpenRouter `auto`
-		// resolves to a concrete responseModel). Usage without model attribution is
-		// grouped separately so the breakdown reconciles with the session total.
-		const usageBreakdown = getUsageCostBreakdown(entries);
 
 		// Snapshot the stats; the text is built on demand so it follows theme changes.
 		const cacheWarmingStatus = this.session.cacheWarmingStatus;
 		const cacheWarmingMode = this.settingsManager.getCacheWarmingMode();
 		const model = this.session.model;
 		const selectedModelKey = `${model?.provider}/${model?.id}`;
+		const report = await session.getSessionUsage();
+		if (
+			session !== this.session ||
+			session.sessionId !== stats.sessionId ||
+			this.runtimeExiting ||
+			session.extensionRunner.isRetiring
+		)
+			return;
+		const external = report.sources.length > 0 || report.errors.length > 0;
+		const usageBreakdown = usageCostBreakdown(report.local.rows);
+		const sources = report.sources.map((source) => ({
+			label: source.label,
+			heading: usageSourceLabel(source),
+			usage: sumUsageRows(source.rows),
+			rows: usageCostBreakdown(source.rows),
+		}));
 		const renderInfo = (): string => {
 			let info = `${theme.bold("Session Info")}\n\n`;
 			if (sessionName) {
@@ -8469,7 +8507,7 @@ export class InteractiveMode {
 			info += `${theme.fg("dim", "User:")} ${stats.userMessages}\n`;
 			info += `${theme.fg("dim", "Assistant:")} ${stats.assistantMessages}\n`;
 			info += `${theme.fg("dim", "Tools:")} ${stats.toolCalls} calls, ${stats.toolResults} results\n\n`;
-			info += `${theme.bold("Tokens")}\n`;
+			info += `${theme.bold(external ? "Tokens (main session)" : "Tokens")}\n`;
 			// "Input" is the full prompt volume. With cache activity, split it into
 			// cached (served from cache) vs uncached (everything else) - the only
 			// provider-independent split. Cache writes, where reported, are a detail
@@ -8496,18 +8534,33 @@ export class InteractiveMode {
 				info += `${theme.fg("dim", "Refresh cost (catalog estimate):")} $${decision.warmCost.toFixed(3)}\n`;
 			}
 
-			if (stats.cost > 0 || cacheWaste.missedTokens > 0) {
+			if (external || stats.cost > 0 || cacheWaste.missedTokens > 0) {
 				info += `\n${theme.bold("Cost")}\n`;
-				info += `${theme.fg("dim", "Total:")} $${stats.cost.toFixed(3)}`;
-				// A single entry repeats the total, unless it names a model other than the selected one.
-				if (usageBreakdown.length > 1 || usageBreakdown[0]?.key !== selectedModelKey) {
-					for (const entry of usageBreakdown) {
-						info += `\n  ${theme.fg("dim", `${entry.key}:`)} $${entry.cost.toFixed(3)} ${theme.fg("dim", `(${formatTokens(entry.tokens)} tokens)`)}`;
+				if (external) {
+					const main = report.local.usage;
+					info += `${theme.fg("dim", "Total:")} $${report.total.cost.total.toFixed(3)}`;
+					if (report.incomplete) info += theme.fg("warning", " (incomplete)");
+					if (sources.length > 0) {
+						const split = [
+							`Main: $${main.cost.total.toFixed(3)}`,
+							...sources.map(({ label, usage }) => `${label}: $${usage.cost.total.toFixed(3)}`),
+						];
+						info += theme.fg("dim", ` (${split.join(" · ")})`);
 					}
+					info += formatUsageSubtotal("Main session", main) + formatUsageRows(usageBreakdown);
+					for (const source of sources)
+						info += formatUsageSubtotal(source.heading, source.usage) + formatUsageRows(source.rows);
+					for (const error of report.errors) info += `\n${theme.fg("warning", `Missing usage: ${error}`)}`;
+				} else {
+					info += `${theme.fg("dim", "Total:")} $${stats.cost.toFixed(3)}`;
+					// A single entry repeats the total, unless it names a model other than the selected one.
+					if (usageBreakdown.length > 1 || usageBreakdown[0]?.key !== selectedModelKey)
+						info += formatUsageRows(usageBreakdown);
 				}
 				if (cacheWaste.missedTokens > 0) {
 					const requestLabel = cacheWaste.missCount === 1 ? "1 request" : `${cacheWaste.missCount} requests`;
-					info += `\n${theme.fg("dim", "Cache overlap estimate (all branches):")} ${cacheWaste.missedTokens.toLocaleString()} tokens, ${requestLabel}`;
+					const scope = external ? "main session, all branches" : "all branches";
+					info += `\n${theme.fg("dim", `Cache overlap estimate (${scope}):`)} ${cacheWaste.missedTokens.toLocaleString()} tokens, ${requestLabel}`;
 					if (cacheWaste.modelSwitchCount > 0) {
 						info += `\n  ${theme.fg("dim", `Includes ${cacheWaste.modelSwitchCount} expected model/provider ${cacheWaste.modelSwitchCount === 1 ? "transition" : "transitions"}`)}`;
 					}

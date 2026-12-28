@@ -22,6 +22,7 @@ import type { ModelRegistry } from "../model-registry.ts";
 import type { ScopedModel } from "../model-resolver.ts";
 import { eventAttachments, promptAttachments, replacePromptImages } from "../prompt-attachments.ts";
 import type { SessionManager } from "../session-manager.ts";
+import { parseSessionUsage, type SessionUsageEvent, type SessionUsageSource } from "../session-usage.ts";
 import { getToolExposureSetting, type Settings } from "../settings-manager.ts";
 import {
 	type BuildSystemPromptOptions,
@@ -198,6 +199,7 @@ type RunnerEmitEvent = Exclude<
 	ExtensionEvent,
 	| ToolCallEvent
 	| BackgroundWorkEvent
+	| SessionUsageEvent
 	| ProjectTrustEvent
 	| ToolResultEvent
 	| UserBashEvent
@@ -1379,6 +1381,37 @@ export class ExtensionRunner {
 			}
 		}
 		return work;
+	}
+
+	/** A read-only query outside the working-session gate, like background_work. */
+	async emitSessionUsage(): Promise<{ sources: SessionUsageSource[]; errors: string[] }> {
+		const event: SessionUsageEvent = { type: "session_usage" };
+		const sources: SessionUsageSource[] = [];
+		const errors: string[] = [];
+		for (const { ext, handlers } of snapshotEventHandlers(this.extensions, event.type)) {
+			for (const handler of handlers) {
+				try {
+					const result: unknown = await invokeHandler(
+						ext,
+						handler,
+						event,
+						this.scopeContext(this.createContext(), ext.path),
+						(error) => this.emitError(error),
+					);
+					sources.push(...parseSessionUsage(result));
+				} catch (err) {
+					const error = err instanceof Error ? err.message : String(err);
+					errors.push(`${ext.path}: ${error}`);
+					this.emitError({
+						extensionPath: ext.path,
+						event: event.type,
+						error,
+						stack: err instanceof Error ? err.stack : undefined,
+					});
+				}
+			}
+		}
+		return { sources, errors };
 	}
 
 	async emitShutdownStrict(event: SessionShutdownEvent): Promise<void> {

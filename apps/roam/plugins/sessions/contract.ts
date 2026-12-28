@@ -915,8 +915,8 @@ const Costs = obj({
 });
 
 /**
- * What the session spent (see `SessionSpend`): its main conversation, and every conversation the worker follows (the
- * main one and each subagent, archived ones too) with its name, its `costs` (its `pi.usage`, the models' and tools'
+ * What the session spent (see `SessionSpend`): its main conversation, and every conversation in Durable (including
+ * archived and unregistered children) with its name, its `costs` (its `pi.usage`, the models' and tools'
  * buckets summed) and its newest answer that sent a prompt (`last`: `null` none, `"unknown"` none found where its worker
  * read back) by its entry (Durable's entry ids rise across the session, so the newest of several conversations' is the
  * highest) with what it cost.
@@ -939,7 +939,7 @@ export type Spend = Static<typeof SpendSchema>;
 /**
  * What session `session` spent, served on its worker from what it already follows of each conversation (the
  * reporter's one observer per conversation), so a page shows the session's total without holding every subagent's
- * transcript: `spend` (`Spend`), `null` until every conversation the session names was observed once (a worker just
+ * transcript: `spend` (`Spend`), `null` until every conversation in Durable was observed once (a worker just
  * started), then live: a new response or tool spend, a subagent added or renamed changes it. Its tick is named like the
  * agent thing's Read (`admitBySessionAccess`), which every holder has.
  */

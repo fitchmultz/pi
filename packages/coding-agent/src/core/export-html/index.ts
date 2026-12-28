@@ -20,6 +20,7 @@ import {
 	writeExportStream,
 } from "../session-export.ts";
 import { getSessionHeaderCwd, readJournalEntries, type SessionEntry, SessionManager } from "../session-manager.ts";
+import type { SessionUsageReport } from "../session-usage.ts";
 import { setCodeRenderer } from "../theme/code.ts";
 import { syntaxRenderer } from "../theme/highlight.ts";
 import { getResolvedThemeColors, getThemeExportColors } from "../theme/theme.ts";
@@ -40,6 +41,8 @@ interface RenderedToolHtml {
 }
 
 export interface ExportOptions {
+	/** Live session snapshot, unavailable for a standalone journal export. */
+	sessionUsage?: SessionUsageReport;
 	outputPath?: string;
 	cwd?: string;
 	themeName?: string;
@@ -138,6 +141,7 @@ function generateThemeVars(themeName?: string): string {
 }
 
 interface SessionData {
+	sessionUsage?: SessionUsageReport;
 	header: ReturnType<SessionManager["getHeader"]>;
 	entries: ReturnType<SessionManager["getEntries"]>;
 	leafId: string | null;
@@ -190,6 +194,9 @@ function buildPrimarySessionJsonBuffer(
 		parts.push(entryBufs[i]!);
 	}
 	parts.push(Buffer.from(`],"leafId":${JSON.stringify(sessionData.leafId)}`, "utf8"));
+	if (sessionData.sessionUsage !== undefined) {
+		parts.push(Buffer.from(`,"sessionUsage":${JSON.stringify(sessionData.sessionUsage)}`, "utf8"));
+	}
 	if (sessionData.systemPrompt !== undefined) {
 		parts.push(Buffer.from(`,"systemPrompt":${JSON.stringify(sessionData.systemPrompt)}`, "utf8"));
 	}
@@ -295,6 +302,8 @@ function* generateHtmlDocumentParts(
 		Buffer.byteLength(JSON.stringify(sessionData.leafId), "utf8");
 	if (sessionData.systemPrompt !== undefined) metaBytes += Buffer.byteLength(sessionData.systemPrompt, "utf8") + 32;
 	if (sessionData.tools !== undefined) metaBytes += Buffer.byteLength(JSON.stringify(sessionData.tools), "utf8") + 16;
+	if (sessionData.sessionUsage !== undefined)
+		metaBytes += Buffer.byteLength(JSON.stringify(sessionData.sessionUsage), "utf8") + 16;
 
 	let entryIdx = 0;
 	let rtIdx = 0;
@@ -549,6 +558,7 @@ export async function exportSessionToHtml(
 	}
 
 	const sessionData: SessionData = {
+		sessionUsage: opts.sessionUsage,
 		header: sm.getHeader(),
 		entries: sm.getEntries(),
 		leafId: sm.getLeafId(),
