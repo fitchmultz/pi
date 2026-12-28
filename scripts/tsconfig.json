@@ -52,6 +52,7 @@
 		"check-declarations.mjs",
 		"check-fork-doc-links.test.mjs",
 		"check-fork-standards.mjs",
+		"check-fork-standards.test.mjs",
 		"check-model-catalog-compat.test.mjs",
 		"check-oxlint-fork.mjs",
 		"check-shell-and-workflows.mjs",

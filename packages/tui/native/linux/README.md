@@ -27,4 +27,6 @@ Install the build dependencies plus the compiler's ASan/UBSan and TSan runtimes,
 node --test test/native-clipboard-linux.test.ts
 ```
 
-The suite compiles current sources in optimized, ASan/UBSan and TSan profiles, runs Clang static analysis when installed, and tests the shipped host addon separately. Tests use isolated high-numbered X11 displays. Missing X11 prerequisites skip local tests but fail Linux CI.
+The suite tests the optimized Node addons and shipped host prebuild on isolated X11 displays. It also runs Clang static analysis when installed. Missing X11 prerequisites skip local tests but fail Linux CI.
+
+Standalone C23 executables run under ASan/UBSan with leak detection and, separately, TSan. They exercise concurrent XDM-authenticated reads, N-API callbacks, worker contention, timeouts, and recovery without loading TSan into uninstrumented V8. Node 26+ also runs the addon suite under ASan/UBSan with leak detection. Node 24 has an [OpenSSL startup leak](https://github.com/nodejs/node/commit/3bdd2a95b2) even with no addon loaded.

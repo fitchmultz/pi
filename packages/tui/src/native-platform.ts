@@ -27,8 +27,16 @@ const helpers = new Map<string, NativePlatformHelper | undefined>();
 let linuxLibc: "gnu" | "musl" | undefined;
 
 export function getLinuxLibc(): "gnu" | "musl" {
-	const report = process.report?.getReport() as { header?: { glibcVersionRuntime?: string } } | undefined;
-	return report?.header?.glibcVersionRuntime ? "gnu" : "musl";
+	const report: unknown = process.report?.getReport();
+	if (typeof report !== "object" || report === null || !("header" in report)) {
+		return "musl";
+	}
+	const { header } = report;
+	if (typeof header !== "object" || header === null || !("glibcVersionRuntime" in header)) {
+		return "musl";
+	}
+	const { glibcVersionRuntime } = header;
+	return typeof glibcVersionRuntime === "string" && glibcVersionRuntime !== "" ? "gnu" : "musl";
 }
 
 function loadNativePlatformHelper(platform: string, suffix = ""): NativePlatformHelper | undefined {

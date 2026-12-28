@@ -1,5 +1,6 @@
-import { spawnSync } from "node:child_process";
-import { readdirSync, statSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { requireUpstreamRef } from "./fork-sources.mjs";
 
 const scripts = [
 	"test.sh",
@@ -12,13 +13,34 @@ const scripts = [
 	"packages/tui/native/darwin/build.sh",
 	"packages/tui/native/linux/build.sh",
 ];
-const upstream = new Set(["pi-roam-tests.yml", "approve-contributor.yml", "remove-labels-on-close.yml"]);
+const upstreamRef = requireUpstreamRef();
+const upstreamWorkflows = new Set(
+	execFileSync("git", ["ls-tree", "-r", "--name-only", "-z", upstreamRef, "--", ".github/workflows"], {
+		encoding: "utf8",
+	})
+		.split("\0")
+		.filter(Boolean),
+);
 const workflows = readdirSync(".github/workflows")
-	.filter((file) => file.endsWith(".yml") && !upstream.has(file))
-	.map((file) => `.github/workflows/${file}`);
+	.filter((file) => /\.ya?ml$/.test(file))
+	.sort((a, b) => a.localeCompare(b, "en"))
+	.map((file) => `.github/workflows/${file}`)
+	.filter((file) => {
+		if (!statSync(file).isFile()) {
+			throw new Error(`Expected a file: ${file}`);
+		}
+		if (!upstreamWorkflows.has(file)) {
+			return true;
+		}
+		const upstreamContent = execFileSync("git", ["show", `${upstreamRef}:${file}`]);
+		return !readFileSync(file).equals(upstreamContent);
+	});
 
 for (const [tool, files] of Object.entries({ shellcheck: scripts, actionlint: workflows })) {
 	if (files.length === 0) {
+		if (tool === "actionlint") {
+			continue;
+		}
 		throw new Error(`No files found for ${tool}`);
 	}
 	for (const file of files) {
