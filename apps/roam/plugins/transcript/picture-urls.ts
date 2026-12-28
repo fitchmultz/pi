@@ -22,10 +22,10 @@ export function occurrence(item: MediaReference): string {
 	return item.queuedAs === undefined ? position(item.ref) : `queued:${item.queuedAs}:${item.ref.part}`;
 }
 
-/** The worker aliases stored bytes by their first position on this feed, never by publishing a storage address. */
+/** The worker aliases stored bytes by their first position when filenames agree, never by publishing a storage address. */
 function transfer(item: MediaReference): string {
 	const key = item.sharedWith === undefined ? occurrence(item) : position(item.sharedWith);
-	return `${item.type}:${item.mimeType}:${key}`;
+	return `${item.type}:${item.mimeType}:${key}${item.filename === undefined ? "" : `:${item.filename}`}`;
 }
 
 /** A picture as the store has it: loading, loaded with its URL and size, or failed. */

@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { INPUT_ENTRY } from "@earendil-works/pi-roam/v1/harness";
+import type { MediaRef } from "@earendil-works/pi-roam/v1/sessions";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
 import {
 	type EntryRecord,
@@ -11,7 +12,7 @@ import {
 	type PersistedContent,
 	ROOT_CONVERSATION_ID,
 } from "@earendil-works/pi-roam/v1/worker";
-import { entryContent, mediaBytes, mediaInfo, mediaPart, viewMapper } from "../media-references.ts";
+import { entryContent, mediaBytes, mediaInfo, mediaPart, shownEntry, viewMapper } from "../media-references.ts";
 
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAAD";
 
@@ -205,6 +206,48 @@ await describe("media projections", async () => {
 			const named = { ...image, filename: "second.png" };
 			assert.equal((await mediaInfo(named, media, purpose)).filename, "second.png");
 		}
+	});
+	await it("gives identical pictures with different filenames separate references", async () => {
+		const storedImage = await media.put(Buffer.from(PNG, "base64"), { mimeType: "image/png" });
+		const picture = {
+			type: "image" as const,
+			mimeType: "image/png",
+			blobRef: storedImage.ref,
+			sha256: storedImage.sha256,
+			size: storedImage.size,
+			width: 2,
+			height: 3,
+		};
+		const entry = {
+			id: ids.entry(4),
+			conversationId: ROOT_CONVERSATION_ID,
+			kind: "pi.user",
+			model: [
+				{
+					role: "user" as const,
+					content: [
+						{ ...picture, filename: "first.png" },
+						{ ...picture, filename: "second.png" },
+					],
+					timestamp: 1,
+				},
+			],
+		} satisfies EntryRecord;
+		const projected = { type: "image", mimeType: "image/png", size: storedImage.size, width: 2, height: 3 };
+		const ref = (part: number): MediaRef => ({ kind: "entry", entry: entry.id, message: 0, part });
+		assert.deepStrictEqual(shownEntry(entry, new Map<string, MediaRef>()), {
+			...entry,
+			model: [
+				{
+					role: "user",
+					timestamp: 1,
+					content: [
+						{ ...projected, filename: "first.png", ref: ref(0) },
+						{ ...projected, filename: "second.png", ref: ref(1) },
+					],
+				},
+			],
+		});
 	});
 	await it("shares stored bytes but never guesses between identical placements", () => {
 		const conversation = { id: ROOT_CONVERSATION_ID };

@@ -305,7 +305,9 @@ function shownParts(
 			return part;
 		}
 		const ref = refOf(index);
-		const key = isStoredMedia(part) ? `${part.type}:${part.mimeType}:${part.blobRef}` : undefined;
+		// A signed address carries its occurrence's filename, so identical bytes with another name cannot share one.
+		const filename = part.filename === undefined ? "" : `:${part.filename}`;
+		const key = isStoredMedia(part) ? `${part.type}:${part.mimeType}:${part.blobRef}${filename}` : undefined;
 		const sharedWith = key === undefined ? undefined : aliases?.get(key);
 		if (key !== undefined && sharedWith === undefined) {
 			aliases?.set(key, ref);

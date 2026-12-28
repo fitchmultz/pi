@@ -171,6 +171,24 @@ describe("a transcript's pictures' URLs", () => {
 		urls.close();
 	});
 
+	it("keeps identical pictures with different filenames on separate signed addresses", async () => {
+		const first: ImageReference = { ...image(0), filename: "first.png" };
+		const second: ImageReference = { ...image(1), filename: "second.png", sharedWith: first.ref };
+		const opened: MediaRef[] = [];
+		const urls = new PictureUrls({
+			open: async (ref) => {
+				opened.push(ref);
+				return { state: "present", url: `/x/pi.sessions/media/${ref.kind === "entry" ? ref.part : 0}` };
+			},
+		});
+		urls.hold([first, second], actionOverlap);
+		await settle();
+		assert.deepEqual(opened, [first.ref, second.ref]);
+		assert.deepEqual(urls.state(first), { kind: "loaded", src: "/x/pi.sessions/media/0", width: 4, height: 3 });
+		assert.deepEqual(urls.state(second), { kind: "loaded", src: "/x/pi.sessions/media/1", width: 4, height: 3 });
+		urls.close();
+	});
+
 	it("uses another queued holder when the first metadata lookup reports missing", async () => {
 		const first: ImageReference = { ...image(0), ref: { kind: "queued", item: 7, part: 0 } };
 		const second: ImageReference = { ...image(0), ref: { kind: "queued", item: 8, part: 0 }, sharedWith: first.ref };
