@@ -51,6 +51,7 @@ import {
 import {
 	appendGoogleStrictToolFallbackDiagnostic,
 	applyGoogleServiceTierPricing,
+	GOOGLE_NEON_STOP_SEQUENCES,
 	googlePromptModalities,
 	isGoogleStrictToolRejectionError,
 	needsGoogleNeonStopSequence,
@@ -152,7 +153,7 @@ function streamInteractions(
 					thinking_summaries: options?.thinkingSummaries,
 					tool_choice: strict.choice,
 					...(streamToolArgs ? { stream_function_call_arguments: true } : {}),
-					...(needsGoogleNeonStopSequence(model) ? { stop_sequences: ["\nuser\n"] } : {}),
+					...(needsGoogleNeonStopSequence(model) ? { stop_sequences: [...GOOGLE_NEON_STOP_SEQUENCES] } : {}),
 				},
 				service_tier: options?.serviceTier ?? "standard",
 				...(shouldDisableGoogleCacheWrites(model, options?.cacheRetention) && { cache_control: { mode: "off" } }),

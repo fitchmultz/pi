@@ -151,7 +151,7 @@ export const catalog = {
 		allKinds: "모든 종류",
 		notOffered: "여기서 이 항목을 만들 권한이 없습니다.",
 		privateChoice: "비공개",
-		privateChoiceHint: "나와 내가 추가한 사용자만 볼 수 있습니다.",
+		privateChoiceHint: "나와 관리자, 여기에 추가한 사용자만 볼 수 있습니다.",
 		search: "검색",
 		overrideHere: "여기서 재정의",
 		nothingToAdd: "여기에 추가할 항목이 없습니다.",

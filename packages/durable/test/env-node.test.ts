@@ -1236,7 +1236,7 @@ describe("file mutation queues", () => {
 			},
 			BACKGROUND_CONTEXT,
 		);
-		await started.promise;
+		await Promise.race([started.promise, writer]);
 		return async () => {
 			release.resolve();
 			await writer;
@@ -1343,6 +1343,38 @@ describe("file mutation queues", () => {
 		}
 		await withTimeout(waiter, 2000);
 		expect(getOrThrow(await env.readTextFile("target", BACKGROUND_CONTEXT))).toBe("after");
+	});
+
+	it("serializes reservations of a self-looping symlink through a directory alias", async () => {
+		const env = new NodeExecutionEnv({ cwd: createTempDir() });
+		mkdirSync(join(env.cwd, "real"));
+		await symlink("real", join(env.cwd, "alias"), "dir");
+		await symlink("loop", join(env.cwd, "real", "loop"));
+		const release = await hold(env, ["real/loop"]);
+		const { signal } = new AbortController();
+		const run = vi.fn(async () => {});
+		const waiter = withFileMutationQueues(env, ["alias/loop"], run, withAbortSignal(signal, BACKGROUND_CONTEXT));
+		try {
+			// Wait past the path lookup's abort listener before checking that the writer is blocked.
+			const [lookup] = getEventListeners(signal, "abort");
+			await waitFor(async () => getEventListeners(signal, "abort")[0] !== lookup, 2000);
+			expect(run).not.toHaveBeenCalled();
+		} finally {
+			await release();
+		}
+		await waiter;
+		expect(run).toHaveBeenCalledTimes(1);
+	});
+
+	it("preserves the canonical path error for a child of a looping symlink", async () => {
+		const env = new NodeExecutionEnv({ cwd: createTempDir() });
+		await symlink("loop", join(env.cwd, "loop"), "dir");
+		const run = vi.fn(async () => {});
+		await expect(withFileMutationQueues(env, ["loop/child"], run, BACKGROUND_CONTEXT)).rejects.toMatchObject({
+			path: join(env.cwd, "loop", "child"),
+			cause: { syscall: "realpath" },
+		});
+		expect(run).not.toHaveBeenCalled();
 	});
 
 	it.each(["single", "edit", "write"])("holds the second file of a batch against %s", async (operation) => {
