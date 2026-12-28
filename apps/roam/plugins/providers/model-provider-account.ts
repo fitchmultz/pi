@@ -482,6 +482,8 @@ function compose(
 	if (composed.kind === "failed") return { ...of, result: composed };
 	const byId = new Map<string, Model<Api>>();
 	for (const model of composed.models) byId.set(model.id, model);
+	// The worker can still resolve a session's saved choice. Only visible models contribute rows.
+	for (const model of composed.hidden) byId.set(model.id, model);
 	const typedById = new Map<string, TypedModel>();
 	for (const model of typed) {
 		if (byId.has(model.id) || typedById.has(model.id)) continue;

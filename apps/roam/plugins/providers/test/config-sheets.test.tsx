@@ -20,6 +20,7 @@ import {
 	withTicks,
 } from "@earendil-works/pi-roam/v1";
 import type { AttemptId } from "@earendil-works/pi-roam/v1/auth";
+import { PHONE } from "@earendil-works/pi-roam/v1/testing";
 import type { ComponentPage } from "@earendil-works/pi-roam/v1/testing/component";
 import { componentOf, ThingPart } from "@earendil-works/pi-roam/v1/web";
 import { SignInForm, type SignInFormProps } from "@earendil-works/pi-roam/v1/web/auth";
@@ -200,6 +201,29 @@ describe("built-in Settings registrations", () => {
 });
 
 describe("a provider's configuration", () => {
+	it("saves stream defaults and lets the provider choose its service tier again", async () => {
+		const at = await opened({ set: {} });
+		const { page } = at;
+		const { config } = await configOf(page, at);
+		await press(page, "[data-providers-advanced]");
+		await press(page, "[data-providers-thinking-display] [role=combobox]");
+		await press(page, '[data-open] [data-pick-option="omitted"]');
+		await waitFor(() => assert.equal(config.value.connection.thinkingDisplay, "omitted"));
+		await press(page, "[data-providers-service-tier] [role=combobox]");
+		await press(page, '[data-open] [data-pick-option="priority"]');
+		await waitFor(() => assert.equal(config.value.connection.serviceTier, "priority"));
+		await page.setViewport(PHONE);
+		await page.loaded();
+		assert.ok(document.documentElement.scrollWidth <= window.innerWidth);
+		await press(page, "[data-providers-disable-continuation]");
+		await waitFor(() => assert.equal(config.value.connection.disableContinuation, true));
+		await press(page, "[data-providers-service-tier] [role=combobox]");
+		await press(page, '[data-open] [data-pick-option="inherit"]');
+		await waitFor(() =>
+			assert.deepEqual(config.value.connection, { thinkingDisplay: "omitted", disableContinuation: true }),
+		);
+	});
+
 	it("opens the connection by default when its stored configuration has a problem", async () => {
 		const { page } = await opened({ unchecked: { baseUrl: 5 } });
 		const trigger = await shown("[data-providers-advanced]");

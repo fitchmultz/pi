@@ -50,6 +50,7 @@ export function serveAgentThing(host: FacetHost<PiRoamPrincipal>): void {
 					return placed;
 				},
 				setCompaction: (args, ctx) => store.setCompaction({ agentThing, ...args }, ctx),
+				setMaxTurns: (args, ctx) => store.setMaxTurns({ agentThing, ...args }, ctx),
 				// Spawn's, the agents' only: a subagent's tools are the main agent's to choose.
 				setTools: (args, ctx) => store.setTools({ agentThing, ...args }, ctx),
 				archiveAgent: (args, ctx) => store.archive({ agentThing, ...args }, ctx),
@@ -68,7 +69,7 @@ export function serveAgentThing(host: FacetHost<PiRoamPrincipal>): void {
 				},
 			};
 		},
-		making: async ({ thing: agentThing, workspace, input: { model, location, standIn } }, ctx) => {
+		making: async ({ thing: agentThing, workspace, input: { model, location, standIn, maxTurns } }, ctx) => {
 			await (await ctx.get(AgentStore, {})).insert(
 				{
 					agentThing,
@@ -76,6 +77,7 @@ export function serveAgentThing(host: FacetHost<PiRoamPrincipal>): void {
 					model,
 					location: location.kind === "nowhere" ? null : location.location,
 					standIn: standIn ?? "",
+					...(maxTurns === undefined ? {} : { maxTurns }),
 				},
 				ctx,
 			);

@@ -7,9 +7,16 @@ import type {
 	HooksOf,
 	HookTask,
 	PromptSection,
+	ToolHooks,
 	ToolRegistration,
 	Wrap,
 } from "./types.ts";
+
+/** Register tool hooks without loading the scheduler (e.g. in image processors). */
+export const TOOL_TASK_KIND = "pi.tool";
+export function toolHook(handlers: Partial<ToolHooks>): HookRegistration {
+	return { task: TOOL_TASK_KIND, handlers };
+}
 
 /** Identity function that types an extension. */
 export function defineExtension<Tool extends ToolRegistration = ToolRegistration>(

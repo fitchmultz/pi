@@ -6,7 +6,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { layerEntriesOf, type PiFileEntry } from "../pi-file-config.ts";
+import { exportPiFileConfig, exportPiFileEntry, layerEntriesOf, type PiFileEntry } from "../pi-file-config.ts";
 
 /** The entries of `servers`, by name. */
 function entries(servers: Record<string, unknown>): Record<string, PiFileEntry> {
@@ -56,11 +56,157 @@ describe("this Pi's mcp.json entries", () => {
 		assert.equal(reason(got.odd), "enabled must be true or false");
 	});
 
-	it("refuses what the kind can't hold, credentials, variables, a relative folder and a name it can't key; the rest is kept", () => {
+	it("maps headers and env literals and secret references into McpConfigValues", () => {
 		const got = entries({
-			headers: { url: "https://example.com/mcp", headers: { Authorization: "x" } },
+			api: {
+				url: "https://api.example.com/mcp",
+				headers: {
+					"X-Tenant": "acme",
+					Authorization: { secret: "api_auth" },
+					"X-Sub": `\${secret:bundle#sub_token}`,
+				},
+			},
+			worker: {
+				command: "node",
+				args: ["server.js"],
+				env: {
+					NODE_ENV: "production",
+					API_KEY: { secret: "worker_key", key: "token" },
+					ALT_KEY: `\${secret:alt_key}`,
+				},
+			},
+		});
+		assert.deepEqual(got.api, {
+			kind: "server",
+			input: {
+				transport: {
+					kind: "http",
+					url: "https://api.example.com/mcp",
+					headers: {
+						"X-Tenant": "acme",
+						Authorization: { secret: "api_auth" },
+						"X-Sub": { secret: "bundle", key: "sub_token" },
+					},
+				},
+			},
+			notApplied: [],
+		});
+		assert.deepEqual(got.worker, {
+			kind: "server",
+			input: {
+				transport: {
+					kind: "stdio",
+					command: "node",
+					args: ["server.js"],
+					env: {
+						NODE_ENV: "production",
+						API_KEY: { secret: "worker_key", key: "token" },
+						ALT_KEY: { secret: "alt_key" },
+					},
+				},
+			},
+			notApplied: [],
+		});
+	});
+
+	it("exports transports back to Pi mcp.json keeping secret references and never writing resolved secrets", () => {
+		const imported = entries({
+			api: {
+				url: "https://api.example.com/mcp",
+				headers: {
+					Authorization: `\${secret:api_token}`,
+					"X-Key": { secret: "bundle", key: "k1" },
+					"X-Client": "pi",
+				},
+			},
+			cli: {
+				command: "npx",
+				args: ["-y", "tool"],
+				cwd: "/srv/tool",
+				env: {
+					TOKEN: { secret: "cli_token" },
+					MODE: "fast",
+				},
+			},
+		});
+		assert.equal(imported.api?.kind, "server");
+		assert.equal(imported.cli?.kind, "server");
+		const exported = exportPiFileConfig({
+			api: imported.api.input.transport,
+			cli: imported.cli.input.transport,
+		});
+		assert.deepEqual(exported, {
+			mcpServers: {
+				api: {
+					url: "https://api.example.com/mcp",
+					headers: {
+						Authorization: { secret: "api_token" },
+						"X-Key": { secret: "bundle", key: "k1" },
+						"X-Client": "pi",
+					},
+				},
+				cli: {
+					command: "npx",
+					args: ["-y", "tool"],
+					cwd: "/srv/tool",
+					env: {
+						TOKEN: { secret: "cli_token" },
+						MODE: "fast",
+					},
+				},
+			},
+		});
+		// Round-trip re-import produces the exact same transport configs.
+		const reimported = entries(exported.mcpServers);
+		assert.deepEqual(reimported.api, imported.api);
+		assert.deepEqual(reimported.cli, imported.cli);
+
+		// Literal strings containing `${...}` syntax export as `{ literal }` and round-trip cleanly without turning
+		// into secret references or being rejected as unexpanded variables.
+		const literalTransport = {
+			kind: "http" as const,
+			url: "https://api.example.com/mcp",
+			headers: {
+				"X-Looks-Like-Secret": `\${secret:not_a_ref}`,
+				"X-Looks-Like-Var": `prefix-\${FOO}`,
+				"X-Plain": "plain",
+			},
+		};
+		const exportedLiteral = exportPiFileConfig({ lit: literalTransport });
+		assert.deepEqual(exportedLiteral.mcpServers.lit, {
+			url: "https://api.example.com/mcp",
+			headers: {
+				"X-Looks-Like-Secret": { literal: `\${secret:not_a_ref}` },
+				"X-Looks-Like-Var": { literal: `prefix-\${FOO}` },
+				"X-Plain": "plain",
+			},
+		});
+		const reimportedLiteral = entries(exportedLiteral.mcpServers).lit;
+		assert.equal(reimportedLiteral?.kind, "server");
+		assert.deepEqual(reimportedLiteral.input.transport, literalTransport);
+
+		assert.throws(
+			() =>
+				exportPiFileEntry({
+					kind: "http",
+					url: "https://api.example.com/mcp",
+					headers: { Authorization: { secret: "../bad" } },
+				}),
+			/malformed secret name/,
+		);
+	});
+
+	it("refuses what the kind can't hold, credentials, variables, malformed secret refs, a relative folder and a name it can't key; the rest is kept", () => {
+		const got = entries({
 			oauth: { url: "https://example.com/mcp", oauth: { clientId: "c" } },
-			env: { command: "a", env: { A: "b" } },
+			auth: { url: "https://example.com/mcp", auth: { type: "bearer" } },
+			headersOnStdio: { command: "a", headers: { Authorization: "x" } },
+			envOnHttp: { url: "https://example.com/mcp", env: { A: "b" } },
+			badSecretName: { url: "https://example.com/mcp", headers: { Authorization: { secret: "../bad" } } },
+			protoSecretName: { url: "https://example.com/mcp", headers: { Authorization: { secret: "__proto__" } } },
+			badSecretTemplate: { command: "a", env: { TOKEN: `\${secret:bad name}` } },
+			headerVar: { url: "https://example.com/mcp", headers: { Authorization: `Bearer \${TOKEN}` } },
+			envVar: { command: "a", env: { TOKEN: `\${TOKEN}` } },
 			userinfo: { url: "https://user:pass@example.com/mcp" },
 			variable: { url: `https://example.com/\${PATH}` },
 			argument: { command: "a", args: [`\${KEY}`] },
@@ -73,10 +219,15 @@ describe("this Pi's mcp.json entries", () => {
 			["x".repeat(201)]: { command: "npx" },
 			kept: { url: "https://example.com/mcp" },
 		});
-		for (const name of ["headers", "oauth", "env"])
+		for (const name of ["oauth", "auth"])
 			assert.match(reason(got[name]), /aren't supported in this Pi's mcp.json yet/);
+		assert.match(reason(got.headersOnStdio), /only supported on HTTP/);
+		assert.match(reason(got.envOnHttp), /only supported on stdio/);
+		for (const name of ["badSecretName", "protoSecretName", "badSecretTemplate"])
+			assert.match(reason(got[name]), /malformed secret name/);
+		for (const name of ["headerVar", "envVar", "variable", "argument"])
+			assert.match(reason(got[name]), /expands no variables/);
 		assert.match(reason(got.userinfo), /carries credentials/);
-		for (const name of ["variable", "argument"]) assert.match(reason(got[name]), /expands no variables/);
 		for (const name of ["relative", "home"]) assert.match(reason(got[name]), /full path/);
 		for (const name of ["notAnObject", "neither", "sse", "files/a~b"]) assert.equal(got[name]?.kind, "refused", name);
 		assert.equal(got["x".repeat(201)]?.kind, "refused", "a name longer than a key refused");
@@ -95,10 +246,11 @@ describe("this Pi's mcp.json entries", () => {
 			c: { command: `/opt/m4rk4/\${BIN}` },
 			d: { command: "a", args: [`--key=m4rk5\${KEY}`] },
 			e: { command: "a", cwd: "m4rk6/work" },
-			f: { url: "https://example.com/mcp", headers: { Authorization: "Bearer m4rk7" } },
-			g: { command: "a", env: { TOKEN: "m4rk8" } },
+			f: { url: "https://example.com/mcp", headers: { Authorization: "Bearer m4rk7\r\nEvil: 1" } },
+			g: { command: "a", env: { TOKEN: `m4rk8\${UNEXPANDED}` } },
 			h: { url: "https://example.com/mcp", enabled: "m4rk9" },
 			i: { url: `https://example.com/${"m4rk0".repeat(500)}` },
+			j: { url: "https://example.com/mcp", headers: { Authorization: { secret: "bad m4rk11" } } },
 		});
 		for (const [name, entry] of got) {
 			assert.equal(entry.kind, "refused", name);

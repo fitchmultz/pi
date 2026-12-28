@@ -43,9 +43,11 @@ import {
 	conversationId,
 	INPUT_ENTRY,
 	type ModelChoice,
+	sameModelChoice,
 } from "@earendil-works/pi-roam/v1/harness";
 import type { ModelId, ProviderId } from "@earendil-works/pi-roam/v1/providers";
 import {
+	type AgentState,
 	type ConversationView,
 	LiveDoc,
 	type LiveState,
@@ -59,7 +61,14 @@ import {
 	SessionSettings,
 	type SessionSettings as Settings,
 } from "@earendil-works/pi-roam/v1/worker/harness";
-import type { ConversationInfo, LocationOrNull, ModelChoiceOrNull, RunState, Spend } from "./contract.ts";
+import type {
+	ConversationInfo,
+	LocationOrNull,
+	ModelChoiceOrNull,
+	PersistentStatus,
+	RunState,
+	Spend,
+} from "./contract.ts";
 import { MAIN_NAME, OwnAgent, type Report } from "./own.ts";
 import { sessionsPlugin } from "./plugin.ts";
 import { ConversationSpending, NO_OPS, SpendPublisher, Spent, type ViewOps } from "./spend.ts";
@@ -111,6 +120,8 @@ type Seen = {
 	topLevel: boolean;
 	model: ModelChoiceOrNull;
 	run: RunState;
+	/** Persistent reasoning state (`undefined` when never configured/active; `{ active: false }` once deactivated). */
+	persistent: PersistentStatus | undefined;
 	/** When its current run was first seen busy (`NO_TIME`: not busy). */
 	startedAt: EpochMs;
 	/** Its newest entry's time (`NO_TIME`: none with a time yet). */
@@ -264,6 +275,7 @@ export class Reporter {
 			topLevel: false,
 			model: null,
 			run: IDLE,
+			persistent: undefined,
 			startedAt: NO_TIME,
 			lastActivityAt: NO_TIME,
 			lastMessageAt: NO_TIME,
@@ -333,6 +345,7 @@ export class Reporter {
 		const live = value.docs[LiveDoc.definition.kind] as Readonly<LiveState> | undefined;
 		const run = runOf(live ?? NO_LIVE, seen);
 		const model = modelOf(value);
+		const persistent = persistentOf(value, seen);
 		const topLevel = value.conversation.owner === undefined;
 		let { lastActivityAt, lastMessageAt, answeredAt } = seen;
 		for (const entry of value.entries) {
@@ -347,10 +360,12 @@ export class Reporter {
 		}
 		if (seen.spending.record(value, ops) || !seen.observed) this.#spendChanged();
 		const sameRunNow = sameRun(seen.run, run);
+		const samePersistentNow = samePersistent(seen.persistent, persistent);
 		if (
 			seen.observed &&
 			sameRunNow &&
 			sameModel(seen.model, model) &&
+			samePersistentNow &&
 			seen.topLevel === topLevel &&
 			seen.lastActivityAt === lastActivityAt &&
 			seen.lastMessageAt === lastMessageAt &&
@@ -359,6 +374,7 @@ export class Reporter {
 			return;
 		if (!sameRunNow) seen.run = run;
 		if (!sameModel(seen.model, model)) seen.model = model;
+		if (!samePersistentNow || !sameRunNow || !seen.observed) seen.persistent = persistent;
 		Object.assign(seen, { observed: true, topLevel, lastActivityAt, lastMessageAt, answeredAt, info: undefined });
 		this.changed();
 	}
@@ -446,6 +462,7 @@ export class Reporter {
 				model: seen.model,
 				location: seen.location.value,
 				run: seen.run,
+				...(seen.persistent === undefined ? {} : { persistent: seen.persistent }),
 				lastActivityAt: seen.lastActivityAt,
 			};
 			conversations.set(seen.key, seen.info);
@@ -602,16 +619,67 @@ function runOf(state: Readonly<LiveState>, seen: Seen): RunState {
 
 /** The model a conversation's agent uses (`pi.agent`): `null` while it has none. */
 function modelOf(view: ConversationView): ModelChoiceOrNull {
-	const agent = view.docs["pi.agent"] as
-		| { readonly model?: { readonly provider: string; readonly modelId: string }; readonly thinkingLevel?: string }
-		| undefined;
+	const agent = view.docs["pi.agent"] as Readonly<AgentState> | undefined;
 	if (agent?.model === undefined) return null;
 	// The levels Durable stores are pi-ai's, `ThinkingLevel`'s names; none stored: off.
 	const thinking = (agent.thinkingLevel ?? "off") as ModelChoice["thinking"];
 	// The harness configures a conversation's model by the model provider's id and the model's id there (`changeOf`,
 	// harness/settings.ts): Durable's agent document names them back.
 	const provider = agent.model.provider as ProviderId;
-	return { provider, model: agent.model.modelId as ModelId, thinking };
+	return {
+		provider,
+		model: agent.model.modelId as ModelId,
+		thinking,
+		...(agent.persistence === undefined ? {} : { persistence: agent.persistence }),
+		...(agent.renewPersistentDeadline === undefined
+			? {}
+			: { renewPersistentDeadline: agent.renewPersistentDeadline }),
+	};
+}
+
+/**
+ * The persistent-reasoning status reported from `pi.agent`: active when `persistence === "persistent"` or a pin is
+ * present (with clock mode, immutable budget timestamps `startedAt`/`deadlineAt`, auto-renewal policy, and renewal
+ * intent); explicitly `{ active: false }` once deactivated or when `persistence === "standard"` / renewal is explicitly
+ * set; `undefined` when never configured or active.
+ */
+function persistentOf(view: ConversationView, seen: Seen): PersistentStatus | undefined {
+	const agent = view.docs["pi.agent"] as Readonly<AgentState> | undefined;
+	const pin = agent?.persistentReasoning;
+	const active = agent?.persistence === "persistent" || pin !== undefined;
+	if (!active) {
+		if (
+			seen.persistent === undefined &&
+			agent?.persistence === undefined &&
+			agent?.renewPersistentDeadline === undefined
+		) {
+			return undefined;
+		}
+		return {
+			active: false,
+			...(agent?.renewPersistentDeadline === undefined ? {} : { renewOnDeadline: agent.renewPersistentDeadline }),
+		};
+	}
+	return {
+		active: true,
+		...(pin === undefined
+			? {}
+			: {
+					clock: pin.clock,
+					startedAt: epochOf(pin.startedAt),
+					...(pin.deadlineAt === undefined ? {} : { deadlineAt: epochOf(pin.deadlineAt) }),
+					...(pin.renewal === undefined
+						? {}
+						: {
+								renewal: {
+									requestedAt: epochOf(pin.renewal.requestedAt),
+									reason: pin.renewal.reason,
+									attempt: pin.renewal.attempt,
+								},
+							}),
+				}),
+		...(agent?.renewPersistentDeadline === undefined ? {} : { renewOnDeadline: agent.renewPersistentDeadline }),
+	};
 }
 
 /**
@@ -683,12 +751,27 @@ function sameConversation(before: ConversationInfo | undefined, now: Conversatio
 		before.lastActivityAt === now.lastActivityAt &&
 		before.location === now.location &&
 		sameModel(before.model, now.model) &&
-		sameRun(before.run, now.run)
+		sameRun(before.run, now.run) &&
+		samePersistent(before.persistent, now.persistent)
 	);
 }
 
 /** Whether two model choices are the same, field by field. */
 function sameModel(a: ModelChoiceOrNull, b: ModelChoiceOrNull): boolean {
-	if (a === null || b === null) return a === b;
-	return a.provider === b.provider && a.model === b.model && a.thinking === b.thinking;
+	return sameModelChoice(a, b);
+}
+
+/** Whether two persistent-reasoning statuses represent the same logical state. */
+function samePersistent(a: PersistentStatus | undefined, b: PersistentStatus | undefined): boolean {
+	if (a === undefined || b === undefined) return a === b;
+	return (
+		a.active === b.active &&
+		a.clock === b.clock &&
+		a.startedAt === b.startedAt &&
+		a.deadlineAt === b.deadlineAt &&
+		a.renewOnDeadline === b.renewOnDeadline &&
+		a.renewal?.requestedAt === b.renewal?.requestedAt &&
+		a.renewal?.reason === b.renewal?.reason &&
+		a.renewal?.attempt === b.renewal?.attempt
+	);
 }

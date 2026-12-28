@@ -122,7 +122,12 @@ function builtInRefusal(
 		entry.compat === undefined &&
 		Object.keys(entry.modelOverrides ?? {}).length === 0 &&
 		entry.apiKey === undefined &&
-		entry.authHeader === undefined
+		entry.authHeader === undefined &&
+		entry.preferLocalLoopback === undefined &&
+		entry.thinkingDisplay === undefined &&
+		entry.serviceTier === undefined &&
+		entry.disableContinuation === undefined &&
+		entry.googleApi === undefined
 	) {
 		return messages.message("checkEmpty");
 	}

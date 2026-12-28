@@ -111,7 +111,7 @@ function streamInteractions(
 
 		const request = createInteractionClient(model, options, events);
 		const canTrack = options?.store !== false && !options?.disableContinuation && !options?.cacheWarm;
-		const sessionId = canTrack ? options?.sessionId : undefined;
+		const sessionId = canTrack ? (options?.connectionKey ?? options?.sessionId) : undefined;
 		const ownerFor = sessionId !== undefined ? await request.threadOwner() : undefined;
 		const owner = ownerFor?.(model.id);
 		const key = owner === undefined ? undefined : JSON.stringify([sessionId, owner]);

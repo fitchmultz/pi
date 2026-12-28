@@ -241,8 +241,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "the model check refuses a model the new session's agents aren't offered there",
 		file: `${S}/choice-checks.ts`,
-		find: 'if (await listOffers(await ctx.get(SessionModels, { workspace, agents: "new" }), model, ctx)) return;',
-		replace: "return;",
+		find: "if (!(await listOffers(list, model, ctx))) {",
+		replace: "if (false) {",
 		tests: SESSION,
 	},
 	{
@@ -566,8 +566,9 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1503: Configure on the agent thing at Editor: a group's Editor row on a project reaches its sessions",
 		file: `${S}/contract.ts`,
-		find: 'gives: ["read", "setModel", "moveLocation", "setCompaction", "setMain"],\n\t\t\tatLeast: editor,',
-		replace: 'gives: ["read", "setModel", "moveLocation", "setCompaction", "setMain"],\n\t\t\tatLeast: admin,',
+		find: 'gives: ["read", "setModel", "moveLocation", "setCompaction", "setMaxTurns", "setMain"],\n\t\t\tatLeast: editor,',
+		replace:
+			'gives: ["read", "setModel", "moveLocation", "setCompaction", "setMaxTurns", "setMain"],\n\t\t\tatLeast: admin,',
 		tests: ACCESS,
 		fails: "Kim's ticks on S's agent through G's Editor row on P",
 	},

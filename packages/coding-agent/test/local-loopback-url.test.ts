@@ -3,9 +3,12 @@ import { createServer, type Server } from "node:http";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { InMemoryCredentialStore } from "@earendil-works/pi-ai";
+import {
+	clearSameHostLoopbackCache,
+	resolveSameHostLoopbackBaseUrl,
+} from "@earendil-works/pi-ai/utils/local-loopback-url";
 import { afterEach, describe, expect, it } from "vitest";
 import { getSessionHttpFetch } from "../src/core/http-dispatcher.ts";
-import { clearSameHostLoopbackCache, resolveSameHostLoopbackBaseUrl } from "../src/core/local-loopback-url.ts";
 import { ModelRuntime } from "../src/core/model-runtime.ts";
 
 function findNonInternalLocalUrlHost(): { host: string; loopback: string } | undefined {

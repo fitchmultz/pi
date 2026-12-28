@@ -38,10 +38,12 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import { MachineId } from "@earendil-works/pi-roam/v1/environments";
 import {
+	CompactionProviderSummary,
 	ConversationKey,
 	InputAuthor,
 	Location,
 	LocationInput,
+	MaxTurns,
 	ModelChoice,
 	SentMention,
 	ToolsAllowlist,
@@ -106,6 +108,12 @@ export const LocationChoiceInputOrNull = union([LocationChoiceInput, nul()]);
 /** A location choice as a request names it, or the first one (see `LocationChoiceInputOrNull`). */
 export type LocationChoiceInputOrNull = Static<typeof LocationChoiceInputOrNull>;
 
+/** A turn limit (`>= 1`), or none (`null`: cleared to session/run default or unlimited). */
+export const MaxTurnsOrNull = union([MaxTurns, nul()]);
+
+/** A turn limit, or none (see `MaxTurnsOrNull`). */
+export type MaxTurnsOrNull = Static<typeof MaxTurnsOrNull>;
+
 /**
  * Durable's compaction policy, each field optional (a conversation's own replaces the run settings' field): the token
  * counts integers of 0 or more, as Durable's `configure()` takes them (it throws a `RangeError` for anything else).
@@ -115,6 +123,8 @@ const POLICY = {
 	reserveTokens: opt(int({ min: 0 })),
 	keepRecentTokens: opt(int({ min: 0 })),
 	backgroundTokens: opt(int({ min: 0 })),
+	providerSummary: opt(CompactionProviderSummary),
+	pruneSearchTools: opt(bool()),
 };
 
 /**
@@ -155,6 +165,45 @@ export const RunState = union([
 /** A conversation's run (see `RunState`). */
 export type RunState = Static<typeof RunState>;
 
+/** A recorded persistent-reasoning deadline renewal request. */
+export const PersistentRenewal = obj({
+	requestedAt: int<EpochMs>({ min: 0 }),
+	reason: lit("deadline"),
+	attempt: int({ min: 1 }),
+});
+
+/** A recorded persistent-reasoning deadline renewal request (see `PersistentRenewal`). */
+export type PersistentRenewal = Static<typeof PersistentRenewal>;
+
+/**
+ * A conversation's persistent-reasoning state as the worker reports it: whether persistent mode is active, its clock
+ * mode (`hosted` or `client`), immutable budget timestamps (`startedAt`, `deadlineAt`), configured auto-renewal intent,
+ * and any recorded renewal attempt.
+ */
+export const PersistentStatus = obj({
+	active: bool(),
+	clock: opt(oneOf("hosted", "client")),
+	startedAt: opt(int<EpochMs>({ min: 0 })),
+	deadlineAt: opt(int<EpochMs>({ min: 0 })),
+	renewOnDeadline: opt(bool()),
+	renewal: opt(PersistentRenewal),
+});
+
+/** A conversation's persistent-reasoning state (see `PersistentStatus`). */
+export type PersistentStatus = Static<typeof PersistentStatus>;
+
+/**
+ * Pure consumer-side derivation of remaining persistent-reasoning budget in milliseconds from `status.deadlineAt` at
+ * `now` (`undefined` when inactive or without a deadline; clamped to `0` once expired).
+ */
+export function remainingPersistentMs(
+	status: PersistentStatus | undefined,
+	now: number = Date.now(),
+): number | undefined {
+	if (status?.active !== true || status.deadlineAt === undefined) return undefined;
+	return Math.max(0, Math.floor(status.deadlineAt - now));
+}
+
 /** A conversation's fields as a report says them (see `ConversationInfo`), shared with `SubagentRow`. */
 const CONVERSATION_INFO = {
 	conversation: ConversationKey,
@@ -162,6 +211,7 @@ const CONVERSATION_INFO = {
 	model: ModelChoiceOrNull,
 	location: LocationOrNull,
 	run: RunState,
+	persistent: opt(PersistentStatus),
 	lastActivityAt: int<EpochMs>({ min: 0 }),
 };
 
@@ -198,6 +248,7 @@ export const ConversationSetting = obj({
 	location: opt(LocationOrNull),
 	compaction: opt(CompactionOrNull),
 	tools: opt(union([ToolsAllowlist, nul()])),
+	maxTurns: opt(MaxTurnsOrNull),
 	name: opt(str({ min: 1, max: 200 })),
 	forkedAt: opt(int<EntryId>({ min: 1 })),
 	reply: opt(ReplySchema),
@@ -233,6 +284,7 @@ const ADD_AGENT = {
 	model: opt(ModelChoiceOrNull),
 	location: opt(LocationOrNull),
 	tools: opt(union([ToolsAllowlist, nul()])),
+	maxTurns: opt(MaxTurnsOrNull),
 	reply: opt(ReplySchema),
 };
 
@@ -267,7 +319,12 @@ export const AgentKind = sessionsPlugin.thing("agent", {
 	 * make's name when its maker chose none, which the session's first message replaces; absent or `""`: a name someone
 	 * chose).
 	 */
-	input: obj({ model: ModelChoiceOrNull, location: StartLocation, standIn: opt(str({ max: 200 })) }),
+	input: obj({
+		model: ModelChoiceOrNull,
+		location: StartLocation,
+		standIn: opt(str({ max: 200 })),
+		maxTurns: opt(MaxTurnsOrNull),
+	}),
 	state: {
 		/** The main conversation and the subagents' conversations, newest first, whole: what the worker reported. */
 		conversations: listOf(ConversationInfo),
@@ -304,6 +361,8 @@ export const AgentKind = sessionsPlugin.thing("agent", {
 		moveLocation: method(obj({ conversation: opt(ConversationKey), location: LocationInputOrNull }), LocationOrNull),
 		/** Chooses a conversation's compaction (`null`: cleared, back to the run settings). */
 		setCompaction: method(obj({ conversation: ConversationKey, compaction: CompactionOrNull })),
+		/** Sets a conversation's or session's turn limit (`null`: cleared to session/run default). */
+		setMaxTurns: method(obj({ conversation: opt(ConversationKey), maxTurns: MaxTurnsOrNull })),
 		/** Makes `conversation` the session's main conversation. */
 		setMain: method(obj({ conversation: ConversationKey }), nul()),
 		/** Registers a subagent spawned on the worker with its first choices (agents only). */
@@ -323,7 +382,7 @@ export const AgentKind = sessionsPlugin.thing("agent", {
 		configure: {
 			label: messages.message("tickConfigure"),
 			for: "all",
-			gives: ["read", "setModel", "moveLocation", "setCompaction", "setMain"],
+			gives: ["read", "setModel", "moveLocation", "setCompaction", "setMaxTurns", "setMain"],
 			atLeast: editor,
 		},
 		archive: {
@@ -405,6 +464,7 @@ export const SessionWorkspace = sessionsPlugin.workspace("session", {
 		location: opt(LocationChoiceInputOrNull),
 		opensWith: opt(ViewOrNull),
 		nameFromFirstMessage: opt(bool()),
+		maxTurns: opt(MaxTurnsOrNull),
 	}),
 	summary: SessionSummary,
 });
@@ -587,6 +647,7 @@ export const Send = obj({
 	whenBusy: WhenBusy,
 	to: opt(SendTo),
 	requestId: str({ min: 1, max: 200 }),
+	maxTurns: opt(MaxTurns),
 });
 
 /**
@@ -756,6 +817,7 @@ export const ServerInput = obj({
 	entry: opt(obj({ kind: str({ min: 1, max: 200 }), data: unknown() })),
 	requestId: str({ min: 1, max: 200 }),
 	whenBusy: opt(oneOf("steer", "followUp")),
+	maxTurns: opt(MaxTurns),
 });
 
 /** An input from server code to a session (see `ServerInput`). */

@@ -2,9 +2,10 @@
 // Durable's run settings with one owner per field, and the session's inputs that one plugin gives (the holding, the
 // settings).
 
-import type { ComposeContext, RegistryTable, TableItem } from "@earendil-works/pi-roam/v1";
-import type { Extension } from "@earendil-works/pi-roam/v1/worker";
-import type { RunSettings } from "./contract.worker.ts";
+import { type ComposeContext, checkValue, type RegistryTable, type TableItem } from "@earendil-works/pi-roam/v1";
+import type { ConversationStreamOptions, Extension } from "@earendil-works/pi-roam/v1/worker";
+import { ReasoningPersistence, ServiceTier, ThinkingDisplay, validateMaxTurns } from "./contract.ts";
+import type { RunAgentSettings, RunSettings } from "./contract.worker.ts";
 
 /**
  * `HarnessPlugins`' value: every contribution's extensions by name, in table order (by plugin name); a name taken
@@ -54,12 +55,59 @@ export function runSettings(table: RegistryTable<RunSettings>, { report }: Compo
 				report({ message: `the run setting "${field}" is set twice`, plugins: [owner, plugin] });
 				continue;
 			}
+			const validated = validateField(field, setting, plugin, report);
+			if (validated === undefined) continue;
 			owners.set(field, plugin);
-			settings[field] = setting;
+			settings[field] = validated;
 		}
 	}
 	// Built from the contributions' own fields: each one a field of `RunSettings`.
 	return { ...PI_ROAM_RUN_SETTINGS, ...(settings as RunSettings) };
+}
+
+/** Validates typed run setting fields (`stream`, `agent`), dropping invalid entries and reporting them. */
+function validateField(field: string, value: unknown, plugin: string, report: ComposeContext["report"]): unknown {
+	if (field === "stream" && typeof value === "object" && value !== null) {
+		const stream = { ...(value as ConversationStreamOptions) };
+		if (stream.thinkingDisplay !== undefined && checkValue(ThinkingDisplay, stream.thinkingDisplay) !== undefined) {
+			report({ message: `invalid stream.thinkingDisplay "${String(stream.thinkingDisplay)}"`, plugins: [plugin] });
+			delete stream.thinkingDisplay;
+		}
+		if (stream.serviceTier !== undefined && checkValue(ServiceTier, stream.serviceTier) !== undefined) {
+			report({ message: `invalid stream.serviceTier "${String(stream.serviceTier)}"`, plugins: [plugin] });
+			delete stream.serviceTier;
+		}
+		if (stream.disableContinuation !== undefined && typeof stream.disableContinuation !== "boolean") {
+			report({ message: "invalid stream.disableContinuation: expected boolean", plugins: [plugin] });
+			delete stream.disableContinuation;
+		}
+		return stream;
+	}
+	if (field === "agent" && typeof value === "object" && value !== null) {
+		const raw = value as RunAgentSettings;
+		const agent: {
+			maxTurns?: number;
+			persistence?: RunAgentSettings["persistence"];
+			renewPersistentDeadline?: boolean;
+		} = {};
+		if (raw.maxTurns !== undefined) {
+			const error = validateMaxTurns(raw.maxTurns);
+			if (error !== undefined) report({ message: `invalid agent.maxTurns: ${error}`, plugins: [plugin] });
+			else agent.maxTurns = raw.maxTurns;
+		}
+		if (raw.persistence !== undefined) {
+			if (checkValue(ReasoningPersistence, raw.persistence) !== undefined) {
+				report({ message: `invalid agent.persistence "${String(raw.persistence)}"`, plugins: [plugin] });
+			} else agent.persistence = raw.persistence;
+		}
+		if (raw.renewPersistentDeadline !== undefined) {
+			if (typeof raw.renewPersistentDeadline !== "boolean") {
+				report({ message: "invalid agent.renewPersistentDeadline: expected boolean", plugins: [plugin] });
+			} else agent.renewPersistentDeadline = raw.renewPersistentDeadline;
+		}
+		return agent;
+	}
+	return value;
 }
 
 /**

@@ -49,7 +49,7 @@ describe("the kind", () => {
 			read: [],
 			send: ["read"],
 			stop: ["read"],
-			configure: ["moveLocation", "read", "setCompaction", "setMain", "setModel"],
+			configure: ["moveLocation", "read", "setCompaction", "setMain", "setMaxTurns", "setModel"],
 			archive: ["archiveAgent", "read"],
 			spawn: ["addAgent", "read", "setTools"],
 		});
@@ -88,6 +88,7 @@ describe("the kind", () => {
 			"send",
 			"setCompaction",
 			"setMain",
+			"setMaxTurns",
 			"setModel",
 			"stop",
 		]);
@@ -100,6 +101,7 @@ describe("the kind", () => {
 			"read",
 			"setCompaction",
 			"setMain",
+			"setMaxTurns",
 			"setModel",
 			"setTools",
 			"spawn",

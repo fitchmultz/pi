@@ -21,13 +21,22 @@ import type { Context } from "@earendil-works/pi-roam/v1";
 import {
 	type AgentChange,
 	AgentDoc,
+	type AgentState,
+	type Api,
+	type CompactionPolicy,
 	type ConversationId,
 	type ConversationRecord,
+	type Cursor,
 	configure,
+	DEFAULT_COMPACTION_POLICY,
+	defineDoc,
 	type Extension,
 	type Harness,
+	type Model,
 	type Models,
 	ROOT_CONVERSATION_ID,
+	resolveCompactionPolicy,
+	supportsPersistentMode,
 	type Tx,
 } from "@earendil-works/pi-roam/v1/worker";
 import {
@@ -36,9 +45,11 @@ import {
 	conversationKey,
 	type Location,
 	type ModelChoice,
+	type ReasoningPersistence,
 	type ToolsAllowlist,
+	validateMaxTurns,
 } from "./contract.ts";
-import type { KnownSettings, SessionSettings } from "./contract.worker.ts";
+import type { KnownSettings, RunAgentSettings, RunSettings, SessionSettings } from "./contract.worker.ts";
 import { isReplyExtension, replyExtension } from "./reply.ts";
 import { allowedTools } from "./tool-allowlist.ts";
 import { Completion } from "./waits.ts";
@@ -49,6 +60,7 @@ import { Completion } from "./waits.ts";
  */
 export type SettingsSources = {
 	readonly settings: () => KnownSettings | undefined | null;
+	readonly run?: () => RunSettings;
 	readonly models: () => Models;
 	readonly installed: () => RegistrySnapshot;
 	readonly codemode: () => Extension;
@@ -57,15 +69,52 @@ export type SettingsSources = {
 	readonly durable: () => Harness;
 };
 
+/**
+ * Resolves the effective `CompactionPolicy` for an agent from Roam's composed `RunSettings` and the conversation's
+ * stored `model` and `compaction` overrides, using Durable's single `resolveCompactionPolicy` implementation.
+ */
+export function resolvedCompactionPolicy(
+	run: RunSettings | undefined,
+	agent: Pick<AgentState, "model" | "compaction">,
+	snapshot?: Parameters<typeof resolveCompactionPolicy>[2],
+): CompactionPolicy {
+	return resolveCompactionPolicy(
+		{ compaction: { ...DEFAULT_COMPACTION_POLICY, ...run?.compaction } },
+		agent,
+		snapshot,
+	);
+}
+
 /** Where each conversation works now, by conversation key (the harness's `locations`); JSON, as a watchable's value. */
 export type Locations = Readonly<Record<ConversationKey, Location>>;
 
 /** One conversation's own choices, as the settings give them. */
 type Own = NonNullable<ReturnType<KnownSettings["conversations"]["get"]>>;
 
+/**
+ * Per-conversation provenance for explicit `persistence` / `renewPersistentDeadline` chosen at creation (e.g. a
+ * top-level conversation created from a session `model` that carried explicit persistence settings). Survives worker
+ * restarts and later mutations of the session's `model`, and is copied on fork (`asOf`).
+ */
+type ExplicitPersistenceState = {
+	persistence?: ReasoningPersistence;
+	renewPersistentDeadline?: boolean;
+};
+
+const ExplicitPersistenceDoc = defineDoc<ExplicitPersistenceState>({
+	kind: "pi.roam.harness.explicit-persistence",
+	version: 1,
+	scope: "conversation",
+	history: "rewindable",
+	fork: "asOf",
+	initial: () => ({}),
+	checkpointWhen: () => true,
+});
+
 /** The settings, the models and the installed tools one follow reconciles from. */
 type Pair = {
 	readonly settings: KnownSettings | null;
+	readonly run: RunSettings | undefined;
 	readonly models: Models;
 	readonly installed: RegistrySnapshot;
 };
@@ -77,6 +126,7 @@ type Pair = {
  */
 type Done = {
 	readonly settings: KnownSettings | null;
+	readonly run: RunSettings | undefined;
 	readonly models: Models;
 	readonly installed: WeakRef<RegistrySnapshot>;
 };
@@ -131,13 +181,34 @@ export class ConversationSettings {
 	created = async (tx: Tx, record: ConversationRecord): Promise<void> => {
 		if (record.owner !== undefined || record.parent !== undefined) return;
 		const settings = this.#sources.settings();
+		const runAgent = this.#sources.run?.().agent;
+		const defaultMaxTurns = defaultMaxTurnsOf(settings, runAgent);
 		const model = settings?.model;
-		if (settings === undefined || settings === null || model === undefined || model === null) return;
+		if (settings === undefined || settings === null || model === undefined || model === null) {
+			if (defaultMaxTurns !== undefined) await configure(tx, record.id, { maxTurns: defaultMaxTurns });
+			return;
+		}
 		// A creation that rolls back leaves a choice for no conversation, dropped by the follow that finds its model. The
 		// main conversation waits for nothing of its own: while it has no model, each follow gives it the session's model
 		// as it is then.
-		if (this.#offered(model, this.#sources.models())) await configure(tx, record.id, changeOf(model));
-		else if (record.id !== conversationId(settings.main)) this.#waiting.set(record.id, model);
+		const offered = this.#modelOf(model, this.#sources.models());
+		if (offered !== undefined) {
+			await configure(tx, record.id, {
+				...changeOf(model, runAgent, offered),
+				...(defaultMaxTurns === undefined ? {} : { maxTurns: defaultMaxTurns }),
+			});
+			if (model.persistence !== undefined || model.renewPersistentDeadline !== undefined) {
+				await writeExplicitPersistence(tx, record.id, {
+					...(model.persistence === undefined ? {} : { persistence: model.persistence }),
+					...(model.renewPersistentDeadline === undefined
+						? {}
+						: { renewPersistentDeadline: model.renewPersistentDeadline }),
+				});
+			}
+		} else {
+			if (record.id !== conversationId(settings.main)) this.#waiting.set(record.id, model);
+			if (defaultMaxTurns !== undefined) await configure(tx, record.id, { maxTurns: defaultMaxTurns });
+		}
 	};
 
 	/**
@@ -155,19 +226,28 @@ export class ConversationSettings {
 		if (settings === undefined) return;
 		// The reply extensions the settings ask for are installed first, so the commit can select them.
 		this.#installReplies(settings);
-		const from: Pair = { settings, models: this.#sources.models(), installed: this.#sources.installed() };
+		const from: Pair = {
+			settings,
+			run: this.#sources.run?.(),
+			models: this.#sources.models(),
+			installed: this.#sources.installed(),
+		};
 		const conversations = settings?.conversations ?? NO_ENTRIES;
 		const done = this.#done;
+		const runAgentChanged = !sameRunAgent(done?.run?.agent, from.run?.agent);
+		const sessionMaxTurnsChanged = done?.settings?.maxTurns !== from.settings?.maxTurns;
 		const entries =
 			done !== undefined &&
 			conversations === (done.settings?.conversations ?? NO_ENTRIES) &&
 			from.models === done.models &&
+			!runAgentChanged &&
+			!sessionMaxTurnsChanged &&
 			(from.installed === done.installed.deref() || !this.allowlists())
 				? NO_ENTRIES
 				: conversations;
 		const waiting = [...this.#waiting];
 		try {
-			await this.#sources.durable().commit((tx) => this.#reconcile(tx, from, entries, waiting), context);
+			await this.#sources.durable().commit((tx) => this.#reconcile(tx, from, entries, waiting, done), context);
 		} catch (error) {
 			// Superseded: nothing written, and the change made the next follow.
 			if (error === SUPERSEDED) return;
@@ -177,7 +257,12 @@ export class ConversationSettings {
 		// conversation has an own model.
 		for (const [id, choice] of waiting)
 			if (ownChoice(conversations, id) !== undefined || this.#offered(choice, from.models)) this.#waiting.delete(id);
-		this.#done = { settings: from.settings, models: from.models, installed: new WeakRef(from.installed) };
+		this.#done = {
+			settings: from.settings,
+			run: from.run,
+			models: from.models,
+			installed: new WeakRef(from.installed),
+		};
 		const round = this.#round;
 		this.#round = new Completion();
 		round.complete();
@@ -193,39 +278,251 @@ export class ConversationSettings {
 		from: Pair,
 		entries: KnownSettings["conversations"],
 		waiting: readonly (readonly [ConversationId, ModelChoice])[],
+		done: Done | undefined,
 	): Promise<void> {
 		const conversations = from.settings?.conversations ?? NO_ENTRIES;
+		const runAgent = from.run?.agent;
+		const prevRunAgent = done?.run?.agent;
+		const defaultMaxTurns = defaultMaxTurnsOf(from.settings, runAgent);
+		const hadDefaultMaxTurns = defaultMaxTurnsOf(done?.settings, prevRunAgent) !== undefined;
+		const defaultMaxTurnsActive =
+			done === undefined || defaultMaxTurns !== undefined || from.settings?.maxTurns === null || hadDefaultMaxTurns;
+		const runPersistenceActive =
+			done === undefined || runAgent?.persistence !== undefined || prevRunAgent?.persistence !== undefined;
+		const runRenewActive =
+			done === undefined ||
+			runAgent?.renewPersistentDeadline !== undefined ||
+			prevRunAgent?.renewPersistentDeadline !== undefined;
 		const changes: (readonly [ConversationId, AgentChange])[] = [];
+		const staged = new Map<ConversationId, AgentChange>();
+		const explicitWrites: (readonly [ConversationId, ExplicitPersistenceState])[] = [];
+		const handled = new Set<ConversationId>();
+		const deferredInherited: (readonly [ConversationKey, ConversationId, Own])[] = [];
+		const stage = (id: ConversationId, change: AgentChange): void => {
+			changes.push([id, change]);
+			const prev = staged.get(id);
+			staged.set(id, prev === undefined ? change : { ...prev, ...change });
+		};
 		for (const [key, own] of entries) {
 			const id = conversationId(key);
-			// A subagent's row naming no model (`null`: main had none to copy): its owner's.
-			const inherited = own.model === null ? await ownerModel(tx, id) : undefined;
-			const change = this.#wanted(key, own, from, inherited);
-			// A conversation gone (a creation rolled back) takes nothing.
-			if (change !== undefined && (await tx.conversation(id)) !== undefined) changes.push([id, change]);
+			if ((await tx.conversation(id)) === undefined) continue;
+			handled.add(id);
+			// A subagent's row naming no model (`null`: main had none to copy) is resolved after owners in Phase 2 so it
+			// inherits its owner's freshly reconciled model, persistence, and renewal settings in the same pass.
+			if (own.model === null) {
+				deferredInherited.push([key, id, own]);
+				continue;
+			}
+			const doc =
+				defaultMaxTurnsActive || own.maxTurns === undefined || runPersistenceActive || runRenewActive
+					? await tx.doc(AgentDoc, id)
+					: undefined;
+			const explicit =
+				own.model === undefined && (runPersistenceActive || runRenewActive)
+					? await tx.doc(ExplicitPersistenceDoc, id)
+					: undefined;
+			const change = this.#wanted(
+				key,
+				own,
+				from,
+				undefined,
+				defaultMaxTurns,
+				runPersistenceActive,
+				runRenewActive,
+				doc,
+				explicit,
+			);
+			if (change !== undefined) stage(id, change);
+			if (own.model !== undefined && this.#modelOf(own.model, from.models) !== undefined) {
+				const explicitPersistence =
+					own.persistence === undefined ? own.model.persistence : (own.persistence ?? undefined);
+				const explicitRenew =
+					own.renewPersistentDeadline === undefined
+						? own.model.renewPersistentDeadline
+						: (own.renewPersistentDeadline ?? undefined);
+				const nextExplicit: ExplicitPersistenceState = {
+					...(explicitPersistence === undefined ? {} : { persistence: explicitPersistence }),
+					...(explicitRenew === undefined ? {} : { renewPersistentDeadline: explicitRenew }),
+				};
+				explicitWrites.push([id, nextExplicit]);
+			}
 		}
 		const model = from.settings?.model ?? undefined;
 		// The session's model goes into the main conversation: only with settings (`model` is theirs).
-		const main = from.settings === null ? undefined : conversationId(from.settings.main);
-		if (
-			main !== undefined &&
-			model !== undefined &&
-			ownChoice(conversations, main) === undefined &&
-			this.#offered(model, from.models) &&
-			(await withoutModel(tx, main))
-		)
-			changes.push([main, changeOf(model)]);
-		for (const [id, choice] of waiting)
-			if (
-				ownChoice(conversations, id) === undefined &&
-				this.#offered(choice, from.models) &&
-				(await withoutModel(tx, id))
-			)
-				changes.push([id, changeOf(choice)]);
+		const mainKey = from.settings === null ? undefined : from.settings.main;
+		const main = mainKey === undefined ? undefined : conversationId(mainKey);
+		const mainOwn = mainKey === undefined ? undefined : conversations.get(mainKey);
+		const mainWalked = mainKey !== undefined && entries.has(mainKey);
+		if (main !== undefined && (await tx.conversation(main)) !== undefined) {
+			handled.add(main);
+			const offeredMain = model === undefined ? undefined : this.#modelOf(model, from.models);
+			const doc = await tx.doc(AgentDoc, main);
+			const explicit =
+				runPersistenceActive || runRenewActive ? await tx.doc(ExplicitPersistenceDoc, main) : undefined;
+			const needsModel =
+				model !== undefined &&
+				ownChoice(conversations, main) === undefined &&
+				offeredMain !== undefined &&
+				doc.model === undefined;
+			const hasExplicitPersistence =
+				mainOwn?.persistence !== undefined ||
+				mainOwn?.model?.persistence !== undefined ||
+				model?.persistence !== undefined ||
+				explicit?.persistence !== undefined;
+			const hasExplicitRenew =
+				mainOwn?.renewPersistentDeadline !== undefined ||
+				mainOwn?.model?.renewPersistentDeadline !== undefined ||
+				model?.renewPersistentDeadline !== undefined ||
+				explicit?.renewPersistentDeadline !== undefined;
+			const checkRunPersistence = !mainWalked && !needsModel && !hasExplicitPersistence && runPersistenceActive;
+			const checkRunRenew = !mainWalked && !needsModel && !hasExplicitRenew && runRenewActive;
+			const currentModel =
+				doc.model === undefined ? undefined : from.models.getModel(doc.model.provider, doc.model.modelId);
+			const wantedPersistence = checkRunPersistence
+				? resolvePersistence(undefined, runAgent?.persistence, currentModel)
+				: undefined;
+			const needsRunPersistence = checkRunPersistence && doc.persistence !== wantedPersistence;
+			const wantedRenew = checkRunRenew ? runAgent?.renewPersistentDeadline : undefined;
+			const needsRunRenew = checkRunRenew && doc.renewPersistentDeadline !== wantedRenew;
+			const needsMaxTurns =
+				!mainWalked &&
+				mainOwn?.maxTurns === undefined &&
+				defaultMaxTurnsActive &&
+				(defaultMaxTurns !== undefined ? doc.maxTurns !== defaultMaxTurns : doc.maxTurns !== undefined);
+			if (needsModel || needsRunPersistence || needsRunRenew || needsMaxTurns) {
+				stage(main, {
+					...(needsModel ? changeOf(model, runAgent, offeredMain) : {}),
+					...(needsRunPersistence ? { persistence: wantedPersistence ?? null } : {}),
+					...(needsRunRenew ? { renewPersistentDeadline: wantedRenew ?? null } : {}),
+					...(needsMaxTurns ? { maxTurns: defaultMaxTurns ?? null } : {}),
+				});
+				if (needsModel && (model.persistence !== undefined || model.renewPersistentDeadline !== undefined)) {
+					explicitWrites.push([
+						main,
+						{
+							...(model.persistence === undefined ? {} : { persistence: model.persistence }),
+							...(model.renewPersistentDeadline === undefined
+								? {}
+								: { renewPersistentDeadline: model.renewPersistentDeadline }),
+						},
+					]);
+				}
+			}
+		}
+		if (defaultMaxTurnsActive || runPersistenceActive || runRenewActive) {
+			for (let cursor: Cursor | undefined; ; ) {
+				const page = await tx.scanConversations({}, 100, cursor);
+				for (const record of page.items) {
+					if (handled.has(record.id)) continue;
+					const own = conversations.get(conversationKey(record.id));
+					const checkMaxTurns = own?.maxTurns === undefined && defaultMaxTurnsActive;
+					const explicit =
+						runPersistenceActive || runRenewActive ? await tx.doc(ExplicitPersistenceDoc, record.id) : undefined;
+					const hasExplicitPersistence =
+						own?.persistence !== undefined ||
+						own?.model?.persistence !== undefined ||
+						explicit?.persistence !== undefined;
+					const hasExplicitRenew =
+						own?.renewPersistentDeadline !== undefined ||
+						own?.model?.renewPersistentDeadline !== undefined ||
+						explicit?.renewPersistentDeadline !== undefined;
+					const checkRunPersistence = !hasExplicitPersistence && runPersistenceActive;
+					const checkRunRenew = !hasExplicitRenew && runRenewActive;
+					if (!checkMaxTurns && !checkRunPersistence && !checkRunRenew) continue;
+					const doc = await tx.doc(AgentDoc, record.id);
+					const needsMaxTurns =
+						checkMaxTurns &&
+						(defaultMaxTurns !== undefined ? doc.maxTurns !== defaultMaxTurns : doc.maxTurns !== undefined);
+					const currentModel =
+						doc.model === undefined ? undefined : from.models.getModel(doc.model.provider, doc.model.modelId);
+					const wantedPersistence = checkRunPersistence
+						? resolvePersistence(undefined, runAgent?.persistence, currentModel)
+						: undefined;
+					const needsRunPersistence = checkRunPersistence && doc.persistence !== wantedPersistence;
+					const wantedRenew = checkRunRenew ? runAgent?.renewPersistentDeadline : undefined;
+					const needsRunRenew = checkRunRenew && doc.renewPersistentDeadline !== wantedRenew;
+					if (!needsMaxTurns && !needsRunPersistence && !needsRunRenew) continue;
+					stage(record.id, {
+						...(needsRunPersistence ? { persistence: wantedPersistence ?? null } : {}),
+						...(needsRunRenew ? { renewPersistentDeadline: wantedRenew ?? null } : {}),
+						...(needsMaxTurns ? { maxTurns: defaultMaxTurns ?? null } : {}),
+					});
+				}
+				if (page.next === undefined) break;
+				cursor = page.next;
+			}
+		}
+		for (const [id, choice] of waiting) {
+			const offered = this.#modelOf(choice, from.models);
+			if (ownChoice(conversations, id) === undefined && offered !== undefined && (await withoutModel(tx, id))) {
+				changes.push([id, changeOf(choice, runAgent, offered)]);
+				staged.set(id, changes.at(-1)![1]);
+				if (choice.persistence !== undefined || choice.renewPersistentDeadline !== undefined) {
+					explicitWrites.push([
+						id,
+						{
+							...(choice.persistence === undefined ? {} : { persistence: choice.persistence }),
+							...(choice.renewPersistentDeadline === undefined
+								? {}
+								: { renewPersistentDeadline: choice.renewPersistentDeadline }),
+						},
+					]);
+				}
+			}
+		}
+		// Phase 2: resolve `model: null` subagents in owner-before-child order against staged owner values.
+		if (deferredInherited.length > 0) {
+			const ownerModel = (t: Tx, conversation: ConversationId) => ownerModelFrom(t, conversation, staged);
+			const deferredById = new Map(deferredInherited.map((item) => [item[1], item]));
+			const resolved = new Set<ConversationId>();
+			const resolveDeferred = async (item: readonly [ConversationKey, ConversationId, Own]): Promise<void> => {
+				const [key, id, own] = item;
+				if (resolved.has(id)) return;
+				resolved.add(id);
+				const owner = (await tx.conversation(id))?.owner?.conversationId;
+				if (owner !== undefined) {
+					const ownerItem = deferredById.get(owner);
+					if (ownerItem !== undefined) await resolveDeferred(ownerItem);
+				}
+				const inherited = own.model === null ? await ownerModel(tx, id) : undefined;
+				const doc =
+					defaultMaxTurnsActive || own.maxTurns === undefined || runPersistenceActive || runRenewActive
+						? await tx.doc(AgentDoc, id)
+						: undefined;
+				const change = this.#wanted(
+					key,
+					own,
+					from,
+					inherited,
+					defaultMaxTurns,
+					runPersistenceActive,
+					runRenewActive,
+					doc,
+					undefined,
+				);
+				if (change !== undefined) stage(id, change);
+			};
+			for (const item of deferredInherited) await resolveDeferred(item);
+		}
+		for (const [id, state] of explicitWrites) await writeExplicitPersistence(tx, id, state);
 		for (const [id, change] of changes) await configure(tx, id, change);
 		// The last step, once every write is staged: nothing that changed while it read, queued or staged lets an older
 		// pair through (a commit that returns publishes what it staged; one that throws, nothing).
-		if (this.#sources.settings() !== from.settings || this.#sources.models() !== from.models) throw SUPERSEDED;
+		if (
+			this.#sources.settings() !== from.settings ||
+			this.#sources.models() !== from.models ||
+			this.#sources.run?.() !== from.run
+		)
+			throw SUPERSEDED;
+	}
+
+	/**
+	 * Resolves the effective `CompactionPolicy` for `conversation` from Durable's resolved agent (including any active
+	 * pinned policy snapshot).
+	 */
+	async compactionPolicy(conversation: ConversationId, context: Context): Promise<CompactionPolicy | undefined> {
+		const handle = await this.#sources.durable().conversation(conversation, context);
+		return handle === undefined ? undefined : (await handle.agent(context)).policy;
 	}
 
 	/**
@@ -265,26 +562,90 @@ export class ConversationSettings {
 	 * selection when it has an allowlist or a reply: its reply extension added, code mode's left out for an empty
 	 * allowlist; `undefined`: nothing.
 	 */
-	#wanted(key: ConversationKey, own: Own, from: Pair, inherited: AgentChange | undefined): AgentChange | undefined {
+	#wanted(
+		key: ConversationKey,
+		own: Own,
+		from: Pair,
+		inherited: AgentChange | undefined,
+		defaultMaxTurns: number | undefined,
+		runPersistenceActive: boolean,
+		runRenewActive: boolean,
+		doc: Readonly<AgentState> | undefined,
+		explicit: Readonly<ExplicitPersistenceState> | undefined,
+	): AgentChange | undefined {
 		const model = own.model ?? undefined;
-		const offered = model !== undefined && this.#offered(model, from.models);
+		const resolvedModel = model === undefined ? undefined : this.#modelOf(model, from.models);
+		const offered = model !== undefined && resolvedModel !== undefined;
 		const codemode = this.#sources.codemode();
 		const allowlist = allowlistOf(own);
 		const allowed = allowlist === undefined ? undefined : allowedTools(allowlist, from.installed, codemode);
 		const reply = this.#replies.get(key);
+		const runAgent = from.run?.agent;
+		const maxTurns =
+			own.maxTurns === undefined
+				? defaultMaxTurns !== undefined
+					? doc?.maxTurns === defaultMaxTurns
+						? undefined
+						: defaultMaxTurns
+					: doc?.maxTurns !== undefined
+						? null
+						: undefined
+				: own.maxTurns === null
+					? (defaultMaxTurns ?? null)
+					: validMaxTurnsOrNull(own.maxTurns);
+		const currentModel =
+			resolvedModel ??
+			(doc?.model === undefined ? undefined : from.models.getModel(doc.model.provider, doc.model.modelId));
+		const isMain = from.settings !== null && key === from.settings?.main;
+		const hasStoredExplicitPersistence =
+			explicit?.persistence !== undefined || (isMain && from.settings?.model?.persistence !== undefined);
+		const hasStoredExplicitRenew =
+			explicit?.renewPersistentDeadline !== undefined ||
+			(isMain && from.settings?.model?.renewPersistentDeadline !== undefined);
+		const wantedPersistence = resolvePersistence(undefined, runAgent?.persistence, currentModel);
+		const persistence =
+			own.persistence !== undefined
+				? own.persistence
+				: !offered &&
+						inherited === undefined &&
+						own.model?.persistence === undefined &&
+						!hasStoredExplicitPersistence &&
+						runPersistenceActive &&
+						doc?.persistence !== wantedPersistence
+					? (wantedPersistence ?? null)
+					: undefined;
+		const wantedRenew = runAgent?.renewPersistentDeadline;
+		const renewPersistentDeadline =
+			own.renewPersistentDeadline !== undefined
+				? own.renewPersistentDeadline
+				: !offered &&
+						inherited === undefined &&
+						own.model?.renewPersistentDeadline === undefined &&
+						!hasStoredExplicitRenew &&
+						runRenewActive &&
+						doc?.renewPersistentDeadline !== wantedRenew
+					? (wantedRenew ?? null)
+					: undefined;
 		if (
 			!offered &&
 			inherited === undefined &&
 			own.compaction === undefined &&
+			persistence === undefined &&
+			renewPersistentDeadline === undefined &&
+			maxTurns === undefined &&
 			allowed === undefined &&
 			reply === undefined
 		)
 			return undefined;
 		const remove = allowed?.codemode === false ? [codemode] : undefined;
 		const add = reply === undefined ? undefined : [reply];
+		const base = offered ? changeOf(model, runAgent, resolvedModel) : inherited;
 		return {
-			...(offered ? changeOf(model) : inherited),
+			...base,
+			...(persistence === undefined ? {} : { persistence }),
+			...(renewPersistentDeadline === undefined ? {} : { renewPersistentDeadline }),
 			...(own.compaction === undefined ? {} : { compaction: own.compaction }),
+			...(maxTurns === undefined ? {} : { maxTurns }),
 			...(allowed === undefined ? {} : { tools: allowed.tools }),
 			...(allowed === undefined && reply === undefined
 				? {}
@@ -353,15 +714,25 @@ export class ConversationSettings {
 		return false;
 	}
 
-	/** Whether the last finished follow committed with the current settings and models. */
+	/** Whether the last finished follow committed with the current settings, run policy, and models. */
 	#upToDate(): boolean {
 		const done = this.#done;
-		return done !== undefined && this.#sources.settings() === done.settings && this.#sources.models() === done.models;
+		return (
+			done !== undefined &&
+			this.#sources.settings() === done.settings &&
+			this.#sources.models() === done.models &&
+			this.#sources.run?.() === done.run
+		);
 	}
 
 	/** Whether `models` have `choice`'s model (its provider registered under the model provider's id). */
 	#offered(choice: ModelChoice, models: Models): boolean {
-		return models.getModel(choice.provider, choice.model) !== undefined;
+		return this.#modelOf(choice, models) !== undefined;
+	}
+
+	/** `choice`'s resolved model in `models`, or `undefined` if not offered. */
+	#modelOf(choice: ModelChoice, models: Models): Model<Api> | undefined {
+		return models.getModel(choice.provider, choice.model);
 	}
 }
 
@@ -376,12 +747,63 @@ function allowlistOf(own: Own): ToolsAllowlist | null | undefined {
 }
 
 /**
- * Durable's agent change for `choice`: its model by name (the model provider's id is its provider's) and its thinking
- * level as chosen (a held provider clamps it to the model as it sends a request: `held-provider.ts`, the providers
- * plugin's).
+ * Durable's agent change for `choice`: its model by name (the model provider's id is its provider's), thinking level,
+ * and reasoning persistence settings (defaulting to `runAgent` only when compatible with `resolvedModel`).
  */
-function changeOf(choice: ModelChoice): AgentChange {
-	return { model: { provider: choice.provider, modelId: choice.model }, thinkingLevel: choice.thinking };
+function changeOf(choice: ModelChoice, runAgent?: RunAgentSettings, resolvedModel?: Model<Api>): AgentChange {
+	const persistence = resolvePersistence(choice.persistence, runAgent?.persistence, resolvedModel);
+	const renewPersistentDeadline = choice.renewPersistentDeadline ?? runAgent?.renewPersistentDeadline;
+	return {
+		model: { provider: choice.provider, modelId: choice.model },
+		thinkingLevel: choice.thinking,
+		persistence: persistence ?? null,
+		renewPersistentDeadline: renewPersistentDeadline ?? null,
+	};
+}
+
+/** Effective persistence for a model choice: explicit choice wins; run-level `"persistent"` applies only to capable models. */
+function resolvePersistence(
+	choice: ReasoningPersistence | undefined,
+	runDefault: ReasoningPersistence | undefined,
+	resolvedModel: Model<Api> | undefined,
+): ReasoningPersistence | undefined {
+	if (choice !== undefined) return choice;
+	if (runDefault === undefined) return undefined;
+	if (runDefault === "persistent" && (resolvedModel === undefined || !supportsPersistentMode(resolvedModel))) {
+		return "standard";
+	}
+	return runDefault;
+}
+
+/** Effective default `maxTurns` from session settings and run agent settings (`undefined` when unset or invalid). */
+function defaultMaxTurnsOf(
+	settings: KnownSettings | undefined | null,
+	runAgent: RunAgentSettings | undefined,
+): number | undefined {
+	if (settings?.maxTurns !== undefined && settings.maxTurns !== null) {
+		return validMaxTurnsOrUndefined(settings.maxTurns);
+	}
+	return runAgent?.maxTurns === undefined ? undefined : validMaxTurnsOrUndefined(runAgent.maxTurns);
+}
+
+/** Validates a positive integer `maxTurns`, returning it or `undefined`. */
+function validMaxTurnsOrUndefined(value: number): number | undefined {
+	return validateMaxTurns(value) === undefined ? value : undefined;
+}
+
+/** Validates a positive integer `maxTurns`, returning it or `null` when invalid. */
+function validMaxTurnsOrNull(value: number): number | null {
+	return validateMaxTurns(value) === undefined ? value : null;
+}
+
+/** Whether two run agent settings objects carry the same fields. */
+function sameRunAgent(a: RunAgentSettings | undefined, b: RunAgentSettings | undefined): boolean {
+	if (a === b) return true;
+	return (
+		a?.maxTurns === b?.maxTurns &&
+		a?.persistence === b?.persistence &&
+		a?.renewPersistentDeadline === b?.renewPersistentDeadline
+	);
 }
 
 /**
@@ -392,18 +814,48 @@ function replies(own: Own | undefined): boolean {
 	return own?.reply !== undefined && own.archived !== true;
 }
 
+/** Persists or clears a conversation's explicit creation/selection persistence provenance. */
+async function writeExplicitPersistence(
+	tx: Tx,
+	conversation: ConversationId,
+	state: ExplicitPersistenceState,
+): Promise<void> {
+	const doc = await tx.doc(ExplicitPersistenceDoc, conversation);
+	if (state.persistence === undefined) delete doc.persistence;
+	else doc.persistence = state.persistence;
+	if (state.renewPersistentDeadline === undefined) delete doc.renewPersistentDeadline;
+	else doc.renewPersistentDeadline = state.renewPersistentDeadline;
+}
+
 /**
- * The model and thinking level of the agent of `conversation`'s owner conversation (a subagent's: the one that spawned
- * it), read in `tx`; `undefined` for a top-level conversation, or an owner with no model.
+ * The model, thinking level, and persistence of the agent of `conversation`'s owner conversation (a subagent's: the one
+ * that spawned it), read in `tx` overlaid with any staged change for that owner in the current pass; `undefined` for a
+ * top-level conversation, or an owner with no model.
  */
-async function ownerModel(tx: Tx, conversation: ConversationId): Promise<AgentChange | undefined> {
+async function ownerModelFrom(
+	tx: Tx,
+	conversation: ConversationId,
+	staged: ReadonlyMap<ConversationId, AgentChange>,
+): Promise<AgentChange | undefined> {
 	const owner = (await tx.conversation(conversation))?.owner?.conversationId;
 	if (owner === undefined) return undefined;
-	const { model, thinkingLevel } = await tx.doc(AgentDoc, owner);
-	// Copied out of the document's draft.
-	return model === undefined
-		? undefined
-		: { model: { provider: model.provider, modelId: model.modelId }, thinkingLevel: thinkingLevel ?? null };
+	const doc = await tx.doc(AgentDoc, owner);
+	const pending = staged.get(owner);
+	const model = pending?.model === undefined ? doc.model : (pending.model ?? undefined);
+	if (model === undefined) return undefined;
+	const thinkingLevel = pending?.thinkingLevel === undefined ? (doc.thinkingLevel ?? null) : pending.thinkingLevel;
+	const persistence = pending?.persistence === undefined ? (doc.persistence ?? null) : pending.persistence;
+	const renewPersistentDeadline =
+		pending?.renewPersistentDeadline === undefined
+			? (doc.renewPersistentDeadline ?? null)
+			: pending.renewPersistentDeadline;
+	// Copied out of the document's draft and any staged owner reconciliation in this pass.
+	return {
+		model: { provider: model.provider, modelId: model.modelId },
+		thinkingLevel,
+		persistence,
+		renewPersistentDeadline,
+	};
 }
 
 /** Whether `conversation` exists and its agent has no model (read in `tx`: its record, then its agent's document). */

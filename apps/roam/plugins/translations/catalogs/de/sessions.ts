@@ -84,6 +84,7 @@ export const catalog = {
 		failedRestarts: "Zu oft unterbrochen",
 		failedNothing: "Nichts zu beantworten",
 		failedTurns: "Rundenlimit erreicht",
+		failedPersistentDeadline: "Zeitlimit für fortlaufendes Denken erreicht",
 		markUnread: "Ungelesen",
 		markWorking: "Arbeitet",
 		choiceLocation: "Arbeitsort",

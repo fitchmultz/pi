@@ -123,7 +123,7 @@ export function serveAgentConversation(host: FacetHost<PiRoamPrincipal>): void {
 					return imageBytes(queued?.mode === "write" ? undefined : queued?.content, ref.part);
 				},
 				// A request id is its sender's own: two people who pick the same id both send, one person's retry once.
-				submit: async ({ parts, whenBusy, to, requestId }, ctx) => {
+				submit: async ({ parts, whenBusy, to, requestId, maxTurns }, ctx) => {
 					const author = authorOf(ctx.principal);
 					const { text, mentions } = said(parts);
 					const { harness, conversation: opened } = await open(ctx);
@@ -150,6 +150,7 @@ export function serveAgentConversation(host: FacetHost<PiRoamPrincipal>): void {
 							requestId: request,
 							author,
 							whenBusy,
+							...(maxTurns === undefined ? {} : { maxTurns }),
 							...(chat === undefined ? {} : { chat: chat.digest }),
 							// Expanded inside the submit, once ready: one readiness and one deadline for the send.
 							...(expansion === undefined

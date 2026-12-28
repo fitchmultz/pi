@@ -8,16 +8,37 @@ import {
 	type Ctx,
 	forbidden,
 	type Host,
+	invalid,
 	type PiRoamPrincipal,
+	type Reference,
 	type SessionId,
 	type WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
-import type { Location, LocationInput, ModelChoice } from "@earendil-works/pi-roam/v1/harness";
+import {
+	type Location,
+	type LocationInput,
+	type ModelChoice,
+	validateModelChoiceCompatibility,
+} from "@earendil-works/pi-roam/v1/harness";
 import { SessionModels } from "@earendil-works/pi-roam/v1/providers";
 import { type Requirement, Things } from "@earendil-works/pi-roam/v1/server";
 import { checkMachine, machineAnswer, placedLocation } from "@earendil-works/pi-roam/v1/server/environments";
 import { listOffers } from "@earendil-works/pi-roam/v1/server/providers";
 import { messages } from "./messages.ts";
+
+/** Refuses `model` when it asks for persistent reasoning on a model that does not declare persistent support. */
+async function checkPersistentCompatibility(
+	list: Reference<typeof SessionModels>,
+	model: ModelChoice,
+	ctx: Ctx<PiRoamPrincipal>,
+): Promise<void> {
+	if (model.persistence !== "persistent") return;
+	const rows = await list.list!({}, ctx);
+	const info = rows.find((row) => row.provider === model.provider)?.models.find((item) => item.model === model.model);
+	if (info === undefined) return;
+	const compatibility = validateModelChoiceCompatibility(model, info);
+	if (!compatibility.ok) throw invalid("args", `sessions: ${compatibility.message}`);
+}
 
 /**
  * Refuses `model` (`forbidden`, `modelNotOffered`) unless session `session`'s model providers offer it now, asked as
@@ -29,16 +50,15 @@ export async function checkModel(
 	model: ModelChoice,
 	ctx: Ctx<PiRoamPrincipal>,
 ): Promise<void> {
-	const offered = await host.root(
-		async (server) =>
-			listOffers(await server.get(SessionModels, { workspace: session, agents: "own" }), model, server),
-		ctx,
-	);
-	if (!offered) {
-		throw forbidden(`sessions: model ${model.model} of ${model.provider} is not offered to session ${session}`, {
-			message: messages.message("modelNotOffered"),
-		});
-	}
+	await host.root(async (server) => {
+		const list = await server.get(SessionModels, { workspace: session, agents: "own" });
+		if (!(await listOffers(list, model, server))) {
+			throw forbidden(`sessions: model ${model.model} of ${model.provider} is not offered to session ${session}`, {
+				message: messages.message("modelNotOffered"),
+			});
+		}
+		await checkPersistentCompatibility(list, model, server);
+	}, ctx);
 }
 
 /**
@@ -51,10 +71,13 @@ export function modelOfferedCheck(workspace: WorkspaceId, model: ModelChoice): R
 	return {
 		kind: "check",
 		check: async (ctx) => {
-			if (await listOffers(await ctx.get(SessionModels, { workspace, agents: "new" }), model, ctx)) return;
-			throw forbidden(`sessions: model ${model.model} of ${model.provider} is not offered in ${workspace}`, {
-				message: messages.message("modelNotOfferedHere"),
-			});
+			const list = await ctx.get(SessionModels, { workspace, agents: "new" });
+			if (!(await listOffers(list, model, ctx))) {
+				throw forbidden(`sessions: model ${model.model} of ${model.provider} is not offered in ${workspace}`, {
+					message: messages.message("modelNotOfferedHere"),
+				});
+			}
+			await checkPersistentCompatibility(list, model, ctx);
 		},
 	};
 }

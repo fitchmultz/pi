@@ -35,6 +35,7 @@ import type {
 	WakeReason,
 } from "../types.ts";
 import { toolExtension } from "./agent.ts";
+import { TOOL_TASK_KIND } from "./define.ts";
 import { assignJson } from "./json.ts";
 import {
 	clearOutput,
@@ -54,6 +55,7 @@ import {
 } from "./live.ts";
 import { pendingNamespaces } from "./namespaces.ts";
 import { BASE_PARKS, isPark, type ParkCarrier, parkError } from "./parks.ts";
+import { clock } from "./prompt.ts";
 import { closeSignal } from "./scheduler.ts";
 import type {
 	GateSleep,
@@ -170,7 +172,7 @@ type Content = ToolResultMessage["content"];
  * appending its result entry; a nested call by writing its result to its caller's `NestedCallDoc`.
  */
 export const ToolTask = defineTask<ToolTaskInput, ToolTaskCheckpoint, ToolTaskResult, ToolHooks>({
-	name: "pi.tool",
+	name: TOOL_TASK_KIND,
 	version: 5,
 	initial: () => ({ phase: "call" }),
 	// Version 1 had only model-issued calls, without `kind`; version 3 added `unoffered`, absent in version 2 inputs;
@@ -548,6 +550,7 @@ async function resolveTool(
 	context: Context,
 ): Promise<ToolRegistration | undefined> {
 	const agent = await runtime.agent(context);
+	if (input.kind === "model" && name === clock.name && agent.persistentReasoning?.clock === "client") return clock;
 	if (input.kind === "model") return agent.tools.find((tool) => tool.name === name);
 	if (input.namespace === undefined) return agent.callable.find((tool) => tool.name === name);
 	return findToolNamed(toolsUnder(agent.callable, input.namespace), name);
@@ -795,6 +798,7 @@ async function startAttempt(
 	};
 	const api: ToolExecutionApi & ParkCarrier = {
 		[BASE_PARKS]: new Set(),
+		policy: (await runtime.agent(context)).policy,
 		taskId: runtime.taskId,
 		conversationId: runtime.conversationId,
 		callId: call.id,

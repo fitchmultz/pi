@@ -3,7 +3,7 @@
 // shows: picked again, it changes nothing.
 
 import type { Context } from "@earendil-works/pi-roam/v1";
-import type { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
+import { type ModelChoice, sameModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import type { ProviderRows } from "@earendil-works/pi-roam/v1/providers";
 import { useAction, useMessages } from "@earendil-works/pi-roam/v1/web";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -108,6 +108,8 @@ export function levelPicked(current: ModelChoice | null, next: ModelChoice): boo
 		current !== null &&
 		current.provider === next.provider &&
 		current.model === next.model &&
+		current.persistence === next.persistence &&
+		current.renewPersistentDeadline === next.renewPersistentDeadline &&
 		current.thinking !== next.thinking
 	);
 }
@@ -120,6 +122,5 @@ function modelName(models: readonly ProviderRows[] | undefined, choice: ModelCho
 
 /** Whether two choices are the same, field by field (`null`: the agent's default; `undefined`: not loaded). */
 function sameChoice(a: ModelChoice | null | undefined, b: ModelChoice | null | undefined): boolean {
-	if (a == null || b == null) return a === b;
-	return a.provider === b.provider && a.model === b.model && a.thinking === b.thinking;
+	return sameModelChoice(a, b);
 }

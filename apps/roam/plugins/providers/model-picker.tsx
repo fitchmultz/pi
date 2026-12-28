@@ -41,13 +41,24 @@ import {
 } from "react";
 import type { ProviderId, ProviderRows } from "./contract.ts";
 import { ModelProvider } from "./contract.ts";
-import type { ModelPickerHandle, ModelPickerProps, ModelPickerVariant } from "./contract.web.ts";
+import {
+	type ModelPickerHandle,
+	type ModelPickerProps,
+	type ModelPickerVariant,
+	useChosenModel,
+} from "./contract.web.ts";
 import { messages } from "./messages.ts";
 import { groupedModels, type ListedModel, listedProviders, type ModelGroup, rankedModels } from "./model-list.ts";
-import { modelOffer, type OfferedModel, offeredModel } from "./model-offer.ts";
+import { modelOffer, type OfferedModel } from "./model-offer.ts";
 import styles from "./model-picker.module.css";
 import { useReturnFocus } from "./return-focus.ts";
-import { levelRunAt, levelsShown, offeredLevels } from "./thinking-levels.ts";
+import {
+	chooseThinking,
+	currentThinking,
+	levelsShown,
+	type ThinkingChoice,
+	thinkingChoices,
+} from "./thinking-levels.ts";
 import { providersWeb } from "./web-plugin.ts";
 
 /** The level a model picked starts with when the choice had none (the menu's Change model… too). */
@@ -65,6 +76,7 @@ export function ModelPickerView({
 	ref,
 }: ModelPickerProps) {
 	const { t } = useMessages(messages);
+	const chosen = useChosenModel(models, value);
 	if (models === undefined) {
 		return (
 			<Group state="loading" variant={variant}>
@@ -78,7 +90,6 @@ export function ModelPickerView({
 	if (modelOffer(models, value) === "none" && onChange === undefined) {
 		return variant === "ghost" ? null : <Text data-providers-picker="none">{t("noProviders")}</Text>;
 	}
-	const chosen = value === null ? undefined : offeredModel(models, value);
 	if (variant === "rows")
 		return <Rows chosen={chosen} models={models} onChange={onChange} onNone={onNone} value={value} />;
 	if (onChange === undefined) {
@@ -89,7 +100,7 @@ export function ModelPickerView({
 				</span>
 				{value !== null && levelsShown(chosen) ? (
 					<span className={`${partClass("thinking", variant)} ${styles.text}`} data-providers-picker="read">
-						<LevelText level={levelRunAt(value.thinking, chosen)} />
+						<LevelText level={currentThinking(value, chosen)} />
 					</span>
 				) : null}
 			</Group>
@@ -141,7 +152,7 @@ function Rows({
 					label={t("model")}
 					value={<ModelLabel chosen={chosen} none={t("noModel")} value={value} variant="rows" />}
 				/>
-				{level ? <ValueRow label={t("thinking")} value={levelRunAt(value.thinking, chosen)} /> : null}
+				{level ? <ValueRow label={t("thinking")} value={currentThinking(value, chosen)} /> : null}
 			</>
 		);
 	return (
@@ -360,13 +371,13 @@ function LevelTrigger({
 }
 
 /** The levels a narrow toolbar shortens (`LevelText`); the others are short already. */
-const SHORT_LEVELS: Partial<Record<ThinkingLevel, string>> = { minimal: "min", medium: "med" };
+const SHORT_LEVELS: Partial<Record<ThinkingChoice, string>> = { minimal: "min", medium: "med" };
 
 /**
  * A chosen thinking level's text: its name, and in a narrow toolbar (a phone's composer, `model-picker.module.css`) its
  * short form where it has one. The lists and the trigger's name keep the full names.
  */
-function LevelText({ level }: { readonly level: ThinkingLevel }) {
+function LevelText({ level }: { readonly level: ThinkingChoice }) {
 	const short = SHORT_LEVELS[level];
 	if (short === undefined) return level;
 	return (
@@ -719,8 +730,7 @@ const ModelRow = memo(function ModelRow({ model }: { readonly model: ListedModel
 
 /**
  * The thinking level's trigger and list, a popover at both widths: the levels the chosen model runs at, the one the
- * choice runs at shown and checked (`levelRunAt`; the choice keeps its own). The level shown, picked again, changes
- * nothing.
+ * choice runs at shown and checked (`levelRunAt`; the choice keeps its own).
  */
 function PickLevel({
 	chosen,
@@ -738,7 +748,7 @@ function PickLevel({
 	const { t } = useMessages(messages);
 	const popup = usePopup();
 	const focus = useReturnFocus(returnFocus);
-	const shown = levelRunAt(value.thinking, chosen);
+	const shown = currentThinking(value, chosen);
 	return (
 		<Dropdown.Root
 			value={shown}
@@ -748,8 +758,10 @@ function PickLevel({
 				if (!open) focus.closed(details.reason);
 			}}
 			onValueChange={(next) => {
-				if (next === null || next === shown) return;
-				onChange({ ...value, thinking: next });
+				if (next === null) return;
+				const choice = chooseThinking(value, next, chosen);
+				if (choice === value) return;
+				onChange(choice);
 				focus.picked(t("pickedLevel", next));
 			}}
 		>
@@ -760,13 +772,13 @@ function PickLevel({
 				ref={focus.trigger}
 				variant={variant}
 			>
-				<Dropdown.Value>{(level: ThinkingLevel) => <LevelText level={level} />}</Dropdown.Value>
+				<Dropdown.Value>{(level: ThinkingChoice) => <LevelText level={level} />}</Dropdown.Value>
 			</LevelTrigger>
 			<Dropdown.Portal>
 				<Dropdown.Positioner>
 					<Dropdown.Popup data-providers-levels="" finalFocus={focus.finalFocus} ref={focus.popup}>
 						<Dropdown.List>
-							{offeredLevels(chosen).map((level) => (
+							{thinkingChoices(chosen).map((level) => (
 								<Dropdown.Item data-providers-level={level} key={level} value={level}>
 									<Dropdown.ItemText>{level}</Dropdown.ItemText>
 									<Dropdown.ItemIndicator data-providers-check="" />

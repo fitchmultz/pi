@@ -288,6 +288,10 @@ export interface StreamOptions extends ProviderRequestOptions<Model<Api>> {
 	 * session-aware features. Ignored by providers that don't support it.
 	 */
 	sessionId?: string;
+	/** Independent Responses WebSocket pool identity. Defaults to sessionId. */
+	connectionKey?: string;
+	/** The originating conversation, for provider account affinity. */
+	conversationId?: string;
 	/**
 	 * Disable continuation for this request: skips server-side continuation state (such as
 	 * Anthropic message threads or Google Interactions) and suppresses multi-hop Google long-decode
@@ -1145,6 +1149,8 @@ export interface BaseModel<TApi extends string> {
 
 /** Chat model: usable with `stream()` and friends. */
 export interface Model<TApi extends Api> extends BaseModel<TApi> {
+	/** Provider identity at dispatch, when the catalog exposes a local alias. */
+	underlyingProvider?: ProviderId;
 	/**
 	 * Optional: chat is the default model type, so models without `type` are chat
 	 * models. Narrow mixed model lists with `isModelType()` instead of comparing

@@ -59,6 +59,7 @@ async function rendered(agent: ReturnType<typeof resolve>): Promise<[string, str
 	const input = {
 		conversationId: 1 as never,
 		agent,
+		policy: agent.policy,
 		env: undefined,
 		shown: {},
 		read: { snapshot: async () => undefined, snapshotAsOf: async () => undefined },

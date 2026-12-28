@@ -6,6 +6,7 @@
 
 import { Button, Collapsible, Field, Form, Stack, Text, TextArea } from "@earendil-works/elanor-react";
 import type { Context, MessageData } from "@earendil-works/pi-roam/v1";
+import { SERVICE_TIERS, THINKING_DISPLAY_MODES } from "@earendil-works/pi-roam/v1/harness";
 import {
 	CodeIcon,
 	ConfirmPopover,
@@ -57,6 +58,13 @@ export type ConfigAccess = Owned & {
 export type RouteChoice = "built-in" | "compatible" | "fixed";
 
 const JSON_SHEET = "json";
+const TIER_LABELS = {
+	auto: "automatic",
+	default: "defaultTier",
+	flex: "flex",
+	priority: "priority",
+	standard_only: "standardOnly",
+} as const;
 
 /** Advanced connection settings. The owner of the login supplies the key separately. */
 export function ConfigRows({
@@ -116,6 +124,64 @@ export function ConfigRows({
 							<AddressForm compatible={route === "compatible"} config={config} configure={configure} />
 						)}
 						<RowList>
+							<PickRow
+								presentation="dropdown"
+								data={{ "data-providers-thinking-display": "" }}
+								label={t("thinking")}
+								value={config.connection.thinkingDisplay ?? "inherit"}
+								options={[
+									{ value: "inherit" as const, label: t("providerDefault") },
+									...THINKING_DISPLAY_MODES.map((value) => ({ value, label: t(value) })),
+								]}
+								pending={action.pending}
+								onPick={
+									configure === undefined
+										? undefined
+										: (value) =>
+												action.run((ctx) =>
+													configure.setConnection(
+														{ thinkingDisplay: value === "inherit" ? null : value },
+														ctx,
+													),
+												)
+								}
+							/>
+							<PickRow
+								presentation="dropdown"
+								data={{ "data-providers-service-tier": "" }}
+								label={t("serviceTier")}
+								value={config.connection.serviceTier ?? "inherit"}
+								options={[
+									{ value: "inherit" as const, label: t("providerDefault") },
+									...SERVICE_TIERS.map((value) => ({ value, label: t(TIER_LABELS[value]) })),
+								]}
+								pending={action.pending}
+								onPick={
+									configure === undefined
+										? undefined
+										: (value) =>
+												action.run((ctx) =>
+													configure.setConnection(
+														{ serviceTier: value === "inherit" ? null : value },
+														ctx,
+													),
+												)
+								}
+							/>
+							<SwitchRow
+								data={{ "data-providers-disable-continuation": "" }}
+								label={t("disableContinuation")}
+								checked={config.connection.disableContinuation === true}
+								disabled={action.pending}
+								onChange={
+									configure === undefined
+										? undefined
+										: (on) =>
+												void action.run((ctx) =>
+													configure.setConnection({ disableContinuation: on ? true : null }, ctx),
+												)
+								}
+							/>
 							<ValueRow
 								data={{ "data-providers-headers-open": "" }}
 								label={t("headers")}

@@ -3,11 +3,23 @@
 // optional dependency is a registry its dependent owns).
 
 import type {
+	CompactionPolicy,
+	CompactionProviderSummary,
 	CompactionSettings,
+	CompactionSoftReminder,
+	CompactionSoftReminderConfig,
+	CompactionSoftReminderHook,
+	ConversationStreamOptions,
 	HarnessSettings as DurableSettings,
 	EntryId,
 	Extension,
 	Harness,
+	HostedPersistentModel,
+	PersistentReasoningPin,
+	PersistentReasoningState,
+	ProviderRequestIdentity,
+	ProviderSummaryRequest,
+	ReasoningPersistence,
 	SubmissionId,
 	ToolExecutionApi,
 } from "@earendil-works/pi-durable";
@@ -22,6 +34,12 @@ import type {
 	Workspace,
 } from "@earendil-works/pi-roam/v1";
 import type { AgentKind } from "@earendil-works/pi-roam/v1/sessions";
+import {
+	calculateContextTokens,
+	estimateContentTokens,
+	estimateMessageTokens,
+	resolveCompactionPolicy,
+} from "@earendil-works/pi-roam/v1/worker";
 import type {
 	ChatDigest,
 	ConversationKey,
@@ -90,6 +108,23 @@ export {
 	workspaceTools,
 } from "./thing-tools.ts";
 export { type SwitchedNamespace, switchedTools, switchesTools } from "./tool-switches-worker.ts";
+// Pure estimators and compaction policy resolution mirrored on the worker harness contract.
+export { calculateContextTokens, estimateContentTokens, estimateMessageTokens, resolveCompactionPolicy };
+export { resolvedCompactionPolicy } from "./settings.ts";
+export type {
+	CompactionPolicy,
+	CompactionProviderSummary,
+	CompactionSoftReminder,
+	CompactionSoftReminderConfig,
+	CompactionSoftReminderHook,
+	ConversationStreamOptions,
+	HostedPersistentModel,
+	PersistentReasoningPin,
+	PersistentReasoningState,
+	ProviderRequestIdentity,
+	ProviderSummaryRequest,
+	ReasoningPersistence,
+};
 
 /**
  * Extensions installed in every conversation of the session, before work resumes: one contribution per facet, an array.
@@ -115,8 +150,17 @@ export function shownText(shown: Readonly<Record<string, string>>, key: string):
 	return text?.slice(`<${key}>\n`.length, -`\n</${key}>`.length);
 }
 
+/** Default per-agent run policy composed into conversations (`AgentChange.maxTurns`, persistent reasoning defaults). */
+export type RunAgentSettings = {
+	readonly maxTurns?: number;
+	readonly persistence?: ReasoningPersistence;
+	readonly renewPersistentDeadline?: boolean;
+};
+
 /** Durable's run settings a plugin may give (its extension selection stays the harness's: every installed one). */
-export type RunSettings = Omit<DurableSettings, "extensions">;
+export type RunSettings = Omit<DurableSettings, "extensions"> & {
+	readonly agent?: RunAgentSettings;
+};
 
 /**
  * Durable's run settings for the session, read at each use. Each top-level field has one owner: the first contribution
@@ -173,6 +217,8 @@ export type KnownSettings = {
 	readonly model: ModelChoice | null;
 	/** The location new top-level conversations work at. */
 	readonly location: Location | null;
+	/** Default turn limit for conversations in this session (`null`: cleared to run settings / unlimited). */
+	readonly maxTurns?: number | null;
 	/**
 	 * Each conversation's own choices, which the harness makes its agent match. A conversation with its own entry
 	 * follows it: change its model or compaction through the row, as the harness overwrites a change made in Durable
@@ -195,6 +241,12 @@ export type KnownSettings = {
 			readonly location?: Location | null;
 			/** A subagent's allowlist, made its Durable tools filter (`tool-allowlist.ts`); `null`: cleared. */
 			readonly tools?: ToolsAllowlist | null;
+			/** Turn limit override (`null`: cleared to session/run default). */
+			readonly maxTurns?: number | null;
+			/** Persistent reasoning mode override (`null`: cleared to model choice / run default). */
+			readonly persistence?: ReasoningPersistence | null;
+			/** Persistent deadline auto-renewal override (`null`: cleared to model choice / run default). */
+			readonly renewPersistentDeadline?: boolean | null;
 			/** An archived subagent, which the subagents plugin stops. */
 			readonly archived?: true;
 			/**
@@ -274,6 +326,8 @@ export type OpenHarness = {
 	readonly locations: Watchable<Readonly<Record<ConversationKey, Location>>>;
 	/** The execution environment at `location`, as the agents' tools get it there (`undefined`: none there). */
 	env(location: LocationInput, context: Context): Promise<ExecutionEnv | undefined>;
+	/** Resolved compaction policy for `conversation` from current run settings and its stored agent state (`undefined` if absent). */
+	compactionPolicy(conversation: ConversationKey, context: Context): Promise<CompactionPolicy | undefined>;
 	/**
 	 * Waits until what the agent holds is applied, its parts are ready and their effects ran, and the settings are
 	 * applied: at most the harness's ready bound (past it, or on a failure, it goes on, reported), at once once the
@@ -299,6 +353,7 @@ export type OpenHarness = {
 			readonly requestId: string;
 			readonly author: InputAuthor;
 			readonly whenBusy?: "steer" | "followUp";
+			readonly maxTurns?: number;
 		} & (
 			| {
 					readonly mentions?: (deadline: EpochMs, context: Context) => Promise<ExpandedInput>;

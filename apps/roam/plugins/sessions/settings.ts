@@ -60,6 +60,7 @@ export function serveSettings(host: FacetHost<PiRoamPrincipal>): void {
 								main: value.main,
 								model: value.model,
 								location: value.location,
+								...(value.maxTurns === undefined ? {} : { maxTurns: value.maxTurns }),
 								conversations,
 							};
 			}

@@ -26,7 +26,14 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import { MachineId } from "@earendil-works/pi-roam/v1/environments";
 import { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
-import { ConversationInfo, ConversationSetting, LocationOrNull, ModelChoiceOrNull, RunState } from "./contract.ts";
+import {
+	ConversationInfo,
+	ConversationSetting,
+	LocationOrNull,
+	MaxTurnsOrNull,
+	ModelChoiceOrNull,
+	RunState,
+} from "./contract.ts";
 import { sessionsPlugin } from "./plugin.ts";
 
 /**
@@ -94,7 +101,12 @@ export const MAIN_NAME = "main";
  * The session's settings the worker follows: its main conversation, and the model and location new top-level
  * conversations get.
  */
-export const FollowedSettings = obj({ main: ConversationKey, model: ModelChoiceOrNull, location: LocationOrNull });
+export const FollowedSettings = obj({
+	main: ConversationKey,
+	model: ModelChoiceOrNull,
+	location: LocationOrNull,
+	maxTurns: opt(MaxTurnsOrNull),
+});
 
 /** The session's defaults the worker follows (see `FollowedSettings`). */
 export type FollowedSettings = Static<typeof FollowedSettings>;

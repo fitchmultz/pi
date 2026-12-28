@@ -76,6 +76,7 @@ import { resolveGoogleInteractionsThreadAnchor } from "@earendil-works/pi-ai/api
 import * as builtinProviderCatalog from "@earendil-works/pi-ai/providers/all";
 import { personalizeOpenRouterCatalog } from "@earendil-works/pi-ai/providers/openrouter";
 import { googleFilesBaseUrl } from "@earendil-works/pi-ai/utils/google-video";
+import { resolveSameHostLoopbackBaseUrl } from "@earendil-works/pi-ai/utils/local-loopback-url";
 import {
 	assertChatModel,
 	assertClassifierInputSupported,
@@ -91,7 +92,6 @@ import { isOfflineModeEnabled } from "../utils/env-flags.ts";
 import { AuthStorage as DefaultAuthStorage } from "./auth-storage.ts";
 import { PI_GOOGLE_AI_ULTRA_CLIENT } from "./client-identity.ts";
 import { isSessionTransportFetch } from "./http-dispatcher.ts";
-import { resolveSameHostLoopbackBaseUrl } from "./local-loopback-url.ts";
 import { ModelConfig } from "./model-config.ts";
 import {
 	createModelUnavailability,

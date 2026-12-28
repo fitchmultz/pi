@@ -1,8 +1,9 @@
 import type { Draft } from "@earendil-works/chord/delta";
 import { copyJson } from "@earendil-works/chord/json";
 import { defineDoc } from "../documents.ts";
+import { CompactionEntry } from "../entries.ts";
 import { documentRetention, persistWithin } from "../session/session.ts";
-import type { ConversationId, ConversationRecord, Tx } from "../types.ts";
+import type { ConversationId, ConversationRecord, EntryId, EntryRecord, Tx } from "../types.ts";
 import { wrapComposite } from "./parks.ts";
 import type {
 	Agent,
@@ -13,6 +14,7 @@ import type {
 	ConversationRetryPolicy,
 	Extension,
 	HarnessSettings,
+	PolicySnapshot,
 	ProgressPolicy,
 	PromptSection,
 	RegistrySnapshot,
@@ -32,6 +34,8 @@ export const DEFAULT_COMPACTION_POLICY: CompactionPolicy = {
 	reserveTokens: 16384,
 	keepRecentTokens: 20000,
 	backgroundTokens: 32768,
+	providerSummary: "off",
+	pruneSearchTools: true,
 };
 
 export const DEFAULT_PROGRESS_POLICY: ProgressPolicy = {
@@ -67,6 +71,9 @@ function restartLimit(limit: number | undefined): number {
 
 /** Resolve the host settings: every field over its built-in default, object fields merged. */
 export function resolveSettings(settings: HarnessSettings | undefined): Settings {
+	const reminder = settings?.compaction?.softReminder;
+	if (reminder && !(reminder.threshold > 0 && reminder.threshold < 1))
+		throw new RangeError("softReminder.threshold must be between 0 and 1");
 	const extensions = settings?.extensions;
 	return {
 		...(extensions === undefined ? {} : { extensions }),
@@ -122,14 +129,132 @@ export async function addTools(tx: Tx, conversationId: ConversationId, added: re
 	state.modelTools = { ...(remove.length === 0 ? {} : { remove }), add };
 }
 
+/**
+ * The compaction policy for `model` in a conversation, field by field: the conversation's `modelOverrides` entry, the
+ * harness's, the conversation's own fields, then the harness-wide policy. A model-specific value beats a general one,
+ * and the conversation beats the harness at the same level. The exception: the conversation's own `enabled: false` also
+ * beats the harness's model override, since turning compaction off for a conversation does not depend on the model.
+ */
+export function resolveCompactionPolicy(
+	settings: Pick<Settings, "compaction">,
+	agent: Pick<AgentState, "model" | "compaction">,
+	snapshot?: PolicySnapshot,
+): CompactionPolicy {
+	const softReminder = settings.compaction.softReminder;
+	if (snapshot) {
+		const { reminderThreshold, ...policy } = snapshot;
+		return softReminder && reminderThreshold !== undefined
+			? { ...policy, softReminder: { ...softReminder, threshold: reminderThreshold } }
+			: policy;
+	}
+	const { model, compaction: conversation } = agent;
+	const key = model ? `${model.provider}/${model.modelId}` : "";
+	const { modelOverrides, ...harness } = settings.compaction;
+	const conversationModel = conversation?.modelOverrides?.[key];
+	const layers: readonly (Partial<CompactionPolicy> | undefined)[] = [
+		conversationModel,
+		modelOverrides?.[key],
+		conversation,
+	];
+	const field = <K extends keyof Omit<CompactionPolicy, "softReminder">>(name: K): CompactionPolicy[K] =>
+		layers.find((layer) => layer?.[name] !== undefined)?.[name] ?? harness[name];
+	return {
+		providerSummary: field("providerSummary"),
+		pruneSearchTools: field("pruneSearchTools"),
+		...(softReminder ? { softReminder } : {}),
+		enabled: conversationModel?.enabled ?? (conversation?.enabled === false ? false : field("enabled")),
+		reserveTokens: field("reserveTokens"),
+		keepRecentTokens: field("keepRecentTokens"),
+		backgroundTokens: field("backgroundTokens"),
+	};
+}
+
+export function snapshotPolicy({ softReminder, ...policy }: CompactionPolicy): PolicySnapshot {
+	return softReminder ? { ...policy, reminderThreshold: softReminder.threshold } : policy;
+}
+
+function pruneSearchTools(state: Draft<AgentState>, through: EntryId): void {
+	if (!state.searchTools) return;
+	const remove = new Set(state.searchTools.filter((tool) => tool.loadedAt <= through).map((tool) => tool.name));
+	if (!remove.size) return;
+	const modelTools = state.modelTools;
+	if (Array.isArray(modelTools)) state.modelTools = modelTools.filter((name) => !remove.has(name));
+	else if (modelTools?.add) modelTools.add = modelTools.add.filter((name) => !remove.has(name));
+	state.searchTools = state.searchTools.filter((tool) => !remove.has(tool.name));
+}
+
+/** Called on actual placement, not when a background summary is still queued or stale. */
+export async function placedHead(tx: Tx, conversationId: ConversationId, entry: EntryRecord): Promise<void> {
+	if (entry.head === undefined) return;
+	const state = await tx.doc(AgentDoc, conversationId);
+	delete state.softReminderKey;
+	if (entry.head === entry.id) {
+		delete state.persistentReasoning;
+		delete state.hostedPersistentModels;
+		delete state.persistence;
+	} else if (CompactionEntry.is(entry) && entry.data?.pruneSearchTools) {
+		pruneSearchTools(state, entry.head);
+	}
+}
+
 function applyChange(state: Draft<AgentState>, change: AgentChange): void {
 	const set = <K extends keyof AgentState>(key: K, value: AgentState[K] | null | undefined) => {
 		if (value === undefined) return;
 		if (value === null) delete state[key];
 		else state[key] = value as Draft<AgentState>[K];
 	};
-	set("model", change.model === undefined || change.model === null ? change.model : { ...change.model });
+	set(
+		"model",
+		change.model === undefined || change.model === null
+			? change.model
+			: { provider: change.model.provider, modelId: change.model.modelId },
+	);
 	set("thinkingLevel", change.thinkingLevel);
+	set("persistence", change.persistence);
+	set("renewPersistentDeadline", change.renewPersistentDeadline);
+	if (
+		change.persistence === "standard" ||
+		change.persistence === null ||
+		(change.model !== undefined &&
+			(state.persistentReasoning?.provider !== change.model?.provider ||
+				state.persistentReasoning?.model !== change.model?.modelId))
+	)
+		delete state.persistentReasoning;
+	if (change.hostedPersistentModels !== undefined)
+		set(
+			"hostedPersistentModels",
+			change.hostedPersistentModels?.map(({ provider, api, model }) => ({ provider, api, model })) ?? null,
+		);
+	const pin = change.setPersistentReasoning;
+	if (pin === null) delete state.persistentReasoning;
+	else if (pin) {
+		const { provider, model, thinkingLevel, clock, startedAt, deadlineAt, responseId, renewal } = pin;
+		state.persistentReasoning = {
+			provider,
+			model,
+			thinkingLevel,
+			clock,
+			startedAt,
+			...(deadlineAt === undefined ? {} : { deadlineAt }),
+			...(responseId === undefined ? {} : { responseId }),
+			...(renewal
+				? { renewal: { requestedAt: renewal.requestedAt, reason: "deadline", attempt: renewal.attempt } }
+				: {}),
+		};
+		state.persistence = "persistent";
+	}
+	if (change.requestPersistentRenewal && state.persistentReasoning) {
+		state.persistentReasoning.renewal = {
+			requestedAt: Date.now(),
+			reason: "deadline",
+			attempt: (state.persistentReasoning.renewal?.attempt ?? 0) + 1,
+		};
+	}
+	if (change.pruneSearchTools !== undefined) pruneSearchTools(state, change.pruneSearchTools);
+	if (change.recordSearchTool) {
+		const tool = change.recordSearchTool;
+		state.searchTools = [...(state.searchTools ?? []).filter((item) => item.name !== tool.name), { ...tool }];
+	}
 	const extensions = change.extensions;
 	set(
 		"extensions",
@@ -148,6 +273,8 @@ function applyChange(state: Draft<AgentState>, change: AgentChange): void {
 		tools === undefined || tools === null ? tools : isList(tools) ? names(tools) : { remove: names(tools.remove) },
 	);
 	const modelTools = change.modelTools;
+	// An explicit replacement owns its whole list, including tools that used to be search-loaded.
+	if (modelTools !== undefined) delete state.searchTools;
 	set(
 		"modelTools",
 		modelTools === undefined || modelTools === null
@@ -162,12 +289,15 @@ function applyChange(state: Draft<AgentState>, change: AgentChange): void {
 	set("instructions", change.instructions);
 	set("cwd", change.cwd);
 	const maxTurns = change.maxTurns;
-	if (maxTurns !== undefined && maxTurns !== null && !(Number.isSafeInteger(maxTurns) && maxTurns >= 1)) {
-		throw new RangeError(`maxTurns must be an integer 1 or more, got ${String(maxTurns)}`);
-	}
+	if (maxTurns !== undefined && maxTurns !== null) checkMaxTurns(maxTurns);
 	set("maxTurns", maxTurns);
 	const compaction = change.compaction;
 	set("compaction", compaction === undefined || compaction === null ? compaction : compactionSettings(compaction));
+}
+
+export function checkMaxTurns(maxTurns: number): void {
+	if (!Number.isSafeInteger(maxTurns) || maxTurns < 1)
+		throw new RangeError(`maxTurns must be an integer 1 or more, got ${String(maxTurns)}`);
 }
 
 /** A stored copy of a conversation's compaction settings, without undefined fields. */
@@ -181,8 +311,10 @@ function compactionSettings(settings: CompactionSettings): CompactionSettings {
 const TOKEN_FIELDS = ["reserveTokens", "keepRecentTokens", "backgroundTokens"] as const;
 
 /** The set fields of `policy`; throws a `RangeError` for a token count that is not an integer `0` or more. */
-function compactionFields(policy: Partial<CompactionPolicy>): Partial<CompactionPolicy> {
-	const fields: Partial<CompactionPolicy> = policy.enabled === undefined ? {} : { enabled: policy.enabled };
+function compactionFields(policy: CompactionSettings): CompactionSettings {
+	const fields: CompactionSettings = policy.enabled === undefined ? {} : { enabled: policy.enabled };
+	if (policy.providerSummary !== undefined) fields.providerSummary = policy.providerSummary;
+	if (policy.pruneSearchTools !== undefined) fields.pruneSearchTools = policy.pruneSearchTools;
 	for (const key of TOKEN_FIELDS) {
 		const value = policy[key];
 		if (value === undefined) continue;
@@ -261,6 +393,7 @@ export function resolveAgent<Tool extends ToolRegistration>(
 	settings: Settings,
 	/** Gets a wrapper's failure with the name of the wrapper's extension. */
 	report: (error: unknown, extension: string) => void,
+	policy?: PolicySnapshot,
 ): Agent<Tool> {
 	const extensions = selectExtensions(state?.extensions, snapshot, settings);
 
@@ -306,6 +439,11 @@ export function resolveAgent<Tool extends ToolRegistration>(
 	if (instructions !== undefined) agentSections.push({ key: INSTRUCTIONS_KEY, render: () => instructions });
 
 	const agent: Agent<Tool> = {
+		policy: resolveCompactionPolicy(settings, state ?? {}, policy),
+		persistence: state?.persistence ?? "standard",
+		...(state?.persistentReasoning ? { persistentReasoning: state.persistentReasoning } : {}),
+		hostedPersistentModels: state?.hostedPersistentModels ?? [],
+		renewPersistentDeadline: state?.renewPersistentDeadline ?? false,
 		...(state?.model === undefined ? {} : { model: state.model }),
 		thinkingLevel: state?.thinkingLevel ?? "off",
 		extensions,

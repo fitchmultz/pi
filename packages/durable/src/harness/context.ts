@@ -1,6 +1,6 @@
 import type { Context } from "@earendil-works/chord/context";
 import type { AssistantMessage, Message, ToolCall, ToolResultMessage } from "@earendil-works/pi-ai";
-import { SystemEntry } from "../entries.ts";
+import { CompactionEntry, readProviderSummary, SystemEntry } from "../entries.ts";
 import { idFromNumber } from "../ids.ts";
 import type { SessionImpl } from "../session/session.ts";
 import type { ContextEdit, ConversationId, Cursor, EntryId, EntryQuery, EntryRecord, Storage } from "../types.ts";
@@ -202,6 +202,24 @@ function deriveRange(bounds: ContextBounds, entries: readonly EntryRecord[], cur
 	for (const entry of entries) for (const edit of entry.edits ?? []) edits.set(edit.target, edit);
 	const active = selectActive(bounds.head, entries);
 	const contributions = active.map((entry) => contribute(entry, edits.get(entry.id)));
+	if (CompactionEntry.is(bounds.head)) {
+		const block = readProviderSummary(bounds.head.data?.providerSummary);
+		if (block) {
+			const payload = block.payload;
+			const { timestamp = 0 } = payload;
+			const [first, ...rest] = block.leadingDeclarations;
+			const lead = first ?? { role: "system" as const, content: "", timestamp };
+			contributions[0] = freezeJson([{ ...lead, providerSummary: payload }, ...rest]);
+			if (block.mode === "window") {
+				const boundary = active.findIndex((entry) => entry.id === block.boundaryEntry);
+				if (boundary < 0) throw new Error("Provider summary boundary is not in the active context");
+				contributions[boundary] = freezeJson([
+					...contributions[boundary]!,
+					{ role: "system", content: "", providerSummaryBoundary: true, timestamp },
+				]);
+			}
+		}
+	}
 	const { settled, open } = settle([], contributions.flat());
 	const baseline = findBaseline(bounds.head, active);
 	const messages = leadWithSystem([...settled, ...orderToolResults(open)], baseline);

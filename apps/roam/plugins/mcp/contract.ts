@@ -42,14 +42,161 @@ const Command = str({ min: 1, max: 4096, pattern: "^[^\\x00-\\x1f\\x7f]+$" });
 /** One of a program's arguments (any text but a NUL, which no argument can hold). */
 const Argument = str({ max: 4096, pattern: "^[^\\x00]*$" });
 
+/** One `/`-separated segment of a secret name: never a prototype property name. */
+const SECRET_SEGMENT = "(?!(?:__proto__|constructor|prototype)(?:/|$))[A-Za-z0-9_][A-Za-z0-9._:-]*";
+
+/** Pattern of a secret name: safe segments joined by `/`, with no `..` traversal or prototype segments. */
+const SECRET_NAME_PATTERN = `^(?!.*\\.\\.)${SECRET_SEGMENT}(?:/${SECRET_SEGMENT})*$`;
+const SECRET_NAME_RE = new RegExp(SECRET_NAME_PATTERN);
+
+/** Pattern of an optional JSON field key inside a secret payload (never `..` or a prototype property name). */
+const SECRET_KEY_PATTERN = "^(?!.*\\.\\.)(?!(?:__proto__|constructor|prototype)$)[A-Za-z0-9_][A-Za-z0-9._-]*$";
+const SECRET_KEY_RE = new RegExp(SECRET_KEY_PATTERN);
+
+/** Forbidden prototype property names for secret identifiers and config map keys. */
+const FORBIDDEN_PROTO_NAMES = new Set(["__proto__", "constructor", "prototype"]);
+
+/** RFC 9110 HTTP header field name token. */
+const HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+
+/** POSIX/standard environment variable name. */
+const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/** Disallowed control characters in HTTP header values (CR, LF, NUL). */
+const HEADER_CONTROL_RE = /[\r\n\0]/;
+
+/** A validated Roam Secrets logical name for an MCP server. */
+export const SecretName = str({ min: 1, max: 200, pattern: SECRET_NAME_PATTERN });
+
+/** A validated optional key inside a structured JSON secret payload. */
+export const SecretKey = str({ min: 1, max: 200, pattern: SECRET_KEY_PATTERN });
+
+/** Reference to a value stored in Roam Secrets, resolved only at connection time. */
+export const SecretReference = obj({
+	secret: SecretName,
+	key: opt(SecretKey),
+});
+
+/** Reference to a value stored in Roam Secrets (see `SecretReference`). */
+export interface SecretReference {
+	readonly secret: string;
+	readonly key?: string;
+}
+
+/** An MCP header or environment configuration value: either a literal string or a Secrets reference. */
+export const McpConfigValue = union([str({ max: 65536 }), SecretReference]);
+
+/** An MCP header or environment configuration value (see `McpConfigValue`). */
+export type McpConfigValue = string | SecretReference;
+
+/** Whether `name` is a valid secret name (no traversal segments, prototype names, whitespace, or control chars). */
+export function isValidSecretName(name: string): boolean {
+	if (name.length === 0 || name.length > 200) return false;
+	if (name.includes("..")) return false;
+	if (!SECRET_NAME_RE.test(name)) return false;
+	return !name.split("/").some((segment) => FORBIDDEN_PROTO_NAMES.has(segment));
+}
+
+/** Whether `key` is a valid key inside a structured secret payload. */
+export function isValidSecretKey(key: string): boolean {
+	if (key.length === 0 || key.length > 200) return false;
+	if (key.includes("..") || FORBIDDEN_PROTO_NAMES.has(key)) return false;
+	return SECRET_KEY_RE.test(key);
+}
+
+/** Whether an untrusted `value` has the shape of a `SecretReference`. */
+export function isSecretReference(value: unknown): value is SecretReference {
+	if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+	return "secret" in value;
+}
+
+/** Validates an untrusted `SecretReference` at a trust boundary; returns a value-free reason when invalid. */
+export function validateSecretReference(value: unknown): string | undefined {
+	if (typeof value !== "object" || value === null || Array.isArray(value)) {
+		return "secret reference must be an object";
+	}
+	const record = value as Record<string, unknown>;
+	for (const field of Object.keys(record)) {
+		if (field !== "secret" && field !== "key") {
+			return `secret reference has unsupported field "${field}"`;
+		}
+	}
+	if (typeof record.secret !== "string" || !isValidSecretName(record.secret)) {
+		return "secret reference has a malformed secret name";
+	}
+	if (record.key !== undefined && (typeof record.key !== "string" || !isValidSecretKey(record.key))) {
+		return "secret reference has a malformed secret key";
+	}
+	return undefined;
+}
+
+/** Validates an untrusted `McpConfigValue` at a trust boundary; returns a value-free reason when invalid. */
+export function validateMcpConfigValue(value: unknown): string | undefined {
+	if (typeof value === "string") {
+		return value.length > 65536 ? "configuration value exceeds maximum length" : undefined;
+	}
+	return validateSecretReference(value);
+}
+
+/** Validates HTTP header names and values (literals or secret references); returns a value-free reason when invalid. */
+export function validateMcpHeaders(headers: Readonly<Record<string, McpConfigValue>>): string | undefined {
+	for (const [name, value] of Object.entries(headers)) {
+		if (name.length === 0 || name.length > 256 || FORBIDDEN_PROTO_NAMES.has(name) || !HEADER_NAME_RE.test(name)) {
+			return "header name is malformed";
+		}
+		if (typeof value === "string") {
+			if (value.length > 16384) return `header "${name}" value exceeds maximum length`;
+			if (HEADER_CONTROL_RE.test(value)) return `header "${name}" contains disallowed control characters`;
+		} else {
+			const error = validateSecretReference(value);
+			if (error !== undefined) return `header "${name}": ${error}`;
+		}
+	}
+	return undefined;
+}
+
+/** Validates stdio environment variable names and values; returns a value-free reason when invalid. */
+export function validateMcpEnv(env: Readonly<Record<string, McpConfigValue>>): string | undefined {
+	for (const [name, value] of Object.entries(env)) {
+		if (name.length === 0 || name.length > 256 || FORBIDDEN_PROTO_NAMES.has(name) || !ENV_NAME_RE.test(name)) {
+			return "environment variable name is malformed";
+		}
+		if (typeof value === "string") {
+			if (value.length > 65536) return `environment variable "${name}" value exceeds maximum length`;
+			if (value.includes("\0")) return `environment variable "${name}" contains a NUL character`;
+		} else {
+			const error = validateSecretReference(value);
+			if (error !== undefined) return `environment variable "${name}": ${error}`;
+		}
+	}
+	return undefined;
+}
+
+/** Validates optional `headers` / `env` configuration on `transport`; returns a value-free reason when invalid. */
+export function validateMcpTransportConfig(transport: McpTransportInput): string | undefined {
+	switch (transport.kind) {
+		case "http":
+			return transport.headers === undefined ? undefined : validateMcpHeaders(transport.headers);
+		case "stdio":
+			return transport.env === undefined ? undefined : validateMcpEnv(transport.env);
+	}
+}
+
 /**
- * How Pi's server reaches an MCP server: over HTTP at `url` (Streamable HTTP), or by starting `command` with `args` on
- * This device in `folder` (its home folder without one; placed: This device's spelling), speaking over the program's
- * input and output (`stdio`). As stored and answered; a request names it as `McpTransportInput`.
+ * How Pi's server reaches an MCP server: over HTTP at `url` (Streamable HTTP, with optional `headers`), or by starting
+ * `command` with `args` on This device in `folder` (its home folder without one; placed: This device's spelling; with
+ * optional `env`), speaking over the program's input and output (`stdio`). As stored and answered; a request names it
+ * as `McpTransportInput`.
  */
 export const McpTransport = union([
-	obj({ kind: lit("http"), url: McpUrl }),
-	obj({ kind: lit("stdio"), command: Command, args: arr(Argument, { max: 256 }), folder: opt(FolderPath) }),
+	obj({ kind: lit("http"), url: McpUrl, headers: opt(map(McpConfigValue)) }),
+	obj({
+		kind: lit("stdio"),
+		command: Command,
+		args: arr(Argument, { max: 256 }),
+		folder: opt(FolderPath),
+		env: opt(map(McpConfigValue)),
+	}),
 ]);
 
 /** How Pi's server reaches an MCP server (see `McpTransport`). */
@@ -57,8 +204,14 @@ export type McpTransport = Static<typeof McpTransport>;
 
 /** A transport as a request names it (`McpTransport`, a stdio folder as typed: the server places it on This device). */
 export const McpTransportInput = union([
-	obj({ kind: lit("http"), url: McpUrl }),
-	obj({ kind: lit("stdio"), command: Command, args: arr(Argument, { max: 256 }), folder: opt(TypedPath) }),
+	obj({ kind: lit("http"), url: McpUrl, headers: opt(map(McpConfigValue)) }),
+	obj({
+		kind: lit("stdio"),
+		command: Command,
+		args: arr(Argument, { max: 256 }),
+		folder: opt(TypedPath),
+		env: opt(map(McpConfigValue)),
+	}),
 ]);
 
 /** A transport as a request names it (see `McpTransportInput`). */

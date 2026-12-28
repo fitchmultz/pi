@@ -61,6 +61,72 @@ function toolResultTexts(entries: readonly EntryRecord[]): string[] {
 }
 
 describe("deferred tools and tool_search", () => {
+	it.each(["same", "later"])("keeps a deferred tool activated by an ordinary tool in the %s round", async (round) => {
+		const chat = setup();
+		addTool(
+			chat.registry,
+			tool("activate", "Activate", {
+				execute: async () => ({ output: [], control: { addTools: ["github_get_issue"] } }),
+			}),
+		);
+		chat.settings.compaction = { enabled: false, keepRecentTokens: 1 };
+		const search = fauxToolCall("tool_search", { query: "github issue", limit: 1 }, { id: "a" });
+		const activate = fauxToolCall("activate", {}, { id: "b" });
+		const rounds = round === "same" ? [[search, activate]] : [[search], [activate]];
+		chat.faux.setResponses([
+			...rounds.map((calls) => fauxAssistantMessage(calls, { stopReason: "toolUse" })),
+			DONE,
+			fauxAssistantMessage("summary"),
+		]);
+		const { root, harness } = await openChat(new MemoryStorage(), chat);
+		await (await root.submit({ type: "input", content: "go" }, context)).wait(context);
+		expect((await harness.snapshot(AgentDoc, root.id, context))?.searchTools ?? []).toEqual([]);
+		await harness.waitForTask(await root.compact(undefined, context), context);
+		expect((await root.context(context)).head?.kind).toBe("pi.compaction");
+		expect(await offered(root)).toContain("github_get_issue");
+		await harness.close(context);
+	});
+
+	it("prunes only newly loaded search tools and restores their provenance on a fork before compaction", async () => {
+		const chat = setup();
+		chat.registry.install(
+			defineExtension({
+				name: "search-override",
+				tools: [
+					tool("tool_search", "Search", {
+						execute: async () => ({
+							output: [],
+							control: { addTools: ["github_get_issue", "github_list_repos"] },
+						}),
+					}),
+				],
+			}),
+		);
+		chat.settings.compaction = { enabled: false, keepRecentTokens: 1 };
+		chat.faux.setResponses([call("tool_search"), DONE, fauxAssistantMessage("summary")]);
+		const { harness, root } = await openChat(new MemoryStorage(), chat);
+		const pinned = (await root.agent(context)).deferred.find((item) => item.name === "github_get_issue")!;
+		await root.configure({ modelTools: { add: [pinned] } }, context);
+		await (await root.submit({ type: "input", content: "go" }, context)).wait(context);
+		const before = (await allEntries(root)).at(-1)!;
+		const loaded = (await harness.snapshot(AgentDoc, root.id, context))?.searchTools;
+		expect(loaded).toEqual([
+			expect.objectContaining({
+				name: "github_list_repos",
+				schemaHash: expect.any(String),
+				loadedAt: expect.any(Number),
+			}),
+		]);
+		await harness.waitForTask(await root.compact(undefined, context), context);
+		expect(await offered(root)).toContain("github_get_issue");
+		expect(await offered(root)).not.toContain("github_list_repos");
+		expect((await harness.snapshot(AgentDoc, root.id, context))?.searchTools).toEqual([]);
+		const fork = await root.fork(before.id, { ownership: { kind: "ownerless" } }, context);
+		expect((await harness.snapshot(AgentDoc, fork.id, context))?.searchTools).toEqual(loaded);
+		expect(await offered(fork)).toContain("github_list_repos");
+		await harness.close(context);
+	});
+
 	it("offers a deferred tool only once tool_search loads it, by appending its declaration", async () => {
 		const chat = setup();
 		chat.faux.setResponses([

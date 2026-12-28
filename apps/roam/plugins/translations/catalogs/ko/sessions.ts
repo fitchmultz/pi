@@ -81,6 +81,7 @@ export const catalog = {
 		failedRestarts: "너무 자주 중단됨",
 		failedNothing: "답변할 내용 없음",
 		failedTurns: "턴 제한에 도달함",
+		failedPersistentDeadline: "지속 추론 제한 시간에 도달함",
 		markUnread: "읽지 않음",
 		markWorking: "작업 중",
 		choiceLocation: "작업 위치",

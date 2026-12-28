@@ -57,13 +57,14 @@ export function serveSessionControl(host: FacetHost<PiRoamPrincipal>): void {
 				return known.main;
 			};
 			return {
-				send: async ({ conversation, text, author, entry, requestId, whenBusy }, ctx) => {
+				send: async ({ conversation, text, author, entry, requestId, whenBusy, maxTurns }, ctx) => {
 					const input = {
 						text,
 						// By its author: two plugins' own ids never take each other's place.
 						requestId: `inputs:${authorKey(author)}:${requestId}`,
 						author,
 						...(whenBusy === undefined ? {} : { whenBusy }),
+						...(maxTurns === undefined ? {} : { maxTurns }),
 					};
 					// Cast: the entry's data came through the schema's `unknown`, which is JSON on the wire.
 					await (await open(ctx)).submit(

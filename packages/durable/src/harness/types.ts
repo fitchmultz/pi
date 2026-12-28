@@ -91,6 +91,7 @@ export type SubmissionDraft = {
 } & (
 	| {
 			readonly type: "input";
+			readonly maxTurns?: number;
 			readonly content: UserInput;
 			readonly whenBusy?: "steer" | "followUp" | "reject";
 			/**
@@ -327,6 +328,7 @@ export interface ToolExecutionApi<TDetails extends JsonValue = JsonValue, C exte
 	readonly wake: WakeReason | undefined;
 	/** What the call last parked with; undefined on a fresh call or after a park without one. */
 	readonly checkpoint: C | undefined;
+	readonly policy: CompactionPolicy;
 	/** The tool task's phase snapshot. */
 	readonly registry: RegistrySnapshot;
 	/** The calling conversation's agent, as the tool task's phase resolved it. */
@@ -538,6 +540,7 @@ export type ToolRegistration<
 
 /** Input to system prompt section rendering for one request preparation. */
 export type PromptInput<Tool extends ToolRegistration = ToolRegistration> = {
+	readonly policy: CompactionPolicy;
 	readonly conversationId: ConversationId;
 	/** The request's resolution; `agent.tools` are the tools offered in this request. */
 	readonly agent: Agent<Tool>;
@@ -633,6 +636,12 @@ export interface Registry<Tool extends ToolRegistration = ToolRegistration> exte
 
 /** Stored choices of one conversation; names, not objects. Unset fields follow the host. */
 export type AgentState = {
+	searchTools?: LoadedSearchTool[];
+	softReminderKey?: string;
+	persistence?: ReasoningPersistence;
+	persistentReasoning?: PersistentReasoningState;
+	hostedPersistentModels?: HostedPersistentModel[];
+	renewPersistentDeadline?: boolean;
 	model?: ModelRef;
 	thinkingLevel?: ModelThinkingLevel;
 	/** An array selects exactly these extensions, in order. An object edits the host default selection. */
@@ -668,6 +677,13 @@ export type AgentState = {
 
 /** A change to `pi.agent`: a given field replaces the stored one, `null` clears it, `undefined` changes nothing. */
 export type AgentChange = {
+	readonly persistence?: ReasoningPersistence | null;
+	readonly setPersistentReasoning?: PersistentReasoningState | null;
+	readonly hostedPersistentModels?: readonly HostedPersistentModel[] | null;
+	readonly requestPersistentRenewal?: boolean;
+	readonly renewPersistentDeadline?: boolean | null;
+	readonly recordSearchTool?: LoadedSearchTool;
+	readonly pruneSearchTools?: EntryId;
 	readonly model?: ModelRef | null;
 	readonly thinkingLevel?: ModelThinkingLevel | null;
 	readonly extensions?:
@@ -690,6 +706,11 @@ export type AgentChange = {
 
 /** A conversation's agent resolved against a registry snapshot and the settings. */
 export type Agent<Tool extends ToolRegistration = ToolRegistration> = {
+	readonly policy: CompactionPolicy;
+	readonly persistence: ReasoningPersistence;
+	readonly persistentReasoning?: PersistentReasoningState;
+	readonly hostedPersistentModels: readonly HostedPersistentModel[];
+	readonly renewPersistentDeadline: boolean;
 	readonly model?: ModelRef;
 	readonly thinkingLevel: ModelThinkingLevel;
 	readonly extensions: readonly Extension<Tool>[];
@@ -719,6 +740,7 @@ export type Agent<Tool extends ToolRegistration = ToolRegistration> = {
 export type ConversationInit = (tx: Tx, conversationId: ConversationId) => void | Promise<void>;
 
 export type ConversationCreateOptions = {
+	readonly providerIdentity?: ProviderRequestIdentity;
 	readonly ownership: ConversationOwnership;
 	/** Applied in the creating commit after the creation hook's copy, before `init`. */
 	readonly agent?: AgentChange;
@@ -726,7 +748,17 @@ export type ConversationCreateOptions = {
 };
 
 /** Curated pi-ai request options; absent fields use pi-ai defaults. */
+export type ProviderRequestIdentity = {
+	readonly cacheSessionId?: string;
+	readonly connectionKey?: string;
+	readonly inheritCacheSessionId?: boolean;
+	readonly inheritConnectionKey?: boolean;
+};
+
 export type ConversationStreamOptions = {
+	thinkingDisplay?: "summarized" | "omitted";
+	serviceTier?: "auto" | "default" | "flex" | "priority" | "standard_only";
+	disableContinuation?: boolean;
 	transport?: Transport;
 	timeoutMs?: number;
 	/** WebSocket connection/open handshake timeout; stream idleness uses `timeoutMs`. */
@@ -751,7 +783,40 @@ export type ConversationRetryPolicy = {
 };
 
 /** Automatic compaction thresholds (spec §8.7); manual compaction ignores `enabled`. */
+export type ReasoningPersistence = "standard" | "persistent";
+export type HostedPersistentModel = Pick<AssistantMessage, "api" | "model" | "provider">;
+export type PersistentReasoningPin = {
+	provider: string;
+	model: string;
+	thinkingLevel: ModelThinkingLevel;
+	clock: "hosted" | "client";
+	startedAt: number;
+	deadlineAt?: number;
+};
+export type PersistentReasoningState = PersistentReasoningPin & {
+	responseId?: string;
+	renewal?: { requestedAt: number; reason: "deadline"; attempt: number };
+};
+export type LoadedSearchTool = { name: string; source: string; loadedAt: EntryId; schemaHash: string };
+export type CompactionProviderSummary = "off" | "prefix" | "window";
+export type ProviderSummaryRequest = { provider: "anthropic" | "openai-responses"; mode: "prefix" | "window" };
+export type CompactionSoftReminder = { readonly entry: InputEntry; readonly key: string };
+export type CompactionSoftReminderHook = (input: {
+	readonly conversationId: ConversationId;
+	readonly taskId: TaskId;
+	readonly tokens: number;
+	readonly threshold: number;
+	readonly contextWindow: number;
+}) => HookResult<CompactionSoftReminder>;
+export type CompactionSoftReminderConfig = {
+	readonly threshold: number;
+	readonly hook: CompactionSoftReminderHook;
+};
+
 export type CompactionPolicy = {
+	providerSummary: CompactionProviderSummary;
+	pruneSearchTools: boolean;
+	softReminder?: CompactionSoftReminderConfig;
 	/** Threshold and overflow compaction. */
 	enabled: boolean;
 	/** Room kept free for the answer: generation blocks to compact above `contextWindow - reserveTokens`. */
@@ -767,8 +832,9 @@ export type CompactionPolicy = {
  * `modelOverrides` is keyed by exact `"provider/modelId"`; each field it sets replaces the general one for that model,
  * so small- and large-window models can share a harness.
  */
-export type CompactionSettings = Partial<CompactionPolicy> & {
-	readonly modelOverrides?: Readonly<Record<string, Partial<CompactionPolicy>>>;
+export type PolicySnapshot = Omit<CompactionPolicy, "softReminder"> & { reminderThreshold?: number };
+export type CompactionSettings = Partial<Omit<CompactionPolicy, "softReminder">> & {
+	readonly modelOverrides?: Readonly<Record<string, Partial<Omit<CompactionPolicy, "softReminder">>>>;
 };
 
 /**
@@ -804,7 +870,7 @@ export type HarnessSettings = {
 	readonly extensions?: readonly Extension[];
 	readonly stream?: ConversationStreamOptions;
 	readonly retry?: Partial<ConversationRetryPolicy>;
-	readonly compaction?: CompactionSettings;
+	readonly compaction?: CompactionSettings & { readonly softReminder?: CompactionSoftReminderConfig };
 	readonly progress?: Partial<ProgressPolicy>;
 	readonly toolExecution?: ToolExecutionMode;
 	readonly steeringMode?: QueueMode;
@@ -1084,10 +1150,7 @@ export interface Harness extends Session {
 	wake(): Wake;
 
 	/** Return the reserved root conversation, creating it with `agent` and `init` in one commit when absent. */
-	root(
-		context: Context,
-		options?: { readonly agent?: AgentChange; readonly init?: ConversationInit },
-	): Promise<Conversation>;
+	root(context: Context, options?: Omit<ConversationCreateOptions, "ownership">): Promise<Conversation>;
 	conversation(id: ConversationId, context: Context): Promise<Conversation | undefined>;
 	createConversation(options: ConversationCreateOptions, context: Context): Promise<Conversation>;
 
@@ -1376,6 +1439,8 @@ export interface CompactionHooks {
 	 */
 	beforeCompact(
 		compaction: {
+			readonly policy: CompactionPolicy;
+			readonly providerSummary?: ProviderSummaryRequest;
 			readonly reason: CompactionReason;
 			readonly entries: readonly EntryRecord[];
 			readonly messages: readonly Message[];

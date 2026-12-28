@@ -315,7 +315,11 @@ export class ModelsInUse {
 		if (offered === undefined) return false;
 		let changed = false;
 		for (const model of models) {
-			if (!offered.has(model)) {
+			const pinned =
+				!offered.has(model) &&
+				Boolean(state.defined) &&
+				choicesOf(this.#settings()).some((choice) => choice.provider === provider && choice.model === model);
+			if (!offered.has(model) && !pinned) {
 				changed = state.definitions.delete(model) || changed;
 				continue;
 			}
@@ -325,7 +329,7 @@ export class ModelsInUse {
 				state.refused.get(model) === state.rows
 			)
 				continue;
-			this.#fetch(held, provider, state, model);
+			this.#fetch(held, provider, state, model, pinned);
 		}
 		if (changed) state.list = undefined;
 		return changed;
@@ -335,18 +339,18 @@ export class ModelsInUse {
 	 * Fetches `provider`'s `model` for its current rows through `held`'s `SessionModels`; its answer counts only while the
 	 * hold, the provider's state and its rows are still those it started for (else the reconciliation decides again).
 	 */
-	#fetch(held: Attached, provider: ProviderId, state: ProviderState, model: ModelId): void {
+	#fetch(held: Attached, provider: ProviderId, state: ProviderState, model: ModelId, pinned: boolean): void {
 		const rows = state.rows;
 		state.fetching.set(model, rows);
 		state.failed.delete(model);
 		const current = () =>
 			this.#held === held && this.#states.get(provider) === state && state.fetching.get(model) === rows;
-		void this.#definitionOf(held, provider, model, held.context).then(
+		void this.#definitionOf(held, provider, model, held.context, pinned).then(
 			(found) => {
 				if (!current()) return;
 				state.fetching.delete(model);
 				// Fetched against these rows, still offered.
-				if (state.rows === rows && state.offered?.has(model) === true) {
+				if (state.rows === rows && (pinned || state.offered?.has(model) === true)) {
 					state.definitions.set(model, { defined: found, rows });
 					state.list = undefined;
 					this.#changed();
@@ -360,6 +364,10 @@ export class ModelsInUse {
 				// tried again at the next reconciliation, the model loading meanwhile.
 				if (error instanceof PluginError && error.code === NOT_OFFERED) {
 					state.refused.set(model, rows);
+					if (pinned && state.rows === rows && state.definitions.delete(model)) {
+						state.list = undefined;
+						this.#changed();
+					}
 					this.sync();
 				} else {
 					state.failed.set(model, rows);
@@ -373,13 +381,23 @@ export class ModelsInUse {
 	 * `provider`'s `model` through `held`'s `WorkerDefinitions`, under the model provider's id here: of the providers
 	 * plugin's own kinds with its revision and its catalog headers apart, of another kind as that kind defines it.
 	 */
-	async #definitionOf(held: Attached, provider: ProviderId, model: ModelId, context: Context): Promise<Defined> {
+	async #definitionOf(
+		held: Attached,
+		provider: ProviderId,
+		model: ModelId,
+		context: Context,
+		pinned = false,
+	): Promise<Defined> {
 		// Granted to the session's own worker (`worker`): the only holder this runs as.
-		const found = await held.definitions.definition!({ provider, model }, context);
+		const found = await held.definitions.definition!({ provider, model, ...(pinned ? { pinned } : {}) }, context);
 		// pi-ai's definition (`unknown` in the schema: its kind or its account made it from pi-ai's model).
-		const { headers, ...rest } = found.definition as AnyModel;
-		if (found.kind === "plain") return { kind: "plain", model: { ...(found.definition as AnyModel), provider } };
-		return { kind: "bound", model: { ...rest, provider }, revision: found.revision, headers };
+		const definition = found.definition as AnyModel;
+		const alias = isModelType(definition, "chat")
+			? { ...definition, underlyingProvider: definition.underlyingProvider ?? definition.provider, provider }
+			: { ...definition, provider };
+		if (found.kind === "plain") return { kind: "plain", model: alias };
+		const { headers, ...rest } = alias;
+		return { kind: "bound", model: rest, revision: found.revision, headers };
 	}
 
 	/**
@@ -474,7 +492,7 @@ export class ModelsInUse {
 			const state = this.#states.get(provider);
 			if (state?.offered === undefined) return false;
 			return (
-				!state.offered.has(model) ||
+				(!state.offered.has(model) && state.defined === "") ||
 				state.definitions.get(model)?.rows === state.rows ||
 				state.refused.get(model) === state.rows
 			);
@@ -489,7 +507,7 @@ export class ModelsInUse {
 		return choicesOf(this.#settings()).some(
 			(choice) =>
 				choice.provider === provider &&
-				state.offered!.has(choice.model) &&
+				(state.offered!.has(choice.model) || state.defined !== "") &&
 				state.definitions.get(choice.model)?.rows !== state.rows &&
 				state.refused.get(choice.model) !== state.rows,
 		);
