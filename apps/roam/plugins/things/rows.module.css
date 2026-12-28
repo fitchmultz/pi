@@ -1,5 +1,5 @@
 /* The rows (rows.tsx), every list's one grid: the icon, the label at the start, the end; the label as wide as
- * it is up to 70% of the row, the value the rest (it ellipsizes first); 40 px tall on a desktop, 48 px on a phone; a
+ * it is up to 70% of the row by default, the value the rest; 40 px tall on a desktop, 48 px on a phone; a
  * full-width separator under each row. Elanor's tokens only. */
 
 .list {
@@ -68,6 +68,11 @@
 
 .row[data-iconless] {
 	grid-template-columns: fit-content(70%) minmax(0, 1fr);
+}
+
+/* Let a description wrap before it crowds out a short value or dropdown. Both tracks can shrink for long choices. */
+.row[data-iconless]:has(> .labelLines + .end > :is(.value, [role="combobox"])) {
+	grid-template-columns: auto auto;
 }
 
 /* A text row's text takes the row, the › after it. */
@@ -200,6 +205,11 @@ a.row {
 	overflow: hidden;
 	color: var(--semantic-color-text-secondary);
 	font: var(--semantic-typography-ui-secondary);
+}
+
+/* Elanor paints the field or trigger's focus halo outside its bounds. */
+.end:focus-within {
+	overflow: visible;
 }
 
 .end > svg,
