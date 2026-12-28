@@ -557,6 +557,7 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		const job = await startBackgroundCommand(root, command, { command, cwd: directory, env: getShellEnv() });
 		await until(() => existsSync(pidFile) && readFileSync(pidFile, "utf8").length > 0);
 		const shellPid = Number(readFileSync(pidFile, "utf8"));
+		let shellStopped = false;
 		// Delayed startup events on macOS can wake the monitor after SIGKILL, before the timer fires.
 		const parent = dirname(root);
 		const nativeWatch = fs.watch;
@@ -578,6 +579,15 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 				throw new Error("Expected worker pid");
 			}
 			process.kill(job.pid, "SIGKILL");
+			await until(() => {
+				try {
+					process.kill(shellPid, 0);
+					return false;
+				} catch {
+					return true;
+				}
+			});
+			shellStopped = true;
 			await until(() => readBackgroundCommand(root, job.id).status === "unknown");
 			expect(notices(h)).toHaveLength(0);
 			expect(readFileSync(state, "utf8")).toBe(before);
@@ -588,7 +598,13 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		} finally {
 			watch.mockRestore();
 			syncBuiltinESMExports();
-			process.kill(shellPid, "SIGKILL");
+			if (!shellStopped) {
+				try {
+					process.kill(-shellPid, "SIGKILL");
+				} catch {
+					// Cleanup already happened through the worker's process group.
+				}
+			}
 		}
 	});
 
