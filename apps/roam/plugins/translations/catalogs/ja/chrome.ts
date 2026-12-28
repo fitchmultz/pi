@@ -150,6 +150,7 @@ export const catalog = {
 		pluginState: "状態",
 		pluginFolder: "フォルダー",
 		globalSettings: "グローバルの設定",
+		loadingGlobalSettings: "グローバルの設定を読み込み中…",
 		pluginVersion: "バージョン",
 		pluginOrigin: "提供元",
 		originEarendil: "Pi Roamに同梱",

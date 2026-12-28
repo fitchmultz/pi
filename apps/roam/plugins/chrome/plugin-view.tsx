@@ -42,6 +42,7 @@ import {
 	type Held,
 	RowHeading,
 	RowList,
+	RowNote,
 	useAction,
 	useHeld,
 	useKindIcon,
@@ -309,8 +310,15 @@ function PluginBody({ held, row }: { readonly held: ViewHeld; readonly row: Plug
 function PluginSettings({ plugin }: { readonly plugin: PluginName }) {
 	const global = useWorkspace(PI_WORKSPACE, ["info"]);
 	if (global.kind === "failed") return <ErrorLine text={global.error} />;
+	if (global.kind === "loading") return <GlobalSettingsLoading />;
 	if (global.kind !== "ready") return null;
 	return <GlobalSettings plugin={plugin} workspace={global.held.data.info.workspace} />;
+}
+
+/** A plugin's Global settings rows, or why they aren't known yet. */
+function GlobalSettingsLoading() {
+	const { t } = useMessages(messages);
+	return <RowNote data={{ "data-chrome-plugin-settings-loading": "" }}>{t("loadingGlobalSettings")}</RowNote>;
 }
 
 function GlobalSettings({ plugin, workspace }: { readonly plugin: PluginName; readonly workspace: WorkspaceId }) {
@@ -324,7 +332,8 @@ function GlobalSettings({ plugin, workspace }: { readonly plugin: PluginName; re
 	const listed = useThings(workspace, { from: "here" });
 	if (view.kind === "failed") return <ErrorLine text={view.error} />;
 	if (listed.kind === "failed") return <ErrorLine text={listed.error} />;
-	if (pages === undefined || kinds === undefined || listed.kind !== "ready") return null;
+	if (view.kind === "unavailable" || listed.kind === "unavailable") return null;
+	if (pages === undefined || kinds === undefined || listed.kind !== "ready") return <GlobalSettingsLoading />;
 	const settings = listed.rows
 		.filter(
 			(row) =>

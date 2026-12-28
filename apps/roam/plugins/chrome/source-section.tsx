@@ -171,7 +171,7 @@ export function SourceSection({
 	return (
 		<Stack align="stretch" data-chrome-source={row.source} data-chrome-source-state={row.state.kind} gap="xSmall">
 			<RowHeading>{t("source")}</RowHeading>
-			<RowList>
+			<RowList data={title === row.label ? undefined : { "data-chrome-source-only": "" }}>
 				<ValueRow
 					data={{ "data-chrome-source-label": "" }}
 					description={listedWhere(row, t)}

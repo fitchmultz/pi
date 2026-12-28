@@ -15,10 +15,10 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { type ManagedRow, PluginInfo, Workspace, type WorkspaceId } from "@earendil-works/pi-roam/v1";
+import { defineFacet, type ManagedRow, PluginInfo, Workspace, type WorkspaceId } from "@earendil-works/pi-roam/v1";
 import { DocumentKind } from "@earendil-works/pi-roam/v1/markdown-documents";
 import type { ComponentPage } from "@earendil-works/pi-roam/v1/testing/component";
-import { HereRows, RowList, Settings, useManagedThings } from "@earendil-works/pi-roam/v1/web";
+import { HereRows, PluginTexts, RowList, Settings, useManagedThings } from "@earendil-works/pi-roam/v1/web";
 import { waitFor } from "@testing-library/dom";
 import { heldProbe } from "../../../test/held-probe.ts";
 import { TagKind } from "../../../test/plugins/chrome-kinds/contract.ts";
@@ -221,7 +221,35 @@ async function pressAgain(page: ComponentPage, selector: string): Promise<void> 
 	await page.user.mouse.up();
 }
 
+const DELAYED_TITLE = defineFacet((_host, self) =>
+	self.contribute(PluginTexts, [{ locale: "en", plugins: { "pi.model-tools": { title: "Sternenwerkstatt" } } }]),
+);
+
 describe("Settings' things", () => {
+	it("finds a Global setting by its plugin title once delayed plugin metadata arrives, without saying nothing matches", async () => {
+		const { page } = await worldPage(
+			{
+				as: "owner",
+				builtIns: ["things", "preferences", "transcript", "model-tools", "translations"],
+				facets: [{ name: "delayed-plugin-title", facet: DELAYED_TITLE }],
+			},
+			async () => ({}),
+		);
+		page.frames.gate(PluginInfo.name);
+		page.render(<Settings target={{ kind: "workspace", workspace: page.pi }} />);
+		const search = await present("[data-things-list] input[type=search]");
+		await waitFor(() => assert.ok(page.frames.held().length > 0));
+		search.focus();
+		await page.user.keyboard("Sternenwerkstatt");
+		await waitFor(() => assert.equal(document.querySelectorAll("[data-things-row]").length, 0));
+		assert.equal(document.body.textContent?.includes("No matching tools or plugin settings."), false);
+		page.frames.release();
+		await page.loaded();
+		const row = await present("[data-things-row]");
+		assert.match(row.textContent ?? "", /Sternenwerkstatt/);
+		assert.equal(document.querySelectorAll("[data-things-row]").length, 1);
+	});
+
 	it("finds a translated Global setting before its plugin metadata arrives and keeps it after", async () => {
 		const { page } = await worldPage(
 			{ as: "owner", builtIns: ["things", "preferences", "transcript", "model-tools", "translations"] },

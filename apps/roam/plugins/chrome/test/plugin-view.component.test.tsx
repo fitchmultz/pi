@@ -8,6 +8,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { ThingsList, Workspace } from "@earendil-works/pi-roam/v1";
 import { ControlPlugins } from "@earendil-works/pi-roam/v1/control";
 import { DESKTOP, PHONE } from "@earendil-works/pi-roam/v1/testing";
 import type { ComponentPage } from "@earendil-works/pi-roam/v1/testing/component";
@@ -81,6 +82,27 @@ describe("the owner's Plugins page", () => {
 		assert.equal(here(), LIST);
 		await present('[data-chrome-plugin="polls"]');
 	});
+
+	for (const [what, frame] of [
+		["workspace", Workspace.name],
+		["settings list", ThingsList.name],
+	] as const)
+		it(`shows Global settings are loading while the ${what} is delayed, then their links`, async () => {
+			const page = await pluginsApp({
+				address: viewAt(pluginNamed("pi.model-tools")),
+				builtIns: ["things", "translations", "preferences", "transcript", "model-tools"],
+				gate: frame,
+			});
+			const note = await present("[data-chrome-plugin-settings-loading]");
+			await waitFor(() => assert.ok(page.frames.held().length > 0));
+			assert.equal(note.textContent, "Loading Global settings…");
+			assert.equal(document.querySelector("[data-chrome-plugin-settings]"), null, "no settings link yet");
+			page.frames.release();
+			const link = await present("[data-chrome-plugin-settings]");
+			assert.match(link.textContent ?? "", /Global settings/);
+			assert.equal(document.querySelector("[data-chrome-plugin-settings-loading]"), null);
+			await page.loaded();
+		});
 
 	for (const viewport of [DESKTOP, PHONE])
 		it(`lands on a topic from a deep link, its way up the plugin's view, then the list (${viewport.phone ? "phone" : "desktop"})`, async () => {

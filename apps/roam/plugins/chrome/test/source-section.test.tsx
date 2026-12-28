@@ -101,6 +101,7 @@ describe("the Plugins page's plugin sources", () => {
 		await page.user.click((await present('[data-chrome-plugin$="/quiz"]')).closest("li")!.querySelector("a")!);
 		const section = await present("[data-chrome-source]");
 		await says("[data-chrome-source-label]", `Git · ${source.slice("git:".length)}`);
+		await page.loaded();
 		await page.user.click(within(section).getByRole("button", { name: "Full source" }));
 		await says("[data-chrome-source-request]", source);
 		for (const said of [
@@ -117,6 +118,13 @@ describe("the Plugins page's plugin sources", () => {
 		assert.deepEqual(callsOf(page, "update"), [{ method: "update", args: { source } }]);
 		await says("[data-chrome-source-label]", next);
 		await says("[data-chrome-plugin-view]", "1.3.0");
+		const sourceList = document.querySelector("[data-chrome-source] > ul[data-chrome-source-only]");
+		assert.ok(sourceList !== null);
+		assert.equal(
+			getComputedStyle(sourceList).borderBlockEndWidth,
+			"0px",
+			"no trailing separator on the source-only row",
+		);
 	});
 
 	it("names an installed plugin's source on its row in Yours, before its description", async () => {

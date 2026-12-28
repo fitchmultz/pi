@@ -148,6 +148,7 @@ export const catalog = {
 		pluginState: "상태",
 		pluginFolder: "폴더",
 		globalSettings: "전역 설정",
+		loadingGlobalSettings: "전역 설정을 불러오는 중…",
 		pluginVersion: "버전",
 		pluginOrigin: "출처",
 		originEarendil: "Pi Roam에 기본 포함",

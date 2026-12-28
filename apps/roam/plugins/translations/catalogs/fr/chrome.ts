@@ -168,6 +168,7 @@ export const catalog = {
 		pluginState: "État",
 		pluginFolder: "Dossier",
 		globalSettings: "Paramètres de Global",
+		loadingGlobalSettings: "Chargement des paramètres de Global…",
 		pluginVersion: "Version",
 		pluginOrigin: "Origine",
 		originEarendil: "Fourni avec Pi Roam",

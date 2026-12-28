@@ -147,6 +147,7 @@ export const catalog = {
 		pluginState: "狀態",
 		pluginFolder: "資料夾",
 		globalSettings: "全域設定",
+		loadingGlobalSettings: "正在載入全域設定…",
 		pluginVersion: "版本",
 		pluginOrigin: "出處",
 		originEarendil: "隨 Pi Roam 提供",
