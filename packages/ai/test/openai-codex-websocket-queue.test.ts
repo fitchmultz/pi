@@ -29,20 +29,20 @@ describe("Codex WebSocket backlog", () => {
 	test("does not charge observer time against the next binary frame's idle deadline", async () => {
 		vi.useFakeTimers();
 		const encoder = new TextEncoder();
-		const paused = Promise.withResolvers<void>();
-		const resume = Promise.withResolvers<void>();
-		let socket!: QueueSocket;
+		const paused = Promise.withResolvers<undefined>();
+		const resume = Promise.withResolvers<undefined>();
+		const sockets: QueueSocket[] = [];
 		class QueueSocket extends EventTarget {
 			constructor() {
 				super();
-				socket = this;
+				sockets.push(this);
 				queueMicrotask(() => this.dispatchEvent(new Event("open")));
 			}
 			send(): void {
 				const bytes = encoder.encode('\uFEFF{"type":"response.created","response":{"id":"start"}}');
 				queueMicrotask(() => this.dispatchEvent(new MessageEvent("message", { data: bytes.buffer })));
 			}
-			close = vi.fn();
+			close = vi.fn<() => void>();
 		}
 		vi.stubGlobal("WebSocket", QueueSocket);
 		const result = stream(model, normalizeContext({ messages: [] }), {
@@ -50,14 +50,15 @@ describe("Codex WebSocket backlog", () => {
 			transport: "websocket",
 			timeoutMs: 50,
 			onProviderStreamEvent: async () => {
-				paused.resolve();
+				paused.resolve(undefined);
 				await resume.promise;
 			},
 		}).result();
 		await paused.promise;
 		await vi.advanceTimersByTimeAsync(100);
-		resume.resolve();
+		resume.resolve(undefined);
 		await vi.advanceTimersByTimeAsync(49);
+		const socket = sockets[0];
 		expect(socket.close).not.toHaveBeenCalled();
 		const data = encoder
 			.encode('x\uFEFF{"type":"response.completed","response":{"id":"end","status":"completed"}}')
@@ -105,11 +106,11 @@ describe("Codex WebSocket backlog", () => {
 				}
 			}
 			vi.stubGlobal("WebSocket", QueueSocket);
-			const fetch = vi.fn(async () => {
+			const fetch = vi.fn<typeof globalThis.fetch>(async () => {
 				throw new Error("unexpected SSE fallback");
 			});
-			const entered = Promise.withResolvers<void>();
-			const release = Promise.withResolvers<void>();
+			const entered = Promise.withResolvers<undefined>();
+			const release = Promise.withResolvers<undefined>();
 			const controller = new AbortController();
 			const seen: unknown[] = [];
 			let activeObservers = 0;
@@ -118,11 +119,13 @@ describe("Codex WebSocket backlog", () => {
 				transport: "websocket",
 				signal: controller.signal,
 				fetch,
-				onProviderStreamEvent: async (data) => {
-					if (!data || typeof data !== "object" || !("sequence" in data)) return;
+				onProviderStreamEvent: async (data: unknown) => {
+					if (typeof data !== "object" || data === null || !("sequence" in data)) {
+						return;
+					}
 					expect(++activeObservers).toBe(1);
 					if (data.sequence === 0) {
-						entered.resolve();
+						entered.resolve(undefined);
 						await release.promise;
 					}
 					await Promise.resolve();
@@ -141,10 +144,11 @@ describe("Codex WebSocket backlog", () => {
 			} else if (ending === "abort") {
 				controller.abort();
 			}
-			release.resolve();
+			release.resolve(undefined);
 			const result = await response.result();
-			expect(result.stopReason).toBe(ending === "complete" ? "stop" : ending === "abort" ? "aborted" : "error");
-			const count = ending === "complete" ? 8192 : ending === "abort" ? 1 : 4096;
+			const expectedStopReason = { complete: "stop", abort: "aborted", close: "error" }[ending];
+			expect(result.stopReason).toBe(expectedStopReason);
+			const count = { complete: 8192, abort: 1, close: 4096 }[ending];
 			expect(seen).toEqual(Array.from({ length: count }, (_, sequence) => sequence));
 			expect(activeObservers).toBe(0);
 			expect(fetch).not.toHaveBeenCalled();

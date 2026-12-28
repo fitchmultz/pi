@@ -327,7 +327,12 @@ async function requestMistralStream(
 		clearTimeout(headerTimeout);
 	}
 
-	await options?.onResponse?.({ status: response.status, headers: headersToRecord(response.headers) }, model);
+	try {
+		await options?.onResponse?.({ status: response.status, headers: headersToRecord(response.headers) }, model);
+	} catch (error) {
+		void response.body?.cancel().catch(() => {});
+		throw error;
+	}
 
 	if (!response.ok) {
 		const body = await response.text();
@@ -462,8 +467,13 @@ async function* readMistralEvents(
 ): AsyncGenerator<MistralCompletionEvent> {
 	const reader = body.getReader();
 	const sse = new SseDecoder();
+	let cancelPromise: Promise<void> | undefined;
+	const cancelReader = () => {
+		cancelPromise ??= reader.cancel().catch(() => {});
+		return cancelPromise;
+	};
 	const onAbort = () => {
-		void reader.cancel().catch(() => {});
+		void cancelReader();
 	};
 	signal?.addEventListener("abort", onAbort, { once: true });
 
@@ -485,7 +495,7 @@ async function* readMistralEvents(
 	} finally {
 		signal?.removeEventListener("abort", onAbort);
 		try {
-			await reader.cancel();
+			await cancelReader();
 		} catch {}
 		try {
 			reader.releaseLock();

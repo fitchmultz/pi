@@ -4,21 +4,21 @@ import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
-import { defineDoc } from "/pi-performance-source/packages/durable/src/documents.ts";
-import { createSession } from "/pi-performance-source/packages/durable/src/session/session.ts";
+import { defineDoc } from "#pi-performance-source/packages/durable/src/documents.ts";
+import { createSession } from "#pi-performance-source/packages/durable/src/session/session.ts";
 import type {
 	SqliteDatabase,
 	SqliteExecutor,
 	SqliteValue,
-} from "/pi-performance-source/packages/durable/src/storage/sqlite/database.ts";
-import { openNodeSqliteDatabase } from "/pi-performance-source/packages/durable/src/storage/sqlite/node.ts";
-import { SqliteStorage } from "/pi-performance-source/packages/durable/src/storage/sqlite/storage.ts";
+} from "#pi-performance-source/packages/durable/src/storage/sqlite/database.ts";
+import { openNodeSqliteDatabase } from "#pi-performance-source/packages/durable/src/storage/sqlite/node.ts";
+import { SqliteStorage } from "#pi-performance-source/packages/durable/src/storage/sqlite/storage.ts";
 import {
 	ROOT_CONVERSATION_ID,
 	type StorageWrite,
 	type TaskId,
 	type TaskRecord,
-} from "/pi-performance-source/packages/durable/src/types.ts";
+} from "#pi-performance-source/packages/durable/src/types.ts";
 import { witness } from "../proof.mjs";
 
 const payloadKiB = Number(process.argv[2] ?? "1");
@@ -39,7 +39,11 @@ function count(sql: string, params: SqliteValue[]): void {
 	const key = sql.replace(/\s+/g, " ").trim();
 	const record = queries.get(key) ?? { calls: 0, stringBindingBytes: 0 };
 	record.calls++;
-	for (const param of params) if (typeof param === "string") record.stringBindingBytes += Buffer.byteLength(param);
+	for (const param of params) {
+		if (typeof param === "string") {
+			record.stringBindingBytes += Buffer.byteLength(param);
+		}
+	}
 	queries.set(key, record);
 }
 function wrap(executor: SqliteExecutor): SqliteExecutor {
@@ -56,11 +60,11 @@ function wrap(executor: SqliteExecutor): SqliteExecutor {
 			count(sql, params);
 			return executor.runCounted(sql, ...params);
 		},
-		get: <T extends object>(sql: string, ...params: SqliteValue[]) => {
+		get: <T extends object>(sql: string, ...params: SqliteValue[]): Promise<T | undefined> => {
 			count(sql, params);
 			return executor.get<T>(sql, ...params);
 		},
-		all: <T extends object>(sql: string, ...params: SqliteValue[]) => {
+		all: <T extends object>(sql: string, ...params: SqliteValue[]): Promise<T[]> => {
 			count(sql, params);
 			return executor.all<T>(sql, ...params);
 		},
@@ -88,7 +92,7 @@ try {
 		queries.clear();
 		const before = walBytes();
 		await run();
-		const commands = [...queries].map(([sql, counts]) => ({ sql, ...counts }));
+		const commands = [...queries].map(([sql, { calls, stringBindingBytes }]) => ({ sql, calls, stringBindingBytes }));
 		const calls = commands.reduce((n, row) => n + row.calls, 0);
 		const stringBindingBytes = commands.reduce((n, row) => n + row.stringBindingBytes, 0);
 		const walGrowthBytes = walBytes() - before;
@@ -98,24 +102,27 @@ try {
 	try {
 		await session.commit((tx) => tx.doc(Doc), context);
 		await phase("document-delta", async () => {
-			for (let i = 0; i < writes; i++)
+			for (let i = 0; i < writes; i++) {
 				await session.commit(async (tx) => {
-					(await tx.doc(Doc)).count++;
+					const doc = await tx.doc(Doc);
+					doc.count++;
 				}, context);
+			}
 		});
 		const noops = await phase("document-noop", async () => {
-			for (let i = 0; i < writes; i++)
+			for (let i = 0; i < writes; i++) {
 				await session.commit(async (tx) => {
 					const doc = await tx.doc(Doc);
 					const currentCount = doc.count;
 					doc.count = currentCount;
 				}, context);
+			}
 		});
 		assert.equal(noops.calls, 0);
 		assert.equal(noops.walGrowthBytes, 0);
 		// A refused batch is returned, not thrown: every write here must be stored.
 		const commit = async (write: StorageWrite) =>
-			assert.deepEqual(await storage.commit([[write]], () => {}, context), { kind: "stored", stored: 1 });
+			assert.deepEqual(await storage.commit([[write]], () => undefined, context), { kind: "stored", stored: 1 });
 		await commit({ type: "conversation", value: { id: ROOT_CONVERSATION_ID } });
 		const id = await storage.mintId<TaskId<null>>();
 		const task: TaskRecord<{ blob: string }, { phase: string; count: number }, null> = {
@@ -130,11 +137,12 @@ try {
 		};
 		await commit({ type: "task", value: task });
 		await phase("task-checkpoint-replacement", async () => {
-			for (let i = 1; i <= writes; i++)
+			for (let i = 1; i <= writes; i++) {
 				await commit({
 					type: "task",
 					value: { ...task, state: { status: "pending", checkpoint: { phase: "run", count: i } } },
 				});
+			}
 		});
 		const finalTask = (await storage.task(id, context))?.state;
 		assert.deepEqual(finalTask, { status: "pending", checkpoint: { phase: "run", count: writes } });

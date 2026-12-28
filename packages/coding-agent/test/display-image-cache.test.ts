@@ -16,10 +16,9 @@ import {
 } from "../src/utils/display-image-cache.ts";
 import * as codecs from "../src/utils/display-image-codecs.ts";
 import { encodeDisplayImageInWorker } from "../src/utils/image-resize.ts";
-import { loadSharp, type SharpModule } from "../src/utils/sharp.ts";
+import { loadSharp } from "../src/utils/sharp.ts";
 
 const sharp = loadSharp();
-const sharpIt = it.skipIf(!sharp);
 
 // 1x1 red PNG.
 const TINY_PNG_BASE64 =
@@ -54,7 +53,7 @@ function buildPng(width: number, height: number, r = 0xff, g = 0x00, b = 0x00, a
 	function crc32(buf: Buffer): number {
 		let c = 0xffffffff;
 		for (let i = 0; i < buf.length; i++) {
-			c = (c >>> 8) ^ crcTable[(c ^ buf[i]!) & 0xff]!;
+			c = (c >>> 8) ^ crcTable[(c ^ buf[i]) & 0xff];
 		}
 		return (c ^ 0xffffffff) >>> 0;
 	}
@@ -76,7 +75,9 @@ function buildPng(width: number, height: number, r = 0xff, g = 0x00, b = 0x00, a
 const crcTable: number[] = [];
 for (let n = 0; n < 256; n++) {
 	let c = n;
-	for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+	for (let k = 0; k < 8; k++) {
+		c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+	}
 	crcTable[n] = c >>> 0;
 }
 
@@ -98,8 +99,10 @@ afterEach(async () => {
 	await flushDisplayImageCacheWrites();
 	vi.unstubAllEnvs();
 	while (createdTempDirs.length > 0) {
-		const dir = createdTempDirs.pop()!;
-		await rm(dir, { recursive: true, force: true });
+		const dir = createdTempDirs.pop();
+		if (dir !== undefined) {
+			await rm(dir, { recursive: true, force: true });
+		}
 	}
 });
 
@@ -108,8 +111,11 @@ function cacheDir(): string {
 }
 
 async function createPngBase64(width: number, height: number): Promise<string> {
+	if (!sharp) {
+		throw new Error("Expected sharp to be available");
+	}
 	const rgba = Buffer.alloc(width * height * 4, 0xff);
-	const buf = await (sharp as SharpModule)(rgba, { raw: { width, height, channels: 4 } })
+	const buf = await sharp(rgba, { raw: { width, height, channels: 4 } })
 		.png({ compressionLevel: 1 })
 		.toBuffer();
 	return buf.toString("base64");
@@ -174,7 +180,9 @@ describe("readDisplayPngCache / writeDisplayPngCache", () => {
 	});
 
 	it("creates directory with 0o700 and file with 0o600 on POSIX", async () => {
-		if (process.platform === "win32") return;
+		if (process.platform === "win32") {
+			return;
+		}
 
 		const key = computeDisplayCacheKey(TINY_PNG_BASE64, 1, 1);
 		await writeDisplayPngCache(key, TINY_PNG_BASE64);
@@ -323,7 +331,7 @@ describe("end-to-end encodeDisplayImageInWorker with disk cache", () => {
 		vi.restoreAllMocks();
 	});
 
-	sharpIt("uses exact dimensions with sharp without writing a disk cache", async () => {
+	it.skipIf(!sharp)("uses exact dimensions with sharp without writing a disk cache", async () => {
 		const sharpSpy = vi.spyOn(codecs, "encodeDisplayPngWithSharp");
 		const base64 = await createPngBase64(1000, 500);
 		const result = await encodeDisplayImageInWorker({
@@ -333,9 +341,11 @@ describe("end-to-end encodeDisplayImageInWorker with disk cache", () => {
 			maxWidthPx: 567,
 			maxHeightPx: 567,
 		});
-		expect(result).not.toBeNull();
+		if (result === null) {
+			throw new Error("Expected encoded PNG result");
+		}
 		expect(sharpSpy).toHaveBeenCalledWith(base64, 567, 567);
-		const png = Buffer.from(result!, "base64");
+		const png = Buffer.from(result, "base64");
 		expect(png.readUInt32BE(16)).toBe(567);
 		expect(png.readUInt32BE(20)).toBe(284);
 		await flushDisplayImageCacheWrites();
@@ -383,7 +393,9 @@ describe("end-to-end encodeDisplayImageInWorker with disk cache", () => {
 			maxHeightPx: 140,
 			contentKey,
 		});
-		expect(result2).not.toBeNull();
+		if (result2 === null) {
+			throw new Error("Expected cached PNG result");
+		}
 
 		// Worker was NOT called for the cache hit.
 		expect(postMessageSpy).not.toHaveBeenCalled();
@@ -392,7 +404,7 @@ describe("end-to-end encodeDisplayImageInWorker with disk cache", () => {
 		expect(result2).toBe(result1);
 
 		// Verify the returned base64 also has 140x70 IHDR.
-		const resultBuf = Buffer.from(result2!, "base64");
+		const resultBuf = Buffer.from(result2, "base64");
 		expect(resultBuf.readUInt32BE(16)).toBe(140);
 		expect(resultBuf.readUInt32BE(20)).toBe(70);
 	});

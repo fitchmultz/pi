@@ -19,7 +19,11 @@ describe("--session and --fork ID resolution", () => {
 		const session = SessionManager.create(cwd, undefined, { id });
 		session.appendMessage({ ...userMsg(id), timestamp: activityTime });
 		session.appendMessage({ ...assistantMsg(id), timestamp: activityTime });
-		return session.getSessionFile()!;
+		const sessionFile = session.getSessionFile();
+		if (sessionFile === undefined) {
+			throw new Error(`Expected session file for ${id}`);
+		}
+		return sessionFile;
 	}
 
 	function args(overrides: Partial<Args>): Args {
@@ -83,9 +87,9 @@ describe("--session and --fork ID resolution", () => {
 	});
 
 	it("reports a missing ID", async () => {
-		const error = vi.spyOn(console, "error").mockImplementation(() => {});
+		const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
 		vi.spyOn(process, "exit").mockImplementation((code) => {
-			throw new Error(`exit:${code}`);
+			throw new Error(`exit:${String(code)}`);
 		});
 
 		await expect(forkSource("no-such-session")).rejects.toThrow("exit:1");

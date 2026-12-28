@@ -3,7 +3,7 @@ import { it } from "node:test";
 import { Markdown } from "../src/components/markdown.ts";
 import { defaultMarkdownTheme } from "./test-themes.ts";
 
-it("renders the same with and without unused shell and math extensions, including across edits", () => {
+await it("renders the same with and without unused shell and math extensions, including across edits", () => {
 	const markdown = new Markdown("", 0, 0, defaultMarkdownTheme);
 	for (const text of [
 		"Styled **text** and *emphasis* with `code` and ~~deletions~~.",
@@ -15,6 +15,8 @@ it("renders the same with and without unused shell and math extensions, includin
 		markdown.setText(text);
 		// The trailing comment activates all extensions, then is removed before rendering.
 		const full = new Markdown(`${text}\n\n<!-- $ \\ -->`, 0, 0, defaultMarkdownTheme);
-		for (const width of [12, 80]) assert.deepEqual(markdown.render(width), full.render(width));
+		for (const width of [12, 80]) {
+			assert.deepEqual(markdown.render(width), full.render(width));
+		}
 	}
 });

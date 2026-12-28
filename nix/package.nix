@@ -4,7 +4,9 @@
   fetchurl,
   importNpmLock,
   lib,
+  libxau,
   libxcb,
+  libxdmcp,
   makeWrapper,
   nodejs_22,
   ripgrep,
@@ -95,6 +97,8 @@ stdenv.mkDerivation {
   buildInputs = [ nodejs ] ++ lib.optionals stdenv.hostPlatform.isLinux [
     stdenv.cc.cc.lib
     libxcb
+    libxau
+    libxdmcp
   ];
 
   dontBuild = true;
@@ -105,6 +109,10 @@ stdenv.mkDerivation {
 
     mkdir -p "$out/lib/pi" "$out/bin"
     cp -R . "$out/lib/pi"
+    ${lib.optionalString stdenv.hostPlatform.isLinux ''
+      # autoPatchelf must not try to link Alpine binaries against Nixpkgs glibc.
+      rm -r "$out/lib/pi/node_modules/@earendil-works/pi-tui/native/linux/prebuilds/"linux-*-musl
+    ''}
 
     # The wrapper runs Pi with an absolute Node path. Node is only on PATH so Pi can
     # find npm for package installs; append it so that shells started by the
@@ -138,11 +146,14 @@ stdenv.mkDerivation {
     ${nodejs}/bin/node -e \
       "const fs = require('node:fs');
        const path = require('node:path');
-       const dir = '$out/lib/pi/node_modules/@earendil-works/pi-tui/native/' + process.platform + '/prebuilds/' + process.platform + '-' + process.arch;
-       if (fs.existsSync(dir)) {
-         for (const file of fs.readdirSync(dir)) {
-           if (file.endsWith('.node')) require(path.join(dir, file));
-         }
+       const supported = new Set(['darwin-arm64', 'linux-arm64-gnu', 'linux-x64-gnu']);
+       const host = process.platform === 'linux' ? process.platform + '-' + process.arch + '-gnu' : process.platform + '-' + process.arch;
+       if (supported.has(host)) {
+         const dir = '$out/lib/pi/node_modules/@earendil-works/pi-tui/native/' + process.platform + '/prebuilds/' + host;
+         if (!fs.existsSync(dir)) throw new Error('Missing TUI native prebuild directory: ' + dir);
+         const addons = fs.readdirSync(dir).filter((file) => file.endsWith('.node'));
+         if (addons.length === 0) throw new Error('No TUI native prebuilds found in: ' + dir);
+         for (const file of addons) require(path.join(dir, file));
        }"
     ${nodejs}/bin/node -e \
       "require('$out/lib/pi/node_modules/@silvia-odwyer/photon-node')"

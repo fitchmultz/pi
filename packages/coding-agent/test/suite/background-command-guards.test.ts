@@ -1,6 +1,17 @@
 import { randomUUID } from "node:crypto";
 import type * as fs from "node:fs";
-import { chmodSync, lstatSync, mkdirSync, renameSync, rmSync } from "node:fs";
+import {
+	chmodSync,
+	lstatSync,
+	mkdirSync,
+	mkdtempSync,
+	realpathSync,
+	renameSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall, type JsonObject } from "@earendil-works/pi-ai";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -12,12 +23,14 @@ import backgroundCommand from "../../src/extensions/background-command/index.ts"
 import {
 	backgroundCommandDirectory,
 	findBackgroundCommandDirectory,
+	listBackgroundCommands,
+	readBackgroundCommand,
 } from "../../src/extensions/background-command/jobs.ts";
 import { createHarness, getMessageText, getToolResult, type Harness } from "./harness.ts";
 
 vi.mock("node:fs", async (importOriginal) => {
 	const actual = await importOriginal<typeof fs>();
-	return { ...actual, lstatSync: vi.fn(actual.lstatSync) };
+	return { ...actual, lstatSync: vi.fn<typeof actual.lstatSync>(actual.lstatSync) };
 });
 
 describe("background shell permission guards", () => {
@@ -33,7 +46,9 @@ describe("background shell permission guards", () => {
 		{ name: "ssh", factory: ssh, flag: ["ssh", "unused-host:/tmp"] as const },
 	])("$name blocks background starts without disabling status", async ({ factory, flag }) => {
 		h = await createHarness({ extensionFactories: [backgroundCommand, factory] });
-		if (flag) h.session.resourceLoader.getExtensions().runtime.flagValues.set(flag[0], flag[1]);
+		if (flag) {
+			h.session.resourceLoader.getExtensions().runtime.flagValues.set(flag[0], flag[1]);
+		}
 		await h.session.bindExtensions({ mode: "print" });
 		h.session.setActiveToolsByName([...h.session.getActiveToolNames(), "background_command"]);
 		h.setResponses([
@@ -148,10 +163,21 @@ describe("background shell permission guards", () => {
 		]);
 		await h.session.prompt("List jobs");
 		expect(getToolResult(h, "background_command").details).toEqual({ jobs: [], total: 0, nextOffset: null });
-		expect(definition?.parameters).toMatchObject({
-			required: ["action"],
-			properties: { action: { description: expect.stringMatching(/status.*omit id to list jobs/i) } },
-		});
+		const parameters: unknown = definition?.parameters;
+		expect(parameters).toMatchObject({ required: ["action"] });
+		const actionDescription =
+			typeof parameters === "object" &&
+			parameters !== null &&
+			"properties" in parameters &&
+			typeof parameters.properties === "object" &&
+			parameters.properties !== null &&
+			"action" in parameters.properties &&
+			typeof parameters.properties.action === "object" &&
+			parameters.properties.action !== null &&
+			"description" in parameters.properties.action
+				? parameters.properties.action.description
+				: undefined;
+		expect(actionDescription).toMatch(/status.*omit id to list jobs/i);
 	});
 
 	it.each<{ args: JsonObject; isError: boolean; expected: RegExp }>([
@@ -189,4 +215,81 @@ describe("background shell permission guards", () => {
 		expect(getMessageText(result)).toMatch(expected);
 		expect(findBackgroundCommandDirectory(h.sessionManager)).toBeUndefined();
 	});
+
+	it.skipIf(process.platform === "win32")(
+		"canonicalizes symlinked job roots for logFile verification while rejecting out-of-root paths",
+		() => {
+			const temp = mkdtempSync(join(tmpdir(), "pi-bg-symlink-"));
+			const realRoot = join(temp, "real");
+			const linkRoot = join(temp, "link");
+			mkdirSync(realRoot, { mode: 0o700 });
+			const canonicalRealRoot = realpathSync(realRoot);
+			symlinkSync(canonicalRealRoot, linkRoot, "dir");
+			const writeJob = (root: string, id: string, logFile: string, createLog: boolean): void => {
+				const dir = join(root, id);
+				mkdirSync(join(dir, "control"), { recursive: true, mode: 0o700 });
+				writeFileSync(
+					join(dir, "job.json"),
+					JSON.stringify({
+						job: {
+							id,
+							command: "echo ok",
+							cwd: canonicalRealRoot,
+							createdAt: "2026-12-27T00:00:00.000Z",
+							logFile,
+							status: "succeeded",
+							exitCode: 0,
+							finishedAt: "2026-12-27T00:00:01.000Z",
+						},
+						command: "echo ok",
+						launcherPid: process.pid,
+					}),
+					{ mode: 0o600 },
+				);
+				if (createLog) {
+					writeFileSync(join(dir, "output.log"), "ok\n", { mode: 0o600 });
+				}
+			};
+			try {
+				const createdViaLink = randomUUID();
+				const createdViaReal = randomUUID();
+				const pendingLogViaLink = randomUUID();
+				const forgedOutside = randomUUID();
+				const symlinkLeaf = randomUUID();
+				const externalLog = join(temp, "external.log");
+				writeFileSync(externalLog, "secret\n", { mode: 0o600 });
+				writeJob(linkRoot, createdViaLink, join(linkRoot, createdViaLink, "output.log"), true);
+				writeJob(canonicalRealRoot, createdViaReal, join(canonicalRealRoot, createdViaReal, "output.log"), true);
+				writeJob(linkRoot, pendingLogViaLink, join(linkRoot, pendingLogViaLink, "output.log"), false);
+				writeJob(canonicalRealRoot, forgedOutside, join(temp, "outside-output.log"), true);
+				writeJob(canonicalRealRoot, symlinkLeaf, externalLog, false);
+				symlinkSync(externalLog, join(canonicalRealRoot, symlinkLeaf, "output.log"));
+
+				expect(readBackgroundCommand(canonicalRealRoot, createdViaLink).id).toBe(createdViaLink);
+				expect(readBackgroundCommand(linkRoot, createdViaReal).id).toBe(createdViaReal);
+				expect(readBackgroundCommand(canonicalRealRoot, pendingLogViaLink).id).toBe(pendingLogViaLink);
+				expect(listBackgroundCommands(canonicalRealRoot).find((job) => job.id === createdViaLink)?.status).toBe(
+					"succeeded",
+				);
+				expect(listBackgroundCommands(linkRoot).find((job) => job.id === createdViaReal)?.status).toBe("succeeded");
+
+				expect(() => readBackgroundCommand(canonicalRealRoot, forgedOutside)).toThrow(
+					"Invalid background job record",
+				);
+				expect(() => readBackgroundCommand(linkRoot, forgedOutside)).toThrow("Invalid background job record");
+				expect(() => readBackgroundCommand(canonicalRealRoot, symlinkLeaf)).toThrow(
+					"Invalid background job record",
+				);
+				expect(() => readBackgroundCommand(linkRoot, symlinkLeaf)).toThrow("Invalid background job record");
+				const forgedListed = listBackgroundCommands(canonicalRealRoot).find((job) => job.id === forgedOutside);
+				expect(forgedListed?.status).toBe("unknown");
+				expect(forgedListed?.error).toContain("Invalid background job record");
+				const symlinkLeafListed = listBackgroundCommands(canonicalRealRoot).find((job) => job.id === symlinkLeaf);
+				expect(symlinkLeafListed?.status).toBe("unknown");
+				expect(symlinkLeafListed?.error).toContain("Invalid background job record");
+			} finally {
+				rmSync(temp, { recursive: true, force: true });
+			}
+		},
+	);
 });

@@ -15,21 +15,12 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { isBuiltin } from "node:module";
 import { dirname, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { getPublicWorkspacePackages } from "./release-packages.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 /** Workspace package name -> its source root, so cross-package imports are followed. */
-const WORKSPACE = {
-	"@earendil-works/chord": "packages/chord/src",
-	"@earendil-works/pi-ai": "packages/ai/src",
-	"@earendil-works/pi-durable": "packages/durable/src",
-	"@earendil-works/pi-agent-core": "packages/agent/src",
-	"@earendil-works/pi-codemode": "packages/codemode/src",
-	"@earendil-works/pi-telemetry": "packages/telemetry/src",
-	"@earendil-works/pi-mcp": "packages/mcp/src",
-	"@earendil-works/pi-schema": "packages/schema/src",
-	"@earendil-works/pi-tui": "packages/tui/src",
-};
+const WORKSPACE = new Map(getPublicWorkspacePackages(resolve(ROOT, "packages")).map(({ name, directory }) => [name, resolve(directory, "src")]));
 
 const headless = {
 	forbid: [
@@ -234,14 +225,17 @@ function resolveSpec(spec, fromFile) {
 		}
 		return null;
 	}
-	for (const [name, src] of Object.entries(WORKSPACE)) {
-		if (spec === name) return resolve(ROOT, src, "index.ts");
-		if (!spec.startsWith(`${name}/`)) continue;
-		const tail = spec.slice(name.length + 1);
+	if (spec.startsWith("@earendil-works/")) {
+		const name = spec.split("/").slice(0, 2).join("/");
+		const src = WORKSPACE.get(name);
+		// The namespace also contains published dependencies outside this workspace, such as pi-images.
+		if (!src && statSync(fileURLToPath(import.meta.resolve(spec))).isFile()) return null;
+		const tail = spec === name ? "index" : spec.slice(name.length + 1);
 		for (const candidate of [`${tail}.ts`, `${tail}/index.ts`, tail]) {
-			const file = resolve(ROOT, src, candidate);
+			const file = resolve(src, candidate);
 			if (existsSync(file) && statSync(file).isFile()) return file;
 		}
+		throw new Error(`${fromFile}: unresolved workspace import ${spec}`);
 	}
 	return null; // external dependency: not part of the workspace graph
 }
@@ -274,10 +268,9 @@ function sourceFor(pkgDir, distPath) {
 function expand(pkgDir, entry, target) {
 	if (!entry.includes("*")) return [[entry, target]];
 	const dir = resolve(ROOT, pkgDir, "src", dirname(target.replace(/^\.\/dist\//, "")));
-	if (!existsSync(dir)) return [];
-	return readdirSync(dir)
-		.filter((name) => name.endsWith(".ts"))
-		.map((name) => [entry.replace("*", name.replace(/\.ts$/, "")), target.replace("*", name.replace(/\.ts$/, ""))]);
+	const files = readdirSync(dir).filter((name) => name.endsWith(".ts"));
+	if (!files.length) throw new Error(`${pkgDir} export "${entry}" matched no files in ${dir}`);
+	return files.map((name) => [entry.replace("*", name.replace(/\.ts$/, "")), target.replace("*", name.replace(/\.ts$/, ""))]);
 }
 
 let failures = 0;

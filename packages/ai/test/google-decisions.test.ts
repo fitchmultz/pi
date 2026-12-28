@@ -56,21 +56,50 @@ const wireUsage = {
 
 const image: ImageContent = { type: "image", data: "aW1hZ2U=", mimeType: "image/png" };
 
+function requestUrl(input: string | URL | Request): string {
+	if (typeof input === "string") {
+		return input;
+	}
+	if (input instanceof URL) {
+		return input.href;
+	}
+	return input.url;
+}
+
+function parseJsonObject(body: RequestInit["body"]): Record<string, unknown> {
+	if (typeof body !== "string") {
+		throw new Error("Expected JSON string request body");
+	}
+	const parsed: unknown = JSON.parse(body);
+	if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+		throw new Error("Expected JSON object request body");
+	}
+	return Object.fromEntries(Object.entries(parsed));
+}
+
+function getObjectField(obj: Record<string, unknown>, key: string): Record<string, unknown> {
+	const value = obj[key];
+	if (typeof value !== "object" || value === null || Array.isArray(value)) {
+		throw new Error(`Expected object field ${key}`);
+	}
+	return Object.fromEntries(Object.entries(value));
+}
+
 describe("Google Decisions", () => {
 	it("maps questions to Gemini Decisions types, authenticates with x-goog-api-key, and prices usage", async () => {
-		const fetch = vi.fn(async (_input: string | URL | Request, _init?: RequestInit) =>
+		const fetch = vi.fn<typeof globalThis.fetch>(async () =>
 			Response.json({ answers: wireAnswers, usage: wireUsage }),
 		);
 
 		const result = await classify(model, context, { apiKey: "secret", fetch });
 
 		expect(fetch).toHaveBeenCalledOnce();
-		const [url, init] = fetch.mock.calls[0]!;
-		expect(String(url)).toBe("https://generativelanguage.googleapis.com/v1beta/decisions");
+		const [url, init] = fetch.mock.calls[0];
+		expect(requestUrl(url)).toBe("https://generativelanguage.googleapis.com/v1beta/decisions");
 		const headers = new Headers(init?.headers);
 		expect(headers.get("x-goog-api-key")).toBe("secret");
 		expect(headers.get("authorization")).toBeNull();
-		expect(JSON.parse(String(init?.body))).toEqual({
+		expect(parseJsonObject(init?.body)).toEqual({
 			model: "gemini-decision-1",
 			input: JSON.stringify(context.state),
 			questions: {
@@ -117,7 +146,7 @@ describe("Google Decisions", () => {
 	});
 
 	it("sends multimodal images as base64 parts after the JSON text state", async () => {
-		const fetch = vi.fn(async (_input: string | URL | Request, _init?: RequestInit) =>
+		const fetch = vi.fn<typeof globalThis.fetch>(async () =>
 			Response.json({
 				answers: wireAnswers,
 				usage: {
@@ -139,7 +168,7 @@ describe("Google Decisions", () => {
 		);
 
 		expect(result.stopReason).toBe("stop");
-		expect(JSON.parse(String(fetch.mock.calls[0]?.[1]?.body)).input).toEqual([
+		expect(parseJsonObject(fetch.mock.calls[0]?.[1]?.body).input).toEqual([
 			{ type: "text", text: JSON.stringify(context.state) },
 			{ type: "image", data: "aW1hZ2U=", mime_type: "image/png" },
 			{ type: "image", data: "aW1hZ2U=", mime_type: "image/jpeg" },
@@ -148,17 +177,28 @@ describe("Google Decisions", () => {
 	});
 
 	it("maps non-conforming or prototype-sensitive question IDs to safe wire keys and restores them", async () => {
+		const specialQuestions: ClassifierContext["questions"] = {};
+		Object.defineProperty(specialQuestions, "__proto__", {
+			value: { type: "bool", instructions: "Is this true?", criteria: { true: "", false: "" } },
+			enumerable: true,
+			configurable: true,
+			writable: true,
+		});
+		specialQuestions["has spaces?"] = {
+			type: "bool",
+			instructions: "Has spaces?",
+			criteria: { true: "Yes", false: "" },
+		};
+		specialQuestions.q_0 = { type: "bool", instructions: "Existing q_0", criteria: { true: "", false: "" } };
 		const specialContext: ClassifierContext = {
 			state: {},
-			questions: JSON.parse(
-				'{"__proto__":{"type":"bool","instructions":"Is this true?","criteria":{"true":"","false":""}},"has spaces?":{"type":"bool","instructions":"Has spaces?","criteria":{"true":"Yes","false":""}},"q_0":{"type":"bool","instructions":"Existing q_0","criteria":{"true":"","false":""}}}',
-			),
+			questions: specialQuestions,
 		};
-		const fetch = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
-			const sent = JSON.parse(String(init?.body)) as { questions: Record<string, unknown> };
+		const fetch = vi.fn<typeof globalThis.fetch>(async (_input, init) => {
+			const sentQuestions = getObjectField(parseJsonObject(init?.body), "questions");
 			return Response.json({
 				answers: Object.fromEntries(
-					Object.keys(sent.questions).map((key, index) => [
+					Object.keys(sentQuestions).map((key, index) => [
 						key,
 						{ type: "noul", noul: 0.25 * (index + 1), confidence: 0.8 },
 					]),
@@ -168,7 +208,7 @@ describe("Google Decisions", () => {
 
 		const result = await classify(model, specialContext, { apiKey: "secret", fetch });
 
-		const sentKeys = Object.keys(JSON.parse(String(fetch.mock.calls[0]?.[1]?.body)).questions);
+		const sentKeys = Object.keys(getObjectField(parseJsonObject(fetch.mock.calls[0]?.[1]?.body), "questions"));
 		expect(sentKeys).toEqual(["q_1", "q_2", "q_0"]);
 		expect(result.stopReason).toBe("stop");
 		expect(Object.hasOwn(result.answers, "__proto__")).toBe(true);
@@ -211,9 +251,11 @@ describe("Google Decisions", () => {
 				code: "too_many_requests",
 			},
 		});
-		const capped = vi.fn(async () => new Response(spendingCap, { status: 429, headers: { "retry-after": "0" } }));
+		const capped = vi.fn<typeof globalThis.fetch>(
+			async () => new Response(spendingCap, { status: 429, headers: { "retry-after": "0" } }),
+		);
 		const throttled = vi
-			.fn(async () => Response.json({ answers: wireAnswers }))
+			.fn<typeof globalThis.fetch>(async () => Response.json({ answers: wireAnswers }))
 			.mockResolvedValueOnce(
 				Response.json(
 					{
@@ -238,7 +280,7 @@ describe("Google Decisions", () => {
 	});
 
 	it("rejects models for other classifier APIs, missing API keys, and excessive image counts", async () => {
-		const fetch = vi.fn(async () => Response.json({ answers: wireAnswers }));
+		const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json({ answers: wireAnswers }));
 		const otherApi = await classify({ ...model, api: "openai-decisions" }, context, { apiKey: "secret", fetch });
 		const noKey = await classify(model, context, { fetch });
 		const tooManyImages = await classify(
@@ -254,7 +296,7 @@ describe("Google Decisions", () => {
 	});
 
 	it("authenticates with cf-aig-authorization from options or model headers without sending x-goog-api-key", async () => {
-		const fetch = vi.fn(async (_input: string | URL | Request, _init?: RequestInit) =>
+		const fetch = vi.fn<typeof globalThis.fetch>(async () =>
 			Response.json({ answers: wireAnswers, usage: wireUsage }),
 		);
 		const gatewayModel = {

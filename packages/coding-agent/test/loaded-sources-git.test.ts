@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { clearExtensionCache } from "../src/core/extensions/loader.ts";
+import type { Extension } from "../src/core/extensions/types.ts";
 import {
 	describeLoadedSource,
 	findStaleSources,
@@ -95,6 +96,9 @@ it.each(["sha1", "sha256"])("refreshes a detached %s HEAD", async (format) => {
 	await expectCachedHead(repo, 0);
 	git(repo, "switch", "--detach", "HEAD^");
 	await expectCachedHead(repo, 0);
+	expect(await describeLoadedSource({ kind: "package", path: repo })).toEqual({
+		commit: git(repo, "rev-parse", "HEAD"),
+	});
 });
 
 it("reads linked worktree branches and worktree-private refs from their respective directories", async () => {
@@ -109,6 +113,9 @@ it("reads linked worktree branches and worktree-private refs from their respecti
 	await expectCachedHead(linked, 0);
 	git(linked, "update-ref", "refs/worktree/current", "refs/heads/linked");
 	await expectCachedHead(linked, 0);
+	expect(await describeLoadedSource({ kind: "package", path: linked })).toEqual({
+		commit: git(linked, "rev-parse", "HEAD"),
+	});
 });
 
 it("resolves a submodule's relative gitfile", async () => {
@@ -130,6 +137,9 @@ it("tracks both a symbolic ref's target and changes to the symbolic ref itself",
 	await expectCachedHead(repo, 0);
 	git(repo, "symbolic-ref", "refs/heads/alias", "refs/heads/original");
 	await expectCachedHead(repo, 0);
+	expect(await describeLoadedSource({ kind: "package", path: repo })).toEqual({
+		commit: git(repo, "rev-parse", "HEAD"),
+	});
 });
 
 it.each(["GIT_DIR", "GIT_COMMON_DIR"])("asks Git when %s overrides the checkout", async (name) => {
@@ -140,6 +150,9 @@ it.each(["GIT_DIR", "GIT_COMMON_DIR"])("asks Git when %s overrides the checkout"
 	vi.stubEnv(name, join(other, ".git"));
 	await expectCurrentHead(repo);
 	expectGitCalls(1);
+	expect(await describeLoadedSource({ kind: "package", path: repo })).toEqual({
+		commit: git(repo, "rev-parse", "HEAD"),
+	});
 });
 
 it("leaves symlinks and malformed loose refs to Git rather than reading a packed predecessor", async () => {
@@ -154,7 +167,7 @@ it("leaves symlinks and malformed loose refs to Git rather than reading a packed
 	expectGitCalls(1);
 	rmSync(main);
 	writeFileSync(main, "z".repeat(40));
-	expect(() => git(repo, "rev-parse", "HEAD")).toThrow();
+	expect(() => git(repo, "rev-parse", "HEAD")).toThrow(Error);
 	expect(await describeLoadedSource({ kind: "package", path: repo })).toEqual({});
 	expectGitCalls(2);
 });
@@ -181,7 +194,9 @@ it.each(["cycle", "traversal"])("does not cache a %s", async (layout) => {
 		env: { ...process.env, GIT_TRACE2_EVENT: "0" },
 	});
 	const expected = answer.status === 0 ? { commit: answer.stdout.trim() } : {};
-	for (let i = 0; i < 2; i++) expect(await describeLoadedSource({ kind: "package", path: repo })).toEqual(expected);
+	for (let i = 0; i < 2; i++) {
+		expect(await describeLoadedSource({ kind: "package", path: repo })).toEqual(expected);
+	}
 	expectGitCalls(2);
 });
 
@@ -190,14 +205,16 @@ it("leaves an unsupported ref storage format to Git, even with a readable loose 
 	await expectCachedHead(repo, 0);
 	git(repo, "config", "core.repositoryFormatVersion", "1");
 	git(repo, "config", "extensions.refStorage", "unknown");
-	expect(() => git(repo, "rev-parse", "HEAD")).toThrow();
+	expect(() => git(repo, "rev-parse", "HEAD")).toThrow(Error);
 	expect(await describeLoadedSource({ kind: "package", path: repo })).toEqual({});
 	expectGitCalls(1);
 });
 
 it("reuses Git's reftable HEAD until the common or worktree table list changes", async ({ skip }) => {
 	const help = spawnSync("git", ["init", "-h"], { encoding: "utf8", env: { ...process.env, GIT_TRACE2_EVENT: "0" } });
-	if (!`${help.stdout}${help.stderr}`.includes("--ref-format")) skip("Git does not support reftable");
+	if (!`${help.stdout}${help.stderr}`.includes("--ref-format")) {
+		skip("Git does not support reftable");
+	}
 	init("--ref-format=reftable");
 	expect(readFileSync(join(repo, ".git", "HEAD"), "utf8").trim()).toBe("ref: refs/heads/.invalid");
 	await expectCurrentHead(repo);
@@ -274,13 +291,15 @@ it.each(["startup", "project switch"])("primes pre-trust packages and rechecks c
 	git(root, "clone", repo, second);
 	const agentDir = join(root, "agent");
 	mkdirSync(agentDir);
+	let projectSwitchExtensionCount: number | undefined;
 	if (start === "project switch") {
 		const previous = join(root, "previous");
 		mkdirSync(join(previous, "extensions"), { recursive: true });
 		writeFileSync(join(previous, "extensions", "index.ts"), "export default function () {}");
 		const loaded = await new DefaultResourceLoader({ cwd: repo, agentDir: previous }).loadProjectTrustExtensions();
-		expect(loaded.extensions).toHaveLength(1);
+		projectSwitchExtensionCount = loaded.extensions.length;
 	}
+	expect(projectSwitchExtensionCount).toBe(start === "project switch" ? 1 : undefined);
 	writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ packages: [repo, second] }));
 	for (const [i, dir] of [repo, second].entries()) {
 		writeFileSync(join(dir, "package.json"), JSON.stringify({ name: `test-${i}`, pi: { extensions: ["index.ts"] } }));
@@ -485,7 +504,8 @@ it.each(["package", "extension"] as const)("caches async %s reads and detects ed
 		const readsAfterImport = readSpy.mock.calls.filter(([p]) => p === extPath).length;
 		expect(readsAfterImport).toBe(1);
 
-		const ext = {
+		const ext: Extension = {
+			path: extPath,
 			resolvedPath: extPath,
 			sourceInfo: {
 				origin: kind === "package" ? "package" : "top-level",
@@ -494,7 +514,13 @@ it.each(["package", "extension"] as const)("caches async %s reads and detects ed
 				path: extPath,
 				baseDir: dir,
 			},
-		} as never;
+			handlers: new Map(),
+			tools: new Map(),
+			messageRenderers: new Map(),
+			commands: new Map(),
+			flags: new Map(),
+			shortcuts: new Map(),
+		};
 		expect(await findStaleSources([ext])).toEqual([]);
 		expect(readSpy.mock.calls.filter(([p]) => p === extPath).length).toBe(readsAfterImport);
 

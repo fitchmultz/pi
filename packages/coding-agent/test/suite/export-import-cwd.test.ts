@@ -20,12 +20,59 @@ import { exportSessionToDataFile, exportSessionToJsonl } from "../../src/core/se
 import { SessionManager } from "../../src/core/session-manager.ts";
 import { initTheme } from "../../src/core/theme/theme.ts";
 import { getEditorTheme } from "../../src/core/theme/widgets.ts";
+import { isRecord } from "../../src/extensions/change-working-dir/native-paths.ts";
 import type { ExtensionAPI, ExtensionContext, ExtensionFactory } from "../../src/index.ts";
 import { reportBug } from "../../src/modes/interactive/bug-report.ts";
 import { ExtensionEditorComponent } from "../../src/modes/interactive/components/extension-editor.ts";
 import { ExtensionSelectorComponent } from "../../src/modes/interactive/components/extension-selector.ts";
 import { InteractiveMode } from "../../src/modes/interactive/interactive-mode.ts";
 import { createHarness } from "./harness.ts";
+
+function requireSessionFile(manager: Pick<SessionManager, "getSessionFile">): string {
+	const file = manager.getSessionFile();
+	if (file === undefined) {
+		throw new Error("Expected session file");
+	}
+	return file;
+}
+
+function createImportCommandFixture(
+	runtime: Awaited<ReturnType<typeof createAgentSessionRuntime>>,
+	promptForMissingSessionCwd: () => Promise<"fork" | undefined>,
+) {
+	const handleImportCommand: unknown = Reflect.get(InteractiveMode.prototype, "handleImportCommand");
+	if (typeof handleImportCommand !== "function") {
+		throw new Error("Expected InteractiveMode.prototype.handleImportCommand");
+	}
+	const getPathCommandArgument: unknown = Reflect.get(InteractiveMode.prototype, "getPathCommandArgument");
+	const switchToForkedSession: unknown = Reflect.get(InteractiveMode.prototype, "switchToForkedSession");
+	const context = {
+		clearStatusIndicator: vi.fn<() => void>(),
+		runtimeHost: runtime,
+		get sessionManager() {
+			return runtime.session.sessionManager;
+		},
+		createProjectTrustContext: vi.fn<() => void>(),
+		showError: vi.fn<(message: string) => void>(),
+		showStatus: vi.fn<(message: string) => void>(),
+		showExtensionConfirm: vi.fn<() => Promise<boolean>>(async () => true),
+		handleRuntimeSessionChange: vi.fn<() => Promise<void>>(async () => undefined),
+		renderCurrentSessionState: vi.fn<() => void>(),
+		handleFatalRuntimeError: vi.fn<(_prefix: string, error: unknown) => Promise<never>>(async (_prefix, error) => {
+			throw error instanceof Error ? error : new Error(String(error));
+		}),
+		promptForMissingSessionCwd: vi.fn<() => Promise<"fork" | undefined>>(promptForMissingSessionCwd),
+		switchToForkedSession,
+		getPathCommandArgument,
+	};
+	return {
+		context,
+		run: async (text: string) => {
+			const result: unknown = handleImportCommand.call(context, text);
+			await result;
+		},
+	};
+}
 
 describe("export and import session cwd resolution (PIF-309)", () => {
 	const originalCwd = process.cwd();
@@ -93,7 +140,7 @@ describe("export and import session cwd resolution (PIF-309)", () => {
 										maxTokens: m.maxTokens,
 									})),
 								});
-								extensionFactory?.(pi);
+								return extensionFactory?.(pi);
 							},
 						],
 						noSkills: true,
@@ -237,12 +284,11 @@ describe("export and import session cwd resolution (PIF-309)", () => {
 		expect(await runtime.importFromJsonl(sourceFile)).toEqual({ cancelled: false });
 		const imported = runtime.session.sessionManager;
 		expect(imported.getSessionId()).toBe(source.getSessionId());
-		expect(readFileSync(imported.getSessionFile()!, "utf8")).toContain(`"blobRef":"${ref}"`);
+		const importedFile = requireSessionFile(imported);
+		expect(readFileSync(importedFile, "utf8")).toContain(`"blobRef":"${ref}"`);
 		expect(readFileSync(join(agentDir, "sessions", "blobs", ref))).toEqual(bytes);
 		rmSync(join(sourceDir, "blobs", ref));
-		expect(
-			SessionManager.open(imported.getSessionFile()!, undefined, root, { agentDir }).getEntry(imageId),
-		).toMatchObject({
+		expect(SessionManager.open(importedFile, undefined, root, { agentDir }).getEntry(imageId)).toMatchObject({
 			message: { content: [image] },
 		});
 	});
@@ -265,7 +311,7 @@ describe("export and import session cwd resolution (PIF-309)", () => {
 		const { runtime } = await createRuntimeInDirs(root, root, agentDir, { sessionDir: archive });
 
 		expect(await runtime.importFromJsonl(path)).toEqual({ cancelled: false });
-		const imported = runtime.session.sessionManager.getSessionFile()!;
+		const imported = requireSessionFile(runtime.session.sessionManager);
 		expect(imported).toBe(join(archive, "run.jsonl"));
 		expect(readFileSync(targetBlob)).toEqual(bytes);
 		rmSync(sourceBlob);
@@ -288,11 +334,11 @@ describe("export and import session cwd resolution (PIF-309)", () => {
 		const source = SessionManager.create(projDir, join(root, "source-sessions"));
 		source.appendMessage({ role: "user", content: "imported from proj", timestamp: 1 });
 		const relImportFile = join(projDir, "rel/chat.jsonl");
-		writeFileSync(relImportFile, readFileSync(source.getSessionFile()!, "utf8"));
+		writeFileSync(relImportFile, readFileSync(requireSessionFile(source), "utf8"));
 
 		const homeSource = SessionManager.create(projDir, join(root, "home-source-sessions"));
 		homeSource.appendMessage({ role: "user", content: "imported from home", timestamp: 2 });
-		writeFileSync(join(homeDir, "chat.jsonl"), readFileSync(homeSource.getSessionFile()!, "utf8"));
+		writeFileSync(join(homeDir, "chat.jsonl"), readFileSync(requireSessionFile(homeSource), "utf8"));
 
 		const { runtime } = await createRuntimeInDirs(launchDir, projDir, agentDir);
 
@@ -352,9 +398,13 @@ describe("export and import session cwd resolution (PIF-309)", () => {
 					},
 				});
 				pi.events.on("pi-change-working-dir:resolve-execution-cwd", (value) => {
-					const request = value as { sessionManager: ExtensionContext["sessionManager"]; result?: unknown };
-					if (request.sessionManager !== activeSessionManager) return;
-					request.result = ownerError ? { cwd: activeDir, error: ownerError } : { cwd: currentDir };
+					if (!isRecord(value) || value.sessionManager !== activeSessionManager) {
+						return;
+					}
+					value.result =
+						ownerError !== undefined && ownerError !== ""
+							? { cwd: activeDir, error: ownerError }
+							: { cwd: currentDir };
 				});
 			};
 		};
@@ -389,8 +439,8 @@ describe("export and import session cwd resolution (PIF-309)", () => {
 			const ui = new TuiMainScreen(new VirtualTerminal());
 			const editorContainer = new Container();
 			const editor = new Editor(ui, getEditorTheme());
-			const showStatus = vi.fn();
-			const showError = vi.fn();
+			const showStatus = vi.fn<(message: string) => void>();
+			const showError = vi.fn<(message: string) => void>();
 			try {
 				const pending = reportBug({
 					session: harness.session,
@@ -402,14 +452,23 @@ describe("export and import session cwd resolution (PIF-309)", () => {
 					showError,
 				});
 				const descriptionEditor = editorContainer.children[0];
-				if (!(descriptionEditor instanceof ExtensionEditorComponent)) throw new Error("Missing description editor");
+				if (!(descriptionEditor instanceof ExtensionEditorComponent)) {
+					throw new Error("Missing description editor");
+				}
 				descriptionEditor.handleInput("\r");
 
 				await vi.waitFor(() => expect(editorContainer.children[0]).toBeInstanceOf(ExtensionSelectorComponent));
-				(editorContainer.children[0] as ExtensionSelectorComponent).handleInput("\r");
+				const firstSelector = editorContainer.children[0];
+				if (!(firstSelector instanceof ExtensionSelectorComponent)) {
+					throw new Error("Missing first selector");
+				}
+				firstSelector.handleInput("\r");
 
 				await vi.waitFor(() => expect(editorContainer.children[0]).toBeInstanceOf(ExtensionSelectorComponent));
-				const deliverySelector = editorContainer.children[0] as ExtensionSelectorComponent;
+				const deliverySelector = editorContainer.children[0];
+				if (!(deliverySelector instanceof ExtensionSelectorComponent)) {
+					throw new Error("Missing delivery selector");
+				}
 				deliverySelector.handleInput("j");
 				deliverySelector.handleInput("\r");
 				await pending;
@@ -424,11 +483,25 @@ describe("export and import session cwd resolution (PIF-309)", () => {
 		const bugEntry = harness.sessionManager
 			.getEntries()
 			.findLast((entry) => entry.type === "custom" && entry.customType === BUG_REPORT_CUSTOM_ENTRY_TYPE);
-		expect(bugEntry?.type).toBe("custom");
-		const bugData = (bugEntry as { data: { id: string; path?: string } }).data;
-		expect(bugData.path).toBe(join(projDir, bugReportArchiveFileName(bugData.id)));
-		expect(existsSync(bugData.path!)).toBe(true);
-		expect(existsSync(join(launchDir, bugReportArchiveFileName(bugData.id)))).toBe(false);
+		if (bugEntry?.type !== "custom") {
+			throw new Error("Expected custom bug report entry");
+		}
+		const rawBugData: unknown = bugEntry.data;
+		if (
+			typeof rawBugData !== "object" ||
+			rawBugData === null ||
+			!("id" in rawBugData) ||
+			typeof rawBugData.id !== "string"
+		) {
+			throw new Error("Expected bug report data with id");
+		}
+		const bugPath = "path" in rawBugData && typeof rawBugData.path === "string" ? rawBugData.path : undefined;
+		if (bugPath === undefined) {
+			throw new Error("Expected bug report archive path");
+		}
+		expect(bugPath).toBe(join(projDir, bugReportArchiveFileName(rawBugData.id)));
+		expect(existsSync(bugPath)).toBe(true);
+		expect(existsSync(join(launchDir, bugReportArchiveFileName(rawBugData.id)))).toBe(false);
 
 		const bashInChangedDir = await harness.session.executeBash("pwd");
 		expect(realpathSync(bashInChangedDir.output.trim())).toBe(realpathSync(projDir));
@@ -462,7 +535,7 @@ describe("export and import session cwd resolution (PIF-309)", () => {
 
 		const importSource = SessionManager.create(projDir, join(root, "import-src"));
 		importSource.appendMessage({ role: "user", content: "from changed dir", timestamp: 3 });
-		writeFileSync(join(projDir, "imports/moved.jsonl"), readFileSync(importSource.getSessionFile()!, "utf8"));
+		writeFileSync(join(projDir, "imports/moved.jsonl"), readFileSync(requireSessionFile(importSource), "utf8"));
 
 		const imported = await runtime.importFromJsonl("imports/moved.jsonl");
 		expect(imported.cancelled).toBe(false);
@@ -483,32 +556,12 @@ describe("export and import session cwd resolution (PIF-309)", () => {
 		await expect(runtime.importFromJsonl("imports/moved.jsonl")).rejects.toThrow("Selected directory is unavailable");
 
 		// Interactive /import surfaces owner cwd errors non-fatally and still imports absolute paths
-		const prototype = InteractiveMode.prototype as unknown as {
-			handleImportCommand(this: unknown, text: string): Promise<void>;
-			getPathCommandArgument: unknown;
-			switchToForkedSession: unknown;
-		};
-		const interactiveCtx = {
-			clearStatusIndicator: vi.fn(),
-			runtimeHost: runtime,
-			get sessionManager() {
-				return runtime.session.sessionManager;
-			},
-			createProjectTrustContext: vi.fn(),
-			showError: vi.fn(),
-			showStatus: vi.fn(),
-			showExtensionConfirm: vi.fn(async () => true),
-			handleRuntimeSessionChange: vi.fn(async () => {}),
-			renderCurrentSessionState: vi.fn(),
-			handleFatalRuntimeError: vi.fn(async (_prefix: string, error: unknown) => {
-				throw error;
-			}),
-			promptForMissingSessionCwd: vi.fn(async () => undefined),
-			switchToForkedSession: prototype.switchToForkedSession,
-			getPathCommandArgument: prototype.getPathCommandArgument,
-		};
+		const { context: interactiveCtx, run: runInteractiveImport } = createImportCommandFixture(
+			runtime,
+			async () => undefined,
+		);
 
-		await prototype.handleImportCommand.call(interactiveCtx, "/import imports/moved.jsonl");
+		await runInteractiveImport("/import imports/moved.jsonl");
 		expect(interactiveCtx.showError).toHaveBeenCalledWith(
 			"Failed to import session: Selected directory is unavailable",
 		);
@@ -518,9 +571,9 @@ describe("export and import session cwd resolution (PIF-309)", () => {
 		const absSource = SessionManager.create(projDir, join(root, "abs-import-src"));
 		absSource.appendMessage({ role: "user", content: "from absolute import", timestamp: 4 });
 		const absImportPath = join(root, "abs-session.jsonl");
-		writeFileSync(absImportPath, readFileSync(absSource.getSessionFile()!, "utf8"));
+		writeFileSync(absImportPath, readFileSync(requireSessionFile(absSource), "utf8"));
 
-		await prototype.handleImportCommand.call(interactiveCtx, `/import ${absImportPath}`);
+		await runInteractiveImport(`/import ${absImportPath}`);
 		expect(interactiveCtx.showError).not.toHaveBeenCalled();
 		expect(interactiveCtx.handleFatalRuntimeError).not.toHaveBeenCalled();
 		expect(
@@ -546,36 +599,12 @@ describe("export and import session cwd resolution (PIF-309)", () => {
 
 		const orphan = SessionManager.create(missingCwd, join(root, "orphan-sessions"));
 		orphan.appendMessage({ role: "user", content: "orphan message", timestamp: 1 });
-		writeFileSync(join(projDir, "exports/orphan.jsonl"), readFileSync(orphan.getSessionFile()!, "utf8"));
+		writeFileSync(join(projDir, "exports/orphan.jsonl"), readFileSync(requireSessionFile(orphan), "utf8"));
 
 		const { runtime } = await createRuntimeInDirs(launchDir, projDir, agentDir);
-		const prototype = InteractiveMode.prototype as unknown as {
-			handleImportCommand(this: unknown, text: string): Promise<void>;
-			getPathCommandArgument: unknown;
-			switchToForkedSession: unknown;
-		};
+		const { context, run: runImport } = createImportCommandFixture(runtime, async () => "fork");
 
-		const context = {
-			clearStatusIndicator: vi.fn(),
-			runtimeHost: runtime,
-			get sessionManager() {
-				return runtime.session.sessionManager;
-			},
-			createProjectTrustContext: vi.fn(),
-			showError: vi.fn(),
-			showStatus: vi.fn(),
-			showExtensionConfirm: vi.fn(async () => true),
-			handleRuntimeSessionChange: vi.fn(async () => {}),
-			renderCurrentSessionState: vi.fn(),
-			handleFatalRuntimeError: vi.fn(async (_prefix: string, error: unknown) => {
-				throw error;
-			}),
-			promptForMissingSessionCwd: vi.fn(async () => "fork" as const),
-			switchToForkedSession: prototype.switchToForkedSession,
-			getPathCommandArgument: prototype.getPathCommandArgument,
-		};
-
-		await prototype.handleImportCommand.call(context, "/import exports/orphan.jsonl");
+		await runImport("/import exports/orphan.jsonl");
 
 		expect(context.showError).not.toHaveBeenCalled();
 		expect(runtime.session.sessionManager.getCwd()).toBe(projDir);

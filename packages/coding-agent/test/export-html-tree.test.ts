@@ -1,19 +1,107 @@
 import { readFileSync } from "node:fs";
+import { isSet } from "node:util/types";
 import { createContext, runInContext } from "node:vm";
 import { describe, expect, it } from "vitest";
-import type { SessionEntry, SessionMessageEntry, SessionTreeNode } from "../src/core/session-manager.ts";
+import type { SessionEntry, SessionMessageEntry } from "../src/core/session-manager.ts";
 
-interface FlatNode {
-	node: SessionTreeNode;
+interface EntrySummary {
+	id: string;
+}
+
+interface ParsedTreeNode {
+	entry: EntrySummary;
+	children: ParsedTreeNode[];
+}
+
+interface ParsedFlatNode {
+	node: ParsedTreeNode;
 	indent: number;
 	showConnector: boolean;
 	isLast: boolean;
-	gutters: { position: number; show: boolean }[];
-	isVirtualRootChild: boolean;
-	multipleRoots: boolean;
 }
 
-function loadTree(entries: SessionEntry[], leafId: string) {
+interface TreeView {
+	buildTree: () => ParsedTreeNode[];
+	flattenTree: (roots: ParsedTreeNode[], activePathIds: Set<string>) => ParsedFlatNode[];
+	filterNodes: (rows: ParsedFlatNode[], leafId: string) => ParsedFlatNode[];
+	buildActivePathIds: (id: string) => Set<string>;
+	getPath: (id: string) => EntrySummary[];
+	findNewestLeaf: (id: string) => string;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null;
+}
+
+function expectFn(record: Record<string, unknown>, name: string): (...args: unknown[]) => unknown {
+	const value = record[name];
+	if (typeof value !== "function") {
+		throw new Error(`Expected template.js to expose ${name}`);
+	}
+	return (...args: unknown[]): unknown => Reflect.apply(value, undefined, args);
+}
+
+function parseEntrySummary(value: unknown): EntrySummary {
+	if (!isRecord(value) || typeof value.id !== "string") {
+		throw new Error("Expected entry with string id");
+	}
+	return { id: value.id };
+}
+
+function parseTreeForest(value: unknown, rawNodes: WeakMap<ParsedTreeNode, unknown>): ParsedTreeNode[] {
+	if (!Array.isArray(value)) {
+		throw new Error("Expected tree node array");
+	}
+	const roots: ParsedTreeNode[] = [];
+	const stack: Array<{ raw: unknown; target: ParsedTreeNode[] }> = [];
+	for (let i = value.length - 1; i >= 0; i--) {
+		stack.push({ raw: value[i], target: roots });
+	}
+	// Iterative traversal preserves the #255 deep-chain stack safety test.
+	while (stack.length > 0) {
+		const item = stack.pop();
+		if (!item) {
+			break;
+		}
+		if (!isRecord(item.raw) || !Array.isArray(item.raw.children)) {
+			throw new Error("Expected tree node");
+		}
+		const node: ParsedTreeNode = { entry: parseEntrySummary(item.raw.entry), children: [] };
+		rawNodes.set(node, item.raw);
+		item.target.push(node);
+		for (let i = item.raw.children.length - 1; i >= 0; i--) {
+			stack.push({ raw: item.raw.children[i], target: node.children });
+		}
+	}
+	return roots;
+}
+
+function parseFlatNodes(value: unknown, rawRows: WeakMap<ParsedFlatNode, unknown>): ParsedFlatNode[] {
+	if (!Array.isArray(value)) {
+		throw new Error("Expected flat node array");
+	}
+	return value.map((item) => {
+		if (
+			!isRecord(item) ||
+			!isRecord(item.node) ||
+			typeof item.indent !== "number" ||
+			typeof item.showConnector !== "boolean" ||
+			typeof item.isLast !== "boolean"
+		) {
+			throw new Error("Expected flat node");
+		}
+		const row: ParsedFlatNode = {
+			node: { entry: parseEntrySummary(item.node.entry), children: [] },
+			indent: item.indent,
+			showConnector: item.showConnector,
+			isLast: item.isLast,
+		};
+		rawRows.set(row, item);
+		return row;
+	});
+}
+
+function loadTree(entries: SessionEntry[], leafId: string): TreeView {
 	const payload = Buffer.from(
 		JSON.stringify({
 			header: { type: "session", version: 3, id: "tree-test", timestamp: new Date(0).toISOString(), cwd: "/tmp" },
@@ -30,19 +118,68 @@ function loadTree(entries: SessionEntry[], leafId: string) {
 	});
 	const template = readFileSync(new URL("../src/core/export-html/template.js", import.meta.url), "utf8");
 	// Use the same page payload without running the DOM handlers. Browser proof covers those handlers.
-	return runInContext(
+	const exported: unknown = runInContext(
 		template.replace(
 			"function renderTree()",
 			"return { buildTree, flattenTree, filterNodes, buildActivePathIds, getPath, findNewestLeaf }; function renderTree()",
 		),
 		context,
-	) as {
-		buildTree(): SessionTreeNode[];
-		flattenTree(roots: SessionTreeNode[], activePathIds: Set<string>): FlatNode[];
-		filterNodes(rows: FlatNode[], leafId: string): FlatNode[];
-		buildActivePathIds(id: string): Set<string>;
-		getPath(id: string): SessionEntry[];
-		findNewestLeaf(id: string): string;
+	);
+	if (!isRecord(exported)) {
+		throw new Error("Expected template.js to return tree helpers");
+	}
+	const buildTreeRaw = expectFn(exported, "buildTree");
+	const flattenTreeRaw = expectFn(exported, "flattenTree");
+	const filterNodesRaw = expectFn(exported, "filterNodes");
+	const buildActivePathIdsRaw = expectFn(exported, "buildActivePathIds");
+	const getPathRaw = expectFn(exported, "getPath");
+	const findNewestLeafRaw = expectFn(exported, "findNewestLeaf");
+	const rawForests = new WeakMap<ParsedTreeNode[], unknown>();
+	const rawTreeNodes = new WeakMap<ParsedTreeNode, unknown>();
+	const rawFlatRows = new WeakMap<ParsedFlatNode, unknown>();
+	return {
+		buildTree: () => {
+			const raw = buildTreeRaw();
+			const forest = parseTreeForest(raw, rawTreeNodes);
+			rawForests.set(forest, raw);
+			return forest;
+		},
+		flattenTree: (roots, activePathIds) => {
+			const rawRoots = rawForests.get(roots) ?? roots.map((root) => rawTreeNodes.get(root));
+			return parseFlatNodes(flattenTreeRaw(rawRoots, activePathIds), rawFlatRows);
+		},
+		filterNodes: (rows, targetLeafId) => {
+			const rawRows = rows.map((row) => rawFlatRows.get(row));
+			return parseFlatNodes(filterNodesRaw(rawRows, targetLeafId), rawFlatRows);
+		},
+		buildActivePathIds: (id) => {
+			const result = buildActivePathIdsRaw(id);
+			if (!isSet(result)) {
+				throw new Error("Expected Set of active path ids");
+			}
+			const ids = new Set<string>();
+			for (const entry of result) {
+				if (typeof entry !== "string") {
+					throw new Error("Expected string active path id");
+				}
+				ids.add(entry);
+			}
+			return ids;
+		},
+		getPath: (id) => {
+			const result = getPathRaw(id);
+			if (!Array.isArray(result)) {
+				throw new Error("Expected path array");
+			}
+			return result.map(parseEntrySummary);
+		},
+		findNewestLeaf: (id) => {
+			const result = findNewestLeafRaw(id);
+			if (typeof result !== "string") {
+				throw new Error("Expected newest leaf id");
+			}
+			return result;
+		},
 	};
 }
 

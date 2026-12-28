@@ -537,7 +537,15 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 				}
 
 				stream.recordResponse();
-				await options?.onResponse?.({ status: response.status, headers: headersToRecord(response.headers) }, model);
+				try {
+					await options?.onResponse?.(
+						{ status: response.status, headers: headersToRecord(response.headers) },
+						model,
+					);
+				} catch (error) {
+					void response.body?.cancel().catch(() => {});
+					throw error;
+				}
 				if (!response.ok) {
 					const failure = parseErrorResponse(response, await response.text());
 					if (fallBackToStandardTier(failure.error)) {
@@ -947,8 +955,13 @@ async function* parseSSE(
 
 	const reader = response.body.getReader();
 	const sse = new SseDecoder();
+	let cancelPromise: Promise<void> | undefined;
+	const cancelReader = () => {
+		cancelPromise ??= reader.cancel().catch(() => {});
+		return cancelPromise;
+	};
 	const onAbort = () => {
-		void reader.cancel().catch(() => {});
+		void cancelReader();
 	};
 	signal?.addEventListener("abort", onAbort, { once: true });
 
@@ -966,8 +979,9 @@ async function* parseSSE(
 			for (const event of events) {
 				const data = event.data.trim();
 				if (data && data !== "[DONE]") {
+					let parsed: unknown;
 					try {
-						yield JSON.parse(data) as Record<string, unknown>;
+						parsed = JSON.parse(data);
 					} catch (cause) {
 						if (done) {
 							// Incomplete trailing frame at EOF; discard per the WHATWG SSE spec so the caller
@@ -980,6 +994,12 @@ async function* parseSSE(
 							payload: data,
 						});
 					}
+					if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+						throw new CodexProtocolError("Invalid Codex SSE event: expected a JSON object", {
+							payload: data,
+						});
+					}
+					yield parsed as Record<string, unknown>;
 				}
 			}
 
@@ -991,7 +1011,7 @@ async function* parseSSE(
 	} finally {
 		signal?.removeEventListener("abort", onAbort);
 		try {
-			await reader.cancel();
+			await cancelReader();
 		} catch {}
 		try {
 			reader.releaseLock();
@@ -1217,7 +1237,20 @@ function parseErrorResponse(
 } {
 	let detail: { code?: string; type?: string; message?: string; plan_type?: string; resets_at?: number } | undefined;
 	try {
-		detail = JSON.parse(raw)?.error;
+		const parsed: unknown = JSON.parse(raw);
+		const envelope = isPlainRecord(parsed) ? parsed : undefined;
+		const error = envelope && isPlainRecord(envelope.error) ? envelope.error : undefined;
+		if (error) {
+			detail = {
+				...(typeof error.code === "string" ? { code: error.code } : {}),
+				...(typeof error.type === "string" ? { type: error.type } : {}),
+				...(typeof error.message === "string" ? { message: error.message } : {}),
+				...(typeof error.plan_type === "string" ? { plan_type: error.plan_type } : {}),
+				...(typeof error.resets_at === "number" && Number.isFinite(error.resets_at)
+					? { resets_at: error.resets_at }
+					: {}),
+			};
+		}
 	} catch {
 		// A gateway may return plain text instead of the Codex error envelope.
 	}
@@ -1241,6 +1274,10 @@ function parseErrorResponse(
 		message = `${status}: ${message}`;
 	}
 	return { kind: transient ? "transient" : "permanent", error: new CodexApiError(message, { code }) };
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 // ============================================================================

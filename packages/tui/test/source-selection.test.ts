@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { test } from "node:test";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { Box } from "../src/components/box.ts";
@@ -34,41 +34,44 @@ We still need a **wall-power measurement** to know the actual electricity cost. 
 
 **No settings changed yet.**`;
 
-describe("source-aware fullscreen selection", () => {
-	it("resolves identical link labels against the painted rows until the next frame (#839)", async (t) => {
-		setCapabilities({ images: null, trueColor: false, hyperlinks: true });
-		t.after(resetCapabilitiesCache);
-		const terminal = new VirtualTerminal(24, 1);
-		const tui = new TuiAltScreen(terminal);
-		const box = new Box(0, 0);
-		const first = "[docs](https://example.com/first)";
-		const second = "[docs](https://example.com/second)";
-		box.addChild(new Markdown(first, 0, 0, defaultMarkdownTheme));
-		box.addChild(new Markdown(second, 0, 0, defaultMarkdownTheme));
-		const view = new ScrollView(box);
-		tui.setLayoutRoot(view);
-		const range = { startRow: 0, startCol: 0, endRow: 0, endCol: 4 };
-		const read = () => tui.getTranscriptSelection(view, range);
-		tui.start();
-		try {
-			await terminal.waitForRender(tui);
-			assert.deepEqual(read(), { displayed: "docs", source: first });
-			view.scrollTo(1);
-			assert.deepEqual(read(), { displayed: "docs", source: first });
-			await terminal.waitForRender(tui);
-			assert.deepEqual(read(), { displayed: "docs", source: second });
+await test("source-aware fullscreen selection", async (suite) => {
+	await suite.test(
+		"resolves identical link labels against the painted rows until the next frame (#839)",
+		async (t) => {
+			setCapabilities({ images: null, trueColor: false, hyperlinks: true });
+			t.after(resetCapabilitiesCache);
+			const terminal = new VirtualTerminal(24, 1);
+			const tui = new TuiAltScreen(terminal);
+			const box = new Box(0, 0);
+			const first = "[docs](https://example.com/first)";
+			const second = "[docs](https://example.com/second)";
+			box.addChild(new Markdown(first, 0, 0, defaultMarkdownTheme));
+			box.addChild(new Markdown(second, 0, 0, defaultMarkdownTheme));
+			const view = new ScrollView(box);
+			tui.setLayoutRoot(view);
+			const range = { startRow: 0, startCol: 0, endRow: 0, endCol: 4 };
+			const read = () => tui.getTranscriptSelection(view, range);
+			tui.start();
+			try {
+				await terminal.waitForRender(tui);
+				assert.deepEqual(read(), { displayed: "docs", source: first });
+				view.scrollTo(1);
+				assert.deepEqual(read(), { displayed: "docs", source: first });
+				await terminal.waitForRender(tui);
+				assert.deepEqual(read(), { displayed: "docs", source: second });
 
-			tui.prependScrollViewContent(view, () => box.children.unshift(new Text("older", 0, 0)));
-			assert.deepEqual(read(), { displayed: "docs", source: second });
-			tui.requestRender();
-			await terminal.waitForRender(tui);
-			assert.deepEqual(read(), { displayed: "docs", source: second });
-		} finally {
-			tui.stop();
-		}
-	});
+				tui.prependScrollViewContent(view, () => box.children.unshift(new Text("older", 0, 0)));
+				assert.deepEqual(read(), { displayed: "docs", source: second });
+				tui.requestRender();
+				await terminal.waitForRender(tui);
+				assert.deepEqual(read(), { displayed: "docs", source: second });
+			} finally {
+				tui.stop();
+			}
+		},
+	);
 
-	it("clips the last cell only when the scrollbar was painted (#839)", async () => {
+	await suite.test("clips the last cell only when the scrollbar was painted (#839)", async () => {
 		const terminal = new VirtualTerminal(10, 1);
 		const tui = new TuiAltScreen(terminal);
 		const view = new ScrollView(new Text("0123456789\nmore", 0, 0), { scrollbar: "auto" });
@@ -88,112 +91,124 @@ describe("source-aware fullscreen selection", () => {
 		}
 	});
 
-	it("reads mounted rows beyond both viewport edges without moving the view or copying (PMX-310)", async () => {
-		const terminal = new VirtualTerminal(18, 3);
-		let copies = 0;
-		const tui = new TuiAltScreen(terminal, undefined, undefined, {
-			copySelection: async () => {
-				copies++;
-				return true;
-			},
-		});
-		const text = new Text("outside\n  \x1b[32m測試 first\x1b[0m\nsecond\nthird\nfourth\nfifth\noutside", 0, 0);
-		const view = new ScrollView(text, { scrollbar: "always" });
-		tui.setLayoutRoot(view);
-		const range = { startRow: -1, startCol: 2, endRow: 3, endCol: 3 };
-		assert.equal(tui.getTranscriptSelection(view, range), undefined);
-		tui.start();
-		try {
-			await terminal.waitForRender(tui);
-			view.scrollTo(2);
-			await terminal.waitForRender(tui);
-			assert.deepEqual(tui.getTranscriptSelection(view, range), {
-				displayed: "測試 first\nsecond\nthird\nfourth\nfif",
-				source: "測試 first\nsecond\nthird\nfourth\nfif",
+	await suite.test(
+		"reads mounted rows beyond both viewport edges without moving the view or copying (PMX-310)",
+		async () => {
+			const terminal = new VirtualTerminal(18, 3);
+			let copies = 0;
+			const tui = new TuiAltScreen(terminal, undefined, undefined, {
+				copySelection: async () => {
+					copies++;
+					return true;
+				},
 			});
-			assert.equal(tui.getTranscriptSelection(view, { ...range, startRow: -3 }), undefined);
-			assert.equal(tui.getTranscriptSelection(view, { ...range, endRow: 5 }), undefined);
-			assert.equal(tui.getTranscriptSelection(view, { ...range, startRow: 4 }), undefined);
-			assert.equal(tui.getTranscriptSelection(view, { ...range, endCol: 19 }), undefined);
-			assert.equal(view.scrollTop, 2);
-			assert.equal(tui.hasActiveSelection(), false);
-			assert.equal(copies, 0);
-		} finally {
-			tui.stop();
-		}
-	});
+			const text = new Text("outside\n  \x1b[32m測試 first\x1b[0m\nsecond\nthird\nfourth\nfifth\noutside", 0, 0);
+			const view = new ScrollView(text, { scrollbar: "always" });
+			tui.setLayoutRoot(view);
+			const range = { startRow: -1, startCol: 2, endRow: 3, endCol: 3 };
+			assert.equal(tui.getTranscriptSelection(view, range), undefined);
+			tui.start();
+			try {
+				await terminal.waitForRender(tui);
+				view.scrollTo(2);
+				await terminal.waitForRender(tui);
+				assert.deepEqual(tui.getTranscriptSelection(view, range), {
+					displayed: "測試 first\nsecond\nthird\nfourth\nfif",
+					source: "測試 first\nsecond\nthird\nfourth\nfif",
+				});
+				assert.equal(tui.getTranscriptSelection(view, { ...range, startRow: -3 }), undefined);
+				assert.equal(tui.getTranscriptSelection(view, { ...range, endRow: 5 }), undefined);
+				assert.equal(tui.getTranscriptSelection(view, { ...range, startRow: 4 }), undefined);
+				assert.equal(tui.getTranscriptSelection(view, { ...range, endCol: 19 }), undefined);
+				assert.equal(view.scrollTop, 2);
+				assert.equal(tui.hasActiveSelection(), false);
+				assert.equal(copies, 0);
+			} finally {
+				tui.stop();
+			}
+		},
+	);
 
-	it("copies text across a Kitty placeholder row without copying its cells or removing adjacent accents", async (t) => {
-		setCapabilities({
-			images: "kitty",
-			kittyPlaceholders: true,
-			tmuxPassthrough: true,
-			trueColor: true,
-			hyperlinks: true,
-		});
-		t.after(resetCapabilitiesCache);
-		const terminal = new VirtualTerminal(24, 4);
-		let copied: string | undefined;
-		const tui = new TuiAltScreen(terminal, undefined, undefined, {
-			copySelection: async (text) => {
-				copied = text;
-				return true;
-			},
-		});
-		const image = new Image(
-			"AAAA",
-			"image/png",
-			{ fallbackColor: String },
-			{ imageId: 0x12345678, maxWidthCells: 2, maxHeightCells: 1 },
-			{ widthPx: 18, heightPx: 18 },
-		);
-		tui.addChild({ render: (width) => ["before", `e\u0301${image.render(width)[0]}fin`, "after"], invalidate() {} });
-		tui.start();
-		try {
-			await terminal.waitForRender(tui);
-			terminal.sendInput("\x1b[<0;1;1M");
-			terminal.sendInput("\x1b[<32;5;3M");
-			terminal.sendInput("\x1b[<0;5;3m");
-			await terminal.waitForRender(tui);
-			assert.equal(copied, "before\ne\u0301fin\nafter");
-		} finally {
-			tui.stop();
-		}
-	});
+	await suite.test(
+		"copies text across a Kitty placeholder row without copying its cells or removing adjacent accents",
+		async (t) => {
+			setCapabilities({
+				images: "kitty",
+				kittyPlaceholders: true,
+				tmuxPassthrough: true,
+				trueColor: true,
+				hyperlinks: true,
+			});
+			t.after(resetCapabilitiesCache);
+			const terminal = new VirtualTerminal(24, 4);
+			let copied: string | undefined;
+			const tui = new TuiAltScreen(terminal, undefined, undefined, {
+				copySelection: async (text) => {
+					copied = text;
+					return true;
+				},
+			});
+			const image = new Image(
+				"AAAA",
+				"image/png",
+				{ fallbackColor: String },
+				{ imageId: 0x12345678, maxWidthCells: 2, maxHeightCells: 1 },
+				{ widthPx: 18, heightPx: 18 },
+			);
+			tui.addChild({
+				render: (width) => ["before", `e\u0301${image.render(width)[0]}fin`, "after"],
+				invalidate: () => undefined,
+			});
+			tui.start();
+			try {
+				await terminal.waitForRender(tui);
+				terminal.sendInput("\x1b[<0;1;1M");
+				terminal.sendInput("\x1b[<32;5;3M");
+				terminal.sendInput("\x1b[<0;5;3m");
+				await terminal.waitForRender(tui);
+				assert.equal(copied, "before\ne\u0301fin\nafter");
+			} finally {
+				tui.stop();
+			}
+		},
+	);
 
-	it("copies the highlighted response as original Markdown rather than padded display rows", async () => {
-		const terminal = new VirtualTerminal(72, 70);
-		const write = terminal.write.bind(terminal);
-		terminal.write = (data) => {
-			assert.ok(!data.includes("\x1b]pi:"), "selection metadata must not reach the terminal");
-			write(data);
-		};
-		let copied: string | undefined;
-		const tui = new TuiAltScreen(terminal, undefined, undefined, {
-			copySelection: async (text) => {
-				copied = text;
-				return true;
-			},
-		});
-		const box = new Box(1, 0);
-		box.addChild(new Markdown(response, 1, 0, defaultMarkdownTheme));
-		tui.addChild(box);
-		tui.start();
-		try {
-			await terminal.waitForRender(tui);
-			const lines = terminal.getViewport();
-			const firstRow = lines.findIndex((line) => line.includes("Yes—I’d switch"));
-			const lastRow = lines.findIndex((line) => line.includes("No settings changed yet."));
-			assert.ok(firstRow >= 0 && lastRow > firstRow);
-			terminal.sendInput(`\x1b[<0;1;${firstRow + 1}M`);
-			terminal.sendInput(`\x1b[<32;70;${lastRow + 1}M`);
-			terminal.sendInput(`\x1b[<0;70;${lastRow + 1}m`);
-			await terminal.waitForRender(tui);
-			assert.equal(copied, response);
-		} finally {
-			tui.stop();
-		}
-	});
+	await suite.test(
+		"copies the highlighted response as original Markdown rather than padded display rows",
+		async () => {
+			const terminal = new VirtualTerminal(72, 70);
+			const write = terminal.write.bind(terminal);
+			terminal.write = (data) => {
+				assert.ok(!data.includes("\x1b]pi:"), "selection metadata must not reach the terminal");
+				write(data);
+			};
+			let copied: string | undefined;
+			const tui = new TuiAltScreen(terminal, undefined, undefined, {
+				copySelection: async (text) => {
+					copied = text;
+					return true;
+				},
+			});
+			const box = new Box(1, 0);
+			box.addChild(new Markdown(response, 1, 0, defaultMarkdownTheme));
+			tui.addChild(box);
+			tui.start();
+			try {
+				await terminal.waitForRender(tui);
+				const lines = terminal.getViewport();
+				const firstRow = lines.findIndex((line) => line.includes("Yes—I’d switch"));
+				const lastRow = lines.findIndex((line) => line.includes("No settings changed yet."));
+				assert.ok(firstRow >= 0 && lastRow > firstRow);
+				terminal.sendInput(`\x1b[<0;1;${firstRow + 1}M`);
+				terminal.sendInput(`\x1b[<32;70;${lastRow + 1}M`);
+				terminal.sendInput(`\x1b[<0;70;${lastRow + 1}m`);
+				await terminal.waitForRender(tui);
+				assert.equal(copied, response);
+			} finally {
+				tui.stop();
+			}
+		},
+	);
 
 	for (const {
 		name,
@@ -550,7 +565,7 @@ describe("source-aware fullscreen selection", () => {
 			collect: true,
 		},
 	]) {
-		it(`copies ${name}`, async () => {
+		await suite.test(`copies ${name}`, async () => {
 			setCapabilities({ images: null, trueColor: false, hyperlinks });
 			const terminal = new VirtualTerminal(width, 30);
 			let copied: string | undefined;
@@ -566,16 +581,24 @@ describe("source-aware fullscreen selection", () => {
 				await terminal.waitForRender(tui);
 				if (collect) {
 					setFlagsFromString("--expose-gc");
-					const gc = runInNewContext("gc") as () => void;
-					await new Promise((resolve) => setImmediate(resolve));
-					gc();
+					const gc: unknown = runInNewContext("gc");
+					if (typeof gc !== "function") {
+						throw new Error("Expected gc function");
+					}
+					await new Promise<void>((resolve) => {
+						setImmediate(resolve);
+					});
+					Reflect.apply(gc, undefined, []);
 				}
 				const lines = terminal.getViewport();
 				const firstRow = lines.findIndex((line) => line.includes(first)) + startRowDelta;
 				const lastRow = lines.findIndex((line, index) => index >= firstRow && line.includes(last));
 				assert.ok(firstRow >= 0 && lastRow >= firstRow, lines.join("\n"));
-				if (startRowDelta) assert.equal(lines[firstRow].trim(), "");
-				const start = startRowDelta ? 0 : visibleWidth(lines[firstRow].slice(0, lines[firstRow].indexOf(first)));
+				if (startRowDelta !== 0) {
+					assert.equal(lines[firstRow].trim(), "");
+				}
+				const start =
+					startRowDelta !== 0 ? 0 : visibleWidth(lines[firstRow].slice(0, lines[firstRow].indexOf(first)));
 				const end = visibleWidth(lines[lastRow].slice(0, lines[lastRow].indexOf(last) + last.length)) - 1;
 				terminal.sendInput(`\x1b[<0;${start + 1};${firstRow + 1}M`);
 				terminal.sendInput(`\x1b[<32;${end + 1};${lastRow + 1}M`);
@@ -589,7 +612,7 @@ describe("source-aware fullscreen selection", () => {
 		});
 	}
 
-	it("copies wrapped tool text after resizing and scrolling with manual copy", async () => {
+	await suite.test("copies wrapped tool text after resizing and scrolling with manual copy", async () => {
 		const output = "  Keep this indentation while removing only display wraps.\n\tNext line stays indented.";
 		const terminal = new VirtualTerminal(80, 8);
 		let copied: string | undefined;
@@ -628,8 +651,8 @@ describe("source-aware fullscreen selection", () => {
 		}
 	});
 
-	it("keeps display order when a selection crosses independent horizontal components", async () => {
-		for (const left of [new Text("left", 0, 0), { render: () => ["left"], invalidate() {} }]) {
+	await suite.test("keeps display order when a selection crosses independent horizontal components", async () => {
+		for (const left of [new Text("left", 0, 0), { render: () => ["left"], invalidate: () => undefined }]) {
 			const terminal = new VirtualTerminal(10, 4);
 			let copied: string | undefined;
 			const tui = new TuiAltScreen(terminal, undefined, undefined, {
@@ -662,7 +685,7 @@ describe("source-aware fullscreen selection", () => {
 		}
 	});
 
-	it("preserves selection sources across sliceWithWidth ASCII fast-path slices", () => {
+	await suite.test("preserves selection sources across sliceWithWidth ASCII fast-path slices", () => {
 		// Pure ASCII line sliced at startCol = 0 breaking at endCol must close with SELECTION_SOURCE_END
 		// so trailing text on the same composited row does not inherit the open source run.
 		const asciiLine = renderForSelectionReader(() =>
@@ -685,7 +708,7 @@ describe("source-aware fullscreen selection", () => {
 		assert.equal(copySelectionSource([mixedSlice.text], [{ row: 0, start: 0, end: 4 }]), "**café**");
 	});
 
-	it("keeps overlay and base text selection sources isolated on pure ASCII overlay rows", async () => {
+	await suite.test("keeps overlay and base text selection sources isolated on pure ASCII overlay rows", async () => {
 		const terminal = new VirtualTerminal(30, 6);
 		let copied: string | undefined;
 		const tui = new TuiAltScreen(terminal, undefined, undefined, {
@@ -696,7 +719,7 @@ describe("source-aware fullscreen selection", () => {
 		});
 		// Base row has no selection source markers of its own; an overlay that renders wider than its declared width
 		// is truncated mid-bold-run by compositeOverlays -> sliceWithWidth, which must close the run before base text.
-		tui.addChild({ render: () => ["0123456789abcdefghij0123456789"], invalidate() {} });
+		tui.addChild({ render: () => ["0123456789abcdefghij0123456789"], invalidate: () => undefined });
 		const wideMarkdown = new Markdown("**overlay** text", 0, 0, defaultMarkdownTheme);
 		tui.showOverlay(
 			{
@@ -734,7 +757,7 @@ describe("source-aware fullscreen selection", () => {
 		}
 	});
 
-	describe("transformed Markdown", () => {
+	await suite.test("transformed Markdown", async (group) => {
 		// Simulates display-only Markdown transformers (such as pi-emphasis): ANSI bold color, prefix icons
 		// in headings and bold labels, and rounded status pills using NBSPs (equal length for single-word pills).
 		const decorateDisplay = (markdown: string): string =>
@@ -926,25 +949,29 @@ describe("source-aware fullscreen selection", () => {
 				expected: "BOOK END",
 			},
 		]) {
-			it(`copies ${name}`, async () => {
+			await group.test(`copies ${name}`, async () => {
 				assert.equal(await selectTransformed(markdown, transform, first, last), expected);
 			});
 		}
 
-		it("updates cached blocks and stays marker-free outside selection reader renders", () => {
+		await group.test("updates cached blocks and stays marker-free outside selection reader renders", () => {
 			let streaming = true;
 			const md = new Markdown("Hello **world**", 0, 0, defaultMarkdownTheme, undefined, {
 				transform: (text) => (streaming ? text : decorateDisplay(text)),
 			});
 			const plainOutside = md.render(40);
-			for (const line of plainOutside) assert.ok(!line.includes("\x1b]pi:"), JSON.stringify(line));
+			for (const line of plainOutside) {
+				assert.ok(!line.includes("\x1b]pi:"), JSON.stringify(line));
+			}
 
 			renderForSelectionReader(() => md.render(40));
 			streaming = false;
 			md.setText("Hello **world**");
 			const decoratedOutside = md.render(40);
 			assert.ok(decoratedOutside[0].includes("\x1b[34m"));
-			for (const line of decoratedOutside) assert.ok(!line.includes("\x1b]pi:"), JSON.stringify(line));
+			for (const line of decoratedOutside) {
+				assert.ok(!line.includes("\x1b]pi:"), JSON.stringify(line));
+			}
 
 			const decoratedReader = renderForSelectionReader(() => md.render(40));
 			assert.equal(copySelectionSource(decoratedReader, [{ row: 0, start: 0, end: 40 }]), "Hello **world**");
@@ -952,9 +979,9 @@ describe("source-aware fullscreen selection", () => {
 	});
 });
 
-describe("selection sources outside the fullscreen renderer", () => {
+await test("selection sources outside the fullscreen renderer", async (suite) => {
 	// Extensions, the HTML export and the CLI call render() like this: no TUI renders the component.
-	it("returns lines without private markers from render()", () => {
+	await suite.test("returns lines without private markers from render()", () => {
 		const text = new Text("plain \x1b[32mgreen\x1b[0m", 1, 0);
 		const markdown = new Markdown("Use **bold** text.", 0, 0, defaultMarkdownTheme);
 		const box = new Box(1, 0);
@@ -962,10 +989,12 @@ describe("selection sources outside the fullscreen renderer", () => {
 		box.addChild(new Text("Earlier output\n".repeat(3), 1, 1));
 		assert.deepEqual(text.render(14), [" plain \x1b[32mgreen\x1b[0m  "]);
 		assert.deepEqual(markdown.render(20), ["Use \x1b[1mbold\x1b[22m text.      "]);
-		for (const line of box.render(40)) assert.ok(!line.includes("\x1b]pi:"), JSON.stringify(line));
+		for (const line of box.render(40)) {
+			assert.ok(!line.includes("\x1b]pi:"), JSON.stringify(line));
+		}
 	});
 
-	it("keeps the displayed frame source-aware after render() for another caller", async () => {
+	await suite.test("keeps the displayed frame source-aware after render() for another caller", async () => {
 		const terminal = new VirtualTerminal(60, 10);
 		let copied: string | undefined;
 		const tui = new TuiAltScreen(terminal, undefined, undefined, {
@@ -980,7 +1009,10 @@ describe("selection sources outside the fullscreen renderer", () => {
 		tui.addChild(text);
 		tui.start();
 		setFlagsFromString("--expose-gc");
-		const gc = runInNewContext("gc") as () => void;
+		const gc: unknown = runInNewContext("gc");
+		if (typeof gc !== "function") {
+			throw new Error("Expected gc function");
+		}
 		// Select in the displayed frame after a caller outside it, such as an extension measuring the component,
 		// rendered the same components. The frame's sources must outlive that render.
 		const copy = async (first: string, last: string) => {
@@ -989,8 +1021,10 @@ describe("selection sources outside the fullscreen renderer", () => {
 				`Before. \x1b[1mUse Balanced as the default.\x1b[22m After.${" ".repeat(17)}`,
 			]);
 			assert.deepEqual(text.render(60), [`tool   output${" ".repeat(47)}`]);
-			await new Promise((resolve) => setImmediate(resolve));
-			gc();
+			await new Promise<void>((resolve) => {
+				setImmediate(resolve);
+			});
+			Reflect.apply(gc, undefined, []);
 			const lines = terminal.getViewport();
 			const row = lines.findIndex((line) => line.includes(first));
 			const start = lines[row].indexOf(first);

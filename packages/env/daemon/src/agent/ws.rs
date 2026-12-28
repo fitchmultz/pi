@@ -75,10 +75,9 @@ impl<S: WriteTimeout> DeadlineStream<S> {
         }
     }
 
-    fn end_write(&mut self) {
+    fn end_write(&mut self) -> io::Result<()> {
         self.state.deadline = None;
-        let timeout = self.state.write_timeout;
-        let _ = self.inner.set_write_timeout(timeout);
+        self.inner.set_write_timeout(self.state.write_timeout)
     }
 
     fn apply_remaining(&mut self) -> io::Result<bool> {
@@ -197,11 +196,12 @@ impl WsStream {
         }
     }
 
-    fn end_write(&mut self) {
-        match self {
+    fn end_write(&mut self, result: Result<(), Error>) -> Result<(), Error> {
+        let restored = match self {
             WsStream::Plain(stream) => stream.end_write(),
             WsStream::Tls(tls) => tls.sock.end_write(),
-        }
+        };
+        result.and(restored.map_err(Error::Io))
     }
 }
 
@@ -351,8 +351,7 @@ impl Socket {
                             // tungstenite queued the reply to the close; cut the socket if flushing it fails.
                             ws.get_mut().begin_write();
                             let flushed = ws.flush();
-                            ws.get_mut().end_write();
-                            if flushed.is_err() {
+                            if ws.get_mut().end_write(flushed).is_err() {
                                 self.terminate();
                             }
                         }
@@ -363,8 +362,7 @@ impl Socket {
                         // Replies to pings queue while the socket would block.
                         ws.get_mut().begin_write();
                         let flushed = ws.flush();
-                        ws.get_mut().end_write();
-                        if let Err(flush_error) = flushed {
+                        if let Err(flush_error) = ws.get_mut().end_write(flushed) {
                             self.terminate();
                             return Err(flush_error);
                         }
@@ -391,7 +389,7 @@ impl Socket {
             self.raw_write_timeouts
                 .fetch_add(1, std::sync::atomic::Ordering::Release);
         }
-        ws.get_mut().end_write();
+        let result = ws.get_mut().end_write(result);
         if result.is_err() {
             // Terminate while holding `ws` so a waiting heartbeat/sender fails immediately instead of retrying.
             self.terminate();
@@ -410,8 +408,7 @@ impl Socket {
                 reason: reason.into(),
             }));
             let flushed = if queued.is_ok() { ws.flush() } else { queued };
-            ws.get_mut().end_write();
-            if flushed.is_err() {
+            if ws.get_mut().end_write(flushed).is_err() {
                 self.terminate();
                 true
             } else {
@@ -704,7 +701,7 @@ mod tests {
                 Err(error) => break error,
             }
         };
-        stream.end_write();
+        stream.end_write().unwrap();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
         assert!(stream.inner.written > 0 && stream.inner.written <= 4);
         let recorded = timeouts.borrow();
@@ -777,7 +774,7 @@ mod tests {
             !stream.inner.read_called,
             "read must short-circuit after write timeout"
         );
-        stream.end_write();
+        stream.end_write().unwrap();
     }
 
     #[test]

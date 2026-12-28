@@ -30,7 +30,9 @@ describe.skipIf(process.platform === "win32")("search command dispatch", () => {
 	}
 
 	it.each(["missing", "not executable"])("uses fdfind without probes when fd is %s", async (state) => {
-		if (state === "not executable") writeFileSync(join(root, "fd"), "", { mode: 0o644 });
+		if (state === "not executable") {
+			writeFileSync(join(root, "fd"), "", { mode: 0o644 });
+		}
 		install("rg");
 		install("fdfind", "match.ts");
 		const find = createFindTool(root);

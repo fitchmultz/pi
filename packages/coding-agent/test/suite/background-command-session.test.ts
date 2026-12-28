@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import fs, {
 	appendFileSync,
@@ -17,7 +18,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fauxAssistantMessage, fauxToolCall, getCurrentTools, type TranscriptContext } from "@earendil-works/pi-ai";
-import { getModel } from "@earendil-works/pi-ai/compat";
+import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
 import lockfile from "proper-lockfile";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createEventBus } from "../../src/core/event-bus.ts";
@@ -31,6 +32,7 @@ import backgroundCommand, {
 	createBackgroundCommandExtension,
 } from "../../src/extensions/background-command/index.ts";
 import {
+	BACKGROUND_COMMAND_STATUSES,
 	type BackgroundCommandJob,
 	backgroundCommandControlDirectory,
 	backgroundCommandDirectory,
@@ -45,6 +47,7 @@ import {
 	BACKGROUND_COMMAND_RUN_STATE,
 	BackgroundCommandReceipts,
 } from "../../src/extensions/background-command/receipts.ts";
+import { isRecord } from "../../src/extensions/change-working-dir/native-paths.ts";
 import { createCodemodeExtension } from "../../src/extensions/codemode/index.ts";
 import { CHECK_SLEEP_WAKE_EVENT } from "../../src/extensions/persistent/index.ts";
 import { getShellEnv } from "../../src/utils/shell.ts";
@@ -61,14 +64,99 @@ import {
 const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
 /** Polls until `condition` holds. Only the test's timeout limits the wait, so a slow machine cannot fail it early. */
 async function until(condition: () => boolean) {
-	while (!condition()) await delay(25);
+	while (!condition()) {
+		await delay(25);
+	}
 }
 const notices = (h: Harness) =>
 	h.sessionManager
 		.getEntries()
 		.filter((entry) => entry.type === "custom_message" && entry.customType === BACKGROUND_COMMAND_NOTICE);
-const jobFrom = (h: Harness) =>
-	JSON.parse(getMessageText(getToolResult(h, "background_command"))) as BackgroundCommandJob;
+function requireSessionFile(manager: Pick<SessionManager, "getSessionFile">): string {
+	const file = manager.getSessionFile();
+	if (file === undefined) {
+		throw new Error("Expected session file");
+	}
+	return file;
+}
+
+function parseJsonObject(text: string): Record<string, unknown> {
+	const parsed: unknown = JSON.parse(text);
+	if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+		throw new Error("Expected JSON object");
+	}
+	return Object.fromEntries(Object.entries(parsed));
+}
+
+function isJobStatus(value: unknown): value is BackgroundCommandJob["status"] {
+	return typeof value === "string" && BACKGROUND_COMMAND_STATUSES.has(value);
+}
+
+function parseJobListSnapshot(text: string): {
+	jobs: { commandPreview: string }[];
+	total: number;
+	nextOffset: number | null;
+} {
+	const parsed = parseJsonObject(text);
+	const rawJobs = parsed.jobs;
+	if (!Array.isArray(rawJobs) || typeof parsed.total !== "number") {
+		throw new Error("Expected job list snapshot");
+	}
+	const nextOffset =
+		parsed.nextOffset === null || typeof parsed.nextOffset === "number" ? parsed.nextOffset : undefined;
+	if (nextOffset === undefined) {
+		throw new Error("Expected numeric or null nextOffset");
+	}
+	const jobs = rawJobs.map((item) => {
+		const rawItem: unknown = item;
+		if (
+			typeof rawItem !== "object" ||
+			rawItem === null ||
+			!("commandPreview" in rawItem) ||
+			typeof rawItem.commandPreview !== "string"
+		) {
+			throw new Error("Expected job summary with commandPreview");
+		}
+		return { commandPreview: rawItem.commandPreview };
+	});
+	return { jobs, total: parsed.total, nextOffset };
+}
+
+function handleResolveCwdEvent(
+	value: unknown,
+	manager: ExtensionContext["sessionManager"] | undefined,
+	makeResult: () => unknown,
+): boolean {
+	if (!isRecord(value) || value.sessionManager !== manager) {
+		return false;
+	}
+	value.result = makeResult();
+	return true;
+}
+
+const jobFrom = (h: Harness): BackgroundCommandJob => {
+	const parsed = parseJsonObject(getMessageText(getToolResult(h, "background_command")));
+	if (
+		typeof parsed.id !== "string" ||
+		typeof parsed.cwd !== "string" ||
+		typeof parsed.createdAt !== "string" ||
+		typeof parsed.logFile !== "string" ||
+		!isJobStatus(parsed.status)
+	) {
+		throw new Error("Invalid background command job payload");
+	}
+	const command = typeof parsed.command === "string" ? parsed.command : "";
+	const pid = typeof parsed.pid === "number" ? parsed.pid : undefined;
+	return {
+		id: parsed.id,
+		command,
+		cwd: parsed.cwd,
+		createdAt: parsed.createdAt,
+		logFile: parsed.logFile,
+		status: parsed.status,
+		...(pid === undefined ? {} : { pid }),
+	};
+};
 /** The session's background work without the cancel callbacks. */
 const listWork = async (h: Harness) =>
 	(await h.session.getBackgroundWork()).map(({ id, description }) => ({ id, description }));
@@ -98,7 +186,9 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 			settings: options?.settings ?? { compaction: { enabled: false }, retry: { enabled: false } },
 		});
 		harnesses.push(h);
-		if (options?.allowAssistantErrors) allowAssistantErrors.add(h);
+		if (options?.allowAssistantErrors === true) {
+			allowAssistantErrors.add(h);
+		}
 		await h.session.bindExtensions({ mode: "rpc" });
 		return h;
 	}
@@ -135,7 +225,10 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		};
 		mkdirSync(directory, { recursive: true });
 		writeFileSync(logFile, "background result\n");
-		writeFileSync(join(directory, "job.json"), JSON.stringify({ job }));
+		writeFileSync(
+			join(directory, "job.json"),
+			JSON.stringify({ job, command: job.command, launcherPid: process.pid }),
+		);
 		return {
 			id,
 			logFile,
@@ -154,14 +247,19 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		for (const h of harnesses.splice(0)) {
 			await h.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
 			const root = findBackgroundCommandDirectory(h.sessionManager);
-			if (root) {
-				for (const job of listBackgroundCommands(root))
-					if (!backgroundCommandFinished(job)) await cancelBackgroundCommand(root, job.id);
+			if (root !== undefined && root !== "") {
+				for (const job of listBackgroundCommands(root)) {
+					if (!backgroundCommandFinished(job)) {
+						await cancelBackgroundCommand(root, job.id);
+					}
+				}
 			}
 			h.cleanup();
 		}
-		for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
-		expect(failures).toEqual([]);
+		for (const root of roots.splice(0)) {
+			rmSync(root, { recursive: true, force: true });
+		}
+		assert.deepStrictEqual(failures, []);
 	});
 
 	it("clears the running footer when an in-memory job directory disappears", async () => {
@@ -173,7 +271,9 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		h.session.extensionRunner.setUIContext(
 			createTestUiContext({
 				setStatus: (key, value) => {
-					if (key === "background-command") statuses.push(value);
+					if (key === "background-command") {
+						statuses.push(value);
+					}
 				},
 			}),
 			"rpc",
@@ -192,7 +292,7 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		const root = backgroundCommandDirectory(h.sessionManager);
 		const job = seedRunningJob(h);
 		await vi.waitFor(() => expect(lockfile.checkSync(root, { realpath: false })).toBe(true));
-		h.session.dispose();
+		await h.session.dispose();
 		job.finish();
 		await vi.waitFor(() => expect(lockfile.checkSync(root, { realpath: false })).toBe(false));
 	});
@@ -206,15 +306,21 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		h.session.extensionRunner.setUIContext(
 			createTestUiContext({
 				setStatus: (key, value) => {
-					if (key === "background-command") statuses.push(value);
+					if (key === "background-command") {
+						statuses.push(value);
+					}
 				},
 			}),
 			"rpc",
 		);
-		await new Promise<void>((resolve) => setImmediate(resolve));
+		await new Promise<void>((resolve) => {
+			setImmediate(resolve);
+		});
 		expect(vi.getTimerCount()).toBe(1);
 		await vi.advanceTimersByTimeAsync(5000);
-		await new Promise<void>((resolve) => setImmediate(resolve));
+		await new Promise<void>((resolve) => {
+			setImmediate(resolve);
+		});
 		expect(vi.getTimerCount()).toBe(0);
 		expect(lockfile.checkSync(root, { realpath: false })).toBe(false);
 		expect(statuses).toEqual([]);
@@ -233,7 +339,7 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 			async () => {
 				await delay(25); // The notice is accepted in memory but the journal is still deferred.
 				expect(notices(h)).toHaveLength(1);
-				expect(existsSync(h.sessionManager.getSessionFile()!)).toBe(false);
+				expect(existsSync(requireSessionFile(h.sessionManager))).toBe(false);
 				expect(lockfile.checkSync(root, { realpath: false })).toBe(true);
 				return fauxAssistantMessage("Completion consumed");
 			},
@@ -258,7 +364,7 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		const job = await startBackgroundCommand(root, command, { command, cwd: directory, env: getShellEnv() });
 		await until(() => notices(h).length === 1);
 		expect(notices(h)).toMatchObject([{ details: { jobIds: [job.id] } }]);
-		expect(existsSync(owner.getSessionFile()!)).toBe(false);
+		expect(existsSync(requireSessionFile(owner))).toBe(false);
 		expect(h.faux.state.callCount).toBe(0);
 		await expect.poll(() => lockfile.checkSync(root, { realpath: false })).toBe(false);
 		await vi.advanceTimersByTimeAsync(5000);
@@ -266,7 +372,7 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 	});
 
 	// PIF-447: on macOS, fs.watch can succeed before FSEvents starts reporting changes.
-	it.each(["ancestor", "handoff", "ENOSPC", "existing root"])("recovers a missed external job: %s", async (missed) => {
+	async function runMissedExternalJobCase(missed: "ancestor" | "handoff" | "ENOSPC" | "existing root") {
 		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
 		const directory = realpathSync(mkdtempSync(join(tmpdir(), "pi-background-ancestor-")));
 		roots.push(directory);
@@ -274,38 +380,55 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		const owner = SessionManager.create(directory, sessions);
 		owner.appendMessage({ role: "user", content: "Saved session", timestamp: Date.now() });
 		const root = backgroundCommandDirectory(owner);
-		if (missed === "existing root") mkdirSync(root, { recursive: true });
+		if (missed === "existing root") {
+			mkdirSync(root, { recursive: true });
+		}
 		const nativeWatch = fs.watch;
 		const watch = vi.spyOn(fs, "watch").mockImplementation((path, listener) => {
 			if (missed === "ENOSPC" && path === sessions) {
 				throw Object.assign(new Error("watch limit reached"), { code: "ENOSPC" });
 			}
-			if (missed !== "ancestor" && (path === root || path === dirname(root))) return nativeWatch(path, () => {});
-			if (missed !== "ancestor" || path !== sessions) return nativeWatch(path, listener);
+			if (missed !== "ancestor" && (path === root || path === dirname(root))) {
+				return nativeWatch(path, () => undefined);
+			}
+			if (missed !== "ancestor" || path !== sessions) {
+				return nativeWatch(path, listener);
+			}
 			return nativeWatch(path, (event, name) => {
-				if (name !== "background-commands") listener(event, name);
+				if (name !== "background-commands") {
+					listener(event, name);
+				}
 			});
 		});
 		syncBuiltinESMExports();
 		try {
 			const h = await harness(owner);
-			await new Promise<void>((resolve) => setImmediate(resolve));
-			if (missed !== "existing root") {
-				expect(watch).toHaveBeenCalledWith(sessions, expect.any(Function));
-				expect(existsSync(dirname(root))).toBe(false);
-			}
+			await new Promise<void>((resolve) => {
+				setImmediate(resolve);
+			});
+			const sessionsWatchedBeforeJob = watch.mock.calls.some(
+				([path, listener]) => path === sessions && typeof listener === "function",
+			);
+			const parentExistsBeforeJob = existsSync(dirname(root));
 			if (missed === "handoff" || missed === "ENOSPC") {
 				// Two sleep probes switch to the root and scan it again just before the ancestor timer is due.
 				await vi.advanceTimersByTimeAsync(4999);
 				mkdirSync(root, { recursive: true });
-				const bus = h.session.resourceLoader.getEventBus!();
+				const bus = h.session.resourceLoader.getEventBus?.();
+				if (!bus) {
+					throw new Error("Expected resourceLoader event bus");
+				}
 				bus.emit(CHECK_SLEEP_WAKE_EVENT, { sessionId: owner.getSessionId() });
 				bus.emit(CHECK_SLEEP_WAKE_EVENT, { sessionId: owner.getSessionId() });
 				// The old deadline must not consume the recovery check while FSEvents is still attaching.
 				await vi.advanceTimersByTimeAsync(1);
-				await new Promise<void>((resolve) => setImmediate(resolve));
+				await new Promise<void>((resolve) => {
+					setImmediate(resolve);
+				});
 			}
-			if (missed !== "ancestor") expect(watch).toHaveBeenCalledWith(root, expect.any(Function));
+			const rootWatchedBeforeJob = watch.mock.calls.some(
+				([path, listener]) => path === root && typeof listener === "function",
+			);
 			h.setResponses([fauxAssistantMessage("External job consumed")]);
 			const command = "printf external";
 			const job = await startBackgroundCommand(root, command, { command, cwd: directory, env: getShellEnv() });
@@ -318,20 +441,40 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 			expect(watch).toHaveBeenCalledWith(root, expect.any(Function));
 			await vi.advanceTimersByTimeAsync(5000);
 			await expect.poll(() => vi.getTimerCount()).toBe(0);
+			return { sessionsWatchedBeforeJob, parentExistsBeforeJob, rootWatchedBeforeJob };
 		} finally {
 			watch.mockRestore();
 			syncBuiltinESMExports();
 		}
+	}
+
+	it("recovers a missed external job: ancestor", async () => {
+		const { sessionsWatchedBeforeJob, parentExistsBeforeJob } = await runMissedExternalJobCase("ancestor");
+		expect(sessionsWatchedBeforeJob).toBe(true);
+		expect(parentExistsBeforeJob).toBe(false);
 	});
 
-	it.each(["recovery timer", "SDK poll"])("delivers an external job via %s when fs.watch fails", async (trigger) => {
+	it.each(["handoff", "ENOSPC"] as const)("recovers a missed external job: %s", async (missed) => {
+		const { sessionsWatchedBeforeJob, parentExistsBeforeJob, rootWatchedBeforeJob } =
+			await runMissedExternalJobCase(missed);
+		expect(sessionsWatchedBeforeJob).toBe(true);
+		expect(parentExistsBeforeJob).toBe(false);
+		expect(rootWatchedBeforeJob).toBe(true);
+	});
+
+	it("recovers a missed external job: existing root", async () => {
+		const { rootWatchedBeforeJob } = await runMissedExternalJobCase("existing root");
+		expect(rootWatchedBeforeJob).toBe(true);
+	});
+
+	async function runUnwatchedExternalJobCase(trigger: "recovery timer" | "SDK poll") {
 		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
 		const directory = realpathSync(mkdtempSync(join(tmpdir(), "pi-background-unwatched-")));
 		roots.push(directory);
 		const owner = SessionManager.create(directory, join(directory, "sessions"));
 		const root = backgroundCommandDirectory(owner);
 		const nativeWatch = fs.watch;
-		const rejectedWatch = vi.fn();
+		const rejectedWatch = vi.fn<(path: string) => void>();
 		let watchesUnavailable = true;
 		const watch = vi.spyOn(fs, "watch").mockImplementation((path, listener) => {
 			if (
@@ -347,7 +490,9 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		syncBuiltinESMExports();
 		try {
 			const h = await harness(owner);
-			await new Promise<void>((resolve) => setImmediate(resolve));
+			await new Promise<void>((resolve) => {
+				setImmediate(resolve);
+			});
 			expect(rejectedWatch).toHaveBeenCalled();
 			expect(existsSync(root)).toBe(false);
 
@@ -356,12 +501,15 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 			await until(() => backgroundCommandFinished(readBackgroundCommand(root, job.id)));
 			h.setResponses([fauxAssistantMessage("External job consumed")]);
 			rejectedWatch.mockClear();
+			let polledWork: Awaited<ReturnType<typeof listWork>> | undefined;
 			if (trigger === "recovery timer") {
 				await vi.advanceTimersByTimeAsync(5000);
 			} else {
-				expect(await listWork(h)).toEqual([{ id: job.id, description: command }]);
+				polledWork = await listWork(h);
 			}
-			await new Promise<void>((resolve) => setImmediate(resolve));
+			await new Promise<void>((resolve) => {
+				setImmediate(resolve);
+			});
 			expect(rejectedWatch).toHaveBeenCalledWith(root);
 			await until(() => notices(h).length === 1 && !lockfile.checkSync(root, { realpath: false }));
 			await h.session.waitForIdle();
@@ -370,16 +518,31 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 
 			watchesUnavailable = false;
 			await vi.advanceTimersByTimeAsync(5000);
-			await new Promise<void>((resolve) => setImmediate(resolve));
+			await new Promise<void>((resolve) => {
+				setImmediate(resolve);
+			});
 			// Even after a failed ancestor watch, allow one recovery check after the root watch starts.
 			expect(vi.getTimerCount()).toBe(1);
 			await vi.advanceTimersByTimeAsync(5000);
-			await new Promise<void>((resolve) => setImmediate(resolve));
-			expect(vi.getTimerCount()).toBe(0);
+			await new Promise<void>((resolve) => {
+				setImmediate(resolve);
+			});
+			return { jobId: job.id, command, polledWork, timerCount: vi.getTimerCount() };
 		} finally {
 			watch.mockRestore();
 			syncBuiltinESMExports();
 		}
+	}
+
+	it("delivers an external job via recovery timer when fs.watch fails", async () => {
+		const { timerCount } = await runUnwatchedExternalJobCase("recovery timer");
+		expect(timerCount).toBe(0);
+	});
+
+	it("delivers an external job via SDK poll when fs.watch fails", async () => {
+		const { jobId, command, polledWork, timerCount } = await runUnwatchedExternalJobCase("SDK poll");
+		expect(polledWork).toEqual([{ id: jobId, description: command }]);
+		expect(timerCount).toBe(0);
 	});
 
 	it.skipIf(process.platform === "win32")("recovers a killed worker that never wrote final state", async () => {
@@ -411,7 +574,10 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 			const state = join(backgroundCommandControlDirectory(join(root, job.id)), "state.json");
 			const before = readFileSync(state, "utf8");
 			h.setResponses([fauxAssistantMessage("Worker loss consumed")]);
-			process.kill(job.pid!, "SIGKILL");
+			if (job.pid === undefined) {
+				throw new Error("Expected worker pid");
+			}
+			process.kill(job.pid, "SIGKILL");
 			await until(() => readBackgroundCommand(root, job.id).status === "unknown");
 			expect(notices(h)).toHaveLength(0);
 			expect(readFileSync(state, "utf8")).toBe(before);
@@ -434,7 +600,9 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		const unacknowledged = seedRunningJob(h);
 		const recent = seedRunningJob(h);
 		const active = seedRunningJob(h);
-		for (const job of [acknowledged, unacknowledged, recent, active]) utimesSync(job.logFile, old, old);
+		for (const job of [acknowledged, unacknowledged, recent, active]) {
+			utimesSync(job.logFile, old, old);
+		}
 		acknowledged.finish(old.toISOString());
 		unacknowledged.finish(old.toISOString());
 		recent.finish(new Date().toISOString());
@@ -442,7 +610,7 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		h.sessionManager.appendCustomMessageEntry(BACKGROUND_COMMAND_NOTICE, "Previously acknowledged", true, {
 			jobIds: [acknowledged.id, recent.id],
 		});
-		const journal = h.sessionManager.getSessionFile()!;
+		const journal = requireSessionFile(h.sessionManager);
 		const saved = readFileSync(journal, "utf8");
 		// Holding the lease elsewhere leaves the unacknowledged job unacknowledged through pruning.
 		const release = lockfile.lockSync(root, { realpath: false });
@@ -466,11 +634,13 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		const h = await harness();
 		h.setResponses([fauxAssistantMessage("Ready")]);
 		await h.session.prompt("Initialize the saved journal");
-		const journal = h.sessionManager.getSessionFile()!;
+		const journal = requireSessionFile(h.sessionManager);
 		// Blank physical lines are valid padding and do not inflate the in-memory session.
 		const padding = Buffer.alloc(1024 * 1024, " ");
 		padding[padding.length - 1] = 10;
-		for (let i = 0; i < 513; i++) appendFileSync(journal, padding);
+		for (let i = 0; i < 513; i++) {
+			appendFileSync(journal, padding);
+		}
 		expect(statSync(journal).size).toBeGreaterThan(536_870_888);
 		const errors: string[] = [];
 		h.session.extensionRunner.onError((error) => errors.push(error.error));
@@ -527,16 +697,14 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		expect(notices(h)).toHaveLength(1);
 		expect(h.faux.state.callCount).toBe(3);
 	});
-	it.each([
-		{ name: "success", exitCode: 0, output: "successful output\n".repeat(200) },
-		{ name: "failure lines", exitCode: 7, output: "diagnostic line\n".repeat(200) },
-		{ name: "failure bytes", exitCode: 7, output: `${"😀".repeat(5000)}\n` },
-	])("keeps automatic $name compact and raw logs intact", async ({ exitCode, output }) => {
+	async function runCompactOutputCase(exitCode: number, output: string) {
 		const h = await harness();
 		const release = join(h.tempDir, "release");
 		const source = join(h.tempDir, "output");
 		writeFileSync(source, output);
 		const command = `while [ ! -f ${quote(release)} ]; do sleep 0.02; done; cat ${quote(source)}; exit ${exitCode}`;
+		let excerpt: string | undefined;
+		let logContent = "";
 		h.setResponses([
 			fauxAssistantMessage(fauxToolCall("background_command", { action: "start", command }), {
 				stopReason: "toolUse",
@@ -550,7 +718,10 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 			(context) => {
 				const text = getMessageText(context.messages.at(-1));
 				expect(text).toMatch(/^Background commands finished:\n/);
-				const [summary, excerpt] = text.slice("Background commands finished:\n".length).split("\nOutput tail:\n");
+				const [summary, outputTail] = text
+					.slice("Background commands finished:\n".length)
+					.split("\nOutput tail:\n");
+				excerpt = outputTail;
 				const job = jobFrom(h);
 				expect(JSON.parse(summary)).toEqual({
 					id: job.id,
@@ -559,20 +730,34 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 					commandPreview: command.slice(0, 160),
 					logFile: job.logFile,
 				});
-				if (exitCode === 0) expect(excerpt).toBeUndefined();
-				else {
-					expect(excerpt.length).toBeGreaterThan(0);
-					expect(Buffer.byteLength(excerpt)).toBeLessThanOrEqual(2048);
-					expect(excerpt.trimEnd().split("\n").length).toBeLessThanOrEqual(20);
-					expect(excerpt).not.toContain("\uFFFD");
-					expect(output.trimEnd().endsWith(excerpt.trimEnd())).toBe(true);
-				}
-				expect(readFileSync(job.logFile, "utf8")).toBe(output);
+				logContent = readFileSync(job.logFile, "utf8");
 				return fauxAssistantMessage("Consumed");
 			},
 		]);
 		await h.session.prompt("Start");
 		expect(notices(h)).toHaveLength(1);
+		expect(logContent).toBe(output);
+		return excerpt;
+	}
+
+	it("keeps automatic success compact and raw logs intact", async () => {
+		const excerpt = await runCompactOutputCase(0, "successful output\n".repeat(200));
+		expect(excerpt).toBeUndefined();
+	});
+
+	it.each([
+		{ name: "failure lines", output: "diagnostic line\n".repeat(200) },
+		{ name: "failure bytes", output: `${"😀".repeat(5000)}\n` },
+	])("keeps automatic $name compact and raw logs intact", async ({ output }) => {
+		const excerpt = await runCompactOutputCase(7, output);
+		if (excerpt === undefined) {
+			throw new Error("Expected failure output tail");
+		}
+		expect(excerpt.length).toBeGreaterThan(0);
+		expect(Buffer.byteLength(excerpt)).toBeLessThanOrEqual(2048);
+		expect(excerpt.trimEnd().split("\n").length).toBeLessThanOrEqual(20);
+		expect(excerpt).not.toContain("\uFFFD");
+		expect(output.trimEnd().endsWith(excerpt.trimEnd())).toBe(true);
 	});
 	it("wakes an idle session and resumes finished work without replay or duplicate delivery", async () => {
 		const h = await harness();
@@ -597,17 +782,17 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		]);
 		await h.session.prompt("Another");
 		const job = jobFrom(h);
-		h.session.dispose();
+		await h.session.dispose();
 		writeFileSync(second.release, "go");
 		const root = backgroundCommandDirectory(h.sessionManager);
 		await until(() => backgroundCommandFinished(readBackgroundCommand(root, job.id)));
-		const resumed = await harness(SessionManager.open(h.sessionManager.getSessionFile()!));
+		const resumed = await harness(SessionManager.open(requireSessionFile(h.sessionManager)));
 		resumed.setResponses([fauxAssistantMessage("Recovered completion")]);
 		await until(() => notices(resumed).length === 2 && resumed.session.isIdle);
 		expect(resumed.faux.state.callCount).toBe(1);
 		expect(readBackgroundCommand(root, job.id).pid).toBe(job.pid);
 		expect(listBackgroundCommands(root)).toHaveLength(2);
-		const other = await harness(SessionManager.open(h.sessionManager.getSessionFile()!));
+		const other = await harness(SessionManager.open(requireSessionFile(h.sessionManager)));
 		await delay(1100);
 		expect(other.faux.state.callCount).toBe(0);
 		expect(notices(other)).toHaveLength(2);
@@ -672,16 +857,18 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 	it("retains completions after agent cancellation without waking while idle until a new run", async () => {
 		const h = await harness();
 		const { command, release } = held(h);
+		let abortPromise: Promise<void> | undefined;
 		h.setResponses([
 			fauxAssistantMessage(fauxToolCall("background_command", { action: "start", command }), {
 				stopReason: "toolUse",
 			}),
 			async () => {
-				void h.session.abort();
+				abortPromise = h.session.abort();
 				return fauxAssistantMessage("Cancelled");
 			},
 		]);
 		await h.session.prompt("Start");
+		await abortPromise;
 		// A context-only custom message does not start a new run and must not clear abort suppression.
 		await h.session.sendCustomMessage(
 			{ customType: "other-extension", content: "Passive annotation", display: false },
@@ -711,10 +898,14 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 					: fauxAssistantMessage("", { stopReason: "error", errorMessage: "HTTP 503 service unavailable" }),
 				fauxAssistantMessage("Unexpected wake"),
 			]);
+			let abortPromise: Promise<void> | undefined;
 			const unsubscribe = h.session.subscribe((event) => {
-				if (event.type === boundary) void h.session.abort();
+				if (event.type === boundary) {
+					abortPromise = h.session.abort();
+				}
 			});
 			await h.session.prompt("Start");
+			await abortPromise;
 			unsubscribe();
 			expect(h.eventsOfType("agent_settled")).toMatchObject([{ aborted: true }]);
 			first.finish();
@@ -722,7 +913,7 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 			expect(h.faux.state.callCount).toBe(1);
 
 			await h.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
-			const resumed = await harness(SessionManager.open(h.sessionManager.getSessionFile()!));
+			const resumed = await harness(SessionManager.open(requireSessionFile(h.sessionManager)));
 			resumed.setResponses([fauxAssistantMessage("Continued"), fauxAssistantMessage("Woke after new prompt")]);
 			second.finish();
 			await until(() => notices(resumed).length === 2 && resumed.session.isIdle);
@@ -739,16 +930,18 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		async (delivery) => {
 			const h = await harness();
 			const first = held(h, "-first");
+			let abortPromise: Promise<void> | undefined;
 			h.setResponses([
 				fauxAssistantMessage(fauxToolCall("background_command", { action: "start", command: first.command }), {
 					stopReason: "toolUse",
 				}),
 				async () => {
-					void h.session.abort();
+					abortPromise = h.session.abort();
 					return fauxAssistantMessage("Cancelled");
 				},
 			]);
 			await h.session.prompt("Start job A");
+			await abortPromise;
 			const jobA = jobFrom(h);
 
 			h.setResponses([fauxAssistantMessage("Resumed after subagent completion")]);
@@ -758,8 +951,8 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 			);
 			let active = h;
 			if (delivery === "after reload") {
-				h.session.dispose();
-				active = await harness(SessionManager.open(h.sessionManager.getSessionFile()!));
+				await h.session.dispose();
+				active = await harness(SessionManager.open(requireSessionFile(h.sessionManager)));
 			}
 			const callsBeforeCompletion = active.faux.state.callCount;
 			active.setResponses([fauxAssistantMessage("Job A completion consumed")]);
@@ -771,122 +964,147 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 			expect(active.session.getLastAssistantText()).toBe("Job A completion consumed");
 		},
 	);
-	it.each(["turn_end", "agent_before_settle"] as const)(
-		"retains completions without waking when cancellation arrives during %s journal recovery",
-		async (boundary) => {
-			const h = await harness();
-			const ctx = h.session.extensionRunner.createContext();
-			expect(ctx.signal).toBeUndefined();
-			h.setResponses([fauxAssistantMessage("Ready")]);
-			await h.session.prompt("Initialize the saved journal");
-			const root = backgroundCommandDirectory(h.sessionManager);
-			const job = seedRunningJob(h);
-			let releaseLease: (() => void) | undefined = lockfile.lockSync(root, { realpath: false });
-			// The first running job updates the footer once.
-			let passes = 0;
-			h.session.extensionRunner.setUIContext(
-				createTestUiContext({
-					setStatus(key) {
-						if (key === "background-command") passes++;
-					},
-				}),
-				"rpc",
-			);
-			let aborted: Promise<void> | undefined;
-			let signalAtAbort: AbortSignal | undefined;
-			let lowLevelSignalAtAbort: AbortSignal | undefined;
-			let boundaryAtAbort: unknown;
-			const cancelDuringRecovery = () => {
-				setImmediate(() => {
-					// The boundary holds the lease and has not finished its pass: it is reading the journal. That
-					// read needs file I/O, which cannot complete before this callback at any journal size.
-					boundaryAtAbort = {
-						leaseHeld: lockfile.checkSync(root, { realpath: false }),
-						active: h.session.isStreaming,
-						lowLevelActive: h.session.agent.signal !== undefined,
-						agentEnds: h.eventsOfType("agent_end").length,
-						turnEnds: h.eventsOfType("turn_end").length,
-						settled: h.eventsOfType("agent_settled").length,
-					};
-					signalAtAbort = ctx.signal;
-					lowLevelSignalAtAbort = h.session.agent.signal;
-					aborted = h.session.abort();
-				});
-			};
-			const initialAgentEnds = h.eventsOfType("agent_end").length;
-			const initialTurnEnds = h.eventsOfType("turn_end").length;
-			const initialSettled = h.eventsOfType("agent_settled").length;
-			const unsubscribe = h.session.subscribe((event) => {
-				if (boundary !== "agent_before_settle" || event.type !== "agent_end" || !releaseLease) return;
-				// A prior delivery owner exits only after turn_end; this session takes over before settlement.
-				releaseLease();
-				releaseLease = undefined;
-				cancelDuringRecovery();
-			});
-			h.setResponses([
-				() => {
-					if (boundary === "turn_end") {
-						releaseLease!();
-						releaseLease = undefined;
-						cancelDuringRecovery();
+	async function runRecoveryCancelCase(boundary: "turn_end" | "agent_before_settle") {
+		const h = await harness();
+		const ctx = h.session.extensionRunner.createContext();
+		expect(ctx.signal).toBeUndefined();
+		h.setResponses([fauxAssistantMessage("Ready")]);
+		await h.session.prompt("Initialize the saved journal");
+		const root = backgroundCommandDirectory(h.sessionManager);
+		const job = seedRunningJob(h);
+		const leaseState: { release?: () => void } = { release: lockfile.lockSync(root, { realpath: false }) };
+		// The first running job updates the footer once.
+		let passes = 0;
+		h.session.extensionRunner.setUIContext(
+			createTestUiContext({
+				setStatus(key) {
+					if (key === "background-command") {
+						passes++;
 					}
-					return fauxAssistantMessage("Final response");
 				},
-				fauxAssistantMessage("Unexpected wake"),
-			]);
-			try {
-				await h.session.prompt("Finish foreground work");
-			} finally {
-				releaseLease?.();
-				unsubscribe();
-			}
-			expect(aborted).toBeDefined();
-			await aborted;
-			expect(boundaryAtAbort).toEqual({
-				leaseHeld: true,
-				active: true,
-				lowLevelActive: boundary === "turn_end",
-				agentEnds: initialAgentEnds + (boundary === "agent_before_settle" ? 1 : 0),
-				turnEnds: initialTurnEnds + (boundary === "agent_before_settle" ? 1 : 0),
-				settled: initialSettled,
+			}),
+			"rpc",
+		);
+		let aborted: Promise<void> | undefined;
+		let signalAtAbort: AbortSignal | undefined;
+		let lowLevelSignalAtAbort: AbortSignal | undefined;
+		let boundaryAtAbort: unknown;
+		const cancelDuringRecovery = () => {
+			setImmediate(() => {
+				// The boundary holds the lease and has not finished its pass: it is reading the journal. That
+				// read needs file I/O, which cannot complete before this callback at any journal size.
+				boundaryAtAbort = {
+					leaseHeld: lockfile.checkSync(root, { realpath: false }),
+					active: h.session.isStreaming,
+					lowLevelActive: h.session.agent.signal !== undefined,
+					agentEnds: h.eventsOfType("agent_end").length,
+					turnEnds: h.eventsOfType("turn_end").length,
+					settled: h.eventsOfType("agent_settled").length,
+				};
+				signalAtAbort = ctx.signal;
+				lowLevelSignalAtAbort = h.session.agent.signal;
+				aborted = h.session.abort();
 			});
-			expect(h.sessionManager.getEntries()).toEqual(
-				expect.arrayContaining([
-					expect.objectContaining({
-						type: "message",
-						message: expect.objectContaining({
-							role: "assistant",
-							stopReason: "stop",
-							content: expect.arrayContaining([{ type: "text", text: "Final response" }]),
-						}),
-					}),
-					expect.objectContaining({ type: "custom", customType: "background-command-run-state", data: true }),
-				]),
+		};
+		const initialAgentEnds = h.eventsOfType("agent_end").length;
+		const initialTurnEnds = h.eventsOfType("turn_end").length;
+		const initialSettled = h.eventsOfType("agent_settled").length;
+		const unsubscribe = h.session.subscribe((event) => {
+			if (boundary !== "agent_before_settle" || event.type !== "agent_end" || leaseState.release === undefined) {
+				return;
+			}
+			// A prior delivery owner exits only after turn_end; this session takes over before settlement.
+			leaseState.release();
+			leaseState.release = undefined;
+			cancelDuringRecovery();
+		});
+		h.setResponses([
+			() => {
+				if (boundary === "turn_end") {
+					if (leaseState.release !== undefined) {
+						leaseState.release();
+						leaseState.release = undefined;
+					}
+					cancelDuringRecovery();
+				}
+				return fauxAssistantMessage("Final response");
+			},
+			fauxAssistantMessage("Unexpected wake"),
+		]);
+		try {
+			await h.session.prompt("Finish foreground work");
+		} finally {
+			leaseState.release?.();
+			unsubscribe();
+		}
+		expect(aborted).toBeDefined();
+		await aborted;
+		expect(boundaryAtAbort).toEqual({
+			leaseHeld: true,
+			active: true,
+			lowLevelActive: boundary === "turn_end",
+			agentEnds: initialAgentEnds + (boundary === "agent_before_settle" ? 1 : 0),
+			turnEnds: initialTurnEnds + (boundary === "agent_before_settle" ? 1 : 0),
+			settled: initialSettled,
+		});
+		const finalAssistant = h.sessionManager
+			.getEntries()
+			.find(
+				(entry) =>
+					entry.type === "message" &&
+					entry.message.role === "assistant" &&
+					entry.message.stopReason === "stop" &&
+					entry.message.content.some((part) => part.type === "text" && part.text === "Final response"),
 			);
-			expect(signalAtAbort?.aborted).toBe(true);
-			if (boundary === "turn_end") expect(signalAtAbort).toBe(lowLevelSignalAtAbort);
-			expect(passes).toBe(1);
-			expect(ctx.signal).toBeUndefined();
-			expect(
-				SessionManager.open(h.sessionManager.getSessionFile()!)
-					.getEntries()
-					.filter((entry) => entry.type === "custom" && entry.customType === "background-command-run-state"),
-			).toContainEqual(expect.objectContaining({ data: true }));
-			job.finish();
-			await until(() => notices(h).length === 1 && h.session.isIdle);
-			expect(h.faux.state.callCount).toBe(2);
-			h.setResponses([fauxAssistantMessage("Continued")]);
-			await h.session.prompt("Continue");
-			expect(h.sessionManager.getEntries()).toContainEqual(
-				expect.objectContaining({ type: "custom", customType: "background-command-run-state", data: false }),
-			);
-			h.setResponses([fauxAssistantMessage("Normal completion wake")]);
-			seedRunningJob(h).finish();
-			await until(() => notices(h).length === 2 && h.session.isIdle);
-			expect(h.faux.state.callCount).toBe(4);
-			expect(ctx.signal).toBeUndefined();
-		},
-	);
+		expect(finalAssistant).toBeDefined();
+		expect(
+			h.sessionManager
+				.getEntries()
+				.some(
+					(entry) =>
+						entry.type === "custom" && entry.customType === "background-command-run-state" && entry.data === true,
+				),
+		).toBe(true);
+		expect(signalAtAbort?.aborted).toBe(true);
+		expect(passes).toBe(1);
+		expect(ctx.signal).toBeUndefined();
+		expect(
+			SessionManager.open(requireSessionFile(h.sessionManager))
+				.getEntries()
+				.filter((entry) => entry.type === "custom" && entry.customType === "background-command-run-state"),
+		).toMatchObject([{ data: true }]);
+		job.finish();
+		await until(() => notices(h).length === 1 && h.session.isIdle);
+		expect(h.faux.state.callCount).toBe(2);
+		h.setResponses([fauxAssistantMessage("Continued")]);
+		await h.session.prompt("Continue");
+		expect(
+			h.sessionManager
+				.getEntries()
+				.some(
+					(entry) =>
+						entry.type === "custom" &&
+						entry.customType === "background-command-run-state" &&
+						entry.data === false,
+				),
+		).toBe(true);
+		h.setResponses([fauxAssistantMessage("Normal completion wake")]);
+		seedRunningJob(h).finish();
+		await until(() => notices(h).length === 2 && h.session.isIdle);
+		expect(h.faux.state.callCount).toBe(4);
+		expect(ctx.signal).toBeUndefined();
+		return { signalAtAbort, lowLevelSignalAtAbort };
+	}
+
+	it("retains completions without waking when cancellation arrives during turn_end journal recovery", async () => {
+		const { signalAtAbort, lowLevelSignalAtAbort } = await runRecoveryCancelCase("turn_end");
+		expect(signalAtAbort).toBe(lowLevelSignalAtAbort);
+	});
+
+	it("retains completions without waking when cancellation arrives during agent_before_settle journal recovery", async () => {
+		const { signalAtAbort } = await runRecoveryCancelCase("agent_before_settle");
+		expect(signalAtAbort?.aborted).toBe(true);
+	});
 	it.skipIf(process.platform === "win32")(
 		"uses effective shell settings, relative cwd, and session metadata",
 		async () => {
@@ -941,9 +1159,9 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 				current = directoryA;
 			});
 			pi.events.on("pi-change-working-dir:resolve-execution-cwd", (value) => {
-				const request = value as { sessionManager: ExtensionContext["sessionManager"]; result?: unknown };
-				if (request.sessionManager !== manager) return;
-				request.result = { cwd: current };
+				if (!handleResolveCwdEvent(value, manager, () => ({ cwd: current }))) {
+					return;
+				}
 				if (!switched) {
 					switched = true;
 					queueMicrotask(() => {
@@ -998,8 +1216,7 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 				manager = ctx.sessionManager;
 			});
 			pi.events.on("pi-change-working-dir:resolve-execution-cwd", (value) => {
-				const request = value as { sessionManager: ExtensionContext["sessionManager"]; result?: unknown };
-				if (request.sessionManager === manager) request.result = result;
+				handleResolveCwdEvent(value, manager, () => result);
 			});
 		};
 		const h = await harness(undefined, [owner]);
@@ -1015,75 +1232,90 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		expect(listBackgroundCommands(backgroundCommandDirectory(h.sessionManager))).toEqual([]);
 	});
 	// fitchmultz/pi#675: file-only loads must retain the same provenance as package-directory loads.
-	it.each([
-		{ route: "tool", packageName: "pi-change-working-dir", source: "directory", identifiable: true },
-		{ route: "command", packageName: "pi-change-working-dir", source: "directory", identifiable: true },
-		{ route: "tool", packageName: "@fitchmultz/pi-change-working-dir", source: "directory", identifiable: true },
-		{ route: "command", packageName: "@fitchmultz/pi-change-working-dir", source: "directory", identifiable: true },
-		{ route: "tool", packageName: "unrelated-extension", source: "directory", identifiable: false },
-		{ route: "command", packageName: "unrelated-extension", source: "directory", identifiable: false },
-		{ route: "tool", packageName: "pi-change-working-dir", source: "CLI file", identifiable: true },
-		{ route: "command", packageName: "pi-change-working-dir", source: "CLI file", identifiable: true },
-		{ route: "tool", packageName: "pi-change-working-dir", source: "direct load", identifiable: true },
-	])(
-		"checks silent directory-owner provenance via $route ($packageName, $source)",
-		async ({ route, packageName, source, identifiable }) => {
-			const root = realpathSync(mkdtempSync(join(tmpdir(), "pi-cwd-owner-")));
-			roots.push(root);
-			writeFileSync(
-				join(root, "package.json"),
-				JSON.stringify({ name: packageName, pi: { extensions: ["./index.mjs"] } }),
+	async function runProvenanceCase(
+		route: "tool" | "command",
+		packageName: string,
+		source: "directory" | "CLI file" | "direct load",
+		identifiable: boolean,
+	) {
+		const root = realpathSync(mkdtempSync(join(tmpdir(), "pi-cwd-owner-")));
+		roots.push(root);
+		writeFileSync(
+			join(root, "package.json"),
+			JSON.stringify({ name: packageName, pi: { extensions: ["./index.mjs"] } }),
+		);
+		const registration =
+			route === "tool"
+				? `pi.registerTool({
+					name: "change_dir",
+					label: "Change directory",
+					description: "Legacy directory owner",
+					parameters: { type: "object" },
+					defaultActive: false,
+					execute: async () => ({ content: [], details: undefined }),
+				});`
+				: `pi.registerCommand("cwd", { description: "Legacy directory owner", handler: async () => {} });`;
+		const entry = join(root, "index.mjs");
+		writeFileSync(entry, `export default (pi) => { ${registration} };`);
+		let resourceLoader: ResourceLoader;
+		if (source === "direct load") {
+			const eventBus = createEventBus();
+			const extensionsResult = await loadExtensions(["./index.mjs"], root, eventBus);
+			extensionsResult.extensions.push(
+				await loadExtensionFromFactory(backgroundCommand, root, eventBus, extensionsResult.runtime),
 			);
-			const registration =
-				route === "tool"
-					? `pi.registerTool({
-						name: "change_dir",
-						label: "Change directory",
-						description: "Legacy directory owner",
-						parameters: { type: "object" },
-						defaultActive: false,
-						execute: async () => ({ content: [], details: undefined }),
-					});`
-					: `pi.registerCommand("cwd", { description: "Legacy directory owner", handler: async () => {} });`;
-			const entry = join(root, "index.mjs");
-			writeFileSync(entry, `export default (pi) => { ${registration} };`);
-			let resourceLoader: ResourceLoader;
-			if (source === "direct load") {
-				const eventBus = createEventBus();
-				const extensionsResult = await loadExtensions(["./index.mjs"], root, eventBus);
-				extensionsResult.extensions.push(
-					await loadExtensionFromFactory(backgroundCommand, root, eventBus, extensionsResult.runtime),
-				);
-				resourceLoader = createTestResourceLoader({ extensionsResult, eventBus });
-			} else {
-				const loader = new DefaultResourceLoader({
-					cwd: root,
-					agentDir: root,
-					settingsManager: SettingsManager.inMemory(source === "directory" ? { packages: [root] } : {}),
-					additionalExtensionPaths: source === "CLI file" ? [entry] : [],
-					extensionFactories: [backgroundCommand],
-				});
-				await loader.reload();
-				resourceLoader = loader;
-			}
-			expect(resourceLoader.getExtensions().errors).toEqual([]);
-			const h = await harness(undefined, [], { resourceLoader });
-			const { command } = held(h);
-			h.setResponses([
-				fauxAssistantMessage(fauxToolCall("background_command", { action: "start", command }), {
-					stopReason: "toolUse",
-				}),
-				fauxAssistantMessage("Done"),
-			]);
-			await h.session.prompt("Start");
-			const result = getToolResult(h, "background_command");
-			expect(result.isError).toBe(identifiable);
-			if (identifiable) {
-				expect(getMessageText(result)).toContain("Update pi-change-working-dir and restart Pi");
-				expect(listBackgroundCommands(backgroundCommandDirectory(h.sessionManager))).toEqual([]);
-			} else {
-				expect(jobFrom(h).cwd).toBe(h.tempDir);
-			}
+			resourceLoader = createTestResourceLoader({ extensionsResult, eventBus });
+		} else {
+			const loader = new DefaultResourceLoader({
+				cwd: root,
+				agentDir: root,
+				settingsManager: SettingsManager.inMemory(source === "directory" ? { packages: [root] } : {}),
+				additionalExtensionPaths: source === "CLI file" ? [entry] : [],
+				extensionFactories: [backgroundCommand],
+			});
+			await loader.reload();
+			resourceLoader = loader;
+		}
+		expect(resourceLoader.getExtensions().errors).toEqual([]);
+		const h = await harness(undefined, [], { resourceLoader });
+		const { command } = held(h);
+		h.setResponses([
+			fauxAssistantMessage(fauxToolCall("background_command", { action: "start", command }), {
+				stopReason: "toolUse",
+			}),
+			fauxAssistantMessage("Done"),
+		]);
+		await h.session.prompt("Start");
+		const result = getToolResult(h, "background_command");
+		expect(result.isError).toBe(identifiable);
+		return { h, result };
+	}
+
+	it.each([
+		{ route: "tool", packageName: "pi-change-working-dir", source: "directory" },
+		{ route: "command", packageName: "pi-change-working-dir", source: "directory" },
+		{ route: "tool", packageName: "@fitchmultz/pi-change-working-dir", source: "directory" },
+		{ route: "command", packageName: "@fitchmultz/pi-change-working-dir", source: "directory" },
+		{ route: "tool", packageName: "pi-change-working-dir", source: "CLI file" },
+		{ route: "command", packageName: "pi-change-working-dir", source: "CLI file" },
+		{ route: "tool", packageName: "pi-change-working-dir", source: "direct load" },
+	] as const)(
+		"rejects silent directory-owner provenance via $route ($packageName, $source)",
+		async ({ route, packageName, source }) => {
+			const { h, result } = await runProvenanceCase(route, packageName, source, true);
+			expect(getMessageText(result)).toContain("Update pi-change-working-dir and restart Pi");
+			expect(listBackgroundCommands(backgroundCommandDirectory(h.sessionManager))).toEqual([]);
+		},
+	);
+
+	it.each([
+		{ route: "tool", packageName: "unrelated-extension", source: "directory" },
+		{ route: "command", packageName: "unrelated-extension", source: "directory" },
+	] as const)(
+		"allows unrelated extension provenance via $route ($packageName, $source)",
+		async ({ route, packageName, source }) => {
+			const { h } = await runProvenanceCase(route, packageName, source, false);
+			expect(jobFrom(h).cwd).toBe(h.tempDir);
 		},
 	);
 	it.each([
@@ -1095,7 +1327,9 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		async ({ action, hasJobDirectory }) => {
 			const h = await harness();
 			const id = randomUUID();
-			if (hasJobDirectory) mkdirSync(join(backgroundCommandDirectory(h.sessionManager), id), { recursive: true });
+			if (hasJobDirectory) {
+				mkdirSync(join(backgroundCommandDirectory(h.sessionManager), id), { recursive: true });
+			}
 			h.setResponses([
 				fauxAssistantMessage(fauxToolCall("background_command", { action, id }), { stopReason: "toolUse" }),
 				fauxAssistantMessage("Noted"),
@@ -1133,6 +1367,8 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 								status: "succeeded",
 								exitCode: 0,
 							},
+							command: `job ${i}`,
+							launcherPid: process.pid,
 						}),
 					);
 				}
@@ -1146,19 +1382,19 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 				});
 			},
 			() => {
-				snapshots.push(JSON.parse(getMessageText(getToolResult(h, "background_command"))));
+				snapshots.push(parseJobListSnapshot(getMessageText(getToolResult(h, "background_command"))));
 				return fauxAssistantMessage(fauxToolCall("background_command", { action: "status", offset: 20 }), {
 					stopReason: "toolUse",
 				});
 			},
 			() => {
-				snapshots.push(JSON.parse(getMessageText(getToolResult(h, "background_command"))));
+				snapshots.push(parseJobListSnapshot(getMessageText(getToolResult(h, "background_command"))));
 				return fauxAssistantMessage(fauxToolCall("background_command", { action: "status", activeOnly: true }), {
 					stopReason: "toolUse",
 				});
 			},
 			() => {
-				snapshots.push(JSON.parse(getMessageText(getToolResult(h, "background_command"))));
+				snapshots.push(parseJobListSnapshot(getMessageText(getToolResult(h, "background_command"))));
 				return fauxAssistantMessage("Listed");
 			},
 		]);
@@ -1173,108 +1409,116 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		expect(snapshots[2]).toMatchObject({ total: 1, nextOffset: null });
 		expect(snapshots[2].jobs.map((job) => job.commandPreview)).toEqual(["sleep 600"]);
 	});
-	it.each(["succeeded", "unknown"] as const)(
-		"skips only acknowledged final monitor records; initial status=%s",
-		async (status) => {
-			const h = await harness();
-			const root = backgroundCommandDirectory(h.sessionManager);
-			const id = "00000000-0000-4000-8000-000000000001";
-			const directory = join(root, id);
-			mkdirSync(directory, { recursive: true });
-			const record = join(directory, "job.json");
-			const state = join(directory, "state.json");
-			writeFileSync(
-				record,
-				JSON.stringify({
-					job: {
-						id,
-						command: "observed job",
-						cwd: h.tempDir,
-						createdAt: new Date(0).toISOString(),
-						logFile: join(directory, "output.log"),
-						status: "running",
-						pid: process.pid,
-					},
-				}),
-			);
-			writeFileSync(state, JSON.stringify({ status }));
-			writeFileSync(join(directory, "output.log"), "");
+	async function runAcknowledgedMonitorCase(status: "succeeded" | "unknown") {
+		const h = await harness();
+		const root = backgroundCommandDirectory(h.sessionManager);
+		const id = "00000000-0000-4000-8000-000000000001";
+		const directory = join(root, id);
+		mkdirSync(directory, { recursive: true });
+		const record = join(directory, "job.json");
+		const state = join(directory, "state.json");
+		writeFileSync(
+			record,
+			JSON.stringify({
+				job: {
+					id,
+					command: "observed job",
+					cwd: h.tempDir,
+					createdAt: new Date(0).toISOString(),
+					logFile: join(directory, "output.log"),
+					status: "running",
+					pid: process.pid,
+				},
+				command: "observed job",
+				launcherPid: process.pid,
+			}),
+		);
+		writeFileSync(state, JSON.stringify({ status }));
+		writeFileSync(join(directory, "output.log"), "");
+		h.setResponses([
+			fauxAssistantMessage(fauxToolCall("background_command", { action: "status", id }), {
+				stopReason: "toolUse",
+			}),
+			fauxAssistantMessage("Acknowledged"),
+		]);
+		await h.session.prompt("Inspect the job");
+		expect(jobFrom(h).status).toBe(status);
+		expect(notices(h)).toHaveLength(0);
+
+		let runningStatus: string | undefined;
+		h.session.extensionRunner.setUIContext(
+			createTestUiContext({
+				setStatus(key, value) {
+					if (key === "background-command") {
+						runningStatus = value;
+					}
+				},
+			}),
+			"rpc",
+		);
+		// Unknown is provisional, including after acknowledgement; a later live worker must be rediscovered.
+		writeFileSync(state, JSON.stringify({ status: status === "unknown" ? "running" : "failed" }));
+		const reads = vi.spyOn(fs, "readFileSync");
+		syncBuiltinESMExports();
+		try {
+			h.setResponses([fauxAssistantMessage("Foreground finished")]);
+			await h.session.prompt("Finish foreground work");
+			const jobReads = reads.mock.calls.filter(([path]) => path === record || path === state);
+			const observedRunningStatus = runningStatus;
+
+			writeFileSync(state, JSON.stringify({ status: "failed", exitCode: 7 }));
+			const snapshots: unknown[] = [];
+			const capture = () => {
+				const result = getToolResult(h, "background_command");
+				expect(getMessageText(result)).toBe(JSON.stringify(result.details));
+				snapshots.push(result.details);
+			};
 			h.setResponses([
 				fauxAssistantMessage(fauxToolCall("background_command", { action: "status", id }), {
 					stopReason: "toolUse",
 				}),
-				fauxAssistantMessage("Acknowledged"),
-			]);
-			await h.session.prompt("Inspect the job");
-			expect(jobFrom(h).status).toBe(status);
-			expect(notices(h)).toHaveLength(0);
-
-			let runningStatus: string | undefined;
-			h.session.extensionRunner.setUIContext(
-				createTestUiContext({
-					setStatus(key, value) {
-						if (key === "background-command") runningStatus = value;
-					},
-				}),
-				"rpc",
-			);
-			// Unknown is provisional, including after acknowledgement; a later live worker must be rediscovered.
-			writeFileSync(state, JSON.stringify({ status: status === "unknown" ? "running" : "failed" }));
-			const reads = vi.spyOn(fs, "readFileSync");
-			syncBuiltinESMExports();
-			try {
-				h.setResponses([fauxAssistantMessage("Foreground finished")]);
-				await h.session.prompt("Finish foreground work");
-				const jobReads = reads.mock.calls.filter(([path]) => path === record || path === state);
-				if (status === "unknown") {
-					expect(jobReads.length).toBeGreaterThan(0);
-					expect(runningStatus).toBe("BG: 1");
-				} else {
-					expect(jobReads).toEqual([]);
-					expect(runningStatus).toBeUndefined();
-				}
-
-				writeFileSync(state, JSON.stringify({ status: "failed", exitCode: 7 }));
-				const snapshots: unknown[] = [];
-				const capture = () => {
-					const result = getToolResult(h, "background_command");
-					expect(getMessageText(result)).toBe(JSON.stringify(result.details));
-					snapshots.push(result.details);
-				};
-				h.setResponses([
-					fauxAssistantMessage(fauxToolCall("background_command", { action: "status", id }), {
+				() => {
+					capture();
+					return fauxAssistantMessage(fauxToolCall("background_command", { action: "status" }), {
 						stopReason: "toolUse",
-					}),
-					() => {
-						capture();
-						return fauxAssistantMessage(fauxToolCall("background_command", { action: "status" }), {
-							stopReason: "toolUse",
-						});
-					},
-					() => {
-						capture();
-						return fauxAssistantMessage(fauxToolCall("background_command", { action: "cancel", id }), {
-							stopReason: "toolUse",
-						});
-					},
-					() => {
-						capture();
-						return fauxAssistantMessage("Inspected freshly");
-					},
-				]);
-				await h.session.prompt("Inspect and cancel the acknowledged job");
-				expect(snapshots).toMatchObject([
-					{ id, status: "failed", exitCode: 7 },
-					{ total: 1, jobs: [{ id, status: "failed", exitCode: 7 }] },
-					{ id, status: "failed", exitCode: 7 },
-				]);
-				expect(notices(h)).toHaveLength(0);
-			} finally {
-				reads.mockRestore();
-				syncBuiltinESMExports();
-			}
-		},
-	);
+					});
+				},
+				() => {
+					capture();
+					return fauxAssistantMessage(fauxToolCall("background_command", { action: "cancel", id }), {
+						stopReason: "toolUse",
+					});
+				},
+				() => {
+					capture();
+					return fauxAssistantMessage("Inspected freshly");
+				},
+			]);
+			await h.session.prompt("Inspect and cancel the acknowledged job");
+			expect(snapshots).toMatchObject([
+				{ id, status: "failed", exitCode: 7 },
+				{ total: 1, jobs: [{ id, status: "failed", exitCode: 7 }] },
+				{ id, status: "failed", exitCode: 7 },
+			]);
+			expect(notices(h)).toHaveLength(0);
+			return { jobReads, runningStatus: observedRunningStatus };
+		} finally {
+			reads.mockRestore();
+			syncBuiltinESMExports();
+		}
+	}
+
+	it("skips acknowledged succeeded monitor records", async () => {
+		const { jobReads, runningStatus } = await runAcknowledgedMonitorCase("succeeded");
+		expect(jobReads).toEqual([]);
+		expect(runningStatus).toBeUndefined();
+	});
+
+	it("rediscovers acknowledged unknown monitor records", async () => {
+		const { jobReads, runningStatus } = await runAcknowledgedMonitorCase("unknown");
+		expect(jobReads.length).toBeGreaterThan(0);
+		expect(runningStatus).toBe("BG: 1");
+	});
 	it("reports a job from its start until its notice is in the session", async () => {
 		const h = await harness();
 		const root = backgroundCommandDirectory(h.sessionManager);
@@ -1284,7 +1528,9 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		// Sampled when the tool call ends: the job exists, and no boundary has taken the delivery lease yet.
 		let atStart: { work: ReturnType<typeof listWork>; leaseHeld: boolean } | undefined;
 		h.session.subscribe((event) => {
-			if (event.type !== "tool_execution_end" || event.toolName !== "background_command") return;
+			if (event.type !== "tool_execution_end" || event.toolName !== "background_command") {
+				return;
+			}
 			atStart = { work: listWork(h), leaseHeld: lockfile.checkSync(root, { realpath: false }) };
 		});
 		h.setResponses([
@@ -1302,7 +1548,7 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		expect(await atStart?.work).toEqual([item]);
 
 		// Idle with the job running. Asking writes nothing.
-		const journal = h.sessionManager.getSessionFile()!;
+		const journal = requireSessionFile(h.sessionManager);
 		const saved = readFileSync(journal, "utf8");
 		expect(h.session.isIdle).toBe(true);
 		expect(await listWork(h)).toEqual([item]);
@@ -1349,7 +1595,9 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		for (;;) {
 			await h.session.waitForIdle();
 			const work = await h.session.getBackgroundWork();
-			if (h.session.isIdle && !h.session.isSettling && work.length === 0) break;
+			if (h.session.isIdle && !h.session.isSettling && work.length === 0) {
+				break;
+			}
 			waits++;
 			await delay(25);
 		}
@@ -1374,7 +1622,7 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 				// PIF-360: the start call already includes the script. Keep the rest of the job intact.
 				started = getToolResult(h, "background_command").details;
 				const text = getMessageText(context.messages.at(-1));
-				receipt = JSON.parse(text);
+				receipt = parseJsonObject(text);
 				expect(text).toBe(JSON.stringify(receipt));
 				await finish(h, heldJob.release);
 				return fauxAssistantMessage(fauxToolCall("background_command", { action: "status", id: jobFrom(h).id }), {
@@ -1387,7 +1635,9 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 			},
 		]);
 		await h.session.prompt("Start");
-		expect(receipt).toMatchObject({ status: "running", id: expect.any(String), logFile: expect.any(String) });
+		expect(receipt).toMatchObject({ status: "running" });
+		expect(typeof receipt?.id).toBe("string");
+		expect(typeof receipt?.logFile).toBe("string");
 		expect(receipt).not.toHaveProperty("command");
 		expect(started).toEqual({ ...receipt, command });
 		expect(jobFrom(h)).toMatchObject({ status: "failed", command });
@@ -1443,7 +1693,7 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		expect(output).toContain("background result");
 		expect(output).not.toContain(hidden.id);
 		expect(notices(h)).toMatchObject([{ details: { jobIds: [hidden.id] } }]);
-		const restored = new BackgroundCommandReceipts(SessionManager.open(h.sessionManager.getSessionFile()!));
+		const restored = new BackgroundCommandReceipts(SessionManager.open(requireSessionFile(h.sessionManager)));
 		expect(restored.seen.has(shown)).toBe(true);
 	});
 	it.each([
@@ -1488,7 +1738,9 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		const h = await codemodeHarness();
 		const job = seedRunningJob(h);
 		h.session.subscribe((event) => {
-			if (event.type === "tool_execution_end" && event.toolName === "background_command") job.finish();
+			if (event.type === "tool_execution_end" && event.toolName === "background_command") {
+				job.finish();
+			}
 		});
 		const code = `const reply = await tools.background_command({action:"status", id:"${job.id}"});
 			return reply.replace('"running"', '"succeeded"');`;
@@ -1536,14 +1788,22 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 			expect(aborted).toBe(true);
 			expect(getMessageText(getToolResult(h, "codemode"))).toContain('"exitCode":7');
 			await vi.waitFor(() => expect(notices(h)).toHaveLength(1));
-			const restored = SessionManager.open(h.sessionManager.getSessionFile()!);
-			expect(restored.getEntries()).toContainEqual(
-				expect.objectContaining({
-					type: "custom_message",
-					customType: BACKGROUND_COMMAND_NOTICE,
-					details: expect.objectContaining({ jobIds: [jobFrom(h).id] }),
-				}),
-			);
+			const restored = SessionManager.open(requireSessionFile(h.sessionManager));
+			expect(
+				restored
+					.getEntries()
+					.some(
+						(entry) =>
+							entry.type === "custom_message" &&
+							entry.customType === BACKGROUND_COMMAND_NOTICE &&
+							typeof entry.details === "object" &&
+							entry.details !== null &&
+							"jobIds" in entry.details &&
+							Array.isArray(entry.details.jobIds) &&
+							entry.details.jobIds.length === 1 &&
+							entry.details.jobIds[0] === jobFrom(h).id,
+					),
+			).toBe(true);
 		},
 	);
 	it("cancels a job through its reported item, and the notice then records the outcome", async () => {
@@ -1561,7 +1821,7 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		const work = await h.session.getBackgroundWork();
 		expect(work.map(({ id }) => id)).toEqual([job.id]);
 		expect(work[0]?.survivesRestart).toBe(true);
-		await work[0]!.cancel();
+		await work[0].cancel();
 		const root = backgroundCommandDirectory(h.sessionManager);
 		await until(() => backgroundCommandFinished(readBackgroundCommand(root, job.id)));
 		expect(readBackgroundCommand(root, job.id).status).toBe("cancelled");
@@ -1580,7 +1840,7 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		mkdirSync(dirname(root), { recursive: true });
 		const releaseLease = lockfile.lockSync(root, { realpath: false });
 		const job = seedRunningJob(h);
-		const item = { id: listBackgroundCommands(root)[0]!.id, description: "seeded job" };
+		const item = { id: listBackgroundCommands(root)[0].id, description: "seeded job" };
 		try {
 			expect(await listWork(h)).toEqual([]);
 		} finally {
@@ -1610,11 +1870,14 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 				fauxAssistantMessage("Launched"),
 			]);
 			await h.session.prompt("Start");
-			const definition = h.session.getToolDefinition("background_command")!;
+			const definition = h.session.getToolDefinition("background_command");
+			if (!definition) {
+				throw new Error("Expected background_command tool definition");
+			}
 			return {
 				description: definition.description,
 				guidelines: definition.promptGuidelines ?? [],
-				result: JSON.parse(getMessageText(getToolResult(h, "background_command"))) as Record<string, unknown>,
+				result: parseJsonObject(getMessageText(getToolResult(h, "background_command"))),
 			};
 		};
 		const plain = await printHarness(false);
@@ -1717,13 +1980,15 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 	it("clears wake suppression when user input follows up into an active custom-message run", async () => {
 		const h = await harness();
 		const job = seedRunningJob(h);
+		let abortPromise: Promise<void> | undefined;
 		h.setResponses([
 			async () => {
-				void h.session.abort();
+				abortPromise = h.session.abort();
 				return fauxAssistantMessage("Cancelled");
 			},
 		]);
 		await h.session.prompt("Abort first");
+		await abortPromise;
 
 		h.setResponses([
 			async () => {
@@ -1748,13 +2013,17 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		let fired = false;
 		const firstExtension: ExtensionFactory = (pi) => {
 			pi.on("agent_settled", () => {
-				if (fired) return;
+				if (fired) {
+					return;
+				}
 				pi.sendMessage({ customType: "first-deferred", content: "fail", display: false }, { triggerTurn: true });
 			});
 		};
 		const secondExtension: ExtensionFactory = (pi) => {
 			pi.on("agent_settled", () => {
-				if (fired) return;
+				if (fired) {
+					return;
+				}
 				fired = true;
 				pi.sendMessage(
 					{ customType: "second-deferred", content: "succeed", display: false },
@@ -1772,7 +2041,9 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 			if (message.customType === "first-deferred") {
 				firstCalls++;
 				// First call queues into _deferredSettledActions; second call is the deferred replay inside _emitAgentSettled.
-				if (firstCalls === 2) throw new Error("first deferred failed");
+				if (firstCalls === 2) {
+					throw new Error("first deferred failed");
+				}
 			}
 			return originalSend(message, options);
 		});
@@ -1801,14 +2072,18 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		const sendSpy = vi.spyOn(h.session, "sendCustomMessage").mockImplementation(async (message, options) => {
 			if (message.customType === BACKGROUND_COMMAND_NOTICE) {
 				attempts++;
-				if (attempts === 1) throw new Error("transient send failure");
+				if (attempts === 1) {
+					throw new Error("transient send failure");
+				}
 			}
 			return originalSend(message, options);
 		});
 		try {
 			job.finish();
 			await until(() => attempts >= 1);
-			if (notices(h).length === 0) await vi.advanceTimersByTimeAsync(5000);
+			if (notices(h).length === 0) {
+				await vi.advanceTimersByTimeAsync(5000);
+			}
 			await until(() => notices(h).length === 1 && h.session.isIdle);
 			expect(attempts).toBe(2);
 			expect(h.faux.state.callCount).toBe(1);
@@ -1822,7 +2097,10 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		h.setResponses([fauxAssistantMessage("Initialized journal")]);
 		await h.session.prompt("Init");
 
-		const originalRecover = BackgroundCommandReceipts.prototype.recover;
+		const originalRecover: unknown = Reflect.get(BackgroundCommandReceipts.prototype, "recover");
+		if (typeof originalRecover !== "function") {
+			throw new Error("Expected BackgroundCommandReceipts.prototype.recover");
+		}
 		let recoverCalls = 0;
 		let releaseRecover!: () => void;
 		let resolveStarted!: () => void;
@@ -1842,7 +2120,8 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 				resolveStarted();
 				await recoverGate;
 			}
-			return originalRecover.call(this, path, signal);
+			const result: unknown = Reflect.apply(originalRecover, this, [path, signal]);
+			await result;
 		});
 		const sendSpy = vi.spyOn(h.session, "sendCustomMessage");
 		try {
@@ -1878,18 +2157,28 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		const job = seedRunningJob(h);
 		h.setResponses([fauxAssistantMessage("Delivered after ENOENT retry")]);
 
-		const originalLockSync = lockfile.lockSync.bind(lockfile);
+		const lockTarget: typeof lockfile = lockfile;
+		const originalLockSync: unknown = Reflect.get(lockTarget, "lockSync");
+		if (typeof originalLockSync !== "function") {
+			throw new Error("Expected lockfile.lockSync");
+		}
 		let lockAttempts = 0;
-		const lockSpy = vi.spyOn(lockfile, "lockSync").mockImplementation((file, options) => {
+		const lockSpy = vi.spyOn(lockTarget, "lockSync").mockImplementation((file, options) => {
 			if (file === root) {
 				lockAttempts++;
 				if (lockAttempts === 1) {
-					const err = new Error("ENOENT: stale lock disappeared") as NodeJS.ErrnoException;
+					const err: NodeJS.ErrnoException = new Error("ENOENT: stale lock disappeared");
 					err.code = "ENOENT";
 					throw err;
 				}
 			}
-			return originalLockSync(file, options);
+			const release: unknown = Reflect.apply(originalLockSync, lockTarget, [file, options]);
+			if (typeof release !== "function") {
+				throw new Error("Expected lock release function");
+			}
+			return () => {
+				Reflect.apply(release, undefined, []);
+			};
 		});
 		try {
 			job.finish();
@@ -1918,7 +2207,9 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		let blockFirstSettled = true;
 		const slowSettledExtension: ExtensionFactory = (pi) => {
 			pi.on("agent_settled", async () => {
-				if (!blockFirstSettled) return;
+				if (!blockFirstSettled) {
+					return;
+				}
 				blockFirstSettled = false;
 				resolveSettledEntered();
 				await settledGate;
@@ -1956,9 +2247,30 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 			sendSpy.mockRestore();
 		}
 	});
+	function expectClockWakeEarlyResult(h: Harness) {
+		const clockEnd = h.eventsOfType("tool_execution_end").find((event) => event.toolName === "clock");
+		expect(clockEnd?.isError).toBe(false);
+		const clockResult: unknown = clockEnd?.result;
+		const clockContent: unknown =
+			typeof clockResult === "object" && clockResult !== null && "content" in clockResult
+				? clockResult.content
+				: undefined;
+		expect(Array.isArray(clockContent)).toBe(true);
+		expect(clockContent).toHaveLength(1);
+		const clockBlock: unknown = Array.isArray(clockContent) ? clockContent[0] : undefined;
+		expect(
+			typeof clockBlock === "object" && clockBlock !== null ? Object.keys(clockBlock).sort() : undefined,
+		).toEqual(["text", "type"]);
+		expect(
+			typeof clockBlock === "object" && clockBlock !== null && "type" in clockBlock ? clockBlock.type : undefined,
+		).toBe("text");
+		expect(
+			typeof clockBlock === "object" && clockBlock !== null && "text" in clockBlock ? clockBlock.text : undefined,
+		).toMatch(/Z \(woke early: background command finished\)$/);
+	}
 	it("wakes clock.sleep() early when a background command finishes and delivers the notice once", async () => {
 		const h = await harness();
-		const codex = getModel("openai-codex", "gpt-6.3-astra");
+		const codex = getBuiltinModel("openai-codex", "gpt-6.3-astra");
 		await h.session.setModel({ ...codex, provider: h.getModel().provider });
 		h.session.setPersistent(true);
 		h.session.agent.streamFunction = (requestModel, context, options) => {
@@ -1985,26 +2297,20 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 			job.finish();
 			await run;
 			expect(Date.now() - startedAt).toBeLessThan(10_000);
-			const clockEnd = h.eventsOfType("tool_execution_end").find((event) => event.toolName === "clock");
-			expect(clockEnd).toMatchObject({
-				isError: false,
-				result: {
-					content: [
-						{ type: "text", text: expect.stringMatching(/Z \(woke early: background command finished\)$/) },
-					],
-				},
-			});
+			expectClockWakeEarlyResult(h);
 			expect(sawNoticeInTurn).toBe(true);
 			expect(notices(h)).toHaveLength(1);
 			expect(h.faux.state.callCount).toBe(2);
 			expect(h.session.getLastAssistantText()).toBe("Handled completion");
 		} finally {
-			if (h.session.isStreaming) await h.session.abort();
+			if (h.session.isStreaming) {
+				await h.session.abort();
+			}
 		}
 	});
 	it("wakes clock.sleep() early even when a follow-up is queued during sleep", async () => {
 		const h = await harness();
-		const codex = getModel("openai-codex", "gpt-6.3-astra");
+		const codex = getBuiltinModel("openai-codex", "gpt-6.3-astra");
 		await h.session.setModel({ ...codex, provider: h.getModel().provider });
 		h.session.setPersistent(true);
 		h.session.agent.streamFunction = (requestModel, context, options) => {
@@ -2028,19 +2334,13 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 			job.finish();
 			await run;
 			expect(Date.now() - startedAt).toBeLessThan(10_000);
-			const clockEnd = h.eventsOfType("tool_execution_end").find((event) => event.toolName === "clock");
-			expect(clockEnd).toMatchObject({
-				isError: false,
-				result: {
-					content: [
-						{ type: "text", text: expect.stringMatching(/Z \(woke early: background command finished\)$/) },
-					],
-				},
-			});
+			expectClockWakeEarlyResult(h);
 			await until(() => notices(h).length === 1 && h.session.isIdle);
 			expect(notices(h)).toHaveLength(1);
 		} finally {
-			if (h.session.isStreaming) await h.session.abort();
+			if (h.session.isStreaming) {
+				await h.session.abort();
+			}
 		}
 	});
 });

@@ -112,7 +112,9 @@ export default function(pi) {
 						USERPROFILE: home,
 						PI_CODING_AGENT_DIR: join(home, "agent"),
 						JITI_FS_CACHE: "0",
-						...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
+						...(process.env.SystemRoot !== undefined && process.env.SystemRoot !== ""
+							? { SystemRoot: process.env.SystemRoot }
+							: {}),
 					},
 					encoding: "utf8",
 					timeout: 30_000,

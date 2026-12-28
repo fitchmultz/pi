@@ -37,7 +37,9 @@ function isLoopbackHostname(hostname: string): boolean {
 function collectLocalInterfaceAddresses(): Set<string> {
 	const addresses = new Set<string>();
 	for (const entries of Object.values(networkInterfaces())) {
-		if (!entries) continue;
+		if (!entries) {
+			continue;
+		}
 		for (const entry of entries) {
 			addresses.add(stripZoneId(entry.address).toLowerCase());
 		}
@@ -45,9 +47,27 @@ function collectLocalInterfaceAddresses(): Set<string> {
 	return addresses;
 }
 
+type AddressRecord = { address: string; family: number };
+
+function localAddressFamily(records: readonly AddressRecord[], localAddresses: ReadonlySet<string>): 4 | 6 | null {
+	let family: 6 | null = null;
+	for (const record of records) {
+		if (!localAddresses.has(stripZoneId(record.address).toLowerCase())) {
+			continue;
+		}
+		if (record.family === 4) {
+			return 4;
+		}
+		if (record.family === 6) {
+			family = 6;
+		}
+	}
+	return family;
+}
+
 async function resolveLocalAddressFamily(
 	hostname: string,
-	resolveHost: (host: string) => Promise<readonly { address: string; family: number }[]>,
+	resolveHost: (host: string) => Promise<readonly AddressRecord[]>,
 	localAddresses: ReadonlySet<string>,
 ): Promise<4 | 6 | null> {
 	const bare = stripIpv6Brackets(hostname).toLowerCase();
@@ -58,19 +78,13 @@ async function resolveLocalAddressFamily(
 
 	const now = Date.now();
 	const cached = hostLocalFamilyCache.get(bare);
-	if (cached && cached.expiresAt > now) return cached.value;
+	if (cached && cached.expiresAt > now) {
+		return cached.value;
+	}
 
-	let family: 4 | 6 | null = null;
+	let family: 4 | 6 | null;
 	try {
-		const records = await resolveHost(bare);
-		for (const record of records) {
-			if (!localAddresses.has(stripZoneId(record.address).toLowerCase())) continue;
-			if (record.family === 4) {
-				family = 4;
-				break;
-			}
-			if (record.family === 6) family = 6;
-		}
+		family = localAddressFamily(await resolveHost(bare), localAddresses);
 	} catch {
 		return null;
 	}
@@ -80,11 +94,15 @@ async function resolveLocalAddressFamily(
 }
 
 function canConnectLoopback(host: string, port: number, signal?: AbortSignal): Promise<boolean> {
-	if (signal?.aborted) return Promise.resolve(false);
+	if (signal?.aborted === true) {
+		return Promise.resolve(false);
+	}
 	return new Promise<boolean>((resolve) => {
 		let settled = false;
 		const finish = (ok: boolean): void => {
-			if (settled) return;
+			if (settled) {
+				return;
+			}
 			settled = true;
 			signal?.removeEventListener("abort", onAbort);
 			socket.destroy();
@@ -101,7 +119,7 @@ function canConnectLoopback(host: string, port: number, signal?: AbortSignal): P
 
 export interface LoopbackResolutionDeps {
 	localAddresses?: ReadonlySet<string>;
-	resolveHost?: (host: string) => Promise<readonly { address: string; family: number }[]>;
+	resolveHost?: (host: string) => Promise<readonly AddressRecord[]>;
 	probeLoopback?: (host: string, port: number, signal?: AbortSignal) => Promise<boolean>;
 }
 
@@ -109,6 +127,45 @@ export interface LoopbackResolutionDeps {
 export function clearSameHostLoopbackCache(): void {
 	hostLocalFamilyCache.clear();
 	originLoopbackCache.clear();
+}
+
+function formatLoopbackUrl(parsed: URL, baseUrl: string): string {
+	const rewritten = parsed.toString();
+	return parsed.pathname === "/" && parsed.search === "" && parsed.hash === "" && !baseUrl.endsWith("/")
+		? rewritten.slice(0, -1)
+		: rewritten;
+}
+
+function parsePort(parsed: URL): number | undefined {
+	const port = parsed.port === "" ? 80 : Number(parsed.port);
+	if (!Number.isInteger(port) || port <= 0 || port > 65535) {
+		return;
+	}
+	return port;
+}
+
+async function findLoopbackHost(
+	parsed: URL,
+	signal: AbortSignal | undefined,
+	deps: LoopbackResolutionDeps,
+): Promise<string | undefined> {
+	const localAddresses = deps.localAddresses ?? collectLocalInterfaceAddresses();
+	const resolveHost = deps.resolveHost ?? ((host: string) => lookup(host, { all: true }));
+	const family = await resolveLocalAddressFamily(parsed.hostname, resolveHost, localAddresses);
+	if (family === null) {
+		return;
+	}
+	const port = parsePort(parsed);
+	if (port === undefined) {
+		return;
+	}
+	const probe = deps.probeLoopback ?? canConnectLoopback;
+	const candidates = family === 4 ? ["127.0.0.1"] : ["127.0.0.1", "::1"];
+	for (const candidate of candidates) {
+		if (await probe(candidate, port, signal)) {
+			return candidate === "::1" ? "[::1]" : candidate;
+		}
+	}
 }
 
 /**
@@ -121,53 +178,27 @@ export async function resolveSameHostLoopbackBaseUrl(
 	signal?: AbortSignal,
 	deps?: LoopbackResolutionDeps,
 ): Promise<string> {
-	let parsed: URL;
-	try {
-		parsed = new URL(baseUrl);
-	} catch {
-		return baseUrl;
-	}
-	if (parsed.protocol !== "http:" || !parsed.hostname || isLoopbackHostname(parsed.hostname)) {
+	const parsed = URL.parse(baseUrl);
+	if (!parsed || parsed.protocol !== "http:" || isLoopbackHostname(parsed.hostname)) {
 		return baseUrl;
 	}
 
-	const useDefaultDeps = deps === undefined;
-	const now = Date.now();
-	if (useDefaultDeps) {
-		const cachedOrigin = originLoopbackCache.get(parsed.origin);
-		if (cachedOrigin && cachedOrigin.expiresAt > now) {
-			parsed.host = new URL(cachedOrigin.value).host;
-			const rewritten = parsed.toString();
-			return parsed.pathname === "/" && !parsed.search && !parsed.hash && !baseUrl.endsWith("/")
-				? rewritten.slice(0, -1)
-				: rewritten;
+	const origin = parsed.origin;
+	if (deps === undefined) {
+		const cached = originLoopbackCache.get(origin);
+		if (cached && cached.expiresAt > Date.now()) {
+			parsed.host = new URL(cached.value).host;
+			return formatLoopbackUrl(parsed, baseUrl);
 		}
 	}
 
-	const localAddresses = deps?.localAddresses ?? collectLocalInterfaceAddresses();
-	const resolveHost = deps?.resolveHost ?? ((host: string) => lookup(host, { all: true }));
-	const family = await resolveLocalAddressFamily(parsed.hostname, resolveHost, localAddresses);
-	if (family === null) return baseUrl;
-
-	const port = parsed.port ? Number(parsed.port) : 80;
-	if (!Number.isInteger(port) || port <= 0 || port > 65535) return baseUrl;
-
-	const probe = deps?.probeLoopback ?? canConnectLoopback;
-	const candidates = family === 4 ? ["127.0.0.1"] : ["127.0.0.1", "::1"];
-	for (const candidate of candidates) {
-		if (!(await probe(candidate, port, signal))) continue;
-		parsed.hostname = candidate === "::1" ? "[::1]" : candidate;
-		if (useDefaultDeps) {
-			originLoopbackCache.set(new URL(baseUrl).origin, {
-				value: parsed.origin,
-				expiresAt: Date.now() + CACHE_TTL_MS,
-			});
-		}
-		const rewritten = parsed.toString();
-		return parsed.pathname === "/" && !parsed.search && !parsed.hash && !baseUrl.endsWith("/")
-			? rewritten.slice(0, -1)
-			: rewritten;
+	const hostname = await findLoopbackHost(parsed, signal, deps ?? {});
+	if (hostname === undefined) {
+		return baseUrl;
 	}
-
-	return baseUrl;
+	parsed.hostname = hostname;
+	if (deps === undefined) {
+		originLoopbackCache.set(origin, { value: parsed.origin, expiresAt: Date.now() + CACHE_TTL_MS });
+	}
+	return formatLoopbackUrl(parsed, baseUrl);
 }

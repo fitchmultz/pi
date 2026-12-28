@@ -13,8 +13,8 @@ export class BackgroundCommandWatch {
 	private readonly unavailable = new Set<string>();
 	private recovery?: NodeJS.Timeout;
 	private rootScanPending = false;
-	private root: string;
-	private changed: () => void;
+	private readonly root: string;
+	private readonly changed: () => void;
 
 	constructor(root: string, changed: () => void) {
 		this.root = root;
@@ -33,11 +33,14 @@ export class BackgroundCommandWatch {
 			missing.push(child);
 			directory = dirname(directory);
 		}
-		while (missing.length) {
-			const child = missing.pop()!;
+		while (missing.length > 0) {
+			const segment = missing.pop();
+			if (segment === undefined) {
+				break;
+			}
 			const isParent = directory === parent;
-			this.watch(directory, (name) => name === child || (isParent && name === `${child}.lock`));
-			const next = join(directory, child);
+			this.watch(directory, (name) => name === segment || (isParent && name === `${segment}.lock`));
+			const next = join(directory, segment);
 			if (!existsSync(next)) {
 				// A non-recursive ancestor watch can miss creation and never see the jobs below it.
 				this.rootScanPending = true;
@@ -59,19 +62,46 @@ export class BackgroundCommandWatch {
 			const control = backgroundCommandControlDirectory(join(this.root, job.id));
 			paths.add(control);
 			// The first watch is installed after the job snapshot, so reread in case it changed between them.
-			if (this.watch(control, (name) => name === "state.json" || name === "job.json")) this.changed();
+			if (this.watch(control, (name) => name === "state.json" || name === "job.json")) {
+				this.changed();
+			}
 		}
+		this.pruneWatchers(paths);
+		this.updateRecovery(outstanding);
+	}
+
+	close(): void {
+		clearInterval(this.recovery);
+		this.recovery = undefined;
+		this.rootScanPending = false;
+		for (const watcher of this.watchers.values()) {
+			closeWatcher(watcher);
+		}
+		this.watchers.clear();
+		this.unavailable.clear();
+	}
+
+	private pruneWatchers(paths: Set<string>): void {
 		for (const [path, watcher] of this.watchers) {
-			if (paths.has(path)) continue;
+			if (paths.has(path)) {
+				continue;
+			}
 			closeWatcher(watcher);
 			this.watchers.delete(path);
 		}
 		for (const path of this.unavailable) {
-			if (!paths.has(path)) this.unavailable.delete(path);
+			if (!paths.has(path)) {
+				this.unavailable.delete(path);
+			}
 		}
+	}
+
+	private updateRecovery(outstanding: boolean): void {
 		if (outstanding || this.unavailable.size > 0 || this.rootScanPending) {
 			this.recovery ??= setInterval(() => {
-				if (this.watchers.has(this.root)) this.rootScanPending = false;
+				if (this.watchers.has(this.root)) {
+					this.rootScanPending = false;
+				}
 				this.changed();
 			}, RECOVERY_MS).unref();
 		} else if (this.recovery) {
@@ -80,36 +110,38 @@ export class BackgroundCommandWatch {
 		}
 	}
 
-	close(): void {
-		clearInterval(this.recovery);
-		this.recovery = undefined;
-		this.rootScanPending = false;
-		for (const watcher of this.watchers.values()) closeWatcher(watcher);
-		this.watchers.clear();
-		this.unavailable.clear();
-	}
-
 	private watch(path: string, matches: (name: string) => boolean): boolean {
-		if (this.watchers.has(path)) return false;
+		if (this.watchers.has(path)) {
+			return false;
+		}
 		const watcher = watchWithErrorHandler(
 			path,
 			(_event, name) => {
-				if (!name || matches(name)) this.changed();
+				if (name === null || name === "" || matches(name)) {
+					this.changed();
+				}
 			},
 			(error) => {
 				const disappeared =
 					error instanceof Error && "code" in error && error.code === "ENOENT" && !existsSync(path);
-				if (disappeared) this.unavailable.delete(path);
-				else this.unavailable.add(path);
+				if (disappeared) {
+					this.unavailable.delete(path);
+				} else {
+					this.unavailable.add(path);
+				}
 				const failed = this.watchers.get(path);
 				// A disappeared directory needs a new ancestor watch.
-				if (!failed && !disappeared) return;
+				if (!failed && !disappeared) {
+					return;
+				}
 				closeWatcher(failed);
 				this.watchers.delete(path);
 				this.changed();
 			},
 		);
-		if (!watcher) return false;
+		if (!watcher) {
+			return false;
+		}
 		watcher.unref();
 		this.watchers.set(path, watcher);
 		this.unavailable.delete(path);

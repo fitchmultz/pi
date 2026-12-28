@@ -5,7 +5,7 @@ import {
 	fauxToolCall,
 	type SimpleStreamOptions,
 } from "@earendil-works/pi-ai";
-import { getModel } from "@earendil-works/pi-ai/compat";
+import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
 import { obj } from "@earendil-works/pi-schema";
 import { expect, it } from "vitest";
 import { Agent } from "../src/agent.ts";
@@ -17,7 +17,7 @@ it("pauses fixed effort and consumes a deadline renewal only once across tool co
 	const requests: SimpleStreamOptions[] = [];
 	const agent = new Agent({
 		initialState: {
-			model: getModel("openai", "gpt-6.3-astra"),
+			model: getBuiltinModel("openai", "gpt-6.3-astra"),
 			thinkingLevel: "high",
 			tools: [
 				{
@@ -46,7 +46,9 @@ it("pauses fixed effort and consumes a deadline renewal only once across tool co
 	expect(agent.state.messages.at(-1)).toMatchObject({ persistent: true, thinkingLevel: "high" });
 	agent.setPersistent(false);
 	await agent.prompt("next");
-	expect(requests.map((opts) => [opts.reasoning, !!opts.persistent, !!opts.renewPersistentDeadline])).toEqual([
+	expect(
+		requests.map((opts) => [opts.reasoning, Boolean(opts.persistent), Boolean(opts.renewPersistentDeadline)]),
+	).toEqual([
 		[undefined, true, true],
 		[undefined, true, false],
 		["high", false, false],
@@ -59,9 +61,9 @@ it("does not suppress fixed reasoning or mark a reply persistent on an unsupport
 	models.setProvider(faux.provider);
 	const requests: SimpleStreamOptions[] = [];
 	const agent = new Agent({
-		initialState: { model: getModel("google", "gemini-4-carbon"), thinkingLevel: "high" },
+		initialState: { model: getBuiltinModel("google", "gemini-4-carbon"), thinkingLevel: "high" },
 		transformContext: async (messages) => {
-			agent.state.model = getModel("openai", "gpt-6.3-astra");
+			agent.state.model = getBuiltinModel("openai", "gpt-6.3-astra");
 			agent.setPersistent(true);
 			return messages;
 		},
@@ -84,7 +86,7 @@ function persistentAgent() {
 	models.setProvider(faux.provider);
 	const requests: SimpleStreamOptions[] = [];
 	const agent = new Agent({
-		initialState: { model: getModel("openai", "gpt-6.3-astra"), persistent: true },
+		initialState: { model: getBuiltinModel("openai", "gpt-6.3-astra"), persistent: true },
 		streamFn(_model, context, options) {
 			requests.push(options ?? {});
 			return models.streamSimple(faux.getModel(), context, options);
@@ -144,9 +146,8 @@ it("stops instead of retrying truncated calls under an expired deadline", async 
 		fauxAssistantMessage("should not run"),
 	]);
 	await agent.prompt("start");
-	expect(agent.state.messages.at(-1)).toMatchObject({
-		role: "toolResult",
-		isError: true,
-		content: [{ text: expect.stringMatching(/deadline/i) }],
-	});
+	const last = agent.state.messages.at(-1);
+	expect(last).toMatchObject({ role: "toolResult", isError: true });
+	const text = last?.role === "toolResult" && last.content[0]?.type === "text" ? last.content[0].text : "";
+	expect(text).toMatch(/deadline/i);
 });

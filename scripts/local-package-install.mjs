@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSyn
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseDocument } from "yaml";
+import { codingAgentName, tuiPackageName, tuiPrebuildRelativePath, tuiPrebuildSmokeLines } from "./coding-agent-smoke.mjs";
 import { execNpmSync } from "./npm-command.mjs";
 
 const dependencySections = ["dependencies", "devDependencies", "optionalDependencies"];
@@ -169,10 +170,20 @@ export function smokeTestNpmConsumer({ directory, artifactSet, packageName }) {
 	if (manifest.version !== artifact.version) {
 		throw new Error(`${packageName} version mismatch: expected ${artifact.version}, found ${manifest.version}`);
 	}
+	if (packageName === codingAgentName) {
+		if (manifest.exports === null || typeof manifest.exports !== "object" || Array.isArray(manifest.exports)) {
+			throw new Error(`${packageName} must declare an exports map with ./sdk and ./headless`);
+		}
+		for (const subpath of ["./sdk", "./headless"]) {
+			if (!Object.hasOwn(manifest.exports, subpath)) throw new Error(`${packageName} must export ${subpath}`);
+		}
+	}
 	if (typeof manifest.main !== "string") throw new Error(`Public Pi package ${packageName} must declare a string main field`);
 	if (typeof manifest.types !== "string") throw new Error(`Public Pi package ${packageName} must declare a string types field`);
 	assertPackageFile(installedDirectory, manifest.main, `${packageName} main`);
 	assertPackageFile(installedDirectory, manifest.types, `${packageName} types`);
+	const tuiPrebuild = packageName === tuiPackageName ? tuiPrebuildRelativePath() : undefined;
+	if (tuiPrebuild) assertPackageFile(installedDirectory, tuiPrebuild, `${tuiPackageName} native prebuild`);
 
 	const runtimeSpecifiers = [];
 	for (const [subpath, value] of literalExports(manifest)) {
@@ -192,9 +203,35 @@ export function smokeTestNpmConsumer({ directory, artifactSet, packageName }) {
 	verifyLocalResolutions(directory, artifactSet, packageName);
 	const smokePath = join(directory, "artifact-smoke.mjs");
 	const resolveChecks = runtimeSpecifiers.map((specifier) => `assert.ok(existsSync(fileURLToPath(import.meta.resolve(${JSON.stringify(specifier)}))));`).join("\n");
+	const codingAgentSmokeLines = packageName === codingAgentName
+		? [
+			`import * as codingAgentSdk from ${JSON.stringify(`${packageName}/sdk`)};`,
+			`import * as codingAgentHeadless from ${JSON.stringify(`${packageName}/headless`)};`,
+			`assert.equal(typeof codingAgentSdk.createAgentSession, "function");`,
+			`assert.equal(typeof codingAgentSdk.SessionManager.inMemory, "function");`,
+			`assert.equal(typeof codingAgentSdk.ModelRuntime.create, "function");`,
+			`assert.equal(typeof codingAgentHeadless.AgentSession, "function");`,
+			`assert.equal(typeof codingAgentHeadless.SessionManager.inMemory, "function");`,
+			`assert.equal(typeof codingAgentHeadless.ModelRuntime.create, "function");`,
+			`assert.equal(typeof codingAgentHeadless.createBackgroundCommandExtension, "function");`,
+		]
+		: [];
+	const codingAgentImports = codingAgentSmokeLines.filter((line) => line.startsWith("import "));
+	const codingAgentChecks = codingAgentSmokeLines.filter((line) => !line.startsWith("import "));
+	const smokeLines = [
+		`import assert from "node:assert/strict";`,
+		`import { existsSync } from "node:fs";`,
+		`import { createRequire } from "node:module";`,
+		`import { fileURLToPath } from "node:url";`,
+		`import ${JSON.stringify(packageName)};`,
+		...codingAgentImports,
+		...(resolveChecks ? [resolveChecks] : []),
+		...codingAgentChecks,
+		...(tuiPrebuild ? tuiPrebuildSmokeLines(join(installedDirectory, tuiPrebuild)) : []),
+	];
 	writeFileSync(
 		smokePath,
-		`import assert from "node:assert/strict";\nimport { existsSync } from "node:fs";\nimport { fileURLToPath } from "node:url";\nimport ${JSON.stringify(packageName)};\n${resolveChecks}\n`,
+		`${smokeLines.join("\n")}\n`,
 	);
 	try {
 		execFileSync(process.execPath, [smokePath], { cwd: directory, stdio: "inherit", timeout: 300_000 });

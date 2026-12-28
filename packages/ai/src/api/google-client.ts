@@ -44,7 +44,7 @@ export function sendsToGeminiApi(model: Pick<BaseModel<string>, "api" | "provide
 	return (
 		(model.api === "google-generative-ai" || model.api === "google-interactions" || model.api === "google-images") &&
 		(model.provider === "google" ||
-			!model.baseUrl ||
+			model.baseUrl === "" ||
 			(URL.canParse(model.baseUrl) && new URL(model.baseUrl).hostname === "generativelanguage.googleapis.com") ||
 			isCloudflareGoogleAiStudioUrl(model.baseUrl))
 	);
@@ -62,16 +62,27 @@ export function resolveGoogleApiKey(
 	apiKey: string | undefined,
 	optionsHeaders: ProviderHeaders | undefined,
 ): string | undefined {
-	if (apiKey) return apiKey;
+	if (apiKey !== undefined && apiKey !== "") {
+		return apiKey;
+	}
 	const merged = providerHeadersToRecord(model.headers, optionsHeaders);
-	if (!merged) return undefined;
+	if (!merged) {
+		return undefined;
+	}
 	const headers = new Headers(merged);
 	const explicitHeaderKey = headers.get("x-goog-api-key")?.trim();
-	if (explicitHeaderKey) return explicitHeaderKey;
-	if (!isCloudflareGoogleAiStudioUrl(model.baseUrl)) return undefined;
-	const gatewayAuth = headers.get("cf-aig-authorization")?.trim();
-	if (!gatewayAuth) return undefined;
-	return gatewayAuth.replace(/^Bearer\s+/i, "").trim() || undefined;
+	if (explicitHeaderKey !== undefined && explicitHeaderKey !== "") {
+		return explicitHeaderKey;
+	}
+	if (!isCloudflareGoogleAiStudioUrl(model.baseUrl)) {
+		return undefined;
+	}
+	const token = headers
+		.get("cf-aig-authorization")
+		?.trim()
+		.replace(/^Bearer\s+/i, "")
+		.trim();
+	return token === "" ? undefined : token;
 }
 
 export function createGoogleClient(
@@ -84,7 +95,7 @@ export function createGoogleClient(
 	// Always pass fetch: without one, @google/genai adds a per-request dispatcher that disables
 	// undici's header and body timeouts, bypassing the idle timeouts of the global dispatcher.
 	const httpOptions: HttpOptions = { fetch: fetch ?? globalThis.fetch };
-	if (model.baseUrl) {
+	if (model.baseUrl !== "") {
 		httpOptions.baseUrl = model.baseUrl;
 		httpOptions.apiVersion = ""; // baseUrl already includes version path, don't append
 	}
@@ -94,6 +105,57 @@ export function createGoogleClient(
 	}
 
 	return new GoogleGenAI({ apiKey, httpOptions });
+}
+
+function unrefTimer(timer: ReturnType<typeof setTimeout> | number): void {
+	if (typeof timer !== "number") {
+		timer.unref();
+	}
+}
+
+async function fetchWithHeaderTimeout(
+	baseFetch: FetchFunction,
+	requestInput: Parameters<FetchFunction>[0],
+	requestInit: RequestInit | undefined,
+	providerLabel: string,
+	effectiveHeaderTimeoutMs: number,
+): Promise<Response> {
+	const headerTimeoutController = new AbortController();
+	const existingSignal = requestInit?.signal ?? (requestInput instanceof Request ? requestInput.signal : undefined);
+	const signal = existingSignal
+		? AbortSignal.any([existingSignal, headerTimeoutController.signal])
+		: headerTimeoutController.signal;
+	let timeoutError: Error | undefined;
+	const timer = setTimeout(() => {
+		timeoutError = new Error(`${providerLabel} response headers timed out after ${effectiveHeaderTimeoutMs}ms`);
+		headerTimeoutController.abort();
+	}, effectiveHeaderTimeoutMs);
+	unrefTimer(timer);
+	try {
+		return await baseFetch(requestInput, { ...requestInit, signal });
+	} catch (error) {
+		if (timeoutError && existingSignal?.aborted !== true) {
+			throw timeoutError;
+		}
+		throw error;
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
+function stripHeaders(
+	input: Parameters<FetchFunction>[0],
+	init: RequestInit | undefined,
+	removedHeaders: ReadonlySet<string>,
+): Parameters<FetchFunction> {
+	if (removedHeaders.size === 0) {
+		return [input, init];
+	}
+	const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+	for (const name of removedHeaders) {
+		headers.delete(name);
+	}
+	return input instanceof Request ? [new Request(input, { ...init, headers })] : [input, { ...init, headers }];
 }
 
 export function createGoogleFetch<TModel extends AnyModel>(
@@ -116,43 +178,17 @@ export function createGoogleFetch<TModel extends AnyModel>(
 
 	return async (input, init) => {
 		onFailedHeaders?.(undefined);
-		let requestInput = input;
-		let requestInit = init;
-		if (removedHeaders.size > 0) {
-			const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
-			for (const name of removedHeaders) {
-				headers.delete(name);
-			}
-			if (input instanceof Request) {
-				requestInput = new Request(input, { ...init, headers });
-				requestInit = undefined;
-			} else {
-				requestInit = { ...init, headers };
-			}
-		}
-		let response: Response;
-		if (effectiveHeaderTimeoutMs !== undefined) {
-			const headerTimeoutController = new AbortController();
-			const existingSignal =
-				requestInit?.signal ?? (requestInput instanceof Request ? requestInput.signal : undefined);
-			const signal = existingSignal
-				? AbortSignal.any([existingSignal, headerTimeoutController.signal])
-				: headerTimeoutController.signal;
-			const timer = setTimeout(() => headerTimeoutController.abort(), effectiveHeaderTimeoutMs);
-			timer.unref?.();
-			try {
-				response = await baseFetch(requestInput, { ...requestInit, signal });
-			} catch (error) {
-				if (headerTimeoutController.signal.aborted && !existingSignal?.aborted) {
-					throw new Error(`${providerLabel} response headers timed out after ${effectiveHeaderTimeoutMs}ms`);
-				}
-				throw error;
-			} finally {
-				clearTimeout(timer);
-			}
-		} else {
-			response = await baseFetch(requestInput, requestInit);
-		}
+		const [requestInput, requestInit] = stripHeaders(input, init, removedHeaders);
+		const response =
+			effectiveHeaderTimeoutMs === undefined
+				? await baseFetch(requestInput, requestInit)
+				: await fetchWithHeaderTimeout(
+						baseFetch,
+						requestInput,
+						requestInit,
+						providerLabel,
+						effectiveHeaderTimeoutMs,
+					);
 
 		stream?.recordResponse();
 		if (!response.ok) {
@@ -161,7 +197,7 @@ export function createGoogleFetch<TModel extends AnyModel>(
 		try {
 			await options?.onResponse?.({ status: response.status, headers: headersToRecord(response.headers) }, model);
 		} catch (error) {
-			void response.body?.cancel().catch(() => {});
+			void response.body?.cancel().catch(() => undefined);
 			throw error;
 		}
 		return response;
@@ -171,10 +207,12 @@ export function createGoogleFetch<TModel extends AnyModel>(
 /** Format a non-success Gemini candidate finish reason and optional diagnostic message. */
 export function formatGoogleStopError(finishReason: string | undefined, finishMessage: string | undefined): string {
 	const message = finishMessage?.trim();
-	if (finishReason) {
-		return message ? `Provider stopped with: ${finishReason} (${message})` : `Provider stopped with: ${finishReason}`;
+	if (finishReason !== undefined && finishReason !== "") {
+		return message !== undefined && message !== ""
+			? `Provider stopped with: ${finishReason} (${message})`
+			: `Provider stopped with: ${finishReason}`;
 	}
-	return message || "An unknown error occurred";
+	return message !== undefined && message !== "" ? message : "An unknown error occurred";
 }
 
 /**
@@ -198,7 +236,7 @@ export function retryGoogleRequest<T, TModel extends AnyModel = AnyModel>(
 				return await request();
 			} catch (error) {
 				if (error instanceof Error && "status" in error && !("headers" in error)) {
-					(error as { headers?: Headers }).headers = getFailureHeaders?.();
+					Object.assign(error, { headers: getFailureHeaders?.() });
 				}
 				throw error;
 			}

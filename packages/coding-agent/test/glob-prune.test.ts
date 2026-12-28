@@ -19,7 +19,10 @@ describe("buildPrefixExclusions", () => {
 	});
 
 	it.each([false, true])("excludes shorter, longer and differing names with ignoreCase=%s", (ignoreCase) => {
-		const plan = buildPrefixExclusions("Src/A1/**/*.ts", { ignoreCase })!;
+		const plan = buildPrefixExclusions("Src/A1/**/*.ts", { ignoreCase });
+		if (!plan) {
+			throw new Error("Expected prefix exclusion plan");
+		}
 		expect(plan.literalDirs).toEqual(["Src", "A1"]);
 		expect(plan.dirPrefix).toBe(ignoreCase ? "[sS][rR][cC]/[aA]1/" : "Src/A1/");
 		expect(plan.remainder).toBe("**/*.ts");
@@ -37,7 +40,10 @@ describe("buildPrefixExclusions", () => {
 	});
 
 	it.each(["-dir", ".git", "@scope", "a+b.c_d-1"])("keeps literal punctuation in %s", (segment) => {
-		const plan = buildPrefixExclusions(`${segment}/*`)!;
+		const plan = buildPrefixExclusions(`${segment}/*`);
+		if (!plan) {
+			throw new Error("Expected prefix exclusion plan");
+		}
 		expect(plan.dirPrefix).toBe(`${segment}/`);
 		const complement = new Minimatch(plan.exclusions[0], { dot: true });
 		expect(complement.match(`/${segment}`)).toBe(false);
@@ -63,7 +69,10 @@ describe("buildPrefixExclusions", () => {
 			literalDirs: [max],
 			remainder: `${max}x/**`,
 		});
-		const deep = buildPrefixExclusions("a/b/c/d/e/f/g/h/i/j/*.ts")!;
+		const deep = buildPrefixExclusions("a/b/c/d/e/f/g/h/i/j/*.ts");
+		if (!deep) {
+			throw new Error("Expected prefix exclusion plan");
+		}
 		expect(deep.exclusions).toHaveLength(8);
 		expect(deep.dirPrefix).toBe("a/b/c/d/e/f/g/h/");
 		expect(deep.remainder).toBe("i/j/*.ts");

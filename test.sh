@@ -41,23 +41,96 @@ temp_parent="${temp_parent%/}"
 test_root="$(mktemp -d "$temp_parent/pi-test.XXXXXX")"
 git_askpass="$(type -P false)"
 readonly temp_parent test_root git_askpass
+tmux_parent=""
+tmux_tmpdir=""
+child_pid=""
+child_group=0
+descendant_pids=()
 
-mkdir -p "$test_root/home/.config" "$test_root/tmp" "$test_root/cache/npm"
 # Mark the generated root so cleanup can verify ownership before deleting it.
-touch "$test_root/.pi-test-owned" "$test_root/npm-userconfig" "$test_root/npm-globalconfig"
+touch "$test_root/.pi-test-owned"
+
+terminate_tree() {
+	local pid="$1"
+	local child
+	while IFS= read -r child; do
+		terminate_tree "$child"
+	done < <(pgrep -P "$pid" 2>/dev/null)
+	descendant_pids+=("$pid")
+	kill -TERM "$pid" 2>/dev/null || true
+}
+
+reap_child() {
+	if [[ -n "$child_pid" ]]; then
+		local pid alive killed
+		if [[ "$child_group" == 1 ]]; then
+			local group_id="$child_pid"
+			kill -TERM -- "-$group_id" 2>/dev/null || kill -TERM "$group_id" 2>/dev/null || true
+			for _ in {1..20}; do
+				kill -0 -- "-$group_id" 2>/dev/null || break
+				sleep 0.05
+			done
+			if kill -0 -- "-$group_id" 2>/dev/null; then
+				kill -KILL -- "-$group_id" 2>/dev/null || kill -KILL "$group_id" 2>/dev/null || true
+				sleep 0.05
+			fi
+			wait "$group_id" 2>/dev/null || true
+		else
+			terminate_tree "$child_pid"
+			local pids=("${descendant_pids[@]}")
+			descendant_pids=()
+			for _ in {1..20}; do
+				alive=0
+				for pid in "${pids[@]}"; do
+					if kill -0 "$pid" 2>/dev/null; then
+						alive=1
+						break
+					fi
+				done
+				if (( alive == 0 )); then
+					break
+				fi
+				sleep 0.05
+			done
+			killed=0
+			for pid in "${pids[@]}"; do
+				if kill -0 "$pid" 2>/dev/null; then
+					kill -KILL "$pid" 2>/dev/null || true
+					killed=1
+				fi
+			done
+			if (( killed == 1 )); then
+				sleep 0.05
+			fi
+			wait "$child_pid" 2>/dev/null || true
+		fi
+		child_pid=""
+		child_group=0
+	fi
+}
+
+remove_tree() {
+	if ! rm -rf -- "$1"; then
+		printf "Failed to remove %s\n" "$1" >&2
+		return 1
+	fi
+}
 
 # Only remove the marked directory created above, never an unverified path.
-cleanup() {
-	local status=$?
-	trap - EXIT
-
+finish() {
+	local status="$1"
+	reap_child
 	if [[ "$tmux_tmpdir" == "$tmux_parent"/pi-tmux.?????? ]]; then
-		rm -rf -- "$tmux_tmpdir"
+		if ! remove_tree "$tmux_tmpdir"; then
+			[[ $status -ne 0 ]] || status=1
+		fi
 	fi
 	case "$test_root" in
 		"$temp_parent"/pi-test.*)
 			if [[ -d "$test_root" && ! -L "$test_root" && -f "$test_root/.pi-test-owned" ]]; then
-				rm -rf -- "$test_root"
+				if ! remove_tree "$test_root"; then
+					[[ $status -ne 0 ]] || status=1
+				fi
 			else
 				printf "Refusing to remove unverified test directory: %s\n" "$test_root" >&2
 				[[ $status -ne 0 ]] || status=1
@@ -71,13 +144,36 @@ cleanup() {
 
 	exit "$status"
 }
+
+cleanup() {
+	local status=$?
+	trap - EXIT INT TERM
+	finish "$status"
+}
+
+on_int() {
+	trap - EXIT INT TERM
+	finish 130
+}
+
+on_term() {
+	trap - EXIT INT TERM
+	finish 143
+}
+
+trap cleanup EXIT
+trap on_int INT
+trap on_term TERM
+
+mkdir -p "$test_root/home/.config" "$test_root/tmp" "$test_root/cache/npm"
+touch "$test_root/npm-userconfig" "$test_root/npm-globalconfig"
+
 tmux_parent=/tmp
 if [[ ! -w "$tmux_parent" && "${PREFIX-}" == /* ]]; then
 	tmux_parent="$PREFIX/tmp"
 fi
 readonly tmux_parent
 tmux_tmpdir="$test_root/tmp"
-trap cleanup EXIT
 
 # tmux resolves symlinks before binding. Keep a long caller-chosen TMPDIR for other files.
 if [[ -w "$tmux_parent" ]] && (
@@ -171,9 +267,26 @@ if [[ ${PI_TEST_COMPILED_CLI+x} ]]; then
 fi
 
 echo "Running tests without API keys in isolated home: $test_root/home"
+run_env() {
+	if [[ ! -t 0 ]]; then
+		set -m
+		env -i "${test_env[@]}" "$@" <&0 &
+		child_pid=$!
+		set +m
+		child_group=1
+	else
+		env -i "${test_env[@]}" "$@" <&0 &
+		child_pid=$!
+	fi
+	local status=0
+	wait "$child_pid" || status=$?
+	child_pid=""
+	child_group=0
+	return "$status"
+}
 if [[ ${#command[@]} -gt 0 ]]; then
-	env -i "${test_env[@]}" "${command[@]}"
+	run_env "${command[@]}"
 else
-	env -i "${test_env[@]}" "$real_npm" run test:scripts
-	env -i "${test_env[@]}" "$real_npm" run test --workspace packages --if-present
+	run_env "$real_npm" run test:scripts
+	run_env "$real_npm" run test --workspace packages --if-present
 fi

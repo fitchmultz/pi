@@ -321,8 +321,10 @@ Rules:
 		if (result.success && existsSync(summaryPath)) {
 			console.log(chalk.green(`  -> ${summaryFile}`));
 		} else if (result.success) {
+			process.exitCode = 1;
 			console.error(chalk.yellow(`  Agent finished but did not write ${summaryFile}`));
 		} else {
+			process.exitCode = 1;
 			console.error(chalk.red(`  Failed to analyze ${file}`));
 		}
 	}
@@ -401,10 +403,15 @@ Write the final summary to ${finalSummaryPath}`;
 		console.log(chalk.green(`\n=== Final Summary Created ===`));
 		console.log(chalk.green(`  ${finalSummaryPath}`));
 	} else if (aggregateResult.success) {
+		process.exitCode = 1;
 		console.error(chalk.yellow(`Agent finished but did not write final summary`));
 	} else {
+		process.exitCode = 1;
 		console.error(chalk.red(`Failed to create final summary`));
 	}
 }
 
-main().catch(console.error);
+main().catch((error) => {
+	console.error(error);
+	process.exitCode = 1;
+});

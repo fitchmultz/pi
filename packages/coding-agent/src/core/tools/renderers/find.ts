@@ -71,7 +71,7 @@ export const findRenderers: Pick<ToolDefinition<any, any>, "renderCall" | "rende
 	},
 	renderResult(result, options, theme, context) {
 		const text = (context.lastComponent as Text | undefined) ?? new Text("", 0, 0);
-		text.setText(formatFindResult(result as any, options, theme, context.showImages, context.keyHint));
+		text.setText(formatFindResult(result, options, theme, context.showImages, context.keyHint));
 		return text;
 	},
 };

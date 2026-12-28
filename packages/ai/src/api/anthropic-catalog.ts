@@ -1,4 +1,4 @@
-import type { AnthropicMessagesCompat, Api, Model } from "../types.ts";
+import type { Api, Model } from "../types.ts";
 
 /** Gateways may prefix a Claude model id with `anthropic/` or `~anthropic/`. */
 export function stripClaudePrefix(modelId: string): string {
@@ -58,6 +58,10 @@ export const ANTHROPIC_IMAGE_INPUT_LIMITS = {
 	manyImagesMaxDimension: 3000,
 } as const;
 
+function isAnthropicModel(model: Model<Api>): model is Model<"anthropic-messages"> {
+	return model.api === "anthropic-messages";
+}
+
 /**
  * Populate `compat.allowedFallbackModels` for Anthropic Messages models in a provider catalog
  * from `ANTHROPIC_ALLOWED_FALLBACK_MODELS` and that provider's own fallback model pricing.
@@ -68,17 +72,18 @@ export function applyAnthropicAllowedFallbackModels(
 ): void {
 	const modelsById = new Map<string, Model<"anthropic-messages">>();
 	for (const model of models) {
-		if (model.api === "anthropic-messages") {
-			modelsById.set(model.id, model as Model<"anthropic-messages">);
+		if (isAnthropicModel(model)) {
+			modelsById.set(model.id, model);
 		}
 	}
 	for (const [modelId, fallbackModelIds] of Object.entries(ANTHROPIC_ALLOWED_FALLBACK_MODELS)) {
 		const model = modelsById.get(modelId);
-		if (!model) continue;
-		const compat = model.compat as AnthropicMessagesCompat | undefined;
-		const compatibleFallbackModelIds = compat?.supportsMidConvoEffort
-			? fallbackModelIds.filter(supportsMidConvoEffort)
-			: fallbackModelIds;
+		if (!model) {
+			continue;
+		}
+		const compat = model.compat;
+		const compatibleFallbackModelIds =
+			compat?.supportsMidConvoEffort === true ? fallbackModelIds.filter(supportsMidConvoEffort) : fallbackModelIds;
 		const allowedFallbackModels = compatibleFallbackModelIds.flatMap((fallbackModelId) => {
 			const fallbackModel = modelsById.get(fallbackModelId);
 			return fallbackModel

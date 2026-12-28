@@ -35,7 +35,7 @@ describe("provider credential isolation (#146)", () => {
 			expect(runtime.isUsingOAuth("openai-codex")).toBe(false);
 			expect(runtime.hasConfiguredAuth("openai-codex")).toBe(apiKey !== undefined);
 			expect(runtime.getProviderAuthStatus("openai-codex")).toEqual(
-				apiKey ? { configured: true, source: "fallback" } : { configured: false },
+				apiKey !== undefined ? { configured: true, source: "fallback" } : { configured: false },
 			);
 			expect(runtime.getAvailableSnapshot().some((model) => model.provider === "openai-codex")).toBe(
 				apiKey !== undefined,
@@ -55,7 +55,7 @@ describe("provider credential isolation (#146)", () => {
 				type === "oauth" ? { "openai-codex": saved } : { "openai-codex": { type: "api_key", key: "standalone" } },
 			);
 			const runtime = await ModelRuntime.create({ credentials, modelsPath: null, refreshOnCreate: false });
-			const refreshToken = vi.fn(async () => {
+			const refreshToken = vi.fn<() => Promise<OAuthCredential>>(async () => {
 				throw new Error("revoked standalone login");
 			});
 			const seen: string[] = [];
@@ -111,7 +111,7 @@ describe("provider credential isolation (#146)", () => {
 				type === "oauth" ? saved : { type: "api_key", key: "standalone" },
 			);
 			await runtime.removeRuntimeApiKey("openai-codex");
-			await runtime.login("openai-codex", "oauth", { prompt: async () => "unused", notify: () => {} });
+			await runtime.login("openai-codex", "oauth", { prompt: async () => "unused", notify: () => undefined });
 			expect(await credentials.read("openai-codex")).toMatchObject({ type: "oauth", access: "new" });
 			expect((await runtime.getAuth("openai-codex"))?.auth.apiKey).toBe("routing-placeholder");
 			runtime.registerProvider("openai-codex", { ignoreStoredCredentials: false });

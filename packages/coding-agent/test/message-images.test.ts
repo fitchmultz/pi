@@ -146,15 +146,21 @@ describe("inline images in UserMessageComponent and AssistantMessageComponent", 
 
 		const loaded = await loadLocalImage(join(tempDir, "Screenshot 2026-11-26 at 1.23.45 PM.png"), tempDir);
 		expect(loaded).not.toBeNull();
-		expect(loaded!.mimeType).toBe("image/png");
-		expect(loaded!.data).toBe(PNG_1X1_BASE64);
+		if (!loaded) {
+			throw new Error("Expected loaded image");
+		}
+		expect(loaded.mimeType).toBe("image/png");
+		expect(loaded.data).toBe(PNG_1X1_BASE64);
 		// Percent-encoded CommonMark destination loads the real spaced file while literal %20 names still work first.
 		const spacedPath = join(tempDir, "Home Page.png");
 		writeFileSync(spacedPath, PNG_1X1_BYTES);
 		const encodedLoaded = await loadLocalImage("./Home%20Page.png", tempDir);
 		expect(encodedLoaded).not.toBeNull();
-		expect(encodedLoaded!.filename).toBe(spacedPath);
-		expect(encodedLoaded!.data).toBe(PNG_1X1_BASE64);
+		if (!encodedLoaded) {
+			throw new Error("Expected encoded loaded image");
+		}
+		expect(encodedLoaded.filename).toBe(spacedPath);
+		expect(encodedLoaded.data).toBe(PNG_1X1_BASE64);
 		expect(await loadLocalImage(fakePng, tempDir)).toBeNull();
 		expect(await loadLocalImage(join(tempDir, "missing.png"), tempDir)).toBeNull();
 		// Unquoted duplicate screenshot names and CommonMark links with balanced parentheses extract & load cleanly.
@@ -164,8 +170,8 @@ describe("inline images in UserMessageComponent and AssistantMessageComponent", 
 		writeFileSync(mdParenShot, PNG_1X1_BYTES);
 		const extracted = extractLocalImagePaths(`Paste: ${dupShot} and ![alt](${mdParenShot})`);
 		expect(extracted).toEqual([dupShot, mdParenShot]);
-		expect((await loadLocalImage(extracted[0]!, tempDir))?.filename).toBe(dupShot);
-		expect((await loadLocalImage(extracted[1]!, tempDir))?.filename).toBe(mdParenShot);
+		expect((await loadLocalImage(extracted[0], tempDir))?.filename).toBe(dupShot);
+		expect((await loadLocalImage(extracted[1], tempDir))?.filename).toBe(mdParenShot);
 	});
 
 	it("renders local path images inline in UserMessageComponent under Sixel, supports live toggle, and keeps OSC 133 off image rows", async () => {
@@ -253,7 +259,9 @@ describe("inline images in UserMessageComponent and AssistantMessageComponent", 
 				images: [{ type: "image", data: otherPngBase64, mimeType: "image/png" }],
 			},
 		);
-		await new Promise((resolve) => setTimeout(resolve, 25));
+		await new Promise<void>((resolve) => {
+			setTimeout(resolve, 25);
+		});
 		expect(singleComponent.render(80).filter((line) => isImageLine(line))).toHaveLength(1);
 
 		// Case 2: `<file name="...">` tag + separate referenced local path -> renders both without duplicating the @file image.
@@ -321,7 +329,9 @@ describe("inline images in UserMessageComponent and AssistantMessageComponent", 
 		// Toggling showImages off -> on mid-stream must still respect the streaming gate (no premature disk load).
 		component.setShowImages(false);
 		component.setShowImages(true);
-		await new Promise((resolve) => setTimeout(resolve, 25));
+		await new Promise<void>((resolve) => {
+			setTimeout(resolve, 25);
+		});
 		expect(component.render(80).some((line) => isImageLine(line))).toBe(false);
 		expect(loadCount).toBe(0);
 
@@ -398,19 +408,25 @@ describe("inline images in UserMessageComponent and AssistantMessageComponent", 
 
 		// Render to establish child layout, then give time for any async operations.
 		component.render(80);
-		await new Promise((resolve) => setTimeout(resolve, 50));
+		await new Promise<void>((resolve) => {
+			setTimeout(resolve, 50);
+		});
 		expect(loadCount).toBe(0);
 		expect(component.render(80).some((line) => isImageLine(line))).toBe(false);
 
 		// Preload buffer activation (visible: false) traverses CHILD_LAYOUT to
 		// MessageImagesContainer but should NOT trigger file loading.
 		activateVisibleScrollComponents(component, 0, 0, 100);
-		await new Promise((resolve) => setTimeout(resolve, 50));
+		await new Promise<void>((resolve) => {
+			setTimeout(resolve, 50);
+		});
 		expect(loadCount).toBe(0);
 
 		// Visible activation triggers the deferred file load through the layout walk.
 		activateVisibleScrollComponents(component, 0, 100);
-		await new Promise((resolve) => setTimeout(resolve, 100));
+		await new Promise<void>((resolve) => {
+			setTimeout(resolve, 100);
+		});
 		expect(loadCount).toBe(1);
 		expect(component.render(80).some((line) => isImageLine(line))).toBe(true);
 	});

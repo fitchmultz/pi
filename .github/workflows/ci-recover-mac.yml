@@ -30,6 +30,10 @@ jobs:
           persist-credentials: false
           sparse-checkout: scripts/ci-recover-mac.mjs
           sparse-checkout-cone-mode: false
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22.23.5"
       - name: Retry only proven unassigned Mac jobs on the current head
         env:
           GH_TOKEN: ${{ github.token }}

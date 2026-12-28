@@ -17,7 +17,7 @@ import {
 	listBackgroundCommands,
 } from "../../../src/extensions/background-command/jobs.ts";
 import { keyHint, keyText } from "../../../src/modes/interactive/components/keybinding-hints.ts";
-import type { SettingsSelectorComponent } from "../../../src/modes/interactive/components/settings-selector.ts";
+import { SettingsSelectorComponent } from "../../../src/modes/interactive/components/settings-selector.ts";
 import { stripAnsi } from "../../../src/utils/ansi.ts";
 import { createHarness } from "../harness.ts";
 import { createTestInteractiveView as createView } from "../ui-harness.ts";
@@ -52,7 +52,7 @@ describe("compact view settings and native event lifecycle", () => {
 		expect(first.drainErrors()).toEqual([]);
 	});
 
-	test("commands and selector change the current view in place; rebind keeps the session snapshot", async () => {
+	async function setupCompactViewFixture() {
 		const harness = await createHarness({
 			tools: [],
 			settings: { hideThinkingBlock: true },
@@ -61,7 +61,11 @@ describe("compact view settings and native event lifecycle", () => {
 					pi.registerMessageRenderer(
 						"status",
 						(_message, options) =>
-							new Text(options.compactView && !options.expanded ? "status" : "status\nfull detail", 0, 0),
+							new Text(
+								Boolean(options.compactView) && !options.expanded ? "status" : "status\nfull detail",
+								0,
+								0,
+							),
 					);
 					// Written without compact view in mind, like most extension renderers.
 					pi.registerEntryRenderer("progress", () => new Text("entry row 1\nentry row 2\nentry row 3", 0, 0));
@@ -79,8 +83,6 @@ describe("compact view settings and native event lifecycle", () => {
 		harness.sessionManager.appendCustomEntry("progress", {});
 		const { view, submit, text, rebind } = await createView(harness);
 		await rebind();
-		expect(text()).toContain("full detail");
-		// The transcript stays in chronological order: status, plain, compaction, then progress.
 		const rows = () =>
 			text()
 				.split("\n")
@@ -90,7 +92,42 @@ describe("compact view settings and native event lifecycle", () => {
 			const index = all.indexOf("[compaction]");
 			return index < 0 ? [] : all.slice(index - before, index - before + count);
 		};
-		const heading = expect.stringContaining("▾ Activity");
+		return { harness, view, submit, text, rebind, rows, compactionSlice };
+	}
+
+	test("compact view on hides cards and compaction summary in place", async () => {
+		const { harness, view, submit, text, compactionSlice } = await setupCompactViewFixture();
+		const children = [...view.chatContainer.children];
+		for (const command of [
+			"/compact-view",
+			"/cv",
+			"/compact-view on",
+			"/compact-view toggle",
+			"/cv on",
+			"/cv toggle",
+		] as const) {
+			await submit("/compact-view off");
+			view.defaultEditor.setText(command);
+			await submit(command);
+			expect(harness.settingsManager.getCompactView()).toBe(true);
+			expect(text()).toContain("Activity");
+			for (const [index, child] of children.entries()) {
+				expect(view.chatContainer.children[index]).toBe(child);
+			}
+			for (const card of ["plain", "entry"]) {
+				expect(text()).not.toContain(`${card} row 1`);
+				expect(text()).not.toContain(`${card} row 3`);
+			}
+			expect(text()).not.toContain("[compaction]");
+			expect(compactionSlice(0, 2)).toEqual([]);
+			expect(view.defaultEditor.getText()).toBe("");
+		}
+	});
+
+	test("commands and selector change the current view in place; rebind keeps the session snapshot", async () => {
+		const { harness, view, submit, text, rebind, rows, compactionSlice } = await setupCompactViewFixture();
+		expect(text()).toContain("full detail");
+		// The transcript stays in chronological order: status, plain, compaction, then progress.
 		const summaryRow = `Compacted from 5,000 tokens (${keyText("app.tools.expand")} to expand)`;
 		const expandedCard = [
 			"",
@@ -111,48 +148,46 @@ describe("compact view settings and native event lifecycle", () => {
 		view.setToolsExpanded(false);
 		const children = [...view.chatContainer.children];
 		const saved = structuredClone(harness.session.messages);
-		for (const [command, enabled] of [
-			["/compact-view", true],
-			["/compact-view", "hybrid"],
-			["/compact-view", false],
-			["/cv", true],
-			["/cv", "hybrid"],
-			["/cv", false],
-			["/compact-view on", true],
-			["/compact-view off", false],
-			["/compact-view toggle", true],
-			["/compact-view toggle", false],
-			["/compact-view hybrid", "hybrid"],
-			["/compact-view invalid", "hybrid"],
-			["/compact-view toggle", false],
-			["/cv on", true],
-			["/cv off", false],
-			["/cv toggle", true],
-			["/cv toggle", false],
-			["/cv hybrid", "hybrid"],
-			["/cv invalid", "hybrid"],
-			["/cv toggle", false],
-			["/cv on", true],
+		for (const [setup, command, enabled] of [
+			["/compact-view", "/compact-view", "hybrid"],
+			[undefined, "/compact-view", false],
+			["/cv", "/cv", "hybrid"],
+			[undefined, "/cv", false],
+			["/compact-view on", "/compact-view off", false],
+			["/compact-view on", "/compact-view toggle", false],
+			[undefined, "/compact-view hybrid", "hybrid"],
+			[undefined, "/compact-view invalid", "hybrid"],
+			[undefined, "/compact-view toggle", false],
+			["/cv on", "/cv off", false],
+			["/cv on", "/cv toggle", false],
+			[undefined, "/cv hybrid", "hybrid"],
+			[undefined, "/cv invalid", "hybrid"],
+			[undefined, "/cv toggle", false],
 		] as const) {
+			if (setup !== undefined) {
+				await submit(setup);
+			}
 			view.defaultEditor.setText(command);
 			await submit(command);
 			expect(harness.settingsManager.getCompactView()).toBe(enabled);
-			expect(text().includes("Activity")).toBe(!!enabled);
-			for (const [index, child] of children.entries()) expect(view.chatContainer.children[index]).toBe(child);
-			// Existing cards switch form in place: hidden when on, two rows each when hybrid, complete when off.
+			expect(text().includes("Activity")).toBe(enabled === "hybrid");
+			for (const [index, child] of children.entries()) {
+				expect(view.chatContainer.children[index]).toBe(child);
+			}
+			// Existing cards switch form in place: two rows each when hybrid, complete when off.
 			for (const card of ["plain", "entry"]) {
-				expect(text().includes(`${card} row 1`)).toBe(enabled !== true);
+				expect(text()).toContain(`${card} row 1`);
 				expect(text().includes(`${card} row 3`)).toBe(enabled === false);
 			}
-			// The compaction summary too: hidden when on, two rows under the heading when hybrid, and when off
+			// The compaction summary too: two rows under the heading when hybrid, and when off
 			// its blank row and its card.
-			if (enabled === true) expect(text()).not.toContain("[compaction]");
-			else if (enabled) {
-				expect(rows()[0]).toEqual(heading);
-				expect(compactionSlice(0, 2)).toEqual(["[compaction]", summaryRow]);
-			} else expect(compactionSlice(2, 6)).toEqual(["", "", "[compaction]", "", summaryRow, ""]);
+			const expectedCompaction =
+				enabled === "hybrid" ? ["[compaction]", summaryRow] : ["", "", "[compaction]", "", summaryRow, ""];
+			expect(enabled === "hybrid" ? rows()[0]?.includes("▾ Activity") : true).toBe(true);
+			expect(compactionSlice(enabled === false ? 2 : 0, enabled === false ? 6 : 2)).toEqual(expectedCompaction);
 			expect(view.defaultEditor.getText()).toBe("");
 		}
+		await submit("/cv on");
 		expect(text().match(/Usage: \/compact-view \[on\|off\|hybrid\|toggle\]/g)).toHaveLength(2);
 		const suggestions = await view.autocompleteProvider?.getSuggestions(["/cv"], 0, 3, {
 			signal: new AbortController().signal,
@@ -166,11 +201,11 @@ describe("compact view settings and native event lifecycle", () => {
 		expect(text()).toContain("▾ Activity");
 		// A rebuilt transcript, as after a compaction, makes new cards; they start in the two-row form.
 		await rebind();
-		expect(rows()[0]).toEqual(heading);
+		expect(rows()[0]).toContain("▾ Activity");
 		expect(compactionSlice(0, 2)).toEqual(["[compaction]", summaryRow]);
 		// Ctrl+O shows the whole card, with its blank row above it.
 		view.setToolsExpanded(true);
-		expect(rows()[0]).toEqual(heading);
+		expect(rows()[0]).toContain("▾ Activity");
 		expect(compactionSlice(2, 10)).toEqual(expandedCard);
 		view.setToolsExpanded(false);
 		await submit("/compact-view");
@@ -179,7 +214,11 @@ describe("compact view settings and native event lifecycle", () => {
 		await submit("/cv");
 		expect(harness.settingsManager.getCompactView()).toBe(true);
 		view.showSettingsSelector();
-		const selector = view.editorContainer.children[0] as SettingsSelectorComponent;
+		const selector = view.editorContainer.children[0];
+		expect(selector).toBeInstanceOf(SettingsSelectorComponent);
+		if (!(selector instanceof SettingsSelectorComponent)) {
+			throw new Error("expected SettingsSelectorComponent");
+		}
 		selector.getSettingsList().selectItem("compact-view");
 		selector.getSettingsList().handleInput("\r");
 		expect(harness.settingsManager.getCompactView()).toBe("hybrid");
@@ -274,7 +313,10 @@ describe("compact view settings and native event lifecycle", () => {
 			view.setToolsExpanded(true);
 			expect(text()).toContain("agent detail");
 			expect(text()).toContain("entry detail");
-			update!("live output\nlive full detail");
+			if (!update) {
+				throw new Error("expected update callback");
+			}
+			update("live output\nlive full detail");
 			await vi.waitFor(() => expect(text()).toContain("live full detail"));
 			await submit("/compact-view off");
 			expect(text()).not.toContain("Activity");
@@ -284,8 +326,9 @@ describe("compact view settings and native event lifecycle", () => {
 			expect(convertToLlm(harness.session.messages)).toEqual(llm);
 		} finally {
 			finish();
-			if (stripAnsi(view.editorContainer.render(80).join("\n")).includes("Your choice"))
+			if (stripAnsi(view.editorContainer.render(80).join("\n")).includes("Your choice")) {
 				view.editorContainer.children[0].handleInput?.("\x1b");
+			}
 			await run;
 		}
 		expect(text()).toContain("Final assistant");
@@ -314,7 +357,9 @@ describe("compact view settings and native event lifecycle", () => {
 		onTestFinished(async () => {
 			await harness.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
 			for (const job of listBackgroundCommands(jobs)) {
-				if (!backgroundCommandFinished(job)) await cancelBackgroundCommand(jobs, job.id);
+				if (!backgroundCommandFinished(job)) {
+					await cancelBackgroundCommand(jobs, job.id);
+				}
 			}
 			harness.cleanup();
 			rmSync(root, { recursive: true, force: true });
@@ -357,17 +402,26 @@ describe("compact view settings and native event lifecycle", () => {
 
 		const renderer = harness.session.extensionRunner.getMessageRenderer(BACKGROUND_COMMAND_NOTICE);
 		expect(renderer, "background notices have a compact renderer").toBeTypeOf("function");
+		expect(notice).toBeDefined();
+		if (!renderer || !notice) {
+			throw new Error("expected background notice and renderer");
+		}
 		const compactRow = (message: CustomMessage, width: number) => {
-			const lines = renderer!(
+			const rendered = renderer(
 				message,
 				{ compactView: true, expanded: false, outputPad: 1, keyText, keyHint },
 				theme,
-			)!.render(width);
+			);
+			expect(rendered).toBeDefined();
+			if (!rendered) {
+				throw new Error("expected rendered background notice");
+			}
+			const lines = rendered.render(width);
 			expect(lines).toHaveLength(1);
 			expect(visibleWidth(lines[0])).toBeLessThanOrEqual(width);
 			return stripAnsi(lines[0]).trim();
 		};
-		const row = compactRow(notice!, 80);
+		const row = compactRow(notice, 80);
 		expect(row).toContain("1");
 		await rebind();
 		expect(text()).toContain("▾ Activity");

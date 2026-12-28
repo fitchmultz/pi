@@ -10,6 +10,36 @@ function textOutput(result: { content: Array<{ type: string; text?: string }> })
 	return result.content.flatMap((part) => (part.type === "text" ? [part.text ?? ""] : [])).join("\n");
 }
 
+interface ParsedTruncation {
+	content: string;
+	truncated: boolean;
+	truncatedBy: "lines" | "bytes" | null;
+	totalLines: number;
+	outputLines: number;
+	firstLineExceedsLimit: boolean;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function getTruncation(details: unknown): ParsedTruncation | undefined {
+	if (!isRecord(details) || !isRecord(details.truncation)) {
+		return undefined;
+	}
+	const { content, truncated, truncatedBy, totalLines, outputLines, firstLineExceedsLimit } = details.truncation;
+	if (typeof content !== "string" || typeof truncated !== "boolean" || typeof firstLineExceedsLimit !== "boolean") {
+		return undefined;
+	}
+	if (typeof totalLines !== "number" || typeof outputLines !== "number") {
+		return undefined;
+	}
+	if (truncatedBy !== "lines" && truncatedBy !== "bytes" && truncatedBy !== null) {
+		return undefined;
+	}
+	return { content, truncated, truncatedBy, totalLines, outputLines, firstLineExceedsLimit };
+}
+
 it("exposes the same optional JSON selection schema through the read definition and wrapper", () => {
 	const schemas = [createReadToolDefinition(process.cwd()).parameters, createReadTool(process.cwd()).parameters];
 	expect(schemas[0].properties.json).toEqual(schemas[1].properties.json);
@@ -266,25 +296,29 @@ describe("read JSON selection", () => {
 		writeFileSync(path, JSON.stringify({ rows }));
 		const json = { path: "/rows" };
 		const first = await read({ path, json });
-		expect(first.details?.truncation).toMatchObject({
+		const firstTruncation = getTruncation(first.details);
+		expect(firstTruncation).toMatchObject({
 			truncated: true,
 			truncatedBy: "lines",
 			totalLines: 2102,
 			outputLines: 2000,
 		});
+		if (!firstTruncation) {
+			throw new Error("Expected truncation details");
+		}
 		expect(textOutput(first)).toContain(
 			'[Showing JSON selection lines 1-2000 of 2102. Use offset=2001 with the same json={"path":"/rows"} to continue.]',
 		);
 		const next = await read({ path, json, offset: 2001 });
 		expect(next.details).toBeUndefined();
-		expect(JSON.parse(`${first.details?.truncation?.content}\n${textOutput(next)}`)).toEqual(rows);
+		expect(JSON.parse(`${firstTruncation.content}\n${textOutput(next)}`)).toEqual(rows);
 	});
 
 	it("reads the JSON document only once for a past-end page", async () => {
 		let reads = 0;
 		const tool = createReadTool(directory, {
 			operations: {
-				access: async () => {},
+				access: async () => undefined,
 				readFile: async () => Buffer.from(`[${++reads}]`),
 			},
 		});
@@ -300,21 +334,24 @@ describe("read JSON selection", () => {
 		writeFileSync(path, JSON.stringify({ rows }));
 		const json = { path: "/rows" };
 		const first = await read({ path, json });
-		const truncation = first.details?.truncation;
+		const truncation = getTruncation(first.details);
 		expect(truncation).toMatchObject({ truncated: true, truncatedBy: "bytes" });
-		expect(Buffer.byteLength(truncation!.content)).toBeLessThanOrEqual(50 * 1024);
+		if (!truncation) {
+			throw new Error("Expected truncation details");
+		}
+		expect(Buffer.byteLength(truncation.content)).toBeLessThanOrEqual(50 * 1024);
 		expect(textOutput(first)).toContain(
-			`[Showing JSON selection lines 1-${truncation!.outputLines} of 102 (50.0KB limit). Use offset=${truncation!.outputLines + 1} with the same json={"path":"/rows"} to continue.]`,
+			`[Showing JSON selection lines 1-${truncation.outputLines} of 102 (50.0KB limit). Use offset=${truncation.outputLines + 1} with the same json={"path":"/rows"} to continue.]`,
 		);
-		const next = await read({ path, json, offset: truncation!.outputLines + 1 });
+		const next = await read({ path, json, offset: truncation.outputLines + 1 });
 		expect(next.details).toBeUndefined();
-		expect(JSON.parse(`${truncation!.content}\n${textOutput(next)}`)).toEqual(rows);
+		expect(JSON.parse(`${truncation.content}\n${textOutput(next)}`)).toEqual(rows);
 	});
 
 	it("does not suggest source-file sed offsets for an oversized selected scalar", async () => {
 		writeFileSync(path, JSON.stringify({ payload: "x".repeat(60_000) }));
 		const result = await read({ path, json: { path: "/payload" } });
-		expect(result.details?.truncation).toMatchObject({ firstLineExceedsLimit: true, outputLines: 0 });
+		expect(getTruncation(result.details)).toMatchObject({ firstLineExceedsLimit: true, outputLines: 0 });
 		expect(textOutput(result)).toContain("JSON selection line 1");
 		expect(textOutput(result)).toContain("json.path/json.fields");
 		expect(textOutput(result)).toContain("bash");

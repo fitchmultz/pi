@@ -20,17 +20,30 @@ import { createChangeWorkingDirExtension } from "../../src/extensions/change-wor
 import { createCodemodeExtension } from "../../src/extensions/codemode/index.ts";
 import { createHarness, getMessageText, type Harness } from "./harness.ts";
 
+function requireDefined<T>(value: T | undefined | null, label: string): T {
+	if (value === undefined || value === null) {
+		throw new Error(`expected ${label}`);
+	}
+	return value;
+}
+
 describe("PIF-363: path-scoped instructions in SDK requests", () => {
-	let harness: Harness;
-	let session: AgentSession;
+	let harness!: Harness;
+	let session!: AgentSession;
+	const activeHarnesses: Harness[] = [];
+	const activeSessions: AgentSession[] = [];
 	let root: string;
 	let repo: string;
 	let sub: string;
 	const requests: TranscriptContext[] = [];
 
-	afterEach(() => {
-		session?.dispose();
-		harness?.cleanup();
+	afterEach(async () => {
+		while (activeSessions.length > 0) {
+			await activeSessions.pop()?.dispose();
+		}
+		while (activeHarnesses.length > 0) {
+			activeHarnesses.pop()?.cleanup();
+		}
 		requests.length = 0;
 	});
 
@@ -41,11 +54,14 @@ describe("PIF-363: path-scoped instructions in SDK requests", () => {
 
 	async function prepareWorkspace(workspaceInstruction = "workspace instruction") {
 		harness = await createHarness();
+		activeHarnesses.push(harness);
 		root = join(realpathSync(harness.tempDir), "workspace");
 		repo = join(root, "repo");
 		sub = join(repo, "sub");
 		mkdirSync(sub, { recursive: true });
-		if (workspaceInstruction) writeFileSync(join(root, "AGENTS.md"), workspaceInstruction);
+		if (workspaceInstruction !== "") {
+			writeFileSync(join(root, "AGENTS.md"), workspaceInstruction);
+		}
 		writeFileSync(join(repo, "AGENTS.md"), "shadowed instruction");
 		writeFileSync(join(repo, "AGENTS.override.md"), "\uFEFFrepo instruction");
 		writeFileSync(join(sub, "CLAUDE.MD"), "child instruction");
@@ -79,6 +95,7 @@ describe("PIF-363: path-scoped instructions in SDK requests", () => {
 			sessionManager,
 		});
 		session = created.session;
+		activeSessions.push(session);
 		await session.bindExtensions({});
 		session.setActiveToolsByName(["read", "ls", "grep", "find", "edit", "write", "bash", "change_dir", "codemode"]);
 	}
@@ -92,12 +109,12 @@ describe("PIF-363: path-scoped instructions in SDK requests", () => {
 
 	async function run(...calls: ReturnType<typeof fauxToolCall>[]) {
 		harness.setResponses([
-			...(calls.length ? [capture(fauxAssistantMessage(calls, { stopReason: "toolUse" }))] : []),
+			...(calls.length > 0 ? [capture(fauxAssistantMessage(calls, { stopReason: "toolUse" }))] : []),
 			capture(fauxAssistantMessage("done")),
 		]);
 		await session.prompt("go");
 		expect(session.getLastAssistantText()).toBe("done");
-		return requests.at(-1)!;
+		return requireDefined(requests.at(-1), "last captured request");
 	}
 
 	function instructions(context: TranscriptContext) {
@@ -123,13 +140,19 @@ describe("PIF-363: path-scoped instructions in SDK requests", () => {
 					(pi) => {
 						pi.on("before_agent_start", ({ systemPromptOptions }, ctx) => {
 							starts.push(systemPromptOptions.contextFiles[0].content);
-							review = () => ctx.getContextFilesForDirectory!(root)[0].content;
+							review = () =>
+								requireDefined(ctx.getContextFilesForDirectory?.(root), "getContextFilesForDirectory")[0]
+									.content;
 							systemPromptOptions.sections.extra = "run guidance";
 						});
 						pi.on(
 							"context_with_system",
 							({ messages }, ctx) => {
-								effective.push(ctx.getEffectiveSystemPromptOptions!().contextFiles![0].content);
+								const contextFiles = requireDefined(
+									ctx.getEffectiveSystemPromptOptions?.().contextFiles,
+									"effective contextFiles",
+								);
+								effective.push(contextFiles[0].content);
 								projected.push(getCurrentSystemPrompt(messages));
 							},
 							{ readOnly: true },
@@ -182,17 +205,20 @@ describe("PIF-363: path-scoped instructions in SDK requests", () => {
 			const override = join(session.agentDir, "AGENTS.override.md");
 			const hold = await session.acquireWorkingSession();
 			await hold.release();
-			session.dispose();
+			await session.dispose();
 			writeFileSync(override, "\uFEFFglobal override");
 			writeFileSync(join(root, "AGENTS.md"), "not reloaded");
 			({ session } = await createAgentSession({
 				workingSession: hold.state,
 				modelRuntime: harness.session.modelRuntime,
 			}));
+			activeSessions.push(session);
 			await session.bindExtensions({});
 			const contents = async () => {
 				await run();
-				return session.getEffectiveSystemPromptOptions().contextFiles!.map((file) => file.content);
+				return requireDefined(session.getEffectiveSystemPromptOptions().contextFiles, "contextFiles").map(
+					(file) => file.content,
+				);
 			};
 			expect(await contents()).toEqual(["global override", "workspace instruction"]);
 			rmSync(override);
@@ -203,13 +229,15 @@ describe("PIF-363: path-scoped instructions in SDK requests", () => {
 			expect(await contents()).toEqual(["recreated", "workspace instruction"]);
 		});
 
-		it.each(["filtered", "inherited"])("handles a new global file with an empty %s list", async (kind) => {
+		async function runEmptyGlobalList(filtered: boolean) {
 			await setup(
 				{
 					extensionFactories: [
 						(pi) => {
 							pi.on("before_agent_start", ({ systemPromptOptions }) => {
-								if (kind === "filtered") systemPromptOptions.contextFiles = [];
+								if (filtered) {
+									systemPromptOptions.contextFiles = [];
+								}
 							});
 							pi.on("tool_result", () => {
 								writeFileSync(join(session.agentDir, "AGENTS.md"), "new global");
@@ -222,48 +250,89 @@ describe("PIF-363: path-scoped instructions in SDK requests", () => {
 			rmSync(join(session.agentDir, "AGENTS.md"));
 			const continuation = await run(fauxToolCall("ls", {}));
 			expect(contextSection(requests[0])).toBeUndefined();
-			if (kind === "filtered") expect(contextSection(continuation)).toBeUndefined();
-			else expect(contextSection(continuation)).toContain("new global");
+			return continuation;
+		}
+
+		it("handles a new global file with an empty filtered list", async () => {
+			const continuation = await runEmptyGlobalList(true);
+			expect(contextSection(continuation)).toBeUndefined();
 		});
 
-		it.each(["file", "filter", "section", "prompt"])(
-			"keeps an extension's %s override for this run only",
-			async (kind) => {
-				await setup({
-					extensionFactories: [
-						(pi) => {
-							pi.on("before_agent_start", (event) => {
-								if (event.messageType !== "user" || event.prompt !== "replace") return;
-								if (kind === "prompt") return { systemPrompt: "replacement" };
-								if (kind === "filter") event.systemPromptOptions.contextFiles = [];
-								else if (kind === "section") event.systemPromptOptions.sections.project_context = "replacement";
-								else event.systemPromptOptions.contextFiles[0].content = "replacement";
-							});
-						},
-					],
-				});
-				if (kind === "filter") rmSync(join(session.agentDir, "AGENTS.md"));
-				harness.setResponses([
-					() => {
-						writeFileSync(join(session.agentDir, "AGENTS.md"), "new file");
-						return fauxAssistantMessage([fauxToolCall("ls", {})], { stopReason: "toolUse" });
+		it("handles a new global file with an empty inherited list", async () => {
+			const continuation = await runEmptyGlobalList(false);
+			expect(contextSection(continuation)).toContain("new global");
+		});
+
+		async function runExtensionOverride(kind: "file" | "filter" | "section" | "prompt") {
+			await setup({
+				extensionFactories: [
+					(pi) => {
+						pi.on("before_agent_start", (event) => {
+							if (event.messageType !== "user" || event.prompt !== "replace") {
+								return;
+							}
+							if (kind === "prompt") {
+								return { systemPrompt: "replacement" };
+							}
+							if (kind === "filter") {
+								event.systemPromptOptions.contextFiles = [];
+							} else if (kind === "section") {
+								event.systemPromptOptions.sections.project_context = "replacement";
+							} else {
+								event.systemPromptOptions.contextFiles[0].content = "replacement";
+							}
+						});
 					},
-					capture(fauxAssistantMessage("done")),
-				]);
-				await session.prompt("replace");
-				if (kind === "prompt") expect(getCurrentSystemPrompt(requests[0].messages)).toBe("replacement");
-				else if (kind === "filter") expect(contextSection(requests[0])).toBeUndefined();
-				else expect(contextSection(requests[0])).toContain("replacement");
-				expect(getCurrentSystemPrompt(requests[0].messages)).not.toContain("\nnew file\n");
-				expect(contextSection(await run())).toContain("new file");
-			},
-		);
+				],
+			});
+			if (kind === "filter") {
+				rmSync(join(session.agentDir, "AGENTS.md"));
+			}
+			harness.setResponses([
+				() => {
+					writeFileSync(join(session.agentDir, "AGENTS.md"), "new file");
+					return fauxAssistantMessage([fauxToolCall("ls", {})], { stopReason: "toolUse" });
+				},
+				capture(fauxAssistantMessage("done")),
+			]);
+			await session.prompt("replace");
+		}
+
+		it("keeps an extension's file override for this run only", async () => {
+			await runExtensionOverride("file");
+			expect(contextSection(requests[0])).toContain("replacement");
+			expect(getCurrentSystemPrompt(requests[0].messages)).not.toContain("\nnew file\n");
+			expect(contextSection(await run())).toContain("new file");
+		});
+
+		it("keeps an extension's filter override for this run only", async () => {
+			await runExtensionOverride("filter");
+			expect(contextSection(requests[0])).toBeUndefined();
+			expect(getCurrentSystemPrompt(requests[0].messages)).not.toContain("\nnew file\n");
+			expect(contextSection(await run())).toContain("new file");
+		});
+
+		it("keeps an extension's section override for this run only", async () => {
+			await runExtensionOverride("section");
+			expect(contextSection(requests[0])).toContain("replacement");
+			expect(getCurrentSystemPrompt(requests[0].messages)).not.toContain("\nnew file\n");
+			expect(contextSection(await run())).toContain("new file");
+		});
+
+		it("keeps an extension's prompt override for this run only", async () => {
+			await runExtensionOverride("prompt");
+			expect(getCurrentSystemPrompt(requests[0].messages)).toBe("replacement");
+			expect(getCurrentSystemPrompt(requests[0].messages)).not.toContain("\nnew file\n");
+			expect(contextSection(await run())).toContain("new file");
+		});
 	});
 
 	describe("PIF-401: visible context files for an extension", () => {
 		it("keeps startup order and selects only the requested directory's delivered rules after change_dir", async () => {
 			await setup();
 			const ctx = session.extensionRunner.createContext();
+			const getContextFiles = (dir: string) =>
+				requireDefined(ctx.getContextFilesForDirectory?.(dir), "getContextFilesForDirectory");
 			const sibling = join(root, "repo-other");
 			mkdirSync(sibling);
 			writeFileSync(join(sibling, "AGENTS.md"), "sibling rule");
@@ -271,39 +340,39 @@ describe("PIF-363: path-scoped instructions in SDK requests", () => {
 			const result = await run(fauxToolCall("change_dir", { path: sub }));
 			expect(instructions(result)).toMatch(/sibling rule.*repo instruction.*child instruction/s);
 			expect(session.executionCwd).toBe(sub);
-			const startup = session.getEffectiveSystemPromptOptions().contextFiles!;
+			const startup = requireDefined(session.getEffectiveSystemPromptOptions().contextFiles, "startup contextFiles");
 			expect(startup.map((file) => file.content)).toEqual(["agent instruction", "workspace instruction"]);
 			writeFileSync(join(repo, "AGENTS.override.md"), "not yet delivered");
-			expect(ctx.getContextFilesForDirectory!(sub).map((file) => file.content)).toEqual([
+			expect(getContextFiles(sub).map((file) => file.content)).toEqual([
 				"agent instruction",
 				"workspace instruction",
 				"repo instruction",
 				"child instruction",
 			]);
-			expect(ctx.getContextFilesForDirectory!(sibling)).toEqual([
+			expect(getContextFiles(sibling)).toEqual([
 				...startup,
 				{ path: join(sibling, "AGENTS.md"), content: "sibling rule" },
 			]);
-			expect(ctx.getContextFilesForDirectory!(root)).toEqual(startup);
+			expect(getContextFiles(root)).toEqual(startup);
 		});
 
 		it("uses the stamped full read, then the replacement and removal on the active branch", async () => {
 			await setup();
 			const ctx = session.extensionRunner.createContext();
+			const getContextFiles = (dir: string) =>
+				requireDefined(ctx.getContextFilesForDirectory?.(dir), "getContextFilesForDirectory");
 			const path = join(sub, "CLAUDE.MD");
 			await run(fauxToolCall("read", { path }));
-			const before = session.sessionManager.getLeafId()!;
+			const before = requireDefined(session.sessionManager.getLeafId(), "leaf id");
 			rmSync(path);
 			rmSync(join(repo, "AGENTS.override.md"));
 			writeFileSync(join(root, "AGENTS.md"), "revised workspace");
-			const contents = () => ctx.getContextFilesForDirectory!(sub).map((file) => file.content);
+			const contents = () => getContextFiles(sub).map((file) => file.content);
 			const original = ["agent instruction", "workspace instruction", "repo instruction", "child instruction"];
 			expect(contents()).toEqual(original);
 			await run(fauxToolCall("ls", { path: sub }));
 			expect(contents()).toEqual(["agent instruction", "revised workspace", "shadowed instruction"]);
-			expect(ctx.getContextFilesForDirectory!(dirname(root))).toEqual(
-				session.getEffectiveSystemPromptOptions().contextFiles,
-			);
+			expect(getContextFiles(dirname(root))).toEqual(session.getEffectiveSystemPromptOptions().contextFiles);
 			await session.navigateTree(before);
 			expect(contents()).toEqual(original);
 		});
@@ -321,8 +390,10 @@ describe("PIF-363: path-scoped instructions in SDK requests", () => {
 			writeFileSync(join(repo, "AGENTS.override.md"), "changed source");
 			await run(fauxToolCall("ls", { path: repo }));
 			const ctx = session.extensionRunner.createContext();
-			expect(ctx.getContextFilesForDirectory!(target).at(-1)).toEqual({ path, content: "repo instruction" });
-			expect(ctx.getContextFilesForDirectory!(repo).at(-1)?.content).toBe("changed source");
+			const getContextFiles = (dir: string) =>
+				requireDefined(ctx.getContextFilesForDirectory?.(dir), "getContextFilesForDirectory");
+			expect(getContextFiles(target).at(-1)).toEqual({ path, content: "repo instruction" });
+			expect(getContextFiles(repo).at(-1)?.content).toBe("changed source");
 		});
 
 		it("preserves SDK files sharing a directory and respects the effective prompt", async () => {
@@ -337,16 +408,24 @@ describe("PIF-363: path-scoped instructions in SDK requests", () => {
 					(pi) => {
 						pi.on("before_agent_start", (event, ctx) => {
 							event.systemPromptOptions.sections.project_context = "custom project context";
-							snapshots.push(ctx.getContextFilesForDirectory!(sub).map((file) => file.content));
+							const found = requireDefined(
+								ctx.getContextFilesForDirectory?.(sub),
+								"getContextFilesForDirectory",
+							);
+							snapshots.push(found.map((file) => file.content));
 						});
 						pi.on("agent_start", (_event, ctx) => {
-							snapshots.push(ctx.getContextFilesForDirectory!(sub).map((file) => file.content));
+							const found = requireDefined(
+								ctx.getContextFilesForDirectory?.(sub),
+								"getContextFilesForDirectory",
+							);
+							snapshots.push(found.map((file) => file.content));
 						});
 					},
 				],
 			});
 			const ctx = session.extensionRunner.createContext();
-			expect(ctx.getContextFilesForDirectory!(sub)).toEqual(files);
+			expect(requireDefined(ctx.getContextFilesForDirectory?.(sub), "getContextFilesForDirectory")).toEqual(files);
 			await run();
 			expect(snapshots).toEqual([[], []]);
 		});
@@ -361,19 +440,23 @@ describe("PIF-363: path-scoped instructions in SDK requests", () => {
 			writeFileSync(target, "original");
 			const hold = await session.acquireWorkingSession();
 			await hold.release();
-			session.dispose();
-			if (change === "removed") rmSync(path);
-			else writeFileSync(path, "updated workspace instruction");
+			await session.dispose();
+			if (change === "removed") {
+				rmSync(path);
+			} else {
+				writeFileSync(path, "updated workspace instruction");
+			}
 
 			const restored = await createAgentSession({
 				workingSession: hold.state,
 				modelRuntime: harness.session.modelRuntime,
 			});
 			session = restored.session;
+			activeSessions.push(session);
 			await session.bindExtensions({});
 			const edit = () => fauxToolCall("edit", { path: target, edits: [{ oldText: "original", newText: "edited" }] });
 			const review = await run(edit());
-			const prompt = getCurrentSystemPrompt(requests[0]!.messages);
+			const prompt = getCurrentSystemPrompt(requests[0].messages);
 			expect(prompt.includes("workspace instruction")).toBe(change !== "added");
 			expect(prompt).not.toContain("updated workspace instruction");
 			expect(readFileSync(target, "utf8")).toBe("original");
@@ -511,7 +594,7 @@ describe("PIF-363: path-scoped instructions in SDK requests", () => {
 		expect(instructions(await run(fauxToolCall("ls", { path: sibling })))).toContain("no longer apply");
 	});
 
-	it.each(["ls", "read"])("keeps sibling instruction scopes distinct after %s of a shared target", async (tool) => {
+	const runSiblingSharedTarget = async (tool: "ls" | "read") => {
 		await setup();
 		const shared = join(root, "shared");
 		writeFileSync(shared, "shared rule");
@@ -527,7 +610,17 @@ describe("PIF-363: path-scoped instructions in SDK requests", () => {
 				.join("")
 				.match(/shared rule/g),
 		).toHaveLength(2);
-		if (tool === "ls") expect(instructions(result)).toContain(join(root, "a", "AGENTS.md"));
+		return result;
+	};
+
+	it("keeps sibling instruction scopes distinct after ls of a shared target", async () => {
+		const result = await runSiblingSharedTarget("ls");
+		expect(instructions(result)).toContain(join(root, "a", "AGENTS.md"));
+		expect(instructions(result)).toContain(join(root, "b", "AGENTS.md"));
+	});
+
+	it("keeps sibling instruction scopes distinct after read of a shared target", async () => {
+		const result = await runSiblingSharedTarget("read");
 		expect(instructions(result)).toContain(join(root, "b", "AGENTS.md"));
 	});
 
@@ -697,8 +790,11 @@ describe("PIF-363: path-scoped instructions in SDK requests", () => {
 		);
 		expect(instructions(discovery)).not.toContain("workspace instruction");
 
-		if (change === "deleted") rmSync(rules);
-		else writeFileSync(rules, "Workspace instruction");
+		if (change === "deleted") {
+			rmSync(rules);
+		} else {
+			writeFileSync(rules, "Workspace instruction");
+		}
 		const edit = () => fauxToolCall("edit", { path, edits: [{ oldText: "original", newText: "edited" }] });
 		const review = instructions(await run(edit()));
 		expect(review).toContain(
@@ -827,17 +923,27 @@ describe("PIF-363: path-scoped instructions in SDK requests", () => {
 		await run(fauxToolCall("read", { path: rules }), fauxToolCall("read", { path: file, limit: 1 }));
 		await run(fauxToolCall("ls", { path: nested }));
 		manager.appendCompaction("clean", null, 100);
-		manager.setSessionFile(manager.getSessionFile()!);
+		manager.setSessionFile(requireDefined(manager.getSessionFile(), "session file"));
 		session.refreshContext();
 
 		const payloads = manager.getBranch({ images: "defer" }).flatMap<object>((entry) => {
-			if (entry.type === "message" && entry.message.role === "toolResult" && entry.message.toolName === "read")
+			if (entry.type === "message" && entry.message.role === "toolResult" && entry.message.toolName === "read") {
 				return [entry.message];
-			if (entry.type === "custom_message" && entry.customType === "pi.scoped-instructions") return [entry];
+			}
+			if (entry.type === "custom_message" && entry.customType === "pi.scoped-instructions") {
+				return [entry];
+			}
 			return [];
 		});
 		// Both reads and the nested instruction are deferred; the short root binding is not.
-		const deferred = () => payloads.filter((payload) => Object.getOwnPropertyDescriptor(payload, "details")?.get);
+		const deferred = () =>
+			payloads.filter((payload) => {
+				const descriptor = Object.getOwnPropertyDescriptor(payload, "details");
+				return (
+					descriptor !== undefined &&
+					Object.entries(descriptor).some(([key, value]) => key === "get" && typeof value === "function")
+				);
+			});
 		expect(deferred()).toHaveLength(3);
 		const restored = instructions(await run());
 		expect(restored).toContain("direct rule");
@@ -973,7 +1079,11 @@ describe("PIF-363: path-scoped instructions in SDK requests", () => {
 						},
 					});
 					pi.on("tool_call", (event) => {
-						if (event.toolName === "batch" && Array.isArray(event.input.paths) && !event.input.paths.length) {
+						if (
+							event.toolName === "batch" &&
+							Array.isArray(event.input.paths) &&
+							event.input.paths.length === 0
+						) {
 							event.input.paths.push(join(root, "original"), join(sub, "moved"));
 						}
 					});
@@ -1019,11 +1129,14 @@ describe("PIF-363: path-scoped instructions in SDK requests", () => {
 		await setup();
 		await run();
 		const manager = session.sessionManager;
-		const before = manager.getLeafId()!;
+		const before = requireDefined(manager.getLeafId(), "leaf id");
 		await run(fauxToolCall("change_dir", { path: "repo/sub" }));
-		const kept = manager
-			.getBranch()
-			.find((entry) => entry.type === "custom_message" && entry.details === join(repo, "AGENTS.override.md"))!;
+		const kept = requireDefined(
+			manager
+				.getBranch()
+				.find((entry) => entry.type === "custom_message" && entry.details === join(repo, "AGENTS.override.md")),
+			"kept scoped-instructions entry",
+		);
 		manager.appendCompaction("tail", kept.id, 100);
 		session.refreshContext();
 		expect(instructions(await run()).match(/child instruction/g)).toHaveLength(1);
@@ -1042,8 +1155,9 @@ describe("PIF-363: path-scoped instructions in SDK requests", () => {
 			extensionFactories: [
 				(pi) => {
 					pi.on("turn_end", (event) => {
-						if (event.toolResults.length)
+						if (event.toolResults.length > 0) {
 							return { entries: [{ type: "compaction", summary: "rollover", firstKeptEntryId: null }] };
+						}
 					});
 				},
 			],
@@ -1062,7 +1176,10 @@ describe("PIF-363: path-scoped instructions in SDK requests", () => {
 		]);
 		await session.prompt("go");
 		await vi.waitFor(() => expect(requests.some((ctx) => instructions(ctx).includes("Background run "))).toBe(true));
-		const completion = requests.find((ctx) => instructions(ctx).includes("Background run "))!;
+		const completion = requireDefined(
+			requests.find((ctx) => instructions(ctx).includes("Background run ")),
+			"background completion request",
+		);
 		expect(instructions(completion)).toMatch(/repo instruction.*child instruction/s);
 	});
 });

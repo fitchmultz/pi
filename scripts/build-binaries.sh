@@ -62,10 +62,12 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         --platform)
+            [[ $# -ge 2 && -n "$2" ]] || { echo "--platform requires a value" >&2; exit 1; }
             PLATFORM="$2"
             shift 2
             ;;
         --out)
+            [[ $# -ge 2 && -n "$2" ]] || { echo "--out requires a value" >&2; exit 1; }
             OUTPUT_DIR="$2"
             shift 2
             ;;
@@ -162,15 +164,18 @@ for platform in "${PLATFORMS[@]}"; do
     cp dist/modes/interactive/theme/*.json "$OUTPUT_DIR/$platform/theme/"
     mkdir -p "$OUTPUT_DIR/$platform/assets"
     cp dist/modes/interactive/assets/* "$OUTPUT_DIR/$platform/assets/"
-    cp -r dist/core/export-html "$OUTPUT_DIR/$platform/"
-    cp -r docs "$OUTPUT_DIR/$platform/"
-    cp -r examples "$OUTPUT_DIR/$platform/"
+    cp -R dist/core/export-html "$OUTPUT_DIR/$platform/"
+    cp -R docs "$OUTPUT_DIR/$platform/"
+    cp -R examples "$OUTPUT_DIR/$platform/"
 
     # Copy the selected architecture's native platform helpers next to the executable.
-    native_platform="$platform"
-    native_path="native/${native_platform%-*}/prebuilds"
+    native_path="native/${platform%-*}/prebuilds"
     mkdir -p "$OUTPUT_DIR/$platform/$native_path"
-    cp -R "../tui/$native_path/$native_platform" "$OUTPUT_DIR/$platform/$native_path/"
+    if [[ "$platform" == linux-* ]]; then
+        cp -R "../tui/$native_path/$platform-"{gnu,musl} "$OUTPUT_DIR/$platform/$native_path/"
+    else
+        cp -R "../tui/$native_path/$platform" "$OUTPUT_DIR/$platform/$native_path/"
+    fi
 done
 
 if [[ "$NO_ARCHIVE" == "false" ]]; then
@@ -180,14 +185,23 @@ if [[ "$NO_ARCHIVE" == "false" ]]; then
     for platform in "${PLATFORMS[@]}"; do
         # Use a wrapper directory for mise compatibility.
         echo "Creating pi-$platform.tar.gz..."
-        mv "$platform" pi && tar -czf pi-$platform.tar.gz pi && mv pi "$platform"
+        (
+            set -euo pipefail
+            mv "$platform" pi
+            tar -czf "pi-$platform.tar.gz" pi
+            mv pi "$platform"
+        )
     done
 
     # Extract archives for easy local testing
     echo "==> Extracting archives for testing..."
     for platform in "${PLATFORMS[@]}"; do
-        rm -rf "$platform"
-        tar -xzf pi-$platform.tar.gz && mv pi "$platform"
+        (
+            set -euo pipefail
+            rm -rf "$platform"
+            tar -xzf "pi-$platform.tar.gz"
+            mv pi "$platform"
+        )
     done
 fi
 
@@ -195,7 +209,7 @@ echo ""
 echo "==> Build complete!"
 if [[ "$NO_ARCHIVE" == "false" ]]; then
     echo "Archives available in $OUTPUT_DIR/"
-    ls -lh *.tar.gz 2>/dev/null || true
+    ls -lh -- ./*.tar.gz 2>/dev/null || true
 fi
 echo ""
 echo "Extracted directories for testing:"

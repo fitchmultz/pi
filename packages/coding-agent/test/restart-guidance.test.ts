@@ -52,8 +52,67 @@ import { createTestUiContext } from "./suite/harness.ts";
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
-	for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+	for (const cleanup of cleanups.splice(0).reverse()) {
+		await cleanup();
+	}
 });
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isUnknownArray(value: unknown): value is unknown[] {
+	return Array.isArray(value);
+}
+
+function parseJsonObject(text: string): Record<string, unknown> {
+	const parsed: unknown = JSON.parse(text);
+	if (!isRecord(parsed)) {
+		throw new Error("Expected JSON object");
+	}
+	return parsed;
+}
+
+function requireSessionFile(manager: SessionManager): string {
+	const file = manager.getSessionFile();
+	if (file === undefined) {
+		throw new Error("Expected session file");
+	}
+	return file;
+}
+
+function requirePayload(value: unknown): Payload {
+	if (!isRecord(value)) {
+		throw new Error("Expected payload object");
+	}
+	const cloned = structuredClone(value);
+	const payload: Payload = {};
+	if ("messages" in cloned) {
+		if (!isUnknownArray(cloned.messages)) {
+			throw new Error("Expected payload messages array");
+		}
+		payload.messages = cloned.messages;
+	}
+	if ("input" in cloned) {
+		if (!isUnknownArray(cloned.input)) {
+			throw new Error("Expected payload input array");
+		}
+		payload.input = cloned.input;
+	}
+	if ("instructions" in cloned) {
+		if (typeof cloned.instructions !== "string") {
+			throw new Error("Expected payload instructions string");
+		}
+		payload.instructions = cloned.instructions;
+	}
+	if ("tools" in cloned) {
+		if (!isUnknownArray(cloned.tools)) {
+			throw new Error("Expected payload tools array");
+		}
+		payload.tools = cloned.tools;
+	}
+	return payload;
+}
 
 // Vitest's fork supplies real IPC admission; the actual owner creates/cleans its native socket.
 // No launcher replacement or installed runtime is involved in this source-level regression.
@@ -70,20 +129,22 @@ async function managedFixture(
 	const root = mkdtempSync(join(tmpdir(), "pi-restart-guidance-"));
 	const disconnectHandlers = new Set(process.listeners("disconnect"));
 	const messageHandlers = new Set(process.listeners("message"));
-	expect(process.send).toBeTypeOf("function");
+	expect(typeof Reflect.get(process, "send")).toBe("function");
 	expect(process.connected).toBe(true);
 	vi.stubEnv(MANAGED_CLI_ENV, "1");
 	vi.stubEnv(MANAGED_PROTOCOL_ENV, MANAGED_PROTOCOL_VERSION);
 	const managed = createManagedRestart();
 	expect(managed).toBeDefined();
+	if (!managed) {
+		throw new Error("Expected managed restart owner");
+	}
 	// The managed owner unrefs IPC, but Vitest loads modules for this worker over that channel. Without
 	// the reference, the worker exits when such a load is all it waits for, as the lazy imports of the
 	// first extension loaded from disk are.
 	process.channel?.ref();
 	const faux = fauxProvider();
-	const sessionManager = options.sessionFile
-		? SessionManager.open(options.sessionFile)
-		: SessionManager.create(root, root);
+	const sessionManager =
+		options.sessionFile !== undefined ? SessionManager.open(options.sessionFile) : SessionManager.create(root, root);
 	const cwd = sessionManager.getCwd();
 	const settingsManager = SettingsManager.inMemory({ cacheWarming: "off", ...options.settings });
 	const loader = new DefaultResourceLoader({
@@ -102,7 +163,7 @@ async function managedFixture(
 					baseUrl: faux.getModel().baseUrl,
 					apiKey: "faux-key",
 					models: faux.models,
-					streamSimple: faux.provider.streamSimple,
+					streamSimple: (...args) => faux.provider.streamSimple(...args),
 				});
 				pi.registerTool({
 					name: "work",
@@ -130,17 +191,23 @@ async function managedFixture(
 	const h = { session, sessionManager };
 	let closed = false;
 	const close = async () => {
-		if (closed) return;
+		if (closed) {
+			return;
+		}
 		closed = true;
 		// Public reload emits session_shutdown; print mode prevents reopening control during cleanup.
 		await h.session.bindExtensions({ mode: "print" });
 		await h.session.reload();
-		h.session.dispose();
+		await h.session.dispose();
 		for (const handler of process.listeners("disconnect")) {
-			if (!disconnectHandlers.has(handler)) process.removeListener("disconnect", handler);
+			if (!disconnectHandlers.has(handler)) {
+				process.removeListener("disconnect", handler);
+			}
 		}
 		for (const handler of process.listeners("message")) {
-			if (!messageHandlers.has(handler)) process.removeListener("message", handler);
+			if (!messageHandlers.has(handler)) {
+				process.removeListener("message", handler);
+			}
 		}
 	};
 	cleanups.push(async () => {
@@ -149,7 +216,7 @@ async function managedFixture(
 	});
 	let shutdownRequested = false;
 	// As the CLI does before the mode binds the extensions.
-	managed!.bindSession(() => h.session);
+	managed.bindSession(() => h.session);
 	await h.session.bindExtensions({
 		mode: options.mode ?? "tui",
 		uiContext: createTestUiContext(options.ui),
@@ -158,7 +225,9 @@ async function managedFixture(
 		},
 	});
 	await h.session.setModel(faux.getModel());
-	if (options.mode !== "print") expect(process.env[RESTART_SOCKET_ENV]).toBeDefined();
+	if (options.mode !== "print" && process.env[RESTART_SOCKET_ENV] === undefined) {
+		throw new Error("Expected restart socket env in managed TUI mode");
+	}
 	const requests: TranscriptContext[] = [];
 	const response =
 		(tools = false) =>
@@ -175,7 +244,7 @@ async function managedFixture(
 			{ triggerTurn: true },
 		);
 	};
-	return { h, faux, requests, response, wake, close, managed: managed!, shutdownRequested: () => shutdownRequested };
+	return { h, faux, requests, response, wake, close, managed, shutdownRequested: () => shutdownRequested };
 }
 
 interface Payload {
@@ -211,43 +280,57 @@ async function payloads(
 		const options = {
 			apiKey: `x.${Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "fixture" } })).toString("base64url")}.x`,
 			onPayload(value: unknown) {
-				captures.push(structuredClone(value) as Payload);
+				captures.push(requirePayload(value));
 				throw new Error("offline payload captured");
 			},
 		};
-		const result = await (api === "openai-completions"
-			? completionsStream({ ...model, api }, context, options)
-			: api === "openai-responses"
-				? responsesStream({ ...model, api }, context, options)
-				: codexStream({ ...model, api }, context, options)
-		).result();
+		const runStream = () => {
+			if (api === "openai-completions") {
+				return completionsStream({ ...model, api }, context, options);
+			}
+			if (api === "openai-responses") {
+				return responsesStream({ ...model, api }, context, options);
+			}
+			return codexStream({ ...model, api }, context, options);
+		};
+		const result = await runStream().result();
 		expect(result.errorMessage).toContain("offline payload captured");
 	}
 	return captures;
 }
 
 async function expectStableRequests(contexts: TranscriptContext[]) {
-	for (const api of ["openai-completions", "openai-responses", "openai-codex-responses"] as const) {
+	const completionCaptures = await payloads(contexts, "openai-completions");
+	for (let i = 1; i < completionCaptures.length; i++) {
+		const previous = completionCaptures[i - 1];
+		const current = completionCaptures[i];
+		expect(current.tools).toEqual(previous.tools);
+		expect(current.messages?.[0]).toEqual(previous.messages?.[0]);
+	}
+	for (const api of ["openai-responses", "openai-codex-responses"] as const) {
 		const captures = await payloads(contexts, api);
 		for (let i = 1; i < captures.length; i++) {
 			const previous = captures[i - 1];
 			const current = captures[i];
 			expect(current.tools).toEqual(previous.tools);
-			if (api === "openai-completions") expect(current.messages?.[0]).toEqual(previous.messages?.[0]);
-			else {
-				expect(current.input?.slice(0, previous.input?.length)).toEqual(previous.input);
-				expect(current.instructions).toEqual(previous.instructions);
-			}
+			expect(current.input?.slice(0, previous.input?.length)).toEqual(previous.input);
+			expect(current.instructions).toEqual(previous.instructions);
 		}
 	}
 }
 
 function restartSection(context: TranscriptContext): string {
 	const head = context.messages[0];
-	expect(head?.role).toBe("system");
-	if (head?.role !== "system") throw new Error("Expected system head");
-	expect(head.sections?.restart).toMatch(/^<restart>\nUse \/reload[\s\S]*\n<\/restart>$/);
-	return head.sections!.restart!;
+	expect(head.role).toBe("system");
+	if (head.role !== "system") {
+		throw new Error("Expected system head");
+	}
+	const restart = head.sections?.restart;
+	expect(restart).toMatch(/^<restart>\nUse \/reload[\s\S]*\n<\/restart>$/);
+	if (typeof restart !== "string") {
+		throw new Error("Expected restart section");
+	}
+	return restart;
 }
 
 describe("actual managed restart guidance", () => {
@@ -279,35 +362,40 @@ describe("actual managed restart guidance", () => {
 					message: fauxAssistantMessage("", { stopReason: "aborted" }),
 				});
 				await f.managed.completeShutdown();
-				const message = writeSpy.mock.calls
-					.map(([message]) => message)
-					.find(
-						(message) =>
-							typeof message === "object" &&
-							message !== null &&
-							"type" in message &&
-							message.type === "pi:restart",
-					);
-				if (!message || typeof message !== "object" || !("session" in message))
+				const sentMessage = writeSpy.mock.calls
+					.map((call): unknown => call[0])
+					.find((candidate) => isRecord(candidate) && candidate.type === "pi:restart");
+				if (
+					!isRecord(sentMessage) ||
+					!isRecord(sentMessage.session) ||
+					typeof sentMessage.session.workingSession !== "string"
+				) {
 					throw new Error("Missing restart handoff");
-				const session = message.session as { workingSession: string };
-				expect(dirname(session.workingSession)).not.toBe(journalDir);
-				expect(statSync(dirname(session.workingSession)).mode & 0o777).toBe(0o700);
-				expect(statSync(session.workingSession).mode & 0o777).toBe(0o600);
-				const raw = JSON.parse(readFileSync(session.workingSession, "utf8")) as Record<string, unknown>;
+				}
+				const workingSessionPath = sentMessage.session.workingSession;
+				expect(dirname(workingSessionPath)).not.toBe(journalDir);
+				expect(statSync(dirname(workingSessionPath)).mode & 0o777).toBe(0o700);
+				expect(statSync(workingSessionPath).mode & 0o777).toBe(0o600);
+				const raw = parseJsonObject(readFileSync(workingSessionPath, "utf8"));
 				expect(raw.header).toMatchObject({ id: f.h.session.sessionId });
 				expect(Object.hasOwn(raw, "entries")).toBe(false);
-				expect(raw.journal).toEqual({
-					bytes: statSync(f.h.session.sessionFile!).size,
-					crc32: expect.any(Number),
-					entryCount: f.h.sessionManager.getEntries({ images: "defer" }).length,
-					entryIdsSha256: expect.stringMatching(/^[a-f0-9]{64}$/),
-				});
+				const sessionFile = f.h.session.sessionFile;
+				if (sessionFile === undefined) {
+					throw new Error("Expected session file");
+				}
+				if (!isRecord(raw.journal)) {
+					throw new Error("Expected journal metadata");
+				}
+				expect(raw.journal.bytes).toBe(statSync(sessionFile).size);
+				expect(typeof raw.journal.crc32).toBe("number");
+				expect(raw.journal.entryCount).toBe(f.h.sessionManager.getEntries({ images: "defer" }).length);
+				expect(raw.journal.entryIdsSha256).toMatch(/^[a-f0-9]{64}$/);
+				expect(Object.keys(raw.journal).sort()).toEqual(["bytes", "crc32", "entryCount", "entryIdsSha256"]);
 				// Managed restart capture never calls getEntries() without { images: "defer" }.
 				expect(getEntriesSpy.mock.calls.every(([opts]) => opts?.images === "defer")).toBe(true);
 				expect(statSync(journalDir).mode & 0o777).toBe(0o775);
-				expect(existsSync(f.h.session.sessionFile!)).toBe(true);
-				rmSync(dirname(session.workingSession), { recursive: true });
+				expect(existsSync(sessionFile)).toBe(true);
+				rmSync(dirname(workingSessionPath), { recursive: true });
 			} finally {
 				getEntriesSpy.mockRestore();
 				writeSpy.mockRestore();
@@ -355,14 +443,18 @@ describe("actual managed restart guidance", () => {
 			});
 			f.faux.setResponses(delivery === "deferred" ? [f.response(), f.response(true), f.response()] : [f.response()]);
 			await f.h.session.prompt("Seed");
-			if (delivery === "idle") await f.wake();
+			if (delivery === "idle") {
+				await f.wake();
+			}
 			await f.h.session.waitForIdle();
 			expect(hooks).toEqual(["user", "custom"]);
 			f.faux.setResponses([f.response()]);
 			await f.h.session.prompt("Next user");
 			expect(hooks).toEqual(["user", "custom", "user"]);
 			expect(f.requests).toHaveLength(4);
-			for (const request of f.requests) restartSection(request);
+			for (const request of f.requests) {
+				restartSection(request);
+			}
 			expect(f.h.session.messages.filter((m) => m.role === "custom" && m.customType === "wake")).toHaveLength(1);
 			await expectStableRequests(f.requests);
 		},
@@ -374,7 +466,7 @@ describe("actual managed restart guidance", () => {
 		await f.h.session.prompt("Seed");
 		await f.h.session.reload();
 		await f.wake();
-		const file = f.h.sessionManager.getSessionFile()!;
+		const file = requireSessionFile(f.h.sessionManager);
 		await f.close();
 		const hooks: string[] = [];
 		const reopened = await managedFixture({
@@ -391,7 +483,9 @@ describe("actual managed restart guidance", () => {
 		expect(hooks).toEqual(["custom"]);
 		expect(f.requests).toHaveLength(3);
 		expect(reopened.requests).toHaveLength(2);
-		for (const request of [...f.requests, ...reopened.requests]) restartSection(request);
+		for (const request of [...f.requests, ...reopened.requests]) {
+			restartSection(request);
+		}
 		await expectStableRequests([...f.requests, ...reopened.requests]);
 	});
 
@@ -409,7 +503,9 @@ describe("actual managed restart guidance", () => {
 		await f.wake();
 		expect(hooks).toEqual(["custom"]);
 		expect(f.requests).toHaveLength(2);
-		for (const request of f.requests) restartSection(request);
+		for (const request of f.requests) {
+			restartSection(request);
+		}
 		// Custom-message runs prepare the full prompt before their first request (#10739), so the head stays stable.
 		await expectStableRequests(f.requests);
 	});
@@ -421,8 +517,10 @@ describe("actual managed restart guidance", () => {
 				(pi) => {
 					pi.on("before_agent_start", (event) => {
 						hooks.push(event.messageType);
-						if (event.messageType === "user" && event.prompt === "Force")
-							event.systemPromptOptions.forceSystemPrompt = "Exact forced text.";
+						if (event.messageType === "user" && event.prompt === "Force") {
+							const promptOptions = event.systemPromptOptions;
+							promptOptions.forceSystemPrompt = "Exact forced text.";
+						}
 					});
 				},
 			],
@@ -434,8 +532,10 @@ describe("actual managed restart guidance", () => {
 		await f.h.session.prompt("Force");
 		expect(f.requests).toHaveLength(3);
 		const postHook = `Exact forced text.\n\n${guidance}`;
-		for (const request of f.requests.slice(1)) expect(getCurrentSystemPrompt(request.messages)).toBe(postHook);
-		expect(readFileSync(f.h.sessionManager.getSessionFile()!, "utf8")).not.toContain("Exact forced text.");
+		for (const request of f.requests.slice(1)) {
+			expect(getCurrentSystemPrompt(request.messages)).toBe(postHook);
+		}
+		expect(readFileSync(requireSessionFile(f.h.sessionManager), "utf8")).not.toContain("Exact forced text.");
 		await f.wake();
 		expect(hooks).toEqual(["user", "user", "custom"]);
 		expect(f.requests).toHaveLength(5);
@@ -443,7 +543,7 @@ describe("actual managed restart guidance", () => {
 			restartSection(request);
 			expect(getCurrentSystemPrompt(request.messages)).not.toContain("Exact forced text.");
 		}
-		const file = f.h.sessionManager.getSessionFile()!;
+		const file = requireSessionFile(f.h.sessionManager);
 		await f.close();
 		const reopened = await managedFixture({ sessionFile: file });
 		await reopened.wake();
@@ -470,7 +570,7 @@ describe("actual managed restart guidance", () => {
 		const childRoot = mkdtempSync(join(tmpdir(), "pi-restart-guidance-child-"));
 		cleanups.push(async () => rmSync(childRoot, { recursive: true, force: true }));
 		const created = SessionManager.create(childRoot, childRoot);
-		const file = created.getSessionFile()!;
+		const file = requireSessionFile(created);
 		const journal = [
 			{ ...created.getHeader(), parentSession: f.h.sessionManager.getSessionFile() },
 			...f.h.sessionManager.getBranch(),
@@ -522,9 +622,11 @@ describe("actual managed restart guidance", () => {
 		recorded.faux.setResponses([recorded.response()]);
 		await recorded.h.session.prompt("Seed");
 		const recordedHead = recorded.requests[0].messages[0];
-		if (recordedHead?.role !== "system") throw new Error("Expected system head");
+		if (recordedHead.role !== "system") {
+			throw new Error("Expected system head");
+		}
 		expect(recordedHead.sections?.restart).toBeUndefined();
-		const file = recorded.h.sessionManager.getSessionFile()!;
+		const file = requireSessionFile(recorded.h.sessionManager);
 		await recorded.close();
 		const managed = await managedFixture({ sessionFile: file });
 		await managed.wake();
@@ -564,17 +666,23 @@ describe("stale extension code in a managed session", () => {
 			);
 		setVersion("1.0.0");
 		writeFileSync(join(packageDir, "extension.ts"), "export default function () {}\n");
-		const seen = {
+		const seen: {
 			/** Latest `restart` footer status, and how often it was set: once per look at the disk. */
-			status: "never set" as string | undefined,
-			looks: 0,
+			status: string | undefined;
+			looks: number;
 			/** How often the editor was read: once per idle test. */
-			editorReads: 0,
+			editorReads: number;
 			/** How often the session's background work was asked for. */
+			workAsks: number;
+			notices: string[];
+		} = {
+			status: "never set",
+			looks: 0,
+			editorReads: 0,
 			workAsks: 0,
-			notices: [] as string[],
+			notices: [],
 		};
-		const state = { draft: "", work: [] as BackgroundWork[] };
+		const state: { draft: string; work: BackgroundWork[] } = { draft: "", work: [] };
 		const f = await managedFixture({
 			settings: { packages: [packageDir], ...settings },
 			extensions: [
@@ -587,7 +695,9 @@ describe("stale extension code in a managed session", () => {
 			],
 			ui: {
 				setStatus: (key, text) => {
-					if (key !== "restart") return;
+					if (key !== "restart") {
+						return;
+					}
 					seen.status = text;
 					seen.looks++;
 				},
@@ -661,13 +771,16 @@ describe("stale extension code in a managed session", () => {
 			expect(await f.managed.captureFinal(f.h.session)).toBe(true);
 			await f.managed.completeShutdown();
 			const handoff = send.mock.calls
-				.map(([message]) => message as { type?: string; request?: object; session?: { workingSession: string } })
-				.find((message) => message.type === "pi:restart");
-			expect(handoff?.request).toEqual({});
+				.map((call): unknown => call[0])
+				.find((candidate) => isRecord(candidate) && candidate.type === "pi:restart");
+			if (!isRecord(handoff) || !isRecord(handoff.session) || typeof handoff.session.workingSession !== "string") {
+				throw new Error("Expected pi:restart handoff");
+			}
+			expect(handoff.request).toEqual({});
 			expect(handoff).toMatchObject({
 				session: { sessionId: f.h.session.sessionId, sessionFile: f.h.session.sessionFile },
 			});
-			rmSync(dirname(handoff!.session!.workingSession), { recursive: true });
+			rmSync(dirname(handoff.session.workingSession), { recursive: true });
 		} finally {
 			send.mockRestore();
 		}
@@ -677,9 +790,10 @@ describe("stale extension code in a managed session", () => {
 		{
 			blocker: "an unsent draft",
 			block: (f: Awaited<ReturnType<typeof staleFixture>>) => {
-				f.state.draft = "half a thought";
+				const { state } = f;
+				state.draft = "half a thought";
 				return () => {
-					f.state.draft = "";
+					state.draft = "";
 				};
 			},
 			decided: (f: Awaited<ReturnType<typeof staleFixture>>) => f.seen.editorReads,
@@ -697,9 +811,10 @@ describe("stale extension code in a managed session", () => {
 		{
 			blocker: "background work",
 			block: (f: Awaited<ReturnType<typeof staleFixture>>) => {
-				f.state.work = [{ id: "run-1", description: "run is active", cancel: async () => {} }];
+				const { state } = f;
+				state.work = [{ id: "run-1", description: "run is active", cancel: async () => undefined }];
 				return () => {
-					f.state.work = [];
+					state.work = [];
 				};
 			},
 			decided: (f: Awaited<ReturnType<typeof staleFixture>>) => f.seen.workAsks,
@@ -723,8 +838,8 @@ describe("stale extension code in a managed session", () => {
 		const f = await staleFixture({ restartWhenStale: true });
 		await f.makeStale();
 		f.state.work = [
-			{ id: "bg-cmd-1", description: "watch-pr", survivesRestart: true, cancel: async () => {} },
-			{ id: "run-1", description: "in-process script", cancel: async () => {} },
+			{ id: "bg-cmd-1", description: "watch-pr", survivesRestart: true, cancel: async () => undefined },
+			{ id: "run-1", description: "in-process script", cancel: async () => undefined },
 		];
 		const asks = f.seen.workAsks;
 		await vi.advanceTimersByTimeAsync(30_000);
@@ -732,7 +847,9 @@ describe("stale extension code in a managed session", () => {
 		expect(f.shutdownRequested()).toBe(false);
 
 		// Once only restart-safe work remains, the automatic restart proceeds without waiting for it.
-		f.state.work = [{ id: "bg-cmd-1", description: "watch-pr", survivesRestart: true, cancel: async () => {} }];
+		f.state.work = [
+			{ id: "bg-cmd-1", description: "watch-pr", survivesRestart: true, cancel: async () => undefined },
+		];
 		await vi.advanceTimersByTimeAsync(30_000);
 		await vi.waitFor(() => expect(f.shutdownRequested()).toBe(true));
 		expect(f.seen.notices).toEqual(["Extensions changed on disk; restarting Pi on the same saved session."]);
@@ -860,7 +977,7 @@ describe("stale extension code in a managed session", () => {
 			RESTART_HANDOFF_ENV,
 			JSON.stringify({
 				sessionId: seedSession.getSessionId(),
-				sessionFile: seedSession.getSessionFile()!,
+				sessionFile: requireSessionFile(seedSession),
 				workingSession,
 				failure: "Candidate runtime failed readiness check",
 			}),

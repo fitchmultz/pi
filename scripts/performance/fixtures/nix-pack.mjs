@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { isDeepStrictEqual } from "node:util";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
@@ -8,6 +9,7 @@ import { performance } from "node:perf_hooks";
 import { witness } from "../proof.mjs";
 
 const repo = process.env.PI_PERF_REPO;
+assert.ok(repo !== undefined);
 const payload = process.env.PI_PERF_ARTIFACT_REPO ?? repo;
 // The archives nix/package.nix packs in its install phase, in its order.
 const names = ["chord", "telemetry", "schema", "ai", "tui", "agent", "codemode", "mcp", "durable", "coding-agent"];
@@ -25,7 +27,7 @@ try {
 	);
 	const started = performance.now();
 	if (existsSync(driver)) {
-		assert.equal(payload, repo, "Nix driver derives its root; use the after root as --artifact-repo");
+		assert.ok(payload === repo, "Nix driver derives its root; use the after root as --artifact-repo");
 		execFileSync(process.execPath, [driver, output, ...names], {
 			cwd: repo,
 			env: process.env,
@@ -46,7 +48,7 @@ try {
 		}
 	}
 	const elapsedMs = performance.now() - started;
-	assert.deepEqual(readdirSync(output).sort(), names.map((name) => `${name}.tgz`).sort());
+	assert.ok(isDeepStrictEqual(new Set(readdirSync(output)), new Set(names.map((name) => `${name}.tgz`))));
 	const hashes = Object.fromEntries(
 		names.map((name) => [
 			name,

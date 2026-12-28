@@ -3,11 +3,43 @@ import { generateImages } from "../src/api/google-images.ts";
 import { builtinModels } from "../src/providers/all.ts";
 import type { ImageModel } from "../src/types.ts";
 
-const NANO_BANANA_2_1 = builtinModels().getModelOfType(
-	"image",
-	"google",
-	"gemini-nano-banana-2.1",
-) as ImageModel<"google-images">;
+function requireGoogleImageModel(id: string): ImageModel<"google-images"> {
+	const model = builtinModels().getModelOfType("image", "google", id);
+	if (!model || model.api !== "google-images") {
+		throw new Error(`Expected google-images model ${id}`);
+	}
+	return { ...model, api: "google-images" };
+}
+
+function requestUrl(input: string | URL | Request): string {
+	if (typeof input === "string") {
+		return input;
+	}
+	if (input instanceof URL) {
+		return input.toString();
+	}
+	return input.url;
+}
+
+async function requestBodyText(input: string | URL | Request, init?: RequestInit, fallback = ""): Promise<string> {
+	if (typeof init?.body === "string") {
+		return init.body;
+	}
+	if (input instanceof Request) {
+		return await input.clone().text();
+	}
+	return fallback;
+}
+
+function parseJsonObject(text: string): Record<string, unknown> {
+	const parsed: unknown = JSON.parse(text);
+	if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+		throw new Error("Expected JSON object");
+	}
+	return Object.fromEntries(Object.entries(parsed));
+}
+
+const NANO_BANANA_2_1 = requireGoogleImageModel("gemini-nano-banana-2.1");
 
 describe("google-images", () => {
 	it("registers active non-deprecated Nano Banana models with image output pricing on the built-in google provider", () => {
@@ -28,11 +60,10 @@ describe("google-images", () => {
 	it("sends generateContent with text/image parts, responseModalities, imageConfig, and filters thought parts", async () => {
 		const requests: Array<{ url: string; headers: Headers; body: Record<string, unknown> }> = [];
 		const fakeFetch: typeof fetch = async (input, init) => {
-			const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+			const url = requestUrl(input);
 			const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
-			const bodyText =
-				typeof init?.body === "string" ? init.body : input instanceof Request ? await input.clone().text() : "";
-			requests.push({ url, headers, body: JSON.parse(bodyText) as Record<string, unknown> });
+			const bodyText = await requestBodyText(input, init);
+			requests.push({ url, headers, body: parseJsonObject(bodyText) });
 			return new Response(
 				JSON.stringify({
 					responseId: "resp-img-1",
@@ -100,12 +131,12 @@ describe("google-images", () => {
 			totalTokens: 1600,
 		});
 		// Image output rate ($30/M) is used rather than text output rate ($7.50/M).
-		expect(result.usage!.cost.output).toBeCloseTo((30 / 1_000_000) * 1500, 10);
+		expect(result.usage?.cost.output).toBeCloseTo((30 / 1_000_000) * 1500, 10);
 
 		expect(requests).toHaveLength(1);
-		expect(requests[0]!.url).toContain("/models/gemini-nano-banana-2.1:generateContent");
-		expect(requests[0]!.headers.get("x-goog-api-key")).toBe("test-gemini-key");
-		expect(requests[0]!.body).toMatchObject({
+		expect(requests[0].url).toContain("/models/gemini-nano-banana-2.1:generateContent");
+		expect(requests[0].headers.get("x-goog-api-key")).toBe("test-gemini-key");
+		expect(requests[0].body).toMatchObject({
 			store: false,
 			contents: [
 				{
@@ -142,13 +173,8 @@ describe("google-images", () => {
 				size: "2K",
 				fetch: async (input, init) => {
 					seenHeaders.push(new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined)));
-					const bodyText =
-						typeof init?.body === "string"
-							? init.body
-							: input instanceof Request
-								? await input.clone().text()
-								: "";
-					seenBodies.push(JSON.parse(bodyText) as Record<string, unknown>);
+					const bodyText = await requestBodyText(input, init);
+					seenBodies.push(parseJsonObject(bodyText));
 					return new Response(
 						JSON.stringify({
 							candidates: [
@@ -170,8 +196,8 @@ describe("google-images", () => {
 		expect(result.stopReason).toBe("stop");
 		expect(result.output).toEqual([{ type: "image", mimeType: "image/png", data: "aW1hZ2U=" }]);
 		expect(seenHeaders).toHaveLength(1);
-		expect(seenHeaders[0]!.get("cf-aig-authorization")).toBe("Bearer cf-aig-token-123");
-		expect(seenHeaders[0]!.get("x-goog-api-key")).toBe("explicit-google-key");
+		expect(seenHeaders[0].get("cf-aig-authorization")).toBe("Bearer cf-aig-token-123");
+		expect(seenHeaders[0].get("x-goog-api-key")).toBe("explicit-google-key");
 		expect(seenBodies[0]).toMatchObject({
 			store: false,
 			generationConfig: {
@@ -190,7 +216,7 @@ describe("google-images", () => {
 					customGatewayHeaders.push(
 						new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined)),
 					);
-					customGatewayBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+					customGatewayBodies.push(parseJsonObject(await requestBodyText(input, init, "{}")));
 					return new Response(
 						JSON.stringify({
 							candidates: [
@@ -208,8 +234,8 @@ describe("google-images", () => {
 				},
 			},
 		);
-		expect(customGatewayHeaders[0]!.get("cf-aig-authorization")).toBe("Bearer cf-aig-token-123");
-		expect(customGatewayHeaders[0]!.get("x-goog-api-key")).toBe("cf-aig-token-123");
+		expect(customGatewayHeaders[0].get("cf-aig-authorization")).toBe("Bearer cf-aig-token-123");
+		expect(customGatewayHeaders[0].get("x-goog-api-key")).toBe("cf-aig-token-123");
 		expect(customGatewayBodies[0]).toMatchObject({ store: false });
 
 		// Non-Gemini custom endpoints leave `store` unset.
@@ -224,8 +250,8 @@ describe("google-images", () => {
 			{ input: [{ type: "text", text: "A circle" }] },
 			{
 				apiKey: "proxy-key",
-				fetch: async (_input, init) => {
-					customBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+				fetch: async (input, init) => {
+					customBodies.push(parseJsonObject(await requestBodyText(input, init, "{}")));
 					return new Response(
 						JSON.stringify({
 							candidates: [

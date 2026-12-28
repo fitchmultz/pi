@@ -10,6 +10,18 @@ export const DEFAULT_DISK_CACHE_WRITES_PER_PRUNE = 16;
 export const DEFAULT_DISK_CACHE_MAX_FILES = 128;
 export const DEFAULT_DISK_CACHE_MAX_BYTES = 128 * 1024 * 1024;
 
+function isSafeCacheKey(key: string): boolean {
+	return (
+		key.length > 0 &&
+		key !== "." &&
+		key !== ".." &&
+		!key.includes("/") &&
+		!key.includes("\\") &&
+		!key.includes("\0") &&
+		!key.includes("..")
+	);
+}
+
 export interface BoundedDiskCacheOptions {
 	/** Subdirectory under `${XDG_CACHE_HOME:-~/.cache}/pi/`. */
 	subdir: string;
@@ -65,11 +77,19 @@ export class BoundedDiskCache {
 
 	/** Resolved cache directory path, computed dynamically from the current `XDG_CACHE_HOME`. */
 	directory(): string {
-		return join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "pi", this.subdir);
+		const cacheHome = process.env.XDG_CACHE_HOME;
+		return join(
+			cacheHome !== undefined && cacheHome !== "" ? cacheHome : join(homedir(), ".cache"),
+			"pi",
+			this.subdir,
+		);
 	}
 
 	/** Read `${key}${extension}` from the cache. Returns `null` on miss/error. */
 	async read(key: string): Promise<Buffer | null> {
+		if (!isSafeCacheKey(key)) {
+			return null;
+		}
 		const dir = this.directory();
 		const path = join(dir, `${key}${this.extension}`);
 		try {
@@ -79,36 +99,46 @@ export class BoundedDiskCache {
 		}
 	}
 
+	private async executeWrite(
+		dir: string,
+		key: string,
+		data: Uint8Array | readonly Uint8Array[],
+		resolveResult: (ok: boolean) => void,
+	): Promise<void> {
+		const temp = join(dir, `${key}.${process.pid}.${++this.writeSequence}.tmp`);
+		try {
+			await mkdir(dir, { recursive: true, mode: 0o700 });
+			await writeFile(temp, data, { mode: 0o600, flag: "wx" });
+			await rename(temp, join(dir, `${key}${this.extension}`));
+		} catch {
+			await unlink(temp).catch(() => undefined);
+			resolveResult(false);
+			return;
+		}
+		resolveResult(true);
+		const now = Date.now();
+		if (++this.writesSincePrune >= this.writesPerPrune || now >= this.nextPrune) {
+			this.writesSincePrune = 0;
+			this.nextPrune = now + this.pruneIntervalMs;
+			await this.prune(dir, now);
+		}
+	}
+
 	/**
 	 * Atomic-rename write with serialized chain and throttled mtime-based pruning.
 	 * Returns `true` on success, `false` on failure. Never throws.
 	 */
 	write(key: string, data: Uint8Array | readonly Uint8Array[]): Promise<boolean> {
+		if (!isSafeCacheKey(key)) {
+			return Promise.resolve(false);
+		}
 		const dir = this.directory();
 		let resolveResult!: (ok: boolean) => void;
 		const result = new Promise<boolean>((resolve) => {
 			resolveResult = resolve;
 		});
 		this.pendingWrites = this.pendingWrites
-			.then(async () => {
-				const temp = join(dir, `${key}.${process.pid}.${++this.writeSequence}.tmp`);
-				try {
-					await mkdir(dir, { recursive: true, mode: 0o700 });
-					await writeFile(temp, data, { mode: 0o600, flag: "wx" });
-					await rename(temp, join(dir, `${key}${this.extension}`));
-				} catch {
-					await unlink(temp).catch(() => {});
-					resolveResult(false);
-					return;
-				}
-				resolveResult(true);
-				const now = Date.now();
-				if (++this.writesSincePrune >= this.writesPerPrune || now >= this.nextPrune) {
-					this.writesSincePrune = 0;
-					this.nextPrune = now + this.pruneIntervalMs;
-					await this.prune(dir, now);
-				}
-			})
+			.then(() => this.executeWrite(dir, key, data, resolveResult))
 			.catch(() => {
 				resolveResult(false);
 			});
@@ -120,16 +150,22 @@ export class BoundedDiskCache {
 		return this.pendingWrites;
 	}
 
-	private async prune(directory: string, now: number): Promise<void> {
+	private async collectLiveImages(
+		directory: string,
+		now: number,
+	): Promise<{ images: { name: string; mtimeMs: number; size: number }[]; totalBytes: number }> {
 		const ext = this.extension;
 		const images: { name: string; mtimeMs: number; size: number }[] = [];
 		let totalBytes = 0;
 		for (const file of await readdir(directory, { withFileTypes: true })) {
 			const temporary = file.name.endsWith(".tmp");
-			if (!file.isFile() || (!temporary && !file.name.endsWith(ext))) continue;
-			const path = join(directory, file.name);
-			const entry = await stat(path).catch(() => undefined);
-			if (!entry) continue;
+			if (!file.isFile() || (!temporary && !file.name.endsWith(ext))) {
+				continue;
+			}
+			const entry = await stat(join(directory, file.name)).catch(() => undefined);
+			if (!entry) {
+				continue;
+			}
 			if (now - entry.mtimeMs > (temporary ? this.tempMaxAgeMs : this.maxAgeMs)) {
 				await this.unlinkFile(directory, file.name);
 			} else if (!temporary) {
@@ -137,11 +173,21 @@ export class BoundedDiskCache {
 				totalBytes += entry.size;
 			}
 		}
-		if (images.length <= this.maxFiles && totalBytes <= this.maxBytes) return;
+		return { images, totalBytes };
+	}
+
+	private async prune(directory: string, now: number): Promise<void> {
+		const { images, totalBytes: initialBytes } = await this.collectLiveImages(directory, now);
+		if (images.length <= this.maxFiles && initialBytes <= this.maxBytes) {
+			return;
+		}
 		images.sort((a, b) => a.mtimeMs - b.mtimeMs);
 		let count = images.length;
+		let totalBytes = initialBytes;
 		for (const { name, size } of images) {
-			if (count <= this.maxFiles && totalBytes <= this.maxBytes) break;
+			if (count <= this.maxFiles && totalBytes <= this.maxBytes) {
+				break;
+			}
 			if (await this.unlinkFile(directory, name)) {
 				count--;
 				totalBytes -= size;

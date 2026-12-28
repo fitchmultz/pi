@@ -38,8 +38,14 @@ function sse(event: object): Response {
 
 function httpRequestBody(body: RequestInit["body"]): Record<string, unknown> {
 	const json = body instanceof Uint8Array ? zstdDecompressSync(body).toString("utf8") : body;
-	if (typeof json !== "string") throw new Error("Expected a JSON request body");
-	return JSON.parse(json) as Record<string, unknown>;
+	if (typeof json !== "string") {
+		throw new Error("Expected a JSON request body");
+	}
+	const parsed: unknown = JSON.parse(json);
+	if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+		throw new Error("Expected a JSON object request body");
+	}
+	return Object.fromEntries(Object.entries(parsed));
 }
 
 afterEach(() => vi.unstubAllGlobals());
@@ -51,8 +57,8 @@ describe("Codex Standard service tier fallback", () => {
 		["onPayload", "priority"],
 		["onPayload", "ultrafast"],
 	] as const)("retries HTTP 400 when %s sets %s and bills at the Standard rate", async (source, tier) => {
-		const onPayload = vi.fn((payload: unknown) =>
-			source === "onPayload" && payload && typeof payload === "object"
+		const onPayload = vi.fn<(payload: unknown) => unknown>((payload) =>
+			source === "onPayload" && typeof payload === "object" && payload !== null
 				? Object.freeze({ ...payload, service_tier: tier })
 				: undefined,
 		);
@@ -74,13 +80,14 @@ describe("Codex Standard service tier fallback", () => {
 			maxRetries: 0,
 		}).result();
 
+		const rejectionMessage: unknown = expect.stringContaining(rejection.message);
 		expect(result).toMatchObject({
 			stopReason: "stop",
 			usage: { cost: { input: 1, output: 2, total: 3 } },
 			diagnostics: [
 				{
 					type: "service_tier_fallback",
-					error: { code: rejection.code, message: expect.stringContaining(rejection.message) },
+					error: { code: rejection.code, message: rejectionMessage },
 					details: { rejectedTier: tier },
 				},
 			],
@@ -162,6 +169,8 @@ describe("Codex Standard service tier fallback", () => {
 	])("retries a WebSocket $type once without a service tier", async (failure) => {
 		const requests: unknown[] = [];
 		class MockWebSocket extends EventTarget {
+			closed = false;
+
 			constructor() {
 				super();
 				queueMicrotask(() => this.dispatchEvent(new Event("open")));
@@ -173,7 +182,9 @@ describe("Codex Standard service tier fallback", () => {
 				queueMicrotask(() => this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(event) })));
 			}
 
-			close(): void {}
+			close(): void {
+				this.closed = true;
+			}
 		}
 		vi.stubGlobal("WebSocket", MockWebSocket);
 		const fetch = vi.fn<typeof globalThis.fetch>();
@@ -184,6 +195,7 @@ describe("Codex Standard service tier fallback", () => {
 			fetch,
 		}).result();
 
+		const rejectionMessage: unknown = expect.stringContaining(rejection.message);
 		expect(result).toMatchObject({
 			stopReason: "stop",
 			responseId: "resp_success",
@@ -191,7 +203,7 @@ describe("Codex Standard service tier fallback", () => {
 			diagnostics: [
 				{
 					type: "service_tier_fallback",
-					error: { code: rejection.code, message: expect.stringContaining(rejection.message) },
+					error: { code: rejection.code, message: rejectionMessage },
 					details: { rejectedTier: "priority" },
 				},
 			],

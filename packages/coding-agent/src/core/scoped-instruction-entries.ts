@@ -23,12 +23,19 @@ export function removalContent(path: string): string {
 	return `The instructions at ${JSON.stringify(path)} no longer apply. Continue to follow applicable parent and child instructions.`;
 }
 
+function instructionPath(details: unknown): string {
+	if (typeof details === "string") {
+		return details;
+	}
+	return isBindingDetails(details) ? details.path : "";
+}
+
 /** Only candidate entries need a snapshot. Null records that their payload contained no instruction. */
 export function instructionChange(entry: FileEntry): { path: string; removed: boolean } | null | undefined {
 	if (entry.type === "custom_message" && entry.customType === INSTRUCTIONS) {
 		const { details } = entry;
-		const path = typeof details === "string" ? details : isBindingDetails(details) ? details.path : undefined;
-		return path ? { path, removed: entry.content === removalContent(path) } : null;
+		const path = instructionPath(details);
+		return path !== "" ? { path, removed: entry.content === removalContent(path) } : null;
 	}
 	if (
 		entry.type === "message" &&

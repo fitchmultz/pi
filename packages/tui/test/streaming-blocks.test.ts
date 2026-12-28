@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { it, test } from "node:test";
 import { Box } from "../src/components/box.ts";
 import { Markdown } from "../src/components/markdown.ts";
 import { Text } from "../src/components/text.ts";
@@ -9,7 +9,7 @@ import { Container } from "../src/tui.ts";
 import { visibleWidth, wrapTextWithAnsi } from "../src/utils.ts";
 import { defaultMarkdownTheme as theme } from "./test-themes.ts";
 
-it("reuses padded child rows even when a streaming sibling moves them", () => {
+await it("reuses padded child rows even when a streaming sibling moves them", () => {
 	const head = new Text("start", 0, 0);
 	let reads = 0;
 	const stable = ["stable", "rows"];
@@ -20,7 +20,7 @@ it("reuses padded child rows even when a streaming sibling moves them", () => {
 		},
 	});
 	const nested = new Container();
-	nested.addChild({ render: () => stable, invalidate: () => {} });
+	nested.addChild({ render: () => stable, invalidate: () => undefined });
 	const box = new Box(1, 0);
 	box.addChild(head);
 	box.addChild(nested);
@@ -36,7 +36,7 @@ it("reuses padded child rows even when a streaming sibling moves them", () => {
 	assert.equal(reads, 2);
 });
 
-it("paints each occurrence of shared child lines in a Box with custom row styling", () => {
+await it("paints each occurrence of shared child lines in a Box with custom row styling", () => {
 	class NumberedBox extends Box {
 		row = 0;
 		protected override renderPaddedLine(line: string): string {
@@ -45,14 +45,14 @@ it("paints each occurrence of shared child lines in a Box with custom row stylin
 	}
 	const box = new NumberedBox(0, 0);
 	const repeated = ["same"];
-	const child = { render: () => repeated, invalidate: () => {} };
+	const child = { render: () => repeated, invalidate: () => undefined };
 	box.addChild(child);
 	box.addChild(child);
 	assert.deepEqual(box.render(12), ["1: same", "2: same"]);
 });
 
-describe("growing Markdown blocks", () => {
-	it("keeps the original four arguments and output for custom highlighters", () => {
+await test("growing Markdown blocks", async (suite) => {
+	await suite.test("keeps the original four arguments and output for custom highlighters", () => {
 		const calls: unknown[][] = [];
 		const custom = {
 			...theme,
@@ -62,14 +62,14 @@ describe("growing Markdown blocks", () => {
 			},
 		};
 		const md = new Markdown("```t", 1, 0, custom, undefined, { isStreaming: () => true });
-		assert.match(md.render(32)[1]!, /custom empty code/);
+		assert.match(md.render(32)[1], /custom empty code/);
 		assert.deepEqual(calls, [["", "t", undefined, true]]);
 		md.setText("```ts\nlet x\n```");
 		md.render(32);
 		assert.deepEqual(calls[1], ["let x", "ts", ["custom empty code"], false]);
 	});
 
-	it("wraps and paints only changed fence rows, but repaints on resize and invalidation", () => {
+	await suite.test("wraps and paints only changed fence rows, but repaints on resize and invalidation", () => {
 		let paints = 0;
 		const style = {
 			bgColor: (line: string) => {
@@ -93,7 +93,7 @@ describe("growing Markdown blocks", () => {
 		assert.equal(md.render(16).length, paints);
 	});
 
-	it("reuses completed table cells and reflows them if a partial cell changes column widths", () => {
+	await suite.test("reuses completed table cells and reflows them if a partial cell changes column widths", () => {
 		const seen: string[] = [];
 		const counting = {
 			...theme,
@@ -119,7 +119,9 @@ describe("growing Markdown blocks", () => {
 			for (const width of [31, 13, 6, 31]) {
 				assert.deepEqual(md.render(width), new Markdown(source, 1, 0, theme).render(width));
 			}
-			if (chunk === "z") assert.deepEqual(seen, ["complete"]);
+			if (chunk === "z") {
+				assert.deepEqual(seen, ["complete"]);
+			}
 		}
 	});
 
@@ -135,7 +137,7 @@ describe("growing Markdown blocks", () => {
 			],
 		],
 	] as const) {
-		it(`binds cached ${kind} rows to the current selection source`, () => {
+		await suite.test(`binds cached ${kind} rows to the current selection source`, () => {
 			const md = new Markdown("", 1, 0, theme);
 			let source = "";
 			for (const chunk of chunks) {
@@ -155,7 +157,7 @@ describe("growing Markdown blocks", () => {
 	}
 });
 
-it("keeps nested Box padding identical to full row measurement across resizes and source changes", () => {
+await it("keeps nested Box padding identical to full row measurement across resizes and source changes", () => {
 	const text = new Text("", 0, 0);
 	const group = new Container();
 	group.addChild(text);

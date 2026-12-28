@@ -37,6 +37,7 @@ function sourceHash() {
 	const hash = createHash("sha256");
 	hash.update(`${process.platform} ${process.arch}\n`);
 	const files = [
+		".cargo/config.toml",
 		"Cargo.toml",
 		"Cargo.lock",
 		"rust-toolchain.toml",

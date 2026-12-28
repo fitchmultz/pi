@@ -6,7 +6,7 @@ import { responsesAudioMaxBase64Chars } from "@earendil-works/pi-ai/utils/media"
 export function audioInputByteLimit(mimeType: string, model?: Model<Api>): number {
 	let chars = constants.MAX_STRING_LENGTH;
 	// Preserve recordings for a later switch when the current model receives only a placeholder.
-	if (model?.input.includes("audio")) {
+	if (model?.input.includes("audio") === true) {
 		chars = Math.min(
 			chars,
 			model.inputLimits?.maxRequestBytes ?? Infinity,

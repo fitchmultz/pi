@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -14,8 +15,7 @@ import {
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { promisify } from "node:util";
@@ -36,6 +36,69 @@ interface InstallerInvocation {
 	args: string[];
 	commit: string;
 	env: NodeJS.ProcessEnv;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null;
+}
+
+function requireDefined<T>(value: T | undefined, label: string): T {
+	if (value === undefined) {
+		throw new Error(`Expected ${label}`);
+	}
+	return value;
+}
+
+function serverPort(server: Server): number {
+	const address = server.address();
+	if (address === null || typeof address === "string") {
+		throw new Error("Expected TCP server address");
+	}
+	return address.port;
+}
+
+function parseInstallerInvocation(line: string): InstallerInvocation {
+	const parsed: unknown = JSON.parse(line);
+	if (
+		!isRecord(parsed) ||
+		typeof parsed.script !== "string" ||
+		!Array.isArray(parsed.args) ||
+		!parsed.args.every((arg): arg is string => typeof arg === "string") ||
+		typeof parsed.commit !== "string" ||
+		!isRecord(parsed.env)
+	) {
+		throw new Error(`Invalid installer invocation line: ${line}`);
+	}
+	const env: NodeJS.ProcessEnv = {};
+	for (const [key, value] of Object.entries(parsed.env)) {
+		if (typeof value === "string" || value === undefined) {
+			env[key] = value;
+		}
+	}
+	return { script: parsed.script, args: parsed.args, commit: parsed.commit, env };
+}
+
+function assertLsRemoteEnv(env: NodeJS.ProcessEnv | undefined, tempRoot: string, platform: string): void {
+	const actual = requireDefined(env, "ls-remote env");
+	const expected: Array<[string, string | undefined]> = [
+		["HOME", join(tempRoot, "home")],
+		["USERPROFILE", join(tempRoot, "home")],
+		["TMPDIR", join(tempRoot, "home", "tmp")],
+		["GIT_CONFIG_NOSYSTEM", "1"],
+		["GIT_CONFIG_GLOBAL", "/dev/null"],
+		["GIT_TERMINAL_PROMPT", "0"],
+		["GIT_CEILING_DIRECTORIES", tempRoot],
+		["ANTHROPIC_API_KEY", undefined],
+		["PI_RESTART_SOCKET", undefined],
+		["PI_PACKAGE_DIR", undefined],
+		["NODE_OPTIONS", undefined],
+		["NPM_CONFIG_GLOBALCONFIG", undefined],
+		["PREFIX", platform === "android" ? process.env.PREFIX : undefined],
+		["LD_PRELOAD", platform === "android" ? process.env.LD_PRELOAD : undefined],
+	];
+	for (const [key, value] of expected) {
+		assert.equal(actual[key], value);
+	}
 }
 
 describe.each(platforms)("fork update bootstrap on %s", (platform) => {
@@ -64,14 +127,13 @@ describe.each(platforms)("fork update bootstrap on %s", (platform) => {
 		expect(list.trim()).toBe(`worktree ${realpathSync(gitCache)}\nbare`);
 	};
 	const readInvocations = (): InstallerInvocation[] =>
-		readFileSync(invocationsFile, "utf8")
-			.trim()
-			.split("\n")
-			.map((line) => JSON.parse(line) as InstallerInvocation);
+		readFileSync(invocationsFile, "utf8").trim().split("\n").map(parseInstallerInvocation);
 
 	beforeEach(() => {
 		Object.defineProperty(process, "platform", { value: platform, configurable: true });
-		if (platform === "darwin") Object.defineProperty(process, "arch", { value: "arm64", configurable: true });
+		if (platform === "darwin") {
+			Object.defineProperty(process, "arch", { value: "arm64", configurable: true });
+		}
 		originalExitCode = process.exitCode;
 		process.exitCode = undefined;
 		root = mkdtempSync(join(tmpdir(), "pi-fork-bootstrap-test-"));
@@ -95,17 +157,24 @@ describe.each(platforms)("fork update bootstrap on %s", (platform) => {
 		vi.stubEnv("PI_RESTART_SOCKET", "must-not-leak");
 		vi.stubEnv("NODE_OPTIONS", "");
 		vi.stubEnv("NPM_CONFIG_GLOBALCONFIG", join(root, "ambient-npmrc"));
-		vi.stubEnv("PREFIX", join(root, "termux prefix"));
-		mkdirSync(join(process.env.PREFIX!, "bin"), { recursive: true });
+		const prefix = join(root, "termux prefix");
+		vi.stubEnv("PREFIX", prefix);
+		mkdirSync(join(prefix, "bin"), { recursive: true });
 		symlinkSync(
 			execFileSync("bash", ["-c", "command -v bash"], { encoding: "utf8" }).trim(),
-			join(process.env.PREFIX!, "bin/bash"),
+			join(prefix, "bin/bash"),
 		);
 		// An empty preload avoids loading a real Android library on the host.
 		vi.stubEnv("LD_PRELOAD", "");
-		vi.spyOn(console, "log").mockImplementation(() => {});
-		vi.spyOn(console, "error").mockImplementation(() => {});
-		vi.spyOn(console, "warn").mockImplementation(() => {});
+		vi.spyOn(console, "log").mockImplementation(() => {
+			// Silence test stdout.
+		});
+		vi.spyOn(console, "error").mockImplementation(() => {
+			// Silence test stderr.
+		});
+		vi.spyOn(console, "warn").mockImplementation(() => {
+			// Silence test warnings.
+		});
 		temporarySource = undefined;
 		failInstall = false;
 		failPrune = false;
@@ -165,43 +234,37 @@ appendFileSync(${JSON.stringify(invocationsFile)}, JSON.stringify({ script: proc
 			if (command === "git" && args[0] === "ls-remote") {
 				lsRemote++;
 				lsRemoteTempRoot = dirname(String(options.cwd));
-				expect(args).toEqual(["ls-remote", "https://github.com/fitchmultz/pi.git", "refs/heads/main"]);
-				expect(existsSync(`${selector}.lock`), "the update must hold the shared lock during remote check").toBe(
+				assert.deepEqual(args, ["ls-remote", "https://github.com/fitchmultz/pi.git", "refs/heads/main"]);
+				assert.equal(
+					existsSync(`${selector}.lock`),
 					true,
+					"the update must hold the shared lock during remote check",
 				);
-				expect(options.env?.HOME).toBe(join(lsRemoteTempRoot, "home"));
-				expect(options.env?.USERPROFILE).toBe(join(lsRemoteTempRoot, "home"));
-				expect(options.env?.TMPDIR).toBe(join(lsRemoteTempRoot, "home", "tmp"));
-				expect(options.env?.GIT_CONFIG_NOSYSTEM).toBe("1");
-				expect(options.env?.GIT_CONFIG_GLOBAL).toBe("/dev/null");
-				expect(options.env?.GIT_TERMINAL_PROMPT).toBe("0");
-				expect(options.env?.GIT_CEILING_DIRECTORIES).toBe(lsRemoteTempRoot);
-				expect(options.env?.ANTHROPIC_API_KEY).toBeUndefined();
-				expect(options.env?.PI_RESTART_SOCKET).toBeUndefined();
-				expect(options.env?.PI_PACKAGE_DIR).toBeUndefined();
-				expect(options.env?.NODE_OPTIONS).toBeUndefined();
-				expect(options.env?.NPM_CONFIG_GLOBALCONFIG).toBeUndefined();
-				expect(options.env?.PREFIX).toBe(platform === "android" ? process.env.PREFIX : undefined);
-				expect(options.env?.LD_PRELOAD).toBe(platform === "android" ? process.env.LD_PRELOAD : undefined);
+				assertLsRemoteEnv(options.env, lsRemoteTempRoot, platform);
 				return spawnSync(command, ["ls-remote", source, "refs/heads/main"], options);
 			}
 			if (args.includes("root") && args.includes("-g")) {
 				return spawnSync(process.execPath, ["-e", `console.log(${JSON.stringify(globalRoot)})`], options);
 			}
 			// Missing prerequisites have their own case; CI need not have tmux installed.
-			if (command === "tmux") return spawnSync(process.execPath, ["--version"], options);
+			if (command === "tmux") {
+				return spawnSync(process.execPath, ["--version"], options);
+			}
 			return spawnSync(command, args, options);
 		});
 		vi.spyOn(childProcess, "spawnProcess").mockImplementation((command, args, options) => {
-			if (options.cwd) temporarySource = String(options.cwd);
+			if (options.cwd !== undefined) {
+				temporarySource = String(options.cwd);
+			}
 			if (command === "git" && args[0] === "fetch") {
 				fetched++;
 				const remote = "https://github.com/fitchmultz/pi.git";
-				expect(args).toEqual(["fetch", "--no-tags", "--depth=1", remote, "+refs/heads/main:refs/heads/main"]);
-				expect(
+				assert.deepEqual(args, ["fetch", "--no-tags", "--depth=1", remote, "+refs/heads/main:refs/heads/main"]);
+				assert.equal(
 					existsSync(`${selector}.lock`),
+					true,
 					"the update must hold the shared lock until the installer hand-off",
-				).toBe(true);
+				);
 				const localArgs = args.map((arg) => (arg === remote ? source : arg));
 				return spawn(command, localArgs, {
 					...options,
@@ -210,7 +273,7 @@ appendFileSync(${JSON.stringify(invocationsFile)}, JSON.stringify({ script: proc
 			}
 			if (args[0]?.endsWith("npm-cli.js")) {
 				if (args[1] === "ci") {
-					expect(args.slice(1)).toEqual([
+					assert.deepEqual(args.slice(1), [
 						"ci",
 						"--workspaces=false",
 						"--omit=dev",
@@ -218,19 +281,19 @@ appendFileSync(${JSON.stringify(invocationsFile)}, JSON.stringify({ script: proc
 						"--no-audit",
 						"--no-fund",
 					]);
-					expect(existsSync(join(temporarySource!, "hydrated"))).toBe(false);
+					assert.equal(existsSync(join(requireDefined(temporarySource, "temporarySource"), "hydrated")), false);
 					if (realNpm) {
 						const child = spawn(command, args, { ...options, stdio: ["ignore", "pipe", "pipe"] });
 						for (const stream of [child.stdout, child.stderr]) {
-							stream.on("data", (chunk) => {
-								npmOutput += chunk;
+							stream.on("data", (chunk: unknown) => {
+								npmOutput += String(chunk);
 							});
 						}
 						return child;
 					}
 					return spawn(process.execPath, ["-e", "process.exit(0)"], options);
 				}
-				expect(args.slice(1)).toEqual(["run", "hydrate:model-data"]);
+				assert.deepEqual(args.slice(1), ["run", "hydrate:model-data"]);
 				// Advance remote main after fetch; use the fetched commit, not moving main.
 				writeFileSync(join(source, "marker"), `newer main ${fetched}`);
 				git([
@@ -287,7 +350,7 @@ appendFileSync(${JSON.stringify(invocationsFile)}, JSON.stringify({ script: proc
 			ownerSelector: selector,
 		});
 		vi.stubEnv("PI_OFFLINE", "");
-		const upstream = vi.fn(async () => Response.json({ packageName: PACKAGE_NAME, version: VERSION }));
+		const upstream = vi.fn<typeof fetch>(async () => Response.json({ packageName: PACKAGE_NAME, version: VERSION }));
 		vi.stubGlobal("fetch", upstream);
 		const updateExtensions = vi.spyOn(DefaultPackageManager.prototype, "update").mockResolvedValue();
 
@@ -327,7 +390,7 @@ appendFileSync(${JSON.stringify(invocationsFile)}, JSON.stringify({ script: proc
 		expect(childProcess.spawnProcess).not.toHaveBeenCalled();
 		expect(existsSync(invocationsFile)).toBe(false);
 		expect(existsSync(join(root, "real-home/.cache/pi-fork"))).toBe(false);
-		expect(existsSync(lsRemoteTempRoot!)).toBe(false);
+		expect(existsSync(requireDefined(lsRemoteTempRoot, "lsRemoteTempRoot"))).toBe(false);
 		expect(existsSync(`${selector}.lock`)).toBe(false);
 		expect(console.log).toHaveBeenCalledWith(
 			expect.stringContaining(`fitchmultz/pi main is already up to date (${expectedCommit}`),
@@ -400,7 +463,10 @@ appendFileSync(${JSON.stringify(invocationsFile)}, JSON.stringify({ script: proc
 			validated: true,
 			ownerSelector: selector,
 		});
-		const baseImpl = vi.mocked(childProcess.spawnProcessSync).getMockImplementation()!;
+		const baseImpl = requireDefined(
+			vi.mocked(childProcess.spawnProcessSync).getMockImplementation(),
+			"spawnProcessSync mock",
+		);
 		vi.mocked(childProcess.spawnProcessSync).mockImplementation((command, args, options) => {
 			if (command === "git" && args[0] === "ls-remote") {
 				lsRemoteTempRoot = dirname(String(options.cwd));
@@ -414,7 +480,7 @@ appendFileSync(${JSON.stringify(invocationsFile)}, JSON.stringify({ script: proc
 		expect(process.exitCode).toBe(1);
 		expect(console.error).toHaveBeenCalledWith(expect.stringContaining("Could not resolve refs/heads/main commit"));
 		expect(childProcess.spawnProcess).not.toHaveBeenCalled();
-		expect(existsSync(lsRemoteTempRoot!)).toBe(false);
+		expect(existsSync(requireDefined(lsRemoteTempRoot, "lsRemoteTempRoot"))).toBe(false);
 		expect(existsSync(`${selector}.lock`)).toBe(false);
 	});
 
@@ -430,7 +496,10 @@ appendFileSync(${JSON.stringify(invocationsFile)}, JSON.stringify({ script: proc
 			validated: true,
 			ownerSelector: selector,
 		});
-		const baseImpl = vi.mocked(childProcess.spawnProcessSync).getMockImplementation()!;
+		const baseImpl = requireDefined(
+			vi.mocked(childProcess.spawnProcessSync).getMockImplementation(),
+			"spawnProcessSync mock",
+		);
 		vi.mocked(childProcess.spawnProcessSync).mockImplementation((command, args, options) => {
 			if (command === "git" && args[0] === "ls-remote") {
 				lsRemoteTempRoot = dirname(String(options.cwd));
@@ -451,7 +520,7 @@ appendFileSync(${JSON.stringify(invocationsFile)}, JSON.stringify({ script: proc
 		);
 		expect(childProcess.spawnProcess).not.toHaveBeenCalled();
 		expect(existsSync(invocationsFile)).toBe(false);
-		expect(existsSync(lsRemoteTempRoot!)).toBe(false);
+		expect(existsSync(requireDefined(lsRemoteTempRoot, "lsRemoteTempRoot"))).toBe(false);
 		expect(existsSync(`${selector}.lock`)).toBe(false);
 	});
 
@@ -502,7 +571,7 @@ appendFileSync(${JSON.stringify(invocationsFile)}, JSON.stringify({ script: proc
 		expect(lsRemote).toBe(1);
 		expect(fetched).toBe(0);
 		expect(lsRemoteTempRoot?.startsWith(nestedTmp)).toBe(true);
-		expect(existsSync(lsRemoteTempRoot!)).toBe(false);
+		expect(existsSync(requireDefined(lsRemoteTempRoot, "lsRemoteTempRoot"))).toBe(false);
 		expect(existsSync(`${selector}.lock`)).toBe(false);
 
 		await handlePackageCommand(["update", "--fork", "--force"]);
@@ -511,7 +580,7 @@ appendFileSync(${JSON.stringify(invocationsFile)}, JSON.stringify({ script: proc
 		expect(fetched).toBe(1);
 		expect(readInvocations()[0].commit).toBe(expectedCommit);
 		expect(temporarySource?.startsWith(nestedTmp)).toBe(true);
-		expect(existsSync(temporarySource!)).toBe(false);
+		expect(existsSync(requireDefined(temporarySource, "temporarySource"))).toBe(false);
 		expect(existsSync(`${selector}.lock`)).toBe(false);
 	});
 
@@ -561,11 +630,7 @@ appendFileSync(${JSON.stringify(invocationsFile)}, JSON.stringify({ script: proc
 		expect(existsSync(`${selector}.lock`)).toBe(false);
 	});
 
-	it.each([
-		{ name: "--fork --force", args: ["--fork", "--force"], expectedMode: "fork" as const },
-		{ name: "--force", args: ["--force"], expectedMode: "custom" as const },
-		{ name: "--all --force", args: ["--all", "--force"], expectedMode: "custom" as const },
-	])("routes $name correctly when PI_SELF_UPDATE_COMMAND is set on a fork install", async ({ args, expectedMode }) => {
+	const setupCustomSelfUpdateMocks = () => {
 		vi.spyOn(config, "getForkRelease").mockReturnValue({
 			commit: expectedCommit,
 			catalogSha256: "catalog",
@@ -585,42 +650,56 @@ appendFileSync(${JSON.stringify(invocationsFile)}, JSON.stringify({ script: proc
 		);
 		vi.stubEnv("PI_OFFLINE", "");
 		vi.stubEnv("PI_SELF_UPDATE_COMMAND", "custom-self-update upgrade {installSpec}");
-		const upstream = vi.fn(async () => Response.json({ packageName: PACKAGE_NAME, version: VERSION }));
+		const upstream = vi.fn<typeof fetch>(async () => Response.json({ packageName: PACKAGE_NAME, version: VERSION }));
 		vi.stubGlobal("fetch", upstream);
 		const updateExtensions = vi.spyOn(DefaultPackageManager.prototype, "update").mockResolvedValue();
-
-		const baseSync = vi.mocked(childProcess.spawnProcessSync).getMockImplementation()!;
+		const baseSync = requireDefined(
+			vi.mocked(childProcess.spawnProcessSync).getMockImplementation(),
+			"spawnProcessSync mock",
+		);
 		vi.mocked(childProcess.spawnProcessSync).mockImplementation((command, cmdArgs, options) => {
 			if (command === config.APP_NAME && cmdArgs[0] === "--version") {
 				return spawnSync(process.execPath, ["-e", `console.log(${JSON.stringify(VERSION)})`], options);
 			}
 			return baseSync(command, cmdArgs, options);
 		});
-		const baseSpawn = vi.mocked(childProcess.spawnProcess).getMockImplementation()!;
+		const baseSpawn = requireDefined(
+			vi.mocked(childProcess.spawnProcess).getMockImplementation(),
+			"spawnProcess mock",
+		);
 		vi.mocked(childProcess.spawnProcess).mockImplementation((command, cmdArgs, options) => {
 			if (command === "custom-self-update") {
 				return spawn(process.execPath, [customUpdaterScript, ...cmdArgs], options);
 			}
 			return baseSpawn(command, cmdArgs, options);
 		});
+		return { customMarkerFile, upstream, updateExtensions };
+	};
 
-		await handlePackageCommand(["update", ...args]);
-
+	it("routes --fork --force to fork update when PI_SELF_UPDATE_COMMAND is set on a fork install", async () => {
+		const { customMarkerFile, upstream, updateExtensions } = setupCustomSelfUpdateMocks();
+		await handlePackageCommand(["update", "--fork", "--force"]);
 		expect(process.exitCode).toBeUndefined();
-		if (expectedMode === "fork") {
-			expect(fetched).toBe(1);
-			expect(readInvocations()[0].commit).toBe(expectedCommit);
-			expect(existsSync(customMarkerFile)).toBe(false);
-			expect(upstream).not.toHaveBeenCalled();
-			expect(updateExtensions).not.toHaveBeenCalled();
-		} else {
-			expect(lsRemote).toBe(0);
-			expect(fetched).toBe(0);
-			expect(existsSync(invocationsFile)).toBe(false);
-			expect(upstream).toHaveBeenCalledOnce();
-			expect(JSON.parse(readFileSync(customMarkerFile, "utf8"))).toEqual(["upgrade", `${PACKAGE_NAME}@${VERSION}`]);
-			expect(updateExtensions).toHaveBeenCalledTimes(args.includes("--all") ? 1 : 0);
-		}
+		expect(fetched).toBe(1);
+		expect(readInvocations()[0].commit).toBe(expectedCommit);
+		expect(existsSync(customMarkerFile)).toBe(false);
+		expect(upstream).not.toHaveBeenCalled();
+		expect(updateExtensions).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		{ name: "--force", args: ["--force"] },
+		{ name: "--all --force", args: ["--all", "--force"] },
+	])("routes $name to custom updater when PI_SELF_UPDATE_COMMAND is set on a fork install", async ({ args }) => {
+		const { customMarkerFile, upstream, updateExtensions } = setupCustomSelfUpdateMocks();
+		await handlePackageCommand(["update", ...args]);
+		expect(process.exitCode).toBeUndefined();
+		expect(lsRemote).toBe(0);
+		expect(fetched).toBe(0);
+		expect(existsSync(invocationsFile)).toBe(false);
+		expect(upstream).toHaveBeenCalledOnce();
+		expect(JSON.parse(readFileSync(customMarkerFile, "utf8"))).toEqual(["upgrade", `${PACKAGE_NAME}@${VERSION}`]);
+		expect(updateExtensions).toHaveBeenCalledTimes(args.includes("--all") ? 1 : 0);
 	});
 
 	it.each(["22.23.4", "24.22.2", "25.9.0", "26.13.0"])(
@@ -661,19 +740,19 @@ appendFileSync(${JSON.stringify(invocationsFile)}, JSON.stringify({ script: proc
 		expect(observed.env.PI_RESTART_SOCKET).toBeUndefined();
 		expect(observed.env.PI_PACKAGE_DIR).toBeUndefined();
 		expect(observed.env.HOME).not.toBe(process.env.HOME);
-		expect(observed.env.TMPDIR).toBe(join(observed.env.HOME!, "tmp"));
+		expect(observed.env.TMPDIR).toBe(join(requireDefined(observed.env.HOME, "observed.env.HOME"), "tmp"));
 		expect(observed.env.PREFIX).toBe(platform === "android" ? process.env.PREFIX : undefined);
 		expect(observed.env.LD_PRELOAD ?? "").toBe(platform === "android" ? process.env.LD_PRELOAD : "");
 		expect(observed.env.npm_config_script_shell).toBe(
-			platform === "android" ? join(process.env.PREFIX!, "bin/bash") : undefined,
+			platform === "android" ? join(requireDefined(process.env.PREFIX, "PREFIX"), "bin/bash") : undefined,
 		);
 		expect(fetched).toBe(1);
 		expect(readFileSync(join(root, "real-home/.local/share/pi-fork/releases/.owner-selector"), "utf8")).toBe(
 			`${join(realpathSync(dirname(selector)), basename(selector))}\n`,
 		);
-		expect(existsSync(temporarySource!)).toBe(false);
+		expect(existsSync(requireDefined(temporarySource, "temporarySource"))).toBe(false);
 		expect(existsSync(`${selector}.lock`)).toBe(false);
-		expect(existsSync(join(process.env.HOME!, ".pi"))).toBe(false);
+		expect(existsSync(join(requireDefined(process.env.HOME, "HOME"), ".pi"))).toBe(false);
 		expect(console.warn).not.toHaveBeenCalled();
 	});
 
@@ -683,9 +762,15 @@ appendFileSync(${JSON.stringify(invocationsFile)}, JSON.stringify({ script: proc
 			mkdirSync(dirname(gitCache), { recursive: true });
 			const directory = kind === "symlink" ? join(root, "target") : gitCache;
 			mkdirSync(directory, { mode: 0o700 });
-			if (kind === "symlink") symlinkSync(directory, gitCache);
-			if (kind === "shared") chmodSync(directory, 0o770);
-			if (kind === "other owner") vi.spyOn(process, "getuid").mockReturnValue(statSync(directory).uid + 1);
+			if (kind === "symlink") {
+				symlinkSync(directory, gitCache);
+			}
+			if (kind === "shared") {
+				chmodSync(directory, 0o770);
+			}
+			if (kind === "other owner") {
+				vi.spyOn(process, "getuid").mockReturnValue(statSync(directory).uid + 1);
+			}
 
 			await expect(runForkUpdate({ force: true })).rejects.toThrow(`Remove only ${gitCache}`);
 			expect(childProcess.spawnProcess).not.toHaveBeenCalled();
@@ -714,7 +799,10 @@ appendFileSync(${JSON.stringify(invocationsFile)}, JSON.stringify({ script: proc
 		"warns on Git cleanup failure without changing the update result (installer failed: %s)",
 		async (failed) => {
 			failInstall = failed;
-			const base = vi.mocked(childProcess.spawnProcessSync).getMockImplementation()!;
+			const base = requireDefined(
+				vi.mocked(childProcess.spawnProcessSync).getMockImplementation(),
+				"spawnProcessSync mock",
+			);
 			vi.mocked(childProcess.spawnProcessSync).mockImplementation((command, args, options) => {
 				if (command === "git" && args[0] === "worktree" && args[1] === "prune") {
 					return spawnSync(command, [...args, "--invalid-option"], options);
@@ -725,9 +813,11 @@ appendFileSync(${JSON.stringify(invocationsFile)}, JSON.stringify({ script: proc
 			await handlePackageCommand(["update", "--fork"]);
 
 			expect(process.exitCode).toBe(failed ? 1 : undefined);
-			if (failed) expect(console.error).toHaveBeenCalledWith(expect.stringContaining("exited with code 23"));
+			expect(
+				vi.mocked(console.error).mock.calls.some((call) => String(call[0]).includes("exited with code 23")),
+			).toBe(failed);
 			expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("git worktree prune failed"));
-			expect(existsSync(temporarySource!)).toBe(false);
+			expect(existsSync(requireDefined(temporarySource, "temporarySource"))).toBe(false);
 			expect(existsSync(`${selector}.lock`)).toBe(false);
 		},
 	);
@@ -740,7 +830,7 @@ appendFileSync(${JSON.stringify(invocationsFile)}, JSON.stringify({ script: proc
 		expect(console.log).not.toHaveBeenCalledWith(expect.stringContaining("Fork commit"));
 		expect(existsSync(invocationsFile)).toBe(false);
 		expect(readlinkSync(selector)).toBe(oldPackage);
-		expect(existsSync(temporarySource!)).toBe(false);
+		expect(existsSync(requireDefined(temporarySource, "temporarySource"))).toBe(false);
 		expectNoWorktrees();
 		expect(existsSync(`${selector}.lock`)).toBe(false);
 	});
@@ -761,25 +851,33 @@ appendFileSync(${JSON.stringify(invocationsFile)}, JSON.stringify({ script: proc
 			execFileSync("tar", ["-czf", join(packageRoot, "available.tgz"), "-C", packageRoot, "package"]);
 			const archive = readFileSync(join(packageRoot, "available.tgz"));
 			const requests: string[] = [];
-			const missingReleased = Promise.withResolvers<void>();
-			const firstMissingRequest = Promise.withResolvers<void>();
-			const server = createServer(async (request, response) => {
+			const missingReleased = Promise.withResolvers<undefined>();
+			const firstMissingRequest = Promise.withResolvers<undefined>();
+			const handleRequest = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
 				requests.push(request.url ?? "");
 				if (request.url === "/available.tgz") {
 					response.end(archive);
 					return;
 				}
 				if (requests.filter((url) => url === "/missing.tgz").length === 1) {
-					firstMissingRequest.resolve();
+					firstMissingRequest.resolve(undefined);
 					await missingReleased.promise;
 				}
-				response.statusCode = 404;
+				response.writeHead(404);
 				response.end();
+			};
+			const server = createServer((request, response) => {
+				void handleRequest(request, response).catch((error: unknown) => {
+					response.writeHead(500);
+					response.end(error instanceof Error ? error.message : String(error));
+				});
 			});
-			await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+			await new Promise<void>((resolve) => {
+				server.listen(0, "127.0.0.1", resolve);
+			});
 			let update: Promise<boolean> | undefined;
 			try {
-				const registry = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+				const registry = `http://127.0.0.1:${serverPort(server)}`;
 				const integrity = (data: string | Buffer) => `sha512-${createHash("sha512").update(data).digest("base64")}`;
 				const dependencies = { available: "1.0.0", missing: "1.0.0" };
 				writeFileSync(
@@ -819,7 +917,9 @@ appendFileSync(${JSON.stringify(invocationsFile)}, JSON.stringify({ script: proc
 				realNpm = true;
 
 				const npm = join(dirname(realpathSync(process.execPath)), "../lib/node_modules/npm/bin/npm-cli.js");
-				for (const file of ["other-userconfig", "other-globalconfig"]) writeFileSync(join(root, file), "");
+				for (const file of ["other-userconfig", "other-globalconfig"]) {
+					writeFileSync(join(root, file), "");
+				}
 				const otherNpmUser = {
 					PATH: process.env.PATH,
 					HOME: root,
@@ -841,7 +941,7 @@ appendFileSync(${JSON.stringify(invocationsFile)}, JSON.stringify({ script: proc
 								env: otherNpmUser,
 							});
 						}
-						missingReleased.resolve();
+						missingReleased.resolve(undefined);
 					}
 					await update;
 					expect(process.exitCode).toBe(1);
@@ -859,7 +959,7 @@ appendFileSync(${JSON.stringify(invocationsFile)}, JSON.stringify({ script: proc
 					missingRequests: requests.filter((url) => url === "/missing.tgz").length,
 					ambientCaches: ambientCaches.filter((path) => existsSync(path)),
 					selector: readlinkSync(selector),
-					temporaryRemoved: !existsSync(temporarySource!),
+					temporaryRemoved: !existsSync(requireDefined(temporarySource, "temporarySource")),
 				}).toEqual({
 					logs: [
 						{ kept: true, directoryMode: 0o700 },
@@ -874,10 +974,14 @@ appendFileSync(${JSON.stringify(invocationsFile)}, JSON.stringify({ script: proc
 				});
 				expect(console.error).toHaveBeenCalledWith(expect.stringMatching(/npm-cli\.js ci .*exited with code 1/));
 			} finally {
-				missingReleased.resolve();
+				missingReleased.resolve(undefined);
 				await update;
 				server.closeAllConnections();
-				await new Promise((resolve) => server.close(resolve));
+				await new Promise<void>((resolve) => {
+					server.close(() => {
+						resolve();
+					});
+				});
 			}
 		},
 		60_000,
@@ -896,7 +1000,7 @@ appendFileSync(${JSON.stringify(invocationsFile)}, JSON.stringify({ script: proc
 			),
 		);
 		expect(console.warn).toHaveBeenCalledWith(expect.stringContaining(`--selector '${selector}'`));
-		expect(existsSync(temporarySource!)).toBe(false);
+		expect(existsSync(requireDefined(temporarySource, "temporarySource"))).toBe(false);
 		expect(existsSync(`${selector}.lock`)).toBe(false);
 	});
 
@@ -915,20 +1019,25 @@ appendFileSync(${JSON.stringify(invocationsFile)}, JSON.stringify({ script: proc
 
 	it("waits for the installer to release the selector before fetching or claiming the store", async () => {
 		const release = await lockForkSelector(selector);
-		const [update, held] = await Promise.allSettled([
-			runForkUpdate(),
-			new Promise<void>((resolve) => setTimeout(resolve, 100)).then(async () => {
-				try {
-					expect(childProcess.spawnProcess).not.toHaveBeenCalled();
-					expect(readlinkSync(selector)).toBe(oldPackage);
-					expect(existsSync(join(root, "real-home/.local/share/pi-fork/releases/.owner-selector"))).toBe(false);
-				} finally {
-					await release();
-				}
-			}),
-		]);
-		if (held.status === "rejected") throw held.reason;
-		if (update.status === "rejected") throw update.reason;
+		const holdAndCheck = async () => {
+			await new Promise<void>((resolve) => {
+				setTimeout(resolve, 100);
+			});
+			try {
+				expect(childProcess.spawnProcess).not.toHaveBeenCalled();
+				expect(readlinkSync(selector)).toBe(oldPackage);
+				expect(existsSync(join(root, "real-home/.local/share/pi-fork/releases/.owner-selector"))).toBe(false);
+			} finally {
+				await release();
+			}
+		};
+		const [update, held] = await Promise.allSettled([runForkUpdate(), holdAndCheck()]);
+		if (held.status === "rejected") {
+			throw held.reason instanceof Error ? held.reason : new Error(String(held.reason));
+		}
+		if (update.status === "rejected") {
+			throw update.reason instanceof Error ? update.reason : new Error(String(update.reason));
+		}
 		expect(childProcess.spawnProcess).toHaveBeenCalled();
 	});
 
@@ -980,7 +1089,9 @@ appendFileSync(${JSON.stringify(invocationsFile)}, JSON.stringify({ script: proc
 			} else if (layout === "bin-bypass") {
 				rmSync(bin);
 				symlinkSync(join(oldPackage, "dist/bundle/cli.js"), bin);
-			} else writeFileSync(`${selector}.previous`, "unrelated");
+			} else {
+				writeFileSync(`${selector}.previous`, "unrelated");
+			}
 			await expect(runForkUpdate()).rejects.toThrow(/Cannot safely update.*Initial setup:/);
 			expect(childProcess.spawnProcess).not.toHaveBeenCalled();
 			expect(existsSync(invocationsFile)).toBe(false);
@@ -990,7 +1101,7 @@ appendFileSync(${JSON.stringify(invocationsFile)}, JSON.stringify({ script: proc
 	it.skipIf(platform !== "android")(
 		"rejects missing native Bash before downloading or changing selection",
 		async () => {
-			rmSync(join(process.env.PREFIX!, "bin/bash"));
+			rmSync(join(requireDefined(process.env.PREFIX, "PREFIX"), "bin/bash"));
 			await expect(runForkUpdate()).rejects.toThrow(/Termux requires executable Bash at .*pkg install bash/);
 			expect(childProcess.spawnProcess).not.toHaveBeenCalled();
 			expect(readlinkSync(selector)).toBe(oldPackage);
@@ -1000,7 +1111,9 @@ appendFileSync(${JSON.stringify(invocationsFile)}, JSON.stringify({ script: proc
 
 	it("fails missing prerequisites before downloads", async () => {
 		vi.mocked(childProcess.spawnProcessSync).mockImplementation((command, _args, options) => {
-			if (command === "git") return spawnSync("/no-such-pi-test-git", [], options);
+			if (command === "git") {
+				return spawnSync("/no-such-pi-test-git", [], options);
+			}
 			return spawnSync(
 				process.execPath,
 				["-e", `console.log(${JSON.stringify(dirname(dirname(selector)))})`],

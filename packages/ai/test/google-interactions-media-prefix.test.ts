@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import type { Interactions } from "@google/genai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { stream } from "../src/api/google-interactions.ts";
 import { getBuiltinModel } from "../src/providers/all.ts";
@@ -15,15 +14,37 @@ const model: Model<"google-interactions"> = {
 const next: UserMessage = { role: "user", content: "Continue", timestamp: 1 };
 const apiKey = "offline";
 
-type RequestBody = Omit<Interactions.InteractionCreateParams.CreateModelInteractionParams, "input"> & {
-	input: Interactions.Step[];
-};
+interface RequestBody {
+	input: unknown[];
+	system_instruction?: unknown;
+	tools?: unknown;
+	previous_interaction_id?: string;
+}
+
+function parseRequestBody(raw: unknown): RequestBody {
+	if (typeof raw !== "object" || raw === null || !("input" in raw) || !Array.isArray(raw.input)) {
+		throw new Error("Expected request body with input array");
+	}
+	return {
+		input: raw.input,
+		system_instruction: "system_instruction" in raw ? raw.system_instruction : undefined,
+		tools: "tools" in raw ? raw.tools : undefined,
+		previous_interaction_id:
+			"previous_interaction_id" in raw && typeof raw.previous_interaction_id === "string"
+				? raw.previous_interaction_id
+				: undefined,
+	};
+}
 
 // Reproduce the persisted anchor written before inline media compaction, independently of the adapter.
 function originalHash(request: RequestBody, first: AssistantMessage): string {
+	const replay = first.googleInteractionsReplay;
+	if (!replay) {
+		throw new Error("Expected googleInteractionsReplay");
+	}
 	const sha = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 	const owner = JSON.stringify([model.provider, model.baseUrl, sha([apiKey, null, null, null]), model.id]);
-	const steps = [...request.input, ...first.googleInteractionsReplay!.steps];
+	const steps = [...request.input, ...replay.steps];
 	return sha([owner, model.id, request.system_instruction, request.tools, steps]);
 }
 
@@ -34,7 +55,7 @@ function conversation() {
 			apiKey,
 			sessionId: "media",
 			fetch: async (input, init) => {
-				requests.push((await new Request(input, init).json()) as RequestBody);
+				requests.push(parseRequestBody(await new Request(input, init).json()));
 				const events = [
 					{ event_type: "step.start", index: 0, step: { type: "model_output" } },
 					{ event_type: "step.delta", index: 0, delta: { type: "text", text: "Done" } },
@@ -86,7 +107,7 @@ describe("Google Interactions inline media prefixes", () => {
 			previous_interaction_id: "reply-1",
 			input: [{ type: "user_input", content: [{ type: "text", text: next.content }] }],
 		});
-		expect(serialize.mock.results.some((result) => result.type === "return" && result.value?.includes(data))).toBe(
+		expect(serialize.mock.results.some((result) => result.type === "return" && result.value.includes(data))).toBe(
 			false,
 		);
 		expect(digest.mock.calls.some(([, bytes]) => bytes.byteLength >= data.length)).toBe(false);
@@ -97,10 +118,13 @@ describe("Google Interactions inline media prefixes", () => {
 		const audio: AudioContent = { type: "audio", mimeType: "audio/wav", data: "YWJj" };
 		const user: UserMessage = { role: "user", content: [audio], timestamp: 0 };
 		const first = await send([user]);
-		const replay = first.googleInteractionsReplay!;
+		const thread = first.googleInteractionsReplay?.thread;
+		if (!thread) {
+			throw new Error("Expected replay thread");
+		}
 		const old = originalHash(requests[0], first);
-		expect(replay.thread!.prefixHash).not.toBe(old);
-		replay.thread!.prefixHash = old;
+		expect(thread.prefixHash).not.toBe(old);
+		thread.prefixHash = old;
 		cleanupSessionResources();
 		const second = await send([user, structuredClone(first), next]);
 		expect(requests[1].previous_interaction_id).toBe("reply-1");

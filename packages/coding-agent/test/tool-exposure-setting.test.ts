@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { getModel } from "@earendil-works/pi-ai/compat";
+import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
 import { Type } from "typebox";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AgentSession } from "../src/core/agent-session.ts";
@@ -40,9 +40,13 @@ describe("toolExposure setting through the SDK", () => {
 		mkdirSync(join(tempDir, ".pi"));
 	});
 
-	afterEach(() => {
-		while (sessions.length > 0) sessions.pop()?.dispose();
-		if (existsSync(tempDir)) rmSync(tempDir, { recursive: true, force: true });
+	afterEach(async () => {
+		while (sessions.length > 0) {
+			await sessions.pop()?.dispose();
+		}
+		if (existsSync(tempDir)) {
+			rmSync(tempDir, { recursive: true, force: true });
+		}
 	});
 
 	const writeGlobal = (settings: Settings) => writeFileSync(join(agentDir, "settings.json"), JSON.stringify(settings));
@@ -66,7 +70,7 @@ describe("toolExposure setting through the SDK", () => {
 		const { session } = await createAgentSession({
 			cwd: tempDir,
 			agentDir,
-			model: getModel("anthropic", "claude-haiku-5-5"),
+			model: getBuiltinModel("anthropic", "claude-haiku-5-5"),
 			settingsManager,
 			sessionManager: SessionManager.inMemory(tempDir),
 			resourceLoader,
@@ -256,7 +260,7 @@ describe("toolExposure setting through the SDK", () => {
 			const { session } = await createAgentSessionFromServices({
 				services,
 				sessionManager: SessionManager.inMemory(tempDir),
-				model: getModel("anthropic", "claude-haiku-5-5"),
+				model: getBuiltinModel("anthropic", "claude-haiku-5-5"),
 			});
 			sessions.push(session);
 			return session;

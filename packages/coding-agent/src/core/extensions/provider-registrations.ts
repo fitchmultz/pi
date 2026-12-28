@@ -6,14 +6,14 @@ export async function applyProviderRegistrations(
 	runtime: ExtensionRuntime,
 	modelRuntime: ModelRuntime,
 	onModelsChanged?: () => void,
-	options?: { refresh?: "always" | "on-change"; startupProvider?: string },
+	{ refresh, startupProvider = "" }: { refresh?: "always" | "on-change"; startupProvider?: string } = {},
 ): Promise<ExtensionError[]> {
 	const errors: ExtensionError[] = [];
-	let changed = false;
+	let needsRefresh = refresh === "always";
 	const register = (extensionPath: string, event: string, action: () => void) => {
 		try {
 			action();
-			changed = true;
+			needsRefresh = true;
 			onModelsChanged?.();
 		} catch (error) {
 			errors.push({
@@ -24,22 +24,28 @@ export async function applyProviderRegistrations(
 			});
 		}
 	};
-	for (const { name, config, extensionPath } of runtime.pendingProviderRegistrations)
+	for (const { name, config, extensionPath } of runtime.pendingProviderRegistrations.splice(0)) {
 		register(extensionPath, "register_provider", () => modelRuntime.registerProvider(name, config));
-	runtime.pendingProviderRegistrations = [];
-	for (const { provider, extensionPath } of runtime.pendingNativeProviderRegistrations)
+	}
+	for (const { provider, extensionPath } of runtime.pendingNativeProviderRegistrations.splice(0)) {
 		register(extensionPath, "register_provider", () => modelRuntime.registerNativeProvider(provider));
-	runtime.pendingNativeProviderRegistrations = [];
-	for (const { definition, extensionPath } of runtime.pendingVirtualModelRegistrations) {
+	}
+	const pendingVirtualModels = runtime.pendingVirtualModelRegistrations;
+	for (const { definition, extensionPath } of pendingVirtualModels) {
 		// A virtual model cannot shadow a physical model in the restored catalog.
-		if (options?.startupProvider) await modelRuntime.waitForStartup(definition.provider);
+		if (startupProvider !== "") {
+			await modelRuntime.waitForStartup(definition.provider);
+		}
 		register(extensionPath, "register_virtual_model", () => modelRuntime.registerVirtualModel(definition));
 	}
-	runtime.pendingVirtualModelRegistrations = [];
-	changed =
+	pendingVirtualModels.length = 0;
+	needsRefresh =
 		runtime.bindProviderAuthFallbacks((id, fallback) => modelRuntime.registerProviderAuthFallback(id, fallback)) ||
-		changed;
-	if (options?.startupProvider) await modelRuntime.refreshForStartup(options.startupProvider);
-	else if (changed || options?.refresh === "always") await modelRuntime.refresh({ allowNetwork: false });
+		needsRefresh;
+	if (startupProvider !== "") {
+		await modelRuntime.refreshForStartup(startupProvider);
+	} else if (needsRefresh) {
+		await modelRuntime.refresh({ allowNetwork: false });
+	}
 	return errors;
 }

@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import lockfile from "proper-lockfile";
+import { fileErrorCode } from "./atomic-file.ts";
 import { UPDATE_LOCK_RETRIES } from "./update-lock.ts";
 
 /** Hold `<selector>.lock`, the mutation lock shared by fork updates and every installer operation. */
@@ -22,7 +23,9 @@ export function claimForkReleaseStore(releases: string, selector: string): strin
 		// Exclusive creation works on Termux, where Android denies hard links.
 		writeFileSync(ownerFile, `${canonicalSelector}\n`, { flag: "wx" });
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+		if (fileErrorCode(error) !== "EEXIST") {
+			throw error;
+		}
 	}
 	// ponytail: an interrupted first write leaves an invalid claim; verify its owner before repairing it.
 	const owner = readFileSync(ownerFile, "utf8");

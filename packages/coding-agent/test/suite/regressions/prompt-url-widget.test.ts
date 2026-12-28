@@ -1,18 +1,19 @@
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { expect, onTestFinished, test, vi } from "vitest";
 import promptUrlWidgetExtension from "../../../../../.pi/extensions/prompt-url-widget.ts";
+import type { ExtensionAPI } from "../../../src/index.ts";
 import { createHarness, createTestUiContext } from "../harness.ts";
 
 test("prompt URL widget keeps the user's target when a background message starts a run", async () => {
-	const exec = vi.fn(async () => ({
+	const exec = vi.fn<ExtensionAPI["exec"]>(async () => ({
 		stdout: JSON.stringify({ title: "Example change" }),
 		stderr: "",
 		code: 0,
 		killed: false,
 		truncated: false,
 	}));
-	const onError = vi.fn();
-	const setWidget = vi.fn();
+	const onError = vi.fn<(...args: unknown[]) => void>();
+	const setWidget = vi.fn<(...args: unknown[]) => void>();
 	const harness = await createHarness({
 		extensionFactories: [
 			(pi) => {

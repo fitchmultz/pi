@@ -72,6 +72,34 @@ jobs:
       - name: Install dependencies
         run: npm ci --ignore-scripts
 
+      - name: Verify Linux clipboard ELF linkage and symbol version ceilings
+        run: packages/tui/native/linux/build.sh --verify
+
+      - name: Install shellcheck and actionlint
+        run: |
+          set -euo pipefail
+          tools="$RUNNER_TEMP/check-tools"
+          mkdir -p "$tools"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/shellcheck.tar.xz" \
+            "https://github.com/koalaman/shellcheck/releases/download/v0.12.0/shellcheck-v0.12.0.linux.x86_64.tar.xz"
+          printf '%s  %s\n' "28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754" "$RUNNER_TEMP/shellcheck.tar.xz" | sha256sum -c -
+          tar -xJf "$RUNNER_TEMP/shellcheck.tar.xz" -C "$RUNNER_TEMP"
+          install -m 0755 "$RUNNER_TEMP/shellcheck-v0.12.0/shellcheck" "$tools/shellcheck"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/actionlint.tar.gz" \
+            "https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz"
+          printf '%s  %s\n' "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8" "$RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
+          install -m 0755 "$RUNNER_TEMP/actionlint" "$tools/actionlint"
+          echo "$tools" >> "$GITHUB_PATH"
+
+      # The checkout has no tags; compare released changelog sections against the upstream release tag this fork is synced to.
+      - name: Fetch the synced release tag
+        run: |
+          set -euo pipefail
+          upstream_repo="https://github.com/earendil-works/pi.git"
+          tag="v$(node -p 'JSON.parse(require("node:fs").readFileSync("packages/coding-agent/package.json","utf8")).version')"
+          git fetch --depth=1 "$upstream_repo" "refs/tags/$tag:refs/tags/$tag"
+
       # Docs and Pi Roam manifests can change without selecting the coding-agent lane.
       - name: Check fork documentation and workspace test coverage
         run: ./test.sh -- node --test scripts/check-fork-doc-links.test.mjs scripts/ci-scope.test.mjs
@@ -84,13 +112,6 @@ jobs:
 
       - name: Public package consumer installs
         run: ./test.sh -- npm run check:package-install
-
-      # The checkout has no tags; compare released changelog sections against the upstream release tag this fork is synced to.
-      - name: Fetch the synced release tag
-        run: |
-          upstream_repo="https://github.com/earendil-works/pi.git"
-          tag="v$(node -p 'JSON.parse(require("node:fs").readFileSync("packages/coding-agent/package.json","utf8")).version')"
-          git fetch --depth=1 "$upstream_repo" "refs/tags/$tag:refs/tags/$tag"
 
       - name: Check released changelog sections
         run: npm run check:released-changelogs
@@ -123,14 +144,30 @@ jobs:
       - name: Install system dependencies
         if: matrix.name == 'coding-agent' || matrix.name == 'other'
         run: |
-          bash scripts/ci-apt-get.sh --no-install-recommends fd-find ripgrep tmux lsof procps
+          set -euo pipefail
+          # Linux clipboard tests need Xvfb, xclip and the XCB headers; C tests need a C23 compiler and sanitizer runtimes.
+          if [[ "$(awk -F= '$1 == "VERSION_ID" { gsub(/"/, "", $2); print $2 }' /etc/os-release)" == "24.04" ]]; then
+            c_packages=(clang-19 libclang-rt-19-dev gcc-14)
+            clang_command=clang-19
+          else
+            c_packages=(clang libclang-rt-dev gcc)
+            clang_command=clang
+          fi
+          bash scripts/ci-apt-get.sh --no-install-recommends fd-find ripgrep tmux lsof procps \
+            xvfb xclip pkg-config libxcb1-dev libxau-dev libxdmcp-dev "${c_packages[@]}"
           sudo ln -s "$(command -v fdfind)" /usr/local/bin/fd
+          tools="$RUNNER_TEMP/linux-tools"
+          mkdir -p "$tools"
+          ln -sf "$(command -v "$clang_command")" "$tools/clang"
+          ln -sf "$(command -v "$clang_command")" "$tools/cc"
+          echo "$tools" >> "$GITHUB_PATH"
 
       - name: Install dependencies
         run: npm ci --ignore-scripts
 
       - name: Build
         run: |
+          set -euo pipefail
           case "${{ matrix.name }}" in
             coding-agent|durable|chord) node scripts/build.mjs "${{ matrix.name }}" ;;
             roam) node scripts/build.mjs env mcp ;;
@@ -147,6 +184,7 @@ jobs:
       - name: Build standalone CLI
         if: matrix.name == 'coding-agent' && matrix.node == '26'
         run: |
+          set -euo pipefail
           ./scripts/build-binaries.sh --skip-install --skip-build --no-archive \
             --platform linux-x64 --out "$RUNNER_TEMP/pi-compiled"
 
@@ -155,6 +193,7 @@ jobs:
         env:
           PI_TEST_COMPILED_CLI: ${{ runner.temp }}/pi-compiled/linux-x64/pi
         run: |
+          set -euo pipefail
           ./test.sh -- node node_modules/vitest/dist/cli.js --run \
             --root packages/coding-agent test/compiled-extension-packages.test.ts
 
@@ -167,7 +206,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/pi-env-daemon
-          key: pi-env-daemon-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/env/daemon/src/**', 'packages/env/daemon/Cargo.*', 'packages/env/daemon/build.rs', 'packages/env/daemon/rust-toolchain.toml', 'packages/env/package.json', 'packages/env/scripts/build-daemon.mjs') }}
+          key: pi-env-daemon-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/env/daemon/src/**', 'packages/env/daemon/Cargo.*', 'packages/env/daemon/build.rs', 'packages/env/daemon/rust-toolchain.toml', 'packages/env/daemon/.cargo/config.toml', 'packages/env/package.json', 'packages/env/scripts/build-daemon.mjs') }}
 
       - name: Build the pi-env daemon
         if: matrix.name == 'other' || matrix.name == 'roam'
@@ -190,6 +229,7 @@ jobs:
         if: matrix.roamChecks
         working-directory: apps/roam
         run: |
+          set -euo pipefail
           ../../test.sh -- npm run test:recipes
           ../../test.sh -- npm run test:examples
           ../../test.sh -- npm run examples:write -- --out "$RUNNER_TEMP/hello"
@@ -200,6 +240,7 @@ jobs:
         env:
           SHARD: ${{ matrix.shard }}
         run: |
+          set -euo pipefail
           chrome=$(command -v google-chrome)
           ./test.sh -- env CHROMIUM_BIN="$chrome" npm --prefix apps/roam run test:page -- \
             --shard "$SHARD" --timings test/timings.github.json --concurrency 4 --browser-concurrency 2
@@ -241,6 +282,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22.23.5"
 
       - name: 'Check isolated macOS capacity: ${{ needs.scope.outputs.mac-suites }}'
         id: capacity

@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { type PiMessagesOptions, stream, streamSimple } from "../src/api/pi-messages.ts";
 import { fauxAssistantMessage } from "../src/providers/faux.ts";
 import type { Api, AssistantMessageEvent, Context, Model, StopReason, VideoContent } from "../src/types.ts";
@@ -96,6 +96,46 @@ const usage = {
 };
 
 describe("pi-messages", () => {
+	it("cancels and releases the response body after a terminal event", async () => {
+		const cancel = vi.fn();
+		const encoder = new TextEncoder();
+		const body = new ReadableStream<Uint8Array>({
+			start(controller) {
+				controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: "done", reason: "stop", usage })}\n\n`));
+			},
+			cancel,
+		});
+		const model = createModel("http://127.0.0.1:1/v1");
+
+		const message = await stream(model, normalizeContext(context), {
+			apiKey: "test-key",
+			fetch: async () => new Response(body, { headers: { "content-type": "text/event-stream" } }),
+		}).result();
+
+		expect(message.stopReason).toBe("stop");
+		await vi.waitFor(() => {
+			expect(cancel).toHaveBeenCalledOnce();
+			expect(body.locked).toBe(false);
+		});
+	});
+
+	it("cancels the unread response body when onResponse rejects", async () => {
+		const cancel = vi.fn();
+		const model = createModel("http://127.0.0.1:1/v1");
+
+		const message = await stream(model, normalizeContext(context), {
+			apiKey: "test-key",
+			fetch: async () => new Response(new ReadableStream({ cancel })),
+			onResponse: async () => {
+				throw new Error("hook rejected");
+			},
+		}).result();
+
+		expect(message.stopReason).toBe("error");
+		expect(message.errorMessage).toContain("hook rejected");
+		expect(cancel).toHaveBeenCalledOnce();
+	});
+
 	it("sends native input options without local estimation hints or usage breakdowns", async () => {
 		const { baseUrl, requests } = await startServer({ events: [{ type: "done", reason: "stop", usage }] });
 		const model = createModel(baseUrl);

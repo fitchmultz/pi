@@ -8,7 +8,7 @@ import {
 	PI_SESSION_SNAPSHOT_ARTIFACT,
 	readTaskObservation,
 	summarizeEvalObservations,
-} from "/pi-performance-source/packages/evals/src/report.ts";
+} from "#pi-performance-source/packages/evals/src/report.ts";
 import { witness } from "../proof.mjs";
 
 const { values } = parseArgs({
@@ -25,13 +25,15 @@ if (
 	!Number.isSafeInteger(runs) ||
 	runs < 1 ||
 	[...sizes, ...reportSizes].some((value) => !Number.isSafeInteger(value) || value < 0)
-)
+) {
 	throw new Error("Invalid workload");
+}
 for (const pairs of sizes) {
 	const expected = [];
+	/** @type {import("#pi-performance-source/packages/evals/src/report.ts").EvalObservation[]} */
 	const observations = [];
 	for (let i = 0; i < pairs; i++) {
-		for (const variant of ["without_docs", "with_docs"]) {
+		for (const variant of /** @type {const} */ (["without_docs", "with_docs"])) {
 			const identity = { evalSet: "scaling", caseId: `case-${i}`, variant, model: "fixture/model", runNumber: 1 };
 			expected.push(identity);
 			observations.push({
@@ -50,10 +52,10 @@ for (const pairs of sizes) {
 		const report = summarizeEvalObservations("benchmark", expected, observations);
 		const elapsedMs = performance.now() - startedAt;
 		assert.equal(report.blockedPairs.length, 0);
-		if (pairs) {
-			assert.equal(report.comparisons[0].eligiblePairs, pairs);
+		if (pairs > 0) {
+			assert.ok(report.comparisons[0]?.eligiblePairs === pairs);
 			assert.equal(report.comparisons[0].lift, 0);
-			assert.equal(report.operationalTotals[0].totalTokens.total, pairs * 100);
+			assert.equal(report.operationalTotals[0]?.totalTokens.total, pairs * 100);
 		}
 		witness("summary", { pairs, expected, observations }, report);
 		console.log(JSON.stringify({ mode: "summary", pairs, run, elapsedMs }));
@@ -61,6 +63,7 @@ for (const pairs of sizes) {
 }
 const root = mkdtempSync(join(tmpdir(), "pi-eval-report-"));
 try {
+	/** @type {import("#pi-performance-source/packages/evals/src/plan.ts").EvalTask} */
 	const task = {
 		evalSet: "fixture",
 		caseId: "large-session",

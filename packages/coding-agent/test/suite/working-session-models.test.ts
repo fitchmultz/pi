@@ -7,7 +7,11 @@ describe("working-session model restoration", () => {
 		const h = await createHarness({ models: [{ id: "selected" }, { id: "removed" }] });
 		try {
 			const selected = h.getModel();
-			const removed = h.getModel("removed")!;
+			const removed = h.getModel("removed");
+			expect(removed).toBeDefined();
+			if (!removed) {
+				throw new Error("expected removed model");
+			}
 			h.session.setScopedModels([{ model: removed }, { model: selected, thinkingLevel: "off" }]);
 			const hold = await h.session.acquireWorkingSession();
 			await hold.release();
@@ -26,7 +30,7 @@ describe("working-session model restoration", () => {
 				expect(session.sessionId).toBe(h.session.sessionId);
 				expect(hold.state).toEqual(before);
 			} finally {
-				session.dispose();
+				await session.dispose();
 			}
 			await expect(
 				createAgentSession({

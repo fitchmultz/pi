@@ -4,14 +4,25 @@ import { join } from "node:path";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { describe, expect, test } from "vitest";
 import { SessionManager } from "../src/core/session-manager.ts";
-import type { SettingsSelectorComponent } from "../src/modes/interactive/components/settings-selector.ts";
+import { SettingsSelectorComponent } from "../src/modes/interactive/components/settings-selector.ts";
 import { createHarness } from "./suite/harness.ts";
 import { createTestInteractiveView } from "./suite/ui-harness.ts";
+
+function renderInitialMessages(target: object): void {
+	const value: unknown = Reflect.get(target, "renderInitialMessages", target);
+	if (typeof value !== "function") {
+		throw new Error("Expected renderInitialMessages method");
+	}
+	Reflect.apply(value, target, []);
+}
 
 async function rebuildViaNoticesSetting(view: Awaited<ReturnType<typeof createTestInteractiveView>>): Promise<void> {
 	const childrenBefore = view.view.chatContainer.children[0];
 	await view.submit("/settings");
-	const selector = view.view.editorContainer.children[0] as SettingsSelectorComponent;
+	const selector = view.view.editorContainer.children[0];
+	if (!(selector instanceof SettingsSelectorComponent)) {
+		throw new Error("Expected SettingsSelectorComponent");
+	}
 	selector.getSettingsList().selectItem("notices");
 	selector.getSettingsList().handleInput("\r");
 	selector.getSettingsList().handleInput("\r");
@@ -58,13 +69,16 @@ describe("InteractiveMode auto-retry error cleanup", () => {
 			expect(view.text()).toContain("Recovered response");
 
 			// Resuming the saved session also hides the omitted error attempts while rendering the recovered reply.
-			const sessionFile = sessionManager.getSessionFile()!;
+			const sessionFile = sessionManager.getSessionFile();
+			if (sessionFile === undefined || sessionFile === "") {
+				throw new Error("Expected session file");
+			}
 			const resumedHarness = await createHarness({
 				sessionManager: SessionManager.open(sessionFile, sessionDir),
 			});
 			try {
 				const resumedView = await createTestInteractiveView(resumedHarness);
-				(resumedView.view as unknown as { renderInitialMessages(): void }).renderInitialMessages();
+				renderInitialMessages(resumedView.view);
 				expect(resumedView.text()).not.toContain("MALFORMED_FUNCTION_CALL");
 				expect(resumedView.text()).toContain("Recovered response");
 			} finally {
@@ -144,13 +158,16 @@ describe("InteractiveMode auto-retry error cleanup", () => {
 			expect(view.text().match(/Error: Provider stopped with:/g) ?? []).toHaveLength(1);
 			expect(view.text()).toContain("MALFORMED_FUNCTION_CALL");
 
-			const sessionFile = sessionManager.getSessionFile()!;
+			const sessionFile = sessionManager.getSessionFile();
+			if (sessionFile === undefined || sessionFile === "") {
+				throw new Error("Expected session file");
+			}
 			const resumedHarness = await createHarness({
 				sessionManager: SessionManager.open(sessionFile, sessionDir),
 			});
 			try {
 				const resumedView = await createTestInteractiveView(resumedHarness);
-				(resumedView.view as unknown as { renderInitialMessages(): void }).renderInitialMessages();
+				renderInitialMessages(resumedView.view);
 				expect(resumedView.text().match(/Error: Provider stopped with:/g) ?? []).toHaveLength(1);
 				expect(resumedView.text()).toContain("MALFORMED_FUNCTION_CALL");
 			} finally {

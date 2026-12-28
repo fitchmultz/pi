@@ -194,7 +194,9 @@ export async function probeClientVideo(
 ): Promise<ClientVideoSource> {
 	signal?.throwIfAborted();
 	const source = typeof path === "string" ? await mediaFileSource(path).catch(unavailable) : path;
-	if (typeof path !== "string") await assertSameClientVideo(source);
+	if (typeof path !== "string") {
+		await assertSameClientVideo(source);
+	}
 	const { stdout } = await decode(
 		"ffprobe",
 		[
@@ -226,7 +228,11 @@ const isVideoStream = (stream: Record<string, unknown>): boolean =>
 	stream.codec_type === "video" &&
 	(!Guard.IsObjectNotArray(stream.disposition) || stream.disposition.attached_pic !== 1);
 
-function readProbe(result: unknown): VideoProbe {
+function extractProbeStreams(result: unknown): {
+	video: Record<string, unknown>;
+	audio: Record<string, unknown> | undefined;
+	format: Record<string, unknown>;
+} {
 	const streams =
 		Guard.IsObjectNotArray(result) && Array.isArray(result.streams)
 			? result.streams.filter(Guard.IsObjectNotArray)
@@ -234,18 +240,29 @@ function readProbe(result: unknown): VideoProbe {
 	const video = streams.find(isVideoStream) ?? {};
 	const audio = streams.find((stream) => stream.codec_type === "audio");
 	const format = Guard.IsObjectNotArray(result) && Guard.IsObjectNotArray(result.format) ? result.format : {};
+	return { video, audio, format };
+}
+
+function streamTimeline(
+	stream: Record<string, unknown>,
+	containerStart: number,
+	containerDuration: number | undefined,
+): { begin: number; end: number } {
+	const offset = Number(stream.start_time) - containerStart;
+	const begin = Number.isFinite(offset) ? offset : 0;
+	const length = positive(stream.duration);
+	return { begin, end: length === undefined ? (containerDuration ?? 0) : begin + length };
+}
+
+function readProbe(result: unknown): VideoProbe {
+	const { video, audio, format } = extractProbeStreams(result);
 	const start = Number(format.start_time);
 	const containerStart = Number.isFinite(start) ? start : 0;
+	const containerDuration = positive(format.duration);
 	// Stream durations exclude leading gaps. Compare the ends of the two tracks we decode
 	// on the container timeline, using the container duration only for missing durations.
-	const timeline = (stream: Record<string, unknown>) => {
-		const offset = Number(stream.start_time) - containerStart;
-		const begin = Number.isFinite(offset) ? offset : 0;
-		const length = positive(stream.duration);
-		return { begin, end: length === undefined ? (positive(format.duration) ?? 0) : begin + length };
-	};
-	const { begin: videoStart, end: videoEnd } = timeline(video);
-	const duration = audio ? Math.max(videoEnd, timeline(audio).end) : videoEnd;
+	const { begin: videoStart, end: videoEnd } = streamTimeline(video, containerStart, containerDuration);
+	const duration = audio ? Math.max(videoEnd, streamTimeline(audio, containerStart, containerDuration).end) : videoEnd;
 	const width = positive(video.width);
 	const height = positive(video.height);
 	const fps = rate(video.avg_frame_rate) ?? rate(video.r_frame_rate);
@@ -570,23 +587,28 @@ async function readFrameRegion(
 	}
 }
 
-export async function readClientVideo(
-	source: ClientVideoSource,
-	params: ReadParameters,
-	budget: number,
+async function readOptionalAudio(
+	input: string[],
+	start: number,
+	seconds: number,
+	remaining: number,
 	signal: AbortSignal | undefined,
-): Promise<ClientVideoRead | undefined> {
-	await assertSameClientVideo(source);
-	const start = params.start_seconds;
-	const end = Math.min(params.end_seconds, source.metadata.duration_seconds);
-	if (end <= start) {
-		throw new Error("The video interval is empty. Request start_seconds < end_seconds within the video.");
+): Promise<{ audio?: OpenAIClientVideoMedia["audio"]; audioBytes: number; remaining: number }> {
+	const pcm = await readAudio(input, seconds, remaining, signal);
+	if (pcm.length < pcmBytesPerSecond / 80) {
+		return { audioBytes: 0, remaining };
 	}
-	if (budget < 1024) {
-		throw new Error(shortSlice);
-	}
-	const plan = params.modalities.includes("frames") ? framePlan(params, source, end - start) : undefined;
-	const input = [
+	const audio_url = dataUrl("audio", wav(pcm), remaining);
+	const audio = { start_seconds: start, audio_url };
+	return {
+		audio,
+		audioBytes: pcm.length,
+		remaining: remaining - (Buffer.byteLength(JSON.stringify(audio)) + 10),
+	};
+}
+
+function buildFfmpegInput(path: string, start: number): string[] {
+	return [
 		"-nostdin",
 		...demuxerOptions,
 		"-ss",
@@ -595,19 +617,43 @@ export async function readClientVideo(
 		"-max_pixels",
 		String(maxFrameDimension ** 2),
 		"-i",
-		source.path,
+		path,
 	];
+}
+
+function validateVideoRequest(
+	source: ClientVideoSource,
+	params: ReadParameters,
+	budget: number,
+): { start: number; end: number } {
+	const start = params.start_seconds;
+	const end = Math.min(params.end_seconds, source.metadata.duration_seconds);
+	if (end <= start) {
+		throw new Error("The video interval is empty. Request start_seconds < end_seconds within the video.");
+	}
+	if (budget < 1024) {
+		throw new Error(shortSlice);
+	}
+	return { start, end };
+}
+
+export async function readClientVideo(
+	source: ClientVideoSource,
+	params: ReadParameters,
+	budget: number,
+	signal: AbortSignal | undefined,
+): Promise<ClientVideoRead | undefined> {
+	await assertSameClientVideo(source);
+	const { start, end } = validateVideoRequest(source, params, budget);
+	const plan = params.modalities.includes("frames") ? framePlan(params, source, end - start) : undefined;
+	const input = buildFfmpegInput(source.path, start);
 	const output: OpenAIClientVideoMedia = {};
-	let audioBytes = 0;
-	let remaining = budget - 128;
-	if (params.modalities.includes("audio") && source.metadata.has_audio) {
-		const pcm = await readAudio(input, end - start, remaining, signal);
-		if (pcm.length >= pcmBytesPerSecond / 80) {
-			audioBytes = pcm.length;
-			const audio_url = dataUrl("audio", wav(pcm), remaining);
-			output.audio = { start_seconds: start, audio_url };
-			remaining -= Buffer.byteLength(JSON.stringify(output.audio)) + 10;
-		}
+	const audio =
+		params.modalities.includes("audio") && source.metadata.has_audio
+			? await readOptionalAudio(input, start, end - start, budget - 128, signal)
+			: { audioBytes: 0, remaining: budget - 128 };
+	if (audio.audio) {
+		output.audio = audio.audio;
 	}
 	let tileNotice: string | undefined;
 	if (plan !== undefined) {
@@ -616,10 +662,12 @@ export async function readClientVideo(
 			input,
 			start,
 			end,
-			budget: remaining,
+			budget: audio.remaining,
 			signal,
 		});
-		if (region.frames.length) output.frames = region.frames;
+		if (region.frames.length > 0) {
+			output.frames = region.frames;
+		}
 		tileNotice = region.tileNotice;
 	}
 	await assertSameClientVideo(source);
@@ -628,7 +676,7 @@ export async function readClientVideo(
 	}
 	return {
 		output,
-		audioBytes,
+		audioBytes: audio.audioBytes,
 		bytes: Buffer.byteLength(JSON.stringify(output)),
 		tileNotice,
 	};

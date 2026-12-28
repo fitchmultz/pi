@@ -260,7 +260,13 @@ function workerLauncher(options: CodemodeSandboxOptions): VmLauncher {
 				claimed.claimed = false;
 				claimed.interrupt = new SharedArrayBuffer(4);
 				claimed.generation++;
-				if (claimed.recycle()) {
+				let recycled = false;
+				try {
+					recycled = claimed.recycle();
+				} catch {
+					recycled = false;
+				}
+				if (recycled) {
 					if (releaseWorker) worker.off("exit", releaseWorker);
 					releaseWorker?.();
 					return;

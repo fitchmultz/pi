@@ -61,7 +61,9 @@ export class CodeHighlighter {
  */
 export function getLanguageFromPath(filePath: string): string | undefined {
 	const ext = filePath.split(".").pop()?.toLowerCase();
-	if (!ext) return undefined;
+	if (ext === undefined || ext === "") {
+		return undefined;
+	}
 
 	const extToLang: Record<string, string> = {
 		ts: "typescript",

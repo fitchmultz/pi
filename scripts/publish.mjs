@@ -39,8 +39,12 @@ for (const pkg of packages) {
 }
 
 console.log(`Publishing pi packages at ${versions[0]}${dryRun ? " (dry run)" : ""}\n`);
-const artifactSet = produceArtifactSet({ build: false, repoRoot });
+let artifactSet;
 try {
+	artifactSet = produceArtifactSet({ build: false, repoRoot });
+	for (const { name } of artifactSet.packages) {
+		if (!packageByName.has(name)) throw new Error(`Unexpected package to publish: ${name}`);
+	}
 	const packageStates = artifactSet.packages.map((pkg) => ({ ...pkg, published: isPublished(pkg.name, pkg.version) }));
 	for (const pkg of packageStates) {
 		console.log(`${pkg.name}@${pkg.version} ${pkg.published ? "is already published" : "is ready to publish"}: ${pkg.tarballPath}`);
@@ -60,5 +64,5 @@ try {
 		console.log();
 	}
 } finally {
-	rmSync(artifactSet.artifactDirectory, { force: true, recursive: true });
+	if (artifactSet) rmSync(artifactSet.artifactDirectory, { force: true, recursive: true });
 }

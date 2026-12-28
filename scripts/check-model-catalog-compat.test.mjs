@@ -12,7 +12,7 @@ const checker = join(repoRoot, "scripts/check-model-catalog-compat.mjs");
 
 // Keep registry and git transport offline; exercise the CLI, real tar extraction,
 // release-catalog merging, hydration and the actual TypeScript compiler.
-test("catalog compatibility CLI accepts both npm pack formats and rejects unsupported release APIs", (t) => {
+await test("catalog compatibility CLI accepts both npm pack formats and rejects unsupported release APIs", (t) => {
 	const root = mkdtempSync(join(tmpdir(), "pi-catalog-compat-test-"));
 	t.after(() => rmSync(root, { recursive: true, force: true }));
 	const bin = join(root, "bin");
@@ -30,7 +30,7 @@ test("catalog compatibility CLI accepts both npm pack formats and rejects unsupp
 	writeFileSync(join(release, "packages/ai/scripts/hydrate-model-catalog.ts"), `import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
 copyFileSync(process.argv[2], process.env.OBSERVED_MERGED);
 const models = JSON.parse(readFileSync(process.argv[2], "utf8"));
-writeFileSync("packages/ai/models.ts", "export const models = " + JSON.stringify(models) + ' satisfies Record<string, { type: "chat"; id: string; api: "supported" }[]>;');
+writeFileSync("packages/ai/models.ts", "export const models = " + JSON.stringify(models) + ' satisfies Record<string, { type?: "chat"; id: string; api: "supported" }[]>;');
 `);
 	const builtin = { type: "chat", id: "model-a", api: "supported" };
 	const retained = { ...builtin, id: "retained" };
@@ -64,10 +64,11 @@ require("node:fs").copyFileSync(require("node:path").join(process.env.FIXTURE_RO
 	chmodSync(git, 0o755);
 	const catalog = join(root, "catalog.json");
 	const observed = join(root, "merged.json");
-	const env = { ...process.env, PATH: `${bin}${delimiter}${process.env.PATH}`, FIXTURE_ROOT: root, OBSERVED_MERGED: observed };
+	const env = { ...process.env, PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`, FIXTURE_ROOT: root, OBSERVED_MERGED: observed };
 	for (const format of ["array", "object"]) {
 		for (const api of ["supported", "unsupported"]) {
-			const replacement = { ...builtin, api };
+			// An omitted type still replaces the built-in chat model.
+			const replacement = format === "array" ? { id: builtin.id, api } : { ...builtin, api };
 			writeFileSync(catalog, JSON.stringify({ fixture: [replacement], unshipped: [replacement] }));
 			const result = spawnSync(process.execPath, [checker, "--catalog", catalog], {
 				cwd: repoRoot, env: { ...env, PACK_FORMAT: format }, encoding: "utf8",
@@ -75,7 +76,7 @@ require("node:fs").copyFileSync(require("node:path").join(process.env.FIXTURE_RO
 			assert.ifError(result.error);
 			assert.equal(result.status, api === "supported" ? 0 : 1, result.stderr);
 			assert.deepEqual(JSON.parse(readFileSync(observed, "utf8")), { fixture: [replacement, retained] });
-			if (api === "supported") assert.ok(result.stdout.includes(`catalog is compatible with pi ${MINIMUM_PI_VERSION}`));
+			if (api === "supported") {assert.ok(result.stdout.includes(`catalog is compatible with pi ${MINIMUM_PI_VERSION}`));}
 			else {
 				assert.match(result.stderr, /Type '"unsupported"' is not assignable to type '"supported"'/);
 				assert.match(result.stderr, /set MINIMUM_PI_VERSION/);
@@ -87,6 +88,12 @@ require("node:fs").copyFileSync(require("node:path").join(process.env.FIXTURE_RO
 	});
 	assert.equal(unsafe.status, 1);
 	assert.match(unsafe.stderr, /npm pack returned an unexpected result/);
+	for (const type of ["", 42]) {
+		writeFileSync(catalog, JSON.stringify({ fixture: [{ ...builtin, type }] }));
+		const malformed = spawnSync(process.execPath, [checker, "--catalog", catalog], { cwd: repoRoot, env, encoding: "utf8" });
+		assert.equal(malformed.status, 1);
+		assert.match(malformed.stderr, /invalid model list for provider fixture/);
+	}
 	const help = spawnSync(process.execPath, [checker, "--help"], { cwd: repoRoot, env, encoding: "utf8" });
 	assert.equal(help.status, 0, help.stderr);
 	assert.match(help.stdout, /Usage:.*check-model-catalog-compat/);

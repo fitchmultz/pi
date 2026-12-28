@@ -17,6 +17,29 @@ export function fileOmission(part: FileMedia, role: "user" | "toolResult", reaso
 	return part.type === "video" ? videoOmission(role, reason) : documentOmission(role, reason);
 }
 
+async function projectMessageContent(
+	message: Extract<Message, { role: "user" | "toolResult" }>,
+	project: (part: FileMedia, role: "user" | "toolResult") => Projection | Promise<Projection>,
+): Promise<InputContent[] | undefined> {
+	if (!Array.isArray(message.content)) {
+		return undefined;
+	}
+	let content: InputContent[] | undefined;
+	for (let j = message.content.length - 1; j >= 0; j--) {
+		const part = message.content[j];
+		if (part.type !== "video" && part.type !== "document") {
+			continue;
+		}
+		const replacement = await project(part, message.role);
+		if (replacement === part) {
+			continue;
+		}
+		content ??= message.content.slice();
+		content[j] = typeof replacement === "string" ? fileOmission(part, message.role, replacement) : replacement;
+	}
+	return content;
+}
+
 /** Consider newest files first without changing the order of user or tool-result content. */
 export async function prepareFileMedia(
 	context: TranscriptContext,
@@ -25,17 +48,13 @@ export async function prepareFileMedia(
 	let messages: Message[] | undefined;
 	for (let i = context.messages.length - 1; i >= 0; i--) {
 		const message = context.messages[i];
-		if ((message.role !== "user" && message.role !== "toolResult") || !Array.isArray(message.content)) continue;
-		let content: InputContent[] | undefined;
-		for (let j = message.content.length - 1; j >= 0; j--) {
-			const part = message.content[j];
-			if (part.type !== "video" && part.type !== "document") continue;
-			const replacement = await project(part, message.role);
-			if (replacement === part) continue;
-			content ??= message.content.slice();
-			content[j] = typeof replacement === "string" ? fileOmission(part, message.role, replacement) : replacement;
+		if (message.role !== "user" && message.role !== "toolResult") {
+			continue;
 		}
-		if (!content) continue;
+		const content = await projectMessageContent(message, project);
+		if (!content) {
+			continue;
+		}
 		messages ??= context.messages.slice();
 		messages[i] = { ...message, content };
 	}
@@ -45,9 +64,13 @@ export async function prepareFileMedia(
 /** Interactions hashes the saved identity, independent of the request-only bytes or upload URI. */
 export function canonicalFileContext(context: TranscriptContext): Promise<TranscriptContext> {
 	return prepareFileMedia(context, (part) => {
-		if (part.source?.kind !== "file") return part;
+		if (part.source?.kind !== "file") {
+			return part;
+		}
 		const identity = [part.source, part.mimeType, part.options];
-		if (part.type === "document") identity.push(part.filename);
+		if (part.type === "document") {
+			identity.push(part.filename);
+		}
 		const digest = hash("sha256", JSON.stringify(identity));
 		return { type: "text", text: `[${part.type === "video" ? "Video" : "Document"} ${digest}]` };
 	});

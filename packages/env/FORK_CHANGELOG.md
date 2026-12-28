@@ -4,10 +4,12 @@
 
 ### Changed
 
+- Updated `serde_json` in the Rust daemon to `1.0.157` (resolving its security advisory) and aligned daemon CI with the Rust Engineering Standard `v2.2` (`cargo-deny` advisory/license/source policy, strict Rust and Clippy lints, and release-mode test coverage).
 - Reduced daemon frame/scanner allocations, bounded client read-ahead and sorted directory listings with precomputed keys.
 
 ### Fixed
 
+- Stopped and joined the daemon login-shell stdout reader thread before mutating the process environment, rejected truncated 1-to-3-byte frame length prefixes instead of treating them as clean EOF, propagated WebSocket write-timeout restore failures, emitted UTF-16 code-unit offsets for non-BMP directory-prefix search marks, and ran post-exit process-group cleanup when abandoning a spawned child after thread-spawn failure.
 - Staged writes coalesce adjacent chunks and atomically replace regular files regardless of memory pressure. Other hard links keep the previous file. Replacements preserve ordinary Unix permissions without copying special mode bits.
 - Late command timeouts and aborts keep the leader's process ID reserved until group cleanup finishes. Concurrent output readers no longer shorten each other's drain window.
 

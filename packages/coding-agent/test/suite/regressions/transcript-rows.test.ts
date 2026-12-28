@@ -8,11 +8,11 @@ import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { VirtualTerminal } from "../../../../tui/test/virtual-terminal.ts";
 import { AgentSessionRuntime } from "../../../src/core/agent-session-runtime.ts";
 import { SessionManager } from "../../../src/core/session-manager.ts";
-import type { SettingsSelectorComponent } from "../../../src/modes/interactive/components/settings-selector.ts";
+import { SettingsSelectorComponent } from "../../../src/modes/interactive/components/settings-selector.ts";
 import { ToolExecutionComponent } from "../../../src/modes/interactive/components/tool-execution.ts";
 import { InteractiveMode } from "../../../src/modes/interactive/interactive-mode.ts";
 import { createHarness, type Harness, type HarnessOptions } from "../harness.ts";
-import { createTestInteractiveView } from "../ui-harness.ts";
+import { createTestAgentSessionRuntime, createTestInteractiveView, getInteractiveModeRenderer } from "../ui-harness.ts";
 
 async function createView(harness: Harness) {
 	const { view, rebind, submit, text } = await createTestInteractiveView(harness, { width: 100 });
@@ -30,7 +30,11 @@ async function createView(harness: Harness) {
 		/** Toggle cache miss notices in /settings, which rebuilds the transcript from the saved session. */
 		toggleCacheMissNotices: async () => {
 			await submit("/settings");
-			const selector = view.editorContainer.children[0] as SettingsSelectorComponent;
+			const selector = view.editorContainer.children[0];
+			expect(selector).toBeInstanceOf(SettingsSelectorComponent);
+			if (!(selector instanceof SettingsSelectorComponent)) {
+				throw new Error("expected SettingsSelectorComponent");
+			}
 			selector.getSettingsList().selectItem("cache-miss-notices");
 			selector.getSettingsList().handleInput("\r");
 			selector.getSettingsList().handleInput("\x1b");
@@ -112,25 +116,31 @@ describe("transcript rebuilds keep what the session has not saved yet", () => {
 		const responseReleased = new Promise<void>((resolve) => {
 			releaseResponse = resolve;
 		});
-		let markHeld!: () => void;
-		const held = new Promise<void>((resolve) => {
-			markHeld = resolve;
-		});
+		const held = Promise.withResolvers<undefined>();
 		// Hold the tool-calling response's final event, so it is still streaming during the rebuild.
 		const streamFunction = harness.session.agent.streamFunction;
-		harness.session.agent.streamFunction = async (model, context, options) => {
-			const source = await streamFunction(model, context, options);
+		const pumps: Promise<void>[] = [];
+		const pumpErrors: unknown[] = [];
+		harness.session.agent.streamFunction = (model, context, options) => {
 			const stream = createAssistantMessageEventStream();
-			void (async () => {
-				for await (const event of source) {
-					if (event.type === "done" && event.reason === "toolUse") {
-						markHeld();
-						await responseReleased;
+			const pump = (async () => {
+				try {
+					const source = await streamFunction(model, context, options);
+					for await (const event of source) {
+						if (event.type === "done" && event.reason === "toolUse") {
+							held.resolve(undefined);
+							await responseReleased;
+						}
+						stream.push(event);
 					}
-					stream.push(event);
+				} catch (error: unknown) {
+					pumpErrors.push(error);
+					held.reject(error);
+				} finally {
+					stream.end();
 				}
-				stream.end();
 			})();
+			pumps.push(pump);
 			return stream;
 		};
 		harness.setResponses([
@@ -145,7 +155,7 @@ describe("transcript rebuilds keep what the session has not saved yet", () => {
 		]);
 		const run = harness.session.prompt("go");
 		try {
-			await held;
+			await held.promise;
 			await vi.waitFor(() => {
 				expect(text()).toContain("Streaming answer");
 				expect(rows()).toHaveLength(1);
@@ -156,7 +166,9 @@ describe("transcript rebuilds keep what the session has not saved yet", () => {
 		} finally {
 			releaseResponse();
 			await run;
+			await Promise.all(pumps);
 		}
+		expect(pumpErrors).toEqual([]);
 		expect(text().match(/Streaming answer/g)).toHaveLength(1);
 		expect(rows()).toHaveLength(1);
 		expect(lines()).toContain("tool-out");
@@ -251,9 +263,14 @@ describe("saved tool calls without a result", () => {
 		finish();
 		await run.catch(() => undefined);
 
+		const sessionFile = sessionManager.getSessionFile();
+		expect(sessionFile).toBeDefined();
+		if (sessionFile === undefined) {
+			throw new Error("expected session file");
+		}
 		const resumed = await harnessWith({
 			tools: [tool],
-			sessionManager: SessionManager.open(sessionManager.getSessionFile()!),
+			sessionManager: SessionManager.open(sessionFile),
 		});
 		expect(resumed.session.messages.map((message) => message.role)).not.toContain("toolResult");
 		const { rebind, rows, text } = await createView(resumed);
@@ -334,12 +351,15 @@ describe("compaction and boundary rollovers keep scrollback history in the TUI",
 										entry.message.role === "user" &&
 										JSON.stringify(entry.message.content).includes("second turn"),
 								);
+							if (!secondUser) {
+								throw new Error("expected second user entry");
+							}
 							return {
 								entries: [
 									{
 										type: "compaction",
 										summary: "Retained-tail rollover summary",
-										firstKeptEntryId: secondUser!.id,
+										firstKeptEntryId: secondUser.id,
 									},
 									{
 										type: "custom_message",
@@ -361,28 +381,17 @@ describe("compaction and boundary rollovers keep scrollback history in the TUI",
 								],
 							};
 						}
-						return undefined;
+						return;
 					});
 				},
 			],
 		});
 
 		const terminal = new VirtualTerminal(80, 32);
-		let rebind = async () => {};
-		const mode = new InteractiveMode(
-			{
-				session: harness.session,
-				services: { agentDir: harness.tempDir },
-				setBeforeSessionInvalidate() {},
-				setRebindSession(callback: () => Promise<void>) {
-					rebind = callback;
-				},
-				takeUnreportedDiagnostics: () => [],
-			} as unknown as AgentSessionRuntime,
-			{ terminal, tuiMode: "fullscreen" },
-		);
+		const runtime = createTestAgentSessionRuntime(harness);
+		const mode = new InteractiveMode(runtime, { terminal, tuiMode: "fullscreen" });
 		await mode.init();
-		const { renderer } = mode as unknown as { renderer: InteractiveMode["renderer"] };
+		const renderer = getInteractiveModeRenderer(mode);
 		onTestFinished(() => mode.stop("resume-hint"));
 		await terminal.waitForRender(renderer);
 
@@ -392,16 +401,20 @@ describe("compaction and boundary rollovers keep scrollback history in the TUI",
 			fauxAssistantMessage("Gamma reply\n\npad 7\n\npad 8\n\npad 9"),
 			fauxAssistantMessage("Delta latest reply"),
 		]);
-		const scrollToTopAndRead = async (target: VirtualTerminal, renderer: InteractiveMode["renderer"]) => {
-			for (let i = 0; i < 80; i++) target.sendInput("\x1b[<64;5;2M");
-			await target.waitForRender(renderer);
+		const scrollToTopAndRead = async (target: VirtualTerminal, targetRenderer: InteractiveMode["renderer"]) => {
+			for (let i = 0; i < 80; i++) {
+				target.sendInput("\x1b[<64;5;2M");
+			}
+			await target.waitForRender(targetRenderer);
 			return target.getViewport().join("\n");
 		};
 		await harness.session.prompt("first turn");
 		await harness.session.prompt("second turn");
 		await terminal.waitForRender(renderer);
 		expect(await scrollToTopAndRead(terminal, renderer)).toContain("Alpha earliest reply");
-		for (let i = 0; i < 80; i++) terminal.sendInput("\x1b[<65;5;2M");
+		for (let i = 0; i < 80; i++) {
+			terminal.sendInput("\x1b[<65;5;2M");
+		}
 		await terminal.waitForRender(renderer);
 		await harness.session.prompt("third turn");
 		await harness.session.prompt("fourth turn");
@@ -414,12 +427,12 @@ describe("compaction and boundary rollovers keep scrollback history in the TUI",
 		expect(projected).not.toContain("Gamma reply");
 		expect(projected).toContain("Delta latest reply");
 
-		const expectFirstInterval = async (target: VirtualTerminal, renderer: InteractiveMode["renderer"]) => {
-			const top = await scrollToTopAndRead(target, renderer);
+		const expectFirstInterval = async (target: VirtualTerminal, targetRenderer: InteractiveMode["renderer"]) => {
+			const top = await scrollToTopAndRead(target, targetRenderer);
 			expect(top).toContain("Alpha earliest reply");
 			expect(top).toContain("first turn");
 			target.sendInput("\x1b[6~");
-			await target.waitForRender(renderer);
+			await target.waitForRender(targetRenderer);
 			const history = top + target.getViewport().join("\n");
 			expect(history).toContain("[compaction]");
 			expect(history).toContain("Posthorse note reminder");
@@ -429,27 +442,27 @@ describe("compaction and boundary rollovers keep scrollback history in the TUI",
 		expect(terminal.getViewport().join("\n")).toContain("Delta latest reply");
 		await expectFirstInterval(terminal, renderer);
 
-		await rebind();
+		await runtime.triggerRebind();
 		await terminal.waitForRender(renderer);
 		await expectFirstInterval(terminal, renderer);
 
+		const sessionFile = sessionManager.getSessionFile();
+		expect(sessionFile).toBeDefined();
+		if (sessionFile === undefined) {
+			throw new Error("expected session file");
+		}
 		const resumedHarness = await harnessWith({
-			sessionManager: SessionManager.open(sessionManager.getSessionFile()!),
+			sessionManager: SessionManager.open(sessionFile),
 			settings: { quietStartup: true, tuiMode: "fullscreen" },
 		});
 		expect(JSON.stringify(resumedHarness.sessionManager.getBranch())).toContain("Alpha earliest reply");
 		const resumedTerminal = new VirtualTerminal(80, 32);
-		const resumedMode = new InteractiveMode(
-			{
-				session: resumedHarness.session,
-				services: { agentDir: resumedHarness.tempDir },
-				setBeforeSessionInvalidate() {},
-				setRebindSession() {},
-			} as unknown as AgentSessionRuntime,
-			{ terminal: resumedTerminal, tuiMode: "fullscreen" },
-		);
+		const resumedMode = new InteractiveMode(createTestAgentSessionRuntime(resumedHarness), {
+			terminal: resumedTerminal,
+			tuiMode: "fullscreen",
+		});
 		await resumedMode.init();
-		const { renderer: resumedRenderer } = resumedMode as unknown as { renderer: InteractiveMode["renderer"] };
+		const resumedRenderer = getInteractiveModeRenderer(resumedMode);
 		onTestFinished(() => resumedMode.stop("resume-hint"));
 		await resumedTerminal.waitForRender(resumedRenderer);
 		expect(resumedTerminal.getViewport().join("\n")).toContain("Delta latest reply");

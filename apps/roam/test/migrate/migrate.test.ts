@@ -110,6 +110,22 @@ describe("a run", () => {
 		assert.equal(await readFile(join(data, "cache", "node", "x"), "utf8"), "cached");
 		await assert.rejects(lstat(join(data, ".migrated")));
 	});
+
+	it("refuses a symbolic link at the migrating copy before finishing a swap", async () => {
+		await rename(data, `${data}${BACKUP}`);
+		const target = join(root, "attacker-target");
+		await mkdir(target);
+		await writeFile(join(target, ".migrated"), "");
+		await symlink(target, `${data}.migrating`);
+		await assert.rejects(
+			migrateDataDir(data, { dryRun: false, now: NOW }),
+			(error) => error instanceof Refusal && error.message.includes("symbolic link"),
+		);
+		await assert.rejects(lstat(data));
+		assert.equal(await readlink(`${data}.migrating`), target);
+		assert.equal(await readFile(join(target, ".migrated"), "utf8"), "");
+		assert.deepEqual((await readdir(root)).sort(), ["attacker-target", "data.migrating", `data${BACKUP}`]);
+	});
 });
 
 describe("changing nothing", () => {

@@ -1,6 +1,6 @@
 #include <xcb/xcb.h>
-#include <assert.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -9,6 +9,13 @@
 #include <errno.h>
 #include <unistd.h>
 #include <X11/Xauth.h>
+
+#define CHECK(expr) do { \
+    if (!(expr)) { \
+        fprintf(stderr, "%s:%d: check failed: %s\n", __FILE__, __LINE__, #expr); \
+        abort(); \
+    } \
+} while (false)
 
 // Track only allocations made by the clipboard implementation, not libxcb.
 // This makes the partial-transfer leak regression deterministic, unlike RSS.
@@ -20,7 +27,7 @@ static size_t peak_bytes;
 static void* tracked_realloc(void* pointer, size_t size) {
     size_t index = 0;
     while (index < 64 && allocations[index] != pointer) index++;
-    assert(index < 64);
+    CHECK(index < 64);
     void* result = realloc(pointer, size);
     if (result) {
         allocated_bytes = allocated_bytes - sizes[index] + size;
@@ -36,7 +43,7 @@ static void tracked_free(void* pointer) {
         if (allocations[index] == pointer) {
             allocated_bytes -= sizes[index];
             sizes[index] = 0;
-            allocations[index] = 0;
+            allocations[index] = nullptr;
             break;
         }
     }
@@ -48,18 +55,25 @@ static const char* expected_socket;
 static bool attempted;
 static int checked_connect(int fd, const struct sockaddr* address, socklen_t length) {
     if (!expected_socket) return connect(fd, address, length);
-    assert(address->sa_family == AF_UNIX);
+    CHECK(length > offsetof(struct sockaddr_un, sun_path) && length <= sizeof(struct sockaddr_un));
+    CHECK(address->sa_family == AF_UNIX);
     const char* path = ((const struct sockaddr_un*)address)->sun_path;
-    assert(strcmp(*path ? path : path + 1, expected_socket) == 0);
+    size_t available = length - offsetof(struct sockaddr_un, sun_path);
+    size_t expected = strlen(expected_socket);
+    if (*path) {
+        CHECK(expected < available && memcmp(path, expected_socket, expected + 1) == 0);
+    } else {
+        CHECK(expected == available - 1 && memcmp(path + 1, expected_socket, expected) == 0);
+    }
     attempted = true;
     errno = ECONNREFUSED;
     return -1;
 }
 
 static char* checked_authority_name(void);
-static int checked_access(const char* path, int mode);
+static FILE* checked_fopen(const char* path, const char* mode);
 #define XauFileName checked_authority_name
-#define access checked_access
+#define fopen checked_fopen
 #define connect checked_connect
 #define realloc tracked_realloc
 #define free tracked_free
@@ -67,34 +81,41 @@ static int checked_access(const char* path, int mode);
 #undef realloc
 #undef free
 #undef connect
-#undef access
+#undef fopen
 #undef XauFileName
 
 static char* checked_authority_name(void) {
-    assert(pthread_mutex_trylock(&worker_mutex) == EBUSY);
+    CHECK(pthread_mutex_trylock(&worker_mutex) == EBUSY);
     return XauFileName();
 }
 
-static int checked_access(const char* path, int mode) {
+static FILE* checked_fopen(const char* path, const char* mode) {
     // Another worker can overwrite libXau's borrowed name as soon as the lock is released.
-    assert(pthread_mutex_trylock(&worker_mutex) == 0);
-    assert(path != XauFileName());
-    pthread_mutex_unlock(&worker_mutex);
-    return access(path, mode);
+    CHECK(pthread_mutex_trylock(&worker_mutex) == 0);
+    CHECK(path != XauFileName());
+    CHECK(pthread_mutex_unlock(&worker_mutex) == 0);
+    return fopen(path, mode);
 }
 
 int main(int argc, char** argv) {
     if (argc != 2) return 1;
     if (strcmp(argv[1], "unix-display") == 0) {
+        CHECK(socket_display_number("/tmp/X007") == 7);
+        CHECK(socket_display_number("X2147483647") == INT_MAX);
+        CHECK(socket_display_number("X2147483648") == -1);
+        CHECK(socket_display_number("X12345678901234567890") == -1);
+        CHECK(socket_display_number("X") == -1);
+        CHECK(socket_display_number("X-1") == -1);
+        CHECK(socket_display_number("X7.1") == -1);
         const char* displays[] = {"unix:0", "unix:7.0"};
         const char* sockets[] = {"/tmp/.X11-unix/X0", "/tmp/.X11-unix/X7"};
         for (size_t i = 0; i < 2; i++) {
-            assert(setenv("DISPLAY", displays[i], 1) == 0);
+            CHECK(setenv("DISPLAY", displays[i], 1) == 0);
             expected_socket = sockets[i];
             attempted = false;
             x11_clipboard clipboard;
-            assert(!open_clipboard(&clipboard, NULL));
-            assert(attempted);
+            CHECK(!open_clipboard(&clipboard, nullptr));
+            CHECK(attempted);
         }
         puts("validated");
         return 0;
@@ -105,58 +126,58 @@ int main(int argc, char** argv) {
             .data = (unsigned char*)&atom, .length = sizeof(atom),
             .items = 1, .format = 32, .type = XCB_ATOM_ATOM,
         };
-        property_data result = {0};
-        assert(append_property(&result, &chunk));
-        assert(append_property(&result, &chunk));
-        assert(result.length == 2 * sizeof(atom) && result.items == 2);
+        property_data result = {};
+        CHECK(append_property(&result, &chunk));
+        CHECK(append_property(&result, &chunk));
+        CHECK(result.length == 2 * sizeof(atom) && result.items == 2);
 
         chunk.format = 8;
         chunk.items = sizeof(atom);
-        assert(!append_property(&result, &chunk));
+        CHECK(!append_property(&result, &chunk));
         chunk.format = 32;
         chunk.items = 1;
         chunk.type = XCB_ATOM_STRING;
-        assert(!append_property(&result, &chunk));
+        CHECK(!append_property(&result, &chunk));
         chunk.type = XCB_ATOM_ATOM;
         chunk.length--;
-        assert(!append_property(&result, &chunk));
-        assert(result.length == 2 * sizeof(atom) && result.items == 2);
+        CHECK(!append_property(&result, &chunk));
+        CHECK(result.length == 2 * sizeof(atom) && result.items == 2);
 
         // The terminating chunk must agree with the preceding metadata too.
         chunk.length = chunk.items = 0;
         chunk.format = 8;
-        assert(!append_property(&result, &chunk));
+        CHECK(!append_property(&result, &chunk));
         chunk.format = 32;
-        assert(append_property(&result, &chunk));
+        CHECK(append_property(&result, &chunk));
         tracked_free(result.data);
-        assert(allocated_bytes == 0);
+        CHECK(allocated_bytes == 0);
         puts("validated");
         return 0;
     }
     if (strcmp(argv[1], "text") == 0 || strcmp(argv[1], "image") == 0) {
         x11_clipboard clipboard;
-        assert(open_clipboard(&clipboard, NULL));
-        property_data result = {0};
+        CHECK(open_clipboard(&clipboard, nullptr));
+        property_data result = {};
         bool received = read_selection(&clipboard, strcmp(argv[1], "image") == 0, &result);
         close_clipboard(&clipboard);
-        assert(!received);
-        assert(!result.data && !result.length);
-        assert(peak_bytes >= 8192); // Both the received chunk and accumulated data were allocated.
-        assert(allocated_bytes == 0);
+        CHECK(!received);
+        CHECK(!result.data && !result.length);
+        CHECK(peak_bytes >= 8192); // Both the received chunk and accumulated data were allocated.
+        CHECK(allocated_bytes == 0);
         puts("clean");
         return 0;
     }
 
     x11_clipboard clipboard;
-    assert(open_clipboard(&clipboard, NULL));
+    CHECK(open_clipboard(&clipboard, nullptr));
     xcb_connection_t* connection = clipboard.connection;
     xcb_atom_t text = intern_atom(&clipboard, "UTF8_STRING");
     xcb_atom_t image = intern_atom(&clipboard, "image/png");
     xcb_set_selection_owner(connection, clipboard.window, clipboard.clipboard, XCB_CURRENT_TIME);
     // Wait for the server to process selection ownership before reporting ready.
-    assert(intern_atom(&clipboard, "READY") != XCB_NONE);
+    CHECK(intern_atom(&clipboard, "READY") != XCB_NONE);
     puts("ready");
-    fflush(stdout);
+    CHECK(fflush(stdout) == 0);
 
     xcb_window_t requestor = XCB_NONE;
     xcb_atom_t property = XCB_NONE;
@@ -168,7 +189,7 @@ int main(int argc, char** argv) {
         if (type == XCB_SELECTION_REQUEST) {
             xcb_selection_request_event_t* request = (xcb_selection_request_event_t*)event;
             puts("requested");
-            fflush(stdout);
+            CHECK(fflush(stdout) == 0);
             if (strcmp(argv[1], "idle") == 0) {
                 free(event);
                 continue;
@@ -214,12 +235,12 @@ int main(int argc, char** argv) {
             if (notification->window == requestor && notification->atom == property &&
                 notification->state == XCB_PROPERTY_DELETE) {
                 if (!sent_chunk) {
-                    unsigned char chunk[4096] = {0};
+                    unsigned char chunk[4096] = {};
                     xcb_change_property(connection, XCB_PROP_MODE_REPLACE, requestor, property, target, 8, sizeof(chunk), chunk);
                     sent_chunk = true;
                 } else if (strcmp(argv[1], "invalid") == 0) {
                     // Reject the terminating chunk after allocating the preceding data.
-                    xcb_change_property(connection, XCB_PROP_MODE_REPLACE, requestor, property, XCB_ATOM_ATOM, 32, 0, 0);
+                    xcb_change_property(connection, XCB_PROP_MODE_REPLACE, requestor, property, XCB_ATOM_ATOM, 32, 0, nullptr);
                 } // Otherwise never finish the transfer; the reader must time out.
                 xcb_flush(connection);
             }

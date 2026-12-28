@@ -1,11 +1,35 @@
 import { createHash, type Hash } from "node:crypto";
 import { closeSync, openSync, readSync } from "node:fs";
 import { isJsonValue } from "@earendil-works/chord/json";
-import { getManyValues, none } from "stream-chain/core";
+import { getManyValues, isFlushable, none } from "stream-chain/core";
 import { Assembler } from "stream-json/core/assembler.js";
 import { jsonParser } from "stream-json/core/parser.js";
 
 const CHUNK_SIZE = 64 * 1024;
+type JsonParser = ReturnType<typeof jsonParser>;
+type JsonParserOutput = ReturnType<JsonParser>;
+
+interface JsonParserAdapter {
+	parse: (input: string) => JsonParserOutput;
+	finish: () => JsonParserOutput;
+}
+
+// The parser checks stream-chain's end-of-input sentinel before appending text.
+function acceptsEndOfInput(parse: JsonParser): parse is JsonParser & ((input: typeof none) => JsonParserOutput) {
+	return isFlushable(parse);
+}
+
+function createJsonParserAdapter(options: Parameters<typeof jsonParser>[0]): JsonParserAdapter {
+	const parse = jsonParser(options);
+	// stream-chain's Flushable type omits the end-of-input sentinel handled by jsonParser.
+	if (!acceptsEndOfInput(parse)) {
+		throw new TypeError("Expected a flushable JSON parser");
+	}
+	return {
+		parse: (input) => parse(input),
+		finish: () => parse(none),
+	};
+}
 
 /** Chunks share a read buffer and must be consumed before advancing the iterator. */
 export function* readFileChunksSync(path: string): Generator<Buffer> {
@@ -14,7 +38,9 @@ export function* readFileChunksSync(path: string): Generator<Buffer> {
 		const buffer = Buffer.allocUnsafe(CHUNK_SIZE);
 		while (true) {
 			const size = readSync(fd, buffer, 0, buffer.length, null);
-			if (size === 0) break;
+			if (size === 0) {
+				break;
+			}
 			yield buffer.subarray(0, size);
 		}
 	} finally {
@@ -24,21 +50,27 @@ export function* readFileChunksSync(path: string): Generator<Buffer> {
 
 export function hashFileSync(path: string): string {
 	const hash = createHash("sha256");
-	for (const chunk of readFileChunksSync(path)) hash.update(chunk);
+	for (const chunk of readFileChunksSync(path)) {
+		hash.update(chunk);
+	}
 	return hash.digest("hex");
 }
 
 /** Parse a full JSON value without constructing a string for the whole document. */
 export function readJsonFileSync(path: string, hash?: Hash): unknown {
 	// Keep accepting files written by Pi, which does not cap their nesting or string size.
-	const parse = jsonParser({ streamValues: false, maxDepth: Infinity, maxPackedLength: Infinity });
+	const parser = createJsonParserAdapter({ streamValues: false, maxDepth: Infinity, maxPackedLength: Infinity });
 	const assembler = new Assembler();
 	const decoder = new TextDecoder("utf-8", { fatal: true });
-	let nonFiniteNumber = false;
-	const consume = (tokens: ReturnType<typeof parse>) => {
-		if (tokens === none) return;
+	const state = { nonFiniteNumber: false };
+	const consume = (tokens: JsonParserOutput) => {
+		if (tokens === none) {
+			return;
+		}
 		for (const token of getManyValues(tokens)) {
-			if (token.name === "numberValue" && !Number.isFinite(Number(token.value))) nonFiniteNumber = true;
+			if (token.name === "numberValue" && !Number.isFinite(Number(token.value))) {
+				state.nonFiniteNumber = true;
+			}
 			// Detach parser slices without widening base64. UTF-16 preserves even unpaired surrogates.
 			if (token.name === "stringValue" || token.name === "keyValue") {
 				const encoding = /[^\u0000-\u007f]/u.test(token.value) ? "utf16le" : "latin1";
@@ -49,14 +81,14 @@ export function readJsonFileSync(path: string, hash?: Hash): unknown {
 	};
 	for (const chunk of readFileChunksSync(path)) {
 		hash?.update(chunk);
-		consume(parse(decoder.decode(chunk, { stream: true })));
+		consume(parser.parse(decoder.decode(chunk, { stream: true })));
 	}
-	consume(parse(decoder.decode()));
-	// stream-chain's Flushable type omits the end-of-input sentinel accepted by jsonParser.
-	consume(parse(none as never));
+	consume(parser.parse(decoder.decode()));
+	consume(parser.finish());
 	// An overflowing value may have been discarded by a later duplicate key.
-	if (nonFiniteNumber && !isJsonValue(assembler.current))
+	if (state.nonFiniteNumber && !isJsonValue(assembler.current)) {
 		throw new TypeError("Value contains a non-finite number and is not strict JSON");
+	}
 	return assembler.current;
 }
 
@@ -71,43 +103,68 @@ function* jsonStringChunks(value: string): Generator<string> {
 			value.charCodeAt(end - 1) <= 0xdbff &&
 			value.charCodeAt(end) >= 0xdc00 &&
 			value.charCodeAt(end) <= 0xdfff
-		)
+		) {
 			end--;
+		}
 		yield JSON.stringify(value.slice(start, end)).slice(1, -1);
 		start = end;
 	}
 	yield '"';
 }
 
+function stringifyScalar(value: unknown): string {
+	const stringify: (input: unknown) => string | undefined = JSON.stringify;
+	const text = stringify(value);
+	if (text === undefined) {
+		throw new TypeError("Expected a JSON value");
+	}
+	return text;
+}
+
+interface JsonFrame {
+	items: Iterator<[string | number, unknown]>;
+	open: "[" | "{";
+	close: "]" | "}";
+	first: boolean;
+}
+
+function openContainer(value: object): JsonFrame {
+	if (Array.isArray(value)) {
+		return { items: value.entries(), open: "[", close: "]", first: true };
+	}
+	return { items: Object.entries(value)[Symbol.iterator](), open: "{", close: "}", first: true };
+}
+
 /** Serialize an already validated JSON tree with JSON.stringify's ordering and escaping, in bounded chunks. */
 export function* jsonChunks(value: unknown): Generator<string> {
-	const stack: Array<{ items: Iterator<[string | number, unknown]>; array: boolean; first: boolean }> = [];
+	const stack: JsonFrame[] = [];
 	let current = value;
 	while (true) {
-		if (typeof current === "string") yield* jsonStringChunks(current);
-		else if (Array.isArray(current)) {
-			yield "[";
-			stack.push({ items: current.entries(), array: true, first: true });
+		if (typeof current === "string") {
+			yield* jsonStringChunks(current);
 		} else if (current !== null && typeof current === "object") {
-			yield "{";
-			stack.push({ items: Object.entries(current)[Symbol.iterator](), array: false, first: true });
+			const frame = openContainer(current);
+			yield frame.open;
+			stack.push(frame);
 		} else {
-			const text = JSON.stringify(current);
-			if (text === undefined) throw new TypeError("Expected a JSON value");
-			yield text;
+			yield stringifyScalar(current);
 		}
 		while (true) {
 			const frame = stack.at(-1);
-			if (!frame) return;
+			if (!frame) {
+				return;
+			}
 			const item = frame.items.next();
-			if (item.done) {
-				yield frame.array ? "]" : "}";
+			if (item.done === true) {
+				yield frame.close;
 				stack.pop();
 				continue;
 			}
-			if (!frame.first) yield ",";
+			if (!frame.first) {
+				yield ",";
+			}
 			frame.first = false;
-			if (!frame.array) {
+			if (frame.open === "{") {
 				yield* jsonStringChunks(String(item.value[0]));
 				yield ":";
 			}

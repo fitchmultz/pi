@@ -1,15 +1,63 @@
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import { type Editor, getKeybindings, type ScrollView, Text, TuiAltScreen, visibleWidth } from "@earendil-works/pi-tui";
+import {
+	Editor,
+	getKeybindings,
+	ScrollView,
+	Text,
+	TuiAltScreen,
+	TuiMainScreen,
+	visibleWidth,
+} from "@earendil-works/pi-tui";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { VirtualTerminal } from "../../../../tui/test/virtual-terminal.ts";
-import type { AgentSessionRuntime } from "../../../src/core/agent-session-runtime.ts";
 import * as cacheStats from "../../../src/core/cache-stats.ts";
 import { type SessionEntry, SessionManager } from "../../../src/core/session-manager.ts";
 import type { Settings } from "../../../src/core/settings-manager.ts";
-import type { ChatContainer } from "../../../src/modes/interactive/components/activity.ts";
+import { ChatContainer } from "../../../src/modes/interactive/components/activity.ts";
 import { InteractiveMode } from "../../../src/modes/interactive/interactive-mode.ts";
 import { stripAnsi } from "../../../src/utils/ansi.ts";
 import { createHarness, type HarnessOptions } from "../harness.ts";
+import { createTestAgentSessionRuntime } from "../ui-harness.ts";
+
+interface WindowingInternals {
+	chatContainer: ChatContainer;
+	renderer: InteractiveMode["renderer"];
+	transcriptScrollView: ScrollView;
+	transcriptIndex: { unitOffsets: WeakMap<SessionEntry, number>; omitted: ReadonlySet<string> };
+	rebuildChatFromMessages: () => void;
+	defaultEditor: Editor;
+	switchTuiMode: (mode: "regular" | "fullscreen") => boolean;
+	showExtensionError: (path: string, error: string, stack?: string) => void;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null;
+}
+
+function requireDefined<T>(value: T | undefined, label: string): T {
+	if (value === undefined) {
+		throw new Error(`expected ${label}`);
+	}
+	return value;
+}
+
+function assertWindowingInternals(value: unknown): asserts value is WindowingInternals {
+	if (
+		!isRecord(value) ||
+		!(value.chatContainer instanceof ChatContainer) ||
+		!(value.renderer instanceof TuiAltScreen || value.renderer instanceof TuiMainScreen) ||
+		!(value.transcriptScrollView instanceof ScrollView) ||
+		!isRecord(value.transcriptIndex) ||
+		!(value.transcriptIndex.unitOffsets instanceof WeakMap) ||
+		!(value.transcriptIndex.omitted instanceof Set) ||
+		typeof value.rebuildChatFromMessages !== "function" ||
+		!(value.defaultEditor instanceof Editor) ||
+		typeof value.switchTuiMode !== "function" ||
+		typeof value.showExtensionError !== "function"
+	) {
+		throw new Error("InteractiveMode instance did not expose expected windowing internals");
+	}
+}
 
 const PAGE_UP = "\x1b[5~";
 const PREVIOUS_PROMPT = "\x1b[1;5A";
@@ -53,7 +101,7 @@ function buildLongCompactedSession(cwd: string, totalTurns = 310): string {
 			sm.appendCompaction("Early history compacted summary", keptId, 42_000);
 		}
 	}
-	return sm.getSessionFile()!;
+	return requireDefined(sm.getSessionFile(), "compacted session file");
 }
 
 async function openInteractiveSession(
@@ -70,7 +118,9 @@ async function openInteractiveSession(
 			...extensionFactories,
 			(pi) => {
 				pi.registerMessageRenderer("old-image", (message) => {
-					const image = Array.isArray(message.content) && message.content.find((block) => block.type === "image");
+					const image = Array.isArray(message.content)
+						? message.content.find((block) => block.type === "image")
+						: undefined;
 					return new Text(`Archived image: ${image ? image.data : "missing"}`, 0, 0);
 				});
 			},
@@ -84,27 +134,11 @@ async function openInteractiveSession(
 	});
 	beforeInit?.(harness);
 	const terminal = new VirtualTerminal(dimensions.width, dimensions.height);
-	const mode = new InteractiveMode(
-		{
-			session: harness.session,
-			services: { agentDir: harness.tempDir },
-			setBeforeSessionInvalidate() {},
-			setRebindSession() {},
-		} as unknown as AgentSessionRuntime,
-		{ terminal, tuiMode },
-	);
+	const mode = new InteractiveMode(createTestAgentSessionRuntime(harness), { terminal, tuiMode });
 	await mode.init();
 	onTestFinished(() => mode.stop("resume-hint"));
-	const internals = mode as unknown as {
-		chatContainer: ChatContainer;
-		renderer: InteractiveMode["renderer"];
-		transcriptScrollView: ScrollView;
-		transcriptIndex: { unitOffsets: WeakMap<SessionEntry, number>; omitted: ReadonlySet<string> };
-		rebuildChatFromMessages(): void;
-		defaultEditor: Editor;
-		switchTuiMode(mode: "regular" | "fullscreen"): boolean;
-		showExtensionError(path: string, error: string, stack?: string): void;
-	};
+	const internals: unknown = mode;
+	assertWindowingInternals(internals);
 	await terminal.waitForRender(internals.renderer);
 	return {
 		harness,
@@ -121,16 +155,22 @@ describe("fullscreen progressive transcript hydration", () => {
 		const seed = await harnessWith();
 		const sm = SessionManager.create(seed.tempDir);
 		sm.appendMessage(fauxAssistantMessage("start"));
-		for (let i = 1; i <= 120; i++) sm.appendCustomMessageEntry("card", `card ${i}`, true);
+		for (let i = 1; i <= 120; i++) {
+			sm.appendCustomMessageEntry("card", `card ${i}`, true);
+		}
 		let cards = 0;
 		const { harness, internals, terminal, chatText } = await openInteractiveSession(
-			sm.getSessionFile()!,
+			requireDefined(sm.getSessionFile(), "session file"),
 			"fullscreen",
 			[
 				(pi) => {
 					pi.registerMessageRenderer("card", (message) => {
 						cards++;
-						return new Text(String(message.content), 0, 0);
+						return new Text(
+							typeof message.content === "string" ? message.content : JSON.stringify(message.content),
+							0,
+							0,
+						);
 					});
 				},
 			],
@@ -160,13 +200,13 @@ describe("fullscreen progressive transcript hydration", () => {
 		warm();
 		const rendered: string[] = [];
 		const { terminal, viewportText, chatText, internals } = await openInteractiveSession(
-			sm.getSessionFile()!,
+			requireDefined(sm.getSessionFile(), "session file"),
 			"fullscreen",
 			[
 				(pi) => {
 					pi.registerEntryRenderer<number>("progress", ({ id, data }) => {
 						rendered.push(id);
-						return new Text(`progress ${data}`, 0, 0);
+						return new Text(`progress ${data ?? ""}`, 0, 0);
 					});
 				},
 			],
@@ -176,7 +216,9 @@ describe("fullscreen progressive transcript hydration", () => {
 		expect(rendered.length).toBeLessThanOrEqual(20);
 		terminal.sendInput(SCROLL_TO_TOP);
 		await terminal.waitForRender(internals.renderer);
-		if (compactView === true) internals.chatContainer.setExpanded(true);
+		if (compactView === true) {
+			internals.chatContainer.setExpanded(true);
+		}
 		expect(chatText()).toContain("earlier reply");
 		expect(chatText().match(/Cache warmed \(same\)/g)).toHaveLength(2);
 		expect(rendered).toHaveLength(120);
@@ -190,7 +232,9 @@ describe("fullscreen progressive transcript hydration", () => {
 		sm.appendMessage(reply);
 		const usage = { ...reply.usage, cost: { ...reply.usage.cost, total: 0.01 } };
 		const state = () => {
-			for (let i = 0; i < 80; i++) sm.appendCustomEntry("unregistered", i);
+			for (let i = 0; i < 80; i++) {
+				sm.appendCustomEntry("unregistered", i);
+			}
 		};
 		sm.appendUsage("cache_warm", reply.provider, reply.model, usage, "same");
 		state();
@@ -202,9 +246,14 @@ describe("fullscreen progressive transcript hydration", () => {
 		} else {
 			sm.appendMessage(fauxAssistantMessage("tall reply\n\n".repeat(30)));
 		}
-		const { chatText, internals, terminal } = await openInteractiveSession(sm.getSessionFile()!, "fullscreen", [], {
-			notices: { cacheWarming: true },
-		});
+		const { chatText, internals, terminal } = await openInteractiveSession(
+			requireDefined(sm.getSessionFile(), "session file"),
+			"fullscreen",
+			[],
+			{
+				notices: { cacheWarming: true },
+			},
+		);
 		expect(chatText()).not.toContain("earlier reply");
 		expect(chatText()).toContain("Cache warmed (same): $0.020");
 		terminal.sendInput(SCROLL_TO_TOP);
@@ -214,7 +263,7 @@ describe("fullscreen progressive transcript hydration", () => {
 		expect(chatText()).toContain("Cache warmed (same): $0.020");
 	});
 
-	test.each(["backfill", "scroll"])("joins matching cache warms across empty cards on %s", async (phase) => {
+	async function setupEmptyCardsCacheWarms(phase: "backfill" | "scroll") {
 		const seed = await harnessWith();
 		const sm = SessionManager.create(seed.tempDir);
 		const reply = fauxAssistantMessage("earlier reply");
@@ -223,29 +272,44 @@ describe("fullscreen progressive transcript hydration", () => {
 		for (let i = 0; i < 3; i++) {
 			sm.appendUsage("cache_warm", reply.provider, reply.model, usage, "same");
 			if (i < 2) {
-				for (let j = 0; j < 60; j++) sm.appendCustomEntry("conditional", j);
+				for (let j = 0; j < 60; j++) {
+					sm.appendCustomEntry("conditional", j);
+				}
 			}
 		}
-		if (phase === "scroll") sm.appendMessage(fauxAssistantMessage("later reply\n\n".repeat(30)));
+		if (phase === "scroll") {
+			sm.appendMessage(fauxAssistantMessage("later reply\n\n".repeat(30)));
+		}
 		const rendered: string[] = [];
-		const { internals, terminal, chatText } = await openInteractiveSession(
-			sm.getSessionFile()!,
+		const opened = await openInteractiveSession(
+			requireDefined(sm.getSessionFile(), "session file"),
 			"fullscreen",
 			[
 				(pi) => {
 					pi.registerEntryRenderer("conditional", ({ id }) => {
 						rendered.push(id);
-						return undefined;
+						return;
 					});
 				},
 			],
 			{ notices: { cacheWarming: true } },
 		);
-		if (phase === "scroll") {
-			expect(chatText()).toContain("Cache warmed (same): $0.010");
-			terminal.sendInput(SCROLL_TO_TOP);
-			await terminal.waitForRender(internals.renderer);
-		}
+		return { ...opened, rendered };
+	}
+
+	test("joins matching cache warms across empty cards on backfill", async () => {
+		const { chatText, rendered } = await setupEmptyCardsCacheWarms("backfill");
+		expect(chatText()).toContain("Cache warmed (same): $0.030");
+		expect(chatText().match(/Cache warmed/g)).toHaveLength(1);
+		expect(rendered).toHaveLength(120);
+		expect(new Set(rendered).size).toBe(120);
+	});
+
+	test("joins matching cache warms across empty cards on scroll", async () => {
+		const { internals, terminal, chatText, rendered } = await setupEmptyCardsCacheWarms("scroll");
+		expect(chatText()).toContain("Cache warmed (same): $0.010");
+		terminal.sendInput(SCROLL_TO_TOP);
+		await terminal.waitForRender(internals.renderer);
 		expect(chatText()).toContain("Cache warmed (same): $0.030");
 		expect(chatText().match(/Cache warmed/g)).toHaveLength(1);
 		expect(rendered).toHaveLength(120);
@@ -259,15 +323,21 @@ describe("fullscreen progressive transcript hydration", () => {
 		sm.appendMessage(fauxAssistantMessage("older reply"));
 		sm.appendCustomMessageEntry("card", "last visible card", true);
 		sm.appendMessage(fauxAssistantMessage("latest visible reply"));
-		for (let i = 0; i < 19; i++) sm.appendCustomEntry("invisible", { i });
-		for (let i = 0; i < 60; i++) sm.appendCustomMessageEntry("context-only", `hidden ${i}`, false);
-		for (let i = 0; i < 60; i++) sm.appendCustomEntry("conditional", i);
+		for (let i = 0; i < 19; i++) {
+			sm.appendCustomEntry("invisible", { i });
+		}
+		for (let i = 0; i < 60; i++) {
+			sm.appendCustomMessageEntry("context-only", `hidden ${i}`, false);
+		}
+		for (let i = 0; i < 60; i++) {
+			sm.appendCustomEntry("conditional", i);
+		}
 		let cards = 0;
 		let scansBeforeCard = 0;
 		const misses = vi.spyOn(cacheStats, "collectCacheMisses");
 		onTestFinished(() => misses.mockRestore());
 		const { viewportText } = await openInteractiveSession(
-			sm.getSessionFile()!,
+			requireDefined(sm.getSessionFile(), "session file"),
 			"fullscreen",
 			[
 				(pi) => {
@@ -311,27 +381,47 @@ describe("fullscreen progressive transcript hydration", () => {
 		sm.appendCustomEntry("progress", "between results");
 		const last = result("last");
 		const failed = sm.appendMessage(
-			fauxAssistantMessage([{ type: "text", text }, calls[2]!], { stopReason: "error" }),
+			fauxAssistantMessage([{ type: "text", text }, calls[2]], { stopReason: "error" }),
 		);
 		const discarded = result("failed");
 		sm.appendContextEdit(failed, null);
 		sm.appendContextEdit(discarded, null);
 		sm.appendCompaction("summary", null, 100);
-		for (let i = 0; i < 50; i++) sm.appendMessage(fauxAssistantMessage(`recent ${i}`));
-		const file = sm.getSessionFile()!;
+		for (let i = 0; i < 50; i++) {
+			sm.appendMessage(fauxAssistantMessage(`recent ${i}`));
+		}
+		const file = requireDefined(sm.getSessionFile(), "session file");
 		// Every deferred content read opens its journal line and replaces the getter with a data property.
 		const deferred = (entries: SessionEntry[]) =>
-			entries.filter(
-				(e) =>
-					e.type === "message" &&
-					e.message.role === "assistant" &&
-					Object.getOwnPropertyDescriptor(e.message, "content")?.get,
-			);
+			entries.filter((e) => {
+				if (e.type !== "message" || e.message.role !== "assistant") {
+					return false;
+				}
+				const descriptor = Object.getOwnPropertyDescriptor(e.message, "content");
+				return (
+					descriptor !== undefined &&
+					Object.entries(descriptor).some(([key, value]) => key === "get" && typeof value === "function")
+				);
+			});
 		const { harness, internals, terminal, chatText } = await openInteractiveSession(file, "fullscreen");
 		const entries = harness.session.sessionManager.getBranch({ images: "defer" });
 		const { unitOffsets, omitted } = internals.transcriptIndex;
-		expect(unitOffsets.get(entries.find((e) => e.id === first)!)).toBe(1);
-		expect(unitOffsets.get(entries.find((e) => e.id === last)!)).toBe(3);
+		expect(
+			unitOffsets.get(
+				requireDefined(
+					entries.find((e) => e.id === first),
+					"first entry",
+				),
+			),
+		).toBe(1);
+		expect(
+			unitOffsets.get(
+				requireDefined(
+					entries.find((e) => e.id === last),
+					"last entry",
+				),
+			),
+		).toBe(3);
 		expect(omitted.has(failed)).toBe(true);
 		expect(omitted.has(discarded)).toBe(true);
 		expect(deferred(entries)).toHaveLength(3);
@@ -366,12 +456,18 @@ describe("fullscreen progressive transcript hydration", () => {
 			isError: false,
 			timestamp: 1,
 		});
-		for (let i = 0; i < 18; i++) sm.appendCustomEntry("audit", i);
-		const { internals, terminal, chatText } = await openInteractiveSession(sm.getSessionFile()!, "fullscreen", [
-			(pi) => {
-				pi.registerEntryRenderer("progress", () => new Text("hook card\n".repeat(24), 0, 0));
-			},
-		]);
+		for (let i = 0; i < 18; i++) {
+			sm.appendCustomEntry("audit", i);
+		}
+		const { internals, terminal, chatText } = await openInteractiveSession(
+			requireDefined(sm.getSessionFile(), "session file"),
+			"fullscreen",
+			[
+				(pi) => {
+					pi.registerEntryRenderer("progress", () => new Text("hook card\n".repeat(24), 0, 0));
+				},
+			],
+		);
 		expect(chatText()).toContain("hook card");
 		expect(chatText()).toContain("first output");
 		expect(chatText()).toContain("saved output");
@@ -387,10 +483,17 @@ describe("fullscreen progressive transcript hydration", () => {
 		const reply = fauxAssistantMessage("earlier reply");
 		sm.appendMessage(reply);
 		const usage = { ...reply.usage, cost: { ...reply.usage.cost, total: 0.01 } };
-		for (let i = 0; i < 50; i++) sm.appendUsage("cache_warm", reply.provider, reply.model, usage, "same");
-		const { internals, terminal, chatText } = await openInteractiveSession(sm.getSessionFile()!, "fullscreen", [], {
-			notices: { cacheWarming: true },
-		});
+		for (let i = 0; i < 50; i++) {
+			sm.appendUsage("cache_warm", reply.provider, reply.model, usage, "same");
+		}
+		const { internals, terminal, chatText } = await openInteractiveSession(
+			requireDefined(sm.getSessionFile(), "session file"),
+			"fullscreen",
+			[],
+			{
+				notices: { cacheWarming: true },
+			},
+		);
 		expect(chatText()).toContain("Cache warmed (same): $0.500");
 		terminal.sendInput(SCROLL_TO_TOP);
 		await terminal.waitForRender(internals.renderer);
@@ -406,10 +509,15 @@ describe("fullscreen progressive transcript hydration", () => {
 			sm.appendMessage({ role: "user", content: [], timestamp: i });
 			sm.appendMessage(fauxAssistantMessage([{ type: "thinking", thinking: "hidden" }]));
 		}
-		const { viewportText } = await openInteractiveSession(sm.getSessionFile()!, "fullscreen", [], {
-			compactView: true,
-			hideThinkingBlock: true,
-		});
+		const { viewportText } = await openInteractiveSession(
+			requireDefined(sm.getSessionFile(), "session file"),
+			"fullscreen",
+			[],
+			{
+				compactView: true,
+				hideThinkingBlock: true,
+			},
+		);
 		expect(viewportText()).toContain("last visible reply");
 	});
 
@@ -427,7 +535,10 @@ describe("fullscreen progressive transcript hydration", () => {
 		sm.appendMessage({ role: "user", content: "current prompt", timestamp: 3 });
 		sm.appendMessage(fauxAssistantMessage("current reply"));
 
-		const { internals, chatText } = await openInteractiveSession(sm.getSessionFile()!, "regular");
+		const { internals, chatText } = await openInteractiveSession(
+			requireDefined(sm.getSessionFile(), "session file"),
+			"regular",
+		);
 		expect(chatText()).toContain("archived reply");
 		expect(chatText()).toContain("previous reply");
 		expect(chatText()).toContain("current reply");
@@ -453,7 +564,7 @@ describe("fullscreen progressive transcript hydration", () => {
 		sm.appendCompaction("second summary", null, 200);
 		sm.appendMessage(fauxAssistantMessage("recent row\n\n".repeat(30)));
 		const { internals, terminal, chatText, viewportText } = await openInteractiveSession(
-			sm.getSessionFile()!,
+			requireDefined(sm.getSessionFile(), "session file"),
 			"regular",
 		);
 		const recent = internals.chatContainer.children.at(-1);
@@ -475,7 +586,7 @@ describe("fullscreen progressive transcript hydration", () => {
 		sm.appendMessage({ role: "user", content: "before diagnostic", timestamp: 1 });
 		sm.appendMessage(fauxAssistantMessage("first reply"));
 		const { harness, internals, terminal, chatText, mode } = await openInteractiveSession(
-			sm.getSessionFile()!,
+			requireDefined(sm.getSessionFile(), "session file"),
 			"regular",
 			[
 				(pi) => {
@@ -510,13 +621,15 @@ describe("fullscreen progressive transcript hydration", () => {
 		sm.appendMessage({ role: "user", content: "earlier turn", timestamp: 1 });
 		sm.appendMessage(fauxAssistantMessage("before hooks"));
 		const { harness, internals, terminal, chatText } = await openInteractiveSession(
-			sm.getSessionFile()!,
+			requireDefined(sm.getSessionFile(), "session file"),
 			"fullscreen",
 			[
 				(pi) => {
 					const seen = new Set<string>();
 					pi.on("message_end", ({ message }) => {
-						if (seen.has(message.role)) return;
+						if (seen.has(message.role)) {
+							return;
+						}
 						seen.add(message.role);
 						throw new Error(`broken ${message.role} hook`);
 					});
@@ -529,10 +642,14 @@ describe("fullscreen progressive transcript hydration", () => {
 			({ session, sessionManager }) => {
 				// An earlier SDK listener can move the branch tip before the UI's post-save work.
 				session.subscribe((event) => {
-					if (event.type !== "message_end") return;
+					if (event.type !== "message_end") {
+						return;
+					}
 					queueMicrotask(() => {
 						const id = sessionManager.getLeafId();
-						if (id) sessionManager.appendLabelChange(id, "bookmark");
+						if (id !== null) {
+							sessionManager.appendLabelChange(id, "bookmark");
+						}
 					});
 				});
 			},
@@ -559,7 +676,7 @@ describe("fullscreen progressive transcript hydration", () => {
 		sm.appendMessage({ role: "user", content: "before hook", timestamp: 1 });
 		sm.appendMessage(fauxAssistantMessage("original reply"));
 		const { harness, internals, terminal, chatText } = await openInteractiveSession(
-			sm.getSessionFile()!,
+			requireDefined(sm.getSessionFile(), "session file"),
 			"fullscreen",
 			[
 				(pi) => {
@@ -572,7 +689,9 @@ describe("fullscreen progressive transcript hydration", () => {
 						},
 					}));
 					pi.on("session_compact", () => {
-						if (++compactions === 1) throw new Error("first hook failed");
+						if (++compactions === 1) {
+							throw new Error("first hook failed");
+						}
 					});
 				},
 			],
@@ -605,7 +724,7 @@ describe("fullscreen progressive transcript hydration", () => {
 		sm.appendMessage({ role: "user", content: "original question", timestamp: 1 });
 		sm.appendMessage(fauxAssistantMessage("original reply"));
 		const { harness, internals, terminal, chatText } = await openInteractiveSession(
-			sm.getSessionFile()!,
+			requireDefined(sm.getSessionFile(), "session file"),
 			"fullscreen",
 			[
 				(pi) => {
@@ -659,13 +778,17 @@ describe("fullscreen progressive transcript hydration", () => {
 		sm.appendMessage(fauxAssistantMessage("early reply"));
 		sm.appendCompaction("first summary", null, 100);
 		sm.appendMessage(fauxAssistantMessage("later reply\n\n".repeat(30)));
-		const { harness, internals, terminal } = await openInteractiveSession(sm.getSessionFile()!, "regular", [
-			(pi) => {
-				pi.on("turn_end", () => ({
-					entries: [{ type: "compaction", summary: "rollover", firstKeptEntryId: null }],
-				}));
-			},
-		]);
+		const { harness, internals, terminal } = await openInteractiveSession(
+			requireDefined(sm.getSessionFile(), "session file"),
+			"regular",
+			[
+				(pi) => {
+					pi.on("turn_end", () => ({
+						entries: [{ type: "compaction", summary: "rollover", firstKeptEntryId: null }],
+					}));
+				},
+			],
+		);
 		const scrollback = () => terminal.getScrollBuffer().join("\n");
 		expect(scrollback()).toContain("printed before compaction");
 		expect(terminal.getViewport().join("\n")).not.toContain("printed before compaction");
@@ -686,7 +809,9 @@ describe("fullscreen progressive transcript hydration", () => {
 				(pi) => {
 					let rolledOver = false;
 					pi.on("turn_end", () => {
-						if (rolledOver) return;
+						if (rolledOver) {
+							return;
+						}
 						rolledOver = true;
 						return { entries: [{ type: "compaction", summary: "rollover", firstKeptEntryId: null }] };
 					});
@@ -705,7 +830,9 @@ describe("fullscreen progressive transcript hydration", () => {
 			fauxAssistantMessage(Array.from({ length: 40 }, (_, i) => `anchor row ${i}`).join("\n\n")),
 		]);
 		const { renderer } = internals;
-		if (!(renderer instanceof TuiAltScreen)) throw new Error("Expected fullscreen");
+		if (!(renderer instanceof TuiAltScreen)) {
+			throw new Error("Expected fullscreen");
+		}
 		const selectRows = async () => {
 			terminal.sendInput("\x1b[<0;1;1M");
 			terminal.sendInput("\x1b[<32;4;2M");
@@ -746,7 +873,7 @@ describe("fullscreen progressive transcript hydration", () => {
 		expect(chatText()).not.toContain("Prompt marker");
 		expect(chatText()).not.toContain("last reply");
 		expect(chatText().match(/\[compaction\]/g)).toHaveLength(2);
-		expect(internals.chatContainer.children.includes(retained!)).toBe(true);
+		expect(internals.chatContainer.children.includes(requireDefined(retained, "retained child"))).toBe(true);
 		terminal.sendInput(SCROLL_TO_TOP);
 		await terminal.waitForRender(internals.renderer);
 		expect(viewportText()).toContain("Prompt marker 001");
@@ -761,13 +888,15 @@ describe("fullscreen progressive transcript hydration", () => {
 		sm.appendMessage(fauxAssistantMessage("earlier reply"));
 		sm.appendCompaction("first summary", null, 100);
 		const { harness, internals, terminal, viewportText, chatText } = await openInteractiveSession(
-			sm.getSessionFile()!,
+			requireDefined(sm.getSessionFile(), "session file"),
 			"fullscreen",
 			[
 				(pi) => {
 					let rolledOver = false;
 					pi.on("turn_end", () => {
-						if (rolledOver) return;
+						if (rolledOver) {
+							return;
+						}
 						rolledOver = true;
 						return { entries: [{ type: "compaction", summary: "rollover", firstKeptEntryId: null }] };
 					});
@@ -788,52 +917,67 @@ describe("fullscreen progressive transcript hydration", () => {
 		expect(viewportText()).toContain("still in view");
 	});
 
-	test.each(["during", "after"])(
-		"PEA-253 expanding the viewport %s a return to live output fills older rows",
-		async (phase) => {
-			const seed = await harnessWith();
-			const sm = SessionManager.create(seed.tempDir);
-			for (let i = 0; i < 90; i++) sm.appendMessage(fauxAssistantMessage(`older reply ${i}`));
-			sm.appendMessage({ role: "user", content: "visible when wide", timestamp: 1 });
-			for (let i = 0; i < 220; i++) sm.appendCustomEntry("conditional", i);
-			sm.appendCompaction("first summary", null, 100);
-			sm.appendMessage(fauxAssistantMessage("wrapped reply ".repeat(380)));
-			sm.appendCompaction("second summary", null, 200);
-			const { terminal, viewportText, chatText, internals } = await openInteractiveSession(
-				sm.getSessionFile()!,
-				"fullscreen",
-				[
-					(pi) =>
-						pi.registerEntryRenderer("conditional", ({ data }) =>
-							data === 201 || data === 88 ? new Text(`sparse card ${data}`, 0, 0) : undefined,
-						),
-				],
-				{ height: 54 },
-			);
-			expect(viewportText()).not.toContain("visible when wide");
-			terminal.sendInput(SCROLL_TO_TOP);
-			await terminal.waitForRender(internals.renderer);
-			expect(viewportText()).toContain("older reply 0");
-			if (phase === "during") terminal.resize(240, 54);
-			terminal.sendInput(SCROLL_TO_BOTTOM);
-			await terminal.waitForRender(internals.renderer);
-			if (phase === "after") {
-				expect(chatText()).not.toContain("visible when wide");
-				const { renderer } = internals;
-				if (!(renderer instanceof TuiAltScreen)) throw new Error("Expected fullscreen");
-				const measure = vi.spyOn(renderer, "prependScrollViewContent");
-				const document = vi.spyOn(internals.transcriptScrollView, "renderDocumentLines");
-				terminal.resize(240, 54);
-				await terminal.waitForRender(internals.renderer);
-				expect(measure).not.toHaveBeenCalled();
-				// Two pages with one visible card each, then the older prompt. No scans for empty pages.
-				expect(document.mock.calls.length).toBeLessThanOrEqual(3);
-			}
-			expect(viewportText()).toContain("visible when wide");
-			expect(viewportText()).toMatch(/visible when wide.*sparse card 88.*sparse card 201/s);
-			expect(chatText().match(/visible when wide/g)).toHaveLength(1);
-		},
-	);
+	async function setupViewportExpandSession() {
+		const seed = await harnessWith();
+		const sm = SessionManager.create(seed.tempDir);
+		for (let i = 0; i < 90; i++) {
+			sm.appendMessage(fauxAssistantMessage(`older reply ${i}`));
+		}
+		sm.appendMessage({ role: "user", content: "visible when wide", timestamp: 1 });
+		for (let i = 0; i < 220; i++) {
+			sm.appendCustomEntry("conditional", i);
+		}
+		sm.appendCompaction("first summary", null, 100);
+		sm.appendMessage(fauxAssistantMessage("wrapped reply ".repeat(380)));
+		sm.appendCompaction("second summary", null, 200);
+		const opened = await openInteractiveSession(
+			requireDefined(sm.getSessionFile(), "session file"),
+			"fullscreen",
+			[
+				(pi) =>
+					pi.registerEntryRenderer("conditional", ({ data }) =>
+						data === 201 || data === 88 ? new Text(`sparse card ${data}`, 0, 0) : undefined,
+					),
+			],
+			{ height: 54 },
+		);
+		expect(opened.viewportText()).not.toContain("visible when wide");
+		opened.terminal.sendInput(SCROLL_TO_TOP);
+		await opened.terminal.waitForRender(opened.internals.renderer);
+		expect(opened.viewportText()).toContain("older reply 0");
+		return opened;
+	}
+
+	test("PEA-253 expanding the viewport during a return to live output fills older rows", async () => {
+		const { terminal, viewportText, chatText, internals } = await setupViewportExpandSession();
+		terminal.resize(240, 54);
+		terminal.sendInput(SCROLL_TO_BOTTOM);
+		await terminal.waitForRender(internals.renderer);
+		expect(viewportText()).toContain("visible when wide");
+		expect(viewportText()).toMatch(/visible when wide.*sparse card 88.*sparse card 201/s);
+		expect(chatText().match(/visible when wide/g)).toHaveLength(1);
+	});
+
+	test("PEA-253 expanding the viewport after a return to live output fills older rows", async () => {
+		const { terminal, viewportText, chatText, internals } = await setupViewportExpandSession();
+		terminal.sendInput(SCROLL_TO_BOTTOM);
+		await terminal.waitForRender(internals.renderer);
+		expect(chatText()).not.toContain("visible when wide");
+		const { renderer } = internals;
+		if (!(renderer instanceof TuiAltScreen)) {
+			throw new Error("Expected fullscreen");
+		}
+		const measure = vi.spyOn(renderer, "prependScrollViewContent");
+		const document = vi.spyOn(internals.transcriptScrollView, "renderDocumentLines");
+		terminal.resize(240, 54);
+		await terminal.waitForRender(internals.renderer);
+		expect(measure).not.toHaveBeenCalled();
+		// Two pages with one visible card each, then the older prompt. No scans for empty pages.
+		expect(document.mock.calls.length).toBeLessThanOrEqual(3);
+		expect(viewportText()).toContain("visible when wide");
+		expect(viewportText()).toMatch(/visible when wide.*sparse card 88.*sparse card 201/s);
+		expect(chatText().match(/visible when wide/g)).toHaveLength(1);
+	});
 
 	test.each(["resize", "invalidate"])(
 		"defers mounted history on tail %s and restores it for paging and search",
@@ -845,7 +989,7 @@ describe("fullscreen progressive transcript hydration", () => {
 				sm.appendMessage(fauxAssistantMessage(`answer-${i}-marker\n\n${"wrapped text ".repeat(10)}`));
 			}
 			const { terminal, internals, viewportText } = await openInteractiveSession(
-				sm.getSessionFile()!,
+				requireDefined(sm.getSessionFile(), "session file"),
 				"fullscreen",
 				[],
 				{
@@ -865,10 +1009,11 @@ describe("fullscreen progressive transcript hydration", () => {
 			expect(viewportText()).toContain("question-0-marker");
 			expect(chatContainer.hasDeferredRows).toBe(false);
 			await input(SCROLL_TO_BOTTOM);
-			const first = chatContainer.children[0]!;
+			const first = chatContainer.children[0];
 			const render = vi.spyOn(first, "render");
-			if (reason === "resize") terminal.resize(65, 20);
-			else {
+			if (reason === "resize") {
+				terminal.resize(65, 20);
+			} else {
 				renderer.invalidate();
 				renderer.requestRender();
 			}
@@ -897,10 +1042,12 @@ describe("fullscreen progressive transcript hydration", () => {
 		for (let turn = 1; turn <= 600; turn++) {
 			sm.appendMessage({ role: "user", content: `overnight-${turn}-prompt`, timestamp: turn });
 			sm.appendMessage(fauxAssistantMessage(`overnight-${turn}-reply`));
-			if (turn % 100 === 0) sm.appendCompaction(`rollover ${turn}`, null, turn);
+			if (turn % 100 === 0) {
+				sm.appendCompaction(`rollover ${turn}`, null, turn);
+			}
 		}
 		const { terminal, internals, chatText, viewportText } = await openInteractiveSession(
-			sm.getSessionFile()!,
+			requireDefined(sm.getSessionFile(), "session file"),
 			"fullscreen",
 		);
 		expect(chatText()).not.toContain("overnight-500-prompt");
@@ -1031,14 +1178,16 @@ describe("fullscreen progressive transcript hydration", () => {
 			});
 		}
 
-		return sm.getSessionFile()!;
+		return requireDefined(sm.getSessionFile(), "session file");
 	}
 
 	function locate(terminal: VirtualTerminal, text: string, edge: "start" | "end" = "start"): string {
 		const lines = terminal.getViewport();
 		const row = lines.findIndex((line) => line.includes(text));
-		if (row < 0) throw new Error(`Missing ${text} in:\n${lines.join("\n")}`);
-		const line = lines[row]!;
+		if (row < 0) {
+			throw new Error(`Missing ${text} in:\n${lines.join("\n")}`);
+		}
+		const line = lines[row];
 		const col = visibleWidth(line.slice(0, line.indexOf(text))) + (edge === "start" ? 1 : visibleWidth(text));
 		return `${col};${row + 1}`;
 	}
@@ -1056,10 +1205,15 @@ describe("fullscreen progressive transcript hydration", () => {
 		const sm = SessionManager.create(seed.tempDir);
 		const excerpt = `**Begin** ${"wrapped ".repeat(12)}source.\n\n\`\`\`ts\n  const value = 42;\n\`\`\`\n\nEnd`;
 		sm.appendMessage(fauxAssistantMessage(`Before. ${excerpt} after.`));
-		const { harness, terminal, internals } = await openInteractiveSession(sm.getSessionFile()!, "fullscreen");
+		const { harness, terminal, internals } = await openInteractiveSession(
+			requireDefined(sm.getSessionFile(), "session file"),
+			"fullscreen",
+		);
 		const ui = harness.session.extensionRunner.getUIContext();
 		const { renderer, transcriptScrollView } = internals;
-		if (!(renderer instanceof TuiAltScreen)) throw new Error("Expected fullscreen");
+		if (!(renderer instanceof TuiAltScreen)) {
+			throw new Error("Expected fullscreen");
+		}
 		ui.setEditorText("existing draft");
 		await terminal.waitForRender(renderer);
 		const lines = terminal.getViewport();
@@ -1067,11 +1221,11 @@ describe("fullscreen progressive transcript hydration", () => {
 		const endRow = lines.findIndex((line) => line.includes("End after."));
 		expect(startRow).toBeGreaterThanOrEqual(0);
 		expect(endRow).toBeGreaterThan(startRow + 1);
-		const startCol = lines[startRow]!.indexOf("Begin");
-		const endCol = lines[endRow]!.indexOf("End") + 3;
+		const startCol = lines[startRow].indexOf("Begin");
+		const endCol = lines[endRow].indexOf("End") + 3;
 		const displayed = lines.slice(startRow, endRow + 1);
-		displayed[0] = displayed[0]!.slice(startCol);
-		displayed[displayed.length - 1] = displayed.at(-1)!.slice(0, endCol);
+		displayed[0] = displayed[0].slice(startCol);
+		displayed[displayed.length - 1] = requireDefined(displayed.at(-1), "last displayed line").slice(0, endCol);
 		const range = { startRow, startCol, endRow, endCol };
 		const expected = { displayed: displayed.map((line) => line.trimEnd()).join("\n"), source: excerpt };
 		expect(ui.getTranscriptSelection?.(range)).toEqual(expected);
@@ -1097,7 +1251,10 @@ describe("fullscreen progressive transcript hydration", () => {
 		const seed = await harnessWith();
 		const sm = SessionManager.create(seed.tempDir);
 		sm.appendMessage(fauxAssistantMessage("Selected words"));
-		const { terminal, internals, viewportText } = await openInteractiveSession(sm.getSessionFile()!, "fullscreen");
+		const { terminal, internals, viewportText } = await openInteractiveSession(
+			requireDefined(sm.getSessionFile(), "session file"),
+			"fullscreen",
+		);
 		const { renderer, defaultEditor: editor } = internals;
 		const keys = getKeybindings();
 		const original = keys.getUserBindings();
@@ -1127,7 +1284,10 @@ describe("fullscreen progressive transcript hydration", () => {
 		const sm = SessionManager.create(seed.tempDir);
 		const first = `測試 ${"wrapped ".repeat(12)}source`;
 		sm.appendMessage(fauxAssistantMessage(`Before. ${first}\n\nLast sentence. After.`));
-		const { terminal, internals, viewportText } = await openInteractiveSession(sm.getSessionFile()!, "fullscreen");
+		const { terminal, internals, viewportText } = await openInteractiveSession(
+			requireDefined(sm.getSessionFile(), "session file"),
+			"fullscreen",
+		);
 		const { renderer, defaultEditor: editor } = internals;
 		const draft = "existing text\n".repeat(12);
 		terminal.sendInput(`\x1b[200~${draft}\x1b[201~`);
@@ -1171,7 +1331,10 @@ describe("fullscreen progressive transcript hydration", () => {
 			const seed = await harnessWith();
 			const sm = SessionManager.create(seed.tempDir);
 			sm.appendMessage(fauxAssistantMessage("Beta and Gamma"));
-			const { terminal, internals, mode } = await openInteractiveSession(sm.getSessionFile()!, "fullscreen");
+			const { terminal, internals, mode } = await openInteractiveSession(
+				requireDefined(sm.getSessionFile(), "session file"),
+				"fullscreen",
+			);
 			const { renderer, defaultEditor: editor } = internals;
 			terminal.sendInput(`\x1b[200~${draft}\x1b[201~`);
 			await terminal.waitForRender(renderer);
@@ -1199,12 +1362,17 @@ describe("fullscreen progressive transcript hydration", () => {
 			const seed = await harnessWith();
 			const sm = SessionManager.create(seed.tempDir);
 			sm.appendMessage(fauxAssistantMessage("Beta and Gamma"));
-			const { terminal, internals } = await openInteractiveSession(sm.getSessionFile()!, "fullscreen");
+			const { terminal, internals } = await openInteractiveSession(
+				requireDefined(sm.getSessionFile(), "session file"),
+				"fullscreen",
+			);
 			const { renderer, defaultEditor: editor } = internals;
 			const paste = "draft".repeat(220);
 			terminal.sendInput(`\x1b[200~${paste}\x1b[201~`);
 			terminal.sendInput(`\x1b[200~\n\n${suffix}\x1b[201~`);
-			for (const _ of suffix.split("\n")) terminal.sendInput("\x1b[A");
+			for (const _ of suffix.split("\n")) {
+				terminal.sendInput("\x1b[A");
+			}
 			await terminal.waitForRender(renderer);
 			const before = editor.getText();
 			selectText(terminal, "Beta");
@@ -1227,11 +1395,16 @@ describe("fullscreen progressive transcript hydration", () => {
 			const seed = await harnessWith();
 			const sm = SessionManager.create(seed.tempDir);
 			sm.appendMessage(fauxAssistantMessage("Beta"));
-			const { terminal, internals } = await openInteractiveSession(sm.getSessionFile()!, "fullscreen");
+			const { terminal, internals } = await openInteractiveSession(
+				requireDefined(sm.getSessionFile(), "session file"),
+				"fullscreen",
+			);
 			const later = "Replying to:\n> Later\n\nC";
-			const body = `${answer}${answer ? "\n\n" : "\n"}${later}`;
+			const body = `${answer}${answer !== "" ? "\n\n" : "\n"}${later}`;
 			terminal.sendInput(`\x1b[200~Replying to:\n> Alpha\n\n${body}\x1b[201~`);
-			for (const _ of body.split("\n")) terminal.sendInput("\x1b[A");
+			for (const _ of body.split("\n")) {
+				terminal.sendInput("\x1b[A");
+			}
 			await terminal.waitForRender(internals.renderer);
 			expect(internals.defaultEditor.getCursor()).toEqual({ line: 2, col: 0 });
 			selectText(terminal, "Beta");
@@ -1245,7 +1418,10 @@ describe("fullscreen progressive transcript hydration", () => {
 		const seed = await harnessWith();
 		const sm = SessionManager.create(seed.tempDir);
 		sm.appendMessage(fauxAssistantMessage("First passage. Second passage."));
-		const { terminal, internals } = await openInteractiveSession(sm.getSessionFile()!, "fullscreen");
+		const { terminal, internals } = await openInteractiveSession(
+			requireDefined(sm.getSessionFile(), "session file"),
+			"fullscreen",
+		);
 		selectText(terminal, "First passage.");
 		terminal.sendInput("\x1br");
 		terminal.sendInput("\x1b[A");
@@ -1272,11 +1448,11 @@ describe("fullscreen progressive transcript hydration", () => {
 				height: 32,
 			},
 		);
-		const started = Promise.withResolvers<void>();
-		const finish = Promise.withResolvers<void>();
+		const started = Promise.withResolvers<undefined>();
+		const finish = Promise.withResolvers<undefined>();
 		harness.setResponses([
 			async () => {
-				started.resolve();
+				started.resolve(undefined);
 				await finish.promise;
 				return fauxAssistantMessage("finished");
 			},
@@ -1316,58 +1492,78 @@ describe("fullscreen progressive transcript hydration", () => {
 			terminal.sendInput("\x1b[1;3A");
 			expect(internals.defaultEditor.getText()).toBe(`${expected}\n\n${followUp}\n\n${multiple}`);
 		} finally {
-			finish.resolve();
+			finish.resolve(undefined);
 			await run;
 		}
 	});
 
-	test.each(["following", "last row", "scrolled", "fits"])(
+	async function setupClickedActivityHeading(state: "following" | "last row" | "scrolled" | "fits") {
+		const seed = await harnessWith();
+		const file = buildToolLoop(seed.tempDir, state === "fits" ? 1 : 120);
+		if (state !== "last row") {
+			SessionManager.open(file).appendMessage(fauxAssistantMessage("Final reply\nMore detail\nConclusion"));
+		}
+		const { terminal, internals, viewportText } = await openInteractiveSession(file, "fullscreen", [], {
+			compactView: true,
+			height: state === "fits" ? 40 : 20,
+		});
+		const { renderer, transcriptScrollView, chatContainer } = internals;
+		// Mount the whole turn before returning to live output.
+		terminal.sendInput(SCROLL_TO_TOP);
+		await terminal.waitForRender(renderer);
+		terminal.sendInput(SCROLL_TO_BOTTOM);
+		await terminal.waitForRender(renderer);
+		if (state === "scrolled") {
+			terminal.sendInput("\x1b[<64;4;5M");
+			await terminal.waitForRender(renderer);
+		}
+		const top = transcriptScrollView.scrollTop;
+		expect(transcriptScrollView.isFollowingEnd).toBe(state !== "scrolled");
+		const heading = locate(terminal, "▸ Activity");
+		// Click inside the word: the one-cell arrow cannot expose accidental double-click selection.
+		const target = locate(terminal, "ctivity");
+		const click = async () => {
+			terminal.sendInput(`\x1b[<0;${target}M`);
+			terminal.sendInput(`\x1b[<0;${target}m`);
+			await terminal.waitForRender(renderer);
+		};
+		const render = vi.spyOn(chatContainer, "render");
+		const layout = vi.spyOn(transcriptScrollView, "updateLayout");
+		return { terminal, transcriptScrollView, viewportText, top, heading, click, render, layout };
+	}
+
+	test.each(["following", "scrolled", "fits"] as const)(
 		"PIF-423 keeps a clicked Activity heading in place (%s)",
 		async (state) => {
-			const seed = await harnessWith();
-			const file = buildToolLoop(seed.tempDir, state === "fits" ? 1 : 120);
-			if (state !== "last row") {
-				SessionManager.open(file).appendMessage(fauxAssistantMessage("Final reply\nMore detail\nConclusion"));
-			}
-			const { terminal, internals, viewportText } = await openInteractiveSession(file, "fullscreen", [], {
-				compactView: true,
-				height: state === "fits" ? 40 : 20,
-			});
-			const { renderer, transcriptScrollView, chatContainer } = internals;
-			// Mount the whole turn before returning to live output.
-			terminal.sendInput(SCROLL_TO_TOP);
-			await terminal.waitForRender(renderer);
-			terminal.sendInput(SCROLL_TO_BOTTOM);
-			await terminal.waitForRender(renderer);
-			if (state === "scrolled") {
-				terminal.sendInput("\x1b[<64;4;5M");
-				await terminal.waitForRender(renderer);
-			}
-			const top = transcriptScrollView.scrollTop;
-			expect(transcriptScrollView.isFollowingEnd).toBe(state !== "scrolled");
-			const heading = locate(terminal, "▸ Activity");
-			// Click inside the word: the one-cell arrow cannot expose accidental double-click selection.
-			const target = locate(terminal, "ctivity");
-			const click = async () => {
-				terminal.sendInput(`\x1b[<0;${target}M`);
-				terminal.sendInput(`\x1b[<0;${target}m`);
-				await terminal.waitForRender(renderer);
-			};
-			const render = vi.spyOn(chatContainer, "render");
-			const layout = vi.spyOn(transcriptScrollView, "updateLayout");
+			const { terminal, transcriptScrollView, viewportText, top, heading, click, render, layout } =
+				await setupClickedActivityHeading(state);
 			await click();
 			expect(transcriptScrollView.scrollTop).toBe(top);
 			expect(locate(terminal, "▾ Activity")).toBe(heading);
-			if (state !== "last row") expect(viewportText()).toContain("round-1");
+			expect(viewportText()).toContain("round-1");
 			expect(transcriptScrollView.isFollowingEnd).toBe(state === "fits");
 			expect(render).toHaveBeenCalledTimes(1);
 			expect(layout).toHaveBeenCalledTimes(1);
 			await click();
 			expect(locate(terminal, "▸ Activity")).toBe(heading);
-			if (state !== "last row") expect(viewportText()).toContain("Final reply");
+			expect(viewportText()).toContain("Final reply");
 			expect(transcriptScrollView.isFollowingEnd).toBe(state !== "scrolled");
 		},
 	);
+
+	test("PIF-423 keeps a clicked Activity heading in place (last row)", async () => {
+		const { terminal, transcriptScrollView, top, heading, click, render, layout } =
+			await setupClickedActivityHeading("last row");
+		await click();
+		expect(transcriptScrollView.scrollTop).toBe(top);
+		expect(locate(terminal, "▾ Activity")).toBe(heading);
+		expect(transcriptScrollView.isFollowingEnd).toBe(false);
+		expect(render).toHaveBeenCalledTimes(1);
+		expect(layout).toHaveBeenCalledTimes(1);
+		await click();
+		expect(locate(terminal, "▸ Activity")).toBe(heading);
+		expect(transcriptScrollView.isFollowingEnd).toBe(true);
+	});
 
 	test("limits collapsed Activity backfill to a page and loads the turn in one prompt jump", async () => {
 		const seed = await harnessWith();
@@ -1395,7 +1591,7 @@ describe("fullscreen progressive transcript hydration", () => {
 		const seed = await harnessWith();
 		const sm = SessionManager.open(buildToolLoop(seed.tempDir));
 		sm.appendMessage(fauxAssistantMessage("Final reply"));
-		if (compactView) {
+		if (compactView !== false) {
 			sm.appendCompaction("Summary without a prompt", null, 100);
 			sm.appendMessage(fauxAssistantMessage([{ type: "thinking", thinking: "hidden" }]));
 			sm.appendMessage(fauxAssistantMessage([]));
@@ -1403,10 +1599,12 @@ describe("fullscreen progressive transcript hydration", () => {
 			sm.appendMessage({ role: "user", content: [], timestamp: 3 });
 		}
 		sm.appendMessage({ role: "user", content: "Latest prompt\n\n".repeat(30), timestamp: 4 });
-		for (let i = 0; i < 19; i++) sm.appendCustomEntry("audit", { i });
+		for (let i = 0; i < 19; i++) {
+			sm.appendCustomEntry("audit", { i });
+		}
 		const view = { compactView, hideThinkingBlock: true };
 		const { terminal, chatText, internals, viewportText } = await openInteractiveSession(
-			sm.getSessionFile()!,
+			requireDefined(sm.getSessionFile(), "session file"),
 			"fullscreen",
 			[],
 			view,

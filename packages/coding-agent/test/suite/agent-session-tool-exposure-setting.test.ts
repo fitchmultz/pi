@@ -28,10 +28,16 @@ function weatherTool(overrides: Partial<ToolDefinition> = {}): ToolDefinition {
 		promptSnippet: WEATHER_SNIPPET,
 		promptGuidelines: [WEATHER_GUIDELINE],
 		parameters: Type.Object({ city: Type.String() }),
-		execute: async (_id, params) => ({
-			content: [{ type: "text", text: `Weather for ${(params as { city: string }).city}: sunny` }],
-			details: {},
-		}),
+		execute: async (_id, params) => {
+			const city =
+				typeof params === "object" && params !== null && "city" in params && typeof params.city === "string"
+					? params.city
+					: "";
+			return {
+				content: [{ type: "text", text: `Weather for ${city}: sunny` }],
+				details: {},
+			};
+		},
 		...overrides,
 	};
 }
@@ -48,7 +54,9 @@ describe("toolExposure setting", () => {
 	const harnesses: Harness[] = [];
 
 	afterEach(() => {
-		while (harnesses.length > 0) harnesses.pop()?.cleanup();
+		while (harnesses.length > 0) {
+			harnesses.pop()?.cleanup();
+		}
 	});
 
 	async function setup(options: Parameters<typeof createHarness>[0], notifications: string[] = []) {
@@ -68,7 +76,7 @@ describe("toolExposure setting", () => {
 		(requests: RequestRecord[], message: ReturnType<typeof fauxAssistantMessage>) => (context: TranscriptContext) => {
 			requests.push({
 				tools: getCurrentTools(context.messages).map((tool) => tool.name),
-				systemPrompt: getCurrentSystemPrompt(context.messages) ?? "",
+				systemPrompt: getCurrentSystemPrompt(context.messages),
 			});
 			return message;
 		};
@@ -126,8 +134,7 @@ describe("toolExposure setting", () => {
 			expect(getMessageText(getToolResult(harness, "codemode"))).toContain("Weather for Oslo: sunny");
 			expect(requests.map((request) => request.tools)).toEqual([["codemode"], ["codemode"]]);
 			// Codemode lists `codemode` tools in its prompt section and leaves `deferred` tools out.
-			if (exposure === "codemode") expect(requests[0].systemPrompt).toContain("lookup_weather");
-			else expect(requests[0].systemPrompt).not.toContain("lookup_weather");
+			expect(requests[0].systemPrompt.includes("lookup_weather")).toBe(exposure === "codemode");
 		}
 	});
 
@@ -331,7 +338,15 @@ describe("toolExposure setting", () => {
 		async function startThenRegister(options: Parameters<typeof createHarness>[0], notifications: string[]) {
 			const apis: ExtensionAPI[] = [];
 			await setup(
-				{ ...options, extensionFactories: [(pi) => void apis.push(pi), ...(options?.extensionFactories ?? [])] },
+				{
+					...options,
+					extensionFactories: [
+						(pi) => {
+							apis.push(pi);
+						},
+						...(options?.extensionFactories ?? []),
+					],
+				},
 				notifications,
 			);
 			return apis[0];
@@ -389,7 +404,13 @@ describe("toolExposure setting", () => {
 				{
 					settings,
 					initialActiveToolNames: ["tool_search"],
-					extensionFactories: [(pi) => void apis.push(pi), weatherExtension, ...discovery],
+					extensionFactories: [
+						(pi) => {
+							apis.push(pi);
+						},
+						weatherExtension,
+						...discovery,
+					],
 				},
 				notifications,
 			);

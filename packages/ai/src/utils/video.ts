@@ -18,9 +18,15 @@ export function videoWireMimeType(mimeType: string, api: Api): string {
 
 /** Raw size of a local or base64 video, without allocating a decoded copy. */
 export function videoByteLength(video: VideoContent): number | undefined {
-	if (video.source) return video.source.kind === "file" ? video.source.size : undefined;
-	const padding = video.data.endsWith("==") ? 2 : video.data.endsWith("=") ? 1 : 0;
+	if (video.source) {
+		return video.source.kind === "file" ? video.source.size : undefined;
+	}
+	const padding = Number(video.data.endsWith("=")) + Number(video.data.endsWith("=="));
 	return Math.floor((video.data.length * 3) / 4) - padding;
+}
+
+function hasVideoOptions(options: VideoContent["options"]): boolean {
+	return options !== undefined && Object.values<unknown>(options).some((value) => value !== undefined);
 }
 
 /** Check an inline-only request before reading a local file or sending SDK-supplied bytes. */
@@ -29,8 +35,10 @@ export function inlineVideoUnsupportedReason(
 	model: Pick<Model<Api>, "api" | "provider">,
 ): string | undefined {
 	const bytes = videoByteLength(video);
-	if (bytes === undefined) return "model requires inline video data";
-	if (video.options && Object.values(video.options).some((value) => value !== undefined)) {
+	if (bytes === undefined) {
+		return "model requires inline video data";
+	}
+	if (hasVideoOptions(video.options)) {
 		return "model does not support video options";
 	}
 	// Per-video limits, separate from the encoded request size.

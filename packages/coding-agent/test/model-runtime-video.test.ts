@@ -12,7 +12,7 @@ import {
 	type VideoContent,
 	type VideoOptions,
 } from "@earendil-works/pi-ai";
-import { getModel } from "@earendil-works/pi-ai/compat";
+import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
 import { DOCUMENT_MIME_TYPES } from "@earendil-works/pi-ai/utils/document";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -28,8 +28,85 @@ import { SessionManager } from "../src/core/session-manager.ts";
 import { runPrintMode } from "../src/modes/print-mode.ts";
 import * as mediaFile from "../src/utils/media-file.ts";
 
-const neon = getModel("google", "gemini-4-neon");
+const neon = getBuiltinModel("google", "gemini-4-neon");
 const bytes = Buffer.from("local video test bytes");
+
+function requireSessionFile(manager: SessionManager): string {
+	const file = manager.getSessionFile();
+	if (file === undefined) {
+		throw new Error("Expected session file");
+	}
+	return file;
+}
+
+type InteractionBlock = { type: string; uri?: string; text?: string; processing?: string };
+type InteractionStep = { type: string; content?: InteractionBlock[]; result?: InteractionBlock[] };
+type InteractionPayload = { previous_interaction_id?: string; input: InteractionStep[] };
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isUnknownArray(value: unknown): value is unknown[] {
+	return Array.isArray(value);
+}
+
+function optionalString(record: Record<string, unknown>, key: string): string | undefined {
+	if (!(key in record) || record[key] === undefined) {
+		return undefined;
+	}
+	const value = record[key];
+	if (typeof value !== "string") {
+		throw new Error(`Expected optional string field ${key}`);
+	}
+	return value;
+}
+
+function parseInteractionBlocks(raw: unknown): InteractionBlock[] | undefined {
+	if (raw === undefined) {
+		return undefined;
+	}
+	if (!isUnknownArray(raw)) {
+		throw new Error("Expected interaction blocks array");
+	}
+	return raw.map((item) => {
+		if (!isRecord(item) || typeof item.type !== "string") {
+			throw new Error("Expected interaction block object with string type");
+		}
+		return {
+			type: item.type,
+			uri: optionalString(item, "uri"),
+			text: optionalString(item, "text"),
+			processing: optionalString(item, "processing"),
+		};
+	});
+}
+
+function parseInteractionPayload(raw: unknown): InteractionPayload {
+	if (!isRecord(raw) || !isUnknownArray(raw.input)) {
+		throw new Error("Expected interaction payload");
+	}
+	const previous = optionalString(raw, "previous_interaction_id");
+	const input = raw.input.map((step) => {
+		if (!isRecord(step) || typeof step.type !== "string") {
+			throw new Error("Expected interaction step object with string type");
+		}
+		return {
+			type: step.type,
+			content: parseInteractionBlocks(step.content),
+			result: parseInteractionBlocks(step.result),
+		};
+	});
+	return previous === undefined ? { input } : { previous_interaction_id: previous, input };
+}
+
+function parseRawRequest(raw: unknown): { input: unknown[]; previous_interaction_id?: string } {
+	if (!isRecord(raw) || !isUnknownArray(raw.input)) {
+		throw new Error("Expected request payload with input array");
+	}
+	const previous = optionalString(raw, "previous_interaction_id");
+	return previous === undefined ? { input: raw.input } : { previous_interaction_id: previous, input: raw.input };
+}
 
 function fileVideo(path: string, options: VideoOptions = { processing: "static" }): VideoContent {
 	writeFileSync(path, bytes);
@@ -42,22 +119,23 @@ function user(video: VideoContent): UserMessage {
 }
 
 function interaction(id: string, readPath?: string): Response {
-	const events = readPath
-		? [
-				{
-					event_type: "step.start",
-					index: 0,
-					step: { type: "function_call", name: "read", id: "call-1", arguments: { path: readPath } },
-				},
-				{ event_type: "step.stop", index: 0 },
-				{ event_type: "interaction.completed", interaction: { id, status: "requires_action" } },
-			]
-		: [
-				{ event_type: "step.start", index: 0, step: { type: "model_output" } },
-				{ event_type: "step.delta", index: 0, delta: { type: "text", text: "ok" } },
-				{ event_type: "step.stop", index: 0 },
-				{ event_type: "interaction.completed", interaction: { id, status: "completed" } },
-			];
+	const events =
+		readPath !== undefined
+			? [
+					{
+						event_type: "step.start",
+						index: 0,
+						step: { type: "function_call", name: "read", id: "call-1", arguments: { path: readPath } },
+					},
+					{ event_type: "step.stop", index: 0 },
+					{ event_type: "interaction.completed", interaction: { id, status: "requires_action" } },
+				]
+			: [
+					{ event_type: "step.start", index: 0, step: { type: "model_output" } },
+					{ event_type: "step.delta", index: 0, delta: { type: "text", text: "ok" } },
+					{ event_type: "step.stop", index: 0 },
+					{ event_type: "interaction.completed", interaction: { id, status: "completed" } },
+				];
 	return new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""), {
 		headers: { "content-type": "text/event-stream" },
 	});
@@ -80,13 +158,27 @@ function fileDenied(id: string): Response {
 
 // A stored interaction still needs every File in its ancestry, even on a text-only POST.
 function geminiFiles(readPath?: string) {
-	type Block = { type: string; uri?: string };
-	type Payload = { previous_interaction_id?: string; input: { type: string; content?: Block[]; result?: Block[] }[] };
-	const requests: Payload[] = [];
+	const requests: InteractionPayload[] = [];
 	const uploads: Buffer[] = [];
 	const deleted: string[] = [];
 	const active = new Set<string>();
 	const threads = new Map<string, string[]>();
+	const collectFiles = (body: InteractionPayload): string[] => {
+		const previous = body.previous_interaction_id;
+		const previousFiles = previous !== undefined ? threads.get(previous) : undefined;
+		if (previous !== undefined && previousFiles === undefined) {
+			throw new Error(`Unknown previous interaction ${previous}`);
+		}
+		const files = previousFiles ? [...previousFiles] : [];
+		for (const step of body.input) {
+			for (const block of step.content ?? step.result ?? []) {
+				if (block.uri !== undefined) {
+					files.push(block.uri);
+				}
+			}
+		}
+		return files;
+	};
 	const fetch: FetchFunction = async (input, init) => {
 		const request = new Request(input, init);
 		if (request.method === "DELETE") {
@@ -95,28 +187,28 @@ function geminiFiles(readPath?: string) {
 			active.delete(request.url);
 			return Response.json({});
 		}
-		switch (request.headers.get("x-goog-upload-command")) {
-			case "start":
-				return new Response(null, { headers: { "x-goog-upload-url": `${google}/upload/test?signature=private` } });
-			case "upload, finalize": {
-				uploads.push(Buffer.from(await request.arrayBuffer()));
-				const id = `upload-${uploads.length}`;
-				const uri = fileUri(id);
-				active.add(uri);
-				return Response.json({ file: { name: `files/${id}`, uri, state: "ACTIVE" } });
-			}
+		const uploadCommand = request.headers.get("x-goog-upload-command");
+		if (uploadCommand === "start") {
+			return new Response(null, { headers: { "x-goog-upload-url": `${google}/upload/test?signature=private` } });
 		}
-		const body = (await request.json()) as Payload;
+		if (uploadCommand === "upload, finalize") {
+			uploads.push(Buffer.from(await request.arrayBuffer()));
+			const id = `upload-${uploads.length}`;
+			const uri = fileUri(id);
+			active.add(uri);
+			return Response.json({ file: { name: `files/${id}`, uri, state: "ACTIVE" } });
+		}
+		const body = parseInteractionPayload(await request.json());
 		requests.push(body);
-		const previous = body.previous_interaction_id;
-		const files = previous ? [...threads.get(previous)!] : [];
-		for (const step of body.input) {
-			for (const block of step.content ?? step.result ?? []) {
-				if (block.uri) files.push(block.uri);
-			}
-		}
+		const files = collectFiles(body);
 		const missing = files.find((uri) => !active.has(uri));
-		if (missing) return fileDenied(missing.split("/").at(-1)!);
+		if (missing !== undefined) {
+			const missingId = missing.split("/").at(-1);
+			if (missingId === undefined) {
+				throw new Error("Expected file ID");
+			}
+			return fileDenied(missingId);
+		}
 		const id = `turn-${requests.length}`;
 		threads.set(id, files);
 		return interaction(id, requests.length === 1 ? readPath : undefined);
@@ -204,12 +296,14 @@ describe("video lifetime", () => {
 			await session.dispose();
 			await first;
 		}
-		expectClipCleanedUp();
+		expect(server.uploads).toEqual([bytes]);
+		expect(server.requests[0].input[0].content).toContainEqual(expect.objectContaining({ uri: fileUri("upload-1") }));
+		expect(server.deleted).toEqual([fileUri("upload-1")]);
 	});
 
 	it("cleans up a successful upload when the assistant entry cannot be saved", async () => {
 		const sessionManager = SessionManager.create(dir, join(dir, "sessions"));
-		const file = sessionManager.getSessionFile()!;
+		const file = requireSessionFile(sessionManager);
 		const { session } = await createAgentSession({ cwd: dir, agentDir: dir, sessionManager, model: neon });
 		try {
 			session.subscribe((event) => {
@@ -240,7 +334,7 @@ describe("video lifetime", () => {
 		vi.stubGlobal("fetch", server.fetch);
 		const sessions = join(dir, "sessions");
 		const manager = SessionManager.create(dir, sessions);
-		const file = manager.getSessionFile()!;
+		const file = requireSessionFile(manager);
 		async function run(sessionManager: SessionManager, prompt: string) {
 			const { session } = await createAgentSession({
 				cwd: dir,
@@ -275,12 +369,12 @@ describe("video lifetime", () => {
 		await run(SessionManager.open(file, sessions), "Check again");
 		expect(server.requests[3].previous_interaction_id).toBe("turn-3");
 		expect(server.requests[4]).not.toHaveProperty("previous_interaction_id");
-		expect(server.requests[4].input).toContainEqual(
-			expect.objectContaining({
-				type: "function_result",
-				result: expect.arrayContaining([expect.objectContaining({ type: "video", uri: fileUri("upload-2") })]),
-			}),
+		const repairStep = server.requests[4].input.find(
+			(step) =>
+				step.type === "function_result" &&
+				(step.result ?? []).some((block) => block.type === "video" && block.uri === fileUri("upload-2")),
 		);
+		expect(repairStep).toBeDefined();
 		await run(SessionManager.open(file, sessions), "And now?");
 		expect(server.requests[5].previous_interaction_id).toBe("turn-5");
 		expect(server.requests).toHaveLength(6);
@@ -363,7 +457,7 @@ describe("ModelRuntime file request projection", () => {
 		const requests: { input: unknown[]; previous_interaction_id?: string }[] = [];
 		const fetch: FetchFunction = async (input, init) => {
 			const request = new Request(input, init);
-			requests.push((await request.json()) as (typeof requests)[number]);
+			requests.push(parseRawRequest(await request.json()));
 			return interaction(`turn-${requests.length}`);
 		};
 		return { requests, options: { fetch, maxRetries: 0 } };
@@ -437,7 +531,7 @@ describe("ModelRuntime file request projection", () => {
 		const changed = await document("changed", "pdf", "%PDF-old");
 		writeFileSync(join(dir, changed.filename), "%PDF-updated");
 		const open = vi.spyOn(mediaFile, "openMediaFile");
-		const model = { ...getModel("openai", "gpt-6.3-astra"), inputLimits: { maxRequestBytes: 1200 } };
+		const model = { ...getBuiltinModel("openai", "gpt-6.3-astra"), inputLimits: { maxRequestBytes: 1200 } };
 		const context = normalizeContext({
 			messages: [
 				{
@@ -451,13 +545,30 @@ describe("ModelRuntime file request projection", () => {
 			],
 		});
 		const prepared = await runtime.video.prepare(model, context, {});
-		expect(prepared.messages.at(-1)?.content).toMatchObject([
-			{ type: "text", text: expect.stringMatching(/document omitted.*request size/i) },
-			{ type: "text", text: expect.stringMatching(/tool document omitted: .*page ranges/i) },
-			{ type: "text", text: expect.stringMatching(/tool document omitted: .*missing/i) },
-			{ type: "text", text: expect.stringMatching(/tool document omitted: .*changed/i) },
-			{ type: "document", filename: current.filename, data: Buffer.from("b".repeat(400)).toString("base64") },
-		]);
+		const preparedContent = prepared.messages.at(-1)?.content;
+		if (!Array.isArray(preparedContent)) {
+			throw new Error("Expected array content");
+		}
+		expect(preparedContent).toHaveLength(5);
+		const expectedPatterns = [
+			/document omitted.*request size/i,
+			/tool document omitted: .*page ranges/i,
+			/tool document omitted: .*missing/i,
+			/tool document omitted: .*changed/i,
+		];
+		for (let i = 0; i < expectedPatterns.length; i++) {
+			const part = preparedContent[i];
+			expect(part.type).toBe("text");
+			if (part.type !== "text") {
+				throw new Error("Expected omitted text block");
+			}
+			expect(part.text).toMatch(expectedPatterns[i]);
+		}
+		expect(preparedContent[4]).toMatchObject({
+			type: "document",
+			filename: current.filename,
+			data: Buffer.from("b".repeat(400)).toString("base64"),
+		});
 		expect(open).toHaveBeenCalledTimes(3);
 		expect(open).not.toHaveBeenCalledWith(old.source);
 		expect(JSON.stringify(prepared)).not.toContain(dir);
@@ -576,23 +687,37 @@ describe("ModelRuntime file request projection", () => {
 			],
 		});
 		const result = await runtime.video.prepare(model, context, {});
-		expect(result.messages.at(-1)?.content).toMatchObject([
-			{ type: "text", text: expect.stringMatching(/tool video omitted: .*fps/) },
-			{ type: "text", text: expect.stringMatching(/tool video omitted: .*size limit/) },
-			{ type: "video", data: bytes.toString("base64") },
-		]);
+		const toolContent = result.messages.at(-1)?.content;
+		if (!Array.isArray(toolContent)) {
+			throw new Error("Expected toolResult array content");
+		}
+		expect(toolContent).toHaveLength(3);
+		const [firstBlock, secondBlock, thirdBlock] = toolContent;
+		if (firstBlock.type !== "text" || secondBlock.type !== "text") {
+			throw new Error("Expected omitted video text blocks");
+		}
+		expect(firstBlock.text).toMatch(/tool video omitted: .*fps/);
+		expect(secondBlock.text).toMatch(/tool video omitted: .*size limit/);
+		expect(thirdBlock).toMatchObject({ type: "video", data: bytes.toString("base64") });
 	});
 
 	it("honors the resolved Sign in with ChatGPT route even with a raw API-key catalog model", async () => {
 		await setup();
 		const video = fileVideo(join(dir, "private.mp4"), { fps: 3 });
 		const context = normalizeContext({ messages: [user(video)] });
-		const astra = getModel("openai", "gpt-6.3-astra");
+		const astra = getBuiltinModel("openai", "gpt-6.3-astra");
 		const prepared = await runtime.video.prepare(astra, context, { apiKey: "sign-in-token" });
-		expect(prepared.messages.at(-1)?.content).toMatchObject([
-			{ text: "Describe" },
-			{ type: "text", text: expect.stringContaining("Sign in with ChatGPT does not support video") },
-		]);
+		const preparedContent = prepared.messages.at(-1)?.content;
+		if (!Array.isArray(preparedContent)) {
+			throw new Error("Expected array content");
+		}
+		expect(preparedContent).toHaveLength(2);
+		expect(preparedContent[0]).toMatchObject({ text: "Describe" });
+		const secondPart = preparedContent[1];
+		if (secondPart.type !== "text") {
+			throw new Error("Expected omitted text block");
+		}
+		expect(secondPart.text).toContain("Sign in with ChatGPT does not support video");
 		expect(JSON.stringify(prepared)).not.toContain(dir);
 	});
 
@@ -655,10 +780,10 @@ describe("ModelRuntime file request projection", () => {
 		expect(reply.stopReason).toBe("stop");
 		expect(server.requests).toHaveLength(3);
 		expect(server.requests[2]).not.toHaveProperty("previous_interaction_id");
-		expect(server.requests[2].input[0].content).toMatchObject([
-			{ text: "Describe" },
-			{ text: expect.stringContaining("changed") },
-		]);
+		const expiredContent = server.requests[2].input[0].content;
+		expect(expiredContent).toHaveLength(2);
+		expect(expiredContent?.[0]).toMatchObject({ text: "Describe" });
+		expect(expiredContent?.[1]?.text).toContain("changed");
 		expect(server.uploads).toEqual([bytes]);
 	});
 
@@ -668,12 +793,19 @@ describe("ModelRuntime file request projection", () => {
 		let posts = 0;
 		const fetch: FetchFunction = async (input, init) => {
 			const request = new Request(input, init);
-			if (!request.url.includes("/interactions")) return server.fetch(request);
-			if (++posts > 1) return fileDenied("upload-1");
-			const interaction = { id: "partial", status: "requires_continuation", continuation_token: "more" };
-			return new Response(`data: ${JSON.stringify({ event_type: "interaction.completed", interaction })}\n\n`, {
-				headers: { "content-type": "text/event-stream" },
-			});
+			if (!request.url.includes("/interactions")) {
+				return server.fetch(request);
+			}
+			if (++posts > 1) {
+				return fileDenied("upload-1");
+			}
+			const partialInteraction = { id: "partial", status: "requires_continuation", continuation_token: "more" };
+			return new Response(
+				`data: ${JSON.stringify({ event_type: "interaction.completed", interaction: partialInteraction })}\n\n`,
+				{
+					headers: { "content-type": "text/event-stream" },
+				},
+			);
 		};
 		const first = user(fileVideo(join(dir, "clip.mp4"), { processing: "auto" }));
 		const reply = await runtime.completeSimple(
@@ -681,11 +813,9 @@ describe("ModelRuntime file request projection", () => {
 			{ messages: [first] },
 			{ fetch, maxRetries: 0, sessionId: "accepted" },
 		);
-		expect(reply).toMatchObject({
-			stopReason: "error",
-			responseId: "partial",
-			errorMessage: expect.stringContaining("403"),
-		});
+		expect(reply.stopReason).toBe("error");
+		expect(reply.responseId).toBe("partial");
+		expect(reply.errorMessage).toContain("403");
 		expect(reply.errorMessage).not.toContain("upload-1");
 		expect(posts).toBe(2);
 		expect(server.uploads).toEqual([bytes]);
@@ -698,7 +828,7 @@ describe("ModelRuntime file request projection", () => {
 		const first = user(fileVideo(join(dir, "clip.mp4"), { processing: "auto" }));
 		const reply = await runtime.completeSimple(neon, { messages: [first] }, options);
 		const next: UserMessage = { role: "user", content: "continue", timestamp: 2 };
-		const denied = vi.fn(async () =>
+		const denied = vi.fn<FetchFunction>(async () =>
 			Response.json({ error: { code: "permission_denied", message: "Access denied" } }, { status: 403 }),
 		);
 		const error = await runtime.completeSimple(
@@ -754,30 +884,41 @@ describe("ModelRuntime file request projection", () => {
 			const base = "https://generativelanguage.googleapis.com";
 			const fetch: FetchFunction = async (input, init) => {
 				const request = new Request(input, init);
-				const key = request.headers.get("x-goog-api-key")!;
+				const key = request.headers.get("x-goog-api-key");
 				const operation = request.headers.get("x-goog-upload-command");
 				if (request.method === "DELETE") {
 					deleted.push(request.url);
 					return Response.json({});
 				}
 				if (operation === "start") {
+					if (key === null) {
+						throw new Error("Expected x-goog-api-key on upload start");
+					}
 					started.push(key);
-					if (failure === "upload" && key === "stale") return new Response(null, { status: 401 });
+					if (failure === "upload" && key === "stale") {
+						return new Response(null, { status: 401 });
+					}
 					return new Response(null, { headers: { "x-goog-upload-url": `${base}/upload/${key}` } });
 				}
 				if (operation === "upload, finalize") {
-					const name = `files/${request.url.split("/").at(-1)}`;
+					const uploadSegment = request.url.split("/").at(-1) ?? "";
+					const name = `files/${uploadSegment}`;
 					sent.push(await request.text());
 					const state = failure === "poll" && name === "files/stale" ? "PROCESSING" : "ACTIVE";
 					return Response.json({ file: { name, state, uri: `${base}/v1beta/${name}` } });
 				}
-				if (request.method === "GET") return new Response(null, { status: 403 });
-				if (failure === "inference" && key === "stale") return new Response(null, { status: 403 });
+				if (request.method === "GET") {
+					return new Response(null, { status: 403 });
+				}
+				if (failure === "inference" && key === "stale") {
+					return new Response(null, { status: 403 });
+				}
 				return options.fetch(request);
 			};
 			const opts = { fetch, maxRetries: 0, sessionId: "resumed-video" };
 			const first = user(fileVideo(join(dir, "attachment.mp4"), { processing: "auto" }));
 			const messages: Message[] = [first];
+			let pollReplayThreadDefined: boolean | undefined;
 			if (failure === "poll") {
 				// Editing an anchored prefix defers the upload until Interactions requests a full replay.
 				const previous = await runtime.completeSimple(
@@ -785,9 +926,10 @@ describe("ModelRuntime file request projection", () => {
 					{ messages: [{ role: "user", content: "before edit", timestamp: 1 }] },
 					{ ...opts, fetch: async () => interaction("previous") },
 				);
-				expect(previous.googleInteractionsReplay?.thread).toBeDefined();
+				pollReplayThreadDefined = previous.googleInteractionsReplay?.thread !== undefined;
 				messages.push(previous, { role: "user", content: "after edit", timestamp: 2 });
 			}
+			expect(pollReplayThreadDefined).toBe(failure === "poll" ? true : undefined);
 			const reply = await runtime.completeSimple(neon, { messages }, opts);
 			clearConfigValueCacheEntry(command);
 			expect(reply.errorMessage).toBeUndefined();

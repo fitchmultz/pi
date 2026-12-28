@@ -11,14 +11,17 @@ import {
 	openSync,
 	readdirSync,
 	readFileSync,
+	realpathSync,
 	renameSync,
 	rmdirSync,
 	rmSync,
+	unlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { finished } from "node:stream/promises";
+import { inspect } from "node:util";
 import { getBackgroundCommandWorker } from "../../config.ts";
 import type { ReadonlySessionManager } from "../../core/session-manager.ts";
 import { type BashSpawnContext, createLocalBashOperations, ShellTimeoutError } from "../../core/tools/local-shell.ts";
@@ -29,9 +32,24 @@ const CANCEL_WAIT_MS = 2_000;
 const CANCEL_FALLBACK_MS = 100;
 type JobOwner = Pick<ReadonlySessionManager, "getSessionDir" | "getSessionId"> &
 	Partial<Pick<ReadonlySessionManager, "getSessionFile">>;
-const ephemeralSessionRoots = new Map<string, { path: string; dev: bigint; ino: bigint; marker: string }>();
+interface EphemeralRoot {
+	path: string;
+	dev: bigint;
+	ino: bigint;
+	marker: string;
+}
+const ephemeralSessionRoots = new Map<string, EphemeralRoot>();
 export const NO_BACKGROUND_JOB =
 	"No background job with that ID in this session. Run status without an ID to list jobs.";
+export const BACKGROUND_COMMAND_STATUSES: ReadonlySet<string> = new Set([
+	"starting",
+	"running",
+	"succeeded",
+	"failed",
+	"cancelled",
+	"timed_out",
+	"unknown",
+]);
 
 export interface BackgroundCommandJob {
 	id: string;
@@ -46,6 +64,9 @@ export interface BackgroundCommandJob {
 	error?: string;
 	finishedAt?: string;
 }
+
+export type BackgroundCommandSummary = Omit<BackgroundCommandJob, "command"> & { commandPreview: string };
+
 interface JobRecord {
 	job: BackgroundCommandJob;
 	command: string;
@@ -53,30 +74,207 @@ interface JobRecord {
 	launcherPid: number;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function getErrnoCode(error: unknown): string | undefined {
+	if (typeof error === "object" && error !== null && "code" in error && typeof error.code === "string") {
+		return error.code;
+	}
+	return undefined;
+}
+
+function toError(error: unknown, fallback = "Unknown error"): Error {
+	if (error instanceof Error) {
+		return error;
+	}
+	if (error === undefined) {
+		return new Error(fallback);
+	}
+	return new Error(typeof error === "string" ? error : inspect(error));
+}
+
+function invalidJobRecord(): Error {
+	return new Error("Invalid background job record");
+}
+
+function isJobStatus(value: unknown): value is BackgroundCommandJob["status"] {
+	return typeof value === "string" && BACKGROUND_COMMAND_STATUSES.has(value);
+}
+
+function parsePid(value: unknown): number {
+	if (typeof value !== "number" || !Number.isFinite(value) || !Number.isInteger(value) || value <= 0) {
+		throw invalidJobRecord();
+	}
+	return value;
+}
+
+function parseTimeout(value: unknown): number {
+	if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+		throw invalidJobRecord();
+	}
+	return value;
+}
+
+function parseExitCode(value: unknown): number | null {
+	if (value === null) {
+		return null;
+	}
+	if (typeof value !== "number" || !Number.isFinite(value) || !Number.isInteger(value)) {
+		throw invalidJobRecord();
+	}
+	return value;
+}
+
+function parseOptionalString(value: unknown): string | undefined {
+	if (value === undefined) {
+		return undefined;
+	}
+	if (typeof value !== "string") {
+		throw invalidJobRecord();
+	}
+	return value;
+}
+
+function parseOptionalJobFields(value: Record<string, unknown>): Partial<BackgroundCommandJob> {
+	const optional: Partial<BackgroundCommandJob> = {};
+	if (value.timeout !== undefined) {
+		optional.timeout = parseTimeout(value.timeout);
+	}
+	if (value.pid !== undefined) {
+		optional.pid = parsePid(value.pid);
+	}
+	if (value.exitCode !== undefined) {
+		optional.exitCode = parseExitCode(value.exitCode);
+	}
+	const error = parseOptionalString(value.error);
+	if (error !== undefined) {
+		optional.error = error;
+	}
+	const finishedAt = parseOptionalString(value.finishedAt);
+	if (finishedAt !== undefined) {
+		optional.finishedAt = finishedAt;
+	}
+	return optional;
+}
+
+function canonicalizeDirectory(directory: string): string {
+	try {
+		return realpathSync.native(directory);
+	} catch (error) {
+		const code = getErrnoCode(error);
+		if (code !== "ENOENT" && code !== "ENOTDIR") {
+			throw error;
+		}
+		return resolve(directory);
+	}
+}
+
+function isSameLogFilePath(actual: string, expected: string): boolean {
+	if (actual === expected) {
+		return true;
+	}
+	return (
+		basename(actual) === basename(expected) &&
+		canonicalizeDirectory(dirname(actual)) === canonicalizeDirectory(dirname(expected))
+	);
+}
+
+function parseJob(value: unknown, id: string, logFile: string): BackgroundCommandJob {
+	if (!isRecord(value)) {
+		throw invalidJobRecord();
+	}
+	if (
+		typeof value.id !== "string" ||
+		value.id !== id ||
+		typeof value.command !== "string" ||
+		typeof value.cwd !== "string" ||
+		typeof value.createdAt !== "string" ||
+		typeof value.logFile !== "string" ||
+		!isAbsolute(value.logFile) ||
+		!isSameLogFilePath(value.logFile, logFile) ||
+		!isJobStatus(value.status)
+	) {
+		throw invalidJobRecord();
+	}
+	return {
+		id: value.id,
+		command: value.command,
+		cwd: value.cwd,
+		createdAt: value.createdAt,
+		logFile: value.logFile,
+		status: value.status,
+		...parseOptionalJobFields(value),
+	};
+}
+
+function parseJobRecord(value: unknown, id: string, directory: string): JobRecord {
+	if (!isRecord(value)) {
+		throw invalidJobRecord();
+	}
+	const job = parseJob(value.job, id, join(directory, "output.log"));
+	if (typeof value.command !== "string") {
+		throw invalidJobRecord();
+	}
+	const shellPath = parseOptionalString(value.shellPath);
+	return {
+		job,
+		command: value.command,
+		...(shellPath === undefined ? {} : { shellPath }),
+		launcherPid: parsePid(value.launcherPid),
+	};
+}
+
+function parseJobState(value: unknown): Partial<BackgroundCommandJob> {
+	if (!isRecord(value)) {
+		throw invalidJobRecord();
+	}
+	const optional = parseOptionalJobFields(value);
+	if (value.status === undefined) {
+		return optional;
+	}
+	if (!isJobStatus(value.status)) {
+		throw invalidJobRecord();
+	}
+	return { ...optional, status: value.status };
+}
+
+function isValidEphemeralRoot(root: EphemeralRoot): boolean {
+	const stat = lstatSync(root.path, { bigint: true, throwIfNoEntry: false });
+	return (
+		stat?.isDirectory() === true &&
+		stat.dev === root.dev &&
+		stat.ino === root.ino &&
+		lstatSync(root.marker, { throwIfNoEntry: false })?.isFile() === true
+	);
+}
+
 /** Saved sessions watch for new jobs. An in-memory session can only resume a directory it created. */
 export function findBackgroundCommandDirectory(owner: JobOwner): string | undefined {
 	const sessionFile = owner.getSessionFile?.();
-	const baseDir = sessionFile ? dirname(sessionFile) : owner.getSessionDir();
+	const baseDir = sessionFile !== undefined && sessionFile !== "" ? dirname(sessionFile) : owner.getSessionDir();
 	const id = owner.getSessionId();
-	if (baseDir) return resolve(baseDir, "background-commands", id);
+	if (baseDir !== "") {
+		return resolve(baseDir, "background-commands", id);
+	}
 	const root = ephemeralSessionRoots.get(id);
-	if (!root) return;
-	const stat = lstatSync(root.path, { bigint: true, throwIfNoEntry: false });
-	if (
-		stat?.isDirectory() &&
-		stat.dev === root.dev &&
-		stat.ino === root.ino &&
-		lstatSync(root.marker, { throwIfNoEntry: false })?.isFile()
-	) {
+	if (!root) {
+		return;
+	}
+	if (isValidEphemeralRoot(root)) {
 		return root.path;
 	}
 	ephemeralSessionRoots.delete(id);
 	return;
 }
+
 /** Allocate private temporary storage only when starting an in-memory job. */
 export function backgroundCommandDirectory(owner: JobOwner): string {
 	const existing = findBackgroundCommandDirectory(owner);
-	if (existing) return existing;
+	if (existing !== undefined) {
+		return existing;
+	}
 	const path = mkdtempSync(join(tmpdir(), "pi-background-commands-"));
 	// On Termux birth time can be ctime: publishing a job changes it. A private
 	// marker distinguishes a replacement even if the filesystem reuses the inode.
@@ -92,74 +290,100 @@ export function backgroundCommandDirectory(owner: JobOwner): string {
 	ephemeralSessionRoots.set(owner.getSessionId(), { path, dev, ino, marker });
 	return path;
 }
+
 /** Older jobs keep their control files next to their output log. */
 export function backgroundCommandControlDirectory(directory: string): string {
 	const control = join(directory, CONTROL_DIRECTORY);
 	return existsSync(control) ? control : directory;
 }
+
 export function backgroundCommandFinished(job: Pick<BackgroundCommandJob, "status">): boolean {
 	return job.status !== "starting" && job.status !== "running";
 }
-export function summarizeBackgroundCommand({ command, ...job }: BackgroundCommandJob) {
+
+export function summarizeBackgroundCommand({ command, ...job }: BackgroundCommandJob): BackgroundCommandSummary {
 	return { ...job, commandPreview: command.slice(0, 160) };
 }
+
 function saveJson(path: string, value: unknown): void {
-	writeFileSync(`${path}.tmp`, JSON.stringify(value), { mode: 0o600 });
-	renameSync(`${path}.tmp`, path);
-}
-export function readBackgroundCommand(root: string, id: string): BackgroundCommandJob {
-	if (!/^[a-f0-9-]{36}$/.test(id)) throw new Error("Invalid background job ID");
-	const directory = join(root, id);
-	let record: JobRecord;
+	const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
 	try {
-		record = JSON.parse(readFileSync(join(directory, "job.json"), "utf8"));
+		writeFileSync(temporary, JSON.stringify(value), { mode: 0o600 });
+		renameSync(temporary, path);
 	} catch (error) {
-		if (
-			error instanceof Error &&
-			"code" in error &&
-			error.code === "ENOENT" &&
-			!lstatSync(directory, { throwIfNoEntry: false })
-		) {
-			throw new Error(NO_BACKGROUND_JOB);
+		try {
+			unlinkSync(temporary);
+		} catch {
+			// The temporary file may not have been created or may already have been renamed.
 		}
 		throw error;
 	}
-	const job = record.job;
-	const state = join(backgroundCommandControlDirectory(directory), "state.json");
-	const readState = () => {
-		if (job && existsSync(state)) Object.assign(job, JSON.parse(readFileSync(state, "utf8")));
-		if (
-			!job ||
-			job.id !== id ||
-			typeof job.command !== "string" ||
-			typeof job.createdAt !== "string" ||
-			typeof job.logFile !== "string" ||
-			!["starting", "running", "succeeded", "failed", "cancelled", "timed_out", "unknown"].includes(job.status)
-		) {
-			throw new Error("Invalid background job record");
-		}
-	};
-	readState();
-	if (!backgroundCommandFinished(job)) {
-		try {
-			process.kill(job.pid ?? record.launcherPid, 0);
-		} catch (error) {
-			const code = (error as NodeJS.ErrnoException).code;
-			if (code !== "ESRCH" && code !== "EPERM") throw error;
-			// The worker writes its final state atomically before exiting; re-read once to avoid an ESRCH TOCTOU.
-			readState();
-			if (!backgroundCommandFinished(job)) {
-				job.status = "unknown";
-				job.error = `Background worker ${code === "EPERM" ? "is inaccessible" : "exited"}; command outcome is unknown. The command was not restarted.`;
-			}
-		}
-	}
-	return job;
 }
+
+function loadJobRecord(directory: string, id: string): JobRecord {
+	try {
+		const parsed: unknown = JSON.parse(readFileSync(join(directory, "job.json"), "utf8"));
+		return parseJobRecord(parsed, id, directory);
+	} catch (error) {
+		if (getErrnoCode(error) === "ENOENT" && !lstatSync(directory, { throwIfNoEntry: false })) {
+			throw new Error(NO_BACKGROUND_JOB, { cause: error });
+		}
+		throw error;
+	}
+}
+
+function mergeJobState(job: BackgroundCommandJob, statePath: string): BackgroundCommandJob {
+	if (!existsSync(statePath)) {
+		return job;
+	}
+	const parsed: unknown = JSON.parse(readFileSync(statePath, "utf8"));
+	return { ...job, ...parseJobState(parsed) };
+}
+
+function checkWorkerLiveness(job: BackgroundCommandJob, launcherPid: number, statePath: string): BackgroundCommandJob {
+	try {
+		process.kill(job.pid ?? launcherPid, 0);
+		return job;
+	} catch (error) {
+		const code = getErrnoCode(error);
+		if (code !== "ESRCH" && code !== "EPERM") {
+			throw error;
+		}
+		// The worker writes its final state atomically before exiting; re-read once to avoid an ESRCH TOCTOU.
+		const updated = mergeJobState(job, statePath);
+		if (backgroundCommandFinished(updated)) {
+			return updated;
+		}
+		return {
+			...updated,
+			status: "unknown",
+			error: `Background worker ${code === "EPERM" ? "is inaccessible" : "exited"}; command outcome is unknown. The command was not restarted.`,
+		};
+	}
+}
+
+export function readBackgroundCommand(root: string, id: string): BackgroundCommandJob {
+	if (!/^[a-f0-9-]{36}$/.test(id)) {
+		throw new Error("Invalid background job ID");
+	}
+	const directory = resolve(root, id);
+	const record = loadJobRecord(directory, id);
+	const statePath = join(backgroundCommandControlDirectory(directory), "state.json");
+	const job = mergeJobState(record.job, statePath);
+	if (backgroundCommandFinished(job)) {
+		return job;
+	}
+	return checkWorkerLiveness(job, record.launcherPid, statePath);
+}
+
 export function listBackgroundCommands(root: string, excludeIds?: ReadonlySet<string>): BackgroundCommandJob[] {
-	if (!existsSync(root)) return [];
+	if (!existsSync(root)) {
+		return [];
+	}
 	return readdirSync(root, { withFileTypes: true })
-		.filter((entry) => entry.isDirectory() && /^[a-f0-9-]{36}$/.test(entry.name) && !excludeIds?.has(entry.name))
+		.filter(
+			(entry) => entry.isDirectory() && /^[a-f0-9-]{36}$/.test(entry.name) && excludeIds?.has(entry.name) !== true,
+		)
 		.map((entry): BackgroundCommandJob => {
 			try {
 				return readBackgroundCommand(root, entry.name);
@@ -177,6 +401,104 @@ export function listBackgroundCommands(root: string, excludeIds?: ReadonlySet<st
 		})
 		.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
+
+function validateTimeout(timeout: number | undefined): void {
+	if (timeout === undefined) {
+		return;
+	}
+	if (!Number.isFinite(timeout) || timeout <= 0 || timeout * 1000 > 2_147_483_647) {
+		throw new Error("Invalid timeout: must be a finite positive number of seconds, at most 2147483.647");
+	}
+}
+
+function stageBackgroundJob(root: string, directory: string, record: JobRecord): void {
+	mkdirSync(root, { recursive: true, mode: 0o700 });
+	// Publish the job only once its record and log exist, including for other session processes.
+	const staging = mkdtempSync(join(root, ".starting-"));
+	try {
+		mkdirSync(join(staging, CONTROL_DIRECTORY), { mode: 0o700 });
+		saveJson(join(staging, "job.json"), record);
+		closeSync(openSync(join(staging, "output.log"), "a", 0o600));
+		renameSync(staging, directory);
+	} catch (error) {
+		rmSync(staging, { recursive: true, force: true });
+		throw error;
+	}
+}
+
+function cleanupFailedWorker(child: ReturnType<typeof spawn> | undefined): void {
+	if (!child) {
+		return;
+	}
+	try {
+		child.kill("SIGKILL");
+	} catch {
+		// The worker may already have exited or failed to spawn.
+	}
+	if (child.connected) {
+		try {
+			child.disconnect();
+		} catch {
+			// Ignore a channel that closed while killing the worker.
+		}
+	}
+	child.unref();
+}
+
+function recordStartupFailure(statePath: string, aborted: boolean, error: unknown): void {
+	if (existsSync(statePath)) {
+		return;
+	}
+	try {
+		saveJson(statePath, {
+			status: aborted ? "cancelled" : "failed",
+			error: String(error),
+			finishedAt: new Date().toISOString(),
+		});
+	} catch {
+		// Preserve the startup error when the failure state cannot be written.
+	}
+}
+
+async function awaitWorkerReady(
+	spawned: ReturnType<typeof spawn>,
+	directory: string,
+	record: JobRecord,
+	cancel: () => void,
+	signal: AbortSignal | undefined,
+): Promise<void> {
+	const spawnFailure: { occurred: boolean; error: unknown } = { occurred: false, error: undefined };
+	let rejectSpawn: ((error: Error) => void) | undefined;
+	// Attach immediately so an async spawn error cannot crash Node if saving job.json throws first.
+	spawned.once("error", (error) => {
+		spawnFailure.error = error;
+		spawnFailure.occurred = true;
+		rejectSpawn?.(toError(error));
+	});
+	try {
+		saveJson(join(directory, "job.json"), { ...record, job: { ...record.job, pid: spawned.pid } });
+		signal?.addEventListener("abort", cancel, { once: true });
+		if (signal?.aborted === true) {
+			cancel();
+		}
+		await new Promise<void>((settle, reject) => {
+			if (spawnFailure.occurred) {
+				reject(toError(spawnFailure.error));
+				return;
+			}
+			rejectSpawn = reject;
+			spawned.once("exit", () => settle());
+			spawned.once("message", () => settle());
+		});
+	} finally {
+		signal?.removeEventListener("abort", cancel);
+		if (spawned.connected) {
+			spawned.disconnect();
+		}
+		spawned.unref();
+	}
+}
+
 export async function startBackgroundCommand(
 	storage: string | (() => string),
 	command: string,
@@ -184,12 +506,7 @@ export async function startBackgroundCommand(
 	options: { shellPath?: string; timeout?: number; signal?: AbortSignal } = {},
 ): Promise<BackgroundCommandJob> {
 	options.signal?.throwIfAborted();
-	if (
-		options.timeout !== undefined &&
-		(!Number.isFinite(options.timeout) || options.timeout <= 0 || options.timeout * 1000 > 2_147_483_647)
-	) {
-		throw new Error("Invalid timeout: must be a finite positive number of seconds, at most 2147483.647");
-	}
+	validateTimeout(options.timeout);
 	const root = typeof storage === "string" ? storage : storage();
 	const id = randomUUID();
 	const directory = resolve(root, id);
@@ -203,88 +520,67 @@ export async function startBackgroundCommand(
 		status: "starting",
 	};
 	const record: JobRecord = { job, command: context.command, shellPath: options.shellPath, launcherPid: process.pid };
-	mkdirSync(root, { recursive: true, mode: 0o700 });
-	// Publish the job only once its record and log exist, including for other session processes.
-	const staging = mkdtempSync(join(root, ".starting-"));
-	try {
-		mkdirSync(join(staging, CONTROL_DIRECTORY), { mode: 0o700 });
-		saveJson(join(staging, "job.json"), record);
-		closeSync(openSync(join(staging, "output.log"), "a", 0o600));
-		renameSync(staging, directory);
-	} catch (error) {
-		rmSync(staging, { recursive: true, force: true });
-		throw error;
-	}
+	stageBackgroundJob(root, directory, record);
 	const control = join(directory, CONTROL_DIRECTORY);
 	const statePath = join(control, "state.json");
 	const cancel = () => writeFileSync(join(control, "cancel"), "");
 	let log: number | undefined;
+	let child: ReturnType<typeof spawn> | undefined;
 	try {
 		// Let the caller abort in the same turn before a detached worker can run the command.
 		await Promise.resolve();
-		if (options.signal?.aborted) {
+		if (options.signal?.aborted === true) {
 			saveJson(statePath, { status: "cancelled", error: "aborted", finishedAt: new Date().toISOString() });
 			return readBackgroundCommand(root, id);
 		}
 		log = openSync(job.logFile, "a");
 		const worker = getBackgroundCommandWorker();
-		const child = spawn(worker.command, [...worker.args, directory], {
+		child = spawn(worker.command, [...worker.args, directory], {
 			cwd: worker.cwd,
 			detached: true,
 			stdio: ["ignore", log, log, "ipc"],
 			env: context.env,
 		});
-		job.pid = child.pid;
-		saveJson(join(directory, "job.json"), record);
-		options.signal?.addEventListener("abort", cancel, { once: true });
-		if (options.signal?.aborted) cancel();
-		try {
-			await new Promise<void>((ready, reject) => {
-				child.once("error", reject);
-				child.once("exit", () => ready());
-				child.once("message", () => ready());
-			});
-		} finally {
-			options.signal?.removeEventListener("abort", cancel);
-			if (child.connected) child.disconnect();
-			child.unref();
-		}
+		await awaitWorkerReady(child, directory, record, cancel, options.signal);
 	} catch (error) {
-		if (!existsSync(statePath))
-			saveJson(statePath, {
-				status: options.signal?.aborted ? "cancelled" : "failed",
-				error: String(error),
-				finishedAt: new Date().toISOString(),
-			});
+		cleanupFailedWorker(child);
+		recordStartupFailure(statePath, options.signal?.aborted === true, error);
 		throw error;
 	} finally {
-		if (log !== undefined) closeSync(log);
+		if (log !== undefined) {
+			closeSync(log);
+		}
 	}
 	return readBackgroundCommand(root, id);
 }
+
 export async function cancelBackgroundCommand(
 	root: string,
 	id: string,
 	signal?: AbortSignal,
 ): Promise<BackgroundCommandJob> {
 	const job = readBackgroundCommand(root, id);
-	if (backgroundCommandFinished(job)) return job;
+	if (backgroundCommandFinished(job)) {
+		return job;
+	}
 	const control = backgroundCommandControlDirectory(join(root, id));
 	// File requests cannot accidentally signal a reused PID.
-	return new Promise((resolve, reject) => {
+	return new Promise((settle, reject) => {
 		const abort = () => {
 			cleanup();
-			reject(signal?.reason);
+			reject(toError(signal?.reason, "aborted"));
 		};
 		const check = (deadline = false) => {
 			try {
 				const current = readBackgroundCommand(root, id);
-				if (!deadline && !backgroundCommandFinished(current)) return;
+				if (!deadline && !backgroundCommandFinished(current)) {
+					return;
+				}
 				cleanup();
-				resolve(current);
+				settle(current);
 			} catch (error) {
 				cleanup();
-				reject(error);
+				reject(toError(error));
 			}
 		};
 		const cleanup = () => {
@@ -296,96 +592,139 @@ export async function cancelBackgroundCommand(
 		const watcher = watchWithErrorHandler(
 			control,
 			(_event, name) => {
-				if (!name || name === "state.json") check();
+				if (name === null || name === "" || name === "state.json") {
+					check();
+				}
 			},
-			() => {}, // The deadline still reads the final snapshot if watching is unavailable.
+			// The deadline still reads the final snapshot if watching is unavailable.
+			() => undefined,
 		);
 		const timer = setTimeout(() => check(true), CANCEL_WAIT_MS);
 		try {
 			writeFileSync(join(control, "cancel"), "");
-			if (signal?.aborted) abort();
-			else {
+			if (signal?.aborted === true) {
+				abort();
+			} else {
 				signal?.addEventListener("abort", abort, { once: true });
 				check();
 			}
 		} catch (error) {
 			cleanup();
-			reject(error);
+			reject(toError(error));
 		}
 	});
 }
 
-/** Only the detached worker executes the shell; it never writes the session journal. */
-export async function runBackgroundCommandWorker(directory: string): Promise<void> {
-	const record: JobRecord = JSON.parse(readFileSync(join(directory, "job.json"), "utf8"));
-	const control = backgroundCommandControlDirectory(directory);
-	const cancel = join(control, "cancel");
-	const controller = new AbortController();
-	const abort = () => controller.abort();
-	process.on("SIGTERM", abort);
-	process.on("SIGINT", abort);
-	const checkCancel = () => {
-		if (existsSync(cancel)) abort();
-	};
+function setupCancelWatch(control: string, checkCancel: () => void): { cleanup: () => void } {
 	let fallback: NodeJS.Timeout | undefined;
 	const watcher = watchWithErrorHandler(
 		control,
 		(_event, name) => {
-			if (!name || name === "cancel") checkCancel();
+			if (name === null || name === "" || name === "cancel") {
+				checkCancel();
+			}
 		},
 		() => {
 			fallback ??= setInterval(checkCancel, CANCEL_FALLBACK_MS).unref();
 		},
 	);
 	watcher?.unref();
+	return {
+		cleanup: () => {
+			closeWatcher(watcher);
+			clearInterval(fallback);
+		},
+	};
+}
+
+function resolveFailureState(
+	error: unknown,
+	timeout: number | undefined,
+	aborted: boolean,
+	logError: unknown,
+): Partial<BackgroundCommandJob> {
+	const message = error instanceof Error ? error.message : String(error);
+	const timedOut = error instanceof ShellTimeoutError;
+	const reason = timedOut ? `Command timed out after ${timeout ?? "unknown"} seconds` : message;
+	let status: BackgroundCommandJob["status"] = "failed";
+	if (aborted) {
+		status = "cancelled";
+	} else if (timedOut) {
+		status = "timed_out";
+	}
+	return {
+		status,
+		error: !timedOut && !aborted && logError instanceof Error ? logError.message : reason,
+		finishedAt: new Date().toISOString(),
+	};
+}
+
+/** Only the detached worker executes the shell; it never writes the session journal. */
+export async function runBackgroundCommandWorker(directory: string): Promise<void> {
+	const resolvedDirectory = resolve(directory);
+	const parsed: unknown = JSON.parse(readFileSync(join(resolvedDirectory, "job.json"), "utf8"));
+	const record = parseJobRecord(parsed, basename(resolvedDirectory), resolvedDirectory);
+	const control = backgroundCommandControlDirectory(resolvedDirectory);
+	const cancel = join(control, "cancel");
+	const controller = new AbortController();
+	const abort = () => controller.abort();
+	process.on("SIGTERM", abort);
+	process.on("SIGINT", abort);
+	const checkCancel = () => {
+		if (existsSync(cancel)) {
+			abort();
+		}
+	};
+	const watchHandle = setupCancelWatch(control, checkCancel);
 	const save = (state: Partial<BackgroundCommandJob>) =>
 		saveJson(join(control, "state.json"), { pid: process.pid, ...state });
 	// Keep the shell's pipe drain and write-error handling; Node batches queued chunks with writev.
-	const log = createWriteStream(record.job.logFile, { flags: "a" });
 	let logError: unknown;
-	const closed = finished(log).catch((error: unknown) => {
-		logError = error;
-	});
+	let log: ReturnType<typeof createWriteStream> | undefined;
+	let closed: Promise<void> = Promise.resolve();
 	try {
 		checkCancel();
-		await once(log, "open");
+		const output = createWriteStream(record.job.logFile, { flags: "a" });
+		log = output;
+		closed = finished(output).catch((error: unknown) => {
+			logError = error;
+		});
+		await once(output, "open");
 		save({ status: "running" });
 		process.send?.("ready", () => {
-			if (process.connected) process.disconnect();
+			if (process.connected) {
+				process.disconnect();
+			}
 		});
 		const { exitCode } = await createLocalBashOperations({ shellPath: record.shellPath }).exec(
 			record.command,
 			record.job.cwd,
 			{
 				onData: (data) =>
-					new Promise<void>((resolve, reject) => {
-						log.write(data, (error) => (error ? reject(error) : resolve()));
+					new Promise<void>((settle, reject) => {
+						output.write(data, (error) => (error ? reject(error) : settle()));
 					}),
 				signal: controller.signal,
 				timeout: record.job.timeout,
 				env: process.env,
 			},
 		);
-		log.end();
+		output.end();
 		await closed;
-		if (logError) throw logError;
+		if (logError !== undefined) {
+			throw toError(logError);
+		}
 		save({ status: exitCode === 0 ? "succeeded" : "failed", exitCode, finishedAt: new Date().toISOString() });
 	} catch (error) {
-		const message = error instanceof Error ? error.message : String(error);
-		const timedOut = error instanceof ShellTimeoutError;
-		const reason = timedOut ? `Command timed out after ${record.job.timeout} seconds` : message;
 		// The reason belongs in job state, never in the command's raw stdout/stderr.
-		if (log.writable) log.end();
+		if (log?.writable === true) {
+			log.end();
+		}
 		// Report the final state even if the underlying log write is what failed.
 		await closed;
-		save({
-			status: controller.signal.aborted ? "cancelled" : timedOut ? "timed_out" : "failed",
-			error: !timedOut && !controller.signal.aborted && logError instanceof Error ? logError.message : reason,
-			finishedAt: new Date().toISOString(),
-		});
+		save(resolveFailureState(error, record.job.timeout, controller.signal.aborted, logError));
 	} finally {
-		closeWatcher(watcher);
-		clearInterval(fallback);
+		watchHandle.cleanup();
 		process.off("SIGTERM", abort);
 		process.off("SIGINT", abort);
 	}

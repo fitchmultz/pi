@@ -8,7 +8,7 @@ import { createTestExtensionsResult, createTestResourceLoader } from "./utilitie
 
 describe("AgentSession batch inactive tool registration", () => {
 	it("coalesces prepareLoadout when many codemode tools register in one tick while keeping lookups immediate", async () => {
-		const prepareLoadout = vi.fn((loadout: ToolLoadout) => ({
+		const prepareLoadout = vi.fn<(loadout: ToolLoadout) => { descriptions: { codemode: string } }>((loadout) => ({
 			descriptions: {
 				codemode: `Codemode with ${loadout.callable.length} callable tools`,
 			},
@@ -43,9 +43,12 @@ describe("AgentSession batch inactive tool registration", () => {
 			await session.bindExtensions({});
 			prepareLoadout.mockClear();
 
+			if (!capturedApi) {
+				throw new Error("Expected extension API");
+			}
 			const count = 150;
 			for (let i = 0; i < count; i++) {
-				capturedApi!.registerTool({
+				capturedApi.registerTool({
 					name: `mcp__demo__tool_${i}`,
 					label: `Tool ${i}`,
 					description: `Demo tool ${i}`,
@@ -67,7 +70,7 @@ describe("AgentSession batch inactive tool registration", () => {
 			await Promise.resolve();
 			expect(prepareLoadout).toHaveBeenCalledTimes(1);
 		} finally {
-			session.dispose();
+			await session.dispose();
 		}
 	});
 
@@ -103,8 +106,11 @@ describe("AgentSession batch inactive tool registration", () => {
 
 		try {
 			await session.bindExtensions({});
+			if (!capturedApi) {
+				throw new Error("Expected extension API");
+			}
 			const beforeCallable = session.getCallableToolNames().length;
-			capturedApi!.registerTool({
+			capturedApi.registerTool({
 				name: "mcp__demo__late_tool",
 				label: "Late Tool",
 				description: "Late tool",
@@ -133,7 +139,7 @@ describe("AgentSession batch inactive tool registration", () => {
 			const codemodeTool = prepared?.context?.tools?.find((tool) => tool.name === "codemode");
 			expect(codemodeTool?.description).toBe(`Codemode (${beforeCallable + 1} callable)`);
 		} finally {
-			session.dispose();
+			await session.dispose();
 		}
 	});
 });

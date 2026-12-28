@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import test from "node:test";
 
-test("Node profiles retain and identify managed workers across repeated runs", (t) => {
+await test("Node profiles retain and identify managed workers across repeated runs", (t) => {
 	const root = realpathSync.native(mkdtempSync(join(tmpdir(), "pi-profile-tooling-")));
 	t.after(() => rmSync(root, { recursive: true, force: true }));
 	const scripts = join(root, "scripts");
@@ -40,6 +40,7 @@ input.on("close", () => process.disconnect?.());
 	writeFileSync(join(bundle, "cli-worker.js"), worker);
 	writeFileSync(join(packageDir, "dist", "cli.js"), worker);
 	const resolver = new URL("../packages/coding-agent/src/experimental/source-resolver.ts", import.meta.url).href;
+	/** @param {readonly string[]} args */
 	const run = (args) => {
 		const result = spawnSync(process.execPath, [
 			join(scripts, "profile.mjs"), "--runtime", "node", "--mode", "rpc", "--skip-build",
@@ -55,23 +56,43 @@ input.on("close", () => process.disconnect?.());
 		assert.match(result.stdout, /METRIC fixture_ms=30\.0/);
 		return result.stdout;
 	};
+	/**
+	 * @param {unknown} value
+	 * @returns {boolean}
+	 */
+	const hasWorkerProbeFrame = (value) => {
+		assert.ok(typeof value === "object" && value !== null && "nodes" in value && Array.isArray(value.nodes), "expected profile with nodes array");
+		/** @type {unknown[]} */
+		const nodes = value.nodes;
+		let found = false;
+		for (const node of nodes) {
+			assert.ok(typeof node === "object" && node !== null && "callFrame" in node, "expected profile node with callFrame");
+			/** @type {unknown} */
+			const frame = node.callFrame;
+			assert.ok(typeof frame === "object" && frame !== null && "functionName" in frame && typeof frame.functionName === "string", "expected callFrame with functionName");
+			if (frame.functionName === "workerStartupProbe") {found = true;}
+		}
+		return found;
+	};
 	const outputs = [run(["--bundle", "--warmup", "1"]), run(["--bundle"]), run([])];
-	const retained = readdirSync(profiles, { recursive: true })
+	const retained = readdirSync(profiles, { recursive: true, encoding: "utf8" })
 		.filter((file) => file.endsWith(".cpuprofile"))
 		.map((file) => {
 			const path = join(profiles, file);
-			const profile = JSON.parse(readFileSync(path, "utf8"));
-			const hasWorkerFrames = profile.nodes.some((node) => node.callFrame.functionName === "workerStartupProbe");
+			/** @type {unknown} */
+			const rawProfile = JSON.parse(readFileSync(path, "utf8"));
+			const hasWorkerFrames = hasWorkerProbeFrame(rawProfile);
 			return { path: relative(root, path).replaceAll("\\", "/"), hasWorkerFrames };
 		});
-	assert.equal(retained.filter((profile) => profile.hasWorkerFrames).length, 4, "every startup retains its actual worker frames");
+	assert.equal(retained.filter((entry) => entry.hasWorkerFrames).length, 4, "every startup retains its actual worker frames");
 	assert.equal(retained.length, 7, "three managed runs retain launcher and worker; unbundled retains its CLI");
-	const reported = outputs.flatMap((output) => [...output.matchAll(/^  (launcher|worker|CLI) profile: (.+)$/gm)]);
+	const reported = outputs.flatMap((output) => Array.from(output.matchAll(/^  (launcher|worker|CLI) profile: (.+)$/gm)));
 	assert.equal(new Set(reported.map((match) => match[2])).size, 7, "all retained profiles are reported without stale-path reuse");
 	assert.equal(reported.filter(([, role]) => role === "worker").length, 3, "managed workers are identified as workers");
 	for (const [, role, path] of reported) {
-		const profile = retained.find((profile) => profile.path === path);
-		assert.ok(profile, `reported ${role} profile exists: ${path}`);
-		assert.equal(profile.hasWorkerFrames, role !== "launcher", `${role} label matches the process actually profiled`);
+		assert.ok(role !== undefined && path !== undefined, "profile line must capture role and path");
+		const entry = retained.find((candidate) => candidate.path === path);
+		assert.ok(entry, `reported ${role} profile exists: ${path}`);
+		assert.equal(entry.hasWorkerFrames, role !== "launcher", `${role} label matches the process actually profiled`);
 	}
 });

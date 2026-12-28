@@ -18,6 +18,10 @@ function createTempDir(prefix: string): string {
 	return dir;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null;
+}
+
 // Source-mode tests use Jiti. Run the bundled SDK under Node to exercise native imports.
 function runBundledSdk(cwd: string, script: string) {
 	const sdkUrl = new URL("../dist/bundle/index.js", import.meta.url).href;
@@ -58,7 +62,9 @@ describe("extension native ESM and CJS host module fallback", () => {
 			`if (!globalThis.ready) throw Error("factory not ready");
 			export default () => {};`,
 		);
-		runBundledSdk(root, `assert.deepEqual((await load("first.cjs", "second.mjs")).errors, []);`);
+		expect(() =>
+			runBundledSdk(root, `assert.deepEqual((await load("first.cjs", "second.mjs")).errors, []);`),
+		).not.toThrow();
 	});
 
 	it.each([
@@ -70,13 +76,15 @@ describe("extension native ESM and CJS host module fallback", () => {
 		const root = createTempDir("pi-ext-syntax-");
 		writeFileSync(join(root, "package.json"), '{"type":"module"}');
 		writeFileSync(join(root, name), `globalThis.runs++; ${code}`);
-		runBundledSdk(
-			root,
-			`globalThis.runs = 0;
+		expect(() =>
+			runBundledSdk(
+				root,
+				`globalThis.runs = 0;
 			const { errors } = await load(${JSON.stringify(name)});
 			assert.match(errors[0].error, /JSON|extension error/);
 			assert.equal(globalThis.runs, 1);`,
-		);
+			),
+		).not.toThrow();
 	});
 
 	it.each([
@@ -86,14 +94,16 @@ describe("extension native ESM and CJS host module fallback", () => {
 		const root = createTempDir("pi-ext-parse-");
 		writeFileSync(join(root, "package.json"), '{"type":"module"}');
 		writeFileSync(join(root, name), code);
-		runBundledSdk(root, `assert.deepEqual((await load(${JSON.stringify(name)})).errors, []);`);
+		expect(() =>
+			runBundledSdk(root, `assert.deepEqual((await load(${JSON.stringify(name)})).errors, []);`),
+		).not.toThrow();
 	});
 
 	it("still loads a named CommonJS export that Node cannot link statically", () => {
 		const root = createTempDir("pi-ext-link-");
 		writeFileSync(join(root, "dep.cjs"), 'module.exports = Object.fromEntries([["factory", () => {}]]);');
 		writeFileSync(join(root, "extension.ts"), 'import { factory } from "./dep.cjs"; export default factory;');
-		runBundledSdk(root, `assert.deepEqual((await load("extension.ts")).errors, []);`);
+		expect(() => runBundledSdk(root, `assert.deepEqual((await load("extension.ts")).errors, []);`)).not.toThrow();
 	});
 
 	it("falls back when require links an ES module to a computed CommonJS export", () => {
@@ -106,23 +116,27 @@ describe("extension native ESM and CJS host module fallback", () => {
 			join(root, "extension.cjs"),
 			'const {text} = require("./helper.mjs"); module.exports = () => { globalThis.text = text; };',
 		);
-		runBundledSdk(
-			root,
-			`assert.deepEqual((await load("extension.cjs")).errors, []); assert.ok(globalThis.text.includes("ok"));`,
-		);
+		expect(() =>
+			runBundledSdk(
+				root,
+				`assert.deepEqual((await load("extension.cjs")).errors, []); assert.ok(globalThis.text.includes("ok"));`,
+			),
+		).not.toThrow();
 	});
 
 	it("unwraps a CommonJS default without __esModule, and rejects an ES module exporting a nested default", () => {
 		const root = createTempDir("pi-ext-default-");
 		writeFileSync(join(root, "extension.cjs"), "exports.default = () => { globalThis.ran = true; };");
 		writeFileSync(join(root, "extension.mjs"), "export default { default: () => {} };");
-		runBundledSdk(
-			root,
-			`
+		expect(() =>
+			runBundledSdk(
+				root,
+				`
 			assert.deepEqual((await load("extension.cjs")).errors, []);
 			assert.equal(globalThis.ran, true);
 			assert.match((await load("extension.mjs")).errors[0].error, /valid factory/);`,
-		);
+			),
+		).not.toThrow();
 	});
 
 	it("resolves symlinked .js-to-.ts imports to the same module", () => {
@@ -135,19 +149,22 @@ describe("extension native ESM and CJS host module fallback", () => {
 			import { singleton as alias } from "./alias.js";
 			export default () => { globalThis.same = singleton === alias; };`,
 		);
-		runBundledSdk(
-			root,
-			`assert.deepEqual((await load("extension.ts")).errors, []);
+		expect(() =>
+			runBundledSdk(
+				root,
+				`assert.deepEqual((await load("extension.ts")).errors, []);
 			assert.equal(globalThis.same, true);`,
-		);
+			),
+		).not.toThrow();
 	});
 
 	it("loads edited entrypoints, relative imports and file URL imports on repeated SDK discovery", () => {
 		const root = createTempDir("pi-ext-discover-");
 		writeFileSync(join(root, "package.json"), '{"type":"module","imports":{"#helper":"./static.ts"}}');
-		runBundledSdk(
-			root,
-			`for (const revision of [1, 2, 3]) {
+		expect(() =>
+			runBundledSdk(
+				root,
+				`for (const revision of [1, 2, 3]) {
 			writeFileSync("static.ts", "export default " + revision);
 			writeFileSync("dynamic.ts", "export default " + revision);
 			writeFileSync("extension.ts", \`import value from "./static.ts";
@@ -157,7 +174,8 @@ describe("extension native ESM and CJS host module fallback", () => {
 			assert.deepEqual((await load("extension.ts")).errors, []);
 			assert.deepEqual(globalThis.versions, [revision, revision, revision, 1]);
 		}`,
-		);
+			),
+		).not.toThrow();
 	});
 
 	it("shares local helper state between sibling extensions in each discovery", () => {
@@ -170,12 +188,14 @@ describe("extension native ESM and CJS host module fallback", () => {
 				export default () => globalThis.counts.push(++state.count);`,
 			);
 		}
-		runBundledSdk(
-			root,
-			`globalThis.counts = [];
+		expect(() =>
+			runBundledSdk(
+				root,
+				`globalThis.counts = [];
 			for (let i = 0; i < 2; ++i) assert.deepEqual((await load("first.mjs", "second.mjs")).errors, []);
 			assert.deepEqual(globalThis.counts, [1, 2, 1, 2]);`,
-		);
+			),
+		).not.toThrow();
 	});
 
 	it("reloads edited CommonJS factories and transitive local require dependencies", () => {
@@ -193,9 +213,10 @@ describe("extension native ESM and CJS host module fallback", () => {
 			join(root, "sibling.mjs"),
 			'import middle from "./middle.cjs"; export default () => { globalThis.sibling = middle; };',
 		);
-		runBundledSdk(
-			root,
-			`writeFileSync("first.mjs", "export default () => {};");
+		expect(() =>
+			runBundledSdk(
+				root,
+				`writeFileSync("first.mjs", "export default () => {};");
 			assert.deepEqual((await load("first.mjs")).errors, []);
 			for (const revision of [1, 2, 3]) {
 			writeFileSync("helper.cjs", "module.exports = " + revision);
@@ -207,7 +228,8 @@ describe("extension native ESM and CJS host module fallback", () => {
 			globalThis.instance ??= new globalThis.middle.Workspace();
 			assert.ok(globalThis.instance instanceof globalThis.middle.Workspace);
 		}`,
-		);
+			),
+		).not.toThrow();
 	});
 
 	it("preserves instanceof for bare imports from a symlinked workspace package across discovery", () => {
@@ -223,13 +245,15 @@ describe("extension native ESM and CJS host module fallback", () => {
 				globalThis.same = globalThis.error instanceof McpError && globalThis.error instanceof direct.McpError;
 			};`,
 		);
-		runBundledSdk(
-			root,
-			`for (let i = 0; i < 2; ++i) {
+		expect(() =>
+			runBundledSdk(
+				root,
+				`for (let i = 0; i < 2; ++i) {
 			assert.deepEqual((await load("entry.mjs")).errors, []);
 			assert.equal(globalThis.same, true);
 		}`,
-		);
+			),
+		).not.toThrow();
 	});
 
 	it("resolves host packages in compiled type=module .js, dynamic .mjs imports, and .cjs helpers without node_modules", async () => {
@@ -270,17 +294,15 @@ describe("extension native ESM and CJS host module fallback", () => {
 			].join("\n"),
 		);
 
-		delete (globalThis as Record<string, unknown>).__piNativeEsmProbe;
+		Reflect.deleteProperty(globalThis, "__piNativeEsmProbe");
 		const result = await loadExtensions([extensionPath], root);
 		expect(result.errors).toEqual([]);
 		expect(result.extensions).toHaveLength(1);
 
-		const probe = (globalThis as Record<string, unknown>).__piNativeEsmProbe as {
-			truncateToWidth: unknown;
-			registerFauxProvider: unknown;
-			mjsRefs: { formatDimensionNote: unknown; resizeImage: unknown; Type: unknown };
-			cjsRefs: { formatDimensionNote: unknown };
-		};
+		const probe: unknown = Reflect.get(globalThis, "__piNativeEsmProbe");
+		if (!isRecord(probe) || !isRecord(probe.mjsRefs) || !isRecord(probe.cjsRefs)) {
+			throw new Error("Expected native ESM probe object");
+		}
 		expect(probe.truncateToWidth).toBe(hostPiTui.truncateToWidth);
 		expect(probe.registerFauxProvider).toBe(hostPiAi.registerFauxProvider);
 		expect(probe.mjsRefs.formatDimensionNote).toBe(hostPiCodingAgent.formatDimensionNote);

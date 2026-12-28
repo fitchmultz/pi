@@ -13,6 +13,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { satisfies } from "semver";
 import { getForkRelease, getPackageDir, isBunRuntime, PACKAGE_NAME } from "../config.ts";
+import { fileErrorCode } from "./atomic-file.ts";
 import { spawnProcess, spawnProcessSync, waitForChildProcess } from "./child-process.ts";
 import { forkNpmEnvironment, removeForkNpmLogs } from "./fork-npm-cache.ts";
 import { claimForkReleaseStore, lockForkSelector } from "./fork-release-store.ts";
@@ -28,15 +29,22 @@ export interface ForkUpdateOptions {
 function parseLsRemoteCommit(output: string, ref: string): string {
 	for (const line of output.split(/\r?\n/)) {
 		const [commit, remoteRef] = line.split("\t");
-		if (remoteRef === ref && commit && /^[0-9a-f]{40}$/.test(commit)) {
+		if (remoteRef === ref && /^[0-9a-f]{40}$/.test(commit)) {
 			return commit;
 		}
 	}
 	throw new Error(`Could not resolve ${ref} commit from ${FORK_REMOTE_URL}`);
 }
 
-/** Bootstrap a pinned fork checkout; the fork installer owns validation and atomic selection. */
-export async function runForkUpdate(options: ForkUpdateOptions = {}): Promise<void> {
+const capture = (command: string, args: string[], cwd?: string, env = process.env): string => {
+	const result = spawnProcessSync(command, args, { cwd, env, encoding: "utf8", timeout: 30_000 });
+	if (result.error || result.status !== 0) {
+		throw new Error(`${command} ${args.join(" ")} failed: ${result.error?.message ?? result.stderr}`);
+	}
+	return result.stdout.trim();
+};
+
+function checkRuntime(): boolean {
 	const { platform, arch } = process;
 	const termux = platform === "android";
 	const supported =
@@ -51,6 +59,10 @@ export async function runForkUpdate(options: ForkUpdateOptions = {}): Promise<vo
 			"pi update --fork requires patched Node.js 22.23.5+ (22.x), 24.22.3+ (24.x), or >=26.13.1 with npm installed alongside Node (not Bun). Update Node.js first, then retry.",
 		);
 	}
+	return termux;
+}
+
+function updatePaths(termux: boolean) {
 	const bash = termux ? getTermuxBash() : "bash";
 	const node = realpathSync(process.execPath);
 	const npm = join(dirname(node), "../lib/node_modules/npm/bin/npm-cli.js");
@@ -59,13 +71,6 @@ export async function runForkUpdate(options: ForkUpdateOptions = {}): Promise<vo
 	} catch {
 		throw new Error(`pi update --fork requires npm installed alongside Node: ${npm}`);
 	}
-	const capture = (command: string, args: string[], cwd?: string, env = process.env): string => {
-		const result = spawnProcessSync(command, args, { cwd, env, encoding: "utf8", timeout: 30_000 });
-		if (result.error || result.status !== 0) {
-			throw new Error(`${command} ${args.join(" ")} failed: ${result.error?.message ?? result.stderr}`);
-		}
-		return result.stdout.trim();
-	};
 	const globalRoot = termux
 		? join(homedir(), ".local/share/npm-global/lib/node_modules")
 		: capture(node, [npm, "root", "-g"]);
@@ -91,17 +96,100 @@ export async function runForkUpdate(options: ForkUpdateOptions = {}): Promise<vo
 			}
 			accessSync(dirname(selector), constants.W_OK);
 			try {
-				if (!lstatSync(`${selector}.previous`).isSymbolicLink())
+				if (!lstatSync(`${selector}.previous`).isSymbolicLink()) {
 					throw new Error("the .previous backup is not a symlink");
+				}
 			} catch (error) {
-				if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+				if (fileErrorCode(error) !== "ENOENT") {
+					throw error;
+				}
 			}
 		} catch (error) {
 			throw new Error(
 				`Cannot safely update ${selector}: ${error instanceof Error ? error.message : String(error)}. Initial setup: https://github.com/fitchmultz/pi/blob/main/packages/coding-agent/docs/quickstart.md#fork-installation (the installation was not changed).`,
+				{ cause: error },
 			);
 		}
 	};
+	return { bash, node, npm, selector, releases, cacheDir, validateSelector };
+}
+
+function createBuildDirectory(temporary: string, node: string, termux: boolean) {
+	const home = join(temporary, "home");
+	const source = join(temporary, "source");
+	mkdirSync(join(home, "tmp"), { recursive: true });
+	mkdirSync(source);
+	// Do not expose real settings, credentials, Git hooks/config, or npm lifecycle hooks to the build.
+	const gitEnv: NodeJS.ProcessEnv = {
+		PATH: `${dirname(node)}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+		HOME: home,
+		USERPROFILE: home,
+		TMPDIR: join(home, "tmp"),
+		GIT_CONFIG_NOSYSTEM: "1",
+		GIT_CONFIG_GLOBAL: "/dev/null",
+		GIT_TERMINAL_PROMPT: "0",
+		GIT_CEILING_DIRECTORIES: temporary,
+		...(termux ? { PREFIX: process.env.PREFIX, LD_PRELOAD: process.env.LD_PRELOAD } : {}),
+	};
+	return { home, source, gitEnv };
+}
+
+function currentRelease(source: string, gitEnv: NodeJS.ProcessEnv, force: boolean | undefined): boolean {
+	const installed = getForkRelease();
+	if (force === true) {
+		return false;
+	}
+	const runtimeMatches =
+		installed !== undefined &&
+		installed.node === process.versions.node &&
+		installed.platform === process.platform &&
+		installed.arch === process.arch;
+	if (runtimeMatches) {
+		const remoteCommit = parseLsRemoteCommit(
+			capture("git", ["ls-remote", FORK_REMOTE_URL, FORK_MAIN_REF], source, gitEnv),
+			FORK_MAIN_REF,
+		);
+		if (remoteCommit === installed.commit) {
+			console.log(
+				`fitchmultz/pi main is already up to date (${installed.commit}, Node ${installed.node} ${installed.platform}/${installed.arch}). Pass --force to rebuild.`,
+			);
+			return true;
+		}
+	}
+	return false;
+}
+
+async function fetchCommit(
+	gitCache: string,
+	env: NodeJS.ProcessEnv,
+	run: (command: string, args: string[], cwd?: string) => Promise<void>,
+) {
+	// Git reuses local configuration and hooks when reinitializing an existing repository.
+	const existing = lstatSync(gitCache, { throwIfNoEntry: false });
+	if (!existing) {
+		mkdirSync(gitCache, { mode: 0o700 });
+	} else if (!existing.isDirectory() || existing.uid !== process.getuid?.() || (existing.mode & 0o077) !== 0) {
+		throw new Error(
+			`The Git cache must be a private directory you own, not a symlink. Remove only ${gitCache} and retry.`,
+		);
+	}
+	await run("git", ["init", "--bare", "--quiet"], gitCache);
+	await run(
+		"git",
+		["fetch", "--no-tags", "--depth=1", FORK_REMOTE_URL, `+${FORK_MAIN_REF}:${FORK_MAIN_REF}`],
+		gitCache,
+	);
+	const commit = capture("git", ["rev-parse", "--verify", "FETCH_HEAD^{commit}"], gitCache, env);
+	if (!/^[0-9a-f]{40}$/.test(commit)) {
+		throw new Error(`Invalid fork main commit: ${commit}`);
+	}
+	return commit;
+}
+
+/** Bootstrap a pinned fork checkout; the fork installer owns validation and atomic selection. */
+export async function runForkUpdate(options: ForkUpdateOptions = {}): Promise<void> {
+	const termux = checkRuntime();
+	const { bash, node, npm, selector, releases, cacheDir, validateSelector } = updatePaths(termux);
 	validateSelector();
 	for (const [command, args] of [
 		["git", ["--version"]],
@@ -120,39 +208,9 @@ export async function runForkUpdate(options: ForkUpdateOptions = {}): Promise<vo
 		validateSelector();
 		claimForkReleaseStore(releases, selector);
 		temporary = mkdtempSync(join(tmpdir(), "pi-fork-update-"));
-		const home = join(temporary, "home");
-		const source = join(temporary, "source");
-		mkdirSync(join(home, "tmp"), { recursive: true });
-		mkdirSync(source);
-		// Do not expose real settings, credentials, Git hooks/config, or npm lifecycle hooks to the build.
-		const gitEnv: NodeJS.ProcessEnv = {
-			PATH: `${dirname(node)}:${process.env.PATH ?? "/usr/bin:/bin"}`,
-			HOME: home,
-			USERPROFILE: home,
-			TMPDIR: join(home, "tmp"),
-			GIT_CONFIG_NOSYSTEM: "1",
-			GIT_CONFIG_GLOBAL: "/dev/null",
-			GIT_TERMINAL_PROMPT: "0",
-			GIT_CEILING_DIRECTORIES: temporary,
-			...(termux ? { PREFIX: process.env.PREFIX, LD_PRELOAD: process.env.LD_PRELOAD } : {}),
-		};
-		const installed = getForkRelease();
-		const runtimeMatches =
-			installed !== undefined &&
-			installed.node === process.versions.node &&
-			installed.platform === process.platform &&
-			installed.arch === process.arch;
-		if (!options.force && runtimeMatches) {
-			const remoteCommit = parseLsRemoteCommit(
-				capture("git", ["ls-remote", FORK_REMOTE_URL, FORK_MAIN_REF], source, gitEnv),
-				FORK_MAIN_REF,
-			);
-			if (remoteCommit === installed.commit) {
-				console.log(
-					`fitchmultz/pi main is already up to date (${installed.commit}, Node ${installed.node} ${installed.platform}/${installed.arch}). Pass --force to rebuild.`,
-				);
-				return;
-			}
+		const { home, source, gitEnv } = createBuildDirectory(temporary, node, termux);
+		if (currentRelease(source, gitEnv, options.force)) {
+			return;
 		}
 		const npmEnvironment = forkNpmEnvironment(cacheDir);
 		const npmGlobalConfig = join(home, "npm-globalconfig");
@@ -172,27 +230,13 @@ export async function runForkUpdate(options: ForkUpdateOptions = {}): Promise<vo
 		const run = async (command: string, args: string[], cwd = source): Promise<void> => {
 			console.log(`$ ${[command, ...args].join(" ")}`);
 			const code = await waitForChildProcess(spawnProcess(command, args, { cwd, env, stdio: "inherit" }));
-			if (code !== 0) throw new Error(`${command} ${args.join(" ")} exited with code ${code ?? "unknown"}`);
+			if (code !== 0) {
+				throw new Error(`${command} ${args.join(" ")} exited with code ${code ?? "unknown"}`);
+			}
 		};
 		// Keep a ref for Git to negotiate the next fetch, but never reuse a build directory.
 		const gitCache = join(cacheDir, "source.git");
-		// Git reuses local configuration and hooks when reinitializing an existing repository.
-		const existing = lstatSync(gitCache, { throwIfNoEntry: false });
-		if (!existing) {
-			mkdirSync(gitCache, { mode: 0o700 });
-		} else if (!existing.isDirectory() || existing.uid !== process.getuid?.() || (existing.mode & 0o077) !== 0) {
-			throw new Error(
-				`The Git cache must be a private directory you own, not a symlink. Remove only ${gitCache} and retry.`,
-			);
-		}
-		await run("git", ["init", "--bare", "--quiet"], gitCache);
-		await run(
-			"git",
-			["fetch", "--no-tags", "--depth=1", FORK_REMOTE_URL, `+${FORK_MAIN_REF}:${FORK_MAIN_REF}`],
-			gitCache,
-		);
-		const commit = capture("git", ["rev-parse", "--verify", "FETCH_HEAD^{commit}"], gitCache, env);
-		if (!/^[0-9a-f]{40}$/.test(commit)) throw new Error(`Invalid fork main commit: ${commit}`);
+		const commit = await fetchCommit(gitCache, env, run);
 		console.log(`Installing fitchmultz/pi main at ${commit}`);
 		pruneWorktrees = () => {
 			try {
@@ -238,7 +282,9 @@ export async function runForkUpdate(options: ForkUpdateOptions = {}): Promise<vo
 		);
 	} finally {
 		try {
-			if (temporary) rmSync(temporary, { recursive: true, force: true });
+			if (temporary !== undefined) {
+				rmSync(temporary, { recursive: true, force: true });
+			}
 			pruneWorktrees?.();
 		} finally {
 			await releaseLock?.();

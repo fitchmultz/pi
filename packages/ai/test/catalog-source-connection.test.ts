@@ -10,7 +10,9 @@ const packageRoot = fileURLToPath(new URL("..", import.meta.url));
 const temporaryRoots: string[] = [];
 
 afterEach(() => {
-	for (const root of temporaryRoots.splice(0)) rmSync(root, { force: true, recursive: true });
+	for (const root of temporaryRoots.splice(0)) {
+		rmSync(root, { force: true, recursive: true });
+	}
 });
 
 /**
@@ -71,8 +73,13 @@ function generateWithDroppedConnections(drops: number, mode: "strict" | "lenient
 	);
 	return {
 		result,
-		opencodeModelIds: () =>
-			Object.keys(JSON.parse(readFileSync(join(outputPath, "providers/opencode.json"), "utf8")) as object),
+		opencodeModelIds: () => {
+			const parsed: unknown = JSON.parse(readFileSync(join(outputPath, "providers/opencode.json"), "utf8"));
+			if (typeof parsed !== "object" || parsed === null) {
+				throw new Error("Expected JSON object in providers/opencode.json");
+			}
+			return Object.keys(parsed);
+		},
 	};
 }
 

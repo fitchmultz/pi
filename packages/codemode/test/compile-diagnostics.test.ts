@@ -8,14 +8,18 @@ describe("runtime diagnostics", () => {
 			const code = '"é😀"; const t=[]; text(t[0].x)';
 			const column = new TextEncoder().encode(code.slice(0, code.indexOf("t[0]"))).length + 1;
 			for (const [index, source] of [code, `\n${code}`].entries()) {
-				expect(await sandbox.execute(source)).toMatchObject({
+				const result = await sandbox.execute(source);
+				expect(result).toMatchObject({
 					ok: false,
 					error: {
 						kind: "script",
 						name: "TypeError",
-						stack: expect.stringContaining(`(codemode.js:${index + 1}:${column})`),
 					},
 				});
+				if (result.ok) {
+					throw new Error("Expected a runtime error");
+				}
+				expect(result.error.stack).toContain(`(codemode.js:${index + 1}:${column})`);
 			}
 		} finally {
 			await sandbox.close();
@@ -32,7 +36,7 @@ describe("runtime diagnostics", () => {
 				ok: false,
 				error: { message, stack: `${stack}${code.lastIndexOf("msg") + 1})` },
 			});
-			const run = sandbox.start(code, { startedAt: 0, seed: 1, onCall: () => {} });
+			const run = sandbox.start(code, { startedAt: 0, seed: 1, onCall: () => undefined });
 			expect(await run.result).toMatchObject({ ok: false, error: { message, stack: `${stack}97)` } });
 		} finally {
 			await sandbox.close();
@@ -44,7 +48,9 @@ async function syntaxError(code: string): Promise<string> {
 	const sandbox = new CodemodeSandbox();
 	try {
 		const result = await sandbox.execute(code);
-		if (result.ok) throw new Error("Expected a syntax error");
+		if (result.ok) {
+			throw new Error("Expected a syntax error");
+		}
 		expect(result.error).toMatchObject({
 			kind: "script",
 			phase: "parse",
@@ -68,7 +74,9 @@ describe("compile diagnostics", () => {
 				{ code: `}); text("once"); ${fail}; (() => {`, output: [{ type: "text", text: "once" }] },
 			]) {
 				const result = await sandbox.execute(code);
-				if (result.ok) throw new Error("Expected a runtime error");
+				if (result.ok) {
+					throw new Error("Expected a runtime error");
+				}
 				expect(result.error).toMatchObject({ kind: "script", name: "SyntaxError" });
 				expect(result.error).not.toHaveProperty("phase");
 				expect(result.calls).toEqual([]);
@@ -82,8 +90,10 @@ describe("compile diagnostics", () => {
 	it("keeps deterministic parse errors unchanged", async () => {
 		const sandbox = new CodemodeSandbox();
 		try {
-			const result = await sandbox.start("const b = ;", { startedAt: 0, seed: 1, onCall: () => {} }).result;
-			if (result.ok) throw new Error("Expected a syntax error");
+			const result = await sandbox.start("const b = ;", { startedAt: 0, seed: 1, onCall: () => undefined }).result;
+			if (result.ok) {
+				throw new Error("Expected a syntax error");
+			}
 			expect(result.error).not.toHaveProperty("phase");
 			expect(result.error.stack).toBe("SyntaxError: unexpected token in expression: ';'\n    at codemode.js:1:25");
 		} finally {
@@ -121,7 +131,7 @@ describe("compile diagnostics", () => {
 		const [excerpt, caret] = stack.split("\n").slice(-2);
 		expect(excerpt.length).toBeLessThanOrEqual(120);
 		expect(excerpt).toContain("const b = ;");
-		expect(caret).toBe(`${" ".repeat([...excerpt].indexOf(";"))}^`);
+		expect(caret).toBe(`${" ".repeat(Array.from(excerpt).indexOf(";"))}^`);
 	});
 
 	it("preserves the blank line left by the options directive", async () => {
@@ -138,7 +148,9 @@ describe("compile diagnostics", () => {
 		try {
 			const runSyntaxError = async (code: string) => {
 				const result = await sandbox.execute(code);
-				if (result.ok) throw new Error("Expected a syntax error");
+				if (result.ok) {
+					throw new Error("Expected a syntax error");
+				}
 				expect(result.error).toMatchObject({ kind: "script", phase: "parse", name: "SyntaxError" });
 				return result.error.stack ?? "";
 			};

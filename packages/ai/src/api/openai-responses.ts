@@ -289,7 +289,15 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 					},
 				);
 				stream.recordResponse();
-				await options?.onResponse?.({ status: response.status, headers: headersToRecord(response.headers) }, model);
+				try {
+					await options?.onResponse?.(
+						{ status: response.status, headers: headersToRecord(response.headers) },
+						model,
+					);
+				} catch (error) {
+					void response.body?.cancel().catch(() => {});
+					throw error;
+				}
 				stream.push({ type: "start", partial: output });
 
 				await processResponsesStream(openaiStream, output, stream, model, streamOptions);

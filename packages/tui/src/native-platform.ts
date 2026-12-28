@@ -24,15 +24,35 @@ type NativePlatformHelper = NativeClipboard & {
 
 // Cache module loading, not display availability: a disconnected display can recover.
 const helpers = new Map<string, NativePlatformHelper | undefined>();
+let linuxLibc: "gnu" | "musl" | undefined;
+
+export function getLinuxLibc(): "gnu" | "musl" {
+	const report: unknown = process.report?.getReport();
+	if (typeof report !== "object" || report === null || !("header" in report)) {
+		return "musl";
+	}
+	const { header } = report;
+	if (typeof header !== "object" || header === null || !("glibcVersionRuntime" in header)) {
+		return "musl";
+	}
+	const { glibcVersionRuntime } = header;
+	return typeof glibcVersionRuntime === "string" && glibcVersionRuntime !== "" ? "gnu" : "musl";
+}
 
 function loadNativePlatformHelper(platform: string, suffix = ""): NativePlatformHelper | undefined {
 	const arch = process.arch;
 	if (arch !== "x64" && arch !== "arm64") return undefined;
+	// Producing a process report is expensive. Only do it on the first X11 lookup.
+	let abi = "";
+	if (platform === "linux") {
+		linuxLibc ??= getLinuxLibc();
+		abi = `-${linuxLibc}`;
+	}
 	const nativePath = path.join(
 		"native",
 		platform,
 		"prebuilds",
-		`${platform}-${arch}`,
+		`${platform}-${arch}${abi}`,
 		`${platform}-platform${suffix}.node`,
 	);
 	if (helpers.has(nativePath)) return helpers.get(nativePath);
@@ -60,6 +80,6 @@ export function getNativePlatformHelper(): NativePlatformHelper | undefined {
 /** Load a clipboard helper without opening the display until a read is requested. */
 export function getNativeClipboard(): NativeClipboard | undefined {
 	if (process.platform !== "linux") return getNativePlatformHelper();
-	if (!process.env.DISPLAY) return undefined;
+	if (!process.env.DISPLAY || process.env.TERMUX_VERSION) return undefined;
 	return loadNativePlatformHelper("linux", "-x11");
 }

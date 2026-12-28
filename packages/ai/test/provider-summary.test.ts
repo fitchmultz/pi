@@ -1,7 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { getProviderSummaryScope, resolveProviderSummary, supportsProviderSummary } from "../src/provider-summary.ts";
 import type { AssistantMessage, JsonObject, Message, Model, SystemMessage } from "../src/types.ts";
-import { normalizeContext } from "../src/utils/transcript.ts";
+import { getInitialSystemMessage, normalizeContext } from "../src/utils/transcript.ts";
+
+function requireInitialSystemMessage(messages: readonly Message[]): SystemMessage {
+	const lead = getInitialSystemMessage(messages);
+	if (!lead) {
+		throw new Error("Expected leading system message");
+	}
+	return lead;
+}
 
 const writer: Model<"anthropic-messages"> = {
 	id: "claude-test",
@@ -38,7 +46,7 @@ const keptReply: AssistantMessage = {
 function contextWith(block: JsonObject) {
 	const base = normalizeContext({ systemPrompt: "You are a test assistant.", messages: [] });
 	const lead: SystemMessage = {
-		...(base.messages[0] as SystemMessage),
+		...requireInitialSystemMessage(base.messages),
 		providerSummary: { provider: writer.provider, api: writer.api, model: writer.id, block, timestamp: 7 },
 	};
 	const restated: Message = {
@@ -119,14 +127,14 @@ describe("provider summary", () => {
 	it.each([
 		["another model", { ...writer, id: "claude-other" }],
 		["another provider", { ...writer, provider: "cloudflare-ai-gateway" }],
-		["another API", { ...writer, api: "openai-completions", compat: {} } as Model<"openai-completions">],
+		["another API", { ...writer, api: "openai-completions", compat: {} }],
 	])("gives %s the summary text as a user message before the first kept message", (_name, reader) => {
 		const context = contextWith({ type: "compaction", content: "the summary", signature: "sig" });
-		const [lead, restated, kept, record] = context.messages;
+		const [, restated, kept, record] = context.messages;
 
 		const resolved = resolveProviderSummary(reader, context);
 
-		const { providerSummary: _block, ...plainLead } = lead as SystemMessage;
+		const { providerSummary: _block, ...plainLead } = requireInitialSystemMessage(context.messages);
 		// The stand-in carries the time of the block, so the usage of the kept reply is not read as
 		// the size of this transcript.
 		expect(resolved.messages).toEqual([

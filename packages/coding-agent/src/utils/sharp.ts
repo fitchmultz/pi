@@ -5,6 +5,17 @@ export type SharpModule = typeof sharp;
 
 const require = createRequire(import.meta.url);
 
+function isSharp(value: unknown): value is SharpModule {
+	return (
+		typeof value === "function" &&
+		"versions" in value &&
+		typeof value.versions === "object" &&
+		value.versions !== null &&
+		"sharp" in value.versions &&
+		typeof value.versions.sharp === "string"
+	);
+}
+
 let cachedSharp: SharpModule | null | undefined;
 
 /**
@@ -18,15 +29,10 @@ export function loadSharp(): SharpModule | null {
 	}
 	try {
 		const loaded: unknown = require("sharp");
-		if (typeof loaded === "function") {
-			cachedSharp = loaded as SharpModule;
-		} else if (
-			loaded !== null &&
-			typeof loaded === "object" &&
-			"default" in loaded &&
-			typeof loaded.default === "function"
-		) {
-			cachedSharp = loaded.default as SharpModule;
+		if (isSharp(loaded)) {
+			cachedSharp = loaded;
+		} else if (loaded !== null && typeof loaded === "object" && "default" in loaded && isSharp(loaded.default)) {
+			cachedSharp = loaded.default;
 		} else {
 			cachedSharp = null;
 		}

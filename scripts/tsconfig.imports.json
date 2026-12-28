@@ -1,0 +1,29 @@
+{
+	"extends": "../tsconfig.json",
+	"compilerOptions": {
+		"composite": true,
+		"allowJs": true,
+		"noEmit": false,
+		"emitDeclarationOnly": true,
+		"declarationMap": false,
+		"sourceMap": false,
+		"inlineSources": false,
+		"rootDir": "..",
+		"outDir": "../node_modules/.cache/check/fork-imports"
+	},
+	"include": [
+		"../packages/*/src/**/*",
+		"../packages/ai/src/providers/data/*.json",
+		"../packages/ai/src/providers/data/.manifest.json",
+		"../packages/ai/scripts/model-data.ts",
+		"../packages/coding-agent/test/suite/harness.ts",
+		"../packages/coding-agent/test/model-runtime-test-utils.ts",
+		"../packages/coding-agent/test/utilities.ts",
+		"../packages/tui/test/virtual-terminal.ts",
+		"coding-agent-smoke.mjs",
+		"local-package-install.mjs",
+		"npm-command.mjs",
+		"package-artifacts.mjs",
+		"release-packages.mjs"
+	]
+}

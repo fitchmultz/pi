@@ -4,8 +4,32 @@ import { applyOpenAiFamilyRules } from "../catalog/families/openai.ts";
 import openai from "../catalog/providers/openai.ts";
 import { buildOpenRouterCatalog, type OpenRouterModelListItem } from "../catalog/sources/openrouter.ts";
 import { readCatalogSourcesSnapshot } from "../catalog/sources/snapshot.ts";
-import { getModel, streamSimple } from "../src/compat.ts";
+import { streamSimple } from "../src/compat.ts";
+import { getBuiltinModel } from "../src/providers/all.ts";
 import type { Api, Context, Model, SimpleStreamOptions } from "../src/types.ts";
+
+function asRecord(value: unknown, label = "object"): Record<string, unknown> {
+	if (typeof value !== "object" || value === null || Array.isArray(value)) {
+		throw new Error(`Expected ${label}`);
+	}
+	return Object.fromEntries(Object.entries(value));
+}
+
+function getOptionalRecord(obj: Record<string, unknown>, key: string): Record<string, unknown> | undefined {
+	const value = obj[key];
+	if (typeof value !== "object" || value === null || Array.isArray(value)) {
+		return undefined;
+	}
+	return Object.fromEntries(Object.entries(value));
+}
+
+function getRecord(obj: Record<string, unknown>, key: string): Record<string, unknown> {
+	const record = getOptionalRecord(obj, key);
+	if (!record) {
+		throw new Error(`Expected object property ${key}`);
+	}
+	return record;
+}
 
 class PayloadCaptured extends Error {
 	constructor() {
@@ -35,7 +59,7 @@ async function capturePayload<TApi extends Api>(
 		...options,
 		apiKey: options?.apiKey ?? "fake-key",
 		onPayload: (payload) => {
-			capturedPayload = payload as Record<string, unknown>;
+			capturedPayload = asRecord(payload, "payload");
 			throw new PayloadCaptured();
 		},
 	});
@@ -66,7 +90,7 @@ function makeOpenRouterItem(
 
 describe("Temperature compatibility across APIs", () => {
 	it("sends temperature for OpenAI GPT-6 on native openai-responses only with reasoning effort none", async () => {
-		const model = getModel("openai", "gpt-6-luna");
+		const model = getBuiltinModel("openai", "gpt-6-luna");
 		expect(model.compat?.supportsTemperature).toBe("effort-none");
 
 		const offPayload = await capturePayload(model, { temperature: 0.5 });
@@ -78,7 +102,7 @@ describe("Temperature compatibility across APIs", () => {
 	});
 
 	it("omits temperature for OpenAI models without a none reasoning effort", async () => {
-		const model = getModel("openai", "gpt-6.2-sol");
+		const model = getBuiltinModel("openai", "gpt-6.2-sol");
 		expect(model.compat?.supportsTemperature).toBe("effort-none");
 
 		const payload = await capturePayload(model, { temperature: 0.5 });
@@ -98,7 +122,7 @@ describe("Temperature compatibility across APIs", () => {
 				compat: { supportsTemperature: false },
 			});
 		}
-		expect(getModel("openai", "gpt-5.2").compat?.supportsTemperature).toBe("effort-none");
+		expect(getBuiltinModel("openai", "gpt-5.2").compat?.supportsTemperature).toBe("effort-none");
 	});
 
 	it("sends temperature for OpenAI GPT-6 on OpenRouter openai-completions only with reasoning effort none", async () => {
@@ -125,7 +149,7 @@ describe("Temperature compatibility across APIs", () => {
 
 	it("sends temperature for openai-completions models with reasoning_effort none", async () => {
 		const model: Model<"openai-completions"> = {
-			...getModel("openrouter", "openai/gpt-6-luna"),
+			...getBuiltinModel("openrouter", "openai/gpt-6-luna"),
 			baseUrl: "http://127.0.0.1:9/v1",
 			compat: { supportsTemperature: "effort-none", thinkingFormat: "openai", supportsReasoningEffort: true },
 		};
@@ -140,26 +164,28 @@ describe("Temperature compatibility across APIs", () => {
 	});
 
 	it("marks OpenAI GPT-6 on Amazon Bedrock as not supporting temperature", () => {
-		expect(getModel("amazon-bedrock", "openai.gpt-6-luna").compat?.supportsTemperature).toBe(false);
-		expect(getModel("amazon-bedrock", "us.openai.gpt-6-sol").compat?.supportsTemperature).toBe(false);
-		expect(getModel("amazon-bedrock", "global.openai.gpt-5.6-terra").compat?.supportsTemperature).toBe(false);
+		expect(getBuiltinModel("amazon-bedrock", "openai.gpt-6-luna").compat?.supportsTemperature).toBe(false);
+		expect(getBuiltinModel("amazon-bedrock", "us.openai.gpt-6-sol").compat?.supportsTemperature).toBe(false);
+		expect(getBuiltinModel("amazon-bedrock", "global.openai.gpt-5.6-terra").compat?.supportsTemperature).toBe(false);
 	});
 
 	it("omits temperature for Claude Opus 4.8 on bedrock-converse-stream", async () => {
-		const model = getModel("amazon-bedrock", "us.anthropic.claude-opus-4-8");
+		const model = getBuiltinModel("amazon-bedrock", "us.anthropic.claude-opus-4-8");
 		expect(model.compat?.supportsTemperature).toBe(false);
 
 		const payload = await capturePayload(model, { temperature: 0.5 });
-		expect((payload.inferenceConfig as { temperature?: number }).temperature).toBeUndefined();
+		expect(getRecord(payload, "inferenceConfig").temperature).toBeUndefined();
 	});
 
 	it("keeps temperature for Bedrock models without supportsTemperature disabled", async () => {
-		const payload = await capturePayload(getModel("amazon-bedrock", "amazon.nova-2-lite-v1:0"), { temperature: 0.5 });
-		expect((payload.inferenceConfig as { temperature?: number }).temperature).toBe(0.5);
+		const payload = await capturePayload(getBuiltinModel("amazon-bedrock", "amazon.nova-2-lite-v1:0"), {
+			temperature: 0.5,
+		});
+		expect(getRecord(payload, "inferenceConfig").temperature).toBe(0.5);
 	});
 
 	it("sends temperature for OpenAI GPT-6 on azure-openai-responses only with reasoning effort none", async () => {
-		const model = getModel("azure", "gpt-6-luna");
+		const model = getBuiltinModel("azure", "gpt-6-luna");
 		expect(model.compat?.supportsTemperature).toBe("effort-none");
 
 		const offPayload = await capturePayload(model, { temperature: 0.5 });
@@ -170,7 +196,7 @@ describe("Temperature compatibility across APIs", () => {
 	});
 
 	it("sends temperature for OpenAI GPT-5.4 on Azure and Cloudflare AI Gateway with thinking off", async () => {
-		for (const model of [getModel("azure", "gpt-5.4"), getModel("cloudflare-ai-gateway", "gpt-5.4")]) {
+		for (const model of [getBuiltinModel("azure", "gpt-5.4"), getBuiltinModel("cloudflare-ai-gateway", "gpt-5.4")]) {
 			expect(model.compat?.supportsTemperature).toBe("effort-none");
 
 			const offPayload = await capturePayload(model, { temperature: 0.5 });
@@ -184,7 +210,7 @@ describe("Temperature compatibility across APIs", () => {
 
 	// #11063
 	it("never sends temperature on openai-codex-responses, which the ChatGPT Codex backend rejects", async () => {
-		const model = getModel("openai-codex", "gpt-6-luna");
+		const model = getBuiltinModel("openai-codex", "gpt-6-luna");
 		expect(model.compat?.supportsTemperature).toBeUndefined();
 
 		// Codex reads the account ID from the token before building the request.
@@ -193,7 +219,7 @@ describe("Temperature compatibility across APIs", () => {
 		).toString("base64");
 		const apiKey = `aaa.${claims}.bbb`;
 		const offPayload = await capturePayload(model, { temperature: 0.5, apiKey });
-		expect((offPayload.reasoning as { effort?: string }).effort).toBe("none");
+		expect(getRecord(offPayload, "reasoning").effort).toBe("none");
 		expect(offPayload.temperature).toBeUndefined();
 
 		const onPayload = await capturePayload(model, { temperature: 0.5, reasoning: "high", apiKey });
@@ -212,24 +238,26 @@ describe("Temperature compatibility across APIs", () => {
 
 	it("omits temperature for google-vertex models with supportsTemperature disabled", async () => {
 		const model: Model<"google-vertex"> = {
-			...getModel("google-vertex", "gemini-3-flash-preview"),
+			...getBuiltinModel("google-vertex", "gemini-3-flash-preview"),
 			compat: { supportsTemperature: false },
 		};
 
 		const payload = await capturePayload(model, { temperature: 0.2 });
-		expect((payload.config as { temperature?: number } | undefined)?.temperature).toBeUndefined();
+		expect(getOptionalRecord(payload, "config")?.temperature).toBeUndefined();
 	});
 
 	it("marks OpenAI GPT-6 on Vercel AI Gateway as not supporting temperature", () => {
-		expect(getModel("vercel-ai-gateway", "openai/gpt-6-luna").compat?.supportsTemperature).toBe(false);
-		expect(getModel("vercel-ai-gateway", "openai/o3-mini").compat?.supportsTemperature).toBe(false);
+		expect(getBuiltinModel("vercel-ai-gateway", "openai/gpt-6-luna").compat?.supportsTemperature).toBe(false);
+		expect(getBuiltinModel("vercel-ai-gateway", "openai/o3-mini").compat?.supportsTemperature).toBe(false);
 	});
 
 	it("keeps temperature for GPT-4o on both OpenAI and OpenRouter", async () => {
-		const nativePayload = await capturePayload(getModel("openai", "gpt-4o"), { temperature: 0.5 });
+		const nativePayload = await capturePayload(getBuiltinModel("openai", "gpt-4o"), { temperature: 0.5 });
 		expect(nativePayload.temperature).toBe(0.5);
 
-		const openRouterPayload = await capturePayload(getModel("openrouter", "openai/gpt-4o"), { temperature: 0.5 });
+		const openRouterPayload = await capturePayload(getBuiltinModel("openrouter", "openai/gpt-4o"), {
+			temperature: 0.5,
+		});
 		expect(openRouterPayload.temperature).toBe(0.5);
 	});
 
@@ -255,17 +283,17 @@ describe("Temperature compatibility across APIs", () => {
 
 	it("omits temperature for google-generative-ai models with supportsTemperature disabled", async () => {
 		const model: Model<"google-generative-ai"> = {
-			...getModel("google", "gemini-3.8-flash"),
+			...getBuiltinModel("google", "gemini-3.8-flash"),
 			compat: { supportsTemperature: false },
 		};
 
 		const payload = await capturePayload(model, { temperature: 0.2 });
-		expect((payload.config as { temperature?: number } | undefined)?.temperature).toBeUndefined();
+		expect(getOptionalRecord(payload, "config")?.temperature).toBeUndefined();
 	});
 
 	it("omits temperature for mistral-conversations models with supportsTemperature disabled", async () => {
 		const model: Model<"mistral-conversations"> = {
-			...getModel("mistral", "mistral-large-4"),
+			...getBuiltinModel("mistral", "mistral-large-4"),
 			compat: { supportsTemperature: false },
 		};
 
@@ -301,7 +329,9 @@ describe("OpenRouter catalog supported_parameters temperature detection", () => 
 			[],
 			[],
 		);
-		for (const model of catalog.chat) applyOpenAiFamilyRules(model);
+		for (const model of catalog.chat) {
+			applyOpenAiFamilyRules(model);
+		}
 
 		expect(catalog.chat.find((m) => m.id === "openai/gpt-5.2")?.compat?.supportsTemperature).toBe(false);
 		expect(catalog.chat.find((m) => m.id === "openai/gpt-5.4")?.compat?.supportsTemperature).toBe("effort-none");
@@ -318,7 +348,7 @@ describe("OpenRouter catalog supported_parameters temperature detection", () => 
 
 		expect(model.reasoning).toBe(false);
 		expect(model.compat?.supportsTemperature).toBeUndefined();
-		const payload = await capturePayload(model as Model<"openai-completions">, { temperature: 0.5 });
+		const payload = await capturePayload(model, { temperature: 0.5 });
 		expect(payload.temperature).toBe(0.5);
 	});
 

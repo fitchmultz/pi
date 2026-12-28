@@ -53,15 +53,23 @@ export interface SplitErrorToolResult {
  * that need no split (#10794).
  */
 export function splitErrorToolResultImages(msg: ToolResultMessage): SplitErrorToolResult | undefined {
-	if (!msg.isError) return undefined;
+	if (!msg.isError) {
+		return undefined;
+	}
 	const split = splitErrorAttachments(msg, projectTextAndImages(msg.content, msg.role));
-	if (!split) return undefined;
+	if (!split) {
+		return undefined;
+	}
 	return { content: split.content, caption: split.caption, images: split.attachments };
 }
 
 /** Claude requires text-only error results; preserve the order of images and inline documents after them. */
-export function splitErrorToolResultMedia(msg: ToolResultMessage) {
-	if (!msg.isError) return undefined;
+export function splitErrorToolResultMedia(
+	msg: ToolResultMessage,
+): ReturnType<typeof splitErrorAttachments<ImageContent | Extract<DocumentAttachment, { data: string }>>> {
+	if (!msg.isError) {
+		return;
+	}
 	const content = withoutVideo(withoutAudio(msg.content, msg.role), msg.role).map((block) =>
 		block.type === "document" && block.data === undefined
 			? documentOmission(msg.role, "model requires inline document data")
@@ -75,7 +83,9 @@ function splitErrorAttachments<T extends ImageContent | Extract<DocumentAttachme
 	content: (TextContent | T)[],
 ) {
 	const attachments = content.filter((block): block is T => block.type !== "text");
-	if (attachments.length === 0) return undefined;
+	if (attachments.length === 0) {
+		return;
+	}
 	const documents = attachments.some((block) => block.type === "document");
 	return {
 		content: replaceMediaWithPlaceholder(
@@ -93,7 +103,9 @@ function replaceMediaWithPlaceholder<T extends InputContent, K extends T>(
 	keep: (block: T) => block is K,
 	placeholder: string,
 ): (TextContent | K)[] {
-	if (content.every(keep)) return content;
+	if (content.every(keep)) {
+		return content;
+	}
 	const result: (TextContent | K)[] = [];
 	let previousWasPlaceholder = false;
 
@@ -179,7 +191,7 @@ export function getProviderSummaryBoundary(
 	scope: ProviderSummaryScope | undefined,
 ): number {
 	return scope === "window"
-		? messages.findLastIndex((message) => message.role === "system" && message.providerSummaryBoundary)
+		? messages.findLastIndex((message) => message.role === "system" && message.providerSummaryBoundary === true)
 		: -1;
 }
 
@@ -196,18 +208,24 @@ type DocumentMessage = { index: number; message: UserMessage | ToolResultMessage
 function gatewayBlock(block: InputContent): InputContent {
 	switch (block.type) {
 		case "image": {
-			if (block.width === undefined && block.height === undefined && block.resolution === undefined) return block;
+			if (block.width === undefined && block.height === undefined && block.resolution === undefined) {
+				return block;
+			}
 			const { type, mimeType, data } = block;
 			return { type, mimeType, data };
 		}
 		case "audio":
 		case "video": {
-			if (block.durationSec === undefined) return block;
+			if (block.durationSec === undefined) {
+				return block;
+			}
 			const { durationSec: _, ...wire } = block;
 			return wire;
 		}
 		case "document": {
-			if (block.pageCount === undefined && block.resolution === undefined) return block;
+			if (block.pageCount === undefined && block.resolution === undefined) {
+				return block;
+			}
 			const { pageCount: _pages, resolution: _resolution, ...wire } = block;
 			return wire;
 		}
@@ -216,6 +234,115 @@ function gatewayBlock(block: InputContent): InputContent {
 	}
 }
 
+function gatewayMessage(original: Message): Message {
+	let msg = original;
+	// Pi gateways send whole messages rather than projecting provider-native content blocks.
+	if ((msg.role === "assistant" || msg.role === "toolResult") && msg.usage?.inputTokensByModality !== undefined) {
+		const { inputTokensByModality: _, ...usage } = msg.usage;
+		msg = { ...msg, usage };
+	}
+	if (msg.role === "assistant" && msg.streamTiming !== undefined) {
+		const { streamTiming: _, ...message } = msg;
+		return message;
+	}
+	return msg;
+}
+
+function missingContent(content: unknown): boolean {
+	return content === null || content === undefined;
+}
+
+function collectVideoCalls(
+	msg: AssistantMessage,
+	model: Model<Api>,
+	ids: Set<string> | undefined,
+): Set<string> | undefined {
+	let foreignVideoReadCallIds = ids;
+	// Inspect original IDs and signatures before normalization. Inserting a placeholder
+	// between text blocks first would break split video JSON and leak its base64 as text.
+	for (const block of msg.content) {
+		if (block.type !== "toolCall") {
+			continue;
+		}
+		if (block.name === "video_read_call" && !matchesModel(msg, model) && getRecordedVideoCall(block)) {
+			foreignVideoReadCallIds ??= new Set();
+			foreignVideoReadCallIds.add(block.id);
+		} else {
+			foreignVideoReadCallIds?.delete(block.id);
+		}
+	}
+	return foreignVideoReadCallIds;
+}
+
+function scanInput(content: InputContent[], media: "gateway" | "all") {
+	// Discover modalities together so a text-only result needs just one pass and no copies.
+	let audio = false;
+	let video = false;
+	let images = false;
+	let documents = false;
+	let wireContent: InputContent[] | undefined;
+	for (let i = 0; i < content.length; i++) {
+		const block = content[i];
+		if (block.type === "audio") {
+			audio = true;
+		} else if (block.type === "video") {
+			video = true;
+		} else if (block.type === "image") {
+			images = true;
+		} else if (block.type === "document") {
+			documents = true;
+		}
+		if (media === "gateway" && block.type !== "text") {
+			const wire = gatewayBlock(block);
+			if (wire !== block) {
+				wireContent ??= content.slice();
+				wireContent[i] = wire;
+			}
+		}
+	}
+	return { audio, video, images, documents, wireContent };
+}
+
+function projectDocuments(
+	content: InputContent[],
+	role: "user" | "toolResult",
+	project: ReturnType<typeof documentProjector>,
+): InputContent[] | undefined {
+	let updated: InputContent[] | undefined;
+	for (let i = content.length - 1; i >= 0; i--) {
+		const block = content[i];
+		if (block.type !== "document") {
+			continue;
+		}
+		const projected = project(block, role);
+		if (projected === block) {
+			continue;
+		}
+		updated ??= content.slice();
+		updated[i] = projected;
+	}
+	return updated;
+}
+
+function projectVideos(
+	content: InputContent[],
+	role: "user" | "toolResult",
+	omit: boolean,
+	gateway: boolean,
+): InputContent[] {
+	if (omit) {
+		return withoutVideo(content, role);
+	}
+	if (!gateway) {
+		return content;
+	}
+	return replaceMediaWithPlaceholder(
+		content,
+		(block): block is Exclude<InputContent, { source: VideoSource }> =>
+			block.type !== "video" || block.data !== undefined,
+		videoOmission(role, "gateway requires inline video").text,
+	);
+}
 function projectInput(messages: Message[], model: Model<Api>, media: "gateway" | "all"): Message[] {
 	const omitAudio = !model.input.includes("audio");
 	const omitVideo = !model.input.includes("video");
@@ -223,109 +350,73 @@ function projectInput(messages: Message[], model: Model<Api>, media: "gateway" |
 	let foreignVideoReadCallIds: Set<string> | undefined;
 	let documentMessages: DocumentMessage[] | undefined;
 	let result: Message[] | undefined;
-	for (const [index, original] of messages.entries()) {
-		let msg = original;
-		// Pi gateways send whole messages rather than projecting provider-native content blocks.
-		if (
-			media === "gateway" &&
-			(msg.role === "assistant" || msg.role === "toolResult") &&
-			msg.usage?.inputTokensByModality !== undefined
-		) {
-			const { inputTokensByModality: _, ...usage } = msg.usage;
-			msg = { ...msg, usage };
-			result ??= messages.slice();
-			result[index] = msg;
+
+	const projectAttachments = (
+		msg: UserMessage | ToolResultMessage,
+		blocks: InputContent[],
+		index: number,
+	): InputContent[] => {
+		const { audio, video, images, documents, wireContent } = scanInput(blocks, media);
+		let content = wireContent ?? blocks;
+		if (audio) {
+			content = omitAudio ? withoutAudio(content, msg.role) : projectAudio(content, model.api);
 		}
-		if (media === "gateway" && msg.role === "assistant" && msg.streamTiming !== undefined) {
-			const { streamTiming: _, ...message } = msg;
-			result ??= messages.slice();
-			msg = message;
-			result[index] = msg;
+		if (video) {
+			content = projectVideos(content, msg.role, omitVideo, media === "gateway");
 		}
-		// Old journals and untyped custom tools can omit content. Normalize it before replay.
-		if (msg.content == null) {
-			result ??= messages.slice();
-			result[index] = { ...msg, content: [] };
-			continue;
+		if (images && omitImages) {
+			content = withoutImages(content, msg.role);
 		}
-		// Inspect original IDs and signatures before normalization. Inserting a placeholder
-		// between text blocks first would break split video JSON and leak its base64 as text.
-		if (msg.role === "assistant") {
-			for (const block of msg.content) {
-				if (block.type !== "toolCall") continue;
-				if (block.name === "video_read_call" && !matchesModel(msg, model) && getRecordedVideoCall(block)) {
-					foreignVideoReadCallIds ??= new Set();
-					foreignVideoReadCallIds.add(block.id);
-				} else {
-					foreignVideoReadCallIds?.delete(block.id);
-				}
-			}
-			continue;
-		}
-		if ((msg.role !== "user" && msg.role !== "toolResult") || typeof msg.content === "string") continue;
-		let content = msg.content;
-		if (msg.role === "toolResult" && foreignVideoReadCallIds?.has(msg.toolCallId)) {
-			content = redactForeignVideoRead(content);
-		}
-		// Discover modalities together so a text-only result needs just one pass and no copies.
-		let audio = false;
-		let video = false;
-		let images = false;
-		let documents = false;
-		let wireContent: InputContent[] | undefined;
-		for (let i = 0; i < content.length; i++) {
-			const block = content[i];
-			if (block.type === "audio") audio = true;
-			else if (block.type === "video") video = true;
-			else if (block.type === "image") images = true;
-			else if (block.type === "document") documents = true;
-			if (media === "gateway" && block.type !== "text") {
-				const wire = gatewayBlock(block);
-				if (wire !== block) {
-					wireContent ??= content.slice();
-					wireContent[i] = wire;
-				}
-			}
-		}
-		content = wireContent ?? content;
-		if (audio) content = omitAudio ? withoutAudio(content, msg.role) : projectAudio(content, model.api);
-		if (video && omitVideo) content = withoutVideo(content, msg.role);
-		else if (video && media === "gateway") {
-			content = replaceMediaWithPlaceholder(
-				content,
-				(block): block is Exclude<InputContent, { source: VideoSource }> =>
-					block.type !== "video" || block.data !== undefined,
-				videoOmission(msg.role, "gateway requires inline video").text,
-			);
-		}
-		if (images && omitImages) content = withoutImages(content, msg.role);
 		if (documents) {
-			if (!model.input.includes("document")) content = withoutDocuments(content, msg.role);
-			else {
+			if (!model.input.includes("document")) {
+				content = withoutDocuments(content, msg.role);
+			} else {
 				documentMessages ??= [];
 				documentMessages.push({ index, message: msg, content });
 			}
 		}
-		if (content === msg.content) continue;
+		return content;
+	};
+
+	const projectMessage = (msg: Message, index: number): Message => {
+		// Old journals and untyped custom tools can omit content. Normalize it before replay.
+		if (missingContent(msg.content)) {
+			return { ...msg, content: [] };
+		}
+		if (msg.role === "assistant") {
+			foreignVideoReadCallIds = collectVideoCalls(msg, model, foreignVideoReadCallIds);
+			return msg;
+		}
+		if (msg.role === "system" || typeof msg.content === "string") {
+			return msg;
+		}
+		const blocks =
+			msg.role === "toolResult" && foreignVideoReadCallIds?.has(msg.toolCallId) === true
+				? redactForeignVideoRead(msg.content)
+				: msg.content;
+		const content = projectAttachments(msg, blocks, index);
+		return content === msg.content ? msg : { ...msg, content };
+	};
+
+	const update = (index: number, message: Message): void => {
 		result ??= messages.slice();
-		result[index] = { ...msg, content };
+		result[index] = message;
+	};
+	for (const [index, original] of messages.entries()) {
+		const projected = projectMessage(media === "gateway" ? gatewayMessage(original) : original, index);
+		if (projected !== original) {
+			update(index, projected);
+		}
 	}
 	if (documentMessages) {
 		// Apply request-wide limits newest first, but leave each kept block in its original position.
 		const project = documentProjector(model, media);
 		for (const { index, message, content } of documentMessages.reverse()) {
-			let updated: InputContent[] | undefined;
-			for (let i = content.length - 1; i >= 0; i--) {
-				const block = content[i];
-				if (block.type !== "document") continue;
-				const projected = project(block, message.role);
-				if (projected === block) continue;
-				updated ??= content.slice();
-				updated[i] = projected;
+			const updated = projectDocuments(content, message.role, project);
+			if (!updated) {
+				continue;
 			}
-			if (!updated) continue;
-			result ??= messages.slice();
-			result[index] = { ...message, content: updated };
+			update(index, { ...message, content: updated });
 		}
 	}
 	return result ?? messages;
@@ -337,14 +428,24 @@ function documentProjector(model: Model<Api>, media: "gateway" | "all") {
 	let bytes = 0;
 	return (block: DocumentAttachment, role: "user" | "toolResult"): DocumentAttachment | TextContent => {
 		const reason = documentUnsupportedReason(model, block);
-		if (reason) return documentOmission(role, reason);
-		if (media === "gateway" && block.source) return documentOmission(role, "gateway requires inline documents");
-		if (count >= maxCount) return documentOmission(role, `request accepts at most ${maxCount} documents`);
+		if (reason !== undefined) {
+			return documentOmission(role, reason);
+		}
+		if (media === "gateway" && block.source) {
+			return documentOmission(role, "gateway requires inline documents");
+		}
+		if (count >= maxCount) {
+			return documentOmission(role, `request accepts at most ${maxCount} documents`);
+		}
 		const size = maxBytes === Infinity ? 0 : (documentByteLength(block) ?? 0);
-		if (bytes + size > maxBytes) return documentOmission(role, "combined document size exceeds the request limit");
+		if (bytes + size > maxBytes) {
+			return documentOmission(role, "combined document size exceeds the request limit");
+		}
 		count++;
 		bytes += size;
-		if (media !== "gateway") return block;
+		if (media !== "gateway") {
+			return block;
+		}
 		const filename = documentFilename(block.filename);
 		return filename === block.filename ? block : { ...block, filename };
 	};
@@ -361,24 +462,32 @@ function withoutImages(content: InputContent[], role: "user" | "toolResult"): In
 function omitVideoReadMedia(payload: JsonObject): TextContent[] {
 	const { frames: _frames, audio: _audio, ...diagnostics } = payload;
 	const placeholder: TextContent = { type: "text", text: NATIVE_VIDEO_PLACEHOLDER };
-	return Object.keys(diagnostics).length
+	return Object.keys(diagnostics).length > 0
 		? [{ type: "text", text: JSON.stringify(diagnostics) }, placeholder]
 		: [placeholder];
 }
 
 function redactForeignVideoRead(content: ToolResultMessage["content"]): ToolResultMessage["content"] {
+	const redacted: InputContent[] = [];
 	let matchedBlock = false;
-	const redacted = content.flatMap<InputContent>((block) => {
+	for (const block of content) {
 		const payload = block.type === "text" ? parseVideoReadMedia(block.text) : undefined;
-		if (!payload) return [block];
-		matchedBlock = true;
-		return omitVideoReadMedia(payload);
-	});
-	if (matchedBlock) return redacted;
+		if (payload) {
+			matchedBlock = true;
+			redacted.push(...omitVideoReadMedia(payload));
+		} else {
+			redacted.push(block);
+		}
+	}
+	if (matchedBlock) {
+		return redacted;
+	}
 
 	// Native Responses replay also accepts a payload spread over several text blocks.
 	const joinedPayload = content.length > 1 ? parseVideoReadMedia(contentText(content)) : undefined;
-	if (!joinedPayload) return content;
+	if (!joinedPayload) {
+		return content;
+	}
 	const firstTextIndex = content.findIndex((block) => block.type === "text");
 	const media: InputContent[] = content.filter((block) => block.type !== "text");
 	media.splice(firstTextIndex, 0, ...omitVideoReadMedia(joinedPayload));
@@ -395,13 +504,13 @@ export function canReplayGoogleThoughtSignature(
 	source: Pick<AssistantMessage, "api" | "provider" | "model">,
 	target: Pick<Model<Api>, "api" | "provider" | "id">,
 ): boolean {
-	if (source.provider !== target.provider) return false;
+	if (source.provider !== target.provider) {
+		return false;
+	}
 	if (target.api === "google-interactions") {
 		return (
 			source.model === target.id &&
-			(source.api === "google-interactions" ||
-				source.api === "google-generative-ai" ||
-				source.api === "google-vertex")
+			["google-interactions", "google-generative-ai", "google-vertex"].includes(source.api)
 		);
 	}
 	return (
@@ -409,6 +518,23 @@ export function canReplayGoogleThoughtSignature(
 		(target.api === "google-generative-ai" || target.api === "google-vertex") &&
 		(source.model === target.id || (isGemini4TextModelId(source.model) && isGemini4TextModelId(target.id)))
 	);
+}
+
+function keepThinking(
+	block: Extract<AssistantMessage["content"][number], { type: "thinking" }>,
+	keepReasoning: boolean,
+): boolean {
+	// Thinking from another model is dropped unless both models share replayable
+	// reasoning (e.g. Gemini 4 text/coding models on the same provider/API).
+	if (!keepReasoning) {
+		return false;
+	}
+	// Keep redacted and signed blocks even if the thinking text is empty
+	// (OpenAI encrypted reasoning, Gemini signed thought bursts); they are needed for replay.
+	if (block.redacted === true || Boolean(block.thinkingSignature)) {
+		return true;
+	}
+	return Boolean(block.thinking) && block.thinking.trim() !== "";
 }
 
 /**
@@ -426,79 +552,71 @@ export function transformMessages<TApi extends Api>(
 	const normalizedMessages = downgradeUnsupportedMedia(messages, model);
 
 	// First pass: transform thinking blocks and tool call IDs.
-	const transformed = normalizedMessages.map((msg) => {
+	const transform = (msg: Message): Message => {
 		// System and user messages pass through unchanged
 		if (msg.role === "system" || msg.role === "user") {
 			return msg;
 		}
 
 		if (msg.role === "toolResult") {
-			const toolCallId = toolCallIdMap.get(msg.toolCallId) || msg.toolCallId;
-			return toolCallId === msg.toolCallId ? msg : { ...msg, toolCallId };
+			const toolCallId = toolCallIdMap.get(msg.toolCallId);
+			return toolCallId === undefined || toolCallId === "" || toolCallId === msg.toolCallId
+				? msg
+				: { ...msg, toolCallId };
 		}
+		const assistantMsg = msg;
+		const isSameModel = matchesModel(assistantMsg, model);
+		const keepReasoning = isSameModel || canReplayGoogleThoughtSignature(assistantMsg, model);
 
-		// Assistant messages need transformation check
-		if (msg.role === "assistant") {
-			const assistantMsg = msg as AssistantMessage;
-			const isSameModel = matchesModel(assistantMsg, model);
-			const keepReasoning = isSameModel || canReplayGoogleThoughtSignature(assistantMsg, model);
+		const transformedContent = assistantMsg.content.flatMap((block) => {
+			if (block.type === "thinking") {
+				return keepThinking(block, keepReasoning) ? block : [];
+			}
 
-			const transformedContent = assistantMsg.content.flatMap((block) => {
-				if (block.type === "thinking") {
-					// Thinking from another model is dropped unless both models share replayable
-					// reasoning (e.g. Gemini 4 text/coding models on the same provider/API).
-					if (!keepReasoning) return [];
-					// Keep redacted and signed blocks even if the thinking text is empty
-					// (OpenAI encrypted reasoning, Gemini signed thought bursts); they are needed for replay.
-					if (block.redacted || block.thinkingSignature) return block;
-					if (!block.thinking || block.thinking.trim() === "") return [];
+			if (block.type === "text") {
+				if (keepReasoning) {
 					return block;
 				}
+				return {
+					type: "text" as const,
+					text: block.text,
+				};
+			}
 
-				if (block.type === "text") {
-					if (keepReasoning) return block;
-					return {
-						type: "text" as const,
-						text: block.text,
-					};
+			const toolCall = block;
+			let normalizedToolCall: ToolCall = toolCall;
+
+			if (!keepReasoning && Boolean(toolCall.thoughtSignature)) {
+				normalizedToolCall = { ...toolCall };
+				delete normalizedToolCall.thoughtSignature;
+			}
+
+			if (!isSameModel && normalizeToolCallId) {
+				const normalizedId = normalizeToolCallId(toolCall.id, model, assistantMsg);
+				if (normalizedId !== toolCall.id) {
+					toolCallIdMap.set(toolCall.id, normalizedId);
+					normalizedToolCall = { ...normalizedToolCall, id: normalizedId };
 				}
+			}
 
-				if (block.type === "toolCall") {
-					const toolCall = block as ToolCall;
-					let normalizedToolCall: ToolCall = toolCall;
+			return normalizedToolCall;
+		});
 
-					if (!keepReasoning && toolCall.thoughtSignature) {
-						normalizedToolCall = { ...toolCall };
-						delete (normalizedToolCall as { thoughtSignature?: string }).thoughtSignature;
-					}
+		return {
+			...assistantMsg,
+			content: transformedContent,
+		};
+	};
+	const transformed = normalizedMessages.map(transform);
+	return repairOrphanedToolCalls(transformed);
+}
 
-					if (!isSameModel && normalizeToolCallId) {
-						const normalizedId = normalizeToolCallId(toolCall.id, model, assistantMsg);
-						if (normalizedId !== toolCall.id) {
-							toolCallIdMap.set(toolCall.id, normalizedId);
-							normalizedToolCall = { ...normalizedToolCall, id: normalizedId };
-						}
-					}
-
-					return normalizedToolCall;
-				}
-
-				return block;
-			});
-
-			return {
-				...assistantMsg,
-				content: transformedContent,
-			};
-		}
-		return msg;
-	});
-
+function repairOrphanedToolCalls(transformed: Message[]): Message[] {
 	// Second pass: insert synthetic empty tool results for orphaned tool calls
 	// This preserves thinking signatures and satisfies API requirements
 	const result: Message[] = [];
 	let pendingToolCalls: ToolCall[] = [];
-	let existingToolResultIds = new Set<string>();
+	const existingToolResultIds = new Set<string>();
 	// System messages are transparent to tool-call accounting: one that lands between a tool
 	// call and its results is held back and emitted after the results (synthetic ones
 	// included), so it never causes a duplicate result for a call that is answered later.
@@ -514,57 +632,40 @@ export function transformMessages<TApi extends Api>(
 						content: [{ type: "text", text: "No result provided" }],
 						isError: true,
 						timestamp: Date.now(),
-					} as ToolResultMessage);
+					});
 				}
 			}
 			pendingToolCalls = [];
-			existingToolResultIds = new Set();
+			existingToolResultIds.clear();
 		}
 		result.push(...heldSystemMessages);
 		heldSystemMessages.length = 0;
 	};
 
-	for (let i = 0; i < transformed.length; i++) {
-		const msg = transformed[i];
-
-		if (msg.role === "assistant") {
-			// If we have pending orphaned tool calls from a previous assistant, insert synthetic results now
+	for (const msg of transformed) {
+		if (msg.role === "assistant" || msg.role === "user") {
+			// A new turn interrupts tool flow. Insert synthetic results for orphaned calls.
 			closePendingToolCalls();
-
+		}
+		if (msg.role === "assistant") {
 			// Skip errored/aborted assistant messages entirely.
 			// These are incomplete turns that shouldn't be replayed:
 			// - May have partial content (reasoning without message, incomplete tool calls)
 			// - Replaying them can cause API errors (e.g., OpenAI "reasoning without following item")
 			// - The model should retry from the last valid state
-			const assistantMsg = msg as AssistantMessage;
-			if (assistantMsg.stopReason === "error" || assistantMsg.stopReason === "aborted") {
+			if (msg.stopReason === "error" || msg.stopReason === "aborted") {
 				continue;
 			}
 
-			// Track tool calls from this assistant message
-			const toolCalls = assistantMsg.content.filter((b) => b.type === "toolCall") as ToolCall[];
-			if (toolCalls.length > 0) {
-				pendingToolCalls = toolCalls;
-				existingToolResultIds = new Set();
-			}
-
-			result.push(msg);
+			pendingToolCalls = msg.content.filter((block) => block.type === "toolCall");
+			existingToolResultIds.clear();
 		} else if (msg.role === "toolResult") {
 			existingToolResultIds.add(msg.toolCallId);
-			result.push(msg);
-		} else if (msg.role === "system") {
-			if (pendingToolCalls.length > 0) {
-				heldSystemMessages.push(msg);
-			} else {
-				result.push(msg);
-			}
-		} else if (msg.role === "user") {
-			// A new user turn interrupts tool flow - insert synthetic results for orphaned calls
-			closePendingToolCalls();
-			result.push(msg);
-		} else {
-			result.push(msg);
+		} else if (msg.role === "system" && pendingToolCalls.length > 0) {
+			heldSystemMessages.push(msg);
+			continue;
 		}
+		result.push(msg);
 	}
 
 	// If the conversation ends with unresolved tool calls, synthesize results now.

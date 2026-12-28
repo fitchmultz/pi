@@ -76,10 +76,13 @@ describe("search index lifetime", () => {
 			].map((value) => new WeakRef(value));
 		}
 		setFlagsFromString("--expose-gc");
-		const gc = runInNewContext("gc") as () => void;
+		const gc: unknown = runInNewContext("gc");
+		if (typeof gc !== "function") {
+			throw new Error("Expected gc function");
+		}
 		const refs = register();
 		await setImmediate();
-		gc();
+		Reflect.apply(gc, undefined, []);
 		expect(refs.map((ref) => ref.deref())).toEqual([undefined, undefined, undefined]);
 	});
 });
@@ -118,9 +121,11 @@ describe("Bm25Ranker", () => {
 		["Rechercher un café", "cafe\u0301"],
 	])("matches Unicode queries against %s", (description, query) => {
 		const localized = createToolSearchDocument(tool("localized", description));
-		expect(new Bm25Ranker().rank(query, [...documents, localized], 8)).toEqual([
-			{ name: "localized", score: expect.any(Number), strong: true },
-		]);
+		const matches = new Bm25Ranker().rank(query, [...documents, localized], 8);
+		expect(matches).toHaveLength(1);
+		expect(Object.keys(matches[0]).toSorted()).toEqual(["name", "score", "strong"]);
+		expect(matches[0]).toMatchObject({ name: "localized", strong: true });
+		expect(typeof matches[0].score).toBe("number");
 	});
 
 	it("returns nothing for unknown or empty queries", () => {
@@ -193,14 +198,14 @@ describe("Bm25Ranker", () => {
 
 	// https://github.com/earendil-works/pi/issues/11331
 	it("ranks a name match above mentions in descriptions", () => {
-		const documents = [
+		const ciDocuments = [
 			tool("mcp__ci__status", "Deploy status: last deploy, deploy log, deploy errors."),
 			tool(
 				"mcp__ci__deploy_release",
 				"Start a release of the current branch to an environment, run the migrations, switch traffic over, and wait until the new version is live and healthy.",
 			),
 		].map((entry) => createToolSearchDocument(entry));
-		expect(new Bm25Ranker().rank("deploy", documents, 1).map((match) => match.name)).toEqual([
+		expect(new Bm25Ranker().rank("deploy", ciDocuments, 1).map((match) => match.name)).toEqual([
 			"mcp__ci__deploy_release",
 		]);
 	});
@@ -208,7 +213,7 @@ describe("Bm25Ranker", () => {
 	// https://github.com/earendil-works/pi/issues/11331
 	it("ranks a tool first when the query contains its whole name", () => {
 		const peekaboo = { name: "mcp__peekaboo", instructions: "Peekaboo controls macOS apps by app name." };
-		const documents = [
+		const peekabooDocuments = [
 			tool("mcp__peekaboo__see", "Capture the app window of the peekaboo app and describe the app."),
 			tool("mcp__peekaboo__menu", "Click a menu item of an app."),
 			tool(
@@ -224,7 +229,7 @@ describe("Bm25Ranker", () => {
 			createToolSearchDocument(entry, entry.name.startsWith("mcp__peekaboo__") ? peekaboo : undefined),
 		);
 		const ranker = new Bm25Ranker();
-		const first = (query: string) => ranker.rank(query, documents, 1).map((match) => match.name);
+		const first = (query: string) => ranker.rank(query, peekabooDocuments, 1).map((match) => match.name);
 		expect(first("peekaboo app")).toEqual(["mcp__peekaboo__app"]);
 		expect(first("open the peekaboo app tool")).toEqual(["mcp__peekaboo__app"]);
 		expect(first("read thread_read state")).toEqual(["mcp__dev-app__thread_read"]);
@@ -234,14 +239,14 @@ describe("Bm25Ranker", () => {
 
 	// https://github.com/earendil-works/pi/issues/11331
 	it("ranks a tool matching more query terms first, whatever the scores", () => {
-		const documents = [
+		const termDocuments = [
 			tool("mcp__peekaboo__app", "Launch, quit, focus, or switch applications by name or bundle identifier."),
 			tool("mcp__peekaboo__see", "Capture the app window and describe the UI elements of the app."),
 			tool("mcp__peekaboo__window", "Move, resize, or close a window of an app."),
 			tool("mcp__peekaboo__image", "Take a screenshot of the screen, an app, or a window."),
 		].map((entry) => createToolSearchDocument(entry));
 		const ranker = new Bm25Ranker();
-		const first = (query: string) => ranker.rank(query, documents, 1).map((match) => match.name);
+		const first = (query: string) => ranker.rank(query, termDocuments, 1).map((match) => match.name);
 		// `window` and `app` are whole names, but each covers one of the two terms.
 		expect(first("screenshot window")).toEqual(["mcp__peekaboo__image"]);
 		expect(first("describe app")).toEqual(["mcp__peekaboo__see"]);
@@ -254,14 +259,16 @@ describe("Bm25Ranker", () => {
 			name: "mcp__x",
 			description: "Kubernetes cluster tools",
 		});
-		expect(new Bm25Ranker().rank("kubernetes", [document], 8)).toEqual([
-			{ name: "mcp__x__run", score: expect.any(Number), strong: false },
-		]);
+		const matches = new Bm25Ranker().rank("kubernetes", [document], 8);
+		expect(matches).toHaveLength(1);
+		expect(Object.keys(matches[0]).toSorted()).toEqual(["name", "score", "strong"]);
+		expect(matches[0]).toMatchObject({ name: "mcp__x__run", strong: false });
+		expect(typeof matches[0].score).toBe("number");
 	});
 
 	describe("good matches", () => {
 		const datadog = { name: "mcp__datadog", instructions: "Load a skill before you list issues or query." };
-		const documents = [
+		const goodDocuments = [
 			tool("mcp__tracker__list_issues", "List the issues of a project."),
 			tool("mcp__tracker__save_issue", "Create or update an issue."),
 			tool("mcp__datadog__get_metric", "Query metrics. Set start and end to choose the command interval."),
@@ -269,10 +276,10 @@ describe("Bm25Ranker", () => {
 		const ranker = new Bm25Ranker();
 		const strong = (query: string) =>
 			ranker
-				.rank(query, documents, 8)
+				.rank(query, goodDocuments, 8)
 				.filter((match) => match.strong)
 				.map((match) => match.name);
-		const all = (query: string) => ranker.rank(query, documents, 8).map((match) => match.name);
+		const all = (query: string) => ranker.rank(query, goodDocuments, 8).map((match) => match.name);
 
 		it("needs more than half of the query's terms in the tool, one of them in a name", () => {
 			expect(strong("tracker issues list")).toEqual(["mcp__tracker__list_issues", "mcp__tracker__save_issue"]);
@@ -391,7 +398,7 @@ describe("Bm25Ranker", () => {
 			const other = "mcp__board__issue_list";
 			const strongWith = (query: string) =>
 				ranker
-					.rank(query, documents, 8, [other])
+					.rank(query, goodDocuments, 8, [other])
 					.filter((match) => match.strong)
 					.map((match) => match.name);
 			// `list_issues` has both words of `issue_list` in its name.
@@ -654,7 +661,7 @@ describe("tool_search with similarly named MCP servers", () => {
 	])(
 		"looks up $query with $registered registered (case %#)",
 		async ({ query, registered, loaded, scriptOnly, inline }) => {
-			const initialActiveToolNames = scriptOnly ? ["tool_search", "codemode"] : ["tool_search"];
+			const initialActiveToolNames = scriptOnly === true ? ["tool_search", "codemode"] : ["tool_search"];
 			const harness = await createHarness({
 				initialActiveToolNames,
 				extensionFactories: [
@@ -665,7 +672,7 @@ describe("tool_search with similarly named MCP servers", () => {
 							pi.registerTool({
 								...createToolDefinitionFromAgentTool(tool(name, "Check the balance.")),
 								exposure: "deferred",
-								...(scriptOnly && { callers: ["tools"] }),
+								...(scriptOnly === true && { callers: ["tools"] }),
 							});
 						}
 					},
@@ -678,9 +685,15 @@ describe("tool_search with similarly named MCP servers", () => {
 				]);
 				await harness.session.prompt("look up the balance tool");
 				expect(harness.session.getActiveToolNames()).toEqual([...initialActiveToolNames, ...loaded]);
-				expect(getToolResult(harness, "tool_search").details).toEqual(
-					inline ? { loaded, inline } : loaded.length ? { loaded } : { loaded, unavailable: [query] },
-				);
+				let expectedDetails: { loaded: string[]; inline?: string[]; unavailable?: string[] };
+				if (inline) {
+					expectedDetails = { loaded, inline };
+				} else if (loaded.length > 0) {
+					expectedDetails = { loaded };
+				} else {
+					expectedDetails = { loaded, unavailable: [query] };
+				}
+				expect(getToolResult(harness, "tool_search").details).toEqual(expectedDetails);
 			} finally {
 				harness.cleanup();
 			}
@@ -714,10 +727,11 @@ describe("tool_search with provider-incompatible input schemas", () => {
 			expect(result.details).toEqual(
 				codemodeActive ? { loaded: [], inline: [name] } : { loaded: [], unavailable: [name] },
 			);
-			expect(result.content[0]).toMatchObject({
-				type: "text",
-				text: expect.stringContaining(codemodeActive ? "$vectorSearch" : "cannot load it"),
-			});
+			const firstBlock = result.content[0];
+			if (firstBlock.type !== "text") {
+				throw new Error("Expected text content");
+			}
+			expect(firstBlock.text).toContain(codemodeActive ? "$vectorSearch" : "cannot load it");
 			expect(harness.session.getActiveToolNames()).not.toContain(name);
 		} finally {
 			harness.cleanup();

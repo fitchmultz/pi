@@ -5,11 +5,11 @@ import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { basename } from "node:path";
 import { performance } from "node:perf_hooks";
-import { executeBashWithOperations } from "/pi-performance-source/packages/coding-agent/src/core/bash-executor.ts";
+import { executeBashWithOperations } from "#pi-performance-source/packages/coding-agent/src/core/bash-executor.ts";
 import {
 	createBashTool,
 	createLocalBashOperations,
-} from "/pi-performance-source/packages/coding-agent/src/core/tools/bash.ts";
+} from "#pi-performance-source/packages/coding-agent/src/core/tools/bash.ts";
 import { witness } from "../proof.mjs";
 
 const [sink = "normal", mib = "8", owner = "tool"] = process.argv.slice(2);
@@ -19,14 +19,19 @@ assert.ok(sink === "normal" || sink === "slow");
 assert.ok(owner === "tool" || owner === "executor");
 const unit = Buffer.from("0123456789abcdef\n");
 const tile = Buffer.alloc(65536);
-for (let i = 0; i < tile.length; i++) tile[i] = unit[i % unit.length];
+for (let i = 0; i < tile.length; i++) {
+	tile[i] = unit.readUInt8(i % unit.length);
+}
 const hash = createHash("sha256");
-for (let remaining = totalBytes; remaining > 0; remaining -= tile.length)
+for (let remaining = totalBytes; remaining > 0; remaining -= tile.length) {
 	hash.update(tile.subarray(0, Math.min(remaining, tile.length)));
+}
 const expectedHash = hash.digest("hex");
 const producer = `const unit=Buffer.from('0123456789abcdef\\n');const tile=Buffer.alloc(65536);for(let i=0;i<tile.length;i++)tile[i]=unit[i%unit.length];let left=${totalBytes};function pump(){while(left>0){const part=tile.subarray(0,Math.min(left,tile.length));left-=part.length;if(!process.stdout.write(part)){process.stdout.once('drain',pump);return;}}}pump();`;
+/** @param {string} s */
 const quote = (s) => `'${s.replaceAll("'", "'\\''")}'`;
 const command = `${quote(process.execPath)} -e ${quote(producer)}`;
+/** @type {fs.WriteStream[]} */
 const streams = [];
 const original = fs.createWriteStream;
 let maxWritableLength = 0;
@@ -34,7 +39,8 @@ let maxRSS = 0;
 let maxExternal = 0;
 let maxArrayBuffers = 0;
 let falseWrites = 0;
-let closedAt;
+let closedAt = Number.NaN;
+/** @param {fs.WriteStream} stream */
 const observe = (stream) => {
 	maxWritableLength = Math.max(maxWritableLength, stream.writableLength);
 	const memory = process.memoryUsage();
@@ -49,18 +55,39 @@ fs.createWriteStream = function (path, options) {
 		stream.once("close", () => {
 			closedAt = performance.now();
 		});
-		for (const method of ["_write", "_writev"]) {
-			const originalMethod = stream[method];
-			stream[method] = function (...args) {
-				if (sink === "slow") setTimeout(() => originalMethod.apply(this, args), 20);
-				else originalMethod.apply(this, args);
+		const writeOne = stream._write.bind(stream);
+		stream._write = (...args) => {
+			if (sink === "slow") {
+				setTimeout(writeOne, 20, ...args);
+			} else {
+				writeOne(...args);
+			}
+		};
+		const writeMany = stream._writev?.bind(stream);
+		if (writeMany !== undefined) {
+			stream._writev = (...args) => {
+				if (sink === "slow") {
+					setTimeout(writeMany, 20, ...args);
+				} else {
+					writeMany(...args);
+				}
 			};
 		}
-		const write = stream.write;
-		stream.write = function (...args) {
-			const result = write.apply(this, args);
-			if (!result) falseWrites++;
-			observe(this);
+		const write = stream.write.bind(stream);
+		/** @param {unknown} chunk @param {BufferEncoding | ((error?: Error | null) => void)} [encoding] @param {(error?: Error | null) => void} [callback] */
+		stream.write = (chunk, encoding, callback) => {
+			let result;
+			if (typeof encoding === "function") {
+				result = write(chunk, encoding);
+			} else if (typeof encoding === "string") {
+				result = callback !== undefined ? write(chunk, encoding, callback) : write(chunk, encoding);
+			} else {
+				result = callback !== undefined ? write(chunk, callback) : write(chunk);
+			}
+			if (!result) {
+				falseWrites++;
+			}
+			observe(stream);
 			return result;
 		};
 	}
@@ -96,10 +123,17 @@ console.log(
 );
 const before = process.memoryUsage();
 const started = performance.now();
+
 const result =
 	owner === "tool"
-		? await createBashTool(process.cwd()).execute("native-probe", { command })
-		: await executeBashWithOperations(command, process.cwd(), createLocalBashOperations());
+		? {
+				kind: /** @type {const} */ ("tool"),
+				value: await createBashTool(process.cwd()).execute("native-probe", { command }),
+			}
+		: {
+				kind: /** @type {const} */ ("executor"),
+				value: await executeBashWithOperations(command, process.cwd(), createLocalBashOperations()),
+			};
 const returnedAt = performance.now();
 const atReturnStreamState = streams.map((stream) => ({
 	closed: stream.closed,
@@ -107,23 +141,65 @@ const atReturnStreamState = streams.map((stream) => ({
 	writableLength: stream.writableLength,
 	highWaterMark: stream.writableHighWaterMark,
 }));
-const path = owner === "tool" ? result.details.fullOutputPath : result.fullOutputPath;
+/** @type {unknown} */
+const details = result.kind === "tool" ? result.value.details : undefined;
+let path;
+if (result.kind === "tool") {
+	assert.ok(typeof details === "object" && details !== null && "fullOutputPath" in details);
+	path = details.fullOutputPath;
+} else {
+	path = result.value.fullOutputPath;
+}
+assert.ok(typeof path === "string");
 const atReturn = fs.existsSync(path) ? fs.statSync(path).size : 0;
 // Baseline executor returns before finish. Observe both the public return and final persisted bytes.
 await Promise.all(
-	streams.map((stream) =>
-		stream.closed
-			? undefined
-			: new Promise((resolve, reject) => {
-					stream.once("close", resolve);
+	streams
+		.filter((stream) => !stream.closed)
+		.map(
+			(stream) =>
+				new Promise((resolve, reject) => {
+					stream.once("close", () => resolve(undefined));
 					stream.once("error", reject);
 				}),
-	),
+		),
 );
 assert.ok(Number.isFinite(closedAt), "The private spill file must close");
 const output = fs.readFileSync(path);
 const checksum = createHash("sha256").update(output).digest("hex");
-const display = owner === "tool" ? result.content.map((block) => block.text ?? "").join("") : result.output;
+const display =
+	result.kind === "tool"
+		? result.value.content.map((block) => (block.type === "text" ? block.text : "")).join("")
+		: result.value.output;
+let truncation;
+let structured;
+if (result.kind === "tool") {
+	const data = result.value.structuredContent;
+	assert.ok(typeof details === "object" && details !== null && "truncation" in details);
+	const truncated = details.truncation;
+	assert.ok(
+		typeof truncated === "object" &&
+			truncated !== null &&
+			"content" in truncated &&
+			typeof truncated.content === "string",
+	);
+	assert.ok(typeof data === "object" && data !== null && "output" in data && typeof data.output === "string");
+	truncation = {
+		...truncated,
+		content: undefined,
+		contentSha256: createHash("sha256").update(truncated.content).digest("hex"),
+	};
+	structured = {
+		...data,
+		outputSha256: createHash("sha256").update(data.output).digest("hex"),
+		output: undefined,
+		wall_time_seconds: undefined,
+		full_output_path:
+			typeof data.full_output_path === "string" && data.full_output_path.length > 0 ? "<output-path>" : undefined,
+	};
+} else {
+	truncation = result.value.truncated;
+}
 const diagnostic = {
 	kind: "result",
 	owner,
@@ -150,24 +226,8 @@ const diagnostic = {
 		highWaterMark: s.writableHighWaterMark,
 	})),
 	displayChecksum: createHash("sha256").update(display.replaceAll(path, "<output-path>")).digest("hex"),
-	truncation:
-		owner === "tool"
-			? {
-					...result.details.truncation,
-					content: undefined,
-					contentSha256: createHash("sha256").update(result.details.truncation.content).digest("hex"),
-				}
-			: result.truncated,
-	structured:
-		owner === "tool"
-			? {
-					...result.structuredContent,
-					outputSha256: createHash("sha256").update(result.structuredContent.output).digest("hex"),
-					output: undefined,
-					wall_time_seconds: undefined,
-					full_output_path: result.structuredContent.full_output_path ? "<output-path>" : undefined,
-				}
-			: undefined,
+	truncation,
+	structured,
 };
 console.log(JSON.stringify(diagnostic));
 witness(
@@ -184,4 +244,6 @@ witness(
 fs.rmSync(path, { force: true });
 fs.createWriteStream = original;
 syncBuiltinESMExports();
-if (!diagnostic.exact) process.exitCode = 1;
+if (!diagnostic.exact) {
+	process.exitCode = 1;
+}

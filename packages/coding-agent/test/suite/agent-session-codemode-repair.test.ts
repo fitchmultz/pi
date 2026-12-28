@@ -3,19 +3,29 @@ import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createCodemodeExtension } from "../../src/extensions/codemode/index.ts";
-import {
-	CODEMODE_BACKGROUND_COMPLETION_TYPE,
-	type CodemodeToolDetails,
-	createCodemodeTool,
-} from "../../src/extensions/codemode/tool.ts";
+import { CODEMODE_BACKGROUND_COMPLETION_TYPE, createCodemodeTool } from "../../src/extensions/codemode/tool.ts";
 import { createHarness, getMessageText, getToolResult, type Harness } from "./harness.ts";
 
 function repairId(result: unknown): string {
 	const line = getMessageText(result)
 		.split("\n")
-		.find((line) => line.startsWith("// @repair: "));
-	if (!line) throw new Error(`Missing repair instruction: ${getMessageText(result)}`);
-	return JSON.parse(line.slice("// @repair: ".length)).id;
+		.find((entry) => entry.startsWith("// @repair: "));
+	if (line === undefined) {
+		throw new Error(`Missing repair instruction: ${getMessageText(result)}`);
+	}
+	const parsed: unknown = JSON.parse(line.slice("// @repair: ".length));
+	if (typeof parsed !== "object" || parsed === null || !("id" in parsed) || typeof parsed.id !== "string") {
+		throw new Error(`Invalid repair instruction: ${line}`);
+	}
+	return parsed.id;
+}
+
+function outputPathField(details: unknown, key: "fullOutputPath" | "omittedOutputPath"): string | undefined {
+	if (typeof details !== "object" || details === null || !(key in details)) {
+		return undefined;
+	}
+	const value: unknown = Reflect.get(details, key);
+	return typeof value === "string" ? value : undefined;
 }
 
 function repair(id: string, oldText: string, newText: string): string {
@@ -25,11 +35,13 @@ function repair(id: string, oldText: string, newText: string): string {
 describe("Codemode parse repair (PIF-418)", () => {
 	const harnesses: Harness[] = [];
 	afterEach(() => {
-		while (harnesses.length) harnesses.pop()?.cleanup();
+		while (harnesses.length > 0) {
+			harnesses.pop()?.cleanup();
+		}
 	});
 
 	async function setup() {
-		const effect = vi.fn();
+		const effect = vi.fn<() => void>();
 		const h = await createHarness({
 			initialActiveToolNames: ["codemode", "effect"],
 			extensionFactories: [
@@ -107,7 +119,10 @@ describe("Codemode parse repair (PIF-418)", () => {
 		const other = await setup();
 		expect((await other.run(retry)).isError).toBe(true);
 		expect(other.effect).not.toHaveBeenCalled();
-		const prompt = h.sessionManager.getBranch().find((entry) => entry.type === "message")!;
+		const prompt = h.sessionManager.getBranch().find((entry) => entry.type === "message");
+		if (!prompt) {
+			throw new Error("Expected message entry");
+		}
 		await h.session.navigateTree(prompt.id);
 		expect((await run(retry)).isError).toBe(true);
 		expect(effect).not.toHaveBeenCalled();
@@ -130,10 +145,14 @@ describe("Codemode parse repair (PIF-418)", () => {
 		const { run } = await setup();
 		async function truncated(code: string) {
 			const result = await run(code);
-			const details = result.details as unknown as CodemodeToolDetails;
 			onTestFinished(() => {
-				for (const path of [details.fullOutputPath, details.omittedOutputPath]) {
-					if (path) rmSync(path, { force: true });
+				for (const path of [
+					outputPathField(result.details, "fullOutputPath"),
+					outputPathField(result.details, "omittedOutputPath"),
+				]) {
+					if (path !== undefined && path !== "") {
+						rmSync(path, { force: true });
+					}
 				}
 			});
 			expect(getMessageText(result)).toContain("Warning: truncated output");
@@ -166,7 +185,7 @@ describe("Codemode parse repair (PIF-418)", () => {
 		const input = { code: repair(id, "1 +\n2;", "1 +\n2);") };
 		expect((await createCodemodeTool(options).execute("other", input)).isError).toBe(true);
 		const results = await Promise.all([tool.execute("a", input), tool.execute("b", input)]);
-		expect(results.filter((result) => result.isError)).toHaveLength(1);
-		expect(getMessageText(results.find((result) => !result.isError))).toMatch(/\n3$/);
+		expect(results.filter((result) => result.isError === true)).toHaveLength(1);
+		expect(getMessageText(results.find((result) => result.isError !== true))).toMatch(/\n3$/);
 	});
 });

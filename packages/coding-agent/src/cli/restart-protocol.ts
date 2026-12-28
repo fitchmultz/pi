@@ -26,17 +26,24 @@ export type RestartStartupStage = (typeof RESTART_STARTUP_STAGES)[number];
 
 /** Ordered milestones refresh the launcher's stall timer but never signal readiness. */
 export function reportRestartStartup(stage: RestartStartupStage): void {
-	if (!process.send || !process.connected) return;
+	if (!process.send || !process.connected) {
+		return;
+	}
 	const message: RestartWorkerMessage = { type: "pi:startup", stage };
-	process.send(message, () => {});
+	process.send(message, () => {
+		/* Best effort. Startup milestones do not require acknowledgement. */
+	});
 }
 
 /** Headless modes become ready only after their native owner and extensions bind. */
 export async function notifyCliReady(): Promise<void> {
-	if (process.env[MANAGED_CLI_ENV] !== "1" || !process.send || !process.connected) return;
-	await new Promise<void>((resolve, reject) =>
-		process.send!({ type: "pi:ready" }, (error) => (error ? reject(error) : resolve())),
-	);
+	if (process.env[MANAGED_CLI_ENV] !== "1" || !process.send || !process.connected) {
+		return;
+	}
+	const send = process.send.bind(process);
+	await new Promise<void>((done, reject) => {
+		send({ type: "pi:ready" }, (error) => (error ? reject(error) : done()));
+	});
 }
 
 export interface CompletedWorkingSession {
@@ -81,7 +88,7 @@ export type RestartLauncherMessage = { type: "pi:accepted" };
 /** Wire check shared by the worker's restart message and the launcher's handoff: both must name complete native state. */
 export function isRestartSession(value: unknown): value is RestartSession {
 	return (
-		!!value &&
+		value !== null &&
 		typeof value === "object" &&
 		"sessionFile" in value &&
 		typeof value.sessionFile === "string" &&
@@ -102,32 +109,47 @@ export function parseRestartHandoff(encoded: string): RestartHandoff {
 	// The optional fields are still unchecked wire input.
 	const fields: Partial<Record<keyof RestartHandoff, unknown>> = value;
 	for (const key of ["message", "failure"] as const) {
-		if (fields[key] !== undefined && typeof fields[key] !== "string")
+		if (fields[key] !== undefined && typeof fields[key] !== "string") {
 			throw new Error(`Invalid restart handoff ${key}`);
+		}
 	}
 	if (
 		fields.extensions !== undefined &&
 		(!Array.isArray(fields.extensions) || !fields.extensions.every((path) => typeof path === "string"))
-	)
+	) {
 		throw new Error("Invalid restart handoff extensions");
-	return value as RestartHandoff;
+	}
+	return value;
 }
 
-export function parseRestartRequest(value: unknown): RestartRequest {
-	if (!value || typeof value !== "object" || Array.isArray(value))
-		throw new Error("Restart request must be an object");
-	const request = value as Record<string, unknown>;
+function isRequestObject(value: unknown): value is Record<string, unknown> {
+	return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function validateRestartFields(
+	request: Record<string, unknown>,
+): asserts request is Record<string, unknown> & Pick<RestartRequest, "runtime" | "message" | "sessionId"> {
 	for (const key of Object.keys(request)) {
-		if (!["message", "runtime", "extensions", "sessionId"].includes(key))
+		if (!["message", "runtime", "extensions", "sessionId"].includes(key)) {
 			throw new Error(`Unknown restart option: ${key}`);
+		}
 	}
 	for (const key of ["message", "runtime", "sessionId"] as const) {
 		if (request[key] !== undefined && (typeof request[key] !== "string" || request[key].length > 8192)) {
 			throw new Error(`Restart ${key} must be a string of at most 8192 characters`);
 		}
 	}
-	if (request.runtime !== undefined && !isAbsolute(request.runtime as string))
+}
+
+export function parseRestartRequest(request: unknown): RestartRequest {
+	if (!isRequestObject(request)) {
+		throw new Error("Restart request must be an object");
+	}
+	validateRestartFields(request);
+
+	if (request.runtime !== undefined && !isAbsolute(request.runtime)) {
 		throw new Error("Restart runtime must be an absolute package directory");
+	}
 	if (
 		request.extensions !== undefined &&
 		(!Array.isArray(request.extensions) ||
@@ -138,22 +160,30 @@ export function parseRestartRequest(value: unknown): RestartRequest {
 	) {
 		throw new Error("Restart extensions must be absolute local paths or builtin:<name>");
 	}
-	if (Buffer.byteLength(JSON.stringify(request)) > MAX_RESTART_BYTES) throw new Error("Restart request is too large");
-	return request as RestartRequest;
+	if (Buffer.byteLength(JSON.stringify(request)) > MAX_RESTART_BYTES) {
+		throw new Error("Restart request is too large");
+	}
+	return request;
 }
 
 export function parseRestartCommand(args: string[], cwd: string): RestartRequest {
 	const request: RestartRequest = {};
 	for (let i = 0; i < args.length; i++) {
 		const flag = args[i];
-		const value = args[++i];
-		if (value === undefined) throw new Error(`Missing value for ${flag}`);
-		if (flag === "--message") request.message = value;
-		else if (flag === "--runtime") request.runtime = resolve(cwd, value);
-		else if (flag === "--extension" || flag === "-e") {
+		const value = args.at(++i);
+		if (value === undefined) {
+			throw new Error(`Missing value for ${flag}`);
+		}
+		if (flag === "--message") {
+			request.message = value;
+		} else if (flag === "--runtime") {
+			request.runtime = resolve(cwd, value);
+		} else if (flag === "--extension" || flag === "-e") {
 			request.extensions ??= [];
 			request.extensions.push(value.startsWith("builtin:") ? value : resolve(cwd, value));
-		} else throw new Error(`Unknown restart option: ${flag}`);
+		} else {
+			throw new Error(`Unknown restart option: ${flag}`);
+		}
 	}
 	return parseRestartRequest(request);
 }
@@ -170,15 +200,24 @@ export async function requestRestart(socketPath: string, request: RestartRequest
 		socket.on("connect", () => socket.write(`${JSON.stringify(request)}\n`));
 		socket.on("data", (chunk: string) => {
 			response += chunk;
-			if (Buffer.byteLength(response) > MAX_RESTART_BYTES)
+			if (Buffer.byteLength(response) > MAX_RESTART_BYTES) {
 				socket.destroy(new Error("Restart response is too large"));
+			}
 		});
 		socket.on("end", () => {
 			try {
 				const result: unknown = JSON.parse(response);
-				if (!result || typeof result !== "object" || !("message" in result) || typeof result.message !== "string")
+				if (
+					result === null ||
+					typeof result !== "object" ||
+					!("message" in result) ||
+					typeof result.message !== "string"
+				) {
 					throw new Error("Invalid restart response");
-				if (!("ok" in result) || result.ok !== true) throw new Error(result.message);
+				}
+				if (!("ok" in result) || result.ok !== true) {
+					throw new Error(result.message);
+				}
 				resolvePromise(result.message);
 			} catch (error) {
 				reject(error);

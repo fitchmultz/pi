@@ -9,28 +9,24 @@ const MANAGED_INSTALL_MARKER = "managed-install.json";
 
 export function getActiveManagedInstallRoot(): string | undefined {
 	const configuredRoot = process.env.PI_MANAGED_INSTALL_ROOT?.trim();
-	if (!configuredRoot) return undefined;
+	if (configuredRoot === undefined || configuredRoot === "") {
+		return undefined;
+	}
 
 	const managedRoot = resolve(configuredRoot);
 	const releasesDir = canonicalizePath(join(managedRoot, "releases"));
 	// The launcher environment is inherited by child processes. Do not classify a
 	// source checkout or another Pi installation launched from managed Pi as managed.
-	if (getCwdRelativePath(canonicalizePath(getPackageDir()), releasesDir) === undefined) return undefined;
+	if (getCwdRelativePath(canonicalizePath(getPackageDir()), releasesDir) === undefined) {
+		return undefined;
+	}
 
 	const markerPath = join(managedRoot, MANAGED_INSTALL_MARKER);
-	let marker: { kind?: unknown; layout?: unknown; schemaVersion?: unknown; entrypoint?: { path?: unknown } };
-	try {
-		marker = JSON.parse(stripBom(readFileSync(markerPath, "utf8")));
-		if (marker.kind !== "pi-managed-install" || marker.schemaVersion !== 1 || marker.layout !== "releases-v1") {
-			throw new Error();
-		}
-	} catch {
-		throw new Error(`Managed install marker is missing or invalid: ${markerPath}`);
-	}
+	const entrypointPath = readManagedEntrypoint(markerPath);
 
 	// install.ps1 records a Windows entrypoint (C:\...\pi.cmd). WSL can run that install
 	// through its sh launcher on Linux Node, where an update would rebuild it with Linux npm.
-	const entrypointPath = marker.entrypoint?.path;
+
 	if (
 		process.platform !== "win32" &&
 		typeof entrypointPath === "string" &&
@@ -42,6 +38,35 @@ export function getActiveManagedInstallRoot(): string | undefined {
 	}
 
 	return managedRoot;
+}
+
+function readManagedEntrypoint(markerPath: string): unknown {
+	try {
+		const marker: unknown = JSON.parse(stripBom(readFileSync(markerPath, "utf8")));
+		if (
+			typeof marker !== "object" ||
+			marker === null ||
+			!("kind" in marker) ||
+			marker.kind !== "pi-managed-install" ||
+			!("schemaVersion" in marker) ||
+			marker.schemaVersion !== 1 ||
+			!("layout" in marker) ||
+			marker.layout !== "releases-v1"
+		) {
+			throw new Error();
+		}
+		return entrypointPathOf(marker);
+	} catch {
+		throw new Error(`Managed install marker is missing or invalid: ${markerPath}`);
+	}
+}
+
+function entrypointPathOf(marker: object): unknown {
+	if (!("entrypoint" in marker)) {
+		return undefined;
+	}
+	const value = marker.entrypoint;
+	return typeof value === "object" && value !== null && "path" in value ? value.path : undefined;
 }
 
 export function cleanupManagedStaging(managedRoot: string): void {
@@ -64,7 +89,9 @@ export function cleanupManagedInstall(): void {
 	} catch {
 		return;
 	}
-	if (!managedRoot) return;
+	if (managedRoot === undefined) {
+		return;
+	}
 
 	try {
 		const releaseLock = lockfile.lockSync(join(managedRoot, "update"), { realpath: false });

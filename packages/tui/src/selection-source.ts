@@ -22,6 +22,85 @@ interface SourceSpan {
 	sourceEnd: number;
 	atomic?: boolean;
 }
+interface SourceRange {
+	start: number;
+	end: number;
+}
+interface VisibleRun {
+	rawStart: number;
+	rawEnd: number;
+	visStart: number;
+	visEnd: number;
+}
+interface TextSlice {
+	text: string;
+	start: number;
+}
+interface TextSegment extends TextSlice {
+	end: number;
+}
+interface SelectedSource {
+	source: SelectionSource;
+	ranges: SourceRange[];
+}
+export interface SelectionColumns {
+	row: number;
+	start: number;
+	end: number;
+}
+
+const isIdentitySpan = (span: SourceSpan): boolean =>
+	span.atomic !== true && span.end - span.start === span.sourceEnd - span.sourceStart;
+
+const markerForSpan = (span: SourceSpan, id: number, offset: number): string =>
+	selectionRunMarker(
+		isIdentitySpan(span)
+			? { kind: "identity", id, offset: span.sourceStart + offset }
+			: { kind: "atomic", id, start: span.sourceStart, end: span.sourceEnd },
+	);
+
+function appendConcatSpan(spans: SourceSpan[], span: SourceSpan, base: number): void {
+	const start = base + span.start;
+	const end = base + span.end;
+	const prev = spans.at(-1);
+	if (prev?.end === start) {
+		const prevId = isIdentitySpan(prev);
+		const nextId = isIdentitySpan(span);
+		if (prevId && nextId && prev.sourceEnd === span.sourceStart) {
+			prev.end = end;
+			prev.sourceEnd = span.sourceEnd;
+			return;
+		}
+		if (!prevId && !nextId && prev.sourceStart === span.sourceStart && prev.sourceEnd === span.sourceEnd) {
+			prev.end = end;
+			return;
+		}
+	}
+	spans.push({ ...span, start, end });
+}
+
+function findFirstSpan(spans: readonly SourceSpan[], start: number): number {
+	let low = 0;
+	let high = spans.length;
+	while (low < high) {
+		const mid = (low + high) >>> 1;
+		low = spans[mid].end <= start ? mid + 1 : low;
+		high = spans[mid].end <= start ? high : mid;
+	}
+	return low;
+}
+
+function sliceSpan(span: SourceSpan, start: number, end: number): SourceSpan | undefined {
+	const from = Math.max(start, span.start);
+	const to = Math.min(end, span.end);
+	if (to <= from) {
+		return undefined;
+	}
+	const id = isIdentitySpan(span);
+	const sourceStart = id ? span.sourceStart + from - span.start : span.sourceStart;
+	const sourceEnd = id ? span.sourceStart + to - span.start : span.sourceEnd;
+	return { start: from - start, end: to - start, sourceStart, sourceEnd, ...(id ? {} : { atomic: true }) };
+}
 
 /** Text after a declared rendering transformation, with positions in the original source. */
 export class SourceText {
@@ -38,57 +117,47 @@ export class SourceText {
 		this.text = text;
 		this.spans = spans;
 		this.allowUnmappedDecorations = allowUnmappedDecorations;
-		// All internal transforms emit disjoint spans in display order. The public constructor also accepts caller spans.
+		// Internal transforms emit disjoint ordered spans; the public constructor also accepts caller spans.
 		this.#ordered = spans.length < 2 || spans.every((span, i) => i === 0 || spans[i - 1].end <= span.start);
 	}
 
 	slice(start: number, end = this.text.length): SourceText {
 		const spans: SourceSpan[] = [];
-		let first = 0;
-		let high = this.#ordered ? this.spans.length : 0;
-		while (first < high) {
-			const mid = (first + high) >>> 1;
-			if (this.spans[mid].end <= start) first = mid + 1;
-			else high = mid;
-		}
+		const first = this.#ordered ? findFirstSpan(this.spans, start) : 0;
 		for (let i = first; i < this.spans.length; i++) {
 			const span = this.spans[i];
-			if (this.#ordered && span.start >= end) break;
-			const from = Math.max(start, span.start);
-			const to = Math.min(end, span.end);
-			if (to <= from) continue;
-			const identity = !span.atomic && span.end - span.start === span.sourceEnd - span.sourceStart;
-			spans.push({
-				start: from - start,
-				end: to - start,
-				sourceStart: identity ? span.sourceStart + from - span.start : span.sourceStart,
-				sourceEnd: identity ? span.sourceStart + to - span.start : span.sourceEnd,
-				...(identity ? {} : { atomic: true }),
-			});
+			if (this.#ordered && span.start >= end) {
+				break;
+			}
+			const clipped = sliceSpan(span, start, end);
+			if (clipped !== undefined) {
+				spans.push(clipped);
+			}
 		}
 		return new SourceText(this.text.slice(start, end), spans, this.allowUnmappedDecorations);
 	}
 
 	replace(pattern: RegExp, replacement: string): SourceText {
 		const parts: SourceText[] = [];
+		const global = new RegExp(pattern.source, pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`);
 		let cursor = 0;
-		for (const match of this.text.matchAll(
-			new RegExp(pattern.source, pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`),
-		)) {
+		for (const match of this.text.matchAll(global)) {
 			parts.push(this.slice(cursor, match.index));
-			const replaced = this.slice(match.index, match.index + match[0].length);
-			if (replacement && replaced.spans.length) {
-				parts.push(
-					new SourceText(replacement, [
-						{
-							start: 0,
-							end: replacement.length,
-							sourceStart: replaced.spans[0].sourceStart,
-							sourceEnd: replaced.spans[replaced.spans.length - 1].sourceEnd,
-							atomic: true,
-						},
-					]),
-				);
+			const rep = this.slice(match.index, match.index + match[0].length);
+			if (replacement !== "") {
+				const spans =
+					rep.spans.length > 0
+						? [
+								{
+									start: 0,
+									end: replacement.length,
+									sourceStart: rep.spans[0].sourceStart,
+									sourceEnd: rep.spans[rep.spans.length - 1].sourceEnd,
+									atomic: true,
+								},
+							]
+						: [];
+				parts.push(new SourceText(replacement, spans, rep.spans.length === 0 && this.allowUnmappedDecorations));
 			}
 			cursor = match.index + match[0].length;
 		}
@@ -97,8 +166,7 @@ export class SourceText {
 	}
 
 	trim(): SourceText {
-		const start = this.text.length - this.text.trimStart().length;
-		return this.slice(start, this.text.trimEnd().length);
+		return this.slice(this.text.length - this.text.trimStart().length, this.text.trimEnd().length);
 	}
 
 	/** Marked supplies the dedented lines; each still belongs to the corresponding source line. */
@@ -106,16 +174,22 @@ export class SourceText {
 		const rawLines = this.text.split("\n");
 		const parts: SourceText[] = [];
 		let offset = 0;
-		for (let i = 0; i < firstLine && i < rawLines.length; i++) offset += rawLines[i].length + 1;
+		for (let i = 0; i < firstLine && i < rawLines.length; i++) {
+			offset += rawLines[i].length + 1;
+		}
 		for (const [index, line] of text.split("\n").entries()) {
 			const raw = rawLines[firstLine + index] ?? "";
 			const start = raw.lastIndexOf(line);
-			if (start < 0) return new SourceText(text, []);
+			if (start < 0) {
+				return new SourceText(text, []);
+			}
 			let from = offset + start;
 			if (index > 0) {
-				// Without dedentation, include the preceding newline in the same slice.
-				if (start === 0 && this.#ordered) from--;
-				else parts.push(this.slice(offset - 1, offset));
+				if (start === 0 && this.#ordered) {
+					from--;
+				} else {
+					parts.push(this.slice(offset - 1, offset));
+				}
 			}
 			parts.push(this.slice(from, offset + start + line.length));
 			offset += raw.length + 1;
@@ -126,44 +200,21 @@ export class SourceText {
 	static concat(parts: readonly SourceText[]): SourceText {
 		let text = "";
 		const spans: SourceSpan[] = [];
-		let allowUnmappedDecorations = false;
+		let allowUnmapped = false;
 		for (const part of parts) {
-			if (part.allowUnmappedDecorations) allowUnmappedDecorations = true;
+			allowUnmapped = allowUnmapped || part.allowUnmappedDecorations;
 			for (const span of part.spans) {
-				const start = text.length + span.start;
-				const end = text.length + span.end;
-				const prev = spans[spans.length - 1];
-				const prevIdentity = prev && !prev.atomic && prev.end - prev.start === prev.sourceEnd - prev.sourceStart;
-				const nextIdentity = !span.atomic && end - start === span.sourceEnd - span.sourceStart;
-				if (prev && prev.end === start && prevIdentity && nextIdentity && prev.sourceEnd === span.sourceStart) {
-					prev.end = end;
-					prev.sourceEnd = span.sourceEnd;
-				} else if (
-					prev &&
-					prev.end === start &&
-					!prevIdentity &&
-					!nextIdentity &&
-					prev.sourceStart === span.sourceStart &&
-					prev.sourceEnd === span.sourceEnd
-				) {
-					prev.end = end;
-				} else {
-					spans.push({ ...span, start, end });
-				}
+				appendConcatSpan(spans, span, text.length);
 			}
 			text += part.text;
 		}
-		return new SourceText(text, spans, allowUnmappedDecorations);
+		return new SourceText(text, spans, allowUnmapped);
 	}
 }
 
-// Set only while a renderer that reads selection sources renders its components.
 let readerRendering = false;
 
-/**
- * Run a render whose Text and Markdown lines carry selection sources. Only for a renderer that reads the sources and
- * removes their markers before output. Every other caller of render() gets lines without private markers.
- */
+/** Run a render whose Text and Markdown lines carry selection sources removed before output. */
 export function renderForSelectionReader<T>(render: () => T): T {
 	const outer = readerRendering;
 	readerRendering = true;
@@ -184,11 +235,60 @@ const sourceRecords = new Map<number, WeakRef<SelectionSource>>();
 const sourceCleanup = new FinalizationRegistry<number>((id) => sourceRecords.delete(id));
 const PROMPT_MARKER = /^\x1b\]133;[ABC](?:\x07|\x1b\\)$/;
 
+function advanceSpanIndex(spans: readonly SourceSpan[], start: number, pos: number): number {
+	let idx = start;
+	while (idx < spans.length && pos >= spans[idx].end) {
+		idx++;
+	}
+	return idx;
+}
+
+function nextAnnotatedSegment(
+	styled: string,
+	i: number,
+	pos: number,
+	span: SourceSpan | undefined,
+): { end: number; inside: boolean } {
+	const inside = span !== undefined && pos >= span.start;
+	const nextEsc = styled.indexOf("\x1b", i + 1);
+	const rawEnd = nextEsc < 0 ? styled.length : nextEsc;
+	const limit = span === undefined ? styled.length : i + (inside ? span.end : span.start) - pos;
+	return { end: Math.min(rawEnd, limit), inside };
+}
+
+function annotateSpans(styled: string, source: SourceText, runId: number): string {
+	let result = "";
+	let pos = 0;
+	let spanIdx = 0;
+	let active = -1;
+	for (let i = 0; i < styled.length; ) {
+		const ansi = extractAnsiCode(styled, i);
+		if (ansi) {
+			result += ansi.code;
+			i += ansi.length;
+			continue;
+		}
+		spanIdx = advanceSpanIndex(source.spans, spanIdx, pos);
+		const span = source.spans.at(spanIdx);
+		const { end, inside } = nextAnnotatedSegment(styled, i, pos, span);
+		if (inside && span !== undefined && active !== spanIdx) {
+			result += markerForSpan(span, runId, pos - span.start);
+			active = spanIdx;
+		} else if (!inside && active !== -1) {
+			result += SELECTION_SOURCE_END;
+			active = -1;
+		}
+		result += styled.slice(i, end);
+		pos += end - i;
+		i = end;
+	}
+	return active !== -1 ? result + SELECTION_SOURCE_END : result;
+}
+
 /** Original document and the source blocks owned by its current rendered frame. */
 export class SelectionDocument {
 	text: string;
 	readonly sources: SelectionSource[] = [];
-
 	constructor(text = "") {
 		this.text = text;
 	}
@@ -198,7 +298,6 @@ export class SelectionDocument {
 export class SelectionSource {
 	readonly id = ++nextSourceId;
 	private runId = this.id;
-
 	readonly text: string;
 	readonly document: SelectionDocument;
 	readonly offset: number;
@@ -212,7 +311,9 @@ export class SelectionSource {
 		this.document = document ?? new SelectionDocument(text);
 		this.offset = offset;
 		this.kind = kind;
-		if (!document) this.document.sources.push(this);
+		if (!document) {
+			this.document.sources.push(this);
+		}
 		sourceRecords.set(this.id, new WeakRef(this));
 		sourceCleanup.register(this, this.id);
 	}
@@ -221,22 +322,22 @@ export class SelectionSource {
 	useLocalRuns(): void {
 		this.runId = 0;
 	}
-
-	/** Rows reused before wrap() must also contribute their copy ranges to the new source. */
 	get rangeCount(): number {
 		return this.contentRanges.length;
 	}
-
 	rangesSince(start: number): readonly SourceRange[] | undefined {
 		return this.fullyMapped ? this.contentRanges.slice(start) : undefined;
 	}
-
 	includeRanges(ranges: readonly SourceRange[]): void {
-		for (const range of ranges) this.contentRanges.push(range);
+		for (const range of ranges) {
+			this.contentRanges.push(range);
+		}
 	}
 
 	format(outer: SourceText, inner: SourceText): void {
-		if (!outer.spans.length || !inner.spans.length) return;
+		if (outer.spans.length === 0 || inner.spans.length === 0) {
+			return;
+		}
 		this.formats.push([
 			outer.spans[0].sourceStart,
 			inner.spans[0].sourceStart,
@@ -246,132 +347,104 @@ export class SelectionSource {
 	}
 
 	annotate(styled: string, source: SourceText): string {
-		if (source.text.includes("\x1b")) source = stripAnsiSourceText(source);
-		if (!source.spans.length) {
-			if (!source.allowUnmappedDecorations && stripTerminalSequences(styled).trim()) this.fullyMapped = false;
+		const norm = source.text.includes("\x1b") ? stripAnsiSourceText(source) : source;
+		if (norm.spans.length === 0) {
+			if (!norm.allowUnmappedDecorations && stripTerminalSequences(styled).trim() !== "") {
+				this.fullyMapped = false;
+			}
 			return styled;
 		}
-		for (const span of source.spans) this.contentRanges.push({ start: span.sourceStart, end: span.sourceEnd });
-		styled = styled.replace(SELECTION_METADATA, "");
-		if (source.spans.length === 1 && source.spans[0].start === 0 && source.spans[0].end === source.text.length) {
-			const span = source.spans[0];
-			const identity = !span.atomic && span.end - span.start === span.sourceEnd - span.sourceStart;
-			return (
-				selectionRunMarker(
-					identity
-						? { kind: "identity", id: this.runId, offset: span.sourceStart }
-						: { kind: "atomic", id: this.runId, start: span.sourceStart, end: span.sourceEnd },
-				) +
-				styled +
-				SELECTION_SOURCE_END
-			);
+		for (const span of norm.spans) {
+			this.contentRanges.push({ start: span.sourceStart, end: span.sourceEnd });
 		}
-		let result = "";
-		let position = 0;
-		let spanIndex = 0;
-		let activeSpan = -1;
-		for (let i = 0; i < styled.length; ) {
-			const ansi = extractAnsiCode(styled, i);
-			if (ansi) {
-				result += ansi.code;
-				i += ansi.length;
-				continue;
-			}
-			while (spanIndex < source.spans.length && position >= source.spans[spanIndex].end) spanIndex++;
-			const span = source.spans[spanIndex];
-			if (span && position >= span.start && activeSpan !== spanIndex) {
-				const identity = !span.atomic && span.end - span.start === span.sourceEnd - span.sourceStart;
-				result += selectionRunMarker(
-					identity
-						? { kind: "identity", id: this.runId, offset: span.sourceStart + position - span.start }
-						: { kind: "atomic", id: this.runId, start: span.sourceStart, end: span.sourceEnd },
-				);
-				activeSpan = spanIndex;
-			} else if ((!span || position < span.start) && activeSpan !== -1) {
-				result += SELECTION_SOURCE_END;
-				activeSpan = -1;
-			}
-			let end = styled.indexOf("\x1b", i + 1);
-			if (end < 0) end = styled.length;
-			if (span) end = Math.min(end, i + (position < span.start ? span.start : span.end) - position);
-			result += styled.slice(i, end);
-			position += end - i;
-			i = end;
+		const cleaned = styled.replace(SELECTION_METADATA, "");
+		if (norm.spans.length === 1 && norm.spans[0].start === 0 && norm.spans[0].end === norm.text.length) {
+			return markerForSpan(norm.spans[0], this.runId, 0) + cleaned + SELECTION_SOURCE_END;
 		}
-		return activeSpan !== -1 ? result + SELECTION_SOURCE_END : result;
+		return annotateSpans(cleaned, norm, this.runId);
 	}
 
 	atomic(styled: string, source: SourceText, kind: "atomic" | "generated" = "atomic"): string {
-		if (!source.spans.length || !styled) return styled;
+		if (source.spans.length === 0 || styled === "") {
+			return styled;
+		}
 		const start = source.spans[0].sourceStart;
 		const end = source.spans[source.spans.length - 1].sourceEnd;
-		if (kind === "atomic") this.contentRanges.push({ start, end });
+		if (kind === "atomic") {
+			this.contentRanges.push({ start, end });
+		}
 		return selectionRunMarker({ kind, id: this.runId, start, end }) + styled + SELECTION_SOURCE_END;
 	}
 
 	/** A display-only prefix has no source range and does not require any adjacent text to be selected. */
 	generatedPrefix(styled: string): string {
-		return styled
+		return styled !== ""
 			? selectionRunMarker({ kind: "generated", id: this.runId, start: 0, end: 0 }) + styled + SELECTION_SOURCE_END
 			: "";
 	}
 
 	wrap(lines: string[]): string[] {
-		if (!lines.length) return lines;
-		if (!this.contentRanges.length && lines.some((line) => stripTerminalSequences(line).trim())) {
+		if (lines.length === 0) {
+			return lines;
+		}
+		if (this.contentRanges.length === 0 && lines.some((l) => stripTerminalSequences(l).trim() !== "")) {
 			this.fullyMapped = false;
 		}
-		if (!this.fullyMapped) return lines.map((line) => line.replace(SELECTION_METADATA, ""));
+		if (!this.fullyMapped) {
+			return lines.map((l) => l.replace(SELECTION_METADATA, ""));
+		}
 		this.contentRanges = mergeRanges(this.contentRanges);
-		return lines.map((line, index) => {
-			if (!this.runId) line = line.replace(/(\x1b\]pi:s[rag];)0;/g, `$1${this.id};`);
+		return lines.map((rawLine, index) => {
+			const line = this.runId === 0 ? rawLine.replace(/(\x1b\]pi:s[rag];)0;/g, `$1${this.id};`) : rawLine;
 			let prompt = "";
 			let prefix = "";
 			let offset = 0;
 			for (let ansi = extractAnsiCode(line, offset); ansi; ansi = extractAnsiCode(line, offset)) {
-				if (PROMPT_MARKER.test(ansi.code)) prompt += ansi.code;
-				else prefix += ansi.code;
+				if (PROMPT_MARKER.test(ansi.code)) {
+					prompt += ansi.code;
+				} else {
+					prefix += ansi.code;
+				}
 				offset += ansi.length;
 			}
-			const definition = index === 0 ? `\x1b]pi:sd;${this.id}\x07` : "";
-			return `${prompt}${definition}\x1b]pi:sc;${this.id}\x07${prefix}${line.slice(offset)}\x1b]pi:sz;${this.id}\x07`;
+			return `${prompt}${index === 0 ? `\x1b]pi:sd;${this.id}\x07` : ""}\x1b]pi:sc;${this.id}\x07${prefix}${line.slice(offset)}\x1b]pi:sz;${this.id}\x07`;
 		});
 	}
 
 	covers(ranges: readonly SourceRange[], target: SourceRange): boolean {
 		const selected = this.resolveRanges(ranges);
-		return this.contentRanges.every((content) => {
-			const start = Math.max(content.start, target.start);
-			const end = Math.min(content.end, target.end);
-			return end <= start || selected.some((range) => range.start <= start && range.end >= end);
+		return this.contentRanges.every((c) => {
+			const s = Math.max(c.start, target.start);
+			const e = Math.min(c.end, target.end);
+			return e <= s || selected.some((r) => r.start <= s && r.end >= e);
 		});
 	}
 
 	select(ranges: readonly SourceRange[]): { text: string; start: number; end: number; complete: boolean } {
 		const selected = this.resolveRanges(ranges);
-		if (!selected.length) {
+		if (selected.length === 0) {
 			return {
-				text: this.text.trim() ? "" : this.text,
+				text: this.text.trim() !== "" ? "" : this.text,
 				start: 0,
 				end: this.text.length,
 				complete: this.fullyMapped && this.kind === "trivia",
 			};
 		}
-		if (
-			this.contentRanges.every((content) =>
-				selected.some((range) => range.start <= content.start && range.end >= content.end),
-			)
-		) {
+		if (this.contentRanges.every((c) => selected.some((r) => r.start <= c.start && r.end >= c.end))) {
 			return { text: this.text, start: 0, end: this.text.length, complete: this.fullyMapped };
 		}
 		let start = selected[0].start;
 		let end = selected[selected.length - 1].end;
-		for (const [outerStart, contentStart, contentEnd, outerEnd] of this.formats) {
-			if (contentStart >= start) start = Math.min(start, outerStart);
-			if (contentEnd <= end) end = Math.max(end, outerEnd);
+		for (const [os, cs, ce, oe] of this.formats) {
+			if (cs >= start) {
+				start = Math.min(start, os);
+			}
+			if (ce <= end) {
+				end = Math.max(end, oe);
+			}
 		}
 		return {
-			text: selected.map(({ start, end }) => this.text.slice(start, end)).join("\n"),
+			text: selected.map(({ start: s, end: e }) => this.text.slice(s, e)).join("\n"),
 			start,
 			end,
 			complete: false,
@@ -381,32 +454,29 @@ export class SelectionSource {
 	private resolveRanges(ranges: readonly SourceRange[]): SourceRange[] {
 		const bridged: SourceRange[] = [];
 		for (const range of mergeRanges(ranges)) {
-			const previous = bridged[bridged.length - 1];
+			const prev = bridged.at(-1);
 			const gapHasContent =
-				previous &&
+				prev !== undefined &&
 				this.contentRanges.some(
-					(content) =>
-						content.start < range.start &&
-						content.end > previous.end &&
-						this.text.slice(Math.max(content.start, previous.end), Math.min(content.end, range.start)).trim(),
+					(c) =>
+						c.start < range.start &&
+						c.end > prev.end &&
+						this.text.slice(Math.max(c.start, prev.end), Math.min(c.end, range.start)).trim() !== "",
 				);
-			if (previous && !gapHasContent) previous.end = range.end;
-			else bridged.push({ ...range });
+			if (prev !== undefined && !gapHasContent) {
+				prev.end = range.end;
+			} else {
+				bridged.push({ ...range });
+			}
 		}
 		let selected = bridged;
-		for (const [start, contentStart, contentEnd, end] of this.formats) {
-			if (selected.some((range) => range.start <= contentStart && range.end >= contentEnd)) {
+		for (const [start, cs, ce, end] of this.formats) {
+			if (selected.some((r) => r.start <= cs && r.end >= ce)) {
 				selected = mergeRanges([...selected, { start, end }]);
 			}
 		}
 		return selected;
 	}
-}
-
-export interface SelectionColumns {
-	row: number;
-	start: number;
-	end: number;
 }
 
 /** Read the selected terminal cells without styles, private source markers, or image placeholders. */
@@ -416,143 +486,227 @@ export function displayedSelectionLine(line: string, start: number, end: number)
 	);
 }
 
-interface SelectedSource {
-	source: SelectionSource;
-	ranges: SourceRange[];
+class RowCopySession {
+	readonly tracker = new SelectionSourceTracker();
+	readonly active = new Set<number>();
+	fallback = "";
+	mappedRow = false;
+	rowDoc: SelectionDocument | undefined;
+	mixedDocs = false;
+	private readonly copyState: SelectionCopyState;
+
+	constructor(copyState: SelectionCopyState) {
+		this.copyState = copyState;
+	}
+
+	collect(text: string, from: number, to: number): void {
+		const run = this.tracker.run;
+		const src = run === undefined ? undefined : this.copyState.lookup(run.id);
+		this.mappedRow = this.mappedRow || src !== undefined;
+		if (to <= from) {
+			return;
+		}
+		if (src === undefined || run === undefined) {
+			this.fallback += this.active.size === 0 ? text.slice(from, to) : "";
+			return;
+		}
+		this.recordSourceRun(run, src, from, to);
+	}
+
+	private recordSourceRun(
+		run: NonNullable<SelectionSourceTracker["run"]>,
+		src: SelectedSource,
+		from: number,
+		to: number,
+	): void {
+		this.mixedDocs = this.mixedDocs || (this.rowDoc !== undefined && this.rowDoc !== src.source.document);
+		this.rowDoc = src.source.document;
+		if (run.kind === "generated") {
+			this.recordGenerated(run, src);
+			return;
+		}
+		const start = run.kind === "identity" ? run.offset + from : run.start;
+		const end = run.kind === "identity" ? run.offset + to : run.end;
+		this.copyState.recordRange(src, start, end);
+	}
+
+	private recordGenerated(run: SourceRange, src: SelectedSource): void {
+		if (run.start === run.end) {
+			this.copyState.selectedPrefix = true;
+		} else {
+			this.copyState.generated.set(run, src);
+		}
+	}
+
+	applyAnsi(code: string): void {
+		const def = /^\x1b]pi:sd;(\d+)\x07$/.exec(code);
+		if (def) {
+			this.copyState.sources.delete(Number(def[1]));
+		}
+		const scope = /^\x1b]pi:sc;(\d+)\x07$/.exec(code);
+		const end = /^\x1b]pi:sz;(\d+)\x07$/.exec(code);
+		if (scope) {
+			this.enterScope(Number(scope[1]));
+		} else if (end) {
+			this.active.delete(Number(end[1]));
+		}
+		this.tracker.process(code);
+	}
+
+	private enterScope(id: number): void {
+		const selected = this.copyState.lookup(id);
+		if (selected === undefined) {
+			return;
+		}
+		this.active.add(id);
+		this.mappedRow = true;
+		if (selected.source.text.trim() === "" && !this.copyState.parts.includes(selected)) {
+			this.copyState.parts.push(selected);
+		}
+	}
+
+	scanChunk(chunk: string, startCol: number, columns: SelectionColumns): number {
+		if (isPrintableAscii(chunk)) {
+			const from = Math.max(0, Math.ceil(columns.start - startCol));
+			const to = Math.min(chunk.length, Math.floor(columns.end - startCol));
+			this.collect(chunk, from, to);
+			this.tracker.advance(chunk.length);
+			return chunk.length;
+		}
+		let width = 0;
+		for (const { segment } of getGraphemeSegmenter().segment(chunk)) {
+			const w = visibleWidth(segment);
+			const inRange = startCol + width >= columns.start && startCol + width + w <= columns.end;
+			this.collect(segment, 0, inRange ? segment.length : 0);
+			this.tracker.advance(segment.length);
+			width += w;
+		}
+		return width;
+	}
+}
+
+class SelectionCopyState {
+	readonly sources = new Map<number, SelectedSource>();
+	readonly parts: Array<SelectedSource | string> = [];
+	readonly generated = new Map<SourceRange, SelectedSource>();
+	selectedPrefix = false;
+
+	lookup(id: number): SelectedSource | undefined {
+		const existing = this.sources.get(id);
+		if (existing !== undefined) {
+			return existing;
+		}
+		const source = sourceRecords.get(id)?.deref();
+		if (source === undefined) {
+			return undefined;
+		}
+		const created: SelectedSource = { source, ranges: [] };
+		this.sources.set(id, created);
+		return created;
+	}
+
+	recordRange(selected: SelectedSource, start: number, end: number): void {
+		if (selected.ranges.length === 0) {
+			this.parts.push(selected);
+		}
+		const prev = selected.ranges.at(-1);
+		if (prev !== undefined && start <= prev.end && end >= prev.start) {
+			prev.start = Math.min(prev.start, start);
+			prev.end = Math.max(prev.end, end);
+		} else {
+			selected.ranges.push({ start, end });
+		}
+	}
+
+	processRow(line: string, columns: SelectionColumns): boolean {
+		const row = new RowCopySession(this);
+		let col = 0;
+		for (let i = 0; i < line.length; ) {
+			const ansi = extractAnsiCode(line, i);
+			if (ansi) {
+				row.applyAnsi(ansi.code);
+				i += ansi.length;
+				continue;
+			}
+			const nextEsc = line.indexOf("\x1b", i);
+			const textEnd = nextEsc < 0 ? line.length : Math.max(i + 1, nextEsc);
+			col += row.scanChunk(line.slice(i, textEnd), col, columns);
+			i = textEnd;
+		}
+		const clean = stripKittyUnicodePlaceholders(row.fallback);
+		if (row.mixedDocs || (row.rowDoc !== undefined && clean.trim() !== "")) {
+			return false;
+		}
+		if (!row.mappedRow || clean.trim() !== "") {
+			this.parts.push(`${clean.trimEnd()}\n`);
+		}
+		return true;
+	}
+}
+
+function joinDocumentGroup(
+	parts: readonly (SelectedSource | string)[],
+	start: number,
+): [SelectionDocument, SelectedSource[], number] {
+	const first = parts[start];
+	if (typeof first === "string") {
+		throw new Error("Expected selected source");
+	}
+	const doc = first.source.document;
+	const group = [first];
+	let end = start;
+	while (end + 1 < parts.length) {
+		const next = parts[end + 1];
+		if (typeof next === "string" || next.source.document !== doc) {
+			break;
+		}
+		group.push(next);
+		end++;
+	}
+	return [doc, group, end];
+}
+
+function joinCopyParts(parts: readonly (SelectedSource | string)[]): string {
+	let text = "";
+	let prevDoc: SelectionDocument | undefined;
+	for (let i = 0; i < parts.length; i++) {
+		const part = parts[i];
+		if (typeof part === "string") {
+			text += prevDoc !== undefined && text !== "" && !text.endsWith("\n") ? "\n" : "";
+			text += i === parts.length - 1 ? part.slice(0, -1) : part;
+			prevDoc = undefined;
+			continue;
+		}
+		const [doc, group, end] = joinDocumentGroup(parts, i);
+		text += prevDoc !== undefined && prevDoc !== doc && !text.endsWith("\n") ? "\n" : "";
+		text += copyDocumentSelection(doc, group);
+		prevDoc = doc;
+		i = end;
+	}
+	return text;
 }
 
 /** Extract source ranges; components without source annotations keep terminal-cell copying. */
 export function copySelectionSource(lines: readonly string[], selection: readonly SelectionColumns[]): string {
-	const sources = new Map<number, SelectedSource>();
-	const parts: Array<SelectedSource | string> = [];
-	const generated = new Map<SourceRange, SelectedSource>();
-	let selectedPrefix = false;
+	const state = new SelectionCopyState();
 	const displayedText = () =>
 		selection.map(({ row, start, end }) => displayedSelectionLine(lines[row] ?? "", start, end).trimEnd()).join("\n");
-	const selectedSource = (id: number): SelectedSource | undefined => {
-		let selected = sources.get(id);
-		if (!selected) {
-			const source = sourceRecords.get(id)?.deref();
-			if (!source) return undefined;
-			selected = { source, ranges: [] };
-			sources.set(id, selected);
-		}
-		return selected;
-	};
 	for (const columns of selection) {
-		const line = lines[columns.row] ?? "";
-		const tracker = new SelectionSourceTracker();
-		const activeSources = new Set<number>();
-		let column = 0;
-		let fallback = "";
-		let mappedRow = false;
-		let rowDocument: SelectionDocument | undefined;
-		let mixedDocuments = false;
-		const collect = (text: string, from: number, to: number) => {
-			const run = tracker.run;
-			const source = run && selectedSource(run.id);
-			if (source) mappedRow = true;
-			if (to <= from) return;
-			if (!source) {
-				if (activeSources.size === 0) fallback += text.slice(from, to);
-				return;
-			}
-			if (rowDocument && rowDocument !== source.source.document) mixedDocuments = true;
-			rowDocument = source.source.document;
-			if (run.kind === "generated") {
-				if (run.start === run.end) selectedPrefix = true;
-				else generated.set(run, source);
-				return;
-			}
-			if (!source.ranges.length) parts.push(source);
-			const start = run.kind === "identity" ? run.offset + from : run.start;
-			const end = run.kind === "identity" ? run.offset + to : run.end;
-			const previous = source.ranges[source.ranges.length - 1];
-			if (previous && start <= previous.end && end >= previous.start) {
-				previous.start = Math.min(previous.start, start);
-				previous.end = Math.max(previous.end, end);
-			} else source.ranges.push({ start, end });
-		};
-		for (let i = 0; i < line.length; ) {
-			const ansi = extractAnsiCode(line, i);
-			if (ansi) {
-				const definition = /^\x1b]pi:sd;(\d+)\x07$/.exec(ansi.code);
-				const scope = /^\x1b]pi:sc;(\d+)\x07$/.exec(ansi.code);
-				const end = /^\x1b]pi:sz;(\d+)\x07$/.exec(ansi.code);
-				if (definition) sources.delete(Number(definition[1]));
-				if (scope) {
-					const id = Number(scope[1]);
-					const selected = selectedSource(id);
-					if (selected) {
-						activeSources.add(id);
-						mappedRow = true;
-						if (!selected.source.text.trim() && !parts.includes(selected)) parts.push(selected);
-					}
-				} else if (end) {
-					activeSources.delete(Number(end[1]));
-				}
-				tracker.process(ansi.code);
-				i += ansi.length;
-				continue;
-			}
-			let textEnd = line.indexOf("\x1b", i);
-			if (textEnd < 0) textEnd = line.length;
-			if (textEnd === i) textEnd++;
-			const chunk = line.slice(i, textEnd);
-			if (isPrintableAscii(chunk)) {
-				// No markers inside this run, and every cell is one UTF-16 unit.
-				const from = Math.max(0, Math.ceil(columns.start - column));
-				const to = Math.min(chunk.length, Math.floor(columns.end - column));
-				collect(chunk, from, to);
-				tracker.advance(chunk.length);
-				column += chunk.length;
-			} else {
-				for (const { segment } of getGraphemeSegmenter().segment(chunk)) {
-					const width = visibleWidth(segment);
-					const selected = column >= columns.start && column + width <= columns.end;
-					collect(segment, 0, selected ? segment.length : 0);
-					tracker.advance(segment.length);
-					column += width;
-				}
-			}
-			i = textEnd;
-		}
-		fallback = stripKittyUnicodePlaceholders(fallback);
-		// Independent side-by-side components have no shared source order or separator.
-		if (mixedDocuments || (rowDocument && fallback.trim())) {
+		if (!state.processRow(lines[columns.row] ?? "", columns)) {
 			return displayedText();
 		}
-		if (!mappedRow || fallback.trim()) parts.push(`${fallback.trimEnd()}\n`);
 	}
-	// A generated link URL belongs to its label's source only when that label is fully selected.
-	for (const [range, selected] of generated) {
-		if (!selected.source.covers(selected.ranges, range)) return displayedText();
-	}
-	let text = "";
-	let previousDocument: SelectionDocument | undefined;
-	for (let index = 0; index < parts.length; index++) {
-		const part = parts[index];
-		if (typeof part === "string") {
-			if (previousDocument && text && !text.endsWith("\n")) text += "\n";
-			text += index === parts.length - 1 ? part.slice(0, -1) : part;
-			previousDocument = undefined;
-		} else {
-			const document = part.source.document;
-			const group = [part];
-			while (index + 1 < parts.length) {
-				const next = parts[index + 1];
-				if (typeof next === "string" || next.source.document !== document) break;
-				group.push(next);
-				index++;
-			}
-			if (previousDocument && previousDocument !== document && !text.endsWith("\n")) text += "\n";
-			text += copyDocumentSelection(document, group);
-			previousDocument = document;
+	for (const [range, selected] of state.generated) {
+		if (!selected.source.covers(selected.ranges, range)) {
+			return displayedText();
 		}
 	}
-	if (text.trim() || selectedPrefix) return text;
+	const text = joinCopyParts(state.parts);
+	if (text.trim() !== "" || state.selectedPrefix) {
+		return text;
+	}
 	const displayed = displayedText();
-	return displayed.trim() ? displayed : text;
+	return displayed.trim() !== "" ? displayed : text;
 }
 
 function copyDocumentSelection(document: SelectionDocument, parts: readonly SelectedSource[]): string {
@@ -560,66 +714,60 @@ function copyDocumentSelection(document: SelectionDocument, parts: readonly Sele
 	if (
 		parts.some((part) => part.ranges.length > 0) &&
 		document.sources.every((source) => (selected.get(source) ?? source.select([])).complete)
-	)
+	) {
 		return document.text;
-
+	}
 	let text = "";
 	let previousEnd: number | undefined;
-	for (const [source, selection] of selected) {
-		const start = source.offset + selection.start;
-		if (previousEnd !== undefined) text += document.text.slice(previousEnd, start);
-		text += selection.text;
-		previousEnd = source.offset + selection.end;
+	for (const [source, sel] of selected) {
+		if (previousEnd !== undefined) {
+			text += document.text.slice(previousEnd, source.offset + sel.start);
+		}
+		text += sel.text;
+		previousEnd = source.offset + sel.end;
 	}
 	return text;
-}
-
-interface SourceRange {
-	start: number;
-	end: number;
 }
 
 function mergeRanges(ranges: readonly SourceRange[]): SourceRange[] {
 	const result: SourceRange[] = [];
 	for (const range of [...ranges].sort((a, b) => a.start - b.start)) {
-		const previous = result[result.length - 1];
-		if (previous && range.start <= previous.end) previous.end = Math.max(previous.end, range.end);
-		else result.push({ ...range });
+		const prev = result.at(-1);
+		if (prev !== undefined && range.start <= prev.end) {
+			prev.end = Math.max(prev.end, range.end);
+		} else {
+			result.push({ ...range });
+		}
 	}
 	return result;
 }
 
-function stripAnsiSourceText(source: SourceText): SourceText {
-	const parts: SourceText[] = [];
+function scanPlainSegments(text: string, onPlain: (start: number, end: number) => void): void {
 	let plainStart = 0;
-	for (let i = 0; i < source.text.length; ) {
-		const ansi = extractAnsiCode(source.text, i);
+	for (let i = 0; i < text.length; ) {
+		const ansi = extractAnsiCode(text, i);
 		if (!ansi) {
 			i++;
 			continue;
 		}
-		if (i > plainStart) parts.push(source.slice(plainStart, i));
+		if (i > plainStart) {
+			onPlain(plainStart, i);
+		}
 		i += ansi.length;
 		plainStart = i;
 	}
-	if (plainStart === 0) return source;
-	if (plainStart < source.text.length) parts.push(source.slice(plainStart));
-	return SourceText.concat(parts);
+	if (plainStart < text.length) {
+		onPlain(plainStart, text.length);
+	}
 }
 
-interface VisibleRun {
-	rawStart: number;
-	rawEnd: number;
-	visStart: number;
-	visEnd: number;
+function stripAnsiSourceText(source: SourceText): SourceText {
+	const parts: SourceText[] = [];
+	scanPlainSegments(source.text, (start, end) => parts.push(source.slice(start, end)));
+	return parts.length === 1 && parts[0].text.length === source.text.length ? source : SourceText.concat(parts);
 }
 
-interface VisibleText {
-	text: string;
-	runs: VisibleRun[];
-}
-
-function decomposeVisibleText(raw: string, rawOffset: number): VisibleText {
+function decomposeVisibleText(raw: string, rawOffset: number): { text: string; runs: VisibleRun[] } {
 	if (!raw.includes("\x1b")) {
 		return {
 			text: raw,
@@ -631,26 +779,11 @@ function decomposeVisibleText(raw: string, rawOffset: number): VisibleText {
 	}
 	let text = "";
 	const runs: VisibleRun[] = [];
-	let plainStart = 0;
-	for (let i = 0; i < raw.length; ) {
-		const ansi = extractAnsiCode(raw, i);
-		if (!ansi) {
-			i++;
-			continue;
-		}
-		if (i > plainStart) {
-			const visStart = text.length;
-			text += raw.slice(plainStart, i);
-			runs.push({ rawStart: rawOffset + plainStart, rawEnd: rawOffset + i, visStart, visEnd: text.length });
-		}
-		i += ansi.length;
-		plainStart = i;
-	}
-	if (plainStart < raw.length) {
+	scanPlainSegments(raw, (start, end) => {
 		const visStart = text.length;
-		text += raw.slice(plainStart);
-		runs.push({ rawStart: rawOffset + plainStart, rawEnd: rawOffset + raw.length, visStart, visEnd: text.length });
-	}
+		text += raw.slice(start, end);
+		runs.push({ rawStart: rawOffset + start, rawEnd: rawOffset + end, visStart, visEnd: text.length });
+	});
 	return { text, runs };
 }
 
@@ -663,34 +796,33 @@ function emitMappedRange(
 	sourceEnd: number,
 	atomic: boolean,
 ): void {
-	if (visEnd <= visStart || sourceEnd <= sourceStart) return;
+	if (visEnd <= visStart || sourceEnd <= sourceStart) {
+		return;
+	}
 	for (const run of runs) {
-		if (run.visEnd <= visStart) continue;
-		if (run.visStart >= visEnd) break;
+		if (run.visEnd <= visStart) {
+			continue;
+		}
+		if (run.visStart >= visEnd) {
+			break;
+		}
 		const from = Math.max(visStart, run.visStart);
 		const to = Math.min(visEnd, run.visEnd);
 		const rawStart = run.rawStart + (from - run.visStart);
 		const rawEnd = run.rawStart + (to - run.visStart);
-		if (atomic) {
-			spans.push({ start: rawStart, end: rawEnd, sourceStart, sourceEnd, atomic: true });
-		} else {
-			spans.push({
-				start: rawStart,
-				end: rawEnd,
-				sourceStart: sourceStart + (from - visStart),
-				sourceEnd: sourceStart + (to - visStart),
-			});
-		}
+		spans.push(
+			atomic
+				? { start: rawStart, end: rawEnd, sourceStart, sourceEnd, atomic: true }
+				: {
+						start: rawStart,
+						end: rawEnd,
+						sourceStart: sourceStart + (from - visStart),
+						sourceEnd: sourceStart + (to - visStart),
+					},
+		);
 	}
 }
 
-interface TextSegment {
-	text: string;
-	start: number;
-	end: number;
-}
-
-// Match line bodies, including empty ones, but keep end after the original Markdown line break for copying.
 function splitLinesWithOffsets(text: string): TextSegment[] {
 	const lines: TextSegment[] = [];
 	let start = 0;
@@ -705,186 +837,201 @@ function splitLinesWithOffsets(text: string): TextSegment[] {
 	return lines;
 }
 
-// Split on ASCII spaces/tabs/newlines (never NBSP) and Markdown delimiter punctuation so decorated tokens like
-// `**\uf012 Status:**` align their `**` and `Status:` independently while NBSP-joined pills stay atomic.
 const ALIGN_TOKEN_REGEX = /\*\*|__|[`~*_[\]()#]+|[^ \t\r\n`~*_[\]()#]+/g;
+const tokenizeForAlign = (text: string): TextSegment[] =>
+	Array.from(text.matchAll(ALIGN_TOKEN_REGEX), (m) => ({ text: m[0], start: m.index, end: m.index + m[0].length }));
 
-function tokenizeForAlign(text: string): TextSegment[] {
-	const tokens: TextSegment[] = [];
-	for (const match of text.matchAll(ALIGN_TOKEN_REGEX)) {
-		tokens.push({ text: match[0], start: match.index, end: match.index + match[0].length });
-	}
-	return tokens;
-}
-
-/** Return matched index pairs `[aIndex, bIndex]` in strictly increasing order. */
 function matchSequence(a: readonly string[], b: readonly string[]): Array<[number, number]> {
 	const pairs: Array<[number, number]> = [];
-	let aIdx = 0;
-	let bIdx = 0;
+	let ai = 0;
+	let bi = 0;
 	for (const change of diffArrays([...a], [...b])) {
 		if (change.removed) {
-			aIdx += change.count;
+			ai += change.count;
 		} else if (change.added) {
-			bIdx += change.count;
+			bi += change.count;
 		} else {
 			for (let k = 0; k < change.count; k++) {
-				pairs.push([aIdx + k, bIdx + k]);
+				pairs.push([ai + k, bi + k]);
 			}
-			aIdx += change.count;
-			bIdx += change.count;
+			ai += change.count;
+			bi += change.count;
 		}
 	}
 	return pairs;
 }
 
-function commonPrefixLength(a: string, b: string): number {
-	const limit = Math.min(a.length, b.length);
+function commonAffixLength(a: string, b: string, fromEnd: boolean, maxLen: number): number {
 	let i = 0;
-	while (i < limit && a.charCodeAt(i) === b.charCodeAt(i)) i++;
-	return i;
-}
-
-function commonSuffixLength(a: string, b: string, maxLen: number): number {
-	let i = 0;
-	while (i < maxLen && a.charCodeAt(a.length - 1 - i) === b.charCodeAt(b.length - 1 - i)) i++;
+	while (
+		i < maxLen &&
+		(fromEnd
+			? a.charCodeAt(a.length - 1 - i) === b.charCodeAt(b.length - 1 - i)
+			: a.charCodeAt(i) === b.charCodeAt(i))
+	) {
+		i++;
+	}
 	return i;
 }
 
 function sharesWord(a: string, b: string): boolean {
 	const aWords = a.match(/[A-Za-z0-9]{2,}/g);
-	if (!aWords) return false;
+	if (!aWords) {
+		return false;
+	}
 	const bWords = new Set(b.match(/[A-Za-z0-9]{2,}/g));
-	if (bWords.size === 0) return false;
-	return aWords.some((word) => bWords.has(word));
-}
-
-interface AlignStats {
-	deletedNonWhitespace: boolean;
+	return bWords.size > 0 && aWords.some((word) => bWords.has(word));
 }
 
 function emitGap(
 	spans: SourceSpan[],
 	runs: readonly VisibleRun[],
-	origText: string,
-	origOffset: number,
-	visText: string,
-	visOffset: number,
-	stats: AlignStats,
-	hasLocalAnchor: boolean,
-): void {
-	const prefix = commonPrefixLength(origText, visText);
-	const suffix = commonSuffixLength(origText, visText, Math.min(origText.length, visText.length) - prefix);
-	if (prefix > 0) {
-		emitMappedRange(spans, runs, visOffset, visOffset + prefix, origOffset, origOffset + prefix, false);
-	}
-	const origRemStart = prefix;
-	const origRemEnd = origText.length - suffix;
-	const visRemStart = prefix;
-	const visRemEnd = visText.length - suffix;
-	const origRem = origText.slice(origRemStart, origRemEnd);
-	const visRem = visText.slice(visRemStart, visRemEnd);
-	if (origRem.length > 0 && visRem.length > 0) {
-		if (hasLocalAnchor || sharesWord(origRem, visRem)) {
-			emitMappedRange(
-				spans,
-				runs,
-				visOffset + visRemStart,
-				visOffset + visRemEnd,
-				origOffset + origRemStart,
-				origOffset + origRemEnd,
-				true,
-			);
-		} else if (origRem.trim()) {
-			stats.deletedNonWhitespace = true;
-		}
-	} else if (origRem.trim()) {
-		stats.deletedNonWhitespace = true;
-	}
-	if (suffix > 0) {
+	orig: TextSlice,
+	vis: TextSlice,
+	anchored: boolean,
+): boolean {
+	const prefix = commonAffixLength(orig.text, vis.text, false, Math.min(orig.text.length, vis.text.length));
+	const suffix = commonAffixLength(orig.text, vis.text, true, Math.min(orig.text.length, vis.text.length) - prefix);
+	emitMappedRange(spans, runs, vis.start, vis.start + prefix, orig.start, orig.start + prefix, false);
+	const origEnd = orig.text.length - suffix;
+	const visEnd = vis.text.length - suffix;
+	const origRem = orig.text.slice(prefix, origEnd);
+	const visRem = vis.text.slice(prefix, visEnd);
+	let deleted = false;
+	if (origRem.length > 0 && visRem.length > 0 && (anchored || sharesWord(origRem, visRem))) {
 		emitMappedRange(
 			spans,
 			runs,
-			visOffset + visRemEnd,
-			visOffset + visText.length,
-			origOffset + origRemEnd,
-			origOffset + origText.length,
-			false,
+			vis.start + prefix,
+			vis.start + visEnd,
+			orig.start + prefix,
+			orig.start + origEnd,
+			true,
 		);
+	} else if (origRem.trim() !== "") {
+		deleted = true;
 	}
+	emitMappedRange(
+		spans,
+		runs,
+		vis.start + visEnd,
+		vis.start + vis.text.length,
+		orig.start + origEnd,
+		orig.start + orig.text.length,
+		false,
+	);
+	return deleted;
 }
 
-function alignRange(
-	spans: SourceSpan[],
-	origText: string,
-	origOffset: number,
-	transText: string,
-	transOffset: number,
-	stats: AlignStats,
-): void {
-	if (origText === transText) {
-		if (origText.length > 0) {
+function alignRange(spans: SourceSpan[], orig: TextSlice, trans: TextSlice): boolean {
+	if (orig.text === trans.text) {
+		if (orig.text.length > 0) {
 			spans.push({
-				start: transOffset,
-				end: transOffset + transText.length,
-				sourceStart: origOffset,
-				sourceEnd: origOffset + origText.length,
+				start: trans.start,
+				end: trans.start + trans.text.length,
+				sourceStart: orig.start,
+				sourceEnd: orig.start + orig.text.length,
 			});
 		}
-		return;
+		return false;
 	}
-	const visible = decomposeVisibleText(transText, transOffset);
-	if (visible.text === origText) {
-		emitMappedRange(spans, visible.runs, 0, visible.text.length, origOffset, origOffset + origText.length, false);
-		return;
+	const visible = decomposeVisibleText(trans.text, trans.start);
+	if (visible.text === orig.text) {
+		emitMappedRange(spans, visible.runs, 0, visible.text.length, orig.start, orig.start + orig.text.length, false);
+		return false;
 	}
-	const origTokens = tokenizeForAlign(origText);
+	const origTokens = tokenizeForAlign(orig.text);
 	const visTokens = tokenizeForAlign(visible.text);
 	const matches = matchSequence(
 		origTokens.map((t) => t.text),
 		visTokens.map((t) => t.text),
 	);
-	const hasLocalAnchor = matches.length > 0;
-	if (!hasLocalAnchor && !sharesWord(origText, visible.text)) {
-		if (origText.trim()) stats.deletedNonWhitespace = true;
-		return;
+	const anchored = matches.length > 0;
+	if (!anchored && !sharesWord(orig.text, visible.text)) {
+		return orig.text.trim() !== "";
 	}
-	let origCursor = 0;
-	let visCursor = 0;
+	let oc = 0;
+	let vc = 0;
+	let deleted = false;
 	for (const [oi, vi] of matches) {
 		const ot = origTokens[oi];
 		const vt = visTokens[vi];
+		deleted =
+			emitGap(
+				spans,
+				visible.runs,
+				{ text: orig.text.slice(oc, ot.start), start: orig.start + oc },
+				{ text: visible.text.slice(vc, vt.start), start: vc },
+				anchored,
+			) || deleted;
+		emitMappedRange(spans, visible.runs, vt.start, vt.end, orig.start + ot.start, orig.start + ot.end, false);
+		oc = ot.end;
+		vc = vt.end;
+	}
+	return (
 		emitGap(
 			spans,
 			visible.runs,
-			origText.slice(origCursor, ot.start),
-			origOffset + origCursor,
-			visible.text.slice(visCursor, vt.start),
-			visCursor,
-			stats,
-			hasLocalAnchor,
-		);
-		emitMappedRange(spans, visible.runs, vt.start, vt.end, origOffset + ot.start, origOffset + ot.end, false);
-		origCursor = ot.end;
-		visCursor = vt.end;
-	}
-	emitGap(
-		spans,
-		visible.runs,
-		origText.slice(origCursor),
-		origOffset + origCursor,
-		visible.text.slice(visCursor),
-		visCursor,
-		stats,
-		hasLocalAnchor,
+			{ text: orig.text.slice(oc), start: orig.start + oc },
+			{ text: visible.text.slice(vc), start: vc },
+			anchored,
+		) || deleted
 	);
+}
+
+function alignLineSegment(spans: SourceSpan[], orig: TextSegment, trans: TextSegment): boolean {
+	const deleted = alignRange(spans, orig, trans);
+	const sourceStart = orig.start + orig.text.length;
+	const start = trans.start + trans.text.length;
+	if (sourceStart < orig.end && start < trans.end) {
+		spans.push({ start, end: trans.end, sourceStart, sourceEnd: orig.end, atomic: true });
+	}
+	return deleted;
+}
+
+function alignMismatchedLines(
+	spans: SourceSpan[],
+	original: string,
+	transformed: string,
+	origLines: readonly TextSegment[],
+	transLines: readonly TextSegment[],
+): boolean {
+	const lineMatches = matchSequence(
+		origLines.map((l) => l.text),
+		transLines.map((l) => stripTerminalSequences(l.text)),
+	);
+	let oc = 0;
+	let tc = 0;
+	let deleted = false;
+	const alignHunk = (origEnd: number, transEnd: number): boolean => {
+		const os = oc < origLines.length ? origLines[oc].start : original.length;
+		const oe = origEnd > oc ? origLines[origEnd - 1].end : os;
+		const ts = tc < transLines.length ? transLines[tc].start : transformed.length;
+		const te = transEnd > tc ? transLines[transEnd - 1].end : ts;
+		if (oe === os) {
+			return false;
+		}
+		if (te === ts) {
+			return original.slice(os, oe).trim() !== "";
+		}
+		return alignRange(
+			spans,
+			{ text: original.slice(os, oe), start: os },
+			{ text: transformed.slice(ts, te), start: ts },
+		);
+	};
+	for (const [oi, ti] of lineMatches) {
+		deleted = alignHunk(oi, ti) || deleted;
+		deleted = alignLineSegment(spans, origLines[oi], transLines[ti]) || deleted;
+		oc = oi + 1;
+		tc = ti + 1;
+	}
+	return alignHunk(origLines.length, transLines.length) || deleted;
 }
 
 /**
  * Map transformed Markdown text back to positions in `original` while ignoring injected ANSI codes and
- * preserving atomic replacements (e.g. status pills) and unmapped visual decorations (e.g. prefix icons).
- * Returns `undefined` when the transform omits, truncates, or replaces original content with unrelated text,
- * so callers fall back to displayed-cell copying instead of resurrecting omitted source text.
+ * preserving atomic replacements and unmapped decorations. Returns `undefined` on omissions or unrelated rewrites.
  */
 export function alignSourceText(original: string, transformed: string): SourceText | undefined {
 	if (transformed === original) {
@@ -893,57 +1040,13 @@ export function alignSourceText(original: string, transformed: string): SourceTe
 	const origLines = splitLinesWithOffsets(original);
 	const transLines = splitLinesWithOffsets(transformed);
 	const spans: SourceSpan[] = [];
-	const stats: AlignStats = { deletedNonWhitespace: false };
-
-	const alignLine = (orig: TextSegment, trans: TextSegment): void => {
-		alignRange(spans, orig.text, orig.start, trans.text, trans.start, stats);
-		const sourceStart = orig.start + orig.text.length;
-		const start = trans.start + trans.text.length;
-		if (sourceStart < orig.end && start < trans.end) {
-			spans.push({ start, end: trans.end, sourceStart, sourceEnd: orig.end, atomic: true });
-		}
-	};
+	let deleted = false;
 	if (origLines.length === transLines.length) {
 		for (let i = 0; i < origLines.length; i++) {
-			alignLine(origLines[i], transLines[i]);
+			deleted = alignLineSegment(spans, origLines[i], transLines[i]) || deleted;
 		}
 	} else {
-		const transVisibleLines = transLines.map((line) => stripTerminalSequences(line.text));
-		const lineMatches = matchSequence(
-			origLines.map((line) => line.text),
-			transVisibleLines,
-		);
-		let origCursor = 0;
-		let transCursor = 0;
-		const alignHunk = (origEnd: number, transEnd: number): void => {
-			if (origEnd === origCursor && transEnd === transCursor) return;
-			const origStartOffset = origCursor < origLines.length ? origLines[origCursor].start : original.length;
-			const origEndOffset = origEnd > origCursor ? origLines[origEnd - 1].end : origStartOffset;
-			const transStartOffset = transCursor < transLines.length ? transLines[transCursor].start : transformed.length;
-			const transEndOffset = transEnd > transCursor ? transLines[transEnd - 1].end : transStartOffset;
-			if (origEndOffset === origStartOffset) return;
-			if (transEndOffset === transStartOffset) {
-				if (original.slice(origStartOffset, origEndOffset).trim()) stats.deletedNonWhitespace = true;
-				return;
-			}
-			alignRange(
-				spans,
-				original.slice(origStartOffset, origEndOffset),
-				origStartOffset,
-				transformed.slice(transStartOffset, transEndOffset),
-				transStartOffset,
-				stats,
-			);
-		};
-		for (const [oi, ti] of lineMatches) {
-			alignHunk(oi, ti);
-			alignLine(origLines[oi], transLines[ti]);
-			origCursor = oi + 1;
-			transCursor = ti + 1;
-		}
-		alignHunk(origLines.length, transLines.length);
+		deleted = alignMismatchedLines(spans, original, transformed, origLines, transLines);
 	}
-
-	if (spans.length === 0 || stats.deletedNonWhitespace) return undefined;
-	return new SourceText(transformed, spans, true);
+	return spans.length === 0 || deleted ? undefined : new SourceText(transformed, spans, true);
 }

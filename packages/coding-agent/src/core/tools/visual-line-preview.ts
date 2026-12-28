@@ -18,12 +18,10 @@ export function truncateToVisualLines(
 ): VisualTruncateResult {
 	const allLines = new Text(text, paddingX, 0).render(width).map(stripSelectionMetadata);
 	const skippedCount = Math.max(0, allLines.length - maxVisualLines);
-	const visualLines =
-		skippedCount === 0
-			? allLines
-			: keep === "start"
-				? allLines.slice(0, maxVisualLines)
-				: allLines.slice(-maxVisualLines);
+	if (skippedCount === 0) {
+		return { visualLines: allLines, skippedCount };
+	}
+	const visualLines = keep === "start" ? allLines.slice(0, maxVisualLines) : allLines.slice(-maxVisualLines);
 	return { visualLines, skippedCount };
 }
 
@@ -45,7 +43,7 @@ export interface VisualLinePreviewOptions {
  * Text's own lines, so it changes whenever they do: for a new width, and between a fullscreen frame and other callers.
  */
 export class VisualLinePreview implements Component {
-	private options: VisualLinePreviewOptions;
+	private readonly options: VisualLinePreviewOptions;
 	private readonly text: Text;
 	private cachedSource: readonly string[] | undefined;
 	private cachedLines: readonly string[] = [];

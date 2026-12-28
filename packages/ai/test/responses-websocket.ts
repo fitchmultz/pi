@@ -34,41 +34,44 @@ export class FakeWebSocketHarness {
 	}
 
 	install(): void {
-		const harness = this;
+		const { sockets, sent, handlers, connectBehaviors } = this;
+		const allocateId = () => this.nextId++;
 		class FakeWebSocket {
 			readyState = 0;
 			private readonly listeners = new Map<string, Set<FakeListener>>();
 			private readonly control: FakeSocketControl;
 
 			constructor(url: string, options?: { headers?: Record<string, string> }) {
-				const id = harness.nextId++;
-				const socket = this;
+				const id = allocateId();
 				this.control = {
 					id,
 					url,
 					headers: options?.headers ?? {},
 					closed: false,
-					emitOpen() {
-						socket.readyState = 1;
-						socket.dispatch("open", {});
+					emitOpen: () => {
+						this.readyState = 1;
+						this.dispatch("open", {});
 					},
-					emitMessage(payload) {
-						socket.dispatch("message", { data: JSON.stringify(payload) });
+					emitMessage: (payload) => {
+						this.dispatch("message", { data: JSON.stringify(payload) });
 					},
-					emitError(message) {
-						socket.dispatch("error", { message });
+					emitError: (message) => {
+						this.dispatch("error", { message });
 					},
-					emitClose(code = 1000, reason = "") {
-						socket.readyState = 3;
-						socket.control.closed = true;
-						socket.dispatch("close", { code, reason });
+					emitClose: (code = 1000, reason = "") => {
+						this.readyState = 3;
+						this.control.closed = true;
+						this.dispatch("close", { code, reason });
 					},
 				};
-				harness.sockets.push(this.control);
-				const behavior = harness.connectBehaviors.shift();
+				sockets.push(this.control);
+				const behavior = connectBehaviors.shift();
 				queueMicrotask(() => {
-					if (behavior) behavior(this.control);
-					else this.control.emitOpen();
+					if (behavior) {
+						behavior(this.control);
+					} else {
+						this.control.emitOpen();
+					}
 				});
 			}
 
@@ -86,23 +89,29 @@ export class FakeWebSocketHarness {
 			}
 
 			send(data: string): void {
-				const payload = JSON.parse(data) as Record<string, unknown>;
-				harness.sent.push({ socketId: this.control.id, payload });
-				const handler = harness.handlers.shift();
+				const parsed: unknown = JSON.parse(data);
+				if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+					throw new Error("Expected JSON object WebSocket payload");
+				}
+				const payload: Record<string, unknown> = Object.fromEntries(Object.entries(parsed));
+				sent.push({ socketId: this.control.id, payload });
+				const handler = handlers.shift();
 				if (handler) {
 					queueMicrotask(() => handler(this.control, payload));
 				}
 			}
 
 			close(code = 1000, reason = ""): void {
-				if (this.control.closed) return;
+				if (this.control.closed) {
+					return;
+				}
 				this.control.closed = true;
 				this.readyState = 3;
 				this.dispatch("close", { code, reason });
 			}
 
 			private dispatch(type: string, event: unknown): void {
-				for (const listener of [...(this.listeners.get(type) ?? [])]) {
+				for (const listener of Array.from(this.listeners.get(type) ?? [])) {
 					listener(event);
 				}
 			}

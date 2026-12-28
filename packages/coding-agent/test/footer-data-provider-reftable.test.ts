@@ -1,20 +1,21 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import type * as fs from "node:fs";
+import { mkdtempSync, rmSync, watchFile } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type * as fs from "fs";
-import { watchFile } from "fs";
 import { expect, it, vi } from "vitest";
 import { FooterDataProvider } from "../src/core/footer-data-provider.ts";
 
 vi.mock("fs", async (importOriginal) => {
 	const original = await importOriginal<typeof fs>();
-	return { ...original, watchFile: vi.fn(original.watchFile) };
+	return { ...original, watchFile: vi.fn<typeof fs.watchFile>(original.watchFile) };
 });
 
 it("detects reftable branch switches in the main checkout and linked worktree without polling", async ({ skip }) => {
 	const help = spawnSync("git", ["init", "-h"], { encoding: "utf8" });
-	if (!`${help.stdout}${help.stderr}`.includes("--ref-format")) skip("Git does not support reftable");
+	if (!`${help.stdout}${help.stderr}`.includes("--ref-format")) {
+		skip("Git does not support reftable");
+	}
 	expect(vi.isMockFunction(watchFile)).toBe(true);
 
 	const root = mkdtempSync(join(tmpdir(), "footer-reftable-"));
@@ -48,7 +49,9 @@ it("detects reftable branch switches in the main checkout and linked worktree wi
 		}
 		expect(watchFile).not.toHaveBeenCalled();
 	} finally {
-		for (const provider of providers) provider.dispose();
+		for (const provider of providers) {
+			provider.dispose();
+		}
 		rmSync(root, { recursive: true, force: true });
 	}
 }, 20_000);

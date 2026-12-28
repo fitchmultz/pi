@@ -9,7 +9,15 @@
 
 import { type Static, type TProperties, Type } from "typebox";
 import { Compile } from "typebox/compile";
-import { THEME_TOKENS, type ThemeColorValues, type ThemeTokenDescriptors } from "./theme-tokens.ts";
+import {
+	COLOR_VALUE_MAX,
+	COLOR_VALUE_MIN,
+	invalidThemeNameError,
+	isInvalidThemeName,
+	THEME_TOKENS,
+	type ThemeColorValues,
+	type ThemeTokenDescriptors,
+} from "./theme-tokens.ts";
 
 function colorValue(description?: string) {
 	return Type.Union(
@@ -19,12 +27,12 @@ function colorValue(description?: string) {
 					"Hex color (#RGB or #RRGGBB), OKLCH or OKHSL color, variable reference, or empty string for terminal default",
 			}),
 			Type.Integer({
-				minimum: 0,
-				maximum: 255,
+				minimum: COLOR_VALUE_MIN,
+				maximum: COLOR_VALUE_MAX,
 				description: "256-color palette index (0-255)",
 			}),
 		],
-		description ? { description } : {},
+		description !== undefined && description !== "" ? { description } : {},
 	);
 }
 
@@ -93,54 +101,50 @@ const compiledThemeSchema = Compile(ThemeJsonSchema);
 
 export type ValidatedThemeJson = Static<typeof ThemeJsonSchema>;
 
+function addRequiredProperties(missingColors: Set<string>, params: { requiredProperties?: string[] }): void {
+	for (const requiredProperty of params.requiredProperties ?? []) {
+		missingColors.add(requiredProperty);
+	}
+}
+
+function formatThemeValidationError(label: string, errors: ReturnType<typeof compiledThemeSchema.Errors>): string {
+	const missingColors = new Set<string>();
+	const otherErrors: string[] = [];
+
+	for (const error of errors) {
+		if (error.keyword === "required" && error.instancePath === "/colors") {
+			addRequiredProperties(missingColors, error.params);
+			continue;
+		}
+		const path = error.instancePath === "" ? "/" : error.instancePath;
+		otherErrors.push(`  - ${path}: ${error.message}`);
+	}
+
+	let errorMessage = `Invalid theme "${label}":\n`;
+	if (missingColors.size > 0) {
+		errorMessage += "\nMissing required color tokens:\n";
+		errorMessage += Array.from(missingColors)
+			.sort()
+			.map((color) => `  - ${color}`)
+			.join("\n");
+		errorMessage += '\n\nPlease add these colors to your theme\'s "colors" object.';
+		errorMessage += "\nSee the built-in themes (dark.json, light.json) for reference values.";
+	}
+	if (otherErrors.length > 0) {
+		errorMessage += `\n\nOther errors:\n${otherErrors.join("\n")}`;
+	}
+	return errorMessage;
+}
+
 /** Validate one theme document, throwing a message that names the offending tokens. */
 export function validateThemeJson(label: string, json: unknown): ValidatedThemeJson {
-	if (
-		typeof json === "object" &&
-		json !== null &&
-		"name" in json &&
-		typeof json.name === "string" &&
-		json.name.includes("/")
-	) {
-		throw new Error(
-			`Invalid theme name "${json.name}": theme names cannot contain "/" because it is reserved for automatic light/dark theme settings.`,
-		);
+	if (isInvalidThemeName(json)) {
+		throw invalidThemeNameError(json.name);
 	}
 
 	if (!compiledThemeSchema.Check(json)) {
-		const errors = Array.from(compiledThemeSchema.Errors(json));
-		const missingColors = new Set<string>();
-		const otherErrors: string[] = [];
-
-		for (const error of errors) {
-			if (error.keyword === "required" && error.instancePath === "/colors") {
-				const requiredProperties = (error.params as { requiredProperties?: string[] }).requiredProperties;
-				for (const requiredProperty of requiredProperties ?? []) {
-					missingColors.add(requiredProperty);
-				}
-				continue;
-			}
-
-			const path = error.instancePath || "/";
-			otherErrors.push(`  - ${path}: ${error.message}`);
-		}
-
-		let errorMessage = `Invalid theme "${label}":\n`;
-		if (missingColors.size > 0) {
-			errorMessage += "\nMissing required color tokens:\n";
-			errorMessage += Array.from(missingColors)
-				.sort()
-				.map((color) => `  - ${color}`)
-				.join("\n");
-			errorMessage += '\n\nPlease add these colors to your theme\'s "colors" object.';
-			errorMessage += "\nSee the built-in themes (dark.json, light.json) for reference values.";
-		}
-		if (otherErrors.length > 0) {
-			errorMessage += `\n\nOther errors:\n${otherErrors.join("\n")}`;
-		}
-
-		throw new Error(errorMessage);
+		throw new Error(formatThemeValidationError(label, compiledThemeSchema.Errors(json)));
 	}
 
-	return json as ValidatedThemeJson;
+	return json;
 }

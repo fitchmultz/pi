@@ -77,7 +77,7 @@ describe("assistant stream timing at the provider boundary", () => {
 			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 			const clock = vi.spyOn(performance, "now").mockReturnValue(0);
 			const fetch = vi
-				.fn(async () => {
+				.fn<typeof globalThis.fetch>(async () => {
 					clock.mockReturnValue(210);
 					return api === "google"
 						? sse({ event_type: "interaction.completed", interaction: { id: "test", status: "completed" } })
@@ -87,8 +87,8 @@ describe("assistant stream timing at the provider boundary", () => {
 					clock.mockReturnValue(10);
 					return unavailable();
 				});
-			const firstResponse = Promise.withResolvers<void>();
-			const options = { fetch, maxRetries: 1, onResponse: () => firstResponse.resolve() };
+			const firstResponse = Promise.withResolvers<undefined>();
+			const options = { fetch, maxRetries: 1, onResponse: () => firstResponse.resolve(undefined) };
 			const stream =
 				api === "google"
 					? google(neon, context, { apiKey: "test", ...options })
@@ -118,11 +118,11 @@ describe("assistant stream timing at the provider boundary", () => {
 		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 		const clock = vi.spyOn(performance, "now").mockReturnValue(0);
 		const abort = new AbortController();
-		const firstResponse = Promise.withResolvers<void>();
+		const firstResponse = Promise.withResolvers<undefined>();
 		const stream = codex(astra, context, {
 			...codexOptions,
 			fetch: async () => unavailable(),
-			onResponse: () => firstResponse.resolve(),
+			onResponse: () => firstResponse.resolve(undefined),
 			signal: abort.signal,
 			maxRetries: 1,
 		});
@@ -145,10 +145,17 @@ describe("assistant stream timing at the provider boundary", () => {
 		const body = new ReadableStream<Uint8Array>(
 			{
 				pull(controller) {
-					clock.mockReturnValue(times.shift()!);
+					const nextTime = times.shift();
+					if (nextTime === undefined) {
+						throw new Error("Unexpected pull beyond recorded timestamps");
+					}
+					clock.mockReturnValue(nextTime);
 					const frame = frames.shift();
-					if (frame) controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(frame)}\n\n`));
-					else controller.error(new Error("private transport details"));
+					if (frame) {
+						controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(frame)}\n\n`));
+					} else {
+						controller.error(new Error("private transport details"));
+					}
 				},
 			},
 			{ highWaterMark: 0 },
@@ -172,9 +179,10 @@ describe("assistant stream timing at the provider boundary", () => {
 			fetch: async () => sse({ type: "error", message: "private provider details" }),
 		}).result();
 		expect(answer.stopReason).toBe("error");
+		const anyNumber: unknown = expect.any(Number);
 		expect(answer.streamTiming).toEqual({
-			firstResponseMs: expect.any(Number),
-			lastEventMs: expect.any(Number),
+			firstResponseMs: anyNumber,
+			lastEventMs: anyNumber,
 			terminal: "error",
 		});
 	});

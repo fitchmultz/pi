@@ -1,38 +1,64 @@
 // N controls repetitions; SIZE controls source characters; DEPTH and LEAVES control tree shape.
 // Times are CPU/wall measurements, not terminal-emulator throughput or allocation estimates.
 import { performance } from "node:perf_hooks";
-import type { AssistantMessage } from "/pi-performance-source/packages/ai/src/types.ts";
-import type { SessionTreeNode } from "/pi-performance-source/packages/coding-agent/src/core/session-manager.ts";
-import { AssistantMessageComponent } from "/pi-performance-source/packages/coding-agent/src/modes/interactive/components/assistant-message.ts";
-import { createMermaidMarkdownTransformer } from "/pi-performance-source/packages/coding-agent/src/modes/interactive/components/mermaid.ts";
-import { TreeSelectorComponent } from "/pi-performance-source/packages/coding-agent/src/modes/interactive/components/tree-selector.ts";
-import { truncateToVisualLines } from "/pi-performance-source/packages/coding-agent/src/core/tools/visual-line-preview.ts";
-import { initTheme } from "/pi-performance-source/packages/coding-agent/src/core/theme/theme.ts";
-import { getMarkdownTheme } from "/pi-performance-source/packages/coding-agent/src/core/theme/widgets.ts";
-import { Editor } from "/pi-performance-source/packages/tui/src/components/editor.ts";
-import { Input } from "/pi-performance-source/packages/tui/src/components/input.ts";
-import type { MarkdownTheme } from "/pi-performance-source/packages/tui/src/components/markdown.ts";
-import type { Terminal } from "/pi-performance-source/packages/tui/src/terminal.ts";
-import { TuiMainScreen } from "/pi-performance-source/packages/tui/src/tui-main-screen.ts";
-import { visibleWidth, wrapTextWithAnsi } from "/pi-performance-source/packages/tui/src/utils.ts";
+import type { AssistantMessage } from "#pi-performance-source/packages/ai/src/types.ts";
+import type { SessionTreeNode } from "#pi-performance-source/packages/coding-agent/src/core/session-manager.ts";
+import { AssistantMessageComponent } from "#pi-performance-source/packages/coding-agent/src/modes/interactive/components/assistant-message.ts";
+import { createMermaidMarkdownTransformer } from "#pi-performance-source/packages/coding-agent/src/modes/interactive/components/mermaid.ts";
+import { TreeSelectorComponent } from "#pi-performance-source/packages/coding-agent/src/modes/interactive/components/tree-selector.ts";
+import { truncateToVisualLines } from "#pi-performance-source/packages/coding-agent/src/core/tools/visual-line-preview.ts";
+import { initTheme } from "#pi-performance-source/packages/coding-agent/src/core/theme/theme.ts";
+import { getMarkdownTheme } from "#pi-performance-source/packages/coding-agent/src/core/theme/widgets.ts";
+import { Editor } from "#pi-performance-source/packages/tui/src/components/editor.ts";
+import { Input } from "#pi-performance-source/packages/tui/src/components/input.ts";
+import type { MarkdownTheme } from "#pi-performance-source/packages/tui/src/components/markdown.ts";
+import type { Terminal } from "#pi-performance-source/packages/tui/src/terminal.ts";
+import { TuiMainScreen } from "#pi-performance-source/packages/tui/src/tui-main-screen.ts";
+import { visibleWidth, wrapTextWithAnsi } from "#pi-performance-source/packages/tui/src/utils.ts";
 import { witness } from "../proof.mjs";
 
 class NullTerminal implements Terminal {
 	columns = 100;
 	rows = 30;
-	start() {}
-	stop() {}
-	async drainInput() {}
-	write() {}
-	moveBy() {}
-	hideCursor() {}
-	showCursor() {}
-	clearLine() {}
-	clearFromCursor() {}
-	clearScreen() {}
-	setTitle() {}
-	setProgress() {}
-	setProgramStatus() {}
+	start() {
+		return;
+	}
+	stop() {
+		return;
+	}
+	async drainInput() {
+		return;
+	}
+	write() {
+		return;
+	}
+	moveBy() {
+		return;
+	}
+	hideCursor() {
+		return;
+	}
+	showCursor() {
+		return;
+	}
+	clearLine() {
+		return;
+	}
+	clearFromCursor() {
+		return;
+	}
+	clearScreen() {
+		return;
+	}
+	setTitle() {
+		return;
+	}
+	setProgress() {
+		return;
+	}
+	setProgramStatus() {
+		return;
+	}
 	get kittyProtocolActive() {
 		return false;
 	}
@@ -47,7 +73,9 @@ let lastOutput: unknown;
 function measure(name: string, iterations: number, fn: (index: number) => void) {
 	const cpu = process.cpuUsage();
 	const start = performance.now();
-	for (let index = 0; index < iterations; index++) fn(index);
+	for (let index = 0; index < iterations; index++) {
+		fn(index);
+	}
 	const elapsedMs = performance.now() - start;
 	const usage = process.cpuUsage(cpu);
 	console.log(
@@ -136,13 +164,14 @@ function tree(depth: number, leaves: number, instrument = false) {
 					message: { role: "user" as const, content: "needleq", timestamp: 0 },
 				}
 			: { type: "model_change" as const, id, parentId, timestamp: "2026-01-01", provider: "faux", modelId: "faux" };
-		if (instrument)
+		if (instrument) {
 			Object.defineProperty(entry, "parentId", {
 				get() {
 					reads++;
 					return parentId;
 				},
 			});
+		}
 		return { entry, children: [] };
 	};
 	const root = make("root", null, false);
@@ -152,13 +181,15 @@ function tree(depth: number, leaves: number, instrument = false) {
 		parent.children.push(child);
 		parent = child;
 	}
-	for (let i = 0; i < leaves; i++) parent.children.push(make(`visible${i}`, parent.entry.id, true));
+	for (let i = 0; i < leaves; i++) {
+		parent.children.push(make(`visible${i}`, parent.entry.id, true));
+	}
 	const selector = new TreeSelectorComponent(
 		[root],
 		null,
 		30,
-		() => {},
-		() => {},
+		() => undefined,
+		() => undefined,
 	);
 	reads = 0;
 	return { selector, getReads: () => reads };
@@ -189,9 +220,15 @@ if (scenario === "probe") {
 			JSON.stringify({ noMermaidInput: value, noMermaidOutput: rendered, byteIdentical: rendered === value }),
 		);
 	}
-	for (const value of ["x".repeat(81), `\x1b[31m${"x".repeat(81)}\x1b[0m`, "👨‍👩‍👧‍👦漢字".repeat(8)]) {
+	for (const value of [
+		"x".repeat(81),
+		`\x1b[31m${"x".repeat(81)}\x1b[0m`,
+		"\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}漢字".repeat(8),
+	]) {
 		const lines = wrapTextWithAnsi(value, 20);
-		if (lines.some((line) => visibleWidth(line) > 20)) throw new Error("over-wide wrap probe");
+		if (lines.some((line) => visibleWidth(line) > 20)) {
+			throw new Error("over-wide wrap probe");
+		}
 		console.log(JSON.stringify({ wrapInputBytes: Buffer.byteLength(value), lines: lines.length }));
 	}
 } else if (scenario === "stream") {
@@ -211,8 +248,8 @@ if (scenario === "probe") {
 		["ascii-long-token", "x".repeat(size)],
 		["ansi-long-token", `\x1b[31m${"x".repeat(size)}\x1b[0m`],
 		["ascii-prose", "representative tool output ".repeat(Math.ceil(size / 27))],
-		["unicode", "漢字👨‍👩‍👧‍👦 ".repeat(Math.ceil(size / 17))],
-	]) {
+		["unicode", "漢字\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466} ".repeat(Math.ceil(size / 17))],
+	] as const) {
 		measure(`${scenario}-${kind}`, count, () => {
 			if (scenario === "wrap") {
 				const result = wrapTextWithAnsi(source, 98);
@@ -284,14 +321,17 @@ if (scenario === "probe") {
 	};
 	// Same warm operations and inputs as the original paired probe, without copying production owners.
 	function warmed(name: string, repetitions: number, fn: (i: number) => void) {
-		for (let i = 0; i < Math.min(repetitions, 40); i++) fn(i);
+		for (let i = 0; i < Math.min(repetitions, 40); i++) {
+			fn(i);
+		}
 		measure(name, repetitions, fn);
 	}
 	for (const sourceSize of [40, size]) {
 		const editor = new Editor(new TuiMainScreen(new NullTerminal()), editorTheme);
 		editor.setText("word ".repeat(Math.ceil(sourceSize / 5)));
 		editor.render(100);
-		const repetitions = process.env.PERF_SMOKE === "1" ? 2 : sourceSize === 40 ? 10000 : 40;
+		const fullRepetitions = sourceSize === 40 ? 10000 : 40;
+		const repetitions = process.env.PERF_SMOKE === "1" ? 2 : fullRepetitions;
 		const render = () => {
 			const result = editor.render(100);
 			lastOutput = result;
@@ -300,16 +340,19 @@ if (scenario === "probe") {
 		warmed(`editor-unchanged-${sourceSize}`, repetitions, render);
 		editor.handleInput("\x01");
 		warmed(`editor-cursor-${sourceSize}`, repetitions, (i) => {
-			editor.handleInput(i % 2 ? "\x1b[D" : "\x1b[C");
+			editor.handleInput(i % 2 !== 0 ? "\x1b[D" : "\x1b[C");
 			render();
 		});
-		if (sourceSize !== 40)
+		if (sourceSize !== 40) {
 			warmed(`editor-typing-${sourceSize}`, repetitions, () => {
 				editor.handleInput("x");
 				render();
 			});
+		}
 	}
-	const unicode = "漢字👨‍👩‍👧‍👦 ".repeat(process.env.PERF_SMOKE === "1" ? 3 : 1000);
+	const unicode = "漢字\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466} ".repeat(
+		process.env.PERF_SMOKE === "1" ? 3 : 1000,
+	);
 	const editor = new Editor(new TuiMainScreen(new NullTerminal()), editorTheme);
 	editor.setText(unicode);
 	editor.render(100);
@@ -337,4 +380,6 @@ if (scenario === "probe") {
 		checksum += result.length;
 	});
 	witness("input-render", { scenario }, input.render(100));
-} else throw new Error(`Unknown scenario: ${scenario}`);
+} else {
+	throw new Error(`Unknown scenario: ${scenario}`);
+}

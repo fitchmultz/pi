@@ -2,13 +2,14 @@ import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type Api, type Model, ModelsError, type VideoContent } from "@earendil-works/pi-ai";
-import { getModel } from "@earendil-works/pi-ai/compat";
+import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GoogleFiles } from "../src/core/video/google-files.ts";
 
 const google = "https://generativelanguage.googleapis.com";
 const gateway = "https://gateway.ai.cloudflare.com/v1/account/gateway/google-ai-studio";
-const model: Model<Api> = getModel("google", "gemini-4-neon");
+const model: Model<Api> = getBuiltinModel("google", "gemini-4-neon");
+const toUrlString = (input: string | URL | Request): string => (input instanceof Request ? input.url : String(input));
 const inline: VideoContent = { type: "video", mimeType: "video/mp4", data: "AQID" };
 const tokenUrl = `${google}/upload/v1beta/files?upload_id=secret-token`;
 const start = () => new Response(null, { headers: { "x-goog-upload-url": tokenUrl } });
@@ -40,12 +41,14 @@ describe("Google Files", () => {
 				source: { kind: "file", path, size, mtimeMs },
 			};
 			const observed: Request[] = [];
+			let uploadBody: BodyInit | null | undefined;
+			let uploadBytes: Uint8Array | undefined;
 			const fetch: typeof globalThis.fetch = async (url, init) => {
 				const request = new Request(url, init);
 				observed.push(request);
 				if (request.url === tokenUrl) {
-					expect(init?.body).toBeInstanceOf(ReadableStream);
-					expect(new Uint8Array(await request.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3]));
+					uploadBody = init?.body;
+					uploadBytes = new Uint8Array(await request.arrayBuffer());
 					return Response.json({ file: file("one", "PROCESSING") });
 				}
 				return request.method === "POST" ? start() : Response.json(file("one"));
@@ -53,6 +56,8 @@ describe("Google Files", () => {
 			const routed = { ...model, baseUrl: `${gateway}/v1beta`, headers: { "X-Goog-Api-Key": "stale" } };
 			const options = { fetch, headers: { "cf-aig-authorization": "Bearer gateway-key", "x-goog-api-key": null } };
 			const result = await files.prepare(video, routed, options);
+			expect(uploadBody).toBeInstanceOf(ReadableStream);
+			expect(uploadBytes).toEqual(new Uint8Array([1, 2, 3]));
 			expect(result).toEqual({
 				type: "video",
 				mimeType: inline.mimeType,
@@ -132,8 +137,10 @@ describe("Google Files", () => {
 		vi.useFakeTimers();
 		let uploads = 0;
 		const fetch: typeof globalThis.fetch = async (url, init) => {
-			if (init?.method === "DELETE") return new Response(null);
-			return String(url) === tokenUrl ? Response.json({ file: file(String(++uploads)) }) : start();
+			if (init?.method === "DELETE") {
+				return new Response(null);
+			}
+			return toUrlString(url) === tokenUrl ? Response.json({ file: file(String(++uploads)) }) : start();
 		};
 		const options = { fetch, apiKey: "first" };
 		const controller = new AbortController();
@@ -154,17 +161,20 @@ describe("Google Files", () => {
 	it("removes failed and aborted uploads without exposing provider bodies or signed URLs", async () => {
 		const controller = new AbortController();
 		const deleted: string[] = [];
-		const processing = Promise.withResolvers<void>();
+		const processing = Promise.withResolvers<undefined>();
 		let uploads = 0;
 		const fetch: typeof globalThis.fetch = async (url, init) => {
 			if (init?.method === "DELETE") {
-				deleted.push(String(url));
+				deleted.push(toUrlString(url));
 				return new Response(null);
 			}
-			if (String(url) !== tokenUrl) return start();
-			if (++uploads === 1)
+			if (toUrlString(url) !== tokenUrl) {
+				return start();
+			}
+			if (++uploads === 1) {
 				return Response.json({ file: { ...file("failed", "FAILED"), error: { message: tokenUrl } } });
-			processing.resolve();
+			}
+			processing.resolve(undefined);
 			return Response.json({ file: file("aborted", "PROCESSING") });
 		};
 		const options = { fetch, apiKey: "secret" };
@@ -190,14 +200,18 @@ describe("Google Files", () => {
 		});
 		expect(await files.prepare(inline, model, options)).toMatch(/upload URL/);
 		expect(await files.prepare(inline, model, options)).toBe("Gemini Files API upload failed");
-		expect(fetch.mock.calls.map(([url]) => String(url))).toEqual(Array(3).fill(`${google}/upload/v1beta/files`));
+		expect(fetch.mock.calls.map(([url]) => toUrlString(url))).toEqual(Array(3).fill(`${google}/upload/v1beta/files`));
 	});
 
 	it("preserves the failed poll status after successful cleanup for command credential refresh", async () => {
 		const observed: number[] = [];
 		const fetch: typeof globalThis.fetch = async (url, init) => {
-			if (String(url) === tokenUrl) return Response.json({ file: file("expired", "PROCESSING") });
-			if (init?.method === "POST") return start();
+			if (toUrlString(url) === tokenUrl) {
+				return Response.json({ file: file("expired", "PROCESSING") });
+			}
+			if (init?.method === "POST") {
+				return start();
+			}
 			const status = init?.method === "DELETE" ? 200 : 403;
 			observed.push(status);
 			return new Response(null, { status });

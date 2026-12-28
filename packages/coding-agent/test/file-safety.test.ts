@@ -1,6 +1,6 @@
-import * as fs from "fs";
-import { tmpdir } from "os";
-import { join } from "path";
+import * as fs from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import lockfile from "proper-lockfile";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FileAuthStorageBackend } from "../src/core/auth-storage.ts";
@@ -12,10 +12,18 @@ vi.mock("fs", async (importOriginal) => {
 	const original = await importOriginal<typeof fs>();
 	return {
 		...original,
-		createReadStream: vi.fn(original.createReadStream),
-		writeFileSync: vi.fn(original.writeFileSync),
+		createReadStream: vi.fn<typeof fs.createReadStream>(original.createReadStream),
+		writeFileSync: vi.fn<typeof fs.writeFileSync>(original.writeFileSync),
 	};
 });
+
+function parseJsonRecord(raw: string): Record<string, unknown> {
+	const parsed: unknown = JSON.parse(raw);
+	if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+		throw new Error("Expected JSON object");
+	}
+	return Object.fromEntries(Object.entries(parsed));
+}
 
 let dir: string;
 beforeEach(() => {
@@ -28,7 +36,10 @@ afterEach(() => {
 });
 
 function failNextWrite(): void {
-	const write = vi.mocked(fs.writeFileSync).getMockImplementation()!;
+	const write = vi.mocked(fs.writeFileSync).getMockImplementation();
+	if (!write) {
+		throw new Error("Expected writeFileSync mock implementation");
+	}
 	vi.mocked(fs.writeFileSync).mockImplementationOnce((file) => {
 		write(file, "partial");
 		throw new Error("simulated disk full");
@@ -42,8 +53,18 @@ describe("file save safety", () => {
 		const backend = new FileAuthStorageBackend(path);
 		failNextWrite();
 		const mutate = () => ({ result: undefined, next: '{"new":"secret"}' });
-		if (mode === "sync") expect(() => backend.withLock(mutate)).toThrow("simulated disk full");
-		else await expect(backend.withLockAsync(async () => mutate())).rejects.toThrow("simulated disk full");
+		let error: unknown;
+		try {
+			if (mode === "sync") {
+				backend.withLock(mutate);
+			} else {
+				await backend.withLockAsync(async () => mutate());
+			}
+		} catch (caught) {
+			error = caught;
+		}
+		expect(error).toBeInstanceOf(Error);
+		expect(error instanceof Error ? error.message : "").toContain("simulated disk full");
 		expect(fs.readFileSync(path, "utf8")).toBe('{"old":"secret"}');
 		expect(fs.readdirSync(dir)).toEqual(["auth.json"]);
 	});
@@ -53,9 +74,11 @@ describe("file save safety", () => {
 		const alias = join(dir, kind === "auth" ? "auth.json" : "settings.json");
 		fs.writeFileSync(target, "{}", { mode: 0o640 });
 		fs.symlinkSync(target, alias);
-		if (kind === "auth")
+		if (kind === "auth") {
 			new FileAuthStorageBackend(alias).withLock(() => ({ result: undefined, next: '{"saved":true}' }));
-		else new FileSettingsStorage(dir, dir).withLock("global", () => '{"saved":true}');
+		} else {
+			new FileSettingsStorage(dir, dir).withLock("global", () => '{"saved":true}');
+		}
 		expect(fs.lstatSync(alias).isSymbolicLink()).toBe(true);
 		expect(fs.readFileSync(target, "utf8")).toBe('{"saved":true}');
 		expect(fs.statSync(target).mode & 0o777).toBe(0o640);
@@ -65,8 +88,11 @@ describe("file save safety", () => {
 		const target = join(dir, "target.json");
 		const alias = join(dir, kind === "auth" ? "auth.json" : "settings.json");
 		fs.symlinkSync(target, alias);
-		if (kind === "auth") new FileAuthStorageBackend(alias).withLock(() => ({ result: undefined, next: "{}" }));
-		else new FileSettingsStorage(dir, dir).withLock("global", () => "{}");
+		if (kind === "auth") {
+			new FileAuthStorageBackend(alias).withLock(() => ({ result: undefined, next: "{}" }));
+		} else {
+			new FileSettingsStorage(dir, dir).withLock("global", () => "{}");
+		}
 		expect(fs.lstatSync(alias).isSymbolicLink()).toBe(true);
 		expect(fs.readFileSync(target, "utf8")).toBe("{}");
 		expect(fs.statSync(target).mode & 0o777).toBe(0o600);
@@ -133,13 +159,16 @@ describe("file save safety", () => {
 		fs.writeFileSync(path, JSON.stringify({ modelThinkingLevels: { "p/a": "low", "p/b": "high" } }));
 		manager.setModelThinkingLevel("p", "a", "medium");
 		await manager.flush();
-		expect(JSON.parse(fs.readFileSync(path, "utf8")).modelThinkingLevels).toEqual({ "p/a": "medium", "p/b": "high" });
+		expect(parseJsonRecord(fs.readFileSync(path, "utf8")).modelThinkingLevels).toEqual({
+			"p/a": "medium",
+			"p/b": "high",
+		});
 		manager.removeModelThinkingLevel("p", "a");
 		await manager.flush();
-		expect(JSON.parse(fs.readFileSync(path, "utf8")).modelThinkingLevels).toEqual({ "p/b": "high" });
+		expect(parseJsonRecord(fs.readFileSync(path, "utf8")).modelThinkingLevels).toEqual({ "p/b": "high" });
 		manager.removeModelThinkingLevel("p", "b");
 		await manager.flush();
-		expect(JSON.parse(fs.readFileSync(path, "utf8")).modelThinkingLevels).toBeUndefined();
+		expect(parseJsonRecord(fs.readFileSync(path, "utf8")).modelThinkingLevels).toBeUndefined();
 	});
 
 	it("keeps the legacy journal intact when migration rewriting fails", () => {
@@ -155,11 +184,17 @@ describe("file save safety", () => {
 	it.each(["file", "symlink"] as const)("refuses an existing %s at a fork destination", (kind) => {
 		const source = SessionManager.create(dir, dir);
 		source.appendMessage({ role: "user", content: "original", timestamp: 1 });
-		const sourcePath = source.getSessionFile()!;
+		const sourcePath = source.getSessionFile();
+		if (sourcePath === undefined || sourcePath === "") {
+			throw new Error("Expected source session file");
+		}
 		const original = fs.readFileSync(sourcePath, "utf8");
 		const destination = join(dir, "2025-01-01T00-00-00-000Z_forked.jsonl");
-		if (kind === "file") fs.writeFileSync(destination, "existing destination");
-		else fs.symlinkSync(sourcePath, destination);
+		if (kind === "file") {
+			fs.writeFileSync(destination, "existing destination");
+		} else {
+			fs.symlinkSync(sourcePath, destination);
+		}
 		vi.useFakeTimers();
 		vi.setSystemTime(new Date("2025-01-01T00:00:00Z"));
 		try {
@@ -174,7 +209,10 @@ describe("file save safety", () => {
 	it("propagates a failed fork write without altering the source journal", () => {
 		const source = SessionManager.create(dir, dir);
 		source.appendMessage({ role: "user", content: "original", timestamp: 1 });
-		const path = source.getSessionFile()!;
+		const path = source.getSessionFile();
+		if (path === undefined || path === "") {
+			throw new Error("Expected source session file");
+		}
 		const original = fs.readFileSync(path, "utf8");
 		failNextWrite();
 		expect(() => SessionManager.forkFrom(path, dir, dir)).toThrow("simulated disk full");
@@ -191,7 +229,7 @@ describe("export journal guard", () => {
 		fs.linkSync(path, alias);
 		await expect(exportFromFile(path, alias)).rejects.toThrow(/over the session journal/);
 		const output = await exportFromFile(path, join(dir, "export.json"));
-		expect(JSON.parse(fs.readFileSync(output, "utf8")).header).toMatchObject({
+		expect(parseJsonRecord(fs.readFileSync(output, "utf8")).header).toMatchObject({
 			id: "legacy",
 			version: CURRENT_SESSION_VERSION,
 		});
@@ -211,7 +249,10 @@ describe("export journal guard", () => {
 		const path = join(dir, "broken.jsonl.gz");
 		fs.writeFileSync(path, Buffer.alloc(1024 * 1024, 0x25));
 		await expect(exportFromFile(path, join(dir, "out.html"))).rejects.toMatchObject({ code: "Z_DATA_ERROR" });
-		const stream = vi.mocked(fs.createReadStream).mock.results[0]!.value;
+		const stream: unknown = vi.mocked(fs.createReadStream).mock.results[0]?.value;
+		if (!(stream instanceof fs.ReadStream)) {
+			throw new Error("Expected ReadStream");
+		}
 		expect(stream.destroyed).toBe(true);
 	});
 
@@ -220,10 +261,17 @@ describe("export journal guard", () => {
 		async (alias) => {
 			const manager = SessionManager.create(dir, dir);
 			manager.appendMessage({ role: "user", content: "keep me", timestamp: 1 });
-			const path = manager.getSessionFile()!;
+			const path = manager.getSessionFile();
+			if (path === undefined || path === "") {
+				throw new Error("Expected session file");
+			}
 			const output = alias === "same" ? path : join(dir, "alias.html");
-			if (alias === "symlink") fs.symlinkSync(path, output);
-			if (alias === "hardlink") fs.linkSync(path, output);
+			if (alias === "symlink") {
+				fs.symlinkSync(path, output);
+			}
+			if (alias === "hardlink") {
+				fs.linkSync(path, output);
+			}
 			const original = fs.readFileSync(path);
 			const reason = alias === "symlink" ? /symlink/i : /session/i;
 			await expect(exportSessionToHtml(manager, undefined, output)).rejects.toThrow(reason);

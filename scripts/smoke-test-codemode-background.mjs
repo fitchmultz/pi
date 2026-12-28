@@ -17,6 +17,7 @@ Example: node scripts/smoke-test-codemode-background.mjs packages/coding-agent/d
 Exit codes: 0 passed/help; 1 failed or invalid arguments.
 `;
 
+/** @param {string | undefined} argument */
 function resolveDist(argument) {
 	const directory = resolve(argument ?? "packages/coding-agent/dist");
 	if (!existsSync(join(directory, "index.js"))) {
@@ -30,17 +31,19 @@ function resolveDist(argument) {
 /**
  * The built `@earendil-works/pi-ai/compat` entry, which carries the faux provider.
  * A checkout keeps it beside the coding-agent package; an installed pi has its own copy.
+ * @param {string} dist
+ * @param {string | undefined} argument
  */
 function resolveAiCompat(dist, argument) {
 	const candidates = [
-		...(argument ? [resolve(argument)] : []),
+		...(argument !== undefined && argument !== "" ? [resolve(argument)] : []),
 		resolve(dist, "../../ai/dist/compat.js"),
 		resolve(dist, "../node_modules/@earendil-works/pi-ai/dist/compat.js"),
 		resolve(dist, "../../../@earendil-works/pi-ai/dist/compat.js"),
 		resolve(dist, "../../node_modules/@earendil-works/pi-ai/dist/compat.js"),
 	];
 	const found = candidates.find((path) => existsSync(path));
-	if (!found) {
+	if (found === undefined) {
 		throw new Error(
 			`No @earendil-works/pi-ai compat build. Tried:\n${candidates.map((path) => `  ${path}`).join("\n")}`,
 		);
@@ -52,6 +55,8 @@ function resolveAiCompat(dist, argument) {
  * The entry runs in a child so its imports of the built packages stay static, like
  * `smoke-test-background-command-bundle.mjs`: the artifact under test is chosen by path, not by a
  * dynamic import.
+ * @param {string} dist
+ * @param {string} aiCompat
  */
 function entrySource(dist, aiCompat) {
 	return `import assert from "node:assert/strict";
@@ -199,7 +204,7 @@ async function main() {
 		process.stdout.write(usage);
 		return;
 	}
-	if (process.argv.length > 4) throw new Error(usage);
+	if (process.argv.length > 4) {throw new Error(usage);}
 	const dist = resolveDist(process.argv[2]);
 	const aiCompat = resolveAiCompat(dist, process.argv[3]);
 	const root = await mkdtemp(join(tmpdir(), "pi-codemode-background-run-"));
@@ -218,7 +223,9 @@ async function main() {
 	}
 }
 
-main().catch((error) => {
+try {
+	await main();
+} catch (error) {
 	process.stderr.write(`${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`);
 	process.exitCode = 1;
-});
+}

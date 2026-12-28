@@ -34,6 +34,20 @@ import { parseNpmPackOutput } from "./package-artifacts.mjs";
 
 const PI_AI_PACKAGE = "@earendil-works/pi-ai";
 
+function readCatalog(path) {
+	const catalog = JSON.parse(readFileSync(path, "utf8"));
+	const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+	const isModel = (model) => isObject(model) && typeof model.id === "string" && model.id.length > 0 &&
+		(model.type === undefined || (typeof model.type === "string" && model.type.length > 0));
+	if (!isObject(catalog) || !Object.keys(catalog).length) throw new Error(`${path}: expected a non-empty provider catalog`);
+	for (const [provider, models] of Object.entries(catalog)) {
+		if (!provider.trim() || !Array.isArray(models) || !models.every(isModel)) {
+			throw new Error(`${path}: invalid model list for provider ${provider}`);
+		}
+	}
+	return catalog;
+}
+
 /** Read a release's built-in model data (`dist/providers/data`) as model lists by provider. */
 function readBuiltinModels(dataDir) {
 	const builtin = {};
@@ -54,9 +68,10 @@ function readBuiltinModels(dataDir) {
  */
 function mergeReleaseCatalog(builtin, catalog) {
 	const merged = {};
+	const key = (model) => `${model.type ?? "chat"}:${model.id}`;
 	for (const [provider, builtinModels] of Object.entries(builtin)) {
-		const models = new Map(builtinModels.map((model) => [`${model.type}:${model.id}`, model]));
-		for (const model of catalog[provider] ?? []) models.set(`${model.type}:${model.id}`, model);
+		const models = new Map(builtinModels.map((model) => [key(model), model]));
+		for (const model of catalog[provider] ?? []) models.set(key(model), model);
 		merged[provider] = [...models.values()];
 	}
 	return merged;
@@ -101,6 +116,7 @@ Exits 0 for a compatible catalog or a release below MINIMUM_PI_VERSION; 1 on err
 		return;
 	}
 
+	const catalog = readCatalog(catalogPath);
 	const temporaryDir = mkdtempSync(join(tmpdir(), "pi-model-catalog-compat-"));
 	const releaseDir = join(temporaryDir, "release");
 	try {
@@ -117,7 +133,6 @@ Exits 0 for a compatible catalog or a release below MINIMUM_PI_VERSION; 1 on err
 		);
 		run("tar", ["xzf", join(temporaryDir, filename), "-C", temporaryDir, "package/dist/providers/data"], root);
 		const builtin = readBuiltinModels(join(temporaryDir, "package/dist/providers/data"));
-		const catalog = JSON.parse(readFileSync(catalogPath, "utf8"));
 		const mergedPath = join(temporaryDir, "models.all.json");
 		writeFileSync(mergedPath, JSON.stringify(mergeReleaseCatalog(builtin, catalog)));
 

@@ -5,7 +5,7 @@ import { macRoute } from "./ci-mac-capacity.mjs";
 const context = "macOS capacity / 12345.1 / coding-agent,other";
 const receipt = { context, creator: { id: 57411549 }, state: "success", description: "Selected Node 26 suites passed on macOS" };
 
-test("only accept a passing receipt from the owner for this exact run and attempt", () => {
+await test("only accept a passing receipt from the owner for this exact run and attempt", () => {
 	assert.equal(macRoute([receipt], context), "passed");
 	assert.equal(macRoute([{ ...receipt, creator: { id: 42 } }], context), "unclaimed");
 	assert.equal(macRoute([receipt], "macOS capacity / 12345.2 / coding-agent,other"), "unclaimed");
@@ -15,7 +15,7 @@ test("only accept a passing receipt from the owner for this exact run and attemp
 	assert.throws(() => macRoute([{ ...receipt, description: "unknown" }], context));
 });
 
-test("a live claim waits; lost capacity or explicit release requires the full hosted suite", () => {
+await test("a live claim waits; lost capacity or explicit release requires the full hosted suite", () => {
 	const active = { ...receipt, state: "pending", created_at: new Date(0).toISOString() };
 	assert.equal(macRoute([active], context, 60_000), "running");
 	assert.equal(macRoute([active], context, 151_000), "hosted");

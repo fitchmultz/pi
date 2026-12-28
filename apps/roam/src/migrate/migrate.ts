@@ -48,6 +48,8 @@ export async function migrateDataDir(
 ): Promise<MigrationReport> {
 	const manifests = options.manifests ?? { pre: PRERESET, target: RESET };
 	const copy = `${dataDir}.migrating`;
+	const copyEntry = await statLink(copy);
+	if (copyEntry?.isSymbolicLink()) throw new Refusal([`${copy} is a symbolic link`]);
 	if (await finishedSwap(dataDir, copy, options.dryRun)) return { stores: [], backup: undefined };
 	await refuseUnmigratable(dataDir);
 	await mkdir(copy, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => {

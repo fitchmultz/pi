@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { type ChildProcessWithoutNullStreams, execFile, execFileSync, spawn, spawnSync } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomInt } from "node:crypto";
 import { once } from "node:events";
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
@@ -10,6 +10,7 @@ import { after, before, describe, it, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { getLinuxLibc } from "../src/native-platform.ts";
 
 const exec = promisify(execFile);
 const fixtures = fileURLToPath(new URL("./fixtures/", import.meta.url));
@@ -20,6 +21,10 @@ const dependenciesAvailable =
 	spawnSync("sh", ["-c", "command -v cc && command -v Xvfb && command -v xclip && pkg-config --exists xcb"], {
 		stdio: "ignore",
 	}).status === 0;
+
+if (supported && process.env.CI === "true") {
+	assert.ok(dependenciesAvailable, "Linux clipboard CI requires cc, Xvfb, xclip, pkg-config and libxcb headers");
+}
 
 interface ReaderResult {
 	ok: boolean;
@@ -35,12 +40,12 @@ async function startServer(
 	command: string,
 	args: string[],
 	env: NodeJS.ProcessEnv,
-): Promise<{ child: ChildProcessWithoutNullStreams; ready: string }> {
+): Promise<{ child: ChildProcessWithoutNullStreams }> {
 	const child = spawn(command, args, { env, stdio: "pipe" });
 	t.after(async () => {
 		if (child.exitCode === null && child.signalCode === null) {
 			const exited = once(child, "exit");
-			child.kill("SIGKILL");
+			child.kill("SIGTERM"); // Let Xvfb unlink its socket and lock.
 			await exited;
 		}
 	});
@@ -48,75 +53,136 @@ async function startServer(
 	child.stderr.on("data", (data: Buffer) => {
 		stderr += data.toString();
 	});
-	const ready = await new Promise<string>((resolve, reject) => {
+	await new Promise<void>((resolve, reject) => {
 		child.once("error", reject);
 		child.once("exit", (code) => reject(new Error(`${command} exited with ${code}: ${stderr}`)));
-		child.stdout.once("data", (data: Buffer) => resolve(data.toString().trim()));
+		if (command === "Xvfb") child.once("spawn", resolve);
+		else child.stdout.once("data", () => resolve());
 	});
-	return { child, ready };
+	return { child };
 }
 
-async function readClipboard(method: string, env: NodeJS.ProcessEnv): Promise<ReaderResult> {
-	const { stdout } = await exec(
-		process.execPath,
-		[
-			join(fixtures, "clipboard-reader.cjs"),
-			join(native, "prebuilds", `linux-${process.arch}`, "linux-platform-x11.node"),
-			method,
-		],
-		{ env, timeout: 6000 },
-	);
-	return JSON.parse(stdout) as ReaderResult;
+const flags = [
+	"-std=c23",
+	"-D_GNU_SOURCE",
+	"-Wall",
+	"-Wextra",
+	"-Werror",
+	"-Wpedantic",
+	"-Wswitch-enum",
+	"-Wformat=2",
+	"-Wconversion",
+	"-Wsign-conversion",
+	"-Wshadow",
+	"-pthread",
+];
+const x11 = join(fixtures, "clipboard-x11-test.c");
+const worker = join(fixtures, "clipboard-worker-test.c");
+const sanitizer = join(fixtures, "clipboard-sanitizer-test.c");
+const libs = ["-lxcb", "-lXau", "-lXdmcp", "-lpthread", "-ldl"];
+const optimized = ["-O2", "-DNDEBUG"];
+const hasClang = supported && spawnSync("clang", ["--version"], { stdio: "ignore" }).status === 0;
+
+const platformSource = join(native, "src/linux-platform-x11.c");
+
+it("passes Clang static analysis", { skip: !dependenciesAvailable || !hasClang }, () => {
+	execFileSync("clang", [
+		...flags,
+		...optimized,
+		"--analyze",
+		"-Xanalyzer",
+		"-analyzer-output=text",
+		"-Xanalyzer",
+		"-analyzer-werror",
+		platformSource,
+		x11,
+		worker,
+		sanitizer,
+	]);
+});
+
+const profiles = ["optimized", "address,undefined", "thread"] as const;
+for (const profile of profiles) {
+	describe(`native Linux clipboard (${profile})`, { skip: !dependenciesAvailable, timeout: 90000 }, () => {
+		clipboardSuite(profile);
+	});
 }
 
-describe("native Linux clipboard", { skip: !dependenciesAvailable, timeout: 60000 }, () => {
+function clipboardSuite(profile: (typeof profiles)[number]) {
 	let directory: string;
+	let addon: string;
+	// Even an empty Node 24 process leaks 24 bytes in OpenSSL's ossl_load_builtin_compressions.
+	// Node 26 has https://github.com/nodejs/node/commit/3bdd2a95b2. Always sanitize the C executables.
+	const testNode =
+		profile === "optimized" || (profile === "address,undefined" && Number(process.versions.node.split(".")[0]) >= 26);
+	const runtime: NodeJS.ProcessEnv = {};
+	if (profile === "thread") runtime.TSAN_OPTIONS = "halt_on_error=1";
+	if (profile === "address,undefined") {
+		runtime.ASAN_OPTIONS = "detect_leaks=1:halt_on_error=1";
+		runtime.UBSAN_OPTIONS = "halt_on_error=1:print_stacktrace=1";
+	}
+	// Standalone binaries link their own runtime. Only the Node addon needs ASan preloaded.
+	const sanitizerEnv = { ...process.env, ...runtime };
+
+	async function readClipboard(method: string, env: NodeJS.ProcessEnv, modulePath = addon): Promise<ReaderResult> {
+		const { stdout } = await exec(process.execPath, [join(fixtures, "clipboard-reader.cjs"), modulePath, method], {
+			env: { ...env, ...runtime },
+			timeout: 6000,
+		});
+		return JSON.parse(stdout) as ReaderResult;
+	}
 
 	async function startX11(t: TestContext, authority?: string) {
-		const env = authority ? { ...process.env, XAUTHORITY: authority } : process.env;
-		const { child, ready } = await startServer(
+		const env = authority ? { ...sanitizerEnv, XAUTHORITY: authority } : sanitizerEnv;
+		// Xwayland can own a live socket without a lock file. Xvfb's automatic
+		// display selection may then unlink it. Check both names, including dangling links.
+		let display: number;
+		do {
+			display = randomInt(99, 65536 - 6000);
+		} while (
+			lstatSync(`/tmp/.X${display}-lock`, { throwIfNoEntry: false }) ||
+			lstatSync(`/tmp/.X11-unix/X${display}`, { throwIfNoEntry: false })
+		);
+		const { child } = await startServer(
 			t,
 			"Xvfb",
-			[
-				"-displayfd",
-				"1",
-				"-screen",
-				"0",
-				"640x480x24",
-				"-nolisten",
-				"tcp",
-				...(authority ? ["-auth", authority] : []),
-			],
+			[`:${display}`, "-screen", "0", "640x480x24", "-nolisten", "tcp", ...(authority ? ["-auth", authority] : [])],
 			env,
 		);
-		return { child, env: { ...env, DISPLAY: `:${ready}` } };
+		const deadline = performance.now() + 5000;
+		while (!lstatSync(`/tmp/.X11-unix/X${display}`, { throwIfNoEntry: false })?.isSocket()) {
+			assert.equal(child.exitCode, null, `Xvfb exited before opening display :${display}`);
+			assert.ok(performance.now() < deadline, `Xvfb did not open display :${display}`);
+			await delay(10);
+		}
+		assert.equal(readFileSync(`/tmp/.X${display}-lock`, "utf8").trim(), String(child.pid));
+		return { child, env: { ...env, DISPLAY: `:${display}` } };
 	}
 
 	before(() => {
 		directory = mkdtempSync(join(tmpdir(), "pi-clipboard-test-"));
-		const flags = ["-std=c11", "-D_POSIX_C_SOURCE=200809L", "-Wall", "-Wextra", "-Werror", "-pthread"];
-		execFileSync("cc", [
-			...flags,
-			join(fixtures, "clipboard-x11-test.c"),
-			"-lxcb",
-			"-lXau",
-			"-lXdmcp",
-			"-ldl",
-			"-o",
-			join(directory, "x11-test"),
-		]);
-		execFileSync("cc", [
-			...flags,
-			"-shared",
-			"-fPIC",
-			"-nostdlib", // Match the prebuild's unversioned system-library imports.
-			...(process.arch === "arm64" ? ["-mno-outline-atomics"] : []), // Inline the fixture's allocation counters.
-			"-Wl,-z,nodelete",
-			join(fixtures, "clipboard-worker-test.c"),
-			"-ldl",
-			"-o",
-			join(directory, "worker-test.node"),
-		]);
+		const compiler = profile !== "optimized" && hasClang ? "clang" : "cc";
+		const options =
+			profile === "optimized"
+				? optimized
+				: ["-O1", `-fsanitize=${profile}`, "-fno-sanitize-recover=all", "-fno-omit-frame-pointer"];
+		const build = [...flags, ...options];
+		execFileSync(compiler, [...build, x11, ...libs, "-o", join(directory, "x11-test")]);
+		if (profile !== "optimized") {
+			execFileSync(compiler, [...build, "-rdynamic", sanitizer, ...libs, "-o", join(directory, "sanitizer-test")]);
+		}
+		if (testNode) {
+			if (profile === "address,undefined") {
+				const arch = process.arch === "arm64" ? "aarch64" : "x86_64";
+				const library = hasClang ? `libclang_rt.asan-${arch}.so` : "libasan.so";
+				runtime.LD_PRELOAD = execFileSync(compiler, [`-print-file-name=${library}`], { encoding: "utf8" }).trim();
+				assert.notEqual(runtime.LD_PRELOAD, library, `Missing sanitizer runtime: ${library}`);
+			}
+			const shared = [...build, "-shared", "-fPIC", "-fstack-protector-strong", "-Wl,-z,nodelete"];
+			addon = join(directory, "linux-platform-x11.node");
+			execFileSync(compiler, [...shared, platformSource, ...libs, "-o", addon]);
+			execFileSync(compiler, [...shared, worker, "-ldl", "-o", join(directory, "worker-test.node")]);
+		}
 	});
 
 	after(() => {
@@ -124,38 +190,23 @@ describe("native Linux clipboard", { skip: !dependenciesAvailable, timeout: 6000
 	});
 
 	it("validates X11 incremental property metadata before accumulating bytes", () => {
-		assert.equal(execFileSync(join(directory, "x11-test"), ["metadata"], { encoding: "utf8" }).trim(), "validated");
-	});
-
-	it("routes unix:0 and unix:7.0 to the numbered X11 sockets", () => {
 		assert.equal(
-			execFileSync(join(directory, "x11-test"), ["unix-display"], { encoding: "utf8" }).trim(),
+			execFileSync(join(directory, "x11-test"), ["metadata"], { encoding: "utf8", env: sanitizerEnv }).trim(),
 			"validated",
 		);
 	});
 
-	it("reads the numbered Unix display with and without a screen suffix", async (t) => {
-		const { env } = await startX11(t);
-		for (const DISPLAY of [`unix${env.DISPLAY}`, `unix${env.DISPLAY}.0`]) {
-			assert.deepEqual(await readClipboard("getText", { ...env, DISPLAY }), { ok: true, value: null });
-		}
+	it("routes unix:0 and unix:7.0 to the numbered X11 sockets", () => {
+		assert.equal(
+			execFileSync(join(directory, "x11-test"), ["unix-display"], { encoding: "utf8", env: sanitizerEnv }).trim(),
+			"validated",
+		);
 	});
-
-	for (const mode of ["concurrent", "process-exit", "worker-exit"]) {
-		it(`bounds private clipboard work and preserves cleanup: ${mode}`, async () => {
-			const { stdout } = await exec(
-				process.execPath,
-				[join(fixtures, "clipboard-worker-test.cjs"), join(directory, "worker-test.node"), mode],
-				{ env: { ...process.env, UV_THREADPOOL_SIZE: "2" }, timeout: 10000 },
-			);
-			assert.equal(stdout.trim(), "passed");
-		});
-	}
 
 	function authorityEntry(method: string, display = "", data = randomBytes(16)) {
 		const protocol = Buffer.from(method);
 		const number = Buffer.from(display);
-		// FamilyWild with empty address: Xvfb chooses its own display at startup.
+		// FamilyWild with empty address matches the isolated display chosen at startup.
 		return Buffer.concat([
 			Buffer.from([255, 255, 0, 0, 0, number.length]),
 			number,
@@ -164,6 +215,106 @@ describe("native Linux clipboard", { skip: !dependenciesAvailable, timeout: 6000
 			Buffer.from([0, data.length]),
 			data,
 		]);
+	}
+
+	for (const content of ["text", "image"]) {
+		it(`frees partially received X11 ${content} after invalid metadata`, async (t) => {
+			const { env } = await startX11(t);
+			await startServer(t, join(directory, "x11-test"), ["invalid"], env);
+			const { stdout } = await exec(join(directory, "x11-test"), [content], { env, timeout: 6000 });
+			assert.equal(stdout.trim(), "clean");
+		});
+	}
+
+	if (profile !== "optimized") {
+		for (const content of ["text", "image"]) {
+			it(`reads XDM-authenticated X11 ${content} concurrently and through the worker`, async (t) => {
+				const authority = join(directory, "parallel.auth");
+				const data = randomBytes(16);
+				data[8] = 0;
+				writeFileSync(authority, authorityEntry("XDM-AUTHORIZATION-1", "", data), { mode: 0o600 });
+				const { env } = await startX11(t, authority);
+				const target = content === "text" ? "UTF8_STRING" : "image/png";
+				execFileSync("xclip", ["-selection", "clipboard", "-in", "-t", target], {
+					env,
+					input: "clipboard",
+					stdio: ["pipe", "ignore", "ignore"],
+					timeout: 5000,
+				});
+				await exec(join(directory, "sanitizer-test"), [content], { env, timeout: 10000 });
+			});
+		}
+
+		for (const mode of ["disconnect", "timeout"]) {
+			it(`cleans up a native worker after X11 transfer ${mode}`, async (t) => {
+				const { child, env } = await startX11(t);
+				const owner = await startServer(t, join(directory, "x11-test"), ["idle"], env);
+				const requested = once(owner.child.stdout, "data");
+				const read = exec(join(directory, "sanitizer-test"), ["error", "text"], { env, timeout: 10000 });
+				await Promise.all([read, requested.then(() => mode === "disconnect" && child.kill("SIGTERM"))]);
+			});
+		}
+
+		for (const content of ["text", "image"]) {
+			it(`rejects and frees a stalled partial X11 ${content} transfer`, async (t) => {
+				const { env } = await startX11(t);
+				await startServer(t, join(directory, "x11-test"), ["partial"], env);
+				await exec(join(directory, "sanitizer-test"), ["error", content], { env, timeout: 10000 });
+			});
+		}
+
+		it("bounds blocked readers, shuts down stalled handshakes, and recovers", async (t) => {
+			const { env } = await startX11(t);
+			const socketPath = join(directory, "stalled");
+			let connections = 0;
+			const server = createServer((socket) => {
+				socket.once("data", () => connections++);
+			});
+			t.after(() => {
+				server.close();
+			});
+			server.listen(socketPath);
+			await once(server, "listening");
+			await exec(join(directory, "sanitizer-test"), ["stalled", env.DISPLAY], {
+				env: { ...env, DISPLAY: socketPath },
+				timeout: 15000,
+			});
+			assert.equal(connections, 2);
+		});
+	}
+
+	if (!testNode) return;
+
+	if (profile === "optimized") {
+		it("loads the shipped prebuild and reads an isolated display", async (t) => {
+			const { env } = await startX11(t);
+			const shipped = join(
+				native,
+				"prebuilds",
+				`linux-${process.arch}-${getLinuxLibc()}`,
+				"linux-platform-x11.node",
+			);
+			assert.deepEqual(await readClipboard("getText", env, shipped), { ok: true, value: null });
+		});
+	}
+
+	it("reads the numbered Unix display with and without a screen suffix", async (t) => {
+		const { env } = await startX11(t);
+		for (const DISPLAY of [`unix${env.DISPLAY}`, `unix${env.DISPLAY}.0`]) {
+			assert.deepEqual(await readClipboard("getText", { ...env, DISPLAY }), { ok: true, value: null });
+		}
+	});
+
+	const workerExit = profile === "address,undefined" ? "worker-natural-exit" : "worker-exit";
+	for (const mode of ["concurrent", "process-exit", workerExit]) {
+		it(`bounds private clipboard work and preserves cleanup: ${mode}`, async () => {
+			const { stdout } = await exec(
+				process.execPath,
+				[join(fixtures, "clipboard-worker-test.cjs"), join(directory, "worker-test.node"), mode],
+				{ env: { ...process.env, ...runtime, UV_THREADPOOL_SIZE: "2" }, timeout: 10000 },
+			);
+			assert.equal(stdout.trim(), "passed");
+		});
 	}
 
 	it("looks up the nonzero Xauthority display number from a direct X7 socket path", async (t) => {
@@ -308,13 +459,8 @@ describe("native Linux clipboard", { skip: !dependenciesAvailable, timeout: 6000
 		const started = performance.now();
 		const child = spawn(
 			process.execPath,
-			[
-				join(fixtures, "clipboard-reader.cjs"),
-				join(native, "prebuilds", `linux-${process.arch}`, "linux-platform-x11.node"),
-				"getText",
-				retry.env.DISPLAY,
-			],
-			{ env, stdio: ["ignore", "pipe", "pipe", "ipc"], timeout: 6000 },
+			[join(fixtures, "clipboard-reader.cjs"), addon, "getText", retry.env.DISPLAY],
+			{ env: { ...env, ...runtime }, stdio: ["ignore", "pipe", "pipe", "ipc"], timeout: 6000 },
 		);
 		t.after(() => {
 			if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
@@ -339,6 +485,7 @@ describe("native Linux clipboard", { skip: !dependenciesAvailable, timeout: 6000
 			);
 		}
 		assert.equal(firstEvent.message, "timed-out");
+		assert.ok(performance.now() - started < 3500, "The worker must time out while the server is still stalled");
 		// Keep the reader alive until the server observes the shutdown, so process exit cannot hide a leaked socket.
 		const closeDeadline = performance.now() + 1000;
 		while (sockets.size > 0) {
@@ -351,7 +498,7 @@ describe("native Linux clipboard", { skip: !dependenciesAvailable, timeout: 6000
 		assert.equal(code, 0, `The clipboard reader exited with ${code ?? signal}: ${stderr}`);
 		// An empty clipboard (null) distinguishes a successful retry from unavailable (undefined).
 		assert.deepEqual(JSON.parse(stdout) as ReaderResult, { ok: true, value: null });
-		assert.ok(performance.now() - started < 3500, "The worker must return after the connection closes");
+		assert.ok(performance.now() - started < 3500, "The retry must not stall");
 		assert.ok(connections > 0, "The helper must reach the stalled X11 server");
 	});
 
@@ -417,7 +564,7 @@ describe("native Linux clipboard", { skip: !dependenciesAvailable, timeout: 6000
 			const started = performance.now();
 			const result = readClipboard("getText", env);
 			await requested;
-			if (mode === "disconnect") child.kill("SIGKILL");
+			if (mode === "disconnect") child.kill("SIGTERM");
 			const failure = await result;
 			assert.equal(failure.ok, false);
 			assert.match(failure.error ?? "", /X11 clipboard/);
@@ -426,13 +573,6 @@ describe("native Linux clipboard", { skip: !dependenciesAvailable, timeout: 6000
 	}
 
 	for (const content of ["text", "image"]) {
-		it(`frees partially received X11 ${content} after invalid metadata`, async (t) => {
-			const { env } = await startX11(t);
-			await startServer(t, join(directory, "x11-test"), ["invalid"], env);
-			const { stdout } = await exec(join(directory, "x11-test"), [content], { env, timeout: 6000 });
-			assert.equal(stdout.trim(), "clean");
-		});
-
 		it(`times out stalled X11 ${content} after a partial transfer without blocking JS`, async (t) => {
 			const { env } = await startX11(t);
 			await startServer(t, join(directory, "x11-test"), ["partial"], env);
@@ -443,4 +583,4 @@ describe("native Linux clipboard", { skip: !dependenciesAvailable, timeout: 6000
 			assert.ok(performance.now() - started < 3500);
 		});
 	}
-});
+}

@@ -8,9 +8,23 @@ import { sha256, witness } from "../proof.mjs";
 
 const mode = process.argv[2];
 assert.ok(mode === "native" || mode === "fallback");
-const payload = process.env.PI_PERF_ARTIFACT_REPO ?? process.env.PI_PERF_REPO;
+const root = process.env.PI_PERF_REPO;
+assert.ok(root !== undefined);
+const payload = process.env.PI_PERF_ARTIFACT_REPO ?? root;
+/** @type {unknown} */
 const configuration = JSON.parse(readFileSync(join(payload, "biome.json"), "utf8"));
-const configurationFiles = ["biome.json", ...(configuration.plugins ?? []).map((path) => normalize(path))];
+assert.ok(typeof configuration === "object" && configuration !== null);
+const plugins = "plugins" in configuration ? (configuration.plugins ?? []) : [];
+assert.ok(Array.isArray(plugins));
+const configurationFiles = [
+	"biome.json",
+	...plugins.map(
+		/** @param {unknown} path */ (path) => {
+			assert.ok(typeof path === "string");
+			return normalize(path);
+		},
+	),
+];
 function payloadHashes() {
 	// Snapshot Git's complete payload inventory, not a second implementation of Biome's file scanner.
 	const paths = execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "-z"], {
@@ -20,7 +34,7 @@ function payloadHashes() {
 	}).split("\0");
 	return Object.fromEntries(
 		[...new Set([...paths.filter(Boolean), ...configurationFiles])]
-			.sort()
+			.sort((left, right) => Number(left > right) - Number(left < right))
 			.map((path) => [path.replaceAll("\\", "/"), sha256(readFileSync(join(payload, path)))]),
 	);
 }
@@ -32,14 +46,20 @@ const result = spawnSync(
 	process.execPath,
 	[
 		...(mode === "fallback" ? ["--require", fileURLToPath(new URL("./force-android.cjs", import.meta.url))] : []),
-		join(process.env.PI_PERF_REPO, "scripts/biome-check.mjs"),
+		join(root, "scripts/biome-check.mjs"),
 	],
 	{ cwd: payload, env: process.env, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
 );
 const elapsedMs = performance.now() - started;
-process.stdout.write(result.stdout ?? "");
-process.stderr.write(result.stderr ?? "");
+/** @param {string | null} output @param {NodeJS.WritableStream} stream */
+function forward(output, stream) {
+	if (output !== null && output.length > 0) {
+		stream.write(output);
+	}
+}
+forward(result.stdout, process.stdout);
+forward(result.stderr, process.stderr);
 assert.equal(result.status, 0, result.error?.message);
-assert.equal(sha256(payloadHashes()), payloadSha256, "Biome scan payload changed");
+assert.ok(sha256(payloadHashes()) === payloadSha256, "Biome scan payload changed");
 witness("biome", { mode, payloadSha256 }, { status: result.status });
 console.log(JSON.stringify({ mode, elapsedMs }));

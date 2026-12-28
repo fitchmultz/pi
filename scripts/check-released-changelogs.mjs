@@ -34,12 +34,14 @@ if (!tag) {
 }
 
 let failed = false;
+let checked = 0;
 for (const { directory } of publicPackages) {
 	const path = join(directory, "CHANGELOG.md").replaceAll("\\", "/");
 	if (!existsSync(path)) continue;
 	const tagged = gitFileAt(tag, path);
 	// A package first published after the tag has no released sections to compare.
 	if (tagged === undefined) continue;
+	checked++;
 	const current = releasedPart(readFileSync(path, "utf8"));
 	const released = releasedPart(tagged);
 	if (current === released) continue;
@@ -48,6 +50,7 @@ for (const { directory } of publicPackages) {
 	for (const line of changedLines(released, current)) console.error(`  ${line}`);
 }
 
+if (!checked) throw new Error(`No public package changelogs compared with ${tag}`);
 if (failed) {
 	console.error("\nReleased sections are fixed. Move new entries to ## [Unreleased] and restore the rest as in the tag.");
 	process.exit(1);
@@ -60,11 +63,9 @@ function git(args) {
 
 /** `path` as it was at `ref`, or undefined when it did not exist there. */
 function gitFileAt(ref, path) {
-	try {
-		return execFileSync("git", ["show", `${ref}:${path}`], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-	} catch {
-		return undefined;
-	}
+	// Unlike cat-file -e, ls-tree distinguishes an absent path (empty output) from a broken tag or Git failure.
+	if (!git(["ls-tree", "--name-only", ref, "--", path])) return undefined;
+	return execFileSync("git", ["show", `${ref}:${path}`], { encoding: "utf8" });
 }
 
 /** The text from the first `## [x.y.z]` heading on: everything below `## [Unreleased]`. */

@@ -3,10 +3,63 @@ set -eu
 
 before=$(git write-tree)
 fixes=$(mktemp)
-trap 'rm -f "$fixes"' EXIT
-node scripts/check-lockfile-commit.mjs
-node scripts/biome-check.mjs --write-staged "$fixes"
-npm run check
+child=""
+
+reap_child() {
+	if [ -n "$child" ]; then
+		kill -TERM "$child" 2>/dev/null || true
+		wait "$child" 2>/dev/null || true
+		child=""
+	fi
+}
+
+remove_fixes() {
+	if ! rm -f -- "$fixes"; then
+		printf 'Failed to remove temporary patch: %s\n' "$fixes" >&2
+		return 1
+	fi
+}
+
+cleanup() {
+	status=$?
+	trap - EXIT INT TERM
+	reap_child
+	if ! remove_fixes; then
+		[ "$status" -ne 0 ] || status=1
+	fi
+	exit "$status"
+}
+
+on_int() {
+	trap - EXIT INT TERM
+	reap_child
+	remove_fixes || true
+	exit 130
+}
+
+on_term() {
+	trap - EXIT INT TERM
+	reap_child
+	remove_fixes || true
+	exit 143
+}
+
+run() {
+	"$@" <&0 &
+	child=$!
+	status=0
+	wait "$child" || status=$?
+	child=""
+	return "$status"
+}
+
+trap cleanup EXIT
+trap on_int INT
+trap on_term TERM
+
+run node scripts/check-lockfile-commit.mjs
+run node scripts/biome-check.mjs --write-staged "$fixes"
+run npm run check
 
 # Never pick up edits or newly staged paths made during checks.
 if ! git diff --cached --quiet "$before"; then

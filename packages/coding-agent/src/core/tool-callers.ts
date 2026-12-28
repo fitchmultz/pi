@@ -13,7 +13,11 @@ export function allowsToolCaller(
 	exposure: ToolExposure,
 	isActive: boolean,
 ): boolean {
-	if (exposure === "hidden" || exposure === "model-only") return false;
-	if (callers !== undefined) return callers.includes("tools");
+	if (exposure === "hidden" || exposure === "model-only") {
+		return false;
+	}
+	if (callers !== undefined) {
+		return callers.includes("tools");
+	}
 	return exposure === "codemode" || exposure === "deferred" || isActive;
 }

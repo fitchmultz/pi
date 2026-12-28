@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { getBuiltinModels } from "@earendil-works/pi-ai/providers/all";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	resolveCliModel,
 	resolveModelScopeWithDiagnostics,
@@ -20,7 +20,9 @@ const SCOPED = "claude-opus-4-8";
 describe("model unavailability diagnostics", () => {
 	const harnesses: Harness[] = [];
 	afterEach(() => {
-		while (harnesses.length) harnesses.pop()!.cleanup();
+		while (harnesses.length > 0) {
+			harnesses.pop()?.cleanup();
+		}
 	});
 
 	async function saveState(h: Harness, model: { provider: string; id: string }) {
@@ -74,7 +76,7 @@ describe("model unavailability diagnostics", () => {
 			);
 			expect(settingsManager.getDefaultModel()).toBe(HIDDEN);
 		} finally {
-			session.dispose();
+			await session.dispose();
 		}
 	});
 
@@ -109,7 +111,11 @@ describe("model unavailability diagnostics", () => {
 		});
 		harnesses.push(h);
 		const runtime = h.session.modelRuntime;
-		const builtin = runtime.getProvider("anthropic")!;
+		const builtin = runtime.getProvider("anthropic");
+		expect(builtin).toBeDefined();
+		if (!builtin) {
+			throw new Error("expected anthropic provider");
+		}
 		runtime.registerNativeProvider({
 			...builtin,
 			getModels: () => builtin.getModels().filter((model) => model.id !== HIDDEN),
@@ -155,17 +161,19 @@ describe("model unavailability diagnostics", () => {
 		// A failed credential check keeps scope candidates, so enabledModels is the reported exclusion.
 		const [scoped] = runtime.getModels("anthropic");
 		expect(scoped).toBeDefined();
-		const allowlist = { source: "enabledModels", patterns: [`anthropic/${scoped!.id}`], models: [scoped!] };
-		const failedCheck = Object.assign(Object.create(runtime), {
-			getAuthCheckError: () => new Error("token expired"),
-		}) as typeof runtime;
-		expect(failedCheck.explainModelUnavailability("anthropic", SCOPED, allowlist).cause).toMatchObject({
-			kind: "allowlist",
-		});
-		expect(failedCheck.explainModelUnavailability("anthropic", SCOPED).cause).toEqual({
-			kind: "provider-unavailable",
-			detail: 'credential check for provider "anthropic" failed: token expired',
-		});
+		const allowlist = { source: "enabledModels", patterns: [`anthropic/${scoped.id}`], models: [scoped] };
+		const authErrorSpy = vi.spyOn(runtime, "getAuthCheckError").mockReturnValue(new Error("token expired"));
+		try {
+			expect(runtime.explainModelUnavailability("anthropic", SCOPED, allowlist).cause).toMatchObject({
+				kind: "allowlist",
+			});
+			expect(runtime.explainModelUnavailability("anthropic", SCOPED).cause).toEqual({
+				kind: "provider-unavailable",
+				detail: 'credential check for provider "anthropic" failed: token expired',
+			});
+		} finally {
+			authErrorSpy.mockRestore();
+		}
 		expect(runtime.explainModelUnavailability("anthropic", "no-such-model").explanation).toBe(
 			"built-in catalog: absent; effective registry: absent; cause: unknown; the responsible configuration layer could not be identified",
 		);
@@ -196,7 +204,11 @@ describe("model unavailability diagnostics", () => {
 		expect(select()).toEqual({ scopedModel: scopedModels[0] });
 
 		// A credential entitlement filter, not enabledModels, excludes a model the patterns name.
-		const builtin = runtime.getProvider("anthropic")!;
+		const builtin = runtime.getProvider("anthropic");
+		expect(builtin).toBeDefined();
+		if (!builtin) {
+			throw new Error("expected anthropic provider");
+		}
 		runtime.registerNativeProvider({
 			...builtin,
 			filterModels: (models, credential) => (credential ? models.filter((model) => model.id !== HIDDEN) : models),

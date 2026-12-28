@@ -3,7 +3,7 @@ import { it } from "node:test";
 import { AltScreenSearchIndex, findAltScreenSearchMatches } from "../src/alt-screen-search.ts";
 import { stripTerminalSequences } from "../src/utils.ts";
 
-it("matches a fresh search after appending, truncating and editing a transcript in place", () => {
+await it("matches a fresh search after appending, truncating and editing a transcript in place", () => {
 	const index = new AltScreenSearchIndex();
 	const lines: string[] = [];
 	const rows = ["", "   ", "\t", "\x1b[0m", "foo  ", "  BAR", "👩‍💻é", "a界\tb", "\x1b[32mfoo\x1b[0m bar"];

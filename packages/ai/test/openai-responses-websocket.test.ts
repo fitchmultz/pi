@@ -1,14 +1,20 @@
 import OpenAI from "openai";
+import { APIError } from "openai/error";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	getOpenAICodexWebSocketDebugStats,
 	stream as streamOpenAICodexResponses,
 } from "../src/api/openai-codex-responses.ts";
 import { type OpenAIResponsesOptions, stream as streamOpenAIResponses } from "../src/api/openai-responses.ts";
-import { NativeResponsesWS, SESSION_WEBSOCKET_IDLE_TTL_MS } from "../src/api/openai-responses-websocket.ts";
+import {
+	NativeResponsesWS,
+	OpenAIResponsesWebSocketServerError,
+	SESSION_WEBSOCKET_IDLE_TTL_MS,
+	toOpenAIResponsesApiError,
+} from "../src/api/openai-responses-websocket.ts";
 import { getCacheWarmingRequestOptions } from "../src/cache-warming.ts";
-import { getModel } from "../src/compat.ts";
 import { createModels } from "../src/models.ts";
+import { getBuiltinModel } from "../src/providers/all.ts";
 import { cloudflareAIGatewayProvider } from "../src/providers/cloudflare-ai-gateway.ts";
 import { cleanupSessionResources } from "../src/session-resources.ts";
 import type { AssistantMessage, Model, TranscriptContext } from "../src/types.ts";
@@ -16,6 +22,104 @@ import { normalizeContext } from "../src/utils/transcript.ts";
 import { markTransportFetch } from "../src/utils/transport-fetch.ts";
 
 import { emitSimpleReply, FakeWebSocketHarness } from "./responses-websocket.ts";
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null;
+}
+
+function asRecord(value: unknown, label = "object"): Record<string, unknown> {
+	if (!isRecord(value) || Array.isArray(value)) {
+		throw new Error(`Expected ${label}`);
+	}
+	return Object.fromEntries(Object.entries(value));
+}
+
+function asUnknownArray(value: unknown, label = "array"): unknown[] {
+	if (!Array.isArray(value)) {
+		throw new Error(`Expected ${label}`);
+	}
+	return Array.from<unknown>(value);
+}
+
+function requestUrl(input: string | URL | Request): string {
+	if (typeof input === "string") {
+		return input;
+	}
+	if (input instanceof URL) {
+		return input.href;
+	}
+	return input.url;
+}
+
+function parseJsonObject(body: RequestInit["body"]): Record<string, unknown> {
+	if (typeof body !== "string") {
+		throw new Error("Expected JSON string body");
+	}
+	return asRecord(JSON.parse(body), "JSON object body");
+}
+
+function isRefTimer(value: unknown): value is { hasRef: () => boolean } {
+	return isRecord(value) && typeof value.hasRef === "function";
+}
+
+function isMutableTextPart(value: unknown): value is { text: string } {
+	return isRecord(value) && typeof value.text === "string";
+}
+
+function getEventType(value: unknown): string | undefined {
+	return isRecord(value) && typeof value.type === "string" ? value.type : undefined;
+}
+
+function getEventErrorMessage(value: unknown): string | undefined {
+	if (!isRecord(value) || !isRecord(value.error) || typeof value.error.message !== "string") {
+		return undefined;
+	}
+	return value.error.message;
+}
+
+type RawMessageListener = (event: unknown) => void;
+
+class TestRawMessageWebSocket {
+	readyState = 0;
+	sentCount = 0;
+	private readonly listeners = new Map<string, Set<RawMessageListener>>();
+
+	addEventListener(type: string, listener: RawMessageListener): void {
+		let listeners = this.listeners.get(type);
+		if (!listeners) {
+			listeners = new Set();
+			this.listeners.set(type, listeners);
+		}
+		listeners.add(listener);
+	}
+
+	removeEventListener(type: string, listener: RawMessageListener): void {
+		this.listeners.get(type)?.delete(listener);
+	}
+
+	send(): void {
+		this.sentCount++;
+	}
+
+	close(): void {
+		this.readyState = 3;
+	}
+
+	emitOpen(): void {
+		this.readyState = 1;
+		this.emit("open", {});
+	}
+
+	emitData(data: unknown): void {
+		this.emit("message", { data });
+	}
+
+	private emit(type: string, event: unknown): void {
+		for (const listener of Array.from(this.listeners.get(type) ?? [])) {
+			listener(event);
+		}
+	}
+}
 
 function createOpenAIModel(overrides: Partial<Model<"openai-responses">> = {}): Model<"openai-responses"> {
 	return {
@@ -102,8 +206,8 @@ describe("openai-responses WebSocket mode", () => {
 				apiKey: "sk-test",
 				maxRetries: 0,
 			}).result();
-		const connecting = Promise.withResolvers<void>();
-		harness.onConnect(() => connecting.resolve());
+		const connecting = Promise.withResolvers<undefined>();
+		harness.onConnect(() => connecting.resolve(undefined));
 		const pending = request();
 		await connecting.promise;
 		cleanupSessionResources("pending");
@@ -111,10 +215,16 @@ describe("openai-responses WebSocket mode", () => {
 		expect(socket.closed).toBe(true);
 		expect((await pending).stopReason).not.toBe("stop");
 		expect(fetch).not.toHaveBeenCalled();
-		harness.onSend((socket) => emitSimpleReply(socket, "next", "msg", "ok"));
+		harness.onSend((ws) => emitSimpleReply(ws, "next", "msg", "ok"));
 		expect((await request()).responseId).toBe("next");
 		const idle = timers.mock.calls.findLastIndex(([, ms]) => ms === SESSION_WEBSOCKET_IDLE_TTL_MS);
-		expect(timers.mock.results[idle]?.value.hasRef()).toBe(false);
+		expect(idle).toBeGreaterThanOrEqual(0);
+		if (idle < 0) {
+			throw new Error("Expected idle timer");
+		}
+		const timerResult = timers.mock.results[idle];
+		const timerValue: unknown = timerResult.type === "return" ? timerResult.value : undefined;
+		expect(isRefTimer(timerValue) ? timerValue.hasRef() : undefined).toBe(false);
 	});
 
 	it("PIF-371: pools only one concurrent cold handshake and cleans up both sockets", async () => {
@@ -126,7 +236,7 @@ describe("openai-responses WebSocket mode", () => {
 				sessionId,
 			}).result();
 		// Neither handshake can finish until both requests have missed the pool.
-		harness.onConnect(() => {});
+		harness.onConnect(() => undefined);
 		harness.onConnect((socket) => {
 			socket.emitOpen();
 			harness.sockets[0].emitOpen();
@@ -147,7 +257,9 @@ describe("openai-responses WebSocket mode", () => {
 		const request = () => streamOpenAIResponses(createOpenAIModel(), normalizeContext({ messages: [] }), options);
 		harness.onSend((socket) => socket.emitMessage({ type: "response.created", response: { id: "active" } }));
 		const active = request();
-		expect((await active[Symbol.asyncIterator]().next()).value.type).toBe("start");
+		const firstStep = await active[Symbol.asyncIterator]().next();
+		expect(firstStep.done).toBe(false);
+		expect(isRecord(firstStep.value) ? firstStep.value.type : undefined).toBe("start");
 		const [leased] = harness.sockets;
 		cleanupSessionResources(options.sessionId);
 		expect(leased.closed).toBe(false);
@@ -168,16 +280,21 @@ describe("openai-responses WebSocket mode", () => {
 			},
 		);
 		const ws = new NativeResponsesWS(new OpenAI({ apiKey: "sk-test" }), { headers: {} });
-		await new Promise<void>((resolve) => ws.socket.once("open", resolve));
+		await new Promise<void>((resolve) => {
+			ws.socket.once("open", resolve);
+		});
 		const iterator = ws.stream();
-		expect((await iterator.next()).value.type).toBe("open");
+		const openStep = await iterator.next();
+		expect(getEventType(openStep.value)).toBe("open");
 		const pending = iterator.next();
 		ws.dispose();
 		const step = await Promise.race([
 			pending,
-			new Promise<undefined>((resolve) => setImmediate(() => resolve(undefined))),
+			new Promise<undefined>((resolve) => {
+				setImmediate(() => resolve(undefined));
+			}),
 		]);
-		expect(step?.value?.type).toBe("close");
+		expect(getEventType(step?.value)).toBe("close");
 	});
 
 	it("keeps hosted deadline items in the WebSocket baseline and sends renewal only in the delta", async () => {
@@ -289,18 +406,39 @@ describe("openai-responses WebSocket mode", () => {
 		const messages = [prompt, first, next];
 		const stringify = vi.spyOn(JSON, "stringify");
 		const second = await streamOpenAIResponses(model, normalizeContext({ messages }), options).result();
-		const serialized = stringify.mock.calls.map(([value]) => value);
+		const serialized: unknown[] = stringify.mock.calls.map((args): unknown => args[0]);
 		stringify.mockRestore();
-		expect(serialized.filter((value) => value?.role === "user" && value.content[0].text === "start")).toHaveLength(1);
+		expect(
+			serialized.filter((value) => {
+				if (!isRecord(value) || value.role !== "user" || !Array.isArray(value.content)) {
+					return false;
+				}
+				const firstPart: unknown = value.content[0];
+				return isMutableTextPart(firstPart) && firstPart.text === "start";
+			}),
+		).toHaveLength(1);
 		messages.push(second, next);
-		let retained!: { text: string };
+		let retained: { text: string } | undefined;
 		const third = await streamOpenAIResponses(model, normalizeContext({ messages }), {
 			...options,
 			onPayload(payload) {
-				retained = (payload as { input: { content: { text: string }[] }[] }).input[0].content[0];
+				if (!isRecord(payload) || !Array.isArray(payload.input)) {
+					throw new Error("Expected payload input array");
+				}
+				const firstItem: unknown = payload.input[0];
+				if (!isRecord(firstItem) || !Array.isArray(firstItem.content)) {
+					throw new Error("Expected first input content array");
+				}
+				const firstPart: unknown = firstItem.content[0];
+				if (!isMutableTextPart(firstPart)) {
+					throw new Error("Expected mutable text part");
+				}
+				retained = firstPart;
 			},
 			onProviderStreamEvent() {
-				retained.text = "edited";
+				if (retained) {
+					retained.text = "edited";
+				}
 			},
 		}).result();
 		messages.push(third, next);
@@ -363,8 +501,9 @@ describe("openai-responses WebSocket mode", () => {
 								apiKey: `aaa.${codexTokenPayload}.bbb`,
 								// Low-level callers can supply the native protocol in their own payload hook.
 								onPayload(payload) {
-									const body = payload as { input: object[] };
-									return { ...body, tools, input: [{ role: "user", content: [reference] }, ...body.input] };
+									const body = asRecord(payload, "payload");
+									const bodyInput = asUnknownArray(body.input, "payload input");
+									return { ...body, tools, input: [{ role: "user", content: [reference] }, ...bodyInput] };
 								},
 							},
 						);
@@ -525,8 +664,9 @@ describe("openai-responses WebSocket mode", () => {
 		expect(harness.sockets).toHaveLength(2);
 		expect(harness.sent[1]?.payload.previous_response_id).toBe("resp_1");
 		expect(harness.sent[2]?.payload.previous_response_id).toBeUndefined();
-		expect(Array.isArray(harness.sent[2]?.payload.input)).toBe(true);
-		expect((harness.sent[2]?.payload.input as unknown[]).length).toBeGreaterThan(1);
+		const recoveredInput = harness.sent[2]?.payload.input;
+		expect(Array.isArray(recoveredInput)).toBe(true);
+		expect(Array.isArray(recoveredInput) ? recoveredInput.length : 0).toBeGreaterThan(1);
 	});
 
 	it.each(["codex", "openai", "gateway"])(
@@ -536,7 +676,7 @@ describe("openai-responses WebSocket mode", () => {
 			const options = { sessionId: "dropped-delta" };
 			const request = (context: TranscriptContext) =>
 				route === "codex"
-					? streamOpenAICodexResponses(getModel("openai-codex", "gpt-6.3-astra"), context, {
+					? streamOpenAICodexResponses(getBuiltinModel("openai-codex", "gpt-6.3-astra"), context, {
 							...options,
 							apiKey: `aaa.${codexTokenPayload}.bbb`,
 						})
@@ -670,14 +810,15 @@ describe("openai-responses WebSocket mode", () => {
 
 		expect(result1.stopReason).toBe("stop");
 		expect(result1.responseId).toBe("resp_sse_1");
+		const detailsMatcher: unknown = expect.objectContaining({
+			configuredTransport: "auto",
+			fallbackTransport: "sse",
+			eventsEmitted: false,
+		});
 		expect(result1.diagnostics).toContainEqual(
 			expect.objectContaining({
 				type: "provider_transport_failure",
-				details: expect.objectContaining({
-					configuredTransport: "auto",
-					fallbackTransport: "sse",
-					eventsEmitted: false,
-				}),
+				details: detailsMatcher,
 			}),
 		);
 		expect(fetchSpy).toHaveBeenCalledTimes(1);
@@ -753,7 +894,9 @@ describe("openai-responses WebSocket mode", () => {
 			normalizeContext({ messages: [{ role: "user", content: "hi", timestamp: 1 }] }),
 			{ apiKey: "sk-test-key", transport: "auto" },
 		);
-		for await (const event of s) events.push(event.type);
+		for await (const event of s) {
+			events.push(event.type);
+		}
 		const result: AssistantMessage = await s.result();
 
 		expect(result.stopReason).toBe("error");
@@ -765,7 +908,9 @@ describe("openai-responses WebSocket mode", () => {
 		const models = createModels();
 		models.setProvider(cloudflareAIGatewayProvider());
 		const model = models.getModel("cloudflare-ai-gateway", "gpt-6.3-astra");
-		if (!model) throw new Error("Missing Cloudflare Astra model");
+		if (!model) {
+			throw new Error("Missing Cloudflare Astra model");
+		}
 		const options = {
 			sessionId: "gateway-session",
 			env: { CLOUDFLARE_API_KEY: "gateway-token", CLOUDFLARE_ACCOUNT_ID: "acc", CLOUDFLARE_GATEWAY_ID: "gw" },
@@ -870,9 +1015,9 @@ describe("openai-responses WebSocket mode", () => {
 		expect(harness.sent[1]?.payload.previous_response_id).toBe("first");
 		expect(fetchSpy).toHaveBeenCalledTimes(1);
 		const [url, request] = fetchSpy.mock.calls[0];
-		expect(String(url)).toBe(`${gatewayModel.baseUrl}/responses`);
+		expect(requestUrl(url)).toBe(`${gatewayModel.baseUrl}/responses`);
 		expect(new Headers(request?.headers).get("cf-aig-authorization")).toBe("Bearer gateway-token");
-		const body = JSON.parse(String(request?.body));
+		const body = parseJsonObject(request?.body);
 		expect(body.previous_response_id).toBeUndefined();
 		expect(body.input).toHaveLength(3);
 	});
@@ -883,18 +1028,22 @@ describe("openai-responses WebSocket mode", () => {
 			const prompt = { role: "user" as const, content: "one", timestamp: 1 };
 			const run = (messages: Parameters<typeof normalizeContext>[0]["messages"], withCallerParent = false) =>
 				route === "codex"
-					? streamOpenAICodexResponses(getModel("openai-codex", "gpt-6.3-astra"), normalizeContext({ messages }), {
-							sessionId: "caller-chain-codex",
-							apiKey: `aaa.${codexTokenPayload}.bbb`,
-							...(withCallerParent
-								? {
-										onPayload: (payload) => ({
-											...(payload as Record<string, unknown>),
-											previous_response_id: "caller",
-										}),
-									}
-								: {}),
-						}).result()
+					? streamOpenAICodexResponses(
+							getBuiltinModel("openai-codex", "gpt-6.3-astra"),
+							normalizeContext({ messages }),
+							{
+								sessionId: "caller-chain-codex",
+								apiKey: `aaa.${codexTokenPayload}.bbb`,
+								...(withCallerParent
+									? {
+											onPayload: (payload) => ({
+												...asRecord(payload, "payload"),
+												previous_response_id: "caller",
+											}),
+										}
+									: {}),
+							},
+						).result()
 					: streamOpenAIResponses(createOpenAIModel(), normalizeContext({ messages }), {
 							sessionId: "caller-chain-openai",
 							apiKey: "sk-test",
@@ -940,14 +1089,14 @@ describe("openai-responses WebSocket mode", () => {
 		const result =
 			route === "codex"
 				? await streamOpenAICodexResponses(
-						getModel("openai-codex", "gpt-6.3-astra"),
+						getBuiltinModel("openai-codex", "gpt-6.3-astra"),
 						normalizeContext({ messages: [] }),
 						{
 							sessionId: "caller-missing-codex",
 							apiKey: `aaa.${codexTokenPayload}.bbb`,
 							onPayload: (payload) => {
 								retainedPayload = {
-									...(payload as Record<string, unknown>),
+									...asRecord(payload, "payload"),
 									previous_response_id: "caller",
 								};
 								return retainedPayload;
@@ -996,11 +1145,11 @@ describe("openai-responses WebSocket mode", () => {
 	});
 
 	it.each([createOpenAIModel(), gatewayModel])("honors an injected fetch on $provider", async (model) => {
-		const customFetch = vi.fn(async () => createSseReplyResponse("resp_custom", "custom"));
+		const customFetch = vi.fn<typeof globalThis.fetch>(async () => createSseReplyResponse("resp_custom", "custom"));
 		const customResult = await streamOpenAIResponses(
 			model,
 			normalizeContext({ messages: [{ role: "user", content: "hi", timestamp: 3 }] }),
-			{ apiKey: "sk-test", transport: "auto", fetch: customFetch as typeof globalThis.fetch },
+			{ apiKey: "sk-test", transport: "auto", fetch: customFetch },
 		).result();
 		expect(customResult.stopReason).toBe("stop");
 		expect(harness.sockets).toHaveLength(0);
@@ -1008,14 +1157,14 @@ describe("openai-responses WebSocket mode", () => {
 	});
 
 	it("closes and evicts the pooled socket when the consumer exits mid-stream", async () => {
-		const harness = new FakeWebSocketHarness();
-		harness.onSend((socket) => {
+		const localHarness = new FakeWebSocketHarness();
+		localHarness.onSend((socket) => {
 			socket.emitMessage({ type: "response.created", sequence_number: 0, response: { id: "resp_abandoned" } });
 		});
-		harness.onSend((socket) => {
+		localHarness.onSend((socket) => {
 			emitSimpleReply(socket, "resp_fresh", "msg_fresh", "Fresh reply");
 		});
-		harness.install();
+		localHarness.install();
 
 		const first = await streamOpenAIResponses(
 			createOpenAIModel(),
@@ -1031,8 +1180,8 @@ describe("openai-responses WebSocket mode", () => {
 		).result();
 		expect(first.stopReason).toBe("error");
 		expect(first.errorMessage).toContain("consumer aborted mid-stream");
-		expect(harness.sockets).toHaveLength(1);
-		expect(harness.sockets[0]?.closed).toBe(true);
+		expect(localHarness.sockets).toHaveLength(1);
+		expect(localHarness.sockets[0]?.closed).toBe(true);
 
 		const second = await streamOpenAIResponses(
 			createOpenAIModel(),
@@ -1045,16 +1194,16 @@ describe("openai-responses WebSocket mode", () => {
 		).result();
 		expect(second.stopReason).toBe("stop");
 		expect(second.responseId).toBe("resp_fresh");
-		expect(harness.sockets).toHaveLength(2);
+		expect(localHarness.sockets).toHaveLength(2);
 	});
 
 	it("attempts WebSocket with a Pi-tagged transport fetch and reuses that fetch on SSE fallback", async () => {
 		const model = createOpenAIModel();
 		let taggedFetchCalls = 0;
-		const taggedFetch = markTransportFetch((async () => {
+		const taggedFetch = markTransportFetch(async () => {
 			taggedFetchCalls++;
 			return createSseReplyResponse("resp_sse_tagged", "from-tagged-sse");
-		}) as unknown as typeof globalThis.fetch);
+		});
 
 		// 1. With a working WebSocket, Pi's tagged transport fetch still allows WebSocket transport.
 		harness.onSend((socket) => emitSimpleReply(socket, "resp_ws_tagged", "msg_ws", "from-ws"));
@@ -1084,5 +1233,138 @@ describe("openai-responses WebSocket mode", () => {
 		expect(fallbackResult.stopReason).toBe("stop");
 		expect(fallbackResult.responseId).toBe("resp_sse_tagged");
 		expect(taggedFetchCalls).toBe(1);
+	});
+
+	it("reports server errors with malformed headers instead of throwing TypeError", async () => {
+		harness.onSend((socket) => {
+			socket.emitMessage({
+				type: "error",
+				status: 429,
+				error: { code: "rate_limit_exceeded", message: "slow down" },
+				headers: { "retry-after": "1", "bad header": "value", "x-newline": "a\nb" },
+			});
+		});
+		const result = await streamOpenAIResponses(createOpenAIModel(), normalizeContext({ messages: [] }), {
+			apiKey: "sk-test",
+			transport: "websocket",
+			maxRetries: 0,
+		}).result();
+		expect(result.stopReason).toBe("error");
+		expect(result.errorMessage).toContain("slow down");
+	});
+
+	it("preserves the server error status and valid headers for malformed header entries", () => {
+		const serverError = new OpenAIResponsesWebSocketServerError("rate limited", {
+			status: 429,
+			code: "rate_limit_exceeded",
+			errorPayload: {
+				message: "rate limited",
+				headers: {
+					"retry-after": "7",
+					"bad header": "value",
+					"x-newline": "a\nb",
+				},
+			},
+		});
+		const apiError = toOpenAIResponsesApiError(serverError);
+		expect(apiError).toBeInstanceOf(APIError);
+		if (!(apiError instanceof APIError)) {
+			throw new Error("Expected APIError");
+		}
+		expect(apiError.status).toBe(429);
+		const headers: unknown = apiError.headers;
+		if (!(headers instanceof Headers)) {
+			throw new Error("Expected Headers instance on APIError");
+		}
+		expect(headers.get("retry-after")).toBe("7");
+		expect(headers.get("x-newline")).toBeNull();
+		expect([...headers.keys()]).toEqual(["retry-after"]);
+	});
+
+	it("routes blob decode failures to the socket error handler and keeps later frames flowing", async () => {
+		const rawSockets: TestRawMessageWebSocket[] = [];
+		vi.stubGlobal(
+			"WebSocket",
+			class extends TestRawMessageWebSocket {
+				constructor() {
+					super();
+					rawSockets.push(this);
+					queueMicrotask(() => this.emitOpen());
+				}
+			},
+		);
+		const ws = new NativeResponsesWS(new OpenAI({ apiKey: "sk-test" }), { headers: {} });
+		await new Promise<void>((resolve) => {
+			ws.socket.once("open", resolve);
+		});
+		const iterator = ws.stream();
+		const openStep = await iterator.next();
+		expect(getEventType(openStep.value)).toBe("open");
+		const rawSocket = rawSockets.at(0);
+		if (rawSocket === undefined) {
+			throw new Error("Expected raw socket");
+		}
+		rawSocket.emitData({ arrayBuffer: () => Promise.reject(new Error("blob decode failed")) });
+		const failure = await iterator.next();
+		expect(getEventType(failure.value)).toBe("error");
+		expect(getEventErrorMessage(failure.value)).toContain("blob decode failed");
+
+		rawSocket.emitData(JSON.stringify({ type: "response.created", response: { id: "resp_after_error" } }));
+		const recovered = await iterator.next();
+		expect(recovered.value).toMatchObject({
+			type: "message",
+			message: { type: "response.created", response: { id: "resp_after_error" } },
+		});
+		ws.dispose();
+	});
+
+	it("keeps dispatch working after a frame listener throws", async () => {
+		const rawSockets: TestRawMessageWebSocket[] = [];
+		vi.stubGlobal(
+			"WebSocket",
+			class extends TestRawMessageWebSocket {
+				constructor() {
+					super();
+					rawSockets.push(this);
+					queueMicrotask(() => this.emitOpen());
+				}
+			},
+		);
+		const ws = new NativeResponsesWS(new OpenAI({ apiKey: "sk-test" }), { headers: {} });
+		await new Promise<void>((resolve) => {
+			ws.socket.once("open", resolve);
+		});
+		const iterator = ws.stream();
+		const openStep = await iterator.next();
+		expect(getEventType(openStep.value)).toBe("open");
+		const rawSocket = rawSockets.at(0);
+		if (rawSocket === undefined) {
+			throw new Error("Expected raw socket");
+		}
+		const throwingListener = () => {
+			throw new Error("frame listener failed");
+		};
+		ws.socket.on("message", throwingListener);
+		rawSocket.emitData(JSON.stringify({ type: "response.created", response: { id: "resp_before_throw" } }));
+		const received: unknown[] = [];
+		while (!received.some((item) => getEventType(item) === "error")) {
+			const step = await iterator.next();
+			expect(step.done).toBe(false);
+			if (step.done !== true) {
+				received.push(step.value);
+			}
+		}
+		expect(received.some((item) => getEventType(item) === "message")).toBe(true);
+		const errorEvent = received.find((item) => getEventType(item) === "error");
+		expect(getEventErrorMessage(errorEvent)).toContain("frame listener failed");
+
+		ws.socket.off("message", throwingListener);
+		rawSocket.emitData(JSON.stringify({ type: "response.created", response: { id: "resp_after_throw" } }));
+		const recovered = await iterator.next();
+		expect(recovered.value).toMatchObject({
+			type: "message",
+			message: { type: "response.created", response: { id: "resp_after_throw" } },
+		});
+		ws.dispose();
 	});
 });

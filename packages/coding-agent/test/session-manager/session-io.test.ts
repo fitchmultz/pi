@@ -32,6 +32,14 @@ function user(content: string, timestamp = 1) {
 	return { role: "user" as const, content, timestamp };
 }
 
+function requireSessionFile(manager: SessionManager): string {
+	const path = manager.getSessionFile();
+	if (path === undefined) {
+		throw new Error("Expected session file");
+	}
+	return path;
+}
+
 it("lists text across chunk boundaries without parsing large inline media strings, including incremental tails", async () => {
 	const path = join(dir, "inline.jsonl");
 	const header = { type: "session", version: 3, id: "inline", cwd: dir, timestamp: "2026-01-01T00:00:00Z" };
@@ -75,7 +83,7 @@ it("reopens the append target on replacement and releases it when switching jour
 	const manager = SessionManager.create(dir, dir);
 	manager.appendMessage(user("begin"));
 	manager.appendMessage(user("next"));
-	const path = manager.getSessionFile()!;
+	const path = requireSessionFile(manager);
 	const original = readFileSync(path, "utf8");
 	const previous = join(dir, "old");
 	renameSync(path, previous);
@@ -98,7 +106,7 @@ it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
 		const manager = SessionManager.create(dir, dir);
 		manager.appendMessage(user("one"));
 		manager.appendMessage(user("two"));
-		const path = manager.getSessionFile()!;
+		const path = requireSessionFile(manager);
 		chmodSync(path, 0o400);
 		expect(() => manager.appendMessage(user("three"))).toThrow(expect.objectContaining({ code: "EACCES" }));
 		chmodSync(path, 0o600);
@@ -128,7 +136,7 @@ it("keeps rename activity file-wide through forks of the active path, clears, an
 it("validates filename hints and keeps earlier renamed duplicates ahead of a canonical match", async () => {
 	const manager = SessionManager.create(dir, dir, { id: "target" });
 	manager.appendMessage(user("a"));
-	const path = manager.getSessionFile()!;
+	const path = requireSessionFile(manager);
 	const earlier = join(dir, "0.jsonl");
 	copyFileSync(path, earlier);
 	await SessionManager.listSummaries(dir, dir);
@@ -149,16 +157,18 @@ it("shares only read-only projections until the branch, edits or checkpoint chan
 	expect(Object.isFrozen(first.entries)).toBe(true);
 	expect(Object.isFrozen(first.messages)).toBe(true);
 	expect(Object.isFrozen(first.entries[0])).toBe(true);
-	expect(Object.isFrozen(first.entries[0]!.messages)).toBe(true);
+	expect(Object.isFrozen(first.entries[0].messages)).toBe(true);
 	const writable = manager.buildSessionProjection();
 	writable.messages.length = 0;
-	writable.entries[0]!.messages.length = 0;
+	writable.entries[0].messages.length = 0;
 	expect(project().messages).toEqual([user("initial")]);
-	expect(project().entries[0]!.messages).toEqual([user("initial")]);
+	expect(project().entries[0].messages).toEqual([user("initial")]);
 	manager.appendContextEdit(id, { content: "edited" });
 	const edited = manager.buildSessionProjection();
-	const message = edited.messages[0]!;
-	if (message.role !== "user") throw new Error("Expected user message");
+	const message = edited.messages[0];
+	if (message.role !== "user") {
+		throw new Error("Expected user message");
+	}
 	message.content = "caller mutation";
 	expect(project().messages).toEqual([user("edited")]);
 	expect(manager.buildSessionProjection().messages).toEqual([user("edited")]);
@@ -175,7 +185,7 @@ it.skipIf(process.platform === "win32").each([false, true])(
 	(reopen) => {
 		const original = SessionManager.create(dir, dir);
 		original.appendMessage(user("start"));
-		const path = original.getSessionFile()!;
+		const path = requireSessionFile(original);
 		const second = join(dir, "other");
 		mkdirSync(second);
 		const other = join(second, "same-inode.jsonl");
@@ -191,7 +201,9 @@ it.skipIf(process.platform === "win32").each([false, true])(
 			});
 		append(1);
 		const last = append(2);
-		if (reopen) manager = SessionManager.open(current);
+		if (reopen) {
+			manager = SessionManager.open(current);
+		}
 		const accepted = manager.getEntries();
 		const before = readFileSync(path, "utf8");
 		rmSync(current);
@@ -225,7 +237,7 @@ it("retries missing media on the same branch after a blob sync", () => {
 	const image = { type: "image" as const, mimeType: "image/png", data: Buffer.alloc(40_000).toString("base64") };
 	manager.appendMessage({ role: "user", timestamp: 1, content: [image] });
 	const blobs = join(dir, "blobs");
-	const path = join(blobs, readdirSync(blobs)[0]!);
+	const path = join(blobs, readdirSync(blobs)[0]);
 	renameSync(path, `${path}.pending`);
 	const project = () => projectionForAccounting(manager);
 	expect(project().messages).toMatchObject([{ content: [{ type: "text" }] }]);

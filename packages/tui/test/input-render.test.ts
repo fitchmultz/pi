@@ -9,7 +9,7 @@ import { TuiMainScreen } from "../src/tui-main-screen.ts";
 import { defaultEditorTheme } from "./test-themes.ts";
 import { VirtualTerminal } from "./virtual-terminal.ts";
 
-it("keeps immutable paste strings out of deep clones and restores detached undo state", (t) => {
+await it("keeps immutable paste strings out of deep clones and restores detached undo state", (t) => {
 	const clone = t.mock.method(globalThis, "structuredClone");
 	const editor = new Editor(new TuiMainScreen(new VirtualTerminal()), defaultEditorTheme);
 	const text = "a".repeat(1024 * 1024);
@@ -38,13 +38,15 @@ class RecordingTerminal extends VirtualTerminal {
 }
 
 for (const Renderer of [TuiMainScreen, TuiAltScreen]) {
-	it(`${Renderer.name} skips only the stable document while typing and emits the same terminal bytes`, async () => {
+	await it(`${Renderer.name} skips only the stable document while typing and emits the same terminal bytes`, async () => {
 		async function run(scoped: boolean) {
 			const terminal = new RecordingTerminal(28, 10);
 			const tui = new Renderer(terminal, true);
 			const document = new Container();
 			const editor = new Editor(tui, defaultEditorTheme);
-			if (scoped) editor.unchangedWhileTyping = document;
+			if (scoped) {
+				editor.unchangedWhileTyping = document;
+			}
 			let renders = 0;
 			let tail = "last";
 			document.addChild({
@@ -52,9 +54,9 @@ for (const Renderer of [TuiMainScreen, TuiAltScreen]) {
 					renders++;
 					return [...Array<string>(80).fill("styled \x1b[32mline\x1b[39m"), tail];
 				},
-				invalidate: () => {},
+				invalidate: () => undefined,
 			});
-			const widget = { render: () => [`length: ${editor.getText().length}`], invalidate: () => {} };
+			const widget = { render: () => [`length: ${editor.getText().length}`], invalidate: () => undefined };
 			if (tui instanceof TuiAltScreen) {
 				tui.setLayoutRoot(
 					new VStack([
@@ -82,10 +84,16 @@ for (const Renderer of [TuiMainScreen, TuiAltScreen]) {
 				for (const request of ["before", "after", "component"]) {
 					const previous = renders;
 					tail = request;
-					if (request === "before") tui.requestRender();
+					if (request === "before") {
+						tui.requestRender();
+					}
 					terminal.sendInput("!");
-					if (request === "after") tui.requestRender();
-					if (request === "component") tui.requestComponentRender(document);
+					if (request === "after") {
+						tui.requestRender();
+					}
+					if (request === "component") {
+						tui.requestComponentRender(document);
+					}
 					await terminal.waitForRender(tui);
 					assert.ok(renders > previous);
 					assert.ok(terminal.getViewport().some((line) => line.includes(tail)));

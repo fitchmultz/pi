@@ -9,6 +9,8 @@ export function inlineVideo(
 	model: Model<Api>,
 ): Extract<VideoContent, { data: string }> | TextContent {
 	const reason = inlineVideoUnsupportedReason(video, model);
-	if (reason) return videoOmission(role, reason);
+	if (reason !== undefined && reason !== "") {
+		return videoOmission(role, reason);
+	}
 	return video.data === undefined ? videoOmission(role, "model requires inline video data") : video;
 }

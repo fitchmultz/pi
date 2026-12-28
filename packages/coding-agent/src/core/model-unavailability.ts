@@ -32,7 +32,7 @@ export interface ModelUnavailability {
 function describeCause(provider: string, modelId: string, cause: ModelUnavailableCause): string {
 	switch (cause.kind) {
 		case "models-json-hidden":
-			return `models.json${cause.modelsPath ? ` (${cause.modelsPath})` : ""} sets providers[${JSON.stringify(provider)}].modelOverrides[${JSON.stringify(modelId)}].hidden to true`;
+			return `models.json${cause.modelsPath !== undefined && cause.modelsPath !== "" ? ` (${cause.modelsPath})` : ""} sets providers[${JSON.stringify(provider)}].modelOverrides[${JSON.stringify(modelId)}].hidden to true`;
 		case "model-override":
 		case "provider-unavailable":
 			return cause.detail;

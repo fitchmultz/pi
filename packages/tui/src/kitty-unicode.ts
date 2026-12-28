@@ -44,7 +44,9 @@ export const MAX_TMUX_PASSTHROUGH_BYTES = 768 * 1024;
 const TMUX_PASSTHROUGH_PREFIX = "tmux;";
 
 function wrapTmuxPassthrough(rawCommands: readonly string[], maxBytes = MAX_TMUX_PASSTHROUGH_BYTES): string {
-	if (rawCommands.length === 0) return "";
+	if (rawCommands.length === 0) {
+		return "";
+	}
 	const envelopes: string[] = [];
 	let batch = "";
 	let batchBytes = TMUX_PASSTHROUGH_PREFIX.length;
@@ -59,7 +61,9 @@ function wrapTmuxPassthrough(rawCommands: readonly string[], maxBytes = MAX_TMUX
 			batchBytes += escaped.length;
 		}
 	}
-	if (batch.length > 0) envelopes.push(`\x1bP${TMUX_PASSTHROUGH_PREFIX}${batch}\x1b\\`);
+	if (batch.length > 0) {
+		envelopes.push(`\x1bP${TMUX_PASSTHROUGH_PREFIX}${batch}\x1b\\`);
+	}
 	return envelopes.join("");
 }
 
@@ -74,7 +78,9 @@ function kittyCommand(command: string, tmuxPassthrough: boolean): string {
  * `\x1b_Gi=0;OK\x1b\\` on the final `m=0` chunk.
  */
 export function encodeKittyChunks(base64: string, controls: string, tmuxPassthrough: boolean): string {
-	if (base64.length <= 4096) return kittyCommand(`${controls};${base64}`, tmuxPassthrough);
+	if (base64.length <= 4096) {
+		return kittyCommand(`${controls};${base64}`, tmuxPassthrough);
+	}
 	const quietMatch = /(?:^|,)(q=[12])(?:,|$)/.exec(controls);
 	const continuationPrefix = quietMatch ? `${quietMatch[1]},` : "";
 	const chunks: string[] = [];
@@ -102,7 +108,9 @@ export function deleteKittyUnicodeImage(imageId: number, tmuxPassthrough: boolea
 
 export function deleteKittyUnicodeImages(imageIds: Iterable<number>, tmuxPassthrough: boolean): string {
 	const commands: string[] = [];
-	for (const imageId of imageIds) commands.push(`\x1b_Ga=d,d=I,i=${imageId},q=2\x1b\\`);
+	for (const imageId of imageIds) {
+		commands.push(`\x1b_Ga=d,d=I,i=${imageId},q=2\x1b\\`);
+	}
 	return tmuxPassthrough ? wrapTmuxPassthrough(commands) : commands.join("");
 }
 
@@ -154,9 +162,12 @@ const kittyDiskCache = new BoundedDiskCache({
 	subdir: "kitty-images",
 	extension: ".kimg",
 	onEvict(name, directory) {
-		if (!name.endsWith(".kimg")) return;
+		if (!name.endsWith(".kimg")) {
+			return;
+		}
 		const imageId = Number(name.slice(0, -5));
-		if (cachedKittyGrids.get(imageId)?.startsWith(`${directory}\0`)) {
+		const cached = cachedKittyGrids.get(imageId);
+		if (cached?.startsWith(`${directory}\0`) === true) {
 			cachedKittyGrids.delete(imageId);
 		}
 	},
@@ -170,8 +181,19 @@ function persistKittyImageCacheEntry(
 	if (!Number.isInteger(imageId) || imageId < 1 || imageId > 0x7fffffff) {
 		return { flushed: kittyDiskCache.flush() };
 	}
-	const cols = Math.max(1, Math.min(KITTY_PLACEHOLDER_LIMIT, Math.trunc(columns) || 1));
-	const height = Math.max(1, Math.min(KITTY_PLACEHOLDER_LIMIT, Math.trunc(rows) || 1));
+	const truncatedColumns = Math.trunc(columns);
+	const truncatedRows = Math.trunc(rows);
+	const cols = Math.max(
+		1,
+		Math.min(
+			KITTY_PLACEHOLDER_LIMIT,
+			Number.isFinite(truncatedColumns) && truncatedColumns > 0 ? truncatedColumns : 1,
+		),
+	);
+	const height = Math.max(
+		1,
+		Math.min(KITTY_PLACEHOLDER_LIMIT, Number.isFinite(truncatedRows) && truncatedRows > 0 ? truncatedRows : 1),
+	);
 	const png = Buffer.from(base64Png, "base64");
 	if (!png.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)) {
 		return { flushed: kittyDiskCache.flush() };
@@ -191,13 +213,16 @@ function persistKittyImageCacheEntry(
 
 	cachedKittyGrids.set(imageId, dedupKey);
 	const written = kittyDiskCache.write(String(imageId), [header, png]);
-	void written.then((ok) => {
+	const flushed = written.then((ok) => {
 		if (!ok) {
-			if (cachedKittyGrids.get(imageId) === dedupKey) cachedKittyGrids.delete(imageId);
+			if (cachedKittyGrids.get(imageId) === dedupKey) {
+				cachedKittyGrids.delete(imageId);
+			}
 			onFailure?.();
 		}
+		return kittyDiskCache.flush();
 	});
-	return { dedupKey, flushed: kittyDiskCache.flush() };
+	return { dedupKey, flushed };
 }
 
 /** Persist a placeholder image for late-attaching PocketMux clients. Cache failures never affect rendering. */
@@ -232,7 +257,7 @@ export function registerKittyUnicodeImage(
 			const { dedupKey } = persistKittyImageCacheEntry(imageId, cache, () => {
 				upload.cache = undefined;
 			});
-			if (dedupKey) {
+			if (dedupKey !== undefined && dedupKey !== "") {
 				upload.cache = cache;
 				upload.persistedCacheKey = dedupKey;
 			}
@@ -241,7 +266,9 @@ export function registerKittyUnicodeImage(
 		}
 	}
 	const previous = uploads.get(imageId);
-	if (previous) cleanup.unregister(previous); // An older owner may have used the same ID.
+	if (previous) {
+		cleanup.unregister(previous);
+	} // An older owner may have used the same ID.
 	ownedUploads.set(owner, upload);
 	const ref = new WeakRef(upload);
 	uploads.set(imageId, ref);
@@ -251,30 +278,88 @@ export function registerKittyUnicodeImage(
 // Repeated frames usually have the same visible placeholder rows. Match the visible-width cache's bound.
 const placeholderRowIds = new LRUCache<string, readonly number[]>({ max: 512 });
 
+function parseSgrForegroundRgb(params: string, current: number): number {
+	let rgb = current;
+	const parts = params.split(";");
+	for (let i = 0; i < parts.length; i++) {
+		const code = parts[i];
+		if (code !== "38" && code !== "48") {
+			continue;
+		}
+		if (parts[i + 1] === "2") {
+			if (code === "38") {
+				rgb = Number(parts[i + 2]) * 65536 + Number(parts[i + 3]) * 256 + Number(parts[i + 4]);
+			}
+			i += 4;
+		} else if (parts[i + 1] === "5") {
+			i += 2;
+		}
+	}
+	return rgb;
+}
+
 function getPlaceholderImageIds(line: string): readonly number[] {
 	const cached = placeholderRowIds.get(line);
-	if (cached) return cached;
+	if (cached) {
+		return cached;
+	}
 	const ids: number[] = [];
 	let rgb = 0;
 	// Slicing can combine the RGB foreground with other SGR attributes. Read it from the
 	// active style, and inspect only the first cell of each identically styled run.
 	for (const match of line.matchAll(/\x1b\[([\d;]*)m|(?:\u{10eeee}\p{M}\p{M}(\p{M})?)(?:\u{10eeee}\p{M}{2,3})*/gu)) {
-		if (match[1] !== undefined) {
-			const parts = match[1].split(";");
-			for (let i = 0; i < parts.length; i++) {
-				if (parts[i] !== "38" && parts[i] !== "48") continue;
-				if (parts[i + 1] === "2") {
-					if (parts[i] === "38")
-						rgb = Number(parts[i + 2]) * 65536 + Number(parts[i + 3]) * 256 + Number(parts[i + 4]);
-					i += 4;
-				} else if (parts[i + 1] === "5") i += 2;
-			}
+		if (match[0].startsWith("\x1b[")) {
+			rgb = parseSgrForegroundRgb(match[1], rgb);
 		} else {
-			ids.push(rgb + (match[2] ? DIACRITICS.indexOf(match[2]) * 0x1000000 : 0));
+			const groups: readonly (string | undefined)[] = match;
+			const highByte = groups[2];
+			ids.push(rgb + (highByte !== undefined && highByte !== "" ? DIACRITICS.indexOf(highByte) * 0x1000000 : 0));
 		}
 	}
 	placeholderRowIds.set(line, ids);
 	return ids;
+}
+
+function persistUploadIfNeeded(
+	id: number,
+	cache: KittyImageCacheInput | undefined,
+	persistedCacheKey: string | undefined,
+	onFailure: () => void,
+): { clear: boolean; persistedCacheKey?: string } {
+	if (!cache) {
+		return { clear: false };
+	}
+	if (persistedCacheKey !== undefined && persistedCacheKey !== "" && cachedKittyGrids.get(id) === persistedCacheKey) {
+		return { clear: false, persistedCacheKey };
+	}
+	const { dedupKey } = persistKittyImageCacheEntry(id, cache, onFailure);
+	if (dedupKey !== undefined && dedupKey !== "") {
+		return { clear: false, persistedCacheKey: dedupKey };
+	}
+	return { clear: true };
+}
+
+function uploadVisibleImage(id: number, uploaded: Map<number, CachedKittyImage>, retryIds?: Set<number>): string {
+	const upload = uploads.get(id)?.deref();
+	if (!upload) {
+		return "";
+	}
+	let payload = "";
+	if (retryIds?.delete(id) === true || uploaded.get(id) !== upload.cacheEntry) {
+		payload = upload.build();
+		upload.cacheEntry.transmissionBytes = payload.length;
+	}
+	const persisted = persistUploadIfNeeded(id, upload.cache, upload.persistedCacheKey, () => {
+		upload.cache = undefined;
+	});
+	if (persisted.clear) {
+		upload.cache = undefined;
+	} else if (persisted.persistedCacheKey !== undefined) {
+		upload.persistedCacheKey = persisted.persistedCacheKey;
+	}
+	uploaded.delete(id);
+	uploaded.set(id, upload.cacheEntry);
+	return payload;
 }
 
 /** Discover visible images after clipping/compositing. Each run carries its ID even without its first row or column. */
@@ -286,29 +371,15 @@ export function prepareKittyUnicodeUploads(
 ): string {
 	let sequence = "";
 	for (const line of lines) {
-		if (!line.includes(PLACEHOLDER)) continue;
+		if (!line.includes(PLACEHOLDER)) {
+			continue;
+		}
 		for (const id of getPlaceholderImageIds(line)) {
-			if (visible.has(id)) continue;
+			if (visible.has(id)) {
+				continue;
+			}
 			visible.add(id);
-			const upload = uploads.get(id)?.deref();
-			if (!upload) continue;
-			if (retryIds?.delete(id) || uploaded.get(id) !== upload.cacheEntry) {
-				const payload = upload.build();
-				upload.cacheEntry.transmissionBytes = payload.length;
-				sequence += payload;
-			}
-			if (upload.cache && (!upload.persistedCacheKey || cachedKittyGrids.get(id) !== upload.persistedCacheKey)) {
-				const { dedupKey } = persistKittyImageCacheEntry(id, upload.cache, () => {
-					upload.cache = undefined;
-				});
-				if (dedupKey) {
-					upload.persistedCacheKey = dedupKey;
-				} else {
-					upload.cache = undefined;
-				}
-			}
-			uploaded.delete(id);
-			uploaded.set(id, upload.cacheEntry);
+			sequence += uploadVisibleImage(id, uploaded, retryIds);
 		}
 	}
 	return sequence;

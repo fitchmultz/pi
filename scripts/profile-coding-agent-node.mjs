@@ -277,7 +277,7 @@ function toMetricName(label) {
 async function waitForExit(child, errorPrefix) {
 	return await new Promise((resolve, reject) => {
 		child.once("error", reject);
-		child.once("exit", (code, signal) => {
+		child.once("close", (code, signal) => {
 			if (signal) {
 				reject(new Error(`${errorPrefix} exited from signal ${signal}`));
 				return;
@@ -396,13 +396,8 @@ function createBenchmarkEnv(options, isolatedAgentDir) {
 	return env;
 }
 
-async function runTuiBenchmarkRun({ runtime, runIndex, measuredIndex, options, profileDir, profileName }) {
+async function runTuiBenchmarkRun({ runtime, runIndex, measuredIndex, options, profileDir, profileName, isolatedAgentDir }) {
 	const runNumber = runIndex + 1;
-	const tempRoot = options.isolatedAgentDir ? mkdtempSync(join(tmpdir(), "pi-startup-benchmark-")) : undefined;
-	const isolatedAgentDir = tempRoot ? join(tempRoot, "agent") : undefined;
-	if (isolatedAgentDir) {
-		mkdirSync(isolatedAgentDir, { recursive: true });
-	}
 
 	const nodeEntryPath = options.bundle ? bundledDistCliPath : distCliPath;
 	const command = getRuntimeCommand(runtime, "tui", profileDir, profileName, options.cpuProfile, nodeEntryPath);
@@ -423,17 +418,10 @@ async function runTuiBenchmarkRun({ runtime, runIndex, measuredIndex, options, p
 	const exitCode = await waitForExit(child, `Benchmark ${measuredIndex === undefined ? `warmup ${runNumber}` : `run ${measuredIndex}`}`);
 	const elapsedMs = performance.now() - startedAt;
 
-	try {
-		if (exitCode !== 0) {
-			throw new Error(stderr.trim() || `Benchmark child exited with code ${exitCode}`);
-		}
-
-		return { elapsedMs, pid: child.pid, timings: parseStartupTimings(stderr) };
-	} finally {
-		if (tempRoot) {
-			rmSync(tempRoot, { recursive: true, force: true });
-		}
+	if (exitCode !== 0) {
+		throw new Error(stderr.trim() || `Benchmark child exited with code ${exitCode}`);
 	}
+	return { elapsedMs, pid: child.pid, timings: parseStartupTimings(stderr) };
 }
 
 function splitJsonLines(buffer, onLine) {
@@ -449,13 +437,8 @@ function splitJsonLines(buffer, onLine) {
 	}
 }
 
-async function runRpcBenchmarkRun({ runtime, runIndex, measuredIndex, options, profileDir, profileName }) {
+async function runRpcBenchmarkRun({ runtime, runIndex, measuredIndex, options, profileDir, profileName, isolatedAgentDir }) {
 	const runNumber = runIndex + 1;
-	const tempRoot = options.isolatedAgentDir ? mkdtempSync(join(tmpdir(), "pi-startup-benchmark-")) : undefined;
-	const isolatedAgentDir = tempRoot ? join(tempRoot, "agent") : undefined;
-	if (isolatedAgentDir) {
-		mkdirSync(isolatedAgentDir, { recursive: true });
-	}
 
 	const nodeEntryPath = options.bundle ? bundledDistCliPath : distCliPath;
 	const command = getRuntimeCommand(runtime, "rpc", profileDir, profileName, options.cpuProfile, nodeEntryPath);
@@ -513,23 +496,16 @@ async function runRpcBenchmarkRun({ runtime, runIndex, measuredIndex, options, p
 
 	const exitCode = await waitForExit(child, `Benchmark ${measuredIndex === undefined ? `warmup ${runNumber}` : `run ${measuredIndex}`}`);
 
-	try {
-		if (responseError) {
-			throw new Error(responseError);
-		}
-		if (readyElapsedMs === undefined) {
-			throw new Error(stderr.trim() || "RPC benchmark did not receive get_state response");
-		}
-		if (exitCode !== 0) {
-			throw new Error(stderr.trim() || `Benchmark child exited with code ${exitCode}`);
-		}
-
-		return { elapsedMs: readyElapsedMs, pid: child.pid, timings: parseStartupTimings(stderr) };
-	} finally {
-		if (tempRoot) {
-			rmSync(tempRoot, { recursive: true, force: true });
-		}
+	if (responseError) {
+		throw new Error(responseError);
 	}
+	if (readyElapsedMs === undefined) {
+		throw new Error(stderr.trim() || "RPC benchmark did not receive get_state response");
+	}
+	if (exitCode !== 0) {
+		throw new Error(stderr.trim() || `Benchmark child exited with code ${exitCode}`);
+	}
+	return { elapsedMs: readyElapsedMs, pid: child.pid, timings: parseStartupTimings(stderr) };
 }
 
 async function runBenchmarkRun(params) {
@@ -539,8 +515,17 @@ async function runBenchmarkRun(params) {
 	const profileDir = options.cpuProfile && runtime === "node"
 		? mkdtempSync(join(params.profileDir, `${options.label}-${suffix}-`))
 		: params.profileDir;
-	const runParams = { ...params, profileDir, profileName };
-	const result = options.mode === "rpc" ? await runRpcBenchmarkRun(runParams) : await runTuiBenchmarkRun(runParams);
+	const run = options.mode === "rpc" ? runRpcBenchmarkRun : runTuiBenchmarkRun;
+	let tempRoot;
+	let result;
+	try {
+		if (options.isolatedAgentDir) tempRoot = mkdtempSync(join(tmpdir(), "pi-startup-benchmark-"));
+		const isolatedAgentDir = tempRoot ? join(tempRoot, "agent") : undefined;
+		if (isolatedAgentDir) mkdirSync(isolatedAgentDir);
+		result = await run({ ...params, profileDir, profileName, isolatedAgentDir });
+	} finally {
+		if (tempRoot) rmSync(tempRoot, { recursive: true, force: true });
+	}
 	const profiles = [];
 	if (options.cpuProfile) {
 		const names = runtime === "node"

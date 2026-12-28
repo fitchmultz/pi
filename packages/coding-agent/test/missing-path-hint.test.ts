@@ -11,7 +11,7 @@ async function errorOf(run: Promise<unknown>): Promise<string> {
 	try {
 		await run;
 	} catch (error) {
-		return (error as Error).message;
+		return error instanceof Error ? error.message : String(error);
 	}
 	throw new Error("the call did not fail");
 }

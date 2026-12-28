@@ -2,19 +2,22 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { performance } from "node:perf_hooks";
-import { copyJson, isJsonValue } from "/pi-performance-source/packages/chord/src/json.ts";
-import { renderToolSample } from "/pi-performance-source/packages/codemode/src/declarations.ts";
-import { CodemodeSandbox } from "/pi-performance-source/packages/codemode/src/runtime/host.ts";
-import { loadQuickJSWasm } from "/pi-performance-source/packages/codemode/src/wasm.ts";
+import { copyJson, isJsonValue } from "#pi-performance-source/packages/chord/src/json.ts";
+import { renderToolSample } from "#pi-performance-source/packages/codemode/src/declarations.ts";
+import { CodemodeSandbox } from "#pi-performance-source/packages/codemode/src/runtime/host.ts";
+import { loadQuickJSWasm } from "#pi-performance-source/packages/codemode/src/wasm.ts";
 import {
 	consumeSseStream,
+	McpHttpError,
 	StreamableHttpTransport,
-} from "/pi-performance-source/packages/mcp/src/transports/streamable-http.ts";
+} from "#pi-performance-source/packages/mcp/src/transports/streamable-http.ts";
 import { witness } from "../proof.mjs";
 
 const root = process.env.PI_PERF_REPO;
+assert.ok(root !== undefined);
 const mode = process.argv[2] ?? "sse";
 const smoke = process.argv.includes("--smoke");
+/** @param {string} name @param {number} fallback */
 function number(name, fallback) {
 	const value = Number(process.argv.find((arg) => arg.startsWith(`--${name}=`))?.split("=")[1] ?? fallback);
 	assert.ok(Number.isSafeInteger(value) && value > 0, name);
@@ -42,6 +45,7 @@ const hashes = Object.fromEntries(
 	]),
 );
 const payload = "x".repeat(size);
+/** @param {Buffer} bytes */
 const chunks = (bytes) =>
 	Array.from({ length: Math.ceil(bytes.length / chunkSize) }, (_, i) =>
 		bytes.subarray(i * chunkSize, (i + 1) * chunkSize),
@@ -54,7 +58,7 @@ const tools = Array.from({ length: number("tools", smoke ? 2 : 200) }, (_, i) =>
 	inputSchema: {
 		type: "object",
 		properties: Object.fromEntries(
-			Array.from({ length: number("properties", smoke ? 2 : 20) }, (_, j) => [
+			Array.from({ length: number("properties", smoke ? 2 : 20) }, (_property, j) => [
 				`p${j}`,
 				{ type: "integer", minimum: 0, maximum: 100, description: `Argument ${j}` },
 			]),
@@ -72,7 +76,9 @@ const jsonFixture = {
 		nested: [true, null, { value: i }],
 	})),
 };
+/** @type {ReturnType<typeof copyJson> | undefined} */
 let copiedJson;
+/** @type {CodemodeSandbox | undefined} */
 let sandbox;
 if (mode === "sandbox") {
 	const started = performance.now();
@@ -80,29 +86,53 @@ if (mode === "sandbox") {
 	console.log(JSON.stringify({ mode: "wasm-load-and-compile", ms: performance.now() - started }));
 	sandbox = new CodemodeSandbox({ tools: [{ name: "echo", execute: (args) => args }], timeoutMs: 30000 });
 }
+/** @type {unknown} */
+let httpError;
+/** @param {ReturnType<typeof copyJson> | undefined} copied */
+function verifyCopy(copied) {
+	assert.ok(typeof copied === "object" && copied !== null && !Array.isArray(copied));
+	assert.ok(Array.isArray(copied.messages) && copied.messages.length === jsonFixture.messages.length);
+	assert.notEqual(copied, jsonFixture);
+}
+/** @param {unknown} error */
+function verifyHttpError(error) {
+	assert.ok(error instanceof McpHttpError);
+	assert.equal(error.status, 503);
+	assert.ok(error.body === payload.slice(0, 8192));
+}
 async function work() {
 	switch (mode) {
 		case "sse": {
 			let at = 0;
 			let received = 0;
 			let byteLengthCharacters = 0;
-			const byteLength = Buffer.byteLength;
-			if (instrument)
+			/** @type {{byteLength:typeof Buffer.byteLength}} */
+			const buffer = Buffer;
+			const byteLength = buffer.byteLength;
+			if (instrument) {
 				Buffer.byteLength = (value, encoding) => {
-					if (typeof value === "string") byteLengthCharacters += value.length;
-					return byteLength(value, encoding);
+					if (typeof value === "string") {
+						byteLengthCharacters += value.length;
+					}
+					return Reflect.apply(byteLength, Buffer, [value, encoding]);
 				};
+			}
 			try {
+				/** @type {ReadableStream<Uint8Array>} */
 				const stream = new ReadableStream({
 					pull(controller) {
-						if (at < sseChunks.length) controller.enqueue(sseChunks[at++]);
-						else controller.close();
+						const chunk = sseChunks[at++];
+						if (chunk !== undefined) {
+							controller.enqueue(chunk);
+						} else {
+							controller.close();
+						}
 					},
 				});
 				await consumeSseStream(stream, {
 					onEvent(event) {
 						received++;
-						assert.equal(event.data, payload);
+						assert.ok(event.data === payload);
 						assert.equal(event.id, "item");
 					},
 				});
@@ -116,6 +146,7 @@ async function work() {
 				...(instrument ? { byteLengthCharacters } : {}),
 			};
 		}
+
 		case "http-error": {
 			let pulledBytes = 0;
 			let at = 0;
@@ -126,30 +157,39 @@ async function work() {
 					new Response(
 						new ReadableStream({
 							pull(controller) {
-								if (at < bytes.length) {
-									pulledBytes += bytes[at].length;
-									controller.enqueue(bytes[at++]);
-								} else controller.close();
+								const chunk = bytes[at++];
+								if (chunk !== undefined) {
+									pulledBytes += chunk.length;
+									controller.enqueue(chunk);
+								} else {
+									controller.close();
+								}
 							},
 						}),
 						{ status: 503 },
 					),
 			});
-			await transport.start();
-			await assert.rejects(transport.send({ jsonrpc: "2.0", id: 1, method: "ping" }), (error) => {
-				assert.equal(error.status, 503);
-				assert.equal(error.body, payload.slice(0, 8192));
-				return true;
-			});
-			await transport.close();
+			httpError = undefined;
+			try {
+				await transport.start();
+				await assert.rejects(transport.send({ jsonrpc: "2.0", id: 1, method: "ping" }), (error) => {
+					httpError = error;
+					return true;
+				});
+			} finally {
+				await transport.close();
+			}
 			return { pulledBytes, bodyCharacters: Math.min(size, 8192) };
 		}
 		case "metadata": {
 			let characters = 0;
-			for (const tool of tools) characters += renderToolSample(tool).length;
+			for (const tool of tools) {
+				characters += renderToolSample(tool).length;
+			}
 			return { tools: tools.length, characters };
 		}
 		case "sandbox": {
+			assert.ok(sandbox !== undefined);
 			const result = await sandbox.execute(
 				`const outputs = await Promise.all(Array.from({length:${number("calls", smoke ? 1 : 100)}}, (_, i) => tools.echo({i}))); return outputs.length;`,
 			);
@@ -161,8 +201,6 @@ async function work() {
 			assert.equal(isJsonValue(jsonFixture), true);
 			const copied = copyJson(jsonFixture);
 			copiedJson = copied;
-			assert.equal(copied.messages.length, jsonFixture.messages.length);
-			assert.notEqual(copied, jsonFixture);
 			return { objects: jsonFixture.messages.length };
 		}
 		default:
@@ -188,34 +226,40 @@ try {
 		const result = await work();
 		const ms = performance.now() - started;
 		const after = process.memoryUsage();
-		const output = Object.fromEntries(
-			Object.entries(result).filter(
-				([key]) => !["byteLengthCharacters", "pulledBytes"].includes(key),
-			),
-		);
-		if (trial >= 0) {
-			if (mode === "json") assert.deepEqual(copiedJson, jsonFixture);
-			witness(
-				mode,
-				{ size, chunkSize, tools, jsonFixture },
-				mode === "json"
-					? { ...output, copied: copiedJson }
-					: mode === "metadata"
-						? { ...output, samples: tools.map((tool) => renderToolSample(tool)) }
-						: output,
-			);
+		if (mode === "json") {
+			verifyCopy(copiedJson);
 		}
-		if (trial >= 0)
-			console.log(
-				JSON.stringify({
-					trial,
-					ms,
-					heapDelta: after.heapUsed - before.heapUsed,
-					externalDelta: after.external - before.external,
-					maxRssKiB: process.resourceUsage().maxRSS,
-					...result,
-				}),
-			);
+		if (mode === "http-error") {
+			verifyHttpError(httpError);
+		}
+		const output = Object.fromEntries(
+			Object.entries(result).filter(([key]) => !["byteLengthCharacters", "pulledBytes"].includes(key)),
+		);
+		if (trial < 0) {
+			continue;
+		}
+		if (mode === "json") {
+			assert.deepEqual(copiedJson, jsonFixture);
+		}
+		/** @type {unknown} */
+		let proof = output;
+		if (mode === "json") {
+			proof = { ...output, copied: copiedJson };
+		}
+		if (mode === "metadata") {
+			proof = { ...output, samples: tools.map((tool) => renderToolSample(tool)) };
+		}
+		witness(mode, { size, chunkSize, tools, jsonFixture }, proof);
+		console.log(
+			JSON.stringify({
+				trial,
+				ms,
+				heapDelta: after.heapUsed - before.heapUsed,
+				externalDelta: after.external - before.external,
+				maxRssKiB: process.resourceUsage().maxRSS,
+				...result,
+			}),
+		);
 	}
 } finally {
 	await sandbox?.close();

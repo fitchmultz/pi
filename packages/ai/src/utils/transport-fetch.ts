@@ -11,8 +11,5 @@ export function markTransportFetch<T extends typeof globalThis.fetch>(fetchFn: T
 
 /** Returns true when `fetchFn` was tagged by {@link markTransportFetch}. */
 export function isTransportFetch(fetchFn: unknown): boolean {
-	return (
-		typeof fetchFn === "function" &&
-		Boolean((fetchFn as unknown as Record<symbol, unknown>)[PI_TRANSPORT_FETCH_SYMBOL])
-	);
+	return typeof fetchFn === "function" && Boolean(Reflect.get(fetchFn, PI_TRANSPORT_FETCH_SYMBOL));
 }

@@ -63,41 +63,55 @@ const providers = [
 ];
 
 describe.each(providers)("PIF-367: $name HTTP stream completion", ({ name, send, events }) => {
-	it.each(["open", "disconnect", "premature"])(
-		"respects the terminal event: %s",
-		async (ending) => {
-			const frames = (ending === "premature" ? events.slice(0, -1) : events).map((event) => {
-				const header = name === "Anthropic" ? `event: ${(event as { type: string }).type}\n` : "";
-				return `${header}data: ${JSON.stringify(event)}\n\n`;
-			});
-			const cancel = vi.fn();
-			const body = new ReadableStream<Uint8Array>(
-				{
-					start(controller) {
-						controller.enqueue(new TextEncoder().encode(frames.join("")));
-					},
-					pull(controller) {
-						if (ending !== "open") controller.error(new Error("read ECONNRESET"));
-					},
-					cancel,
+	async function runEnding(ending: "open" | "disconnect" | "premature") {
+		const frames = (ending === "premature" ? events.slice(0, -1) : events).map((event) => {
+			const eventName = "type" in event && typeof event.type === "string" ? event.type : "";
+			const header = name === "Anthropic" ? `event: ${eventName}\n` : "";
+			return `${header}data: ${JSON.stringify(event)}\n\n`;
+		});
+		const cancel = vi.fn<() => void>();
+		const body = new ReadableStream<Uint8Array>(
+			{
+				start(controller) {
+					controller.enqueue(new TextEncoder().encode(frames.join("")));
 				},
-				{ highWaterMark: 0 },
-			);
-			const result = await send(
-				async () => new Response(body, { headers: { "content-type": "text/event-stream" } }),
-			).result();
-			if (ending === "premature") {
-				expect(result.stopReason).toBe("error");
-				expect(isRetryableAssistantError(result)).toBe(true);
-			} else {
-				expect(result, result.errorMessage).toMatchObject({
-					stopReason: "stop",
-					content: [{ type: "text", text: "ok" }],
-					usage: { input: 7, output: 2 },
-				});
-				if (ending === "open") expect(cancel).toHaveBeenCalledOnce();
-			}
-		},
-		2000,
-	);
+				pull(controller) {
+					if (ending !== "open") {
+						controller.error(new Error("read ECONNRESET"));
+					}
+				},
+				cancel,
+			},
+			{ highWaterMark: 0 },
+		);
+		const result = await send(
+			async () => new Response(body, { headers: { "content-type": "text/event-stream" } }),
+		).result();
+		return { result, cancel };
+	}
+
+	it("respects the terminal event: open", async () => {
+		const { result, cancel } = await runEnding("open");
+		expect(result, result.errorMessage).toMatchObject({
+			stopReason: "stop",
+			content: [{ type: "text", text: "ok" }],
+			usage: { input: 7, output: 2 },
+		});
+		expect(cancel).toHaveBeenCalledOnce();
+	}, 2000);
+
+	it("respects the terminal event: disconnect", async () => {
+		const { result } = await runEnding("disconnect");
+		expect(result, result.errorMessage).toMatchObject({
+			stopReason: "stop",
+			content: [{ type: "text", text: "ok" }],
+			usage: { input: 7, output: 2 },
+		});
+	}, 2000);
+
+	it("respects the terminal event: premature", async () => {
+		const { result } = await runEnding("premature");
+		expect(result.stopReason).toBe("error");
+		expect(isRetryableAssistantError(result)).toBe(true);
+	}, 2000);
 });

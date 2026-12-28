@@ -35,12 +35,15 @@ describe("tool cards in an HTML export", () => {
 				description: "Deploys a service",
 				parameters: Type.Object({ service: Type.String() }),
 				execute: async () => ({ content: [{ type: "text", text: "deployed" }], details: {} }),
-				renderCall: (args, _theme, context) =>
-					new Text(
-						`deploy ${args.service} · ${context.isPartial ? "running" : context.isError ? "failed" : "done"}`,
-						0,
-						0,
-					),
+				renderCall: (args, _theme, context) => {
+					let status = "done";
+					if (context.isPartial) {
+						status = "running";
+					} else if (context.isError) {
+						status = "failed";
+					}
+					return new Text(`deploy ${args.service} · ${status}`, 0, 0);
+				},
 			});
 		};
 		const result = (toolCallId: string, isError: boolean): Message => ({

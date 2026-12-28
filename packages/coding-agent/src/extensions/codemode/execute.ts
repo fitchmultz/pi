@@ -884,7 +884,7 @@ async function truncateOutput(
  * reject with the tool's error text.
  */
 function toScriptValue(
-	tool: AgentTool<any>,
+	tool: AgentTool,
 	outcome: AgentToolCallOutcome,
 	attachments: Map<string, HandledAttachment>,
 ): unknown {
@@ -1426,7 +1426,7 @@ interface NestedRows {
 	start(name: string, args: unknown): NestedRow;
 	run(
 		row: NestedRow,
-		tool: AgentTool<any>,
+		tool: AgentTool,
 		args: unknown,
 		signal: AbortSignal,
 		setDisplay?: (text: string) => void,

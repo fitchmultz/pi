@@ -31,17 +31,23 @@ export async function withMissingPathHint(
 	absolutePath: string,
 	lookup: MissingPathLookup,
 ): Promise<string> {
-	if (await lookup.exists(absolutePath)) return message;
+	if (await lookup.exists(absolutePath)) {
+		return message;
+	}
 	// The first missing part and the directory it was looked up in.
 	let missing = absolutePath;
 	let parent = dirname(missing);
 	while (!(await lookup.exists(parent))) {
-		if (dirname(parent) === parent) return message;
+		if (dirname(parent) === parent) {
+			return message;
+		}
 		missing = parent;
 		parent = dirname(parent);
 	}
 	const found = `${message}\nNearest existing parent: ${parent}.`;
-	if (!lookup.readdir) return found;
+	if (!lookup.readdir) {
+		return found;
+	}
 	let entries: string[];
 	try {
 		entries = await lookup.readdir(parent);
@@ -49,11 +55,18 @@ export async function withMissingPathHint(
 		// The parent is a file or cannot be listed.
 		return found;
 	}
-	if (entries.length === 0) return `${found} It has no entries.`;
+	if (entries.length === 0) {
+		return `${found} It has no entries.`;
+	}
 	const wanted = basename(missing);
 	const closest = entries
 		.map((name) => ({ name, distance: editDistance(wanted.toLowerCase(), name.toLowerCase()) }))
-		.sort((a, b) => a.distance - b.distance || (a.name < b.name ? -1 : 1))
+		.sort((a, b) => {
+			if (a.distance !== b.distance) {
+				return a.distance - b.distance;
+			}
+			return a.name < b.name ? -1 : 1;
+		})
 		.slice(0, LISTED_ENTRIES)
 		.map((entry) => entry.name)
 		.join(", ");

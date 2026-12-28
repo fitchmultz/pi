@@ -53,8 +53,8 @@ export class CompactPreview {
 			return cached.lines;
 		}
 		const rows = source.flatMap((line, y) => (INLINE_IMAGE.test(line) || hasVisibleText(line) ? [y] : []));
-		const second = rows.find((y) => y > rows[0] && y >= resultStart) ?? rows[1];
-		this.rows = [rows[0], second].filter((y) => y !== undefined);
+		const second = rows.find((y) => y > rows[0] && y >= resultStart) ?? rows.at(1);
+		this.rows = [rows.at(0), second].filter((y) => y !== undefined);
 		this.nativeHeight = source.length;
 		const lines = this.rows.map((y) => {
 			const line = source[y];
@@ -70,7 +70,7 @@ export class CompactPreview {
 
 	/** The event moved to the native row behind its preview row; undefined outside the preview. */
 	toNative(event: TuiMouseEvent): TuiMouseEvent | undefined {
-		const y = this.rows[event.y];
+		const y = event.y < 0 ? undefined : this.rows.at(event.y);
 		return y === undefined ? undefined : { ...event, y, height: this.nativeHeight };
 	}
 

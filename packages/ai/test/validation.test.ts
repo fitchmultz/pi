@@ -37,6 +37,27 @@ describe("document attachment validation", () => {
 			expect(isDocumentAttachment({ ...document, source: file, options })).toBe(false);
 		}
 	});
+
+	it("validates local estimation metadata types and bounds", () => {
+		const video = { type: "video", mimeType: "video/mp4", data: "AAAA" };
+		expect(isVideoContent({ ...video, durationSec: 0 })).toBe(true);
+		expect(isVideoContent({ ...video, durationSec: 12.5 })).toBe(true);
+		for (const durationSec of ["not-a-number", -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+			expect(isVideoContent({ ...video, durationSec })).toBe(false);
+		}
+
+		for (const extra of [{ pageCount: 0 }, { resolution: "low" }, { pageCount: 3, resolution: "high" }]) {
+			expect(isDocumentAttachment({ ...document, data: "JVBERg==", ...extra })).toBe(true);
+		}
+		for (const extra of [
+			{ pageCount: "many" },
+			{ pageCount: -1 },
+			{ pageCount: Number.POSITIVE_INFINITY },
+			{ resolution: "ultra" },
+		]) {
+			expect(isDocumentAttachment({ ...document, data: "JVBERg==", ...extra })).toBe(false);
+		}
+	});
 });
 
 function createToolCallWithPlainSchema(

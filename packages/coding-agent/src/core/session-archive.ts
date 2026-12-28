@@ -32,8 +32,8 @@ import {
 	zstdDecompressSync,
 } from "node:zlib";
 import { resolvePath } from "../utils/paths.ts";
-import { JournalEntryDecoder, parseSessionEntries } from "./journal-entries.ts";
-import type { FileEntry, SessionEntry, SessionHeader } from "./session-manager.ts";
+import { isJournalRecord, JournalEntryDecoder, parseSessionEntries } from "./journal-entries.ts";
+import type { FileEntry, SessionHeader } from "./session-manager.ts";
 
 export type ExportFormat = "html" | "json" | "jsonl";
 export type ExportCompression = "none" | "gzip" | "zstd";
@@ -59,7 +59,9 @@ export function base64EncodedByteLength(byteLength: number): number {
 
 /** Detect target export format, outer compression, and stripped base path from a file path. */
 export function parseExportTarget(filePath?: string): ExportTarget {
-	if (!filePath) return { format: "html", compression: "none", basePath: "" };
+	if (filePath === undefined || filePath === "") {
+		return { format: "html", compression: "none", basePath: "" };
+	}
 	const lower = filePath.toLowerCase();
 	let compression: ExportCompression = "none";
 	let inner = filePath;
@@ -72,9 +74,15 @@ export function parseExportTarget(filePath?: string): ExportTarget {
 	}
 
 	const innerLower = inner.toLowerCase();
-	if (innerLower.endsWith(".jsonl")) return { format: "jsonl", compression, basePath: inner.slice(0, -6) };
-	if (innerLower.endsWith(".json")) return { format: "json", compression, basePath: inner.slice(0, -5) };
-	if (innerLower.endsWith(".html")) return { format: "html", compression, basePath: inner.slice(0, -5) };
+	if (innerLower.endsWith(".jsonl")) {
+		return { format: "jsonl", compression, basePath: inner.slice(0, -6) };
+	}
+	if (innerLower.endsWith(".json")) {
+		return { format: "json", compression, basePath: inner.slice(0, -5) };
+	}
+	if (innerLower.endsWith(".html")) {
+		return { format: "html", compression, basePath: inner.slice(0, -5) };
+	}
 	return { format: "html", compression, basePath: inner };
 }
 
@@ -113,10 +121,7 @@ function detectCompressionFromBytesOrPath(bytes: Buffer, filePath?: string): Exp
 	) {
 		return "zstd";
 	}
-	if (filePath) {
-		return parseExportTarget(filePath).compression;
-	}
-	return "none";
+	return parseExportTarget(filePath).compression;
 }
 
 function detectFileCompression(filePath: string): ExportCompression {
@@ -126,7 +131,9 @@ function detectFileCompression(filePath: string): ExportCompression {
 			const head = Buffer.alloc(4);
 			const bytesRead = readSync(fd, head, 0, 4, 0);
 			const fromMagic = detectCompressionFromBytesOrPath(head.subarray(0, bytesRead));
-			if (fromMagic !== "none") return fromMagic;
+			if (fromMagic !== "none") {
+				return fromMagic;
+			}
 		} finally {
 			closeSync(fd);
 		}
@@ -197,7 +204,9 @@ export function* generateJsonSessionChunks(payload: {
 	};
 	yield emit(`{"header":${JSON.stringify(payload.header)},"entries":[`);
 	for (let i = 0; i < payload.entries.length; i++) {
-		if (i > 0) yield emit(",");
+		if (i > 0) {
+			yield emit(",");
+		}
 		yield emit(JSON.stringify(payload.entries[i]));
 	}
 	yield emit(`],"leafId":${JSON.stringify(payload.leafId)}}\n`);
@@ -208,14 +217,19 @@ export function* batchJsonChunks(chunks: Iterable<string>): Generator<string> {
 	const batchChars = 128 * 1024;
 	let batch = "";
 	for (const chunk of chunks) {
-		if (batch && batch.length + chunk.length > batchChars) {
+		if (batch !== "" && batch.length + chunk.length > batchChars) {
 			yield batch;
 			batch = "";
 		}
-		if (chunk.length >= batchChars) yield chunk;
-		else batch += chunk;
+		if (chunk.length >= batchChars) {
+			yield chunk;
+		} else {
+			batch += chunk;
+		}
 	}
-	if (batch) yield batch;
+	if (batch !== "") {
+		yield batch;
+	}
 }
 
 /** Serialize an array of records as newline-delimited UTF-8 JSONL bytes without building one giant JS string. */
@@ -250,18 +264,27 @@ export function writeJsonlEntriesSync(
 	writeFileSync(outputPath, compressExportBytes(encodeJsonlBytes(items), compression));
 }
 
+function destinationEntry(outputPath: string): Stats | undefined {
+	const entry = lstatSync(outputPath, { throwIfNoEntry: false });
+	if (entry?.isSymbolicLink() === true) {
+		throw new Error(`Export destination is a symlink; name the intended file explicitly: ${outputPath}`);
+	}
+	if (entry && !entry.isFile()) {
+		throw new Error(`Export destination is not a regular file: ${outputPath}`);
+	}
+	return entry;
+}
+
 /** Only regular files other than the source journal may be replaced. */
 export function validateExportDestination(
 	sourcePath: string | undefined,
 	outputPath: string,
 	label: string,
 ): Stats | undefined {
-	const entry = lstatSync(outputPath, { throwIfNoEntry: false });
-	if (entry?.isSymbolicLink()) {
-		throw new Error(`Export destination is a symlink; name the intended file explicitly: ${outputPath}`);
+	const entry = destinationEntry(outputPath);
+	if (sourcePath === undefined || sourcePath === "") {
+		return entry;
 	}
-	if (entry && !entry.isFile()) throw new Error(`Export destination is not a regular file: ${outputPath}`);
-	if (!sourcePath) return entry;
 	const input = statSync(sourcePath, { throwIfNoEntry: false });
 	if (
 		resolvePath(sourcePath) === resolvePath(outputPath) ||
@@ -270,6 +293,40 @@ export function validateExportDestination(
 		throw new Error(`Cannot export ${label} over the session journal`);
 	}
 	return entry;
+}
+
+function checkOutputDirectory(outputPath: string, parent: string): void {
+	let currentParent: string;
+	try {
+		currentParent = realpathSync.native(dirname(outputPath));
+	} catch (error) {
+		throw new Error(`Output directory changed or is unavailable; retry: ${outputPath}`, { cause: error });
+	}
+	if (currentParent !== parent) {
+		throw new Error(`Output directory changed or is unavailable; retry: ${outputPath}`);
+	}
+}
+
+async function removeStagedExport(tempPath: string): Promise<void> {
+	try {
+		await rm(tempPath, { force: true });
+	} catch (cleanupError) {
+		console.error(
+			`Warning: Could not remove temporary export file ${tempPath}: ${
+				cleanupError instanceof Error ? cleanupError.message : String(cleanupError)
+			}`,
+		);
+	}
+}
+
+function existingExportMode(
+	sourcePath: string | undefined,
+	destination: string,
+	label: string,
+	mode: number | undefined,
+): number | undefined {
+	const entry = validateExportDestination(sourcePath, destination, label);
+	return process.platform !== "win32" && mode === undefined && entry ? entry.mode & 0o777 : undefined;
 }
 
 /**
@@ -282,7 +339,12 @@ export async function writeExportStream(
 	outputPath: string,
 	chunks: Iterable<string | Buffer> | AsyncIterable<string | Buffer>,
 	compression: ExportCompression = "none",
-	options?: { flags?: string; mode?: number; sourcePath?: string; label?: string },
+	{
+		flags,
+		mode,
+		sourcePath,
+		label = "session",
+	}: { flags?: string; mode?: number; sourcePath?: string; label?: string } = {},
 ): Promise<void> {
 	const writeTo = async (targetPath: string, sinkOptions?: { flags?: string; mode?: number }): Promise<void> => {
 		const source = Readable.from(chunks);
@@ -295,38 +357,26 @@ export async function writeExportStream(
 		}
 	};
 
-	const exclusive = options?.flags?.includes("x") ?? false;
+	const exclusive = flags?.includes("x") ?? false;
 	const parent = await realpath(dirname(outputPath));
 	const destination = join(parent, basename(outputPath));
-	let existingMode: number | undefined;
-	if (!exclusive) {
-		const entry = validateExportDestination(options?.sourcePath, destination, options?.label ?? "session");
-		if (entry) existingMode = entry.mode & 0o777;
-	}
+	const existingMode = exclusive ? undefined : existingExportMode(sourcePath, destination, label, mode);
 
 	const tempPath = join(dirname(destination), `.pi-export-${process.pid}-${randomUUID()}.tmp`);
 	try {
-		await writeTo(tempPath, { flags: "wx", mode: options?.mode ?? 0o600 });
-		if (process.platform !== "win32" && options?.mode === undefined && existingMode !== undefined) {
+		await writeTo(tempPath, { flags: "wx", mode: mode ?? 0o600 });
+		if (existingMode !== undefined) {
 			await chmod(tempPath, existingMode);
 		}
-		let currentParent: string;
-		try {
-			currentParent = realpathSync.native(dirname(outputPath));
-		} catch (error) {
-			throw new Error(`Output directory changed or is unavailable; retry: ${outputPath}`, { cause: error });
-		}
-		if (currentParent !== parent) {
-			throw new Error(`Output directory changed or is unavailable; retry: ${outputPath}`);
-		}
+		checkOutputDirectory(outputPath, parent);
 		if (exclusive) {
 			linkSync(tempPath, destination);
 		} else {
-			validateExportDestination(options?.sourcePath, destination, options?.label ?? "session");
+			validateExportDestination(sourcePath, destination, label);
 			renameSync(tempPath, destination);
 		}
 	} finally {
-		await rm(tempPath, { force: true }).catch(() => {});
+		await removeStagedExport(tempPath);
 	}
 }
 
@@ -352,32 +402,41 @@ export async function countExportStreamBytes(
 	return totalBytes;
 }
 
+function isSessionHeader(value: unknown): value is SessionHeader {
+	return isJournalRecord(value) && value.type === "session" && typeof value.id === "string";
+}
+
+function sessionRecords(entries: FileEntry[]): FileEntry[] {
+	return isSessionHeader(entries[0]) ? entries : [];
+}
+
 /** A JSON export may also arrive as the sole record in a JSONL stream. */
 function unpackJsonSession(value: unknown): FileEntry[] | undefined {
-	if (!value || typeof value !== "object" || !("header" in value) || !("entries" in value)) return;
+	if (typeof value !== "object" || value === null || Array.isArray(value)) {
+		return;
+	}
+	if (!("header" in value) || !("entries" in value)) {
+		return;
+	}
 	const { header, entries } = value;
-	if (
-		header &&
-		typeof header === "object" &&
-		"type" in header &&
-		header.type === "session" &&
-		"id" in header &&
-		typeof header.id === "string" &&
-		Array.isArray(entries)
-	) {
-		return [header as SessionHeader, ...(entries as SessionEntry[])];
+	if (isSessionHeader(header) && Array.isArray(entries) && entries.every(isJournalRecord)) {
+		return [header, ...entries];
 	}
 }
 
 function parseJsonSessionText(text: string, resolvedPath: string, isJsonPath: boolean): FileEntry[] {
 	const trimmed = text.trim();
-	if (!trimmed) return [];
+	if (trimmed === "") {
+		return [];
+	}
 
 	let jsonParseFailed = false;
 	if (isJsonPath || (!trimmed.includes("\n") && trimmed.startsWith("{"))) {
 		try {
 			const session = unpackJsonSession(JSON.parse(trimmed));
-			if (session) return session;
+			if (session) {
+				return session;
+			}
 		} catch {
 			jsonParseFailed = true;
 		}
@@ -390,10 +449,63 @@ function parseJsonSessionText(text: string, resolvedPath: string, isJsonPath: bo
 		}
 		return [];
 	}
-	const header = entries[0];
-	if (header?.type !== "session" || typeof (header as { id?: unknown }).id !== "string") {
-		return [];
+	return sessionRecords(entries);
+}
+
+async function readJsonSession(input: Readable, resolvedPath: string): Promise<FileEntry[]> {
+	const decoder = new TextDecoder("utf-8");
+	const parts: string[] = [];
+	let totalChars = 0;
+	const pushText = (piece: string): void => {
+		if (piece === "") {
+			return;
+		}
+		totalChars += piece.length;
+		if (totalChars > MAX_V8_STRING_LENGTH) {
+			throw new Error(
+				`JSON session file exceeds single-string limit (${MAX_V8_STRING_LENGTH} chars): ${resolvedPath}`,
+			);
+		}
+		parts.push(piece);
+	};
+	for await (const chunk of input) {
+		const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+		pushText(decoder.decode(buf, { stream: true }));
 	}
+	pushText(decoder.decode());
+	return parseJsonSessionText(parts.join(""), resolvedPath, true);
+}
+
+function parseJournalLine(line: string, decoder: JournalEntryDecoder): FileEntry | undefined {
+	try {
+		const parsed: unknown = JSON.parse(line);
+		if (isJournalRecord(parsed)) {
+			return decoder.hydrate(parsed);
+		}
+	} catch {
+		// Skip malformed lines, matching parseSessionEntries.
+	}
+}
+
+async function readJournalEntries(input: Readable): Promise<FileEntry[]> {
+	const entries: FileEntry[] = [];
+	const decoder = new JournalEntryDecoder();
+	const rl = createInterface({ input, crlfDelay: Number.POSITIVE_INFINITY });
+	try {
+		for await (const rawLine of rl) {
+			const line = rawLine.trim();
+			if (line === "") {
+				continue;
+			}
+			const entry = parseJournalLine(line, decoder);
+			if (entry) {
+				entries.push(entry);
+			}
+		}
+	} finally {
+		rl.close();
+	}
+
 	return entries;
 }
 
@@ -408,57 +520,19 @@ export async function parseExportedSessionFileAsync(filePath: string): Promise<F
 
 	const rawStream = createReadStream(resolvedPath);
 	const decompressor = createExportDecompressor(compression);
-	const input: Readable = decompressor ? rawStream.compose(decompressor) : rawStream;
-
+	const input = decompressor ? rawStream.compose<Readable>(decompressor) : rawStream;
 	if (isJsonPath) {
-		const decoder = new TextDecoder("utf-8");
-		const parts: string[] = [];
-		let totalChars = 0;
-		const pushText = (piece: string): void => {
-			if (!piece) return;
-			totalChars += piece.length;
-			if (totalChars > MAX_V8_STRING_LENGTH) {
-				throw new Error(
-					`JSON session file exceeds single-string limit (${MAX_V8_STRING_LENGTH} chars): ${resolvedPath}`,
-				);
-			}
-			parts.push(piece);
-		};
-		for await (const chunk of input) {
-			const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-			pushText(decoder.decode(buf, { stream: true }));
-		}
-		pushText(decoder.decode());
-		return parseJsonSessionText(parts.join(""), resolvedPath, true);
+		return readJsonSession(input, resolvedPath);
 	}
-
-	const entries: FileEntry[] = [];
-	const decoder = new JournalEntryDecoder();
-	const rl = createInterface({ input, crlfDelay: Number.POSITIVE_INFINITY });
-	try {
-		for await (const rawLine of rl) {
-			const line = rawLine.trim();
-			if (!line) continue;
-			try {
-				entries.push(decoder.hydrate(JSON.parse(line) as FileEntry));
-			} catch {
-				// Skip malformed lines, matching parseSessionEntries.
-			}
-		}
-	} finally {
-		rl.close();
-	}
-
+	const entries = await readJournalEntries(input);
 	if (entries.length === 1) {
 		const session = unpackJsonSession(entries[0]);
-		if (session) return session;
+		if (session) {
+			return session;
+		}
 	}
 
-	const header = entries[0];
-	if (header?.type !== "session" || typeof (header as { id?: unknown }).id !== "string") {
-		return [];
-	}
-	return entries;
+	return sessionRecords(entries);
 }
 
 /**

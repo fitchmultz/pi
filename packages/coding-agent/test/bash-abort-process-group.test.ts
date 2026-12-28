@@ -25,7 +25,9 @@ describe.skipIf(process.platform === "win32")("aborting a bash command", () => {
 			const command = "echo must-not-start";
 			const pending = createLocalBashOperations().exec(command, tmpdir(), {
 				signal: controller.signal,
-				onData: () => {},
+				onData: () => {
+					// Output is irrelevant when aborting during cwd validation.
+				},
 			});
 			controller.abort();
 			await expect(pending).rejects.toThrow("aborted");
@@ -63,7 +65,9 @@ describe.skipIf(process.platform === "win32")("aborting a bash command", () => {
 			for (const group of groups) {
 				try {
 					process.kill(-group, "SIGKILL");
-				} catch {}
+				} catch {
+					// Group may have already exited.
+				}
 			}
 			rmSync(cwd, { recursive: true, force: true });
 		}

@@ -30,6 +30,10 @@ const FORK_OWNED_DOCS = [
 	"packages/coding-agent/docs/models-configuration.md",
 ];
 
+/**
+ * @param {string} cwd
+ * @param {readonly string[]} files
+ */
 function validateDocLinks(cwd, files) {
 	execFileSync(
 		process.execPath,
@@ -51,7 +55,7 @@ function validateDocLinks(cwd, files) {
 	);
 }
 
-test("HTML anchor integration exposes explicit IDs without matching data-id or shifting duplicate heading slugs", (t) => {
+await test("HTML anchor integration exposes explicit IDs without matching data-id or shifting duplicate heading slugs", (t) => {
 	const temp = mkdtempSync(path.join(tmpdir(), "pi-doc-links-"));
 	t.after(() => rmSync(temp, { recursive: true, force: true }));
 	writeFileSync(
@@ -87,6 +91,6 @@ test("HTML anchor integration exposes explicit IDs without matching data-id or s
 	assert.throws(() => validateDocLinks(temp, ["invalid-data-id.md"]), /missing-heading-in-file/);
 });
 
-test("fork-owned documentation links and anchors resolve cleanly", () => {
+await test("fork-owned documentation links and anchors resolve cleanly", () => {
 	assert.doesNotThrow(() => validateDocLinks(repoRoot, FORK_OWNED_DOCS));
 });

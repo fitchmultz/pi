@@ -1,3 +1,4 @@
+import { hasApi } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext, ReadonlyContextWithSystemEvent } from "../../core/extensions/types.ts";
 import type { SessionEntry } from "../../core/session-manager.ts";
 import { diffSystemPromptSections, type SystemPromptSections } from "../../core/system-prompt.ts";
@@ -12,6 +13,7 @@ interface Snapshot {
 }
 
 type Messages = ReadonlyContextWithSystemEvent["messages"];
+type SystemEnvelope = Extract<Messages[number], { role: "system" }>;
 type DirectoryUpdate = Snapshot & { timestamp: number };
 type Presentation = "system" | "user";
 
@@ -55,19 +57,40 @@ function cwdSection(cwd: string): string {
 	return `${CWD_OPEN}${cwd}${CWD_CLOSE}`;
 }
 
-function presentationFor(model: ExtensionContext["model"]): Presentation {
+function knownMidConvoFlag(model: NonNullable<ExtensionContext["model"]>): boolean | undefined {
 	if (
-		model === undefined ||
-		model.api === "google-generative-ai" ||
-		model.api === "google-vertex" ||
-		model.api === "bedrock-converse-stream"
+		hasApi(model, "openai-completions") ||
+		hasApi(model, "openai-responses") ||
+		hasApi(model, "azure-openai-responses") ||
+		hasApi(model, "openai-codex-responses") ||
+		hasApi(model, "anthropic-messages") ||
+		hasApi(model, "mistral-conversations") ||
+		hasApi(model, "google-interactions")
 	) {
+		return model.compat?.supportsMidConvoSystemMessages === true;
+	}
+	return undefined;
+}
+
+function presentationFor(model: ExtensionContext["model"]): Presentation {
+	if (model === undefined) {
 		return "user";
 	}
-	return (model.compat as { supportsMidConvoSystemMessages?: boolean } | undefined)?.supportsMidConvoSystemMessages ===
-		true
-		? "system"
-		: "user";
+	switch (model.api) {
+		case "google-generative-ai":
+		case "google-vertex":
+		case "bedrock-converse-stream":
+			return "user";
+		default: {
+			const known = knownMidConvoFlag(model);
+			if (known !== undefined) {
+				return known ? "system" : "user";
+			}
+			// Custom/test APIs (such as faux models) carry compat outside the KnownApi conditional type.
+			const compat: unknown = model.compat;
+			return isRecord(compat) && compat.supportsMidConvoSystemMessages === true ? "system" : "user";
+		}
+	}
 }
 
 function updateOf(message: Messages[number]): DirectoryUpdate | undefined {
@@ -148,11 +171,7 @@ function carriedFrom(ctx: ExtensionContext): Carried {
 }
 
 /** Keep an opaque forced prompt untouched; otherwise pin the session's initial cwd section. */
-function leadingSystem(
-	first: Extract<Messages[number], { role: "system" }>,
-	start: string | undefined,
-	sessionCwd: string,
-): Extract<Messages[number], { role: "system" }> {
+function leadingSystem(first: SystemEnvelope, start: string | undefined, sessionCwd: string): SystemEnvelope {
 	if (first.sections === undefined && first.content.length > 0) {
 		return first;
 	}
@@ -166,84 +185,178 @@ function leadingSystem(
 	};
 }
 
+type RenderedMessage =
+	| { role: "user"; content: string; timestamp: number }
+	| { role: "system"; content: ""; sections: Record<string, string | null>; timestamp: number };
+
+interface RenderedStep {
+	message: Messages[number];
+	previous: SystemPromptSections;
+}
+
+function renderUpdate(
+	update: DirectoryUpdate,
+	mode: Presentation,
+	previous: SystemPromptSections,
+): {
+	message: RenderedMessage;
+	previous: SystemPromptSections;
+} {
+	const current: SystemPromptSections = { cwd: cwdSection(update.cwd) };
+	if (update.notice !== undefined) {
+		current["change-working-dir"] = `<change-working-dir>\n${update.notice}\n</change-working-dir>`;
+	}
+	// A forced prompt can replace the structured head after this handler.
+	if (mode === "user") {
+		return {
+			message: { role: "user" as const, content: Object.values(current).join("\n\n"), timestamp: update.timestamp },
+			previous,
+		};
+	}
+	// Preserve unmarked snapshots byte-for-byte: reasoning can be signed over their original text.
+	const sections =
+		update.presentation === "full"
+			? { ...current, "change-working-dir": current["change-working-dir"] ?? null }
+			: (diffSystemPromptSections(previous, current) ?? {});
+	// Retained-tail matching needs a timestamped envelope even when nothing goes on the wire.
+	return {
+		message: { role: "system" as const, content: "", sections, timestamp: update.timestamp },
+		previous: current,
+	};
+}
+
+function applySectionKey(
+	previous: SystemPromptSections,
+	sections: Record<string, string | null>,
+	key: string,
+): SystemPromptSections {
+	if (!Object.hasOwn(sections, key)) {
+		return previous;
+	}
+	const value = sections[key];
+	if (value === null) {
+		const { [key]: _removed, ...rest } = previous;
+		return rest;
+	}
+	return { ...previous, [key]: value };
+}
+
+function presentMessage(message: Messages[number], mode: Presentation, previous: SystemPromptSections): RenderedStep {
+	const update = updateOf(message);
+	if (update) {
+		return renderUpdate(update, mode, previous);
+	}
+	if (message.role !== "system" || !message.sections) {
+		return { message, previous };
+	}
+	// Older journals contain native cwd patches as well as snapshots. Keep their other changes.
+	if (mode === "user" && Object.hasOwn(message.sections, "cwd")) {
+		const { cwd: _cwd, ...sections } = message.sections;
+		return { message: { ...message, sections }, previous };
+	}
+	const next = applySectionKey(
+		applySectionKey(previous, message.sections, "cwd"),
+		message.sections,
+		"change-working-dir",
+	);
+	return { message, previous: next };
+}
+
+function filterRenderedKeys(
+	sections: Record<string, string | null>,
+	rendered: Messages[number],
+): Record<string, string | null> {
+	if (rendered.role !== "system" || !rendered.sections) {
+		return sections;
+	}
+	const renderedKeys = new Set(Object.keys(rendered.sections));
+	return Object.fromEntries(Object.entries(sections).filter(([key]) => !renderedKeys.has(key)));
+}
+
+function effectiveCarriedUpdate(carriedUpdate: DirectoryUpdate, kept: Messages[number][]): DirectoryUpdate {
+	// A retained delta proves this cut was made by a delta-aware host. Reconcile
+	// the carried state against the visible head, even if the snapshot predates
+	// deltas. Older cuts must still replay their historical text verbatim.
+	if (carriedUpdate.presentation === "full" && kept.some((message) => updateOf(message)?.presentation === "delta")) {
+		return { ...carriedUpdate, presentation: "delta" };
+	}
+	return carriedUpdate;
+}
+
+function reconcileCarriedUpdate(
+	first: SystemEnvelope,
+	carriedUpdate: DirectoryUpdate,
+	later: Messages[number][],
+	mode: Presentation,
+	initialPrevious: SystemPromptSections,
+): { emitted: Messages[number][]; previous: SystemPromptSections } {
+	const keptEnd =
+		first.providerSummary !== undefined
+			? later.findLastIndex((message) => message.role === "compactionSummary") + 1
+			: 0;
+	const kept = later.splice(0, keptEnd);
+	const pendingStep = renderUpdate(effectiveCarriedUpdate(carriedUpdate, kept), mode, initialPrevious);
+	const pending = pendingStep.message;
+	let pendingSections = pending.role === "system" ? pending.sections : undefined;
+	let previous = pendingStep.previous;
+	// Diff the kept snapshots against the state at the cut. Only restore missing
+	// fields after the summary, outside the provider's signed prefix.
+	const emitted: Messages[number][] = [];
+	let keptUserUpdate = false;
+	for (const message of kept) {
+		const step = presentMessage(message, mode, previous);
+		previous = step.previous;
+		emitted.push(step.message);
+		if (pendingSections !== undefined) {
+			pendingSections = filterRenderedKeys(pendingSections, step.message);
+		} else if (updateOf(message) !== undefined) {
+			keptUserUpdate = true;
+		}
+	}
+	if (pending.role === "system" && pendingSections !== undefined) {
+		if (Object.keys(pendingSections).length > 0) {
+			emitted.push({ ...pending, sections: pendingSections });
+		}
+	} else if (!keptUserUpdate) {
+		emitted.push(pending);
+	}
+	return { emitted, previous };
+}
+
+function initialPreviousSections(lead: SystemEnvelope | undefined): SystemPromptSections {
+	if (lead?.sections !== undefined && Object.hasOwn(lead.sections, "cwd") && lead.sections.cwd !== null) {
+		return { cwd: lead.sections.cwd };
+	}
+	return {};
+}
+
 function present(messages: Messages, carried: Carried, mode: Presentation, sessionCwd: string): Messages {
 	const conversation = messages.findIndex((message) => message.role !== "system" && updateOf(message) === undefined);
 	const head = messages.slice(0, conversation === -1 ? messages.length : conversation);
-	const [first, ...others] = head.filter((message) => message.role === "system");
+	const systemHead = head.filter((message) => message.role === "system");
+	const first = systemHead.at(0);
+	const others = systemHead.slice(1);
 	const later = [...head.filter((message) => message.role !== "system"), ...messages.slice(head.length)];
-	const lead = first && leadingSystem(first, carried.start, sessionCwd);
-	const result: Messages[number][] = lead ? [lead] : [];
+	const lead = first !== undefined ? leadingSystem(first, carried.start, sessionCwd) : undefined;
+	const result: Messages[number][] = lead !== undefined ? [lead] : [];
 	// Diff only the directory sections, in the order the model sees them. A null patch
 	// explicitly tells the model a section was removed, even if it never existed.
-	let previous: SystemPromptSections = {};
-	if (lead?.sections?.cwd != null) previous.cwd = lead.sections.cwd;
-
-	function render({ cwd, notice, timestamp, presentation }: DirectoryUpdate) {
-		const current: SystemPromptSections = { cwd: cwdSection(cwd) };
-		if (notice !== undefined)
-			current["change-working-dir"] = `<change-working-dir>\n${notice}\n</change-working-dir>`;
-		// A forced prompt can replace the structured head after this handler.
-		if (mode === "user") {
-			return { role: "user" as const, content: Object.values(current).join("\n\n"), timestamp };
-		}
-		// Preserve unmarked snapshots byte-for-byte: reasoning can be signed over their original text.
-		const sections =
-			presentation === "full"
-				? { ...current, "change-working-dir": current["change-working-dir"] ?? null }
-				: (diffSystemPromptSections(previous, current) ?? {});
-		previous = current;
-		// Retained-tail matching needs a timestamped envelope even when nothing goes on the wire.
-		return { role: "system" as const, content: "", sections, timestamp };
+	let previous = initialPreviousSections(lead);
+	for (const message of others) {
+		const step = presentMessage(message, mode, previous);
+		previous = step.previous;
+		result.push(step.message);
 	}
-
-	function presentMessage(message: Messages[number]): Messages[number] {
-		const update = updateOf(message);
-		if (update) return render(update);
-		if (message.role === "system" && message.sections) {
-			// Older journals contain native cwd patches as well as snapshots. Keep their other changes.
-			if (mode === "user" && message.sections.cwd !== undefined) {
-				const { cwd: _cwd, ...sections } = message.sections;
-				return { ...message, sections };
-			}
-			for (const key of ["cwd", "change-working-dir"]) {
-				const value = message.sections[key];
-				if (value === null) delete previous[key];
-				else if (value !== undefined) previous[key] = value;
-			}
-		}
-		return message;
+	if (first !== undefined && carried.update !== undefined) {
+		const reconciled = reconcileCarriedUpdate(first, carried.update, later, mode, previous);
+		previous = reconciled.previous;
+		result.push(...reconciled.emitted);
 	}
-
-	for (const message of others) result.push(presentMessage(message));
-	if (first && carried.update !== undefined) {
-		const keptEnd =
-			first.providerSummary !== undefined
-				? later.findLastIndex((message) => message.role === "compactionSummary") + 1
-				: 0;
-		const kept = later.splice(0, keptEnd);
-		// A retained delta proves this cut was made by a delta-aware host. Reconcile
-		// the carried state against the visible head, even if the snapshot predates
-		// deltas. Older cuts must still replay their historical text verbatim.
-		const pending = render(
-			carried.update.presentation === "full" && kept.some((message) => updateOf(message)?.presentation === "delta")
-				? { ...carried.update, presentation: "delta" }
-				: carried.update,
-		);
-		// Diff the kept snapshots against the state at the cut. Only restore missing
-		// fields after the summary, outside the provider's signed prefix.
-		let keptUserUpdate = false;
-		for (const message of kept) {
-			const rendered = presentMessage(message);
-			result.push(rendered);
-			if (pending.role === "system" && rendered.role === "system" && rendered.sections) {
-				for (const key of Object.keys(rendered.sections)) delete pending.sections[key];
-			} else if (pending.role === "user" && updateOf(message)) {
-				keptUserUpdate = true;
-			}
-		}
-		if (pending.role === "user" ? !keptUserUpdate : Object.keys(pending.sections).length > 0) result.push(pending);
+	for (const message of later) {
+		const step = presentMessage(message, mode, previous);
+		previous = step.previous;
+		result.push(step.message);
 	}
-	for (const message of later) result.push(presentMessage(message));
 	return result;
 }
 
@@ -283,9 +396,10 @@ export function registerCwdContext(
 		// Once Pi has recorded the leading section, later selections are snapshots only.
 		const initial = presentationFor(ctx.model) === "system" ? selected : ctx.cwd;
 		const cwd = start === undefined ? initial : start.slice(CWD_OPEN.length, -CWD_CLOSE.length);
-		event.systemPromptOptions.cwd = cwd;
+		const { systemPromptOptions } = event;
+		systemPromptOptions.cwd = cwd;
 		// The native cwd renderer replaces backslashes, including literal POSIX filename characters.
-		event.systemPromptOptions.sections.cwd = event.systemPromptOptions.cwd;
+		systemPromptOptions.sections.cwd = cwd;
 	});
 
 	pi.on(

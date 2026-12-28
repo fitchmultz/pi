@@ -18,8 +18,14 @@ describe("source selection in native renderers", () => {
 			for (const width of [32, 9, 5, 32]) {
 				const rows = full.render(width);
 				const hint = `+${rows.length - 5}`;
-				const expected =
-					rows.length <= 5 ? rows : keep === "start" ? [...rows.slice(0, 5), hint] : [hint, ...rows.slice(-5)];
+				let expected: readonly string[];
+				if (rows.length <= 5) {
+					expected = rows;
+				} else if (keep === "start") {
+					expected = [...rows.slice(0, 5), hint];
+				} else {
+					expected = [hint, ...rows.slice(-5)];
+				}
 				expect(preview.render(width)).toEqual(expected);
 			}
 		}
@@ -79,9 +85,14 @@ describe("source selection in native renderers", () => {
 		try {
 			await terminal.waitForRender(tui);
 			setFlagsFromString("--expose-gc");
-			const gc = runInNewContext("gc") as () => void;
-			await new Promise((resolve) => setImmediate(resolve));
-			gc();
+			const gc: unknown = runInNewContext("gc");
+			if (typeof gc !== "function") {
+				throw new Error("Expected gc function");
+			}
+			await new Promise<void>((resolve) => {
+				setImmediate(resolve);
+			});
+			Reflect.apply(gc, undefined, []);
 			terminal.sendInput("\x1b[<0;1;1M");
 			terminal.sendInput("\x1b[<32;24;4M");
 			terminal.sendInput("\x1b[<0;24;4m");
@@ -123,7 +134,9 @@ describe("source selection in native renderers", () => {
 		try {
 			await terminal.waitForRender(tui);
 			expect(preview.render(40)).toEqual([`tool   output${" ".repeat(27)}`]);
-			for (const line of [...shell.render(40), ...compactShell.render(40)]) expect(line).not.toContain("\x1b]pi:");
+			for (const line of [...shell.render(40), ...compactShell.render(40)]) {
+				expect(line).not.toContain("\x1b]pi:");
+			}
 			tui.requestRender();
 			await terminal.waitForRender(tui);
 			const copy = (first: string) => {

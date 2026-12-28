@@ -9,6 +9,32 @@ import { ModelConfig } from "../src/core/model-config.ts";
 import { ModelRegistry } from "../src/core/model-registry.ts";
 import { ModelRuntime } from "../src/core/model-runtime.ts";
 
+interface Deferred {
+	promise: Promise<undefined>;
+	resolve: () => void;
+}
+
+function deferred(): Deferred {
+	const { promise, resolve } = Promise.withResolvers<undefined>();
+	return { promise, resolve: () => resolve(undefined) };
+}
+
+function requireProvider(runtime: ModelRuntime, id: string): Provider {
+	const provider = runtime.getProvider(id);
+	if (!provider) {
+		throw new Error(`Expected provider ${id}`);
+	}
+	return provider;
+}
+
+function requireMapEntry<K, V>(map: Map<K, V>, key: K): V {
+	const value = map.get(key);
+	if (value === undefined) {
+		throw new Error(`Expected map entry for ${String(key)}`);
+	}
+	return value;
+}
+
 describe("ModelRuntime refresh ownership", () => {
 	it.each(["config", "catalog"] as const)(
 		"waits for superseding %s publication before awaited registry reads",
@@ -17,17 +43,17 @@ describe("ModelRuntime refresh ownership", () => {
 			const path = join(dir, "models.json");
 			const runtime = await ModelRuntime.create({ credentials: AuthStorage.inMemory(), modelsPath: path });
 			const registry = new ModelRegistry(runtime);
-			const firstEntered = Promise.withResolvers<void>();
-			const firstGate = Promise.withResolvers<void>();
-			const secondEntered = Promise.withResolvers<void>();
-			const secondGate = Promise.withResolvers<void>();
-			const oldPublication = Promise.withResolvers<void>();
-			const model = { ...runtime.getModels("anthropic")[0]!, provider: "refresh-probe", id: "ready" };
+			const firstEntered = deferred();
+			const firstGate = deferred();
+			const secondEntered = deferred();
+			const secondGate = deferred();
+			const oldPublication = deferred();
+			const model = { ...runtime.getModels("anthropic")[0], provider: "refresh-probe", id: "ready" };
 			let models: readonly Model<Api>[] = [];
 			let active = false;
 			let catalogs = 0;
 			const provider: Provider = {
-				...runtime.getProvider("anthropic")!,
+				...requireProvider(runtime, "anthropic"),
 				id: "refresh-probe",
 				getModels: () => models,
 				getAllModels: () => models,
@@ -38,21 +64,25 @@ describe("ModelRuntime refresh ownership", () => {
 						resolve: async () => undefined,
 					},
 				},
-				refreshModels: async ({ publish }) => {
-					if (!active) return;
+				refreshModels: async (context) => {
+					if (!active) {
+						return;
+					}
 					const call = ++catalogs;
 					if (phase === "catalog" && call <= 2) {
 						(call === 1 ? firstEntered : secondEntered).resolve();
 						await (call === 1 ? firstGate : secondGate).promise;
 					}
 					try {
-						await publish({
+						await context.publish({
 							update: () => {
 								models = [{ ...model, id: phase === "catalog" && call === 1 ? "obsolete" : "ready" }];
 							},
 						});
 					} finally {
-						if (phase === "catalog" && call === 1) oldPublication.resolve();
+						if (phase === "catalog" && call === 1) {
+							oldPublication.resolve();
+						}
 					}
 				},
 			};
@@ -60,7 +90,7 @@ describe("ModelRuntime refresh ownership", () => {
 			await runtime.refresh({ allowNetwork: false });
 			writeFileSync(path, JSON.stringify({ providers: { "refresh-probe": { baseUrl: "https://fresh.test" } } }));
 			active = true;
-			const load = ModelConfig.load;
+			const load = ModelConfig.load.bind(ModelConfig);
 			const loadSpy = vi.spyOn(ModelConfig, "load");
 			if (phase === "config") {
 				for (const [entered, gate] of [
@@ -87,23 +117,23 @@ describe("ModelRuntime refresh ownership", () => {
 				const second = registry.refresh({ allowNetwork: false });
 				pending.push(second);
 				await secondEntered.promise;
-				if (phase === "config") firstGate.resolve();
+				if (phase === "config") {
+					firstGate.resolve();
+				}
 				// Drain immediate work while the successor's actual I/O remains held.
 				await setImmediate();
 				secondGate.resolve();
 				const read = await first;
 				await second;
-				expect(read).toMatchObject({
-					result: { aborted: false, errors: new Map() },
-					model: { id: "ready", baseUrl: "https://fresh.test" },
-					available: expect.arrayContaining(["refresh-probe/ready"]),
-					configured: true,
-				});
+				expect(read.result).toEqual({ aborted: false, errors: new Map() });
+				expect(read.model).toMatchObject({ id: "ready", baseUrl: "https://fresh.test" });
+				expect(read.available).toContain("refresh-probe/ready");
+				expect(read.configured).toBe(true);
 				if (phase === "catalog") {
 					firstGate.resolve();
 					await oldPublication.promise;
-					expect(registry.find("refresh-probe", "obsolete")).toBeUndefined();
 				}
+				expect(registry.find("refresh-probe", "obsolete")).toBeUndefined();
 			} finally {
 				firstGate.resolve();
 				secondGate.resolve();
@@ -138,13 +168,13 @@ describe("ModelRuntime refresh ownership", () => {
 		if (action === "disposal") {
 			dispose = runtime.registerProviderAuthFallback("openai-codex", fallback);
 			await runtime.refresh({ allowNetwork: false });
-			expect(runtime.hasConfiguredAuth("openai-codex")).toBe(true);
 		}
-		const firstEntered = Promise.withResolvers<void>();
-		const firstGate = Promise.withResolvers<void>();
-		const secondEntered = Promise.withResolvers<void>();
-		const secondGate = Promise.withResolvers<void>();
-		const load = ModelConfig.load;
+		expect(runtime.hasConfiguredAuth("openai-codex")).toBe(action === "disposal");
+		const firstEntered = deferred();
+		const firstGate = deferred();
+		const secondEntered = deferred();
+		const secondGate = deferred();
+		const load = ModelConfig.load.bind(ModelConfig);
 		const loadSpy = vi.spyOn(ModelConfig, "load");
 		const read = store.read.bind(store);
 		let reads = 0;
@@ -175,8 +205,14 @@ describe("ModelRuntime refresh ownership", () => {
 			return operation;
 		});
 		try {
-			if (action === "registration") dispose = runtime.registerProviderAuthFallback("openai-codex", fallback);
-			else dispose!();
+			if (action === "registration") {
+				dispose = runtime.registerProviderAuthFallback("openai-codex", fallback);
+			} else {
+				if (!dispose) {
+					throw new Error("Expected dispose callback");
+				}
+				dispose();
+			}
 			await firstEntered.promise;
 			const controller = new AbortController();
 			const later = runtime.refresh({ allowNetwork: false, signal: controller.signal });
@@ -185,7 +221,7 @@ describe("ModelRuntime refresh ownership", () => {
 			firstGate.resolve();
 			secondGate.resolve();
 			expect((await later).aborted).toBe(true);
-			expect((await pending[0]!).aborted).toBe(false);
+			expect((await pending[0]).aborted).toBe(false);
 			const configured = action === "registration";
 			expect({
 				configured: runtime.hasConfiguredAuth("openai-codex"),
@@ -206,16 +242,16 @@ describe("ModelRuntime refresh ownership", () => {
 	it("rechecks every requested provider after a cancelled sibling successor resumes", async () => {
 		const runtime = await ModelRuntime.create({ credentials: AuthStorage.inMemory(), modelsPath: null });
 		const registry = new ModelRegistry(runtime);
-		const base = runtime.getProvider("anthropic")!;
-		const bEntered = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
-		const bGates = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
-		const latestAEntered = Promise.withResolvers<void>();
-		const latestAGate = Promise.withResolvers<void>();
-		const resumedBPublished = Promise.withResolvers<void>();
+		const base = requireProvider(runtime, "anthropic");
+		const bEntered = [deferred(), deferred()];
+		const bGates = [deferred(), deferred()];
+		const latestAEntered = deferred();
+		const latestAGate = deferred();
+		const resumedBPublished = deferred();
 		let active = false;
 		for (const id of ["round-a", "round-b"]) {
 			let calls = 0;
-			let models: readonly Model<Api>[] = [{ ...base.getModels()[0]!, provider: id, id: "initial" }];
+			let models: readonly Model<Api>[] = [{ ...base.getModels()[0], provider: id, id: "initial" }];
 			runtime.registerNativeProvider({
 				...base,
 				id,
@@ -228,30 +264,36 @@ describe("ModelRuntime refresh ownership", () => {
 						resolve: async () => undefined,
 					},
 				},
-				refreshModels: async ({ publish }) => {
-					if (!active) return;
+				refreshModels: async (context) => {
+					if (!active) {
+						return;
+					}
 					const call = ++calls;
 					if (id === "round-b" && call <= 2) {
-						bEntered[call - 1]!.resolve();
-						await bGates[call - 1]!.promise;
+						bEntered[call - 1].resolve();
+						await bGates[call - 1].promise;
 					} else if (id === "round-a" && call === 2) {
 						latestAEntered.resolve();
 						await latestAGate.promise;
 					}
-					await publish({
+					await context.publish({
 						update: () => {
-							models = [{ ...models[0]!, id: `${id}-${call}` }];
+							models = [{ ...models[0], id: `${id}-${call}` }];
 						},
 					});
-					if (id === "round-b" && call === 2) resumedBPublished.resolve();
-					if (id === "round-a" && call === 2) throw new Error("latest catalog failed");
+					if (id === "round-b" && call === 2) {
+						resumedBPublished.resolve();
+					}
+					if (id === "round-a" && call === 2) {
+						throw new Error("latest catalog failed");
+					}
 				},
 			});
 		}
 		await runtime.refresh({ allowNetwork: false });
-		const configEntered = Promise.withResolvers<void>();
-		const configGate = Promise.withResolvers<void>();
-		const load = ModelConfig.load;
+		const configEntered = deferred();
+		const configGate = deferred();
+		const load = ModelConfig.load.bind(ModelConfig);
 		const loadSpy = vi.spyOn(ModelConfig, "load").mockImplementationOnce(async (path) => {
 			const config = await load(path);
 			configEntered.resolve();
@@ -272,15 +314,15 @@ describe("ModelRuntime refresh ownership", () => {
 			await registry.refresh({ allowNetwork: false, providers: ["round-a"] });
 			const controller = new AbortController();
 			const cancelled = registry.refresh({ allowNetwork: false, providers: ["round-b"], signal: controller.signal });
-			await bEntered[0]!.promise;
+			await bEntered[0].promise;
 			controller.abort();
 			expect((await cancelled).aborted).toBe(true);
 			configGate.resolve();
-			await bEntered[1]!.promise;
+			await bEntered[1].promise;
 			const latestA = registry.refresh({ allowNetwork: false, providers: ["round-a"] });
 			pending.push(latestA);
 			await latestAEntered.promise;
-			bGates[1]!.resolve();
+			bGates[1].resolve();
 			await resumedBPublished.promise;
 			latestAGate.resolve();
 			const read = await first;
@@ -290,7 +332,9 @@ describe("ModelRuntime refresh ownership", () => {
 			await latestA;
 		} finally {
 			configGate.resolve();
-			for (const gate of bGates) gate.resolve();
+			for (const gate of bGates) {
+				gate.resolve();
+			}
 			latestAGate.resolve();
 			await Promise.allSettled([first, ...pending]);
 			loadSpy.mockRestore();
@@ -299,10 +343,10 @@ describe("ModelRuntime refresh ownership", () => {
 
 	it("cancels a superseded caller without waiting for its successor or blocking scoped credential work", async () => {
 		const runtime = await ModelRuntime.create({ credentials: AuthStorage.inMemory(), modelsPath: null });
-		const firstGate = Promise.withResolvers<void>();
-		const secondEntered = Promise.withResolvers<void>();
-		const secondGate = Promise.withResolvers<void>();
-		const load = ModelConfig.load;
+		const firstGate = deferred();
+		const secondEntered = deferred();
+		const secondGate = deferred();
+		const load = ModelConfig.load.bind(ModelConfig);
 		const loadSpy = vi
 			.spyOn(ModelConfig, "load")
 			.mockImplementationOnce(async (path) => {
@@ -340,14 +384,14 @@ describe("ModelRuntime refresh ownership", () => {
 			const dir = mkdtempSync(join(tmpdir(), "pi-scoped-refresh-"));
 			const path = join(dir, "models.json");
 			const runtime = await ModelRuntime.create({ credentials: AuthStorage.inMemory(), modelsPath: path });
-			const base = runtime.getProvider("anthropic")!;
-			const gates = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>();
-			const entered = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>();
+			const base = requireProvider(runtime, "anthropic");
+			const gates = new Map<string, Deferred>();
+			const entered = new Map<string, Deferred>();
 			let active = false;
 			for (const id of ["catalog-a", "catalog-b"]) {
 				let models: readonly Model<Api>[] = [];
-				gates.set(id, Promise.withResolvers<void>());
-				entered.set(id, Promise.withResolvers<void>());
+				gates.set(id, deferred());
+				entered.set(id, deferred());
 				runtime.registerNativeProvider({
 					...base,
 					id,
@@ -360,13 +404,15 @@ describe("ModelRuntime refresh ownership", () => {
 					},
 					getModels: () => models,
 					getAllModels: () => models,
-					refreshModels: async ({ publish }) => {
-						if (!active) return;
-						entered.get(id)!.resolve();
-						await gates.get(id)!.promise;
-						await publish({
+					refreshModels: async (context) => {
+						if (!active) {
+							return;
+						}
+						requireMapEntry(entered, id).resolve();
+						await requireMapEntry(gates, id).promise;
+						await context.publish({
 							update: () => {
-								models = [{ ...base.getModels()[0]!, provider: id, id: "ready" }];
+								models = [{ ...base.getModels()[0], provider: id, id: "ready" }];
 							},
 						});
 					},
@@ -384,9 +430,9 @@ describe("ModelRuntime refresh ownership", () => {
 					}),
 				);
 			writeConfig("old");
-			const load = ModelConfig.load;
-			const oldEntered = Promise.withResolvers<void>();
-			const oldGate = Promise.withResolvers<void>();
+			const load = ModelConfig.load.bind(ModelConfig);
+			const oldEntered = deferred();
+			const oldGate = deferred();
 			const loadSpy = vi.spyOn(ModelConfig, "load").mockImplementationOnce(async (file) => {
 				const config = await load(file);
 				oldEntered.resolve();
@@ -403,14 +449,14 @@ describe("ModelRuntime refresh ownership", () => {
 				await oldEntered.promise;
 				writeConfig("fresh");
 				newer = runtime.refresh({ allowNetwork: false, providers: ["catalog-a"] });
-				await entered.get("catalog-a")!.promise;
+				await requireMapEntry(entered, "catalog-a").promise;
 				oldGate.resolve();
-				await entered.get("catalog-b")!.promise;
-				gates.get("catalog-a")!.resolve();
+				await requireMapEntry(entered, "catalog-b").promise;
+				requireMapEntry(gates, "catalog-a").resolve();
 				expect(await newer).toEqual({ aborted: false, errors: new Map() });
 				expect(runtime.getModel("catalog-a", "ready")?.baseUrl).toBe("https://fresh.test/a");
 				expect(runtime.hasConfiguredAuth("catalog-a")).toBe(true);
-				gates.get("catalog-b")!.resolve();
+				requireMapEntry(gates, "catalog-b").resolve();
 				expect(await older).toEqual({ aborted: false, errors: new Map() });
 				expect(runtime.getModel("catalog-b", "ready")?.baseUrl).toBe("https://fresh.test/b");
 				expect(
@@ -418,7 +464,9 @@ describe("ModelRuntime refresh ownership", () => {
 				).toHaveLength(2);
 			} finally {
 				oldGate.resolve();
-				for (const gate of gates.values()) gate.resolve();
+				for (const gate of gates.values()) {
+					gate.resolve();
+				}
 				await Promise.allSettled([older, newer]);
 				loadSpy.mockRestore();
 				rmSync(dir, { recursive: true, force: true });
@@ -434,11 +482,14 @@ describe("ModelRuntime refresh ownership", () => {
 				credentials: AuthStorage.inMemory({ [filtered]: { type: "api_key", key: "allowed" } }),
 				modelsPath: null,
 			});
-			const base = runtime.getProvider("anthropic")!;
-			const entered = Promise.withResolvers<void>();
-			const gate = Promise.withResolvers<void>();
+			const base = requireProvider(runtime, "anthropic");
+			const entered = deferred();
+			const gate = deferred();
 			let active = false;
-			const models = ["allowed", "excluded"].map((id) => ({ ...base.getModels()[0]!, provider: filtered, id }));
+			const models: Model<Api>[] = [];
+			for (const id of ["allowed", "excluded"]) {
+				models.push({ ...base.getModels()[0], provider: filtered, id });
+			}
 			runtime.registerNativeProvider({
 				...base,
 				id: filtered,
@@ -457,8 +508,8 @@ describe("ModelRuntime refresh ownership", () => {
 			runtime.registerNativeProvider({
 				...base,
 				id: "slow-auth",
-				getModels: () => [{ ...base.getModels()[0]!, provider: "slow-auth" }],
-				getAllModels: () => [{ ...base.getModels()[0]!, provider: "slow-auth" }],
+				getModels: () => [{ ...base.getModels()[0], provider: "slow-auth" }],
+				getAllModels: () => [{ ...base.getModels()[0], provider: "slow-auth" }],
 				refreshModels: async () => {
 					if (active && phase === "catalog") {
 						entered.resolve();
@@ -470,7 +521,9 @@ describe("ModelRuntime refresh ownership", () => {
 						name: "fixture",
 						resolve: async () => undefined,
 						check: async () => {
-							if (!active) return undefined;
+							if (!active) {
+								return;
+							}
 							if (phase === "auth") {
 								entered.resolve();
 								await gate.promise;
@@ -505,10 +558,10 @@ describe("ModelRuntime refresh ownership", () => {
 
 	it("clears a failed sibling's auth and availability when a full refresh is partially superseded", async () => {
 		const runtime = await ModelRuntime.create({ credentials: AuthStorage.inMemory(), modelsPath: null });
-		const base = runtime.getProvider("anthropic")!;
+		const base = requireProvider(runtime, "anthropic");
 		let fail = false;
 		for (const id of ["healthy-scope", "failed-sibling"]) {
-			const models = [{ ...base.getModels()[0]!, provider: id }];
+			const models = [{ ...base.getModels()[0], provider: id }];
 			runtime.registerNativeProvider({
 				...base,
 				id,
@@ -519,7 +572,9 @@ describe("ModelRuntime refresh ownership", () => {
 						name: "fixture",
 						resolve: async () => undefined,
 						check: async () => {
-							if (fail && id === "failed-sibling") throw new Error("sibling auth failed");
+							if (fail && id === "failed-sibling") {
+								throw new Error("sibling auth failed");
+							}
 							return { type: "api_key", source: "fixture" };
 						},
 					},
@@ -529,9 +584,9 @@ describe("ModelRuntime refresh ownership", () => {
 		await runtime.refresh({ allowNetwork: false });
 		expect(runtime.hasConfiguredAuth("failed-sibling")).toBe(true);
 		expect(runtime.getAvailableSnapshot().some((model) => model.provider === "failed-sibling")).toBe(true);
-		const entered = Promise.withResolvers<void>();
-		const gate = Promise.withResolvers<void>();
-		const load = ModelConfig.load;
+		const entered = deferred();
+		const gate = deferred();
+		const load = ModelConfig.load.bind(ModelConfig);
 		const loadSpy = vi.spyOn(ModelConfig, "load").mockImplementationOnce(async (path) => {
 			const config = await load(path);
 			entered.resolve();
@@ -564,15 +619,17 @@ describe("ModelRuntime refresh cost", () => {
 	it("reads each provider's catalog a fixed number of times per refresh, however many providers exist", async () => {
 		const catalogReadsPerRefresh = async (providers: number) => {
 			const runtime = await ModelRuntime.create({ credentials: AuthStorage.inMemory(), modelsPath: null });
-			const base = runtime.getProvider("anthropic")!;
+			const base = requireProvider(runtime, "anthropic");
 			let reads = 0;
 			for (let i = 0; i < providers; i++) {
-				const models = [{ ...base.getModels()[0]!, provider: `cost-${i}` }];
+				const models = [{ ...base.getModels()[0], provider: `cost-${i}` }];
 				runtime.registerNativeProvider({
 					...base,
 					id: `cost-${i}`,
 					getModels: () => {
-						if (i === 0) reads++;
+						if (i === 0) {
+							reads++;
+						}
 						return models;
 					},
 					getAllModels: () => models,

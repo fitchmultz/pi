@@ -15,11 +15,11 @@ export interface ChildLayoutNode {
 }
 
 export interface ChildLayoutComponent extends Component {
-	[CHILD_LAYOUT](): ChildLayoutNode | undefined;
+	[CHILD_LAYOUT]: () => ChildLayoutNode | undefined;
 }
 
 export function hasChildLayout(component: Component): component is ChildLayoutComponent {
-	return typeof (component as Partial<ChildLayoutComponent>)[CHILD_LAYOUT] === "function";
+	return CHILD_LAYOUT in component && typeof component[CHILD_LAYOUT] === "function";
 }
 
 // ---- Viewport activation ----
@@ -31,11 +31,11 @@ export interface ViewportActivationOptions {
 
 /** Components that defer work until they enter (or approach) the viewport. */
 export interface ViewportActivatable {
-	activateInViewport(options: ViewportActivationOptions): void | Promise<void>;
+	activateInViewport: (options: ViewportActivationOptions) => void | Promise<void>;
 }
 
 export function isViewportActivatable(component: Component): component is Component & ViewportActivatable {
-	return typeof (component as Partial<ViewportActivatable>).activateInViewport === "function";
+	return "activateInViewport" in component && typeof component.activateInViewport === "function";
 }
 
 // ---- Deferred scroll layout flag ----
@@ -91,10 +91,23 @@ export function activateVisibleScrollComponents(
 	const bufferTop = Math.max(0, scrollTop - preloadRows);
 	const bufferBottom = scrollTop + viewportHeight + preloadRows;
 	if (bufferTop < scrollTop) {
-		if (activateRange(root, 0, bufferTop, scrollTop, false)) found = true;
+		if (activateRange(root, 0, bufferTop, scrollTop, false)) {
+			found = true;
+		}
 	}
-	if (activateRange(root, 0, scrollTop + viewportHeight, bufferBottom, false)) found = true;
+	if (activateRange(root, 0, scrollTop + viewportHeight, bufferBottom, false)) {
+		found = true;
+	}
 	return found;
+}
+
+function childOverlapsRange(childY: number, childHeight: number, rangeTop: number, rangeBottom: number): boolean {
+	// Zero-height children (e.g. MessageImagesContainer before its files load) sit at a
+	// single row. Use point-in-range for them so they are activated when their position
+	// falls inside the range, instead of failing the half-open interval check (0 > 0).
+	return childHeight === 0
+		? childY >= rangeTop && childY < rangeBottom
+		: childY + childHeight > rangeTop && childY < rangeBottom;
 }
 
 /**
@@ -114,29 +127,29 @@ function activateRange(
 		// The component itself is activatable. We don't know its height without
 		// rendering, but it will have been rendered during layout and may have
 		// a pending encode. Activate it. The parent walk already checked overlap.
-		component.activateInViewport({ visible });
+		const pending = component.activateInViewport({ visible });
+		if (pending !== undefined) {
+			void pending.catch(() => undefined);
+		}
 		found = true;
 	}
 
-	if (!hasChildLayout(component)) return found;
+	if (!hasChildLayout(component)) {
+		return found;
+	}
 	const layout = component[CHILD_LAYOUT]();
-	if (!layout) return found;
+	if (!layout) {
+		return found;
+	}
 
 	let childY = componentY + layout.paddingTop;
 	for (let i = 0; i < layout.children.length; i++) {
 		const childHeight = layout.heights[i] ?? 0;
-		const childBottom = childY + childHeight;
-		// Zero-height children (e.g. MessageImagesContainer before its files load) sit at a
-		// single row. Use point-in-range for them so they are activated when their position
-		// falls inside the range, instead of failing the half-open interval check (0 > 0).
-		const overlaps =
-			childHeight === 0
-				? childY >= rangeTop && childY < rangeBottom
-				: childBottom > rangeTop && childY < rangeBottom;
-		if (overlaps && activateRange(layout.children[i]!, childY, rangeTop, rangeBottom, visible)) {
+		const overlaps = childOverlapsRange(childY, childHeight, rangeTop, rangeBottom);
+		if (overlaps && activateRange(layout.children[i], childY, rangeTop, rangeBottom, visible)) {
 			found = true;
 		}
-		childY = childBottom;
+		childY += childHeight;
 	}
 	return found;
 }

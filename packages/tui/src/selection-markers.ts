@@ -26,7 +26,9 @@ export class SelectionSourceTracker {
 			return true;
 		}
 		const match = /^\x1b]pi:(sr|sa|sg);(\d+);(\d+)(?:;(\d+))?\x07$/.exec(code);
-		if (!match) return false;
+		if (!match) {
+			return false;
+		}
 		this.run =
 			match[1] === "sr"
 				? { kind: "identity", id: Number(match[2]), offset: Number(match[3]) }
@@ -40,7 +42,9 @@ export class SelectionSourceTracker {
 	}
 
 	advance(length: number): void {
-		if (this.run?.kind === "identity") this.run.offset += length;
+		if (this.run?.kind === "identity") {
+			this.run.offset += length;
+		}
 	}
 
 	get marker(): string {

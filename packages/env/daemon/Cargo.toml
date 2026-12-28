@@ -3,6 +3,7 @@ name = "pi-env"
 version = "0.1.0"
 edition = "2024"
 description = "Remote execution environment daemon for Pi Durable"
+license = "MIT"
 publish = false
 
 [dependencies]
@@ -14,7 +15,7 @@ notify = "=8.2.2"
 aws-lc-rs = { version = "=1.19.0", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
 rustls = { version = "=0.23.46", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 rustls-native-certs = "=0.8.5"
-serde_json = "=1.0.154"
+serde_json = "=1.0.157"
 tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
 webpki-roots = "=1.0.12"
 
@@ -49,10 +50,15 @@ codegen-units = 1
 strip = true
 
 [lints.rust]
+dead_code_pub_in_binary = "deny"
+ffi_unwind_calls = "deny"
+unfulfilled_lint_expectations = "deny"
 unsafe_op_in_unsafe_fn = "deny"
 unused_must_use = "deny"
 non_ascii_idents = "deny"
 
 [lints.clippy]
 all = { level = "deny", priority = -1 }
+default_union_representation = "deny"
+non_send_fields_in_send_ty = "deny"
 undocumented_unsafe_blocks = "deny"

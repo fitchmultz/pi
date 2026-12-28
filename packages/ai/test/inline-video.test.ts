@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { getModel, streamSimple } from "../src/compat.ts";
+import { streamSimple } from "../src/compat.ts";
+import { getBuiltinModel } from "../src/providers/all.ts";
 import type { Api, Context, Model, VideoContent } from "../src/types.ts";
 import { inlineVideoUnsupportedReason, videoByteLength } from "../src/utils/video.ts";
 
-const nova = getModel("amazon-bedrock", "amazon.nova-lite-v1:0");
-const kimi = getModel("moonshotai", "kimi-k3");
-const minimax = getModel("minimax", "MiniMax-M3");
+const nova = getBuiltinModel("amazon-bedrock", "amazon.nova-lite-v1:0");
+const kimi = getBuiltinModel("moonshotai", "kimi-k3");
+const minimax = getBuiltinModel("minimax", "MiniMax-M3");
 const clip: VideoContent = { type: "video", mimeType: "video/mp4", data: "YWJj" };
 
 async function capture(model: Model<Api>, userVideo: VideoContent, toolVideo: VideoContent) {
@@ -78,7 +79,7 @@ describe("inline video on user turns and tool results", () => {
 
 	it.each([
 		{ model: minimax, size: 50_000_000 },
-		{ model: getModel("zai-coding-cn", "glm-5.4"), size: 200_000_000 },
+		{ model: getBuiltinModel("zai-coding-cn", "glm-5.4"), size: 200_000_000 },
 	])("checks the $model.id per-video limit before opening a local file", ({ model, size }) => {
 		const source = { kind: "file" as const, path: "/clips/movie.mp4", size, mtimeMs: 0 };
 		const video = { type: "video" as const, mimeType: "video/mp4", source };

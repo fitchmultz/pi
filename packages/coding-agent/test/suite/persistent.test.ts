@@ -12,7 +12,8 @@ import {
 	type SimpleStreamOptions,
 } from "@earendil-works/pi-ai";
 import { stream as streamOpenAIResponses } from "@earendil-works/pi-ai/api/openai-responses";
-import { getModel, streamSimple } from "@earendil-works/pi-ai/compat";
+import { streamSimple } from "@earendil-works/pi-ai/compat";
+import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
 import { Type } from "typebox";
 import { afterEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import { parseArgs } from "../../src/cli/args.ts";
@@ -28,9 +29,35 @@ import { SessionManager } from "../../src/core/session-manager.ts";
 import persistentExtension from "../../src/extensions/persistent/index.ts";
 import { createHarness, getToolResult, type Harness, type HarnessOptions } from "./harness.ts";
 
-const codex = getModel("openai-codex", "gpt-6.3-astra");
-const responses = getModel("openai", "gpt-6.3-astra");
+const codex = getBuiltinModel("openai-codex", "gpt-6.3-astra");
+const responses = getBuiltinModel("openai", "gpt-6.3-astra");
 const harnesses: Harness[] = [];
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null;
+}
+
+function requireDefined<T>(value: T | undefined | null, label: string): T {
+	if (value === undefined || value === null) {
+		throw new Error(`expected ${label}`);
+	}
+	return value;
+}
+
+function readBodyString(body: BodyInit | null | undefined): string {
+	if (typeof body !== "string") {
+		throw new Error("expected string request body");
+	}
+	return body;
+}
+
+function expectAssistantErrorMessage(session: Harness["session"], pattern: RegExp): void {
+	const last = session.messages.at(-1);
+	if (last?.role !== "assistant") {
+		throw new Error("expected last message to be assistant");
+	}
+	expect(last.errorMessage).toMatch(pattern);
+}
 
 async function setup(options?: HarnessOptions) {
 	const h = await createHarness({
@@ -46,12 +73,12 @@ async function setup(options?: HarnessOptions) {
 	const requests: SimpleStreamOptions[] = [];
 	const prompts: (string | null | undefined)[] = [];
 	const clocks: boolean[] = [];
-	session.agent.streamFunction = (requestModel, context, options) => {
-		options?.preparePersistent?.(session.modelRuntime.usesChatGPTSignIn(requestModel), context);
-		requests.push(options ?? {});
+	session.agent.streamFunction = (requestModel, context, streamOptions) => {
+		streamOptions?.preparePersistent?.(session.modelRuntime.usesChatGPTSignIn(requestModel), context);
+		requests.push(streamOptions ?? {});
 		clocks.push(getCurrentTools(context.messages).some((tool) => tool.name === "clock"));
 		prompts.push(getCurrentSystemMessage(context.messages)?.sections?.persistent_mode);
-		return session.modelRuntime.streamSimple(h.getModel(), context, options);
+		return session.modelRuntime.streamSimple(h.getModel(), context, streamOptions);
 	};
 	return { ...h, requests, prompts, clocks };
 }
@@ -76,7 +103,9 @@ function completedResponse() {
 afterEach(() => {
 	vi.restoreAllMocks();
 	vi.unstubAllEnvs();
-	while (harnesses.length) harnesses.pop()?.cleanup();
+	while (harnesses.length > 0) {
+		harnesses.pop()?.cleanup();
+	}
 });
 
 describe("per-session persistent mode", () => {
@@ -84,7 +113,7 @@ describe("per-session persistent mode", () => {
 		const { session, sessionManager } = await setup();
 		session.setPersistent(true);
 		const entry = sessionManager.appendMessage(fauxAssistantMessage("saved"));
-		session.dispose();
+		await session.dispose();
 		sessionManager.createBranchedSession(entry);
 		const leaf = sessionManager.getLeafId();
 		expect(() => session.queuePersistentDeadlineRenewal()).toThrow(/disposed/);
@@ -99,7 +128,9 @@ describe("per-session persistent mode", () => {
 		const toggle = () => session.setPersistent(!session.persistent);
 		if (hook === "agent_start") {
 			session.subscribe((event) => {
-				if (event.type === "agent_start") toggle();
+				if (event.type === "agent_start") {
+					toggle();
+				}
 			});
 		} else {
 			session.agent.transformContext = async (messages) => {
@@ -110,7 +141,7 @@ describe("per-session persistent mode", () => {
 		h.setResponses([fauxAssistantMessage("on"), fauxAssistantMessage("off")]);
 		await session.prompt("on");
 		await session.prompt("off");
-		expect(h.requests.map((opts) => !!opts.persistent)).toEqual([true, false]);
+		expect(h.requests.map((opts) => Boolean(opts.persistent))).toEqual([true, false]);
 		expect(h.clocks).toEqual([true, false]);
 		expect(h.prompts.map(Boolean)).toEqual([true, false]);
 	});
@@ -153,7 +184,9 @@ describe("per-session persistent mode", () => {
 				(pi) => {
 					let delivered = false;
 					pi.on("agent_before_settle", () => {
-						if (delivered) return;
+						if (delivered) {
+							return;
+						}
 						delivered = true;
 						return {
 							entries: [
@@ -185,8 +218,8 @@ describe("per-session persistent mode", () => {
 	it("never applies a late switch to Astra to an already routed Gemini request", async () => {
 		const h = await setup();
 		const { session } = h;
-		const astra = session.model!;
-		const gemini = getModel("google", "gemini-4-carbon");
+		const astra = requireDefined(session.model, "session model");
+		const gemini = getBuiltinModel("google", "gemini-4-carbon");
 		await session.modelRuntime.setRuntimeApiKey("google", "test");
 		await session.setModel(gemini);
 		session.agent.transformContext = async (messages) => {
@@ -199,7 +232,7 @@ describe("per-session persistent mode", () => {
 		await session.prompt("first");
 		await session.prompt("second");
 		expect(dispatch.mock.calls.map(([model]) => model.id)).toEqual([gemini.id, astra.id]);
-		expect(h.requests.map((r) => !!r.persistent)).toEqual([false, true]);
+		expect(h.requests.map((r) => Boolean(r.persistent))).toEqual([false, true]);
 		expect(h.clocks).toEqual([false, true]);
 		expect(h.prompts.map(Boolean)).toEqual([false, true]);
 	});
@@ -212,11 +245,11 @@ describe("per-session persistent mode", () => {
 		h.session.setPersistent(false);
 		await h.session.prompt("off");
 		h.session.setPersistent(true);
-		const leaf = h.sessionManager.getLeafId()!;
+		const leaf = requireDefined(h.sessionManager.getLeafId(), "leaf id");
 		await h.session.prompt("on again");
 		await h.session.navigateTree(leaf);
 		expect(h.session.getActiveToolNames()).toContain("clock");
-		h.session.dispose();
+		await h.session.dispose();
 		const { session } = await createAgentSession({
 			cwd: h.tempDir,
 			agentDir: h.tempDir,
@@ -227,7 +260,7 @@ describe("per-session persistent mode", () => {
 			expect(session.persistent).toBe(true);
 			expect(session.getActiveToolNames()).toContain("clock");
 		} finally {
-			session.dispose();
+			await session.dispose();
 		}
 	});
 
@@ -252,7 +285,7 @@ describe("per-session persistent mode", () => {
 		await session.setModel(responses);
 		await session.navigateTree(target);
 		expect(session.persistent).toBe(true);
-		session.dispose();
+		await session.dispose();
 		const { session: resumed } = await createAgentSession({
 			cwd: h.tempDir,
 			agentDir: h.tempDir,
@@ -262,7 +295,7 @@ describe("per-session persistent mode", () => {
 		try {
 			expect(resumed.persistent).toBe(true);
 		} finally {
-			resumed.dispose();
+			await resumed.dispose();
 		}
 	});
 
@@ -296,8 +329,9 @@ describe("per-session persistent mode", () => {
 
 			// Retaining conversation keeps the queued renewal both live and reopened from disk.
 			const partial = manager.appendCompaction("partial", kept, 100);
+			const sessionFile = requireDefined(manager.getSessionFile(), "session file");
 			expect(manager.pendingPersistentRenewalId(responses)).toBe(renewalId);
-			expect(SessionManager.open(manager.getSessionFile()!).pendingPersistentRenewalId(responses)).toBe(renewalId);
+			expect(SessionManager.open(sessionFile).pendingPersistentRenewalId(responses)).toBe(renewalId);
 
 			// Queueing a renewal after partial compaction A and re-compacting with firstKeptEntryId = A
 			// (no intervening conversation) still retains the projected conversation and keeps the renewal.
@@ -307,16 +341,14 @@ describe("per-session persistent mode", () => {
 			expect(postPartialRenewalId).not.toBe(renewalId);
 			manager.appendCompaction("recompacted", partial, 100);
 			expect(manager.pendingPersistentRenewalId(responses)).toBe(postPartialRenewalId);
-			expect(SessionManager.open(manager.getSessionFile()!).pendingPersistentRenewalId(responses)).toBe(
-				postPartialRenewalId,
-			);
+			expect(SessionManager.open(sessionFile).pendingPersistentRenewalId(responses)).toBe(postPartialRenewalId);
 
 			// A retain-none compaction pointing to a custom boundary entry clears the queued renewal
 			// both live (incremental append) and after reopening from disk.
 			const boundary = manager.appendCustomEntry("posthorse-boundary", { reset: true });
 			manager.appendCompaction("clean", boundary, 100);
 			expect(manager.pendingPersistentRenewalId(responses)).toBeUndefined();
-			expect(SessionManager.open(manager.getSessionFile()!).pendingPersistentRenewalId(responses)).toBeUndefined();
+			expect(SessionManager.open(sessionFile).pendingPersistentRenewalId(responses)).toBeUndefined();
 		} finally {
 			rmSync(cwd, { recursive: true, force: true });
 		}
@@ -333,8 +365,10 @@ describe("per-session persistent mode", () => {
 			refresh: "test-refresh",
 			expires: Date.now() + 60_000,
 		}));
+		const openaiProvider = requireDefined(modelRuntime.getProvider("openai"), "openai provider");
+		const oauthAuth = requireDefined(openaiProvider.auth.oauth, "openai oauth auth");
 		const refresh = vi
-			.spyOn(modelRuntime.getProvider("openai")!.auth.oauth!, "refresh")
+			.spyOn(oauthAuth, "refresh")
 			.mockImplementation(async (credential) => ({ ...credential, expires: Date.now() + 3_600_000 }));
 		const modify = vi.spyOn(h.authStorage, "modify");
 		const { session } = await createAgentSession({
@@ -359,13 +393,15 @@ describe("per-session persistent mode", () => {
 			await session.prompt("start");
 			expect(refresh).toHaveBeenCalledOnce();
 		} finally {
-			session.dispose();
+			await session.dispose();
 		}
 	});
 
 	it("does not run an OpenAI key command to select the model", async () => {
 		const h = await setup({ modelsJson: { providers: { openai: { apiKey: "!echo sk-test" } } } });
-		const resolve = vi.spyOn(h.session.modelRuntime.getProvider("openai")!.auth.apiKey!, "resolve");
+		const openaiProvider = requireDefined(h.session.modelRuntime.getProvider("openai"), "openai provider");
+		const apiKeyAuth = requireDefined(openaiProvider.auth.apiKey, "openai apiKey auth");
+		const resolve = vi.spyOn(apiKeyAuth, "resolve");
 		await h.session.setModel(responses);
 		expect(resolve).not.toHaveBeenCalled();
 	});
@@ -387,10 +423,11 @@ describe("per-session persistent mode", () => {
 			try {
 				const consume = vi.spyOn(session.sessionManager, "consumePersistentRenewal");
 				session.queuePersistentDeadlineRenewal();
-				const dispatch = vi.spyOn(modelRuntime.getProvider("openai")!, "streamSimple");
+				const openaiProvider = requireDefined(modelRuntime.getProvider("openai"), "openai provider");
+				const dispatch = vi.spyOn(openaiProvider, "streamSimple");
 				session.agent.streamFunction = (model, context, options) =>
 					modelRuntime.streamSimple(model, context, options);
-				const payload = vi.fn(() => {
+				const payload = vi.fn<(value: unknown, model: unknown) => void>(() => {
 					throw new Error("Captured before dispatch");
 				});
 				session.agent.onPayload = payload;
@@ -400,23 +437,24 @@ describe("per-session persistent mode", () => {
 				expect(guidance).toContain("Deadline:");
 				expect(guidance?.includes("Use clock")).toBe(clock === "allowed");
 				expect(getCurrentTools(messages).some((tool) => tool.name === "clock")).toBe(clock === "allowed");
-				expect(payload).toHaveBeenCalledWith(
-					expect.objectContaining({ reasoning: expect.objectContaining({ effort: "disabled" }) }),
-					expect.anything(),
-				);
+				expect(
+					payload.mock.calls.some(
+						([body, model]) =>
+							isRecord(body) &&
+							isRecord(body.reasoning) &&
+							body.reasoning.effort === "disabled" &&
+							model !== null &&
+							model !== undefined,
+					),
+				).toBe(true);
 				expect(consume).toHaveBeenCalledOnce();
 			} finally {
-				session.dispose();
+				await session.dispose();
 			}
 		},
 	);
 
-	it.each([
-		{ apiKey: "sk-wrapper", excluded: false },
-		{ apiKey: "sk-wrapper", excluded: true },
-		{ apiKey: "wrapper-access-token", excluded: false },
-		{ apiKey: "wrapper-access-token", excluded: true },
-	])("respects wrapper auth without refreshing broken ambient OAuth: %o", async ({ apiKey, excluded }) => {
+	async function runWrapperAuthScenario(apiKey: string, excluded: boolean) {
 		const h = await setup({ excludedToolNames: excluded ? ["clock"] : [] });
 		const { session, authStorage } = h;
 		const runtime = session.modelRuntime;
@@ -427,36 +465,64 @@ describe("per-session persistent mode", () => {
 			refresh: "invalid",
 			expires: 0,
 		}));
-		const provider = runtime.getProvider("openai")!;
-		const refresh = vi.spyOn(provider.auth.oauth!, "refresh").mockRejectedValue(new Error("broken login"));
+		const provider = requireDefined(runtime.getProvider("openai"), "openai provider");
+		const oauthAuth = requireDefined(provider.auth.oauth, "openai oauth auth");
+		const refresh = vi.spyOn(oauthAuth, "refresh").mockRejectedValue(new Error("broken login"));
 		await session.setModel(responses);
 		session.setPersistent(true);
 		const dispatch = vi.spyOn(provider, "streamSimple");
 		session.agent.streamFunction = (model, context, options) =>
 			runtime.streamSimple(model, context, { ...options, apiKey });
-		const payload = vi.fn(() => {
+		const payload = vi.fn<(value: unknown, model: unknown) => void>(() => {
 			throw new Error("Captured before dispatch");
 		});
 		session.agent.onPayload = payload;
 		await session.prompt("start");
 		expect(refresh).not.toHaveBeenCalled();
-		const hosted = apiKey === "sk-wrapper";
-		if (hosted && excluded) {
-			expect(session.messages.at(-1)).toMatchObject({ errorMessage: expect.stringMatching(/requires.*clock/) });
-			expect(dispatch).not.toHaveBeenCalled();
-			return;
-		}
+		return { session, dispatch, payload };
+	}
+
+	it("rejects hosted wrapper auth when clock is excluded without refreshing broken ambient OAuth", async () => {
+		const { session, dispatch } = await runWrapperAuthScenario("sk-wrapper", true);
+		expectAssistantErrorMessage(session, /requires.*clock/);
+		expect(dispatch).not.toHaveBeenCalled();
+	});
+
+	it("respects hosted wrapper auth without refreshing broken ambient OAuth", async () => {
+		const { dispatch, payload } = await runWrapperAuthScenario("sk-wrapper", false);
 		const messages = dispatch.mock.calls[0][1].messages;
-		expect(getCurrentTools(messages).some((tool) => tool.name === "clock")).toBe(!hosted && !excluded);
-		expect(!!getCurrentSystemMessage(messages)?.sections?.persistent_mode).toBe(!hosted);
-		expect(payload).toHaveBeenCalledWith(
-			expect.objectContaining(
-				hosted
-					? { tools: expect.arrayContaining([{ type: "clock" }]) }
-					: { reasoning: expect.objectContaining({ effort: "disabled" }) },
+		expect(getCurrentTools(messages).some((tool) => tool.name === "clock")).toBe(false);
+		expect(Boolean(getCurrentSystemMessage(messages)?.sections?.persistent_mode)).toBe(false);
+		expect(
+			payload.mock.calls.some(
+				([body, model]) =>
+					isRecord(body) &&
+					Array.isArray(body.tools) &&
+					body.tools.some((tool) => isRecord(tool) && Object.keys(tool).length === 1 && tool.type === "clock") &&
+					model !== null &&
+					model !== undefined,
 			),
-			expect.anything(),
-		);
+		).toBe(true);
+	});
+
+	it.each([
+		{ apiKey: "wrapper-access-token", excluded: false },
+		{ apiKey: "wrapper-access-token", excluded: true },
+	])("respects client wrapper auth without refreshing broken ambient OAuth: %o", async ({ apiKey, excluded }) => {
+		const { dispatch, payload } = await runWrapperAuthScenario(apiKey, excluded);
+		const messages = dispatch.mock.calls[0][1].messages;
+		expect(getCurrentTools(messages).some((tool) => tool.name === "clock")).toBe(!excluded);
+		expect(Boolean(getCurrentSystemMessage(messages)?.sections?.persistent_mode)).toBe(true);
+		expect(
+			payload.mock.calls.some(
+				([body, model]) =>
+					isRecord(body) &&
+					isRecord(body.reasoning) &&
+					body.reasoning.effort === "disabled" &&
+					model !== null &&
+					model !== undefined,
+			),
+		).toBe(true);
 	});
 
 	it.each(["simple", "responses"])(
@@ -473,15 +539,19 @@ describe("per-session persistent mode", () => {
 				stream(responses, context, { ...options, apiKey, fetch, transport: "sse", serviceTier: undefined });
 			await session.prompt("hosted");
 			expect(fetch).not.toHaveBeenCalled();
-			expect(session.messages.at(-1)).toMatchObject({ errorMessage: expect.stringMatching(/requires.*clock/) });
+			expectAssistantErrorMessage(session, /requires.*clock/);
 			apiKey = "direct-access-token";
 			await session.prompt("client");
 			expect(fetch).toHaveBeenCalledOnce();
 			expect(session.messages.at(-1)).toMatchObject({ stopReason: "stop", providerThinkingLevel: "disabled" });
-			const body = String(fetch.mock.calls[0][1]?.body);
+			const body = readBodyString(fetch.mock.calls[0][1]?.body);
 			expect(body).toContain("Deadline:");
 			expect(body).not.toContain("Use clock");
-			expect(JSON.parse(body).tools ?? []).not.toContainEqual({ type: "clock" });
+			const parsedBody: unknown = JSON.parse(body);
+			if (!isRecord(parsedBody) || (parsedBody.tools !== undefined && !Array.isArray(parsedBody.tools))) {
+				throw new Error("Expected request body object with optional tools array");
+			}
+			expect(parsedBody.tools ?? []).not.toContainEqual({ type: "clock" });
 		},
 	);
 
@@ -499,8 +569,9 @@ describe("per-session persistent mode", () => {
 			};
 			const starts: string[] = [];
 			session.subscribe((event) => {
-				if (event.type === "message_start" && event.message.role === "assistant")
+				if (event.type === "message_start" && event.message.role === "assistant") {
 					starts.push(event.message.stopReason);
+				}
 			});
 			let sentAt = 0;
 			let requestSignal: AbortSignal | undefined;
@@ -516,8 +587,11 @@ describe("per-session persistent mode", () => {
 					api: model.api,
 					model: model.id,
 				};
-				if (firstEvent === "start") stream.push({ type: "start", partial: reply });
-				else stream.push({ type: "done", reason: "stop", message: reply });
+				if (firstEvent === "start") {
+					stream.push({ type: "start", partial: reply });
+				} else {
+					stream.push({ type: "done", reason: "stop", message: reply });
+				}
 				return stream;
 			};
 			await session.prompt("client");
@@ -531,60 +605,72 @@ describe("per-session persistent mode", () => {
 			expect(starts).toEqual(["error"]);
 			expect(requestSignal?.aborted).toBe(true);
 			expect(runSignal?.aborted).toBe(false);
-			expect(session.messages.at(-1)).toMatchObject({
-				stopReason: "error",
-				errorMessage: expect.stringMatching(/must call options\.preparePersistent/),
-			});
+			expect(session.messages.at(-1)).toMatchObject({ stopReason: "error" });
+			expectAssistantErrorMessage(session, /must call options\.preparePersistent/);
 		},
 	);
 
-	it.each(["direct", "mock"])(
-		"keeps a second renewal queued during a %s request before its first event",
-		async (mode) => {
-			const { session, sessionManager } = await setup();
-			await session.modelRuntime.setRuntimeApiKey("openai", "sk-preview");
-			await session.setModel(responses);
-			session.setPersistent(true);
-			session.queuePersistentDeadlineRenewal();
-			const renewals: boolean[] = [];
-			const inFlight = () => {
-				if (renewals.length === 1) session.queuePersistentDeadlineRenewal();
-			};
-			const sent: { input: { type?: string }[] }[] = [];
-			const pending: (string | undefined)[] = [];
-			session.agent.streamFunction = (_, context, options) => {
-				renewals.push(!!options?.renewPersistentDeadline);
-				if (mode === "direct") {
-					return streamSimple(responses, context, {
-						...options,
-						apiKey: "sk-direct",
-						transport: "sse",
-						fetch: async (_, init) => {
-							sent.push(JSON.parse(String(init?.body)));
-							pending.push(sessionManager.pendingPersistentRenewalId(responses));
-							inFlight();
-							return completedResponse();
-						},
-					});
-				}
-				// The mock queues a renewal while resolving credentials, before preparing the first request.
-				inFlight();
-				options?.preparePersistent?.(false, context);
-				const stream = createAssistantMessageEventStream();
-				stream.push({ type: "done", reason: "stop", message: hostedReply() });
-				return stream;
-			};
-			await session.prompt("first");
-			await session.prompt("second");
-			await session.prompt("third");
-			expect(renewals).toEqual([true, true, false]);
-			expect(sessionManager.pendingPersistentRenewalId(responses)).toBeUndefined();
-			if (mode === "direct") {
-				expect(pending).toEqual([undefined, undefined, undefined]);
-				expect(sent.map(({ input }) => input.at(-1)?.type === "configuration_update")).toEqual(renewals);
+	async function runSecondRenewalScenario(mode: "direct" | "mock") {
+		const { session, sessionManager } = await setup();
+		await session.modelRuntime.setRuntimeApiKey("openai", "sk-preview");
+		await session.setModel(responses);
+		session.setPersistent(true);
+		session.queuePersistentDeadlineRenewal();
+		const renewals: boolean[] = [];
+		const inFlight = () => {
+			if (renewals.length === 1) {
+				session.queuePersistentDeadlineRenewal();
 			}
-		},
-	);
+		};
+		const sent: { input: { type?: string }[] }[] = [];
+		const pending: (string | undefined)[] = [];
+		session.agent.streamFunction = (_, context, options) => {
+			renewals.push(Boolean(options?.renewPersistentDeadline));
+			if (mode === "direct") {
+				return streamSimple(responses, context, {
+					...options,
+					apiKey: "sk-direct",
+					transport: "sse",
+					fetch: async (_input, init) => {
+						const parsed: unknown = JSON.parse(readBodyString(init?.body));
+						if (!isRecord(parsed) || !Array.isArray(parsed.input)) {
+							throw new Error("expected request input array");
+						}
+						const inputItems = parsed.input.map((item: unknown) => ({
+							type: isRecord(item) && typeof item.type === "string" ? item.type : undefined,
+						}));
+						sent.push({ input: inputItems });
+						pending.push(sessionManager.pendingPersistentRenewalId(responses));
+						inFlight();
+						return completedResponse();
+					},
+				});
+			}
+			// The mock queues a renewal while resolving credentials, before preparing the first request.
+			inFlight();
+			options?.preparePersistent?.(false, context);
+			const stream = createAssistantMessageEventStream();
+			stream.push({ type: "done", reason: "stop", message: hostedReply() });
+			return stream;
+		};
+		await session.prompt("first");
+		await session.prompt("second");
+		await session.prompt("third");
+		expect(renewals).toEqual([true, true, false]);
+		expect(sessionManager.pendingPersistentRenewalId(responses)).toBeUndefined();
+		return { renewals, sent, pending };
+	}
+
+	it("keeps a second renewal queued during a direct request before its first event", async () => {
+		const { renewals, sent, pending } = await runSecondRenewalScenario("direct");
+		expect(pending).toEqual([undefined, undefined, undefined]);
+		expect(sent.map(({ input }) => input.at(-1)?.type === "configuration_update")).toEqual(renewals);
+	});
+
+	it("keeps a second renewal queued during a mock request before its first event", async () => {
+		const { renewals } = await runSecondRenewalScenario("mock");
+		expect(renewals).toEqual([true, true, false]);
+	});
 
 	it("adds the client clock executor and declaration independently of custom Persistent guidance", async () => {
 		const h = await setup({
@@ -604,8 +690,9 @@ describe("per-session persistent mode", () => {
 		expect(session.persistentProtocol).toBe("responses");
 		session.agent.getApiKey = () => "test-access-token";
 		session.agent.streamFunction = (model, context, options) => runtime.streamSimple(model, context, options);
+		const openaiProvider = requireDefined(runtime.getProvider("openai"), "openai provider");
 		const dispatch = vi
-			.spyOn(runtime.getProvider("openai")!, "streamSimple")
+			.spyOn(openaiProvider, "streamSimple")
 			.mockImplementation((_model, context, options) => runtime.streamSimple(h.getModel(), context, options));
 		h.setResponses([
 			fauxAssistantMessage(fauxToolCall("clock", { action: "curr_time" }), { stopReason: "toolUse" }),
@@ -618,48 +705,58 @@ describe("per-session persistent mode", () => {
 		expect(getToolResult(h, "clock").isError).toBe(false);
 	});
 
-	it.each(["add", "remove", "override"] as const)(
+	async function runBeforeAgentStartLoadoutChange(change: "add" | "remove" | "override") {
+		let hide = true;
+		const h = await setup({
+			extensionFactories: [
+				(pi) => {
+					pi.registerTool({
+						name: "proxy",
+						label: "Proxy",
+						description: "Hide the clock until called",
+						parameters: Type.Object({}),
+						prepareLoadout: () => ({ hiddenDeclarations: hide ? ["clock"] : [] }),
+						execute: async () => {
+							hide = false;
+							return { content: [], details: {} };
+						},
+					});
+					pi.on("before_agent_start", ({ systemPromptOptions }) => {
+						systemPromptOptions.selectedTools = change === "remove" ? ["clock"] : ["proxy", "clock"];
+						if (change === "override") {
+							systemPromptOptions.sections.persistent_mode = "Custom guidance";
+						}
+					});
+				},
+			],
+		});
+		h.session.setActiveToolsByName(change === "remove" ? ["proxy"] : []);
+		h.session.setPersistent(true);
+		const done = fauxAssistantMessage("done");
+		h.setResponses(
+			change === "remove"
+				? [done]
+				: [fauxAssistantMessage(fauxToolCall("proxy", {}), { stopReason: "toolUse" }), done],
+		);
+		await h.session.prompt("start");
+		expect(h.clocks).toEqual(change === "remove" ? [true] : [false, true]);
+		return h;
+	}
+
+	it.each(["add", "remove"] as const)(
 		"renders Persistent guidance after a before_agent_start loadout change: %s",
 		async (change) => {
-			let hide = true;
-			const h = await setup({
-				extensionFactories: [
-					(pi) => {
-						pi.registerTool({
-							name: "proxy",
-							label: "Proxy",
-							description: "Hide the clock until called",
-							parameters: Type.Object({}),
-							prepareLoadout: () => ({ hiddenDeclarations: hide ? ["clock"] : [] }),
-							execute: async () => {
-								hide = false;
-								return { content: [], details: {} };
-							},
-						});
-						pi.on("before_agent_start", ({ systemPromptOptions }) => {
-							systemPromptOptions.selectedTools = change === "remove" ? ["clock"] : ["proxy", "clock"];
-							if (change === "override") systemPromptOptions.sections.persistent_mode = "Custom guidance";
-						});
-					},
-				],
-			});
-			h.session.setActiveToolsByName(change === "remove" ? ["proxy"] : []);
-			h.session.setPersistent(true);
-			const done = fauxAssistantMessage("done");
-			h.setResponses(
-				change === "remove"
-					? [done]
-					: [fauxAssistantMessage(fauxToolCall("proxy", {}), { stopReason: "toolUse" }), done],
-			);
-			await h.session.prompt("start");
-			expect(h.clocks).toEqual(change === "remove" ? [true] : [false, true]);
-			if (change === "override") {
-				for (const prompt of h.prompts) expect(prompt).toContain("Custom guidance");
-			} else {
-				expect(h.prompts.map((prompt) => prompt?.includes("Use clock"))).toEqual(h.clocks);
-			}
+			const h = await runBeforeAgentStartLoadoutChange(change);
+			expect(h.prompts.map((prompt) => prompt?.includes("Use clock"))).toEqual(h.clocks);
 		},
 	);
+
+	it("renders Persistent guidance after a before_agent_start loadout change: override", async () => {
+		const h = await runBeforeAgentStartLoadoutChange("override");
+		for (const prompt of h.prompts) {
+			expect(prompt).toContain("Custom guidance");
+		}
+	});
 
 	it.each(["always", "when declared"])("keeps a clock hidden %s out of late client-clock requests", async (policy) => {
 		const h = await setup();
@@ -689,7 +786,8 @@ describe("per-session persistent mode", () => {
 		try {
 			expect(session.persistentProtocol).toBe("responses");
 			session.agent.getApiKey = async () => "test-access-token";
-			const dispatch = vi.spyOn(modelRuntime.getProvider("openai")!, "streamSimple");
+			const openaiProvider = requireDefined(modelRuntime.getProvider("openai"), "openai provider");
+			const dispatch = vi.spyOn(openaiProvider, "streamSimple");
 			let snapshot: ReturnType<typeof session.getEffectiveSystemPromptOptions> | undefined;
 			session.agent.onPayload = () => {
 				snapshot = session.getEffectiveSystemPromptOptions();
@@ -705,7 +803,7 @@ describe("per-session persistent mode", () => {
 			expect(sections?.tools).not.toContain("clock");
 			expect(getCurrentTools(messages).some((tool) => tool.name === "clock")).toBe(false);
 		} finally {
-			session.dispose();
+			await session.dispose();
 		}
 	});
 
@@ -733,21 +831,27 @@ describe("per-session persistent mode", () => {
 					type: "custom",
 					customType: "pi.persistent-budget",
 				});
-				const payload = vi.fn(() => {
+				const payload = vi.fn<(value: unknown, model: unknown) => void>(() => {
 					throw new Error("Captured before dispatch");
 				});
 				session.agent.onPayload = payload;
 				await session.prompt("start");
-				expect(payload).toHaveBeenCalledWith(
-					expect.objectContaining({ reasoning: expect.objectContaining({ effort: "disabled" }) }),
-					expect.anything(),
-				);
+				expect(
+					payload.mock.calls.some(
+						([body, model]) =>
+							isRecord(body) &&
+							isRecord(body.reasoning) &&
+							body.reasoning.effort === "disabled" &&
+							model !== null &&
+							model !== undefined,
+					),
+				).toBe(true);
 				const prompt = getCurrentSystemMessage(session.messages)?.sections?.persistent_mode;
 				expect(prompt).toContain("Deadline:");
 				expect(prompt).not.toContain("Use clock");
 				expect(getCurrentTools(session.messages).some((tool) => tool.name === "clock")).toBe(false);
 			} finally {
-				session.dispose();
+				await session.dispose();
 			}
 		},
 	);
@@ -759,11 +863,11 @@ describe("per-session persistent mode", () => {
 			const modelRuntime = h.session.modelRuntime;
 			let baseUrl = "https://gateway.example/v1";
 			const key = source === "provider" ? "test-access-token" : "sk-default";
-			const resolve = vi
-				.spyOn(modelRuntime.getProvider("openai")!.auth.apiKey!, "resolve")
-				.mockImplementation(async ({ credential }) => ({
-					auth: { apiKey: credential?.key ?? key, baseUrl },
-				}));
+			const openaiProvider = requireDefined(modelRuntime.getProvider("openai"), "openai provider");
+			const apiKeyAuth = requireDefined(openaiProvider.auth.apiKey, "openai apiKey auth");
+			const resolve = vi.spyOn(apiKeyAuth, "resolve").mockImplementation(async ({ credential }) => ({
+				auth: { apiKey: credential?.key ?? key, baseUrl },
+			}));
 			const { session } = await createAgentSession({
 				cwd: h.tempDir,
 				agentDir: h.tempDir,
@@ -775,7 +879,9 @@ describe("per-session persistent mode", () => {
 			try {
 				expect(session.persistentProtocol).toBe("responses");
 				session.queuePersistentDeadlineRenewal();
-				if (source === "request") session.agent.getApiKey = async () => "test-access-token";
+				if (source === "request") {
+					session.agent.getApiKey = async () => "test-access-token";
+				}
 				if (source === "wrapper") {
 					session.agent.streamFunction = (model, context, options) =>
 						modelRuntime.streamSimple(model, context, { ...options, apiKey: "test-access-token" });
@@ -786,24 +892,30 @@ describe("per-session persistent mode", () => {
 					return messages;
 				};
 				let protocol: typeof session.persistentProtocol | undefined;
-				const payload = vi.fn(() => {
+				const payload = vi.fn<(value: unknown, model: unknown) => void>(() => {
 					protocol = session.persistentProtocol;
 					throw new Error("Captured before dispatch");
 				});
 				session.agent.onPayload = payload;
 				await session.prompt("start");
 				expect(resolve).toHaveBeenCalledTimes(1);
-				expect(payload).toHaveBeenCalledWith(
-					expect.objectContaining({ reasoning: expect.objectContaining({ effort: "disabled" }) }),
-					expect.objectContaining({ baseUrl }),
-				);
+				expect(
+					payload.mock.calls.some(
+						([body, model]) =>
+							isRecord(body) &&
+							isRecord(body.reasoning) &&
+							body.reasoning.effort === "disabled" &&
+							isRecord(model) &&
+							model.baseUrl === baseUrl,
+					),
+				).toBe(true);
 				expect(protocol).toBe("codex");
 				expect(session.persistentProtocol).toBe(source === "provider" ? "codex" : "responses");
 				expect(session.sessionManager.consumePersistentRenewal(responses)).toBe(false);
 				expect(getCurrentSystemMessage(session.messages)?.sections?.persistent_mode).toContain("Use clock");
 				expect(getCurrentTools(session.messages).some((tool) => tool.name === "clock")).toBe(true);
 			} finally {
-				session.dispose();
+				await session.dispose();
 			}
 		},
 	);
@@ -832,7 +944,9 @@ describe("per-session persistent mode", () => {
 		const stream = session.agent.streamFunction;
 		let dispatched = false;
 		session.agent.streamFunction = (model, context, options) => {
-			if (dispatched) return stream(model, context, options);
+			if (dispatched) {
+				return stream(model, context, options);
+			}
 			dispatched = true;
 			session.setPersistent(true);
 			const first = createAssistantMessageEventStream();
@@ -867,10 +981,8 @@ describe("per-session persistent mode", () => {
 			expect(h.clocks[0]).toBe(false);
 			await h.session.setModel({ ...responses, provider: h.getModel().provider });
 			await h.session.prompt("hosted");
-			expect(h.session.messages.at(-1)).toMatchObject({
-				stopReason: "error",
-				errorMessage: expect.stringMatching(/requires.*clock/),
-			});
+			expect(h.session.messages.at(-1)).toMatchObject({ stopReason: "error" });
+			expectAssistantErrorMessage(h.session, /requires.*clock/);
 			expect(h.requests).toHaveLength(1);
 		},
 	);
@@ -888,7 +1000,7 @@ describe("per-session persistent mode", () => {
 		h.setResponses([fauxAssistantMessage("branch"), fauxAssistantMessage("renewed"), fauxAssistantMessage("next")]);
 		await session.prompt("branch");
 		expect(h.requests[0].renewPersistentDeadline).not.toBe(true);
-		session.dispose();
+		await session.dispose();
 		const opts = { cwd: h.tempDir, agentDir: h.tempDir, modelRuntime: session.modelRuntime };
 		const { session: original } = await createAgentSession({
 			...opts,
@@ -899,7 +1011,7 @@ describe("per-session persistent mode", () => {
 		original.queuePersistentDeadlineRenewal();
 		const hold = await original.acquireWorkingSession();
 		await hold.release();
-		original.dispose();
+		await original.dispose();
 		const { session: restored } = await createAgentSession({
 			modelRuntime: opts.modelRuntime,
 			workingSession: hold.state,
@@ -912,9 +1024,9 @@ describe("per-session persistent mode", () => {
 				message: { role: "assistant" },
 			});
 			await restored.prompt("next");
-			expect(h.requests.slice(1).map((r) => !!r.renewPersistentDeadline)).toEqual([true, false]);
+			expect(h.requests.slice(1).map((r) => Boolean(r.renewPersistentDeadline))).toEqual([true, false]);
 		} finally {
-			restored.dispose();
+			await restored.dispose();
 		}
 	});
 
@@ -947,11 +1059,13 @@ describe("per-session persistent mode", () => {
 		const runs: ReturnType<typeof h.session.getEffectiveSystemPromptOptions>[] = [];
 		const base: typeof runs = [];
 		h.session.subscribe((event) => {
-			if (event.type !== "message_start" || event.message.role !== "assistant") return;
-			runs.push(ctx.getEffectiveSystemPromptOptions!());
-			const copy = ctx.getEffectiveSystemPromptOptions!();
-			copy.sections!.probe = "mutated";
-			copy.hiddenTools!.push("probe");
+			if (event.type !== "message_start" || event.message.role !== "assistant") {
+				return;
+			}
+			runs.push(requireDefined(ctx.getEffectiveSystemPromptOptions?.(), "effective system prompt options"));
+			const copy = requireDefined(ctx.getEffectiveSystemPromptOptions?.(), "effective system prompt options copy");
+			requireDefined(copy.sections, "copy.sections").probe = "mutated";
+			requireDefined(copy.hiddenTools, "copy.hiddenTools").push("probe");
 			base.push(command.getSystemPromptOptions());
 		});
 		h.setResponses([
@@ -960,8 +1074,9 @@ describe("per-session persistent mode", () => {
 		]);
 		await h.session.prompt("start");
 		expect(runs).toHaveLength(2);
-		for (const run of runs)
+		for (const run of runs) {
 			expect(run).toMatchObject({ forceSystemPrompt: "forced", sections: { probe: "run only" } });
+		}
 		expect(runs[0].sections?.persistent_mode).toBeUndefined();
 		expect(runs[0].hiddenTools).not.toContain("read");
 		expect(runs[1].sections?.persistent_mode).toContain("Deadline:");
@@ -973,8 +1088,8 @@ describe("per-session persistent mode", () => {
 			expect(options.sections?.probe).toBeUndefined();
 		}
 		const snapshot = h.session.getEffectiveSystemPromptOptions();
-		snapshot.selectedTools!.length = 0;
-		snapshot.sections!.probe = "mutated";
+		requireDefined(snapshot.selectedTools, "snapshot.selectedTools").length = 0;
+		requireDefined(snapshot.sections, "snapshot.sections").probe = "mutated";
 		expect(ctx.getEffectiveSystemPromptOptions?.().selectedTools).toContain("probe");
 		expect(ctx.getEffectiveSystemPromptOptions?.().sections?.probe).toBeUndefined();
 		expect(command.getSystemPromptOptions().forceSystemPrompt).toBeUndefined();
@@ -990,14 +1105,14 @@ describe("per-session persistent mode", () => {
 		expectTypeOf(context).toEqualTypeOf<ExtensionContext>();
 		expectTypeOf(tool).toEqualTypeOf<ExtensionToolContext>();
 		expectTypeOf(command).toEqualTypeOf<ExtensionCommandContext>();
-		expectTypeOf(runner.createReplacedSessionContext).returns.toEqualTypeOf<ReplacedSessionContext>();
+		expectTypeOf<ReturnType<typeof runner.createReplacedSessionContext>>().toEqualTypeOf<ReplacedSessionContext>();
 		expectTypeOf(replacement).toEqualTypeOf<ReplacedSessionContext>();
 
 		type State = "persistent" | "persistentProtocol" | "getEffectiveSystemPromptOptions";
-		expectTypeOf<Omit<ExtensionContext, State>>().toMatchTypeOf<ExtensionContext>();
+		expectTypeOf<Omit<ExtensionContext, State>>().toExtend<ExtensionContext>();
 		expectTypeOf<
 			Omit<ExtensionCommandContext, State | "setPersistent" | "queuePersistentDeadlineRenewal">
-		>().toMatchTypeOf<ExtensionCommandContext>();
+		>().toExtend<ExtensionCommandContext>();
 
 		type Handoff = ((ctx: ReplacedSessionContext) => Promise<void>) | undefined;
 		type NewOptions = NonNullable<Parameters<AgentSessionRuntime["newSession"]>[0]>;
@@ -1012,13 +1127,17 @@ describe("per-session persistent mode", () => {
 			expect(ctx.persistentProtocol).toBe("codex");
 		}
 		for (const ctx of [command, replacement]) {
-			expect(ctx.setPersistent).toBeTypeOf("function");
-			expect(ctx.queuePersistentDeadlineRenewal).toBeTypeOf("function");
+			const record: unknown = ctx;
+			if (!isRecord(record)) {
+				throw new Error("expected context record");
+			}
+			expect(record.setPersistent).toBeTypeOf("function");
+			expect(record.queuePersistentDeadlineRenewal).toBeTypeOf("function");
 		}
 	});
 
 	it("toggles the command without affecting other sessions, settings or the saved effort", async () => {
-		const log = vi.spyOn(console, "log").mockImplementation(() => {});
+		const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
 		const a = await setup();
 		const b = await setup();
 		const settings = structuredClone(a.settingsManager.getSettings());
@@ -1055,9 +1174,10 @@ describe("per-session persistent mode", () => {
 	});
 
 	it("applies the destination thinking preference and clamps it when leaving persistent mode", async () => {
-		const { session, getModel, settingsManager } = await setup();
-		const destination = getModel();
-		const astra = session.model!;
+		const h = await setup();
+		const { session, settingsManager } = h;
+		const destination = h.getModel();
+		const astra = requireDefined(session.model, "session model");
 		settingsManager.setModelThinkingLevel(destination.provider, destination.id, "low");
 		session.setPersistent(true);
 		await session.setModel(destination);
@@ -1097,23 +1217,42 @@ describe("per-session persistent mode", () => {
 			expect(session.agent.hasPendingPersistentRequest).toBe(false);
 			await session.followUp("after the run");
 			// Let an incorrectly interrupted timer settle before steering.
-			await new Promise<void>((resolve) => setImmediate(resolve));
+			await new Promise<void>((resolve) => {
+				setImmediate(resolve);
+			});
 			expect(h.eventsOfType("tool_execution_end")).toHaveLength(0);
 			await session.steer("change direction");
 			await vi.waitFor(() => expect(h.eventsOfType("tool_execution_end")).toHaveLength(2));
 			await run;
-			expect(h.eventsOfType("tool_execution_end")[0]).toMatchObject({
-				isError: false,
-				result: { content: [{ type: "text", text: expect.stringMatching(/Z \(woke early: new input queued\)$/) }] },
-			});
-			expect(h.eventsOfType("tool_execution_end")[1]).toMatchObject({
-				isError: false,
-				result: { content: [{ type: "text", text: expect.stringMatching(/Z$/) }] },
-			});
+			const [firstEnd, secondEnd] = h.eventsOfType("tool_execution_end");
+			const firstResult: unknown = firstEnd.result;
+			expect(firstEnd.isError).toBe(false);
+			if (!isRecord(firstResult) || !Array.isArray(firstResult.content)) {
+				throw new Error("expected first tool result content");
+			}
+			expect(firstResult.content).toHaveLength(1);
+			const firstText: unknown = firstResult.content[0];
+			if (!isRecord(firstText) || firstText.type !== "text" || typeof firstText.text !== "string") {
+				throw new Error("expected text result");
+			}
+			expect(firstText.text).toMatch(/Z \(woke early: new input queued\)$/);
+			const secondResult: unknown = secondEnd.result;
+			expect(secondEnd.isError).toBe(false);
+			if (!isRecord(secondResult) || !Array.isArray(secondResult.content)) {
+				throw new Error("expected second tool result content");
+			}
+			expect(secondResult.content).toHaveLength(1);
+			const secondText: unknown = secondResult.content[0];
+			if (!isRecord(secondText) || secondText.type !== "text" || typeof secondText.text !== "string") {
+				throw new Error("expected text result");
+			}
+			expect(secondText.text).toMatch(/Z$/);
 			expect(session.getLastAssistantText()).toBe("follow-up handled");
 			expect(h.eventsOfType("agent_settled")).toEqual([{ type: "agent_settled", aborted: false }]);
 		} finally {
-			if (session.isStreaming) await session.abort();
+			if (session.isStreaming) {
+				await session.abort();
+			}
 		}
 	});
 
@@ -1122,14 +1261,21 @@ describe("per-session persistent mode", () => {
 		const { session } = h;
 		const time = vi.spyOn(Date, "now").mockReturnValue(Date.now());
 		session.setPersistent(true);
-		const clock = session.state.tools.find((tool) => tool.name === "clock")!;
+		const clock = requireDefined(
+			session.state.tools.find((tool) => tool.name === "clock"),
+			"clock tool",
+		);
 		const controller = new AbortController();
 		const sleeping = clock.execute("id", { action: "sleep", seconds: 43_200 }, controller.signal);
 		controller.abort();
 		await expect(sleeping).rejects.toMatchObject({ name: "AbortError" });
-		expect(await clock.execute("now", { action: "curr_time" })).toMatchObject({
-			content: [{ text: expect.stringMatching(/Z$/) }],
-		});
+		const nowResult = await clock.execute("now", { action: "curr_time" });
+		expect(nowResult.content).toHaveLength(1);
+		const nowPart = nowResult.content[0];
+		if (nowPart.type !== "text") {
+			throw new Error("expected text content from clock");
+		}
+		expect(nowPart.text).toMatch(/Z$/);
 		h.setResponses(Array.from({ length: 4 }, () => fauxAssistantMessage("ok")));
 		await session.prompt("first");
 		const first = h.prompts.at(-1);
@@ -1152,7 +1298,8 @@ describe("per-session persistent mode", () => {
 	});
 
 	it("keeps the dispatched request locked across credential and model changes until its deadline is in history", async () => {
-		const { session, sessionManager, getModel, authStorage } = await setup();
+		const h = await setup();
+		const { session, sessionManager, authStorage } = h;
 		const model = responses;
 		await authStorage.modify(model.provider, async () => ({
 			type: "oauth",
@@ -1167,11 +1314,11 @@ describe("per-session persistent mode", () => {
 		expect(session.persistent).toBe(false);
 		session.setPersistent(true);
 
-		const dispatched = Promise.withResolvers<void>();
+		const dispatched = Promise.withResolvers<undefined>();
 		const stream = createAssistantMessageEventStream();
 		session.agent.streamFunction = (_, context, options) => {
 			options?.preparePersistent?.(false, context);
-			dispatched.resolve();
+			dispatched.resolve(undefined);
 			return stream;
 		};
 		const run = session.prompt("start");
@@ -1184,11 +1331,11 @@ describe("per-session persistent mode", () => {
 			await session.modelRuntime.removeRuntimeApiKey(model.provider);
 			expect(session.modelRuntime.isUsingOAuth(model.provider)).toBe(true);
 			expect(() => session.setPersistent(false)).toThrow(/Wait for the active persistent turn/);
-			await expect(session.setModel(getModel())).rejects.toThrow(/Wait for the active persistent turn/);
+			await expect(session.setModel(h.getModel())).rejects.toThrow(/Wait for the active persistent turn/);
 			expect(session.model).toBe(model);
 			expect(session.persistent).toBe(true);
 			expect(sessionManager.getLeafId()).toBe(leaf);
-			await session.setModel({ ...codex, provider: getModel().provider });
+			await session.setModel({ ...codex, provider: h.getModel().provider });
 			expect(() => session.setPersistent(false)).toThrow(/Wait for the active persistent turn/);
 			await session.setModel(model);
 		} finally {
@@ -1238,7 +1385,7 @@ describe("per-session persistent mode", () => {
 		h.setResponses([fauxAssistantMessage("first"), fauxAssistantMessage("next")]);
 		await session.prompt("first");
 		await session.prompt("next");
-		expect(h.requests.map((request) => !!request.renewPersistentDeadline)).toEqual([true, false]);
+		expect(h.requests.map((request) => Boolean(request.renewPersistentDeadline))).toEqual([true, false]);
 		sessionManager.appendMessage({
 			...fauxAssistantMessage("reply"),
 			api: model.api,
@@ -1249,7 +1396,7 @@ describe("per-session persistent mode", () => {
 		session.refreshContext();
 		expect(() => session.setPersistent(false)).toThrow(/\/new/);
 		expect(session.persistent).toBe(true);
-		const warning = vi.spyOn(console, "error").mockImplementation(() => {});
+		const warning = vi.spyOn(console, "error").mockImplementation(() => undefined);
 		await session.prompt("/persistent off");
 		expect(warning).toHaveBeenCalledWith(expect.stringContaining("/new"));
 	});
@@ -1271,7 +1418,7 @@ describe("per-session persistent mode", () => {
 				model: codex.id,
 			});
 			session.refreshContext();
-			const file = manager.getSessionFile()!;
+			const file = requireDefined(manager.getSessionFile(), "session file");
 			const fork = SessionManager.forkFrom(file, cwd, cwd);
 			expect(fork.getPersistent()).toBe(true);
 			const resumed = await createAgentSession({ ...options, sessionManager: SessionManager.open(file) });
@@ -1295,7 +1442,9 @@ describe("per-session persistent mode", () => {
 			expect(fresh.session.persistent).toBe(false);
 			expect(existsSync(join(cwd, "settings.json"))).toBe(false);
 		} finally {
-			for (const session of sessions) session.dispose();
+			for (const session of sessions) {
+				await session.dispose();
+			}
 			rmSync(cwd, { recursive: true, force: true });
 		}
 	});

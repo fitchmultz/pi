@@ -8,7 +8,9 @@ export type MediaFile = Extract<DocumentSource | VideoSource, { kind: "file" }>;
 export async function mediaFileSource(path: string, stats?: Stats): Promise<MediaFile> {
 	const canonical = await realpath(path);
 	const info = stats ?? (await stat(canonical));
-	if (!info.isFile() || !info.size) throw new Error("Expected a non-empty, regular file.");
+	if (!info.isFile() || info.size === 0) {
+		throw new Error("Expected a non-empty, regular file.");
+	}
 	return { kind: "file", path: canonical, size: info.size, mtimeMs: info.mtimeMs };
 }
 

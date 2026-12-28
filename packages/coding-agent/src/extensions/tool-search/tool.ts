@@ -491,7 +491,7 @@ export interface ToolSearchToolOptions {
 /** A matched tool returned inline for `codemode` without mutating top-level declarations. */
 interface InlineCodemodeTool {
 	info: ToolInfo;
-	callable: AgentTool<any>;
+	callable: AgentTool;
 }
 
 /** What one search found. */

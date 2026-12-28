@@ -1,12 +1,56 @@
-import type { GenerateContentParameters } from "@google/genai";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { stream as streamGoogle, streamSimple as streamGoogleSimple } from "../src/api/google-generative-ai.ts";
 import { stream as streamVertex } from "../src/api/google-vertex.ts";
 import { cleanupSessionResources } from "../src/session-resources.ts";
-import type { AssistantMessageEvent, FetchFunction, Model, Tool } from "../src/types.ts";
+import type { Api, AssistantMessageEvent, FetchFunction, Model, Tool } from "../src/types.ts";
 import { isRetryableAssistantError } from "../src/utils/retry.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null;
+}
+
+function asRecord(value: unknown, label = "object"): Record<string, unknown> {
+	if (!isRecord(value) || Array.isArray(value)) {
+		throw new Error(`Expected ${label}`);
+	}
+	return Object.fromEntries(Object.entries(value));
+}
+
+function parseJsonObject(body: RequestInit["body"]): Record<string, unknown> {
+	if (typeof body !== "string") {
+		throw new Error("Expected JSON string request body");
+	}
+	return asRecord(JSON.parse(body), "JSON object body");
+}
+
+function getOptionalRecord(obj: Record<string, unknown>, key: string): Record<string, unknown> | undefined {
+	const value = obj[key];
+	return isRecord(value) && !Array.isArray(value) ? Object.fromEntries(Object.entries(value)) : undefined;
+}
+
+async function captureGooglePayload(
+	targetModel: Model<"google-generative-ai">,
+	transcript: ReturnType<typeof normalizeContext>,
+): Promise<{ contents: unknown[] | undefined; config: Record<string, unknown> | undefined }> {
+	let captured: { contents: unknown[] | undefined; config: Record<string, unknown> | undefined } | undefined;
+	await streamGoogle(targetModel, transcript, {
+		apiKey: "test-key",
+		onPayload: (payload) => {
+			const params = asRecord(payload, "payload");
+			captured = {
+				contents: Array.isArray(params.contents) ? params.contents : undefined,
+				config: getOptionalRecord(params, "config"),
+			};
+			throw new Error("captured");
+		},
+	}).result();
+	if (!captured) {
+		throw new Error("Expected captured payload");
+	}
+	return captured;
+}
 
 function model<T extends "google-generative-ai" | "google-vertex">(api: T): Model<T> {
 	return {
@@ -39,10 +83,18 @@ function respond(chunks: unknown[]) {
 
 // Record event values at delivery time: partial messages remain mutable during streaming.
 function eventValue(event: AssistantMessageEvent) {
-	if (event.type === "done" || event.type === "error") return [event.type, event.reason];
-	if (event.type === "start" || event.type === "steered") return [event.type];
-	if ("delta" in event) return [event.type, event.contentIndex, event.delta];
-	if ("content" in event) return [event.type, event.contentIndex, event.content];
+	if (event.type === "done" || event.type === "error") {
+		return [event.type, event.reason];
+	}
+	if (event.type === "start" || event.type === "steered") {
+		return [event.type];
+	}
+	if ("delta" in event) {
+		return [event.type, event.contentIndex, event.delta];
+	}
+	if ("content" in event) {
+		return [event.type, event.contentIndex, event.content];
+	}
 	return [event.type, event.contentIndex];
 }
 
@@ -73,7 +125,7 @@ describe("Google SDK streaming protocol", () => {
 	});
 
 	it("PIF-455: cancels the unread HTTP body when a response hook rejects", async () => {
-		const cancel = vi.fn();
+		const cancel = vi.fn<() => void>();
 		const result = await streamGoogle(model("google-generative-ai"), context, {
 			apiKey: "test-key",
 			fetch: async () => new Response(new ReadableStream({ cancel })),
@@ -95,7 +147,7 @@ describe("Google SDK streaming protocol", () => {
 				{ apiKey: "test-key", serviceTier },
 			).result();
 			expect(result.stopReason, result.errorMessage).toBe("stop");
-			expect(JSON.parse(String(fetch.mock.calls[0][1]?.body)).serviceTier).toBe(
+			expect(parseJsonObject(fetch.mock.calls[0][1]?.body).serviceTier).toBe(
 				serviceTier === "ultrafast" ? undefined : serviceTier,
 			);
 		},
@@ -149,7 +201,9 @@ describe("Google SDK streaming protocol", () => {
 		]);
 		const stream = streamGoogle(model("google-generative-ai"), context, { apiKey: "test-key" });
 		const events: ReturnType<typeof eventValue>[] = [];
-		for await (const event of stream) events.push(eventValue(event));
+		for await (const event of stream) {
+			events.push(eventValue(event));
+		}
 		const result = await stream.result();
 
 		expect(events).toEqual([
@@ -183,12 +237,13 @@ describe("Google SDK streaming protocol", () => {
 			responseId: "first-response",
 			rawStopReason: "STOP",
 		});
+		const generatedToolId: unknown = expect.stringMatching(/^lookup_\d+_\d+$/);
 		expect(result.content).toEqual([
 			{ type: "thinking", thinking: "plan more", thinkingSignature: "dGhpbms=" },
 			{ type: "text", text: "Answer", textSignature: "dGV4dA==" },
 			{ type: "toolCall", id: "given", name: "lookup", arguments: { n: 1 }, thoughtSignature: "dG9vbA==" },
-			{ type: "toolCall", id: expect.stringMatching(/^lookup_\d+_\d+$/), name: "lookup", arguments: { n: 2 } },
-			{ type: "toolCall", id: expect.stringMatching(/^lookup_\d+_\d+$/), name: "lookup", arguments: {} },
+			{ type: "toolCall", id: generatedToolId, name: "lookup", arguments: { n: 2 } },
+			{ type: "toolCall", id: generatedToolId, name: "lookup", arguments: {} },
 			{ type: "text", text: "after tools" },
 		]);
 		const ids = result.content.flatMap((block) => (block.type === "toolCall" ? [block.id] : []));
@@ -204,11 +259,11 @@ describe("Google SDK streaming protocol", () => {
 		});
 		expect(fetch).toHaveBeenCalledOnce();
 
-		let replay: GenerateContentParameters | undefined;
-		await streamGoogle(model("google-generative-ai"), { messages: [...context.messages, result] } as typeof context, {
+		let replay: Record<string, unknown> | undefined;
+		await streamGoogle(model("google-generative-ai"), normalizeContext({ messages: [...context.messages, result] }), {
 			apiKey: "test-key",
 			onPayload: (payload) => {
-				replay = payload as GenerateContentParameters;
+				replay = asRecord(payload, "replay payload");
 				throw new Error("captured replay");
 			},
 		}).result();
@@ -271,8 +326,8 @@ describe("Google SDK streaming protocol", () => {
 			const result = await streamGoogle({ ...model("google-generative-ai"), id, provider }, context, {
 				apiKey: "test-key",
 				onPayload: (payload) => {
-					const params = payload as GenerateContentParameters;
-					return { ...params, config: { ...params.config, serviceTier: "priority" } };
+					const params = asRecord(payload, "payload");
+					return { ...params, config: { ...getOptionalRecord(params, "config"), serviceTier: "priority" } };
 				},
 			}).result();
 
@@ -286,7 +341,7 @@ describe("Google SDK streaming protocol", () => {
 				totalTokens: 115,
 				cost: { input, output, cacheRead, cacheWrite: 0, total, totalFromProvider: false },
 			});
-			expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toHaveProperty("serviceTier", "priority");
+			expect(parseJsonObject(fetch.mock.calls[0][1]?.body)).toHaveProperty("serviceTier", "priority");
 		},
 	);
 
@@ -305,7 +360,9 @@ describe("Google SDK streaming protocol", () => {
 		respond([]);
 		const stream = run();
 		const events: string[] = [];
-		for await (const event of stream) events.push(event.type);
+		for await (const event of stream) {
+			events.push(event.type);
+		}
 		expect(events).toEqual(["start", "error"]);
 		expect(await stream.result()).toMatchObject({
 			api,
@@ -339,7 +396,9 @@ describe("Google SDK streaming protocol", () => {
 		vi.stubGlobal("fetch", fetch);
 		const stream = streamVertex(model("google-vertex"), context, { apiKey: "test-key", maxRetries: 2 });
 		const events: string[] = [];
-		for await (const event of stream) events.push(event.type);
+		for await (const event of stream) {
+			events.push(event.type);
+		}
 		expect(events).toEqual(["start", "text_start", "text_delta", "error"]);
 		expect(await stream.result()).toMatchObject({
 			content: [{ type: "text", text: "partial" }],
@@ -383,7 +442,8 @@ describe("Google SDK streaming protocol", () => {
 			thinking: { enabled: true, level: "MEDIUM", budgetTokens: 999 },
 			onPayload: (payload, requestModel) => {
 				expect(requestModel).toBe(vertexModel);
-				const params = payload as GenerateContentParameters;
+				const params = asRecord(payload, "payload");
+				const config = getOptionalRecord(params, "config");
 				expect(params).toMatchObject({
 					model: "gemini-3-flash-preview",
 					contents: [{ role: "user", parts: [{ text: "hello" }] }],
@@ -396,17 +456,17 @@ describe("Google SDK streaming protocol", () => {
 						toolConfig: { functionCallingConfig: { mode: "VALIDATED" } },
 					},
 				});
-				expect(params.config?.abortSignal).toBe(controller.signal);
-				expect(params.config?.thinkingConfig).not.toHaveProperty("thinkingBudget");
-				expect(params.config?.tools).toMatchObject([
+				expect(config?.abortSignal).toBe(controller.signal);
+				expect(config?.thinkingConfig).not.toHaveProperty("thinkingBudget");
+				expect(config?.tools).toMatchObject([
 					{ functionDeclarations: [{ name: "lookup", parametersJsonSchema: { required: ["value"] } }] },
 				]);
-				return { ...params, config: { ...params.config, temperature: 0.75 } };
+				return { ...params, config: { ...config, temperature: 0.75 } };
 			},
 		}).result();
 		expect(result.stopReason).toBe("stop");
 		expect(fetch).toHaveBeenCalledOnce();
-		const body = JSON.parse(String(fetch.mock.calls[0][1]?.body));
+		const body = parseJsonObject(fetch.mock.calls[0][1]?.body);
 		expect(body).toMatchObject({
 			generationConfig: {
 				temperature: 0.75,
@@ -415,8 +475,13 @@ describe("Google SDK streaming protocol", () => {
 			},
 			toolConfig: { functionCallingConfig: { mode: "VALIDATED" } },
 		});
-		expect(body.tools[0].functionDeclarations).toHaveLength(1);
-		expect(body.tools[0].functionDeclarations[0].name).toBe("lookup");
+		expect(body.tools).toMatchObject([{ functionDeclarations: [{ name: "lookup" }] }]);
+		const firstToolsEntry: unknown = Array.isArray(body.tools) ? body.tools[0] : undefined;
+		const declarations =
+			isRecord(firstToolsEntry) && Array.isArray(firstToolsEntry.functionDeclarations)
+				? firstToolsEntry.functionDeclarations
+				: [];
+		expect(declarations).toHaveLength(1);
 	});
 
 	it.each([
@@ -435,28 +500,25 @@ describe("Google SDK streaming protocol", () => {
 
 		expect(result.stopReason).toBe("stop");
 		expect(fetch).toHaveBeenCalledOnce();
-		const body = JSON.parse(String(fetch.mock.calls[0][1]?.body)) as {
-			generationConfig?: { stopSequences?: string[] };
-		};
-		if (expected === undefined) {
-			expect(body.generationConfig?.stopSequences).toBeUndefined();
-		} else {
-			expect(body.generationConfig?.stopSequences).toEqual(expected);
-		}
+		const body = parseJsonObject(fetch.mock.calls[0][1]?.body);
+		const generationConfig = getOptionalRecord(body, "generationConfig");
+		expect(generationConfig?.stopSequences).toEqual(expected);
 	});
 
 	it("rejects a pre-aborted request before payload hooks or HTTP", async () => {
 		const fetch = respond([]);
 		const controller = new AbortController();
 		controller.abort();
-		const onPayload = vi.fn();
+		const onPayload = vi.fn<(payload: unknown, model: Model<Api>) => unknown>();
 		const stream = streamGoogle(model("google-generative-ai"), context, {
 			apiKey: "test-key",
 			signal: controller.signal,
 			onPayload,
 		});
 		const events: string[] = [];
-		for await (const event of stream) events.push(event.type);
+		for await (const event of stream) {
+			events.push(event.type);
+		}
 		expect(events).toEqual(["error"]);
 		expect(await stream.result()).toMatchObject({
 			stopReason: "aborted",
@@ -500,7 +562,7 @@ describe("Google SDK streaming protocol", () => {
 				: await streamVertex(target, context, { apiKey: "test-key" }).result();
 
 		expect(result.stopReason).toBe("stop");
-		const body = JSON.parse(String(fetch.mock.calls[0][1]?.body)) as { store?: boolean };
+		const body = parseJsonObject(fetch.mock.calls[0][1]?.body);
 		expect(body.store).toBe(expectedStore);
 	});
 
@@ -522,10 +584,8 @@ describe("Google SDK streaming protocol", () => {
 		}).result();
 
 		expect(result.stopReason).toBe("stop");
-		const body = JSON.parse(String(fetch.mock.calls[0][1]?.body)) as {
-			generationConfig?: { temperature?: number };
-		};
-		expect(body.generationConfig?.temperature).toBe(expected);
+		const body = parseJsonObject(fetch.mock.calls[0][1]?.body);
+		expect(getOptionalRecord(body, "generationConfig")?.temperature).toBe(expected);
 	});
 
 	it("surfaces promptFeedback blockReason and keeps only PROHIBITED_CONTENT retryable", async () => {
@@ -582,9 +642,11 @@ describe("Google SDK streaming protocol", () => {
 		}).result();
 		expect(result.stopReason).toBe("stop");
 		expect(fetch).toHaveBeenCalledTimes(2);
+		const req1Headers: unknown = expect.objectContaining({ "x-request-id": "req-1" });
+		const req2Headers: unknown = expect.objectContaining({ "x-request-id": "req-2" });
 		expect(observed).toEqual([
-			expect.objectContaining({ status: 429, headers: expect.objectContaining({ "x-request-id": "req-1" }) }),
-			expect.objectContaining({ status: 200, headers: expect.objectContaining({ "x-request-id": "req-2" }) }),
+			expect.objectContaining({ status: 429, headers: req1Headers }),
+			expect.objectContaining({ status: 200, headers: req2Headers }),
 		]);
 
 		const stopFetch = vi.fn<FetchFunction>(
@@ -684,11 +746,11 @@ describe("Google SDK streaming protocol", () => {
 			{ type: "text", text: "", textSignature: sig1 },
 		]);
 
-		let replay: GenerateContentParameters | undefined;
-		await streamGoogle(target, { messages: [...context.messages, result] } as typeof context, {
+		let replay: Record<string, unknown> | undefined;
+		await streamGoogle(target, normalizeContext({ messages: [...context.messages, result] }), {
 			apiKey: "test-key",
 			onPayload: (payload) => {
-				replay = payload as GenerateContentParameters;
+				replay = asRecord(payload, "replay payload");
 				throw new Error("captured replay");
 			},
 		}).result();
@@ -739,7 +801,7 @@ describe("Google SDK streaming protocol", () => {
 		});
 		const bodies: Array<Record<string, unknown>> = [];
 		const fetch = vi.fn<FetchFunction>(async (_input, init) => {
-			const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+			const body = parseJsonObject(init?.body);
 			bodies.push(body);
 			if (bodies.length === 1) {
 				return new Response(
@@ -834,7 +896,7 @@ describe("Google SDK streaming protocol", () => {
 		// Mixed prefer + require: relaxes prefer schema while keeping VALIDATED for require.
 		const mixedBodies: Array<Record<string, unknown>> = [];
 		const mixedFetch = vi.fn<FetchFunction>(async (_input, init) => {
-			mixedBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+			mixedBodies.push(parseJsonObject(init?.body));
 			if (mixedBodies.length === 1) {
 				return new Response(
 					JSON.stringify({
@@ -862,14 +924,17 @@ describe("Google SDK streaming protocol", () => {
 		).result();
 		expect(mixedResult.stopReason).toBe("stop");
 		expect(mixedBodies).toHaveLength(2);
-		expect(mixedBodies[1]).toMatchObject({ toolConfig: { functionCallingConfig: { mode: "VALIDATED" } } });
-		const secondDecls = (
-			mixedBodies[1].tools as Array<{
-				functionDeclarations: Array<{ parametersJsonSchema: { required?: string[] } }>;
-			}>
-		)[0].functionDeclarations;
-		expect(secondDecls[0].parametersJsonSchema.required).toEqual(["value"]);
-		expect(secondDecls[1].parametersJsonSchema.required).toEqual(["value"]);
+		expect(mixedBodies[1]).toMatchObject({
+			toolConfig: { functionCallingConfig: { mode: "VALIDATED" } },
+			tools: [
+				{
+					functionDeclarations: [
+						{ parametersJsonSchema: { required: ["value"] } },
+						{ parametersJsonSchema: { required: ["value"] } },
+					],
+				},
+			],
+		});
 
 		// Unrelated 400 (e.g. missing thought_signature): never downgrades.
 		const unrelatedFetch = vi.fn<FetchFunction>(
@@ -926,30 +991,11 @@ describe("Google SDK streaming protocol", () => {
 				{ role: "user", content: "step 2", timestamp: 4 },
 			],
 		});
-		const capturePayload = async (
-			targetModel: Model<"google-generative-ai">,
-			transcript: ReturnType<typeof normalizeContext>,
-		) => {
-			let captured: { contents?: unknown[]; config?: GenerateContentParameters["config"] } | undefined;
-			await streamGoogle(targetModel, transcript, {
-				apiKey: "test-key",
-				onPayload: (payload) => {
-					const params = payload as GenerateContentParameters;
-					captured = {
-						contents: Array.isArray(params.contents) ? params.contents : undefined,
-						config: params.config,
-					};
-					throw new Error("captured");
-				},
-			}).result();
-			return captured;
-		};
-
-		const payload1 = await capturePayload(neon, turn1);
-		const payload2 = await capturePayload(neon, turn2);
-		expect(payload1?.config?.systemInstruction).toBe("base prompt");
-		expect(payload2?.config?.systemInstruction).toBe("base prompt");
-		expect(payload2?.contents).toEqual([
+		const payload1 = await captureGooglePayload(neon, turn1);
+		const payload2 = await captureGooglePayload(neon, turn2);
+		expect(payload1.config?.systemInstruction).toBe("base prompt");
+		expect(payload2.config?.systemInstruction).toBe("base prompt");
+		expect(payload2.contents).toEqual([
 			{ role: "user", parts: [{ text: "step 1" }] },
 			{ role: "model", parts: [{ text: "done 1" }] },
 			{
@@ -982,10 +1028,10 @@ describe("Google SDK streaming protocol", () => {
 				{ role: "system", content: "", sections: { cwd: "/new/dir" }, timestamp: 4 },
 			],
 		});
-		const payloadAfterTool = await capturePayload(neon, afterTool);
-		expect(payloadAfterTool?.config?.systemInstruction).toBe("base prompt");
-		expect(payloadAfterTool?.contents).toHaveLength(3);
-		expect(payloadAfterTool?.contents?.[2]).toMatchObject({
+		const payloadAfterTool = await captureGooglePayload(neon, afterTool);
+		expect(payloadAfterTool.config?.systemInstruction).toBe("base prompt");
+		expect(payloadAfterTool.contents).toHaveLength(3);
+		expect(payloadAfterTool.contents?.[2]).toMatchObject({
 			role: "user",
 			parts: [
 				{ functionResponse: { id: "c1", name: "change_dir", response: { output: "ok" } } },
@@ -994,15 +1040,18 @@ describe("Google SDK streaming protocol", () => {
 		});
 
 		// compat.supportsMidConvoSystemMessages overrides model ID detection both ways.
-		const neonDisabled = await capturePayload({ ...neon, compat: { supportsMidConvoSystemMessages: false } }, turn2);
-		expect(neonDisabled?.config?.systemInstruction).toBe("base prompt\n\n/new/dir");
-		expect(neonDisabled?.contents).toEqual([
+		const neonDisabled = await captureGooglePayload(
+			{ ...neon, compat: { supportsMidConvoSystemMessages: false } },
+			turn2,
+		);
+		expect(neonDisabled.config?.systemInstruction).toBe("base prompt\n\n/new/dir");
+		expect(neonDisabled.contents).toEqual([
 			{ role: "user", parts: [{ text: "step 1" }] },
 			{ role: "model", parts: [{ text: "done 1" }] },
 			{ role: "user", parts: [{ text: "step 2" }] },
 		]);
 
-		const gemini3Enabled = await capturePayload(
+		const gemini3Enabled = await captureGooglePayload(
 			{
 				...model("google-generative-ai"),
 				id: "gemini-3-flash-preview",
@@ -1010,8 +1059,8 @@ describe("Google SDK streaming protocol", () => {
 			},
 			turn2,
 		);
-		expect(gemini3Enabled?.config?.systemInstruction).toBe("base prompt");
-		expect(gemini3Enabled?.contents?.[2]).toEqual(payload2?.contents?.[2]);
+		expect(gemini3Enabled.config?.systemInstruction).toBe("base prompt");
+		expect(gemini3Enabled.contents?.[2]).toEqual(payload2.contents?.[2]);
 	});
 
 	it.each([
@@ -1035,7 +1084,7 @@ describe("Google SDK streaming protocol", () => {
 			const result = await stream.result();
 			expect(result.stopReason, result.errorMessage).toBe("stop");
 			const [input, init] = fetch.mock.calls[0];
-			const body = (await new Request(input, init).json()) as { cacheControl?: unknown };
+			const body = asRecord(await new Request(input, init).json(), "request body");
 			expect(body.cacheControl).toEqual(expected);
 		},
 	);
@@ -1091,16 +1140,17 @@ describe("Google SDK streaming protocol", () => {
 			],
 		});
 
-		let capturedPayload: GenerateContentParameters | undefined;
+		let capturedPayload: Record<string, unknown> | undefined;
 		const stream = streamGoogleSimple(cfGoogleModel, unsignedHistory, {
 			reasoning: "medium",
 			cacheRetention: "none",
 			onPayload: (payload) => {
-				capturedPayload = payload as GenerateContentParameters;
+				const params = asRecord(payload, "payload");
+				capturedPayload = params;
 				return {
-					...(payload as Record<string, unknown>),
+					...params,
 					config: {
-						...((payload as { config?: Record<string, unknown> }).config ?? {}),
+						...getOptionalRecord(params, "config"),
 						serviceTier: "priority",
 					},
 				};
@@ -1110,13 +1160,13 @@ describe("Google SDK streaming protocol", () => {
 
 		expect(result.stopReason).toBe("stop");
 		expect(fetch).toHaveBeenCalledOnce();
-		const [reqInput, reqInit] = fetch.mock.calls[0]!;
+		const [reqInput, reqInit] = fetch.mock.calls[0];
 		expect(await new Request(reqInput, reqInit).json()).toMatchObject({ cacheControl: { mode: "OFF" } });
 		const sentHeaders = new Headers(reqInit?.headers ?? (reqInput instanceof Request ? reqInput.headers : undefined));
 		expect(sentHeaders.get("cf-aig-authorization")).toBe("Bearer cf-gateway-token");
 		expect(sentHeaders.get("x-goog-api-key")).toBe("cf-gateway-token");
 		// sendsToGeminiApi() enables store: false, skip_thought_signature_validator, and service-tier pricing.
-		expect((capturedPayload?.config as Record<string, unknown> | undefined)?.store).toBe(false);
+		expect(capturedPayload ? getOptionalRecord(capturedPayload, "config")?.store : undefined).toBe(false);
 		expect(capturedPayload?.contents).toMatchObject([
 			{ role: "user" },
 			{
@@ -1151,14 +1201,14 @@ describe("Google SDK streaming protocol", () => {
 			baseUrl: "https://workers-binding.ai/ai-gateway/gateways/workos/google-ai-studio/v1beta",
 		};
 
-		let capturedPayload: GenerateContentParameters | undefined;
+		let capturedPayload: Record<string, unknown> | undefined;
 		const stream = streamGoogleSimple(bindingModel, context, {
 			headers: {
 				"cf-aig-authorization": "Bearer cloudflare-gateway-binding",
 				"x-goog-api-key": null,
 			},
 			onPayload: (payload) => {
-				capturedPayload = payload as GenerateContentParameters;
+				capturedPayload = asRecord(payload, "payload");
 				return payload;
 			},
 		});
@@ -1166,11 +1216,11 @@ describe("Google SDK streaming protocol", () => {
 
 		expect(result.stopReason).toBe("stop");
 		expect(fetch).toHaveBeenCalledOnce();
-		const [reqInput, reqInit] = fetch.mock.calls[0]!;
+		const [reqInput, reqInit] = fetch.mock.calls[0];
 		const sentHeaders = new Headers(reqInit?.headers ?? (reqInput instanceof Request ? reqInput.headers : undefined));
 		expect(sentHeaders.get("cf-aig-authorization")).toBe("Bearer cloudflare-gateway-binding");
 		expect(sentHeaders.get("x-goog-api-key")).toBeNull();
-		expect((capturedPayload?.config as Record<string, unknown> | undefined)?.store).toBe(false);
+		expect(capturedPayload ? getOptionalRecord(capturedPayload, "config")?.store : undefined).toBe(false);
 		// Clamped to 0 when cachedContentTokenCount exceeds promptTokenCount.
 		expect(result.usage.input).toBe(0);
 		expect(result.usage.cost.input).toBe(0);

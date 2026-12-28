@@ -10,7 +10,7 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 
 // Nothing else loads the fixtures, so APIs that upstream syncs deleted or changed under them (the assistant frame
 // API, Chord v1, Storage.commit) left this command failing unnoticed.
-test("the smoke command in docs/performance.md runs every selected case", async (t) => {
+await test("the smoke command in docs/performance.md runs every selected case", async (t) => {
 	const temporary = await mkdtemp(join(tmpdir(), "pi-performance-smoke-"));
 	t.after(() => rm(temporary, { recursive: true, force: true }));
 	const groups = "tools,images,ai,tui,bridges,sessions,durable,env-client,evals,background";

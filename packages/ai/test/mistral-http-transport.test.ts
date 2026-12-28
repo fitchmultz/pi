@@ -1,6 +1,6 @@
 import { createServer, type RequestListener } from "node:http";
 import { Type } from "typebox";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { stream as streamMistral } from "../src/api/mistral-conversations.ts";
 import { getModel, normalizeContext } from "../src/compat.ts";
 import { fauxAssistantMessage, fauxToolCall } from "../src/providers/faux.ts";
@@ -796,5 +796,25 @@ describe("Mistral HTTP transport", () => {
 
 		expect(message.stopReason).toBe("error");
 		expect(message.errorMessage).toBe('Mistral API error (403): {"message":"blocked by gateway"}');
+	});
+
+	it("cancels the unread Mistral body when onResponse rejects", async () => {
+		const cancel = vi.fn();
+		const model = getModel("mistral", "mistral-large-latest");
+		const context = normalizeContext({
+			messages: [{ role: "user", content: "hello", timestamp: 1 }],
+		});
+
+		const message = await streamMistral(model, context, {
+			apiKey: "test",
+			fetch: async () => new Response(new ReadableStream({ cancel })),
+			onResponse: async () => {
+				throw new Error("hook rejected");
+			},
+		}).result();
+
+		expect(message.stopReason).toBe("error");
+		expect(message.errorMessage).toContain("hook rejected");
+		expect(cancel).toHaveBeenCalledOnce();
 	});
 });

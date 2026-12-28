@@ -1,4 +1,4 @@
-import type { AnyModel, OpenAICompletionsCompat, OpenAIResponsesCompat } from "../types.ts";
+import type { AnyModel, Api, Model, OpenAIResponsesCompat } from "../types.ts";
 import { isModelType } from "../utils/model-operations.ts";
 
 export const ZAI_CODING_COMPLETIONS_BASE_URL = "https://api.z.ai/api/coding/paas/v4";
@@ -23,10 +23,46 @@ export const ZAI_RESPONSES_COMPAT: OpenAIResponsesCompat = {
 
 export function isZaiMidConvoSystemModel(modelId: string): boolean {
 	const match = ZAI_GLM_VERSION_PATTERN.exec(modelId);
-	if (!match) return false;
+	if (!match) {
+		return false;
+	}
 	const major = Number(match[1]);
-	const minor = match[2] === undefined ? 0 : Number(match[2]);
+	const minor = Number(match.at(2) ?? 0);
 	return major > 5 || (major === 5 && minor >= 3);
+}
+
+function isCompletionsModel(model: Model<Api>): model is Model<"openai-completions"> {
+	return model.api === "openai-completions";
+}
+
+function normalizeZaiEndpoint(model: Model<Api>): AnyModel {
+	if (model.api === "openai-responses" && model.baseUrl === ZAI_RESPONSES_BASE_URL) {
+		return {
+			...model,
+			compat: {
+				...ZAI_RESPONSES_COMPAT,
+				...model.compat,
+			},
+		};
+	}
+	if (isCompletionsModel(model) && model.baseUrl === ZAI_CODING_COMPLETIONS_BASE_URL) {
+		const incomingCompat = model.compat;
+		return {
+			...model,
+			api: "openai-responses",
+			baseUrl: ZAI_RESPONSES_BASE_URL,
+			compat: {
+				...ZAI_RESPONSES_COMPAT,
+				...(incomingCompat?.supportsMidConvoSystemMessages !== undefined
+					? { supportsMidConvoSystemMessages: incomingCompat.supportsMidConvoSystemMessages }
+					: {}),
+				...(incomingCompat?.supportsStrictMode !== undefined
+					? { supportsStrictMode: incomingCompat.supportsStrictMode }
+					: {}),
+			},
+		};
+	}
+	return model;
 }
 
 /**
@@ -35,44 +71,21 @@ export function isZaiMidConvoSystemModel(modelId: string): boolean {
  * custom endpoints or explicit compat overrides.
  */
 export function normalizeZaiModel(model: AnyModel): AnyModel {
-	if (!isModelType(model, "chat")) return model;
+	if (!isModelType(model, "chat")) {
+		return model;
+	}
 
 	if (model.provider === "zai" && isZaiMidConvoSystemModel(model.id)) {
-		if (model.api === "openai-responses" && model.baseUrl === ZAI_RESPONSES_BASE_URL) {
-			return {
-				...model,
-				compat: {
-					...ZAI_RESPONSES_COMPAT,
-					...(model.compat as OpenAIResponsesCompat | undefined),
-				},
-			};
-		}
-		if (model.api === "openai-completions" && model.baseUrl === ZAI_CODING_COMPLETIONS_BASE_URL) {
-			const incomingCompat = model.compat as OpenAICompletionsCompat | undefined;
-			return {
-				...model,
-				api: "openai-responses",
-				baseUrl: ZAI_RESPONSES_BASE_URL,
-				compat: {
-					...ZAI_RESPONSES_COMPAT,
-					...(incomingCompat?.supportsMidConvoSystemMessages !== undefined
-						? { supportsMidConvoSystemMessages: incomingCompat.supportsMidConvoSystemMessages }
-						: {}),
-					...(incomingCompat?.supportsStrictMode !== undefined
-						? { supportsStrictMode: incomingCompat.supportsStrictMode }
-						: {}),
-				},
-			};
-		}
+		return normalizeZaiEndpoint(model);
 	}
 
 	if (
 		model.provider === "zai-coding-cn" &&
-		model.api === "openai-completions" &&
+		isCompletionsModel(model) &&
 		model.baseUrl === ZAI_CODING_CN_COMPLETIONS_BASE_URL &&
 		isZaiMidConvoSystemModel(model.id)
 	) {
-		const incomingCompat = model.compat as OpenAICompletionsCompat | undefined;
+		const incomingCompat = model.compat;
 		if (incomingCompat?.supportsMidConvoSystemMessages === undefined) {
 			return {
 				...model,

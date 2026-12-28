@@ -1,6 +1,7 @@
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import { type Component, setKeybindings, type TUI } from "@earendil-works/pi-tui";
+import { type Component, setKeybindings, TuiMainScreen } from "@earendil-works/pi-tui";
 import { beforeAll, describe, expect, onTestFinished, test } from "vitest";
+import { VirtualTerminal } from "../../../tui/test/virtual-terminal.ts";
 import { KeybindingsManager } from "../../src/core/keybindings.ts";
 import type { CustomMessage } from "../../src/core/messages.ts";
 import { initTheme } from "../../src/core/theme/theme.ts";
@@ -15,7 +16,7 @@ import { exportSessionToolCards } from "./ui-harness.ts";
 const WIDTH = 120;
 const id = "0a1b2c3d-1111-4222-8333-444455556666";
 const logFile = `/tmp/sessions/--tmp-project--/background-commands/9f8e7d6c-1111-4222-8333-444455556666/${id}/output.log`;
-const ui = { requestRender() {} } as TUI;
+const ui = new TuiMainScreen(new VirtualTerminal(WIDTH, 40));
 /** A command that is a script: 30 lines. */
 const script = ["set -euo pipefail", ...Array.from({ length: 28 }, (_, index) => `echo step ${index + 1}`), "npm test"];
 
@@ -105,7 +106,9 @@ describe("background-command-complete notice, compact view off", () => {
 		const expanded = rows(component);
 		expect(expanded[0]).toBe(`[${BACKGROUND_COMMAND_NOTICE}]`);
 		expect(expanded).toContain("Background commands finished:");
-		for (const line of output) expect(expanded).toContain(line);
+		for (const line of output) {
+			expect(expanded).toContain(line);
+		}
 		expect(expanded.join("\n")).not.toContain("to expand");
 
 		// Compact view keeps its one summary row.
@@ -238,7 +241,9 @@ describe("background_command in an HTML export", () => {
 			],
 		);
 		const call = cards["call-1"]?.call?.join("\n") ?? "";
-		for (const line of script) expect(call).toContain(line);
+		for (const line of script) {
+			expect(call).toContain(line);
+		}
 		expect(call).not.toContain("to expand");
 	});
 });
