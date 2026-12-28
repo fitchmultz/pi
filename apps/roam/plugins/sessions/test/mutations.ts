@@ -255,8 +255,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a chosen model is one the session's providers offer",
 		file: `${S}/agent-thing.ts`,
-		find: "await checkModel(runtime.value.host, session, args.model, ctx, args.conversation);",
-		replace: "void 0;",
+		find: "await checkModel(runtime.value.host, session, choice, ctx, args.conversation)",
+		replace: "undefined",
 		tests: THING,
 	},
 	{
@@ -999,8 +999,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a subagent's model reset copies main's",
 		file: `${S}/store.ts`,
-		find: "value: reset ? row.model : model",
-		replace: "value: model",
+		find: "const effective = reset ? row.model : model;",
+		replace: "const effective = model;",
 		tests: STORE,
 		fails: "main's model, copied at the reset",
 	},

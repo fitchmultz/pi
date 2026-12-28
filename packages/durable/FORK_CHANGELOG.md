@@ -11,7 +11,7 @@
 ### Added
 
 - Roam reads live defaults from `preferences.json` and `pi.json`’s `startApp`, while keeping personal and owner choices. The server machine uses its hostname unless `kinds["pi.environments.this-device"].value.name` sets a label.
-- Durable prompt sections receive the resolved model. Compaction supports automatic native summary selection and one reminder near rollover, after a completed turn.
+- Durable prompt sections receive the resolved model. Compaction supports automatic native summary selection and one reminder near rollover, between working turns.
 - Roam validates stream and retry settings and applies HTTP idle limits per session. Set `images.autoResize` to `false` to retain original image dimensions before provider limits are applied.
 - Added live steering, persistent reasoning clocks, and separate cache and connection identities. Compaction now supports native summaries, passive reminders, and pruning of search-loaded tools. Prompt sections and tools can inspect the run’s resolved policy.
 - `FileInfo.mode` reports Unix permission bits when available.

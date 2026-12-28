@@ -512,7 +512,23 @@ describe("native summaries and passive reminders", () => {
 		await chat.harness.close(context);
 	});
 
-	it.each(["prepare", "answer"])("keeps the answer when a passive reminder fails during %s", async (phase) => {
+	async function workingTurn(chat: Chat, tokens: number): Promise<void> {
+		addTool(
+			chat.setup.registry,
+			defineTool({
+				name: "read",
+				description: "read",
+				parameters: obj({}),
+				execute: async () => ({ output: [{ type: "text", text: "done" }] }),
+			}),
+		);
+		await chat.root.configure({ tools: toolsNamed(chat.setup, "read") }, context);
+		for (const id of ["first", "second"])
+			chat.faux.agent.push(fauxAssistantMessage([fauxToolCall("read", {}, { id })], { stopReason: "toolUse" }));
+		await turn(chat, text("input", tokens), "answer");
+	}
+
+	it("keeps the run going when a passive reminder fails", async () => {
 		const error = new Error("note unavailable");
 		let calls = 0;
 		const chat = await open({
@@ -529,14 +545,14 @@ describe("native summaries and passive reminders", () => {
 				},
 			},
 		});
-		await turn(chat, phase === "prepare" ? text("input", 200) : "tiny", text("answer", 200));
+		await workingTurn(chat, 200);
 		expect(calls).toBe(1);
-		expect(chat.faux.agentRequests).toHaveLength(1);
+		expect(chat.faux.agentRequests).toHaveLength(3);
 		expect((await kinds(chat.root)).at(-1)).toBe("pi.assistant");
 		await chat.harness.close(context);
 	});
 
-	it.each(["prepare", "answer"])("keeps the answer when storage refuses a reminder during %s", async (phase) => {
+	it("keeps the run going when storage refuses a reminder", async () => {
 		let refused = 0;
 		class LimitedStorage extends ControlledStorage {
 			async checkAdmission(writes: readonly StorageWrite[]): Promise<boolean> {
@@ -555,15 +571,46 @@ describe("native summaries and passive reminders", () => {
 				softReminder: { threshold: 0.15, hook: () => ({ key: "note", entry: { kind: "app.oversized" } }) },
 			},
 		});
-		await turn(chat, phase === "prepare" ? text("input", 200) : "tiny", text("answer", 200));
+		await workingTurn(chat, 200);
 		expect(refused).toBe(1);
-		expect(chat.faux.agentRequests).toHaveLength(1);
+		expect(chat.faux.agentRequests).toHaveLength(3);
 		expect((await kinds(chat.root)).at(-1)).toBe("pi.assistant");
 		expect(await kinds(chat.root)).not.toContain("app.oversized");
 		await chat.harness.close(context);
 	});
 
-	it.each([100, 350, 1050])("checks a capped reminder band only after answering a %i-token input", async (tokens) => {
+	it("places a capped reminder between working turns, never at the end of a run", async () => {
+		const thresholds: number[] = [];
+		const chat = await open({
+			contextWindow: 401000,
+			policy: {
+				...MANUAL,
+				enabled: true,
+				softReminder: {
+					threshold: 0.05,
+					band: { maxTokens: 32000, fraction: 0.7 },
+					hook: ({ threshold }) => {
+						thresholds.push(threshold);
+						return { key: "note", entry: { kind: "app.note" } };
+					},
+				},
+			},
+		});
+		await turn(chat, text("input", 370000), "answer");
+		expect(thresholds).toEqual([]);
+		await workingTurn(chat, 1);
+		expect(thresholds).toEqual([368001]);
+		expect((await kinds(chat.root)).slice(-5)).toEqual([
+			"pi.tool-result",
+			"app.note",
+			"pi.assistant",
+			"pi.tool-result",
+			"pi.assistant",
+		]);
+		await chat.harness.close(context);
+	});
+
+	it.each([100, 350])("checks the fractional cap after working on a %i-token input", async (tokens) => {
 		const thresholds: number[] = [];
 		const chat = await open({
 			contextWindow: 2000,
@@ -580,9 +627,9 @@ describe("native summaries and passive reminders", () => {
 				},
 			},
 		});
-		await turn(chat, text("input", tokens), "answer");
+		await workingTurn(chat, tokens);
 		expect(thresholds).toEqual(tokens === 350 ? [301] : []);
-		if (tokens === 350) expect((await kinds(chat.root)).slice(-2)).toEqual(["pi.assistant", "app.note"]);
+
 		await chat.harness.close(context);
 	});
 
@@ -603,14 +650,18 @@ describe("native summaries and passive reminders", () => {
 			},
 		});
 		await history(chat);
+		await workingTurn(chat, 10);
 		expect(calls).toBe(1);
 		expect((await kinds(chat.root)).filter((kind) => kind === "app.note")).toHaveLength(1);
-		expect(chat.faux.agentRequests).toHaveLength(3);
+		expect(chat.faux.agentRequests).toHaveLength(6);
 		chat.faux.summaries.push(summary("compact"));
 		await result(chat, await chat.root.compact(undefined, context));
+		chat.faux.agent.push(
+			fauxAssistantMessage([fauxToolCall("read", {}, { id: "again" })], { stopReason: "toolUse" }),
+		);
 		await turn(chat, text("next", 200), "ok");
 		expect(calls).toBe(2);
-		expect(chat.faux.agentRequests).toHaveLength(4);
+		expect(chat.faux.agentRequests).toHaveLength(8);
 		await chat.harness.close(context);
 	});
 });

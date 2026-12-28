@@ -36,7 +36,7 @@ import {
 	WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
 import type { MachineId } from "@earendil-works/pi-roam/v1/environments";
-import { ConversationKey, Location, ToolsAllowlist } from "@earendil-works/pi-roam/v1/harness";
+import { ConversationKey, Location, sameModelChoice, ToolsAllowlist } from "@earendil-works/pi-roam/v1/harness";
 import type { ProviderId } from "@earendil-works/pi-roam/v1/providers";
 import { ServerRuntime } from "@earendil-works/pi-roam/v1/server";
 import { checkHostedChoice } from "./choice-checks.ts";
@@ -204,6 +204,7 @@ export const AgentStore = sessionsPlugin.local("store", {
 				conversation: opt(ConversationKey),
 				model: ModelChoiceOrNull,
 				target: opt(HostedModel),
+				inherited: opt(ModelChoiceOrNull),
 			}),
 		),
 		/**
@@ -463,24 +464,30 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 					return null;
 				}, ctx);
 			},
-			setModel: ({ agentThing, conversation, model, target }, ctx) =>
+			setModel: ({ agentThing, conversation, model, target, inherited }, ctx) =>
 				onRow(
 					agentThing,
 					async (tx, row) => {
-						if (model?.persistence === "standard") {
+						const reset =
+							model === null &&
+							conversation !== undefined &&
+							(await tx.get(settings, { agentThing, conversation }))?.name;
+						if (reset && inherited !== undefined && !sameModelChoice(inherited, row.model))
+							throw invalid("args", "The session's default model changed. Try resetting the subagent again.");
+						const effective = reset ? row.model : model;
+						if (effective?.persistence === "standard") {
 							const observed = await tx.get(conversations, {
 								agentThing,
 								conversation: conversation ?? row.main,
 							});
-							checkHostedChoice(model, observed, target);
+							checkHostedChoice(effective, observed, target);
 						}
 						// The main conversation's model is the session's too (its default, which new ones start from), by the
 						// row's `main` in this transaction, as a move of it is.
 						if (conversation === undefined || conversation === row.main)
 							tx.update(agents, { agentThing }, { model, provider: providerOf(model) });
 						if (conversation === undefined) return;
-						const reset = model === null && (await tx.get(settings, { agentThing, conversation }))?.name;
-						await choose(tx, row, conversation, { model: { kind: "set", value: reset ? row.model : model } });
+						await choose(tx, row, conversation, { model: { kind: "set", value: effective } });
 					},
 					ctx,
 				),

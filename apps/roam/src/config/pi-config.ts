@@ -161,6 +161,7 @@ export const PLUGIN_POLICY_REPORTER = "pi.plugin-policy";
 export const ADMIN_HINTS: Readonly<Record<string, string>> = {
 	"/port": "the port is per Pi: set it in the Pi's pi.json",
 	"/host": "the listen address is per Pi: set it in the Pi's pi.json",
+	"/startApp": "the start app is per Pi: set it in the Pi's pi.json",
 	"/plugins/on": "use required (always loads); only the Pi's own pi.json has on and off",
 	"/plugins/off": "use deny (never loads); only the Pi's own pi.json has on and off",
 	"/plugins/updateChecks": "updateChecks is the Pi's own setting, in its pi.json",
@@ -349,6 +350,14 @@ export function piConfigReport(
 	if (value?.port !== undefined) entries.push(listenEntry("/port", "the port", value.port, running?.port, PORT));
 	if (value?.host !== undefined)
 		entries.push(listenEntry("/host", "the listen address", value.host, running?.host, HOST));
+	if (value?.startApp !== undefined)
+		entries.push({
+			at: "/startApp",
+			layer: "pi",
+			status: "applied",
+			effective: shownValue(value.startApp, ViewId)!,
+			text: "the start app unless an owner chose one",
+		});
 	return entries;
 }
 

@@ -80,11 +80,22 @@ export function serveAgentThing(host: FacetHost<PiRoamPrincipal>): void {
 				location: self.derive([row], ([{ rows }]) => rows[0]?.location ?? null),
 				main: self.derive([row], ([{ rows }]) => rows[0]?.main ?? null),
 				setModel: async (args, ctx) => {
+					// Resetting a named subagent copies the session default, including explicit standard mode.
+					const reset =
+						args.model === null &&
+						args.conversation !== undefined &&
+						(await store.settings.one.page({ agentThing, conversation: args.conversation }, 1, ctx)).items[0]
+							?.name;
+					const inherited = reset ? (row.value.rows[0]?.model ?? null) : undefined;
+					const choice = args.model ?? inherited;
 					const target =
-						args.model === null
-							? undefined
-							: await checkModel(runtime.value.host, session, args.model, ctx, args.conversation);
-					return store.setModel({ agentThing, ...args, ...(target ? { target } : {}) }, ctx);
+						choice && (!reset || choice.persistence === "standard")
+							? await checkModel(runtime.value.host, session, choice, ctx, args.conversation)
+							: undefined;
+					return store.setModel(
+						{ agentThing, ...args, ...(reset ? { inherited } : {}), ...(target ? { target } : {}) },
+						ctx,
+					);
 				},
 				// Placed once: every write of the move stores the same spelling.
 				moveLocation: async ({ location, ...at }, ctx) => {

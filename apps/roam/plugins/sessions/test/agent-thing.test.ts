@@ -491,6 +491,47 @@ describe("choosing", () => {
 		});
 	});
 
+	it("refuses a reset that would copy standard mode into a subagent's hosted window", async () => {
+		const ann = await s.n.person("Ann");
+		const provider = ids.thing(
+			await testModelProvider({ host: s.n.host }, { workspace: s.n.pi, by: ann }, context),
+			ModelProvider,
+		);
+		const session = await s.session("Robot");
+		const agentThing = await s.agentOf(session);
+		const sub = ids.conversation("7");
+		const main = { provider, model: ids.model("faux-thinking"), thinking: "low", persistence: "standard" } as const;
+		const own = { provider, model: ids.model("faux-1"), thinking: "off" } as const;
+		await s.store.setModel({ agentThing, model: main }, context);
+		await s.store.addAgent({ agentThing, agent: { conversation: sub, name: "reviewer", model: own } }, context);
+		s.current.set(session, "worker");
+		await s.store.report(
+			{
+				session,
+				incarnation: "worker",
+				report: wholeWith([
+					{ ...conversation(ROOT_CONVERSATION, 1), model: main },
+					{
+						...conversation(sub, 2),
+						model: own,
+						persistent: {
+							active: false,
+							hostedModels: [{ provider: "faux", api: "faux", model: "faux-thinking" }],
+						},
+					},
+				]),
+			},
+			context,
+		);
+		await s.n.holding({ kind: "worker", session }, session, agentThing, async (ref, ctx) => {
+			await assert.rejects(ref.setModel!({ conversation: sub, model: null }, ctx), /requires persistent mode/);
+			assert.deepEqual(
+				(await s.store.settings.one.page({ agentThing, conversation: sub }, 1, context)).items[0]?.model,
+				own,
+			);
+		});
+	});
+
 	it("takes a model the session's providers offer, refuses one they don't, and a cleared one always", async () => {
 		const ann = await s.n.person("Ann");
 		const provider = ids.thing(

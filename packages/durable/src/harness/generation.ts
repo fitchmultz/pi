@@ -209,7 +209,7 @@ export type GenerationCheckpoint =
 			phase: "yield";
 			answer: EntryId;
 			tasks: TaskId[];
-			/** Immediate hook decision retained while a passive reminder is written separately. */
+			/** Immediate hook decision from a checkpoint written before reminders moved to tool rounds. */
 			continuation?: UserInput;
 	  };
 
@@ -634,19 +634,6 @@ export const GenerationTask = defineTask<GenerationInput, GenerationCheckpoint, 
 			const outcomes = await runtime.outcomes(tasks, context);
 			const continuation =
 				task.state.checkpoint.continuation ?? outcomes.map(yieldContinuation).find((input) => input !== undefined);
-			const agent = await runtime.agent(context);
-			const model =
-				agent.policy.softReminder &&
-				agent.model &&
-				runtime.models.getModel(agent.model.provider, agent.model.modelId);
-			if (model)
-				await softReminder(
-					runtime,
-					await runtime.context(runtime.conversationId, context),
-					model,
-					agent.policy,
-					context,
-				);
 			const afterRun = await asksAfterRun(runtime, context);
 			await runtime.commit(async (tx): Promise<Next> => {
 				const boundary = await prepareBoundary(tx, runtime.conversationId, runtime.settings);
@@ -726,7 +713,6 @@ function createToolTask(
 /** A refused advisory entry must never undo an answer or prevent a request. */
 async function softReminder(
 	runtime: Runtime,
-	view: ContextView,
 	model: Model<Api>,
 	policy: CompactionPolicy,
 	context: Context,
@@ -739,14 +725,11 @@ async function softReminder(
 	const threshold = config.band
 		? rolloverAt - Math.min(config.band.maxTokens, Math.floor(usable * config.band.fraction))
 		: Math.floor(usable * config.threshold);
-	const tokens = estimateContext(view, [], model);
-	if (
-		threshold <= 0 ||
-		tokens < threshold ||
-		tokens >= rolloverAt ||
-		(await runtime.snapshot(AgentDoc, conversationId, context))?.softReminderKey !== undefined
-	)
-		return undefined;
+	if (threshold <= 0 || (await runtime.snapshot(AgentDoc, conversationId, context))?.softReminderKey !== undefined)
+		return;
+	if (hasQueuedReset((await runtime.snapshot(InboxDoc, conversationId, context))?.items ?? [])) return;
+	const tokens = estimateContext(await runtime.context(conversationId, context), [], model);
+	if (tokens < threshold || tokens >= rolloverAt) return;
 	let reminder: CompactionSoftReminder | undefined;
 	try {
 		reminder = await config.hook({ conversationId, taskId, tokens, threshold, contextWindow: model.contextWindow });
@@ -1583,13 +1566,7 @@ async function answer(runtime: Runtime, request: Request, message: AssistantMess
 		else continuation = decision.continue;
 	});
 	const conversationId = runtime.conversationId;
-	const agent = await runtime.agent(context);
-	const checkReminder =
-		agent.policy.enabled &&
-		agent.policy.softReminder !== undefined &&
-		(await runtime.snapshot(AgentDoc, conversationId, context))?.softReminderKey === undefined;
-	if (prepared.length > 0 || checkReminder) {
-		// Keep the answer durable before the optional write. A terminal task can no longer commit.
+	if (prepared.length > 0) {
 		await runtime.commit(async (tx): Promise<Next> => {
 			await request.googleFiles?.commit(tx);
 			const live = await tx.doc(LiveDoc, conversationId);
@@ -1598,11 +1575,6 @@ async function answer(runtime: Runtime, request: Request, message: AssistantMess
 			delete live.generation;
 			if (live.run?.taskId === runtime.taskId) live.run.yield = { answer: entry.id, tasks };
 			const checkpoint = { phase: "yield", answer: entry.id, tasks } as const;
-			if (tasks.length === 0)
-				return {
-					status: "running",
-					checkpoint: continuation === undefined ? checkpoint : { ...checkpoint, continuation },
-				};
 			return { status: "waiting", checkpoint, on: tasks, policy: "allSettled" };
 		}, context);
 		return;
@@ -1952,9 +1924,10 @@ async function finishToolRound(
 async function roundSlots(
 	runtime: Runtime,
 	context: Context,
-): Promise<{ readonly slots: readonly ToolSlot[]; readonly results: EntryId[] }> {
-	const slots = (await runtime.snapshot(LiveDoc, runtime.conversationId, context))?.tools ?? [];
-	return { slots, results: slots.flatMap((slot) => (slot.entry === undefined ? [] : [slot.entry])) };
+): Promise<{ readonly slots: readonly ToolSlot[]; readonly results: EntryId[]; readonly run: LiveState["run"] }> {
+	const live = await runtime.snapshot(LiveDoc, runtime.conversationId, context);
+	const slots = live?.tools ?? [];
+	return { slots, run: live?.run, results: slots.flatMap((slot) => (slot.entry === undefined ? [] : [slot.entry])) };
 }
 
 /**
@@ -1981,7 +1954,7 @@ async function endToolRound(
 			outcome.status === "completed" && outcome.result.kind !== "nested" ? outcome.result.control : undefined,
 		);
 	});
-	const { slots, results } = await roundSlots(runtime, context);
+	const { slots, results, run } = await roundSlots(runtime, context);
 	// In call order, the slots' order; a slot without a task (faulted or orphaned before it got one) has no control.
 	const ordered = slots.map((slot) => (slot.taskId === undefined ? undefined : controls.get(slot.taskId)));
 	// Every call of the round must ask to terminate, unless an `afterTools` task asked for it.
@@ -1992,6 +1965,14 @@ async function endToolRound(
 	// Read from the phase's agent, as every agent field; a `configure()` during the round applies at its end.
 	const agent = await runtime.agent(context);
 
+	// Only a continuing working turn can use the reminder. A final answer has already ended the work.
+	const maxTurns = run?.maxTurns ?? agent.maxTurns;
+	const turns = run?.taskId === runtime.taskId ? run.turns : 0;
+	const atLimit = maxTurns !== undefined && turns >= maxTurns;
+	if (!terminate && !atLimit && handoff === undefined && agent.policy.softReminder && agent.model) {
+		const model = runtime.models.getModel(agent.model.provider, agent.model.modelId);
+		if (model) await softReminder(runtime, model, agent.policy, context);
+	}
 	const afterRun = terminate && (await asksAfterRun(runtime, context));
 	await runtime.commit(async (tx): Promise<Next> => {
 		const boundary = await prepareBoundary(tx, conversationId, runtime.settings);
@@ -2035,8 +2016,6 @@ async function endToolRound(
 			boundary.head = entry.id;
 			last = entry.id;
 		}
-		const maxTurns = live.run?.maxTurns ?? agent.maxTurns;
-		const turns = live.run?.taskId === runtime.taskId ? live.run.turns : 0;
 		const held = afterRun ? holdRun(tx, live, runtime, { reason: "terminate", answer: assistant, last }) : undefined;
 		if (held !== undefined) return held;
 		if (terminate) {
@@ -2049,7 +2028,7 @@ async function endToolRound(
 			});
 			if (users.length > 0)
 				await startRun(tx, conversationId, live, { inputs: users, first, maxTurns: inputLimit, freshAt: now });
-		} else if (maxTurns !== undefined && turns >= maxTurns) {
+		} else if (atLimit) {
 			// The turn limit ends the run like a failure: `afterFailedRun` decides the queued items, and a continue resumes
 			// it on the round's results. The table was read for the boundary already, before any write.
 			const policy = runtime.settings.afterFailedRun;
