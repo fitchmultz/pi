@@ -2,7 +2,16 @@
 // it. A request resolves its key or lets pi-ai refresh it under the same lock as FileAuthStorageBackend.
 
 import { randomUUID } from "node:crypto";
-import { accessSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+	accessSync,
+	mkdirSync,
+	readFileSync,
+	realpathSync,
+	renameSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
@@ -232,6 +241,21 @@ function atHome(path: string, home: string): string {
 	return path.replace(/^~(?=$|[/\\])/, () => home);
 }
 
+/** A file path's state as a string for comparing snapshots (`missing` when absent). */
+export function sharedFileSignature(path: string): string {
+	try {
+		const stat = statSync(path);
+		return `${path}:${stat.ino}:${stat.size}:${stat.mtimeMs}`;
+	} catch {
+		return `${path}:missing`;
+	}
+}
+
+/** The combined snapshot of `files` (order kept). */
+export function sharedFilesSignature(files: readonly string[]): string {
+	return files.map(sharedFileSignature).join("|");
+}
+
 /**
  * Whether `credential` resolves in `home`'s coding-agent context without running a key command, and the files that
  * resolution inspected: env-only logins (Vertex ADC, Bedrock's credential chain) need this to report a real status
@@ -242,33 +266,40 @@ export async function sharedCheck(
 	pi: Provider,
 	credential: Credential,
 	signal: AbortSignal,
-): Promise<{ readonly usable: boolean; readonly files: readonly string[] }> {
+): Promise<{ readonly usable: boolean; readonly files: readonly string[]; readonly signature: string }> {
 	if (credential.type !== "api_key") {
-		return { usable: pi.auth.oauth !== undefined, files: [] };
+		return { usable: pi.auth.oauth !== undefined, files: [], signature: "" };
 	}
 	const apiKey = pi.auth.apiKey;
 	if (!apiKey) {
-		return { usable: false, files: [] };
+		return { usable: false, files: [], signature: "" };
 	}
 	if (credential.key !== undefined && credential.key !== "") {
-		return { usable: true, files: [] };
+		return { usable: true, files: [], signature: "" };
 	}
 	const base = sharedAuthContext(home);
 	const files = new Set<string>();
+	const signatures = new Map<string, string>();
 	const ctx = {
 		env: (name: string) => base.env(name),
 		fileExists: async (path: string) => {
-			files.add(atHome(path, home));
+			const resolved = atHome(path, home);
+			files.add(resolved);
+			signatures.set(resolved, sharedFileSignature(resolved));
 			return base.fileExists(path);
 		},
 	};
+	const inspected = () => ({
+		files: [...files],
+		signature: [...files].map((file) => signatures.get(file) ?? sharedFileSignature(file)).join("|"),
+	});
 	try {
 		const check = apiKey.check
 			? await apiKey.check({ ctx, credential, signal })
 			: await apiKey.resolve({ ctx, credential, signal });
-		return { usable: check !== undefined, files: [...files] };
+		return { usable: check !== undefined, ...inspected() };
 	} catch {
-		return { usable: false, files: [...files] };
+		return { usable: false, ...inspected() };
 	}
 }
 

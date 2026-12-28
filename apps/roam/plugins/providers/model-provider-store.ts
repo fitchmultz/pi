@@ -22,7 +22,7 @@
 // from nowhere (`none`). What went wrong resolving a request's key or header is kept in memory (`problems`), dropped by
 // any change of its key or configuration.
 
-import { statSync, unwatchFile, watchFile } from "node:fs";
+import { unwatchFile, watchFile } from "node:fs";
 import {
 	arr,
 	awaitWithContext,
@@ -130,6 +130,7 @@ import {
 	sharedDigest,
 	sharedDigests,
 	sharedEnvValue,
+	sharedFilesSignature,
 	signInShared,
 } from "./shared-credential.ts";
 import {
@@ -239,17 +240,12 @@ export function serveModelProviderStore(host: FacetHost<PiRoamPrincipal>): void 
 			const watchedFiles = new Map<string, () => void>();
 			/** Triggers the check routine when an external credential file (`watchFile` polls) changes. */
 			const recheck = self.writable(0);
-			const statSignature = (files: readonly string[]) =>
-				files
-					.map((path) => {
-						try {
-							const stat = statSync(path);
-							return `${path}:${stat.ino}:${stat.size}:${stat.mtimeMs}`;
-						} catch {
-							return `${path}:missing`;
-						}
-					})
-					.join("|");
+			const watchPath = (path: string) => {
+				if (watchedFiles.has(path)) return;
+				const changed = () => recheck.set(recheck.value + 1);
+				watchFile(path, { persistent: false, interval: 1000 }, changed);
+				watchedFiles.set(path, changed);
+			};
 			const keepWatched = () => {
 				const wanted = new Set<string>();
 				for (const entry of checkedShared.values()) for (const path of entry.files) wanted.add(path);
@@ -259,12 +255,7 @@ export function serveModelProviderStore(host: FacetHost<PiRoamPrincipal>): void 
 						watchedFiles.delete(path);
 					}
 				}
-				for (const path of wanted) {
-					if (watchedFiles.has(path)) continue;
-					const changed = () => recheck.set(recheck.value + 1);
-					watchFile(path, { persistent: false, interval: 1000 }, changed);
-					watchedFiles.set(path, changed);
-				}
+				for (const path of wanted) watchPath(path);
 			};
 			const markChecked = (type: string, digest: string, usable: boolean) => {
 				const entry = shared.value[type];
@@ -318,7 +309,7 @@ export function serveModelProviderStore(host: FacetHost<PiRoamPrincipal>): void 
 					if (
 						previous !== undefined &&
 						previous.digest === entry.digest &&
-						previous.signature === statSignature(previous.files)
+						previous.signature === sharedFilesSignature(previous.files)
 					) {
 						continue;
 					}
@@ -329,7 +320,7 @@ export function serveModelProviderStore(host: FacetHost<PiRoamPrincipal>): void 
 						changed = true;
 						continue;
 					}
-					let result = { usable: false, files: [] as readonly string[] };
+					let result = { usable: false, files: [] as readonly string[], signature: "" };
 					try {
 						const pi = await providerOf(type as ProviderTypeId);
 						result = await sharedCheck(runtime.value.home, pi, credential, ctx.abortSignal ?? never);
@@ -338,10 +329,15 @@ export function serveModelProviderStore(host: FacetHost<PiRoamPrincipal>): void 
 					}
 					if (ctx.abortSignal?.aborted) return;
 					if (shared.value[type]?.digest !== entry.digest) continue;
-					const signature = statSignature(result.files);
-					checkedShared.set(type, { digest: entry.digest, files: result.files, signature });
+					for (const file of result.files) watchPath(file);
+					const stable = result.signature === sharedFilesSignature(result.files);
+					checkedShared.set(type, { digest: entry.digest, files: result.files, signature: result.signature });
 					changed = true;
-					markChecked(type, entry.digest, result.usable);
+					if (stable) {
+						markChecked(type, entry.digest, result.usable);
+					} else {
+						recheck.set(recheck.value + 1);
+					}
 				}
 				if (changed) keepWatched();
 			});
