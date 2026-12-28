@@ -116,6 +116,7 @@ case "$suite" in
 	env)
 		(
 			cd packages/env/daemon
+			CARGO_BUILD_WARNINGS=deny cargo clippy --locked --all-targets --all-features -- -D warnings
 			CARGO_BUILD_WARNINGS=deny cargo test --locked
 			CARGO_BUILD_WARNINGS=deny CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test --release --locked
 		)
