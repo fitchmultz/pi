@@ -62,7 +62,7 @@ import type {
 } from "./types.ts";
 import { recordUsage } from "./usage.ts";
 
-export type CompactionInput = { reason: CompactionReason; instructions?: string };
+export type CompactionInput = { reason: CompactionReason; instructions?: string; allowNative?: boolean };
 
 /** The pinned summarization request. */
 export type SummaryRequest = {
@@ -155,7 +155,7 @@ export const CompactionTask = defineTask<CompactionInput, CompactionCheckpoint, 
 			const firstKept = view.entries[cut]!.id;
 			const { reason, instructions } = task.input;
 			const prefix = summarizedMessages(view, cut);
-			const mode = nativeScope(model, reason, view, cut, prefix);
+			const mode = nativeScope(model, reason, view, cut, prefix, task.input.allowNative === true);
 			const providerSummary: ProviderSummaryRequest | undefined =
 				mode && (policy.providerSummary === "auto" || mode === policy.providerSummary)
 					? { mode, provider: mode === "prefix" ? "anthropic" : "openai-responses" }
@@ -203,7 +203,8 @@ export const CompactionTask = defineTask<CompactionInput, CompactionCheckpoint, 
 			const prefix = summarizedMessages(view, cut);
 			const { deferred: _deferred, ...forwarded } = streamOptions;
 			const native =
-				request.providerSummary?.mode === nativeScope(model, task.input.reason, view, cut, prefix)
+				request.providerSummary?.mode ===
+				nativeScope(model, task.input.reason, view, cut, prefix, task.input.allowNative === true)
 					? request.providerSummary
 					: undefined;
 			// Keep account and prompt-cache affinity without joining the live conversation's socket or thread.
@@ -468,8 +469,9 @@ function nativeScope(
 	view: ContextView,
 	cut: number,
 	prefix: readonly PersistedMessage[],
+	allowNative: boolean,
 ) {
-	if (reason === "overflow") return undefined;
+	if (reason === "overflow" && !allowNative) return undefined;
 	const mode = getProviderSummaryScope(model);
 	const source = mode === "window" ? view.messages : prefix;
 	if (source[0]?.role !== "system" || source.every((message) => message.role === "system")) return undefined;

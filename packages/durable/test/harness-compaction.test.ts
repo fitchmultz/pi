@@ -625,6 +625,69 @@ describe("native summaries and passive reminders", () => {
 		await chat.harness.close(context);
 	});
 
+	it("keeps a window checkpoint on a recoverable length stop", async () => {
+		const setup = chatSetup({ api: "openai-responses" });
+		const model = setup.models.getModel("faux", "faux-1")!;
+		Object.assign(model, {
+			underlyingProvider: "wire",
+			compat: {
+				supportsMidConvoEffort: true,
+				supportsMidConvoSystemMessages: true,
+				supportsAdditionalTools: true,
+			},
+		});
+		const chat = await open(
+			{
+				policy: {
+					...MANUAL,
+					providerSummary: "auto",
+					enabled: true,
+					reserveTokens: -100_000,
+					keepRecentTokens: 250,
+				},
+			},
+			setup,
+		);
+		await history(chat);
+		const first: JsonObject = { type: "compaction", encrypted_content: "first" };
+		chat.faux.summaries.push({
+			...answer(""),
+			providerSummary: { provider: "wire", api: "openai-responses", model: model.id, block: first },
+		});
+		expect((await result(chat, await chat.root.compact(undefined, context))).status).toBe("completed");
+		expect(chat.faux.summaryRequests).toHaveLength(1);
+		await turn(chat, text("u4", 100), text("a4", 100));
+
+		const refreshed: JsonObject = { type: "compaction", encrypted_content: "refreshed" };
+		chat.faux.summaries.push({
+			...answer(""),
+			providerSummary: { provider: "wire", api: "openai-responses", model: model.id, block: refreshed },
+		});
+		chat.faux.agent.push(fauxAssistantMessage("partial", { stopReason: "length" }));
+		chat.faux.agent.push(answer("retried"));
+		const input = await chat.root.submit({ type: "input", content: "go" }, context);
+		expect((await input.wait(context)).status).toBe("done");
+
+		expect(chat.faux.summaryRequests).toHaveLength(2);
+		const request = chat.faux.summaryRequests[1]!;
+		expect(request.options?.providerSummary).toEqual({});
+		expect(request.options?.connectionKey).toMatch(/^compaction:/u);
+		expect(request.messages[0]).toMatchObject({ role: "system", providerSummary: { block: first } });
+		expect(
+			request.messages.some(
+				(message) => message.role === "user" && userText(message).includes("not available to this model"),
+			),
+		).toBe(false);
+		expect(chat.faux.agentRequests.at(-1)!.messages[0]).toMatchObject({
+			role: "system",
+			providerSummary: { block: refreshed },
+		});
+		expect((await chat.root.context(context)).messages[0]).toMatchObject({
+			providerSummary: { block: refreshed },
+		});
+		await chat.harness.close(context);
+	});
+
 	async function workingTurn(chat: Chat, tokens: number): Promise<void> {
 		addTool(
 			chat.setup.registry,

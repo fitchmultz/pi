@@ -1547,7 +1547,12 @@ async function classify(
 				// A truncated reply is not an answer: retain its usage but leave the input last on replay.
 				await appendAssistant(tx, conversationId, { ...message, stopReason: "error", errorMessage: text });
 				delete live.generation;
-				const child = await createCompaction(tx, conversationId, { reason: "overflow" }, runtime.taskId);
+				const child = await createCompaction(
+					tx,
+					conversationId,
+					{ reason: "overflow", ...(message.stopReason === "length" ? { allowNative: true } : {}) },
+					runtime.taskId,
+				);
 				const checkpoint = { phase: "prepare", attempt, compacted: child, overflow: text } as const;
 				return { status: "waiting", checkpoint, on: [child], policy: "allSettled" };
 			}, context);
