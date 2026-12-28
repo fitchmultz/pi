@@ -191,6 +191,31 @@ describe("the coding agent's login on a kept provider", () => {
 		}
 	});
 
+	it("resolves variables named only in auth.json from the login, process, then login shell", async () => {
+		const provider = thingIdFor(pi, Anthropic, "anthropic") as ProviderId;
+		await writeModels(JSON.stringify({ providers: { anthropic: { headers: { "x-test": "1" } } } }));
+		await setupOf(provider, (now) => now.kind === "file");
+		const store = await t.host.get(ModelProviderStore, {}, context);
+		const request = async () =>
+			(await store.catalogAuth({ provider }, within("shared variable", context))).auth.auth.apiKey;
+		const name = "PI_ROAM_TEST_AGENT_ONLY";
+		const previous = process.env[name];
+		try {
+			process.env[name] = "process";
+			await save({ anthropic: { type: "api_key", key: `$${name}`, env: { [name]: "scoped" } } });
+			assert.equal(await request(), "scoped");
+			await save({ anthropic: { type: "api_key", key: `$${name}` } });
+			assert.equal(await request(), "process");
+			delete process.env[name];
+			await save({ anthropic: { type: "api_key", key: "$PI_ROAM_TEST_UNSET_AGENT_ONLY" } });
+			await assert.rejects(request(), { code: "pi.providers.key-missing" });
+		} finally {
+			if (previous === undefined) delete process.env[name];
+			else process.env[name] = previous;
+			await rm(path(), { force: true });
+		}
+	});
+
 	it("rejects the old account when a shared command changes accounts or signs out during a request", async () => {
 		const provider = thingIdFor(pi, Anthropic, "anthropic") as ProviderId;
 		await writeModels(JSON.stringify({ providers: { anthropic: { headers: { "x-test": "1" } } } }));

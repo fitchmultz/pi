@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { type Credential, type CredentialStore, PluginError, type Provider } from "@earendil-works/pi-roam/v1";
 import { createModels, lockFile, ModelsError } from "@earendil-works/pi-roam/v1/server";
+import { parseConfigValue, variablesOf } from "./config-value.ts";
 import { COMPATIBLE_TYPE, type ProviderTypeId, type RequestAuth } from "./contract.ts";
 import { keyDigest } from "./key-source.ts";
 import type { EffectiveSetup } from "./own.server.ts";
@@ -98,14 +99,25 @@ export function sharedDigest(credential: Credential): string {
 	return keyDigest(JSON.stringify(credential));
 }
 
-/** A server-local change signal per provider. Never give the file's keys or commands to a Chord member. */
-export function sharedDigests(path: string): Record<string, string> {
+function scopedValue(env: Readonly<Record<string, string>> | undefined, name: string): string | undefined {
+	const value = env !== undefined && Object.hasOwn(env, name) ? env[name] : undefined;
+	return value === "" ? undefined : value;
+}
+
+/** A server-local change signal and the variable names to follow. No key, command or environment values. */
+export function sharedDigests(path: string): Record<string, { digest: string; variables: string[] }> {
 	try {
-		const digests: [string, string][] = [];
+		const digests: [string, { digest: string; variables: string[] }][] = [];
 		for (const [id, entry] of Object.entries(entries(path))) {
 			const credential = credentialOf(entry);
 			if (credential) {
-				digests.push([id, sharedDigest(credential)]);
+				const names =
+					credential.type === "api_key" && credential.key !== undefined
+						? variablesOf(parseConfigValue(credential.key)).filter(
+								(name) => scopedValue(credential.env, name) === undefined,
+							)
+						: [];
+				digests.push([id, { digest: sharedDigest(credential), variables: names }]);
 			}
 		}
 		return Object.fromEntries(digests);
@@ -214,7 +226,7 @@ export async function authorizeShared(
 	home: string,
 	pi: Provider,
 	signal: AbortSignal,
-	resolve: (key: string, env?: Readonly<Record<string, string>>) => Promise<ValueOutcome>,
+	resolve: (key: string, variable: (name: string) => string | undefined) => Promise<ValueOutcome>,
 ): Promise<{ kind: "auth"; auth: RequestAuth; digest: string } | Extract<ValueOutcome, { kind: "problem" }>> {
 	const path = authPath(home);
 	const credential = sharedCredential(path, pi.id);
@@ -224,7 +236,8 @@ export async function authorizeShared(
 	let selected = credential;
 	let resolved = credential;
 	if (credential.type === "api_key" && credential.key !== undefined) {
-		const result = await resolve(credential.key, credential.env);
+		// Match the coding agent's scoped and process environment before consulting Roam's login shell.
+		const result = await resolve(credential.key, (name) => scopedValue(credential.env, name) ?? process.env[name]);
 		if (result.kind === "problem") {
 			return result;
 		}

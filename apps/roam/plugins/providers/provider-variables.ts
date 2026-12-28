@@ -49,9 +49,12 @@ export function serveProviderVariables(host: FacetHost<PiRoamPrincipal>): void {
 				for (const wake of waiters) wake();
 			};
 			const names = self.derive(
-				[keyValues, withValues, keeper.declarations, file],
-				([keys, configs, declarations, state]) => {
+				[keyValues, withValues, keeper.declarations, file, store.sharedDigests],
+				([keys, configs, declarations, state, shared]) => {
 					const all = new Set<string>();
+					for (const { key } of declarations) {
+						for (const name of shared[key]?.variables ?? []) all.add(name);
+					}
 					for (const text of fileValues(declarations, state)) {
 						for (const name of variablesOf(parseConfigValue(text))) all.add(name);
 					}

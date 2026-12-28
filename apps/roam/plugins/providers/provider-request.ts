@@ -46,7 +46,7 @@ export async function resolveValue(
 	variables: Reference<typeof ProviderVariables>,
 	signal: AbortSignal,
 	context: Context,
-	scoped?: Readonly<Record<string, string>>,
+	override?: (name: string) => string | undefined,
 ): Promise<ValueOutcome> {
 	const ref = parseConfigValue(text);
 	if (ref.kind === "command") {
@@ -60,14 +60,14 @@ export async function resolveValue(
 				throw signal.reason;
 		}
 	}
-	const names = variablesOf(ref).filter((name) => !scoped?.[name]);
-	if (names.length === 0) return outcomeOf(resolveTemplate(ref.parts, (name) => scoped?.[name]));
+	const names = variablesOf(ref).filter((name) => !override?.(name));
+	if (names.length === 0) return outcomeOf(resolveTemplate(ref.parts, (name) => override?.(name)));
 	const read = await variables.read({ names }, context);
 	if (read.stopped.length > 0) return { kind: "problem", problem: { kind: "stopped", variables: read.stopped } };
 	return outcomeOf(
 		resolveTemplate(
 			ref.parts,
-			(name) => scoped?.[name] || (Object.hasOwn(read.values, name) ? read.values[name] : undefined),
+			(name) => override?.(name) || (Object.hasOwn(read.values, name) ? read.values[name] : undefined),
 		),
 	);
 }

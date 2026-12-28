@@ -228,15 +228,15 @@ export function serveModelProviderStore(host: FacetHost<PiRoamPrincipal>): void 
 				const { [provider]: _dropped, ...others } = problems.value;
 				problems.set(others);
 			};
-			const shared = self.writable<Record<string, { digest: string; failed: boolean }>>({});
+			const shared = self.writable<Record<string, { digest: string; failed: boolean; variables: string[] }>>({});
 			const publish = (path: string, attempt?: { type: ProviderTypeId; digest: string; failed: boolean }) => {
-				const next = Object.entries(sharedDigests(path)).map(([type, digest]) => {
+				const next = Object.entries(sharedDigests(path)).map(([type, { digest, variables }]) => {
 					const previous = shared.value[type];
 					const failed =
 						attempt?.type === type && attempt.digest === digest
 							? attempt.failed
 							: previous?.digest === digest && previous.failed;
-					return [type, { digest, failed }] as const;
+					return [type, { digest, failed, variables }] as const;
 				});
 				const current = Object.fromEntries(next);
 				for (const [provider, { linked }] of Object.entries(problems.value)) {

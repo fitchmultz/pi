@@ -260,7 +260,7 @@ export const ModelProviderStore = providersPlugin.local("model-providers", {
 		 */
 		problems: map(obj({ problem: KeyProblem, revision: ConfigRevision })),
 		/** A change of the server's auth.json. Never its contents. */
-		sharedDigests: map(obj({ digest: str(), failed: bool() })),
+		sharedDigests: map(obj({ digest: str(), failed: bool(), variables: arr(str()) })),
 		/**
 		 * Which secret model provider `provider`'s login selects (`one`; its Secrets token, opaque): for its account alone,
 		 * which shows its own catalog only while it was fetched with that secret.
