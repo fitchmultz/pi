@@ -14,11 +14,14 @@ import {
 } from "@earendil-works/pi-roam/v1/worker/mentions";
 import { SkillsKind } from "./contract.ts";
 import { heldSwitches } from "./held-switches.ts";
-import { offered } from "./offered.ts";
+import { offered, type Switches } from "./offered.ts";
 import { skillFile } from "./skill-file.ts";
 import { SkillMention, type SkillSubject } from "./skill-mention.ts";
 import type { SkillsHeld } from "./skills-held.ts";
-import type { Skill } from "./skills-list.ts";
+import type { OfferedSkill } from "./skills-list.ts";
+
+/** Filesystem switches off when no `SkillsKind` thing is held (plugin skills still expand). */
+const ALL_OFF: Switches = { user: false, project: false };
 
 const READABLE: Availability = { kind: "readable" };
 const UNAVAILABLE: Availability = { kind: "unavailable" };
@@ -54,7 +57,7 @@ export function skillMentionWorker(
 
 /** A mentioned skill where the conversation works, with its tools there; else why it is unavailable. */
 type Found =
-	| { readonly kind: "skill"; readonly skill: Skill; readonly tools: ToolsAt }
+	| { readonly kind: "skill"; readonly skill: OfferedSkill; readonly tools: ToolsAt }
 	| { readonly kind: "unavailable"; readonly reason: string };
 
 /** `subject`'s skill as offered where the conversation of `at` works (see the file's head and `Found`). */
@@ -67,17 +70,15 @@ async function skillAt(
 ): Promise<Found> {
 	const tools = await at.tools(context);
 	if (tools === undefined) return { kind: "unavailable", reason: NO_MACHINE };
-	const switches = heldSwitches(holding, SkillsKind);
-	const found = await held.at(tools.location, context);
+	const switches = heldSwitches(holding, SkillsKind) ?? ALL_OFF;
+	const found = await held.at(tools.location, context, tools.env);
 	const skill =
-		switches === undefined || found === undefined
-			? undefined
-			: offered(found, switches).offered.find(({ name }) => name === subject.name);
+		found === undefined ? undefined : offered(found, switches).offered.find(({ name }) => name === subject.name);
 	return skill === undefined ? { kind: "unavailable", reason: NOT_FOUND } : { kind: "skill", skill, tools };
 }
 
 /** `skill`'s block, its file read through `tools`' environment: pi's skill block. */
-async function expanded(skill: Skill, tools: ToolsAt, context: Context): Promise<Expanded> {
+async function expanded(skill: OfferedSkill, tools: ToolsAt, context: Context): Promise<Expanded> {
 	const text = await tools.env.readTextFile(skill.path, context);
 	const folder = await tools.env.joinPath([skill.path, ".."], context);
 	if (!text.ok || !folder.ok) return { kind: "failed", reason: UNREADABLE };

@@ -239,6 +239,15 @@ export const SessionSettings = harnessPlugin.registry<SessionSettings | undefine
 /** The earliest sleep's deadline (`undefined`: no sleep armed), published anew at each change of `wakeAt`. */
 export type Deadline = { readonly wakeAt: EpochMs | undefined };
 
+/**
+ * Where to move a conversation (`OpenHarness.moveLocation`): `conversation` omitted moves the session's default;
+ * `location: null` drops its own move so it follows its owner again.
+ */
+export type MoveLocationOptions = {
+	readonly conversation?: ConversationKey;
+	readonly location: LocationInput | null;
+};
+
 /** The session's open harness, for the transcript and the reporter. */
 export type OpenHarness = {
 	/** Durable's harness, for following conversations and the task graph. */
@@ -274,6 +283,12 @@ export type OpenHarness = {
 	readonly locations: Watchable<Readonly<Record<ConversationKey, Location>>>;
 	/** The execution environment at `location`, as the agents' tools get it there (`undefined`: none there). */
 	env(location: LocationInput, context: Context): Promise<ExecutionEnv | undefined>;
+	/**
+	 * Moves `conversation` (omitted: the session's default/main conversation) to `location` (`null`: follows its
+	 * owner) through the session agent thing's authorized `moveLocation`. Uses the live Configure tick at the write;
+	 * refuses when work ended or the tick is gone. Returns the placed location, or null.
+	 */
+	moveLocation(options: MoveLocationOptions, context: Context): Promise<Location | null>;
 	/**
 	 * Waits until what the agent holds is applied, its parts are ready and their effects ran, and the settings are
 	 * applied: at most the harness's ready bound (past it, or on a failure, it goes on, reported), at once once the

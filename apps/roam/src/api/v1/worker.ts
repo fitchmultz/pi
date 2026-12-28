@@ -109,6 +109,7 @@ export { ThingRequest } from "../../things/request-thing-input.ts";
 export { loadProvider } from "./shared/providers.ts";
 export { admitBySessionAccess } from "./worker/admit-by-session-access.ts";
 export { chord, hold, withChordHost } from "./worker/chord-scope.ts";
+export { type PluginSkill, PluginSkills } from "./worker/plugin-skills.ts";
 export {
 	RequestSettled,
 	type RequestSettledValue,

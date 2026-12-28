@@ -594,6 +594,7 @@ describe("the entry points", () => {
 			"NodeExecutionEnv",
 			"PI_ROAM_CODE",
 			"PipeTransport",
+			"PluginSkills",
 			"RemoteExecutionEnv",
 			"RequestSettled",
 			"STATELESS_PROTOCOL_VERSION",
