@@ -56,7 +56,10 @@ export function ListedSkills(props: ListedProps<SourceItem<SkillSubject>>) {
 	const switches = useSwitchesInEffect(scope.workspace, SkillsKind);
 	const filesystem = useListed(hold, looked, switches, offeredOf, t("skillsFailed"));
 	const listed = useMemo((): Listed<SkillSuggestion> => {
-		if (bundledLoading && (filesystem.kind === "ready" || filesystem.kind === "nothing")) {
+		if (bundledLoading) {
+			if (filesystem.kind === "failed") {
+				return { kind: "partial", entries: [], error: filesystem.error };
+			}
 			return { kind: "partial", entries: filesystem.kind === "ready" ? filesystem.entries : [] };
 		}
 		if (hints === undefined || hints.length === 0) {

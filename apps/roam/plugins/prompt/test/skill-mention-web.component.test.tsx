@@ -70,11 +70,20 @@ describe("a skill mention", () => {
 		assert.equal(found.at(-1)?.done, true);
 	});
 
-	it("reports a filesystem failure alongside available plugin skills", async () => {
+	it("keeps a filesystem failure visible while plugin skills load and after they arrive", async () => {
 		const { page, found, render } = await reports();
 		page.calls.refuseHolds(SkillsList, "machine offline");
-		render("session");
+		page.frames.gate(BundledSkills.name);
+		try {
+			render("session");
+			await waitFor(() => assert.ok(found.at(-1)?.error));
+			assert.equal(found.at(-1)?.done, false);
+			assert.deepEqual(found.at(-1)?.items, []);
+		} finally {
+			page.frames.release();
+		}
 		await waitFor(() => assert.ok(found.at(-1)?.items.some(({ label }) => label === "lyrics")));
+		assert.equal(found.at(-1)?.done, true);
 		assert.ok(found.at(-1)?.error);
 	});
 
