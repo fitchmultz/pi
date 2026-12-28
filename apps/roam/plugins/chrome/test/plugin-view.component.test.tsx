@@ -96,11 +96,11 @@ describe("the owner's Plugins page", () => {
 			const note = await present("[data-chrome-plugin-settings-loading]");
 			await waitFor(() => assert.ok(page.frames.held().length > 0));
 			assert.equal(note.textContent, "Loading Global settings…");
-			assert.equal(document.querySelector("[data-chrome-plugin-settings]"), null, "no settings link yet");
+			assert.ok(document.querySelector("[data-chrome-plugin-settings]") === null, "no settings link yet");
 			page.frames.release();
 			const link = await present("[data-chrome-plugin-settings]");
 			assert.match(link.textContent ?? "", /Global settings/);
-			assert.equal(document.querySelector("[data-chrome-plugin-settings-loading]"), null);
+			assert.ok(document.querySelector("[data-chrome-plugin-settings-loading]") === null);
 			await page.loaded();
 		});
 
