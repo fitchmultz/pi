@@ -495,7 +495,8 @@ impl Holder {
             .changed
             .wait_timeout_while(state, Duration::from_secs(5), |s| s.sending != 0)
             .unwrap();
-        if self.owns_claim() {
+        // A cleaner can remove the claim after exit; reacquire it when unowned, never another holder's record.
+        if self.ensure_claim() {
             place::remove(&self.folder, &self.file);
         }
     }
@@ -819,6 +820,77 @@ mod tests {
         assert_eq!(remaining(7, day + 6), Duration::from_millis(1));
         assert_eq!(remaining(7, day + 7), Duration::ZERO);
         assert_eq!(remaining(7, day + 8), Duration::ZERO);
+    }
+
+    #[cfg(unix)]
+    fn finished_holder(scope: &str, id: &str) -> (Arc<Holder>, PathBuf, String, Listener) {
+        let folder = place::scope_folder(scope, true).unwrap().unwrap();
+        let file = place::job_file_id(scope, id);
+        let claim = jobs::claim(&folder, &file).unwrap().unwrap();
+        let listener = Listener::bind(&folder, &file, scope).unwrap();
+        fs::write(
+            place::metadata(&folder, &file),
+            json!({"id": id, "scope": scope, "fileId": file, "holder": std::process::id(), "state": "exited"})
+                .to_string(),
+        )
+        .unwrap();
+        let (events, _messages) = mpsc::channel();
+        let holder = Arc::new(Holder {
+            folder: folder.clone(),
+            file: file.clone(),
+            scope: scope.to_string(),
+            claim: Mutex::new(claim),
+            log_path: folder.join("job.log").to_string_lossy().into_owned(),
+            log: None,
+            state: Mutex::new(State {
+                job: json!({"id": id, "state": "exited", "endedAt": now(), "end": 0, "exitCode": 0, "error": null}),
+                sending: 0,
+                closing: false,
+            }),
+            changed: Condvar::new(),
+            events,
+        });
+        (holder, folder, file, listener)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn removal_reclaims_a_missing_claim_after_exit() {
+        let scope = place::new_id();
+        let (holder, folder, file, _listener) = finished_holder(&scope, "finished");
+        let claim = place::claim(&folder, &file);
+        let metadata = place::metadata(&folder, &file);
+        fs::remove_file(&claim).unwrap();
+        holder.remove(holder.state.lock().unwrap());
+        assert!(!folder.exists());
+        assert!(!claim.exists());
+        assert!(!metadata.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn removal_leaves_a_replacement_holders_record() {
+        let scope = place::new_id();
+        let (holder, folder, file, _listener) = finished_holder(&scope, "replaced");
+        let claim_path = place::claim(&folder, &file);
+        let metadata_path = place::metadata(&folder, &file);
+        fs::remove_file(&claim_path).unwrap();
+        let replacement = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&claim_path)
+            .unwrap();
+        replacement.try_lock().unwrap();
+        let record = json!({"id": "replaced", "scope": scope, "fileId": file, "holder": 987654, "state": "running"})
+            .to_string();
+        fs::write(&metadata_path, &record).unwrap();
+        holder.remove(holder.state.lock().unwrap());
+        assert!(folder.exists());
+        assert!(claim_path.exists());
+        assert_eq!(fs::read_to_string(&metadata_path).unwrap(), record);
+        drop(replacement);
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[cfg(unix)]
