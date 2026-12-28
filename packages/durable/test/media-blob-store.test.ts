@@ -30,6 +30,27 @@ endobj
 		expect(parts).toMatchObject([{ type: "document", pageCount: 2 }]);
 	});
 
+	it("leaves indirect PDF Count references unknown instead of treating the object number as pages", async () => {
+		const { media } = new MemoryStorage();
+		const data = btoa(`%PDF-1.7
+2 0 obj
+<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 123 0 R >>
+endobj
+123 0 obj
+2
+endobj
+%%EOF`);
+		const parts = await externalizeContent(
+			[{ type: "document", mimeType: "application/pdf", filename: "indirect.pdf", data }],
+			media,
+		);
+		const [part] = parts;
+		if (part.type !== "document") {
+			throw new Error("Expected document part");
+		}
+		expect(part.pageCount).toBeUndefined();
+	});
+
 	it("preserves recording filenames on stored parts, descriptors, and small inline audio", async () => {
 		const { media } = new MemoryStorage();
 		const wav = Buffer.alloc(40_000);

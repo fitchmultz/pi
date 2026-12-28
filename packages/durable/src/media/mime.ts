@@ -123,7 +123,7 @@ function rootPageCount(text: string): number | undefined {
 	let count: number | undefined;
 	let result: number | undefined;
 	// Only keys in the outer dictionary belong to the node, not those in e.g. its inline Resources.
-	const tokens = /\bobj\s*<<|<<|>>|\/Type\s*\/Pages\b|\/Parent\b|\/Count\s+(\d+)\b/g;
+	const tokens = /\bobj\s*<<|<<|>>|\/Type\s*\/Pages\b|\/Parent\b|\/Count\s+(\d+)\b(?!\s+\d+\s+R\b)/g;
 	for (const [token, value] of text.matchAll(tokens)) {
 		if (token.startsWith("obj")) {
 			depth = 1;
