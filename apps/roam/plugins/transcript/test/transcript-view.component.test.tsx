@@ -30,10 +30,10 @@ import { SessionComposer } from "@earendil-works/pi-roam/v1/web/transcript";
 import { waitFor } from "@testing-library/dom";
 import { at, codingPage, written } from "../../../test/coding-page.tsx";
 import { asAgent, modelProvider } from "../../../test/component-world.node.ts";
+import { fileBackedProvider } from "../../../test/file-model-provider.node.ts";
 import { heldProbe } from "../../../test/held-probe.ts";
 import answerFootReplaced from "../../../test/plugins/transcript-answer-foot-replaced/web.tsx";
 import { gone, present } from "../../../test/world-page.tsx";
-import { modelsJson } from "../../providers/test/provider-case.node.ts";
 import { parseSignInError } from "../rows/live-rows.tsx";
 import { transcriptPage } from "./transcript-page.tsx";
 
@@ -194,7 +194,7 @@ describe("the transcript", () => {
 				"the refusal is shown in the row",
 			);
 		});
-		assert.equal(document.querySelector("[data-composer]"), null, "no composer");
+		assert.ok(document.querySelector("[data-composer]") === null, "no composer");
 	});
 
 	it("a host can withdraw Retry outright", async () => {
@@ -578,7 +578,7 @@ describe("the transcript", () => {
 
 	it("offers Retry instead of an empty action bar when the provider cannot offer sign-in", async () => {
 		const w = await transcriptPage({ name: "Deploy fix", builtIns: ["providers"] }, async () => ({
-			provider: await modelsJson({ anthropic: { apiKey: "sk-file" } }, "anthropic"),
+			provider: await fileBackedProvider("anthropic"),
 		}));
 		history.replaceState(history.state, "", `/probe?session=${w.session}&composer=0`);
 		w.page.calls.refuseHolds({ name: "pi.providers.anthropic" }, "The provider is unavailable.");
@@ -611,7 +611,7 @@ describe("the transcript", () => {
 
 	it("does not ask for sign-in once a file-backed provider is already signed in", async () => {
 		const w = await transcriptPage({ name: "Deploy fix", builtIns: ["providers"] }, async () => ({
-			provider: await modelsJson({ anthropic: { apiKey: "sk-file" } }, "anthropic"),
+			provider: await fileBackedProvider("anthropic"),
 		}));
 		history.replaceState(history.state, "", `/probe?session=${w.session}&composer=0`);
 		w.show();
