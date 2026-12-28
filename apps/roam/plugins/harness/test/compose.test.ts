@@ -158,6 +158,19 @@ describe("HarnessSettings", () => {
 			},
 		]);
 	});
+	it("ignores unset optional stream and retry settings without reporting conflicts", () => {
+		const { reports, context } = reporting();
+		const value = runSettings(
+			[
+				entry<RunSettings>("unset", { stream: undefined, retry: undefined }),
+				entry<RunSettings>("good", { stream: { serviceTier: "priority" }, retry: { maxRetries: 2 } }),
+			],
+			context,
+		);
+		assert.deepEqual(value.stream, { serviceTier: "priority" });
+		assert.deepEqual(value.retry, { maxRetries: 2 });
+		assert.deepEqual(reports, []);
+	});
 });
 
 describe("a session input", () => {

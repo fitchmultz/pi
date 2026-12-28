@@ -73,6 +73,7 @@ export function runSettings(table: RegistryTable<RunSettings>, { report }: Compo
 			}
 		}
 		for (const [field, setting] of Object.entries(rest)) {
+			if (setting === undefined) continue;
 			const validated = validateField(field, setting, plugin, report);
 			if (validated !== undefined && claim(field, plugin)) settings[field] = validated;
 		}
