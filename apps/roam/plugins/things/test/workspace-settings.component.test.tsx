@@ -15,10 +15,10 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { type ManagedRow, Workspace, type WorkspaceId } from "@earendil-works/pi-roam/v1";
+import { defineFacet, type ManagedRow, PluginInfo, Workspace, type WorkspaceId } from "@earendil-works/pi-roam/v1";
 import { DocumentKind } from "@earendil-works/pi-roam/v1/markdown-documents";
 import type { ComponentPage } from "@earendil-works/pi-roam/v1/testing/component";
-import { HereRows, RowList, Settings, useManagedThings } from "@earendil-works/pi-roam/v1/web";
+import { HereRows, PluginTexts, RowList, Settings, useManagedThings } from "@earendil-works/pi-roam/v1/web";
 import { waitFor } from "@testing-library/dom";
 import { heldProbe } from "../../../test/held-probe.ts";
 import { TagKind } from "../../../test/plugins/chrome-kinds/contract.ts";
@@ -221,7 +221,65 @@ async function pressAgain(page: ComponentPage, selector: string): Promise<void> 
 	await page.user.mouse.up();
 }
 
+const DELAYED_TITLE = defineFacet((_host, self) =>
+	self.contribute(PluginTexts, [{ locale: "en", plugins: { "pi.model-tools": { title: "Sternenwerkstatt" } } }]),
+);
+
 describe("Settings' things", () => {
+	it("finds a Global setting by its plugin title once delayed plugin metadata arrives, without saying nothing matches", async () => {
+		const { page } = await worldPage(
+			{
+				as: "owner",
+				builtIns: ["things", "preferences", "transcript", "model-tools", "translations"],
+				facets: [{ name: "delayed-plugin-title", facet: DELAYED_TITLE }],
+			},
+			async () => ({}),
+		);
+		page.frames.gate(PluginInfo.name);
+		page.render(<Settings target={{ kind: "workspace", workspace: page.pi }} />);
+		const search = await present("[data-things-list] input[type=search]");
+		await waitFor(() => assert.ok(page.frames.held().length > 0));
+		search.focus();
+		await page.user.keyboard("Sternenwerkstatt");
+		await waitFor(() => assert.equal(document.querySelectorAll("[data-things-row]").length, 0));
+		assert.equal((await present("[data-things-settings-loading]")).textContent, "Loading tools and plugin settings…");
+		assert.equal(document.body.textContent?.includes("No matching tools or plugin settings."), false);
+		page.frames.release();
+		await gone("[data-things-settings-loading]");
+		await page.loaded();
+		const row = await present("[data-things-row]");
+		assert.match(row.textContent ?? "", /Sternenwerkstatt/);
+		assert.equal(document.querySelectorAll("[data-things-row]").length, 1);
+	});
+
+	it("finds a translated Global setting before its plugin metadata arrives and keeps it after", async () => {
+		const { page } = await worldPage(
+			{ as: "owner", builtIns: ["things", "preferences", "transcript", "model-tools", "translations"] },
+			async () => ({}),
+		);
+		page.setLanguage("de");
+		page.frames.gate(PluginInfo.name);
+		page.render(<Settings target={{ kind: "workspace", workspace: page.pi }} />);
+		const search = await present("[data-things-list] input[type=search]");
+		await waitFor(() => assert.ok(page.frames.held().length > 0));
+		search.focus();
+		await page.user.keyboard("Modellwerkzeuge");
+		const match = await present("[data-things-row]");
+		// The seed keeps its stored name. Its kind is already localized without the plugin's title.
+		assert.match(match.textContent ?? "", /Model tools.*Bilder erzeugen/);
+		assert.equal(document.querySelectorAll("[data-things-row]").length, 1);
+		page.frames.release();
+		await page.loaded();
+		assert.ok(match.isConnected);
+		assert.match(match.textContent ?? "", /Modellwerkzeuge/);
+		page.setLanguage("zh-Hans");
+		for (const term of ["图像", "分类"]) {
+			await page.user.clear(search);
+			await page.user.keyboard(term);
+			assert.match((await present("[data-things-row]")).textContent ?? "", /生成图像，对文本或图像进行分类/);
+		}
+	});
+
 	it("a thing's row sheet goes with its row", async () => {
 		const { page, plan, beside } = await worldPage({ builtIns: ["things"] }, async ({ thing, place }) => ({
 			plan: await thing(DocumentKind, "Plan"),
