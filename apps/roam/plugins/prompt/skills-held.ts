@@ -46,6 +46,19 @@ type PluginSkillsSource = NativeWatchable<PluginSkillsMap>;
 /** Where the target machine's uploads folder is read from (`MachineUploads`). */
 type MachineUploadsSource = NativeWatchable<MachineUploader>;
 
+/** In-memory source of a materialized plugin skill on a machine (`SkillsHeld.bundledSource`). */
+type BundledSkillSource = {
+	readonly text: string;
+	readonly dir: string;
+};
+
+/** Cached materialization state for one materialized `SKILL.md` path on a machine (`env.id`). */
+type MaterializedEntry = BundledSkillSource & {
+	readonly byteLength: number;
+	readonly mtimeMs: number;
+	readonly skill: OfferedSkill;
+};
+
 /** Allowed slug for a plugin skill's path component (`contract.worker.ts`). */
 const SKILL_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
@@ -116,6 +129,8 @@ export class SkillsHeld {
 	readonly #onPluginSkills = new Set<() => void>();
 	#holder: Holder | undefined;
 	readonly #held = new Map<string, Held>();
+	/** Materialized plugin skills tracked per machine (`env.id`) by content-addressed `SKILL.md` path. */
+	readonly #materialized = new Map<string, Map<string, MaterializedEntry>>();
 	/** Settle once the harness registry was handed over and once a holder was given, for good. */
 	readonly #attached = Promise.withResolvers<void>();
 	readonly #holding = Promise.withResolvers<void>();
@@ -130,6 +145,7 @@ export class SkillsHeld {
 	attachPlugins(pluginSkills: PluginSkillsSource, uploads?: MachineUploadsSource): void {
 		this.#pluginSkills = pluginSkills;
 		this.#uploads = uploads;
+		this.#materialized.clear();
 	}
 
 	/** Subscribes `changed` to reloads of `PluginSkills`; returns the unsubscribe callback. */
@@ -140,6 +156,7 @@ export class SkillsHeld {
 
 	/** Notifies listeners that `PluginSkills` contributions changed. */
 	notifyPluginSkills(): void {
+		this.#materialized.clear();
 		for (const changed of [...this.#onPluginSkills]) changed();
 	}
 
@@ -149,6 +166,7 @@ export class SkillsHeld {
 		this.#pluginSkills = undefined;
 		this.#uploads = undefined;
 		this.#onPluginSkills.clear();
+		this.#materialized.clear();
 	}
 
 	/**
@@ -208,13 +226,16 @@ export class SkillsHeld {
 	/**
 	 * Materializes current `PluginSkills` contributions onto the machine of `env` under
 	 * `<uploads>/.plugin-skills/<plugin>/<hash12>/<skill.id>/SKILL.md` (creating parent directories and writing only
-	 * when text differs) and returns the parsed skills with `source: "plugin"`, skipping any without a description.
+	 * when missing or changed, without re-reading unchanged cached files) and returns the skills with `source: "plugin"`,
+	 * skipping any without a description.
 	 * Hashing the content into the directory path lets two workers holding different versions of a skill during reload
 	 * coexist without overwriting each other, while identical versions share one path.
 	 */
 	async bundled(env: ExecutionEnv, context: Context): Promise<readonly OfferedSkill[]> {
 		const contributions = this.#pluginSkills?.value;
 		if (contributions === undefined || contributions.size === 0) return [];
+		const cache = this.#materialized.get(env.id) ?? new Map<string, MaterializedEntry>();
+		this.#materialized.set(env.id, cache);
 		const uploadsDir = await this.#uploadsFolder(env, context);
 		if (uploadsDir === undefined) return [];
 		const entries: { readonly plugin: string; readonly skill: PluginSkill }[] = [];
@@ -222,9 +243,14 @@ export class SkillsHeld {
 			for (const skill of value) entries.push({ plugin, skill });
 		}
 		const materialized = await Promise.all(
-			entries.map(({ plugin, skill }) => materializeSkill(env, uploadsDir, plugin, skill, context)),
+			entries.map(({ plugin, skill }) => materializeSkill(env, uploadsDir, plugin, skill, cache, context)),
 		);
 		return materialized.filter((skill): skill is OfferedSkill => skill !== undefined);
+	}
+
+	/** The in-memory text and folder of a materialized plugin skill at `path` on `env`'s machine, if cached. */
+	bundledSource(env: ExecutionEnv, path: string): BundledSkillSource | undefined {
+		return this.#materialized.get(env.id)?.get(path);
 	}
 
 	/**
@@ -304,15 +330,16 @@ function safePluginSegment(plugin: string): string {
 
 /**
  * Materializes `skill` of `plugin` at `<uploadsDir>/.plugin-skills/<plugin>/<hash12>/<skill.id>/SKILL.md` through
- * `env`, creating parent directories and atomically publishing via a sibling temp file + `renameFile` only when text
- * differs so concurrent workers never truncate a visible file; returns `undefined` if it has no description or cannot
- * be written.
+ * `env`, skipping full reads when `cache` already verified the file at the same `size` and `mtimeMs`, validating
+ * content on cold/shifted/raced hits, and atomically publishing via a sibling temp file + `renameFile` when missing or
+ * changed; returns `undefined` if it has no description or cannot be written.
  */
 async function materializeSkill(
 	env: ExecutionEnv,
 	uploadsDir: string,
 	plugin: string,
 	skill: PluginSkill,
+	cache: Map<string, MaterializedEntry>,
 	context: Context,
 ): Promise<OfferedSkill | undefined> {
 	const hash = createHash("sha256").update(skill.text).digest("hex").slice(0, 12);
@@ -320,10 +347,38 @@ async function materializeSkill(
 	if (!dir.ok) return undefined;
 	const path = await env.joinPath([dir.value, "SKILL.md"], context);
 	if (!path.ok) return undefined;
+	const cached = cache.get(path.value);
+	const info = await env.fileInfo(path.value, context);
+	if (!info.ok && info.error.code !== "not_found") return undefined;
+	if (
+		cached !== undefined &&
+		cached.text === skill.text &&
+		info.ok &&
+		info.value.kind === "file" &&
+		info.value.size === cached.byteLength &&
+		info.value.mtimeMs === cached.mtimeMs
+	) {
+		return cached.skill;
+	}
+	cache.delete(path.value);
+
 	const parsed = skillOfText(path.value, skill.text, "plugin");
 	if (parsed === undefined) return undefined;
-	const existing = await env.readTextFile(path.value, context);
-	if (existing.ok && existing.value === skill.text) return parsed;
+	const byteLength = Buffer.byteLength(skill.text, "utf8");
+	const remember = (mtimeMs: number): OfferedSkill => {
+		cache.set(path.value, { dir: dir.value, text: skill.text, byteLength, mtimeMs, skill: parsed });
+		return parsed;
+	};
+
+	if (info.ok && info.value.kind === "file" && info.value.size === byteLength) {
+		const existing = await env.readTextFile(path.value, context);
+		if (!existing.ok) {
+			if (existing.error.code !== "not_found") return undefined;
+		} else if (existing.value === skill.text) {
+			return remember(info.value.mtimeMs);
+		}
+	}
+
 	const made = await env.createDir(dir.value, { recursive: true }, context);
 	if (!made.ok) return undefined;
 	const tmp = await env.joinPath([dir.value, `.SKILL.md.tmp-${randomUUID()}`], context);
@@ -339,5 +394,7 @@ async function materializeSkill(
 		const raced = await env.readTextFile(path.value, context);
 		if (!raced.ok || raced.value !== skill.text) return undefined;
 	}
-	return parsed;
+	const written = await env.fileInfo(path.value, context);
+	if (!written.ok || written.value.kind !== "file" || written.value.size !== byteLength) return undefined;
+	return remember(written.value.mtimeMs);
 }

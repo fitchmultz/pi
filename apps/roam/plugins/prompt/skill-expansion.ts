@@ -1,7 +1,8 @@
 // The skill mention type on the session's worker (target §6, "Mentions"): a mentioned skill expanded to pi's block.
 // The name is looked up in what the skills thing in effect offers where the conversation works, one per name after the
-// switches, so the mention names the skill `@` offered, also one kept from the model's list. Its `SKILL.md` is read
-// through the environment the conversation's tools get there, as the agents.
+// switches, so the mention names the skill `@` offered, also one kept from the model's list. Filesystem skills'
+// `SKILL.md` is read through the environment the conversation's tools get there, as the agents; materialized plugin
+// skills expand directly from their in-memory text.
 
 import type { Context, FacetSelf, NativeWatchable } from "@earendil-works/pi-roam/v1";
 import type { Holding } from "@earendil-works/pi-roam/v1/worker/harness";
@@ -50,7 +51,7 @@ export function skillMentionWorker(
 			(await skillAt(subject, at, held, holding, ctx)).kind === "skill" ? READABLE : UNAVAILABLE,
 		expand: async (subject, at, _budget, ctx) => {
 			const found = await skillAt(subject, at, held, holding, ctx);
-			return found.kind === "skill" ? expanded(found.skill, found.tools, ctx) : found;
+			return found.kind === "skill" ? expanded(found.skill, found.tools, held, ctx) : found;
 		},
 	});
 }
@@ -77,13 +78,20 @@ async function skillAt(
 	return skill === undefined ? { kind: "unavailable", reason: NOT_FOUND } : { kind: "skill", skill, tools };
 }
 
-/** `skill`'s block, its file read through `tools`' environment: pi's skill block. */
-async function expanded(skill: OfferedSkill, tools: ToolsAt, context: Context): Promise<Expanded> {
+/** `skill`'s block, using in-memory text for materialized plugin skills and reading filesystem skills through `tools`. */
+async function expanded(skill: OfferedSkill, tools: ToolsAt, held: SkillsHeld, context: Context): Promise<Expanded> {
+	const bundled = skill.source === "plugin" ? held.bundledSource(tools.env, skill.path) : undefined;
+	if (bundled !== undefined) return skillBlock(skill, bundled.text, bundled.dir);
 	const text = await tools.env.readTextFile(skill.path, context);
 	const folder = await tools.env.joinPath([skill.path, ".."], context);
 	if (!text.ok || !folder.ok) return { kind: "failed", reason: UNREADABLE };
-	const body = skillFile(text.value).body;
-	const block = `<skill name="${skill.name}" location="${skill.path}">\nReferences are relative to ${folder.value}.\n\n${body}\n</skill>`;
+	return skillBlock(skill, text.value, folder.value);
+}
+
+/** Formats `skill`'s `text` from `folder` as pi's expanded skill mention block. */
+function skillBlock(skill: OfferedSkill, text: string, folder: string): Expanded {
+	const body = skillFile(text).body;
+	const block = `<skill name="${skill.name}" location="${skill.path}">\nReferences are relative to ${folder}.\n\n${body}\n</skill>`;
 	return {
 		kind: "expanded",
 		attributes: [["path", skill.path]],

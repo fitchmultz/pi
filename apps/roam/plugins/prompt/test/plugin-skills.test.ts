@@ -18,15 +18,22 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
 	type ComposeContext,
+	type Context,
 	BACKGROUND_CONTEXT as context,
+	createHost,
+	defineFacet,
 	epochNow,
 	epochPlus,
+	type PiRoamPrincipal,
+	Server,
 	type TableItem,
 	until,
+	Workspace,
 } from "@earendil-works/pi-roam/v1";
 import { Machine, ThisDevice } from "@earendil-works/pi-roam/v1/environments";
 import type { ExpandedMention } from "@earendil-works/pi-roam/v1/harness";
-import { OneThing } from "@earendil-works/pi-roam/v1/server";
+import { FileError, OneThing } from "@earendil-works/pi-roam/v1/server";
+import { AgentKind } from "@earendil-works/pi-roam/v1/sessions";
 import {
 	ids,
 	ROOT_CONVERSATION,
@@ -36,17 +43,30 @@ import {
 	within,
 } from "@earendil-works/pi-roam/v1/testing";
 import * as workerApi from "@earendil-works/pi-roam/v1/worker";
-import { fauxAssistantMessage, NodeExecutionEnv } from "@earendil-works/pi-roam/v1/worker";
+import {
+	fauxAssistantMessage,
+	NodeExecutionEnv,
+	type PromptInput,
+	ROOT_CONVERSATION_ID,
+} from "@earendil-works/pi-roam/v1/worker";
 import type { MachineUploader } from "@earendil-works/pi-roam/v1/worker/environments";
-import { Expansion } from "@earendil-works/pi-roam/v1/worker/mentions";
+import type { Holding, SessionObjects } from "@earendil-works/pi-roam/v1/worker/harness";
+import {
+	type ExpandAt,
+	Expansion,
+	type MentionExpanderEntry,
+	MentionExpanders,
+} from "@earendil-works/pi-roam/v1/worker/mentions";
 import { harnessBuiltIns } from "../../../test/support.ts";
 import { eventually } from "../../../test/until.ts";
 import { SkillsKind } from "../contract.ts";
 import { type PluginSkill, PluginSkills } from "../contract.worker.ts";
 import { offered } from "../offered.ts";
+import { skillMentionWorker } from "../skill-expansion.ts";
 import { SkillMention } from "../skill-mention.ts";
 import { skillOfText } from "../skills-found.ts";
 import { pluginSkillsByPlugin, SkillsHeld } from "../skills-held.ts";
+import { skillsSection } from "../skills-section.ts";
 import { SkillsStore } from "../switches-store.ts";
 import { Box } from "./box.ts";
 
@@ -61,6 +81,28 @@ function skillDoc(frontmatter: string, body = "Follow these instructions.\n"): s
 
 /** An issue reported by `pluginSkillsByPlugin`. */
 type ReportedIssue = Parameters<ComposeContext["report"]>[0];
+
+/** `NodeExecutionEnv` with a configurable machine `id` and counters for remote read/write calls. */
+class CountingRemoteEnv extends NodeExecutionEnv {
+	override readonly id: string;
+	readTextFileCalls = 0;
+	writeFileCalls = 0;
+
+	constructor(cwd: string, id: string) {
+		super({ cwd });
+		this.id = id;
+	}
+
+	override readTextFile(path: string, ctx: Context) {
+		this.readTextFileCalls++;
+		return super.readTextFile(path, ctx);
+	}
+
+	override writeFile(path: string, content: string | Uint8Array, ctx: Context) {
+		this.writeFileCalls++;
+		return super.writeFile(path, content, ctx);
+	}
+}
 
 /** Writes a test plugin folder that contributes `skills` to `PluginSkills`. */
 async function writeContributorPlugin(dir: string, skills: readonly PluginSkill[]): Promise<void> {
@@ -274,6 +316,197 @@ await describe("PluginSkills", async () => {
 				folder: ids.folder(tempDir),
 			};
 			assert.deepEqual(await held2.at(location, context, env), second);
+		}),
+
+		it("caches materialized plugin skills per machine without re-reading on steady-state renders or mentions, and heals same-size edits and removals", async (t) => {
+			const tempDir = await mkdtemp(join(process.env.TMPDIR ?? "/tmp", "pi-roam-plugin-skills-cache-"));
+			t.after(() => rm(tempDir, { recursive: true, force: true }));
+
+			const uploads1 = join(tempDir, "uploads-1");
+			const uploads2 = join(tempDir, "uploads-2");
+			const remote1 = new CountingRemoteEnv(tempDir, "pi-env:remote-1");
+			const remote2 = new CountingRemoteEnv(tempDir, "pi-env:remote-2");
+			const uploads = new Box<MachineUploader>({
+				folder: async (env) => (env.id === remote1.id ? uploads1 : uploads2),
+			});
+
+			const skillText = skillDoc("description: Cached bundled skill.", "# Cached\nStep one.\n");
+			const hash = createHash("sha256").update(skillText).digest("hex").slice(0, 12);
+			const path1 = join(uploads1, ".plugin-skills", "acme.cached", hash, "helper", "SKILL.md");
+			const path2 = join(uploads2, ".plugin-skills", "acme.cached", hash, "helper", "SKILL.md");
+
+			const registry = new Box<ReadonlyMap<string, TableItem<readonly PluginSkill[]>>>(
+				new Map([["acme.cached", { plugin: "acme.cached", value: [{ id: "helper", text: skillText }] }]]),
+			);
+			const held = new SkillsHeld();
+			held.attachPlugins(registry, uploads);
+
+			// Register `skillMentionWorker` on a minimal host so we exercise the real mention expander.
+			let expander: MentionExpanderEntry | undefined;
+			const host = createHost<PiRoamPrincipal>({
+				address: Server(),
+				principal: { kind: "server" },
+				onError: (error) => assert.fail(error.kind),
+			});
+			t.after(() => host.close(context));
+			const holding = new Box<Holding | undefined | null>(undefined);
+			await host.load(
+				[
+					{
+						name: "test.mentions",
+						facet: defineFacet((facetHost, self) => {
+							facetHost.serve(MentionExpanders, {
+								compose: (table) => {
+									const map = new Map<string, TableItem<MentionExpanderEntry>>();
+									for (const { plugin, value } of table) {
+										for (const entry of value) {
+											map.set(entry.type.name, { plugin, value: entry });
+											if (entry.type.name === SkillMention.name) {
+												expander = entry;
+											}
+										}
+									}
+									return map;
+								},
+							});
+							skillMentionWorker(self, held, holding);
+						}),
+					},
+				],
+				context,
+			);
+			assert.ok(expander !== undefined, "skill mention expander registered");
+			const skillExpander = expander;
+
+			const section = skillsSection(undefined, held);
+			const read: PromptInput["read"] = {
+				snapshot: () => Promise.reject(new Error("unused")),
+				snapshotAsOf: () => Promise.reject(new Error("unused")),
+			};
+			const agent: PromptInput["agent"] = {
+				thinkingLevel: "off",
+				extensions: [],
+				tools: [],
+				callable: [],
+				deferred: [],
+				sections: [],
+			};
+			const renderPrompt = (env: CountingRemoteEnv) =>
+				section.render({ conversationId: ROOT_CONVERSATION_ID, agent, env, shown: {}, read }, context);
+			const workspace = ids.workspace("w1");
+			const objects: SessionObjects = {
+				here: host.hold(Workspace, { workspace }, context),
+				agent: host.hold(AgentKind.contract, { workspace, thing: ids.thing("a1", AgentKind) }, context),
+				given: async () => "not-given",
+			};
+			const expandMention = async (env: CountingRemoteEnv) => {
+				const at: ExpandAt = {
+					objects,
+					conversation: ROOT_CONVERSATION,
+					tools: async () => ({
+						location: { machine: ids.thing("remote", Machine), folder: ids.folder(tempDir) },
+						env,
+					}),
+					envAt: async () => env,
+				};
+				return host.root(async (ctx) => {
+					assert.deepEqual(await skillExpander.worker.available({ name: "helper" }, at, ctx), {
+						kind: "readable",
+					});
+					return skillExpander.worker.expand(
+						{ name: "helper" },
+						at,
+						{ bytes: 64_000, lines: 1_000, images: 0 },
+						ctx,
+					);
+				}, context);
+			};
+
+			// Initial render writes once and never reads back over the remote connection.
+			const firstPrompt = await renderPrompt(remote1);
+			assert.ok(firstPrompt?.includes(`<location>${path1}</location>`) === true);
+			assert.equal(remote1.writeFileCalls, 1);
+			assert.equal(remote1.readTextFileCalls, 0);
+
+			// Repeated prompt renders and mentions hit the in-memory cache with zero remote readFile or writeFile calls.
+			for (let i = 0; i < 3; i++) {
+				assert.equal(await renderPrompt(remote1), firstPrompt);
+				const expanded = await expandMention(remote1);
+				assert.equal(expanded.kind, "expanded");
+				assert.deepEqual(expanded.attributes, [["path", path1]]);
+				const text = expanded.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("\n");
+				assert.equal(
+					text,
+					`<skill name="helper" location="${path1}">\nReferences are relative to ${dirname(path1)}.\n\n# Cached\nStep one.\n</skill>`,
+				);
+			}
+			assert.equal(remote1.readTextFileCalls, 0, "steady-state renders and mentions must not call readTextFile");
+			assert.equal(remote1.writeFileCalls, 1, "steady-state renders and mentions must not rewrite SKILL.md");
+
+			// Second machine tracks and materializes its own path independently.
+			const secondMachinePrompt = await renderPrompt(remote2);
+			assert.ok(secondMachinePrompt?.includes(`<location>${path2}</location>`) === true);
+			assert.equal(remote2.writeFileCalls, 1);
+			assert.equal(remote2.readTextFileCalls, 0);
+			assert.equal(await readFile(path2, "utf8"), skillText);
+
+			// Same-size external edit with shifted mtime triggers content validation and re-materializes true text.
+			const tampered = skillDoc("description: Cached bundled skill.", "# Tamper\nStep one.\n");
+			assert.equal(Buffer.byteLength(tampered, "utf8"), Buffer.byteLength(skillText, "utf8"));
+			await writeFile(path1, tampered);
+			const bumped = new Date(Date.now() + 5_000);
+			await utimes(path1, bumped, bumped);
+
+			await renderPrompt(remote1);
+			assert.equal(await readFile(path1, "utf8"), skillText, "same-size tampered file healed");
+			assert.equal(remote1.readTextFileCalls, 1, "single content validation read on mtime shift");
+			assert.equal(remote1.writeFileCalls, 2, "healed file rewritten once");
+
+			// Back to steady state: zero reads or writes.
+			await renderPrompt(remote1);
+			await expandMention(remote1);
+			assert.equal(remote1.readTextFileCalls, 1);
+			assert.equal(remote1.writeFileCalls, 2);
+
+			// Vanished file on the remote machine is detected via fileInfo and re-materialized without a remote read.
+			await rm(path1);
+			const afterRemoval = await expandMention(remote1);
+			assert.equal(afterRemoval.kind, "expanded");
+			assert.equal(await readFile(path1, "utf8"), skillText, "removed file re-materialized");
+			assert.equal(remote1.readTextFileCalls, 1, "removal re-materializes without readTextFile");
+			assert.equal(remote1.writeFileCalls, 3, "removed file rewritten once");
+
+			// Cold cache after reload/clear validates pre-existing file once without rewriting, then returns to 0 reads.
+			held.notifyPluginSkills();
+			await renderPrompt(remote1);
+			assert.equal(remote1.readTextFileCalls, 2, "cold cache validates pre-existing file content once");
+			assert.equal(remote1.writeFileCalls, 3, "cold cache does not rewrite valid pre-existing file");
+			await renderPrompt(remote1);
+			await expandMention(remote1);
+			assert.equal(remote1.readTextFileCalls, 2, "steady state after cold validation stays at 0 extra reads");
+			assert.equal(remote1.writeFileCalls, 3);
+
+			// Non-missing fileInfo/read errors skip publishing rather than overwriting without evidence.
+			const deniedStatEnv = new (class extends CountingRemoteEnv {
+				override async fileInfo(p: string) {
+					return { ok: false as const, error: new FileError("permission_denied", "denied", p) };
+				}
+			})(tempDir, "pi-env:denied-stat");
+			assert.deepEqual(await held.bundled(deniedStatEnv, context), []);
+			assert.equal(deniedStatEnv.writeFileCalls, 0, "permission_denied on fileInfo must not overwrite");
+
+			const deniedReadEnv = new (class extends CountingRemoteEnv {
+				override async readTextFile(p: string) {
+					this.readTextFileCalls++;
+					return { ok: false as const, error: new FileError("permission_denied", "denied", p) };
+				}
+			})(tempDir, "pi-env:denied-read");
+			const deniedUploads = new Box<MachineUploader>({ folder: async () => uploads1 });
+			const deniedHeld = new SkillsHeld();
+			deniedHeld.attachPlugins(registry, deniedUploads);
+			assert.deepEqual(await deniedHeld.bundled(deniedReadEnv, context), []);
+			assert.equal(deniedReadEnv.readTextFileCalls, 1);
+			assert.equal(deniedReadEnv.writeFileCalls, 0, "permission_denied on readTextFile must not overwrite");
 		}),
 
 		it("PluginSkills in a real session harness: renders with filesystem skills, survives switches off, expands via @skill, and refreshes on reload", async (t) => {
