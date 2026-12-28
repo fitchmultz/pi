@@ -49,6 +49,7 @@ afterEach(async () => {
 const host = (env: ExecutionEnv): MachineHost => ({
 	env,
 	hidden: [],
+	info: { os: "linux", arch: "x64" },
 	platform: "posix",
 	uploads: `${dir}/uploads`,
 	fetch,

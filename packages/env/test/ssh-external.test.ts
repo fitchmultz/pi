@@ -77,11 +77,22 @@ if (host !== undefined) {
 		async (use) => {
 			const { connection } = await connect();
 			const info = await connection.info();
-			const home = new RemoteExecutionEnv({ connection, id: "pi-env:external", cwd: info.home });
+			const home = new RemoteExecutionEnv({
+				...RemoteExecutionEnv.target(info),
+				connection,
+				id: "pi-env:external",
+				cwd: info.home,
+			});
 			const cwd = getOrThrow(await home.createTempDir("pi-env-conformance-", BACKGROUND_CONTEXT));
 			try {
 				await use(
-					new RemoteExecutionEnv({ connection, id: "pi-env:external", cwd, watch: { pollIntervalMs: 100 } }),
+					new RemoteExecutionEnv({
+						...RemoteExecutionEnv.target(info),
+						connection,
+						id: "pi-env:external",
+						cwd,
+						watch: { pollIntervalMs: 100 },
+					}),
 				);
 			} finally {
 				await home.remove(cwd, { recursive: true, force: true }, BACKGROUND_CONTEXT);

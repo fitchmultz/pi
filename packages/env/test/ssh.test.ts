@@ -202,7 +202,12 @@ describe.skipIf(sshd === undefined)("SSH bootstrap", () => {
 			// Daemons of other contents are removed.
 			expect(readdirSync(tools).filter((name) => name.startsWith("pi-env-"))).toEqual([deployedName]);
 			expect(readdirSync(oldTools)).toEqual(["pi-env-0123456789abcdef0123456789abcdef"]);
-			const env = new RemoteExecutionEnv({ connection, id: "pi-env:test", cwd: home });
+			const env = new RemoteExecutionEnv({
+				...RemoteExecutionEnv.target(await connection.info()),
+				connection,
+				id: "pi-env:test",
+				cwd: home,
+			});
 			getOrThrow(await env.writeFile("over-ssh.txt", "hello", context));
 			expect(getOrThrow(await env.readTextFile("over-ssh.txt", context))).toBe("hello");
 			const output: string[] = [];
@@ -269,7 +274,12 @@ describe.skipIf(sshd === undefined)("SSH bootstrap", () => {
 		const { connection } = await connectSsh({ ...target, binary: daemon });
 		const local = new Connection({ command: [daemon] });
 		try {
-			const remote = new RemoteExecutionEnv({ connection, id: "pi-env:test", cwd: home });
+			const remote = new RemoteExecutionEnv({
+				...RemoteExecutionEnv.target(await connection.info()),
+				connection,
+				id: "pi-env:test",
+				cwd: home,
+			});
 			const listing = getOrThrow(await remote.listFiles("tree", { exclude: ["skip"] }, context));
 			expect(listing).toEqual({
 				entries: [
@@ -298,7 +308,12 @@ describe.skipIf(sshd === undefined)("SSH bootstrap", () => {
 		const login = async (loginShell: boolean) => {
 			const { connection } = await connectSsh({ ...target, binary: daemon, loginShell });
 			try {
-				const env = new RemoteExecutionEnv({ connection, id: "pi-env:test", cwd: home });
+				const env = new RemoteExecutionEnv({
+					...RemoteExecutionEnv.target(await connection.info()),
+					connection,
+					id: "pi-env:test",
+					cwd: home,
+				});
 				const output: string[] = [];
 				getOrThrow(
 					await env.exec(
@@ -321,7 +336,13 @@ describe.skipIf(sshd === undefined)("SSH bootstrap", () => {
 		const { connection, remote } = sshConnection({ ...lazyTarget, binary: daemon });
 		try {
 			expect(remote()).toBeUndefined();
-			const env = new RemoteExecutionEnv({ connection, id: "pi-env:test", cwd: home });
+			const env = new RemoteExecutionEnv({
+				os: process.platform,
+				arch: process.arch,
+				connection,
+				id: "pi-env:test",
+				cwd: home,
+			});
 			// Nothing is trusted yet: each operation fails with the reason and tries again.
 			const read = await env.readTextFile("missing.txt", context);
 			expect(read.ok ? "ok" : read.error.message).toMatch(/not trusted/);
@@ -357,7 +378,12 @@ describe.skipIf(sshd === undefined)("SSH bootstrap", () => {
 			},
 		});
 		try {
-			const env = new RemoteExecutionEnv({ connection, id: "pi-env:test", cwd: home });
+			const env = new RemoteExecutionEnv({
+				...RemoteExecutionEnv.target(await connection.info()),
+				connection,
+				id: "pi-env:test",
+				cwd: home,
+			});
 			const ran = await env.exec(["sh", "-c", "exit 0"], undefined, context);
 			expect(ran.ok ? ran.value.exitCode : ran.error.message).toBe(0);
 			const detected = remote();

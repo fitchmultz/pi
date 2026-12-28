@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Breaking Changes
+
+- `RemoteExecutionEnv` and `DaemonCommandsExecutionEnv` require `os` and `arch` for the target machine. Pass `...RemoteExecutionEnv.target(await connection.info())`.
+
 ### Added
 
 - Kept jobs run noninteractive commands across disconnects. Start once per scope and ID, replay raw output by byte offset, wait, cancel the process tree, or remove a finished job without deleting its log.

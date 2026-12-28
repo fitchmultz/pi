@@ -306,7 +306,7 @@ export type RadiusMachineInput = Static<typeof RadiusMachineInput>;
  */
 export const RadiusMachine = radiusPlugin.thing("machine", {
 	implements: Machine,
-	version: 1,
+	version: 2,
 	state: { machine: MachineFacts, problem: union([Problem, nul()]) },
 	ticks: {
 		edit: { label: messages.message("tickEdit"), for: "people", gives: ["machine", "problem"], atLeast: editor },

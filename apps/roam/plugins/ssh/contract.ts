@@ -100,7 +100,7 @@ export type SshHostInput = Static<typeof SshHostInput>;
  */
 export const SshHost = sshPlugin.thing("host", {
 	implements: Machine,
-	version: 1,
+	version: 2,
 	make: { atLeast: editor, for: "people" },
 	state: {
 		address: SshAddress,

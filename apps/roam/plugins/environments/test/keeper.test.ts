@@ -210,9 +210,12 @@ describe("one connection per machine", () => {
 
 describe("a dropped connection", () => {
 	it("reconnectMachine closes it, and the next reach connects anew", async () => {
+		assert.equal((await keep()).info(box), undefined);
 		const host = await reachBox();
+		assert.deepEqual((await keep()).info(box), { os: "linux", arch: "x64" });
 		await asServer((ctx) => reconnectMachine(box, ctx));
 		assert.equal(boxes.made[0]?.closes, 1, "closed");
+		assert.equal((await keep()).info(box), undefined, "the old target is gone");
 		const again = await reachBox();
 		assert.equal(boxes.connects, 2);
 		assert.notEqual(again, host);
@@ -627,6 +630,7 @@ describe("MachineConnections", () => {
 					self.contribute(MachineConnections, {
 						reach: () => Promise.reject(new Error("not the keeper")),
 						status: () => "unavailable" as const,
+						info: () => undefined,
 					}),
 				),
 			),

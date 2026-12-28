@@ -130,7 +130,15 @@ function hostWith(failing: Partial<ExecutionEnv>): MachineHost {
 		},
 	});
 	const home = "/home/test" as MachineHost["home"];
-	return { env: wrapped, hidden: [], platform: "posix", home, uploads: `${home}/uploads`, fetch };
+	return {
+		env: wrapped,
+		hidden: [],
+		info: { os: "linux", arch: "x64" },
+		platform: "posix",
+		home,
+		uploads: `${home}/uploads`,
+		fetch,
+	};
 }
 
 /** `text` as a body of one chunk. */

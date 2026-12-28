@@ -63,6 +63,7 @@ describe("following a location", () => {
 				return host;
 			},
 			status: () => "ready",
+			info: () => undefined,
 		});
 		const keep = new Box<MachineKeep>(keeper());
 		const shown = new Box<Looked<Found>>({ kind: "reading" });
@@ -119,7 +120,7 @@ describe("following a location", () => {
 			return path === "/work/link" ? "/elsewhere" : path;
 		});
 		const follow = async (folder: string, bound: LookBound) => {
-			const keep = new Box<MachineKeep>({ reach: async () => host, status: () => "ready" });
+			const keep = new Box<MachineKeep>({ reach: async () => host, status: () => "ready", info: () => undefined });
 			const shown = new Box<Looked<Found>>({ kind: "reading" });
 			const look = counted();
 			const run = withCancel(context);
@@ -146,7 +147,7 @@ describe("following a location", () => {
 
 	it("bound to a place, shows only what it found inside the place's folders, filtered again when they change", async () => {
 		const host = hostResolving((path) => path);
-		const keep = new Box<MachineKeep>({ reach: async () => host, status: () => "ready" });
+		const keep = new Box<MachineKeep>({ reach: async () => host, status: () => "ready", info: () => undefined });
 		const shown = new Box<Looked<Found>>({ kind: "reading" });
 		const folders = new Box<readonly FolderPath[]>(["/work" as FolderPath, "/work/tree" as FolderPath]);
 		const look = counted(["/work/AGENTS.md", "/AGENTS.md", "/home/.config/pi/AGENTS.md", "/work/tree/AGENTS.md"]);

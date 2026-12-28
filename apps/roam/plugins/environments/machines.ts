@@ -43,7 +43,7 @@ const MachineOrder = ordered(MachineRow, { key: ["machine"], order: ["sortName",
  * machine rule reads a party of `audience` (a person's Use and Read, an agent's Work).
  */
 const MachineRows = environmentsPlugin.local("machine-rows", {
-	version: 1,
+	version: 2,
 	params: { workspace: WorkspaceId, callerKey: CallerKey, audience: oneOf("people", "agents") },
 	members: { rows: MachineOrder },
 });
@@ -58,7 +58,10 @@ export function serveMachines(host: FacetHost<PiRoamPrincipal>): void {
 		const access = self.derive([mine, agents], ([mine, agents]) => accessOf(mine, agents, audience));
 		// The rows with each machine's status: a keeper change visits the machines alone.
 		const rows = self.derive([access, keep], ([access, keep]) =>
-			access.map((one): Row => ({ ...one, status: keep.status(one.machine) })),
+			access.map((one): Row => {
+				const info = keep.info(one.machine);
+				return { ...one, status: keep.status(one.machine), ...(info === undefined ? {} : { info }) };
+			}),
 		);
 		return {
 			// Attached only while a list reads it: the rows now, then each change told as the splices that make it.
@@ -96,7 +99,7 @@ export function serveMachines(host: FacetHost<PiRoamPrincipal>): void {
 }
 
 /** A machine as the caller is let in on it, before its status: its row less `status`. */
-type Access = Omit<Row, "status">;
+type Access = Omit<Row, "status" | "info">;
 
 /**
  * The machines in `mine` (the caller's answers in the workspace, keyed by thing id): each thing whose kind implements

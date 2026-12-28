@@ -85,6 +85,8 @@ export interface FileInfo {
 	kind: FileKind;
 	size: number;
 	mtimeMs: number;
+	/** POSIX permission and special bits (0o7777), where available. */
+	mode?: number;
 }
 
 export interface TextLine {
@@ -455,7 +457,11 @@ export interface Shell {
 	cleanup(context: Context): Promise<void>;
 }
 
-export interface ExecutionEnv extends FileSystem, Shell {}
+export interface ExecutionEnv extends FileSystem, Shell {
+	/** The machine running commands, in Node's `process.platform` and `process.arch` spelling. */
+	readonly os: string;
+	readonly arch: string;
+}
 
 export { rangeDecoder, StreamDecoder, startsWithBom } from "./decode.ts";
 export { LineScanner } from "./line-scan.ts";

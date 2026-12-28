@@ -104,39 +104,55 @@ export { type ExecutionEnv, FileError, type Result } from "@earendil-works/pi-du
 export { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 // pi-env's client, for machine kinds' connections (This device through its daemon, remote machines: an SSH host's
 // connection and its host-key trust, a Radius machine's relayed channel as a `Transport`), programs started there with
-// plain pipes (`openProcess`), their kept terminals (`keptTerminals`, below) and the HTTP requests sent from them
+// plain pipes (`openProcess`), their kept terminals and jobs, and the HTTP requests sent from them
 // (`connectionFetch`, a machine host's `fetch`: `pi-env http` on its connection), and where a machine's uploads go
 // (`envPathsOn` for This device, `remoteUploadsDir` from a daemon's `hello`); the daemons it starts are found by
 // `piEnvDaemons` (exported below).
 export {
+	type AttachJobOptions,
 	type AttachTerminalOptions,
 	acceptHostKey,
+	attachJob,
 	attachTerminal,
 	Connection,
 	type ConnectionFetch,
+	cancelJob,
 	closeTerminal,
 	connectionFetch,
 	DaemonCommandsExecutionEnv,
 	envPathsOn,
 	forgetHostKey,
+	getJob,
+	type JobAttached,
+	type JobLog,
+	type JobLogOptions,
+	type JobOptions,
+	type JobState,
+	type KeptJob,
 	type KeptTerminal,
 	LocalExecutionEnv,
+	listJobs,
 	listTerminals,
 	openProcess,
 	openTerminal,
 	RemoteExecutionEnv,
+	type RemoteJob,
 	type RemotePlatform,
 	type RemoteTerminal,
+	readJobLog,
 	remoteUploadsDir,
+	removeJob,
 	type SshConnectOptions,
 	type SshTarget,
 	scanHostKey,
 	sshArguments,
 	sshConnection,
+	startJob,
 	type TerminalForeground,
 	type TerminalOptions,
 	type Transport,
 	type TransportEvents,
+	waitJob,
 } from "@earendil-works/pi-env";
 // pi-mcp's client, for the MCP servers Pi's server connects to (the mcp plugin): over HTTP or as a program on This
 // device, with the errors a failed connect tells apart and the revision whose tool changes need a subscription; and a

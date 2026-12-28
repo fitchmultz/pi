@@ -157,7 +157,8 @@ of the characters the query matched, ascending, for highlighting: the directory 
 in the entry's name when its name ranked it, else in its path. A handle that is no search fails with
 `EBADF`.
 
-`info` is `{ name, kind, size, mtimeSec, mtimeNsec, dev, ino }` with `kind` one of `file`, `directory`, `symlink`, `other`.
+`info` is `{ name, kind, size, mtimeSec, mtimeNsec, dev, ino, mode? }` with `kind` one of `file`, `directory`, `symlink`, `other`.
+On Unix, `mode` contains permission and special bits (`st_mode & 0o7777`). Windows and older daemons omit it.
 `readdir` entries are `{ name, raw?, info }` or `{ name, raw?, error }` when the entry's `lstat` failed. Names are
 decoded as UTF-8 with replacement characters, and lstat'ed under that name, as Node does; `raw` holds the original
 bytes of a name that is not valid UTF-8, for sorting. Handles are numbers, valid until `close` or the end of the

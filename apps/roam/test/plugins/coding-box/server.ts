@@ -9,7 +9,7 @@ import { CodingBox } from "./contract.ts";
 import { codingBoxPlugin } from "./plugin.ts";
 
 export default defineFacet((host) => {
-	thingServer(host, CodingBox, { implement: () => ({ status: constant("ready" as const) }) });
+	thingServer(host, CodingBox, { implement: () => ({ status: constant("ready" as const), info: constant(null) }) });
 	contribute(host, codingBoxPlugin.id("hosts"), (self) => {
 		self.contribute(MachineHosts, self.writable({ kind: CodingBox.name, connect: async () => STAND_IN_CONNECTION }));
 	});

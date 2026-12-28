@@ -20,12 +20,13 @@ await acceptHostKey(target, lines);
 // Detects the remote system, deploys the daemon if missing (named by its SHA-256 and verified before every start),
 // and returns a connection that starts it over ssh.
 const { connection } = await connectSsh(target);
-const env = new RemoteExecutionEnv({ connection, id: "pi-env:gpu", cwd: "/home/me/project" });
+const machine = RemoteExecutionEnv.target(await connection.info());
+const env = new RemoteExecutionEnv({ connection, id: "pi-env:gpu", cwd: "/home/me/project", ...machine });
 
-// Or lazily: nothing happens until the first operation, which detects, deploys and connects. A failure (no network,
+// Or lazily, when the machine's OS and architecture are known: the first operation detects, deploys and connects. A failure (no network,
 // untrusted host key) is that operation's error, and the next operation tries again.
 const lazy = sshConnection(target);
-const lazyEnv = new RemoteExecutionEnv({ connection: lazy.connection, id: "pi-env:gpu", cwd: "/home/me/project" });
+const lazyEnv = new RemoteExecutionEnv({ connection: lazy.connection, id: "pi-env:gpu", cwd: "/home/me/project", ...machine });
 ```
 
 The package ships the daemon for every supported remote system in `bin/`. `ssh` runs with `BatchMode`, strict host-key
@@ -38,7 +39,8 @@ inside work trees, bounded by `maxEntries`, `maxBytes` and `timeoutMs` with a `t
 the context. It is Durable's optional `ExecutionEnv.listFiles`. A daemon released before it reports `not_supported`
 (`hello.features` lacks `listFiles`), and callers fall back to their own walk. For local sessions,
 `LocalExecutionEnv` is `NodeExecutionEnv` plus `listFiles` and `openFileSearch` through a daemon on the same machine.
-`DaemonCommandsExecutionEnv`, with the same options, runs its `exec` in the daemon too, which ends everything a command
+`DaemonCommandsExecutionEnv` additionally takes `...RemoteExecutionEnv.target(await connection.info())` and runs
+its `exec` in the daemon too, which ends everything a command
 started on a timeout, an abort or `cleanup()` also on Windows (a job object per command), where Node's `taskkill /T`
 misses processes whose parent exited; its files stay Node's:
 

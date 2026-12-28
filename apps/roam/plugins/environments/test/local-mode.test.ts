@@ -117,10 +117,22 @@ describe("This device's environments with the daemon's commands", () => {
 		await rm(dir, { recursive: true, force: true });
 	});
 
+	for (const kind of ["commands", "pi-env"] as const) {
+		it(`uses the daemon's architecture in ${kind} mode even when Node runs another one`, async () => {
+			const arch = process.arch === "arm64" ? "x64" : "arm64";
+			class OtherArch extends Connection {
+				override async info(signal?: AbortSignal) {
+					return { ...(await super.info(signal)), arch: arch === "x64" ? "x86_64" : "aarch64" };
+				}
+			}
+			envs = thisDeviceEnvs({ kind, daemon: daemon() }, { ...CLASSES, Connection: OtherArch });
+			assert.equal((await envs.at(dir)).arch, arch);
+		});
+	}
+
 	it("run commands in the daemon, read files on Node, and list through the daemon", async () => {
 		envs = thisDeviceEnvs({ kind: "commands", daemon: daemon() }, CLASSES);
-		await envs.ready(undefined);
-		const env = envs.at(dir);
+		const env = await envs.at(dir);
 		assert.ok(env instanceof DaemonCommandsExecutionEnv, "Node's files, the daemon's commands");
 		if (!WINDOWS) assert.notEqual(await parentOf(env), process.pid, "a command runs under the daemon");
 		assert.ok((await env.writeFile("a.txt", "a", context)).ok);
@@ -139,7 +151,7 @@ describe("This device's environments with the daemon's commands", () => {
 		await chmod(script, 0o755);
 		envs = thisDeviceEnvs({ kind: "commands", daemon: script }, CLASSES);
 		await assert.rejects(
-			envs.ready(undefined),
+			envs.at(dir),
 			/exited with code 3 before it was ready/,
 			"a daemon that can't start refuses them",
 		);

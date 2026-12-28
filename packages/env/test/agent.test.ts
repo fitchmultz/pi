@@ -337,7 +337,12 @@ describe.skipIf(process.platform === "win32")("pi-env agent", () => {
 			expect(info.features).toContain("forwards");
 			expect(info.features).toContain("process");
 			const cwd = realpathSync(stateDir());
-			const env = new RemoteExecutionEnv({ connection, id: "pi-env:agent", cwd });
+			const env = new RemoteExecutionEnv({
+				...RemoteExecutionEnv.target(info),
+				connection,
+				id: "pi-env:agent",
+				cwd,
+			});
 			getOrThrow(await env.writeFile("hello.txt", "through the relay", context));
 			expect(readFileSync(join(cwd, "hello.txt"), "utf8")).toBe("through the relay");
 			expect(getOrThrow(await env.readTextFile("hello.txt", context))).toBe("through the relay");
@@ -360,7 +365,12 @@ describe.skipIf(process.platform === "win32")("pi-env agent", () => {
 		it("kills what a session started when its channel ends", async () => {
 			const connection = new Connection({ command: [process.execPath, bridge, relay.clientUrl("owner")] });
 			const cwd = stateDir();
-			const env = new RemoteExecutionEnv({ connection, id: "pi-env:agent-kill", cwd });
+			const env = new RemoteExecutionEnv({
+				...RemoteExecutionEnv.target(await connection.info()),
+				connection,
+				id: "pi-env:agent-kill",
+				cwd,
+			});
 			const running = env.exec(
 				[
 					process.execPath,
@@ -383,7 +393,12 @@ describe.skipIf(process.platform === "win32")("pi-env agent", () => {
 			const start = async (name: string) => {
 				const connection = new Connection({ command: [process.execPath, bridge, relay.clientUrl("owner")] });
 				const cwd = stateDir();
-				const env = new RemoteExecutionEnv({ connection, id: `pi-env:agent-${name}`, cwd });
+				const env = new RemoteExecutionEnv({
+					...RemoteExecutionEnv.target(await connection.info()),
+					connection,
+					id: `pi-env:agent-${name}`,
+					cwd,
+				});
 				const running = env.exec(
 					[
 						process.execPath,

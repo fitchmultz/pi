@@ -36,7 +36,6 @@ import {
 	type RegistryValue,
 	reportError,
 	type Self,
-	type Static,
 	untilAborted,
 	type Writable,
 	withCancel,
@@ -61,7 +60,7 @@ import {
 	reachMachine,
 	scratchRootOf,
 } from "./contract.server.ts";
-import type { MachineId, MachineStatus } from "./contract.ts";
+import type { MachineId, MachineInfo } from "./contract.ts";
 import { messages } from "./messages.ts";
 import { MachineKeeper } from "./own.server.ts";
 import { environmentsPlugin } from "./plugin.ts";
@@ -148,6 +147,7 @@ function theKeeper(table: RegistryTable<MachineKeep>, { report }: ComposeContext
 const NO_KEEPER: MachineKeep = {
 	reach: (machine) => Promise.reject(notLive(machine)),
 	status: () => "ready",
+	info: () => undefined,
 };
 
 /** The refusal of a reach while no keeper is live. */
@@ -201,12 +201,14 @@ class Keeper {
 	readonly #entries = new Map<MachineId, Entry>();
 	/** Each machine's judgement held, from its first reach until its connection is dropped. */
 	readonly #gates = new Map<MachineId, Gate>();
-	#statuses: ReadonlyMap<MachineId, Static<typeof MachineStatus>> = new Map();
+	/** One snapshot for both members: a connected target, a failed connect, or no observation yet. */
+	#statuses: ReadonlyMap<MachineId, MachineInfo | "unavailable"> = new Map();
 	/**
 	 * Ends the following of the connectors. Only that: the observation's `value` is the composition at the keeper's
 	 * open, whose connectors are other plugins' code, which a reload of theirs would then never let go.
 	 */
 	#unfollow: (() => void) | undefined;
+	#lifetime: AbortSignal | undefined;
 	#closed = false;
 	/** What `MachineConnections` gets: a new value at each status change. */
 	readonly published: Writable<MachineKeep>;
@@ -222,6 +224,7 @@ class Keeper {
 	 * reads the next (a routine would fold a change undone meanwhile into nothing).
 	 */
 	follow(context: Context): void {
+		this.#lifetime = context.abortSignal;
 		const observer: NativeObserver<ReadonlyMap<KindName, MachineConnector>> = {
 			advance: (call) => {
 				if (call.kind === "value") this.#connectorsChanged(call.value);
@@ -372,12 +375,17 @@ class Keeper {
 		entry.refusal = refusal;
 		settle(entry, (waiter) => waiter.reject(refusal));
 		void entry.connection.then(closeConnection, () => {});
+		if (entry.host !== undefined) this.#clearStatus(machine);
 	}
 
 	/** Drops machine `machine`'s connection and forgets its status (the machine was deleted). */
 	forget(machine: MachineId): void {
 		this.drop(machine);
-		if (!this.#statuses.has(machine)) return;
+		this.#clearStatus(machine);
+	}
+
+	#clearStatus(machine: MachineId): void {
+		if (this.#closed || !this.#statuses.has(machine)) return;
 		const statuses = new Map(this.#statuses);
 		statuses.delete(machine);
 		this.#statuses = statuses;
@@ -415,7 +423,7 @@ class Keeper {
 			({ host }) => {
 				if (this.#entries.get(machine) !== entry) return;
 				entry.host = host;
-				this.#setStatus(machine, "ready");
+				this.#setStatus(machine, host.info);
 				settle(entry, (waiter) => waiter.resolve(host));
 			},
 			(error: unknown) => {
@@ -438,17 +446,17 @@ class Keeper {
 		return { entry, waiting };
 	}
 
-	#setStatus(machine: MachineId, status: Static<typeof MachineStatus>): void {
-		if (this.#closed || (this.#statuses.get(machine) ?? "ready") === status) return;
+	#setStatus(machine: MachineId, status: MachineInfo | "unavailable"): void {
+		if (this.#closed || this.#statuses.get(machine) === status) return;
 		const statuses = new Map(this.#statuses);
-		if (status === "ready") statuses.delete(machine);
-		else statuses.set(machine, status);
+		statuses.set(machine, status);
 		this.#statuses = statuses;
 		this.#publish();
 	}
 
 	#publish(): void {
-		if (!this.#closed) this.published.set(this.#keep());
+		// A connector can disappear during shutdown, after Chord seals the writable but before native close.
+		if (!this.#closed && !this.#lifetime?.aborted) this.published.set(this.#keep());
 	}
 
 	/** The keeper's side as `MachineConnections` gives it, with the statuses as they are now. */
@@ -456,7 +464,11 @@ class Keeper {
 		const statuses = this.#statuses;
 		return {
 			reach: (machine, kind, context) => this.reach(machine, kind, context),
-			status: (machine) => statuses.get(machine) ?? "ready",
+			status: (machine) => (statuses.get(machine) === "unavailable" ? "unavailable" : "ready"),
+			info: (machine) => {
+				const status = statuses.get(machine);
+				return status === "unavailable" ? undefined : status;
+			},
 		};
 	}
 }
