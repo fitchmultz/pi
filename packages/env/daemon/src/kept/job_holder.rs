@@ -42,6 +42,7 @@ struct Holder {
     file: String,
     scope: String,
     claim: Mutex<File>,
+    relinquished: AtomicBool,
     log_path: String,
     log: Option<Mutex<File>>,
     state: Mutex<State>,
@@ -220,6 +221,7 @@ fn run(folder: PathBuf, file: &str, json: Value) -> Result<(), Failure> {
         file: file.into(),
         scope: scope.into(),
         claim: Mutex::new(claim),
+        relinquished: AtomicBool::new(false),
         log_path: crate::field(&job, "logPath")?.to_owned(),
         log: None,
         state: Mutex::new(State {
@@ -514,11 +516,14 @@ impl Holder {
     }
 
     fn owns_claim(&self) -> bool {
-        self.holds_claim(&self.claim.lock().unwrap())
+        !self.relinquished.load(Ordering::SeqCst) && self.holds_claim(&self.claim.lock().unwrap())
     }
 
     /// Whether this holder owns the claim path, reacquiring it if a cleaner removed it and no other holder has it.
     fn ensure_claim(&self) -> bool {
+        if self.relinquished.load(Ordering::SeqCst) {
+            return false;
+        }
         let mut claim = self.claim.lock().unwrap();
         if self.holds_claim(&claim) {
             return true;
@@ -526,11 +531,18 @@ impl Holder {
         if place::claim_folder(&self.folder, &self.scope).is_err() {
             return false;
         }
-        let Ok(Some(reclaimed)) = jobs::reclaim(&self.folder, &self.file) else {
-            return false;
-        };
-        *claim = reclaimed;
-        true
+        match jobs::reclaim(&self.folder, &self.file) {
+            Ok(jobs::Claim::Acquired(reclaimed)) => {
+                *claim = reclaimed;
+                true
+            }
+            Ok(jobs::Claim::Foreign) => {
+                // Another holder owns this id now; never take over its record if it is later removed.
+                self.relinquished.store(true, Ordering::SeqCst);
+                false
+            }
+            Ok(jobs::Claim::Retry) | Err(_) => false,
+        }
     }
 
     fn write_metadata(&self, mut meta: Value) -> io::Result<()> {
@@ -840,6 +852,7 @@ mod tests {
             file: file.clone(),
             scope: scope.to_string(),
             claim: Mutex::new(claim),
+            relinquished: AtomicBool::new(false),
             log_path: folder.join("job.log").to_string_lossy().into_owned(),
             log: None,
             state: Mutex::new(State {
@@ -932,6 +945,55 @@ mod tests {
         // A fresh holder can still recover the dead replacement's record.
         assert!(jobs::claim(&folder, &file).unwrap().is_some());
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_foreign_holder_permanently_relinquishes_repair() {
+        let scope = place::new_id();
+        let id = "relinquished";
+        let (holder, folder, file, listener) = finished_holder(&scope, id);
+        let claim_path = place::claim(&folder, &file);
+        let metadata_path = place::metadata(&folder, &file);
+        fs::remove_file(&claim_path).unwrap();
+        let mut dead = std::process::Command::new("sh")
+            .arg("-c")
+            .arg("exit 0")
+            .spawn()
+            .unwrap();
+        let dead_pid = dead.id();
+        dead.wait().unwrap();
+        let replacement = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&claim_path)
+            .unwrap();
+        replacement.try_lock().unwrap();
+        fs::write(
+            &metadata_path,
+            json!({"id": id, "scope": scope, "fileId": file, "holder": dead_pid, "state": "running"})
+                .to_string(),
+        )
+        .unwrap();
+        // A repair cycle observes the foreign holder and relinquishes its claim for good.
+        assert!(!holder.ensure_claim());
+        // B finishes or is cancelled and removed while A stays alive.
+        place::remove(&folder, &file);
+        drop(replacement);
+        assert!(!folder.exists());
+        // A's next repair cycle, persistence, and removal do not resurrect its record.
+        assert!(!holder.ensure_claim());
+        {
+            let state = holder.state.lock().unwrap();
+            assert!(holder.persist(&state).is_err());
+        }
+        assert!(!folder.exists());
+        assert!(!claim_path.exists());
+        assert!(!metadata_path.exists());
+        holder.remove(holder.state.lock().unwrap());
+        assert!(!folder.exists());
+        assert!(!listener.in_place(&folder, &file));
     }
 
     #[cfg(unix)]

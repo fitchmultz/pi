@@ -71,19 +71,30 @@ pub(super) fn metadata(folder: &Path, file: &str) -> Result<Option<Value>, Failu
     }
 }
 
+pub(super) enum Claim {
+    Acquired(File),
+    /// Another holder owns the claim path or left a record naming another process.
+    Foreign,
+    /// A concurrent removal or replacement raced this attempt; nothing proves ownership changed.
+    Retry,
+}
+
 /// The OS releases the exclusive lock even on SIGKILL. Serializing stale-file cleanup on the same lock as start
 /// prevents two daemons that found a dead holder from replacing each other's new one.
 pub(super) fn claim(folder: &Path, file: &str) -> Result<Option<File>, Failure> {
-    claim_with(folder, file, false)
+    Ok(match claim_with(folder, file, false)? {
+        Claim::Acquired(file) => Some(file),
+        Claim::Foreign | Claim::Retry => None,
+    })
 }
 
 /// Reclaim a removed claim file for the holder that still owns the job. Only a record naming this process is its own;
 /// a foreign record stays for normal recovery, even while its holder is dead.
-pub(super) fn reclaim(folder: &Path, file: &str) -> Result<Option<File>, Failure> {
+pub(super) fn reclaim(folder: &Path, file: &str) -> Result<Claim, Failure> {
     claim_with(folder, file, true)
 }
 
-fn claim_with(folder: &Path, file: &str, reclaiming: bool) -> Result<Option<File>, Failure> {
+fn claim_with(folder: &Path, file: &str, reclaiming: bool) -> Result<Claim, Failure> {
     let path = place::claim(folder, file);
     let failed = |e: io::Error| Failure::io(&e, "open", &path.to_string_lossy());
     let mut options = OpenOptions::new();
@@ -93,7 +104,7 @@ fn claim_with(folder: &Path, file: &str, reclaiming: bool) -> Result<Option<File
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
             match options.create_new(false).open(&path) {
                 Ok(handle) => handle,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Claim::Retry),
                 Err(e) => return Err(failed(e)),
             }
         }
@@ -101,7 +112,7 @@ fn claim_with(folder: &Path, file: &str, reclaiming: bool) -> Result<Option<File
     };
     match handle.try_lock() {
         Ok(()) => (),
-        Err(TryLockError::WouldBlock) => return Ok(None),
+        Err(TryLockError::WouldBlock) => return Ok(Claim::Foreign),
         Err(TryLockError::Error(e)) => return Err(failed(e)),
     }
     // A concurrent remove may have unlinked our handle before the lock was acquired.
@@ -110,13 +121,17 @@ fn claim_with(folder: &Path, file: &str, reclaiming: bool) -> Result<Option<File
             .metadata()
             .is_ok_and(|held| sys::identity(&named) == sys::identity(&held))
     }) {
-        return Ok(None);
+        return Ok(Claim::Retry);
     }
     if let Some(old) = metadata(folder, file)? {
         let holder = old["holder"].as_u64().and_then(|n| u32::try_from(n).ok());
         if reclaiming {
             // A dead replacement's record is still recoverable by a fresh holder, not this previous owner.
-            return Ok((holder == Some(std::process::id())).then_some(handle));
+            return Ok(if holder == Some(std::process::id()) {
+                Claim::Acquired(handle)
+            } else {
+                Claim::Foreign
+            });
         }
         // A cleaner can unlink both the claim and the socket while the holder still owns the job.
         // A matching birth stamp still identifies the holder during socket repair.
@@ -127,15 +142,19 @@ fn claim_with(folder: &Path, file: &str, reclaiming: bool) -> Result<Option<File
             if let (Some(expected), Some(actual)) =
                 (old["holderStamp"].as_u64(), sys::process_stamp(pid))
             {
-                return Ok((expected != actual).then_some(handle));
+                return Ok(if expected != actual {
+                    Claim::Acquired(handle)
+                } else {
+                    Claim::Foreign
+                });
             }
             // Without a stamp, a live PID alone could belong to an unrelated process.
             if connect(folder, file).is_ok() {
-                return Ok(None);
+                return Ok(Claim::Foreign);
             }
         }
     }
-    Ok(Some(handle))
+    Ok(Claim::Acquired(handle))
 }
 
 fn broken(error: io::Error) -> Failure {
