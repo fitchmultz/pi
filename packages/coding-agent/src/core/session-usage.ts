@@ -1,5 +1,5 @@
 import type { Usage } from "@earendil-works/pi-ai/compat";
-import { arr, bool, compile, int, map, num, obj, opt, str } from "@earendil-works/pi-schema";
+import { arr, bool, compile, int, num, obj, opt, str } from "@earendil-works/pi-schema";
 import type { SessionEntry } from "./session-manager.ts";
 import { combineUsage, getUsageRows } from "./usage-totals.ts";
 
@@ -59,7 +59,15 @@ const usage = obj({
 	cacheWrite12h: opt(amount),
 	reasoning: opt(amount),
 	imageOutput: opt(amount),
-	inputTokensByModality: opt(map(amount)),
+	inputTokensByModality: opt(
+		obj({
+			text: opt(amount),
+			image: opt(amount),
+			audio: opt(amount),
+			video: opt(amount),
+			document: opt(amount),
+		}),
+	),
 	cost: obj({ ...components, total: amount, totalFromProvider: opt(bool()) }),
 });
 const resultSchema = compile(

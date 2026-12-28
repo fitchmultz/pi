@@ -52,6 +52,7 @@ function started(
 		readonly held?: (key: number) => Promise<void> | undefined;
 		readonly subagents?: boolean;
 		readonly existing?: readonly number[];
+		readonly beforeObserve?: () => void;
 		readonly beforeScan?: () => void;
 		/** The report's answer, or a failure. */
 		readonly answer?: () => Promise<{ readonly kind: "applied" }>;
@@ -104,6 +105,7 @@ function started(
 		active,
 		durable: {
 			observeCommits: (observer: { advance(value: object): void }) => {
+				options.beforeObserve?.();
 				committed = () => observer.advance({ changes: [{ type: "entry" }] });
 				return {
 					detach: () => {
@@ -454,6 +456,50 @@ function deliver(
 const NOTHING = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
 
 describe("the session's spend", () => {
+	it("survives a Durable that closed before subscription and follows the next harness", async () => {
+		let refused = true;
+		let scans = 0;
+		const { reporter, harness, spends } = started({
+			beforeObserve: () => {
+				if (refused) throw new Error("Session is closed");
+			},
+			beforeScan: () => {
+				scans++;
+			},
+		});
+		reporter.sync();
+		await settle();
+		assert.equal(scans, 0);
+		assert.equal(spends.length, 0);
+		refused = false;
+		reporter.attach({ ...harness });
+		await settle();
+		assert.equal(scans, 1);
+		assert.deepEqual(
+			spends.at(-1)?.conversations.map((row) => row.name),
+			["main", "helper"],
+		);
+	});
+
+	it("retains the registered agent name when a scan retries a failed attachment", async () => {
+		let attempts = 0;
+		const { spends, reports } = started({
+			existing: [1, 2],
+			fails: (key) => key === 2 && ++attempts === 1,
+		});
+		await settle();
+		assert.equal(attempts, 2);
+		assert.deepEqual(
+			spends.at(-1)?.conversations.map((row) => row.name),
+			["main", "helper"],
+		);
+		assert.ok(
+			reports.some((report) =>
+				report.conversations?.some((row) => row.conversation === SUB && row.name === "helper"),
+			),
+		);
+	});
+
 	for (const event of ["settings", "commit"]) {
 		it(`retries a failed conversation scan on the next ${event} change, without a partial total`, async () => {
 			let scans = 0;

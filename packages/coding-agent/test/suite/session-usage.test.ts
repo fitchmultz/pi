@@ -9,7 +9,7 @@ import { exportSessionToHtml } from "../../src/core/export-html/index.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
 import { parseSessionUsage } from "../../src/core/session-usage.ts";
 import { initTheme } from "../../src/core/theme/theme.ts";
-import { getUsageCostBreakdown } from "../../src/core/usage-totals.ts";
+import { combineUsage, getUsageCostBreakdown } from "../../src/core/usage-totals.ts";
 import { InteractiveMode } from "../../src/modes/interactive/interactive-mode.ts";
 import { stripAnsi } from "../../src/utils/ansi.ts";
 import { createHarness, type Harness, type HarnessOptions } from "./harness.ts";
@@ -50,6 +50,15 @@ function showSession(h: Harness) {
 }
 
 describe("session usage", () => {
+	it("rejects unknown modalities and never adds inherited properties to journal token counts", () => {
+		const inputTokensByModality = { text: 10, toString: 5 };
+		const invalid = { ...usage, inputTokensByModality };
+		expect(() => parseSessionUsage({ sources: [{ ...source, rows: [{ ...row, usage: invalid }] }] })).toThrow(
+			"inputTokensByModality",
+		);
+		expect(combineUsage(invalid, invalid).inputTokensByModality).toEqual({ text: 20, toString: 10 });
+	});
+
 	it("rejects malformed contributions before totals or RPC serialization", () => {
 		expect(() => parseSessionUsage({ sources: {} })).toThrow("session_usage");
 		const invalid = { ...row, usage: { ...usage, cost: { ...usage.cost, total: Number.NaN } } };

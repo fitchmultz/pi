@@ -41,7 +41,8 @@ function combineInputTokensByModality(
 			number | undefined,
 		][]) {
 			if (count === undefined) continue;
-			combined[modality] = (combined[modality] ?? 0) + count;
+			const previous = Object.hasOwn(combined, modality) ? (combined[modality] ?? 0) : 0;
+			combined[modality] = previous + count;
 		}
 	}
 	return Object.keys(combined).length > 0 ? combined : undefined;

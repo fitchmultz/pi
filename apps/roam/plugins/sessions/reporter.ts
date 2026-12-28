@@ -49,6 +49,7 @@ import {
 import type { ModelId, ProviderId } from "@earendil-works/pi-roam/v1/providers";
 import {
 	type AgentState,
+	type CommitObserver,
 	type ConversationView,
 	type Cursor,
 	LiveDoc,
@@ -205,9 +206,12 @@ export class Reporter {
 		if (harness === undefined) return;
 		// A reporter reloaded during archive may see the prior harness after Durable closed.
 		if (harness.closing) return;
+		if (!this.#discover(harness)) {
+			this.#harness = undefined;
+			return;
+		}
 		this.#watch(harness, harness.deadline, "the deadline");
 		this.#watch(harness, harness.active, "whether a task can run");
-		this.#discover(harness);
 		this.sync();
 	}
 
@@ -215,9 +219,9 @@ export class Reporter {
 	 * Subscribe before scanning so a child created during startup cannot fall between the two. Conversations persist
 	 * after their owning tasks finish. Their ids, not the live task graph, determine whose spend belongs here.
 	 */
-	#discover(harness: OpenHarness): void {
+	#discover(harness: OpenHarness): boolean {
 		let detached = false;
-		const observation = harness.durable.observeCommits({
+		const observer: CommitObserver = {
 			advance: ({ changes }) => {
 				if (!this.#scanned && !this.#scanning) {
 					queueMicrotask(() => {
@@ -235,11 +239,18 @@ export class Reporter {
 				}
 			},
 			end: () => {},
-		});
-		this.#stopWatches.push(() => {
-			detached = true;
-			observation.detach();
-		});
+		};
+		try {
+			const observation = harness.durable.observeCommits(observer);
+			this.#stopWatches.push(() => {
+				detached = true;
+				observation.detach();
+			});
+			return true;
+		} catch (error) {
+			if (!harness.closing) this.#failed("the session's commits", error);
+			return false;
+		}
 	}
 
 	/** Retry a failed scan only on a later settings change or commit. A detached pass cannot publish or clear a newer one. */
@@ -331,6 +342,10 @@ export class Reporter {
 	/** Starts following conversation `key` of `harness` (named `name`), recording into its `Seen`. */
 	#follow(harness: OpenHarness, key: ConversationKey, name?: string): void {
 		if (this.#followed.has(key)) return;
+		const settings = this.#settings.value;
+		if (name === undefined && settings?.known) {
+			name = key === settings.main ? MAIN_NAME : settings.conversations.get(key)?.name;
+		}
 		const seen: Seen = {
 			key,
 			name,
