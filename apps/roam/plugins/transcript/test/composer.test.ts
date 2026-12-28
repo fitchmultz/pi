@@ -1244,6 +1244,59 @@ describe("the composer", { skip: BROWSER_SKIP }, () => {
 		});
 	}
 
+	// Real page load and network gate: a send held on the wire before it reaches the server is reloaded into its own
+	// recovery action, apart from the draft typed after it; Retry sends once and the newer draft stays sendable.
+	it("restores an unacknowledged send across a page load apart from a newer draft, and retries it once", async () => {
+		const own = await composerWorld({ name: "desktop", viewport: DESKTOP, scheme: "dark" }, "participant", "Nora");
+		try {
+			const { browser } = own.world.page;
+			await own.show();
+			await own.world.shows("[data-composer] [data-message]");
+			await gateFrames(own.world.page, "first message");
+			await browser.type("[data-message]", "first message");
+			await browser.click("[data-composer-send]");
+			await gatedFrames(own.world.page);
+			await browser.wait(`document.querySelector("[data-message]")?.textContent.trim() === ""`);
+			await browser.type("[data-message]", "second draft");
+			await browser.wait(`document.querySelector("[data-message]")?.textContent.includes("second draft")`);
+			await own.reload();
+			await own.world.shows("[data-composer] [data-message]");
+			await browser.wait(`document.querySelector("[data-message]")?.textContent.includes("second draft")`);
+			await own.world.shows("[data-composer-unsent] [data-transcript-action='retry']");
+			assert.match(
+				await browser.text("[data-composer-unsent]"),
+				/first message/,
+				"the held send is shown apart from the newer draft",
+			);
+			assert.equal(
+				await browser.evaluate(`document.querySelector("[data-message]")?.textContent.includes("first message")`),
+				false,
+				"the send is not merged into the editor",
+			);
+			await browser.click("[data-composer-unsent] [data-transcript-action='retry']");
+			await own.world.shows("[data-transcript-user]");
+			await browser.wait(
+				`[...document.querySelectorAll("[data-transcript-user]")].some((row) => row.textContent.includes("first message"))`,
+			);
+			await own.world.gone("[data-composer-unsent]");
+			assert.match(await field(own.world), /second draft/, "the newer draft stays independently sendable");
+			await browser.click("[data-composer-send]");
+			await browser.wait(
+				`[...document.querySelectorAll("[data-transcript-user]")].some((row) => row.textContent.includes("second draft"))`,
+			);
+			assert.equal(
+				await browser.evaluate<number>(
+					`[...document.querySelectorAll("[data-transcript-user]")].filter((row) => row.textContent.includes("first message")).length`,
+				),
+				1,
+				"one first message, no duplicate",
+			);
+			assert.deepEqual(browser.errors, []);
+		} finally {
+			await closing(own.world);
+		}
+	});
+
 	for (const look of LOOKS) {
 		describe(`readers, ${look.name}`, () => {
 			let kim: Awaited<ReturnType<typeof composerWorld>> | undefined;

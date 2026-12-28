@@ -16,7 +16,7 @@
 // the feed is held with Send, so asking never starts a worker the feed hadn't.
 
 import { Composer as ElanorComposer, Notice } from "@earendil-works/elanor-react";
-import { type Context, type SessionId, uuidv7 } from "@earendil-works/pi-roam/v1";
+import { type Context, isChordError, type SessionId, uuidv7 } from "@earendil-works/pi-roam/v1";
 import type { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import { Mentions, type MentionWhere } from "@earendil-works/pi-roam/v1/mentions";
 import type { ProviderRows } from "@earendil-works/pi-roam/v1/providers";
@@ -32,6 +32,7 @@ import {
 	ErrorLine,
 	type Held,
 	useAction,
+	useErrorText,
 	useHeld,
 	useHost,
 	useMe,
@@ -74,12 +75,12 @@ import {
 } from "./contract.web.ts";
 import { useConversationHold } from "./conversation-hold.ts";
 import type { ConversationModel, ConversationModels } from "./conversation-model.ts";
-import { conversationDraft } from "./draft.ts";
+import { conversationDraft, draftStoreOf } from "./draft.ts";
 import { ConversationFigures } from "./figures.tsx";
 import { handedOut } from "./handed-sends.tsx";
 import { type Compacting, useCompactContext, useStopRun } from "./menu-commands.tsx";
 import { messages } from "./messages.ts";
-import { type ModelSetter, useModelChoice } from "./model-choice.ts";
+import { ModelRefused, type ModelSetter, useModelChoice } from "./model-choice.ts";
 import { useTakenBack } from "./taken-back.ts";
 import { useTouch } from "./touch.ts";
 import { useSliceSubscribe } from "./transcript-context.ts";
@@ -255,8 +256,9 @@ function Wired(
 	const pending = mode?.on === true && access.kind === "loading";
 	const { afterPick } = choice;
 	const { overlap: sending } = useAction(sender);
+	const errorText = useErrorText();
 	const send = useCallback(
-		async (parts: readonly SendPart[], { whenBusy, to }: SendHow, ctx: Context) => {
+		async (parts: readonly SendPart[], { whenBusy, to, requestId: given, expectedModel }: SendHow, ctx: Context) => {
 			// A replacement Composer may submit even while the built-in one disables Send.
 			if (pending) throw new Error(t("loading"));
 			// Without Configure the text goes to the agent as typed.
@@ -271,18 +273,37 @@ function Wired(
 			if (restore?.kind === "archived") await restore.archive.archiveAgent({ conversation, archived: false }, ctx);
 			// After the messages handed into this conversation before it (a new session's first one, on its way).
 			await handedOut(host, session, conversation, ctx);
-			const input = { parts: [...parts], whenBusy, to, requestId: uuidv7() };
-			if (afterPick === undefined || (to === "people" && !mentionsOwnAgent(parts, session)))
-				return sender.submit(input, ctx);
+			const requestId = given ?? uuidv7();
+			const input = { parts: [...parts], whenBusy, to, requestId };
+			const submit = async (pick?: ModelChoice) => {
+				try {
+					return await sender.submit(pick === undefined ? input : { ...input, expectedModel: pick }, ctx);
+				} catch (error) {
+					if (modelNotApplied(error)) throw new ModelRefused(errorText(error), { cause: error });
+					throw error;
+				}
+			};
+			// A recovered send already carries the model pick its original send expected: the worker checks it.
+			if (expectedModel !== undefined) return submit(expectedModel);
+			if (afterPick === undefined || (to === "people" && !mentionsOwnAgent(parts, session))) return submit();
 			// Keep the feed held across both waits, even if the person leaves the session.
 			const result = await sending(() =>
 				afterPick(async (expectedModel) => {
-					await sender.submit({ ...input, expectedModel }, ctx);
-				}, ctx),
+					if (person !== undefined) draftStoreOf(host, person, draft).setExpectedModel(requestId, expectedModel);
+					await submit(expectedModel);
+				}, ctx).then(
+					() => ({ ok: true as const }),
+					(error: unknown) => ({ ok: false as const, error }),
+				),
 			);
 			if (result.kind === "failed") throw new Error(result.error);
+			if (!result.value.ok) throw result.value.error;
 		},
-		[sender, restore, conversation, compact, host, session, pending, t, afterPick, sending],
+		[sender, restore, conversation, compact, host, session, pending, t, afterPick, sending, person, draft, errorText],
+	);
+	const checkSent = useMemo<ComposerProps["checkSent"]>(
+		() => (sender === undefined ? undefined : (request, ctx) => sender.sent(request, ctx)),
+		[sender],
 	);
 	const mentions = useHeld(Mentions, { session, conversation }, NO_READ);
 	// Send's `check`: the reference's own method, one function while Send stays.
@@ -334,6 +355,7 @@ function Wired(
 					draft={draft}
 					where={where}
 					send={send}
+					checkSent={checkSent}
 					check={check}
 					stop={busy ? stop : undefined}
 					footer={footer}
@@ -346,6 +368,17 @@ function Wired(
 			</ChatPending>
 		</>
 	);
+}
+
+/** Whether `error` is the harness refusing `expectedModel` at submit/follow-up: a model refusal, not a send refusal. */
+function modelNotApplied(error: unknown): boolean {
+	if (!isChordError(error, "invalid") || error.reason !== "args") return false;
+	const details = error.details;
+	if (typeof details !== "object" || details === null || !("message" in details)) return false;
+	const message = (details as { readonly message?: unknown }).message;
+	if (typeof message !== "object" || message === null) return false;
+	const record = message as { readonly namespace?: unknown; readonly key?: unknown };
+	return record.namespace === "pi.harness" && record.key === "modelNotApplied";
 }
 
 /** A state above the composer's field: Elanor's warning notice without a ×, announced when `live`, with `action`. */

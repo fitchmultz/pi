@@ -4,13 +4,13 @@
 
 import assert from "node:assert/strict";
 import { beforeEach, describe, it } from "node:test";
-import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
+import { ChordError, BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
 import type { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import { ModelProvider } from "@earendil-works/pi-roam/v1/providers";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
 import { type ComponentPage, componentPage } from "@earendil-works/pi-roam/v1/testing/component";
 import { waitFor } from "@testing-library/dom";
-import { type ShownModelChoice, useModelChoice } from "../model-choice.ts";
+import { ModelRefused, type ShownModelChoice, useModelChoice } from "../model-choice.ts";
 
 const provider = ids.thing("anthropic", ModelProvider);
 const SAVED: ModelChoice = { provider, model: ids.model("haiku"), thinking: "off" };
@@ -126,6 +126,27 @@ describe("the model choice's picks", () => {
 		page.render(<AcceptedPicker saved={FIRST} />);
 		await waitFor(() => assert.equal(accepted!.chosen?.model, FIRST.model));
 		assert.ok(accepted!.afterPick !== undefined, "the taken pick's guard survives until its row arrives");
+		assert.deepEqual(page.errors, []);
+	});
+
+	it("keeps the setter's transport error as the cause of a pick refused while a send waits for it", async () => {
+		writes = [];
+		page.render(<AcceptedPicker saved={SAVED} />);
+		await waitFor(() => assert.ok(accepted !== undefined));
+		accepted!.choose(FIRST);
+		await waitFor(() => assert.equal(writes.length, 1));
+		await waitFor(() => assert.ok(accepted!.afterPick !== undefined));
+		const guard = accepted!.afterPick;
+		assert.ok(guard);
+		const cause = new ChordError({ code: "unavailable", message: "the link closed" });
+		let refused: unknown;
+		const waiting = guard(async () => {}, context).catch((error: unknown) => {
+			refused = error;
+		});
+		writes[0]!.settle(cause);
+		await waiting;
+		assert.ok(refused instanceof ModelRefused, "the waiting send gets a model refusal");
+		assert.equal(refused.cause, cause, "its cause is the original transport error");
 		assert.deepEqual(page.errors, []);
 	});
 });

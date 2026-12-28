@@ -1,0 +1,394 @@
+// A page load's recovery actions in the composer: an unacknowledged send stays apart from the editor (the person's
+// later draft B stays independently sendable), carries its request id and model pick to Retry, and disappears when
+// `checkSent` says its server already has it; a send still waiting on uploads keeps only its file names and words, with
+// the composer's attach-again notice and no Retry; a new-session screen's send is never kept as pending recovery.
+
+import assert from "node:assert/strict";
+import { it } from "node:test";
+import { ChordError } from "@earendil-works/pi-roam/v1";
+import { ModelProvider } from "@earendil-works/pi-roam/v1/providers";
+import type { SendPart } from "@earendil-works/pi-roam/v1/sessions";
+import { ids } from "@earendil-works/pi-roam/v1/testing";
+import { waitFor } from "@testing-library/dom";
+import { Known, storedPage } from "../../../test/stored-slots.tsx";
+import { MessageComposer } from "../composer.tsx";
+import type { SendHow } from "../contract.web.ts";
+import { ModelRefused } from "../model-choice.ts";
+
+const key = (person: ReturnType<typeof ids.person>) => `pi.page-slot:${person}:pi.transcript.draft:${person}:recovery`;
+const record = (value: unknown) => JSON.stringify({ version: 1, lastUse: 1, value, evict: "last" });
+
+const MODEL = { provider: ids.thing("provider", ModelProvider), model: ids.model("m1"), thinking: "high" } as const;
+
+type Sent = { readonly parts: readonly SendPart[]; readonly how: SendHow };
+
+/** A composer in an existing session, its field text and what it sends. */
+function composer(
+	page: Awaited<ReturnType<typeof storedPage>>,
+	sent: Sent[],
+	check: (requestId: string) => Promise<boolean>,
+) {
+	return {
+		draft: "recovery",
+		where: { workspace: page.pi, session: ids.session("deploy") },
+		checkSent: ({ requestId }: { readonly requestId: string }) => check(requestId),
+		send: (_parts: readonly SendPart[], _how: SendHow) => {
+			sent.push({ parts: _parts, how: _how });
+			return Promise.resolve(null);
+		},
+	};
+}
+
+const field = () => document.querySelector<HTMLElement>("[data-message]")?.textContent ?? "";
+function present<T extends HTMLElement = HTMLElement>(selector: string) {
+	return waitFor(() => {
+		const found = document.querySelector<T>(selector);
+		assert.ok(found !== null, `${selector} there`);
+		return found;
+	});
+}
+function gone(selector: string) {
+	return waitFor(() => assert.equal(document.querySelector(selector), null, `${selector} gone`));
+}
+function sentAt(sent: readonly Sent[], index: number): Sent {
+	const entry = sent.at(index);
+	assert.ok(entry !== undefined, `send ${index} there`);
+	return entry;
+}
+
+await it("keeps an unacknowledged send apart from the newer draft and retries it with its own id and model pick", async () => {
+	const pending = {
+		send: 1,
+		message: ["first"],
+		requestId: "req-first",
+		how: { whenBusy: "followUp", to: "agent" },
+		expectedModel: MODEL,
+	};
+	const page = await storedPage((person) => ({
+		[key(person)]: record({ words: ["second"], pending: [pending] }),
+	}));
+	const sent: Sent[] = [];
+	const checked: string[] = [];
+	page.render(
+		<Known>
+			<MessageComposer
+				{...composer(page, sent, async (requestId) => {
+					checked.push(requestId);
+					return false;
+				})}
+			/>
+		</Known>,
+	);
+	await waitFor(() => assert.equal(field(), "second"));
+	const row = await present("[data-composer-unsent]");
+	assert.match(row.textContent, /first/, "the unacknowledged send is shown apart from the draft");
+	await waitFor(() => assert.deepEqual(checked, ["req-first"], "asked once whether Durable has it"));
+	assert.equal(sent.length, 0, "a recovery action alone sends nothing");
+	const retry = await present("[data-transcript-action='retry']");
+	await page.user.click(retry);
+	await waitFor(() => assert.equal(sent.length, 1));
+	const first = sentAt(sent, 0);
+	assert.deepEqual(first.parts, ["first"]);
+	assert.equal(first.how.requestId, "req-first", "the retry keeps the original identity");
+	assert.deepEqual(first.how.expectedModel, MODEL, "and the original model pick");
+	await gone("[data-composer-unsent]");
+	assert.equal(field(), "second", "the newer draft was never merged into it or cleared");
+});
+
+await it("dismisses a pending send the server already has, without sending it again", async () => {
+	const pending = {
+		send: 1,
+		message: ["already admitted"],
+		requestId: "req-admitted",
+		how: { whenBusy: "steer", to: "agent" },
+	};
+	const page = await storedPage((person) => ({
+		[key(person)]: record({ words: ["second"], pending: [pending] }),
+	}));
+	const sent: Sent[] = [];
+	page.render(
+		<Known>
+			<MessageComposer {...composer(page, sent, async () => true)} />
+		</Known>,
+	);
+	await waitFor(() => assert.equal(field(), "second"));
+	await gone("[data-composer-unsent]");
+	assert.equal(sent.length, 0, "checked as admitted: no retry");
+	assert.equal(document.querySelector("[data-transcript-action='retry']"), null);
+});
+
+await it("keeps a send unconfirmed by a disconnect as its own recovery action with its original id, never merged into a newer draft", async () => {
+	const page = await storedPage();
+	const sent: Sent[] = [];
+	let rejectFirst: ((error: unknown) => void) | undefined;
+	page.render(
+		<Known>
+			<MessageComposer
+				draft="recovery"
+				where={{ workspace: page.pi, session: ids.session("deploy") }}
+				checkSent={async () => false}
+				send={(parts, how) => {
+					sent.push({ parts, how });
+					if (sent.length === 1) {
+						return new Promise((_resolve, reject) => {
+							rejectFirst = reject;
+						});
+					}
+					return Promise.resolve(null);
+				}}
+			/>
+		</Known>,
+	);
+	const fieldElement = await present("[data-message]");
+	await page.user.click(fieldElement);
+	await page.user.keyboard("first");
+	await page.user.click(await present("[data-composer-send]"));
+	await waitFor(() => assert.equal(sent.length, 1));
+	await waitFor(() => assert.equal(field(), ""));
+	await page.user.click(fieldElement);
+	await page.user.keyboard("second");
+	await waitFor(() => assert.equal(field(), "second"));
+	const reject = rejectFirst;
+	assert.ok(reject !== undefined, "the first send is waiting");
+	reject(new ChordError({ code: "unavailable", message: "the link closed" }));
+	const row = await present("[data-composer-unsent]");
+	await waitFor(() => assert.match(row.textContent, /first/));
+	assert.equal(field(), "second", "the newer draft stays its own text");
+	const retry = await present("[data-transcript-action='retry']");
+	const originalId = sentAt(sent, 0).how.requestId;
+	assert.ok(originalId !== undefined);
+	assert.equal(sent.length, 1, "an unconfirmed send is not resent automatically");
+	await page.user.click(retry);
+	await waitFor(() => assert.equal(sent.length, 2));
+	assert.equal(sentAt(sent, 1).how.requestId, originalId, "the retry reuses the original request id");
+	assert.deepEqual(sentAt(sent, 1).parts, ["first"]);
+	await gone("[data-composer-unsent]");
+	assert.equal(field(), "second", "the newer draft was never merged into it or cleared");
+});
+
+await it("keeps a model-refused send pending with Retry semantics unchanged and Edit apart from a newer draft", async () => {
+	const page = await storedPage();
+	const sent: Sent[] = [];
+	let rejectFirst: ((error: unknown) => void) | undefined;
+	page.render(
+		<Known>
+			<MessageComposer
+				draft="recovery"
+				where={{ workspace: page.pi, session: ids.session("deploy") }}
+				checkSent={async () => false}
+				send={(parts, how) => {
+					sent.push({ parts, how });
+					if (sent.length === 1) {
+						return new Promise((_resolve, reject) => {
+							rejectFirst = reject;
+						});
+					}
+					return Promise.resolve(null);
+				}}
+			/>
+		</Known>,
+	);
+	const fieldElement = await present("[data-message]");
+	await page.user.click(fieldElement);
+	await page.user.keyboard("first");
+	await page.user.click(await present("[data-composer-send]"));
+	await waitFor(() => assert.equal(sent.length, 1));
+	await waitFor(() => assert.equal(field(), ""));
+	await page.user.click(fieldElement);
+	await page.user.keyboard("second");
+	await waitFor(() => assert.equal(field(), "second"));
+	const reject = rejectFirst;
+	assert.ok(reject !== undefined, "the first send is waiting");
+	reject(new ModelRefused("sonnet wasn't chosen: not offered"));
+	const row = await present("[data-composer-unsent]");
+	await waitFor(() => assert.match(row.textContent, /first/));
+	assert.equal(field(), "second", "the newer draft stays its own text");
+	assert.equal(
+		document.querySelector("[data-transcript-action='edit']"),
+		null,
+		"no Edit while a newer draft is in the box",
+	);
+	const retry = await present("[data-transcript-action='retry']");
+	const originalId = sentAt(sent, 0).how.requestId;
+	assert.ok(originalId !== undefined);
+	await page.user.click(retry);
+	await waitFor(() => assert.equal(sent.length, 2));
+	assert.equal(sentAt(sent, 1).how.requestId, originalId, "Retry keeps the original request id");
+	await gone("[data-composer-unsent]");
+	assert.equal(field(), "second");
+});
+
+await it("edits a model-refused pending send into an empty box", async () => {
+	const pending = {
+		send: 1,
+		message: ["first"],
+		requestId: "req-model",
+		how: { whenBusy: "steer", to: "agent" },
+		modelRefused: true,
+	};
+	const page = await storedPage((person) => ({ [key(person)]: record({ words: [], pending: [pending] }) }));
+	const sent: Sent[] = [];
+	page.render(
+		<Known>
+			<MessageComposer {...composer(page, sent, async () => false)} />
+		</Known>,
+	);
+	const edit = await present("[data-transcript-action='edit']");
+	assert.equal(sent.length, 0);
+	await page.user.click(edit);
+	await waitFor(() => assert.equal(field(), "first"));
+	await gone("[data-composer-unsent]");
+});
+
+await it("disables Retry, Edit, and Dismiss while a pending send's retry is in flight", async () => {
+	const pending = {
+		send: 1,
+		message: ["first"],
+		requestId: "req-retrying",
+		how: { whenBusy: "steer", to: "agent" },
+		modelRefused: true,
+	};
+	const page = await storedPage((person) => ({ [key(person)]: record({ words: [], pending: [pending] }) }));
+	let answer: (() => void) | undefined;
+	page.render(
+		<Known>
+			<MessageComposer
+				draft="recovery"
+				where={{ workspace: page.pi, session: ids.session("deploy") }}
+				checkSent={async () => false}
+				send={() =>
+					new Promise((resolve) => {
+						answer = () => resolve(null);
+					})
+				}
+			/>
+		</Known>,
+	);
+	const retry = await present("[data-transcript-action='retry']");
+	await page.user.click(retry);
+	await waitFor(() => assert.ok(answer !== undefined));
+	const edit = await present<HTMLButtonElement>("[data-transcript-action='edit']");
+	const retrying = await present<HTMLButtonElement>("[data-transcript-action='retry']");
+	const dismiss = await present<HTMLButtonElement>("[data-transcript-action='dismiss']");
+	assert.equal(retrying.disabled, true, "Retry is disabled while the retry is out");
+	assert.equal(edit.disabled, true, "Edit is disabled while the retry is out");
+	assert.equal(dismiss.disabled, true, "Dismiss is disabled while the retry is out");
+	assert.equal(field(), "", "the message stays pending, not moved into the editor");
+	const finish = answer;
+	assert.ok(finish !== undefined);
+	finish();
+	await gone("[data-composer-unsent]");
+});
+
+await it("keeps an upload-interrupted send separate from a later draft, with names and the attach-again notice, no Retry", async () => {
+	const pending = {
+		send: 1,
+		message: ["see ", " here"],
+		requestId: "req-upload",
+		how: { whenBusy: "steer", to: "agent" },
+		attachments: [{ id: "u1", label: "photo.png", at: 1 }],
+	};
+	const page = await storedPage((person) => ({
+		[key(person)]: record({ words: ["second"], pending: [pending] }),
+	}));
+	const sent: Sent[] = [];
+	page.render(
+		<Known>
+			<MessageComposer {...composer(page, sent, async () => false)} />
+		</Known>,
+	);
+	await waitFor(() => assert.equal(field(), "second"));
+	const notice = await present("[data-upload-unheld]");
+	assert.match(notice.textContent, /photo\.png was attached before an update/);
+	const row = await present("[data-composer-unsent]");
+	assert.match(row.textContent, /see\s+here/, "its words are retained");
+	assert.equal(row.querySelector("[data-transcript-action='retry']"), null, "no Retry would send it without the file");
+	const send = await present("[data-composer-send]");
+	await page.user.click(send);
+	await waitFor(() => assert.equal(sent.length, 1));
+	assert.deepEqual(sentAt(sent, 0).parts, ["second"], "the newer draft sends on its own");
+	assert.notEqual(sentAt(sent, 0).how.requestId, "req-upload", "with its own identity");
+	const dismiss = await present<HTMLButtonElement>("[data-transcript-action='dismiss']");
+	await page.user.click(dismiss);
+	await gone("[data-composer-unsent]");
+	await gone("[data-upload-unheld]");
+});
+
+await it("edits an upload-interrupted send into the box only when empty, keeping its lost file warned and never clobbering a later draft", async () => {
+	const pending = {
+		send: 1,
+		message: ["see ", " here"],
+		requestId: "req-upload",
+		how: { whenBusy: "steer", to: "agent" },
+		attachments: [{ id: "u1", label: "photo.png", at: 1 }],
+	};
+	const page = await storedPage((person) => ({
+		[key(person)]: record({ words: ["second"], pending: [pending] }),
+	}));
+	const sent: Sent[] = [];
+	page.render(
+		<Known>
+			<MessageComposer {...composer(page, sent, async () => false)} />
+		</Known>,
+	);
+	await waitFor(() => assert.equal(field(), "second"));
+	assert.equal(
+		document.querySelector("[data-transcript-action='edit']"),
+		null,
+		"no Edit while a newer draft is in the box",
+	);
+	const fieldElement = await present("[data-message]");
+	await page.user.click(fieldElement);
+	await page.user.keyboard("{End}{Backspace>6/}");
+	await waitFor(() => assert.equal(field().trim(), ""));
+	const edit = await present("[data-transcript-action='edit']");
+	await page.user.click(edit);
+	await waitFor(() => assert.match(field(), /see/));
+	assert.match(field(), /here/);
+	assert.equal(document.querySelector("[data-composer-unsent]"), null, "the recovery row became the draft");
+	await present("[data-message] [data-chip-kind='upload']");
+	const warning = await present("[data-upload-unheld]");
+	assert.match(warning.textContent, /photo\.png was attached before an update/);
+	const lost = Object.values<string>(localStorage).flatMap((value) => {
+		let parsed: unknown;
+		try {
+			parsed = JSON.parse(value);
+		} catch {
+			return [];
+		}
+		if (typeof parsed !== "object" || parsed === null || !("value" in parsed)) {
+			return [];
+		}
+		const stored = parsed.value;
+		if (typeof stored !== "object" || stored === null || !("lost" in stored)) {
+			return [];
+		}
+		return [stored.lost];
+	});
+	assert.deepEqual(lost, [[{ id: "u1", label: "photo.png", at: 1 }]], "the lost file stays durable");
+});
+
+await it("never keeps a new-session screen send as pending recovery", async () => {
+	const page = await storedPage();
+	let sent: readonly SendPart[] | undefined;
+	page.render(
+		<Known>
+			<MessageComposer
+				draft="recovery"
+				where={{ workspace: page.pi }}
+				send={(parts) => {
+					sent = parts;
+					return new Promise(() => {});
+				}}
+			/>
+		</Known>,
+	);
+	const fieldElement = await present("[data-message]");
+	await page.user.click(fieldElement);
+	await page.user.keyboard("new session message");
+	const send = await present("[data-composer-send]");
+	await page.user.click(send);
+	await waitFor(() => assert.deepEqual(sent, ["new session message"]));
+	const draftName = Object.keys(localStorage).find((name) => name.includes(":pi.transcript.draft:"));
+	assert.equal(draftName === undefined ? null : localStorage.getItem(draftName), null, "no pending recovery kept");
+});

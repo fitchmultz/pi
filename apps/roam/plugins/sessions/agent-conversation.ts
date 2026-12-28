@@ -203,6 +203,15 @@ export function serveAgentConversation(host: FacetHost<PiRoamPrincipal>): void {
 					await opened.submit({ type: "continue" }, ctx);
 					return null;
 				},
+				// Whether the caller's request id was already admitted (an input or a chat write): a page load uses this
+				// rather than retrying a send Durable has; another person's id never answers for theirs.
+				sent: async ({ requestId }, ctx) => {
+					const author = authorOf(ctx.principal);
+					const { conversation: opened } = await open(ctx);
+					const request = `sessions:${author.person}:${requestId}`;
+					const record = await opened.commit((tx) => tx.submissionByRequest(id, request), ctx);
+					return record !== undefined;
+				},
 				// Only its sender: the queued input's author is the caller (by person, so any of their sign-ins). Read from
 				// the followed view, which the page offered it from: an input placed or withdrawn since is not in it
 				// (`gone`), and one placed between that read and the abort is Durable's `already_placed`.

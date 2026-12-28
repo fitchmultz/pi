@@ -15,11 +15,15 @@ import {
 	type ComposerSubmitDetails,
 	Notice,
 } from "@earendil-works/elanor-react";
-import { checkValue, type PersonId } from "@earendil-works/pi-roam/v1";
+import { BACKGROUND_CONTEXT, type Context, checkValue, isChordError, type PersonId } from "@earendil-works/pi-roam/v1";
 import type { MentionWhere } from "@earendil-works/pi-roam/v1/mentions";
 import type { SendPart, SendTo, WhenBusy } from "@earendil-works/pi-roam/v1/sessions";
 import {
+	CloseIcon,
+	EditIcon,
+	RefreshIcon,
 	useAction,
+	useErrorText,
 	useHost,
 	useKeyMatch,
 	useMe,
@@ -56,6 +60,7 @@ import {
 	type Message,
 	type MessageChip,
 	pastedValue,
+	placedSaid,
 	quotedValue,
 	renderChip,
 	spokenLabel,
@@ -73,13 +78,15 @@ import {
 	type ComposerProps,
 	type HandOver,
 } from "./contract.web.ts";
-import { type DraftStore, useDraftStore } from "./draft.ts";
+import { type DraftStore, type SendStart, type Unsent, useDraftStore } from "./draft.ts";
 import { handOver } from "./handed-sends.tsx";
 import { useKeyboardUp } from "./keyboard.ts";
 import { ChipsProvider } from "./mention-chip.tsx";
 import { type MentionMarks, mentionMarks } from "./mention-marks.ts";
 import { messages } from "./messages.ts";
+import { ModelRefused } from "./model-choice.ts";
 import { withChipAt } from "./named-mention.ts";
+import { UserMessage } from "./rows/user-row.tsx";
 import { SendMenu } from "./send-menu.tsx";
 import { MessageSuggestions, type TriggerNamed } from "./suggestions.tsx";
 import { useTouch } from "./touch.ts";
@@ -98,6 +105,117 @@ const ALL_SLOTS: readonly ComposerPart["slot"][] = ["controls", "footer", "below
 /** Where no `attach` part is (the slot dropped): no part attaches. */
 const NOWHERE: AttachPartNow = () => undefined;
 
+/**
+ * Unacknowledged sends kept apart from the editor (a page load or an unknown outcome left them): each a pending message
+ * of its own with Retry and Dismiss, checked once by its request id so one Durable already has disappears.
+ */
+function UnsentSends(props: {
+	readonly store: DraftStore;
+	readonly checkSent: ComposerProps["checkSent"];
+	readonly onRetry: (entry: Unsent) => void;
+	readonly onEdit: (entry: Unsent) => void;
+	readonly onDismiss: (entry: Unsent) => void;
+}) {
+	const { t } = useMessages(messages);
+	const draft = useSyncExternalStore(props.store.subscribe, () => props.store.read());
+	const unsent = draft.unsent;
+	const empty = draft.value.length === 0;
+	const checked = useRef(new Set<string>());
+	useEffect(() => {
+		const check = props.checkSent;
+		if (check === undefined) return;
+		for (const entry of unsent) {
+			if (entry.attachments !== undefined || entry.sending || checked.current.has(entry.requestId)) continue;
+			checked.current.add(entry.requestId);
+			void check({ requestId: entry.requestId }, BACKGROUND_CONTEXT).then(
+				(already) => {
+					if (already) props.store.acknowledged(entry.send);
+				},
+				() => {},
+			);
+		}
+	}, [unsent, props.checkSent, props.store]);
+	if (unsent.length === 0) return null;
+	return (
+		<div className={styles.unsent} data-composer-unsent="">
+			{unsent.map((entry) => {
+				const said = placedSaid(toParts(entry.message));
+				const actions = [
+					...(entry.attachments === undefined
+						? [
+								{
+									key: "retry",
+									label: t("retry"),
+									icon: <RefreshIcon />,
+									disabled: entry.sending,
+									onPress: () => props.onRetry(entry),
+								},
+							]
+						: []),
+					...((entry.attachments !== undefined || entry.modelRefused === true) && empty
+						? [
+								{
+									key: "edit",
+									label: t("editUnsent"),
+									icon: <EditIcon />,
+									disabled: entry.sending,
+									onPress: () => props.onEdit(entry),
+								},
+							]
+						: []),
+					{
+						key: "dismiss",
+						label: t("dismissUnsent"),
+						icon: <CloseIcon />,
+						disabled: entry.sending,
+						onPress: () => props.onDismiss(entry),
+					},
+				];
+				return (
+					<div data-composer-unsent-send={entry.requestId} key={entry.requestId}>
+						{entry.attachments === undefined ? null : (
+							<Notice.Root data-notice="warning" data-upload-unheld="" live semantic="warning">
+								<Notice.Icon />
+								<Notice.Title>
+									{t(
+										"uploadUnheld",
+										entry.attachments.map(({ label }) => label),
+									)}
+								</Notice.Title>
+							</Notice.Root>
+						)}
+						<UserMessage
+							actions={actions}
+							footer={entry.sending ? t("handedSending") : t("unsent")}
+							mentions={said.mentions}
+							pending
+							sender={READER}
+							text={said.text}
+						/>
+					</div>
+				);
+			})}
+		</div>
+	);
+}
+
+const READER = { kind: "reader" } as const;
+
+/** Whether a failed send may have reached the server: only a definite refusal puts its message back as text. */
+function sendUnconfirmed(error: unknown): boolean {
+	if (error instanceof ModelRefused) return error.cause === undefined ? false : sendUnconfirmed(error.cause);
+	if (!isChordError(error)) return false;
+	switch (error.code) {
+		case "invalid":
+		case "forbidden":
+		case "gone":
+		case "too_large":
+			return false;
+		default:
+			return true;
+	}
+}
+
 /** The composer, rendered once the person is known: the draft is theirs. */
 export function MessageComposer(props: ComposerProps) {
 	const me = useMe();
@@ -114,6 +232,7 @@ function PersonComposer(props: ComposerProps & { readonly person: PersonId }) {
 	// The calls the composer makes (a send, a stop): each one counts, a send while the one before is out included (they
 	// overlap, never busy); their refusals in the reader's words go to the draft.
 	const { overlap } = useAction();
+	const errorText = useErrorText();
 	const touch = useTouch();
 	// The footer hides only while the keyboard is up, not whenever the field has the focus (`keyboard.ts`).
 	const keyboardUp = useKeyboardUp(touch);
@@ -137,6 +256,110 @@ function PersonComposer(props: ComposerProps & { readonly person: PersonId }) {
 			if (result.kind === "failed") store.failed(result.error);
 		});
 	}, [store]);
+	type Attempt =
+		| { readonly ok: true }
+		| { readonly ok: false; readonly why: string; readonly unconfirmed: boolean; readonly modelRefused: boolean };
+	// Keeps the raw failure long enough to tell a definite refusal from an unconfirmed send after a disconnect; the
+	// action still holds what the call reached while it is out.
+	const attemptSend = useCallback(
+		async (call: (ctx: Context) => Promise<unknown>): Promise<Attempt> => {
+			const result = await latest.current.overlap(async (ctx) => {
+				try {
+					await call(ctx);
+					return { ok: true } as const;
+				} catch (error) {
+					if (error instanceof ModelRefused)
+						return {
+							ok: false as const,
+							why: error.message,
+							unconfirmed: sendUnconfirmed(error),
+							modelRefused: true,
+						};
+					return {
+						ok: false as const,
+						why: errorText(error),
+						unconfirmed: sendUnconfirmed(error),
+						modelRefused: false,
+					};
+				}
+			});
+			if (result.kind === "done") return result.value;
+			return { ok: false, why: result.error, unconfirmed: true, modelRefused: false };
+		},
+		[errorText],
+	);
+	// A failed send: when its server can say whether the request id was admitted, dismiss it if it was, put a known
+	// refusal back in the editor, and keep an unknown outcome as a recovery action of its own. Without that check (a
+	// host's own composer) a failure comes back into the editor as before.
+	const classifyFailure = useCallback(
+		async (
+			start: SendStart,
+			message: Message,
+			reason: string,
+			returnToDraft: boolean,
+			unconfirmed: boolean,
+			modelRefused: boolean,
+		) => {
+			const { overlap, props } = latest.current;
+			const check = props.checkSent;
+			if (check === undefined) {
+				if (returnToDraft) store.refused(message, reason, start.number);
+				else {
+					store.unresolved(start.number);
+					store.failed(reason);
+				}
+				return;
+			}
+			const result = await overlap((ctx) => check({ requestId: start.requestId }, ctx));
+			if (result.kind === "done" && result.value) {
+				store.acknowledged(start.number);
+				return;
+			}
+			if (modelRefused) {
+				store.unresolved(start.number, true);
+				store.failed(reason);
+				return;
+			}
+			if (result.kind === "done" && returnToDraft && !unconfirmed) {
+				store.refused(message, reason, start.number);
+				return;
+			}
+			store.unresolved(start.number);
+			store.failed(reason);
+		},
+		[store],
+	);
+	const retryUnsent = useCallback(
+		(entry: Unsent) => {
+			store.resume(entry.send);
+			const { props } = latest.current;
+			const start: SendStart = {
+				number: entry.send,
+				message: entry.message,
+				how: entry.how,
+				requestId: entry.requestId,
+				...(entry.expectedModel === undefined ? {} : { expectedModel: entry.expectedModel }),
+			};
+			const how = {
+				...entry.how,
+				requestId: entry.requestId,
+				...(entry.expectedModel === undefined ? {} : { expectedModel: entry.expectedModel }),
+			};
+			void attemptSend((ctx) => props.send(toParts(entry.message), how, ctx)).then((result) => {
+				if (result.ok) store.acknowledged(entry.send);
+				else void classifyFailure(start, entry.message, result.why, false, result.unconfirmed, result.modelRefused);
+			});
+		},
+		[store, classifyFailure, attemptSend],
+	);
+	const dismissUnsent = useCallback((entry: Unsent) => store.dismissed(entry.send), [store]);
+	const editUnsent = useCallback(
+		(entry: Unsent) => {
+			if (!store.editUnsent(entry.send)) return;
+			if (entry.attachments !== undefined) uploads.warnLost(entry.attachments);
+		},
+		[store, uploads],
+	);
 	// Where a send outside a session goes on once its host handed it over: the page, so it goes on when the composer goes.
 	const host = useHost();
 	// The mention the text at the open trigger names: a send makes it a chip.
@@ -170,13 +393,20 @@ function PersonComposer(props: ComposerProps & { readonly person: PersonId }) {
 				else actions.current?.focus({ at: "end" });
 			}
 			actions.current?.clearHistory();
-			const sendNumber = store.sent();
+			const start = store.sent(message, how, latest.current.props.where.session !== undefined);
 			uploads.dismissLeftOut();
 			// Keep the model pick at submit, including a refusal while attachments are still uploading.
-			const { props, overlap } = latest.current;
+			const { props } = latest.current;
+			const sendHow = {
+				...start.how,
+				requestId: start.requestId,
+				...(start.expectedModel === undefined ? {} : { expectedModel: start.expectedModel }),
+			};
 			const send = (sent: Message, sentParts: readonly SendPart[]) => {
-				void overlap((ctx) => props.send(sentParts, how, ctx)).then((result) => {
-					if (result.kind === "failed") store.refused(sent, result.error, sendNumber);
+				store.beginSend(start.number, sent);
+				void attemptSend((ctx) => props.send(sentParts, sendHow, ctx)).then((result) => {
+					if (result.ok) store.acknowledged(start.number);
+					else void classifyFailure(start, sent, result.why, true, result.unconfirmed, result.modelRefused);
 				});
 			};
 			// Outside a session: once its host handed it over to the session it made, the page sends it there; until then a
@@ -186,21 +416,26 @@ function PersonComposer(props: ComposerProps & { readonly person: PersonId }) {
 				const over: HandOver = (session) => {
 					if (handed) return;
 					handed = true;
+					store.acknowledged(start.number);
 					handOver(
-						{ person: props.person, session, message, how, files, source: store, sent: sendNumber },
+						{ person: props.person, session, message, how: start.how, files, source: store, sent: start.number },
 						host,
 						t("handedNotSent"),
 					);
 				};
-				void overlap((ctx) => props.send(parts, how, ctx, over)).then((result) => {
+				void attemptSend((ctx) => props.send(parts, sendHow, ctx, over)).then((result) => {
 					if (handed) return;
 					// Answered without a handover: its host sent it itself, and its held files are let go.
-					if (result.kind !== "failed") {
+					if (result.ok) {
 						files?.handOver();
+						store.acknowledged(start.number);
 						return;
 					}
 					files?.back();
-					store.refused(message, result.error, sendNumber);
+					store.refused(message, result.why, start.number, {
+						requestId: start.requestId,
+						how: start.how,
+					});
 				});
 			};
 			latest.current.props.notice?.onClose();
@@ -213,7 +448,7 @@ function PersonComposer(props: ComposerProps & { readonly person: PersonId }) {
 					// Sent once its files landed; one failing puts it back where it was sent, its failed chip saying so
 					// with its notice (no focus taken: the person may be writing elsewhere).
 					void sending.landed.then((landed) =>
-						landed === undefined ? store.returned(message, sendNumber) : send(landed, toParts(landed)),
+						landed === undefined ? store.returned(message, start.number) : send(landed, toParts(landed)),
 					);
 					return;
 				case "deferred":
@@ -221,7 +456,7 @@ function PersonComposer(props: ComposerProps & { readonly person: PersonId }) {
 					sendOutside(sending.files);
 			}
 		},
-		[store, uploads, touch, t, host],
+		[store, uploads, touch, t, host, classifyFailure, attemptSend],
 	);
 	// Elanor's `submit` calls `onSubmit` at once, or not at all. `to` left out: to whom chat mode says.
 	const sendAs = useCallback((whenBusy: WhenBusy, to?: SendTo) => {
@@ -421,6 +656,13 @@ function PersonComposer(props: ComposerProps & { readonly person: PersonId }) {
 					{/* A press on a notice's ×, Retry or action keeps the focus in the text: a phone's keyboard stays up, and
 					    nothing moves under the tap. */}
 					<Composer.Header className={styles.notices} onMouseDown={keepFocusOnControls}>
+						<UnsentSends
+							checkSent={props.checkSent}
+							onDismiss={dismissUnsent}
+							onEdit={editUnsent}
+							onRetry={retryUnsent}
+							store={store}
+						/>
 						{header}
 						{noticeText === undefined ? null : <EventNotice onClose={closeNotice} text={noticeText} />}
 						<DraftNotices onClose={onClose} store={store} />
@@ -465,6 +707,10 @@ function PersonComposer(props: ComposerProps & { readonly person: PersonId }) {
 			attaching,
 			holding,
 			retry,
+			props.checkSent,
+			retryUnsent,
+			dismissUnsent,
+			editUnsent,
 		],
 	);
 	return (

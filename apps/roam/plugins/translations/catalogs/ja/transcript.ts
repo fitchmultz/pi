@@ -230,6 +230,9 @@ export const catalog = {
 		didntUpload: (name: string, why: string) => `${name}をアップロードできませんでした。${sentence(why)}`,
 		uploadsFailed: (sentences: readonly string[]) => sentences.join(""),
 		retry: "再試行",
+		unsent: "未送信",
+		dismissUnsent: "閉じる",
+		editUnsent: "編集",
 		uploadGone: (name: string) =>
 			`${name}をアップロードできませんでした：アップロード先がここでは利用できなくなりました。もう一度添付してください。`,
 		uploadStranded: (names: readonly string[]) =>
@@ -240,6 +243,7 @@ export const catalog = {
 			names.length === 1
 				? `未送信：${names[0]}は更新前に添付されました。もう一度添付するか、外してください。`
 				: `未送信：${LIST.format(names)}は更新前に添付されました。もう一度添付するか、外してください。`,
+		uploadLost: (name: string) => `未送信：${name}は更新前に添付されました。もう一度添付するか、外してください。`,
 		leftOut: (names: readonly string[], limit: string) =>
 			`ファイル${formatNumber(names.length)}個を添付できませんでした：${names
 				.map((name) => `${name}は${limit}を超えています`)

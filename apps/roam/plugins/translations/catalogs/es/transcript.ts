@@ -244,6 +244,9 @@ export const catalog = {
 		didntUpload: (name: string, why: string) => `${name} no se subió. ${sentence(why)}`,
 		uploadsFailed: (sentences: readonly string[]) => sentences.join(" "),
 		retry: "Reintentar",
+		unsent: "No enviado",
+		dismissUnsent: "Descartar",
+		editUnsent: "Editar",
 		uploadGone: (name: string) =>
 			`${name} no se subió: el destino de la subida ya no está disponible aquí. Vuelve a adjuntarlo.`,
 		uploadStranded: (names: readonly string[]) =>
@@ -254,6 +257,8 @@ export const catalog = {
 			names.length === 1
 				? `No enviado: ${names[0]} se adjuntó antes de una actualización. Adjúntalo de nuevo o quítalo.`
 				: `No enviado: ${LIST.format(names)} se adjuntaron antes de una actualización. Adjúntalos de nuevo o quítalos.`,
+		uploadLost: (name: string) =>
+			`No enviado: ${name} se adjuntó antes de una actualización. Adjúntalo de nuevo o quítalo.`,
 		leftOut: (names: readonly string[], limit: string) =>
 			`${names.length === 1 ? "1 archivo no se adjuntó" : `${formatNumber(names.length)} archivos no se adjuntaron`}: ${LIST.format(names.map((name) => `${name} supera ${limit}`))}.`,
 		dropFiles: "Suelta archivos para adjuntarlos",

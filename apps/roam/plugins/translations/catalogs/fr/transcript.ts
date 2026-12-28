@@ -245,6 +245,9 @@ export const catalog = {
 		didntUpload: (name: string, why: string) => `${name} n’a pas été importé. ${sentence(why)}`,
 		uploadsFailed: (sentences: readonly string[]) => sentences.join(" "),
 		retry: "Réessayer",
+		unsent: "Non envoyé",
+		dismissUnsent: "Ignorer",
+		editUnsent: "Modifier",
 		uploadGone: (name: string) =>
 			`${name} n’a pas été importé : l’endroit où il était importé n’est plus disponible ici. Joignez-le à nouveau.`,
 		uploadStranded: (names: readonly string[]) =>
@@ -255,6 +258,8 @@ export const catalog = {
 			names.length === 1
 				? `Non envoyé : ${names[0]} a été joint avant une mise à jour. Joignez-le à nouveau, ou retirez-le.`
 				: `Non envoyé : ${LIST.format(names)} ont été joints avant une mise à jour. Joignez-les à nouveau, ou retirez-les.`,
+		uploadLost: (name: string) =>
+			`Non envoyé : ${name} a été joint avant une mise à jour. Joignez-le à nouveau, ou retirez-le.`,
 		leftOut: (names: readonly string[], limit: string) =>
 			`${names.length === 1 ? "1 fichier n’a pas été joint" : `${formatNumber(names.length)} fichiers n’ont pas été joints`} : ${LIST.format(names.map((name) => `${name} dépasse ${limit}`))}.`,
 		dropFiles: "Déposez des fichiers pour les joindre",

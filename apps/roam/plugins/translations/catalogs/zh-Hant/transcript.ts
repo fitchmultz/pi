@@ -245,11 +245,15 @@ export const catalog = {
 		didntUpload: (name: string, why: string) => `${beforeHan(name)}未上傳。${sentence(why)}`,
 		uploadsFailed: (sentences: readonly string[]) => sentences.join(""),
 		retry: "重試",
+		unsent: "未傳送",
+		dismissUnsent: "關閉",
+		editUnsent: "編輯",
 		uploadGone: (name: string) => `${beforeHan(name)}未上傳：原本的上傳目的地在這裡已無法使用。請重新附加。`,
 		uploadStranded: (names: readonly string[]) =>
 			`未傳送：${beforeHan(LIST.format(names))}在更新前就開始上傳。請等上傳完成後再傳送，或將其移除。`,
 		uploadUnheld: (names: readonly string[]) =>
 			`未傳送：${beforeHan(LIST.format(names))}是在更新前附加的。請重新附加，或將其移除。`,
+		uploadLost: (name: string) => `未傳送：${beforeHan(name)}是在更新前附加的。請重新附加，或將其移除。`,
 		leftOut: (names: readonly string[], limit: string) =>
 			`${formatNumber(names.length)} 個檔案未附加：${names.map((name) => `${beforeHan(name)}超過 ${limit}`).join("；")}。`,
 		dropFiles: "拖放檔案以附加",

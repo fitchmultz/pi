@@ -35,7 +35,8 @@ export type UploadState =
 	/** Held until a send uploads it (`hold`). */
 	| { readonly kind: "pending"; readonly name: string; readonly size: number }
 	| { readonly kind: "uploading"; readonly name: string; readonly sent: number; readonly size: number }
-	| { readonly kind: "failed"; readonly name: string; readonly why: UploadFailure }
+	/** `lost`: a file an interrupted upload send lost, named to attach again until removed. */
+	| { readonly kind: "failed"; readonly name: string; readonly why: UploadFailure; readonly lost?: true }
 	| { readonly kind: "landed"; readonly mention: MentionChip };
 
 /**
@@ -139,6 +140,11 @@ export type DraftUploads = {
 	readonly dismissStranded: () => void;
 	/** Closes the notice of the files this code never had. */
 	readonly dismissUnheld: () => void;
+	/**
+	 * Keeps an interrupted send's files named as attach-again once its words are edited back into the draft: its old
+	 * wait ends, and each file is one this code never had.
+	 */
+	readonly warnLost: (files: readonly { readonly id: string; readonly label: string }[]) => void;
 	/** At a send of `message`: how its uploads stand (see `Sending`). */
 	readonly sending: (message: Message) => Sending;
 	/**
@@ -332,6 +338,9 @@ function draftUploads(handle: SlotHandle<UploadsData | undefined>, store: DraftS
 		let sent = 0;
 		let size = 0;
 		for (const [id, bytes] of Object.entries(next.sending ?? NO_SENDING)) {
+			// A wait whose upload belongs to code a page load or reload ended is its pending send's recovery row, not a
+			// send this code is waiting on.
+			if (!jobs.has(id)) continue;
 			const state = next.states[id];
 			files += 1;
 			size += bytes;
@@ -695,6 +704,25 @@ function draftUploads(handle: SlotHandle<UploadsData | undefined>, store: DraftS
 			write({
 				unheldClosed: Object.entries(data().states).flatMap(([id, state]) => (neverHad(id, state) ? [id] : [])),
 			}),
+		warnLost: (files) => {
+			if (files.length === 0) return;
+			const current = data();
+			const lost = new Set(files.map(({ id }) => id));
+			let states = current.states;
+			for (const { id, label } of files) {
+				states = { ...states, [id]: { kind: "failed", name: label, why: "attached before an update", lost: true } };
+			}
+			let sending = current.sending ?? NO_SENDING;
+			for (const id of lost) {
+				const { [id]: _gone, ...others } = sending;
+				sending = others;
+			}
+			write({
+				states,
+				sending: Object.keys(sending).length === 0 ? NO_SENDING : sending,
+				unheldClosed: (current.unheldClosed ?? NO_IDS).filter((id) => !lost.has(id)),
+			});
+		},
 		sending: (message) => {
 			const sent: Job[] = [];
 			let stranded = false;

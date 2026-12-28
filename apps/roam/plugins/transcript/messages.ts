@@ -281,6 +281,11 @@ export const messages = transcriptPlugin.messages({
 		/** The failed uploads' sentences (each `didntUpload` or its plugin's message) as one notice, in their order. */
 		uploadsFailed: (sentences: readonly string[]) => sentences.join(" "),
 		retry: "Retry",
+		/** A send kept apart from the editor after a page load or unknown outcome, with Retry and Dismiss. */
+		unsent: "Not sent",
+		dismissUnsent: "Dismiss",
+		/** An interrupted upload send back into an empty composer, its lost files named to attach again. */
+		editUnsent: "Edit",
 		/**
 		 * A failed upload's Retry once where it went is gone (its part left, another plugin gives a part of that name, or
 		 * another part attaches now).
@@ -297,6 +302,8 @@ export const messages = transcriptPlugin.messages({
 			names.length === 1
 				? `Not sent: ${names[0]} was attached before an update. Attach it again, or remove it.`
 				: `Not sent: ${LIST.format(names)} were attached before an update. Attach them again, or remove them.`,
+		/** One file of an interrupted upload send, as its chip says it was never had. */
+		uploadLost: (name: string) => `Not sent: ${name} was attached before an update. Attach it again, or remove it.`,
 		leftOut: (names: readonly string[], limit: string) =>
 			`${names.length === 1 ? "1 file wasn't" : `${formatNumber(names.length)} files weren't`} attached: ${LIST.format(
 				names.map((name) => `${name} is larger than ${limit}`),

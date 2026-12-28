@@ -312,7 +312,8 @@ and `media` (bounded byte ranges for the server),
 `submit({ parts, whenBusy, to?, requestId, expectedModel? })` (words and mentions; `whenBusy`, how it reaches the agent while it works:
 `steer`, at its next step, or `followUp`, once the run ended; `to`, chat mode's `people` or the default `agent`:
 "Chat mode" below), `continueRun()` (Send: continues an idle conversation after a failed run without duplicating its
-user message), `withdraw({ item })` (takes back a queued input, by its item id in
+user message), `sent({ requestId })` (Send: whether this caller's request id already names an admitted submission, an
+input or a chat write, so a page load never retries a send Durable has), `withdraw({ item })` (takes back a queued input, by its item id in
 `pi.inbox`, through Durable's abort of a queued submission: `withdrawn`, or `gone` when the run already took it from the
 queue), `returned` (followed state: the caller's queued messages Stops withdrew, live, from the conversation's
 `ReturnsDoc`) and `take({ item })` (each taken back once), `abort()` (Stop), `compact({ instructions? })` (Configure:
@@ -590,7 +591,13 @@ left to keep them by.
   way leaves the field and goes once they landed (one failing puts it back where it was sent, without taking the focus);
   one holding an upload the code before a plugin reload started sends nothing and says to wait or remove it; while a
   send waits on its files, an information notice above the field says so with how far they went. Both drafts and
-  waiting sends show uploaded bytes and a Cancel action. Pasting a file in the conversation attaches it to its
+  waiting sends show uploaded bytes and a Cancel action. In a session, a send not yet answered is stored as pending
+  with its request id, model expectation and how it went, apart from the editor: a page load or lost answer brings it
+  back as a recovery action above the composer with Retry (the same request id, so Durable places it once) and Dismiss,
+  checked once through `AgentConversation.sent` to dismiss one Durable already has; later typing stays its own draft.
+  A send still waiting on uploads keeps only its file names, never their files: once its page is gone it comes back as
+  a warning above the composer and its own message row with Dismiss, never a Retry that would send it without them. A
+  new-session screen's send keeps no pending recovery. Pasting a file in the conversation attaches it to its
   composer, with timestamped names for screenshots that have no useful name. Outside a session (the
   coding app's start screen; the composer takes every slot there too), files are held instead (`DraftUploads.hold`):
   pending chips with their name and size, nothing uploaded while the place or location may change. Every send there

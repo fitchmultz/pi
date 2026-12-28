@@ -30,6 +30,12 @@
 	user-select: text;
 }
 
+/* Unacknowledged sends kept above the field, apart from the editor: one message each, with their actions. */
+.unsent {
+	display: grid;
+	gap: var(--semantic-dimension-space-gap-small);
+}
+
 /*
  * The field's scrollbar thumb in the spec's colour, an Elanor gap: Elanor's thumb is `border-primary`. Forced colours
  * keep Elanor's system colour. The thumb is Base UI's, the only child of the scrollbar Elanor marks with
