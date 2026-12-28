@@ -109,8 +109,8 @@ export const catalog = {
 		thisDevice: "이 기기",
 		deviceSwitch: "이 Pi를 Radius에 추가",
 		deviceHint:
-			"이 기기에 Radius 에이전트(pi-env)를 설치해 Radius의 내 머신으로 만들고, 다른 Pi에서 연결할 수 있게 합니다. 끄면 Radius에서 제거됩니다.",
-		deviceSignedOut: "이 기기를 Radius에 추가하려면 전역 → Radius 연결에서 이 Pi를 Radius에 로그인하세요.",
+			"이 Pi에 Radius 에이전트(pi-env)를 설치해 Radius의 내 머신으로 만들고, 다른 Pi에서 연결할 수 있게 합니다. 끄면 Radius에서 제거됩니다.",
+		deviceSignedOut: "이 Pi를 Radius에 추가하려면 전역 → Radius 연결에서 Radius에 로그인하세요.",
 		deviceStopped: "실행 중 아님",
 		deviceByHand: "직접 설치됨",
 		deviceVersion: (version: string) => `pi-env ${version}`,

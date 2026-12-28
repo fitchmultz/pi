@@ -117,9 +117,8 @@ export const catalog = {
 		thisDevice: "このデバイス",
 		deviceSwitch: "このPiをRadiusに追加",
 		deviceHint:
-			"このデバイスにRadiusエージェント（pi-env）をインストールして、Radius上の自分のマシンとして登録し、ほかのPiから接続できるようにします。オフにするとRadiusから削除されます。",
-		deviceSignedOut:
-			"このデバイスをRadiusに追加するには、「グローバル → Radius接続」でこのPiをRadiusにサインインしてください。",
+			"このPiにRadiusエージェント（pi-env）をインストールして、Radius上の自分のマシンとして登録し、ほかのPiから接続できるようにします。オフにするとRadiusから削除されます。",
+		deviceSignedOut: "このPiをRadiusに追加するには、「グローバル → Radius接続」でRadiusにサインインしてください。",
 		deviceStopped: "停止中",
 		deviceByHand: "手動でインストール済み",
 		deviceVersion: (version: string) => `pi-env ${version}`,

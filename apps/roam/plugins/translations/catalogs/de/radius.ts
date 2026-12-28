@@ -115,9 +115,8 @@ export const catalog = {
 		thisDevice: "Dieses Gerät",
 		deviceSwitch: "Dieses Pi zu Radius hinzufügen",
 		deviceHint:
-			"Installiert den Radius-Agenten (pi-env) auf diesem Gerät, damit es einer deiner Rechner bei Radius ist und deine anderen Pis es erreichen. Ausschalten entfernt es aus Radius.",
-		deviceSignedOut:
-			"Melde dieses Pi unter Global → Radius-Verbindung bei Radius an, um dieses Gerät zu Radius hinzuzufügen.",
+			"Installiert den Radius-Agenten (pi-env) auf diesem Pi, damit es bei Radius einer deiner Rechner ist und deine anderen Pis es erreichen. Ausschalten entfernt es aus Radius.",
+		deviceSignedOut: "Melde dieses Pi unter Global → Radius-Verbindung bei Radius an, um es zu Radius hinzuzufügen.",
 		deviceStopped: "Läuft nicht",
 		deviceByHand: "Von Hand installiert",
 		deviceVersion: (version: string) => `pi-env ${version}`,

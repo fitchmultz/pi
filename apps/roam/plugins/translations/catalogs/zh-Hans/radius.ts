@@ -107,8 +107,8 @@ export const catalog = {
 		thisDevice: "本设备",
 		deviceSwitch: "将此 Pi 添加到 Radius",
 		deviceHint:
-			"在本设备上安装 Radius 代理程序（pi-env），使其成为你在 Radius 的机器之一，你的其他 Pi 也能连接到它。关闭此项会将其从 Radius 移除。",
-		deviceSignedOut: "请先在“全局 → Radius 连接”中将此 Pi 登录 Radius，才能将本设备添加到 Radius。",
+			"在此 Pi 上安装 Radius 代理程序（pi-env），使其成为你在 Radius 的机器之一，你的其他 Pi 也能连接到它。关闭此项会将其从 Radius 移除。",
+		deviceSignedOut: "请先在“全局 → Radius 连接”中将此 Pi 登录 Radius，才能将其添加到 Radius。",
 		deviceStopped: "未运行",
 		deviceByHand: "手动安装",
 		deviceVersion: (version: string) => `pi-env ${version}`,
