@@ -843,6 +843,9 @@ const TMUX_LIST_STDERR_CHARS = 4096;
 /** How much of a detached `tmux new-session`'s output and errors are kept. */
 const TMUX_CREATE_OUTPUT_CHARS = 4096;
 
+/** Where tmux is commonly installed when the daemon's PATH doesn't carry Homebrew or a local bin. */
+const TMUX_INSTALL_PATHS = ["/opt/homebrew/bin/tmux", "/usr/local/bin/tmux"] as const;
+
 /** `tmux list-sessions`'s `-F` format: id, name and attached clients, tab separated (tmux forbids tabs in session names). */
 const TMUX_LIST_FORMAT = "#{session_id}\t#{session_name}\t#{session_attached}";
 
@@ -958,8 +961,9 @@ async function verifyTmuxSession(
 }
 
 /**
- * Where tmux runs on `at`: `tmux` when the daemon's own PATH finds it, else the full path a POSIX login shell finds
- * (Homebrew or a user's bin on macOS, for example), or `undefined` where tmux isn't there or the machine is Windows.
+ * Where tmux runs on `at`: `tmux` when the daemon's own PATH finds it, else a standard install path, else the full path
+ * the user's configured login shell finds, else the path `sh -lc` finds; `undefined` where tmux isn't there or the
+ * machine is Windows.
  */
 async function tmuxExecutable(at: MachineHost, ctx: Ctx): Promise<string | undefined> {
 	if (at.platform !== "posix") return undefined;
@@ -967,11 +971,50 @@ async function tmuxExecutable(at: MachineHost, ctx: Ctx): Promise<string | undef
 	if (direct.ok) return direct.value.exitCode === 0 ? "tmux" : undefined;
 	ctx.abortSignal?.throwIfAborted();
 	if (direct.error.code !== "spawn_error") return undefined;
-	// A login shell's PATH may have it where the daemon's has none; sh is in PATH on every POSIX machine, whatever
-	// login shell the person uses (fish included).
+	for (const candidate of TMUX_INSTALL_PATHS) {
+		const found = await at.env.exec([candidate, "-V"], { timeout: TMUX_PROBE_TIMEOUT_SECONDS }, ctx);
+		if (!found.ok) {
+			ctx.abortSignal?.throwIfAborted();
+			continue;
+		}
+		if (found.value.exitCode === 0) return candidate;
+	}
+	const shell = await tmuxUserShell(at, ctx);
+	if (shell !== undefined) {
+		const found = await tmuxFromLoginShell(at, shell, ctx);
+		if (found !== undefined) return found;
+	}
+	// sh is in PATH on every POSIX machine, whatever login shell the person uses (fish included).
+	return tmuxFromLoginShell(at, "sh", ctx);
+}
+
+/** The shell `$SHELL` names on `at`, when it is an absolute path. */
+async function tmuxUserShell(at: MachineHost, ctx: Ctx): Promise<string | undefined> {
 	let stdout = "";
 	const found = await at.env.exec(
-		["sh", "-lc", "command -v tmux"],
+		["sh", "-c", 'printf "%s" "$SHELL"'],
+		{
+			timeout: TMUX_PROBE_TIMEOUT_SECONDS,
+			onOutput: (text, _context, info) => {
+				if (info.stream === "stdout" && stdout.length < TMUX_CREATE_OUTPUT_CHARS) stdout += text;
+			},
+		},
+		ctx,
+	);
+	if (!found.ok) {
+		ctx.abortSignal?.throwIfAborted();
+		return undefined;
+	}
+	if (found.value.exitCode !== 0) return undefined;
+	const shell = stdout.trim();
+	return shell.startsWith("/") ? shell : undefined;
+}
+
+/** The full path `shell -lc 'command -v tmux'` finds, if any. */
+async function tmuxFromLoginShell(at: MachineHost, shell: string, ctx: Ctx): Promise<string | undefined> {
+	let stdout = "";
+	const found = await at.env.exec(
+		[shell, "-lc", "command -v tmux"],
 		{
 			timeout: TMUX_PROBE_TIMEOUT_SECONDS,
 			onOutput: (text, _context, info) => {
