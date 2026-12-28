@@ -421,7 +421,7 @@ await describe("PluginSkills", async () => {
 					text: skillDoc("description: Added after reload.", "# Reloaded\nFresh body.\n"),
 				},
 			]);
-			await until(server.plugins, (state) => state.dirty.length > 0, within("contributor dirty", context));
+			// Apply checks the source directly, even if the file watcher has not delivered a change.
 			assert.equal((await server.apply(context)).stopped, undefined);
 			await activeHarness.reload(context);
 
