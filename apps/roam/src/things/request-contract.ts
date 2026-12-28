@@ -18,6 +18,7 @@ import {
 	str,
 	union,
 	unknown,
+	uuidv7,
 } from "@earendil-works/chord";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { Server } from "../api/v1/index.ts";
@@ -276,6 +277,67 @@ export const SessionRequestWrites = thingsPlugin.remote("session-request-writes"
 	methods: {
 		raise: method(SessionRequestRaise, SessionRequestReceipt),
 		withdraw: method(obj({ request: RequestId }), SessionRequestReceipt),
+	},
+});
+
+/** A single-use prompt, unrelated to any stored request or conversation. */
+export type SecretPromptId = Brand<string, "secret-prompt">;
+const SecretPromptId = str<SecretPromptId>();
+export function newSecretPromptId(): SecretPromptId {
+	return uuidv7() as SecretPromptId;
+}
+
+const SecretPromptText = {
+	title: str({ min: 1, max: 200 }),
+	description: str({ max: 1000 }),
+	inputMode: opt(lit("numeric")),
+};
+const SecretPromptView = obj({ prompt: SecretPromptId, ...SecretPromptText, expiresAt: EpochMs });
+export type SecretPromptView = Static<typeof SecretPromptView>;
+
+const SecretValue = str({ min: 1, max: 4096 });
+const SecretPromptOutcome = union([
+	obj({ kind: lit("answered"), value: SecretValue }),
+	obj({ kind: lit("declined"), why: opt(RequestWhy) }),
+	obj({ kind: lit("expired") }),
+	obj({ kind: lit("closed"), why: str() }),
+]);
+export type SecretPromptOutcome = Static<typeof SecretPromptOutcome>;
+
+/** The signed-in person's pending prompts. Neither state nor a method receipt contains the answer. */
+export const SecretPromptInbox = thingsPlugin.remote("secret-prompt-inbox", {
+	version: 1,
+	params: {},
+	hostAddress: () => Server(),
+	admission: obj({}),
+	state: { prompts: arr(SecretPromptView) },
+	methods: {
+		answer: method(
+			obj({ prompt: SecretPromptId, answer: obj({ value: SecretValue }) }),
+			obj({ status: lit("answered") }),
+		),
+		decline: method(obj({ prompt: SecretPromptId, why: opt(RequestWhy) }), obj({ status: lit("declined") })),
+	},
+});
+
+/** Only the session's worker may open a prompt and receive its answer, on one outstanding call. */
+export const SessionSecretPrompts = thingsPlugin.remote("session-secret-prompts", {
+	version: 1,
+	params: { session: SessionId },
+	hostAddress: () => Server(),
+	admission: obj({}),
+	methods: {
+		open: method(
+			obj({
+				workspace: opt(WorkspaceId),
+				to: arr(PersonId, { min: 1, max: 10 }),
+				...SecretPromptText,
+				expiresInMs: int({ min: 1000, max: 600_000 }),
+			}),
+			SecretPromptView,
+		),
+		wait: method(obj({ prompt: SecretPromptId }), SecretPromptOutcome),
+		cancel: method(obj({ prompt: SecretPromptId }), nul()),
 	},
 });
 

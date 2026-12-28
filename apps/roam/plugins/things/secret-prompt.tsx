@@ -1,0 +1,219 @@
+// A private answer goes straight to a waiting worker. No request form, draft, or address owns it.
+
+import { Button, Field, Form, Input, Stack, Text } from "@earendil-works/elanor-react";
+import {
+	BACKGROUND_CONTEXT,
+	type Context,
+	SecretPromptInbox,
+	type SecretPromptView,
+	withAbortSignal,
+	withCancel,
+} from "@earendil-works/pi-roam/v1";
+import {
+	type Owned,
+	PageConnection,
+	SheetFrame,
+	useAction,
+	useHeld,
+	useMessages,
+	useRegistry,
+} from "@earendil-works/pi-roam/v1/web";
+import { type ReactElement, useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
+import { page } from "./page-messages.ts";
+import { RequestActions, ResponseError } from "./request-card.tsx";
+
+/** Show one prompt at a time. A disconnect, expiry, or another person's answer unmounts the field. */
+export function SecretPrompts(): ReactElement | null {
+	const hold = useHeld(SecretPromptInbox, {}, ["prompts"]);
+	const held = hold.kind === "ready" ? hold.held : undefined;
+	const connection = useRegistry(PageConnection);
+	return (
+		<SecretPromptQueue
+			prompts={connection === undefined || connection === "connected" ? held?.data.prompts : undefined}
+			owner={held}
+			respond={async (prompt, value, ctx) => {
+				if (value === undefined) {
+					await held?.plain.decline({ prompt }, ctx);
+				} else {
+					await held?.plain.answer({ prompt, answer: { value } }, ctx);
+				}
+			}}
+		/>
+	);
+}
+
+type PromptText = Omit<SecretPromptView, "prompt">;
+
+/** Dismissals belong to the inbox, not the sheet. Keep only IDs, including across a reconnect. */
+export function SecretPromptQueue<Id extends string>({
+	prompts,
+	owner,
+	respond,
+}: {
+	readonly prompts: readonly (PromptText & { readonly prompt: Id })[] | undefined;
+	readonly owner?: Owned;
+	readonly respond: (id: Id, value: string | undefined, context: Context) => Promise<unknown>;
+}): ReactElement | null {
+	const [dismissed, setDismissed] = useState<ReadonlySet<Id>>(() => new Set());
+	if (!prompts) {
+		return null;
+	}
+	const outstanding = prompts.filter(({ prompt }) => dismissed.has(prompt));
+	if (outstanding.length !== dismissed.size) {
+		setDismissed(new Set(outstanding.map(({ prompt }) => prompt)));
+	}
+	const first = prompts.find(({ prompt }) => !dismissed.has(prompt));
+	return (
+		<>
+			{outstanding.map(({ prompt }) => (
+				<Decline key={prompt} send={(ctx) => respond(prompt, undefined, ctx)} />
+			))}
+			{first && (
+				<SecretPromptSheet
+					key={first.prompt}
+					view={first}
+					owner={owner}
+					dismiss={() => setDismissed((before) => new Set(before).add(first.prompt))}
+					respond={(value, ctx) => respond(first.prompt, value, ctx)}
+				/>
+			)}
+		</>
+	);
+}
+
+/** Only a decline can retry. Removal or disconnect stops it; reconnect starts it again if still offered. */
+function Decline({ send }: { readonly send: (ctx: Context) => Promise<unknown> }): null {
+	const deliver = useEffectEvent(send);
+	useEffect(() => {
+		const { context, cancel } = withCancel(BACKGROUND_CONTEXT);
+		let retry: ReturnType<typeof setTimeout> | undefined;
+		let delay = 1000;
+		const attempt = () => {
+			if (context.abortSignal?.aborted === true) {
+				return;
+			}
+			deliver(context).catch(() => {
+				if (context.abortSignal?.aborted !== true) {
+					retry = setTimeout(attempt, delay);
+					delay *= 2;
+				}
+			});
+		};
+		queueMicrotask(attempt);
+		return () => {
+			cancel();
+			clearTimeout(retry);
+		};
+	}, []);
+	return null;
+}
+
+function SecretPromptSheet({
+	view,
+	owner,
+	dismiss,
+	respond,
+}: {
+	readonly view: PromptText;
+	readonly owner?: Owned;
+	readonly dismiss: () => void;
+	readonly respond: (value: string, context: Context) => Promise<unknown>;
+}): ReactElement | null {
+	const { t } = useMessages(page);
+	const action = useAction(owner);
+	const { pending } = action;
+	const [closed, setClosed] = useState(false);
+	const [failed, setFailed] = useState(false);
+	// Keep the value in the field alone, never in a rendered value attribute or a React update.
+	const input = useRef<HTMLInputElement>(null);
+	const sending = useRef<AbortController | null>(null);
+	const attach = useCallback((field: HTMLInputElement | null) => {
+		if (input.current) {
+			input.current.value = "";
+			sending.current?.abort();
+		}
+		input.current = field;
+	}, []);
+	if (closed) {
+		return null;
+	}
+	const fail = () => {
+		setFailed(true);
+	};
+	// A transport error can quote its input. Do not hand its text to the action's error state or page reports.
+	const deliver = async (value: string, ctx: Context) => {
+		try {
+			await respond(value, ctx);
+			return true;
+		} catch {
+			return false;
+		}
+	};
+	const submit = async () => {
+		const value = input.current?.value ?? "";
+		if (pending || sending.current || value === "") {
+			return;
+		}
+		setFailed(false);
+		const controller = new AbortController();
+		sending.current = controller;
+		try {
+			const result = await action.run((ctx) => deliver(value, withAbortSignal(controller.signal, ctx)));
+			if (controller.signal.aborted) {
+				return;
+			}
+			if (result.kind !== "done" || !result.value) {
+				fail();
+			} else if (input.current) {
+				input.current.value = "";
+				setClosed(true);
+			}
+		} finally {
+			sending.current = null;
+		}
+	};
+	const cancel = async () => {
+		if (input.current) {
+			input.current.value = "";
+		}
+		sending.current?.abort();
+		dismiss();
+	};
+	return (
+		<SheetFrame
+			title={view.title}
+			onClose={() => {
+				cancel().catch(fail);
+			}}
+		>
+			<Form
+				onFormSubmit={() => {
+					submit().catch(fail);
+				}}
+			>
+				<Stack align="stretch" gap="medium">
+					{view.description !== "" && <Text>{view.description}</Text>}
+					<Text>{t("linkExpiresOn", view.expiresAt)}</Text>
+					<Field.Root>
+						<Field.Label>{t("questionAnswer")}</Field.Label>
+						<Input
+							ref={attach}
+							type="password"
+							autoComplete="off"
+							inputMode={view.inputMode}
+							maxLength={4096}
+							required
+							disabled={pending}
+						/>
+					</Field.Root>
+					{failed && <ResponseError />}
+					<RequestActions pending={false} decline={cancel}>
+						<Button disabled={pending} pending={pending} type="submit">
+							{t(pending ? "questionSubmitting" : "questionSubmit")}
+						</Button>
+					</RequestActions>
+				</Stack>
+			</Form>
+		</SheetFrame>
+	);
+}

@@ -116,6 +116,7 @@ export {
 	raiseAsAgents,
 	withRequestInvocation,
 } from "./worker/request-raise.ts";
+export { promptSecretAsAgents, type SecretPromptOutcome } from "./worker/secret-prompt-raise.ts";
 
 /** A session worker's process values, for plugins: what only the base has. */
 export type WorkerRuntime = {

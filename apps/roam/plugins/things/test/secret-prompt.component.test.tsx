@@ -1,0 +1,176 @@
+// A password or code lives only in the masked field, including while another device can dismiss the prompt.
+
+import assert from "node:assert/strict";
+import { it } from "node:test";
+import { epochNow, epochPlus } from "@earendil-works/pi-roam/v1";
+import { PHONE } from "@earendil-works/pi-roam/v1/testing";
+import { componentPage } from "@earendil-works/pi-roam/v1/testing/component";
+import { waitFor } from "@testing-library/dom";
+import { SecretPromptQueue } from "../secret-prompt.tsx";
+
+const view = {
+	title: "Confirm sign-in",
+	description: "Use the code from your phone.",
+	expiresAt: epochPlus(epochNow(), 60_000),
+};
+
+function noDraft(value: string) {
+	for (const text of [
+		document.body.innerHTML,
+		JSON.stringify(localStorage),
+		JSON.stringify(sessionStorage),
+		location.href,
+	]) {
+		assert.ok(!text.includes(value));
+	}
+}
+
+async function field() {
+	return waitFor(() => {
+		const input = document.querySelector<HTMLInputElement>('[data-sheet-frame] input[type="password"]');
+		assert.ok(input);
+		assert.equal(input.autocomplete, "off");
+		return input;
+	});
+}
+
+await it("allows letters and symbols on a phone, keeps a failed answer for retry, and clears it on success", async () => {
+	const page = await componentPage({ builtIns: ["things"], viewport: PHONE });
+	const password = "d6!mQ#19";
+	const replies: (string | undefined)[] = [];
+	const first = Promise.withResolvers<undefined>();
+	page.render(
+		<SecretPromptQueue
+			prompts={[{ ...view, prompt: "password" }]}
+			respond={(_id, value) => {
+				replies.push(value);
+				return replies.length === 1 ? first.promise : Promise.resolve();
+			}}
+		/>,
+	);
+	const input = await field();
+	assert.equal(input.hasAttribute("inputmode"), false);
+	await page.user.type(input, password);
+	assert.equal(input.value, password);
+	noDraft(password);
+	await page.user.keyboard("{Enter}");
+	await waitFor(() => assert.ok(input.disabled));
+	assert.ok(document.querySelector('button[type="submit"]:is(:disabled, [aria-disabled="true"])'));
+	assert.equal(input.value, password);
+	first.reject(new Error(`Transport rejected ${password}`));
+	await page.screen.findByRole("alert");
+	assert.equal(input.value, password);
+	noDraft(password);
+	await page.user.click(await page.screen.findByRole("button", { name: "Submit" }));
+	await waitFor(() => assert.equal(input.value, ""));
+	assert.equal(input.isConnected, false);
+	assert.deepEqual(replies, [password, password]);
+	noDraft(password);
+	page.render(null);
+	await page.loaded();
+	noDraft(password);
+});
+
+await it("uses a numeric keyboard only by request and drops an unsent code on replacement or decline", async () => {
+	const page = await componentPage({ builtIns: ["things"], viewport: PHONE });
+	const code = "824067";
+	const replies: (string | undefined)[] = [];
+	const show = (key: string) =>
+		page.render(
+			<SecretPromptQueue
+				prompts={[{ ...view, prompt: key, inputMode: "numeric" }]}
+				respond={(_id, value) => {
+					replies.push(value);
+					return Promise.resolve();
+				}}
+			/>,
+		);
+	show("first");
+	const first = await field();
+	assert.equal(first.inputMode, "numeric");
+	await page.user.type(first, code);
+	assert.equal(first.value, code);
+	noDraft(code);
+	show("second");
+	await waitFor(() => assert.ok(!first.isConnected));
+	assert.equal(first.value, "");
+	const second = await field();
+	assert.equal(second.value, "");
+	assert.deepEqual(replies, []);
+	await page.user.type(second, code);
+	await page.user.click(await page.screen.findByRole("button", { name: "Decline" }));
+	assert.equal(second.value, "");
+	assert.deepEqual(replies, [undefined]);
+	noDraft(code);
+});
+
+await it("closes and clears a stalled submission and stays dismissed when declining fails", async () => {
+	const page = await componentPage({ builtIns: ["things"] });
+	const answer = Promise.withResolvers<undefined>();
+	const declined = Promise.withResolvers<undefined>();
+	const stopped = Promise.withResolvers<undefined>();
+	page.render(
+		<SecretPromptQueue
+			prompts={[{ ...view, prompt: "first" }]}
+			respond={(_id, value, ctx) => {
+				if (value !== undefined) {
+					ctx.abortSignal?.addEventListener("abort", () => stopped.resolve(undefined), { once: true });
+					return answer.promise;
+				}
+				declined.resolve(undefined);
+				return Promise.reject(new Error("Decline unavailable"));
+			}}
+		/>,
+	);
+	const input = await field();
+	await page.user.type(input, "103218");
+	await page.user.keyboard("{Enter}");
+	await waitFor(() => assert.ok(input.disabled));
+	await page.user.click(await page.screen.findByRole("button", { name: "Close" }));
+	await declined.promise;
+	await stopped.promise;
+	assert.equal(input.value, "");
+	await waitFor(() => assert.ok(!input.isConnected));
+	answer.resolve(undefined);
+	await page.loaded();
+	assert.equal(document.querySelector('input[type="password"]'), null);
+	noDraft("103218");
+});
+
+await it("advances immediately, retries only the decline, and forgets IDs once they leave the inbox", async () => {
+	const page = await componentPage({ builtIns: ["things"] });
+	const first = { ...view, prompt: "first", title: "First account" };
+	const next = { ...view, prompt: "next", title: "Next account" };
+	const calls: string[] = [];
+	const retry = Promise.withResolvers<undefined>();
+	const show = (prompts: (typeof first)[] | undefined) =>
+		page.render(
+			<SecretPromptQueue
+				prompts={prompts}
+				respond={(id, value) => {
+					assert.equal(value, undefined);
+					calls.push(id);
+					if (calls.length === 1) {
+						return Promise.reject(new Error("Offline"));
+					}
+					retry.resolve(undefined);
+					return Promise.resolve();
+				}}
+			/>,
+		);
+	show([first, next]);
+	await page.screen.findByText(first.title);
+	await page.user.click(await page.screen.findByRole("button", { name: "Decline" }));
+	await page.screen.findByText(next.title);
+	await retry.promise;
+	assert.deepEqual(calls, ["first", "first"]);
+	assert.equal(page.screen.queryByText(first.title), null);
+	show(undefined);
+	await waitFor(() => assert.equal(page.screen.queryByText(next.title), null));
+	show([first, next]);
+	await page.screen.findByText(next.title);
+	show([next]);
+	await page.loaded();
+	show([first, next]);
+	await page.screen.findByText(first.title);
+});
