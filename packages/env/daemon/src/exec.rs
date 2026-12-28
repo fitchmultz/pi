@@ -491,6 +491,24 @@ pub fn run(
         let _ = child.wait();
         Failure::new("spawn_error", error.to_string())
     };
+    // Ensures the stdin writer thread and its buffer always finish before `run_exec` returns (normal, timeout, abort,
+    // or abandon). `PipeWriter::write_all` polls `stop` every 100 ms on both Unix and Windows, so `join` is bounded.
+    struct StdinGuard {
+        stop: Arc<AtomicBool>,
+        handle: Option<thread::JoinHandle<()>>,
+    }
+    impl Drop for StdinGuard {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+    let mut stdin_guard = StdinGuard {
+        stop: stop.clone(),
+        handle: None,
+    };
     if let Some(stdin_bytes) = request.stdin
         && let Some(stdin) = child.stdin.take()
     {
@@ -499,13 +517,13 @@ pub fn run(
             Err(error) => return Err(abandon(child, error)),
         };
         let stop = stop.clone();
-        if let Err(error) = thread::Builder::new()
+        match thread::Builder::new()
             .name("pi-env-stdin".into())
             .spawn(move || {
                 writer.write_all(&stdin_bytes, &stop);
-            })
-        {
-            return Err(abandon(child, error));
+            }) {
+            Ok(handle) => stdin_guard.handle = Some(handle),
+            Err(error) => return Err(abandon(child, error)),
         }
     }
     let stdout = child.stdout.take().unwrap();
@@ -670,6 +688,7 @@ pub fn run(
     // Like Node destroying its streams: readers stop within 100 ms, so the pipes close even if a descendant still holds
     // them.
     stop.store(true, Ordering::SeqCst);
+    drop(stdin_guard);
     let status = exited.map(|exit| {
         // Keep the pid reserved through the entire drain, including late aborts.
         if let Some(group) = registered.forget(groups) {
