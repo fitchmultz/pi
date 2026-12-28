@@ -15,30 +15,12 @@
 	pointer-events: none;
 }
 
-/* Leave the center for dropping a mention. Show which half will receive the session. */
+/* Leave the center and the composer for dropping a mention. Show which half will receive the session. */
 .edges {
 	position: absolute;
 	inset: 0;
 	pointer-events: none;
 	z-index: 1;
-}
-
-.edges > div {
-	position: absolute;
-	pointer-events: auto;
-}
-
-.edges > [data-edge="left"] {
-	inset: 0 75% 0 0;
-}
-.edges > [data-edge="right"] {
-	inset: 0 0 0 75%;
-}
-.edges > [data-edge="top"] {
-	inset: 0 25% 75%;
-}
-.edges > [data-edge="bottom"] {
-	inset: 75% 25% 0;
 }
 
 .edges[data-over]::after {

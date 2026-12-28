@@ -312,6 +312,13 @@ export function movePane(tree: PaneNode, pane: PaneId, group: PaneGroupId, befor
 	return source.pending === pane ? pendingIfNone(moved, group, pane) : moved;
 }
 
+/** Opens `pane` alongside `group`, moving it there if it is already open. */
+export function openSplit(tree: PaneNode, pane: PaneId, group: PaneGroupId, edge: PaneEdge): PaneNode {
+	if (groupOf(tree, pane) !== undefined) return splitPane(tree, pane, group, edge);
+	// A pending open would replace a preview and change which tab the person dropped beside.
+	return holds(tree, group) ? splitGroup(tree, group, pane, edge) : tree;
+}
+
 /**
  * `tree` with `pane` moved into a new group on the `edge` side of group `group`, which keeps the other half. Nothing
  * changes when `pane` is the only tab of `group` (there would be nothing left to split).

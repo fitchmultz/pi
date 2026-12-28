@@ -32,6 +32,7 @@ export {
 	neighbourOf,
 	openPane,
 	openPending,
+	openSplit,
 	type PaneDirection,
 	type PaneEdge,
 	type PaneEdit,

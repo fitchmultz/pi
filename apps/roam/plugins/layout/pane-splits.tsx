@@ -697,16 +697,16 @@ function GroupView(props: { readonly group: PaneGroup; readonly shared: Shared; 
 		for (const pane of mounted) {
 			const element = bodyOf(pane);
 			elements.add(element);
+			const wasKept = element.classList.contains(styles.kept);
 			showPane(element, pane, pane === activePane);
-			if (element.parentElement === own) continue;
+			const moved = element.parentElement !== own;
+			if (moved) own.prepend(element);
+			if (pane !== activePane || (!moved && !wasKept)) continue;
 			// When a split collapses, React removes the previous group before attaching the portal here.
-			// Its scrollers already read zero by then. Restore only ones that actually scrolled, only on a move.
-			own.prepend(element);
-			if (pane === activePane) {
-				for (const child of element.querySelectorAll("*")) {
-					const position = shared.positions.get(child);
-					if (position !== undefined) child.scrollTo(position.left, position.top);
-				}
+			// Its scrollers already read zero by then. Restore only ones that actually scrolled, on a move or when shown again.
+			for (const child of element.querySelectorAll("*")) {
+				const position = shared.positions.get(child);
+				if (position !== undefined) child.scrollTo(position.left, position.top);
 			}
 		}
 		for (let index = own.children.length - 1; index >= 0; index--) {

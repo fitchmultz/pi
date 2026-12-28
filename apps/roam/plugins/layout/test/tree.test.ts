@@ -26,6 +26,7 @@ import {
 	neighbourOf,
 	openPane,
 	openPending,
+	openSplit,
 	type PaneEdit,
 	type PaneGroupId,
 	type PaneId,
@@ -63,6 +64,16 @@ const TWO: PaneNode = {
 };
 
 describe("opening", () => {
+	it("splits beside the shown tab without switching tabs or discarding a background preview", () => {
+		const tabs = applyPaneEdit(TWO, { kind: "activate", pane: NOTES });
+		for (const tree of [tabs, markPending(tabs, CANVAS).tree]) {
+			const split = openSplit(tree, FILES, G2, "bottom");
+			assert.deepEqual(groupOf(split, NOTES), groupOf(tree, NOTES));
+			assert.deepEqual(groupOf(split, FILES)?.tabs, [FILES]);
+			assert.equal(panesOf(openSplit(split, FILES, G1, "left")).filter((pane) => pane === FILES).length, 1);
+		}
+	});
+
 	it("splits a new group off to the right of the anchor's when there is no other group", () => {
 		const tree = openPane(paneTree([TRANSCRIPT]), NOTES, TRANSCRIPT);
 		const added = groupOf(tree, NOTES)!.paneGroup;
