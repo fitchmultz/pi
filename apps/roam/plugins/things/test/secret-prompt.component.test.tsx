@@ -174,3 +174,32 @@ await it("advances immediately, retries only the decline, and forgets IDs once t
 	show([first, next]);
 	await page.screen.findByText(first.title);
 });
+
+await it("clears a masked answer and advances at its deadline without a server update", async () => {
+	const page = await componentPage({ builtIns: ["things"] });
+	const expired = { ...view, prompt: "expired", expiresAt: epochNow(), title: "Already expired" };
+	const next = { ...view, prompt: "next", title: "Next account" };
+	const calls: string[] = [];
+	const show = (expiresAt: typeof view.expiresAt) =>
+		page.render(
+			<SecretPromptQueue
+				prompts={[expired, { ...view, prompt: "current", expiresAt }, next]}
+				respond={(id) => {
+					calls.push(id);
+					return Promise.resolve();
+				}}
+			/>,
+		);
+	show(view.expiresAt);
+	await page.screen.findByText(view.title);
+	const input = await field();
+	await page.user.type(input, "657291");
+	assert.equal(input.value, "657291");
+	show(epochPlus(epochNow(), 150));
+	await page.screen.findByText(next.title);
+	assert.equal(input.isConnected, false);
+	assert.equal(input.value, "");
+	assert.equal((await field()).value, "");
+	assert.deepEqual(calls, []);
+	noDraft("657291");
+});

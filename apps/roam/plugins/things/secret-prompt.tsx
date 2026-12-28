@@ -1,14 +1,7 @@
 // A private answer goes straight to a waiting worker. No request form, draft, or address owns it.
 
 import { Button, Field, Form, Input, Stack, Text } from "@earendil-works/elanor-react";
-import {
-	BACKGROUND_CONTEXT,
-	type Context,
-	SecretPromptInbox,
-	type SecretPromptView,
-	withAbortSignal,
-	withCancel,
-} from "@earendil-works/pi-roam/v1";
+import { type Context, SecretPromptInbox, type SecretPromptView, withAbortSignal } from "@earendil-works/pi-roam/v1";
 import {
 	type Owned,
 	PageConnection,
@@ -55,18 +48,29 @@ export function SecretPromptQueue<Id extends string>({
 	readonly respond: (id: Id, value: string | undefined, context: Context) => Promise<unknown>;
 }): ReactElement | null {
 	const [dismissed, setDismissed] = useState<ReadonlySet<Id>>(() => new Set());
-	if (!prompts) {
+	const [, redraw] = useState(0);
+	const now = Date.now();
+	const active = prompts?.filter(({ expiresAt }) => expiresAt > now);
+	const deadline = active?.reduce((end, { expiresAt }) => Math.min(end, expiresAt), Infinity);
+	useEffect(() => {
+		if (deadline === undefined || deadline === Infinity) {
+			return;
+		}
+		const timer = setTimeout(() => redraw((n) => n + 1), Math.max(0, deadline - Date.now()));
+		return () => clearTimeout(timer);
+	}, [deadline]);
+	if (!active) {
 		return null;
 	}
-	const outstanding = prompts.filter(({ prompt }) => dismissed.has(prompt));
+	const outstanding = active.filter(({ prompt }) => dismissed.has(prompt));
 	if (outstanding.length !== dismissed.size) {
 		setDismissed(new Set(outstanding.map(({ prompt }) => prompt)));
 	}
-	const first = prompts.find(({ prompt }) => !dismissed.has(prompt));
+	const first = active.find(({ prompt }) => !dismissed.has(prompt));
 	return (
 		<>
 			{outstanding.map(({ prompt }) => (
-				<Decline key={prompt} send={(ctx) => respond(prompt, undefined, ctx)} />
+				<Decline key={prompt} owner={owner} send={(ctx) => respond(prompt, undefined, ctx)} />
 			))}
 			{first && (
 				<SecretPromptSheet
@@ -82,26 +86,34 @@ export function SecretPromptQueue<Id extends string>({
 }
 
 /** Only a decline can retry. Removal or disconnect stops it; reconnect starts it again if still offered. */
-function Decline({ send }: { readonly send: (ctx: Context) => Promise<unknown> }): null {
-	const deliver = useEffectEvent(send);
+function Decline({ owner, send }: { readonly owner?: Owned; readonly send: (ctx: Context) => Promise<unknown> }): null {
+	const action = useAction(owner);
+	const deliver = useEffectEvent((signal: AbortSignal) => action.run((ctx) => send(withAbortSignal(signal, ctx))));
 	useEffect(() => {
-		const { context, cancel } = withCancel(BACKGROUND_CONTEXT);
+		const controller = new AbortController();
 		let retry: ReturnType<typeof setTimeout> | undefined;
 		let delay = 1000;
-		const attempt = () => {
-			if (context.abortSignal?.aborted === true) {
+		const scheduleRetry = () => {
+			if (!controller.signal.aborted) {
+				retry = setTimeout(attempt, delay);
+				delay *= 2;
+			}
+		};
+		function attempt() {
+			if (controller.signal.aborted) {
 				return;
 			}
-			deliver(context).catch(() => {
-				if (context.abortSignal?.aborted !== true) {
-					retry = setTimeout(attempt, delay);
-					delay *= 2;
-				}
-			});
-		};
+			deliver(controller.signal)
+				.then((result) => {
+					if (result.kind !== "done") {
+						scheduleRetry();
+					}
+				})
+				.catch(scheduleRetry);
+		}
 		queueMicrotask(attempt);
 		return () => {
-			cancel();
+			controller.abort();
 			clearTimeout(retry);
 		};
 	}, []);
