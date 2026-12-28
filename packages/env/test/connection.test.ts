@@ -310,6 +310,63 @@ describe("Connection timeouts", () => {
 		await expect(other).resolves.toMatchObject({ json: { ok: true } });
 	});
 
+	/** Delay the first reply after hello. Record follow-up requests even after the caller has settled. */
+	function delayedReply() {
+		const sent = Promise.withResolvers<(json: Record<string, unknown>) => void>();
+		const followups: unknown[] = [];
+		const connection = new Connection({
+			transport: async (token, events) => {
+				events.data(Buffer.from(`PI-ENV ${token}\n`));
+				return {
+					write(data) {
+						const bytes = Buffer.from(data);
+						if (bytes[4] !== 1) return;
+						const id = bytes.readUInt32BE(5);
+						if (id === 1) events.data(replyFrame(2, id, { protocol: 1, os: "linux" }));
+						else if (id === 2) sent.resolve((json) => events.data(replyFrame(2, id, json)));
+						else followups.push(JSON.parse(bytes.toString("utf8", 13, 13 + bytes.readUInt32BE(9))));
+					},
+					close() {},
+				};
+			},
+		});
+		connections.push(connection);
+		return { connection, sent: sent.promise, followups };
+	}
+
+	it.each([
+		["open", { mode: "read" }],
+		["opendir", {}],
+		["write", { stage: true }],
+		["write", { keep: true }],
+		["searchOpen", {}],
+	] as const)("closes a late %s handle after its caller has settled", async (op, options) => {
+		const { connection, sent, followups } = delayedReply();
+		const controller = new AbortController();
+		const result = connection.request(op, { path: "/file", ...options }, { signal: controller.signal });
+		const reply = await sent;
+		const aborted = expect(result).rejects.toMatchObject({ code: "aborted" });
+		controller.abort();
+		await vi.advanceTimersByTimeAsync(1100);
+		await aborted;
+		expect(followups).toEqual([]);
+		reply({ handle: 47 });
+		expect(followups).toEqual([{ op: "close", handle: 47 }]);
+	});
+
+	it("waits for a single-chunk append already sent before reporting cancellation", async () => {
+		const controller = new AbortController();
+		const { connection, sent } = delayedReply();
+		const env = new RemoteExecutionEnv({ os: "linux", arch: "x64", connection, id: "test", cwd: "/" });
+		const append = env.appendFile("/log", "record\n", withAbortSignal(controller.signal, BACKGROUND_CONTEXT));
+		const acknowledge = await sent;
+		controller.abort();
+		await vi.advanceTimersByTimeAsync(2500);
+		expect(await Promise.race([append, Promise.resolve("pending")])).toBe("pending");
+		acknowledge({});
+		await expect(append).resolves.toMatchObject({ ok: false, error: { code: "aborted" } });
+	});
+
 	it.each(["open", "pread", "opendir", "readdir", "write", "stageChunk", "commit", "close"])(
 		"bounds cancellation when the daemon stops answering at %s",
 		async (stall) => {

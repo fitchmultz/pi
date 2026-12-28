@@ -644,10 +644,11 @@ export class RemoteExecutionEnv implements ExecutionEnv {
 			async (resolved) => {
 				const first = bytes.subarray(0, WRITE_CHUNK);
 				if (bytes.length <= WRITE_CHUNK) {
+					// As with a larger append, don't report cancellation while the record is still being written.
 					await this.connection.request(
 						"write",
 						{ path: resolved, append },
-						{ payload: first, signal: context.abortSignal },
+						{ payload: first, signal: append ? undefined : context.abortSignal },
 					);
 					return;
 				}
