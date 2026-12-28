@@ -14,15 +14,18 @@ import { DocumentKind } from "@earendil-works/pi-roam/v1/markdown-documents";
 import {
 	BROWSER_SKIP,
 	ids,
+	openPage,
 	owner,
 	pageWorld,
 	SHOTS,
 	TEST_MODEL_PROVIDER,
 	testModelProvider,
+	thingsStore,
 	type Viewport,
 } from "@earendil-works/pi-roam/v1/testing";
-import { press } from "../../../test/page-tools.ts";
+import { piSettings, press } from "../../../test/page-tools.ts";
 import { EditBox } from "../../../test/plugins/box-machine/contract.ts";
+import { BY } from "../../../test/things/kind-server.ts";
 
 /** The widths the face is checked at: a phone and a desktop. */
 const PHONE: Viewport = { width: 400, height: 860, phone: true };
@@ -32,29 +35,30 @@ const DESKTOP: Viewport = { width: 1300, height: 900, phone: false };
 const MACHINES = `[data-things-interface-group="${Machine.name}"]`;
 
 it("finds a tool inside a folded group and restores the Global search on Back", { skip: BROWSER_SKIP }, async () => {
-	const w = await pageWorld({
-		as: "owner",
-		viewport: PHONE,
-		plugins: [TEST_MODEL_PROVIDER, "test/plugins/box-machine"],
-	});
+	const page = await openPage(
+		{ as: owner, viewport: PHONE, plugins: [TEST_MODEL_PROVIDER, "test/plugins/box-machine"] },
+		context,
+	);
 	try {
-		const by = await owner(w.page.server, context);
-		const provider = await testModelProvider(w.page.server, { workspace: w.pi, by, name: "Studio models" }, context);
-		await w.thing("Build box", { kind: EditBox.name, workspace: w.pi });
-		const browser = w.page.browser;
-		await w.page.open(`/w/${w.pi}/-/~settings?app=pi.coding.app`);
-		await w.shows(MACHINES);
-		await w.shows(`[data-things-row="${provider}"]`);
+		const by = await owner(page.server, context);
+		const store = await thingsStore(page.server.host, context);
+		const workspace = store.pi;
+		const provider = await testModelProvider(page.server, { workspace, by, name: "Studio models" }, context);
+		await store.make({ kind: EditBox.name, workspace, name: "Build box", input: {}, by: BY }, context);
+		const { browser } = page;
+		await page.open(await piSettings(page));
+		await browser.wait(`document.querySelector('${MACHINES}') !== null`);
+		await browser.wait(`document.querySelector('[data-things-row="${provider}"]') !== null`);
 		const search = "[data-things-list] input[type=search]";
 		await browser.type(search, "images");
 		await browser.wait(`document.querySelector("[data-things-row]")?.innerText.includes("Model tools")`);
 		await browser.click("[data-things-row]");
-		await w.shows("[data-model-tools-switches]");
+		await browser.wait(`document.querySelector("[data-model-tools-switches]") !== null`);
 		await browser.back();
 		await browser.wait(`document.querySelector(${JSON.stringify(search)})?.value === "images"`);
 		assert.deepEqual(browser.errors, []);
 	} finally {
-		await w.close();
+		await page.close(context);
 	}
 });
 

@@ -232,13 +232,16 @@ describe("Settings' things", () => {
 		page.render(<Settings target={{ kind: "workspace", workspace: page.pi }} />);
 		const search = await present("[data-things-list] input[type=search]");
 		await waitFor(() => assert.ok(page.frames.held().length > 0));
-		await page.user.type(search, "Modellwerkzeuge");
+		search.focus();
+		await page.user.keyboard("Modellwerkzeuge");
 		const match = await present("[data-things-row]");
-		assert.match(match.textContent ?? "", /Modellwerkzeuge/);
+		// The seed keeps its stored name. Its kind is already localized without the plugin's title.
+		assert.match(match.textContent ?? "", /Model tools.*Bilder erzeugen/);
 		assert.equal(document.querySelectorAll("[data-things-row]").length, 1);
 		page.frames.release();
 		await page.loaded();
 		assert.ok(match.isConnected);
+		assert.match(match.textContent ?? "", /Modellwerkzeuge/);
 	});
 
 	it("a thing's row sheet goes with its row", async () => {
