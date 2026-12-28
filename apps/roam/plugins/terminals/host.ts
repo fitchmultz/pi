@@ -303,9 +303,9 @@ export class TerminalHost {
 		const at = await this.#terminalHost(session, opening.location.machine, ctx);
 		const { terminals } = at;
 		const placed = await placedFolder(at.env, opening.location.folder, ctx);
-		if (!placed.ok && opening.tmux?.kind !== "attach") {
+		if (!placed.ok) {
 			if (!folderRefused(placed.error)) throw placed.error;
-			throw unplaced(opening.location.folder, placed.error);
+			if (opening.tmux?.kind !== "attach") throw unplaced(opening.location.folder, placed.error);
 		}
 		const location = { machine: opening.location.machine, folder: placed.ok ? placed.value : at.home };
 		let tmuxProgram: { readonly executable: string; readonly target: TmuxTarget } | undefined;

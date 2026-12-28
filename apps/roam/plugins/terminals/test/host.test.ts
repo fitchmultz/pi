@@ -24,7 +24,7 @@ import { refused, type TestServer, thingsStore, within } from "@earendil-works/p
 import { daemonConnection } from "../../../test/kept-terminals.ts";
 import { eventually } from "../../../test/until.ts";
 import type { TerminalId } from "../contract.ts";
-import type { TerminalRow } from "../own.ts";
+import type { TerminalRow, TmuxSessionId, TmuxSessionName } from "../own.ts";
 import { TerminalsStore } from "../store.ts";
 import { keptOf, scopeOf } from "./kept-terminals.ts";
 import {
@@ -209,6 +209,36 @@ describe("opening", () => {
 			);
 			assert.match(failure.message, /connection lost/);
 			await refused(openAt(denied), "invalid", "folderUnreadable");
+			assert.deepEqual(await rowsWhen(() => true, "no rows"), []);
+		});
+
+		it("propagates a dropped placement for a tmux attach instead of falling back to home", async (t) => {
+			const keep = (await w.server.host.registry(MachineConnections, context)).value;
+			const machine = await keep.reach(w.device, ThisDevice.name, context);
+			assert.ok(machine !== undefined);
+			t.mock.method(machine.env, "canonicalPath", async (path: string) => ({
+				ok: false,
+				error: new FileError("unknown", "connection lost", path),
+			}));
+			const exec = t.mock.method(machine.env, "exec", async () => ({ ok: true as const, value: { exitCode: 127 } }));
+			let failure: unknown;
+			try {
+				await as(w, w.owner, (terminals, ctx) =>
+					terminals.openTmux(
+						{
+							at: { machine: w.device, folder: w.dir },
+							tmux: { kind: "attach", id: "$1" as TmuxSessionId, name: "café" as TmuxSessionName },
+							size: { cols: 80, rows: 24 },
+						},
+						ctx,
+					),
+				);
+			} catch (error) {
+				failure = error;
+			}
+			assert.ok(failure instanceof Error, "the dropped placement refused the tmux attach");
+			assert.match(failure.message, /connection lost/);
+			assert.equal(exec.mock.callCount(), 0, "no tmux probe after a lost placement");
 			assert.deepEqual(await rowsWhen(() => true, "no rows"), []);
 		});
 

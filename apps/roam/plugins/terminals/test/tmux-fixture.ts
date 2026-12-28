@@ -41,7 +41,11 @@ export async function tmuxFixture(): Promise<TmuxFixture> {
 	}
 	const dir = await mkdtemp(join("/tmp", "roam-tmux-"));
 	const home = join(dir, "home");
+	// Explicit -S socket in this fixture's own temp directory, at tmux's default path so the server's tmux calls
+	// (which rely on TMUX_TMPDIR) reach the same server.
+	const socket = join(dir, `tmux-${process.getuid?.() ?? 0}`, "default");
 	await mkdir(home);
+	await mkdir(dirname(socket), { recursive: true, mode: 0o700 });
 	const saved = {
 		PATH: process.env.PATH,
 		HOME: process.env.HOME,
@@ -59,7 +63,7 @@ export async function tmuxFixture(): Promise<TmuxFixture> {
 	delete env.TMUX_PANE;
 	// `-u` keeps UTF-8 session names under this suite's C locale, as tmux does for a UTF-8 terminal.
 	const run = (args: readonly string[], options: { readonly cwd?: string } = {}): string =>
-		execFileSync(native, ["-u", ...args], {
+		execFileSync(native, ["-u", "-S", socket, ...args], {
 			encoding: "utf8",
 			env,
 			...(options.cwd === undefined ? {} : { cwd: options.cwd }),
@@ -70,20 +74,7 @@ export async function tmuxFixture(): Promise<TmuxFixture> {
 		home,
 		run,
 		create(name: string, cwd = dir): void {
-			const args = ["new-session", "-d", "-s", name, "-c", cwd];
-			for (let attempt = 0; ; attempt++) {
-				try {
-					run(args);
-					return;
-				} catch (error) {
-					const stderr = error instanceof Error && "stderr" in error ? String(error.stderr) : "";
-					if (attempt === 4 || !stderr.includes("server exited unexpectedly")) {
-						throw error;
-					}
-					// A new server can race the previous one's socket cleanup after kill-server; let it settle.
-					Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
-				}
-			}
+			run(["new-session", "-d", "-s", name, "-c", cwd]);
 		},
 		has(name: string): boolean {
 			try {
