@@ -83,6 +83,10 @@ fn failed(e: io::Error) -> Failure {
     Failure::new("spawn_error", e.to_string())
 }
 
+fn busy() -> Failure {
+    Failure::new("EBUSY", "the kept job is busy")
+}
+
 fn report(value: Value) {
     let mut stdout = io::stdout();
     let _ = writeln!(stdout, "{value}");
@@ -519,31 +523,15 @@ impl Holder {
         self.remove_within(state, CLAIM_RETRY_BUDGET)
     }
 
-    fn remove_within(&self, state: MutexGuard<'_, State>, budget: Duration) -> Result<(), Failure> {
-        drop(state);
-        let deadline = Instant::now() + budget;
-        let mut owned = false;
-        // Retry a transiently contended claim before committing to closure so a busy claim returns EBUSY.
-        loop {
-            let mut claim = self.claim.lock().unwrap();
-            match self.ensure_claim_locked(&mut claim) {
-                ClaimState::Owned => {
-                    owned = true;
-                    break;
-                }
-                ClaimState::Lost => break,
-                ClaimState::Retry => {
-                    drop(claim);
-                    let now = Instant::now();
-                    if now >= deadline {
-                        return Err(Failure::new("EBUSY", "the kept job claim is busy"));
-                    }
-                    thread::sleep(CLAIM_RETRY.min(deadline.saturating_duration_since(now)));
-                }
-            }
+    fn remove_within(
+        &self,
+        mut state: MutexGuard<'_, State>,
+        budget: Duration,
+    ) -> Result<(), Failure> {
+        if state.closing {
+            return Err(busy());
         }
-        let mut state = self.state.lock().unwrap();
-        // Close once removal commits; run() parks on this instead of exiting while cleanup is pending.
+        // Close once removal commits; only this owner may roll closing back if the claim stays busy.
         state.closing = true;
         self.changed.notify_all();
         let state = self
@@ -552,17 +540,14 @@ impl Holder {
             .unwrap()
             .0;
         drop(state);
-        if !owned {
-            return Ok(());
-        }
-        // Revalidate under the claim lock and relinquish before unlinking so a concurrent finish cannot reacquire
-        // and recreate the folder and claim file after removal deletes them.
         // Start a fresh CLAIM_RETRY_BUDGET after draining senders so the drain cannot consume the retry budget.
-        let recheck = Instant::now() + budget;
+        let deadline = Instant::now() + budget;
         loop {
             let mut claim = self.claim.lock().unwrap();
             match self.ensure_claim_locked(&mut claim) {
                 ClaimState::Owned => {
+                    // Relinquish under the claim lock before unlinking so a concurrent finish cannot reacquire
+                    // and recreate the folder and claim file after removal deletes them.
                     self.relinquished.store(true, Ordering::SeqCst);
                     drop(claim);
                     place::remove(&self.folder, &self.file);
@@ -572,13 +557,13 @@ impl Holder {
                 ClaimState::Retry => {
                     drop(claim);
                     let now = Instant::now();
-                    if now >= recheck {
+                    if now >= deadline {
                         let mut state = self.state.lock().unwrap();
                         state.closing = false;
                         self.changed.notify_all();
-                        return Err(Failure::new("EBUSY", "the kept job claim is busy"));
+                        return Err(busy());
                     }
-                    thread::sleep(CLAIM_RETRY.min(recheck.saturating_duration_since(now)));
+                    thread::sleep(CLAIM_RETRY.min(deadline.saturating_duration_since(now)));
                 }
             }
         }
@@ -838,7 +823,10 @@ fn respond(holder: &Arc<Holder>, request: &Frame, stream: &mut Stream) -> Result
         return Err(Failure::new("EPROTO", "unsupported job holder protocol"));
     }
     let mut state = holder.state.lock().unwrap();
-    if json["scope"] != holder.scope || json["id"] != state.job["id"] || state.closing {
+    if json["scope"] != holder.scope
+        || json["id"] != state.job["id"]
+        || (state.closing && json["op"] != "remove")
+    {
         return Err(jobs::unknown());
     }
     match json["op"].as_str() {
@@ -1131,6 +1119,44 @@ mod tests {
         let _ = release_tx.send(());
         locker.join().unwrap();
         holder.remove(holder.state.lock().unwrap()).unwrap();
+        assert!(!folder.exists());
+        assert!(!claim_path.exists());
+        assert!(!metadata_path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn overlapping_removal_returns_ebusy_without_interrupting_the_owner() {
+        let scope = place::new_id();
+        let id = "removal-overlap";
+        let (holder, folder, file, _listener) = finished_holder(&scope, id);
+        let claim_path = place::claim(&folder, &file);
+        let metadata_path = place::metadata(&folder, &file);
+        fs::remove_file(&claim_path).unwrap();
+        let temporary = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&claim_path)
+            .unwrap();
+        temporary.try_lock().unwrap();
+        let first = {
+            let holder = holder.clone();
+            thread::spawn(move || holder.remove(holder.state.lock().unwrap()))
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if holder.state.try_lock().is_ok_and(|state| state.closing) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "removal did not start");
+            thread::sleep(Duration::from_millis(1));
+        }
+        let error = holder.remove(holder.state.lock().unwrap()).unwrap_err();
+        assert_eq!(error.code, "EBUSY");
+        assert!(holder.state.lock().unwrap().closing);
+        drop(temporary);
+        first.join().unwrap().unwrap();
         assert!(!folder.exists());
         assert!(!claim_path.exists());
         assert!(!metadata_path.exists());
