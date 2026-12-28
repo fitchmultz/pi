@@ -13,7 +13,7 @@ import {
 import { useMemo } from "react";
 import type { McpTransport } from "./contract.ts";
 import { messages } from "./messages.ts";
-import { type ConfigRow, configRows, draftOf, originOf, type TransportDraft } from "./transport-draft.ts";
+import { type ConfigRow, configRows, draftOf, type TransportDraft } from "./transport-draft.ts";
 
 /** The rows: see the file's head. */
 export function TransportFields({
@@ -27,8 +27,7 @@ export function TransportFields({
 	const rows = configRows(value);
 	const update = (next: readonly ConfigRow[]) => {
 		if (value.kind === "stdio") return onChange({ ...value, env: next });
-		const { headersOrigin, ...draft } = value;
-		onChange({ ...(headersOrigin === originOf(value.url) ? value : draft), headers: next });
+		onChange({ ...value, headers: next });
 	};
 	const options = useMemo(
 		() => [

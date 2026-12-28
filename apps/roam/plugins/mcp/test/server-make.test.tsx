@@ -65,6 +65,63 @@ describe("the MCP server's make form", () => {
 		});
 	});
 
+	it("keeps a fresh header added beside saved headers when the address host changes", async () => {
+		page = await componentPage({ builtIns: ["things"] });
+		const states: MakeState<McpServerInput>[] = [];
+		page.render(
+			<McpServerMake
+				blocked={false}
+				workspace={ids.workspace("pi")}
+				onState={(state) => {
+					states.push(state);
+				}}
+				prefill={{
+					transport: {
+						kind: "http",
+						url: "https://old.example",
+						headers: { Authorization: { secret: "old" } },
+					},
+				}}
+			/>,
+		);
+		const url = await page.screen.findByRole("textbox", { name: "Address" });
+		await page.user.click(page.screen.getByRole("button", { name: "Add header" }));
+		const names = page.screen.getAllByLabelText("Header name");
+		await page.user.type(names[1]!, "X-Team");
+		await page.user.type(page.screen.getByLabelText("Literal value"), "ops");
+		assert.deepEqual(states.at(-1), {
+			kind: "ready",
+			name: "old",
+			input: {
+				transport: {
+					kind: "http",
+					url: "https://old.example",
+					headers: { Authorization: { secret: "old" }, "X-Team": "ops" },
+				},
+			},
+		});
+		await page.user.clear(url);
+		await page.user.type(url, "https://new.example");
+		assert.deepEqual(states.at(-1), {
+			kind: "ready",
+			name: "new",
+			input: { transport: { kind: "http", url: "https://new.example", headers: { "X-Team": "ops" } } },
+		});
+		assert.deepEqual(
+			page.screen.getAllByLabelText("Header name").map((input) => (input as HTMLInputElement).value),
+			["X-Team"],
+			"the fresh row stays visible without the inherited row",
+		);
+		await page.user.clear(url);
+		await page.user.type(url, "https://new.example.dev");
+		assert.deepEqual(states.at(-1), {
+			kind: "ready",
+			name: "new",
+			input: { transport: { kind: "http", url: "https://new.example.dev", headers: { "X-Team": "ops" } } },
+		});
+		assert.deepEqual(page.errors, []);
+	});
+
 	it("proposes the address's host as the name once the fields give a transport", async () => {
 		page = await componentPage({ builtIns: ["things"] });
 		const states: MakeState<McpServerInput>[] = [];

@@ -18,9 +18,11 @@ export type ConfigRow = {
 	readonly literal: string;
 	readonly secret: string;
 	readonly key: string;
+	/** Origin an inherited header row belongs to; fresh rows have none and follow the address across edits. */
+	readonly inheritedOrigin?: string;
 };
 
-function rowsOf(values: Readonly<Record<string, McpConfigValue>>): ConfigRow[] {
+function rowsOf(values: Readonly<Record<string, McpConfigValue>>, inheritedOrigin?: string): ConfigRow[] {
 	return Object.entries(values).map(([name, value], id) => ({
 		id,
 		name,
@@ -28,6 +30,7 @@ function rowsOf(values: Readonly<Record<string, McpConfigValue>>): ConfigRow[] {
 		literal: typeof value === "string" ? value : "",
 		secret: typeof value === "string" ? "" : value.secret,
 		key: typeof value === "string" ? "" : (value.key ?? ""),
+		...(inheritedOrigin === undefined ? {} : { inheritedOrigin }),
 	}));
 }
 
@@ -38,8 +41,6 @@ export type TransportDraft = {
 	readonly command: string;
 	readonly folder: string;
 	readonly headers?: readonly ConfigRow[];
-	/** Origin the inherited `headers` belong to; changing to another origin drops them so secrets never leak. */
-	readonly headersOrigin?: string;
 	readonly env?: readonly ConfigRow[];
 };
 
@@ -54,9 +55,7 @@ export function draftOf(transport: McpTransportInput): TransportDraft {
 			return {
 				...NO_DRAFT,
 				url: transport.url,
-				...(transport.headers === undefined
-					? {}
-					: { headers: rowsOf(transport.headers), ...(origin === undefined ? {} : { headersOrigin: origin }) }),
+				...(transport.headers === undefined ? {} : { headers: rowsOf(transport.headers, origin) }),
 			};
 		}
 		case "stdio":
@@ -78,11 +77,11 @@ export type Checked =
 			readonly key: "missingUrl" | "missingCommand" | "badFolder" | "badHeaders" | "badEnv";
 	  };
 
-/** Show and submit the same rows. Inherited headers belong only to their original origin. */
+/** Show and submit the same rows. Inherited headers belong only to their original origin; fresh rows follow the address. */
 export function configRows(draft: TransportDraft): readonly ConfigRow[] {
 	if (draft.kind === "stdio") return draft.env ?? [];
-	if (draft.headersOrigin !== undefined && originOf(draft.url) !== draft.headersOrigin) return [];
-	return draft.headers ?? [];
+	const origin = originOf(draft.url);
+	return (draft.headers ?? []).filter((row) => row.inheritedOrigin === undefined || row.inheritedOrigin === origin);
 }
 
 /** The transport `draft` gives, or what is missing (see `Checked`). */
