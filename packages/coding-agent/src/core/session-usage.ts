@@ -109,17 +109,20 @@ export function sumUsageRows(rows: readonly SessionUsageRow[]): Usage {
 	);
 }
 
+/** A fresh collection or a previous report whose journal subtotal needs refreshing. */
+export type CollectedSessionUsage = Pick<SessionUsageReport, "sources" | "errors"> & { incomplete?: boolean };
+
 /** Derive both subtotals from the same journal snapshot after contributors have answered. */
 export function sessionUsageReport(
 	entries: readonly SessionEntry[],
-	{ sources, errors }: Pick<SessionUsageReport, "sources" | "errors">,
+	{ sources, errors, incomplete = false }: CollectedSessionUsage,
 ): SessionUsageReport {
 	const rows = getUsageRows(entries);
 	return {
 		local: { usage: sumUsageRows(rows), rows },
 		sources,
 		total: sumUsageRows([...rows, ...sources.flatMap((source) => source.rows)]),
-		incomplete: errors.length > 0 || sources.some((source) => source.partial === true),
+		incomplete: incomplete || errors.length > 0 || sources.some((source) => source.partial === true),
 		errors,
 	};
 }

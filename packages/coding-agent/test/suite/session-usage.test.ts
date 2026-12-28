@@ -187,14 +187,14 @@ describe("session usage", () => {
 		vi.spyOn(h.session, "getSessionUsage").mockImplementationOnce(async () => {
 			const collected = await collect();
 			h.sessionManager.appendMessage({ ...fauxAssistantMessage("done"), ...row });
-			return collected;
+			return { ...collected, incomplete: true };
 		});
 		const view = showSession(h);
 		await view.done;
 		const output = view.output();
 		expect(output).toContain("Assistant: 1");
 		expect(output).toContain("Total: 120");
-		expect(output).toContain("Total: $0.500 (Main: $0.250 · Subagents: $0.250)");
+		expect(output).toContain("Total: $0.500 (incomplete) (Main: $0.250 · Subagents: $0.250)");
 	});
 
 	it("drops the render if the session changes while a handler is pending", async () => {
@@ -268,7 +268,8 @@ describe("session usage", () => {
 				if (mode === "collected") {
 					waiting.resolve(undefined);
 				}
-				const sessionUsage = mode === "collected" ? await h.session.getSessionUsage() : undefined;
+				const sessionUsage =
+					mode === "collected" ? { ...(await h.session.getSessionUsage()), incomplete: true } : undefined;
 				const pending = mode === "collected" ? undefined : h.session.exportToHtml(outputPath);
 				await entered.promise;
 				if (mode !== "switched") {
@@ -304,7 +305,7 @@ describe("session usage", () => {
 						sources: [source],
 						local: { usage },
 						total: { cost: { total: 0.5 } },
-						incomplete: mode === "switched",
+						incomplete: mode !== "live",
 					},
 				});
 			} finally {

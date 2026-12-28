@@ -21,7 +21,7 @@ import {
 	writeExportStream,
 } from "../session-export.ts";
 import { getSessionHeaderCwd, readJournalEntries, type SessionEntry, SessionManager } from "../session-manager.ts";
-import { type SessionUsageReport, sessionUsageReport } from "../session-usage.ts";
+import { type CollectedSessionUsage, type SessionUsageReport, sessionUsageReport } from "../session-usage.ts";
 import { setCodeRenderer } from "../theme/code.ts";
 import { syntaxRenderer } from "../theme/highlight.ts";
 import { getResolvedThemeColors, getThemeExportColors } from "../theme/theme.ts";
@@ -551,7 +551,7 @@ export async function exportSessionToHtml(
 export async function exportHtmlSnapshot(
 	snapshot: HtmlSessionSnapshot,
 	opts: Omit<ExportOptions, "sessionUsage">,
-	collected?: Pick<SessionUsageReport, "sources" | "errors">,
+	collected?: CollectedSessionUsage,
 ): Promise<string> {
 	const { sessionFile, cwd, ...data } = snapshot;
 	if (!sessionFile) {

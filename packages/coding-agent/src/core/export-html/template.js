@@ -1583,7 +1583,7 @@
       const globalStats = computeStats(entries);
 
       function renderHeader() {
-        const external = sessionUsage && (sessionUsage.sources.length || sessionUsage.errors.length);
+        const external = sessionUsage && (sessionUsage.sources.length || sessionUsage.incomplete);
         let cost = `$${globalStats.cost.total.toFixed(3)}`;
         if (external) {
           const parts = [`Main session: $${sessionUsage.local.usage.cost.total.toFixed(3)}`];

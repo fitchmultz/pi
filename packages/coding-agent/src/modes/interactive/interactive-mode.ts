@@ -8490,7 +8490,7 @@ export class InteractiveMode {
 		const cacheWarmingMode = this.settingsManager.getCacheWarmingMode();
 		const model = session.model;
 		const selectedModelKey = `${model?.provider}/${model?.id}`;
-		const external = report.sources.length > 0 || report.errors.length > 0;
+		const external = report.sources.length > 0 || report.incomplete;
 		const usageBreakdown = usageCostBreakdown(report.local.rows);
 		const sources = report.sources.map((source) => ({
 			label: source.label,
