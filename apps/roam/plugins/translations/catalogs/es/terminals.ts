@@ -41,6 +41,7 @@ export const catalog = {
 		tmuxCreate: "Crear y conectar",
 		tmuxMissing: "tmux no está disponible en este equipo.",
 		tmuxListFailed: "No se pudieron leer las sesiones de tmux en este equipo.",
+		tryAgain: "Volver a intentarlo",
 		tmuxNoMachine: "Ningún equipo aquí puede abrir un terminal.",
 		opensAt: (where: string) => `Se abre en ${where}`,
 		machineFolder: (machine: string, folder: string) => `${machine} · ${folder}`,

@@ -42,6 +42,7 @@ export const catalog = {
 		tmuxCreate: "建立並附加",
 		tmuxMissing: "這台機器上沒有可用的 tmux。",
 		tmuxListFailed: "無法讀取這台機器上的 tmux 工作階段。",
+		tryAgain: "再試一次",
 		tmuxNoMachine: "這裡沒有可開啟終端機的機器。",
 		opensAt: (where: string) => `在${spaced(where)}開啟`,
 		machineFolder: (machine: string, folder: string) => `${machine} · ${folder}`,

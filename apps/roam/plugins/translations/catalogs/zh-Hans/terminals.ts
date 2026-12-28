@@ -42,6 +42,7 @@ export const catalog = {
 		tmuxCreate: "创建并附加",
 		tmuxMissing: "这台机器上没有可用的 tmux。",
 		tmuxListFailed: "无法读取这台机器上的 tmux 会话。",
+		tryAgain: "重试",
 		tmuxNoMachine: "这里没有可打开终端的机器。",
 		opensAt: (where: string) => `打开位置：${where}`,
 		machineFolder: (machine: string, folder: string) => `${machine} · ${folder}`,

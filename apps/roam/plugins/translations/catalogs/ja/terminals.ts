@@ -41,6 +41,7 @@ export const catalog = {
 		tmuxCreate: "作成して接続",
 		tmuxMissing: "このマシンでは tmux を利用できません。",
 		tmuxListFailed: "このマシンの tmux セッションを読み込めませんでした。",
+		tryAgain: "もう一度試す",
 		tmuxNoMachine: "ターミナルを開けるマシンがありません。",
 		opensAt: (where: string) => `${where}で開きます`,
 		machineFolder: (machine: string, folder: string) => `${machine} · ${folder}`,

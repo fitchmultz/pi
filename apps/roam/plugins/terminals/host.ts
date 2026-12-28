@@ -950,11 +950,10 @@ async function verifyTmuxSession(
 		}
 		throw tmuxAttachFailed(id, why);
 	}
-	const line = stdout
-		.split("\n")
-		.map((each) => each.trim())
-		.find((each) => each.includes("\t"));
-	const [shownId, shownName] = line === undefined ? [] : line.split("\t");
+	const line = stdout.replace(/\r?\n$/, "");
+	const separator = line.indexOf("\t");
+	const shownId = separator === -1 ? undefined : line.slice(0, separator);
+	const shownName = separator === -1 ? undefined : line.slice(separator + 1);
 	if (shownId !== id || shownName === undefined || shownName !== name) {
 		throw tmuxAttachChanged(id, name, shownName ?? "");
 	}

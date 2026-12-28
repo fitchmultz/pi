@@ -50,6 +50,7 @@ export const messages = terminalsPlugin.messages({
 		tmuxCreate: "Create and attach",
 		tmuxMissing: "tmux isn't available on this machine.",
 		tmuxListFailed: "Couldn't read tmux sessions on this machine.",
+		tryAgain: "Try again",
 		tmuxCreateFailed: (why: string) => `Couldn't create the tmux session: ${why}`,
 		tmuxAttachGone: "That tmux session is no longer running.",
 		tmuxAttachChanged: "That tmux session is no longer the one selected; pick it again.",

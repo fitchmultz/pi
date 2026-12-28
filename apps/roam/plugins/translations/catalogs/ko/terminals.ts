@@ -41,6 +41,7 @@ export const catalog = {
 		tmuxCreate: "만들고 연결",
 		tmuxMissing: "이 머신에서 tmux를 사용할 수 없습니다.",
 		tmuxListFailed: "이 머신의 tmux 세션을 읽지 못했습니다.",
+		tryAgain: "다시 시도",
 		tmuxNoMachine: "여기에서 터미널을 열 수 있는 머신이 없습니다.",
 		opensAt: (where: string) => `${where}에서 열림`,
 		machineFolder: (machine: string, folder: string) => `${machine} · ${folder}`,

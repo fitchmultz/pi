@@ -199,6 +199,26 @@ await describe("tmux sessions", { skip }, async () => {
 		assert.equal(tmux.list().filter((name) => name === "duplicate").length, 1);
 	});
 
+	await it("attaches to a session whose name has leading and trailing spaces", async () => {
+		const { tmux, stage } = setup();
+		const spaced = " padded ";
+		tmux.create(spaced);
+		const listed = await sessions();
+		const session = listed.sessions.find((each) => each.name === spaced);
+		assert.ok(session !== undefined);
+		const opened = await as(stage, stage.owner, (terminals, ctx) =>
+			terminals.openTmux(
+				{
+					at: { machine: stage.device },
+					tmux: { kind: "attach", id: session.id, name: session.name },
+					size: { cols: 80, rows: 24 },
+				},
+				ctx,
+			),
+		);
+		assert.equal((await rowFor(opened.terminal)).name, spaced);
+	});
+
 	await it("needs Use on the machine for both listing and opening", async () => {
 		const { stage } = setup();
 		const ann = await signedIn(stage, await someone(stage, "Ann"));

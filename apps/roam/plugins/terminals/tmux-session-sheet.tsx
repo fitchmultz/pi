@@ -83,6 +83,13 @@ export function TmuxSessionSheet({
 	}, [machine, load]);
 	const shown = read?.machine === machine ? read : undefined;
 	const listing = shown?.value;
+	const retry = () => {
+		if (machine === undefined) {
+			return;
+		}
+		setRead(undefined);
+		load(machine);
+	};
 	const [opening, setOpening] = useState(false);
 	const [openError, setOpenError] = useState<string | undefined>(undefined);
 	const launch = (target: TmuxTarget) => {
@@ -140,7 +147,14 @@ export function TmuxSessionSheet({
 						{shown === undefined ? (
 							<RowNote data={{ "data-terminals-tmux-loading": "" }}>{t("tmuxLoading")}</RowNote>
 						) : null}
-						<ErrorLine text={shown?.error} />
+						{shown?.error === undefined ? null : (
+							<Stack align="center" direction="row" gap="small">
+								<ErrorLine text={shown.error} />
+								<Button data-terminals-tmux-retry="" disabled={opening} onClick={retry}>
+									{t("tryAgain")}
+								</Button>
+							</Stack>
+						)}
 						{listing === undefined ? null : (
 							<TmuxListing
 								error={openError}
