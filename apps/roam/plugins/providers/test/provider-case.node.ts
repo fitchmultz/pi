@@ -15,6 +15,7 @@ import { makeThing, ServerRuntime, Things, thingIdFor } from "@earendil-works/pi
 import { CredentialSignIns } from "@earendil-works/pi-roam/v1/server/auth";
 import { caseServer } from "@earendil-works/pi-roam/v1/testing";
 import {
+	accountTypeOf,
 	builtInModelProviders,
 	CompatibleKind,
 	type ConfigRevision,
@@ -23,7 +24,6 @@ import {
 	type ProviderId,
 } from "../contract.ts";
 import { ModelProviderAccount, ModelProviderStore } from "../own.server.ts";
-import { accountTypeOf } from "../own.ts";
 import { catalogs, chatModel, gatewayOf } from "./catalog-service.ts";
 
 /** Where a compatible endpoint of a case is: nothing answers there. */

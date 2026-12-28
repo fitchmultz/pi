@@ -48,6 +48,7 @@ import {
 } from "@earendil-works/pi-roam/v1/server";
 import { type ModelDefinitionSource, ModelDefinitions } from "./contract.server.ts";
 import {
+	accountTypeOf,
 	type ListedProvider,
 	type ModelId,
 	type ModelInfo,
@@ -63,7 +64,7 @@ import { modelInfo } from "./model-definitions.ts";
 import { accountDefinition } from "./model-provider-account.ts";
 import { ProviderModelRows } from "./model-provider-models.ts";
 import { ListedOrder, ModelProviderAccount, type ProviderSet, SessionModelSet } from "./own.server.ts";
-import { accountTypeOf, ModelProviderModels, NOT_OFFERED, PinnedModel, WorkerDefinitions } from "./own.ts";
+import { ModelProviderModels, NOT_OFFERED, PinnedModel, WorkerDefinitions } from "./own.ts";
 import { filtered } from "./search.ts";
 
 /** The answers of a caller in a workspace (`givesTo`), by thing: what this file reads of each. */

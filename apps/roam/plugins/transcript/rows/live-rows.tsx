@@ -1,9 +1,14 @@
 // The live tail's rows besides the streaming answer: a queued input, a run ended without an answer, a failed answer.
 
 import { Notice } from "@earendil-works/elanor-react";
-import type { KindName, PersonId } from "@earendil-works/pi-roam/v1";
+import type { PersonId } from "@earendil-works/pi-roam/v1";
 import { drawnInput, inputAuthor, type SentMention } from "@earendil-works/pi-roam/v1/harness";
-import { builtInKindOf, CompatibleKind, ModelProvider, type ProviderId } from "@earendil-works/pi-roam/v1/providers";
+import {
+	CompatibleKind,
+	configurableKindOf,
+	ModelProvider,
+	type ProviderId,
+} from "@earendil-works/pi-roam/v1/providers";
 import { ConversationChoice } from "@earendil-works/pi-roam/v1/sessions";
 import {
 	type AssistantMessage,
@@ -231,16 +236,6 @@ export function parseSignInError(
 	return undefined;
 }
 
-/** A built-in or compatible model provider kind for `kind`; `undefined` for another plugin's kind. */
-function configurableKind(kind: KindName | undefined) {
-	if (kind === undefined) return undefined;
-	if (kind === CompatibleKind.name) return CompatibleKind;
-	const prefix = "pi.providers.";
-	if (!kind.startsWith(prefix)) return undefined;
-	const found = builtInKindOf(kind.slice(prefix.length));
-	return found?.name === kind ? found : undefined;
-}
-
 /**
  * Active trailing failure (`RunFailedRow` or latest `FailedRow`): cleans provider sign-in error text, checks live
  * provider status and permissions, and offers at most two applicable inline actions (Sign in again, Pick a model,
@@ -286,7 +281,7 @@ function ActiveFailure({
 				(signIn?.providerName !== undefined
 					? things.rows.find((row) => row.implements === ModelProvider.name && row.name === signIn.providerName)
 					: undefined));
-	const kind = configurableKind(providerRow?.kind);
+	const kind = providerRow === undefined ? undefined : configurableKindOf(providerRow.kind);
 	const providerHold = useThing(
 		kind ?? CompatibleKind,
 		session,
@@ -294,8 +289,9 @@ function ActiveFailure({
 		PROVIDER_READ,
 	);
 	const providerInfo = providerHold.kind === "ready" ? providerHold.held.data : undefined;
+	const failedProviderId = providerRow?.thing ?? concreteProviderId;
 	const switchedAway =
-		providerRow !== undefined && chosen !== undefined && chosen !== null && chosen.provider !== providerRow.thing;
+		failedProviderId !== undefined && chosen !== undefined && chosen !== null && chosen.provider !== failedProviderId;
 	const needsSignInNow =
 		signIn !== undefined &&
 		!switchedAway &&

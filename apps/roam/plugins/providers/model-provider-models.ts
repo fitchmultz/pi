@@ -41,10 +41,17 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import { THINKING_LEVELS } from "@earendil-works/pi-roam/v1/harness";
 import { ServerRuntime, Things, thingAs } from "@earendil-works/pi-roam/v1/server";
-import { type ModelInfo, ModelProvider, type ModelProviderInfo, ModelsRefreshedAt, ProviderId } from "./contract.ts";
+import {
+	accountTypeOf,
+	type ModelInfo,
+	ModelProvider,
+	type ModelProviderInfo,
+	ModelsRefreshedAt,
+	ProviderId,
+} from "./contract.ts";
 import { ModelRows } from "./model-rows.ts";
 import { ModelProviderAccount } from "./own.server.ts";
-import { accountTypeOf, ModelProviderModels } from "./own.ts";
+import { ModelProviderModels } from "./own.ts";
 import { providersPlugin } from "./plugin.ts";
 
 /**

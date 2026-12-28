@@ -9,6 +9,7 @@ import {
 	editor,
 	type IdOf,
 	int,
+	type KindName,
 	listOf,
 	lit,
 	MessageSchema,
@@ -520,6 +521,26 @@ export function builtInKindOf(providerType: string): BuiltInModelProvider | unde
 	const Kind = builtInModelProvider(providerType);
 	builtInKinds.set(providerType, Kind);
 	return Kind;
+}
+
+/**
+ * The pi-ai provider type whose accounts a model provider of kind `kind` has, for this plugin's own kinds (a built-in
+ * kind's provider, `COMPATIBLE_TYPE` for a compatible endpoint); `undefined` for another plugin's kind.
+ */
+export function accountTypeOf(kind: KindName): ProviderTypeId | undefined {
+	if (kind === CompatibleKind.name) return COMPATIBLE_TYPE;
+	const prefix = `${providersPlugin.name}.`;
+	if (!kind.startsWith(prefix)) return undefined;
+	const found = builtInKindOf(kind.slice(prefix.length));
+	// A built-in kind is named after its pi-ai provider's id.
+	return found?.name === kind ? (kind.slice(prefix.length) as ProviderTypeId) : undefined;
+}
+
+/** The configurable kind named `kind`: a built-in kind, or the compatible kind; `undefined` for another plugin's. */
+export function configurableKindOf(kind: KindName) {
+	if (kind === CompatibleKind.name) return CompatibleKind;
+	const providerType = accountTypeOf(kind);
+	return providerType === undefined ? undefined : builtInKindOf(providerType);
 }
 
 /** The built-in kinds made so far, by provider type: one kind object per provider type in this copy. */

@@ -23,6 +23,7 @@ import { chord } from "@earendil-works/pi-roam/v1/worker";
 import { defineTool, getThingWith } from "@earendil-works/pi-roam/v1/worker/harness";
 import {
 	ConnectionPatch,
+	configurableKindOf,
 	HeaderName,
 	ModelId,
 	ModelProvider,
@@ -33,7 +34,6 @@ import {
 } from "./contract.ts";
 import { messages } from "./messages.ts";
 import type { ModelsInUse } from "./models-in-use.ts";
-import { configurableKindOf } from "./own.ts";
 import { providersPlugin } from "./plugin.ts";
 
 /** The models tool: the session's model providers with their models, filtered by `query`. */

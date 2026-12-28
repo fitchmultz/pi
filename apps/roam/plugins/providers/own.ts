@@ -3,7 +3,6 @@
 
 import {
 	bool,
-	type KindName,
 	listOf,
 	lit,
 	type MessageData,
@@ -21,11 +20,8 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import {
 	type BuiltInModelProvider,
-	builtInKindOf,
 	COMPATIBLE_APIS,
-	COMPATIBLE_TYPE,
 	type CompatibleApi,
-	CompatibleKind,
 	ConfigRevision,
 	HeaderName,
 	type KeyProblem,
@@ -33,7 +29,6 @@ import {
 	ModelInfo,
 	ModelsRefreshedAt,
 	ProviderId,
-	type ProviderTypeId,
 } from "./contract.ts";
 import { messages } from "./messages.ts";
 import { providersPlugin } from "./plugin.ts";
@@ -98,19 +93,6 @@ export const WorkerDefinitions = providersPlugin.remote("worker-definitions", {
 });
 
 /**
- * The pi-ai provider type whose accounts a model provider of kind `kind` has, for this plugin's own kinds (a built-in
- * kind's provider, `COMPATIBLE_TYPE` for a compatible endpoint); `undefined` for another plugin's kind.
- */
-export function accountTypeOf(kind: KindName): ProviderTypeId | undefined {
-	if (kind === CompatibleKind.name) return COMPATIBLE_TYPE;
-	const prefix = `${providersPlugin.name}.`;
-	if (!kind.startsWith(prefix)) return undefined;
-	const found = builtInKindOf(kind.slice(prefix.length));
-	// A built-in kind is named after its pi-ai provider's id.
-	return found?.name === kind ? (kind.slice(prefix.length) as ProviderTypeId) : undefined;
-}
-
-/**
  * Owners set a provider's key or one of its headers to a `"$NAME"`/`"!command"` value (a key value: read on the
  * server's machine, as the owner's own login shell and the server's user, at each request), at the configuration's
  * revision `revision`; a literal key is typed with Sign in, a literal header is a plain one (Configure's `setHeader`).
@@ -140,13 +122,6 @@ export const ProviderKeys = providersPlugin.remote("keys", {
 		values: method(obj({ provider: ProviderId }), obj({ key: opt(str()), headers: map(str()) })),
 	},
 });
-
-/** The configurable kind named `kind`: a built-in kind, or the compatible kind; `undefined` for another plugin's. */
-export function configurableKindOf(kind: KindName) {
-	if (kind === CompatibleKind.name) return CompatibleKind;
-	const providerType = accountTypeOf(kind);
-	return providerType === undefined ? undefined : builtInKindOf(providerType);
-}
 
 /**
  * One model request's budget for everything it waits on before it is sent: its turn, variables, commands, a stored
