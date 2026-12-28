@@ -11,6 +11,7 @@ import type { SendPart } from "@earendil-works/pi-roam/v1/sessions";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
 import { waitFor } from "@testing-library/dom";
 import { Known, storedPage } from "../../../test/stored-slots.tsx";
+import { compactAsked } from "../compact-command.ts";
 import { MessageComposer } from "../composer.tsx";
 import type { SendHow } from "../contract.web.ts";
 import { ModelRefused } from "../model-choice.ts";
@@ -489,4 +490,57 @@ await it("never keeps a new-session screen send as pending recovery", async () =
 	await waitFor(() => assert.deepEqual(sent, ["new session message"]));
 	const draftName = Object.keys(localStorage).find((name) => name.includes(":pi.transcript.draft:"));
 	assert.equal(draftName === undefined ? null : localStorage.getItem(draftName), null, "no pending recovery kept");
+});
+
+await it("puts a failed /compact back in the field when sent() also fails, without asking sent()", async () => {
+	const page = await storedPage();
+	let checked = 0;
+	page.render(
+		<Known>
+			<MessageComposer
+				draft="recovery"
+				where={{ workspace: page.pi, session: ids.session("deploy") }}
+				recovers={(parts) => compactAsked(parts) === undefined}
+				checkSent={async () => {
+					checked += 1;
+					throw new Error("the sent lookup failed");
+				}}
+				send={async () => {
+					throw new Error("The compaction failed.");
+				}}
+			/>
+		</Known>,
+	);
+	const fieldElement = await present("[data-message]");
+	await page.user.click(fieldElement);
+	await page.user.keyboard("/compact keep the notes");
+	const send = await present("[data-composer-send]");
+	await page.user.click(send);
+	await waitFor(() =>
+		assert.equal(field().trim(), "/compact keep the notes", "the command and its instructions are back"),
+	);
+	const notice = await present('[data-composer] [data-notice="negative"]');
+	assert.match(notice.textContent, /The compaction failed\./);
+	assert.equal(checked, 0, "sent() was never asked about a command that was never submitted");
+	const pending = Object.values<string>(localStorage).flatMap((raw) => {
+		let parsed: unknown;
+		try {
+			parsed = JSON.parse(raw);
+		} catch {
+			return [];
+		}
+		if (typeof parsed !== "object" || parsed === null || !("value" in parsed)) {
+			return [];
+		}
+		const stored = parsed.value;
+		if (typeof stored !== "object" || stored === null || !("pending" in stored)) {
+			return [];
+		}
+		return [stored.pending];
+	});
+	assert.deepEqual(
+		pending.filter((entries) => Array.isArray(entries) && entries.length > 0),
+		[],
+		"no pending recovery record for the intercepted command",
+	);
 });

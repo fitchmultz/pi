@@ -290,7 +290,8 @@ function PersonComposer(props: ComposerProps & { readonly person: PersonId }) {
 	);
 	// A failed send: when its server can say whether the request id was admitted, dismiss it if it was, put a known
 	// refusal back in the editor, and keep an unknown outcome as a recovery action of its own. Without that check (a
-	// host's own composer) a failure comes back into the editor as before.
+	// host's own composer) or without a pending record (`recover` false, an intercepted command) a failure comes back
+	// into the editor as before.
 	const classifyFailure = useCallback(
 		async (
 			start: SendStart,
@@ -299,9 +300,14 @@ function PersonComposer(props: ComposerProps & { readonly person: PersonId }) {
 			returnToDraft: boolean,
 			unconfirmed: boolean,
 			modelRefused: boolean,
+			recover: boolean,
 		) => {
 			const { overlap, props } = latest.current;
 			const check = props.checkSent;
+			if (!recover) {
+				store.refused(message, reason, start.number);
+				return;
+			}
 			if (check === undefined) {
 				if (returnToDraft) store.refused(message, reason, start.number);
 				else {
@@ -347,7 +353,16 @@ function PersonComposer(props: ComposerProps & { readonly person: PersonId }) {
 			};
 			void attemptSend((ctx) => props.send(toParts(entry.message), how, ctx)).then((result) => {
 				if (result.ok) store.acknowledged(entry.requestId);
-				else void classifyFailure(start, entry.message, result.why, false, result.unconfirmed, result.modelRefused);
+				else
+					void classifyFailure(
+						start,
+						entry.message,
+						result.why,
+						false,
+						result.unconfirmed,
+						result.modelRefused,
+						true,
+					);
 			});
 		},
 		[store, classifyFailure, attemptSend],
@@ -409,7 +424,8 @@ function PersonComposer(props: ComposerProps & { readonly person: PersonId }) {
 				store.beginSend(start.number, sent);
 				void attemptSend((ctx) => props.send(sentParts, sendHow, ctx)).then((result) => {
 					if (result.ok) store.acknowledged(start.requestId);
-					else void classifyFailure(start, sent, result.why, true, result.unconfirmed, result.modelRefused);
+					else
+						void classifyFailure(start, sent, result.why, true, result.unconfirmed, result.modelRefused, recover);
 				});
 			};
 			// Outside a session: once its host handed it over to the session it made, the page sends it there; until then a
