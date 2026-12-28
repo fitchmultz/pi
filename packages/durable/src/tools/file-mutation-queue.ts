@@ -92,10 +92,7 @@ function waitOrAbort<T>(promise: Promise<T>, signal: AbortSignal | undefined): P
 		return Promise.reject(abortError(signal));
 	}
 	return new Promise<T>((resolve, reject) => {
-		const onAbort = () => {
-			void promise.catch(() => undefined);
-			reject(abortError(signal));
-		};
+		const onAbort = () => reject(abortError(signal));
 		signal.addEventListener("abort", onAbort, { once: true });
 		void promise.then(
 			(value) => {
