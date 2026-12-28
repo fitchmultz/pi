@@ -5,6 +5,7 @@
 import { type Admission, deny, type FacetHost, KindName, type PiRoamPrincipal } from "@earendil-works/pi-roam/v1";
 import { MachineConnections } from "@earendil-works/pi-roam/v1/server/environments";
 import { inFolders } from "@earendil-works/pi-roam/v1/server/files";
+import { PluginSkills } from "./contract.ts";
 import { ListedFolder, ListedMachine, ListedPlace } from "./listed-location.ts";
 import {
 	admitPartiesByMachineRule,
@@ -19,6 +20,7 @@ import {
 import { type Looked, lookedOf } from "./looked.ts";
 import type { Where } from "./machine-paths.ts";
 import { promptPlugin } from "./plugin.ts";
+import { bundledHints } from "./plugin-skills.ts";
 import { coversSkills, type FoundSkillsAt, foundSkills, skillsWatchTargets } from "./skills-found.ts";
 import { FoundSkills, SkillsList } from "./skills-list.ts";
 
@@ -51,7 +53,8 @@ export function serveSkillsList(host: FacetHost<PiRoamPrincipal>): void {
 		SkillsList,
 		({ workspace, machine, folder }, _principal, { kind, within }, self) => {
 			const at = self.get(SkillsAt, { machine, kind, folder, place: listedPlace(within, workspace) });
-			return { looked: at.looked };
+			const plugins = self.registry(PluginSkills);
+			return { looked: at.looked, bundled: self.derive([plugins], ([registry]) => bundledHints(registry)) };
 		},
 		{
 			admit: (params, principal, self) => admitPartiesByMachineRule(params, principal, self, NOT_A_PARTY),

@@ -5,7 +5,9 @@
 import type { FacetSelf } from "@earendil-works/pi-roam/v1";
 import { BuildIcon, useHeld, useMessages } from "@earendil-works/pi-roam/v1/web";
 import { mentionType, type SourceItem, type SourceProps } from "@earendil-works/pi-roam/v1/web/mentions";
+import { useMemo } from "react";
 import {
+	type Listed,
 	type ListedProps,
 	LocatedSource,
 	NothingFound,
@@ -18,7 +20,7 @@ import { matchingSkills, offeredSkills } from "./found-search.ts";
 import { messages } from "./messages.ts";
 import type { Switches } from "./offered.ts";
 import { SkillMention, type SkillSubject } from "./skill-mention.ts";
-import { type FoundSkills, SkillsList } from "./skills-list.ts";
+import { BundledSkills, type FoundSkills, type SkillHint, SkillsList } from "./skills-list.ts";
 
 /** Registers the skill mention type's page side: its source. */
 export function skillMentionPage(self: FacetSelf): void {
@@ -36,20 +38,33 @@ function SkillSource(props: SourceProps<SkillSubject>) {
 	return <LocatedSource {...props} Listed={ListedSkills} />;
 }
 
-/** The skills the server finds at `at`, kept by the switches in effect at the scope's workspace. */
+/** Enabled filesystem skills take precedence over the session worker's contributions, before ranking. */
 function ListedSkills(props: ListedProps<SourceItem<SkillSubject>>) {
-	const { scope, at } = props;
+	const { scope, at, where } = props;
 	const { t } = useMessages(messages);
-	const hold = useHeld(SkillsList, { workspace: scope.workspace, machine: at.machine, folder: at.folder }, LOOKED);
+	const location = { workspace: scope.workspace, machine: at.machine, folder: at.folder };
+	const hold = useHeld(SkillsList, location, ["looked"]);
+	// Before a session has a worker the same location hold also reads the server facet's contributions.
+	const start = useHeld(SkillsList, where.session === undefined ? location : undefined, ["bundled"]);
+	const bundled = useHeld(BundledSkills, where.session === undefined ? undefined : { session: where.session }, [
+		"skills",
+	]);
+	const serverHints = start.kind === "ready" ? start.held.data.bundled : undefined;
+	const hints = bundled.kind === "ready" ? bundled.held.data.skills : serverHints;
 	const looked = hold.kind === "ready" ? hold.held.data.looked : undefined;
 	const switches = useSwitchesInEffect(scope.workspace, SkillsKind);
-	const listed = useListed(hold, looked, switches, offeredOf, t("skillsFailed"));
+	const filesystem = useListed(hold, looked, switches, offeredOf, t("skillsFailed"));
+	const listed = useMemo((): Listed<SkillHint> => {
+		if (hints === undefined || hints.length === 0 || filesystem.kind === "waiting") {
+			return filesystem;
+		}
+		const entries = filesystem.kind === "ready" ? filesystem.entries : [];
+		const taken = new Set(entries.map(({ name }) => name));
+		return { kind: "ready", entries: [...entries, ...hints.filter(({ name }) => !taken.has(name))] };
+	}, [filesystem, hints]);
 	useReportListed(props, listed, matchingSkills);
 	return null;
 }
 
 /** The skills of a find that `switches` offer. */
 const offeredOf = ({ skills }: FoundSkills, switches: Switches) => offeredSkills(skills, switches);
-
-/** What the source reads of the list: its look. */
-const LOOKED = ["looked"] as const;

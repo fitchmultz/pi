@@ -10,12 +10,14 @@ export type PluginSkill = {
 	readonly id: string;
 	/** Complete `SKILL.md` text, including frontmatter. */
 	readonly text: string;
+	/** Companion files beside `SKILL.md`, each at a unique relative POSIX path. Strings are written as UTF-8. */
+	readonly files?: readonly { readonly path: string; readonly content: string | Uint8Array }[];
 };
 
 /**
  * Bundled skills contributed by plugins on a session's worker, collected by plugin name in table order.
- * Invalid skill IDs, duplicate skill IDs within a plugin, and duplicate skill names across plugins are reported and
- * skipped (first by table order wins).
+ * Invalid skill IDs or companion paths, duplicate IDs within a plugin, and duplicate names across plugins are
+ * reported and skipped (first by table order wins).
  */
 export const PluginSkills = defineRegistry<
 	readonly PluginSkill[],

@@ -7,7 +7,7 @@ import type { SourceItem } from "@earendil-works/pi-roam/v1/web/mentions";
 import type { TextItem } from "@earendil-works/pi-roam/v1/web/transcript";
 import { offered, type Switches } from "./offered.ts";
 import { isMentionable, type SkillSubject } from "./skill-mention.ts";
-import type { Skill } from "./skills-list.ts";
+import type { Skill, SkillHint } from "./skills-list.ts";
 import { unpickable } from "./template-file.ts";
 import type { Template } from "./templates-list.ts";
 
@@ -20,7 +20,7 @@ export function offeredSkills(skills: readonly Skill[], switches: Switches): rea
  * The skills of `skills` (offered, `offeredSkills`) matching `query` by name, or by description from
  * `DESCRIPTION_MIN`; for a bare query every one, in the order found. Best first, at most 20.
  */
-export function matchingSkills(skills: readonly Skill[], query: string): readonly SourceItem<SkillSubject>[] {
+export function matchingSkills(skills: readonly SkillHint[], query: string): readonly SourceItem<SkillSubject>[] {
 	return matching(skills, query, ({ name, description }, score) => ({
 		key: name,
 		label: name,
