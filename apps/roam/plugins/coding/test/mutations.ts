@@ -1024,8 +1024,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "Unpin does not depend on Locate",
 		file: `${C}/rail-data.tsx`,
-		find: "return useAnswer(marks, value);",
-		replace: 'return useAnswer(unpin && marks.kind === "ready" ? located : marks, value);',
+		find: "return useAnswer(move, value);",
+		replace: 'return useAnswer(unpin && move.kind === "ready" ? located : move, value);',
 		tests: PINNED,
 		fails: "Locate failure does not replace Unpin",
 	},

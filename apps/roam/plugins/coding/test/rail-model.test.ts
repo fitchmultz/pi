@@ -800,9 +800,9 @@ describe("the rail model's pins", () => {
 		const held = level(workspace, [at, workspace], { kind: KINDS.session, makes: [] });
 		const levels = new Map(fixture.levels).set(workspace, held);
 		const row = rowAt(model, fixture.levels, at, workspace);
-		const calls: { session: WorkspaceId; pinned: boolean }[] = [];
-		const menu = menuAt(model, levels, row, async (session, pinned) => {
-			calls.push({ session, pinned });
+		const calls: { session: WorkspaceId; to: string }[] = [];
+		const menu = menuAt(model, levels, row, async (session, to) => {
+			calls.push({ session, to });
 		});
 		if (menu.kind !== "ready") assert.fail("menu not ready");
 		return { calls, menu };
@@ -821,8 +821,8 @@ describe("the rail model's pins", () => {
 			assert.equal(item.title.key, item.id === "pi.coding.pin" ? "pin" : "unpin");
 			assert.deepEqual(calls, [
 				item.id === "pi.coding.pin"
-					? { session: RAIL.rateLimit, pinned: true }
-					: { session: RAIL.loose, pinned: false },
+					? { session: RAIL.rateLimit, to: "pinned" }
+					: { session: RAIL.loose, to: "active" },
 			]);
 		}
 	});
@@ -888,12 +888,12 @@ describe("the rail model's parked sessions", () => {
 		const held = level(workspace, [at, workspace], { kind: KINDS.session, makes: [] });
 		const levels = new Map(fixture.levels).set(workspace, held);
 		const row = rowAt(model, fixture.levels, at, workspace);
-		const calls: { kind: "pin" | "park"; session: WorkspaceId; value: boolean; clear: boolean }[] = [];
-		const pin: MarkCall = async (session, value, clear) => {
-			calls.push({ kind: "pin", session, value, clear });
+		const calls: { kind: "pin" | "park"; session: WorkspaceId; to: string }[] = [];
+		const pin: MarkCall = async (session, to) => {
+			calls.push({ kind: "pin", session, to });
 		};
-		const park: MarkCall = async (session, value, clear) => {
-			calls.push({ kind: "park", session, value, clear });
+		const park: MarkCall = async (session, to) => {
+			calls.push({ kind: "park", session, to });
 		};
 		const menu = menuAt(model, levels, row, pin, park);
 		if (menu.kind !== "ready") assert.fail("menu not ready");
@@ -914,32 +914,32 @@ describe("the rail model's parked sessions", () => {
 			["pi.coding.pin", "pi.coding.park"],
 		);
 		assert.deepEqual(await run("tree", "pi.coding.pin"), {
-			calls: [{ kind: "pin", session: RAIL.loose, value: true, clear: false }],
+			calls: [{ kind: "pin", session: RAIL.loose, to: "pinned" }],
 			ids: ["pi.coding.pin", "pi.coding.park"],
 			title: "pin",
 		});
 		assert.deepEqual(await run("tree", "pi.coding.park"), {
-			calls: [{ kind: "park", session: RAIL.loose, value: true, clear: false }],
+			calls: [{ kind: "park", session: RAIL.loose, to: "parked" }],
 			ids: ["pi.coding.pin", "pi.coding.park"],
 			title: "park",
 		});
 		assert.deepEqual(await run("pinned", "pi.coding.unpin"), {
-			calls: [{ kind: "pin", session: RAIL.loose, value: false, clear: false }],
+			calls: [{ kind: "pin", session: RAIL.loose, to: "active" }],
 			ids: ["pi.coding.unpin", "pi.coding.park"],
 			title: "unpin",
 		});
 		assert.deepEqual(await run("pinned", "pi.coding.park"), {
-			calls: [{ kind: "park", session: RAIL.loose, value: true, clear: true }],
+			calls: [{ kind: "park", session: RAIL.loose, to: "parked" }],
 			ids: ["pi.coding.unpin", "pi.coding.park"],
 			title: "park",
 		});
 		assert.deepEqual(await run("parked", "pi.coding.pin"), {
-			calls: [{ kind: "pin", session: RAIL.loose, value: true, clear: true }],
+			calls: [{ kind: "pin", session: RAIL.loose, to: "pinned" }],
 			ids: ["pi.coding.pin", "pi.coding.unpark"],
 			title: "pin",
 		});
 		assert.deepEqual(await run("parked", "pi.coding.unpark"), {
-			calls: [{ kind: "park", session: RAIL.loose, value: false, clear: false }],
+			calls: [{ kind: "park", session: RAIL.loose, to: "active" }],
 			ids: ["pi.coding.pin", "pi.coding.unpark"],
 			title: "unpark",
 		});

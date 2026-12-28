@@ -7,7 +7,7 @@
 
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { MyMarks, SelectionList, type SessionId } from "@earendil-works/pi-roam/v1";
+import { SelectionList, type SessionId } from "@earendil-works/pi-roam/v1";
 import { PHONE } from "@earendil-works/pi-roam/v1/testing";
 import type { ComponentPage } from "@earendil-works/pi-roam/v1/testing/component";
 import { waitFor } from "@testing-library/dom";
@@ -15,6 +15,7 @@ import { at, type CodingTree, codingPage } from "../../../test/coding-page.tsx";
 import { absent, gone, present } from "../../../test/world-page.tsx";
 import { Parked } from "../parked.ts";
 import { Pinned } from "../pins.ts";
+import { SessionListMove } from "../session-list-move.ts";
 import { itemsAt, openRail } from "./rail-page.tsx";
 
 /** The person's mark on `session`, made before the page opens. */
@@ -25,7 +26,9 @@ const pinned = (tree: CodingTree, session: SessionId) => mark(tree, session, Pin
 
 /** Every mark the page wrote, in order. */
 const markWrites = (page: ComponentPage) =>
-	page.calls.log.flatMap(({ contract, method, args }) => (contract === MyMarks.name && method === "set" ? args : []));
+	page.calls.log.flatMap(({ contract, method, args }) =>
+		contract === SessionListMove.name && method === "move" ? args : [],
+	);
 
 const PARKED = "[data-coding-sidebar] [data-coding-parked]";
 const inParked = (session: SessionId) => `[data-coding-parked-item='${session}']`;
@@ -35,7 +38,7 @@ const action = (name: string) => `[data-coding-menu] [data-coding-action='pi.cod
 await it("moves one row and its focus between its level and Parked, below Places and above Archive", async () => {
 	const { page, pi, p3, loose } = await codingPage({}, (tree) => ({ address: at([tree.pi, tree.loose]) }));
 	const item = `${PARKED} ${inParked(loose)}`;
-	const parkMark = { workspace: loose, row: loose, mark: Parked.name };
+	const parkMark = { session: loose };
 	const pick = async (row: string, name: "park" | "unpark") => {
 		await page.user.click(await present(`${row} [data-coding-more]`));
 		await page.user.click(await present(action(name)));
@@ -47,7 +50,7 @@ await it("moves one row and its focus between its level and Parked, below Places
 	assert.ok(absent(`[data-coding-sidebar] [data-coding-parked-label]`), "no label without parked sessions");
 	await pick(`[data-coding-places] [data-coding-item='${loose}']`, "park");
 	await present(item);
-	assert.deepEqual(markWrites(page), [{ ...parkMark, value: true }]);
+	assert.deepEqual(markWrites(page), [{ ...parkMark, to: "parked" }]);
 	assert.equal(document.querySelector(`${PARKED} [data-coding-parked-label]`)?.textContent, "Parked");
 	assert.deepEqual(
 		[...document.querySelectorAll<HTMLElement>("[data-coding-rail] [data-coding-section]")].map(
@@ -68,8 +71,8 @@ await it("moves one row and its focus between its level and Parked, below Places
 	await pick(item, "unpark");
 	await waitFor(() => assert.deepEqual(itemsAt(pi), [loose, p3], "unparked: back in its level"));
 	assert.deepEqual(markWrites(page), [
-		{ ...parkMark, value: true },
-		{ ...parkMark, value: false },
+		{ ...parkMark, to: "parked" },
+		{ ...parkMark, to: "active" },
 	]);
 	await waitFor(() =>
 		assert.ok(
@@ -85,18 +88,15 @@ await it("moves between Pinned and Parked, clearing the other mark and taking fo
 		await pinned(tree, tree.loose);
 		return { address: at([tree.pi]) };
 	});
-	const pinMark = { workspace: loose, row: loose, mark: Pinned.name };
-	const parkMark = { workspace: loose, row: loose, mark: Parked.name };
+	const pinMark = { session: loose };
+	const parkMark = { session: loose };
 	await present(inPinned(loose));
 	await page.user.click(await present(`${inPinned(loose)} [data-coding-more]`));
 	await page.user.click(await present(action("park")));
 	await gone("[data-coding-menu]");
 	await present(inParked(loose));
 	await gone(inPinned(loose));
-	assert.deepEqual(markWrites(page), [
-		{ ...pinMark, value: false },
-		{ ...parkMark, value: true },
-	]);
+	assert.deepEqual(markWrites(page), [{ ...parkMark, to: "parked" }]);
 	await waitFor(() =>
 		assert.ok(
 			document.activeElement?.matches(`${inParked(loose)} [data-coding-row]`) === true,
@@ -108,10 +108,7 @@ await it("moves between Pinned and Parked, clearing the other mark and taking fo
 	await gone("[data-coding-menu]");
 	await present(inPinned(loose));
 	await gone(inParked(loose));
-	assert.deepEqual(markWrites(page).slice(2), [
-		{ ...parkMark, value: false },
-		{ ...pinMark, value: true },
-	]);
+	assert.deepEqual(markWrites(page).slice(1), [{ ...pinMark, to: "pinned" }]);
 	await waitFor(() =>
 		assert.ok(
 			document.activeElement?.matches(`${inPinned(loose)} [data-coding-row]`) === true,

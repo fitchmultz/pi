@@ -140,17 +140,18 @@ export function RowActions({
 	const move = useRowFocus(link, row, withNeighbours, sessions);
 	const pin: MarkCall | undefined =
 		marks.kind === "ready" && canPin
-			? (session, pinned, clearParked, ctx) => {
-					const done = marks.value.pin(session, pinned, clearParked, ctx);
-					move.current = pinned ? { kind: "pin", done } : { kind: "unpin", path: marks.value.path, done };
+			? (session, to, ctx) => {
+					const done = marks.value.pin(session, to, ctx);
+					move.current = to === "pinned" ? { kind: "pin", done } : { kind: "unpin", path: marks.value.path, done };
 					return done;
 				}
 			: undefined;
 	const park: MarkCall | undefined =
 		marks.kind === "ready" && canPark
-			? (session, parked, clearPinned, ctx) => {
-					const done = marks.value.park(session, parked, clearPinned, ctx);
-					move.current = parked ? { kind: "park", done } : { kind: "unpark", path: marks.value.path, done };
+			? (session, to, ctx) => {
+					const done = marks.value.park(session, to, ctx);
+					move.current =
+						to === "parked" ? { kind: "park", done } : { kind: "unpark", path: marks.value.path, done };
 					return done;
 				}
 			: undefined;
@@ -310,32 +311,43 @@ function useRowFocus(
 				};
 				if (focusWhenShown()) return;
 				const destination = move.current;
-				// Moving between Pinned and Parked clears one mark before setting the other, so the destination row
-				// arrives with the second write. Watch the rail until that row shows, with a bounded fallback.
+				// Moving between Pinned and Parked updates both marks in one transaction; the destination row arrives
+				// with that update. Watch the rail until that row shows, with a bounded fallback, and cancel the handoff
+				// if the person focuses another control meanwhile.
 				if (destination?.kind === "pin" || destination?.kind === "park") {
 					let finished = false;
 					let timer: ReturnType<typeof setTimeout> | undefined;
+					let observer: MutationObserver | undefined;
 					const finish = () => {
-						if (finished) return;
+						if (finished) return false;
 						finished = true;
-						observer.disconnect();
+						observer?.disconnect();
 						if (timer !== undefined) clearTimeout(timer);
+						document.removeEventListener("focusin", onFocusIn, true);
+						return true;
 					};
-					const observer = new MutationObserver(() => {
-						if (focusWhenShown()) finish();
+					const onFocusIn = (event: FocusEvent) => {
+						const target = event.target;
+						if (target instanceof Node && (anchor.contains(target) || target === document.body)) return;
+						finish();
+					};
+					observer = new MutationObserver(() => {
+						if (!finished && focusWhenShown()) finish();
 					});
 					observer.observe(rail, { childList: true, subtree: true });
+					document.addEventListener("focusin", onFocusIn, true);
+					// Bound the wait from setup: a slow or lost write must not leave a handoff armed indefinitely.
+					timer = setTimeout(() => {
+						if (!finish()) return;
+						if (!focusWhenShown()) fallback();
+					}, 1000);
 					destination.done.then(
 						() => {
 							if (finished) return;
-							timer = setTimeout(() => {
-								if (!focusWhenShown()) fallback();
-								finish();
-							}, 1000);
+							if (focusWhenShown()) finish();
 						},
 						() => {
-							if (finished) return;
-							finish();
+							if (!finish()) return;
 							fallback();
 						},
 					);

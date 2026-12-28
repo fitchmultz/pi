@@ -1,16 +1,67 @@
 // The coding plugin on the server (target §8, §20): the project kind, the app's pins and parked sessions (`pins.ts`,
 // `parked.ts`: each mark and the Selection its rail section lists) and Pi opening with the coding app (`starter.ts`).
 
-import { defineFacet } from "@earendil-works/pi-roam/v1";
-import { serveMarks, serveSelections } from "@earendil-works/pi-roam/v1/server";
+import { allow, constant, defineFacet, deny, type PiRoamPrincipal } from "@earendil-works/pi-roam/v1";
+import { serveMarks, serveSelections, Things } from "@earendil-works/pi-roam/v1/server";
 import { Parked, ParkedSessions } from "./parked.ts";
 import { Pinned, PinnedSessions } from "./pins.ts";
 import { serveProject } from "./project.ts";
+import { type SessionListDestination, SessionListMove } from "./session-list-move.ts";
 import { serveStarter } from "./starter.ts";
 
 export default defineFacet((host) => {
 	serveProject(host);
 	serveMarks(host, [Pinned, Parked]);
 	serveSelections(host, [PinnedSessions, ParkedSessions]);
+	serveSessionListMove(host);
 	serveStarter(host);
 });
+
+const NOT_A_PERSON = deny("coding: session lists are a person's");
+
+/** Serves the session list transition for the person moving their own session (see `SessionListMove`). */
+function serveSessionListMove(host: Parameters<typeof serveMarks>[0]): void {
+	host.serve(
+		SessionListMove,
+		(_params, _principal, { person }, self) => {
+			const things = self.get(Things, {});
+			return {
+				move: ({ session, to }, ctx) =>
+					things.setMarks(
+						{
+							person,
+							workspace: session,
+							row: session,
+							marks: marksFor(to),
+						},
+						ctx,
+					),
+			};
+		},
+		{
+			admit: (_params, principal: PiRoamPrincipal) =>
+				constant(principal.kind === "person" ? allow({ person: principal.person }) : NOT_A_PERSON),
+		},
+	);
+}
+
+/** Both of the reader's list marks for destination `to`: one transaction writes them together. */
+function marksFor(to: SessionListDestination) {
+	switch (to) {
+		case "pinned":
+			return [
+				{ mark: Pinned.name, value: true },
+				{ mark: Parked.name, value: false },
+			];
+		case "parked":
+			return [
+				{ mark: Pinned.name, value: false },
+				{ mark: Parked.name, value: true },
+			];
+		case "active":
+			return [
+				{ mark: Pinned.name, value: false },
+				{ mark: Parked.name, value: false },
+			];
+	}
+}

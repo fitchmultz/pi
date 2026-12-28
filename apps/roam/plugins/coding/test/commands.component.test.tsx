@@ -26,8 +26,8 @@ import codingFrameProbe from "../../../test/plugins/coding-frame-probe/web.tsx";
 import codingSide from "../../../test/plugins/coding-side/web.tsx";
 import { BY, gone, here, present } from "../../../test/world-page.tsx";
 import { CodingApp } from "../contract.ts";
-import { Parked } from "../parked.ts";
 import { Pinned } from "../pins.ts";
+import { SessionListMove } from "../session-list-move.ts";
 import { pathTo } from "./app-page.ts";
 
 onPlatform("Win32");
@@ -163,9 +163,9 @@ describe("the coding app's commands", () => {
 			const { page, p3, deployFix } = await opened(inSession, { viewport: PHONE });
 			const writes = () =>
 				page.calls.log.flatMap(({ contract, method, args }) =>
-					contract === MyMarks.name && method === "set" ? [args] : [],
+					contract === SessionListMove.name && method === "move" ? [args] : [],
 				);
-			const pin = { workspace: deployFix, row: deployFix, mark: Pinned.name, value: true };
+			const pin = { session: deployFix, to: "pinned" };
 			await openMenu(page, "Pin session");
 			assert.deepEqual(offered(), ["Pin session"]);
 			await pickRow(page, "Pin session");
@@ -176,7 +176,7 @@ describe("the coding app's commands", () => {
 			assert.deepEqual(offered(), ["Unpin session"]);
 			await pickRow(page, "Unpin session");
 			await waitFor(menuClosed);
-			await waitFor(() => assert.deepEqual(writes(), [[pin], [{ ...pin, value: false }]]));
+			await waitFor(() => assert.deepEqual(writes(), [[pin], [{ session: deployFix, to: "active" }]]));
 			const holds = page.frames.holds();
 			assert.equal(
 				holds.filter(({ contract }) => contract === MyMarks.name).length,
@@ -254,9 +254,9 @@ describe("the coding app's commands", () => {
 			const { page, p3, deployFix } = await opened(inSession, { viewport: PHONE });
 			const writes = () =>
 				page.calls.log.flatMap(({ contract, method, args }) =>
-					contract === MyMarks.name && method === "set" ? [args] : [],
+					contract === SessionListMove.name && method === "move" ? [args] : [],
 				);
-			const park = { workspace: deployFix, row: deployFix, mark: Parked.name, value: true };
+			const park = { session: deployFix, to: "parked" };
 			await openMenu(page, "Park session");
 			assert.deepEqual(offered(), ["Park session"]);
 			await pickRow(page, "Park session");
@@ -267,7 +267,7 @@ describe("the coding app's commands", () => {
 			assert.deepEqual(offered(), ["Unpark session"]);
 			await pickRow(page, "Unpark session");
 			await waitFor(menuClosed);
-			await waitFor(() => assert.deepEqual(writes(), [[park], [{ ...park, value: false }]]));
+			await waitFor(() => assert.deepEqual(writes(), [[park], [{ session: deployFix, to: "active" }]]));
 			const holds = page.frames.holds();
 			assert.equal(
 				holds.filter(({ contract }) => contract === MyMarks.name).length,
@@ -286,10 +286,10 @@ describe("the coding app's commands", () => {
 			const { page, deployFix } = await opened(inSession, { viewport: DESKTOP });
 			const writes = () =>
 				page.calls.log.flatMap(({ contract, method, args }) =>
-					contract === MyMarks.name && method === "set" ? [args] : [],
+					contract === SessionListMove.name && method === "move" ? [args] : [],
 				);
-			const pin = { workspace: deployFix, row: deployFix, mark: Pinned.name, value: true };
-			const park = { workspace: deployFix, row: deployFix, mark: Parked.name, value: true };
+			const pin = { session: deployFix, to: "pinned" };
+			const park = { session: deployFix, to: "parked" };
 			await page.things.setMark({
 				workspace: deployFix,
 				row: deployFix,
@@ -301,13 +301,11 @@ describe("the coding app's commands", () => {
 			await openMenu(page, "Park session");
 			await pickRow(page, "Park session");
 			await waitFor(menuClosed);
-			await waitFor(() => assert.deepEqual(writes(), [[{ ...pin, value: false }], [park]]));
+			await waitFor(() => assert.deepEqual(writes(), [[park]]));
 			await openMenu(page, "Pin session");
 			await pickRow(page, "Pin session");
 			await waitFor(menuClosed);
-			await waitFor(() =>
-				assert.deepEqual(writes(), [[{ ...pin, value: false }], [park], [{ ...park, value: false }], [pin]]),
-			);
+			await waitFor(() => assert.deepEqual(writes(), [[park], [pin]]));
 		});
 
 		it("offers neither on a project screen", async () => {

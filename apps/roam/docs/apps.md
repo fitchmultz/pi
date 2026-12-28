@@ -658,7 +658,7 @@ full ordered list in `model.sections`. The rail stays mounted even when the phon
   Pinned or Parked draws nothing, and its row menu and command offer neither action for that mark.
 
   Pin or Unpin comes first in a present session's menu, then Park or Unpark, each only when its list is ready. Pin
-  and Park are mutually exclusive: parking clears a pin and pinning clears a parked mark. In the coding app's
+  and Park are mutually exclusive: one server transition writes both marks in a single transaction. In the coding app's
   session frame, ⌘K offers the same actions as **Pin session**, **Unpin session**, **Park session** or **Unpark
   session**, even with the sidebar collapsed or the phone drawer closed. A `SessionFrame` placed by another app
   offers none.
@@ -725,9 +725,9 @@ full ordered list in `model.sections`. The rail stays mounted even when the phon
 - **Holds name what they read** ([page.md](page.md)). The rail holds one `Workspace` per open level and per present
   place row shown, none per session row. A level's row watches `children` only while open. The pin and park
   commands for the session shown watch `children` on its parent's hold even behind a fold. They need the reader's
-  marks on the session row and share the transcript's `MyMarks`.
+  marks on the session row and hold the coding plugin's `SessionListMove` transition.
 
-  A session's menu holds `MyMarks` to set a pin or parked mark and, for Unpin or Unpark, `Locate` to find the
+  A session's menu holds `SessionListMove` to move the session between lists and, for Unpin or Unpark, `Locate` to find the
   nearest visible place behind a fold; it never waits for `Locate`. Both menu holds end when the popup or sheet
   closes, even if a dialog it opened stays open.
 - **Paged lists in chrome take the app's screen:** `useSelection(PinnedSessions, { workspace: root, screen:

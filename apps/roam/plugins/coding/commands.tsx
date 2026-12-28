@@ -23,14 +23,7 @@
 // follow the reader's parked mark the same way; parking unpins and pinning unparks, keeping the two lists mutually
 // exclusive. No default keys: Cmd+N and Cmd+, are the browser's own.
 
-import {
-	type FacetSelf,
-	MyMarks,
-	mayMake,
-	type PathRow,
-	type SessionId,
-	type WorkspaceId,
-} from "@earendil-works/pi-roam/v1";
+import { type FacetSelf, mayMake, type PathRow, type SessionId, type WorkspaceId } from "@earendil-works/pi-roam/v1";
 import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import {
 	AddIcon,
@@ -62,8 +55,9 @@ import { type CodingRoute, SETTINGS } from "./app-route.ts";
 import { Project } from "./contract.ts";
 import { messages } from "./messages.ts";
 import { CodingApp, codingPlugin } from "./plugin.ts";
-import { parkChange, pinChange, useCanPark, useCanPin, useRailRoot } from "./rail-data.tsx";
+import { useCanPark, useCanPin, useRailRoot } from "./rail-data.tsx";
 import { isParked, isPinned } from "./rail-model.ts";
+import { type SessionListDestination, SessionListMove } from "./session-list-move.ts";
 import { useNewSession } from "./start.tsx";
 
 /** New session: the app's start screen at the place shown. */
@@ -248,7 +242,7 @@ export function SessionPinCommands({ session }: { readonly session: SessionId })
 	const parent = useWorkspace(info?.parent ?? undefined, NO_READ);
 	const children = useWatch(parent.kind === "ready" ? parent.held.plain.children : undefined);
 	const row = children?.rows.find((child) => child.workspace === session);
-	const hold = useHeld(MyMarks, canList ? {} : undefined, NO_READ);
+	const hold = useHeld(SessionListMove, canList ? {} : undefined, NO_READ);
 	const marks = hold.kind === "ready" ? hold.held.plain : undefined;
 	const action = useAction(marks);
 	const pinned = row?.presence.kind === "present" ? isPinned(row) : undefined;
@@ -256,24 +250,14 @@ export function SessionPinCommands({ session }: { readonly session: SessionId })
 	const run =
 		marks === undefined || action.pending
 			? undefined
-			: (changes: readonly ReturnType<typeof pinChange>[]) => () =>
+			: (to: SessionListDestination) => () =>
 					action.run(async (ctx) => {
-						for (const change of changes) await marks.set(change, ctx);
+						await marks.move({ session, to }, ctx);
 					});
-	useCommand(
-		PinSession,
-		canPin && pinned === false
-			? run?.([...(parked === true ? [parkChange(session, false)] : []), pinChange(session, true)])
-			: undefined,
-	);
-	useCommand(UnpinSession, canPin && pinned === true ? run?.([pinChange(session, false)]) : undefined);
-	useCommand(
-		ParkSession,
-		canPark && parked === false
-			? run?.([...(pinned === true ? [pinChange(session, false)] : []), parkChange(session, true)])
-			: undefined,
-	);
-	useCommand(UnparkSession, canPark && parked === true ? run?.([parkChange(session, false)]) : undefined);
+	useCommand(PinSession, canPin && pinned === false ? run?.("pinned") : undefined);
+	useCommand(UnpinSession, canPin && pinned === true ? run?.("active") : undefined);
+	useCommand(ParkSession, canPark && parked === false ? run?.("parked") : undefined);
+	useCommand(UnparkSession, canPark && parked === true ? run?.("active") : undefined);
 	return null;
 }
 

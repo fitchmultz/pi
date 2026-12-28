@@ -123,7 +123,7 @@ return workspace;
   never moves sessions already made.
 - A Private project is Private from its make on: no role from above ever sees it.
 - Pins and parked marks are each person's own; a pinned or parked session leaves the tree while Pinned or Parked shows
-  it. Pin and Park are mutually exclusive: parking unpins, and pinning unparks. Parking quiets the owner's Fitch
+  it. Pin and Park are mutually exclusive: one server transition writes both marks in a single transaction. Parking quiets the owner's Fitch
   Workspace alerts until the session is unparked without archiving it or changing anyone else's view; unparking
   restores live alerts without replaying settled notifications.
 - Archive takes a place or session out of the rail at once; it comes back by Restore in the rail's Archive (a project

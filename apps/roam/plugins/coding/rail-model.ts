@@ -43,6 +43,7 @@ import { messages } from "./messages.ts";
 import { Parked } from "./parked.ts";
 import { Pinned } from "./pins.ts";
 import { CodingApp } from "./plugin.ts";
+import type { SessionListDestination } from "./session-list-move.ts";
 import { SESSION_SETTINGS_DESTINATION } from "./session-settings-route.ts";
 
 /**
@@ -340,8 +341,8 @@ export type MenuLevels = {
 	readonly sessions: LevelAnswer<HeldLevel>;
 };
 
-/** The built-in row's call on the reader's own marks: set one list's mark, clearing the other's when moving. */
-export type MarkCall = (session: WorkspaceId, value: boolean, clearOther: boolean, ctx: Context) => Promise<void>;
+/** The built-in row's call on the reader's session list transition: move the session to one destination. */
+export type MarkCall = (session: WorkspaceId, to: SessionListDestination, ctx: Context) => Promise<void>;
 
 // Only the built-in row supplies this extra input. RailMenus.menu and MenuLevels stay the same for replacements.
 type BuiltInMenuLevels = MenuLevels & { readonly pin?: MarkCall; readonly park?: MarkCall };
@@ -1079,7 +1080,6 @@ function thingItems(row: ThingRow, own: LevelFacts, inputs: MenuInputs): BaseIte
 /** Pin, or Unpin where the reader's own mark has `row` pinned, ending with `pin`. */
 function pinItem(row: RailRow & { readonly kind: "workspace" }, pin: MarkCall): Slotted {
 	const pinned = isPinned(row);
-	const parked = isParked(row);
 	return {
 		order: SLOT.pin,
 		item: {
@@ -1088,7 +1088,7 @@ function pinItem(row: RailRow & { readonly kind: "workspace" }, pin: MarkCall): 
 			icon: pinned ? KeepOffIcon : KeepIcon,
 			danger: false,
 			kind: "run",
-			run: (ctx) => pin(row.workspace, !pinned, parked, ctx),
+			run: (ctx) => pin(row.workspace, pinned ? "active" : "pinned", ctx),
 		},
 	};
 }
@@ -1096,7 +1096,6 @@ function pinItem(row: RailRow & { readonly kind: "workspace" }, pin: MarkCall): 
 /** Park, or Unpark where the reader's own mark has `row` parked, ending with `park`. */
 function parkItem(row: RailRow & { readonly kind: "workspace" }, park: MarkCall): Slotted {
 	const parked = isParked(row);
-	const clearsPinned = isPinned(row);
 	return {
 		order: SLOT.park,
 		item: {
@@ -1105,7 +1104,7 @@ function parkItem(row: RailRow & { readonly kind: "workspace" }, park: MarkCall)
 			icon: parked ? VisibilityIcon : VisibilityOffIcon,
 			danger: false,
 			kind: "run",
-			run: (ctx) => park(row.workspace, !parked, clearsPinned, ctx),
+			run: (ctx) => park(row.workspace, parked ? "active" : "parked", ctx),
 		},
 	};
 }

@@ -22,6 +22,7 @@ import { Project } from "../contract.ts";
 import { Parked, ParkedSessions } from "../parked.ts";
 import { Pinned, PinnedSessions } from "../pins.ts";
 import codingServer from "../server.ts";
+import { SessionListMove } from "../session-list-move.ts";
 
 /** The coding plugin's server facet beside the sessions plugin's. */
 const CODING = { name: "pi.coding", facet: codingServer };
@@ -206,5 +207,37 @@ describe("the coding app's parked sessions", () => {
 			context,
 			{ principal: ada },
 		);
+	});
+
+	it("moves a session between lists in one transaction, keeping concurrent transitions mutually exclusive", async () => {
+		const project = await s.n.things.makeWorkspace(
+			{ kind: Project.name, workspace: s.n.pi, name: "p3", input: { folder: await s.folder("/p3") }, by: BY },
+			context,
+		);
+		const session = await s.session("Fix", {}, project);
+		const leo = await s.n.person("Leo");
+		const move = (to: "pinned" | "parked" | "active") =>
+			s.n.host.root(
+				async (ctx) => {
+					const lists = await ctx.get(SessionListMove, {});
+					return lists.move({ session, to }, ctx);
+				},
+				context,
+				{ principal: leo },
+			);
+		const stored = () =>
+			s.n.world
+				.rows("marks")
+				.filter((row) => String(row.person) === leo.person && String(row.row) === session)
+				.map((row) => ({ mark: String(row.mark), value: JSON.parse(String(row.value)) as unknown }))
+				.sort((a, b) => (a.mark < b.mark ? -1 : 1));
+		await move("pinned");
+		assert.deepEqual(stored(), [{ mark: Pinned.name, value: true }]);
+		for (let round = 0; round < 5; round++) {
+			await Promise.all([move("parked"), move("pinned")]);
+			assert.equal(stored().length, 1, "exactly one list holds the session");
+		}
+		await move("active");
+		assert.deepEqual(stored(), []);
 	});
 });

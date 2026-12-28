@@ -46,6 +46,7 @@ import {
 	type LevelFacts,
 	type LevelMay,
 	type LevelSource,
+	type MarkCall,
 	type RailActs,
 	type RailInputs,
 	type RailSwitches,
@@ -632,11 +633,11 @@ function fixture(state: State): RailFixture {
 	const pins: MarkedRow[] = [];
 	const parkedRows: MarkedRow[] = [];
 	const menuMarks = new Map<WorkspaceId, ReturnType<SessionMarksSource["useMarks"]>>();
-	const pin = async (session: WorkspaceId, pinned: boolean) => {
-		calls.push({ act: "pin", arg: { session, pinned } });
+	const pin: MarkCall = async (session, to) => {
+		calls.push({ act: "pin", arg: { session, to } });
 	};
-	const park = async (session: WorkspaceId, parked: boolean) => {
-		calls.push({ act: "park", arg: { session, parked } });
+	const park: MarkCall = async (session, to) => {
+		calls.push({ act: "park", arg: { session, to } });
 	};
 	const pinnedIds = state.pinned;
 	const parkedIds = state.parked;

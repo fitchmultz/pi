@@ -7651,11 +7651,11 @@ its own registries. Its parts from several plugins come in Chord's plugin order 
 
   A row's menu holds the `Workspace`s its items read: the row's own and its parent's, or a thing's level. The menu
   shares any of these holds the tree already has. A dialog the menu opens keeps them. A session's menu also holds
-  `MyMarks` to set a pin or parked mark and, for Unpin or Unpark, `Locate` to find the nearest visible place behind a
+  `SessionListMove` to move the session between lists and, for Unpin or Unpark, `Locate` to find the nearest visible place behind a
   fold. These two holds end when the popup or sheet closes, even if a dialog stays open. Unpin and Unpark never wait
   for `Locate`. Without the full path, they use the session and its parent.
 
-  The pin and park commands for the session shown share the transcript's `MyMarks`. To get the reader's marks on the
+  The pin and park commands for the session shown hold `SessionListMove`. To get the reader's marks on the
   session row, the commands watch `children` on the parent's hold even behind a fold.
 
   The frame makes the rail's model (`useRailModel`) and keeps the things switch and the rail's state (`RailState`).
@@ -7751,7 +7751,8 @@ its own registries. Its parts from several plugins come in Chord's plugin order 
   private context. A listed session on a later page stays in its level until More shows it. Pin, Unpin, Park and
   Unpark move a row when the list changes, even if the mark arrives first. Each level keeps all its sessions while
   its lists load or if they fail or are refused. If a list is refused, as at a guest's inert root, its section draws
-  nothing and the menus offer neither action for that mark. Parking clears a pin and pinning clears a parked mark.
+  nothing and the menus offer neither action for that mark. Parking clears a pin and pinning clears a parked mark in
+  one transaction.
 
   **Places** is the tree from the root and has no title. Each level lists its remaining sessions newest first.
   A session row has no lead. It starts with the name and ends with the status mark or, if there is none, the time.
@@ -7819,8 +7820,8 @@ its own registries. Its parts from several plugins come in Chord's plugin order 
 
   | Slot | Item | Rule |
   | --- | --- | --- |
-  | 2 | Pin or Unpin | A present session, only when the Pinned list and the menu's `MyMarks` are ready. |
-  | 3 | Park or Unpark | A present session, only when the Parked list and the menu's `MyMarks` are ready. |
+  | 2 | Pin or Unpin | A present session, only when the Pinned list and the menu's `SessionListMove` are ready. |
+  | 3 | Park or Unpark | A present session, only when the Parked list and the menu's `SessionListMove` are ready. |
   | 10 | Open in Coding | Where it applies (below). |
   | 20 | New in W… | A place. |
   | 30 | Rename | In place, in the sheet's head on a phone or a rename-only `RowSheet` on a desktop. |
@@ -7830,9 +7831,10 @@ its own registries. Its parts from several plugins come in Chord's plugin order 
   | 90 | Settings | |
 
   At slot 2 the reader's own mark `Pinned` decides: Unpin if the reader pinned the session, otherwise Pin; at slot 3
-  the mark `Parked` decides Park or Unpark ("Sessions in lists" below). Either move clears the other mark first: a
-  Park on a pinned session writes Pinned false before Parked true, and a Pin on a parked session writes Parked false
-  before Pinned true. At slot 65, Disable here on an `override` kind disables every one of that kind from
+  the mark `Parked` decides Park or Unpark ("Sessions in lists" below). Both moves use the coding plugin's
+  `SessionListMove` server transition: moving to `pinned`, `parked` or `active` writes both reader marks in one
+  transaction, so a refusal changes neither and concurrent moves from two tabs end in exactly one list. At slot 65,
+  Disable here on an `override` kind disables every one of that kind from
   above (section 14). The row kind's `CodingRailRows` actions and each applicable `CodingRailActions` item sit among
   the base items by `order`. A tie puts the base item first, then the kind's own actions, then the rest in plugin
   order. The usual slots are 70-89, after Share and before Settings. Last and apart (`RowMenu`'s `end`) come
@@ -7849,8 +7851,9 @@ its own registries. Its parts from several plugins come in Chord's plugin order 
   first, so the move takes the session's own entry, not the drawer's.
 
   When Pin, Unpin, Park or Unpark moves a row, focus follows its link in the list or tree that now owns it (Pinned,
-  Parked or Places), never a copy in another section; crossing between Pinned and Parked waits for the second mark's
-  row. If Unpin or Unpark returns the row behind a fold, focus goes to the nearest visible place on the path without
+  Parked or Places), never a copy in another section; crossing between Pinned and Parked waits for the destination
+  row, bounded from setup and canceled by intervening focus elsewhere. If Unpin or Unpark returns the row behind a
+  fold, focus goes to the nearest visible place on the path without
   opening it. If none is visible, the next row gets focus. Archive gives focus to the next present session at the
   same level (by time, pinned and parked ones included; for the last session the one above), else to a neighbouring
   row. For that session, focus goes to Pinned or Parked if it appears there, otherwise to Places.
@@ -8227,6 +8230,8 @@ const { onShown, error } = useMarkRead(session);
 `MyMarks.set` checks the mark's schema and that the person is present in the session, refusing alike for a session that
 doesn't exist; a value below the stored one is refused at the write's turn. Marks are private: only their person's
 views read them, on every device.
+Server code sets several of a person's marks in one transaction through `Things.setMarks({ person, workspace, row,
+marks })`, refusing the whole set if any mark's check fails.
 
 **Pins and parked sessions are an app's own marks.** The coding app declares `codingPlugin.mark("pinned", bool(),
 false)` and `codingPlugin.mark("parked", bool(), false)`. The rail's Pinned section reads a Selection whose `where`
@@ -8237,10 +8242,12 @@ searchable and hides it from the active rail; Fitch Workspace reads the parked m
 owner's alerts quiet until it is unparked.
 
 A session row's menu offers Pin or Unpin and Park or Unpark. For the session shown, ⌘K offers Pin session, Unpin
-session, Park session or Unpark session. In both cases the reader must be present in the session. Both `MyMarks` and
-the corresponding list must be ready: Pinned for Pin and Unpin, Parked for Park and Unpark. Park clears a pin and
-Pin clears a parked mark before setting its own. Both lists report readiness through the frame's private context
-even with the sidebar collapsed or the phone drawer closed.
+session, Park session or Unpark session. In both cases the reader must be present in the session. Both
+`SessionListMove` and the corresponding list must be ready: Pinned for Pin and Unpin, Parked for Park and Unpark.
+`SessionListMove.move({ session, to })` moves to `pinned`, `parked` or `active`, updating both `Pinned` and `Parked`
+in one server transaction through `Things.setMarks`, so a refusal changes neither mark and concurrent moves cannot
+leave both set. Both lists report readiness through the frame's private context even with the sidebar collapsed or
+the phone drawer closed.
 
 The session frame handles only the commands that match the reader's pins and parked marks on the session row. It
 reads the marks in the parent's `children`, even behind a fold. Which pages Pinned or Parked show makes no
@@ -8303,10 +8310,10 @@ const parked = useSelection(ParkedSessions, { workspace: root, screen: CodingApp
 // Each rail row is present and keeps the Selection row's facts and marks.
 // The Selection row names only the parent and the session, so the rail row's path has just those two ids.
 if (pinned.kind === "ready") pinned.rows.map((row) => <RailRowView model={model} row={railRowOf(row)} />);
-// For Pin, Unpin, Park and Unpark, the session row's menu holds the reader's `MyMarks` while open.
-const marks = useHeld(MyMarks, canPin || canPark ? {} : undefined, NO_READ);
-if (marks.kind === "ready") {
-  await marks.held.plain.set({ workspace: session, row: session, mark: Pinned.name, value: !isPinned }, ctx);
+// For Pin, Unpin, Park and Unpark, the session row's menu holds the coding plugin's `SessionListMove` while open.
+const lists = useHeld(SessionListMove, canPin || canPark ? {} : undefined, NO_READ);
+if (lists.kind === "ready") {
+  await lists.held.plain.move({ session, to: isPinned ? "active" : "pinned" }, ctx);
 }
 ```
 

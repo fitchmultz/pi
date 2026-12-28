@@ -7,9 +7,9 @@
 
 import {
 	type KindName,
-	MyMarks,
 	type PathRow,
 	type SelectionRow,
+	sessionOf,
 	type Workspace,
 	type WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
@@ -58,8 +58,8 @@ import {
 	CodingRailSections,
 	type RailRow,
 } from "./contract.web.ts";
-import { Parked, ParkedSessions } from "./parked.ts";
-import { Pinned, PinnedSessions } from "./pins.ts";
+import { ParkedSessions } from "./parked.ts";
+import { PinnedSessions } from "./pins.ts";
 import { CodingApp, codingPlugin } from "./plugin.ts";
 import { foldLevel, reachLevels, useOpening } from "./rail-folds.ts";
 import {
@@ -80,6 +80,7 @@ import {
 	railModelOf,
 } from "./rail-model.ts";
 import { useRailSwitches } from "./rail-switches.ts";
+import { SessionListMove } from "./session-list-move.ts";
 
 /** The rail's root, where the app's frame draws one. */
 const RailRoot = createContext<WorkspaceId | undefined>(undefined);
@@ -217,16 +218,6 @@ export function useCanPin(applies: boolean): boolean {
 /** The row and command menus offer Park only where the Parked section can list the result. */
 export function useCanPark(applies: boolean): boolean {
 	return applies && use(CanPark);
-}
-
-/** The reader's pin mark on the session itself, set by either menu through `MyMarks`. */
-export function pinChange(session: WorkspaceId, value: boolean) {
-	return { workspace: session, row: session, mark: Pinned.name, value };
-}
-
-/** The reader's park mark on the session itself, set by either menu through `MyMarks`. */
-export function parkChange(session: WorkspaceId, value: boolean) {
-	return { workspace: session, row: session, mark: Parked.name, value };
 }
 
 /** The sessions to leave out of the tree: exactly the ones Pinned draws, never the mark alone. */
@@ -446,26 +437,21 @@ export const FRAME_LEVELS: LevelSource & SessionMarksSource = {
 	usePinned: (root) => useSelectionList(PinnedSessions, { workspace: root, ...APP_SCREEN }),
 	useParked: (root) => useSelectionList(ParkedSessions, { workspace: root, ...APP_SCREEN }),
 	useMarks: (row) => {
-		const marks = useHeld(MyMarks, row === undefined ? undefined : {}, NO_READ);
+		const move = useHeld(SessionListMove, row === undefined ? undefined : {}, NO_READ);
 		// Locate only improves focus behind a fold. Unpin and Unpark never wait for it or fail with it.
 		const unpin = row?.kind === "workspace" && isPinned(row);
 		const unpark = row?.kind === "workspace" && isParked(row);
 		const locate = row?.kind === "workspace" && (unpin || unpark);
 		const located = useLocate(locate ? { kind: "workspace", workspace: row.workspace } : undefined);
 		const value = useMemo(() => {
-			if (!row || marks.kind !== "ready") return undefined;
-			const pin: MarkCall = async (session, pinned, clearParked, ctx) => {
-				if (clearParked) await marks.held.plain.set(parkChange(session, false), ctx);
-				await marks.held.plain.set(pinChange(session, pinned), ctx);
-			};
-			const park: MarkCall = async (session, parked, clearPinned, ctx) => {
-				if (clearPinned) await marks.held.plain.set(pinChange(session, false), ctx);
-				await marks.held.plain.set(parkChange(session, parked), ctx);
+			if (!row || move.kind !== "ready") return undefined;
+			const transition: MarkCall = async (session, to, ctx) => {
+				await move.held.plain.move({ session: sessionOf(session), to }, ctx);
 			};
 			const path = located.kind === "ready" ? located.path.map((part) => part.workspace) : row.path;
-			return { pin, park, path };
-		}, [row, marks, located]);
-		return useAnswer(marks, value);
+			return { pin: transition, park: transition, path };
+		}, [row, move, located]);
+		return useAnswer(move, value);
 	},
 	useLevel: (workspace, path) => {
 		const hold = useWorkspace(workspace, INFO_CHILDREN);
