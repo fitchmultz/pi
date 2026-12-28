@@ -61,6 +61,7 @@
 		"ci-recover-mac.mjs",
 		"ci-recover-mac.test.mjs",
 		"ci-reuse.mjs",
+		"ci-reuse.test.mjs",
 		"ci-scope.mjs",
 		"ci-scope.test.mjs",
 		"compile.mjs",

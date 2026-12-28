@@ -5,11 +5,13 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  schedule:
+    - cron: "0 9 * * *"
 
 concurrency:
   # Keep one main run active and replace its pending successor. A retry of an
   # old SHA or an explicit full run must never displace a fresh push or PR.
-  group: ci-${{ github.event_name }}-${{ github.run_attempt == '1' && github.event_name != 'workflow_dispatch' && github.ref || github.run_id }}
+  group: ci-${{ github.event_name }}-${{ github.run_attempt == '1' && github.event_name != 'workflow_dispatch' && github.event_name != 'schedule' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -25,6 +27,7 @@ jobs:
       mac-matrix: ${{ steps.scope.outputs.mac-matrix }}
       mac-suites: ${{ steps.scope.outputs.mac-suites }}
       skip-runtime: ${{ steps.scope.outputs.runtime == 'false' || steps.reuse.outputs.verified == 'true' }}
+      skip-mac: ${{ steps.scope.outputs.mac-suites == '' || steps.reuse.outputs.verified == 'true' }}
       skip-matrix: ${{ steps.scope.outputs.docs-only == 'true' || steps.reuse.outputs.verified == 'true' }}
     steps:
       - name: Checkout ${{ github.sha }}
@@ -268,11 +271,11 @@ jobs:
     name: macOS capacity ${{ github.sha }}
     needs: scope
     if: >-
-      needs.scope.outputs.skip-runtime == 'false' && vars.PI_MACOS_VM == 'true' &&
+      needs.scope.outputs.skip-mac == 'false' && vars.PI_MACOS_VM == 'true' &&
       github.repository == 'fitchmultz/pi' && github.actor == 'fitchmultz' && github.run_attempt == '1' &&
       ((github.event_name == 'pull_request' && github.base_ref == 'main' &&
         github.event.pull_request.user.login == 'fitchmultz' && github.event.pull_request.head.repo.full_name == github.repository) ||
-       ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'))
+       ((github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && github.ref == 'refs/heads/main'))
     runs-on: ubuntu-latest
     timeout-minutes: 65
     permissions:
@@ -304,7 +307,7 @@ jobs:
     name: ${{ matrix.label }}
     needs: [scope, mac-capacity]
     if: >-
-      !cancelled() && needs.scope.outputs.skip-runtime == 'false' &&
+      !cancelled() && needs.scope.outputs.skip-mac == 'false' &&
       (needs.mac-capacity.result == 'skipped' ||
        (needs.mac-capacity.result == 'success' &&
         (needs.mac-capacity.outputs.route == 'passed' || needs.mac-capacity.outputs.route == 'hosted')))
@@ -337,6 +340,13 @@ jobs:
       - name: Install system dependencies
         if: runner.os == 'macOS' && matrix.name != 'durable' && matrix.name != 'chord'
         run: brew install fd ripgrep tmux coreutils
+
+      - name: Restore the pi-env daemon
+        if: runner.os == 'macOS' && matrix.name == 'other'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/Library/Caches/pi-env-daemon
+          key: pi-env-daemon-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/env/daemon/src/**', 'packages/env/daemon/Cargo.*', 'packages/env/daemon/build.rs', 'packages/env/daemon/rust-toolchain.toml', 'packages/env/daemon/.cargo/config.toml', 'packages/env/package.json', 'packages/env/scripts/build-daemon.mjs') }}
 
       - name: Build and test
         if: runner.os == 'macOS'
@@ -378,6 +388,7 @@ jobs:
         env:
           SCOPE_RESULT: ${{ needs.scope.result }}
           SKIP_RUNTIME: ${{ needs.scope.outputs.skip-runtime }}
+          SKIP_MAC: ${{ needs.scope.outputs.skip-mac }}
           SKIP_MATRIX: ${{ needs.scope.outputs.skip-matrix }}
           BUILD_CHECK_RESULT: ${{ needs.build-check.result }}
           TEST_RESULT: ${{ needs.test.result }}
@@ -401,5 +412,5 @@ jobs:
           require_ok "build-check" "$BUILD_CHECK_RESULT" "false"
           require_ok "test" "$TEST_RESULT" "$SKIP_MATRIX"
           require_ok "mac-capacity" "$MAC_CAPACITY_RESULT" "true"
-          require_ok "test-mac" "$MAC_TEST_RESULT" "$SKIP_RUNTIME"
+          require_ok "test-mac" "$MAC_TEST_RESULT" "$SKIP_MAC"
           require_ok "mcp-conformance" "$MCP_RESULT" "$SKIP_RUNTIME"

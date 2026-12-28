@@ -184,6 +184,9 @@ const scriptPath = join(repoRoot, "scripts/ci-scope.mjs");
 /** @type {unknown} */
 const rawWorkflow = YAML.parse(readFileSync(join(repoRoot, ".github/workflows/ci.yml"), "utf8"));
 const workflow = expectRecord(rawWorkflow);
+/** @type {unknown} */
+const rawEnvWorkflow = YAML.parse(readFileSync(join(repoRoot, ".github/workflows/env.yml"), "utf8"));
+const envWorkflow = expectRecord(rawEnvWorkflow);
 const repoName = "fitchmultz/pi";
 
 /**
@@ -201,6 +204,24 @@ function successfulPush(sha) {
 	const step = expectString(firstStep.name).replace("${{ github.sha }}", sha);
 	/** @type {WorkflowJob} */
 	const gate = { name: "ci-gate", conclusion: "success", steps: [{ name: step, conclusion: "success" }] };
+	return { runs: [run], jobs: [gate], total_count: 1 };
+}
+
+/**
+ * @param {string} sha
+ * @returns {PushProof}
+ */
+function successfulEnvPush(sha) {
+	/** @type {WorkflowRun} */
+	const run = {
+		id: 92, run_attempt: 1, event: "push", conclusion: "success", path: ".github/workflows/env.yml",
+		head_branch: "main", head_sha: sha, head_repository: { full_name: repoName },
+	};
+	const firstStep = expectRecordArray(workflowJob(envWorkflow, "env-gate").steps)[0];
+	assert.ok(firstStep !== undefined);
+	const step = expectString(firstStep.name).replace("${{ github.sha }}", sha);
+	/** @type {WorkflowJob} */
+	const gate = { name: "env-gate", conclusion: "success", steps: [{ name: step, conclusion: "success" }] };
 	return { runs: [run], jobs: [gate], total_count: 1 };
 }
 
@@ -244,13 +265,15 @@ function createRepoFixture(t) {
 case "$2" in
   'repos/${repoName}/actions/workflows/ci.yml/runs?event=push&branch=main&status=success') echo "$RUNS";;
   'repos/${repoName}/actions/runs/72/attempts/2/jobs?per_page=100') echo "$JOBS";;
+  'repos/${repoName}/actions/workflows/env.yml/runs?event=push&branch=main&status=success') echo "$RUNS";;
+  'repos/${repoName}/actions/runs/92/attempts/1/jobs?per_page=100') echo "$JOBS";;
   *) echo private-error >&2; exit 1;;
 esac
 `, { mode: 0o755 });
 	let callId = 0;
 	/**
 	 * @param {readonly string[]} args
-	 * @param {{ runs?: unknown; jobs?: unknown; total_count?: number }=} ci
+	 * @param {{ runs?: unknown; jobs?: unknown; total_count?: number; ref?: string }=} ci
 	 * @returns {InvokeResult}
 	 */
 	const invoke = (args, ci = {}) => {
@@ -264,6 +287,7 @@ esac
 				...process.env,
 				PATH: `${root}:${process.env.PATH ?? ""}`,
 				GITHUB_REPOSITORY: repoName,
+				GITHUB_REF: ci.ref ?? "",
 				RUNS: JSON.stringify({ workflow_runs: ci.runs }),
 				JOBS: JSON.stringify({ jobs: ci.jobs, total_count: ci.total_count }),
 				GITHUB_OUTPUT: outputFile,
@@ -282,7 +306,7 @@ esac
 	/**
 	 * @param {string} before
 	 * @param {string} head
-	 * @param {{ runs?: unknown; jobs?: unknown; total_count?: number }=} ci
+	 * @param {{ runs?: unknown; jobs?: unknown; total_count?: number; ref?: string }=} ci
 	 * @returns {InvokeResult}
 	 */
 	const push = (before, head, ci = successfulPush(before)) =>
@@ -291,13 +315,15 @@ esac
 }
 
 const all = ["coding-agent", "other", "durable", "chord", "roam"];
+const allMac = ["coding-agent", "other", "durable", "chord"];
 const roamShards = ["1/4", "2/4", "3/4", "4/4"];
 
 /**
  * @param {InvokeResult} result
  * @param {readonly string[]} suites
+ * @param {readonly string[]=} macSuites
  */
-function assertPlanned(result, suites) {
+function assertPlanned(result, suites, macSuites = suites.filter((name) => name !== "roam")) {
 	assert.equal(result.status, 0, result.stderr);
 	const plan = parsePlan(result.stdout);
 	const docsOnly = suites.length === 0;
@@ -317,16 +343,16 @@ function assertPlanned(result, suites) {
 	const mac = parseMatrixInclude(expectRecord(parseJson(macMatrixRaw)).include);
 	assert.deepEqual(linux, plan.matrix.include.filter((job) => job.os === "ubuntu-latest"));
 	assert.deepEqual(mac, plan.matrix.include.filter((job) => job.os === "macos-latest"));
-	assert.deepEqual(mac.map((job) => job.label), runtime.map((name) => `test (${name} / Node 26, macos)`));
-	assert.equal(outputs["mac-suites"], runtime.join(","));
+	assert.deepEqual(mac.map((job) => job.label), macSuites.map((name) => `test (${name} / Node 26, macos)`));
+	assert.equal(outputs["mac-suites"], macSuites.join(","));
 	const roam = linux.filter((job) => job.name === "roam");
 	assert.deepEqual(roam.map((job) => job.shard), suites.includes("roam") ? roamShards : []);
 	assert.deepEqual(roam.filter((job) => job.roamChecks === true).map((job) => job.shard), suites.includes("roam") ? ["1/4"] : []);
 	assert.equal(new Set(required).size, required.length);
-	const expected = suites.flatMap((name) => {
-		if (name === "roam") {return roamShards.map(() => "roam/ubuntu-latest/26");}
-		return ["ubuntu-latest/26", "macos-latest/26"].map((target) => `${name}/${target}`);
-	});
+	const expected = [
+		...suites.flatMap((name) => (name === "roam" ? roamShards.map(() => "roam/ubuntu-latest/26") : [`${name}/ubuntu-latest/26`])),
+		...macSuites.map((name) => `${name}/macos-latest/26`),
+	];
 	assert.deepEqual(plan.matrix.include.map(({ name, os, node }) => `${name}/${os}/${node}`).sort(compareText), expected.sort(compareText));
 }
 
@@ -346,42 +372,63 @@ await test("PIF-365: the capacity request and the hosted matrix use the same sel
 		assert.equal(job.name, "${{ matrix.label }}");
 		assert.equal(expectRecord(job.strategy).matrix, `\${{ fromJSON(needs.scope.outputs.${platform}-matrix) }}`);
 	}
+	assert.match(expectString(capacity.if), /needs\.scope\.outputs\.skip-mac == 'false'/);
+	assert.match(expectString(workflowJob(workflow, "test-mac").if), /needs\.scope\.outputs\.skip-mac == 'false'/);
+	assert.match(expectString(workflowJob(workflow, "mcp-conformance").if), /needs\.scope\.outputs\.skip-runtime == 'false'/);
 });
 
-await test("restricts the matrix only when all changed paths are classified", (t) => {
+await test("restricts the Linux and macOS matrices independently when all changed paths are classified", (t) => {
 	const f = createRepoFixture(t);
 	let base = f.base;
-	/** @type {readonly (readonly [string, readonly string[]])[]} */
+	/** @type {readonly (readonly [string, readonly string[], readonly string[]])[]} */
 	const pathCases = [
-		["packages/coding-agent/src/core/agent-session.ts", ["coding-agent"]],
-		["packages/evals/test/fixture.ts", ["coding-agent"]],
-		["packages/tui/src/tui.ts", ["coding-agent", "other"]],
-		["packages/agent/src/agent.ts", ["coding-agent", "other"]],
-		["apps/roam/src/page.ts", ["roam"]],
-		["apps/roam/package.json", ["roam"]],
-		["packages/mcp/src/client.ts", ["coding-agent", "other", "roam"]],
-		["packages/ai/catalog/providers/openai.ts", ["coding-agent", "other", "durable", "roam"]],
-		["packages/codemode/src/runtime/host.ts", ["coding-agent", "other", "durable", "roam"]],
-		["packages/chord/src/index.ts", all],
-		["packages/env/docs/platform-paths.json", all],
-		["packages/schema/src/index.ts", all],
-		["packages/coding-agent/package.json", all],
-		["packages/ai/tsconfig.build.json", all],
-		[".github/workflows/ci.yml", all],
-		["scripts/ci-scope.mjs", all],
-		["dir with spaces/file\nnewline.ts", all],
+		["packages/coding-agent/src/core/agent-session.ts", ["coding-agent"], ["coding-agent"]],
+		["packages/evals/test/fixture.ts", ["coding-agent"], ["coding-agent"]],
+		["packages/tui/src/tui.ts", ["coding-agent", "other"], ["coding-agent", "other"]],
+		["packages/agent/src/agent.ts", ["coding-agent", "other"], ["coding-agent", "other"]],
+		["apps/roam/src/page.ts", ["roam"], []],
+		["apps/roam/package.json", ["roam"], []],
+		["packages/mcp/src/client.ts", ["coding-agent", "other", "roam"], []],
+		["packages/ai/catalog/providers/openai.ts", ["coding-agent", "other", "durable", "roam"], []],
+		["packages/codemode/src/runtime/host.ts", ["coding-agent", "other", "durable", "roam"], []],
+		["packages/env/docs/platform-paths.json", ["other", "roam"], ["other"]],
+		["packages/durable/src/index.ts", ["coding-agent", "other", "durable", "roam"], ["durable"]],
+		["packages/durable/src/env/node.ts", ["coding-agent", "other", "durable", "roam"], ["other", "durable"]],
+		["packages/durable/src/testing/env-conformance.ts", ["coding-agent", "other", "durable", "roam"], ["other", "durable"]],
+		["packages/chord/src/index.ts", all, ["chord"]],
+		["packages/schema/src/index.ts", all, []],
+		["packages/telemetry/src/index.ts", all, []],
+		["packages/coding-agent/package.json", all, ["coding-agent"]],
+		["packages/ai/tsconfig.build.json", all, []],
+		["package.json", all, []],
+		["package-lock.json", all, []],
+		["tsconfig.base.json", all, []],
+		["flake.nix", all, []],
+		["nix/pi.nix", all, []],
+		[".github/workflows/ci.yml", all, []],
+		["scripts/ci-scope.mjs", all, []],
+		["scripts/ci-mac.sh", all, allMac],
+		["scripts/ci-mac-capacity.mjs", all, allMac],
+		["scripts/test-suite.sh", all, allMac],
+		["scripts/build.mjs", all, allMac],
+		["test.sh", all, allMac],
+		["dir with spaces/file\nnewline.ts", all, allMac],
 	];
-	for (const [path, suites] of pathCases) {
+	for (const [path, linuxSuites, macSuites] of pathCases) {
 		f.write("FORK.md", path);
 		f.write(path);
 		const head = f.commit();
-		assertPlanned(f.push(base, head), suites);
+		assertPlanned(f.push(base, head), linuxSuites, macSuites);
 		base = head;
 	}
 	f.remove("packages/coding-agent/src/cli.ts");
 	f.write("packages/ai/src/moved.ts");
 	const head = f.commit();
-	assertPlanned(f.invoke(["--event", "pull_request", "--base", base, "--head", head]), ["coding-agent", "other", "durable", "roam"]);
+	assertPlanned(
+		f.invoke(["--event", "pull_request", "--base", base, "--head", head]),
+		["coding-agent", "other", "durable", "roam"],
+		["coding-agent"],
+	);
 });
 
 await test("scoped changes still test every consuming workspace, including private and transitive consumers", (t) => {
@@ -429,20 +476,20 @@ await test("marks pure documentation changes docsOnly=true while keeping workflo
 	const docsHead = f.commit("docs only");
 	assertPlanned(f.invoke(["--event", "pull_request", "--base", f.base, "--head", docsHead]), []);
 
-	/** @type {readonly (readonly [string, string])[]} */
+	/** @type {readonly (readonly [string, string, readonly string[], readonly string[]])[]} */
 	const nonDocCases = [
-		[".pi/extensions/prompt-url-widget.ts", "export default function () {}\n"],
-		["packages/coding-agent/schemas/settings.schema.json", "{}\n"],
-		[".github/workflows/nix.yml", "name: Nix\n"],
-		["packages/coding-agent/README.md", "# coding-agent\n"],
-		["packages/coding-agent/docs/tui.md", "updated tui docs\n"],
-		["packages/chord/docs/tutorial/book.md", "updated tutorial\n"],
+		[".pi/extensions/prompt-url-widget.ts", "export default function () {}\n", all, allMac],
+		["packages/coding-agent/schemas/settings.schema.json", "{}\n", ["coding-agent"], ["coding-agent"]],
+		[".github/workflows/nix.yml", "name: Nix\n", all, []],
+		["packages/coding-agent/README.md", "# coding-agent\n", ["coding-agent"], ["coding-agent"]],
+		["packages/coding-agent/docs/tui.md", "updated tui docs\n", ["coding-agent"], ["coding-agent"]],
+		["packages/chord/docs/tutorial/book.md", "updated tutorial\n", all, ["chord"]],
 	];
-	for (const [path, contents] of nonDocCases) {
+	for (const [path, contents, linuxSuites, macSuites] of nonDocCases) {
 		const isolated = createRepoFixture(t);
 		isolated.write(path, contents);
 		const head = isolated.commit(`isolated ${path}`);
-		assertPlanned(isolated.invoke(["--event", "pull_request", "--base", isolated.base, "--head", head]), path.startsWith("packages/coding-agent/") ? ["coding-agent"] : all);
+		assertPlanned(isolated.invoke(["--event", "pull_request", "--base", isolated.base, "--head", head]), linuxSuites, macSuites);
 	}
 });
 
@@ -457,7 +504,7 @@ await test("pull_request compares against merge-base so concurrent main runtime 
 	f.write("packages/coding-agent/src/cli/launcher.ts", "export const mainChanged = true;\n");
 	const mainHead = f.commit("main runtime commit");
 
-	assertPlanned(f.invoke(["--event", "pull_request", "--base", mainHead, "--head", prHead]), ["coding-agent", "other", "durable", "roam"]);
+	assertPlanned(f.invoke(["--event", "pull_request", "--base", mainHead, "--head", prHead]), ["coding-agent", "other", "durable", "roam"], []);
 });
 
 await test("PIF-365: coalesced pushes cover every first-parent change since verified main, including reverts and merges", (t) => {
@@ -482,12 +529,12 @@ await test("PIF-365: coalesced pushes cover every first-parent change since veri
 	// green second parent may replace the nearest successful main baseline.
 	ci.runs.unshift({ ...baseRun, head_sha: f.base }, { ...baseRun, head_sha: topic });
 	const result = f.push(before, head, ci);
-	assertPlanned(result, ["coding-agent", "other", "durable", "roam"]);
+	assertPlanned(result, ["coding-agent", "other", "durable", "roam"], ["coding-agent"]);
 	assert.deepEqual(parsePlan(result.stdout).files.sort(compareText), ["README.md", "packages/ai/src/a.ts", "packages/coding-agent/src/b.ts"]);
 	assert.match(result.summary, new RegExp(baseline));
-	assertPlanned(f.push(before, head), []);
-	assertPlanned(f.push(topic, head, ci), all);
-	assertPlanned(f.push(baseline, head, successfulPush(before)), all);
+	assertPlanned(f.push(before, head), [], []);
+	assertPlanned(f.push(topic, head, ci), all, allMac);
+	assertPlanned(f.push(baseline, head, successfulPush(before)), all, allMac);
 });
 
 await test("PIF-365: a green subset, stale proof, incomplete jobs or missing API access never starts a narrower range", (t) => {
@@ -520,22 +567,23 @@ await test("PIF-365: a green subset, stale proof, incomplete jobs or missing API
 	}
 });
 
-await test("fails closed on workflow_dispatch, empty diffs, initial-branch pushes, and missing base commits, and rejects invalid arguments", (t) => {
+await test("fails closed on workflow_dispatch, schedule, empty diffs, initial-branch pushes, and missing base commits, and rejects invalid arguments", (t) => {
 	const f = createRepoFixture(t);
-	assertPlanned(f.invoke(["--event", "workflow_dispatch", "--base", "", "--head", f.base]), all);
+	assertPlanned(f.invoke(["--event", "workflow_dispatch", "--base", "", "--head", f.base]), all, allMac);
+	assertPlanned(f.invoke(["--event", "schedule", "--base", "", "--head", f.base]), all, allMac);
 
 	const emptyCommit = f.commit("empty");
-	assertPlanned(f.push(f.base, emptyCommit), all);
-	assertPlanned(f.invoke(["--event", "push", "--base", "0".repeat(40), "--head", emptyCommit]), all);
-	assertPlanned(f.invoke(["--event", "push", "--base", "a".repeat(40), "--head", emptyCommit]), all);
-	assertPlanned(f.invoke(["--event", "pull_request", "--base", "a".repeat(40), "--head", emptyCommit]), all);
+	assertPlanned(f.push(f.base, emptyCommit), all, allMac);
+	assertPlanned(f.invoke(["--event", "push", "--base", "0".repeat(40), "--head", emptyCommit]), all, allMac);
+	assertPlanned(f.invoke(["--event", "push", "--base", "a".repeat(40), "--head", emptyCommit]), all, allMac);
+	assertPlanned(f.invoke(["--event", "pull_request", "--base", "a".repeat(40), "--head", emptyCommit]), all, allMac);
 
 	const helpResult = f.invoke(["--help"]);
 	assert.equal(helpResult.status, 0);
 	assert.match(helpResult.stdout, /Usage:/);
 
 	for (const badArgs of [
-		["--event", "schedule", "--base", f.base, "--head", emptyCommit],
+		["--event", "release", "--base", f.base, "--head", emptyCommit],
 		["--event", "push", "--base", "not-a-sha", "--head", emptyCommit],
 		["--event", "push", "--base", f.base, "--head", "a".repeat(40)],
 		["extra-positional", "--event", "workflow_dispatch"],
@@ -682,7 +730,7 @@ await test("matrix fallback writes one summary reason without exposing GitHub co
 	}
 });
 
-await test("ci-gate accepts a verified matrix skip but still requires independent push checks", () => {
+await test("ci-gate accepts a verified matrix skip and independent macOS skip while requiring push checks", () => {
 	const firstStep = expectRecordArray(workflowJob(workflow, "ci-gate").steps)[0];
 	assert.ok(firstStep !== undefined);
 	const gate = expectString(firstStep.run);
@@ -690,7 +738,7 @@ await test("ci-gate accepts a verified matrix skip but still requires independen
 	const check = (changes) => spawnSync("bash", ["-c", gate], {
 		env: {
 			SCOPE_RESULT: "success", BUILD_CHECK_RESULT: "success", MCP_RESULT: "success",
-			SKIP_RUNTIME: "true", SKIP_MATRIX: "true", TEST_RESULT: "skipped",
+			SKIP_RUNTIME: "true", SKIP_MAC: "true", SKIP_MATRIX: "true", TEST_RESULT: "skipped",
 			MAC_CAPACITY_RESULT: "skipped", MAC_TEST_RESULT: "skipped", ...changes,
 		},
 	}).status;
@@ -699,12 +747,16 @@ await test("ci-gate accepts a verified matrix skip but still requires independen
 	// Pi Roam-only changes require every Linux shard but no runtime suites or MCP.
 	assert.equal(check({ SKIP_MATRIX: "false", TEST_RESULT: "success", MCP_RESULT: "skipped" }), 0);
 	assert.equal(check({ SKIP_MATRIX: "false", TEST_RESULT: "failure", MCP_RESULT: "skipped" }), 1);
+	// Platform-independent JS changes require Linux + MCP while allowing test-mac to skip.
+	assert.equal(check({ SKIP_MATRIX: "false", SKIP_RUNTIME: "false", SKIP_MAC: "true", TEST_RESULT: "success", MCP_RESULT: "success" }), 0);
+	assert.equal(check({ SKIP_MATRIX: "false", SKIP_RUNTIME: "false", SKIP_MAC: "true", TEST_RESULT: "success", MCP_RESULT: "skipped" }), 1);
+	assert.equal(check({ SKIP_MATRIX: "false", SKIP_RUNTIME: "false", SKIP_MAC: "true", TEST_RESULT: "success", MAC_TEST_RESULT: "failure" }), 1);
 	for (const changes of [
 		{ SCOPE_RESULT: "failure" }, { BUILD_CHECK_RESULT: "skipped" }, { MCP_RESULT: "failure" },
 		{ SKIP_MATRIX: "false" }, { TEST_RESULT: "cancelled" },
 	]) {assert.equal(check(changes), 1);}
 
-	const hosted = { SKIP_MATRIX: "false", SKIP_RUNTIME: "false", TEST_RESULT: "success", MAC_TEST_RESULT: "success" };
+	const hosted = { SKIP_MATRIX: "false", SKIP_RUNTIME: "false", SKIP_MAC: "false", TEST_RESULT: "success", MAC_TEST_RESULT: "success" };
 	assert.equal(check({ ...hosted, MCP_RESULT: "skipped" }), 1);
 	assert.equal(check(hosted), 0);
 	assert.equal(check({ ...hosted, MAC_CAPACITY_RESULT: "success" }), 0);
@@ -713,6 +765,111 @@ await test("ci-gate accepts a verified matrix skip but still requires independen
 		assert.equal(check({ ...hosted, MAC_CAPACITY_RESULT: "success", MAC_TEST_RESULT: result }), 1);
 	}
 	assert.equal(check({ ...hosted, MAC_CAPACITY_RESULT: "failure" }), 1);
+});
+
+await test("env workflow scopes daemon builds cumulatively on main pushes and validates env-gate", (t) => {
+	const f = createRepoFixture(t);
+	const envTestJobs = ["tests (ubuntu-latest)", "tests (ubuntu-24.04-arm)", "tests (macos-latest)"];
+	const envAllJobs = [
+		...envTestJobs,
+		"check",
+		"release-daemons (ubuntu-latest, linux-x64)",
+		"release-daemons (ubuntu-24.04-arm, linux-arm64)",
+		"release-daemons (macos-latest, darwin-arm64)",
+	];
+	/**
+	 * @param {InvokeResult} result
+	 * @param {boolean} buildDaemons
+	 */
+	const assertEnvPlanned = (result, buildDaemons) => {
+		assert.equal(result.status, 0, result.stderr);
+		const outputs = parseOutputs(result.output);
+		assert.equal(outputs["build-daemons"], String(buildDaemons));
+		const requiredRaw = outputs["required-jobs"];
+		assert.ok(requiredRaw !== undefined);
+		assert.deepEqual(expectStringArray(parseJson(requiredRaw)), buildDaemons ? envAllJobs : envTestJobs);
+	};
+
+	// workflow_dispatch and missing history fail closed to building daemons.
+	assertEnvPlanned(f.invoke(["--workflow", "env", "--event", "workflow_dispatch", "--base", "", "--head", f.base]), true);
+	assertEnvPlanned(f.invoke(["--workflow", "env", "--event", "push", "--base", "0".repeat(40), "--head", f.base]), true);
+
+	// Durable-only and apt-helper PRs skip release daemon builds.
+	f.write("packages/durable/src/env/node.ts", "export const durable = 1;\n");
+	const durableCommit = f.commit("durable env change");
+	assertEnvPlanned(f.invoke(["--workflow", "env", "--event", "pull_request", "--base", f.base, "--head", durableCommit]), false);
+
+	// Verified env-gate baseline on main lets a Durable-only push skip daemons.
+	assertEnvPlanned(
+		f.invoke(["--workflow", "env", "--event", "push", "--base", f.base, "--head", durableCommit], { ...successfulEnvPush(f.base), ref: "refs/heads/main" }),
+		false,
+	);
+
+	// Without a verified env-gate baseline (e.g. first run or missing API proof), push fails closed to build-daemons=true.
+	assertEnvPlanned(
+		f.invoke(["--workflow", "env", "--event", "push", "--base", f.base, "--head", durableCommit], { runs: [], jobs: [], total_count: 0, ref: "refs/heads/main" }),
+		true,
+	);
+
+	// A durable-env-* branch push always fails closed to build-daemons=true.
+	assertEnvPlanned(
+		f.invoke(["--workflow", "env", "--event", "push", "--base", f.base, "--head", durableCommit], { ...successfulEnvPush(f.base), ref: "refs/heads/durable-env-exp" }),
+		true,
+	);
+
+	f.write("scripts/ci-apt-get.sh", "#!/bin/sh\n");
+	const aptCommit = f.commit("apt helper");
+	assertEnvPlanned(f.invoke(["--workflow", "env", "--event", "pull_request", "--base", durableCommit, "--head", aptCommit]), false);
+
+	// Replaced pending daemon push followed by a Durable-only push must still build daemons cumulatively since the verified baseline!
+	f.write("packages/env/daemon/src/main.rs", "fn main() {}\n");
+	const daemonPush = f.commit("daemon push");
+	f.write("packages/durable/src/env/node.ts", "export const durable = 2;\n");
+	const followUpDurablePush = f.commit("durable follow-up");
+	assertEnvPlanned(
+		f.invoke(
+			["--workflow", "env", "--event", "push", "--base", daemonPush, "--head", followUpDurablePush],
+			{ ...successfulEnvPush(aptCommit), ref: "refs/heads/main" },
+		),
+		true,
+	);
+
+	// Workflow files and packages/env PRs always build daemons.
+	for (const daemonPath of ["packages/env/src/index.ts", ".github/workflows/env.yml", ".github/workflows/env-daemons.yml"]) {
+		const isolated = createRepoFixture(t);
+		isolated.write(daemonPath, "changed\n");
+		const head = isolated.commit(`change ${daemonPath}`);
+		assertEnvPlanned(isolated.invoke(["--workflow", "env", "--event", "pull_request", "--base", isolated.base, "--head", head]), true);
+	}
+
+	// Verify env.yml's env-gate script enforces every required/skippable job state.
+	const envGateStep = expectRecordArray(workflowJob(envWorkflow, "env-gate").steps)[0];
+	assert.ok(envGateStep !== undefined);
+	assert.equal(envGateStep.name, "Verify cumulative Environments through ${{ github.sha }}");
+	const envGate = expectString(envGateStep.run);
+	/** @param {Record<string, string>} changes */
+	const checkEnvGate = (changes) => spawnSync("bash", ["-c", envGate], {
+		env: {
+			SCOPE_RESULT: "success", SKIP: "false", BUILD_DAEMONS: "true",
+			DAEMONS_RESULT: "success", CHECK_RESULT: "success", RELEASE_DAEMONS_RESULT: "success",
+			MAC_CAPACITY_RESULT: "skipped", TESTS_RESULT: "success", TESTS_MAC_RESULT: "success",
+			...changes,
+		},
+	}).status;
+	assert.equal(checkEnvGate({}), 0);
+	assert.equal(checkEnvGate({ MAC_CAPACITY_RESULT: "success" }), 0);
+	assert.equal(checkEnvGate({ BUILD_DAEMONS: "false", DAEMONS_RESULT: "skipped", CHECK_RESULT: "skipped", RELEASE_DAEMONS_RESULT: "skipped" }), 0);
+	assert.equal(checkEnvGate({ SKIP: "true", DAEMONS_RESULT: "skipped", CHECK_RESULT: "skipped", RELEASE_DAEMONS_RESULT: "skipped", TESTS_RESULT: "skipped", TESTS_MAC_RESULT: "skipped" }), 0);
+	for (const bad of [
+		{ SCOPE_RESULT: "failure" },
+		{ DAEMONS_RESULT: "skipped" },
+		{ CHECK_RESULT: "skipped" },
+		{ RELEASE_DAEMONS_RESULT: "skipped" },
+		{ MAC_CAPACITY_RESULT: "failure" },
+		{ TESTS_RESULT: "skipped" },
+		{ TESTS_MAC_RESULT: "skipped" },
+		{ BUILD_DAEMONS: "false", DAEMONS_RESULT: "failure", CHECK_RESULT: "skipped", RELEASE_DAEMONS_RESULT: "skipped" },
+	]) {assert.equal(checkEnvGate(bad), 1, JSON.stringify(bad));}
 });
 
 await test("every Linux apt-get step in ci.yml and env.yml configures backup DNS resolvers beforehand", () => {
