@@ -8,18 +8,17 @@ import { checkValue } from "@earendil-works/pi-roam/v1";
 import { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
 import { AgentConversation, ConversationChoice } from "@earendil-works/pi-roam/v1/sessions";
 import { type RouteShape, useHeld, usePageSlot, useScreenId } from "@earendil-works/pi-roam/v1/web";
-import { useSessionAgent } from "@earendil-works/pi-roam/v1/web/sessions";
 import {
 	AttachDrop,
 	type Quote,
 	SessionComposer,
-	type SessionComposerHandle,
 	type SidePartProps,
 	type SideTabNameProps,
 	Transcript,
 	TranscriptDock,
+	useSessionComposerRef,
 } from "@earendil-works/pi-roam/v1/web/transcript";
-import { useCallback, useContext, useEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useState } from "react";
 import { revealKey, SubagentAddress, SubagentReveal } from "./contract.web.ts";
 import styles from "./subagents.module.css";
 
@@ -35,7 +34,6 @@ export const subagentRoute: RouteShape<ConversationKey> = {
 
 /** A hold reading no member: Send and the agent thing's ticks alone. */
 const NO_READ = [] as const;
-const ARCHIVED_READ = ["archived"] as const;
 
 /**
  * The tab: subagent `route.value`'s transcript over its composer (see the file's head). The composer, Quote and the
@@ -46,24 +44,11 @@ export function SubagentPaneView({ session, route }: SidePartProps<ConversationK
 	// The same reference the transcript and the composer hold (`useHeld`), reading nothing: Send gives the composer.
 	const feed = useHeld(AgentConversation, { session, conversation }, NO_READ);
 	const writes = feed.kind === "ready" && feed.held.can.send !== undefined;
-	// Retry is the composer's: it needs the composer's field, which an archived subagent shows only to a holder of
-	// Archive (whose send and Retry restore it first). Without it, or while the choice loads, Retry is not offered.
-	const agent = useSessionAgent(session, NO_READ);
-	const choice = useHeld(ConversationChoice, { session, conversation }, ARCHIVED_READ);
-	const archived = choice.kind === "ready" ? choice.held.data.archived : undefined;
-	const retryable =
-		writes &&
-		agent.kind === "ready" &&
-		archived !== undefined &&
-		(archived !== true || agent.held.can.archive !== undefined);
-	const composerRef = useRef<SessionComposerHandle>(null);
-	const [composer, setComposer] = useState<SessionComposerHandle | null>(null);
-	const attachComposer = useCallback((handle: SessionComposerHandle | null) => {
-		composerRef.current = handle;
-		setComposer(handle);
-	}, []);
-	const quote = useCallback((quoted: Quote) => composerRef.current?.quote(quoted), []);
-	const pickModel = useCallback(() => composerRef.current?.pickModel(), []);
+	// Retry is the composer's: it restores an archived subagent first and is offered only once the composer reports
+	// its restore state ready. `null` withdraws the standalone feed fallback, which cannot restore an archived subagent.
+	const { ref: composerRef, attach: attachComposer, retry: composerRetry } = useSessionComposerRef();
+	const quote = useCallback((quoted: Quote) => composerRef.current?.quote(quoted), [composerRef]);
+	const pickModel = useCallback(() => composerRef.current?.pickModel(), [composerRef]);
 	const address = useContext(SubagentAddress);
 	const [reveal] = usePageSlot(SubagentReveal, revealKey(session, conversation));
 	const screen = useScreenId();
@@ -84,7 +69,7 @@ export function SubagentPaneView({ session, route }: SidePartProps<ConversationK
 					key={mounted}
 					onPickModel={writes ? pickModel : undefined}
 					onQuote={writes ? quote : undefined}
-					onRetry={retryable && composer !== null ? () => composer.retry() : null}
+					onRetry={composerRetry ?? null}
 					revealEntry={revealEntry}
 					revealPlacement="side"
 					session={session}

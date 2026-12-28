@@ -4,7 +4,7 @@
 // so where the composer goes (no composer drawn without a word); a reader without Send gets nothing there. The
 // session's cost: its hold failed, the figure says "–" and its popover why, never a skeleton for good.
 
-// roam-test: plugins test/plugins/transcript-probe
+// roam-test: plugins test/plugins/transcript-probe test/plugins/transcript-answer
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -14,9 +14,11 @@ import { AgentConversation, AgentKind, SessionSpend, SessionWorkspace } from "@e
 import { useHeld, type ViewRoute } from "@earendil-works/pi-roam/v1/web";
 import { useSessionAgent } from "@earendil-works/pi-roam/v1/web/sessions";
 import { fireEvent, waitFor } from "@testing-library/dom";
+import { written } from "../../../test/coding-page.tsx";
+import { asAgent } from "../../../test/component-world.node.ts";
 import { RefusedWorker } from "../../../test/plugins/transcript-probe/contract.ts";
-import { worldPage } from "../../../test/world-page.tsx";
-import type { StepsSpot } from "../contract.web.ts";
+import { present, worldPage } from "../../../test/world-page.tsx";
+import { type StepsSpot, useSessionComposerRef } from "../contract.web.ts";
 import { ConversationModels } from "../conversation-model.ts";
 import { FRAMES } from "../live-store.ts";
 import { SessionComposerView } from "../session-composer.tsx";
@@ -173,7 +175,51 @@ describe("the session's composer: Send on the feed, the agent thing held", () =>
 			),
 		);
 	});
+
+	it("an archived subagent without Archive attaches no composer handle or Retry", async () => {
+		const { page, session } = await sessionPage();
+		const writes = await written(page, session);
+		const reviewer = await writes.branch({}, context);
+		await asAgent(session, "addAgent", { conversation: reviewer, name: "reviewer" });
+		await asAgent(session, "archiveAgent", { conversation: reviewer, archived: true });
+		page.calls.refuseHolds(AgentKind.contract, "No Archive here.");
+		page.render(<ComposerRetryProbe conversation={reviewer} session={session} />);
+		await waitFor(() => assert.equal(document.querySelector("[data-error-line]")?.textContent, "No Archive here."));
+		assert.equal(document.querySelector("[data-retry-ready]")?.getAttribute("data-retry-ready"), "no");
+		await page.user.click(await present("[data-retry-direct]"));
+		await page.loaded();
+		assert.equal(
+			page.calls.log.filter(({ method }) => method === "continueRun").length,
+			0,
+			"no continuation without a restore",
+		);
+	});
 });
+
+/** The built-in composer with a hook host: reports Retry availability and can call its ref's Retry directly. */
+function ComposerRetryProbe({
+	session,
+	conversation,
+}: {
+	readonly session: SessionId;
+	readonly conversation: ConversationKey;
+}) {
+	const { ref, attach, retry } = useSessionComposerRef();
+	return (
+		<>
+			<output data-retry-ready={retry === undefined ? "no" : "yes"} />
+			<button data-retry-direct="" onClick={() => ref.current?.retry()} type="button">
+				Retry
+			</button>
+			<SessionComposerView
+				conversation={conversation}
+				models={new ConversationModels(FRAMES)}
+				ref={attach}
+				session={session}
+			/>
+		</>
+	);
+}
 
 // Review: a refused or failed hold of the session's spend left the figure loading for good, its popover empty.
 describe("the session's cost, its hold failed", () => {

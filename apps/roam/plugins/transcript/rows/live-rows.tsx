@@ -259,10 +259,8 @@ function ActiveFailure({
 	const { feed, session, conversation, pickModel, retry } = useTranscript();
 	const side = useSessionSide();
 	const links = useLinks();
-	const me = useMe();
 	const send = feed?.can.send;
 	const retryAction = useAction(send);
-	const draft = useDraftStore(me?.kind === "person" ? me.person : undefined, conversationDraft(session, conversation));
 	const choiceHold = useHeld(ConversationChoice, { session, conversation }, CHOICE_MODEL);
 	const chosen = choiceHold.kind === "ready" ? choiceHold.held.data.model : undefined;
 	const agentHold = useSessionAgent(session, NO_READ);
@@ -313,15 +311,7 @@ function ActiveFailure({
 	const canPick = pickModel !== undefined && canConfigure;
 	const canSend = send !== undefined;
 	const fallbackRetry =
-		send === undefined
-			? undefined
-			: () => {
-					void retryAction
-						.run((ctx) => send.continueRun({}, ctx))
-						.then((result) => {
-							if (result.kind === "failed") draft?.failed(result.error);
-						});
-				};
+		send === undefined ? undefined : () => void retryAction.run((ctx) => send.continueRun({}, ctx));
 	const onRetry =
 		canSend && reason !== "nothing_to_answer" && reason !== "reset" && retry !== null
 			? (retry ?? fallbackRetry)
@@ -348,7 +338,14 @@ function ActiveFailure({
 	} else if (onRetry !== undefined) {
 		actions.push({ key: "retry", label: t("retry"), onPress: onRetry });
 	}
-	return <FailureNotice actions={actions} detail={shownDetail} text={text} />;
+	return (
+		<FailureNotice
+			actions={actions}
+			detail={shownDetail}
+			retryError={retry === undefined ? retryAction.error : undefined}
+			text={text}
+		/>
+	);
 }
 
 /**
@@ -358,10 +355,12 @@ function ActiveFailure({
 function FailureNotice({
 	text,
 	detail,
+	retryError,
 	actions,
 }: {
 	readonly text: string;
 	readonly detail: string | undefined;
+	readonly retryError?: string | undefined;
 	readonly actions: readonly NoticeActionItem[];
 }) {
 	return (
@@ -377,7 +376,12 @@ function FailureNotice({
 					))}
 				</Notice.Actions>
 			)}
-			{detail === undefined ? null : <Notice.Detail>{detail}</Notice.Detail>}
+			{detail === undefined && retryError === undefined ? null : (
+				<Notice.Detail>
+					{detail === undefined ? null : <div>{detail}</div>}
+					{retryError === undefined ? null : <div data-notice-error="">{retryError}</div>}
+				</Notice.Detail>
+			)}
 		</Notice.Root>
 	);
 }

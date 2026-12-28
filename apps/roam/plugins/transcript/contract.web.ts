@@ -38,7 +38,19 @@ import {
 	type ViewRoute,
 } from "@earendil-works/pi-roam/v1/web";
 import type { Found, MentionChip } from "@earendil-works/pi-roam/v1/web/mentions";
-import { type ComponentType, createElement, type ReactNode, type Ref, type RefObject, useContext } from "react";
+import {
+	type ComponentType,
+	createElement,
+	type ReactNode,
+	type Ref,
+	type RefCallback,
+	type RefObject,
+	useCallback,
+	useContext,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import { transcriptPlugin } from "./plugin.ts";
 import { transcriptWeb } from "./web-plugin.ts";
 
@@ -137,6 +149,36 @@ export type SessionComposerHandle = ComposerHandle & {
  * Send.
  */
 export const SessionComposer = transcriptWeb.component<SessionComposerProps>("session-composer");
+
+/** What a hosting view gets for its composer and transcript. */
+export type SessionComposerRef = {
+	/** The composer's handle, for `AttachDrop`, Quote and the model picker. */
+	readonly ref: RefObject<SessionComposerHandle | null>;
+	/** The callback ref for `SessionComposer`. */
+	readonly attach: RefCallback<SessionComposerHandle>;
+	/**
+	 * Continues through the mounted composer; `undefined` until its handle is attached (the built-in attaches only
+	 * once its restore state is ready). A host falls back to standalone Retry while unmounted (`Transcript.onRetry`
+	 * omitted), while a subagent pane withdraws it (`null`).
+	 */
+	readonly retry: (() => void) | undefined;
+};
+
+/**
+ * The composer's handle and Retry availability for a view that places `SessionComposer` beside `Transcript`: `ref` for
+ * `AttachDrop` and the transcript's quote/model actions, `attach` for the composer, and `retry` while its handle is
+ * attached.
+ */
+export function useSessionComposerRef(): SessionComposerRef {
+	const ref = useRef<SessionComposerHandle>(null);
+	const [attached, setAttached] = useState(false);
+	const attach = useCallback<RefCallback<SessionComposerHandle>>((handle) => {
+		ref.current = handle;
+		setAttached(handle !== null);
+	}, []);
+	const retry = useMemo(() => (attached ? () => ref.current?.retry() : undefined), [attached]);
+	return { ref, attach, retry };
+}
 
 /**
  * What the session composer's footer row shows, each part its own element: `pickers` (the model and thinking pickers,

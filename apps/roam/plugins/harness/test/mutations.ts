@@ -1202,8 +1202,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1485: a submit places the input as a pi.harness.input entry with its author",
 		file: `${H}/runtime.ts`,
-		find: "target.submit(draft, context)",
-		replace: "target.submit({ ...draft, entry: undefined }, context)",
+		find: "target.submit(submission, context)",
+		replace: "target.submit({ ...submission, entry: undefined }, context)",
 		tests: SENDERS,
 		fails: "placed as pi.harness.input with its author, the block first",
 	},

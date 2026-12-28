@@ -52,6 +52,7 @@ import {
 } from "@earendil-works/pi-roam/v1/web/sessions";
 import {
 	type ReactNode,
+	type Ref,
 	type RefObject,
 	useCallback,
 	useImperativeHandle,
@@ -269,9 +270,14 @@ function Wired(
 		[sender, restore, conversation, compact, host, session, pending, t, afterPick, sending],
 	);
 	const retry = useCallback(() => {
+		// Without a known restore state (an archived subagent without Archive, or while the choice loads), never skip the
+		// restore and continue: the composer's Retry is withdrawn until this resolves.
+		if (restore === undefined) return;
+		const restoring = restore;
 		const call = async (ctx: Context): Promise<void> => {
 			// An archived subagent is restored before it continues, as it is before a send.
-			if (restore?.kind === "archived") await restore.archive.archiveAgent({ conversation, archived: false }, ctx);
+			if (restoring.kind === "archived")
+				await restoring.archive.archiveAgent({ conversation, archived: false }, ctx);
 			if (afterPick === undefined) await sender.continueRun({}, ctx);
 			else
 				await afterPick(async (expectedModel) => {
@@ -282,9 +288,8 @@ function Wired(
 			if (result.kind === "failed") draftStore?.failed(result.error);
 		});
 	}, [afterPick, conversation, draftStore, restore, sender, sending]);
-	useImperativeHandle(
-		props.ref,
-		(): SessionComposerHandle => ({
+	const handle = useMemo<SessionComposerHandle>(
+		() => ({
 			quote: (quote) => field.current?.quote(quote),
 			insert: (value) => field.current?.insert(value),
 			fill: (text) => {
@@ -330,6 +335,7 @@ function Wired(
 	if (mode?.on && access.kind === "unavailable") return <ErrorLine text={access.why ?? t("composerUnavailable")} />;
 	return (
 		<>
+			<ComposerHandleAttachment handle={handle} ref={props.ref} />
 			{setter === undefined ? null : (
 				<ModelCommands
 					applied={known?.applied}
@@ -362,6 +368,22 @@ function Wired(
 			</ChatPending>
 		</>
 	);
+}
+
+/**
+ * Gives the host the composer's handle only while the wired composer itself renders, after its agent, choice and
+ * restore gates pass: an archived subagent without Archive or a pending restore attaches no handle, so its Retry is
+ * never exposed. A replacement composer keeps its own existing handle contract.
+ */
+function ComposerHandleAttachment({
+	handle,
+	ref,
+}: {
+	readonly handle: SessionComposerHandle;
+	readonly ref: Ref<SessionComposerHandle> | undefined;
+}) {
+	useImperativeHandle(ref, () => handle, [handle]);
+	return null;
 }
 
 /** A state above the composer's field: Elanor's warning notice without a ×, announced when `live`, with `action`. */

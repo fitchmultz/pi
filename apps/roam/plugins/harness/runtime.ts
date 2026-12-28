@@ -10,6 +10,7 @@
 // starts or touches Durable, a restore meanwhile included (`closing`, which readers of the open harness see too): a
 // worker started after the restore opens Durable again and resumes where it was.
 
+import type { SubmissionDraft, SubmissionId } from "@earendil-works/pi-durable";
 import {
 	AssistantEntry,
 	awaitWithContext,
@@ -367,6 +368,24 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 	const refuseEnded = (): void => {
 		if (over()) throw forbidden("harness: this session's work ended", { message: messages.message("workEnded") });
 	};
+	/**
+	 * Admits `submission` into `target`, checking `expectedModel` in the same commit when the sender named one: another
+	 * choice can land while a send or retry is being prepared, without configuring the agent or pinning later requests.
+	 */
+	const admitSubmission = async (
+		target: Conversation,
+		submission: SubmissionDraft,
+		expectedModel: ModelChoice | undefined,
+		context: Context,
+	): Promise<SubmissionId> => {
+		if (expectedModel === undefined) return (await target.submit(submission, context)).id;
+		return opened.value.durable.commit(async (tx) => {
+			const agent = await tx.doc(AgentDoc, target.id);
+			if (!modelApplied(agent, expectedModel)) throw modelNotApplied();
+			refuseEnded();
+			return target.admit(tx, submission);
+		}, context);
+	};
 	const harness: OpenHarness = {
 		get durable() {
 			return opened.value.durable;
@@ -442,15 +461,7 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 				whenBusy,
 				...(maxTurns === undefined ? {} : { maxTurns }),
 			};
-			if (expectedModel === undefined) return (await target.submit(draft, context)).id;
-			// Another choice can land during expansion or image fitting. Check the actual agent in the same commit
-			// that admits the input, without configuring it or pinning later requests in a run.
-			return durable.commit(async (tx) => {
-				const agent = await tx.doc(AgentDoc, target.id);
-				if (!modelApplied(agent, expectedModel)) throw modelNotApplied();
-				refuseEnded();
-				return target.admit(tx, draft);
-			}, context);
+			return admitSubmission(target, draft, expectedModel, context);
 		},
 		continueRun: async (conversation, { expectedModel }, context) => {
 			await ready(context, conversation, expectedModel);
@@ -461,17 +472,7 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 			if (target === undefined) throw invalid("args", `harness: no conversation ${key}`);
 			const continuation = { type: "continue" as const };
 			refuseEnded();
-			if (expectedModel === undefined) {
-				await target.submit(continuation, context);
-				return;
-			}
-			// Another choice can land while the conversation is looked up; check the agent in the admitting commit.
-			await durable.commit(async (tx) => {
-				const agent = await tx.doc(AgentDoc, target.id);
-				if (!modelApplied(agent, expectedModel)) throw modelNotApplied();
-				refuseEnded();
-				await target.admit(tx, continuation);
-			}, context);
+			await admitSubmission(target, continuation, expectedModel, context);
 		},
 	};
 	self.contribute(SessionHarness, harness);

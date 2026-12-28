@@ -179,6 +179,23 @@ describe("the transcript", () => {
 		);
 	});
 
+	it("without a composer, a refused Retry shows its error inline", async () => {
+		const w = await world({ query: "composer=0" });
+		await w.write.failed({ error: "the provider said no" }, context);
+		w.show();
+		const retry = await present('[data-transcript] [data-notice="negative"] [data-notice-action="retry"]');
+		w.page.calls.refuse(AgentConversation, "continueRun", new Error("the retry was refused"));
+		await w.page.user.click(retry);
+		await waitFor(() => {
+			const notice = document.querySelector('[data-transcript] [data-notice="negative"]');
+			assert.ok(
+				notice?.querySelector("[data-notice-error]")?.textContent?.includes("the retry was refused"),
+				"the refusal is shown in the row",
+			);
+		});
+		assert.equal(document.querySelector("[data-composer]"), null, "no composer");
+	});
+
 	it("a host can withdraw Retry outright", async () => {
 		const w = await world({ query: "composer=0&retry=null" });
 		await w.write.failed({ error: "the provider said no" }, context);

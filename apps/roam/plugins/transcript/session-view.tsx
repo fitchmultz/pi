@@ -22,9 +22,9 @@ import {
 	NOT_TOLD,
 	SessionPlaceCommands,
 } from "@earendil-works/pi-roam/v1/web/sessions";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { preHoldSessionComposer } from "./composer-ahead.ts";
-import { AttachDrop, SessionComposer, type SessionComposerHandle, Transcript, TranscriptDock } from "./contract.web.ts";
+import { AttachDrop, SessionComposer, Transcript, TranscriptDock, useSessionComposerRef } from "./contract.web.ts";
 import { useMarkRead } from "./mark-read.ts";
 import styles from "./session-view.module.css";
 
@@ -38,12 +38,7 @@ const NO_READ = [] as const;
 export function SessionScreen({ workspace }: WorkspaceViewProps<readonly [], undefined>) {
 	// The view of the session workspace kind: its workspace is a session.
 	const session = sessionOf(workspace);
-	const composerRef = useRef<SessionComposerHandle>(null);
-	const [composer, setComposer] = useState<SessionComposerHandle | null>(null);
-	const attachComposer = useCallback((handle: SessionComposerHandle | null) => {
-		composerRef.current = handle;
-		setComposer(handle);
-	}, []);
+	const { ref: composerRef, attach: attachComposer, retry: composerRetry } = useSessionComposerRef();
 	// The session's main conversation (its summary's `main`: the transcript loads until the session's hold answers it)
 	// and its agent thing's refusal, told by `MainConversationOf` (which renders for the session's row facts, so this view
 	// doesn't): a switch of the session's tree moves it, and the view draws the new one.
@@ -78,7 +73,7 @@ export function SessionScreen({ workspace }: WorkspaceViewProps<readonly [], und
 					onShown={onShown}
 					onQuote={writes ? (quote) => composerRef.current?.quote(quote) : undefined}
 					onPickModel={writes ? () => composerRef.current?.pickModel() : undefined}
-					onRetry={composer !== null ? () => composer.retry() : undefined}
+					onRetry={composerRetry}
 				/>
 				<TranscriptDock>
 					{/* Whichever composer `Components` has, only for a reader who may write: a swapped one gates nothing

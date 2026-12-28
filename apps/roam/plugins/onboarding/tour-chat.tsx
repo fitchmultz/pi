@@ -15,14 +15,14 @@ import { useMainConversation } from "@earendil-works/pi-roam/v1/web/sessions";
 import {
 	AttachDrop,
 	SessionComposer,
-	type SessionComposerHandle,
 	type SessionSide,
 	SessionSideProvider,
 	Transcript,
 	TranscriptDock,
 	useMarkRead,
+	useSessionComposerRef,
 } from "@earendil-works/pi-roam/v1/web/transcript";
-import { type ReactNode, useCallback, useId, useMemo, useRef, useState } from "react";
+import { type ReactNode, useId, useMemo } from "react";
 import type { ChatProps } from "./step-props.ts";
 import styles from "./tour-chat.module.css";
 
@@ -57,12 +57,7 @@ export function TourChat({ session, intro, children, onOpen, share, asked }: Tou
 		}),
 		[area, onOpen],
 	);
-	const composerRef = useRef<SessionComposerHandle>(null);
-	const [composer, setComposer] = useState<SessionComposerHandle | null>(null);
-	const attachComposer = useCallback((handle: SessionComposerHandle | null) => {
-		composerRef.current = handle;
-		setComposer(handle);
-	}, []);
+	const { ref: composerRef, attach: attachComposer, retry: composerRetry } = useSessionComposerRef();
 	const mainHold = useMainConversation(id);
 	const main = mainHold.kind === "ready" ? mainHold.main : undefined;
 	// The object the composer holds too: the composer shows only for a reader who may send.
@@ -79,7 +74,7 @@ export function TourChat({ session, intro, children, onOpen, share, asked }: Tou
 			conversation={main}
 			onPickModel={writes ? () => composerRef.current?.pickModel() : undefined}
 			onQuote={writes ? (quote) => composerRef.current?.quote(quote) : undefined}
-			onRetry={composer !== null ? () => composer.retry() : undefined}
+			onRetry={composerRetry}
 			onShown={onShown}
 			session={id}
 		/>
