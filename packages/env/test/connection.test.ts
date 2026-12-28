@@ -354,17 +354,19 @@ describe("Connection timeouts", () => {
 		expect(followups).toEqual([{ op: "close", handle: 47 }]);
 	});
 
-	it("waits for a single-chunk append already sent before reporting cancellation", async () => {
+	it.each(["writeFile", "appendFile"] as const)("waits for an already sent single-chunk %s", async (method) => {
 		const controller = new AbortController();
 		const { connection, sent } = delayedReply();
 		const env = new RemoteExecutionEnv({ os: "linux", arch: "x64", connection, id: "test", cwd: "/" });
-		const append = env.appendFile("/log", "record\n", withAbortSignal(controller.signal, BACKGROUND_CONTEXT));
+		const write = env[method]("/log", "record\n", withAbortSignal(controller.signal, BACKGROUND_CONTEXT));
 		const acknowledge = await sent;
 		controller.abort();
 		await vi.advanceTimersByTimeAsync(2500);
-		expect(await Promise.race([append, Promise.resolve("pending")])).toBe("pending");
+		expect(await Promise.race([write, Promise.resolve("pending")])).toBe("pending");
 		acknowledge({});
-		await expect(append).resolves.toMatchObject({ ok: false, error: { code: "aborted" } });
+		await expect(write).resolves.toMatchObject(
+			method === "appendFile" ? { ok: false, error: { code: "aborted" } } : { ok: true },
+		);
 	});
 
 	it.each(["open", "pread", "opendir", "readdir", "write", "stageChunk", "commit", "close"])(

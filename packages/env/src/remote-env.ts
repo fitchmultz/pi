@@ -629,8 +629,8 @@ export class RemoteExecutionEnv implements ExecutionEnv {
 	}
 
 	/**
-	 * Staged writes can abort between chunks. Unstaged transfers check before and after the whole write,
-	 * since interruption between chunks would tear the file or appended record. Content of
+	 * Staged writes can abort between chunks. Once sent, direct writes wait for the daemon's result:
+	 * returning early would race an overwrite or tear an appended record. Content of
 	 * one chunk goes in one request, which the daemon writes only once it has all of it. Larger content of `writeFile`
 	 * is staged (feature `stagedWrite`): the daemon keeps the chunks and writes the file at `commit`, so a connection
 	 * lost or a write aborted midway leaves the file as it was. Otherwise, and for `appendFile`, the first request
@@ -638,20 +638,20 @@ export class RemoteExecutionEnv implements ExecutionEnv {
 	 */
 	async #write(path: string, content: string | Uint8Array, append: boolean, context: Context) {
 		const bytes = typeof content === "string" ? Buffer.from(content, "utf8") : content;
+		if (bytes.length <= WRITE_CHUNK) {
+			return this.#fileOp(
+				path,
+				context,
+				async (resolved) => {
+					await this.connection.request("write", { path: resolved, append }, { payload: bytes });
+				},
+				append ? "both" : "before",
+			);
+		}
 		return this.#fileOp(
 			path,
 			context,
 			async (resolved) => {
-				const first = bytes.subarray(0, WRITE_CHUNK);
-				if (bytes.length <= WRITE_CHUNK) {
-					// As with a larger append, don't report cancellation while the record is still being written.
-					await this.connection.request(
-						"write",
-						{ path: resolved, append },
-						{ payload: first, signal: append ? undefined : context.abortSignal },
-					);
-					return;
-				}
 				const stage =
 					!append &&
 					((await this.connection.info(context.abortSignal)).features?.includes("stagedWrite") ?? false);
@@ -660,7 +660,7 @@ export class RemoteExecutionEnv implements ExecutionEnv {
 				const reply = await this.connection.request(
 					"write",
 					stage ? { path: resolved, stage, size: bytes.length } : { path: resolved, append, keep: true },
-					{ payload: first, signal },
+					{ payload: bytes.subarray(0, WRITE_CHUNK), signal },
 				);
 				const handle = new Handle(this, reply.json.handle as number, reply.session, resolved);
 				const inFlight: Promise<unknown>[] = [];

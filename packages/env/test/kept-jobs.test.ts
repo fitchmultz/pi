@@ -524,15 +524,17 @@ describe("kept jobs", () => {
 			const place = newPlace();
 			const scope = trackScope(place, "drain");
 			const connection = connectTo(place);
+			// Keep the leader alive through Node startup: the test needs a busy pipe, not an idle inherited one.
 			const writer = `process.stdout.on("error", () => process.exit());
 				setInterval(() => process.stdout.write(process.ppid + "\\n"), 5);
+				process.stdout.write(process.ppid + "\\n", () => process.send("ready"));
 				setTimeout(() => process.exit(), 4000);`;
 			const job = await startJob(connection, {
 				scope,
 				id: "writing",
 				cwd: place.tmpdir,
 				command: node(`require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(writer)}],
-					{ detached: true, stdio: "inherit" }).unref()`),
+					{ detached: true, stdio: ["ignore", "inherit", "inherit", "ipc"] }).once("message", () => process.exit(0))`),
 				logPath: logFile(place, "writing"),
 				...(state === "timed_out" ? { timeoutMs: 1500 } : {}),
 			});
