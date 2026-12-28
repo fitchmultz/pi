@@ -2,7 +2,6 @@ import type { Draft } from "@earendil-works/chord/delta";
 import type { JsonRepresentation, JsonValue } from "@earendil-works/chord/json";
 import type { AssistantMessage, Usage } from "@earendil-works/pi-ai";
 import { defineDoc } from "../documents.ts";
-import { taskKey } from "../session/keys.ts";
 import type { Transaction } from "../session/transaction.ts";
 import type {
 	CommitOptions,
@@ -540,7 +539,6 @@ export async function settleSchedulerOutcome(
 		const slot = toolSlot(live, record.id);
 		if (slot !== undefined) finishSlot(slot);
 		removeNestedSlots(live, record.id);
-		tx.releaseMedia(taskKey(record.id));
 		return;
 	}
 	// Only an abort handler is faulted for the limit here (the built-in phases end themselves): the task was aborted,

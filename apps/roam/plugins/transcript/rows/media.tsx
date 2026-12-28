@@ -17,6 +17,7 @@ import {
 	type ReactNode,
 	type RefObject,
 	type SyntheticEvent,
+	useCallback,
 	useEffect,
 	useEffectEvent,
 	useLayoutEffect,
@@ -219,11 +220,18 @@ function LoadedAttachment({
 	const state = useSyncExternalStore(urls.subscribe, () => urls.state(item));
 	const [decodeFailure, setDecodeFailure] = useState<string>();
 	const player = useRef<HTMLMediaElement>(null);
-	const [preview, setPreview] = useState(intent === "preview");
+	const [preview, setPreview] = useState(false);
 	const download = useRef<HTMLAnchorElement>(null);
 	const performed = useRef(false);
 	const pendingDownload = useRef(false);
+	const pendingPreview = useRef(false);
 	const pendingTab = useRef<Window | null>(null);
+	const previewPdf = useCallback(() => {
+		pendingPreview.current = urls.refreshLink(item);
+		if (!pendingPreview.current) {
+			setPreview(true);
+		}
+	}, [urls, item]);
 	function follow(event: MouseEvent<HTMLAnchorElement>) {
 		if (event.button > 1 || !urls.refreshLink(item)) {
 			return;
@@ -258,10 +266,17 @@ function LoadedAttachment({
 			pendingDownload.current = false;
 			download.current?.click();
 		}
+		if (pendingPreview.current && state.kind === "media") {
+			pendingPreview.current = false;
+			setPreview(true);
+		}
 	}, [state]);
 	useEffect(() => {
 		const root = card.current;
 		if (root !== null && document.activeElement === root && state.kind !== "loading") {
+			if (intent === "preview" && !preview && state.kind === "media") {
+				return;
+			}
 			const control = root.querySelector<HTMLElement>('button, a[target="_blank"]');
 			const ready = intent === "play" && decodeFailure === undefined ? player.current : download.current;
 			const target = preview ? control : (ready ?? control);
@@ -282,9 +297,10 @@ function LoadedAttachment({
 				player.current?.play().catch(() => undefined);
 				break;
 			case "preview":
+				previewPdf();
 				break;
 		}
-	}, [state, intent, urls, item]);
+	}, [state, intent, urls, item, previewPdf]);
 	if (state.kind === "failed") {
 		return (
 			<>
@@ -327,7 +343,7 @@ function LoadedAttachment({
 						open={follow}
 						show={(event) => {
 							anchorFocus(event, card);
-							setPreview(true);
+							previewPdf();
 						}}
 					/>
 				)}

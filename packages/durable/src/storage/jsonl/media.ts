@@ -521,6 +521,10 @@ export class JsonlMediaBlobStore extends ChunkedMediaStore {
 		return this.claims.withLock(() => this.gcLocked(olderThanMs));
 	}
 
+	commitFilter(): Promise<(write: StorageWrite) => boolean> {
+		return this.claims.commitFilter();
+	}
+
 	encodeCommittedClaims(
 		seq: Seq,
 		writes: readonly StorageWrite[],

@@ -72,9 +72,11 @@ import type {
 } from "../types.ts";
 import { ROOT_CONVERSATION_ID } from "../types.ts";
 import { prepareForkDocumentCopies } from "./forks.ts";
-import { documentKey, incarnationKey, scopeKey, tableKeys } from "./keys.ts";
+import { documentKey, incarnationKey, scopeKey, tableKeys, taskKey } from "./keys.ts";
 
 type AnyTaskRecord = TaskRecord<JsonValue, JsonValue, JsonValue>;
+
+const HOLDS_MEDIA = "pi.task.holdsMedia";
 
 /** A staged submission change: a settlement, or the placement of a queued submission at its entry. */
 type SubmissionChange = SubmissionSettlement | { readonly status: "placed"; readonly entry: EntryId };
@@ -172,6 +174,7 @@ export interface TransactionHost {
 
 /** Committed and candidate state for one task touched by this transaction. */
 type TransactionTask = {
+	claimsMedia?: true;
 	committedRead?: Promise<AnyTaskRecord | undefined>;
 	write?: { readonly kind: "create" | "replace"; readonly record: AnyTaskRecord };
 	publicationConversationId?: ConversationId;
@@ -265,9 +268,14 @@ export class Transaction implements Tx {
 	get media() {
 		return this.#host.storage.media;
 	}
-	claimMedia(refs: readonly MediaBlobRef[], owner: string): void {
+	claimMedia(refs: readonly MediaBlobRef[], owner: string | TaskId): void {
 		this.#assertOpen();
-		if (refs.length) this.#writes.push({ type: "media.claim", refs: [...new Set(refs)], owner });
+		if (!refs.length) return;
+		if (typeof owner === "number") {
+			this.#taskEntry(owner).claimsMedia = true;
+			owner = taskKey(owner);
+		}
+		this.#writes.push({ type: "media.claim", refs: [...new Set(refs)], owner });
 	}
 	releaseMedia(owner: string): void {
 		this.#assertOpen();
@@ -1087,12 +1095,22 @@ export class Transaction implements Tx {
 		this.#rejectForkSourceWrites(plans);
 		await this.#validateOwners();
 		for (const [id, task] of this.#tasksById) {
-			if (task.write?.kind !== "replace") continue;
-			const committed = await this.#committedTask(id);
-			if (committed === undefined) throw new Error(`Task ${id} does not exist`);
-			if (committed.state.status === "terminal") throw new Error(`Task ${id} is already terminal`);
-			if (committed.conversationId !== task.write.record.conversationId) {
+			if (!task.claimsMedia && task.write?.kind !== "replace") continue;
+			const created = task.write?.kind === "create";
+			const committed = created ? undefined : await this.#committedTask(id);
+			const current = task.write?.record ?? committed;
+			if (!current || (!created && !committed)) throw new Error(`Task ${id} does not exist`);
+			if (committed?.state.status === "terminal") throw new Error(`Task ${id} is already terminal`);
+			if (committed && committed.conversationId !== current.conversationId) {
 				throw new Error(`Task ${id} cannot change conversations`);
+			}
+			// A task's first claim persists with it across restarts. Its outcome transfers or releases the
+			// blobs atomically, including when the scheduler itself ends the task after a fault.
+			const held = committed?.memos?.[HOLDS_MEDIA] === true;
+			if (current.state.status === "terminal" || current.state.status === "completing") {
+				if (held || task.claimsMedia) this.#writes.push({ type: "media.release", owner: taskKey(id) });
+			} else if (task.claimsMedia && !held) {
+				this.#stageTask({ ...current, memos: { ...current.memos, [HOLDS_MEDIA]: true } } as AnyTaskRecord);
 			}
 		}
 

@@ -456,6 +456,7 @@ describe("multimodal read tool", () => {
 			throw new Error("expected inline audio");
 		}
 		expect(inlinePart.mimeType).toBe("audio/wav");
+		expect(inlinePart.filename).toBe("voice.txt");
 		expect(inlinePart.durationSec).toBeCloseTo(0.5, 4);
 		expect(Buffer.from(inlinePart.data, "base64")).toEqual(Buffer.from(smallWav));
 		// Inline audio base64 is never duplicated into structuredOutput.

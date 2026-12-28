@@ -150,6 +150,26 @@ export class JsonlClaimsLog {
 		return (this.pendingCommitRefs.get(ref) ?? 0) > 0;
 	}
 
+	/** Follow ownership in write order across a commit group, before its writes become visible. */
+	async commitFilter(): Promise<(write: StorageWrite) => boolean> {
+		await this.drain();
+		const pending = new Map<string, boolean>();
+		return (write) => {
+			if (write.type === "media.claim") {
+				if (write.refs.length === 0) {
+					return false;
+				}
+				pending.set(write.owner, true);
+			} else if (write.type === "media.release") {
+				if (!(pending.get(write.owner) ?? this.owners.has(write.owner))) {
+					return false;
+				}
+				pending.set(write.owner, false);
+			}
+			return true;
+		};
+	}
+
 	async claimDirect(refs: readonly MediaBlobRef[], owner: string, context: Context): Promise<void> {
 		const existing = this.owners.get(owner);
 		const added: MediaBlobRef[] = [];

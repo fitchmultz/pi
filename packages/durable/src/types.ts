@@ -1035,7 +1035,8 @@ export interface Tx {
 	readonly media: MediaBlobStore;
 	/** The backing store's entry budget, when it has one. */
 	readonly maxEntryBytes?: number | undefined;
-	claimMedia(refs: readonly MediaBlobRef[], owner: string): void;
+	/** A task ID holds the blobs until its outcome commits. Named owners release explicitly. */
+	claimMedia(refs: readonly MediaBlobRef[], owner: string | TaskId): void;
 	releaseMedia(owner: string): void;
 	conversation(id: ConversationId): Promise<ConversationRecord | undefined>;
 	entry(id: EntryId): Promise<EntryRecord | undefined>;

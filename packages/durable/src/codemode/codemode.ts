@@ -93,7 +93,6 @@ import type { PersistedContent } from "../media/content.ts";
 import { isMediaBlobRef, type MediaBlobRef, type MediaKind, mediaReader } from "../media/contract.ts";
 import { assertSupportedMedia, detectMediaMime, documentFilename } from "../media/mime.ts";
 import { sha256Hex } from "../media/sha256.ts";
-import { taskKey } from "../session/keys.ts";
 import { defineTask } from "../tasks.ts";
 import { TOOL_SEARCH_TOOL_NAME } from "../tool-search/tool-search.ts";
 import { fromBase64, type ImageProcessor, toBase64 } from "../tools/image-processor.ts";
@@ -632,7 +631,6 @@ function createCodemodeBackgroundTask(
 				}
 				const live = await tx.doc(LiveDoc, runtime.conversationId);
 				removeNestedSlots(live, runtime.taskId);
-				tx.releaseMedia(taskKey(runtime.taskId));
 				return {
 					status: "terminal",
 					outcome: { status: "completed", result: { ok: settled.isError !== true } },
@@ -661,7 +659,6 @@ function createCodemodeBackgroundTask(
 			await runtime.commit(async (tx) => {
 				const live = await tx.doc(LiveDoc, runtime.conversationId);
 				removeNestedSlots(live, runtime.taskId);
-				tx.releaseMedia(taskKey(runtime.taskId));
 				return { status: "terminal", outcome: { status: "aborted" } };
 			}, context);
 		},
@@ -1871,9 +1868,14 @@ class CodemodeCall {
 	private async callTool(call: CodemodeHostCall): Promise<CodemodeOutcome> {
 		// Keep the script's call intact for replay. Resolve handles only against this run's attachment table.
 		let args = (call.args ?? {}) as JsonObject;
-		if (call.name === this.readTool && typeof args.blobRef === "string") {
-			const attachment = this.attachments.get(args.blobRef);
-			if (attachment) args = { ...args, blobRef: attachment.blobRef };
+		if (call.name === this.readTool && args.blobRef !== undefined) {
+			const attachment = typeof args.blobRef === "string" ? this.attachments.get(args.blobRef) : undefined;
+			if (!attachment) {
+				const outcome = { ok: false, message: "Unknown attachment handle. Use a handle from this run." } as const;
+				this.finishRow(call.id, outcome, { isError: true, diagnostics: [] });
+				return outcome;
+			}
+			args = { ...args, blobRef: attachment.blobRef };
 		}
 		const model = call.name.startsWith(CODEMODE_INTERNAL_PREFIX);
 		if (model) {
@@ -1965,7 +1967,11 @@ class CodemodeCall {
 	 * The call ended: its row gets its status, duration, error, and subject. An error result is an error row,
 	 * also when the script got its value (bash's nonzero exit).
 	 */
-	private finishRow(id: number, outcome: CodemodeOutcome, result: NestedToolExecutionResult): void {
+	private finishRow(
+		id: number,
+		outcome: CodemodeOutcome,
+		result: Pick<NestedToolExecutionResult, "isError" | "durationMs" | "subject" | "diagnostics">,
+	): void {
 		const row = this.rows.get(id);
 		if (row === undefined) return;
 		row.status = result.isError ? "error" : "ok";
@@ -2071,7 +2077,7 @@ class CodemodeCall {
 				mimeType: detected,
 				...(attachmentName === undefined ? {} : { filename: attachmentName }),
 			});
-			await blobs.claim([descriptor.ref], taskKey(this.api.taskId));
+			await this.api.commit((tx) => tx.claimMedia([descriptor.ref], this.api.taskId), this.context);
 			const handle = this.registerAttachment(callId, 0, {
 				blobRef: descriptor.ref,
 				sha256: descriptor.sha256,
@@ -2139,7 +2145,7 @@ class CodemodeCall {
 						}) as unknown as CodemodeAttachmentRecord;
 						claimedRefs.push(record.blobRef);
 					}
-					tx.claimMedia(claimedRefs, taskKey(this.api.taskId));
+					tx.claimMedia(claimedRefs, this.api.taskId);
 				}
 				const journal = await tx.doc(CodemodeJournalDoc, this.api.taskId);
 				for (const [seq, issued] of acks) {

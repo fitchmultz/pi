@@ -55,6 +55,16 @@ async function run(storage: Storage, output: InputContent[], details?: string) {
 }
 
 describe("tool media commits", () => {
+	it("settles a text-only tool without staging a task media release", async () => {
+		const storage = new MemoryStorage();
+		const commit = vi.spyOn(storage, "commit");
+		const entry = await run(storage, [{ type: "text", text: "nothing attached" }]);
+		if (entry?.byTaskId === undefined) {
+			throw new Error("Expected a task-backed tool result");
+		}
+		const writes = commit.mock.calls.flatMap(([batches]) => batches.flat());
+		expect(writes).not.toContainEqual({ type: "media.release", owner: `task:${entry.byTaskId}` });
+	});
 	it("keeps large text up to the tool's own limit when storage accepts it", async () => {
 		const text = "x".repeat(1024 * 1024);
 		const entry = await run(new MemoryStorage(), [{ type: "text", text }]);

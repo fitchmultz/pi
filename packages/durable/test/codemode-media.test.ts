@@ -269,6 +269,15 @@ describe("codemode multimodal handles and media output", () => {
 
 	it("describes and reopens a saved PDF by its run handle, without exposing the blob reference", async () => {
 		const { setup, sandbox, storage } = makeCodemodeChat(new MemoryStorage());
+		let reads = 0;
+		addHooks(setup.registry, ToolTask, {
+			beforeTool: (call) => {
+				if (call.name === "read") {
+					reads++;
+				}
+				return {};
+			},
+		});
 		const { harness, root } = await openChat(storage, setup);
 		try {
 			setup.faux.setResponses([
@@ -301,6 +310,18 @@ describe("codemode multimodal handles and media output", () => {
 			const next = lastToolResult(await allEntries(root, context));
 			expect(next.content.some((part) => part.type === "text" && part.text.includes("this run"))).toBe(true);
 			expect(next.content.some((part) => part.type === "document")).toBe(false);
+			const document = message.content.find((part) => part.type === "document");
+			if (!document || !isStoredMedia(document)) {
+				throw new Error("expected the saved PDF");
+			}
+			setup.faux.setResponses([script(`return await tools.read({ blobRef: "${document.blobRef}" });`), DONE]);
+			await (await root.submit({ type: "input", content: "try the underlying storage reference" }, context)).wait(
+				context,
+			);
+			const raw = lastToolResult(await allEntries(root, context));
+			expect(raw.content.some((part) => part.type === "text" && part.text.includes("this run"))).toBe(true);
+			expect(raw.content.some((part) => part.type === "document")).toBe(false);
+			expect(reads).toBe(1);
 		} finally {
 			await harness.close(context);
 			await sandbox.close();

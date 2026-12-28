@@ -426,6 +426,9 @@ export class JsonlStorage implements Storage {
 		const writing = Promise.withResolvers<void>();
 		this.writing = writing.promise;
 		try {
+			const include = batches.some((batch) => batch.some((write) => write.type === "media.release"))
+				? await this.mediaStore.commitFilter()
+				: undefined;
 			for (const writes of batches) {
 				let prepared: ReturnType<MemoryStorage["prepareCommit"]>;
 				try {
@@ -434,7 +437,8 @@ export class JsonlStorage implements Storage {
 					refused = { error };
 					break;
 				}
-				const commit = this.encodeCommit(prepared.seq, prepared.writes);
+				// Main markers and the claims sidecar must describe exactly the same operations for recovery.
+				const commit = this.encodeCommit(prepared.seq, include ? prepared.writes.filter(include) : prepared.writes);
 				if (commit.claimOps.length > 0) {
 					try {
 						await this.mediaStore.stagePendingCommittedClaims(commit.claimOps, context);

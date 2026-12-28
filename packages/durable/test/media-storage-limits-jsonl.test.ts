@@ -76,6 +76,32 @@ function makePdfBytes(size: number, seed = 7): Uint8Array {
 }
 
 describe("JsonlStorage media blob sidecars and limits", () => {
+	it("keeps empty releases out of the main log and sidecar, including after reopening", async () => {
+		const directory = await tempDirectory();
+		const storage = await openStorage(directory);
+		await commitWrites(storage, [{ type: "media.release", owner: "inbox:1" }], context);
+		expect(await readFile(join(directory, "main.jsonl"), "utf8")).not.toContain("media.release");
+		expect(await fileExists(join(directory, "blobs"))).toBe(false);
+		await storage.close(context);
+		await openStorage(directory);
+		expect(await fileExists(join(directory, "blobs"))).toBe(false);
+	});
+
+	it("retains a release of a claim staged earlier in the same commit group", async () => {
+		const directory = await tempDirectory();
+		const storage = await openStorage(directory);
+		const blob = await storage.media.put(makePdfBytes(256), { mimeType: "application/pdf" });
+		const owner = "task:1";
+		await storage.commit(
+			[[{ type: "media.claim", refs: [blob.ref], owner }], [{ type: "media.release", owner }]],
+			() => {},
+			context,
+		);
+		expect(await storage.media.refCount(blob.ref)).toBe(0);
+		await storage.close(context);
+		expect(await (await openStorage(directory)).media.refCount(blob.ref)).toBe(0);
+	});
+
 	it("publishes blobs atomically via temp+flush+rename and cleans up leftover temp files on open", async () => {
 		const directory = await tempDirectory();
 		const ops: string[] = [];

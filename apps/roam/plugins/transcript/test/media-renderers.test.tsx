@@ -191,6 +191,36 @@ await it("loads only on intent, carries out the chosen action, keeps downloads o
 	assert.deepEqual(page.errors, []);
 });
 
+await it("keeps the PDF viewer unmounted until a stale download address has been renewed", async (t) => {
+	const page = await componentPage({ builtIns: [] });
+	let now = Date.now();
+	t.mock.method(Date, "now", () => now);
+	const download = t.mock.method(HTMLAnchorElement.prototype, "click", () => undefined);
+	const refreshed = Promise.withResolvers<undefined>();
+	let opens = 0;
+	const urls = new PictureUrls({
+		open: async () => {
+			if (++opens > 1) {
+				await refreshed.promise;
+			}
+			return { state: "present", url: `about:blank#${opens}` };
+		},
+	});
+	page.render(
+		<TranscriptContext value={rowContext({ pictureUrls: urls })}>
+			<Attachments items={[pdf]} />
+		</TranscriptContext>,
+	);
+	await page.user.click(await page.screen.findByRole("button", { name: "Download" }));
+	await waitFor(() => assert.equal(download.mock.callCount(), 1));
+	now += 60 * 60_000;
+	await page.user.click(await page.screen.findByRole("button", { name: "Preview" }));
+	assert.equal(opens, 2);
+	assert.equal(document.querySelector("iframe"), null);
+	refreshed.resolve(undefined);
+	await waitFor(() => assert.equal(document.querySelector("iframe")?.src, "about:blank#2"));
+});
+
 await it("renews expired PDF links before downloading or navigating a new tab", async (t) => {
 	const page = await componentPage({ builtIns: [] });
 	let now = Date.now();

@@ -24,7 +24,7 @@ import {
 } from "../env/index.ts";
 import { defineTool } from "../harness/define.ts";
 import type { ToolDiagnostic, ToolExecutionApi, ToolExecutionResult, ToolRegistration } from "../harness/types.ts";
-import type { DeferredMedia } from "../media/content.ts";
+import type { DeferredMedia, PersistedAudio } from "../media/content.ts";
 import {
 	isMediaBlobRef,
 	MEDIA_INLINE_MAX_BYTES,
@@ -850,7 +850,7 @@ async function readAudio(
 	// Nested callers (such as code mode) receive a blob-backed handle rather than inline base64 across both channels.
 	if (api.caller !== "tools" && modelSupportsAudio && sizeBytes <= inlineCap) {
 		const bytes = await readMediaRange(byteSource, 0, sizeBytes);
-		return inlineAudioResult(bytes, path, mimeType, durationSec);
+		return inlineAudioResult(bytes, path, mimeType, durationSec, documentFilename(path));
 	}
 	const blobs = requireMedia(api);
 	const filename = documentFilename(path);
@@ -871,7 +871,7 @@ async function buildAudioResult(
 	const inlineCap = audioInlineByteLimit(mimeType, model);
 	if (caller !== "tools" && modelSupportsAudio && descriptor.size <= inlineCap) {
 		const bytes = await readMediaRange(reader, 0, descriptor.size);
-		return inlineAudioResult(bytes, label, mimeType, durationSec);
+		return inlineAudioResult(bytes, label, mimeType, durationSec, descriptor.filename);
 	}
 	return deferredAudioResult(descriptor, label, mimeType, durationSec, inlineCap, model);
 }
@@ -881,10 +881,12 @@ function inlineAudioResult(
 	label: string,
 	mimeType: string,
 	durationSec: number | undefined,
+	filename: string | undefined,
 ): ToolExecutionResult<ReadToolDetails> {
 	const note = `Read audio file ${label} [${mimeType}].`;
-	const block: AudioContent = {
+	const block: PersistedAudio = {
 		type: "audio",
+		...(filename === undefined ? {} : { filename }),
 		data: toBase64(bytes),
 		mimeType,
 		...(durationSec === undefined ? {} : { durationSec }),
