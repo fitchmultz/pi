@@ -509,7 +509,7 @@ says there is more (`list/rows-above.ts`), and its going would move a reader at 
 left to keep them by.
 
 **Components** (the transcript's tokens, `/v1/web/transcript`, swappable one by one):
-- `Transcript { session, conversation, revealEntry?, onShown?, onQuote?, onPickModel?, onRetry? }`: the rows only. No Read: it says so. The reader's own
+- `Transcript { session, conversation, revealEntry?, onShown?, onQuote?, onPickModel?, onRetry? }`: the rows only. No Read: it says so. With `onRetry` a failed answer or run offers Retry through the host's composer (restoring an archived subagent first for Archive); omitted, Retry continues through the feed's Send `continueRun`; `null` withdraws it. The reader's own
   queued messages (with Send) have Edit and Cancel (`rows/live-rows.tsx` `OwnQueued`): small dimmed icons under the
   bubble at the footer line's start (Elanor's `Message.Actions` in `Message.Footer`), as an answer's Copy and Quote, at
   every width. Both call `withdraw`; Edit then puts the message's words and mentions back into the composer's draft

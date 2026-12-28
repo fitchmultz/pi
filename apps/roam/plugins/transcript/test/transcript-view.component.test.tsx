@@ -167,6 +167,25 @@ describe("the transcript", () => {
 		await waitFor(() => assert.equal(line()?.dataset.active, undefined, "quiet once settled"));
 	});
 
+	it("without a composer, Retry continues the failed run through Send", async () => {
+		const w = await world({ query: "composer=0" });
+		await w.write.failed({ error: "the provider said no" }, context);
+		w.show();
+		await w.page.user.click(await present('[data-transcript] [data-notice="negative"] [data-notice-action="retry"]'));
+		await waitFor(() =>
+			assert.equal(w.page.calls.log.filter(({ method }) => method === "continueRun").length, 1, "continued"),
+		);
+	});
+
+	it("a host can withdraw Retry outright", async () => {
+		const w = await world({ query: "composer=0&retry=null" });
+		await w.write.failed({ error: "the provider said no" }, context);
+		w.show();
+		const notice = await present('[data-transcript] [data-notice="negative"]');
+		await waitFor(() => assert.ok(notice.textContent?.includes("the provider said no")));
+		assert.ok(notice.querySelector('[data-notice-action="retry"]') === null, "no Retry");
+	});
+
 	// Opus, round 1 (should 3): "Start of conversation" showed before the view arrived, and for good for a key of no
 	// conversation.
 	it("shows a skeleton until the view arrives, never the start for a long conversation; a missing one says so", async () => {

@@ -80,7 +80,7 @@ export function SubagentPaneView({ session, route }: SidePartProps<ConversationK
 					key={mounted}
 					onPickModel={writes ? pickModel : undefined}
 					onQuote={writes ? quote : undefined}
-					onRetry={retryable ? retry : undefined}
+					onRetry={retryable ? retry : null}
 					revealEntry={revealEntry}
 					revealPlacement="side"
 					session={session}

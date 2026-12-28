@@ -256,9 +256,13 @@ function ActiveFailure({
 	readonly provider: string | undefined;
 }) {
 	const { t } = useMessages(messages);
-	const { session, conversation, pickModel, retry } = useTranscript();
+	const { feed, session, conversation, pickModel, retry } = useTranscript();
 	const side = useSessionSide();
 	const links = useLinks();
+	const me = useMe();
+	const send = feed?.can.send;
+	const retryAction = useAction(send);
+	const draft = useDraftStore(me?.kind === "person" ? me.person : undefined, conversationDraft(session, conversation));
 	const choiceHold = useHeld(ConversationChoice, { session, conversation }, CHOICE_MODEL);
 	const chosen = choiceHold.kind === "ready" ? choiceHold.held.data.model : undefined;
 	const agentHold = useSessionAgent(session, NO_READ);
@@ -307,7 +311,22 @@ function ActiveFailure({
 				: t("signInProviderAgain", providerName)
 			: detail;
 	const canPick = pickModel !== undefined && canConfigure;
-	const onRetry = retry !== undefined && reason !== "nothing_to_answer" && reason !== "reset" ? retry : undefined;
+	const fallbackRetry =
+		send === undefined
+			? undefined
+			: () => {
+					void retryAction
+						.run((ctx) => send.continueRun({}, ctx))
+						.then((result) => {
+							if (result.kind === "failed") draft?.failed(result.error);
+						});
+				};
+	const onRetry =
+		reason === "nothing_to_answer" || reason === "reset"
+			? undefined
+			: retry === null
+				? undefined
+				: (retry ?? fallbackRetry);
 	const openSignIn =
 		providerRow === undefined
 			? undefined

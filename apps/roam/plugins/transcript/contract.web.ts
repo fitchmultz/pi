@@ -57,7 +57,9 @@ export { type ModelSetter, useModelChoice } from "./model-choice.ts";
  * (its model not available any more, or none chosen) offers Pick a model, which calls it (the host opens its
  * composer's model picker, `SessionComposerHandle.pickModel`); nothing switches the model by itself. With `onRetry`,
  * a failed answer or run offers Retry where it can continue, calling it (the host continues through its composer's
- * `SessionComposerHandle.retry`, so a pending model pick is applied and named for the worker).
+ * `SessionComposerHandle.retry`, so a pending model pick is applied and named for the worker). Omitted, a standalone
+ * transcript offers Retry through the feed's Send `continueRun`; `null` withdraws Retry when the host has no mounted
+ * composer (an archived subagent's without Archive).
  */
 export type TranscriptProps = {
 	readonly session: SessionId;
@@ -72,7 +74,7 @@ export type TranscriptProps = {
 	readonly onShown?: (answeredAt: EpochMs) => void;
 	readonly onQuote?: (quote: Quote) => void;
 	readonly onPickModel?: () => void;
-	readonly onRetry?: () => void;
+	readonly onRetry?: (() => void) | null;
 };
 
 /** A conversation's transcript: the rows only, with tool cards and entry renderers (the transcript plugin's). */

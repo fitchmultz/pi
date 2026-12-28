@@ -122,7 +122,13 @@ function ProbePage() {
 					conversation={conversation}
 					onShown={(at) => window.transcriptShown.push(at)}
 					onQuote={(quote) => composer.current?.quote(quote)}
-					onRetry={params.get("composer") === "0" ? undefined : () => composer.current?.retry()}
+					onRetry={
+						params.get("composer") === "0"
+							? params.get("retry") === "null"
+								? null
+								: undefined
+							: () => composer.current?.retry()
+					}
 				/>
 			</div>
 			{params.get("composer") === "0" ? null : (
