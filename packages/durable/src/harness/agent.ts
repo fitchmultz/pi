@@ -17,6 +17,7 @@ import type {
 	PromptSection,
 	RegistrySnapshot,
 	Settings,
+	ToolExposure,
 	ToolRegistration,
 } from "./types.ts";
 
@@ -252,6 +253,22 @@ export function toolExtension(agent: Agent, name: string): string | undefined {
 }
 
 /**
+ * Resolve a tool's effective exposure: explicit `tool.toolExposure` wins, else legacy `deferred`/`callers` mapping.
+ */
+export function effectiveToolExposure(tool: ToolRegistration): ToolExposure {
+	if (tool.toolExposure !== undefined) return tool.toolExposure;
+	if (tool.deferred === true) return "deferred";
+	if (tool.callers !== undefined) {
+		if (tool.callers.length === 0) return "hidden";
+		const hasModel = tool.callers.includes("model");
+		const hasTools = tool.callers.includes("tools");
+		if (!hasModel && hasTools) return "codemode";
+		if (hasModel && !hasTools) return "model-only";
+	}
+	return "direct";
+}
+
+/**
  * Resolve an agent from its stored state (absent: every field unset), a registry snapshot, and resolved settings. A
  * wrapper that throws or renames drops its target and is reported; a wrapper without a target does nothing.
  */
@@ -293,13 +310,19 @@ export function resolveAgent<Tool extends ToolRegistration>(
 	}
 
 	const enabled = filterTools([...composed.values()], state?.tools);
-	const callableBy = (caller: "model" | "tools") => (tool: Tool) =>
+	const allowsCaller = (tool: Tool, caller: "model" | "tools") =>
 		tool.callers === undefined || tool.callers.includes(caller);
-	const modelCallable = enabled.filter(callableBy("model"));
+	const modelCallable = enabled.filter((tool) => {
+		const exposure = effectiveToolExposure(tool);
+		return exposure !== "hidden" && exposure !== "codemode" && allowsCaller(tool, "model");
+	});
 	const tools = offeredTools(modelCallable, state?.modelTools);
 	const offered = new Set(tools);
-	const deferred = modelCallable.filter((tool) => tool.deferred === true && !offered.has(tool));
-	const callable = enabled.filter(callableBy("tools"));
+	const deferred = modelCallable.filter((tool) => effectiveToolExposure(tool) === "deferred" && !offered.has(tool));
+	const callable = enabled.filter((tool) => {
+		const exposure = effectiveToolExposure(tool);
+		return exposure !== "hidden" && exposure !== "model-only" && allowsCaller(tool, "tools");
+	});
 
 	const instructions = state?.instructions;
 	const agentSections = [...sections.values()];
@@ -325,12 +348,12 @@ export function resolveAgent<Tool extends ToolRegistration>(
 function offeredTools<Tool extends ToolRegistration>(tools: Tool[], filter: AgentState["modelTools"]): Tool[] {
 	if (Array.isArray(filter)) return filterTools(tools, filter);
 	const removed = new Set(filter?.remove ?? []);
-	const kept = tools.filter((tool) => tool.deferred !== true && !removed.has(tool.name));
+	const kept = tools.filter((tool) => effectiveToolExposure(tool) !== "deferred" && !removed.has(tool.name));
 	// Loaded deferred tools follow in load order, so loading one appends to the declared tools.
 	const byName = new Map(tools.map((tool) => [tool.name, tool]));
 	const loaded = [...new Set(filter?.add ?? [])].flatMap((name) => {
 		const tool = byName.get(name);
-		return tool?.deferred === true && !removed.has(name) ? [tool] : [];
+		return tool !== undefined && effectiveToolExposure(tool) === "deferred" && !removed.has(name) ? [tool] : [];
 	});
 	return [...kept, ...loaded];
 }

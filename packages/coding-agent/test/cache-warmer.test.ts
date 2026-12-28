@@ -38,6 +38,7 @@ import { createAgentSession } from "../src/core/sdk.ts";
 import { type SessionEntry, SessionManager, type UsageEntry } from "../src/core/session-manager.ts";
 import { type CacheWarmingMode, SettingsManager } from "../src/core/settings-manager.ts";
 import { initTheme } from "../src/core/theme/theme.ts";
+import { fitContextImagesToRequestLimit, supportsNativeImageBudget } from "../src/index.ts";
 import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
 import { stripAnsi } from "../src/utils/ansi.ts";
 import { claudeSonnet45 } from "./fixtures/models.ts";
@@ -1267,6 +1268,121 @@ describe("cache warming", () => {
 			session.dispose();
 		}
 	});
+
+	it("marks before_provider_request and provider_stream_event with cacheWarm: true only during cacheWarming: streaming", async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(0);
+		const model = getBuiltinModel("anthropic", "claude-opus-4-6");
+		const credentials = AuthStorage.inMemory();
+		await credentials.modify(model.provider, async () => ({ type: "api_key", key: "offline-key" }));
+		const modelRuntime = await ModelRuntime.create({ credentials, modelsPath: null, allowModelNetwork: false });
+		const settingsManager = SettingsManager.inMemory({
+			cacheWarming: "streaming",
+			httpIdleTimeoutMs: 0,
+			compaction: { enabled: false },
+			retry: { enabled: false },
+		});
+		const recordedRequests: Array<{ cacheWarm?: true }> = [];
+		const recordedStreamEvents: Array<{ cacheWarm?: true }> = [];
+		const resourceLoader = new DefaultResourceLoader({
+			cwd: process.cwd(),
+			agentDir: tmpdir(),
+			settingsManager,
+			noExtensions: true,
+			noSkills: true,
+			noPromptTemplates: true,
+			noThemes: true,
+			noContextFiles: true,
+			systemPromptOverride: () => "Offline streaming warm test.",
+			extensionFactories: [
+				(pi) => {
+					pi.on("before_provider_request", (event) => {
+						recordedRequests.push({ cacheWarm: event.cacheWarm });
+					});
+					pi.on("provider_stream_event", (event) => {
+						recordedStreamEvents.push({ cacheWarm: event.cacheWarm });
+					});
+				},
+			],
+		});
+		await resourceLoader.reload();
+		const sessionManager = SessionManager.inMemory();
+		const { session } = await createAgentSession({
+			model,
+			modelRuntime,
+			settingsManager,
+			sessionManager,
+			resourceLoader,
+			thinkingLevel: "high",
+			tools: ["read"],
+		});
+		const origStream = modelRuntime.streamSimple.bind(modelRuntime);
+		let streamCount = 0;
+		const holdFirstTurn = Promise.withResolvers<void>();
+		modelRuntime.streamSimple = (reqModel, _ctx, opts, onPrepared) => {
+			streamCount++;
+			const callIndex = streamCount;
+			onPrepared?.(reqModel, opts ?? {});
+			const stream = createAssistantMessageEventStream();
+			queueMicrotask(async () => {
+				await opts?.onPayload?.({ callIndex }, reqModel);
+				await opts?.onProviderStreamEvent?.({ kind: "ping", callIndex }, reqModel);
+				if (callIndex === 1) {
+					await holdFirstTurn.promise;
+				}
+				stream.push({
+					type: "done",
+					reason: "stop",
+					message: {
+						...response(reqModel, "stop"),
+						content: [{ type: "text", text: "ok" }],
+						usage: {
+							...warmUsage,
+							input: 0,
+							output: 10,
+							cacheRead: 200_000,
+							cacheWrite: 0,
+							totalTokens: 200_010,
+						},
+					},
+				});
+			});
+			return stream;
+		};
+		try {
+			await session.bindExtensions({});
+			sessionManager.appendMessage({
+				role: "assistant",
+				content: [{ type: "text", text: "seed" }],
+				api: model.api,
+				provider: model.provider,
+				model: model.id,
+				usage: { ...warmUsage, input: 0, output: 10, cacheRead: 200_000, cacheWrite: 0, totalTokens: 200_010 },
+				stopReason: "stop",
+				timestamp: 0,
+			});
+			const firstPrompt = session.prompt("Streaming turn");
+			await vi.advanceTimersByTimeAsync(270_000);
+			expect(streamCount).toBe(2);
+			holdFirstTurn.resolve();
+			await firstPrompt;
+
+			expect(recordedRequests).toEqual([{ cacheWarm: undefined }, { cacheWarm: true }]);
+			expect(recordedStreamEvents).toEqual([{ cacheWarm: undefined }, { cacheWarm: true }]);
+
+			recordedRequests.length = 0;
+			recordedStreamEvents.length = 0;
+			settingsManager.setCacheWarmingMode("idle");
+			await session.prompt("Idle turn");
+			await vi.advanceTimersByTimeAsync(270_000);
+			expect(recordedRequests.every((e) => e.cacheWarm === undefined)).toBe(true);
+			expect(recordedStreamEvents.every((e) => e.cacheWarm === undefined)).toBe(true);
+		} finally {
+			modelRuntime.streamSimple = origStream;
+			session.dispose();
+			vi.useRealTimers();
+		}
+	});
 });
 
 describe("ExtensionRunner.emitCacheWarmingDecision", () => {
@@ -1296,5 +1412,10 @@ describe("ExtensionRunner.emitCacheWarmingDecision", () => {
 		};
 
 		expect(await runner.emitCacheWarmingDecision(event)).toBe("stop");
+	});
+
+	it("exports supportsNativeImageBudget and fitContextImagesToRequestLimit from coding-agent root", () => {
+		expect(supportsNativeImageBudget).toBe(true);
+		expect(typeof fitContextImagesToRequestLimit).toBe("function");
 	});
 });

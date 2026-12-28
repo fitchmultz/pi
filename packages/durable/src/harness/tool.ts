@@ -825,8 +825,7 @@ async function startAttempt(
 				: undefined,
 		retainedOutput: () => {
 			assertLive();
-			const retained = reported.output.snapshot();
-			return { text: retained.text, truncated: retained.droppedBytes > 0 };
+			return reported.output.snapshot();
 		},
 		diagnostic: (diagnostic) => {
 			assertLive();
@@ -1428,10 +1427,17 @@ function nestedResult(
 	listed: Listed,
 ): NestedToolExecutionResult {
 	const diagnostics = result.diagnostics ?? [];
+	const textItems =
+		structured && typeof result.structuredOutput === "string" && result.output !== undefined
+			? result.output.flatMap((item) => (item.type === "text" ? [item.text] : []))
+			: [];
+	const modelText = textItems.length > 0 ? textItems.join("\n") : undefined;
+	const output = modelText !== undefined && modelText !== result.structuredOutput ? modelText : undefined;
 	const nested = {
 		taskId,
 		structuredOutput: result.structuredOutput,
 		structured: structured ? true : undefined,
+		output,
 		isError: result.isError ?? false,
 		details: result.details,
 		diagnostics: listed.dropped === undefined ? diagnostics : [...diagnostics, listed.dropped],

@@ -130,9 +130,10 @@ const BUDGETS = {
 				"packages/durable/src/images/",
 			],
 		},
-		// The file tools reach their environment helpers and the Harness definitions they need, not the Harness itself,
-		// and pi-schema's root for their schema builders (11 files; its format checks stay out).
-		"./tools": { maxFiles: 28, forbid: ["packages/durable/src/images/", "packages/schema/src/formats/"] },
+		// The file tools reach their environment helpers (including `read-json.ts` and `missing-path.ts`) and the
+		// Harness definitions they need, not the Harness itself, and pi-schema's root for their schema builders
+		// (11 files; its format checks stay out).
+		"./tools": { maxFiles: 30, forbid: ["packages/durable/src/images/", "packages/schema/src/formats/"] },
 		// pi-images' processor (6 files, 7 for the Workers entry): the shared policy and the header readers, never
 		// Photon's processor, whose 1.9 MB wasm a Workers bundle of `/images/pi-images/cloudflare` would otherwise carry.
 		"./images/pi-images": {

@@ -11,6 +11,22 @@ import { utf8ByteLength } from "@earendil-works/chord/output";
 
 export const DEFAULT_MAX_LINES = 2000;
 export const DEFAULT_MAX_BYTES = 50 * 1024; // 50KB
+/**
+ * Text a tool hands to programmatic callers such as codemode scripts in `structuredOutput`. It is not cut like the
+ * model-facing output: the caller decides how much of it reaches the model.
+ */
+export const STRUCTURED_MAX_BYTES = 1024 * 1024;
+
+export interface FullOutput {
+	readonly content: string;
+	/** Whether `content` omits part of the output. */
+	readonly truncated: boolean;
+}
+
+export interface PartialLineSize {
+	readonly shownBytes: number;
+	readonly totalBytes: number;
+}
 
 export interface TruncationResult {
 	/** The truncated content */
@@ -47,11 +63,45 @@ export interface TruncationOptions {
 // One implementation, shared with the output buffer.
 export { utf8ByteLength };
 
+const encoder = new TextEncoder();
+const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+
 function splitLinesForCounting(content: string): string[] {
 	if (content.length === 0) return [];
 	const lines = content.split("\n");
 	if (content.endsWith("\n")) lines.pop();
 	return lines;
+}
+
+function isBlankLine(line: string): boolean {
+	return line.trim().length === 0;
+}
+
+/**
+ * Truncate a string to fit within a UTF-8 byte limit from the end, on a character boundary (Workers-safe, no Buffer).
+ */
+function truncateStringToBytesFromEnd(str: string, maxBytes: number): string {
+	if (maxBytes <= 0) return "";
+	const bytes = encoder.encode(str);
+	if (bytes.length <= maxBytes) return str;
+	let start = bytes.length - maxBytes;
+	while (start < bytes.length && ((bytes[start] ?? 0) & 0xc0) === 0x80) {
+		start++;
+	}
+	return decoder.decode(bytes.subarray(start));
+}
+
+/** Measure the first displayed line of a partial tail, even when blank lines follow it. */
+export function partialLineSize(retainedText: string, content: string, trimmedLineBytes = 0): PartialLineSize {
+	const end = retainedText.length - (retainedText.endsWith("\n") ? 1 : 0);
+	const shownStart = end - content.length;
+	const lineStart = retainedText.lastIndexOf("\n", shownStart - 1) + 1;
+	const trimmed = lineStart === 0 ? trimmedLineBytes : 0;
+	const shownBytes = utf8ByteLength(content.split("\n", 1)[0] ?? "");
+	return {
+		shownBytes,
+		totalBytes: trimmed + utf8ByteLength(retainedText.slice(lineStart, shownStart)) + shownBytes,
+	};
 }
 
 /**
@@ -175,5 +225,141 @@ export function truncateHeadOf(
 		firstLineExceedsLimit: false,
 		maxLines,
 		maxBytes,
+	};
+}
+
+/**
+ * Truncate content from the tail (keep last N lines/bytes).
+ * Suitable for shell output where you want to see the end (errors, final results).
+ * May return a partial first line if the last line exceeds the byte limit.
+ */
+export function truncateTail(content: string, options: TruncationOptions = {}): TruncationResult {
+	const maxLines = options.maxLines ?? DEFAULT_MAX_LINES;
+	const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
+
+	const totalBytes = utf8ByteLength(content);
+	const lines = splitLinesForCounting(content);
+	const totalLines = lines.length;
+
+	if (totalLines <= maxLines && totalBytes <= maxBytes) {
+		return {
+			content,
+			truncated: false,
+			truncatedBy: null,
+			totalLines,
+			totalBytes,
+			outputLines: totalLines,
+			outputBytes: totalBytes,
+			lastLinePartial: false,
+			firstLineExceedsLimit: false,
+			maxLines,
+			maxBytes,
+		};
+	}
+
+	const outputLinesArr: string[] = [];
+	let outputBytesCount = 0;
+	let truncatedBy: "lines" | "bytes" = "lines";
+	let lastLinePartial = false;
+
+	for (let i = lines.length - 1; i >= 0 && outputLinesArr.length < maxLines; i--) {
+		const line = lines[i]!;
+		const lineUtf8Bytes = utf8ByteLength(line);
+		const lineBytes = lineUtf8Bytes + (outputLinesArr.length > 0 ? 1 : 0);
+
+		if (outputBytesCount + lineBytes > maxBytes) {
+			truncatedBy = "bytes";
+			const remainingBytes = maxBytes - outputBytesCount - (outputLinesArr.length > 0 ? 1 : 0);
+			if (
+				outputLinesArr.length === 0 ||
+				(!isBlankLine(line) && outputLinesArr.every(isBlankLine) && remainingBytes > 0)
+			) {
+				const truncatedLine = truncateStringToBytesFromEnd(line, remainingBytes);
+				outputLinesArr.unshift(truncatedLine);
+				outputBytesCount += lineBytes - lineUtf8Bytes + utf8ByteLength(truncatedLine);
+				lastLinePartial = true;
+			}
+			break;
+		}
+
+		outputLinesArr.unshift(line);
+		outputBytesCount += lineBytes;
+	}
+
+	if (outputLinesArr.length >= maxLines && outputBytesCount <= maxBytes) {
+		truncatedBy = "lines";
+	}
+
+	const outputContent = outputLinesArr.join("\n");
+	const finalOutputBytes = utf8ByteLength(outputContent);
+
+	return {
+		content: outputContent,
+		truncated: true,
+		truncatedBy,
+		totalLines,
+		totalBytes,
+		outputLines: outputLinesArr.length,
+		outputBytes: finalOutputBytes,
+		lastLinePartial,
+		firstLineExceedsLimit: false,
+		maxLines,
+		maxBytes,
+	};
+}
+
+const FAILURE_OMISSION_MARKER = "\n[... middle omitted ...]\n";
+const FAILURE_OMISSION_MARKER_BYTES = utf8ByteLength(FAILURE_OMISSION_MARKER);
+const FAILURE_OPENING_MAX_BYTES = 2 * 1024;
+
+/** Add the opening already decoded for scripts to a truncated shell tail, within the same display budget. */
+export function truncateShellFailure(original: TruncationResult, fullOutput: FullOutput): TruncationResult {
+	// Reclaim trailing padding before reducing the tail. If everything else fits, show it just once.
+	// An abbreviated script result has its own omission marker, so only use its opening.
+	const trimmed = original.content.trimEnd();
+	const page =
+		trimmed !== original.content && !fullOutput.truncated
+			? truncateTail(fullOutput.content.trimEnd(), original)
+			: original;
+	if (!page.truncated) {
+		return {
+			...original,
+			content: page.content,
+			outputLines: page.outputLines,
+			outputBytes: page.outputBytes,
+			lastLinePartial: false,
+		};
+	}
+	const prefixBytes = Math.min(
+		FAILURE_OPENING_MAX_BYTES,
+		Math.floor((original.maxBytes - FAILURE_OMISSION_MARKER_BYTES) / 2),
+	);
+	if (prefixBytes <= 0 || original.maxLines < 3) {
+		return original;
+	}
+	const prefix = new Uint8Array(prefixBytes);
+	const { written } = encoder.encodeInto(fullOutput.content, prefix);
+	const headLines = Math.max(
+		1,
+		Math.min(original.maxLines - 2, Math.floor((original.maxLines * prefixBytes) / original.maxBytes)),
+	);
+	const head = splitLinesForCounting(decoder.decode(prefix.subarray(0, written))).slice(0, headLines);
+	const opening = `${head.join("\n")}${FAILURE_OMISSION_MARKER}`;
+
+	// Clip the existing tail, not whole lines: even one long line can hold the final diagnostic.
+	const tailLines = Math.max(1, original.maxLines - head.length - 1);
+	const retained = page.content.trimEnd();
+	const omittedLines = page.content.slice(retained.length).split("\n").length - 1;
+	const end = retained.split("\n").slice(-tailLines).join("\n");
+	const tail = truncateStringToBytesFromEnd(end, original.maxBytes - utf8ByteLength(opening));
+	const skipped = end.length - tail.length;
+	const content = opening + tail;
+	return {
+		...original,
+		content,
+		outputBytes: utf8ByteLength(content),
+		// Both excerpts can come from one line. The marker is not a source line.
+		outputLines: Math.min(page.totalLines - omittedLines, head.length + tail.split("\n").length),
+		lastLinePartial: skipped > 0 ? end[skipped - 1] !== "\n" : page.lastLinePartial && end === retained,
 	};
 }

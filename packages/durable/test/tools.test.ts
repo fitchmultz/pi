@@ -7,6 +7,7 @@ import { join } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
+import { OutputBuffer } from "@earendil-works/chord/output";
 import type {
 	ToolDiagnostic,
 	ToolExecutionApi,
@@ -58,21 +59,59 @@ function createEnv(): NodeExecutionEnv {
 }
 
 /** A minimal execution API: the environment, collected output and diagnostics, and nothing durable. */
-function fakeApi(env: ExecutionEnv | undefined): {
+function fakeApi(
+	env: ExecutionEnv | undefined,
+	limits?: ToolRegistration["outputLimits"],
+): {
 	api: ToolExecutionApi;
 	output: string[];
 	diagnostics: ToolDiagnostic[];
 } {
 	const output: string[] = [];
 	const diagnostics: ToolDiagnostic[] = [];
+	const bounded =
+		limits === undefined
+			? undefined
+			: new OutputBuffer({
+					maxLines: limits.maxLines ?? DEFAULT_MAX_LINES,
+					maxBytes: limits.maxBytes ?? 50 * 1024,
+					retain: limits.retain ?? "head",
+				});
 	const api = {
 		taskId: 1,
 		conversationId: 1,
 		callId: "call",
+		caller: "model",
 		env,
-		output: (chunk: string | Uint8Array) =>
-			output.push(typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk)),
-		retainedOutput: () => ({ text: output.join(""), truncated: false }),
+		outputWindow:
+			limits === undefined
+				? undefined
+				: {
+						maxLines: limits.maxLines ?? DEFAULT_MAX_LINES,
+						maxBytes: limits.maxBytes ?? 50 * 1024,
+						retain: limits.retain ?? "head",
+					},
+		output: (chunk: string | Uint8Array) => {
+			const text = typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk);
+			output.push(text);
+			bounded?.push(text);
+		},
+		retainedOutput: () => {
+			if (bounded !== undefined) return bounded.snapshot();
+			const text = output.join("");
+			return {
+				text,
+				truncated: false,
+				droppedBytes: 0,
+				droppedLines: 0,
+				totalBytes: new TextEncoder().encode(text).byteLength,
+				totalLines: text === "" ? 0 : text.split("\n").length,
+				outputBytes: new TextEncoder().encode(text).byteLength,
+				outputLines: text === "" ? 0 : text.split("\n").length,
+				lastLinePartial: false,
+				firstLineBytes: 0,
+			};
+		},
 		diagnostic: (diagnostic: ToolDiagnostic) => diagnostics.push(diagnostic),
 		details: async () => {},
 		// No model: `read` treats it as one that sees images.
@@ -87,7 +126,7 @@ async function run(
 	env: ExecutionEnv | undefined,
 	context: Context = BACKGROUND_CONTEXT,
 ): Promise<ToolExecutionResult & { streamed: string[]; reported: ToolDiagnostic[] }> {
-	const { api, output, diagnostics } = fakeApi(env);
+	const { api, output, diagnostics } = fakeApi(env, tool.outputLimits);
 	// The coding tools never park.
 	const result = (await tool.execute(args, api, context)) as ToolExecutionResult;
 	return { ...result, streamed: output, reported: diagnostics };
@@ -301,7 +340,7 @@ describe("durable tools", () => {
 			expect(byLines.outputLimits).toEqual({ maxLines: 10, maxBytes: 50 * 1024 });
 			const result = await run(byLines, { path: "lines.txt" }, env);
 			expect(textOutput(result).split("\n")).toHaveLength(10);
-			expect(diagnosticText(result)).toBe("Showing lines 1-10 of 100. Use offset=11 to continue.");
+			expect(diagnosticText(result)).toBe("Showing lines 1-10 of 100. 90 lines remain. Use offset=11 to continue.");
 			const byBytes = createReadTool({ maxBytes: 64 });
 			expect(byBytes.description).toContain("truncated to 2000 lines or 64B");
 			const cut = await run(byBytes, { path: "lines.txt" }, env);
@@ -321,12 +360,111 @@ describe("durable tools", () => {
 			expect(whole.diagnostics).toEqual([]);
 		});
 
-		it("rejects offsets beyond the file", async () => {
+		it("recovers the tail for offsets past the end with and without limit", async () => {
 			const env = createEnv();
 			getOrThrow(await env.writeFile("short.txt", "one\ntwo\nthree", BACKGROUND_CONTEXT));
-			await expect(run(createReadTool(), { path: "short.txt", offset: 100 }, env)).rejects.toThrow(
-				"Offset 100 is beyond end of file (3 lines total)",
+			const recovered = await run(createReadTool(), { path: "short.txt", offset: 100 }, env);
+			expect(textOutput(recovered)).toContain(
+				"[Offset 100 is past the end: the file has 3 lines. Reading from line 1 instead.]",
 			);
+			expect(textOutput(recovered)).toContain("one\ntwo\nthree");
+			expect(recovered.structuredOutput).toBe(textOutput(recovered));
+
+			const withLimit = await run(createReadTool(), { path: "short.txt", offset: 100, limit: 2 }, env);
+			expect(textOutput(withLimit)).toContain(
+				"[Offset 100 is past the end: the file has 3 lines. Reading from line 2 instead.]",
+			);
+			expect(textOutput(withLimit)).toContain("two\nthree");
+			expect(withLimit.structuredOutput).toBe(textOutput(withLimit));
+		});
+
+		it("validates offset and limit as positive integers", async () => {
+			const env = createEnv();
+			getOrThrow(await env.writeFile("a.txt", "one\ntwo\n", BACKGROUND_CONTEXT));
+			await expect(run(createReadTool(), { path: "a.txt", offset: 0 }, env)).rejects.toThrow(
+				"offset must be a positive integer",
+			);
+			await expect(run(createReadTool(), { path: "a.txt", offset: 1.5 }, env)).rejects.toThrow(
+				"offset must be a positive integer",
+			);
+			await expect(run(createReadTool(), { path: "a.txt", limit: 0 }, env)).rejects.toThrow(
+				"limit must be a positive integer",
+			);
+			await expect(run(createReadTool(), { path: "a.txt", limit: -2 }, env)).rejects.toThrow(
+				"limit must be a positive integer",
+			);
+		});
+
+		it("selects JSON and JSONC subtrees and fields via json.path and json.fields", async () => {
+			const env = createEnv();
+			getOrThrow(
+				await env.writeFile(
+					"data.jsonc",
+					`// comment\n{\n  "rows": [\n    { "id": 1, "name": "alpha", "secret": "x" },\n    { "id": 2, "name": "beta", "secret": "y" }\n  ],\n  "a/b": { "c~d": 42 },\n}\n`,
+					BACKGROUND_CONTEXT,
+				),
+			);
+			const filtered = await run(
+				createReadTool(),
+				{ path: "data.jsonc", json: { path: "/rows", fields: ["id", "name"] } },
+				env,
+			);
+			expect(JSON.parse(textOutput(filtered))).toEqual([
+				{ id: 1, name: "alpha" },
+				{ id: 2, name: "beta" },
+			]);
+			const escaped = await run(createReadTool(), { path: "data.jsonc", json: { path: "/a~1b/c~0d" } }, env);
+			expect(textOutput(escaped)).toBe("42");
+			await expect(run(createReadTool(), { path: "data.jsonc", json: { path: "/missing" } }, env)).rejects.toThrow(
+				/does not exist/,
+			);
+		});
+
+		it("names up to 5 remaining pages in continuation notices and bounds lookahead on a giant line", async () => {
+			const env = createEnv();
+			const content = Array.from({ length: 35 }, (_, index) => `line-${index + 1}`).join("\n");
+			getOrThrow(await env.writeFile("pages.txt", content, BACKGROUND_CONTEXT));
+			const tool = createReadTool({ maxLines: 10 });
+			const res = await run(tool, { path: "pages.txt" }, env);
+			expect(diagnosticText(res)).toContain("call read at offsets 11, 21 and 31 in one response");
+			// Unpaged read under 1 MiB delivers full uncut content in structuredOutput.
+			expect(res.structuredOutput).toBe(content);
+			// Explicit limit caps structuredOutput to the requested page.
+			const limited = await run(tool, { path: "pages.txt", limit: 10 }, env);
+			expect(limited.structuredOutput).toBe(textOutput(limited));
+
+			// Giant single line (> 1 MiB so uncutText is bypassed) after page 1 stops lookahead safely without reading the whole file.
+			const giantPath = "giant-after-page1.txt";
+			getOrThrow(
+				await env.writeFile(
+					giantPath,
+					`${Array.from({ length: 10 }, (_, i) => `p1-${i}`).join("\n")}\n${"z".repeat(1_200_000)}\n`,
+					BACKGROUND_CONTEXT,
+				),
+			);
+			let bytesRead = 0;
+			const countingEnv = Object.create(env) as NodeExecutionEnv;
+			countingEnv.openBinaryReader = async (path, options, ctx) => {
+				const opened = await env.openBinaryReader(path, options, ctx);
+				if (!opened.ok) return opened;
+				const reader = opened.value;
+				const origRead = reader.read.bind(reader);
+				reader.read = async (pos, len, readCtx) => {
+					const chunk = await origRead(pos, len, readCtx);
+					if (chunk.ok) bytesRead += chunk.value.length;
+					return chunk;
+				};
+				return opened;
+			};
+			const bounded = await run(createReadTool({ maxLines: 10, maxBytes: 1024 }), { path: giantPath }, countingEnv);
+			expect(diagnosticText(bounded)).toContain("Use offset=11 to continue.");
+			expect(bytesRead).toBeLessThan(200_000);
+		});
+
+		it("suggests nearby filenames via withMissingPathHint when a file does not exist", async () => {
+			const env = createEnv();
+			getOrThrow(await env.writeFile("readme.md", "hi", BACKGROUND_CONTEXT));
+			await expect(run(createReadTool(), { path: "readm.md" }, env)).rejects.toThrow(/readme\.md/);
 		});
 
 		it("reads a log that grows while it is read", async () => {
@@ -708,7 +846,7 @@ describe("durable tools", () => {
 					"try { [Console]::OutputEncoding=[System.Text.Encoding]::UTF8 } catch {}\nWrite-Output 'héllo'",
 				],
 			]);
-			expect(envs).toEqual([{ POWERSHELL_TELEMETRY_OPTOUT: "1" }]);
+			expect(envs).toEqual([{ POWERSHELL_TELEMETRY_OPTOUT: "1", PI_SESSION_ID: "1" }]);
 		});
 
 		it("keeps the telemetry setting prepare chose", async () => {
@@ -719,7 +857,7 @@ describe("durable tools", () => {
 				},
 			});
 			await run(tool, { command: "1" }, env);
-			expect(envs).toEqual([{ POWERSHELL_TELEMETRY_OPTOUT: "0", OTHER: "x" }]);
+			expect(envs).toEqual([{ POWERSHELL_TELEMETRY_OPTOUT: "0", OTHER: "x", PI_SESSION_ID: "1" }]);
 		});
 
 		it("falls back to Windows PowerShell and reports the last start failure", async () => {
@@ -918,6 +1056,58 @@ describe("durable tools", () => {
 		it("does not spill output within the limits", async () => {
 			const result = await run(createBashTool(), { command: "printf small" }, createEnv());
 			expect(result.reported).toEqual([]);
+		});
+
+		it("injects PI_SESSION_ID and applies a 300s default timeout notice when timeout is omitted", async () => {
+			const seenTimeouts: (number | undefined)[] = [];
+			const seenEnvs: (Record<string, string> | undefined)[] = [];
+			let failTimeout = false;
+			class SpyEnv extends NodeExecutionEnv {
+				override async exec(
+					command: string | readonly string[],
+					options: ShellExecOptions | undefined,
+					context: Context,
+				): Promise<Result<ShellExecResult, ExecutionError>> {
+					seenTimeouts.push(options?.timeout);
+					seenEnvs.push(options?.env);
+					if (failTimeout) return err(new ExecutionError("timeout", "timed out"));
+					return super.exec(command, options, context);
+				}
+			}
+			const env = new SpyEnv({ cwd: createTempDir() });
+			const ok = await run(createBashTool(), { command: 'printf "%s" "$PI_SESSION_ID"' }, env);
+			expect(ok.streamed.join("")).toBe("1");
+			expect(seenTimeouts[0]).toBe(300);
+			expect(seenEnvs[0]).toEqual({ PI_SESSION_ID: "1" });
+
+			failTimeout = true;
+			const defaultTimedOut = await runFailing(createBashTool(), { command: "sleep 1" }, env);
+			expect(defaultTimedOut.error.message).toContain("Command timed out after 300 seconds (the default limit)");
+			const explicitTimedOut = await runFailing(createBashTool(), { command: "sleep 1", timeout: 5 }, env);
+			expect(explicitTimedOut.error.message).toBe("Command timed out after 5 seconds");
+		});
+
+		it("shows opening and end preview on truncated nonzero exit and reports UTF-8 partial-line byte size", async () => {
+			const env = createEnv();
+			const tool = createBashTool({ maxLines: 10, maxBytes: 400 });
+			const failed = await run(
+				tool,
+				{ command: "i=1; while [ $i -le 40 ]; do echo line-$i; i=$((i + 1)); done; exit 2" },
+				env,
+			);
+			expect(failed.isError).toBe(true);
+			expect(textOutput(failed)).toContain("line-1");
+			expect(textOutput(failed)).toContain("[... middle omitted ...]");
+			expect(textOutput(failed)).toContain("line-40");
+
+			// Single oversized UTF-8 line reports partial-line size cleanly on exit 0.
+			const longLineTool = createBashTool({ maxLines: 10, maxBytes: 64 });
+			const partial = await run(
+				longLineTool,
+				{ command: `${JSON.stringify(process.execPath)} -e "process.stdout.write('é'.repeat(80))"` },
+				env,
+			);
+			expect(partial.diagnostics?.some((d) => d.code === "partial_line" && d.message.includes("160B"))).toBe(true);
 		});
 	});
 });

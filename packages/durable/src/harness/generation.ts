@@ -7,8 +7,9 @@ import type {
 	DeferredHandle,
 	Message,
 	Model,
+	ModelsSimpleStreamOptions,
 	ModelThinkingLevel,
-	SimpleStreamOptions,
+	ProviderHeaders,
 	ToolCall,
 } from "@earendil-works/pi-ai";
 import { isContextOverflow } from "@earendil-works/pi-ai/utils/overflow";
@@ -316,13 +317,24 @@ export const GenerationTask = defineTask<GenerationInput, GenerationCheckpoint, 
 				const replaced = await hook({ messages }, runtime, context);
 				if (replaced !== undefined) messages = replaced.messages;
 			});
-			const options: SimpleStreamOptions = {
+			const agent = await runtime.agent(context);
+			const hasHeaderHooks = agent.extensions.some((extension) =>
+				extension.hooks?.some(
+					(binding) =>
+						binding.task === GenerationTask.definition.name &&
+						(binding.handlers as Partial<GenerationHooks>).beforeProviderHeaders !== undefined,
+				),
+			);
+			const options: ModelsSimpleStreamOptions = {
 				...streamOptions,
 				signal: runtime.signal,
 				telemetry: context.telemetry,
 				sessionId: await ensureProviderSessionId(runtime, context),
 				...(thinkingLevel === "off" ? {} : { reasoning: thinkingLevel }),
 				onPayload: (payload) => providerPayload(runtime, model, payload, context),
+				...(hasHeaderHooks
+					? { transformHeaders: (headers) => providerHeaders(runtime, model, headers, context) }
+					: {}),
 			};
 			const message = await streamResponse(runtime, model, messages, options, attempt, context);
 			const request = { attempt, compacted, model: ref, thinkingLevel, cutoff, messages: view.messages };
@@ -763,6 +775,21 @@ async function providerPayload(
 	return current;
 }
 
+/** The `beforeProviderHeaders` replacement chain over one provider request's headers. */
+async function providerHeaders(
+	runtime: Runtime,
+	model: Model<Api>,
+	headers: ProviderHeaders,
+	context: Context,
+): Promise<ProviderHeaders> {
+	let current = headers;
+	await runtime.hooks.each("beforeProviderHeaders", async (hook) => {
+		const replaced = await hook({ model, headers: current }, runtime, context);
+		if (replaced !== undefined) current = replaced.headers;
+	});
+	return current;
+}
+
 /**
  * Stream one request and return the terminal message. Partials commit as trailing writes at most every
  * `progress.partialIntervalMs` (default 100 ms) with one commit in flight, deferred (`PROGRESS_COMMIT`); `finally` stops
@@ -774,7 +801,7 @@ async function streamResponse(
 	runtime: Runtime,
 	model: Model<Api>,
 	messages: readonly Message[],
-	options: SimpleStreamOptions,
+	options: ModelsSimpleStreamOptions,
 	attempt: number,
 	context: Context,
 ): Promise<AssistantMessage> {
@@ -911,7 +938,7 @@ async function classify(
 		policy.enabled &&
 		attempt <= policy.maxRetries;
 	const from = runtime.now();
-	const until = retry ? from + retryDelayMs(policy, attempt) : 0;
+	const until = retry ? from + retryDelayMs(policy, attempt, message.recoveryDurationMs) : 0;
 	await runtime.commit(async (tx): Promise<Next> => {
 		// Read before the first table write; only a failure uses it.
 		const failure = retry ? undefined : await prepareFailure(tx, runtime);

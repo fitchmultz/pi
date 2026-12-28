@@ -1,5 +1,6 @@
 import {
 	type AssistantMessage,
+	createModels,
 	fauxAssistantMessage,
 	type Message,
 	type Models,
@@ -7,6 +8,7 @@ import {
 	type SimpleStreamOptions,
 	type SystemMessage,
 } from "@earendil-works/pi-ai";
+import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
 import {
 	AssistantEntry,
 	type Conversation,
@@ -16,6 +18,7 @@ import {
 	GenerationTask,
 	Harness,
 	type HarnessSettings,
+	hook,
 	LiveDoc,
 	type LiveState,
 	MemoryStorage,
@@ -25,7 +28,7 @@ import {
 	UserEntry,
 	wrapSection,
 } from "@earendil-works/pi-durable";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { resolveSettings } from "../src/harness/agent.ts";
 import type { SessionImpl } from "../src/session/session.ts";
 import { allEntries, type ChatSetup, chatSetup, openChat, textOf, unanswered, waitFor } from "./chat-support.ts";
@@ -780,5 +783,124 @@ describe("generation", () => {
 				context,
 			),
 		).rejects.toThrow("Registry lacks built-in tasks pi.generation");
+	});
+
+	it("emits Anthropic fast-mode header + payload and custom beforeProviderHeaders on the real HTTP wire", async () => {
+		const captured: Array<{ headers: Record<string, string>; body: Record<string, unknown> }> = [];
+		const mockFetch: typeof fetch = async (_input, init) => {
+			const rawHeaders = new Headers(init?.headers);
+			const headers: Record<string, string> = {};
+			rawHeaders.forEach((value, key) => {
+				headers[key.toLowerCase()] = value;
+			});
+			const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+			captured.push({ headers, body });
+			const sse = [
+				`event: message_start\ndata: ${JSON.stringify({ type: "message_start", message: { id: "msg_1", type: "message", role: "assistant", model: "claude-opus-4-6", content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 0 } } })}\n\n`,
+				`event: content_block_start\ndata: ${JSON.stringify({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } })}\n\n`,
+				`event: content_block_delta\ndata: ${JSON.stringify({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "fast wire ok" } })}\n\n`,
+				`event: content_block_stop\ndata: ${JSON.stringify({ type: "content_block_stop", index: 0 })}\n\n`,
+				`event: message_delta\ndata: ${JSON.stringify({ type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 3 } })}\n\n`,
+				`event: message_stop\ndata: ${JSON.stringify({ type: "message_stop" })}\n\n`,
+			].join("");
+			return new Response(sse, {
+				status: 200,
+				headers: { "content-type": "text/event-stream" },
+			});
+		};
+
+		const models = createModels({
+			credentials: {
+				read: async (provider) => (provider === "anthropic" ? { type: "api_key", key: "sk-ant-test" } : undefined),
+				list: async () => [],
+				modify: async (_provider, update) => update(undefined),
+				delete: async () => undefined,
+			},
+		});
+		models.setProvider(anthropicProvider());
+		const registry = createRegistry();
+		registry.install(
+			defineExtension({
+				name: "anthropic-fast-wire",
+				hooks: [
+					hook(GenerationTask, {
+						beforeProviderHeaders: ({ headers }) => ({
+							headers: { ...headers, "x-durable-trace": "fast-wire" },
+						}),
+						beforeProviderRequest: ({ payload }) => ({
+							payload: { ...(payload as Record<string, unknown>), speed: "fast" },
+						}),
+					}),
+				],
+			}),
+		);
+		const harness = await Harness.open(
+			new MemoryStorage(),
+			{
+				models,
+				registry,
+				settings: {
+					stream: { headers: { "x-base": "1" } },
+				},
+			},
+			context,
+		);
+		vi.stubGlobal("fetch", mockFetch);
+		try {
+			harness.resume();
+			const root = await harness.root(context, {
+				agent: { model: { provider: "anthropic", modelId: "claude-opus-4-6" } },
+			});
+			const settled = await (await root.submit({ type: "input", content: "hi" }, context)).wait(context);
+			expect(settled.status).toBe("done");
+			expect(captured).toHaveLength(1);
+			expect(captured[0]!.body.speed).toBe("fast");
+			expect(captured[0]!.headers["anthropic-beta"]).toContain("fast-mode-2026-02-01");
+			expect(captured[0]!.headers["x-durable-trace"]).toBe("fast-wire");
+			expect(captured[0]!.headers["x-base"]).toBe("1");
+		} finally {
+			vi.unstubAllGlobals();
+			await harness.close(context);
+		}
+	});
+
+	it("subtracts provider recoveryDurationMs from the scheduled retry backoff", async () => {
+		const setup = chatSetup();
+		let now = 10_000;
+		const scheduledAt: number[] = [];
+		setup.settings.retry = { enabled: true, maxRetries: 2, baseDelayMs: 5000, maxAgentDelayMs: 10_000 };
+		setup.faux.setResponses([
+			{
+				...fauxAssistantMessage([], {
+					stopReason: "error",
+					errorMessage: "429 Too Many Requests",
+				}),
+				recoveryDurationMs: 2500,
+			},
+			fauxAssistantMessage("recovered"),
+		]);
+		const harness = await Harness.open(
+			new MemoryStorage(),
+			{
+				models: setup.models,
+				registry: setup.registry,
+				settings: setup.settings,
+				now: () => now,
+				setTimer: (callback, delayMs, timerOptions) => {
+					if (timerOptions.background) return undefined;
+					scheduledAt.push(delayMs);
+					now += delayMs;
+					queueMicrotask(callback);
+					return () => {};
+				},
+			},
+			context,
+		);
+		const root = await harness.root(context, { agent: { model: { provider: "faux", modelId: "faux-1" } } });
+		harness.resume();
+		await (await root.submit({ type: "input", content: "go" }, context)).wait(context);
+		expect(scheduledAt).toContain(2500);
+		expect(scheduledAt).not.toContain(5000);
+		await harness.close(context);
 	});
 });

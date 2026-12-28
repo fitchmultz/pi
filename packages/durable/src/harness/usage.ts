@@ -47,19 +47,42 @@ export async function recordUsage(
 
 /** Add every counter of `usage` to `total`; optional counters are added once either side reports them. */
 export function addUsage(total: Draft<Usage> | Usage, usage: Usage): void {
+	const isEmptyTotal =
+		total.input === 0 &&
+		total.output === 0 &&
+		total.cacheRead === 0 &&
+		total.cacheWrite === 0 &&
+		total.totalTokens === 0 &&
+		total.cost.total === 0 &&
+		total.cost.totalFromProvider === undefined;
 	total.input += usage.input;
 	total.output += usage.output;
 	total.cacheRead += usage.cacheRead;
 	total.cacheWrite += usage.cacheWrite;
 	total.totalTokens += usage.totalTokens;
 	if (usage.cacheWrite1h !== undefined) total.cacheWrite1h = (total.cacheWrite1h ?? 0) + usage.cacheWrite1h;
+	if (usage.cacheWrite12h !== undefined) total.cacheWrite12h = (total.cacheWrite12h ?? 0) + usage.cacheWrite12h;
 	if (usage.reasoning !== undefined) total.reasoning = (total.reasoning ?? 0) + usage.reasoning;
 	if (usage.imageOutput !== undefined) total.imageOutput = (total.imageOutput ?? 0) + usage.imageOutput;
+	if (usage.inputTokensByModality !== undefined) {
+		for (const [modality, count] of Object.entries(usage.inputTokensByModality) as [
+			keyof NonNullable<Usage["inputTokensByModality"]>,
+			number | undefined,
+		][]) {
+			if (count === undefined) continue;
+			total.inputTokensByModality ??= {};
+			total.inputTokensByModality[modality] = (total.inputTokensByModality[modality] ?? 0) + count;
+		}
+	}
 	total.cost.input += usage.cost.input;
 	total.cost.output += usage.cost.output;
 	total.cost.cacheRead += usage.cost.cacheRead;
 	total.cost.cacheWrite += usage.cost.cacheWrite;
 	total.cost.total += usage.cost.total;
+	// Sums are provider-reported only when every part is.
+	total.cost.totalFromProvider = isEmptyTotal
+		? usage.cost.totalFromProvider === true
+		: total.cost.totalFromProvider === true && usage.cost.totalFromProvider === true;
 }
 
 /** Add every bucket of `state` into `sum`. */

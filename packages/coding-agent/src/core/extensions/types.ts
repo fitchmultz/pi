@@ -1105,6 +1105,8 @@ export interface ContextWithSystemSubscriptionOptions {
 export interface BeforeProviderRequestEvent {
 	type: "before_provider_request";
 	payload: unknown;
+	/** True when this request is a streaming-phase cache-warming replay (`cacheWarming: "streaming"`). */
+	cacheWarm?: true;
 }
 
 /**
@@ -1134,6 +1136,8 @@ export interface ProviderStreamEvent {
 	api: Api;
 	model: string;
 	data: unknown;
+	/** True when this stream event belongs to a streaming-phase cache-warming replay (`cacheWarming: "streaming"`). */
+	cacheWarm?: true;
 }
 
 interface BeforeAgentStartEventBase {

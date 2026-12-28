@@ -134,6 +134,12 @@ export class CacheWarmer {
 	private readonly getMode: () => CacheWarmingMode;
 	/** Lets extensions override `event.action`; failures fall back to pi's decision. */
 	private readonly decide: (event: CacheWarmingDecisionEvent) => Promise<CacheWarmingAction>;
+	/** Optional hook to decorate the replay request options (e.g. marking `cacheWarm: true` during streaming mode). */
+	private readonly decorateReplayOptions?: (
+		options: ModelsSimpleStreamOptions,
+		meta: { streaming: boolean },
+	) => ModelsSimpleStreamOptions;
+	private streamingWarmActive = false;
 	/** Called with the persisted usage entry after each completed refresh. */
 	onWarmed?: (entry: UsageEntry) => void;
 
@@ -142,12 +148,22 @@ export class CacheWarmer {
 		sessionManager: Pick<SessionManager, "appendUsage" | "getBranch">,
 		getMode: () => CacheWarmingMode,
 		decide: (event: CacheWarmingDecisionEvent) => Promise<CacheWarmingAction> = async (event) => event.action,
+		decorateReplayOptions?: (
+			options: ModelsSimpleStreamOptions,
+			meta: { streaming: boolean },
+		) => ModelsSimpleStreamOptions,
 	) {
 		this.models = models;
 		this.sessionManager = sessionManager;
 		this.getMode = getMode;
 		this.decide = decide;
+		this.decorateReplayOptions = decorateReplayOptions;
 		this.inactive = { state: "inactive", reason: "waiting for first request" };
+	}
+
+	/** True while a `cacheWarming: "streaming"` refresh replay is in flight. */
+	isStreamingWarmActive(): boolean {
+		return this.streamingWarmActive;
 	}
 
 	get status(): CacheWarmingStatus {
@@ -315,8 +331,13 @@ export class CacheWarmer {
 
 		run.cycle = { kind: "refreshing", nextWarmAt, extensionOverride };
 		const signal = run.controller.signal;
-		const replayOptions = getCacheWarmingRequestOptions(run.options, signal);
+		const streamingWarm = this.getMode() === "streaming" && run.phase === "streaming";
+		const baseReplayOptions = getCacheWarmingRequestOptions(run.options, signal);
+		const replayOptions = this.decorateReplayOptions
+			? this.decorateReplayOptions(baseReplayOptions, { streaming: streamingWarm })
+			: baseReplayOptions;
 		let warmDispatchedAt = Date.now();
+		if (streamingWarm) this.streamingWarmActive = true;
 		try {
 			const message = await this.models
 				.streamSimple(run.model, run.context, replayOptions, (model, options) => {
@@ -353,6 +374,8 @@ export class CacheWarmer {
 			}
 		} catch {
 			// Cache warming is best-effort and must not affect the active agent run.
+		} finally {
+			if (streamingWarm) this.streamingWarmActive = false;
 		}
 		if (this.run !== run) return;
 		const next = this.schedule(run);

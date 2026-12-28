@@ -197,7 +197,7 @@ export const CompactionTask = defineTask<CompactionInput, CompactionCheckpoint, 
 				policy.enabled &&
 				attempt <= policy.maxRetries;
 			const from = runtime.now();
-			const until = retry ? from + retryDelayMs(policy, attempt) : 0;
+			const until = retry ? from + retryDelayMs(policy, attempt, message.recoveryDurationMs) : 0;
 			await runtime.commit(async (tx, current): Promise<Next> => {
 				await recordUsage(
 					tx,

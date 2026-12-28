@@ -1,5 +1,6 @@
 import type { Context } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
+import type { BoundedOutput } from "@earendil-works/chord/output";
 import type { WatchHandle } from "@earendil-works/chord/watch";
 import type {
 	Api,
@@ -10,6 +11,7 @@ import type {
 	Model,
 	Models,
 	ModelThinkingLevel,
+	ProviderHeaders,
 	ThinkingBudgets,
 	Tool,
 	ToolCall,
@@ -262,6 +264,12 @@ export type NestedToolExecutionResult = {
 	readonly structuredOutput?: JsonValue;
 	/** The tool ran and declares `structuredOutputSchema`: `structuredOutput` is its value, not its output. */
 	readonly structured?: true;
+	/**
+	 * Model-facing text output of a structured tool whose string `structuredOutput` differs from it (for example,
+	 * `read` returning up to 1 MiB of uncut text in `structuredOutput` while showing a paged excerpt to the model).
+	 * Used by callers such as code mode's `show()` to display the model-facing page while keeping `structuredOutput` whole.
+	 */
+	readonly output?: string;
 	readonly isError: boolean;
 	readonly details?: JsonValue;
 	readonly diagnostics: readonly ToolDiagnostic[];
@@ -308,6 +316,9 @@ export type ToolExecutionMode = "parallel" | "sequential";
 /** How many queued items of one mode a boundary places: the first, or all of them. */
 export type QueueMode = "all" | "one-at-a-time";
 
+/** Retained output and counters returned by `ToolExecutionApi.retainedOutput()`. */
+export type RetainedOutput = BoundedOutput;
+
 /**
  * Operations available to one tool invocation. A plain object, so a wrapper can spread it. Every operation rejects after
  * the invocation ends.
@@ -350,10 +361,11 @@ export interface ToolExecutionApi<TDetails extends JsonValue = JsonValue, C exte
 	 */
 	readonly outputWindow: ShellOutputWindow | undefined;
 	/**
-	 * The output retained so far, as the model will see it when the result omits `output`, and whether earlier output was
-	 * dropped; for a tool that also returns that text in its `structuredOutput`.
+	 * The output retained so far, as the model will see it when the result omits `output`, along with exact truncation,
+	 * byte, line, and partial-line counters; for a tool that also returns that text in its `structuredOutput` or formats
+	 * a failure preview / partial-line notice.
 	 */
-	retainedOutput(): { readonly text: string; readonly truncated: boolean };
+	retainedOutput(): RetainedOutput;
 	/** Record a model-visible remark about this call. */
 	diagnostic(diagnostic: ToolDiagnostic): void;
 	/** Replace running details; the last value becomes the result details when the result omits `details`. */
@@ -468,6 +480,16 @@ export type ToolOutcome<TDetails extends JsonValue = JsonValue> = {
 	readonly details: TDetails | undefined;
 };
 
+/**
+ * How a registered tool is exposed to the model and to code mode scripts:
+ * - `"direct"`: offered directly to the model and callable from scripts.
+ * - `"model-only"`: offered to the model only, not callable from scripts.
+ * - `"codemode"`: callable from scripts only, never offered directly to the model.
+ * - `"deferred"`: callable from scripts and hidden from the model until loaded via `tool_search` / `modelTools.add`.
+ * - `"hidden"`: neither offered to the model nor callable from scripts.
+ */
+export type ToolExposure = "direct" | "model-only" | "codemode" | "deferred" | "hidden";
+
 export type ToolRegistration<
 	TParameters extends object = object,
 	TDetails extends JsonValue = JsonValue,
@@ -506,6 +528,11 @@ export type ToolRegistration<
 	 * never cut, with a `subject_dropped` warning in the nested result and a report (`HarnessOptions.onReport`).
 	 */
 	subject?(args: ToolArgs<TParameters>, outcome?: ToolOutcome<TDetails>): JsonObject;
+	/**
+	 * How this tool is exposed to the model and to scripts. When set, takes precedence over the legacy `callers` /
+	 * `deferred` defaults for exposure classification while still respecting explicit `callers` restrictions.
+	 */
+	readonly toolExposure?: ToolExposure;
 	/**
 	 * Who may call the tool: the model, other tools through `executeTool()`, or both (default). A code mode tool is
 	 * `["model"]`, so scripts cannot start scripts; tools behind code mode, such as MCP tools, can be `["tools"]`, so the
@@ -1187,12 +1214,26 @@ export interface GenerationHooks {
 	 * After pi-ai builds the provider request body, before it is sent; the result replaces the body for that request only.
 	 * Runs again whenever pi-ai rebuilds the body, such as a retry within one attempt. The body is in the provider API's
 	 * own format (`request.model.api`), so a hook checks the API before changing it.
+	 *
+	 * For Anthropic Fast mode, return the payload with `speed: "fast"` (and optionally `"fast-mode-2026-02-01"` in
+	 * `betas`): pi-ai's `anthropic-messages` adapter automatically appends the fast-mode beta to `params.betas` and the
+	 * Anthropic SDK turns `params.betas` into the `anthropic-beta` header atomically on every request/rebuild.
 	 */
 	beforeProviderRequest(
 		request: { readonly model: Model<Api>; readonly payload: unknown },
 		api: HookApi,
 		context: Context,
 	): HookResult<{ readonly payload: unknown }>;
+	/**
+	 * Before pi-ai creates the provider request client/headers for one request attempt, applied via
+	 * `ModelsRequestTransforms.transformHeaders`. Return `{ headers }` to replace/update the header map (set a key to
+	 * `null` to delete it), or `undefined` to leave headers unchanged.
+	 */
+	beforeProviderHeaders(
+		request: { readonly model: Model<Api>; readonly headers: ProviderHeaders },
+		api: HookApi,
+		context: Context,
+	): HookResult<{ readonly headers: ProviderHeaders }>;
 	/** Every terminal provider message, before classification. */
 	afterResponse(message: AssistantMessage, api: HookApi, context: Context): void | Promise<void>;
 	/**
