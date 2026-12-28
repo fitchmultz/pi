@@ -94,6 +94,13 @@ describe("a layer's entries", () => {
 		assert.equal(compatible.name, "Local Ollama");
 	});
 
+	it("accepts a built-in entry that only sets a custom display name", async () => {
+		const entries = await layerEntries(pi({ anthropic: { name: "Renamed Anthropic" } }), loads, update);
+		const anthropic = kept(entries.get("anthropic")).entry;
+		assert.equal(anthropic.key, "anthropic");
+		assert.equal(anthropic.name, "Renamed Anthropic");
+	});
+
 	it("refuses a bad entry value-free and keeps the others", async () => {
 		const entries = await layerEntries(
 			pi({

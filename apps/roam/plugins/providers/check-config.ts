@@ -117,6 +117,7 @@ function builtInRefusal(
 	if (
 		from.kind === "file" &&
 		models.length === 0 &&
+		entry.name === undefined &&
 		entry.baseUrl === undefined &&
 		entry.headers === undefined &&
 		entry.inputLimits === undefined &&
