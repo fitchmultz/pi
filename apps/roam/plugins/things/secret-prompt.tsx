@@ -1,7 +1,14 @@
 // A private answer goes straight to a waiting worker. No request form, draft, or address owns it.
 
 import { Button, Field, Form, Input, Stack, Text } from "@earendil-works/elanor-react";
-import { type Context, SecretPromptInbox, type SecretPromptView, withAbortSignal } from "@earendil-works/pi-roam/v1";
+import {
+	type Context,
+	epochNow,
+	epochPlus,
+	SecretPromptInbox,
+	type SecretPromptView,
+	withAbortSignal,
+} from "@earendil-works/pi-roam/v1";
 import {
 	type Owned,
 	PageConnection,
@@ -11,7 +18,7 @@ import {
 	useMessages,
 	useRegistry,
 } from "@earendil-works/pi-roam/v1/web";
-import { type ReactElement, useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
+import { type ReactElement, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { page } from "./page-messages.ts";
 import { RequestActions, ResponseError } from "./request-card.tsx";
 
@@ -50,8 +57,16 @@ export function SecretPromptQueue<Id extends string>({
 }): ReactElement | null {
 	const [responses, setResponses] = useState<ReadonlyMap<Id, LocalResponse>>(() => new Map());
 	const [, redraw] = useState(0);
+	// Anchor each snapshot once. Typing, retrying, and timer redraws must not extend a prompt's lifetime.
+	const local = useMemo(() => {
+		const receivedAt = epochNow();
+		return prompts?.map((view) => ({
+			...view,
+			expiresAt: epochPlus(receivedAt, Math.max(0, view.expiresAt - view.serverNow)),
+		}));
+	}, [prompts]);
 	const now = Date.now();
-	const active = prompts?.filter(({ expiresAt }) => expiresAt > now);
+	const active = local?.filter(({ expiresAt }) => expiresAt > now);
 	const deadline = active?.reduce((end, { expiresAt }) => Math.min(end, expiresAt), Infinity);
 	useEffect(() => {
 		if (deadline === undefined || deadline === Infinity) {

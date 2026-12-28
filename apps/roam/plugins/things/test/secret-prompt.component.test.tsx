@@ -8,10 +8,13 @@ import { componentPage } from "@earendil-works/pi-roam/v1/testing/component";
 import { waitFor } from "@testing-library/dom";
 import { SecretPromptQueue } from "../secret-prompt.tsx";
 
+// The phone's wall clock is an hour ahead. Every server deadline below is already past on this device.
+const serverNow = epochPlus(epochNow(), -3_600_000);
 const view = {
 	title: "Confirm sign-in",
 	description: "Use the code from your phone.",
-	expiresAt: epochPlus(epochNow(), 60_000),
+	serverNow,
+	expiresAt: epochPlus(serverNow, 60_000),
 };
 
 function noDraft(value: string) {
@@ -181,9 +184,9 @@ await it("advances immediately, retries only the decline, and forgets IDs once t
 	await page.screen.findByText(first.title);
 });
 
-await it("clears a masked answer and advances at its deadline without a server update", async () => {
+await it("uses the remaining server time on a fast phone clock and advances without a server update", async () => {
 	const page = await componentPage({ builtIns: ["things"] });
-	const expired = { ...view, prompt: "expired", expiresAt: epochNow(), title: "Already expired" };
+	const expired = { ...view, prompt: "expired", expiresAt: serverNow, title: "Already expired" };
 	const next = { ...view, prompt: "next", title: "Next account" };
 	const calls: string[] = [];
 	const show = (expiresAt: typeof view.expiresAt) =>
@@ -201,7 +204,7 @@ await it("clears a masked answer and advances at its deadline without a server u
 	const input = await field();
 	await page.user.type(input, "657291");
 	assert.equal(input.value, "657291");
-	show(epochPlus(epochNow(), 150));
+	show(epochPlus(serverNow, 150));
 	await page.screen.findByText(next.title);
 	assert.equal(input.isConnected, false);
 	assert.equal(input.value, "");

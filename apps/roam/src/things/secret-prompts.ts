@@ -32,7 +32,7 @@ import {
 import type { Answer } from "./rules.ts";
 
 type Entry = {
-	readonly view: SecretPromptView;
+	readonly view: Omit<SecretPromptView, "serverNow">;
 	readonly session: SessionId;
 	readonly workspace: WorkspaceId;
 	readonly recipients: Set<PersonId>;
@@ -61,10 +61,16 @@ export class SecretPromptOffice {
 				const store = self.get(ThingsStore, {});
 				return {
 					prompts: self.follow(async (observer, ctx) => {
-						const read = () =>
-							Array.from(this.#entries.values())
-								.filter((entry) => entry.visible.has(person))
-								.map((entry) => entry.view);
+						const read = () => {
+							const serverNow = epochNow();
+							const rows: SecretPromptView[] = [];
+							for (const { view, visible } of this.#entries.values()) {
+								if (visible.has(person)) {
+									rows.push({ ...view, serverNow });
+								}
+							}
+							return rows;
+						};
 						const notify = (recipients: Set<PersonId>) => {
 							if (!recipients.has(person)) {
 								return;

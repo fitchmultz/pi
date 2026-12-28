@@ -292,7 +292,9 @@ const SecretPromptText = {
 	description: str({ max: 1000 }),
 	inputMode: opt(lit("numeric")),
 };
-const SecretPromptView = obj({ prompt: SecretPromptId, ...SecretPromptText, expiresAt: EpochMs });
+const SecretPromptFields = { prompt: SecretPromptId, ...SecretPromptText, expiresAt: EpochMs };
+/** Each inbox snapshot includes the server time at publication, so a phone can use the remaining duration. */
+const SecretPromptView = obj({ ...SecretPromptFields, serverNow: EpochMs });
 export type SecretPromptView = Static<typeof SecretPromptView>;
 
 const SecretValue = str({ min: 1, max: 4096 });
@@ -334,7 +336,7 @@ export const SessionSecretPrompts = thingsPlugin.remote("session-secret-prompts"
 				...SecretPromptText,
 				expiresInMs: int({ min: 1000, max: 600_000 }),
 			}),
-			SecretPromptView,
+			obj(SecretPromptFields),
 		),
 		wait: method(obj({ prompt: SecretPromptId }), SecretPromptOutcome),
 		cancel: method(obj({ prompt: SecretPromptId }), nul()),

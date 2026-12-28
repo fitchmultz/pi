@@ -100,9 +100,9 @@ await describe("secret prompts", async () => {
 		await client.root(async (ctx) => {
 			const inbox = await ctx.get(SecretPromptInbox, {});
 			const reply = promptSecretAsAgents(ask(), withChordHost(worker.host, context));
-			const { prompt, expiresAt, ...metadata } = await visible(inbox);
+			const { prompt, expiresAt, serverNow, ...metadata } = await visible(inbox);
 			assert.deepEqual(metadata, { title: ask().title, description: ask().description });
-			assert.ok(expiresAt > Date.now());
+			assert.ok(expiresAt > serverNow && expiresAt - serverNow <= ask().expiresInMs);
 			await server.host.root(
 				async (root) => {
 					const excluded = await root.get(SecretPromptInbox, {});
