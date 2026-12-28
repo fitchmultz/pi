@@ -71,11 +71,32 @@ function restartLimit(limit: number | undefined): number {
 	return typeof limit === "number" && limit >= 1 ? Math.floor(limit) : DEFAULT_RESTART_LIMIT;
 }
 
+/**
+ * Error text for a `softReminder` `band` that is not an object with a positive safe integer `maxTokens` and a finite
+ * `fraction` in `(0, 1]`; `undefined` when absent or valid. Shared with Pi Roam's settings composer.
+ */
+export function softReminderBandError(band: unknown): string | undefined {
+	if (band === undefined) return undefined;
+	if (typeof band !== "object" || band === null || Array.isArray(band)) {
+		return "band must be an object with maxTokens and fraction";
+	}
+	const { maxTokens, fraction } = band as { readonly maxTokens?: unknown; readonly fraction?: unknown };
+	if (typeof maxTokens !== "number" || !Number.isSafeInteger(maxTokens) || maxTokens <= 0) {
+		return "band.maxTokens must be a positive safe integer";
+	}
+	if (typeof fraction !== "number" || !Number.isFinite(fraction) || fraction <= 0 || fraction > 1) {
+		return "band.fraction must be greater than 0 and at most 1";
+	}
+	return undefined;
+}
+
 /** Resolve the host settings: every field over its built-in default, object fields merged. */
 export function resolveSettings(settings: HarnessSettings | undefined): Settings {
 	const reminder = settings?.compaction?.softReminder;
 	if (reminder && !(reminder.threshold > 0 && reminder.threshold < 1))
 		throw new RangeError("softReminder.threshold must be between 0 and 1");
+	const bandError = softReminderBandError(reminder?.band);
+	if (bandError !== undefined) throw new RangeError(`softReminder.${bandError}`);
 	const extensions = settings?.extensions;
 	const { fetch, ...stream } = settings?.stream ?? {};
 	return {

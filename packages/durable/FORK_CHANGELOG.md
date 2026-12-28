@@ -34,6 +34,7 @@
 
 ### Fixed
 
+- Durable and Roam reject malformed `softReminder.band` settings instead of silently disabling the passive reminder.
 - Durable compacts and retries once after context-truncated replies and silent overflows. Roam and Durable reject switching a hosted reasoning window to standard mode until the context is reset.
 - Fuzzy edits preserve untouched text on the same line, Unicode boundaries and literal carriage returns. Editing invalid UTF-8 now fails without rewriting the file ([#10655](https://github.com/earendil-works/pi/issues/10655)).
 - An aborted or timed-out `NodeExecutionEnv.exec()` shell command on macOS no longer lets a waiting shell go on to its later steps after the current step is killed. A step that the shell was starting when the kill landed, which that kill can miss, is now killed as soon as `NodeExecutionEnv` sees the shell exit; the same applies when `cleanup()` kills the command.

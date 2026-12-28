@@ -3,7 +3,7 @@
 // settings).
 
 import { type ComposeContext, checkValue, type RegistryTable, type TableItem } from "@earendil-works/pi-roam/v1";
-import type { Extension } from "@earendil-works/pi-roam/v1/worker";
+import { type Extension, softReminderBandError } from "@earendil-works/pi-roam/v1/worker";
 import { CompactionSettings, RETRY_FIELDS, ReasoningPersistence, STREAM_FIELDS, validateMaxTurns } from "./contract.ts";
 import type { RunAgentSettings, RunSettings } from "./contract.worker.ts";
 
@@ -83,15 +83,19 @@ export function runSettings(table: RegistryTable<RunSettings>, { report }: Compo
 	return { ...PI_ROAM_RUN_SETTINGS, ...(settings as RunSettings) };
 }
 
-/** The `softReminder` hook is a function, so validate it and its numeric threshold here rather than by schema. */
+/** The `softReminder` hook is a function, so validate it, its threshold, and its band here rather than by schema. */
 function softReminderError(value: unknown): string | undefined {
 	if (typeof value !== "object" || value === null) return "expected an object with threshold and hook";
-	const { threshold, hook } = value as { readonly threshold?: unknown; readonly hook?: unknown };
+	const { threshold, hook, band } = value as {
+		readonly threshold?: unknown;
+		readonly hook?: unknown;
+		readonly band?: unknown;
+	};
 	if (typeof threshold !== "number" || !(threshold > 0 && threshold < 1)) {
 		return "threshold must be between 0 and 1";
 	}
 	if (typeof hook !== "function") return "hook must be a function";
-	return undefined;
+	return softReminderBandError(band);
 }
 
 /** Validates typed run setting fields (`stream`, `retry`, `agent`), dropping invalid entries and reporting them. */

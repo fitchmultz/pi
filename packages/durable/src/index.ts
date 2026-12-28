@@ -36,6 +36,7 @@ export {
 	DEFAULT_RETRY_POLICY,
 	requiresHostedPersistence,
 	resolveCompactionPolicy,
+	softReminderBandError,
 } from "./harness/agent.ts";
 export {
 	type CompactionCheckpoint,

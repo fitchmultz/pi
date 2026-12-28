@@ -826,6 +826,41 @@ describe("generation", () => {
 		expect(resolveSettings({ progress: { persistWithinMs: 0 } }).progress.persistWithinMs).toBe(0);
 	});
 
+	it("rejects invalid softReminder bands and accepts valid ones", () => {
+		const hook = () => undefined;
+		const settingsWithBand = (band: unknown): HarnessSettings => {
+			return { compaction: { softReminder: { threshold: 0.7, band, hook } } } as unknown as HarnessSettings;
+		};
+		const invalidBands: readonly unknown[] = [
+			{ maxTokens: -1, fraction: 0.1 },
+			{ maxTokens: 0, fraction: 0.1 },
+			{ maxTokens: 1.5, fraction: 0.1 },
+			{ maxTokens: 10, fraction: 0 },
+			{ maxTokens: 10, fraction: 1.5 },
+			{ maxTokens: 10, fraction: Number.NaN },
+			{ maxTokens: 10, fraction: Number.POSITIVE_INFINITY },
+			{ maxTokens: "10", fraction: 0.5 },
+			null,
+			1,
+			[],
+		];
+		for (const band of invalidBands) {
+			expect(() => resolveSettings(settingsWithBand(band))).toThrow(RangeError);
+			expect(() => resolveSettings(settingsWithBand(band))).toThrow("softReminder.band");
+		}
+		for (const band of [
+			{ maxTokens: 1, fraction: 1 },
+			{ maxTokens: 32000, fraction: 0.7 },
+		]) {
+			const settings = resolveSettings(settingsWithBand(band));
+			expect(settings.compaction.softReminder?.band).toEqual(band);
+		}
+		// An omitted band and the threshold bounds are still validated as before.
+		const withoutBand = resolveSettings({ compaction: { softReminder: { threshold: 0.7, hook } } });
+		expect(withoutBand.compaction.softReminder).toEqual({ threshold: 0.7, hook });
+		expect(() => resolveSettings({ compaction: { softReminder: { threshold: 1, hook } } })).toThrow(RangeError);
+	});
+
 	it("commits partials no more often than progress.partialIntervalMs", async () => {
 		const shortStream = (): ReturnType<Models["streamSimple"]> => {
 			const events = async function* () {

@@ -158,6 +158,34 @@ describe("HarnessSettings", () => {
 			},
 		]);
 	});
+	it("rejects a soft reminder with an invalid band before claiming it, so a valid sibling wins", () => {
+		const softReminder = { threshold: 0.7, hook: () => undefined };
+		const valid = { ...softReminder, band: { maxTokens: 1, fraction: 1 } };
+		const nan = Number.NaN;
+		const cases: readonly { readonly band: unknown; readonly error: string }[] = [
+			{ band: { maxTokens: -1, fraction: 0.1 }, error: "band.maxTokens must be a positive safe integer" },
+			{ band: { maxTokens: 0, fraction: 0.1 }, error: "band.maxTokens must be a positive safe integer" },
+			{ band: { maxTokens: 1.5, fraction: 0.1 }, error: "band.maxTokens must be a positive safe integer" },
+			{ band: { maxTokens: 10, fraction: 0 }, error: "band.fraction must be greater than 0 and at most 1" },
+			{ band: { maxTokens: 10, fraction: 1.5 }, error: "band.fraction must be greater than 0 and at most 1" },
+			{ band: { maxTokens: 10, fraction: nan }, error: "band.fraction must be greater than 0 and at most 1" },
+			{ band: null, error: "band must be an object with maxTokens and fraction" },
+			{ band: 1, error: "band must be an object with maxTokens and fraction" },
+			{ band: [], error: "band must be an object with maxTokens and fraction" },
+		];
+		for (const { band, error } of cases) {
+			const { reports, context } = reporting();
+			const value = runSettings(
+				[
+					entry<RunSettings>("bad", { compaction: { softReminder: { ...softReminder, band } as never } }),
+					entry<RunSettings>("good", { compaction: { softReminder: valid } }),
+				],
+				context,
+			);
+			assert.deepEqual(value.compaction, { softReminder: valid });
+			assert.deepEqual(reports, [{ message: `invalid compaction.softReminder: ${error}`, plugins: ["bad"] }]);
+		}
+	});
 	it("ignores unset optional stream and retry settings without reporting conflicts", () => {
 		const { reports, context } = reporting();
 		const value = runSettings(
