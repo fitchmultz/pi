@@ -12,6 +12,7 @@ import { DescriptionIcon, UploadFileIcon, useMessages } from "@earendil-works/pi
 import { MentionChip, type MentionParts } from "@earendil-works/pi-roam/v1/web/mentions";
 import { createContext, type ReactNode, use, useSyncExternalStore } from "react";
 import styles from "./composer.module.css";
+import type { ShownMention } from "./content.ts";
 import type { Quote } from "./contract.web.ts";
 import { MentionChipView, WithTooltip } from "./mention-chip.tsx";
 import type { Marks } from "./mention-marks.ts";
@@ -109,6 +110,31 @@ export function toText(value: Message): string {
 /** The said text `parts` make, as the worker makes it: words, and each mention as `@<label>`. */
 export function saidText(parts: readonly SendPart[]): string {
 	return parts.map((part) => (typeof part === "string" ? part : `@${part.label}`)).join("");
+}
+
+/** The said text `parts` make and their mentions at their places in it, as the worker will store them. */
+export function placedSaid(parts: readonly SendPart[]): {
+	readonly text: string;
+	readonly mentions: readonly ShownMention[];
+} {
+	let text = "";
+	const mentions: ShownMention[] = [];
+	for (const part of parts) {
+		if (typeof part === "string") {
+			text += part;
+			continue;
+		}
+		const words = `@${part.label}`;
+		mentions.push({
+			type: part.type,
+			subject: part.subject,
+			label: part.label,
+			at: text.length,
+			end: text.length + words.length,
+		});
+		text += words;
+	}
+	return { text, mentions };
 }
 
 /**
@@ -352,7 +378,9 @@ function UploadChipView({ chip, uploads }: { readonly chip: UploadChip; readonly
 	const failed = state?.kind === "failed";
 	const uploading = state?.kind === "uploading";
 	const tooltip = failed
-		? failure(state.name, state.why)
+		? state.lost === true
+			? t("uploadLost", chip.label)
+			: failure(state.name, state.why)
 		: state?.kind === "pending"
 			? t("uploadsAtSend")
 			: uploading

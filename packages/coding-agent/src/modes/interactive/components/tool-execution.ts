@@ -109,7 +109,8 @@ export class ToolExecutionComponent extends Container {
 		this.contentBox = new Box(1, 1, (text: string) => theme.bg("toolPendingBg", text));
 		this.selfRenderContainer = new Container();
 
-		this.addChild(this.isSelfRenderShell() ? this.selfRenderContainer : this.contentBox);
+		// The painted padding belongs to the card, but the spacer above it does not.
+		this.addChild(this.isSelfRenderShell() ? this.selfRenderContainer : this.createToggleRegion(this.contentBox));
 
 		this.updateDisplay();
 	}
@@ -172,7 +173,7 @@ export class ToolExecutionComponent extends Container {
 		});
 	}
 
-	private createResultRegion(component: Component): MouseRegion {
+	private createToggleRegion(component: Component): MouseRegion {
 		return new MouseRegion(component, (event) => {
 			if ((!this.result && !this.compactView) || event.type !== "click" || event.button !== "left") return undefined;
 			this.setExpanded(!this.expanded);
@@ -375,18 +376,20 @@ export class ToolExecutionComponent extends Container {
 		}
 		const renderContainer = selfRender ? this.selfRenderContainer : this.contentBox;
 		renderContainer.clear();
+		const addRenderer = (component: Component) =>
+			renderContainer.addChild(selfRender ? this.createToggleRegion(component) : component);
 
 		const callRenderer = this.toolDefinition?.renderCall;
 		if (!callRenderer) {
-			renderContainer.addChild(this.createResultRegion(this.createCallFallback()));
+			addRenderer(this.createCallFallback());
 		} else {
 			try {
 				const component = callRenderer(this.args, theme, this.getRenderContext(this.callRendererComponent));
 				this.callRendererComponent = component;
-				renderContainer.addChild(this.createResultRegion(component));
+				addRenderer(component);
 			} catch {
 				this.callRendererComponent = undefined;
-				renderContainer.addChild(this.createResultRegion(this.createCallFallback()));
+				addRenderer(this.createCallFallback());
 			}
 		}
 
@@ -395,7 +398,7 @@ export class ToolExecutionComponent extends Container {
 			if (!resultRenderer) {
 				const component = this.createResultFallback();
 				if (component) {
-					renderContainer.addChild(this.createResultRegion(component));
+					addRenderer(component);
 				}
 			} else {
 				try {
@@ -406,12 +409,12 @@ export class ToolExecutionComponent extends Container {
 						this.getRenderContext(this.resultRendererComponent),
 					);
 					this.resultRendererComponent = component;
-					renderContainer.addChild(this.createResultRegion(component));
+					addRenderer(component);
 				} catch {
 					this.resultRendererComponent = undefined;
 					const component = this.createResultFallback();
 					if (component) {
-						renderContainer.addChild(this.createResultRegion(component));
+						addRenderer(component);
 					}
 				}
 			}
