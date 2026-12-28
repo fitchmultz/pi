@@ -93,6 +93,8 @@ export const catalog = {
 		signInAgain: "重新登入",
 		signInProviderAgain: (provider: string) => `請重新登入 ${provider}。`,
 		signInAgainDetail: "請重新登入此供應商。",
+		signInFailed: "此供應商之前需要重新登入。",
+		signInProviderFailed: (provider: string) => `${provider} 之前需要重新登入。`,
 		used: (tool: string, count: number, _place: "first" | "later") =>
 			count === 1 ? `已使用 ${tool}` : `已使用 ${tool} ${formatNumber(count)} 次`,
 		failures: (count: number) => `${formatNumber(count)} 個失敗`,

@@ -556,9 +556,10 @@ describe("the transcript", () => {
 				return found;
 			});
 		let row = await notice();
-		await waitFor(() =>
-			assert.ok(row.querySelector('[data-notice-action="retry"]') !== null, "retry the current run"),
-		);
+		await waitFor(() => {
+			assert.ok(row.querySelector('[data-notice-action="retry"]') !== null, "retry the current run");
+			assert.ok(row.textContent?.includes("Old needed a sign-in again."), "the failure cause stays visible");
+		});
 		assert.ok(!row.textContent?.includes("Sign in to Old again."), "no sign-in command while Retry is next");
 		assert.ok(row.querySelector('[data-notice-action="pick-model"]') !== null, "pick another model");
 		assert.ok(row.querySelector('[data-notice-action="sign-in"]') === null, "not signed in on the wrong provider");
@@ -604,6 +605,7 @@ describe("the transcript", () => {
 			),
 		);
 		assert.ok(row.querySelector('[data-notice-action="sign-in"]') === null, "no sign-in action");
+		assert.ok(row.textContent?.includes("needed a sign-in again."), "the failure cause stays visible");
 		assert.ok(!row.textContent?.includes("Sign in to"), "no sign-in command while Retry is next");
 	});
 
@@ -630,7 +632,24 @@ describe("the transcript", () => {
 		});
 		await waitFor(() => assert.ok(row.querySelector('[data-notice-action="retry"]') !== null));
 		assert.ok(row.querySelector('[data-notice-action="sign-in"]') === null);
+		assert.ok(row.textContent?.includes("needed a sign-in again."), "the failure cause stays visible");
 		assert.ok(!row.textContent?.includes("Sign in to"), "no sign-in command while Retry is next");
+	});
+
+	it("keeps a historical sign-in failure descriptive instead of commanding sign-in", async () => {
+		const w = await world();
+		await w.write.failed({ error: "providers: OpenAI needs a sign-in again." }, context);
+		await w.write.failed({ error: "the provider said no" }, context);
+		w.show();
+		await waitFor(() =>
+			assert.ok(
+				[...document.querySelectorAll<HTMLElement>('[data-notice="negative"]')].some((row) =>
+					row.textContent?.includes("OpenAI needed a sign-in again."),
+				),
+				"the historical failure keeps its cause",
+			),
+		);
+		assert.ok(!document.body.textContent?.includes("Sign in to OpenAI again."), "no imperative sign-in command");
 	});
 
 	it("keeps a written draft across a failure and Retry without sending it", async () => {

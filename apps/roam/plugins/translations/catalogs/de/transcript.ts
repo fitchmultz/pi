@@ -98,6 +98,8 @@ export const catalog = {
 		signInAgain: "Erneut anmelden",
 		signInProviderAgain: (provider: string) => `Melde dich erneut bei ${provider} an.`,
 		signInAgainDetail: "Melde dich erneut bei diesem Anbieter an.",
+		signInFailed: "Bei diesem Anbieter war erneut eine Anmeldung nötig.",
+		signInProviderFailed: (provider: string) => `Bei ${provider} war erneut eine Anmeldung nötig.`,
 		used: (tool: string, count: number) =>
 			count === 1 ? `${tool} verwendet` : `${tool} ${formatNumber(count)}-mal verwendet`,
 		failures: (count: number) => `${formatNumber(count)} fehlgeschlagen`,

@@ -199,8 +199,8 @@ export function FailedRow({ entry, latest = false }: { readonly entry: EntryReco
 		signIn === undefined
 			? detail
 			: signIn.providerName === undefined
-				? t("signInAgainDetail")
-				: t("signInProviderAgain", signIn.providerName);
+				? t("signInFailed")
+				: t("signInProviderFailed", signIn.providerName);
 	return <FailureNotice actions={NO_ACTIONS} detail={shown} text={t("answerFailed")} />;
 }
 
@@ -322,7 +322,9 @@ function ActiveFailure({
 		signIn === undefined
 			? detail
 			: signInAction === undefined
-				? undefined
+				? providerName === undefined
+					? t("signInFailed")
+					: t("signInProviderFailed", providerName)
 				: providerName === undefined
 					? t("signInAgainDetail")
 					: t("signInProviderAgain", providerName);
