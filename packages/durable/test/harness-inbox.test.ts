@@ -30,7 +30,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { obj } from "@earendil-works/pi-schema";
 import { afterEach, describe, expect, it } from "vitest";
-import { recordUsage } from "../src/harness/usage.ts";
+import { addUsage, recordUsage } from "../src/harness/usage.ts";
 import { openNodeSqliteStorage } from "../src/storage/sqlite/node.ts";
 import { allEntries, type ChatSetup, chatSetup, openChat, textOf, waitFor } from "./chat-support.ts";
 import { addHooks, addTool } from "./harness-support.ts";
@@ -1048,6 +1048,53 @@ describe("usage", () => {
 		expect(Object.keys(total.tools)).toEqual(names);
 		for (const name of names) expect(Object.getOwnPropertyDescriptor(total.tools, name)?.value.output).toBe(2);
 		await harness.close(context);
+	});
+
+	it("aggregates cacheWrite12h, inputTokensByModality, and totalFromProvider across empty and populated totals", () => {
+		const fresh: Usage = {
+			input: 0,
+			output: 0,
+			cacheRead: 0,
+			cacheWrite: 0,
+			totalTokens: 0,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		};
+		const providerTurn1: Usage = {
+			input: 10,
+			output: 5,
+			cacheRead: 2,
+			cacheWrite: 3,
+			cacheWrite12h: 4,
+			inputTokensByModality: { text: 7, image: 3 },
+			totalTokens: 20,
+			cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0, total: 3, totalFromProvider: true },
+		};
+		const providerTurn2: Usage = {
+			input: 6,
+			output: 4,
+			cacheRead: 0,
+			cacheWrite: 0,
+			cacheWrite12h: 6,
+			inputTokensByModality: { text: 4, audio: 2 },
+			totalTokens: 10,
+			cost: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, total: 2, totalFromProvider: true },
+		};
+		addUsage(fresh, providerTurn1);
+		addUsage(fresh, providerTurn2);
+		expect(fresh.cacheWrite12h).toBe(10);
+		expect(fresh.inputTokensByModality).toEqual({ text: 11, image: 3, audio: 2 });
+		expect(fresh.cost.totalFromProvider).toBe(true);
+
+		const estimatedTurn: Usage = {
+			input: 1,
+			output: 1,
+			cacheRead: 0,
+			cacheWrite: 0,
+			totalTokens: 2,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		};
+		addUsage(fresh, estimatedTurn);
+		expect(fresh.cost.totalFromProvider).toBe(false);
 	});
 
 	it("keeps usage totals exact across reopen, counting a partial converted after reopen once", async () => {

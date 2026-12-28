@@ -8,7 +8,51 @@ import { NodeExecutionEnv } from "../src/env/node.ts";
 import type { ToolDiagnostic, ToolExecutionApi } from "../src/harness/types.ts";
 import { detectSupportedImageMimeType } from "../src/tools/image.ts";
 import { createReadTool } from "../src/tools/read.ts";
-import { DEFAULT_MAX_BYTES, formatSize, truncateHead } from "../src/truncate.ts";
+import {
+	DEFAULT_MAX_BYTES,
+	DEFAULT_MAX_LINES,
+	formatSize,
+	STRUCTURED_MAX_BYTES,
+	truncateHead,
+	utf8ByteLength,
+} from "../src/truncate.ts";
+
+const MAX_NAMED_PAGES = 5;
+const PAST_END_LINES = 100;
+
+function referenceRemainingPageOffsets(
+	allLines: readonly string[],
+	start: number,
+	totalFileLines: number,
+): number[] | undefined {
+	const offsets = [start + 1];
+	let pageLines = 0;
+	let pageBytes = 0;
+	for (let line = start; line < totalFileLines; line++) {
+		const size = utf8ByteLength(allLines[line]!);
+		if (size > DEFAULT_MAX_BYTES) return undefined;
+		const joinedBytes = pageBytes + size + (pageLines > 0 ? 1 : 0);
+		if (pageLines < DEFAULT_MAX_LINES && joinedBytes <= DEFAULT_MAX_BYTES) {
+			pageLines++;
+			pageBytes = joinedBytes;
+			continue;
+		}
+		if (offsets.length === MAX_NAMED_PAGES) return undefined;
+		offsets.push(line + 1);
+		pageLines = 1;
+		pageBytes = size;
+	}
+	return offsets;
+}
+
+function referenceReadCallsAt(offsets: number[], qualifiers: string[]): string {
+	const list =
+		offsets.length === 1
+			? `offset ${offsets[0]}`
+			: `offsets ${offsets.slice(0, -1).join(", ")} and ${offsets[offsets.length - 1]}`;
+	const conditions = qualifiers.length > 0 ? ` with ${qualifiers.join(" and ")}` : "";
+	return `call read at ${list}${conditions}${offsets.length > 1 ? " in one response" : ""}`;
+}
 
 /**
  * The `read` tool before bounded reads, kept as the reference: it decodes the whole file, splits it into lines, and
@@ -26,27 +70,35 @@ function referenceRead(bytes: Uint8Array, path: string, offset: number | undefin
 	}
 	const textContent = new TextDecoder().decode(bytes);
 	const allLines = textContent.split("\n");
-	const totalFileLines = allLines.length;
-	const startLine = offset ? Math.max(0, offset - 1) : 0;
-	const startLineDisplay = startLine + 1;
-	if (startLine >= allLines.length) {
-		throw new Error(`Offset ${offset} is beyond end of file (${allLines.length} lines total)`);
-	}
-	let selectedContent: string;
-	let userLimitedLines: number | undefined;
-	if (limit !== undefined) {
-		const endLine = Math.min(startLine + limit, allLines.length);
-		selectedContent = allLines.slice(startLine, endLine).join("\n");
-		userLimitedLines = endLine - startLine;
+	const fileEndsWithNewline = bytes.length > 0 && bytes[bytes.length - 1] === 0x0a;
+	const totalFileLines = fileEndsWithNewline ? allLines.length - 1 : allLines.length;
+	const requestedStart = offset ? Math.max(0, offset - 1) : 0;
+	const recovered = requestedStart >= allLines.length;
+	const tailLines = limit !== undefined && Number.isFinite(limit) && limit >= 1 ? Math.trunc(limit) : PAST_END_LINES;
+	const startLine = recovered ? Math.max(0, totalFileLines - tailLines) : requestedStart;
+	const effectiveLimit = recovered ? undefined : limit;
+	const sliceStart = Number.isNaN(startLine) ? 0 : Math.trunc(startLine);
+	const startLineDisplay = sliceStart + 1;
+	let selectedLines: string[];
+	if (effectiveLimit !== undefined) {
+		const endLine = Math.min(startLine + effectiveLimit, allLines.length);
+		selectedLines = allLines.slice(startLine, endLine);
 	} else {
-		selectedContent = allLines.slice(startLine).join("\n");
+		selectedLines = allLines.slice(startLine);
 	}
+	const selectedContent = selectedLines.join("\n");
 	const { content: headText, ...truncation } = truncateHead(selectedContent);
 	const diagnostics: ToolDiagnostic[] = [];
+	if (recovered) {
+		diagnostics.push({
+			severity: "info",
+			message: `Offset ${offset} is past the end: the file has ${totalFileLines} lines. Reading from line ${sliceStart + 1} instead.`,
+		});
+	}
 	let outputText = headText;
 	let details: object | undefined;
 	if (truncation.firstLineExceedsLimit) {
-		const lineBytes = new TextEncoder().encode(allLines[startLine]);
+		const lineBytes = new TextEncoder().encode(allLines[sliceStart]);
 		const end = characterEnd(lineBytes, DEFAULT_MAX_BYTES);
 		outputText = new TextDecoder().decode(lineBytes.subarray(0, end));
 		diagnostics.push({
@@ -58,24 +110,50 @@ function referenceRead(bytes: Uint8Array, path: string, offset: number | undefin
 	} else if (truncation.truncated) {
 		const endLineDisplay = startLineDisplay + truncation.outputLines - 1;
 		const nextOffset = endLineDisplay + 1;
+		const remaining = totalFileLines - endLineDisplay;
 		const limitText = truncation.truncatedBy === "lines" ? "" : ` (${formatSize(DEFAULT_MAX_BYTES)} limit)`;
+		const shown = `Showing lines ${startLineDisplay}-${endLineDisplay} of ${totalFileLines}${limitText}.`;
+		const next = `Use offset=${nextOffset} to continue.`;
+		let notice: string;
+		if (remaining <= 0) {
+			notice = `${shown} Only the final newline was omitted.`;
+		} else {
+			const offsets = Number.isInteger(nextOffset)
+				? referenceRemainingPageOffsets(allLines, nextOffset - 1, totalFileLines)
+				: undefined;
+			if (offsets === undefined) {
+				notice = `${shown} ${remaining} lines remain. ${next}`;
+			} else if (offsets.length === 1 && effectiveLimit === undefined) {
+				notice = `${shown} ${next}`;
+			} else {
+				const qualifiers = effectiveLimit === undefined ? [] : ["no limit"];
+				notice = `${shown} ${remaining} lines remain: to read them all, ${referenceReadCallsAt(offsets, qualifiers)}. For a part, use offset=${nextOffset} and a limit.`;
+			}
+		}
 		diagnostics.push({
 			severity: "info",
 			code: "truncated",
-			message: `Showing lines ${startLineDisplay}-${endLineDisplay} of ${totalFileLines}${limitText}. Use offset=${nextOffset} to continue.`,
+			message: notice,
 		});
 		details = { truncation };
-	} else if (userLimitedLines !== undefined && startLine + userLimitedLines < allLines.length) {
-		const remaining = allLines.length - (startLine + userLimitedLines);
-		const nextOffset = startLine + userLimitedLines + 1;
-		diagnostics.push({
-			severity: "info",
-			message: `${remaining} more lines in file. Use offset=${nextOffset} to continue.`,
-		});
+	} else if (effectiveLimit !== undefined && !Number.isNaN(effectiveLimit)) {
+		const endLineExclusive = sliceStart + selectedLines.length;
+		if (endLineExclusive < totalFileLines) {
+			const remaining = totalFileLines - endLineExclusive;
+			const nextOffset = endLineExclusive + 1;
+			diagnostics.push({
+				severity: "info",
+				message: `${remaining} more ${remaining === 1 ? "line" : "lines"} in file. Use offset=${nextOffset} to continue.`,
+			});
+		}
 	}
+	const structuredOutput =
+		limit === undefined && truncation.truncated && utf8ByteLength(selectedContent) <= STRUCTURED_MAX_BYTES
+			? selectedContent
+			: outputText;
 	return {
 		output: outputText === "" ? [] : [{ type: "text", text: outputText }],
-		structuredOutput: outputText,
+		structuredOutput,
 		...(details === undefined ? {} : { details }),
 		diagnostics,
 	};

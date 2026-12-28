@@ -4,7 +4,7 @@
 //! of output at absolute offsets and serves the daemon's attachments (`Listener`: a Unix socket, or on Windows a
 //! named pipe), until the terminal is closed or a day after the program ended.
 
-use super::{Listener, PROTOCOL, Stream, detach_stdio, place, prepare_holder};
+use super::{ENDED_LIFETIME, Listener, PROTOCOL, Stream, detach_stdio, place, prepare_holder};
 use crate::errors::Failure;
 use crate::exec::{Ending, Groups, Message, Registered, register, start_waiter};
 use crate::frame::{self, ERROR, EVENT, Frame, RESULT};
@@ -21,8 +21,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Output kept for replay.
 const RING_BYTES: usize = 4 * 1024 * 1024;
-/// A holder whose program ended exits this long after the end unless it was closed before.
-const ENDED_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
 /// How often the holder checks that its socket and metadata are still in place, to recreate them after a cleaner of
 /// temporary files removed them.
 const CHECK_INTERVAL: Duration = Duration::from_secs(5);

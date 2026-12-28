@@ -259,6 +259,10 @@ export interface CodemodeRunOptions {
 	globals?: CodemodeDeclaredGlobal[];
 	/** Namespaces whose tools may arrive while the script runs, as {@link CodemodeExecuteOptions.pendingNamespaces}; their calls go to `onCall`. */
 	pendingNamespaces?: readonly string[];
+	/** Decode a structured result's image field only when show() prints it. Without a decoder it remains JSON. */
+	prepareImageField?: CodemodeExecuteOptions["prepareImageField"];
+	/** Report `phase: "parse"` on deterministic script syntax errors (default: false to preserve replay diagnostics). */
+	reportParsePhase?: boolean;
 	store?: Readonly<Record<string, unknown>>;
 	signal?: AbortSignal;
 	/** Deadline of this run in ms. Default: none (not the sandbox's default). */

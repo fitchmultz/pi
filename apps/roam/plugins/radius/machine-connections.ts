@@ -55,7 +55,9 @@ export class MachineConnections {
 		context: Context,
 	): Promise<ExecutionEnv> {
 		const { connection } = await this.#connected(machine, workspace, context);
-		return new this.#connecting.RemoteExecutionEnv({ connection, id: filesOf(machine), cwd: location.folder });
+		const { RemoteExecutionEnv } = this.#connecting;
+		const target = RemoteExecutionEnv.target(await connection.info(context.abortSignal));
+		return new RemoteExecutionEnv({ connection, id: filesOf(machine), cwd: location.folder, ...target });
 	}
 
 	/** A program started at `location` on machine `machine`, held in `workspace`, on the machine's current connection. */

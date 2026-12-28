@@ -6,6 +6,6 @@ import { ProbeBox } from "./contract.ts";
 
 export default defineFacet((host) => {
 	thingServer(host, ProbeBox, {
-		implement: () => ({ status: constant("ready" as const), label: () => constant("a box") }),
+		implement: () => ({ status: constant("ready" as const), info: constant(null), label: () => constant("a box") }),
 	});
 });

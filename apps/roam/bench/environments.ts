@@ -325,7 +325,12 @@ const folder = await mkdtemp(join(tmpdir(), "pi-roam-bench-environments-"));
 await writeFile(join(folder, "one-mib"), Buffer.alloc(1024 * 1024, 7));
 const connection = new Connection({ command: [daemon] });
 const node = new NodeExecutionEnv({ cwd: folder });
-const remote = new RemoteExecutionEnv({ connection, id: "node:local", cwd: folder });
+const remote = new RemoteExecutionEnv({
+	connection,
+	id: "node:local",
+	cwd: folder,
+	...RemoteExecutionEnv.target(await connection.info()),
+});
 const listingEnv = new LocalExecutionEnv({ cwd: folder, connection });
 await remote.exec("true", {}, context);
 for (const [name, env] of [

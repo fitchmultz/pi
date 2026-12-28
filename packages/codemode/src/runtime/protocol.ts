@@ -36,6 +36,8 @@ export interface VmStartData {
 	 * `seq` order, and `started`/`idle` messages.
 	 */
 	deterministic?: { startedAt: number; seed: number };
+	/** Report `phase: "parse"` on deterministic script syntax errors. */
+	reportParsePhase?: boolean;
 }
 
 export interface WorkerData extends VmStartData {

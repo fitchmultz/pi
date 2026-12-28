@@ -52,7 +52,9 @@ const FEATURES: &[&str] = &[
     "search",
     "pty",
     "keptPty",
+    "keptJobs",
     "stagedWrite",
+    "execStdin",
 ];
 /// The npm package version this daemon ships with (build.rs).
 const VERSION: &str = env!("PI_ENV_VERSION");
@@ -345,7 +347,7 @@ impl Server {
             }
             "exec" => plain(exec::run(
                 id,
-                exec::ExecRequest::from_json(json)?,
+                exec::ExecRequest::from_json(json, payload)?,
                 &self.tmpdir,
                 &self.output,
                 control,
@@ -374,6 +376,13 @@ impl Server {
                 control,
                 &self.terminals,
             )),
+            "jobStart" => plain(kept::jobs::start(json)),
+            "jobAttach" => plain(kept::jobs::attach(id, json, &self.output, control)),
+            "jobInfo" => plain(kept::jobs::info(json)),
+            "jobList" => plain(kept::jobs::list(json)),
+            "jobLog" => kept::jobs::log(json),
+            "jobCancel" => plain(kept::jobs::cancel(json)),
+            "jobRemove" => plain(kept::jobs::remove(json)),
             "ptyList" => plain(kept::list(json)),
             "ptyClose" => plain(kept::close(json)),
             "process" => plain(process::run(
@@ -459,7 +468,7 @@ fn start_workers() -> Sender<Job> {
 fn respond(server: &Server, id: u32, request: Frame, control: Arc<Control>) {
     let is_exec = matches!(
         request.json["op"].as_str(),
-        Some("exec" | "pty" | "ptyAttach" | "process")
+        Some("exec" | "pty" | "ptyAttach" | "process" | "jobAttach")
     );
     let reply = match server.dispatch(id, &request.json, request.payload, &control) {
         Ok((json, payload)) => Frame::with_payload(RESULT, id, json, payload),
@@ -551,10 +560,23 @@ fn serve_frames(server: &Arc<Server>, input: &mut dyn Read) -> io::Result<()> {
                 // Registered before the request runs, so a cancel right behind it is not lost.
                 let control = Arc::new(Control::default());
                 server.controls.lock().unwrap().insert(id, control.clone());
-                // Commands and watchers last; they get their own threads (watchers recurse through trees).
+                // Long-running commands, recursive watches, and stale job recovery must not occupy the file pool.
                 if matches!(
                     request.json["op"].as_str(),
-                    Some("exec" | "watch" | "pty" | "ptyAttach" | "process")
+                    Some(
+                        "exec"
+                            | "watch"
+                            | "pty"
+                            | "ptyAttach"
+                            | "process"
+                            | "jobStart"
+                            | "jobAttach"
+                            | "jobInfo"
+                            | "jobList"
+                            | "jobLog"
+                            | "jobCancel"
+                            | "jobRemove"
+                    )
                 ) {
                     let worker = server.clone();
                     let spawned = thread::Builder::new()
@@ -687,6 +709,7 @@ fn main() {
             std::process::exit(0);
         }
         Some("--version") => println!("pi-env {VERSION}"),
+        Some("hold-job") => std::process::exit(kept::hold_job(&args[2..])),
         Some("hold") => std::process::exit(kept::hold(&args[2..])),
         Some(command @ ("agent" | "install" | "enroll" | "status" | "uninstall" | "paths")) => {
             std::process::exit(agent::main(command, &args[2..]));

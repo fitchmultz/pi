@@ -50,7 +50,7 @@ function connect(script: string): Connection {
 }
 
 function environment(connection: Connection): RemoteExecutionEnv {
-	return new RemoteExecutionEnv({ connection, id: "pi-env:test", cwd: "/" });
+	return new RemoteExecutionEnv({ os: "linux", arch: "x64", connection, id: "pi-env:test", cwd: "/" });
 }
 
 /** How long `promise` takes to settle, and its rejection, if any. */

@@ -677,6 +677,8 @@ export {
 	RequestInboxPage,
 	type RequestOutcome,
 	type RequestView,
+	SecretPromptInbox,
+	type SecretPromptView,
 	SessionRequestDelivery,
 	SessionRequestDeliveryResult,
 	SessionRequestPage,
@@ -684,6 +686,7 @@ export {
 	SessionRequestRow,
 	SessionRequests,
 	SessionRequestWrites,
+	SessionSecretPrompts,
 } from "../../things/request-contract.ts";
 export { Question } from "../../things/request-question.ts";
 export { custom, everyone, first, majority, quorum } from "../../things/request-rules.ts";

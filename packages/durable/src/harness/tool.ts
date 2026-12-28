@@ -829,8 +829,7 @@ async function startAttempt(
 				: undefined,
 		retainedOutput: () => {
 			assertLive();
-			const retained = reported.output.snapshot();
-			return { text: retained.text, truncated: retained.droppedBytes > 0 };
+			return reported.output.snapshot();
 		},
 		diagnostic: (diagnostic) => {
 			assertLive();
@@ -1432,10 +1431,17 @@ function nestedResult(
 	listed: Listed,
 ): NestedToolExecutionResult {
 	const diagnostics = result.diagnostics ?? [];
+	const textItems =
+		structured && typeof result.structuredOutput === "string" && result.output !== undefined
+			? result.output.flatMap((item) => (item.type === "text" ? [item.text] : []))
+			: [];
+	const modelText = textItems.length > 0 ? textItems.join("\n") : undefined;
+	const output = modelText !== undefined && modelText !== result.structuredOutput ? modelText : undefined;
 	const nested = {
 		taskId,
 		structuredOutput: result.structuredOutput,
 		structured: structured ? true : undefined,
+		output,
 		isError: result.isError ?? false,
 		details: result.details,
 		diagnostics: listed.dropped === undefined ? diagnostics : [...diagnostics, listed.dropped],
@@ -1452,8 +1458,12 @@ function nestedResult(
  * Create nested call `key` of the call `parentCallId` in one commit: its tool task, owned by the calling task, its slot,
  * and its `NestedCallDoc`. A key already made returns that call's task when it names the same tool and arguments.
  */
-async function startNestedCall(
-	runtime: Runtime,
+export async function startNestedCall(
+	runtime: {
+		readonly taskId: TaskId;
+		readonly conversationId: ConversationId;
+		commit(fn: (tx: Tx) => Promise<undefined>, context: Context): Promise<unknown>;
+	},
 	parentCallId: string,
 	name: string,
 	args: JsonObject,

@@ -22,6 +22,7 @@ import {
 } from "@earendil-works/pi-roam/v1/server";
 import type { MachineConnection, MachineConnector, MachineHost } from "./contract.server.ts";
 import { plainFetch, ThisDevice } from "./contract.ts";
+import { keptJobs } from "./kept-jobs.ts";
 import { keptTerminals } from "./kept-terminals.ts";
 import { type LocalMode, thisDeviceEnvs } from "./local-mode.ts";
 
@@ -59,16 +60,20 @@ async function connectThisDevice(
 		RemoteExecutionEnv,
 		openProcess,
 	});
-	try {
-		await envs.ready(context.abortSignal);
-	} catch (error) {
-		envs.close();
-		throw error;
-	}
 	const { connection } = envs;
-	const env = envs.at(ROOT);
+	let env: ExecutionEnv;
+	let jobs: MachineHost["jobs"];
 	let hidden: readonly string[];
 	try {
+		env = await envs.at(ROOT, context.abortSignal);
+		// The optional daemon stays lazy, like kept terminals. Each job call checks its negotiated
+		// capabilities before sending anything. A required daemon already answered hello in `at`.
+		if (
+			connection &&
+			(mode.kind === "listing" || (await connection.info(context.abortSignal)).features?.includes("keptJobs"))
+		) {
+			jobs = keptJobs(connection);
+		}
 		// Placed, as the folders compared with them are: an 8.3 name or a link of Pi's data folder is no way past it.
 		hidden = await Promise.all([dataDir, stateDir].map(async (folder) => placedHidden(env, folder, context)));
 	} catch (error) {
@@ -77,13 +82,14 @@ async function connectThisDevice(
 	}
 	const host: MachineHost = {
 		env,
+		info: { os: env.os, arch: env.arch },
 		home,
 		hidden,
 		platform: PLATFORM,
 		uploads: deviceUploads(process.platform, process.env, home, profile),
 		// The server runs on This device: its requests already leave from it.
 		fetch: plainFetch,
-		...(connection === undefined ? {} : { terminals: keptTerminals(connection) }),
+		...(connection === undefined ? {} : { terminals: keptTerminals(connection), jobs }),
 	};
 	return { host, close: () => envs.close() };
 }

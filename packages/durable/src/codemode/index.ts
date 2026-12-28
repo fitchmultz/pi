@@ -1,8 +1,11 @@
 export {
+	CODEMODE_BACKGROUND_TASK_NAME,
 	CODEMODE_MODULE_VERSION,
 	CODEMODE_TOOL_NAME,
 	type CodemodeGlobal,
 	type CodemodeNestedCall,
+	CodemodeRepairDoc,
+	type CodemodeRepairRecord,
 	CodemodeStoreDoc,
 	type CodemodeToolDetails,
 	type CodemodeToolInput,

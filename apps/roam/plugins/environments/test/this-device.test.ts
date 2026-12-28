@@ -14,10 +14,11 @@ import assert from "node:assert/strict";
 import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, it } from "node:test";
+import { afterEach, beforeEach, describe, it, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT as context, until } from "@earendil-works/pi-roam/v1";
 import {
+	Connection,
 	type ExecutionEnv,
 	LocalExecutionEnv,
 	NodeExecutionEnv,
@@ -35,6 +36,7 @@ import {
 	type MachineHost,
 	reachMachine,
 	reconnectMachine,
+	removeKeptJobs,
 	scratchRootOf,
 } from "../contract.server.ts";
 import { Machine, type MachineId, ThisDevice } from "../contract.ts";
@@ -142,7 +144,9 @@ describe("This device's host", () => {
 		async () => {
 			process.env.PI_ROAM_PI_ENV_DAEMONS = dir;
 			delete process.env.PI_ROAM_LOCAL_PI_ENV;
-			const { env, terminals } = await reach(await start());
+			const { env, terminals, jobs, info } = await reach(await start());
+			assert.deepEqual(info, { os: process.platform, arch: process.arch });
+			assert.equal(jobs, undefined, "no kept jobs without a daemon");
 			assert.equal(terminals, undefined, "no kept terminals without a daemon");
 			assert.equal(env.listFiles, undefined, "no listFiles without a daemon");
 			assert.ok(env instanceof NodeExecutionEnv && !(env instanceof LocalExecutionEnv), "Node, no daemon");
@@ -176,6 +180,133 @@ describe("This device's host", () => {
 		const read = await env.readTextFile(join(root, "src", "a.ts"), context);
 		assert.ok(read.ok && read.value === "a");
 		assert.ok((await env.listFiles!(root, {}, context)).ok);
+	});
+});
+
+describe("This device's kept jobs", () => {
+	it(
+		"keeps Node files and commands usable while the optional daemon's hello is stalled",
+		{ skip: WINDOWS },
+		async (test) => {
+			daemon();
+			delete process.env.PI_ROAM_LOCAL_PI_ENV;
+			const hello = Promise.withResolvers<void>();
+			const info = Connection.prototype.info;
+			const probe = test.mock.method(
+				Connection.prototype,
+				"info",
+				async function (this: Connection, signal?: AbortSignal) {
+					await hello.promise;
+					return info.call(this, signal);
+				},
+			);
+			try {
+				const server = await start();
+				const host = await reach(server);
+				assert.equal(probe.mock.callCount(), 0, "reach did not start the optional daemon");
+				assert.ok(host.jobs, "jobs available at first reach");
+				const listing = host.jobs.list(`test:${server.pi}`);
+				assert.equal(probe.mock.callCount(), 1, "job discovery is now waiting for hello");
+				const file = join(dir, "node.txt");
+				await writeFile(file, "ready");
+				const read = await host.env.readTextFile(file, context);
+				assert.ok(read.ok && read.value === "ready");
+				assert.equal(await parentOf(host.env), process.pid);
+				hello.resolve();
+				assert.deepEqual(await listing, []);
+			} finally {
+				hello.resolve();
+			}
+		},
+	);
+
+	function olderDaemon(test: TestContext) {
+		daemon();
+		const info = Connection.prototype.info;
+		test.mock.method(Connection.prototype, "info", async function (this: Connection, signal?: AbortSignal) {
+			const hello = await info.call(this, signal);
+			return { ...hello, features: hello.features?.filter((feature) => feature !== "keptJobs") };
+		});
+	}
+
+	it("omits jobs when the connected daemon predates kept jobs", async (test) => {
+		olderDaemon(test);
+		process.env.PI_ROAM_LOCAL_PI_ENV = "1";
+		const host = await reach(await start());
+		assert.ok(host.terminals, "connected through a daemon with kept terminals");
+		assert.equal(host.jobs, undefined, "no jobs without negotiated support");
+	});
+
+	it("skips cleanup when the optional daemon lacks kept jobs", { skip: WINDOWS }, async (test) => {
+		olderDaemon(test);
+		delete process.env.PI_ROAM_LOCAL_PI_ENV;
+		const server = await start();
+		const { jobs } = await reach(server);
+		assert.ok(jobs);
+		const scope = `test:${server.pi}`;
+		await assert.rejects(jobs.list(scope), { name: "RemoteError", code: "not_supported" });
+		await removeKeptJobs(jobs, scope, () => true);
+	});
+
+	it("accepts concurrent removal after listing either a running or a finished job", async (test) => {
+		daemon();
+		const server = await start();
+		const scope = `test:${server.pi}`;
+		const { jobs } = await reach(server);
+		assert.ok(jobs);
+		try {
+			const running = await jobs.start({
+				scope,
+				id: "race",
+				cwd: dir,
+				command: [process.execPath, "-e", "setInterval(() => {}, 1000)"],
+				logPath: join(dir, "race.log"),
+			});
+			const finished = await jobs.cancel(scope, running.id);
+			await jobs.remove(scope, running.id);
+			// Replay each snapshot against the real daemon after another cleanup won the race.
+			const cancel = test.mock.fn(jobs.cancel);
+			const remove = test.mock.fn(jobs.remove);
+			for (const snapshot of [running, finished]) {
+				await removeKeptJobs({ ...jobs, cancel, remove, list: async () => [snapshot] }, scope, () => true);
+			}
+			assert.equal(cancel.mock.callCount(), 1);
+			assert.equal(remove.mock.callCount(), 1);
+		} finally {
+			await removeKeptJobs(jobs, scope, () => true);
+		}
+	});
+
+	it("reads a job after reconnecting and removes only the selected owner's jobs", async () => {
+		daemon();
+		const server = await start();
+		const scope = `test:${server.pi}`;
+		const { jobs } = await reach(server);
+		assert.ok(jobs);
+		try {
+			for (const id of ["mine", "other"]) {
+				await jobs.start({
+					scope,
+					id,
+					tag: id,
+					cwd: dir,
+					command: [process.execPath, "-e", "process.stdout.write('kept')"],
+					logPath: join(dir, `${id}.log`),
+				});
+			}
+			await server.host.root(async (ctx) => reconnectMachine(await thisDevice(server), ctx), context);
+			const { jobs: again } = await reach(server);
+			assert.ok(again && again !== jobs);
+			assert.equal((await again.wait(scope, "mine")).exitCode, 0);
+			assert.equal(new TextDecoder().decode((await again.log(scope, "mine")).bytes), "kept");
+			await removeKeptJobs(again, scope, (job) => job.tag === "mine");
+			assert.deepEqual(
+				(await again.list(scope)).map((job) => job.id),
+				["other"],
+			);
+		} finally {
+			await removeKeptJobs((await reach(server)).jobs, scope, () => true);
+		}
 	});
 });
 
@@ -255,11 +386,16 @@ describe("This device's status", () => {
 			const device = await thisDevice(server);
 			await server.holding(leo, server.pi, device, async (held, ctx) => {
 				assert.equal(held.status.value, "ready", "before any connect");
+				assert.equal(held.info.value, null);
 				await assert.rejects(reach(server), /exited with code 3 before it was ready/);
 				await until(held.status, (status) => status === "unavailable", within("unavailable", ctx));
 				await writeFile(script, `#!/bin/sh\nexec '${real}' "$@"\n`);
-				await reach(server);
+				const { env, info } = await reach(server);
+				assert.ok(env instanceof RemoteExecutionEnv);
+				const target = RemoteExecutionEnv.target(await env.connection.info());
+				assert.deepEqual(info, target);
 				await until(held.status, (status) => status === "ready", within("ready again", ctx));
+				assert.deepEqual(await until(held.info, (value) => value !== null, ctx), target);
 			});
 		},
 	);

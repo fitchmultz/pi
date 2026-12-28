@@ -13,12 +13,13 @@ import type {
 	AnyModel,
 	ClassifierContext,
 	ImagesContext,
+	ImagesOptions,
 	Models,
 	ModelType,
 	ModelTypeMap,
 	Usage,
 } from "@earendil-works/pi-ai";
-import { obj, unknown } from "@earendil-works/pi-schema";
+import { obj, opt, unknown } from "@earendil-works/pi-schema";
 import { defineTool } from "../harness/define.ts";
 import type { ToolRegistration } from "../harness/types.ts";
 
@@ -49,7 +50,7 @@ export const MODELS_DESCRIPTION = [
 	"`models` (all functions return promises):",
 	'- `models.getModelsOfType(type, provider?)`, `models.getAvailableOfType(type, provider?)` (configured auth only), `models.getModelOfType(type, provider, id)`: the catalog; `type` is "chat", "image", or "classifier".',
 	'- `models.classify(model, { state: { ... }, images?: [{ type: "image", data, mimeType }], questions: { <id>: { type: "choice", instructions, criteria: { <label>: <meaning> } } | { type: "score", instructions, criteria: [<lowest level>, ..., <highest level>] } | { type: "bool", instructions, criteria: { true: <meaning>, false: <meaning> } } } })` resolves to `{ answers: { <id>: ... }, stopReason, errorMessage?, usage? }`.',
-	'- `models.generateImages(model, { input: [{ type: "text", text: <prompt> }, ...optional { type: "image", data, mimeType }] })` resolves to `{ output: [image blocks], stopReason, errorMessage?, usage? }`; show each image with `image(block)`.',
+	'- `models.generateImages(model, { input: [{ type: "text", text: <prompt> }, ...optional { type: "image", data, mimeType }] }, options?)` with optional `{ aspectRatio?, size? }` resolves to `{ output: [image blocks], stopReason, errorMessage?, usage? }`; show each image with `image(block)`.',
 	`At most ${MAX_CONCURRENT_MODEL_CALLS} classify/generateImages calls run at once; more wait.`,
 ].join("\n");
 
@@ -195,6 +196,36 @@ function checkImagesContext(context: unknown): ImagesContext {
 	return context as unknown as ImagesContext;
 }
 
+type CodemodeImagesOptions = Pick<ImagesOptions, "aspectRatio" | "size">;
+
+const IMAGES_OPTION_KEYS = new Set(["aspectRatio", "size"]);
+
+/** Validate optional generation options from a script; unknown keys throw, so typos and request fields such as `apiKey` never pass silently. */
+function checkImagesOptions(options: unknown): CodemodeImagesOptions | undefined {
+	if (options === undefined || options === null) return undefined;
+	const fail = (problem: string) =>
+		new Error(`models.generateImages() ${problem}. Expected options: { aspectRatio?, size? }.`);
+	if (!isRecord(options)) {
+		throw fail(`expects an options object as its third argument, got ${describeValue(options)}`);
+	}
+	const unknownKey = Object.keys(options).find((key) => !IMAGES_OPTION_KEYS.has(key));
+	if (unknownKey !== undefined) throw fail(`does not accept options.${unknownKey}`);
+	const checked: CodemodeImagesOptions = {};
+	if (options.aspectRatio !== undefined) {
+		if (typeof options.aspectRatio !== "string" || options.aspectRatio.trim().length === 0) {
+			throw fail(`options.aspectRatio must be a non-empty string, got ${describeValue(options.aspectRatio)}`);
+		}
+		checked.aspectRatio = options.aspectRatio.trim();
+	}
+	if (options.size !== undefined) {
+		if (typeof options.size !== "string" || options.size.trim().length === 0) {
+			throw fail(`options.size must be a non-empty string, got ${describeValue(options.size)}`);
+		}
+		checked.size = options.size.trim();
+	}
+	return Object.keys(checked).length > 0 ? checked : undefined;
+}
+
 /**
  * Resolve the script's model by provider and id only, so a script-supplied baseUrl or headers never receive the
  * credentials, with errors that say what to do.
@@ -228,7 +259,7 @@ function resolveModel<TType extends "classifier" | "image">(
 	);
 }
 
-const ModelCallParameters = obj({ model: unknown(), context: unknown() }, { open: true });
+const ModelCallParameters = obj({ model: unknown(), context: unknown(), options: opt(unknown()) }, { open: true });
 
 /** The result of a model call as the tool returns it: the whole result for the script, usage counted by the Harness. */
 function modelResult(
@@ -277,7 +308,9 @@ export function createModelTools(): ToolRegistration[] {
 		execute: async (args, api, context) => {
 			const model = resolveModel("models.generateImages", "image", args.model, api.models);
 			const checked = checkImagesContext(args.context);
+			const options = checkImagesOptions(args.options);
 			const result = await api.models.generateImages(model, checked, {
+				...(options ?? {}),
 				telemetry: context.telemetry,
 				...(context.abortSignal === undefined ? {} : { signal: context.abortSignal }),
 			});

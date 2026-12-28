@@ -116,13 +116,17 @@ describe("a Radius machine", { skip: DAEMON_SKIP }, () => {
 		// Files' path: the server's kept connection, through Radius.
 		const host = await reach(box);
 		assert.equal(host!.platform, "posix");
+		assert.ok(host!.jobs, "kept jobs through the relayed daemon");
+		assert.deepEqual(host!.info, { os: host!.env.os, arch: host!.env.arch });
 		assert.equal(await output(host!.env, ["sh", "-c", "printf ok"]), "ok");
 		await asOwner(async (ctx) => {
 			const ref = await ctx.get(RadiusMachine.contract, { workspace: h.workspace, thing: box });
 			await until(ref.status, (now) => now === "ready", within("the machine ready", ctx));
+			assert.deepEqual(ref.info.value, host!.info);
 			const machines = await ctx.get(Machines, { workspace: h.workspace });
 			const rows = await until(machines.machines, (now) => now.rows.some((row) => row.machine === box), ctx);
 			assert.equal(rows.rows.find((row) => row.machine === box)?.access, "use", "the picker lists it, usable");
+			assert.deepEqual(rows.rows.find((row) => row.machine === box)?.info, host!.info);
 		});
 
 		// The session's tools: the worker's own connection through the server's relay; its target holds no bearer.
@@ -137,6 +141,7 @@ describe("a Radius machine", { skip: DAEMON_SKIP }, () => {
 		const entry = byKind.get(RadiusMachine.name)!;
 		const at = { machine: box, folder: ids.folder(dir) };
 		const env = await entry.env(box, h.workspace, at, withChordHost(h.host, context));
+		assert.deepEqual({ os: env.os, arch: env.arch }, host!.info);
 		assert.equal(await output(env, ["pwd"]), `${await realpath(dir)}\n`, "the worker's command ran there");
 		assert.deepEqual(
 			await talked((options) => entry.process(box, h.workspace, at, options, withChordHost(h.host, context))),

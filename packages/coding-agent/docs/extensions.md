@@ -952,7 +952,7 @@ Runs once per provider request; retries reuse the same headers rather than re-fi
 
 Fired after the provider-specific payload is built, right before the request is sent. Handlers run in extension load order. Returning `undefined` keeps the payload unchanged. Returning any other value replaces the payload for later handlers and for the actual request.
 
-This hook can rewrite provider-level system instructions or remove them entirely. Those payload-level changes are not reflected by `ctx.getSystemPrompt()`, which reports Pi's system prompt string rather than the final serialized provider payload.
+This hook can rewrite provider-level system instructions or remove them entirely. Those payload-level changes are not reflected by `ctx.getSystemPrompt()`, which reports Pi's system prompt string rather than the final serialized provider payload. During `cacheWarming: "streaming"` replay requests, `event.cacheWarm` is `true`; ordinary requests and non-streaming warm refreshes omit it.
 
 ```typescript
 pi.on("before_provider_request", (event, ctx) => {
@@ -991,7 +991,7 @@ In Fitch Pi, `pi.on("provider_stream_event", handler, { providers: ["anthropic"]
 
 ```typescript
 pi.on("provider_stream_event", (event, ctx) => {
-  // event.provider, event.api, event.model
+  // event.provider, event.api, event.model, event.cacheWarm (true only on streaming-mode cache-warm replays)
   // event.data - earliest structured value available to Pi (read-only)
 });
 ```

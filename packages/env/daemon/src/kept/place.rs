@@ -110,6 +110,31 @@ pub fn valid_id(id: &str) -> bool {
     id.len() == ID_LENGTH && id.bytes().all(|byte| ID_ALPHABET.contains(&byte))
 }
 
+pub fn job_file_id(scope: &str, id: &str) -> String {
+    // Fit the original terminal socket budget: changing it moves the runtime folder for some TMPDIRs.
+    format!(
+        "j-{}",
+        &hash_prefix(&format!("job\0{scope}\0{id}"))[..ID_LENGTH - 2]
+    )
+}
+
+pub fn valid_job_id(id: &str) -> bool {
+    !id.is_empty() && !id.contains('\0')
+}
+
+pub fn valid_job_file_id(id: &str) -> bool {
+    id.strip_prefix("j-").is_some_and(|hash| {
+        hash.len() == ID_LENGTH - 2
+            && hash
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    })
+}
+
+pub fn claim(folder: &Path, id: &str) -> PathBuf {
+    folder.join(format!("{id}.claim"))
+}
+
 /// The holder's metadata file (docs/protocol.md).
 pub fn metadata(folder: &Path, id: &str) -> PathBuf {
     folder.join(format!("{id}.json"))
@@ -123,7 +148,11 @@ pub fn metadata_draft(folder: &Path, id: &str) -> PathBuf {
 /// Remove a terminal's files.
 pub fn remove(folder: &Path, id: &str) {
     remove_address(folder, id);
-    for path in [metadata(folder, id), metadata_draft(folder, id)] {
+    for path in [
+        metadata(folder, id),
+        metadata_draft(folder, id),
+        claim(folder, id),
+    ] {
         let _ = fs::remove_file(path);
     }
     // Only the last holder succeeds. A new holder retries if this wins the race with its bind.
@@ -132,20 +161,35 @@ pub fn remove(folder: &Path, id: &str) {
 
 /// The ids of the terminals with files in `folder`, sorted.
 pub fn ids(folder: &Path) -> Vec<String> {
-    let mut ids: Vec<String> = fs::read_dir(folder)
-        .map(|entries| {
-            entries
-                .filter_map(|entry| {
-                    let name = entry.ok()?.file_name().into_string().ok()?;
-                    let (id, extension) = name.split_once('.')?;
-                    (matches!(extension, "sock" | "json") && valid_id(id)).then(|| id.to_string())
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    entries(folder, valid_id, false).unwrap_or_default()
+}
+
+pub fn job_ids(folder: &Path) -> Result<Vec<String>, Failure> {
+    entries(folder, valid_job_file_id, true)
+        .map_err(|e| Failure::io(&e, "readdir", &folder.to_string_lossy()))
+}
+
+fn entries(folder: &Path, valid: fn(&str) -> bool, strict: bool) -> io::Result<Vec<String>> {
+    let mut ids = Vec::new();
+    let entries = match fs::read_dir(folder) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(ids),
+        result => result?,
+    };
+    for entry in entries {
+        let entry = match entry {
+            Err(e) if !strict || e.kind() == io::ErrorKind::NotFound => continue,
+            result => result?,
+        };
+        if let Ok(name) = entry.file_name().into_string()
+            && let Some((id, "sock" | "json" | "claim")) = name.split_once('.')
+            && valid(id)
+        {
+            ids.push(id.to_string());
+        }
+    }
     ids.sort();
     ids.dedup();
-    ids
+    Ok(ids)
 }
 
 #[cfg(test)]
@@ -159,6 +203,20 @@ mod tests {
         assert!(!valid_id("../aaaaaaaaaa"));
         assert!(!valid_id("aaaaaaaaaaa"));
         assert_ne!(new_id(), id);
+    }
+
+    #[test]
+    fn jobs_fit_the_terminal_socket_budget_without_becoming_terminals() {
+        let id = job_file_id("scope", "a:b");
+        assert_eq!(id.len(), ID_LENGTH);
+        assert!(valid_job_file_id(&id));
+        assert!(!valid_id(&id));
+        assert_ne!(id, job_file_id("other", "a:b"));
+        assert!(!valid_job_id(""));
+        assert!(!valid_job_id("a\0b"));
+        let long = "../task name/机器".repeat(100);
+        assert!(valid_job_id(&long));
+        assert!(valid_job_file_id(&job_file_id("scope", &long)));
     }
 
     #[test]

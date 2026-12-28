@@ -24,8 +24,8 @@ import { Bare, Box, type TestCarrier } from "./contract.ts";
 import { testPortsPlugin } from "./plugin.ts";
 
 export default defineFacet((host) => {
-	thingServer(host, Box, { implement: () => ({ status: constant("ready" as const) }) });
-	thingServer(host, Bare, { implement: () => ({ status: constant("ready" as const) }) });
+	thingServer(host, Box, { implement: () => ({ status: constant("ready" as const), info: constant(null) }) });
+	thingServer(host, Bare, { implement: () => ({ status: constant("ready" as const), info: constant(null) }) });
 	contribute(host, testPortsPlugin.id("carrier"), (self) => {
 		self.contribute(ForwardCarriers, [testCarrier()]);
 	});

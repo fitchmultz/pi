@@ -37,6 +37,8 @@ const FACE_HOLDS: readonly string[] = [
 	"pi.things.me",
 	// Page-wide: the public base for Copy link.
 	"pi.things.public-base",
+	// Page-wide: incoming secret prompts, including while Settings is open.
+	"pi.things.secret-prompt-inbox",
 	// Share's people (a reader without Share holds nothing else of it).
 	"pi.things.share-list",
 	// The workspace itself, and its parent (the head's line, Archive is its parent's method).

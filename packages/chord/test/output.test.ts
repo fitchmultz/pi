@@ -153,15 +153,48 @@ describe("OutputBuffer", () => {
 		buffer.push("a\nb\n");
 		buffer.push(bytes.subarray(0, 2));
 		buffer.push(bytes.subarray(2));
-		expect(buffer.snapshot()).toEqual({ text: "b\n😀\n", droppedBytes: 2, droppedLines: 1 });
+		expect(buffer.snapshot()).toMatchObject({
+			text: "b\n😀\n",
+			truncated: true,
+			droppedBytes: 2,
+			droppedLines: 1,
+			totalBytes: 9,
+			totalLines: 3,
+			outputBytes: 7,
+			outputLines: 2,
+			lastLinePartial: false,
+			firstLineBytes: 1,
+		});
 	});
 
 	it("sanitizes the retained text but counts the raw stream", () => {
 		const buffer = new OutputBuffer(tail(1));
 		buffer.push("a\u0007\n");
-		expect(buffer.snapshot()).toEqual({ text: "a\n", droppedBytes: 0, droppedLines: 0 });
+		expect(buffer.snapshot()).toMatchObject({
+			text: "a\n",
+			truncated: false,
+			droppedBytes: 0,
+			droppedLines: 0,
+			totalBytes: 3,
+			totalLines: 1,
+			outputBytes: 3,
+			outputLines: 1,
+			lastLinePartial: false,
+			firstLineBytes: 2,
+		});
 		buffer.push("b\u001b\n");
-		expect(buffer.snapshot()).toEqual({ text: "b\n", droppedBytes: 3, droppedLines: 1 });
+		expect(buffer.snapshot()).toMatchObject({
+			text: "b\n",
+			truncated: true,
+			droppedBytes: 3,
+			droppedLines: 1,
+			totalBytes: 6,
+			totalLines: 2,
+			outputBytes: 3,
+			outputLines: 1,
+			lastLinePartial: false,
+			firstLineBytes: 2,
+		});
 	});
 
 	it("drops a byte-order mark only at the start of the output", () => {
@@ -198,18 +231,51 @@ describe("OutputBuffer", () => {
 				const expected = boundOutput(stream, limits);
 				expect(buffer.snapshot()).toEqual({
 					text: expected.text,
+					truncated: expected.droppedBytes > 0 || expected.droppedLines > 0,
 					droppedBytes: expected.droppedBytes,
 					droppedLines: expected.droppedLines,
+					totalBytes: expected.totalBytes,
+					totalLines: expected.totalLines,
+					outputBytes: expected.bytes,
+					outputLines: expected.outputLines,
+					lastLinePartial: expected.lastLinePartial,
+					firstLineBytes: expected.firstLineBytes,
 				});
 			}
 		}
+	});
+
+	it("tracks trimmedLineBytes across tail drops and snapshots for accurate partial-line firstLineBytes", () => {
+		const buffer = new OutputBuffer(tail(10, 10));
+		buffer.push("header\n");
+		// Push one long UTF-8 line in multiple chunks, snapshotting between chunks to trigger tailMargin trimming.
+		for (let i = 0; i < 6; i++) {
+			buffer.push("ééééé"); // 10 bytes per chunk -> 60 bytes total on line 2
+			buffer.snapshot();
+		}
+		const snap = buffer.snapshot();
+		expect(snap.text).toBe("ééééé");
+		expect(snap.truncated).toBe(true);
+		expect(snap.lastLinePartial).toBe(true);
+		expect(snap.firstLineBytes).toBe(60);
+		expect(snap.totalLines).toBe(2);
+		expect(snap.outputLines).toBe(1);
+		expect(snap.outputBytes).toBe(10);
 	});
 
 	it("stops storing head output once the window is full", () => {
 		const buffer = new OutputBuffer(head(2));
 		for (let index = 0; index < 1000; index++) buffer.push(`line ${index}\n`);
 		expect(buffer.storedBytes).toBeLessThan(20);
-		expect(buffer.snapshot()).toEqual({ text: "line 0\nline 1\n", droppedBytes: 8876, droppedLines: 998 });
+		expect(buffer.snapshot()).toMatchObject({
+			text: "line 0\nline 1\n",
+			truncated: true,
+			droppedBytes: 8876,
+			droppedLines: 998,
+			totalLines: 1000,
+			outputLines: 2,
+			lastLinePartial: false,
+		});
 	});
 
 	it("stores only the tail window after each snapshot", () => {
@@ -223,6 +289,17 @@ describe("OutputBuffer", () => {
 			expect(buffer.storedBytes).toBeLessThanOrEqual(100);
 			expect(snapshot.text).toBe(boundOutput(stream, tail(3, 100)).text);
 		}
+	});
+
+	it("keeps exact firstLineBytes on head retention when the first line spans chunks after the buffer fills", () => {
+		const limits = head(10, 8);
+		const buffer = new OutputBuffer(limits);
+		buffer.push("123456789");
+		buffer.push("0123456\nmore\n");
+		const expected = boundOutput("1234567890123456\nmore\n", limits);
+		expect(buffer.snapshot().firstLineBytes).toBe(16);
+		expect(buffer.snapshot().firstLineBytes).toBe(expected.firstLineBytes);
+		expect(buffer.snapshot().text).toBe(expected.text);
 	});
 });
 

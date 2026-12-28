@@ -26,6 +26,12 @@ export const SkillSource = oneOf("user", "project");
 /** The switch a skill comes by. */
 export type SkillSource = Static<typeof SkillSource>;
 
+/** Where a skill in the worker's merged list comes from: a filesystem switch, or a plugin's contribution. */
+export const OfferedSkillSource = oneOf("user", "project", "plugin");
+
+/** Where a skill in the worker's merged list comes from. */
+export type OfferedSkillSource = Static<typeof OfferedSkillSource>;
+
 /** A skill: its name and description (its `SKILL.md`'s frontmatter), its file's full path, its switch. */
 export const Skill = obj({
 	name: str(),
@@ -38,6 +44,9 @@ export const Skill = obj({
 
 /** A skill (see `Skill`). */
 export type Skill = Static<typeof Skill>;
+
+/** A skill offered on a session's worker: from a filesystem switch or a plugin contribution. */
+export type OfferedSkill = Omit<Skill, "source"> & { readonly source: OfferedSkillSource };
 
 /** A `SKILL.md` left out for having no description: its full path, its switch. */
 export const Skipped = obj({ path: str(), source: SkillSource });

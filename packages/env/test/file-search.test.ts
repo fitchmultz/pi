@@ -45,7 +45,13 @@ async function settled(search: FileSearch, text: string): Promise<string[]> {
 describe("openFileSearch", () => {
 	it("searches through the daemon of a remote environment and of this machine", async () => {
 		const root = tree(["Development/pi/README.md", "Development/notes.txt", ".cache/x/development.log"]);
-		const remote = new RemoteExecutionEnv({ connection: connect([daemon]), id: "pi-env:test", cwd: root });
+		const remote = new RemoteExecutionEnv({
+			os: process.platform,
+			arch: process.arch,
+			connection: connect([daemon]),
+			id: "pi-env:test",
+			cwd: root,
+		});
 		const local = new LocalExecutionEnv({ cwd: root, connection: connect([daemon]) });
 		for (const env of [remote, local]) {
 			const search = getOrThrow(await env.openFileSearch(".", undefined, context));
@@ -59,7 +65,13 @@ describe("openFileSearch", () => {
 
 	it("fails with not_found for a missing directory and invalid for a bad bound", async () => {
 		const root = tree(["file"]);
-		const env = new RemoteExecutionEnv({ connection: connect([daemon]), id: "pi-env:test", cwd: root });
+		const env = new RemoteExecutionEnv({
+			os: process.platform,
+			arch: process.arch,
+			connection: connect([daemon]),
+			id: "pi-env:test",
+			cwd: root,
+		});
 		const missing = await env.openFileSearch("missing", undefined, context);
 		expect(missing.ok ? "ok" : missing.error.code).toBe("not_found");
 		const bad = await env.openFileSearch(".", { maxEntries: 0 }, context);
@@ -69,6 +81,8 @@ describe("openFileSearch", () => {
 	it("reports not_supported with daemons released before it", async () => {
 		const root = tree(["file"]);
 		const old = new RemoteExecutionEnv({
+			os: process.platform,
+			arch: process.arch,
 			connection: connect([process.execPath, join(import.meta.dirname, "old-daemon.ts")]),
 			id: "pi-env:old",
 			cwd: root,

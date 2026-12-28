@@ -27,8 +27,31 @@ export function addUsageToTotals(totals: UsageTotals, usage: Usage): void {
 	totals.cost += usage.cost.total;
 }
 
+function combineInputTokensByModality(
+	first: Usage["inputTokensByModality"],
+	second: Usage["inputTokensByModality"],
+): Usage["inputTokensByModality"] {
+	if (first === undefined && second === undefined) return undefined;
+	const combined: NonNullable<Usage["inputTokensByModality"]> = {};
+	for (const source of [first, second]) {
+		if (source === undefined) continue;
+		for (const [modality, count] of Object.entries(source) as [
+			keyof NonNullable<Usage["inputTokensByModality"]>,
+			number | undefined,
+		][]) {
+			if (count === undefined) continue;
+			combined[modality] = (combined[modality] ?? 0) + count;
+		}
+	}
+	return Object.keys(combined).length > 0 ? combined : undefined;
+}
+
 /** Sum of two usages, keeping the optional token splits when either side reports them. */
 export function combineUsage(first: Usage, second: Usage): Usage {
+	const inputTokensByModality = combineInputTokensByModality(
+		first.inputTokensByModality,
+		second.inputTokensByModality,
+	);
 	return {
 		input: first.input + second.input,
 		output: first.output + second.output,
@@ -46,6 +69,7 @@ export function combineUsage(first: Usage, second: Usage): Usage {
 		...(first.imageOutput !== undefined || second.imageOutput !== undefined
 			? { imageOutput: (first.imageOutput ?? 0) + (second.imageOutput ?? 0) }
 			: {}),
+		...(inputTokensByModality !== undefined ? { inputTokensByModality } : {}),
 		totalTokens: first.totalTokens + second.totalTokens,
 		cost: {
 			input: first.cost.input + second.cost.input,

@@ -44,7 +44,7 @@ afterEach(() => server.close(context));
 
 /** A keeper whose `reach` is `reach`. */
 function keeper(reach: MachineKeep["reach"]): MachineKeep {
-	return { reach, status: () => "ready" };
+	return { reach, status: () => "ready", info: () => undefined };
 }
 
 /** A transfer of `names` (`undefined`: no `*`) on This device in Pi started as `who` with `keep`. */

@@ -4,12 +4,13 @@
 
 ### Breaking Changes
 
+- `ExecutionEnv` implementations must expose the target machine's `os` and `arch` using Node names.
 - The env conformance suite now checks that aborting POSIX shell commands stops all process-group descendants without letting waiting shells run later steps, and that abort and `cleanup()` also kill a step the shell was starting at that moment: the command's process group must be empty within a second after the command settles. Custom environments may need changes to pass.
 
 ### Added
 
 - Added live steering, persistent reasoning clocks, and separate cache and connection identities. Compaction now supports native summaries, passive reminders, and pruning of search-loaded tools. Prompt sections and tools can inspect the run’s resolved policy.
-
+- `FileInfo.mode` reports Unix permission bits when available.
 - `onYield` continuations accept document attachments.
 - `onYield` continuations accept inline video and video references.
 - Codemode keeps audio attachments when it truncates long text output.

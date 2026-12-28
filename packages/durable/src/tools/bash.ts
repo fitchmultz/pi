@@ -9,9 +9,27 @@ import {
 	StreamDecoder,
 } from "../env/index.ts";
 import { defineTool } from "../harness/define.ts";
-import type { ToolExecutionApi, ToolExecutionResult, ToolRegistration } from "../harness/types.ts";
-import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, formatLimit } from "../truncate.ts";
+import type {
+	RetainedOutput,
+	ToolDiagnostic,
+	ToolExecutionApi,
+	ToolExecutionResult,
+	ToolRegistration,
+} from "../harness/types.ts";
+import {
+	DEFAULT_MAX_BYTES,
+	DEFAULT_MAX_LINES,
+	formatLimit,
+	formatSize,
+	STRUCTURED_MAX_BYTES,
+	type TruncationResult,
+	truncateShellFailure,
+	utf8ByteLength,
+} from "../truncate.ts";
 import { requireEnv } from "./env.ts";
+
+/** Default foreground timeout in seconds when no explicit `timeout` argument is supplied. */
+export const DEFAULT_TIMEOUT_SECONDS = 300;
 
 const MAX_TIMEOUT_SECONDS = 2_147_483_647 / 1000;
 
@@ -19,7 +37,7 @@ const MAX_TIMEOUT_SECONDS = 2_147_483_647 / 1000;
 const bashSchema = obj(
 	{
 		command: str({ description: "Bash command to execute" }),
-		timeout: opt(num({ description: "Timeout in seconds (optional, no default timeout)" })),
+		timeout: opt(num({ description: `Timeout in seconds (optional, default ${DEFAULT_TIMEOUT_SECONDS})` })),
 	},
 	{ open: true },
 );
@@ -27,7 +45,7 @@ const bashSchema = obj(
 const powershellSchema = obj(
 	{
 		command: str({ description: "PowerShell command to execute" }),
-		timeout: opt(num({ description: "Timeout in seconds (optional, no default timeout)" })),
+		timeout: opt(num({ description: `Timeout in seconds (optional, default ${DEFAULT_TIMEOUT_SECONDS})` })),
 	},
 	{ open: true },
 );
@@ -94,7 +112,7 @@ function shellLimits(options: ShellOutputOptions | undefined): ShellLimits {
 
 /** What a shell tool's description says of its output, within `limits`. */
 function outputLine({ maxLines, maxBytes }: ShellLimits): string {
-	return `The output you see is truncated to last ${maxLines} lines or ${formatLimit(maxBytes)} (whichever is hit first). If truncated, full output is saved to a temp file.`;
+	return `Returns up to ${maxLines} lines or ${formatLimit(maxBytes)} of stdout and stderr. Truncated output shows the end, plus the beginning on nonzero exit, with the full log saved to a temp file.`;
 }
 
 function validateTimeout(timeout: number | undefined): void {
@@ -132,21 +150,23 @@ async function prepareExecution(
 async function runCommand(
 	commands: readonly (string | readonly string[])[],
 	execution: BashExecution,
-	timeout: number | undefined,
+	timeout: number,
+	isDefaultTimeout: boolean,
 	limits: ShellLimits,
 	api: ToolExecutionApi,
 	context: Context,
 ): Promise<ToolExecutionResult> {
 	const env = requireEnv(api);
+	const effectiveEnv = { PI_SESSION_ID: String(api.conversationId), ...execution.env };
 	let result: Awaited<ReturnType<typeof env.exec>> | undefined;
 	for (const command of commands) {
 		result = await env.exec(
 			command,
 			{
 				cwd: execution.cwd,
-				env: execution.env,
+				env: effectiveEnv,
 				inheritEnv: execution.inheritEnv,
-				...(timeout === undefined ? {} : { timeout }),
+				timeout,
 				onOutput: (text, _context, info) => api.output(text, info.skipped),
 				spill: { afterBytes: limits.maxBytes, afterLines: limits.maxLines },
 				// An environment may then omit output outside the retained tail and report the omission.
@@ -164,48 +184,104 @@ async function runCommand(
 	}
 	if (!result.ok) {
 		if (result.error.code === "aborted" && context.abortSignal?.aborted) throw result.error;
-		if (result.error.code === "timeout") throw new Error(timeoutMessage(timeout, result.error.exited));
+		if (result.error.code === "timeout") {
+			throw new Error(timeoutMessage(timeout, result.error.exited, isDefaultTimeout));
+		}
 		if (result.error.code === "aborted") throw new Error("Command aborted");
 		throw result.error;
 	}
 	const exitCode = result.value.exitCode;
-	const output = await programOutput(env, spillPath, api, context);
+	const retained = api.retainedOutput();
+	const window = api.outputWindow;
+	// Read the spill once when either a program needs structured output or a nonzero exit needs opening+end preview.
+	// A wrapper that transforms output unsets `outputWindow`; never bypass it by reading raw spilled bytes.
+	let spilled: ProgramOutput | undefined;
+	if (
+		retained.truncated &&
+		spillPath !== undefined &&
+		window !== undefined &&
+		(api.caller !== "model" || exitCode !== 0)
+	) {
+		const cap = Math.max(STRUCTURED_MAX_BYTES, window.maxBytes);
+		spilled = await readSpill(env, spillPath, cap, context);
+		// An abort fails the read too; it ends the call, which must not reach `afterTool` as a success.
+		context.abortSignal?.throwIfAborted();
+	}
+	const programOut: ProgramOutput = api.caller === "model" || window === undefined ? retained : (spilled ?? retained);
 	const structuredOutput: ShellStructuredOutput = {
-		output: output.text,
-		truncated: output.truncated,
+		output: programOut.text,
+		truncated: programOut.truncated,
 		...(spillPath === undefined ? {} : { fullOutputPath: spillPath }),
 		exitCode,
 	};
-	if (exitCode === 0) return { structuredOutput };
-	const exited = { severity: "error", code: "exit_code", message: `Command exited with code ${exitCode}` } as const;
-	return { structuredOutput, isError: true, diagnostics: [exited] };
+	if (exitCode === 0) {
+		const partial = partialLineDiagnostic(retained, spillPath);
+		return partial === undefined ? { structuredOutput } : { structuredOutput, diagnostics: [partial] };
+	}
+	const exited: ToolDiagnostic = {
+		severity: "error",
+		code: "exit_code",
+		message: `Command exited with code ${exitCode}`,
+	};
+	if (retained.truncated && spilled !== undefined) {
+		const truncation = retainedToTruncationResult(retained, limits);
+		const preview = truncateShellFailure(truncation, { content: spilled.text, truncated: spilled.truncated });
+		const notice: ToolDiagnostic = {
+			severity: "warn",
+			code: "truncated",
+			message: `Output truncated: showing beginning and end (${formatSize(preview.outputBytes)}). Full output: ${spillPath}`,
+		};
+		return {
+			output: preview.content === "" ? [] : [{ type: "text", text: preview.content }],
+			structuredOutput,
+			isError: true,
+			diagnostics: [exited, notice],
+		};
+	}
+	const partial = partialLineDiagnostic(retained, spillPath);
+	return {
+		structuredOutput,
+		isError: true,
+		diagnostics: partial === undefined ? [exited] : [partial, exited],
+	};
 }
 
 type ProgramOutput = { readonly text: string; readonly truncated: boolean };
 
-/** The most bytes of the spill file a program gets; more when the model's limit is higher, so it never gets less. */
-const PROGRAM_OUTPUT_BYTES = 1024 * 1024;
+function retainedToTruncationResult(retained: RetainedOutput, limits: ShellLimits): TruncationResult {
+	const totalLines = retained.totalLines ?? 0;
+	const totalBytes = retained.totalBytes ?? utf8ByteLength(retained.text);
+	const outputLines = retained.outputLines ?? 0;
+	const outputBytes = retained.outputBytes ?? utf8ByteLength(retained.text);
+	return {
+		content: retained.text,
+		truncated: retained.truncated,
+		truncatedBy: retained.truncated
+			? outputLines >= limits.maxLines && outputBytes <= limits.maxBytes
+				? "lines"
+				: "bytes"
+			: null,
+		totalLines,
+		totalBytes,
+		outputLines,
+		outputBytes,
+		lastLinePartial: retained.lastLinePartial === true,
+		firstLineExceedsLimit: false,
+		maxLines: limits.maxLines,
+		maxBytes: limits.maxBytes,
+	};
+}
 
-/**
- * The output for `structuredOutput`: the retained tail, or, when that dropped something and another tool made the call,
- * what the spill file holds. No program reads a model's call's value, so those calls don't pay for the read. A wrapper
- * that transforms the output unsets `outputWindow`; the file holds the text before its transform, so the tail stands
- * then, as it does when the file cannot be read: the command ran, and its result must not be lost to that.
- */
-async function programOutput(
-	env: ExecutionEnv,
-	spillPath: string | undefined,
-	api: ToolExecutionApi,
-	context: Context,
-): Promise<ProgramOutput> {
-	const retained = api.retainedOutput();
-	const window = api.outputWindow;
-	if (!retained.truncated || spillPath === undefined || api.caller === "model" || window === undefined)
-		return retained;
-	const spilled = await readSpill(env, spillPath, Math.max(PROGRAM_OUTPUT_BYTES, window.maxBytes), context);
-	// An abort fails the read too; it ends the call, which must not reach `afterTool` as a success.
-	context.abortSignal?.throwIfAborted();
-	return spilled ?? retained;
+function partialLineDiagnostic(retained: RetainedOutput, spillPath: string | undefined): ToolDiagnostic | undefined {
+	if (!retained.truncated || !retained.lastLinePartial) return undefined;
+	const startLine = Math.max(1, retained.totalLines - retained.outputLines + 1);
+	const shownBytes = utf8ByteLength(retained.text.split("\n", 1)[0] ?? "");
+	const fullOutput = spillPath === undefined ? "" : ` Full output: ${spillPath}`;
+	return {
+		severity: "info",
+		code: "partial_line",
+		message: `[Showing last ${formatSize(shownBytes)} of line ${startLine} (line is ${formatSize(retained.firstLineBytes)}).${fullOutput}]`,
+	};
 }
 
 /**
@@ -261,11 +337,14 @@ async function readAll(
  * A timeout's message. When the shell had exited before the deadline, it gives the shell's exit code, so a command that
  * finished and failed is not taken for a slow one: only background processes kept writing to its output (pi #11613).
  */
-function timeoutMessage(timeout: number | undefined, exited: ExecutionError["exited"]): string {
-	const timedOut = `Command timed out after ${timeout} seconds`;
-	if (exited === undefined) return timedOut;
-	const afterSeconds = Math.round(exited.afterMs / 100) / 10;
-	return `${timedOut}. The shell exited with code ${exited.exitCode} after ${afterSeconds} seconds, but background processes it started kept writing output until the timeout.`;
+function timeoutMessage(timeout: number, exited: ExecutionError["exited"], isDefaultTimeout: boolean): string {
+	const timedOut = `Command timed out after ${timeout} seconds${isDefaultTimeout ? " (the default limit)" : ""}`;
+	const detail =
+		exited === undefined
+			? timedOut
+			: `${timedOut}. The shell exited with code ${exited.exitCode} after ${Math.round(exited.afterMs / 100) / 10} seconds, but background processes it started kept writing output until the timeout.`;
+	if (!isDefaultTimeout) return detail;
+	return `${detail}\n\nUse background_command for long builds, tests, and watches. Pass an explicit timeout if you need the foreground result in this turn.`;
 }
 
 /**
@@ -279,14 +358,15 @@ export function createBashTool(options?: BashToolOptions): ToolRegistration<type
 	const limits = shellLimits(options);
 	return defineTool({
 		name: "bash",
-		description: `Execute a bash command in the current working directory. Returns combined stdout and stderr. ${outputLine(limits)} Optionally provide a timeout in seconds.`,
+		description: `Execute a bash command in the current working directory. ${outputLine(limits)} For builds, test suites, or watches expected to exceed 60 seconds, use background_command from the start. Commands without an explicit timeout stop after ${DEFAULT_TIMEOUT_SECONDS} seconds; pass a timeout for longer foreground work.`,
 		parameters: bashSchema,
 		structuredOutputSchema: shellStructuredOutputSchema,
 		outputLimits: { ...limits, retain: "tail" },
 		async execute(args, api, context) {
 			validateTimeout(args.timeout);
+			const timeout = args.timeout ?? DEFAULT_TIMEOUT_SECONDS;
 			const execution = await prepareExecution(args.command, options, api, context);
-			return runCommand([execution.command], execution, args.timeout, limits, api, context);
+			return runCommand([execution.command], execution, timeout, args.timeout === undefined, limits, api, context);
 		},
 	});
 }
@@ -305,18 +385,19 @@ export function createPowerShellTool(options?: PowerShellToolOptions): ToolRegis
 	const limits = shellLimits(options);
 	return defineTool({
 		name: "powershell",
-		description: `Execute a PowerShell command in the current working directory. Returns combined stdout and stderr. ${outputLine(limits)} Optionally provide a timeout in seconds.`,
+		description: `Execute a PowerShell command in the current working directory. ${outputLine(limits)} For builds, test suites, or watches expected to exceed 60 seconds, use background_command from the start. Commands without an explicit timeout stop after ${DEFAULT_TIMEOUT_SECONDS} seconds; pass a timeout for longer foreground work.`,
 		parameters: powershellSchema,
 		structuredOutputSchema: shellStructuredOutputSchema,
 		outputLimits: { ...limits, retain: "tail" },
 		async execute(args, api, context) {
 			validateTimeout(args.timeout);
+			const timeout = args.timeout ?? DEFAULT_TIMEOUT_SECONDS;
 			const execution = await prepareExecution(args.command, options, api, context);
 			const script = `${UTF8_OUTPUT}\n${execution.command}`;
 			const commands = programs.map((program) => [program, ...POWERSHELL_ARGS, script]);
 			// pwsh spends ~25 ms of every start on telemetry, and this starts one per command.
 			const env = { POWERSHELL_TELEMETRY_OPTOUT: "1", ...execution.env };
-			return runCommand(commands, { ...execution, env }, args.timeout, limits, api, context);
+			return runCommand(commands, { ...execution, env }, timeout, args.timeout === undefined, limits, api, context);
 		},
 	});
 }

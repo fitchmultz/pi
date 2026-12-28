@@ -27,7 +27,13 @@ function pair(): { local: ExecutionEnv; remote: ExecutionEnv; roots: [string, st
 	dirs.push(localRoot, remoteRoot);
 	return {
 		local: new NodeExecutionEnv({ cwd: localRoot }),
-		remote: new RemoteExecutionEnv({ connection, id: "pi-env:test", cwd: remoteRoot }),
+		remote: new RemoteExecutionEnv({
+			os: process.platform,
+			arch: process.arch,
+			connection,
+			id: "pi-env:test",
+			cwd: remoteRoot,
+		}),
 		roots: [localRoot, remoteRoot],
 	};
 }

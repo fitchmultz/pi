@@ -165,7 +165,7 @@ describe("instructions in the harness", () => {
 		const project: Value = { text: { value: "Use pnpm." } };
 		world = await harnessWorld(context, {
 			settings: SETTINGS,
-			facets: [PROMPT_WORKER, MENTIONS_WORKER],
+			facets: [await pluginFacet(builtInPlugin("environments"), "worker", context), PROMPT_WORKER, MENTIONS_WORKER],
 		});
 		world.hold(
 			holdingOf({
@@ -369,8 +369,9 @@ describe("AGENTS.md files in the harness", () => {
 	});
 });
 
-/** The prompt plugin's folder and the mentions plugin's: their worker facets are the session's. */
+/** The prompt worker and the workers serving its machine and mention registries. */
 const PROMPT = fileURLToPath(new URL("../", import.meta.url));
+const ENVIRONMENTS = fileURLToPath(new URL("../../environments/", import.meta.url));
 const MENTIONS = fileURLToPath(new URL("../../mentions/", import.meta.url));
 
 // Mario, 2026-12-08 (things-decisions 235): hiding the AGENTS.md files from above means none are read there.
@@ -388,7 +389,7 @@ describe("AGENTS.md files hidden in a session", () => {
 		await mkdir(join(homeFolder, ".config/pi"), { recursive: true });
 		await writeFile(join(homeFolder, ".config/pi/AGENTS.md"), "Answer briefly.");
 		t = await testServer({ plugins: [TEST_MODEL_PROVIDER] }, context);
-		h = await testHarness(t, { plugins: [PROMPT, MENTIONS] }, context);
+		h = await testHarness(t, { plugins: [PROMPT, ENVIRONMENTS, MENTIONS] }, context);
 	});
 
 	after(async () => {
@@ -451,8 +452,8 @@ describe("instructions many at a place, one hidden in a session", () => {
 
 	before(async () => {
 		t = await testServer({ plugins: [TEST_MODEL_PROVIDER] }, context);
-		a = await testHarness(t, { plugins: [PROMPT, MENTIONS] }, context);
-		b = await testHarness(t, { plugins: [PROMPT, MENTIONS] }, context);
+		a = await testHarness(t, { plugins: [PROMPT, ENVIRONMENTS, MENTIONS] }, context);
+		b = await testHarness(t, { plugins: [PROMPT, ENVIRONMENTS, MENTIONS] }, context);
 	});
 
 	after(async () => {

@@ -681,6 +681,68 @@ describe("building a facet: files the app's API publishes (ERNDL-1704)", () => {
 		expect(web.inputs.map(({ file }) => file)).toEqual(expect.arrayContaining(copies));
 	});
 
+	it("inlines published API files installed inside the plugin root's own node_modules while still rejecting non-published node_modules path imports", async () => {
+		const root = await realpath(await tempRoot());
+		const apiDir = join(root, "node_modules", "@acme", "app");
+		const target = (path: string) => ({ source: `./plugins/${path}.ts`, default: `./dist/plugins/${path}.js` });
+		await writeFiles(apiDir, {
+			"package.json": JSON.stringify({
+				name: "@acme/app",
+				type: "module",
+				exports: {
+					"./v3": "./api/index.js",
+					"./v3/worker": "./api/worker.js",
+					"./v3/*": target("*/contract"),
+				},
+			}),
+			"plugins/notes/contract.ts":
+				'import { local } from "@acme/app/v3";\nimport { NOTES } from "./names.ts";\nexport const Notes = local(NOTES);',
+			"plugins/notes/names.ts": 'export const NOTES = "acme.notes.notes";',
+			"src/private.ts": 'export const secret = "internal";',
+			"node_modules/nested/index.js": 'export const nested = "forbidden";',
+		});
+		await writeFiles(join(root, "node_modules", "other"), {
+			"package.json": JSON.stringify({ name: "other", type: "module" }),
+			"index.js": 'export const other = "forbidden";',
+		});
+		await writePlugin(root, "consumer", {
+			"worker.ts": 'import { Notes } from "@acme/app/v3/notes";\nexport default { setup: () => Notes };',
+		});
+		const { plugin: consumer } = await discovered(root, "consumer");
+		const built = script(await buildFacet(consumer, "worker", publishing("worker", apiDir), context));
+		expect(built.copied).toEqual([join(apiDir, "plugins/notes/contract.ts"), join(apiDir, "plugins/notes/names.ts")]);
+		expect(built.source).toContain("acme.notes.notes");
+
+		// Direct path import into the API package's private files inside node_modules is still rejected.
+		await writePlugin(root, "sneaky-api", {
+			"worker.ts": `import { secret } from "../node_modules/@acme/app/src/private.ts";\nexport default { setup: () => secret };`,
+		});
+		const { plugin: sneakyApi } = await discovered(root, "sneaky-api");
+		expect(errors(await buildFacet(sneakyApi, "worker", publishing("worker", apiDir), context))).toEqual([
+			expect.stringContaining(
+				"outside the plugin's root (base code is reached through the app's API (\"@acme/app/v3\")",
+			),
+		]);
+
+		// Direct path import into a non-published package in node_modules is still rejected.
+		await writePlugin(root, "sneaky-other", {
+			"worker.ts": `import { other } from "../node_modules/other/index.js";\nexport default { setup: () => other };`,
+		});
+		const { plugin: sneakyOther } = await discovered(root, "sneaky-other");
+		expect(errors(await buildFacet(sneakyOther, "worker", publishing("worker", apiDir), context))).toEqual([
+			expect.stringContaining("a package's file, imported by path"),
+		]);
+
+		// Direct path import into nested node_modules inside api.files.dir is still rejected.
+		await writePlugin(root, "sneaky-nested", {
+			"worker.ts": `import { nested } from "../node_modules/@acme/app/node_modules/nested/index.js";\nexport default { setup: () => nested };`,
+		});
+		const { plugin: sneakyNested } = await discovered(root, "sneaky-nested");
+		expect(errors(await buildFacet(sneakyNested, "worker", publishing("worker", apiDir), context))).toEqual([
+			expect.stringContaining("a package's file, imported by path"),
+		]);
+	});
+
 	it("refuses a direct path import of a private file inside api.files.dir", async () => {
 		const dir = await apiPackage();
 		await writeFiles(dir, { "src/private.ts": 'export const secret = "internal";' });

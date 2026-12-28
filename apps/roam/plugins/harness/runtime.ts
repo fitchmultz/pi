@@ -32,6 +32,7 @@ import {
 	until,
 	withAbortSignal,
 	withCancel,
+	withTicks,
 } from "@earendil-works/pi-roam/v1";
 import {
 	type Conversation,
@@ -349,6 +350,16 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 		env: (location, context) => opened.value.parts.env(location, context),
 		compactionPolicy: (conversation, context) =>
 			opened.value.settings.compactionPolicy(conversationId(conversation), context),
+		moveLocation: async ({ conversation, location }, context) => {
+			await ready(context);
+			refuseEnded();
+			const objects = opened.value.parts.objects;
+			if (objects === undefined)
+				throw invalid("args", "harness: no session's objects here: a move needs the session");
+			const agent = withTicks(objects.agent, "configure");
+			if (agent === undefined) throw forbidden("harness: the session's agents cannot move the conversation");
+			return agent.moveLocation({ ...(conversation === undefined ? {} : { conversation }), location }, context);
+		},
 		ready,
 		submit: async (conversation, { text, requestId, author, whenBusy, maxTurns, mentions, entry, chat }, context) => {
 			if (entry !== undefined && RESERVED_KINDS.has(entry.kind))

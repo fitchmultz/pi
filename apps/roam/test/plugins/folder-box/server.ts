@@ -5,17 +5,17 @@
 import { appendedPath, contribute, defineFacet, type FolderPath } from "@earendil-works/pi-roam/v1";
 import { plainFetch } from "@earendil-works/pi-roam/v1/environments";
 import { NodeExecutionEnv, ServerRuntime, thingServer } from "@earendil-works/pi-roam/v1/server";
-import { MachineHosts, machineGone, machineStatus } from "@earendil-works/pi-roam/v1/server/environments";
+import { MachineHosts, machineGone, machineInfo, machineStatus } from "@earendil-works/pi-roam/v1/server/environments";
 import { FolderBox, OfflineBox } from "./contract.ts";
 import { folderBoxPlugin } from "./plugin.ts";
 
 export default defineFacet((host) => {
 	thingServer(host, FolderBox, {
-		implement: ({ thing, self }) => ({ status: machineStatus(self, thing) }),
+		implement: ({ thing, self }) => ({ status: machineStatus(self, thing), info: machineInfo(self, thing) }),
 		deleted: machineGone,
 	});
 	thingServer(host, OfflineBox, {
-		implement: ({ thing, self }) => ({ status: machineStatus(self, thing) }),
+		implement: ({ thing, self }) => ({ status: machineStatus(self, thing), info: machineInfo(self, thing) }),
 		deleted: machineGone,
 	});
 	contribute(host, folderBoxPlugin.id("box-host"), (self) => {
@@ -29,6 +29,7 @@ export default defineFacet((host) => {
 					host: {
 						home,
 						env: new NodeExecutionEnv({ cwd: home }),
+						info: { os: process.platform, arch: process.arch },
 						hidden: [],
 						platform: process.platform === "win32" ? "windows" : "posix",
 						uploads: appendedPath(home, "uploads")!,
