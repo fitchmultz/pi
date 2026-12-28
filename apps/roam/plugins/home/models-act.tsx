@@ -111,8 +111,8 @@ export function ModelsRows({
 	return (
 		<>
 			<div className={rows.rows}>
-				{shortlist ? modelRows(shortlist) : <ProviderList pi={pi} providers={providers} onOpen={openProvider} />}
-				{listed.length ? (
+				{shortlist ? modelRows(shortlist) : <ProviderList pi={pi} providers={providers} />}
+				{shortlist && listed.length ? (
 					<button className={rows.row} data-home-all-models="" onClick={() => setPanel("models")} type="button">
 						<span aria-hidden="true" className={rows.mark}>
 							<SmartToyIcon />
@@ -159,26 +159,30 @@ export function ModelsRows({
 					add
 				)}
 			</div>
-			{panel === "models" ? (
+			{panel !== undefined && panel !== "providers" ? (
 				<RowSheet
 					Icon={SmartToyIcon}
-					title={label("allModels")}
+					title={panel === "models" ? label("allModels") : coding("newSession")}
 					line={null}
 					onClose={() => {
 						setPanel(undefined);
 						setQuery("");
 					}}
 				>
-					{() => (
-						<Stack gap="small">
-							<SearchField placeholder={label("search")} value={query} onChange={setQuery} />
-							{catalog.length ? (
-								<div className={rows.rows}>{modelRows(catalog)}</div>
-							) : (
-								<Text>{label("noneFound")}</Text>
-							)}
-						</Stack>
-					)}
+					{() =>
+						panel === "models" ? (
+							<Stack align="stretch" gap="small">
+								<SearchField placeholder={label("search")} value={query} onChange={setQuery} />
+								{catalog.length ? (
+									<div className={rows.rows}>{modelRows(catalog)}</div>
+								) : (
+									<Text>{label("noneFound")}</Text>
+								)}
+							</Stack>
+						) : (
+							<StartComposer initialModel={panel} place={pi} />
+						)
+					}
 				</RowSheet>
 			) : null}
 			{panel === "providers" ? (
@@ -189,11 +193,6 @@ export function ModelsRows({
 							<ProviderList pi={pi} providers={providers} onOpen={openProvider} />
 						</div>
 					)}
-				</RowSheet>
-			) : null}
-			{panel && panel !== "models" && panel !== "providers" ? (
-				<RowSheet Icon={SmartToyIcon} title={coding("newSession")} line={null} onClose={() => setPanel(undefined)}>
-					{() => <StartComposer initialModel={panel} place={pi} />}
 				</RowSheet>
 			) : null}
 			{adding ? (

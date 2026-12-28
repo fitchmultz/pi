@@ -238,9 +238,18 @@ describe("the model commands", () => {
 				choice: { provider, model: "accounts/a/extra", thinking: "high" },
 			}),
 		);
-		await enabled.set({ version: EnabledModels.version, value: ["missing/same"] }, context);
+		await enabled.set({ version: EnabledModels.version, value: ["work/SAME"] }, context);
 		await page.user.click(trigger);
+		await waitFor(() => assert.deepEqual(names(), ["Other"]));
+		await page.user.click(await page.screen.findByRole("button", { name: "All models" }));
 		await waitFor(() => assert.deepEqual(names(), ["Extra", "Other", "Personal", "Work"]));
+		await page.user.keyboard("{Escape}");
+		page.render(<Holder name="empty" value={null} />);
+		await openMenu(page, "empty");
+		await pick(page, "Change model…");
+		await waitFor(() => assert.deepEqual(rows(), ["All models"]));
+		await pick(page, "All models");
+		await waitFor(() => assert.deepEqual(rows(), ["Claude Haiku", "Claude Sonnet", "GPT Five", "GPT Mini"]));
 	});
 
 	it("switches a custom Google model to GenerateContent and back from the command menu", async () => {

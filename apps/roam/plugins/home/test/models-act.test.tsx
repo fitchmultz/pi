@@ -79,8 +79,15 @@ it("Home lists models in preference order, not account names, without hiding the
 	const search = await page.screen.findByPlaceholderText("Search models");
 	await page.user.type(search, "faux-1");
 	await waitFor(() => assert.deepEqual(ids(), ["faux-thinking", "faux-1"]));
+	await page.user.click(await page.screen.findByRole("button", { name: /faux-1/ }));
+	await waitFor(() =>
+		assert.match(
+			document.querySelector("[data-coding-start-composer] [data-providers-model-trigger]")?.textContent ?? "",
+			/^faux-1/,
+		),
+	);
 	await page.user.keyboard("{Escape}");
-	await waitFor(() => assert.deepEqual(ids(), ["faux-thinking"]));
+	await waitFor(() => assert.ok(document.querySelector("[data-coding-start-composer]") === null));
 	await page.user.click(await page.screen.findByRole("button", { name: /faux-thinking/ }));
 	await waitFor(() =>
 		assert.match(
@@ -89,10 +96,10 @@ it("Home lists models in preference order, not account names, without hiding the
 		),
 	);
 	await page.user.keyboard("{Escape}");
-	await waitFor(() => assert.equal(document.querySelector("[data-coding-start-composer]"), null));
+	await waitFor(() => assert.ok(document.querySelector("[data-coding-start-composer]") === null));
 	await set(["google/faux-1"]);
 	await waitFor(() => assert.deepEqual(ids(), []));
-	assert.equal(document.querySelector("[data-home-provider]"), null);
+	assert.ok(document.querySelector("[data-home-provider]") === null);
 	await page.user.click(await page.screen.findByRole("button", { name: "All model providers" }));
 	await page.screen.findByRole("button", { name: /Google/ });
 	assert.deepEqual(

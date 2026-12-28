@@ -97,21 +97,17 @@ export function shortlistedModels(
 	current: ModelChoice | null,
 ): readonly ListedModel[] | undefined {
 	if (!enabled.length) return undefined;
-	const picks = new Map<string, ListedModel[]>();
-	for (const id of enabled) {
-		const key = id.trim().toLowerCase();
-		if (!picks.has(key)) picks.set(key, []);
-	}
+	const picks = new Map<string, ListedModel[]>(enabled.map((id) => [id, []]));
 	let extra: ListedModel | undefined;
 	for (const group of listed) {
 		for (const each of group.models) {
-			const matched = each.qualified && picks.get(each.qualified.toLowerCase());
+			const matched = each.qualified && picks.get(each.qualified);
 			if (matched) matched.push(each);
 			else if (current?.provider === each.provider && current.model === each.info.model) extra = each;
 		}
 	}
 	const result = [...picks.values()].flat();
-	if (result.length && extra) result.push(extra);
+	if (extra) result.push(extra);
 	return result;
 }
 

@@ -241,7 +241,7 @@ export function ModelChoicesView({ models, value, onPick }: ModelChoicesProps) {
 				{found.map((each) => item(each, each.providerLabel))}
 			</CommandGroup>
 		);
-	if (shortlist?.length && !expanded)
+	if (shortlist && !expanded)
 		return (
 			<CommandGroup title={messages.message("modelsTitle")}>
 				{shortlist.map((each) => item(each, each.providerLabel))}

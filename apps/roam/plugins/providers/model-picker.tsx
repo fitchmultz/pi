@@ -603,7 +603,7 @@ function useModelList({ models, value, onChange, onNone }: ModelSelection) {
 	const ranked = useMemo(() => rankedModels(groups, query), [groups, query]);
 	const searching = ranked !== undefined;
 	const shortlist = useModelShortlist(listed, value);
-	const short = !expanded && !searching && shortlist !== undefined && shortlist.length > 0;
+	const short = !expanded && !searching && shortlist !== undefined;
 	const found = short ? shortlist : (ranked ?? all);
 	const showAll = short && found.length < all.length ? () => setExpanded(true) : undefined;
 	const selected = useMemo(
@@ -715,7 +715,7 @@ function ModelList({
 					{none.chosen ? <CheckIcon /> : null}
 				</button>
 			)}
-			<SearchableDropdown.Empty>{t("noneFound")}</SearchableDropdown.Empty>
+			{showAll ? null : <SearchableDropdown.Empty>{t("noneFound")}</SearchableDropdown.Empty>}
 			<SearchableDropdown.List aria-label={t("modelsTitle")}>
 				{searching || !groups.length
 					? found.map((each) => <ModelRow key={each.key} model={each} />)
