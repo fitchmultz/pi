@@ -44,13 +44,6 @@ export const REMOTE_CATALOG_REFRESH_INTERVAL_MS = 4 * 60 * 60 * 1000;
  */
 export const REMOTE_CATALOG_MODEL_TYPES: readonly ModelType[] = ["chat", "image", "classifier"];
 
-function isSupportedModelType(model: { type?: unknown }): boolean {
-	return (
-		model.type === undefined ||
-		(typeof model.type === "string" && REMOTE_CATALOG_MODEL_TYPES.includes(model.type as ModelType))
-	);
-}
-
 function parseCatalog(providerId: string, value: unknown): AnyModel[] {
 	const entries = Array.isArray(value)
 		? value
@@ -62,7 +55,6 @@ function parseCatalog(providerId: string, value: unknown): AnyModel[] {
 	if (!entries) throw new Error(`Invalid model catalog for provider "${providerId}"`);
 	const models = entries
 		.filter((entry): entry is Record<string, unknown> => typeof entry === "object" && entry !== null && "id" in entry)
-		.filter(isSupportedModelType)
 		.flatMap((model): AnyModel[] => {
 			const named = { ...model, provider: providerId };
 			return isUsableCatalogModel(named) ? [named] : [];

@@ -939,10 +939,8 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 						throw keptOtherwise(thing);
 					const defaultName = claim.managedName;
 					const recorded = defaultName === undefined ? undefined : (await tx.get(t.keptNames, { thing }))?.name;
-					const renames =
-						defaultName !== undefined &&
-						row.name !== desiredName &&
-						(row.name === defaultName || (recorded !== undefined && row.name === recorded));
+					const previousName = recorded ?? defaultName;
+					const renames = defaultName !== undefined && row.name !== desiredName && row.name === previousName;
 					const layerChanged = row.keptLayer !== claim.layer;
 					// Unchanged: no check, nothing written.
 					if (!layerChanged && !renames) return "live";

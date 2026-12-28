@@ -298,6 +298,25 @@ describe("the live step", () => {
 		assert.equal(await things.nameOf({ thing }, context), "Manual Custom");
 	});
 
+	it("preserves a manual rename to the default name once a managed name was recorded", async () => {
+		const keepNamed = (name: string, kept: KeptClaim) =>
+			w.host.root(
+				async (ctx) =>
+					(await ctx.get(ThingsStore, {})).make(
+						{ kind: Kept.name, workspace: pi, name, input: { n: 1 }, by: BY, key: "provider", kept },
+						ctx,
+					),
+				context,
+			);
+		const thing = await keepNamed("Local Provider", claim("pi", { managedName: "provider" }));
+
+		await store.rename({ thing, name: "provider" }, context);
+		assert.equal(await keepNamed("Local Provider", claim("pi", { managedName: "provider" })), thing);
+		assert.equal(await things.nameOf({ thing }, context), "provider");
+		assert.equal(await keepNamed("Provider v2", claim("pi", { managedName: "provider" })), thing);
+		assert.equal(await things.nameOf({ thing }, context), "provider");
+	});
+
 	it("finds the thing gone when a delete won the race: the make makes it fresh after its retirement", async (t) => {
 		const thing = await keep(1);
 		const reached = Promise.withResolvers<void>();
