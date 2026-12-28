@@ -16,7 +16,7 @@
 // setting, the production build's renders and the real link's timing stay in the full app: `transcript-view.test.ts`
 // (ERNDL-1768).
 
-// roam-test: plugins test/plugins/transcript-probe test/plugins/transcript-answer
+// roam-test: plugins test/plugins/transcript-probe test/plugins/transcript-answer src/api/v1/testing/faux-model-provider
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -491,7 +491,7 @@ describe("the transcript", () => {
 		await present("[data-transcript]");
 		const writes = await written(page, deployFix);
 		await asAgent(deployFix, "setModel", {
-			model: { provider: ids.thing(newProvider, ModelProvider), model: ids.model("m1"), thinking: "off" },
+			model: { provider: ids.thing(newProvider, ModelProvider), model: ids.model("faux-1"), thinking: "off" },
 		});
 		await writes.failed(
 			{
@@ -513,7 +513,7 @@ describe("the transcript", () => {
 		assert.ok(row.querySelector('[data-notice-action="sign-in"]') === null, "not signed in on the wrong provider");
 		// The old provider is chosen again: the original sign-in failure is its sign-in now.
 		await asAgent(deployFix, "setModel", {
-			model: { provider: ids.thing(oldProvider, ModelProvider), model: ids.model("m1"), thinking: "off" },
+			model: { provider: ids.thing(oldProvider, ModelProvider), model: ids.model("faux-1"), thinking: "off" },
 		});
 		row = await notice();
 		await waitFor(() => assert.ok(row.querySelector('[data-notice-action="sign-in"]') !== null));
