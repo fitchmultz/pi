@@ -110,7 +110,7 @@ export const messages = providersPlugin.messages({
 		modelsUnavailable: "The models here aren't given to you.",
 		notPresent: "You aren't in this workspace.",
 		notOffered: "This model isn't offered here.",
-		signInFirst: "Sign in to this provider again.",
+		signInFirst: (name: string) => `Sign in to ${name} again.`,
 		// A provider's configuration refused (`check-config.ts`, `compose.ts`): fields and rules, never a value.
 		checkName: "Not a provider name: 1 to 200 characters, no control characters.",
 		checkSchema: (problem: string) => `Not pi's provider entry: ${problem}`,
@@ -204,6 +204,7 @@ export const messages = providersPlugin.messages({
 		save: "Save",
 		key: "Key",
 		keyStored: "Signed in",
+		keyShared: "From auth.json",
 		keyNone: "None: sign in",
 		keyFromFile: (how: string) => `${how} (models.json)`,
 		keyValue: "Key value",

@@ -27,6 +27,7 @@ import {
 	type Model,
 	type PiRoamPrincipal,
 	PluginError,
+	type Provider,
 	reportError,
 	type Writable,
 } from "@earendil-works/pi-roam/v1";
@@ -45,9 +46,10 @@ import type { ModelInfo, ModelsRefreshedAt, ProviderTypeId } from "./contract.ts
 import { BUILT_IN_PROVIDERS } from "./kinds.ts";
 import { messages } from "./messages.ts";
 import { modelInfo } from "./model-definitions.ts";
-import { ProviderCatalog, type ProviderCatalogModels } from "./own.server.ts";
+import { ModelProviderStore, ProviderCatalog, type ProviderCatalogModels } from "./own.server.ts";
 import { type CatalogFetch, fetchPiDevCatalog } from "./pi-dev-catalog.ts";
 import { providersPlugin } from "./plugin.ts";
+import { authPath, sharedCredential, sharedDigest } from "./shared-credential.ts";
 
 /** What the registry's entry for a catalog's provider gave: no entry, its shipped models, or a load that failed. */
 type Loaded =
@@ -66,6 +68,7 @@ export function serveProviderCatalog(host: FacetHost<PiRoamPrincipal>): void {
 	host.serve(ProviderCatalog, ({ providerType }, self) => {
 		const types = self.registry(ModelProviderTypes);
 		const runtime = self.registry(ServerRuntime);
+		const store = self.get(ModelProviderStore, {});
 		// What the registry's entry for `providerType` gave, set before `loaded` tells its kind, so the catalog is made
 		// only from a settled load; an entry's models are its own (`shippedOf`), so another provider's change reads
 		// nothing again.
@@ -91,15 +94,43 @@ export function serveProviderCatalog(host: FacetHost<PiRoamPrincipal>): void {
 			);
 			self.onLive((ctx) => piDev.schedule(ctx));
 		}
+		const digest = self.derive([store.sharedDigests], ([digests]) => digests[providerType] ?? null);
+		const catalog = self.derive([loaded, shipped, remote], ([kind, now, models]) => {
+			if (kind !== now.kind || now.kind === "none") return NO_MODELS_LISTED;
+			if (now.kind === "failed") return now.models;
+			// pi-ai's models are kept as given (read only): an account makes a plain definition only of a model its cut
+			// has (`model-provider-account.ts`). They are JSON data; TypeScript can't tell.
+			const listed = now.shipped.merged(models.models) as unknown as { model: JsonValue; info: ModelInfo }[];
+			const typed = now.shipped.mergedTyped(models.typed) as unknown as JsonValue[];
+			return { kind: "listed" as const, models: listed, typed };
+		});
 		return {
-			models: self.derive([loaded, shipped, remote], ([kind, now, models]) => {
-				if (kind !== now.kind || now.kind === "none") return NO_MODELS_LISTED;
-				if (now.kind === "failed") return now.models;
-				// pi-ai's models are kept as given (read only): an account makes a plain definition only of a model its cut
-				// has (`model-provider-account.ts`). They are JSON data; TypeScript can't tell.
-				const listed = now.shipped.merged(models.models) as unknown as { model: JsonValue; info: ModelInfo }[];
-				const typed = now.shipped.mergedTyped(models.typed) as unknown as JsonValue[];
-				return { kind: "listed" as const, models: listed, typed };
+			models: catalog,
+			shared: self.derive([catalog, shipped, digest], ([listed, now, selected]) => {
+				if (selected === null || listed.kind !== "listed" || now.kind !== "shipped") return null;
+				const pi = now.shipped.provider;
+				const credential = sharedCredential(authPath(runtime.value.home), pi.id);
+				if (!credential || !(credential.type === "oauth" ? pi.auth.oauth : pi.auth.apiKey)) return null;
+				if (selected !== sharedDigest(credential)) return null;
+				const login = { method: credential.type, digest: selected };
+				if (!pi.filterModels && !pi.filterAllModels) return login;
+				// pi-ai may change a model as well as omit it (a ChatGPT subscription removes video input).
+				const chats = listed.models.map(({ model }) => model as unknown as Model<Api>);
+				const typed = listed.typed as unknown as TypedModel[];
+				try {
+					const all = pi.filterAllModels?.([...chats, ...typed], credential);
+					const models =
+						all?.filter((model): model is Model<Api> => isModelType(model, "chat")) ??
+						pi.filterModels?.(chats, credential) ??
+						chats;
+					return {
+						...login,
+						models: models.map((model) => ({ model: model as unknown as JsonValue, info: modelInfo(model) })),
+						typed: all ? (all.filter(isTyped) as unknown as JsonValue[]) : listed.typed,
+					};
+				} catch {
+					return null;
+				}
 			}),
 			catalogAt: self.derive([remote], ([models]) => models.catalogAt),
 			// A member is a derive (a writable is the object's own).
@@ -377,6 +408,7 @@ function shippedOf(type: ModelProviderType): Promise<Shipped> {
 		const loading = type.load().then((loaded) => {
 			const all = loaded.getAllModels?.() ?? loaded.getModels();
 			return new Shipped(
+				loaded,
 				all.filter((model): model is Model<Api> => isModelType(model, "chat")),
 				all.filter(isTyped),
 			);
@@ -395,11 +427,13 @@ function shippedOf(type: ModelProviderType): Promise<Shipped> {
  * (a catalog's model keeps its summary while the catalog keeps the model).
  */
 class Shipped {
+	readonly provider: Provider;
 	readonly #models: readonly Model<Api>[];
 	readonly #typed: readonly TypedModel[];
 	readonly #listed = new WeakMap<Model<Api>, Listed>();
 
-	constructor(models: readonly Model<Api>[], typed: readonly TypedModel[]) {
+	constructor(provider: Provider, models: readonly Model<Api>[], typed: readonly TypedModel[]) {
+		this.provider = provider;
 		this.#models = models;
 		this.#typed = typed;
 	}

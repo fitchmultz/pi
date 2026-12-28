@@ -22,6 +22,7 @@
 // from nowhere (`none`). What went wrong resolving a request's key or header is kept in memory (`problems`), dropped by
 // any change of its key or configuration.
 
+import { unwatchFile, watchFile } from "node:fs";
 import {
 	arr,
 	awaitWithContext,
@@ -61,6 +62,7 @@ import { type CheckKind, checkConfig } from "./check-config.ts";
 import { isReference, parseConfigValue, variablesOf } from "./config-value.ts";
 import { type CredentialRow, ModelProviderTypes } from "./contract.server.ts";
 import {
+	COMPATIBLE_NAME,
 	COMPATIBLE_TYPE,
 	type ConfigRevision,
 	type KeyProblem,
@@ -119,6 +121,14 @@ import {
 	withConfiguredAuth,
 } from "./provider-request.ts";
 import { type SetupIndex, setupIndex, signedForHere } from "./setup-index.ts";
+import {
+	authorizeShared,
+	authPath,
+	canShare,
+	sharedCredential,
+	sharedDigest,
+	sharedDigests,
+} from "./shared-credential.ts";
 import {
 	authorizeStored,
 	decodeCredential,
@@ -209,6 +219,18 @@ export function serveModelProviderStore(host: FacetHost<PiRoamPrincipal>): void 
 			const device = self.table(Device);
 			const types = self.registry(ModelProviderTypes);
 			const runtime = self.registry(ServerRuntime);
+			const shared = self.writable<Record<string, string>>({});
+			// One watch across all accounts, including while auth.json is absent or replaced by an atomic rename.
+			self.open(
+				async () => {
+					const path = authPath(runtime.value.home);
+					const changed = ({ nlink }: { nlink: number }) => shared.set(nlink === 0 ? {} : sharedDigests(path));
+					watchFile(path, { persistent: false, interval: 1000 }, changed);
+					shared.set(sharedDigests(path));
+					return () => unwatchFile(path, changed);
+				},
+				(stop) => stop(),
+			);
 			const secrets = self.get(Secrets, {});
 			self.open(
 				async (ctx) => {
@@ -252,10 +274,18 @@ export function serveModelProviderStore(host: FacetHost<PiRoamPrincipal>): void 
 			/** A request's auth and the snapshot it was resolved from (read again after its key was resolved). */
 			type Resolved = { readonly auth: RequestAuth; readonly snapshot: Snapshot };
 			/** The key source a snapshot's request uses (`keySourceOf`). */
-			const keySourceNow = ({ row, setup, fileKey }: Snapshot) =>
-				fileKey === undefined
-					? keySourceOf(row.keyFrom, row.token, keyDigest(row.keyValue), setup.route)
-					: keySourceOf("file", row.token, keyDigest(fileKey), setup.route);
+			const keySourceNow = ({ row, setup, fileKey }: Snapshot) => {
+				if (fileKey !== undefined) return keySourceOf("file", row.token, keyDigest(fileKey), setup.route);
+				if (
+					(row.keyFrom === "none" ||
+						(row.keyFrom === "secret" && row.failedAt > 0 && sameRoute(row.signedFor, setup.route))) &&
+					canShare(row.providerType, setup.route)
+				) {
+					const shared = sharedCredential(authPath(runtime.value.home), row.providerType);
+					if (shared) return keySourceOf("shared", "", sharedDigest(shared), setup.route);
+				}
+				return keySourceOf(row.keyFrom, row.token, keyDigest(row.keyValue), setup.route);
+			};
 			/**
 			 * Refuses a request whose model's definition is no longer at `binding`'s revision (`stale`), or no longer
 			 * offered, as `row`'s account has it now (a back-reference, taken per call within `budget`).
@@ -646,22 +676,35 @@ export function serveModelProviderStore(host: FacetHost<PiRoamPrincipal>): void 
 						break;
 					}
 					case "none":
-						throw needsSignIn(provider);
-					case "secret":
-						if (!signedForHere(setup, row.token, row.signedFor)) {
+					case "secret": {
+						if (from === "secret" && !signedForHere(setup, row.token, row.signedFor)) {
 							throw refusal("address-changed", provider, messages.message("addressChanged"));
 						}
-						auth =
-							row.providerType === COMPATIBLE_TYPE
-								? await storedKey(row, budget)
-								: await authorizeStored(
-										{ ...row, thing: provider },
-										await providerOf(row.providerType),
-										credentialRow(provider),
-										ctx,
-										signal,
-									);
+						if (row.providerType === COMPATIBLE_TYPE) {
+							if (from === "none") throw needsSignIn(COMPATIBLE_NAME);
+							auth = await storedKey(row, budget);
+							break;
+						}
+						const pi = await providerOf(row.providerType);
+						if (from === "secret") {
+							try {
+								auth = await authorizeStored(
+									{ ...row, thing: provider },
+									pi,
+									credentialRow(provider),
+									ctx,
+									signal,
+								);
+								break;
+							} catch (error) {
+								if (!(error instanceof PluginError && error.code === providersPlugin.id("sign-in-again")))
+									throw error;
+							}
+						}
+						if (!canShare(row.providerType, setup.route)) throw needsSignIn(pi.name);
+						auth = await authorizeShared(runtime.value.home, pi, signal);
 						break;
+					}
 				}
 				const headers =
 					setup.config.headers.length === 0
@@ -685,10 +728,10 @@ export function serveModelProviderStore(host: FacetHost<PiRoamPrincipal>): void 
 					decodeCredential,
 					context,
 				).catch((error: unknown) => {
-					throw unusable(error) ? needsSignIn(row.provider) : error;
+					throw unusable(error) ? needsSignIn(COMPATIBLE_NAME) : error;
 				});
 				// Stored data: only its flow's API key signs a compatible endpoint in.
-				if (credential.type !== "api_key" || credential.key === undefined) throw needsSignIn(row.provider);
+				if (credential.type !== "api_key" || credential.key === undefined) throw needsSignIn(COMPATIBLE_NAME);
 				return plainKey(credential.key);
 			};
 			/**
@@ -704,6 +747,7 @@ export function serveModelProviderStore(host: FacetHost<PiRoamPrincipal>): void 
 				}
 			};
 			return {
+				sharedDigests: self.derive([shared], ([digests]) => digests),
 				problems: self.derive([problems], ([now]) => now),
 				rows: self.queries(
 					rows,

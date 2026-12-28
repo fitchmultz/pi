@@ -51,6 +51,7 @@ import {
 	type ProviderId,
 	type RequestAuth,
 	type RequestProblem,
+	type SignInMethod,
 } from "./contract.ts";
 import { messages } from "./messages.ts";
 import {
@@ -159,11 +160,13 @@ function providerMembers(
 		ctx: Ctx<PiRoamPrincipal>,
 	): Promise<ProviderConfigView> => storedView(await change(await isOwner(caller, ctx)));
 	const members = {
-		info: infoOf(self, row, account.catalog, setup, type),
+		info: infoOf(self, row, account.catalog, setup, type, account.sharedMethod),
 		// Read whole: a model list shows every model of its provider.
 		models: self.list("models", account.rows).value,
 		// A thing whose row is gone (removed with it a moment ago) has no source left: its stored one.
-		source: self.derive([row, setup], ([{ rows }, now]) => sourceInfo(rows[0], now)),
+		source: self.derive([row, setup, account.sharedMethod], ([{ rows }, now, shared]) =>
+			shared === null ? sourceInfo(rows[0], now) : { kind: "shared" as const },
+		),
 		// The last request's problem while the configuration it met is the one now.
 		problem: self.derive([store.problems, setup], ([problems, now]): RequestProblem => {
 			const found = Object.hasOwn(problems, provider) ? problems[provider] : undefined;
@@ -438,15 +441,16 @@ function infoOf(
 	catalog: Watchable<ModelCatalog>,
 	setup: Watchable<EffectiveSetup>,
 	type: ProviderOf,
+	shared: Watchable<SignInMethod | null>,
 ): Watchable<ModelProviderInfo> {
-	return self.derive([row, catalog, setup], ([{ rows }, models, now]): ModelProviderInfo => {
+	return self.derive([row, catalog, setup, shared], ([{ rows }, models, now, method]): ModelProviderInfo => {
 		const found = rows[0];
 		const elsewhere = found?.keyFrom === "secret" && !sameRoute(found.signedFor, setupRoute(now));
 		return {
 			providerType: type.providerType,
 			providerName: type.name,
-			method: found?.method ?? "api_key",
-			status: statusOf(found, elsewhere, now),
+			method: method ?? found?.method ?? "api_key",
+			status: method === null ? statusOf(found, elsewhere, now) : "signedIn",
 			catalog: models,
 		};
 	});

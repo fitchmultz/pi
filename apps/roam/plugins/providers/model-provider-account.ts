@@ -46,6 +46,7 @@ import {
 import type { AccountCatalog } from "./catalog-models.ts";
 import { schemaProblem } from "./check-config.ts";
 import { composeModels, type ModelsConfig } from "./compose.ts";
+import { ModelProviderTypes } from "./contract.server.ts";
 import {
 	COMPATIBLE_TYPE,
 	type ConfigRevision,
@@ -73,9 +74,11 @@ import {
 	ProviderCatalog,
 	type ProviderCatalogModels,
 	ProviderSetup,
+	type SharedLogin,
 } from "./own.server.ts";
 import { refreshFailed } from "./provider-catalog.ts";
 import { entryOf, fileKeyOf, sameRoute, setupConfig, setupRevision, setupRoute } from "./provider-config.ts";
+import { canShare } from "./shared-credential.ts";
 import { needsSignIn } from "./stored-credential.ts";
 
 /** A provider's listed catalog: each model (pi-ai's `Model`) with its summary. */
@@ -91,6 +94,22 @@ export function serveModelProviderAccount(host: FacetHost<PiRoamPrincipal>): voi
 		const row = self.liveQuery(store.rows.one, { provider }, { first: 1 });
 		const providerCatalog = self.get(ProviderCatalog, { providerType });
 		const setup = self.get(ProviderSetup, { provider }).setup;
+		const types = self.registry(ModelProviderTypes);
+		const shared = self.derive([row, setup, providerCatalog.shared], ([{ rows }, now, login]) => {
+			const found = rows[0];
+			if (
+				!login ||
+				!found ||
+				found.status !== "signInAgain" ||
+				now.kind === "pending" ||
+				fileKeyOf(now) !== undefined
+			)
+				return null;
+			const route = setupRoute(now);
+			if (found.keyFrom === "secret" && !sameRoute(found.signedFor, route)) return null;
+			// The catalog's definitions are pi-ai's JSON models (`unknown` in the contract).
+			return canShare(providerType, route) ? (login as SharedLogin & JsonValue) : null;
+		});
 		const kind = ownCatalogKindOf(providerType);
 		const own = kind === undefined ? undefined : ownCatalogOf(kind);
 		/** The login's own catalog as shown now (`null`: none, or its logins have none). */
@@ -122,6 +141,13 @@ export function serveModelProviderAccount(host: FacetHost<PiRoamPrincipal>): voi
 			// A compatible endpoint has no catalog: its models are its configuration's alone.
 			if (providerType === COMPATIBLE_TYPE) return NO_CATALOG_CUT;
 			if (now.kind !== "listed") return undefined;
+			const login = shared.value;
+			if (login)
+				return {
+					listed: (login.models ?? now.models) as Listed,
+					has: null,
+					typed: (login.typed ?? now.typed) as readonly TypedModel[],
+				};
 			// The catalog's models are pi-ai's (`unknown` in its schema: `ProviderCatalog` puts them there).
 			return { listed: now.models as Listed, has: hasOf(found.models), typed: now.typed as readonly TypedModel[] };
 		};
@@ -166,20 +192,24 @@ export function serveModelProviderAccount(host: FacetHost<PiRoamPrincipal>): voi
 			return { now, found: now.result.byId.get(model) ?? now.result.typedById.get(model) };
 		};
 		return {
+			sharedMethod: self.derive([shared], ([login]) => login?.method ?? null),
 			// A row change that keeps the cut (a refresh's status) splices nothing: the summaries are the catalog's objects.
 			rows: modelRows(
 				self,
-				self.derive([row, savedKey, providerCatalog.models, setup], ([{ rows }, _shown, now, current]) => {
+				self.derive([row, savedKey, providerCatalog.models, setup, shared], ([{ rows }, _shown, now, current]) => {
 					const { result } = compositionOf(cutOf(rows, savedNow(), now), current);
 					return result.kind === "models" ? result.infos : NO_MODELS;
 				}),
 			),
-			typed: self.derive([row, savedKey, providerCatalog.models, setup], ([{ rows }, _shown, now, current]) => {
-				const { result } = compositionOf(cutOf(rows, savedNow(), now), current);
-				return result.kind === "models" ? result.typedInfos : NO_TYPED;
-			}),
+			typed: self.derive(
+				[row, savedKey, providerCatalog.models, setup, shared],
+				([{ rows }, _shown, now, current]) => {
+					const { result } = compositionOf(cutOf(rows, savedNow(), now), current);
+					return result.kind === "models" ? result.typedInfos : NO_TYPED;
+				},
+			),
 			catalog: self.derive(
-				[row, savedKey, providerCatalog.models, setup],
+				[row, savedKey, providerCatalog.models, setup, shared],
 				([{ rows }, _shown, now, setupNow]): ModelCatalog => {
 					const current = compositionOf(cutOf(rows, savedNow(), now), setupNow);
 					if (current.result.kind === "failed") {
@@ -192,10 +222,13 @@ export function serveModelProviderAccount(host: FacetHost<PiRoamPrincipal>): voi
 				},
 			),
 			refreshedAt: own?.refreshedAt ?? providerCatalog.refreshedAt,
-			defined: self.derive([row, savedKey, providerCatalog.models, setup], ([{ rows }, _shown, now, current]) => {
-				const { result } = compositionOf(cutOf(rows, savedNow(), now), current);
-				return result.kind === "models" ? result.defined : "";
-			}),
+			defined: self.derive(
+				[row, savedKey, providerCatalog.models, setup, shared],
+				([{ rows }, _shown, now, current]) => {
+					const { result } = compositionOf(cutOf(rows, savedNow(), now), current);
+					return result.kind === "models" ? result.defined : "";
+				},
+			),
 			refresh: (_args: Record<string, never>, ctx: Ctx<PiRoamPrincipal>) =>
 				own === undefined ? providerCatalog.refresh({}, ctx) : own.refresh(),
 			definition: async ({ model }) => {
@@ -231,8 +264,8 @@ export function serveModelProviderAccount(host: FacetHost<PiRoamPrincipal>): voi
 			const catalogs = self.liveQuery(store.catalogs.one, { provider }, { first: 1 });
 			const source = catalogSourceOf(ownKind);
 			/** The key source its requests use now, and whether it may fetch with it (`KeyNow`). */
-			const keyNow = self.derive([row, tokens, setup], ([{ rows }, { rows: login }, now]) =>
-				keyOf(rows[0], login[0]?.token ?? "", now),
+			const keyNow = self.derive([row, tokens, setup, shared], ([{ rows }, { rows: login }, now, agent]) =>
+				keyOf(rows[0], login[0]?.token ?? "", now, agent),
 			);
 			/** The catalog shown, of key source `key` and its saved catalog's `mine`: `null` unless saved for that source. */
 			const shownOf = (key: KeyNow, mine: readonly SavedCatalog[]) => {
@@ -315,7 +348,7 @@ export function serveModelProviderAccount(host: FacetHost<PiRoamPrincipal>): voi
 		 */
 		function refreshOf(ownKind: OwnCatalogKind, fetching: OwnCatalog, keyNow: Watchable<KeyNow>) {
 			return async (): Promise<null> => {
-				if (!keyNow.value.usable) throw needsSignIn(provider);
+				if (!keyNow.value.usable) throw needsSignIn(types.value.get(providerType)?.value.name ?? providerType);
 				const life = fetching.lifetime();
 				// Its failure kept for after the key's list.
 				let catalogFailed: unknown;
@@ -343,8 +376,14 @@ type KeyNow = { readonly source: string; readonly usable: boolean };
  * value or the stored credential; usable unless there is none, the entry isn't in force, or a stored credential must
  * sign in again (its cooldown, or signed in for another route).
  */
-function keyOf(found: ModelProviderRow | undefined, token: string, setup: EffectiveSetup): KeyNow {
+function keyOf(
+	found: ModelProviderRow | undefined,
+	token: string,
+	setup: EffectiveSetup,
+	shared: SharedLogin | null,
+): KeyNow {
 	if (found === undefined || setup.kind === "pending") return NO_KEY;
+	if (shared) return { source: keySourceOf("shared", "", shared.digest, setupRoute(setup)), usable: true };
 	const fileKey = fileKeyOf(setup);
 	const from = fileKey === undefined ? found.keyFrom : "file";
 	const route = setupRoute(setup);

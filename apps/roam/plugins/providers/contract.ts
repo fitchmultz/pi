@@ -132,10 +132,11 @@ export type SignInMethod = Static<typeof SignInMethod>;
 /**
  * Where a model provider's key comes from, as everyone let in on it sees it, never a value or a command's text: stored
  * (a sign-in in Secrets), an owner's key value (`config-value`, `where` `app`; a file's, `file`: the variables it reads
- * and whether it runs a command), or none (it needs a sign-in).
+ * and whether it runs a command), the coding agent's shared auth.json, or none (it needs a sign-in).
  */
 export const LoginSourceInfo = union([
 	obj({ kind: lit("stored") }),
+	obj({ kind: lit("shared") }),
 	obj({ kind: lit("config-value"), where: oneOf("file", "app"), variables: arr(str()), command: bool() }),
 	obj({ kind: lit("none") }),
 ]);

@@ -17,13 +17,14 @@ export function keyDigest(text: string): string {
  * one): the stored secret's `token`, or `digest` (`keyDigest` of the value's text) at `route`'s address and API; `""`:
  * none. A new key source drops the shown list and fetches again.
  */
-export function keySourceOf(from: KeyFrom | "file", token: string, digest: string, route: Route): string {
+export function keySourceOf(from: KeyFrom | "file" | "shared", token: string, digest: string, route: Route): string {
 	switch (from) {
 		case "secret":
 			return token;
 		case "none":
 			return "";
 		case "file":
+		case "shared":
 		case "config-value":
 			return `${from}:${digest}@${route.baseUrl ?? ""} ${route.api ?? ""}`;
 	}
@@ -31,5 +32,5 @@ export function keySourceOf(from: KeyFrom | "file", token: string, digest: strin
 
 /** Whether catalog key source `source` is a key value's or a file key's (else a stored secret's token). */
 export function isKeyValueSource(source: string): boolean {
-	return source.startsWith("file:") || source.startsWith("config-value:");
+	return source.startsWith("file:") || source.startsWith("config-value:") || source.startsWith("shared:");
 }

@@ -3,8 +3,8 @@
 // switches and their recovery on activation, sanitized failures and the serialized credential bound.
 
 import assert from "node:assert/strict";
-import { chmod, rename } from "node:fs/promises";
-import { dirname } from "node:path";
+import { chmod, mkdir, readFile, rename, stat, symlink, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import {
@@ -150,7 +150,10 @@ function holdSignIn(provider: ProviderId, credential: Credential) {
 }
 
 /** The refusal of a model provider that needs a sign-in again. */
-const signInAgain = (error: { readonly code?: unknown }) => error.code === "pi.providers.sign-in-again";
+const signInAgain = (error: Error & { readonly code?: unknown }) =>
+	error.code === "pi.providers.sign-in-again" &&
+	error.message.includes(test.provider.name) &&
+	!error.message.includes(thing);
 
 /** The row's status and model ids now. */
 const rowOf = async (thing: ProviderId) => (await store.rows.one.page({ provider: thing }, 1, context)).items[0];
@@ -179,6 +182,103 @@ function credentialCounts(provider: ProviderId) {
 }
 
 const ONE_CREDENTIAL = { committed: 1, pending: 0, encrypted: 1 } as const;
+
+describe("the coding agent's auth.json", () => {
+	const previous = process.env.PI_CODING_AGENT_DIR;
+	let path: string;
+	beforeEach(async () => {
+		const directory = join(dirname(s.w.path), "agent");
+		await mkdir(directory, { mode: 0o700 });
+		process.env.PI_CODING_AGENT_DIR = directory;
+		path = join(directory, "auth.json");
+	});
+	afterEach(() => {
+		if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = previous;
+	});
+	const kept = (provider: ProviderId) => store.createKept({ provider, providerType: TEST_OAUTH }, context);
+	const key = async (provider = thing) => (await store.authorize({ provider }, context)).auth.apiKey;
+	const save = (credential: Credential) =>
+		writeFile(path, JSON.stringify({ [TEST_OAUTH]: credential, another: WINNING_KEY }));
+
+	it("reads the current directory and resolves literals, scoped variables and commands only at request time", async () => {
+		await kept(thing);
+		await assert.rejects(key(), signInAgain);
+		await assert.rejects(stat(path), { code: "ENOENT" });
+		for (const value of ["shared", "$TOKEN", "!printf shared"]) {
+			await save({ type: "api_key", key: value, env: { TOKEN: "shared" } });
+			assert.equal(await key(), "shared");
+		}
+		process.env.PI_CODING_AGENT_DIR = join(dirname(path), "empty");
+		await assert.rejects(key(), signInAgain);
+	});
+
+	it("refreshes once across two providers, under the real file's lock, leaving Secrets and other logins intact", async () => {
+		const other = await s.thing();
+		await kept(thing);
+		await kept(other);
+		const real = `${path}.real`;
+		await save(EXPIRED);
+		await rename(path, real);
+		await symlink(real, path);
+		const pause = { started: Promise.withResolvers<string>(), release: Promise.withResolvers<void>() };
+		test.state.pause = pause;
+		const requests = Promise.all([key(), key(other)]);
+		try {
+			await Promise.race([pause.started.promise, requests]);
+			assert.ok((await stat(`${real}.lock`)).isDirectory());
+		} finally {
+			pause.release.resolve();
+		}
+		assert.deepEqual(await requests, ["access-1", "access-1"]);
+		assert.equal(await key(), "access-1");
+		assert.equal(test.state.refreshes, 1);
+		const saved = JSON.parse(await readFile(real, "utf8"));
+		assert.equal(saved[TEST_OAUTH].refresh, "faux-refresh-1");
+		assert.deepEqual(saved.another, WINNING_KEY);
+		assert.equal((await stat(real)).mode & 0o777, 0o600);
+		assert.deepEqual(credentialCounts(thing), { committed: 0, pending: 0, encrypted: 0 });
+		assert.equal((await rowOf(thing))?.keyFrom, "none");
+	});
+
+	it("persists a shared rotation after the requesting turn is canceled", async () => {
+		await kept(thing);
+		await save(EXPIRED);
+		const pause = { started: Promise.withResolvers<string>(), release: Promise.withResolvers<void>() };
+		test.state.pause = pause;
+		const caller = withCancel(context);
+		const canceled = assert.rejects(store.authorize({ provider: thing }, caller.context));
+		try {
+			assert.equal(await pause.started.promise, EXPIRED.refresh);
+			caller.cancel(new Error("the turn was canceled"));
+			await canceled;
+			assert.ok((await stat(`${path}.lock`)).isDirectory());
+		} finally {
+			pause.release.resolve();
+		}
+		await eventually(
+			async () => JSON.parse(await readFile(path, "utf8")),
+			(data) => data[TEST_OAUTH].refresh === "faux-refresh-1",
+		);
+		assert.deepEqual(JSON.parse(await readFile(path, "utf8")).another, WINNING_KEY);
+		assert.equal(await key(), "access-1");
+		assert.equal(test.state.refreshes, 1);
+	});
+
+	it("uses a working Vault login first, falls back after a refusal, then honors a fresh sign-in", async () => {
+		await save({ ...EXPIRED, access: "shared", expires: Date.now() + 3_600_000 });
+		await store.create(await holdSignIn(thing, EXPIRED), context);
+		const token = tokenOf(thing);
+		test.state.fail = true;
+		assert.equal(await key(), "shared");
+		assert.equal(await key(), "shared");
+		assert.equal(test.state.refreshes, 1);
+		assert.equal(tokenOf(thing), token);
+		assert.deepEqual(await stored(thing, (value) => JSON.parse(new TextDecoder().decode(value))), EXPIRED);
+		await store.replace(await holdSignIn(thing, WINNING_KEY), context);
+		assert.equal(await key(), WINNER);
+	});
+});
 
 /** Damages a synthetic credential's authentication tag without reading its contents. */
 function corruptCredential(provider: ProviderId, token: string): void {

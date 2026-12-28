@@ -522,6 +522,8 @@ async function runJob(job: Job): Promise<void> {
 		const marker = join(runTemp, `job-${++jobCount}`);
 		const env: NodeJS.ProcessEnv = {
 			...process.env,
+			// Resolve auth.json in each test server's private home, never the developer's coding-agent directory.
+			PI_CODING_AGENT_DIR: "~/.pi/agent",
 			PI_ROAM_TEST_JOB: marker,
 			PI_ROAM_COMPONENT_BUNDLE: bundle,
 		};

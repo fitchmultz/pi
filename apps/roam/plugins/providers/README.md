@@ -92,7 +92,12 @@ await tools.pi__sessions__session__configure({ model: { provider, model: models[
   destination; a person signs in again for the address they see.
 - **Keys never leave the server:** keys and header values are resolved on the server for each request and go only to
   the session's worker as that request's auth, in memory; `pi-roam config`, Settings, the reports and the agents see
-  only that a key or a header is set. Credentials are kept in Secrets.
+  only that a key or a header is set. Sign-ins made in Roam stay in Secrets.
+- **Coding-agent sign-ins.** On a built-in provider's default route, Roam uses the server user's
+  `~/.pi/agent/auth.json` (or `$PI_CODING_AGENT_DIR/auth.json`) when no key is configured or the Roam sign-in needs
+  renewing. A `models.json` key, an owner's key value, and a working Roam sign-in take precedence. Shared API keys can
+  reference environment variables or run a command; refreshed OAuth credentials stay in that file. Settings shows
+  “From auth.json”. Compatible endpoints and custom routes need their own key.
 - **Models' catalogs:** a built-in provider's models are pi-ai's shipped list, with pi.dev's newer catalog of the
   provider over them, checked every 4 hours while held and at a Refresh; an OpenRouter or Radius login lists its own
   account's models. A compatible endpoint has no catalog.
@@ -102,7 +107,7 @@ await tools.pi__sessions__session__configure({ model: { provider, model: models[
   settled).
 - **Image and classifier models:** a provider's image and classifier models (pi-ai's model types beside chat) are
   listed apart from its chat models: never in a picker or the agents' `models` list. Its catalog's are its account's,
-  uncut, with its connection's `baseUrl`; `models.json` shapes chat models only. A typed model whose id a chat model of
+  filtered where the shared login limits them, with its connection's `baseUrl`; `models.json` shapes chat models only. A typed model whose id a chat model of
   the provider has is left out. Other plugins' tools reach them through `TypedModels` on a session's worker (the model
   tools plugin's `classify` and `generate_images`), with the provider's credential, as a chat request.
 - **A restore** carries the logins of the model providers at Global over to the restored Pi, signing in the matching

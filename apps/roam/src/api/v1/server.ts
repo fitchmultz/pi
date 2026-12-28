@@ -200,6 +200,8 @@ export {
 // Marked, the Markdown reader the page's Markdown is built on, for server code reading Markdown's blocks as the page
 // does (the docs plugin's headings): a parser of its own (`new Marked()`) and its token shapes.
 export { Marked, type Tokens } from "marked";
+// Interoperate with the coding agent's file locks when a provider refreshes a shared login.
+export { lock as lockFile } from "proper-lockfile";
 // `ws`'s WebSocket client, for server code whose refused upgrade must say why (Node's own WebSocket hides the
 // response's status): a Radius machine's channel.
 export { WebSocket } from "ws";

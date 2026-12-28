@@ -11,7 +11,7 @@
 // for the administrator's.
 
 import assert from "node:assert/strict";
-import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
@@ -30,6 +30,7 @@ import { keyedThingId, ServerRuntime, Things, thingIdFor } from "@earendil-works
 import { owner, type TestServer, testServer, within } from "@earendil-works/pi-roam/v1/testing";
 import { signInBuiltIns } from "../../../test/support.ts";
 import {
+	builtInKindOf,
 	builtInModelProviders,
 	COMPATIBLE_TYPE,
 	CompatibleKind,
@@ -49,14 +50,21 @@ const ANTHROPIC_TYPE = "anthropic" as ProviderTypeId;
 let t: TestServer;
 let pi: WorkspaceId;
 let ann: PiRoamPrincipal;
+const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
 
 before(async () => {
+	process.env.PI_CODING_AGENT_DIR = "~/test-agent";
 	t = await testServer({ leaveOut: signInBuiltIns() }, context);
+	await mkdir(join(t.home, "test-agent"), { mode: 0o700 });
 	pi = await (await t.host.get(Things, {}, context)).pi({}, context);
 	ann = await owner(t, context);
 });
 
-after(() => t?.close(context));
+after(async () => {
+	if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+	else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+	await t?.close(context);
+});
 
 /** The base's config reader on the test server. */
 const reader = async () => (await t.host.registry(ServerRuntime, context)).value.config;
@@ -106,6 +114,117 @@ async function keeperEntries() {
 	const reports = await (await reader()).reports(context);
 	return reports.find(({ name }) => name === "models.json");
 }
+
+describe("the coding agent's login on a kept provider", () => {
+	const login = { type: "oauth", access: "test-access", refresh: "test-refresh", expires: Date.now() + 3_600_000 };
+	const path = () => join(t.home, "test-agent", "auth.json");
+	const save = async (entries: object) => {
+		await writeFile(`${path()}.tmp`, JSON.stringify(entries), { mode: 0o600 });
+		await rename(`${path()}.tmp`, path());
+	};
+
+	it("shows the source and signs a request with the shared OpenAI Codex subscription", async () => {
+		const id = "openai-codex";
+		const kind = builtInKindOf(id)!;
+		const provider = thingIdFor(pi, kind, id) as ProviderId;
+		await save({ [id]: login });
+		await writeModels(JSON.stringify({ providers: { [id]: { headers: { "x-test": "1" } } } }));
+		await setupOf(provider, (now) => now.kind === "file");
+		const client = await t.client(ann, context);
+		const ref = await client.get(kind.contract, { workspace: pi, thing: provider }, context);
+		const info = await until(
+			ref.info,
+			(value) => value.status === "signedIn",
+			within("shared subscription", context),
+		);
+		assert.equal(info.method, "oauth");
+		assert.deepEqual(await until(ref.source, () => true, context), { kind: "shared" });
+		const account = await t.host.get(ModelProviderAccount, { provider, providerType: id as ProviderTypeId }, context);
+		const watch = await ref.models.watch(context);
+		try {
+			const { model } = watch.value.rows[0]!;
+			const bound = await account.bound({ model }, context);
+			assert.equal(await keyOf(provider, model, bound!), login.access);
+			await rm(path());
+			await until(ref.info, (value) => value.status === "signInAgain", within("signed out", context));
+			await assert.rejects(keyOf(provider, model, bound!), {
+				code: "pi.providers.sign-in-again",
+				message: "providers: OpenAI Codex needs sign-in",
+			});
+		} finally {
+			await watch.stop();
+		}
+	});
+
+	it("changes the held picker rows and next request together when only the Copilot login changes", async () => {
+		const id = "github-copilot";
+		const kind = builtInKindOf(id)!;
+		const provider = thingIdFor(pi, kind, id) as ProviderId;
+		await save({ [id]: login });
+		await writeModels(JSON.stringify({ providers: { [id]: { headers: { "x-test": "1" } } } }));
+		await setupOf(provider, (now) => now.kind === "file");
+		const client = await t.client(ann, context);
+		const ref = await client.get(kind.contract, { workspace: pi, thing: provider }, context);
+		await until(ref.info, (value) => value.status === "signedIn", within("Copilot login", context));
+		const account = await t.host.get(ModelProviderAccount, { provider, providerType: id as ProviderTypeId }, context);
+		const watch = await ref.models.watch(context);
+		try {
+			const first = watch.value.rows[0]!.model;
+			const second = watch.value.rows[1]!.model;
+			const before = await account.bound({ model: first }, context);
+			for (const model of [first, second]) {
+				await save({
+					[id]: { ...login, access: `for-${model}`, availableModelIds: [model], availableClassifierModelIds: [] },
+				});
+				await until(
+					ref.models,
+					({ rows }) => rows.length === 1 && rows[0]?.model === model,
+					within("the new account's model", context),
+				);
+				assert.deepEqual(account.typed.value, []);
+				assert.equal(await keyOf(provider, model, (await account.bound({ model }, context))!), `for-${model}`);
+			}
+			await assert.rejects(keyOf(provider, first, before!), { code: "pi.providers.not-offered" });
+		} finally {
+			await watch.stop();
+			await rm(path());
+		}
+	});
+
+	it("prefers the file key over a Vault sign-in over auth.json, and never forwards a shared key to a custom address", async () => {
+		const provider = thingIdFor(pi, Anthropic, "anthropic") as ProviderId;
+		await save({ anthropic: { type: "api_key", key: "shared" } });
+		const configure = async (entry: object) => {
+			await writeModels(JSON.stringify({ providers: { anthropic: entry } }));
+			return setupOf(provider, (now) => now.kind === "file");
+		};
+		const setup = await configure({ headers: { "x-test": "1" } });
+		const account = await t.host.get(ModelProviderAccount, { provider, providerType: ANTHROPIC_TYPE }, context);
+		const key = async () => keyOf(provider, SONNET, (await account.bound({ model: SONNET }, context))!);
+		assert.equal(await key(), "shared");
+		const store = await t.host.get(ModelProviderStore, {}, context);
+		const signIn = await holdProviderSignIn(
+			t.host,
+			{
+				provider,
+				providerType: ANTHROPIC_TYPE,
+				flow: flowOf(Anthropic),
+				credential: { type: "api_key", key: "vault" },
+			},
+			context,
+		);
+		await store.signInAt({ signIn, revision: setup.kind === "file" ? setup.revision : NO_CONFIG }, context);
+		assert.equal(await key(), "vault");
+		await configure({ apiKey: "file" });
+		assert.equal(await key(), "file");
+		await configure({ baseUrl: "https://proxy.example" });
+		await assert.rejects(key(), {
+			code: "pi.providers.sign-in-again",
+			message: "providers: Anthropic needs sign-in",
+		});
+		await rm(path());
+	});
+});
 
 describe("an entry named as a built-in provider", () => {
 	it("is kept under its derived id: its entry composed, its key the file's", async () => {
