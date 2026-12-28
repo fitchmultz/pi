@@ -16,10 +16,12 @@ import {
 	useAction,
 	useHeld,
 	useMessages,
+	useNarrowViewport,
 	useRegistry,
 } from "@earendil-works/pi-roam/v1/web";
 import { type ReactElement, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { page } from "./page-messages.ts";
+import styles from "./request-card.module.css";
 import { RequestActions, ResponseError } from "./request-card.tsx";
 
 /** Show one prompt at a time. A disconnect, expiry, or another person's answer unmounts the field. */
@@ -156,9 +158,11 @@ function SecretPromptSheet({
 	readonly respond: (value: string, context: Context) => Promise<unknown>;
 }): ReactElement | null {
 	const { t } = useMessages(page);
+	const narrow = useNarrowViewport();
 	const action = useAction(owner);
 	const { pending } = action;
 	const [failed, setFailed] = useState(false);
+	const [empty, setEmpty] = useState(true);
 	// Keep the value in the field alone, never in a rendered value attribute or a React update.
 	const input = useRef<HTMLInputElement>(null);
 	const sending = useRef<AbortController | null>(null);
@@ -224,23 +228,31 @@ function SecretPromptSheet({
 				}}
 			>
 				<Stack align="stretch" gap="medium">
-					{view.description !== "" && <Text>{view.description}</Text>}
-					<Text>{t("linkExpiresOn", view.expiresAt)}</Text>
+					{view.description !== "" && <Text className={styles.words}>{view.description}</Text>}
 					<Field.Root>
 						<Field.Label>{t("questionAnswer")}</Field.Label>
 						<Input
 							ref={attach}
 							type="password"
 							autoComplete="off"
+							autoFocus={!narrow}
+							enterKeyHint="go"
 							inputMode={view.inputMode}
 							maxLength={4096}
 							required
 							disabled={pending}
+							onValueChange={(value) => {
+								setEmpty(value === "");
+								setFailed(false);
+							}}
 						/>
+						<Field.Description className={styles.reason}>
+							{t("linkExpires")} {t("linkExpiresAt", view.expiresAt)}
+						</Field.Description>
 					</Field.Root>
 					{failed && <ResponseError />}
 					<RequestActions pending={false} decline={cancel}>
-						<Button disabled={pending} pending={pending} type="submit">
+						<Button disabled={empty || pending} pending={pending} type="submit">
 							{t(pending ? "questionSubmitting" : "questionSubmit")}
 						</Button>
 					</RequestActions>

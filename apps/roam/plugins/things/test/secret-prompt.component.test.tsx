@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import { epochNow, epochPlus } from "@earendil-works/pi-roam/v1";
-import { PHONE } from "@earendil-works/pi-roam/v1/testing";
+import { DESKTOP, PHONE } from "@earendil-works/pi-roam/v1/testing";
 import { componentPage } from "@earendil-works/pi-roam/v1/testing/component";
 import { waitFor } from "@testing-library/dom";
 import { SecretPromptQueue } from "../secret-prompt.tsx";
@@ -36,6 +36,65 @@ async function field() {
 		return input;
 	});
 }
+
+for (const colorScheme of ["dark", "light"] as const) {
+	await it(`fits a long prompt on a ${colorScheme} phone and clears it on Escape`, async () => {
+		const page = await componentPage({ builtIns: ["things"], viewport: PHONE, colorScheme });
+		const description = `Sign in to ${"a".repeat(120)}.example`;
+		const replies: (string | undefined)[] = [];
+		page.render(
+			<SecretPromptQueue
+				prompts={[{ ...view, description, prompt: "code", inputMode: "numeric" }]}
+				respond={(_id, value) => {
+					replies.push(value);
+					return Promise.resolve();
+				}}
+			/>,
+		);
+		const input = await field();
+		const drawer = input.closest<HTMLElement>('[data-sheet-frame="drawer"]');
+		assert.ok(drawer);
+		const words = await page.screen.findByText(description);
+		const expiry = await page.screen.findByText(/^Expires /);
+		assert.notEqual(getComputedStyle(expiry).color, getComputedStyle(words).color);
+		assert.ok(words.scrollWidth <= words.clientWidth);
+		assert.ok(drawer.scrollWidth <= drawer.clientWidth);
+		assert.ok(input.getBoundingClientRect().height >= 24);
+		assert.equal(input.enterKeyHint, "go");
+		assert.ok(input.matches(":required"));
+		const submit = await page.screen.findByRole("button", { name: "Submit" });
+		assert.ok(submit.matches(':disabled, [aria-disabled="true"]'));
+		await page.user.type(input, "923108");
+		assert.ok(!submit.matches(':disabled, [aria-disabled="true"]'));
+		await page.user.keyboard("{Escape}");
+		await waitFor(() => assert.deepEqual(replies, [undefined]));
+		assert.equal(input.value, "");
+		assert.ok(!input.isConnected);
+		noDraft("923108");
+	});
+}
+
+await it("focuses the desktop password field and submits with Enter without a pointer", async () => {
+	const page = await componentPage({ builtIns: ["things"], viewport: DESKTOP });
+	const replies: (string | undefined)[] = [];
+	page.render(
+		<SecretPromptQueue
+			prompts={[{ ...view, prompt: "desktop" }]}
+			respond={(_id, value) => {
+				replies.push(value);
+				return Promise.resolve();
+			}}
+		/>,
+	);
+	const input = await field();
+	await page.loaded();
+	assert.ok(input.closest('[data-sheet-frame="modal"]'));
+	assert.ok(document.activeElement === input);
+	await page.user.keyboard("a1b2c3{Enter}");
+	await waitFor(() => assert.deepEqual(replies, ["a1b2c3"]));
+	assert.equal(input.value, "");
+	noDraft("a1b2c3");
+});
 
 await it("keeps a failed password for retry and advances on success without declining or waiting for an inbox update", async () => {
 	const page = await componentPage({ builtIns: ["things"], viewport: PHONE });
