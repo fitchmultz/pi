@@ -192,14 +192,17 @@ describe("session usage", () => {
 				},
 			],
 		});
-		const collect = h.session.getSessionUsage.bind(h.session);
-		vi.spyOn(h.session, "getSessionUsage").mockImplementationOnce(async () => {
+		const fullReport = vi.spyOn(h.session, "getSessionUsage");
+		const runner = h.session.extensionRunner;
+		const collect = runner.emitSessionUsage.bind(runner);
+		vi.spyOn(runner, "emitSessionUsage").mockImplementationOnce(async () => {
 			const collected = await collect();
 			h.sessionManager.appendMessage({ ...fauxAssistantMessage("done"), ...row });
 			return { ...collected, incomplete: true };
 		});
 		const view = showSession(h);
 		await view.done;
+		expect(fullReport).not.toHaveBeenCalled();
 		const output = view.output();
 		expect(output).toContain("Assistant: 1");
 		expect(output).toContain("Total: 120");

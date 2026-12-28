@@ -8470,13 +8470,15 @@ export class InteractiveMode {
 	private async handleSessionCommand(): Promise<void> {
 		const session = this.session;
 		const { sessionId, sessionFile } = session;
-		const collected = await session.getSessionUsage();
+		const runner = session.extensionRunner;
+		const collected = await runner.emitSessionUsage();
 		if (
 			session !== this.session ||
 			session.sessionId !== sessionId ||
 			session.sessionFile !== sessionFile ||
 			this.runtimeExiting ||
-			session.extensionRunner.isRetiring
+			runner.isRetiring ||
+			session.extensionRunner !== runner
 		)
 			return;
 
