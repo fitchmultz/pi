@@ -214,7 +214,7 @@ describe("Google Interactions request projection", () => {
 		expect(bodies[5].generation_config?.stream_function_call_arguments).toBeUndefined();
 	});
 
-	it("applies the Neon stop sequence to vendor-prefixed model IDs", async () => {
+	it("applies the Neon stop sequences to vendor-prefixed model IDs", async () => {
 		const { fetch, bodies } = stub(answer("vendor-neon"));
 		const vendorModel = { ...model, id: "vendor-gemini-4-neon" };
 		const result = await streamSimple(vendorModel, normalizeContext({ messages: [initial] }), {
@@ -222,7 +222,7 @@ describe("Google Interactions request projection", () => {
 			fetch,
 		}).result();
 		expect(result.stopReason).toBe("stop");
-		expect(bodies[0].generation_config?.stop_sequences).toEqual(["\nuser\n"]);
+		expect(bodies[0].generation_config?.stop_sequences).toEqual(["\nuser\n", "\nユーザー\n"]);
 	});
 
 	it("keeps leading instructions, images, failed tool results, and inline updates in their wire positions", async () => {
@@ -997,7 +997,7 @@ describe("Google Interactions request projection", () => {
 		expect(bodies[0].generation_config).toMatchObject({
 			thinking_level: "xhigh",
 			thinking_summaries: "none",
-			stop_sequences: ["\nuser\n"],
+			stop_sequences: ["\nuser\n", "\nユーザー\n"],
 		});
 		expect(reported).toEqual([200]);
 	});
@@ -1059,6 +1059,7 @@ describe("Google Interactions stored history", () => {
 			previous_interaction_id: "neon-call",
 			input: [{ type: "function_result", name: tool.name, call_id: call.id, result: result.content }],
 		});
+		expect(bodies[0].generation_config?.stop_sequences).toEqual(["\nuser\n", "\nユーザー\n"]);
 		expect(bodies[1].generation_config?.stop_sequences).toBeUndefined();
 		const followUp = [...history, second, next];
 		cleanupSessionResources();
@@ -1077,6 +1078,7 @@ describe("Google Interactions stored history", () => {
 		]);
 		expect(bodies[4].model).toBe(model.id);
 		expect(bodies[4].input?.slice(1, 4)).toEqual([thought, call, ...bodies[1].input!]);
+		expect(bodies[5].generation_config?.stop_sequences).toEqual(["\nuser\n", "\nユーザー\n"]);
 	});
 
 	it("keeps a later model's native call ID and continues the mixed thread after an empty incomplete turn", async () => {
