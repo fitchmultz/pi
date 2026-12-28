@@ -1092,7 +1092,7 @@ async function stopWhenIdle(path: string, pid: number, waitMs: number): Promise<
 	const dataDir = await existingDataDir(path);
 	if (dataDir === undefined) throw new Error("pi-roam: not running");
 	const deadline = Date.now() + waitMs;
-	const turn = withAbortSignal(AbortSignal.timeout(Math.max(1, deadline - Date.now())), context);
+	const turn = withAbortSignal(AbortSignal.timeout(Math.max(1, Math.ceil(deadline - Date.now()))), context);
 	const lock = await processLock(`pi-roam-restart:${dataDir}`, turn);
 	try {
 		const answer = await commandIfThere(dataDir, "stop-when-idle", pid, untilDeadline(deadline));

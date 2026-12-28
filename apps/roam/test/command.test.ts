@@ -1781,7 +1781,7 @@ export default defineFacet((host) => {
 		});
 		assert.ok(supervisor.kind === "taken");
 		try {
-			assert.deepEqual(await roam("stop", "--when-idle", "--replacing", String(process.pid)), {
+			assert.deepEqual(await roam("stop", "--when-idle", "--replacing", String(process.pid), "--wait", "2.2345"), {
 				code: 0,
 				out: "stopped\n",
 			});
