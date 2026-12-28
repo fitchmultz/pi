@@ -12,9 +12,15 @@ import {
 import { registerStorageConformance } from "@earendil-works/pi-durable/testing";
 import { describe, expect, it } from "vitest";
 import { admitSubmission } from "../src/harness/submissions.ts";
+import { appendToolResult } from "../src/harness/tool.ts";
 import { openDurableObjectSqliteStorage } from "../src/storage/sqlite/cloudflare.ts";
-import { applySqliteMigrationsForSchema, createSqliteMigrations } from "../src/storage/sqlite/migrations.ts";
+import {
+	applySqliteMigrationsForSchema,
+	createSqliteMigrations,
+	CURRENT_SQLITE_SCHEMA_VERSION,
+} from "../src/storage/sqlite/migrations.ts";
 import { createSqliteSchema } from "../src/storage/sqlite/schema.ts";
+import { toBase64 } from "../src/tools/image-processor.ts";
 import type { TestSession } from "./worker.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -81,6 +87,41 @@ describe("Durable Object SQLite admission", () => {
 });
 
 describe("Durable Object SQLite schema", () => {
+	it("stores a tool attachment larger than one real SQLite row and keeps accepting commits", async () => {
+		await runInDurableObject(fresh(), async (instance: TestSession) => {
+			const root = await instance.root();
+			const bytes = new Uint8Array(3 * 1024 * 1024);
+			bytes.set(new TextEncoder().encode("%PDF-1.7\n"));
+			const entry = await root.commit(
+				(tx) =>
+					appendToolResult(
+						tx,
+						root.id,
+						{ type: "toolCall", id: "file", name: "read", arguments: {} },
+						{
+							output: [
+								{
+									type: "document",
+									filename: "result.pdf",
+									mimeType: "application/pdf",
+									data: toBase64(bytes),
+								},
+							],
+						},
+						{ timestamp: instance.now() },
+					),
+				context,
+			);
+			const message = entry.model?.[0];
+			if (message?.role !== "toolResult") throw new Error("Expected tool result");
+			const part = message.content[0];
+			if (part?.type !== "document" || !("blobRef" in part)) throw new Error("Expected external document");
+			expect((await instance.harness.media.verify(part.blobRef)).kind).toBe("present");
+			expect(await instance.harness.media.refCount(part.blobRef)).toBe(1);
+			const next = await root.commit((tx) => tx.appendEntry(root.id, { kind: "test.next" }), context);
+			expect(next.id).toBeGreaterThan(entry.id);
+		});
+	});
 	it("migrates a version 1 schema to admit sleeping tasks and plain kinds, keeping tasks and indexes", async () => {
 		await runInDurableObject(fresh(), async (_instance, state) => {
 			const database = new DurableObjectSqliteDatabase(state.storage);
@@ -98,7 +139,9 @@ describe("Durable Object SQLite schema", () => {
 			await expect(insert(6, "sleeping")).rejects.toThrow();
 
 			await openDurableObjectSqliteStorage(state.storage, { prefix: "legacy_" });
-			expect(await database.get(`SELECT version FROM ${schema.tables.durableSchema}`)).toEqual({ version: 3 });
+			expect(await database.get(`SELECT version FROM ${schema.tables.durableSchema}`)).toEqual({
+				version: CURRENT_SQLITE_SCHEMA_VERSION,
+			});
 			expect(await database.get(`SELECT kind, status FROM ${tasks} WHERE id = 5`)).toEqual({
 				kind: "test",
 				status: "waiting",

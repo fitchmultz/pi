@@ -7,9 +7,10 @@ import {
 	type TelemetrySpan,
 } from "@earendil-works/pi-telemetry";
 import { ConversationBusy, ConversationIdle, ReadAfterWrite } from "../errors.ts";
+import { entryMediaRefs, externalizeContent, externalizeEntry, mediaRefsInContent } from "../media/content.ts";
 import type { ObservedCommit, SessionImpl } from "../session/session.ts";
 import { isSettled } from "../signals.ts";
-import type { ConversationId, JsonObject, SubmissionId, SubmissionRecord, Tx } from "../types.ts";
+import type { ConversationId, EntryDraft, JsonObject, SubmissionId, SubmissionRecord, Tx } from "../types.ts";
 import { startRun } from "./generation.ts";
 import {
 	appendInput,
@@ -26,7 +27,7 @@ import {
 } from "./inbox.ts";
 import { LiveDoc } from "./live.ts";
 import { DURABLE_TELEMETRY_SCHEMA } from "./telemetry.ts";
-import type { InputEntry, SettledSubmissionRecord, Submission, SubmissionDraft } from "./types.ts";
+import type { InputEntry, SettledSubmissionRecord, Submission, SubmissionDraft, UserInput } from "./types.ts";
 import { closedError, Waiters } from "./util.ts";
 
 type AbortResult = "aborted" | "already_placed" | "settled";
@@ -289,7 +290,16 @@ export async function admitSubmission(
 			status: "queued",
 		});
 		// Hosts may leave optional fields `undefined`; drafts take strict JSON.
-		const value = copyJson(draft.type === "write" ? draft.entry : draft.content, {
+		let stored: EntryDraft | UserInput;
+		if (draft.type === "write") {
+			stored = await externalizeEntry(draft.entry, tx.media);
+			tx.claimMedia(entryMediaRefs(stored), `inbox:${id}`);
+		} else if (typeof draft.content === "string") stored = draft.content;
+		else {
+			stored = await externalizeContent(draft.content, tx.media);
+			tx.claimMedia(mediaRefsInContent(stored), `inbox:${id}`);
+		}
+		const value = copyJson(stored, {
 			omitUndefinedProperties: true,
 		});
 		const items = (boundary?.inbox ?? (await tx.doc(InboxDoc, conversationId))).items;

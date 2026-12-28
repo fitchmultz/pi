@@ -22,18 +22,21 @@ function image(n: number): ImageReference {
 	};
 }
 
-/** A feed whose `image` answers (or fails) when the test lets it, counting the asks. */
+/** A feed whose `mediaInfo` answers (or fails) when the test lets it, counting the asks. */
 function feed() {
-	const waiting: { resolve: (bytes: Uint8Array) => void; reject: (error: Error) => void }[] = [];
+	const waiting: { resolve: () => void; reject: (error: Error) => void }[] = [];
 	let asked = 0;
 	return {
 		asked: () => asked,
-		answer: () => waiting.shift()?.resolve(new Uint8Array([1, 2, 3])),
+		answer: () => waiting.shift()?.resolve(),
 		fail: () => waiting.shift()?.reject(new Error("gone")),
-		image: () => {
+		mediaInfo: async () => {
 			asked++;
-			return new Promise<Uint8Array>((resolve, reject) => waiting.push({ resolve, reject }));
+			await new Promise<void>((resolve, reject) => waiting.push({ resolve, reject }));
+			return { state: "present", kind: "image", mimeType: "image/png", size: 3 } as const;
 		},
+		media: async () =>
+			({ state: "present", bytes: new Uint8Array([1, 2, 3]), offset: 0, total: 3, next: 3, eof: true }) as const,
 	};
 }
 
@@ -52,6 +55,39 @@ describe("a transcript's pictures' URLs", () => {
 	});
 	afterEach(() => {
 		URL.revokeObjectURL = revoke;
+	});
+
+	it("aborts the in-flight range on navigation and never requests another chunk or creates a URL", async () => {
+		const pending = Promise.withResolvers<void>();
+		let signal: AbortSignal | undefined;
+		let reads = 0;
+		const urls = new PictureUrls({
+			mediaInfo: async () => ({ state: "present", kind: "video", mimeType: "video/webm", size: 2 }),
+			media: async ({ offset }, ctx) => {
+				signal = ctx.abortSignal;
+				reads++;
+				await pending.promise;
+				return {
+					state: "present",
+					bytes: new Uint8Array([1]),
+					total: 2,
+					offset,
+					next: offset + 1,
+					eof: offset === 1,
+				};
+			},
+		});
+		const release = urls.hold([{ type: "video", mimeType: "video/webm", ref: image(0).ref }], actionOverlap);
+		await settle();
+		assert.equal(signal?.aborted, false);
+		release();
+		await settle();
+		assert.equal(signal?.aborted, true);
+		pending.resolve();
+		await settle();
+		assert.equal(reads, 1);
+		urls.close();
+		assert.deepEqual(revoked, []);
 	});
 
 	it("asks for each picture once however many hold it, and tells each loaded one with its URL and size", async () => {

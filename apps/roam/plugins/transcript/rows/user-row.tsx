@@ -10,7 +10,7 @@ import { ChatEntry } from "@earendil-works/pi-roam/v1/sessions";
 import type { EntryRecord } from "@earendil-works/pi-roam/v1/web";
 import { Fragment, type ReactNode, use, useCallback, useMemo } from "react";
 import { AnswerMarkdown } from "../answer-markdown.tsx";
-import { imagesOf, type ShownMention, saidOf, sentAtOf, textOf } from "../content.ts";
+import { type ShownMention, saidOf, sentAtOf, textOf } from "../content.ts";
 import { SenderLine } from "../contract.web.ts";
 import { MentionChipView } from "../mention-chip.tsx";
 import { useMessageLabels } from "../message-labels.ts";
@@ -18,7 +18,7 @@ import { useMessageTime } from "../message-time.ts";
 import { messageParts, plainText, type QuotedLine } from "../quote-text.ts";
 import { type Sender, SendersContext, senderOf } from "../senders.ts";
 import { TranscriptContext } from "../transcript-context.ts";
-import { Images } from "./images.tsx";
+import { Media } from "./media.tsx";
 import styles from "./rows.module.css";
 
 /**
@@ -37,7 +37,7 @@ export function UserRow({ entry, expand }: { readonly entry: EntryRecord; readon
 			sender={sender}
 			text={textOf(content)}
 			mentions={mentions}
-			images={<Images images={imagesOf(content)} />}
+			media={<Media content={content} />}
 			sentAt={sentAtOf(entry)}
 			// The main agent's messages to a subagent (`main` as it wrote, whichever is main now) are instructions, shown
 			// whole there; another agent's message is output, Markdown under Show more.
@@ -68,7 +68,7 @@ export function UserMessage(props: {
 	readonly text: string;
 	/** Its mentions, at their places in `text` (none by default). */
 	readonly mentions?: readonly ShownMention[] | undefined;
-	readonly images?: ReactNode;
+	readonly media?: ReactNode;
 	readonly sentAt?: EpochMs | undefined;
 	readonly pending?: boolean;
 	readonly footer?: string | undefined;
@@ -111,7 +111,7 @@ export function UserMessage(props: {
 	const content = (
 		<>
 			{sender.kind === "reader" ? null : <SenderLine sender={sender} />}
-			{props.images}
+			{props.media}
 			{props.body !== undefined ? (
 				<div className={styles.drawnBody} data-transcript-drawn="">
 					{props.body}

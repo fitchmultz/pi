@@ -2,8 +2,8 @@
 // How it ended comes from the result's last diagnostic: `interrupted` (a restart cut it) counts as an error.
 
 import type { JsonObject, JsonValue, MessageData, SessionId, TableItem } from "@earendil-works/pi-roam/v1";
-import type { ImageReference } from "@earendil-works/pi-roam/v1/sessions";
 import type { EntryRecord } from "@earendil-works/pi-roam/v1/web";
+import { attachmentsOf, type Content, imagesOf } from "./content.ts";
 import type {
 	CallStatus,
 	CardArgs,
@@ -20,7 +20,7 @@ import type { CallRef, ResultPlacement } from "./rows.ts";
 
 /** A result entry's model message, as far as cards read it. */
 type ResultMessage = {
-	readonly content: readonly ({ type: "text"; text: string } | ImageReference)[];
+	readonly content: Exclude<Content, string>;
 	readonly isError: boolean;
 	readonly details?: JsonValue;
 	/** How long the tool ran, as Durable measured it. */
@@ -129,13 +129,16 @@ export function toolCallOf(
 	// Durable appends the diagnostics, rendered for the model, as the content's last text: not the tool's output, and
 	// the card has them as `diagnostics`.
 	const content = diagnostics.length === 0 ? message.content : message.content.slice(0, -1);
+	// Read, saved code-mode outputs, and MCP resources all put previews in the result's model content.
+	const attachments = attachmentsOf(content);
 	const listed = listedCalls(call);
 	return {
 		...card,
 		toolCall: call.toolCall,
 		output: content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n"),
 		...(message.details === undefined ? {} : { details: message.details }),
-		images: content.filter((part): part is ImageReference => part.type === "image"),
+		images: imagesOf(content),
+		...(attachments.length === 0 ? {} : { attachments }),
 		diagnostics,
 		...(message.durationMs === undefined ? {} : { durationMs: message.durationMs }),
 		...(listed === undefined ? {} : { calls: listed.map((each) => settledNested(each, call.toolCall, card)) }),

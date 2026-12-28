@@ -4,6 +4,7 @@ import type { AssistantMessage, Message, ModelThinkingLevel, SimpleStreamOptions
 import { calculateContextTokens, estimateMessageTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { isRetryableAssistantError, retryDelayMs } from "@earendil-works/pi-ai/utils/retry";
 import { CompactionEntry } from "../entries.ts";
+import { isStoredMedia, type PersistedMessage } from "../media/content.ts";
 import { defineTask } from "../tasks.ts";
 import type {
 	ConversationId,
@@ -310,7 +311,7 @@ export function selectCut(view: ContextView, keepRecentTokens: number): number |
 	let kept = 0;
 	let cut: number | undefined;
 	for (let index = contributions.length - 1; index >= start; index--) {
-		for (const message of contributions[index]!) kept += estimateMessageTokens(message);
+		for (const message of contributions[index]!) kept += estimateStoredTokens(message);
 		if (kept < keepRecentTokens) continue;
 		cut = candidates.find((candidate) => candidate >= index) ?? candidates.at(-1);
 		break;
@@ -343,7 +344,7 @@ function isCandidate(contributions: ContextView["contributions"], index: number)
 }
 
 /** Model messages of the entries before `cut`: the head marker first, ordered like model context (spec §2.1). */
-export function summarizedMessages(view: ContextView, cut: number): Message[] {
+export function summarizedMessages(view: ContextView, cut: number): PersistedMessage[] {
 	return orderToolResults(view.contributions.slice(0, cut).flat());
 }
 
@@ -352,7 +353,7 @@ export function summarizedMessages(view: ContextView, cut: number): Message[] {
  * head marker, whose request included the marker, plus estimates of the messages after it; without one, estimates of
  * every message.
  */
-export function estimateContext(view: ContextView, extra: readonly Message[]): number {
+export function estimateContext(view: ContextView, extra: readonly PersistedMessage[]): number {
 	let measured: AssistantMessage | undefined;
 	const after = view.head?.id ?? Number.NEGATIVE_INFINITY;
 	for (let index = view.entries.length - 1; index >= 0 && measured === undefined; index--) {
@@ -364,12 +365,20 @@ export function estimateContext(view: ContextView, extra: readonly Message[]): n
 	}
 	const from = measured === undefined ? 0 : view.messages.lastIndexOf(measured) + 1;
 	let tokens = measured === undefined ? 0 : calculateContextTokens(measured.usage);
-	for (const message of view.messages.slice(from)) tokens += estimateMessageTokens(message);
-	for (const message of extra) tokens += estimateMessageTokens(message);
+	for (const message of view.messages.slice(from)) tokens += estimateStoredTokens(message);
+	for (const message of extra) tokens += estimateStoredTokens(message);
 	return tokens;
 }
 
 /** The summary of a clean `stop` with text and no tool call; anything else is not a summary. */
+// The estimator reads metadata, never payloads. Keep the same estimates before and after externalization.
+function estimateStoredTokens(message: PersistedMessage): number {
+	if (message.role === "assistant" || message.role === "system") return estimateMessageTokens(message);
+	if (typeof message.content === "string")
+		return estimateMessageTokens({ ...message, role: "user", content: message.content });
+	const content = message.content.map((part) => (isStoredMedia(part) ? { ...part, data: "" } : part));
+	return estimateMessageTokens({ ...message, content });
+}
 function summaryText(message: AssistantMessage): string | undefined {
 	if (message.stopReason !== "stop" || message.content.some((content) => content.type === "toolCall"))
 		return undefined;
@@ -390,7 +399,7 @@ function summaryFailure(message: AssistantMessage): string {
 }
 
 /** The summarizer's user message: the serialized conversation, the prompt, and any instructions. */
-function summaryPrompt(messages: readonly Message[], instructions: string | undefined): string {
+function summaryPrompt(messages: readonly PersistedMessage[], instructions: string | undefined): string {
 	const focus = instructions === undefined ? "" : `\n\nAdditional focus: ${instructions}`;
 	return `<conversation>\n${serializeConversation(messages)}\n</conversation>\n\n${SUMMARIZATION_PROMPT}${focus}`;
 }
@@ -401,7 +410,7 @@ function summaryPrompt(messages: readonly Message[], instructions: string | unde
  * the live context (a block that does not match its request is dropped), so including it can make the request larger
  * than the context it summarizes. Visible text, tool calls, and tool results record what happened.
  */
-export function serializeConversation(messages: readonly Message[]): string {
+export function serializeConversation(messages: readonly PersistedMessage[]): string {
 	const parts: string[] = [];
 	for (const message of messages) {
 		if (message.role === "user") {

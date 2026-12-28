@@ -62,6 +62,7 @@ function Grid({ images, file }: { readonly images: readonly ImageReference[]; re
 		<ImageGrid.Root className={styles.grid} data-transcript-images="">
 			{shown.map((image, index) => {
 				const picture = pictures[index];
+				const state = states[index];
 				return (
 					<ImageGrid.Item
 						// biome-ignore lint/suspicious/noArrayIndexKey: a message's images never change once written.
@@ -87,9 +88,9 @@ function Grid({ images, file }: { readonly images: readonly ImageReference[]; re
 							width={lone ? (image.width ?? undefined) : undefined}
 							height={lone ? (image.height ?? undefined) : undefined}
 						/>
-						{states[index]?.kind === "failed" ? (
+						{state?.kind === "failed" ? (
 							<ImageGrid.Overlay data-transcript-image-failed="">
-								{t("pictureFailed")}
+								{state.placeholder ?? t("pictureFailed")}
 								<Button
 									data-transcript-retry=""
 									density="compact"

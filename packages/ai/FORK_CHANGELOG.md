@@ -35,6 +35,7 @@
 - Added the `anthropic_thinking_blocks` diagnostic to Anthropic replies whose request carried thinking blocks or lost some: `details.sent` and `details.dropped`.
 - Added `supportsMidConvoEffort`, `supportsExplicitPromptCacheMode`, and `supportsToolSearch` defaults to Cloudflare AI Gateway's `/openai` passthrough in parity with direct OpenAI.
 - Added native system and tool updates for Gemini 4+ on `google-interactions`, and defaulted all canonical `google` Gemini 4+ chat models (`gemini-4-neon`, `gemini-4-carbon`, `gemini-4-hydrogen`, `gemini-4-argon`) to `google-interactions` (`preserveApi: true` keeps the published API during offline catalog hydration; resuming an existing GenerateContent session on Interactions replays signed `textSignature` thought signatures and sends the initial transcript under Interactions' default `store: true` unless `store: false` is passed). Client `tool_search` loads tools during a tool loop without rewriting the cached request prefix.
+- Added ranged MP4, WebM, and Ogg track inspection so attachment readers can distinguish recordings from video without loading entire files.
 
 ### Changed
 

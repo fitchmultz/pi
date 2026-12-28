@@ -1,5 +1,5 @@
 // Durable's `Storage` on Chord's store (slice 6b D1, D2, §2): opening under an owner name (claims, tables, the
-// allocator), commits as one composite write of the store's commit step, and the reads, each one guarded read of the
+// allocator), commits as one step of the store's series, and the reads, each one guarded read of the
 // store (several queries at one state in a read transaction), its request errors in a tagged result told after it.
 
 import {
@@ -16,6 +16,7 @@ import type { JsonValue } from "@earendil-works/chord/json";
 import type { SqliteExecutor } from "@earendil-works/chord/sqlite";
 import { StorageRequestError } from "../../errors.ts";
 import { idFromNumber, seqFromNumber } from "../../ids.ts";
+import type { MediaBlobStore } from "../../media/contract.ts";
 import type {
 	CommitResult,
 	ConversationId,
@@ -47,9 +48,20 @@ import type {
 import { nextCursor, type ScanStart, scanStart } from "../scan.ts";
 import { type CommitTables, DurableCommit } from "./commit.ts";
 import { addressOf, type DocumentRead, namespaceOf, readAt, recordOfEntry, SCOPE_NAMESPACES } from "./documents.ts";
+import { StoreMedia } from "./media.ts";
 import { applyStoreMigrations } from "./migrations.ts";
 import { type Condition, type StorageQueries, storageQueries, type TableQueries } from "./queries.ts";
-import { Conversations, Entries, EntryHeads, RecordIds, Submissions, Tasks } from "./tables.ts";
+import {
+	Conversations,
+	Entries,
+	EntryHeads,
+	MediaBlobChunks,
+	MediaBlobRefs,
+	MediaBlobs,
+	RecordIds,
+	Submissions,
+	Tasks,
+} from "./tables.ts";
 
 type StoredTask = TaskRecord<JsonValue, JsonValue, JsonValue>;
 type StoredEntry = { readonly entry: EntryRecord; readonly commitSeq: Seq };
@@ -92,6 +104,7 @@ function cursorId(cursor: Cursor | undefined): number | undefined {
  * (claims); the app owns the store, and `close` leaves it open.
  */
 export class StoreStorage implements Storage {
+	readonly media: MediaBlobStore;
 	readonly #store: ChordStore;
 	readonly #owner: string;
 	readonly #claimant: Claimant;
@@ -109,6 +122,7 @@ export class StoreStorage implements Storage {
 		this.#claimant = claimant;
 		this.#tables = tables;
 		this.#queries = storageQueries(tables);
+		this.media = new StoreMedia(store, tables, (run) => this.#call(run));
 	}
 
 	/**
@@ -130,6 +144,9 @@ export class StoreStorage implements Storage {
 				entryHeads: declared.declare(EntryHeads),
 				tasks: declared.declare(Tasks),
 				submissions: declared.declare(Submissions),
+				mediaBlobs: declared.declare(MediaBlobs),
+				mediaBlobChunks: declared.declare(MediaBlobChunks),
+				mediaBlobRefs: declared.declare(MediaBlobRefs),
 			};
 			for (const namespace of SCOPE_NAMESPACES) chord.claims.documents(owner, namespace, claimant);
 			await declared.prepare(context);
@@ -379,7 +396,7 @@ export class StoreStorage implements Storage {
 		return this.#closing;
 	}
 
-	/** Runs one commit or mint of this storage: refused once it closed, counted until it settles (`close` waits). */
+	/** Counts a commit, mint, or media operation until it settles (`close` waits before releasing the owner). */
 	async #call<T>(run: () => Promise<T>): Promise<T> {
 		if (this.#closed) throw new Error("StoreStorage is closed");
 		this.#underway++;

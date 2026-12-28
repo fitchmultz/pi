@@ -11,6 +11,7 @@ import { nestedToolCall } from "./cards.ts";
 import { scriptOutput } from "./codemode-card.ts";
 import { type NestedCall, type ToolCall, type ToolCard, ToolCards } from "./contract.web.ts";
 import { messages } from "./messages.ts";
+import { Attachments } from "./rows/media.tsx";
 import styles from "./script-detail.module.css";
 import * as Timeline from "./stand-ins/timeline.tsx";
 import { CodeSection } from "./step-code.tsx";
@@ -38,6 +39,7 @@ export function ScriptDetail({ call }: { readonly call: ToolCall }) {
 			)}
 			{output === null ? null : <CodeSection label={t("output")} code={output} />}
 			<CallImages images={call.images} />
+			<Attachments items={call.attachments} />
 		</div>
 	);
 }

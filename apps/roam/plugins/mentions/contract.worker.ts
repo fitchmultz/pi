@@ -3,7 +3,6 @@
 // of its own (its references released when the call settles); `available` reads no content. The first by plugin name
 // wins a type name; a second is reported. The slash rewrite runs as the agents too, before the mentions expand.
 
-import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
 import {
 	arr,
 	type Context,
@@ -20,29 +19,48 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import {
 	ConversationKey,
+	type ExpandedContent,
 	ExpandedInput,
 	type Location,
 	type LocationInput,
 	PlacedMention,
 } from "@earendil-works/pi-roam/v1/harness";
-import type { ExecutionEnv } from "@earendil-works/pi-roam/v1/worker";
+import type { ExecutionEnv, MediaBlobStore, MediaKind } from "@earendil-works/pi-roam/v1/worker";
 import type { SessionObjects } from "@earendil-works/pi-roam/v1/worker/harness";
 import { MENTIONS_MAX, type MentionType } from "./contract.ts";
 import { mentionsPlugin } from "./plugin.ts";
 
+export type { ExpandedContent };
 export { type ThingMentionWorker, thingMention } from "./things-type.ts";
+
+/**
+ * A reserved input-wide media attachment slot handed out by `ExpandAt.reserveMedia`: call `keep()` once the
+ * attachment's bytes are transferred and included, or `release()` if the transfer fails so a later mention can use it.
+ */
+export type MediaSlot = {
+	readonly keep: () => void;
+	readonly release: () => void;
+};
 
 /**
  * Where a mention is expanded: the session's objects (its workspace, its agent thing), the conversation sent to,
  * where that conversation's tools run now (`tools`: its location and the environment its tools get there, a machine
- * held with Work now; `undefined` without either), for a type that reads as a tool would (a file), and the environment
- * the agents get at another location (`envAt`: a machine they hold with Work now; `undefined` elsewhere).
+ * held with Work now; `undefined` without either), for a type that reads as a tool would (a file), the environment
+ * the agents get at another location (`envAt`: a machine they hold with Work now; `undefined` elsewhere), Durable's
+ * media blob store (`media`) for streaming large attachments as deferred references, and `reserveMedia` to claim an
+ * input-wide attachment slot in message order before transferring bytes or writing a blob.
  */
 export type ExpandAt = {
 	readonly objects: SessionObjects;
 	readonly conversation: ConversationKey;
 	readonly tools: (context: Context) => Promise<ToolsAt | undefined>;
 	readonly envAt: (location: LocationInput, context: Context) => Promise<ExecutionEnv | undefined>;
+	readonly media?: MediaBlobStore;
+	/**
+	 * Reserves one input-wide attachment slot for `kind` in strict message order before transferring file bytes or
+	 * writing a blob. Resolves to `undefined` when earlier mentions already fill the input's attachment limit.
+	 */
+	readonly reserveMedia?: (kind: MediaKind, context: Context) => Promise<MediaSlot | undefined>;
 };
 
 /** Where a conversation's tools run: its location (a machine and a folder) and their environment there. */
@@ -51,8 +69,13 @@ export type ToolsAt = { readonly location: Location; readonly env: ExecutionEnv 
 /** Whether the agent may read a subject now. */
 export type Availability = { readonly kind: "readable" } | { readonly kind: "unavailable" };
 
-/** How much one mention's expansion may take: text bytes (UTF-8), text lines, images. */
-export type Budget = { readonly bytes: number; readonly lines: number; readonly images: number };
+/** How much one mention's expansion may take: text bytes (UTF-8), text lines, images, and media attachments. */
+export type Budget = {
+	readonly bytes: number;
+	readonly lines: number;
+	readonly images: number;
+	readonly media?: number;
+};
 
 /** An attribute of a `<mention>` block: its name and its value (escaped when written). */
 export type MentionAttribute = readonly [string, string];
@@ -71,7 +94,7 @@ export type Expanded =
 			 * path) and fixed words the model needs to use it (`note`: a file read on another machine than its tools').
 			 */
 			readonly attributes: readonly MentionAttribute[];
-			readonly content: readonly (TextContent | ImageContent)[];
+			readonly content: readonly ExpandedContent[];
 			/** What was left out and how to get it ("312 more items; checklist__read gives them"). */
 			readonly cut?: string;
 	  }

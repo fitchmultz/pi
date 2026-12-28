@@ -1,0 +1,247 @@
+// Shared integrity and range semantics; a backend publishes a descriptor only after consuming the verified stream.
+import {
+	DEFAULT_MEDIA_GC_GRACE_MS,
+	MEDIA_REF,
+	type MediaBlobDescriptor,
+	type MediaBlobInfo,
+	type MediaBlobRef,
+	type MediaBlobState,
+	type MediaBlobStore,
+	type MediaByteReader,
+	type MediaRange,
+	mediaReader,
+	readMediaRange,
+} from "./contract.ts";
+import { detectMediaMime } from "./mime.ts";
+import { mediaHash, sha256Hex } from "./sha256.ts";
+
+export class CorruptMediaError extends Error {
+	constructor(ref: MediaBlobRef) {
+		super(`Corrupt media blob ${ref}`);
+	}
+}
+
+export abstract class ChunkedMediaStore implements MediaBlobStore {
+	readonly #publishing = new Map<MediaBlobRef, Promise<MediaBlobDescriptor>>();
+	protected publishingRefs(): Iterable<MediaBlobRef> {
+		return this.#publishing.keys();
+	}
+	protected isPublishing(ref: MediaBlobRef): boolean {
+		return this.#publishing.has(ref);
+	}
+	protected abstract renew(descriptor: MediaBlobDescriptor): Promise<void>;
+	protected abstract readonly chunkSize: number;
+	protected chunkCount?(ref: MediaBlobRef): Promise<number>;
+	protected abstract publish(descriptor: MediaBlobDescriptor, chunks: AsyncIterable<Uint8Array>): Promise<void>;
+	protected abstract chunk(ref: MediaBlobRef, index: number): Promise<Uint8Array | undefined>;
+	abstract stat(ref: MediaBlobRef): Promise<MediaBlobDescriptor | undefined>;
+	abstract claim(refs: readonly MediaBlobRef[], owner: string): Promise<void>;
+	abstract release(owner: string): Promise<void>;
+	abstract refCount(ref: MediaBlobRef): Promise<number>;
+	abstract gc(options?: { olderThanMs?: number }): Promise<number>;
+
+	put(bytes: Uint8Array, info: MediaBlobInfo): Promise<MediaBlobDescriptor> {
+		return this.putReader(mediaReader(bytes), bytes.length, info);
+	}
+
+	async putReader(reader: MediaByteReader, size: number, info: MediaBlobInfo): Promise<MediaBlobDescriptor> {
+		if (!Number.isSafeInteger(size) || size < 0 || size !== reader.size) {
+			throw new RangeError("Invalid media size");
+		}
+		const hash = mediaHash();
+		const digests: string[] = [];
+		for (let offset = 0; offset < size; offset += this.chunkSize) {
+			const chunk = await readMediaRange(reader, offset, this.chunkSize);
+			hash.update(chunk);
+			digests.push(sha256Hex(chunk));
+		}
+		const sha256 = hash.digest();
+		const ref: MediaBlobRef = `sha256-${sha256}`;
+		const snapshot = checkedReader(reader, this.chunkSize, digests);
+		const mimeType = await detectMediaMime(snapshot, info.mimeType, info.filename);
+		if (mimeType === undefined) {
+			throw new TypeError("Unknown media format");
+		}
+		const pending = this.#publishing.get(ref);
+		if (pending) {
+			return pending;
+		}
+		const descriptor: MediaBlobDescriptor = {
+			ref,
+			sha256,
+			size,
+			mimeType,
+			createdAt: Date.now(),
+			...(info.filename === undefined ? {} : { filename: info.filename }),
+		};
+		const writing = this.#store(snapshot, descriptor);
+		this.#publishing.set(ref, writing);
+		try {
+			return await writing;
+		} finally {
+			this.#publishing.delete(ref);
+		}
+	}
+
+	async #store(reader: MediaByteReader, candidate: MediaBlobDescriptor): Promise<MediaBlobDescriptor> {
+		let descriptor = candidate;
+		const existing = await this.verify(descriptor.ref);
+		if (existing.kind === "present") {
+			descriptor = existing.descriptor;
+		} else {
+			await this.publish(descriptor, this.#verifiedChunks(reader, descriptor));
+		}
+		// Refresh stale deduplicated objects and long uploads before the caller starts its owning commit.
+		const now = Date.now();
+		if (now - descriptor.createdAt >= DEFAULT_MEDIA_GC_GRACE_MS / 2) {
+			descriptor = { ...descriptor, createdAt: now };
+			await this.renew(descriptor);
+		}
+		return descriptor;
+	}
+
+	async *#verifiedChunks(reader: MediaByteReader, descriptor: MediaBlobDescriptor): AsyncIterable<Uint8Array> {
+		for (let offset = 0; offset < descriptor.size; offset += this.chunkSize) {
+			yield await readMediaRange(reader, offset, this.chunkSize);
+		}
+	}
+
+	async read(ref: MediaBlobRef, range?: MediaRange): Promise<Uint8Array | undefined> {
+		const descriptor = await this.stat(ref);
+		if (!descriptor) {
+			return undefined;
+		}
+		const { offset, length } = rangeOf(ref, descriptor, range);
+		const bytes = new Uint8Array(length);
+		let at = 0;
+		for await (const chunk of this.#read(ref, descriptor.size, offset, length)) {
+			bytes.set(chunk, at);
+			at += chunk.length;
+		}
+		return bytes;
+	}
+
+	async *readStream(ref: MediaBlobRef, range?: MediaRange): AsyncIterable<Uint8Array> {
+		const descriptor = await this.stat(ref);
+		if (!descriptor) {
+			return;
+		}
+		const { offset, length } = rangeOf(ref, descriptor, range);
+		yield* this.#read(ref, descriptor.size, offset, length);
+	}
+
+	async *#read(ref: MediaBlobRef, size: number, offset: number, length: number): AsyncIterable<Uint8Array> {
+		const hash = length === size ? mediaHash() : undefined;
+		if (hash && this.chunkCount && (await this.chunkCount(ref)) !== Math.ceil(size / this.chunkSize)) {
+			throw new CorruptMediaError(ref);
+		}
+		const end = offset + length;
+		if (length === 0 && size !== 0) {
+			return;
+		}
+		for (let start = offset - (offset % this.chunkSize); start < end; start += this.chunkSize) {
+			const bytes = await this.chunk(ref, start / this.chunkSize);
+			if (!bytes || bytes.length !== Math.min(this.chunkSize, size - start)) {
+				throw new CorruptMediaError(ref);
+			}
+			hash?.update(bytes);
+			yield bytes.subarray(Math.max(offset - start, 0), end - start);
+		}
+		if (hash && `sha256-${hash.digest()}` !== ref) {
+			throw new CorruptMediaError(ref);
+		}
+	}
+
+	async verify(ref: MediaBlobRef): Promise<MediaBlobState> {
+		try {
+			const descriptor = await this.stat(ref);
+			if (!descriptor) {
+				return { kind: "missing" };
+			}
+			const { length } = rangeOf(ref, descriptor);
+			for await (const _chunk of this.#read(ref, descriptor.size, 0, length)) {
+				// Drain to verify each chunk and the aggregate digest, without collecting the file.
+			}
+			return { kind: "present", descriptor };
+		} catch (error) {
+			if (error instanceof CorruptMediaError) {
+				return { kind: "corrupt" };
+			}
+			throw error;
+		}
+	}
+
+	async copyTo(ref: MediaBlobRef, target: MediaBlobStore, owner: string): Promise<MediaBlobDescriptor> {
+		const state = await this.verify(ref);
+		if (state.kind !== "present") {
+			throw new Error(`Cannot copy ${state.kind} blob ${ref}`);
+		}
+		const { descriptor } = state;
+		const { size } = descriptor;
+		const copy =
+			target === this
+				? descriptor
+				: await target.putReader(
+						{
+							size,
+							read: async (offset, length) => {
+								const bytes = await this.read(ref, { offset, length });
+								if (!bytes) {
+									throw new Error(`Missing blob ${ref}`);
+								}
+								return bytes;
+							},
+						},
+						size,
+						descriptor,
+					);
+		if (copy.ref !== ref) {
+			throw new CorruptMediaError(ref);
+		}
+		await target.claim([ref], owner);
+		return copy;
+	}
+}
+
+// Tie arbitrary detector ranges and publication to the same hashed chunks, retaining only one chunk of bytes.
+function checkedReader(source: MediaByteReader, chunkSize: number, digests: readonly string[]): MediaByteReader {
+	let last = -1;
+	let cached = new Uint8Array();
+	return {
+		size: source.size,
+		async read(offset, length) {
+			const index = Math.floor(offset / chunkSize);
+			const start = index * chunkSize;
+			if (last !== index) {
+				const chunk = new Uint8Array(await readMediaRange(source, start, chunkSize));
+				if (sha256Hex(chunk) !== digests[index]) {
+					throw new Error("Media changed while reading");
+				}
+				cached = chunk;
+				last = index;
+			}
+			return cached.subarray(offset - start, offset - start + length);
+		},
+	};
+}
+
+function rangeOf(ref: MediaBlobRef, descriptor: MediaBlobDescriptor, range?: MediaRange): MediaRange {
+	const { size } = descriptor;
+	if (
+		!MEDIA_REF.test(ref) ||
+		descriptor.ref !== ref ||
+		`sha256-${descriptor.sha256}` !== ref ||
+		!Number.isSafeInteger(size) ||
+		size < 0
+	) {
+		throw new CorruptMediaError(ref);
+	}
+	if (!range) {
+		return { offset: 0, length: size };
+	}
+	const { offset, length } = range;
+	if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(length) || length < 0) {
+		throw new RangeError("Invalid media range");
+	}
+	return { offset, length: Math.max(0, Math.min(size - offset, length)) };
+}

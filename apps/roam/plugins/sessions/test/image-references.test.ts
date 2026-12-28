@@ -1,4 +1,4 @@
-// Images as references (`image-references.ts`): an entry with no image and no context edits is sent as it is (the same
+// Images as references (`media-references.ts`): an entry with no image and no context edits is sent as it is (the same
 // object); one with images gets references with their sizes, made once per entry (the next view keeps the object);
 // context edits are left out; a view keeps its documents' object unless a queued input has an image; an image's bytes
 // come back from its part, and a part that is no image is refused; an input's mentions' expansions go out emptied in
@@ -9,9 +9,9 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { INPUT_ENTRY, saidParts } from "@earendil-works/pi-roam/v1/harness";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
-import type { ConversationView, EntryRecord } from "@earendil-works/pi-roam/v1/worker";
+import { type ConversationView, type EntryRecord, MemoryStorage } from "@earendil-works/pi-roam/v1/worker";
 import type { ImageReference } from "../contract.ts";
-import { entryContent, imageBytes, shownEntry, viewMapper } from "../image-references.ts";
+import { entryContent, mediaBytes, mediaPart, shownEntry, viewMapper } from "../media-references.ts";
 
 /** A 1x1 PNG's header as base64 (its size is all the feed reads). */
 const PNG = (() => {
@@ -54,6 +54,7 @@ describe("images as references", () => {
 			ref: { kind: "entry", entry: ids.entry(2), message: 0, part: 1 },
 			width: 2,
 			height: 3,
+			size: 32,
 		});
 		assert.equal(shown.model[0]!.content[0], shot.model[0]!.content[0]);
 		assert.equal("edits" in (shownEntry(edited as unknown as EntryRecord) as object), false);
@@ -74,16 +75,20 @@ describe("images as references", () => {
 		assert.deepEqual(queued.docs["pi.inbox"].items[0]!.content[0]!.ref, { kind: "queued", item: 9, part: 0 });
 	});
 
-	it("answers an image part's bytes and refuses a part that is no image", () => {
+	it("resolves and reads an image part byte-for-byte and refuses a part that is not media", async () => {
 		const content = entryContent(shot as unknown as EntryRecord, {
 			kind: "entry",
 			entry: ids.entry(2),
 			message: 0,
 			part: 1,
 		});
-		assert.equal(Buffer.from(imageBytes(content, 1)).toString("base64"), PNG);
-		assert.throws(() => imageBytes(content, 0), /no image/);
-		assert.throws(() => imageBytes("text", 0), /no image/);
+		const image = mediaPart(content, 1);
+		assert.equal(image.data, PNG);
+		const chunk = await mediaBytes(image, { offset: 0, length: 32 }, new MemoryStorage().media);
+		assert.equal(chunk.state, "present");
+		assert.equal(Buffer.from(chunk.bytes).toString("base64"), PNG);
+		assert.throws(() => mediaPart(content, 0), /no media/);
+		assert.throws(() => mediaPart("text", 0), /no media/);
 	});
 });
 
@@ -177,7 +182,7 @@ describe("mentions' expansions", () => {
 	/** The expansion's blocks as sent: empty text, each saying what it held (a text's characters, an image), no text. */
 	const EMPTIED = [
 		{ type: "text", text: "", emptied: { type: "text", chars: content[3]!.text!.length } },
-		{ type: "text", text: "", emptied: { type: "image" } },
+		{ type: "text", text: "", emptied: { type: "image", mimeType: "image/png", size: 32, width: 2, height: 3 } },
 		{ type: "text", text: "", emptied: { type: "text", chars: "</mention>".length } },
 	];
 

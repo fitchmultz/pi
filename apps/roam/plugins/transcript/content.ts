@@ -8,12 +8,17 @@ import {
 	type SentMention,
 	saidParts,
 } from "@earendil-works/pi-roam/v1/harness";
-import { type ChatData, ChatEntry, type ImageReference } from "@earendil-works/pi-roam/v1/sessions";
+import {
+	type ChatData,
+	ChatEntry,
+	type ImageReference,
+	type MediaReference,
+} from "@earendil-works/pi-roam/v1/sessions";
 import type { AssistantMessage, EntryRecord } from "@earendil-works/pi-roam/v1/web";
 import { plainText } from "./quote-text.ts";
 
 /** A user message's or a result's content: a text, or parts. */
-export type Content = string | readonly ({ readonly type: "text"; readonly text: string } | ImageReference)[];
+export type Content = string | readonly ({ readonly type: "text"; readonly text: string } | MediaReference)[];
 
 /**
  * A message's mention as a row draws it: its place in the said text, and for an input's how its expansion went (a chat
@@ -45,7 +50,7 @@ export function saidOf(entry: { readonly kind: string; readonly data?: unknown }
 	}
 	const author = inputAuthor(entry);
 	const mentions = inputMentions(entry);
-	// Casts: a user message's content as the feed sends it (images as references); an input entry's is always parts,
+	// Casts: a user message's content as the feed sends it (media as references); an input entry's is always parts,
 	// the sender block first and the expansions last (`inputDraft`), dropped by position.
 	if (author === undefined) return { author, content: content as Content | undefined, mentions };
 	return { author, content: saidParts(content as Exclude<Content, string>, entry), mentions };
@@ -81,6 +86,14 @@ export function imagesOf(content: Content | undefined): readonly ImageReference[
 }
 
 const NO_IMAGES: readonly ImageReference[] = [];
+
+/** Playable media and documents in message order. Pictures keep their grid and viewer. */
+export function attachmentsOf(content: Content | undefined): readonly MediaReference[] {
+	if (content === undefined || typeof content === "string") return NO_IMAGES;
+	return content.filter(
+		(part): part is MediaReference => part.type === "audio" || part.type === "video" || part.type === "document",
+	);
+}
 
 /** The content of `entry`'s first model message (a user message's, a result's). */
 export function contentOf(entry: EntryRecord): Content | undefined {

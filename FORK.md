@@ -161,7 +161,7 @@ Remove each directive when the boundary accepts its fixture without an unsafe ca
 
 Wired in `scripts/check.mjs` (`npm run check`) and CI (see the full mapping in [AGENTS.override.md](AGENTS.override.md#rule-enforcement)):
 
-- `node scripts/check-oxlint-fork.mjs` (`npm run check` step `fork oxlint`): type-aware `oxlint@1.99.0` + `tsrs@7.1.0` over `scripts/fork-sources.mjs`, with membership checked against `tsconfig.json` and `scripts/tsconfig.json`.
+- `node scripts/check-oxlint-fork.mjs` (`npm run check` step `fork oxlint`): type-aware `oxlint@1.99.0` + `tsrs@7.1.0` over `scripts/fork-sources.mjs`, with membership checked against `tsconfig.json`, `scripts/tsconfig.json`, and `apps/roam/tsconfig.json`.
 - `node scripts/check-fork-standards.mjs` (`npm run check` step `fork standards`): AST checks for explicit `any` (including JavaScript JSDoc types) and inline suppressions under the negative test policy above, plus waiver schema, unique ID, and expiry validation.
 - `tsc --build scripts/tsconfig.json` (`npm run check` step `tsc fork scripts`): strict `checkJs`, `noUncheckedIndexedAccess`, and `exactOptionalPropertyTypes` across all fork-added scripts via `scripts/tsconfig.imports.json`.
 - `node scripts/check-declarations.mjs` (`npm run check` step `declarations`): `skipLibCheck: false` verification across tracked and non-ignored untracked `*.d.ts`, `*.d.mts`, and `*.d.cts` files and module-augmentation targets in `tsconfig.declarations.json` and `tsconfig.declarations.roam.json`.

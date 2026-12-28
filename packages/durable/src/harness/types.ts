@@ -13,15 +13,16 @@ import type {
 	ThinkingBudgets,
 	Tool,
 	ToolCall,
-	ToolResultMessage,
 	Transport,
 	Usage,
-	UserMessage,
 } from "@earendil-works/pi-ai";
 import type { Static } from "@earendil-works/pi-schema";
 import type { TelemetryContext } from "@earendil-works/pi-telemetry";
 import type { ExecutionEnv, ShellOutputSkip, ShellOutputWindow } from "../env/index.ts";
+import type { PersistedContent, PersistedMessage } from "../media/content.ts";
+import type { MediaBlobStore } from "../media/contract.ts";
 import type { SignalKey, SignalResult, SignalState, SignalToken } from "../signals.ts";
+import type { ImageProcessor } from "../tools/image-processor.ts";
 import type {
 	CommitOptions,
 	ConversationId,
@@ -67,7 +68,7 @@ export type ModelRef = {
 	readonly modelId: string;
 };
 
-export type UserInput = UserMessage["content"];
+export type UserInput = string | PersistedContent[];
 
 /**
  * The entry an input is placed as, instead of `pi.user`: an application kind, and data the transcript shows, such as its
@@ -227,7 +228,7 @@ export type ToolDiagnostic = {
  */
 export type ToolExecutionResult<TDetails extends JsonValue = JsonValue> = {
 	/** For the model. Omitted: the retained `output()` text. */
-	readonly output?: ToolResultMessage["content"];
+	readonly output?: PersistedContent[];
 	/**
 	 * For programs. Required unless `isError` when the tool declares `structuredOutputSchema`, and validated against it;
 	 * not allowed without one, where programs get the output itself (`NestedToolExecutionResult.structuredOutput`).
@@ -318,6 +319,7 @@ export interface ToolExecutionApi<TDetails extends JsonValue = JsonValue, C exte
 	readonly taskId: TaskId;
 	readonly conversationId: ConversationId;
 	readonly callId: string;
+	readonly media: MediaBlobStore;
 	/**
 	 * Who made this call: the model, or another tool through `executeTool()`. No program reads the `structuredOutput` of
 	 * a model's call, so a tool can skip costly work for its value there, never the value itself.
@@ -872,6 +874,7 @@ export type EnvTarget = {
 };
 
 export type HarnessOptions<Tool extends ToolRegistration = ToolRegistration> = {
+	readonly images?: ImageProcessor;
 	/** Host-owned adapter for content-free admission/phase telemetry; propagation and metrics are optional. */
 	readonly telemetry?: TelemetryContext;
 	/**
@@ -985,9 +988,9 @@ export type ContextView = {
 	/** Raw active entries: the head marker followed by non-head entries from its head through the tail. */
 	readonly entries: readonly EntryRecord[];
 	/** Per entry of `entries`, its model messages after edits and excluded stop reasons, before tool result ordering. */
-	readonly contributions: readonly (readonly Message[])[];
-	/** Model context for the next provider request. */
-	readonly messages: readonly Message[];
+	readonly contributions: readonly (readonly PersistedMessage[])[];
+	/** Canonical stored context; media is materialized only when preparing the provider request. */
+	readonly messages: readonly PersistedMessage[];
 };
 
 /** Stateless handle for one conversation, bound to the Harness that returned it. Compare handles by `id`. */
@@ -1378,7 +1381,7 @@ export interface CompactionHooks {
 		compaction: {
 			readonly reason: CompactionReason;
 			readonly entries: readonly EntryRecord[];
-			readonly messages: readonly Message[];
+			readonly messages: readonly PersistedMessage[];
 			readonly firstKept: EntryId;
 			readonly instructions?: string;
 		},

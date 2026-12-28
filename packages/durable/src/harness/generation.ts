@@ -10,6 +10,7 @@ import type {
 	ModelThinkingLevel,
 	SimpleStreamOptions,
 	ToolCall,
+	TranscriptContext,
 } from "@earendil-works/pi-ai";
 import { isContextOverflow } from "@earendil-works/pi-ai/utils/overflow";
 import { isRetryableAssistantError, retryDelayMs } from "@earendil-works/pi-ai/utils/retry";
@@ -17,6 +18,8 @@ import { getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
 import { isDocumentAttachment, isVideoContent } from "@earendil-works/pi-ai/utils/validation";
 import { AssistantEntry, ResetEntry, SystemEntry, UserEntry } from "../entries.ts";
 import type { ExecutionEnv } from "../env/index.ts";
+import { isStoredMedia, type PersistedMessage, type StoredMedia } from "../media/content.ts";
+import { isMediaBlobRef } from "../media/contract.ts";
 import type { TaskCreationOptions } from "../session/transaction.ts";
 import { defineTask } from "../tasks.ts";
 import type {
@@ -33,6 +36,7 @@ import type {
 } from "../types.ts";
 import { addTools, agentHooks, sectionExtension } from "./agent.ts";
 import { CompactionTask, compactionPolicy, createCompaction, estimateContext, selectCut } from "./compaction.ts";
+import { deferBoundMedia, type GoogleFilesRuntime, generationGoogleFiles, hasGoogleFiles } from "./google-files.ts";
 import { applyBoundary, type Boundary, hasQueuedReset, prepareBoundary, withdrawQueuedInputs } from "./inbox.ts";
 import {
 	answerOf,
@@ -49,9 +53,10 @@ import {
 import { PartialChanges, type PartialMessage } from "./partial-changes.ts";
 import { planSystemEntry, renderSections, replaySections } from "./prompt.ts";
 import { ensureProviderSessionId } from "./provider.ts";
+import { canonicalMediaContext, materializeHookMessages, prepareGenerationRequest } from "./request-media-budget.ts";
 import { conversationTail } from "./run-ends.ts";
 import { endedByCrashes } from "./scheduler.ts";
-import { appendToolResult, harnessError, ToolTask, type ToolTaskResult } from "./tool.ts";
+import { appendToolResult, harnessError, jsonEqual, ToolTask, type ToolTaskResult } from "./tool.ts";
 import type {
 	AfterFailedRun,
 	AfterToolsDecision,
@@ -173,7 +178,8 @@ type Request = {
 	readonly thinkingLevel: ModelThinkingLevel | undefined;
 	readonly cutoff: EntryId;
 	/** Committed model context through `cutoff`, when the phase already derived it. */
-	readonly messages?: readonly Message[];
+	readonly messages?: readonly PersistedMessage[];
+	readonly googleFiles?: GoogleFilesRuntime | undefined;
 	/** Set when the message came from polling, so a still deferred result polls strictly later. */
 	readonly pollAt?: number;
 };
@@ -186,11 +192,12 @@ const DEFAULT_POLL_AFTER_MS = 5000;
  */
 export const GenerationTask = defineTask<GenerationInput, GenerationCheckpoint, GenerationResult, GenerationHooks>({
 	name: "pi.generation",
-	version: 3,
+	version: 4,
 	initial: () => ({ phase: "prepare", attempt: 1 }),
 	// Version 2 leaves calls to tools not offered in a sequential round's `pending`, flagged `unoffered` in their slots.
 	// A version 1 Harness would start their tool tasks unflagged, resolving the name, so it leaves version 2 blocked
-	// instead. Version 3 adds the `afterTools` and `yield` phases. Older checkpoints are kept as they are.
+	// instead. Version 3 adds the `afterTools` and `yield` phases. Version 4 prepares blob-backed requests from
+	// the committed cutoff, leaving all earlier checkpoints unchanged.
 	migrate: (input, checkpoint) => ({
 		input: input as GenerationInput,
 		checkpoint: checkpoint as GenerationCheckpoint,
@@ -311,11 +318,6 @@ export const GenerationTask = defineTask<GenerationInput, GenerationCheckpoint, 
 			const model = runtime.models.getModel(ref.provider, ref.modelId);
 			if (model === undefined) return failNoModel(runtime, ref, context);
 			const view = await runtime.context(conversationId, context, { at: cutoff });
-			let messages = view.messages;
-			await runtime.hooks.each("beforeRequest", async (hook) => {
-				const replaced = await hook({ messages }, runtime, context);
-				if (replaced !== undefined) messages = replaced.messages;
-			});
 			const options: SimpleStreamOptions = {
 				...streamOptions,
 				signal: runtime.signal,
@@ -324,8 +326,50 @@ export const GenerationTask = defineTask<GenerationInput, GenerationCheckpoint, 
 				...(thinkingLevel === "off" ? {} : { reasoning: thinkingLevel }),
 				onPayload: (payload) => providerPayload(runtime, model, payload, context),
 			};
-			const message = await streamResponse(runtime, model, messages, options, attempt, context);
-			const request = { attempt, compacted, model: ref, thinkingLevel, cutoff, messages: view.messages };
+			let googleFiles: GoogleFilesRuntime | undefined;
+			const prepare = async (sent: Model<Api>, dispatch: SimpleStreamOptions) => {
+				// Run hooks against the authorized model. A stale definition can omit files a hook leaves untouched.
+				const messages = await requestMessages(runtime, sent, view.messages, context);
+				if (hasGoogleFiles(sent, messages))
+					googleFiles = await generationGoogleFiles(
+						sent,
+						dispatch,
+						runtime,
+						context,
+						dispatch === options ? runtime.models : undefined,
+					);
+				const prepared = await prepareGenerationRequest(sent, messages, {
+					blobs: runtime.media,
+					images: runtime.images,
+					googleFiles,
+					signal: runtime.signal,
+				});
+				if (prepared.context !== prepared.canonicalContext || googleFiles) {
+					dispatch.canonicalContext = prepared.canonicalContext;
+					dispatch.prepareFullContext = prepared.prepareFullContext;
+				}
+				const files = googleFiles;
+				if (files)
+					dispatch.googleFiles = {
+						onStored: (thread, uris) => files.onStored(thread, uris),
+						invalidate: (name, chained) => files.invalidate(name, chained),
+					};
+				return prepared.context;
+			};
+			const deferred = deferBoundMedia(model, runtime.models, options, prepare);
+			const transcript = deferred
+				? await canonicalMediaContext(view.messages, runtime.media)
+				: await prepare(model, options);
+			const message = await streamResponse(runtime, model, transcript, options, attempt, context);
+			const request = {
+				attempt,
+				compacted,
+				model: ref,
+				thinkingLevel,
+				cutoff,
+				messages: view.messages,
+				googleFiles,
+			};
 			await classify(runtime, request, message, context);
 		},
 		/** After the backoff's sleep; a run before `until` (an early wake, or a record of an earlier version) sleeps again. */
@@ -535,7 +579,7 @@ function createToolTask(
  */
 function thresholdCompaction(
 	view: ContextView,
-	planned: { readonly model?: readonly Message[] } | undefined,
+	planned: { readonly model?: readonly PersistedMessage[] } | undefined,
 	contextWindow: number,
 	policy: CompactionPolicy,
 ): "blocking" | "background" | undefined {
@@ -748,6 +792,56 @@ export async function convertPartial(tx: Tx, live: Draft<LiveState>, conversatio
 	await appendAssistant(tx, conversationId, { ...message, stopReason: "aborted" });
 }
 
+/** Hooks see real pi-ai content. Keep the original stream for unchanged files even if a hook copies or reorders them. */
+async function requestMessages(
+	runtime: Runtime,
+	model: Model<Api>,
+	committed: readonly PersistedMessage[],
+	context: Context,
+): Promise<readonly PersistedMessage[]> {
+	let messages: readonly Message[] | undefined;
+	let before: readonly Message[] | undefined;
+	const files = new Map<string, StoredMedia>();
+	await runtime.hooks.each("beforeRequest", async (hook) => {
+		if (messages === undefined) {
+			before = await materializeHookMessages(model, committed, runtime.media, files);
+			// Hooks can edit nested content in place. Keep their working copy separate from the committed prefix.
+			messages = copyJson(before, { omitUndefinedProperties: true }) as unknown as Message[];
+		}
+		const replaced = await hook({ messages }, runtime, context);
+		if (replaced !== undefined) messages = replaced.messages;
+	});
+	if (!messages) return committed;
+	return messages.map((message, index) => {
+		const snapshot = before?.[index];
+		const original = committed[index];
+		// One placeholder may represent several adjacent omissions. Preserve an untouched message as a whole.
+		if (original && snapshot && jsonEqual(snapshot as unknown as JsonValue, message as unknown as JsonValue))
+			return original;
+		if ((message.role !== "user" && message.role !== "toolResult") || typeof message.content === "string")
+			return message;
+		const content = message.content.map((part, position) => {
+			if (part.type === "text") {
+				// Match omissions only in their original slot. Literal text elsewhere must never become an attachment.
+				const shown =
+					snapshot?.role === message.role && typeof snapshot.content !== "string" && snapshot.content[position];
+				const stored =
+					original?.role === message.role && typeof original.content !== "string" && original.content[position];
+				return shown && shown.type === "text" && shown.text === part.text && stored && isStoredMedia(stored)
+					? stored
+					: part;
+			}
+			if (part.data === undefined) return part;
+			const file = files.get(part.data);
+			if (!file || file.type !== part.type || file.mimeType !== part.mimeType) return part;
+			const { data: _data, ...metadata } = part;
+			const { blobRef, sha256, size } = file;
+			return { ...metadata, blobRef, sha256, size };
+		});
+		return { ...message, content };
+	});
+}
+
 /** The `beforeProviderRequest` replacement chain over one provider request body. */
 async function providerPayload(
 	runtime: Runtime,
@@ -773,7 +867,7 @@ async function providerPayload(
 async function streamResponse(
 	runtime: Runtime,
 	model: Model<Api>,
-	messages: readonly Message[],
+	transcript: TranscriptContext,
 	options: SimpleStreamOptions,
 	attempt: number,
 	context: Context,
@@ -820,7 +914,7 @@ async function streamResponse(
 			});
 	};
 	try {
-		const events = runtime.models.streamSimple(model, { messages: [...messages] }, options);
+		const events = runtime.models.streamSimple(model, transcript, options);
 		for await (const event of events) {
 			// A partial without content, such as pi-ai's opening `start` event, shows nothing; a deferred response
 			// never gets past it, so it never leaves a partial.
@@ -857,6 +951,7 @@ async function classify(
 			request.pollAt === undefined ? Number.NEGATIVE_INFINITY : request.pollAt + 1,
 		);
 		await runtime.commit(async (tx): Promise<Next> => {
+			await request.googleFiles?.commit(tx);
 			(await tx.doc(LiveDoc, conversationId)).generation = { attempt, deferred: { pollAt } };
 			const checkpoint = {
 				phase: "poll",
@@ -878,7 +973,7 @@ async function classify(
 		return startToolRound(runtime, request, message, calls, context);
 	}
 	if (message.stopReason === "stop" || message.stopReason === "length" || message.stopReason === "toolUse") {
-		return answer(runtime, message, context);
+		return answer(runtime, request, message, context);
 	}
 	// The retry and compaction policies govern the next attempt, so they are read now rather than pinned at preparation.
 	const settings = runtime.settings;
@@ -892,6 +987,7 @@ async function classify(
 		if (selectCut(view, compaction.keepRecentTokens) !== undefined) {
 			const text = message.errorMessage ?? "Context overflow";
 			await runtime.commit(async (tx): Promise<Next> => {
+				await request.googleFiles?.commit(tx);
 				const live = await tx.doc(LiveDoc, conversationId);
 				await appendAssistant(tx, conversationId, message);
 				delete live.generation;
@@ -915,6 +1011,7 @@ async function classify(
 	await runtime.commit(async (tx): Promise<Next> => {
 		// Read before the first table write; only a failure uses it.
 		const failure = retry ? undefined : await prepareFailure(tx, runtime);
+		await request.googleFiles?.commit(tx);
 		const live = await tx.doc(LiveDoc, conversationId);
 		await appendAssistant(tx, conversationId, message);
 		if (failure === undefined) {
@@ -943,7 +1040,7 @@ async function classify(
  * `afterRun` hooks selected the run waits for the tasks they ask for, in `finish` and `drain`, before the final
  * boundary; without, selected user items start the next run now.
  */
-async function answer(runtime: Runtime, message: AssistantMessage, context: Context): Promise<void> {
+async function answer(runtime: Runtime, request: Request, message: AssistantMessage, context: Context): Promise<void> {
 	let decided = false;
 	let continuation: UserInput | undefined;
 	const prepared: PreparedTask[] = [];
@@ -959,6 +1056,7 @@ async function answer(runtime: Runtime, message: AssistantMessage, context: Cont
 	if (prepared.length > 0) {
 		// The answer waits for its deciders: appended, no boundary, the inputs still open.
 		await runtime.commit(async (tx): Promise<Next> => {
+			await request.googleFiles?.commit(tx);
 			const live = await tx.doc(LiveDoc, conversationId);
 			const entry = await appendAssistant(tx, conversationId, message);
 			const tasks = await createHookTasks(tx, runtime, prepared);
@@ -973,6 +1071,7 @@ async function answer(runtime: Runtime, message: AssistantMessage, context: Cont
 	await runtime.commit(async (tx): Promise<Next> => {
 		// Queue modes are read on the Session line, when the boundary is decided.
 		const boundary = await prepareBoundary(tx, conversationId, runtime.settings);
+		await request.googleFiles?.commit(tx);
 		const live = await tx.doc(LiveDoc, conversationId);
 		const entry = await appendAssistant(tx, conversationId, message);
 		return concludeAnswer(tx, runtime, live, boundary, entry.id, continuation, afterRun);
@@ -1028,6 +1127,22 @@ function yieldContinuation(outcome: TaskOutcome<unknown>): UserInput | undefined
 function isUserContent(item: unknown): boolean {
 	if (!isRecord(item)) return false;
 	if (item.type === "text") return typeof item.text === "string";
+	if (typeof item.blobRef === "string" && isMediaBlobRef(item.blobRef)) {
+		return (
+			(item.type === "image" ||
+				item.type === "audio" ||
+				item.type === "video" ||
+				(item.type === "document" && typeof item.filename === "string")) &&
+			typeof item.mimeType === "string" &&
+			typeof item.sha256 === "string" &&
+			item.blobRef === `sha256-${item.sha256}` &&
+			typeof item.size === "number" &&
+			item.size >= 0 &&
+			Number.isSafeInteger(item.size) &&
+			item.data === undefined &&
+			item.source === undefined
+		);
+	}
 	if (item.type === "document") return isDocumentAttachment(item);
 	if (item.type === "video") return isVideoContent(item);
 	return (
@@ -1218,7 +1333,9 @@ async function startToolRound(
 	const conversationId = runtime.conversationId;
 	const messages =
 		request.messages ?? (await runtime.context(conversationId, context, { at: request.cutoff })).messages;
-	const offered = new Set(getCurrentTools(messages).map((tool) => tool.name));
+	const offered = new Set(
+		getCurrentTools(messages.filter((message) => message.role === "system")).map((tool) => tool.name),
+	);
 	// Read as the round starts; a tool is resolved as its tool task resolves it.
 	const tools = (await runtime.agent(context)).tools;
 	const sequential =
@@ -1228,6 +1345,7 @@ async function startToolRound(
 				offered.has(call.name) && tools.find((tool) => tool.name === call.name)?.executionMode === "sequential",
 		);
 	await runtime.commit(async (tx): Promise<Next> => {
+		await request.googleFiles?.commit(tx);
 		const live = await tx.doc(LiveDoc, conversationId);
 		const entry = await appendAssistant(tx, conversationId, message);
 		const slots: ToolSlot[] = [];

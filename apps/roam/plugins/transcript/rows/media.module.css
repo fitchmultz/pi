@@ -1,0 +1,87 @@
+/* Elanor's FileCard owns the surface, border, title truncation, and action layout. */
+.card {
+	min-inline-size: 0;
+	max-inline-size: 100%;
+	inline-size: 100%;
+}
+
+.card + .card {
+	margin-block-start: var(--semantic-dimension-space-gap-small);
+}
+
+.media audio,
+.media video,
+.preview {
+	display: block;
+	border: none;
+	inline-size: 100%;
+}
+
+.media video {
+	max-block-size: 50dvh;
+}
+
+.media audio {
+	padding: var(--semantic-dimension-space-padding-medium);
+	box-sizing: border-box;
+}
+
+.preview {
+	block-size: 50dvh;
+}
+
+.notice,
+.loading,
+.open {
+	font: var(--semantic-typography-ui-secondary);
+	color: var(--semantic-color-text-secondary);
+}
+
+.notice {
+	display: block;
+	padding: var(--semantic-dimension-space-padding-large);
+	overflow-wrap: anywhere;
+}
+
+.open,
+.download {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	min-block-size: var(--semantic-dimension-size-large);
+	min-inline-size: var(--semantic-dimension-size-large);
+	border-radius: var(--semantic-dimension-radius-small);
+	text-decoration: none;
+}
+
+.open {
+	padding-inline: var(--semantic-dimension-space-padding-medium);
+}
+
+.download {
+	color: var(--semantic-color-icon-secondary);
+}
+
+.download svg {
+	inline-size: var(--semantic-dimension-size-icon);
+	block-size: var(--semantic-dimension-size-icon);
+}
+
+:is(.card, .open, .download):focus-visible {
+	outline: var(--semantic-dimension-border-width-focus-halo) solid var(--semantic-color-focus-halo);
+}
+
+@media (hover: hover) {
+	:is(.open, .download):hover {
+		color: var(--semantic-color-text-primary);
+		background: var(--semantic-color-background-fill-ghost-neutral-hover);
+	}
+}
+
+@media (pointer: coarse) {
+	.open,
+	.download {
+		min-block-size: var(--semantic-dimension-size-x-large);
+		min-inline-size: var(--semantic-dimension-size-x-large);
+	}
+}

@@ -1,19 +1,20 @@
 // `AgentConversation` served on a session's worker (target §9): one conversation, admitted by its agent thing.
 // One local object per conversation follows Durable's view once, however many people read it (every holder reads),
 // across the harnesses the worker opens (a reload of the harness plugin replaces the harness and the view continues),
-// and maps it once to images as references. A send's author is the call's caller. A queued send is taken back only by
+// and maps it once to media references. A send's author is the call's caller. A queued send is taken back only by
 // its sender, never by a Stop holder: a Stop withdraws every person's typed message at once, each kept for its sender
 // (`returned`, `take`), this one message alone is its sender's. A compaction asked by hand is `hand-compaction.ts`'s,
 // a running one's cancel `compaction-cancel.ts`'s. A send to the people (chat mode) and the chat the agent hears with
 // the next input are `chat.ts`'s.
 
-import type { InboxItem, InboxState } from "@earendil-works/pi-durable";
+import type { EntryId, InboxItem, InboxState, SubmissionId } from "@earendil-works/pi-durable";
 import {
 	type Context,
 	epochNow,
 	type FacetHost,
 	forbidden,
 	invalid,
+	type JsonValue,
 	type PiRoamPrincipal,
 	unknown,
 	until,
@@ -32,9 +33,9 @@ import { type OpenHarness, SessionHarness } from "@earendil-works/pi-roam/v1/wor
 import { Expansion } from "@earendil-works/pi-roam/v1/worker/mentions";
 import { chatDigest, chatMentions, markHeard, mentionsOwnAgent, writeChat } from "./chat.ts";
 import { cancelCompaction } from "./compaction-cancel.ts";
-import { AgentConversation, type EntriesQuery, type ImageRef, SAID_MAX, type SendPart } from "./contract.ts";
+import { AgentConversation, type EntriesQuery, type MediaRef, SAID_MAX, type SendPart } from "./contract.ts";
 import { compactByHand } from "./hand-compaction.ts";
-import { entryContent, imageBytes, shownEntry, viewMapper } from "./image-references.ts";
+import { entryContent, mediaBytes, mediaInfo, mediaPart, shownEntry, viewMapper } from "./media-references.ts";
 import { messages } from "./messages.ts";
 import { sessionsPlugin } from "./plugin.ts";
 import { observeReturns, type ReturnRow, ReturnsDoc, stopConversation } from "./stop.ts";
@@ -44,7 +45,7 @@ type Returned = Omit<ReturnRow, "person">;
 
 /**
  * One conversation's view, followed once for every reader of it: `raw` as Durable gives it (`null` for a key that is
- * no conversation of the session), `view` with images as references, and `returns`, its `ReturnsDoc` while followed
+ * no conversation of the session), `view` with media as references, and `returns`, its `ReturnsDoc` while followed
  * (`null` for a key that is no conversation).
  */
 export const Followed = sessionsPlugin.local("followed-conversation", {
@@ -67,7 +68,10 @@ export function serveAgentConversation(host: FacetHost<PiRoamPrincipal>): void {
 		});
 		const mapped = viewMapper();
 		// Cast: `raw` is Durable's view, `unknown` on this local contract.
-		const view = self.derive([raw], ([value]) => (value === null ? null : mapped(value as ConversationView)));
+		// Durable's readonly records are JSON on this contract (Chord expects mutable JSON containers).
+		const view = self.derive([raw], ([value]) =>
+			value === null ? null : (mapped(value as ConversationView) as unknown as JsonValue),
+		);
 		const returns = self.follow(harness, async (open: OpenHarness, observer, ctx) => {
 			if ((await open.durable.conversation(id, ctx)) === undefined) return { value: null, detach: () => {} };
 			return observeReturns(open, id, observer, ctx);
@@ -92,6 +96,28 @@ export function serveAgentConversation(host: FacetHost<PiRoamPrincipal>): void {
 			// one), and a caller with none is refused. A tick added to the agent thing must give Read too (as Stop and
 			// Archive do), or its holders would follow a view they may not read.
 			const followed = self.get(Followed, { conversation });
+			const resolveMedia = async (ref: MediaRef, ctx: Context) => {
+				const { harness, conversation: found } = await open(ctx);
+				let entry: EntryId;
+				if (ref.kind === "queued") {
+					const raw = await until(followed.raw, () => true, ctx);
+					const queued = queuedItem(raw, ref.item);
+					if (queued !== undefined && queued.mode !== "write") {
+						return { part: mediaPart(queued.content, ref.part), blobs: harness.media };
+					}
+					// A transfer can span placement. Only the same conversation's input submission can name its entry.
+					const submission = await harness.durable.submission(ref.item as SubmissionId, ctx);
+					const placed = await submission?.status(ctx);
+					if (placed?.type !== "input" || placed.conversationId !== id || placed.entry === undefined) {
+						throw invalid("args", "sessions: no media there");
+					}
+					entry = placed.entry;
+				} else {
+					entry = ref.entry;
+				}
+				const page = await found.entries({ minEntryId: entry, maxEntryId: entry }, 1, undefined, ctx);
+				return { part: mediaPart(entryContent(page.items[0], ref), ref.part), blobs: harness.media };
+			};
 			// One object per person (the host's principal key): the person's own rows of the conversation's returns.
 			const person = principal?.kind === "person" ? principal.person : undefined;
 			return {
@@ -110,17 +136,13 @@ export function serveAgentConversation(host: FacetHost<PiRoamPrincipal>): void {
 					});
 				},
 				entries: async (query: EntriesQuery, ctx: Context) => entriesOf((await open(ctx)).conversation, query, ctx),
-				image: async (ref: ImageRef, ctx: Context) => {
-					const { conversation: found } = await open(ctx);
-					if (ref.kind === "entry") {
-						const page = await found.entries({ minEntryId: ref.entry, maxEntryId: ref.entry }, 1, undefined, ctx);
-						const entry = page.items[0];
-						if (entry === undefined) throw invalid("args", "sessions: no image there");
-						return imageBytes(entryContent(entry, ref), ref.part);
-					}
-					const raw = await until(followed.raw, () => true, ctx);
-					const queued = queuedItem(raw, ref.item);
-					return imageBytes(queued?.mode === "write" ? undefined : queued?.content, ref.part);
+				mediaInfo: async (ref, ctx) => {
+					const { part, blobs } = await resolveMedia(ref, ctx);
+					return mediaInfo(part, blobs);
+				},
+				media: async ({ ref, ...range }, ctx) => {
+					const { part, blobs } = await resolveMedia(ref, ctx);
+					return mediaBytes(part, range, blobs);
 				},
 				// A request id is its sender's own: two people who pick the same id both send, one person's retry once.
 				submit: async ({ parts, whenBusy, to, requestId }, ctx) => {
@@ -269,7 +291,7 @@ async function entriesOf(conversation: Conversation, query: EntriesQuery, contex
 		undefined,
 		context,
 	);
-	const items = page.items.map(shownEntry);
+	const items = page.items.map((entry) => shownEntry(entry));
 	return { items: order === "descending" ? items.reverse() : items, more: page.next !== undefined };
 }
 

@@ -41,6 +41,7 @@ import {
 	type AnyModel,
 	type AssistantMessageEvent,
 	type AssistantMessageEventStream,
+	bindMediaProvider,
 	type ClassifierApi,
 	type ClassifierModel,
 	clampThinkingLevel,
@@ -50,6 +51,7 @@ import {
 	lazyStream,
 	mergeHeaders,
 	type ProviderStreams,
+	prepareBoundMedia,
 	type StreamOptions,
 } from "@earendil-works/pi-roam/v1/worker";
 import type { InterfaceHeld } from "@earendil-works/pi-roam/v1/worker/harness";
@@ -238,7 +240,7 @@ export function heldProvider(held: InterfaceHeld<typeof ModelProvider>, source: 
 	const retained = <O extends StreamOptions>(options: O | undefined): O =>
 		// A spread of `O` widens to its fields; every field of a stream's options is optional, `cacheRetention` one.
 		({ ...options, cacheRetention: options?.cacheRetention ?? ref.promptCache.value.retention }) as O;
-	return {
+	const provider: Provider = {
 		id: thing,
 		name,
 		auth: {
@@ -280,14 +282,22 @@ export function heldProvider(held: InterfaceHeld<typeof ModelProvider>, source: 
 		streamSimple: (model, context, options) => {
 			const asked = retained(options);
 			const binding: RequestBinding | undefined = bound ? {} : undefined;
-			const stream = later(model, asked, binding, (code, sent, sentOptions) => {
+			const stream: AssistantMessageEventStream = later(model, asked, binding, (code, sent, sentOptions) => {
 				const level = clampThinkingLevel(sent, asked.reasoning ?? "off");
-				return code.streamSimple(sent, context, { ...sentOptions, reasoning: level === "off" ? undefined : level });
+				const dispatch = { ...sentOptions, reasoning: level === "off" ? undefined : level };
+				const send = (prepared: typeof context) => {
+					source.sent(stream, { provider: thing, model, messages: prepared.messages, options: asked, binding });
+					return code.streamSimple(sent, prepared, dispatch);
+				};
+				// Only here are the definition, endpoint, and credentials for an upload known together.
+				const pending = prepareBoundMedia(sent, dispatch);
+				if (pending === undefined) return send(context);
+				return lazyStream(sent, async () => send(await pending), undefined, dispatch.signal);
 			});
-			source.sent(stream, { provider: thing, model, messages: context.messages, options: asked, binding });
 			return stream;
 		},
 	};
+	return bound ? bindMediaProvider(provider) : provider;
 }
 
 /**

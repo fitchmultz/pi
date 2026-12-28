@@ -5,6 +5,7 @@
 ### Breaking Changes
 
 - The env conformance suite now checks that aborting POSIX shell commands stops all process-group descendants without letting waiting shells run later steps, and that abort and `cleanup()` also kill a step the shell was starting at that moment: the command's process group must be empty within a second after the command settles. Custom environments may need changes to pass.
+- Storage adapters now provide a media store. Stored messages can include deferred media references; call `materializeMessages` when a consumer needs the original bytes.
 
 ### Added
 
@@ -13,6 +14,8 @@
 - Codemode keeps audio attachments when it truncates long text output.
 - Host Session, Harness and Conversation commits accept `{ admission: true }` as a third argument to check the assembled batch, including document revisions, before committing. A confirmed refusal throws `StorageCapacityError` without failing the Session; the callback is not replayed. Use only before external effects.
 - In code mode, `show(tools.read(...))` prints continuation notices while `await tools.read(...)` still returns the file text. `tools.tool_search({ query, limit?, namespace? })` finds callable tools without loading them for the model. Scripts now get distinct errors for model-only and inactive tools, including after a restart.
+- Store large images, audio, videos, and documents outside transcript rows. Read attachments by range, pass them through code mode as handles, and fit them to the target model without changing history. Google Files uploads are reused across session recovery.
+- Roam can attach, preview, and download recordings and documents, including MCP resources, without sending attachment bytes in transcript updates.
 
 ### Changed
 

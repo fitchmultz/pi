@@ -6,11 +6,9 @@ import {
 	type AssistantMessage,
 	CODEMODE_TOOL_NAME,
 	type EntryRecord,
-	type Message,
 	type NestedToolCalls,
+	type PersistedMessage,
 	type SystemMessage,
-	type ToolResultMessage,
-	type UserMessage,
 } from "@earendil-works/pi-roam/v1/worker";
 import type { NestedCall, Step, StepMessage, Usage } from "./own.ts";
 
@@ -30,7 +28,7 @@ export function stepOf(entry: EntryRecord): Step {
 }
 
 /** One model message as a step's (see `StepMessage`). */
-function messageOf(message: Message): StepMessage {
+function messageOf(message: PersistedMessage): StepMessage {
 	switch (message.role) {
 		case "user":
 			return userOf(message);
@@ -44,7 +42,7 @@ function messageOf(message: Message): StepMessage {
 }
 
 /** A user message's step: its size and the start of its text. */
-function userOf(message: UserMessage): StepMessage {
+function userOf(message: Extract<PersistedMessage, { role: "user" }>): StepMessage {
 	const parts =
 		typeof message.content === "string" ? [{ type: "text" as const, text: message.content }] : message.content;
 	const text = parts.map((part) => (part.type === "text" ? part.text : "")).join("");
@@ -87,7 +85,7 @@ function assistantOf(message: AssistantMessage): StepMessage {
 }
 
 /** A tool result's step: its call, time, outcome, size and the calls it made (a script's). */
-function resultOf(message: ToolResultMessage): StepMessage {
+function resultOf(message: Extract<PersistedMessage, { role: "toolResult" }>): StepMessage {
 	const text = message.content.map((part) => (part.type === "text" ? part.text : "")).join("");
 	const nested = message.nestedCalls === undefined ? scriptCalls(message) : recordedCalls(message.nestedCalls);
 	return {
@@ -123,7 +121,7 @@ const ARGS_CHARS = 200;
  * A code mode script's calls, as its result's `details.calls` lists them (Durable's `CodemodeToolDetails`, stored data
  * of another plugin's tool: read by its shape); none for another tool.
  */
-function scriptCalls(message: ToolResultMessage): NestedCall[] {
+function scriptCalls(message: Extract<PersistedMessage, { role: "toolResult" }>): NestedCall[] {
 	if (message.toolName !== CODEMODE_TOOL_NAME) return [];
 	const listed = (message.details as { calls?: readonly ScriptCall[] } | undefined)?.calls ?? [];
 	return listed.map((call) => ({

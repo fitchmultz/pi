@@ -115,6 +115,11 @@ export class FileServerRun {
 		return this.#listing;
 	}
 
+	/** Whether the server advertised the MCP resources capability on its latest listing. */
+	get hasResources(): boolean {
+		return this.#listing?.hasResources === true;
+	}
+
 	/** Whether its tools are still coming: no listing yet, on its first connect. */
 	get starting(): boolean {
 		return this.#listing === undefined && firstConnect(this.#status);
@@ -157,7 +162,29 @@ export class FileServerRun {
 	 * Calls `tool` with `args` (waiting out a connect under way); refused while not connected (failed, or stopped), with
 	 * the problem's details for the agents.
 	 */
-	async call(tool: string, args: Record<string, unknown>, context: Context): Promise<unknown> {
+	call(tool: string, args: Record<string, unknown>, context: Context): Promise<unknown> {
+		return this.#withClient(context, (client, options) => client.callTool(tool, args, options));
+	}
+
+	/** Lists the server's MCP resources (all pages when `all` and no `cursor`, else one page). */
+	listResources(cursor: string | undefined, all: boolean, context: Context): Promise<unknown> {
+		return this.#withClient(context, async (client, options) =>
+			all && cursor === undefined
+				? { resources: await client.listResources(options) }
+				: client.listResourcesPage(cursor, options),
+		);
+	}
+
+	/** Reads one MCP resource by URI. */
+	readResource(uri: string, context: Context): Promise<unknown> {
+		return this.#withClient(context, (client, options) => client.readResource(uri, options));
+	}
+
+	/** Waits out connecting and executes one MCP request against the live client. */
+	async #withClient<T>(
+		context: Context,
+		run: (client: McpClient, options: { signal?: AbortSignal }) => Promise<T>,
+	): Promise<T> {
 		while (!this.#stopped && this.#status.kind === "connecting") await this.#nextStatus(context);
 		const client = this.#stopped ? undefined : this.#live;
 		if (client === undefined) {
@@ -170,7 +197,7 @@ export class FileServerRun {
 		}
 		const signal = context.abortSignal;
 		try {
-			return await client.callTool(tool, args, signal === undefined ? {} : { signal });
+			return await run(client, signal === undefined ? {} : { signal });
 		} catch (error) {
 			// A JSON-RPC error is the call's own; anything else may be the connection's.
 			if (!(error instanceof McpError)) this.#listing?.check();

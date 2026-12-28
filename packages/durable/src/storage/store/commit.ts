@@ -1,9 +1,9 @@
 // One Durable commit as one commit of the store's series (slice 6b §2.3): staged before the queue (rows encoded,
 // contents serialized, explicit ids raising the store's allocator), then inside the series' transaction what
 // `SqliteStorage` does inside its own, with the step's reader: Durable's checks of ids and documents and the copies
-// resolved from their sources (its messages, a refusal), then its one composite write: the table puts, and the
+// resolved from their sources (its messages, a refusal), then its writes: the table puts, and the
 // documents in two passes, existing ones first (their content, then their retirement, which frees the addresses this
-// commit's creations take), then the creations and copies.
+// commit's creations take), then the creations and copies. Media claims follow in the same step.
 
 import {
 	type EncodedRow,
@@ -33,13 +33,14 @@ import type {
 	StorageWrite,
 } from "../../types.ts";
 import { addressOf, durableRecord, engineRecord, readAt } from "./documents.ts";
+import { type MediaTables, mediaClaims, mediaRelease } from "./media.ts";
 import { conversationRow, entryRow, submissionRow, taskRow } from "./tables.ts";
 
 /** Durable's record types, as `record_ids` names them. */
 export type RecordType = "conversation" | "entry" | "task" | "submission" | "document";
 
 /** The storage's tables, as a commit writes them. */
-export type CommitTables = {
+export type CommitTables = MediaTables & {
 	readonly recordIds: OwnerTable;
 	readonly conversations: OwnerTable;
 	readonly entries: OwnerTable;
@@ -69,7 +70,7 @@ type DocumentAction = {
 	retire: boolean;
 };
 
-/** A Durable commit staged for the store's series: its checks, then itself as its one write. */
+/** A Durable commit staged for the store's series: its checks, its composite record write, and its media claims. */
 export class DurableCommit implements SeriesCommit, StagedWrite {
 	readonly order = "write";
 	readonly writes: readonly StagedWrite[];
@@ -99,8 +100,9 @@ export class DurableCommit implements SeriesCommit, StagedWrite {
 		this.#owner = owner;
 		this.#tables = tables;
 		this.#context = context;
-		for (const write of writes) this.#stage(write, raise);
-		this.writes = [this];
+		const staged: StagedWrite[] = [this];
+		for (const write of writes) this.#stage(write, raise, staged);
+		this.writes = staged;
 	}
 
 	/**
@@ -168,8 +170,8 @@ export class DurableCommit implements SeriesCommit, StagedWrite {
 		return recorded;
 	}
 
-	/** Stages one write: a table row encoded, a document command into its action. */
-	#stage(write: StorageWrite, raise: (id: number) => void): void {
+	/** Stages a table row, a document command, or a media claim change. */
+	#stage(write: StorageWrite, raise: (id: number) => void, staged: StagedWrite[]): void {
 		const tables = this.#tables;
 		switch (write.type) {
 			case "conversation":
@@ -190,6 +192,12 @@ export class DurableCommit implements SeriesCommit, StagedWrite {
 				return;
 			case "submission":
 				this.#row(write.value.id, write.type, tables.submissions, submissionRow(write.value), raise);
+				return;
+			case "media.claim":
+				staged.push(...mediaClaims(tables.mediaBlobRefs, write.refs, write.owner));
+				return;
+			case "media.release":
+				staged.push(mediaRelease(tables.mediaBlobRefs, write.owner));
 				return;
 			case "document.create":
 			case "document.copy": {

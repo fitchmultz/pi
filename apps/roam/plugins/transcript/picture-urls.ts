@@ -1,4 +1,4 @@
-// A transcript's pictures as blob URLs by image reference, one store per transcript and per steps view.
+// A transcript's pictures, players, and documents as blob URLs, one store per transcript and per steps view.
 // Each picture is asked of the feed once while something holds it, with its size: the viewer lays a picture out before
 // it loads. The viewer holds the gallery it shows while open, so a grid the list unmounts meanwhile takes no picture
 // from it. A picture no one holds is let go (its load cancelled, its URL released) after the holds of the current task:
@@ -6,27 +6,52 @@
 // the pictures load together.
 
 import { reportError, withAbortSignal } from "@earendil-works/pi-roam/v1";
-import type { ImageReference } from "@earendil-works/pi-roam/v1/sessions";
+import { type ImageReference, MEDIA_CHUNK_BYTES, type MediaReference } from "@earendil-works/pi-roam/v1/sessions";
 import type { FeedRef, Run } from "./conversation-model.ts";
+
+export type AttachmentIntent = "play" | "preview" | "download";
+
+/** An action belongs to one message's part, even when other messages use the same stored bytes. */
+export function occurrence(item: MediaReference): string {
+	const ref = item.ref;
+	if (ref.kind === "queued") return `queued:${ref.item}:${ref.part}`;
+	return item.queuedAs === undefined
+		? `${ref.entry}:${ref.message}:${ref.part}`
+		: `queued:${item.queuedAs}:${ref.part}`;
+}
+
+/** The worker aliases stored bytes by their first position on this feed, never by publishing a storage address. */
+function transfer(item: MediaReference): string {
+	const ref = item.sharedWith;
+	const key =
+		ref === undefined
+			? occurrence(item)
+			: ref.kind === "queued"
+				? `queued:${ref.item}:${ref.part}`
+				: `${ref.entry}:${ref.message}:${ref.part}`;
+	return `${item.type}:${item.mimeType}:${key}`;
+}
 
 /** A picture as the store has it: loading, loaded with its URL and size, or failed. */
 export type PictureState =
 	| { readonly kind: "loading" }
 	| { readonly kind: "loaded"; readonly src: string; readonly width: number; readonly height: number }
-	| { readonly kind: "failed" };
+	| { readonly kind: "media"; readonly src: string }
+	| { readonly kind: "failed"; readonly placeholder?: string };
 
 /** One picture's entry: its state, its holders, the abort of its load. */
 type Entry = { state: PictureState; holds: number; readonly abort: AbortController };
 
 /** A transcript's pictures' URLs. */
 export class PictureUrls {
-	readonly #feed: Pick<FeedRef, "image">;
-	readonly #entries = new Map<ImageReference, Entry>();
+	readonly #feed: Pick<FeedRef, "mediaInfo" | "media">;
+	readonly #entries = new Map<string, Entry>();
+	readonly #pending = new Map<string, { intent: AttachmentIntent }>();
 	readonly #listeners = new Set<() => void>();
 	readonly #states = new WeakMap<readonly ImageReference[], readonly PictureState[]>();
 	#gallery: (() => void) | undefined;
 
-	constructor(feed: Pick<FeedRef, "image">) {
+	constructor(feed: Pick<FeedRef, "mediaInfo" | "media">) {
 		this.#feed = feed;
 	}
 
@@ -49,14 +74,36 @@ export class PictureUrls {
 	};
 
 	/** `image`'s state now (loading while nothing asked for it yet). */
-	state(image: ImageReference): PictureState {
-		return this.#entries.get(image)?.state ?? LOADING;
+	state(image: MediaReference): PictureState {
+		return this.#entries.get(transfer(image))?.state ?? LOADING;
+	}
+
+	/** A same-commit replacement may resume its predecessor's unfinished click. */
+	pending(item: MediaReference): AttachmentIntent | undefined {
+		return this.#pending.get(occurrence(item))?.intent;
+	}
+
+	holdAttachment(item: MediaReference, run: Run, intent: AttachmentIntent): () => void {
+		const release = this.hold([item], run);
+		const key = occurrence(item);
+		const pending = { intent };
+		this.#pending.set(key, pending);
+		return () => {
+			release();
+			queueMicrotask(() => {
+				if (this.#pending.get(key) === pending) this.#pending.delete(key);
+			});
+		};
+	}
+
+	performed(item: MediaReference): void {
+		this.#pending.delete(occurrence(item));
 	}
 
 	/** Holds `images`, loading each not held yet through `run`; answers the release. */
-	hold(images: readonly ImageReference[], run: Run): () => void {
+	hold(images: readonly MediaReference[], run: Run): () => void {
 		for (const image of images) {
-			const entry = this.#entries.get(image);
+			const entry = this.#entries.get(transfer(image));
 			if (entry !== undefined) {
 				entry.holds++;
 				continue;
@@ -68,7 +115,7 @@ export class PictureUrls {
 			if (released) return;
 			released = true;
 			for (const image of images) {
-				const entry = this.#entries.get(image);
+				const entry = this.#entries.get(transfer(image));
 				if (entry !== undefined) entry.holds--;
 			}
 			// After the task: a grid drawn again releases and holds again in one commit.
@@ -77,8 +124,8 @@ export class PictureUrls {
 	}
 
 	/** Asks for `image` again through `run` after its load failed (the reader's Retry), for those holding it. */
-	retry(image: ImageReference, run: Run): void {
-		const entry = this.#entries.get(image);
+	retry(image: MediaReference, run: Run): void {
+		const entry = this.#entries.get(transfer(image));
 		if (entry?.state.kind !== "failed") return;
 		this.#start(image, entry.holds, run);
 		this.#changed();
@@ -102,26 +149,59 @@ export class PictureUrls {
 	close(): void {
 		for (const entry of this.#entries.values()) drop(entry);
 		this.#entries.clear();
+		this.#pending.clear();
 		this.#listeners.clear();
 	}
 
 	/** Loads `image` through `run` into a new entry of `holds` holders. */
-	#start(image: ImageReference, holds: number, run: Run): void {
+	#start(image: MediaReference, holds: number, run: Run): void {
 		const made: Entry = { state: LOADING, holds, abort: new AbortController() };
-		this.#entries.set(image, made);
+		this.#entries.set(transfer(image), made);
 		this.#load(image, made, run).catch((error: unknown) => this.#failed(made, error));
 	}
 
-	async #load(image: ImageReference, entry: Entry, run: Run): Promise<void> {
+	async #load(image: MediaReference, entry: Entry, run: Run): Promise<void> {
 		const signal = entry.abort.signal;
-		const bytes = await run((ctx) => this.#feed.image(image.ref, withAbortSignal(signal, ctx)));
+		const result = await run(async (context) => {
+			const ctx = withAbortSignal(signal, context);
+			const info = await this.#feed.mediaInfo(image.ref, ctx);
+			if (info.state !== "present") return info;
+			const parts: BlobPart[] = [];
+			let offset = 0;
+			while (offset < info.size) {
+				signal.throwIfAborted();
+				const chunk = await this.#feed.media({ ref: image.ref, offset, length: MEDIA_CHUNK_BYTES }, ctx);
+				if (chunk.state !== "present") return chunk;
+				if (
+					chunk.offset !== offset ||
+					chunk.total !== info.size ||
+					chunk.next !== offset + chunk.bytes.length ||
+					chunk.next <= offset ||
+					chunk.next > info.size ||
+					chunk.eof !== (chunk.next === info.size)
+				)
+					throw new Error("transcript: inconsistent attachment range");
+				// Chord binary values use ordinary ArrayBuffers, not SharedArrayBuffers.
+				parts.push(chunk.bytes as Uint8Array<ArrayBuffer>);
+				offset = chunk.next;
+			}
+			return { state: "present" as const, blob: new Blob(parts, { type: info.mimeType }) };
+		});
 		if (signal.aborted) return;
-		if (bytes.kind === "failed") return this.#failed(entry, bytes.error);
-		const src = URL.createObjectURL(new Blob([bytes.value as Uint8Array<ArrayBuffer>], { type: image.mimeType }));
+		if (result.kind === "failed") return this.#failed(entry, result.error);
+		if (result.value.state !== "present") {
+			entry.state = { kind: "failed", placeholder: result.value.placeholder };
+			return this.#changed();
+		}
+		const src = URL.createObjectURL(result.value.blob);
+		if (image.type !== "image") {
+			entry.state = { kind: "media", src };
+			return this.#changed();
+		}
 		let size: { width: number; height: number };
 		try {
 			size =
-				image.width !== null && image.height !== null
+				image.width != null && image.height != null
 					? { width: image.width, height: image.height }
 					: await measure(src);
 		} catch (error) {
@@ -141,16 +221,16 @@ export class PictureUrls {
 		if (entry.abort.signal.aborted) return;
 		entry.state = FAILED;
 		this.#changed();
-		reportError("transcript: an image's bytes", error);
+		reportError("transcript: attachment bytes", error);
 	}
 
 	/** Lets go each of `images` no one holds any more. */
-	#sweep(images: readonly ImageReference[]): void {
+	#sweep(images: readonly MediaReference[]): void {
 		for (const image of images) {
-			const entry = this.#entries.get(image);
+			const entry = this.#entries.get(transfer(image));
 			if (entry === undefined || entry.holds > 0) continue;
 			drop(entry);
-			this.#entries.delete(image);
+			this.#entries.delete(transfer(image));
 		}
 	}
 
@@ -168,7 +248,7 @@ const FAILED: PictureState = { kind: "failed" };
 /** Cancels an entry's load and releases its URL. */
 function drop(entry: Entry): void {
 	entry.abort.abort();
-	if (entry.state.kind === "loaded") URL.revokeObjectURL(entry.state.src);
+	if (entry.state.kind === "loaded" || entry.state.kind === "media") URL.revokeObjectURL(entry.state.src);
 }
 
 /** A picture's size as its decoded bytes have it. */

@@ -672,12 +672,6 @@ class RequestMediaBudget {
 	private reserveFixedMedia(maxBytes: number): boolean {
 		const { nonMediaBytes, fixedMedia } = this.measureFixedMedia();
 		if (nonMediaBytes > maxBytes) {
-			// Avoid reading local documents if the request cannot fit even without media.
-			for (const { slot } of fixedMedia) {
-				if (slot.currentPart.type === "document" && slot.currentPart.source?.kind === "file") {
-					this.drop(slot, requestSizeOmission(slot.currentPart));
-				}
-			}
 			return false;
 		}
 		let availableBytes = maxBytes - nonMediaBytes;
@@ -745,16 +739,16 @@ class RequestMediaBudget {
 	}
 
 	private async enforceRequestLimit(maxBytes: number, dimension: number | undefined): Promise<void> {
-		if (!this.reserveFixedMedia(maxBytes)) {
-			return;
+		const reserved = this.reserveFixedMedia(maxBytes);
+		if (reserved) {
+			await this.fitImages(maxBytes, dimension);
 		}
-		await this.fitImages(maxBytes, dimension);
-		// Last resort: omit oldest media first.
+		// The fixed media already fit with all images omitted. Keep those reservations.
 		for (const slot of this.slots) {
 			if (this.totalBytes <= maxBytes) {
 				break;
 			}
-			if (!slot.dropped) {
+			if (!slot.dropped && (!reserved || slot.currentPart.type === "image")) {
 				this.drop(slot, requestSizeOmission(slot.currentPart));
 			}
 		}

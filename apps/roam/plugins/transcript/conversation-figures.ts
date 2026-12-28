@@ -2,7 +2,7 @@
 // and the session's cost from what its worker serves (`SessionSpend`). Committed state only: a streamed token changes
 // none of it, so the figures change once per commit, never per token.
 //
-// The context's size is Durable's measure. A mention's expansion, which the feed empties, counts as the size it says
+// The context's size uses Durable's measured usage plus estimates for later messages. A mention's expansion counts as it
 // it held. A walk that reaches an earlier page or a gap before a measure or a head marker knows no size (it waits until
 // the reader loads further back), never the part held as if it were all. Context edits (Durable's `edits`, which the
 // feed leaves out) are not counted: they replace an earlier entry's messages only in the model's context, rarely.
@@ -15,7 +15,7 @@
 // `test/conversation-figures.test.ts` pins them to the originals. The clean fix is Durable publishing its measure in
 // the conversation's view, which needs Mario's yes (a Durable change).
 
-import type { Spend } from "@earendil-works/pi-roam/v1/sessions";
+import type { MediaMetadata, Spend } from "@earendil-works/pi-roam/v1/sessions";
 import type { AssistantMessage, EntryRecord, TranscriptItem } from "@earendil-works/pi-roam/v1/web";
 
 /** One conversation's row of the session's spend. */
@@ -132,7 +132,7 @@ function contextTokens(usage: Usage): number {
 	return usage.totalTokens || usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
 }
 
-/** pi-ai's characters per token, and an image's characters (`utils/estimate.ts`). */
+/** pi-ai's characters per token (`utils/estimate.ts`). */
 const CHARS_PER_TOKEN = 3.5;
 const IMAGE_CHARS = 4800;
 
@@ -193,28 +193,61 @@ function jsonOf(value: unknown): string {
 	}
 }
 
-/**
- * The characters of a message's content: its texts, an image as `IMAGE_CHARS`, and a mention's expansion block the feed
- * emptied as what it held (`heldChars`): the model was sent the block itself.
- */
-function contentChars(content: string | readonly { readonly type: string; readonly text?: string }[]): number {
+type EstimatePart = Partial<MediaMetadata> & {
+	readonly type: string;
+	readonly text?: string;
+	readonly emptied?: unknown;
+};
+
+/** A mention's emptied block counts as what the model received. Old feeds omitted media hints. */
+function contentChars(content: string | readonly EstimatePart[]): number {
 	if (typeof content === "string") return content.length;
 	let chars = 0;
 	for (const block of content) {
-		chars += block.type === "text" ? (heldChars(block) ?? block.text?.length ?? 0) : IMAGE_CHARS;
+		if (block.type !== "text") {
+			chars += mediaChars(block);
+			continue;
+		}
+		const held = block.emptied;
+		if (typeof held !== "object" || held === null || !("type" in held)) chars += block.text?.length ?? 0;
+		else if (held.type === "text") chars += "chars" in held && typeof held.chars === "number" ? held.chars : 0;
+		else chars += mediaChars(held as EstimatePart);
 	}
 	return chars;
 }
 
 /**
- * What a text block the feed emptied held (the sessions plugin's `Emptied`, `image-references.ts`): a text's characters,
- * an image as `IMAGE_CHARS`; `undefined` for a block it didn't empty. Read off the wire, so checked.
+ * No model is loaded on the page. Use pi-ai's 32-pixel image patches and Gemini's audio/frame/page rates
+ * (`packages/ai/src/utils/estimate.ts`). Unknown document lengths use the text byte estimate until usage arrives.
  */
-function heldChars(block: object): number | undefined {
-	const held = (block as { readonly emptied?: unknown }).emptied;
-	if (typeof held !== "object" || held === null || !("type" in held)) return undefined;
-	if (held.type === "image") return IMAGE_CHARS;
-	return "chars" in held && typeof held.chars === "number" ? held.chars : undefined;
+function mediaChars(part: EstimatePart): number {
+	const { width, height, durationSec, options } = part;
+	switch (part.type) {
+		case "image":
+			return width && height
+				? Math.min(1536, Math.ceil(width / 32) * Math.ceil(height / 32)) * CHARS_PER_TOKEN
+				: IMAGE_CHARS;
+		case "audio":
+			return Math.ceil((durationSec ?? 1) * 32) * CHARS_PER_TOKEN;
+		case "video": {
+			const { startSec = 0, endSec, fps = 1, layers, resolution } = options ?? {};
+			const end = Math.min(endSec ?? Infinity, durationSec ?? Infinity);
+			const seconds = Number.isFinite(end) ? Math.max(0, end - startSec) : 1;
+			const frames = !layers || layers.includes("frames") ? Math.ceil(seconds * Math.min(fps, 24)) : 0;
+			const audio = !layers || layers.includes("audio") ? Math.ceil(seconds * 32) : 0;
+			const transcript = layers?.includes("transcript") ? Math.ceil(seconds * 4) : 0;
+			return (frames * (resolution === "low" ? 66 : 258) + audio + transcript) * CHARS_PER_TOKEN;
+		}
+		case "document": {
+			const end = Math.min(options?.endPage ?? Infinity, part.pageCount ?? Infinity);
+			const pages = end - (options?.startPage ?? 1) + 1;
+			return Number.isFinite(pages) && pages > 0
+				? pages * 560 * CHARS_PER_TOKEN
+				: part.size || 560 * CHARS_PER_TOKEN;
+		}
+		default:
+			return 0;
+	}
 }
 
 /** What a conversation's prompts held over its life: its ledger's buckets summed, by where the tokens came from. */

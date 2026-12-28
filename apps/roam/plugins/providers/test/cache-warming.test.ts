@@ -23,13 +23,16 @@ import {
 	type CompactionHooks,
 	type ConversationId,
 	createModels,
+	createRegistry,
 	fauxAssistantMessage,
 	fauxProvider,
 	type GenerationHooks,
-	type Harness,
+	Harness,
 	type HookApi,
+	MemoryStorage,
 	type Message,
 	type Models,
+	type PersistedMessage,
 	ROOT_CONVERSATION_ID,
 	type RunEnd,
 	type SimpleStreamOptions,
@@ -103,7 +106,7 @@ type World = {
 	live: Live;
 	/** The conversation's owner (`undefined`: top-level). */
 	owner: string | undefined;
-	context: readonly Message[];
+	context: readonly PersistedMessage[];
 	readonly refreshes: { model: Model<Api>; messages: readonly Message[]; options: SimpleStreamOptions }[];
 	readonly usage: UsageState;
 	busy: number;
@@ -174,7 +177,13 @@ async function answered(
 	provider = P,
 	binding: SentRequest["binding"] = undefined,
 ): Promise<void> {
-	const request: SentRequest = { provider, model: MODEL, messages: SENT, options, binding };
+	const request: SentRequest = {
+		provider,
+		model: MODEL,
+		messages: SENT,
+		options: { cacheRetention: "short", ...options },
+		binding,
+	};
 	w.warming.sent({ result: async () => message } as unknown as AssistantMessageEventStream, request);
 	await settled();
 	await responded(message);
@@ -252,13 +261,67 @@ async function after(ms: number): Promise<void> {
 const SHORT_DELAY = 270_000;
 
 describe("what warming keeps of Durable's hooks", () => {
+	it("records the inline PDF dispatched by a bound Gemini request, never its canonical marker", async () => {
+		const provider = fauxProvider({ api: "google-interactions", provider: "google" });
+		const model: Model<Api> = {
+			...provider.getModel(),
+			provider: P,
+			input: ["text", "document"],
+			baseUrl: "https://generativelanguage.googleapis.com",
+		};
+		const held = {
+			thing: P,
+			kind: "pi.providers.google",
+			ref: {
+				info: { value: { providerName: "Google", status: "signedIn" } },
+				promptCache: { value: { retention: "short", warm: true } },
+				authorize: async () => ({ auth: { apiKey: "test-bound-key" } }),
+			},
+		} as unknown as InterfaceHeld<typeof ModelProvider>;
+		const observed: unknown[] = [];
+		const models = createModels();
+		models.setProvider(
+			heldProvider(held, {
+				...modelsSource(() => [model]),
+				definition: () => ({ kind: "bound", model, revision: "r1", headers: undefined }),
+				code: async () => ({ ...provider.provider, chatApis: [model.api] }),
+				dispatchable: () => true,
+				sent: (stream, request) => {
+					observed.push(request.messages[0]?.content);
+					w.warming.sent(stream, request);
+				},
+			}),
+		);
+		provider.setResponses([
+			(request) => {
+				observed.push(request.messages[0]?.content);
+				return fauxAssistantMessage("ok");
+			},
+		]);
+		const harness = await Harness.open(new MemoryStorage(), { models, registry: createRegistry() }, context);
+		try {
+			const root = await harness.root(context, { agent: { model: { provider: P, modelId: model.id } } });
+			harness.resume();
+			const document = {
+				type: "document",
+				mimeType: "application/pdf",
+				filename: "notes.pdf",
+				data: btoa("%PDF-1.7"),
+			} as const;
+			const submission = await root.submit({ type: "input", content: [document] }, context);
+			assert.equal((await submission.wait(context)).status, "done");
+			assert.deepEqual(observed, [[document], [document]]);
+		} finally {
+			await harness.close(context);
+		}
+	});
 	it("keeps no hook's api past its call: its agent holds every tool of the turn; a refresh goes through the host's Models", async () => {
 		const message = response();
 		w.warming.sent({ result: async () => message } as unknown as AssistantMessageEventStream, {
 			provider: P,
 			model: MODEL,
 			messages: SENT,
-			options: {},
+			options: { cacheRetention: "short" },
 			binding: undefined,
 		});
 		await settled();
@@ -278,6 +341,59 @@ describe("what warming keeps of Durable's hooks", () => {
 });
 
 describe("warming a conversation's cache entry", () => {
+	it("repeats inline media for the same stored bytes, never a changed blob or the previous generation's callbacks", async () => {
+		const hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+		const stored = (sha256: string): PersistedMessage => ({
+			role: "user",
+			timestamp: 1,
+			content: [
+				{
+					type: "document",
+					mimeType: "application/pdf",
+					filename: "notes.pdf",
+					blobRef: `sha256-${sha256}`,
+					sha256,
+					size: 3,
+				},
+			],
+		});
+		w.context = [stored(hash)];
+		const messages: Message[] = [
+			{
+				role: "user",
+				timestamp: 1,
+				content: [{ type: "document", mimeType: "application/pdf", filename: "notes.pdf", data: "YWJj" }],
+			},
+		];
+		const message = response();
+		w.warming.sent({ result: async () => message } as unknown as AssistantMessageEventStream, {
+			provider: P,
+			model: { ...MODEL, input: ["text", "document"] },
+			messages,
+			binding: undefined,
+			options: {
+				cacheRetention: "short",
+				prepareFullContext: async () => {
+					throw new Error("The generation ended");
+				},
+				googleFiles: { invalidate: () => false, onStored: () => {} },
+			},
+		});
+		await settled();
+		await responded(message);
+		await after(SHORT_DELAY);
+		assert.deepEqual(
+			w.refreshes.map((refresh) => refresh.messages),
+			[messages],
+		);
+		assert.equal(w.refreshes[0]?.options.prepareFullContext, undefined);
+		assert.equal(w.refreshes[0]?.options.googleFiles, undefined);
+		w.context = [stored("a".repeat(64))];
+		await after(SHORT_DELAY);
+		assert.equal(w.refreshes.length, 1);
+		assert.equal(w.busy, 0);
+	});
+
 	it("repeats the request before its entry expires, one token, without its auth; adds the spend; arms the next", async () => {
 		await answered(response(), {
 			cacheRetention: "short",

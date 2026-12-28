@@ -6,12 +6,32 @@ import { BACKGROUND_CONTEXT, type SessionId, sessionOf } from "@earendil-works/p
 import type { ExpandedMention } from "@earendil-works/pi-roam/v1/harness";
 import { type SendPart, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import type { ComponentPageOptions } from "@earendil-works/pi-roam/v1/testing/component";
-import { useRegistry } from "@earendil-works/pi-roam/v1/web";
+import { type EntryRecord, useRegistry } from "@earendil-works/pi-roam/v1/web";
 import { PageRoot } from "@earendil-works/pi-roam/v1/web/kit";
 import type { ReactNode } from "react";
 import { TranscriptProbe } from "../../../test/plugins/transcript-probe/contract.ts";
 import probeWeb from "../../../test/plugins/transcript-probe/web.tsx";
 import { type Tree, worldPage } from "../../../test/world-page.tsx";
+import type { TranscriptShared } from "../transcript-context.ts";
+
+/** A row rendered in isolation only needs the services it reads. */
+export function rowContext(
+	parts: Partial<Pick<TranscriptShared, "session" | "conversation" | "pictureUrls">> & {
+		readonly model?: Pick<TranscriptShared["model"], "live">;
+	},
+): TranscriptShared {
+	return parts as TranscriptShared;
+}
+
+/** The same wire representation as the feed: messages carry projections instead of Durable's raw parts. */
+export function rowEntry(id: number, kind: string, content: string | readonly object[]): EntryRecord {
+	return {
+		id,
+		kind,
+		conversationId: 1,
+		model: [{ role: kind === "pi.tool-result" ? "toolResult" : "user", content, timestamp: id }],
+	} as unknown as EntryRecord;
+}
 
 /** A session in Team and the probe's page on it, drawn by `show`. The case makes its own rows in `tree`. */
 export async function transcriptPage<T extends object>(

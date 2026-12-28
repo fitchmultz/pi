@@ -24,6 +24,8 @@ import {
 import { ReadAfterWrite, StorageCapacityError } from "../errors.ts";
 import type { SettledSubmissionRecord } from "../harness/types.ts";
 import { checkIdentity } from "../ids.ts";
+import { entryMediaRefs, externalizeEntry } from "../media/content.ts";
+import type { MediaBlobRef } from "../media/contract.ts";
 import { deliverSignal, isSettled, type SignalResult, type SignalToken, SubmissionSettled } from "../signals.ts";
 import type {
 	ConversationDocFamilyToken,
@@ -256,6 +258,17 @@ type DocumentPlanFields = {
  * one settlement method, then either discards prepared changes or adopts them once after Storage succeeds.
  */
 export class Transaction implements Tx {
+	get media() {
+		return this.#host.storage.media;
+	}
+	claimMedia(refs: readonly MediaBlobRef[], owner: string): void {
+		this.#assertOpen();
+		if (refs.length) this.#writes.push({ type: "media.claim", refs: [...new Set(refs)], owner });
+	}
+	releaseMedia(owner: string): void {
+		this.#assertOpen();
+		this.#writes.push({ type: "media.release", owner });
+	}
 	readonly #host: TransactionHost;
 	#context: Context;
 	readonly #scope: TransactionScope;
@@ -486,7 +499,7 @@ export class Transaction implements Tx {
 			this.#assertOpen();
 			const id = await this.#host.storage.mintId<EntryId>();
 			this.#assertOpen();
-			const { head, ...rest } = value;
+			const { head, ...rest } = await externalizeEntry(value, this.media);
 			// Undefined `head` and `byTaskId` are omitted by the copy.
 			const record = copyJson(
 				{
@@ -508,6 +521,7 @@ export class Transaction implements Tx {
 			}
 			this.#assertOpen();
 			this.#writes.push(write);
+			this.claimMedia(entryMediaRefs(record), `entry:${id}`);
 			return record;
 		});
 	}
@@ -1129,6 +1143,7 @@ export class Transaction implements Tx {
 			if (current === undefined) throw new Error(`Submission ${id} does not exist`);
 			const next = applySubmissionChange(current, change);
 			if (next === current) continue;
+			if (current.status === "queued") this.#writes.push({ type: "media.release", owner: `inbox:${id}` });
 			this.#submissions.set(id, next);
 			if (isSettled(next)) settling.push(next);
 		}

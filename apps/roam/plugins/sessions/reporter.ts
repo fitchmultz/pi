@@ -49,7 +49,7 @@ import {
 	type ConversationView,
 	LiveDoc,
 	type LiveState,
-	type Message,
+	type PersistedMessage,
 	type WatchCall,
 	WorkerRuntime,
 } from "@earendil-works/pi-roam/v1/worker";
@@ -632,7 +632,7 @@ function timeOf(messages: readonly { readonly timestamp?: number }[] | undefined
  * before one) is none, so a run under way never makes its session unread, and the answer that sets `answeredAt` is one
  * the transcript shows, which marks it read.
  */
-function finalAnswer(messages: readonly Message[] | undefined): boolean {
+function finalAnswer(messages: readonly PersistedMessage[] | undefined): boolean {
 	const message = messages?.[0];
 	if (message?.role !== "assistant") return false;
 	const parts = message.content;

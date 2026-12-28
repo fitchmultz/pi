@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { type AssistantMessage, createModels, fauxAssistantMessage, type Message } from "@earendil-works/pi-ai";
-import { AssistantEntry, type Harness, LiveDoc, type TaskId } from "@earendil-works/pi-durable";
+import { AssistantEntry, GenerationTask, type Harness, LiveDoc, type TaskId } from "@earendil-works/pi-durable";
 import { afterEach, describe, expect, it } from "vitest";
 import { openNodeSqliteStorage } from "../src/storage/sqlite/node.ts";
 import {
@@ -16,7 +16,7 @@ import {
 	unanswered,
 	waitFor,
 } from "./chat-support.ts";
-import { addSection } from "./harness-support.ts";
+import { addHooks, addSection } from "./harness-support.ts";
 import { context, onValue } from "./session-support.ts";
 import { aborted, deferred, eventually } from "./task-support.ts";
 
@@ -48,6 +48,135 @@ async function checkpoint(harness: Harness, id: TaskId) {
 }
 
 describe("generation recovery", () => {
+	it("keeps an in-place hook edit on the wire without changing the committed message", async () => {
+		const setup = chatSetup();
+		addHooks(setup.registry, GenerationTask, {
+			beforeRequest: ({ messages }) => {
+				const first = messages[0];
+				if (first?.role === "user") first.content = "edited";
+				return { messages };
+			},
+		});
+		const observed: unknown[] = [];
+		setup.faux.setResponses([
+			(request) => {
+				observed.push(request.messages[0]?.content);
+				return fauxAssistantMessage("ok");
+			},
+		]);
+		const { harness, root } = await open(await sqlitePath(), setup);
+		try {
+			harness.resume();
+			const submission = await root.submit({ type: "input", content: "original" }, context);
+			expect((await submission.wait(context)).status).toBe("done");
+			expect(observed).toEqual(["edited"]);
+			expect((await allEntries(root))[0]?.model?.[0]?.content).toBe("original");
+		} finally {
+			await harness.close(context);
+		}
+	});
+
+	it("keeps the canonical image and audio prefix when a hook appends text on the next turn", async () => {
+		const setup = chatSetup({
+			api: "google-interactions",
+			models: [{ id: "faux-1", input: ["text", "image", "audio"] }],
+		});
+		const original = [
+			{ type: "image", mimeType: "image/png", data: btoa(`\x89PNG\r\n\x1a\n${"x".repeat(40000)}`) },
+			{ type: "audio", mimeType: "audio/wav", data: btoa(`RIFF1234WAVE${"y".repeat(40000)}`) },
+			{
+				type: "document",
+				mimeType: "application/pdf",
+				filename: "unsupported.pdf",
+				data: btoa(`%PDF-1.7\n${"z".repeat(40000)}`),
+			},
+		] as const;
+		const prefixes: unknown[] = [];
+		addHooks(setup.registry, GenerationTask, {
+			beforeRequest: ({ messages }) =>
+				prefixes.length === 0
+					? undefined
+					: {
+							messages: structuredClone(messages).map((message, i) => {
+								if (i !== 0 || message.role !== "user" || typeof message.content === "string") return message;
+								message.content.push({ type: "text", text: "extra" });
+								return message;
+							}),
+						},
+		});
+		setup.faux.setResponses(
+			[0, 1].map(() => (_request, options) => {
+				prefixes.push(options?.canonicalContext?.messages[0]?.content);
+				return fauxAssistantMessage("ok");
+			}),
+		);
+		const { harness, root } = await open(await sqlitePath(), setup);
+		try {
+			harness.resume();
+			for (const content of [[...original], "next"]) {
+				const submission = await root.submit({ type: "input", content }, context);
+				expect((await submission.wait(context)).status).toBe("done");
+			}
+			expect(prefixes[0]).toMatchObject([
+				{ type: "text", text: expect.stringMatching(/^\[Image /) },
+				{ type: "text", text: expect.stringMatching(/^\[Audio /) },
+				{ type: "text", text: expect.stringMatching(/^\[Document /) },
+			]);
+			expect(prefixes[1]).toEqual([...(prefixes[0] as unknown[]), { type: "text", text: "extra" }]);
+		} finally {
+			await harness.close(context);
+		}
+	});
+	it("reapplies hooks and fitting from the committed cutoff after a restart, with original images for prefix hashing", async () => {
+		const path = await sqlitePath();
+		const setup = chatSetup({
+			models: [{ id: "faux-1", input: ["text", "image"], inputLimits: { images: { maxPerRequest: 1 } } }],
+		});
+		const reached = deferred();
+		const original = [
+			{ type: "image", mimeType: "image/png", data: "AAAA" },
+			{ type: "image", mimeType: "image/png", data: "BBBB" },
+		] as const;
+		const observed: unknown[] = [];
+		addHooks(setup.registry, GenerationTask, {
+			beforeRequest: ({ messages }) => {
+				observed.push(messages[0]?.content);
+				return { messages: [...messages, { role: "user", timestamp: 0, content: "hook" }] };
+			},
+		});
+		const attempts: unknown[] = [];
+		setup.faux.setResponses(
+			[0, 1].map((index) => async (request, options) => {
+				attempts.push([
+					request.messages[0]?.content,
+					options?.canonicalContext?.messages[0]?.content,
+					(await options?.prepareFullContext?.())?.messages[0]?.content,
+					request.messages.at(-1)?.content,
+				]);
+				if (index === 0) {
+					reached.resolve();
+					return aborted(options!.signal!);
+				}
+				return fauxAssistantMessage("recovered");
+			}),
+		);
+		let opened = await open(path, setup);
+		opened.harness.resume();
+		const id = (await opened.root.submit({ type: "input", content: [...original] }, context)).id;
+		await reached.promise;
+		await opened.harness.close(context);
+		opened = await open(path, setup);
+		opened.harness.resume();
+		expect((await (await opened.harness.submission(id, context))!.wait(context)).status).toBe("done");
+		const fitted = [{ type: "text", text: "[Image omitted: exceeds model per-request image limit.]" }, original[1]];
+		expect(observed).toEqual([original, original]);
+		expect(attempts).toEqual([
+			[fitted, original, fitted, "hook"],
+			[fitted, original, fitted, "hook"],
+		]);
+		expect((await allEntries(opened.root))[0]?.model?.[0]?.content).toEqual(original);
+		await opened.harness.close(context);
+	});
 	it("reruns preparation interrupted before its commit", async () => {
 		const path = await sqlitePath();
 		const setup = chatSetup();

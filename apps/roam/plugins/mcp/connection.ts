@@ -23,6 +23,7 @@ import {
 	arr,
 	awaitWithContext,
 	BACKGROUND_CONTEXT,
+	bool,
 	type Context,
 	type Ctx,
 	type FacetHost,
@@ -99,10 +100,16 @@ export const McpConnection = mcpPlugin.local("connection", {
 		outputSchemas: map(unknown()),
 		/** What the server says of itself and how to use its tools (`initialize`'s `instructions`; `""`: none). */
 		instructions: str(),
+		/** Whether the connected server advertised the MCP resources capability. */
+		hasResources: bool(),
 		/** Starts the connection over now. */
 		reconnect: method(undefined, nul()),
 		/** Calls a tool while connected (refused otherwise): the server's `CallToolResult`. */
 		call: method(McpToolCall, unknown()),
+		/** Lists the server's MCP resources while connected (one page from `cursor`, or all pages when `all`). */
+		listResources: method(obj({ cursor: opt(str()), all: opt(bool()) }), unknown()),
+		/** Reads one MCP resource by URI while connected: the server's `ReadResourceResult`. */
+		readResource: method(obj({ uri: str({ min: 1 }) }), unknown()),
 		/** The server's last challenge at its address now (a 401's), for a sign-in there: its metadata and scope. */
 		challenge: method(undefined, Challenge),
 	},
@@ -116,6 +123,7 @@ export function serveConnection(host: FacetHost<PiRoamPrincipal>): void {
 		const status = self.writable<McpStatus>(FIRST_CONNECT);
 		const tools = self.writable<readonly ListedTool[]>(NO_TOOLS);
 		const instructions = self.writable("");
+		const hasResources = self.writable(false);
 		const secrets = self.get(Secrets, {});
 		const sources = self.registry(McpSignInSources);
 		const blocks = self.get(ThingBlocks, { thing: server, kind: McpServerKind.name });
@@ -131,6 +139,7 @@ export function serveConnection(host: FacetHost<PiRoamPrincipal>): void {
 			status,
 			tools,
 			instructions,
+			hasResources,
 			home: () => runtime.value.home,
 			judged: blocks.judged,
 		};
@@ -148,6 +157,7 @@ export function serveConnection(host: FacetHost<PiRoamPrincipal>): void {
 				value.map(({ name, title, description }) => ({ name, title, description })),
 			),
 			instructions: self.derive([instructions], ([value]) => value),
+			hasResources: self.derive([hasResources], ([value]) => value),
 			outputSchemas: self.derive([tools], ([value]) =>
 				Object.fromEntries(
 					value.flatMap(({ name, outputSchema }) => (outputSchema === undefined ? [] : [[name, outputSchema]])),
@@ -161,6 +171,8 @@ export function serveConnection(host: FacetHost<PiRoamPrincipal>): void {
 				return null;
 			},
 			call: ({ tool, arguments: args }, ctx) => attempts.call(tool, args, ctx),
+			listResources: ({ cursor, all }, ctx) => attempts.listResources(cursor, all === true, ctx),
+			readResource: ({ uri }, ctx) => attempts.readResource(uri, ctx),
 			challenge: async () => attempts.challenge(),
 		};
 	});
@@ -217,6 +229,7 @@ type Parts = {
 	readonly status: Writable<McpStatus>;
 	readonly tools: Writable<readonly ListedTool[]>;
 	readonly instructions: Writable<string>;
+	readonly hasResources: Writable<boolean>;
 	readonly home: () => string;
 	/** The sign-in sources, by name: a server's source gives its requests their token. */
 	readonly sources: { readonly value: ReadonlyMap<string, McpSignInSource> };
@@ -279,6 +292,7 @@ class Attempts {
 		if (moved && !first) {
 			this.#parts.tools.set(NO_TOOLS);
 			this.#parts.instructions.set("");
+			this.#parts.hasResources.set(false);
 		}
 		if (moved) this.#challenge = {};
 		this.restart();
@@ -335,7 +349,29 @@ class Attempts {
 	}
 
 	/** Calls `tool` with `args` while connected, for `ctx`'s caller; a failure outside JSON-RPC checks the server. */
-	async call(tool: string, args: Record<string, unknown>, ctx: Ctx<PiRoamPrincipal>): Promise<unknown> {
+	call(tool: string, args: Record<string, unknown>, ctx: Ctx<PiRoamPrincipal>): Promise<unknown> {
+		return this.#withLive(ctx, (client, options) => client.callTool(tool, args, options));
+	}
+
+	/** Lists MCP resources while connected (all pages when `all` and no `cursor`, else one page). */
+	listResources(cursor: string | undefined, all: boolean, ctx: Ctx<PiRoamPrincipal>): Promise<unknown> {
+		return this.#withLive(ctx, async (client, options) =>
+			all && cursor === undefined
+				? { resources: await client.listResources(options) }
+				: client.listResourcesPage(cursor, options),
+		);
+	}
+
+	/** Reads one MCP resource by URI while connected. */
+	readResource(uri: string, ctx: Ctx<PiRoamPrincipal>): Promise<unknown> {
+		return this.#withLive(ctx, (client, options) => client.readResource(uri, options));
+	}
+
+	/** Runs one MCP request against the live client while connected and admitted by policy. */
+	async #withLive<T>(
+		ctx: Ctx<PiRoamPrincipal>,
+		run: (client: McpClient, options: { signal?: AbortSignal }) => Promise<T>,
+	): Promise<T> {
 		const live = this.#live;
 		const captured = this.#captured;
 		if (captured !== undefined) this.#admit(captured);
@@ -346,7 +382,7 @@ class Attempts {
 		}
 		const signal = ctx.abortSignal;
 		try {
-			return await live.client.callTool(tool, args, signal === undefined ? {} : { signal });
+			return await run(live.client, signal === undefined ? {} : { signal });
 		} catch (error) {
 			// A JSON-RPC error is the call's own; anything else may be the connection's.
 			if (!(error instanceof McpError)) live.check();
@@ -443,11 +479,12 @@ class Attempts {
 	}
 
 	/** Takes a listing of `client`, connected: its tools and instructions, and calls may go to it (while admitted). */
-	#listed(client: McpClient, { tools, instructions, check }: Listing): void {
+	#listed(client: McpClient, { tools, instructions, hasResources, check }: Listing): void {
 		const captured = this.#captured;
 		if (captured === undefined || runBlock(this.#parts.judged.value, captured) !== undefined) return;
 		this.#parts.tools.set(tools);
 		this.#parts.instructions.set(instructions);
+		this.#parts.hasResources.set(hasResources);
 		this.#live = { client, check };
 		this.#parts.status.set(CONNECTED);
 	}

@@ -9,7 +9,7 @@ import {
 	Progress,
 	type ProgressClock,
 } from "@earendil-works/chord/output";
-import type { MediaContent, TextContent, ToolCall, ToolResultMessage } from "@earendil-works/pi-ai";
+import type { MediaContent, TextContent, ToolCall } from "@earendil-works/pi-ai";
 import { validateToolArguments } from "@earendil-works/pi-ai/utils/validation";
 import { findToolNamed } from "@earendil-works/pi-codemode/names";
 import { compile, parseJsonPointer, type Validator } from "@earendil-works/pi-schema";
@@ -17,8 +17,16 @@ import { formats } from "@earendil-works/pi-schema/formats";
 import { defineDocFamily } from "../documents.ts";
 import { AssistantEntry, ToolResultEntry } from "../entries.ts";
 import type { ExecutionEnv } from "../env/index.ts";
-import { errorMessage } from "../errors.ts";
+import { errorMessage, StorageCapacityError } from "../errors.ts";
+import {
+	externalizeContent,
+	type PersistedContent,
+	type PersistedMessage,
+	type StoredMedia,
+} from "../media/content.ts";
+import { isMediaBlobRef, type MediaBlobRef, type MediaBlobStore } from "../media/contract.ts";
 import { defineTask } from "../tasks.ts";
+import { fromBase64, toBase64 } from "../tools/image-processor.ts";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, utf8ByteLength } from "../truncate.ts";
 import type {
 	ConversationId,
@@ -132,15 +140,21 @@ export type ToolTaskResult = { kind: "model"; entryId: EntryId; control?: ToolCo
  */
 const MADE_NESTED_CALLS = "pi.tool.madeNestedCalls";
 
+// Only an active calling attempt can consume a live result. Recovery rehydrates its stored payloads instead.
+const liveValues = new WeakMap<MediaBlobStore, Map<TaskId, Map<TaskId, JsonValue>>>();
+
 /**
  * One key of a running tool: a nested call, its task and once it ended its result, or a task created under the key
  * (`createTask()` with `key`). A member without `kind`, written before keyed tasks, is a nested call's.
  */
+type NestedPayload = { path: string[]; ref: MediaBlobRef };
 export type NestedCallState = {
 	kind?: "nested" | "task";
 	/** Absent only inside the commit that creates the member; a creation that fails leaves no member. */
 	taskId?: TaskId;
-	/** Exactly what `executeTool()` returns; absent while running, and for a call the scheduler faulted or orphaned. */
+	/** Inline payloads from schema-bound results are stored separately, then reinserted on every read. */
+	media?: NestedPayload[];
+	/** Absent while running, and for a call the scheduler faulted or orphaned. */
 	result?: JsonRepresentation<NestedToolExecutionResult>;
 };
 
@@ -160,7 +174,7 @@ export const NestedCallDoc = defineDocFamily<NestedCallState, null>({
 });
 
 type Runtime = TaskRuntime<ToolTaskInput, ToolTaskCheckpoint, ToolTaskResult, ToolHooks>;
-type Content = ToolResultMessage["content"];
+type Content = PersistedContent[];
 
 /**
  * Built-in tool task: resolves the called tool among its phase agent's tools, validates, runs `beforeTool`, records intent,
@@ -705,6 +719,7 @@ async function run(
 	} catch (error) {
 		if (runtime.signal.aborted) {
 			attempt.ended = true;
+			liveValues.get(runtime.media)?.delete(runtime.taskId);
 			for (const waiter of await attempt.progress.stop()) waiter.reject(error);
 			throw error;
 		}
@@ -795,6 +810,7 @@ async function startAttempt(
 	};
 	const api: ToolExecutionApi & ParkCarrier = {
 		[BASE_PARKS]: new Set(),
+		media: runtime.media,
 		taskId: runtime.taskId,
 		conversationId: runtime.conversationId,
 		callId: call.id,
@@ -916,6 +932,12 @@ async function startAttempt(
 				throw error;
 			});
 			// Registered now, so the attempt's end waits for it.
+			let callers = liveValues.get(runtime.media);
+			if (!callers) {
+				callers = new Map();
+				liveValues.set(runtime.media, callers);
+			}
+			if (!callers.has(runtime.taskId)) callers.set(runtime.taskId, new Map());
 			const admission = madeNestedMemo.then(() =>
 				startNestedCall(
 					runtime,
@@ -932,11 +954,31 @@ async function startAttempt(
 				taskId: id,
 				result: async (resultContext) => {
 					const settled = await runtime.waitForTask(id, resultContext);
-					const stored = (await runtime.snapshot(NestedCallDoc, runtime.taskId, key, resultContext))?.result;
-					// A copy the tool may change; a nested call the scheduler faulted or orphaned stored none.
-					return stored === undefined
-						? fallbackResult(id, name, settled.state.outcome)
-						: (copyJson(stored as unknown as JsonValue) as unknown as NestedToolExecutionResult);
+					const member = await runtime.snapshot(NestedCallDoc, runtime.taskId, key, resultContext);
+					if (!member?.result) return fallbackResult(id, name, settled.state.outcome);
+					const result = copyJson(member.result) as unknown as NestedToolExecutionResult;
+					const live = callers.get(runtime.taskId)?.get(id);
+					if (live !== undefined) return { ...result, structuredOutput: copyJson(live) };
+					for (const { path, ref } of member.media ?? []) {
+						const bytes = await runtime.media.read(ref);
+						if (!bytes)
+							return {
+								...result,
+								isError: true,
+								structuredOutput: undefined,
+								diagnostics: [toolDiagnostic("missing_media", `Missing attachment ${ref}`)],
+							};
+						let parent = result.structuredOutput;
+						for (const key of path) {
+							if (!parent || typeof parent !== "object" || !Object.hasOwn(parent, key))
+								throw new Error("Invalid nested media path");
+							parent = Array.isArray(parent) ? parent[Number(key)] : parent[key];
+						}
+						if (!parent || typeof parent !== "object" || Array.isArray(parent))
+							throw new Error("Invalid nested media parent");
+						parent.data = toBase64(bytes);
+					}
+					return result;
 				},
 			};
 			return options.wait === false ? nested : nested.result(callContext);
@@ -950,6 +992,7 @@ async function startAttempt(
 		ended: false,
 		end: async () => {
 			attempt.ended = true;
+			liveValues.get(runtime.media)?.delete(runtime.taskId);
 			// No admission starts after `ended`; let those underway commit, so settlement aborts and lists their calls.
 			await Promise.allSettled(admissions);
 			reported.output.end();
@@ -1318,6 +1361,29 @@ async function settle(
 	// A tool's bug, as a broken `structuredOutput` is: reported as its extension's, so its author hears of it.
 	if (intended !== undefined && listed.dropped !== undefined)
 		await reportToolError(runtime, intended.tool, new Error(listed.dropped.message), context);
+	const refs = new Set<MediaBlobRef>();
+	const payloads: NestedPayload[] = [];
+	if (input.kind === "nested" && result.structuredOutput !== undefined) {
+		try {
+			const structuredOutput = await nestedMedia(
+				result.structuredOutput,
+				runtime.media,
+				refs,
+				executed?.structured ? payloads : undefined,
+				[],
+			);
+			if (payloads.length) {
+				liveValues
+					.get(runtime.media)
+					?.get(input.parent)
+					?.set(runtime.taskId, copyJson(result.structuredOutput, { omitUndefinedProperties: true }));
+			}
+			result = { ...result, structuredOutput };
+		} catch (error) {
+			payloads.length = 0;
+			result = harnessError("invalid_media", errorMessage(error));
+		}
+	}
 	await runtime.commit(async (tx, current) => {
 		const conversationId = runtime.conversationId;
 		// The call's whole span, parks, reruns, and downtime included (spec suspendable §4.2); a record from before
@@ -1333,6 +1399,8 @@ async function settle(
 			// bug, not a race.
 			const state = await tx.doc(NestedCallDoc, input.parent, input.key, null);
 			if (state.taskId !== runtime.taskId) throw new Error(`Nested call ${call.id} is not in its caller's index`);
+			if (payloads.length) state.media = payloads;
+			if (refs.size) tx.claimMedia([...refs], `task:${input.parent}`);
 			state.result = nested as unknown as Draft<JsonRepresentation<NestedToolExecutionResult>>;
 			if (found?.kind === "nested") {
 				finishSlot(found.slot);
@@ -1355,7 +1423,10 @@ async function settle(
 		}
 		// A call that made no nested calls, in any attempt, has no slots below it; skipping the scan keeps many leaves
 		// linear. Committed before the read: no nested call is admitted after `ended`.
-		if (madeNested) removeNestedSlots(live, runtime.taskId);
+		if (madeNested) {
+			removeNestedSlots(live, runtime.taskId);
+			tx.releaseMedia(`task:${runtime.taskId}`);
+		}
 		if (ending.status === "aborted") return { status: "terminal", outcome: { status: "aborted", result: settled } };
 		if (ending.status === "failed") {
 			const error = {
@@ -1366,6 +1437,52 @@ async function settle(
 		}
 		return { status: "terminal", outcome: { status: "completed", result: settled } };
 	}, context);
+}
+
+// NestedCallDoc keeps structuredOutput only. Normalize its media at that JSON boundary, including media in lists.
+async function nestedMedia(
+	value: JsonValue,
+	blobs: MediaBlobStore,
+	refs: Set<MediaBlobRef>,
+	payloads: NestedPayload[] | undefined,
+	path: string[],
+): Promise<JsonValue> {
+	if (!value || typeof value !== "object") return value;
+	if (Array.isArray(value)) {
+		const result: JsonValue[] = [];
+		for (const [index, item] of value.entries())
+			result.push(await nestedMedia(item, blobs, refs, payloads, [...path, String(index)]));
+		return result;
+	}
+	const { type, mimeType, blobRef, data } = value;
+	if (
+		(type === "image" || type === "audio" || type === "video" || type === "document") &&
+		typeof mimeType === "string"
+	) {
+		if (typeof blobRef === "string" && isMediaBlobRef(blobRef)) refs.add(blobRef);
+		if (typeof data === "string") {
+			// A schema can require the precise wire spelling, including wrapping and padding.
+			if (payloads && toBase64(fromBase64(data)) !== data) return value;
+			const part: MediaContent =
+				type === "document"
+					? { type, mimeType, data, filename: typeof value.filename === "string" ? value.filename : "document" }
+					: { type, mimeType, data };
+			const [stored] = await externalizeContent([part], blobs);
+			if (stored && "blobRef" in stored) {
+				refs.add(stored.blobRef);
+				const { data: _data, ...metadata } = value;
+				if (payloads) {
+					payloads.push({ path, ref: stored.blobRef });
+					return metadata;
+				}
+				return copyJson({ ...metadata, ...stored }, { omitUndefinedProperties: true });
+			}
+		}
+	}
+	const entries: [string, JsonValue][] = [];
+	for (const [key, item] of Object.entries(value))
+		entries.push([key, await nestedMedia(item, blobs, refs, payloads, [...path, key])]);
+	return Object.fromEntries(entries);
 }
 
 /** A nested call's tool with `subject` and a copy of the call's final arguments, taken before the tool's code ran. */
@@ -1526,7 +1643,7 @@ async function startNestedCall(
  * What programs get of a tool's output when it declares no schema: one text item as its string, one media item as itself,
  * nothing as `""`, and anything else as the content list.
  */
-function outputValue(output: Content): string | MediaContent | Content {
+function outputValue(output: Content): string | MediaContent | StoredMedia | Content {
 	if (output.length === 0) return "";
 	if (output.length > 1) return output;
 	const [only] = output;
@@ -1634,7 +1751,13 @@ export async function appendToolResult(
 ): Promise<TypedEntry<{ diagnostics: ToolDiagnostic[] }>> {
 	const { timestamp, durationMs } = meta;
 	const diagnostics = [...(result.diagnostics ?? [])];
-	const content: Content = [...(result.output ?? [])];
+	const bounded = boundContent(result.output ?? [], {
+		maxBytes: 384 * 1024,
+		maxLines: Number.MAX_SAFE_INTEGER,
+		retain: "head",
+	});
+	if (bounded.droppedBytes > 0) diagnostics.push(truncated(bounded, "head"));
+	const content: Content = await externalizeContent(bounded.content, tx.media);
 	if (diagnostics.length > 0) content.push({ type: "text", text: renderDiagnostics(diagnostics) });
 	const message = {
 		role: "toolResult",
@@ -1646,9 +1769,47 @@ export async function appendToolResult(
 		isError: result.isError ?? false,
 		...(durationMs === undefined ? {} : { durationMs }),
 		timestamp,
-	} as ToolResultMessage;
+	} satisfies PersistedMessage;
 	if (result.usage !== undefined) await recordUsage(tx, conversationId, "tools", call.name, result.usage);
-	return tx.appendEntry(ToolResultEntry, conversationId, { model: [message], data: { diagnostics } });
+	const options = { admission: true };
+	// Leave room for the other writes in the commit and for JSON escaping under Chord's 1 MiB frame cap.
+	const fits = () => utf8ByteLength(JSON.stringify({ message, diagnostics })) <= 512 * 1024;
+	let admitted = fits();
+	if (!admitted) {
+		message.content = await externalizeContent(content, tx.media, true);
+		admitted = fits();
+	}
+	if (admitted) {
+		try {
+			return await tx.appendEntry(
+				ToolResultEntry,
+				conversationId,
+				{ model: [message], data: { diagnostics } },
+				options,
+			);
+		} catch (error) {
+			if (!(error instanceof StorageCapacityError)) throw error;
+		}
+	}
+	const warning = toolDiagnostic("output_too_large", "Tool output exceeded the storage limit and was omitted.");
+	return tx.appendEntry(
+		ToolResultEntry,
+		conversationId,
+		{
+			model: [
+				{
+					role: "toolResult",
+					toolCallId: call.id,
+					toolName: call.name,
+					timestamp,
+					isError: true,
+					content: [{ type: "text", text: renderDiagnostics([warning]) }],
+				},
+			],
+			data: { diagnostics: [warning] },
+		},
+		options,
+	);
 }
 
 function renderDiagnostics(diagnostics: readonly ToolDiagnostic[]): string {
@@ -1688,7 +1849,7 @@ function checkKey(key: string): void {
 }
 
 /** Structural JSON equality; object key order does not matter. */
-function jsonEqual(a: JsonValue, b: JsonValue): boolean {
+export function jsonEqual(a: JsonValue, b: JsonValue): boolean {
 	if (a === b) return true;
 	if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
 	if (Array.isArray(a) || Array.isArray(b)) {

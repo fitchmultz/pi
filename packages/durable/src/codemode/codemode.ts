@@ -80,7 +80,11 @@ import type {
 	ToolPark,
 	ToolRegistration,
 } from "../harness/types.ts";
+import { isMediaBlobRef, type MediaBlobRef, type MediaKind, mediaReader } from "../media/contract.ts";
+import { assertSupportedMedia, detectMediaMime, documentFilename } from "../media/mime.ts";
+import { sha256Hex } from "../media/sha256.ts";
 import { TOOL_SEARCH_TOOL_NAME } from "../tool-search/tool-search.ts";
+import { fromBase64 } from "../tools/image-processor.ts";
 import type { JsonObject, TaskId } from "../types.ts";
 import { CodemodeDeadlineTask, DEADLINE_KEY, disarmDeadline } from "./deadline.ts";
 import {
@@ -101,13 +105,23 @@ import {
 	MODEL_CALLS,
 } from "./models.ts";
 import { NestedStatusWatch, parkedStatus } from "./nested-status.ts";
-import { DEFAULT_MAX_OUTPUT_TOKENS, formatResult, type OutputFile } from "./output.ts";
+import {
+	type CodemodeAttachment,
+	type CodemodeAttachmentHandle,
+	type CodemodeAttachmentRecord,
+	type CodemodeAttachmentSummary,
+	DEFAULT_MAX_OUTPUT_TOKENS,
+	formatResult,
+	type OutputFile,
+} from "./output.ts";
+
+export type { CodemodeAttachment, CodemodeAttachmentHandle, CodemodeAttachmentRecord, CodemodeAttachmentSummary };
 
 /**
  * Version of everything in this module that turns stored results into what a script sees: result mapping, globals,
  * start data. Bump it when that changes, so a call started before an upgrade is not replayed by different code.
  */
-export const CODEMODE_MODULE_VERSION = 5;
+export const CODEMODE_MODULE_VERSION = 6;
 
 export const CODEMODE_TOOL_NAME = "codemode";
 
@@ -134,6 +148,8 @@ type Start = {
 	globals: { name: string; spread: boolean }[];
 	/** `max_output_tokens` of the script's options line, or the default. */
 	maxOutputTokens: number;
+	/** Per-run random nonce used to mint deterministic yet unguessable attachment handles across replays. */
+	attachmentNonce?: string;
 	store: Record<string, JsonValue>;
 };
 
@@ -143,13 +159,19 @@ type RunState = {
 	outputDir?: string;
 	/** The outcome, decided once. */
 	result?: JsonObject;
+	/** Opaque host-issued attachment handles scoped to this run (blob refs only, never raw base64). */
+	attachments?: Record<CodemodeAttachmentHandle, CodemodeAttachmentRecord>;
 };
 
 export const CodemodeRunDoc = defineDoc<RunState>({
 	kind: "pi.codemode.run",
-	version: 1,
+	version: 2,
 	scope: "task",
-	initial: () => ({}),
+	initial: () => ({ attachments: {} }),
+	migrate: (value) => ({
+		...value,
+		attachments: (value as Partial<RunState>).attachments ?? {},
+	}),
 	// The document retires with its task.
 	checkpointWhen: () => false,
 });
@@ -224,6 +246,8 @@ export type CodemodeToolDetails = {
 	fullOutputPath?: string;
 	/** Temp file with only the text omitted between the displayed start and end. */
 	omittedOutputPath?: string;
+	/** Deferred media attachments resolved from host-issued handles into this result. */
+	attachments?: CodemodeAttachmentSummary[];
 };
 
 const ARGS_PREVIEW_CHARS = 200;
@@ -268,6 +292,36 @@ export type CodemodeToolOptions = {
 const OUTPUT_LIMITS = { maxBytes: 4 * 1024 * 1024, maxLines: 100_000 } as const;
 
 const SEARCH_GLOBAL = `tools.${TOOL_SEARCH_TOOL_NAME}`;
+const SAVE_OUTPUT_GLOBAL = "saveOutput";
+const MEDIA_EXTENSIONS: Readonly<Record<string, string>> = {
+	"image/png": ".png",
+	"image/jpeg": ".jpg",
+	"image/gif": ".gif",
+	"image/webp": ".webp",
+	"image/bmp": ".bmp",
+	"audio/wav": ".wav",
+	"audio/mpeg": ".mp3",
+	"audio/ogg": ".ogg",
+	"audio/flac": ".flac",
+	"audio/mp4": ".m4a",
+	"audio/webm": ".webm",
+	"audio/aac": ".aac",
+	"audio/aiff": ".aiff",
+	"video/mp4": ".mp4",
+	"video/webm": ".webm",
+	"video/quicktime": ".mov",
+	"video/x-m4v": ".m4v",
+	"video/x-matroska": ".mkv",
+	"application/pdf": ".pdf",
+	"application/zip": ".zip",
+	"application/epub+zip": ".epub",
+	"application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+	"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
+	"application/vnd.openxmlformats-officedocument.presentationml.presentation": ".pptx",
+	"application/vnd.oasis.opendocument.text": ".odt",
+	"application/vnd.oasis.opendocument.spreadsheet": ".ods",
+	"application/vnd.oasis.opendocument.presentation": ".odp",
+};
 const SEARCH_TOOL = {
 	name: TOOL_SEARCH_TOOL_NAME,
 	jsName: TOOL_SEARCH_TOOL_NAME,
@@ -300,6 +354,11 @@ export function createCodemodeTool(options: CodemodeToolOptions): ToolRegistrati
 		callers: ["model"],
 		replay: "safe",
 		execute: (args, api, context) => new CodemodeCall(options, api, context).execute(args.code),
+		cancel: async (_args, api, context) => {
+			await api.commit((tx) => {
+				tx.releaseMedia(attachmentClaimOwner(api.taskId));
+			}, context);
+		},
 	});
 }
 
@@ -517,6 +576,10 @@ class CodemodeCall {
 	private parkable = true;
 	/** The deadline task an earlier park of this call created; a commit that decides the outcome disarms it. */
 	private deadline: TaskId | undefined;
+	/** Host-issued attachment handles scoped to this run, loaded from and persisted to `CodemodeRunDoc.attachments`. */
+	private readonly attachments = new Map<CodemodeAttachmentHandle, CodemodeAttachmentRecord>();
+	/** Newly issued attachment records waiting to be persisted in `CodemodeRunDoc.attachments`. */
+	private readonly pendingAttachments = new Map<CodemodeAttachmentHandle, CodemodeAttachmentRecord>();
 
 	constructor(options: CodemodeToolOptions, api: ToolExecutionApi, context: Context) {
 		this.options = options;
@@ -549,16 +612,27 @@ class CodemodeCall {
 		}));
 		const pending = pendingNamespaces(agent.extensions);
 		const models = this.options.models === false ? [] : [...CATALOG_GLOBALS, ...Object.keys(MODEL_CALLS)];
+		const customGlobals = this.options.globals ?? [];
+		const hasCustomSaveOutput = customGlobals.some((global) => global.name === SAVE_OUTPUT_GLOBAL);
 		const globals = [
 			...DISCOVERY_GLOBALS.map((name) => ({ name, spread: true })),
 			...models.map((name) => ({ name, spread: true })),
-			...(this.options.globals ?? []).map((global) => ({ name: global.name, spread: global.spread === true })),
+			...(hasCustomSaveOutput ? [] : [{ name: SAVE_OUTPUT_GLOBAL, spread: true }]),
+			...customGlobals.map((global) => ({ name: global.name, spread: global.spread === true })),
 		];
 		const now = api.now();
 		const seed = crypto.getRandomValues(new Uint32Array(1))[0]!;
+		const attachmentNonce = randomHex(16);
 		type Found =
 			| { kind: "done"; done: ToolExecutionResult }
-			| { kind: "started"; start: Start; journal: JournalEntry[]; firstIssued: number | undefined; rerun: boolean };
+			| {
+					kind: "started";
+					start: Start;
+					journal: JournalEntry[];
+					firstIssued: number | undefined;
+					rerun: boolean;
+					attachments: Record<CodemodeAttachmentHandle, CodemodeAttachmentRecord>;
+			  };
 		const found = await api.commit(async (tx): Promise<Found> => {
 			const run = await tx.doc(CodemodeRunDoc, api.taskId);
 			if (run.result !== undefined)
@@ -572,6 +646,7 @@ class CodemodeCall {
 					version: CODEMODE_MODULE_VERSION,
 					startedAt: now,
 					seed,
+					attachmentNonce,
 					...(timeout === undefined ? {} : { deadline: now + timeout }),
 					tools,
 					...(nonCallable.length === 0 ? {} : { nonCallable }),
@@ -581,6 +656,7 @@ class CodemodeCall {
 						sourceOptions.maxOutputTokens ?? this.options.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
 					store: copyJson(store.values as JsonValue) as Record<string, JsonValue>,
 				};
+				run.attachments ??= {};
 			}
 			const journal = await tx.doc(CodemodeJournalDoc, api.taskId);
 			return {
@@ -589,10 +665,17 @@ class CodemodeCall {
 				journal: copyJson(journal.entries as unknown as JsonValue) as unknown as JournalEntry[],
 				firstIssued: journal.firstIssued,
 				rerun,
+				attachments: copyJson((run.attachments ?? {}) as unknown as JsonValue) as unknown as Record<
+					CodemodeAttachmentHandle,
+					CodemodeAttachmentRecord
+				>,
 			};
 		}, context);
 		if (found.kind === "done") return found.done;
 		this.start = found.start;
+		for (const [handle, record] of Object.entries(found.attachments)) {
+			this.attachments.set(handle, record);
+		}
 		this.replayed = found.journal;
 		this.replayIndex = new Map(found.journal.map((entry, index) => [entry.id, index]));
 		this.journalLength = found.journal.length;
@@ -720,6 +803,7 @@ class CodemodeCall {
 			if (this.deadline !== undefined) await disarmDeadline(tx, this.deadline);
 			const run = await tx.doc(CodemodeRunDoc, this.api.taskId);
 			run.result ??= copyJson(result as unknown as JsonValue, { omitUndefinedProperties: true }) as JsonObject;
+			tx.releaseMedia(attachmentClaimOwner(this.api.taskId));
 		}, this.context);
 		return result;
 	}
@@ -877,27 +961,44 @@ class CodemodeCall {
 				code: "nested_output_truncated",
 				message: `Additional nested calls with truncated output: ${omitted}.`,
 			});
-		const { content, ...paths } = await formatResult(result, {
+		const { content, attachments, ...paths } = await formatResult(result, {
 			generatedImages: this.generatedImages,
 			wallMs: this.api.now() - this.start.startedAt,
 			maxOutputTokens: this.start.maxOutputTokens,
 			calls: details.calls,
 			limits: OUTPUT_LIMITS,
 			write: this.outputFiles(),
+			attachments: Object.fromEntries(this.attachments),
+			blobs: this.api.media,
 		});
 		const tool: ToolExecutionResult = {
 			output: content,
 			isError: !result.ok,
 			...(diagnostics.length > 0 ? { diagnostics } : {}),
-			details: { ...details, ...paths } as unknown as JsonValue,
+			details: {
+				...details,
+				...paths,
+				...(attachments === undefined ? {} : { attachments }),
+			} as unknown as JsonValue,
 		};
 		const writes = result.ok ? result.storeWrites : undefined;
+		const newAttachments = [...this.pendingAttachments];
+		this.pendingAttachments.clear();
 		return this.api.commit(async (tx) => {
 			// First: a signal comes before the commit's table writes.
 			if (this.deadline !== undefined) await disarmDeadline(tx, this.deadline);
 			const run = await tx.doc(CodemodeRunDoc, this.api.taskId);
+			if (newAttachments.length > 0) {
+				run.attachments ??= {};
+				for (const [handle, record] of newAttachments) {
+					run.attachments[handle] ??= copyJson(record as unknown as JsonValue, {
+						omitUndefinedProperties: true,
+					}) as unknown as CodemodeAttachmentRecord;
+				}
+			}
 			if (run.result !== undefined) return run.result as ToolExecutionResult;
 			run.result = copyJson(tool as unknown as JsonValue, { omitUndefinedProperties: true }) as JsonObject;
+			tx.releaseMedia(attachmentClaimOwner(this.api.taskId));
 			if (writes !== undefined && (Object.keys(writes.set).length > 0 || writes.delete.length > 0)) {
 				const store = await tx.doc(CodemodeStoreDoc, this.api.conversationId);
 				for (const key of writes.delete) delete store.values[key];
@@ -1242,7 +1343,7 @@ class CodemodeCall {
 
 	/**
 	 * What a nested result means for the script and the call's result: its outcome, its row, its truncation notice, and
-	 * the images it generated.
+	 * the images it generated. Deferred media blocks (`StoredMedia`) receive opaque host-issued handles scoped to this run.
 	 */
 	private record(call: CodemodeHostCall, result: NestedToolExecutionResult): CodemodeOutcome {
 		this.generatedImages += imagesOf(call, result);
@@ -1250,9 +1351,30 @@ class CodemodeCall {
 		const structured = result.structured === true;
 		// A structured tool's preview may be cut even though its value for scripts is complete.
 		if (!structured && result.diagnostics.length > 0 && !this.stopped) this.noteTruncation(call, result.diagnostics);
-		const outcome = outcomeOf(call.name, structured, result);
+		let slot = 0;
+		const projectedValue = projectNestedMedia(result.structuredOutput, (record) =>
+			this.registerAttachment(call.id, slot++, record),
+		);
+		const projectedResult =
+			projectedValue === result.structuredOutput ? result : { ...result, structuredOutput: projectedValue };
+		const outcome = outcomeOf(call.name, structured, projectedResult);
 		this.finishRow(call.id, outcome, result);
 		return outcome;
+	}
+
+	/** Mint a deterministic, per-run unguessable handle for one blob-backed attachment and queue it for persistence. */
+	private registerAttachment(
+		callId: number,
+		slot: number,
+		record: CodemodeAttachmentRecord,
+	): CodemodeAttachmentHandle {
+		const nonce = this.start.attachmentNonce ?? String(this.start.seed);
+		const handle: CodemodeAttachmentHandle = `att_${sha256Hex(new TextEncoder().encode(`${nonce}:${callId}:${slot}`)).slice(0, 24)}`;
+		if (!this.attachments.has(handle)) {
+			this.attachments.set(handle, record);
+			this.pendingAttachments.set(handle, record);
+		}
+		return handle;
 	}
 
 	/** The script made a tool call: its row appears, running, also while it waits to launch. */
@@ -1311,7 +1433,10 @@ class CodemodeCall {
 		const catalog = (CATALOG_GLOBALS as readonly string[]).includes(call.name);
 		const global =
 			discovery || catalog ? undefined : this.options.globals?.find((candidate) => candidate.name === call.name);
-		if (!discovery && !catalog && global === undefined) return { ok: false, message: `Unknown global ${call.name}` };
+		const builtInSaveOutput = !discovery && !catalog && global === undefined && call.name === SAVE_OUTPUT_GLOBAL;
+		if (!discovery && !catalog && global === undefined && !builtInSaveOutput) {
+			return { ok: false, message: `Unknown global ${call.name}` };
+		}
 		try {
 			if (discovery) {
 				const args = Array.isArray(call.args) ? call.args : [];
@@ -1326,6 +1451,10 @@ class CodemodeCall {
 						: discover(tools, call.name as DiscoveryGlobal, args);
 				return { ok: true, value };
 			}
+			if (builtInSaveOutput) {
+				const value = await this.saveOutput(call.id, call.args);
+				return { ok: true, value };
+			}
 			const value = catalog
 				? await catalogCall(call.name, call.args, this.api.models, this.context)
 				: await global!.execute(call.args, this.api, this.context);
@@ -1334,6 +1463,69 @@ class CodemodeCall {
 			if (this.context.abortSignal?.aborted) throw error;
 			return { ok: false, message: errorMessage(error) };
 		}
+	}
+
+	/**
+	 * Built-in `saveOutput` global: persists script-produced binary media into `api.media` (and optionally the run's
+	 * output directory) and returns an opaque handle with metadata, or writes non-media output to the run's output dir.
+	 */
+	private async saveOutput(callId: number, rawArgs: unknown): Promise<JsonValue> {
+		const request = parseSaveOutputRequest(rawArgs);
+		const { bytes, declaredMimeType } = decodeSaveOutputBytes(request);
+		const detected = await detectMediaMime(mediaReader(bytes), declaredMimeType, request.filename ?? request.path);
+		const safeName = request.filename === undefined ? undefined : sanitizeOutputFilename(request.filename);
+		const safePathName = request.path === undefined ? undefined : sanitizeOutputFilename(request.path);
+		if (detected !== undefined) {
+			const kind = assertSupportedMedia(detected);
+			const blobs = (this.api as { readonly media?: ToolExecutionApi["media"] }).media;
+			if (blobs === undefined) throw new Error("No media blob store is available for saveOutput");
+			let savedPath: string | undefined;
+			if (this.api.env !== undefined) {
+				const fileName = safePathName ?? safeName ?? `output-${callId}${MEDIA_EXTENSIONS[detected] ?? ".bin"}`;
+				const written = await this.outputFiles()(fileName, bytes);
+				if (written.kind === "failed") {
+					throw new Error(`saveOutput could not write ${fileName}: ${written.error}`);
+				}
+				savedPath = written.path;
+			} else if (request.path !== undefined) {
+				throw new Error(
+					`saveOutput could not write ${safePathName ?? request.path}: no execution environment is configured`,
+				);
+			}
+			const attachmentName = safeName ?? safePathName;
+			const descriptor = await blobs.put(bytes, {
+				mimeType: detected,
+				...(attachmentName === undefined ? {} : { filename: attachmentName }),
+			});
+			await blobs.claim([descriptor.ref], attachmentClaimOwner(this.api.taskId));
+			const handle = this.registerAttachment(callId, 0, {
+				blobRef: descriptor.ref,
+				sha256: descriptor.sha256,
+				kind,
+				mimeType: descriptor.mimeType,
+				size: descriptor.size,
+				...(attachmentName === undefined ? {} : { filename: attachmentName }),
+			});
+			return {
+				type: kind,
+				handle,
+				mimeType: descriptor.mimeType,
+				size: descriptor.size,
+				...(attachmentName === undefined ? {} : { filename: attachmentName }),
+				...(savedPath === undefined ? {} : { path: savedPath }),
+			};
+		}
+		const fileName = safePathName ?? safeName ?? `output-${callId}.bin`;
+		const written = await this.outputFiles()(fileName, bytes);
+		if (written.kind === "failed") {
+			throw new Error(`saveOutput could not write ${fileName}: ${written.error}`);
+		}
+		const outputName = safeName ?? safePathName;
+		return {
+			path: written.path,
+			size: bytes.byteLength,
+			...(outputName === undefined ? {} : { filename: outputName }),
+		};
 	}
 
 	private async modelSlot(): Promise<void> {
@@ -1354,13 +1546,27 @@ class CodemodeCall {
 	 */
 	private async pump(): Promise<void> {
 		if (this.committing || this.stopped) return;
-		if (this.queue.length === 0 && this.acks.size === 0) return;
+		if (this.queue.length === 0 && this.acks.size === 0 && this.pendingAttachments.size === 0) return;
 		this.committing = true;
 		const batch = this.queue.splice(0);
 		const acks = [...this.acks];
 		this.acks.clear();
+		const newAttachments = [...this.pendingAttachments];
+		this.pendingAttachments.clear();
 		try {
 			await this.api.commit(async (tx) => {
+				if (newAttachments.length > 0) {
+					const run = await tx.doc(CodemodeRunDoc, this.api.taskId);
+					run.attachments ??= {};
+					const claimedRefs: MediaBlobRef[] = [];
+					for (const [handle, record] of newAttachments) {
+						run.attachments[handle] ??= copyJson(record as unknown as JsonValue, {
+							omitUndefinedProperties: true,
+						}) as unknown as CodemodeAttachmentRecord;
+						claimedRefs.push(record.blobRef);
+					}
+					tx.claimMedia(claimedRefs, attachmentClaimOwner(this.api.taskId));
+				}
 				const journal = await tx.doc(CodemodeJournalDoc, this.api.taskId);
 				for (const [seq, issued] of acks) {
 					if (seq === 0) journal.firstIssued ??= issued;
@@ -1453,4 +1659,220 @@ function sameJson(a: unknown, b: unknown): boolean {
 				Object.hasOwn(b, key) && sameJson((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]),
 		)
 	);
+}
+
+function attachmentClaimOwner(taskId: TaskId): string {
+	return `codemode:${taskId}`;
+}
+
+function randomHex(byteCount: number): string {
+	const bytes = crypto.getRandomValues(new Uint8Array(byteCount));
+	let hex = "";
+	for (const byte of bytes) hex += byte.toString(16).padStart(2, "0");
+	return hex;
+}
+
+function isMediaKind(value: unknown): value is MediaKind {
+	return value === "image" || value === "audio" || value === "video" || value === "document";
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Walk a nested tool's `structuredOutput` and replace any deferred `StoredMedia` block (`blobRef` + `sha256` + `size`)
+ * with an opaque per-run `handle`, stripping internal blob references so scripts cannot forge arbitrary refs.
+ */
+function projectNestedMedia(
+	value: JsonValue | undefined,
+	register: (record: CodemodeAttachmentRecord) => CodemodeAttachmentHandle,
+): JsonValue | undefined {
+	if (value === undefined || value === null || typeof value !== "object") return value;
+	if (Array.isArray(value)) {
+		let changed = false;
+		const mapped = value.map((item) => {
+			const next = projectNestedMedia(item, register) as JsonValue;
+			if (next !== item) changed = true;
+			return next;
+		});
+		return changed ? mapped : value;
+	}
+	const obj = value as Record<string, JsonValue>;
+	const media = asStoredMediaRecord(obj);
+	if (media !== undefined) {
+		const handle = register(media);
+		const projected: Record<string, JsonValue> = {};
+		for (const [key, field] of Object.entries(obj)) {
+			if (key === "blobRef" || key === "sha256" || key === "kind" || key === "data" || key === "source") continue;
+			projected[key] = projectNestedMedia(field, register) as JsonValue;
+		}
+		projected.type = media.kind;
+		projected.handle = handle;
+		projected.mimeType = media.mimeType;
+		projected.size = media.size;
+		return projected;
+	}
+	let changed = false;
+	let clone: Record<string, JsonValue> | undefined;
+	for (const [key, field] of Object.entries(obj)) {
+		const next = projectNestedMedia(field, register);
+		if (next === field || next === undefined) continue;
+		changed = true;
+		clone ??= { ...obj };
+		clone[key] = next;
+	}
+	return changed && clone !== undefined ? clone : value;
+}
+
+function asStoredMediaRecord(obj: Record<string, unknown>): CodemodeAttachmentRecord | undefined {
+	const type = obj.type;
+	const blobRef = obj.blobRef;
+	const sha256 = obj.sha256;
+	const size = obj.size;
+	const mimeType = obj.mimeType;
+	if (
+		!isMediaKind(type) ||
+		typeof blobRef !== "string" ||
+		!isMediaBlobRef(blobRef) ||
+		typeof sha256 !== "string" ||
+		blobRef !== `sha256-${sha256}` ||
+		typeof size !== "number" ||
+		!Number.isSafeInteger(size) ||
+		size < 0 ||
+		typeof mimeType !== "string"
+	) {
+		return undefined;
+	}
+	const ref: MediaBlobRef = blobRef;
+	const filename = typeof obj.filename === "string" ? obj.filename : undefined;
+	const durationSec =
+		typeof obj.durationSec === "number" && Number.isFinite(obj.durationSec) ? obj.durationSec : undefined;
+	const pageCount =
+		typeof obj.pageCount === "number" && Number.isSafeInteger(obj.pageCount) ? obj.pageCount : undefined;
+	const options = isPlainObject(obj.options) ? (obj.options as JsonObject) : undefined;
+	return {
+		blobRef: ref,
+		sha256,
+		kind: type,
+		mimeType,
+		size,
+		...(filename === undefined ? {} : { filename }),
+		...(durationSec === undefined ? {} : { durationSec }),
+		...(pageCount === undefined ? {} : { pageCount }),
+		...(options === undefined ? {} : { options }),
+	};
+}
+
+type SaveOutputRequest = {
+	readonly filename?: string;
+	readonly path?: string;
+	readonly data: string | readonly number[];
+	readonly encoding?: "base64" | "utf8";
+	readonly mimeType?: string;
+};
+
+function parseSaveOutputRequest(rawArgs: unknown): SaveOutputRequest {
+	const args = Array.isArray(rawArgs) ? rawArgs : [rawArgs];
+	if (args.length === 0) {
+		throw new TypeError(
+			"saveOutput expects ({ filename?, data, encoding?, mimeType? }) or (filename, data, mimeType?)",
+		);
+	}
+	if (typeof args[0] === "string") {
+		const filename = args[0];
+		const data = args[1];
+		const mimeType = args[2];
+		if (typeof data !== "string" && !Array.isArray(data)) {
+			throw new TypeError("saveOutput data must be a string or byte array");
+		}
+		if (mimeType !== undefined && typeof mimeType !== "string") {
+			throw new TypeError("saveOutput mimeType must be a string");
+		}
+		return { filename, data, ...(mimeType === undefined ? {} : { mimeType }) };
+	}
+	if (!isPlainObject(args[0])) {
+		throw new TypeError("saveOutput expects an options object or (filename, data, mimeType?)");
+	}
+	const input = args[0];
+	const filename =
+		typeof input.filename === "string" ? input.filename : typeof input.name === "string" ? input.name : undefined;
+	const path = typeof input.path === "string" ? input.path : undefined;
+	const data = input.data;
+	if (typeof data !== "string" && !Array.isArray(data)) {
+		throw new TypeError("saveOutput.data must be a string or byte array");
+	}
+	const encoding = input.encoding;
+	if (encoding !== undefined && encoding !== "base64" && encoding !== "utf8") {
+		throw new TypeError('saveOutput.encoding must be "base64" or "utf8"');
+	}
+	const mimeType = input.mimeType;
+	if (mimeType !== undefined && typeof mimeType !== "string") {
+		throw new TypeError("saveOutput.mimeType must be a string");
+	}
+	return {
+		...(filename === undefined ? {} : { filename }),
+		...(path === undefined ? {} : { path }),
+		data,
+		...(encoding === undefined ? {} : { encoding }),
+		...(mimeType === undefined ? {} : { mimeType }),
+	};
+}
+
+function decodeSaveOutputBytes(request: SaveOutputRequest): {
+	readonly bytes: Uint8Array;
+	readonly declaredMimeType?: string;
+} {
+	if (Array.isArray(request.data)) {
+		const bytes = new Uint8Array(request.data.length);
+		for (let i = 0; i < request.data.length; i++) {
+			const value = request.data[i];
+			if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > 255) {
+				throw new TypeError(`saveOutput byte array element at index ${i} must be an integer 0..255`);
+			}
+			bytes[i] = value;
+		}
+		return { bytes, ...(request.mimeType === undefined ? {} : { declaredMimeType: request.mimeType }) };
+	}
+	const raw = request.data as string;
+	const dataUri = /^data:([^;,]+)?(?:;[^;,]+)*;base64,/i.exec(raw);
+	if (dataUri !== null) {
+		const declaredMimeType = request.mimeType ?? dataUri[1];
+		return {
+			bytes: fromBase64(raw.slice(dataUri[0].length).replace(/\s+/g, "")),
+			...(declaredMimeType === undefined ? {} : { declaredMimeType }),
+		};
+	}
+	if (request.encoding === "utf8") {
+		return {
+			bytes: new TextEncoder().encode(raw),
+			...(request.mimeType === undefined ? {} : { declaredMimeType: request.mimeType }),
+		};
+	}
+	const binaryMime =
+		request.mimeType !== undefined &&
+		!request.mimeType.toLowerCase().startsWith("text/") &&
+		request.mimeType.toLowerCase() !== "application/json";
+	if (request.encoding === "base64" || (request.encoding === undefined && binaryMime)) {
+		const cleaned = raw.replace(/\s+/g, "");
+		if (cleaned.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(cleaned)) {
+			throw new TypeError("saveOutput expected valid base64 data");
+		}
+		return {
+			bytes: fromBase64(cleaned),
+			...(request.mimeType === undefined ? {} : { declaredMimeType: request.mimeType }),
+		};
+	}
+	return {
+		bytes: new TextEncoder().encode(raw),
+		...(request.mimeType === undefined ? {} : { declaredMimeType: request.mimeType }),
+	};
+}
+
+function sanitizeOutputFilename(raw: string): string | undefined {
+	const base = documentFilename(raw)
+		.replace(/[\x00-\x1f/\\]/g, "")
+		.trim();
+	if (base === "" || base === "." || base === "..") return undefined;
+	return base;
 }

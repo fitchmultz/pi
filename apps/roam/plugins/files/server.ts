@@ -17,15 +17,16 @@ import { filesPlugin } from "./plugin.ts";
 import { serveUpload } from "./upload.ts";
 
 /**
- * What the page's CSP needs for the viewers (`file-view.tsx`): a picture's bytes show from a blob URL, which
- * `img-src 'self' data:` blocks (a blob URL holds bytes the page itself fetched; an `img` never runs them); a sound or a
- * video plays from the download route, which the baseline's `default-src 'none'` blocks for `audio` and `video`; a
- * page shows in a frame from the page route (`'self'`, sandboxed by its own CSP), a PDF in the browser's own viewer
- * from a blob URL typed `application/pdf` (a frame of a blob the page made, which keeps the page's CSP).
+ * What the page's CSP needs for the viewers (`file-view.tsx`) and transcript media players: a picture's bytes show from
+ * a blob URL, which `img-src 'self' data:` blocks (a blob URL holds bytes the page itself fetched; an `img` never runs
+ * them); a sound or a video plays from the download route (`'self'`) or from a blob URL fetched through
+ * `AgentConversation.media` (`blob:`), which the baseline's `default-src 'none'` blocks for `audio` and `video`; a page
+ * shows in a frame from the page route (`'self'`, sandboxed by its own CSP), a PDF in the browser's own viewer from a
+ * blob URL typed `application/pdf` (a frame of a blob the page made, which keeps the page's CSP).
  */
 const MEDIA_CSP: Readonly<Record<string, readonly string[]>> = {
 	"img-src": ["blob:"],
-	"media-src": ["'self'"],
+	"media-src": ["'self'", "blob:"],
 	"frame-src": ["'self'", "blob:"],
 };
 

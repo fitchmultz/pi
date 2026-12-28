@@ -56,7 +56,7 @@ function prepare(bytes: Uint8Array, mimeType: string, limits: ImageLimits): Prep
 		const from = { width: image.get_width(), height: image.get_height() };
 		const first = fittedSize(from, limits);
 		encoder = new PhotonEncoder(image, first);
-		return encodeToFit(encoder, from, first, mimeType, limits.maxBytes);
+		return encodeToFit(encoder, from, first, mimeType, limits.maxBytes, limits);
 	} catch {
 		// Photon throws for bytes it cannot decode.
 		return undefined;
@@ -108,6 +108,10 @@ class PhotonEncoder implements ImageEncoder {
 
 	png(): Uint8Array {
 		return (this.#scaled ?? this.#image).get_bytes();
+	}
+
+	losslessWebp(): Uint8Array {
+		return (this.#scaled ?? this.#image).get_bytes_webp();
 	}
 
 	jpeg(quality: number): Uint8Array {

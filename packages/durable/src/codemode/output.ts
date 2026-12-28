@@ -2,18 +2,81 @@
  * A script's result as the model reads it, copied from the coding agent's code mode: a "Script completed/failed"
  * header with the wall time, the script's text items (`==> text N/M <==` when there are several), its `console` lines
  * in one `<console_output>` block, the returned value, and on failure the error with the calls already made. Text past
- * the token budget is cut to its start and end, with the complete text and missing middle in temp files; images are saved
- * too, with their path next to them, because a script has no other way to hand their bytes on.
+ * the token budget is cut to its start and end, with the complete text and missing middle in temp files; inline images
+ * are saved too, with their path next to them, while deferred media attachments resolve from host-issued opaque handles
+ * without embedding raw base64.
  */
-import type { ImageContent, InputContent as Item, TextContent } from "@earendil-works/pi-ai";
+import type { DocumentOptions, ImageContent, TextContent, VideoOptions } from "@earendil-works/pi-ai";
 import type { CodemodeOutputItem, CodemodeResult } from "@earendil-works/pi-codemode/portable";
+import { errorMessage } from "../errors.ts";
+import {
+	isStoredMedia,
+	MEDIA_INLINE_MAX_BYTES,
+	mediaPlaceholder,
+	type PersistedContent,
+	type StoredMedia,
+} from "../media/content.ts";
+import { type MediaBlobRef, type MediaBlobStore, type MediaKind, mediaReader } from "../media/contract.ts";
+import { assertSupportedMedia, detectMediaMime } from "../media/mime.ts";
 import { fromBase64 } from "../tools/image-processor.ts";
+import type { JsonObject } from "../types.ts";
 
 /** Writes a file of the result under a fixed name; its path, or why it could not be written. */
 export type OutputFile = (
 	name: string,
 	data: string | Uint8Array,
 ) => Promise<{ readonly kind: "saved"; readonly path: string } | { readonly kind: "failed"; readonly error: string }>;
+
+/** Opaque host-issued attachment handle scoped to one code mode run. */
+export type CodemodeAttachmentHandle = string;
+
+/** Script-visible handle descriptor for deferred media attachments. */
+export type CodemodeAttachment = {
+	readonly type: "video" | "document" | "audio";
+	readonly handle: CodemodeAttachmentHandle;
+	readonly mimeType: string;
+	readonly size?: number;
+	readonly filename?: string;
+	readonly note?: string;
+};
+
+/** Persisted attachment metadata stored in `CodemodeRunDoc.attachments` (blob reference only, never raw base64). */
+export type CodemodeAttachmentRecord = {
+	readonly blobRef: MediaBlobRef;
+	readonly sha256: string;
+	readonly kind: MediaKind;
+	readonly mimeType: string;
+	readonly size: number;
+	readonly filename?: string;
+	readonly durationSec?: number;
+	readonly pageCount?: number;
+	readonly options?: JsonObject;
+};
+
+/** Attachment summary recorded on `CodemodeToolDetails` for UI cards without raw base64 or internal blob refs. */
+export type CodemodeAttachmentSummary = {
+	readonly handle: CodemodeAttachmentHandle;
+	readonly type: MediaKind;
+	readonly mimeType: string;
+	readonly size?: number;
+	readonly filename?: string;
+};
+
+/** Outcome of resolving one host-issued attachment handle. */
+export type ResolvedCodemodeAttachment =
+	| {
+			readonly kind: "resolved";
+			readonly media: StoredMedia;
+			readonly summary: CodemodeAttachmentSummary;
+	  }
+	| { readonly kind: "missing_handle" }
+	| { readonly kind: "missing_blob"; readonly ref: MediaBlobRef; readonly reason: "missing" | "corrupt" };
+
+/** Resolves an opaque host-issued attachment handle to its deferred media block or a deterministic failure state. */
+export type CodemodeAttachmentResolver = (
+	handle: CodemodeAttachmentHandle,
+	expectedKind: MediaKind,
+) => Promise<ResolvedCodemodeAttachment>;
 
 /** The tool's output limits, which the Harness enforces by cutting without a spill file: results stay inside them. */
 type Limits = { readonly maxBytes: number; readonly maxLines: number };
@@ -33,6 +96,17 @@ const IMAGE_EXTENSIONS: Record<string, string> = {
 	"image/webp": ".webp",
 };
 
+/** Internal output item union extending sandbox output with handle-backed attachments from script return values. */
+type OutputItem = CodemodeOutputItem | { readonly type: MediaKind; readonly handle: CodemodeAttachmentHandle };
+
+function capitalize(kind: MediaKind): string {
+	return `${kind.charAt(0).toUpperCase()}${kind.slice(1)}`;
+}
+
+function isMediaKind(value: unknown): value is MediaKind {
+	return value === "image" || value === "audio" || value === "video" || value === "document";
+}
+
 /** Like the script's `text()`: strings as is, other values as compact JSON. */
 function valueText(value: unknown): string {
 	if (typeof value === "string") return value;
@@ -40,29 +114,235 @@ function valueText(value: unknown): string {
 }
 
 /**
- * Lay out the script's output so the model can tell items apart: with more than one text item, each starts with a
- * `==> text N/M <==` line; `console` lines follow all other output in one `<console_output>` block.
+ * Append the script's return value as output items without `JSON.stringify`-ing large media payloads. Host-issued
+ * handles project to deferred attachments, and inline audio is validated on the media path.
  */
-function formatItems(output: readonly CodemodeOutputItem[]): Item[] {
+function appendReturnValue(output: OutputItem[], value: unknown): void {
+	if (typeof value === "object" && value !== null && !Array.isArray(value)) {
+		const block = value as Record<string, unknown>;
+		const type = block.type;
+		const note = typeof block.note === "string" && block.note !== "" ? block.note : undefined;
+		if (isMediaKind(type) && typeof block.handle === "string") {
+			if (note !== undefined) output.push({ type: "text", text: note });
+			const extra: Record<string, unknown> = {};
+			for (const [key, field] of Object.entries(block)) {
+				if (
+					key === "type" ||
+					key === "handle" ||
+					key === "mimeType" ||
+					key === "size" ||
+					key === "filename" ||
+					key === "durationSec" ||
+					key === "pageCount" ||
+					key === "options" ||
+					key === "note"
+				) {
+					continue;
+				}
+				extra[key] = field;
+			}
+			if (Object.keys(extra).length > 0) output.push({ type: "text", text: valueText(extra) });
+			output.push({ type, handle: block.handle });
+			return;
+		}
+		if (type === "video" && (typeof block.data === "string" || block.source !== undefined)) {
+			output.push({ type: "text", text: "[Video unavailable]" });
+			return;
+		}
+		if (type === "document" && (typeof block.data === "string" || block.source !== undefined)) {
+			output.push({ type: "text", text: "[Document unavailable]" });
+			return;
+		}
+		if (type === "audio" && typeof block.data === "string") {
+			if (note !== undefined) output.push({ type: "text", text: note });
+			output.push({
+				type: "audio",
+				data: block.data,
+				mimeType: typeof block.mimeType === "string" ? block.mimeType : "",
+			});
+			return;
+		}
+	}
+	output.push({ type: "text", text: valueText(value) });
+}
+
+function recordToStoredMedia(record: CodemodeAttachmentRecord): StoredMedia {
+	switch (record.kind) {
+		case "video":
+			return {
+				type: "video",
+				blobRef: record.blobRef,
+				sha256: record.sha256,
+				size: record.size,
+				mimeType: record.mimeType,
+				...(record.durationSec === undefined ? {} : { durationSec: record.durationSec }),
+				...(record.options === undefined ? {} : { options: record.options as unknown as VideoOptions }),
+			};
+		case "document":
+			return {
+				type: "document",
+				filename: record.filename ?? "document",
+				blobRef: record.blobRef,
+				sha256: record.sha256,
+				size: record.size,
+				mimeType: record.mimeType,
+				...(record.pageCount === undefined ? {} : { pageCount: record.pageCount }),
+				...(record.options === undefined ? {} : { options: record.options as unknown as DocumentOptions }),
+			};
+		case "audio":
+			return {
+				type: "audio",
+				blobRef: record.blobRef,
+				sha256: record.sha256,
+				size: record.size,
+				mimeType: record.mimeType,
+				...(record.durationSec === undefined ? {} : { durationSec: record.durationSec }),
+			};
+		case "image":
+			return {
+				type: "image",
+				blobRef: record.blobRef,
+				sha256: record.sha256,
+				size: record.size,
+				mimeType: record.mimeType,
+			};
+	}
+}
+
+/** Build the default attachment resolver from a run's `attachments` map and optional `MediaBlobStore`. */
+export function createAttachmentResolver(
+	attachments: Readonly<Record<CodemodeAttachmentHandle, CodemodeAttachmentRecord>> | undefined,
+	blobs: MediaBlobStore | undefined,
+): CodemodeAttachmentResolver {
+	return async (handle, expectedKind) => {
+		const record = attachments === undefined || !Object.hasOwn(attachments, handle) ? undefined : attachments[handle];
+		if (record === undefined || record.kind !== expectedKind) {
+			return { kind: "missing_handle" };
+		}
+		if (blobs !== undefined) {
+			const state = await blobs.verify(record.blobRef);
+			if (state.kind !== "present") {
+				return { kind: "missing_blob", ref: record.blobRef, reason: state.kind };
+			}
+		}
+		return {
+			kind: "resolved",
+			media: recordToStoredMedia(record),
+			summary: {
+				handle,
+				type: record.kind,
+				mimeType: record.mimeType,
+				size: record.size,
+				...(record.filename === undefined ? {} : { filename: record.filename }),
+			},
+		};
+	};
+}
+
+/** Validate inline audio base64 and sniffed MIME; externalize payloads above `MEDIA_INLINE_MAX_BYTES`. */
+async function formatInlineAudio(
+	data: string,
+	declaredMimeType: string,
+	blobs: MediaBlobStore | undefined,
+): Promise<PersistedContent> {
+	const base64 = data.replace(/\s+/g, "");
+	if (
+		!declaredMimeType.toLowerCase().startsWith("audio/") ||
+		base64.length === 0 ||
+		base64.length % 4 !== 0 ||
+		!/^[A-Za-z0-9+/]+={0,2}$/.test(base64)
+	) {
+		return { type: "text", text: "[Audio omitted: expected base64 data and an audio MIME type.]" };
+	}
+	let bytes: Uint8Array;
+	try {
+		bytes = fromBase64(base64);
+	} catch (error) {
+		return { type: "text", text: `[Audio omitted: invalid base64 (${errorMessage(error)})]` };
+	}
+	let detected: string | undefined;
+	try {
+		detected = await detectMediaMime(mediaReader(bytes), declaredMimeType);
+	} catch (error) {
+		return { type: "text", text: `[Audio omitted: ${errorMessage(error)}]` };
+	}
+	if (detected === undefined || assertSupportedMedia(detected) !== "audio") {
+		return { type: "text", text: `[Audio omitted: unsupported audio format (${declaredMimeType})]` };
+	}
+	if (bytes.byteLength > MEDIA_INLINE_MAX_BYTES) {
+		if (blobs === undefined) {
+			return { type: "text", text: "[Audio omitted: exceeds inline size limit without a media blob store.]" };
+		}
+		const descriptor = await blobs.put(bytes, { mimeType: detected });
+		return {
+			type: "audio",
+			blobRef: descriptor.ref,
+			sha256: descriptor.sha256,
+			size: descriptor.size,
+			mimeType: descriptor.mimeType,
+		};
+	}
+	return { type: "audio", data: base64, mimeType: detected };
+}
+
+/**
+ * Lay out the script's output so the model can tell items apart: with more than one text item, each starts with a
+ * `==> text N/M <==` line; `console` lines follow all other output in one `<console_output>` block; opaque attachment
+ * handles resolve through `resolveAttachment`.
+ */
+async function formatItems(
+	output: readonly OutputItem[],
+	resolveAttachment: CodemodeAttachmentResolver,
+	blobs: MediaBlobStore | undefined,
+): Promise<{ items: PersistedContent[]; attachments: CodemodeAttachmentSummary[] }> {
 	const total = output.filter((item) => item.type === "text" && !item.console).length;
-	const items: Item[] = [];
+	const items: PersistedContent[] = [];
 	const consoleLines: string[] = [];
+	const seenHandles = new Set<string>();
+	const attachments: CodemodeAttachmentSummary[] = [];
 	let index = 0;
 	for (const item of output) {
-		// Only hosts that issued handles can resolve them to native attachments.
-		if (item.type === "video") items.push({ type: "text", text: "[Video unavailable]" });
-		else if (item.type === "document") items.push({ type: "text", text: "[Document unavailable]" });
-		else if (item.type !== "text") items.push(item);
-		else if (item.console) consoleLines.push(item.text);
-		else {
-			index++;
-			items.push({ type: "text", text: total > 1 ? `==> text ${index}/${total} <==\n${item.text}` : item.text });
+		if (item.type === "text") {
+			if (item.console) {
+				consoleLines.push(item.text);
+			} else {
+				index++;
+				items.push({ type: "text", text: total > 1 ? `==> text ${index}/${total} <==\n${item.text}` : item.text });
+			}
+			continue;
 		}
+		if ("handle" in item) {
+			const resolved = await resolveAttachment(item.handle, item.type);
+			switch (resolved.kind) {
+				case "resolved":
+					items.push(resolved.media);
+					if (!seenHandles.has(resolved.summary.handle)) {
+						seenHandles.add(resolved.summary.handle);
+						attachments.push(resolved.summary);
+					}
+					break;
+				case "missing_handle":
+					items.push({
+						type: "text",
+						text: `[${capitalize(item.type)} unavailable: missing attachment ${item.handle}]`,
+					});
+					break;
+				case "missing_blob":
+					items.push(mediaPlaceholder(item.type, resolved.ref, resolved.reason));
+					break;
+			}
+			continue;
+		}
+		if (item.type === "audio") {
+			items.push(await formatInlineAudio(item.data, item.mimeType, blobs));
+			continue;
+		}
+		items.push(item);
 	}
 	if (consoleLines.length > 0) {
 		items.push({ type: "text", text: `<console_output>\n${consoleLines.join("\n")}\n</console_output>` });
 	}
-	return items;
+	return { items, attachments };
 }
 
 /**
@@ -70,8 +350,8 @@ function formatItems(output: readonly CodemodeOutputItem[]): Item[] {
  * non-empty part, not the joined text: reading the end of a growing concatenation makes V8 copy it on every item, which
  * is quadratic.
  */
-function joinAdjacentText(items: readonly Item[]): Item[] {
-	const joined: Item[] = [];
+function joinAdjacentText(items: readonly PersistedContent[]): PersistedContent[] {
+	const joined: PersistedContent[] = [];
 	let parts: string[] = [];
 	let lastPart = "";
 	const flush = () => {
@@ -101,11 +381,11 @@ function joinAdjacentText(items: readonly Item[]): Item[] {
  * end of the text, and media follow it. Save both the complete text and just the part the model has not seen.
  */
 async function truncate(
-	items: readonly Item[],
+	items: readonly PersistedContent[],
 	maxTokens: number,
 	limits: Limits,
 	write: OutputFile,
-): Promise<{ items: Item[]; fullOutputPath?: string; omittedOutputPath?: string }> {
+): Promise<{ items: PersistedContent[]; fullOutputPath?: string; omittedOutputPath?: string }> {
 	const texts = items.filter((item): item is TextContent => item.type === "text").map((item) => item.text);
 	const combined = texts.join("\n");
 	// Within the limits too: a UTF-16 unit is at most 3 UTF-8 bytes, and the rest of the result is a few short lines.
@@ -135,8 +415,11 @@ async function truncate(
 	};
 }
 
-/** Save each image to a file and put a text item with its path before it; an image shown twice is saved once. */
-async function saveImages(items: readonly Item[], write: OutputFile): Promise<Item[]> {
+/**
+ * Save each inline image to a file and put a text item with its path before it; an image shown twice is saved once.
+ * Deferred blob-backed attachments are never re-encoded or duplicated as base64.
+ */
+async function saveImages(items: readonly PersistedContent[], write: OutputFile): Promise<PersistedContent[]> {
 	const labels = new Map<string, Promise<string>>();
 	const label = async ({ data, mimeType }: ImageContent, index: number): Promise<string> => {
 		const bytes = fromBase64(data);
@@ -148,8 +431,8 @@ async function saveImages(items: readonly Item[], write: OutputFile): Promise<It
 			: `[Image (${kind}) could not be saved: ${saved.error}]`;
 	};
 	const result = await Promise.all(
-		items.map(async (item): Promise<Item[]> => {
-			if (item.type !== "image") return [item];
+		items.map(async (item): Promise<PersistedContent[]> => {
+			if (item.type !== "image" || isStoredMedia(item)) return [item];
 			let pending = labels.get(item.data);
 			if (pending === undefined) {
 				pending = label(item, labels.size + 1);
@@ -181,7 +464,7 @@ function formatError(
 	return `${head}\n\n${summary}`;
 }
 
-/** The script result's content and, when cut, the paths of the complete and omitted text. */
+/** The script result's content, resolved attachment summaries, and, when cut, the paths of complete and omitted text. */
 export async function formatResult(
 	result: CodemodeResult,
 	options: {
@@ -192,11 +475,20 @@ export async function formatResult(
 		readonly calls: readonly { name: string; status: string }[];
 		readonly limits: Limits;
 		readonly write: OutputFile;
+		readonly attachments?: Readonly<Record<CodemodeAttachmentHandle, CodemodeAttachmentRecord>>;
+		readonly blobs?: MediaBlobStore;
+		readonly resolveAttachment?: CodemodeAttachmentResolver;
 	},
-): Promise<{ content: Item[]; fullOutputPath?: string; omittedOutputPath?: string }> {
-	const output = [...result.output];
-	if (result.ok && result.value !== undefined) output.push({ type: "text", text: valueText(result.value) });
-	const items = formatItems(output);
+): Promise<{
+	content: PersistedContent[];
+	fullOutputPath?: string;
+	omittedOutputPath?: string;
+	attachments?: CodemodeAttachmentSummary[];
+}> {
+	const output: OutputItem[] = [...result.output];
+	if (result.ok && result.value !== undefined) appendReturnValue(output, result.value);
+	const resolver = options.resolveAttachment ?? createAttachmentResolver(options.attachments, options.blobs);
+	const { items, attachments } = await formatItems(output, resolver, options.blobs);
 	if (!result.ok) items.push({ type: "text", text: `Script error:\n${formatError(result, options.calls)}` });
 	const generated = options.generatedImages;
 	if (generated > 0 && !items.some((item) => item.type === "image")) {
@@ -217,5 +509,6 @@ export async function formatResult(
 	return {
 		content: [{ type: "text", text: header }, ...content],
 		...paths,
+		...(attachments.length > 0 ? { attachments } : {}),
 	};
 }

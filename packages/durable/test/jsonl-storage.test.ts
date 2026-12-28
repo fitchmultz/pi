@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { err, FileError, type FileSystem, type Result } from "../src/env/index.ts";
 import { NodeExecutionEnv } from "../src/env/node.ts";
 import { idFromNumber } from "../src/ids.ts";
+import type { MediaBlobStore } from "../src/media/contract.ts";
 import { JsonlStorage, type JsonlStorageOptions, JsonlStorageReadOnlyError } from "../src/storage/jsonl/index.ts";
 import { openNodeJsonlStorage } from "../src/storage/jsonl/node.ts";
 import { commitWrites } from "../src/testing/commit-writes.ts";
@@ -67,6 +68,10 @@ class ReopeningStorage implements Storage {
 	constructor(current: JsonlStorage, directory: string) {
 		this.current = current;
 		this.directory = directory;
+	}
+
+	get media(): MediaBlobStore {
+		return this.current.media;
 	}
 
 	async commit(

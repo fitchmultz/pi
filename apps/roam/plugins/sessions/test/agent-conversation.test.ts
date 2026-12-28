@@ -4,7 +4,7 @@
 // compaction's cancel, with Read; Configure Read; a withholding cuts a held feed live; an archived session admits
 // nobody); one Durable observation per conversation however many people read it, and a reload of the harness plugin
 // while it is followed fails nothing; conversations by key (the main one, a later one, a key of none); images as
-// references in the view and in pages, their bytes through `image`; a send recorded with its person as the author
+// references in the view and in pages, their bytes through `media`; a send recorded with its person as the author
 // (ERNDL-1485), a request id each sender's own, the session's own worker and the server refused; to a working agent a
 // send steers or queues as its sender chose (`whenBusy`); a queued message taken back by its sender alone (never a Stop
 // holder), the rest of the queue running; a compaction asked by hand (Configure: an Editor's, never a Participant's)
@@ -65,6 +65,7 @@ import {
 	ChatEntry,
 	type EntriesPage,
 	type ImageReference,
+	MEDIA_CHUNK_BYTES,
 } from "../contract.ts";
 import { StopsDoc } from "../stop.ts";
 import { type SessionsServer, sessionsServer } from "./sessions.ts";
@@ -152,12 +153,13 @@ describe("admission by the agent thing's ticks", () => {
 	it("a Viewer gets the view, pages and images; a Participant also Send and Stop (abort, cancelCompaction); an Editor also Configure's compact", async () => {
 		const ann = await s.n.person("Ann");
 		const person = { kind: "person", person: ann.person } as const;
-		const reading = ["entries", "image", "read", "view"];
+		const reading = ["entries", "media", "mediaInfo", "read", "view"];
 		const writing = [
 			"abort",
 			"cancelCompaction",
 			"entries",
-			"image",
+			"media",
+			"mediaInfo",
 			"read",
 			"returned",
 			"send",
@@ -278,7 +280,7 @@ describe("conversations by key", () => {
 });
 
 describe("images as references", () => {
-	it("a view and a page carry references, never bytes; image answers a part's bytes", async () => {
+	it("a view and a page carry references, never bytes; media answers a part's bytes", async () => {
 		const ann = await s.n.person("Ann");
 		const harness = await w.harness(context);
 		const screenshot = pngOf(2_000_000, 1280, 720);
@@ -304,10 +306,26 @@ describe("images as references", () => {
 			const reference = (shown.model![0]!.content as unknown[])[1] as ImageReference;
 			assert.deepEqual(
 				{ ...reference, ref: undefined },
-				{ type: "image", mimeType: "image/png", ref: undefined, width: 1280, height: 720 },
+				{ type: "image", mimeType: "image/png", ref: undefined, width: 1280, height: 720, size: 2_000_000 },
 			);
-			const bytes = await feed.image(reference.ref, ctx);
-			assert.equal(Buffer.from(bytes).toString("base64"), screenshot);
+			const info = await feed.mediaInfo(reference.ref, ctx);
+			assert.equal(info.state, "present");
+			assert.equal(info.size, 2_000_000);
+			const bytes: Uint8Array[] = [];
+			let offset = 0;
+			while (offset < info.size) {
+				const chunk = await feed.media({ ref: reference.ref, offset, length: MEDIA_CHUNK_BYTES }, ctx);
+				assert.equal(chunk.state, "present");
+				assert.equal(chunk.offset, offset);
+				assert.equal(chunk.total, info.size);
+				assert.equal(chunk.bytes.length, Math.min(MEDIA_CHUNK_BYTES, info.size - offset));
+				offset += chunk.bytes.length;
+				assert.equal(chunk.next, offset);
+				assert.equal(chunk.eof, offset === info.size);
+				bytes.push(chunk.bytes);
+			}
+			assert.equal(Buffer.concat(bytes).toString("base64"), screenshot);
+			await assert.rejects(feed.media({ ref: reference.ref, offset: 0, length: MEDIA_CHUNK_BYTES + 1 }, ctx));
 			const page = (await feed.entries(
 				{ maxEntry: ids.entry(view.entries[0]!.id - 1), limit: 10 },
 				ctx,
@@ -315,13 +333,13 @@ describe("images as references", () => {
 			assert.equal(page.items.length, 10);
 			assert.ok(JSON.stringify(page).length < 20 * 1024, "the page carries references");
 			assert.equal(page.more, false);
-			await assert.rejects(feed.image({ kind: "entry", entry: shown.id, message: 0, part: 0 }, ctx), /no image/);
+			await assert.rejects(feed.mediaInfo({ kind: "entry", entry: shown.id, message: 0, part: 0 }, ctx), /no media/);
 		});
 	});
 });
 
 describe("a queued input's images", () => {
-	it("travel as references in the view's queue; image answers their bytes while queued", async () => {
+	it("keeps reading the same reference across placement of a queued input", async () => {
 		const ann = await s.n.person("Ann");
 		const harness = await w.harness(context);
 		const gate = Promise.withResolvers<void>();
@@ -352,8 +370,19 @@ describe("a queued input's images", () => {
 			const reference = (queued(view)[0]!.content as ImageReference[])[0]!;
 			assert.equal(reference.ref.kind, "queued");
 			assert.deepEqual([reference.width, reference.height], [64, 32]);
-			assert.equal(Buffer.from(await feed.image(reference.ref, ctx)).toString("base64"), shot);
+			const first = await feed.media({ ref: reference.ref, offset: 0, length: 1025 }, ctx);
+			assert.equal(first.state, "present");
+			assert.equal(first.eof, false);
 			gate.resolve();
+			await until(
+				feed.view,
+				(value) => queued(value as ConversationView | null).length === 0,
+				within("placed", ctx),
+			);
+			const last = await feed.media({ ref: reference.ref, offset: first.next, length: MEDIA_CHUNK_BYTES }, ctx);
+			assert.equal(last.state, "present");
+			assert.equal(last.eof, true);
+			assert.equal(Buffer.concat([first.bytes, last.bytes]).toString("base64"), shot);
 		});
 	});
 });
@@ -597,6 +626,7 @@ describe("taking back a queued message", () => {
 			assert.equal(await feed.withdraw({ item: second! }, ctx), "gone", "taken back once");
 			const record = await (await harness.durable.submission(second!, ctx))!.status(ctx);
 			assert.equal(record.status, "unanswered");
+			await assert.rejects(feed.mediaInfo({ kind: "queued", item: second!, part: 0 }, ctx), /no media/);
 			// The first, placed: its submission is no queued item any more.
 			const placed = await harness.durable.inspect(ctx);
 			const firstId = placed.submissions.find((each) => each.status === "placed" && each.entry === first.id)?.id;

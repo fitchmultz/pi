@@ -39,6 +39,7 @@ export {
 	type GenerationResult,
 	GenerationTask,
 } from "./harness/generation.ts";
+export { bindMediaProvider, prepareBoundMedia } from "./harness/google-files.ts";
 export { DEFAULT_HARNESS_IDENTITY, Harness } from "./harness/harness.ts";
 export { InboxDoc, type InboxItem, type InboxState, type WithdrawnInput } from "./harness/inbox.ts";
 export {
@@ -148,6 +149,12 @@ export type {
 } from "./harness/types.ts";
 export { recordUsage, UsageDoc, type UsageState } from "./harness/usage.ts";
 export type { ConversationView, ConversationWindow } from "./harness/view.ts";
+export * from "./media/content.ts";
+export * from "./media/contract.ts";
+export * from "./media/materialize.ts";
+export * from "./media/mime.ts";
+export { sha256Hex } from "./media/sha256.ts";
+export { CorruptMediaError } from "./media/store.ts";
 export { createSession } from "./session/session.ts";
 export {
 	defineSignal,

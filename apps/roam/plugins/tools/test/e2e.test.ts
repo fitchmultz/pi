@@ -24,7 +24,13 @@ import {
 import { Machine, ThisDevice } from "@earendil-works/pi-roam/v1/environments";
 import { CodemodeKind, DEFAULT_MAX_OUTPUT_TOKENS } from "@earendil-works/pi-roam/v1/harness";
 import { builtInPlugin, ids, pluginFacet } from "@earendil-works/pi-roam/v1/testing";
-import { fauxAssistantMessage, fauxText, fauxToolCall, ROOT_CONVERSATION_ID } from "@earendil-works/pi-roam/v1/worker";
+import {
+	fauxAssistantMessage,
+	fauxText,
+	fauxToolCall,
+	materializeContent,
+	ROOT_CONVERSATION_ID,
+} from "@earendil-works/pi-roam/v1/worker";
 import type { OpenHarness } from "@earendil-works/pi-roam/v1/worker/harness";
 import { type HeldThing, interfaceSlot } from "@earendil-works/pi-roam/v1/worker/harness";
 import {
@@ -267,7 +273,9 @@ describe("the coding tools in the harness", () => {
 		assert.equal(read!.isError, false, read!.text);
 		const [image] = read!.images;
 		assert.equal(image?.mimeType, "image/png");
-		const size = pngSize(Buffer.from(image!.data, "base64"));
+		const [materialized] = await materializeContent([image!], harness.media);
+		assert.ok(materialized?.type === "image");
+		const size = pngSize(Buffer.from(materialized.data, "base64"));
 		assert.ok(size.width <= 2000 && size.height <= 2000, JSON.stringify(size));
 		assert.deepEqual(world.errors, []);
 	});

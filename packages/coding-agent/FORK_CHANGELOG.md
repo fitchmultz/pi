@@ -352,6 +352,7 @@
 - Running Codemode scripts now discover and call newly registered tools and see updated descriptions and schemas immediately. MCP discovery refreshes expired catalogs even without notifications, and header retries update registered tools (PIF-456).
 - Timed-out or cancelled extension commands now stop their process trees. RPC prompt helpers stop waiting on handled prompts, failures and child exits.
 - Appending to a deleted session journal restores the header and history. Codemode reads only new store entries on the same branch, and streaming text no longer invalidates the footer on every token.
+- Attachment reads identify tracks after long media headers and distinguish audio from video in mixed containers. Oversized requests omit avoidable attachment bytes even when text alone exceeds the limit.
 
 ### Removed
 

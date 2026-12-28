@@ -15,7 +15,7 @@ import {
 } from "@earendil-works/pi-roam/v1/web";
 import { type ComponentProps, use } from "react";
 import { saidValue } from "../chips.tsx";
-import { imagesOf, saidOf, textOf } from "../content.ts";
+import { saidOf, textOf } from "../content.ts";
 import { EntryRenderers } from "../contract.web.ts";
 import { conversationDraft, useDraftStore } from "../draft.ts";
 import { type QueuedInput, showsQueuedInput } from "../live-store.ts";
@@ -24,7 +24,7 @@ import { messages } from "../messages.ts";
 import { SendersContext, SOMEONE, sameAuthor, senderOf } from "../senders.ts";
 import { type TranscriptShared, useLiveSelection, useLiveSlice, useTranscript } from "../transcript-context.ts";
 import { DrawnBody } from "./entry-row.tsx";
-import { Images } from "./images.tsx";
+import { Media } from "./media.tsx";
 import styles from "./rows.module.css";
 import { type MessageAction, UserMessage } from "./user-row.tsx";
 
@@ -52,7 +52,7 @@ export function QueuedRow({ item }: { readonly item: number }) {
 		sender: queued.entry !== undefined && author === undefined ? SOMEONE : senderOf(author, senders),
 		text: textOf(content),
 		mentions,
-		images: <Images images={imagesOf(content)} />,
+		media: <Media content={content} />,
 		pending: true,
 		note: shared ? undefined : labels.queued(queued.mode),
 		// A drawn input (a page's send) shows its renderer's body, without the words its model message holds.
@@ -60,7 +60,7 @@ export function QueuedRow({ item }: { readonly item: number }) {
 			? {}
 			: {
 					text: "",
-					images: undefined,
+					media: undefined,
 					body: <DrawnBody committed={undefined} data={drawn.data} kind={queued.entry!.kind} Render={Render} />,
 				}),
 	};

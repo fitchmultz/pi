@@ -68,6 +68,7 @@ export function serveMcpServer(host: FacetHost<PiRoamPrincipal>): void {
 				inputSchemas: () => connection.inputSchemas,
 				outputSchemas: () => connection.outputSchemas,
 				instructions: () => connection.instructions,
+				hasResources: () => connection.hasResources,
 				setTransport: async ({ transport }, ctx) => {
 					await unsourced(ctx);
 					// Kept from its first commit and never marked later: nothing marks it between this read and the write.
@@ -112,6 +113,8 @@ export function serveMcpServer(host: FacetHost<PiRoamPrincipal>): void {
 					return null;
 				},
 				call: (args, ctx) => connection.call(args, ctx),
+				listResources: (args, ctx) => connection.listResources(args, ctx),
+				readResource: (args, ctx) => connection.readResource(args, ctx),
 			};
 		},
 		// Its input placed once before (`prepare`, or the keeper of this Pi's mcp.json), and judged by device policy.

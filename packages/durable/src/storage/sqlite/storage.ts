@@ -4,6 +4,7 @@ import type { JsonValue } from "@earendil-works/chord/json";
 import { BOUND_LIMIT, type SqliteDatabase, type SqliteExecutor, type SqliteValue } from "@earendil-works/chord/sqlite";
 import { StorageRequestError } from "../../errors.ts";
 import { idFromNumber, seqFromNumber } from "../../ids.ts";
+import type { MediaBlobStore } from "../../media/contract.ts";
 import type {
 	CommitResult,
 	ConversationId,
@@ -36,6 +37,7 @@ import type {
 } from "../../types.ts";
 import { nextCursor, type ScanStart, scanStart } from "../scan.ts";
 import { CommitState, claimOf, type DocumentAction, PendingWrites, prepareDocumentActions } from "./commit.ts";
+import { SqliteMediaStore } from "./media.ts";
 import { applySqliteMigrationsForSchema } from "./migrations.ts";
 import { addressParts, isCurrentOnly, parseJson, scopeColumns } from "./rows.ts";
 import { createSqliteSchema, type SqliteSchema } from "./schema.ts";
@@ -115,18 +117,20 @@ function watchCalls(executor: SqliteExecutor, calls: CheckCalls): SqliteExecutor
 
 /** Portable SQLite implementation of the Pico storage contract. */
 export class SqliteStorage implements Storage {
+	readonly media: MediaBlobStore;
 	private readonly db: SqliteDatabase;
 	private readonly schema: SqliteSchema;
 	private nextId: number;
 	private closed = false;
 	private closing: Promise<void> | undefined;
-	private admittedReads = 0;
-	private readsDrained: (() => void) | undefined;
+	private activeOperations = 0;
+	private operationsDrained: (() => void) | undefined;
 
 	private constructor(db: SqliteDatabase, schema: SqliteSchema, nextId: number) {
 		this.db = db;
 		this.schema = schema;
 		this.nextId = nextId;
+		this.media = new SqliteMediaStore(schema.tables, (operation) => this.admitOperation(() => operation(db)));
 	}
 
 	/** Initialize storage over an owned SQLite database facade. */
@@ -134,6 +138,8 @@ export class SqliteStorage implements Storage {
 		try {
 			const schema = createSqliteSchema(options.prefix);
 			await applySqliteMigrationsForSchema(db, schema);
+			// A crash while reading an attachment can leave unpublished chunks under a temporary key.
+			await db.run(`DELETE FROM ${schema.tables.mediaBlobChunks} WHERE ref GLOB 'stage:*'`);
 			const metadata = await db.get<MetadataRow>(
 				`SELECT next_id, next_seq FROM ${schema.tables.durableMetadata} WHERE singleton = 1`,
 			);
@@ -342,7 +348,7 @@ export class SqliteStorage implements Storage {
 		idOrContext: EntryId | Context,
 		context?: Context,
 	): Promise<{ readonly entry: EntryRecord; readonly commitSeq: Seq } | undefined> {
-		return this.admitRead(() => this.readEntry(idOrConversationId, idOrContext, context));
+		return this.admitOperation(() => this.readEntry(idOrConversationId, idOrContext, context));
 	}
 
 	findLatestHeadMarker(
@@ -350,7 +356,7 @@ export class SqliteStorage implements Storage {
 		atOrBeforeEntryId: EntryId | undefined,
 		_context: Context,
 	): Promise<(EntryRecord & { readonly head: EntryId }) | undefined> {
-		return this.admitRead(() => this.readLatestHeadMarker(conversationId, atOrBeforeEntryId));
+		return this.admitOperation(() => this.readLatestHeadMarker(conversationId, atOrBeforeEntryId));
 	}
 
 	scanEntries(
@@ -359,7 +365,7 @@ export class SqliteStorage implements Storage {
 		cursor: Cursor | undefined,
 		_context: Context,
 	): Promise<Page<EntryRecord, Cursor>> {
-		return this.admitRead(() => this.readEntries(query, limit, cursor));
+		return this.admitOperation(() => this.readEntries(query, limit, cursor));
 	}
 
 	private async readEntry(
@@ -671,25 +677,25 @@ export class SqliteStorage implements Storage {
 	}
 
 	private async closeDatabase(): Promise<void> {
-		if (this.admittedReads > 0) {
+		if (this.activeOperations > 0) {
 			await new Promise<void>((resolve) => {
-				this.readsDrained = resolve;
+				this.operationsDrained = resolve;
 			});
 		}
 		await this.db.close();
 	}
 
 	/**
-	 * Run a read that issues several queries. Close waits for admitted reads, so their later queries never reach a
-	 * closed database. Single-query reads and transactions are already ordered before close by the database.
+	 * Close waits for operations that can issue several queries, so their later queries never reach a closed database.
+	 * Single-query reads and transactions are already ordered before close by the database.
 	 */
-	private async admitRead<T>(read: () => Promise<T>): Promise<T> {
+	private async admitOperation<T>(operation: () => Promise<T>): Promise<T> {
 		this.assertOpen();
-		this.admittedReads++;
+		this.activeOperations++;
 		try {
-			return await read();
+			return await operation();
 		} finally {
-			if (--this.admittedReads === 0) this.readsDrained?.();
+			if (--this.activeOperations === 0) this.operationsDrained?.();
 		}
 	}
 

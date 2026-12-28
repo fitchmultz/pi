@@ -131,6 +131,9 @@ export function tableKeys(writes: readonly StorageWrite[], keys: string[]): void
  * `ALL_KEYS`. Commits and `close()` pass through; the line never commits through it.
  */
 export class GatedStorage implements Storage {
+	get media() {
+		return this.#storage.media;
+	}
 	readonly #storage: Storage;
 	readonly #touch: (key: string) => Promise<void> | undefined;
 

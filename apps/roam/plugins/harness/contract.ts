@@ -1,7 +1,7 @@
 // The harness plugin's contract (`@earendil-works/pi-roam/v1/harness`, target §9): conversations' names, places and models,
 // and who sent an input. Data only; browser-safe (Durable's types only, nothing of Durable loads).
 
-import type { ConversationId, InputEntry, UserInput } from "@earendil-works/pi-durable";
+import type { ConversationId, InputEntry, MediaBlobRef, PersistedContent, UserInput } from "@earendil-works/pi-durable";
 import {
 	arr,
 	type Brand,
@@ -9,6 +9,7 @@ import {
 	int,
 	type JsonValue,
 	lit,
+	num,
 	obj,
 	oneOf,
 	opt,
@@ -212,15 +213,81 @@ type InputData = {
  */
 export type ChatDigest = { readonly text: string; readonly messages: number };
 
+/** A content-addressed media blob reference (`sha256-<64 lowercase hex>`). */
+const MediaBlobRefSchema = str<MediaBlobRef>({ pattern: "^sha256-[0-9a-f]{64}$" });
+
+/** Common fields of a deferred media block stored in Durable's `MediaBlobStore`. */
+const MEDIA_BLOB_FIELDS = {
+	blobRef: MediaBlobRefSchema,
+	sha256: str({ pattern: "^[0-9a-f]{64}$" }),
+	size: int({ min: 0 }),
+};
+
+const MediaResolution = oneOf("low", "medium", "high");
+
+const VideoOptionsSchema = obj({
+	startSec: opt(num({ min: 0 })),
+	endSec: opt(num({ min: 0 })),
+	fps: opt(num()),
+	resolution: opt(oneOf("low", "high")),
+	layers: opt(arr(oneOf("frames", "audio", "transcript"))),
+	processing: opt(oneOf("auto", "static", "agentic")),
+});
+
+const DocumentOptionsSchema = obj({
+	startPage: opt(int({ min: 1 })),
+	endPage: opt(int({ min: 1 })),
+});
+
+const IMAGE_META = {
+	mimeType: str(),
+	width: opt(int({ min: 0 })),
+	height: opt(int({ min: 0 })),
+	resolution: opt(MediaResolution),
+};
+
+const AUDIO_META = {
+	mimeType: str(),
+	durationSec: opt(num({ min: 0 })),
+};
+
+const VIDEO_META = {
+	mimeType: str(),
+	durationSec: opt(num({ min: 0 })),
+	options: opt(VideoOptionsSchema),
+};
+
+const DOCUMENT_META = {
+	filename: str(),
+	mimeType: str(),
+	pageCount: opt(int({ min: 0 })),
+	resolution: opt(MediaResolution),
+	options: opt(DocumentOptionsSchema),
+};
+
+/** One content block in a mention's expansion: text, or inline or deferred media (never a local file source). */
+export const ExpandedContent = union([
+	obj({ type: lit("text"), text: str() }),
+	obj({ type: lit("image"), data: str(), ...IMAGE_META }),
+	obj({ type: lit("image"), ...MEDIA_BLOB_FIELDS, ...IMAGE_META }),
+	obj({ type: lit("audio"), data: str(), ...AUDIO_META }),
+	obj({ type: lit("audio"), ...MEDIA_BLOB_FIELDS, ...AUDIO_META }),
+	obj({ type: lit("video"), data: str(), ...VIDEO_META }),
+	obj({ type: lit("video"), ...MEDIA_BLOB_FIELDS, ...VIDEO_META }),
+	obj({ type: lit("document"), data: str(), ...DOCUMENT_META }),
+	obj({ type: lit("document"), ...MEDIA_BLOB_FIELDS, ...DOCUMENT_META }),
+]);
+
+/** One content block in a mention's expansion (see `ExpandedContent`). */
+export type ExpandedContent = Static<typeof ExpandedContent>;
+
 /**
  * A mention with its expansion (what `Expansion` answers, the harness places): what the input stores of it (its block
- * count from `content`) and its text and image blocks, as a user message holds them.
+ * count from `content`) and its text and media blocks, as a user message holds them.
  */
 export const ExpandedMention = obj({
 	mention: obj({ ...PLACED_FIELDS, outcome: OUTCOME }),
-	content: arr(
-		union([obj({ type: lit("text"), text: str() }), obj({ type: lit("image"), data: str(), mimeType: str() })]),
-	),
+	content: arr(ExpandedContent),
 });
 
 /** A mention with its expansion (see `ExpandedMention`). */
@@ -294,14 +361,15 @@ export function inputDraft(
 						drawn: drawn.data,
 					} satisfies DrawnData as unknown as InputEntry["data"],
 				};
+	const content: PersistedContent[] = [
+		{ type: "text", text: senderText(author) },
+		...(digest === undefined ? [] : [{ type: "text" as const, text: digest.text }]),
+		{ type: "text", text: said },
+		...expansions.flatMap(({ content: blocks }) => blocks),
+	];
 	return {
 		type: "input",
-		content: [
-			{ type: "text", text: senderText(author) },
-			...(digest === undefined ? [] : [{ type: "text" as const, text: digest.text }]),
-			{ type: "text", text: said },
-			...expansions.flatMap(({ content }) => content),
-		],
+		content,
 		entry,
 		...((author.kind === "person" && drawn === undefined) || author.kind === "agent"
 			? {}

@@ -30,6 +30,7 @@ import {
 	LiveDoc,
 	type LiveState,
 	MemoryStorage,
+	type PersistedMessage,
 	ProviderDoc,
 	type RunEnd,
 	type SubmissionId,
@@ -194,12 +195,12 @@ async function live(chat: Chat) {
 	return (await chat.harness.snapshot(LiveDoc, chat.root.id, context)) ?? {};
 }
 
-function userText(message: Message | undefined): string {
+function userText(message: PersistedMessage | undefined): string {
 	return textOf(message) ?? "";
 }
 
 /** Text of the first user message; a leading baseline system message comes before it. */
-function firstUserText(messages: readonly Message[]): string {
+function firstUserText(messages: readonly PersistedMessage[]): string {
 	return userText(messages.find((message) => message.role === "user"));
 }
 
@@ -1446,7 +1447,7 @@ describe("compaction estimates and interactions", () => {
 			},
 			context,
 		);
-		let messages: readonly Message[] = [];
+		let messages: readonly PersistedMessage[] = [];
 		addHooks(chat.setup.registry, CompactionTask, {
 			beforeCompact: (compaction) => {
 				messages = compaction.messages;

@@ -3,7 +3,7 @@
 import { described, obj, oneOf, opt, type Static, str } from "@earendil-works/pi-roam/v1";
 import { inputAuthor, saidParts } from "@earendil-works/pi-roam/v1/harness";
 import { HistoryEntryId } from "@earendil-works/pi-roam/v1/search";
-import type { EntryId, EntryRecord, UserMessage } from "@earendil-works/pi-roam/v1/worker";
+import type { EntryId, EntryRecord, PersistedContent } from "@earendil-works/pi-roam/v1/worker";
 
 /** An excerpt has only the displayed role, author and words, never the entry's raw model or data. */
 export const HistoryExcerpt = obj({
@@ -112,7 +112,7 @@ function renderEntry(record: EntryRecord, results: ReadonlyMap<string, boolean>)
 	return text === "" ? undefined : { entry, role: "assistant", text };
 }
 
-function userText(content: string | Readonly<Exclude<UserMessage["content"], string>>): string {
+function userText(content: string | readonly PersistedContent[]): string {
 	return typeof content === "string"
 		? content
 		: content

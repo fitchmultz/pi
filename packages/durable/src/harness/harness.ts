@@ -245,6 +245,7 @@ class HarnessImpl<Tool extends ToolRegistration> extends SessionImpl implements 
 		const settings = () => resolveSettings(hostSettings());
 		const models = currentModels(options.models, options.identity);
 		this.#tasks = new TaskScheduler({
+			images: options.images,
 			telemetry: options.telemetry,
 			session: this,
 			storage,

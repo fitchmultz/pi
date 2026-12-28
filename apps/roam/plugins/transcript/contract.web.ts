@@ -27,7 +27,7 @@ import type {
 	MentionTypeName,
 	MentionWhere,
 } from "@earendil-works/pi-roam/v1/mentions";
-import type { ImageReference, SendPart, SendTo, WhenBusy } from "@earendil-works/pi-roam/v1/sessions";
+import type { ImageReference, MediaReference, SendPart, SendTo, WhenBusy } from "@earendil-works/pi-roam/v1/sessions";
 import {
 	type EntryRecord,
 	namedContext,
@@ -590,6 +590,8 @@ export type ToolCall = CardCall & {
 	/** Live `details()`, then the result's. */
 	readonly details?: JsonValue;
 	readonly images: readonly ShownImage[];
+	/** The result's playable media and documents, loaded on demand like pictures. */
+	readonly attachments?: readonly MediaReference[];
 	readonly diagnostics: readonly ToolDiagnostic[];
 	/** A script's nested calls. */
 	readonly calls?: readonly NestedCall[];

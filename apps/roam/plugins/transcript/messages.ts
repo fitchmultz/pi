@@ -322,6 +322,10 @@ export const messages = transcriptPlugin.messages({
 		pictureCount: (index: number, count: number) => `${formatNumber(index)} of ${formatNumber(count)}`,
 		pictureActions: "Actions",
 		pictureDownload: "Download",
+		playMedia: "Play",
+		previewPdf: "Preview",
+		audioDecodeFailed: "[Audio unavailable: unable to decode]",
+		videoDecodeFailed: "[Video unavailable: unable to decode]",
 		pictureOpen: "Open in tab",
 		/** An answer's path a press found naming nothing: its tooltip. */
 		/** A path's chip pressed: several entries end in it, or none. */

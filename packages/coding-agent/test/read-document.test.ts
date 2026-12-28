@@ -190,7 +190,13 @@ describe("native document input", () => {
 		await writeZipArchive(path, [{ name: "note.txt", data: "word/document.xml [Content_Types].xml _rels/.rels" }]);
 		await expect(tool.execute("read", { path })).rejects.toThrow(/ZIP/);
 		await expect(processFileArguments([path])).rejects.toThrow(/ZIP/);
-		expect(detectSupportedMediaMimeType(readFileSync(path), "ordinary.zip")).toBeNull();
+		expect(await detectSupportedMediaMimeType(readFileSync(path), "ordinary.zip")).toBeNull();
+
+		// Ordinary ZIP with a word/ entry but without [Content_Types].xml, _rels/.rels, and word/document.xml is rejected.
+		const wordOnly = join(cwd, "word-only.docx");
+		await writeZipArchive(wordOnly, [{ name: "word/notes.txt", data: "hello" }]);
+		await expect(tool.execute("read", { path: wordOnly })).rejects.toThrow(/ZIP/);
+		expect(await detectSupportedMediaMimeType(readFileSync(wordOnly), "ordinary-word.zip")).toBeNull();
 	});
 
 	it.each([
@@ -293,14 +299,16 @@ describe("native document input", () => {
 		);
 	});
 
-	it("distinguishes legacy Office containers from unrelated compound files and ordinary text", () => {
+	it("distinguishes legacy Office containers from unrelated compound files and ordinary text", async () => {
 		const compound = Buffer.from("d0cf11e0a1b11ae1", "hex");
-		expect(detectSupportedMediaMimeType(compound, "report.doc")).toBe("application/msword");
-		expect(detectSupportedMediaMimeType(compound, "table.xls")).toBe("application/vnd.ms-excel");
-		expect(detectSupportedMediaMimeType(compound, "deck.ppt")).toBe("application/vnd.ms-powerpoint");
-		expect(detectSupportedMediaMimeType(compound, "message.msg")).toBeNull();
-		expect(detectSupportedMediaMimeType(Buffer.from("{\\rtf1\\ansi sample}"), "report.rtf")).toBe("application/rtf");
-		expect(detectSupportedMediaMimeType(Buffer.from('{"n":3}'), "report.pdf")).toBeNull();
+		expect(await detectSupportedMediaMimeType(compound, "report.doc")).toBe("application/msword");
+		expect(await detectSupportedMediaMimeType(compound, "table.xls")).toBe("application/vnd.ms-excel");
+		expect(await detectSupportedMediaMimeType(compound, "deck.ppt")).toBe("application/vnd.ms-powerpoint");
+		expect(await detectSupportedMediaMimeType(compound, "message.msg")).toBeNull();
+		expect(await detectSupportedMediaMimeType(Buffer.from("{\\rtf1\\ansi sample}"), "report.rtf")).toBe(
+			"application/rtf",
+		);
+		expect(await detectSupportedMediaMimeType(Buffer.from('{"n":3}'), "report.pdf")).toBeNull();
 	});
 
 	it("leaves text, CSV and JSON selection alone even with a document extension", async () => {

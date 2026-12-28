@@ -215,23 +215,25 @@ describe("native video input", () => {
 		await expect(tool.execute("read", { path, video: { fps: 2 } })).rejects.toThrow(/video/);
 	});
 
-	it("identifies container signatures, not filename extensions or unrelated ISO formats", () => {
+	it("identifies container signatures, not filename extensions or unrelated ISO formats", async () => {
 		const fixtures: [string, string | null][] = [
 			["0000001466747970717420200000000071742020", "video/quicktime"],
 			["0000001466747970336770350000000033677035", "video/3gpp"],
 			["00000014667479704d345620000000004d345620", "video/mp4"],
 			["000000146674797061766966000000006d696631", null],
-			["1a45dfa38b4282886d6174726f736b611654ae6b85ae83838101", "video/x-matroska"],
+			["1a45dfa38b4282886d6174726f736b6118538067ff1654ae6b85ae83838101", "video/x-matroska"],
 			["464c5601050000000900000000", "video/x-flv"],
 			["464c5601040000000900000000", null],
 			["000001ba440004000401", "video/mpeg"],
 			["3026b2758e66cf11a6d900aa0062ce6cc0ef19bc4d5bcf11a8fd00805f5c442b", "video/x-ms-wmv"],
 		];
 		for (const [header, expected] of fixtures) {
-			expect(detectSupportedMediaMimeType(Buffer.from(header, "hex"), "input.mp4")).toBe(expected);
+			expect(await detectSupportedMediaMimeType(Buffer.from(header, "hex"), "input.mp4")).toBe(expected);
 		}
-		expect(detectSupportedMediaMimeType(Buffer.from("0000000877696465", "hex"), "old.mov")).toBe("video/quicktime");
-		expect(detectSupportedMediaMimeType(Buffer.from("text"), "test.mov")).toBeNull();
+		expect(await detectSupportedMediaMimeType(Buffer.from("0000000877696465", "hex"), "old.mov")).toBe(
+			"video/quicktime",
+		);
+		expect(await detectSupportedMediaMimeType(Buffer.from("text"), "test.mov")).toBeNull();
 	});
 
 	it.skipIf(process.platform === "win32")(
