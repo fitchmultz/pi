@@ -170,8 +170,9 @@ export class Reporter {
 	/** Stops the watches of the open harness's deadline and `active`. */
 	#stopWatches: (() => void)[] = [];
 	readonly #followed = new Map<ConversationKey, Followed>();
-	readonly #discovered = new Set<ConversationKey>();
+	#discovered = new Set<ConversationKey>();
 	#scanned = false;
+	#scanning = false;
 	/**
 	 * Counts the changes that may move where conversations work: the settings'. A location resolved at an older count is
 	 * read again.
@@ -206,8 +207,8 @@ export class Reporter {
 		if (harness.closing) return;
 		this.#watch(harness, harness.deadline, "the deadline");
 		this.#watch(harness, harness.active, "whether a task can run");
-		this.sync();
 		this.#discover(harness);
+		this.sync();
 	}
 
 	/**
@@ -218,6 +219,11 @@ export class Reporter {
 		let detached = false;
 		const observation = harness.durable.observeCommits({
 			advance: ({ changes }) => {
+				if (!this.#scanned && !this.#scanning) {
+					queueMicrotask(() => {
+						if (!detached) void this.#scanConversations(harness);
+					});
+				}
 				for (const change of changes) {
 					if (change.type !== "conversation") continue;
 					const key = conversationKey(change.value.id);
@@ -234,24 +240,32 @@ export class Reporter {
 			detached = true;
 			observation.detach();
 		});
-		const scan = async () => {
+	}
+
+	/** Retry a failed scan only on a later settings change or commit. A detached pass cannot publish or clear a newer one. */
+	async #scanConversations(harness: OpenHarness): Promise<void> {
+		if (this.#scanned || this.#scanning || harness.closing) return;
+		this.#scanning = true;
+		const discovered = this.#discovered;
+		try {
 			let cursor: Cursor | undefined;
 			do {
 				const page = await harness.durable.commit((tx) => tx.scanConversations({}, 100, cursor), this.#context);
-				if (detached || harness.closing) return;
+				if (discovered !== this.#discovered || harness.closing) return;
 				for (const record of page.items) {
 					const key = conversationKey(record.id);
-					this.#discovered.add(key);
+					discovered.add(key);
 					this.#follow(harness, key);
 				}
 				cursor = page.next;
 			} while (cursor !== undefined);
 			this.#scanned = true;
 			this.#spendChanged();
-		};
-		void scan().catch((error: unknown) => {
-			if (!detached && !harness.closing) this.#failed("the session's conversations", error);
-		});
+		} catch (error) {
+			if (discovered === this.#discovered && !harness.closing) this.#failed("the session's conversations", error);
+		} finally {
+			if (discovered === this.#discovered) this.#scanning = false;
+		}
 	}
 
 	/**
@@ -262,8 +276,9 @@ export class Reporter {
 		const harness = this.#harness;
 		const settings = this.#settings.value;
 		// A harness closing at the session's end is followed no further (its Durable refuses reads).
-		if (harness === undefined || harness.closing || settings === undefined || settings === null || !settings.known)
-			return;
+		if (harness === undefined || harness.closing || this.#gone) return;
+		if (!this.#scanned && !this.#scanning) void this.#scanConversations(harness);
+		if (settings === undefined || settings === null || !settings.known) return;
 		const { main, conversations } = settings;
 		this.#follow(harness, main, MAIN_NAME);
 		for (const [key, { name }] of conversations) {
@@ -463,8 +478,9 @@ export class Reporter {
 	#detachAll(): void {
 		for (const { detach } of this.#followed.values()) detach();
 		this.#followed.clear();
-		this.#discovered.clear();
+		this.#discovered = new Set();
 		this.#scanned = false;
+		this.#scanning = false;
 		for (const stop of this.#stopWatches) stop();
 		this.#stopWatches = [];
 	}

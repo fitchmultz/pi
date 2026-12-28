@@ -52,6 +52,7 @@ function started(
 		readonly held?: (key: number) => Promise<void> | undefined;
 		readonly subagents?: boolean;
 		readonly existing?: readonly number[];
+		readonly beforeScan?: () => void;
 		/** The report's answer, or a failure. */
 		readonly answer?: () => Promise<{ readonly kind: "applied" }>;
 		/** Conversation `key`'s first view, in place of an idle one without entries. */
@@ -65,6 +66,7 @@ function started(
 	const reads: ConversationKey[] = [];
 	const readBack: number[] = [];
 	const observers = new Map<number, Observer>();
+	let committed: (() => void) | undefined;
 	let inside = false;
 	let readsInside = 0;
 	/** Durable's `wake().active` as the harness publishes it: the test sets it, the reporter's watch is told. */
@@ -101,9 +103,21 @@ function started(
 		deadline: { value: {}, watch: async () => ({ start() {}, stop() {} }) },
 		active,
 		durable: {
-			observeCommits: () => ({ detach() {} }),
-			commit: async (scan: (tx: object) => unknown) =>
-				scan({ scanConversations: async () => ({ items: (options.existing ?? [1]).map((id) => ({ id })) }) }),
+			observeCommits: (observer: { advance(value: object): void }) => {
+				committed = () => observer.advance({ changes: [{ type: "entry" }] });
+				return {
+					detach: () => {
+						committed = undefined;
+					},
+				};
+			},
+			commit: async (scan: (tx: object) => unknown) => {
+				if (inside) readsInside++;
+				options.beforeScan?.();
+				return scan({
+					scanConversations: async () => ({ items: (options.existing ?? [1]).map((id) => ({ id })) }),
+				});
+			},
 			observeConversation: async (id: number, observer: Observer) => {
 				const wrapped = {
 					advance(call: WatchCall<ConversationView>) {
@@ -153,6 +167,14 @@ function started(
 		harness,
 		advance,
 		readsInside: () => readsInside,
+		commit: () => {
+			inside = true;
+			try {
+				committed?.();
+			} finally {
+				inside = false;
+			}
+		},
 		setActive: (value: boolean) => {
 			active.value = value;
 			void told?.();
@@ -432,6 +454,32 @@ function deliver(
 const NOTHING = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
 
 describe("the session's spend", () => {
+	for (const event of ["settings", "commit"]) {
+		it(`retries a failed conversation scan on the next ${event} change, without a partial total`, async () => {
+			let scans = 0;
+			const { reporter, commit, spends, readsInside } = started({
+				existing: [1, 2, 3],
+				first: (id) => (id === 3 ? spendView(3, [], { models: { m: usage(2) }, tools: {} }) : undefined),
+				beforeScan: () => {
+					if (++scans === 1) throw new Error("scan refused");
+				},
+			});
+			await settle();
+			assert.equal(scans, 1);
+			assert.equal(spends.length, 0);
+			const signal = event === "settings" ? () => reporter.sync() : commit;
+			signal();
+			signal();
+			await settle();
+			assert.equal(scans, 2);
+			assert.equal(readsInside(), 0);
+			assert.deepEqual(
+				spends.map((spend) => spend?.conversations.map((row) => row.costs.total)),
+				[[0, 0, 2]],
+			);
+		});
+	}
+
 	it("recovers spend from a pre-existing unregistered child on attachment", async () => {
 		const { spends, reports, reads } = started({
 			existing: [1, 2, 3],
