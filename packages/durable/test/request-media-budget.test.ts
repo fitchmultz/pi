@@ -288,7 +288,7 @@ describe("generation request media budget", () => {
 		const { context } = await prepareGenerationRequest(model({ maxRequestBytes }), messages, { blobs });
 		expect(context.messages[0]?.content).toEqual([older, placeholder]);
 	});
-	it("verifies stored images while materializing only those that survive the request budget", async () => {
+	it("verifies each stored blob once per pass while materializing only images that survive the request budget", async () => {
 		const blobs = new MemoryStorage().media;
 		const bytes = new Uint8Array(512 * 1024);
 		bytes.set([137, 80, 78, 71, 13, 10, 26, 10]);
@@ -317,8 +317,32 @@ describe("generation request media budget", () => {
 		const kept = Array.isArray(content) ? content.filter((part) => part.type === "image") : [];
 		expect(kept.length).toBeGreaterThan(0);
 		expect(kept.length).toBeLessThan(count);
-		expect(verify.mock.calls.filter(([ref]) => ref === stored.ref).length).toBeGreaterThan(0);
+		expect(verify.mock.calls.filter(([ref]) => ref === stored.ref)).toHaveLength(1);
 		expect(read.mock.calls.filter(([ref]) => ref === stored.ref)).toHaveLength(kept.length);
+	});
+	it("checks every image's metadata against one cached blob verification", async () => {
+		const blobs = new MemoryStorage().media;
+		const bytes = new Uint8Array(1024);
+		bytes.set([137, 80, 78, 71, 13, 10, 26, 10]);
+		const mimeType = "image/png";
+		const stored = await blobs.put(bytes, { mimeType });
+		const verify = vi.spyOn(blobs, "verify");
+		const messages: PersistedMessage[] = [
+			{
+				role: "user",
+				timestamp: 0,
+				content: [
+					{ type: "image", mimeType, blobRef: stored.ref, sha256: stored.sha256, size: stored.size },
+					{ type: "image", mimeType, blobRef: stored.ref, sha256: stored.sha256, size: stored.size + 1 },
+				],
+			},
+		];
+		const { context } = await prepareGenerationRequest(model({ maxRequestBytes: 1 }), messages, { blobs });
+		expect(verify.mock.calls.filter(([ref]) => ref === stored.ref)).toHaveLength(1);
+		expect(context.messages[0]?.content).toEqual([
+			omitted,
+			{ type: "text", text: `[Image unavailable: corrupt blob ${stored.ref}]` },
+		]);
 	});
 	it("downgrades unsupported media and reports missing blobs without aborting other input", async () => {
 		const sha256 = "a".repeat(64);
