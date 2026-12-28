@@ -1011,6 +1011,7 @@ describe("durable tools", () => {
 			const tool = createPowerShellTool();
 			expect(tool.description).toContain("without an explicit timeout stop after 120 seconds");
 			expect(tool.description).toContain("pass a timeout up to 300 seconds for longer foreground work");
+			expect(tool.description).not.toContain("background_command");
 			expect(JSON.stringify(tool.parameters)).toContain("Timeout in seconds (optional, default 120, max 300)");
 
 			await run(tool, { command: "1" }, env);
@@ -1023,7 +1024,7 @@ describe("durable tools", () => {
 				);
 			}
 			await expect(run(tool, { command: "1", timeout: 301 }, env)).rejects.toThrow(
-				"Invalid timeout: 301 seconds exceeds the maximum foreground timeout of 300 seconds. Use background_command for longer commands.",
+				"Invalid timeout: 301 seconds exceeds the maximum foreground timeout of 300 seconds. Split longer work into shorter commands.",
 			);
 			expect(seenTimeouts).toEqual([120, 300]);
 		});
@@ -1173,7 +1174,8 @@ describe("durable tools", () => {
 			const tool = createBashTool({ maxLines: 10, maxBytes: 4096 });
 			expect(tool.description).toContain("Returns up to 10 lines or 4KB");
 			expect(tool.description).toContain("Truncated output shows the end, plus the beginning on nonzero exit");
-			expect(tool.description).toContain("background_command");
+			expect(tool.description).toContain("split the work into shorter commands");
+			expect(tool.description).not.toContain("background_command");
 			expect(tool.outputLimits).toEqual({ maxLines: 10, maxBytes: 4096, retain: "tail" });
 			const result = await run(
 				tool,
@@ -1226,16 +1228,15 @@ describe("durable tools", () => {
 			failTimeout = true;
 			const defaultTimedOut = await runFailing(createBashTool(), { command: "sleep 1" }, env);
 			expect(defaultTimedOut.error.message).toContain("Command timed out after 120 seconds (the default limit)");
-			expect(defaultTimedOut.error.message).toContain("Use background_command for long builds, tests, and watches.");
 			expect(defaultTimedOut.error.message).toContain(
-				"Pass an explicit timeout up to 300 seconds if you need the foreground result in this turn.",
+				"Pass an explicit timeout up to 300 seconds if you need the foreground result in this turn, or split longer work into shorter commands.",
 			);
+			expect(defaultTimedOut.error.message).not.toContain("background_command");
 			const maxTimedOut = await runFailing(createBashTool(), { command: "sleep 1", timeout: 300 }, env);
 			expect(maxTimedOut.error.message).toContain("Command timed out after 300 seconds");
 			expect(maxTimedOut.error.message).not.toContain("(the default limit)");
-			expect(maxTimedOut.error.message).toContain(
-				"Use background_command for commands that need longer than 300 seconds.",
-			);
+			expect(maxTimedOut.error.message).toContain("Split longer work into shorter commands.");
+			expect(maxTimedOut.error.message).not.toContain("background_command");
 			const explicitTimedOut = await runFailing(createBashTool(), { command: "sleep 1", timeout: 5 }, env);
 			expect(explicitTimedOut.error.message).toBe("Command timed out after 5 seconds");
 		});
@@ -1258,6 +1259,7 @@ describe("durable tools", () => {
 			const tool = createBashTool();
 			expect(tool.description).toContain("without an explicit timeout stop after 120 seconds");
 			expect(tool.description).toContain("pass a timeout up to 300 seconds for longer foreground work");
+			expect(tool.description).not.toContain("background_command");
 			expect(JSON.stringify(tool.parameters)).toContain("Timeout in seconds (optional, default 120, max 300)");
 
 			await run(tool, { command: "anything" }, env);
@@ -1270,8 +1272,9 @@ describe("durable tools", () => {
 			}
 			const overLimit = await runFailing(tool, { command: "anything", timeout: 301 }, env);
 			expect(overLimit.error.message).toBe(
-				"Invalid timeout: 301 seconds exceeds the maximum foreground timeout of 300 seconds. Use background_command for longer commands.",
+				"Invalid timeout: 301 seconds exceeds the maximum foreground timeout of 300 seconds. Split longer work into shorter commands.",
 			);
+			expect(overLimit.error.message).not.toContain("background_command");
 			expect(spawned).toBe(2);
 		});
 
