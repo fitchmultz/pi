@@ -1006,9 +1006,21 @@ mod tests {
             let claim_path = claim_path.clone();
             thread::spawn(move || {
                 let deadline = Instant::now() + Duration::from_secs(2);
-                while holder.state.try_lock().is_err() {
+                loop {
+                    if holder.state.try_lock().is_ok_and(|state| state.closing) {
+                        break;
+                    }
                     assert!(
                         Instant::now() < deadline,
+                        "removal did not commit to closing while retrying the claim"
+                    );
+                    thread::sleep(Duration::from_millis(1));
+                }
+                // Keep the replacement claim locked past one retry tick so removal enters its retry loop.
+                let hold = Instant::now();
+                while hold.elapsed() < CLAIM_RETRY + Duration::from_millis(20) {
+                    assert!(
+                        holder.state.try_lock().is_ok(),
                         "removal held state while retrying the claim"
                     );
                     thread::sleep(Duration::from_millis(1));
