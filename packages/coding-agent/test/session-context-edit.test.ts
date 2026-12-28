@@ -341,11 +341,11 @@ describe("session context edits", () => {
 			type === "thinking"
 				? [{ type, thinking: "", thinkingSignature: signature }]
 				: [{ type, id: "call-1", name: "read", arguments: {}, thoughtSignature: signature }];
-		session.appendMessage(response);
+		const signedId = session.appendMessage(response);
 
-		// No safe retained tail until a later cut exists: keeping this entry would exceed the replay ceiling.
+		// With no later cut, the signed reply is the smallest legal tail.
 		const trailingPreparation = prepareCompaction(session.getBranch(), DEFAULT_COMPACTION_SETTINGS);
-		expect(trailingPreparation).toBeUndefined();
+		expect(trailingPreparation?.firstKeptEntryId).toBe(signedId);
 
 		const nextId = session.appendMessage({ role: "user", content: "next", timestamp: Date.now() });
 		const estimate = estimateProjectedContextTokens(session.buildSessionProjection(), session.getBranch());
