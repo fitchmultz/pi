@@ -16,8 +16,8 @@
 // the feed is held with Send, so asking never starts a worker the feed hadn't.
 
 import { Composer as ElanorComposer, Notice } from "@earendil-works/elanor-react";
-import { type Context, type SessionId, uuidv7 } from "@earendil-works/pi-roam/v1";
-import type { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
+import { type Context, isChordError, type SessionId, uuidv7 } from "@earendil-works/pi-roam/v1";
+import { type ModelChoice, sameModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import { Mentions, type MentionWhere } from "@earendil-works/pi-roam/v1/mentions";
 import type { ProviderRows } from "@earendil-works/pi-roam/v1/providers";
 import {
@@ -32,6 +32,7 @@ import {
 	ErrorLine,
 	type Held,
 	useAction,
+	useErrorText,
 	useHeld,
 	useHost,
 	useMe,
@@ -75,12 +76,12 @@ import {
 } from "./contract.web.ts";
 import { useConversationHold } from "./conversation-hold.ts";
 import type { ConversationModel, ConversationModels } from "./conversation-model.ts";
-import { conversationDraft, useDraftStore } from "./draft.ts";
+import { conversationDraft, draftStoreOf, useDraftStore } from "./draft.ts";
 import { ConversationFigures } from "./figures.tsx";
 import { handedOut } from "./handed-sends.tsx";
 import { type Compacting, useCompactContext, useStopRun } from "./menu-commands.tsx";
 import { messages } from "./messages.ts";
-import { type ModelSetter, useModelChoice } from "./model-choice.ts";
+import { ModelRefused, type ModelSetter, useModelChoice } from "./model-choice.ts";
 import { useTakenBack } from "./taken-back.ts";
 import { useTouch } from "./touch.ts";
 import { useSliceSubscribe } from "./transcript-context.ts";
@@ -238,36 +239,98 @@ function Wired(
 	const chat = access.kind === "shared" ? mode : undefined;
 	// A pending check isn't a solo session. Keep the composer mounted so typing, focus and uploads survive it.
 	const pending = mode?.on === true && access.kind === "loading";
-	const { afterPick } = choice;
+	const { afterPick, expected: expectedPick } = choice;
 	const { run: retryRun, overlap: sending } = useAction(sender);
+	const errorText = useErrorText();
 	const send = useCallback(
-		async (parts: readonly SendPart[], { whenBusy, to }: SendHow, ctx: Context) => {
+		async (
+			parts: readonly SendPart[],
+			{ whenBusy, to, requestId: given, expectedModel, recovery }: SendHow,
+			ctx: Context,
+		) => {
 			// A replacement Composer may submit even while the built-in one disables Send.
 			if (pending) throw new Error(t("loading"));
-			// Without Configure the text goes to the agent as typed.
-			const asked = compactAsked(parts);
+			// Without Configure the text goes to the agent as typed. A recovered retry always submits its literal text:
+			// the original send was not intercepted, even if Configure was granted since.
+			const asked = recovery === true ? undefined : compactAsked(parts);
 			if (asked !== undefined && compact !== undefined) {
 				const result = await compact(asked);
 				// Refused: the composer puts the text back with the refusal's words.
 				if (result.kind === "failed") throw new Error(result.error);
 				return;
 			}
+			const requestId = given ?? uuidv7();
+			const waitsForPick = afterPick !== undefined && !(to === "people" && !mentionsOwnAgent(parts, session));
+			const expected = expectedModel ?? (waitsForPick ? expectedPick : undefined);
+			// Persist the pick the send will name before waiting for its write, so recovery after a reload keeps it.
+			if (expected !== undefined && person !== undefined)
+				draftStoreOf(host, person, draft).setExpectedModel(requestId, expected);
 			// An archived subagent is restored before it gets the message (a refused restore sends nothing).
 			if (restore?.kind === "archived") await restore.archive.archiveAgent({ conversation, archived: false }, ctx);
 			// After the messages handed into this conversation before it (a new session's first one, on its way).
 			await handedOut(host, session, conversation, ctx);
-			const input = { parts: [...parts], whenBusy, to, requestId: uuidv7() };
-			if (afterPick === undefined || (to === "people" && !mentionsOwnAgent(parts, session)))
-				return sender.submit(input, ctx);
+			const input = { parts: [...parts], whenBusy, to, requestId };
+			const submit = async (pick?: ModelChoice) => {
+				try {
+					return await sender.submit(pick === undefined ? input : { ...input, expectedModel: pick }, ctx);
+				} catch (error) {
+					if (modelNotApplied(error)) throw new ModelRefused(errorText(error), { cause: error });
+					throw error;
+				}
+			};
+			// A recovered send already carries the model pick its original send expected: the worker checks it. A new
+			// send's pick waits for its write to land first, even when its pending record already names it.
+			const confirmsPick =
+				expectedModel !== undefined &&
+				afterPick !== undefined &&
+				waitsForPick &&
+				expectedPick !== undefined &&
+				sameModelChoice(expectedPick, expectedModel);
+			if (expectedModel !== undefined && !confirmsPick) return submit(expectedModel);
+			if (afterPick === undefined || !waitsForPick) return submit();
 			// Keep the feed held across both waits, even if the person leaves the session.
 			const result = await sending(() =>
 				afterPick(async (expectedModel) => {
-					await sender.submit({ ...input, expectedModel }, ctx);
-				}, ctx),
+					await submit(expectedModel);
+				}, ctx).then(
+					() => ({ ok: true as const }),
+					(error: unknown) => ({ ok: false as const, error }),
+				),
 			);
 			if (result.kind === "failed") throw new Error(result.error);
+			if (!result.value.ok) throw result.value.error;
 		},
-		[sender, restore, conversation, compact, host, session, pending, t, afterPick, sending],
+		[
+			sender,
+			restore,
+			conversation,
+			compact,
+			host,
+			session,
+			pending,
+			t,
+			afterPick,
+			expectedPick,
+			sending,
+			person,
+			draft,
+			errorText,
+		],
+	);
+	const recovers = useCallback(
+		(parts: readonly SendPart[]) => compact === undefined || compactAsked(parts) === undefined,
+		[compact],
+	);
+	const expectedModelAtSubmit = useCallback(
+		(parts: readonly SendPart[], how: SendHow) =>
+			afterPick !== undefined && !(how.to === "people" && !mentionsOwnAgent(parts, session))
+				? expectedPick
+				: undefined,
+		[afterPick, expectedPick, session],
+	);
+	const checkSent = useMemo<ComposerProps["checkSent"]>(
+		() => (sender === undefined ? undefined : (request, ctx) => sender.sent(request, ctx)),
+		[sender],
 	);
 	const retry = useCallback(() => {
 		// Without a known restore state (an archived subagent without Archive, or while the choice loads), never skip the
@@ -357,6 +420,9 @@ function Wired(
 					draft={draft}
 					where={where}
 					send={send}
+					checkSent={checkSent}
+					recovers={recovers}
+					expectedModel={expectedModelAtSubmit}
 					check={check}
 					stop={busy ? stop : undefined}
 					footer={footer}
@@ -369,6 +435,17 @@ function Wired(
 			</ChatPending>
 		</>
 	);
+}
+
+/** Whether `error` is the harness refusing `expectedModel` at submit/follow-up: a model refusal, not a send refusal. */
+function modelNotApplied(error: unknown): boolean {
+	if (!isChordError(error, "invalid") || error.reason !== "args") return false;
+	const details = error.details;
+	if (typeof details !== "object" || details === null || !("message" in details)) return false;
+	const message = (details as { readonly message?: unknown }).message;
+	if (typeof message !== "object" || message === null) return false;
+	const record = message as { readonly namespace?: unknown; readonly key?: unknown };
+	return record.namespace === "pi.harness" && record.key === "modelNotApplied";
 }
 
 /**
