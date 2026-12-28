@@ -7,17 +7,19 @@
 // works; one Chromium serves a process's pages, a new one starts once it died, and each one's profile is removed by the
 // file's end, once no process runs on it (none killed, a process naming it waited for up to the close's grace, one
 // naming another path never); one still starting then is cancelled (also one that exited or never answers on
-// DevTools), and none starts after it (`test/process-chromium/`, run as a test file of its own).
-// Skipped without `PI_ROAM_BROWSER_TESTS=1` and `CHROMIUM_BIN`.
+// DevTools), and none starts after it; a host killed by SIGKILL takes its auto-detected Chromium and its helpers with it,
+// its end of the DevTools pipe closed (`test/process-chromium/`, run as a test file of its own).
+// Skipped without `PI_ROAM_BROWSER_TESTS=1` and a Chromium (`CHROMIUM_BIN` or auto-detected).
 
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { describe, it } from "node:test";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
 import {
@@ -30,6 +32,8 @@ import {
 	PHONE,
 	SHOTS,
 } from "@earendil-works/pi-roam/v1/testing";
+import { CHROMIUM, profilePattern } from "../src/api/v1/testing/browser.ts";
+import { chromiumPath } from "../src/api/v1/testing/chromium-path.ts";
 import { eventually } from "./until.ts";
 
 const PROBE = "test/plugins/page-probe";
@@ -190,7 +194,7 @@ async function alone(
 					"process-chromium",
 					silent === undefined ? "chromium.sh" : "silent-chromium.sh",
 				),
-				PI_ROAM_REAL_CHROMIUM: process.env.CHROMIUM_BIN,
+				PI_ROAM_REAL_CHROMIUM: process.env.CHROMIUM_BIN || CHROMIUM!,
 				PI_ROAM_LAUNCH: silent,
 				PI_ROAM_CHROMIUM_LAUNCHES: launches,
 			},
@@ -215,6 +219,77 @@ async function alone(
 async function profilesOf(launches: string): Promise<string[]> {
 	const lines = (await readFile(launches, "utf8")).trim().split("\n");
 	return lines.map((line) => /--user-data-dir=(\S+)/.exec(line)![1]!);
+}
+
+/** How much of the test host's output a failure prints (its tail). */
+const HOST_OUTPUT_LIMIT = 8_000;
+
+/** What the test host prints once its Chromium runs. */
+type HostReady = { readonly profile: string };
+
+/** A process running on a profile and its process group. */
+type RunningProcess = { readonly pid: number; readonly group: number };
+
+/** The processes on `profile`, by the whole `--user-data-dir` argument they carry, with their process groups. */
+async function processesOn(profile: string): Promise<RunningProcess[]> {
+	const listing = await new Promise<string>((resolve, reject) => {
+		execFile("ps", ["-awwxo", "pid=,pgid=,command="], { maxBuffer: 16 * 1024 * 1024 }, (error, stdout) => {
+			if (error !== null) reject(error);
+			else resolve(stdout);
+		});
+	});
+	const onProfile = new RegExp(`(?:^|\\s)${profilePattern(profile)}`);
+	return listing.split("\n").flatMap((line) => {
+		const match = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
+		if (match === null) return [];
+		return onProfile.test(match[3]!) ? [{ pid: Number(match[1]!), group: Number(match[2]!) }] : [];
+	});
+}
+
+/** Stops the test host and any Chromium it left in its detached group, then removes its temporary folder. */
+async function endHost(dir: string, host: ChildProcess | undefined, profile: string | undefined): Promise<void> {
+	try {
+		const group = host?.pid;
+		const hostAlive = host?.pid !== undefined && host.exitCode === null && host.signalCode === null;
+		const hostExited = hostAlive ? once(host, "exit") : undefined;
+		let groupKilled = false;
+		if (group !== undefined) {
+			try {
+				process.kill(-group, 0);
+				process.kill(-group, "SIGKILL");
+				groupKilled = true;
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+			}
+		}
+		if (hostAlive && host !== undefined) {
+			if (!groupKilled) host.kill("SIGKILL");
+			await hostExited;
+		}
+		host?.stdin?.destroy();
+		let found = profile;
+		if (found === undefined) {
+			const folder = (await readdir(dir)).find((name) => name.startsWith("pi-roam-browser-"));
+			if (folder !== undefined) found = join(dir, folder);
+		}
+		const left = found === undefined ? [] : await processesOn(found);
+		if (left.length > 0) {
+			if (group === undefined) throw new Error("Browser test cleanup: the test host never started");
+			for (const running of left) {
+				if (running.group !== group) {
+					throw new Error(
+						`Browser test cleanup: process ${running.pid} on ${found} is in group ${running.group}, not host group ${group}`,
+					);
+				}
+			}
+			await eventually(
+				() => processesOn(found!),
+				(remaining) => remaining.length === 0,
+			);
+		}
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
 }
 
 describe("the process's Chromium", { skip: BROWSER_SKIP }, () => {
@@ -336,6 +411,83 @@ describe("the process's Chromium", { skip: BROWSER_SKIP }, () => {
 		});
 	});
 
+	it("ends an auto-detected Chromium and its helpers when its host process dies by SIGKILL", async (t) => {
+		if (process.platform === "win32") return t.skip("ps lists the processes on a profile on macOS and Linux");
+		if (chromiumPath({ ...process.env, CHROMIUM_BIN: undefined }) === undefined)
+			return t.skip("no auto-detected Chromium: a CHROMIUM_BIN wrapper keeps its own lifetime");
+		const dir = await mkdtemp(join(tmpdir(), "pi-roam-owner-dies-"));
+		let host: ChildProcess | undefined;
+		let profile: string | undefined;
+		let output = "";
+		const keep = (text: string) => {
+			output = `${output}${text}`.slice(-HOST_OUTPUT_LIMIT);
+		};
+		try {
+			const env: NodeJS.ProcessEnv = { ...process.env, NODE_TEST_CONTEXT: undefined, TMPDIR: dir };
+			delete env.CHROMIUM_BIN;
+			const child = spawn(
+				process.execPath,
+				[
+					"--conditions=source",
+					"--disable-warning=ExperimentalWarning",
+					join(import.meta.dirname, "process-chromium", "owner-dies.ts"),
+				],
+				{ env, detached: true, stdio: ["pipe", "pipe", "pipe"], signal: t.signal },
+			);
+			host = child;
+			let resolveReady: (ready: HostReady) => void = () => {};
+			let rejectReady: (error: Error) => void = () => {};
+			const ready = new Promise<HostReady>((resolve, reject) => {
+				resolveReady = resolve;
+				rejectReady = reject;
+			});
+			let settled = false;
+			const fail = (what: string) => {
+				if (settled) return;
+				settled = true;
+				rejectReady(new Error(`the test host ${what}:\n${output}`));
+			};
+			const lines = createInterface({ input: child.stdout });
+			lines.on("line", (line) => {
+				if (!line.startsWith("ready ")) {
+					keep(`${line}\n`);
+					return;
+				}
+				try {
+					const started = JSON.parse(line.slice("ready ".length)) as HostReady;
+					settled = true;
+					resolveReady(started);
+				} catch (error) {
+					keep(`${line}\n`);
+					fail(`printed a malformed ready line: ${String(error)}`);
+				}
+			});
+			child.stderr.on("data", (chunk: Buffer) => {
+				keep(chunk.toString());
+			});
+			child.once("error", (error) => fail(`failed to start: ${error.message}`));
+			child.once("exit", (code, signal) => fail(`exited before ready (code ${code}, signal ${signal})`));
+			t.signal.addEventListener("abort", () => fail(`was stopped: ${String(t.signal.reason)}`), { once: true });
+			profile = (await ready).profile;
+			const running = await processesOn(profile);
+			assert.ok(running.length > 1, `the browser and its helpers run on ${profile}`);
+			assert.deepEqual(
+				running.filter(({ group }) => group !== child.pid),
+				[],
+				`the browser and its helpers are in the host's detached group ${child.pid}`,
+			);
+			const exited = once(child, "exit");
+			assert.equal(child.kill("SIGKILL"), true, "the host got SIGKILL");
+			await exited;
+			await eventually(
+				() => processesOn(profile!),
+				(remaining) => remaining.length === 0,
+			);
+		} finally {
+			await endHost(dir, host, profile);
+		}
+	});
+
 	/**
 	 * Runs `start-at-end.ts` (a page asked for just before the file's end): it ends by itself and passes, its one launch
 	 * cancelled and its profile removed, a page asked for after the file's end refused. Its output.
@@ -378,27 +530,41 @@ describe("the process's Chromium", { skip: BROWSER_SKIP }, () => {
 
 	// Opus, ERNDL-1587 follow-up: a wrapper that exited at once on SIGTERM left Chromium writing its profile again for up
 	// to a second after the driver removed it (chromium-docker's shell, 2026-12-08).
-	it("has a CHROMIUM_BIN that exits only once its Chromium did: nothing answers on its port after a SIGTERM", async (t) => {
+	it("exits only once its Chromium did: nothing answers on its port after a SIGTERM", async (t) => {
 		const dir = await mkdtemp(join(tmpdir(), "pi-roam-chromium-bin-"));
-		const child = spawn(
-			process.env.CHROMIUM_BIN!,
-			["--headless=new", "--no-sandbox", "--remote-debugging-port=0", `--user-data-dir=${dir}`, "about:blank"],
-			{ stdio: "ignore", signal: t.signal },
-		);
-		child.on("error", () => {});
-		const exited = once(child, "exit");
+		let child: ChildProcess | undefined;
 		try {
-			const port = await eventually(
-				() => readFile(join(dir, "DevToolsActivePort"), "utf8").catch(() => ""),
-				(text) => text.includes("\n"),
+			const spawned = spawn(
+				process.env.CHROMIUM_BIN || CHROMIUM!,
+				["--headless=new", "--no-sandbox", "--remote-debugging-port=0", `--user-data-dir=${dir}`, "about:blank"],
+				{ stdio: "ignore", signal: t.signal },
 			);
+			child = spawned;
+			const exited = once(spawned, "exit");
+			let stopped = false;
+			const port = await Promise.race([
+				eventually(
+					() => (stopped ? "" : readFile(join(dir, "DevToolsActivePort"), "utf8").catch(() => "")),
+					(text) => stopped || text.includes("\n"),
+				),
+				exited.then(
+					() => {
+						stopped = true;
+						throw new Error("Chromium exited before it answered on DevTools");
+					},
+					(error) => {
+						stopped = true;
+						throw error;
+					},
+				),
+			]);
 			const version = `http://127.0.0.1:${port.split("\n")[0]}/json/version`;
 			assert.equal((await fetch(version)).status, 200, "Chromium answers on its port");
-			child.kill("SIGTERM");
+			spawned.kill("SIGTERM");
 			await exited;
 			await assert.rejects(fetch(version), "its Chromium ended with it");
 		} finally {
-			child.kill("SIGKILL");
+			child?.kill("SIGKILL");
 			await rm(dir, { recursive: true, force: true });
 		}
 	});

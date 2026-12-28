@@ -98,13 +98,25 @@ function parseObservedRun(line) {
  */
 function fixture(t, failurePhase) {
 	const root = mkdtempSync(join(tmpdir(), "pi-test-runner-"));
-	t.after(() => rmSync(root, { recursive: true, force: true }));
+	/** @type {(() => void)[]} */
+	const cleanups = [];
+	t.after(() => {
+		try {
+			for (const cleanup of cleanups) {
+				cleanup();
+			}
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
 	const callerHome = join(root, "caller home");
 	const auth = join(callerHome, ".pi", "agent", "auth.json");
 	mkdirSync(dirname(auth), { recursive: true });
 	writeFileSync(auth, "caller credentials must not be touched");
 	mkdirSync(join(root, "packages", "fixture"), { recursive: true });
+	mkdirSync(join(root, "scripts"), { recursive: true });
 	copyFileSync(join(repo, "test.sh"), join(root, "test.sh"));
+	copyFileSync(join(repo, "scripts", "test-runner-exec.mjs"), join(root, "scripts", "test-runner-exec.mjs"));
 	writeFileSync(join(root, "package.json"), JSON.stringify({
 		private: true,
 		workspaces: ["packages/*"],
@@ -114,12 +126,25 @@ function fixture(t, failurePhase) {
 		name: "test-runner-fixture",
 		scripts: { test: "node ../../probe.mjs workspace" },
 	}));
+	const trappedGrandchild = `
+const { writeFileSync } = require("node:fs");
+process.on("SIGTERM", () => {});
+process.on("SIGINT", () => {});
+writeFileSync(process.argv[1], "ready");
+setTimeout(() => process.exit(0), 30_000);
+`;
+	const grandchildReady = join(root, "grandchild-ready.txt");
 	writeFileSync(join(root, "probe.mjs"), `
 import { spawn } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 const [phase, ...args] = process.argv.slice(2);
-const grandchild = phase === "hold" ? spawn(process.execPath, ["-e", "setInterval(() => {}, 60_000)"], { stdio: "ignore" }) : undefined;
+const rootPath = ${JSON.stringify(root)};
+const grandchild = phase === "hold"
+	? spawn(process.execPath, ["-e", "setInterval(() => {}, 60_000)", rootPath], { stdio: "ignore" })
+	: phase === "trap"
+		? spawn(process.execPath, ["-e", ${JSON.stringify(trappedGrandchild)}, ${JSON.stringify(grandchildReady)}], { stdio: "ignore" })
+		: undefined;
 appendFileSync(new URL("observed.jsonl", import.meta.url), JSON.stringify({
 	phase, args, pid: process.pid, grandchildPid: grandchild?.pid, home: process.env.HOME,
 	tmux: process.env.TMUX, tmuxTmpdir: process.env.TMUX_TMPDIR,
@@ -131,6 +156,10 @@ if (phase === "stdin") {
 	appendFileSync(new URL("stdin.txt", import.meta.url), readFileSync(0, "utf8"));
 } else if (phase === "hold") {
 	setInterval(() => {}, 60_000);
+} else if (phase === "trap") {
+	process.on("SIGTERM", () => {});
+	process.on("SIGINT", () => {});
+	setTimeout(() => process.exit(0), 30_000);
 } else if (phase === ${failurePhase === undefined ? "undefined" : JSON.stringify(failurePhase)}) process.exitCode = 17;
 `);
 	const env = {
@@ -143,6 +172,12 @@ if (phase === "stdin") {
 	};
 	return {
 		root, env, callerHome, auth,
+		/**
+		 * @param {() => void} cleanup
+		 */
+		addCleanup: (cleanup) => {
+			cleanups.push(cleanup);
+		},
 		/**
 		 * @param {string} command
 		 * @param {readonly string[]} args
@@ -209,6 +244,196 @@ async function waitForDescendantTermination(pid, timeout = 1_000) {
 			setTimeout(resolve, 25);
 		});
 	}
+}
+
+/**
+ * @param {number} pid
+ * @returns {string | null}
+ */
+function processIdentity(pid) {
+	if (process.platform === "win32") {
+		return null;
+	}
+	if (process.platform === "darwin") {
+		const result = spawnSync("ps", ["-p", String(pid), "-o", "lstart="], { encoding: "utf8" });
+		const value = result.status === 0 ? result.stdout.trim() : "";
+		return value === "" ? null : `darwin:${value}`;
+	}
+	try {
+		const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+		const end = stat.lastIndexOf(")");
+		if (end < 0) {
+			return null;
+		}
+		const startTime = stat.slice(end + 2).trim().split(/\s+/)[19];
+		return startTime === undefined ? null : `proc:${startTime}`;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * @param {number} pid
+ * @returns {string | null}
+ */
+function processCommandLine(pid) {
+	const result = spawnSync("ps", ["-ww", "-o", "command=", "-p", String(pid)], { encoding: "utf8" });
+	if (result.status !== 0) {
+		return null;
+	}
+	const command = result.stdout.trim();
+	return command === "" ? null : command;
+}
+
+/**
+ * @param {number} pid
+ * @param {string | null | undefined} recordedIdentity
+ * @param {string} tempRoot
+ * @returns {boolean}
+ */
+function matchesTrackedProcess(pid, recordedIdentity, tempRoot) {
+	if (!Number.isInteger(pid) || pid <= 0) {
+		return false;
+	}
+	const currentIdentity = processIdentity(pid);
+	if (recordedIdentity !== undefined && recordedIdentity !== null) {
+		if (currentIdentity === null || currentIdentity !== recordedIdentity) {
+			return false;
+		}
+		const command = processCommandLine(pid);
+		return command === null || command.includes(tempRoot);
+	}
+	const command = processCommandLine(pid);
+	return command !== null && command.includes(tempRoot);
+}
+
+/**
+ * @typedef {{
+ *   recordObserved: (run: ObservedRun) => void;
+ *   markProbeDead: () => void;
+ *   markGrandchildDead: () => void;
+ * }} FixtureRunTracker
+ */
+
+/**
+ * @param {import("node:child_process").ChildProcess} child
+ */
+function killFixtureChild(child) {
+	if (child.exitCode === null && child.signalCode === null) {
+		try {
+			child.kill("SIGKILL");
+		} catch {
+			// The wrapper already exited.
+		}
+	}
+}
+
+/**
+ * @param {{ root: string }} f
+ * @param {number} pid
+ * @param {string | null | undefined} identity
+ */
+function killFixtureProbe(f, pid, identity) {
+	if (!matchesTrackedProcess(pid, identity, f.root)) {
+		return;
+	}
+	try {
+		process.kill(-pid, "SIGKILL");
+	} catch {
+		// The probe process group already exited.
+	}
+	try {
+		process.kill(pid, "SIGKILL");
+	} catch {
+		// The probe process already exited.
+	}
+}
+
+/**
+ * @param {{ root: string }} f
+ * @param {number} pid
+ * @param {string | null | undefined} identity
+ */
+function killFixtureGrandchild(f, pid, identity) {
+	if (!matchesTrackedProcess(pid, identity, f.root)) {
+		return;
+	}
+	try {
+		process.kill(pid, "SIGKILL");
+	} catch {
+		// The grandchild process already exited.
+	}
+}
+
+/**
+ * @param {ObservedRun} entry
+ */
+function removeFixtureTmux(entry) {
+	if (
+		existsSync(entry.tmuxTmpdir) &&
+		dirname(entry.tmuxTmpdir) === "/tmp" &&
+		basename(entry.tmuxTmpdir).startsWith("pi-tmux.")
+	) {
+		rmSync(entry.tmuxTmpdir, { recursive: true, force: true });
+	}
+}
+
+/**
+ * @param {{ root: string; observed: () => ObservedRun[]; addCleanup: (cleanup: () => void) => void }} f
+ * @param {import("node:child_process").ChildProcess} child
+ * @returns {FixtureRunTracker}
+ */
+function trackFixtureRun(f, child) {
+	/** @type {ObservedRun | undefined} */
+	let observedRun;
+	/** @type {Map<number, string | null>} */
+	const identities = new Map();
+	let probeConfirmedDead = false;
+	let grandchildConfirmedDead = false;
+	f.addCleanup(() => {
+		killFixtureChild(child);
+		/** @type {ObservedRun[]} */
+		let entries = [];
+		if (observedRun !== undefined) {
+			entries = [observedRun];
+		} else {
+			try {
+				entries = f.observed();
+			} catch {
+				// The probe has not written its record yet.
+			}
+		}
+		for (const entry of entries) {
+			const grandchildPid = entry.grandchildPid;
+			const probeDead = observedRun?.pid === entry.pid && probeConfirmedDead;
+			const grandchildDead =
+				grandchildPid !== undefined &&
+				observedRun?.grandchildPid === grandchildPid &&
+				grandchildConfirmedDead;
+			if (!probeDead) {
+				killFixtureProbe(f, entry.pid, identities.get(entry.pid));
+			}
+			if (!grandchildDead && grandchildPid !== undefined && grandchildPid > 0) {
+				killFixtureGrandchild(f, grandchildPid, identities.get(grandchildPid));
+			}
+			removeFixtureTmux(entry);
+		}
+	});
+	return {
+		recordObserved: (run) => {
+			observedRun = run;
+			identities.set(run.pid, processIdentity(run.pid));
+			if (run.grandchildPid !== undefined && run.grandchildPid > 0) {
+				identities.set(run.grandchildPid, processIdentity(run.grandchildPid));
+			}
+		},
+		markProbeDead: () => {
+			probeConfirmedDead = true;
+		},
+		markGrandchildDead: () => {
+			grandchildConfirmedDead = true;
+		},
+	};
 }
 
 for (const entry of ["npm test", "./test.sh"]) {
@@ -316,7 +541,7 @@ for (const [signal, expectedStatus] of signalCases) {
 		const chosen = realpathSync(mkdtempSync(join(tmpdir(), "nested-".repeat(16))));
 		t.after(() => rmSync(chosen, { recursive: true, force: true }));
 		const f = fixture(t);
-		const child = spawn("bash", ["./test.sh", "--", "node", "probe.mjs", "hold"], {
+		const child = spawn("bash", ["./test.sh", "--", "node", join(f.root, "probe.mjs"), "hold"], {
 			cwd: f.root,
 			env: { ...f.env, TMPDIR: chosen },
 			detached: true,
@@ -324,32 +549,7 @@ for (const [signal, expectedStatus] of signalCases) {
 		});
 		const childPid = child.pid;
 		assert.ok(childPid !== undefined);
-		t.after(() => {
-			try {
-				process.kill(-childPid, "SIGKILL");
-			} catch {
-				// The process group already exited.
-			}
-			try {
-				for (const entry of f.observed()) {
-					for (const pid of [entry.grandchildPid, entry.pid]) {
-						if (pid === undefined || pid === 0) {continue;}
-						try {
-							process.kill(-pid, "SIGKILL");
-						} catch {
-							// The probe process group already exited.
-						}
-						try {
-							process.kill(pid, "SIGKILL");
-						} catch {
-							// The probe process already exited.
-						}
-					}
-				}
-			} catch {
-				// The probe has not written its record yet.
-			}
-		});
+		const cleanup = trackFixtureRun(f, child);
 		/** @type {Promise<{ code: number | null; signal: NodeJS.Signals | null }>} */
 		const exited = new Promise((resolve, reject) => {
 			const timer = setTimeout(() => reject(new Error(`test.sh did not exit after ${signal}`)), 10_000);
@@ -361,6 +561,7 @@ for (const [signal, expectedStatus] of signalCases) {
 		await waitFor(() => f.observed().length === 1);
 		const [run] = f.observed();
 		assert.ok(run !== undefined);
+		cleanup.recordObserved(run);
 		assert.match(basename(dirname(run.home)), /^pi-test\./);
 		assert.match(basename(run.tmuxTmpdir), /^pi-tmux\./);
 		assert.equal(existsSync(run.home), true);
@@ -374,9 +575,67 @@ for (const [signal, expectedStatus] of signalCases) {
 		const result = await exited;
 		assert.equal(result.code, expectedStatus, `expected exit status ${expectedStatus}`);
 		assert.throws(() => process.kill(run.pid, 0), { code: "ESRCH" }, "probe child must be reaped before test.sh exits");
+		cleanup.markProbeDead();
 		await waitForDescendantTermination(grandchildPid);
+		cleanup.markGrandchildDead();
+		await waitFor(() => !existsSync(dirname(run.home)) && !existsSync(run.tmuxTmpdir));
 		assert.equal(existsSync(run.home), false, "isolated home must be cleaned after interruption");
 		assert.equal(existsSync(run.tmuxTmpdir), false, "tmux directory must be cleaned after interruption");
+		assert.deepEqual(
+			readdirSync(chosen).filter((name) => name.startsWith("pi-test.") || name.startsWith("pi-tmux.")),
+			[],
+		);
+	});
+}
+
+for (const [label, killOwner] of /** @type {const} */ ([
+	["wrapper pid", (/** @type {number} */ pid) => process.kill(pid, "SIGKILL")],
+	["wrapper process group", (/** @type {number} */ pid) => process.kill(-pid, "SIGKILL")],
+])) {
+	await test(`hard owner loss by ${label} stops the probing tree and removes both temporary directories`, { skip: process.platform === "win32" }, async (t) => {
+		const chosen = realpathSync(mkdtempSync(join(tmpdir(), "nested-".repeat(16))));
+		t.after(() => rmSync(chosen, { recursive: true, force: true }));
+		const f = fixture(t);
+		const child = spawn("bash", ["./test.sh", "--", "node", join(f.root, "probe.mjs"), "trap"], {
+			cwd: f.root,
+			env: { ...f.env, TMPDIR: chosen },
+			detached: true,
+			stdio: "ignore",
+		});
+		const childPid = child.pid;
+		assert.ok(childPid !== undefined);
+		const cleanup = trackFixtureRun(f, child);
+		const grandchildReady = join(f.root, "grandchild-ready.txt");
+		await waitFor(() => f.observed().length === 1 && existsSync(grandchildReady));
+		const [run] = f.observed();
+		assert.ok(run !== undefined);
+		cleanup.recordObserved(run);
+		assert.equal(existsSync(run.home), true);
+		assert.equal(existsSync(run.tmuxTmpdir), true);
+		const grandchildPid = run.grandchildPid;
+		assert.ok(grandchildPid !== undefined && grandchildPid > 0);
+		process.kill(run.pid, 0);
+		process.kill(grandchildPid, 0);
+
+		/** @type {Promise<{ code: number | null; signal: NodeJS.Signals | null }>} */
+		const exited = new Promise((resolve, reject) => {
+			const timer = setTimeout(() => reject(new Error(`test.sh did not exit after ${label} SIGKILL`)), 10_000);
+			child.once("exit", (code, exitSignal) => {
+				clearTimeout(timer);
+				resolve({ code, signal: exitSignal });
+			});
+		});
+		killOwner(childPid);
+		const result = await exited;
+		assert.equal(result.code, null);
+		assert.equal(result.signal, "SIGKILL");
+		await waitForDescendantTermination(run.pid, 5_000);
+		cleanup.markProbeDead();
+		await waitForDescendantTermination(grandchildPid, 5_000);
+		cleanup.markGrandchildDead();
+		await waitFor(() => !existsSync(dirname(run.home)) && !existsSync(run.tmuxTmpdir), 5_000);
+		assert.equal(existsSync(run.home), false, "isolated home must be cleaned after owner loss");
+		assert.equal(existsSync(run.tmuxTmpdir), false, "tmux directory must be cleaned after owner loss");
 		assert.deepEqual(
 			readdirSync(chosen).filter((name) => name.startsWith("pi-test.") || name.startsWith("pi-tmux.")),
 			[],

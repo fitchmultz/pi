@@ -37,6 +37,7 @@ import {
 	modelsJson,
 	requested,
 	revisionOf,
+	sharedKey,
 	signedIn,
 	storedUnchecked,
 } from "./provider-case.node.ts";
@@ -591,6 +592,20 @@ describe("the sign-in row", () => {
 });
 
 describe("the Key row", () => {
+	it("shows a shared sign-in and sign-out without reopening Settings or revealing the key", async () => {
+		const { page } = await opened({ file: { headers: { "x-test": "1" } } });
+		await page.screen.findByText(/Sign-in required/);
+		try {
+			await sharedKey(SENTINEL);
+			await page.screen.findByText("From auth.json", {}, { timeout: 5000 });
+			await page.screen.findByText("Signed in · API key");
+			assert.ok(!document.body.textContent?.includes(SENTINEL));
+		} finally {
+			await sharedKey(null);
+		}
+		await page.screen.findByText(/Sign-in required/, {}, { timeout: 5000 });
+	});
+
 	it("says where the key comes from, never a value; read only for anyone but an owner", async () => {
 		const { page } = await opened({ set: { ...SET, owners: { key: "$PROXY_KEY" } } });
 		assert.match((await shown('[data-providers-key="config-value"]')).textContent ?? "", /From \$PROXY_KEY/);
