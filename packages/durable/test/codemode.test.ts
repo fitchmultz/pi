@@ -7,7 +7,7 @@ import { type CodemodeRun, CodemodeSandbox } from "@earendil-works/pi-codemode";
 import {
 	defineExtension,
 	defineTool,
-	type Harness,
+	Harness,
 	type JsonObject,
 	MemoryStorage,
 	type TaskId,
@@ -17,6 +17,7 @@ import {
 	type ToolTaskInput,
 } from "@earendil-works/pi-durable";
 import { bool, num, obj, opt, str } from "@earendil-works/pi-schema";
+import { InMemoryTelemetryContext } from "@earendil-works/pi-telemetry";
 import { afterEach, describe, expect, it } from "vitest";
 import {
 	type CodemodeGlobal,
@@ -1918,8 +1919,13 @@ describe("durable code mode Track 2 features", () => {
 					{
 						name: "stepRunner",
 						execute: async (args, api, callContext) => {
-							const { label } = args as { label: string };
-							const res = await api.executeTool("record_step", { label }, callContext);
+							const { label, key } = args as { label: string; key?: string };
+							const res = await api.executeTool(
+								"record_step",
+								{ label },
+								callContext,
+								key === undefined ? undefined : { key },
+							);
 							return res.structuredOutput;
 						},
 					},
@@ -1928,12 +1934,21 @@ describe("durable code mode Track 2 features", () => {
 		);
 		setup.faux.setResponses([
 			script(
-				'// @options: {"background": true}\nconst a = await stepRunner({ label: "first" });\nconst b = await stepRunner({ label: "second" });\nreturn a + "|" + b;',
+				'// @options: {"background": true}\nconst a = await stepRunner({ label: "first" });\nconst b = await stepRunner({ label: "second" });\nconst r1 = await stepRunner({ label: "cached", key: "same" });\nconst r2 = await stepRunner({ label: "cached", key: "same" });\nreturn a + "|" + b + "|" + r1 + "|" + r2;',
 			),
 			DONE,
 			DONE,
 		]);
-		const { harness, root } = await openChat(new MemoryStorage(), setup);
+		const telemetry = new InMemoryTelemetryContext();
+		const harness = await Harness.open(
+			new MemoryStorage(),
+			{ models: setup.models, registry: setup.registry, telemetry },
+			context,
+		);
+		harness.resume();
+		const root = await harness.root(context, {
+			agent: { model: { provider: setup.faux.provider.id, modelId: setup.faux.models[0]!.id } },
+		});
 		try {
 			await (await root.submit({ type: "input", content: "run two bg global calls" }, context)).wait(context);
 			const receiptEntry = (await allEntries(root)).filter((entry) => ToolResultEntry.is(entry)).at(-1)!;
@@ -1946,13 +1961,19 @@ describe("durable code mode Track 2 features", () => {
 			const terminal = await harness.waitForTask(runId, context);
 			expect(terminal.state.outcome).toEqual({ status: "completed", result: { ok: true } });
 			await harness.waitForIdle(context);
-			expect(seen).toEqual(["first", "second"]);
+			expect(seen).toEqual(["first", "second", "cached"]);
 			const delivered = (await allEntries(root)).find(
 				(entry) =>
 					entry.kind === "pi.user" &&
 					JSON.stringify(entry.model ?? "").includes(`Background codemode script ${runId} completed`),
 			);
-			expect(JSON.stringify(delivered?.model)).toContain("ran:first|ran:second");
+			expect(JSON.stringify(delivered?.model)).toContain("ran:first|ran:second|ran:cached|ran:cached");
+			expect(
+				telemetry
+					.getSpans()
+					.flatMap((span) => span.events)
+					.filter((event) => event.name === "pi.durable.replay"),
+			).toContainEqual({ name: "pi.durable.replay", attributes: { "tool.name": "record_step" } });
 		} finally {
 			await harness.close(context);
 		}

@@ -41,9 +41,9 @@
  * meanwhile in the order they ended. A script with `timeout_ms` parks beside a deadline task (`deadline.ts`).
  */
 import type { Context } from "@earendil-works/chord/context";
-import { type Draft, ownedSlice } from "@earendil-works/chord/delta";
+import { ownedSlice } from "@earendil-works/chord/delta";
 import { copyJson, type JsonValue } from "@earendil-works/chord/json";
-import type { ImageContent, TextContent, ToolCall } from "@earendil-works/pi-ai";
+import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
 import { toCodemodeIdentifier } from "@earendil-works/pi-codemode/declarations";
 import {
 	DISCOVERY_GLOBALS,
@@ -73,9 +73,9 @@ import type { ExecutionEnv } from "../env/index.ts";
 import { errorMessage } from "../errors.ts";
 import { effectiveToolExposure } from "../harness/agent.ts";
 import { defineExtension, defineTool, hook, section } from "../harness/define.ts";
-import { LiveDoc, type NestedToolSlot, removeNestedSlots } from "../harness/live.ts";
+import { LiveDoc, removeNestedSlots } from "../harness/live.ts";
 import { pendingNamespaces } from "../harness/namespaces.ts";
-import { NestedCallDoc, ToolTask, type ToolTaskInput, type ToolTaskResult } from "../harness/tool.ts";
+import { NestedCallDoc, startNestedCall, ToolTask, type ToolTaskInput, type ToolTaskResult } from "../harness/tool.ts";
 import type {
 	Agent,
 	Extension,
@@ -738,65 +738,26 @@ function createBackgroundToolApi(
 			} = {},
 		) => {
 			const key = callOptions.key ?? String(nextKey++);
-			const call: ToolCall = {
-				type: "toolCall",
-				id: `${toolCallId}/${key}`,
+			const id = await startNestedCall(
+				runtime,
+				toolCallId,
 				name,
-				arguments: copyJson(toolArgs, { omitUndefinedProperties: true }) as JsonObject,
-			};
-			let id: TaskId<ToolTaskResult> | undefined;
-			await runtime.commit(async (tx) => {
-				const state = await tx.doc(NestedCallDoc, runtime.taskId, key, null);
-				if (state.taskId !== undefined) {
-					const input =
-						state.kind === "task"
-							? undefined
-							: ((await tx.task(state.taskId))?.input as ToolTaskInput | undefined);
-					const same =
-						input?.kind === "nested" &&
-						input.call.name === name &&
-						sameJson(input.call.arguments, call.arguments);
-					if (!same)
-						throw new Error(`Nested call ${call.id} was already made with another tool or other arguments`);
-					id = state.taskId as TaskId<ToolTaskResult>;
-					return undefined;
-				}
-				const input: ToolTaskInput = {
-					kind: "nested",
-					parent: runtime.taskId,
-					parentCallId: toolCallId,
+				toolArgs,
+				{
 					key,
-					call,
-					...(callOptions.progress === false ? { progress: false } : {}),
-					...(callOptions.namespace === undefined ? {} : { namespace: callOptions.namespace }),
-				};
-				const created = await tx.createTask(ToolTask, input, {
-					ownership: { kind: "task", taskId: runtime.taskId },
-				});
-				state.kind = "nested";
-				state.taskId = created;
-				const live = await tx.doc(LiveDoc, runtime.conversationId);
-				live.nestedTools ??= [];
-				const slot: NestedToolSlot = {
-					callId: call.id,
-					parentCallId: toolCallId,
-					parentTaskId: runtime.taskId,
-					name,
-					taskId: created,
-					arguments: call.arguments as JsonObject,
-					status: "pending",
-				};
-				live.nestedTools.push(slot as Draft<NestedToolSlot>);
-				id = created;
-				return undefined;
-			}, callContext);
+					progress: callOptions.progress,
+					namespace: callOptions.namespace,
+					abandonOnRestart: false,
+				},
+				callContext,
+			);
 			const nested: NestedToolCall = {
-				taskId: id!,
+				taskId: id,
 				result: async (resultContext) => {
-					const settled = await runtime.waitForTask(id!, resultContext);
+					const settled = await runtime.waitForTask(id, resultContext);
 					const stored = (await runtime.snapshot(NestedCallDoc, runtime.taskId, key, resultContext))?.result;
 					return stored === undefined
-						? backgroundFallbackResult(id!, name, settled.state.outcome)
+						? backgroundFallbackResult(id, name, settled.state.outcome)
 						: (copyJson(stored as unknown as JsonValue) as unknown as NestedToolExecutionResult);
 				},
 			};

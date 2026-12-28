@@ -1454,8 +1454,12 @@ function nestedResult(
  * Create nested call `key` of the call `parentCallId` in one commit: its tool task, owned by the calling task, its slot,
  * and its `NestedCallDoc`. A key already made returns that call's task when it names the same tool and arguments.
  */
-async function startNestedCall(
-	runtime: Runtime,
+export async function startNestedCall(
+	runtime: {
+		readonly taskId: TaskId;
+		readonly conversationId: ConversationId;
+		commit(fn: (tx: Tx) => Promise<undefined>, context: Context): Promise<unknown>;
+	},
 	parentCallId: string,
 	name: string,
 	args: JsonObject,
