@@ -249,35 +249,50 @@ describe("the coding agent's login on a kept provider", () => {
 	it("reports Vertex ADC and Bedrock credential-chain shared logins from real resolution", async () => {
 		const store = await t.host.get(ModelProviderStore, {}, context);
 		const client = await t.client(ann, context);
+		const ambient = [
+			"GOOGLE_CLOUD_API_KEY",
+			"GOOGLE_APPLICATION_CREDENTIALS",
+			"GOOGLE_CLOUD_PROJECT",
+			"GOOGLE_CLOUD_LOCATION",
+			"GCLOUD_PROJECT",
+			"AWS_BEARER_TOKEN_BEDROCK",
+			"AWS_PROFILE",
+			"AWS_ACCESS_KEY_ID",
+			"AWS_SECRET_ACCESS_KEY",
+			"AWS_SESSION_TOKEN",
+			"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+			"AWS_CONTAINER_CREDENTIALS_FULL_URI",
+			"AWS_WEB_IDENTITY_TOKEN_FILE",
+		] as const;
+		const previousEnv = new Map(ambient.map((name) => [name, process.env[name]]));
+		for (const name of ambient) delete process.env[name];
 		const vertexId = "google-vertex";
 		const vertexKind = builtInKindOf(vertexId)!;
 		const vertex = thingIdFor(pi, vertexKind, vertexId) as ProviderId;
 		const adc = join(t.home, "adc.json");
-		await writeFile(adc, "{}");
-		await writeModels(JSON.stringify({ providers: { [vertexId]: { headers: { "x-test": "1" } } } }));
-		await setupOf(vertex, (now) => now.kind === "file");
-		await save({
-			[vertexId]: {
-				type: "api_key",
-				env: { GOOGLE_APPLICATION_CREDENTIALS: adc, GOOGLE_CLOUD_PROJECT: "p", GOOGLE_CLOUD_LOCATION: "us" },
-			},
-		});
-		const vertexRef = await client.get(vertexKind.contract, { workspace: pi, thing: vertex }, context);
-		await until(vertexRef.info, (info) => info.status === "signedIn", within("Vertex login", context));
-		assert.equal((await store.catalogAuth({ provider: vertex }, context)).auth.source, "stored credential");
-		// The ADC file changes without auth.json changing: its status follows the file.
-		await rm(adc, { force: true });
-		await until(vertexRef.info, (info) => info.status === "signInAgain", within("Vertex missing ADC", context));
-		await writeFile(adc, "{}");
-		await until(vertexRef.info, (info) => info.status === "signedIn", within("Vertex ADC restored", context));
-		await rm(path(), { force: true });
-
-		const bedrockId = "amazon-bedrock";
-		const bedrockKind = builtInKindOf(bedrockId)!;
-		const bedrock = thingIdFor(pi, bedrockKind, bedrockId) as ProviderId;
-		const previousBedrock = process.env.AWS_BEARER_TOKEN_BEDROCK;
 		try {
-			delete process.env.AWS_BEARER_TOKEN_BEDROCK;
+			await writeFile(adc, "{}");
+			await writeModels(JSON.stringify({ providers: { [vertexId]: { headers: { "x-test": "1" } } } }));
+			await setupOf(vertex, (now) => now.kind === "file");
+			await save({
+				[vertexId]: {
+					type: "api_key",
+					env: { GOOGLE_APPLICATION_CREDENTIALS: adc, GOOGLE_CLOUD_PROJECT: "p", GOOGLE_CLOUD_LOCATION: "us" },
+				},
+			});
+			const vertexRef = await client.get(vertexKind.contract, { workspace: pi, thing: vertex }, context);
+			await until(vertexRef.info, (info) => info.status === "signedIn", within("Vertex login", context));
+			assert.equal((await store.catalogAuth({ provider: vertex }, context)).auth.source, "stored credential");
+			// The ADC file changes without auth.json changing: its status follows the file.
+			await rm(adc, { force: true });
+			await until(vertexRef.info, (info) => info.status === "signInAgain", within("Vertex missing ADC", context));
+			await writeFile(adc, "{}");
+			await until(vertexRef.info, (info) => info.status === "signedIn", within("Vertex ADC restored", context));
+			await rm(path(), { force: true });
+
+			const bedrockId = "amazon-bedrock";
+			const bedrockKind = builtInKindOf(bedrockId)!;
+			const bedrock = thingIdFor(pi, bedrockKind, bedrockId) as ProviderId;
 			await writeModels(JSON.stringify({ providers: { [bedrockId]: { headers: { "x-test": "1" } } } }));
 			await setupOf(bedrock, (now) => now.kind === "file");
 			await save({ [bedrockId]: { type: "api_key" } });
@@ -294,8 +309,10 @@ describe("the coding agent's login on a kept provider", () => {
 			);
 			await until(bedrockRef.info, (info) => info.status === "signedIn", within("Bedrock credentials", context));
 		} finally {
-			if (previousBedrock === undefined) delete process.env.AWS_BEARER_TOKEN_BEDROCK;
-			else process.env.AWS_BEARER_TOKEN_BEDROCK = previousBedrock;
+			for (const [name, value] of previousEnv) {
+				if (value === undefined) delete process.env[name];
+				else process.env[name] = value;
+			}
 			await rm(path(), { force: true });
 			await rm(adc, { force: true });
 		}
