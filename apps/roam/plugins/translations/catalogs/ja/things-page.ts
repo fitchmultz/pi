@@ -100,6 +100,7 @@ export const catalog = {
 		showsThingsLine: (place: string) => `オフ：${place}のアイテムはここに継承されません。`,
 		searchSettings: "ツールとプラグイン設定を絞り込む",
 		noSettingsFound: "一致するツールやプラグイン設定はありません。",
+		loadingSettings: "ツールとプラグイン設定を読み込み中…",
 		clearSettingsSearch: "検索をクリア",
 		sessionsAndPrompts: "セッションとプロンプト",
 		toolsAndPlugins: "ツールとプラグイン",

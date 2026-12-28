@@ -99,6 +99,7 @@ export const catalog = {
 		showsThingsLine: (place: string) => `꺼짐: ${place}의 항목이 여기에 상속되지 않습니다.`,
 		searchSettings: "도구 및 플러그인 설정 필터링",
 		noSettingsFound: "일치하는 도구나 플러그인 설정이 없습니다.",
+		loadingSettings: "도구와 플러그인 설정을 불러오는 중…",
 		clearSettingsSearch: "검색 지우기",
 		sessionsAndPrompts: "세션 및 프롬프트",
 		toolsAndPlugins: "도구 및 플러그인",

@@ -100,6 +100,7 @@ export const catalog = {
 		showsThingsLine: (place: string) => `關閉：此處不會繼承${spaced(place)}的任何項目。`,
 		searchSettings: "篩選工具和外掛程式設定",
 		noSettingsFound: "沒有符合的工具或外掛程式設定。",
+		loadingSettings: "正在載入工具與外掛程式設定…",
 		clearSettingsSearch: "清除搜尋",
 		sessionsAndPrompts: "工作階段與提示詞",
 		toolsAndPlugins: "工具與外掛程式",

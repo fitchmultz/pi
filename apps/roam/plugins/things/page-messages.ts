@@ -110,6 +110,7 @@ export const page = thingsPlugin.messages(
 			// A workspace's Settings face (`workspace-settings.tsx`).
 			searchSettings: "Filter tools and plugin settings",
 			noSettingsFound: "No matching tools or plugin settings.",
+			loadingSettings: "Loading tools and plugin settings…",
 			clearSettingsSearch: "Clear search",
 			sessionsAndPrompts: "Sessions and prompts",
 			toolsAndPlugins: "Tools and plugins",

@@ -572,8 +572,12 @@ const KindGroups = memo(function KindGroups({
 				ordered.map(renderGroup)
 			) : (
 				<>
-					{words.length > 0 && ordered.length === 0 && !global?.loading ? (
-						<RowNote>{t("noSettingsFound")}</RowNote>
+					{words.length > 0 && ordered.length === 0 ? (
+						global?.loading === true ? (
+							<RowNote data={{ "data-things-settings-loading": "" }}>{t("loadingSettings")}</RowNote>
+						) : (
+							<RowNote>{t("noSettingsFound")}</RowNote>
+						)
 					) : null}
 					{SECTIONS.map((key) => {
 						const entries = sections.get(key);

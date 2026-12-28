@@ -103,6 +103,7 @@ export const catalog = {
 		showsThingsLine: (place: string) => `Desactivado: aquí no se hereda nada de ${place}.`,
 		searchSettings: "Filtrar herramientas y ajustes de complementos",
 		noSettingsFound: "No hay herramientas ni ajustes de complementos que coincidan.",
+		loadingSettings: "Cargando herramientas y ajustes de complementos…",
 		clearSettingsSearch: "Borrar búsqueda",
 		sessionsAndPrompts: "Sesiones e instrucciones",
 		toolsAndPlugins: "Herramientas y complementos",

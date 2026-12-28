@@ -99,6 +99,7 @@ export const catalog = {
 		showsThingsLine: (place: string) => `已关闭：此处不继承“${place}”的任何条目。`,
 		searchSettings: "筛选工具和插件设置",
 		noSettingsFound: "没有匹配的工具或插件设置。",
+		loadingSettings: "正在加载工具和插件设置…",
 		clearSettingsSearch: "清除搜索",
 		sessionsAndPrompts: "会话与提示词",
 		toolsAndPlugins: "工具与插件",

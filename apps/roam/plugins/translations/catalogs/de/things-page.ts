@@ -102,6 +102,7 @@ export const catalog = {
 		showsThingsLine: (place: string) => `Aus: Nichts aus ${place} wird hier geerbt.`,
 		searchSettings: "Werkzeuge und Plugin-Einstellungen filtern",
 		noSettingsFound: "Keine passenden Werkzeuge oder Plugin-Einstellungen.",
+		loadingSettings: "Werkzeuge und Plugin-Einstellungen werden geladen…",
 		clearSettingsSearch: "Suche leeren",
 		sessionsAndPrompts: "Sitzungen und Prompts",
 		toolsAndPlugins: "Werkzeuge und Plugins",

@@ -242,8 +242,10 @@ describe("Settings' things", () => {
 		search.focus();
 		await page.user.keyboard("Sternenwerkstatt");
 		await waitFor(() => assert.equal(document.querySelectorAll("[data-things-row]").length, 0));
+		assert.equal((await present("[data-things-settings-loading]")).textContent, "Loading tools and plugin settings…");
 		assert.equal(document.body.textContent?.includes("No matching tools or plugin settings."), false);
 		page.frames.release();
+		await gone("[data-things-settings-loading]");
 		await page.loaded();
 		const row = await present("[data-things-row]");
 		assert.match(row.textContent ?? "", /Sternenwerkstatt/);

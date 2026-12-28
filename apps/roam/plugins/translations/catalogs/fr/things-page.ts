@@ -105,6 +105,7 @@ export const catalog = {
 		showsThingsLine: (place: string) => `Désactivé : aucun élément de ${place} n’est hérité ici.`,
 		searchSettings: "Filtrer les outils et les paramètres des plugins",
 		noSettingsFound: "Aucun outil ni paramètre de plugin ne correspond.",
+		loadingSettings: "Chargement des outils et des paramètres de plugin…",
 		clearSettingsSearch: "Effacer la recherche",
 		sessionsAndPrompts: "Sessions et instructions",
 		toolsAndPlugins: "Outils et plugins",
