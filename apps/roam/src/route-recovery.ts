@@ -12,7 +12,7 @@
 // link runs before this file is told (`ClosingLink`). The long-lived link callbacks keep only the start's record and
 // its own `opened`: a wrap's refusal-only resources go with the route's handling.
 
-import type { Address, Link, RouteHandle, Session } from "@earendil-works/pi-roam/v1";
+import { type Address, ChordError, type Link, type RouteHandle, type Session } from "@earendil-works/pi-roam/v1";
 import { ClosingLink } from "./closing-link.ts";
 
 /** What a start gives the route, as far as recovery reads it: the link, and what to tell at its handshake. */
@@ -36,6 +36,7 @@ export class RouteRecovery {
 	readonly #route: RouteHandle<typeof Session>;
 	/** The unsettled start of each address, by key: deleted when it settles. */
 	readonly #starts = new Map<string, Unsettled>();
+	#sealed = false;
 	/** The handle the runner gets (`ServerRuntime.sessions`). */
 	readonly handle: RouteHandle<typeof Session>;
 
@@ -54,11 +55,19 @@ export class RouteRecovery {
 		};
 	}
 
+	/** An idle stop closes admission only if no start is under way, including one not yet at the runner. */
+	sealIfIdle(): boolean {
+		if (this.#sealed || this.#starts.size !== 0) return false;
+		this.#sealed = true;
+		return true;
+	}
+
 	/**
 	 * The route's resolve of `address`: `start`'s result, its link wrapped so its close is told after the route's, its
 	 * handshake told too. The promise returned is the one the route awaits.
 	 */
 	resolve<R extends RouteStart>(address: Address<typeof Session>, start: () => Promise<R>): Promise<R> {
+		if (this.#sealed) return Promise.reject(new ChordError({ code: "unavailable", message: "pi-roam: stopping" }));
 		const entry: Unsettled = { address, held: false, handled: false, rejected: false, opened: false, closed: false };
 		this.#starts.set(address.key, entry);
 		const resolving = this.#started(entry, start);

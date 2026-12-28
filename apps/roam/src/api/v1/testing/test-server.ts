@@ -273,6 +273,7 @@ function serverStubs(
 		runner: (ctx) => used.now(ctx),
 		supervised: false,
 		stop: () => {},
+		stopWhenIdle: async () => "busy",
 		restart: () => {},
 		// The checkout's own check: the plugin tier restarts nothing, but what a restart would start is the checkout's.
 		startCheck: (ctx) => startCheck(CHECKOUT, ctx),

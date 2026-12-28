@@ -1119,6 +1119,9 @@ export default defineFacet((host) => {
 		assert.equal((await roam("--pi", "Not A Name")).code, 2);
 		assert.equal((await roam("status", "--port", "1")).code, 2);
 		assert.equal((await roam("status", "--wait", "1")).code, 2);
+		assert.equal((await roam("stop", "--when-idle")).code, 2);
+		assert.equal((await roam("stop", "--replacing", "12")).code, 2);
+		assert.equal((await roam("restart", "--when-idle", "--replacing", "12")).code, 2);
 		assert.equal((await roam("status", "--json")).code, 2);
 		assert.equal((await roam("list", "--json", "--pi", "two")).code, 2);
 		assert.equal((await roam("status", "--host", "0.0.0.0")).code, 2, "--host is a start's only");
@@ -1705,10 +1708,81 @@ export default defineFacet((host) => {
 		}
 	});
 
+	it("stop --when-idle ends only the named server and its supervisor, leaving the next start to their owner", async (t) => {
+		const { roam, pids, dataDir, withProbe } = await homeOf(t);
+		await withProbe();
+		assert.equal((await roam("--port", "0")).code, 0);
+		const before = await pids();
+		assert.ok(before.supervisor);
+		const stop = (pid: number) => roam("stop", "--when-idle", "--replacing", String(pid));
+		const other = await stop(before.supervisor);
+		assert.equal(other.code, 1, other.out);
+		assert.match(other.out, /not stopped/);
+		assert.deepEqual(await pids(), before);
+		assert.deepEqual(await exchange(serverSocket(dataDir), { kind: "command", name: "probe.commit" }), {
+			kind: "answered",
+			answer: { kind: "answer", value: null },
+		});
+		assert.deepEqual(await stop(before.pid), { code: 0, out: "stopped\n" });
+		await reaped(before.pid, before.supervisor);
+		assert.equal((await stop(before.pid)).code, 1);
+		assert.match((await roam("status")).out, /^not running$/m);
+		const store = new DatabaseSync(join(dataDir, "server", "store.sqlite"), { readOnly: true });
+		try {
+			assert.equal(store.prepare("PRAGMA quick_check").get()?.quick_check, "ok");
+			const row = store.prepare('SELECT session FROM "roam-test-probe.agents:roam-test-probe.answers"').get();
+			assert.equal(row?.session, "committed");
+		} finally {
+			store.close();
+		}
+	});
+
+	it("stop --when-idle leaves a worker started since status serving the same session", async (t) => {
+		const { roam, pids, withProbe, dataDir } = await homeOf(t);
+		await withProbe();
+		assert.equal((await roam("--port", "0")).code, 0);
+		const before = await pids();
+		assert.deepEqual(before.workers, []);
+		const command = (name: string) => exchange(serverSocket(dataDir), { kind: "command", name }, 60_000);
+		await command("probe.start");
+		const active = await pids();
+		assert.equal(active.workers.length, 1);
+		assert.deepEqual(await roam("stop", "--when-idle", "--replacing", String(before.pid)), {
+			code: 3,
+			out: "busy\n",
+		});
+		assert.deepEqual(await pids(), active);
+		assert.deepEqual(await command("probe.script"), {
+			kind: "answered",
+			answer: { kind: "answer", value: { ok: true, text: "2,4,6" } },
+		});
+	});
+
+	it("stop --when-idle never sends an unconditional stop to an older server", async (t) => {
+		const { roam, dataDir } = await homeOf(t);
+		await mkdir(dataDir, { recursive: true, mode: 0o700 });
+		const requests: unknown[] = [];
+		const held = await takeSocket(serverSocket(dataDir), context, async (request) => {
+			requests.push(request);
+			return { kind: "unknown", name: "stop-when-idle" };
+		});
+		assert.ok(held.kind === "taken");
+		try {
+			const refused = await roam("stop", "--when-idle", "--replacing", String(process.pid));
+			assert.equal(refused.code, 1, refused.out);
+			assert.deepEqual(requests, [{ kind: "command", name: "stop-when-idle", args: process.pid }]);
+		} finally {
+			await held.socket.release();
+		}
+	});
+
 	// Opus, review round 2 (B1, M16): nothing failed when the server's socket answered a stop without stopping.
 	it("stops a foreground server on its socket's command, cleanly", async (t) => {
 		const home = await homeOf(t);
 		const server = await foreground(t, home);
+		const refused = await home.roam("stop", "--when-idle", "--replacing", String(server.pid));
+		assert.equal(refused.code, 1, refused.out);
+		assert.match(refused.out, /no supervisor/);
 		// Not "killed": the server stopped on its own within the wait.
 		const stopped = await home.roam("stop", "--wait", "5");
 		assert.equal(stopped.out.trim(), "stopped", stopped.out);
