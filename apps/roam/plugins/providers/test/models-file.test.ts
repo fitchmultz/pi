@@ -854,6 +854,45 @@ describe("a kept provider named and signed in", () => {
 		assert.deepEqual(t.errors, []);
 	});
 
+	it("refuses an overlong display name before settling an existing provider's credential", async () => {
+		await writeModels(JSON.stringify({ providers: { anthropic: { baseUrl: "https://proxy.example/a" } } }));
+		const thing = thingIdFor(pi, Anthropic, "anthropic") as ProviderId;
+		const setup = await setupOf(
+			thing,
+			(now) => now.kind === "file" && now.route.baseUrl === "https://proxy.example/a",
+		);
+		const store = await t.host.get(ModelProviderStore, {}, context);
+		const signIn = await holdProviderSignIn(
+			t.host,
+			{
+				provider: thing,
+				providerType: ANTHROPIC_TYPE,
+				flow: flowOf(Anthropic),
+				credential: { type: "api_key", key: "sk-a" },
+			},
+			context,
+		);
+		await store.signInAt({ signIn, revision: setup.kind === "file" ? setup.revision : NO_CONFIG }, context);
+		const rowOf = async () => (await store.rows.one.page({ provider: thing }, 1, context)).items[0];
+		assert.equal((await rowOf())?.keyFrom, "secret");
+		await writeModels(
+			JSON.stringify({
+				providers: { anthropic: { name: "a".repeat(201), baseUrl: "https://proxy.example/b" } },
+			}),
+		);
+		const entry = (await keeperEntries())?.entries.find(({ at }) => at === "/providers/anthropic");
+		assert.equal(entry?.status, "not-applied");
+		assert.equal((await rowOf())?.keyFrom, "secret", "the credential stays signed in for its address");
+		await writeModels(JSON.stringify({ providers: { anthropic: { baseUrl: "https://proxy.example/a" } } }));
+		const restored = await setupOf(
+			thing,
+			(now) => now.kind === "file" && now.route.baseUrl === "https://proxy.example/a",
+		);
+		assert.equal(restored.kind === "file" ? restored.route.baseUrl : undefined, "https://proxy.example/a");
+		assert.equal((await rowOf())?.keyFrom, "secret", "still signed in for its address");
+		assert.deepEqual(t.errors, []);
+	});
+
 	it("shows only that its entry is set in the lines pi-roam config and the agents print", async () => {
 		await writeModels(
 			JSON.stringify({ providers: { anthropic: { baseUrl: "https://x.example", apiKey: "sk-LINE-SENTINEL" } } }),
@@ -861,6 +900,49 @@ describe("a kept provider named and signed in", () => {
 		const lines = configReportLines(await (await reader()).reports(context)).join("\n");
 		assert.match(lines, /providers\/anthropic.*\(set\)/);
 		assert.equal(lines.includes("SENTINEL") || lines.includes("x.example"), false, "no value of the entry");
+	});
+
+	it("updates existing kept provider names when models.json changes, while preserving intentional manual renames", async () => {
+		const baseEntry = {
+			baseUrl: "http://127.0.0.1:8080/v1",
+			api: "openai-completions",
+			models: [{ id: "nemochonk" }],
+		};
+		const things = await t.host.get(Things, {}, context);
+		const thing = thingIdFor(pi, CompatibleKind, "local-nemochonk");
+
+		// Simulate an existing kept provider created before `name` was set in models.json.
+		await writeModels(JSON.stringify({ providers: { "local-nemochonk": baseEntry } }));
+		await setupOf(thing, (now) => now.kind === "file");
+		assert.equal(await things.nameOf({ thing }, context), "local-nemochonk");
+
+		// Adding `name` in models.json renames the existing kept thing.
+		await writeModels(
+			JSON.stringify({ providers: { "local-nemochonk": { ...baseEntry, name: "Local Nemochonk" } } }),
+		);
+		assert.equal(await things.nameOf({ thing }, context), "Local Nemochonk");
+
+		// Editing `name` again updates the display name, including after a server restart.
+		t = await t.restart(context);
+		const restartedThings = await t.host.get(Things, {}, context);
+		await writeModels(JSON.stringify({ providers: { "local-nemochonk": { ...baseEntry, name: "Nemochonk v2" } } }));
+		assert.equal(await restartedThings.nameOf({ thing }, context), "Nemochonk v2");
+
+		// Removing `name` reverts to the default key name.
+		await writeModels(JSON.stringify({ providers: { "local-nemochonk": baseEntry } }));
+		assert.equal(await restartedThings.nameOf({ thing }, context), "local-nemochonk");
+
+		// Re-applying a file name, then manually renaming in Roam, preserves the manual rename across future edits.
+		await writeModels(
+			JSON.stringify({ providers: { "local-nemochonk": { ...baseEntry, name: "Local Nemochonk" } } }),
+		);
+		assert.equal(await restartedThings.nameOf({ thing }, context), "Local Nemochonk");
+		await restartedThings.rename({ thing, name: "My Custom GPU Box" }, context);
+		assert.equal(await restartedThings.nameOf({ thing }, context), "My Custom GPU Box");
+
+		await writeModels(JSON.stringify({ providers: { "local-nemochonk": { ...baseEntry, name: "Nemochonk v3" } } }));
+		assert.equal(await restartedThings.nameOf({ thing }, context), "My Custom GPU Box");
+		assert.deepEqual(t.errors, []);
 	});
 });
 

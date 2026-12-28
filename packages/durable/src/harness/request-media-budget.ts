@@ -38,7 +38,7 @@ import {
 import { downgradeUnsupportedMedia, videoOmission } from "@earendil-works/pi-ai/utils/transform-messages";
 import { videoWireMimeType } from "@earendil-works/pi-ai/utils/video";
 import { isStoredMedia, mediaPlaceholder, type PersistedMessage, type StoredMedia } from "../media/content.ts";
-import type { MediaBlobStore } from "../media/contract.ts";
+import type { MediaBlobRef, MediaBlobState, MediaBlobStore } from "../media/contract.ts";
 import { digest, type UploadSource } from "../media/google-files.ts";
 import { materializeContent, materializeMessages } from "../media/materialize.ts";
 import { sha256Hex } from "../media/sha256.ts";
@@ -547,6 +547,23 @@ class StoredMediaBudget extends RequestMediaBudget {
 		if (this.totalBytes <= maxBytes) {
 			return fitted;
 		}
+		// A missing or corrupt image costs only its placeholder. Resolve those charges before evicting older images.
+		if (this.images.some((slot) => this.pending.has(slot.currentPart))) {
+			const verified = new Map<MediaBlobRef, MediaBlobState>();
+			for (const slot of this.images) {
+				if (!slot.dropped) {
+					await this.validateImage(slot, verified);
+				}
+			}
+			const validated = this.project(context);
+			this.totalBytes = measureInlineRequestBytes(validated.messages);
+			for (const slot of this.slots) {
+				this.totalBytes += deferredBytes(slot.currentPart, this.pending);
+			}
+			if (this.totalBytes <= maxBytes) {
+				return validated;
+			}
+		}
 		for (const slot of this.slots) {
 			slot.currentBytes =
 				deferredBytes(slot.currentPart, this.pending) + slotSerializedBytes(slot.currentPart, slot.notePart);
@@ -571,6 +588,28 @@ class StoredMediaBudget extends RequestMediaBudget {
 			slot.original = inline;
 			slot.currentPart = inline;
 			this.changed = true;
+		}
+	}
+
+	private async validateImage(slot: ImageSlot, verified: Map<MediaBlobRef, MediaBlobState>): Promise<void> {
+		const stored = this.pending.get(slot.currentPart);
+		if (!stored) {
+			return;
+		}
+		let state = verified.get(stored.blobRef);
+		if (state === undefined) {
+			state = await this.options.blobs.verify(stored.blobRef);
+			verified.set(stored.blobRef, state);
+		}
+		if (
+			state.kind !== "present" ||
+			state.descriptor.size !== stored.size ||
+			state.descriptor.sha256 !== stored.sha256
+		) {
+			this.drop(
+				slot,
+				mediaPlaceholder(stored.type, stored.blobRef, state.kind === "missing" ? "missing" : "corrupt").text,
+			);
 		}
 	}
 

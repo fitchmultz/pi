@@ -72,6 +72,49 @@ describe("a layer's entries", () => {
 		assert.equal(compatible.name, "ollama");
 	});
 
+	it("honors a configured display name on built-in and compatible entries while keeping the file key", async () => {
+		const entries = await layerEntries(
+			pi({
+				anthropic: { name: "Work Anthropic", baseUrl: "https://proxy.example" },
+				ollama: {
+					name: "Local Ollama",
+					baseUrl: "http://localhost:11434/v1",
+					api: "openai-completions",
+					models: [{ id: "qwen2.5-coder:7b" }],
+				},
+			}),
+			loads,
+			update,
+		);
+		const anthropic = kept(entries.get("anthropic")).entry;
+		assert.equal(anthropic.key, "anthropic");
+		assert.equal(anthropic.name, "Work Anthropic");
+		assert.equal(anthropic.managedName, "Anthropic");
+		const compatible = kept(entries.get("ollama")).entry;
+		assert.equal(compatible.key, "ollama");
+		assert.equal(compatible.name, "Local Ollama");
+		assert.equal(compatible.managedName, "ollama");
+	});
+
+	it("accepts a built-in entry that only sets a custom display name", async () => {
+		const entries = await layerEntries(pi({ anthropic: { name: "Renamed Anthropic" } }), loads, update);
+		const anthropic = kept(entries.get("anthropic")).entry;
+		assert.equal(anthropic.key, "anthropic");
+		assert.equal(anthropic.name, "Renamed Anthropic");
+	});
+
+	it("refuses a display name the things layer refuses before preparing an update", async () => {
+		updated.length = 0;
+		const entries = await layerEntries(
+			pi({ anthropic: { name: "a".repeat(201), baseUrl: "https://proxy.example" } }),
+			loads,
+			update,
+		);
+		const entry = entries.get("anthropic");
+		assert.ok(entry?.kind === "refused");
+		assert.deepEqual(updated, [], "the refused entry updates nothing");
+	});
+
 	it("refuses a bad entry value-free and keeps the others", async () => {
 		const entries = await layerEntries(
 			pi({

@@ -283,6 +283,10 @@ export class MemoryStorage implements Storage {
 				let prepared: PreparedMemoryCommit;
 				try {
 					prepared = this.prepareCommit(writes);
+					// JSONL also uses prepareCommit, but checks claims against its own blob store.
+					for (const write of prepared.writes) {
+						if (write.type === "media.claim") this.media.checkClaim(write.refs);
+					}
 				} catch (error) {
 					refused = { error };
 					break;

@@ -25,6 +25,9 @@ await test("the latest trusted receipt wins across GitHub App and personal authe
 		created_at: "2026-12-28T15:04:36Z",
 	};
 	const now = Date.parse("2026-12-28T15:05:03Z");
+	const queued = { ...claim, description: "Queued for isolated macOS VM" };
+	assert.equal(macRoute([queued], context, now), "running");
+	assert.equal(macRoute([queued], context, Date.parse(queued.created_at) + 150_000), "hosted");
 	assert.equal(macRoute([claim], context, now), "running");
 	assert.equal(macRoute([claim, receipt], context, now), "running");
 	assert.equal(macRoute([receipt, claim], context, now), "passed");

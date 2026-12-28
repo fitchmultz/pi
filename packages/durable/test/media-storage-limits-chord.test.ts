@@ -1,7 +1,8 @@
 // Exercise real Chord transactions and their serialized outbox commits under the link's 1 MiB limit.
 import { applyBatch, openStore, type StoreWrite, sqliteBackend } from "@earendil-works/chord";
-import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
+import { BACKGROUND_CONTEXT as context, withTelemetry } from "@earendil-works/chord/context";
 import { openNodeSqliteDatabase } from "@earendil-works/chord/sqlite/node";
+import { InMemoryTelemetryContext } from "@earendil-works/pi-telemetry";
 import { assert, describe, expect, it, onTestFinished, vi } from "vitest";
 import { CorruptMediaError } from "../src/media/store.ts";
 import { StoreStorage } from "../src/storage/store/index.ts";
@@ -108,7 +109,7 @@ describe("Chord media", () => {
 		expect(await media.refCount(ref)).toBe(1);
 	});
 
-	it("collects abandoned chunks after their grace period, preserving claims and active uploads", async () => {
+	it("refuses claims on abandoned chunks and collects them after their grace period", async () => {
 		const { store, media, outbox } = await open();
 		const series = store.commitSeries.bind(store);
 		vi.spyOn(store, "commitSeries").mockImplementationOnce(async (...args) => {
@@ -129,13 +130,30 @@ describe("Chord media", () => {
 		const chunks = () => db.get('SELECT count(*) AS n FROM "test:media_blob_chunks"');
 		expect(await storage.media.stat(ref)).toBeUndefined();
 		expect(await storage.media.gc({ olderThanMs: 60_000 })).toBe(0);
-		await storage.media.claim([ref], "entry:1");
+		await expect(storage.media.claim([ref], "entry:1")).rejects.toThrow(`Cannot claim missing media blob ${ref}`);
 		expect(await storage.media.gc()).toBe(0);
 		expect(await chunks()).toEqual({ n: 2 });
 		expect(await storage.media.gc({ olderThanMs: 0 })).toBe(1);
-		expect(await storage.media.refCount(ref)).toBe(1);
-		await storage.media.release("entry:1");
+		expect(await storage.media.refCount(ref)).toBe(0);
 		expect(await chunks()).toEqual({ n: 0 });
+	});
+
+	it("checks all claimed descriptors together, adding only the owner write for another blob", async () => {
+		const { storage, media } = await open();
+		const first = await media.put(pdf(40), info);
+		const second = await media.put(pdf(41), info);
+		const telemetry = new InMemoryTelemetryContext();
+		const span = await telemetry.startSpan({ name: "claims" }, (each) => each);
+		const metered = withTelemetry(span, context);
+		const statements = () =>
+			telemetry
+				.getMetrics()
+				.filter(({ name }) => name === "chord.store.statements")
+				.reduce((total, { value }) => total + value, 0);
+		await commitWrites(storage, [{ type: "media.claim", refs: [first.ref], owner: "one" }], metered);
+		const single = statements();
+		await commitWrites(storage, [{ type: "media.claim", refs: [first.ref, second.ref], owner: "two" }], metered);
+		expect(statements() - single).toBe(single + 1);
 	});
 
 	it("transfers claims in the entry commit, rolls back refused transfers, and collects only released blobs", async () => {

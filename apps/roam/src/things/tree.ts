@@ -104,6 +104,8 @@ export type Made<I extends ThingOrWorkspaceId = ThingOrWorkspaceId> = {
 	readonly fixed: boolean;
 	/** A thing's: who keeps it from which config file (target §8, "Kept things"); `null`: nobody. */
 	readonly kept: KeptFrom | null;
+	/** A managed-name kept thing's default fallback name (`KeptClaim.managedName`); `undefined` when unmanaged. */
+	readonly managedName?: string;
 	/**
 	 * A thing's: what it runs, as its make judged it (a kind whose things run something, target §4 "Device policy"),
 	 * written as its fact (`SET`); `undefined`: its kind's things run nothing.
@@ -180,6 +182,7 @@ export class TreeWrites {
 	 */
 	async make(tx: Tx, made: Made<ThingId>): Promise<null> {
 		this.#putThing(tx, made);
+		if (made.managedName !== undefined) tx.put(this.#t.keptNames, { thing: made.thing, name: made.name });
 		tx.put(this.#t.places, { workspace: made.workspace, thing: made.thing, kind: made.kind });
 		return this.#roles.systemRow(tx, { kind: "maker", at: made.thing, by: made.by });
 	}
@@ -465,6 +468,7 @@ export class TreeWrites {
 		tx.deleteWhere(t.marks, (m) => eq(m.row, thing));
 		changes.retiring.things.add(thing);
 		await this.#cleanup.deleteEverythingFrom(tx, changes, { kind: "thing", thing });
+		tx.delete(t.keptNames, { thing });
 		tx.delete(t.things, { thing });
 		const retired: Retired = { thing, kind: row.kind };
 		changes.retired.push(retired);

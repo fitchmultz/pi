@@ -188,7 +188,11 @@ export class PictureUrls {
 	/** A link must wait for a replacement before navigating: unlike a player, it cannot retry on error. */
 	refreshLink(item: MediaReference): boolean {
 		const entry = this.#entries.get(transfer(item));
-		return entry !== undefined && (entry.opening || this.#renewExpired(entry));
+		return (
+			entry !== undefined &&
+			entry.state.kind !== "failed" &&
+			(entry.opening || entry.state.kind === "loading" || this.#renewExpired(entry))
+		);
 	}
 
 	/** Renew a withdrawn or expired address. A picture the browser still cannot decode needs a manual Retry. */
@@ -244,6 +248,10 @@ export class PictureUrls {
 		entry.opening = true;
 		entry.renewAt = Date.now() + ADDRESS_LIFETIME_MS;
 		const generation = ++entry.generation;
+		if (entry.state.kind === "loaded") {
+			entry.state = LOADING;
+			this.#changed();
+		}
 		this.#load(item, entry, run, generation).catch((error: unknown) => {
 			if (entry.generation === generation) {
 				entry.opening = false;

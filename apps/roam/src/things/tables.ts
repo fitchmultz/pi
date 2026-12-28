@@ -452,6 +452,16 @@ export const HomeMark = thingsPlugin.table("home", {
 });
 
 /**
+ * The last display name a keeper applied to each managed-name kept thing (`thing`: its id; `name`: the keeper's last
+ * applied name). Absent for things whose keeper does not manage names or kept things created before managed naming.
+ */
+export const KeptNames = thingsPlugin.table("kept-names", {
+	version: 1,
+	columns: { thing: ThingId, name: str() },
+	key: ["thing"],
+});
+
+/**
  * What a write tells besides the rows it changed (those the caches' feed tells the World): the things it removed (their
  * delete hooks run after the commit), the persons it removed (the plugins' steps for them run after it), and what it
  * retires for its cleanup (`Retiring`).
@@ -506,4 +516,5 @@ export type Tables = PeopleTables & {
 	readonly kindForms: TableOf<typeof KindForms>;
 	readonly archiveClock: TableOf<typeof ArchiveClock>;
 	readonly home: TableOf<typeof HomeMark>;
+	readonly keptNames: TableOf<typeof KeptNames>;
 };

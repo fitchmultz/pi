@@ -6,7 +6,7 @@
 import { checkValue, type MessageData } from "@earendil-works/pi-roam/v1";
 import { isReference } from "./config-value.ts";
 import { messages } from "./messages.ts";
-import { FileProvider, type FileProviderValue } from "./models-file-schema.ts";
+import { FileProvider, type FileProviderValue, PROVIDER_NAME_MAX } from "./models-file-schema.ts";
 import { isCompatibleApi } from "./own.ts";
 
 /**
@@ -32,9 +32,6 @@ export type CheckFrom =
 export type Checked =
 	| { readonly kind: "ok"; readonly config: FileProviderValue; readonly ignored: readonly MessageData[] }
 	| { readonly kind: "refused"; readonly reason: MessageData };
-
-/** The longest name a models.json entry may have. */
-const NAME_MAX = 200;
 
 /** Checks configuration `config` of a provider of kind `kind` from `from` (see `CheckFrom`). */
 export function checkConfig(kind: CheckKind, config: unknown, from: CheckFrom): Checked {
@@ -117,8 +114,10 @@ function builtInRefusal(
 	if (
 		from.kind === "file" &&
 		models.length === 0 &&
+		entry.name === undefined &&
 		entry.baseUrl === undefined &&
 		entry.headers === undefined &&
+		entry.inputLimits === undefined &&
 		entry.compat === undefined &&
 		Object.keys(entry.modelOverrides ?? {}).length === 0 &&
 		entry.apiKey === undefined &&
@@ -163,7 +162,7 @@ function compatibleRefusal(entry: FileProviderValue, from: CheckFrom): MessageDa
 
 /** Whether `name` may name a provider in models.json: 1 to 200 characters, none a control character. */
 function isProviderName(name: string): boolean {
-	return name.length > 0 && name.length <= NAME_MAX && !/\p{Cc}/u.test(name);
+	return name.length > 0 && name.length <= PROVIDER_NAME_MAX && !/\p{Cc}/u.test(name);
 }
 
 /** Whether `address` is an http or https URL. */

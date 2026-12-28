@@ -4531,7 +4531,7 @@ const KEPT: readonly Mutation[] = [
 	{
 		rule: "the live step writes nothing for an unchanged layer",
 		file: "src/things/store.ts",
-		find: '\t\t\t\t\tif (row.keptLayer === claim.layer) return "live";\n',
+		find: '\t\t\t\t\tif (!layerChanged && !renames) return "live";\n',
 		replace: "",
 		tests: [KEPT_TEST],
 		fails: "no commit for an unchanged layer",

@@ -37,6 +37,8 @@ import {
 	isModelType,
 	type ModelsStoreEntry,
 	type ModelTypeMap,
+	mergeRemoteCatalogModels,
+	normalizeCatalogModel,
 	ServerRuntime,
 } from "@earendil-works/pi-roam/v1/server";
 import { CatalogCache } from "./catalog-cache.ts";
@@ -429,7 +431,8 @@ function shippedOf(type: ModelProviderType): Promise<Shipped> {
 
 /**
  * One registry entry's shipped models, shared by every catalog of its provider, with each model's summary made once
- * (a catalog's model keeps its summary while the catalog keeps the model).
+ * (a catalog's model keeps its summary while the catalog keeps the model). Normalized once here: merging a pi.dev
+ * catalog over them normalizes only its remote models and keeps these objects for every id it leaves untouched.
  */
 class Shipped {
 	readonly provider: Provider;
@@ -439,16 +442,14 @@ class Shipped {
 
 	constructor(provider: Provider, models: readonly Model<Api>[], typed: readonly TypedModel[]) {
 		this.provider = provider;
-		this.#models = models;
-		this.#typed = typed;
+		this.#models = models.map((model) => normalizeCatalogModel(model));
+		this.#typed = typed.map((model) => normalizeCatalogModel(model));
 	}
 
 	/** The shipped image and classifier models with `remote` over them, one per type and id (as `merged`). */
 	mergedTyped(remote: readonly TypedModel[]): TypedModel[] {
 		if (remote.length === 0) return [...this.#typed];
-		const byKey = new Map<string, TypedModel>();
-		for (const model of [...this.#typed, ...remote]) byKey.set(`${model.type}:${model.id}`, model);
-		return [...byKey.values()];
+		return mergeRemoteCatalogModels(this.#typed, remote);
 	}
 
 	/**
@@ -456,10 +457,8 @@ class Shipped {
 	 * remote model takes a shipped one's place), each with its summary.
 	 */
 	merged(remote: readonly Model<Api>[]): Listed[] {
-		const byId = new Map<string, Model<Api>>();
-		for (const model of this.#models) byId.set(model.id, model);
-		for (const model of remote) byId.set(model.id, model);
-		return Array.from(byId.values(), (model) => this.#listedOf(model));
+		const merged = remote.length === 0 ? this.#models : mergeRemoteCatalogModels(this.#models, remote);
+		return Array.from(merged, (model) => this.#listedOf(model));
 	}
 
 	#listedOf(model: Model<Api>): Listed {

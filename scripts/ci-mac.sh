@@ -3,15 +3,72 @@
 set -euo pipefail
 
 case "${1-}" in
-	coding-agent|other|durable|chord) suite="$1" ;;
-	*) echo "usage: scripts/ci-mac.sh <coding-agent|other|durable|chord>" >&2; exit 2 ;;
+	coding-agent|other|durable|chord|env) suite="$1" ;;
+	*) echo "usage: scripts/ci-mac.sh <coding-agent|other|durable|chord|env>" >&2; exit 2 ;;
 esac
 if [[ "$(node -p '[process.platform, process.arch, process.version].join("-")')" != darwin-arm64-v26.* ]]; then
 	echo "Expected Node 26 on Apple Silicon macOS" >&2
 	exit 1
 fi
 
-npm ci --ignore-scripts
+# Align ./test.sh's PI_ENV_DAEMON_CACHE with macOS's default cache location so both
+# build:daemon and tests inside ./test.sh reuse the same cached pi-env binary.
+export PI_ENV_DAEMON_CACHE="${PI_ENV_DAEMON_CACHE:-$HOME/Library/Caches/pi-env-daemon}"
+
+restore_cached_node_modules() {
+	local cache_root="$HOME/.pi-cache"
+	local sha_file="$cache_root/package-lock.sha256"
+	local list_file="$cache_root/node_modules.list"
+	local trees_root="$cache_root/trees"
+	[[ -f "$sha_file" && -s "$list_file" && -d "$trees_root" ]] || return 1
+
+	local cached_sha current_sha
+	cached_sha="$(awk 'NR == 1 { print $1 }' "$sha_file")"
+	current_sha="$(shasum -a 256 package-lock.json | awk '{ print $1 }')"
+	[[ -n "$cached_sha" && "$current_sha" == "$cached_sha" ]] || return 1
+
+	local rel has_root=0
+	local trees=()
+	while IFS= read -r rel || [[ -n "$rel" ]]; do
+		[[ -n "$rel" ]] || continue
+		case "$rel" in
+			/*|*../*|*/..|..|*/./*|./*|*/.) return 1 ;;
+			node_modules) has_root=1 ;;
+			*/node_modules) ;;
+			*) return 1 ;;
+		esac
+		[[ -d "$trees_root/$rel" ]] || return 1
+		trees+=("$rel")
+	done < "$list_file"
+	[[ "$has_root" == 1 ]] || return 1
+
+	local restored=()
+	local prev
+	for rel in "${trees[@]}"; do
+		rm -rf -- "$rel"
+		if ! mkdir -p -- "$(dirname "$rel")" || ! /bin/cp -cR "$trees_root/$rel" "$rel"; then
+			rm -rf -- "$rel"
+			if (( ${#restored[@]} > 0 )); then
+				for prev in "${restored[@]}"; do
+					rm -rf -- "$prev"
+				done
+			fi
+			return 1
+		fi
+		restored+=("$rel")
+	done
+	return 0
+}
+
+if ! restore_cached_node_modules; then
+	npm ci --ignore-scripts
+fi
+
+pr_narrow=0
+if [[ "${GITHUB_EVENT_NAME:-}" == "pull_request" && "${PI_MAC_FULL:-0}" != "1" ]]; then
+	pr_narrow=1
+fi
+
 case "$suite" in
 	coding-agent)
 		# Exercise case-aliased workspace imports without a second build.
@@ -21,16 +78,58 @@ case "$suite" in
 		)
 		./test.sh -- node scripts/smoke-test-background-command-bundle.mjs packages/coding-agent/dist/bundle/cli.js
 		./test.sh -- gtimeout --kill-after=30s 30m scripts/test-suite.sh coding-agent processes
+		if [[ "$pr_narrow" == 1 ]]; then
+			exec ./test.sh -- node --test scripts/test-runner.test.mjs scripts/workspace-build.test.mjs
+		fi
 
 		# Node 26 can default to ~2 GiB on hosted ARM64. Vitest's fork pool needs
 		# more space for export-compact.test.ts (MAX_V8_STRING_LENGTH ~512 MiB).
 		exec ./test.sh -- env NODE_OPTIONS="--max-old-space-size=4096" scripts/test-suite.sh coding-agent remaining
 		;;
 	other)
-		npm run build
+		node scripts/build.mjs ai
 		npm run build:daemon --workspace packages/env
+		if [[ "$pr_narrow" == 1 ]]; then
+			./test.sh -- node --test packages/tui/test/native-platform.test.ts
+			exec ./test.sh -- node node_modules/vitest/dist/cli.js --run --project @earendil-works/pi-env
+		fi
 		;;
-	*) node scripts/build.mjs "$suite" ;;
+	durable)
+		node scripts/build.mjs durable
+		if [[ "$pr_narrow" == 1 ]]; then
+			exec ./test.sh -- node node_modules/vitest/dist/cli.js --run \
+				--project @earendil-works/pi-durable --project durable-isolated \
+				packages/durable/test/env-node.test.ts packages/durable/test/env-node-spill.test.ts \
+				packages/durable/test/env-node-conformance.test.ts packages/durable/test/env-line-scan.test.ts \
+				packages/durable/test/tools.test.ts packages/durable/test/tools-read-differential.test.ts
+		fi
+		;;
+	chord)
+		node scripts/build.mjs chord
+		if [[ "$pr_narrow" == 1 ]]; then
+			exec ./test.sh -- node node_modules/vitest/dist/cli.js --run \
+				--project @earendil-works/chord --project chord-isolated \
+				packages/chord/test/node/files/file-watcher.test.ts \
+				packages/chord/test/node/workers/lock.test.ts
+		fi
+		;;
+	env)
+		(
+			cd packages/env/daemon
+			CARGO_BUILD_WARNINGS=deny cargo clippy --locked --all-targets --all-features -- -D warnings
+			CARGO_BUILD_WARNINGS=deny cargo test --locked
+			CARGO_BUILD_WARNINGS=deny CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test --release --locked
+		)
+		npm run build:daemon --workspace packages/env
+		node scripts/build.mjs ai
+		./test.sh -- node node_modules/vitest/dist/cli.js --run \
+			--project @earendil-works/pi-durable --project durable-isolated \
+			packages/durable/test/env-node.test.ts packages/durable/test/env-node-spill.test.ts \
+			packages/durable/test/env-node-conformance.test.ts packages/durable/test/env-line-scan.test.ts \
+			packages/durable/test/tools.test.ts packages/durable/test/tools-read-differential.test.ts
+		(cd packages/env && npx vitest --run)
+		exit 0
+		;;
 esac
 
 ./test.sh -- scripts/test-suite.sh "$suite"

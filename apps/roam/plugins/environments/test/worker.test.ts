@@ -34,6 +34,7 @@ import {
 	type ThingId,
 	until,
 	type WorkspaceId,
+	withCancel,
 } from "@earendil-works/pi-roam/v1";
 import { OneThing } from "@earendil-works/pi-roam/v1/server";
 import {
@@ -348,6 +349,26 @@ describe("the environment", () => {
 });
 
 describe("programs", () => {
+	it("cancels a pending program start with the starter's context", async () => {
+		const built = await worker();
+		await giving(built, [{ thing: device, Kind: ThisDevice }], async (part, ctx) => {
+			const env = await part.env!(at(device, tmpdir()), ctx);
+			assert.ok(env);
+			const starter = (await built.host.registry(MachineProcesses, context)).value;
+			const run = withCancel(ctx);
+			const program = starter.start(
+				env,
+				{
+					argv: [process.execPath, "-e", "process.exit(0)"],
+					onStdout: () => {},
+				},
+				run.context,
+			);
+			run.cancel();
+			await assert.rejects(program, /aborted|cancelled/i);
+		});
+	});
+
 	it("start where an environment the part gave runs on This device held with Work: in its folder, piped both ways", async () => {
 		const built = await worker();
 		await giving(built, [{ thing: device, Kind: ThisDevice }], async (part, ctx) => {

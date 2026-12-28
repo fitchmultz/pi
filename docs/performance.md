@@ -168,7 +168,7 @@ Prepare separate isolated worktrees (`BEFORE` and `AFTER`) with unlinked `node_m
 
 ```sh
 npm ci --ignore-scripts
-node packages/ai/scripts/hydrate-model-catalog.ts "$CATALOG"
+node --conditions=source packages/ai/scripts/hydrate-model-catalog.ts "$CATALOG"
 
 # List exact cases/inputs without importing product code:
 node scripts/performance/run.mjs --list

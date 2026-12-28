@@ -305,7 +305,9 @@ function shownParts(
 			return part;
 		}
 		const ref = refOf(index);
-		const key = isStoredMedia(part) ? `${part.type}:${part.mimeType}:${part.blobRef}` : undefined;
+		// A signed address carries its occurrence's filename, so identical bytes with another name cannot share one.
+		const filename = part.filename === undefined ? "" : `:${part.filename}`;
+		const key = isStoredMedia(part) ? `${part.type}:${part.mimeType}:${part.blobRef}${filename}` : undefined;
 		const sharedWith = key === undefined ? undefined : aliases?.get(key);
 		if (key !== undefined && sharedWith === undefined) {
 			aliases?.set(key, ref);
@@ -359,7 +361,7 @@ function imageDimensions(part: Extract<MediaPart, { type: "image" }>, data: stri
 function metadata(part: MediaPart): MediaMetadata & { size: number } {
 	const data = inlineData(part);
 	const size = isStoredMedia(part) ? part.size : inlineSize(data);
-	const base = { mimeType: part.mimeType, size };
+	const base = { mimeType: part.mimeType, size, ...(part.filename === undefined ? {} : { filename: part.filename }) };
 	switch (part.type) {
 		case "image":
 			return { ...base, ...imageDimensions(part, data) };
@@ -367,14 +369,12 @@ function metadata(part: MediaPart): MediaMetadata & { size: number } {
 		case "video":
 			return {
 				...base,
-				...(part.filename === undefined ? {} : { filename: part.filename }),
 				durationSec: part.durationSec ?? null,
 				...(part.type === "video" && part.options !== undefined ? { options: part.options } : {}),
 			};
 		case "document":
 			return {
 				...base,
-				filename: part.filename,
 				pageCount: part.pageCount ?? null,
 				...(part.options === undefined ? {} : { options: part.options }),
 			};

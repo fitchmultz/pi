@@ -1,7 +1,6 @@
 // Transcripts carry ordinary text and small inline media, or immutable content addresses.
 import type {
 	AudioContent,
-	DocumentAttachment,
 	ImageContent,
 	InputContent,
 	MediaContent,
@@ -24,8 +23,10 @@ import {
 } from "./contract.ts";
 import { assertSupportedMedia, documentMetadata } from "./mime.ts";
 
-// The display name belongs to this occurrence, even when two recordings share a blob.
-type NamedContent<T extends InputContent> = T extends AudioContent | VideoContent ? T & { filename?: string } : T;
+// The display name belongs to this occurrence, even when two files share a blob.
+type NamedContent<T extends InputContent> = T extends AudioContent | ImageContent | VideoContent
+	? T & { filename?: string }
+	: T;
 
 export type DeferredMedia<T extends MediaContent> = T extends MediaContent
 	? Omit<NamedContent<T>, "data" | "source"> & {
@@ -37,10 +38,7 @@ export type DeferredMedia<T extends MediaContent> = T extends MediaContent
 		}
 	: never;
 export type StoredMedia = DeferredMedia<MediaContent>;
-export type PersistedImage = ImageContent | DeferredMedia<ImageContent>;
 export type PersistedAudio = NamedContent<AudioContent> | DeferredMedia<AudioContent>;
-export type PersistedDocument = DeferredMedia<DocumentAttachment>;
-export type PersistedVideo = DeferredMedia<VideoContent>;
 export type PersistedContent = NamedContent<InputContent> | StoredMedia;
 export type PersistedMessage =
 	| Exclude<Message, UserMessage | ToolResultMessage>
@@ -52,11 +50,7 @@ export function isStoredMedia(part: PersistedContent): part is StoredMedia {
 	return "blobRef" in part;
 }
 
-export function mediaKindOf(part: PersistedContent): MediaKind | undefined {
-	return part.type === "text" ? undefined : part.type;
-}
-
-export function shouldExternalizeMedia(part: PersistedContent): boolean {
+function shouldExternalizeMedia(part: PersistedContent): boolean {
 	if (part.type === "text" || isStoredMedia(part)) {
 		return false;
 	}
@@ -82,7 +76,7 @@ export function mediaRefsInContent(content: readonly PersistedContent[]): MediaB
 	return content.filter(isStoredMedia).map((part) => part.blobRef);
 }
 
-export function persistedMessageRefs(messages: readonly PersistedMessage[]): MediaBlobRef[] {
+function persistedMessageRefs(messages: readonly PersistedMessage[]): MediaBlobRef[] {
 	return messages.flatMap((message) =>
 		(message.role === "user" || message.role === "toolResult") && typeof message.content !== "string"
 			? mediaRefsInContent(message.content)
@@ -133,7 +127,7 @@ export async function externalizeContent(
 			const dimensions = part.type === "image" ? imageDimensions(bytes, part.mimeType) : undefined;
 			const info = await blobs.put(bytes, {
 				mimeType: part.mimeType,
-				...(part.type !== "image" && part.filename !== undefined ? { filename: part.filename } : {}),
+				...(part.filename === undefined ? {} : { filename: part.filename }),
 			});
 			if (assertSupportedMedia(info.mimeType) !== part.type) {
 				throw new TypeError(`Invalid ${part.type} MIME type`);

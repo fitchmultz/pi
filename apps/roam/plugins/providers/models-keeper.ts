@@ -134,14 +134,17 @@ async function entryOf(
 		return { kind: "refused", reason: messages.in(undefined).render(checked.reason) };
 	}
 	const note = checked.ignored.map((ignored) => messages.in(undefined).render(ignored)).join("; ");
-	const common = { key, input: {}, prepared: {}, layer: read.layer, update: update(checked.config) };
-	const entry =
-		BuiltIn === undefined
-			? keptEntry(CompatibleKind, { ...common, name: key })
-			: keptEntry(BuiltIn, {
-					...common,
-					name: BUILT_IN_PROVIDERS[at]!.name,
-				});
+	const defaultName = BuiltIn === undefined ? key : BUILT_IN_PROVIDERS[at]!.name;
+	const common = {
+		key,
+		name: checked.config.name ?? defaultName,
+		managedName: defaultName,
+		input: {},
+		prepared: {},
+		layer: read.layer,
+		update: update(checked.config),
+	};
+	const entry = BuiltIn === undefined ? keptEntry(CompatibleKind, common) : keptEntry(BuiltIn, common);
 	return note === "" ? { kind: "entry", entry } : { kind: "entry", entry, note };
 }
 

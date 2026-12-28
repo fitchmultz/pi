@@ -68,6 +68,20 @@ export function openAiTemperatureSupport(
 	return undefined;
 }
 
+const OPENAI_RESPONSES_APIS: ReadonlySet<Api> = new Set([
+	"openai-responses",
+	"azure-openai-responses",
+	"openai-codex-responses",
+]);
+
+/** Default persistent-reasoning support for OpenAI Responses models, including IDs with provider prefixes. */
+export function openAiPersistentModeSupport(model: Pick<Model<Api>, "id" | "api">): true | undefined {
+	if (!OPENAI_RESPONSES_APIS.has(model.api)) {
+		return undefined;
+	}
+	return stripOpenAiPrefix(model.id) === "gpt-6.3-astra" ? true : undefined;
+}
+
 /**
  * Default OpenAI prompt-cache lifetimes (30m short, 12h long) and Responses request-image limits.
  * Owned here so catalog generation, hydration, and `pi.dev` remote overlays share one source of truth.

@@ -57,6 +57,7 @@ import {
 	ElevationEnds,
 	Elevations,
 	HomeMark,
+	KeptNames,
 	KindForms,
 	Marks,
 	NO_PARENT,
@@ -199,6 +200,7 @@ const probeFacet = defineFacet((host) => {
 			kindForms: self.table(KindForms),
 			archiveClock: self.table(ArchiveClock),
 			home: self.table(HomeMark),
+			keptNames: self.table(KeptNames),
 			...openPeopleTables(self),
 		};
 		const caches = openCaches(self, t);
