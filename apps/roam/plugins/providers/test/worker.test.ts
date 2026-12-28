@@ -25,7 +25,8 @@ import {
 } from "@earendil-works/pi-roam/v1/worker/harness";
 import { serveHarnessParts } from "../../../test/harness-parts.ts";
 import { builtInModelProviders, CompatibleKind, ModelProvider } from "../contract.ts";
-import { ModelProviderCode } from "../contract.worker.ts";
+import { ChatModels, ModelProviderCode } from "../contract.worker.ts";
+import { own } from "./own-ids.ts";
 
 /** The providers plugin's root. */
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
@@ -78,6 +79,14 @@ describe("the providers plugin on a worker", () => {
 		);
 		const code = (await tested.host.registry(ModelProviderCode, context)).value;
 		assert.deepEqual([...code.keys()], names);
+	});
+
+	it("serves ChatModels, refusing a call while no session's models are held", async () => {
+		const chat = (await tested.host.registry(ChatModels, context)).value;
+		assert.equal(typeof chat?.model, "function");
+		await assert.rejects(chat!.model(ids.thing("p", ModelProvider), own.model("m"), context), {
+			code: "pi.providers.loading",
+		});
 	});
 
 	it("gives a provider per held model provider with Use whose kind has request code, under its thing's id", async () => {

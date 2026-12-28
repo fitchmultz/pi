@@ -1,7 +1,8 @@
 // The providers plugin's contract for worker facets (`@earendil-works/pi-roam/v1/worker/providers`, target §7, §19).
 // Each model provider kind's request code, keyed by kind: a held model provider gets a provider only when its kind has
-// an entry here, and the code loads at its first request. The session's image and classifier models (`TypedModels`),
-// for another plugin's tools: listed and fetched for a call, then called through the harness's `Models`.
+// an entry here, and the code loads at its first request. The session's chat models fetched for calls beyond those its
+// settings name (`ChatModels`), and its image and classifier models (`TypedModels`), for another plugin's tools:
+// fetched for a call, then called through the harness's `Models`.
 
 import type { Context, KindName, Provider, TableItem } from "@earendil-works/pi-roam/v1";
 import type { ModelTypeMap } from "@earendil-works/pi-roam/v1/worker";
@@ -16,6 +17,23 @@ export const ModelProviderCode = providersPlugin.registry<
 	readonly ModelProviderRequests[],
 	ReadonlyMap<KindName, TableItem<ModelProviderRequests>>
 >("code", { version: 1 });
+
+/**
+ * The session's chat models beyond those its settings name, for another plugin's tools: `model` fetches one for a
+ * call, as pi-ai's model under its model provider's id, which the harness's `Models` calls (`completeSimple`,
+ * `streamSimple`): a configured provider's request is bound to its definition (`authorize({ model, revision })`), once
+ * more on `stale`, and the model is listed beside the settings' chat models once fetched. Refused for a provider not
+ * held with Use, a model it doesn't offer, and one of another type (`pi.providers.not-offered`; another type's message
+ * says which it is), and while the session's models are still loading (`pi.providers.loading`).
+ */
+export type ChatModelAccess = {
+	model(provider: ProviderId, model: ModelId, context: Context): Promise<ModelTypeMap["chat"]>;
+};
+
+/** The session's chat models fetched for calls (see `ChatModelAccess`); `undefined` until the providers part is up. */
+export const ChatModels = providersPlugin.registry<ChatModelAccess, ChatModelAccess | undefined>("chat-models", {
+	version: 1,
+});
 
 /**
  * The image and classifier models the session's agents may use: `list` answers them by provider (`SessionModels.typed`,

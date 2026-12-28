@@ -19,9 +19,12 @@
 // account (`ModelProviderModels.defined`: its configuration changed a definition no row shows) fetches its models in
 // use again, as a new refresh time does.
 //
-// An image or classifier model is fetched for a call (`typed`), under the same Use rule on the server, of a provider
-// held with Use here; its definition is kept apart from the chat models' (no reconciliation drops it: no setting names
-// it), and fetched again only when a bound request of it is refused as stale.
+// A chat model no setting names (`chat`), or an image or classifier model (`typed`), is fetched for a call, under the
+// same Use rule on the server, of a provider held with Use here; its definition is kept apart from the settings' chat
+// models' reconciliation, and fetched again when a bound request of it is refused as stale or the model is asked for
+// again. A caller's cancellation or transient failure keeps an existing definition; only the server's refusal
+// (not offered) drops it, unless a newer fetch superseded it. A fetched chat model is listed beside the settings'
+// models, so `Models.getModel` finds it and its calls take the held provider's bound auth and headers like a selected one.
 
 import {
 	type Api,
@@ -77,7 +80,7 @@ type Attached = {
  * frame of the current follow; the rows themselves; their refresh time; their number, counting each change), how to
  * stop following them,
  * each named model's definition with the rows it was fetched against, the fetches under way and those refused (each
- * with its rows' number), and its models as one array (made once per change).
+ * with its rows' number).
  */
 type ProviderState = {
 	offered: ReadonlySet<ModelId> | undefined;
@@ -93,8 +96,10 @@ type ProviderState = {
 	readonly refused: Map<ModelId, number>;
 	/** The fetches that failed otherwise (a link down), with their rows' number: tried again at the next reconciliation. */
 	readonly failed: Map<ModelId, number>;
-	list: readonly Model<Api>[] | undefined;
 };
+
+/** One chat model fetched for calls, with the fetch that stored it. */
+type ChatEntry = { readonly defined: Defined; readonly generation: number };
 
 /** The session's models in use and their definitions; see the file's head. */
 export class ModelsInUse {
@@ -111,8 +116,22 @@ export class ModelsInUse {
 	readonly #loaded = new WeakMap<ModelProviderRequests, Promise<Provider>>();
 	/** Each held model provider's pi-ai provider, while its reference is the same. */
 	#providers = new Map<ProviderId, { readonly ref: Held["ref"]; readonly provider: Provider }>();
+	/** The model providers given with Use in the last `keep()` (`undefined` until the first give). */
+	#usable: ReadonlySet<ProviderId> | undefined;
+	/** Incremented on every `keep()`: a first chat lookup begun before a new give is refused if it finishes after it. */
+	#keepGeneration = 0;
 	/** The image and classifier models fetched for calls, by provider. */
 	readonly #typed = new Map<ProviderId, Map<ModelId, Defined>>();
+	/** The chat models fetched for calls (not named in the settings), by provider. */
+	readonly #chat = new Map<ProviderId, Map<ModelId, ChatEntry>>();
+	/** The newest chat fetch that got `NOT_OFFERED`, by provider: an older answer doesn't store or keep a definition. */
+	readonly #chatRefused = new Map<ProviderId, Map<ModelId, number>>();
+	/** Each provider's chat state generation: a fetch started before a provider is dropped stores nothing. */
+	readonly #chatEpochs = new Map<ProviderId, number>();
+	/** Each chat fetch's number: a newer success or refusal supersedes an older one. */
+	#chatGeneration = 0;
+	/** Each provider's chat models as defined (the settings' and those fetched for calls), made once per change. */
+	readonly #lists = new Map<ProviderId, readonly Model<Api>[]>();
 	/** Each held model provider's kind, as its provider was asked for (a thing's kind never changes). */
 	/** pi-ai's request code of each API a model on an API its provider doesn't stream uses, made at its first use. */
 	readonly #streams = new CompatibleStreams();
@@ -182,6 +201,12 @@ export class ModelsInUse {
 				this.#unfollow(state);
 				this.#states.delete(provider);
 				changed ||= state.definitions.size > 0;
+				this.#lists.delete(provider);
+			}
+			for (const provider of new Set([...this.#chat.keys(), ...this.#chatRefused.keys()])) {
+				if (listed.has(provider)) continue;
+				this.#dropChat(provider);
+				changed = true;
 			}
 			for (const [provider, models] of this.#named)
 				if (listed.has(provider)) changed = this.#reconcile(held, provider, models) || changed;
@@ -202,6 +227,7 @@ export class ModelsInUse {
 			],
 			definition: (thing, model) =>
 				this.#states.get(thing)?.definitions.get(model as ModelId)?.defined ??
+				this.#chat.get(thing)?.get(model as ModelId)?.defined ??
 				this.#typed.get(thing)?.get(model as ModelId),
 			redefined: (thing, model, revision, signal) => this.#redefined(thing, model as ModelId, revision, signal),
 			code: (kind) => this.#load(kind),
@@ -215,23 +241,54 @@ export class ModelsInUse {
 
 	/** Forgets the providers of things no longer in `usable` (the part's held things given last). */
 	keep(usable: readonly Held[]): void {
+		this.#keepGeneration++;
 		const kept = new Map<ProviderId, { readonly ref: Held["ref"]; readonly provider: Provider }>();
 		for (const { thing } of usable) {
 			const known = this.#providers.get(thing);
 			if (known !== undefined) kept.set(thing, known);
 		}
 		this.#providers = kept;
+		const usableProviders = new Set(usable.map(({ thing }) => thing));
+		this.#usable = usableProviders;
+		for (const provider of new Set([...this.#chat.keys(), ...this.#chatRefused.keys()]))
+			if (!usableProviders.has(provider)) this.#dropChat(provider);
 	}
 
 	/** Model provider `provider`'s models as defined, under its id (the same array while its definitions are unchanged). */
 	models(provider: ProviderId): readonly Model<Api>[] {
+		const cached = this.#lists.get(provider);
+		if (cached !== undefined) return cached;
 		const state = this.#states.get(provider);
-		if (state === undefined) return NONE;
-		// The settings name chat models alone: the rows offer no other.
-		state.list ??= [...state.definitions.values()].flatMap(({ defined }) =>
-			isModelType(defined.model, "chat") ? [defined.model] : [],
-		);
-		return state.list;
+		const chat = this.#chat.get(provider);
+		if (state === undefined && chat === undefined) return NONE;
+		const seen = new Set<ModelId>();
+		const list: Model<Api>[] = [];
+		for (const { defined } of state?.definitions.values() ?? []) {
+			if (!isModelType(defined.model, "chat")) continue;
+			const id = defined.model.id as ModelId;
+			if (seen.has(id)) continue;
+			seen.add(id);
+			list.push(defined.model);
+		}
+		for (const [id, { defined }] of chat ?? []) {
+			const model = defined.model;
+			if (seen.has(id) || !isModelType(model, "chat")) continue;
+			seen.add(id);
+			list.push(model);
+		}
+		this.#lists.set(provider, list);
+		return list;
+	}
+
+	/**
+	 * Chat model `model` of model provider `provider`, fetched now for a call (under the model provider's id, the
+	 * request's model for `Models`) under `SessionModels`' Use rule; refused while `SessionModels` isn't held or still
+	 * loading, and for a model the provider doesn't offer, or one the agents may not Use (`NOT_OFFERED`).
+	 */
+	async chat(provider: ProviderId, model: ModelId, context: Context): Promise<Model<Api>> {
+		const held = this.#held;
+		if (held === undefined || !held.complete) throw stillLoading();
+		return (await this.#fetchChat(held, provider, model, context)).model;
 	}
 
 	/**
@@ -257,6 +314,76 @@ export class ModelsInUse {
 		}
 		typed.set(model, defined);
 		return defined;
+	}
+
+	/** Fetches `provider`'s chat `model` through `held` and keeps it for calls, listed and callable through `Models`. */
+	async #fetchChat(
+		held: Attached,
+		provider: ProviderId,
+		model: ModelId,
+		context: Context,
+	): Promise<{ readonly defined: Defined; readonly model: Model<Api> }> {
+		const generation = ++this.#chatGeneration;
+		const epoch = this.#chatEpochs.get(provider) ?? 0;
+		const keepGeneration = this.#keepGeneration;
+		try {
+			const defined = await this.#definitionOf(held, provider, model, context);
+			if (!this.#chatUsable(provider) || this.#keepGeneration !== keepGeneration)
+				throw new PluginError(NOT_OFFERED, `providers: ${model} of ${provider} is no longer held with Use`);
+			const chat = chatOf(defined, provider, model);
+			const refused = this.#chatRefused.get(provider)?.get(model);
+			if ((this.#chatEpochs.get(provider) ?? 0) === epoch && (refused === undefined || generation > refused)) {
+				let entries = this.#chat.get(provider);
+				if (entries === undefined) {
+					entries = new Map();
+					this.#chat.set(provider, entries);
+				}
+				const current = entries.get(model);
+				if (current === undefined || generation > current.generation) {
+					entries.set(model, { defined, generation });
+					this.#lists.delete(provider);
+				}
+			}
+			return { defined, model: chat };
+		} catch (error) {
+			if (error instanceof PluginError && error.code === NOT_OFFERED)
+				this.#refuseChat(provider, model, generation, epoch);
+			throw error;
+		}
+	}
+
+	/** `provider`'s chat `model` was refused as not offered by fetch `generation`, if its provider is still current. */
+	#refuseChat(provider: ProviderId, model: ModelId, generation: number, epoch: number): void {
+		if (!this.#chatUsable(provider) || (this.#chatEpochs.get(provider) ?? 0) !== epoch) return;
+		let refused = this.#chatRefused.get(provider);
+		if (refused === undefined) {
+			refused = new Map();
+			this.#chatRefused.set(provider, refused);
+		}
+		if ((refused.get(model) ?? 0) < generation) refused.set(model, generation);
+		const chat = this.#chat.get(provider);
+		const current = chat?.get(model);
+		if (chat === undefined || current === undefined || current.generation >= generation) return;
+		chat.delete(model);
+		if (chat.size === 0) this.#chat.delete(provider);
+		this.#lists.delete(provider);
+	}
+
+	/** Whether `provider` is listed with Use now (`SessionModels`, and the part's last give when it has one). */
+	#chatUsable(provider: ProviderId): boolean {
+		const held = this.#held;
+		if (held === undefined || !held.complete) return false;
+		if (this.#usable !== undefined && !this.#usable.has(provider)) return false;
+		if (held.providers !== undefined && !held.providers.includes(provider)) return false;
+		return this.#usable !== undefined || held.providers !== undefined;
+	}
+
+	/** Drops all chat models fetched for calls of `provider` (it was removed from the session, or lost Use). */
+	#dropChat(provider: ProviderId): void {
+		this.#chat.delete(provider);
+		this.#chatRefused.delete(provider);
+		this.#chatEpochs.set(provider, (this.#chatEpochs.get(provider) ?? 0) + 1);
+		this.#lists.delete(provider);
 	}
 
 	/** `SessionModels` as held now (`undefined`: not yet, or no longer). */
@@ -305,7 +432,6 @@ export class ModelsInUse {
 				fetching: new Map(),
 				refused: new Map(),
 				failed: new Map(),
-				list: undefined,
 			};
 			this.#states.set(provider, state);
 		}
@@ -331,7 +457,7 @@ export class ModelsInUse {
 				continue;
 			this.#fetch(held, provider, state, model, pinned);
 		}
-		if (changed) state.list = undefined;
+		if (changed) this.#lists.delete(provider);
 		return changed;
 	}
 
@@ -352,7 +478,7 @@ export class ModelsInUse {
 				// Fetched against these rows, still offered.
 				if (state.rows === rows && (pinned || state.offered?.has(model) === true)) {
 					state.definitions.set(model, { defined: found, rows });
-					state.list = undefined;
+					this.#lists.delete(provider);
 					this.#changed();
 				} else this.sync();
 			},
@@ -365,7 +491,7 @@ export class ModelsInUse {
 				if (error instanceof PluginError && error.code === NOT_OFFERED) {
 					state.refused.set(model, rows);
 					if (pinned && state.rows === rows && state.definitions.delete(model)) {
-						state.list = undefined;
+						this.#lists.delete(provider);
 						this.#changed();
 					}
 					this.sync();
@@ -407,9 +533,17 @@ export class ModelsInUse {
 	 */
 	async #redefined(provider: ProviderId, model: ModelId, revision: string, signal: AbortSignal): Promise<void> {
 		const context = withAbortSignal(signal, BACKGROUND_CONTEXT);
-		const typed = this.#typed.get(provider)?.get(model);
 		const held = this.#held;
-		if (typed !== undefined && this.#states.get(provider)?.definitions.has(model) !== true) {
+		const inState = this.#states.get(provider)?.definitions.has(model) === true;
+		const chat = this.#chat.get(provider)?.get(model)?.defined;
+		if (chat !== undefined && !inState) {
+			if (chat.kind !== "bound" || chat.revision !== revision) return;
+			if (held === undefined) throw stillLoading();
+			await this.#fetchChat(held, provider, model, context);
+			return;
+		}
+		const typed = this.#typed.get(provider)?.get(model);
+		if (typed !== undefined && !inState) {
 			// Fetched for a call: fetched again now, for no reconciliation follows it.
 			if (typed.kind !== "bound" || typed.revision !== revision) return;
 			if (held === undefined) throw stillLoading();
@@ -618,6 +752,15 @@ function sameRows(a: readonly ModelInfo[], b: readonly ModelInfo[]): boolean {
 				one.cost.cacheWrite === other.cost.cacheWrite
 			);
 		})
+	);
+}
+
+/** `defined`'s model when it is a chat model, refused `NOT_OFFERED` with its type when not. */
+function chatOf(defined: Defined, provider: ProviderId, model: ModelId): Model<Api> {
+	if (isModelType(defined.model, "chat")) return defined.model;
+	throw new PluginError(
+		NOT_OFFERED,
+		`providers: ${model} of ${provider} is ${defined.model.type ?? "chat"}, not a chat model`,
 	);
 }
 

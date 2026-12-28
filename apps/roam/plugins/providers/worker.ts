@@ -5,8 +5,9 @@
 // `beforeCompact`), and each held provider asks it whether a refresh may still be dispatched; a conversation being
 // warmed keeps the worker alive, and its run ends at once when its provider stops warming or loses Use, or the harness
 // closes.
-// The session's image and classifier models go to other plugins' tools through `TypedModels`, over the same models in
-// use: one fetched for a call is listed by its held provider, so the harness's `Models` calls it.
+// The session's chat models beyond those its settings name go to other plugins' tools through `ChatModels`, and its
+// image and classifier models through `TypedModels`, over the same models in use: one fetched for a call is listed by
+// its held provider, so the harness's `Models` calls it.
 
 import {
 	BACKGROUND_CONTEXT,
@@ -26,9 +27,10 @@ import {
 	thingHarness,
 } from "@earendil-works/pi-roam/v1/worker/harness";
 import { CacheWarming } from "./cache-warming.ts";
+import { chatModelAccess } from "./chat-models.ts";
 import { CompatibleStreams, compatibleProvider } from "./compatible-requests.ts";
 import { builtInKindOf, CompatibleKind, ModelProvider, type ProviderId, type ProviderTypeId } from "./contract.ts";
-import { ModelProviderCode, type ModelProviderRequests, TypedModels } from "./contract.worker.ts";
+import { ChatModels, ModelProviderCode, type ModelProviderRequests, TypedModels } from "./contract.worker.ts";
 import { BUILT_IN_PROVIDERS, providerTypeOf } from "./kinds.ts";
 import { modelMentionWorker } from "./model-expansion.ts";
 import { ModelsInUse } from "./models-in-use.ts";
@@ -40,6 +42,7 @@ import { typedModelAccess } from "./typed-models.ts";
 export default defineFacet((host, self) => {
 	host.serve(ModelProviderCode, { compose: firstByKey((entry: ModelProviderRequests) => entry.kind) });
 	// The worker's own contribution is the one.
+	host.serve(ChatModels, { compose: (table) => table[0]?.value });
 	host.serve(TypedModels, { compose: (table) => table[0]?.value });
 	// Each built-in kind made when a thing of it is first held: making the 44 (9 versions each) took about 20 ms of every
 	// worker's start.
@@ -83,6 +86,7 @@ export default defineFacet((host, self) => {
 			warming,
 		);
 		object.on(settings, () => inUse.sync());
+		object.contribute(ChatModels, chatModelAccess(inUse));
 		object.contribute(TypedModels, typedModelAccess(inUse));
 		// One tool object for every give: an unchanged give installs nothing again.
 		/** The kinds of the model providers the agents hold now, by thing (the configuration tools' only lookup). */
