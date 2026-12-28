@@ -119,9 +119,11 @@ const NO_READ = [] as const;
 export function RoutedSessionFrame({
 	session,
 	route,
+	split,
 }: {
 	readonly session: SessionId;
 	readonly route: ViewRoute<CodingRoute>;
+	readonly split?: true;
 }) {
 	const held = useWorkspace(session, NO_READ);
 	const entries = useRegistry(SessionParts);
@@ -179,6 +181,7 @@ export function RoutedSessionFrame({
 			) : (
 				<FrameBody
 					area={area}
+					split={split}
 					key={frame.key}
 					main={main}
 					message={addressed}
@@ -207,6 +210,7 @@ function WaitingForArea() {
  */
 const FrameBody = memo(function FrameBody({
 	session,
+	split,
 	parts,
 	route,
 	main,
@@ -214,6 +218,7 @@ const FrameBody = memo(function FrameBody({
 	message,
 }: {
 	readonly session: SessionId;
+	readonly split: true | undefined;
 	readonly parts: FrameParts;
 	readonly route: ViewRoute<CodingRoute>;
 	readonly main: ConversationKey | undefined;
@@ -311,14 +316,14 @@ const FrameBody = memo(function FrameBody({
 				<div className={styles.frame} data-coding-session={session}>
 					{placed ? (
 						<SessionHeader conversation={main} items={parts.header} session={session} things={thingsButton} />
-					) : (
+					) : split === undefined ? (
 						<SessionTitle session={session} />
-					)}
+					) : null}
 					<SubagentAddress value={subagentReveal ?? null}>
 						<SessionArea
 							conversation={main}
 							entries={parts.side}
-							extendIntoTitleBar={placed ? undefined : true}
+							extendIntoTitleBar={placed || split !== undefined ? undefined : true}
 							menu={parts.menu}
 							moves={moves}
 							session={session}

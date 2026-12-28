@@ -17,7 +17,7 @@
 // stored tree, views whose entry the registry lacks included), what a close leaves and where the focus goes back to
 // (`closeViews`), what the address's focused view makes of the grid (`withFocused`).
 
-import type { ThingId } from "@earendil-works/pi-roam/v1";
+import type { SessionId, ThingId } from "@earendil-works/pi-roam/v1";
 import {
 	activatePane,
 	applyPaneEdit,
@@ -72,6 +72,16 @@ export type StoredArea = readonly [area: AreaGrid, set: (area: AreaGrid) => void
 
 /** The transcript's pane id. */
 export const TRANSCRIPT = "transcript" as PaneId;
+
+/** In the outer grid a pane's id is the session itself. */
+export function paneOfSession(session: SessionId): PaneId {
+	return session as string as PaneId;
+}
+
+/** The inverse of `paneOfSession`: only session ids enter the outer tree, including at its storage boundary. */
+export function sessionOfPane(pane: PaneId): SessionId {
+	return pane as string as SessionId;
+}
 
 /** An area of the transcript alone: what a session shows before anything opened in it. */
 export const FRESH_AREA: AreaGrid = {

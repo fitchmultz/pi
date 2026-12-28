@@ -174,6 +174,9 @@ export const messages = codingPlugin.messages({
 		// The command menu's commands (`commands.tsx`, `pane-commands.tsx`).
 		newSession: "New session",
 		pinSession: "Pin session",
+		splitRight: "Open to the right",
+		splitBelow: "Open below",
+		sessionOn: (session: string, machine: string) => `${session} · ${machine}`,
 		unpinSession: "Unpin session",
 		renameProject: "Rename project…",
 		archiveProject: "Archive project",

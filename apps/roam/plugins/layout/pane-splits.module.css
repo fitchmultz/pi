@@ -159,6 +159,11 @@
 	outline: none;
 }
 
+/* A lone pane with its own tabs keeps the shared row. Its portal stays mounted through a split or collapse. */
+.root[data-bare] > .group > .body {
+	--title-row-block-size: inherit;
+}
+
 .drop {
 	background: var(--semantic-color-background-fill-ghost-neutral-active);
 	border: var(--semantic-dimension-border-width-medium) solid var(--semantic-color-border-information);

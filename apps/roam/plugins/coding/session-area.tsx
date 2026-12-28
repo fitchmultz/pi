@@ -212,7 +212,7 @@ const MAKES = ["makes"] as const;
  * What the views' own components report by pane (a thing's name, from its `ThingName`; whether a thing's view keeps
  * mounted, from its `PlacedThing`); `undefined` drops a pane's, as its view goes.
  */
-function useReported<T>() {
+export function useReported<T>() {
 	const [of, setOf] = useState<ReadonlyMap<PaneId, T>>(new Map());
 	const set = useCallback(
 		(pane: PaneId, value: T | undefined) =>

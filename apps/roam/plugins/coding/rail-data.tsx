@@ -78,6 +78,7 @@ import {
 	railModelOf,
 } from "./rail-model.ts";
 import { useRailSwitches } from "./rail-switches.ts";
+import { useSplitActions } from "./session-splits.ts";
 
 /** The rail's root, where the app's frame draws one. */
 const RailRoot = createContext<WorkspaceId | undefined>(undefined);
@@ -226,7 +227,7 @@ export function useRailModel(
 	const state = useMemo(() => stateOf(frame, root), [frame, root]);
 	const sections = useRegistry(CodingRailSections) ?? NO_SECTIONS;
 	const rows = useRegistry(CodingRailRows) ?? NO_ROWS;
-	const actions = useRegistry(CodingRailActions) ?? NO_ACTIONS;
+	const actions = useSplitActions(useRegistry(CodingRailActions) ?? NO_ACTIONS);
 	const apps = useRegistry(Apps);
 	const mentionTypes = useRegistry(MentionTypes);
 	const iconOf = useKindIcon();
