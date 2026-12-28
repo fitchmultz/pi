@@ -6,6 +6,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { createLocalBashOperations, createLocalShellOperations } from "../src/core/tools/bash.ts";
+import { terminateProcessGroup } from "../src/core/tools/local-shell.ts";
 
 const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
 
@@ -88,6 +89,11 @@ function groupProcesses(groupPid: number): { pid: number; state: string }[] {
 		}
 	}
 	return members;
+}
+
+function processState(pid: number): string | undefined {
+	const result = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" });
+	return result.status === 0 ? result.stdout.trim() : undefined;
 }
 
 async function waitForGroupDisappearance(groupPid: number, timeoutMs: number, label: string): Promise<void> {
@@ -428,21 +434,61 @@ describe.skipIf(process.platform === "win32")("foreground local shell process ow
 		}
 	}, 15_000);
 
-	it("does not launch a cancelled command when an immediate timeout stops the wrapper during startup", async () => {
-		const cleanup = registerCleanup("pi-local-shell-startup-cancel-");
-		const markerFile = join(cleanup.cwd, "survived");
-		const command = `printf survived > ${quote(markerFile)}\nsleep 30`;
-		const pending = createLocalBashOperations().exec(command, cleanup.cwd, {
-			timeout: 0.001,
-			onData: () => {},
+	it("kills a stopped wrapper before launch without resuming it when the target never started", async () => {
+		const cleanup = registerCleanup("pi-local-shell-prelaunch-cancel-");
+		const readyFile = join(cleanup.cwd, "ready");
+		const workerPidFile = join(cleanup.cwd, "worker.pid");
+		const markerFile = join(cleanup.cwd, "launched");
+		const script = [
+			"sleep 30 &",
+			`printf '%s' "$!" > ${quote(workerPidFile)}`,
+			`printf ready > ${quote(readyFile)}`,
+			"kill -STOP $$",
+			`printf launched > ${quote(markerFile)}`,
+			"sleep 30",
+		].join("\n");
+		const child = spawn("/bin/sh", ["-c", script], {
+			cwd: cleanup.cwd,
+			detached: true,
+			stdio: "ignore",
 		});
-		await expect(pending).rejects.toThrow("timeout:");
-		await delay(100);
+		const pid = child.pid;
+		if (pid === undefined || pid <= 0) {
+			throw new Error("Wrapper did not start");
+		}
+		cleanup.groups.add(pid);
+		cleanup.children.add(child);
+		let exited = false;
+		child.once("exit", () => {
+			exited = true;
+		});
+		await until(
+			() =>
+				!exited &&
+				existsSync(workerPidFile) &&
+				existsSync(readyFile) &&
+				processState(pid)?.startsWith("T") === true,
+			5000,
+			"the wrapper to stop before launching its target",
+		);
+		const workerPid = readPid(workerPidFile);
+		cleanup.pids.add(workerPid);
+		let finishLeaderCalls = 0;
+		await terminateProcessGroup(child, {
+			workerPid,
+			targetExited: false,
+			finishLeader: () => {
+				finishLeaderCalls += 1;
+			},
+		});
+		await until(() => exited, 2000, "the cancelled wrapper to be reaped");
+		expect(finishLeaderCalls).toBe(0);
+		expect(child.exitCode !== null || child.signalCode !== null).toBe(true);
 		expect(existsSync(markerFile)).toBe(false);
-		const lingering = spawnSync("ps", ["-eo", "pid=,command="], { encoding: "utf8" })
-			.stdout.split("\n")
-			.filter((line) => line.includes(markerFile));
-		expect(lingering).toEqual([]);
+		await waitForGroupDisappearance(pid, 2000, "the cancelled wrapper's process group to disappear");
+		cleanup.groups.delete(pid);
+		cleanup.pids.delete(workerPid);
+		expect(groupProcesses(pid)).toEqual([]);
 	}, 15_000);
 
 	it("leaves no processes or zombies in the group and reaps the leader after a normal command", async () => {

@@ -672,8 +672,17 @@ function waitForChildExitWithin(child: ChildProcess, timeoutMs: number): Promise
 	});
 }
 
-async function terminateProcessGroup(child: ChildProcess & { pid: number }, lifecycle: ShellLifecycle): Promise<void> {
-	if (process.platform === "win32") {
+export interface ProcessGroupTerminationLifecycle {
+	readonly workerPid: number | undefined;
+	readonly targetExited: boolean;
+	finishLeader: () => void;
+}
+
+export async function terminateProcessGroup(
+	child: ChildProcess,
+	lifecycle: ProcessGroupTerminationLifecycle,
+): Promise<void> {
+	if (process.platform === "win32" || !hasPid(child)) {
 		return;
 	}
 	const pid = child.pid;
