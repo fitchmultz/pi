@@ -750,11 +750,6 @@ impl Holder {
             }
             match self.ensure_claim() {
                 ClaimState::Owned => {
-                    if self.relinquished.load(Ordering::SeqCst)
-                        || remaining(ended_at, now()).is_zero()
-                    {
-                        break;
-                    }
                     #[cfg(test)]
                     {
                         let hook = self.finish_hook.lock().unwrap().take();
