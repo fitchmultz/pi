@@ -6521,7 +6521,7 @@ order (section 2, "Names": by `PluginPath`, the folder path).
 
 | Component | What |
 |---|---|
-| `Settings { target, titled?, manage? }` | the Settings face of a workspace or a thing (persons and groups have their own views), one list of the settings rows, every control applying at once; `titled: "host"`: the host names it (a session's pane, by its tab), the face draws no head and no Rename row. `manage` (`SettingsManage[]`, among `"opensWith"`, `"inheritThings"`, `"move"`, `"archive"`, `"delete"`): the Manage rows the host offers, an app with its own Move, Archive and Delete elsewhere leaving them out (the coding app: a place's `["opensWith", "inheritThings"]`, its rail row's ⋯ having them, a thing's `["opensWith", "move", "delete"]`, `codingManage`; apps.md "Settings screens"); left out, every one. What a face shows around its parts is the kind's `face` (section 5; a workspace kind's, section 8), the host's `manage` and the reader's ticks, intersected; never a Manage heading over nothing. At its top one way up (not a breadcrumb: one step, a tertiary compact button with ‹): on a thing "‹ <place> Settings", the place it is seen from, on a workspace "‹ <parent> Settings" (the root "Global"), none at Pi; it opens that Settings face through the view host, one history step. A workspace (section 20, "A place's Settings"): its name renamed in place (`setName`, its `rename` tick; the root plain "Global", never renamed: names.md "The root on the page") and "<kind> · in <parent>"; at Pi for a person You (their account rows, `AccountRows`: Profile with their name and Preferences, each opening their own modal route at that section over the face, so the one ⚙ reaches both kinds of settings); Things (local and inherited together by kind, rows alphabetically by displayed name, the kinds implementing an interface whose owner gives a heading as one group under it, as the add sheet groups them: "Model provider", "Machines"; a group with more than one thing one row named by the kind or heading as is ("Model provider") with its icon, their count and ▾ at its end ("2 ▾"), folding open in place (▴, no count) to its things a step in below it, by name, each with its kind's icon and, in an interface's group, its kind's title at its end where the name isn't that title (no sheet, no search; a thing's own row whose name another row shares, ignoring case, ends with its kind's title; which groups are open is the face's own state, never stored or in the address); inherited things labelled `(from <place>)` individually, never on a group, of an `override` kind only the one in effect; a thing's row opens its Settings face through the view host (one history step), also one the reader isn't let in on, its ⋯ its row sheet (no Settings row there), the ⋯ shown on a row the reader is let in on and on any other only where its sheet holds an action for them (Delete, Override here, Disable here: none over an empty sheet, as on a fixed thing only agents are let in on); + New here), then Inherit things (`setShowsThings`, with Hide, below Pi, where its face and the host offer it), then Disabled here with its count and Enable; at Pi for its owners This Pi (`PiSettings` rows); Share as rows (Private, not at Pi) where its face shows it; Manage, each row where its face and the host offer it (Opens with: Default or "Inherited: <app>", its views and the listed apps, `setOpensWith`; Move…, Archive and Delete… where the parent gives `move`); at Pi a 🔒 line, no Manage heading over it alone. It reads the place's management listing whole (`useManagedThings`) and groups, counts and filters it on the page. A thing as seen from the workspace it lives in or comes down to: its head (the kind's icon, its name renamed in place with Rename, "<kind> · in/from <place>", the kind's `Status` part); from above the lines over the part: "From Global · read only here" with Override here for a shown one of an `override` kind the reader's `makes` offers there, and for a Hide holder the Disable switch, any kind ("From Global · Disable here", "Disable here" under the override line; one of an `override` kind hides its kind from above there), then "Edit where it lives ›", opening its Settings face at its place (through the view host: in the app drawing the page, one history step), shown where the reader may see it there; then, for a shown one of a configuration kind that adds up (instructions) with a make form, the reader let in on it, holding Hide and offered the kind by `makes`, Override here: the add sheet on its make form starting from this one, and once made this one disabled here (`hideThing` `shown: false`), so the copy replaces it here and below, its Settings face opening; a fixed thing living here its one 🔒 line right under the head (after the status line when the host titles it), saying why it can't be removed or moved (its workspace kind's `fixedLine`, section 8), no Manage heading; its kind's Settings part (read only from above: its values shown, nothing to change); Share as rows where the kind's face shows it; Manage for one living here and not fixed: Rename (let in, the workspace's Rename, while the face's head shows its renamable name: it starts that name's edit in place, never a second rename; none in a face its host names, as a session's pane), then each row where the host offers it and the kind's face allows it: Opens with (only with two views or more: with one, Default and that view mean the same), Move… (`MoveDialog`), Delete (`removeThing`, a confirm); a thing the reader isn't let in on: the head, the 🔒 line of a fixed one, Share and Manage where they apply, never a "no access" mark. The face shows whole once its part, status line and Share list drew (at most 400 ms) |
+| `Settings { target, titled?, manage? }` | the Settings face of a workspace or a thing (persons and groups have their own views), one list of the settings rows, every control applying at once; `titled: "host"`: the host names it (a session's pane, by its tab), the face draws no head and no Rename row. `manage` (`SettingsManage[]`, among `"opensWith"`, `"inheritThings"`, `"move"`, `"archive"`, `"delete"`): the Manage rows the host offers, an app with its own Move, Archive and Delete elsewhere leaving them out (the coding app: a place's `["opensWith", "inheritThings"]`, its rail row's ⋯ having them, a thing's `["opensWith", "move", "delete"]`, `codingManage`; apps.md "Settings screens"); left out, every one. What a face shows around its parts is the kind's `face` (section 5; a workspace kind's, section 8), the host's `manage` and the reader's ticks, intersected; never a Manage heading over nothing. At its top one way up (not a breadcrumb: one step, a tertiary compact button with ‹): on a thing "‹ <place> Settings", the place it is seen from, on a workspace "‹ <parent> Settings" (the root "Global"), none at Pi; it opens that Settings face through the view host, one history step. A workspace (section 20, "A place's Settings"): its name renamed in place (`setName`, its `rename` tick; the root plain "Global", never renamed: names.md "The root on the page") and "<kind> · in <parent>"; at Pi for a person You (their account rows, `AccountRows`: Profile with their name and Preferences, each opening their own modal route at that section over the face, so the one ⚙ reaches both kinds of settings); Things (at Global, a search above task groups: rows are grouped under "Sessions and prompts", "Tools and plugins", "Connections and storage" and "Content", rows show their plugin's localized title where its metadata is known (at the row's end when its name doesn't repeat it), and the Agent, Model and Context tools rows carry their task hints; search matches names, descriptions, section and group titles, task hints and known plugin titles, shows every matching thing directly even inside a closed group, and says nothing matches only once the plugin metadata is known; at other places, local and inherited together by kind, rows alphabetically by displayed name, the kinds implementing an interface whose owner gives a heading as one group under it, as the add sheet groups them: "Model provider", "Machines"; a group with more than one thing one row named by the kind or heading as is ("Model provider") with its icon, their count and ▾ at its end ("2 ▾"), folding open in place (▴, no count) to its things a step in below it, by name, each with its kind's icon and, in an interface's group, its kind's title at its end where the name isn't that title (no sheet, no search outside Global; a thing's own row whose name another row shares, ignoring case, ends with its kind's title; which groups are open is the face's own state, never stored or in the address); inherited things labelled `(from <place>)` individually, never on a group, of an `override` kind only the one in effect; a thing's row opens its Settings face through the view host (one history step), also one the reader isn't let in on, its ⋯ its row sheet (no Settings row there), the ⋯ shown on a row the reader is let in on and on any other only where its sheet holds an action for them (Delete, Override here, Disable here: none over an empty sheet, as on a fixed thing only agents are let in on); + New here), then Inherit things (`setShowsThings`, with Hide, below Pi, where its face and the host offer it), then Disabled here with its count and Enable; at Pi for its owners This Pi (`PiSettings` rows); Share as rows (Private, not at Pi) where its face shows it; Manage, each row where its face and the host offer it (Opens with: Default or "Inherited: <app>", its views and the listed apps, `setOpensWith`; Move…, Archive and Delete… where the parent gives `move`); at Pi a 🔒 line, no Manage heading over it alone. It reads the place's management listing whole (`useManagedThings`) and groups, counts and filters it on the page. A thing as seen from the workspace it lives in or comes down to: its head (the kind's icon, its name renamed in place with Rename, "<kind> · in/from <place>", the kind's `Status` part); from above the lines over the part: "From Global · read only here" with Override here for a shown one of an `override` kind the reader's `makes` offers there, and for a Hide holder the Disable switch, any kind ("From Global · Disable here", "Disable here" under the override line; one of an `override` kind hides its kind from above there), then "Edit where it lives ›", opening its Settings face at its place (through the view host: in the app drawing the page, one history step), shown where the reader may see it there; then, for a shown one of a configuration kind that adds up (instructions) with a make form, the reader let in on it, holding Hide and offered the kind by `makes`, Override here: the add sheet on its make form starting from this one, and once made this one disabled here (`hideThing` `shown: false`), so the copy replaces it here and below, its Settings face opening; a fixed thing living here its one 🔒 line right under the head (after the status line when the host titles it), saying why it can't be removed or moved (its workspace kind's `fixedLine`, section 8), no Manage heading; its kind's Settings part (read only from above: its values shown, nothing to change); Share as rows where the kind's face shows it; Manage for one living here and not fixed: Rename (let in, the workspace's Rename, while the face's head shows its renamable name: it starts that name's edit in place, never a second rename; none in a face its host names, as a session's pane), then each row where the host offers it and the kind's face allows it: Opens with (only with two views or more: with one, Default and that view mean the same), Move… (`MoveDialog`), Delete (`removeThing`, a confirm); a thing the reader isn't let in on: the head, the 🔒 line of a fixed one, Share and Manage where they apply, never a "no access" mark. The face shows whole once its part, status line and Share list drew (at most 400 ms) |
 | `ThingPart { workspace, thing, part, readOnly? }` | a kind's own part, embedded: its Settings part or one of its views, as its plugin registered it, holding the thing as the person; the thing's kind found where it sits (`useLocate`), never from the caller; nothing while it loads (a placeholder the size of the loading part, with page holds that linger: [ERNDL-1562 Parts never push the page: placeholders the size of a loading part, and holds that linger](https://linear.app/earendil/issue/ERNDL-1562), planned), for a bare row, or for a part the kind doesn't have. `part` is `"Settings"`, `"Status"` (its status line) or a view id the kind's `thingPage` registers (`<ThingPart part="pi.markdown-documents.document" ... />`); an id it doesn't register renders nothing, as a typo does. `readOnly`: the Settings part shows its values and offers no write, where a screen shows a thing it doesn't write to (a level's settings screen showing a thing from above, section 20); the part gets it as `ThingSettingsProps`' `readOnly` (`ThingViewProps`, `readOnly` and `kept`: who keeps the thing from which config file, read from its located row, section 8 "Kept things"), and a part that writes honours it: it shows what it shows where it isn't read only, with its controls drawn read only or left out, never nothing |
 | `KindMake { kind, ...MakeProps }` *(reference)* (`/v1/web/kit`) | a kind's or workspace kind's make form (its `make` component, given `MakeProps<Input>`: `workspace`, `overrides?`, `prefill?`, `blocked`, `onState`), `kind` by name; nothing for a kind without one (the add sheet makes that one at once) |
 | `AddThing { workspace, kind?, start?, opens?, onAdded, onClose }` (`kind`: a kind or an interface, as list filters take it; no link part: the sheet makes, it never links) | the add sheet, one history entry (Back closes it whatever step it shows): **Recommended here** first (what `Recommended` names for this place's workspace kind and the app drawing the page, `useDrawingApp()`, filtered by `makes`: never greyed), then **More**: everything `makes` offers, Places (workspace kinds) and Things apart, things by interface under the owner's heading, each row naming its plugin; where the place's workspace kind folds configuration (`workspacePage`'s `configuration`, section 8: a session), the configuration kinds (`thingPage`'s `configuration`, `isConfiguration`) not recommended there leave Things for one row after it, "Configuration" with the muted line "Usually set on a place above, so everything below gets it", their count and ▾, opened in place (▴) to their rows (an interface's row there where all its kinds are configuration; the fold is the sheet's own state, kept across its steps, never stored or in the address), a sheet narrowed by `kind` folding nothing; one search over both, ignoring the fold (a configuration kind matching shows in Things, its end "Configuration · <plugin>"); an `override` kind with one from above applying here reads "<Kind> · Override here", its form starting from that one (where every one above is hidden here, a quiet place, the row reads the kind's name alone and its form starts from the kind's defaults: a hidden one is never read). A pick shows the kind's make step in the same sheet (the head with the name renamed in place, the kind's `KindMake` rows, one Make with what is missing; a kind without a form is made at once, named by its kind, and opens), its back control "All kinds" returning to the list; `start: { kind, overrides? }` opens on one kind's form (no list; its back control is Cancel); a refusal shows its text with the form keeping what was typed. Done, with `opens` what was made opens through the view host while the sheet is open (the page takes the sheet's entry: Back from it lands where the person was; a make answered after Back opens nothing), then `onAdded(added)` gets it; without, the sheet closes and `onAdded` gets it: `{ kind: "thing", thing }` or `{ kind: "workspace", workspace }` (made right below) |
@@ -7653,12 +7653,12 @@ its own registries. Its parts from several plugins come in Chord's plugin order 
 
   A row's menu holds the `Workspace`s its items read: the row's own and its parent's, or a thing's level. The menu
   shares any of these holds the tree already has. A dialog the menu opens keeps them. A session's menu also holds
-  `MyMarks` to set the pin and, for Unpin, `Locate` to find the nearest visible place. These two holds end when the
-  popup or sheet closes, even if a dialog stays open. Unpin never waits for `Locate`. Without the full path, it uses
-  the session and its parent.
+  `SessionListMove` to move the session between lists and, for Unpin or Unpark, `Locate` to find the nearest visible place behind a
+  fold. These two holds end when the popup or sheet closes, even if a dialog stays open. Unpin and Unpark never wait
+  for `Locate`. Without the full path, they use the session and its parent.
 
-  The pin commands for the session shown share the transcript's `MyMarks`. To get the reader's mark on the session
-  row, the commands watch `children` on the parent's hold even behind a fold.
+  The pin and park commands for the session shown hold `SessionListMove`. To get the reader's marks on the
+  session row, the commands watch `children` on the parent's hold even behind a fold.
 
   The frame makes the rail's model (`useRailModel`) and keeps the things switch and the rail's state (`RailState`).
   The state says what the main area shows and whether each level is folded or open. For an open level it says
@@ -7667,7 +7667,7 @@ its own registries. Its parts from several plugins come in Chord's plugin order 
   every move inside the app. A different root starts a fresh rail.
 
   A level opens when the address first reaches it, unless the person folded it. Leaving the path folds nothing.
-  Opening a session shown in Pinned leaves the whole path alone because the row is already visible.
+  Opening a session shown in Pinned or Parked leaves the whole path alone because the row is already visible.
 - **Built so the look can change:** every rule of the rail lives in a headless model, a pure function of plain inputs
   (`railModelOf`: the coding plugin's own, its model's types `RailModel` and its parts in `/v1/web/coding`) the frame's
   hook feeds (`useRailModel`), with a level source (`RailModel.source`, `LevelSource`: the hooks a view calls to hold
@@ -7717,7 +7717,7 @@ its own registries. Its parts from several plugins come in Chord's plugin order 
     "rail-sections", { version: 1 });                    // CodingRailRows, CodingRailActions alike
   ```
 
-  Coding contributes Search (2) to the header, Pinned (10), Places (50) and Archive (90) to the body and
+  Coding contributes Search (2) to the header, Pinned (10), Places (50), Parked (80) and Archive (90) to the body and
   the look of session rows. Header components draw Elanor buttons with a leading icon and a label. Search opens Cmd+K.
   The header stays mounted while the menu is open.
   Session rows have no lead because the plugin supplies a `mark`. It shows the status mark or nothing while idle.
@@ -7743,15 +7743,18 @@ its own registries. Its parts from several plugins come in Chord's plugin order 
   On a phone the list takes the sidebar drawer's history entry, so Back from the list returns to the previous screen.
 
   **Pinned** lists the sessions the reader pinned anywhere below the root (`PinnedSessions`, "Sessions in lists"
-  below), newest activity first. More loads one page at a time. `RailRowView` draws each session at the root's depth
-  with its menu, mark, time and link. Pinned has no title in the registry. It draws its own label, "Pinned", using
-  Elanor's group label like "Global" above the root's things. With no pins it draws nothing, not even the label.
+  below), newest activity first; **Parked** lists the sessions the reader parked anywhere below the root
+  (`ParkedSessions`, "Sessions in lists" below), newest activity first, between Places and Archive. More loads one
+  page at a time. `RailRowView` draws each session at the root's depth with its menu, mark, time and link. Neither
+  section has a title in the registry. Each draws its own label, "Pinned" or "Parked", using Elanor's group label
+  like "Global" above the root's things. With no rows it draws nothing, not even the label.
 
-  The tree leaves out exactly the sessions Pinned shows. Pinned reports their ids to the frame through a private
-  context. A pinned session on a later page stays in its level until More shows it. Pin and Unpin move a row when
-  the list changes, even if the mark arrives first. Each level keeps all its sessions while the list loads or if it
-  fails or is refused. If the list is refused, as at a guest's inert root, Pinned draws nothing and the menus offer
-  neither Pin nor Unpin.
+  The tree leaves out exactly the sessions either section shows. Each reports its ids to the frame through a
+  private context. A listed session on a later page stays in its level until More shows it. Pin, Unpin, Park and
+  Unpark move a row when the list changes, even if the mark arrives first. Each level keeps all its sessions while
+  its lists load or if they fail or are refused. If a list is refused, as at a guest's inert root, its section draws
+  nothing and the menus offer neither action for that mark. Parking clears a pin and pinning clears a parked mark in
+  one transaction.
 
   **Places** is the tree from the root and has no title. Each level lists its remaining sessions newest first.
   A session row has no lead. It starts with the name and ends with the status mark or, if there is none, the time.
@@ -7766,9 +7769,9 @@ its own registries. Its parts from several plugins come in Chord's plugin order 
   something there. Expanding a place shows its level below the row.
 
   An open place with no rows shows a quiet note where its rows would start, as does the empty Archive. The note
-  says "Nothing here yet" when the place has no sessions or places. If all its sessions show in Pinned and no rows
-  remain, the note gives the count instead: "2 sessions in Pinned". With things shown, a place shows either note only
-  if it also has none of the things shown.
+  says "Nothing here yet" when the place has no sessions or places. If all its sessions show in Pinned or Parked and
+  no rows remain, the note gives the counts instead: "2 sessions in Pinned", "2 sessions in Parked", or both in that
+  order. With things shown, a place shows either note only if it also has none of the things shown.
 
   The things switch shows none, content (its first value) or all. With content or all, a level's content comes
   first, above its sessions, by name: the things living there whose kind has a view of its own (its `thingPage`'s
@@ -7814,12 +7817,13 @@ its own registries. Its parts from several plugins come in Chord's plugin order 
   `pi.coding.open-row-menu` command with `useKeyMatch` because Chromium on macOS fires no `contextmenu` for those
   keys. On a phone only ⋯ opens the row's `RowSheet`, never a long press.
 
-  The built-in `RailRowView` offers Pin or Unpin. A replacement gets neither. The base items have these slots on
-  `RailAction.order`'s scale:
+  The built-in `RailRowView` offers Pin or Unpin, then Park or Unpark. A replacement gets none. The base items have
+  these slots on `RailAction.order`'s scale:
 
   | Slot | Item | Rule |
   | --- | --- | --- |
-  | 2 | Pin or Unpin | A present session, only when the Pinned list and the menu's `MyMarks` are ready. |
+  | 2 | Pin or Unpin | A present session, only when the Pinned list and the menu's `SessionListMove` are ready. |
+  | 3 | Park or Unpark | A present session, only when the Parked list and the menu's `SessionListMove` are ready. |
   | 10 | Open in Coding | Where it applies (below). |
   | 20 | New in W… | A place. |
   | 30 | Rename | In place, in the sheet's head on a phone or a rename-only `RowSheet` on a desktop. |
@@ -7828,8 +7832,11 @@ its own registries. Its parts from several plugins come in Chord's plugin order 
   | 65 | Disable here or Enable here | A thing from above. |
   | 90 | Settings | |
 
-  At slot 2 the reader's own mark `Pinned` decides: Unpin if the reader pinned the session, otherwise Pin
-  ("Sessions in lists" below). At slot 65, Disable here on an `override` kind disables every one of that kind from
+  At slot 2 the reader's own mark `Pinned` decides: Unpin if the reader pinned the session, otherwise Pin; at slot 3
+  the mark `Parked` decides Park or Unpark ("Sessions in lists" below). Both moves use the coding plugin's
+  `SessionListMove` server transition: moving to `pinned`, `parked` or `active` writes both reader marks in one
+  transaction, so a refusal changes neither and concurrent moves from two tabs end in exactly one list. At slot 65,
+  Disable here on an `override` kind disables every one of that kind from
   above (section 14). The row kind's `CodingRailRows` actions and each applicable `CodingRailActions` item sit among
   the base items by `order`. A tie puts the base item first, then the kind's own actions, then the rest in plugin
   order. The usual slots are 70-89, after Share and before Settings. Last and apart (`RowMenu`'s `end`) come
@@ -7845,11 +7852,13 @@ its own registries. Its parts from several plugins come in Chord's plugin order 
   asked for). The move adds no history step, so Back never returns to the session; on a phone the drawer closes
   first, so the move takes the session's own entry, not the drawer's.
 
-  When Pin or Unpin moves a row, focus follows its link in Pinned or Places, never a copy in another section.
-  If Unpin returns the row behind a fold, focus goes to the nearest visible place on the path without opening it.
-  If none is visible, the next row gets focus. Archive gives focus to the next present session at the same level
-  (by time, pinned ones included; for the last session the one above), else to a neighbouring row. For that
-  session, focus goes to Pinned if it appears there, otherwise to Places.
+  When Pin, Unpin, Park or Unpark moves a row, focus follows its link in the list or tree that now owns it (Pinned,
+  Parked or Places), never a copy in another section; crossing between Pinned and Parked waits for the destination
+  row, bounded from setup and canceled by intervening focus elsewhere. If Unpin or Unpark returns the row behind a
+  fold, focus goes to the nearest visible place on the path without
+  opening it. If none is visible, the next row gets focus. Archive gives focus to the next present session at the
+  same level (by time, pinned and parked ones included; for the last session the one above), else to a neighbouring
+  row. For that session, focus goes to Pinned or Parked if it appears there, otherwise to Places.
 
   The rail's foot has a Pi mark on the left, a link to Home (`/`), beside the collapse control on desktop. On a phone the command
   menu (`KeyboardCommandKeyIcon`) starts the group on the right. Next come the things switch,
@@ -7866,7 +7875,7 @@ its own registries. Its parts from several plugins come in Chord's plugin order 
   footer buttons measure 32 × 32 CSS px with 8 px between them.
   There are no gaps between rows in the same group. The gap between the last
   row of Pinned and the tree is 12 px, as is the gap between the root's last row and Global; sections stand 8 px
-  apart. The Pinned and Global labels use
+  apart, with Pinned, Places, Parked and Archive in that order. The Pinned, Parked and Global labels use
   Elanor's type, a row's text colour (secondary), height and padding. Each row is one grid at every depth: its lead
   (the model's `RowLook.lead`: its icon; a place's fold, its icon at rest and a chevron, › folded, ⌄ open, turning as
   Elanor's disclosure does, while hovered or focused, and always on a device without hover; a session none, its
@@ -8223,19 +8232,28 @@ const { onShown, error } = useMarkRead(session);
 `MyMarks.set` checks the mark's schema and that the person is present in the session, refusing alike for a session that
 doesn't exist; a value below the stored one is refused at the write's turn. Marks are private: only their person's
 views read them, on every device.
+Server code sets several of a person's marks in one transaction through `Things.setMarks({ person, workspace, row,
+marks })`, refusing the whole set if any mark's check fails.
 
-**Pins are an app's own mark.** The coding app declares `codingPlugin.mark("pinned", bool(), false)`. The rail's
-Pinned section reads a Selection whose `where` is `marked(Pinned, true)`. It pages like any other Selection and
-includes pins of any age. A third-party sidebar declares its own mark. Only the app's arrangement (order, collapsed
-groups, time windows) is a preference.
+**Pins and parked sessions are an app's own marks.** The coding app declares `codingPlugin.mark("pinned", bool(),
+false)` and `codingPlugin.mark("parked", bool(), false)`. The rail's Pinned section reads a Selection whose `where`
+is `marked(Pinned, true)`; its Parked section reads one whose `where` is `marked(Parked, true)`. Each pages like any
+other Selection and includes marks of any age. A third-party sidebar declares its own marks. Only the app's
+arrangement (order, collapsed groups, time windows) is a preference. Parking leaves the session running and
+searchable and hides it from the active rail; Fitch Workspace reads the parked mark on the session row to keep the
+owner's alerts quiet until it is unparked.
 
-A session row's menu offers Pin or Unpin. For the session shown, ⌘K offers Pin session or Unpin session. In both
-cases the reader must be present in the session. Both `MyMarks` and the rail's Pinned list must be ready. Pinned
-reports readiness through the frame's private context even with the sidebar collapsed or the phone drawer closed.
+A session row's menu offers Pin or Unpin and Park or Unpark. For the session shown, ⌘K offers Pin session, Unpin
+session, Park session or Unpark session. In both cases the reader must be present in the session. Both
+`SessionListMove` and the corresponding list must be ready: Pinned for Pin and Unpin, Parked for Park and Unpark.
+`SessionListMove.move({ session, to })` moves to `pinned`, `parked` or `active`, updating both `Pinned` and `Parked`
+in one server transaction through `Things.setMarks`, so a refusal changes neither mark and concurrent moves cannot
+leave both set. Both lists report readiness through the frame's private context even with the sidebar collapsed or
+the phone drawer closed.
 
-The session frame handles only the command that matches the reader's mark on the session row. It reads the mark in
-the parent's `children`, even behind a fold. Which pages Pinned shows makes no difference. A `SessionFrame` placed
-by another app has no coding rail and offers neither command.
+The session frame handles only the commands that match the reader's pins and parked marks on the session row. It
+reads the marks in the parent's `children`, even behind a fold. Which pages Pinned or Parked show makes no
+difference. A `SessionFrame` placed by another app has no coding rail and offers none of these commands.
 
 **Status marks** come from the sessions web contract (`/v1/web/sessions`): `markOf(row)` answers, in this priority,
 `failed` (red dot; the summary's reason in words its accessible name and its tooltip on hover), `working` (pulsing dots:
@@ -8268,8 +8286,8 @@ span's props): under a minute the reader's word for now (the sessions plugin's m
 minute clock keeps every shown time current, its timer running only while one is shown.
 
 **The app registers the rail's Selections by name** on the server, alongside the levels' whole lists. The page
-asks for a Selection by name and gets the generic list. It never sends a spec. The coding app registers one
-Selection, `PinnedSessions`, alongside its mark `Pinned`:
+asks for a Selection by name and gets the generic list. It never sends a spec. The coding app registers
+`PinnedSessions` alongside its mark `Pinned`, and `ParkedSessions` alongside `Parked`:
 
 ```ts
 // The server and page share coding/pins.ts. The server serves both the mark and the Selection.
@@ -8280,18 +8298,24 @@ export const PinnedSessions = codingPlugin.selection("pinned-sessions", {
   kinds: [SessionWorkspace], depth: "below", where: marked(Pinned, true),
   sort: [{ by: "touchedAt", dir: "desc" }],
 });
-serveMarks(host, [Pinned]);                                        // coding/server.ts
-serveSelections(host, [PinnedSessions]);
+export const Parked = codingPlugin.mark("parked", bool(), false);   // "pi.coding.parked"
+export const ParkedSessions = codingPlugin.selection("parked-sessions", {
+  kinds: [SessionWorkspace], depth: "below", where: marked(Parked, true),
+  sort: [{ by: "touchedAt", dir: "desc" }],
+});
+serveMarks(host, [Pinned, Parked]);                                // coding/server.ts
+serveSelections(host, [PinnedSessions, ParkedSessions]);
 
-// Pinned stays mounted for the app's life. Using the app's screen keeps one list across moves.
+// Pinned and Parked stay mounted for the app's life. Using the app's screen keeps each list across moves.
 const pinned = useSelection(PinnedSessions, { workspace: root, screen: CodingApp });
+const parked = useSelection(ParkedSessions, { workspace: root, screen: CodingApp });
 // Each rail row is present and keeps the Selection row's facts and marks.
 // The Selection row names only the parent and the session, so the rail row's path has just those two ids.
 if (pinned.kind === "ready") pinned.rows.map((row) => <RailRowView model={model} row={railRowOf(row)} />);
-// For Pin and Unpin, the session row's menu holds the reader's `MyMarks` while open.
-const marks = useHeld(MyMarks, canPin ? {} : undefined, NO_READ);
-if (marks.kind === "ready") {
-  await marks.held.plain.set({ workspace: session, row: session, mark: Pinned.name, value: !isPinned }, ctx);
+// For Pin, Unpin, Park and Unpark, the session row's menu holds the coding plugin's `SessionListMove` while open.
+const lists = useHeld(SessionListMove, canPin || canPark ? {} : undefined, NO_READ);
+if (lists.kind === "ready") {
+  await lists.held.plain.move({ session, to: isPinned ? "active" : "pinned" }, ctx);
 }
 ```
 
@@ -8306,7 +8330,7 @@ built: "The rail" above), and the arrangement as the person's preference
   (`<plugin>Plugin.selection` with its helpers, `serveSelections`, `useSelection`), `useWorkspace(level, ["children"])`'s `children`
   for the workspace tree, `useArchived` for the archive below a place, `useManagedThings` for the Context list, `ReadAt`,
   `markOf`, `reasonOf` and `SessionMark`, `SessionSummary`. A third-party sidebar registers its own Selections from its server facet
-  and declares its own pin mark.
+  and declares its own pin and parked marks.
 - **Live and paged:** a report moves its session in every view holding it, in the commit that publishes its facts;
   `more` pages; a list belongs to its screen (the app's frame names its own); no counts. The levels and their things
   are whole lists (section 14), each level's re-sorted on the page only when its own held level changes; the model keeps
@@ -8558,8 +8582,10 @@ its controls in the free space it reads with `useTitleRow()` ("The chrome", "In 
 the host's controls, the chrome's slots and any regions the app reserves. On phones and in the macOS and Windows
 apps the bar stays above the app.
 
-While the page's first address loads (nothing decided yet), the frame draws no chrome for anyone; a
-later address keeps the page drawn before it, chrome and all, until it is decided. Every app is **global**: it draws
+While the page's first address loads (nothing decided yet), the frame draws no chrome for anyone: the main area shows
+a loading shell instead (the Pi mark, the connection status the bar holds, and while offline a line to check Pi is
+running and reachable, the page reconnecting on its own); a later address keeps the page drawn before it, chrome and
+all, until it is decided. Every app is **global**: it draws
 where the address names it (`?app=`), where a place on the path opens with it (Opens with, `{ kind: "app", app }`,
 holding below: the one way a place picks its app; a workspace kind that wants its workspaces in an app answers it from
 its `making`, section 8), and at home; the coding app and the home app are apps. The apps are the page's data; the
@@ -9902,7 +9928,7 @@ instead (no plugin named, the repair at the command line: `pi-roam status` and t
 - **An app deciding on the chrome** (`appView`'s `chrome: "app"`, section 21 "Views and apps") gets the whole page
   without the bar or the corner button until it says otherwise with `useChrome(visible)`; the frame follows each call
   at once and forgets the app's word when it goes. While the page's first address loads, no chrome draws (what draws it
-  isn't known yet); a later address keeps the previous page drawn.
+  isn't known yet) and the loading shell stands in for the bar; a later address keeps the previous page drawn.
 - **The main area** of a view and an app whose view failed is inset by the bar's own padding (an app's titlebar
   area moves only the bar's content; a whole-page view draws to the window's edges). An app gets the main area below
   the bar to the window's edges, no padding, and insets what it draws itself (the coding app: its screens as the chrome

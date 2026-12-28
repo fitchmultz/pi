@@ -40,15 +40,19 @@ function Page() {
 export async function pluginsApp({
 	address = LIST,
 	as = "owner",
+	builtIns = ["things", "translations"],
+	gate,
 	...options
 }: Pick<ComponentPageOptions, "viewport" | "as" | "language" | "expectErrors"> & {
 	readonly address?: string;
+	readonly builtIns?: readonly string[];
+	readonly gate?: string;
 } = {}): Promise<ComponentPage> {
 	const page = await componentPage({
 		as,
 		address,
 		// German texts of the page's own words and of the built-ins, for a reader asking for German.
-		builtIns: ["things", "translations"],
+		builtIns,
 		facets: [
 			{
 				name: "plugins-app",
@@ -77,6 +81,7 @@ export async function pluginsApp({
 		],
 		...options,
 	});
+	if (gate !== undefined) page.frames.gate(gate);
 	page.render(<Page />);
 	return page;
 }

@@ -108,6 +108,17 @@ export const page = thingsPlugin.messages(
 			showsThings: "Inherit things",
 			showsThingsLine: (place: string) => `Off: nothing from ${place} is inherited here.`,
 			// A workspace's Settings face (`workspace-settings.tsx`).
+			searchSettings: "Filter tools and plugin settings",
+			noSettingsFound: "No matching tools or plugin settings.",
+			loadingSettings: "Loading tools and plugin settings…",
+			clearSettingsSearch: "Clear search",
+			sessionsAndPrompts: "Sessions and prompts",
+			toolsAndPlugins: "Tools and plugins",
+			connectionsAndStorage: "Connections and storage",
+			content: "Content",
+			agentToolsLine: "Choose which tools agents can use",
+			contextToolsLine: "Search past messages and hand off context",
+			modelToolsLine: "Generate images and classify text or images",
 			searchPeople: "Search people and agents",
 			/** A party's row in Share: the reader's own, and the mark of someone who has the place open now. */
 			partyYou: (name: string) => `${name} (you)`,
@@ -495,6 +506,10 @@ export const page = thingsPlugin.messages(
 			moveArchivedLeftOut: "Archived places below aren't counted.",
 			// A thing row's ⋯, opening its sheet (its tap opens its Settings face or the thing).
 			rowActions: (name: string) => `Actions for ${name}`,
+			// A page whose location couldn't be read (`page-view.tsx`'s `PageFailed`).
+			pageFailed: "This page couldn't load.",
+			pageFailedRecovery:
+				"Reload this page to try again. If it keeps failing, on the computer Pi runs on, pi-roam status and the server's log say what failed.",
 		},
 	},
 	"page",

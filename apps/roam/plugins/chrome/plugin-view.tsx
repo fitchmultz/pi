@@ -15,12 +15,18 @@ import { Button, ButtonLink, Heading, InlineCode, Link, Stack, Text } from "@ear
 import {
 	appendedPath,
 	type Context,
+	compareNames,
 	formatBytes,
 	type PageError,
+	PI_WORKSPACE,
+	type PluginName,
 	type PluginOrigin,
 	type PluginText,
 	type RecheckAnswer,
 	type RunningHost,
+	switchedOff,
+	ThingKindsView,
+	type WorkspaceId,
 	withAbortSignal,
 } from "@earendil-works/pi-roam/v1";
 import type {
@@ -36,20 +42,28 @@ import {
 	type Held,
 	RowHeading,
 	RowList,
+	RowNote,
 	useAction,
+	useHeld,
+	useKindIcon,
 	useLinkHref,
+	useLinks,
 	useMessages,
+	useNames,
+	useRegistry,
+	useThings,
+	useWorkspace,
 	ValueRow,
 	type ViewRoute,
 } from "@earendil-works/pi-roam/v1/web";
-import { pluginIcon, usePluginWords } from "@earendil-works/pi-roam/v1/web/kit";
+import { pluginIcon, ThingPages, usePluginWords } from "@earendil-works/pi-roam/v1/web/kit";
 import { type ReactNode, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { type ChromeWords, messages } from "./messages.ts";
 import { PluginSwitchFacts } from "./plugin-switch.tsx";
 import { useOwnerPlugins } from "./plugins-chip.tsx";
 import styles from "./plugins-page.module.css";
 import { holdsName, idOfRow, type PluginId, type PluginsRoute, pluginsPath, rowOf } from "./plugins-route.ts";
-import { PluginSource } from "./source-section.tsx";
+import { PluginSource, SourceDisclosure } from "./source-section.tsx";
 import { StateWord } from "./state-word.tsx";
 
 /** What the view reads of the owner's plugins to find its row: the rows. */
@@ -229,11 +243,13 @@ function PluginBody({ held, row }: { readonly held: ViewHeld; readonly row: Plug
 				</Stack>
 			))}
 			<PageErrors errors={pageErrors} />
-			<RowHeading>{t("pluginFolder")}</RowHeading>
-			<Text className={styles.root}>
-				<InlineCode>{appendedPath(row.root, row.plugin)}</InlineCode>
-			</Text>
+			<SourceDisclosure label={t("pluginFolder")}>
+				<Text className={styles.root}>
+					<InlineCode>{appendedPath(row.root, row.plugin)}</InlineCode>
+				</Text>
+			</SourceDisclosure>
 			<Failure error={read.error} retry={read.retry} />
+			{id.kind === "plugin" && !switchedOff(row.switch) ? <PluginSettings plugin={id.name} /> : null}
 			{docs === undefined ? null : (
 				<>
 					<Shown data="readme" text={docs.readme} />
@@ -287,6 +303,62 @@ function PluginBody({ held, row }: { readonly held: ViewHeld; readonly row: Plug
 				</>
 			)}
 		</div>
+	);
+}
+
+/** Link only to things the reader can open in Global and whose kind supplies a Settings part. */
+function PluginSettings({ plugin }: { readonly plugin: PluginName }) {
+	const global = useWorkspace(PI_WORKSPACE, ["info"]);
+	if (global.kind === "failed") return <ErrorLine text={global.error} />;
+	if (global.kind === "loading") return <GlobalSettingsLoading />;
+	if (global.kind !== "ready") return null;
+	return <GlobalSettings plugin={plugin} workspace={global.held.data.info.workspace} />;
+}
+
+/** A plugin's Global settings rows, or why they aren't known yet. */
+function GlobalSettingsLoading() {
+	const { t } = useMessages(messages);
+	return <RowNote data={{ "data-chrome-plugin-settings-loading": "" }}>{t("loadingGlobalSettings")}</RowNote>;
+}
+
+function GlobalSettings({ plugin, workspace }: { readonly plugin: PluginName; readonly workspace: WorkspaceId }) {
+	const { t } = useMessages(messages);
+	const links = useLinks();
+	const names = useNames();
+	const icon = useKindIcon();
+	const pages = useRegistry(ThingPages);
+	const view = useHeld(ThingKindsView, {}, ["kinds"]);
+	const kinds = view.kind === "ready" ? view.held.data.kinds : undefined;
+	const listed = useThings(workspace, { from: "here" });
+	if (view.kind === "failed") return <ErrorLine text={view.error} />;
+	if (listed.kind === "failed") return <ErrorLine text={listed.error} />;
+	if (view.kind === "unavailable" || listed.kind === "unavailable") return null;
+	if (pages === undefined || kinds === undefined || listed.kind !== "ready") return <GlobalSettingsLoading />;
+	const settings = listed.rows
+		.filter(
+			(row) =>
+				row.letIn &&
+				!row.hidden &&
+				kinds[row.kind]?.plugin === plugin &&
+				pages.get(row.kind)?.value.settings !== undefined,
+		)
+		.sort(compareNames);
+	if (settings.length === 0) return null;
+	return (
+		<>
+			{settings.length > 1 ? <RowHeading>{t("globalSettings")}</RowHeading> : null}
+			<RowList>
+				{settings.map(({ thing, kind, name }) => (
+					<ValueRow
+						data={{ "data-chrome-plugin-settings": thing }}
+						href={links.href({ kind: "thing", workspace, thing }, { kind: "settings" })}
+						Icon={icon(kind)}
+						key={thing}
+						label={settings.length === 1 ? t("globalSettings") : names.thing(kind, name)}
+					/>
+				))}
+			</RowList>
+		</>
 	);
 }
 

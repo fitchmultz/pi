@@ -45,6 +45,7 @@ import {
 	NEW_AGENTS,
 	ServerRuntime,
 	SessionAccess,
+	Things,
 } from "@earendil-works/pi-roam/v1/server";
 import { type ModelDefinitionSource, ModelDefinitions } from "./contract.server.ts";
 import {
@@ -63,8 +64,9 @@ import { messages } from "./messages.ts";
 import { modelInfo } from "./model-definitions.ts";
 import { accountDefinition } from "./model-provider-account.ts";
 import { ProviderModelRows } from "./model-provider-models.ts";
-import { ListedOrder, ModelProviderAccount, type ProviderSet, SessionModelSet } from "./own.server.ts";
+import { ListedOrder, ModelProviderAccount, ModelsKeeper, type ProviderSet, SessionModelSet } from "./own.server.ts";
 import { ModelProviderModels, NOT_OFFERED, PinnedModel, WorkerDefinitions } from "./own.ts";
+import { declaredBy } from "./provider-setup.ts";
 import { filtered } from "./search.ts";
 
 /** The answers of a caller in a workspace (`givesTo`), by thing: what this file reads of each. */
@@ -268,13 +270,25 @@ function providerSet(self: Self<PiRoamPrincipal>, answers: Watchable<Answers>) {
 		(open) => open.release(),
 	);
 	self.on(answers, ({ value }) => holding.value.sync(value));
+	// Only a workspace's authorized list gets the file keys. A compatible endpoint's kind alone cannot identify it.
+	const things = self.get(Things, {});
+	const declarations = self.get(ModelsKeeper, {}).declarations;
+	const listing = self.derive([published, declarations], ([set, entries]) => ({ set, entries }));
 	// A writable is no member: the member follows it.
 	return {
 		set: self.derive([published], ([now]) => now),
 		// Attached only while a list reads it: the listed providers, then the splices of each change (an unchanged
 		// provider's row kept: a set republished for a model change sends none of it).
 		listed: self.ordered(async (observer, ctx) => {
-			const watch = await published.watch(ctx);
+			const pi = await things.pi({}, ctx);
+			const watch = await listing.watch(ctx);
+			const listedOf = ({ set, entries }: typeof watch.value): ListedProvider[] => {
+				const files = declaredBy(entries, pi);
+				return set.rows.map(({ provider, name }, at) => {
+					const file = files.get(provider);
+					return file ? { provider, name, at, fileKey: file.key } : { provider, name, at };
+				});
+			};
 			let shown = listedOf(watch.value);
 			watch.start(async (call, context) => {
 				if (call.kind === "failed") return observer.advance(call, context);
@@ -286,11 +300,6 @@ function providerSet(self: Self<PiRoamPrincipal>, answers: Watchable<Answers>) {
 			return { value: shown, detach: () => void watch.stop() };
 		}),
 	};
-}
-
-/** `set`'s listed providers with their names and places. */
-function listedOf(set: ProviderSet): ListedProvider[] {
-	return set.rows.map(({ provider, name }, at) => ({ provider, name, at }));
 }
 
 /** One listed provider's object, as held: its reference, and its name and rows once they arrived. */

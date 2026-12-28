@@ -15,11 +15,12 @@ import {
 	useHeld,
 	useMessages,
 	useNarrowViewport,
+	useSheet,
 	type ViewRoute,
 } from "@earendil-works/pi-roam/v1/web";
 import { useMachines } from "@earendil-works/pi-roam/v1/web/environments";
 import type { SidePartProps } from "@earendil-works/pi-roam/v1/web/transcript";
-import { memo, useRef } from "react";
+import { memo, useCallback, useRef } from "react";
 import type { TerminalId } from "./contract.ts";
 import { EmptyPane } from "./empty-pane.tsx";
 import { messages } from "./messages.ts";
@@ -32,7 +33,11 @@ import { OpensFooter, TerminalFooter } from "./terminal-footer.tsx";
 import { TerminalList } from "./terminal-list.tsx";
 import { Switcher } from "./terminal-switcher.tsx";
 import { TerminalView } from "./terminal-view.tsx";
+import { TmuxSessionSheet } from "./tmux-session-sheet.tsx";
 import { useViewConnection } from "./view-connection.ts";
+
+/** The pane's tmux session sheet id (`useSheet`). */
+const TMUX_SHEET = "tmux-session";
 
 /** The pane for session `session` at its route's terminal (none: the newest running). */
 export function TerminalsPane({ session, route }: SidePartProps<TerminalId | undefined>) {
@@ -107,6 +112,9 @@ const Pane = memo(function Pane({
 	const machines = machinesHold.kind === "ready" ? machinesHold.rows : undefined;
 	const narrow = useNarrowViewport();
 	const body = useRef<HTMLDivElement>(null);
+	const sheet = useSheet();
+	const { open: openSheet } = sheet;
+	const openTmuxSheet = useCallback(() => openSheet(TMUX_SHEET), [openSheet]);
 	const named = route.value === undefined ? undefined : rows.find((row) => row.terminal === route.value);
 	const shown = named ?? shownOf(rows);
 	const { controls, error, busy, answered } = usePaneControls({
@@ -117,6 +125,7 @@ const Pane = memo(function Pane({
 		body,
 		where,
 		machines,
+		openTmuxSheet,
 	});
 	const connection = useViewConnection();
 	// The shown terminal's view waits for the person's access to its machine while it loads (a watcher's sends nothing),
@@ -169,6 +178,15 @@ const Pane = memo(function Pane({
 					title={t("killTitle", asked.number)}
 				/>
 			)}
+			{sheet.isOpen(TMUX_SHEET) ? (
+				<TmuxSessionSheet
+					controls={controls}
+					onClose={() => {
+						if (sheet.isOpen(TMUX_SHEET)) sheet.close();
+					}}
+					terminals={terminals}
+				/>
+			) : null}
 		</section>
 	);
 });

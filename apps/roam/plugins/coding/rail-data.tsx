@@ -7,9 +7,9 @@
 
 import {
 	type KindName,
-	MyMarks,
 	type PathRow,
 	type SelectionRow,
+	sessionOf,
 	type Workspace,
 	type WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
@@ -58,18 +58,20 @@ import {
 	CodingRailSections,
 	type RailRow,
 } from "./contract.web.ts";
-import { Pinned, PinnedSessions } from "./pins.ts";
+import { ParkedSessions } from "./parked.ts";
+import { PinnedSessions } from "./pins.ts";
 import { CodingApp, codingPlugin } from "./plugin.ts";
 import { foldLevel, reachLevels, useOpening } from "./rail-folds.ts";
 import {
 	type HeldLevel,
+	isParked,
 	isPinned,
 	isSelected,
 	type LevelAnswer,
 	type LevelFacts,
 	type LevelMay,
 	type LevelSource,
-	type PinCall,
+	type MarkCall,
 	type RailActs,
 	type RailModel,
 	type RailSelection,
@@ -78,6 +80,7 @@ import {
 	railModelOf,
 } from "./rail-model.ts";
 import { useRailSwitches } from "./rail-switches.ts";
+import { SessionListMove } from "./session-list-move.ts";
 
 /** The rail's root, where the app's frame draws one. */
 const RailRoot = createContext<WorkspaceId | undefined>(undefined);
@@ -108,66 +111,85 @@ export function useStartPlace(place: WorkspaceId): void {
 	}, [show, place]);
 }
 
-/** Undefined until the section can list pins; an empty set is a ready list with no pins. */
-export type ShownPins = ReadonlySet<WorkspaceId> | undefined;
+/** Undefined until a section can list its marked sessions; an empty set is a ready list with none. */
+export type ListedSessions = ReadonlySet<WorkspaceId> | undefined;
 
-/** What Pinned draws of a Selection row (not the list's sort keys). */
-export type PinnedRow = Pick<
+/** What Pinned or Parked draws of a Selection row (not the list's sort keys). */
+export type MarkedRow = Pick<
 	SelectionRow<WorkspaceId>,
 	"row" | "kind" | "name" | "parent" | "touchedAt" | "attention" | "summary" | "marks"
 >;
 
-/** The built-in sections' own reads on the level source, not part of a plugin's LevelSource. */
-export type PinSource = {
-	usePinned(root: WorkspaceId): PagedHold<PinnedRow>;
-	usePin(row: RailRow | undefined): LevelAnswer<{
-		readonly pin: PinCall;
+/** Pinned and Parked each read their own Selection and set their own mark through the same source. */
+export type SessionMarksSource = {
+	usePinned(root: WorkspaceId): PagedHold<MarkedRow>;
+	useParked(root: WorkspaceId): PagedHold<MarkedRow>;
+	useMarks(row: RailRow | undefined): LevelAnswer<{
+		readonly pin: MarkCall;
+		readonly park: MarkCall;
 		readonly path: readonly WorkspaceId[];
 	}>;
 };
 
 // The fixture page provides these to the registered sections in another bundle. Only named contexts cross copies.
-const PinData = namedContext<{ source: PinSource; report: (shown: ShownPins) => void } | undefined>(
-	codingPlugin.id("rail-pin-data"),
-	undefined,
-);
-const RailPins = namedContext<ShownPins>(codingPlugin.id("rail-pins"), undefined);
+const MarkData = namedContext<
+	| {
+			source: SessionMarksSource;
+			reportPinned: (shown: ListedSessions) => void;
+			reportParked: (shown: ListedSessions) => void;
+	  }
+	| undefined
+>(codingPlugin.id("rail-mark-data"), undefined);
+const RailPins = namedContext<ListedSessions>(codingPlugin.id("rail-pins"), undefined);
+const RailParked = namedContext<ListedSessions>(codingPlugin.id("rail-parked"), undefined);
 const CanPin = namedContext<boolean>(codingPlugin.id("can-pin"), false);
+const CanPark = namedContext<boolean>(codingPlugin.id("can-park"), false);
 
 /** Session commands need only readiness, not a new answer when Pinned shows another page. */
 export const CanPinProvider = CanPin.Provider;
+export const CanParkProvider = CanPark.Provider;
 
-/** The section reports to the frame; only the rail gets its source, report and shown ids. */
-export function RailPinsProvider({
+/** The sections report to the frame; only the rail gets its source, reports and shown ids. */
+export function RailListsProvider({
 	source = FRAME_LEVELS,
-	shown,
-	report,
+	pinned,
+	parked,
+	reportPinned,
+	reportParked,
 	children,
 }: {
-	readonly source?: PinSource;
-	readonly shown: ShownPins;
-	readonly report: (shown: ShownPins) => void;
+	readonly source?: SessionMarksSource;
+	readonly pinned: ListedSessions;
+	readonly parked: ListedSessions;
+	readonly reportPinned: (shown: ListedSessions) => void;
+	readonly reportParked: (shown: ListedSessions) => void;
 	readonly children: ReactNode;
 }) {
-	const data = useMemo(() => ({ source, report }), [source, report]);
+	const data = useMemo(() => ({ source, reportPinned, reportParked }), [source, reportPinned, reportParked]);
 	return (
-		<PinData value={data}>
-			<RailPins value={shown}>
-				<CanPinProvider value={shown !== undefined}>{children}</CanPinProvider>
+		<MarkData value={data}>
+			<RailPins value={pinned}>
+				<RailParked value={parked}>
+					<CanPinProvider value={pinned !== undefined}>
+						<CanParkProvider value={parked !== undefined}>{children}</CanParkProvider>
+					</CanPinProvider>
+				</RailParked>
 			</RailPins>
-		</PinData>
+		</MarkData>
 	);
 }
 
-/** The frame's level source or the fixture's, for Pinned and the session menu. */
-export function usePinSource(): PinSource {
-	return useContext(PinData)?.source ?? FRAME_LEVELS;
+/** The frame's level source or the fixture's, for Pinned, Parked and the session menu. */
+export function useSessionMarksSource(): SessionMarksSource {
+	return useContext(MarkData)?.source ?? FRAME_LEVELS;
 }
 
 /** Report membership before paint. Neither a row's facts nor a new order changes where any session shows. */
-export function useShownPins(rows: readonly PinnedRow[] | undefined): void {
-	const report = useContext(PinData)?.report;
-	const [kept, setKept] = useState<ShownPins>();
+function useShownList(
+	rows: readonly MarkedRow[] | undefined,
+	report: ((shown: ListedSessions) => void) | undefined,
+): void {
+	const [kept, setKept] = useState<ListedSessions>();
 	let set = kept;
 	if (rows === undefined) set = undefined;
 	else if (kept?.size !== rows.length || !rows.every(({ row }) => kept.has(row))) {
@@ -178,19 +200,34 @@ export function useShownPins(rows: readonly PinnedRow[] | undefined): void {
 	useLayoutEffect(() => () => report?.(undefined), [report]);
 }
 
+/** Report membership of the Pinned section's rows. */
+export function useShownPins(rows: readonly MarkedRow[] | undefined): void {
+	useShownList(rows, useContext(MarkData)?.reportPinned);
+}
+
+/** Report membership of the Parked section's rows. */
+export function useShownParked(rows: readonly MarkedRow[] | undefined): void {
+	useShownList(rows, useContext(MarkData)?.reportParked);
+}
+
 /** The row and command menus offer Pin only where the Pinned section can list the result. */
 export function useCanPin(applies: boolean): boolean {
 	return applies && use(CanPin);
 }
 
-/** The reader's mark on the session itself, set by either menu through `MyMarks`. */
-export function pinChange(session: WorkspaceId, value: boolean) {
-	return { workspace: session, row: session, mark: Pinned.name, value };
+/** The row and command menus offer Park only where the Parked section can list the result. */
+export function useCanPark(applies: boolean): boolean {
+	return applies && use(CanPark);
 }
 
 /** The sessions to leave out of the tree: exactly the ones Pinned draws, never the mark alone. */
-export function useRailPins(): ShownPins {
+export function useRailPins(): ListedSessions {
 	return useContext(RailPins);
+}
+
+/** The sessions to leave out of the tree: exactly the ones Parked draws, never the mark alone. */
+export function useRailParked(): ListedSessions {
+	return useContext(RailParked);
 }
 
 /**
@@ -203,7 +240,8 @@ export function useRailModel(
 	path: readonly PathRow[],
 	focus: Target | null,
 	start: WorkspaceId | undefined,
-	pins: ShownPins,
+	pins: ListedSessions,
+	parked: ListedSessions,
 	closeDrawer: () => void,
 ): RailModel {
 	const [switches, setSwitches] = useRailSwitches();
@@ -215,8 +253,10 @@ export function useRailModel(
 	useLayoutEffect(() => frame.select(selected), [frame, selected]);
 	// Only arriving at an address may open its levels. Unpinning the shown session is not another arrival.
 	const inPinned = useEffectEvent((workspace: WorkspaceId) => pins?.has(workspace));
+	const inParked = useEffectEvent((workspace: WorkspaceId) => parked?.has(workspace));
 	useLayoutEffect(() => {
 		if (focus?.kind === "workspace" && inPinned(focus.workspace)) return;
+		if (focus?.kind === "workspace" && inParked(focus.workspace)) return;
 		reachLevels(root, path, host);
 	}, [host, root, path, focus]);
 	const toggle = useCallback(
@@ -393,22 +433,25 @@ export const APP_SCREEN = { screen: CodingApp } as const;
 const NO_READ = [] as const;
 
 /** The frame's level source (see the file's head): every rail component holds what it draws through it. */
-export const FRAME_LEVELS: LevelSource & PinSource = {
+export const FRAME_LEVELS: LevelSource & SessionMarksSource = {
 	usePinned: (root) => useSelectionList(PinnedSessions, { workspace: root, ...APP_SCREEN }),
-	usePin: (row) => {
-		const marks = useHeld(MyMarks, row === undefined ? undefined : {}, NO_READ);
-		// Locate only improves focus behind a fold. Unpin never waits for it or fails with it.
+	useParked: (root) => useSelectionList(ParkedSessions, { workspace: root, ...APP_SCREEN }),
+	useMarks: (row) => {
+		const move = useHeld(SessionListMove, row === undefined ? undefined : {}, NO_READ);
+		// Locate only improves focus behind a fold. Unpin and Unpark never wait for it or fail with it.
 		const unpin = row?.kind === "workspace" && isPinned(row);
-		const located = useLocate(unpin ? { kind: "workspace", workspace: row.workspace } : undefined);
+		const unpark = row?.kind === "workspace" && isParked(row);
+		const locate = row?.kind === "workspace" && (unpin || unpark);
+		const located = useLocate(locate ? { kind: "workspace", workspace: row.workspace } : undefined);
 		const value = useMemo(() => {
-			if (!row || marks.kind !== "ready") return undefined;
-			const pin: PinCall = async (session, pinned, ctx) => {
-				await marks.held.plain.set(pinChange(session, pinned), ctx);
+			if (!row || move.kind !== "ready") return undefined;
+			const transition: MarkCall = async (session, to, ctx) => {
+				await move.held.plain.move({ session: sessionOf(session), to }, ctx);
 			};
 			const path = located.kind === "ready" ? located.path.map((part) => part.workspace) : row.path;
-			return { pin, path };
-		}, [row, marks, located]);
-		return useAnswer(marks, value);
+			return { pin: transition, park: transition, path };
+		}, [row, move, located]);
+		return useAnswer(move, value);
 	},
 	useLevel: (workspace, path) => {
 		const hold = useWorkspace(workspace, INFO_CHILDREN);

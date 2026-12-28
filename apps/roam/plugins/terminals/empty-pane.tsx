@@ -1,11 +1,11 @@
 // The Terminals pane without a terminal: Elanor's empty state centred where the terminal would be, the terminal icon
-// over what the pane says, with New terminal where the person may use the session's machine and, when they may use
-// another machine, "On another machine…". Where New opens is the footer's (`OpensFooter`), as a terminal's place is.
+// over what the pane says, with New terminal where the person may use the session's machine and More ways to open…
+// offering another machine's home or a tmux session. Where New opens is the footer's (`OpensFooter`), as a terminal's place is.
 
 import { Button, EmptyState } from "@earendil-works/elanor-react";
 import { AddIcon, Menu, TerminalIcon, useMessages, useNarrowViewport, usePopup } from "@earendil-works/pi-roam/v1/web";
 import { messages } from "./messages.ts";
-import { MachineItems, openHere } from "./new-terminal.tsx";
+import { MoreItems, openHere } from "./new-terminal.tsx";
 import styles from "./pane.module.css";
 import { opensHere, otherMachines, type PaneControls } from "./pane-controls.ts";
 
@@ -18,6 +18,7 @@ export function EmptyPane({ controls }: { readonly controls: PaneControls }) {
 	const nowhere = controls.where.kind === "nowhere";
 	const offersNew = controls.where.kind === "loading" || opensHere(controls);
 	const offersOthers = others !== undefined && others.length > 0;
+	const offersMore = controls.machines !== undefined && (opensHere(controls) || offersOthers);
 	return (
 		<div className={styles.empty}>
 			<EmptyState.Root
@@ -32,7 +33,7 @@ export function EmptyPane({ controls }: { readonly controls: PaneControls }) {
 					<EmptyState.Copy>
 						<EmptyState.Title level={3}>{nowhere ? t("nowhere") : t("empty")}</EmptyState.Title>
 					</EmptyState.Copy>
-					{offersNew || offersOthers ? (
+					{offersNew || offersMore ? (
 						<EmptyState.Actions className={styles.emptyActions}>
 							{offersNew ? (
 								<Button
@@ -48,7 +49,7 @@ export function EmptyPane({ controls }: { readonly controls: PaneControls }) {
 									{t("newTerminal")}
 								</Button>
 							) : null}
-							{offersOthers ? (
+							{offersMore ? (
 								<Menu.Root popup={popup}>
 									<Menu.Trigger
 										render={
@@ -61,12 +62,12 @@ export function EmptyPane({ controls }: { readonly controls: PaneControls }) {
 											/>
 										}
 									>
-										{t("newElsewhere")}
+										{t("moreWays")}
 									</Menu.Trigger>
 									<Menu.Portal>
 										<Menu.Positioner sideOffset={4}>
 											<Menu.Popup data-terminals-new-menu="">
-												<MachineItems controls={controls} />
+												<MoreItems controls={controls} />
 											</Menu.Popup>
 										</Menu.Positioner>
 									</Menu.Portal>

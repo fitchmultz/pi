@@ -13,11 +13,14 @@ import {
 	useLinkHref,
 	useMessages,
 } from "@earendil-works/pi-roam/v1/web";
+import { useContext } from "react";
+import { RailDisplay } from "./app-frame.tsx";
 import styles from "./coding.module.css";
 import { messages } from "./messages.ts";
 import rail from "./rail.module.css";
 import type { RailFootModel } from "./rail-foot.tsx";
 import { RailIconButton } from "./rail-icon-button.tsx";
+import { inboxRow, useRailInbox } from "./rail-inbox.tsx";
 import type { RailThings } from "./rail-model.ts";
 import { THINGS_ICONS } from "./rail-things-icons.tsx";
 
@@ -28,8 +31,12 @@ export function RailFootViewImpl({ model }: { readonly model: RailFootModel }) {
 	const { frame, settings, inbox, things } = model;
 	const compact = frame.kind === "sidebar" && frame.collapsed;
 	const side = compact ? "inline-end" : "top";
+	const entry = useRailInbox();
+	const home = useContext(RailDisplay).kind === "home";
 	const inboxButton =
-		inbox === undefined ? null : (
+		inbox === undefined ? null : home && entry ? (
+			inboxRow(entry, entry.badge ? t("inboxWaiting") : entry.name)
+		) : (
 			<RailIconButton
 				aria-current={inbox.pressed ? "page" : undefined}
 				aria-pressed={inbox.pressed}
