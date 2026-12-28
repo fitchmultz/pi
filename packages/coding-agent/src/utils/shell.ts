@@ -284,22 +284,32 @@ function watchdogScript(stopBeforeKill: boolean): string {
 for id in $groups; do
 	if [ -z "$csv" ]; then csv="$id"; else csv="$csv,$id"; fi
 done
-i=0
-while [ "$i" -lt 40 ]; do
-	for id in $groups; do kill -STOP "-$id" 2>/dev/null || :; done
-	states=$(/bin/ps -g "$csv" -o state= 2>/dev/null) || break
-	all_stopped=1
-	for state in $states; do
-		case $state in
-			T*|Z*) ;;
-			*) all_stopped=0 ;;
-		esac
+attempt=0
+while [ "$attempt" -le 2 ]; do
+	i=0
+	while [ "$i" -lt 40 ]; do
+		for id in $groups; do kill -STOP "-$id" 2>/dev/null || :; done
+		states=$(/bin/ps -g "$csv" -o state= 2>/dev/null) || break
+		all_stopped=1
+		for state in $states; do
+			case $state in
+				T*|Z*) ;;
+				*) all_stopped=0 ;;
+			esac
+		done
+		if [ "$all_stopped" -eq 1 ]; then break; fi
+		/bin/sleep 0.005
+		i=$((i + 1))
 	done
-	if [ "$all_stopped" -eq 1 ]; then break; fi
-	/bin/sleep 0.005
-	i=$((i + 1))
-done
-for id in $groups; do kill -KILL "-$id" 2>/dev/null || :; done`
+	for id in $groups; do kill -KILL "-$id" 2>/dev/null || :; done
+	alive=0
+	for id in $groups; do
+		if kill -0 "-$id" 2>/dev/null; then alive=1; fi
+	done
+	if [ "$alive" -eq 0 ]; then break; fi
+	/bin/sleep 0.01
+	attempt=$((attempt + 1))
+done`
 		: `for id in $groups; do kill -KILL "-$id" 2>/dev/null || :; done`;
 	return `trap '' INT HUP TERM
 groups=' '

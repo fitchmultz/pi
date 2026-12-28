@@ -332,6 +332,21 @@ function signalActiveTerm(active) {
 
 /**
  * @param {ActiveCommand} active
+ * @param {number} pid
+ */
+function killActiveFallback(active, pid) {
+	if (active.exited) {
+		return;
+	}
+	try {
+		process.kill(pid, "SIGKILL");
+	} catch {
+		// The command already exited.
+	}
+}
+
+/**
+ * @param {ActiveCommand} active
  * @returns {Promise<void>}
  */
 function hardKillActive(active) {
@@ -344,23 +359,26 @@ function hardKillActive(active) {
 			return;
 		}
 		if (process.platform === "darwin") {
-			try {
-				process.kill(-pid, "SIGSTOP");
-			} catch {
-				// A failed stop must not prevent the kill.
+			const deadline = Date.now() + 500;
+			while (Date.now() < deadline && groupAlive(pid)) {
+				try {
+					process.kill(-pid, "SIGSTOP");
+				} catch {
+					// A failed stop must not prevent the kill.
+				}
+				await delay(10);
+				try {
+					process.kill(-pid, "SIGKILL");
+				} catch {
+					killActiveFallback(active, pid);
+				}
 			}
-			await delay(10);
+			return;
 		}
 		try {
 			process.kill(-pid, "SIGKILL");
 		} catch {
-			if (!active.exited) {
-				try {
-					process.kill(pid, "SIGKILL");
-				} catch {
-					// The command already exited.
-				}
-			}
+			killActiveFallback(active, pid);
 		}
 	})();
 	return active.hardKillPromise;

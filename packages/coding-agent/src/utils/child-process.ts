@@ -177,7 +177,7 @@ export function waitForChildProcess(
 		};
 
 		const onClose = (code: number | null) => {
-			finalize(code);
+			finalize(exited ? exitCode : code);
 		};
 
 		child.stdout?.once("end", onStdoutEnd);

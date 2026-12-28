@@ -70,15 +70,41 @@ trap ':' TERM
 	fi
 	sleep 1
 	self=\${BASHPID:-$(exec sh -c 'echo $PPID' 2>/dev/null)}
+	waves=0
 	kills=0
-	if victims=$(ps -g "$lpid" -o pid= 2>/dev/null); then
+	had_victims=0
+	failed=0
+	while [ "$waves" -lt 40 ]; do
+		victims=
+		if listing=$(ps -g "$lpid" -o pid=,stat= 2>/dev/null); then
+			set -- $listing
+			while [ "$#" -ge 2 ]; do
+				pid=$1
+				stat=$2
+				shift 2
+				if [ "$pid" != "$lpid" ] && [ "$pid" != "$self" ]; then
+					case "$stat" in
+						Z*) ;;
+						*) victims="$victims $pid" ;;
+					esac
+				fi
+			done
+		else
+			failed=1
+			break
+		fi
+		[ -n "$victims" ] || break
+		had_victims=1
+		for pid in $victims; do kill -STOP "$pid" 2>/dev/null || :; done
 		for pid in $victims; do
-			if [ "$pid" != "$lpid" ] && [ "$pid" != "$self" ]; then
-				if kill -KILL "$pid" 2>/dev/null; then kills=1; fi
-			fi
+			if kill -KILL "$pid" 2>/dev/null; then kills=1; fi
 		done
+		waves=$((waves + 1))
+	done
+	if [ "$had_victims" -eq 1 ] && [ "$kills" -eq 0 ]; then
+		failed=1
 	fi
-	if [ "$kills" -eq 0 ]; then
+	if [ "$failed" -eq 1 ]; then
 		kill -TERM 0 2>/dev/null || :
 		sleep 1
 		kill -KILL 0 2>/dev/null || :
@@ -558,10 +584,7 @@ async function stopProcessGroup(pid: number): Promise<boolean> {
 			return true;
 		}
 		const members = await listProcessGroupMembers(pid, remaining);
-		if (members === undefined) {
-			return false;
-		}
-		if (members.every((member) => member.state.startsWith("T") || member.state.startsWith("Z"))) {
+		if (members?.every((member) => member.state.startsWith("T") || member.state.startsWith("Z")) === true) {
 			return true;
 		}
 		if (Date.now() >= deadline) {
