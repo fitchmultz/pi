@@ -206,6 +206,7 @@ export const catalog = {
 		switchNotDone: "필요한 플러그인을 켜지 못했습니다.",
 		restartToLoad: "네이티브 모듈을 불러오려면 다시 시작하세요.",
 		source: "소스",
+		fullSource: "전체 소스",
 		sourceFollows: "업데이트",
 		sourcePinned: "고정됨",
 		sourceFollowing: "소스를 따름",

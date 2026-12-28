@@ -14,7 +14,7 @@
 
 import { Markdown } from "@earendil-works/elanor-markdown/react";
 import { Button, Collapsible, InlineCode, Stack, Text } from "@earendil-works/elanor-react";
-import { changelogSince, lastName, type PluginName, type PluginText, shownVersion } from "@earendil-works/pi-roam/v1";
+import { changelogSince, type PluginName, type PluginText, pathParts, shownVersion } from "@earendil-works/pi-roam/v1";
 import {
 	type ControlPlugins,
 	outcomeUnsettled,
@@ -128,17 +128,20 @@ export function SourceDisclosure({ label, children }: { readonly label: string; 
 }
 
 /** The installed package, repository or folder. Source details keep the full request, including any pin. */
-export function sourceTitle(row: SourceRow): string {
+export function sourceTitle(row: SourceRow, t: ChromeWords): string {
 	const artifact = row.running;
 	if (artifact === null) return row.label;
 	switch (artifact.kind) {
 		case "npm":
-			return `npm · ${artifact.name}`;
+			return `npm · ${artifact.name}@${artifact.version}`;
 		case "git":
-			// The source key is git:<host>/<repository>, without the transport, account or ref.
-			return `Git · ${row.source.slice(row.source.indexOf("/") + 1)}`;
-		case "dir":
-			return lastName(artifact.path) || row.label;
+			// The public label keeps the host and requested ref without the transport or account.
+			return `Git · ${row.label.slice("git:".length)}`;
+		case "dir": {
+			const names = pathParts(artifact.path)?.names;
+			const path = names !== undefined && names.length > 2 ? `…/${names.slice(-2).join("/")}` : row.label;
+			return `${t("pluginFolder")} · ${path}`;
+		}
 	}
 }
 
@@ -164,7 +167,7 @@ export function SourceSection({
 	const wanted = row.wanted === null ? "" : shownVersion(row.wanted);
 	const update = row.update?.result;
 	const titles = others.map((name) => info?.get(name)?.title ?? name);
-	const title = sourceTitle(row);
+	const title = sourceTitle(row, t);
 	return (
 		<Stack align="stretch" data-chrome-source={row.source} data-chrome-source-state={row.state.kind} gap="xSmall">
 			<RowHeading>{t("source")}</RowHeading>
@@ -173,17 +176,19 @@ export function SourceSection({
 					data={{ "data-chrome-source-label": "" }}
 					description={listedWhere(row, t)}
 					label={title}
-					value={running === "" ? undefined : running}
+					value={running === "" || title.endsWith(`@${running}`) ? undefined : running}
 				/>
-				<ValueRow label={t("sourceFollows")} value={row.pinned ? t("sourcePinned") : t("sourceFollowing")} />
 			</RowList>
 			{title === row.label ? null : (
-				<SourceDisclosure label={t("details")}>
+				<SourceDisclosure label={t("fullSource")}>
 					<Text className={styles.line} data-chrome-source-request="">
 						<InlineCode>{row.label}</InlineCode>
 					</Text>
 				</SourceDisclosure>
 			)}
+			<RowList>
+				<ValueRow label={t("sourceFollows")} value={row.pinned ? t("sourcePinned") : t("sourceFollowing")} />
+			</RowList>
 			{titles.length === 0 ? null : (
 				<Text className={styles.line} data-chrome-source-others="">
 					{t("alsoFrom", titles)}

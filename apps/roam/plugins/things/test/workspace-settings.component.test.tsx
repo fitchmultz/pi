@@ -242,6 +242,12 @@ describe("Settings' things", () => {
 		await page.loaded();
 		assert.ok(match.isConnected);
 		assert.match(match.textContent ?? "", /Modellwerkzeuge/);
+		page.setLanguage("zh-Hans");
+		for (const term of ["图像", "分类"]) {
+			await page.user.clear(search);
+			await page.user.keyboard(term);
+			assert.match((await present("[data-things-row]")).textContent ?? "", /生成图像，对文本或图像进行分类/);
+		}
 	});
 
 	it("a thing's row sheet goes with its row", async () => {

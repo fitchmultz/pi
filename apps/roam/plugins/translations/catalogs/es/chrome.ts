@@ -220,6 +220,7 @@ export const catalog = {
 		switchNotDone: "No se pudo activar lo que requiere.",
 		restartToLoad: "Reinicia para cargar sus módulos nativos.",
 		source: "Fuente",
+		fullSource: "Fuente completa",
 		sourceFollows: "Actualizaciones",
 		sourcePinned: "versión fijada",
 		sourceFollowing: "sigue su fuente",

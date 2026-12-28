@@ -206,6 +206,7 @@ export const catalog = {
 		switchNotDone: "未能啟用它所需的外掛程式。",
 		restartToLoad: "請重新啟動以載入它的原生模組。",
 		source: "來源",
+		fullSource: "完整來源",
 		sourceFollows: "更新",
 		sourcePinned: "已固定",
 		sourceFollowing: "跟隨來源",

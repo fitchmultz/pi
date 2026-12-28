@@ -221,7 +221,7 @@ function Plugins({ held }: { readonly held: Held<typeof ControlPlugins, typeof P
 				title,
 				description:
 					row.origin === "installed" && source !== undefined
-						? `${sourceTitle(source)} · ${description}`
+						? `${sourceTitle(source, t)} · ${description}`
 						: description,
 				Icon: pluginIcon(row.manifest?.icon ?? null),
 				path,

@@ -218,6 +218,7 @@ export const catalog = {
 		switchNotDone: "Das Einschalten der benötigten Plugins ist nicht gelungen.",
 		restartToLoad: "Neu starten, um seine nativen Module zu laden.",
 		source: "Quelle",
+		fullSource: "Vollständige Quelle",
 		sourceFollows: "Updates",
 		sourcePinned: "fixiert",
 		sourceFollowing: "folgt seiner Quelle",

@@ -60,7 +60,7 @@ also gives the page its theme, language and text size.
     was installed from npm or git, its line naming the source) and Earendil, failed first. A switch turns a plugin on or off, offering to switch the plugins it needs or that need it too.
   - Open a plugin's row for links to its available Global settings, state, version, origin, why it is refused,
     its warnings, what it needs, failures per host, Check again, its README, Changelog and topics, and its Source
-    section (Update, Retry, Remove, What's new). Expand Folder for the path or Details for the full source.
+    section (Update, Retry, Remove, What's new). Expand Folder for the path or Full source for the exact request.
   - Add plugin: an npm package (`npm:…`), a git repository (`git:…` or a URL) or a folder on the server's machine;
     Look up previews it without running anything, then Install, turning on what it requires.
   - Check for updates, and Check automatically.

@@ -231,6 +231,7 @@ export const messages = chromePlugin.messages({
 		switchNotDone: "Turning on what it requires didn't go through.",
 		restartToLoad: "Restart to load its native modules.",
 		source: "Source",
+		fullSource: "Full source",
 		sourceFollows: "Updates",
 		sourcePinned: "pinned",
 		sourceFollowing: "follows its source",

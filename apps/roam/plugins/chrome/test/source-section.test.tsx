@@ -100,8 +100,8 @@ describe("the Plugins page's plugin sources", () => {
 		await page.loaded();
 		await page.user.click((await present('[data-chrome-plugin$="/quiz"]')).closest("li")!.querySelector("a")!);
 		const section = await present("[data-chrome-source]");
-		await says("[data-chrome-source-label]", `Git · ${source.slice("git:git.test/".length)}`);
-		await page.user.click(within(section).getByRole("button", { name: "Details" }));
+		await says("[data-chrome-source-label]", `Git · ${source.slice("git:".length)}`);
+		await page.user.click(within(section).getByRole("button", { name: "Full source" }));
 		await says("[data-chrome-source-request]", source);
 		for (const said of [
 			source,
@@ -121,10 +121,7 @@ describe("the Plugins page's plugin sources", () => {
 
 	it("names an installed plugin's source on its row in Yours, before its description", async () => {
 		const { source } = await opened({ address: LIST });
-		await says(
-			'li:has([data-chrome-plugin$="/quiz"])',
-			`Git · ${source.slice("git:git.test/".length)} · What quiz does`,
-		);
+		await says('li:has([data-chrome-plugin$="/quiz"])', `Git · ${source.slice("git:".length)} · What quiz does`);
 		assert.equal(
 			(await present('[data-chrome-plugin$="/quiz"]')).closest<HTMLElement>("[data-chrome-plugins-group]")?.dataset
 				.chromePluginsGroup,
@@ -174,6 +171,7 @@ describe("the Plugins page's plugin sources", () => {
 		const page = await pluginsApp({ address: QUIZ_VIEW });
 		await says("[data-chrome-source]", `Listed in ${file} · also added here`);
 		await says("[data-chrome-source]", "pinned");
+		await says("[data-chrome-source-label]", `@${await commitOf(source)}`);
 		await page.loaded();
 		assert.ok(document.querySelector('[data-chrome-source-act="remove"]') === null, "the file's to edit");
 	});

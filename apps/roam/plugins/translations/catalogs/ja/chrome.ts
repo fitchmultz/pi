@@ -210,6 +210,7 @@ export const catalog = {
 		switchNotDone: "必要なプラグインをオンにできませんでした。",
 		restartToLoad: "ネイティブモジュールを読み込むには再起動してください。",
 		source: "ソース",
+		fullSource: "ソースの詳細",
 		sourceFollows: "更新",
 		sourcePinned: "固定",
 		sourceFollowing: "ソースに追従",

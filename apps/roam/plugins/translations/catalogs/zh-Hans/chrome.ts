@@ -202,6 +202,7 @@ export const catalog = {
 		switchNotDone: "未能启用它所依赖的插件。",
 		restartToLoad: "重启以加载其原生模块。",
 		source: "来源",
+		fullSource: "完整来源",
 		sourceFollows: "更新方式",
 		sourcePinned: "已固定",
 		sourceFollowing: "跟随其来源",

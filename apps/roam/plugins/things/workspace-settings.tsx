@@ -11,7 +11,6 @@ import {
 	type KindName,
 	type KindView,
 	type ManagedRow,
-	matches,
 	type OpensWith,
 	type ThingId,
 	ThingKindsView,
@@ -530,7 +529,9 @@ const KindGroups = memo(function KindGroups({
 						description(row),
 						group.key === AgentTools.name ? t("agentToolsLine") : undefined,
 					];
-					return matches(terms.join(" "), words) ? [{ group, rows: [row] }] : [];
+					// A term may be inside an unbroken run of text, e.g. 图像 in 生成图像.
+					const text = foldName(terms.join(" "));
+					return words.every((word) => text.includes(word)) ? [{ group, rows: [row] }] : [];
 				});
 	const ordered = grouped.map(({ group, rows }) => {
 		const only = rows.length === 1 ? rows[0] : undefined;
@@ -660,7 +661,7 @@ function GroupRows({
 		return (
 			<ThingRow
 				aside={aside(only, name)}
-				description={description(only)}
+				description={description(only) ?? groupLine}
 				data={{ "data-things-row": only.thing }}
 				label={label}
 				more={more}
