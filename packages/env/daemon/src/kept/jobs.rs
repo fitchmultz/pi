@@ -74,6 +74,15 @@ pub(super) fn metadata(folder: &Path, file: &str) -> Result<Option<Value>, Failu
 /// The OS releases the exclusive lock even on SIGKILL. Serializing stale-file cleanup on the same lock as start
 /// prevents two daemons that found a dead holder from replacing each other's new one.
 pub(super) fn claim(folder: &Path, file: &str) -> Result<Option<File>, Failure> {
+    claim_with(folder, file, false)
+}
+
+/// Reclaim a removed claim file for the holder that still owns the job. A live record naming this process is its own.
+pub(super) fn reclaim(folder: &Path, file: &str) -> Result<Option<File>, Failure> {
+    claim_with(folder, file, true)
+}
+
+fn claim_with(folder: &Path, file: &str, reclaiming: bool) -> Result<Option<File>, Failure> {
     let path = place::claim(folder, file);
     let failed = |e: io::Error| Failure::io(&e, "open", &path.to_string_lossy());
     let mut options = OpenOptions::new();
@@ -108,6 +117,9 @@ pub(super) fn claim(folder: &Path, file: &str) -> Result<Option<File>, Failure> 
         && let Some(pid) = old["holder"].as_u64().and_then(|n| u32::try_from(n).ok())
         && sys::process_alive(pid)
     {
+        if reclaiming && pid == std::process::id() {
+            return Ok(Some(handle));
+        }
         #[cfg(unix)]
         if let (Some(expected), Some(actual)) =
             (old["holderStamp"].as_u64(), sys::process_stamp(pid))

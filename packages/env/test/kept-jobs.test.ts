@@ -14,7 +14,7 @@ import {
 } from "node:fs";
 import { createConnection, createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { Connection, type Json, RemoteError, type Transport, type TransportEvents } from "../src/connection.ts";
 import {
@@ -572,6 +572,75 @@ describe("kept jobs", () => {
 			rmSync(path);
 			await expect.poll(() => existsSync(path), { timeout: 10_000 }).toBe(true);
 			expect(findJobMetadata(place, job.id).metadata).toEqual(metadata);
+		},
+		25_000,
+	);
+
+	it.skipIf(windows)(
+		"leaves a job to the holder that reclaimed its removed scope folder",
+		async () => {
+			const place = newPlace();
+			const scope = trackScope(place, "reclaimed");
+			const connection = connectTo(place);
+			const stopFile = join(place.tmpdir, "stop");
+			const script = `const fs = require('node:fs');
+				process.stdout.write('started\\n');
+				const t = setInterval(() => { if (fs.existsSync(${JSON.stringify(stopFile)})) { clearInterval(t); process.exit(0); } }, 20);`;
+			const first = await startJob(connection, {
+				scope,
+				id: "reclaimed",
+				cwd: place.tmpdir,
+				command: node(script),
+				logPath: logFile(place, "reclaimed-first"),
+			});
+			const firstMeta = findJobMetadata(place, first.id);
+			// Let the old holder's five-second repair check fall well before the new holder's.
+			await new Promise((done) => {
+				setTimeout(done, 1200);
+			});
+			rmSync(dirname(firstMeta.path), { recursive: true, force: true });
+			const second = await startJob(connection, {
+				scope,
+				id: "reclaimed",
+				cwd: place.tmpdir,
+				command: node(script),
+				logPath: logFile(place, "reclaimed-second"),
+			});
+			const secondMeta = findJobMetadata(place, second.id);
+			if (first.pid === null || second.pid === null) {
+				throw new Error("kept job has no pid");
+			}
+			const firstPid = first.pid;
+			const secondPid = second.pid;
+			expect(secondMeta.metadata.holder).not.toBe(firstMeta.metadata.holder);
+			const socket = secondMeta.path.replace(/\.json$/, ".sock");
+			const inode = statSync(socket).ino;
+			try {
+				const deadline = Date.now() + 5500;
+				while (Date.now() < deadline) {
+					const current = findJobMetadata(place, first.id);
+					expect(current.metadata.holder).toBe(secondMeta.metadata.holder);
+					expect(statSync(socket).ino).toBe(inode);
+					await new Promise((done) => {
+						setTimeout(done, 20);
+					});
+				}
+				expect(await getJob(connection, scope, first.id)).toMatchObject({ state: "running", pid: second.pid });
+				writeFileSync(stopFile, "go");
+				await expect.poll(() => alive(firstPid), { timeout: 5000 }).toBe(false);
+				await expect.poll(() => alive(secondPid), { timeout: 5000 }).toBe(false);
+				await expect.poll(() => alive(firstMeta.metadata.holder), { timeout: 5000 }).toBe(false);
+				expect(findJobMetadata(place, first.id).metadata.holder).toBe(secondMeta.metadata.holder);
+			} finally {
+				writeFileSync(stopFile, "go");
+				for (const pid of [firstPid, secondPid, firstMeta.metadata.holder, secondMeta.metadata.holder]) {
+					try {
+						process.kill(pid, "SIGKILL");
+					} catch {
+						// Already gone.
+					}
+				}
+			}
 		},
 		25_000,
 	);

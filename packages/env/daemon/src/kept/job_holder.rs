@@ -41,6 +41,7 @@ struct Holder {
     folder: PathBuf,
     file: String,
     scope: String,
+    claim: Mutex<File>,
     log_path: String,
     log: Option<Mutex<File>>,
     state: Mutex<State>,
@@ -218,6 +219,7 @@ fn run(folder: PathBuf, file: &str, json: Value) -> Result<(), Failure> {
         folder: folder.clone(),
         file: file.into(),
         scope: scope.into(),
+        claim: Mutex::new(claim),
         log_path: crate::field(&job, "logPath")?.to_owned(),
         log: None,
         state: Mutex::new(State {
@@ -291,6 +293,9 @@ fn run(folder: PathBuf, file: &str, json: Value) -> Result<(), Failure> {
     }
     let state = holder.state.lock().unwrap();
     drop(json);
+    if !holder.ensure_claim() {
+        return Ok(());
+    }
     let linger = remaining(state.job["endedAt"].as_u64().unwrap(), now());
     let (state, _) = holder
         .changed
@@ -490,14 +495,47 @@ impl Holder {
             .changed
             .wait_timeout_while(state, Duration::from_secs(5), |s| s.sending != 0)
             .unwrap();
-        place::remove(&self.folder, &self.file);
+        if self.owns_claim() {
+            place::remove(&self.folder, &self.file);
+        }
     }
 
     fn persist(&self, state: &State) -> io::Result<()> {
         self.write_metadata(state.job.clone())
     }
 
+    fn holds_claim(&self, claim: &File) -> bool {
+        fs::metadata(place::claim(&self.folder, &self.file)).is_ok_and(|named| {
+            claim
+                .metadata()
+                .is_ok_and(|held| sys::identity(&named) == sys::identity(&held))
+        })
+    }
+
+    fn owns_claim(&self) -> bool {
+        self.holds_claim(&self.claim.lock().unwrap())
+    }
+
+    /// Whether this holder owns the claim path, reacquiring it if a cleaner removed it and no other holder has it.
+    fn ensure_claim(&self) -> bool {
+        let mut claim = self.claim.lock().unwrap();
+        if self.holds_claim(&claim) {
+            return true;
+        }
+        if place::claim_folder(&self.folder, &self.scope).is_err() {
+            return false;
+        }
+        let Ok(Some(reclaimed)) = jobs::reclaim(&self.folder, &self.file) else {
+            return false;
+        };
+        *claim = reclaimed;
+        true
+    }
+
     fn write_metadata(&self, mut meta: Value) -> io::Result<()> {
+        if !self.owns_claim() {
+            return Err(io::Error::other("the kept job claim was lost"));
+        }
         meta["scope"] = json!(self.scope);
         meta["fileId"] = json!(self.file);
         meta["holder"] = json!(std::process::id());
@@ -616,6 +654,9 @@ fn serve(holder: &Arc<Holder>, mut listener: Listener) {
         let state = holder.state.lock().unwrap();
         if state.closing {
             return;
+        }
+        if !holder.ensure_claim() {
+            continue;
         }
         if !listening {
             let Ok(repaired) = Listener::bind(&holder.folder, &holder.file, &holder.scope) else {
