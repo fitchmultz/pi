@@ -305,7 +305,8 @@ export class ConversationSettings {
 		};
 		for (const [key, own] of entries) {
 			const id = conversationId(key);
-			if ((await tx.conversation(id)) === undefined) continue;
+			const record = await tx.conversation(id);
+			if (record === undefined) continue;
 			handled.add(id);
 			// A subagent's row naming no model (`null`: main had none to copy) is resolved after owners in Phase 2 so it
 			// inherits its owner's freshly reconciled model, persistence, and renewal settings in the same pass.
@@ -317,8 +318,10 @@ export class ConversationSettings {
 				defaultMaxTurnsActive || own.maxTurns === undefined || runPersistenceActive || runRenewActive
 					? await tx.doc(AgentDoc, id)
 					: undefined;
+			// A task-owned conversation without its own model keeps the agent Durable copied from its owner.
+			const copied = record.owner !== undefined && own.model === undefined;
 			const explicit =
-				own.model === undefined && (runPersistenceActive || runRenewActive)
+				!copied && own.model === undefined && (runPersistenceActive || runRenewActive)
 					? await tx.doc(ExplicitPersistenceDoc, id)
 					: undefined;
 			const change = this.#wanted(
@@ -327,8 +330,8 @@ export class ConversationSettings {
 				from,
 				undefined,
 				defaultMaxTurns,
-				runPersistenceActive,
-				runRenewActive,
+				!copied && runPersistenceActive,
+				!copied && runRenewActive,
 				doc,
 				explicit,
 			);
@@ -415,9 +418,16 @@ export class ConversationSettings {
 				for (const record of page.items) {
 					if (handled.has(record.id)) continue;
 					const own = conversations.get(conversationKey(record.id));
+					if (own?.model === null && record.owner !== undefined) {
+						deferredInherited.push([conversationKey(record.id), record.id, own]);
+						continue;
+					}
 					const checkMaxTurns = own?.maxTurns === undefined && defaultMaxTurnsActive;
+					const copied = record.owner !== undefined && own?.model === undefined;
 					const explicit =
-						runPersistenceActive || runRenewActive ? await tx.doc(ExplicitPersistenceDoc, record.id) : undefined;
+						!copied && (runPersistenceActive || runRenewActive)
+							? await tx.doc(ExplicitPersistenceDoc, record.id)
+							: undefined;
 					const hasExplicitPersistence =
 						own?.persistence !== undefined ||
 						own?.model?.persistence !== undefined ||
@@ -426,8 +436,8 @@ export class ConversationSettings {
 						own?.renewPersistentDeadline !== undefined ||
 						own?.model?.renewPersistentDeadline !== undefined ||
 						explicit?.renewPersistentDeadline !== undefined;
-					const checkRunPersistence = !hasExplicitPersistence && runPersistenceActive;
-					const checkRunRenew = !hasExplicitRenew && runRenewActive;
+					const checkRunPersistence = !copied && !hasExplicitPersistence && runPersistenceActive;
+					const checkRunRenew = !copied && !hasExplicitRenew && runRenewActive;
 					if (!checkMaxTurns && !checkRunPersistence && !checkRunRenew) continue;
 					const doc = await tx.doc(AgentDoc, record.id);
 					const needsMaxTurns =

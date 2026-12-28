@@ -282,6 +282,7 @@ export async function admitSubmission(
 		await startRun(tx, conversationId, live, {
 			inputs: [...users, id],
 			first: live.runFailure?.first ?? first,
+			freshAt: users.length > 0 ? now : undefined,
 			maxTurns,
 		});
 		return { id, status: "placed" };
@@ -315,7 +316,7 @@ export async function admitSubmission(
 		}
 		if (boundary === undefined) return { id, status: "queued" };
 		const { users, first, maxTurns } = await applyBoundary(tx, boundary, "final", now, id);
-		if (users.length > 0) await startRun(tx, conversationId, live, { inputs: users, first, maxTurns });
+		if (users.length > 0) await startRun(tx, conversationId, live, { inputs: users, first, maxTurns, freshAt: now });
 		return { id, status: draft.type === "write" ? "done" : users.at(-1) === id ? "placed" : "queued" };
 	}
 	if (draft.type === "write") {
@@ -334,6 +335,6 @@ export async function admitSubmission(
 	const entry = await appendInput(tx, conversationId, draft.content, draft.entry, now, entryAdmission);
 	const input = { ...fields, type: "input", status: "placed", entry: entry.id } as const;
 	const { id } = await tx.createSubmission(input);
-	await startRun(tx, conversationId, live, { inputs: [id], first: entry.id, maxTurns: draft.maxTurns });
+	await startRun(tx, conversationId, live, { inputs: [id], first: entry.id, maxTurns: draft.maxTurns, freshAt: now });
 	return { id, status: "placed" };
 }

@@ -40,7 +40,7 @@ import { groupedModels, type ListedModel, listedProviders, rankedModels } from "
 import { modelOffer } from "./model-offer.ts";
 import { DEFAULT_LEVEL, RecentProviders, recentOf } from "./model-picker.tsx";
 import { providersPlugin } from "./plugin.ts";
-import { chooseThinking, currentThinking, levelsShown, thinkingChoices } from "./thinking-levels.ts";
+import { chooseThinking, currentThinking, displayedChoice, levelsShown, thinkingChoices } from "./thinking-levels.ts";
 
 /** Change model…: a page of the models. */
 export const ChangeModel: Command = {
@@ -73,7 +73,8 @@ export function modelCommands(self: FacetSelf): void {
 }
 
 /** `ModelCommands`' implementation: the handlers of a holder's choice (see the file's head). */
-export function ModelCommandsView({ models, value, onChange }: ModelCommandsProps) {
+export function ModelCommandsView({ models, value: saved, applied, onChange }: ModelCommandsProps) {
+	const value = useMemo(() => displayedChoice(saved, applied), [saved, applied]);
 	const live = useLive(useMemo<ModelCommandsProps>(() => ({ models, value, onChange }), [models, value, onChange]));
 	const chosen = useChosenModel(models, value);
 	useCommand(ChangeModel, () => ({ page: <ModelsPage live={live} /> }));

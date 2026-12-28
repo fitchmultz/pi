@@ -203,6 +203,55 @@ for await (const line of createInterface({ input: process.stdin, crlfDelay: Infi
 
 await test("MCP secrets-backed headers and env", async (root) => {
 	await root.test("boundary validation and redaction", async (t) => {
+		await t.test("removes URL credentials before truncating stderr", () => {
+			const buffer = new RedactingStderrBuffer(24, ["token"]);
+			buffer.push("https://user:password@example.org/mcp");
+			assert.equal(buffer.text(), "https://example.org/mcp");
+			const url = `https://demo-username:${"p".repeat(40)}@host.io`;
+			for (const cap of [16, 24]) {
+				for (const chunks of [[url], url.split("")]) {
+					const split = new RedactingStderrBuffer(cap, ["s".repeat(33)]);
+					for (const chunk of chunks) {
+						split.push(chunk);
+					}
+					assert.equal(split.text(), "https://host.io".slice(-cap));
+				}
+			}
+		});
+		await t.test("matches the longest overlapping secret across stderr chunks before truncation", () => {
+			for (const split of [1, 5, 7, 9]) {
+				const buffer = new RedactingStderrBuffer(32, ["tok_1", "tok_12345"]);
+				const value = "tok_12345";
+				buffer.push("x".repeat(80) + value.slice(0, split));
+				buffer.push(`${value.slice(split)}: done`);
+				assert.equal(buffer.text(), `${"x".repeat(16)}${REDACTED}: done`);
+			}
+		});
+
+		await t.test("only exposes valid secret identifiers in debug data", () => {
+			assert.deepEqual(
+				redactMcpDebugData(
+					[
+						{ secret: "api_key", key: "token" },
+						{ secret: "sk_live_resolved" },
+						{ secret: "team-key" },
+						{ secret: "https://example.org" },
+						{ secret: "raw", clientId: "app" },
+						{ secret: "api_key", key: "team-key" },
+					],
+					["team-key"],
+				),
+				[
+					{ secret: "api_key", key: "token" },
+					{ secret: REDACTED },
+					{ secret: REDACTED },
+					{ secret: REDACTED },
+					{ secret: REDACTED, clientId: "app" },
+					{ secret: "api_key", key: REDACTED },
+				],
+			);
+		});
+
 		await t.test(
 			"validates SecretName, SecretKey, and SecretReference consistently in both schema and runtime checks",
 			() => {

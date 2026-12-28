@@ -124,7 +124,7 @@ export type FollowedSettings = Static<typeof FollowedSettings>;
  */
 export const OwnAgent = sessionsPlugin.remote("own-agent", {
 	// The worker and the server restart together (an older holder waits `contract_mismatch`).
-	version: 1,
+	version: 2,
 	params: { session: SessionId },
 	hostAddress: () => Server(),
 	admission: obj({}),

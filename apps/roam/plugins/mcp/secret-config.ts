@@ -52,8 +52,11 @@ export type ResolvedMcpTransport =
 const SENSITIVE_KEY_RE =
 	/(authorization|cookie|token|secret|api[-_]?key|private[-_]?key|password|passwd|credential|auth)/i;
 
-/** URL userinfo credentials (`scheme://user:pass@`). */
-const URL_USERINFO_RE = /(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/?#@]+@/gi;
+/** The scheme itself may already have scrolled out of a bounded stderr buffer. */
+const URL_USERINFO_RE = /(:\/\/)[^\s/?#@]+@/g;
+
+/** Common raw API credentials can also pass the secret-name grammar. Never display those as references. */
+const RAW_CREDENTIAL_RE = /^(?:sk[-_]|rk_(?:live|test)_|gh[pousr]_|github_pat_|xox[baprs]-|AIza|eyJ[\w-]+\.)/;
 
 /**
  * Merges default HTTP headers with explicitly configured headers, preserving case-insensitive precedence of `explicit`
@@ -317,35 +320,49 @@ export function redactMcpSecretValues(text: string, secretValues: readonly strin
 export class RedactingStderrBuffer {
 	readonly #maxChars: number;
 	readonly #secretValues: readonly string[];
-	readonly #overlap: number;
+	readonly #needles: readonly string[];
 	#committed = "";
 	#tail = "";
 
 	constructor(maxChars: number, secretValues: readonly string[]) {
 		this.#maxChars = maxChars;
 		this.#secretValues = secretValues;
-		const needles = secretNeedlesOf(secretValues);
-		this.#overlap = needles.length > 0 ? Math.max(0, (needles[0]?.length ?? 0) - 1) : 0;
+		this.#needles = secretNeedlesOf(secretValues);
 	}
 
 	/** Appends one stderr chunk, redacting across the previous overlap window before committing. */
 	push(chunk: string): void {
-		const combined = redactMcpSecretValues(this.#tail + chunk, this.#secretValues);
-		if (combined.length <= this.#overlap) {
-			this.#tail = combined;
-			return;
+		const combined = this.#tail + chunk;
+		const limit = combined.length - (this.#needles[0]?.length ?? 1) + 1;
+		// Only decide a match when even the longest candidate fits. Consume complete matches across the cut.
+		let cut = 0;
+		let start = 0;
+		while (cut < limit) {
+			const match = this.#needles.find((needle) => combined.startsWith(needle, cut));
+			if (match === undefined) {
+				cut++;
+				continue;
+			}
+			this.#committed += combined.slice(start, cut) + REDACTED;
+			cut += match.length;
+			start = cut;
 		}
-		const cut = combined.length - this.#overlap;
-		this.#committed += combined.slice(0, cut);
+		this.#committed = (this.#committed + combined.slice(start, cut)).replace(URL_USERINFO_RE, "$1");
 		this.#tail = combined.slice(cut);
-		if (this.#committed.length > this.#maxChars) {
-			this.#committed = this.#committed.slice(this.#committed.length - this.#maxChars);
-		}
+		// Until the authority ends, keep both possible outcomes: the prefix before credentials and
+		// the latest host text if there is no '@'. Either may be needed when the next chunk arrives.
+		const pending = /:\/\/[^\s/?#@]*$/.exec(this.#committed);
+		const end = pending === null ? this.#committed.length : pending.index + "://".length;
+		const prefix = this.#committed.slice(0, end).slice(-Math.max(this.#maxChars, "://".length));
+		this.#committed = prefix + this.#committed.slice(end).slice(-this.#maxChars);
 	}
 
 	/** Returns the finalized redacted stderr tail, capped to `maxChars`. */
 	text(): string {
-		const combined = redactMcpSecretValues(this.#committed + this.#tail, this.#secretValues);
+		const combined = (this.#committed + redactMcpSecretValues(this.#tail, this.#secretValues)).replace(
+			URL_USERINFO_RE,
+			"$1",
+		);
 		return combined.length > this.#maxChars ? combined.slice(combined.length - this.#maxChars) : combined;
 	}
 }
@@ -391,6 +408,13 @@ export function redactMcpTransportForDebug(transport: McpTransport | McpTranspor
 	}
 }
 
+function safeReferenceName(name: string, secrets: readonly string[]): boolean {
+	if (RAW_CREDENTIAL_RE.test(name)) {
+		return false;
+	}
+	return redactMcpSecretValues(name, secrets) === name;
+}
+
 /**
  * Recursively redacts resolved secret values and sensitive header/env strings from arbitrary debug, telemetry, or
  * error payloads while leaving `SecretReference` identifiers intact.
@@ -425,12 +449,10 @@ export function redactMcpDebugData(value: unknown, secretValues: readonly string
 		if (Array.isArray(node)) {
 			return node.map((item) => visit(item));
 		}
-		if (isSecretReference(node)) {
-			const secretField: unknown = node.secret;
-			const keyField: unknown = node.key;
+		if (isSecretReference(node) && safeReferenceName(node.secret, secretValues)) {
 			return {
-				secret: typeof secretField === "string" ? secretField : REDACTED,
-				...(typeof keyField === "string" ? { key: keyField } : {}),
+				secret: node.secret,
+				...(node.key === undefined ? {} : { key: redactMcpSecretValues(node.key, secretValues) }),
 			};
 		}
 		const out: Record<string, unknown> = {};

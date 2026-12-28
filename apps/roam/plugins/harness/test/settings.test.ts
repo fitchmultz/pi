@@ -1214,6 +1214,25 @@ describe("persistent reasoning, maxTurns, and resolved compaction policy", () =>
 		assert.equal((await t.fullAgent(inheritedSecondary.id)).renewPersistentDeadline, true);
 	});
 
+	it("keeps the owner's explicit fixed effort on repeated follows and before a subagent has a settings row", async () => {
+		const fixed: ModelChoice = { ...ASTRA, persistence: "standard", renewPersistentDeadline: false };
+		const t = await opened(settingsOf(fixed), {
+			agent: { persistence: "persistent", renewPersistentDeadline: true },
+		});
+		t.compose();
+		await t.durable.root(context);
+		const registered = await subagentOf(t.durable);
+		t.state.settings = settingsOf(fixed, new Map([[conversationKey(registered), { model: null }]]));
+		await t.settings.follow(context);
+		const fresh = await subagentOf(t.durable);
+		await t.settings.follow(context);
+		for (const id of [registered, fresh]) {
+			const agent = await t.fullAgent(id);
+			assert.equal(agent.persistence, "standard");
+			assert.equal(agent.renewPersistentDeadline, false);
+		}
+	});
+
 	it("reconciles owners before model:null subagents so subagents inherit fresh owner persistence and renewal in one pass", async () => {
 		const astraInherited: ModelChoice = {
 			provider: ids.thing("provider-1", ModelProvider),

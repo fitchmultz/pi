@@ -7,20 +7,67 @@
 import {
 	type Caller,
 	type FacetHost,
+	type ListOf,
 	type PersonId,
 	type PiRoamPrincipal,
 	sessionOf,
 } from "@earendil-works/pi-roam/v1";
 import { ServerRuntime, thingServer } from "@earendil-works/pi-roam/v1/server";
 import { checkModel, placedMove } from "./choice-checks.ts";
-import { AgentKind } from "./contract.ts";
+import { AgentKind, type CompactionSettings, type ConversationInfo, type ConversationSetting } from "./contract.ts";
 import { FactsPublisher } from "./facts.ts";
 import { withPlacedLocation } from "./placed-fields.ts";
 import { AgentStore } from "./store.ts";
+import { modelV1 } from "./tables.ts";
+
+/** Version 1 holders have closed row schemas, including nested per-model compaction overrides. */
+function policyV1({
+	providerSummary: _summary,
+	pruneSearchTools: _prune,
+	modelOverrides: _overrides,
+	...policy
+}: CompactionSettings) {
+	return policy;
+}
+
+function settingV1({ maxTurns: _maxTurns, model, compaction, ...rest }: ConversationSetting) {
+	const row = { ...rest, ...(model === undefined ? {} : { model: modelV1(model) }) };
+	if (compaction === undefined) return row;
+	if (compaction === null) return { ...row, compaction };
+	const policy = policyV1(compaction);
+	if (compaction.modelOverrides === undefined) return { ...row, compaction: policy };
+	const modelOverrides = Object.fromEntries(
+		Object.entries(compaction.modelOverrides).map(([key, value]) => [key, policyV1(value)]),
+	);
+	return { ...row, compaction: { ...policy, modelOverrides } };
+}
+
+function conversationsV1<T extends ConversationInfo>(list: ListOf<T>) {
+	return {
+		...list,
+		rows: list.rows.map(({ persistent: _persistent, model, ...row }) => ({ ...row, model: modelV1(model) })),
+	};
+}
 
 /** Serves the agent kind on `host`. */
 export function serveAgentThing(host: FacetHost<PiRoamPrincipal>): void {
 	thingServer(host, AgentKind, {
+		accepts: {
+			1: {
+				state: {
+					model: modelV1,
+					conversations: conversationsV1,
+					subagents: conversationsV1,
+					archivedSubagents: conversationsV1,
+					settings: (list) => ({ ...list, rows: list.rows.map(settingV1) }),
+				},
+				methods: {
+					setModel: { args: (old) => old },
+					setCompaction: { args: (old) => old },
+					addAgent: { args: (old) => old },
+				},
+			},
+		},
 		implement: ({ thing: agentThing, workspace, caller, self }) => {
 			const store = self.get(AgentStore, {});
 			const facts = self.get(FactsPublisher, {});

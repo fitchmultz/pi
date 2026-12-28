@@ -135,7 +135,7 @@ export type ChoiceRow = Static<typeof ChoiceRow>;
 
 /** The agent thing's store: its rows as named queries (each a key or index search), and every write. */
 export const AgentStore = sessionsPlugin.local("store", {
-	version: 1,
+	version: 2,
 	params: {},
 	members: {
 		/**

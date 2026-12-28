@@ -51,6 +51,8 @@ export type ModelPickerVariant = "field" | "ghost" | "rows";
  * focus goes once a list closes, and its triggers' look.
  */
 export type ModelPickerProps = {
+	/** Worker-reported choice for displaying inherited reasoning without changing the saved choice. */
+	readonly applied?: ModelChoice | null | undefined;
 	readonly models: readonly ProviderRows[] | undefined;
 	readonly value: ModelChoice | null;
 	/** Without it the choice is plain text. */
@@ -131,6 +133,7 @@ type PageProviderRows = ProviderRows & {
  * how the holder takes a change (`onChange`, as the picker's: the composer's shows at once).
  */
 export type ModelCommandsProps = {
+	readonly applied?: ModelChoice | null | undefined;
 	readonly models: readonly PageProviderRows[] | undefined;
 	readonly value: ModelChoice | null;
 	readonly onChange: (choice: ModelChoice) => void;

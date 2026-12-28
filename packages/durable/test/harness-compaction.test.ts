@@ -461,6 +461,8 @@ describe("native summaries and passive reminders", () => {
 			const outcome = await result(chat, await chat.root.compact("focus", context));
 			expect(outcome.status).toBe("completed");
 			expect(chat.faux.summaryRequests[0]?.options?.providerSummary).toEqual({ instructions: "focus" });
+			expect(chat.faux.summaryRequests[0]?.options?.connectionKey).toBeUndefined();
+			expect(chat.faux.summaryRequests[0]?.options?.disableContinuation).toBe(true);
 			const compacted = await chat.root.context(context);
 			expect(compacted.messages[0]).toMatchObject({
 				role: "system",
@@ -638,8 +640,10 @@ describe("manual compaction", () => {
 		expect(prompt.endsWith("\n\nAdditional focus: focus on files")).toBe(true);
 		expect(request.options).toMatchObject({
 			cacheRetention: "none",
+			disableContinuation: true,
 			sessionId: (await chat.harness.snapshot(ProviderDoc, chat.root.id, context))!.sessionId,
 		});
+		expect(request.options?.connectionKey).toBeUndefined();
 		expect(request.options?.deferred).toBeUndefined();
 
 		// The summarizer's spend is in the ledger, and nothing counts it again later.
@@ -1184,6 +1188,52 @@ async function compactionTasks(chat: Chat) {
 }
 
 describe("background threshold compaction", () => {
+	it.each(["blocking", "background", "overflow"])(
+		"prunes searched tools on placement during %s compaction",
+		async (mode) => {
+			const chat = await open({ contextWindow: mode === "blocking" ? 1000 : 2000 });
+			addTool(
+				chat.setup.registry,
+				defineTool({
+					name: "lookup",
+					description: "Lookup",
+					deferred: true,
+					parameters: obj({}),
+					execute: async () => ({ output: [] }),
+				}),
+			);
+			addTool(
+				chat.setup.registry,
+				defineTool({
+					name: "tool_search",
+					description: "Search",
+					parameters: obj({}),
+					execute: async () => ({ output: [], control: { addTools: ["lookup"] } }),
+				}),
+			);
+			chat.faux.agent.push(fauxAssistantMessage([fauxToolCall("tool_search", {})], { stopReason: "toolUse" }));
+			await history(chat);
+			expect((await chat.root.agent(context)).tools.some((tool) => tool.name === "lookup")).toBe(true);
+			chat.setup.settings.compaction = mode === "background" ? BACKGROUND : BLOCKING;
+			if (mode === "overflow") chat.faux.agent.push(failure(OVERFLOW));
+			const gate = deferred();
+			const reached = deferred();
+			chat.faux.agent.push(gated(gate, answer("done"), reached));
+			chat.faux.summaries.push(summary());
+			const input = await chat.root.submit({ type: "input", content: text("u4", 200) }, context);
+			await reached.promise;
+			await waitFor(async () => (await live(chat)).compactions === undefined);
+			if (mode === "background")
+				expect((await chat.harness.snapshot(AgentDoc, chat.root.id, context))?.searchTools).toHaveLength(1);
+			gate.resolve();
+			expect((await input.wait(context)).status).toBe("done");
+			expect((await chat.root.context(context)).head?.kind).toBe("pi.compaction");
+			expect((await chat.harness.snapshot(AgentDoc, chat.root.id, context))?.searchTools).toEqual([]);
+			expect((await chat.root.agent(context)).tools.some((tool) => tool.name === "lookup")).toBe(false);
+			await chat.harness.close(context);
+		},
+	);
+
 	it("starts above the background threshold without blocking the run; idle waits and Esc ignore it", async () => {
 		const chat = await open({ contextWindow: 2000 });
 		await history(chat);

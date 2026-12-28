@@ -58,16 +58,19 @@ const picked: { readonly holder: string; readonly choice: ModelChoice }[] = [];
 function Holder({
 	name,
 	value,
+	applied,
 	models = ROWS,
 }: {
 	readonly name: string;
 	readonly value: ModelChoice | null;
+	readonly applied?: ModelChoice;
 	readonly models?: readonly ProviderRows[] | undefined;
 }) {
 	return (
 		<CommandScope>
 			<button data-holder={name} type="button" />
 			<ModelCommands
+				applied={applied}
 				models={models}
 				onChange={(choice) => void picked.push({ holder: name, choice })}
 				value={value}
@@ -254,9 +257,17 @@ describe("the model commands", () => {
 		const page = await opened();
 		const astra: ModelInfo = { ...model("GPT-6.3 Astra", true), persistent: { clocks: ["client"] } };
 		const value: ModelChoice = { provider: openai, model: astra.model, thinking: "high" };
-		page.render(<Holder models={[{ ...ROWS[0]!, models: [astra] }]} name="a" value={value} />);
+		page.render(
+			<Holder
+				models={[{ ...ROWS[0]!, models: [astra] }]}
+				name="a"
+				value={value}
+				applied={{ ...value, persistence: "persistent" }}
+			/>,
+		);
 		await openMenu(page, "a");
 		await pick(page, "Thinking level…");
+		await waitFor(() => assert.deepEqual(checked(), ["persistent"]));
 		await pick(page, "low");
 		await waitFor(menuClosed);
 		assert.deepEqual(picked, [{ holder: "a", choice: { ...value, thinking: "low", persistence: "standard" } }]);

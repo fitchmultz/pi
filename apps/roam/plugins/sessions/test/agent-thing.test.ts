@@ -19,7 +19,7 @@ import { MachineConnections } from "@earendil-works/pi-roam/v1/server/environmen
 import { ids, ROOT_CONVERSATION, refused, testModelProvider, within } from "@earendil-works/pi-roam/v1/testing";
 import { TestBox } from "../../../test/test-machine.ts";
 import { collected } from "../../../test/until.ts";
-import { AgentKind, ConversationChoice, type ConversationInfo } from "../contract.ts";
+import { AgentKind, AgentKindV1, ConversationChoice, type ConversationInfo } from "../contract.ts";
 import { OwnAgent, type Report } from "../own.ts";
 import { AgentStore } from "../store.ts";
 import { SESSIONS, type SessionsServer, sessionsServer, withMachines, withModels } from "./sessions.ts";
@@ -141,6 +141,82 @@ describe("a guest", () => {
 });
 
 describe("reading it", () => {
+	it("serves the original agent contract while version 2 settings and reports are live", async () => {
+		assert.equal(AgentKindV1.contract.fingerprint, "43909e44fc95b605");
+		assert.equal(AgentKind.contract.version, 2);
+		const session = await s.session("Robot");
+		const agent = await s.agentOf(session);
+		const ann = await s.n.person("Ann");
+		const model = { provider: ids.thing("p1", ModelProvider), model: ids.model("astra"), thinking: "high" } as const;
+		const persistent = { ...model, persistence: "persistent" } as const;
+		await s.store.setModel({ agentThing: agent, model: persistent }, context);
+		s.current.set(session, "worker");
+		await s.store.report(
+			{
+				session,
+				incarnation: "worker",
+				report: {
+					kind: "whole",
+					seq: 1,
+					run: { kind: "idle" },
+					busy: 0,
+					conversations: [
+						{
+							...conversation(ROOT_CONVERSATION, 1),
+							model: persistent,
+							persistent: { active: true, clock: "client" },
+						},
+					],
+					lastMessageAt: ids.epochMs(1),
+					answeredAt: ids.epochMs(1),
+					wakeAt: null,
+					active: false,
+				},
+			},
+			context,
+		);
+		await s.store.setMaxTurns({ agentThing: agent, conversation: ROOT_CONVERSATION, maxTurns: 4 }, context);
+		await s.store.setCompaction(
+			{
+				agentThing: agent,
+				conversation: ROOT_CONVERSATION,
+				compaction: {
+					providerSummary: "window",
+					keepRecentTokens: 500,
+					modelOverrides: { astra: { pruneSearchTools: true, enabled: true } },
+				},
+			},
+			context,
+		);
+		await s.n.host.root(
+			async (ctx) => {
+				const old = await ctx.get(AgentKindV1.contract, { workspace: session, thing: agent });
+				await until(old.model, (value) => value?.model === model.model, within("the original model", ctx));
+				assert.deepEqual(old.model.value, model);
+				const reports = await until(
+					old.conversations,
+					(list) => list.rows.length === 1,
+					within("the original report", ctx),
+				);
+				assert.deepEqual(reports.rows[0]?.model, model);
+				assert.equal(Object.hasOwn(reports.rows[0]!, "persistent"), false);
+				const settings = await until(
+					old.settings,
+					(list) => list.rows.length === 1,
+					within("the original settings", ctx),
+				);
+				assert.deepEqual(settings.rows, [
+					{
+						conversation: ROOT_CONVERSATION,
+						compaction: { keepRecentTokens: 500, modelOverrides: { astra: { enabled: true } } },
+					},
+				]);
+			},
+			context,
+			{ principal: ann },
+		);
+	});
+
 	it("gives the model, the location and the choices (a whole list), live, and starts no worker", async () => {
 		const session = await s.session("Robot");
 		const agent = await s.agentOf(session);

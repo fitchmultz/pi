@@ -44,6 +44,7 @@ import {
 	Location,
 	LocationInput,
 	MaxTurns,
+	MODEL_CHOICE_FIELDS,
 	ModelChoice,
 	SentMention,
 	ToolsAllowlist,
@@ -58,6 +59,16 @@ export { messages } from "./messages.ts";
 
 /** A model choice, or none (`null`: no model chosen). */
 export const ModelChoiceOrNull = union([ModelChoice, nul()]);
+
+/** Original model cells and agent contracts predate reasoning persistence. */
+export const ModelChoiceOrNullV1 = union([
+	obj({
+		provider: MODEL_CHOICE_FIELDS.provider,
+		model: MODEL_CHOICE_FIELDS.model,
+		thinking: MODEL_CHOICE_FIELDS.thinking,
+	}),
+	nul(),
+]);
 
 /** A model choice, or none (see `ModelChoiceOrNull`). */
 export type ModelChoiceOrNull = Static<typeof ModelChoiceOrNull>;
@@ -118,14 +129,14 @@ export type MaxTurnsOrNull = Static<typeof MaxTurnsOrNull>;
  * Durable's compaction policy, each field optional (a conversation's own replaces the run settings' field): the token
  * counts integers of 0 or more, as Durable's `configure()` takes them (it throws a `RangeError` for anything else).
  */
-const POLICY = {
+const POLICY_V1 = {
 	enabled: opt(bool()),
 	reserveTokens: opt(int({ min: 0 })),
 	keepRecentTokens: opt(int({ min: 0 })),
 	backgroundTokens: opt(int({ min: 0 })),
-	providerSummary: opt(CompactionProviderSummary),
-	pruneSearchTools: opt(bool()),
 };
+export const CompactionOrNullV1 = union([obj({ ...POLICY_V1, modelOverrides: opt(map(obj(POLICY_V1))) }), nul()]);
+const POLICY = { ...POLICY_V1, providerSummary: opt(CompactionProviderSummary), pruneSearchTools: opt(bool()) };
 
 /**
  * A conversation's own compaction (Durable's `CompactionSettings`), checked at the wire: the policy, and overrides by
@@ -205,15 +216,16 @@ export function remainingPersistentMs(
 }
 
 /** A conversation's fields as a report says them (see `ConversationInfo`), shared with `SubagentRow`. */
-const CONVERSATION_INFO = {
+const CONVERSATION_V1 = {
 	conversation: ConversationKey,
 	name: str({ max: 200 }),
-	model: ModelChoiceOrNull,
+	model: ModelChoiceOrNullV1,
 	location: LocationOrNull,
 	run: RunState,
-	persistent: opt(PersistentStatus),
 	lastActivityAt: int<EpochMs>({ min: 0 }),
 };
+const CONVERSATION_INFO = { ...CONVERSATION_V1, model: ModelChoiceOrNull, persistent: opt(PersistentStatus) };
+const SubagentV1 = obj({ ...CONVERSATION_V1, forked: bool() });
 
 /**
  * One of the session's conversations as the worker reported it (the main one or a subagent's): its key, its name, the
@@ -242,16 +254,21 @@ export const ReplySchema = map(unknown());
  * `forkedAt`, the entry of the main conversation a fork reads up to, and `reply`, a one-shot subagent's reply schema) a
  * subagent the main agent spawned: these rows are the session's registry of subagents.
  */
-export const ConversationSetting = obj({
+const SETTING_V1 = {
 	conversation: ConversationKey,
-	model: opt(ModelChoiceOrNull),
+	model: opt(ModelChoiceOrNullV1),
 	location: opt(LocationOrNull),
-	compaction: opt(CompactionOrNull),
+	compaction: opt(CompactionOrNullV1),
 	tools: opt(union([ToolsAllowlist, nul()])),
-	maxTurns: opt(MaxTurnsOrNull),
 	name: opt(str({ min: 1, max: 200 })),
 	forkedAt: opt(int<EntryId>({ min: 1 })),
 	reply: opt(ReplySchema),
+};
+export const ConversationSetting = obj({
+	...SETTING_V1,
+	model: opt(ModelChoiceOrNull),
+	compaction: opt(CompactionOrNull),
+	maxTurns: opt(MaxTurnsOrNull),
 });
 
 /** One conversation's own choices (see `ConversationSetting`). */
@@ -277,16 +294,16 @@ export type StartLocation = Static<typeof StartLocation>;
  * `null`: main's as it is now, copied), location and tools (each left out: inherited), and a one-shot subagent's reply
  * schema.
  */
-const ADD_AGENT = {
+const ADD_AGENT_V1 = {
 	conversation: ConversationKey,
 	name: str({ min: 1, max: 200 }),
 	forkedAt: opt(int<EntryId>({ min: 1 })),
-	model: opt(ModelChoiceOrNull),
+	model: opt(ModelChoiceOrNullV1),
 	location: opt(LocationOrNull),
 	tools: opt(union([ToolsAllowlist, nul()])),
-	maxTurns: opt(MaxTurnsOrNull),
 	reply: opt(ReplySchema),
 };
+const ADD_AGENT = { ...ADD_AGENT_V1, model: opt(ModelChoiceOrNull), maxTurns: opt(MaxTurnsOrNull) };
 
 /** A subagent to register as stored (see `ADD_AGENT`): its location placed. */
 export const AddAgent = obj(ADD_AGENT);
@@ -311,7 +328,7 @@ export type AddAgentInput = Static<typeof AddAgentInput>;
  * reading one, target §3: nobody configures agents whose transcripts they can't see). Its `made` stores its input with
  * each pending make, so a later change to the input must accept stored ones.
  */
-export const AgentKind = sessionsPlugin.thing("agent", {
+export const AgentKindV1 = sessionsPlugin.thing("agent", {
 	version: 1,
 	/**
 	 * The session's resolved start values, named in the session's `making`: the model, the start location (a scratch
@@ -319,21 +336,16 @@ export const AgentKind = sessionsPlugin.thing("agent", {
 	 * make's name when its maker chose none, which the session's first message replaces; absent or `""`: a name someone
 	 * chose).
 	 */
-	input: obj({
-		model: ModelChoiceOrNull,
-		location: StartLocation,
-		standIn: opt(str({ max: 200 })),
-		maxTurns: opt(MaxTurnsOrNull),
-	}),
+	input: obj({ model: ModelChoiceOrNullV1, location: StartLocation, standIn: opt(str({ max: 200 })) }),
 	state: {
 		/** The main conversation and the subagents' conversations, newest first, whole: what the worker reported. */
-		conversations: listOf(ConversationInfo),
+		conversations: listOf(obj(CONVERSATION_V1)),
 		/** The model new top-level conversations are made with. */
-		model: ModelChoiceOrNull,
+		model: ModelChoiceOrNullV1,
 		/** Where new top-level conversations work. */
 		location: LocationOrNull,
 		/** Each conversation's own choices, whole; an entry goes when its conversation ends. */
-		settings: listOf(ConversationSetting),
+		settings: listOf(obj(SETTING_V1)),
 		/**
 		 * The session's main conversation (target §9, "Who is main": Durable's root for a new session; `setMain` moves
 		 * it, a switch of the session's tree; `null` while A's row is not read).
@@ -343,16 +355,16 @@ export const AgentKind = sessionsPlugin.thing("agent", {
 		 * The registered subagents not archived (target §9, "Subagents"; `SubagentRow`, newest first, followed only while
 		 * watched), so no page joins the conversations with the registry.
 		 */
-		subagents: listOf(SubagentRow),
+		subagents: listOf(SubagentV1),
 		/** The archived subagents (as `subagents`). */
-		archivedSubagents: listOf(SubagentRow),
+		archivedSubagents: listOf(SubagentV1),
 	},
 	methods: {
 		/**
 		 * Chooses a conversation's model, or the session's default for new top-level conversations (no `conversation`).
 		 * `null` clears it; a subagent's takes main's as it is now, copied.
 		 */
-		setModel: method(obj({ conversation: opt(ConversationKey), model: ModelChoiceOrNull })),
+		setModel: method(obj({ conversation: opt(ConversationKey), model: ModelChoiceOrNullV1 })),
 		/**
 		 * Moves a conversation (`null`: it follows its owner again), or the session's default (no `conversation`), to the
 		 * folder the machine places the one asked at; a move of the main conversation moves the session's default too, in
@@ -360,13 +372,11 @@ export const AgentKind = sessionsPlugin.thing("agent", {
 		 */
 		moveLocation: method(obj({ conversation: opt(ConversationKey), location: LocationInputOrNull }), LocationOrNull),
 		/** Chooses a conversation's compaction (`null`: cleared, back to the run settings). */
-		setCompaction: method(obj({ conversation: ConversationKey, compaction: CompactionOrNull })),
-		/** Sets a conversation's or session's turn limit (`null`: cleared to session/run default). */
-		setMaxTurns: method(obj({ conversation: opt(ConversationKey), maxTurns: MaxTurnsOrNull })),
+		setCompaction: method(obj({ conversation: ConversationKey, compaction: CompactionOrNullV1 })),
 		/** Makes `conversation` the session's main conversation. */
 		setMain: method(obj({ conversation: ConversationKey }), nul()),
 		/** Registers a subagent spawned on the worker with its first choices (agents only). */
-		addAgent: method(AddAgentInput, nul()),
+		addAgent: method(obj({ ...ADD_AGENT_V1, location: opt(LocationInputOrNull) }), nul()),
 		/** Sets a subagent's tools allowlist (`null`: everything again; agents only: the main agent sets it). */
 		setTools: method(obj({ conversation: ConversationKey, tools: union([ToolsAllowlist, nul()]) }), nul()),
 		/** Archives a subagent, or brings it back (never the main conversation). */
@@ -382,7 +392,7 @@ export const AgentKind = sessionsPlugin.thing("agent", {
 		configure: {
 			label: messages.message("tickConfigure"),
 			for: "all",
-			gives: ["read", "setModel", "moveLocation", "setCompaction", "setMaxTurns", "setMain"],
+			gives: ["read", "setModel", "moveLocation", "setCompaction", "setMain"],
 			atLeast: editor,
 		},
 		archive: {
@@ -399,6 +409,32 @@ export const AgentKind = sessionsPlugin.thing("agent", {
 		},
 	},
 });
+
+/** Version 2: persistent reasoning, native compaction, and session and conversation turn limits. */
+export const AgentKind = AgentKindV1.evolve(
+	(e) =>
+		e
+			.state("model", ModelChoiceOrNull)
+			.state("conversations", listOf(ConversationInfo))
+			.state("settings", listOf(ConversationSetting))
+			.state("subagents", listOf(SubagentRow))
+			.state("archivedSubagents", listOf(SubagentRow))
+			.args("setModel", obj({ conversation: opt(ConversationKey), model: ModelChoiceOrNull }))
+			.args("setCompaction", obj({ conversation: ConversationKey, compaction: CompactionOrNull }))
+			.args("addAgent", AddAgentInput)
+			.addMethod("setMaxTurns", obj({ conversation: opt(ConversationKey), maxTurns: MaxTurnsOrNull }), nul())
+			.changeTick("configure", {
+				gives: ["read", "setModel", "moveLocation", "setCompaction", "setMaxTurns", "setMain"],
+			}),
+	{
+		input: obj({
+			model: ModelChoiceOrNull,
+			location: StartLocation,
+			standIn: opt(str({ max: 200 })),
+			maxTurns: opt(MaxTurnsOrNull),
+		}),
+	},
+);
 
 /** A session's agent thing's id (see `AgentKind`). */
 export type AgentThingId = IdOf<typeof AgentKind>;
@@ -524,16 +560,17 @@ export const DefaultsFields = {
  * don't: they change what agents do). A Pi has its one "Session defaults" thing; more are made in workspaces below
  * (Override here), by the same rungs, never in a session: nothing is made below one (`appliesOnlyBelow`).
  */
-export const SessionDefaultsKind = sessionsPlugin.thing("defaults", {
+const SessionDefaultsV1 = obj({ ...SESSION_DEFAULTS_FIELDS, model: ModelChoiceOrNullV1 });
+const SessionDefaultsKindV1 = sessionsPlugin.thing("defaults", {
 	version: 1,
 	make: { atLeast: { people: editor, agents: admin } },
 	override: true,
 	// Read only when a session is made below the place one lives in: none is made in a session.
 	appliesOnlyBelow: true,
-	state: { defaults: SessionDefaults },
+	state: { defaults: SessionDefaultsV1 },
 	methods: {
 		// The fields given replace theirs in the store's commit, the others kept: two changes at once both hold.
-		setFields: method(obj(DefaultsFields), SessionDefaults),
+		setFields: method(obj({ ...DefaultsFields, model: opt(ModelChoiceOrNullV1) }), SessionDefaultsV1),
 	},
 	ticks: {
 		read: { label: messages.message("tickRead"), gives: ["defaults"], atLeast: viewer },
@@ -546,9 +583,14 @@ export const SessionDefaultsKind = sessionsPlugin.thing("defaults", {
 	},
 	// Placed by whoever builds them (a project's making places its folder in its parent; the page's form takes the
 	// picker's folders): a fixed thing made with its workspace can't reach a machine from it before its commit.
-	input: obj({ defaults: SessionDefaults }),
+	input: obj({ defaults: SessionDefaultsV1 }),
 	seed: { name: "Session defaults", input: { defaults: FIRST_DEFAULTS } },
 });
+
+export const SessionDefaultsKind = SessionDefaultsKindV1.evolve(
+	(e) => e.state("defaults", SessionDefaults).method("setFields", obj(DefaultsFields), SessionDefaults),
+	{ input: obj({ defaults: SessionDefaults }) },
+);
 
 /** A session defaults thing's id (see `SessionDefaultsKind`). */
 export type SessionDefaultsId = IdOf<typeof SessionDefaultsKind>;
@@ -732,7 +774,7 @@ export const COMPACT_COMMAND = "compact";
  */
 export const AgentConversation = sessionsPlugin.remote("agent-conversation", {
 	// An older holder waits `contract_mismatch` (a page from before reloads).
-	version: 1,
+	version: 2,
 	params: { session: SessionId, conversation: ConversationKey },
 	hostAddress: ({ session }) => Session({ session }),
 	admission: obj({}),
@@ -857,7 +899,7 @@ export const ANSWER_ENTRIES_MAX = 100;
  * Stop go through `AgentConversation` instead, as the person.
  */
 export const SessionControl = sessionsPlugin.remote("control", {
-	version: 1,
+	version: 2,
 	params: { session: SessionId },
 	hostAddress: ({ session }) => Session({ session }),
 	admission: obj({}),
@@ -883,16 +925,22 @@ export const FIRST_HERE = 4;
 /**
  * One conversation of session `session` as its composer shows it (target §18, `SessionComposer`), on the server, by
  * key: its model choice (its own, else the session's for the main conversation, else the model its worker reported for
- * another), its subagent's name (`null`: not a subagent), and whether it is an archived subagent. A change of another
+ * another), the worker's applied model (including inherited reasoning settings), its subagent's name (`null`: not a subagent),
+ * and whether it is an archived subagent. A change of another
  * conversation tells it nothing. For people's pages: a person let in on the session's agent thing (`SessionAccess`'s
  * answer, live) and the server hold it; no worker.
  */
 export const ConversationChoice = sessionsPlugin.remote("conversation-choice", {
-	version: 1,
+	version: 2,
 	params: { session: SessionId, conversation: ConversationKey },
 	hostAddress: () => Server(),
 	admission: obj({}),
-	state: { model: ModelChoiceOrNull, name: union([str({ max: 200 }), nul()]), archived: bool() },
+	state: {
+		model: ModelChoiceOrNull,
+		applied: ModelChoiceOrNull,
+		name: union([str({ max: 200 }), nul()]),
+		archived: bool(),
+	},
 });
 
 /**

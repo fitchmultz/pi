@@ -69,7 +69,14 @@ describe("a conversation's choice", () => {
 					seq: 1,
 					run: { kind: "idle" },
 					busy: 0,
-					conversations: [reported],
+					conversations: [
+						reported,
+						{
+							...reported,
+							conversation: ROOT_CONVERSATION,
+							model: { ...model("default"), persistence: "persistent" },
+						},
+					],
 					lastMessageAt: ids.epochMs(0),
 					answeredAt: ids.epochMs(0),
 					wakeAt: null,
@@ -81,6 +88,8 @@ describe("a conversation's choice", () => {
 		await choiceOf(ann, session, ROOT_CONVERSATION, async (held, ctx) => {
 			await s.store.setModel({ agentThing: agent, model: model("default") }, context);
 			await until(held.model, (value) => value?.model === "default", within("the session's", ctx));
+			assert.deepEqual(held.model.value, model("default"));
+			assert.deepEqual(held.applied.value, { ...model("default"), persistence: "persistent" });
 			assert.equal(held.name.value, null, "the main conversation is no subagent");
 			await s.store.setModel({ agentThing: agent, conversation: ROOT_CONVERSATION, model: model("own") }, context);
 			await until(held.model, (value) => value?.model === "own", within("its own", ctx));

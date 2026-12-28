@@ -18,6 +18,22 @@ export function thinkingChoices(chosen: OfferedModel | undefined): readonly Thin
 	return supportsPersistent(chosen) ? [...levels, "persistent"] : levels;
 }
 
+/** Only inherit from a worker report for this model. An explicit pick wins even before its report arrives. */
+export function displayedChoice(
+	value: ModelChoice | null,
+	applied: ModelChoice | null | undefined,
+): ModelChoice | null {
+	if (
+		value === null ||
+		value.persistence !== undefined ||
+		applied?.persistence !== "persistent" ||
+		applied.provider !== value.provider ||
+		applied.model !== value.model
+	)
+		return value;
+	return { ...value, persistence: "persistent" };
+}
+
 export function currentThinking(choice: ModelChoice, chosen: OfferedModel | undefined): ThinkingChoice {
 	return choice.persistence === "persistent" && supportsPersistent(chosen)
 		? "persistent"

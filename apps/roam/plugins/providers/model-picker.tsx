@@ -55,6 +55,7 @@ import { useReturnFocus } from "./return-focus.ts";
 import {
 	chooseThinking,
 	currentThinking,
+	displayedChoice,
 	levelsShown,
 	type ThinkingChoice,
 	thinkingChoices,
@@ -67,7 +68,8 @@ export const DEFAULT_LEVEL: ThinkingLevel = "medium";
 /** The picker: see the file's head (the component behind `ModelPicker`'s token). */
 export function ModelPickerView({
 	models,
-	value,
+	value: saved,
+	applied,
 	onChange,
 	onNone,
 	returnFocus,
@@ -76,6 +78,7 @@ export function ModelPickerView({
 	ref,
 }: ModelPickerProps) {
 	const { t } = useMessages(messages);
+	const value = useMemo(() => displayedChoice(saved, applied), [saved, applied]);
 	const chosen = useChosenModel(models, value);
 	if (models === undefined) {
 		return (

@@ -184,6 +184,18 @@ describe("generation policy", () => {
 			const pin = (await root.agent(context)).persistentReasoning;
 			expect(pin?.deadlineAt).toBe(renew ? now + OPENAI_PERSISTENT_BUDGET_MS : now);
 			expect(pin?.renewal).toBeUndefined();
+			if (!renew) {
+				const retry = await root.submit({ type: "continue" }, context);
+				expect(await retry.wait(context)).toMatchObject({ status: "unanswered", reason: "persistent_deadline" });
+				expect(requests).toEqual([1000]);
+				const fresh = await root.submit({ type: "input", content: "new question" }, context);
+				expect((await fresh.wait(context)).status).toBe("done");
+				expect(requests).toEqual([1000, now]);
+				expect((await root.agent(context)).persistentReasoning).toMatchObject({
+					startedAt: now,
+					deadlineAt: now + OPENAI_PERSISTENT_BUDGET_MS,
+				});
+			}
 			await harness.close(context);
 		});
 

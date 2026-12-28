@@ -902,7 +902,13 @@ async function endFailedRun(
 	if (failure.boundary === undefined) return;
 	const { users, first, maxTurns: inputLimit } = await applyBoundary(tx, failure.boundary, "final", runtime.now());
 	if (users.length > 0)
-		await startRun(tx, conversationId, live, { inputs: users, first, maxTurns: inputLimit }, { keepFailure: true });
+		await startRun(
+			tx,
+			conversationId,
+			live,
+			{ inputs: users, first, maxTurns: inputLimit, freshAt: runtime.now() },
+			{ keepFailure: true },
+		);
 }
 
 /**
@@ -1423,7 +1429,8 @@ async function concludeAnswer(
 		return result;
 	}
 	await endRun(tx, live, conversationId, runtime.taskId, { status: "done", ...plainAnswer(answer) });
-	if (users.length > 0) await startRun(tx, conversationId, live, { inputs: users, first, maxTurns: inputLimit });
+	if (users.length > 0)
+		await startRun(tx, conversationId, live, { inputs: users, first, maxTurns: inputLimit, freshAt: runtime.now() });
 	return result;
 }
 
@@ -1573,7 +1580,13 @@ async function endAnsweredRun(runtime: Runtime, fallback: Answered, context: Con
 		const answered = answerOf(live.run, fallback);
 		const { users, first, maxTurns: inputLimit } = await applyBoundary(tx, boundary, "final", runtime.now());
 		await endRun(tx, live, conversationId, runtime.taskId, { status: "done", ...answered });
-		if (users.length > 0) await startRun(tx, conversationId, live, { inputs: users, first, maxTurns: inputLimit });
+		if (users.length > 0)
+			await startRun(tx, conversationId, live, {
+				inputs: users,
+				first,
+				maxTurns: inputLimit,
+				freshAt: runtime.now(),
+			});
 		return { status: "terminal", outcome: { status: "completed", result: { entryId: answered.answer } } };
 	}, context);
 }
@@ -1795,7 +1808,8 @@ async function endToolRound(
 				answer: assistant,
 				last,
 			});
-			if (users.length > 0) await startRun(tx, conversationId, live, { inputs: users, first, maxTurns: inputLimit });
+			if (users.length > 0)
+				await startRun(tx, conversationId, live, { inputs: users, first, maxTurns: inputLimit, freshAt: now });
 		} else if (maxTurns !== undefined && turns >= maxTurns) {
 			// The turn limit ends the run like a failure: `afterFailedRun` decides the queued items, and a continue resumes
 			// it on the round's results. The table was read for the boundary already, before any write.
@@ -1822,7 +1836,7 @@ async function endToolRound(
 						tx,
 						conversationId,
 						live,
-						{ inputs: users, first, maxTurns: inputLimit },
+						{ inputs: users, first, maxTurns: inputLimit, freshAt: now },
 						{ keepFailure: true },
 					);
 				}
@@ -1889,11 +1903,24 @@ export async function startRun(
 	run: {
 		readonly inputs: SubmissionId[];
 		readonly first: EntryId | undefined;
+		/** Admission time of new user input, absent when continuing the previous run without new input. */
+		readonly freshAt: number | undefined;
 		readonly maxTurns?: number | undefined;
 	},
 	options?: { readonly keepFailure?: boolean },
 ): Promise<void> {
 	const { inputs, first } = run;
+	if (run.freshAt !== undefined) {
+		const state = await tx.doc(AgentDoc, conversationId);
+		const pin = state.persistentReasoning;
+		if (
+			pin?.clock === "client" &&
+			pin.deadlineAt !== undefined &&
+			run.freshAt >= pin.deadlineAt &&
+			!state.renewPersistentDeadline
+		)
+			delete state.persistentReasoning;
+	}
 	const taskId = await createGeneration(tx, conversationId, { submissionIds: inputs });
 	live.run = {
 		taskId,

@@ -206,6 +206,8 @@ export const CompactionTask = defineTask<CompactionInput, CompactionCheckpoint, 
 				},
 			];
 			const { deferred: _deferred, ...forwarded } = streamOptions;
+			// Keep account and prompt-cache affinity without joining the live conversation's socket or thread.
+			const { sessionId, conversationId } = await providerIdentity(runtime, context);
 			// No maxTokens: the provider sizes the output from the model's limit and this request's context, as for a
 			// turn. A cap at a share of reserveTokens left too little room for thinking at high levels (#13546).
 			const options: SimpleStreamOptions = {
@@ -213,7 +215,9 @@ export const CompactionTask = defineTask<CompactionInput, CompactionCheckpoint, 
 				cacheRetention: "none",
 				signal: runtime.signal,
 				telemetry: context.telemetry,
-				...(await providerIdentity(runtime, context)),
+				sessionId,
+				conversationId,
+				disableContinuation: true,
 				...(thinkingLevel === "off" ? {} : { reasoning: thinkingLevel }),
 			};
 			const native = request.providerSummary;
@@ -228,7 +232,6 @@ export const CompactionTask = defineTask<CompactionInput, CompactionCheckpoint, 
 					{
 						...options,
 						cacheRetention: forwarded.cacheRetention,
-						disableContinuation: true,
 						providerSummary:
 							task.input.instructions === undefined ? {} : { instructions: task.input.instructions },
 					},
@@ -606,7 +609,7 @@ async function placeSummary(
 		data: {
 			reason: current.input.reason,
 			...(typeof summary === "string" ? {} : { providerSummary: [summary] }),
-			...(prune && live.run === undefined && (await tx.doc(AgentDoc, runtime.conversationId)).searchTools?.length
+			...(prune && (await tx.doc(AgentDoc, runtime.conversationId)).searchTools?.length
 				? { pruneSearchTools: true }
 				: {}),
 		},

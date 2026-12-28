@@ -106,8 +106,7 @@ export function isValidSecretKey(key: string): boolean {
 
 /** Whether an untrusted `value` has the shape of a `SecretReference`. */
 export function isSecretReference(value: unknown): value is SecretReference {
-	if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-	return "secret" in value;
+	return validateSecretReference(value) === undefined;
 }
 
 /** Validates an untrusted `SecretReference` at a trust boundary; returns a value-free reason when invalid. */
@@ -121,10 +120,13 @@ export function validateSecretReference(value: unknown): string | undefined {
 			return `secret reference has unsupported field "${field}"`;
 		}
 	}
-	if (typeof record.secret !== "string" || !isValidSecretName(record.secret)) {
+	if (!Object.hasOwn(record, "secret") || typeof record.secret !== "string" || !isValidSecretName(record.secret)) {
 		return "secret reference has a malformed secret name";
 	}
-	if (record.key !== undefined && (typeof record.key !== "string" || !isValidSecretKey(record.key))) {
+	if (
+		"key" in record &&
+		(!Object.hasOwn(record, "key") || typeof record.key !== "string" || !isValidSecretKey(record.key))
+	) {
 		return "secret reference has a malformed secret key";
 	}
 	return undefined;

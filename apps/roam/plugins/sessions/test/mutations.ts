@@ -566,9 +566,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1503: Configure on the agent thing at Editor: a group's Editor row on a project reaches its sessions",
 		file: `${S}/contract.ts`,
-		find: 'gives: ["read", "setModel", "moveLocation", "setCompaction", "setMaxTurns", "setMain"],\n\t\t\tatLeast: editor,',
-		replace:
-			'gives: ["read", "setModel", "moveLocation", "setCompaction", "setMaxTurns", "setMain"],\n\t\t\tatLeast: admin,',
+		find: 'gives: ["read", "setModel", "moveLocation", "setCompaction", "setMain"],\n\t\t\tatLeast: editor,',
+		replace: 'gives: ["read", "setModel", "moveLocation", "setCompaction", "setMain"],\n\t\t\tatLeast: admin,',
 		tests: ACCESS,
 		fails: "Kim's ticks on S's agent through G's Editor row on P",
 	},

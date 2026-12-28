@@ -31,6 +31,7 @@ export function serveConversationChoice(host: FacetHost<PiRoamPrincipal>): void 
 					return seen.rows[0]?.model ?? null;
 				}),
 				name: self.derive([own], ([{ rows }]) => rows[0]?.name ?? null),
+				applied: self.derive([observed], ([{ rows }]) => rows[0]?.model ?? null),
 				archived: self.derive([observed], ([{ rows }]) => rows[0]?.archived === true),
 			};
 		},
