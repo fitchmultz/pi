@@ -302,12 +302,6 @@ function ActiveFailure({
 					providerHold.held.can.manage?.signInAgain !== undefined)
 			: kind === undefined && providerRow.letIn);
 	const providerName = providerRow?.name ?? providerInfo?.info.providerName ?? signIn?.providerName;
-	const shownDetail =
-		signIn !== undefined
-			? providerName === undefined
-				? t("signInAgainDetail")
-				: t("signInProviderAgain", providerName)
-			: detail;
 	const canPick = pickModel !== undefined && canConfigure;
 	const canSend = send !== undefined;
 	const fallbackRetry =
@@ -323,13 +317,22 @@ function ActiveFailure({
 					if (side !== undefined) side.open(providerRow.thing);
 					else links.open({ kind: "thing", workspace: session, thing: providerRow.thing }, { kind: "settings" });
 				};
+	const signInAction = needsSignInNow && canSignIn && openSignIn !== undefined ? openSignIn : undefined;
+	const shownDetail =
+		signIn === undefined
+			? detail
+			: signInAction === undefined
+				? undefined
+				: providerName === undefined
+					? t("signInAgainDetail")
+					: t("signInProviderAgain", providerName);
 	const actions: NoticeActionItem[] = [];
 	if (reason === "no_model") {
 		if (chosen !== undefined && chosen !== null && onRetry !== undefined)
 			actions.push({ key: "retry", label: t("retry"), onPress: onRetry });
 		if (canPick) actions.push({ key: "pick-model", label: t("pickModel"), onPress: pickModel });
-	} else if (needsSignInNow && canSignIn && openSignIn !== undefined) {
-		actions.push({ key: "sign-in", label: t("signInAgain"), onPress: openSignIn });
+	} else if (signInAction !== undefined) {
+		actions.push({ key: "sign-in", label: t("signInAgain"), onPress: signInAction });
 		if (canPick) actions.push({ key: "pick-model", label: t("pickModel"), onPress: pickModel });
 	} else if (reason === "model_error") {
 		if (onRetry !== undefined) actions.push({ key: "retry", label: t("retry"), onPress: onRetry });

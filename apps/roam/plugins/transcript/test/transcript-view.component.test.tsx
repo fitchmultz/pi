@@ -556,8 +556,10 @@ describe("the transcript", () => {
 				return found;
 			});
 		let row = await notice();
-		await waitFor(() => assert.ok(row.textContent.includes("Sign in to Old again.")));
-		assert.ok(row.querySelector('[data-notice-action="retry"]') !== null, "retry the current run");
+		await waitFor(() =>
+			assert.ok(row.querySelector('[data-notice-action="retry"]') !== null, "retry the current run"),
+		);
+		assert.ok(!row.textContent?.includes("Sign in to Old again."), "no sign-in command while Retry is next");
 		assert.ok(row.querySelector('[data-notice-action="pick-model"]') !== null, "pick another model");
 		assert.ok(row.querySelector('[data-notice-action="sign-in"]') === null, "not signed in on the wrong provider");
 		// The old provider is chosen again: the original sign-in failure is its sign-in now.
@@ -565,7 +567,10 @@ describe("the transcript", () => {
 			model: { provider: ids.thing(oldProvider, ModelProvider), model: ids.model("faux-1"), thinking: "off" },
 		});
 		row = await notice();
-		await waitFor(() => assert.ok(row.querySelector('[data-notice-action="sign-in"]') !== null));
+		await waitFor(() => {
+			assert.ok(row.querySelector('[data-notice-action="sign-in"]') !== null);
+			assert.ok(row.textContent?.includes("Sign in to Old again."));
+		});
 		assert.ok(row.querySelector('[data-notice-action="pick-model"]') !== null, "pick another model");
 		assert.ok(row.querySelector('[data-notice-action="retry"]') === null, "sign in instead of retrying");
 	});
@@ -599,6 +604,33 @@ describe("the transcript", () => {
 			),
 		);
 		assert.ok(row.querySelector('[data-notice-action="sign-in"]') === null, "no sign-in action");
+		assert.ok(!row.textContent?.includes("Sign in to"), "no sign-in command while Retry is next");
+	});
+
+	it("does not ask for sign-in once a file-backed provider is already signed in", async () => {
+		const w = await transcriptPage({ name: "Deploy fix", builtIns: ["providers"] }, async () => ({
+			provider: await modelsJson({ anthropic: { apiKey: "sk-file" } }, "anthropic"),
+		}));
+		history.replaceState(history.state, "", `/probe?session=${w.session}&composer=0`);
+		w.show();
+		await present("[data-transcript]");
+		const write = await written(w.page, w.session);
+		await write.failed(
+			{
+				conversation: ROOT_CONVERSATION,
+				reason: "model_error",
+				detail: `providers: ${w.provider} needs a sign-in again`,
+			},
+			context,
+		);
+		const row = await waitFor(() => {
+			const found = document.querySelector<HTMLElement>('[data-notice="negative"]');
+			assert.ok(found !== null);
+			return found;
+		});
+		await waitFor(() => assert.ok(row.querySelector('[data-notice-action="retry"]') !== null));
+		assert.ok(row.querySelector('[data-notice-action="sign-in"]') === null);
+		assert.ok(!row.textContent?.includes("Sign in to"), "no sign-in command while Retry is next");
 	});
 
 	it("keeps a written draft across a failure and Retry without sending it", async () => {
