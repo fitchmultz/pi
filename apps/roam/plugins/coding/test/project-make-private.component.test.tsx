@@ -4,7 +4,7 @@
 
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { AllPeople } from "@earendil-works/pi-roam/v1";
+import { AllPeople, Me } from "@earendil-works/pi-roam/v1";
 import type { ComponentPage } from "@earendil-works/pi-roam/v1/testing/component";
 import { waitFor } from "@testing-library/dom";
 import { present, worldPage } from "../../../test/world-page.tsx";
@@ -68,11 +68,17 @@ await it("a multi-person Pi: Private keeps the hint and the choice", async () =>
 	await togglesPrivate(page);
 });
 
-await it("a non-owner: Private keeps the hint and the choice when the people list is refused", async () => {
+await it("a non-owner: Private keeps the hint and choice without asking All people", async () => {
 	const { page } = await worldPage({ as: "editor", builtIns: [...BUILT_INS] }, async () => ({}));
 	await drawn(page);
+	assert.equal(
+		page.calls.log.some(({ contract }) => contract === AllPeople.name),
+		false,
+		"All people, an owner's list, is not asked",
+	);
 	assert.equal(hintShown(), "Only you, Admins, and people you add here can see it.");
 	await togglesPrivate(page);
+	assert.deepEqual(page.errors, []);
 });
 
 await it("an owner whose people list failed: Private keeps the hint and the choice", async () => {
@@ -89,7 +95,30 @@ await it("an owner while the people list loads: Private keeps the hint until it 
 	const { page } = await worldPage({ as: "owner", builtIns: [...BUILT_INS] }, async () => ({}));
 	page.frames.gate(AllPeople.name);
 	page.render(<ProjectMake blocked={false} onState={() => {}} workspace={page.team} />);
+	await waitFor(() =>
+		assert.ok(
+			page.frames.held().some((frame) => frame.kind === "hold" && frame.contract === AllPeople.name),
+			"All people is asked while the owner waits for its rows",
+		),
+	);
 	await present(CHECKBOX);
+	assert.equal(hintShown(), "Only you, Admins, and people you add here can see it.");
+	await togglesPrivate(page);
+	page.frames.release();
+	await page.loaded();
+	await waitFor(() => assert.equal(hintShown(), null));
+});
+
+await it("an owner while the reader is unknown: Private keeps the hint and does not ask All people yet", async () => {
+	const { page } = await worldPage({ as: "owner", builtIns: [...BUILT_INS] }, async () => ({}));
+	page.frames.gate(Me.name);
+	page.render(<ProjectMake blocked={false} onState={() => {}} workspace={page.team} />);
+	await present(CHECKBOX);
+	assert.equal(
+		page.calls.log.some(({ contract }) => contract === AllPeople.name),
+		false,
+		"All people waits for the reader to be known as an owner",
+	);
 	assert.equal(hintShown(), "Only you, Admins, and people you add here can see it.");
 	await togglesPrivate(page);
 	page.frames.release();

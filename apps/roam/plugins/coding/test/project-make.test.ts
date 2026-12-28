@@ -5,8 +5,9 @@
 // Its model, at both widths: the one shown (the nearest defaults the person reads) is sent, never left to the server's
 // nearest defaults, which may be ones the person can't read, and Make waits while the nearest readable defaults are
 // listed but not read yet. Its name: a folder picked after opening and cancelling the name still proposes its basename,
-// while a name typed and kept is used instead. Its Private row: on a sole owner's single-person Pi it has no hint, and
-// the checkbox still makes the project Private.
+// while a name typed and kept is used instead, also after reopening it and cancelling at Escape when it matches the
+// folder's proposal. Its Private row: on a sole owner's single-person Pi it has no hint, and the checkbox still makes
+// the project Private.
 
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
@@ -263,10 +264,16 @@ describe("a project's folder", { skip: BROWSER_SKIP }, () => {
 					await browser.click(MAKE);
 					await browser.wait(`document.querySelector("[data-coding-project]") !== null`);
 				};
-				// Browse… (home's subfolders, as the path typed), the path typed on to `work`, its row pressed: a press as a
-				// person's, at its box; the make sheet stays under the menu.
+				// An explicit name (`work`) survives picking the folder of the same name, reopening the name and cancelling
+				// at Escape: browsing on to m5 keeps `work`. Browse… (home's subfolders, as the path typed), the path typed
+				// on to `work`, its row pressed: a press as a person's, at its box; the make sheet stays under the menu.
 				await project(
 					async () => {
+						await browser.click("[data-things-make-name-open]");
+						await browser.wait(`document.activeElement === document.querySelector("[data-things-make-name]")`);
+						await browser.evaluate(`document.querySelector("[data-things-make-name]").select()`);
+						await browser.call("Input.insertText", { text: "work" });
+						await browser.enter();
 						await browser.click(FOLDER);
 						await browser.settled(commandRow("Browse…"));
 						await browser.click(commandRow("Browse…"));
@@ -277,8 +284,24 @@ describe("a project's folder", { skip: BROWSER_SKIP }, () => {
 						await browser.settled(commandRow("Use ~/work/"));
 						await browser.click(commandRow("Use ~/work/"));
 						await menuClosed(browser);
+						await browser.wait(
+							`document.querySelector(${JSON.stringify(FOLDER)})?.textContent === "~/work · This device"`,
+						);
+						await browser.wait(`document.querySelector("[data-things-make-name-open]")?.textContent === "work"`);
+						await browser.click("[data-things-make-name-open]");
+						await browser.wait(`document.activeElement === document.querySelector("[data-things-make-name]")`);
+						await browser.escape();
+						await browser.wait(`document.querySelector("[data-things-make-name-open]")?.textContent === "work"`);
+						await browser.click(FOLDER);
+						await browser.wait(`document.querySelector("[data-command-menu] input") !== null`);
+						await browser.type("[data-command-menu] input", "~/m5");
+						await browser.settled(commandRow("~/m5"));
+						await browser.click(commandRow("~/m5"));
+						await browser.settled(commandRow("Use ~/m5/"));
+						await browser.click(commandRow("Use ~/m5/"));
+						await menuClosed(browser);
 					},
-					"~/work · This device",
+					"~/m5 · This device",
 					{ name: "work" },
 				);
 				await project(() => pickHomeIn(w.page), "~ · This device", { name: basename(home) });
