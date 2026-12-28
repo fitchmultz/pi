@@ -1000,14 +1000,16 @@ mod tests {
 
     #[test]
     fn a_stopped_child_is_not_an_exit() {
-        struct KillOnDrop(i32);
+        struct KillOnDrop(Option<i32>);
         impl Drop for KillOnDrop {
             fn drop(&mut self) {
-                // SAFETY: signal only a child this test created, and reap it if the test has not.
-                unsafe {
-                    libc::kill(self.0, libc::SIGKILL);
-                    let mut status = 0;
-                    libc::waitpid(self.0, &mut status, 0);
+                if let Some(pid) = self.0 {
+                    // SAFETY: signal only a child this test created, and reap it if the test has not.
+                    unsafe {
+                        libc::kill(pid, libc::SIGKILL);
+                        let mut status = 0;
+                        libc::waitpid(pid, &mut status, 0);
+                    }
                 }
             }
         }
@@ -1022,7 +1024,7 @@ mod tests {
             .spawn()
             .unwrap();
         let pid = child.id() as i32;
-        let _reap = KillOnDrop(pid);
+        let mut reap = KillOnDrop(Some(pid));
         // SAFETY: signal a child this test created.
         assert_eq!(unsafe { libc::kill(pid, libc::SIGSTOP) }, 0);
         // Wait until the stop is visible without consuming its wait event, so `wait_for_exit` is called while the
@@ -1048,7 +1050,7 @@ mod tests {
             #[cfg(not(target_vendor = "apple"))]
             let stopped = std::fs::read_to_string(format!("/proc/{pid}/stat"))
                 .ok()
-                .and_then(|stat| stat.rsplit(|byte| byte == ')').next().map(str::to_string))
+                .and_then(|stat| stat.rsplit(')').next().map(str::to_string))
                 .is_some_and(|rest| rest.trim_start().starts_with('T'));
             if stopped {
                 break;
@@ -1075,6 +1077,8 @@ mod tests {
                 .is_ok()
         );
         let mut child = waiter.join().unwrap();
-        assert_eq!(child.wait().unwrap().signal(), Some(libc::SIGKILL));
+        let status = child.wait().unwrap();
+        reap.0 = None;
+        assert_eq!(status.signal(), Some(libc::SIGKILL));
     }
 }
