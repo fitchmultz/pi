@@ -1,11 +1,18 @@
 import { execFileSync } from "node:child_process";
+import { getEventListeners } from "node:events";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { access, chmod, type FileHandle, open, realpath, symlink } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
-import { withFileMutationQueue } from "@earendil-works/pi-durable/tools";
+import type { ToolExecutionApi } from "@earendil-works/pi-durable";
+import {
+	createEditTool,
+	createWriteTool,
+	withFileMutationQueue,
+	withFileMutationQueues,
+} from "@earendil-works/pi-durable/tools";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FileError, getOrThrow, type ShellExecOptions } from "../src/env/index.ts";
 import { NodeExecutionEnv } from "../src/env/node.ts";
@@ -1173,7 +1180,7 @@ describe("NodeExecutionEnv shell", () => {
 		expect(spilled.at(-1)).toBe("line-15000");
 	});
 
-	it("pipes ShellExecOptions.stdin and exports withFileMutationQueue", async () => {
+	it("pipes ShellExecOptions.stdin", async () => {
 		const root = createTempDir();
 		const env = new NodeExecutionEnv({ cwd: root });
 
@@ -1207,7 +1214,38 @@ describe("NodeExecutionEnv shell", () => {
 				vi.unstubAllEnvs();
 			}
 		}
+	});
+});
 
+describe("file mutation queues", () => {
+	// Node's path lookups don't install abort listeners. A listener still attached means the call is waiting
+	// on its predecessors, not merely still resolving a path.
+	async function waitUntilQueued(signal: AbortSignal): Promise<void> {
+		await waitFor(async () => getEventListeners(signal, "abort").length > 0, 2000);
+	}
+
+	async function hold(env: NodeExecutionEnv, paths: readonly string[]) {
+		const started = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const writer = withFileMutationQueues(
+			env,
+			paths,
+			async () => {
+				started.resolve();
+				await release.promise;
+			},
+			BACKGROUND_CONTEXT,
+		);
+		await started.promise;
+		return async () => {
+			release.resolve();
+			await writer;
+		};
+	}
+
+	it("serializes single-file mutations", async () => {
+		const root = createTempDir();
+		const env = new NodeExecutionEnv({ cwd: root });
 		const order: string[] = [];
 		const target = join(root, "queued.txt");
 		const started1 = Promise.withResolvers<void>();
@@ -1224,6 +1262,7 @@ describe("NodeExecutionEnv shell", () => {
 			BACKGROUND_CONTEXT,
 		);
 		await started1.promise;
+		const { signal } = new AbortController();
 		const second = withFileMutationQueue(
 			env,
 			target,
@@ -1231,12 +1270,168 @@ describe("NodeExecutionEnv shell", () => {
 				order.push("start-2");
 				order.push("end-2");
 			},
-			BACKGROUND_CONTEXT,
+			withAbortSignal(signal, BACKGROUND_CONTEXT),
 		);
-		await new Promise((resolve) => setTimeout(resolve, 15));
-		expect(order).toEqual(["start-1"]);
-		release1.resolve();
+		try {
+			await waitUntilQueued(signal);
+			expect(order).toEqual(["start-1"]);
+		} finally {
+			release1.resolve();
+		}
 		await Promise.all([first, second]);
 		expect(order).toEqual(["start-1", "end-1", "start-2", "end-2"]);
+	});
+
+	it("serializes simultaneous reverse-ordered batches without deadlocking", async () => {
+		const env = new NodeExecutionEnv({ cwd: createTempDir() });
+		const { signal } = new AbortController();
+		const started: string[] = [];
+		const release = Promise.withResolvers<void>();
+		const run = (paths: string[]) =>
+			withFileMutationQueues(
+				env,
+				paths,
+				async () => {
+					started.push(paths[0]);
+					await release.promise;
+				},
+				withAbortSignal(signal, BACKGROUND_CONTEXT),
+			);
+		const both = Promise.all([run(["a", "b"]), run(["b", "a"])]);
+		try {
+			await waitFor(async () => started.length > 0, 2000);
+			await waitUntilQueued(signal);
+			expect(started).toHaveLength(1);
+		} finally {
+			release.resolve();
+		}
+		await both;
+		expect(started.sort()).toEqual(["a", "b"]);
+		expect(getEventListeners(signal, "abort")).toHaveLength(0);
+	});
+
+	it("runs a disjoint batch and an empty batch while a writer holds another file", async () => {
+		const env = new NodeExecutionEnv({ cwd: createTempDir() });
+		const release = await hold(env, ["a"]);
+		try {
+			for (const paths of [["b"], []]) {
+				const run = withFileMutationQueues(env, paths, async () => "ran", BACKGROUND_CONTEXT);
+				await expect(withTimeout(run, 2000)).resolves.toBe("ran");
+			}
+		} finally {
+			await release();
+		}
+	});
+
+	it("serializes duplicate paths and symlink aliases against concurrent writes without self-deadlock", async () => {
+		const env = new NodeExecutionEnv({ cwd: createTempDir() });
+		getOrThrow(await env.writeFile("target", "before", BACKGROUND_CONTEXT));
+		await symlink(join(env.cwd, "target"), join(env.cwd, "link"));
+		const release = await hold(env, ["link", "target", "target"]);
+		const { signal } = new AbortController();
+		const waiter = withFileMutationQueue(
+			env,
+			"target",
+			() => env.writeFile("target", "after", BACKGROUND_CONTEXT),
+			withAbortSignal(signal, BACKGROUND_CONTEXT),
+		);
+		try {
+			await waitUntilQueued(signal);
+			expect(getOrThrow(await env.readTextFile("target", BACKGROUND_CONTEXT))).toBe("before");
+		} finally {
+			await release();
+		}
+		await withTimeout(waiter, 2000);
+		expect(getOrThrow(await env.readTextFile("target", BACKGROUND_CONTEXT))).toBe("after");
+	});
+
+	it.each(["single", "edit", "write"])("holds the second file of a batch against %s", async (operation) => {
+		const env = new NodeExecutionEnv({ cwd: createTempDir() });
+		getOrThrow(await env.writeFile("b", "before", BACKGROUND_CONTEXT));
+		const release = await hold(env, ["a", "b"]);
+		const { signal } = new AbortController();
+		const context = withAbortSignal(signal, BACKGROUND_CONTEXT);
+		// Both tools use only the invocation's environment.
+		const api = { env } as unknown as ToolExecutionApi;
+		const mutation =
+			operation === "edit"
+				? createEditTool().execute({ path: "b", edits: [{ oldText: "before", newText: "after" }] }, api, context)
+				: operation === "write"
+					? createWriteTool().execute({ path: "b", content: "after" }, api, context)
+					: withFileMutationQueue(env, "b", () => env.writeFile("b", "after", context), context);
+		try {
+			await waitUntilQueued(signal);
+			expect(getOrThrow(await env.readTextFile("b", BACKGROUND_CONTEXT))).toBe("before");
+		} finally {
+			await release();
+		}
+		await mutation;
+		expect(getOrThrow(await env.readTextFile("b", BACKGROUND_CONTEXT))).toBe("after");
+	});
+
+	it("rejects a pre-aborted call before looking up paths or running an empty batch", async () => {
+		const env = new NodeExecutionEnv({ cwd: createTempDir() });
+		const absolute = vi.spyOn(env, "absolutePath");
+		const context = withAbortSignal(AbortSignal.abort("cancelled"), BACKGROUND_CONTEXT);
+		const run = vi.fn(async () => {});
+		for (const paths of [["a"], []]) {
+			await expect(withFileMutationQueues(env, paths, run, context)).rejects.toThrow("Operation aborted");
+		}
+		expect(absolute).not.toHaveBeenCalled();
+		expect(run).not.toHaveBeenCalled();
+	});
+
+	it("honors cancellation during canonical path resolution without waiting behind an active writer", async () => {
+		const env = new NodeExecutionEnv({ cwd: createTempDir() });
+		getOrThrow(await env.writeFile("a", "", BACKGROUND_CONTEXT));
+		const release = await hold(env, ["a"]);
+		const controller = new AbortController();
+		const reason = new Error("cancelled during lookup");
+		const canonical = env.canonicalPath.bind(env);
+		vi.spyOn(env, "canonicalPath").mockImplementationOnce(async (path, context) => {
+			const result = await canonical(path, context);
+			controller.abort(reason);
+			return result;
+		});
+		const run = vi.fn(async () => {});
+		const context = withAbortSignal(controller.signal, BACKGROUND_CONTEXT);
+		try {
+			await expect(withTimeout(withFileMutationQueues(env, ["a"], run, context), 2000)).rejects.toBe(reason);
+			expect(run).not.toHaveBeenCalled();
+		} finally {
+			await release();
+		}
+	});
+
+	it.each(["single", "batch"])("aborts a queued %s without letting followers bypass the writer", async (kind) => {
+		const env = new NodeExecutionEnv({ cwd: createTempDir() });
+		const release = await hold(env, ["b"]);
+		const controller = new AbortController();
+		const context = withAbortSignal(controller.signal, BACKGROUND_CONTEXT);
+		const reason = new Error("cancelled while queued");
+		const run = vi.fn(async () => {});
+		const waiter =
+			kind === "single"
+				? withFileMutationQueue(env, "b", run, context)
+				: withFileMutationQueues(env, ["a", "b"], run, context);
+		const follow = vi.fn(async () => {});
+		const followers: Promise<void>[] = [];
+		try {
+			await waitUntilQueued(controller.signal);
+			controller.abort(reason);
+			await expect(withTimeout(waiter, 2000)).rejects.toBe(reason);
+			// Even a new arrival after the rejection must wait on the abandoned reservation.
+			for (const path of kind === "single" ? ["b"] : ["b", "a"]) {
+				const { signal } = new AbortController();
+				followers.push(withFileMutationQueue(env, path, follow, withAbortSignal(signal, BACKGROUND_CONTEXT)));
+				await waitUntilQueued(signal);
+			}
+			expect(follow).not.toHaveBeenCalled();
+		} finally {
+			await release();
+		}
+		await Promise.all(followers);
+		expect(follow).toHaveBeenCalledTimes(followers.length);
+		expect(run).not.toHaveBeenCalled();
 	});
 });

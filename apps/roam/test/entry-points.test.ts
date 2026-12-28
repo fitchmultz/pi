@@ -18,6 +18,7 @@ import * as http from "@earendil-works/chord/http";
 import * as react from "@earendil-works/chord/react";
 import * as ai from "@earendil-works/pi-ai";
 import * as durable from "@earendil-works/pi-durable";
+import * as tools from "@earendil-works/pi-durable/tools";
 import * as v1 from "@earendil-works/pi-roam/v1";
 import * as server from "@earendil-works/pi-roam/v1/server";
 import * as testing from "@earendil-works/pi-roam/v1/testing";
@@ -575,6 +576,8 @@ describe("the entry points", () => {
 
 	it("`/v1/worker`: Durable's and pi-ai's roots, and Pi Roam's own names", () => {
 		for (const surface of [ai, durable]) assert.deepEqual(missing(worker, surface), []);
+		assert.equal(worker.withFileMutationQueue, tools.withFileMutationQueue);
+		assert.equal(worker.withFileMutationQueues, tools.withFileMutationQueues);
 		assert.deepEqual(own(worker, ai, durable), [
 			"AskElevation",
 			"CODEMODE_TOOL_NAME",
@@ -641,6 +644,8 @@ describe("the entry points", () => {
 			"uploadSession",
 			"validateMcpServerConfig",
 			"withChordHost",
+			"withFileMutationQueue",
+			"withFileMutationQueues",
 			"withRequestInvocation",
 		]);
 	});

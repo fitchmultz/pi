@@ -17,7 +17,7 @@ export {
 	type ShellOutputOptions,
 } from "./bash.ts";
 export { createEditTool, type EditToolDetails, type EditToolInput } from "./edit.ts";
-export { withFileMutationQueue } from "./file-mutation-queue.ts";
+export { withFileMutationQueue, withFileMutationQueues } from "./file-mutation-queue.ts";
 export {
 	DEFAULT_IMAGE_LIMITS,
 	type ImageLimits,

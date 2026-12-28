@@ -25,31 +25,90 @@ async function canonical(env: ExecutionEnv, absolutePath: string, context: Conte
 	return getOrThrow(await env.joinPath([await canonical(env, parent, context), name], context));
 }
 
-/**
- * Serialize `edit` and `write` mutations of one file within this process: same file system id and canonical path,
- * whichever environment object the call got. Other files, and other file systems, never wait. Concurrent calls on one
- * file run in the order their keys resolve. Not a lock against `bash` or other processes.
- */
-export async function withFileMutationQueue<T>(
+/** Serialize a mutation of one file with `edit`, `write`, and any batch that includes it. */
+export function withFileMutationQueue<T>(
 	env: ExecutionEnv,
 	path: string,
 	fn: () => Promise<T>,
 	context: Context,
 ): Promise<T> {
-	const key = await mutationKey(env, path, context);
-	// Take the slot without awaiting, so no other call can take it in between.
-	const previous = queues.get(key) ?? Promise.resolve();
-	let release = (): void => {};
-	const done = new Promise<void>((resolve) => {
-		release = resolve;
-	});
-	const tail = previous.then(() => done);
-	queues.set(key, tail);
-	await previous;
+	return withFileMutationQueues(env, [path], fn, context);
+}
+
+/**
+ * Reserve all files together in the order their sets of canonical keys resolve. Disjoint sets run in parallel.
+ * Cancellation stops the wait, never a running mutation. Not a lock against `bash` or other processes.
+ */
+export async function withFileMutationQueues<T>(
+	env: ExecutionEnv,
+	paths: readonly string[],
+	fn: () => Promise<T>,
+	context: Context,
+): Promise<T> {
+	const signal = context.abortSignal;
+	if (signal?.aborted) throw abortError(signal);
+	if (paths.length === 0) return await fn();
+
+	const resolvedKeys = await Promise.all(paths.map((path) => mutationKey(env, path, context))).catch(
+		(error: unknown) => {
+			// An environment may itself report cancellation as a file error.
+			throw signal?.aborted ? abortError(signal) : error;
+		},
+	);
+	if (signal?.aborted) throw abortError(signal);
+	const keys = [...new Set(resolvedKeys)];
+
+	// Publish one tail without yielding, so even opposite path orders can only wait on earlier reservations.
+	const previous = keys.map((key) => queues.get(key) ?? Promise.resolve());
+	const gate = Promise.all(previous).then(() => undefined);
+	const { promise: done, resolve: release } = Promise.withResolvers<void>();
+	const tail = gate.then(
+		() => done,
+		() => done,
+	);
+	for (const key of keys) queues.set(key, tail);
+
+	function cleanup(): void {
+		release();
+		for (const key of keys) {
+			if (queues.get(key) === tail) queues.delete(key);
+		}
+	}
+
 	try {
+		await waitForGate(gate, signal);
+	} catch (error) {
+		// New arrivals must still wait for the writers ahead of this cancelled reservation.
+		void gate.then(cleanup, cleanup);
+		throw error;
+	}
+	try {
+		if (signal?.aborted) throw abortError(signal);
 		return await fn();
 	} finally {
-		release();
-		if (queues.get(key) === tail) queues.delete(key);
+		cleanup();
 	}
+}
+
+function waitForGate(gate: Promise<void>, signal: AbortSignal | undefined): Promise<void> {
+	if (!signal) return gate;
+	if (signal.aborted) return Promise.reject(abortError(signal));
+	return new Promise<void>((resolve, reject) => {
+		const onAbort = () => reject(abortError(signal));
+		signal.addEventListener("abort", onAbort, { once: true });
+		void gate.then(
+			() => {
+				signal.removeEventListener("abort", onAbort);
+				resolve();
+			},
+			(error: unknown) => {
+				signal.removeEventListener("abort", onAbort);
+				reject(error);
+			},
+		);
+	});
+}
+
+function abortError(signal: AbortSignal): Error {
+	return signal.reason instanceof Error ? signal.reason : new Error("Operation aborted");
 }
