@@ -8556,8 +8556,10 @@ its controls in the free space it reads with `useTitleRow()` ("The chrome", "In 
 the host's controls, the chrome's slots and any regions the app reserves. On phones and in the macOS and Windows
 apps the bar stays above the app.
 
-While the page's first address loads (nothing decided yet), the frame draws no chrome for anyone; a
-later address keeps the page drawn before it, chrome and all, until it is decided. Every app is **global**: it draws
+While the page's first address loads (nothing decided yet), the frame draws no chrome for anyone: the main area shows
+a loading shell instead (the Pi mark, the connection status the bar holds, and while offline a line to check Pi is
+running and reachable, the page reconnecting on its own); a later address keeps the page drawn before it, chrome and
+all, until it is decided. Every app is **global**: it draws
 where the address names it (`?app=`), where a place on the path opens with it (Opens with, `{ kind: "app", app }`,
 holding below: the one way a place picks its app; a workspace kind that wants its workspaces in an app answers it from
 its `making`, section 8), and at home; the coding app and the home app are apps. The apps are the page's data; the
@@ -9900,7 +9902,7 @@ instead (no plugin named, the repair at the command line: `pi-roam status` and t
 - **An app deciding on the chrome** (`appView`'s `chrome: "app"`, section 21 "Views and apps") gets the whole page
   without the bar or the corner button until it says otherwise with `useChrome(visible)`; the frame follows each call
   at once and forgets the app's word when it goes. While the page's first address loads, no chrome draws (what draws it
-  isn't known yet); a later address keeps the previous page drawn.
+  isn't known yet) and the loading shell stands in for the bar; a later address keeps the previous page drawn.
 - **The main area** of a view and an app whose view failed is inset by the bar's own padding (an app's titlebar
   area moves only the bar's content; a whole-page view draws to the window's edges). An app gets the main area below
   the bar to the window's edges, no padding, and insets what it draws itself (the coding app: its screens as the chrome

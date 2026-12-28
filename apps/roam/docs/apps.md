@@ -47,7 +47,8 @@ An app that decides on the chrome itself (a child's game lab) registers with `ch
 `useChrome(visible)` (`/v1/web/chrome`) while it renders: the frame (`chrome/frame.tsx`, through the chrome's own
 `ChromeChoice`, no export) keeps the chrome hidden until the first call, so it never flashes, then shows or hides it as
 the app says, live; unmounted, the app's choice is forgotten. While the page's first address loads, no chrome draws for
-anyone (what draws it isn't known yet). The lab says `useChrome(editor && !viewAsChild)`: its child gets the robot
+anyone (what draws it isn't known yet): the page shows a loading shell with the Pi mark, the connection status and,
+while offline, a line saying what to check. The lab says `useChrome(editor && !viewAsChild)`: its child gets the robot
 alone, its parent the chrome around it.
 
 An app can instead request space in the title bar with `extendIntoTitleBar: true`, as the coding app does for

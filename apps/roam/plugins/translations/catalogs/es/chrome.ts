@@ -280,6 +280,9 @@ export const catalog = {
 		changesShort: (count: number) => (count === 1 ? "1 cambio" : `${formatNumber(count)} cambios`),
 		connecting: "Conectando…",
 		offline: "Sin conexión",
+		loading: "Cargando…",
+		loadingOffline:
+			"Comprueba que Pi esté en marcha y sea accesible desde este dispositivo. Esta página se reconecta sola.",
 		account: (name: string) => `${name}, tus ajustes`,
 		me: "Tus ajustes",
 		signOut: "Cerrar sesión",

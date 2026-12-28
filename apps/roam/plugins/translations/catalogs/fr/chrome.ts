@@ -290,6 +290,9 @@ export const catalog = {
 			count <= 1 ? `${formatNumber(count)} modification` : `${formatNumber(count)} modifications`,
 		connecting: "Connexion…",
 		offline: "Hors ligne",
+		loading: "Chargement…",
+		loadingOffline:
+			"Vérifiez que Pi est en cours d’exécution et qu’il est accessible depuis cet appareil. Cette page se reconnecte toute seule.",
 		account: (name: string) => `${name}, vos paramètres`,
 		me: "Vos paramètres",
 		signOut: "Se déconnecter",
