@@ -29,6 +29,7 @@ import {
 	type TableItem,
 	until,
 	Workspace,
+	withCancel,
 } from "@earendil-works/pi-roam/v1";
 import { Machine, ThisDevice } from "@earendil-works/pi-roam/v1/environments";
 import type { ExpandedMention } from "@earendil-works/pi-roam/v1/harness";
@@ -62,13 +63,15 @@ import { eventually } from "../../../test/until.ts";
 import { SkillsKind } from "../contract.ts";
 import { type PluginSkill, PluginSkills } from "../contract.worker.ts";
 import { offered } from "../offered.ts";
+import { pluginSkillsByPlugin } from "../plugin-skills.ts";
 import { skillMentionWorker } from "../skill-expansion.ts";
 import { SkillMention } from "../skill-mention.ts";
 import { skillOfText } from "../skills-found.ts";
-import { pluginSkillsByPlugin, SkillsHeld } from "../skills-held.ts";
+import { SkillsHeld } from "../skills-held.ts";
 import { skillsSection } from "../skills-section.ts";
 import { SkillsStore } from "../switches-store.ts";
 import { Box } from "./box.ts";
+import { writeContributorPlugin } from "./skill-contributor.ts";
 
 const PROMPT = fileURLToPath(new URL("../", import.meta.url));
 const ENVIRONMENTS = fileURLToPath(new URL("../../environments/", import.meta.url));
@@ -102,32 +105,6 @@ class CountingRemoteEnv extends NodeExecutionEnv {
 		this.writeFileCalls++;
 		return super.writeFile(path, content, ctx);
 	}
-}
-
-/** Writes a test plugin folder that contributes `skills` to `PluginSkills`. */
-async function writeContributorPlugin(dir: string, skills: readonly PluginSkill[]): Promise<void> {
-	await mkdir(dir, { recursive: true });
-	await writeFile(
-		join(dir, "plugin.json"),
-		JSON.stringify({
-			name: "acme.bundled-skills",
-			version: "1.0.0",
-			title: "Bundled Skills",
-			description: "Test plugin contributing bundled skills.",
-		}),
-	);
-	await writeFile(
-		join(dir, "worker.ts"),
-		[
-			'import { defineFacet } from "@earendil-works/pi-roam/v1";',
-			'import { PluginSkills } from "@earendil-works/pi-roam/v1/worker/prompt";',
-			"",
-			"export default defineFacet((_host, self) => {",
-			`\tself.contribute(PluginSkills, ${JSON.stringify(skills)});`,
-			"});",
-			"",
-		].join("\n"),
-	);
 }
 
 await describe("PluginSkills", async () => {
@@ -180,6 +157,144 @@ await describe("PluginSkills", async () => {
 			assert.match(issues[2]?.message ?? "", /id "first" is contributed twice/);
 			assert.match(issues[3]?.message ?? "", /skill "shared" is contributed twice/);
 			assert.deepEqual(issues[3]?.plugins, ["alpha.plugin", "beta.plugin"]);
+		}),
+
+		it("rejects unsafe or conflicting companion paths before claiming a skill's name or id", () => {
+			for (const paths of [
+				[""],
+				["/abs"],
+				[".."],
+				["a/../b"],
+				["./foo"],
+				["a/."],
+				["a//b"],
+				["a/"],
+				["a\\b"],
+				["a\0b"],
+				["SKILL.md"],
+				["skill.MD"],
+				["SKILL.md/foo"],
+				["a/b", "a/b"],
+				["a", "a/b"],
+				["a/b", "a"],
+			]) {
+				const issues: ReportedIssue[] = [];
+				const good = { id: "guide", text: skillDoc("description: Valid.") };
+				const bad = { ...good, files: paths.map((path) => ({ path, content: "x" })) };
+				const registry = pluginSkillsByPlugin([{ plugin: "acme", version: 1, value: [bad, good] }], {
+					report: (issue) => issues.push(issue),
+				});
+				assert.deepEqual(registry.get("acme")?.value, [good], `invalid paths: ${paths.join(", ")}`);
+				assert.equal(issues.length, 1);
+				assert.deepEqual(issues[0]?.plugins, ["acme"]);
+				assert.match(issues[0]?.message ?? "", /path/);
+			}
+		}),
+
+		it("publishes complete companion trees before SKILL.md, preserving bytes across races and cache hits", async (t) => {
+			const root = await mkdtemp(join(process.env.TMPDIR ?? "/tmp", "pi-roam-companions-"));
+			t.after(() => rm(root, { recursive: true, force: true }));
+			const uploads = new Box<MachineUploader>({ folder: async () => root });
+			const script = { path: "scripts/check.sh", content: "#!/bin/sh\necho café\n" };
+			const font = { path: "assets/fonts/a.woff2", content: Uint8Array.of(119, 79, 70, 50, 0, 255, 128) };
+			const text = skillDoc("description: With files.");
+			const bundled = (env: NodeExecutionEnv, files: readonly (typeof script | typeof font)[]) => {
+				const held = new SkillsHeld();
+				held.attachPlugins(
+					new Box(new Map([["acme", { plugin: "acme", value: [{ id: "guide", text, files }] }]])),
+					uploads,
+				);
+				return () => held.bundled(env, context);
+			};
+			const complete = async (dir: string) => {
+				assert.equal(await readFile(join(dir, script.path), "utf8"), script.content);
+				assert.deepEqual(await readFile(join(dir, font.path)), Buffer.from(font.content));
+			};
+			const env = new (class extends CountingRemoteEnv {
+				override async renameFile(from: string, to: string, ctx: Context) {
+					if (to.endsWith("/SKILL.md")) {
+						await complete(dirname(to));
+					}
+					return super.renameFile(from, to, ctx);
+				}
+			})(root, "pi-env:remote");
+			const load = bundled(env, [script, font]);
+			const results = await Promise.all([load(), bundled(env, [font, script])(), bundled(env, [script, font])()]);
+			const path = results[0].at(0)?.path;
+			assert.ok(path !== undefined);
+			for (const skills of results) {
+				assert.equal(skills[0]?.path, path);
+			}
+			assert.equal(await readFile(path, "utf8"), text);
+			const dir = dirname(path);
+			await complete(dir);
+			assert.deepEqual((await readdir(dir)).sort(), ["SKILL.md", "assets", "scripts"]);
+			const writes = env.writeFileCalls;
+			assert.equal((await load())[0]?.path, path);
+			assert.equal((await bundled(env, [font, script])())[0]?.path, path);
+			assert.equal(env.writeFileCalls, writes, "warm and cold hits preserve the existing files");
+			await rm(join(dir, font.path));
+			assert.equal((await load())[0]?.path, path);
+			await complete(dir);
+
+			const local = new NodeExecutionEnv({ cwd: root });
+			for (const files of [
+				[script, { ...font, content: Uint8Array.of(0, 255) }],
+				[{ ...script, content: "echo changed" }, font],
+				[{ ...script, path: "renamed.sh" }, font],
+			]) {
+				const changed = (await bundled(local, files)()).at(0)?.path;
+				assert.ok(changed !== undefined);
+				assert.notEqual(changed, path);
+				for (const file of files) {
+					assert.deepEqual(await readFile(join(dirname(changed), file.path)), Buffer.from(file.content));
+				}
+			}
+			await complete(dir);
+		}),
+
+		it("skips remote cleanup after cancellation and bounds cleanup of an interrupted publish", async (t) => {
+			const root = await mkdtemp(join(process.env.TMPDIR ?? "/tmp", "pi-roam-skill-cleanup-"));
+			t.after(() => rm(root, { recursive: true, force: true }));
+			const held = new SkillsHeld();
+			const skill = { id: "guide", text: skillDoc("description: Guide.") };
+			held.attachPlugins(
+				new Box(new Map([["acme", { plugin: "acme", value: [skill] }]])),
+				new Box<MachineUploader>({ folder: async () => root }),
+			);
+			const turn = withCancel(context);
+			const cleanups: Context[] = [];
+			const env = new (class extends CountingRemoteEnv {
+				override async renameFile(from: string, _to: string, ctx: Context) {
+					if (ctx === turn.context) {
+						turn.cancel();
+					}
+					return { ok: false as const, error: new FileError("permission_denied", "denied", from) };
+				}
+				override remove(...args: Parameters<NodeExecutionEnv["remove"]>) {
+					cleanups.push(args[2]);
+					return super.remove(...args);
+				}
+			})(root, "pi-env:remote");
+			assert.deepEqual(await held.bundled(env, turn.context), []);
+			assert.equal(env.writeFileCalls, 1);
+			assert.equal(cleanups.length, 0, "no new request on an aborted link");
+			assert.deepEqual(await held.bundled(env, context), []);
+			assert.equal(cleanups.length, 1);
+			assert.ok(cleanups.at(0)?.abortSignal !== undefined, "cleanup on a live link has a deadline");
+
+			// A remote remove checks the signal before dispatch, but may still be in flight when the turn ends.
+			const closing = withCancel(context);
+			const pending = Promise.withResolvers<Awaited<ReturnType<NodeExecutionEnv["remove"]>>>();
+			t.mock.method(env, "remove", () => {
+				closing.cancel();
+				return pending.promise;
+			});
+			try {
+				assert.deepEqual(await held.bundled(env, closing.context), []);
+			} finally {
+				pending.resolve({ ok: true, value: undefined });
+			}
 		}),
 
 		it("uses the skill folder as a fallback name and skips text without a description", () => {
@@ -570,7 +685,8 @@ await describe("PluginSkills", async () => {
 				}, done);
 			};
 
-			const expandMention = async (name: string): Promise<ExpandedMention> => {
+			const expandMention = async (name: string, source?: "plugin"): Promise<ExpandedMention> => {
+				const subject = source === undefined ? { name } : { name, source };
 				await activeHarness.harness(context);
 				const { mentions } = await activeHarness.host.root(
 					async (ctx) =>
@@ -578,9 +694,7 @@ await describe("PluginSkills", async () => {
 							{
 								conversation: ROOT_CONVERSATION,
 								text: `@${name}`,
-								mentions: [
-									{ type: SkillMention.name, subject: { name }, label: name, at: 0, end: name.length + 1 },
-								],
+								mentions: [{ type: SkillMention.name, subject, label: name, at: 0, end: name.length + 1 }],
 								deadline: epochPlus(epochNow(), 30_000),
 							},
 							ctx,
@@ -612,6 +726,8 @@ await describe("PluginSkills", async () => {
 			);
 			assert.doesNotMatch(promptText, /Plugin review skill/);
 			assert.doesNotMatch(promptText, /secret-deploy/, "disable-model-invocation stays out of prompt");
+			assert.match(textOf(await expandMention("review")), /Project Review/);
+			assert.match(textOf(await expandMention("review", "plugin")), /From plugin\./);
 
 			const locMatch = promptText.match(
 				/<name>bundled-guide<\/name>\s*<description>[^<]+<\/description>\s*<location>([^<]+)<\/location>/,
@@ -671,6 +787,12 @@ await describe("PluginSkills", async () => {
 					sections.get("skills")?.includes("<name>bundled-guide</name>") === false,
 			);
 			assert.match(afterReload.get("skills") ?? "", /Added after reload\./);
+			await (await server.host.get(SkillsStore, {}, context)).set(
+				{ thing: skillsThing, switches: { user: true, project: true } },
+				context,
+			);
+			await askSections((sections) => sections.get("skills")?.includes("Project review skill.") === true);
+			assert.equal((await expandMention("review", "plugin")).mention.outcome, "unavailable");
 		}),
 	]);
 });

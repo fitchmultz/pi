@@ -208,6 +208,7 @@ export const AgentStore = sessionsPlugin.local("store", {
 				conversation: opt(ConversationKey),
 				location: LocationOrNull,
 				person: opt(PersonId),
+				movingSession: opt(SessionId),
 			}),
 		),
 		/** Sets the session's main conversation (a switch of the session's tree). */
@@ -467,7 +468,7 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 					},
 					ctx,
 				),
-			moveLocation: ({ agentThing, conversation, location, person }, ctx) =>
+			moveLocation: ({ agentThing, conversation, location, person, movingSession }, ctx) =>
 				onRow(
 					agentThing,
 					async (tx, row) => {
@@ -478,9 +479,15 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 							tx.update(agents, { agentThing }, { location, machine: machineOf(location) });
 						// A dropped move: the conversation follows its owner again.
 						if (conversation !== undefined)
-							await choose(tx, row, conversation, {
-								location: location === null ? UNSET : { kind: "set", value: location },
-							});
+							await choose(
+								tx,
+								row,
+								conversation,
+								{
+									location: location === null ? UNSET : { kind: "set", value: location },
+								},
+								movingSession,
+							);
 					},
 					ctx,
 				),
@@ -662,18 +669,21 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 
 		/**
 		 * Writes conversation `conversation`'s choices `chosen` (the others kept; none left: no row): the main conversation
-		 * (the row's `main`: known before any report), or one the worker reported; any other is refused.
+		 * (the row's `main`: known before any report), or one the worker registered or reported. Only its own
+		 * worker can move a conversation known solely to Durable.
 		 */
 		async function choose(
 			tx: Tx,
 			{ agentThing, session, main }: AgentLine,
 			conversation: ConversationKey,
 			chosen: Partial<StoredChoices>,
+			movingSession?: SessionId,
 		): Promise<void> {
 			const before = await tx.get(settings, { agentThing, conversation });
 			// A subagent is known from its registration, before the worker reports it.
 			if (
 				conversation !== main &&
+				movingSession !== session &&
 				!before?.name &&
 				(await tx.get(conversations, { agentThing, conversation })) === undefined
 			) {

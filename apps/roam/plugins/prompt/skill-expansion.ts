@@ -1,6 +1,6 @@
 // The skill mention type on the session's worker (target §6, "Mentions"): a mentioned skill expanded to pi's block.
-// The name is looked up in what the skills thing in effect offers where the conversation works, one per name after the
-// switches, so the mention names the skill `@` offered, also one kept from the model's list. Filesystem skills'
+// A plugin pick stays bound to the registry's unique skill of that name. Other mentions resolve by name after the
+// switches, including those kept from the model's list. Filesystem skills'
 // `SKILL.md` is read through the environment the conversation's tools get there, as the agents; materialized plugin
 // skills expand directly from their in-memory text.
 
@@ -71,8 +71,12 @@ async function skillAt(
 ): Promise<Found> {
 	const tools = await at.tools(context);
 	if (tools === undefined) return { kind: "unavailable", reason: NO_MACHINE };
+	// A plugin suggestion may have been picked before filesystem discovery finished. Never substitute a file.
+	const found =
+		subject.source === "plugin"
+			? await held.bundled(tools.env, context)
+			: await held.at(tools.location, context, tools.env);
 	const switches = heldSwitches(holding, SkillsKind) ?? ALL_OFF;
-	const found = await held.at(tools.location, context, tools.env);
 	const skill =
 		found === undefined ? undefined : offered(found, switches).offered.find(({ name }) => name === subject.name);
 	return skill === undefined ? { kind: "unavailable", reason: NOT_FOUND } : { kind: "skill", skill, tools };

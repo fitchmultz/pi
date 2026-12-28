@@ -6,11 +6,27 @@
 
 import assert from "node:assert/strict";
 import { after, afterEach, before, describe, it } from "node:test";
-import { BACKGROUND_CONTEXT as context, until } from "@earendil-works/pi-roam/v1";
+import { BACKGROUND_CONTEXT as context, defineFacet, until } from "@earendil-works/pi-roam/v1";
 import { Machine, type MachineId, ThisDevice } from "@earendil-works/pi-roam/v1/environments";
 import { OneThing } from "@earendil-works/pi-roam/v1/server";
-import { ids, ROOT_CONVERSATION, refused, within } from "@earendil-works/pi-roam/v1/testing";
+import {
+	builtInPlugin,
+	ids,
+	pluginFacet,
+	ROOT_CONVERSATION,
+	refused,
+	within,
+} from "@earendil-works/pi-roam/v1/testing";
+import {
+	AgentDoc,
+	configure,
+	defineExtension,
+	defineTask,
+	ROOT_CONVERSATION_ID,
+} from "@earendil-works/pi-roam/v1/worker";
+import { HarnessPlugins } from "@earendil-works/pi-roam/v1/worker/harness";
 import { type SessionsServer, sessionsServer, withMachines } from "../../../test/sessions-server.ts";
+import { conversationKey } from "../contract.ts";
 import { type HarnessWorld, harnessWorld, holdingOf, SETTINGS } from "./world.ts";
 
 let server: SessionsServer | undefined;
@@ -52,6 +68,62 @@ await describe("OpenHarness.moveLocation", async () => {
 	});
 
 	await Promise.all([
+		it("moves an unregistered task child without changing its agent, and rejects a missing conversation", async () => {
+			const s = requireServer();
+			const session = await s.session("Task child");
+			const owner = defineTask<null, { phase: "wait" }, null>({
+				name: "test.owner",
+				version: 1,
+				initial: () => ({ phase: "wait" }),
+				phases: {
+					wait: (_task, runtime, ctx) => runtime.sleepUntil(runtime.now() + 3_600_000, { phase: "wait" }, ctx),
+				},
+				abort: (_task, runtime, ctx) =>
+					runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), ctx),
+			});
+			const facet = defineFacet((_host, self) =>
+				self.contribute(HarnessPlugins, [defineExtension({ name: "test.tasks", tasks: [owner] })]),
+			);
+			world = await harnessWorld(context, {
+				server: s.n.host,
+				session,
+				standIn: false,
+				facets: [await pluginFacet(builtInPlugin("sessions"), "worker", context), { name: "test.tasks", facet }],
+			});
+			s.current.set(session, world.host.incarnation);
+			const harness = await world.harness(context);
+			await harness.ready(context);
+			const choices = {
+				tools: [],
+				model: { provider: "provider-1", modelId: "m2" },
+				thinkingLevel: "high",
+			} as const;
+			const child = await harness.durable.commit(async (tx) => {
+				const taskId = await tx.createTask(owner, null, {
+					ownership: { kind: "conversation" },
+					conversationId: ROOT_CONVERSATION_ID,
+				});
+				const { id } = await tx.createConversation({ ownership: { kind: "task", taskId } });
+				await configure(tx, id, choices);
+				return id;
+			}, context);
+			const conversation = conversationKey(child);
+			const location = { machine: requireMachine(), folder: await s.folder("/task") };
+			assert.deepEqual(await harness.moveLocation({ conversation, location }, context), location);
+			await until(
+				harness.locations,
+				(locations) => locations[conversation]?.folder === location.folder,
+				within("child moved", context),
+			);
+			await harness.ready(context);
+			assert.deepEqual(await harness.location(conversation, context), location);
+			await harness.durable.commit(async (tx) => {
+				const { tools, model, thinkingLevel } = await tx.doc(AgentDoc, child);
+				assert.deepEqual({ tools, model, thinkingLevel }, choices);
+			}, context);
+			await refused(harness.moveLocation({ conversation: ids.conversation("999"), location }, context), "invalid");
+		}),
+
 		it("moves a conversation through the agent thing, returning the placed location and updating live state", async () => {
 			const s = requireServer();
 			const device = requireMachine();

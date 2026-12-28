@@ -4,14 +4,7 @@
 // machine spells it. Its `deleted` also runs when the session's make was refused after A's `making`: it stops the
 // session's worker and deletes what it kept, runs the plugins' cleanup, then deletes A's rows.
 
-import {
-	type Caller,
-	type FacetHost,
-	type ListOf,
-	type PersonId,
-	type PiRoamPrincipal,
-	sessionOf,
-} from "@earendil-works/pi-roam/v1";
+import { type FacetHost, type ListOf, type PiRoamPrincipal, sessionOf } from "@earendil-works/pi-roam/v1";
 import { ServerRuntime, thingServer } from "@earendil-works/pi-roam/v1/server";
 import { checkModel, placedMove } from "./choice-checks.ts";
 import { AgentKind, type CompactionSettings, type ConversationInfo, type ConversationSetting } from "./contract.ts";
@@ -93,7 +86,16 @@ export function serveAgentThing(host: FacetHost<PiRoamPrincipal>): void {
 				// Placed once: every write of the move stores the same spelling.
 				moveLocation: async ({ location, ...at }, ctx) => {
 					const placed = location === null ? null : await placedMove(session, location, caller, ctx);
-					await store.moveLocation({ agentThing, ...at, location: placed, ...personOf(caller) }, ctx);
+					await store.moveLocation(
+						{
+							agentThing,
+							...at,
+							location: placed,
+							...(caller.kind === "person" ? { person: caller.person } : {}),
+							...(caller.kind === "agent" ? { movingSession: caller.session } : {}),
+						},
+						ctx,
+					);
 					return placed;
 				},
 				setCompaction: (args, ctx) => store.setCompaction({ agentThing, ...args }, ctx),
@@ -143,9 +145,4 @@ export function serveAgentThing(host: FacetHost<PiRoamPrincipal>): void {
 			await (await ctx.get(AgentStore, {})).remove({ agentThing }, ctx);
 		},
 	});
-}
-
-/** The person whose recent folders a move by `caller` writes: theirs when it is a person's, else none. */
-function personOf(caller: Caller): { readonly person?: PersonId } {
-	return caller.kind === "person" ? { person: caller.person } : {};
 }
