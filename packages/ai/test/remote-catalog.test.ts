@@ -69,6 +69,7 @@ describe("isUsableCatalogModel", () => {
 		const { provider: _provider, ...missingProvider } = chat;
 		expect(isUsableCatalogModel(missingInput)).toBe(false);
 		expect(isUsableCatalogModel(missingProvider)).toBe(false);
+		expect(isUsableCatalogModel({ ...chat, api: "" })).toBe(false);
 		expect(isUsableCatalogModel({ ...chat, cost: { ...chat.cost, tiers: [null] } })).toBe(false);
 		expect(isUsableCatalogModel({ ...image, output: undefined })).toBe(false);
 		expect(isUsableCatalogModel({ ...image, output: ["text"] })).toBe(false);

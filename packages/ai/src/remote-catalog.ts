@@ -108,7 +108,7 @@ const CatalogCost = openObject({
 const CatalogIdentity = {
 	id: str(),
 	name: str(),
-	api: str(),
+	api: str({ minLength: 1 }),
 	provider: str(),
 	baseUrl: str(),
 	input: arr(str()),
