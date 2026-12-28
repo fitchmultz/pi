@@ -5,7 +5,7 @@
 import { awaitWithContext, type Context } from "@earendil-works/pi-roam/v1";
 import { type ModelChoice, sameModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import type { ProviderRows } from "@earendil-works/pi-roam/v1/providers";
-import { useAction, useMessages } from "@earendil-works/pi-roam/v1/web";
+import { type Owned, useAction, useMessages } from "@earendil-works/pi-roam/v1/web";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ComposerProps } from "./contract.web.ts";
 import { messages } from "./messages.ts";
@@ -36,13 +36,14 @@ export type Pending = { readonly choice: ModelChoice; readonly over: readonly (M
 
 /**
  * The choice to show: `saved`, or the pick in flight through `setter` (`undefined`: the person may not choose);
- * `models` names a refused model. A pick is written at once. The worker follows that write separately, so even
+ * `models` names a refused model. Keep `owner` held while a pick waits or writes. The worker follows separately, so even
  * after the saved choice catches up, a send still needs to name the pick until the worker confirms it.
  */
 export function useModelChoice(
 	saved: ModelChoice | null | undefined,
 	setter: ModelSetter | undefined,
 	models: readonly ProviderRows[] | undefined,
+	owner?: Owned,
 ): ShownModelChoice {
 	const [pending, setPending] = useState<Pending>();
 	const [pick, setPick] = useState<{ choice: ModelChoice; afterPick: ShownModelChoice["afterPick"] }>();
@@ -54,7 +55,7 @@ export function useModelChoice(
 	if (pick !== undefined && !sameChoice(pick.choice, chosen)) setPick(undefined);
 	const dismiss = useCallback(() => setNotice(undefined), []);
 	// A pick's calls: two picks may be in flight (each one counts), a refusal in the reader's words.
-	const { overlap } = useAction();
+	const { overlap } = useAction(owner);
 	// `t` may be a new function each render; read through a ref when a pick fails, so `choose` keeps its identity while
 	// an answer streams (the footer is memoized on it).
 	const { t } = useMessages(messages);

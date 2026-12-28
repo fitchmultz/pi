@@ -20,7 +20,7 @@ import { asAgents } from "../../../test/sessions-server.ts";
 await describe("a send right after a pick", { skip: BROWSER_SKIP }, async () => {
 	for (const viewport of [DESKTOP, PHONE]) {
 		const by = viewport.phone ? "composer" : "command menu";
-		await it(`reaches the provider chosen in the ${by}`, async () => {
+		await it(`keeps the provider chosen in the ${by} and the thinking level picked before it landed`, async () => {
 			const w = await codingWorld(viewport);
 			const { page, loose } = w;
 			const { browser } = page;
@@ -71,6 +71,11 @@ await describe("a send right after a pick", { skip: BROWSER_SKIP }, async () => 
 					await browser.click('[data-command-row="faux-thinking"]');
 				}
 				await gatedFrames(page);
+				await browser.click("[data-composer-footer] [data-providers-thinking]");
+				await browser.click('[data-providers-levels] [data-providers-level="high"]');
+				await browser.wait(
+					`document.querySelector("[data-composer-footer] [data-providers-thinking]")?.textContent.includes("high")`,
+				);
 				await browser.type("[data-message]", "Check the selection");
 				if (viewport.phone) {
 					await browser.click("[data-composer-send]");
@@ -78,14 +83,20 @@ await describe("a send right after a pick", { skip: BROWSER_SKIP }, async () => 
 					await browser.enter();
 				}
 				await browser.wait(`document.querySelector("[data-message]")?.textContent.trim() === ""`);
+				// Neither the second setting nor the input can overtake a slow validation of the first choice.
 				const racing = await browser.evaluate<boolean>(
-					`window.gate.held.some(([, , bytes]) => new TextDecoder().decode(new Uint8Array(bytes)).includes("Check the selection"))`,
+					`window.gate.held.some(([, , bytes]) => /"high"|Check the selection/.test(new TextDecoder().decode(new Uint8Array(bytes))))`,
 				);
 				await releaseFrames(page);
 				const answer = '[data-transcript-answer="final"] p';
 				await browser.wait(`document.querySelector('${answer}') !== null`);
 				assert.equal(await browser.text(answer), "Selected");
-				assert.equal(racing, false, "submit left before the pick was accepted");
+				assert.deepEqual(await asAgents(page.server.host, loose, async (agent) => agent.model.value, context), {
+					provider: next,
+					model: "faux-thinking",
+					thinking: "high",
+				});
+				assert.equal(racing, false, "the second pick or the input left before the provider was accepted");
 				assert.deepEqual(browser.errors, []);
 			} finally {
 				await w.close();

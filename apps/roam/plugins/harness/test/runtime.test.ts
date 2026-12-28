@@ -484,7 +484,13 @@ describe("a submit", () => {
 				},
 			]);
 		}
-		const model = { ...CHOICE, provider: LATE, thinking: "high" } as const;
+		const model = {
+			...CHOICE,
+			provider: LATE,
+			thinking: "high",
+			persistence: "standard",
+			renewPersistentDeadline: false,
+		} as const;
 		const input = { text: "hi", requestId: "pick", author: SENDER, expectedModel: model };
 		const submitted = harness.submit(ROOT_CONVERSATION, input, context);
 		await turn();
@@ -515,6 +521,42 @@ describe("a submit", () => {
 			await assert.rejects(submitted, /selected model was not applied/);
 		} finally {
 			t.mock.timers.reset();
+		}
+	});
+
+	it("reports stalled parts separately from an unapplied pick", async (t) => {
+		const Slow = testNames.thing("slow", { version: 1, ticks: {}, input: obj({}) });
+		const loading = Promise.withResolvers<void>();
+		const started = Promise.withResolvers<void>();
+		world = await harnessWorld(context, {
+			holding: holdingOf({ [ModelProviderKind.name]: [PROVIDER], [Slow.name]: [PROVIDER] }),
+			settings: { ...SETTINGS, conversations: new Map([[ROOT_CONVERSATION, { model: CHOICE }]]) },
+			facets: [
+				partFacet("test.slow", Slow, () => ({
+					ready: () => {
+						started.resolve();
+						return loading.promise;
+					},
+				})),
+			],
+		});
+		const harness = await world.harness(context);
+		await started.promise;
+		const reported = t.mock.method(console, "error", () => {});
+		t.mock.timers.enable({ apis: ["setTimeout"] });
+		try {
+			const submitted = harness.submit(
+				ROOT_CONVERSATION,
+				{ text: "hi", requestId: "stalled", author: SENDER, expectedModel: CHOICE },
+				context,
+			);
+			await turn();
+			t.mock.timers.tick(READY_MS);
+			await assert.rejects(submitted, /session is not ready/);
+			assert.match(String(reported.mock.calls[0]?.arguments[0]), /the parts not ready/);
+		} finally {
+			t.mock.timers.reset();
+			loading.resolve();
 		}
 	});
 

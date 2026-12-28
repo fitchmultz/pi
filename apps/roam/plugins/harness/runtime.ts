@@ -300,9 +300,13 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 		} catch (error) {
 			if (context.abortSignal?.aborted === true) throw error;
 			if (over()) return;
-			if (expectedModel !== undefined) throw modelNotApplied();
+			if (expectedModel !== undefined && waiting === "the settings") throw modelNotApplied();
 			const why = bound.abortSignal?.aborted === true ? `not ready in ${READY_MS} ms` : "failed";
 			reportError(`pi-roam harness: ${runtime.value.session}: ${waiting} ${why}`, error, BACKGROUND_CONTEXT);
+			if (expectedModel !== undefined)
+				throw invalid("args", "harness: the session is not ready", {
+					message: messages.message("sessionNotReady"),
+				});
 		} finally {
 			clearTimeout(timer);
 			cancel();
@@ -435,7 +439,10 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 				if (
 					agent.model?.provider !== expectedModel.provider ||
 					agent.model.modelId !== expectedModel.model ||
-					(agent.thinkingLevel ?? "off") !== expectedModel.thinking
+					(agent.thinkingLevel ?? "off") !== expectedModel.thinking ||
+					(expectedModel.persistence !== undefined && agent.persistence !== expectedModel.persistence) ||
+					(expectedModel.renewPersistentDeadline !== undefined &&
+						agent.renewPersistentDeadline !== expectedModel.renewPersistentDeadline)
 				)
 					throw modelNotApplied();
 				refuseEnded();

@@ -132,19 +132,28 @@ function Wired(
 	const known = own.kind === "ready" ? own.held.data : undefined;
 	const restore = useRestore(agent?.can.archive, known?.archived);
 	const saved = known?.model;
-	const setter = useMemo<ModelSetter | undefined>(
-		() =>
-			configure === undefined
-				? undefined
-				: (choice, ctx) => configure.setModel({ conversation, model: choice }, ctx),
-		[configure, conversation],
-	);
+	// Each pick shows at once, but the server checks the offer before writing. A slower check for the first
+	// model must not undo a thinking level picked on top of it. A refusal still lets the next choice through.
+	const writing = useRef<Promise<unknown>>(undefined);
+	const setter = useMemo<ModelSetter | undefined>(() => {
+		if (configure === undefined) return undefined;
+		return async (choice, ctx) => {
+			const save = () => configure.setModel({ conversation, model: choice }, ctx);
+			const write = writing.current?.then(save, save) ?? save();
+			writing.current = write;
+			try {
+				await write;
+			} finally {
+				if (writing.current === write) writing.current = undefined;
+			}
+		};
+	}, [configure, conversation]);
 	const offered = useSessionModels(session, "own");
 	const models = offered.kind === "ready" ? offered.rows : undefined;
 	// The models refused or failed: said above the field, instead of waiting for them for good.
 	const unoffered =
 		offered.kind === "failed" ? offered.error : offered.kind === "unavailable" ? offered.why : undefined;
-	const choice = useModelChoice(saved, setter, models);
+	const choice = useModelChoice(saved, setter, models, configure);
 	// The choice loads with the agent thing: until then, as the models loading.
 	const shownModels = saved === undefined ? undefined : models;
 	const { t } = useMessages(messages);

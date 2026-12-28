@@ -9,6 +9,7 @@ export const messages = harnessPlugin.messages({
 	en: {
 		workEnded: "This session's work ended: it was archived or removed.",
 		modelNotApplied: "Message not sent. Check the model and thinking level, then try again.",
+		sessionNotReady: "Message not sent. This session isn't ready yet. Try again.",
 		// The heading a place's Settings groups every kind giving the agents tools under.
 		agentTools: "Agent tools",
 		// A tool switches kind's ticks and Settings (`toolSwitches`, `switchesPage`).
