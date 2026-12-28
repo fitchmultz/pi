@@ -49,6 +49,7 @@ import {
 	LocationOrNull,
 	MaxTurnsOrNull,
 	ModelChoiceOrNull,
+	PersistentStatus,
 	ROOT_MAIN,
 	RunState,
 	SubagentRow,
@@ -113,8 +114,8 @@ export const DesiredRow = obj({
 /** What the server's readers of an agent thing's desired state read (see `DesiredRow`). */
 export type DesiredRow = Static<typeof DesiredRow>;
 
-/** A conversation's row as `ConversationChoice` reads it: the model its worker reported, whether it is archived. */
-export const ObservedRow = obj({ model: ModelChoiceOrNull, archived: bool() });
+/** The worker's model and reasoning budget, and whether the conversation is archived. */
+export const ObservedRow = obj({ model: ModelChoiceOrNull, persistent: opt(PersistentStatus), archived: bool() });
 
 /** A conversation's reported model and archived state (see `ObservedRow`). */
 export type ObservedRow = Static<typeof ObservedRow>;
@@ -382,8 +383,14 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 			),
 			observed: self.queries(
 				conversations,
-				// The model and the archived flag alone: a report of activity runs it not again.
-				{ map: ({ model, archived }) => ({ model, archived: archived === 1 }), reads: ["model", "archived"] },
+				{
+					map: ({ model, archived, persistent }) => ({
+						model,
+						archived: archived === 1,
+						...(persistent === undefined ? {} : { persistent }),
+					}),
+					reads: ["model", "archived", "persistent"],
+				},
 				{
 					// The key.
 					one: ({ agentThing, conversation }: { agentThing: AgentThingId; conversation: ConversationKey }) =>
@@ -747,7 +754,9 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 				}
 			} else for (const conversation of report.ended ?? []) await ended(tx, row, conversation);
 			// What the worker observed; whether a conversation is archived is `archive`'s alone, never written here.
-			for (const { conversation, ...observed } of report.conversations ?? []) {
+			for (const { conversation, ...fields } of report.conversations ?? []) {
+				// An absent deadline on a whole report clears the column. A change updates only the fields it names.
+				const observed = report.kind === "whole" ? { persistent: undefined, ...fields } : fields;
 				// A row not there yet is the main conversation's first, or one the registry doesn't name (removed at the
 				// next whole report): a registered subagent's row is `addAgent`'s, with its flags, before any report names
 				// it.

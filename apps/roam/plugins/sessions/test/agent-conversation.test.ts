@@ -165,6 +165,7 @@ describe("admission by the agent thing's ticks", () => {
 			"read",
 			"returned",
 			"send",
+			"sent",
 			"stop",
 			"submit",
 			"take",
@@ -475,6 +476,25 @@ describe("who sends", () => {
 			["Ann", "Bob"],
 			"one input per sender",
 		);
+	});
+
+	it("sent answers only its caller's admitted request ids, for inputs and chat writes", async () => {
+		const ann = await s.n.person("Ann");
+		const bob = await s.n.person("Bob");
+		await feeding(ann, async (feed, ctx) => {
+			assert.equal(await feed.sent({ requestId: "r-sent" }, ctx), false, "nothing admitted yet");
+			await feed.submit({ parts: ["hello"], whenBusy: "steer", requestId: "r-sent" }, ctx);
+			assert.equal(await feed.sent({ requestId: "r-sent" }, ctx), true, "the input admitted");
+			await feed.submit({ parts: ["lunch?"], whenBusy: "steer", to: "people", requestId: "c-sent" }, ctx);
+			assert.equal(await feed.sent({ requestId: "c-sent" }, ctx), true, "the chat write admitted");
+			await feeding(bob, async (bobFeed, bobCtx) => {
+				assert.equal(
+					await bobFeed.sent({ requestId: "r-sent" }, bobCtx),
+					false,
+					"another person's id never answers",
+				);
+			});
+		});
 	});
 
 	it("the session's own worker and the server are refused: Send is a person's", async () => {
