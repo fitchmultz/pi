@@ -395,7 +395,8 @@ function PersonComposer(props: ComposerProps & { readonly person: PersonId }) {
 			actions.current?.clearHistory();
 			const recover =
 				latest.current.props.where.session !== undefined && latest.current.props.recovers?.(parts) !== false;
-			const start = store.sent(message, how, recover);
+			const expectedModel = latest.current.props.expectedModel?.(parts, how);
+			const start = store.sent(message, how, recover, expectedModel);
 			uploads.dismissLeftOut();
 			// Keep the model pick at submit, including a refusal while attachments are still uploading.
 			const { props } = latest.current;

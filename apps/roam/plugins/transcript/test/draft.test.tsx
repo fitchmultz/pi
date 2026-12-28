@@ -426,10 +426,13 @@ describe("a draft", () => {
 			model: ids.model("x"),
 			thinking: "high" as const,
 		};
-		const start = drafts.sent(["picked"] satisfies Message, { whenBusy: "steer", to: "agent" });
-		drafts.setExpectedModel(start.requestId, model);
+		const start = drafts.sent(["picked"] satisfies Message, { whenBusy: "steer", to: "agent" }, true, model);
+		assert.deepEqual(start.expectedModel, model, "the pick is kept on the start right away");
 		assert.deepEqual(drafts.pendingExpectedModel(start.requestId), model);
 		assert.deepEqual(drafts.read().unsent, [], "still active on this page");
+		const updated = { ...model, thinking: "low" as const };
+		drafts.setExpectedModel(start.requestId, updated);
+		assert.deepEqual(drafts.pendingExpectedModel(start.requestId), updated);
 	});
 
 	it("keeps a mention chip with a nested subject as it was, through storage", async () => {

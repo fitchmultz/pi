@@ -78,9 +78,11 @@ export type DraftStore = {
 	 * After a send: empties the draft, clears the failure and records `message` as pending with its own request id (a
 	 * single restored send sent unchanged keeps its own), for `beginSend`, `acknowledged`, `refused`, `returned` and
 	 * `unresolved`. Called with no message (a draft cleared without a send), records no pending action; `recover`
-	 * false (a new-session screen, whose retry could make another session) keeps no pending across a page load.
+	 * false (a new-session screen, whose retry could make another session) keeps no pending across a page load; an
+	 * `expectedModel` (a pick the send expects, read before it waits on uploads) is kept with the pending send and
+	 * identity right away.
 	 */
-	readonly sent: (message?: Message, how?: SendHow, recover?: boolean) => SendStart;
+	readonly sent: (message?: Message, how?: SendHow, recover?: boolean, expectedModel?: ModelChoice) => SendStart;
 	/** Updates pending send `send`'s message just before it goes out (its uploads landed as mentions). */
 	readonly beginSend: (send: number, message: Message) => void;
 	/** Send `requestId` answered: drops its pending record and identity, leaving any draft written since untouched. */
@@ -461,7 +463,7 @@ function draftStore(words: SlotHandle<Message | StoredDraft>, state: SlotHandle<
 			if (value !== read().value) write(value);
 		},
 		lost: () => partsOf(words.read()).lost,
-		sent: (message, how, recover = true) => {
+		sent: (message, how, recover = true, expectedModel) => {
 			const now = state.read();
 			const data = partsOf(words.read());
 			const target = message ?? EMPTY;
@@ -470,6 +472,7 @@ function draftStore(words: SlotHandle<Message | StoredDraft>, state: SlotHandle<
 			const kept = retained.length === 1 && after?.length === 0 ? retained[0] : undefined;
 			const sendHow = how ?? kept?.how ?? DEFAULT_HOW;
 			const requestId = kept?.requestId ?? uuidv7();
+			const expected = message === undefined ? undefined : (kept?.expectedModel ?? expectedModel);
 			const number =
 				Math.max(now.sends, ...data.pending.map((each) => each.send), ...now.restored.map((each) => each.send)) + 1;
 			let pending = data.pending;
@@ -478,7 +481,7 @@ function draftStore(words: SlotHandle<Message | StoredDraft>, state: SlotHandle<
 				outgoing.set(number, {
 					requestId,
 					how: sendHow,
-					...(kept?.expectedModel === undefined ? {} : { expectedModel: kept.expectedModel }),
+					...(expected === undefined ? {} : { expectedModel: expected }),
 				});
 				if (recover) {
 					const split = splitAttachments(target);
@@ -487,7 +490,7 @@ function draftStore(words: SlotHandle<Message | StoredDraft>, state: SlotHandle<
 						message: split.attachments.length === 0 ? withoutUploads(target) : split.words,
 						requestId,
 						how: sendHow,
-						...(kept?.expectedModel === undefined ? {} : { expectedModel: kept.expectedModel }),
+						...(expected === undefined ? {} : { expectedModel: expected }),
 						...(split.attachments.length === 0 ? {} : { attachments: split.attachments }),
 					};
 					pending = [...data.pending, record];
@@ -502,7 +505,7 @@ function draftStore(words: SlotHandle<Message | StoredDraft>, state: SlotHandle<
 				message: target,
 				how: sendHow,
 				requestId,
-				...(kept?.expectedModel === undefined ? {} : { expectedModel: kept.expectedModel }),
+				...(expected === undefined ? {} : { expectedModel: expected }),
 			};
 		},
 		beginSend: (send, message) => {

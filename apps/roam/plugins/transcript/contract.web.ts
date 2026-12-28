@@ -248,6 +248,12 @@ export type ComposerProps = {
 	 */
 	readonly recovers?: ((parts: readonly SendPart[]) => boolean) | undefined;
 	/**
+	 * The model pick a send of `parts` and `how` expects at its worker, read when its pending send record is made
+	 * (before waiting on uploads), so recovery after a page load or interrupted upload keeps the pick. Left out: none.
+	 * Read at send time, as `send`.
+	 */
+	readonly expectedModel?: ((parts: readonly SendPart[], how: SendHow) => ModelChoice | undefined) | undefined;
+	/**
 	 * Given while the agent works and the person may stop it: Stop replaces Send while the field is empty, and Escape
 	 * stops then (not while something is written). Read when pressed, as `send`.
 	 */

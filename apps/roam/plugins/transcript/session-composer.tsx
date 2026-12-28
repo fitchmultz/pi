@@ -17,7 +17,7 @@
 
 import { Composer as ElanorComposer, Notice } from "@earendil-works/elanor-react";
 import { type Context, isChordError, type SessionId, uuidv7 } from "@earendil-works/pi-roam/v1";
-import type { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
+import { type ModelChoice, sameModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import { Mentions, type MentionWhere } from "@earendil-works/pi-roam/v1/mentions";
 import type { ProviderRows } from "@earendil-works/pi-roam/v1/providers";
 import {
@@ -288,8 +288,15 @@ function Wired(
 					throw error;
 				}
 			};
-			// A recovered send already carries the model pick its original send expected: the worker checks it.
-			if (expectedModel !== undefined) return submit(expectedModel);
+			// A recovered send already carries the model pick its original send expected: the worker checks it. A new
+			// send's pick waits for its write to land first, even when its pending record already names it.
+			const confirmsPick =
+				expectedModel !== undefined &&
+				afterPick !== undefined &&
+				waitsForPick &&
+				expectedPick !== undefined &&
+				sameModelChoice(expectedPick, expectedModel);
+			if (expectedModel !== undefined && !confirmsPick) return submit(expectedModel);
 			if (afterPick === undefined || !waitsForPick) return submit();
 			// Keep the feed held across both waits, even if the person leaves the session.
 			const result = await sending(() =>
@@ -323,6 +330,13 @@ function Wired(
 	const recovers = useCallback(
 		(parts: readonly SendPart[]) => compact === undefined || compactAsked(parts) === undefined,
 		[compact],
+	);
+	const expectedModelAtSubmit = useCallback(
+		(parts: readonly SendPart[], how: SendHow) =>
+			afterPick !== undefined && !(how.to === "people" && !mentionsOwnAgent(parts, session))
+				? expectedPick
+				: undefined,
+		[afterPick, expectedPick, session],
 	);
 	const checkSent = useMemo<ComposerProps["checkSent"]>(
 		() => (sender === undefined ? undefined : (request, ctx) => sender.sent(request, ctx)),
@@ -380,6 +394,7 @@ function Wired(
 					send={send}
 					checkSent={checkSent}
 					recovers={recovers}
+					expectedModel={expectedModelAtSubmit}
 					check={check}
 					stop={busy ? stop : undefined}
 					footer={footer}
