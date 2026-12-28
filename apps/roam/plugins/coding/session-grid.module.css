@@ -1,0 +1,45 @@
+.sessions {
+	flex: 1;
+	min-height: 0;
+}
+
+.session {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	height: 100%;
+}
+
+/* When dragging an outer tab, hit its group's body rather than the nested layout. */
+.sessions > [data-pane-layout] > [data-dragging] .session {
+	pointer-events: none;
+}
+
+/* Leave the center and the composer for dropping a mention. Show which half will receive the session. */
+.edges {
+	position: absolute;
+	inset: 0;
+	pointer-events: none;
+	z-index: 1;
+}
+
+.edges[data-over]::after {
+	content: "";
+	position: absolute;
+	background: var(--semantic-color-background-fill-ghost-neutral-active);
+	border: var(--semantic-dimension-border-width-medium) solid var(--semantic-color-border-information);
+	border-radius: var(--semantic-dimension-radius-small);
+}
+
+.edges[data-over="left"]::after {
+	inset: 0 50% 0 0;
+}
+.edges[data-over="right"]::after {
+	inset: 0 0 0 50%;
+}
+.edges[data-over="top"]::after {
+	inset: 0 0 50%;
+}
+.edges[data-over="bottom"]::after {
+	inset: 50% 0 0;
+}

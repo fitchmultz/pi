@@ -291,8 +291,9 @@ export function closePane(tree: PaneNode, pane: PaneId): PaneNode {
 }
 
 /**
- * `tree` with `pane` moved into group `group` before its tab `before` (`null`, or a tab no longer there: last), active
- * there; `tree` itself when the pane or the group is gone.
+ * `tree` with `pane` moved into group `group` before its tab `before` (`null`, or a tab no longer there: last). A move
+ * within its own group keeps that group's active pane; a move into another group makes `pane` active there; `tree`
+ * itself when the pane or the group is gone.
  */
 export function movePane(tree: PaneNode, pane: PaneId, group: PaneGroupId, before: PaneId | null): PaneNode {
 	const source = groupOf(tree, pane);
@@ -303,13 +304,20 @@ export function movePane(tree: PaneNode, pane: PaneId, group: PaneGroupId, befor
 	if (source.paneGroup === group) {
 		const tabs = source.tabs.filter((tab) => tab !== pane);
 		tabs.splice(index > source.tabs.indexOf(pane) ? index - 1 : index, 0, pane);
-		return mapGroups(tree, (each) => (each.paneGroup === group ? { ...each, tabs, active: pane } : each));
+		return mapGroups(tree, (each) => (each.paneGroup === group ? { ...each, tabs } : each));
 	}
 	// The target group never empties here, so it survives the source's tidying.
 	const without = tidy(removeTab(tree, pane));
 	if (without === undefined) return freshGroup([pane]);
 	const moved = insertTab(without, group, pane, index);
 	return source.pending === pane ? pendingIfNone(moved, group, pane) : moved;
+}
+
+/** Opens `pane` alongside `group`, moving it there if it is already open. */
+export function openSplit(tree: PaneNode, pane: PaneId, group: PaneGroupId, edge: PaneEdge): PaneNode {
+	if (groupOf(tree, pane) !== undefined) return splitPane(tree, pane, group, edge);
+	// A pending open would replace a preview and change which tab the person dropped beside.
+	return holds(tree, group) ? splitGroup(tree, group, pane, edge) : tree;
 }
 
 /**

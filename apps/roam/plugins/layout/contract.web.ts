@@ -32,6 +32,7 @@ export {
 	neighbourOf,
 	openPane,
 	openPending,
+	openSplit,
 	type PaneDirection,
 	type PaneEdge,
 	type PaneEdit,
@@ -108,6 +109,8 @@ export type PaneDropAt = { readonly paneGroup: PaneGroupId; readonly edge: PaneE
  */
 export type PaneLayoutProps = {
 	readonly panes: readonly Pane[];
+	/** On desktop, let a lone pane supply its own tabs and title row without remounting it when a split opens. */
+	readonly bareSingle?: true;
 	readonly tree: PaneNode;
 	readonly onChange: (edit: PaneEdit) => void;
 	readonly focused: PaneId | undefined;

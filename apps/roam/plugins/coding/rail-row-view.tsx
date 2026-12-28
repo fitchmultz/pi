@@ -23,6 +23,7 @@ import {
 	memo,
 	type ReactNode,
 	useCallback,
+	useContext,
 	useMemo,
 	useRef,
 } from "react";
@@ -33,6 +34,7 @@ import { RailAccess } from "./rail-access.tsx";
 import { RowActions } from "./rail-menu.tsx";
 import type { LevelSource, RailMenus, RailModel, RowLook } from "./rail-model.ts";
 import { useFailure } from "./session-rows.tsx";
+import { rowSession, SessionSplits } from "./session-splits.ts";
 
 /** One rail row over `model` (see the file's head). */
 export function RailRowViewImpl({ row, model }: { readonly row: RailRow; readonly model: RailModel }) {
@@ -113,6 +115,7 @@ const RowLine = memo(function RowLine({
 	const text = useMessageText();
 	const failure = useFailure(row);
 	const link = useRef<HTMLAnchorElement>(null);
+	const splits = useContext(SessionSplits);
 	// An open place shows its icon's open form where it has one (a folder opened).
 	const shownKind = open && kindIcon !== undefined ? (OPEN_FORMS.get(kindIcon) ?? kindIcon) : kindIcon;
 	// The row's icon as a component of its own, for its menu's sheet: one per row and look.
@@ -155,7 +158,11 @@ const RowLine = memo(function RowLine({
 					ref={link}
 					className={styles.link}
 					href={href}
-					onDragStart={mention === undefined ? undefined : (event) => dragRow(event, row, mention, address(href))}
+					onDragStart={(event) => {
+						if (mention !== undefined) dragRow(event, row, mention, address(href));
+						splits?.current?.drag(rowSession(row));
+					}}
+					onDragEnd={() => splits?.current?.drag(undefined)}
 					onMouseEnter={(event) => titleClipped(event, row.name)}
 					// The primary button's or a touch's press: the click that follows opens the row.
 					onPointerDown={(event) => {
