@@ -46,9 +46,18 @@ async function togglesPrivate(page: ComponentPage): Promise<void> {
 	await waitFor(() => assert.equal(document.querySelector(CHECKBOX)?.getAttribute("aria-checked"), "true"));
 }
 
+/** Whether the page sent an All people hold, sent or held back by the gate. */
+function askedAllPeople(page: ComponentPage): boolean {
+	return (
+		page.frames.holds().some(({ contract }) => contract === AllPeople.name) ||
+		page.frames.held().some((frame) => frame.kind === "hold" && frame.contract === AllPeople.name)
+	);
+}
+
 await it("a sole owner's Pi: Private keeps its choice without the hint", async () => {
 	const { page } = await worldPage({ as: "owner", builtIns: [...BUILT_INS] }, async () => ({}));
 	await drawn(page);
+	assert.equal(askedAllPeople(page), true, "the owner asks All people");
 	await waitFor(() => assert.equal(hintShown(), null));
 	assert.equal(
 		document.querySelector("[data-coding-project-make]")?.textContent.includes("Only you, Admins"),
@@ -71,11 +80,7 @@ await it("a multi-person Pi: Private keeps the hint and the choice", async () =>
 await it("a non-owner: Private keeps the hint and choice without asking All people", async () => {
 	const { page } = await worldPage({ as: "editor", builtIns: [...BUILT_INS] }, async () => ({}));
 	await drawn(page);
-	assert.equal(
-		page.calls.log.some(({ contract }) => contract === AllPeople.name),
-		false,
-		"All people, an owner's list, is not asked",
-	);
+	assert.equal(askedAllPeople(page), false, "All people, an owner's list, is not asked");
 	assert.equal(hintShown(), "Only you, Admins, and people you add here can see it.");
 	await togglesPrivate(page);
 	assert.deepEqual(page.errors, []);
@@ -114,11 +119,7 @@ await it("an owner while the reader is unknown: Private keeps the hint and does 
 	page.frames.gate(Me.name);
 	page.render(<ProjectMake blocked={false} onState={() => {}} workspace={page.team} />);
 	await present(CHECKBOX);
-	assert.equal(
-		page.calls.log.some(({ contract }) => contract === AllPeople.name),
-		false,
-		"All people waits for the reader to be known as an owner",
-	);
+	assert.equal(askedAllPeople(page), false, "All people waits for the reader to be known as an owner");
 	assert.equal(hintShown(), "Only you, Admins, and people you add here can see it.");
 	await togglesPrivate(page);
 	page.frames.release();
