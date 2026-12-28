@@ -675,41 +675,57 @@ export class Agent {
 		const run = this.activeRun;
 		const eligible = () => this.canSteer?.() ?? (!this.transformContext && !this.onPayload);
 		let nextChange: AbortSignal | undefined;
+		let revision = 0;
+		let countedChange: AbortSignal | undefined;
+		const countChange = (change: AbortSignal): void => {
+			if (change.aborted && change !== countedChange) {
+				countedChange = change;
+				revision++;
+			}
+		};
 		return {
 			steering: {
 				get signal() {
 					return nextChange ?? agent.steeringSignal;
 				},
+				get revision() {
+					return revision;
+				},
 				offer: async (send) => {
 					// A refused batch remains queued. Only another edit should offer it again.
 					const change = this.nextSteeringChange;
 					nextChange = change;
-					const queued = this.steeringQueue.peek();
-					if (!queued.length || !queued.every((m) => m.role === "user") || !eligible()) return;
-					let prepared: UserMessage[] | undefined;
-					let input: UserMessage[];
 					try {
-						prepared = this.prepareSteering ? await this.prepareSteering(queued, model, signal) : queued;
-						if (prepared?.length !== queued.length) return;
-						// Media conversion may edit its input. Never give it the journal or rollback copy.
-						const converted = await this.convertToLlm(structuredClone(prepared));
-						if (converted.length !== queued.length || !converted.every((m) => m.role === "user")) return;
-						input = converted;
-					} catch {
-						// Preparation is speculative. Ordinary delivery still owns the original inputs.
-						return;
-					}
-					if (this.activeRun !== run || signal.aborted || this.state.model !== selection || !eligible()) return;
-					const restore = () => {
-						if (this.submissions.delete(input)) {
-							nextChange = change;
-							this.restoreSteering(queued);
+						const queued = this.steeringQueue.peek();
+						if (!queued.length || !queued.every((m) => m.role === "user") || !eligible()) return;
+						let prepared: UserMessage[] | undefined;
+						let input: UserMessage[];
+						try {
+							prepared = this.prepareSteering ? await this.prepareSteering(queued, model, signal) : queued;
+							if (prepared?.length !== queued.length) return;
+							// Media conversion may edit its input. Never give it the journal or rollback copy.
+							const converted = await this.convertToLlm(structuredClone(prepared));
+							if (converted.length !== queued.length || !converted.every((m) => m.role === "user")) return;
+							input = converted;
+						} catch {
+							// Preparation is speculative. Ordinary delivery still owns the original inputs.
+							return;
 						}
-					};
-					if (!this.steeringQueue.submit(queued, () => send(input, restore))) return;
-					nextChange = undefined;
-					this.submissions.set(input, { queued, prepared, committed: 0 });
-					this.onSteeringChange?.({ kind: "sent", messages: queued });
+						if (this.activeRun !== run || signal.aborted || this.state.model !== selection || !eligible()) return;
+						const restore = () => {
+							if (this.submissions.delete(input)) {
+								nextChange = change;
+								countChange(change);
+								this.restoreSteering(queued);
+							}
+						};
+						if (!this.steeringQueue.submit(queued, () => send(input, restore))) return;
+						nextChange = undefined;
+						this.submissions.set(input, { queued, prepared, committed: 0 });
+						this.onSteeringChange?.({ kind: "sent", messages: queued });
+					} finally {
+						countChange(change);
+					}
 				},
 			},
 			commit: (input) => this.submissions.get(input)!.prepared,

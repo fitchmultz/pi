@@ -31,7 +31,7 @@
 ### Fixed
 
 - Live steering now runs request hooks and fits attachments before sending. Compaction preserves pending tool media, accounts for replay signatures, falls back to text when native summaries fail, and keeps summaries readable after switching models.
-- Background codemode calls keep distinct keys across restarts, and returned inline images display as images.
+- Background codemode calls keep distinct keys across restarts, and returned inline images display as images after validating their base64 and image format.
 - Fuzzy edits preserve untouched text on the same line, Unicode boundaries and literal carriage returns. Editing invalid UTF-8 now fails without rewriting the file ([#10655](https://github.com/earendil-works/pi/issues/10655)).
 - An aborted or timed-out `NodeExecutionEnv.exec()` shell command on macOS no longer lets a waiting shell go on to its later steps after the current step is killed. A step that the shell was starting when the kill landed, which that kill can miss, is now killed as soon as `NodeExecutionEnv` sees the shell exit; the same applies when `cleanup()` kills the command.
 - SQLite refuses oversized input and write admissions without failing the Session. An already queued input or write whose encoded entry cannot fit settles `unanswered` with `input_too_large` (without advancing head or resetting an active `postTools` run), preserving the current answer and allowing valid queued items to continue. Idle `Conversation.submit()` checks admission once per commit. Actual commit and uncertain storage failures remain fatal.

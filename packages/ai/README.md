@@ -1572,7 +1572,7 @@ Pi retries a failed handshake twice by default (`maxRetries` overrides this). At
 
 For [GPT-6 mid-turn steering](https://developers.openai.com/api/docs/guides/steering), use the public API with an OpenAI API key or the gateway passthrough. Conversation-bound requests, automatic compaction, multi-agent requests and `disableContinuation: true` use ordinary queueing.
 
-The [Agent](../agent/README.md#steering-and-follow-up) supplies `StreamOptions.steering`. A custom queue reserves messages only when `send` returns `true`. The adapter returns those messages in a `steered` event when the next response starts, or calls `restore` for ordinary delivery. Record each `steered` event's `message` and `input` in order; `result()` returns only the final response.
+The [Agent](../agent/README.md#steering-and-follow-up) supplies `StreamOptions.steering`. A custom queue reserves messages only when `send` returns `true`. The adapter returns those messages in a `steered` event when the next response starts, or calls `restore` for ordinary delivery. Record each `steered` event's `message` and `input` in order; `result()` returns only the final response. A queue whose `signal` remains aborted after declining a batch can expose a monotonic `revision` so a genuine change still triggers another offer.
 
 ### OpenAI Compatibility Settings
 

@@ -117,7 +117,7 @@ function valueText(value: unknown): string {
  * Append the script's return value as output items without `JSON.stringify`-ing large media payloads. Host-issued
  * handles project to deferred attachments, and inline images and audio follow the regular media path.
  */
-function appendReturnValue(output: OutputItem[], value: unknown): void {
+async function appendReturnValue(output: OutputItem[], value: unknown): Promise<void> {
 	if (typeof value === "object" && value !== null && !Array.isArray(value)) {
 		const block = value as Record<string, unknown>;
 		const type = block.type;
@@ -155,12 +155,53 @@ function appendReturnValue(output: OutputItem[], value: unknown): void {
 		}
 		if ((type === "audio" || type === "image") && typeof block.data === "string") {
 			if (note !== undefined) output.push({ type: "text", text: note });
-			const media = { data: block.data, mimeType: typeof block.mimeType === "string" ? block.mimeType : "" };
-			output.push(type === "image" ? { type: "image", ...media } : { type: "audio", ...media });
+			if (type === "image") {
+				output.push(await formatInlineImage(block.data));
+			} else {
+				output.push({
+					type: "audio",
+					data: block.data,
+					mimeType: typeof block.mimeType === "string" ? block.mimeType : "",
+				});
+			}
 			return;
 		}
 	}
 	output.push({ type: "text", text: valueText(value) });
+}
+
+/** Validate returned image data like `image()`: base64, then sniff a supported image signature. */
+async function formatInlineImage(data: string): Promise<OutputItem> {
+	const base64 = data.replace(/\s+/g, "");
+	if (base64.length === 0 || base64.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(base64)) {
+		return {
+			type: "text",
+			text: "[Image omitted: invalid image output. The image data is not valid base64 (truncated or corrupted?)]",
+		};
+	}
+	let bytes: Uint8Array;
+	try {
+		bytes = fromBase64(base64);
+	} catch (error) {
+		return { type: "text", text: `[Image omitted: invalid base64 (${errorMessage(error)})]` };
+	}
+	let detected: string | undefined;
+	try {
+		detected = await detectMediaMime(mediaReader(bytes));
+	} catch (error) {
+		return { type: "text", text: `[Image omitted: ${errorMessage(error)}]` };
+	}
+	if (
+		detected === undefined ||
+		assertSupportedMedia(detected) !== "image" ||
+		IMAGE_EXTENSIONS[detected] === undefined
+	) {
+		return {
+			type: "text",
+			text: "[Image omitted: invalid image output. The image data is not a PNG, JPEG, GIF, or WebP image]",
+		};
+	}
+	return { type: "image", data: base64, mimeType: detected };
 }
 
 function recordToStoredMedia(record: CodemodeAttachmentRecord): StoredMedia {
@@ -486,7 +527,7 @@ export async function formatResult(
 	attachments?: CodemodeAttachmentSummary[];
 }> {
 	const output: OutputItem[] = [...result.output];
-	if (result.ok && result.value !== undefined) appendReturnValue(output, result.value);
+	if (result.ok && result.value !== undefined) await appendReturnValue(output, result.value);
 	const resolver = options.resolveAttachment ?? createAttachmentResolver(options.attachments, options.blobs);
 	const { items, attachments } = await formatItems(output, resolver, options.blobs);
 	if (!result.ok) items.push({ type: "text", text: `Script error:\n${formatError(result, options.calls)}` });

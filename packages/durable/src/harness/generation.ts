@@ -1150,6 +1150,7 @@ async function requestSteering(runtime: Runtime, attempt: number, activeModel: (
 	const { taskId, conversationId } = runtime;
 	const watch = await runtime.watchDoc(InboxDoc, conversationId, context);
 	let wake = new AbortController();
+	let revision = 0;
 	let stopped = false;
 	let offering: Promise<void> | undefined;
 	let sent: Offer | undefined;
@@ -1171,8 +1172,12 @@ async function requestSteering(runtime: Runtime, attempt: number, activeModel: (
 	};
 	const notify = () => {
 		if (!ready()) return;
-		if (select().length > 0) wake.abort();
-		else if (wake.signal.aborted) wake = new AbortController();
+		if (select().length > 0) {
+			if (!wake.signal.aborted) {
+				wake.abort();
+				revision++;
+			}
+		} else if (wake.signal.aborted) wake = new AbortController();
 	};
 	watch?.start(async (call) => {
 		if (call.kind === "value") notify();
@@ -1253,6 +1258,9 @@ async function requestSteering(runtime: Runtime, attempt: number, activeModel: (
 	const steering: Steering = {
 		get signal() {
 			return wake.signal;
+		},
+		get revision() {
+			return revision;
 		},
 		async offer(send) {
 			if (!ready()) return;

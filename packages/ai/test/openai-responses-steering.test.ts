@@ -61,9 +61,7 @@ function queue(...batches: UserMessage[][]) {
 	const restore = vi.fn<() => void>();
 	const steering: NonNullable<SimpleStreamOptions["steering"]> = {
 		get signal() {
-			return batches.length > 0 && restore.mock.calls.length === 0
-				? AbortSignal.abort()
-				: new AbortController().signal;
+			return batches.length > 0 ? AbortSignal.abort() : new AbortController().signal;
 		},
 		async offer(send) {
 			const batch = batches[0];
@@ -605,6 +603,91 @@ describe("Responses WebSocket steering", () => {
 		expect(child.responseId, child.errorMessage).toBe("child");
 		expect(attempts).toBe(2);
 		expect(restore).toHaveBeenCalledTimes(failure === "failed" ? 1 : 0);
+	});
+
+	it("does not spin on a refused batch while the public queue remains aborted", async () => {
+		const controller = new AbortController();
+		const audio: UserMessage = {
+			role: "user",
+			timestamp: 2,
+			content: [{ type: "audio", mimeType: "audio/wav", data: "AA==" }],
+		};
+		let attempts = 0;
+		harness.onSend((socket) => created(socket));
+		const response = request([prompt], {
+			signal: controller.signal,
+			steering: {
+				get signal() {
+					return attempts >= 1000 ? new AbortController().signal : AbortSignal.abort();
+				},
+				async offer(send) {
+					attempts++;
+					send([audio], () => {});
+				},
+			},
+		});
+		const attemptsBeforeImmediate = await new Promise<number>((resolve) => {
+			setImmediate(() => resolve(attempts));
+		});
+		expect(attemptsBeforeImmediate).toBe(1);
+		expect(attempts).toBe(1);
+		controller.abort();
+		await response.result();
+	});
+
+	it("re-arms on a genuine signal change after refusing audio", async () => {
+		const wake = new AbortController();
+		let phase: "audio" | "ready" = "audio";
+		let delivered = false;
+		const firstOffer = Promise.withResolvers<undefined>();
+		const restore = vi.fn<() => void>();
+		harness.onSend((socket) => created(socket));
+		harness.onSend((socket) => {
+			socket.emitMessage(accepted);
+			complete(socket, "parent", [], true);
+			emitSimpleReply(socket, "child", "msg", "ok");
+		});
+		const response = request([prompt], {
+			steering: {
+				get signal() {
+					if (phase === "audio") {
+						return AbortSignal.abort();
+					}
+					if (delivered) {
+						return new AbortController().signal;
+					}
+					return wake.signal;
+				},
+				async offer(send) {
+					if (phase === "audio") {
+						phase = "ready";
+						send(
+							[
+								{
+									role: "user",
+									timestamp: 2,
+									content: [{ type: "audio", mimeType: "audio/wav", data: "AA==" }],
+								},
+							],
+							() => {},
+						);
+						firstOffer.resolve(undefined);
+						return;
+					}
+					if (send([update], restore)) {
+						delivered = true;
+					}
+				},
+			},
+		});
+		await firstOffer.promise;
+		await new Promise<void>((resolve) => {
+			setImmediate(resolve);
+		});
+		wake.abort();
+		const child = await response.result();
+		expect(child.responseId, child.errorMessage).toBe("child");
+		expect(restore).not.toHaveBeenCalled();
 	});
 
 	it("refuses late offers and removes the old listener on socket reuse", async () => {

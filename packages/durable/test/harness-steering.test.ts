@@ -657,4 +657,33 @@ describe("live steering", () => {
 		});
 		await reopened.harness.close(context);
 	});
+
+	it("advances its signal revision when new input arrives during a declined offer", async () => {
+		const entered = Promise.withResolvers<undefined>();
+		const gate = Promise.withResolvers<undefined>();
+		const setup = chatSetup();
+		addHooks(setup.registry, GenerationTask, {
+			beforeRequest: async ({ messages }) => {
+				if (messages.some((message) => textOf(message) === "first")) {
+					entered.resolve(undefined);
+					await gate.promise;
+				}
+			},
+		});
+		const { harness, steering, steer } = await openStream("all", new ControlledStorage(), setup);
+		try {
+			await steer("first");
+			await waitFor(() => steering.signal.aborted);
+			const before = required(steering.revision);
+			const pending = steering.offer(vi.fn<Send>(() => false));
+			await entered.promise;
+			await steer("second");
+			gate.resolve(undefined);
+			await pending;
+			expect(required(steering.revision)).toBeGreaterThan(before);
+			expect(steering.signal.aborted).toBe(true);
+		} finally {
+			await harness.close(context);
+		}
+	});
 });

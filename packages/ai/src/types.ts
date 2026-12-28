@@ -259,9 +259,12 @@ export interface StreamOptions extends ProviderRequestOptions<Model<Api>> {
 	 * Optional live user queue. A capable transport requests one batch at a time using the current
 	 * wakeup signal. Reserve those messages only if `send` returns true. The transport then either
 	 * reports their exact identities in `steered` or calls `restore` to resume normal queue delivery.
+	 * `revision` is an optional monotonic counter that advances when a genuine queue change occurs
+	 * while an offer is in flight, since `signal` may remain aborted for a level-triggered queue.
 	 */
 	steering?: {
 		readonly signal: AbortSignal;
+		readonly revision?: number;
 		offer(send: (messages: UserMessage[], restore: () => void) => boolean): Promise<void>;
 	};
 	temperature?: number;

@@ -1016,6 +1016,23 @@ describe("codemode multimodal handles and media output", () => {
 				.map((part) => part.text)
 				.join(""),
 		).not.toContain(pngB64);
+		const malformed = await formatResult(
+			{
+				ok: true,
+				value: { type: "image", data: "!!!", mimeType: "image/png" },
+				output: [],
+				calls: [],
+				storeWrites: { set: {}, delete: [] },
+			},
+			baseOptions,
+		);
+		expect(malformed.content.some((part) => part.type === "image")).toBe(false);
+		expect(
+			malformed.content
+				.filter((part) => part.type === "text")
+				.map((part) => part.text)
+				.join("\n"),
+		).toContain("[Image omitted: invalid image output. The image data is not valid base64");
 		const bigWav = buildWav(MEDIA_INLINE_MAX_BYTES + 4096);
 		const bigWavB64 = Buffer.from(bigWav).toString("base64");
 

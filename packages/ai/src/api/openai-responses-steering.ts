@@ -13,11 +13,19 @@ import { convertResponsesMessages, OPENAI_RESPONSES_TOOL_CALL_PROVIDERS } from "
 
 type Queue = NonNullable<StreamOptions["steering"]>;
 type SteeringEvent = Extract<ResponsesServerEvent, { type: `response.steer.${string}` }>;
-type Submission = { parentId: string; messages: UserMessage[]; input: ResponseInput; restore: () => void };
+type Submission = {
+	parentId: string;
+	messages: UserMessage[];
+	input: ResponseInput;
+	restore: () => void;
+	signal: AbortSignal;
+	revision: number | undefined;
+};
 type Phase =
 	| { kind: "listening"; signal: AbortSignal; offer: () => void }
 	| { kind: "sent"; submission: Submission }
 	| { kind: "accepted"; submission: Submission; id: string };
+type Listening = { readonly signal: AbortSignal; readonly revision: number | undefined };
 
 export interface PendingSteering {
 	id: string;
@@ -75,12 +83,21 @@ export class ResponsesSteering {
 		this.listen(parentId);
 	}
 
-	private listen(parentId: string, previous?: AbortSignal): void {
+	private listen(parentId: string, previous?: Listening): void {
 		const signal = this.queue.signal;
-		if (signal === previous) {
+		const revision = this.queue.revision;
+		const changed =
+			previous !== undefined &&
+			revision !== undefined &&
+			previous.revision !== undefined &&
+			revision !== previous.revision;
+		if (previous !== undefined && !changed && (signal === previous.signal || signal.aborted)) {
+			// Wait for a genuine change: an unchanged aborted signal is the declined batch, not a new offer.
+			this.phase = undefined;
 			return;
 		}
 		const offer = () => {
+			const offerRevision = this.queue.revision;
 			// The queue can be preparing attachments while the response reaches its terminal event.
 			void this.queue
 				.offer((messages, restore) => {
@@ -107,7 +124,10 @@ export class ResponsesSteering {
 						previous_response_id: parentId,
 						input,
 					});
-					this.phase = { kind: "sent", submission: { parentId, messages, input, restore } };
+					this.phase = {
+						kind: "sent",
+						submission: { parentId, messages, input, restore, signal, revision: offerRevision },
+					};
 					return true;
 				})
 				.catch(() => {
@@ -115,7 +135,7 @@ export class ResponsesSteering {
 				})
 				.finally(() => {
 					if (this.isListening(offer)) {
-						this.listen(parentId, signal);
+						this.listen(parentId, { signal, revision: offerRevision });
 					}
 				});
 		};
@@ -156,7 +176,10 @@ export class ResponsesSteering {
 				this.phase = undefined;
 				phase.submission.restore();
 				if (this.live && this.signal?.aborted !== true) {
-					this.listen(phase.submission.parentId);
+					this.listen(phase.submission.parentId, {
+						signal: phase.submission.signal,
+						revision: phase.submission.revision,
+					});
 				}
 				break;
 			}
