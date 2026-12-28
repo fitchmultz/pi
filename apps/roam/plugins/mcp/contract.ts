@@ -104,11 +104,6 @@ export function isValidSecretKey(key: string): boolean {
 	return SECRET_KEY_RE.test(key);
 }
 
-/** Whether an untrusted `value` has the shape of a `SecretReference`. */
-export function isSecretReference(value: unknown): value is SecretReference {
-	return validateSecretReference(value) === undefined;
-}
-
 /** Validates an untrusted `SecretReference` at a trust boundary; returns a value-free reason when invalid. */
 export function validateSecretReference(value: unknown): string | undefined {
 	if (typeof value !== "object" || value === null || Array.isArray(value)) {

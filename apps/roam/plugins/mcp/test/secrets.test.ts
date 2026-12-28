@@ -24,7 +24,14 @@ import {
 	withTicks,
 } from "@earendil-works/pi-roam/v1";
 import { FileVaultKind } from "@earendil-works/pi-roam/v1/secrets";
-import { callerKey, makeThing, OneThing, openNodeSqliteDatabase, Things } from "@earendil-works/pi-roam/v1/server";
+import {
+	callerKey,
+	fetchWithEndpointHeaders,
+	makeThing,
+	OneThing,
+	openNodeSqliteDatabase,
+	Things,
+} from "@earendil-works/pi-roam/v1/server";
 import { Secrets, withSecret } from "@earendil-works/pi-roam/v1/server/secrets";
 import { ids, type TestServer, testServer, within } from "@earendil-works/pi-roam/v1/testing";
 import { RUNTIME, THINGS } from "../../../test/things/world.ts";
@@ -49,16 +56,12 @@ import {
 import { exportPiFileConfig, layerEntriesOf } from "../pi-file-config.ts";
 import { mcpPlugin } from "../plugin.ts";
 import {
-	mergeMcpHeaders,
 	REDACTED,
 	RedactingStderrBuffer,
-	redactMcpDebugData,
 	redactMcpError,
 	redactMcpSecretValues,
-	redactMcpTransportForDebug,
 	resolveMcpTransportConfig,
-	withExplicitHeadersFetch,
-} from "../server.ts";
+} from "../secret-config.ts";
 import { McpSignIns, serveSignIns } from "../sign-ins.ts";
 import {
 	LEGACY_LIFE,
@@ -203,6 +206,18 @@ for await (const line of createInterface({ input: process.stdin, crlfDelay: Infi
 
 await test("MCP secrets-backed headers and env", async (root) => {
 	await root.test("boundary validation and redaction", async (t) => {
+		await t.test("strips URL userinfo through the final @, including across stderr chunks", () => {
+			const url = "https://alice:p@ssword@example.org/mcp";
+			const expected = "https://example.org/mcp";
+			assert.equal(redactMcpSecretValues(url, []), expected);
+			for (const parts of [[url], ["https://alice:p@", "ssword@example.org/mcp"]]) {
+				const stderr = new RedactingStderrBuffer(64, ["session_key"]);
+				for (const part of parts) {
+					stderr.push(part);
+				}
+				assert.equal(stderr.text(), expected);
+			}
+		});
 		await t.test("removes URL credentials before truncating stderr", () => {
 			const buffer = new RedactingStderrBuffer(24, ["token"]);
 			buffer.push("https://user:password@example.org/mcp");
@@ -226,36 +241,6 @@ await test("MCP secrets-backed headers and env", async (root) => {
 				buffer.push(`${value.slice(split)}: done`);
 				assert.equal(buffer.text(), `${"x".repeat(16)}${REDACTED}: done`);
 			}
-		});
-
-		await t.test("only exposes valid secret identifiers in debug data", () => {
-			assert.deepEqual(redactMcpDebugData({ secret: "unconfigured" }), { secret: REDACTED });
-			for (const prefix of ["AKIA", "ASIA"]) {
-				const secret = prefix + "A".repeat(16);
-				assert.deepEqual(redactMcpDebugData({ secret }, [], new Set([secret])), { secret: REDACTED });
-			}
-			assert.deepEqual(
-				redactMcpDebugData(
-					[
-						{ secret: "api_key", key: "token" },
-						{ secret: "sk_live_resolved" },
-						{ secret: "team-key" },
-						{ secret: "https://example.org" },
-						{ secret: "raw", clientId: "app" },
-						{ secret: "api_key", key: "team-key" },
-					],
-					["team-key"],
-					new Set(["api_key", "team-key", "sk_live_resolved"]),
-				),
-				[
-					{ secret: "api_key", key: "token" },
-					{ secret: REDACTED },
-					{ secret: REDACTED },
-					{ secret: REDACTED },
-					{ secret: REDACTED, clientId: "app" },
-					{ secret: "api_key", key: REDACTED },
-				],
-			);
 		});
 
 		await t.test(
@@ -317,27 +302,6 @@ await test("MCP secrets-backed headers and env", async (root) => {
 		await t.test(
 			"preserves case-insensitive precedence of resolved explicit headers over defaults and strips them on cross-origin redirects",
 			async () => {
-				const merged = mergeMcpHeaders(
-					{
-						authorization: "Bearer default-token",
-						accept: "application/json, text/event-stream",
-						"x-client": "default-client",
-						"x-keep": "kept",
-					},
-					{
-						Authorization: "Bearer explicit-secret",
-						"X-Client": "custom-client",
-						"X-Added": "added",
-					},
-				);
-				assert.deepEqual(merged, {
-					accept: "application/json, text/event-stream",
-					"x-keep": "kept",
-					Authorization: "Bearer explicit-secret",
-					"X-Client": "custom-client",
-					"X-Added": "added",
-				});
-
 				// Same-origin redirect retains injected secret headers; cross-origin redirect strips injected AND standard credential headers.
 				const hops: Array<{
 					url: string;
@@ -347,9 +311,9 @@ await test("MCP secrets-backed headers and env", async (root) => {
 					proxyAuth: string | null;
 					keep: string | null;
 				}> = [];
-				const wrapped = withExplicitHeadersFetch(
-					{ "X-API-Key": "top-secret-key" },
+				const wrapped = fetchWithEndpointHeaders(
 					"https://api.example.com/start",
+					{ "X-API-Key": "top-secret-key" },
 					async (input, init) => {
 						const url = input instanceof URL ? input.href : input;
 						const hdrs = new Headers(init?.headers);
@@ -388,6 +352,7 @@ await test("MCP secrets-backed headers and env", async (root) => {
 					method: "POST",
 					headers: {
 						"X-Public": "yes",
+						"x-api-key": "transport-default",
 						Authorization: "Bearer oauth-tok",
 						Cookie: "sid=secret",
 						"Proxy-Authorization": "Basic proxy",
@@ -440,9 +405,9 @@ await test("MCP secrets-backed headers and env", async (root) => {
 
 				// 303 preserves HEAD method, and non-http(s) redirect protocols are rejected.
 				const methods: string[] = [];
-				const headFetch = withExplicitHeadersFetch(
-					{ "X-API-Key": "k" },
+				const headFetch = fetchWithEndpointHeaders(
 					"https://api.example.com/head",
+					{ "X-API-Key": "k" },
 					async (input, init) => {
 						const url = input instanceof URL ? input.href : input;
 						methods.push(init?.method ?? "GET");
@@ -454,9 +419,9 @@ await test("MCP secrets-backed headers and env", async (root) => {
 				);
 				await headFetch("https://api.example.com/head", { method: "HEAD" });
 				assert.deepEqual(methods, ["HEAD", "HEAD"]);
-				const badProtoFetch = withExplicitHeadersFetch(
-					{ "X-API-Key": "k" },
+				const badProtoFetch = fetchWithEndpointHeaders(
 					"https://api.example.com/bad-proto",
+					{ "X-API-Key": "k" },
 					async () => new Response(null, { status: 302, headers: { location: "file:///etc/passwd" } }),
 				);
 				await assert.rejects(badProtoFetch("https://api.example.com/bad-proto"), /fetch failed/);
@@ -483,40 +448,6 @@ await test("MCP secrets-backed headers and env", async (root) => {
 				assert.doesNotMatch(redacted, /lone-secret/);
 				assert.doesNotMatch(redacted, /alice:pw/);
 				assert.ok(redacted.includes(REDACTED));
-
-				const debugTransport = redactMcpTransportForDebug({
-					kind: "http",
-					url: "https://user:pass@mcp.example/mcp",
-					headers: {
-						Authorization: "Bearer raw-literal-secret",
-						"X-Api-Key": { secret: "api_key", key: "token" },
-						"X-Client": "pi",
-					},
-				});
-				assert.deepEqual(debugTransport, {
-					kind: "http",
-					url: "https://mcp.example/mcp",
-					headers: {
-						Authorization: REDACTED,
-						"X-Api-Key": { secret: "api_key", key: "token" },
-						"X-Client": "pi",
-					},
-				});
-
-				const debugErr = new Error(`failed with ${secret}`);
-				debugErr.name = `SecretErr-${secret}`;
-				const debugPayload = redactMcpDebugData(
-					{
-						headers: new Headers({ Authorization: `Bearer ${secret}`, "X-Trace": `id-${secret}` }),
-						err: debugErr,
-						ref: { secret: "api_key", key: "token" },
-					},
-					[secret],
-					new Set(["api_key"]),
-				);
-				const serialized = JSON.stringify(debugPayload);
-				assert.doesNotMatch(serialized, /s3cr3t/);
-				assert.match(serialized, /api_key/);
 
 				// Incremental stderr buffer redacts secrets split across chunk boundaries and truncation boundaries.
 				const stderrBuf = new RedactingStderrBuffer(64, [secret]);
@@ -625,13 +556,11 @@ await test("MCP secrets-backed headers and env", async (root) => {
 					},
 					secrets: bindings,
 					resolver,
-					defaultHeaders: { authorization: "Bearer default", "x-default": "1" },
 					context,
 				});
 				assert.equal(reads, 2);
 				assert.equal(first.kind, "http");
 				assert.deepEqual(first.headers, {
-					"x-default": "1",
 					Authorization: "first-secret-val",
 					"X-Json": "json-secret-val",
 				});
@@ -660,6 +589,15 @@ await test("MCP secrets-backed headers and env", async (root) => {
 				assert.equal(reads, 4);
 
 				// Missing secret error names ONLY the secret name.
+				for (const prefix of ["sk-proj-", "ghp_", "AIza", "AKIA", "ASIA"]) {
+					const raw = prefix + "A".repeat(16);
+					await assert.rejects(resolver.resolveValue({ secret: raw }, bindings, context), (err: unknown) => {
+						assert.ok(err instanceof McpSecretError);
+						assert.equal(err.secret, REDACTED);
+						assert.ok(!err.message.includes(raw));
+						return true;
+					});
+				}
 				await assert.rejects(
 					resolver.resolveHeaders({ Authorization: { secret: "absent_secret" } }, bindings, context),
 					(err: unknown) => {
@@ -888,6 +826,31 @@ await test("MCP secrets-backed headers and env", async (root) => {
 				);
 				return thing;
 			};
+
+			await t.test(
+				"never echoes a credential pasted into a missing secret reference in connection status",
+				async () => {
+					const raw = `sk-proj-${"x".repeat(24)}`;
+					const id = await makeServer({
+						kind: "http",
+						url: http.url,
+						headers: { Authorization: { secret: raw } },
+					});
+					const connection = await server.host.get(McpConnection, { server: id }, context);
+					try {
+						const status = await until(
+							connection.status,
+							(s: McpStatus) => s.kind === "failed",
+							within("missing reference", context),
+						);
+						assert.equal(status.kind, "failed");
+						assert.ok(!status.problem.details.includes(raw));
+						assert.ok(status.problem.details.includes(REDACTED));
+					} finally {
+						connection.release();
+					}
+				},
+			);
 
 			await t.test(
 				"fails on missing secret, connects once provisioned, refreshes on secret update & reconnect, preserves header precedence, and never persists plaintext",

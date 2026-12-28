@@ -48,6 +48,7 @@ import {
 	blockMessage,
 	type McpTransport as ClientTransport,
 	createMcpAuthProvider,
+	fetchWithEndpointHeaders,
 	type Judged,
 	McpAuthRequiredError,
 	McpClient,
@@ -79,12 +80,10 @@ import { changed, runsOfTransport, sameTransport, statusProblem } from "./own.ts
 import { mcpPlugin } from "./plugin.ts";
 import { closedProblem, type McpErrors, problemOf } from "./problems.ts";
 import {
-	hasMcpHeader,
 	RedactingStderrBuffer,
 	redactMcpError,
 	redactMcpSecretValues,
 	resolveMcpTransportConfig,
-	withExplicitHeadersFetch,
 } from "./secret-config.ts";
 import { McpSignIns } from "./sign-ins.ts";
 import {
@@ -563,13 +562,8 @@ class Attempts {
 		});
 		switch (resolved.kind) {
 			case "http": {
-				const { url, headers, explicitHeaders, secretValues } = resolved;
-				const hasHeaders = Object.keys(headers).length > 0;
-				const hasExplicit = Object.keys(explicitHeaders).length > 0;
-				const headerOptions = {
-					...(hasHeaders ? { headers } : {}),
-					...(hasExplicit ? { fetch: withExplicitHeadersFetch(explicitHeaders, url) } : {}),
-				};
+				const { url, headers, secretValues } = resolved;
+				const fetch = fetchWithEndpointHeaders(url, headers);
 				if (this.#source !== "") {
 					// The source's token, fresh at each request, only while the source signs in at this very address; none
 					// (signed out, moved, the source gone) is a 401's sign-in.
@@ -579,15 +573,15 @@ class Attempts {
 					};
 					const authProvider = { token };
 					return {
-						transport: new StreamableHttpTransport({ url, authProvider, ...headerOptions }),
+						transport: new StreamableHttpTransport({ url, authProvider, fetch }),
 						stderr: NO_OUTPUT,
 						settled: NONE,
 						secretValues,
 					};
 				}
-				if (this.#token === "" || hasMcpHeader(explicitHeaders, "authorization")) {
+				if (this.#token === "" || new Headers(headers).has("authorization")) {
 					return {
-						transport: new StreamableHttpTransport({ url, ...headerOptions }),
+						transport: new StreamableHttpTransport({ url, fetch }),
 						stderr: NO_OUTPUT,
 						settled: NONE,
 						secretValues,
@@ -605,7 +599,7 @@ class Attempts {
 					},
 				});
 				return {
-					transport: new StreamableHttpTransport({ url, authProvider, ...headerOptions }),
+					transport: new StreamableHttpTransport({ url, authProvider, fetch }),
 					stderr: NO_OUTPUT,
 					settled: () => authProvider.settled(),
 					secretValues,

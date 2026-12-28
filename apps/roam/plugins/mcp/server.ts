@@ -23,22 +23,6 @@ import { McpSignInRequest } from "./sign-in-request.ts";
 import { serveSignIns } from "./sign-ins.ts";
 import { serveStore } from "./store.ts";
 
-export {
-	hasMcpHeader,
-	type McpTransportFetch,
-	mergeMcpHeaders,
-	REDACTED,
-	type RedactedMcpTransport,
-	RedactingStderrBuffer,
-	type ResolvedMcpTransport,
-	redactMcpDebugData,
-	redactMcpError,
-	redactMcpSecretValues,
-	redactMcpTransportForDebug,
-	resolveMcpTransportConfig,
-	withExplicitHeadersFetch,
-} from "./secret-config.ts";
-
 export default defineFacet((host, self) => {
 	// This Pi's and its administrator's mcp.json: declared here, kept as server things (`pi-file.ts`).
 	self.contribute(ConfigFiles, [McpFile]);

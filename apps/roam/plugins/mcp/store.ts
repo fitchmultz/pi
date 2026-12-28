@@ -74,6 +74,7 @@ import { McpFile } from "./own.server.ts";
 import { runsOfTransport, sameTransport } from "./own.ts";
 import { PendingSettles } from "./pending-settles.ts";
 import { mcpPlugin } from "./plugin.ts";
+import { redactMcpSecretValues } from "./secret-config.ts";
 
 /**
  * Who writes a live transport change: a caller (a person over the wire, a sign-in source following its address) or the
@@ -501,18 +502,25 @@ export type McpSecretErrorCode =
 	| "missing_key"
 	| "invalid_value";
 
-/** Error thrown when resolving an MCP `SecretReference` fails. Never carries secret values. */
+/** A pasted credential can pass the secret-name grammar but must never appear in diagnostics. */
+const RAW_CREDENTIAL_RE =
+	/^(?:sk[-_]|rk_(?:live|test)_|gh[pousr]_|github_pat_|xox[baprs]-|AIza|eyJ[\w-]+\.|(?:AKIA|ASIA)[0-9A-Z]{16})/;
+
+/** Error thrown when resolving an MCP `SecretReference` fails, before a transport has values to redact. */
 export class McpSecretError extends Error {
 	readonly code: McpSecretErrorCode;
 	readonly secret: string;
 	readonly key?: string;
 
 	constructor(code: McpSecretErrorCode, secret: string, message: string, key?: string) {
-		super(message);
+		const credentials = [secret, key].filter(
+			(name): name is string => name !== undefined && RAW_CREDENTIAL_RE.test(name),
+		);
+		super(redactMcpSecretValues(message, credentials));
 		this.name = "McpSecretError";
 		this.code = code;
-		this.secret = secret;
-		if (key !== undefined) this.key = key;
+		this.secret = redactMcpSecretValues(secret, credentials);
+		if (key !== undefined) this.key = redactMcpSecretValues(key, credentials);
 	}
 }
 

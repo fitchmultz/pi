@@ -120,6 +120,7 @@ export {
 	connectionFetch,
 	DaemonCommandsExecutionEnv,
 	envPathsOn,
+	fetchWithEndpointHeaders,
 	forgetHostKey,
 	type KeptTerminal,
 	LocalExecutionEnv,

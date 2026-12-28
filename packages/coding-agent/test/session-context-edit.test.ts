@@ -341,11 +341,11 @@ describe("session context edits", () => {
 			type === "thinking"
 				? [{ type, thinking: "", thinkingSignature: signature }]
 				: [{ type, id: "call-1", name: "read", arguments: {}, thoughtSignature: signature }];
-		const signedId = session.appendMessage(response);
+		session.appendMessage(response);
 
-		// Indivisible tail: no later valid cut exists, so the cut falls back to the overflowing entry itself.
+		// No safe retained tail until a later cut exists: keeping this entry would exceed the replay ceiling.
 		const trailingPreparation = prepareCompaction(session.getBranch(), DEFAULT_COMPACTION_SETTINGS);
-		expect(trailingPreparation?.firstKeptEntryId).toBe(signedId);
+		expect(trailingPreparation).toBeUndefined();
 
 		const nextId = session.appendMessage({ role: "user", content: "next", timestamp: Date.now() });
 		const estimate = estimateProjectedContextTokens(session.buildSessionProjection(), session.getBranch());
