@@ -44,7 +44,7 @@ export type Unsent = {
 	readonly expectedModel?: ModelChoice;
 	/** A send waiting on uploads when its page went: its files by name (never files), and no Retry. */
 	readonly attachments?: readonly UnsentAttachment[];
-	/** A send whose model pick was refused: it may be edited back into an empty draft. */
+	/** A send whose model pick was refused: retried with the current pick, or edited back into an empty draft. */
 	readonly modelRefused?: true;
 	/** A retry of it is out now. */
 	readonly sending: boolean;
@@ -539,9 +539,12 @@ function draftStore(words: SlotHandle<Message | StoredDraft>, state: SlotHandle<
 			if (modelRefused) {
 				const data = partsOf(words.read());
 				const at = data.pending.findIndex((each) => each.send === send);
-				if (at !== -1 && data.pending[at]!.modelRefused !== true) {
+				const current = at === -1 ? undefined : data.pending[at]!;
+				if (current !== undefined && (current.modelRefused !== true || current.expectedModel !== undefined)) {
+					// The refused pick is what failed: a retry uses the current pick rather than the stale one.
+					const { expectedModel: _refused, ...rest } = current;
 					const pending = [...data.pending];
-					pending[at] = { ...data.pending[at]!, modelRefused: true };
+					pending[at] = { ...rest, modelRefused: true };
 					setPending(pending);
 				}
 			}
@@ -552,10 +555,11 @@ function draftStore(words: SlotHandle<Message | StoredDraft>, state: SlotHandle<
 			if (pending === undefined) return;
 			active.add(send);
 			retrying.add(send);
+			const expectedModel = pending.modelRefused === true ? undefined : pending.expectedModel;
 			outgoing.set(send, {
 				requestId: pending.requestId,
 				how: pending.how,
-				...(pending.expectedModel === undefined ? {} : { expectedModel: pending.expectedModel }),
+				...(expectedModel === undefined ? {} : { expectedModel }),
 			});
 			bump();
 		},

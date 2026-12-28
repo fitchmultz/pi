@@ -337,17 +337,19 @@ function PersonComposer(props: ComposerProps & { readonly person: PersonId }) {
 		(entry: Unsent) => {
 			store.resume(entry.send);
 			const { props } = latest.current;
+			// A refused model pick is what failed: retry with the current pick, never the stale refused one.
+			const expectedModel = entry.modelRefused === true ? undefined : entry.expectedModel;
 			const start: SendStart = {
 				number: entry.send,
 				message: entry.message,
 				how: entry.how,
 				requestId: entry.requestId,
-				...(entry.expectedModel === undefined ? {} : { expectedModel: entry.expectedModel }),
+				...(expectedModel === undefined ? {} : { expectedModel }),
 			};
 			const how = {
 				...entry.how,
 				requestId: entry.requestId,
-				...(entry.expectedModel === undefined ? {} : { expectedModel: entry.expectedModel }),
+				...(expectedModel === undefined ? {} : { expectedModel }),
 			};
 			void attemptSend((ctx) => props.send(toParts(entry.message), how, ctx)).then((result) => {
 				if (result.ok) store.acknowledged(entry.requestId);

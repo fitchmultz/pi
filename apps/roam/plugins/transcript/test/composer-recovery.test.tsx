@@ -305,6 +305,37 @@ await it("edits a model-refused pending send into an empty box", async () => {
 	await gone("[data-composer-unsent]");
 });
 
+await it("retries a model-refused send with the current pick, not its refused pick, while a newer draft stays", async () => {
+	const pending = {
+		send: 1,
+		message: ["first"],
+		requestId: "req-model-retry",
+		how: { whenBusy: "steer", to: "agent" },
+		expectedModel: MODEL,
+		modelRefused: true,
+	};
+	const page = await storedPage((person) => ({
+		[key(person)]: record({ words: ["second"], pending: [pending] }),
+	}));
+	const sent: Sent[] = [];
+	page.render(
+		<Known>
+			<MessageComposer {...composer(page, sent, async () => false)} />
+		</Known>,
+	);
+	await waitFor(() => assert.equal(field(), "second"));
+	assert.ok(
+		document.querySelector("[data-transcript-action='edit']") === null,
+		"no Edit while a newer draft is in the box",
+	);
+	await page.user.click(await present("[data-transcript-action='retry']"));
+	await waitFor(() => assert.equal(sent.length, 1));
+	const retried = sentAt(sent, 0);
+	assert.equal(retried.how.requestId, "req-model-retry", "the retry keeps its identity");
+	assert.equal(retried.how.expectedModel, undefined, "the refused pick is omitted so the current pick is used");
+	assert.equal(field(), "second", "the newer draft stays untouched");
+});
+
 await it("disables Retry, Edit, and Dismiss while a pending send's retry is in flight", async () => {
 	const pending = {
 		send: 1,

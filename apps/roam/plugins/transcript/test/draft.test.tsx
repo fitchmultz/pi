@@ -435,6 +435,24 @@ describe("a draft", () => {
 		assert.deepEqual(drafts.pendingExpectedModel(start.requestId), updated);
 	});
 
+	it("drops a model-refused send's refused pick so its retry uses the current choice", async () => {
+		const { drafts, name } = await opened();
+		const model = {
+			provider: ids.thing("m", ModelProvider),
+			model: ids.model("x"),
+			thinking: "high" as const,
+		};
+		const start = drafts.sent(["picked"] satisfies Message, { whenBusy: "steer", to: "agent" }, true, model);
+		assert.deepEqual(drafts.pendingExpectedModel(start.requestId), model);
+		drafts.unresolved(start.number, true);
+		const entry = drafts.read().unsent[0];
+		assert.equal(entry?.modelRefused, true);
+		assert.equal(entry?.expectedModel, undefined, "the refused pick is not kept for retry");
+		assert.equal(drafts.pendingExpectedModel(start.requestId), undefined);
+		const stored = JSON.parse(localStorage.getItem(name) ?? "null");
+		assert.equal(stored?.value?.pending?.[0]?.expectedModel, undefined, "the stored pending send drops it too");
+	});
+
 	it("keeps a mention chip with a nested subject as it was, through storage", async () => {
 		const { drafts, name } = await opened();
 		drafts.edit(WITH_MENTION);
