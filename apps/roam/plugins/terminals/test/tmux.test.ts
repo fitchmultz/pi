@@ -9,7 +9,9 @@ import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
-import { until } from "@earendil-works/pi-roam/v1";
+import { BACKGROUND_CONTEXT as context, until } from "@earendil-works/pi-roam/v1";
+import { ThisDevice } from "@earendil-works/pi-roam/v1/environments";
+import { MachineConnections } from "@earendil-works/pi-roam/v1/server/environments";
 import { refused, within } from "@earendil-works/pi-roam/v1/testing";
 import { eventually } from "../../../test/until.ts";
 import type { TerminalId } from "../contract.ts";
@@ -197,6 +199,55 @@ await describe("tmux sessions", { skip }, async () => {
 				}
 			}
 		}
+	});
+
+	await it("finds tmux as soon as either shell probe answers, without waiting for a stalled shell", async (t) => {
+		const { tmux, stage } = setup();
+		const keep = (await stage.server.host.registry(MachineConnections, context)).value;
+		const machine = await keep.reach(stage.device, ThisDevice.name, context);
+		assert.ok(machine !== undefined);
+		const realExec = machine.env.exec.bind(machine.env);
+		type ExecParameters = Parameters<typeof machine.env.exec>;
+		let stalledAborted = false;
+		t.mock.method(
+			machine.env,
+			"exec",
+			(command: ExecParameters[0], options: ExecParameters[1], ctx: ExecParameters[2]) => {
+				const argv = typeof command === "string" ? [command] : command;
+				if (argv[0] === "tmux" && argv[1] === "-V") {
+					return realExec([join(stage.dir, "missing-tmux"), "-V"], options, ctx);
+				}
+				if (argv[0] === "sh" && argv[1] === "-c" && argv[2]?.includes("for candidate")) {
+					return Promise.resolve({ ok: true, value: { exitCode: 0 } });
+				}
+				if (argv[0] === "sh" && argv[1] === "-lc") {
+					options?.onOutput?.(`${"p".repeat(5000)}\n`, ctx, { stream: "stdout" });
+					options?.onOutput?.(`${tmux.native}\n`, ctx, { stream: "stdout" });
+					return Promise.resolve({ ok: true, value: { exitCode: 0 } });
+				}
+				if (argv[0] === "sh" && argv[1] === "-c") {
+					return new Promise<never>((_resolve, reject) => {
+						const timer = setTimeout(() => reject(new Error("stalled probe was not aborted")), 1500);
+						ctx.abortSignal?.addEventListener(
+							"abort",
+							() => {
+								stalledAborted = true;
+								clearTimeout(timer);
+								reject(new Error("aborted"));
+							},
+							{ once: true },
+						);
+					});
+				}
+				return realExec(command, options, ctx);
+			},
+		);
+		const started = Date.now();
+		const listed = await sessions();
+		const elapsed = Date.now() - started;
+		assert.equal(listed.available, true);
+		assert.ok(elapsed < 1000, `waited ${elapsed} ms for the stalled shell probe`);
+		assert.equal(stalledAborted, true);
 	});
 
 	await it("attaches to an existing session by id and handles a dotted name beside an underscore one", async () => {

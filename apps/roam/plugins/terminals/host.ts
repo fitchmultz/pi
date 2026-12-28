@@ -9,6 +9,7 @@ import {
 	type Caller,
 	ChordError,
 	type ComposeContext,
+	type Context,
 	type Ctx,
 	contribute,
 	epochNow,
@@ -999,8 +1000,8 @@ async function verifyTmuxSession(
 
 /**
  * Where tmux runs on `at`: `tmux` when the daemon's own PATH finds it, else the standard install paths, then `sh -lc`
- * and the user's configured login shell in parallel (preferring the user's shell), each bounded; `undefined` where tmux
- * isn't there or the machine is Windows.
+ * and the user's configured login shell raced for the first usable path (aborting the other), each bounded;
+ * `undefined` where tmux isn't there or the machine is Windows.
  */
 async function tmuxExecutable(at: MachineHost, ctx: Ctx): Promise<string | undefined> {
 	if (at.platform !== "posix") return undefined;
@@ -1010,25 +1011,37 @@ async function tmuxExecutable(at: MachineHost, ctx: Ctx): Promise<string | undef
 	if (direct.error.code !== "spawn_error") return undefined;
 	const standard = await tmuxProbe(at, ["sh", "-c", TMUX_STANDARD_SCRIPT], ctx);
 	if (standard !== undefined) return standard;
-	const [fromSh, fromUser] = await Promise.allSettled([
-		tmuxProbe(at, ["sh", "-lc", "command -v tmux"], ctx),
-		tmuxProbe(at, ["sh", "-c", 'case "$SHELL" in /*) exec "$SHELL" -lc "command -v tmux";; esac'], ctx),
-	]);
-	return (
-		(fromUser.status === "fulfilled" ? fromUser.value : undefined) ??
-		(fromSh.status === "fulfilled" ? fromSh.value : undefined)
-	);
+	const stop = new AbortController();
+	const probeCtx = withAbortSignal(stop.signal, ctx);
+	const find = (argv: readonly string[]) =>
+		tmuxProbe(at, argv, probeCtx).then((path) => {
+			if (path === undefined) {
+				throw new Error("tmux: no path");
+			}
+			return path;
+		});
+	try {
+		return await Promise.any([
+			find(["sh", "-lc", "command -v tmux"]),
+			find(["sh", "-c", 'case "$SHELL" in /*) exec "$SHELL" -lc "command -v tmux";; esac']),
+		]);
+	} catch {
+		ctx.abortSignal?.throwIfAborted();
+		return undefined;
+	} finally {
+		stop.abort();
+	}
 }
 
 /** One bounded machine call asking for tmux; the absolute path it names, or none when it failed or found none. */
-async function tmuxProbe(at: MachineHost, argv: readonly string[], ctx: Ctx): Promise<string | undefined> {
+async function tmuxProbe(at: MachineHost, argv: readonly string[], ctx: Context): Promise<string | undefined> {
 	let stdout = "";
 	const result = await at.env.exec(
 		argv,
 		{
 			timeout: TMUX_PROBE_TIMEOUT_SECONDS,
 			onOutput: (text, _context, info) => {
-				if (info.stream === "stdout" && stdout.length < 4096) stdout += text;
+				if (info.stream === "stdout") stdout = (stdout + text).slice(-4096);
 			},
 		},
 		ctx,
