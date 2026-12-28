@@ -50,9 +50,9 @@ import {
 	type LevelAnswer,
 	type LevelModel,
 	type LevelThings,
+	type MarkCall,
 	type MenuItem,
 	nextOf,
-	type PinCall,
 	type RailInputs,
 	type RailModel,
 	type RowMenu,
@@ -133,14 +133,25 @@ function readyThings(model: RailModel, fixture: RailFixture, workspace: Workspac
 }
 
 /** `row`'s menu over the levels its open menu would hold, as `levels` has them. */
-function menuAt(model: RailModel, levels: ReadonlyMap<WorkspaceId, FixtureLevel>, row: RailRow, pin?: PinCall) {
+function menuAt(
+	model: RailModel,
+	levels: ReadonlyMap<WorkspaceId, FixtureLevel>,
+	row: RailRow,
+	pin?: MarkCall,
+	park?: MarkCall,
+) {
 	const { own, parent, sessions } = model.menus.levelsOf(row);
 	const held = {
 		own: answerOf(levels.get(own)),
 		parent: answerOf(parent && levels.get(parent)),
 		sessions: answerOf(sessions && levels.get(sessions.at(-1)!)),
 	};
-	return pin === undefined ? model.menus.menu(row, held) : builtInMenu(model.menus, row, { ...held, pin });
+	if (pin === undefined && park === undefined) return model.menus.menu(row, held);
+	return builtInMenu(model.menus, row, {
+		...held,
+		...(pin === undefined ? {} : { pin }),
+		...(park === undefined ? {} : { park }),
+	});
 }
 
 /** A level's facts as the open menu's source answers them: ready, else on its way. */
@@ -355,7 +366,13 @@ describe("the rail model's sections and switch", () => {
 	it("keeps the registry's order", () => {
 		assert.deepEqual(
 			modelOf("pluginSection").sections.map((section) => section.part),
-			["pi.coding.pinned-section", PROJECTS.part, "pi.coding.places", "pi.coding.archive-section"],
+			[
+				"pi.coding.pinned-section",
+				PROJECTS.part,
+				"pi.coding.places",
+				"pi.coding.parked-section",
+				"pi.coding.archive-section",
+			],
 		);
 		assert.deepEqual(modelOf("noSections").sections, []);
 	});
@@ -783,9 +800,9 @@ describe("the rail model's pins", () => {
 		const held = level(workspace, [at, workspace], { kind: KINDS.session, makes: [] });
 		const levels = new Map(fixture.levels).set(workspace, held);
 		const row = rowAt(model, fixture.levels, at, workspace);
-		const calls: { session: WorkspaceId; pinned: boolean }[] = [];
-		const menu = menuAt(model, levels, row, async (session, pinned) => {
-			calls.push({ session, pinned });
+		const calls: { session: WorkspaceId; to: string }[] = [];
+		const menu = menuAt(model, levels, row, async (session, to) => {
+			calls.push({ session, to });
 		});
 		if (menu.kind !== "ready") assert.fail("menu not ready");
 		return { calls, menu };
@@ -804,8 +821,8 @@ describe("the rail model's pins", () => {
 			assert.equal(item.title.key, item.id === "pi.coding.pin" ? "pin" : "unpin");
 			assert.deepEqual(calls, [
 				item.id === "pi.coding.pin"
-					? { session: RAIL.rateLimit, pinned: true }
-					: { session: RAIL.loose, pinned: false },
+					? { session: RAIL.rateLimit, to: "pinned" }
+					: { session: RAIL.loose, to: "active" },
 			]);
 		}
 	});
@@ -861,6 +878,71 @@ describe("a row in Pinned", () => {
 			{ act: "leave", arg: { session: row.workspace, place: RAIL.project } },
 			"Archive opens the pinned row's own parent",
 		);
+	});
+});
+
+describe("the rail model's parked sessions", () => {
+	/** `workspace`'s row in fixture `state` and its menu with recorded pin and park calls. */
+	function marksOn(state: "tree" | "pinned" | "parked", at: WorkspaceId, workspace: WorkspaceId) {
+		const { fixture, model } = stateOf(state);
+		const held = level(workspace, [at, workspace], { kind: KINDS.session, makes: [] });
+		const levels = new Map(fixture.levels).set(workspace, held);
+		const row = rowAt(model, fixture.levels, at, workspace);
+		const calls: { kind: "pin" | "park"; session: WorkspaceId; to: string }[] = [];
+		const pin: MarkCall = async (session, to) => {
+			calls.push({ kind: "pin", session, to });
+		};
+		const park: MarkCall = async (session, to) => {
+			calls.push({ kind: "park", session, to });
+		};
+		const menu = menuAt(model, levels, row, pin, park);
+		if (menu.kind !== "ready") assert.fail("menu not ready");
+		return { calls, menu };
+	}
+
+	it("orders Pin then Park and clears the other mark when moving between the two lists", async () => {
+		const run = async (state: "tree" | "pinned" | "parked", id: string) => {
+			const { calls, menu } = marksOn(state, RAIL.pi, RAIL.loose);
+			const item = itemIn(menu, id);
+			assert.equal(item.kind, "run");
+			if (item.kind === "run") await item.run(context);
+			return { calls, ids: idsIn(menu).slice(0, 2), title: item.title.key };
+		};
+		const plain = marksOn("tree", RAIL.pi, RAIL.loose);
+		assert.deepEqual(
+			plain.menu.items.slice(0, 2).map((item) => item.id),
+			["pi.coding.pin", "pi.coding.park"],
+		);
+		assert.deepEqual(await run("tree", "pi.coding.pin"), {
+			calls: [{ kind: "pin", session: RAIL.loose, to: "pinned" }],
+			ids: ["pi.coding.pin", "pi.coding.park"],
+			title: "pin",
+		});
+		assert.deepEqual(await run("tree", "pi.coding.park"), {
+			calls: [{ kind: "park", session: RAIL.loose, to: "parked" }],
+			ids: ["pi.coding.pin", "pi.coding.park"],
+			title: "park",
+		});
+		assert.deepEqual(await run("pinned", "pi.coding.unpin"), {
+			calls: [{ kind: "pin", session: RAIL.loose, to: "active" }],
+			ids: ["pi.coding.unpin", "pi.coding.park"],
+			title: "unpin",
+		});
+		assert.deepEqual(await run("pinned", "pi.coding.park"), {
+			calls: [{ kind: "park", session: RAIL.loose, to: "parked" }],
+			ids: ["pi.coding.unpin", "pi.coding.park"],
+			title: "park",
+		});
+		assert.deepEqual(await run("parked", "pi.coding.pin"), {
+			calls: [{ kind: "pin", session: RAIL.loose, to: "pinned" }],
+			ids: ["pi.coding.pin", "pi.coding.unpark"],
+			title: "pin",
+		});
+		assert.deepEqual(await run("parked", "pi.coding.unpark"), {
+			calls: [{ kind: "park", session: RAIL.loose, to: "active" }],
+			ids: ["pi.coding.pin", "pi.coding.unpark"],
+			title: "unpark",
+		});
 	});
 });
 

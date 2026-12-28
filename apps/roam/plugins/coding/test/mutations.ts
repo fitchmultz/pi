@@ -563,9 +563,9 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1592 a level's things come after its sessions and places",
 		file: `${C}/rail-sections.tsx`,
-		find: "\t\t\t<SideNavigation.List>\n\t\t\t\t{things ? <ContentItems held={held} model={model} /> : null}\n\t\t\t\t{level.workspace === model.root && level.sessions.length > 0 ? <SessionsLabel /> : null}\n\t\t\t\t{level.sessions.map(item)}\n\t\t\t\t{level.places.map(item)}\n\t\t\t</SideNavigation.List>\n\t\t\t{things ? (\n\t\t\t\t<LevelFoot held={held} inPinned={inPinned} level={level} model={model} />\n\t\t\t) : held.present ? (\n\t\t\t\temptyNote(held, level, model, inPinned, 0)\n\t\t\t) : null}\n",
+		find: "\t\t\t<SideNavigation.List>\n\t\t\t\t{things ? <ContentItems held={held} model={model} /> : null}\n\t\t\t\t{level.workspace === model.root && level.sessions.length > 0 ? <SessionsLabel /> : null}\n\t\t\t\t{level.sessions.map(item)}\n\t\t\t\t{level.places.map(item)}\n\t\t\t</SideNavigation.List>\n\t\t\t{things ? (\n\t\t\t\t<LevelFoot held={held} inParked={inParked} inPinned={inPinned} level={level} model={model} />\n\t\t\t) : held.present ? (\n\t\t\t\temptyNote(held, level, model, inPinned, inParked, 0)\n\t\t\t) : null}\n",
 		replace:
-			"\t\t\t{things ? (\n\t\t\t\t<LevelFoot held={held} inPinned={inPinned} level={level} model={model} />\n\t\t\t) : held.present ? (\n\t\t\t\temptyNote(held, level, model, inPinned, 0)\n\t\t\t) : null}\n\t\t\t<SideNavigation.List>\n\t\t\t\t{things ? <ContentItems held={held} model={model} /> : null}\n\t\t\t\t{level.workspace === model.root && level.sessions.length > 0 ? <SessionsLabel /> : null}\n\t\t\t\t{level.sessions.map(item)}\n\t\t\t\t{level.places.map(item)}\n\t\t\t</SideNavigation.List>\n",
+			"\t\t\t{things ? (\n\t\t\t\t<LevelFoot held={held} inParked={inParked} inPinned={inPinned} level={level} model={model} />\n\t\t\t) : held.present ? (\n\t\t\t\temptyNote(held, level, model, inPinned, inParked, 0)\n\t\t\t) : null}\n\t\t\t<SideNavigation.List>\n\t\t\t\t{things ? <ContentItems held={held} model={model} /> : null}\n\t\t\t\t{level.workspace === model.root && level.sessions.length > 0 ? <SessionsLabel /> : null}\n\t\t\t\t{level.sessions.map(item)}\n\t\t\t\t{level.places.map(item)}\n\t\t\t</SideNavigation.List>\n",
 		tests: [`${C}/test/rail-view.component.test.tsx`],
 	},
 
@@ -1024,8 +1024,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "Unpin does not depend on Locate",
 		file: `${C}/rail-data.tsx`,
-		find: "return useAnswer(marks, value);",
-		replace: 'return useAnswer(unpin && marks.kind === "ready" ? located : marks, value);',
+		find: "return useAnswer(move, value);",
+		replace: 'return useAnswer(unpin && move.kind === "ready" ? located : move, value);',
 		tests: PINNED,
 		fails: "Locate failure does not replace Unpin",
 	},
@@ -1120,16 +1120,16 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "the tree leaves out exactly the pins shown",
 		file: `${C}/rail-sections.tsx`,
-		find: "!pins.has(row.workspace)",
-		replace: "!new Set([...pins].slice(0, 50)).has(row.workspace)",
+		find: "!pins?.has(row.workspace) && !parked?.has(row.workspace)",
+		replace: "!new Set([...(pins ?? [])].slice(0, 50)).has(row.workspace) && !parked?.has(row.workspace)",
 		tests: PINNED,
 		fails: "only a listed pin leaves its level",
 	},
 	{
 		rule: "a place whose sessions all show in Pinned says how many",
 		file: `${C}/rail-sections.tsx`,
-		find: "<EmptyNote inPinned={inPinned} />",
-		replace: "<EmptyNote inPinned={0} />",
+		find: "<EmptyNote inParked={inParked} inPinned={inPinned} />",
+		replace: "<EmptyNote inParked={0} inPinned={0} />",
 		tests: PINNED,
 		fails: "a level whose sessions all show in Pinned says so",
 	},

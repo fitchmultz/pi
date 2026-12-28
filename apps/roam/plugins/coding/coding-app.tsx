@@ -39,10 +39,11 @@ import { InboxView } from "./inbox-view.tsx";
 import { RailThingsCommands } from "./pane-commands.tsx";
 import { RailCompactTop } from "./rail-compact-top.tsx";
 import {
+	CanParkProvider,
 	CanPinProvider,
-	RailPinsProvider,
+	type ListedSessions,
+	RailListsProvider,
 	RailRootProvider,
-	type ShownPins,
 	StartPlaceProvider,
 	useRailModel,
 } from "./rail-data.tsx";
@@ -120,15 +121,16 @@ function Frame({
 	const drawer = useSheet();
 	// Where the start composer makes its session while it shows: the rail selects it.
 	const [startPlace, setStartPlace] = useState<WorkspaceId>();
-	const [pins, setPins] = useState<ShownPins>();
+	const [pins, setPins] = useState<ListedSessions>();
+	const [parked, setParked] = useState<ListedSessions>();
 	const routedInbox = route.value.kind === "inbox";
-	const model = useRailModel(railRoot, path, routedInbox ? null : focus, startPlace, pins, drawer.close);
+	const model = useRailModel(railRoot, path, routedInbox ? null : focus, startPlace, pins, parked, drawer.close);
 	const view = useMemo(() => <RailView model={model} />, [model]);
 	const compact = useMemo(() => <RailCompactTop model={model} />, [model]);
 	const rail = (
-		<RailPinsProvider shown={pins} report={setPins}>
+		<RailListsProvider parked={parked} pinned={pins} reportParked={setParked} reportPinned={setPins}>
 			{view}
-		</RailPinsProvider>
+		</RailListsProvider>
 	);
 	const me = useMe();
 	const person = me?.kind === "person" ? me.person : undefined;
@@ -174,7 +176,9 @@ function Frame({
 									)}
 								</Inset>
 							) : landing === "screen" ? (
-								<CanPinProvider value={pins !== undefined}>{children}</CanPinProvider>
+								<CanPinProvider value={pins !== undefined}>
+									<CanParkProvider value={parked !== undefined}>{children}</CanParkProvider>
+								</CanPinProvider>
 							) : null}
 						</AppFrame>
 					</RailInboxProvider>

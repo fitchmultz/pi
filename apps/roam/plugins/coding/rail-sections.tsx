@@ -3,7 +3,8 @@
 // `RailRowView`, so a replaced row look applies here too. The tree is plain recursion: each open level is a component
 // holding what it draws, so a fold unmounts it and lets go of it; what opens below a row is nested one step (`Nested`:
 // its rows indent by their own padding, so their fills span the rail's width). A level leaves out the reader's pinned
-// sessions while the Pinned section shows them (`rail-pinned.tsx`). A level's things (things on) follow its places at
+// and parked sessions while Pinned and Parked show them (`rail-pinned.tsx`, `rail-parked.tsx`). A level's things
+// (things on) follow its places at
 // its rows' indent (Pi's under its label, "Global"); an open place with nothing to show says so there (where its
 // sessions all show in Pinned: how many). Every fold that is no place's (the root's Archive, a group of things, the
 // inherited and the disabled things) is one `FoldLine`, which toggles; every fold is kept per person on this device
@@ -56,7 +57,7 @@ import {
 import { type RailRow, RailRowView } from "./contract.web.ts";
 import { messages } from "./messages.ts";
 import styles from "./rail.module.css";
-import { APP_SCREEN, useRailPins } from "./rail-data.tsx";
+import { APP_SCREEN, useRailParked, useRailPins } from "./rail-data.tsx";
 import { type RailFold, useRailFold } from "./rail-folds.ts";
 import { LineEnd, MenuActions, useMenuState } from "./rail-menu.tsx";
 import type {
@@ -165,12 +166,25 @@ function ArchiveNote({ text }: { readonly text: string }) {
 }
 
 /** An open place with no rows says why, where its rows would start. */
-function EmptyNote({ inPinned }: { readonly inPinned: number }) {
+function EmptyNote({ inPinned, inParked }: { readonly inPinned: number; readonly inParked: number }) {
 	const { t } = useMessages(messages);
-	const marker = inPinned > 0 ? { "data-coding-pinned-note": "" } : { "data-coding-empty-note": "" };
+	const marker =
+		inPinned > 0
+			? { "data-coding-pinned-note": "" }
+			: inParked > 0
+				? { "data-coding-parked-note": "" }
+				: { "data-coding-empty-note": "" };
+	const text =
+		inPinned > 0 && inParked > 0
+			? t("inLists", t("inPinned", inPinned), t("inParked", inParked))
+			: inPinned > 0
+				? t("inPinned", inPinned)
+				: inParked > 0
+					? t("inParked", inParked)
+					: t("nothingHere");
 	return (
 		<Text className={styles.quiet} {...marker}>
-			{inPinned > 0 ? t("inPinned", inPinned) : t("nothingHere")}
+			{text}
 		</Text>
 	);
 }
@@ -353,15 +367,22 @@ function LevelOf({ answer, model }: { readonly answer: LevelAnswer<HeldLevel>; r
 }
 
 /**
- * The tree holds the full list too, so it sees a pinned session's facts. Keep the visible children by identity:
+ * The tree holds the full list too, so it sees a pinned or parked session's facts. Keep the visible children by identity:
  * a change to a row the level doesn't show must not draw it or sort its rows again.
  */
 function TreeLevel({ level, model }: { readonly level: HeldLevel; readonly model: RailModel }) {
 	const pins = useRailPins();
+	const parked = useRailParked();
 	const { children: all, path, present } = level;
 	const visible = useMemo(
-		() => (pins?.size ? all?.filter((row) => row.kind !== SessionWorkspace.name || !pins.has(row.workspace)) : all),
-		[all, pins],
+		() =>
+			pins?.size || parked?.size
+				? all?.filter(
+						(row) =>
+							row.kind !== SessionWorkspace.name || (!pins?.has(row.workspace) && !parked?.has(row.workspace)),
+					)
+				: all,
+		[all, pins, parked],
 	);
 	const [kept, setKept] = useState<readonly ChildRow[] | undefined>(visible);
 	const same =
@@ -370,8 +391,11 @@ function TreeLevel({ level, model }: { readonly level: HeldLevel; readonly model
 	if (!same) setKept(visible);
 	const children = same ? kept : visible;
 	const held = useMemo(() => ({ path, present, children }), [path, present, children]);
-	const inPinned = (all?.length ?? 0) - (children?.length ?? 0);
-	return <LevelView held={held} inPinned={inPinned} model={model} />;
+	const inPinned =
+		all?.filter((row) => row.kind === SessionWorkspace.name && pins?.has(row.workspace) === true).length ?? 0;
+	const inParked =
+		all?.filter((row) => row.kind === SessionWorkspace.name && parked?.has(row.workspace) === true).length ?? 0;
+	return <LevelView held={held} inParked={inParked} inPinned={inPinned} model={model} />;
 }
 
 /**
@@ -383,10 +407,12 @@ function TreeLevel({ level, model }: { readonly level: HeldLevel; readonly model
 const LevelView = memo(function LevelView({
 	held,
 	inPinned,
+	inParked,
 	model,
 }: {
 	readonly held: HeldLevel;
 	readonly inPinned: number;
+	readonly inParked: number;
 	readonly model: RailModel;
 }) {
 	const level = model.level(held);
@@ -401,9 +427,9 @@ const LevelView = memo(function LevelView({
 				{level.places.map(item)}
 			</SideNavigation.List>
 			{things ? (
-				<LevelFoot held={held} inPinned={inPinned} level={level} model={model} />
+				<LevelFoot held={held} inParked={inParked} inPinned={inPinned} level={level} model={model} />
 			) : held.present ? (
-				emptyNote(held, level, model, inPinned, 0)
+				emptyNote(held, level, model, inPinned, inParked, 0)
 			) : null}
 		</SideNavigation.Root>
 	);
@@ -448,15 +474,17 @@ function LevelFoot({
 	held,
 	level,
 	inPinned,
+	inParked,
 	model,
 }: {
 	readonly held: HeldLevel;
 	readonly level: LevelModel;
 	readonly inPinned: number;
+	readonly inParked: number;
 	readonly model: RailModel;
 }) {
 	const things = useLevelThings(held, model);
-	const none = emptyNote(held, level, model, inPinned, things.kind === "ready" ? things.content.length : 0);
+	const none = emptyNote(held, level, model, inPinned, inParked, things.kind === "ready" ? things.content.length : 0);
 	if (model.thingsShown !== "all") return none;
 	return <LevelThingsGroup level={level.workspace} model={model} none={none} path={held.path} things={things} />;
 }
@@ -465,12 +493,19 @@ function LevelFoot({
  * The note of a present place below the root with nothing to show: no sessions, places or `content` (children not
  * read yet are no answer); else nothing.
  */
-function emptyNote(held: HeldLevel, level: LevelModel, model: RailModel, inPinned: number, content: number): ReactNode {
+function emptyNote(
+	held: HeldLevel,
+	level: LevelModel,
+	model: RailModel,
+	inPinned: number,
+	inParked: number,
+	content: number,
+): ReactNode {
 	const empty =
 		held.children !== undefined &&
 		level.workspace !== model.root &&
 		level.sessions.length + level.places.length + content === 0;
-	return empty ? <EmptyNote inPinned={inPinned} /> : null;
+	return empty ? <EmptyNote inParked={inParked} inPinned={inPinned} /> : null;
 }
 
 /**
