@@ -908,7 +908,7 @@ describe("generation", () => {
 		await harness.close(context);
 	});
 
-	it("applies atomic { payload, headers } from beforeProviderRequest while preserving Anthropic OAuth betas and surviving Request+init.headers", async () => {
+	it("applies atomic { payload, headers } from beforeProviderRequest across 503 SDK retries while preserving Anthropic OAuth betas and surviving Request+init.headers", async () => {
 		const captured: { body: Record<string, unknown>; headers: Record<string, string> }[] = [];
 		const mockFetch: typeof globalThis.fetch = async (input, init) => {
 			const req = input instanceof Request ? input : new Request(input, init);
@@ -918,6 +918,15 @@ describe("generation", () => {
 				headers[key.toLowerCase()] = value;
 			});
 			captured.push({ body: JSON.parse(bodyText) as Record<string, unknown>, headers });
+			if (captured.length === 1) {
+				return new Response(
+					JSON.stringify({ type: "error", error: { type: "overloaded_error", message: "retry" } }),
+					{
+						status: 503,
+						headers: { "content-type": "application/json", "retry-after": "0" },
+					},
+				);
+			}
 			const sse = [
 				'event: message_start\ndata: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","content":[],"model":"claude-opus-4-6","stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":10,"output_tokens":1}}}\n\n',
 				'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n',
@@ -962,7 +971,13 @@ describe("generation", () => {
 			{
 				models,
 				registry,
-				settings: { stream: { headers: { "x-drop-me": "initial", "x-keep": "yes" } } },
+				settings: {
+					stream: {
+						maxRetries: 1,
+						maxRetryDelayMs: 1,
+						headers: { "x-drop-me": "initial", "x-keep": "yes" },
+					},
+				},
 			},
 			context,
 		);
@@ -974,15 +989,18 @@ describe("generation", () => {
 			});
 			const settled = await (await root.submit({ type: "input", content: "hi" }, context)).wait(context);
 			expect(settled.status).toBe("done");
-			expect(captured).toHaveLength(1);
-			expect(captured[0]!.body.speed).toBe("fast");
-			const betas = captured[0]!.headers["anthropic-beta"]?.split(",") ?? [];
-			expect(betas).toContain("oauth-2025-04-20");
-			expect(betas).toContain("extra-beta-1");
-			expect(betas.filter((b) => b === "fast-mode-2026-02-01")).toHaveLength(1);
-			expect(captured[0]!.headers["x-atomic-hook"]).toBe("applied");
-			expect(captured[0]!.headers["x-keep"]).toBe("yes");
-			expect(captured[0]!.headers["x-drop-me"]).toBeUndefined();
+			// Both the initial 503 attempt and the SDK transport retry (without re-running onPayload) keep exact headers.
+			expect(captured).toHaveLength(2);
+			for (const attempt of captured) {
+				expect(attempt.body.speed).toBe("fast");
+				const betas = attempt.headers["anthropic-beta"]?.split(",") ?? [];
+				expect(betas).toContain("oauth-2025-04-20");
+				expect(betas).toContain("extra-beta-1");
+				expect(betas.filter((b) => b === "fast-mode-2026-02-01")).toHaveLength(1);
+				expect(attempt.headers["x-atomic-hook"]).toBe("applied");
+				expect(attempt.headers["x-keep"]).toBe("yes");
+				expect(attempt.headers["x-drop-me"]).toBeUndefined();
+			}
 		} finally {
 			vi.unstubAllGlobals();
 			await harness.close(context);

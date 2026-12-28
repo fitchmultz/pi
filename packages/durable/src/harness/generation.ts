@@ -15,6 +15,7 @@ import type {
 import { isContextOverflow } from "@earendil-works/pi-ai/utils/overflow";
 import { isRetryableAssistantError, retryDelayMs } from "@earendil-works/pi-ai/utils/retry";
 import { getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
+import { markTransportFetch } from "@earendil-works/pi-ai/utils/transport-fetch";
 import { isDocumentAttachment, isVideoContent } from "@earendil-works/pi-ai/utils/validation";
 import { AssistantEntry, ResetEntry, SystemEntry, UserEntry } from "../entries.ts";
 import type { ExecutionEnv } from "../env/index.ts";
@@ -335,7 +336,9 @@ export const GenerationTask = defineTask<GenerationInput, GenerationCheckpoint, 
 						(binding.handlers as Partial<GenerationHooks>).beforeProviderRequest !== undefined,
 				),
 			);
-			let pendingRequestHeaders: ProviderHeaders | undefined;
+			// Bound to the latest prepared request body so SDK transport retries (e.g., 503 -> 200) keep the same headers
+			// until `onPayload` rebuilds a new request body.
+			let activeRequestHeaders: ProviderHeaders | undefined;
 			const configuredFetch =
 				(streamOptions as ModelsSimpleStreamOptions).fetch ??
 				(runtime.settings.stream as ModelsSimpleStreamOptions).fetch;
@@ -347,18 +350,18 @@ export const GenerationTask = defineTask<GenerationInput, GenerationCheckpoint, 
 				sessionId: await ensureProviderSessionId(runtime, context),
 				...(thinkingLevel === "off" ? {} : { reasoning: thinkingLevel }),
 				onPayload: async (payload) => {
-					pendingRequestHeaders = undefined;
+					activeRequestHeaders = undefined;
 					const result = await providerPayload(runtime, model, payload, context);
-					pendingRequestHeaders = result.headers;
+					activeRequestHeaders = result.headers;
 					return result.payload;
 				},
 				...(hasRequestHooks && baseFetch !== undefined
 					? {
-							fetch: createHookHeadersFetch(baseFetch, configuredFetch === undefined, () => {
-								const next = pendingRequestHeaders;
-								pendingRequestHeaders = undefined;
-								return next;
-							}),
+							fetch: createHookHeadersFetch(
+								baseFetch,
+								configuredFetch === undefined,
+								() => activeRequestHeaders,
+							),
 						}
 					: configuredFetch !== undefined
 						? { fetch: configuredFetch }
@@ -791,8 +794,6 @@ export async function convertPartial(tx: Tx, live: Draft<LiveState>, conversatio
 	await appendAssistant(tx, conversationId, { ...message, stopReason: "aborted" });
 }
 
-const PI_TRANSPORT_FETCH_SYMBOL = Symbol.for("pi.transportFetch");
-
 function mergeAnthropicBetaHeader(existing: string | null, added: string): string {
 	const tokens = [...(existing === null ? [] : existing.split(",")), ...added.split(",")]
 		.map((token) => token.trim())
@@ -803,10 +804,10 @@ function mergeAnthropicBetaHeader(existing: string | null, added: string): strin
 function createHookHeadersFetch(
 	baseFetch: typeof globalThis.fetch,
 	markAsTransport: boolean,
-	takeHeaders: () => ProviderHeaders | undefined,
+	getHeaders: () => ProviderHeaders | undefined,
 ): typeof globalThis.fetch {
 	const wrapped: typeof globalThis.fetch = (input, init) => {
-		const overrides = takeHeaders();
+		const overrides = getHeaders();
 		if (overrides === undefined) return baseFetch(input, init);
 		const headers = new Headers(
 			init?.headers !== undefined ? init.headers : input instanceof Request ? input.headers : undefined,
@@ -825,10 +826,7 @@ function createHookHeadersFetch(
 		}
 		return baseFetch(input, { ...init, headers });
 	};
-	if (markAsTransport) {
-		Object.defineProperty(wrapped, PI_TRANSPORT_FETCH_SYMBOL, { value: true });
-	}
-	return wrapped;
+	return markAsTransport ? markTransportFetch(wrapped) : wrapped;
 }
 
 /** The `beforeProviderRequest` replacement chain over one provider request body (and optional outbound headers). */

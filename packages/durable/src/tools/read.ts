@@ -3,6 +3,7 @@ import { characterEnd } from "@earendil-works/chord/output";
 import { lit, num, obj, opt, type Static, str, union } from "@earendil-works/pi-schema";
 import {
 	type BinaryReader,
+	FileError,
 	type FileInfo,
 	getOrThrow,
 	type LineScan,
@@ -68,6 +69,11 @@ export type ReadToolDetails = {
 };
 
 const READ_CHUNK = 64 * 1024;
+
+/** `Array.prototype.slice`'s conversion of an index: NaN is 0, other values truncate toward zero. */
+function sliceIndex(value: number): number {
+	return Number.isNaN(value) ? 0 : Math.trunc(value);
+}
 
 /** How many remaining pages a continuation notice names. */
 const MAX_NAMED_PAGES = 5;
@@ -283,9 +289,9 @@ function resolveStart(
 	start: number,
 	limit: number | undefined,
 ): number {
-	return start < totalFileLines + Number(endsWithNewline)
-		? start
-		: Math.max(0, totalFileLines - (limit ?? PAST_END_LINES));
+	if (start < totalFileLines + Number(endsWithNewline)) return start;
+	const tailLines = limit !== undefined && Number.isFinite(limit) && limit >= 1 ? Math.trunc(limit) : PAST_END_LINES;
+	return Math.max(0, totalFileLines - tailLines);
 }
 
 export type ReadToolOptions = {
@@ -318,14 +324,8 @@ export function createReadTool(options: ReadToolOptions = {}): ToolRegistration<
 		// The Harness bounds the result by the same limits: what the read cut to them passes whole.
 		outputLimits: limits,
 		async execute(args, api, context) {
-			const offset = args.offset ?? 1;
-			if (!Number.isInteger(offset) || offset < 1) {
-				throw new Error("offset must be a positive integer");
-			}
+			const offset = args.offset;
 			const limit = args.limit;
-			if (limit !== undefined && (!Number.isInteger(limit) || limit < 1)) {
-				throw new Error("limit must be a positive integer");
-			}
 			const json = args.json;
 			const env = requireEnv(api);
 			// Messages name the spelling found.
@@ -334,7 +334,9 @@ export function createReadTool(options: ReadToolOptions = {}): ToolRegistration<
 			if (!opened.ok) {
 				if (opened.error.code === "not_found") {
 					const hinted = await withMissingPathHint(env, opened.error.message, absolutePath, context);
-					if (hinted !== opened.error.message) throw new Error(hinted, { cause: opened.error });
+					if (hinted !== opened.error.message) {
+						throw new FileError(opened.error.code, hinted, opened.error.path, opened.error);
+					}
 				}
 				throw opened.error;
 			}
@@ -469,7 +471,7 @@ async function readJson(
 	reader: BinaryReader,
 	info: FileInfo,
 	path: string,
-	offset: number,
+	offset: number | undefined,
 	limit: number | undefined,
 	json: ReadJsonOptions,
 	limits: ReadLimits,
@@ -484,12 +486,18 @@ async function readJson(
 	const formatted = extractReadJson(new TextDecoder().decode(raw), json);
 	const allLines = formatted.split("\n");
 	const totalFileLines = allLines.length;
-	const requestedStart = offset - 1;
+	const requestedStart = offset ? Math.max(0, offset - 1) : 0;
 	const startLine = resolveStart(totalFileLines, false, requestedStart, limit);
 	const recovered = startLine !== requestedStart;
 	const effectiveLimit = recovered ? undefined : limit;
-	const endLine = effectiveLimit === undefined ? totalFileLines : Math.min(startLine + effectiveLimit, totalFileLines);
-	const selectedLines = allLines.slice(startLine, endLine);
+	const sliceStart = sliceIndex(startLine);
+	let selectedLines: string[];
+	if (effectiveLimit !== undefined) {
+		const endLine = Math.min(startLine + effectiveLimit, totalFileLines);
+		selectedLines = allLines.slice(startLine, endLine);
+	} else {
+		selectedLines = allLines.slice(startLine);
+	}
 	const selectedText = selectedLines.join("\n");
 	const totalBytes = utf8ByteLength(selectedText);
 	const totals = {
@@ -497,7 +505,8 @@ async function readJson(
 		bytes: totalBytes,
 	};
 	const { content: headText, ...truncation } = truncateHeadOf(selectedText, totals, limits);
-	const firstLineBytes = utf8ByteLength(selectedLines[0] ?? "");
+	const firstLineText = Number.isInteger(startLine) ? (allLines[sliceStart] ?? "") : "";
+	const firstLineBytes = utf8ByteLength(firstLineText);
 	const lineBytes = (line: number): number | undefined => {
 		const entry = allLines[line];
 		return entry === undefined ? undefined : utf8ByteLength(entry);
@@ -507,14 +516,17 @@ async function readJson(
 		: undefined;
 	const uncutText =
 		limit === undefined && truncation.truncated && totalBytes <= STRUCTURED_MAX_BYTES ? selectedText : undefined;
+	const endLineExclusive =
+		effectiveLimit !== undefined && !Number.isNaN(effectiveLimit) ? sliceStart + selectedLines.length : undefined;
 	return finalizeTextResult({
 		path,
 		json,
 		startLine,
 		effectiveLimit,
+		endLineExclusive,
 		totalFileLines,
 		headText,
-		firstLineText: selectedLines[0] ?? "",
+		firstLineText,
 		firstLineBytes,
 		truncation,
 		limits,
@@ -532,21 +544,23 @@ async function readText(
 	reader: BinaryReader,
 	fileSize: number,
 	path: string,
-	offset: number,
+	offset: number | undefined,
 	limit: number | undefined,
 	limits: ReadLimits,
 	context: Context,
 ): Promise<ToolExecutionResult<ReadToolDetails>> {
-	const requestedStart = offset - 1;
+	const requestedStart = offset ? Math.max(0, offset - 1) : 0;
+	const initialSliceStart = sliceIndex(requestedStart);
+	const scanStart = Number.isSafeInteger(initialSliceStart) ? initialSliceStart : 0;
 	const scanOf = async (start: number, endLine: number | undefined): Promise<LineScan> =>
 		getOrThrow(await reader.scanLines({ startLine: start, ...(endLine === undefined ? {} : { endLine }) }, context));
-	const requestedEnd = limit === undefined ? undefined : requestedStart + limit;
-	const initialStart = Number.isSafeInteger(requestedStart) ? requestedStart : 0;
+	const requestedEnd = limit === undefined ? undefined : Math.max(scanStart + 1, sliceIndex(requestedStart + limit));
 	const initialEnd = requestedEnd !== undefined && Number.isSafeInteger(requestedEnd) ? requestedEnd : undefined;
-	let scan = await scanOf(initialStart, initialEnd);
+	let scan = await scanOf(scanStart, initialEnd);
 	const fileEndsWithNewline =
 		fileSize > 0 && (getOrThrow(await reader.read(fileSize - 1, 1, context))[0] ?? 0) === 0x0a;
-	const totalFileLines = fileEndsWithNewline ? scan.newlines : scan.newlines + 1;
+	const totalSlots = scan.newlines + 1;
+	const totalFileLines = fileEndsWithNewline ? scan.newlines : totalSlots;
 	const startLine = resolveStart(totalFileLines, fileEndsWithNewline, requestedStart, limit);
 	const recovered = startLine !== requestedStart;
 	const effectiveLimit = recovered ? undefined : limit;
@@ -554,11 +568,18 @@ async function readText(
 		scan = await scanOf(startLine, undefined);
 	}
 
-	const totalSlots = scan.newlines + 1;
-	const selectedLineCount =
-		effectiveLimit === undefined
-			? Math.max(0, totalSlots - startLine)
-			: Math.max(0, Math.min(startLine + effectiveLimit, totalSlots) - startLine);
+	const sliceStart = sliceIndex(startLine);
+	let selectedLineCount = totalSlots - sliceStart;
+	if (effectiveLimit !== undefined) {
+		const endLine = Math.min(startLine + effectiveLimit, totalSlots);
+		// `slice` counts a negative end from the end of the lines, which only the line count tells; scan again for it.
+		const relativeEnd = sliceIndex(endLine);
+		const sliceEnd = relativeEnd < 0 ? Math.max(totalSlots + relativeEnd, 0) : relativeEnd;
+		selectedLineCount = Math.max(0, sliceEnd - sliceStart);
+		if (selectedLineCount > 0 && relativeEnd < 0) {
+			scan = await scanOf(sliceStart, sliceEnd);
+		}
+	}
 	const empty = selectedLineCount === 0;
 	// Counted like `truncateHead`: a trailing newline adds no line, and empty text has none.
 	const endsWithNewline = !empty && scan.lastLineStart === scan.end && scan.lastLineStart > scan.start;
@@ -573,6 +594,7 @@ async function readText(
 		: await readHead(reader, scan.start, scan.end, skipBom, limits, context);
 
 	const { content: headText, ...truncation } = truncateHeadOf(head.text, totals, limits);
+	const integral = Number.isInteger(startLine);
 	const pastEndNote = recovered
 		? `Offset ${offset} is past the end: the file has ${totalFileLines} lines. Reading from line ${startLine + 1} instead.`
 		: undefined;
@@ -583,16 +605,19 @@ async function readText(
 			uncutText = decoded;
 		}
 	}
+	const endLineExclusive =
+		effectiveLimit !== undefined && !Number.isNaN(effectiveLimit) ? sliceStart + selectedLineCount : undefined;
 
 	return finalizeTextResult({
 		path,
 		json: undefined,
 		startLine,
 		effectiveLimit,
+		endLineExclusive,
 		totalFileLines,
 		headText,
-		firstLineText: head.text.split("\n", 1)[0] ?? "",
-		firstLineBytes: scan.firstLineBytes,
+		firstLineText: integral ? (head.text.split("\n", 1)[0] ?? "") : "",
+		firstLineBytes: integral ? scan.firstLineBytes : 0,
 		truncation,
 		limits,
 		pastEndNote,
@@ -617,6 +642,7 @@ async function finalizeTextResult(params: {
 	readonly json: ReadJsonOptions | undefined;
 	readonly startLine: number;
 	readonly effectiveLimit: number | undefined;
+	readonly endLineExclusive: number | undefined;
 	readonly totalFileLines: number;
 	readonly headText: string;
 	readonly firstLineText: string;
@@ -632,6 +658,7 @@ async function finalizeTextResult(params: {
 		json,
 		startLine,
 		effectiveLimit,
+		endLineExclusive,
 		totalFileLines,
 		headText,
 		firstLineText,
@@ -673,11 +700,12 @@ async function finalizeTextResult(params: {
 		const shown = `Showing ${json === undefined ? "" : "JSON selection "}lines ${startLineDisplay}-${endLineDisplay} of ${totalFileLines}${limitText}.`;
 		const next = `Use offset=${nextOffset}${continuation} to continue.`;
 		let notice: string;
-		if (remaining === 0) {
+		if (remaining <= 0) {
 			notice = `${shown} Only the final newline was omitted.`;
 		} else {
-			const lineBytes = await getLineBytes(nextOffset - 1);
-			const offsets = remainingPageOffsets(lineBytes, nextOffset - 1, totalFileLines, limits);
+			const offsets = Number.isInteger(nextOffset)
+				? remainingPageOffsets(await getLineBytes(nextOffset - 1), nextOffset - 1, totalFileLines, limits)
+				: undefined;
 			if (offsets === undefined) {
 				notice = `${shown} ${remaining} lines remain. ${next}`;
 			} else if (offsets.length === 1 && effectiveLimit === undefined) {
@@ -696,9 +724,9 @@ async function finalizeTextResult(params: {
 			message: notice,
 		});
 		details = { truncation };
-	} else if (effectiveLimit !== undefined && startLine + effectiveLimit < totalFileLines) {
-		const remaining = totalFileLines - (startLine + effectiveLimit);
-		const nextOffset = startLineDisplay + effectiveLimit;
+	} else if (endLineExclusive !== undefined && endLineExclusive < totalFileLines) {
+		const remaining = totalFileLines - endLineExclusive;
+		const nextOffset = endLineExclusive + 1;
 		const more = `${remaining} more ${remaining === 1 ? "line" : "lines"} in ${source}`;
 		diagnostics.push({
 			severity: "info",

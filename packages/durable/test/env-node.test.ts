@@ -1164,13 +1164,9 @@ describe("NodeExecutionEnv shell", () => {
 		expect(spilled.at(-1)).toBe("line-15000");
 	});
 
-	it("exposes FileInfo.mode, pipes ShellExecOptions.stdin, and exports withFileMutationQueue", async () => {
+	it("pipes ShellExecOptions.stdin and exports withFileMutationQueue", async () => {
 		const root = createTempDir();
 		const env = new NodeExecutionEnv({ cwd: root });
-		getOrThrow(await env.writeFile("mode.txt", "hi", BACKGROUND_CONTEXT));
-		const info = getOrThrow(await env.fileInfo("mode.txt", BACKGROUND_CONTEXT));
-		expect(typeof info.mode).toBe("number");
-		expect((info.mode! & 0o777) > 0).toBe(true);
 
 		const pipedStr = await collectShellOutput(env, "cat", { stdin: "hello-stdin\n" }, BACKGROUND_CONTEXT);
 		expect(getOrThrow(pipedStr.result).exitCode).toBe(0);

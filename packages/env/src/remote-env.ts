@@ -367,16 +367,6 @@ class RemoteTextLineReader implements TextLineReader {
 export class RemoteExecutionEnv implements ExecutionEnv {
 	readonly id: string;
 	cwd: string;
-
-	/**
-	 * `true` once connected to a daemon that advertises `execStdin`, `false` once connected to an older daemon without
-	 * `execStdin`, and `undefined` before the initial handshake completes.
-	 */
-	get supportsStdin(): boolean | undefined {
-		const info = this.connection.currentInfo;
-		if (info === undefined) return undefined;
-		return info.features?.includes("execStdin") ?? false;
-	}
 	readonly connection: Connection;
 	readonly #watchOptions: RemoteWatchOptions;
 	readonly #commands: DaemonCommands;

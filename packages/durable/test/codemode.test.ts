@@ -1784,7 +1784,19 @@ describe("durable code mode Track 2 features", () => {
 			"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 		const setup = chatSetup();
 		const sandbox = new CodemodeSandbox();
-		setup.registry.install(createCodemodeExtension({ sandbox, models: false }));
+		const validBytes = Buffer.from(validPng, "base64");
+		setup.registry.install(
+			createCodemodeExtension({
+				sandbox,
+				models: false,
+				images: {
+					prepare: async (bytes, mimeType) =>
+						Buffer.compare(bytes, validBytes) === 0
+							? { data: validPng, mimeType, width: 1, height: 1, originalWidth: 1, originalHeight: 1 }
+							: undefined,
+				},
+			}),
+		);
 		addTool(
 			setup.registry,
 			defineTool({
@@ -1946,32 +1958,8 @@ describe("durable code mode Track 2 features", () => {
 		}
 	});
 
-	it("rejects truncated and corrupt-IDAT PNGs in show() without an ImageProcessor", async () => {
-		const validPng =
-			"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
-		// 24-byte truncated PNG header lacking IDAT and IEND.
+	it("leaves structured image fields as JSON in show() when no ImageProcessor is configured", async () => {
 		const truncatedPng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB";
-		// Framing-valid PNG with flipped IDAT byte (bad CRC32).
-		const badCrcBytes = Buffer.from(validPng, "base64");
-		badCrcBytes[badCrcBytes.length - 18]! ^= 0xff;
-		const badCrcPng = badCrcBytes.toString("base64");
-		// Framing-valid PNG with recomputed valid CRC32 over corrupt zlib IDAT bytes.
-		const badZlibBytes = Buffer.from(validPng, "base64");
-		// IDAT chunk starts at offset 33 (8-byte sig + 25-byte IHDR): length at 33..36, "IDAT" at 37..40, data at 41..41+idatLen, CRC at 41+idatLen.
-		const idatLen = badZlibBytes.readUInt32BE(33);
-		expect(badZlibBytes.subarray(37, 41).toString("ascii")).toBe("IDAT");
-		badZlibBytes[41] = 0x00;
-		badZlibBytes[42] = 0x00;
-		let crc = 0xffffffff;
-		for (let i = 37; i < 41 + idatLen; i++) {
-			crc ^= badZlibBytes[i]!;
-			for (let bit = 0; bit < 8; bit++) {
-				crc = (crc & 1) !== 0 ? 0xedb88320 ^ (crc >>> 1) : crc >>> 1;
-			}
-		}
-		badZlibBytes.writeUInt32BE((crc ^ 0xffffffff) >>> 0, 41 + idatLen);
-		const badZlibPng = badZlibBytes.toString("base64");
-
 		const setup = chatSetup();
 		const sandbox = new CodemodeSandbox();
 		setup.registry.install(createCodemodeExtension({ sandbox, models: false }));
@@ -1979,34 +1967,32 @@ describe("durable code mode Track 2 features", () => {
 			setup.registry,
 			defineTool({
 				name: "png_cases",
-				description: "Return png cases",
-				parameters: obj({ kind: str() }),
+				description: "Return an image field",
+				parameters: obj({}),
 				structuredOutputSchema: obj({
 					kind: str(),
 					image: obj({ type: str(), data: str(), mimeType: str() }),
 				}),
-				execute: async ({ kind }) => {
-					const data = kind === "truncated" ? truncatedPng : kind === "badcrc" ? badCrcPng : badZlibPng;
-					return { structuredOutput: { kind, image: { type: "image", data, mimeType: "image/png" } } };
-				},
+				execute: async () => ({
+					structuredOutput: {
+						kind: "truncated",
+						image: { type: "image", data: truncatedPng, mimeType: "image/png" },
+					},
+				}),
 			}),
 		);
-		setup.faux.setResponses([
-			script(
-				'await show(tools.png_cases({ kind: "truncated" }), tools.png_cases({ kind: "badcrc" }), tools.png_cases({ kind: "badzlib" }));',
-			),
-			DONE,
-		]);
+		setup.faux.setResponses([script("await show(tools.png_cases({}));"), DONE]);
 		const { harness, root } = await openChat(new MemoryStorage(), setup);
 		try {
-			await (await root.submit({ type: "input", content: "check corrupt pngs" }, context)).wait(context);
+			await (await root.submit({ type: "input", content: "check without processor" }, context)).wait(context);
 			const entry = (await allEntries(root)).filter((candidate) => ToolResultEntry.is(candidate)).at(-1)!;
 			const message = entry.model![0]!;
 			expect(message.role).toBe("toolResult");
 			if (message.role !== "toolResult") return;
+			// Without an ImageProcessor, show() keeps the structured result as JSON and emits no unvalidated image block.
 			expect(message.content.some((item) => item.type === "image")).toBe(false);
 			const text = message.content.map((item) => (item.type === "text" ? item.text : "")).join("");
-			expect(text.match(/\[Image omitted: could not decode image\.data/g)).toHaveLength(3);
+			expect(text).toContain(truncatedPng);
 		} finally {
 			await harness.close(context);
 		}

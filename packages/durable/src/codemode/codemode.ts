@@ -92,8 +92,7 @@ import type {
 } from "../harness/types.ts";
 import { defineTask } from "../tasks.ts";
 import { TOOL_SEARCH_TOOL_NAME } from "../tool-search/tool-search.ts";
-import { detectSupportedImageMimeType, imageDimensions } from "../tools/image.ts";
-import { fromBase64, type ImageProcessor, INLINE_IMAGE_TYPES, toBase64 } from "../tools/image-processor.ts";
+import { fromBase64, type ImageProcessor, toBase64 } from "../tools/image-processor.ts";
 import type { JsonObject, NextTaskState, Task, TaskId, TaskOptions, TaskOutcome, TaskRuntime } from "../types.ts";
 import { CodemodeDeadlineTask, DEADLINE_KEY, disarmDeadline } from "./deadline.ts";
 import {
@@ -126,8 +125,6 @@ export const CODEMODE_TOOL_NAME = "codemode";
 export const CODEMODE_BACKGROUND_TASK_NAME = "pi.codemode.background";
 
 const REPAIR_PREFIX = "// @repair:";
-/** Maximum age of a pending `// @repair:` record before it expires (30 minutes). */
-const REPAIR_TTL_MS = 30 * 60 * 1000;
 
 /**
  * One tool as the script sees it: `tools.<jsName>`. `hidden`: an internal tool of this extension (`pi.codemode.*`),
@@ -186,7 +183,6 @@ export type CodemodeRepairRecord = {
 	options?: StoredSourceOptions;
 	/** True when `code` is raw input that failed `@options` parsing and needs `parseCodemodeSource` after repair. */
 	raw?: true;
-	issuedAt?: number;
 };
 
 export const CodemodeRepairDoc = defineDoc<CodemodeRepairRecord>({
@@ -466,107 +462,10 @@ function outcomeOf(name: string, structured: boolean, result: NestedToolExecutio
 	};
 }
 
-const PNG_CRC_TABLE = (() => {
-	const table = new Uint32Array(256);
-	for (let i = 0; i < 256; i++) {
-		let c = i;
-		for (let bit = 0; bit < 8; bit++) {
-			c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-		}
-		table[i] = c >>> 0;
-	}
-	return table;
-})();
-
-function crc32(bytes: Uint8Array): number {
-	let crc = 0xffffffff;
-	for (let i = 0; i < bytes.length; i++) {
-		crc = PNG_CRC_TABLE[(crc ^ bytes[i]!) & 0xff]! ^ (crc >>> 8);
-	}
-	return (crc ^ 0xffffffff) >>> 0;
-}
-
-async function isValidZlibStream(chunks: readonly Uint8Array[]): Promise<boolean> {
-	if (typeof DecompressionStream !== "function") return true;
-	try {
-		const stream = new DecompressionStream("deflate");
-		const writer = stream.writable.getWriter();
-		const reader = stream.readable.getReader();
-		const produce = (async () => {
-			for (const chunk of chunks) {
-				await writer.write(chunk as Uint8Array<ArrayBuffer>);
-			}
-			await writer.close();
-		})();
-		let decompressedBytes = 0;
-		const consume = (async () => {
-			while (true) {
-				const { done, value } = await reader.read();
-				if (done) break;
-				decompressedBytes += value.byteLength;
-			}
-		})();
-		// Attach rejection handlers to both sides immediately so a dual-side stream error never triggers UnhandledPromiseRejection.
-		produce.catch(() => {});
-		consume.catch(() => {});
-		await Promise.all([produce, consume]);
-		return decompressedBytes > 0;
-	} catch {
-		return false;
-	}
-}
-
-async function hasCompletePngStructure(bytes: Uint8Array): Promise<boolean> {
-	if (bytes.length < 33) return false;
-	let offset = 8;
-	let sawIhdr = false;
-	const idatChunks: Uint8Array[] = [];
-	while (offset + 12 <= bytes.length) {
-		const view = new DataView(bytes.buffer, bytes.byteOffset + offset, 8);
-		const length = view.getUint32(0, false);
-		const type = String.fromCharCode(bytes[offset + 4]!, bytes[offset + 5]!, bytes[offset + 6]!, bytes[offset + 7]!);
-		const nextOffset = offset + 12 + length;
-		if (nextOffset > bytes.length) return false;
-		const expectedCrc = new DataView(bytes.buffer, bytes.byteOffset + offset + 8 + length, 4).getUint32(0, false);
-		if (crc32(bytes.subarray(offset + 4, offset + 8 + length)) !== expectedCrc) return false;
-		if (!sawIhdr) {
-			if (type !== "IHDR" || length !== 13) return false;
-			sawIhdr = true;
-		} else if (type === "IDAT") {
-			if (length > 0) idatChunks.push(bytes.subarray(offset + 8, offset + 8 + length));
-		} else if (type === "IEND") {
-			if (idatChunks.length === 0 || length !== 0) return false;
-			return isValidZlibStream(idatChunks);
-		}
-		offset = nextOffset;
-	}
-	return false;
-}
-
-async function hasCompleteImageStructure(bytes: Uint8Array, mimeType: string): Promise<boolean> {
-	if (mimeType === "image/png") return hasCompletePngStructure(bytes);
-	if (mimeType === "image/jpeg") {
-		if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return false;
-		for (let i = bytes.length - 2; i >= 2; i--) {
-			if (bytes[i] === 0xff && bytes[i + 1] === 0xd9) return true;
-		}
-		return false;
-	}
-	if (mimeType === "image/gif") {
-		return bytes.length >= 14 && bytes[bytes.length - 1] === 0x3b;
-	}
-	if (mimeType === "image/webp") {
-		if (bytes.length < 12) return false;
-		const riffSize = new DataView(bytes.buffer, bytes.byteOffset + 4, 4).getUint32(0, true);
-		return bytes.length >= 8 + riffSize;
-	}
-	return false;
-}
-
-/** Portable image-field verifier for `show()`: only emit an `image` item when exact bytes decode cleanly. */
+/** Decode a structured result's `image` field for `show()` using the configured `ImageProcessor`. */
 async function prepareCodemodeImageField(
 	{ data, mimeType }: { data: string; mimeType: string },
-	processor: ImageProcessor | undefined,
+	processor: ImageProcessor,
 ): Promise<CodemodeOutputItem> {
 	const stripped = data.replace(/\s+/g, "");
 	let bytes: Uint8Array;
@@ -584,32 +483,13 @@ async function prepareCodemodeImageField(
 			text: "[Image omitted: could not decode image.data (0 bytes); the settled value retains it.]",
 		};
 	}
-	if (processor !== undefined) {
-		const decoded = await processor.prepare(bytes, mimeType, {
-			maxWidth: 0xffffffff,
-			maxHeight: 0xffffffff,
-			maxBytes: Number.POSITIVE_INFINITY,
-		});
-		if (decoded !== undefined && (decoded.data === data || toBase64(bytes) === stripped)) {
-			return { type: "image", data: decoded.data, mimeType: decoded.mimeType };
-		}
-		return {
-			type: "text",
-			text: `[Image omitted: could not decode image.data (${bytes.length} bytes); the settled value retains it.]`,
-		};
-	}
-	const detected = detectSupportedImageMimeType(bytes);
-	const dims = detected === undefined ? undefined : imageDimensions(bytes, detected);
-	if (
-		detected !== undefined &&
-		INLINE_IMAGE_TYPES.has(detected) &&
-		dims !== undefined &&
-		dims.width > 0 &&
-		dims.height > 0 &&
-		(await hasCompleteImageStructure(bytes, detected)) &&
-		toBase64(bytes) === stripped
-	) {
-		return { type: "image", data: stripped, mimeType: detected };
+	const decoded = await processor.prepare(bytes, mimeType, {
+		maxWidth: 0xffffffff,
+		maxHeight: 0xffffffff,
+		maxBytes: Number.POSITIVE_INFINITY,
+	});
+	if (decoded !== undefined && (decoded.data === data || toBase64(bytes) === stripped)) {
+		return { type: "image", data: decoded.data, mimeType: decoded.mimeType };
 	}
 	return {
 		type: "text",
@@ -1110,7 +990,6 @@ class CodemodeCall {
 			return { output: [{ type: "text", text: message }], isError: true, details: { calls: [] } };
 		}
 		const id = crypto.randomUUID().slice(0, 8);
-		const issuedAt = this.api.now();
 		const text = `${message}\nNothing ran. ${repairHint(id)}`;
 		const result: ToolExecutionResult = {
 			output: [{ type: "text", text }],
@@ -1125,7 +1004,6 @@ class CodemodeCall {
 			repair.code = source;
 			delete repair.options;
 			repair.raw = true;
-			repair.issuedAt = issuedAt;
 			run.result = copyJson(result as unknown as JsonValue, { omitUndefinedProperties: true }) as JsonObject;
 			return result;
 		}, this.context);
@@ -1139,7 +1017,6 @@ class CodemodeCall {
 		{ kind: "done"; result: ToolExecutionResult } | { kind: "ok"; code: string; options: CodemodeSourceOptions }
 	> {
 		const { api, context } = this;
-		const now = api.now();
 		return api.commit(async (tx) => {
 			const run = await tx.doc(CodemodeRunDoc, api.taskId);
 			if (run.result !== undefined) {
@@ -1153,12 +1030,7 @@ class CodemodeCall {
 				};
 			}
 			const repair = await tx.doc(CodemodeRepairDoc, api.conversationId);
-			if (
-				repair.id !== directive.id ||
-				repair.code === undefined ||
-				repair.issuedAt === undefined ||
-				now - repair.issuedAt > REPAIR_TTL_MS
-			) {
+			if (repair.id !== directive.id || repair.code === undefined) {
 				return {
 					kind: "done",
 					result: {
@@ -1206,7 +1078,6 @@ class CodemodeCall {
 					repair.code = patched;
 					delete repair.options;
 					repair.raw = true;
-					repair.issuedAt = now;
 					const result: ToolExecutionResult = {
 						output: [{ type: "text", text: `${error.message}\nNothing ran. ${repairHint(newId)}` }],
 						isError: true,
@@ -1226,7 +1097,6 @@ class CodemodeCall {
 			delete repair.code;
 			delete repair.options;
 			delete repair.raw;
-			delete repair.issuedAt;
 			run.repaired = {
 				code: resolvedCode,
 				options: toStoredSourceOptions(resolvedOptions),
@@ -1374,7 +1244,9 @@ class CodemodeCall {
 				tools: [SEARCH_TOOL, ...this.start.tools.filter((tool) => tool.hidden !== true)],
 				nonCallable: this.start.nonCallable,
 				pendingNamespaces: this.start.pendingNamespaces,
-				prepareImageField: (image) => prepareCodemodeImageField(image, this.options.images),
+				...(this.options.images === undefined
+					? {}
+					: { prepareImageField: (image) => prepareCodemodeImageField(image, this.options.images!) }),
 				reportParsePhase: true,
 				globals: this.start.globals,
 				store: this.start.store,
@@ -1646,7 +1518,6 @@ class CodemodeCall {
 			details: { ...details, ...paths } as unknown as JsonValue,
 		};
 		const writes = result.ok ? result.storeWrites : undefined;
-		const issuedAt = this.api.now();
 		return this.api.commit(async (tx) => {
 			// First: a signal comes before the commit's table writes.
 			if (this.deadline !== undefined) await disarmDeadline(tx, this.deadline);
@@ -1659,7 +1530,6 @@ class CodemodeCall {
 				repair.code = this.scriptCode;
 				repair.options = toStoredSourceOptions(this.scriptOptions);
 				delete repair.raw;
-				repair.issuedAt = issuedAt;
 			}
 			if (writes !== undefined && (Object.keys(writes.set).length > 0 || writes.delete.length > 0)) {
 				const store = await tx.doc(CodemodeStoreDoc, this.api.conversationId);

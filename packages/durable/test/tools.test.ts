@@ -390,21 +390,15 @@ describe("durable tools", () => {
 			expect(tail10.diagnostics?.some((d) => d.code === "truncated")).toBe(false);
 		});
 
-		it("validates offset and limit as positive integers", async () => {
+		it("clamps non-positive/fractional offset and limit cleanly with integer continuation offsets", async () => {
 			const env = createEnv();
-			getOrThrow(await env.writeFile("a.txt", "one\ntwo\n", BACKGROUND_CONTEXT));
-			await expect(run(createReadTool(), { path: "a.txt", offset: 0 }, env)).rejects.toThrow(
-				"offset must be a positive integer",
-			);
-			await expect(run(createReadTool(), { path: "a.txt", offset: 1.5 }, env)).rejects.toThrow(
-				"offset must be a positive integer",
-			);
-			await expect(run(createReadTool(), { path: "a.txt", limit: 0 }, env)).rejects.toThrow(
-				"limit must be a positive integer",
-			);
-			await expect(run(createReadTool(), { path: "a.txt", limit: -2 }, env)).rejects.toThrow(
-				"limit must be a positive integer",
-			);
+			getOrThrow(await env.writeFile("a.txt", "one\ntwo\nthree\nfour\n", BACKGROUND_CONTEXT));
+			const clamped = await run(createReadTool(), { path: "a.txt", offset: -4, limit: 1.5 }, env);
+			expect(textOutput(clamped)).toBe("one");
+			expect(diagnosticText(clamped)).toBe("3 more lines in file. Use offset=2 to continue.");
+			const nanLimit = await run(createReadTool(), { path: "a.txt", offset: -4, limit: Number.NaN }, env);
+			expect(textOutput(nanLimit)).toBe("");
+			expect(nanLimit.diagnostics).toEqual([]);
 		});
 
 		it("selects JSON and JSONC subtrees and fields via json.path and json.fields", async () => {
@@ -1126,7 +1120,6 @@ describe("durable tools", () => {
 
 		it("spills past the limits it was made with, keeping them as its output limits and in its description", async () => {
 			const env = createEnv();
-			expect(env.supportsStdin).toBe(true);
 			const tool = createBashTool({ maxLines: 10, maxBytes: 4096 });
 			expect(tool.description).toContain("Returns up to 10 lines or 4KB");
 			expect(tool.description).toContain("Truncated output shows the end, plus the beginning on nonzero exit");

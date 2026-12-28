@@ -456,18 +456,6 @@ pub fn run(
         .timeout
         .and_then(|timeout| started.checked_add(timeout));
     let stop = Arc::new(AtomicBool::new(false));
-    if let Some(stdin_bytes) = request.stdin
-        && let Some(stdin) = child.stdin.take()
-    {
-        let stop = stop.clone();
-        if let Ok(mut writer) = sys::PipeWriter::new(stdin) {
-            let _ = thread::Builder::new()
-                .name("pi-env-stdin".into())
-                .spawn(move || {
-                    writer.write_all(&stdin_bytes, &stop);
-                });
-        }
-    }
     // Without a window, output is not coalesced; reading then waits for the link.
     let gate = if request.window.is_none() {
         Some(Gate::new(output))
@@ -485,6 +473,23 @@ pub fn run(
         let _ = child.wait();
         Failure::new("spawn_error", error.to_string())
     };
+    if let Some(stdin_bytes) = request.stdin
+        && let Some(stdin) = child.stdin.take()
+    {
+        let mut writer = match sys::PipeWriter::new(stdin) {
+            Ok(writer) => writer,
+            Err(error) => return Err(abandon(child, error)),
+        };
+        let stop = stop.clone();
+        if let Err(error) = thread::Builder::new()
+            .name("pi-env-stdin".into())
+            .spawn(move || {
+                writer.write_all(&stdin_bytes, &stop);
+            })
+        {
+            return Err(abandon(child, error));
+        }
+    }
     let stdout = child.stdout.take().unwrap();
     if let Err(error) = spawn_reader(0, stdout, sender.clone(), stop.clone(), gate.clone()) {
         return Err(abandon(child, error));

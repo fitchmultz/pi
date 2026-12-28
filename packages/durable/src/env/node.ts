@@ -105,7 +105,6 @@ function fileInfoFromStats(
 		isSymbolicLink(): boolean;
 		size: number;
 		mtimeMs: number;
-		mode?: number;
 	},
 ): Result<FileInfo, FileError> {
 	const kind = fileKindFromStats(stats);
@@ -116,7 +115,6 @@ function fileInfoFromStats(
 		kind,
 		size: stats.size,
 		mtimeMs: stats.mtimeMs,
-		...(stats.mode === undefined ? {} : { mode: stats.mode }),
 	});
 }
 
@@ -695,7 +693,6 @@ function symlinkRefused(path: string, cause?: Error): FileError {
 export class NodeExecutionEnv implements ExecutionEnv {
 	/** Every local environment sees the same files. */
 	readonly id: string = "node:local";
-	readonly supportsStdin = true;
 	cwd: string;
 	private shellPath?: string;
 	private shellEnv?: NodeJS.ProcessEnv;

@@ -147,9 +147,9 @@ const BUDGETS = {
 		// The fit-images extension hooks the Harness's tool task, so it reaches most of the root's graph (what a Harness
 		// user loads anyway); the processors stay behind `./images` and `./images/pi-images`. The tool task resolves a
 		// pending namespace's tools (harness/namespaces.ts) by pi-codemode's name matching (`/names`, one file).
-		// Abort, sleep, message transforms, Gemini routing, video defaults and document limits add ten files to upstream's 103.
+		// Abort, sleep, message transforms, Gemini routing, video defaults, document limits and transport-fetch add eleven files to upstream's 103.
 		"./images/fit": {
-			maxFiles: 113,
+			maxFiles: 114,
 			forbid: [
 				"packages/durable/src/images/index.ts",
 				"packages/durable/src/images/node.ts",
