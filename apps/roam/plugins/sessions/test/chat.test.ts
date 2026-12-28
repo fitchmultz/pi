@@ -8,7 +8,8 @@ import { describe, it } from "node:test";
 import type { PlacedMention } from "@earendil-works/pi-roam/v1/harness";
 import { type MentionTypeName, PartyMention } from "@earendil-works/pi-roam/v1/mentions";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
-import { chatMentions, digestText, mentionsOwnAgent } from "../chat.ts";
+import { chatMentions, digestText } from "../chat.ts";
+import { mentionsOwnAgent } from "../contract.ts";
 
 const SESSION = ids.session("robot");
 
