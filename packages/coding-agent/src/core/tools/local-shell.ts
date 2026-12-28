@@ -466,6 +466,8 @@ export function createLocalShellOperations(shellName: string, resolveShellConfig
 			assertRunning(signal);
 			const launcher = getWatchdogLauncher();
 			if (launcher !== undefined) {
+				// Best-effort owner-SIGKILL defense-in-depth: never fail-closed command execution if the
+				// auxiliary watchdog cannot spawn; exit, abort, timeout, and graceful shutdown still kill groups.
 				ensureOwnedProcessGroupWatchdog(launcher);
 			}
 			const { child, startedAt } = launchShell(shellConfig, command, cwd, env);
