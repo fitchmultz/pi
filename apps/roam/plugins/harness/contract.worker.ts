@@ -385,6 +385,16 @@ export type OpenHarness = {
 		),
 		context: Context,
 	): Promise<SubmissionId>;
+	/**
+	 * Continues `conversation` (the main one when `undefined`) after a failed run without duplicating the user's
+	 * message: waits as `ready` does, checks the end of the work, and with `expectedModel` waits for that pick to be
+	 * applied and checks it in the commit that admits the continuation, as `submit` does.
+	 */
+	continueRun(
+		conversation: ConversationKey | undefined,
+		options: { readonly expectedModel?: ModelChoice },
+		context: Context,
+	): Promise<void>;
 };
 
 /** The open harness (see `OpenHarness`); `undefined` until it is open. */

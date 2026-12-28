@@ -12,13 +12,13 @@ import {
 	AttachDrop,
 	type Quote,
 	SessionComposer,
-	type SessionComposerHandle,
 	type SidePartProps,
 	type SideTabNameProps,
 	Transcript,
 	TranscriptDock,
+	useSessionComposerRef,
 } from "@earendil-works/pi-roam/v1/web/transcript";
-import { useCallback, useContext, useEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useState } from "react";
 import { revealKey, SubagentAddress, SubagentReveal } from "./contract.web.ts";
 import styles from "./subagents.module.css";
 
@@ -32,7 +32,7 @@ export const subagentRoute: RouteShape<ConversationKey> = {
 	format: (conversation) => [conversation],
 };
 
-/** A hold reading no member: the feed's Send alone. */
+/** A hold reading no member: Send and the agent thing's ticks alone. */
 const NO_READ = [] as const;
 
 /**
@@ -44,9 +44,11 @@ export function SubagentPaneView({ session, route }: SidePartProps<ConversationK
 	// The same reference the transcript and the composer hold (`useHeld`), reading nothing: Send gives the composer.
 	const feed = useHeld(AgentConversation, { session, conversation }, NO_READ);
 	const writes = feed.kind === "ready" && feed.held.can.send !== undefined;
-	const composer = useRef<SessionComposerHandle>(null);
-	const quote = useCallback((quoted: Quote) => composer.current?.quote(quoted), []);
-	const pickModel = useCallback(() => composer.current?.pickModel(), []);
+	// Retry is the composer's: it restores an archived subagent first and is offered only once the composer reports
+	// its restore state ready. `null` withdraws the standalone feed fallback, which cannot restore an archived subagent.
+	const { ref: composerRef, attach: attachComposer, retry: composerRetry } = useSessionComposerRef();
+	const quote = useCallback((quoted: Quote) => composerRef.current?.quote(quoted), [composerRef]);
+	const pickModel = useCallback(() => composerRef.current?.pickModel(), [composerRef]);
 	const address = useContext(SubagentAddress);
 	const [reveal] = usePageSlot(SubagentReveal, revealKey(session, conversation));
 	const screen = useScreenId();
@@ -60,13 +62,14 @@ export function SubagentPaneView({ session, route }: SidePartProps<ConversationK
 		if (legacy !== undefined) setMounted(mounted + 1);
 	}
 	return (
-		<AttachDrop to={composer}>
+		<AttachDrop to={composerRef}>
 			<div className={styles.pane} data-subagents-pane={conversation}>
 				<Transcript
 					conversation={conversation}
 					key={mounted}
 					onPickModel={writes ? pickModel : undefined}
 					onQuote={writes ? quote : undefined}
+					onRetry={composerRetry ?? null}
 					revealEntry={revealEntry}
 					revealPlacement="side"
 					session={session}
@@ -74,7 +77,12 @@ export function SubagentPaneView({ session, route }: SidePartProps<ConversationK
 				{writes ? (
 					<TranscriptDock>
 						{/* Keyed by its conversation: what one composer showed never shows in another's. */}
-						<SessionComposer conversation={conversation} key={conversation} ref={composer} session={session} />
+						<SessionComposer
+							conversation={conversation}
+							key={conversation}
+							ref={attachComposer}
+							session={session}
+						/>
 					</TranscriptDock>
 				) : null}
 			</div>

@@ -76,6 +76,11 @@ export const catalog = {
 		answerFailed: "La réponse a échoué",
 		runFailed: "L’exécution s’est terminée sans réponse",
 		pickModel: "Choisir un modèle",
+		signInAgain: "Se reconnecter",
+		signInProviderAgain: (provider: string) => `Reconnectez-vous à ${provider}.`,
+		signInAgainDetail: "Reconnectez-vous à ce fournisseur.",
+		signInFailed: "Ce fournisseur devait être reconnecté.",
+		signInProviderFailed: (provider: string) => `${provider} devait être reconnecté.`,
 		used: (tool: string, count: number, place: "first" | "later") =>
 			`${place === "first" ? "Outil" : "outil"} ${tool} utilisé${count <= 1 ? "" : ` ${formatNumber(count)} fois`}`,
 		failures: (count: number) => (count <= 1 ? `${formatNumber(count)} échec` : `${formatNumber(count)} échecs`),
