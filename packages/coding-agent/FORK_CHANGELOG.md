@@ -357,6 +357,7 @@
 - Appending to a deleted session journal restores the header and history. Codemode reads only new store entries on the same branch, and streaming text no longer invalidates the footer on every token.
 - Attachment reads identify tracks after long media headers and distinguish audio from video in mixed containers. Oversized requests omit avoidable attachment bytes even when text alone exceeds the limit.
 - Gemini 4 Neon now stops at Japanese as well as English user headers instead of inventing follow-up messages and tool calls.
+- Polling a Google background request now returns only the current response, without replaying earlier text or tool calls.
 
 ### Removed
 

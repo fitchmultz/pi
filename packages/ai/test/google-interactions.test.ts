@@ -3209,6 +3209,45 @@ describe("Google Interactions response stream", () => {
 		expect(abortedResult.stopReason).toBe("aborted");
 	});
 
+	it("emits only the current model steps from an echoed deferred GET", async () => {
+		const currentSteps: Interactions.Step[] = [
+			{ type: "thought", summary: [{ type: "text", text: "Checking both" }], signature: "new-thought" },
+			{ type: "function_call", id: "call-new-1", name: tool.name, arguments: { region: "west" } },
+			{ type: "function_call", id: "call-new-2", name: tool.name, arguments: { region: "west" } },
+		];
+		const steps: Interactions.Step[] = [
+			{ type: "user_input", content: [{ type: "text", text: "Earlier question" }] },
+			{ type: "model_output", content: [{ type: "text", text: "Old answer" }] },
+			{ type: "user_input", content: [{ type: "text", text: "Check the status" }] },
+			{ type: "thought", summary: [{ type: "text", text: "Checking west" }], signature: "old-thought" },
+			{ type: "function_call", id: "call-old", name: tool.name, arguments: { region: "west" } },
+			{
+				type: "function_result",
+				call_id: "call-old",
+				name: tool.name,
+				result: [{ type: "text", text: "west result" }],
+			},
+			...currentSteps,
+		];
+		const { fetch } = stub(Response.json({ id: "job-echo", model: model.id, status: "requires_action", steps }));
+		const events = fetchDeferred(
+			model,
+			{ id: "job-echo", provider: model.provider, api: model.api, modelId: model.id },
+			{ apiKey: "offline-key", fetch, maxRetries: 0 },
+		);
+		const calls = [];
+		for await (const event of events) if (event.type === "toolcall_end") calls.push(event.toolCall);
+		const result = await events.result();
+		expect(result.stopReason).toBe("toolUse");
+		expect(calls.map((call) => call.id)).toEqual(["call-new-1", "call-new-2"]);
+		expect(result.content).toEqual([
+			{ type: "thinking", thinking: "Checking both", thinkingSignature: "new-thought" },
+			{ type: "toolCall", id: "call-new-1", name: tool.name, arguments: { region: "west" } },
+			{ type: "toolCall", id: "call-new-2", name: tool.name, arguments: { region: "west" } },
+		]);
+		expect(result.googleInteractionsReplay?.steps).toEqual(currentSteps);
+	});
+
 	it("does not inflate fetchDeferred totalTokens when multi-hop total_input_tokens exceeds initial_input_tokens", async () => {
 		const deferredUsage: Interactions.Usage = {
 			initial_input_tokens: 10_000,

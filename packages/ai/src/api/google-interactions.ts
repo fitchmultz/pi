@@ -1033,7 +1033,6 @@ export function fetchDeferred(
 	return runStream(model, options?.signal, async (events, output) => {
 		checkHandle(model, handle);
 		const request = createInteractionClient(model, options);
-		// The GET response can include the originally submitted steps. Filter those below.
 		const interaction = await request.send((client, opts) => client.interactions.get(handle.id, {}, opts));
 		events.push({ type: "start", partial: output });
 		output.responseId = interaction.id;
@@ -1050,8 +1049,13 @@ export function fetchDeferred(
 		const reason = stopReason(interaction.status);
 		if (reason === "error")
 			throwFailedInteraction(output, interaction, interaction.status, `Google Interactions: ${interaction.status}`);
+		// The GET response can echo submitted steps, including historical replayed model steps.
+		// Only the model suffix after the last client input is new to this poll.
+		const returnedSteps = interaction.steps ?? [];
+		const lastClientStep = returnedSteps.findLastIndex((step) => !isModelStep(step));
+		const currentSteps = lastClientStep === -1 ? returnedSteps : returnedSteps.slice(lastClientStep + 1);
 		const steps = new InteractionSteps(events, output);
-		output.googleInteractionsReplay = replayMetadata(output, steps.finish(interaction.steps));
+		output.googleInteractionsReplay = replayMetadata(output, steps.finish(currentSteps));
 		output.stopReason = reason;
 	});
 }
