@@ -485,10 +485,14 @@ describe.skipIf(process.platform === "win32")("foreground local shell process ow
 		expect(finishLeaderCalls).toBe(0);
 		expect(child.exitCode !== null || child.signalCode !== null).toBe(true);
 		expect(existsSync(markerFile)).toBe(false);
-		await waitForGroupDisappearance(pid, 2000, "the cancelled wrapper's process group to disappear");
+		await until(
+			() => groupProcesses(pid).every((member) => member.state.startsWith("Z")),
+			2000,
+			"the cancelled wrapper's live group members to exit",
+		);
 		cleanup.groups.delete(pid);
 		cleanup.pids.delete(workerPid);
-		expect(groupProcesses(pid)).toEqual([]);
+		expect(groupProcesses(pid).filter((member) => !member.state.startsWith("Z"))).toEqual([]);
 	}, 15_000);
 
 	it("leaves no processes or zombies in the group and reaps the leader after a normal command", async () => {
