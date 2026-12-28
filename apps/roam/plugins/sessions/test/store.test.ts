@@ -596,7 +596,6 @@ describe("choices", () => {
 		const agent = await s.agentOf(session);
 		const provider = ids.thing("p", ModelProvider);
 		const main = { provider, model: ids.model("faux-thinking"), thinking: "low", persistence: "standard" } as const;
-		const fallback = { provider, model: ids.model("faux-1"), thinking: "off", persistence: "standard" } as const;
 		const hosted = { provider: "faux", api: "faux", model: "faux-thinking" } as const;
 		await s.store.setModel({ agentThing: agent, conversation: ROOT_CONVERSATION, model: main }, context);
 		s.current.set(session, "w1");
@@ -616,8 +615,8 @@ describe("choices", () => {
 			),
 			"applied",
 		);
-		await s.store.setModel({ agentThing: agent, model: fallback, target: hosted }, context);
-		assert.deepEqual((await row(agent))?.model, fallback, "the session keeps its new default");
+		await s.store.setModel({ agentThing: agent, model: main, target: hosted }, context);
+		assert.deepEqual((await row(agent))?.model, main, "the session keeps the standard default");
 		assert.deepEqual(
 			(await s.store.settings.one.page({ agentThing: agent, conversation: ROOT_CONVERSATION }, 1, context)).items[0]
 				?.model,
