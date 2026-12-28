@@ -49,7 +49,6 @@ import type { InterfaceHeld, SessionObjects, SessionSettings } from "@earendil-w
 import { alive, publishPid, startedPid } from "../../../test/program.ts";
 import { eventually } from "../../../test/until.ts";
 import { CacheWarming } from "../cache-warming.ts";
-import { chatModelAccess } from "../chat-models.ts";
 import {
 	type BuiltInModelProvider,
 	builtInModelProviders,
@@ -60,6 +59,7 @@ import {
 	type ProviderId,
 	SessionModels,
 } from "../contract.ts";
+import type { ChatModelAccess } from "../contract.worker.ts";
 import { ModelsInUse } from "../models-in-use.ts";
 import { ModelProviderAccount, ModelProviderStore, ProviderCatalog } from "../own.server.ts";
 import { ModelProviderModels, NOT_OFFERED, WorkerDefinitions } from "../own.ts";
@@ -138,6 +138,11 @@ const choosing = (provider: ProviderId, model: ModelId): SessionSettings => ({
 	ended: false,
 	main: ids.conversation("1"),
 });
+
+/** `ChatModels`' value over `inUse`, as the worker contributes it. */
+function chatModelAccess(inUse: ModelsInUse): ChatModelAccess {
+	return { model: (provider, model, context) => inUse.chat(provider, model, context) };
+}
 
 /** Request code that answers "hi" and records what each request got: its model's provider and its API key. */
 function recordingCode() {
@@ -666,6 +671,57 @@ describe("the chat definitions shared by concurrent calls", () => {
 			t.effect.cancel();
 		}
 	});
+
+	it("keeps an in-flight lookup when only unrelated providers change", async () => {
+		const gate = Promise.withResolvers<unknown>();
+		const t = transitions(async (model) => (model === "x" ? gate.promise : defined(model)), ["m", "x"]);
+		try {
+			await turn();
+			t.keep(["P"]);
+			const chat = chatModelAccess(t.inUse);
+			const pending = chat.model(P, own.model("x"), context);
+			t.keep(["P", "other"]);
+			t.keep(["P"]);
+			gate.resolve(defined("x"));
+			const model = await pending;
+			assert.deepEqual([model.provider, model.id], [P, "x"]);
+			assert.equal(t.inUse.models(P).find(({ id }) => id === "x")?.maxTokens, 1);
+		} finally {
+			gate.resolve(defined("x"));
+			t.effect.cancel();
+		}
+	});
+
+	it("refuses an older lookup when a newer NOT_OFFERED refusal already invalidated it", async () => {
+		const gates: PromiseWithResolvers<unknown>[] = [];
+		const t = transitions(
+			async (model) => {
+				if (model !== "x") return defined(model);
+				const gate = Promise.withResolvers<unknown>();
+				gates.push(gate);
+				return gate.promise;
+			},
+			["m", "x"],
+		);
+		try {
+			await turn();
+			const chat = chatModelAccess(t.inUse);
+			const older = chat.model(P, own.model("x"), context);
+			const newer = chat.model(P, own.model("x"), context);
+			assert.equal(gates.length, 2);
+			gates[1]!.reject(new PluginError(NOT_OFFERED, "providers: x is not offered"));
+			await assert.rejects(newer, { code: NOT_OFFERED });
+			gates[0]!.resolve(defined("x"));
+			await assert.rejects(older, { code: NOT_OFFERED });
+			assert.equal(
+				t.inUse.models(P).find(({ id }) => id === "x"),
+				undefined,
+			);
+		} finally {
+			for (const gate of gates) gate.resolve(defined("x", 1));
+			t.effect.cancel();
+		}
+	});
 });
 
 /** A watchable a case sets: each new value told to every watch (Astra's transitions' driver). */
@@ -750,7 +806,10 @@ function transitions(define: (model: string, context?: Context) => Promise<unkno
 	/** New rows offering `m` alone, at `levels`. */
 	const offerAt = (levels: ModelInfo["thinkingLevels"]) =>
 		offered.set({ rows: [info("m", "m", levels)], moreAfter: false });
-	return { inUse, providers, offer, offerAt, objects, holding, effect, ids };
+	/** Gives `things` as usable (the part's held things given last). */
+	const keep = (things: readonly string[]) =>
+		inUse.keep(things.map((thing) => ({ thing })) as unknown as Parameters<ModelsInUse["keep"]>[0]);
+	return { inUse, providers, offer, offerAt, keep, objects, holding, effect, ids };
 }
 
 /** A model's definition as the server answers it. */

@@ -27,7 +27,6 @@ import {
 	thingHarness,
 } from "@earendil-works/pi-roam/v1/worker/harness";
 import { CacheWarming } from "./cache-warming.ts";
-import { chatModelAccess } from "./chat-models.ts";
 import { CompatibleStreams, compatibleProvider } from "./compatible-requests.ts";
 import { builtInKindOf, CompatibleKind, ModelProvider, type ProviderId, type ProviderTypeId } from "./contract.ts";
 import { ChatModels, ModelProviderCode, type ModelProviderRequests, TypedModels } from "./contract.worker.ts";
@@ -86,7 +85,7 @@ export default defineFacet((host, self) => {
 			warming,
 		);
 		object.on(settings, () => inUse.sync());
-		object.contribute(ChatModels, chatModelAccess(inUse));
+		object.contribute(ChatModels, { model: (provider, model, context) => inUse.chat(provider, model, context) });
 		object.contribute(TypedModels, typedModelAccess(inUse));
 		// One tool object for every give: an unchanged give installs nothing again.
 		/** The kinds of the model providers the agents hold now, by thing (the configuration tools' only lookup). */

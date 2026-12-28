@@ -118,8 +118,6 @@ export class ModelsInUse {
 	#providers = new Map<ProviderId, { readonly ref: Held["ref"]; readonly provider: Provider }>();
 	/** The model providers given with Use in the last `keep()` (`undefined` until the first give). */
 	#usable: ReadonlySet<ProviderId> | undefined;
-	/** Incremented on every `keep()`: a first chat lookup begun before a new give is refused if it finishes after it. */
-	#keepGeneration = 0;
 	/** The image and classifier models fetched for calls, by provider. */
 	readonly #typed = new Map<ProviderId, Map<ModelId, Defined>>();
 	/** The chat models fetched for calls (not named in the settings), by provider. */
@@ -241,7 +239,6 @@ export class ModelsInUse {
 
 	/** Forgets the providers of things no longer in `usable` (the part's held things given last). */
 	keep(usable: readonly Held[]): void {
-		this.#keepGeneration++;
 		const kept = new Map<ProviderId, { readonly ref: Held["ref"]; readonly provider: Provider }>();
 		for (const { thing } of usable) {
 			const known = this.#providers.get(thing);
@@ -250,7 +247,7 @@ export class ModelsInUse {
 		this.#providers = kept;
 		const usableProviders = new Set(usable.map(({ thing }) => thing));
 		this.#usable = usableProviders;
-		for (const provider of new Set([...this.#chat.keys(), ...this.#chatRefused.keys()]))
+		for (const provider of new Set([...this.#chat.keys(), ...this.#chatRefused.keys(), ...this.#chatEpochs.keys()]))
 			if (!usableProviders.has(provider)) this.#dropChat(provider);
 	}
 
@@ -324,32 +321,44 @@ export class ModelsInUse {
 		context: Context,
 	): Promise<{ readonly defined: Defined; readonly model: Model<Api> }> {
 		const generation = ++this.#chatGeneration;
-		const epoch = this.#chatEpochs.get(provider) ?? 0;
-		const keepGeneration = this.#keepGeneration;
+		const epoch = this.#chatEpoch(provider);
+		let defined: Defined;
 		try {
-			const defined = await this.#definitionOf(held, provider, model, context);
-			if (!this.#chatUsable(provider) || this.#keepGeneration !== keepGeneration)
-				throw new PluginError(NOT_OFFERED, `providers: ${model} of ${provider} is no longer held with Use`);
-			const chat = chatOf(defined, provider, model);
-			const refused = this.#chatRefused.get(provider)?.get(model);
-			if ((this.#chatEpochs.get(provider) ?? 0) === epoch && (refused === undefined || generation > refused)) {
-				let entries = this.#chat.get(provider);
-				if (entries === undefined) {
-					entries = new Map();
-					this.#chat.set(provider, entries);
-				}
-				const current = entries.get(model);
-				if (current === undefined || generation > current.generation) {
-					entries.set(model, { defined, generation });
-					this.#lists.delete(provider);
-				}
-			}
-			return { defined, model: chat };
+			defined = await this.#definitionOf(held, provider, model, context);
 		} catch (error) {
 			if (error instanceof PluginError && error.code === NOT_OFFERED)
 				this.#refuseChat(provider, model, generation, epoch);
 			throw error;
 		}
+		const refused = this.#chatRefused.get(provider)?.get(model);
+		if (
+			!this.#chatUsable(provider) ||
+			(this.#chatEpochs.get(provider) ?? epoch) !== epoch ||
+			(refused !== undefined && generation <= refused)
+		)
+			throw new PluginError(NOT_OFFERED, `providers: ${model} of ${provider} is no longer offered`);
+		const chat = chatOf(defined, provider, model);
+		let entries = this.#chat.get(provider);
+		if (entries === undefined) {
+			entries = new Map();
+			this.#chat.set(provider, entries);
+		}
+		const current = entries.get(model);
+		if (current === undefined || generation > current.generation) {
+			entries.set(model, { defined, generation });
+			this.#lists.delete(provider);
+		}
+		return { defined, model: chat };
+	}
+
+	/** `provider`'s chat epoch, started at zero so a `keep()` that removes it advances it during a first lookup. */
+	#chatEpoch(provider: ProviderId): number {
+		let epoch = this.#chatEpochs.get(provider);
+		if (epoch === undefined) {
+			epoch = 0;
+			this.#chatEpochs.set(provider, epoch);
+		}
+		return epoch;
 	}
 
 	/** `provider`'s chat `model` was refused as not offered by fetch `generation`, if its provider is still current. */
