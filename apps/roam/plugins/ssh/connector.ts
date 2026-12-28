@@ -15,9 +15,11 @@ import {
 	sshConnection,
 } from "@earendil-works/pi-roam/v1/server";
 import {
+	keptJobs,
 	keptTerminals,
 	type MachineConnection,
 	type MachineConnector,
+	type MachineHost,
 } from "@earendil-works/pi-roam/v1/server/environments";
 import type { SshAccess } from "./access.ts";
 import { SshHost, type SshHostId } from "./contract.ts";
@@ -50,13 +52,17 @@ async function connectHost(
 	let home: FolderPath;
 	let uploads: string;
 	let env: RemoteExecutionEnv;
+	let info: MachineHost["info"];
+	let jobs: MachineHost["jobs"];
 	try {
 		opened = connectTo(target, { sshConnection, piEnvDaemons });
-		const info = await opened.connection.info(context.abortSignal);
-		uploads = remoteUploadsDir(info);
-		env = new RemoteExecutionEnv({ connection: opened.connection, id: filesOf(machine), cwd: ROOT });
+		const hello = await opened.connection.info(context.abortSignal);
+		if (hello.features?.includes("keptJobs")) jobs = keptJobs(opened.connection);
+		uploads = remoteUploadsDir(hello);
+		info = RemoteExecutionEnv.target(hello);
+		env = new RemoteExecutionEnv({ connection: opened.connection, id: filesOf(machine), cwd: ROOT, ...info });
 		// The account's home as the host spells it (`$HOME` can name it through a link), once per connect.
-		const placed = await placedFolder(env, info.home, context);
+		const placed = await placedFolder(env, hello.home, context);
 		if (!placed.ok) throw placed.error;
 		home = placed.value;
 	} catch (error) {
@@ -65,13 +71,22 @@ async function connectHost(
 		throw error;
 	}
 	await access.report({ machine, revision, problem: null }, context);
-	const { connection, remote } = opened;
-	// The connection started, so pi-env detected the host's system.
-	const platform = remote()?.platform === "windows" ? "windows" : "posix";
+	const { connection } = opened;
+	const platform = info.os === "win32" ? "windows" : "posix";
 	const terminals = keptTerminals(connection);
 	const http = connectionFetch(connection);
 	return {
-		host: { env, hidden: [], platform, home, uploads, terminals, fetch: http.fetch },
+		host: {
+			env,
+			info,
+			hidden: [],
+			platform,
+			home,
+			uploads,
+			terminals,
+			jobs,
+			fetch: http.fetch,
+		},
 		close: () => {
 			http.close();
 			connection.close();

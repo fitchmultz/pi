@@ -6,9 +6,9 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { memberNames, ticksOf } from "@earendil-works/pi-roam/v1";
+import { checkValue, memberNames, ticksOf } from "@earendil-works/pi-roam/v1";
 import { TestBox } from "../../../test/test-machine.ts";
-import { Machine, Machines, ThisDevice } from "../contract.ts";
+import { Machine, MachineInfo, Machines, ThisDevice } from "../contract.ts";
 import { MachineKeeper } from "../own.server.ts";
 
 /** A contract's ticks: name, label key, audience as the kind records it, what it gives (sorted). */
@@ -24,6 +24,11 @@ const rungsOf = (
 	Object.fromEntries(Object.entries(atLeast).map(([tick, { people, agents }]) => [tick, [people.rung, agents.rung]]));
 
 describe("the machine interface", () => {
+	it("describes machines beyond the packaged daemon targets", () => {
+		assert.equal(checkValue(MachineInfo, { os: "android", arch: "arm" }), undefined);
+		assert.equal(checkValue(MachineInfo, { os: "freebsd", arch: "riscv64" }), undefined);
+	});
+
 	it("declares a plain status, Read and Use for people (Use gives Read) and Work for agents, none giving a member", () => {
 		assert.equal(Machine.name, "pi.environments.machine");
 		assert.deepEqual(ticks(ThisDevice), [
@@ -31,7 +36,7 @@ describe("the machine interface", () => {
 			["use", "tickUse", "people", ["read"]],
 			["work", "tickWork", "agents", []],
 		]);
-		assert.deepEqual([...memberNames(ThisDevice.contract).state].sort(), ["name", "status"]);
+		assert.deepEqual([...memberNames(ThisDevice.contract).state].sort(), ["info", "name", "status"]);
 	});
 
 	it("gives Read to people from Viewer, Use from Editor and Work to agents from Viewer (ERNDL-1534)", () => {
@@ -80,7 +85,7 @@ describe("the machine picker's list and the keeper", () => {
 		assert.deepEqual(
 			[Machines, MachineKeeper].map(({ name, version, fingerprint }) => [name, version, fingerprint]),
 			[
-				["pi.environments.machines", 1, "2d7069598f60544a"],
+				["pi.environments.machines", 2, "0dbf1b07f10f1dc8"],
 				["pi.environments.keeper", 1, "3b802087ea52faba"],
 			],
 		);

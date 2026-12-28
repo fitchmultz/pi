@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Connection, isConnectionLost, RemoteError, type Transport, type TransportEvents } from "../src/connection.ts";
+import { RemoteExecutionEnv } from "../src/remote-env.ts";
 import { daemon } from "./daemon.ts";
 
 const connections: Connection[] = [];
@@ -219,6 +220,18 @@ const poll = setInterval(() => {
 });
 
 describe("Connection of a ready daemon", () => {
+	it("takes the execution target from the connected daemon's hello", async () => {
+		const connection = connect(fakeDaemon("result"));
+		const info = await connection.info();
+		const env = new RemoteExecutionEnv({
+			connection,
+			id: "test",
+			cwd: info.home,
+			...RemoteExecutionEnv.target(info),
+		});
+		expect([env.os, env.arch]).toEqual(["linux", "x64"]);
+	});
+
 	it("fails pending requests as soon as the daemon exits, even while its pipes stay open", async () => {
 		let starts = 0;
 		const connection = connect(() => {

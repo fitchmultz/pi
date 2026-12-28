@@ -262,8 +262,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "nobody makes a Radius machine by hand",
 		file: `${R}/contract.ts`,
-		find: "\tversion: 1,\n\tstate: { machine: MachineFacts,",
-		replace: "\tversion: 1,\n\tmake: { atLeast: editor },\n\tstate: { machine: MachineFacts,",
+		find: "\tstate: { machine: MachineFacts,",
+		replace: "\tmake: { atLeast: editor },\n\tstate: { machine: MachineFacts,",
 		tests: MACHINE,
 		fails: "the owner isn't offered a Radius machine to make",
 	},

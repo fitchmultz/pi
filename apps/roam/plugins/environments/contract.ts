@@ -8,11 +8,14 @@ import {
 	editor,
 	type IdOf,
 	listOf,
+	nul,
 	obj,
 	oneOf,
+	opt,
 	Server,
 	type Static,
 	str,
+	union,
 	viewer,
 	WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
@@ -25,6 +28,10 @@ export { messages } from "./messages.ts";
 /** Whether a machine can be used now. */
 export const MachineStatus = oneOf("ready", "unavailable");
 
+/** The system and architecture in Node's spelling, including targets without a packaged daemon. */
+export const MachineInfo = obj({ os: str({ min: 1 }), arch: str({ min: 1 }) });
+export type MachineInfo = Static<typeof MachineInfo>;
+
 /**
  * What every machine is: its status (plain: everyone let in sees it), and the people's and the agents' ticks on it.
  * No tick gives a member: Read (Viewer) lets people in, so they see the machine and other plugins let them watch what
@@ -33,9 +40,9 @@ export const MachineStatus = oneOf("ready", "unavailable");
  * agents run commands there.
  */
 export const Machine = environmentsPlugin.interface("machine", {
-	version: 1,
-	// Plain: everyone let in sees it.
-	state: { status: MachineStatus },
+	version: 2,
+	// No target until a connection is made. A state member, unlike a row field, must always have a value.
+	state: { status: MachineStatus, info: union([MachineInfo, nul()]) },
 	ticks: {
 		// People see the machine (its plain status) and watch it: Viewer.
 		read: { label: messages.message("tickRead"), for: "people", atLeast: viewer },
@@ -68,7 +75,7 @@ export const MachineId = str<MachineId>({ min: 1, max: 200 });
 /** This device: the machine Pi Roam runs on, one per Pi, made by this plugin in Pi (made again if deleted). */
 export const ThisDevice = environmentsPlugin.thing("this-device", {
 	implements: Machine,
-	version: 1,
+	version: 2,
 	seed: { name: "This device", input: {} },
 	input: obj({}),
 	// None of its own: the interface's Use and Work.
@@ -99,6 +106,7 @@ export const MachineRow = obj({
 	access: MachineAccess,
 	agentsWork: bool(),
 	status: MachineStatus,
+	info: opt(MachineInfo),
 });
 
 /**
@@ -107,7 +115,7 @@ export const MachineRow = obj({
  * agent present in `workspace`.
  */
 export const Machines = environmentsPlugin.remote("machines", {
-	version: 1,
+	version: 2,
 	params: { workspace: WorkspaceId },
 	hostAddress: () => Server(),
 	// A present caller's admission carries no data.

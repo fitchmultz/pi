@@ -26,7 +26,8 @@ import { ids, type KindServer, kindServer, refused, within } from "@earendil-wor
 import { BOXES, TestBox } from "../../../test/test-machine.ts";
 import { BY } from "../../../test/things/kind-server.ts";
 import { BOARD, Board } from "../../../test/things/kinds.ts";
-import { type MachineRow, Machines, ThisDevice } from "../contract.ts";
+import { MachineConnections, reconnectMachine } from "../contract.server.ts";
+import { Machine, type MachineRow, Machines, ThisDevice } from "../contract.ts";
 import environmentsServer from "../server.ts";
 
 /** The environments plugin's root. */
@@ -157,6 +158,20 @@ describe("the rows", () => {
 });
 
 describe("live", () => {
+	it("shows the connected target and drops it when the connection is replaced", async () => {
+		const machine = ids.thing(await box(n.pi, "build-box"), Machine);
+		const keep = await n.host.registry(MachineConnections, context);
+		await picking(await n.person("Leo"), n.pi, async (picker, ctx) => {
+			const target = (rows: readonly Row[]) => rows.find((row) => row.machine === machine)?.info;
+			assert.equal(target(await rowsNow(picker, ctx)), undefined);
+			await keep.value.reach(machine, TestBox.name, context);
+			const reached = await rowsWhen(picker, (rows) => target(rows) !== undefined, ctx);
+			assert.deepEqual(target(reached), { os: "linux", arch: "x64" });
+			await n.host.root((root) => reconnectMachine(machine, root), context);
+			await rowsWhen(picker, (rows) => rows.some((row) => row.machine === machine && !row.info), ctx);
+		});
+	});
+
 	it("a switch, a move, a rename and a removal reach an open picker", async () => {
 		const family = await n.workspace(ids.session("s1"));
 		// A Participant: no Hide, so a machine hidden here leaves the picker (and no Use: they watch it).

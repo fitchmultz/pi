@@ -99,6 +99,7 @@ import { ElevationDescription, ElevationForm, MakeDescription, MakeForm, RoleDes
 import { ChoiceFormView, RequestCardView, RequestSheetView } from "./request-card.tsx";
 import { ConfirmSheet as ConfirmSheetView, RowSheetView } from "./row-sheet.tsx";
 import * as rows from "./rows.tsx";
+import { SecretPrompts } from "./secret-prompt.tsx";
 import { Settings as SettingsView } from "./settings-view.tsx";
 import { composeShareParts, ShareParts } from "./share-parts.ts";
 import { ShareRows } from "./share-rows.tsx";
@@ -164,6 +165,7 @@ export default defineFacet((host, self) => {
 	personView(self, { id: PersonView, title: page.message("personView"), component: PersonScreen });
 	groupView(self, { id: GroupView, title: page.message("groupView"), component: GroupScreen });
 	pageHold(self, PublicBaseHold);
+	pageHold(self, SecretPrompts);
 	targetCommands(self);
 	requestForm(self, Question, QuestionForm, {
 		title: page.message("questionCard"),

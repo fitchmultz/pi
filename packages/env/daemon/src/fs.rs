@@ -10,7 +10,7 @@ use std::path::Path;
 
 pub type Outcome<T> = Result<T, Failure>;
 
-/// `{ name, kind, size, mtimeSec, mtimeNsec, dev, ino }` of lstat or fstat metadata.
+/// lstat or fstat metadata, including the permission and special bits on POSIX.
 pub fn info(path: &str, metadata: &Metadata) -> Value {
     let file_type = metadata.file_type();
     let kind = if file_type.is_file() {
@@ -28,7 +28,7 @@ pub fn info(path: &str, metadata: &Metadata) -> Value {
         .unwrap_or_default();
     let (mtime_sec, mtime_nsec) = sys::mtime(metadata);
     let (dev, ino) = sys::identity(metadata);
-    json!({
+    let info = json!({
         "name": name,
         "kind": kind,
         "size": metadata.len(),
@@ -36,7 +36,15 @@ pub fn info(path: &str, metadata: &Metadata) -> Value {
         "mtimeNsec": mtime_nsec,
         "dev": dev,
         "ino": ino,
-    })
+    });
+    #[cfg(unix)]
+    let info = {
+        use std::os::unix::fs::MetadataExt;
+        let mut info = info;
+        info["mode"] = Value::from(metadata.mode() & 0o7777);
+        info
+    };
+    info
 }
 
 pub fn lstat(path: &str) -> Outcome<Value> {

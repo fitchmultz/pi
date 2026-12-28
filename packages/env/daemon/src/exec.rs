@@ -359,20 +359,15 @@ fn output_frame(id: u32, stream: &str, text: String, skipped: Option<Value>) -> 
     Frame::with_payload(EVENT, id, json, text.into_bytes())
 }
 
-/// Run one command, sending output events for request `id`, until it settles.
-pub fn run(
-    id: u32,
-    request: ExecRequest,
-    tmpdir: &str,
-    output: &Arc<Output>,
-    control: &Control,
-    groups: &Groups,
-) -> Result<Value, Failure> {
-    let (sender, receiver) = mpsc::channel();
-    control.attach(sender.clone());
-    if control.aborted.load(Ordering::SeqCst) {
-        return Err(Failure::new("aborted", "aborted"));
-    }
+/// A shell or argv invocation, including the selected shell's command transport.
+pub struct CommandLaunch<'a> {
+    pub program: String,
+    pub args: Vec<String>,
+    pub stdin_command: Option<String>,
+    pub env: std::borrow::Cow<'a, Map<String, Value>>,
+}
+
+pub fn resolve_command(request: &ExecRequest) -> Result<CommandLaunch<'_>, Failure> {
     // A string runs through the shell (as its last argument, on stdin for legacy WSL bash, or in an environment variable
     // for bash on Windows); argv runs directly.
     let mut env_command = None;
@@ -411,19 +406,42 @@ pub fn run(
             ),
         ));
     }
-    let with_command;
-    let env = match env_command {
-        Some(command) => {
-            let mut env = request.env.clone();
-            env.insert(sys::SHELL_COMMAND_ENV_VAR.into(), Value::String(command));
-            with_command = env;
-            &with_command
-        }
-        None => &request.env,
-    };
+    let mut env = std::borrow::Cow::Borrowed(&request.env);
+    if let Some(command) = env_command {
+        env.to_mut()
+            .insert(sys::SHELL_COMMAND_ENV_VAR.into(), Value::String(command));
+    }
+    Ok(CommandLaunch {
+        program,
+        args,
+        stdin_command,
+        env,
+    })
+}
+
+/// Run one command, sending output events for request `id`, until it settles.
+pub fn run(
+    id: u32,
+    request: ExecRequest,
+    tmpdir: &str,
+    output: &Arc<Output>,
+    control: &Control,
+    groups: &Groups,
+) -> Result<Value, Failure> {
+    let (sender, receiver) = mpsc::channel();
+    control.attach(sender.clone());
+    if control.aborted.load(Ordering::SeqCst) {
+        return Err(Failure::new("aborted", "aborted"));
+    }
+    let CommandLaunch {
+        program,
+        args,
+        stdin_command,
+        env,
+    } = resolve_command(&request)?;
     let launch = Launch {
         cwd: &request.cwd,
-        env,
+        env: &env,
         inherit_env: request.inherit_env,
     };
     if stdin_command.is_some() && request.stdin.is_some() {

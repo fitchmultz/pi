@@ -12,11 +12,12 @@ const api = new API({ cwd: process.cwd(), tsserverPath: termuxCompiler });
 try {
 	const root = api.parseConfigFile(resolve("tsconfig.json"));
 	const scripts = api.parseConfigFile(resolve("scripts/tsconfig.json"));
+	const roam = api.parseConfigFile(resolve("apps/roam/tsconfig.json"));
 	/** @type {Set<string>} */
-	const checked = new Set([...root.fileNames, ...scripts.fileNames]);
+	const checked = new Set([...root.fileNames, ...scripts.fileNames, ...roam.fileNames]);
 	const missing = forkSources.filter((file) => !checked.has(resolve(file)));
 	if (missing.length !== 0) {
-		throw new Error(`Add unchecked fork sources to tsconfig.json or scripts/tsconfig.json:\n${missing.join("\n")}`);
+		throw new Error(`Add unchecked fork sources to a checked TypeScript project:\n${missing.join("\n")}`);
 	}
 } finally {
 	api.close();

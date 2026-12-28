@@ -42,6 +42,7 @@ import { Question } from "./request-question.ts";
 import { RequestTypes, requestTypesOf, serveRequestTypes } from "./request-server.ts";
 import { RestoreGate, ThingRestores } from "./restores.ts";
 import { serveRolePersons } from "./role-persons.ts";
+import { SecretPromptOffice } from "./secret-prompts.ts";
 import { serveSelectionList } from "./selection-list.ts";
 import { serveStore } from "./store.ts";
 import { TextWriters } from "./text-source.ts";
@@ -153,6 +154,7 @@ export default defineFacet((host, self) => {
 	serveOne(host);
 	serveThingsObjects(host);
 	serveRequestObjects(host);
+	new SecretPromptOffice().serve(host);
 	serveWorkspace(host);
 	serveGroup(host);
 	serveMe(host);

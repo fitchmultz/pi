@@ -18,6 +18,7 @@ export const STAND_IN_CONNECTION: MachineConnection = {
 		// Test code: the stand-in's own folder, as it places every one.
 		home: "/home/box" as FolderPath,
 		hidden: [],
+		info: { os: "linux", arch: "x64" },
 		platform: "posix",
 		uploads: "/home/box/uploads",
 		fetch: plainFetch,

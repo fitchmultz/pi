@@ -42,7 +42,6 @@ let connection;
 try {
 	root = mkdtempSync(join(tmpdir(), "pi-performance-env-data-"));
 	connection = new Connection({ command: [daemon] });
-	const env = new RemoteExecutionEnv({ connection, id: "env-benchmark", cwd: root });
 	writeFileSync(join(root, "text"), Buffer.alloc(byteCount, 97));
 	writeFileSync(join(root, "lines"), "short line é😀\n".repeat(Math.ceil(byteCount / 18)));
 	mkdirSync(join(root, "tree"));
@@ -52,6 +51,7 @@ try {
 	const startup = performance.now();
 	const hello = await connection.info();
 	result.startup = { ms: performance.now() - startup, daemonPid: hello.pid, version: hello.version };
+	const env = new RemoteExecutionEnv({ connection, id: "env-benchmark", cwd: root, ...RemoteExecutionEnv.target(hello) });
 	await measure("readTextFile", async () => {
 		const read = await env.readTextFile("text", context);
 		assert.equal(read.ok, true);

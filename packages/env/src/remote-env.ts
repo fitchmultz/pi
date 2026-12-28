@@ -50,6 +50,9 @@ const LINE_CHUNK = 64 * 1024;
 
 export interface RemoteExecutionEnvOptions {
 	connection: Connection;
+	/** The machine's Node names, from `RemoteExecutionEnv.target(hello)`. */
+	os: string;
+	arch: string;
 	/** The file namespace: equal ids see the same files (`FileSystem.id`), e.g. `pi-env:<env name>`. */
 	id: string;
 	cwd: string;
@@ -61,7 +64,14 @@ export interface RemoteExecutionEnvOptions {
 }
 
 /** An info record from the daemon. */
-type RemoteFileInfo = { name: string; kind: FileKind | "other"; size: number; mtimeSec: number; mtimeNsec: number };
+type RemoteFileInfo = {
+	name: string;
+	kind: FileKind | "other";
+	size: number;
+	mtimeSec: number;
+	mtimeNsec: number;
+	mode?: number;
+};
 type RemoteDirEntry = { name: string; raw?: number[]; info?: RemoteFileInfo; error?: Json };
 
 /** Node's path rules of the remote system. */
@@ -77,6 +87,7 @@ function toInfo(path: string, remote: RemoteFileInfo, paths: PlatformPath, name?
 		kind: remote.kind,
 		size: remote.size,
 		mtimeMs: remote.mtimeSec * 1000 + remote.mtimeNsec / 1e6,
+		...(remote.mode === undefined ? {} : { mode: remote.mode }),
 	});
 }
 
@@ -365,13 +376,23 @@ class RemoteTextLineReader implements TextLineReader {
  * that machine: the daemon performs the system calls, and this class applies Node's path, error, and result rules.
  */
 export class RemoteExecutionEnv implements ExecutionEnv {
+	readonly os: string;
+	readonly arch: string;
 	readonly id: string;
 	cwd: string;
 	readonly connection: Connection;
 	readonly #watchOptions: RemoteWatchOptions;
 	readonly #commands: DaemonCommands;
 
+	/** The target from a daemon's `hello`, using Node's names rather than Rust's. */
+	static target(info: Pick<RemoteInfo, "os" | "arch">): Pick<ExecutionEnv, "os" | "arch"> {
+		const { platform, arch } = nodePlatform(info);
+		return { os: platform, arch };
+	}
+
 	constructor(options: RemoteExecutionEnvOptions) {
+		this.os = options.os;
+		this.arch = options.arch;
 		this.id = options.id;
 		this.cwd = options.cwd;
 		this.connection = options.connection;

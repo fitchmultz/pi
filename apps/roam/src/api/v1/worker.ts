@@ -109,12 +109,14 @@ export { ThingRequest } from "../../things/request-thing-input.ts";
 export { loadProvider } from "./shared/providers.ts";
 export { admitBySessionAccess } from "./worker/admit-by-session-access.ts";
 export { chord, hold, withChordHost } from "./worker/chord-scope.ts";
+export { type PluginSkill, PluginSkills } from "./worker/plugin-skills.ts";
 export {
 	RequestSettled,
 	type RequestSettledValue,
 	raiseAsAgents,
 	withRequestInvocation,
 } from "./worker/request-raise.ts";
+export { promptSecretAsAgents, type SecretPromptOutcome } from "./worker/secret-prompt-raise.ts";
 
 /** A session worker's process values, for plugins: what only the base has. */
 export type WorkerRuntime = {
