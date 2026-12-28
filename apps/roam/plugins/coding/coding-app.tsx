@@ -5,6 +5,7 @@ import {
 	type PathRow,
 	PI_WORKSPACE,
 	Pi,
+	RolePlaces,
 	type SessionId,
 	sessionOf,
 	type WorkspaceId,
@@ -18,6 +19,7 @@ import {
 	Settings,
 	type SettingsTarget,
 	type Target,
+	useHeld,
 	useMe,
 	useNarrowViewport,
 	useSheet,
@@ -132,6 +134,9 @@ function Frame({
 	const person = me?.kind === "person" ? me.person : undefined;
 	const inbox = useInbox(person);
 	const narrow = useNarrowViewport();
+	const landing = usePhoneLanding(
+		narrow && focus === null && route.value.kind === "main" && route.inner.length === 0 ? railRoot : undefined,
+	);
 	const railInbox = useMemo(() => {
 		if (person === undefined) return undefined;
 		return { open: () => route.go(INBOX), close: closeInbox, count: inbox.count, narrow };
@@ -150,7 +155,7 @@ function Frame({
 				<StartPlaceProvider value={setStartPlace}>
 					<RailInboxProvider value={railInbox}>
 						<InboxDeclines inbox={inbox} />
-						<AppFrame compact={compact} drawer={drawer} foot={foot} rail={rail}>
+						<AppFrame compact={compact} drawer={drawer} foot={foot} landing={landing} rail={rail}>
 							<AppCommands focus={focus} path={path} railRoot={railRoot} route={route} />
 							<RailThingsCommands show={showThings} shown={thingsShown} />
 							<InboxCommand />
@@ -167,15 +172,44 @@ function Frame({
 										/>
 									)}
 								</Inset>
-							) : (
+							) : landing === "screen" ? (
 								<CanPinProvider value={pins !== undefined}>{children}</CanPinProvider>
-							)}
+							) : null}
 						</AppFrame>
 					</RailInboxProvider>
 				</StartPlaceProvider>
 			</StartOpener.Provider>
 		</RailRootProvider>
 	);
+}
+
+/**
+ * The rail already reads the root's children. Only a root with projects but no direct sessions needs to look
+ * below the folds. Decide once per visit: another session arriving must not interrupt a draft or the first Send.
+ * Readers who can't start sessions still see those they can read: Start is only for a root with no sessions.
+ */
+function usePhoneLanding(root: WorkspaceId | undefined) {
+	const [choice, choose] = useState<"rail" | "screen">();
+	const top = useWorkspace(choice === undefined ? root : undefined, ["children"]);
+	const rows = top.kind === "ready" ? top.held.data.children.rows : [];
+	const direct = rows.some((row) => row.kind === SessionWorkspace.name);
+	const below = !direct && rows.some((row) => !row.leaf);
+	const sessions = useHeld(
+		RolePlaces,
+		root !== undefined && below
+			? { under: root, kind: SessionWorkspace.name, containers: false, makes: "", activity: false }
+			: undefined,
+		["list"],
+	);
+	if (root === undefined) {
+		if (choice !== undefined) choose(undefined);
+		return "screen";
+	}
+	if (choice !== undefined) return choice;
+	if (top.kind === "loading" || (below && sessions.kind === "loading")) return "loading";
+	const landing = direct || (sessions.kind === "ready" && sessions.held.data.list.rows.length > 0) ? "rail" : "screen";
+	choose(landing);
+	return landing;
 }
 
 /** The main area's screen for the current route. The frame draws Inbox itself, from the rail's data. */

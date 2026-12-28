@@ -527,10 +527,6 @@ describe("the rail's Archive", { skip: BROWSER_SKIP }, () => {
 				w.store((store, ctx) => store.setArchived({ parent: w.p3, workspace: w.deployFix, archived: true }, ctx));
 			await archive();
 			await w.page.open(w.at([w.pi]));
-			await browser.wait(shows("[data-coding-rail-open]"));
-			await browser.click("[data-coding-rail-open]");
-			// The drawer slides in: a tap aimed while it moves lands elsewhere.
-			await browser.settled("[data-coding-drawer]");
 			await browser.wait(shows("[data-coding-archive-fold]"));
 			await browser.click("[data-coding-archive-fold]");
 			const row = `[data-coding-archived-row='${w.deployFix}']`;
@@ -919,8 +915,7 @@ describe("the rail's row menu", { skip: BROWSER_SKIP }, () => {
 		const w = await codingWorld(PHONE);
 		try {
 			const { browser } = w.page;
-			await w.page.open(w.at([w.pi]));
-			// The rail is the drawer's on a phone.
+			await w.page.open(w.at([w.pi, w.p3]));
 			await browser.wait(shows("[data-coding-rail-open]"));
 			await browser.click("[data-coding-rail-open]");
 			// The drawer slides in: a tap aimed while it moves lands elsewhere.
@@ -972,7 +967,7 @@ describe("a place opening with Home in the rail", { skip: BROWSER_SKIP }, () => 
 					// The drawer slides in: a tap aimed while it moves lands elsewhere.
 					await browser.settled("[data-coding-drawer]");
 				};
-				const start = w.at([w.pi]);
+				const start = w.at([w.pi, w.p3]);
 				await w.page.open(start);
 				const before = (await browser.history()).index;
 				await openRail();

@@ -137,7 +137,10 @@ a launcher can use `AppTiles` (`/v1/web/chrome`: the page's listed apps, `chrome
 - **Where an app draws comes from Opens with:** `coding/starter.ts` sets Pi's Opens with to the coding app once per
   Pi, while it is `null`, and records that it decided, so an owner's later choice in Pi's Settings is never undone.
   Read then set, two steps: an owner changing it in the very instant of the plugin's first start is out of scope.
-- **Desktop and phone.** From 48rem the rail is a sidebar (Elanor's `Sidebar`); below, a left drawer that is a sheet
+- **Desktop and phone.** From 48rem the rail is a sidebar (Elanor's `Sidebar`). Below that, Coding shows the
+  full-width rail at its root when the reader has live sessions to return to there.
+  With no sessions, Coding opens Start. New session always opens Start. The same rail moves between the
+  root and a left drawer, keeping its lists, folds and scroll position. The drawer is a sheet
   ([page.md "Back and history"](page.md#back-and-history)), closed through the sheet when the viewport widens. The
   sidebar's control (`Sidebar.Trigger`) in the rail's foot collapses it to a narrow rail and opens it
   again (its name and tooltip say what it will do, its expanded state says what is shown). The compact rail shows
@@ -173,7 +176,7 @@ a launcher can use `AppTiles` (`/v1/web/chrome`: the page's listed apps, `chrome
   use the arrow keys to resize. Reopening restores that width, kept per person on the device (`coding/rail-width.ts`, a
   stored page slot set as a drag ends; a width dragged to 0 is kept as 0, the stylesheet's minimum showing); the compact
   rail has no splitter. The collapse choice is kept per person on the device (a stored page slot of its own beside the
-  things switch: a window's width is the device's). A phone has no collapse: the drawer is already out of the way,
+  things switch: a window's width is the device's). A phone has no collapse: outside the full-width rail the drawer stays
   behind ☰, the coding app's one title bar item (a `TitleBarItem`, starting the bar's row). In the shared phone
   bar (`useSharedPhoneBar()`), Coding gives the bar its sidebar button through `usePhoneNavigation` instead.
   The button goes before the host's switcher.
@@ -186,19 +189,21 @@ a launcher can use `AppTiles` (`/v1/web/chrome`: the page's listed apps, `chrome
   `coding/rail-things-icons.tsx`; no pressed state), its name and tooltip saying what a press does ("Show content", "Show all things", "Hide
   things"); it writes the rail's stored switch (`coding/rail-switches.ts`) through the model (`thingsShown`,
   `showThings`, which the frame passes the foot). The collapsed sidebar's compact foot leaves it out: there is no list to fill.
-- **Inbox** (`coding/rail-inbox.tsx`) is an icon button in the rail's foot, left of the things switch (in the
+- **Inbox** (`coding/rail-inbox.tsx`) is a button in the rail's foot, left of the things switch (in the
   compact rail above Settings), for every reader who is a person, also one who cannot create sessions. It reaches
   `RailFootView` through the foot's model (`inbox`), so a replaced foot draws it too. In the phone bar shared with
   Radius, the right menu takes an Inbox row instead of the foot. Its menu button shows a dot for waiting requests,
   and the row shows the count up to 99, then 99+.
-  A 6 px blue dot overlaps the icon's top right corner while requests are waiting, in the compact rail too. The
+  On a standalone phone the full-width rail shows **Inbox**, or **Waiting for me** with the count when
+  requests are waiting. In the drawer and sidebar,
+  a 6 px blue dot overlaps the icon's top right corner while requests are waiting, in the compact rail too. The
   frame's `useInbox(person)` keeps the count up to date. Screen readers announce the exact count on Inbox (its
   tooltip says "Inbox" alone), and **Waiting for me** shows it when at least one request is waiting.
   Inbox opens in the main area at `~inbox`. Its button stays pressed while Inbox is open.
   A second press returns to the last ordinary screen, including the focused session tab, as Settings does.
   Inbox uses `TitledPage` from `/v1/web/things` for the Settings column
   and header. The page announces its name without moving focus to the title. Back returns to the previous
-  Coding screen. On a phone the list takes the sidebar drawer's history entry. Selecting a request on
+  Coding screen. Opened from the phone drawer, the list takes its history entry. Selecting a request on
   desktop uses the same split layout as Global Settings. The list and detail scroll independently. When
   the rail leaves too little room for both, only the detail is visible. On a phone the request opens in
   the same bottom drawer as ⋯. The drawer fits the request up to its viewport limit, then the form scrolls.
@@ -293,7 +298,8 @@ while reconnecting or offline, and the account (the menu in the shared phone bar
 connection, not the host's machine status. The bar names no app and no screen. An app may put
 a control there that must stay in reach while its main area changes, a `TitleBarItem` (the coding app: ☰ on a
 standalone phone), and name its screen with a `TitleBarTitle` where nothing else on screen does. The shared phone
-bar leaves out this title to make room for the host. The coding app gives a title only while its rail is
+bar leaves out this title to make room for the host. Coding names its full-width rail on a phone
+**Projects and sessions**. It names the selected item only while its rail is
 out of view (a phone, a collapsed sidebar; `RailHidden`, `coding/screen-title.tsx`, the `CodingScreenTitle` token,
 below): the session (its status mark, its
 name or a subagent's breadcrumb) or the focus (its kind's icon and name). The place it is in goes under the name,
@@ -570,7 +576,7 @@ says why below it.
 
 ### Searching sessions and messages from the rail
 
-The magnifying glass in the sidebar or phone drawer opens the same menu as Cmd+K. The drawer closes first.
+The magnifying glass in the rail opens the same menu as Cmd+K. If the rail is in a drawer, it closes first.
 The empty field shows commands for the active view. Typing ranks those commands alongside session titles and
 other destinations. Enter opens the best match, with commands winning ties against destinations. Arrow keys
 choose a different result. Commands keep their shortcuts and **⋯ → Change keys…** while filtering.
