@@ -439,13 +439,11 @@ async function finishShellProcessGroup(
 	terminateGroup: () => Promise<void>,
 	groupClearedAtExit: boolean,
 ): Promise<void> {
-	if (!hasPid(child)) {
+	if (!hasPid(child) || groupClearedAtExit) {
 		return;
 	}
 	if (ownedGroupLauncher !== undefined) {
-		if (!groupClearedAtExit) {
-			await terminateGroup();
-		}
+		await terminateGroup();
 		await waitForChildExit(child);
 	}
 	releaseOwnedProcessGroup(child.pid);
