@@ -4,6 +4,7 @@
 // is a round trip while the write lock is held; a group of commits must not cost one round trip per write.
 
 import type { SqliteExecutor } from "@earendil-works/chord/sqlite";
+import { type MediaBlobRef, MissingClaimBlobError } from "../../media/contract.ts";
 import type {
 	DocumentContent,
 	DocumentCreate,
@@ -13,7 +14,7 @@ import type {
 	Seq,
 	StorageWrite,
 } from "../../types.ts";
-import { MediaRefWrites } from "./media.ts";
+import { MediaRefWrites, missingBlobs } from "./media.ts";
 import {
 	addressColumnsKey,
 	addressKey,
@@ -128,6 +129,7 @@ export class CommitState {
 	readonly #recordIds: Map<number, TableName>;
 	/** The IDs claimed in storage when the call started. */
 	readonly #storedIds: ReadonlySet<number>;
+	readonly #missingBlobs: ReadonlySet<MediaBlobRef>;
 	/** Each touched document's record; absent: no such document. */
 	readonly #documents: Map<number, DocumentRecord>;
 	/** The version of each delta-changed document's latest revision; absent: no revision. */
@@ -140,9 +142,11 @@ export class CommitState {
 		documents: Map<number, DocumentRecord>,
 		versions: Map<number, number>,
 		current: Map<string, DocumentId | undefined>,
+		missing: ReadonlySet<MediaBlobRef>,
 	) {
 		this.#recordIds = recordIds;
 		this.#storedIds = new Set(recordIds.keys());
+		this.#missingBlobs = missing;
 		this.#documents = documents;
 		this.#versions = versions;
 		this.#current = current;
@@ -157,12 +161,16 @@ export class CommitState {
 		const ids = new Set<number>();
 		const documentIds = new Set<number>();
 		const deltaIds = new Set<number>();
+		const refs = new Set<MediaBlobRef>();
 		const addresses = new Map<string, ReturnType<typeof addressParts>>();
 		for (const writes of batches) {
 			for (const write of writes) {
 				const claim = claimOf(write);
 				if (claim !== undefined) ids.add(claim.id);
 				switch (write.type) {
+					case "media.claim":
+						for (const ref of write.refs) refs.add(ref);
+						break;
 					case "document.create":
 					case "document.copy":
 						documentIds.add(write.record.id);
@@ -208,7 +216,8 @@ export class CommitState {
 		)) {
 			if (row.version !== null) versions.set(row.document_id, row.version);
 		}
-		return new CommitState(recordIds, documents, versions, await readCurrent(executor, tables, addresses));
+		const missing = await missingBlobs(executor, tables.mediaBlobs, [...refs]);
+		return new CommitState(recordIds, documents, versions, await readCurrent(executor, tables, addresses), missing);
 	}
 
 	/** Durable's own checks of one batch that need no copy source: throws the refusal. */
@@ -254,6 +263,12 @@ export class CommitState {
 	#checkIds(writes: readonly StorageWrite[]): void {
 		const claimed = new Map<Id<string>, TableName>();
 		for (const write of writes) {
+			if (write.type === "media.claim") {
+				for (const ref of write.refs) {
+					if (this.#missingBlobs.has(ref)) throw new MissingClaimBlobError(ref);
+				}
+				continue;
+			}
 			const claim = claimOf(write);
 			if (claim === undefined) continue;
 			const { id, table } = claim;

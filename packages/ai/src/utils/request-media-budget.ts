@@ -156,13 +156,13 @@ export function roughWireUpperBoundBytes(messages: readonly Message[]): number {
 			nonMediaChars += message.content.length;
 			continue;
 		}
+		// JSON array separators sit between parts, outside each part's own serialization.
+		mediaBytes += Math.max(0, message.content.length - 1);
 		for (const part of message.content) {
 			if (part.type === "text") {
 				nonMediaChars += part.text.length + 32;
-			} else if (part.type === "video" || part.type === "document") {
-				mediaBytes += slotSerializedBytes(part);
 			} else {
-				mediaBytes += part.data.length + part.mimeType.length + 64;
+				mediaBytes += slotSerializedBytes(part);
 			}
 		}
 	}

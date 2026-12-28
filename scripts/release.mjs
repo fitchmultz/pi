@@ -3,8 +3,8 @@
  * Release script for pi-mono
  *
  * Usage:
- *   node scripts/release.mjs <major|minor|patch>
- *   node scripts/release.mjs <x.y.z>
+ *   node --conditions=source scripts/release.mjs <major|minor|patch>
+ *   node --conditions=source scripts/release.mjs <x.y.z>
  *
  * Steps:
  * 1. Check the npm version and for uncommitted changes

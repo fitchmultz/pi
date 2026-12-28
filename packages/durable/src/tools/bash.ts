@@ -143,13 +143,25 @@ async function prepareExecution(
 	api: ToolExecutionApi,
 	context: Context,
 ): Promise<BashExecution> {
+	const { model, thinkingLevel } = await api.agent(context);
+	// Shell environments are overlays, including on remote machines. Empty values shadow a parent Pi's
+	// identity when there is no counterpart here (Durable has no coding-agent session file).
+	const identity = {
+		PI_SESSION_ID: String(api.conversationId),
+		PI_SESSION_FILE: "",
+		PI_PROVIDER: model?.provider ?? "",
+		PI_MODEL: model?.modelId ?? "",
+		PI_REASONING_LEVEL: thinkingLevel,
+	};
 	const execution: BashExecution = {
 		command: options?.commandPrefix ? `${options.commandPrefix}\n${command}` : command,
 		cwd: requireEnv(api).cwd,
-		env: {},
+		env: { ...identity },
 		inheritEnv: true,
 	};
 	await options?.prepare?.(execution, api, context);
+	// A hook can replace the whole overlay. Keep explicit overrides and fill any missing identity fields.
+	execution.env = { ...identity, ...execution.env };
 	return execution;
 }
 
@@ -168,14 +180,13 @@ async function runCommand(
 	context: Context,
 ): Promise<ToolExecutionResult> {
 	const env = requireEnv(api);
-	const effectiveEnv = { PI_SESSION_ID: String(api.conversationId), ...execution.env };
 	let result: Awaited<ReturnType<typeof env.exec>> | undefined;
 	for (const command of commands) {
 		result = await env.exec(
 			command,
 			{
 				cwd: execution.cwd,
-				env: effectiveEnv,
+				env: execution.env,
 				inheritEnv: execution.inheritEnv,
 				timeout,
 				onOutput: (text, _context, info) => api.output(text, info.skipped),

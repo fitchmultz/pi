@@ -11,6 +11,8 @@ use serde_json::{Value, json};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, Write};
 use std::path::PathBuf;
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex};
@@ -20,6 +22,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const INTERRUPTED: &str = "job holder exited unexpectedly";
 const CHUNK: u64 = 256 * 1024;
 const LOG_LIMIT: u64 = 1024 * 1024;
+const CHECK_INTERVAL: Duration = Duration::from_secs(5);
+/// How long to wait before retrying a claim check whose ownership is still unresolved.
+const CLAIM_RETRY: Duration = Duration::from_millis(10);
+/// How long an explicit removal retries a transiently busy claim before returning EBUSY.
+const CLAIM_RETRY_BUDGET: Duration = Duration::from_secs(5);
 
 struct State {
     job: Value,
@@ -36,15 +43,40 @@ impl State {
     }
 }
 
+/// One claim confirmation attempt's outcome.
+enum ClaimState {
+    Owned,
+    /// A concurrent removal or replacement raced the attempt; retrying may acquire it.
+    Retry,
+    /// Another holder owns the job, or this holder permanently relinquished it.
+    Lost,
+    /// An I/O error prevented confirming or reclaiming the claim; ownership is unknown, not lost.
+    Error(Failure),
+}
+
 struct Holder {
     folder: PathBuf,
     file: String,
     scope: String,
+    claim: Mutex<File>,
+    relinquished: AtomicBool,
     log_path: String,
     log: Option<Mutex<File>>,
     state: Mutex<State>,
     changed: Condvar,
     events: Sender<Message>,
+    #[cfg(test)]
+    claim_retries: AtomicUsize,
+    #[cfg(test)]
+    finish_hook: Mutex<Option<FinishHook>>,
+    #[cfg(test)]
+    remove_commit_hook: Mutex<Option<Sender<()>>>,
+}
+
+#[cfg(test)]
+struct FinishHook {
+    entered: Sender<()>,
+    release: Receiver<()>,
 }
 
 struct Running {
@@ -52,6 +84,7 @@ struct Running {
     registered: Registered,
     deadline: Option<Instant>,
     stop: Arc<AtomicBool>,
+    exited: Arc<AtomicBool>,
     reader: thread::JoinHandle<io::Result<()>>,
 }
 
@@ -64,6 +97,10 @@ fn now() -> u64 {
 
 fn failed(e: io::Error) -> Failure {
     Failure::new("spawn_error", e.to_string())
+}
+
+fn busy() -> Failure {
+    Failure::new("EBUSY", "the kept job is busy")
 }
 
 fn report(value: Value) {
@@ -157,7 +194,7 @@ fn restore(mut job: Value, scope: &str, id: &str, file: &str) -> Result<Value, F
     let Some(fields) = job.as_object_mut() else {
         return Err(jobs::unknown());
     };
-    for field in ["scope", "fileId", "holder", "stamp"] {
+    for field in ["scope", "fileId", "holder", "holderStamp", "stamp"] {
         fields.remove(field);
     }
     Ok(job)
@@ -216,6 +253,8 @@ fn run(folder: PathBuf, file: &str, json: Value) -> Result<(), Failure> {
         folder: folder.clone(),
         file: file.into(),
         scope: scope.into(),
+        claim: Mutex::new(claim),
+        relinquished: AtomicBool::new(false),
         log_path: crate::field(&job, "logPath")?.to_owned(),
         log: None,
         state: Mutex::new(State {
@@ -225,6 +264,12 @@ fn run(folder: PathBuf, file: &str, json: Value) -> Result<(), Failure> {
         }),
         changed: Condvar::new(),
         events,
+        #[cfg(test)]
+        claim_retries: AtomicUsize::new(0),
+        #[cfg(test)]
+        finish_hook: Mutex::new(None),
+        #[cfg(test)]
+        remove_commit_hook: Mutex::new(None),
     };
     let mode = if fresh {
         // Publish ownership before creating or truncating the caller's log. Never undo it after that point.
@@ -287,27 +332,40 @@ fn run(folder: PathBuf, file: &str, json: Value) -> Result<(), Failure> {
             }
         }
     }
-    let state = holder.state.lock().unwrap();
     drop(json);
-    let linger = remaining(state.job["endedAt"].as_u64().unwrap(), now());
-    let (mut state, _) = holder
-        .changed
-        .wait_timeout_while(state, linger, |s| !s.closing)
-        .unwrap();
-    if state.closing {
-        // The remove connection exits the holder after flushing its reply.
-        drop(state);
-        loop {
-            thread::park();
+    loop {
+        let state = holder.state.lock().unwrap();
+        if state.closing {
+            // An explicit removal owns the holder unless a busy claim rolls it back; wait for it to resolve.
+            let state = holder.changed.wait_while(state, |s| s.closing).unwrap();
+            drop(state);
+            continue;
         }
+        match holder.ensure_claim() {
+            ClaimState::Lost => return Ok(()),
+            ClaimState::Owned | ClaimState::Retry | ClaimState::Error(_) => (),
+        }
+        let linger = remaining(state.job["endedAt"].as_u64().unwrap(), now());
+        let (state, _) = holder
+            .changed
+            .wait_timeout_while(state, linger, |s| !s.closing)
+            .unwrap();
+        if state.closing {
+            let state = holder.changed.wait_while(state, |s| s.closing).unwrap();
+            drop(state);
+            continue;
+        }
+        let budget = if remaining(state.job["endedAt"].as_u64().unwrap(), now()).is_zero() {
+            Duration::ZERO
+        } else {
+            CLAIM_RETRY_BUDGET
+        };
+        drop(state);
+        if holder.remove_within(budget).is_err() && holder.state.lock().unwrap().closing {
+            continue;
+        }
+        return Ok(());
     }
-    state.closing = true;
-    let _drained = holder
-        .changed
-        .wait_while(state, |s| s.sending != 0)
-        .unwrap();
-    place::remove(&folder, file);
-    Ok(())
 }
 
 /// Spawn once, under the same reaping discipline as `process`. The single reader writes directly to disk:
@@ -346,8 +404,10 @@ fn launch(holder: &Arc<Holder>, request: ExecRequest) -> Result<Running, Failure
     let groups: Groups = Default::default();
     let registered = exec::register(&groups, group);
     let stop = Arc::new(AtomicBool::new(false));
+    let exited = Arc::new(AtomicBool::new(false));
     let abandon = |mut child: sys::Child, e| {
         stop.store(true, Ordering::SeqCst);
+        exited.store(true, Ordering::SeqCst);
         registered.end(&groups);
         if sys::wait_for_exit(&mut child).is_ok() {
             sys::kill_group_after_exit(pid);
@@ -359,7 +419,7 @@ fn launch(holder: &Arc<Holder>, request: ExecRequest) -> Result<Running, Failure
     state.job["pid"] = json!(pid);
     state.job["startedAt"] = json!(now());
     if let (Some(command), Some(stdin)) = (command.stdin_command, child.stdin.take()) {
-        let stop = stop.clone();
+        let stop = exited.clone();
         let writer = thread::Builder::new().spawn(move || {
             if let Ok(mut pipe) = sys::PipeWriter::new(stdin) {
                 pipe.write_all(command.as_bytes(), &stop);
@@ -371,9 +431,10 @@ fn launch(holder: &Arc<Holder>, request: ExecRequest) -> Result<Running, Failure
     }
     let reading = holder.clone();
     let stopped = stop.clone();
+    let done = exited.clone();
     let reader = thread::Builder::new().spawn(move || {
         let mut result = Ok(());
-        sys::drain_pipe(pipe, &stopped, |bytes| {
+        sys::drain_pipe(pipe, &stopped, &done, |bytes| {
             result = reading.write(bytes);
             result.is_ok()
         });
@@ -402,6 +463,7 @@ fn launch(holder: &Arc<Holder>, request: ExecRequest) -> Result<Running, Failure
         registered,
         deadline,
         stop,
+        exited,
         reader,
     })
 }
@@ -427,6 +489,7 @@ fn collect(holder: &Holder, mut running: Running, messages: Receiver<Message>) {
                 Err(mpsc::TryRecvError::Empty) => {
                     running.deadline = None;
                     state = "timed_out";
+                    running.stop.store(true, Ordering::SeqCst);
                     running.registered.kill(&running.groups);
                     continue;
                 }
@@ -435,15 +498,16 @@ fn collect(holder: &Holder, mut running: Running, messages: Receiver<Message>) {
             messages.recv_timeout(wait)
         };
         match event {
-            Ok(Message::Cancel) if status.is_none() && state == "exited" => {
+            Ok(Message::Cancel) if state == "exited" => {
                 state = "cancelled";
                 running.deadline = None;
+                running.stop.store(true, Ordering::SeqCst);
                 running.registered.kill(&running.groups);
             }
             Ok(Message::Exit(exit)) => {
-                running.deadline = None;
-                status = Some(exit.reap());
-                running.stop.store(true, Ordering::SeqCst);
+                // Keep the leader's identity through the drain, including for metadata repair.
+                status = Some(exit);
+                running.exited.store(true, Ordering::SeqCst);
             }
             Ok(Message::Eof(_)) => {
                 if let Some(reader) = reader.take()
@@ -454,6 +518,7 @@ fn collect(holder: &Holder, mut running: Running, messages: Receiver<Message>) {
                 }
             }
             Ok(Message::Kill) => {
+                running.stop.store(true, Ordering::SeqCst);
                 error = holder.state.lock().unwrap().job["error"]
                     .as_str()
                     .map(str::to_owned);
@@ -468,7 +533,7 @@ fn collect(holder: &Holder, mut running: Running, messages: Receiver<Message>) {
     {
         error = Some(e.to_string());
     }
-    let status = match status {
+    let status = match status.map(exec::Exited::reap) {
         Some(Ok(status)) => Some(status),
         Some(Err(e)) => {
             error = Some(e);
@@ -480,14 +545,158 @@ fn collect(holder: &Holder, mut running: Running, messages: Receiver<Message>) {
 }
 
 impl Holder {
+    fn remove(&self) -> Result<(), Failure> {
+        self.remove_within(CLAIM_RETRY_BUDGET)
+    }
+
+    fn remove_within(&self, budget: Duration) -> Result<(), Failure> {
+        if self.state.try_lock().is_ok_and(|state| state.closing) {
+            return Err(busy());
+        }
+        // Retry a transiently contended claim before touching closing so non-remove requests stay accepted.
+        let deadline = Instant::now() + budget;
+        loop {
+            match self.ensure_claim() {
+                ClaimState::Owned => break,
+                ClaimState::Lost => {
+                    #[cfg(test)]
+                    if let Some(notify) = self.remove_commit_hook.lock().unwrap().take() {
+                        let _ = notify.send(());
+                    }
+                    if self.state.lock().unwrap().closing {
+                        return Err(busy());
+                    }
+                    return Ok(());
+                }
+                ClaimState::Error(error) => return Err(error),
+                ClaimState::Retry => {
+                    #[cfg(test)]
+                    self.claim_retries.fetch_add(1, Ordering::SeqCst);
+                    let now = Instant::now();
+                    if now >= deadline {
+                        return Err(busy());
+                    }
+                    thread::sleep(CLAIM_RETRY.min(deadline.saturating_duration_since(now)));
+                }
+            }
+        }
+        #[cfg(test)]
+        if let Some(notify) = self.remove_commit_hook.lock().unwrap().take() {
+            let _ = notify.send(());
+        }
+        let mut state = self.state.lock().unwrap();
+        if state.closing {
+            return Err(busy());
+        }
+        // Close once removal commits; only this owner may roll closing back if the claim stays busy.
+        state.closing = true;
+        self.changed.notify_all();
+        let state = self
+            .changed
+            .wait_timeout_while(state, Duration::from_secs(5), |s| s.sending != 0)
+            .unwrap()
+            .0;
+        drop(state);
+        // Start a fresh CLAIM_RETRY_BUDGET after draining senders so the drain cannot consume the retry budget.
+        let deadline = Instant::now() + budget;
+        loop {
+            let mut state = self.state.lock().unwrap();
+            let mut claim = self.claim.lock().unwrap();
+            match self.ensure_claim_locked(&mut claim) {
+                ClaimState::Owned => {
+                    // Relinquish under the claim lock before unlinking so a concurrent finish cannot reacquire
+                    // and recreate the folder and claim file after removal deletes them.
+                    self.relinquished.store(true, Ordering::SeqCst);
+                    drop(claim);
+                    place::remove(&self.folder, &self.file);
+                    drop(state);
+                    return Ok(());
+                }
+                ClaimState::Lost => return Ok(()),
+                ClaimState::Error(error) => {
+                    drop(claim);
+                    state.closing = false;
+                    self.changed.notify_all();
+                    return Err(error);
+                }
+                ClaimState::Retry => {
+                    drop(claim);
+                    drop(state);
+                }
+            }
+            #[cfg(test)]
+            self.claim_retries.fetch_add(1, Ordering::SeqCst);
+            let now = Instant::now();
+            if now >= deadline {
+                let mut state = self.state.lock().unwrap();
+                state.closing = false;
+                self.changed.notify_all();
+                return Err(busy());
+            }
+            thread::sleep(CLAIM_RETRY.min(deadline.saturating_duration_since(now)));
+        }
+    }
+
     fn persist(&self, state: &State) -> io::Result<()> {
         self.write_metadata(state.job.clone())
     }
 
+    fn holds_claim(&self, claim: &File) -> bool {
+        fs::metadata(place::claim(&self.folder, &self.file)).is_ok_and(|named| {
+            claim
+                .metadata()
+                .is_ok_and(|held| sys::identity(&named) == sys::identity(&held))
+        })
+    }
+
+    fn owns_claim(&self) -> bool {
+        let claim = self.claim.lock().unwrap();
+        !self.relinquished.load(Ordering::SeqCst) && self.holds_claim(&claim)
+    }
+
+    /// One attempt to confirm this holder owns the claim path, reacquiring it if a cleaner removed it and no other
+    /// holder has it. Transient races return `Retry`; callers retry without holding the state mutex.
+    fn ensure_claim(&self) -> ClaimState {
+        let mut claim = self.claim.lock().unwrap();
+        self.ensure_claim_locked(&mut claim)
+    }
+
+    fn ensure_claim_locked(&self, claim: &mut File) -> ClaimState {
+        if self.relinquished.load(Ordering::SeqCst) {
+            return ClaimState::Lost;
+        }
+        if self.holds_claim(claim) {
+            return ClaimState::Owned;
+        }
+        if let Err(error) = place::claim_folder(&self.folder, &self.scope) {
+            return ClaimState::Error(error);
+        }
+        match jobs::reclaim(&self.folder, &self.file) {
+            Ok(jobs::Claim::Acquired(reclaimed)) => {
+                *claim = reclaimed;
+                ClaimState::Owned
+            }
+            Ok(jobs::Claim::Foreign) => {
+                // Another holder owns this id now; never take over its record if it is later removed.
+                self.relinquished.store(true, Ordering::SeqCst);
+                ClaimState::Lost
+            }
+            Ok(jobs::Claim::Retry) => ClaimState::Retry,
+            Err(error) => ClaimState::Error(error),
+        }
+    }
+
     fn write_metadata(&self, mut meta: Value) -> io::Result<()> {
+        if !self.owns_claim() {
+            return Err(io::Error::other("the kept job claim was lost"));
+        }
         meta["scope"] = json!(self.scope);
         meta["fileId"] = json!(self.file);
         meta["holder"] = json!(std::process::id());
+        #[cfg(unix)]
+        {
+            meta["holderStamp"] = json!(sys::process_stamp(std::process::id()));
+        }
         #[cfg(unix)]
         if meta["endedAt"].is_null()
             && let Some(pid) = meta["pid"].as_u64()
@@ -502,6 +711,14 @@ impl Holder {
         record.write_all(meta.to_string().as_bytes())?;
         record.sync_all()?;
         drop(record);
+        #[cfg(test)]
+        {
+            let hook = self.finish_hook.lock().unwrap().take();
+            if let Some(hook) = hook {
+                let _ = hook.entered.send(());
+                let _ = hook.release.recv();
+            }
+        }
         fs::rename(draft, place::metadata(&self.folder, &self.file))?;
         // Publishing the record is part of the Unix launch gate. Sync its directory entry before acknowledging.
         #[cfg(unix)]
@@ -530,28 +747,74 @@ impl Holder {
         &self,
         reason: &str,
         status: Option<std::process::ExitStatus>,
-        mut error: Option<String>,
+        error: Option<String>,
     ) {
         let synced = self
             .log
             .as_ref()
             .map_or(Ok(()), |log| log.lock().unwrap().sync_all());
-        let mut state = self.state.lock().unwrap();
-        if let Err(e) = synced {
-            // Live bytes were never promised durable before this first flush.
-            state.job["end"] = json!(0);
-            error = Some(e.to_string());
+        let mut pending_log_error = synced.err().map(|e| e.to_string());
+        let mut pending_error = error;
+        let ended_at = now();
+        let mut terminal = false;
+        // Resolve claim ownership before exposing terminal state so waiters cannot observe an unpublished result
+        // while this first attempt can still publish immediately.
+        loop {
+            let outcome = self.ensure_claim();
+            let mut state = self.state.lock().unwrap();
+            if !terminal {
+                if let Some(e) = pending_log_error.take() {
+                    // Live bytes were never promised durable before this first flush.
+                    state.job["end"] = json!(0);
+                    pending_error = Some(e);
+                }
+                state.job["endedAt"] = json!(ended_at);
+                state.job["state"] = json!(if pending_error.is_some() {
+                    "failed"
+                } else {
+                    reason
+                });
+                state.job["error"] = json!(pending_error.take());
+                state.job["exitCode"] = json!(status.map(sys::exit_code));
+                state.job["signal"] = json!(status.and_then(sys::exit_signal));
+                terminal = true;
+            }
+            match outcome {
+                ClaimState::Owned => {
+                    let unpublished = self.relinquished.load(Ordering::SeqCst)
+                        || remaining(ended_at, now()).is_zero()
+                        || !self.owns_claim();
+                    if !unpublished
+                        && let Err(e) = self.write_metadata(state.job.clone())
+                        && !self.relinquished.load(Ordering::SeqCst)
+                    {
+                        state.job["state"] = json!("failed");
+                        state.job["error"] = json!(e.to_string());
+                    }
+                    self.changed.notify_all();
+                    break;
+                }
+                ClaimState::Lost => {
+                    self.changed.notify_all();
+                    break;
+                }
+                ClaimState::Error(_) => {
+                    self.changed.notify_all();
+                    break;
+                }
+                ClaimState::Retry => {
+                    self.changed.notify_all();
+                    drop(state);
+                    #[cfg(test)]
+                    self.claim_retries.fetch_add(1, Ordering::SeqCst);
+                    let left = remaining(ended_at, now());
+                    if left.is_zero() {
+                        break;
+                    }
+                    thread::sleep(CLAIM_RETRY.min(left));
+                }
+            }
         }
-        state.job["endedAt"] = json!(now());
-        state.job["state"] = json!(if error.is_some() { "failed" } else { reason });
-        state.job["error"] = json!(error);
-        state.job["exitCode"] = json!(status.map(sys::exit_code));
-        state.job["signal"] = json!(status.and_then(sys::exit_signal));
-        if let Err(e) = self.persist(&state) {
-            state.job["state"] = json!("failed");
-            state.job["error"] = json!(e.to_string());
-        }
-        self.changed.notify_all();
     }
 
     fn read(&self, offset: u64, end: u64, length: u64) -> Result<Vec<u8>, Failure> {
@@ -577,8 +840,9 @@ impl Holder {
 }
 
 fn serve(holder: &Arc<Holder>, mut listener: Listener) {
+    let mut checked = Instant::now();
     loop {
-        match listener.accept(None) {
+        match listener.accept(Some(CHECK_INTERVAL.saturating_sub(checked.elapsed()))) {
             Ok(Some(stream)) => {
                 let holder = holder.clone();
                 let _ = thread::Builder::new().spawn(move || connection(&holder, stream));
@@ -586,7 +850,41 @@ fn serve(holder: &Arc<Holder>, mut listener: Listener) {
             Ok(None) => (),
             Err(_) => thread::sleep(Duration::from_secs(1)),
         }
+        if checked.elapsed() < CHECK_INTERVAL {
+            continue;
+        }
+        checked = Instant::now();
+        if !repair_job_socket(holder, &mut listener) {
+            return;
+        }
     }
+}
+
+/// Keep the job socket and metadata in place. Provisional removal closing skips repair rather than stopping serve;
+/// only a permanently relinquished holder returns false.
+fn repair_job_socket(holder: &Holder, listener: &mut Listener) -> bool {
+    let listening = listener.in_place(&holder.folder, &holder.file);
+    if listening && place::metadata(&holder.folder, &holder.file).exists() {
+        return true;
+    }
+    // Hold the same lock as removal through repair and publication so a close cannot resurrect the job.
+    let state = holder.state.lock().unwrap();
+    if state.closing {
+        return !holder.relinquished.load(Ordering::SeqCst);
+    }
+    if !matches!(holder.ensure_claim(), ClaimState::Owned) {
+        return true;
+    }
+    if !listening {
+        let Ok(repaired) = Listener::bind(&holder.folder, &holder.file, &holder.scope) else {
+            return true;
+        };
+        *listener = repaired;
+    } else if place::claim_folder(&holder.folder, &holder.scope).is_err() {
+        return true;
+    }
+    let _ = holder.persist(&state);
+    true
 }
 
 fn connection(holder: &Arc<Holder>, mut stream: Stream) {
@@ -626,7 +924,10 @@ fn respond(holder: &Arc<Holder>, request: &Frame, stream: &mut Stream) -> Result
         return Err(Failure::new("EPROTO", "unsupported job holder protocol"));
     }
     let mut state = holder.state.lock().unwrap();
-    if json["scope"] != holder.scope || json["id"] != state.job["id"] || state.closing {
+    if json["scope"] != holder.scope
+        || json["id"] != state.job["id"]
+        || (state.closing && json["op"] != "remove")
+    {
         return Err(jobs::unknown());
     }
     match json["op"].as_str() {
@@ -654,12 +955,8 @@ fn respond(holder: &Arc<Holder>, request: &Frame, stream: &mut Stream) -> Result
             if !state.ended() {
                 return Err(Failure::new("EBUSY", "cancel the running job first"));
             }
-            state.closing = true;
-            let _ = holder
-                .changed
-                .wait_timeout_while(state, Duration::from_secs(5), |s| s.sending != 0)
-                .unwrap();
-            place::remove(&holder.folder, &holder.file);
+            drop(state);
+            holder.remove()?;
             return Ok(Frame::new(RESULT, request.id, json!({})));
         }
         Some("attach") => {
@@ -740,6 +1037,948 @@ mod tests {
     }
 
     #[cfg(unix)]
+    fn finished_holder(scope: &str, id: &str) -> (Arc<Holder>, PathBuf, String, Listener) {
+        let folder = place::scope_folder(scope, true).unwrap().unwrap();
+        let file = place::job_file_id(scope, id);
+        let claim = jobs::claim(&folder, &file).unwrap().unwrap();
+        let listener = Listener::bind(&folder, &file, scope).unwrap();
+        fs::write(
+            place::metadata(&folder, &file),
+            json!({"id": id, "scope": scope, "fileId": file, "holder": std::process::id(), "state": "exited"})
+                .to_string(),
+        )
+        .unwrap();
+        let (events, _messages) = mpsc::channel();
+        let holder = Arc::new(Holder {
+            folder: folder.clone(),
+            file: file.clone(),
+            scope: scope.to_string(),
+            claim: Mutex::new(claim),
+            relinquished: AtomicBool::new(false),
+            log_path: folder.join("job.log").to_string_lossy().into_owned(),
+            log: None,
+            state: Mutex::new(State {
+                job: json!({"id": id, "state": "exited", "endedAt": now(), "end": 0, "exitCode": 0, "error": null}),
+                sending: 0,
+                closing: false,
+            }),
+            changed: Condvar::new(),
+            events,
+            claim_retries: AtomicUsize::new(0),
+            finish_hook: Mutex::new(None),
+            remove_commit_hook: Mutex::new(None),
+        });
+        (holder, folder, file, listener)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn removal_reclaims_a_missing_claim_after_exit() {
+        let scope = place::new_id();
+        let (holder, folder, file, _listener) = finished_holder(&scope, "finished");
+        let claim = place::claim(&folder, &file);
+        let metadata = place::metadata(&folder, &file);
+        fs::remove_file(&claim).unwrap();
+        holder.remove().unwrap();
+        assert!(!folder.exists());
+        assert!(!claim.exists());
+        assert!(!metadata.exists());
+        assert!(matches!(holder.ensure_claim(), ClaimState::Lost));
+        assert!(!folder.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn removal_retries_a_temporary_claim_lock_without_holding_state() {
+        let scope = place::new_id();
+        let id = "removal-contended";
+        let (holder, folder, file, _listener) = finished_holder(&scope, id);
+        let claim_path = place::claim(&folder, &file);
+        let metadata_path = place::metadata(&folder, &file);
+        fs::remove_file(&claim_path).unwrap();
+        let temporary = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&claim_path)
+            .unwrap();
+        temporary.try_lock().unwrap();
+        let state = holder.state.lock().unwrap();
+        let removing = {
+            let holder = holder.clone();
+            thread::spawn(move || holder.remove_within(Duration::from_secs(5)))
+        };
+        let observer = {
+            let holder = holder.clone();
+            let folder = folder.clone();
+            let claim_path = claim_path.clone();
+            thread::spawn(move || {
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while holder.claim_retries.load(Ordering::SeqCst) == 0 {
+                    assert!(
+                        Instant::now() < deadline,
+                        "removal did not retry the contended claim"
+                    );
+                    thread::yield_now();
+                }
+                assert!(folder.exists());
+                assert!(claim_path.exists());
+                drop(temporary);
+            })
+        };
+        observer.join().unwrap();
+        drop(state);
+        removing.join().unwrap().unwrap();
+        assert!(holder.state.lock().unwrap().closing);
+        assert!(!folder.exists());
+        assert!(!claim_path.exists());
+        assert!(!metadata_path.exists());
+        assert!(matches!(holder.ensure_claim(), ClaimState::Lost));
+        assert!(!folder.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn removal_returns_ebusy_without_closing_when_claim_stays_locked() {
+        let scope = place::new_id();
+        let id = "removal-busy";
+        let (holder, folder, file, _listener) = finished_holder(&scope, id);
+        let claim_path = place::claim(&folder, &file);
+        let metadata_path = place::metadata(&folder, &file);
+        fs::remove_file(&claim_path).unwrap();
+        let temporary = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&claim_path)
+            .unwrap();
+        temporary.try_lock().unwrap();
+        let error = holder.remove_within(Duration::from_millis(50)).unwrap_err();
+        assert_eq!(error.code, "EBUSY");
+        assert!(!holder.state.lock().unwrap().closing);
+        assert!(!holder.relinquished.load(Ordering::SeqCst));
+        assert!(folder.exists());
+        assert!(claim_path.exists());
+        assert_eq!(
+            fs::read_to_string(&metadata_path).unwrap(),
+            json!({"id": id, "scope": scope, "fileId": file, "holder": std::process::id(), "state": "exited"})
+                .to_string()
+        );
+        assert!(matches!(holder.ensure_claim(), ClaimState::Retry));
+        drop(temporary);
+        holder.remove().unwrap();
+        assert!(!folder.exists());
+        assert!(!claim_path.exists());
+        assert!(!metadata_path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn removal_rolls_back_closing_when_post_drain_claim_check_stays_busy() {
+        let scope = place::new_id();
+        let id = "removal-recheck-busy";
+        let (holder, folder, file, _listener) = finished_holder(&scope, id);
+        let claim_path = place::claim(&folder, &file);
+        let metadata_path = place::metadata(&folder, &file);
+        holder.state.lock().unwrap().sending = 1;
+        let (release_tx, release_rx) = mpsc::channel();
+        let locker = {
+            let holder = holder.clone();
+            let claim_path = claim_path.clone();
+            thread::spawn(move || {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                loop {
+                    if holder.state.try_lock().is_ok_and(|state| state.closing) {
+                        break;
+                    }
+                    assert!(
+                        Instant::now() < deadline,
+                        "removal did not commit to closing"
+                    );
+                    thread::sleep(Duration::from_millis(1));
+                }
+                fs::remove_file(&claim_path).unwrap();
+                let temporary = OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .create_new(true)
+                    .open(&claim_path)
+                    .unwrap();
+                temporary.try_lock().unwrap();
+                holder.state.lock().unwrap().sending = 0;
+                holder.changed.notify_all();
+                let _ = release_rx.recv();
+                drop(temporary);
+            })
+        };
+        let error = holder.remove_within(Duration::from_millis(50)).unwrap_err();
+        assert_eq!(error.code, "EBUSY");
+        {
+            let state = holder.state.lock().unwrap();
+            assert!(!state.closing);
+            assert_eq!(state.sending, 0);
+        }
+        assert!(!holder.relinquished.load(Ordering::SeqCst));
+        assert!(folder.exists());
+        assert!(claim_path.exists());
+        assert!(metadata_path.exists());
+        let _ = release_tx.send(());
+        locker.join().unwrap();
+        holder.remove().unwrap();
+        assert!(!folder.exists());
+        assert!(!claim_path.exists());
+        assert!(!metadata_path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn removal_reports_a_claim_io_error_without_acknowledging() {
+        let scope = place::new_id();
+        let id = "removal-claim-io";
+        let (holder, folder, file, _listener) = finished_holder(&scope, id);
+        let claim_path = place::claim(&folder, &file);
+        let metadata_path = place::metadata(&folder, &file);
+        let record = fs::read_to_string(&metadata_path).unwrap();
+        fs::remove_file(&claim_path).unwrap();
+        fs::create_dir(&claim_path).unwrap();
+        assert!(matches!(holder.ensure_claim(), ClaimState::Error(_)));
+        let error = holder.remove_within(Duration::from_millis(50)).unwrap_err();
+        assert_eq!(error.code, "EISDIR");
+        assert!(!holder.state.lock().unwrap().closing);
+        assert!(!holder.relinquished.load(Ordering::SeqCst));
+        assert!(folder.exists());
+        assert!(claim_path.is_dir());
+        assert_eq!(fs::read_to_string(&metadata_path).unwrap(), record);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn removal_claim_io_error_rolls_back_closing_and_preserves_metadata() {
+        let scope = place::new_id();
+        let id = "removal-recheck-io";
+        let (holder, folder, file, _listener) = finished_holder(&scope, id);
+        let claim_path = place::claim(&folder, &file);
+        let metadata_path = place::metadata(&folder, &file);
+        let record = fs::read_to_string(&metadata_path).unwrap();
+        holder.state.lock().unwrap().sending = 1;
+        let blocker = {
+            let holder = holder.clone();
+            let claim_path = claim_path.clone();
+            thread::spawn(move || {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                loop {
+                    if holder.state.try_lock().is_ok_and(|state| state.closing) {
+                        break;
+                    }
+                    assert!(
+                        Instant::now() < deadline,
+                        "removal did not commit to closing"
+                    );
+                    thread::sleep(Duration::from_millis(1));
+                }
+                fs::remove_file(&claim_path).unwrap();
+                fs::create_dir(&claim_path).unwrap();
+                {
+                    let mut state = holder.state.lock().unwrap();
+                    state.sending = 0;
+                }
+                holder.changed.notify_all();
+            })
+        };
+        let error = holder.remove_within(Duration::from_millis(50)).unwrap_err();
+        blocker.join().unwrap();
+        assert_eq!(error.code, "EISDIR");
+        {
+            let state = holder.state.lock().unwrap();
+            assert!(!state.closing);
+            assert_eq!(state.sending, 0);
+        }
+        assert!(!holder.relinquished.load(Ordering::SeqCst));
+        assert!(folder.exists());
+        assert!(claim_path.is_dir());
+        assert_eq!(fs::read_to_string(&metadata_path).unwrap(), record);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn finish_preserves_terminal_state_when_the_claim_check_errors() {
+        let scope = place::new_id();
+        let id = "terminal-claim-io";
+        let (holder, folder, file, _listener) = finished_holder(&scope, id);
+        let claim_path = place::claim(&folder, &file);
+        let metadata_path = place::metadata(&folder, &file);
+        let record = fs::read_to_string(&metadata_path).unwrap();
+        fs::remove_file(&claim_path).unwrap();
+        fs::create_dir(&claim_path).unwrap();
+        let (done, finished) = mpsc::channel();
+        let finishing = {
+            let holder = holder.clone();
+            thread::spawn(move || {
+                holder.finish("failed", None, Some("original job error".into()));
+                let _ = done.send(());
+            })
+        };
+        finished
+            .recv_timeout(Duration::from_secs(2))
+            .expect("finish spun on a claim I/O error");
+        finishing.join().unwrap();
+        {
+            let state = holder.state.lock().unwrap();
+            assert_eq!(state.job["state"], "failed");
+            assert_eq!(state.job["error"], "original job error");
+            assert!(state.job["endedAt"].is_u64());
+        }
+        assert_eq!(fs::read_to_string(&metadata_path).unwrap(), record);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn overlapping_removal_returns_ebusy_without_interrupting_the_owner() {
+        let scope = place::new_id();
+        let id = "removal-overlap";
+        let (holder, folder, file, _listener) = finished_holder(&scope, id);
+        let claim_path = place::claim(&folder, &file);
+        let metadata_path = place::metadata(&folder, &file);
+        holder.state.lock().unwrap().sending = 1;
+        let first = {
+            let holder = holder.clone();
+            thread::spawn(move || holder.remove())
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let closing = holder.state.lock().unwrap().closing;
+            if closing {
+                break;
+            }
+            assert!(Instant::now() < deadline, "removal did not start");
+            thread::sleep(Duration::from_millis(1));
+        }
+        let error = holder.remove_within(Duration::from_millis(50)).unwrap_err();
+        assert_eq!(error.code, "EBUSY");
+        assert!(holder.state.lock().unwrap().closing);
+        {
+            let mut state = holder.state.lock().unwrap();
+            state.sending = 0;
+        }
+        holder.changed.notify_all();
+        first.join().unwrap().unwrap();
+        assert!(!folder.exists());
+        assert!(!claim_path.exists());
+        assert!(!metadata_path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn competing_remove_observing_lost_defers_to_closing_owner() {
+        let scope = place::new_id();
+        let id = "removal-lost-closing";
+        let (holder, folder, file, _listener) = finished_holder(&scope, id);
+        let claim_path = place::claim(&folder, &file);
+        let metadata_path = place::metadata(&folder, &file);
+        let mut state = holder.state.lock().unwrap();
+        state.closing = true;
+        holder.relinquished.store(true, Ordering::SeqCst);
+        let (reached_tx, reached_rx) = mpsc::channel();
+        *holder.remove_commit_hook.lock().unwrap() = Some(reached_tx);
+        let (done_tx, done_rx) = mpsc::channel();
+        let removing = {
+            let holder = holder.clone();
+            thread::spawn(move || {
+                let result = holder.remove_within(Duration::from_millis(50));
+                let _ = done_tx.send(());
+                result
+            })
+        };
+        reached_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("removal did not observe Lost");
+        assert!(
+            matches!(
+                done_rx.recv_timeout(Duration::from_millis(100)),
+                Err(RecvTimeoutError::Timeout)
+            ),
+            "competing removal completed while the closing owner held state"
+        );
+        drop(state);
+        let error = removing.join().unwrap().unwrap_err();
+        assert_eq!(error.code, "EBUSY");
+        assert!(folder.exists());
+        assert!(claim_path.exists());
+        assert!(metadata_path.exists());
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn busy_removal_rollback_does_not_abandon_terminal_publication() {
+        let scope = place::new_id();
+        let id = "terminal-rollback";
+        let (holder, folder, file, _listener) = finished_holder(&scope, id);
+        let claim_path = place::claim(&folder, &file);
+        let metadata_path = place::metadata(&folder, &file);
+        fs::write(
+            &metadata_path,
+            json!({"id": id, "scope": scope, "fileId": file, "holder": std::process::id(), "state": "running", "endedAt": null})
+                .to_string(),
+        )
+        .unwrap();
+        {
+            let mut state = holder.state.lock().unwrap();
+            state.job["state"] = json!("running");
+            state.job["endedAt"] = json!(now());
+            state.sending = 1;
+        }
+        let removing = {
+            let holder = holder.clone();
+            thread::spawn(move || holder.remove_within(Duration::from_millis(50)))
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if holder.state.lock().unwrap().closing {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "removal did not commit to closing"
+            );
+            thread::yield_now();
+        }
+        fs::remove_file(&claim_path).unwrap();
+        let temporary = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&claim_path)
+            .unwrap();
+        temporary.try_lock().unwrap();
+        let finishing = {
+            let holder = holder.clone();
+            thread::spawn(move || holder.finish("exited", None, None))
+        };
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let closing = holder.state.lock().unwrap().closing;
+            if closing && holder.claim_retries.load(Ordering::SeqCst) > 0 {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "finish did not retry the contended claim while closing"
+            );
+            thread::yield_now();
+        }
+        {
+            let mut state = holder.state.lock().unwrap();
+            state.sending = 0;
+        }
+        holder.changed.notify_all();
+        let error = removing.join().unwrap().unwrap_err();
+        assert_eq!(error.code, "EBUSY");
+        assert!(!holder.state.lock().unwrap().closing);
+        assert!(!holder.relinquished.load(Ordering::SeqCst));
+        assert!(folder.exists());
+        assert_eq!(
+            jobs::metadata(&folder, &file).unwrap().unwrap()["state"],
+            "running"
+        );
+        drop(temporary);
+        finishing.join().unwrap();
+        let saved = jobs::metadata(&folder, &file).unwrap().unwrap();
+        assert_eq!(saved["state"], "exited");
+        assert!(saved["endedAt"].is_u64());
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn socket_repair_continues_after_busy_removal_rolls_back() {
+        let scope = place::new_id();
+        let id = "repair-rollback";
+        let (holder, folder, file, mut listener) = finished_holder(&scope, id);
+        let claim_path = place::claim(&folder, &file);
+        let metadata_path = place::metadata(&folder, &file);
+        let socket_path = folder.join(format!("{file}.sock"));
+        holder.state.lock().unwrap().sending = 1;
+        let removing = {
+            let holder = holder.clone();
+            thread::spawn(move || holder.remove_within(Duration::from_millis(50)))
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if holder.state.lock().unwrap().closing {
+                break;
+            }
+            assert!(Instant::now() < deadline, "removal did not start");
+            thread::yield_now();
+        }
+        fs::remove_file(&socket_path).unwrap();
+        fs::remove_file(&metadata_path).unwrap();
+        fs::remove_file(&claim_path).unwrap();
+        let temporary = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&claim_path)
+            .unwrap();
+        temporary.try_lock().unwrap();
+        // Repair skips provisional closing instead of exiting serve.
+        assert!(repair_job_socket(&holder, &mut listener));
+        assert!(!listener.in_place(&folder, &file));
+        assert!(!metadata_path.exists());
+        {
+            let mut state = holder.state.lock().unwrap();
+            state.sending = 0;
+        }
+        holder.changed.notify_all();
+        let error = removing.join().unwrap().unwrap_err();
+        assert_eq!(error.code, "EBUSY");
+        assert!(!holder.state.lock().unwrap().closing);
+        assert!(!holder.relinquished.load(Ordering::SeqCst));
+        drop(temporary);
+        // Once removal rolls back, the same serve loop repairs the listener and metadata.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !listener.in_place(&folder, &file) {
+            assert!(repair_job_socket(&holder, &mut listener));
+            assert!(
+                Instant::now() < deadline,
+                "socket was not repaired after removal rolled back"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!(listener.in_place(&folder, &file));
+        assert!(metadata_path.exists());
+        assert!(matches!(holder.ensure_claim(), ClaimState::Owned));
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn committed_removal_cannot_be_resurrected_by_terminal_publication() {
+        let scope = place::new_id();
+        let id = "no-resurrect";
+        let (holder, folder, file, _listener) = finished_holder(&scope, id);
+        let claim_path = place::claim(&folder, &file);
+        let metadata_path = place::metadata(&folder, &file);
+        let draft_path = place::metadata_draft(&folder, &file);
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        *holder.finish_hook.lock().unwrap() = Some(FinishHook {
+            entered: entered_tx,
+            release: release_rx,
+        });
+        let (reached_tx, reached_rx) = mpsc::channel();
+        *holder.remove_commit_hook.lock().unwrap() = Some(reached_tx);
+        let finishing = {
+            let holder = holder.clone();
+            thread::spawn(move || holder.finish("exited", None, None))
+        };
+        entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("finish did not reach publication hook");
+        let (done_tx, done_rx) = mpsc::channel();
+        let removing = {
+            let holder = holder.clone();
+            thread::spawn(move || {
+                let result = holder.remove();
+                let _ = done_tx.send(());
+                result
+            })
+        };
+        reached_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("removal did not reach the commit boundary");
+        let completed_while_paused =
+            matches!(done_rx.recv_timeout(Duration::from_millis(100)), Ok(()));
+        let _ = release_tx.send(());
+        finishing.join().unwrap();
+        removing.join().unwrap().unwrap();
+        assert!(
+            !completed_while_paused,
+            "removal completed while publication held state"
+        );
+        assert!(holder.relinquished.load(Ordering::SeqCst));
+        assert!(!folder.exists());
+        assert!(!metadata_path.exists());
+        assert!(!draft_path.exists());
+        assert!(!claim_path.exists());
+        assert!(matches!(holder.ensure_claim(), ClaimState::Lost));
+        assert!(!folder.exists());
+        {
+            let state = holder.state.lock().unwrap();
+            assert_eq!(state.job["state"], "exited");
+            assert!(state.job["error"].is_null());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn removal_leaves_a_replacement_holders_record() {
+        let scope = place::new_id();
+        let (holder, folder, file, _listener) = finished_holder(&scope, "replaced");
+        let claim_path = place::claim(&folder, &file);
+        let metadata_path = place::metadata(&folder, &file);
+        fs::remove_file(&claim_path).unwrap();
+        let replacement = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&claim_path)
+            .unwrap();
+        replacement.try_lock().unwrap();
+        let record = json!({"id": "replaced", "scope": scope, "fileId": file, "holder": 987654, "state": "running"})
+            .to_string();
+        fs::write(&metadata_path, &record).unwrap();
+        holder.remove().unwrap();
+        assert!(folder.exists());
+        assert!(claim_path.exists());
+        assert_eq!(fs::read_to_string(&metadata_path).unwrap(), record);
+        drop(replacement);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reclaim_rejects_a_dead_foreign_holder_record() {
+        let scope = place::new_id();
+        let id = "dead-replacement";
+        let (holder, folder, file, listener) = finished_holder(&scope, id);
+        let claim_path = place::claim(&folder, &file);
+        let metadata_path = place::metadata(&folder, &file);
+        fs::remove_file(&claim_path).unwrap();
+        let mut dead = std::process::Command::new("sh")
+            .arg("-c")
+            .arg("exit 0")
+            .spawn()
+            .unwrap();
+        let dead_pid = dead.id();
+        dead.wait().unwrap();
+        fs::write(&claim_path, format!("{dead_pid}\n")).unwrap();
+        let record = json!({
+            "id": id,
+            "scope": scope,
+            "fileId": file,
+            "holder": dead_pid,
+            "state": "running",
+            "endedAt": null
+        })
+        .to_string();
+        fs::write(&metadata_path, &record).unwrap();
+        holder.finish("exited", None, None);
+        holder.remove().unwrap();
+        assert!(folder.exists());
+        assert_eq!(fs::read_to_string(&metadata_path).unwrap(), record);
+        assert_eq!(
+            fs::read_to_string(&claim_path).unwrap(),
+            format!("{dead_pid}\n")
+        );
+        assert!(listener.in_place(&folder, &file));
+        // A fresh holder can still recover the dead replacement's record.
+        assert!(jobs::claim(&folder, &file).unwrap().is_some());
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_foreign_holder_permanently_relinquishes_repair() {
+        let scope = place::new_id();
+        let id = "relinquished";
+        let (holder, folder, file, listener) = finished_holder(&scope, id);
+        let claim_path = place::claim(&folder, &file);
+        let metadata_path = place::metadata(&folder, &file);
+        fs::remove_file(&claim_path).unwrap();
+        let mut dead = std::process::Command::new("sh")
+            .arg("-c")
+            .arg("exit 0")
+            .spawn()
+            .unwrap();
+        let dead_pid = dead.id();
+        dead.wait().unwrap();
+        let replacement = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&claim_path)
+            .unwrap();
+        replacement.try_lock().unwrap();
+        fs::write(
+            &metadata_path,
+            json!({"id": id, "scope": scope, "fileId": file, "holder": dead_pid, "state": "running"})
+                .to_string(),
+        )
+        .unwrap();
+        // A repair cycle observes the foreign holder and relinquishes its claim for good.
+        assert!(matches!(holder.ensure_claim(), ClaimState::Lost));
+        // B finishes or is cancelled and removed while A stays alive.
+        place::remove(&folder, &file);
+        drop(replacement);
+        assert!(!folder.exists());
+        // A's next repair cycle, persistence, and removal do not resurrect its record.
+        assert!(matches!(holder.ensure_claim(), ClaimState::Lost));
+        {
+            let state = holder.state.lock().unwrap();
+            assert!(holder.persist(&state).is_err());
+        }
+        assert!(!folder.exists());
+        assert!(!claim_path.exists());
+        assert!(!metadata_path.exists());
+        holder.remove().unwrap();
+        assert!(!folder.exists());
+        assert!(!listener.in_place(&folder, &file));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn temporary_claim_lock_contention_does_not_relinquish_repair() {
+        let scope = place::new_id();
+        let id = "contended";
+        let (holder, folder, file, _listener) = finished_holder(&scope, id);
+        let claim_path = place::claim(&folder, &file);
+        fs::remove_file(&claim_path).unwrap();
+        let temporary = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&claim_path)
+            .unwrap();
+        temporary.try_lock().unwrap();
+        // The claim is briefly locked while the record still names this holder: retry, do not relinquish.
+        assert!(matches!(holder.ensure_claim(), ClaimState::Retry));
+        assert!(!holder.relinquished.load(Ordering::SeqCst));
+        drop(temporary);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match holder.ensure_claim() {
+                ClaimState::Owned => break,
+                ClaimState::Error(error) => panic!("claim I/O error: {}", error.message),
+                ClaimState::Retry => {
+                    assert!(
+                        Instant::now() < deadline,
+                        "claim was not repaired after temporary contention cleared"
+                    );
+                    thread::sleep(Duration::from_millis(5));
+                }
+                ClaimState::Lost => panic!("temporary contention relinquished the claim"),
+            }
+        }
+        assert!(holder.owns_claim());
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn terminal_publication_retries_a_temporary_claim_lock() {
+        let scope = place::new_id();
+        let id = "terminal-contended";
+        let (holder, folder, file, _listener) = finished_holder(&scope, id);
+        let claim_path = place::claim(&folder, &file);
+        let metadata_path = place::metadata(&folder, &file);
+        fs::remove_file(&claim_path).unwrap();
+        fs::write(
+            &metadata_path,
+            json!({"id": id, "scope": scope, "fileId": file, "holder": std::process::id(), "state": "running", "endedAt": null})
+                .to_string(),
+        )
+        .unwrap();
+        let temporary = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&claim_path)
+            .unwrap();
+        temporary.try_lock().unwrap();
+        let release = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(100));
+            drop(temporary);
+        });
+        holder.finish("exited", None, None);
+        release.join().unwrap();
+        let saved = jobs::metadata(&folder, &file).unwrap().unwrap();
+        assert_eq!(saved["state"], "exited");
+        assert!(saved["endedAt"].is_u64());
+        assert!(holder.owns_claim());
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "subprocess helper for the clean-exit claim lock regression"]
+    fn clean_exit_wait_for_stop() {
+        let Some(stop) = std::env::var_os("PI_ENV_TEST_STOP") else {
+            return;
+        };
+        if let Some(ready) = std::env::var_os("PI_ENV_TEST_READY") {
+            fs::write(ready, b"ready").unwrap();
+        }
+        let stop = PathBuf::from(stop);
+        while !stop.exists() {
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clean_exit_retries_terminal_publication_while_the_claim_lock_is_held() {
+        let scope = place::new_id();
+        let id = "clean-exit";
+        let folder = place::scope_folder(&scope, true).unwrap().unwrap();
+        let file = place::job_file_id(&scope, id);
+        let claim = jobs::claim(&folder, &file).unwrap().unwrap();
+        let _listener = Listener::bind(&folder, &file, &scope).unwrap();
+        let log_path = folder.join("job.log");
+        let log_path_string = log_path.to_string_lossy().into_owned();
+        let log = open_log(&log_path_string, LogMode::New).unwrap();
+        let job = json!({
+            "id": id,
+            "scope": scope,
+            "fileId": file,
+            "holder": std::process::id(),
+            "pid": null,
+            "state": "starting",
+            "startedAt": now(),
+            "endedAt": null,
+            "end": 0,
+            "logPath": log_path_string,
+            "exitCode": null,
+            "signal": null,
+            "error": null
+        });
+        fs::write(place::metadata(&folder, &file), job.to_string()).unwrap();
+        let (events, messages) = mpsc::channel();
+        let holder = Arc::new(Holder {
+            folder: folder.clone(),
+            file: file.clone(),
+            scope: scope.clone(),
+            claim: Mutex::new(claim),
+            relinquished: AtomicBool::new(false),
+            log_path: log_path_string,
+            log: Some(Mutex::new(log)),
+            state: Mutex::new(State {
+                job,
+                sending: 0,
+                closing: false,
+            }),
+            changed: Condvar::new(),
+            events,
+            claim_retries: AtomicUsize::new(0),
+            finish_hook: Mutex::new(None),
+            remove_commit_hook: Mutex::new(None),
+        });
+        let stop = folder.join("stop");
+        let ready = folder.join("ready");
+        let executable = std::env::current_exe().unwrap();
+        let request = jobs::validate(&json!({
+            "op": "jobStart",
+            "id": id,
+            "scope": scope,
+            "cwd": folder.to_string_lossy(),
+            "logPath": log_path.to_string_lossy(),
+            "argv": [executable.to_string_lossy(), "--ignored", "clean_exit_wait_for_stop"],
+            "env": {
+                "PI_ENV_TEST_STOP": stop.to_string_lossy(),
+                "PI_ENV_TEST_READY": ready.to_string_lossy(),
+            }
+        }))
+        .unwrap();
+        let running = launch(&holder, request).unwrap();
+        for _ in 0..500 {
+            if ready.exists() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(ready.exists(), "clean-exit helper did not start");
+        let claim_path = place::claim(&folder, &file);
+        fs::remove_file(&claim_path).unwrap();
+        let temporary = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&claim_path)
+            .unwrap();
+        temporary.try_lock().unwrap();
+        let collecting = {
+            let holder = holder.clone();
+            thread::spawn(move || collect(&holder, running, messages))
+        };
+        let (seen_tx, seen_rx) = mpsc::channel();
+        let waiter = {
+            let holder = holder.clone();
+            thread::spawn(move || {
+                let state = holder.state.lock().unwrap();
+                let state = holder.changed.wait_while(state, |s| !s.ended()).unwrap();
+                let job = state.job.clone();
+                drop(state);
+                let _ = seen_tx.send(job);
+            })
+        };
+        fs::write(&stop, b"go").unwrap();
+        let observed = seen_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("a status waiter stayed blocked by the temporary claim lock");
+        assert_eq!(observed["state"], "exited");
+        let readable = Instant::now() + Duration::from_secs(5);
+        while holder.state.try_lock().is_err() {
+            assert!(
+                Instant::now() < readable,
+                "status readers stayed blocked by the temporary claim lock"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+        let unpublished = jobs::metadata(&folder, &file).unwrap().unwrap();
+        assert_eq!(unpublished["state"], "running");
+        drop(temporary);
+        collecting.join().unwrap();
+        waiter.join().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let saved = jobs::metadata(&folder, &file).unwrap().unwrap();
+            if saved["state"] == "exited" {
+                assert_eq!(saved["exitCode"], 0);
+                assert!(saved["error"].is_null());
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "terminal metadata was not published after the temporary claim lock released"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(holder.owns_claim());
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn recovery_cannot_claim_a_live_holder_while_its_socket_is_missing() {
+        let scope = place::new_id();
+        let folder = place::scope_folder(&scope, true).unwrap().unwrap();
+        let file = place::job_file_id(&scope, "test");
+        let pid = std::process::id();
+        let stamp = sys::process_stamp(pid).unwrap();
+        let claim = |stamp| {
+            let meta = json!({"holder": pid, "holderStamp": stamp});
+            fs::write(place::metadata(&folder, &file), meta.to_string()).unwrap();
+            jobs::claim(&folder, &file).unwrap().is_some()
+        };
+        assert!(!claim(stamp));
+        assert!(claim(stamp - 1));
+        // Legacy records have only a PID. It can belong to an unrelated process after a restart.
+        fs::write(
+            place::metadata(&folder, &file),
+            json!({"holder": pid}).to_string(),
+        )
+        .unwrap();
+        let can_recover = jobs::claim(&folder, &file).unwrap().is_some();
+        let _listener = Listener::bind(&folder, &file, &scope).unwrap();
+        assert!(jobs::claim(&folder, &file).unwrap().is_none());
+        fs::remove_dir_all(folder).unwrap();
+        assert!(can_recover);
+    }
+
+    #[cfg(unix)]
     #[test]
     fn metadata_failure_preserves_the_callers_log() {
         let scope = place::new_id();
@@ -791,7 +2030,7 @@ mod tests {
         let exited = AtomicBool::new(false);
         let mut output = Vec::new();
         let mut writer = Some(write);
-        sys::drain_pipe(read, &exited, |data| {
+        sys::drain_pipe(read, &AtomicBool::new(false), &exited, |data| {
             output.extend_from_slice(data);
             if let Some(mut write) = writer.take() {
                 write.write_all(b"last").unwrap();

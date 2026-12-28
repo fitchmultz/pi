@@ -208,6 +208,8 @@ export const RailFootView = codingWeb.component<{ readonly model: RailFootModel 
 /** What `StartComposer` takes: the place its Where starts at, and what follows the send that made a session. */
 export type StartComposerProps = {
 	readonly place: WorkspaceId;
+	/** The draft to restore, by default `start/<place>`. Give each pane its own stable key. */
+	readonly draftKey?: string | undefined;
 	/** An explicit model for this draft only, as if picked in the composer. */
 	readonly initialModel?: ModelChoice;
 	/**

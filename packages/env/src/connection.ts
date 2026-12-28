@@ -30,6 +30,8 @@ const STOP_GRACE_MS = 2000;
  * rebooting host) would otherwise hold the request until the keepalive gives up.
  */
 const ABORT_GRACE_MS = 1000;
+/** Remember at most one daemon handle table's worth of late opens (`daemon/src/main.rs`, MAX_HANDLES). */
+const MAX_ABANDONED_OPENS = 4096;
 /** How much stderr a startup error shows: short, because a tool error can reach the model. */
 const STDERR_TAIL_CHARS = 2000;
 const STDERR_TAIL_LINES = 20;
@@ -146,7 +148,7 @@ export interface Reply {
 
 type Pending = {
 	resolve: (value: Reply) => void;
-	reject: (error: Error) => void;
+	reject: (error: unknown) => void;
 	onEvent?: (json: Json, payload: Uint8Array) => void;
 };
 
@@ -157,7 +159,7 @@ export interface RequestOptions {
 	 * after the request was sent, it sends `cancel`, and the request settles with the daemon's result or error, or with
 	 * code `aborted` if the daemon does not answer within a second.
 	 */
-	signal?: AbortSignal;
+	signal?: AbortSignal | undefined;
 	/** Progress events of the request, such as `exec` output. */
 	onEvent?: (json: Json, payload: Uint8Array) => void;
 	/** The request's id and session, for `kill`. */
@@ -243,6 +245,7 @@ class Session {
 	transport: Transport | undefined;
 	readonly token: string;
 	readonly pending = new Map<number, Pending>();
+	readonly abandonedOpens = new Set<number>();
 	/** Received bytes not yet parsed, without concatenating on every chunk. */
 	chunks: Buffer[] = [];
 	buffered = 0;
@@ -391,14 +394,24 @@ export class Connection {
 	#send(session: Session, op: string, json: Json, options: RequestOptions): Promise<Reply> {
 		if (!session.live) return Promise.reject(lost("pi-env connection lost"));
 		const id = this.#nextId++;
+		const opensHandle =
+			op === "open" ||
+			op === "opendir" ||
+			op === "searchOpen" ||
+			(op === "write" && (json.stage === true || json.keep === true));
 		return new Promise((resolve, reject) => {
 			let grace: ReturnType<typeof setTimeout> | undefined;
 			const onAbort = () => {
 				this.#write(session, frame(CANCEL, id, {}));
 				grace = setTimeout(() => {
-					// Unanswered: a late answer finds no pending request and is dropped.
 					if (session.pending.get(id) !== pending) return;
 					session.pending.delete(id);
+					// A blocking open can still succeed after cancellation. Retain only its id, never its caller.
+					if (opensHandle) {
+						const abandoned = session.abandonedOpens;
+						if (abandoned.size === MAX_ABANDONED_OPENS) abandoned.delete(abandoned.values().next().value!);
+						abandoned.add(id);
+					}
 					pending.reject(aborted());
 				}, ABORT_GRACE_MS);
 			};
@@ -516,6 +529,7 @@ export class Connection {
 		if (session.transport !== undefined) this.#closeTransport(session.transport);
 		const pending = [...session.pending.values()];
 		session.pending.clear();
+		session.abandonedOpens.clear();
 		for (const request of pending) request.reject(error);
 	}
 
@@ -597,11 +611,27 @@ export class Connection {
 	#dispatch(session: Session, type: number, id: number, json: Json, payload: Uint8Array): void {
 		const pending = session.pending.get(id);
 		if (type === EVENT) {
-			pending?.onEvent?.(json, payload);
+			if (pending === undefined) return;
+			try {
+				pending.onEvent?.(json, payload);
+			} catch (error) {
+				// A failed consumer cannot grant more credit. Stop its stream, not the shared reader.
+				session.pending.delete(id);
+				pending.reject(error);
+				this.#write(session, frame(CANCEL, id, {}));
+			}
 			return;
 		}
 		if (type !== RESULT && type !== ERROR) return;
-		if (pending === undefined) return;
+		if (pending === undefined) {
+			if (!session.abandonedOpens.delete(id) || type === ERROR) return;
+			const { handle } = json;
+			if (typeof handle === "number" && Number.isSafeInteger(handle) && handle >= 0) {
+				// Same session only. No pending entry: a missing close reply must not leak a second request.
+				this.#write(session, frame(REQUEST, this.#nextId++, { op: "close", handle }));
+			}
+			return;
+		}
 		session.pending.delete(id);
 		if (type === RESULT) pending.resolve({ json, payload, session: session.id });
 		else pending.reject(new RemoteError(json));

@@ -25,7 +25,7 @@ import {
 	type ProviderId,
 } from "../contract.ts";
 import { ModelProviderAccount, ModelProviderStore } from "../own.server.ts";
-import { catalogs, chatModel, gatewayOf } from "./catalog-service.ts";
+import { catalogs, gatewayOf, piDevModel } from "./catalog-service.ts";
 
 /** Where a compatible endpoint of a case is: nothing answers there. */
 const NOWHERE = { api: "openai-completions", baseUrl: "http://127.0.0.1:9/v1" };
@@ -166,7 +166,7 @@ export async function storedUnchecked(provider: ProviderId, connection: object):
 export async function liveCatalogs(models: readonly string[] | "down"): Promise<void> {
 	const stand = await catalogs();
 	const headers = { "last-modified": "Tue, 01 Dec 2099 12:00:00 GMT", etag: '"one"' };
-	stand.answer = () => (models === "down" ? { status: 503 } : { status: 200, headers, body: models.map(chatModel) });
+	stand.answer = () => (models === "down" ? { status: 503 } : { status: 200, headers, body: models.map(piDevModel) });
 }
 
 /** Has the Radius gateway list models of these names, or fail. */

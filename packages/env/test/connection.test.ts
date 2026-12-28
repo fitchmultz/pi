@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Connection, isConnectionLost, RemoteError, type Transport, type TransportEvents } from "../src/connection.ts";
 import { RemoteExecutionEnv } from "../src/remote-env.ts";
@@ -272,6 +273,193 @@ describe("Connection timeouts", () => {
 		header.writeUInt32BE(body.length, 9);
 		return Buffer.concat([header, body]);
 	}
+
+	it("keeps dispatching buffered replies when an event consumer throws", async () => {
+		let batch = () => {};
+		const connection = new Connection({
+			transport: async (token, events) => {
+				events.data(Buffer.from(`PI-ENV ${token}\n`));
+				return {
+					write(data) {
+						const bytes = Buffer.from(data);
+						if (bytes[4] !== 1) return;
+						const id = bytes.readUInt32BE(5);
+						if (id === 1) events.data(replyFrame(2, id, { protocol: 1 }));
+						if (id === 3) {
+							batch = () => events.data(Buffer.concat([replyFrame(4, 2, {}), replyFrame(2, 3, { ok: true })]));
+						}
+					},
+					close() {},
+				};
+			},
+		});
+		connections.push(connection);
+		const event = connection.request(
+			"exec",
+			{},
+			{
+				onEvent: () => {
+					throw new Error("consumer failed");
+				},
+			},
+		);
+		const other = connection.request("info", {});
+		await vi.advanceTimersByTimeAsync(0);
+		batch();
+		await expect(event).rejects.toThrow("consumer failed");
+		await expect(other).resolves.toMatchObject({ json: { ok: true } });
+	});
+
+	/** Delay the first reply after hello. Record follow-up requests even after the caller has settled. */
+	function delayedReply() {
+		const sent = Promise.withResolvers<(json: Record<string, unknown>) => void>();
+		const followups: unknown[] = [];
+		const connection = new Connection({
+			transport: async (token, events) => {
+				events.data(Buffer.from(`PI-ENV ${token}\n`));
+				return {
+					write(data) {
+						const bytes = Buffer.from(data);
+						if (bytes[4] !== 1) return;
+						const id = bytes.readUInt32BE(5);
+						if (id === 1) events.data(replyFrame(2, id, { protocol: 1, os: "linux" }));
+						else if (id === 2) sent.resolve((json) => events.data(replyFrame(2, id, json)));
+						else followups.push(JSON.parse(bytes.toString("utf8", 13, 13 + bytes.readUInt32BE(9))));
+					},
+					close() {},
+				};
+			},
+		});
+		connections.push(connection);
+		return { connection, sent: sent.promise, followups };
+	}
+
+	it.each([
+		["open", { mode: "read" }],
+		["opendir", {}],
+		["write", { stage: true }],
+		["write", { keep: true }],
+		["searchOpen", {}],
+	] as const)("closes a late %s handle after its caller has settled", async (op, options) => {
+		const { connection, sent, followups } = delayedReply();
+		const controller = new AbortController();
+		const result = connection.request(op, { path: "/file", ...options }, { signal: controller.signal });
+		const reply = await sent;
+		const aborted = expect(result).rejects.toMatchObject({ code: "aborted" });
+		controller.abort();
+		await vi.advanceTimersByTimeAsync(1100);
+		await aborted;
+		expect(followups).toEqual([]);
+		reply({ handle: 47 });
+		expect(followups).toEqual([{ op: "close", handle: 47 }]);
+	});
+
+	it.each(["writeFile", "appendFile"] as const)("waits for an already sent single-chunk %s", async (method) => {
+		const controller = new AbortController();
+		const { connection, sent } = delayedReply();
+		const env = new RemoteExecutionEnv({ os: "linux", arch: "x64", connection, id: "test", cwd: "/" });
+		const write = env[method]("/log", "record\n", withAbortSignal(controller.signal, BACKGROUND_CONTEXT));
+		const acknowledge = await sent;
+		controller.abort();
+		await vi.advanceTimersByTimeAsync(2500);
+		expect(await Promise.race([write, Promise.resolve("pending")])).toBe("pending");
+		acknowledge({});
+		await expect(write).resolves.toMatchObject(
+			method === "appendFile" ? { ok: false, error: { code: "aborted" } } : { ok: true },
+		);
+	});
+
+	it.each(["open", "pread", "opendir", "readdir", "write", "stageChunk", "close"])(
+		"bounds cancellation when the daemon stops answering at %s",
+		async (stall) => {
+			const controller = new AbortController();
+			const context = withAbortSignal(controller.signal, BACKGROUND_CONTEXT);
+			const sent: string[] = [];
+			const connection = new Connection({
+				transport: async (token, events) => {
+					events.data(Buffer.from(`PI-ENV ${token}\n`));
+					return {
+						write(data) {
+							const bytes = Buffer.from(data);
+							if (bytes[4] !== 1) return;
+							const id = bytes.readUInt32BE(5);
+							const { op } = JSON.parse(bytes.toString("utf8", 13, 13 + bytes.readUInt32BE(9))) as {
+								op: string;
+							};
+							sent.push(op);
+							if (op === stall) controller.abort();
+							if (controller.signal.aborted) return;
+							events.data(
+								replyFrame(
+									2,
+									id,
+									op === "hello"
+										? { protocol: 1, os: "linux", features: ["stagedWrite"] }
+										: { handle: 1, stat: { kind: "file", size: 1 } },
+								),
+							);
+						},
+						close() {},
+					};
+				},
+			});
+			connections.push(connection);
+			const env = new RemoteExecutionEnv({ os: "linux", arch: "x64", connection, id: "test", cwd: "/" });
+			const result = ["write", "stageChunk", "commit"].includes(stall)
+				? env.writeFile("/file", new Uint8Array(600_000), context)
+				: stall === "opendir" || stall === "readdir"
+					? env.listDir("/", context)
+					: env.readTextFile("/file", context);
+			await vi.advanceTimersByTimeAsync(2500);
+			expect(sent).toContain(stall);
+			expect(await Promise.race([result, Promise.resolve("stalled")])).toMatchObject({
+				ok: false,
+				error: { code: "aborted" },
+			});
+		},
+	);
+
+	it("waits for a dispatched staged commit instead of reporting cancellation while the daemon is silent", async () => {
+		const controller = new AbortController();
+		const context = withAbortSignal(controller.signal, BACKGROUND_CONTEXT);
+		const connection = new Connection({
+			transport: async (token, events) => {
+				events.data(Buffer.from(`PI-ENV ${token}\n`));
+				return {
+					write(data) {
+						const bytes = Buffer.from(data);
+						if (bytes[4] !== 1) return;
+						const id = bytes.readUInt32BE(5);
+						const { op } = JSON.parse(bytes.toString("utf8", 13, 13 + bytes.readUInt32BE(9))) as {
+							op: string;
+						};
+						if (op === "commit") {
+							controller.abort();
+							return;
+						}
+						if (controller.signal.aborted) return;
+						events.data(
+							replyFrame(
+								2,
+								id,
+								op === "hello"
+									? { protocol: 1, os: "linux", features: ["stagedWrite"] }
+									: { handle: 1, stat: { kind: "file", size: 1 } },
+							),
+						);
+					},
+					close() {},
+				};
+			},
+		});
+		connections.push(connection);
+		const env = new RemoteExecutionEnv({ os: "linux", arch: "x64", connection, id: "test", cwd: "/" });
+		const result = env.writeFile("/file", new Uint8Array(600_000), context);
+		await vi.advanceTimersByTimeAsync(2500);
+		expect(await Promise.race([result, Promise.resolve("stalled")])).toBe("stalled");
+		await connection.close();
+		await expect(result).resolves.toMatchObject({ ok: false, error: { code: "unknown" } });
+	});
 
 	/** A transport whose daemon answers `hello` only when `answer` is called. */
 	function slowDaemon(): { connection: Connection; answer: () => void } {

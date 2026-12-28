@@ -56,6 +56,9 @@ const Headers = map(str());
 /** pi-ai's cost with every rate optional, for an override that changes some of them. */
 const PartialModelCost = unsafe<Partial<Static<typeof ModelCostSchema>>>(withoutRequired(ModelCostSchema));
 
+/** The longest a provider's display name or its key in models.json may be (the things layer's `Name` bound). */
+export const PROVIDER_NAME_MAX = 200;
+
 /** A custom model of a provider, as pi takes it. */
 export const FileModel = openObject({
 	id: str({ min: 1 }),
@@ -96,12 +99,13 @@ export const FileOverride = openObject({
 
 /** A provider's entry, as pi takes it: its connection, key, headers, custom models and overrides. */
 export const FileProvider = openObject({
-	name: opt(str({ min: 1 })),
+	name: opt(str({ min: 1, max: PROVIDER_NAME_MAX })),
 	baseUrl: opt(str({ min: 1 })),
 	apiKey: opt(str({ min: 1 })),
 	api: opt(str({ min: 1 })),
 	oauth: opt(lit("radius")),
 	headers: opt(Headers),
+	inputLimits: opt(ModelInputLimitsSchema),
 	compat: opt(ProviderCompatSchema),
 	authHeader: opt(bool()),
 	preferLocalLoopback: opt(bool()),

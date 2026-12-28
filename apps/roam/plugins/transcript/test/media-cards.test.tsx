@@ -7,6 +7,7 @@ import { componentPage } from "@earendil-works/pi-roam/v1/testing/component";
 import { AudioFileIcon, DescriptionIcon, PictureAsPdfIcon, VideoFileIcon } from "@earendil-works/pi-roam/v1/web";
 import { waitFor, within } from "@testing-library/dom";
 import { PictureUrls } from "../picture-urls.ts";
+import { type PictureItem, PictureViewer } from "../picture-viewer.tsx";
 import { Images } from "../rows/images.tsx";
 import { Attachments } from "../rows/media.tsx";
 import { TranscriptContext } from "../transcript-context.ts";
@@ -98,6 +99,42 @@ await it("offers Retry when the browser cannot decode a picture with known dimen
 	});
 	assert.equal(attempts, 2);
 	assert.ok(document.querySelector("[data-transcript-image-failed]") === null);
+});
+
+await it("downloads a picture read by blob reference under its own filename", async (t) => {
+	const page = await componentPage({ builtIns: [] });
+	const canvas = document.createElement("canvas");
+	const image = {
+		type: "image",
+		mimeType: "image/png",
+		filename: "diagram.png",
+		width: canvas.width,
+		height: canvas.height,
+		ref: { kind: "queued", item: 1, part: 0 },
+	} as const;
+	const downloads: string[] = [];
+	t.mock.method(HTMLAnchorElement.prototype, "click", function (this: HTMLAnchorElement) {
+		downloads.push(this.download);
+	});
+	const urls = new PictureUrls({
+		open: async () => ({ state: "present", url: canvas.toDataURL() }),
+	});
+	const handle = ImageViewer.createHandle<PictureItem>();
+	page.render(
+		<TranscriptContext value={{ ...rowContext({ pictureUrls: urls }), pictures: handle }}>
+			<PictureViewer handle={handle} urls={urls} />
+			<Images images={[image]} />
+		</TranscriptContext>,
+	);
+	const cell = await waitFor(() => {
+		const button = document.querySelector<HTMLButtonElement>("[data-transcript-images] button");
+		assert.ok(button);
+		return button;
+	});
+	await page.user.click(cell);
+	await page.user.click(await page.screen.findByRole("button", { name: "Download" }));
+	await waitFor(() => assert.deepEqual(downloads, ["diagram.png"]));
+	assert.deepEqual(page.errors, []);
 });
 
 await it("recovers a withdrawn playback address without losing the position, speed, or download", async (t) => {

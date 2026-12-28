@@ -21,18 +21,14 @@ pub fn read_pipe(
 }
 
 /// After exit, finish all pending disk writes and drain to EOF. Only abandon a silent inherited pipe:
-/// a slow log write between reads is not a period of pipe silence.
+/// a slow log write between reads is not a period of pipe silence. A cancellation stops even a busy pipe.
 pub fn drain_pipe(
     pipe: impl Pipe,
+    stop: &std::sync::atomic::AtomicBool,
     exited: &std::sync::atomic::AtomicBool,
     on_data: impl FnMut(&[u8]) -> bool,
 ) {
-    read_until(
-        pipe,
-        &std::sync::atomic::AtomicBool::new(false),
-        exited,
-        on_data,
-    )
+    read_until(pipe, stop, exited, on_data)
 }
 
 /// Where and with which environment a program starts.

@@ -11,6 +11,7 @@ import {
 	type MediaBlobDescriptor,
 	type MediaBlobRef,
 	type MediaBlobStore,
+	MissingClaimBlobError,
 } from "../media/contract.ts";
 import { type BlobChunk, ChunkedMediaStore, CorruptMediaError } from "../media/store.ts";
 import type {
@@ -497,6 +498,9 @@ export class IndexedDbStorage implements Storage {
 				try {
 					documentActions = this.prepareDocumentActions(writes);
 					await this.checkGlobalIds(transaction, writes);
+					for (const write of writes) {
+						if (write.type === "media.claim") await checkClaim(transaction, write.refs);
+					}
 					await this.checkDocumentActions(transaction, documentActions);
 					await this.resolveCopies(transaction, documentActions);
 				} catch (error) {
@@ -1311,6 +1315,13 @@ export class IndexedDbStorage implements Storage {
 type MediaOwner = { owner: string; refs: MediaBlobRef[] };
 type MediaChunk = { ref: MediaBlobRef; index: number; bytes: ArrayBuffer; sha256: string; createdAt: number };
 
+async function checkClaim(transaction: IDBTransaction, refs: readonly MediaBlobRef[]): Promise<void> {
+	const blobs = transaction.objectStore(STORES.mediaBlobs);
+	for (const ref of refs) {
+		if ((await requestResult(blobs.getKey(ref))) === undefined) throw new MissingClaimBlobError(ref);
+	}
+}
+
 async function claimMedia(transaction: IDBTransaction, refs: readonly MediaBlobRef[], owner: string): Promise<void> {
 	if (refs.length === 0) return;
 	const store = transaction.objectStore(STORES.mediaBlobRefs);
@@ -1385,7 +1396,10 @@ class IndexedDbMediaStore extends ChunkedMediaStore {
 	}
 
 	claim(refs: readonly MediaBlobRef[], owner: string): Promise<void> {
-		return this.#transaction(STORES.mediaBlobRefs, "readwrite", (tx) => claimMedia(tx, refs, owner));
+		return this.#transaction([STORES.mediaBlobs, STORES.mediaBlobRefs], "readwrite", async (tx) => {
+			await checkClaim(tx, refs);
+			await claimMedia(tx, refs, owner);
+		});
 	}
 
 	release(owner: string): Promise<void> {

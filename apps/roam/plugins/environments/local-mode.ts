@@ -16,10 +16,13 @@
 //
 // Both facets import this module, so it imports neither API's values, only types (which load nothing).
 
+import { realpath } from "node:fs/promises";
+import { homedir } from "node:os";
 import type {
 	Connection,
 	DaemonCommandsExecutionEnv,
 	ExecutionEnv,
+	envPathsOn,
 	LocalExecutionEnv,
 	NodeExecutionEnv,
 	openProcess,
@@ -27,6 +30,17 @@ import type {
 } from "@earendil-works/pi-roam/v1/worker";
 import type { MachineProcess, MachineProcessOptions } from "./contract.worker.ts";
 import { NodeProcesses } from "./node-process.ts";
+
+/** Server and worker use the same placed home, even when the process resolves `~` differently. */
+export async function thisDeviceUploads(home: string, paths: typeof envPathsOn): Promise<string> {
+	const profile = process.platform === "win32" ? await realpath(homedir()) : home;
+	return paths(process.platform, deviceEnvironment(home, profile, process.env), home).uploads;
+}
+
+/** A substituted Windows home must not inherit the profile's LOCALAPPDATA. */
+export function deviceEnvironment(home: string, profile: string, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+	return home === profile ? env : {};
+}
 
 /** How This device runs (the table above). */
 export type LocalMode =
@@ -56,7 +70,7 @@ export type ThisDeviceEnvs = {
 	/** The environment in folder `cwd`, once its command runner has reported its target. */
 	at(cwd: string, signal?: AbortSignal): Promise<ExecutionEnv>;
 	/** Starts a program in folder `cwd` (`MachineEnvironment.process`): through the daemon where there is one. */
-	process(cwd: string, options: MachineProcessOptions): Promise<MachineProcess>;
+	process(cwd: string, options: MachineProcessOptions, signal?: AbortSignal): Promise<MachineProcess>;
 	/**
 	 * Ends the daemon connection, where there is one, and the programs started: an environment of it fails from then on.
 	 */
@@ -115,7 +129,7 @@ export function thisDeviceEnvs(mode: LocalMode, classes: EnvClasses): ThisDevice
 		const programs = new NodeProcesses();
 		return {
 			at: async (cwd) => new classes.NodeExecutionEnv({ cwd }),
-			process: (cwd, options) => programs.start(cwd, options),
+			process: (cwd, options, signal) => programs.start(cwd, options, signal),
 			close: () => programs.close(),
 			connection: undefined,
 		};
@@ -123,7 +137,7 @@ export function thisDeviceEnvs(mode: LocalMode, classes: EnvClasses): ThisDevice
 	const connection = new classes.Connection({ command: [mode.daemon] });
 	return {
 		at: (cwd, signal) => daemonEnv(mode, connection, classes, cwd, signal),
-		process: (cwd, options) => classes.openProcess(connection, { ...options, cwd }),
+		process: (cwd, options, signal) => classes.openProcess(connection, { ...options, cwd, signal }),
 		close: () => connection.close(),
 		connection,
 	};

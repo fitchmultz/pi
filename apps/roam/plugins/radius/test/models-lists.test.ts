@@ -222,7 +222,14 @@ const newFacet = defineFacet((host) => {
 			read: async ({ signIn }, ctx) => (await lists.read(signIn, ctx)) ?? null,
 			save: async ({ signIn, checkedAt }, ctx) => {
 				const entry = {
-					models: [gatewayModel("org-alpha")] as unknown as AnyModel[],
+					models: [
+						{
+							...gatewayModel("org-alpha"),
+							api: "pi-messages",
+							provider: "radius",
+							baseUrl: "https://gw/v1",
+						},
+					] as unknown as AnyModel[],
 					checkedAt,
 					source: "https://gw",
 				};

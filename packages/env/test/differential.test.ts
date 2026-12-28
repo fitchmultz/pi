@@ -358,6 +358,8 @@ describe("RemoteExecutionEnv against NodeExecutionEnv", () => {
 		const api = (env: ExecutionEnv, output: string[]) =>
 			({
 				env,
+				conversationId: 1,
+				agent: async () => ({ thinkingLevel: "off" }),
 				outputWindow: undefined,
 				output: (chunk: string | Uint8Array) => output.push(String(chunk)),
 				// As the Harness: the output so far (these outputs stay below the tool's limits).

@@ -183,6 +183,269 @@ describe("the catalog", () => {
 		});
 	});
 
+	it("keeps untouched shipped Cloudflare models, summaries and revisions when a catalog overlays another model", async () => {
+		const cloudflare = own.providerType("cloudflare-ai-gateway");
+		const Cloudflare = builtInModelProviders().find(({ name }) => name === "pi.providers.cloudflare-ai-gateway")!;
+		const ann = await s.person("Ann");
+		const thing = await s.make(ann, s.pi, Cloudflare);
+		await holdingCatalog(async (ref) => {
+			const before = ref.models.value;
+			assert.equal(before.kind, "listed");
+			const shippedAstra = before.models.find(({ info }) => info.model === "gpt-6.3-astra");
+			const shippedGpt41 = before.models.find(({ info }) => info.model === "gpt-4.1");
+			assert.ok(shippedAstra !== undefined, "gpt-6.3-astra listed");
+			assert.ok(shippedGpt41 !== undefined, "gpt-4.1 listed");
+			const shippedGpt41Model = shippedGpt41.model as unknown as {
+				baseUrl: string;
+				cost: unknown;
+				contextWindow: number;
+				maxTokens: number;
+				inputLimits?: { maxRequestBytes?: number };
+			};
+			let revisionBefore: string | undefined;
+			await s.host.root(
+				async (ctx) => {
+					const account = await ctx.get(ModelProviderAccount, { provider: thing, providerType: cloudflare });
+					const bound = await account.bound({ model: own.model("gpt-6.3-astra") }, ctx);
+					assert.ok(bound !== null);
+					revisionBefore = bound.revision;
+				},
+				context,
+				{ principal: ann },
+			);
+			stand.answer = () =>
+				catalog(
+					[
+						{
+							id: "gpt-4.1",
+							name: "Published GPT-4.1",
+							api: "openai-responses",
+							provider: "cloudflare-ai-gateway",
+							baseUrl: shippedGpt41Model.baseUrl,
+							reasoning: false,
+							input: ["text", "image"],
+							cost: shippedGpt41Model.cost,
+							contextWindow: shippedGpt41Model.contextWindow,
+							maxTokens: shippedGpt41Model.maxTokens,
+							inputLimits: {
+								maxRequestBytes: 512 * 1024 * 1024,
+								images: { maxPerRequest: 1500 },
+							},
+						},
+					],
+					'"two"',
+				);
+			await ref.refresh({}, context);
+			await hasModel(ref, "gpt-4.1");
+			const after = ref.models.value;
+			assert.equal(after.kind, "listed");
+			const astraAfter = after.models.find(({ info }) => info.model === "gpt-6.3-astra");
+			assert.ok(astraAfter !== undefined, "gpt-6.3-astra still listed");
+			assert.equal(astraAfter.model, shippedAstra.model, "the untouched model object is kept");
+			assert.equal(astraAfter.info, shippedAstra.info, "the untouched summary object is kept");
+			const overlaid = after.models.find(({ info }) => info.model === "gpt-4.1");
+			assert.ok(overlaid !== undefined, "overlaid gpt-4.1 listed");
+			assert.notEqual(overlaid.model, shippedGpt41.model, "the overlaid model replaces the shipped one");
+			assert.equal(overlaid.info.name, "Published GPT-4.1");
+			const overlaidModel = overlaid.model as unknown as {
+				input: string[];
+				inputLimits?: { maxRequestBytes?: number; images?: { maxPerRequest?: number } };
+			};
+			assert.deepEqual(overlaidModel.input, ["text", "image", "document"], "baseline media restored");
+			assert.equal(
+				overlaidModel.inputLimits?.maxRequestBytes,
+				shippedGpt41Model.inputLimits?.maxRequestBytes,
+				"remote input limits normalized",
+			);
+			assert.equal(overlaidModel.inputLimits?.images?.maxPerRequest, 1500);
+			await s.host.root(
+				async (ctx) => {
+					const account = await ctx.get(ModelProviderAccount, { provider: thing, providerType: cloudflare });
+					const bound = await account.bound({ model: own.model("gpt-6.3-astra") }, ctx);
+					assert.ok(bound !== null);
+					assert.equal(bound.revision, revisionBefore, "the untouched model keeps its revision");
+				},
+				context,
+				{ principal: ann },
+			);
+		}, cloudflare);
+	});
+
+	it("normalizes fetched and cached Google, OpenAI, Codex, and Cloudflare overlays and preserves explicit compat", async () => {
+		const cacheFor = (provider: string) => join(s.cacheDir, "models", `${provider}.json`);
+		const saveFor = async (provider: string, models: unknown[]) => {
+			await mkdir(join(s.cacheDir, "models"), { recursive: true });
+			await writeFile(
+				cacheFor(provider),
+				JSON.stringify({ models, lastModified: PUBLISHED, checkedAt: Date.now() - 60_000, etag: `"${provider}"` }),
+			);
+		};
+		const findListed = (ref: Reference<typeof ProviderCatalog>, id: string) => {
+			assert.equal(ref.models.value.kind, "listed");
+			const found = ref.models.value.models.find(({ info }) => info.model === id);
+			assert.ok(found !== undefined, `${id} listed`);
+			return {
+				info: found.info,
+				model: found.model as {
+					api: string;
+					baseUrl: string;
+					input: string[];
+					inputLimits?: { maxRequestBytes?: number };
+					compat?: { supportsPersistentMode?: boolean; supportsTemperature?: boolean | "effort-none" };
+				},
+			};
+		};
+
+		// Capture shipped baselines before injecting overlays.
+		let shippedGoogle!: ReturnType<typeof findListed>["model"];
+		await holdingCatalog(async (ref) => {
+			shippedGoogle = findListed(ref, "gemini-4-neon").model;
+		}, own.providerType("google"));
+		let shippedOpenAi!: ReturnType<typeof findListed>["model"];
+		await holdingCatalog(async (ref) => {
+			shippedOpenAi = findListed(ref, "gpt-6.3-astra").model;
+		}, own.providerType("openai"));
+		let shippedCodex!: ReturnType<typeof findListed>["model"];
+		await holdingCatalog(async (ref) => {
+			shippedCodex = findListed(ref, "gpt-6.3-astra").model;
+		}, own.providerType("openai-codex"));
+		let shippedCloudflare!: ReturnType<typeof findListed>["model"];
+		await holdingCatalog(async (ref) => {
+			shippedCloudflare = findListed(ref, "gpt-6.3-astra").model;
+		}, own.providerType("cloudflare-ai-gateway"));
+
+		const rawGoogle = {
+			...shippedGoogle,
+			name: "Published Gemini 4 Neon",
+			api: "google-generative-ai",
+			input: ["text", "image"],
+			inputLimits: undefined,
+			compat: undefined,
+		};
+		const rawOpenAi = {
+			...shippedOpenAi,
+			name: "Published OpenAI Astra",
+			input: ["text", "image"],
+			inputLimits: undefined,
+			compat: undefined,
+		};
+		const rawCodex = {
+			...shippedCodex,
+			name: "Published Codex Astra",
+			input: ["text", "image"],
+			inputLimits: undefined,
+			compat: undefined,
+		};
+		const rawCloudflare = {
+			...shippedCloudflare,
+			name: "Published Cloudflare Astra",
+			input: ["text", "image"],
+			inputLimits: undefined,
+			compat: undefined,
+		};
+
+		// 1. Restored raw cached files (simulating pre-upgrade disk cache) normalize before summaries compute.
+		await saveFor("google", [rawGoogle]);
+		await saveFor("openai", [rawOpenAi]);
+		await saveFor("openai-codex", [rawCodex]);
+		await saveFor("cloudflare-ai-gateway", [rawCloudflare]);
+		s = await s.restart();
+
+		const assertNormalized = async () => {
+			await holdingCatalog(async (ref) => {
+				const { info, model } = findListed(ref, "gemini-4-neon");
+				assert.equal(info.name, "Published Gemini 4 Neon");
+				assert.equal(info.googleApi, "interactions");
+				assert.equal(model.api, "google-interactions");
+				assert.deepEqual(model.input, shippedGoogle.input);
+				assert.equal(model.inputLimits?.maxRequestBytes, shippedGoogle.inputLimits?.maxRequestBytes);
+			}, own.providerType("google"));
+
+			await holdingCatalog(async (ref) => {
+				const { info, model } = findListed(ref, "gpt-6.3-astra");
+				assert.equal(info.name, "Published OpenAI Astra");
+				assert.deepEqual(info.persistent, { clocks: ["hosted", "client"] });
+				assert.deepEqual(model.input, shippedOpenAi.input);
+				assert.equal(model.inputLimits?.maxRequestBytes, shippedOpenAi.inputLimits?.maxRequestBytes);
+				assert.equal(model.compat?.supportsTemperature, "effort-none");
+			}, own.providerType("openai"));
+
+			await holdingCatalog(async (ref) => {
+				const { info, model } = findListed(ref, "gpt-6.3-astra");
+				assert.equal(info.name, "Published Codex Astra");
+				assert.deepEqual(info.persistent, { clocks: ["client"] });
+				assert.deepEqual(model.input, shippedCodex.input);
+				assert.equal(model.inputLimits?.maxRequestBytes, shippedCodex.inputLimits?.maxRequestBytes);
+				assert.equal(model.compat?.supportsTemperature, undefined);
+			}, own.providerType("openai-codex"));
+
+			await holdingCatalog(async (ref) => {
+				const { info, model } = findListed(ref, "gpt-6.3-astra");
+				assert.equal(info.name, "Published Cloudflare Astra");
+				assert.deepEqual(info.persistent, { clocks: ["hosted", "client"] });
+				assert.deepEqual(model.input, shippedCloudflare.input);
+				assert.equal(model.inputLimits?.maxRequestBytes, shippedCloudflare.inputLimits?.maxRequestBytes);
+				assert.equal(model.compat?.supportsTemperature, "effort-none");
+			}, own.providerType("cloudflare-ai-gateway"));
+		};
+
+		await assertNormalized();
+
+		// 2. Freshly fetched overlays also normalize and preserve explicit compat values without overriding them.
+		const byProvider: Record<string, unknown[]> = {
+			google: [{ ...rawGoogle, name: "Fetched Gemini 4 Neon" }],
+			openai: [
+				{
+					...rawOpenAi,
+					name: "Fetched OpenAI Astra",
+					compat: { supportsPersistentMode: false, supportsTemperature: false },
+				},
+			],
+			"openai-codex": [{ ...rawCodex, name: "Fetched Codex Astra" }],
+			"cloudflare-ai-gateway": [{ ...rawCloudflare, name: "Fetched Cloudflare Astra" }],
+		};
+		stand.answer = ({ url }) => {
+			const provider = url.pathname.split("/").at(-1) ?? "";
+			return catalog(byProvider[provider] ?? [], `"fresh-${provider}"`);
+		};
+		await holdingCatalog(async (ref) => {
+			await ref.refresh({}, context);
+			const { info, model } = findListed(ref, "gemini-4-neon");
+			assert.equal(info.name, "Fetched Gemini 4 Neon");
+			assert.equal(info.googleApi, "interactions");
+			assert.equal(model.api, "google-interactions");
+			assert.deepEqual(model.input, shippedGoogle.input);
+		}, own.providerType("google"));
+
+		await holdingCatalog(async (ref) => {
+			await ref.refresh({}, context);
+			const { info, model } = findListed(ref, "gpt-6.3-astra");
+			assert.equal(info.name, "Fetched OpenAI Astra");
+			assert.equal(info.persistent, undefined);
+			assert.equal(model.compat?.supportsPersistentMode, false);
+			assert.equal(model.compat?.supportsTemperature, false);
+			assert.deepEqual(model.input, shippedOpenAi.input);
+		}, own.providerType("openai"));
+
+		await holdingCatalog(async (ref) => {
+			await ref.refresh({}, context);
+			const { info, model } = findListed(ref, "gpt-6.3-astra");
+			assert.equal(info.name, "Fetched Codex Astra");
+			assert.deepEqual(info.persistent, { clocks: ["client"] });
+			assert.deepEqual(model.input, shippedCodex.input);
+			assert.equal(model.compat?.supportsTemperature, undefined);
+		}, own.providerType("openai-codex"));
+
+		await holdingCatalog(async (ref) => {
+			await ref.refresh({}, context);
+			const { info, model } = findListed(ref, "gpt-6.3-astra");
+			assert.equal(info.name, "Fetched Cloudflare Astra");
+			assert.deepEqual(info.persistent, { clocks: ["hosted", "client"] });
+			assert.deepEqual(model.input, shippedCloudflare.input);
+			assert.equal(model.compat?.supportsTemperature, "effort-none");
+		}, own.providerType("cloudflare-ai-gateway"));
+	});
+
 	it("reads the saved catalog when it activates, and fetches nothing while it is fresh", async () => {
 		await save(fresh());
 		await holdingCatalog(async (ref) => {
@@ -363,6 +626,128 @@ describe("the catalog", () => {
 		await holdingCatalog(async (ref) => {
 			assert.ok(idsOf(ref).includes("claude-saved"), "the rest of the file used");
 			assert.ok(!idsOf(ref).includes("claude-broken"));
+		});
+	});
+
+	it("drops OpenAI rows missing input or with malformed cost.tiers without aborting valid siblings on fetch and cache", async () => {
+		const openaiType = own.providerType("openai");
+		const validOpenAi = {
+			id: "gpt-6.3-astra",
+			name: "Valid Astra",
+			api: "openai-responses",
+			provider: "openai",
+			baseUrl: "https://api.openai.com/v1",
+			reasoning: true,
+			input: ["text", "image"],
+			cost: { input: 2.5, output: 15, cacheRead: 0.25, cacheWrite: 0 },
+			contextWindow: 1_050_000,
+			maxTokens: 128_000,
+		};
+		const missingInput = {
+			...validOpenAi,
+			id: "gpt-missing-input",
+			name: "Missing Input",
+			input: undefined,
+		};
+		const nullCostTier = {
+			...validOpenAi,
+			id: "gpt-null-tier",
+			name: "Null Tier",
+			cost: { ...validOpenAi.cost, tiers: [null] },
+		};
+		const malformedTyped = {
+			type: "classifier",
+			id: "bad-classifier",
+			name: "Bad Classifier",
+			api: "openai-decisions",
+			provider: "openai",
+			baseUrl: "https://api.openai.com/v1",
+		};
+
+		// Fresh fetch path
+		stand.answer = () => catalog([missingInput, nullCostTier, malformedTyped, validOpenAi]);
+		await holdingCatalog(async (ref) => {
+			await until(
+				ref.models,
+				(now) => infosOf(now).some(({ model, name }) => model === "gpt-6.3-astra" && name === "Valid Astra"),
+				within("valid openai sibling fetched", context),
+			);
+			await until(ref.refreshedAt, (at) => at.kind === "refreshed", within("openai fetch saved", context));
+			const ids = idsOf(ref);
+			assert.ok(!ids.includes("gpt-missing-input"), "missing input row dropped");
+			assert.ok(!ids.includes("gpt-null-tier"), "null cost tier row dropped");
+			const typedIds =
+				ref.models.value.kind === "listed"
+					? ref.models.value.typed.map((model) => (model as { id?: string }).id)
+					: [];
+			assert.ok(!typedIds.includes("bad-classifier"), "malformed typed row dropped");
+		}, openaiType);
+
+		// Saved cache path (written directly to disk as corrupted/older cached JSON)
+		const openaiCache = join(s.cacheDir, "models", "openai.json");
+		await mkdir(join(s.cacheDir, "models"), { recursive: true });
+		await writeFile(
+			openaiCache,
+			JSON.stringify({
+				models: [missingInput, nullCostTier, malformedTyped, { ...validOpenAi, name: "Cached Valid Astra" }],
+				lastModified: PUBLISHED,
+				checkedAt: Date.now() - 60_000,
+				etag: '"openai-cached"',
+			}),
+		);
+		s = await s.restart();
+		await holdingCatalog(async (ref) => {
+			const now = ref.models.value;
+			assert.equal(now.kind, "listed");
+			assert.ok(infosOf(now).some(({ model, name }) => model === "gpt-6.3-astra" && name === "Cached Valid Astra"));
+			assert.ok(!idsOf(ref).includes("gpt-missing-input"));
+			assert.ok(!idsOf(ref).includes("gpt-null-tier"));
+			const typedIds = now.typed.map((model) => (model as { id?: string }).id);
+			assert.ok(!typedIds.includes("bad-classifier"));
+		}, openaiType);
+	});
+
+	it("drops image rows without image output and classifiers without contextWindow on fetch and cache", async () => {
+		const validImage = {
+			...remoteModel("image-good"),
+			type: "image",
+			api: "anthropic-images",
+			output: ["image"],
+		};
+		const missingOutput = {
+			...remoteModel("image-no-output"),
+			type: "image",
+			api: "anthropic-images",
+		};
+		const validClassifier = {
+			...remoteModel("clf-good"),
+			type: "classifier",
+			api: "anthropic-decisions",
+		};
+		const { contextWindow: _contextWindow, ...withoutContext } = remoteModel("clf-no-context");
+		const missingContext = {
+			...withoutContext,
+			type: "classifier",
+			api: "anthropic-decisions",
+		};
+		const typedIds = (value: ProviderCatalogModels) =>
+			value.kind === "listed" ? value.typed.map((model) => (model as { id?: string }).id) : [];
+
+		stand.answer = () => catalog([missingOutput, missingContext, validImage, validClassifier]);
+		await holdingCatalog(async (ref) => {
+			await until(ref.refreshedAt, (at) => at.kind === "refreshed", within("typed fetch saved", context));
+			assert.deepEqual(typedIds(ref.models.value), ["image-good", "clf-good"]);
+		});
+
+		await save({
+			models: [missingOutput, missingContext, validImage, validClassifier],
+			lastModified: PUBLISHED,
+			checkedAt: Date.now() - 60_000,
+			etag: '"typed-cache"',
+		});
+		s = await s.restart();
+		await holdingCatalog(async (ref) => {
+			assert.deepEqual(typedIds(ref.models.value), ["image-good", "clf-good"]);
 		});
 	});
 

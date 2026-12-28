@@ -411,31 +411,14 @@ export async function saveOutputMedia(
 		});
 	}
 
-	const structured =
-		handle !== undefined
-			? {
-					type: stored.type,
-					handle,
-					mimeType: stored.mimeType,
-					size: stored.size,
-					...(resolvedName === undefined ? {} : { filename: resolvedName }),
-					...(savedPath === undefined ? {} : { path: savedPath }),
-					...(note === undefined ? {} : { note }),
-				}
-			: {
-					type: stored.type,
-					blobRef: stored.blobRef,
-					sha256: stored.sha256,
-					mimeType: stored.mimeType,
-					size: stored.size,
-					...(resolvedName === undefined ? {} : { filename: resolvedName }),
-					...(savedPath === undefined ? {} : { path: savedPath }),
-					...(note === undefined ? {} : { note }),
-				};
-
 	return {
 		output,
-		structuredOutput: structured,
+		structuredOutput: projectStructuredMedia(stored, {
+			...(handle === undefined ? {} : { handle }),
+			...(resolvedName === undefined ? {} : { filename: resolvedName }),
+			...(savedPath === undefined ? {} : { path: savedPath }),
+			...(note === undefined ? {} : { note }),
+		}),
 		...(handle === undefined
 			? {}
 			: {
@@ -684,24 +667,11 @@ export function projectStructuredMedia(
 		readonly note?: string;
 		readonly handle?: string;
 	} = {},
-): JsonObject {
+) {
 	const filename = extra.filename ?? (stored.type === "document" ? stored.filename : undefined);
-	if (extra.handle !== undefined) {
-		return {
-			type: stored.type,
-			handle: extra.handle,
-			mimeType: stored.mimeType,
-			size: stored.size,
-			...(filename === undefined ? {} : { filename }),
-			...(extra.path === undefined ? {} : { path: extra.path }),
-			...(extra.note === undefined ? {} : { note: extra.note }),
-			...(extra.uri === undefined ? {} : { uri: extra.uri }),
-		};
-	}
 	return {
 		type: stored.type,
-		blobRef: stored.blobRef,
-		sha256: stored.sha256,
+		...(extra.handle === undefined ? { blobRef: stored.blobRef, sha256: stored.sha256 } : { handle: extra.handle }),
 		size: stored.size,
 		mimeType: stored.mimeType,
 		...(filename === undefined ? {} : { filename }),

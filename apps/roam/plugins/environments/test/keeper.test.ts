@@ -46,6 +46,7 @@ import {
 	MachineHosts,
 	machineGone,
 	machineHome,
+	machineScratch,
 	reachMachine,
 	reconnectMachine,
 } from "../contract.server.ts";
@@ -601,6 +602,24 @@ describe("a reach waiting for the machine's judgement", () => {
 				throw new Error(`the cancelled reach's hold let go: ${holds} holds, not ${before + 1}`);
 		});
 		assert.equal(boxes.connects, 1, "the other machine's one connect");
+	});
+});
+
+describe("a machine's scratch folder", () => {
+	it("accepts only a single child name", async () => {
+		const one = await w.host.get(OneThing, { kind: ThisDevice.name }, context);
+		const device = ids.thing(await until(one.thing, (id) => id !== "", within("This device", context)), Machine);
+		one.release();
+		await asServer(async (ctx) => {
+			const pi = await (await ctx.get(Things, {})).pi({}, ctx);
+			for (const name of ["..", ".", "../other", "a/b", "a\\b", "a/../b"]) {
+				await assert.rejects(machineScratch(pi, device, name, ctx), { code: "invalid" });
+			}
+			assert.equal(
+				await machineScratch(pi, device, "ok", ctx),
+				join((await reachIn(device))!.uploads, "..", "scratch", "ok"),
+			);
+		});
 	});
 });
 

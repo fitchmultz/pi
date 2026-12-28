@@ -129,6 +129,39 @@ await it("keeps one sheet through the queue and returns focus after keyboard sub
 	noDraft("a1b2c3");
 });
 
+await it("retries a refused sheet without declining an unseen prompt", async () => {
+	const page = await componentPage({
+		builtIns: ["things"],
+		viewport: DESKTOP,
+		expectErrors: "History refused the first sheet",
+	});
+	const replies: string[] = [];
+	const push = history.pushState.bind(history);
+	let refused = false;
+	history.pushState = () => {
+		history.pushState = push;
+		refused = true;
+		throw new DOMException("History refused the first sheet", "SecurityError");
+	};
+	page.render(
+		<SecretPromptQueue
+			prompts={[
+				{ ...view, prompt: "first" },
+				{ ...view, prompt: "second", title: "Second account" },
+			]}
+			respond={async (id) => {
+				replies.push(id);
+			}}
+		/>,
+	);
+	await waitFor(() => assert.ok(refused));
+	await waitFor(() => assert.ok(page.screen.queryByText(view.title)), { timeout: 3000 });
+	assert.deepEqual(replies, []);
+	history.back();
+	await page.screen.findByText("Second account");
+	await waitFor(() => assert.deepEqual(replies, ["first"]));
+});
+
 await it("Back clears a revealed answer, declines once, and masks the next prompt", async () => {
 	const page = await componentPage({ builtIns: ["things"], viewport: PHONE });
 	const replies: string[] = [];

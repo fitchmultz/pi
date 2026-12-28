@@ -152,6 +152,32 @@ describe("a configured provider's models", () => {
 		);
 	});
 
+	it("keeps provider-level inputLimits across holds, composes them onto models, and clears them on null", async () => {
+		const { maker, ws, thing, account, first } = await made("Lim");
+		const inputLimits = { maxRequestBytes: 12_345_678, images: { maxPerMessage: 5 } };
+		await holding(maker, ws, thing, async (ref) => {
+			const updated = await ref.setConnection!({ inputLimits }, context);
+			assert.deepEqual(updated.connection.inputLimits, inputLimits);
+		});
+		await holding(maker, ws, thing, async (ref) => {
+			assert.deepEqual(ref.config!.value.connection.inputLimits, inputLimits);
+		});
+		const bound = await account.bound({ model: first }, context);
+		assert.equal(
+			(bound?.definition as { inputLimits?: { maxRequestBytes?: number } }).inputLimits?.maxRequestBytes,
+			12_345_678,
+		);
+		assert.equal(
+			(bound?.definition as { inputLimits?: { images?: { maxPerMessage?: number } } }).inputLimits?.images
+				?.maxPerMessage,
+			5,
+		);
+		await holding(maker, ws, thing, async (ref) => {
+			const cleared = await ref.setConnection!({ inputLimits: null }, context);
+			assert.equal(cleared.connection.inputLimits, undefined);
+		});
+	});
+
 	it("are the catalog composed with the configuration: an override changes its model only", async () => {
 		const { maker, ws, thing, account, first, second } = await made("Cid");
 		const before = {
