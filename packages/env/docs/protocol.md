@@ -61,8 +61,8 @@ are short and finish normally. Cancelling `ptyAttach`, `jobAttach` or a `pty` wi
 
 ## Scheduling
 
-File operations run on a fixed pool of worker threads; `exec`, `pty`, `process`, `watch`, `jobStart`, `jobAttach`,
-`jobCancel` and `jobRemove` run on their own threads.
+File operations run on a fixed pool of worker threads; `exec`, `pty`, `ptyAttach`, `process`, `watch`, `jobStart`,
+`jobAttach`, `jobInfo`, `jobList`, `jobLog`, `jobCancel`, and `jobRemove` run on their own threads.
 `ptyWrite`, `ptyResize`, `ptyForeground`, `processWrite` and `processCloseStdin` are answered in arrival order by the
 thread that reads frames, so keystrokes and protocol messages never swap. Chunk writes to one handle run in arrival order; staged chunks carry their offset instead. Results, errors, pings and `watch` events are sent before queued
 command output, and results with payloads above 64 KiB queue behind output too, so a slow link delays bulk data, not

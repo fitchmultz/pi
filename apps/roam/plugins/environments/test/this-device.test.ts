@@ -14,7 +14,7 @@ import assert from "node:assert/strict";
 import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, it } from "node:test";
+import { afterEach, beforeEach, describe, it, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT as context, until } from "@earendil-works/pi-roam/v1";
 import {
@@ -220,17 +220,61 @@ describe("This device's kept jobs", () => {
 		},
 	);
 
-	it("omits jobs when the connected daemon predates kept jobs", async (test) => {
+	function olderDaemon(test: TestContext) {
 		daemon();
-		process.env.PI_ROAM_LOCAL_PI_ENV = "1";
 		const info = Connection.prototype.info;
 		test.mock.method(Connection.prototype, "info", async function (this: Connection, signal?: AbortSignal) {
 			const hello = await info.call(this, signal);
 			return { ...hello, features: hello.features?.filter((feature) => feature !== "keptJobs") };
 		});
+	}
+
+	it("omits jobs when the connected daemon predates kept jobs", async (test) => {
+		olderDaemon(test);
+		process.env.PI_ROAM_LOCAL_PI_ENV = "1";
 		const host = await reach(await start());
 		assert.ok(host.terminals, "connected through a daemon with kept terminals");
 		assert.equal(host.jobs, undefined, "no jobs without negotiated support");
+	});
+
+	it("skips cleanup when the optional daemon lacks kept jobs", { skip: WINDOWS }, async (test) => {
+		olderDaemon(test);
+		delete process.env.PI_ROAM_LOCAL_PI_ENV;
+		const server = await start();
+		const { jobs } = await reach(server);
+		assert.ok(jobs);
+		const scope = `test:${server.pi}`;
+		await assert.rejects(jobs.list(scope), { name: "RemoteError", code: "not_supported" });
+		await removeKeptJobs(jobs, scope, () => true);
+	});
+
+	it("accepts concurrent removal after listing either a running or a finished job", async (test) => {
+		daemon();
+		const server = await start();
+		const scope = `test:${server.pi}`;
+		const { jobs } = await reach(server);
+		assert.ok(jobs);
+		try {
+			const running = await jobs.start({
+				scope,
+				id: "race",
+				cwd: dir,
+				command: [process.execPath, "-e", "setInterval(() => {}, 1000)"],
+				logPath: join(dir, "race.log"),
+			});
+			const finished = await jobs.cancel(scope, running.id);
+			await jobs.remove(scope, running.id);
+			// Replay each snapshot against the real daemon after another cleanup won the race.
+			const cancel = test.mock.fn(jobs.cancel);
+			const remove = test.mock.fn(jobs.remove);
+			for (const snapshot of [running, finished]) {
+				await removeKeptJobs({ ...jobs, cancel, remove, list: async () => [snapshot] }, scope, () => true);
+			}
+			assert.equal(cancel.mock.callCount(), 1);
+			assert.equal(remove.mock.callCount(), 1);
+		} finally {
+			await removeKeptJobs(jobs, scope, () => true);
+		}
 	});
 
 	it("reads a job after reconnecting and removes only the selected owner's jobs", async () => {
