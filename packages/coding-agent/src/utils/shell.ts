@@ -1,5 +1,8 @@
+import type { ChildProcessByStdio } from "node:child_process";
 import { accessSync, constants } from "node:fs";
+import type { Socket } from "node:net";
 import { delimiter, join, win32 } from "node:path";
+import type { Writable } from "node:stream";
 import { spawn, spawnSync } from "child_process";
 import { getBinDir } from "../config.ts";
 
@@ -271,6 +274,192 @@ export function sanitizeBinaryOutput(str: string): string {
  * shutdown signals (SIGHUP/SIGTERM).
  */
 const trackedDetachedChildPids = new Set<number>();
+const MAX_WATCHDOG_RESPAWNS = 3;
+const WATCHDOG_RESPAWN_DELAY_MS = 50;
+const WATCHDOG_HEALTHY_LIFETIME_MS = 1000;
+
+function watchdogScript(stopBeforeKill: boolean): string {
+	const termination = stopBeforeKill
+		? `csv=
+for id in $groups; do
+	if [ -z "$csv" ]; then csv="$id"; else csv="$csv,$id"; fi
+done
+i=0
+while [ "$i" -lt 40 ]; do
+	for id in $groups; do kill -STOP "-$id" 2>/dev/null || :; done
+	states=$(/bin/ps -g "$csv" -o state= 2>/dev/null) || break
+	all_stopped=1
+	for state in $states; do
+		case $state in
+			T*|Z*) ;;
+			*) all_stopped=0 ;;
+		esac
+	done
+	if [ "$all_stopped" -eq 1 ]; then break; fi
+	/bin/sleep 0.005
+	i=$((i + 1))
+done
+for id in $groups; do kill -KILL "-$id" 2>/dev/null || :; done`
+		: `for id in $groups; do kill -KILL "-$id" 2>/dev/null || :; done`;
+	return `trap '' INT HUP TERM
+groups=' '
+while IFS= read -r line; do
+	case $line in
+		+*) groups="$groups\${line#+} " ;;
+		-*)
+			id=\${line#-}
+			case $groups in *" $id "*) groups="\${groups%%" $id "*} \${groups#*" $id "}" ;; esac
+			;;
+	esac
+done
+${termination}`;
+}
+
+export interface OwnedProcessGroupLauncher {
+	shell: string;
+	args: string[];
+	path: string;
+}
+
+function watchdogEnvironment(path: string): NodeJS.ProcessEnv {
+	// Termux needs its native environment (PREFIX, LD_PRELOAD and PATH) to run its Bash.
+	return process.platform === "android" ? { ...process.env } : { PATH: path };
+}
+
+/**
+ * One per-owner shell that kills this process's tracked command groups when the owner dies without
+ * releasing them (for example SIGKILL, crash or OOM). It lives in its own process group, reads
+ * `+<pgid>` and `-<pgid>` lines from the owner, and releases each group a last time only while the
+ * owner still tracks it. When no watchdog is running, shutdown kills the tracked groups directly.
+ */
+class DetachedChildWatchdog {
+	private child: ChildProcessByStdio<Writable, null, null> | undefined;
+	private readonly ownedProcessGroups = new Set<number>();
+	private readonly launcher: OwnedProcessGroupLauncher;
+	private closing = false;
+	private respawnTimer: NodeJS.Timeout | undefined;
+	private respawnAttempts = 0;
+	private respawnExhausted = false;
+	private childStartedAt = 0;
+
+	constructor(launcher: OwnedProcessGroupLauncher) {
+		this.launcher = launcher;
+	}
+
+	watch(pid: number): void {
+		this.ownedProcessGroups.add(pid);
+		if (this.child) {
+			this.send(`+${pid}`);
+			return;
+		}
+		this.ensureChild();
+	}
+
+	release(pid: number): void {
+		if (!this.ownedProcessGroups.delete(pid)) return;
+		this.send(`-${pid}`);
+	}
+
+	shutdown(): void {
+		this.closing = true;
+		if (this.respawnTimer) {
+			clearTimeout(this.respawnTimer);
+			this.respawnTimer = undefined;
+		}
+		const child = this.child;
+		this.child = undefined;
+		if (child) {
+			child.stdin.end();
+		} else {
+			for (const pid of this.ownedProcessGroups) {
+				try {
+					process.kill(-pid, "SIGSTOP");
+				} catch {
+					// The group may already be empty.
+				}
+				try {
+					process.kill(-pid, "SIGKILL");
+				} catch {
+					// The group may already be empty.
+				}
+			}
+		}
+		this.ownedProcessGroups.clear();
+	}
+
+	ensureChild(): void {
+		if (this.child || this.closing || this.respawnTimer || this.respawnExhausted) {
+			return;
+		}
+		let child: ChildProcessByStdio<Writable, null, null> | undefined;
+		try {
+			child = spawn(
+				this.launcher.shell,
+				[...this.launcher.args, "-c", watchdogScript(process.platform === "darwin"), "pi-watchdog"],
+				{
+					cwd: "/",
+					env: watchdogEnvironment(this.launcher.path),
+					stdio: ["pipe", "ignore", "ignore"],
+					detached: true,
+					windowsHide: true,
+				},
+			);
+		} catch {
+			this.onWatchdogFailure();
+			return;
+		}
+		if (child === undefined) {
+			this.onWatchdogFailure();
+			return;
+		}
+		if (child.stdin === null) {
+			child.once("error", () => {});
+			this.onWatchdogFailure();
+			return;
+		}
+		this.child = child;
+		this.childStartedAt = Date.now();
+		child.stdin.on("error", () => {});
+		(child.stdin as Socket).unref();
+		child.unref();
+		for (const pid of this.ownedProcessGroups) this.send(`+${pid}`);
+		child.once("error", () => this.onWatchdogFailure(child));
+		child.once("exit", () => this.onWatchdogFailure(child));
+	}
+
+	private onWatchdogFailure(child?: ChildProcessByStdio<Writable, null, null>): void {
+		if (child !== undefined && this.child !== child) return;
+		this.child = undefined;
+		if (this.closing || this.respawnTimer || this.ownedProcessGroups.size === 0) return;
+		if (child !== undefined && Date.now() - this.childStartedAt >= WATCHDOG_HEALTHY_LIFETIME_MS) {
+			this.respawnAttempts = 0;
+		}
+		if (this.respawnAttempts >= MAX_WATCHDOG_RESPAWNS) {
+			this.respawnExhausted = true;
+			return;
+		}
+		this.respawnAttempts += 1;
+		this.respawnTimer = setTimeout(() => {
+			this.respawnTimer = undefined;
+			if (this.ownedProcessGroups.size > 0) {
+				this.ensureChild();
+			}
+		}, WATCHDOG_RESPAWN_DELAY_MS);
+		this.respawnTimer.unref();
+	}
+
+	private send(line: string): void {
+		const stdin = this.child?.stdin;
+		if (!stdin || stdin.destroyed) return;
+		try {
+			stdin.write(`${line}\n`);
+		} catch {
+			// The watchdog may have exited; tracking still ends through killTrackedDetachedChildren.
+		}
+	}
+}
+
+let detachedChildWatchdog: DetachedChildWatchdog | undefined;
 
 export function trackDetachedChildPid(pid: number): void {
 	trackedDetachedChildPids.add(pid);
@@ -280,25 +469,62 @@ export function untrackDetachedChildPid(pid: number): void {
 	trackedDetachedChildPids.delete(pid);
 }
 
+/** Guard a foreground shell group whose in-group sentinel has been confirmed alive. */
+export function watchOwnedProcessGroup(
+	pid: number,
+	launcher: OwnedProcessGroupLauncher = { shell: "/bin/sh", args: [], path: "/bin:/usr/bin" },
+): void {
+	if (process.platform === "win32") {
+		return;
+	}
+	detachedChildWatchdog ??= new DetachedChildWatchdog(launcher);
+	detachedChildWatchdog.watch(pid);
+}
+
+export function ensureOwnedProcessGroupWatchdog(
+	launcher: OwnedProcessGroupLauncher = { shell: "/bin/sh", args: [], path: "/bin:/usr/bin" },
+): void {
+	if (process.platform === "win32") {
+		return;
+	}
+	detachedChildWatchdog ??= new DetachedChildWatchdog(launcher);
+	detachedChildWatchdog.ensureChild();
+}
+
+export function releaseOwnedProcessGroup(pid: number): void {
+	if (process.platform === "win32") {
+		return;
+	}
+	detachedChildWatchdog?.release(pid);
+}
+
 /** Kill every tracked shell process tree. On Windows this blocks until taskkill finishes. */
 export function killTrackedDetachedChildren(): void {
-	if (trackedDetachedChildPids.size === 0) return;
-	if (process.platform === "win32") {
-		// Callers exit right after this. Exiting kills the shell (libuv's job object), and taskkill /T
-		// then no longer finds the shell's descendants, so wait for taskkill. windowsHide gives it its own
-		// console, so a console close (SIGHUP) does not end it too.
-		const pidArgs = [...trackedDetachedChildPids].flatMap((pid) => ["/PID", String(pid)]);
-		spawnSync(getTaskkillPath(), ["/F", "/T", ...pidArgs], {
-			stdio: "ignore",
-			timeout: 2000,
-			windowsHide: true,
-		});
-	} else {
-		for (const pid of trackedDetachedChildPids) {
-			killProcessTree(pid);
+	if (trackedDetachedChildPids.size === 0 && detachedChildWatchdog === undefined) return;
+	if (trackedDetachedChildPids.size > 0) {
+		if (process.platform === "win32") {
+			// Callers exit right after this. Exiting kills the shell (libuv's job object), and taskkill /T
+			// then no longer finds the shell's descendants, so wait for taskkill. windowsHide gives it its own
+			// console, so a console close (SIGHUP) does not end it too.
+			const pidArgs = [...trackedDetachedChildPids].flatMap((pid) => ["/PID", String(pid)]);
+			spawnSync(getTaskkillPath(), ["/F", "/T", ...pidArgs], {
+				stdio: "ignore",
+				timeout: 2000,
+				windowsHide: true,
+			});
+		} else {
+			for (const pid of trackedDetachedChildPids) {
+				killProcessTree(pid);
+			}
 		}
+		trackedDetachedChildPids.clear();
 	}
-	trackedDetachedChildPids.clear();
+	if (detachedChildWatchdog) {
+		// Ending its input lets a live watchdog stop and kill every owned group before it exits;
+		// without one (spawn failure or respawn cap), shutdown kills those groups directly.
+		detachedChildWatchdog.shutdown();
+		detachedChildWatchdog = undefined;
+	}
 }
 
 // Use the trusted System32 executable so cleanup does not depend on PATH.
