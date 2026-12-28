@@ -495,6 +495,10 @@ export const page = thingsPlugin.messages(
 			moveArchivedLeftOut: "Archived places below aren't counted.",
 			// A thing row's ⋯, opening its sheet (its tap opens its Settings face or the thing).
 			rowActions: (name: string) => `Actions for ${name}`,
+			// A page whose location couldn't be read (`page-view.tsx`'s `PageFailed`).
+			pageFailed: "This page couldn't load.",
+			pageFailedRecovery:
+				"Reload this page to try again. If it keeps failing, on the computer Pi runs on, pi-roam status and the server's log say what failed.",
 		},
 	},
 	"page",

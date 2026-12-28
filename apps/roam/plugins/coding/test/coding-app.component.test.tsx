@@ -22,6 +22,7 @@ import { DESKTOP, ids, PHONE, type Viewport } from "@earendil-works/pi-roam/v1/t
 import { navigate } from "@earendil-works/pi-roam/v1/web";
 import { waitFor } from "@testing-library/dom";
 import { at, type CodingTree, codingPage } from "../../../test/coding-page.tsx";
+import { pickRow } from "../../../test/command-menu.ts";
 import { modelProvider } from "../../../test/component-world.node.ts";
 import { CardKind, TagKind } from "../../../test/plugins/chrome-kinds/contract.ts";
 import chromeKinds from "../../../test/plugins/chrome-kinds/web.tsx";
@@ -29,7 +30,7 @@ import codingSide from "../../../test/plugins/coding-side/web.tsx";
 import testApp from "../../../test/plugins/test-app/web.tsx";
 import { absent, back, gone, here, present } from "../../../test/world-page.tsx";
 import { CodingApp } from "../contract.ts";
-import { openRail, ownThing, pathTo, press } from "./app-page.ts";
+import { ownThing, pathTo, press } from "./app-page.ts";
 
 describe("the coding app's address", () => {
 	it("replaces a session area's view named on a focus that is no session with the main area, in place", async () => {
@@ -71,7 +72,7 @@ for (const viewport of [DESKTOP, PHONE]) {
 
 	describe(`the coding app (${form})`, () => {
 		it(`the start screen draws nothing above its composer; the bar's one app item is ☰ on a phone, none on a desktop (${form})`, async () => {
-			const { page } = await codingPage({ viewport }, () => ({ address: `/?app=${CodingApp}` }));
+			const { page } = await codingPage({ viewport }, ({ pi }) => ({ address: `/-/~new/${pi}?app=${CodingApp}` }));
 			await present("[data-coding-start] [data-coding-start-composer]");
 			await page.loaded();
 			const above = [...document.querySelectorAll("[data-coding-start] :is(button, h1, h2)")]
@@ -93,12 +94,12 @@ for (const viewport of [DESKTOP, PHONE]) {
 			assert.equal(here(), address, "the address kept");
 		});
 
-		it(`draws a fresh Pi in the coding app with no ?app= asked (${form})`, async () => {
+		it(`draws Pi in the coding app with no ?app= asked (${form})`, async () => {
 			const { page, pi } = await codingPage({ viewport }, ({ pi }) => ({ address: pathTo([pi]) }));
 			await waitFor(() => assert.equal(here(), at([pi])));
-			// The rail rooted at Pi (on a phone in its drawer).
-			await openRail(page, viewport);
-			await present(`[data-coding-rail='${pi}']`);
+			await present(`${viewport.phone ? "main" : "[data-coding-sidebar]"} [data-coding-rail='${pi}']`);
+			await page.loaded();
+			assert.equal(absent("[data-coding-start]"), viewport.phone);
 		});
 
 		it(`draws the places below Pi in the coding app with no ?app= asked (${form})`, async () => {
@@ -108,6 +109,124 @@ for (const viewport of [DESKTOP, PHONE]) {
 		});
 	});
 }
+
+describe("returning to Coding on a phone", () => {
+	it("keeps one scrolled rail and the selected session's draft through a switch and Back", async () => {
+		const { page, other, selected } = await codingPage(
+			{ viewport: { ...PHONE, height: 360 }, conversations: true },
+			async ({ pi, session }) => {
+				for (let i = 0; i < 4; i++) await session(`Earlier ${i}`);
+				const selected = await session("Chosen");
+				const other = await session("Another");
+				for (let i = 0; i < 4; i++) await session(`Other ${i}`);
+				return { address: at([pi]), other, selected };
+			},
+		);
+		const row = `[data-coding-row='${selected}']`;
+		const rail = await present("main [data-coding-rail-scroll]");
+		const link = await present(`main ${row}`);
+		await page.loaded();
+		link.scrollIntoView({ block: "center" });
+		const top = rail.scrollTop;
+		assert.ok(top > 0);
+		await page.user.click(link);
+		const field = await present(`[data-coding-session='${selected}'] [data-message]`);
+		await page.user.type(field, "Keep this draft");
+		await press(page, "[data-coding-rail-open]");
+		await present(`[data-coding-drawer] ${row}[data-active]`);
+		assert.equal(document.querySelectorAll("[data-coding-rail]").length, 1);
+		assert.ok(rail.contains(link) && link.isConnected);
+		await waitFor(() => assert.equal(rail.scrollTop, top));
+		assert.ok(document.activeElement !== field);
+		await press(page, `[data-coding-drawer] [data-coding-row='${other}']`);
+		await present(`[data-coding-session='${other}']`);
+		await back();
+		await waitFor(() =>
+			assert.equal(document.querySelector("[data-coding-session] [data-message]")?.textContent, "Keep this draft"),
+		);
+		await back();
+		await present(`main ${row}`);
+		assert.ok(rail.contains(link) && link.isConnected);
+		await waitFor(() => assert.equal(rail.scrollTop, top));
+	});
+
+	it("finds sessions inside projects without replacing a first draft when one arrives", async () => {
+		const { page, pi, p3, deployFix, loose } = await codingPage(
+			{ viewport: PHONE, builtIns: ["sessions"], conversations: true },
+			async (tree) => {
+				await tree.things.setArchived({ parent: tree.pi, workspace: tree.loose, archived: true });
+				await tree.things.setArchived({ parent: tree.p3, workspace: tree.deployFix, archived: true });
+				return { address: `/?app=${CodingApp}` };
+			},
+		);
+		const field = await present("[data-coding-start-composer] [data-message]");
+		await page.user.type(field, "First draft");
+		await page.things.setArchived({ parent: p3, workspace: deployFix, archived: false });
+		await page.loaded();
+		assert.ok(field.isConnected);
+		navigate(at([pi, p3, deployFix]));
+		await present(`[data-coding-session='${deployFix}']`);
+		await back();
+		await present(`main [data-coding-row='${deployFix}']`);
+		assert.ok(absent("[data-coding-rail-open], [data-coding-start]"));
+		assert.ok(absent(`[data-coding-row='${loose}']`));
+		await press(page, "main [data-coding-new]");
+		await waitFor(() => assert.equal(document.querySelector("[data-message]")?.textContent, "First draft"));
+	});
+
+	it("shows a viewer the sessions they can read at the root, with no New", async () => {
+		const { page, loose } = await codingPage({ viewport: PHONE, as: "outsider" }, async ({ pi, role }) => {
+			await role(pi, "viewer");
+			return { address: at([pi]) };
+		});
+		await present(`main [data-coding-rail-home] [data-coding-row='${loose}']`);
+		await page.loaded();
+		assert.ok(absent("[data-coding-start], [data-coding-new], [data-coding-rail-open]"));
+	});
+
+	it("shows a guest their session inside a project at the root", async () => {
+		const { page, deployFix } = await codingPage({ viewport: PHONE, as: "outsider" }, async ({ deployFix, role }) => {
+			await role(deployFix, "viewer");
+			return { address: `/?app=${CodingApp}` };
+		});
+		await present(`main [data-coding-rail-home] [data-coding-row='${deployFix}']`);
+		await page.loaded();
+		assert.ok(absent("[data-coding-start], [data-coding-new], [data-coding-rail-open]"));
+	});
+
+	it("keeps desktop Start, its pick and its draft when narrowed, until navigation leaves the root", async () => {
+		const { page, pi, p3 } = await codingPage({ viewport: DESKTOP }, ({ pi }) => ({ address: at([pi]) }));
+		const field = await present("[data-coding-start-composer] [data-message]");
+		await page.loaded();
+		await press(page, `[data-coding-where="${pi}"]`);
+		await page.user.type(await present("[data-command-menu] input"), "p3");
+		await pickRow(page, "p3");
+		await waitFor(() =>
+			assert.equal(document.querySelector(`[data-coding-where="${p3}"]`)?.textContent, "p3", "p3 picked"),
+		);
+		await page.user.type(field, "Keep my choices");
+		await page.setViewport(PHONE);
+		await waitFor(() =>
+			assert.equal(document.querySelector(`[data-coding-where="${p3}"]`)?.textContent, "p3", "pick kept"),
+		);
+		assert.ok(
+			document
+				.querySelector("[data-coding-start-composer] [data-message]")
+				?.textContent?.includes("Keep my choices"),
+			"draft kept",
+		);
+		assert.ok(absent("main [data-coding-rail-home]"), "no rail replaces Start on resize");
+		assert.ok(document.querySelector("[data-coding-rail-open]") !== null, "the phone Start keeps its drawer button");
+		// Leaving the bare root ends the visit: coming back with live sessions lands on the phone rail.
+		await press(page, "[data-coding-rail-open]");
+		await present("[data-coding-drawer]");
+		await press(page, `[data-coding-drawer] [data-coding-row='${p3}']`);
+		await present(`[data-coding-project='${p3}']`);
+		await back();
+		await present("main [data-coding-rail-home]");
+		assert.ok(absent("[data-coding-start]"), "a fresh phone visit shows the rail");
+	});
+});
 
 describe("the coding app's focus", () => {
 	// Astra, milestone 2: a failed pick drew "Not available".

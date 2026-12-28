@@ -23,7 +23,14 @@
 // follow the reader's parked mark the same way; parking unpins and pinning unparks, keeping the two lists mutually
 // exclusive. No default keys: Cmd+N and Cmd+, are the browser's own.
 
-import { type FacetSelf, mayMake, type PathRow, type SessionId, type WorkspaceId } from "@earendil-works/pi-roam/v1";
+import {
+	type FacetSelf,
+	mayMake,
+	type PathRow,
+	PI_WORKSPACE,
+	type SessionId,
+	type WorkspaceId,
+} from "@earendil-works/pi-roam/v1";
 import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import {
 	AddIcon,
@@ -43,6 +50,7 @@ import {
 	useAction,
 	useCommand,
 	useHeld,
+	useNarrowViewport,
 	useWatch,
 	useWorkspace,
 	type ViewRoute,
@@ -223,7 +231,16 @@ export function AppCommands({
 
 /** Outside the app, New session starts at home. */
 export function CodingCommandsHold() {
-	useCommand(NewSession, () => navigate(homePath([], CodingApp)));
+	const narrow = useNarrowViewport();
+	const pi = useWorkspace(narrow ? PI_WORKSPACE : undefined, INFO);
+	useCommand(
+		NewSession,
+		!narrow
+			? () => navigate(homePath([], CodingApp))
+			: pi.kind === "ready"
+				? () => navigate(homePath(["~new", pi.held.data.info.workspace], CodingApp))
+				: undefined,
+	);
 	return null;
 }
 

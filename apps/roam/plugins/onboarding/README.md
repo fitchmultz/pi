@@ -5,7 +5,7 @@ device, Session defaults, coding tools, AGENTS.md files, skills), a session and 
 (with its Share), and your Pi on your phone. Your Pi is drawn as a box (Global, the session inside it), and each step's
 card says what the step is about: a thing is shown big, then moves into its place in the box, its settings coming in.
 Every step acts on the real Pi. One track, **coding** (hands-on, all 12 steps, the session embedded in the card from
-its first question on), opened from Home's tile and from Show me around under a new session's composer, straight in. The track has its own session, made in Global when the tour reaches
+its first question on), opened from Home's tile and from Show me around under a new Pi's start composer, straight in. The track has its own session, made in Global when the tour reaches
 it, and its progress is kept per owner on the server, so the tour picks up where it was left on any device.
 
 ## How it plugs into Home

@@ -51,13 +51,17 @@ return workspace;
 ```
 
 ## For people
-- **The rail** (a sidebar on a desktop, a drawer behind the left button or a swipe on a phone) starts with
+- **On a phone**, Coding opens **Projects and sessions** when you have sessions to return to. Tap a session,
+  then tap the top-left button or swipe right to switch without losing your place. **+ New** opens the
+  composer. With no sessions, Coding opens the composer right away.
+- **The rail** (a sidebar on desktop, the list or its drawer on a phone) starts with
   **+ New** when you can create things. It starts a session at the rail's root. Its ⋯ offers New Project,
   other recommended kinds and **New thing…**. **Search** has a row below it.
   Search opens the same menu as Cmd+K. Type to find commands, sessions across projects and local
   destinations. With Session search enabled, choose **Search messages for “…”** to search all sessions you can read.
   Session results show the containing workspace name when available. Message results show when the message was sent.
-  **Inbox** is a button in the rail's foot, left of Things; a blue dot on it means requests are waiting for you. In the phone bar shared with Radius,
+  **Inbox** is in the rail's foot, left of Things. The phone list shows **Waiting for me** with the number
+  of requests when you have decisions to make. Elsewhere a blue dot signals waiting requests. In the phone bar shared with Radius,
   Inbox is in the menu on the right instead. A dot on the menu signals waiting requests.
   **Pinned** lists your pinned sessions by most recent activity. The tree follows, with each
   place's sessions newest first, then its places by name. **Parked** lists your parked sessions below the tree,
@@ -82,7 +86,7 @@ return workspace;
 - **A project**: made from New Project or Cmd+K's New project… (its folder, model and Private checkbox). Opening it
   shows the start composer there.
   Rename, Archive and Delete are its row's ⋯ or Cmd+K's project commands; Archive and Delete of the session shown open
-  the start composer of its project (or wherever it was).
+  its parent.
 - **A session's area**: the transcript (Chat) and the views opened beside it (Files, Terminals, things) in a pane grid
   you drag, split and resize, kept per session; on a phone one view under a strip of tabs. "+" after a pane's tabs
   lists available views followed by the session's unopened things, then **New…** (a canvas, a document: made in

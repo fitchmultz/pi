@@ -469,5 +469,8 @@ export const catalog = {
 		moveUnseenThing: "un élément que vous ne voyez pas",
 		moveArchivedLeftOut: "Les emplacements archivés en dessous ne sont pas comptés.",
 		rowActions: (name: string) => `Actions pour ${name}`,
+		pageFailed: "Cette page n’a pas pu se charger.",
+		pageFailedRecovery:
+			"Rechargez cette page pour réessayer. Si l’échec persiste, pi-roam status et le journal du serveur, sur l’ordinateur où Pi s’exécute, indiquent ce qui a échoué.",
 	} satisfies Partial<MessagesOf<typeof page>>,
 } satisfies Translation;

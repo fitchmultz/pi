@@ -25,7 +25,7 @@ import {
 	thingsMessages,
 	type WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
-import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
+import { SessionWorkspace, messages as sessionMessages } from "@earendil-works/pi-roam/v1/sessions";
 import {
 	ArchiveIcon,
 	DeleteIcon,
@@ -422,6 +422,7 @@ const LevelView = memo(function LevelView({
 		<SideNavigation.Root className={styles.level} data-coding-level={level.workspace}>
 			<SideNavigation.List>
 				{things ? <ContentItems held={held} model={model} /> : null}
+				{level.workspace === model.root && level.sessions.length > 0 ? <SessionsLabel /> : null}
 				{level.sessions.map(item)}
 				{level.places.map(item)}
 			</SideNavigation.List>
@@ -441,6 +442,21 @@ const LevelView = memo(function LevelView({
 function useLevelThings(held: HeldLevel, model: RailModel): LevelThings {
 	const workspace = held.path.at(-1)!;
 	return model.things(workspace, held.path, model.source.useThings(workspace), model.source.useGrouping());
+}
+
+/** Where Pinned has rows, make clear which sessions aren't in that group. */
+function SessionsLabel() {
+	const pins = useRailPins();
+	const narrow = useNarrowViewport();
+	const { t } = useMessages(sessionMessages);
+	if (!narrow || !pins?.size) return null;
+	return (
+		<SideNavigation.Item>
+			<SideNavigation.GroupLabel className={styles.groupLabel} data-coding-sessions-label="">
+				{t("sessionsTitle")}
+			</SideNavigation.GroupLabel>
+		</SideNavigation.Item>
+	);
 }
 
 /** A present level's content (things of a kind with a view of its own), at the top of its rows. */

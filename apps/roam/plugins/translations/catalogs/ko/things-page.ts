@@ -440,5 +440,8 @@ export const catalog = {
 		moveUnseenThing: "내가 볼 수 없는 항목",
 		moveArchivedLeftOut: "보관된 하위 위치는 포함되지 않습니다.",
 		rowActions: (name: string) => `${name} 작업`,
+		pageFailed: "이 페이지를 불러오지 못했습니다.",
+		pageFailedRecovery:
+			"다시 시도하려면 이 페이지를 새로고침하세요. 계속 실패하면 Pi가 실행 중인 컴퓨터에서 pi-roam status와 서버 로그를 확인하세요. 무엇이 실패했는지 알 수 있습니다.",
 	} satisfies Partial<MessagesOf<typeof page>>,
 } satisfies Translation;

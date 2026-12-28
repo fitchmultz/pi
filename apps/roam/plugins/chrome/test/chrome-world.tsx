@@ -68,6 +68,8 @@ export async function chromePage(options: {
 	readonly commands?: true;
 	/** Why the case crashes a view on purpose. */
 	readonly expectErrors?: string;
+	/** Holds frames whose text names `gate` from the first such frame until the case releases them. */
+	readonly gate?: string;
 }): Promise<{ readonly page: ComponentPage; readonly tree: Tree }> {
 	const { address, in: place = "A", plugins = [], inA } = options;
 	const { page, tree } = await worldPage(
@@ -97,6 +99,7 @@ export async function chromePage(options: {
 			return { tree, address: typeof address === "string" ? address : address(tree) };
 		},
 	);
+	if (options.gate !== undefined) page.frames.gate(options.gate);
 	page.render(<Root />);
 	return { page, tree };
 }

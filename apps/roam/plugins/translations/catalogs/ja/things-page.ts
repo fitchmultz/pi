@@ -442,5 +442,8 @@ export const catalog = {
 		moveUnseenThing: "表示できないアイテム",
 		moveArchivedLeftOut: "下位のアーカイブされた場所は数に含まれません。",
 		rowActions: (name: string) => `${name}の操作`,
+		pageFailed: "このページを読み込めませんでした。",
+		pageFailedRecovery:
+			"もう一度試すには、このページを再読み込みしてください。それでも失敗する場合は、Piが動作しているコンピューターでpi-roam statusとサーバーのログを確認してください。何が失敗したかがわかります。",
 	} satisfies Partial<MessagesOf<typeof page>>,
 } satisfies Translation;

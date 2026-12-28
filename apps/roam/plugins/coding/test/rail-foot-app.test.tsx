@@ -51,7 +51,9 @@ describe("a redesigned rail foot", () => {
 	});
 
 	it("gives the drawer's foot its close (phone)", async () => {
-		const { page } = await codingPage({ viewport: PHONE, facets: REDESIGNED }, ({ pi }) => ({ address: at([pi]) }));
+		const { page } = await codingPage({ viewport: PHONE, facets: REDESIGNED }, ({ pi, p3 }) => ({
+			address: at([pi, p3]),
+		}));
 		await page.user.click(await present("[data-coding-rail-open]"));
 		await page.user.click(await present('[data-coding-drawer] [data-test-my-foot="drawer"] [data-test-my-close]'));
 		await gone("[data-coding-drawer]");
