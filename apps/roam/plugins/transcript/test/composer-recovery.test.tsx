@@ -326,6 +326,51 @@ await it("edits a model-refused pending send into an empty box", async () => {
 	await gone("[data-composer-unsent]");
 });
 
+await it("keeps the model pick on an unconfirmed disconnect while awaiting the model setter reply", async () => {
+	const page = await storedPage();
+	const sent: Sent[] = [];
+	let rejectFirst: ((error: unknown) => void) | undefined;
+	page.render(
+		<Known>
+			<MessageComposer
+				draft="recovery"
+				where={{ workspace: page.pi, session: ids.session("deploy") }}
+				expectedModel={() => MODEL}
+				checkSent={async () => false}
+				send={(parts, how) => {
+					sent.push({ parts, how });
+					if (sent.length === 1) {
+						return new Promise((_resolve, reject) => {
+							rejectFirst = reject;
+						});
+					}
+					return Promise.resolve(null);
+				}}
+			/>
+		</Known>,
+	);
+	const fieldElement = await present("[data-message]");
+	await page.user.click(fieldElement);
+	await page.user.keyboard("first");
+	await page.user.click(await present("[data-composer-send]"));
+	await waitFor(() => assert.equal(sent.length, 1));
+	await waitFor(() => assert.equal(field(), ""));
+	const reject = rejectFirst;
+	assert.ok(reject !== undefined, "the send is waiting");
+	reject(
+		new ModelRefused("Second wasn't chosen: the link closed", {
+			cause: new ChordError({ code: "unavailable", message: "the link closed" }),
+		}),
+	);
+	const row = await present("[data-composer-unsent]");
+	await waitFor(() => assert.match(row.textContent, /first/));
+	await waitFor(() => assert.equal(storedPending(page.person)?.modelRefused, undefined, "not a definite refusal"));
+	assert.deepEqual(storedPending(page.person)?.expectedModel, MODEL, "the pick stays on the pending send");
+	await page.user.click(await present("[data-transcript-action='retry']"));
+	await waitFor(() => assert.equal(sent.length, 2));
+	assert.deepEqual(sentAt(sent, 1).how.expectedModel, MODEL, "Retry honors the kept pick");
+});
+
 await it("retries a model-refused send with the current pick, not its refused pick, while a newer draft stays", async () => {
 	const pending = {
 		send: 1,

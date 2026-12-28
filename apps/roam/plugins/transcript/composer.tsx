@@ -319,7 +319,9 @@ function PersonComposer(props: ComposerProps & { readonly person: PersonId }) {
 				store.acknowledged(start.requestId);
 				return;
 			}
-			if (modelRefused) {
+			// Only a definite model refusal is marked as such and drops its pick. An unconfirmed disconnect while
+			// awaiting the model setter's reply keeps the pick on the pending send, so Retry honors it.
+			if (modelRefused && !unconfirmed) {
 				store.unresolved(start.number, true);
 				store.failed(reason);
 				return;
