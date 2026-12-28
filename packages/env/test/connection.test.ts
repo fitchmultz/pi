@@ -369,7 +369,7 @@ describe("Connection timeouts", () => {
 		);
 	});
 
-	it.each(["open", "pread", "opendir", "readdir", "write", "stageChunk", "commit", "close"])(
+	it.each(["open", "pread", "opendir", "readdir", "write", "stageChunk", "close"])(
 		"bounds cancellation when the daemon stops answering at %s",
 		async (stall) => {
 			const controller = new AbortController();
@@ -418,6 +418,48 @@ describe("Connection timeouts", () => {
 			});
 		},
 	);
+
+	it("waits for a dispatched staged commit instead of reporting cancellation while the daemon is silent", async () => {
+		const controller = new AbortController();
+		const context = withAbortSignal(controller.signal, BACKGROUND_CONTEXT);
+		const connection = new Connection({
+			transport: async (token, events) => {
+				events.data(Buffer.from(`PI-ENV ${token}\n`));
+				return {
+					write(data) {
+						const bytes = Buffer.from(data);
+						if (bytes[4] !== 1) return;
+						const id = bytes.readUInt32BE(5);
+						const { op } = JSON.parse(bytes.toString("utf8", 13, 13 + bytes.readUInt32BE(9))) as {
+							op: string;
+						};
+						if (op === "commit") {
+							controller.abort();
+							return;
+						}
+						if (controller.signal.aborted) return;
+						events.data(
+							replyFrame(
+								2,
+								id,
+								op === "hello"
+									? { protocol: 1, os: "linux", features: ["stagedWrite"] }
+									: { handle: 1, stat: { kind: "file", size: 1 } },
+							),
+						);
+					},
+					close() {},
+				};
+			},
+		});
+		connections.push(connection);
+		const env = new RemoteExecutionEnv({ os: "linux", arch: "x64", connection, id: "test", cwd: "/" });
+		const result = env.writeFile("/file", new Uint8Array(600_000), context);
+		await vi.advanceTimersByTimeAsync(2500);
+		expect(await Promise.race([result, Promise.resolve("stalled")])).toBe("stalled");
+		await connection.close();
+		await expect(result).resolves.toMatchObject({ ok: false, error: { code: "unknown" } });
+	});
 
 	/** A transport whose daemon answers `hello` only when `answer` is called. */
 	function slowDaemon(): { connection: Connection; answer: () => void } {

@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -561,6 +561,36 @@ describe("RemoteExecutionEnv staged writes", () => {
 		expect(request.mock.calls.some(([op]) => op === "stageChunk")).toBe(false);
 		expect(Buffer.compare(readFileSync(join(env.cwd, "big.txt")), Buffer.from(large))).toBe(0);
 	});
+
+	it.skipIf(process.platform === "win32")(
+		"reports a staged overwrite that commits after cancellation as successful",
+		async () => {
+			const { env, connection } = environment();
+			const fifo = join(env.cwd, "pipe");
+			const captured = join(env.cwd, "captured.bin");
+			execFileSync("mkfifo", [fifo]);
+			const large = new Uint8Array(600_000).fill(120);
+			const controller = new AbortController();
+			const sent = Promise.withResolvers<void>();
+			const request = connection.request.bind(connection);
+			vi.spyOn(connection, "request").mockImplementation((op, json, options) => {
+				if (op === "commit") sent.resolve();
+				return request(op, json, options);
+			});
+			const written = env.writeFile("pipe", large, withAbortSignal(controller.signal, context));
+			await sent.promise;
+			controller.abort();
+			// The daemon publishes only once a reader drains the FIFO, after the one-second cancellation grace.
+			await new Promise((done) => setTimeout(done, 1400));
+			expect(await Promise.race([written, Promise.resolve("pending")])).toBe("pending");
+			const reader = spawn("sh", ["-c", 'cat "$1" > "$2"', "sh", fifo, captured]);
+			expect(await new Promise((resolve) => reader.on("close", resolve))).toBe(0);
+			const result = await written;
+			expect(result.ok ? "ok" : result.error.code).toBe("ok");
+			expect(Buffer.compare(readFileSync(captured), Buffer.from(large))).toBe(0);
+		},
+		15_000,
+	);
 
 	it("refuses to commit an incomplete staged write and leaves the file as it was", async () => {
 		const { env, connection } = environment();

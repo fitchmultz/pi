@@ -629,8 +629,9 @@ export class RemoteExecutionEnv implements ExecutionEnv {
 	}
 
 	/**
-	 * Staged writes can abort between chunks. Once sent, direct writes wait for the daemon's result:
-	 * returning early would race an overwrite or tear an appended record. Content of
+	 * Staged writes can abort between chunks. Once sent, direct writes and a staged `commit` wait for the daemon's
+	 * result: returning early would race an overwrite, tear an appended record, or report cancellation before a commit
+	 * that still publishes. Content of
 	 * one chunk goes in one request, which the daemon writes only once it has all of it. Larger content of `writeFile`
 	 * is staged (feature `stagedWrite`): the daemon keeps the chunks and writes the file at `commit`, so a connection
 	 * lost or a write aborted midway leaves the file as it was. Otherwise, and for `appendFile`, the first request
@@ -683,7 +684,8 @@ export class RemoteExecutionEnv implements ExecutionEnv {
 						if (signal?.aborted) throw new FileError("aborted", "The operation was aborted", resolved);
 						// The daemon drops the handle at `commit`, also when the write fails.
 						committed = true;
-						await handle.request("commit", {}, { signal });
+						// Once sent, the commit publishes whether or not the caller aborted; wait for its result.
+						await handle.request("commit", {});
 					}
 				} finally {
 					await Promise.allSettled(inFlight);
