@@ -541,6 +541,84 @@ describe("the catalog", () => {
 		});
 	});
 
+	it("drops OpenAI rows missing input or with malformed cost.tiers without aborting valid siblings on fetch and cache", async () => {
+		const openaiType = own.providerType("openai");
+		const validOpenAi = {
+			id: "gpt-6.3-astra",
+			name: "Valid Astra",
+			api: "openai-responses",
+			provider: "openai",
+			baseUrl: "https://api.openai.com/v1",
+			reasoning: true,
+			input: ["text", "image"],
+			cost: { input: 2.5, output: 15, cacheRead: 0.25, cacheWrite: 0 },
+			contextWindow: 1_050_000,
+			maxTokens: 128_000,
+		};
+		const missingInput = {
+			...validOpenAi,
+			id: "gpt-missing-input",
+			name: "Missing Input",
+			input: undefined,
+		};
+		const nullCostTier = {
+			...validOpenAi,
+			id: "gpt-null-tier",
+			name: "Null Tier",
+			cost: { ...validOpenAi.cost, tiers: [null] },
+		};
+		const malformedTyped = {
+			type: "classifier",
+			id: "bad-classifier",
+			name: "Bad Classifier",
+			api: "openai-decisions",
+			provider: "openai",
+			baseUrl: "https://api.openai.com/v1",
+		};
+
+		// Fresh fetch path
+		stand.answer = () => catalog([missingInput, nullCostTier, malformedTyped, validOpenAi]);
+		await holdingCatalog(async (ref) => {
+			await until(
+				ref.models,
+				(now) => infosOf(now).some(({ model, name }) => model === "gpt-6.3-astra" && name === "Valid Astra"),
+				within("valid openai sibling fetched", context),
+			);
+			await until(ref.refreshedAt, (at) => at.kind === "refreshed", within("openai fetch saved", context));
+			const ids = idsOf(ref);
+			assert.ok(!ids.includes("gpt-missing-input"), "missing input row dropped");
+			assert.ok(!ids.includes("gpt-null-tier"), "null cost tier row dropped");
+			const typedIds =
+				ref.models.value.kind === "listed"
+					? ref.models.value.typed.map((model) => (model as { id?: string }).id)
+					: [];
+			assert.ok(!typedIds.includes("bad-classifier"), "malformed typed row dropped");
+		}, openaiType);
+
+		// Saved cache path (written directly to disk as corrupted/older cached JSON)
+		const openaiCache = join(s.cacheDir, "models", "openai.json");
+		await mkdir(join(s.cacheDir, "models"), { recursive: true });
+		await writeFile(
+			openaiCache,
+			JSON.stringify({
+				models: [missingInput, nullCostTier, malformedTyped, { ...validOpenAi, name: "Cached Valid Astra" }],
+				lastModified: PUBLISHED,
+				checkedAt: Date.now() - 60_000,
+				etag: '"openai-cached"',
+			}),
+		);
+		s = await s.restart();
+		await holdingCatalog(async (ref) => {
+			const now = ref.models.value;
+			assert.equal(now.kind, "listed");
+			assert.ok(infosOf(now).some(({ model, name }) => model === "gpt-6.3-astra" && name === "Cached Valid Astra"));
+			assert.ok(!idsOf(ref).includes("gpt-missing-input"));
+			assert.ok(!idsOf(ref).includes("gpt-null-tier"));
+			const typedIds = now.typed.map((model) => (model as { id?: string }).id);
+			assert.ok(!typedIds.includes("bad-classifier"));
+		}, openaiType);
+	});
+
 	it("lists a model of a shipped id once, also when pi.dev lists it twice", async () => {
 		let shipped: string[] = [];
 		await holdingCatalog(async (ref) => {

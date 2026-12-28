@@ -55,13 +55,49 @@ export function usableModels(entries: readonly unknown[], source: string): AnyMo
 	return models;
 }
 
+const CatalogCostTier = openObject({
+	inputTokensAbove: num(),
+	input: num(),
+	output: num(),
+	cacheRead: num(),
+	cacheWrite: num(),
+	inheritedOpenAILongContext: opt(bool()),
+});
+
+const CatalogInputLimits = openObject({
+	maxRequestBytes: opt(num()),
+	images: opt(openObject({})),
+});
+
 const CatalogChatModel = openObject({
 	id: str(),
 	name: str(),
+	api: str(),
+	baseUrl: str(),
 	reasoning: bool(),
+	input: arr(str()),
+	inputLimits: opt(CatalogInputLimits),
 	thinkingLevelMap: opt(ThinkingLevelMapSchema),
+	compat: opt(openObject({})),
+	promptCache: opt(openObject({})),
 	contextWindow: num(),
-	cost: openObject({ input: num(), output: num(), cacheRead: num(), cacheWrite: num() }),
+	maxTokens: num(),
+	cost: openObject({
+		input: num(),
+		output: num(),
+		cacheRead: num(),
+		cacheWrite: num(),
+		tiers: opt(arr(CatalogCostTier)),
+	}),
+});
+
+const CatalogTypedModel = openObject({
+	id: str(),
+	name: str(),
+	api: str(),
+	baseUrl: str(),
+	input: arr(str()),
+	inputLimits: opt(CatalogInputLimits),
 });
 
 /** `entry` as a model when Pi Roam can use it (see the file's head). */
@@ -74,7 +110,9 @@ function usableModel(entry: unknown): AnyModel | undefined {
 	const read =
 		type === undefined || type === "chat"
 			? checkValue(CatalogChatModel, fields) === undefined
-			: typeof type === "string" && CATALOG_MODEL_TYPES.includes(type as ModelType);
-	// What its summary is made of checked: the rest of pi-ai's definition is the worker's to read.
+			: typeof type === "string" &&
+				CATALOG_MODEL_TYPES.includes(type as ModelType) &&
+				checkValue(CatalogTypedModel, fields) === undefined;
+	// Summary and normalizer-consumed fields checked: the rest of pi-ai's definition is the worker's to read.
 	return read ? (entry as AnyModel) : undefined;
 }

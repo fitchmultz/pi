@@ -337,6 +337,66 @@ describe("the account", () => {
 		);
 	});
 
+	it("applies provider-level inputLimits to typed image and classifier models", async () => {
+		const draw = {
+			type: "image" as const,
+			id: "draw",
+			name: "Draw",
+			api: "test-image",
+			provider: "test-typed-limits",
+			baseUrl: "https://example.invalid",
+			input: ["text" as const, "image" as const],
+			inputLimits: { images: { maxDimension: 2048 } },
+			output: ["image" as const],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+		};
+		const judge = {
+			type: "classifier" as const,
+			id: "gemini-decision-2",
+			name: "Gemini Decision 2",
+			api: "test-classifier",
+			provider: "test-typed-limits",
+			baseUrl: "https://example.invalid",
+			input: ["text" as const, "image" as const],
+			contextWindow: 1000,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+		};
+		const chat = provider.getModels().map((model) => ({ ...model, provider: "test-typed-limits" }));
+		const withTyped: Provider = {
+			...provider,
+			id: "test-typed-limits",
+			getModels: () => chat,
+			getAllModels: () => [...chat, draw, judge] as never,
+		};
+		const providerType = own.providerType("test-typed-limits");
+		s = await providersServer([{ flow: own.flow("test.typed-limits"), provider: withTyped }], [accountModels]);
+		const thing = await s.thing();
+		await createAccount(s, thing, providerType, own.flow("test.typed-limits"));
+		const account = await s.host.get(ModelProviderAccount, { provider: thing, providerType }, context);
+		const beforeDefined = account.defined.value;
+		const store = await s.host.get(ModelProviderStore, {}, context);
+		await store.setConnection(
+			{
+				provider: thing,
+				owner: true,
+				patch: { inputLimits: { maxRequestBytes: 32 * 1024 * 1024, images: { maxPerRequest: 16 } } },
+			},
+			context,
+		);
+		await until(account.defined, (value) => value !== beforeDefined, within("typed inputLimits composed", context));
+		const judgeDef = (await account.definition({ model: own.model("gemini-decision-2") }, context)) as {
+			inputLimits?: { maxRequestBytes?: number; images?: { maxPerRequest?: number } };
+		};
+		assert.deepEqual(judgeDef.inputLimits, { maxRequestBytes: 32 * 1024 * 1024, images: { maxPerRequest: 16 } });
+		const drawDef = (await account.definition({ model: own.model("draw") }, context)) as {
+			inputLimits?: { maxRequestBytes?: number; images?: { maxPerRequest?: number; maxDimension?: number } };
+		};
+		assert.deepEqual(drawDef.inputLimits, {
+			maxRequestBytes: 32 * 1024 * 1024,
+			images: { maxDimension: 2048, maxPerRequest: 16 },
+		});
+	});
+
 	it("lets its provider's shared models go with the registry's entry", async () => {
 		s = await providersServer([{ flow: GATED_FLOW, provider }], [accountModels]);
 		const thing = await s.thing();

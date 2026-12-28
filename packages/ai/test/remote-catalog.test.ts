@@ -236,4 +236,35 @@ describe("mergeRemoteCatalogModels", () => {
 			supportsTemperature: false,
 		});
 	});
+
+	it("preserves a lower shipped maxRequestBytes over generic OpenAI 512 MiB default while letting explicit remote caps win", () => {
+		const lowerShippedCap = 50 * 1024 * 1024;
+		const explicitRemoteCap = 128 * 1024 * 1024;
+		const shipped = astraModel("openai-responses", {
+			input: ["text", "image"],
+			inputLimits: { maxRequestBytes: lowerShippedCap },
+		});
+
+		const omittedRemote = astraModel("openai-responses", {
+			input: ["text", "image"],
+			inputLimits: undefined,
+		});
+		const [preservedShipped] = mergeRemoteCatalogModels([shipped], [omittedRemote]);
+		expect(preservedShipped.inputLimits?.maxRequestBytes).toBe(lowerShippedCap);
+
+		const explicitRemote = astraModel("openai-responses", {
+			input: ["text", "image"],
+			inputLimits: { maxRequestBytes: explicitRemoteCap },
+		});
+		const [remoteWins] = mergeRemoteCatalogModels([shipped], [explicitRemote]);
+		expect(remoteWins.inputLimits?.maxRequestBytes).toBe(explicitRemoteCap);
+
+		const brandNewRemote = astraModel("openai-responses", {
+			id: "gpt-6.3-brand-new",
+			input: ["text", "image"],
+			inputLimits: undefined,
+		});
+		const [inferredDefault] = mergeRemoteCatalogModels([], [brandNewRemote]);
+		expect(inferredDefault.inputLimits?.maxRequestBytes).toBe(512 * 1024 * 1024);
+	});
 });

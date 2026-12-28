@@ -381,6 +381,49 @@ describe("a kept provider named and signed in", () => {
 		assert.match(lines, /providers\/anthropic.*\(set\)/);
 		assert.equal(lines.includes("SENTINEL") || lines.includes("x.example"), false, "no value of the entry");
 	});
+
+	it("updates existing kept provider names when models.json changes, while preserving intentional manual renames", async () => {
+		const baseEntry = {
+			baseUrl: "http://127.0.0.1:8080/v1",
+			api: "openai-completions",
+			models: [{ id: "nemochonk" }],
+		};
+		const things = await t.host.get(Things, {}, context);
+		const thing = thingIdFor(pi, CompatibleKind, "local-nemochonk");
+
+		// Simulate an existing kept provider created before `name` was set in models.json.
+		await writeModels(JSON.stringify({ providers: { "local-nemochonk": baseEntry } }));
+		await setupOf(thing, (now) => now.kind === "file");
+		assert.equal(await things.nameOf({ thing }, context), "local-nemochonk");
+
+		// Adding `name` in models.json renames the existing kept thing.
+		await writeModels(
+			JSON.stringify({ providers: { "local-nemochonk": { ...baseEntry, name: "Local Nemochonk" } } }),
+		);
+		assert.equal(await things.nameOf({ thing }, context), "Local Nemochonk");
+
+		// Editing `name` again updates the display name, including after a server restart.
+		t = await t.restart(context);
+		const restartedThings = await t.host.get(Things, {}, context);
+		await writeModels(JSON.stringify({ providers: { "local-nemochonk": { ...baseEntry, name: "Nemochonk v2" } } }));
+		assert.equal(await restartedThings.nameOf({ thing }, context), "Nemochonk v2");
+
+		// Removing `name` reverts to the default key name.
+		await writeModels(JSON.stringify({ providers: { "local-nemochonk": baseEntry } }));
+		assert.equal(await restartedThings.nameOf({ thing }, context), "local-nemochonk");
+
+		// Re-applying a file name, then manually renaming in Roam, preserves the manual rename across future edits.
+		await writeModels(
+			JSON.stringify({ providers: { "local-nemochonk": { ...baseEntry, name: "Local Nemochonk" } } }),
+		);
+		assert.equal(await restartedThings.nameOf({ thing }, context), "Local Nemochonk");
+		await restartedThings.rename({ thing, name: "My Custom GPU Box" }, context);
+		assert.equal(await restartedThings.nameOf({ thing }, context), "My Custom GPU Box");
+
+		await writeModels(JSON.stringify({ providers: { "local-nemochonk": { ...baseEntry, name: "Nemochonk v3" } } }));
+		assert.equal(await restartedThings.nameOf({ thing }, context), "My Custom GPU Box");
+		assert.deepEqual(t.errors, []);
+	});
 });
 
 describe("the keeper's report", () => {

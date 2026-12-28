@@ -18,7 +18,7 @@
 // longer fits pi's entry, fails the account's catalog with its reason: no models.
 //
 // Its image and classifier models (`typed`) are its catalog's, uncut and unconfigured but for the connection's
-// `baseUrl` (models.json describes chat models alone), and left out where a chat model has their id: a definition and
+// `baseUrl` and provider-level `inputLimits`, and left out where a chat model has their id: a definition and
 // a request's revision are looked up by id.
 
 import {
@@ -45,7 +45,7 @@ import {
 } from "./account-catalog.ts";
 import type { AccountCatalog } from "./catalog-models.ts";
 import { schemaProblem } from "./check-config.ts";
-import { composeModels, type ModelsConfig } from "./compose.ts";
+import { composeModels, type ModelsConfig, mergeInputLimits } from "./compose.ts";
 import {
 	COMPATIBLE_TYPE,
 	type ConfigRevision,
@@ -488,7 +488,13 @@ function compose(
 	for (const model of typed) {
 		if (byId.has(model.id) || typedById.has(model.id)) continue;
 		const baseUrl = config?.baseUrl ?? model.baseUrl;
-		typedById.set(model.id, baseUrl === model.baseUrl ? model : { ...model, baseUrl });
+		const inputLimits = mergeInputLimits(model.inputLimits, config?.inputLimits);
+		typedById.set(
+			model.id,
+			baseUrl === model.baseUrl && inputLimits === model.inputLimits
+				? model
+				: { ...model, baseUrl, ...(inputLimits === undefined ? {} : { inputLimits }) },
+		);
 	}
 	return {
 		...of,

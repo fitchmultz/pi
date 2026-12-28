@@ -38,9 +38,10 @@ type BooleanTemperatureModel = Model<
 	| "google-vertex"
 >;
 
-interface ExplicitCompatFlags {
+interface ExplicitMetadataFlags {
 	readonly hasPersistent: boolean;
 	readonly hasTemperature: boolean;
+	readonly hasMaxRequestBytes: boolean;
 }
 
 function isResponsesModel(model: AnyModel): model is ResponsesModel {
@@ -70,12 +71,13 @@ function isBooleanTemperatureModel(model: AnyModel): model is BooleanTemperature
 	);
 }
 
-function readExplicitCompatFlags(model: AnyModel): ExplicitCompatFlags {
+function readExplicitMetadataFlags(model: AnyModel): ExplicitMetadataFlags {
 	const hasPersistent = isResponsesModel(model) && model.compat?.supportsPersistentMode !== undefined;
 	const hasTemperature =
 		(isOpenAiTemperatureModel(model) && model.compat?.supportsTemperature !== undefined) ||
 		(isBooleanTemperatureModel(model) && model.compat?.supportsTemperature !== undefined);
-	return { hasPersistent, hasTemperature };
+	const hasMaxRequestBytes = model.inputLimits?.maxRequestBytes !== undefined;
+	return { hasPersistent, hasTemperature, hasMaxRequestBytes };
 }
 
 function normalizeProviderCatalogModel(model: AnyModel, options?: NormalizeCatalogModelOptions): AnyModel {
@@ -119,7 +121,11 @@ function backfillOpenAiCompat(model: Model<Api>): Model<Api> {
 	return next;
 }
 
-function restoreBaselinePersistentCompat(builtin: AnyModel, model: AnyModel, explicit: ExplicitCompatFlags): AnyModel {
+function restoreBaselinePersistentCompat(
+	builtin: AnyModel,
+	model: AnyModel,
+	explicit: ExplicitMetadataFlags,
+): AnyModel {
 	if (explicit.hasPersistent || !isResponsesModel(builtin) || !isResponsesModel(model)) {
 		return model;
 	}
@@ -130,7 +136,11 @@ function restoreBaselinePersistentCompat(builtin: AnyModel, model: AnyModel, exp
 	return { ...model, compat: { ...model.compat, supportsPersistentMode: persistent } };
 }
 
-function restoreBaselineTemperatureCompat(builtin: AnyModel, model: AnyModel, explicit: ExplicitCompatFlags): AnyModel {
+function restoreBaselineTemperatureCompat(
+	builtin: AnyModel,
+	model: AnyModel,
+	explicit: ExplicitMetadataFlags,
+): AnyModel {
 	if (explicit.hasTemperature) {
 		return model;
 	}
@@ -151,13 +161,14 @@ function restoreBaselineTemperatureCompat(builtin: AnyModel, model: AnyModel, ex
 	return model;
 }
 
-function restoreBaselineMetadata(builtin: AnyModel, normalized: AnyModel, explicit: ExplicitCompatFlags): AnyModel {
+function restoreBaselineMetadata(builtin: AnyModel, normalized: AnyModel, explicit: ExplicitMetadataFlags): AnyModel {
 	if (builtin.api !== normalized.api || builtin.baseUrl !== normalized.baseUrl) {
 		return normalized;
 	}
 	let next: AnyModel = normalized;
 	// pi.dev omits native media metadata and request byte caps. Restore them only on the same route,
-	// before models.json overrides.
+	// before models.json overrides, letting explicit remote caps override shipped caps while shipped
+	// caps beat generic provider defaults.
 	const missingInputs = builtin.input.filter(
 		(input) => (input === "audio" || input === "video" || input === "document") && !next.input.includes(input),
 	);
@@ -165,7 +176,11 @@ function restoreBaselineMetadata(builtin: AnyModel, normalized: AnyModel, explic
 		next = { ...next, input: [...next.input, ...missingInputs] };
 	}
 	const maxRequestBytes = builtin.inputLimits?.maxRequestBytes;
-	if (maxRequestBytes !== undefined && next.inputLimits?.maxRequestBytes === undefined) {
+	if (
+		!explicit.hasMaxRequestBytes &&
+		maxRequestBytes !== undefined &&
+		next.inputLimits?.maxRequestBytes !== maxRequestBytes
+	) {
 		next = { ...next, inputLimits: { ...next.inputLimits, maxRequestBytes } };
 	}
 	return restoreBaselineTemperatureCompat(builtin, restoreBaselinePersistentCompat(builtin, next, explicit), explicit);
@@ -215,7 +230,7 @@ export function mergeRemoteCatalogModels(
 ): AnyModel[] {
 	const merged = new Map<string, AnyModel>();
 	const add = (model: AnyModel): void => {
-		const explicit = readExplicitCompatFlags(model);
+		const explicit = readExplicitMetadataFlags(model);
 		const normalized = normalizeProviderCatalogModel(model, options);
 		const key = `${getModelType(normalized)}\0${normalized.id}`;
 		const existing = merged.get(key);

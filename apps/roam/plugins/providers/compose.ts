@@ -244,7 +244,7 @@ function applyOverride(model: Model<Api>, override: FileOverrideValue): Model<Ap
 }
 
 /** `override`'s input limits over `base`'s, images and their resize merged too (pi's `mergeInputLimits`). */
-function mergeInputLimits(
+export function mergeInputLimits(
 	base: Model<Api>["inputLimits"],
 	override: FileOverrideValue["inputLimits"],
 ): Model<Api>["inputLimits"] {

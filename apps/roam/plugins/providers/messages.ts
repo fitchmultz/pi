@@ -121,7 +121,8 @@ export const messages = providersPlugin.messages({
 		checkModelKey: "A model or an override takes no key: set it on the provider.",
 		checkModelHeaders: "A model's headers take plain values: a variable or a command goes on the provider.",
 		checkRadiusRoute: "Radius's address comes with its sign-in: baseUrl and api can't be set.",
-		checkEmpty: 'Must specify "baseUrl", "headers", "compat", "modelOverrides", "models", "apiKey" or "authHeader".',
+		checkEmpty:
+			'Must specify "name", "baseUrl", "headers", "inputLimits", "compat", "modelOverrides", "models", "apiKey" or "authHeader".',
 		checkModelApi: (at: number) => `Model ${at}: pi can't send to that API here.`,
 		checkNoModels: "Lists no models.",
 		checkCompatibleApi:
