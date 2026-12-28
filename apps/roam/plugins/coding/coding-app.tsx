@@ -27,7 +27,7 @@ import {
 	type ViewRoute,
 } from "@earendil-works/pi-roam/v1/web";
 import { useViewOrder, type ViewPick } from "@earendil-works/pi-roam/v1/web/kit";
-import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppFrame, BelowTitleRow, Inset } from "./app-frame.tsx";
 import { type CodingRoute, INBOX, MAIN } from "./app-route.ts";
 import styles from "./coding.module.css";
@@ -50,7 +50,8 @@ import {
 import { RailFoot, type RailFootFrame } from "./rail-foot.tsx";
 import { InboxCommand, RailInboxProvider } from "./rail-inbox.tsx";
 import { FocusTitle } from "./screen-title.tsx";
-import { RoutedSessionFrame } from "./session-frame.tsx";
+import { SessionGrid } from "./session-grid.tsx";
+import { SessionSplits, type SplitHost } from "./session-splits.ts";
 import { codingManage, useRailExit } from "./settings-route.tsx";
 import { SplitScreen } from "./split-screen.tsx";
 import { Start, StartOpener } from "./start.tsx";
@@ -60,6 +61,7 @@ const INFO = ["info"] as const;
 
 /** The coding app: its frame with the rail and the main area by focus (see the file's head). */
 export function CodingAppView({ root, path, focus, route }: AppProps<CodingRoute>) {
+	const splits = useRef<SplitHost>(null);
 	// Pi's id, for an app named at home (no path): Pi is held by the page's chrome anyway, so no wave of its own; its
 	// info is read only there (it changes with Pi's activity).
 	const home = root === null && path.length === 0;
@@ -84,17 +86,19 @@ export function CodingAppView({ root, path, focus, route }: AppProps<CodingRoute
 	if (railRoot === undefined || main === null) return null;
 	// One rail per root: another root starts it afresh.
 	return (
-		<Frame
-			closeGlobal={main.closeGlobal}
-			closeInbox={main.closeInbox}
-			focus={focus}
-			key={railRoot}
-			path={path}
-			railRoot={railRoot}
-			route={route}
-		>
-			{main.content}
-		</Frame>
+		<SessionSplits.Provider value={splits}>
+			<Frame
+				closeGlobal={main.closeGlobal}
+				closeInbox={main.closeInbox}
+				focus={focus}
+				key={railRoot}
+				path={path}
+				railRoot={railRoot}
+				route={route}
+			>
+				{main.content}
+			</Frame>
+		</SessionSplits.Provider>
 	);
 }
 
@@ -334,7 +338,7 @@ function OrdinaryArea({
 			</BelowTitleRow>
 		);
 	// A session draws in the app's own frame.
-	if (session !== undefined) return <RoutedSessionFrame key={session} route={route} session={session} />;
+	if (session !== undefined) return <SessionGrid root={root} route={route} session={session} />;
 	if (focus === null)
 		return (
 			<BelowTitleRow>

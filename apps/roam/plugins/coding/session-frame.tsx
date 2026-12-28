@@ -119,9 +119,13 @@ const NO_READ = [] as const;
 export function RoutedSessionFrame({
 	session,
 	route,
+	split,
+	hostCommands,
 }: {
 	readonly session: SessionId;
 	readonly route: ViewRoute<CodingRoute>;
+	readonly split?: true;
+	readonly hostCommands?: true;
 }) {
 	const held = useWorkspace(session, NO_READ);
 	const entries = useRegistry(SessionParts);
@@ -179,6 +183,8 @@ export function RoutedSessionFrame({
 			) : (
 				<FrameBody
 					area={area}
+					hostCommands={hostCommands}
+					split={split}
 					key={frame.key}
 					main={main}
 					message={addressed}
@@ -207,6 +213,8 @@ function WaitingForArea() {
  */
 const FrameBody = memo(function FrameBody({
 	session,
+	hostCommands,
+	split,
 	parts,
 	route,
 	main,
@@ -214,6 +222,8 @@ const FrameBody = memo(function FrameBody({
 	message,
 }: {
 	readonly session: SessionId;
+	readonly hostCommands: true | undefined;
+	readonly split: true | undefined;
 	readonly parts: FrameParts;
 	readonly route: ViewRoute<CodingRoute>;
 	readonly main: ConversationKey | undefined;
@@ -236,8 +246,6 @@ const FrameBody = memo(function FrameBody({
 	);
 	const { onShown, error: markError } = useMarkRead(session);
 	const composer = useRef<SessionComposerHandle>(null);
-	// The session as the things plugin's commands on a target take it (Copy link, Share…).
-	const target = useMemo<Target>(() => ({ kind: "workspace", workspace: session }), [session]);
 	const revealEntry = message?.conversation === main ? message?.entry : undefined;
 	const subagentReveal = message?.conversation !== main ? message : undefined;
 	// The same reference the transcript and the composer hold (`useHeld`), reading nothing: Send gives the composer, so
@@ -311,14 +319,14 @@ const FrameBody = memo(function FrameBody({
 				<div className={styles.frame} data-coding-session={session}>
 					{placed ? (
 						<SessionHeader conversation={main} items={parts.header} session={session} things={thingsButton} />
-					) : (
+					) : split === undefined ? (
 						<SessionTitle session={session} />
-					)}
+					) : null}
 					<SubagentAddress value={subagentReveal ?? null}>
 						<SessionArea
 							conversation={main}
 							entries={parts.side}
-							extendIntoTitleBar={placed ? undefined : true}
+							extendIntoTitleBar={placed || split !== undefined ? undefined : true}
 							menu={parts.menu}
 							moves={moves}
 							session={session}
@@ -326,14 +334,25 @@ const FrameBody = memo(function FrameBody({
 							transcript={conversation}
 						/>
 					</SubagentAddress>
-					<SessionPlaceCommands session={session} />
-					<SessionPinCommands session={session} />
+					{hostCommands === true ? null : <FrameCommands session={session} />}
 					<ConversationCommands session={session} />
 					{main === undefined ? null : <SessionCommands conversation={main} session={session} />}
 					<SidePanelCommand moves={moves} />
-					<TargetCommands target={target} />
 				</div>
 			</SessionSideProvider>
 		</OpenConversationProvider>
 	);
 });
+
+/** The session commands of the frame or grid hosting it: Rename, Archive, Delete, Move, Switch, defaults, pin and target actions. */
+export function FrameCommands({ session }: { readonly session: SessionId }) {
+	// The session as the things plugin's commands on a target take it (Copy link, Share…).
+	const target = useMemo<Target>(() => ({ kind: "workspace", workspace: session }), [session]);
+	return (
+		<>
+			<SessionPlaceCommands session={session} />
+			<SessionPinCommands session={session} />
+			<TargetCommands target={target} />
+		</>
+	);
+}
