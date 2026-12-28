@@ -129,7 +129,7 @@ function UnsentSends(props: {
 			checked.current.add(entry.requestId);
 			void check({ requestId: entry.requestId }, BACKGROUND_CONTEXT).then(
 				(already) => {
-					if (already) props.store.acknowledged(entry.send);
+					if (already) props.store.acknowledged(entry.requestId);
 				},
 				() => {},
 			);
@@ -312,7 +312,7 @@ function PersonComposer(props: ComposerProps & { readonly person: PersonId }) {
 			}
 			const result = await overlap((ctx) => check({ requestId: start.requestId }, ctx));
 			if (result.kind === "done" && result.value) {
-				store.acknowledged(start.number);
+				store.acknowledged(start.requestId);
 				return;
 			}
 			if (modelRefused) {
@@ -346,7 +346,7 @@ function PersonComposer(props: ComposerProps & { readonly person: PersonId }) {
 				...(entry.expectedModel === undefined ? {} : { expectedModel: entry.expectedModel }),
 			};
 			void attemptSend((ctx) => props.send(toParts(entry.message), how, ctx)).then((result) => {
-				if (result.ok) store.acknowledged(entry.send);
+				if (result.ok) store.acknowledged(entry.requestId);
 				else void classifyFailure(start, entry.message, result.why, false, result.unconfirmed, result.modelRefused);
 			});
 		},
@@ -393,7 +393,9 @@ function PersonComposer(props: ComposerProps & { readonly person: PersonId }) {
 				else actions.current?.focus({ at: "end" });
 			}
 			actions.current?.clearHistory();
-			const start = store.sent(message, how, latest.current.props.where.session !== undefined);
+			const recover =
+				latest.current.props.where.session !== undefined && latest.current.props.recovers?.(parts) !== false;
+			const start = store.sent(message, how, recover);
 			uploads.dismissLeftOut();
 			// Keep the model pick at submit, including a refusal while attachments are still uploading.
 			const { props } = latest.current;
@@ -405,7 +407,7 @@ function PersonComposer(props: ComposerProps & { readonly person: PersonId }) {
 			const send = (sent: Message, sentParts: readonly SendPart[]) => {
 				store.beginSend(start.number, sent);
 				void attemptSend((ctx) => props.send(sentParts, sendHow, ctx)).then((result) => {
-					if (result.ok) store.acknowledged(start.number);
+					if (result.ok) store.acknowledged(start.requestId);
 					else void classifyFailure(start, sent, result.why, true, result.unconfirmed, result.modelRefused);
 				});
 			};
@@ -416,7 +418,7 @@ function PersonComposer(props: ComposerProps & { readonly person: PersonId }) {
 				const over: HandOver = (session) => {
 					if (handed) return;
 					handed = true;
-					store.acknowledged(start.number);
+					store.acknowledged(start.requestId);
 					handOver(
 						{ person: props.person, session, message, how: start.how, files, source: store, sent: start.number },
 						host,
@@ -428,7 +430,7 @@ function PersonComposer(props: ComposerProps & { readonly person: PersonId }) {
 					// Answered without a handover: its host sent it itself, and its held files are let go.
 					if (result.ok) {
 						files?.handOver();
-						store.acknowledged(start.number);
+						store.acknowledged(start.requestId);
 						return;
 					}
 					files?.back();

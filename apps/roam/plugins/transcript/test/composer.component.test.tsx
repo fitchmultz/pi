@@ -350,6 +350,33 @@ describe("the composer", () => {
 		assert.deepEqual(w.calls("submit"), [], "nothing sent");
 	});
 
+	it("keeps no pending recovery action for /compact while it is out", async () => {
+		const w = await opened("", { as: "editor" });
+		const writer = await w.probe();
+		await writer.seed({ count: 2, from: w.reader }, context);
+		const held = w.page.calls.hold(AgentConversation, "compact");
+		await w.type("/compact keep");
+		await w.send();
+		await held.made;
+		const pending = Object.values<string>(localStorage).flatMap((raw) => {
+			let parsed: unknown;
+			try {
+				parsed = JSON.parse(raw);
+			} catch {
+				return [];
+			}
+			if (typeof parsed !== "object" || parsed === null || !("value" in parsed)) return [];
+			const stored = parsed.value;
+			if (typeof stored !== "object" || stored === null || !("pending" in stored)) return [];
+			return Array.isArray(stored.pending) ? stored.pending : [];
+		});
+		assert.deepEqual(pending, [], "an intercepted /compact is never pending recovery");
+		held.release();
+		await writer.letAnswer(context);
+		await w.page.loaded();
+		await present("[data-transcript-marker=compacted]:not([data-active])");
+	});
+
 	it("/compact without Configure is a message as typed, and the / list doesn't offer it", async () => {
 		const w = await opened("");
 		// Two edits: key by key, Floating UI reports a ResizeObserver loop resizing the empty suggestions popup.

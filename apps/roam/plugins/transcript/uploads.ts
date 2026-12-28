@@ -382,6 +382,24 @@ function draftUploads(handle: SlotHandle<UploadsData | undefined>, store: DraftS
 	const write = (next: Partial<UploadsData>) => {
 		handle.set({ ...data(), ...next });
 	};
+	/**
+	 * Gives each file an edited interrupted send lost its attach-again state on a fresh page, before `follow` checks
+	 * its chip against the slot's states.
+	 */
+	const restoreLost = () => {
+		const lost = store.lost();
+		if (lost.length === 0) return;
+		const current = data();
+		let states = current.states;
+		let changed = false;
+		for (const { id, label } of lost) {
+			if (states[id] !== undefined) continue;
+			states = { ...states, [id]: { kind: "failed", name: label, why: "attached before an update", lost: true } };
+			changed = true;
+		}
+		if (changed) handle.set({ ...current, states });
+	};
+	restoreLost();
 	/** The sends' files with `changed`'s waiting (`true`) or not (`false`). */
 	const sendingWith = (changed: readonly Job[], waits: boolean): UploadsData["sending"] => {
 		let sending = data().sending ?? NO_SENDING;

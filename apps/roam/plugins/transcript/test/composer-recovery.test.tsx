@@ -117,6 +117,71 @@ await it("dismisses a pending send the server already has, without sending it ag
 	assert.equal(document.querySelector("[data-transcript-action='retry']"), null);
 });
 
+await it("keeps a newer send's recovery when a dismissed send's delayed check says it was admitted", async () => {
+	const pending = {
+		send: 1,
+		message: ["first"],
+		requestId: "req-dismissed",
+		how: { whenBusy: "steer", to: "agent" },
+	};
+	const page = await storedPage((person) => ({
+		[key(person)]: record({ words: [], pending: [pending] }),
+	}));
+	const sent: Sent[] = [];
+	let admitDismissed: ((admitted: boolean) => void) | undefined;
+	let rejectSecond: ((error: unknown) => void) | undefined;
+	page.render(
+		<Known>
+			<MessageComposer
+				draft="recovery"
+				where={{ workspace: page.pi, session: ids.session("deploy") }}
+				checkSent={({ requestId }) => {
+					if (requestId === "req-dismissed") {
+						return new Promise<boolean>((resolve) => {
+							admitDismissed = resolve;
+						});
+					}
+					return Promise.resolve(false);
+				}}
+				send={(parts, how) => {
+					sent.push({ parts, how });
+					return new Promise((_resolve, reject) => {
+						rejectSecond = reject;
+					});
+				}}
+			/>
+		</Known>,
+	);
+	await waitFor(() => assert.ok(admitDismissed !== undefined, "the dismissed send's check is out"));
+	const row = await present("[data-composer-unsent]");
+	assert.match(row.textContent, /first/);
+	const dismiss = await present("[data-transcript-action='dismiss']");
+	await page.user.click(dismiss);
+	await gone("[data-composer-unsent]");
+	const fieldElement = await present("[data-message]");
+	await page.user.click(fieldElement);
+	await page.user.keyboard("second");
+	const send = await present("[data-composer-send]");
+	await page.user.click(send);
+	await waitFor(() => assert.equal(sent.length, 1));
+	await waitFor(() => assert.equal(field(), ""));
+	const reject = rejectSecond;
+	assert.ok(reject !== undefined, "the second send is waiting");
+	reject(new ChordError({ code: "unavailable", message: "the link closed" }));
+	const second = await present("[data-composer-unsent]");
+	await waitFor(() => assert.match(second.textContent, /second/));
+	assert.deepEqual(sentAt(sent, 0).parts, ["second"]);
+	const admit = admitDismissed;
+	assert.ok(admit !== undefined, "the dismissed send's check is still out");
+	admit(true);
+	await new Promise<void>((resolve) => {
+		requestAnimationFrame(() => resolve());
+	});
+	const kept = document.querySelector<HTMLElement>("[data-composer-unsent]");
+	assert.ok(kept !== null, "the newer send's recovery stays after the old acknowledgement");
+	assert.match(kept.textContent, /second/);
+});
+
 await it("keeps a send unconfirmed by a disconnect as its own recovery action with its original id, never merged into a newer draft", async () => {
 	const page = await storedPage();
 	const sent: Sent[] = [];
@@ -366,6 +431,39 @@ await it("edits an upload-interrupted send into the box only when empty, keeping
 		return [stored.lost];
 	});
 	assert.deepEqual(lost, [[{ id: "u1", label: "photo.png", at: 1 }]], "the lost file stays durable");
+});
+
+await it("keeps an edited upload-interrupted send's lost chip and warning after a reload and typing", async () => {
+	const page = await storedPage((person) => ({
+		[key(person)]: record({
+			words: ["see ", " here"],
+			pending: [],
+			lost: [{ id: "u1", label: "photo.png", at: 1 }],
+		}),
+	}));
+	const sent: Sent[] = [];
+	page.render(
+		<Known>
+			<MessageComposer {...composer(page, sent, async () => false)} />
+		</Known>,
+	);
+	await waitFor(() => {
+		assert.match(field(), /see/);
+		assert.match(field(), /here/);
+	});
+	await present("[data-message] [data-chip-kind='upload'][data-upload='failed']");
+	const message = await present("[data-message]");
+	await page.user.click(message);
+	await page.user.keyboard("{End}!");
+	await waitFor(() => assert.match(field(), /!/));
+	await new Promise<void>((resolve) => {
+		requestAnimationFrame(() => resolve());
+	});
+	const chip = await present("[data-message] [data-chip-kind='upload']");
+	assert.match(chip.textContent, /photo\.png/);
+	const warning = await present("[data-upload-unheld]");
+	assert.match(warning.textContent, /photo\.png was attached before an update/);
+	assert.equal(sent.length, 0, "typing never sends");
 });
 
 await it("never keeps a new-session screen send as pending recovery", async () => {

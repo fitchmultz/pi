@@ -37,6 +37,8 @@ export type ShownModelChoice = {
 	readonly choose: (choice: ModelChoice) => void;
 	/** Until a send confirms the shown pick at the worker, wait for its write and send with that expectation. */
 	readonly afterPick: PickGuard | undefined;
+	/** The model pick a waiting send must confirm at the worker; `undefined` when none waits. */
+	readonly expected: ModelChoice | undefined;
 };
 
 /**
@@ -144,7 +146,10 @@ export function useModelChoice(
 				? accepted
 				: undefined;
 	// One answer while its parts are: a caller may key a memo on it.
-	return useMemo(() => ({ chosen, notice, choose, afterPick: guard?.afterPick }), [chosen, notice, choose, guard]);
+	return useMemo(
+		() => ({ chosen, expected: guard?.choice, notice, choose, afterPick: guard?.afterPick }),
+		[chosen, notice, choose, guard],
+	);
 }
 
 /**

@@ -254,7 +254,7 @@ function Wired(
 	const chat = access.kind === "shared" ? mode : undefined;
 	// A pending check isn't a solo session. Keep the composer mounted so typing, focus and uploads survive it.
 	const pending = mode?.on === true && access.kind === "loading";
-	const { afterPick } = choice;
+	const { afterPick, expected: expectedPick } = choice;
 	const { overlap: sending } = useAction(sender);
 	const errorText = useErrorText();
 	const send = useCallback(
@@ -269,11 +269,16 @@ function Wired(
 				if (result.kind === "failed") throw new Error(result.error);
 				return;
 			}
+			const requestId = given ?? uuidv7();
+			const waitsForPick = afterPick !== undefined && !(to === "people" && !mentionsOwnAgent(parts, session));
+			const expected = expectedModel ?? (waitsForPick ? expectedPick : undefined);
+			// Persist the pick the send will name before waiting for its write, so recovery after a reload keeps it.
+			if (expected !== undefined && person !== undefined)
+				draftStoreOf(host, person, draft).setExpectedModel(requestId, expected);
 			// An archived subagent is restored before it gets the message (a refused restore sends nothing).
 			if (restore?.kind === "archived") await restore.archive.archiveAgent({ conversation, archived: false }, ctx);
 			// After the messages handed into this conversation before it (a new session's first one, on its way).
 			await handedOut(host, session, conversation, ctx);
-			const requestId = given ?? uuidv7();
 			const input = { parts: [...parts], whenBusy, to, requestId };
 			const submit = async (pick?: ModelChoice) => {
 				try {
@@ -285,11 +290,10 @@ function Wired(
 			};
 			// A recovered send already carries the model pick its original send expected: the worker checks it.
 			if (expectedModel !== undefined) return submit(expectedModel);
-			if (afterPick === undefined || (to === "people" && !mentionsOwnAgent(parts, session))) return submit();
+			if (afterPick === undefined || !waitsForPick) return submit();
 			// Keep the feed held across both waits, even if the person leaves the session.
 			const result = await sending(() =>
 				afterPick(async (expectedModel) => {
-					if (person !== undefined) draftStoreOf(host, person, draft).setExpectedModel(requestId, expectedModel);
 					await submit(expectedModel);
 				}, ctx).then(
 					() => ({ ok: true as const }),
@@ -299,7 +303,26 @@ function Wired(
 			if (result.kind === "failed") throw new Error(result.error);
 			if (!result.value.ok) throw result.value.error;
 		},
-		[sender, restore, conversation, compact, host, session, pending, t, afterPick, sending, person, draft, errorText],
+		[
+			sender,
+			restore,
+			conversation,
+			compact,
+			host,
+			session,
+			pending,
+			t,
+			afterPick,
+			expectedPick,
+			sending,
+			person,
+			draft,
+			errorText,
+		],
+	);
+	const recovers = useCallback(
+		(parts: readonly SendPart[]) => compact === undefined || compactAsked(parts) === undefined,
+		[compact],
 	);
 	const checkSent = useMemo<ComposerProps["checkSent"]>(
 		() => (sender === undefined ? undefined : (request, ctx) => sender.sent(request, ctx)),
@@ -356,6 +379,7 @@ function Wired(
 					where={where}
 					send={send}
 					checkSent={checkSent}
+					recovers={recovers}
 					check={check}
 					stop={busy ? stop : undefined}
 					footer={footer}

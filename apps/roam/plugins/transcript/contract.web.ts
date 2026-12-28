@@ -242,6 +242,12 @@ export type ComposerProps = {
 	 */
 	readonly checkSent?: ((request: { readonly requestId: string }, context: Context) => Promise<boolean>) | undefined;
 	/**
+	 * Whether a send of `parts` is kept pending until answered, for recovery after a page load or lost answer: left
+	 * out, a session send is. The session's composer returns false for a command it intercepts (`/compact`), which never
+	 * reaches Durable and must not come back as a retry. Read at send time, as `send`.
+	 */
+	readonly recovers?: ((parts: readonly SendPart[]) => boolean) | undefined;
+	/**
 	 * Given while the agent works and the person may stop it: Stop replaces Send while the field is empty, and Escape
 	 * stops then (not while something is written). Read when pressed, as `send`.
 	 */

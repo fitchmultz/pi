@@ -269,9 +269,33 @@ describe("a draft", () => {
 		assert.equal(drafts.read().unsent[0]!.sending, true, "a retry shows while it is out");
 		drafts.unresolved(1);
 		assert.equal(drafts.read().unsent[0]!.sending, false, "an unknown outcome stays recovery");
-		drafts.acknowledged(1);
+		drafts.acknowledged(requestId);
 		assert.deepEqual(drafts.read().unsent, []);
 		assert.deepEqual(drafts.read().value, ["second"], "acknowledging leaves the newer draft alone");
+	});
+
+	it("acknowledges pending sends by request id, not the send number a later send reuses", async () => {
+		const pending = {
+			send: 1,
+			message: ["first"],
+			requestId: "req-old",
+			how: { whenBusy: "steer", to: "agent" },
+		};
+		const { drafts } = await opened((person) => ({
+			[key(person)]: record({ words: [], pending: [pending] }),
+		}));
+		drafts.dismissed(1);
+		const start = drafts.sent(["second"] satisfies Message, { whenBusy: "steer", to: "agent" });
+		assert.equal(start.number, 1, "the new page reuses the dismissed send's number");
+		drafts.unresolved(start.number);
+		drafts.acknowledged("req-old");
+		assert.deepEqual(
+			drafts.read().unsent.map((entry) => entry.requestId),
+			[start.requestId],
+			"the old acknowledgement leaves the new send pending",
+		);
+		drafts.acknowledged(start.requestId);
+		assert.deepEqual(drafts.read().unsent, []);
 	});
 
 	it("keeps a send waiting on uploads separate from a later draft, by its names and words, never a retry", async () => {
@@ -314,7 +338,7 @@ describe("a draft", () => {
 			drafts.read().unsent.map((entry) => entry.requestId),
 			["req-upload"],
 		);
-		drafts.acknowledged(start.number);
+		drafts.acknowledged(start.requestId);
 		assert.deepEqual(
 			drafts.read().unsent.map((entry) => entry.requestId),
 			["req-upload"],

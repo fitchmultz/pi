@@ -83,8 +83,8 @@ export type DraftStore = {
 	readonly sent: (message?: Message, how?: SendHow, recover?: boolean) => SendStart;
 	/** Updates pending send `send`'s message just before it goes out (its uploads landed as mentions). */
 	readonly beginSend: (send: number, message: Message) => void;
-	/** Send `send` answered: drops its pending record and identity, leaving any draft written since untouched. */
-	readonly acknowledged: (send: number) => void;
+	/** Send `requestId` answered: drops its pending record and identity, leaving any draft written since untouched. */
+	readonly acknowledged: (requestId: string) => void;
 	/**
 	 * Send `send`'s outcome is unknown: keeps its pending record, now shown as a recovery action. `modelRefused` marks
 	 * a known model refusal, whose words may also be edited back into an empty draft.
@@ -102,6 +102,8 @@ export type DraftStore = {
 	readonly editUnsent: (send: number) => boolean;
 	/** Keeps the model pick `requestId`'s worker must apply with the pending send it belongs to. */
 	readonly setExpectedModel: (requestId: string, expectedModel: ModelChoice) => void;
+	/** Files an interrupted upload send lost that are still in the draft as attach-again chips. */
+	readonly lost: () => readonly UnsentAttachment[];
 	/** The model pick pending send `requestId` carries, if any. */
 	readonly pendingExpectedModel: (requestId: string) => ModelChoice | undefined;
 	/**
@@ -458,6 +460,7 @@ function draftStore(words: SlotHandle<Message | StoredDraft>, state: SlotHandle<
 		edit: (value) => {
 			if (value !== read().value) write(value);
 		},
+		lost: () => partsOf(words.read()).lost,
 		sent: (message, how, recover = true) => {
 			const now = state.read();
 			const data = partsOf(words.read());
@@ -516,14 +519,14 @@ function draftStore(words: SlotHandle<Message | StoredDraft>, state: SlotHandle<
 			next[at] = updated;
 			setPending(next);
 		},
-		acknowledged: (send) => {
-			stopSend(send);
-			const had = partsOf(words.read()).pending.some((each) => each.send === send);
-			if (!had) {
-				bump();
-				return;
-			}
-			setPending(dropPending(send));
+		acknowledged: (requestId) => {
+			const data = partsOf(words.read());
+			const pending = data.pending.filter((each) => each.requestId !== requestId);
+			const sends = new Set<number>();
+			for (const each of data.pending) if (each.requestId === requestId) sends.add(each.send);
+			for (const [send, start] of outgoing) if (start.requestId === requestId) sends.add(send);
+			for (const send of sends) stopSend(send);
+			if (pending.length !== data.pending.length) setPending(pending);
 			bump();
 		},
 		unresolved: (send, modelRefused = false) => {

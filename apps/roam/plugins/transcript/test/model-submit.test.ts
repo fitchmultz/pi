@@ -87,6 +87,25 @@ await describe("a send right after a pick", { skip: BROWSER_SKIP }, async () => 
 				const racing = await browser.evaluate<boolean>(
 					`window.gate.held.some(([, , bytes]) => /"high"|Check the selection/.test(new TextDecoder().decode(new Uint8Array(bytes))))`,
 				);
+				const expected = await browser.evaluate<{
+					readonly provider?: unknown;
+					readonly model?: unknown;
+					readonly thinking?: unknown;
+				} | null>(`(() => {
+					for (let index = 0; index < localStorage.length; index++) {
+						const raw = localStorage.getItem(localStorage.key(index));
+						if (raw === null) continue;
+						try {
+							const stored = JSON.parse(raw)?.value?.pending;
+							if (Array.isArray(stored) && stored.length > 0) return stored[0]?.expectedModel ?? null;
+						} catch {}
+					}
+					return null;
+				})()`);
+				assert.ok(expected !== null, "the send is kept pending right away with its expected model");
+				assert.equal(expected.provider, next, "its expected provider is stored before the pick lands");
+				assert.equal(expected.model, "faux-thinking", "its expected model is stored before the pick lands");
+				assert.equal(expected.thinking, "high", "its expected thinking level is stored before the pick lands");
 				await releaseFrames(page);
 				const answer = '[data-transcript-answer="final"] p';
 				await browser.wait(`document.querySelector('${answer}') !== null`);
