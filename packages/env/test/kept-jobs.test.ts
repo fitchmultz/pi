@@ -656,15 +656,13 @@ describe("kept jobs", () => {
 		const rawShell = readFileSync(shellLog, "utf8");
 		expect(rawShell).toContain(windows ? "SHELL-yes" : "SHELL=yes SUM=42\n");
 
-		await expect(
-			startJob(connection, {
-				scope,
-				id: "../bad-id",
-				cwd: place.tmpdir,
-				command: node(""),
-				logPath: logFile(place, "invalid-id"),
-			}),
-		).rejects.toMatchObject({ code: "EINVAL" });
+		const opaque = "../task name/机器".repeat(100);
+		const options = { scope, cwd: place.tmpdir, command: node(""), logPath: logFile(place, "opaque-id") };
+		await startJob(connection, { ...options, id: opaque });
+		expect((await waitJob(connection, scope, opaque)).id).toBe(opaque);
+		for (const id of ["", "a\0b"]) {
+			await expect(startJob(connection, { ...options, id })).rejects.toMatchObject({ code: "EINVAL" });
+		}
 		await expect(
 			startJob(connection, {
 				scope,

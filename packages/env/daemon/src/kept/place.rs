@@ -119,10 +119,7 @@ pub fn job_file_id(scope: &str, id: &str) -> String {
 }
 
 pub fn valid_job_id(id: &str) -> bool {
-    (1..=200).contains(&id.len())
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b))
+    !id.is_empty() && !id.contains('\0')
 }
 
 pub fn valid_job_file_id(id: &str) -> bool {
@@ -209,8 +206,11 @@ mod tests {
         assert!(valid_job_file_id(&id));
         assert!(!valid_id(&id));
         assert_ne!(id, job_file_id("other", "a:b"));
-        assert!(!valid_job_id("../escape"));
-        assert!(!valid_job_id(&"a".repeat(201)));
+        assert!(!valid_job_id(""));
+        assert!(!valid_job_id("a\0b"));
+        let long = "../task name/机器".repeat(100);
+        assert!(valid_job_id(&long));
+        assert!(valid_job_file_id(&job_file_id("scope", &long)));
     }
 
     #[test]

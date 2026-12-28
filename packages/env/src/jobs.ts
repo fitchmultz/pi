@@ -32,7 +32,7 @@ export interface KeptJob {
 export interface JobOptions {
 	/** Scope isolating jobs across callers; only requests naming the same scope see the job. */
 	scope: string;
-	/** Caller-chosen job id (`^[A-Za-z0-9_.:-]{1,200}$`); unique per scope. */
+	/** Caller-chosen nonempty job id without NUL characters; unique per scope. */
 	id: string;
 	/** Absolute working directory for the job; it must exist. */
 	cwd: string;

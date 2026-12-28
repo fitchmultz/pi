@@ -328,7 +328,8 @@ With feature `keptJobs`, a non-interactive command can run detached from the con
 connection can inspect it, read byte ranges from its log, attach for replay and live output, wait for completion,
 cancel it, or remove its runtime record.
 
-Each job is identified by `(scope, id)` where `id` matches `^[A-Za-z0-9_.:-]{1,200}$`. Holders live in the same
+Each job is identified by `(scope, id)`. The ID is a nonempty string without NUL characters, hashed for storage
+instead of interpreted as a path. Holders live in the same
 private runtime and scope folders as kept terminals ("Where holders live"), under deterministic file IDs
 `j-<10 hex>` derived from `SHA-256("job\0<scope>\0<id>")` (so `ptyList` ignores them and socket paths stay within
 the same length limit). Each job uses `<fileId>.claim` (an exclusively locked claim file), `<fileId>.json` (atomic
