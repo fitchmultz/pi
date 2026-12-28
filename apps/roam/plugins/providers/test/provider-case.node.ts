@@ -1,6 +1,7 @@
 // What the model providers' component tests do in the test process: a provider a person made and signed in to, its
 // configuration as its Admin or an owner set it before the case, a sign-in finished again, and the Pi's own models.json.
 
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
@@ -129,6 +130,15 @@ export async function requested(provider: ProviderId, kind: KindName, model: str
  */
 export async function modelsJson(providers: object | undefined, name: string): Promise<ProviderId> {
 	return writeModelsJson(providers, name);
+}
+
+/** A coding-agent sign-in in this test server's temporary home. */
+export async function sharedKey(key: string | null): Promise<void> {
+	const dir = join(caseServer().home, ".pi", "agent");
+	const path = join(dir, "auth.json");
+	if (key === null) return rm(path, { force: true });
+	await mkdir(dir, { recursive: true, mode: 0o700 });
+	await writeFile(path, JSON.stringify({ anthropic: { type: "api_key", key } }), { mode: 0o600 });
 }
 
 /** Model provider `provider`'s configuration's revision now. */

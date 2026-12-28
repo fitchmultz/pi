@@ -72,6 +72,8 @@ function SourceText({ source }: { readonly source: LoginSourceInfo }) {
 	switch (source.kind) {
 		case "stored":
 			return t("keyStored");
+		case "shared":
+			return t("keyShared");
 		case "none":
 			return t("keyNone");
 		case "config-value": {

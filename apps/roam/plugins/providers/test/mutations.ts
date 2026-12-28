@@ -930,8 +930,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1422: a request of a kept provider uses its file's key",
 		file: `${P}/model-provider-store.ts`,
-		find: 'const from = fileKey === undefined ? row.keyFrom : ("file" as const);',
-		replace: "const from = row.keyFrom;",
+		find: 'const configured = fileKey === undefined ? row.keyFrom : ("file" as const);',
+		replace: "const configured = row.keyFrom;",
 		tests: [`${P}/test/models-file.test.ts`],
 	},
 	{
