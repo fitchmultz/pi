@@ -23,3 +23,15 @@ it("bounds image dimensions and recording names even when many attachments share
 		expect(roughWireUpperBoundBytes(messages)).toBeGreaterThanOrEqual(measureInlineRequestBytes(messages));
 	}
 });
+
+it("counts multi-part JSON separators in the rough wire upper bound", () => {
+	const image = { type: "image", mimeType: "image/png", data: "A".repeat(1024) } as const;
+	const messages: Message[] = [
+		{
+			role: "user",
+			timestamp: 0,
+			content: Array.from({ length: 128 }, () => image),
+		},
+	];
+	expect(roughWireUpperBoundBytes(messages)).toBeGreaterThanOrEqual(measureInlineRequestBytes(messages));
+});

@@ -30,7 +30,7 @@ import { useSessionSide } from "./contract.web.ts";
 import { useMentionTypes } from "./mention-chip.tsx";
 import { messages } from "./messages.ts";
 import { usePathFound } from "./path-mentions.ts";
-import type { PictureUrls } from "./picture-urls.ts";
+import { occurrence, type PictureUrls } from "./picture-urls.ts";
 
 /** A picture as the viewer shows it: Elanor's item, and the file it is (as the tool was given it), when it is one. */
 export type PictureItem = ImageViewerItem & { readonly image: ImageReference; readonly file?: string | undefined };
@@ -159,16 +159,23 @@ function SavePicture({ urls }: { readonly urls: PictureUrls }) {
 	const { image } = picture;
 	const action = useAction(urls.owner);
 	const state = useSyncExternalStore(urls.subscribe, () => urls.state(image));
-	const pending = useRef<PictureItem | undefined>(undefined);
+	const pending = useRef(new Map<string, PictureItem>());
+	useEffect(() => {
+		const flush = () => {
+			for (const [key, requested] of pending.current) {
+				const next = urls.state(requested.image);
+				if (next.kind === "loading") continue;
+				pending.current.delete(key);
+				if (next.kind === "loaded") download(requested, next.src);
+			}
+		};
+		const unsubscribe = urls.subscribe(flush);
+		flush();
+		return unsubscribe;
+	}, [urls]);
 	useEffect(() => {
 		urls.refreshLink(image);
 	}, [urls, image]);
-	useEffect(() => {
-		if (state.kind === "loading") return;
-		const requested = pending.current;
-		pending.current = undefined;
-		if (requested === picture && state.kind === "loaded") download(picture, state.src);
-	}, [picture, state]);
 	if (state.kind === "failed") {
 		return (
 			<Button data-transcript-viewer-retry="" onClick={() => urls.retry(image, action.overlap)}>
@@ -177,7 +184,7 @@ function SavePicture({ urls }: { readonly urls: PictureUrls }) {
 		);
 	}
 	const save = () => {
-		if (urls.refreshLink(image)) pending.current = picture;
+		if (urls.refreshLink(image)) pending.current.set(occurrence(image), picture);
 		else if (state.kind === "loaded") download(picture, state.src);
 	};
 	return (

@@ -41,8 +41,9 @@ function Grid({ images, file }: { readonly images: readonly ImageReference[]; re
 							width: state.width,
 							height: state.height,
 							alt: t("imageOf", index + 1, images.length),
-							// What Download saves it as: its file's name, else its place in the gallery and its type's extension.
+							// What Download saves it as: its name, else its file's name, else its place and type's extension.
 							filename:
+								images[index]?.filename ||
 								(file === undefined ? "" : lastName(file)) ||
 								`image-${index + 1}.${extensionOf(images[index]!.mimeType)}`,
 							file,
