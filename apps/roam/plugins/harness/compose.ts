@@ -4,7 +4,7 @@
 
 import { type ComposeContext, checkValue, type RegistryTable, type TableItem } from "@earendil-works/pi-roam/v1";
 import type { Extension } from "@earendil-works/pi-roam/v1/worker";
-import { RETRY_FIELDS, ReasoningPersistence, STREAM_FIELDS, validateMaxTurns } from "./contract.ts";
+import { CompactionSettings, RETRY_FIELDS, ReasoningPersistence, STREAM_FIELDS, validateMaxTurns } from "./contract.ts";
 import type { RunAgentSettings, RunSettings } from "./contract.worker.ts";
 
 /**
@@ -40,29 +40,57 @@ export function pluginsByName(
 const PI_ROAM_RUN_SETTINGS: RunSettings = { steeringMode: "all", followUpMode: "all" };
 
 /**
- * `HarnessSettings`' value: each top-level field from the first contribution (by plugin name) that sets it; another
- * that sets it too is reported, that field of it left out. An object field is one field (not merged across plugins).
+ * `HarnessSettings`' value: each field (each subfield for compaction) from the first plugin by name that sets it.
  * A field no contribution sets is Pi Roam's (`PI_ROAM_RUN_SETTINGS`), else Durable's default.
  */
 export function runSettings(table: RegistryTable<RunSettings>, { report }: ComposeContext): RunSettings {
 	const settings: Record<string, unknown> = {};
+	const compaction: Record<string, unknown> = {};
 	const owners = new Map<string, string>();
-	for (const { value, plugin } of table) {
-		for (const [field, setting] of Object.entries(value)) {
+	const claim = (field: string, plugin: string) => {
+		const owner = owners.get(field);
+		if (owner !== undefined) {
+			report({ message: `the run setting "${field}" is set twice`, plugins: [owner, plugin] });
+			return false;
+		}
+		owners.set(field, plugin);
+		return true;
+	};
+	for (const {
+		value: { compaction: policy, ...rest },
+		plugin,
+	} of table) {
+		for (const [field, setting] of Object.entries(policy ?? {})) {
 			if (setting === undefined) continue;
-			const owner = owners.get(field);
-			if (owner !== undefined) {
-				report({ message: `the run setting "${field}" is set twice`, plugins: [owner, plugin] });
-				continue;
+			const error =
+				field === "softReminder"
+					? softReminderError(setting)
+					: checkValue(CompactionSettings, { [field]: setting });
+			if (error !== undefined) {
+				report({ message: `invalid compaction.${field}: ${error}`, plugins: [plugin] });
+			} else if (claim(`compaction.${field}`, plugin)) {
+				compaction[field] = setting;
 			}
+		}
+		for (const [field, setting] of Object.entries(rest)) {
 			const validated = validateField(field, setting, plugin, report);
-			if (validated === undefined) continue;
-			owners.set(field, plugin);
-			settings[field] = validated;
+			if (validated !== undefined && claim(field, plugin)) settings[field] = validated;
 		}
 	}
+	if (Object.keys(compaction).length > 0) settings.compaction = compaction;
 	// Built from the contributions' own fields: each one a field of `RunSettings`.
 	return { ...PI_ROAM_RUN_SETTINGS, ...(settings as RunSettings) };
+}
+
+/** The `softReminder` hook is a function, so validate it and its numeric threshold here rather than by schema. */
+function softReminderError(value: unknown): string | undefined {
+	if (typeof value !== "object" || value === null) return "expected an object with threshold and hook";
+	const { threshold, hook } = value as { readonly threshold?: unknown; readonly hook?: unknown };
+	if (typeof threshold !== "number" || !(threshold > 0 && threshold < 1)) {
+		return "threshold must be between 0 and 1";
+	}
+	if (typeof hook !== "function") return "hook must be a function";
+	return undefined;
 }
 
 /** Validates typed run setting fields (`stream`, `retry`, `agent`), dropping invalid entries and reporting them. */
@@ -78,7 +106,7 @@ function validateField(field: string, value: unknown, plugin: string, report: Co
 			report({ message: `invalid ${field}.${key}`, plugins: [plugin] });
 			delete options[key];
 		}
-		return options;
+		return Object.keys(options).length === 0 ? undefined : options;
 	}
 	if (field === "agent" && typeof value === "object" && value !== null) {
 		const raw = value as RunAgentSettings;
@@ -102,7 +130,7 @@ function validateField(field: string, value: unknown, plugin: string, report: Co
 				report({ message: "invalid agent.renewPersistentDeadline: expected boolean", plugins: [plugin] });
 			} else agent.renewPersistentDeadline = raw.renewPersistentDeadline;
 		}
-		return agent;
+		return Object.keys(agent).length === 0 ? undefined : agent;
 	}
 	return value;
 }

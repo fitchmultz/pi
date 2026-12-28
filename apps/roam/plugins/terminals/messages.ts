@@ -77,6 +77,8 @@ export const messages = terminalsPlugin.messages({
 		exited: (code: number) => `Exited with code ${code}`,
 		exitedUnknown: "Exited",
 		startAgain: "Start again here",
+		/** The footer's Reattach for an ended terminal that was attached to a tmux session. */
+		reattach: "Reattach",
 		/** The footer's Fit: the terminal takes this view's size (another page sized it, or this one's box changed). */
 		fit: "Fit to window",
 		fitTitle: "Size the terminal to this window",

@@ -60,6 +60,7 @@ export const catalog = {
 		exited: (code: number) => `已退出，退出码 ${code}`,
 		exitedUnknown: "已退出",
 		startAgain: "在此重新启动",
+		reattach: "重新连接",
 		fit: "适应窗口",
 		fitTitle: "将终端大小调整为适应此窗口",
 		running: "运行中",

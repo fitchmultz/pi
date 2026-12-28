@@ -39,7 +39,7 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import { MachineId } from "@earendil-works/pi-roam/v1/environments";
 import {
-	CompactionProviderSummary,
+	CompactionSettings as CompactionSchema,
 	ConversationKey,
 	InputAuthor,
 	Location,
@@ -47,6 +47,7 @@ import {
 	MaxTurns,
 	MODEL_CHOICE_FIELDS,
 	ModelChoice,
+	COMPACTION_FIELDS_V1 as POLICY_V1,
 	SentMention,
 	ToolsAllowlist,
 } from "@earendil-works/pi-roam/v1/harness";
@@ -136,12 +137,6 @@ export type MaxTurnsOrNull = Static<typeof MaxTurnsOrNull>;
  * Durable's compaction policy, each field optional (a conversation's own replaces the run settings' field): the token
  * counts integers of 0 or more, as Durable's `configure()` takes them (it throws a `RangeError` for anything else).
  */
-const POLICY_V1 = {
-	enabled: opt(bool()),
-	reserveTokens: opt(int({ min: 0 })),
-	keepRecentTokens: opt(int({ min: 0 })),
-	backgroundTokens: opt(int({ min: 0 })),
-};
 export const CompactionOrNullV1 = union([obj({ ...POLICY_V1, modelOverrides: opt(map(obj(POLICY_V1))) }), nul()]);
 const POLICY_V2 = {
 	...POLICY_V1,
@@ -149,13 +144,12 @@ const POLICY_V2 = {
 	pruneSearchTools: opt(bool()),
 };
 export const CompactionOrNullV2 = union([obj({ ...POLICY_V2, modelOverrides: opt(map(obj(POLICY_V2))) }), nul()]);
-const POLICY = { ...POLICY_V2, providerSummary: opt(CompactionProviderSummary) };
 
 /**
  * A conversation's own compaction (Durable's `CompactionSettings`), checked at the wire: the policy, and overrides by
  * exact `"provider/modelId"`.
  */
-export const CompactionSettings = obj({ ...POLICY, modelOverrides: opt(map(obj(POLICY))) });
+export const CompactionSettings = CompactionSchema;
 
 /** A conversation's own compaction (see `CompactionSettings`). */
 export type CompactionSettings = Static<typeof CompactionSettings>;
@@ -880,7 +874,10 @@ export const COMPACT_COMMAND = "compact";
  * One agent conversation of a session (the main one or a subagent's), on the session's worker, as the people let in on
  * the session's agent thing reach it: Durable's conversation view (`null` until it arrived, and for a key that is no
  * conversation of the session) with media as references, earlier pages and attachment ranges (Read), `submit` (Send:
- * every message, a turn, a steering message, a queued follow-up, a chat message to the people: `to`), `withdraw` (Send: a queued message taken back, only
+ * every message, a turn, a steering message, a queued follow-up, a chat message to the people: `to`), `continueRun`
+ * (Send: continue an idle conversation after a failed run without duplicating its user message; `expectedModel`, an
+ * optional pick the worker must have applied at admission, as for `submit`), `sent` (Send: whether
+ * the caller's request id was already admitted, so a page load never retries a send Durable has), `withdraw` (Send: a queued message taken back, only
  * by its sender), `returned` and `take` (Send: the caller's queued messages Stops withdrew, live, each taken back
  * into a draft once, on any device), `abort` (Stop), `compact` (Configure: the earlier context summarized now, the
  * summary placed at once when idle, else at the run's next step) and `cancelCompaction` (Stop: one running compaction
@@ -891,7 +888,7 @@ export const COMPACT_COMMAND = "compact";
  */
 export const AgentConversation = sessionsPlugin.remote("agent-conversation", {
 	// An older holder waits `contract_mismatch` (a page from before reloads).
-	version: 3,
+	version: 5,
 	params: { session: SessionId, conversation: ConversationKey },
 	hostAddress: ({ session }) => Session({ session }),
 	admission: obj({}),
@@ -902,6 +899,9 @@ export const AgentConversation = sessionsPlugin.remote("agent-conversation", {
 		mediaInfo: method(union([MediaRef, obj({ kind: lit("seek"), ref: MediaRef })]), MediaInfo),
 		media: method(MediaRequest, MediaChunk),
 		submit: method(Send),
+		continueRun: method(obj({ expectedModel: opt(ModelChoice) })),
+		/** Whether the caller's request id already names an admitted submission (input or chat write). */
+		sent: method(obj({ requestId: str({ min: 1, max: 200 }) }), bool()),
 		withdraw: method(Withdraw, Withdrawal),
 		take: method(obj({ item: int({ min: 1 }) }), bool()),
 		abort: method(),
@@ -911,7 +911,7 @@ export const AgentConversation = sessionsPlugin.remote("agent-conversation", {
 	},
 	ticks: {
 		read: { gives: ["view", "entries", "mediaInfo", "media"] },
-		send: { gives: ["submit", "withdraw", "returned", "take"] },
+		send: { gives: ["submit", "continueRun", "sent", "withdraw", "returned", "take"] },
 		stop: { gives: ["abort", "cancelCompaction"] },
 		configure: { gives: ["compact"] },
 	},
@@ -927,8 +927,8 @@ const Costs = obj({
 });
 
 /**
- * What the session spent (see `SessionSpend`): its main conversation, and every conversation the worker follows (the
- * main one and each subagent, archived ones too) with its name, its `costs` (its `pi.usage`, the models' and tools'
+ * What the session spent (see `SessionSpend`): its main conversation, and every conversation in Durable (including
+ * archived and unregistered children) with its name, its `costs` (its `pi.usage`, the models' and tools'
  * buckets summed) and its newest answer that sent a prompt (`last`: `null` none, `"unknown"` none found where its worker
  * read back) by its entry (Durable's entry ids rise across the session, so the newest of several conversations' is the
  * highest) with what it cost.
@@ -951,7 +951,7 @@ export type Spend = Static<typeof SpendSchema>;
 /**
  * What session `session` spent, served on its worker from what it already follows of each conversation (the
  * reporter's one observer per conversation), so a page shows the session's total without holding every subagent's
- * transcript: `spend` (`Spend`), `null` until every conversation the session names was observed once (a worker just
+ * transcript: `spend` (`Spend`), `null` until every conversation in Durable was observed once (a worker just
  * started), then live: a new response or tool spend, a subagent added or renamed changes it. Its tick is named like the
  * agent thing's Read (`admitBySessionAccess`), which every holder has.
  */
@@ -1044,19 +1044,20 @@ export const FIRST_HERE = 4;
 /**
  * One conversation of session `session` as its composer shows it (target §18, `SessionComposer`), on the server, by
  * key: its model choice (its own, else the session's for the main conversation, else the model its worker reported for
- * another), the worker's applied model (including inherited reasoning settings), its subagent's name (`null`: not a subagent),
+ * another), the worker's applied model and persistent reasoning budget, its subagent's name (`null`: not a subagent),
  * and whether it is an archived subagent. A change of another
  * conversation tells it nothing. For people's pages: a person let in on the session's agent thing (`SessionAccess`'s
  * answer, live) and the server hold it; no worker.
  */
 export const ConversationChoice = sessionsPlugin.remote("conversation-choice", {
-	version: 2,
+	version: 3,
 	params: { session: SessionId, conversation: ConversationKey },
 	hostAddress: () => Server(),
 	admission: obj({}),
 	state: {
 		model: ModelChoiceOrNull,
 		applied: ModelChoiceOrNull,
+		persistent: union([PersistentStatus, nul()]),
 		name: union([str({ max: 200 }), nul()]),
 		archived: bool(),
 	},

@@ -83,6 +83,11 @@ export const messages = transcriptPlugin.messages({
 		answerFailed: "The answer failed",
 		runFailed: "The run ended without an answer",
 		pickModel: "Pick a model",
+		signInAgain: "Sign in again",
+		signInProviderAgain: (provider: string) => `Sign in to ${provider} again.`,
+		signInAgainDetail: "Sign in to this provider again.",
+		signInFailed: "This provider needed a sign-in again.",
+		signInProviderFailed: (provider: string) => `${provider} needed a sign-in again.`,
 		/**
 		 * A run's summary's part for a tool without its own: its name and count ("Used web_fetch 3 times"); `place`: the
 		 * first of the parts, or a later one ("…, used web_fetch").
@@ -103,6 +108,7 @@ export const messages = transcriptPlugin.messages({
 					: ms < 60_000
 						? `${Math.floor(ms / 1000)}s`
 						: `${Math.floor(ms / 60_000)}m ${String(Math.floor(ms / 1000) % 60).padStart(2, "0")}s`,
+		persistentRemaining: (time: string) => `Persistent · ${time} left`,
 		elapsed: (seconds: number) =>
 			seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, "0")}s`,
 		/**
@@ -278,6 +284,11 @@ export const messages = transcriptPlugin.messages({
 		/** The failed uploads' sentences (each `didntUpload` or its plugin's message) as one notice, in their order. */
 		uploadsFailed: (sentences: readonly string[]) => sentences.join(" "),
 		retry: "Retry",
+		/** A send kept apart from the editor after a page load or unknown outcome, with Retry and Dismiss. */
+		unsent: "Not sent",
+		dismissUnsent: "Dismiss",
+		/** An interrupted upload send back into an empty composer, its lost files named to attach again. */
+		editUnsent: "Edit",
 		/**
 		 * A failed upload's Retry once where it went is gone (its part left, another plugin gives a part of that name, or
 		 * another part attaches now).
@@ -294,6 +305,8 @@ export const messages = transcriptPlugin.messages({
 			names.length === 1
 				? `Not sent: ${names[0]} was attached before an update. Attach it again, or remove it.`
 				: `Not sent: ${LIST.format(names)} were attached before an update. Attach them again, or remove them.`,
+		/** One file of an interrupted upload send, as its chip says it was never had. */
+		uploadLost: (name: string) => `Not sent: ${name} was attached before an update. Attach it again, or remove it.`,
 		leftOut: (names: readonly string[], limit: string) =>
 			`${names.length === 1 ? "1 file wasn't" : `${formatNumber(names.length)} files weren't`} attached: ${LIST.format(
 				names.map((name) => `${name} is larger than ${limit}`),

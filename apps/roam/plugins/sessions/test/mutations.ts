@@ -525,9 +525,10 @@ const MUTATIONS: readonly Mutation[] = [
 		rule: "ERNDL-1485: a send's author is its admitted person; a request id each sender's own",
 		file: `${S}/agent-conversation.ts`,
 		// biome-ignore lint/suspicious/noTemplateCurlyInString: the source text searched for, a template literal there.
-		find: "const request = `sessions:${author.person}:${requestId}`;",
-		// biome-ignore lint/suspicious/noTemplateCurlyInString: the source text put in place, a template literal there.
-		replace: "const request = `sessions:${requestId}`;",
+		find: "const { text, mentions } = said(parts);\n\t\t\t\t\tconst { harness, conversation: opened } = await open(ctx);\n\t\t\t\t\tconst request = `sessions:${author.person}:${requestId}`;",
+		replace:
+			// biome-ignore lint/suspicious/noTemplateCurlyInString: the source text put in place, a template literal there.
+			"const { text, mentions } = said(parts);\n\t\t\t\t\tconst { harness, conversation: opened } = await open(ctx);\n\t\t\t\t\tconst request = `sessions:${requestId}`;",
 		tests: [`${S}/test/agent-conversation.test.ts`],
 		fails: "one input per sender",
 	},
@@ -558,8 +559,9 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1485: a send's author is the call's own caller, not the person the shared feed was made for",
 		file: `${S}/agent-conversation.ts`,
-		find: "const author = authorOf(ctx.principal);",
-		replace: "const author = authorOf(_principal);",
+		find: "submit: async ({ parts, whenBusy, to, requestId, maxTurns, expectedModel }, ctx) => {\n\t\t\t\t\tconst author = authorOf(ctx.principal);",
+		replace:
+			"submit: async ({ parts, whenBusy, to, requestId, maxTurns, expectedModel }, ctx) => {\n\t\t\t\t\tconst author = authorOf(_principal);",
 		tests: [`${S}/test/agent-conversation.test.ts`],
 		fails: "the desktop sign-in's name",
 	},

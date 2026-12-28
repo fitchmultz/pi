@@ -165,9 +165,9 @@ export type RunSettings = Omit<DurableSettings, "extensions"> & {
 };
 
 /**
- * Durable's run settings for the session, read at each use. Each top-level field has one owner: the first contribution
- * by plugin name that sets it; another that sets it too is reported and that field of it left out. An object field
- * (`stream`, `retry`, `compaction`) is one field, not merged across plugins. A field none sets: Pi Roam's queue modes
+ * Durable's run settings for the session, read at each use. The first plugin by name to set a field owns it; a
+ * duplicate is reported and left out. `compaction` merges one level deep, with an owner per subfield. Other objects
+ * (`stream`, `retry`, `agent`) have one owner each. A field none sets: Pi Roam's queue modes
  * (`steeringMode` and `followUpMode` `"all"`: queued inputs join together), else Durable's defaults.
  */
 export const HarnessSettings = harnessPlugin.registry<RunSettings, RunSettings>("settings", { version: 1 });
@@ -389,6 +389,16 @@ export type OpenHarness = {
 		),
 		context: Context,
 	): Promise<SubmissionId>;
+	/**
+	 * Continues `conversation` (the main one when `undefined`) after a failed run without duplicating the user's
+	 * message: waits as `ready` does, checks the end of the work, and with `expectedModel` waits for that pick to be
+	 * applied and checks it in the commit that admits the continuation, as `submit` does.
+	 */
+	continueRun(
+		conversation: ConversationKey | undefined,
+		options: { readonly expectedModel?: ModelChoice },
+		context: Context,
+	): Promise<void>;
 };
 
 /** The open harness (see `OpenHarness`); `undefined` until it is open. */

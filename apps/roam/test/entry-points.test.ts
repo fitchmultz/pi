@@ -28,6 +28,15 @@ import * as worker from "@earendil-works/pi-roam/v1/worker";
 import * as schema from "@earendil-works/pi-schema";
 import { parseAst } from "rolldown/parseAst";
 
+type Assert<T extends true> = T;
+type Summary = { provider: "anthropic"; mode: "prefix" };
+export type EntryPointContracts = [
+	Assert<Summary extends worker.ProviderSummaryRequest & server.ProviderSummaryRequest ? true : false>,
+	Assert<{ instructions: "x" } extends worker.ProviderSummaryRequest | server.ProviderSummaryRequest ? false : true>,
+	Assert<v1.SecretPromptId extends worker.SecretPromptId ? true : false>,
+	Assert<v1.SecretPromptOutcome extends Awaited<ReturnType<typeof worker.promptSecretAsAgents>> ? true : false>,
+];
+
 /** `module`'s exported names that none of `surfaces` exports, sorted. */
 function own(module: object, ...surfaces: readonly object[]): string[] {
 	return Object.keys(module)

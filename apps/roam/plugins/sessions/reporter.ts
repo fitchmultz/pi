@@ -19,7 +19,7 @@
 // went) ends it.
 //
 // What each conversation spent is read off the same views (`ConversationSpending`) and published for `SessionSpend`
-// (`spend.ts`), never to the server, once every conversation the settings name is followed and its spend known.
+// (`spend.ts`), never to the server. Durable also has conversations outside the settings: follow them for spend only.
 
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -42,6 +42,7 @@ import {
 import {
 	type ConversationKey,
 	conversationId,
+	conversationKey,
 	INPUT_ENTRY,
 	type ModelChoice,
 	sameModelChoice,
@@ -49,7 +50,9 @@ import {
 import type { ModelId, ProviderId } from "@earendil-works/pi-roam/v1/providers";
 import {
 	type AgentState,
+	type CommitObserver,
 	type ConversationView,
+	type Cursor,
 	LiveDoc,
 	type LiveState,
 	type PersistedMessage,
@@ -112,7 +115,8 @@ export function serveReporter(host: FacetHost<PiRoamPrincipal>): void {
 /** What the reporter saw of one conversation. */
 type Seen = {
 	readonly key: ConversationKey;
-	name: string;
+	/** Only the main conversation and registered agents have a name and go in reports to the server. */
+	name: string | undefined;
 	/**
 	 * Whether it was observed: its attachment answered, or a change came before it did (Durable §9.1). Until then it is
 	 * in no report: its run, model and times are unknown, never an idle stand-in.
@@ -169,6 +173,9 @@ export class Reporter {
 	/** Stops the watches of the open harness's deadline and `active`. */
 	#stopWatches: (() => void)[] = [];
 	readonly #followed = new Map<ConversationKey, Followed>();
+	#discovered = new Set<ConversationKey>();
+	#scanned = false;
+	#scanning = false;
 	/**
 	 * Counts the changes that may move where conversations work: the settings'. A location resolved at an older count is
 	 * read again.
@@ -199,37 +206,104 @@ export class Reporter {
 		this.#detachAll();
 		this.#harness = harness;
 		if (harness === undefined) return;
+		// A reporter reloaded during archive may see the prior harness after Durable closed.
+		if (harness.closing) return;
+		if (!this.#discover(harness)) {
+			this.#harness = undefined;
+			return;
+		}
 		this.#watch(harness, harness.deadline, "the deadline");
 		this.#watch(harness, harness.active, "whether a task can run");
 		this.sync();
 	}
 
 	/**
-	 * Follows the main conversation and every subagent the settings name now; stops following the others (ended); where
+	 * Subscribe before scanning so a child created during startup cannot fall between the two. Conversations persist
+	 * after their owning tasks finish. Their ids, not the live task graph, determine whose spend belongs here.
+	 */
+	#discover(harness: OpenHarness): boolean {
+		let detached = false;
+		const observer: CommitObserver = {
+			advance: ({ changes }) => {
+				if (!this.#scanned && !this.#scanning) {
+					queueMicrotask(() => {
+						if (!detached) void this.#scanConversations(harness);
+					});
+				}
+				for (const change of changes) {
+					if (change.type !== "conversation") continue;
+					const key = conversationKey(change.value.id);
+					this.#discovered.add(key);
+					// No Durable calls inside advance.
+					queueMicrotask(() => {
+						if (!detached && !harness.closing) this.#follow(harness, key);
+					});
+				}
+			},
+			end: () => {},
+		};
+		try {
+			const observation = harness.durable.observeCommits(observer);
+			this.#stopWatches.push(() => {
+				detached = true;
+				observation.detach();
+			});
+			return true;
+		} catch (error) {
+			if (!harness.closing) this.#failed("the session's commits", error);
+			return false;
+		}
+	}
+
+	/** Retry a failed scan only on a later settings change or commit. A detached pass cannot publish or clear a newer one. */
+	async #scanConversations(harness: OpenHarness): Promise<void> {
+		if (this.#scanned || this.#scanning || harness.closing) return;
+		this.#scanning = true;
+		const discovered = this.#discovered;
+		try {
+			let cursor: Cursor | undefined;
+			do {
+				const page = await harness.durable.commit((tx) => tx.scanConversations({}, 100, cursor), this.#context);
+				if (discovered !== this.#discovered || harness.closing) return;
+				for (const record of page.items) {
+					const key = conversationKey(record.id);
+					discovered.add(key);
+					this.#follow(harness, key);
+				}
+				cursor = page.next;
+			} while (cursor !== undefined);
+			this.#scanned = true;
+			this.#spendChanged();
+		} catch (error) {
+			if (discovered === this.#discovered && !harness.closing) this.#failed("the session's conversations", error);
+		} finally {
+			if (discovered === this.#discovered) this.#scanning = false;
+		}
+	}
+
+	/**
+	 * Reports the main conversation and every subagent the settings name now; where
 	 * each works is read again (a move). Nothing before the settings are known.
 	 */
 	sync(): void {
 		const harness = this.#harness;
 		const settings = this.#settings.value;
 		// A harness closing at the session's end is followed no further (its Durable refuses reads).
-		if (harness === undefined || harness.closing || settings === undefined || settings === null || !settings.known)
-			return;
+		if (harness === undefined || harness.closing || this.#gone) return;
+		if (!this.#scanned && !this.#scanning) void this.#scanConversations(harness);
+		if (settings === undefined || settings === null || !settings.known) return;
 		const { main, conversations } = settings;
-		const named = (key: ConversationKey) => conversations.get(key)?.name;
-		for (const [key, followed] of this.#followed) {
-			if (key !== main && named(key) === undefined) {
-				followed.detach();
-				this.#followed.delete(key);
-			}
-		}
 		this.#follow(harness, main, MAIN_NAME);
 		for (const [key, { name }] of conversations) {
 			if (name === undefined || key === main) continue;
-			const followed = this.#followed.get(key);
-			if (followed === undefined) this.#follow(harness, key, name);
-			else if (followed.seen.name !== name) {
-				followed.seen.name = name;
-				followed.seen.info = undefined;
+			this.#follow(harness, key, name);
+		}
+		for (const key of this.#discovered) this.#follow(harness, key);
+		for (const [key, { seen }] of this.#followed) {
+			const name = key === main ? MAIN_NAME : conversations.get(key)?.name;
+			if (seen.name !== name) {
+				seen.name = name;
+				seen.info = undefined;
 			}
 		}
 		this.#moves++;
@@ -268,8 +342,12 @@ export class Reporter {
 	}
 
 	/** Starts following conversation `key` of `harness` (named `name`), recording into its `Seen`. */
-	#follow(harness: OpenHarness, key: ConversationKey, name: string): void {
+	#follow(harness: OpenHarness, key: ConversationKey, name?: string): void {
 		if (this.#followed.has(key)) return;
+		const settings = this.#settings.value;
+		if (name === undefined && settings?.known) {
+			name = key === settings.main ? MAIN_NAME : settings.conversations.get(key)?.name;
+		}
 		const seen: Seen = {
 			key,
 			name,
@@ -378,7 +456,7 @@ export class Reporter {
 		if (!sameModel(seen.model, model)) seen.model = model;
 		if (!samePersistentNow || !sameRunNow || !seen.observed) seen.persistent = persistent;
 		Object.assign(seen, { observed: true, topLevel, lastActivityAt, lastMessageAt, answeredAt, info: undefined });
-		this.changed();
+		if (seen.name !== undefined) this.changed();
 	}
 
 	/** What a conversation spent, or which conversations there are, may have changed: the session's spend is due. */
@@ -387,24 +465,28 @@ export class Reporter {
 	}
 
 	/**
-	 * The session's spend now: every conversation the settings name (the main one and each subagent), once each is
+	 * The session's spend now: main, registered agents, then all other Durable conversations, once each is
 	 * followed in an open harness, observed and its newest answer known; `undefined` before (a partial sum never shows).
 	 */
 	#spendNow(): Spend | undefined {
 		const harness = this.#harness;
 		const settings = this.#settings.value;
-		if (harness === undefined || harness.closing) return undefined;
+		if (harness === undefined || harness.closing || !this.#scanned) return undefined;
 		if (settings === undefined || settings === null || !settings.known) return undefined;
 		const rows: Spend["conversations"][number][] = [];
 		const add = (key: ConversationKey): boolean => {
 			const seen = this.#followed.get(key)?.seen;
 			if (seen === undefined || !seen.observed || !seen.spending.known) return false;
-			rows.push(seen.spending.row(seen.name));
+			rows.push(seen.spending.row(seen.name ?? `Conversation ${key}`));
 			return true;
 		};
 		if (!add(settings.main)) return undefined;
 		for (const [key, { name }] of settings.conversations) {
 			if (name !== undefined && key !== settings.main && !add(key)) return undefined;
+		}
+		for (const key of this.#discovered) {
+			if (key !== settings.main && settings.conversations.get(key)?.name === undefined && !add(key))
+				return undefined;
 		}
 		return { main: settings.main, conversations: rows };
 	}
@@ -413,6 +495,9 @@ export class Reporter {
 	#detachAll(): void {
 		for (const { detach } of this.#followed.values()) detach();
 		this.#followed.clear();
+		this.#discovered = new Set();
+		this.#scanned = false;
+		this.#scanning = false;
 		for (const stop of this.#stopWatches) stop();
 		this.#stopWatches = [];
 	}
@@ -425,7 +510,7 @@ export class Reporter {
 	async #locate(harness: OpenHarness): Promise<void> {
 		for (const { seen } of [...this.#followed.values()]) {
 			const moves = this.#moves;
-			if (!seen.observed || seen.location?.moves === moves) continue;
+			if (seen.name === undefined || !seen.observed || seen.location?.moves === moves) continue;
 			const value = (await harness.location(seen.key, this.#context)) ?? null;
 			const before = seen.location?.value;
 			const same =
@@ -452,6 +537,7 @@ export class Reporter {
 		let lastMessageAt = NO_TIME;
 		let answeredAt = NO_TIME;
 		for (const { seen } of this.#followed.values()) {
+			if (seen.name === undefined) continue;
 			if (!seen.observed || seen.location?.moves !== this.#moves) return undefined;
 			if (seen.run.kind === "busy") busy++;
 			if (seen.topLevel) {

@@ -15,6 +15,13 @@ export {
 	createAgentSessionServices,
 } from "./core/sdk.ts";
 export { buildSessionContext, parseSessionEntries, SessionManager } from "./core/session-manager.ts";
+export type {
+	SessionUsageEvent,
+	SessionUsageEventResult,
+	SessionUsageReport,
+	SessionUsageRow,
+	SessionUsageSource,
+} from "./core/session-usage.ts";
 export { SettingsManager } from "./core/settings-manager.ts";
 export { highlightCode } from "./core/theme/code.ts";
 export { hasTrustRequiringProjectResources, ProjectTrustStore } from "./core/trust-manager.ts";
