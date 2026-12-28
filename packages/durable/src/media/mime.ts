@@ -1,5 +1,5 @@
 // Identify attachments from bounded byte ranges, including remote ZIP containers.
-import { mp4Tracks, oggTracks, webmTracks } from "@earendil-works/pi-ai/utils/media-tracks";
+import { mp4Brand, mp4Tracks, oggTracks, readEbmlDocType, webmTracks } from "@earendil-works/pi-ai/utils/media-tracks";
 import { type MediaByteReader, type MediaKind, readMediaRange } from "./contract.ts";
 
 const OFFICE = {
@@ -42,7 +42,8 @@ const ALIASES = new Map([
 	["audio/x-m4a", "audio/mp4"],
 	["application/ogg", "audio/ogg"],
 	["video/mov", "video/quicktime"],
-	["video/m4v", "video/x-m4v"],
+	["video/m4v", "video/mp4"],
+	["video/x-m4v", "video/mp4"],
 	["application/x-zip-compressed", "application/zip"],
 ]);
 
@@ -69,7 +70,7 @@ function matches(declared: string, detected: string | undefined): boolean {
 	if (declared === "application/zip") {
 		return DOCUMENTS.includes(detected) && detected !== "application/pdf";
 	}
-	return declared === "video/mp4" && detected === "video/x-m4v";
+	return false;
 }
 /** Declarations cannot override contrary bytes. A genuine non-media file is left for the caller. */
 export async function detectMediaMime(
@@ -198,29 +199,41 @@ async function containerMime(reader: MediaByteReader, bytes: Uint8Array, header:
 	return videoMime(reader, bytes, header);
 }
 async function videoMime(reader: MediaByteReader, bytes: Uint8Array, header: string): Promise<string | undefined> {
-	if (header.startsWith("ftyp", 4)) {
+	if (header.startsWith("ftyp", 4) && bytes.length >= 16 && view(bytes).getUint32(0) >= 16) {
 		const brand = header.slice(8, 12);
 		if (brand === "qt  ") {
 			return "video/quicktime";
 		}
-
-		if (brand.startsWith("M4V")) {
-			return "video/x-m4v";
-		}
-		if (/^(avif|avis|mif1|heic|heix|heif)$/.test(brand)) {
+		const kind = mp4Brand(brand);
+		if (kind === "image") {
 			return undefined;
 		}
 		const tracks = await mp4Tracks(reader);
-		return tracks === "audio" || (tracks === undefined && brand === "M4A ") ? "audio/mp4" : "video/mp4";
+		if (tracks !== undefined) {
+			return `${tracks}/mp4`;
+		}
+		if (kind === undefined) {
+			return undefined;
+		}
+		return brand === "M4A " ? "audio/mp4" : "video/mp4";
 	}
 	if (bytes[0] === 26 && bytes[1] === 69 && bytes[2] === 223 && bytes[3] === 163) {
-		if (header.includes("matroska")) {
-			return "video/x-matroska";
-		}
-		return (await webmTracks(reader)) === "audio" ? "audio/webm" : "video/webm";
+		return ebmlMime(reader);
 	}
 
 	return undefined;
+}
+
+async function ebmlMime(reader: MediaByteReader): Promise<string | undefined> {
+	const type = await readEbmlDocType(reader);
+	if (type === null || type === "pending") {
+		return undefined;
+	}
+	const tracks = await webmTracks(reader);
+	if (tracks === "video") {
+		return type === "webm" ? "video/webm" : "video/x-matroska";
+	}
+	return type === "webm" && tracks === "audio" ? "audio/webm" : undefined;
 }
 function view(bytes: Uint8Array): DataView {
 	return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);

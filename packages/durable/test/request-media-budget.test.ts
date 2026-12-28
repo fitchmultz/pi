@@ -223,7 +223,7 @@ describe("generation request media budget", () => {
 			{ type: "text", text: "[Document omitted: exceeds model request size limit.]" },
 			{ type: "text", text: "(audio omitted: model does not support audio)" },
 		]);
-		const hook = await materializeHookMessages({ ...model(), input: ["text"] }, messages, blobs, new Map());
+		const hook = await materializeHookMessages({ ...model(), input: ["text"] }, messages, blobs, new WeakMap());
 		expect(hook[0]?.content).not.toContainEqual(expect.objectContaining({ type: "image" }));
 		expect(read).not.toHaveBeenCalled();
 		expect(verify).not.toHaveBeenCalled();

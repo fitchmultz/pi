@@ -71,8 +71,15 @@ await describe("media projections", async () => {
 	});
 	const parts = [
 		{ type: "image", data: PNG, mimeType: "image/png" },
-		{ type: "audio", data: "c291bmQ=", mimeType: "audio/wav", durationSec: 5 },
-		{ type: "video", mimeType: "video/mp4", ...stored, durationSec: 8, options: { layers: ["frames"] } },
+		{ type: "audio", data: "c291bmQ=", mimeType: "audio/wav", filename: "sound.wav", durationSec: 5 },
+		{
+			type: "video",
+			mimeType: "video/mp4",
+			...stored,
+			filename: "clip.mp4",
+			durationSec: 8,
+			options: { layers: ["frames"] },
+		},
 		{
 			type: "document",
 			mimeType: "application/pdf",
@@ -85,8 +92,15 @@ await describe("media projections", async () => {
 	] satisfies [PersistedContent, PersistedContent, PersistedContent, PersistedContent];
 	const hints = [
 		{ type: "image", mimeType: "image/png", size: 24, width: 2, height: 3 },
-		{ type: "audio", mimeType: "audio/wav", size: 5, durationSec: 5 },
-		{ type: "video", mimeType: "video/mp4", size: 210_000, durationSec: 8, options: { layers: ["frames"] } },
+		{ type: "audio", mimeType: "audio/wav", size: 5, filename: "sound.wav", durationSec: 5 },
+		{
+			type: "video",
+			mimeType: "video/mp4",
+			size: 210_000,
+			filename: "clip.mp4",
+			durationSec: 8,
+			options: { layers: ["frames"] },
+		},
 		{ type: "document", mimeType: "application/pdf", size: pdf.size, filename: "plan.pdf", pageCount: 3 },
 	];
 
@@ -166,7 +180,10 @@ await describe("media projections", async () => {
 		const { ref } = video;
 		const original = view.entries.find((record) => record.id === ref.entry);
 		const part = mediaPart(entryContent(original, ref), ref.part);
-		assert.equal((await mediaInfo(part, media)).state, "present");
+		const info = await mediaInfo(part, media);
+		assert.equal(info.state, "present");
+		assert.equal(info.filename, "clip.mp4");
+		assert.equal((await mediaInfo(parts[1], media)).filename, "sound.wav");
 		const result = await mediaBytes(part, { offset: 0, length: size }, media);
 		assert.equal(result.state, "present");
 		assert.deepEqual(result.bytes, bytes);

@@ -1404,9 +1404,19 @@ describe("multimodal media ingestion", () => {
 								data: pdf.toString("base64"),
 								mimeType: "application/pdf",
 							},
-							{ type: "video", data: mp4.toString("base64"), mimeType: "video/mp4" },
-							{ type: "audio", data: largeAudio.toString("base64"), mimeType: "audio/wav" },
-							{ type: "audio", data: smallAudio.toString("base64"), mimeType: "audio/wav" },
+							{ type: "video", filename: "demo.mp4", data: mp4.toString("base64"), mimeType: "video/mp4" },
+							{
+								type: "audio",
+								filename: "long.wav",
+								data: largeAudio.toString("base64"),
+								mimeType: "audio/wav",
+							},
+							{
+								type: "audio",
+								filename: "ping.wav",
+								data: smallAudio.toString("base64"),
+								mimeType: "audio/wav",
+							},
 						]),
 					],
 				}),
@@ -1423,12 +1433,17 @@ describe("multimodal media ingestion", () => {
 		assert.equal((await harness.media.verify(docPart.blobRef)).kind, "present");
 
 		assert.ok(videoPart?.type === "video" && isStoredMedia(videoPart));
+		assert.equal(videoPart.filename, "demo.mp4");
+		assert.equal((await harness.media.stat(videoPart.blobRef))?.filename, "demo.mp4");
 		assert.deepEqual(await harness.media.read(videoPart.blobRef), new Uint8Array(mp4));
 
 		assert.ok(bigAudioPart?.type === "audio" && isStoredMedia(bigAudioPart));
+		assert.equal(bigAudioPart.filename, "long.wav");
+		assert.equal((await harness.media.stat(bigAudioPart.blobRef))?.filename, "long.wav");
 		assert.deepEqual(await harness.media.read(bigAudioPart.blobRef), new Uint8Array(largeAudio));
 
 		assert.ok(smallAudioPart?.type === "audio" && !isStoredMedia(smallAudioPart));
+		assert.equal(smallAudioPart.filename, "ping.wav");
 		assert.equal(smallAudioPart.data, smallAudio.toString("base64"));
 	});
 

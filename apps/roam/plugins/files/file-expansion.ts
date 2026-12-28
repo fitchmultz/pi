@@ -293,7 +293,7 @@ async function mediaOf(
 		if (shouldStreamToBlob) {
 			const stored = await media.putReader(byteReader, size, {
 				mimeType,
-				...(kind === "document" ? { filename } : {}),
+				...(kind !== "image" ? { filename } : {}),
 			});
 			return {
 				expanded: { kind: "expanded", attributes, content: [storedMediaPart(kind, filename, stored)] },
@@ -321,9 +321,9 @@ function storedMediaPart(kind: MediaKind, filename: string, stored: MediaBlobDes
 		case "image":
 			return { type: "image", ...ref };
 		case "audio":
-			return { type: "audio", ...ref };
+			return { type: "audio", filename, ...ref };
 		case "video":
-			return { type: "video", ...ref };
+			return { type: "video", filename, ...ref };
 		case "document":
 			return { type: "document", filename, ...ref };
 	}
@@ -334,9 +334,9 @@ function inlineMediaPart(kind: MediaKind, filename: string, mimeType: string, da
 		case "image":
 			return { type: "image", data, mimeType };
 		case "audio":
-			return { type: "audio", data, mimeType };
+			return { type: "audio", filename, data, mimeType };
 		case "video":
-			return { type: "video", data, mimeType };
+			return { type: "video", filename, data, mimeType };
 		case "document":
 			return { type: "document", filename, data, mimeType };
 	}

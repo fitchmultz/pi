@@ -1,7 +1,14 @@
 import { type FileHandle, open } from "node:fs/promises";
 import { extname } from "node:path";
 import { DOCUMENT_MIME_TYPES } from "@earendil-works/pi-ai/utils/document";
-import { type MediaTrackReader, mp4Tracks, oggTracks, webmTracks } from "@earendil-works/pi-ai/utils/media-tracks";
+import {
+	type MediaTrackReader,
+	mp4Brand,
+	mp4Tracks,
+	oggTracks,
+	readEbmlDocType,
+	webmTracks,
+} from "@earendil-works/pi-ai/utils/media-tracks";
 import { zipDocumentMimeType } from "./document-file.ts";
 
 const IMAGE_TYPE_SNIFF_BYTES = 4100;
@@ -127,16 +134,16 @@ async function detectRecordingPrefix(
 		const brand = header.toString("latin1", 8, 12);
 		if (brand === "qt  ") return resolved("video/quicktime");
 		if (brand.startsWith("3gp")) return resolved("video/3gpp");
-		if (/^(?:avif|avis|heic|heix|hevc|hevx|mif1|msf1)$/.test(brand)) return resolved(null);
+		const kind = mp4Brand(brand);
+		if (kind === "image") return resolved(null);
 		const tracks = await mp4Tracks(reader ?? bufferTrackReader(bytes));
 		if (tracks === "video") return resolved("video/mp4");
 		if (tracks === "audio") return resolved("audio/mp4");
 		// Fall back to known MP4 brands, .m4a extension, or following box type when tracks are absent/unknown.
-		const m4v = /^M4V[ HP]$/.test(brand);
-		const knownMp4Brand = m4v || /^(?:M4A |isom|iso[2-9]|mp4[12]|avc1|dash)$/.test(brand);
+
 		const pending = allowPending && hasPendingMp4Box(buffer);
-		if (!knownMp4Brand) return { mimeType: pending ? "video/mp4" : null, pendingContainer: pending };
-		if (m4v) return { mimeType: "video/mp4", pendingContainer: pending };
+		if (kind === undefined) return { mimeType: pending ? "video/mp4" : null, pendingContainer: pending };
+		if (kind === "m4v") return { mimeType: "video/mp4", pendingContainer: pending };
 		if (brand === "M4A " || ((brand === "isom" || brand === "mp42") && filePath?.toLowerCase().endsWith(".m4a"))) {
 			return { mimeType: "audio/mp4", pendingContainer: pending };
 		}
@@ -263,53 +270,6 @@ function detectSyncAudioFrame(frame: Uint8Array, remainingSize: number): "audio/
 	const mp3Length = mp3FrameLength(frame);
 	if (mp3Length === 0 || (mp3Length !== null && mp3Length <= remainingSize)) {
 		return "audio/mpeg";
-	}
-	return null;
-}
-
-function decodeEbmlVint(
-	bytes: Uint8Array,
-	offset: number,
-	keepMarker: boolean,
-): { value: number; width: number } | null {
-	const first = bytes[offset];
-	if (first === undefined || first === 0) return null;
-	const width = Math.clz32(first) - 23;
-	const maxWidth = keepMarker ? 4 : 8;
-	if (width < 1 || width > maxWidth || offset + width > bytes.length) return null;
-	let value = keepMarker ? first : first & (255 >> width);
-	for (let i = 1; i < width; i++) {
-		value = value * 256 + (bytes[offset + i] ?? 0);
-	}
-	return { value, width };
-}
-
-/** Parse the EBML Header's DocType element via ranged reads, skipping leading Void/metadata elements. */
-async function readEbmlDocType(reader: MediaTrackReader): Promise<"webm" | "matroska" | "pending" | null> {
-	const head = await reader.read(0, Math.min(12, reader.size));
-	if (!startsWith(head, [0x1a, 0x45, 0xdf, 0xa3])) return null;
-	const size = decodeEbmlVint(head, 4, false);
-	if (!size) return null;
-	let at = 4 + size.width;
-	const headerEnd = at + size.value;
-	if (headerEnd > reader.size) return "pending";
-	while (at < headerEnd) {
-		const entry = await reader.read(at, Math.min(12, headerEnd - at));
-		const id = decodeEbmlVint(entry, 0, true);
-		if (!id) return null;
-		const length = decodeEbmlVint(entry, id.width, false);
-		if (!length) return null;
-		const start = at + id.width + length.width;
-		const end = start + length.value;
-		if (end > headerEnd) return null;
-		if (id.value === 0x4282) {
-			if (length.value > 64) return null;
-			const raw = await reader.read(start, length.value);
-			const docType = Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength).toString("latin1").replace(/\0+$/, "");
-			if (docType === "webm" || docType === "matroska") return docType;
-			return null;
-		}
-		at = end;
 	}
 	return null;
 }

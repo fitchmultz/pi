@@ -18,6 +18,17 @@ async function bytesAt(reader: MediaTrackReader, at: number, length: number): Pr
 	return bytes;
 }
 
+/** ISO BMFF brands shared by the local and remote readers. https://mp4ra.org/registered-types/brands */
+export function mp4Brand(brand: string): "image" | "m4v" | "mp4" | undefined {
+	if (/^(?:avif|avis|heic|heif|heix|hevc|hevx|mif1|msf1)$/.test(brand)) {
+		return "image";
+	}
+	if (/^M4V[ HP]$/.test(brand)) {
+		return "m4v";
+	}
+	return /^(?:M4A |isom|iso[2-9]|mp4[12]|avc1|dash)$/.test(brand) ? "mp4" : undefined;
+}
+
 /** ISO BMFF: skip mdat by length and inspect every track in the movie box. */
 export async function mp4Tracks(reader: MediaTrackReader): Promise<Tracks> {
 	const track = await tracks(reader, 0, reader.size, ["moov", "trak", "mdia", "hdlr"], "mp4");
@@ -112,7 +123,7 @@ async function handler(reader: MediaTrackReader, item: Element): Promise<Track> 
 
 // RFC 8794 §4: element IDs keep the width bit, sizes strip it. All-one sizes denote unknown length.
 async function element(reader: MediaTrackReader, at: number, end: number): Promise<Element | undefined> {
-	const bytes = await bytesAt(reader, at, Math.min(12, end - at));
+	const bytes = await bytesAt(reader, at, Math.min(12, end - at, reader.size - at));
 	const width = Math.clz32(bytes[0]) - 23;
 	if (width > 4 || width >= bytes.length) {
 		return undefined;
@@ -141,6 +152,37 @@ async function element(reader: MediaTrackReader, at: number, end: number): Promi
 		return undefined;
 	}
 	return { id, start, end: start + size };
+}
+
+/** Read the EBML Header's DocType, skipping Void and metadata by size. A streaming prefix can end inside the header. */
+export async function readEbmlDocType(reader: MediaTrackReader): Promise<"webm" | "matroska" | "pending" | null> {
+	if (reader.size < 5) {
+		return null;
+	}
+	const header = await element(reader, 0, Number.MAX_SAFE_INTEGER);
+	if (header?.id !== 0x1a45dfa3) {
+		return null;
+	}
+	if (header.end > reader.size) {
+		return "pending";
+	}
+	for (let at = header.start; at < header.end; ) {
+		const field = await element(reader, at, header.end);
+		if (!field) {
+			return null;
+		}
+		at = field.end;
+		if (field.id !== 0x4282) {
+			continue;
+		}
+		const length = field.end - field.start;
+		if (length > 64) {
+			return null;
+		}
+		const docType = ascii.decode(await bytesAt(reader, field.start, length)).replace(/\0+$/, "");
+		return docType === "webm" || docType === "matroska" ? docType : null;
+	}
+	return null;
 }
 
 /** Inspect Segment/Tracks/TrackEntry, skipping SeekHead, Info, padding, and payloads by VINT length. */

@@ -1005,6 +1005,36 @@ describe("a send's mentions", () => {
 		} finally {
 			clearTimeout(releaseProbeTimer);
 		}
+
+		// After headroom the last four fill every slot before the first four finish probing.
+		mediaPutReaderCalls = 0;
+		mediaPutOrder.length = 0;
+		const labels = ["p0", "p1", "p2", "p3", "d4", "d5", "d6", "d7"];
+		const lateProbesAfterFull = await w.host.root(
+			async (ctx) =>
+				(await ctx.get(Expansion, {})).expand(
+					{
+						conversation: ROOT_CONVERSATION,
+						text: labels.map((label) => `@${label}`).join(" "),
+						mentions: labels.map((label, index) => ({
+							type: MediaMention.name as MentionPart["type"],
+							subject: { kind: label, count: 1, stream: 1, delayMs: index < 4 ? 340 : 0, fail: 0 },
+							label,
+							at: index * 4,
+							end: index * 4 + 3,
+						})),
+						deadline: epochPlus(epochNow(), 400),
+					},
+					ctx,
+				),
+			context,
+		);
+		assert.equal(mediaPutReaderCalls, 4, "never transfers >4 blobs when 0..3 resolve after 4..7 claimed all 4 slots");
+		assert.deepEqual(
+			lateProbesAfterFull.mentions.map(({ mention: m }) => m.outcome),
+			["cut", "cut", "cut", "cut", "expanded", "expanded", "expanded", "expanded"],
+			"late-resolving 0..3 were cleanly cut without transferring once 4..7 filled the global 4-media budget",
+		);
 	});
 
 	it("a retry with one request id places one input", async () => {

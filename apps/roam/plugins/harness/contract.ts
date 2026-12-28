@@ -247,11 +247,13 @@ const IMAGE_META = {
 };
 
 const AUDIO_META = {
+	filename: opt(str()),
 	mimeType: str(),
 	durationSec: opt(num({ min: 0 })),
 };
 
 const VIDEO_META = {
+	filename: opt(str()),
 	mimeType: str(),
 	durationSec: opt(num({ min: 0 })),
 	options: opt(VideoOptionsSchema),

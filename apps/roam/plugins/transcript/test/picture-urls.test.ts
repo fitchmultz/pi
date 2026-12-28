@@ -6,7 +6,8 @@
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import type { ImageReference } from "@earendil-works/pi-roam/v1/sessions";
+import { invalid } from "@earendil-works/pi-roam/v1";
+import type { ImageReference, MediaRef } from "@earendil-works/pi-roam/v1/sessions";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
 import { actionOverlap } from "../../../test/action-overlap.ts";
 import { PictureUrls } from "../picture-urls.ts";
@@ -88,6 +89,82 @@ describe("a transcript's pictures' URLs", () => {
 		assert.equal(reads, 1);
 		urls.close();
 		assert.deepEqual(revoked, []);
+	});
+
+	it("continues the same range on a surviving duplicate when a queued source is withdrawn", async () => {
+		const queued: ImageReference = { ...image(0), ref: { kind: "queued", item: 7, part: 0 } };
+		const gone: ImageReference = { ...queued, ref: { kind: "queued", item: 8, part: 0 }, sharedWith: queued.ref };
+		const kept: ImageReference = { ...image(0), sharedWith: queued.ref };
+		const reads: [MediaRef, number][] = [];
+		const waiting = Promise.withResolvers<void>();
+		const urls = new PictureUrls({
+			mediaInfo: async () => ({ state: "present", kind: "image", mimeType: "image/png", size: 3 }),
+			media: async ({ ref, offset }) => {
+				reads.push([ref, offset]);
+				if (ref.kind === "queued" && offset === 1) {
+					await waiting.promise;
+					throw invalid("args", "sessions: no media there");
+				}
+				return {
+					state: "present",
+					bytes: new Uint8Array([offset]),
+					offset,
+					total: 3,
+					next: offset + 1,
+					eof: offset === 2,
+				};
+			},
+		});
+		const withdraw = urls.hold([queued], actionOverlap);
+		await settle();
+		assert.deepEqual(reads, [
+			[queued.ref, 0],
+			[queued.ref, 1],
+		]);
+		const leave = urls.hold([gone], actionOverlap);
+		const release = urls.hold([kept], actionOverlap);
+		const closeViewer = urls.hold([kept], actionOverlap);
+		leave();
+		release();
+		withdraw();
+		waiting.resolve();
+		await settle();
+		assert.deepEqual(reads.slice(2), [
+			[kept.ref, 1],
+			[kept.ref, 2],
+		]);
+		const state = urls.state(kept);
+		assert.equal(state.kind, "loaded");
+		assert.deepEqual(new Uint8Array(await (await fetch(state.src)).arrayBuffer()), new Uint8Array([0, 1, 2]));
+		closeViewer();
+		await settle();
+		assert.deepEqual(revoked, [state.src]);
+		urls.close();
+	});
+
+	it("uses another queued holder when the first metadata lookup reports missing", async () => {
+		const first: ImageReference = { ...image(0), ref: { kind: "queued", item: 7, part: 0 } };
+		const second: ImageReference = { ...image(0), ref: { kind: "queued", item: 8, part: 0 }, sharedWith: first.ref };
+		const reads: MediaRef[] = [];
+		const urls = new PictureUrls({
+			mediaInfo: async (ref) => {
+				reads.push(ref);
+				const info = { kind: "image" as const, mimeType: "image/png", size: 1 };
+				return ref === first.ref
+					? { ...info, state: "missing", placeholder: "[Image unavailable: missing data]" }
+					: { ...info, state: "present" };
+			},
+			media: async ({ ref }) => {
+				reads.push(ref);
+				return { state: "present", bytes: new Uint8Array([1]), offset: 0, total: 1, next: 1, eof: true };
+			},
+		});
+		urls.hold([first, second], actionOverlap);
+		await settle();
+		assert.deepEqual(reads, [first.ref, second.ref, second.ref]);
+		assert.equal(urls.state(first).kind, "loaded");
+		assert.equal(urls.state(first), urls.state(second));
+		urls.close();
 	});
 
 	it("asks for each picture once however many hold it, and tells each loaded one with its URL and size", async () => {

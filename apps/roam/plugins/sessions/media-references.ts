@@ -348,20 +348,24 @@ function inlineSize(data: string | undefined): number {
 	return Math.floor(((data.length - padding) * 3) / 4);
 }
 
+function imageDimensions(part: Extract<MediaPart, { type: "image" }>, data: string | undefined) {
+	const pixels = data === undefined ? undefined : imageSize(data, part.mimeType);
+	return { width: pixels?.width ?? part.width ?? null, height: pixels?.height ?? part.height ?? null };
+}
+
 /** Explicit projection: neither the inline payload, provider source, digest, nor storage key crosses the feed. */
 function metadata(part: MediaPart): MediaMetadata & { size: number } {
 	const data = inlineData(part);
 	const size = isStoredMedia(part) ? part.size : inlineSize(data);
 	const base = { mimeType: part.mimeType, size };
 	switch (part.type) {
-		case "image": {
-			const pixels = data === undefined ? undefined : imageSize(data, part.mimeType);
-			return { ...base, width: pixels?.width ?? part.width ?? null, height: pixels?.height ?? part.height ?? null };
-		}
+		case "image":
+			return { ...base, ...imageDimensions(part, data) };
 		case "audio":
 		case "video":
 			return {
 				...base,
+				...(part.filename === undefined ? {} : { filename: part.filename }),
 				durationSec: part.durationSec ?? null,
 				...(part.type === "video" && part.options !== undefined ? { options: part.options } : {}),
 			};

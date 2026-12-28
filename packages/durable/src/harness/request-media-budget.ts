@@ -63,15 +63,33 @@ type Preparation = {
 type FilePart = VideoContent | DocumentAttachment;
 type Pending = Map<InputContent, StoredMedia>;
 
-/** Give hooks only supported attachments, as real pi-ai data. Retain file identity across copied messages. */
+/** Give hooks real pi-ai data, with a distinct object for every stored attachment, even when omitted. */
 export async function materializeHookMessages(
 	model: Model<Api>,
 	messages: readonly PersistedMessage[],
 	blobs: MediaBlobStore,
-	files: Map<string, StoredMedia>,
+	files: WeakMap<object, StoredMedia>,
 ): Promise<Message[]> {
 	const pending: Pending = new Map();
-	const projected = downgradeUnsupportedMedia(await deferMedia(model, messages, blobs, pending), model);
+	const deferred = await deferMedia(model, messages, blobs, pending);
+	// pi-ai merges adjacent unsupported blocks into a single omission. Separate them during projection only,
+	// so a hook can move or delete one attachment independently. No marker reaches a hook or provider.
+	const markers = new WeakMap<object, StoredMedia>();
+	const end: TextContent = { type: "text", text: "" };
+	for (const message of deferred) {
+		if (isMediaBearingMessage(message)) {
+			message.content = message.content.flatMap((part) => {
+				const stored = pending.get(part);
+				if (!stored) {
+					return [part];
+				}
+				const start: TextContent = { type: "text", text: "" };
+				markers.set(start, stored);
+				return [start, part, end];
+			});
+		}
+	}
+	const projected = downgradeUnsupportedMedia(deferred, model);
 	const result: Message[] = [];
 	for (const message of projected) {
 		if (!isMediaBearingMessage(message)) {
@@ -79,16 +97,23 @@ export async function materializeHookMessages(
 			continue;
 		}
 		const content: InputContent[] = [];
+		let stored: StoredMedia | undefined;
 		for (const part of message.content) {
-			const stored = pending.get(part);
+			if (part === end) {
+				stored = undefined;
+				continue;
+			}
+			const start = markers.get(part);
+			if (start) {
+				stored = start;
+				continue;
+			}
 			if (!stored) {
 				content.push(part);
 				continue;
 			}
-			const inline = (await materializeContent([stored], blobs))[0];
-			if (inline.type !== "text" && inline.data !== undefined) {
-				files.set(inline.data, stored);
-			}
+			const inline = part.type === "text" ? part : (await materializeContent([stored], blobs))[0];
+			files.set(inline, stored);
 			content.push(inline);
 		}
 		result.push({ ...message, content });
@@ -151,7 +176,7 @@ export async function prepareGenerationRequest(
 			}
 			for (const part of message.content) {
 				const stored = pending.get(part);
-				if (stored) {
+				if (stored && part.type !== "text") {
 					inline.set(part, (await materializeContent([stored], options.blobs))[0]);
 				}
 			}
@@ -230,13 +255,9 @@ async function deferMedia(
 			} else if (metadata.type === "audio" && model.input.includes("audio")) {
 				const max = responsesAudioMaxBase64Chars(model.api, metadata.mimeType);
 				if (max !== undefined && base64Length(size) > max) {
-					content[index] = { type: "text", text: "(audio omitted: Responses inline audio exceeds 50 MiB)" };
-					continue;
-				}
-				proxy = projectAudio([{ ...metadata, data: "" }], model.api)[0];
-				if (proxy.type === "text") {
-					content[index] = proxy;
-					continue;
+					proxy = { type: "text", text: "(audio omitted: Responses inline audio exceeds 50 MiB)" };
+				} else {
+					proxy = projectAudio([{ ...metadata, data: "" }], model.api)[0];
 				}
 			} else {
 				proxy = { ...metadata, data: "" };

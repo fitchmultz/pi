@@ -840,7 +840,7 @@ export class JsonlMediaBlobStore extends ChunkedMediaStore {
 		context: Context,
 	): Promise<number> {
 		let deleted = 0;
-		let flushedMain = false;
+		let flushedBeforeDelete = false;
 		for (const [sha256, metaInfo] of metaFiles) {
 			const ref: MediaBlobRef = `sha256-${sha256}`;
 			if (this.isBlobProtected(sha256, ref)) {
@@ -850,10 +850,11 @@ export class JsonlMediaBlobStore extends ChunkedMediaStore {
 			if (createdAt === undefined || createdAt > cutoff || this.isBlobProtected(sha256, ref)) {
 				continue;
 			}
-			if (!flushedMain) {
-				// Ensure any committed release in main.jsonl is durable before unlinking a blob.
+			if (!flushedBeforeDelete) {
+				// Ensure committed releases in main.jsonl and direct releases in claims.jsonl are durable before unlinking a blob.
 				await this.flushMain(context);
-				flushedMain = true;
+				await this.claims.flushLocked(context, "gc");
+				flushedBeforeDelete = true;
 			}
 			const removedMeta = await this.fs.remove(metaInfo.path, { force: true }, context);
 			if (!removedMeta.ok) {
@@ -947,11 +948,9 @@ export class JsonlMediaBlobStore extends ChunkedMediaStore {
 		if (!created.ok) {
 			throw errorFromFile("creation of blobs directory", created.error);
 		}
-		if (this.fsync) {
-			const flushedParent = await this.fs.flushDir(this.directory, context);
-			if (!flushedParent.ok) {
-				throw errorFromFile("flush of storage directory", flushedParent.error);
-			}
+		const flushedParent = await this.fs.flushDir(this.directory, context);
+		if (!flushedParent.ok) {
+			throw errorFromFile("flush of storage directory", flushedParent.error);
 		}
 		this.blobsDirReady = true;
 	}

@@ -19,8 +19,11 @@ import { assertSupportedMedia } from "./mime.ts";
 
 export const MEDIA_INLINE_MAX_BYTES = 32 * 1024;
 
+// The display name belongs to this occurrence, even when two recordings share a blob.
+type NamedContent<T extends InputContent> = T extends AudioContent | VideoContent ? T & { filename?: string } : T;
+
 export type DeferredMedia<T extends MediaContent> = T extends MediaContent
-	? Omit<T, "data" | "source"> & {
+	? Omit<NamedContent<T>, "data" | "source"> & {
 			data?: never;
 			source?: never;
 			blobRef: MediaBlobRef;
@@ -30,10 +33,10 @@ export type DeferredMedia<T extends MediaContent> = T extends MediaContent
 	: never;
 export type StoredMedia = DeferredMedia<MediaContent>;
 export type PersistedImage = ImageContent | DeferredMedia<ImageContent>;
-export type PersistedAudio = AudioContent | DeferredMedia<AudioContent>;
+export type PersistedAudio = NamedContent<AudioContent> | DeferredMedia<AudioContent>;
 export type PersistedDocument = DeferredMedia<DocumentAttachment>;
 export type PersistedVideo = DeferredMedia<VideoContent>;
-export type PersistedContent = InputContent | StoredMedia;
+export type PersistedContent = NamedContent<InputContent> | StoredMedia;
 export type PersistedMessage =
 	| Exclude<Message, UserMessage | ToolResultMessage>
 	| (Omit<UserMessage, "content"> & { content: string | PersistedContent[] })
@@ -125,7 +128,7 @@ export async function externalizeContent(
 			const dimensions = part.type === "image" ? imageDimensions(bytes, part.mimeType) : undefined;
 			const info = await blobs.put(bytes, {
 				mimeType: part.mimeType,
-				...(part.type === "document" ? { filename: part.filename } : {}),
+				...(part.type !== "image" && part.filename !== undefined ? { filename: part.filename } : {}),
 			});
 			if (assertSupportedMedia(info.mimeType) !== part.type) {
 				throw new TypeError(`Invalid ${part.type} MIME type`);

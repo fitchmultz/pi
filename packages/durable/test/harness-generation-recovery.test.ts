@@ -76,6 +76,109 @@ describe("generation recovery", () => {
 		}
 	});
 
+	it("never replaces user text with a second copy of the image after adjacent audio omissions", async () => {
+		const setup = chatSetup({ models: [{ id: "faux-1", input: ["text", "image"] }] });
+		const audio = (sample: string) =>
+			({ type: "audio", mimeType: "audio/wav", data: btoa(`RIFF1234WAVE${sample.repeat(40000)}`) }) as const;
+		const image = {
+			type: "image",
+			mimeType: "image/png",
+			data: btoa(`\x89PNG\r\n\x1a\n${"x".repeat(40000)}`),
+		} as const;
+		const describe = { type: "text", text: "Describe" } as const;
+		const extra = { type: "text", text: "extra" } as const;
+		addHooks(setup.registry, GenerationTask, {
+			beforeRequest: ({ messages }) => {
+				const first = messages[0];
+				if (first?.role === "user" && typeof first.content !== "string") first.content.push(extra);
+				return { messages };
+			},
+		});
+		const sent: unknown[] = [];
+		setup.faux.setResponses([
+			(request, options) => {
+				sent.push(request.messages[0]?.content, options?.canonicalContext?.messages[0]?.content);
+				return fauxAssistantMessage("ok");
+			},
+		]);
+		const { harness, root } = await open(await sqlitePath(), setup);
+		try {
+			harness.resume();
+			const submission = await root.submit(
+				{ type: "input", content: [audio("a"), audio("b"), image, describe] },
+				context,
+			);
+			expect((await submission.wait(context)).status).toBe("done");
+			expect(sent[0]).toMatchObject([
+				{ type: "text", text: "(audio omitted: model does not support audio)" },
+				image,
+				describe,
+				extra,
+			]);
+			const hiddenAudio = { type: "text", text: expect.stringMatching(/^\[Audio /) };
+			expect(sent[1]).toMatchObject([
+				hiddenAudio,
+				hiddenAudio,
+				{ type: "text", text: expect.stringMatching(/^\[Image /) },
+				describe,
+				extra,
+			]);
+		} finally {
+			await harness.close(context);
+		}
+	});
+
+	it.each([1, 2])("keeps %i omitted PDF identities in order when a hook prepends text", async (count) => {
+		const setup = chatSetup({ models: [{ id: "faux-1", input: ["text"] }] });
+		const documents = Array.from(
+			{ length: count },
+			(_, i) =>
+				({
+					type: "document",
+					filename: `${i}.pdf`,
+					mimeType: "application/pdf",
+					data: btoa(`%PDF-1.7\n${i}`),
+				}) as const,
+		);
+		const prefix = { type: "text", text: "prefix" } as const;
+		const seen: unknown[] = [];
+		addHooks(setup.registry, GenerationTask, {
+			beforeRequest: ({ messages }) => {
+				if (seen.length === 0) return { messages: structuredClone(messages) };
+				const first = messages[0];
+				if (first?.role === "user" && typeof first.content !== "string") {
+					if (seen.length === 1) first.content.unshift(prefix);
+					else if (seen.length === 2) first.content = [...structuredClone(first.content), prefix];
+					else first.content.reverse();
+				}
+				return { messages };
+			},
+		});
+		setup.faux.setResponses(
+			[0, 1, 2, 3].map(() => (request, options) => {
+				seen.push((options?.canonicalContext ?? request).messages[0]?.content);
+				return fauxAssistantMessage("ok");
+			}),
+		);
+		const { harness, root } = await open(await sqlitePath(), setup);
+		try {
+			harness.resume();
+			for (const content of [documents, "next", "replace", "reverse"]) {
+				const submission = await root.submit({ type: "input", content }, context);
+				expect((await submission.wait(context)).status).toBe("done");
+			}
+			expect(seen[0]).toHaveLength(count);
+			if (count === 2) expect((seen[0] as unknown[])[0]).not.toEqual((seen[0] as unknown[])[1]);
+			expect(seen[1]).toEqual([prefix, ...(seen[0] as unknown[])]);
+			// Fresh text objects in an edited message are literal text, even if they spell an omission.
+			const text = { type: "text", text: "(document omitted: model does not support documents)" };
+			expect(seen[2]).toEqual([...Array.from({ length: count }, () => text), prefix]);
+			expect(seen[3]).toEqual((seen[0] as unknown[]).toReversed());
+		} finally {
+			await harness.close(context);
+		}
+	});
+
 	it("keeps the canonical image and audio prefix when a hook appends text on the next turn", async () => {
 		const setup = chatSetup({
 			api: "google-interactions",
@@ -95,12 +198,11 @@ describe("generation recovery", () => {
 		addHooks(setup.registry, GenerationTask, {
 			beforeRequest: ({ messages }) =>
 				prefixes.length === 0
-					? undefined
+					? { messages: structuredClone(messages) }
 					: {
-							messages: structuredClone(messages).map((message, i) => {
+							messages: messages.map((message, i) => {
 								if (i !== 0 || message.role !== "user" || typeof message.content === "string") return message;
-								message.content.push({ type: "text", text: "extra" });
-								return message;
+								return { ...message, content: [...message.content, { type: "text" as const, text: "extra" }] };
 							}),
 						},
 		});

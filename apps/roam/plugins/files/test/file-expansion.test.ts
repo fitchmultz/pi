@@ -326,7 +326,8 @@ describe("PDF, Office, audio, and video attachments", () => {
 		const smallWav = wavBytes(32);
 		const largeWav = wavBytes(MEDIA_INLINE_MAX_BYTES + 1024);
 		const mp4 = ftypBytes("isom");
-		const webm = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, ...Buffer.from("webm")]);
+		// EBML Header (DocType webm), then a Segment with a video TrackEntry.
+		const webm = Buffer.from("1a45dfa3874282847765626d18538067ff1654ae6b85ae83838101", "hex");
 		await writeFile(join(dir, "ping.wav"), smallWav);
 		await writeFile(join(dir, "long.wav"), largeWav);
 		await writeFile(join(dir, "clip.mp4"), mp4);
@@ -340,7 +341,7 @@ describe("PDF, Office, audio, and video attachments", () => {
 		);
 		assert.equal(inlineAudio.kind, "expanded");
 		assert.deepEqual(inlineAudio.content, [
-			{ type: "audio", data: smallWav.toString("base64"), mimeType: "audio/wav" },
+			{ type: "audio", filename: "ping.wav", data: smallWav.toString("base64"), mimeType: "audio/wav" },
 		]);
 
 		const deferredAudio = await FILE_EXPANDER.expand(
@@ -352,8 +353,10 @@ describe("PDF, Office, audio, and video attachments", () => {
 		assert.equal(deferredAudio.kind, "expanded");
 		const [audioPart] = deferredAudio.content;
 		assert.ok(audioPart !== undefined && audioPart.type === "audio" && isStoredMedia(audioPart));
+		assert.equal(audioPart.filename, "long.wav");
 		assert.equal(audioPart.mimeType, "audio/wav");
 		assert.equal(audioPart.size, largeWav.length);
+		assert.equal((await media.stat(audioPart.blobRef))?.filename, "long.wav");
 		assert.deepEqual(await media.read(audioPart.blobRef), new Uint8Array(largeWav));
 
 		for (const [name, payload, mimeType] of [
@@ -369,7 +372,9 @@ describe("PDF, Office, audio, and video attachments", () => {
 			assert.equal(expanded.kind, "expanded");
 			const [videoPart] = expanded.content;
 			assert.ok(videoPart !== undefined && videoPart.type === "video" && isStoredMedia(videoPart));
+			assert.equal(videoPart.filename, name);
 			assert.equal(videoPart.mimeType, mimeType);
+			assert.equal((await media.stat(videoPart.blobRef))?.filename, name);
 			assert.deepEqual(await media.read(videoPart.blobRef), new Uint8Array(payload));
 		}
 	});

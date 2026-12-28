@@ -1080,4 +1080,90 @@ describe("JsonlStorage media blob sidecars and limits", () => {
 		expect(await storage.media.refCount(survivor.ref)).toBe(0);
 		expect(await storage.media.refCount(fresh.ref)).toBe(1);
 	});
+
+	it("flushes parent storage directory when creating blobs/ even under default fsync: false", async () => {
+		const directory = await tempDirectory();
+		const blobsDir = join(directory, "blobs");
+		const events: string[] = [];
+
+		class FsyncOrderEnv extends NodeExecutionEnv {
+			override async createDir(
+				path: string,
+				options: { recursive?: boolean } | undefined,
+				callContext: Context,
+			): Promise<Result<void, FileError>> {
+				events.push(`createDir:${path}`);
+				return super.createDir(path, options, callContext);
+			}
+			override async flushDir(path: string, callContext: Context): Promise<Result<void, FileError>> {
+				events.push(`flushDir:${path}`);
+				return super.flushDir(path, callContext);
+			}
+			override async renameFile(from: string, to: string, callContext: Context): Promise<Result<void, FileError>> {
+				events.push(`rename:${basename(to)}`);
+				return super.renameFile(from, to, callContext);
+			}
+		}
+
+		// Default fsync is false.
+		const storage = await openStorage(directory, new FsyncOrderEnv({ cwd: directory }));
+		events.length = 0;
+		await storage.media.put(makePngBytes(512, 111), { mimeType: "image/png" });
+
+		const createBlobsIdx = events.indexOf(`createDir:${blobsDir}`);
+		const flushParentIdx = events.indexOf(`flushDir:${directory}`);
+		const firstRenameIdx = events.findIndex((event) => event.startsWith("rename:"));
+		expect(createBlobsIdx).toBeGreaterThan(-1);
+		expect(flushParentIdx).toBeGreaterThan(createBlobsIdx);
+		expect(firstRenameIdx).toBeGreaterThan(flushParentIdx);
+	});
+
+	it("flushes blobs/claims.jsonl and blobs/ directory alongside main.jsonl before GC unlinks blobs under fsync: false", async () => {
+		const directory = await tempDirectory();
+		const blobsDir = join(directory, "blobs");
+		const events: string[] = [];
+
+		class GcFlushOrderEnv extends NodeExecutionEnv {
+			override async flushFile(path: string, callContext: Context): Promise<Result<void, FileError>> {
+				events.push(`flushFile:${basename(path)}`);
+				return super.flushFile(path, callContext);
+			}
+			override async flushDir(path: string, callContext: Context): Promise<Result<void, FileError>> {
+				events.push(`flushDir:${path}`);
+				return super.flushDir(path, callContext);
+			}
+			override async remove(
+				path: string,
+				options: { recursive?: boolean; force?: boolean } | undefined,
+				callContext: Context,
+			): Promise<Result<void, FileError>> {
+				events.push(`remove:${basename(path)}`);
+				return super.remove(path, options, callContext);
+			}
+		}
+
+		// Default fsync is false.
+		const storage = await openStorage(directory, new GcFlushOrderEnv({ cwd: directory }));
+		await commitWrites(storage, [{ type: "conversation", value: { id: ROOT_CONVERSATION_ID } }], context);
+
+		const blob = await storage.media.put(makePngBytes(512, 112), { mimeType: "image/png" });
+		await storage.media.claim([blob.ref], "owner:direct");
+		await storage.media.release("owner:direct");
+
+		events.length = 0;
+		expect(await storage.media.gc({ olderThanMs: 0 })).toBe(1);
+
+		const firstRemoveIdx = events.findIndex((event) => event.startsWith("remove:"));
+		const flushMainIdx = events.indexOf("flushFile:main.jsonl");
+		const flushClaimsIdx = events.indexOf("flushFile:claims.jsonl");
+		const flushBlobsDirIdx = events.indexOf(`flushDir:${blobsDir}`);
+
+		expect(firstRemoveIdx).toBeGreaterThan(-1);
+		expect(flushMainIdx).toBeGreaterThan(-1);
+		expect(flushMainIdx).toBeLessThan(firstRemoveIdx);
+		expect(flushClaimsIdx).toBeGreaterThan(-1);
+		expect(flushClaimsIdx).toBeLessThan(firstRemoveIdx);
+		expect(flushBlobsDirIdx).toBeGreaterThan(flushClaimsIdx);
+		expect(flushBlobsDirIdx).toBeLessThan(firstRemoveIdx);
+	});
 });

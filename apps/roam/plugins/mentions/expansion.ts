@@ -214,22 +214,18 @@ async function expandAll(
 	let headroomElapsed = false;
 	const releaseStalledForWaiters = (): void => {
 		if (!headroomElapsed || waiting.size === 0) return;
-		let earliestWaiting = mentions.length;
-		for (const index of waiting) {
-			if (index < earliestWaiting) earliestWaiting = index;
-		}
-		let earlierMedia = 0;
+		let activeMedia = 0;
 		let alreadyCancelled = 0;
-		for (let j = 0; j < earliestWaiting; j++) {
+		for (let j = 0; j < states.length; j++) {
 			const state = states[j];
 			if (state?.status === "kept" || state?.status === "reserved") {
-				earlierMedia += 1;
+				activeMedia += 1;
 				if (state.status === "reserved" && cancelled.has(j)) alreadyCancelled += 1;
 			}
 		}
-		if (earlierMedia < INPUT_BUDGET.media) return;
-		let toCancel = earlierMedia - (INPUT_BUDGET.media - 1) - alreadyCancelled;
-		for (let j = earliestWaiting - 1; j >= 0 && toCancel > 0; j--) {
+		if (activeMedia < INPUT_BUDGET.media) return;
+		let toCancel = activeMedia - (INPUT_BUDGET.media - 1) - alreadyCancelled;
+		for (let j = states.length - 1; j >= 0 && toCancel > 0; j--) {
 			const state = states[j];
 			if (!waiting.has(j) && !cancelled.has(j) && state?.status === "reserved" && state.beforeHeadroom) {
 				cancelled.add(j);
@@ -257,16 +253,20 @@ async function expandAll(
 				let keptImages = 0;
 				let possibleMedia = 0;
 				let possibleImages = 0;
-				for (let j = 0; j < index; j++) {
+				for (let j = 0; j < states.length; j++) {
+					if (j === index) continue;
 					const state = states[j];
 					if (state === undefined || state.status === "done_empty") {
 						continue;
 					}
-					if (headroomElapsed && state.status === "pending") {
+					if (state.status === "pending") {
+						if (j > index || headroomElapsed) continue;
+						possibleMedia += 1;
+						possibleImages += 1;
 						continue;
 					}
 					possibleMedia += 1;
-					if (state.status === "pending" || state.kind === "image") {
+					if (state.kind === "image") {
 						possibleImages += 1;
 					}
 					if (state.status === "kept") {

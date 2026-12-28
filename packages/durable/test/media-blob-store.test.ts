@@ -15,6 +15,29 @@ import { toBase64 } from "../src/tools/image-processor.ts";
 const pdf = new TextEncoder().encode("%PDF-1.4\n");
 
 describe("media projection", () => {
+	it("preserves recording filenames on stored parts, descriptors, and small inline audio", async () => {
+		const { media } = new MemoryStorage();
+		const wav = Buffer.alloc(40_000);
+		wav.write("RIFF1234WAVE");
+		const video = box("ftyp", Buffer.from("isom"), new Uint8Array(4));
+		const parts = await externalizeContent(
+			[
+				{ type: "audio", mimeType: "audio/wav", filename: "memo.wav", data: toBase64(wav) },
+				{ type: "video", mimeType: "video/mp4", filename: "trip.mp4", data: toBase64(video) },
+				{ type: "audio", mimeType: "audio/wav", filename: "ping.wav", data: toBase64(wav.subarray(0, 1024)) },
+			],
+			media,
+		);
+		const stored = parts.filter(isStoredMedia);
+		expect(stored).toHaveLength(2);
+		for (const part of stored) {
+			if (part.type !== "audio" && part.type !== "video") {
+				throw new Error("Expected a recording");
+			}
+			expect((await media.stat(part.blobRef))?.filename).toBe(part.filename);
+		}
+		expect(parts).toMatchObject([{ filename: "memo.wav" }, { filename: "trip.mp4" }, { filename: "ping.wav" }]);
+	});
 	it("renews the grace period on a stale deduplicated object", async () => {
 		const { media } = new MemoryStorage();
 		const clock = vi.spyOn(Date, "now");
@@ -149,9 +172,44 @@ function track(kind: string) {
 }
 
 describe("container tracks", () => {
+	it.each(["hevc", "hevx", "msf1", "jp2 ", "jxl "])("does not treat %s files as MP4", async (brand) => {
+		const header = box("ftyp", Buffer.from(brand), new Uint8Array(4));
+		expect(await detectMediaMime(mediaReader(header))).toBeUndefined();
+	});
+	it("checks M4V and unfamiliar brands for actual tracks", async () => {
+		const file = (brand: string, handler: string) =>
+			mediaReader(Buffer.concat([box("ftyp", Buffer.from(brand), new Uint8Array(4)), box("moov", track(handler))]));
+		expect(await detectMediaMime(file("M4V ", "soun"))).toBe("audio/mp4");
+		expect(await detectMediaMime(file("M4V ", "vide"))).toBe("video/mp4");
+		expect(await detectMediaMime(file("test", "vide"))).toBe("video/mp4");
+		expect(await detectMediaMime(file("heif", "vide"))).toBeUndefined();
+	});
+	it("reads a late EBML DocType, skips Void contents, and rejects unrelated EBML", async () => {
+		const file = (type: string) => {
+			const header = Buffer.concat([
+				Buffer.from([0xec, 0x44, 0]),
+				Buffer.alloc(1024, "webm"),
+				Buffer.from([0x42, 0x82, 0x80 + type.length]),
+				Buffer.from(type),
+			]);
+			return mediaReader(
+				Buffer.concat([
+					Buffer.from([26, 69, 223, 163, 0x40 | (header.length >> 8), header.length & 255]),
+					header,
+					Buffer.from([24, 83, 128, 103, 255, 22, 84, 174, 107, 133, 174, 131, 131, 129, 1]),
+				]),
+			);
+		};
+		const mkv = file("matroska");
+		const ranges = vi.spyOn(mkv, "read");
+		expect(await detectMediaMime(mkv)).toBe("video/x-matroska");
+		expect(ranges.mock.calls.every(([, length]) => length <= 512)).toBe(true);
+		expect(await detectMediaMime(file("other"))).toBeUndefined();
+		expect(await detectMediaMime(mediaReader(Buffer.from([26, 69, 223, 163, 128])))).toBeUndefined();
+	});
 	it("distinguishes timed text from video tracks", async () => {
 		const bytes = Buffer.concat([
-			box("ftyp", Buffer.from("isom")),
+			box("ftyp", Buffer.from("isom"), new Uint8Array(4)),
 			box("moov", track("soun"), track("text"), track("sbtl")),
 		]);
 		expect(await detectMediaMime(mediaReader(bytes))).toBe("audio/mp4");
@@ -191,7 +249,14 @@ describe("container tracks", () => {
 				69,
 				223,
 				163,
-				128,
+				135,
+				66,
+				130,
+				132,
+				119,
+				101,
+				98,
+				109,
 				24,
 				83,
 				128,

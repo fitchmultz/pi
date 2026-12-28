@@ -107,6 +107,24 @@ export class JsonlClaimsLog {
 		this.durableClaimsFile = true;
 	}
 
+	async flushLocked(context: Context, operation: "append" | "gc"): Promise<void> {
+		const flushed = await this.fs.flushFile(this.claimsPath, context);
+		if (!flushed.ok) {
+			// An unclaimed upload can expire before the first claim creates this log.
+			if (operation === "gc" && flushed.error.code === "not_found") {
+				return;
+			}
+			throw errorFromFile(`flush of ${CLAIMS_FILE}`, flushed.error);
+		}
+		if (!this.durableClaimsFile) {
+			const flushedDir = await this.fs.flushDir(this.blobsDir, context);
+			if (!flushedDir.ok) {
+				throw errorFromFile("flush of blobs directory", flushedDir.error);
+			}
+			this.durableClaimsFile = true;
+		}
+	}
+
 	withLock<T>(operation: () => Promise<T>): Promise<T> {
 		const run = this.queue.then(operation, operation);
 		this.queue = run.then(
@@ -562,17 +580,7 @@ export class JsonlClaimsLog {
 			throw errorFromFile(`append to ${CLAIMS_FILE}`, appended.error);
 		}
 		if (this.fsync) {
-			const flushed = await this.fs.flushFile(this.claimsPath, context);
-			if (!flushed.ok) {
-				throw errorFromFile(`flush of ${CLAIMS_FILE}`, flushed.error);
-			}
-			if (!this.durableClaimsFile) {
-				const flushedDir = await this.fs.flushDir(this.blobsDir, context);
-				if (!flushedDir.ok) {
-					throw errorFromFile("flush of blobs directory", flushedDir.error);
-				}
-				this.durableClaimsFile = true;
-			}
+			await this.flushLocked(context, "append");
 		}
 	}
 
@@ -622,8 +630,10 @@ export class JsonlClaimsLog {
 				if (!flushedDir.ok) {
 					throw errorFromFile("flush of blobs directory", flushedDir.error);
 				}
+				this.durableClaimsFile = true;
+			} else {
+				this.durableClaimsFile = false;
 			}
-			this.durableClaimsFile = true;
 			this.claimsLogLines = lines.length + pendingLineCount;
 		} catch (error) {
 			if (wroteTemp) {

@@ -298,8 +298,8 @@ describe("reading an input", () => {
 					sha256,
 					size: 128,
 				},
-				{ type: "audio", mimeType: "audio/wav", blobRef, sha256, size: 64 },
-				{ type: "video", mimeType: "video/mp4", blobRef, sha256, size: 256 },
+				{ type: "audio", filename: "memo.wav", mimeType: "audio/wav", blobRef, sha256, size: 64 },
+				{ type: "video", filename: "demo.mp4", mimeType: "video/mp4", blobRef, sha256, size: 256 },
 				{ type: "text", text: "</mention>" },
 			],
 		};

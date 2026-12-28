@@ -4,13 +4,14 @@ import type { JsonInputContent } from "@earendil-works/pi-ai";
 import { defineDoc } from "../documents.ts";
 import { UserEntry } from "../entries.ts";
 import { StorageCapacityError } from "../errors.ts";
-import type { StoredMedia } from "../media/content.ts";
+import type { PersistedContent, StoredMedia } from "../media/content.ts";
 import type { ConversationId, EntryDraft, EntryId, EntryRecord, JsonObject, SubmissionId, Tx } from "../types.ts";
 import type { InputEntry, QueueMode, Settings, UserInput } from "./types.ts";
 
 /** A user message after omitting undefined properties for storage. */
 type StoredBlock<T extends StoredMedia> = T extends StoredMedia ? Omit<T, "data" | "source"> : never;
-export type InboxContent = string | (JsonInputContent | StoredBlock<StoredMedia>)[];
+type InlineBlock = JsonInputContent<Exclude<PersistedContent, StoredMedia>>;
+export type InboxContent = string | (InlineBlock | StoredBlock<StoredMedia>)[];
 
 /** A queued submission: user input for a run, with the entry it is placed as when not `pi.user`, or an entry write. */
 export type InboxItem =

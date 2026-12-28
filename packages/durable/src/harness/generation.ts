@@ -18,7 +18,7 @@ import { getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
 import { isDocumentAttachment, isVideoContent } from "@earendil-works/pi-ai/utils/validation";
 import { AssistantEntry, ResetEntry, SystemEntry, UserEntry } from "../entries.ts";
 import type { ExecutionEnv } from "../env/index.ts";
-import { isStoredMedia, type PersistedMessage, type StoredMedia } from "../media/content.ts";
+import type { PersistedMessage, StoredMedia } from "../media/content.ts";
 import { isMediaBlobRef } from "../media/contract.ts";
 import type { TaskCreationOptions } from "../session/transaction.ts";
 import { defineTask } from "../tasks.ts";
@@ -792,7 +792,7 @@ export async function convertPartial(tx: Tx, live: Draft<LiveState>, conversatio
 	await appendAssistant(tx, conversationId, { ...message, stopReason: "aborted" });
 }
 
-/** Hooks see real pi-ai content. Keep the original stream for unchanged files even if a hook copies or reorders them. */
+/** Restore whole unchanged messages, or the exact attachment objects a hook kept in an edited message. */
 async function requestMessages(
 	runtime: Runtime,
 	model: Model<Api>,
@@ -800,43 +800,42 @@ async function requestMessages(
 	context: Context,
 ): Promise<readonly PersistedMessage[]> {
 	let messages: readonly Message[] | undefined;
+	const files = new WeakMap<object, StoredMedia>();
+	const snapshots = new WeakMap<object, JsonValue>();
 	let before: readonly Message[] | undefined;
-	const files = new Map<string, StoredMedia>();
 	await runtime.hooks.each("beforeRequest", async (hook) => {
 		if (messages === undefined) {
-			before = await materializeHookMessages(model, committed, runtime.media, files);
-			// Hooks can edit nested content in place. Keep their working copy separate from the committed prefix.
-			messages = copyJson(before, { omitUndefinedProperties: true }) as unknown as Message[];
+			const working = copyJson(committed, { omitUndefinedProperties: true }) as unknown as PersistedMessage[];
+			messages = await materializeHookMessages(model, working, runtime.media, files);
+			before = copyJson(messages, { omitUndefinedProperties: true }) as unknown as Message[];
+			for (const message of messages) {
+				if ((message.role !== "user" && message.role !== "toolResult") || typeof message.content === "string")
+					continue;
+				for (const part of message.content) {
+					if (files.has(part)) snapshots.set(part, copyJson(part, { omitUndefinedProperties: true }));
+				}
+			}
 		}
 		const replaced = await hook({ messages }, runtime, context);
 		if (replaced !== undefined) messages = replaced.messages;
 	});
 	if (!messages) return committed;
 	return messages.map((message, index) => {
-		const snapshot = before?.[index];
-		const original = committed[index];
-		// One placeholder may represent several adjacent omissions. Preserve an untouched message as a whole.
-		if (original && snapshot && jsonEqual(snapshot as unknown as JsonValue, message as unknown as JsonValue))
-			return original;
 		if ((message.role !== "user" && message.role !== "toolResult") || typeof message.content === "string")
 			return message;
-		const content = message.content.map((part, position) => {
-			if (part.type === "text") {
-				// Match omissions only in their original slot. Literal text elsewhere must never become an attachment.
-				const shown =
-					snapshot?.role === message.role && typeof snapshot.content !== "string" && snapshot.content[position];
-				const stored =
-					original?.role === message.role && typeof original.content !== "string" && original.content[position];
-				return shown && shown.type === "text" && shown.text === part.text && stored && isStoredMedia(stored)
-					? stored
-					: part;
-			}
-			if (part.data === undefined) return part;
-			const file = files.get(part.data);
-			if (!file || file.type !== part.type || file.mimeType !== part.mimeType) return part;
-			const { data: _data, ...metadata } = part;
-			const { blobRef, sha256, size } = file;
-			return { ...metadata, blobRef, sha256, size };
+		// A deep copy loses identity. Prefer surviving references: distinct omissions can look identical after a swap.
+		const snapshot = before?.[index];
+		const original = committed[index];
+		if (
+			original &&
+			snapshot &&
+			!message.content.some((part) => files.has(part)) &&
+			jsonEqual(snapshot as unknown as JsonValue, message as unknown as JsonValue)
+		)
+			return original;
+		const content = message.content.map((part) => {
+			const saved = files.get(part);
+			return saved && jsonEqual(snapshots.get(part)!, part as unknown as JsonValue) ? saved : part;
 		});
 		return { ...message, content };
 	});
