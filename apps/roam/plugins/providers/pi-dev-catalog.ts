@@ -7,7 +7,6 @@ import {
 	type AnyModel,
 	formatUserAgent,
 	type ModelsStoreEntry,
-	normalizeCatalogModel,
 	PI_AI_VERSION,
 } from "@earendil-works/pi-roam/v1/server";
 import { CATALOG_MODEL_TYPES, usableModels } from "./catalog-models.ts";
@@ -130,5 +129,5 @@ export function catalogModels(providerType: ProviderTypeId, body: unknown): AnyM
 	if (entries === undefined) return undefined;
 	const models = usableModels(entries, `pi.dev's catalog of ${providerType}`);
 	if (entries.length > 0 && models.length === 0) return undefined;
-	return models.map((model) => normalizeCatalogModel({ ...model, provider: providerType }));
+	return models.map((model) => ({ ...model, provider: providerType }));
 }

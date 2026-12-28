@@ -196,4 +196,44 @@ describe("mergeRemoteCatalogModels", () => {
 		expect(movedRoute.input).toEqual(["text"]);
 		expect(movedRoute.inputLimits?.maxRequestBytes).toBeUndefined();
 	});
+
+	it("preserves explicit shipped compat flags over model-ID inference when a same-route overlay omits them", () => {
+		const shippedDisabled = astraModel("openai-responses", {
+			compat: { supportsPersistentMode: false, supportsTemperature: false },
+		});
+		const omittedRemote = astraModel("openai-responses", {
+			name: "Published Astra",
+			compat: undefined,
+		});
+		const [preserved] = mergeRemoteCatalogModels([shippedDisabled], [omittedRemote]);
+		expect(preserved.compat).toEqual({
+			supportsPersistentMode: false,
+			supportsTemperature: false,
+		});
+
+		const explicitRemote = astraModel("openai-responses", {
+			compat: { supportsPersistentMode: true, supportsTemperature: "effort-none" },
+		});
+		const [overridden] = mergeRemoteCatalogModels([shippedDisabled], [explicitRemote]);
+		expect(overridden.compat).toEqual({
+			supportsPersistentMode: true,
+			supportsTemperature: "effort-none",
+		});
+
+		const shippedCloudflareDisabled = astraModel("openai-responses", {
+			provider: "cloudflare-ai-gateway",
+			baseUrl: CLOUDFLARE_AI_GATEWAY_OPENAI_BASE_URL,
+			compat: { supportsPersistentMode: false, supportsTemperature: false },
+		});
+		const omittedCloudflareRemote = astraModel("openai-responses", {
+			provider: "cloudflare-ai-gateway",
+			baseUrl: CLOUDFLARE_AI_GATEWAY_OPENAI_BASE_URL,
+			compat: undefined,
+		});
+		const [preservedCloudflare] = mergeRemoteCatalogModels([shippedCloudflareDisabled], [omittedCloudflareRemote]);
+		expect(preservedCloudflare.compat).toMatchObject({
+			supportsPersistentMode: false,
+			supportsTemperature: false,
+		});
+	});
 });

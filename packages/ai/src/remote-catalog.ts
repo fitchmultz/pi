@@ -38,6 +38,11 @@ type BooleanTemperatureModel = Model<
 	| "google-vertex"
 >;
 
+interface ExplicitCompatFlags {
+	readonly hasPersistent: boolean;
+	readonly hasTemperature: boolean;
+}
+
 function isResponsesModel(model: AnyModel): model is ResponsesModel {
 	return (
 		hasApi(model, "openai-responses") ||
@@ -65,6 +70,31 @@ function isBooleanTemperatureModel(model: AnyModel): model is BooleanTemperature
 	);
 }
 
+function readExplicitCompatFlags(model: AnyModel): ExplicitCompatFlags {
+	const hasPersistent = isResponsesModel(model) && model.compat?.supportsPersistentMode !== undefined;
+	const hasTemperature =
+		(isOpenAiTemperatureModel(model) && model.compat?.supportsTemperature !== undefined) ||
+		(isBooleanTemperatureModel(model) && model.compat?.supportsTemperature !== undefined);
+	return { hasPersistent, hasTemperature };
+}
+
+function normalizeProviderCatalogModel(model: AnyModel, options?: NormalizeCatalogModelOptions): AnyModel {
+	if (!isModelType(model, "chat")) {
+		return model;
+	}
+	let normalized: AnyModel = normalizeCloudflareModel(model);
+	normalized = restoreKimiK3CacheWriteCost(normalized);
+	normalized = normalizeGoogleModel(
+		normalized,
+		options?.preserveApi === undefined ? undefined : { preserveApi: options.preserveApi },
+	);
+	normalized = normalizeOpenAIModel(normalized);
+	if (options?.tagInheritedOpenAILongContextTiers !== false) {
+		normalized = tagInheritedOpenAILongContextTiers(normalized);
+	}
+	return normalizeZaiModel(normalized);
+}
+
 function backfillOpenAiCompat(model: Model<Api>): Model<Api> {
 	let next: Model<Api> = model;
 	if (
@@ -89,28 +119,31 @@ function backfillOpenAiCompat(model: Model<Api>): Model<Api> {
 	return next;
 }
 
-function restoreBaselinePersistentCompat(builtin: AnyModel, model: AnyModel): AnyModel {
-	if (!isResponsesModel(builtin) || !isResponsesModel(model)) {
+function restoreBaselinePersistentCompat(builtin: AnyModel, model: AnyModel, explicit: ExplicitCompatFlags): AnyModel {
+	if (explicit.hasPersistent || !isResponsesModel(builtin) || !isResponsesModel(model)) {
 		return model;
 	}
 	const persistent = builtin.compat?.supportsPersistentMode;
-	if (persistent === undefined || model.compat?.supportsPersistentMode !== undefined) {
+	if (persistent === undefined || model.compat?.supportsPersistentMode === persistent) {
 		return model;
 	}
 	return { ...model, compat: { ...model.compat, supportsPersistentMode: persistent } };
 }
 
-function restoreBaselineTemperatureCompat(builtin: AnyModel, model: AnyModel): AnyModel {
+function restoreBaselineTemperatureCompat(builtin: AnyModel, model: AnyModel, explicit: ExplicitCompatFlags): AnyModel {
+	if (explicit.hasTemperature) {
+		return model;
+	}
 	if (isOpenAiTemperatureModel(builtin) && isOpenAiTemperatureModel(model)) {
 		const temperature = builtin.compat?.supportsTemperature;
-		if (temperature === undefined || model.compat?.supportsTemperature !== undefined) {
+		if (temperature === undefined || model.compat?.supportsTemperature === temperature) {
 			return model;
 		}
 		return { ...model, compat: { ...model.compat, supportsTemperature: temperature } };
 	}
 	if (isBooleanTemperatureModel(builtin) && isBooleanTemperatureModel(model)) {
 		const temperature = builtin.compat?.supportsTemperature;
-		if (temperature === undefined || model.compat?.supportsTemperature !== undefined) {
+		if (temperature === undefined || model.compat?.supportsTemperature === temperature) {
 			return model;
 		}
 		return { ...model, compat: { ...model.compat, supportsTemperature: temperature } };
@@ -118,7 +151,7 @@ function restoreBaselineTemperatureCompat(builtin: AnyModel, model: AnyModel): A
 	return model;
 }
 
-function restoreBaselineMetadata(builtin: AnyModel, normalized: AnyModel): AnyModel {
+function restoreBaselineMetadata(builtin: AnyModel, normalized: AnyModel, explicit: ExplicitCompatFlags): AnyModel {
 	if (builtin.api !== normalized.api || builtin.baseUrl !== normalized.baseUrl) {
 		return normalized;
 	}
@@ -135,7 +168,7 @@ function restoreBaselineMetadata(builtin: AnyModel, normalized: AnyModel): AnyMo
 	if (maxRequestBytes !== undefined && next.inputLimits?.maxRequestBytes === undefined) {
 		next = { ...next, inputLimits: { ...next.inputLimits, maxRequestBytes } };
 	}
-	return restoreBaselineTemperatureCompat(builtin, restoreBaselinePersistentCompat(builtin, next));
+	return restoreBaselineTemperatureCompat(builtin, restoreBaselinePersistentCompat(builtin, next, explicit), explicit);
 }
 
 /**
@@ -150,28 +183,15 @@ export function normalizeCatalogModel<TModel extends NonChatModel>(
 ): TModel;
 export function normalizeCatalogModel(model: AnyModel, options?: NormalizeCatalogModelOptions): AnyModel;
 export function normalizeCatalogModel(model: AnyModel, options?: NormalizeCatalogModelOptions): AnyModel {
-	if (!isModelType(model, "chat")) {
-		return model;
-	}
-	let normalized: AnyModel = normalizeCloudflareModel(model);
-	normalized = restoreKimiK3CacheWriteCost(normalized);
-	normalized = normalizeGoogleModel(
-		normalized,
-		options?.preserveApi === undefined ? undefined : { preserveApi: options.preserveApi },
-	);
-	normalized = normalizeOpenAIModel(normalized);
-	if (options?.tagInheritedOpenAILongContextTiers !== false) {
-		normalized = tagInheritedOpenAILongContextTiers(normalized);
-	}
-	normalized = normalizeZaiModel(normalized);
+	const normalized = normalizeProviderCatalogModel(model, options);
 	return isModelType(normalized, "chat") ? backfillOpenAiCompat(normalized) : normalized;
 }
 
 /**
  * Overlay remote catalog models onto shipped baseline models: normalize every entry, preserve
- * baseline order, and restore missing native media inputs (`audio`/`video`/`document`),
- * `maxRequestBytes`, and omitted `compat.supportsPersistentMode` / `compat.supportsTemperature`
- * metadata from the shipped baseline when on the same `api` and `baseUrl`.
+ * baseline order, restore missing native media inputs (`audio`/`video`/`document`) and
+ * `maxRequestBytes`, and preserve compat flags in strict precedence: explicit remote entry >
+ * matching-route shipped baseline > model-ID default inference.
  */
 export function mergeRemoteCatalogModels(
 	baseline: readonly Model<Api>[],
@@ -195,10 +215,12 @@ export function mergeRemoteCatalogModels(
 ): AnyModel[] {
 	const merged = new Map<string, AnyModel>();
 	const add = (model: AnyModel): void => {
-		const normalized = normalizeCatalogModel(model, options);
+		const explicit = readExplicitCompatFlags(model);
+		const normalized = normalizeProviderCatalogModel(model, options);
 		const key = `${getModelType(normalized)}\0${normalized.id}`;
 		const existing = merged.get(key);
-		merged.set(key, existing ? restoreBaselineMetadata(existing, normalized) : normalized);
+		const withBaseline = existing ? restoreBaselineMetadata(existing, normalized, explicit) : normalized;
+		merged.set(key, isModelType(withBaseline, "chat") ? backfillOpenAiCompat(withBaseline) : withBaseline);
 	};
 	for (const model of baseline) {
 		add(model);
