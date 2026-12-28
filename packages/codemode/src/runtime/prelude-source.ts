@@ -9,7 +9,7 @@
  *
  * Output helpers: `text(value)` appends a text item (non-strings are
  * JSON-stringified), `image(urlOrItem)` appends an image from a base64 `data:` URL, an
- * `{ image_url }` object, or an image block `{ type: "image", data, mimeType }`, and `exit()` ends the script
+ * `{ image_url }` object, or an image block with base64 data or a host-issued handle, and `exit()` ends the script
  * successfully. `console.*` appends text items marked as console output.
  *
  * `show(...calls)` is for calls whose results the model wants to read: it waits for every given promise, then
@@ -40,7 +40,7 @@
  * or I/O in the VM, nothing can ever resume it.
  * `globalsJson` lists `{ name, spread }`; `a.b` names are grouped into a frozen `a` object.
  * `bridge(kind, a, b, c, d)` with kind "call" or "global" (id, name, argsJson),
- * "output" ("text", "console", "image", "audio", "video", "document" or "imageField", data, length, mimeType?), or "done" (ok, valueJsonOrErrorJson, writesJson).
+ * "output" ("text", "console", "image", "audio", "video", "document", "imageHandle" or "imageField", data, length, mimeType?), or "done" (ok, valueJsonOrErrorJson, writesJson).
  * Output returns true on success, false or null on overflow, or a media validation error message.
  *
  * Before anything else the prelude freezes the built-ins and makes the built-in globals read-only.
@@ -578,7 +578,7 @@ const PRELUDE_BODY = `
 		output("text", rendered);
 	}
 
-	function imageData(value) {
+	function image(value) {
 		let url;
 		if (typeof value === "string") {
 			url = value;
@@ -593,9 +593,13 @@ const PRELUDE_BODY = `
 				throw new TypeErrorCtor('image only accepts image blocks, got "' + value.type + '"');
 			}
 			url = value.data;
+			if (url === undefined) {
+				const handle = value.handle;
+				if (typeof handle === "string") return output("imageHandle", handle);
+			}
 			if (typeof url !== "string" || url === "") throw new TypeErrorCtor("image expected image block data");
 			// Most blocks already hold bare base64. Don't lowercase or copy the entire image.
-			if (url.slice(0, 5).toLowerCase() !== "data:") return url;
+			if (url.slice(0, 5).toLowerCase() !== "data:") return output("image", url);
 		}
 		if (url === "") throw new TypeErrorCtor(${JSON.stringify(IMAGE_HELPER_EXPECTS)});
 		const colon = url.indexOf(":");
@@ -608,11 +612,7 @@ const PRELUDE_BODY = `
 		if (scheme !== "data" || comma === -1 || header.slice(1).every((part) => part.toLowerCase() !== "base64")) {
 			throw new TypeErrorCtor("invalid image output. Pass a base64 data URI instead");
 		}
-		return url.slice(comma + 1);
-	}
-
-	function image(value) {
-		output("image", imageData(value));
+		output("image", url.slice(comma + 1));
 	}
 
 	function exit() {

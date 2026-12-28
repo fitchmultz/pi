@@ -29,6 +29,7 @@ import { openNodeSqliteStorage } from "../src/storage/sqlite/node.ts";
 import { createReadTool } from "../src/tools/read.ts";
 import { allEntries, chatSetup, openChat } from "./chat-support.ts";
 import { addHooks, addTool } from "./harness-support.ts";
+import { initPhoton, noisyPng } from "./image-fixtures.ts";
 import { context } from "./session-support.ts";
 import { aborted, deferred, eventually } from "./task-support.ts";
 
@@ -173,6 +174,30 @@ describe("codemode multimodal handles and media output", () => {
 			for (const part of stored) {
 				expect(await storage.media.refCount(part.blobRef)).toBe(1);
 			}
+		} finally {
+			await harness.close(context);
+			await sandbox.close();
+		}
+	});
+
+	it("resolves image(await tools.read(...)) through the run's attachment for a large PNG", async () => {
+		initPhoton();
+		const png = noisyPng(128, 128);
+		expect(png.byteLength).toBeGreaterThan(MEDIA_INLINE_MAX_BYTES);
+		writeFileSync(join(dir, "large.png"), png);
+		const { setup, sandbox, storage } = makeCodemodeChat(new MemoryStorage());
+		const { harness, root } = await openChat(storage, setup, { env: () => new NodeExecutionEnv({ cwd: dir }) });
+		try {
+			setup.faux.setResponses([script('image(await tools.read({ path: "large.png" }));'), DONE]);
+			await (await root.submit({ type: "input", content: "show image" }, context)).wait(context);
+			const message = lastToolResult(await allEntries(root, context));
+			expect(message.isError).toBe(false);
+			expect(detailAttachments(message.details)).toEqual([{ type: "image" }]);
+			const picture = message.content.find((part) => part.type === "image");
+			if (!picture || !isStoredMedia(picture)) {
+				throw new Error("expected deferred image");
+			}
+			expect(await storage.media.read(picture.blobRef)).toEqual(png);
 		} finally {
 			await harness.close(context);
 			await sandbox.close();

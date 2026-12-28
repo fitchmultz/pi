@@ -314,7 +314,8 @@ async function formatItems(
 			continue;
 		}
 		if ("handle" in item) {
-			const resolved = await resolveAttachment(item.handle, item.type);
+			const kind = item.type === "imageHandle" ? "image" : item.type;
+			const resolved = await resolveAttachment(item.handle, kind);
 			switch (resolved.kind) {
 				case "resolved":
 					items.push(resolved.media);
@@ -326,11 +327,11 @@ async function formatItems(
 				case "missing_handle":
 					items.push({
 						type: "text",
-						text: `[${capitalize(item.type)} unavailable: missing attachment ${item.handle}]`,
+						text: `[${capitalize(kind)} unavailable: missing attachment ${item.handle}]`,
 					});
 					break;
 				case "missing_blob":
-					items.push(mediaPlaceholder(item.type, resolved.ref, resolved.reason));
+					items.push(mediaPlaceholder(kind, resolved.ref, resolved.reason));
 					break;
 			}
 			continue;

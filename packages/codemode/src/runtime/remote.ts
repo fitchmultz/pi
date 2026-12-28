@@ -161,7 +161,7 @@ export function serveCodemodeRemote(
 					const value =
 						item.type === "text"
 							? item.text
-							: item.type === "video" || item.type === "document"
+							: item.type === "imageHandle" || item.type === "video" || item.type === "document"
 								? item.handle
 								: item.data;
 					bufferedChars += value.length;

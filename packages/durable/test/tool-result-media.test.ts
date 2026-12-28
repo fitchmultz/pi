@@ -173,9 +173,10 @@ describe("tool media commits", () => {
 			content: [{ type: "text", text: expect.stringContaining("storage limit") as unknown }],
 		});
 	});
-	it("hydrates schema-declared nested media for the caller, but stores only a reference", async () => {
+	it("stores schema-declared nested media by reference while preserving a sibling data URL verbatim", async () => {
 		const setup = chatSetup();
 		const media = document(42001);
+		const preview = { type: "image" as const, mimeType: "image/png", data: "data:image/png;base64,iVBORw0KGgo=" };
 		const storage = new MemoryStorage();
 		const commit = storage.commit.bind(storage);
 		const writes: string[] = [];
@@ -193,8 +194,9 @@ describe("tool media commits", () => {
 				parameters: obj({}),
 				structuredOutputSchema: obj({
 					file: obj({ type: lit("document"), filename: str(), mimeType: str(), data: str() }),
+					preview: obj({ type: lit("image"), mimeType: str(), data: str() }),
 				}),
-				execute: async () => ({ output: [media], structuredOutput: { file: media } }),
+				execute: async () => ({ output: [media], structuredOutput: { file: media, preview } }),
 			}),
 		);
 		addTool(
@@ -215,7 +217,8 @@ describe("tool media commits", () => {
 			expect((await (await root.submit({ type: "input", content: "go" }, context)).wait(context)).status).toBe(
 				"done",
 			);
-			expect(received).toEqual({ file: media });
+			expect(received).toEqual({ file: media, preview });
+			expect(writes.join("")).toContain(preview.data);
 			expect(load).not.toHaveBeenCalled();
 			expect(writes.join("")).toContain("sha256-");
 			expect(writes.join("")).not.toContain(media.data);

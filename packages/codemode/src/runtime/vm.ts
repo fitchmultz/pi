@@ -531,7 +531,7 @@ function runVm(vm: QuickJS, options: StartVmOptions, clock?: VirtualClock, prelu
 			outputItems++;
 			if (outputChars > MAX_OUTPUT_CHARS || outputItems > MAX_OUTPUT_ITEMS) return vm.false;
 			const text = value.toString();
-			if (kind === "video" || kind === "document") {
+			if (kind === "imageHandle" || kind === "video" || kind === "document") {
 				post({ type: "output", item: { type: kind, handle: text } });
 				return vm.true;
 			}

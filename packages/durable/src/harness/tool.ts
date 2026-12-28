@@ -1432,7 +1432,15 @@ async function nestedMedia(
 		if (typeof blobRef === "string" && isMediaBlobRef(blobRef)) refs.add(blobRef);
 		if (typeof data === "string") {
 			// A schema can require the precise wire spelling, including wrapping and padding.
-			if (payloads && toBase64(fromBase64(data)) !== data) return value;
+			if (payloads) {
+				let bytes: Uint8Array;
+				try {
+					bytes = fromBase64(data);
+				} catch {
+					return value;
+				}
+				if (toBase64(bytes) !== data) return value;
+			}
 			const part: MediaContent =
 				type === "document"
 					? { type, mimeType, data, filename: typeof value.filename === "string" ? value.filename : "document" }
