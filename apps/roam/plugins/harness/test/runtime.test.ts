@@ -584,6 +584,51 @@ describe("a submit", () => {
 });
 
 describe("the always-installed extensions", () => {
+	it("use the contribution published by a part on the first request and drop its tools and hooks on withdrawal", async () => {
+		const configured = defineExtension({ name: "test.policy", tools: [deployBash], hooks: GUARD_HOOKS });
+		const facet = defineFacet((host) =>
+			contribute(host, "test.policy", (self) => {
+				const given = self.writable<readonly Extension[]>([defineExtension({ name: configured.name })]);
+				self.contribute(HarnessPlugins, given);
+				const plugins = self.registry(HarnessPlugins);
+				thingHarness(self, Guard, (things) => {
+					const wanted = things.length === 0 ? undefined : configured;
+					return {
+						tools: [guardRun],
+						ready: async (ctx) => {
+							given.set(wanted === undefined ? [] : [wanted]);
+							await until(plugins, (value) => value.get(configured.name)?.value === wanted, ctx);
+						},
+					};
+				});
+			}),
+		);
+		world = await hookWorld(Guard, [held("g")], [{ name: "test.policy", facet }]);
+		const harness = await world.harness(context);
+		const ask = async (requestId: string) => {
+			const changes: string[] = [];
+			FAUX.setResponses([
+				({ messages }) => {
+					for (const message of messages) {
+						if (message.role !== "system") continue;
+						if (message.toolsAdded?.some(({ name }) => name === "bash")) changes.push("added");
+						if (message.toolsRemoved?.some(({ name }) => name === "bash")) changes.push("removed");
+					}
+					return fauxAssistantMessage([fauxToolCall("guard_run", {})], { stopReason: "toolUse" });
+				},
+				fauxAssistantMessage("done"),
+			]);
+			const id = await harness.submit(undefined, { text: "go", requestId, author: SENDER }, context);
+			assert.equal(await settled(harness, id), "done");
+			return { changes, result: await lastResult(harness) };
+		};
+		const first = await ask("r-first");
+		assert.deepEqual(first.changes, ["added"], "the first request includes the published tool");
+		assert.match(first.result ?? "", /guarded here/);
+		world.hold(holdingOf({ [ModelProviderKind.name]: [PROVIDER] }));
+		assert.deepEqual(await ask("r-withdrawn"), { changes: ["added", "removed"], result: "ran" });
+	});
+
 	it("are installed in every conversation before work resumes", async () => {
 		const plugin = defineFacet((_host, self) =>
 			self.contribute(HarnessPlugins, [defineExtension({ name: "test.dispatcher" })]),
@@ -596,6 +641,23 @@ describe("the always-installed extensions", () => {
 		assert.ok(names.includes("test.dispatcher"));
 		assert.ok(names.indexOf("test.dispatcher") < names.indexOf("fit-images"));
 		assert.equal(await scheduling(world), "paused");
+	});
+
+	it("skip a queued gate already withdrawn when its notification arrives", async () => {
+		const late = latePlugin();
+		world = await hookWorld(Guard, [], [partFacet("test.guard", Guard, () => ({ tools: [guardRun] })), late.plugin]);
+		const harness = await world.harness(context);
+		FAUX.setResponses([
+			() => {
+				late.set([defineExtension({ name: "test.policy", hooks: GUARD_HOOKS })]);
+				late.set([]);
+				return fauxAssistantMessage([fauxToolCall("guard_run", {})], { stopReason: "toolUse" });
+			},
+			fauxAssistantMessage("done"),
+		]);
+		const id = await harness.submit(undefined, { text: "go", requestId: "r-queued-gate", author: SENDER }, context);
+		assert.equal(await settled(harness, id), "done");
+		assert.equal(await lastResult(harness), "ran", "the withdrawn gate never blocks a call");
 	});
 
 	it("follow their contributions: one added later appends, one gone is uninstalled", async () => {
