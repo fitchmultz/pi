@@ -2,7 +2,8 @@
 // script answering `view` from a table and `pack` with fixture tarballs, logging every command), git through `file://`
 // bare repositories; nothing reaches the network. Resolution (npm's newest fitting version; git's refs exactly), the
 // owned copy (`.pi-roam-copy` first, `copy.json` last), the walk's refusals, the reads (manifests, makers, packages, peers),
-// folder sources in place, and that nothing of a package runs and no dependency is installed.
+// folder sources in place, and that nothing of a package runs and no dependency is installed until requested. One
+// install with the real npm, offline, checks that a git source can't configure it.
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -14,8 +15,16 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { after, describe, it } from "node:test";
 import { createGzip } from "node:zlib";
-import { BACKGROUND_CONTEXT, type PluginName, type PluginSourceKey, withCancel } from "@earendil-works/pi-roam/v1";
+import { installDependencies } from "@earendil-works/chord/plugins";
+import {
+	BACKGROUND_CONTEXT,
+	type PluginName,
+	type PluginSourceKey,
+	withAbortSignal,
+	withCancel,
+} from "@earendil-works/pi-roam/v1";
 import { KINDS } from "../../src/app.ts";
+import { nodeNpm } from "../../src/plugin-sources/commands.ts";
 import { symlinkName } from "../../src/plugin-sources/source.ts";
 import { type Staged, type StageResult, type StagingContext, stage } from "../../src/plugin-sources/staging.ts";
 
@@ -241,6 +250,21 @@ describe("stage: npm", () => {
 		assert.deepEqual(await npmRan(npm.log), ["pack"]);
 	});
 
+	it("strips .npmrc from the packed source and its bundled packages", async () => {
+		const packed = await tarball({
+			...pluginFiles(),
+			".npmrc": "registry=http://127.0.0.1:1/",
+			"node_modules/lib/.npmrc": "ignore-scripts=false",
+			"node_modules/lib/package.json": "{}",
+		});
+		const npm = await standInNpm({}, { "@acme/polls@1.2.0": packed });
+		const pi = await context({ npm: npm.command });
+		const result = staged(await stage("npm:@acme/polls@1.2.0", undefined, pi, BACKGROUND_CONTEXT));
+		const copy = join(pi.copies, result.copy ?? "", "package");
+		await assert.rejects(readFile(join(copy, ".npmrc")), { code: "ENOENT" });
+		assert.deepEqual(await readdir(join(copy, "node_modules/lib")), ["package.json"]);
+	});
+
 	it("refuses what the walk and the reads refuse, leaving no copy", async () => {
 		const cases: readonly [string, Record<string, string>, RegExp][] = [
 			[
@@ -280,7 +304,6 @@ describe("stage: npm", () => {
 				}),
 				/can't be read/,
 			],
-			["an .npmrc at its install top", { ...pluginFiles(), ".npmrc": "registry=http://x" }, /\.npmrc/],
 			["a reserved name", pluginFiles("pi.polls"), /reserved for Pi Roam's shipped plugins/],
 			[
 				"a maker naming another plugin",
@@ -314,14 +337,17 @@ describe("stage: npm", () => {
 	it("refuses a tree holding a link, before anything reads it", async () => {
 		const dir = await temp();
 		await write(join(dir, "package"), pluginFiles());
-		await symlink("/etc/passwd", join(dir, "package", "secrets"));
+		const outside = join(dir, ".npmrc");
+		await writeFile(outside, "min-release-age=2");
+		await symlink(outside, join(dir, "package", ".npmrc"));
 		execFileSync("tar", ["-czf", "out.tgz", "package"], { cwd: dir, timeout: FIXTURE_MS });
 		const npm = await standInNpm({}, { "@acme/polls@1.2.0": join(dir, "out.tgz") });
 		const pi = await context({ npm: npm.command });
 		assert.match(
 			refusal(await stage("npm:@acme/polls@1.2.0", undefined, pi, BACKGROUND_CONTEXT)),
-			/secrets is a link or a special file/,
+			/\.npmrc is a link or a special file/,
 		);
+		assert.equal(await readFile(outside, "utf8"), "min-release-age=2");
 		assert.deepEqual(await readdir(pi.copies), []);
 	});
 
@@ -370,6 +396,28 @@ describe("stage: npm", () => {
 });
 
 describe("stage: git", () => {
+	it("installs a local dependency despite a tracked .npmrc requesting a dry run", async () => {
+		const lib = JSON.stringify({ name: "lib", version: "1.0.0" });
+		const repository = await gitRepository("with-npmrc", {
+			...pluginFiles("acme.polls", { name: "polls", dependencies: { lib: "file:./lib" } }),
+			".npmrc": "dry-run=true\nignore-scripts=false\n",
+			"lib/.npmrc": "registry=http://127.0.0.1:1/",
+			"lib/package.json": lib,
+		});
+		const npm = nodeNpm();
+		assert.ok(npm);
+		const result = staged(await stage(repository.source, undefined, await context({ npm }), BACKGROUND_CONTEXT));
+		const [polls] = result.plugins;
+		assert.ok(polls);
+		// If npm read the source's dry-run setting it would succeed without putting lib in node_modules.
+		await installDependencies(polls.plugin, withAbortSignal(AbortSignal.timeout(FIXTURE_MS), BACKGROUND_CONTEXT), {
+			npmCommand: [...npm, "--offline", "--cache", await temp()],
+		});
+		assert.equal(await readFile(join(polls.dir, "node_modules/lib/package.json"), "utf8"), lib);
+		await assert.rejects(readFile(join(polls.dir, ".npmrc")), { code: "ENOENT" });
+		assert.deepEqual(await readdir(join(polls.dir, "lib")), ["package.json"]);
+	});
+
 	it("resolves a branch, a tag (annotated: its commit), HEAD and a commit exactly", async () => {
 		const repository = await gitRepository("suite", pluginFiles());
 		repository.git("tag", "-a", "v1", "-m", "v1");
@@ -444,6 +492,8 @@ describe("stage: a folder", () => {
 			join(dir, "my-plugin"),
 			pluginFiles("ana.mine", { name: "mine", version: "0.1.0" }, { version: "0.1.0" }),
 		);
+		const npmrc = join(dir, "my-plugin", ".npmrc");
+		await writeFile(npmrc, "min-release-age=2");
 		await symlink(join(dir, "my-plugin"), join(dir, "linked"));
 		const pi = await context();
 		const result = staged(await stage(`dir:${join(dir, "linked")}`, undefined, pi, BACKGROUND_CONTEXT));
@@ -452,6 +502,7 @@ describe("stage: a folder", () => {
 			[`dir:${join(dir, "my-plugin")}`, `dir:${join(dir, "my-plugin")}`, join(dir, "my-plugin")],
 		);
 		assert.equal(result.copy, undefined);
+		assert.equal(await readFile(npmrc, "utf8"), "min-release-age=2");
 		assert.deepEqual(result.artifact, { kind: "dir", path: join(dir, "my-plugin") });
 		assert.deepEqual(await readdir(pi.copies), []);
 	});

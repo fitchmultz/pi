@@ -454,8 +454,8 @@ function fetchFailure(error: unknown, what: string, context: Context): Error {
 }
 
 /**
- * Walks every entry of `dir` (a bundled `node_modules` included) before anything reads it: regular files and folders
- * only, at most `MAX_ENTRIES` entries and `MAX_BYTES` bytes.
+ * Walks every entry of a fetched copy (a bundled `node_modules` included) before anything reads it: regular files and
+ * folders only, at most `MAX_ENTRIES` entries and `MAX_BYTES` bytes. Never runs on a folder source.
  */
 async function walk(dir: string, context: Context): Promise<void> {
 	const folders = [dir];
@@ -474,6 +474,9 @@ async function walk(dir: string, context: Context): Promise<void> {
 				if (bytes > MAX_BYTES) throw new Refusal(`holds more than ${MAX_BYTES / 1024 / 1024} MiB`);
 			} else throw new Refusal(`${relative(dir, path)} is a link or a special file`);
 		}
+		// npm reads project config at its chosen package or workspace root. Use its exact lookup in every
+		// checked folder, so the filesystem handles case aliases and the source never configures the install.
+		await rm(join(folder, ".npmrc"), { force: true });
 	}
 }
 
@@ -511,9 +514,7 @@ async function finish(at: Staging, dir: string, artifact: Artifact, origin: Plug
 		if (names.has(manifest.name)) throw new Refusal(`two of its plugins are named ${manifest.name}`);
 		names.add(manifest.name);
 	}
-	const { peers, external, tops } = await readPackages(found, warnings, at);
-	// npm reads an `.npmrc` at an install top when it installs a copy's dependencies (never a folder source's).
-	if (at.copy !== undefined) await refuseNpmrc(tops);
+	const { peers, external } = await readPackages(found, warnings, at);
 	const offered = offeredOf(plugins, pi.stateOf);
 	if (at.copy !== undefined) {
 		const record = {
@@ -603,14 +604,14 @@ function plainText(text: string): string {
 
 /**
  * The packages of `plugins` read (once each): no host package in `dependencies` or `optionalDependencies`, a Pi Roam
- * peer range that admits this Pi Roam (none: a warning), at every install top too; answers the peers, whether a package
- * declares external modules, and the install tops.
+ * peer range that admits this Pi Roam (none: a warning), at every install top too; answers the peers and whether a
+ * package declares external modules.
  */
 async function readPackages(
 	plugins: readonly Plugin[],
 	warnings: string[],
 	at: Staging,
-): Promise<{ readonly peers: Staged["peers"]; readonly external: boolean; readonly tops: ReadonlySet<string> }> {
+): Promise<{ readonly peers: Staged["peers"]; readonly external: boolean }> {
 	const peers: { package: string; range: string | undefined }[] = [];
 	let external = false;
 	const tops = new Set<string>();
@@ -638,16 +639,7 @@ async function readPackages(
 		const fields = await packageJson(top);
 		hostDependency(fields, typeof fields.name === "string" ? fields.name : "the workspace", at);
 	}
-	return { peers, external, tops };
-}
-
-/** Refuses an `.npmrc` at any of `tops`, a copy's install tops: a source may not configure the npm that installs it. */
-async function refuseNpmrc(tops: ReadonlySet<string>): Promise<void> {
-	for (const top of tops) {
-		if ((await stat(join(top, ".npmrc")).catch(() => undefined)) !== undefined) {
-			throw new Refusal(`${relative(dirname(top), top)}/.npmrc: a source may not configure npm`);
-		}
-	}
+	return { peers, external };
 }
 
 /**
