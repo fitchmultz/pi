@@ -24,13 +24,16 @@ case "$suite" in
 		esac
 		scripts=()
 		for file in scripts/*.test.mjs scripts/*.test.ts; do
+			# build-check runs these unconditionally, so exclude them from both split and unsplit lanes.
+			case "$file" in
+				scripts/check-fork-doc-links.test.mjs|scripts/ci-scope.test.mjs) continue ;;
+			esac
 			if [[ "$mode" == scripts ]]; then
 				[[ "$file" == scripts/performance.test.mjs ]] || scripts+=("$file")
 				continue
 			fi
-			# Unsplit runs keep the platform-specific subset and build-check exclusions.
+			# Unsplit runs keep the platform-specific subset.
 			case "$file" in
-				scripts/check-fork-doc-links.test.mjs|scripts/ci-scope.test.mjs) continue ;;
 				scripts/coding-agent-smoke.*|scripts/fork-release-liveness.*|scripts/install-fork.*|\
 				scripts/local-package-install.*|scripts/package-artifacts.*|scripts/package-files.*|\
 				scripts/profile-coding-agent-node.*|scripts/test-runner.*|scripts/workspace-build.*) ;;
