@@ -386,7 +386,7 @@ function unavailable(part: MediaPart, state: "missing" | "corrupt") {
 	return { state, placeholder };
 }
 
-/** Recheck existence and descriptor integrity for seeks without hashing the entire file again. */
+/** Check existence and descriptor integrity without hashing the file before playback. */
 async function seekInfo(blobs: Reader, ref: MediaBlobRef): Promise<MediaBlobState> {
 	try {
 		const descriptor = await blobs.stat(ref);
@@ -399,7 +399,7 @@ async function seekInfo(blobs: Reader, ref: MediaBlobRef): Promise<MediaBlobStat
 	}
 }
 
-/** Check integrity once before playback, not once per range. */
+/** Explicit integrity checks verify all bytes. Playback only needs the persisted descriptor. */
 export async function mediaInfo(part: MediaPart, blobs: Reader, purpose: "open" | "seek" = "open"): Promise<MediaInfo> {
 	const { options: _, ...fields } = metadata(part);
 	const info = { kind: part.type, ...fields };

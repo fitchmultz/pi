@@ -51,7 +51,7 @@ export function serveSessionMedia(host: FacetHost<PiRoamPrincipal>): void {
 					if (feed === undefined) {
 						throw forbidden("sessions: no read access to this conversation");
 					}
-					const info = await feed.mediaInfo(ref, ctx);
+					const info = await feed.mediaInfo({ kind: "seek", ref }, ctx);
 					if (info.state !== "present") {
 						return { state: info.state, placeholder: info.placeholder };
 					}

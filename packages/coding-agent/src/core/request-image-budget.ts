@@ -15,7 +15,7 @@ import type {
 	TranscriptContext,
 	UserMessage,
 } from "@earendil-works/pi-ai";
-import { downgradeUnsupportedMedia } from "@earendil-works/pi-ai/utils/transform-messages";
+import { downgradeUnsupportedMedia, videoOmission } from "@earendil-works/pi-ai/utils/transform-messages";
 import { getImageDimensions } from "@earendil-works/pi-tui/primitives";
 import { LRUCache } from "lru-cache";
 import { compressImageLosslessly, transcodeWebpToPng } from "../utils/image-lossless.ts";
@@ -40,7 +40,10 @@ const OMITTED_PER_REQUEST_TEXT = "[Image omitted: exceeds model per-request imag
 const OMITTED_PER_IMAGE_LIMIT_TEXT = "[Image omitted: exceeds model per-image limit.]";
 const OMITTED_WEBP_UNSUPPORTED_TEXT = "[Image omitted: could not convert WebP image for this model.]";
 
-function requestSizeOmission(part: InputContent): string {
+function requestSizeOmission(part: InputContent, role: "user" | "toolResult"): string {
+	if (part.type === "video" && role === "toolResult") {
+		return videoOmission(role, "exceeds model request size limit").text;
+	}
 	const label = part.type.charAt(0).toUpperCase() + part.type.slice(1);
 	return `[${label} omitted: exceeds model request size limit.]`;
 }
@@ -362,6 +365,7 @@ function roughWireUpperBoundBytes(messages: readonly Message[]): number {
 interface MediaSlot {
 	messageIndex: number;
 	partIndex: number;
+	sizeOmission: string;
 	sourceData: string;
 	sourceMimeType: string;
 	currentPart: InputContent;
@@ -468,6 +472,7 @@ class RequestMediaBudget {
 				const slot: MediaSlot = {
 					messageIndex,
 					partIndex,
+					sizeOmission: requestSizeOmission(part, message.role),
 					sourceData: part.data ?? "",
 					sourceMimeType: part.mimeType,
 					currentPart: part,
@@ -657,7 +662,7 @@ class RequestMediaBudget {
 			if (slot.dropped) {
 				continue;
 			}
-			const omittedBytes = slotSerializedBytes({ type: "text", text: requestSizeOmission(slot.currentPart) });
+			const omittedBytes = slotSerializedBytes({ type: "text", text: slot.sizeOmission });
 			const extraBytes = Math.max(0, slot.currentBytes - omittedBytes);
 			nonMediaBytes -= extraBytes;
 			if (slot.currentPart.type !== "image") {
@@ -679,7 +684,7 @@ class RequestMediaBudget {
 			if (extraBytes <= availableBytes) {
 				availableBytes -= extraBytes;
 			} else {
-				this.drop(slot, requestSizeOmission(slot.currentPart));
+				this.drop(slot, slot.sizeOmission);
 			}
 		}
 		return true;
@@ -749,7 +754,7 @@ class RequestMediaBudget {
 				break;
 			}
 			if (!slot.dropped && (!reserved || slot.currentPart.type === "image")) {
-				this.drop(slot, requestSizeOmission(slot.currentPart));
+				this.drop(slot, slot.sizeOmission);
 			}
 		}
 	}

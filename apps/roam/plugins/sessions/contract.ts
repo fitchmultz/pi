@@ -753,7 +753,7 @@ export const AgentConversation = sessionsPlugin.remote("agent-conversation", {
 	state: { view: unknown(), returned: whileFollowed(arr(Returned)) },
 	methods: {
 		entries: method(EntriesQuery, EntriesPage),
-		/** A new open verifies the bytes. Subsequent seeks check only the persisted descriptor. */
+		/** A bare ref verifies the bytes. URL issuance and HTTP reads use "seek" to check only the descriptor. */
 		mediaInfo: method(union([MediaRef, obj({ kind: lit("seek"), ref: MediaRef })]), MediaInfo),
 		media: method(MediaRequest, MediaChunk),
 		submit: method(Send),
