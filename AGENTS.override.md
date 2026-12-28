@@ -82,7 +82,7 @@ Keep this table aligned with executable checks and the [Standards Adoption Recor
 | Rule | Enforcement |
 | --- | --- |
 | Default full-suite tests isolate HOME and credentials | `test.sh` + `scripts/test-runner.test.mjs` |
-| Fork-added TS/JS files satisfy strict type-aware Oxlint rules with zero warnings and belong to `tsconfig.json` or `scripts/tsconfig.json` | `scripts/check-oxlint-fork.mjs` + `.oxlintrc.json` + `scripts/fork-sources.mjs` (`npm run check`) |
+| Fork-added TS/JS files satisfy strict type-aware Oxlint rules with zero warnings and belong to `tsconfig.json`, `scripts/tsconfig.json`, or `apps/roam/tsconfig.json` | `scripts/check-oxlint-fork.mjs` + `.oxlintrc.json` + `scripts/fork-sources.mjs` (`npm run check`) |
 | No explicit `any` in fork-added TS/JS (including JSDoc) and no inline suppressions in production. Only negative runtime tests may use rule-specific `oxlint-disable-next-line` immediately before the covered token, with a reason and a `QX-NNN` ID documented in `FORK.md`. Never disable `typescript/no-explicit-any`. Described `@ts-expect-error` is limited to `*.{test,spec}-d.{ts,mts,cts}`. Waivers must have unique IDs and be valid and unexpired. | `scripts/check-fork-standards.mjs` + `.oxlintrc.json` (`npm run check`) |
 | Fork-added scripts type-check under strict `checkJs`, `noUncheckedIndexedAccess`, and `exactOptionalPropertyTypes` | `tsc --build scripts/tsconfig.json` (`npm run check`) |
 | Tracked `*.d.ts` declarations and module-augmentation targets type-check with `skipLibCheck: false` | `scripts/check-declarations.mjs` + `tsconfig.declarations.json` + `tsconfig.declarations.roam.json` (`npm run check`) |
