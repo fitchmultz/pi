@@ -418,6 +418,30 @@ describe("durable tools", () => {
 			await expect(run(createReadTool(), { path: "data.jsonc", json: { path: "/missing" } }, env)).rejects.toThrow(
 				/does not exist/,
 			);
+
+			// Oversized JSON files fail before allocating/reading the file body into memory.
+			let fullReadCalled = false;
+			const hugeJsonEnv = Object.create(env) as NodeExecutionEnv;
+			hugeJsonEnv.openBinaryReader = async (path, options, ctx) => {
+				const opened = await env.openBinaryReader(path, options, ctx);
+				if (!opened.ok) return opened;
+				const reader = opened.value;
+				const origRead = reader.read.bind(reader);
+				reader.info = async (infoCtx) => {
+					const info = await env.fileInfo(path, infoCtx);
+					if (!info.ok) return info;
+					return { ok: true, value: { ...info.value, size: 11 * 1024 * 1024 } };
+				};
+				reader.read = async (pos, len, readCtx) => {
+					if (len > 4096) fullReadCalled = true;
+					return origRead(pos, len, readCtx);
+				};
+				return opened;
+			};
+			await expect(run(createReadTool(), { path: "data.jsonc", json: {} }, hugeJsonEnv)).rejects.toThrow(
+				/JSON selection: file is too large/,
+			);
+			expect(fullReadCalled).toBe(false);
 		});
 
 		it("names up to 5 remaining pages in continuation notices and bounds lookahead on a giant line", async () => {

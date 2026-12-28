@@ -457,6 +457,9 @@ function imageError(message: string): ToolExecutionResult<ReadToolDetails> {
 	return { output: [], isError: true, diagnostics: [{ severity: "error", code: "unsupported_image", message }] };
 }
 
+/** Maximum JSON/JSONC file size read into memory for `json` selection (protects Durable workers from OOM). */
+const MAX_JSON_FILE_BYTES = 10 * 1024 * 1024;
+
 /** Read the whole JSON/JSONC file, extract the requested selection, and apply standard paging/truncation. */
 async function readJson(
 	reader: BinaryReader,
@@ -468,6 +471,11 @@ async function readJson(
 	limits: ReadLimits,
 	context: Context,
 ): Promise<ToolExecutionResult<ReadToolDetails>> {
+	if (info.size > MAX_JSON_FILE_BYTES) {
+		throw new Error(
+			`JSON selection: file is too large (${formatSize(info.size)}, limit ${formatSize(MAX_JSON_FILE_BYTES)}). Omit json to read with offset/limit or inspect it with bash.`,
+		);
+	}
 	const raw = getOrThrow(await reader.read(0, info.size, context));
 	const formatted = extractReadJson(new TextDecoder().decode(raw), json);
 	const allLines = formatted.split("\n");
