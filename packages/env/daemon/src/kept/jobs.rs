@@ -77,7 +77,8 @@ pub(super) fn claim(folder: &Path, file: &str) -> Result<Option<File>, Failure> 
     claim_with(folder, file, false)
 }
 
-/// Reclaim a removed claim file for the holder that still owns the job. A live record naming this process is its own.
+/// Reclaim a removed claim file for the holder that still owns the job. Only a record naming this process is its own;
+/// a foreign record stays for normal recovery, even while its holder is dead.
 pub(super) fn reclaim(folder: &Path, file: &str) -> Result<Option<File>, Failure> {
     claim_with(folder, file, true)
 }
@@ -111,24 +112,27 @@ fn claim_with(folder: &Path, file: &str, reclaiming: bool) -> Result<Option<File
     }) {
         return Ok(None);
     }
-    // A cleaner can unlink both the claim and the socket while the holder still owns the job.
-    // A matching birth stamp still identifies the holder during socket repair.
-    if let Some(old) = metadata(folder, file)?
-        && let Some(pid) = old["holder"].as_u64().and_then(|n| u32::try_from(n).ok())
-        && sys::process_alive(pid)
-    {
-        if reclaiming && pid == std::process::id() {
-            return Ok(Some(handle));
+    if let Some(old) = metadata(folder, file)? {
+        let holder = old["holder"].as_u64().and_then(|n| u32::try_from(n).ok());
+        if reclaiming {
+            // A dead replacement's record is still recoverable by a fresh holder, not this previous owner.
+            return Ok((holder == Some(std::process::id())).then_some(handle));
         }
-        #[cfg(unix)]
-        if let (Some(expected), Some(actual)) =
-            (old["holderStamp"].as_u64(), sys::process_stamp(pid))
+        // A cleaner can unlink both the claim and the socket while the holder still owns the job.
+        // A matching birth stamp still identifies the holder during socket repair.
+        if let Some(pid) = holder
+            && sys::process_alive(pid)
         {
-            return Ok((expected != actual).then_some(handle));
-        }
-        // Without a stamp, a live PID alone could belong to an unrelated process.
-        if connect(folder, file).is_ok() {
-            return Ok(None);
+            #[cfg(unix)]
+            if let (Some(expected), Some(actual)) =
+                (old["holderStamp"].as_u64(), sys::process_stamp(pid))
+            {
+                return Ok((expected != actual).then_some(handle));
+            }
+            // Without a stamp, a live PID alone could belong to an unrelated process.
+            if connect(folder, file).is_ok() {
+                return Ok(None);
+            }
         }
     }
     Ok(Some(handle))

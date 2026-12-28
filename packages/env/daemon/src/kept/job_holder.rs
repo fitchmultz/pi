@@ -895,6 +895,47 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn reclaim_rejects_a_dead_foreign_holder_record() {
+        let scope = place::new_id();
+        let id = "dead-replacement";
+        let (holder, folder, file, listener) = finished_holder(&scope, id);
+        let claim_path = place::claim(&folder, &file);
+        let metadata_path = place::metadata(&folder, &file);
+        fs::remove_file(&claim_path).unwrap();
+        let mut dead = std::process::Command::new("sh")
+            .arg("-c")
+            .arg("exit 0")
+            .spawn()
+            .unwrap();
+        let dead_pid = dead.id();
+        dead.wait().unwrap();
+        fs::write(&claim_path, format!("{dead_pid}\n")).unwrap();
+        let record = json!({
+            "id": id,
+            "scope": scope,
+            "fileId": file,
+            "holder": dead_pid,
+            "state": "running",
+            "endedAt": null
+        })
+        .to_string();
+        fs::write(&metadata_path, &record).unwrap();
+        holder.finish("exited", None, None);
+        holder.remove(holder.state.lock().unwrap());
+        assert!(folder.exists());
+        assert_eq!(fs::read_to_string(&metadata_path).unwrap(), record);
+        assert_eq!(
+            fs::read_to_string(&claim_path).unwrap(),
+            format!("{dead_pid}\n")
+        );
+        assert!(listener.in_place(&folder, &file));
+        // A fresh holder can still recover the dead replacement's record.
+        assert!(jobs::claim(&folder, &file).unwrap().is_some());
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn recovery_cannot_claim_a_live_holder_while_its_socket_is_missing() {
         let scope = place::new_id();
         let folder = place::scope_folder(&scope, true).unwrap().unwrap();
