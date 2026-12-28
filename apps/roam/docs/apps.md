@@ -140,7 +140,8 @@ a launcher can use `AppTiles` (`/v1/web/chrome`: the page's listed apps, `chrome
 - **Desktop and phone.** From 48rem the rail is a sidebar (Elanor's `Sidebar`). Below that, Coding shows the
   full-width rail at its root when the reader has live sessions to return to there.
   With no sessions, Coding opens Start. New session always opens Start. The same rail moves between the
-  root and a left drawer, keeping its lists, folds and scroll position. The drawer is a sheet
+  root and a left drawer, keeping its lists, folds and scroll position. Resizing keeps Start when the visit
+  showed it, so a draft or pick in Start is never replaced by the rail; leaving the root starts a fresh visit. The drawer is a sheet
   ([page.md "Back and history"](page.md#back-and-history)), closed through the sheet when the viewport widens. The
   sidebar's control (`Sidebar.Trigger`) in the rail's foot collapses it to a narrow rail and opens it
   again (its name and tooltip say what it will do, its expanded state says what is shown). The compact rail shows

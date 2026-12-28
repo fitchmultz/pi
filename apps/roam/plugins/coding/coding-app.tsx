@@ -135,7 +135,8 @@ function Frame({
 	const inbox = useInbox(person);
 	const narrow = useNarrowViewport();
 	const landing = usePhoneLanding(
-		narrow && focus === null && route.value.kind === "main" && route.inner.length === 0 ? railRoot : undefined,
+		focus === null && route.value.kind === "main" && route.inner.length === 0 ? railRoot : undefined,
+		narrow,
 	);
 	const railInbox = useMemo(() => {
 		if (person === undefined) return undefined;
@@ -187,16 +188,19 @@ function Frame({
  * The rail already reads the root's children. Only a root with projects but no direct sessions needs to look
  * below the folds. Decide once per visit: another session arriving must not interrupt a draft or the first Send.
  * Readers who can't start sessions still see those they can read: Start is only for a root with no sessions.
+ * Desktop shows Start at the root; widening and narrowing keep that Start for the visit, until navigation leaves it.
  */
-function usePhoneLanding(root: WorkspaceId | undefined) {
-	const [choice, choose] = useState<"rail" | "screen">();
-	const top = useWorkspace(choice === undefined ? root : undefined, ["children"]);
+function usePhoneLanding(root: WorkspaceId | undefined, narrow: boolean) {
+	const [choice, choose] = useState<{ readonly root: WorkspaceId; readonly landing: "rail" | "screen" }>();
+	const visited = root !== undefined && choice?.root === root ? choice.landing : undefined;
+	const deciding = narrow && root !== undefined && visited === undefined;
+	const top = useWorkspace(deciding ? root : undefined, ["children"]);
 	const rows = top.kind === "ready" ? top.held.data.children.rows : [];
 	const direct = rows.some((row) => row.kind === SessionWorkspace.name);
 	const below = !direct && rows.some((row) => !row.leaf);
 	const sessions = useHeld(
 		RolePlaces,
-		root !== undefined && below
+		deciding && below && root !== undefined
 			? { under: root, kind: SessionWorkspace.name, containers: false, makes: "", activity: false }
 			: undefined,
 		["list"],
@@ -205,10 +209,14 @@ function usePhoneLanding(root: WorkspaceId | undefined) {
 		if (choice !== undefined) choose(undefined);
 		return "screen";
 	}
-	if (choice !== undefined) return choice;
+	if (!narrow) {
+		if (visited !== "screen") choose({ root, landing: "screen" });
+		return "screen";
+	}
+	if (visited !== undefined) return visited;
 	if (top.kind === "loading" || (below && sessions.kind === "loading")) return "loading";
 	const landing = direct || (sessions.kind === "ready" && sessions.held.data.list.rows.length > 0) ? "rail" : "screen";
-	choose(landing);
+	choose({ root, landing });
 	return landing;
 }
 

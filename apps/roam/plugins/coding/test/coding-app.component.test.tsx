@@ -22,6 +22,7 @@ import { DESKTOP, ids, PHONE, type Viewport } from "@earendil-works/pi-roam/v1/t
 import { navigate } from "@earendil-works/pi-roam/v1/web";
 import { waitFor } from "@testing-library/dom";
 import { at, type CodingTree, codingPage } from "../../../test/coding-page.tsx";
+import { pickRow } from "../../../test/command-menu.ts";
 import { modelProvider } from "../../../test/component-world.node.ts";
 import { CardKind, TagKind } from "../../../test/plugins/chrome-kinds/contract.ts";
 import chromeKinds from "../../../test/plugins/chrome-kinds/web.tsx";
@@ -191,6 +192,39 @@ describe("returning to Coding on a phone", () => {
 		await present(`main [data-coding-rail-home] [data-coding-row='${deployFix}']`);
 		await page.loaded();
 		assert.ok(absent("[data-coding-start], [data-coding-new], [data-coding-rail-open]"));
+	});
+
+	it("keeps desktop Start, its pick and its draft when narrowed, until navigation leaves the root", async () => {
+		const { page, pi, p3 } = await codingPage({ viewport: DESKTOP }, ({ pi }) => ({ address: at([pi]) }));
+		const field = await present("[data-coding-start-composer] [data-message]");
+		await page.loaded();
+		await press(page, `[data-coding-where="${pi}"]`);
+		await page.user.type(await present("[data-command-menu] input"), "p3");
+		await pickRow(page, "p3");
+		await waitFor(() =>
+			assert.equal(document.querySelector(`[data-coding-where="${p3}"]`)?.textContent, "p3", "p3 picked"),
+		);
+		await page.user.type(field, "Keep my choices");
+		await page.setViewport(PHONE);
+		await waitFor(() =>
+			assert.equal(document.querySelector(`[data-coding-where="${p3}"]`)?.textContent, "p3", "pick kept"),
+		);
+		assert.ok(
+			document
+				.querySelector("[data-coding-start-composer] [data-message]")
+				?.textContent?.includes("Keep my choices"),
+			"draft kept",
+		);
+		assert.ok(absent("main [data-coding-rail-home]"), "no rail replaces Start on resize");
+		assert.ok(document.querySelector("[data-coding-rail-open]") !== null, "the phone Start keeps its drawer button");
+		// Leaving the bare root ends the visit: coming back with live sessions lands on the phone rail.
+		await press(page, "[data-coding-rail-open]");
+		await present("[data-coding-drawer]");
+		await press(page, `[data-coding-drawer] [data-coding-row='${p3}']`);
+		await present(`[data-coding-project='${p3}']`);
+		await back();
+		await present("main [data-coding-rail-home]");
+		assert.ok(absent("[data-coding-start]"), "a fresh phone visit shows the rail");
 	});
 });
 
