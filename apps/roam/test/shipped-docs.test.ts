@@ -41,7 +41,9 @@ async function packed(): Promise<ReadonlySet<string>> {
 		timeout: 120_000,
 		maxBuffer: 64 * 1024 * 1024,
 	});
-	const [pack] = JSON.parse(stdout) as [{ files: { path: string }[] }];
+	// npm 12 keys the report by package name; earlier versions use array indices.
+	const [pack] = Object.values(JSON.parse(stdout) as Record<string, { files: { path: string }[] }>);
+	assert.ok(pack, "npm pack listed the Roam package");
 	return new Set(pack.files.map(({ path }) => path));
 }
 

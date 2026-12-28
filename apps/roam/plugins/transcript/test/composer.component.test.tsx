@@ -23,6 +23,7 @@ import { BACKGROUND_CONTEXT as context, type SessionId, until, withTicks } from 
 import { ModelProvider } from "@earendil-works/pi-roam/v1/providers";
 import { AgentConversation, AgentKind, ConversationChoice } from "@earendil-works/pi-roam/v1/sessions";
 import { ids, PHONE, ROOT_CONVERSATION } from "@earendil-works/pi-roam/v1/testing";
+import { componentPage } from "@earendil-works/pi-roam/v1/testing/component";
 import { Menu, navigate, useHeld, useMe } from "@earendil-works/pi-roam/v1/web";
 import { waitFor } from "@testing-library/dom";
 import { useRef } from "react";
@@ -32,6 +33,7 @@ import { pasteKeys } from "../../../test/platform.ts";
 import { ProbeProvider } from "../../../test/plugins/transcript-probe/contract.ts";
 import { gone, present } from "../../../test/world-page.tsx";
 import { SessionComposer, type SessionComposerHandle } from "../contract.web.ts";
+import { PersistentCountdown } from "../session-composer.tsx";
 import { transcriptPage } from "./transcript-page.tsx";
 
 /** Deploy fix with Anna in its people. A reader with Configure gets a model whose replies the case releases. */
@@ -155,6 +157,21 @@ function out(text: string): Promise<unknown> {
 }
 
 describe("the composer", () => {
+	it("counts down only active persistent reasoning with a deadline", async () => {
+		const page = await componentPage({ builtIns: ["things"] });
+		const deadlineAt = ids.epochMs(Date.now() + 1500);
+		page.render(
+			<>
+				<PersistentCountdown status={{ active: false, deadlineAt }} />
+				<PersistentCountdown status={{ active: true }} />
+				<PersistentCountdown status={{ active: true, deadlineAt }} />
+			</>,
+		);
+		const pill = await present("[data-persistent-countdown]");
+		assert.equal(document.querySelectorAll("[data-persistent-countdown]").length, 1);
+		assert.match(pill.textContent ?? "", /Persistent · [12]s left/);
+		await waitFor(() => assert.equal(pill.textContent, "Persistent · 0s left"), { timeout: 3000 });
+	});
 	// The desktop's run, with Enter and Alt+Enter, stays in the full app.
 	it("Send steers; Send's menu sends either way, none with nothing written, no keys on a touch screen (phone)", async () => {
 		const w = await opened("&controlled=1", { phone: true });

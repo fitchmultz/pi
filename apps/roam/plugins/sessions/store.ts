@@ -49,6 +49,7 @@ import {
 	LocationOrNull,
 	MaxTurnsOrNull,
 	ModelChoiceOrNull,
+	PersistentStatus,
 	ROOT_MAIN,
 	RunState,
 	SubagentRow,
@@ -113,8 +114,8 @@ export const DesiredRow = obj({
 /** What the server's readers of an agent thing's desired state read (see `DesiredRow`). */
 export type DesiredRow = Static<typeof DesiredRow>;
 
-/** A conversation's row as `ConversationChoice` reads it: the model its worker reported, whether it is archived. */
-export const ObservedRow = obj({ model: ModelChoiceOrNull, archived: bool() });
+/** The worker's model and reasoning budget, and whether the conversation is archived. */
+export const ObservedRow = obj({ model: ModelChoiceOrNull, persistent: opt(PersistentStatus), archived: bool() });
 
 /** A conversation's reported model and archived state (see `ObservedRow`). */
 export type ObservedRow = Static<typeof ObservedRow>;
@@ -382,8 +383,14 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 			),
 			observed: self.queries(
 				conversations,
-				// The model and the archived flag alone: a report of activity runs it not again.
-				{ map: ({ model, archived }) => ({ model, archived: archived === 1 }), reads: ["model", "archived"] },
+				{
+					map: ({ model, archived, persistent }) => ({
+						model,
+						archived: archived === 1,
+						...(persistent === undefined ? {} : { persistent }),
+					}),
+					reads: ["model", "archived", "persistent"],
+				},
 				{
 					// The key.
 					one: ({ agentThing, conversation }: { agentThing: AgentThingId; conversation: ConversationKey }) =>
@@ -753,7 +760,12 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 				// it.
 				if (report.kind === "whole" && !listed.has(conversation))
 					tx.put(conversations, { agentThing, conversation, ...observed, archived: 0, subagent: 0, forked: 0 });
-				else tx.update(conversations, { agentThing, conversation }, observed);
+				else
+					tx.update(
+						conversations,
+						{ agentThing, conversation },
+						report.kind === "whole" ? { ...observed, persistent: observed.persistent } : observed,
+					);
 			}
 			const busy = report.busy ?? row.busy;
 			const wakeAt = report.wakeAt === undefined ? row.wakeAt : (report.wakeAt ?? NO_TIME);

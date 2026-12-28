@@ -49,6 +49,7 @@ import {
 	type ImageModel,
 	isChatGPTSignIn,
 	isModelType,
+	isTransportFetch,
 	lazyStream,
 	mergeHeaders,
 	type ProviderStreams,
@@ -175,7 +176,7 @@ export function heldProvider(held: InterfaceHeld<typeof ModelProvider>, source: 
 			const defined = binding ?? definedNow(model);
 			const destination = auth.auth.baseUrl ?? defined.model.baseUrl;
 			const baseUrl =
-				auth.preferLocalLoopback && !options?.fetch
+				auth.preferLocalLoopback && (options?.fetch === undefined || isTransportFetch(options.fetch))
 					? await resolveSameHostLoopbackBaseUrl(destination, signal)
 					: destination;
 			return { defined, auth, baseUrl, args };

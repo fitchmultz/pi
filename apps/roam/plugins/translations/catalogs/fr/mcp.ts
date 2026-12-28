@@ -24,6 +24,19 @@ export const catalog = {
 		folderPlaceholder: "Dossier personnel",
 		stdioLine:
 			"Pi lance le programme sur « Cet appareil », sous le compte avec lequel Pi s’exécute, et communique avec lui par son entrée et sa sortie.",
+		headerName: "Nom de l’en-tête",
+		envName: "Nom de la variable",
+		useSecret: "Utiliser un secret enregistré",
+		secretName: "Nom du secret",
+		secretKey: "Clé (facultative)",
+		literalValue: "Valeur littérale",
+		removeValue: "Retirer",
+		addHeader: "Ajouter un en-tête",
+		addEnv: "Ajouter une variable d’environnement",
+		badHeaders:
+			"Vérifiez les noms des en-têtes, les valeurs et les références aux secrets. Chaque nom doit être unique.",
+		badEnv:
+			"Vérifiez les noms des variables, les valeurs et les références aux secrets. Chaque nom doit être unique.",
 		missingUrl: "Saisissez l’adresse du serveur (http:// ou https://).",
 		missingCommand: "Saisissez la commande qui lance le serveur.",
 		badFolder: "Le dossier est un chemin complet, commençant par / (ou par un lecteur, C:\\, sous Windows).",

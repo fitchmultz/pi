@@ -103,6 +103,7 @@ export const messages = transcriptPlugin.messages({
 					: ms < 60_000
 						? `${Math.floor(ms / 1000)}s`
 						: `${Math.floor(ms / 60_000)}m ${String(Math.floor(ms / 1000) % 60).padStart(2, "0")}s`,
+		persistentRemaining: (time: string) => `Persistent · ${time} left`,
 		elapsed: (seconds: number) =>
 			seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, "0")}s`,
 		/**

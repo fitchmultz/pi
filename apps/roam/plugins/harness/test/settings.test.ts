@@ -1074,6 +1074,23 @@ describe("persistent reasoning, maxTurns, and resolved compaction policy", () =>
 		await t.settings.follow(context);
 		assert.equal((await t.fullAgent(sub)).maxTurns, 10);
 	});
+	it("keeps a task's copied turn limit across a move and changing defaults until explicitly overridden", async () => {
+		const t = await opened(settingsOf(CHOICE), {});
+		t.compose();
+		const root = await t.durable.root(context);
+		await root.configure({ maxTurns: 3 }, context);
+		const child = await subagentOf(t.durable);
+		const key = conversationKey(child);
+		t.state.settings = settingsOf(CHOICE, new Map([[key, { location: MACHINE }]]));
+		await t.settings.follow(context);
+		assert.equal((await t.fullAgent(child)).maxTurns, 3);
+		t.state.run = { agent: { maxTurns: 8 } };
+		await t.settings.follow(context);
+		assert.equal((await t.fullAgent(child)).maxTurns, 3);
+		t.state.settings = settingsOf(CHOICE, new Map([[key, { location: MACHINE, maxTurns: 2 }]]));
+		await t.settings.follow(context);
+		assert.equal((await t.fullAgent(child)).maxTurns, 2);
+	});
 	it("reconciles session and run maxTurns changes across secondary top-level conversations without explicit overrides", async () => {
 		const t = await opened({ ...settingsOf(CHOICE), maxTurns: 5 }, {});
 		t.compose();

@@ -1,10 +1,19 @@
 // How an MCP server is reached, as rows a person fills in; shared by the Make form and the Settings part.
 
-import { InputRow, PickRow, RowList, RowNote, useMessages, ValueRow } from "@earendil-works/pi-roam/v1/web";
+import {
+	ActionRow,
+	InputRow,
+	PickRow,
+	RowList,
+	RowNote,
+	SwitchRow,
+	useMessages,
+	ValueRow,
+} from "@earendil-works/pi-roam/v1/web";
 import { useMemo } from "react";
 import type { McpTransport } from "./contract.ts";
 import { messages } from "./messages.ts";
-import { draftOf, type TransportDraft } from "./transport-draft.ts";
+import { type ConfigRow, configRows, draftOf, originOf, type TransportDraft } from "./transport-draft.ts";
 
 /** The rows: see the file's head. */
 export function TransportFields({
@@ -15,6 +24,12 @@ export function TransportFields({
 	readonly onChange: (next: TransportDraft) => void;
 }) {
 	const { t } = useMessages(messages);
+	const rows = configRows(value);
+	const update = (next: readonly ConfigRow[]) => {
+		if (value.kind === "stdio") return onChange({ ...value, env: next });
+		const { headersOrigin, ...draft } = value;
+		onChange({ ...(headersOrigin === originOf(value.url) ? value : draft), headers: next });
+	};
 	const options = useMemo(
 		() => [
 			{ value: "http" as const, label: t("http") },
@@ -61,6 +76,53 @@ export function TransportFields({
 				)}
 			</RowList>
 			{value.kind === "stdio" ? <RowNote>{t("stdioLine")}</RowNote> : null}
+			{rows.map((row) => {
+				const change = (edit: Partial<ConfigRow>) =>
+					update(rows.map((item) => (item === row ? { ...row, ...edit } : item)));
+				return (
+					<RowList key={row.id}>
+						<InputRow
+							label={t(value.kind === "http" ? "headerName" : "envName")}
+							value={row.name}
+							onChange={(name) => change({ name })}
+						/>
+						<SwitchRow
+							label={t("useSecret")}
+							checked={row.useSecret}
+							onChange={(useSecret) => change({ useSecret })}
+						/>
+						{row.useSecret ? (
+							<>
+								<InputRow
+									label={t("secretName")}
+									value={row.secret}
+									onChange={(secret) => change({ secret })}
+								/>
+								<InputRow label={t("secretKey")} value={row.key} onChange={(key) => change({ key })} />
+							</>
+						) : (
+							<InputRow
+								label={t("literalValue")}
+								secret
+								value={row.literal}
+								onChange={(literal) => change({ literal })}
+							/>
+						)}
+						<ActionRow label={t("removeValue")} onChoose={() => update(rows.filter((item) => item !== row))} />
+					</RowList>
+				);
+			})}
+			<RowList>
+				<ActionRow
+					label={t(value.kind === "http" ? "addHeader" : "addEnv")}
+					onChoose={() =>
+						update([
+							...rows,
+							{ id: (rows.at(-1)?.id ?? -1) + 1, name: "", useSecret: false, literal: "", secret: "", key: "" },
+						])
+					}
+				/>
+			</RowList>
 		</>
 	);
 }
@@ -84,6 +146,13 @@ export function TransportRows({ transport }: { readonly transport: McpTransport 
 					/>
 				</>
 			)}
+			{configRows(shown).map(({ id, name, useSecret, secret, key }) => (
+				<ValueRow
+					key={id}
+					label={name}
+					value={useSecret ? `secret:${secret}${key === "" ? "" : `/${key}`}` : "••••••"}
+				/>
+			))}
 		</RowList>
 	);
 }

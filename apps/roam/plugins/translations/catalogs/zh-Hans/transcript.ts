@@ -105,6 +105,7 @@ export const catalog = {
 					: ms < 60_000
 						? `${Math.floor(ms / 1000)} 秒`
 						: `${Math.floor(ms / 60_000)} 分 ${String(Math.floor(ms / 1000) % 60).padStart(2, "0")} 秒`,
+		persistentRemaining: (time: string) => `持续推理 · 剩余 ${time}`,
 		elapsed: (seconds: number) =>
 			seconds < 60 ? `${seconds} 秒` : `${Math.floor(seconds / 60)} 分 ${String(seconds % 60).padStart(2, "0")} 秒`,
 		joined: (parts: readonly string[]) => parts.join("，"),

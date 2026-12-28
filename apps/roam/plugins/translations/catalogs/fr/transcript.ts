@@ -90,6 +90,7 @@ export const catalog = {
 					: ms < 60_000
 						? `${Math.floor(ms / 1000)} s`
 						: `${Math.floor(ms / 60_000)} min ${String(Math.floor(ms / 1000) % 60).padStart(2, "0")} s`,
+		persistentRemaining: (time: string) => `Persistant · reste ${time}`,
 		elapsed: (seconds: number) =>
 			seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${String(seconds % 60).padStart(2, "0")} s`,
 		joined: (parts: readonly string[]) => parts.join(", "),

@@ -44,7 +44,7 @@ import { FIRST_PAUSE_MS, followTools, type Listing, owned, pauseAfter } from "./
 import { messages } from "./messages.ts";
 import { firstConnect, statusProblem } from "./own.ts";
 import { closedProblem, type McpErrors, problemOf } from "./problems.ts";
-import { redactMcpError } from "./secret-config.ts";
+import { redactMcpError, redactMcpSecretValues } from "./secret-config.ts";
 
 /**
  * How a server by URL gets its tokens: before each request (`token`), and after a 401 with `token` (`""`: none sent)
@@ -87,7 +87,7 @@ export class FileServerRun {
 	/** The last listing: kept while it reconnects, so the tools don't come and go with a crash. */
 	#listing: Listing | undefined;
 	/** The client while connected (its first listing in): calls go to it. */
-	#live: McpClient | undefined;
+	#live: { client: McpClient; secretValues: ReadonlySet<string> } | undefined;
 	/** Waiters for the next status. */
 	readonly #waiters = new Set<() => void>();
 	/** Settles once the first attempt connected or failed (or the run stopped). */
@@ -187,8 +187,8 @@ export class FileServerRun {
 		run: (client: McpClient, options: { signal?: AbortSignal }) => Promise<T>,
 	): Promise<T> {
 		while (!this.#stopped && this.#status.kind === "connecting") await this.#nextStatus(context);
-		const client = this.#stopped ? undefined : this.#live;
-		if (client === undefined) {
+		const live = this.#stopped ? undefined : this.#live;
+		if (live === undefined) {
 			const details = this.#stopped ? "" : (statusProblem(this.#status)?.details ?? "");
 			throw invalid(
 				"args",
@@ -198,12 +198,11 @@ export class FileServerRun {
 		}
 		const signal = context.abortSignal;
 		try {
-			return await run(client, signal === undefined ? {} : { signal });
+			return await run(live.client, signal === undefined ? {} : { signal });
 		} catch (error) {
 			// A JSON-RPC error is the call's own; anything else may be the connection's.
 			if (!(error instanceof McpError)) this.#listing?.check();
-			// File servers have no secret bindings, but a server may echo credentials in a resource URL.
-			throw redactMcpError(error, []);
+			throw redactMcpError(error, [...live.secretValues]);
 		}
 	}
 
@@ -247,18 +246,24 @@ export class FileServerRun {
 		let connecting: Promise<unknown> = Promise.resolve();
 		let lasted = 0;
 		let failure: { readonly error: unknown } | undefined;
+		const secretValues = new Set<string>();
 		try {
 			const env = await this.#env(context);
 			// Stopped or started over while the environment was found: no program starts for an attempt that ended.
 			context.abortSignal?.throwIfAborted();
-			transport = this.#open(this.server.transport, env, context);
+			transport = this.#open(this.server.transport, env, secretValues, context);
 			const live = new McpClient(this.#clientOptions());
 			client = live;
 			connecting = owned(live.connect(transport.transport));
 			await awaitWithContext(connecting, context);
 			const since = performance.now();
 			try {
-				await followTools(live, STATELESS_PROTOCOL_VERSION, (listing) => this.#listed(live, listing), context);
+				await followTools(
+					live,
+					STATELESS_PROTOCOL_VERSION,
+					(listing) => this.#listed(live, listing, secretValues),
+					context,
+				);
 			} finally {
 				lasted = performance.now() - since;
 			}
@@ -275,25 +280,29 @@ export class FileServerRun {
 			const key = this.#sources.auth.signedIn() ? "signInAgainNeeded" : "signInNeeded";
 			this.#setStatus({
 				kind: "signIn",
-				problem: { message: messages.message(key), details: wordsOf(failure.error) },
+				problem: {
+					message: messages.message(key),
+					details: redactMcpSecretValues(wordsOf(failure.error), [...secretValues]),
+				},
 			});
 			// A sign-in kept or dropped for the server starts it over (`restart`); nothing else would help.
 			await untilAborted(context);
 			return FIRST_PAUSE_MS;
 		}
 		const stderr = transport?.stderr() ?? "";
+		const problem =
+			failure === undefined
+				? closedProblem(stderr)
+				: fileProblemOf(failure.error, this.server.transport.kind, stderr);
 		this.#setStatus({
 			kind: "failed",
-			problem:
-				failure === undefined
-					? closedProblem(stderr)
-					: fileProblemOf(failure.error, this.server.transport.kind, stderr),
+			problem: { ...problem, details: redactMcpSecretValues(problem.details, [...secretValues]) },
 		});
 		return pauseAfter(lasted, pause, context);
 	}
 
 	/** The client's transport to `transport` from `env`'s machine, with what a program wrote to its error output. */
-	#open(transport: FileTransport, env: ExecutionEnv, context: Context): Opened {
+	#open(transport: FileTransport, env: ExecutionEnv, secretValues: Set<string>, context: Context): Opened {
 		switch (transport.kind) {
 			case "stdio": {
 				const pipe = new PipeTransport({
@@ -306,7 +315,7 @@ export class FileServerRun {
 				const http = new StreamableHttpTransport({
 					url: transport.url,
 					fetch: this.#sources.fetcher().fetch(env, context),
-					authProvider: authProviderOf(this.#sources.auth, context),
+					authProvider: authProviderOf(this.#sources.auth, secretValues, context),
 				});
 				return { transport: http, stderr: NO_OUTPUT };
 			}
@@ -314,11 +323,11 @@ export class FileServerRun {
 	}
 
 	/** Takes a listing of `client`, connected: its tools, and calls may go to it. */
-	#listed(client: McpClient, listing: Listing): void {
+	#listed(client: McpClient, listing: Listing, secretValues: ReadonlySet<string>): void {
 		// A listing answered after the stop: the run is out, its tools stay gone.
 		if (this.#stopped) return;
 		this.#listing = listing;
-		this.#live = client;
+		this.#live = { client, secretValues };
 		this.#events.tools();
 		if (this.#status.kind !== "connected") this.#setStatus(CONNECTED);
 	}
@@ -398,7 +407,12 @@ function program(
  * none while it answers that a person must sign in; after a 401 the server's answer, its refusal failing the request as
  * a sign-in asked for.
  */
-function authProviderOf(auth: FileAuth, context: Context): McpAuthProvider {
+function authProviderOf(auth: FileAuth, secretValues: Set<string>, context: Context): McpAuthProvider {
+	const tokenOf = (answer: FileToken) => {
+		if (answer.kind !== "token") return undefined;
+		secretValues.add(answer.token);
+		return answer.token;
+	};
 	return {
 		// No refresh runs here: the server refreshes.
 		settled: async () => {},
@@ -409,11 +423,6 @@ function authProviderOf(auth: FileAuth, context: Context): McpAuthProvider {
 			if (tokenOf(answer) === undefined) throw new McpOAuthAuthorizationRequiredError();
 		},
 	};
-}
-
-/** The token of `answer`, none when a person must sign in. */
-function tokenOf(answer: FileToken): string | undefined {
-	return answer.kind === "token" ? answer.token : undefined;
 }
 
 /** Whether `error` says the server asks for a sign-in: HTTP 401 without a token, or one no refresh renews. */

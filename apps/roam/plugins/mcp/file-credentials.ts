@@ -62,6 +62,7 @@ import { McpFilesId } from "./files-kind.ts";
 import { McpFilesStore } from "./files-store.ts";
 import { MCP_FILES_FLOW, ownWorker, serverKey } from "./own.ts";
 import { mcpPlugin } from "./plugin.ts";
+import { redactMcpError } from "./secret-config.ts";
 
 /** A file server's sign-in as server code names it: its MCP files thing, key, address, and where it is reached from. */
 const FileServerAt = obj({
@@ -185,7 +186,7 @@ export function serveFileCredentials(host: FacetHost<PiRoamPrincipal>): void {
 				});
 				entry.providers.set(machine, provider);
 			}
-			return provider;
+			return { provider, store: entry.store };
 		};
 		/** Forgets the sign-in in memory of server `key` of `files` (none selected now). */
 		const forgetKept = (files: McpFilesId, key: McpServerKey) => {
@@ -207,32 +208,45 @@ export function serveFileCredentials(host: FacetHost<PiRoamPrincipal>): void {
 			// The addresses are the worker's word: a bound keeps memory from growing with every address it names.
 			if (byKey.size > CHALLENGES) byKey.delete(byKey.keys().next().value!);
 		};
-		return {
-			token: async (at, ctx) => {
-				const token = await (await providerOf(at, ctx))?.token();
-				return token === undefined ? SIGN_IN : { kind: "token", token };
-			},
-			unauthorized: async ({ at, token, challenge }, ctx) => {
-				if (challenge !== "") remember(at.files, at.key, challenge);
-				const provider = await providerOf(at, ctx);
-				if (provider === undefined) return SIGN_IN;
-				const response = new Response(null, {
-					status: 401,
-					headers: challenge === "" ? {} : { "www-authenticate": challenge },
-				});
-				try {
+		// Refresh credentials never reach the worker, even in a failed authorization server response.
+		const readToken = async (
+			at: FileServerAt,
+			ctx: Ctx<PiRoamPrincipal>,
+			rejected?: { token: string; challenge: string },
+		): Promise<FileToken> => {
+			const entry = await providerOf(at, ctx);
+			if (entry === undefined) return SIGN_IN;
+			const { provider, store } = entry;
+			const values = new Set<string>();
+			const stop = store.collect(values);
+			try {
+				if (rejected !== undefined) {
+					const { token, challenge } = rejected;
+					if (token) values.add(token);
 					await provider.onUnauthorized?.({
-						response,
+						response: new Response(null, {
+							status: 401,
+							headers: challenge === "" ? {} : { "www-authenticate": challenge },
+						}),
 						serverUrl: new URL(at.url),
 						fetch: machineFetch(things, () => keep.value, at.workspace, at.machine),
 						...(token === "" ? {} : { token }),
 					});
-				} catch (error) {
-					if (error instanceof McpOAuthAuthorizationRequiredError) return SIGN_IN;
-					throw error;
 				}
-				const renewed = await provider.token();
-				return renewed === undefined ? SIGN_IN : { kind: "token", token: renewed };
+				const token = await provider.token();
+				return token === undefined ? SIGN_IN : { kind: "token", token };
+			} catch (error) {
+				if (error instanceof McpOAuthAuthorizationRequiredError) return SIGN_IN;
+				throw redactMcpError(error, [...values]);
+			} finally {
+				stop();
+			}
+		};
+		return {
+			token: (at, ctx) => readToken(at, ctx),
+			unauthorized: ({ at, token, challenge }, ctx) => {
+				if (challenge !== "") remember(at.files, at.key, challenge);
+				return readToken(at, ctx, { token, challenge });
 			},
 			challenge: async ({ files, key }) => keptChallenge(challenges.get(files)?.get(key) ?? ""),
 			keep: ({ files, person, attempt }, ctx) =>

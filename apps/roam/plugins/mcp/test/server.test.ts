@@ -18,6 +18,7 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
 	BACKGROUND_CONTEXT as context,
+	contribute,
 	defineFacet,
 	type FolderPath,
 	type PiRoamPrincipal,
@@ -43,6 +44,8 @@ import {
 import { alive } from "../../../test/program.ts";
 import type { Person } from "../../../test/things/kind-server.ts";
 import { eventually } from "../../../test/until.ts";
+import { McpConnection } from "../connection.ts";
+import { McpSignInSources } from "../contract.server.ts";
 import {
 	type McpServerId,
 	McpServerKind,
@@ -69,14 +72,31 @@ let k: KindServer<typeof McpServerKind>;
 let dir: string;
 let home: FolderPath;
 let http: HttpMcp;
+let sourceToken: string;
 
 beforeEach(async () => {
+	sourceToken = "source-original";
 	dir = await realpath(await mkdtemp(join(tmpdir(), "pi-roam-mcp-")));
 	// A test's home: made here, a full path.
 	home = dir as FolderPath;
 	const runtime: PluginFacet<PiRoamPrincipal> = {
 		name: "pi.server",
 		facet: defineFacet((host) => {
+			contribute(host, "test.server.source", (self) => {
+				const label = { namespace: "test", key: "source", params: [] };
+				self.contribute(McpSignInSources, [
+					{
+						source: "test",
+						maker: ids.plugin("test.source"),
+						label,
+						signedOut: label,
+						url: () => http.url,
+						changes: self.writable(0),
+						token: async () => sourceToken,
+						gone: async () => {},
+					},
+				]);
+			});
 			// This Pi's mcp.json, absent (`standInConfig`): `McpStore` fences its keeper's writes by it.
 			serveConfigFiles(host);
 			host.serve(ServerRuntime, {
@@ -242,6 +262,37 @@ describe("connecting", () => {
 });
 
 describe("problems", () => {
+	it("redacts the sign-in source's initial and replacement tokens from a live call failure", async (t) => {
+		const send = globalThis.fetch;
+		t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+			const auth = new Headers(init?.headers).get("authorization");
+			if (auth === "Bearer source-renewed")
+				return new Response(`replaced source-original with ${auth}`, { status: 400 });
+			return send(input, init);
+		});
+		const server = (await k.things.make(
+			{
+				kind: McpServerKind.name,
+				name: "Sourced",
+				workspace: k.pi,
+				input: { transport: { kind: "http", url: http.url }, source: "test" },
+				by: { kind: "plugin", plugin: ids.plugin("test.source") },
+			},
+			context,
+		)) as McpServerId;
+		const connection = await k.host.get(McpConnection, { server }, context);
+		try {
+			await until(connection.status, is("connected"), within("connected", context));
+			sourceToken = "source-renewed";
+			await assert.rejects(connection.call({ tool: "echo", arguments: {} }, context), (error: Error) => {
+				assert.match(error.message, /replaced/);
+				assert.doesNotMatch(error.message, /source-(original|renewed)/);
+				return true;
+			});
+		} finally {
+			connection.release();
+		}
+	});
 	it("says why a connect failed: an address that can't be reached, a program not found, one that ended", async () => {
 		const ann = await k.person("Ann");
 		const gone = await httpMcp();

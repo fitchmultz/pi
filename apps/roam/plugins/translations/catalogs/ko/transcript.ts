@@ -90,6 +90,7 @@ export const catalog = {
 					: ms < 60_000
 						? `${Math.floor(ms / 1000)}초`
 						: `${Math.floor(ms / 60_000)}분 ${String(Math.floor(ms / 1000) % 60).padStart(2, "0")}초`,
+		persistentRemaining: (time: string) => `지속 · ${time} 남음`,
 		elapsed: (seconds: number) =>
 			seconds < 60 ? `${seconds}초` : `${Math.floor(seconds / 60)}분 ${String(seconds % 60).padStart(2, "0")}초`,
 		joined: (parts: readonly string[]) => parts.join(", "),

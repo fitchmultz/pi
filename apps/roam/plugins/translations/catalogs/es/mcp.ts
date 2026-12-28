@@ -24,6 +24,18 @@ export const catalog = {
 		folderPlaceholder: "Carpeta personal",
 		stdioLine:
 			"Pi inicia el programa en Este dispositivo, con la cuenta con la que se ejecuta Pi, y se comunica con él a través de su entrada y su salida.",
+		headerName: "Nombre de la cabecera",
+		envName: "Nombre de la variable",
+		useSecret: "Usar un secreto guardado",
+		secretName: "Nombre del secreto",
+		secretKey: "Clave (opcional)",
+		literalValue: "Valor literal",
+		removeValue: "Quitar",
+		addHeader: "Añadir cabecera",
+		addEnv: "Añadir variable de entorno",
+		badHeaders:
+			"Revisa los nombres de cabecera, los valores y las referencias a secretos. Los nombres deben ser únicos.",
+		badEnv: "Revisa los nombres de variable, los valores y las referencias a secretos. Los nombres deben ser únicos.",
 		missingUrl: "Introduce la dirección del servidor (http:// o https://).",
 		missingCommand: "Introduce el comando que inicia el servidor.",
 		badFolder: "La carpeta es una ruta completa que empieza por / (o por una unidad, C:\\, en Windows).",

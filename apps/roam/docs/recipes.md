@@ -2869,8 +2869,10 @@ See: target [§9](target-api.md#9-sessions-and-the-agent-thing); [`sessions.md`]
 Read on the agent thing gives `AgentConversation`'s `view` (Durable's conversation view: a window over the newest
 entries, live, and the conversation's documents) and `entries({ minEntry?, maxEntry?, order?, limit })`, pages of at
 most 100 entries before what a view holds. Entries are Durable's `EntryRecord`s: `kind` (`pi.user`, `pi.assistant`, a
-plugin's own), `model` (the messages they add to the model's context) and `data`; images come as references
-(`image(ref)` gives the bytes).
+plugin's own), `model` (the messages they add to the model's context) and `data`. For an attachment, pass its
+`MediaRef` to `mediaInfo(ref)`. The `MediaInfo` gives its type and size; show its `placeholder` if missing or
+corrupt. Otherwise read `media({ ref, offset, length })` in chunks up to `MEDIA_CHUNK_BYTES`, following `next`
+until `eof`. For a browser player, `SessionMedia.open(ref)` gives a URL while the attachment is available.
 
 ```ts
 // rc-ops/test/ops.test.ts
@@ -3132,6 +3134,11 @@ function make(here: SessionObjects["here"]) {
   `workspace` from `pi__things__workspace__workspaces`).
 - Text that depends on the things (a section naming each tally's count) is shaping: keep a `thingHarness` part for it
   and hold the things ([`harness.md`](harness.md) "Acting or shaping").
+- For MCP resources in code mode, call `tools.list_mcp_resources({})`, then pass a result's `server` and `uri`
+  to `tools.read_mcp_resource({ server, uri })`. Store generated media with `tools.save_mcp_output({ data, filename })`.
+- To add a reminder without replacing another plugin's token budget, contribute just
+  `compaction: { softReminder: { threshold, hook } }` to `HarnessSettings`. The threshold is strictly between 0 and 1.
+  The first plugin by name to set each compaction field wins; a duplicate is reported.
 
 Test it: [an agent tool](#i-want-to-test-an-agent-tool). See: target
 [§6](target-api.md#6-a-kind-and-the-agent-thingtools-acting-and-thingharness-shaping-behind-code-mode).

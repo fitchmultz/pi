@@ -14,6 +14,7 @@ import {
 	int,
 	type JsonValue,
 	lit,
+	map,
 	num,
 	obj,
 	oneOf,
@@ -160,6 +161,22 @@ export const CompactionProviderSummary = oneOf(...COMPACTION_PROVIDER_SUMMARIES)
 
 /** Provider compaction summary mode (see `CompactionProviderSummary`). */
 export type CompactionProviderSummary = Static<typeof CompactionProviderSummary>;
+
+/** Original conversation compaction fields, before provider summaries and search-tool pruning. */
+export const COMPACTION_FIELDS_V1 = {
+	enabled: opt(bool()),
+	reserveTokens: opt(int({ min: 0 })),
+	keepRecentTokens: opt(int({ min: 0 })),
+	backgroundTokens: opt(int({ min: 0 })),
+};
+
+/** Durable's policy fields shared by run settings and conversation overrides. */
+const POLICY = {
+	...COMPACTION_FIELDS_V1,
+	providerSummary: opt(CompactionProviderSummary),
+	pruneSearchTools: opt(bool()),
+};
+export const CompactionSettings = obj({ ...POLICY, modelOverrides: opt(map(obj(POLICY))) });
 
 /** Positive integer cap on tool rounds per run (matches Durable's `AgentChange.maxTurns`). */
 export const MaxTurns = int({ min: 1 });

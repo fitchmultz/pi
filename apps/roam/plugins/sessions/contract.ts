@@ -38,7 +38,7 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import { MachineId } from "@earendil-works/pi-roam/v1/environments";
 import {
-	CompactionProviderSummary,
+	CompactionSettings as CompactionSchema,
 	ConversationKey,
 	InputAuthor,
 	Location,
@@ -46,6 +46,7 @@ import {
 	MaxTurns,
 	MODEL_CHOICE_FIELDS,
 	ModelChoice,
+	COMPACTION_FIELDS_V1 as POLICY_V1,
 	SentMention,
 	ToolsAllowlist,
 } from "@earendil-works/pi-roam/v1/harness";
@@ -129,20 +130,13 @@ export type MaxTurnsOrNull = Static<typeof MaxTurnsOrNull>;
  * Durable's compaction policy, each field optional (a conversation's own replaces the run settings' field): the token
  * counts integers of 0 or more, as Durable's `configure()` takes them (it throws a `RangeError` for anything else).
  */
-const POLICY_V1 = {
-	enabled: opt(bool()),
-	reserveTokens: opt(int({ min: 0 })),
-	keepRecentTokens: opt(int({ min: 0 })),
-	backgroundTokens: opt(int({ min: 0 })),
-};
 export const CompactionOrNullV1 = union([obj({ ...POLICY_V1, modelOverrides: opt(map(obj(POLICY_V1))) }), nul()]);
-const POLICY = { ...POLICY_V1, providerSummary: opt(CompactionProviderSummary), pruneSearchTools: opt(bool()) };
 
 /**
  * A conversation's own compaction (Durable's `CompactionSettings`), checked at the wire: the policy, and overrides by
  * exact `"provider/modelId"`.
  */
-export const CompactionSettings = obj({ ...POLICY, modelOverrides: opt(map(obj(POLICY))) });
+export const CompactionSettings = CompactionSchema;
 
 /** A conversation's own compaction (see `CompactionSettings`). */
 export type CompactionSettings = Static<typeof CompactionSettings>;
@@ -1002,19 +996,20 @@ export const FIRST_HERE = 4;
 /**
  * One conversation of session `session` as its composer shows it (target §18, `SessionComposer`), on the server, by
  * key: its model choice (its own, else the session's for the main conversation, else the model its worker reported for
- * another), the worker's applied model (including inherited reasoning settings), its subagent's name (`null`: not a subagent),
+ * another), the worker's applied model and persistent reasoning budget, its subagent's name (`null`: not a subagent),
  * and whether it is an archived subagent. A change of another
  * conversation tells it nothing. For people's pages: a person let in on the session's agent thing (`SessionAccess`'s
  * answer, live) and the server hold it; no worker.
  */
 export const ConversationChoice = sessionsPlugin.remote("conversation-choice", {
-	version: 2,
+	version: 3,
 	params: { session: SessionId, conversation: ConversationKey },
 	hostAddress: () => Server(),
 	admission: obj({}),
 	state: {
 		model: ModelChoiceOrNull,
 		applied: ModelChoiceOrNull,
+		persistent: union([PersistentStatus, nul()]),
 		name: union([str({ max: 200 }), nul()]),
 		archived: bool(),
 	},

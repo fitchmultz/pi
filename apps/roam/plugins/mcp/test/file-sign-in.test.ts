@@ -251,6 +251,26 @@ describe("a file server's sign-in", () => {
 		assert.equal(await tokenOf(), "access-2", "the rotated tokens kept");
 	});
 
+	it("keeps the refresh token out of errors returned to the worker", async (t) => {
+		await signedIn(await k.person("Ann"));
+		const send = globalThis.fetch;
+		t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = new URL(input instanceof Request ? input.url : input);
+			if (url.pathname === "/token") {
+				return Response.json(
+					{ error: "invalid_request", error_description: "rejected refresh-1" },
+					{ status: 400 },
+				);
+			}
+			return send(input, init);
+		});
+		await assert.rejects(tokenOf("access-1"), (error: Error) => {
+			assert.match(error.message, /rejected/);
+			assert.doesNotMatch(error.message, /refresh-1/);
+			return true;
+		});
+	});
+
 	it("asks for a sign-in when no refresh renews the token, or none is kept", async () => {
 		assert.equal(await tokenOf(), "signIn", "none kept");
 		const ann = await k.person("Ann");

@@ -1,6 +1,6 @@
 // How the harness's worker registries compose (`compose.ts`): the always-installed extensions by name, the first by
-// plugin name keeping a name; Durable's run settings with one owner per top-level field, an object field not merged
-// across plugins; a session input one plugin gives, `null` when none does.
+// plugin name keeping a name; Durable's run settings with one owner per field or compaction subfield; a session
+// input one plugin gives, `null` when none does.
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -44,19 +44,22 @@ describe("HarnessSettings", () => {
 		const value = runSettings(
 			[
 				entry<RunSettings>("compaction", { compaction: { reserveTokens: 1 }, restartLimit: 3 }),
-				entry<RunSettings>("policies", { compaction: { keepRecentTokens: 2 }, retry: { maxRetries: 1 } }),
+				entry<RunSettings>("policies", {
+					compaction: { reserveTokens: 3, keepRecentTokens: 2 },
+					retry: { maxRetries: 1 },
+				}),
 			],
 			context,
 		);
 		assert.deepEqual(value, {
 			steeringMode: "all",
 			followUpMode: "all",
-			compaction: { reserveTokens: 1 },
+			compaction: { reserveTokens: 1, keepRecentTokens: 2 },
 			restartLimit: 3,
 			retry: { maxRetries: 1 },
 		});
 		assert.deepEqual(reports, [
-			{ message: 'the run setting "compaction" is set twice', plugins: ["compaction", "policies"] },
+			{ message: 'the run setting "compaction.reserveTokens" is set twice', plugins: ["compaction", "policies"] },
 		]);
 	});
 
@@ -98,9 +101,33 @@ describe("HarnessSettings", () => {
 			],
 			invalid.context,
 		);
-		assert.deepEqual(sanitized.stream, {});
-		assert.deepEqual(sanitized.agent, {});
+		assert.equal(sanitized.stream, undefined);
+		assert.equal(sanitized.agent, undefined);
 		assert.equal(invalid.reports.length, 6);
+	});
+	it("drops invalid settings without claiming them or losing a sibling policy", () => {
+		const { reports, context } = reporting();
+		const softReminder = { threshold: 0.7, hook: () => undefined };
+		const value = runSettings(
+			[
+				entry<RunSettings>("bad", {
+					stream: { serviceTier: "warp" as never },
+					agent: { maxTurns: 0 },
+					compaction: { softReminder: { ...softReminder, threshold: 1 }, reserveTokens: -1, enabled: true },
+				}),
+				entry<RunSettings>("good", {
+					stream: { serviceTier: "priority" },
+					agent: { maxTurns: 3 },
+					compaction: { softReminder, reserveTokens: 512 },
+				}),
+			],
+			context,
+		);
+		assert.deepEqual(value.compaction, { enabled: true, softReminder, reserveTokens: 512 });
+		assert.deepEqual(value.stream, { serviceTier: "priority" });
+		assert.deepEqual(value.agent, { maxTurns: 3 });
+		assert.equal(reports.length, 4);
+		assert.ok(reports.every(({ plugins }) => plugins.length === 1 && plugins[0] === "bad"));
 	});
 });
 

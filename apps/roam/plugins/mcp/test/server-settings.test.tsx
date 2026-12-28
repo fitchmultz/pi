@@ -205,6 +205,9 @@ describe("an MCP server's Settings with Edit", () => {
 		await page.user.click(await present('[data-open] [data-pick-option="stdio"]'));
 		const command = await field("input[data-mcp-command]");
 		await page.user.type(command, "server --local");
+		await page.user.click(page.screen.getByRole("button", { name: "Add environment variable" }));
+		await page.user.type(page.screen.getByLabelText("Variable name"), "TEAM");
+		await page.user.type(page.screen.getByLabelText("Literal value"), "ops");
 		await page.user.type(await present("input[data-mcp-folder]"), folder);
 		await page.user.type(await present("input[data-mcp-alias]"), "local");
 		assert.deepEqual(writes(page), []);
@@ -218,7 +221,7 @@ describe("an MCP server's Settings with Edit", () => {
 		await present("[data-mcp-save]:disabled");
 		const transport = [
 			"setTransport",
-			{ transport: { kind: "stdio", command: "server", args: ["--local"], folder } },
+			{ transport: { kind: "stdio", command: "server", args: ["--local"], folder, env: { TEAM: "ops" } } },
 		];
 		await waitFor(() => assert.deepEqual(writes(page), [["setAlias", { alias: "local" }], transport, transport]));
 		await gone("[data-error-line]");
@@ -303,7 +306,15 @@ describe("an MCP server's Settings with Edit", () => {
 describe("an MCP server's Settings, read only", () => {
 	it("shows an Editor its address read only, nothing to press", async () => {
 		const { page, at, url } = await opened();
+		await changed(at, {
+			kind: "http",
+			url,
+			headers: { "X-Org": "private-org", Authorization: { secret: "org", key: "api" } },
+		});
 		page.render(<Part {...at} readOnly />);
+		await page.screen.findByText("secret:org/api");
+		assert.ok(page.screen.getByText("••••••"));
+		assert.doesNotMatch(document.body.textContent ?? "", /private-org/);
 		const address = await present('[data-mcp-transport="http"] [data-mcp-url]');
 		assert.ok(address.textContent?.includes(url), address.textContent ?? "");
 		await present("[data-mcp-tools-open]");

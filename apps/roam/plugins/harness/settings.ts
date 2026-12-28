@@ -331,8 +331,9 @@ export class ConversationSettings {
 				from,
 				undefined,
 				defaultMaxTurns,
-				!copied && runPersistenceActive,
-				!copied && runRenewActive,
+				copied,
+				runPersistenceActive,
+				runRenewActive,
 				doc,
 				explicit,
 			);
@@ -414,8 +415,8 @@ export class ConversationSettings {
 						deferredInherited.push([conversationKey(record.id), record.id, own]);
 						continue;
 					}
-					const checkMaxTurns = own?.maxTurns === undefined && defaultMaxTurnsActive;
 					const copied = record.owner !== undefined && own?.model === undefined;
+					const checkMaxTurns = !copied && own?.maxTurns === undefined && defaultMaxTurnsActive;
 					const explicit =
 						!copied && (runPersistenceActive || runRenewActive)
 							? await tx.doc(ExplicitPersistenceDoc, record.id)
@@ -497,6 +498,7 @@ export class ConversationSettings {
 					from,
 					inherited,
 					defaultMaxTurns,
+					false,
 					runPersistenceActive,
 					runRenewActive,
 					doc,
@@ -570,6 +572,7 @@ export class ConversationSettings {
 		from: Pair,
 		inherited: AgentChange | undefined,
 		defaultMaxTurns: number | undefined,
+		copied: boolean,
 		runPersistenceActive: boolean,
 		runRenewActive: boolean,
 		doc: Readonly<AgentState> | undefined,
@@ -585,13 +588,9 @@ export class ConversationSettings {
 		const runAgent = from.run?.agent;
 		const maxTurns =
 			own.maxTurns === undefined
-				? defaultMaxTurns !== undefined
-					? doc?.maxTurns === defaultMaxTurns
-						? undefined
-						: defaultMaxTurns
-					: doc?.maxTurns !== undefined
-						? null
-						: undefined
+				? copied || doc?.maxTurns === defaultMaxTurns
+					? undefined
+					: (defaultMaxTurns ?? null)
 				: own.maxTurns === null
 					? (defaultMaxTurns ?? null)
 					: validMaxTurnsOrNull(own.maxTurns);
@@ -612,6 +611,7 @@ export class ConversationSettings {
 			(own.persistence === null ||
 				(own.model?.persistence === undefined &&
 					storedPersistence === undefined &&
+					!copied &&
 					runPersistenceActive &&
 					doc?.persistence !== wantedPersistence))
 				? (wantedPersistence ?? null)
@@ -622,6 +622,7 @@ export class ConversationSettings {
 			(own.renewPersistentDeadline === null ||
 				(own.model?.renewPersistentDeadline === undefined &&
 					storedRenew === undefined &&
+					!copied &&
 					runRenewActive &&
 					doc?.renewPersistentDeadline !== wantedRenew))
 				? (wantedRenew ?? null)

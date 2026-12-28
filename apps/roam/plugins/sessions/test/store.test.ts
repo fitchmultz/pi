@@ -946,12 +946,19 @@ describe("maxTurns, compaction providerSummary, and persistent status", () => {
 		);
 		const listedActive = (await s.store.conversations.ofAgentThing.page({ agentThing: agent }, 10, context)).items[0];
 		assert.deepEqual(listedActive?.persistent, activePersistent);
+		const current = async () =>
+			(await s.store.conversations.ofAgentThing.page({ agentThing: agent }, 10, context)).items[0]?.persistent;
+		const conversations = [conversation(ROOT_CONVERSATION)];
+		await report(session, "w1", changes(2, { conversations }));
+		assert.deepEqual(await current(), activePersistent);
+		await report(session, "w1", whole(3, { conversations }));
+		assert.equal(await current(), undefined);
 
 		assert.equal(
 			await report(
 				session,
 				"w1",
-				changes(2, {
+				changes(4, {
 					run: { kind: "failed", reason: "persistent_deadline", detail: "Deadline reached" },
 					conversations: [
 						{

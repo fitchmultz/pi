@@ -16,7 +16,7 @@
 // It holds the same feed as the transcript. The field's `check` over the conversation's `Mentions` is held only while
 // the feed is held with Send, so asking never starts a worker the feed hadn't.
 
-import { Composer as ElanorComposer, Notice } from "@earendil-works/elanor-react";
+import { Chip, Composer as ElanorComposer, Notice } from "@earendil-works/elanor-react";
 import { type Context, type SessionId, uuidv7 } from "@earendil-works/pi-roam/v1";
 import type { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import { Mentions, type MentionWhere } from "@earendil-works/pi-roam/v1/mentions";
@@ -25,6 +25,8 @@ import {
 	type AgentConversation,
 	type AgentKind,
 	ConversationChoice,
+	type PersistentStatus,
+	remainingPersistentMs,
 	type SendPart,
 } from "@earendil-works/pi-roam/v1/sessions";
 import {
@@ -54,6 +56,7 @@ import {
 	type ReactNode,
 	type RefObject,
 	useCallback,
+	useEffect,
 	useImperativeHandle,
 	useMemo,
 	useRef,
@@ -87,8 +90,25 @@ import { useSliceSubscribe } from "./transcript-context.ts";
 /** A hold reading no member: `Mentions` has none. */
 const NO_READ = [] as const;
 
-/** What the composer reads of its conversation's choice: the model shown, the subagent's name, whether archived. */
-const CHOICE_READ = ["model", "applied", "name", "archived"] as const;
+const CHOICE_READ = ["model", "applied", "persistent", "name", "archived"] as const;
+
+/** Only the pill ticks, and only while a persistent reasoning deadline is counting down. */
+export function PersistentCountdown({ status }: { readonly status: PersistentStatus }) {
+	const { t } = useMessages(messages);
+	const [now, setNow] = useState(Date.now);
+	const remaining = remainingPersistentMs(status, now);
+	useEffect(() => {
+		if (!remaining) return;
+		const timer = setTimeout(() => setNow(Date.now()), remaining % 1000 || 1000);
+		return () => clearTimeout(timer);
+	}, [remaining]);
+	if (remaining === undefined) return null;
+	return (
+		<Chip.Root data-persistent-countdown="" density="compact" variant="soft">
+			<Chip.Label>{t("persistentRemaining", t("elapsed", Math.ceil(remaining / 1000)))}</Chip.Label>
+		</Chip.Root>
+	);
+}
 
 /** The session's composer (see the file's head). */
 export function SessionComposerView(props: SessionComposerProps & { readonly models: ConversationModels }) {
@@ -197,7 +217,14 @@ function Wired(
 		() => (
 			<ComposerFooterView
 				BuiltIn={ComposerFooterImpl}
-				figures={<ConversationFigures conversation={conversation} model={model} session={session} size={size} />}
+				figures={
+					<>
+						{known?.persistent && (
+							<PersistentCountdown key={known.persistent.deadlineAt} status={known.persistent} />
+						)}
+						<ConversationFigures conversation={conversation} model={model} session={session} size={size} />
+					</>
+				}
 				location={<SessionLocation conversation={conversation} look="icon" session={session} />}
 				pickers={
 					<FooterPicker
@@ -211,7 +238,18 @@ function Wired(
 				}
 			/>
 		),
-		[shownModels, setter, choice.chosen, choice.choose, session, conversation, model, size, known?.applied],
+		[
+			shownModels,
+			setter,
+			choice.chosen,
+			choice.choose,
+			session,
+			conversation,
+			model,
+			size,
+			known?.applied,
+			known?.persistent,
+		],
 	);
 	// The feed's Configure, whose `compact` runs through an action of its own on it: the feed stays held while a
 	// compaction is out (the composer's own action, which runs `send`, names no object). `overlap`: a second one while

@@ -4,7 +4,13 @@
 
 import { type ComposeContext, checkValue, type RegistryTable, type TableItem } from "@earendil-works/pi-roam/v1";
 import type { ConversationStreamOptions, Extension } from "@earendil-works/pi-roam/v1/worker";
-import { ReasoningPersistence, ServiceTier, ThinkingDisplay, validateMaxTurns } from "./contract.ts";
+import {
+	CompactionSettings,
+	ReasoningPersistence,
+	ServiceTier,
+	ThinkingDisplay,
+	validateMaxTurns,
+} from "./contract.ts";
 import type { RunAgentSettings, RunSettings } from "./contract.worker.ts";
 
 /**
@@ -40,27 +46,47 @@ export function pluginsByName(
 const PI_ROAM_RUN_SETTINGS: RunSettings = { steeringMode: "all", followUpMode: "all" };
 
 /**
- * `HarnessSettings`' value: each top-level field from the first contribution (by plugin name) that sets it; another
- * that sets it too is reported, that field of it left out. An object field is one field (not merged across plugins).
+ * `HarnessSettings`' value: each field (each subfield for compaction) from the first plugin by name that sets it.
  * A field no contribution sets is Pi Roam's (`PI_ROAM_RUN_SETTINGS`), else Durable's default.
  */
 export function runSettings(table: RegistryTable<RunSettings>, { report }: ComposeContext): RunSettings {
 	const settings: Record<string, unknown> = {};
+	const compaction: Record<string, unknown> = {};
 	const owners = new Map<string, string>();
-	for (const { value, plugin } of table) {
-		for (const [field, setting] of Object.entries(value)) {
+	const claim = (field: string, plugin: string) => {
+		const owner = owners.get(field);
+		if (owner !== undefined) {
+			report({ message: `the run setting "${field}" is set twice`, plugins: [owner, plugin] });
+			return false;
+		}
+		owners.set(field, plugin);
+		return true;
+	};
+	for (const {
+		value: { compaction: policy, ...rest },
+		plugin,
+	} of table) {
+		for (const [field, setting] of Object.entries(policy ?? {})) {
 			if (setting === undefined) continue;
-			const owner = owners.get(field);
-			if (owner !== undefined) {
-				report({ message: `the run setting "${field}" is set twice`, plugins: [owner, plugin] });
-				continue;
+			const reminder = policy?.softReminder;
+			const error =
+				field === "softReminder"
+					? reminder && !(reminder.threshold > 0 && reminder.threshold < 1)
+						? "threshold must be between 0 and 1"
+						: undefined
+					: checkValue(CompactionSettings, { [field]: setting });
+			if (error !== undefined) {
+				report({ message: `invalid compaction.${field}: ${error}`, plugins: [plugin] });
+			} else if (claim(`compaction.${field}`, plugin)) {
+				compaction[field] = setting;
 			}
+		}
+		for (const [field, setting] of Object.entries(rest)) {
 			const validated = validateField(field, setting, plugin, report);
-			if (validated === undefined) continue;
-			owners.set(field, plugin);
-			settings[field] = validated;
+			if (validated !== undefined && claim(field, plugin)) settings[field] = validated;
 		}
 	}
+	if (Object.keys(compaction).length > 0) settings.compaction = compaction;
 	// Built from the contributions' own fields: each one a field of `RunSettings`.
 	return { ...PI_ROAM_RUN_SETTINGS, ...(settings as RunSettings) };
 }
@@ -81,7 +107,7 @@ function validateField(field: string, value: unknown, plugin: string, report: Co
 			report({ message: "invalid stream.disableContinuation: expected boolean", plugins: [plugin] });
 			delete stream.disableContinuation;
 		}
-		return stream;
+		return Object.keys(stream).length === 0 ? undefined : stream;
 	}
 	if (field === "agent" && typeof value === "object" && value !== null) {
 		const raw = value as RunAgentSettings;
@@ -105,7 +131,7 @@ function validateField(field: string, value: unknown, plugin: string, report: Co
 				report({ message: "invalid agent.renewPersistentDeadline: expected boolean", plugins: [plugin] });
 			} else agent.renewPersistentDeadline = raw.renewPersistentDeadline;
 		}
-		return agent;
+		return Object.keys(agent).length === 0 ? undefined : agent;
 	}
 	return value;
 }
