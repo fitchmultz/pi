@@ -65,6 +65,14 @@ struct Holder {
     events: Sender<Message>,
     #[cfg(test)]
     claim_retries: AtomicUsize,
+    #[cfg(test)]
+    finish_hook: Mutex<Option<FinishHook>>,
+}
+
+#[cfg(test)]
+struct FinishHook {
+    entered: Sender<()>,
+    release: Receiver<()>,
 }
 
 struct Running {
@@ -254,6 +262,8 @@ fn run(folder: PathBuf, file: &str, json: Value) -> Result<(), Failure> {
         events,
         #[cfg(test)]
         claim_retries: AtomicUsize::new(0),
+        #[cfg(test)]
+        finish_hook: Mutex::new(None),
     };
     let mode = if fresh {
         // Publish ownership before creating or truncating the caller's log. Never undo it after that point.
@@ -740,6 +750,14 @@ impl Holder {
             }
             match self.ensure_claim() {
                 ClaimState::Owned => {
+                    #[cfg(test)]
+                    {
+                        let hook = self.finish_hook.lock().unwrap().take();
+                        if let Some(hook) = hook {
+                            let _ = hook.entered.send(());
+                            let _ = hook.release.recv();
+                        }
+                    }
                     let mut state = self.state.lock().unwrap();
                     if self.relinquished.load(Ordering::SeqCst)
                         || remaining(ended_at, now()).is_zero()
@@ -1016,6 +1034,7 @@ mod tests {
             changed: Condvar::new(),
             events,
             claim_retries: AtomicUsize::new(0),
+            finish_hook: Mutex::new(None),
         });
         (holder, folder, file, listener)
     }
@@ -1364,31 +1383,37 @@ mod tests {
         let claim_path = place::claim(&folder, &file);
         let metadata_path = place::metadata(&folder, &file);
         let draft_path = place::metadata_draft(&folder, &file);
-        fs::write(folder.join("keep"), b"keep").unwrap();
-        let job = {
-            let mut state = holder.state.lock().unwrap();
-            state.job["endedAt"] = json!(now());
-            state.job["state"] = json!("exited");
-            state.job.clone()
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        *holder.finish_hook.lock().unwrap() = Some(FinishHook {
+            entered: entered_tx,
+            release: release_rx,
+        });
+        let finishing = {
+            let holder = holder.clone();
+            thread::spawn(move || holder.finish("exited", None, None))
         };
-        holder.remove(holder.state.lock().unwrap()).unwrap();
+        entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("finish did not reach publication hook");
+        let removing = {
+            let holder = holder.clone();
+            thread::spawn(move || holder.remove(holder.state.lock().unwrap()))
+        };
+        removing.join().unwrap().unwrap();
         assert!(holder.relinquished.load(Ordering::SeqCst));
-        assert!(folder.exists());
+        assert!(!folder.exists());
         assert!(!metadata_path.exists());
         assert!(!draft_path.exists());
         assert!(!claim_path.exists());
-        {
-            let state = holder.state.lock().unwrap();
-            assert!(holder.write_metadata(job).is_err());
-            drop(state);
-        }
-        assert!(!metadata_path.exists());
-        assert!(!draft_path.exists());
-        holder.finish("exited", None, None);
+        let _ = release_tx.send(());
+        finishing.join().unwrap();
+        assert!(!folder.exists());
         assert!(!metadata_path.exists());
         assert!(!draft_path.exists());
         assert!(!claim_path.exists());
-        fs::remove_dir_all(folder).unwrap();
+        assert!(matches!(holder.ensure_claim(), ClaimState::Lost));
+        assert!(!folder.exists());
     }
 
     #[cfg(unix)]
@@ -1640,6 +1665,7 @@ mod tests {
             changed: Condvar::new(),
             events,
             claim_retries: AtomicUsize::new(0),
+            finish_hook: Mutex::new(None),
         });
         let stop = folder.join("stop");
         let ready = folder.join("ready");
