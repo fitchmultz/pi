@@ -213,41 +213,92 @@ describe("session usage", () => {
 		expect(view.output()).toBe("");
 	});
 
-	it.each(["live", "collected"] as const)("matches the exported journal with %s external usage", async (mode) => {
-		const dir = mkdtempSync(join(tmpdir(), "usage-export-"));
-		try {
-			const h = await setup({
-				sessionManager: SessionManager.create(dir, dir),
-				extensionFactories: [
-					(pi) => {
-						pi.on("session_usage", () => ({ sources: [source] }));
-					},
-				],
-			});
-			const sessionUsage = await h.session.getSessionUsage();
-			h.sessionManager.appendMessage({ ...fauxAssistantMessage("done"), ...row });
-			const outputPath = join(dir, "report.html");
-			const path =
-				mode === "live"
-					? await h.session.exportToHtml(outputPath)
-					: await exportSessionToHtml(h.sessionManager, h.session.state, { outputPath, sessionUsage });
-			const html = readFileSync(path, "utf8");
-			const match = html.match(
-				/<script id="session-data" type="application\/json"( data-encoding="gzip")?>([^<]+)<\/script>/,
-			);
-			if (match?.[2] === undefined) {
-				throw new Error("Missing exported session data");
-			}
-			const bytes = Buffer.from(match[2], "base64");
-			const data: unknown = JSON.parse(
-				(match[1] === ' data-encoding="gzip"' ? gunzipSync(bytes) : bytes).toString(),
-			);
-			expect(data).toHaveProperty("entries", h.sessionManager.getEntries());
-			expect(data).toMatchObject({
-				sessionUsage: { sources: [source], local: { usage }, total: { cost: { total: 0.5 } } },
-			});
-		} finally {
-			rmSync(dir, { recursive: true, force: true });
-		}
+	it("does not charge the next session for the previous session's children", async () => {
+		const waiting = Promise.withResolvers<undefined>();
+		const h = await setup({
+			extensionFactories: [
+				(pi) => {
+					pi.on("session_usage", async () => {
+						await waiting.promise;
+						return { sources: [source] };
+					});
+				},
+			],
+		});
+		const pending = h.session.getSessionUsage();
+		h.sessionManager.newSession();
+		h.sessionManager.appendMessage({ ...fauxAssistantMessage("new session"), ...row });
+		waiting.resolve(undefined);
+		expect(await pending).toMatchObject({ sources: [], incomplete: true, total: usage });
 	});
+
+	it.each(["live", "collected", "switched"] as const)(
+		"matches the exported journal with %s external usage",
+		async (mode) => {
+			const dir = mkdtempSync(join(tmpdir(), "usage-export-"));
+			try {
+				const entered = Promise.withResolvers<undefined>();
+				const waiting = Promise.withResolvers<undefined>();
+				const sessionManager = SessionManager.create(dir, dir);
+				const originalId = sessionManager.getSessionId();
+				const h = await setup({
+					sessionManager,
+					extensionFactories: [
+						(pi) => {
+							pi.on("session_usage", async () => {
+								entered.resolve(undefined);
+								await waiting.promise;
+								return { sources: [source] };
+							});
+							pi.on("session_usage", (_event, ctx) => ({
+								sources: ctx.sessionManager.getSessionId() === originalId ? [] : [{ ...source, id: "other" }],
+							}));
+						},
+					],
+				});
+				const outputPath = join(dir, "report.html");
+				if (mode === "switched") {
+					h.sessionManager.appendMessage({ ...fauxAssistantMessage("done"), ...row });
+				}
+				if (mode === "collected") {
+					waiting.resolve(undefined);
+				}
+				const sessionUsage = mode === "collected" ? await h.session.getSessionUsage() : undefined;
+				const pending = mode === "collected" ? undefined : h.session.exportToHtml(outputPath);
+				await entered.promise;
+				if (mode !== "switched") {
+					h.sessionManager.appendMessage({ ...fauxAssistantMessage("done"), ...row });
+				}
+				const entries = h.sessionManager.getEntries();
+				if (mode === "switched") {
+					h.sessionManager.newSession();
+					h.sessionManager.appendMessage(fauxAssistantMessage("new session"));
+				}
+				waiting.resolve(undefined);
+				if (pending === undefined) {
+					await exportSessionToHtml(h.sessionManager, h.session.state, { outputPath, sessionUsage });
+				} else {
+					await pending;
+				}
+				const html = readFileSync(outputPath, "utf8");
+				const match = html.match(
+					/<script id="session-data" type="application\/json"( data-encoding="gzip")?>([^<]+)<\/script>/,
+				);
+				if (match?.[2] === undefined) {
+					throw new Error("Missing exported session data");
+				}
+				const bytes = Buffer.from(match[2], "base64");
+				const data: unknown = JSON.parse(
+					(match[1] === ' data-encoding="gzip"' ? gunzipSync(bytes) : bytes).toString(),
+				);
+				expect(data).toHaveProperty("entries", entries);
+				expect(data).toMatchObject({
+					header: { id: originalId },
+					sessionUsage: { sources: [source], local: { usage }, total: { cost: { total: 0.5 } } },
+				});
+			} finally {
+				rmSync(dir, { recursive: true, force: true });
+			}
+		},
+	);
 });

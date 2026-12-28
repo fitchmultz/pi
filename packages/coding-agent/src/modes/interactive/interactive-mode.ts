@@ -8469,11 +8469,12 @@ export class InteractiveMode {
 
 	private async handleSessionCommand(): Promise<void> {
 		const session = this.session;
-		const sessionId = session.sessionId;
+		const { sessionId, sessionFile } = session;
 		const collected = await session.getSessionUsage();
 		if (
 			session !== this.session ||
 			session.sessionId !== sessionId ||
+			session.sessionFile !== sessionFile ||
 			this.runtimeExiting ||
 			session.extensionRunner.isRetiring
 		)

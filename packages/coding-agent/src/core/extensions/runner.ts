@@ -1388,8 +1388,18 @@ export class ExtensionRunner {
 		const event: SessionUsageEvent = { type: "session_usage" };
 		const sources: SessionUsageSource[] = [];
 		const errors: string[] = [];
+		const sessionId = this.sessionManager.getSessionId();
+		const sessionFile = this.sessionManager.getSessionFile();
 		for (const { ext, handlers } of snapshotEventHandlers(this.extensions, event.type)) {
 			for (const handler of handlers) {
+				// A pending export still needs the original answers, never contributions from the replacement session.
+				if (
+					this.sessionManager.getSessionId() !== sessionId ||
+					this.sessionManager.getSessionFile() !== sessionFile
+				) {
+					errors.push(`${ext.path}: session changed before usage could be collected.`);
+					return { sources, errors };
+				}
 				try {
 					const result: unknown = await invokeHandler(
 						ext,

@@ -4,7 +4,8 @@ import { gzipSync } from "node:zlib";
 import type { AgentState } from "@earendil-works/pi-agent-core";
 import { APP_NAME, getExportTemplateDir } from "../../config.ts";
 import { resolvePath } from "../../utils/paths.ts";
-import type { ToolDefinition } from "../extensions/types.ts";
+import { captureHtmlSession, type HtmlSessionSnapshot } from "../export-html.lazy.ts";
+import { materializeJournalEntries } from "../journal-images.ts";
 import {
 	base64EncodedByteLength,
 	countExportStreamBytes,
@@ -140,13 +141,8 @@ function generateThemeVars(themeName?: string): string {
 	return lines.join("\n      ");
 }
 
-interface SessionData {
+interface SessionData extends Omit<HtmlSessionSnapshot, "sessionFile" | "cwd"> {
 	sessionUsage?: SessionUsageReport;
-	header: ReturnType<SessionManager["getHeader"]>;
-	entries: ReturnType<SessionManager["getEntries"]>;
-	leafId: string | null;
-	systemPrompt?: string;
-	tools?: Array<Pick<ToolDefinition, "name" | "description" | "parameters">>;
 	/** Pre-rendered HTML for custom tool calls/results, keyed by tool call ID */
 	renderedTools?: Record<string, RenderedToolHtml>;
 }
@@ -548,8 +544,16 @@ export async function exportSessionToHtml(
 	options?: ExportOptions | string,
 ): Promise<string> {
 	const opts: ExportOptions = typeof options === "string" ? { outputPath: options } : options || {};
+	return exportHtmlSnapshot(captureHtmlSession(sm, state), opts, opts.sessionUsage);
+}
 
-	const sessionFile = sm.getSessionFile();
+/** Export exactly the captured journal, reconciling any external contribution with its entries. */
+export async function exportHtmlSnapshot(
+	snapshot: HtmlSessionSnapshot,
+	opts: Omit<ExportOptions, "sessionUsage">,
+	collected?: Pick<SessionUsageReport, "sources" | "errors">,
+): Promise<string> {
+	const { sessionFile, cwd, ...data } = snapshot;
 	if (!sessionFile) {
 		throw new Error("Cannot export in-memory session to HTML");
 	}
@@ -558,17 +562,14 @@ export async function exportSessionToHtml(
 	}
 
 	// A journal entry may have arrived after the caller collected external usage.
-	const entries = sm.getEntries();
+	const entries = materializeJournalEntries(data.entries);
 	const sessionData: SessionData = {
-		sessionUsage: opts.sessionUsage && sessionUsageReport(entries, opts.sessionUsage),
-		header: sm.getHeader(),
+		...data,
+		sessionUsage: collected && sessionUsageReport(entries, collected),
 		entries,
-		leafId: sm.getLeafId(),
-		systemPrompt: state?.systemPrompt,
-		tools: state?.tools?.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters })),
 	};
 
-	const baseDir = opts.cwd ?? sm.getCwd();
+	const baseDir = opts.cwd ?? cwd;
 	const sessionBasename = basename(sessionFile, ".jsonl");
 	const outputPath = resolvePath(opts.outputPath ?? `${APP_NAME}-session-${sessionBasename}.html`, baseDir);
 
