@@ -680,6 +680,107 @@ impl Group {
 
 /// Wait until `child` has exited, leaving it unreaped: its pid, which is its group's id, names no other process until it
 /// is reaped.
+#[cfg(target_os = "macos")]
+pub fn wait_for_exit(child: &mut Child) -> io::Result<()> {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+    let pid = child.id();
+    // macOS `waitid(WEXITED | WNOWAIT)` reports a child stopped by `kill_tree`'s SIGSTOP as if it exited, so a watcher
+    // returned while the command was alive and its next step could escape the kill. kqueue reports only the exit,
+    // without reaping, and still works when the child is stopped. A child that exited before the filter was added is
+    // checked with `waitid` below, which reports only its exit.
+    loop {
+        // SAFETY: kqueue takes no arguments and returns a new descriptor or -1.
+        let queue = unsafe { libc::kqueue() };
+        if queue < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `queue` is a fresh descriptor this function owns and closes when it returns.
+        let queue = unsafe { OwnedFd::from_raw_fd(queue) };
+        let change = libc::kevent {
+            ident: pid as libc::uintptr_t,
+            filter: libc::EVFILT_PROC,
+            flags: libc::EV_ADD | libc::EV_ENABLE | libc::EV_ONESHOT,
+            fflags: libc::NOTE_EXIT,
+            data: 0,
+            udata: std::ptr::null_mut(),
+        };
+        // SAFETY: one initialized kevent change for this queue and no event list to fill.
+        let added = unsafe {
+            libc::kevent(
+                queue.as_raw_fd(),
+                &change,
+                1,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null(),
+            )
+        };
+        if added == 0 {
+            // SAFETY: one zeroed event for kevent to fill.
+            let mut event: libc::kevent = unsafe { std::mem::zeroed() };
+            loop {
+                // SAFETY: waiting for the one filter registered above; `event` is writable for one event.
+                let received = unsafe {
+                    libc::kevent(
+                        queue.as_raw_fd(),
+                        std::ptr::null(),
+                        0,
+                        &mut event,
+                        1,
+                        std::ptr::null(),
+                    )
+                };
+                if received == 1 {
+                    if event.flags & libc::EV_ERROR != 0 {
+                        return Err(io::Error::from_raw_os_error(event.data as i32));
+                    }
+                    return Ok(());
+                }
+                if received == 0 {
+                    continue;
+                }
+                let error = io::Error::last_os_error();
+                if error.kind() != io::ErrorKind::Interrupted {
+                    return Err(error);
+                }
+            }
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() == io::ErrorKind::Interrupted {
+            continue;
+        }
+        if error.raw_os_error() != Some(libc::ESRCH) {
+            return Err(error);
+        }
+        // The child exited before the filter was added; `waitid` returns that exit without reaping. A stopped child
+        // would have accepted the filter, so another non-exit event means trying again (and can only be a stop).
+        // SAFETY: a zeroed siginfo_t is valid storage for waitid to fill.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        // SAFETY: a zeroed siginfo_t for waitid to fill; WNOWAIT leaves the child unreaped.
+        let waited = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOWAIT,
+            )
+        };
+        if waited != 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(error);
+        }
+        let code = info.si_code;
+        if matches!(code, libc::CLD_EXITED | libc::CLD_KILLED | libc::CLD_DUMPED) {
+            return Ok(());
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
 pub fn wait_for_exit(child: &mut Child) -> io::Result<()> {
     loop {
         // SAFETY: a zeroed siginfo_t for waitid to fill; WNOWAIT leaves the program unreaped.
@@ -814,6 +915,8 @@ pub fn path_identity(_path: &str, metadata: &Metadata, _follow: bool) -> (u64, u
 mod tests {
     use super::*;
     use std::io::Read;
+    use std::os::unix::process::ExitStatusExt;
+    use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
     #[test]
@@ -893,5 +996,85 @@ mod tests {
             0,
             "the job ended with its session"
         );
+    }
+
+    #[test]
+    fn a_stopped_child_is_not_an_exit() {
+        struct KillOnDrop(i32);
+        impl Drop for KillOnDrop {
+            fn drop(&mut self) {
+                // SAFETY: signal only a child this test created, and reap it if the test has not.
+                unsafe {
+                    libc::kill(self.0, libc::SIGKILL);
+                    let mut status = 0;
+                    libc::waitpid(self.0, &mut status, 0);
+                }
+            }
+        }
+
+        // SIGSTOP is how a kill stops a command's group on macOS. A waiter that reports the stop as an exit lets the
+        // group cleanup run while the command is still alive and its forked step can escape.
+        let mut child = Command::new("sleep")
+            .arg("30")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id() as i32;
+        let _reap = KillOnDrop(pid);
+        // SAFETY: signal a child this test created.
+        assert_eq!(unsafe { libc::kill(pid, libc::SIGSTOP) }, 0);
+        // Wait until the stop is visible without consuming its wait event, so `wait_for_exit` is called while the
+        // child is stopped with that event still unread.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            #[cfg(target_vendor = "apple")]
+            let stopped = {
+                let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
+                let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
+                // SAFETY: a correctly sized buffer for this flavor; use only a complete result.
+                unsafe {
+                    libc::proc_pidinfo(
+                        pid,
+                        libc::PROC_PIDTBSDINFO,
+                        0,
+                        info.as_mut_ptr().cast(),
+                        size,
+                    ) == size
+                        && info.assume_init().pbi_status == 4
+                }
+            };
+            #[cfg(not(target_vendor = "apple"))]
+            let stopped = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .ok()
+                .and_then(|stat| stat.rsplit(|byte| byte == ')').next().map(str::to_string))
+                .is_some_and(|rest| rest.trim_start().starts_with('T'));
+            if stopped {
+                break;
+            }
+            assert!(Instant::now() < deadline, "the child never stopped");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        let (exited, wait) = mpsc::channel();
+        let waiter = std::thread::spawn(move || {
+            let result = wait_for_exit(&mut child);
+            let _ = exited.send(result);
+            child
+        });
+        assert!(
+            wait.recv_timeout(Duration::from_millis(100)).is_err(),
+            "wait_for_exit must not report a stopped child as exited"
+        );
+        // SAFETY: signal a child this test created.
+        assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+        assert!(
+            wait.recv_timeout(Duration::from_secs(5))
+                .expect("the exited child is reported")
+                .is_ok()
+        );
+        let mut child = waiter.join().unwrap();
+        assert_eq!(child.wait().unwrap().signal(), Some(libc::SIGKILL));
     }
 }
