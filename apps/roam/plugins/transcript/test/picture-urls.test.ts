@@ -119,6 +119,33 @@ describe("a transcript's pictures' URLs", () => {
 		urls.close();
 	});
 
+	for (const ref of [image(0).ref, { kind: "queued", item: 7, part: 0 } as const]) {
+		it(`renews an expired ${ref.kind} address once per failure across all holders`, async (t) => {
+			t.mock.timers.enable({ apis: ["Date"], now: 0 });
+			const item = { type: "audio", mimeType: "audio/wav", ref } as const;
+			let opens = 0;
+			const urls = new PictureUrls({
+				open: async () => ({ state: "present", url: `/signed/${++opens}` }),
+			});
+			urls.hold([item, item], actionOverlap);
+			await settle();
+			assert.equal(urls.recover(item, "/signed/1"), false, "fresh decode failures stay visible");
+			t.mock.timers.tick(60 * 60_000);
+			assert.equal(urls.recover(item, "/signed/1"), true);
+			assert.equal(urls.recover(item, "/signed/1"), true);
+			await settle();
+			assert.deepEqual(urls.state(item), { kind: "media", src: "/signed/2" });
+			assert.equal(urls.recover(item, "/signed/1"), true, "late error on the old address");
+			assert.equal(urls.recover(item, "/signed/2"), false, "a fresh replacement cannot loop");
+			assert.equal(opens, 2);
+			t.mock.timers.tick(60 * 60_000);
+			assert.equal(urls.recover(item, "/signed/2"), true);
+			await settle();
+			assert.deepEqual(urls.state(item), { kind: "media", src: "/signed/3" });
+			urls.close();
+		});
+	}
+
 	it("uses another queued holder when the first metadata lookup reports missing", async () => {
 		const first: ImageReference = { ...image(0), ref: { kind: "queued", item: 7, part: 0 } };
 		const second: ImageReference = { ...image(0), ref: { kind: "queued", item: 8, part: 0 }, sharedWith: first.ref };

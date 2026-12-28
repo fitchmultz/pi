@@ -191,6 +191,42 @@ await it("loads only on intent, carries out the chosen action, keeps downloads o
 	assert.deepEqual(page.errors, []);
 });
 
+await it("keeps the seek position and speed when a player renews its expired address", async (t) => {
+	const page = await componentPage({ builtIns: [] });
+	t.mock.method(HTMLMediaElement.prototype, "play", async () => {});
+	let now = Date.now();
+	t.mock.method(Date, "now", () => now);
+	const wav = `data:audio/wav;base64,${btoa(String.fromCharCode(...silence()))}`;
+	let opens = 0;
+	const urls = new PictureUrls({
+		open: async () => ({ state: "present", url: `${wav}#${++opens}` }),
+	});
+	page.render(
+		<TranscriptContext value={rowContext({ pictureUrls: urls })}>
+			<Attachments items={[audio]} />
+		</TranscriptContext>,
+	);
+	await page.user.click(await page.screen.findByRole("button", { name: "Play" }));
+	const player = await waitFor(() => {
+		const element = document.querySelector("audio");
+		assert.ok(element !== null);
+		assert.equal(element.duration, 1);
+		return element;
+	});
+	player.currentTime = 0.5;
+	player.playbackRate = 1.5;
+	now += 60 * 60_000;
+	player.dispatchEvent(new Event("error"));
+	await waitFor(() => {
+		assert.ok(player.src.endsWith("#2"));
+		assert.equal(player.duration, 1);
+		assert.equal(player.currentTime, 0.5);
+		assert.equal(player.playbackRate, 1.5);
+		assert.equal(document.querySelector<HTMLAnchorElement>("a[download]")?.href, player.src);
+	});
+	assert.equal(opens, 2);
+});
+
 await it("offers only Download for archives and for PDFs without a browser viewer", async (t) => {
 	const page = await componentPage({
 		builtIns: [],

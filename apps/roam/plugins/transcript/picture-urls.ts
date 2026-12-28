@@ -8,6 +8,9 @@ import type { Run } from "./conversation-model.ts";
 
 type Addresses = { open(ref: MediaRef, context: Context): Promise<MediaAddress> };
 
+// SessionMedia.open requests SignIns.urlToken with lasts: "hour". Renew on demand, never on a timer.
+const ADDRESS_LIFETIME_MS = 60 * 60_000;
+
 export type AttachmentIntent = "play" | "preview" | "download";
 
 function position(ref: MediaRef): string {
@@ -37,6 +40,7 @@ type Entry = {
 	state: PictureState;
 	source: MediaRef;
 	opening: boolean;
+	renewAt: number;
 	generation: number;
 	readonly holders: Set<Holder>;
 	readonly attempted: Set<string>;
@@ -181,11 +185,18 @@ export class PictureUrls {
 		this.#listeners.clear();
 	}
 
-	/** An element can discover a withdrawal before the next feed update reaches the page. */
+	/** A player can discover a withdrawal or an expired signature on a later seek. */
 	recover(image: MediaReference, src: string): boolean {
 		const entry = this.#entries.get(transfer(image));
 		if (!entry || (entry.state.kind !== "loaded" && entry.state.kind !== "media")) return false;
-		return entry.state.src !== src || entry.opening || this.#refresh(entry, true);
+		if (entry.state.src !== src || entry.opening || this.#refresh(entry, true)) return true;
+		if (Date.now() < entry.renewAt) return false;
+		const holder =
+			[...entry.holders].find(({ item }) => position(item.ref) === position(entry.source)) ??
+			entry.holders.values().next().value;
+		if (!holder) return false;
+		this.#open(entry, holder);
+		return true;
 	}
 
 	#refresh(entry: Entry, failed = false): boolean {
@@ -204,6 +215,7 @@ export class PictureUrls {
 			holders,
 			attempted: new Set(),
 			opening: false,
+			renewAt: 0,
 			generation: 0,
 			abort: new AbortController(),
 		};
@@ -215,6 +227,7 @@ export class PictureUrls {
 		entry.source = item.ref;
 		entry.attempted.add(position(entry.source));
 		entry.opening = true;
+		entry.renewAt = Date.now() + ADDRESS_LIFETIME_MS;
 		const generation = ++entry.generation;
 		this.#load(item, entry, run, generation).catch((error: unknown) => {
 			if (entry.generation === generation) {
