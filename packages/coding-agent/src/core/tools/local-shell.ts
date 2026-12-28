@@ -357,12 +357,12 @@ async function stopProcessGroup(pid: number, budgetMs: number): Promise<"stopped
 			return "stopped";
 		}
 		const members = await listProcessGroupMembers(pid, remaining);
-		if (members === undefined) {
+		if (members === undefined || members.length === 0) {
 			if (!isProcessGroupAlive(pid)) {
 				return "empty";
 			}
-			// ps is unavailable or failed (for example minimal containers); pause briefly and
-			// deliver one more SIGSTOP rather than spinning until the stop ceiling.
+			// ps is unavailable, failed, or returned no matching rows (for example minimal containers
+			// or a PATH shim); pause briefly and deliver one more SIGSTOP so SIGKILL always runs.
 			await delay(EXIT_GROUP_STOP_MS);
 			try {
 				process.kill(-pid, "SIGSTOP");
@@ -372,9 +372,8 @@ async function stopProcessGroup(pid: number, budgetMs: number): Promise<"stopped
 				}
 			}
 			return "stopped";
-		} else if (members.length === 0) {
-			return "empty";
-		} else if (members.every((member) => member.state.startsWith("T") || member.state.startsWith("Z"))) {
+		}
+		if (members.every((member) => member.state.startsWith("T") || member.state.startsWith("Z"))) {
 			return "stopped";
 		}
 		if (Date.now() >= deadline) {
@@ -414,7 +413,7 @@ async function terminateProcessGroup(child: ChildProcess): Promise<void> {
 			return;
 		}
 		const members = await listProcessGroupMembers(pid, deadline - Date.now());
-		if (members?.every((member) => member.state.startsWith("Z")) === true) {
+		if (members !== undefined && members.length > 0 && members.every((member) => member.state.startsWith("Z"))) {
 			return;
 		}
 	}
