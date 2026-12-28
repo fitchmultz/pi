@@ -72,8 +72,8 @@ export const MachineEnvs = environmentsPlugin.registry<
 	ReadonlyMap<KindName, MachineEnvironment>
 >(
 	"envs",
-	// An entry has `process`, `fetch` and `uploads`.
-	{ version: 1 },
+	// Environments expose the target running their commands.
+	{ version: 2 },
 );
 
 /**

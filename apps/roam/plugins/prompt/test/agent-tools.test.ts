@@ -31,8 +31,9 @@ import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi
 import { eventually } from "../../../test/until.ts";
 import { AgentsFilesKind, InstructionsKind, SkillsKind, TemplatesKind } from "../contract.ts";
 
-/** The prompt plugin's folder: its worker facet is the session's. */
+/** The prompt worker and the worker serving its machine uploads registry. */
 const PROMPT = fileURLToPath(new URL("../", import.meta.url));
+const ENVIRONMENTS = fileURLToPath(new URL("../../environments/", import.meta.url));
 
 let t: TestServer;
 let h: TestHarness;
@@ -42,7 +43,7 @@ let by: { readonly kind: "person"; readonly person: Awaited<ReturnType<typeof ma
 before(async () => {
 	t = await testServer({ plugins: [TEST_MODEL_PROVIDER] }, context);
 	by = { kind: "person", person: (await machineOwner(t, context)).person };
-	h = await testHarness(t, { plugins: [PROMPT] }, context);
+	h = await testHarness(t, { plugins: [PROMPT, ENVIRONMENTS] }, context);
 	store = await thingsStore(t.host, context);
 });
 

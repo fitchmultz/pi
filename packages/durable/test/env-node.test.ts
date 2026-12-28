@@ -151,6 +151,15 @@ afterEach(async () => {
 const TICK_WRITER = `${JSON.stringify(process.execPath)} -e 'require("fs").writeFileSync("ready","\\n");let i=0;const t=setInterval(()=>{process.stdout.write("tick"+ ++i+"\\n");if(i===10)clearInterval(t)},20)'`;
 
 describe("NodeExecutionEnv filesystem", () => {
+	it("reports the local target and POSIX permission and special bits without the file type", async () => {
+		const cwd = createTempDir();
+		const env = new NodeExecutionEnv({ cwd });
+		expect([env.os, env.arch]).toEqual([process.platform, process.arch]);
+		const mode = process.platform === "win32" ? undefined : 0o1750;
+		if (mode !== undefined) await chmod(cwd, mode);
+		expect(getOrThrow(await env.fileInfo(cwd, BACKGROUND_CONTEXT)).mode).toBe(mode);
+	});
+
 	it("reads, writes, lists, and removes files and directories", async () => {
 		const root = createTempDir();
 		const env = new NodeExecutionEnv({ cwd: root });

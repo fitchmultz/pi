@@ -70,6 +70,8 @@ describe("an SSH host", { skip: SSHD_SKIP }, () => {
 		// Files' path: the server's kept connection.
 		const host = await w.reach(box);
 		assert.equal(host!.platform, "posix", "the detected system's platform");
+		assert.ok(host!.jobs, "kept jobs through the SSH daemon");
+		assert.deepEqual(host!.info, { os: host!.env.os, arch: host!.env.arch });
 		assert.equal(await output(host!.env, ["sh", "-c", 'printf %s "$HOME"']), sshd.home);
 		await w.statusIs(box, "ready");
 		const rows = await w.t.host.root(
@@ -89,12 +91,14 @@ describe("an SSH host", { skip: SSHD_SKIP }, () => {
 				access: "use",
 				agentsWork: true,
 				status: "ready",
+				info: host!.info,
 			},
 			"the picker lists it, usable, the agents working there",
 		);
 
 		// The session's tools: the worker's own connection, at the location's folder.
 		const env = await w.workerEnv(box, sshd.home);
+		assert.deepEqual({ os: env.os, arch: env.arch }, host!.info);
 		assert.equal(await output(env, ["pwd"]), `${sshd.home}\n`, "the worker's command ran there");
 		assert.deepEqual(
 			await talked((options) => w.workerProgram(box, sshd.home, options)),

@@ -6,25 +6,29 @@
 /** The two switches of a skills or prompt templates thing (`SkillsSwitches`, `TemplatesSwitches`: one shape). */
 export type Switches = { readonly user: boolean; readonly project: boolean };
 
-/** The switch an entry comes by. */
-export type Source = keyof Switches;
+/** The switch an entry comes by, or `"plugin"` for a plugin-contributed entry (always offered). */
+export type Source = keyof Switches | "plugin";
 
-/** An entry of a server list: its name, its file's full path, its switch. */
+/** An entry of a server or merged list: its name, its file's full path, its source. */
 type Entry = { readonly name: string; readonly path: string; readonly source: Source };
 
-/** A file left out: its full path, its switch, and the path of the kept entry that has its name. */
-type Taken = { readonly path: string; readonly source: Source; readonly by: string };
+/** A file left out: its full path, its source, and the path of the kept entry that has its name. */
+type Taken<S extends Source = Source> = { readonly path: string; readonly source: S; readonly by: string };
 
-/** The entries of `entries` that `switches` turn on, the first of each name kept, the later ones of a name `taken`. */
+/**
+ * The entries of `entries` that `switches` turn on (plus any `"plugin"` entries, which follow plugin install state
+ * rather than the filesystem switches), the first of each name kept, the later ones of a name `taken`.
+ */
 export function offered<E extends Entry>(
 	entries: readonly E[],
 	switches: Switches,
-): { readonly offered: readonly E[]; readonly taken: readonly Taken[] } {
+): { readonly offered: readonly E[]; readonly taken: readonly Taken<E["source"]>[] } {
 	const kept: E[] = [];
-	const taken: Taken[] = [];
+	const taken: Taken<E["source"]>[] = [];
 	const named = new Map<string, string>();
 	for (const entry of entries) {
-		if (!switches[entry.source]) continue;
+		const source: Source = entry.source;
+		if (source !== "plugin" && !switches[source]) continue;
 		const by = named.get(entry.name);
 		if (by === undefined) {
 			named.set(entry.name, entry.path);

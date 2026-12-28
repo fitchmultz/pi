@@ -10,7 +10,7 @@ import { lockedMachinePlugin } from "./plugin.ts";
 
 export default defineFacet((host) => {
 	thingServer(host, Vault, {
-		implement: () => ({ status: constant("ready" as const) }),
+		implement: () => ({ status: constant("ready" as const), info: constant(null) }),
 		policy: {
 			value: {
 				fields: { closed: bool() },

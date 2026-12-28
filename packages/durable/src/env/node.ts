@@ -97,10 +97,7 @@ function fileKindFromStats(stats: {
 	return undefined;
 }
 
-function fileInfoFromStats(
-	path: string,
-	stats: { isFile(): boolean; isDirectory(): boolean; isSymbolicLink(): boolean; size: number; mtimeMs: number },
-): Result<FileInfo, FileError> {
+function fileInfoFromStats(path: string, stats: Stats): Result<FileInfo, FileError> {
 	const kind = fileKindFromStats(stats);
 	if (!kind) return err(new FileError("invalid", "Unsupported file type", path));
 	return ok({
@@ -109,6 +106,7 @@ function fileInfoFromStats(
 		kind,
 		size: stats.size,
 		mtimeMs: stats.mtimeMs,
+		...(process.platform === "win32" ? {} : { mode: stats.mode & 0o7777 }),
 	});
 }
 
@@ -685,6 +683,8 @@ function symlinkRefused(path: string, cause?: Error): FileError {
 }
 
 export class NodeExecutionEnv implements ExecutionEnv {
+	readonly os: string = process.platform;
+	readonly arch: string = process.arch;
 	/** Every local environment sees the same files. */
 	readonly id: string = "node:local";
 	cwd: string;

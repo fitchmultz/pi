@@ -6,7 +6,12 @@
 
 import { type FacetHost, ordered, type PiRoamPrincipal, type Static, sortedSplices } from "@earendil-works/pi-roam/v1";
 import { thingServer } from "@earendil-works/pi-roam/v1/server";
-import { machineGone, machineStatus, reconnectMachine } from "@earendil-works/pi-roam/v1/server/environments";
+import {
+	machineGone,
+	machineInfo,
+	machineStatus,
+	reconnectMachine,
+} from "@earendil-works/pi-roam/v1/server/environments";
 import { SshAccess } from "./access.ts";
 import { KeyFacts, type SignInView, SshHost, SshHostId } from "./contract.ts";
 import { fingerprintOf } from "./fingerprint.ts";
@@ -60,6 +65,7 @@ export function serveSshHost(host: FacetHost<PiRoamPrincipal>): void {
 			const person = caller.kind === "person" ? caller.person : undefined;
 			return {
 				status: machineStatus(self, thing),
+				info: machineInfo(self, thing),
 				address: () => self.derive([value], ([stored]) => stored.address),
 				signIn: () => self.derive([value], ([stored]) => viewOf(stored.signIn)),
 				// Read whole: a host has one key per type.

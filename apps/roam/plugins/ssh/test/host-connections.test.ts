@@ -7,7 +7,12 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
-import type { Connection, openProcess, RemoteExecutionEnv, SshConnectOptions } from "@earendil-works/pi-roam/v1/worker";
+import {
+	type Connection,
+	type openProcess,
+	RemoteExecutionEnv,
+	type SshConnectOptions,
+} from "@earendil-works/pi-roam/v1/worker";
 import type { MachineProcess } from "@earendil-works/pi-roam/v1/worker/environments";
 import { SshHost } from "../contract.ts";
 import { type HostConnecting, HostConnections } from "../host-connections.ts";
@@ -43,20 +48,16 @@ function connectingWith(next: () => Promise<SshTarget>): {
 	const connecting: HostConnecting = {
 		lookup: () => next(),
 		sshConnection: (options) => {
-			// A stand-in: the connections are only made and closed here, never started.
-			const connection = { close: () => void entry.closes++ } as unknown as Connection;
+			const connection = {
+				info: async () => ({ os: "windows", arch: "aarch64" }),
+				close: () => void entry.closes++,
+			} as unknown as Connection;
 			const entry: Made = { options, connection, closes: 0 };
 			made.push(entry);
 			return { connection, remote: () => undefined };
 		},
 		piEnvDaemons: () => ({ local: undefined, for: () => undefined }),
-		// A stand-in: the environment is only handed back, never used.
-		RemoteExecutionEnv: class {
-			readonly options: unknown;
-			constructor(options: unknown) {
-				this.options = options;
-			}
-		} as unknown as typeof RemoteExecutionEnv,
+		RemoteExecutionEnv,
 		openProcess: (async (connection: Connection, { cwd }: { cwd: string }) => {
 			started.push({ connection, cwd });
 			// A stand-in: the program is only handed back, never used.
@@ -82,7 +83,8 @@ describe("a host's connection on a worker", () => {
 		let target = TARGET;
 		const { connecting, made } = connectingWith(async () => target);
 		const connections = new HostConnections(connecting);
-		await connections.env(BOX, WORKSPACE, LOCATION, context);
+		const env = await connections.env(BOX, WORKSPACE, LOCATION, context);
+		assert.deepEqual([env.os, env.arch], ["win32", "arm64"]);
 		await connections.env(BOX, WORKSPACE, LOCATION, context);
 		assert.equal(made.length, 1, "one connection for the same target");
 		target = { ...TARGET, revision: 2 };

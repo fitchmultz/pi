@@ -25,6 +25,7 @@ import {
 	type MachineHost,
 	MachineHosts,
 	machineGone,
+	machineInfo,
 	machineStatus,
 } from "@earendil-works/pi-roam/v1/server/environments";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
@@ -53,7 +54,11 @@ export const BOXES: PluginFacet<PiRoamPrincipal> = {
 	name: "test-boxes",
 	facet: defineFacet((host) => {
 		thingServer(host, TestBox, {
-			implement: () => ({ status: constant("ready" as const), label: () => constant("a box") }),
+			implement: () => ({
+				status: constant("ready" as const),
+				info: constant(null),
+				label: () => constant("a box"),
+			}),
 		});
 		contribute(host, testNames.id("box-hosts"), (self) => {
 			self.contribute(
@@ -83,6 +88,7 @@ function boxHost(machine: MachineId, fetch: MachineFetch = plainFetch): MachineH
 		env: env as unknown as ExecutionEnv,
 		home: BOX_HOME,
 		hidden: [],
+		info: { os: "linux", arch: "x64" },
 		platform: "posix",
 		uploads: BOX_UPLOADS,
 		fetch,
@@ -211,7 +217,11 @@ export function connectedBoxes(boxes: BoxConnects): PluginFacet<PiRoamPrincipal>
 		name: "test-boxes",
 		facet: defineFacet((host) => {
 			thingServer(host, TestBox, {
-				implement: ({ thing, self }) => ({ status: machineStatus(self, thing), label: () => constant("a box") }),
+				implement: ({ thing, self }) => ({
+					status: machineStatus(self, thing),
+					info: machineInfo(self, thing),
+					label: () => constant("a box"),
+				}),
 				deleted: (machine, ctx) => machineGone(machine, ctx),
 			});
 			contribute(host, testNames.id("box-hosts"), (self) => {

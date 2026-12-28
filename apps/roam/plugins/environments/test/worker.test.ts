@@ -604,6 +604,7 @@ describe("This device's modes on the worker", () => {
 		await giving(built, [{ thing: device, Kind: ThisDevice }], async (part, ctx) => {
 			const env = await part.env!(at(device, "/tmp"), ctx);
 			assert.ok(env instanceof LocalExecutionEnv, "Node with the daemon's listing on the worker");
+			assert.deepEqual([env.os, env.arch], [process.platform, process.arch]);
 			assert.equal(await parentOf(env, ctx), process.pid);
 			assert.ok((await env.listFiles!("/tmp", { maxEntries: 1 }, ctx)).ok, "listed through the daemon");
 			assert.notEqual(await programParent(built, env, ctx), process.pid, "a program starts through the daemon");
@@ -617,6 +618,8 @@ describe("This device's modes on the worker", () => {
 		const { env, program } = await giving(built, [{ thing: device, Kind: ThisDevice }], async (part, ctx) => {
 			const given = await part.env!(at(device, "/tmp"), ctx);
 			assert.ok(given instanceof RemoteExecutionEnv, "the remote path");
+			const target = RemoteExecutionEnv.target(await given.connection.info());
+			assert.deepEqual({ os: given.os, arch: given.arch }, target);
 			assert.equal(given.cwd, "/tmp");
 			assert.notEqual(await parentOf(given, ctx), process.pid, "a command runs under the daemon");
 			assert.deepEqual(await talked(await starting(built, given, ctx)), {

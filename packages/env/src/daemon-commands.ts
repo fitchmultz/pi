@@ -6,6 +6,7 @@
 
 import type { Context } from "@earendil-works/chord/context";
 import {
+	type ExecutionEnv,
 	ExecutionError,
 	err,
 	ok,
@@ -34,10 +35,14 @@ export type CommandCwd = (signal: AbortSignal) => Promise<string>;
  * `LocalExecutionEnv`.
  */
 export class DaemonCommandsExecutionEnv extends LocalExecutionEnv {
+	override readonly os: string;
+	override readonly arch: string;
 	readonly #commands: DaemonCommands;
 
-	constructor(options: LocalExecutionEnvOptions) {
+	constructor(options: LocalExecutionEnvOptions & Pick<ExecutionEnv, "os" | "arch">) {
 		super(options);
+		this.os = options.os;
+		this.arch = options.arch;
 		this.#commands = new DaemonCommands(options.connection, options);
 	}
 

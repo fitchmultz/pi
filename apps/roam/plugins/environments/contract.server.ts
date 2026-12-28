@@ -29,19 +29,33 @@ import {
 	withAbortSignal,
 } from "@earendil-works/pi-roam/v1";
 import type {
+	AttachJobOptions,
 	AttachTerminalOptions,
 	ExecutionEnv,
+	JobLog,
+	JobLogOptions,
+	JobOptions,
+	KeptJob,
 	KeptTerminal,
+	RemoteJob,
 	RemoteTerminal,
 	TerminalOptions,
 	Things,
 } from "@earendil-works/pi-roam/v1/server";
 import { accessOfTicks } from "./access.ts";
-import { Machine, type MachineAccess, type MachineFetch, type MachineId, type MachineStatus } from "./contract.ts";
+import {
+	Machine,
+	type MachineAccess,
+	type MachineFetch,
+	type MachineId,
+	type MachineInfo,
+	type MachineStatus,
+} from "./contract.ts";
 import { messages } from "./messages.ts";
 import { MachineKeeper } from "./own.server.ts";
 import { environmentsPlugin } from "./plugin.ts";
 
+export { keptJobs, removeKeptJobs } from "./kept-jobs.ts";
 export { keptTerminals } from "./kept-terminals.ts";
 
 /** A caller's answer on a machine in a workspace, as the things layer gives it: absent when it gets nothing there. */
@@ -127,6 +141,8 @@ export function checkMachine(machine: ThingId, caller: Caller, answer: MachineAn
  */
 export type MachineHost = {
 	readonly env: ExecutionEnv;
+	/** The system and architecture running the machine's commands. */
+	readonly info: MachineInfo;
 	/**
 	 * The folder `~` names on the machine, a full path: the home of the account its connection runs as, as its kind's
 	 * connector knows it (This device's: the server option `home`).
@@ -155,6 +171,20 @@ export type MachineHost = {
 	 * device on Node without a daemon). A kept terminal's program outlives the connection that started it.
 	 */
 	readonly terminals?: KeptTerminals;
+	/** Absent without a daemon or when its hello lacks `keptJobs`. A lazy local daemon checks on use (`not_supported`). */
+	readonly jobs?: KeptJobs;
+};
+
+/** A machine's detached jobs. The owning plugin chooses its scope, job ids, and tags. */
+export type KeptJobs = {
+	readonly start: (options: JobOptions) => Promise<KeptJob>;
+	readonly info: (scope: string, id: string) => Promise<KeptJob>;
+	readonly attach: (options: AttachJobOptions) => Promise<RemoteJob>;
+	readonly wait: (scope: string, id: string) => Promise<KeptJob>;
+	readonly log: (scope: string, id: string, options?: JobLogOptions) => Promise<JobLog>;
+	readonly list: (scope: string) => Promise<readonly KeptJob[]>;
+	readonly cancel: (scope: string, id: string) => Promise<KeptJob>;
+	readonly remove: (scope: string, id: string) => Promise<void>;
 };
 
 /**
@@ -209,8 +239,8 @@ export type MachineConnector = {
 /** The machine kinds' connectors, by kind: each machine kind's server facet contributes its own. */
 export const MachineHosts = environmentsPlugin.registry<MachineConnector, ReadonlyMap<KindName, MachineConnector>>(
 	"hosts",
-	// A connector's host has `home`, `fetch` and `uploads`.
-	{ version: 1 },
+	// Each connector reports the target running its commands.
+	{ version: 2 },
 );
 
 /** The keeper's side for server code: a machine's kept host, and its status as the keeper last saw it. */
@@ -224,12 +254,14 @@ export type MachineKeep = {
 	reach(machine: MachineId, kind: KindName, context: Context): Promise<MachineHost | undefined>;
 	/** Machine `machine`'s status: `unavailable` after a failed connect until one succeeds, else `ready`. */
 	status(machine: MachineId): Static<typeof MachineStatus>;
+	/** The connected machine's target; unknown until reached and after a drop. */
+	info(machine: MachineId): MachineInfo | undefined;
 };
 
 /** The keeper's one contribution (`keeper.ts`): a new value at each change of a machine's status. */
 export const MachineConnections = environmentsPlugin.registry<MachineKeep, MachineKeep>("connections", {
-	// A reached host has `home`, `fetch` and `uploads`.
-	version: 1,
+	// A reached host and the keeper both expose the machine's target.
+	version: 2,
 });
 
 /**
@@ -282,6 +314,14 @@ export function machineStatus(
 	machine: MachineId,
 ): Watchable<Static<typeof MachineStatus>> {
 	return self.derive([self.registry(MachineConnections)], ([keep]) => keep.status(machine));
+}
+
+/** The live target a machine kind answers as `info`, without opening a connection to discover it. */
+export function machineInfo(
+	self: Pick<Self, "registry" | "derive">,
+	machine: MachineId,
+): Watchable<MachineInfo | null> {
+	return self.derive([self.registry(MachineConnections)], ([keep]) => keep.info(machine) ?? null);
 }
 
 /**
