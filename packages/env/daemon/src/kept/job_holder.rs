@@ -1069,6 +1069,137 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    #[ignore = "subprocess helper for the clean-exit claim lock regression"]
+    fn clean_exit_wait_for_stop() {
+        let Some(stop) = std::env::var_os("PI_ENV_TEST_STOP") else {
+            return;
+        };
+        if let Some(ready) = std::env::var_os("PI_ENV_TEST_READY") {
+            fs::write(ready, b"ready").unwrap();
+        }
+        let stop = PathBuf::from(stop);
+        while !stop.exists() {
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clean_exit_retries_terminal_publication_while_the_claim_lock_is_held() {
+        let scope = place::new_id();
+        let id = "clean-exit";
+        let folder = place::scope_folder(&scope, true).unwrap().unwrap();
+        let file = place::job_file_id(&scope, id);
+        let claim = jobs::claim(&folder, &file).unwrap().unwrap();
+        let _listener = Listener::bind(&folder, &file, &scope).unwrap();
+        let log_path = folder.join("job.log");
+        let log_path_string = log_path.to_string_lossy().into_owned();
+        let log = open_log(&log_path_string, LogMode::New).unwrap();
+        let job = json!({
+            "id": id,
+            "scope": scope,
+            "fileId": file,
+            "holder": std::process::id(),
+            "pid": null,
+            "state": "starting",
+            "startedAt": now(),
+            "endedAt": null,
+            "end": 0,
+            "logPath": log_path_string,
+            "exitCode": null,
+            "signal": null,
+            "error": null
+        });
+        fs::write(place::metadata(&folder, &file), job.to_string()).unwrap();
+        let (events, messages) = mpsc::channel();
+        let holder = Arc::new(Holder {
+            folder: folder.clone(),
+            file: file.clone(),
+            scope: scope.clone(),
+            claim: Mutex::new(claim),
+            relinquished: AtomicBool::new(false),
+            log_path: log_path_string,
+            log: Some(Mutex::new(log)),
+            state: Mutex::new(State {
+                job,
+                sending: 0,
+                closing: false,
+            }),
+            changed: Condvar::new(),
+            events,
+        });
+        let stop = folder.join("stop");
+        let ready = folder.join("ready");
+        let executable = std::env::current_exe().unwrap();
+        let request = jobs::validate(&json!({
+            "op": "jobStart",
+            "id": id,
+            "scope": scope,
+            "cwd": folder.to_string_lossy(),
+            "logPath": log_path.to_string_lossy(),
+            "argv": [executable.to_string_lossy(), "--ignored", "clean_exit_wait_for_stop"],
+            "env": {
+                "PI_ENV_TEST_STOP": stop.to_string_lossy(),
+                "PI_ENV_TEST_READY": ready.to_string_lossy(),
+            }
+        }))
+        .unwrap();
+        let running = launch(&holder, request).unwrap();
+        for _ in 0..500 {
+            if ready.exists() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(ready.exists(), "clean-exit helper did not start");
+        let claim_path = place::claim(&folder, &file);
+        fs::remove_file(&claim_path).unwrap();
+        let temporary = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&claim_path)
+            .unwrap();
+        temporary.try_lock().unwrap();
+        let collecting = {
+            let holder = holder.clone();
+            thread::spawn(move || collect(&holder, running, messages))
+        };
+        fs::write(&stop, b"go").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut blocked_since = None;
+        let mut blocked = false;
+        while Instant::now() < deadline {
+            if collecting.is_finished() {
+                break;
+            }
+            if holder.state.try_lock().is_err() {
+                let start = *blocked_since.get_or_insert_with(Instant::now);
+                if start.elapsed() >= Duration::from_millis(25) {
+                    blocked = true;
+                    break;
+                }
+            } else {
+                blocked_since = None;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        drop(temporary);
+        collecting.join().unwrap();
+        assert!(
+            blocked,
+            "terminal publication did not wait for the temporary claim lock"
+        );
+        let saved = jobs::metadata(&folder, &file).unwrap().unwrap();
+        assert_eq!(saved["state"], "exited");
+        assert_eq!(saved["exitCode"], 0);
+        assert!(saved["error"].is_null());
+        assert!(holder.owns_claim());
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn recovery_cannot_claim_a_live_holder_while_its_socket_is_missing() {
         let scope = place::new_id();
         let folder = place::scope_folder(&scope, true).unwrap().unwrap();
