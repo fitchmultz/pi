@@ -344,13 +344,15 @@ export const AddThing = thingsWeb.component<{
 }>("add-thing");
 
 /**
- * A make form's Private choice: one switch row (`SwitchRow`, inside the form's `RowList`) with what it means under it
- * (a private make is one commit: no row from above ever sees what it made); the session's, a project's and a plain
- * workspace's make forms draw it.
+ * A make form's Private choice: one check row (`CheckRow`, inside the form's `RowList`) with what it means under it
+ * (a private make is one commit: no row from above ever sees what it made) unless `hint` is false; the session's, a
+ * project's and a plain workspace's make forms draw it.
  */
 export const PrivateChoice = thingsWeb.component<{
 	readonly checked: boolean;
 	readonly onChange: (checked: boolean) => void;
+	/** Whether what Private keeps out is written under the label; left out, written. */
+	readonly hint?: boolean;
 }>("private-choice");
 
 /**
