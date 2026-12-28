@@ -159,12 +159,12 @@ a launcher can use `AppTiles` (`/v1/web/chrome`: the page's listed apps, `chrome
   the full name in a tooltip. On desktop, root rows leave 22 px at the start and 16 px
   at the end. In the phone drawer they leave 16 px on both sides (8 px inset and 8 px row padding). No lines divide
   the rail. The gap between Pinned and the tree is 12 px, as is the gap between the root's last row and Global;
-  sections stand 8 px apart (`coding/rail.module.css`).
+  Pinned, Places and Parked stand in that order before Archive, with the sections 8 px apart (`coding/rail.module.css`).
 
   An open place with no rows shows a note, as does the empty Archive. A place with no sessions or places says
   "Nothing here yet". With things shown, the note appears only if none of them shows either. The tree leaves out
-  sessions while Pinned shows them. If that leaves the place with no rows, the note gives the count instead:
-  "1 session in Pinned".
+  sessions while Pinned or Parked shows them. If that leaves the place with no rows, the note gives the counts
+  instead: "1 session in Pinned", "1 session in Parked", or both in that order.
   The things switch shows none, content (its first value) or all. With content or all, a place's content (its things
   whose kind has a view of its own: a document, a board) shows at its top, above its sessions. With all, a place's
   other things follow its places, and a session folds over its own things (its chevron alone as its lead; folded
@@ -501,7 +501,7 @@ redesign changes views and CSS only, never the rules, the data or a plugin's con
   names what the main area shows: a workspace or a thing at the place where it appears. Each row reads its own
   answers, so a click or a fold renders only the rows whose answers changed.
 
-  A level opens when the address first reaches it, unless the person folded it. Opening a session shown in Pinned
+  A level opens when the address first reaches it, unless the person folded it. Opening a session shown in Pinned or Parked
   leaves the whole path alone because its row is already visible. Page slots per root and level (`coding/rail-folds.ts`)
   store folds and expansions per person on the device. If only the address opened a level, the page alone keeps
   that state.
@@ -642,22 +642,26 @@ full ordered list in `model.sections`. The rail stays mounted even when the phon
   Search renders the commands plugin's `CommandMenuButton` with its label as children and the phone drawer's
   `close` as its `onPress`. Header contributions stay mounted while the menu is open.
 - **A group** uses `{ slot: "body", part, order, component, title? }`, below the header actions. Pinned
-  (`pi.coding.pinned-section`) has order 10, Places (`pi.coding.places`) 50 and Archive
-  (`pi.coding.archive-section`) 90: an order between 50 and 90 puts your group below the tree, above Archive. Draw
+  (`pi.coding.pinned-section`) has order 10, Places (`pi.coding.places`) 50, Parked
+  (`pi.coding.parked-section`) 80 and Archive (`pi.coding.archive-section`) 90: an order between 50 and 80 puts your
+  group below the tree and above Parked; between 80 and 90, below Parked and above Archive. Draw
   rows through `RailRowView` so they open and have the menu.
 
   The rail draws a `title` above the section even if the section draws nothing. Without a `title`, an empty section
-  takes no room. Pinned omits `title` and draws its own label when the reader has pins. It uses Elanor's group
-  label, like "Global" above the root's things.
+  takes no room. Pinned and Parked omit `title` and draw their own labels when the reader has rows there. They use
+  Elanor's group labels, like "Global" above the root's things.
 
-  Pinned lists sessions below the root by the reader's own mark (`pi.coding.pinned`). It reports the ids on the
-  pages it shows to the frame through a private context. The tree leaves out exactly those sessions. A pinned
-  session on a later page stays in its level until More shows it. A mark that arrives before the list changes
-  moves no row. If the list is refused, Pinned draws nothing.
+  Pinned lists sessions below the root by the reader's own mark (`pi.coding.pinned`); Parked lists them by the
+  reader's parked mark (`pi.coding.parked`). Each reports the ids on the pages it shows to the frame through a
+  private context. The tree leaves out exactly the sessions either shows. A listed session on a later page stays in
+  its level until More shows it. A mark that arrives before the list changes moves no row. If its list is refused,
+  Pinned or Parked draws nothing, and its row menu and command offer neither action for that mark.
 
-  Pin or Unpin comes first in a present session's menu, and only when the list is ready. In the coding app's
-  session frame, ⌘K offers the same action as **Pin session** or **Unpin session**, even with the sidebar
-  collapsed or the phone drawer closed. A `SessionFrame` placed by another app offers neither.
+  Pin or Unpin comes first in a present session's menu, then Park or Unpark, each only when its list is ready. Pin
+  and Park are mutually exclusive: parking clears a pin and pinning clears a parked mark. In the coding app's
+  session frame, ⌘K offers the same actions as **Pin session**, **Unpin session**, **Park session** or **Unpark
+  session**, even with the sidebar collapsed or the phone drawer closed. A `SessionFrame` placed by another app
+  offers none.
 - **How your kind's rows look:** `CodingRailRows`, `{ kind, icon?, mark?, line?, actions?, prehold? }` (the first in
   plugin order wins a kind). `prehold(row, preHold)` runs on a press of a row's link, before its click: what the
   screen it opens holds first, asked for while the page still locates the address (the rail holds the row's `Locate`
@@ -719,14 +723,16 @@ full ordered list in `model.sections`. The rail stays mounted even when the phon
 ## Latency and cost
 
 - **Holds name what they read** ([page.md](page.md)). The rail holds one `Workspace` per open level and per present
-  place row shown, none per session row. A level's row watches `children` only while open. The pin commands for the
-  session shown watch `children` on its parent's hold even behind a fold. They need the reader's mark on the session
-  row and share the transcript's `MyMarks`.
+  place row shown, none per session row. A level's row watches `children` only while open. The pin and park
+  commands for the session shown watch `children` on its parent's hold even behind a fold. They need the reader's
+  marks on the session row and share the transcript's `MyMarks`.
 
-  A session's menu holds `MyMarks` to set the pin. For Unpin it also holds `Locate` to find the nearest visible
-  place. Both menu holds end when the popup or sheet closes, even if a dialog it opened stays open.
+  A session's menu holds `MyMarks` to set a pin or parked mark and, for Unpin or Unpark, `Locate` to find the
+  nearest visible place behind a fold; it never waits for `Locate`. Both menu holds end when the popup or sheet
+  closes, even if a dialog it opened stays open.
 - **Paged lists in chrome take the app's screen:** `useSelection(PinnedSessions, { workspace: root, screen:
-  CodingApp })` keeps one list for the app's life. Without `screen`, the list belongs to the history entry.
+  CodingApp })` and `useSelection(ParkedSessions, ...)` keep each list for the app's life. Without `screen`, a list
+  belongs to the history entry.
 - **Page-wide holds belong in the first wave.** A page hold that walks levels adds a wave per level to every reload;
   the app tiles read only the `Apps` registry, Pi and `DefaultApp`.
 

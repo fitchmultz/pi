@@ -222,7 +222,7 @@ for (const viewport of [DESKTOP, PHONE]) {
 			);
 			assert.deepEqual(
 				Array.from(sections, (section) => section.dataset.codingSection),
-				["pi.coding.pinned-section", "pi.coding.places", "pi.coding.archive-section"],
+				["pi.coding.pinned-section", "pi.coding.places", "pi.coding.parked-section", "pi.coding.archive-section"],
 			);
 			assert.equal(document.querySelectorAll("[data-coding-inbox-entry]").length, 1);
 			await present(`${rail} [data-coding-section='pi.coding.archive-section'] [data-coding-archive-fold]`);

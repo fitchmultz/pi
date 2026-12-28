@@ -7651,12 +7651,12 @@ its own registries. Its parts from several plugins come in Chord's plugin order 
 
   A row's menu holds the `Workspace`s its items read: the row's own and its parent's, or a thing's level. The menu
   shares any of these holds the tree already has. A dialog the menu opens keeps them. A session's menu also holds
-  `MyMarks` to set the pin and, for Unpin, `Locate` to find the nearest visible place. These two holds end when the
-  popup or sheet closes, even if a dialog stays open. Unpin never waits for `Locate`. Without the full path, it uses
-  the session and its parent.
+  `MyMarks` to set a pin or parked mark and, for Unpin or Unpark, `Locate` to find the nearest visible place behind a
+  fold. These two holds end when the popup or sheet closes, even if a dialog stays open. Unpin and Unpark never wait
+  for `Locate`. Without the full path, they use the session and its parent.
 
-  The pin commands for the session shown share the transcript's `MyMarks`. To get the reader's mark on the session
-  row, the commands watch `children` on the parent's hold even behind a fold.
+  The pin and park commands for the session shown share the transcript's `MyMarks`. To get the reader's marks on the
+  session row, the commands watch `children` on the parent's hold even behind a fold.
 
   The frame makes the rail's model (`useRailModel`) and keeps the things switch and the rail's state (`RailState`).
   The state says what the main area shows and whether each level is folded or open. For an open level it says
@@ -7665,7 +7665,7 @@ its own registries. Its parts from several plugins come in Chord's plugin order 
   every move inside the app. A different root starts a fresh rail.
 
   A level opens when the address first reaches it, unless the person folded it. Leaving the path folds nothing.
-  Opening a session shown in Pinned leaves the whole path alone because the row is already visible.
+  Opening a session shown in Pinned or Parked leaves the whole path alone because the row is already visible.
 - **Built so the look can change:** every rule of the rail lives in a headless model, a pure function of plain inputs
   (`railModelOf`: the coding plugin's own, its model's types `RailModel` and its parts in `/v1/web/coding`) the frame's
   hook feeds (`useRailModel`), with a level source (`RailModel.source`, `LevelSource`: the hooks a view calls to hold
@@ -7715,7 +7715,7 @@ its own registries. Its parts from several plugins come in Chord's plugin order 
     "rail-sections", { version: 1 });                    // CodingRailRows, CodingRailActions alike
   ```
 
-  Coding contributes Search (2) to the header, Pinned (10), Places (50) and Archive (90) to the body and
+  Coding contributes Search (2) to the header, Pinned (10), Places (50), Parked (80) and Archive (90) to the body and
   the look of session rows. Header components draw Elanor buttons with a leading icon and a label. Search opens Cmd+K.
   The header stays mounted while the menu is open.
   Session rows have no lead because the plugin supplies a `mark`. It shows the status mark or nothing while idle.
@@ -7741,15 +7741,17 @@ its own registries. Its parts from several plugins come in Chord's plugin order 
   On a phone the list takes the sidebar drawer's history entry, so Back from the list returns to the previous screen.
 
   **Pinned** lists the sessions the reader pinned anywhere below the root (`PinnedSessions`, "Sessions in lists"
-  below), newest activity first. More loads one page at a time. `RailRowView` draws each session at the root's depth
-  with its menu, mark, time and link. Pinned has no title in the registry. It draws its own label, "Pinned", using
-  Elanor's group label like "Global" above the root's things. With no pins it draws nothing, not even the label.
+  below), newest activity first; **Parked** lists the sessions the reader parked anywhere below the root
+  (`ParkedSessions`, "Sessions in lists" below), newest activity first, between Places and Archive. More loads one
+  page at a time. `RailRowView` draws each session at the root's depth with its menu, mark, time and link. Neither
+  section has a title in the registry. Each draws its own label, "Pinned" or "Parked", using Elanor's group label
+  like "Global" above the root's things. With no rows it draws nothing, not even the label.
 
-  The tree leaves out exactly the sessions Pinned shows. Pinned reports their ids to the frame through a private
-  context. A pinned session on a later page stays in its level until More shows it. Pin and Unpin move a row when
-  the list changes, even if the mark arrives first. Each level keeps all its sessions while the list loads or if it
-  fails or is refused. If the list is refused, as at a guest's inert root, Pinned draws nothing and the menus offer
-  neither Pin nor Unpin.
+  The tree leaves out exactly the sessions either section shows. Each reports its ids to the frame through a
+  private context. A listed session on a later page stays in its level until More shows it. Pin, Unpin, Park and
+  Unpark move a row when the list changes, even if the mark arrives first. Each level keeps all its sessions while
+  its lists load or if they fail or are refused. If a list is refused, as at a guest's inert root, its section draws
+  nothing and the menus offer neither action for that mark. Parking clears a pin and pinning clears a parked mark.
 
   **Places** is the tree from the root and has no title. Each level lists its remaining sessions newest first.
   A session row has no lead. It starts with the name and ends with the status mark or, if there is none, the time.
@@ -7764,9 +7766,9 @@ its own registries. Its parts from several plugins come in Chord's plugin order 
   something there. Expanding a place shows its level below the row.
 
   An open place with no rows shows a quiet note where its rows would start, as does the empty Archive. The note
-  says "Nothing here yet" when the place has no sessions or places. If all its sessions show in Pinned and no rows
-  remain, the note gives the count instead: "2 sessions in Pinned". With things shown, a place shows either note only
-  if it also has none of the things shown.
+  says "Nothing here yet" when the place has no sessions or places. If all its sessions show in Pinned or Parked and
+  no rows remain, the note gives the counts instead: "2 sessions in Pinned", "2 sessions in Parked", or both in that
+  order. With things shown, a place shows either note only if it also has none of the things shown.
 
   The things switch shows none, content (its first value) or all. With content or all, a level's content comes
   first, above its sessions, by name: the things living there whose kind has a view of its own (its `thingPage`'s
@@ -7812,12 +7814,13 @@ its own registries. Its parts from several plugins come in Chord's plugin order 
   `pi.coding.open-row-menu` command with `useKeyMatch` because Chromium on macOS fires no `contextmenu` for those
   keys. On a phone only ⋯ opens the row's `RowSheet`, never a long press.
 
-  The built-in `RailRowView` offers Pin or Unpin. A replacement gets neither. The base items have these slots on
-  `RailAction.order`'s scale:
+  The built-in `RailRowView` offers Pin or Unpin, then Park or Unpark. A replacement gets none. The base items have
+  these slots on `RailAction.order`'s scale:
 
   | Slot | Item | Rule |
   | --- | --- | --- |
   | 2 | Pin or Unpin | A present session, only when the Pinned list and the menu's `MyMarks` are ready. |
+  | 3 | Park or Unpark | A present session, only when the Parked list and the menu's `MyMarks` are ready. |
   | 10 | Open in Coding | Where it applies (below). |
   | 20 | New in W… | A place. |
   | 30 | Rename | In place, in the sheet's head on a phone or a rename-only `RowSheet` on a desktop. |
@@ -7826,8 +7829,10 @@ its own registries. Its parts from several plugins come in Chord's plugin order 
   | 65 | Disable here or Enable here | A thing from above. |
   | 90 | Settings | |
 
-  At slot 2 the reader's own mark `Pinned` decides: Unpin if the reader pinned the session, otherwise Pin
-  ("Sessions in lists" below). At slot 65, Disable here on an `override` kind disables every one of that kind from
+  At slot 2 the reader's own mark `Pinned` decides: Unpin if the reader pinned the session, otherwise Pin; at slot 3
+  the mark `Parked` decides Park or Unpark ("Sessions in lists" below). Either move clears the other mark first: a
+  Park on a pinned session writes Pinned false before Parked true, and a Pin on a parked session writes Parked false
+  before Pinned true. At slot 65, Disable here on an `override` kind disables every one of that kind from
   above (section 14). The row kind's `CodingRailRows` actions and each applicable `CodingRailActions` item sit among
   the base items by `order`. A tie puts the base item first, then the kind's own actions, then the rest in plugin
   order. The usual slots are 70-89, after Share and before Settings. Last and apart (`RowMenu`'s `end`) come
@@ -7843,11 +7848,12 @@ its own registries. Its parts from several plugins come in Chord's plugin order 
   asked for). The move adds no history step, so Back never returns to the session; on a phone the drawer closes
   first, so the move takes the session's own entry, not the drawer's.
 
-  When Pin or Unpin moves a row, focus follows its link in Pinned or Places, never a copy in another section.
-  If Unpin returns the row behind a fold, focus goes to the nearest visible place on the path without opening it.
-  If none is visible, the next row gets focus. Archive gives focus to the next present session at the same level
-  (by time, pinned ones included; for the last session the one above), else to a neighbouring row. For that
-  session, focus goes to Pinned if it appears there, otherwise to Places.
+  When Pin, Unpin, Park or Unpark moves a row, focus follows its link in the list or tree that now owns it (Pinned,
+  Parked or Places), never a copy in another section; crossing between Pinned and Parked waits for the second mark's
+  row. If Unpin or Unpark returns the row behind a fold, focus goes to the nearest visible place on the path without
+  opening it. If none is visible, the next row gets focus. Archive gives focus to the next present session at the
+  same level (by time, pinned and parked ones included; for the last session the one above), else to a neighbouring
+  row. For that session, focus goes to Pinned or Parked if it appears there, otherwise to Places.
 
   The rail's foot has a Pi mark on the left, a link to Home (`/`), beside the collapse control on desktop. On a phone the command
   menu (`KeyboardCommandKeyIcon`) starts the group on the right. Next come the things switch,
@@ -7864,7 +7870,7 @@ its own registries. Its parts from several plugins come in Chord's plugin order 
   footer buttons measure 32 × 32 CSS px with 8 px between them.
   There are no gaps between rows in the same group. The gap between the last
   row of Pinned and the tree is 12 px, as is the gap between the root's last row and Global; sections stand 8 px
-  apart. The Pinned and Global labels use
+  apart, with Pinned, Places, Parked and Archive in that order. The Pinned, Parked and Global labels use
   Elanor's type, a row's text colour (secondary), height and padding. Each row is one grid at every depth: its lead
   (the model's `RowLook.lead`: its icon; a place's fold, its icon at rest and a chevron, › folded, ⌄ open, turning as
   Elanor's disclosure does, while hovered or focused, and always on a device without hover; a session none, its
@@ -8222,18 +8228,23 @@ const { onShown, error } = useMarkRead(session);
 doesn't exist; a value below the stored one is refused at the write's turn. Marks are private: only their person's
 views read them, on every device.
 
-**Pins are an app's own mark.** The coding app declares `codingPlugin.mark("pinned", bool(), false)`. The rail's
-Pinned section reads a Selection whose `where` is `marked(Pinned, true)`. It pages like any other Selection and
-includes pins of any age. A third-party sidebar declares its own mark. Only the app's arrangement (order, collapsed
-groups, time windows) is a preference.
+**Pins and parked sessions are an app's own marks.** The coding app declares `codingPlugin.mark("pinned", bool(),
+false)` and `codingPlugin.mark("parked", bool(), false)`. The rail's Pinned section reads a Selection whose `where`
+is `marked(Pinned, true)`; its Parked section reads one whose `where` is `marked(Parked, true)`. Each pages like any
+other Selection and includes marks of any age. A third-party sidebar declares its own marks. Only the app's
+arrangement (order, collapsed groups, time windows) is a preference. Parking leaves the session running and
+searchable and hides it from the active rail; Fitch Workspace reads the parked mark on the session row to keep the
+owner's alerts quiet until it is unparked.
 
-A session row's menu offers Pin or Unpin. For the session shown, ⌘K offers Pin session or Unpin session. In both
-cases the reader must be present in the session. Both `MyMarks` and the rail's Pinned list must be ready. Pinned
-reports readiness through the frame's private context even with the sidebar collapsed or the phone drawer closed.
+A session row's menu offers Pin or Unpin and Park or Unpark. For the session shown, ⌘K offers Pin session, Unpin
+session, Park session or Unpark session. In both cases the reader must be present in the session. Both `MyMarks` and
+the corresponding list must be ready: Pinned for Pin and Unpin, Parked for Park and Unpark. Park clears a pin and
+Pin clears a parked mark before setting its own. Both lists report readiness through the frame's private context
+even with the sidebar collapsed or the phone drawer closed.
 
-The session frame handles only the command that matches the reader's mark on the session row. It reads the mark in
-the parent's `children`, even behind a fold. Which pages Pinned shows makes no difference. A `SessionFrame` placed
-by another app has no coding rail and offers neither command.
+The session frame handles only the commands that match the reader's pins and parked marks on the session row. It
+reads the marks in the parent's `children`, even behind a fold. Which pages Pinned or Parked show makes no
+difference. A `SessionFrame` placed by another app has no coding rail and offers none of these commands.
 
 **Status marks** come from the sessions web contract (`/v1/web/sessions`): `markOf(row)` answers, in this priority,
 `failed` (red dot; the summary's reason in words its accessible name and its tooltip on hover), `working` (pulsing dots:
@@ -8266,8 +8277,8 @@ span's props): under a minute the reader's word for now (the sessions plugin's m
 minute clock keeps every shown time current, its timer running only while one is shown.
 
 **The app registers the rail's Selections by name** on the server, alongside the levels' whole lists. The page
-asks for a Selection by name and gets the generic list. It never sends a spec. The coding app registers one
-Selection, `PinnedSessions`, alongside its mark `Pinned`:
+asks for a Selection by name and gets the generic list. It never sends a spec. The coding app registers
+`PinnedSessions` alongside its mark `Pinned`, and `ParkedSessions` alongside `Parked`:
 
 ```ts
 // The server and page share coding/pins.ts. The server serves both the mark and the Selection.
@@ -8278,16 +8289,22 @@ export const PinnedSessions = codingPlugin.selection("pinned-sessions", {
   kinds: [SessionWorkspace], depth: "below", where: marked(Pinned, true),
   sort: [{ by: "touchedAt", dir: "desc" }],
 });
-serveMarks(host, [Pinned]);                                        // coding/server.ts
-serveSelections(host, [PinnedSessions]);
+export const Parked = codingPlugin.mark("parked", bool(), false);   // "pi.coding.parked"
+export const ParkedSessions = codingPlugin.selection("parked-sessions", {
+  kinds: [SessionWorkspace], depth: "below", where: marked(Parked, true),
+  sort: [{ by: "touchedAt", dir: "desc" }],
+});
+serveMarks(host, [Pinned, Parked]);                                // coding/server.ts
+serveSelections(host, [PinnedSessions, ParkedSessions]);
 
-// Pinned stays mounted for the app's life. Using the app's screen keeps one list across moves.
+// Pinned and Parked stay mounted for the app's life. Using the app's screen keeps each list across moves.
 const pinned = useSelection(PinnedSessions, { workspace: root, screen: CodingApp });
+const parked = useSelection(ParkedSessions, { workspace: root, screen: CodingApp });
 // Each rail row is present and keeps the Selection row's facts and marks.
 // The Selection row names only the parent and the session, so the rail row's path has just those two ids.
 if (pinned.kind === "ready") pinned.rows.map((row) => <RailRowView model={model} row={railRowOf(row)} />);
-// For Pin and Unpin, the session row's menu holds the reader's `MyMarks` while open.
-const marks = useHeld(MyMarks, canPin ? {} : undefined, NO_READ);
+// For Pin, Unpin, Park and Unpark, the session row's menu holds the reader's `MyMarks` while open.
+const marks = useHeld(MyMarks, canPin || canPark ? {} : undefined, NO_READ);
 if (marks.kind === "ready") {
   await marks.held.plain.set({ workspace: session, row: session, mark: Pinned.name, value: !isPinned }, ctx);
 }
@@ -8304,7 +8321,7 @@ built: "The rail" above), and the arrangement as the person's preference
   (`<plugin>Plugin.selection` with its helpers, `serveSelections`, `useSelection`), `useWorkspace(level, ["children"])`'s `children`
   for the workspace tree, `useArchived` for the archive below a place, `useManagedThings` for the Context list, `ReadAt`,
   `markOf`, `reasonOf` and `SessionMark`, `SessionSummary`. A third-party sidebar registers its own Selections from its server facet
-  and declares its own pin mark.
+  and declares its own pin and parked marks.
 - **Live and paged:** a report moves its session in every view holding it, in the commit that publishes its facts;
   `more` pages; a list belongs to its screen (the app's frame names its own); no counts. The levels and their things
   are whole lists (section 14), each level's re-sorted on the page only when its own held level changes; the model keeps

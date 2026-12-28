@@ -32,12 +32,15 @@ import {
 	preHoldLocate,
 	type RegisteredApps,
 	type Target,
+	VisibilityIcon,
+	VisibilityOffIcon,
 	type WholeHold,
 } from "@earendil-works/pi-roam/v1/web";
 import type { ComponentType } from "react";
 import { codingRoute } from "./app-route.ts";
 import type { CodingRailRow, CodingRailSection, RailAction, RailRow, RowPresence } from "./contract.web.ts";
 import { messages } from "./messages.ts";
+import { Parked } from "./parked.ts";
 import { Pinned } from "./pins.ts";
 import { CodingApp } from "./plugin.ts";
 import { SESSION_SETTINGS_DESTINATION } from "./session-settings-route.ts";
@@ -337,13 +340,13 @@ export type MenuLevels = {
 	readonly sessions: LevelAnswer<HeldLevel>;
 };
 
-/** The built-in row's call on the reader's own marks. */
-export type PinCall = (session: WorkspaceId, pinned: boolean, ctx: Context) => Promise<void>;
+/** The built-in row's call on the reader's own marks: set one list's mark, clearing the other's when moving. */
+export type MarkCall = (session: WorkspaceId, value: boolean, clearOther: boolean, ctx: Context) => Promise<void>;
 
 // Only the built-in row supplies this extra input. RailMenus.menu and MenuLevels stay the same for replacements.
-type BuiltInMenuLevels = MenuLevels & { readonly pin?: PinCall };
+type BuiltInMenuLevels = MenuLevels & { readonly pin?: MarkCall; readonly park?: MarkCall };
 
-/** Check the built-in row's inputs here; menuOf orders its Pin alongside every other item. */
+/** Check the built-in row's inputs here; menuOf orders its Pin and Park alongside every other item. */
 export function builtInMenu(menus: RailMenus, row: RailRow, levels: BuiltInMenuLevels): RowMenu {
 	return menus.menu(row, levels);
 }
@@ -592,9 +595,19 @@ function levelModel(held: HeldLevel): LevelModel {
 	return level;
 }
 
+/** Whether the reader's own mark carries `mark` on this row. */
+function markedWith(row: { readonly presence: RowPresence }, mark: { readonly name: string }): boolean {
+	return row.presence.kind === "present" && row.presence.marks[mark.name] === true;
+}
+
 /** Whether the reader's own mark pins this session. */
 export function isPinned(row: { readonly presence: RowPresence }): boolean {
-	return row.presence.kind === "present" && row.presence.marks[Pinned.name] === true;
+	return markedWith(row, Pinned);
+}
+
+/** Whether the reader's own mark parks this session. */
+export function isParked(row: { readonly presence: RowPresence }): boolean {
+	return markedWith(row, Parked);
 }
 
 /** A child's row below the level at `path`, the same object while the list keeps the child's (and the path). */
@@ -833,7 +846,7 @@ function appOf(app: ViewId, inputs: Pick<RailInputs, "apps">): OpensInApp | unde
  * `row`'s menu (target §20's table), loading until the levels it reads are in; unavailable or failed as its own level
  * is, and failed as a parent that failed (a parent refused gives no Move).
  */
-function menuOf(row: RailRow, { own, parent, pin }: BuiltInMenuLevels, inputs: MenuInputs): RowMenu {
+function menuOf(row: RailRow, { own, parent, pin, park }: BuiltInMenuLevels, inputs: MenuInputs): RowMenu {
 	// An inert row is a way through to the reader's places: named, nothing to do on it.
 	if (row.kind === "workspace" && row.presence.kind === "inert") return NO_ITEMS;
 	// The parent counts for a workspace row below the root (its Move); a thing row reads its level alone.
@@ -848,6 +861,7 @@ function menuOf(row: RailRow, { own, parent, pin }: BuiltInMenuLevels, inputs: M
 					row,
 					{ own: own.value, parent: withParent && parent.kind === "ready" ? parent.value : undefined },
 					pin,
+					park,
 					inputs,
 				)
 			: thingItems(row, own.value, inputs);
@@ -891,6 +905,7 @@ type BaseItems = { readonly items: readonly Slotted[]; readonly end: readonly Me
  */
 const SLOT = {
 	pin: 2,
+	park: 3,
 	openIn: 10,
 	new: 20,
 	rename: 30,
@@ -904,15 +919,18 @@ const SLOT = {
 function workspaceItems(
 	row: RailRow & { readonly kind: "workspace" },
 	{ own, parent }: { readonly own: LevelFacts; readonly parent: LevelFacts | undefined },
-	pin: PinCall | undefined,
+	pin: MarkCall | undefined,
+	park: MarkCall | undefined,
 	inputs: MenuInputs,
 ): BaseItems {
 	const { act, root } = inputs;
 	const m = messages.message;
 	const target = targetOf(row);
 	const items: Slotted[] = [];
-	// Pin or Unpin, first: a session's, by the reader's own mark (an inert row has no menu, an archived one its own).
+	// Pin or Unpin and Park or Unpark first: a session's, by the reader's own marks (an inert row has no menu, an
+	// archived one its own).
 	if (row.workspaceKind === SessionWorkspace.name && pin !== undefined) items.push(pinItem(row, pin));
+	if (row.workspaceKind === SessionWorkspace.name && park !== undefined) items.push(parkItem(row, park));
 	// "Open in Coding": the row in the app drawing the rail, where its tap leaves it (a place's own Opens with).
 	const away = row.workspaceKind === SessionWorkspace.name ? undefined : ownApp(own.opensWith, inputs);
 	const shown = away === undefined ? undefined : appOf(CodingApp, inputs);
@@ -1059,8 +1077,9 @@ function thingItems(row: ThingRow, own: LevelFacts, inputs: MenuInputs): BaseIte
 }
 
 /** Pin, or Unpin where the reader's own mark has `row` pinned, ending with `pin`. */
-function pinItem(row: RailRow & { readonly kind: "workspace" }, pin: PinCall): Slotted {
+function pinItem(row: RailRow & { readonly kind: "workspace" }, pin: MarkCall): Slotted {
 	const pinned = isPinned(row);
+	const parked = isParked(row);
 	return {
 		order: SLOT.pin,
 		item: {
@@ -1069,7 +1088,24 @@ function pinItem(row: RailRow & { readonly kind: "workspace" }, pin: PinCall): S
 			icon: pinned ? KeepOffIcon : KeepIcon,
 			danger: false,
 			kind: "run",
-			run: (ctx) => pin(row.workspace, !pinned, ctx),
+			run: (ctx) => pin(row.workspace, !pinned, parked, ctx),
+		},
+	};
+}
+
+/** Park, or Unpark where the reader's own mark has `row` parked, ending with `park`. */
+function parkItem(row: RailRow & { readonly kind: "workspace" }, park: MarkCall): Slotted {
+	const parked = isParked(row);
+	const clearsPinned = isPinned(row);
+	return {
+		order: SLOT.park,
+		item: {
+			id: parked ? "pi.coding.unpark" : "pi.coding.park",
+			title: messages.message(parked ? "unpark" : "park"),
+			icon: parked ? VisibilityIcon : VisibilityOffIcon,
+			danger: false,
+			kind: "run",
+			run: (ctx) => park(row.workspace, !parked, clearsPinned, ctx),
 		},
 	};
 }

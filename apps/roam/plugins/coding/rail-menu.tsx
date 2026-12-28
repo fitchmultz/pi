@@ -57,16 +57,16 @@ import type { RailRow } from "./contract.web.ts";
 import { messages } from "./messages.ts";
 import { closeOf } from "./open-dialog.ts";
 import styles from "./rail.module.css";
-import { useCanPin, usePinSource } from "./rail-data.tsx";
+import { useCanPark, useCanPin, useSessionMarksSource } from "./rail-data.tsx";
 import { RailDialogView } from "./rail-dialogs.tsx";
 import { OpenRowMenu } from "./rail-keys.ts";
 import {
 	builtInMenu,
+	type MarkCall,
 	type MenuIconName,
 	type MenuItem,
 	type MenuLevels,
 	nextOf,
-	type PinCall,
 	type RailDialog,
 	type RailMenus,
 	type RowMenu,
@@ -135,17 +135,27 @@ export function RowActions({
 		levels.sessions ?? NO_PATH,
 	);
 	const canPin = useCanPin(state.open && levels.sessions !== undefined);
-	const marks = usePinSource().usePin(canPin ? row : undefined);
+	const canPark = useCanPark(state.open && levels.sessions !== undefined);
+	const marks = useSessionMarksSource().useMarks(canPin || canPark ? row : undefined);
 	const move = useRowFocus(link, row, withNeighbours, sessions);
-	const pin: PinCall | undefined =
-		marks.kind === "ready"
-			? (session, pinned, ctx) => {
-					move.current = pinned ? { kind: "pin" } : { kind: "unpin", path: marks.value.path };
-					return marks.value.pin(session, pinned, ctx);
+	const pin: MarkCall | undefined =
+		marks.kind === "ready" && canPin
+			? (session, pinned, clearParked, ctx) => {
+					const done = marks.value.pin(session, pinned, clearParked, ctx);
+					move.current = pinned ? { kind: "pin", done } : { kind: "unpin", path: marks.value.path, done };
+					return done;
+				}
+			: undefined;
+	const park: MarkCall | undefined =
+		marks.kind === "ready" && canPark
+			? (session, parked, clearPinned, ctx) => {
+					const done = marks.value.park(session, parked, clearPinned, ctx);
+					move.current = parked ? { kind: "park", done } : { kind: "unpark", path: marks.value.path, done };
+					return done;
 				}
 			: undefined;
 	// Read while a dialog is open too, so a dialog whose item went closes with it.
-	const items = state.held || checking ? builtInMenu(menus, row, { own, parent, sessions, pin }) : LOADING;
+	const items = state.held || checking ? builtInMenu(menus, row, { own, parent, sessions, pin, park }) : LOADING;
 	// A dialog whose item went while it is open (a demotion took its Remove or Move): it closes with it. An effect, not a
 	// value derived in render: the items come from the row's levels' facts (its own, its parent's, the sessions'), each
 	// its own hold answering in its own time, and the dialog is state of this row's menu that outlives their answers.
@@ -212,11 +222,15 @@ export function RowActions({
 	);
 }
 
-/** A pin hold failure is a notice inside the menu, not a refusal of the row's other actions. */
+/** A marks hold failure is a notice inside the menu, not a refusal of the row's other actions. */
 type LineMenu = RowMenu & { readonly pinNotice?: ReactNode };
 
-/** Where a pin action sends its session; Unpin can return it behind a fold. */
-type PinMove = { kind: "pin" } | { kind: "unpin"; path: readonly WorkspaceId[] };
+/** Where a mark action sends its session; Unpin and Unpark can return it behind a fold. */
+type PinMove =
+	| { kind: "pin"; done: Promise<void> }
+	| { kind: "unpin"; path: readonly WorkspaceId[]; done: Promise<void> }
+	| { kind: "park"; done: Promise<void> }
+	| { kind: "unpark"; path: readonly WorkspaceId[]; done: Promise<void> };
 
 /** A moved or archived row loses its trigger. Hand focus on after both sections have committed the move. */
 function useRowFocus(
@@ -243,37 +257,91 @@ function useRowFocus(
 			// may repeat the same session, so only look for links in the destination section.
 			const rail = anchor.closest("[data-coding-rail-scroll]");
 			if (!rail) return;
-			const section = anchor.closest("[data-coding-pinned], [data-coding-places]");
+			const section = anchor.closest("[data-coding-pinned], [data-coding-parked], [data-coding-places]");
 			const rows = [...(section?.querySelectorAll<HTMLElement>("[data-coding-row]") ?? [])];
 			const at = rows.indexOf(anchor);
 			queueMicrotask(() => {
 				if (anchor.isConnected || !rail.isConnected) return;
-				const places = rail.querySelector("[data-coding-places]");
-				const pinned = rail.querySelector("[data-coding-pinned]");
 				const find = (where: Element | null, id: WorkspaceId | undefined) =>
 					id === undefined ? null : where?.querySelector<HTMLElement>(`[data-coding-row='${id}']`);
+				const targetOf = (): HTMLElement | null | undefined => {
+					const destination = move.current;
+					const places = rail.querySelector("[data-coding-places]");
+					const pinned = rail.querySelector("[data-coding-pinned]");
+					const parked = rail.querySelector("[data-coding-parked]");
+					let target: HTMLElement | null | undefined;
+					switch (destination?.kind) {
+						case "pin":
+							target = find(pinned, row.workspace);
+							break;
+						case "park":
+							target = find(parked, row.workspace);
+							break;
+						case "unpin":
+						case "unpark":
+							// Unpin and Unpark never open a fold. Focus the nearest visible place if the row is hidden.
+							for (let i = destination.path.length - 1; i >= 0 && !target; --i) {
+								target = find(places, destination.path[i]);
+							}
+							break;
+						case undefined:
+							target =
+								find(places, neighbour.current) ??
+								find(pinned, neighbour.current) ??
+								find(parked, neighbour.current);
+							break;
+					}
+					return target;
+				};
+				const fallback = () => {
+					const next =
+						targetOf() ??
+						rows.slice(at + 1).find((e) => e.isConnected) ??
+						rows.slice(0, at).findLast((e) => e.isConnected) ??
+						rail.querySelector<HTMLElement>("[data-coding-archive-fold]");
+					next?.focus();
+				};
+				const focusWhenShown = (): boolean => {
+					if (anchor.isConnected || !rail.isConnected) return true;
+					const target = targetOf();
+					if (target === null || target === undefined) return false;
+					target.focus();
+					return true;
+				};
+				if (focusWhenShown()) return;
 				const destination = move.current;
-				let target: HTMLElement | null | undefined;
-				switch (destination?.kind) {
-					case "pin":
-						target = find(pinned, row.workspace);
-						break;
-					case "unpin":
-						// Unpin never opens a fold. Focus the nearest visible place if the row is hidden.
-						for (let i = destination.path.length - 1; i >= 0 && !target; --i) {
-							target = find(places, destination.path[i]);
-						}
-						break;
-					case undefined:
-						target = find(places, neighbour.current) ?? find(pinned, neighbour.current);
-						break;
+				// Moving between Pinned and Parked clears one mark before setting the other, so the destination row
+				// arrives with the second write. Watch the rail until that row shows, with a bounded fallback.
+				if (destination?.kind === "pin" || destination?.kind === "park") {
+					let finished = false;
+					let timer: ReturnType<typeof setTimeout> | undefined;
+					const finish = () => {
+						if (finished) return;
+						finished = true;
+						observer.disconnect();
+						if (timer !== undefined) clearTimeout(timer);
+					};
+					const observer = new MutationObserver(() => {
+						if (focusWhenShown()) finish();
+					});
+					observer.observe(rail, { childList: true, subtree: true });
+					destination.done.then(
+						() => {
+							if (finished) return;
+							timer = setTimeout(() => {
+								if (!focusWhenShown()) fallback();
+								finish();
+							}, 1000);
+						},
+						() => {
+							if (finished) return;
+							finish();
+							fallback();
+						},
+					);
+					return;
 				}
-				const next =
-					target ??
-					rows.slice(at + 1).find((e) => e.isConnected) ??
-					rows.slice(0, at).findLast((e) => e.isConnected) ??
-					rail.querySelector<HTMLElement>("[data-coding-archive-fold]");
-				next?.focus();
+				fallback();
 			});
 		};
 	}, [link, row.kind, row.workspace, held]);
