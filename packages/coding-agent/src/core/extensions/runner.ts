@@ -1390,16 +1390,16 @@ export class ExtensionRunner {
 		const errors: string[] = [];
 		const sessionId = this.sessionManager.getSessionId();
 		const sessionFile = this.sessionManager.getSessionFile();
+		const changed = () =>
+			this.sessionManager.getSessionId() !== sessionId || this.sessionManager.getSessionFile() !== sessionFile;
+		const interrupted = (path: string) => ({
+			sources,
+			errors: [...errors, `${path}: session changed before usage could be collected.`],
+		});
 		for (const { ext, handlers } of snapshotEventHandlers(this.extensions, event.type)) {
 			for (const handler of handlers) {
 				// A pending export still needs the original answers, never contributions from the replacement session.
-				if (
-					this.sessionManager.getSessionId() !== sessionId ||
-					this.sessionManager.getSessionFile() !== sessionFile
-				) {
-					errors.push(`${ext.path}: session changed before usage could be collected.`);
-					return { sources, errors };
-				}
+				if (changed()) return interrupted(ext.path);
 				try {
 					const result: unknown = await invokeHandler(
 						ext,
@@ -1408,6 +1408,7 @@ export class ExtensionRunner {
 						this.scopeContext(this.createContext(), ext.path),
 						(error) => this.emitError(error),
 					);
+					if (changed()) return interrupted(ext.path);
 					sources.push(...parseSessionUsage(result));
 				} catch (err) {
 					const error = err instanceof Error ? err.message : String(err);

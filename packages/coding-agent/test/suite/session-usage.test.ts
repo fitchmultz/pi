@@ -241,18 +241,23 @@ describe("session usage", () => {
 				const waiting = Promise.withResolvers<undefined>();
 				const sessionManager = SessionManager.create(dir, dir);
 				const originalId = sessionManager.getSessionId();
+				let reachedLast = false;
 				const h = await setup({
 					sessionManager,
 					extensionFactories: [
 						(pi) => {
-							pi.on("session_usage", async () => {
+							pi.on("session_usage", () => ({ sources: [source] }));
+							pi.on("session_usage", async (_event, ctx) => {
 								entered.resolve(undefined);
 								await waiting.promise;
-								return { sources: [source] };
+								return {
+									sources:
+										ctx.sessionManager.getSessionId() === originalId ? [] : [{ ...source, id: "other" }],
+								};
 							});
-							pi.on("session_usage", (_event, ctx) => ({
-								sources: ctx.sessionManager.getSessionId() === originalId ? [] : [{ ...source, id: "other" }],
-							}));
+							pi.on("session_usage", () => {
+								reachedLast = true;
+							});
 						},
 					],
 				});
@@ -292,9 +297,15 @@ describe("session usage", () => {
 					(match[1] === ' data-encoding="gzip"' ? gunzipSync(bytes) : bytes).toString(),
 				);
 				expect(data).toHaveProperty("entries", entries);
+				expect(reachedLast).toBe(mode !== "switched");
 				expect(data).toMatchObject({
 					header: { id: originalId },
-					sessionUsage: { sources: [source], local: { usage }, total: { cost: { total: 0.5 } } },
+					sessionUsage: {
+						sources: [source],
+						local: { usage },
+						total: { cost: { total: 0.5 } },
+						incomplete: mode === "switched",
+					},
 				});
 			} finally {
 				rmSync(dir, { recursive: true, force: true });
