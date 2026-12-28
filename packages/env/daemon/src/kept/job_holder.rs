@@ -696,16 +696,17 @@ impl Holder {
         // Retry without holding the state lock so readers stay unblocked until ownership resolves or the job expires.
         let ended_at = job["endedAt"].as_u64().unwrap();
         loop {
-            let stop = self.state.lock().unwrap().closing || remaining(ended_at, now()).is_zero();
-            if stop {
+            if self.relinquished.load(Ordering::SeqCst) || remaining(ended_at, now()).is_zero() {
                 break;
             }
             match self.ensure_claim() {
                 ClaimState::Owned => {
-                    let mut state = self.state.lock().unwrap();
-                    if state.closing || remaining(ended_at, now()).is_zero() {
+                    if self.relinquished.load(Ordering::SeqCst)
+                        || remaining(ended_at, now()).is_zero()
+                    {
                         break;
                     }
+                    let mut state = self.state.lock().unwrap();
                     if let Err(e) = self.write_metadata(job.clone()) {
                         state.job["state"] = json!("failed");
                         state.job["error"] = json!(e.to_string());
@@ -1160,6 +1161,70 @@ mod tests {
         assert!(!folder.exists());
         assert!(!claim_path.exists());
         assert!(!metadata_path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn busy_removal_rollback_does_not_abandon_terminal_publication() {
+        let scope = place::new_id();
+        let id = "terminal-rollback";
+        let (holder, folder, file, _listener) = finished_holder(&scope, id);
+        let claim_path = place::claim(&folder, &file);
+        let metadata_path = place::metadata(&folder, &file);
+        fs::write(
+            &metadata_path,
+            json!({"id": id, "scope": scope, "fileId": file, "holder": std::process::id(), "state": "running", "endedAt": null})
+                .to_string(),
+        )
+        .unwrap();
+        fs::remove_file(&claim_path).unwrap();
+        let temporary = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&claim_path)
+            .unwrap();
+        temporary.try_lock().unwrap();
+        {
+            let mut state = holder.state.lock().unwrap();
+            state.job["state"] = json!("running");
+            state.job["endedAt"] = Value::Null;
+            state.sending = 1;
+        }
+        let finishing = {
+            let holder = holder.clone();
+            thread::spawn(move || holder.finish("exited", None, None))
+        };
+        let removing = {
+            let holder = holder.clone();
+            thread::spawn(move || {
+                holder.remove_within(holder.state.lock().unwrap(), Duration::from_millis(50))
+            })
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if holder.state.try_lock().is_ok_and(|state| state.closing) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "removal did not start");
+            thread::sleep(Duration::from_millis(1));
+        }
+        // Keep the drain pending long enough for finish to observe the tentative closing state.
+        thread::sleep(Duration::from_millis(50));
+        {
+            let mut state = holder.state.lock().unwrap();
+            state.sending = 0;
+        }
+        holder.changed.notify_all();
+        let error = removing.join().unwrap().unwrap_err();
+        assert_eq!(error.code, "EBUSY");
+        assert!(!holder.state.lock().unwrap().closing);
+        drop(temporary);
+        finishing.join().unwrap();
+        let saved = jobs::metadata(&folder, &file).unwrap().unwrap();
+        assert_eq!(saved["state"], "exited");
+        assert!(saved["endedAt"].is_u64());
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[cfg(unix)]
