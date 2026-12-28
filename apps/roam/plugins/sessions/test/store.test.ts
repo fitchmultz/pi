@@ -595,9 +595,11 @@ describe("choices", () => {
 		const session = await s.session("Robot");
 		const agent = await s.agentOf(session);
 		const provider = ids.thing("p", ModelProvider);
-		const main = { provider, model: ids.model("faux-thinking"), thinking: "low", persistence: "standard" } as const;
+		const main = { provider, model: ids.model("faux-thinking"), thinking: "low", persistence: "persistent" } as const;
+		const standard = { ...main, persistence: "standard" } as const;
 		const hosted = { provider: "faux", api: "faux", model: "faux-thinking" } as const;
 		await s.store.setModel({ agentThing: agent, conversation: ROOT_CONVERSATION, model: main }, context);
+		assert.deepEqual((await row(agent))?.model, main, "main's explicit choice starts as the session default");
 		s.current.set(session, "w1");
 		assert.equal(
 			await report(
@@ -608,20 +610,20 @@ describe("choices", () => {
 						{
 							...conversation(ROOT_CONVERSATION),
 							model: main,
-							persistent: { active: false, hostedModels: [hosted] },
+							persistent: { active: true, clock: "hosted", hostedModels: [hosted] },
 						},
 					],
 				}),
 			),
 			"applied",
 		);
-		await s.store.setModel({ agentThing: agent, model: main, target: hosted }, context);
-		assert.deepEqual((await row(agent))?.model, main, "the session keeps the standard default");
+		await s.store.setModel({ agentThing: agent, model: standard, target: hosted }, context);
+		assert.deepEqual((await row(agent))?.model, standard, "the session default changed to standard");
 		assert.deepEqual(
 			(await s.store.settings.one.page({ agentThing: agent, conversation: ROOT_CONVERSATION }, 1, context)).items[0]
 				?.model,
 			main,
-			"main keeps its explicit model",
+			"main keeps its explicit persistent choice",
 		);
 		const reported = (await s.store.conversations.ofAgentThing.page({ agentThing: agent }, 10, context)).items.find(
 			({ conversation }) => conversation === ROOT_CONVERSATION,
