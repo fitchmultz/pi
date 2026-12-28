@@ -6,13 +6,17 @@
 // keeps its object. Configured headers are never in a definition: a custom model has none, as in pi.
 
 import type { Api, MessageData, Model } from "@earendil-works/pi-roam/v1";
+import type { GoogleApi } from "./contract.ts";
 import { messages } from "./messages.ts";
+import { googleApiOf, type RoutedModel } from "./model-definitions.ts";
 import type { FileModelValue, FileOverrideValue } from "./models-file-schema.ts";
 
 /** The part of a configuration that shapes the models: its connection, custom models and overrides. */
 export type ModelsConfig = {
 	readonly baseUrl?: string;
 	readonly api?: string;
+	readonly googleApi?: GoogleApi;
+	readonly preferLocalLoopback?: boolean;
 	readonly compat?: Readonly<Record<string, unknown>>;
 	readonly models?: readonly FileModelValue[];
 	readonly modelOverrides?: Readonly<Record<string, FileOverrideValue>>;
@@ -20,7 +24,7 @@ export type ModelsConfig = {
 
 /** The composed models, or why a custom model can't be made (a value-free reason). */
 export type Composed =
-	| { readonly kind: "models"; readonly models: readonly Model<Api>[] }
+	| { readonly kind: "models"; readonly models: readonly Model<Api>[]; readonly hidden: readonly Model<Api>[] }
 	| { readonly kind: "failed"; readonly reason: MessageData };
 
 /**
@@ -32,7 +36,7 @@ export function composeModels(
 	base: readonly Model<Api>[],
 	config: ModelsConfig | null,
 ): Composed {
-	if (config === null) return { kind: "models", models: base };
+	if (config === null) return { kind: "models", models: base, hidden: [] };
 	const models = base.map((model) => withConnection(model, config));
 	const defaults = new Defaults(models);
 	for (const definition of config.models ?? []) {
@@ -48,19 +52,24 @@ export function composeModels(
 		}
 	}
 	const overrides = config.modelOverrides;
-	if (overrides !== undefined) {
-		for (const [at, model] of models.entries()) {
-			const override = Object.hasOwn(overrides, model.id) ? overrides[model.id] : undefined;
-			if (override !== undefined) models[at] = applyOverride(model, override);
+	const visible: Model<Api>[] = [];
+	const hidden: Model<Api>[] = [];
+	for (const model of models) {
+		const override = overrides && Object.hasOwn(overrides, model.id) ? overrides[model.id] : undefined;
+		let effective: RoutedModel = override === undefined ? model : applyOverride(model, override);
+		if (config.googleApi !== undefined && googleApiOf(effective) !== undefined) {
+			const api = config.googleApi === "interactions" ? "google-interactions" : "google-generative-ai";
+			effective = { ...effective, api, googleApi: config.googleApi };
 		}
+		(override?.hidden === true ? hidden : visible).push(effective);
 	}
-	return { kind: "models", models };
+	return { kind: "models", models: visible, hidden };
 }
 
 /** `model` with the configuration's connection: its `baseUrl` and `compat` merged; itself when neither changes it. */
 function withConnection(model: Model<Api>, config: ModelsConfig): Model<Api> {
 	const baseUrl = config.baseUrl ?? model.baseUrl;
-	if (baseUrl === model.baseUrl && config.compat === undefined) return model;
+	if (baseUrl === model.baseUrl && config.compat === undefined && !config.preferLocalLoopback) return model;
 	return { ...model, baseUrl, compat: mergeCompat(model.compat, config.compat) as Model<Api>["compat"] };
 }
 

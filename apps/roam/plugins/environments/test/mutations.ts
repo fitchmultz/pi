@@ -119,7 +119,7 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "This device is wholly the daemon under the flag, on the server and the worker",
 		file: `${E}/local-mode.ts`,
-		find: "new classes.RemoteExecutionEnv({ connection, id: THIS_DEVICE_FILES, cwd })",
+		find: "new classes.RemoteExecutionEnv({ connection, id: THIS_DEVICE_FILES, cwd, ...target })",
 		replace: "new classes.LocalExecutionEnv({ cwd, connection })",
 		tests: [...THIS_DEVICE, ...WORKER],
 		fails: "the remote path",
@@ -135,7 +135,7 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "This device on Windows runs its commands in the daemon",
 		file: `${E}/local-mode.ts`,
-		find: "new classes.DaemonCommandsExecutionEnv({ cwd, connection })",
+		find: "new classes.DaemonCommandsExecutionEnv({ cwd, connection, ...target })",
 		replace: "new classes.LocalExecutionEnv({ cwd, connection })",
 		tests: LOCAL_MODE,
 		fails: "Node's files, the daemon's commands",
@@ -143,8 +143,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "This device with the daemon's commands is ready once the daemon answered",
 		file: `${E}/local-mode.ts`,
-		find: 'if (mode.kind !== "listing") await connection.info(signal);',
-		replace: 'if (mode.kind === "pi-env") await connection.info(signal);',
+		find: "const target = classes.RemoteExecutionEnv.target(await connection.info(signal));",
+		replace: "const target = { os: process.platform, arch: process.arch };",
 		tests: LOCAL_MODE,
 		fails: "a daemon that can't start refuses them",
 	},
@@ -288,26 +288,27 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "the worker's folders share one daemon connection",
 		file: `${E}/local-mode.ts`,
-		find: "at: (cwd) => daemonEnv(mode, connection, classes, cwd),",
-		replace: "at: (cwd) => daemonEnv(mode, new classes.Connection({ command: [mode.daemon] }), classes, cwd),",
+		find: "at: (cwd, signal) => daemonEnv(mode, connection, classes, cwd, signal),",
+		replace:
+			"at: (cwd, signal) => daemonEnv(mode, new classes.Connection({ command: [mode.daemon] }), classes, cwd, signal),",
 		tests: WORKER,
 		fails: "one daemon for both folders",
 	},
 	{
 		rule: "This device has no listFiles without a daemon, on the server",
 		file: `${E}/local-mode.ts`,
-		find: "at: (cwd) => new classes.NodeExecutionEnv({ cwd }),",
+		find: "at: async (cwd) => new classes.NodeExecutionEnv({ cwd }),",
 		replace:
-			'at: (cwd) => new classes.LocalExecutionEnv({ cwd, connection: new classes.Connection({ command: ["pi-env"] }) }),',
+			'at: async (cwd) => new classes.LocalExecutionEnv({ cwd, connection: new classes.Connection({ command: ["pi-env"] }) }),',
 		tests: THIS_DEVICE,
 		fails: "no listFiles without a daemon",
 	},
 	{
 		rule: "This device has no listFiles without a daemon, on the worker",
 		file: `${E}/local-mode.ts`,
-		find: "at: (cwd) => new classes.NodeExecutionEnv({ cwd }),",
+		find: "at: async (cwd) => new classes.NodeExecutionEnv({ cwd }),",
 		replace:
-			'at: (cwd) => new classes.LocalExecutionEnv({ cwd, connection: new classes.Connection({ command: ["pi-env"] }) }),',
+			'at: async (cwd) => new classes.LocalExecutionEnv({ cwd, connection: new classes.Connection({ command: ["pi-env"] }) }),',
 		tests: WORKER,
 		fails: "no listFiles on the worker without a daemon",
 	},
@@ -490,8 +491,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "This device's home is the server option's",
 		file: `${E}/this-device.ts`,
-		find: "\t\tenv,\n\t\thome,\n\t\thidden,",
-		replace: "\t\tenv,\n\t\thome: dataDir,\n\t\thidden,",
+		find: "\t\thome,\n\t\thidden,",
+		replace: "\t\thome: dataDir,\n\t\thidden,",
 		tests: HOSTS,
 		fails: "This device's home: the server option's",
 	},

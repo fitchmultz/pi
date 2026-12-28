@@ -3,7 +3,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { type AssistantMessage, createModels, fauxAssistantMessage, type Message } from "@earendil-works/pi-ai";
-import { AssistantEntry, GenerationTask, type Harness, LiveDoc, type TaskId } from "@earendil-works/pi-durable";
+import {
+	AssistantEntry,
+	DEFAULT_COMPACTION_POLICY,
+	GenerationTask,
+	type Harness,
+	LiveDoc,
+	type TaskId,
+} from "@earendil-works/pi-durable";
 import { afterEach, describe, expect, it } from "vitest";
 import { openNodeSqliteStorage } from "../src/storage/sqlite/node.ts";
 import {
@@ -441,7 +448,7 @@ describe("generation recovery", () => {
 		await new Promise((resolve) => setTimeout(resolve, 20));
 		expect(setup.faux.state.callCount).toBe(1);
 		expect(await opened.harness.snapshot(LiveDoc, opened.root.id, context)).toEqual({
-			run: { taskId, inputs: [id], turns: 0, first: expect.any(Number) },
+			run: { taskId, inputs: [id], turns: 0, first: expect.any(Number), policy: DEFAULT_COMPACTION_POLICY },
 			generation: { attempt: 1, retry: { from: 1_000, at: 61_000, error: "503 Service Unavailable" } },
 		});
 		now = 61_000;

@@ -8,14 +8,19 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { type Brand, checkValue } from "@earendil-works/pi-roam/v1";
+import { ModelProvider } from "@earendil-works/pi-roam/v1/providers";
 import { ids, ROOT_CONVERSATION } from "@earendil-works/pi-roam/v1/testing";
 import { type ConversationId, ROOT_CONVERSATION_ID } from "@earendil-works/pi-roam/v1/worker";
 import {
+	CompactionProviderSummary,
 	ConversationKey,
+	calculateContextTokens,
 	conversationKey,
 	drawnInput,
 	ExpandedContent,
 	ExpandedMention,
+	estimateContentTokens,
+	estimateMessageTokens,
 	INPUT_ENTRY,
 	InputAuthor,
 	inputAuthor,
@@ -23,7 +28,15 @@ import {
 	inputDraft,
 	inputMentions,
 	Location,
+	MaxTurns,
+	ModelChoice,
+	ReasoningPersistence,
+	StreamOptionsSettings,
 	saidParts,
+	sameModelChoice,
+	validateMaxTurns,
+	validateModelChoiceCompatibility,
+	validateStreamOptions,
 } from "../contract.ts";
 import { senderText } from "../own.ts";
 
@@ -323,5 +336,117 @@ describe("reading an input", () => {
 			[5],
 		);
 		assert.deepEqual(saidParts(content, entry), [{ type: "text", text: "@report.pdf" }]);
+	});
+});
+describe("pure token estimators on /v1/harness", () => {
+	it("re-exports estimateMessageTokens, estimateContentTokens, and calculateContextTokens", () => {
+		const user = { role: "user" as const, content: "hello world", timestamp: 1 };
+		const assistant = {
+			role: "assistant" as const,
+			api: "openai-responses" as const,
+			provider: "openai",
+			model: "gpt-6.3-astra",
+			content: [
+				{ type: "thinking" as const, thinking: "step", thinkingSignature: "x".repeat(40) },
+				{ type: "text" as const, text: "answer" },
+			],
+			usage: {
+				input: 10,
+				output: 10,
+				cacheRead: 0,
+				cacheWrite: 0,
+				totalTokens: 20,
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+			},
+			stopReason: "stop" as const,
+			timestamp: 2,
+		};
+		assert.ok(estimateMessageTokens(user) > 0);
+		assert.ok(estimateContentTokens(assistant) > 0);
+		assert.ok(
+			calculateContextTokens([user, assistant]) >= estimateMessageTokens(user) + estimateContentTokens(assistant),
+		);
+	});
+});
+
+describe("persistent reasoning, stream options, and maxTurns schemas", () => {
+	const baseChoice: ModelChoice = {
+		provider: ids.thing("provider-1", ModelProvider),
+		model: ids.model("gpt-6.3-astra"),
+		thinking: "high",
+	};
+
+	it("validates ModelChoice persistence & renewPersistentDeadline and compares choices consistently", () => {
+		assert.equal(checkValue(ReasoningPersistence, "standard"), undefined);
+		assert.equal(checkValue(ReasoningPersistence, "persistent"), undefined);
+		assert.notEqual(checkValue(ReasoningPersistence, "always"), undefined);
+		assert.equal(
+			checkValue(ModelChoice, { ...baseChoice, persistence: "persistent", renewPersistentDeadline: true }),
+			undefined,
+		);
+		assert.notEqual(checkValue(ModelChoice, { ...baseChoice, persistence: "invalid" }), undefined);
+		assert.equal(sameModelChoice(baseChoice, { ...baseChoice }), true);
+		assert.equal(
+			sameModelChoice(baseChoice, { ...baseChoice, persistence: "standard" }),
+			false,
+			"inherited persistence (undefined) is distinct from explicit standard",
+		);
+		assert.equal(
+			sameModelChoice(baseChoice, { ...baseChoice, renewPersistentDeadline: false }),
+			false,
+			"inherited renewPersistentDeadline (undefined) is distinct from explicit false",
+		);
+		assert.equal(sameModelChoice(baseChoice, { ...baseChoice, persistence: "persistent" }), false);
+		assert.equal(
+			sameModelChoice(
+				{ ...baseChoice, persistence: "persistent" },
+				{ ...baseChoice, persistence: "persistent", renewPersistentDeadline: true },
+			),
+			false,
+		);
+	});
+
+	it("validates model persistence and thinking compatibility", () => {
+		const persistentCap = {
+			reasoning: true,
+			thinkingLevels: ["low", "high"] as const,
+			persistent: { clocks: ["hosted", "client"] as const },
+		};
+		const standardCap = { reasoning: true, thinkingLevels: ["low", "high"] as const };
+		assert.deepEqual(
+			validateModelChoiceCompatibility({ ...baseChoice, thinking: "off", persistence: "persistent" }, persistentCap),
+			{ ok: true },
+			"persistent replaces fixed effort so any preserved thinking level is valid on a persistent-capable model",
+		);
+		const badPersistent = validateModelChoiceCompatibility({ ...baseChoice, persistence: "persistent" }, standardCap);
+		assert.equal(badPersistent.ok, false);
+		assert.equal(badPersistent.reason, "unsupported_persistent");
+		const badThinking = validateModelChoiceCompatibility({ ...baseChoice, thinking: "max" }, standardCap, {
+			strictThinking: true,
+		});
+		assert.equal(badThinking.ok, false);
+		assert.equal(badThinking.reason, "unsupported_thinking");
+	});
+
+	it("validates StreamOptionsSettings, CompactionProviderSummary, and MaxTurns", () => {
+		assert.equal(
+			checkValue(StreamOptionsSettings, {
+				thinkingDisplay: "omitted",
+				serviceTier: "priority",
+				disableContinuation: true,
+			}),
+			undefined,
+		);
+		assert.equal(validateStreamOptions({ thinkingDisplay: "summarized", serviceTier: "standard_only" }), undefined);
+		assert.notEqual(validateStreamOptions({ thinkingDisplay: "hidden" }), undefined);
+		assert.notEqual(validateStreamOptions({ serviceTier: "turbo" }), undefined);
+		assert.equal(checkValue(CompactionProviderSummary, "prefix"), undefined);
+		assert.equal(checkValue(CompactionProviderSummary, "window"), undefined);
+		assert.notEqual(checkValue(CompactionProviderSummary, "full"), undefined);
+		assert.equal(checkValue(MaxTurns, 1), undefined);
+		assert.equal(validateMaxTurns(5), undefined);
+		assert.notEqual(validateMaxTurns(0), undefined);
+		assert.notEqual(validateMaxTurns(-2), undefined);
+		assert.notEqual(validateMaxTurns(1.5), undefined);
 	});
 });

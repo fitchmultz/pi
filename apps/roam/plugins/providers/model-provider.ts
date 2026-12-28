@@ -26,6 +26,7 @@ import {
 	type Watchable,
 } from "@earendil-works/pi-roam/v1";
 import { type AttemptId, type FlowName, flowOf } from "@earendil-works/pi-roam/v1/auth";
+import { SERVICE_TIERS, type StreamOptionsSettings, THINKING_DISPLAY_MODES } from "@earendil-works/pi-roam/v1/harness";
 import { OwnerAccess, thingServer } from "@earendil-works/pi-roam/v1/server";
 import { schemaProblem } from "./check-config.ts";
 import { parseConfigValue, variablesOf } from "./config-value.ts";
@@ -67,6 +68,18 @@ import { refusal } from "./provider-request.ts";
 
 /** Who makes or signs in again: a person (a credential is a person's decision), by their id. */
 type By = { readonly kind: string; readonly person?: PersonId };
+
+/** The provider's optional chat defaults, from the stored JSON record. */
+function streamOf(connection: StoredConfig["connection"]): StreamOptionsSettings {
+	const thinkingDisplay = THINKING_DISPLAY_MODES.find((value) => value === connection.thinkingDisplay);
+	const serviceTier = SERVICE_TIERS.find((value) => value === connection.serviceTier);
+	const { disableContinuation } = connection;
+	return {
+		...(thinkingDisplay === undefined ? {} : { thinkingDisplay }),
+		...(serviceTier === undefined ? {} : { serviceTier }),
+		...(typeof disableContinuation === "boolean" ? { disableContinuation } : {}),
+	};
+}
 
 /** Serves built-in model provider kind `Kind`, of pi-ai's provider `type` (its flow is named as the kind). */
 export function serveBuiltInKind(
@@ -179,7 +192,14 @@ function providerMembers(
 			// moved meanwhile); a model whose definition moved by the time the auth is out is refused here too.
 			const auth = await store.request({ provider, model, modelRevision: revision }, ctx);
 			checked(await account.bound({ model }, ctx), provider, model, revision);
-			return auth;
+			const config = setupConfig(provider, setup.value);
+			if (!config) return auth;
+			const stream = streamOf(config.connection);
+			return {
+				...auth,
+				...(Object.keys(stream).length ? { stream } : {}),
+				...(config.connection.preferLocalLoopback === true ? { preferLocalLoopback: true } : {}),
+			};
 		},
 		model: async ({ model }: { readonly model: ModelId }, ctx: Ctx<PiRoamPrincipal>): Promise<ModelView> => {
 			const found = await account.model({ model }, ctx);
@@ -369,7 +389,7 @@ function headersPresent(record: Record<string, unknown>): Record<string, unknown
  * text), custom models and overrides, whether it still fits pi's entry, and its revision.
  */
 function storedView(config: StoredConfig): ProviderConfigView {
-	const { baseUrl, api, compat, authHeader } = config.connection;
+	const { baseUrl, api, compat, authHeader, preferLocalLoopback, googleApi } = config.connection;
 	const problem = schemaProblem(entryOf(config));
 	return {
 		// The connection's fields as checked at their write (`checkConfig`: pi's entry), shown as they are.
@@ -378,6 +398,9 @@ function storedView(config: StoredConfig): ProviderConfigView {
 			...(typeof api === "string" ? { api } : {}),
 			...(compat !== null && typeof compat === "object" ? { compat: compat as Record<string, unknown> } : {}),
 			...(typeof authHeader === "boolean" ? { authHeader } : {}),
+			...(typeof preferLocalLoopback === "boolean" ? { preferLocalLoopback } : {}),
+			...streamOf(config.connection),
+			...(googleApi === "interactions" || googleApi === "generate-content" ? { googleApi } : {}),
 		},
 		headers: config.headers.map(headerShown),
 		models: [...config.models],

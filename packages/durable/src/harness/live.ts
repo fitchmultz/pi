@@ -14,6 +14,7 @@ import type {
 	TaskRecord,
 	Tx,
 } from "../types.ts";
+import { TOOL_TASK_KIND } from "./define.ts";
 import {
 	type Answered,
 	checkpointAnswer,
@@ -21,9 +22,18 @@ import {
 	type GenerationCheckpoint,
 	plainAnswer,
 } from "./generation.ts";
+import { releaseSteerReservations } from "./inbox.ts";
 import { conversationTail, noteRunEnd } from "./run-ends.ts";
 import type { SchedulerOutcome } from "./scheduler.ts";
-import type { CompactionReason, CompactionResult, RunCut, RunEnd, RunSummary, ToolDiagnostic } from "./types.ts";
+import type {
+	CompactionReason,
+	CompactionResult,
+	PolicySnapshot,
+	RunCut,
+	RunEnd,
+	RunSummary,
+	ToolDiagnostic,
+} from "./types.ts";
 
 /** What a running tool call publishes, shared by model-issued and nested calls. */
 type SlotProgress = {
@@ -114,6 +124,7 @@ export type CompactionFailure = {
  * - `nothing_to_answer`: the context did not end in a user message or tool results (empty, or ending in an answer), so
  *   no request was sent, as for a continue after an answer;
  * - `turn_limit`: a tool round reached the conversation's `maxTurns`; a continue resumes on its results.
+ * - `persistent_deadline`: the persistent reasoning time budget elapsed.
  */
 export type RunFailureReason =
 	| "model_error"
@@ -125,7 +136,8 @@ export type RunFailureReason =
 	| "interrupted"
 	| "restart_limit"
 	| "nothing_to_answer"
-	| "turn_limit";
+	| "turn_limit"
+	| "persistent_deadline";
 
 /** The newest run that ended without an answer (spec §8.2). */
 export type RunFailure = {
@@ -150,6 +162,10 @@ export type LiveRun = {
 	taskId: TaskId;
 	/** The run's placed inputs, settled when it ends; `[]` once it answered and runs only its `afterRun` tasks. */
 	inputs: SubmissionId[];
+	/** Policy pinned for the current generation. */
+	policy?: PolicySnapshot;
+	/** Run-specific turn limit from its most recent input that supplied one. */
+	maxTurns?: number;
 	/** Tool rounds so far, which `AgentState.maxTurns` bounds; an `onYield` continuation starts the count over. */
 	turns: number;
 	/**
@@ -273,7 +289,7 @@ export const PROGRESS_COMMIT: CommitOptions = { persistence: { kind: "deferred" 
 
 /** Built-in task kinds that can own `pi.live.run`. */
 const RUN_TASK_KINDS: ReadonlySet<string> = new Set(["pi.generation"]);
-const TOOL_TASK_KIND = "pi.tool";
+
 const COMPACTION_TASK_KIND = "pi.compaction";
 
 /**
@@ -344,6 +360,7 @@ export async function endRun(
 	const run = live.run;
 	let ended: RunEnd | undefined;
 	if (run?.taskId === taskId) {
+		await releaseSteerReservations(tx, conversationId, taskId);
 		ended = await settleRun(tx, live, run, conversationId, taskId, end);
 		delete live.run;
 	}
@@ -474,8 +491,9 @@ export function finishSlot(slot: Draft<ToolSlot | NestedToolSlot>): void {
 	clearProgress(slot);
 }
 
-/** Remove the nested slots below tool task `taskId`, transitively; the list holds parents before their children. */
-export function removeNestedSlots(live: Draft<LiveState>, taskId: TaskId): void {
+/** Release nested results and remove their slots transitively; the list holds parents before their children. */
+export function removeNestedSlots(tx: Tx, live: Draft<LiveState>, taskId: TaskId): void {
+	tx.releaseMedia(`task:${taskId}`);
 	const nested = live.nestedTools;
 	if (nested === undefined) return;
 	const removed = new Set<TaskId>([taskId]);
@@ -521,7 +539,7 @@ export async function settleSchedulerOutcome(
 		const live = await tx.doc(LiveDoc, record.conversationId);
 		const slot = toolSlot(live, record.id);
 		if (slot !== undefined) finishSlot(slot);
-		removeNestedSlots(live, record.id);
+		removeNestedSlots(tx, live, record.id);
 		return;
 	}
 	// Only an abort handler is faulted for the limit here (the built-in phases end themselves): the task was aborted,

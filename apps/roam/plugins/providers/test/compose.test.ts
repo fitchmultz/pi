@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { Api, Model } from "@earendil-works/pi-roam/v1";
 import { composeModels } from "../compose.ts";
+import { modelInfo } from "../model-definitions.ts";
 
 /** A catalog model `id` of API `api` at `baseUrl`. */
 function model(
@@ -46,6 +47,63 @@ const SONNET = model("claude-sonnet-4-6", "anthropic-messages", "https://api.ant
 const HAIKU = model("claude-haiku-4-5", "anthropic-messages", "https://api.anthropic.com");
 
 describe("composition", () => {
+	it("omits hidden catalog and custom models from choices but keeps their effective definitions", () => {
+		const result = composeModels("anthropic", [SONNET, HAIKU], {
+			models: [{ id: "custom" }],
+			modelOverrides: {
+				[SONNET.id]: { hidden: true, maxTokens: 5000 },
+				[HAIKU.id]: { hidden: false },
+				custom: { hidden: true },
+			},
+		});
+		assert.equal(result.kind, "models");
+		assert.deepEqual(
+			result.models.map((m) => m.id),
+			[HAIKU.id],
+		);
+		assert.deepEqual(
+			result.hidden.map((m) => [m.id, m.maxTokens]),
+			[
+				[SONNET.id, 5000],
+				["custom", 16_384],
+			],
+		);
+	});
+
+	it("routes eligible Google models without changing the catalog or older models", () => {
+		const neon = model("gemini-4-neon", "google-interactions", undefined, { provider: "google" });
+		const older = model("gemini-3-pro", "google-generative-ai", undefined, { provider: "google" });
+		const [fallback, unchanged] = composed("google", [neon, older], { googleApi: "generate-content" });
+		assert.equal(fallback!.api, "google-generative-ai");
+		assert.equal(modelInfo(fallback!).googleApi, "generate-content");
+		assert.equal(unchanged, older);
+		assert.equal(neon.api, "google-interactions");
+		assert.equal(composed("google", [fallback!], { googleApi: "interactions" })[0]?.api, neon.api);
+	});
+
+	it("keeps the outage switch available on a custom Interactions model while it uses GenerateContent", () => {
+		const [custom] = composed("google", [], {
+			baseUrl: "https://example.invalid",
+			models: [{ id: "custom-neon", api: "google-interactions" }],
+			googleApi: "generate-content",
+		});
+		assert.equal(custom!.api, "google-generative-ai");
+		assert.equal(modelInfo(custom!).googleApi, "generate-content");
+		const [restored] = composed("google", [custom!], { googleApi: "interactions" });
+		assert.equal(restored!.api, "google-interactions");
+		assert.equal(modelInfo(restored!).googleApi, "interactions");
+	});
+
+	it("advertises Astra's clocks only for a persistent Responses route", () => {
+		const astra = model("gpt-6.3-astra", "openai-responses", undefined, {
+			provider: "openai",
+			compat: { supportsPersistentMode: true },
+		});
+		assert.deepEqual(modelInfo(astra).persistent, { clocks: ["hosted", "client"] });
+		assert.deepEqual(modelInfo({ ...astra, api: "openai-codex-responses" }).persistent, { clocks: ["client"] });
+		assert.equal(modelInfo({ ...astra, compat: undefined }).persistent, undefined);
+	});
+
 	it("is the base itself without a configuration, and keeps untouched models by identity", () => {
 		const base = [SONNET, HAIKU];
 		assert.equal(composed("anthropic", base, null), base);

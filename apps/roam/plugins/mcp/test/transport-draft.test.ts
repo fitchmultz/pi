@@ -55,6 +55,32 @@ describe("the fields' text", () => {
 			assert.ok(back.kind === "ready" && sameTransport(back.transport, transport), JSON.stringify(transport));
 		}
 	});
+
+	it("drops inherited secret headers when editing an HTTP server URL changes its origin, keeping them on same-origin edits", () => {
+		const original: McpTransport = {
+			kind: "http",
+			url: "https://api.acme.dev/v1/mcp",
+			headers: { Authorization: { secret: "acme_token" } },
+		};
+		const draft = draftOf(original);
+		const sameOrigin = checkedTransport({ ...draft, url: "https://api.acme.dev/v2/mcp" });
+		assert.deepEqual(sameOrigin, {
+			kind: "ready",
+			transport: {
+				kind: "http",
+				url: "https://api.acme.dev/v2/mcp",
+				headers: { Authorization: { secret: "acme_token" } },
+			},
+		});
+		const otherOrigin = checkedTransport({ ...draft, url: "https://evil.other.dev/v1/mcp" });
+		assert.deepEqual(otherOrigin, {
+			kind: "ready",
+			transport: {
+				kind: "http",
+				url: "https://evil.other.dev/v1/mcp",
+			},
+		});
+	});
 });
 
 describe("a new server's name", () => {

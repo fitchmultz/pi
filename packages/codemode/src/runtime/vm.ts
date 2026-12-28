@@ -624,7 +624,9 @@ function runVm(vm: QuickJS, options: StartVmOptions, clock?: VirtualClock, prelu
 				type: "done",
 				ok: false,
 				error: describeException(error, clock ? undefined : data.code),
-				...(!clock && error.name === "SyntaxError" && failsToParse(vm, source) ? { phase: "parse" } : {}),
+				...((!clock || data.reportParsePhase) && error.name === "SyntaxError" && failsToParse(vm, source)
+					? { phase: "parse" }
+					: {}),
 			});
 			return session;
 		}

@@ -32,6 +32,7 @@ import {
 	until,
 	withAbortSignal,
 	withCancel,
+	withTicks,
 } from "@earendil-works/pi-roam/v1";
 import {
 	type Conversation,
@@ -63,6 +64,7 @@ import {
 	type ExpandedMention,
 	INPUT_ENTRY,
 	inputDraft,
+	validateMaxTurns,
 } from "./contract.ts";
 import {
 	type Deadline,
@@ -303,8 +305,9 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 	self.on(tools, apply);
 	self.on(owners, apply);
 	self.on(plugins, ({ value }) => (over() ? undefined : opened.value.parts.plugins(value)));
-	// The settings are written into the conversations' agents when they or the models change, never at a submit.
+	// The settings are written into the conversations' agents when they, run agent defaults, or models change, never at a submit.
 	self.on(settings, changed);
+	self.on(run, changed);
 	// Nothing is written once the work ended: its Durable is closing.
 	self.on(changes, (_value, ctx) => (over() ? undefined : opened.value.settings.follow(ctx)));
 	// The work the last worker left resumes once what the agent holds is applied and ready, unless the session's work
@@ -354,10 +357,32 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 		location: (conversation, context) => opened.value.settings.location(conversationId(conversation), context),
 		locations,
 		env: (location, context) => opened.value.parts.env(location, context),
+		compactionPolicy: (conversation, context) =>
+			opened.value.settings.compactionPolicy(conversationId(conversation), context),
+		moveLocation: async ({ conversation, location }, context) => {
+			await ready(context);
+			refuseEnded();
+			// Task-owned conversations may exist only in Durable, without a registered agent or a report.
+			if (conversation !== undefined) {
+				const target = await opened.value.durable.conversation(conversationId(conversation), context);
+				if (target === undefined) throw invalid("args", `harness: no conversation ${conversation}`);
+				refuseEnded();
+			}
+			const objects = opened.value.parts.objects;
+			if (objects === undefined)
+				throw invalid("args", "harness: no session's objects here: a move needs the session");
+			const agent = withTicks(objects.agent, "configure");
+			if (agent === undefined) throw forbidden("harness: the session's agents cannot move the conversation");
+			return agent.moveLocation({ ...(conversation === undefined ? {} : { conversation }), location }, context);
+		},
 		ready,
-		submit: async (conversation, { text, requestId, author, whenBusy, mentions, entry, chat }, context) => {
+		submit: async (conversation, { text, requestId, author, whenBusy, maxTurns, mentions, entry, chat }, context) => {
 			if (entry !== undefined && RESERVED_KINDS.has(entry.kind))
 				throw invalid("args", `harness: ${entry.kind} is an entry kind the transcript draws itself`);
+			if (maxTurns !== undefined) {
+				const error = validateMaxTurns(maxTurns);
+				if (error !== undefined) throw invalid("args", `harness: invalid maxTurns: ${error}`);
+			}
 			// The send's one deadline: readiness and the mentions' expansion share the ready bound.
 			const deadline = epochPlus(epochNow(), READY_MS);
 			await ready(context);
@@ -380,7 +405,12 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 			// send submitted before the end is frozen with the rest of the work.
 			refuseEnded();
 			const draft = inputDraft(author, expanded.text, placed, entry, chat);
-			return (await target.submit({ ...draft, requestId, whenBusy }, context)).id;
+			return (
+				await target.submit(
+					{ ...draft, requestId, whenBusy, ...(maxTurns === undefined ? {} : { maxTurns }) },
+					context,
+				)
+			).id;
 		},
 	};
 	self.contribute(SessionHarness, harness);
@@ -546,6 +576,7 @@ async function open(runtime: WorkerRuntime, sources: Sources, opening: Context):
 	const settings = new ConversationSettings({
 		// Ended before any settings were known: nothing is wanted anywhere, as with no session here.
 		settings: () => (sources.settings.value?.known === false ? null : sources.settings.value),
+		run: () => sources.run.value,
 		models: () => parts.models,
 		installed: () => registry.snapshot(),
 		codemode: () => codemode,
@@ -571,11 +602,14 @@ async function open(runtime: WorkerRuntime, sources: Sources, opening: Context):
 				identity: { client: "pi-roam" },
 				registry,
 				// The base selection is the harness's: every installed extension but the conversations' own replies, and
-				// code mode only while it is on.
-				settings: () => ({
-					...sources.run.value,
-					extensions: settings.selection(registry.snapshot(), sources.codemode().kind === "on"),
-				}),
+				// code mode only while it is on. Roam-only `agent` defaults are reconciled into `AgentDoc` by `ConversationSettings`.
+				settings: () => {
+					const { agent: _agent, ...durableSettings } = sources.run.value;
+					return {
+						...durableSettings,
+						extensions: settings.selection(registry.snapshot(), sources.codemode().kind === "on"),
+					};
+				},
 				// Where the conversation works now: a move applies from its next request or tool call.
 				env: async ({ conversationId }, ctx) => {
 					const at = await settings.location(conversationId, ctx);

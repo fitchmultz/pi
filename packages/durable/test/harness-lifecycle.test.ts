@@ -277,6 +277,38 @@ describe("Harness close", () => {
 		expect(resources.live).toEqual(new Set());
 	});
 
+	it("releases each socket independently and a shared cache only after the last Harness closes", async () => {
+		const resources = providerResources();
+		const open = async (connectionKey: string) => {
+			const setup = chatSetup();
+			setup.faux.setResponses([resources.answer("ok")]);
+			const { harness } = await openChat(new MemoryStorage(), setup);
+			const conversation = await harness.createConversation(
+				{
+					ownership: { kind: "ownerless" },
+					agent: { model: { provider: "faux", modelId: "faux-1" } },
+					providerIdentity: { cacheSessionId: "shared-cache", connectionKey },
+				},
+				context,
+			);
+			await (await conversation.submit({ type: "input", content: "hi" }, context)).wait(context);
+			return harness;
+		};
+		const first = await open("socket-a");
+		const second = await open("socket-b");
+		try {
+			await first.close(context);
+			expect(resources.cleaned).toEqual(["socket-a"]);
+			expect(resources.live).toEqual(new Set(["shared-cache"]));
+			await second.close(context);
+			expect(resources.cleaned).toEqual(["socket-a", "socket-b", "shared-cache"]);
+		} finally {
+			resources.unregister();
+			await first.close(context);
+			await second.close(context);
+		}
+	});
+
 	it("does not clean up provider session resources owned by another Harness", async () => {
 		const resources = providerResources();
 		const firstSetup = chatSetup();

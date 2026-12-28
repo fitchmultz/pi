@@ -28,6 +28,8 @@ export {
 export { readStoredCredential } from "./core/auth-storage.ts";
 export type { BackgroundWork, BackgroundWorkEvent, BackgroundWorkEventResult } from "./core/background-work.ts";
 export type { CacheWarmingDecision, CacheWarmingStatus } from "./core/cache-warmer.ts";
+/** Explicit host capability marker for native request image budgeting (`fitContextImagesToRequestLimit`). */
+export const supportsNativeImageBudget = true;
 // Compaction
 export {
 	type BranchPreparation,
@@ -281,6 +283,10 @@ export type {
 export { DefaultPackageManager } from "./core/package-manager.ts";
 export type { ProviderAuthFallback } from "./core/provider-composer.ts";
 export { formatReplyBlock, parseReplyBlock } from "./core/reply-block.ts";
+export {
+	fitContextImagesToRequestLimit,
+	resolveEffectiveImageRequestLimits,
+} from "./core/request-image-budget.ts";
 export type { ResourceCollision, ResourceDiagnostic, ResourceLoader } from "./core/resource-loader.ts";
 export { DefaultResourceLoader, loadProjectContextFiles } from "./core/resource-loader.ts";
 export {

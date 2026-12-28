@@ -8,21 +8,30 @@ import { conversationKey } from "@earendil-works/pi-roam/v1/harness";
 import type { PromptSection } from "@earendil-works/pi-roam/v1/worker";
 import type { HeldThing } from "@earendil-works/pi-roam/v1/worker/harness";
 import type { SkillsKind } from "./contract.ts";
-import { offered } from "./offered.ts";
+import { offered, type Switches } from "./offered.ts";
 import type { SkillsHeld } from "./skills-held.ts";
-import type { Skill } from "./skills-list.ts";
+import type { OfferedSkill } from "./skills-list.ts";
+
+/** Filesystem switches off when no `SkillsKind` thing is held (plugin skills still render). */
+const ALL_OFF: Switches = { user: false, project: false };
 
 /** The section of `nearest`, the nearest skills thing the agent holds (`undefined`: none), over the lists `held` keeps. */
 export function skillsSection(nearest: HeldThing<typeof SkillsKind> | undefined, held: SkillsHeld): PromptSection {
 	return {
 		key: "skills",
 		tag: false,
-		render: async ({ conversationId }, context) => {
+		render: async ({ conversationId, env }, context) => {
+			if (conversationId === undefined) return undefined;
 			const read = nearest === undefined ? undefined : withTicks(nearest.ref, "read");
-			if (read === undefined || conversationId === undefined) return undefined;
-			const location = await held.location(conversationKey(conversationId), context);
-			const found = location === undefined ? undefined : await held.at(location, context);
-			const switches = { user: read.user.value, project: read.project.value };
+			const switches = read === undefined ? ALL_OFF : { user: read.user.value, project: read.project.value };
+			const location =
+				read === undefined ? undefined : await held.location(conversationKey(conversationId), context);
+			const found =
+				location !== undefined
+					? await held.at(location, context, env)
+					: env !== undefined
+						? await held.bundled(env, context)
+						: undefined;
 			const listed = offered(found ?? [], switches).offered.filter((skill) => !skill.disableModelInvocation);
 			return listed.length === 0 ? undefined : skillsText(listed);
 		},
@@ -30,7 +39,7 @@ export function skillsSection(nearest: HeldThing<typeof SkillsKind> | undefined,
 }
 
 /** `skills` as pi lists them for a model with the read tool (`formatSkillsForPrompt`). */
-export function skillsText(skills: readonly Skill[]): string {
+export function skillsText(skills: readonly OfferedSkill[]): string {
 	return [
 		"The following skills provide specialized instructions for specific tasks.",
 		"Use the read tool to load a skill's file when the task matches its description.",

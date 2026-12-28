@@ -2,18 +2,44 @@
 // model's) and plain JSON, for any kind using pi-ai's.
 
 import type { Api, JsonValue, Model } from "@earendil-works/pi-roam/v1";
-import { type AnyModel, getSupportedThinkingLevels, type ModelTypeMap } from "@earendil-works/pi-roam/v1/server";
-import type { ModelId, ModelInfo, TypedModelInfo } from "./contract.ts";
+import {
+	type AnyModel,
+	getSupportedThinkingLevels,
+	isGemini4OrLaterModelId,
+	type ModelTypeMap,
+	supportsPersistentMode,
+} from "@earendil-works/pi-roam/v1/server";
+import type { GoogleApi, ModelId, ModelInfo, TypedModelInfo } from "./contract.ts";
+
+/** A composed model retains its original Interactions eligibility while using GenerateContent. */
+export type RoutedModel = Model<Api> & { readonly googleApi?: GoogleApi };
+
+/** Only Google's own Interactions models and Gemini 4 or later can switch APIs. */
+export function googleApiOf(model: RoutedModel): GoogleApi | undefined {
+	if (model.provider !== "google") return undefined;
+	if (model.api === "google-interactions") return "interactions";
+	if (
+		model.api === "google-generative-ai" &&
+		(model.googleApi === "generate-content" || isGemini4OrLaterModelId(model.id))
+	)
+		return "generate-content";
+	return undefined;
+}
 
 /** `model` (pi-ai's definition) as pickers and the Settings part show it. */
-export function modelInfo(model: Model<Api>): ModelInfo {
+export function modelInfo(model: RoutedModel): ModelInfo {
 	const { id, name, reasoning, contextWindow, cost } = model;
+	const googleApi = googleApiOf(model);
 	return {
 		// pi-ai's model id, a model of its provider's: the id is made here.
 		model: id as ModelId,
 		name,
 		reasoning,
 		thinkingLevels: getSupportedThinkingLevels(model),
+		...(supportsPersistentMode(model)
+			? { persistent: { clocks: model.api === "openai-codex-responses" ? ["client"] : ["hosted", "client"] } }
+			: {}),
+		...(googleApi === undefined ? {} : { googleApi }),
 		contextWindow,
 		cost: { input: cost.input, output: cost.output, cacheRead: cost.cacheRead, cacheWrite: cost.cacheWrite },
 	};

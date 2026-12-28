@@ -3,6 +3,7 @@ import type {
 	AnyModel,
 	Api,
 	AssistantImages,
+	AssistantMessage,
 	ClassifierApi,
 	ClassifierContext,
 	ClassifierModel,
@@ -13,12 +14,112 @@ import type {
 	ModelCostRates,
 	ModelType,
 	ModelTypeMap,
+	ProviderSummaryScope,
+	SystemMessage,
 	Usage,
 } from "../types.ts";
 import { isGemini4OrLaterModelId } from "./gemini.ts";
 import { ModelsError } from "./models-error.ts";
 
 export { getGeminiVersion, isGemini4OrLaterModelId } from "./gemini.ts";
+
+/** Hosted and client clocks use the same rolling window. */
+export const OPENAI_PERSISTENT_DEADLINE = "24h" as const;
+export const OPENAI_PERSISTENT_BUDGET_MS = 86_400_000;
+export const OPENAI_PERSISTENT_REFRESH_MS = 43_200_000;
+
+/** Whether the selected Responses route supports persistent reasoning. */
+export function supportsPersistentMode(model: Model<Api>): boolean {
+	return (
+		(hasApi(model, "openai-responses") ||
+			hasApi(model, "openai-codex-responses") ||
+			hasApi(model, "azure-openai-responses")) &&
+		model.compat?.supportsPersistentMode === true
+	);
+}
+
+/** Continuations do not necessarily repeat the deadline item that started the hosted window. */
+export function isHostedPersistentReply(reply: AssistantMessage): boolean {
+	return (
+		reply.stopReason !== "error" &&
+		reply.stopReason !== "aborted" &&
+		(reply.providerThinkingLevel === "persistent" ||
+			reply.persistentDeadline !== undefined ||
+			reply.openaiResponsesReplay?.timingItems.some(({ item }) => item.type === "reasoning_deadline") === true)
+	);
+}
+
+/** A hosted clock can only be introduced before the first reply and cannot be removed mid-window. */
+export function persistentHistory(
+	model: Model<Api>,
+	messages: readonly { role: string }[],
+): "fresh" | "fixed" | "hosted" {
+	let fixed = false;
+	for (const message of messages) {
+		if (message.role === "system") {
+			const windows = (message as SystemMessage).hostedPersistentModels;
+			if (windows?.some((w) => w.provider === model.provider && w.api === model.api && w.model === model.id))
+				return "hosted";
+		}
+		if (message.role !== "assistant") continue;
+		const reply = message as AssistantMessage;
+		if (
+			reply.provider !== model.provider ||
+			reply.api !== model.api ||
+			reply.model !== model.id ||
+			reply.stopReason === "error" ||
+			reply.stopReason === "aborted"
+		)
+			continue;
+		if (isHostedPersistentReply(reply)) return "hosted";
+		fixed = true;
+	}
+	return fixed ? "fixed" : "fresh";
+}
+
+/**
+ * Whether a `providerSummary` request to this model returns a summary block that later requests
+ * can send (see `StreamOptions.providerSummary`). True for Anthropic Messages models whose
+ * thinking blocks are bound to the conversation before them (the models pi sends per-message
+ * effort to) on routes that take system messages and tool changes inside the conversation, and for
+ * OpenAI Responses models (`openai-responses`, `openai-codex-responses`, `azure-openai-responses`)
+ * with mid-conversation effort, system messages, and `additional_tools`. A block is readable only
+ * below an unchanged leading system message and tool list; without those capabilities pi folds
+ * every later change into them.
+ */
+export function supportsProviderSummary(model: Model<Api>): boolean {
+	if (hasApi(model, "anthropic-messages")) {
+		return (
+			model.compat?.supportsMidConvoEffort === true &&
+			model.compat.supportsMidConvoSystemMessages === true &&
+			model.compat.supportsMidConvoToolChanges === true
+		);
+	}
+	return supportsResponsesSummary(model);
+}
+
+function supportsResponsesSummary(model: Model<Api>): boolean {
+	if (
+		hasApi(model, "openai-responses") ||
+		hasApi(model, "openai-codex-responses") ||
+		hasApi(model, "azure-openai-responses")
+	) {
+		return (
+			model.compat?.supportsMidConvoEffort === true &&
+			model.compat.supportsMidConvoSystemMessages === true &&
+			model.compat.supportsAdditionalTools === true
+		);
+	}
+	return false;
+}
+
+/** Which messages to summarize, or undefined when this route cannot replay a block. */
+export function getProviderSummaryScope(model: Model<Api>): ProviderSummaryScope | undefined {
+	if (!supportsProviderSummary(model)) {
+		return undefined;
+	}
+	return model.api === "anthropic-messages" ? "prefix" : "window";
+}
 
 /** The type of a model. Models without `type` are chat models. */
 export function getModelType(model: AnyModel): ModelType {

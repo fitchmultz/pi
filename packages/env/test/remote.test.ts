@@ -1,9 +1,10 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import { type FileChange, getOrThrow, type ShellOutputInfo } from "@earendil-works/pi-durable/env";
+import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { Connection, nodePlatform } from "../src/connection.ts";
 import { RemoteExecutionEnv } from "../src/remote-env.ts";
@@ -38,7 +39,10 @@ function environment(): { env: RemoteExecutionEnv; connection: Connection } {
 	dirs.push(cwd);
 	const connection = new Connection({ command: [daemon] });
 	connections.push(connection);
-	return { env: new RemoteExecutionEnv({ connection, id: "pi-env:test", cwd }), connection };
+	return {
+		env: new RemoteExecutionEnv({ os: process.platform, arch: process.arch, connection, id: "pi-env:test", cwd }),
+		connection,
+	};
 }
 
 describe("RemoteExecutionEnv", () => {
@@ -98,6 +102,8 @@ describe("RemoteExecutionEnv", () => {
 	it("reports overflow for an oversized watch change without losing the connection or watcher", async () => {
 		const { env: base, connection } = environment();
 		const env = new RemoteExecutionEnv({
+			os: process.platform,
+			arch: process.arch,
 			connection,
 			id: base.id,
 			cwd: base.cwd,
@@ -208,6 +214,23 @@ describe("RemoteExecutionEnv", () => {
 		if (!rosetta) expect(arch).toBe(process.arch);
 		expect(nodePlatform({ os: "windows", arch: "aarch64" })).toEqual({ platform: "win32", arch: "arm64" });
 		expect(nodePlatform({ os: "macos", arch: "x86_64" })).toEqual({ platform: "darwin", arch: "x64" });
+		const target = RemoteExecutionEnv.target({ os: "windows", arch: "aarch64" });
+		const env = new RemoteExecutionEnv({ connection, id: "pi-env:target", cwd: "C:\\", ...target });
+		expect([env.os, env.arch]).toEqual(["win32", "arm64"]);
+	});
+
+	it("reports POSIX permissions without file type bits on local and remote files and directory entries", async () => {
+		const { env } = environment();
+		const file = join(env.cwd, "private");
+		writeFileSync(file, "log");
+		const mode = process.platform === "win32" ? undefined : 0o640;
+		if (mode !== undefined) chmodSync(file, mode);
+		const local = new NodeExecutionEnv({ cwd: env.cwd });
+		for (const at of [local, env]) {
+			expect(getOrThrow(await at.fileInfo(file, context)).mode).toBe(mode);
+			const entries = getOrThrow(await at.listDir(env.cwd, context));
+			expect(entries.map((entry) => [entry.name, entry.mode])).toEqual([["private", mode]]);
+		}
 	});
 
 	it("reports listFiles as not supported by daemons released before it", async () => {
@@ -215,7 +238,13 @@ describe("RemoteExecutionEnv", () => {
 		expect((await env.connection.info()).features).toContain("listFiles");
 		const connection = new Connection({ command: [process.execPath, join(import.meta.dirname, "old-daemon.ts")] });
 		connections.push(connection);
-		const old = new RemoteExecutionEnv({ connection, id: "pi-env:old", cwd: env.cwd });
+		const old = new RemoteExecutionEnv({
+			os: process.platform,
+			arch: process.arch,
+			connection,
+			id: "pi-env:old",
+			cwd: env.cwd,
+		});
 		const listed = await old.listFiles(".", undefined, context);
 		expect(listed.ok ? "ok" : listed.error.code).toBe("not_supported");
 	});
@@ -226,7 +255,13 @@ describe("RemoteExecutionEnv", () => {
 		expect(await env.flushDir(".", context)).toEqual({ ok: true, value: undefined });
 		const connection = new Connection({ command: [process.execPath, join(import.meta.dirname, "old-daemon.ts")] });
 		connections.push(connection);
-		const old = new RemoteExecutionEnv({ connection, id: "pi-env:old", cwd: env.cwd });
+		const old = new RemoteExecutionEnv({
+			os: process.platform,
+			arch: process.arch,
+			connection,
+			id: "pi-env:old",
+			cwd: env.cwd,
+		});
 		const flushed = await old.flushDir(".", context);
 		expect(flushed.ok ? "ok" : flushed.error.code).toBe("not_supported");
 	});
@@ -238,7 +273,13 @@ describe("RemoteExecutionEnv", () => {
 		expect(aborted.ok ? "ok" : aborted.error.code).toBe("aborted");
 		const connection = new Connection({ command: [join(tmpdir(), "no-such-pi-env-daemon")] });
 		connections.push(connection);
-		const missing = new RemoteExecutionEnv({ connection, id: "pi-env:missing", cwd: env.cwd });
+		const missing = new RemoteExecutionEnv({
+			os: process.platform,
+			arch: process.arch,
+			connection,
+			id: "pi-env:missing",
+			cwd: env.cwd,
+		});
 		const failed = await missing.flushDir(".", context);
 		expect(failed.ok).toBe(false);
 	});
@@ -424,7 +465,13 @@ describe("RemoteExecutionEnv", () => {
 			},
 		});
 		connections.push(connection);
-		const env = new RemoteExecutionEnv({ connection, id: "pi-env:test", cwd });
+		const env = new RemoteExecutionEnv({
+			os: process.platform,
+			arch: process.arch,
+			connection,
+			id: "pi-env:test",
+			cwd,
+		});
 		const offline = await env.readTextFile("missing.txt", context);
 		expect(offline.ok ? "ok" : [offline.error.code, offline.error.message]).toEqual([
 			"unknown",
@@ -516,5 +563,41 @@ describe("RemoteExecutionEnv staged writes", () => {
 		const commit = connection.request("commit", { handle: opened.json.handle }, { session: opened.session });
 		await expect(commit).rejects.toMatchObject({ code: "EINVAL" });
 		expect(readFileSync(file, "utf8")).toBe(before);
+	});
+
+	it("pipes stdin through exec on modern daemons and fails cleanly on older daemons without execStdin", async () => {
+		const { env } = environment();
+		const out: string[] = [];
+		const result = getOrThrow(
+			await env.exec(
+				[
+					process.execPath,
+					"-e",
+					'let d="";process.stdin.on("data",c=>d+=c);process.stdin.on("end",()=>process.stdout.write(d))',
+				],
+				{ stdin: "hello-remote-stdin\n", onOutput: (chunk) => out.push(chunk) },
+				context,
+			),
+		);
+		expect(result.exitCode).toBe(0);
+		expect(out.join("")).toBe("hello-remote-stdin\n");
+
+		// Real legacy daemon (old-daemon.ts) omitting hello.features fails cleanly on exec({ stdin }).
+		const legacyConnection = new Connection({
+			command: [process.execPath, join(import.meta.dirname, "old-daemon.ts")],
+		});
+		connections.push(legacyConnection);
+		const legacy = new RemoteExecutionEnv({
+			connection: legacyConnection,
+			id: "pi-env:old-stdin",
+			cwd: env.cwd,
+			os: "linux",
+			arch: "x64",
+		});
+		const oldRes = await legacy.exec([process.execPath, "-e", "process.exit(0)"], { stdin: "x" }, context);
+		expect(oldRes.ok).toBe(false);
+		if (!oldRes.ok) {
+			expect(oldRes.error.message).toContain("does not support exec stdin");
+		}
 	});
 });

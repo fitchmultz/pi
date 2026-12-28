@@ -1006,15 +1006,16 @@ describe("coding tools", () => {
 			const [result] = results([entry]);
 			expect(result!.isError).toBe(true);
 			const text = resultText(result!);
-			expect(text.startsWith("line-1001\n")).toBe(true);
+			expect(text.startsWith("line-1\n")).toBe(true);
+			expect(text).toContain("omitted");
 			expect(ToolResultEntry.is(entry) && entry.data.diagnostics.map((diagnostic) => diagnostic.code)).toEqual([
 				"full_output",
 				"exit_code",
 				"truncated",
 			]);
-			expect(text).toContain("line-3000\n|<harness>\n[info] Full output: ");
+			expect(text).toContain("line-3000|<harness>\n[info] Full output: ");
 			expect(text).toContain(
-				"\n[error] Command exited with code 7\n[warn] Output truncated to its end: 1000 lines, ",
+				"\n[error] Command exited with code 7\n[warn] Output truncated: showing beginning and end (",
 			);
 			await harness.close(context);
 		} finally {

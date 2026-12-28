@@ -56,7 +56,6 @@ import type {
 	ProviderRequestOptions,
 	ProviderStreams,
 	SimpleStreamOptions,
-	SystemMessage,
 	TranscriptContext,
 } from "./types.ts";
 import { operationSignal, raceWithAbortSignal } from "./utils/abort.ts";
@@ -77,7 +76,18 @@ import { normalizeContext } from "./utils/transcript.ts";
 
 export { ModelsError, type ModelsErrorCode } from "./auth/resolve.ts";
 export { AI_TELEMETRY_SCHEMA } from "./telemetry.ts";
-export { calculateCost, getModelType, hasApi, isModelType } from "./utils/model-operations.ts";
+export {
+	calculateCost,
+	getModelType,
+	hasApi,
+	isHostedPersistentReply,
+	isModelType,
+	OPENAI_PERSISTENT_BUDGET_MS,
+	OPENAI_PERSISTENT_DEADLINE,
+	OPENAI_PERSISTENT_REFRESH_MS,
+	persistentHistory,
+	supportsPersistentMode,
+} from "./utils/model-operations.ts";
 
 export interface ModelsPublication {
 	/** Provider-selected persisted catalog. Omit to leave storage unchanged; null deletes it. */
@@ -1451,11 +1461,6 @@ export function createProvider<TApi extends Api = Api>(input: CreateProviderOpti
 	return provider;
 }
 
-/** Hosted and client clocks use the same rolling window. */
-export const OPENAI_PERSISTENT_DEADLINE = "24h" as const;
-export const OPENAI_PERSISTENT_BUDGET_MS = 86_400_000;
-export const OPENAI_PERSISTENT_REFRESH_MS = 43_200_000;
-
 /** Keep only the route decision for synchronous controls, never the credential. */
 export function chatGPTSignInRoute(apiKey: string | undefined, baseUrl?: string): (model: Model<Api>) => boolean {
 	const accessToken = apiKey !== undefined && !apiKey.startsWith("sk-");
@@ -1466,55 +1471,6 @@ export function chatGPTSignInRoute(apiKey: string | undefined, baseUrl?: string)
 /** Direct OpenAI requests with non-sk credentials use Sign in with ChatGPT. */
 export function isChatGPTSignIn(model: Model<Api>, apiKey: string | undefined): boolean {
 	return chatGPTSignInRoute(apiKey)(model);
-}
-
-/** Whether the selected Responses route supports persistent reasoning. */
-export function supportsPersistentMode(model: Model<Api>): boolean {
-	return (
-		(hasApi(model, "openai-responses") ||
-			hasApi(model, "openai-codex-responses") ||
-			hasApi(model, "azure-openai-responses")) &&
-		model.compat?.supportsPersistentMode === true
-	);
-}
-
-/** Continuations do not necessarily repeat the deadline item that started the hosted window. */
-export function isHostedPersistentReply(reply: AssistantMessage): boolean {
-	return (
-		reply.stopReason !== "error" &&
-		reply.stopReason !== "aborted" &&
-		(reply.providerThinkingLevel === "persistent" ||
-			reply.persistentDeadline !== undefined ||
-			reply.openaiResponsesReplay?.timingItems.some(({ item }) => item.type === "reasoning_deadline") === true)
-	);
-}
-
-/** A hosted clock can only be introduced before the first reply and cannot be removed mid-window. */
-export function persistentHistory(
-	model: Model<Api>,
-	messages: readonly { role: string }[],
-): "fresh" | "fixed" | "hosted" {
-	let fixed = false;
-	for (const message of messages) {
-		if (message.role === "system") {
-			const windows = (message as SystemMessage).hostedPersistentModels;
-			if (windows?.some((w) => w.provider === model.provider && w.api === model.api && w.model === model.id))
-				return "hosted";
-		}
-		if (message.role !== "assistant") continue;
-		const reply = message as AssistantMessage;
-		if (
-			reply.provider !== model.provider ||
-			reply.api !== model.api ||
-			reply.model !== model.id ||
-			reply.stopReason === "error" ||
-			reply.stopReason === "aborted"
-		)
-			continue;
-		if (isHostedPersistentReply(reply)) return "hosted";
-		fixed = true;
-	}
-	return fixed ? "fixed" : "fresh";
 }
 
 /**

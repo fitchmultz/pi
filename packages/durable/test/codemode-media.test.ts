@@ -13,7 +13,12 @@ import {
 } from "@earendil-works/pi-durable";
 import { obj, opt, str } from "@earendil-works/pi-schema";
 import { afterAll, describe, expect, it } from "vitest";
-import { CodemodeRunDoc, createCodemodeTool } from "../src/codemode/codemode.ts";
+import {
+	CODEMODE_BACKGROUND_TASK_NAME,
+	CodemodeRunDoc,
+	createCodemodeExtension,
+	createCodemodeTool,
+} from "../src/codemode/codemode.ts";
 import { formatResult } from "../src/codemode/output.ts";
 import { type ExecutionEnv, err, FileError } from "../src/env/index.ts";
 import { NodeExecutionEnv } from "../src/env/node.ts";
@@ -115,6 +120,65 @@ function matchPath(text: string, key: string): string {
 }
 
 describe("codemode multimodal handles and media output", () => {
+	it("delivers background attachments as durable refs and releases the nested tool's claims", async () => {
+		const setup = chatSetup();
+		const storage = new MemoryStorage();
+		const sandbox = new CodemodeSandbox();
+		setup.registry.install(createCodemodeExtension({ sandbox, models: false }));
+		addTool(setup.registry, createReadTool());
+		writeFileSync(join(dir, "background.mp4"), buildMp4());
+		const pdf = Buffer.from(buildPdf()).toString("base64");
+		const audio = Buffer.from(buildWav(48 * 1024)).toString("base64");
+		addTool(
+			setup.registry,
+			defineTool({
+				name: "recording",
+				description: "Returns inline audio in a structured result",
+				parameters: obj({}),
+				structuredOutputSchema: obj({ type: str(), mimeType: str(), data: str() }),
+				async execute() {
+					return { output: [], structuredOutput: { type: "audio", mimeType: "audio/wav", data: audio } };
+				},
+			}),
+		);
+		setup.faux.setResponses([
+			script(`// @options: {"background": true}
+				const clip = await tools.read({ path: "background.mp4" });
+				const recording = await tools.recording({});
+				const sound = await saveOutput("background.wav", recording.data, recording.mimeType);
+				const doc = await saveOutput({ data: "${pdf}", mimeType: "application/pdf", filename: "background.pdf" });
+				await show(Promise.resolve(clip), Promise.resolve(doc));
+				return sound;`),
+			DONE,
+			DONE,
+		]);
+		const { harness, root } = await openChat(storage, setup, { env: () => new NodeExecutionEnv({ cwd: dir }) });
+		try {
+			await (await root.submit({ type: "input", content: "inspect in background" }, context)).wait(context);
+			const background = (await harness.inspect(context)).tasks.find(
+				(t) => t.record.kind === CODEMODE_BACKGROUND_TASK_NAME,
+			);
+			if (background === undefined) {
+				throw new Error("Missing background task");
+			}
+			const task = await harness.waitForTask(background.record.id, context);
+			expect(task.state.outcome).toMatchObject({ status: "completed", result: { ok: true } });
+			await harness.waitForIdle(context);
+			const content = (await allEntries(root)).findLast((entry) => entry.kind === "pi.user")?.model?.[0];
+			if (content?.role !== "user" || typeof content.content === "string") {
+				throw new Error("Missing completion");
+			}
+			const stored = content.content.filter(isStoredMedia);
+			expect(stored.map((part) => part.type)).toEqual(["video", "document", "audio"]);
+			for (const part of stored) {
+				expect(await storage.media.refCount(part.blobRef)).toBe(1);
+			}
+		} finally {
+			await harness.close(context);
+			await sandbox.close();
+		}
+	});
+
 	it("issues opaque handles for video, document, and large audio without raw base64 or hardcoded unavailable text", async () => {
 		const mp4 = buildMp4(512);
 		const pdf = buildPdf("Annual Report");
@@ -510,6 +574,8 @@ describe("codemode multimodal handles and media output", () => {
 		const pdfB64 = Buffer.from(pdf).toString("base64");
 		const baseEnv = new NodeExecutionEnv({ cwd: dir });
 		const failingEnv: ExecutionEnv = {
+			os: baseEnv.os,
+			arch: baseEnv.arch,
 			get id() {
 				return baseEnv.id;
 			},

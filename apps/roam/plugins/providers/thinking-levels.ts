@@ -6,6 +6,54 @@ import { type ModelChoice, THINKING_LEVELS, type ThinkingLevel } from "@earendil
 import type { ProviderRows } from "./contract.ts";
 import { type OfferedModel, offeredModel } from "./model-offer.ts";
 
+/** Persistent reasoning replaces the fixed effort, without losing the choice's saved level. */
+export type ThinkingChoice = ThinkingLevel | "persistent";
+
+function supportsPersistent(chosen: OfferedModel | undefined): boolean {
+	return chosen?.model.reasoning === true && (chosen.model.persistent?.clocks.length ?? 0) > 0;
+}
+
+export function thinkingChoices(chosen: OfferedModel | undefined): readonly ThinkingChoice[] {
+	const levels = offeredLevels(chosen);
+	return supportsPersistent(chosen) ? [...levels, "persistent"] : levels;
+}
+
+/** Only inherit from a worker report for this model. An explicit pick wins even before its report arrives. */
+export function displayedChoice(
+	value: ModelChoice | null,
+	applied: ModelChoice | null | undefined,
+): ModelChoice | null {
+	if (
+		value === null ||
+		value.persistence !== undefined ||
+		applied?.persistence !== "persistent" ||
+		applied.provider !== value.provider ||
+		applied.model !== value.model
+	)
+		return value;
+	return { ...value, persistence: "persistent" };
+}
+
+export function currentThinking(choice: ModelChoice, chosen: OfferedModel | undefined): ThinkingChoice {
+	return choice.persistence === "persistent" && supportsPersistent(chosen)
+		? "persistent"
+		: levelRunAt(choice.thinking, chosen);
+}
+
+/** Re-selecting the shown effort opts out of an inherited persistent default on capable models. */
+export function chooseThinking(
+	choice: ModelChoice,
+	next: ThinkingChoice,
+	chosen: OfferedModel | undefined,
+): ModelChoice {
+	const inherited = choice.persistence === undefined && supportsPersistent(chosen);
+	if (!inherited && next === currentThinking(choice, chosen)) return choice;
+	if (next === "persistent") return { ...choice, persistence: "persistent" };
+	return inherited || choice.persistence === "persistent"
+		? { ...choice, thinking: next, persistence: "standard" }
+		: { ...choice, thinking: next };
+}
+
 /** Whether a choice has a thinking level to show: its model reasons, or is not offered (nothing says it doesn't). */
 export function levelsShown(chosen: OfferedModel | undefined): boolean {
 	return chosen === undefined || chosen.model.reasoning;
@@ -34,7 +82,7 @@ export function levelRunAt(level: ThinkingLevel, chosen: OfferedModel | undefine
 export function shownChoice(
 	models: readonly ProviderRows[] | undefined,
 	choice: ModelChoice,
-): { readonly name: string; readonly thinking: ThinkingLevel } {
+): { readonly name: string; readonly thinking: ThinkingChoice } {
 	const chosen = offeredModel(models, choice);
-	return { name: chosen?.model.name ?? choice.model, thinking: levelRunAt(choice.thinking, chosen) };
+	return { name: chosen?.model.name ?? choice.model, thinking: currentThinking(choice, chosen) };
 }

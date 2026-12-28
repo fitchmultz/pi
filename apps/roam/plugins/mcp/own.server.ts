@@ -18,7 +18,7 @@ import {
 import { type MachineId, ThisDevice } from "@earendil-works/pi-roam/v1/environments";
 import { type ConfigDisplay, defineConfigFile, OneThing, Things } from "@earendil-works/pi-roam/v1/server";
 import { machineAnswer, machineAvailable, placedLocation } from "@earendil-works/pi-roam/v1/server/environments";
-import type { McpTransport, McpTransportInput } from "./contract.ts";
+import { type McpTransport, type McpTransportInput, validateMcpTransportConfig } from "./contract.ts";
 import { messages } from "./messages.ts";
 import { mcpPlugin } from "./plugin.ts";
 
@@ -57,6 +57,8 @@ export async function placedTransport(
 	ctx: Ctx<PiRoamPrincipal>,
 	context: Context = ctx,
 ): Promise<McpTransport> {
+	const configError = validateMcpTransportConfig(transport);
+	if (configError !== undefined) throw invalid("args", `mcp: ${configError}`);
 	if (transport.kind === "http") {
 		if (URL.canParse(transport.url)) return transport;
 		throw invalid("args", "mcp: the server's address is no web address", { message: messages.message("missingUrl") });

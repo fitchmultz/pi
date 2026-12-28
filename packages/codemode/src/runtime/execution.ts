@@ -343,6 +343,7 @@ interface ExecutionOptions {
 	memoryLimitBytes: number | undefined;
 	store: Record<string, string>;
 	deterministic?: { startedAt: number; seed: number };
+	reportParsePhase?: boolean;
 	control?: Control;
 	launch: VmLauncher;
 }
@@ -411,6 +412,7 @@ class Execution {
 			memoryLimitBytes: options.memoryLimitBytes,
 			store: options.store,
 			...(options.deterministic ? { deterministic: options.deterministic } : {}),
+			...(options.reportParsePhase ? { reportParsePhase: true } : {}),
 		};
 		const events: VmEvents = {
 			message: (message) => this.receive(message),
@@ -815,12 +817,13 @@ export class CodemodeSandboxBase {
 			preparedNonCallable: prepareNonCallable(options.nonCallable),
 			preparedGlobals: prepareGlobals(globals),
 			pendingNamespaces: options.pendingNamespaces ?? [],
-			executors: { tools: new Map(), globals: new Map() },
+			executors: { tools: new Map(), globals: new Map(), prepareImageField: options.prepareImageField },
 			timeoutMs: options.timeoutMs ?? Number.POSITIVE_INFINITY,
 			signal: options.signal,
 			memoryLimitBytes: this.memoryLimitBytes,
 			store: serializeStore(options.store),
 			deterministic: { startedAt: options.startedAt, seed: options.seed },
+			reportParsePhase: options.reportParsePhase,
 			control: { onStarted: options.onStarted, onCall: options.onCall, onIdle: options.onIdle },
 			launch: this.launch,
 		});

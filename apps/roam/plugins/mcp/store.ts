@@ -24,8 +24,10 @@ import {
 	type FacetHost,
 	FolderColumn,
 	int,
+	invalid,
 	keyed,
 	lit,
+	map,
 	method,
 	nul,
 	obj,
@@ -36,6 +38,7 @@ import {
 	type Static,
 	sleep,
 	str,
+	type ThingId,
 	union,
 	uuidv7,
 } from "@earendil-works/pi-roam/v1";
@@ -56,12 +59,22 @@ import {
 	Things,
 	writeBlock,
 } from "@earendil-works/pi-roam/v1/server";
-import { McpServerId, McpServerKind, McpTransport } from "./contract.ts";
+import {
+	isValidSecretName,
+	type McpConfigValue,
+	McpServerId,
+	McpServerKind,
+	McpTransport,
+	SecretName,
+	validateMcpTransportConfig,
+	validateSecretReference,
+} from "./contract.ts";
 import { KeyedLine } from "./keyed-line.ts";
 import { McpFile } from "./own.server.ts";
 import { runsOfTransport, sameTransport } from "./own.ts";
 import { PendingSettles } from "./pending-settles.ts";
 import { mcpPlugin } from "./plugin.ts";
+import { redactMcpSecretValues } from "./secret-config.ts";
 
 /**
  * Who writes a live transport change: a caller (a person over the wire, a sign-in source following its address) or the
@@ -81,23 +94,43 @@ export const SetTransportResult = union([lit("written"), lit("unchanged"), lit("
 /** What a live transport change did (see `SetTransportResult`). */
 export type SetTransportResult = Static<typeof SetTransportResult>;
 
+/** A configuration value as stored: literal string or a Secrets reference (never a resolved secret). */
+const StoredConfigValue = union([str(), obj({ secret: str(), key: opt(str()) })]);
+
 /** A transport as stored: the contract's, unbounded (the arguments' schemas bound it). */
 const StoredTransport = union([
-	obj({ kind: lit("http"), url: str() }),
-	obj({ kind: lit("stdio"), command: str(), args: arr(str()), folder: opt(FolderColumn) }),
+	obj({ kind: lit("http"), url: str(), headers: opt(map(StoredConfigValue)) }),
+	obj({
+		kind: lit("stdio"),
+		command: str(),
+		args: arr(str()),
+		folder: opt(FolderColumn),
+		env: opt(map(StoredConfigValue)),
+	}),
 	nul(),
 ]);
 
+/** A named secret bound to an MCP server: its opaque Secrets token and a revision bumped on every update. */
+export const StoredSecretBinding = obj({
+	token: str(),
+	revision: str(),
+});
+
+/** A named secret bound to an MCP server (see `StoredSecretBinding`). */
+export type StoredSecretBinding = Static<typeof StoredSecretBinding>;
+
 /**
- * An MCP server's stored data: its transport, its alias (`""`: its thing's name), the sign-in source it reaches it with
- * (`""`: none), its own sign-in's Secrets token (`""`: none) and the tokens replaced since (`retired`), still in Secrets
- * until removed.
+ * An MCP server's stored data: its transport (persisting only secret references for secret-backed headers/env), its
+ * alias (`""`: its thing's name), the sign-in source it reaches it with (`""`: none), its own sign-in's Secrets token
+ * (`""`: none), its named Secrets bindings (`secrets`: opaque token + revision per secret name, never plaintext), and
+ * the tokens replaced since (`retired`), still in Secrets until removed.
  */
-const Stored = obj({
+export const StoredServerSchema = obj({
 	transport: StoredTransport,
 	alias: str(),
 	source: str(),
 	token: str(),
+	secrets: map(StoredSecretBinding),
 	retired: arr(str()),
 	life: str(),
 });
@@ -105,16 +138,29 @@ const Stored = obj({
 /** The life of a document no make wrote: the initial one, before any make. */
 export const LEGACY_LIFE = "legacy";
 
-/** An MCP server's stored data (see `Stored`). */
-export type StoredServer = Static<typeof Stored>;
+/** An MCP server's stored data (see `StoredServerSchema`). */
+export type StoredServer = Static<typeof StoredServerSchema>;
 
 /** Every MCP server's data, by its id; absent until made (`at` answers no transport). */
 const Servers = mcpPlugin.document("servers", {
-	schema: Stored,
-	version: 1,
+	schema: StoredServerSchema,
+	version: 2,
 	keyed: true,
 	persist: true,
-	initial: (): StoredServer => ({ transport: null, alias: "", source: "", token: "", retired: [], life: LEGACY_LIFE }),
+	initial: (): StoredServer => ({
+		transport: null,
+		alias: "",
+		source: "",
+		token: "",
+		secrets: {},
+		retired: [],
+		life: LEGACY_LIFE,
+	}),
+	migrate: (old, from) => {
+		if (from !== 1) throw new Error(`mcp: unsupported servers document version ${from}`);
+		const prior = old as Omit<StoredServer, "secrets">;
+		return { ...prior, secrets: {} };
+	},
 	// Each write replaces the whole value: only the latest is kept, and a load replays nothing.
 	checkpointWhen: () => true,
 });
@@ -125,7 +171,7 @@ export const McpStore = mcpPlugin.local("store", {
 	params: {},
 	members: {
 		/** MCP server `key`'s data: `get` answers `undefined` until it is made, `at` no transport. */
-		servers: keyed(Stored),
+		servers: keyed(StoredServerSchema),
 		/** Writes a new MCP server `server`'s transport and the sign-in source it reaches it with (`""`: none). */
 		make: method(obj({ server: McpServerId, transport: McpTransport, source: str() })),
 		/**
@@ -156,6 +202,15 @@ export const McpStore = mcpPlugin.local("store", {
 		setToken: method(obj({ server: McpServerId, token: str({ min: 1 }), url: str() }), bool()),
 		/** Drops MCP server `server`'s sign-in. Safe to repeat. */
 		dropToken: method(obj({ server: McpServerId })),
+		/**
+		 * Binds named secret `name` of MCP server `server` to opaque Secrets token `token` at `revision`, retiring any
+		 * replaced token. Persists only the token and revision, never secret bytes.
+		 */
+		setSecretToken: method(
+			obj({ server: McpServerId, name: SecretName, token: str({ min: 1 }), revision: str({ min: 1 }) }),
+		),
+		/** Removes named secret `name` from MCP server `server` and retires its Secrets token. Safe to repeat. */
+		dropSecretToken: method(obj({ server: McpServerId, name: SecretName })),
 		/** Takes `tokens` (gone from Secrets) off MCP server `server`'s retired ones. */
 		forget: method(obj({ server: McpServerId, tokens: arr(str()) })),
 		/** Removes MCP server `server`'s data. Safe to repeat. */
@@ -240,8 +295,9 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 		});
 		return {
 			servers,
-			make: ({ server, transport, source }, ctx) =>
-				write(
+			make: ({ server, transport, source }, ctx) => {
+				assertValidTransportConfig(transport);
+				return write(
 					server,
 					(draft) => {
 						draft.transport = transport;
@@ -249,9 +305,11 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 						draft.life = uuidv7();
 					},
 					ctx,
-				),
-			setTransport: ({ server, transport, writer, life }, ctx) =>
-				line.run(server, ctx, async (): Promise<SetTransportResult> => {
+				);
+			},
+			setTransport: ({ server, transport, writer, life }, ctx) => {
+				assertValidTransportConfig(transport);
+				return line.run(server, ctx, async (): Promise<SetTransportResult> => {
 					const work = workOf(ctx);
 					const stored = await servers.get(server, work);
 					// Gone (deleted, or never made): a live write never makes a document (`make` does).
@@ -288,7 +346,8 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 						await settle(server, token, work);
 					}
 					return "written";
-				}),
+				});
+			},
 			recover: ({ server }, ctx) =>
 				line.run(server, ctx, async () => {
 					try {
@@ -332,6 +391,48 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 					},
 					ctx,
 				),
+			setSecretToken: ({ server, name, token, revision }, ctx) => {
+				assertValidSecretName(name);
+				return write(
+					server,
+					(draft) => {
+						const previous = Object.hasOwn(draft.secrets, name) ? draft.secrets[name] : undefined;
+						if (previous !== undefined && previous.token !== token) draft.retired.push(previous.token);
+						// Rebuild on a plain object using `Object.defineProperty` (Chord's draft proxy rejects `defineProperty`
+						// directly on overlay proxies) so property installation never touches prototype chains.
+						const nextSecrets: Record<string, StoredSecretBinding> = {};
+						for (const [key, binding] of Object.entries(draft.secrets)) {
+							Object.defineProperty(nextSecrets, key, {
+								value: binding,
+								writable: true,
+								enumerable: true,
+								configurable: true,
+							});
+						}
+						Object.defineProperty(nextSecrets, name, {
+							value: { token, revision },
+							writable: true,
+							enumerable: true,
+							configurable: true,
+						});
+						draft.secrets = nextSecrets;
+					},
+					ctx,
+				);
+			},
+			dropSecretToken: ({ server, name }, ctx) => {
+				assertValidSecretName(name);
+				return write(
+					server,
+					(draft) => {
+						const current = Object.hasOwn(draft.secrets, name) ? draft.secrets[name] : undefined;
+						if (current === undefined) return;
+						draft.retired.push(current.token);
+						delete draft.secrets[name];
+					},
+					ctx,
+				);
+			},
 			forget: ({ server, tokens }, ctx) =>
 				write(
 					server,
@@ -379,4 +480,258 @@ function retire(draft: StoredServer): void {
 /** Whether `next` is an HTTP server at `old`'s address. */
 function sameAddress(old: StoredServer["transport"], next: McpTransport): boolean {
 	return old?.kind === "http" && next.kind === "http" && old.url === next.url;
+}
+
+/** Rejects malformed `headers` / `env` configuration values at the store write boundary. */
+function assertValidTransportConfig(transport: McpTransport): void {
+	const error = validateMcpTransportConfig(transport);
+	if (error !== undefined) throw invalid("args", `mcp: ${error}`);
+}
+
+/** Rejects malformed secret names at the store write boundary. */
+function assertValidSecretName(name: string): void {
+	if (!isValidSecretName(name)) throw invalid("args", "mcp: malformed secret name");
+}
+
+/** Failure codes for secret resolution (errors name only secret/key identifiers, never values). */
+export type McpSecretErrorCode =
+	| "invalid_reference"
+	| "missing"
+	| "unavailable"
+	| "invalid_payload"
+	| "missing_key"
+	| "invalid_value";
+
+/** A pasted credential can pass the secret-name grammar but must never appear in diagnostics. */
+const RAW_CREDENTIAL_RE =
+	/^(?:sk[-_]|rk_(?:live|test)_|gh[pousr]_|github_pat_|xox[baprs]-|AIza|eyJ[\w-]+\.|(?:AKIA|ASIA)[0-9A-Z]{16})/;
+
+/** Error thrown when resolving an MCP `SecretReference` fails, before a transport has values to redact. */
+export class McpSecretError extends Error {
+	readonly code: McpSecretErrorCode;
+	readonly secret: string;
+	readonly key?: string;
+
+	constructor(code: McpSecretErrorCode, secret: string, message: string, key?: string) {
+		const credentials = [secret, key].filter(
+			(name): name is string => name !== undefined && RAW_CREDENTIAL_RE.test(name),
+		);
+		super(redactMcpSecretValues(message, credentials));
+		this.name = "McpSecretError";
+		this.code = code;
+		this.secret = redactMcpSecretValues(secret, credentials);
+		if (key !== undefined) this.key = redactMcpSecretValues(key, credentials);
+	}
+}
+
+/** Minimal server-side reader for Roam Secrets bytes (satisfied by `Reference<typeof Secrets>`). */
+export interface SecretBytesReader {
+	get(request: { readonly thing: ThingId; readonly token: string }, context: Context): Promise<Uint8Array>;
+}
+
+/** Resolved header/env record together with the secret-backed values to redact from logs, errors and telemetry. */
+export interface ResolvedConfigMap {
+	readonly resolved: Record<string, string>;
+	readonly secretValues: readonly string[];
+}
+
+/** Cached decoded secret payload bound to a specific `(token, revision)` pair. */
+type CachedSecret = {
+	readonly token: string;
+	readonly revision: string;
+	readonly raw: string;
+};
+
+/** Disallowed control characters in resolved HTTP header values. */
+const HEADER_CONTROL_CHARS = /[\r\n\0]/;
+
+/**
+ * Per-server / per-connection resolver for MCP `SecretReference` values backed by Roam Secrets.
+ * Reads encrypted bytes only at connection time, zeroes temporary buffers immediately, caches by `(token, revision)`,
+ * and refreshes automatically when a secret's token or revision changes or on explicit `invalidate()` / reconnect.
+ */
+export class McpSecretResolver {
+	readonly #server: McpServerId;
+	readonly #secrets: SecretBytesReader;
+	readonly #cache = new Map<string, CachedSecret>();
+
+	constructor(server: McpServerId, secrets: SecretBytesReader) {
+		this.#server = server;
+		this.#secrets = secrets;
+	}
+
+	/** Number of currently cached secret entries (never exposes values). */
+	cachedCount(): number {
+		return this.#cache.size;
+	}
+
+	/** Invalidates one cached secret by name, or the entire per-connection cache when omitted. */
+	invalidate(name?: string): void {
+		if (name === undefined) this.#cache.clear();
+		else this.#cache.delete(name);
+	}
+
+	/** Resolves one `McpConfigValue` against `bindings`, loading from Roam Secrets only on cache miss. */
+	async resolveValue(
+		value: McpConfigValue,
+		bindings: Readonly<Record<string, StoredSecretBinding>>,
+		context: Context,
+	): Promise<{ readonly value: string; readonly fromSecret: boolean }> {
+		if (typeof value === "string") return { value, fromSecret: false };
+		const refError = validateSecretReference(value);
+		if (refError !== undefined) {
+			throw new McpSecretError("invalid_reference", value.secret, `mcp: ${refError}`, value.key);
+		}
+		const binding = Object.hasOwn(bindings, value.secret) ? bindings[value.secret] : undefined;
+		if (binding === undefined) {
+			throw new McpSecretError(
+				"missing",
+				value.secret,
+				`mcp: secret "${value.secret}" is not configured`,
+				value.key,
+			);
+		}
+		const raw = await this.#loadRaw(value.secret, binding, context, value.key);
+		if (value.key === undefined) return { value: raw, fromSecret: true };
+		return { value: extractSecretKey(raw, value.secret, value.key), fromSecret: true };
+	}
+
+	/** Resolves an HTTP header map, validating resolved header values and returning values to redact. */
+	async resolveHeaders(
+		headers: Readonly<Record<string, McpConfigValue>> | undefined,
+		bindings: Readonly<Record<string, StoredSecretBinding>>,
+		context: Context,
+	): Promise<ResolvedConfigMap> {
+		const resolved: Record<string, string> = {};
+		const secretValues: string[] = [];
+		if (headers === undefined) return { resolved, secretValues };
+		for (const [name, entry] of Object.entries(headers)) {
+			const next = await this.resolveValue(entry, bindings, context);
+			if (HEADER_CONTROL_CHARS.test(next.value)) {
+				const secretName = typeof entry === "string" ? "" : entry.secret;
+				const secretKey = typeof entry === "string" ? undefined : entry.key;
+				throw new McpSecretError(
+					"invalid_value",
+					secretName,
+					secretName === ""
+						? `mcp: header "${name}" contains disallowed control characters`
+						: `mcp: secret "${secretName}" for header "${name}" contains disallowed control characters`,
+					secretKey,
+				);
+			}
+			Object.defineProperty(resolved, name, {
+				value: next.value,
+				writable: true,
+				enumerable: true,
+				configurable: true,
+			});
+			if (next.fromSecret && next.value !== "") secretValues.push(next.value);
+		}
+		return { resolved, secretValues };
+	}
+
+	/** Resolves a stdio environment map, validating resolved values and returning values to redact. */
+	async resolveEnv(
+		env: Readonly<Record<string, McpConfigValue>> | undefined,
+		bindings: Readonly<Record<string, StoredSecretBinding>>,
+		context: Context,
+	): Promise<ResolvedConfigMap> {
+		const resolved: Record<string, string> = {};
+		const secretValues: string[] = [];
+		if (env === undefined) return { resolved, secretValues };
+		for (const [name, entry] of Object.entries(env)) {
+			const next = await this.resolveValue(entry, bindings, context);
+			if (next.value.includes("\0")) {
+				const secretName = typeof entry === "string" ? "" : entry.secret;
+				const secretKey = typeof entry === "string" ? undefined : entry.key;
+				throw new McpSecretError(
+					"invalid_value",
+					secretName,
+					secretName === ""
+						? `mcp: environment variable "${name}" contains a NUL character`
+						: `mcp: secret "${secretName}" for environment variable "${name}" contains a NUL character`,
+					secretKey,
+				);
+			}
+			Object.defineProperty(resolved, name, {
+				value: next.value,
+				writable: true,
+				enumerable: true,
+				configurable: true,
+			});
+			if (next.fromSecret && next.value !== "") secretValues.push(next.value);
+		}
+		return { resolved, secretValues };
+	}
+
+	async #loadRaw(
+		name: string,
+		binding: StoredSecretBinding,
+		context: Context,
+		key: string | undefined,
+	): Promise<string> {
+		const cached = this.#cache.get(name);
+		if (cached !== undefined && cached.token === binding.token && cached.revision === binding.revision) {
+			return cached.raw;
+		}
+		let bytes: Uint8Array;
+		try {
+			bytes = await this.#secrets.get({ thing: this.#server, token: binding.token }, context);
+		} catch {
+			throw new McpSecretError("unavailable", name, `mcp: secret "${name}" could not be resolved`, key);
+		}
+		let raw: string;
+		try {
+			raw = new TextDecoder().decode(bytes);
+		} finally {
+			bytes.fill(0);
+		}
+		this.#cache.set(name, { token: binding.token, revision: binding.revision, raw });
+		return raw;
+	}
+}
+
+/** Extracts string field `key` from a JSON-encoded secret payload without ever quoting the payload in errors. */
+function extractSecretKey(raw: string, secret: string, key: string): string {
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(raw);
+	} catch {
+		throw new McpSecretError(
+			"invalid_payload",
+			secret,
+			`mcp: secret "${secret}" is not a JSON object containing key "${key}"`,
+			key,
+		);
+	}
+	if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+		throw new McpSecretError(
+			"invalid_payload",
+			secret,
+			`mcp: secret "${secret}" is not a JSON object containing key "${key}"`,
+			key,
+		);
+	}
+	const record = parsed as Record<string, unknown>;
+	if (!Object.hasOwn(record, key) || typeof record[key] !== "string") {
+		throw new McpSecretError(
+			"missing_key",
+			secret,
+			`mcp: secret "${secret}" does not contain string key "${key}"`,
+			key,
+		);
+	}
+	return record[key];
+}
+
+/** All unique secret names referenced by `transport`'s `headers` or `env`. */
+export function referencedSecretsOf(transport: StoredServer["transport"]): readonly string[] {
+	if (transport === null) return [];
+	const values = transport.kind === "http" ? transport.headers : transport.env;
+	if (values === undefined) return [];
+	const names = new Set<string>();
+	for (const entry of Object.values(values)) {
+		if (typeof entry !== "string") names.add(entry.secret);
+	}
+	return [...names];
 }

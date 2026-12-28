@@ -12,6 +12,8 @@ import {
 	obj,
 	oneOf,
 	Server,
+	Session,
+	SessionId,
 	type Static,
 	str,
 	WorkspaceId,
@@ -26,6 +28,12 @@ export const SkillSource = oneOf("user", "project");
 /** The switch a skill comes by. */
 export type SkillSource = Static<typeof SkillSource>;
 
+/** Where a skill in the worker's merged list comes from: a filesystem switch, or a plugin's contribution. */
+export const OfferedSkillSource = oneOf("user", "project", "plugin");
+
+/** Where a skill in the worker's merged list comes from. */
+export type OfferedSkillSource = Static<typeof OfferedSkillSource>;
+
 /** A skill: its name and description (its `SKILL.md`'s frontmatter), its file's full path, its switch. */
 export const Skill = obj({
 	name: str(),
@@ -38,6 +46,24 @@ export const Skill = obj({
 
 /** A skill (see `Skill`). */
 export type Skill = Static<typeof Skill>;
+
+/** A skill offered on a session's worker: from a filesystem switch or a plugin contribution. */
+export type OfferedSkill = Omit<Skill, "source"> & { readonly source: OfferedSkillSource };
+
+/** Only the name and hint reach the picker, never the worker's skill bodies, files, or machine paths. */
+const SkillHint = obj({ name: str(), description: str() });
+
+export type SkillHint = Static<typeof SkillHint>;
+
+/** The session worker's plugin skills, including those only a person can invoke. */
+export const BundledSkills = promptPlugin.remote("bundled-skills", {
+	version: 1,
+	params: { session: SessionId },
+	hostAddress: ({ session }) => Session({ session }),
+	admission: obj({}),
+	state: { skills: arr(SkillHint) },
+	ticks: { read: { gives: ["skills"] } },
+});
 
 /** A `SKILL.md` left out for having no description: its full path, its switch. */
 export const Skipped = obj({ path: str(), source: SkillSource });
@@ -60,11 +86,11 @@ export type FoundSkills = Static<typeof FoundSkills>;
  * rule that refused.
  */
 export const SkillsList = promptPlugin.remote("skills-list", {
-	// 2: how the look stands and what it found are one value, `looked` (version 1's holders are refused).
-	version: 2,
+	// 3: before a session has a worker, the composer also reads the server's plugin hints.
+	version: 3,
 	params: { workspace: WorkspaceId, machine: ListedMachine, folder: ListedFolder },
 	hostAddress: () => Server(),
 	// The machine's kind, from the server's answer: which connector reaches it.
 	admission: obj({ kind: KindName, within: LookWithin }),
-	state: { looked: lookedOf(FoundSkills) },
+	state: { looked: lookedOf(FoundSkills), bundled: arr(SkillHint) },
 });

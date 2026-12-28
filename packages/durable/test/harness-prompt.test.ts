@@ -91,9 +91,11 @@ function section(key: string, render: PromptSection<ToolRegistration>["render"],
 	return tag === undefined ? { key, render } : { key, render, tag };
 }
 
+const promptAgent = resolveAgent(undefined, createRegistry().snapshot(), resolveSettings(undefined), () => {});
 const input: PromptInput<ToolRegistration> = {
 	conversationId: 1 as never,
-	agent: { thinkingLevel: "off", extensions: [], tools: [], callable: [], deferred: [], sections: [] },
+	agent: promptAgent,
+	policy: promptAgent.policy,
 	env: undefined,
 	shown: {},
 	read: { snapshot: async () => undefined, snapshotAsOf: async () => undefined },

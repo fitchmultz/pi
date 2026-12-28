@@ -72,7 +72,7 @@ async function request(op, json) {
 	}
 }
 Object.assign(connection, { request });
-const env = new RemoteExecutionEnv({ connection, id: "env-benchmark", cwd: "/fixture" });
+const env = new RemoteExecutionEnv({ connection, id: "env-benchmark", cwd: "/fixture", ...RemoteExecutionEnv.target(info) });
 /** @type {number[]} */
 const samples = [];
 let result;

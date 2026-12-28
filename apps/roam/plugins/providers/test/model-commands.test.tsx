@@ -9,7 +9,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { defineFacet, plugin, Translations } from "@earendil-works/pi-roam/v1";
+import { defineFacet, plugin, Translations, type WorkspaceId } from "@earendil-works/pi-roam/v1";
 import { type ModelChoice, THINKING_LEVELS } from "@earendil-works/pi-roam/v1/harness";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
 import { type ComponentPage, componentPage } from "@earendil-works/pi-roam/v1/testing/component";
@@ -17,8 +17,10 @@ import { type Command, CommandScope, command, useCommand } from "@earendil-works
 import { waitFor } from "@testing-library/dom";
 import { menuClosed, pickRow as pick, menuRows as rows } from "../../../test/command-menu.ts";
 import { onPlatform } from "../../../test/platform.ts";
-import type { ModelId, ModelInfo, ProviderId, ProviderRows } from "../contract.ts";
-import { ModelCommands, ThinkingChoices } from "../contract.web.ts";
+import { worldPage } from "../../../test/world-page.tsx";
+import { builtInKindOf, type ModelId, type ModelInfo, type ProviderId, type ProviderRows } from "../contract.ts";
+import { ModelCommands, ModelPicker, ThinkingChoices, useChosenModel, useSessionModels } from "../contract.web.ts";
+import { configured, signedIn } from "./provider-case.node.ts";
 
 const [anthropic, openai] = [ids.thing("anthropic"), ids.thing("openai")] as ProviderId[];
 
@@ -56,16 +58,19 @@ const picked: { readonly holder: string; readonly choice: ModelChoice }[] = [];
 function Holder({
 	name,
 	value,
+	applied,
 	models = ROWS,
 }: {
 	readonly name: string;
 	readonly value: ModelChoice | null;
+	readonly applied?: ModelChoice;
 	readonly models?: readonly ProviderRows[] | undefined;
 }) {
 	return (
 		<CommandScope>
 			<button data-holder={name} type="button" />
 			<ModelCommands
+				applied={applied}
 				models={models}
 				onChange={(choice) => void picked.push({ holder: name, choice })}
 				value={value}
@@ -145,6 +150,143 @@ async function openMenu(page: ComponentPage, name?: string): Promise<void> {
 
 describe("the model commands", () => {
 	onPlatform("Win32");
+
+	it("switches a custom Google model to GenerateContent and back from the command menu", async () => {
+		const { page, provider } = await worldPage(
+			{ as: "owner", builtIns: ["commands", "providers", "mentions", "transcript", "things", "preferences"] },
+			async ({ pi, person }) => {
+				const provider = await signedIn(builtInKindOf("google")!.name, { workspace: pi, person, name: "Gem" });
+				await configured(provider, { models: [{ id: "custom-neon", api: "google-interactions" }] });
+				return { provider };
+			},
+		);
+		function GoogleHolder({ workspace }: { readonly workspace: WorkspaceId }) {
+			const models = useSessionModels(workspace, "new");
+			const model = "custom-neon" as ModelId;
+			const chosen = useChosenModel(models.kind === "ready" ? models.rows : undefined, {
+				provider,
+				model,
+				thinking: "high",
+			});
+			if (models.kind !== "ready") return null;
+			const listed = models.rows.find((row) => row.provider === provider)?.models;
+			return (
+				<>
+					{listed?.map((m) => (
+						<span key={m.model} data-google-model={m.model} />
+					))}
+					{listed?.length === 0 ? <output>none listed</output> : null}
+					<output>{chosen?.model.googleApi}</output>
+					<Holder models={models.rows} name="google" value={{ provider, model, thinking: "high" }} />
+				</>
+			);
+		}
+		page.render(<GoogleHolder workspace={page.pi} />);
+		await page.screen.findByText("interactions");
+		for (const [label, route] of [
+			["Generate content", "generate-content"],
+			["Interactions", "interactions"],
+		] as const) {
+			await openMenu(page, "google");
+			await page.user.type(document.querySelector<HTMLElement>("[data-command-menu] input")!, "/google-api");
+			await pick(page, "Google API…");
+			await pick(page, label);
+			await waitFor(menuClosed);
+			await page.screen.findByText(route);
+		}
+		// A session can keep using a model after the owner hides it from new choices.
+		const listed = [...document.querySelectorAll<HTMLElement>("[data-google-model]")];
+		await configured(provider, {
+			overrides: Object.fromEntries(listed.map((row) => [row.dataset.googleModel!, { hidden: true }])),
+		});
+		await page.screen.findByText("none listed");
+		await page.screen.findByText("interactions");
+		await openMenu(page, "google");
+		await pick(page, "Google API…");
+		await waitFor(() => assert.deepEqual(checked(), ["Interactions"]));
+		await pick(page, "Generate content");
+		await waitFor(menuClosed);
+		await page.screen.findByText("generate-content");
+		await openMenu(page, "google");
+		await pick(page, "Google API…");
+		await waitFor(() => assert.deepEqual(checked(), ["Generate content"]));
+		assert.ok(page.screen.getByText("none listed"));
+	});
+
+	it("shows persistent on a hidden pinned Astra and switches back to fixed effort without listing it", async () => {
+		const model = "gpt-6.3-astra" as ModelId;
+		const { page, provider } = await worldPage(
+			{ as: "owner", builtIns: ["commands", "providers", "mentions", "transcript", "things", "preferences"] },
+			async ({ pi, person }) => {
+				const provider = await signedIn(builtInKindOf("openai")!.name, { workspace: pi, person, name: "OpenAI" });
+				await configured(provider, {
+					models: [
+						{ id: model, api: "openai-responses", reasoning: true, compat: { supportsPersistentMode: true } },
+					],
+					overrides: { [model]: { hidden: true } },
+				});
+				return { provider };
+			},
+		);
+		const value: ModelChoice = { provider, model, thinking: "high", persistence: "persistent" };
+		function AstraHolder() {
+			const models = useSessionModels(page.pi, "new");
+			if (models.kind !== "ready") return null;
+			return (
+				<>
+					<output>
+						{models.rows.some((row) => row.models.some((m) => m.model === model)) ? "listed" : "hidden"}
+					</output>
+					<ModelPicker models={models.rows} value={value} />
+					<Holder models={models.rows} name="astra" value={value} />
+				</>
+			);
+		}
+		page.render(<AstraHolder />);
+		await page.screen.findByText("hidden");
+		await page.screen.findByText("persistent");
+		await openMenu(page, "astra");
+		await pick(page, "Thinking level…");
+		await waitFor(() => assert.deepEqual(checked(), ["persistent"]));
+		await pick(page, "high");
+		await waitFor(menuClosed);
+		assert.deepEqual(picked.at(-1), { holder: "astra", choice: { ...value, persistence: "standard" } });
+	});
+
+	it("opts out of inherited persistent reasoning when selecting fixed effort", async () => {
+		const page = await opened();
+		const astra: ModelInfo = { ...model("GPT-6.3 Astra", true), persistent: { clocks: ["client"] } };
+		const value: ModelChoice = { provider: openai, model: astra.model, thinking: "high" };
+		page.render(
+			<Holder
+				models={[{ ...ROWS[0]!, models: [astra] }]}
+				name="a"
+				value={value}
+				applied={{ ...value, persistence: "persistent" }}
+			/>,
+		);
+		await openMenu(page, "a");
+		await pick(page, "Thinking level…");
+		await waitFor(() => assert.deepEqual(checked(), ["persistent"]));
+		await pick(page, "low");
+		await waitFor(menuClosed);
+		assert.deepEqual(picked, [{ holder: "a", choice: { ...value, thinking: "low", persistence: "standard" } }]);
+	});
+
+	it("chooses persistent reasoning without losing the previous effort on Astra", async () => {
+		const page = await opened();
+		const astra: ModelInfo = { ...model("GPT-6.3 Astra", true), persistent: { clocks: ["hosted", "client"] } };
+		const value: ModelChoice = { provider: openai, model: astra.model, thinking: "high" };
+		page.render(<Holder models={[{ ...ROWS[0]!, models: [astra] }]} name="a" value={value} />);
+		await openMenu(page, "a");
+		await pick(page, "Thinking level…");
+		await waitFor(() => assert.deepEqual(rows(), [...THINKING_LEVELS, "persistent"]));
+		await page.user.type(document.querySelector<HTMLElement>("[data-command-menu] input")!, "pers");
+		await waitFor(() => assert.deepEqual(rows(), ["persistent"]));
+		await page.user.keyboard("{Enter}");
+		await waitFor(menuClosed);
+		assert.deepEqual(picked, [{ holder: "a", choice: { ...value, persistence: "persistent" } }]);
+	});
 
 	it("apply only while a holder mounts them", async () => {
 		const page = await opened();

@@ -267,6 +267,76 @@ describe("the picker's thinking levels", () => {
 		);
 	const checked = () => document.querySelector<HTMLElement>('[data-providers-level][aria-selected="true"]');
 
+	it("selecting the displayed fixed effort overrides inherited persistent reasoning", async () => {
+		const page = await componentPage({ builtIns: ["things"], viewport: PHONE });
+		const picks: ModelChoice[] = [];
+		const astra: ModelInfo = { ...sparse, persistent: { clocks: ["client"] } };
+		const value: ModelChoice = { model: astra.model, provider: alpha, thinking: "high" };
+		page.render(
+			<ModelPickerView
+				models={[{ ...rows[0]!, models: [astra] }]}
+				value={value}
+				onChange={(choice) => picks.push(choice)}
+				variant="ghost"
+			/>,
+		);
+		await page.user.click(await drawn(TRIGGER));
+		await waitFor(() => assert.equal(checked()?.dataset.providersLevel, "high"));
+		await page.user.click(await drawn(OPEN_HIGH));
+		await waitFor(() => assert.deepEqual(picks, [{ ...value, persistence: "standard" }]));
+	});
+
+	it("shows inherited persistent reasoning without replacing the saved effort", async () => {
+		const page = await componentPage({ builtIns: ["things"], viewport: PHONE });
+		const picks: ModelChoice[] = [];
+		const astra: ModelInfo = { ...sparse, persistent: { clocks: ["client"] } };
+		const value: ModelChoice = { model: astra.model, provider: alpha, thinking: "high" };
+		page.render(
+			<ModelPickerView
+				applied={{ ...value, thinking: "low", persistence: "persistent" }}
+				models={[{ ...rows[0]!, models: [astra] }]}
+				value={value}
+				onChange={(choice) => picks.push(choice)}
+				variant="ghost"
+			/>,
+		);
+		const trigger = await drawn(TRIGGER);
+		assert.equal(trigger.textContent, "persistent");
+		await page.user.click(trigger);
+		await waitFor(() => assert.equal(checked()?.dataset.providersLevel, "persistent"));
+		assert.deepEqual(picks, []);
+		await page.user.click(await drawn(OPEN_HIGH));
+		await waitFor(() => assert.deepEqual(picks, [{ ...value, persistence: "standard" }]));
+	});
+
+	it("fits persistent thinking in a phone toolbar and returns to fixed effort", async () => {
+		const page = await componentPage({ builtIns: ["things"], viewport: PHONE });
+		const picks: ModelChoice[] = [];
+		const astra: ModelInfo = {
+			...model("GPT-6.3 Astra"),
+			reasoning: true,
+			thinkingLevels: ["high", "max"],
+			persistent: { clocks: ["hosted", "client"] },
+		};
+		const value: ModelChoice = { model: astra.model, provider: alpha, thinking: "high", persistence: "persistent" };
+		page.render(
+			<ModelPickerView
+				models={[{ ...rows[0]!, models: [astra] }]}
+				value={value}
+				onChange={(choice) => picks.push(choice)}
+				variant="ghost"
+			/>,
+		);
+		const trigger = await drawn(TRIGGER);
+		assert.equal(trigger.textContent, "persistent");
+		assert.ok(trigger.getBoundingClientRect().right <= window.innerWidth);
+		await page.user.click(trigger);
+		await waitFor(() => assert.equal(checked()?.dataset.providersLevel, "persistent"));
+		assert.ok(document.documentElement.scrollWidth <= window.innerWidth);
+		await page.user.click(await drawn(OPEN_HIGH));
+		await waitFor(() => assert.deepEqual(picks, [{ ...value, persistence: "standard" }]));
+	});
+
 	for (const variant of ["field", "ghost", "rows"] as const)
 		it(`are the model's own, the one it runs at shown and checked, and showing it writes nothing (${variant})`, async () => {
 			const page = await componentPage({ builtIns: ["things"] });

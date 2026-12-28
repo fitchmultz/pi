@@ -14,11 +14,11 @@ import {
 	remoteUploadsDir,
 } from "@earendil-works/pi-roam/v1/server";
 import {
+	keptJobs,
 	keptTerminals,
 	type MachineConnection,
 	type MachineConnector,
 	type MachineHost,
-	type MachinePlatform,
 } from "@earendil-works/pi-roam/v1/server/environments";
 import { RadiusMachine, type RadiusMachineId } from "./contract.ts";
 import type { RadiusChannels } from "./machine-channels.ts";
@@ -53,16 +53,19 @@ async function connectMachine(
 		transport: async (token, events) =>
 			relayed(await channels.target({ machine, holder }, BACKGROUND_CONTEXT), token, events),
 	});
-	const env = new RemoteExecutionEnv({ connection, id: filesOf(machine), cwd: ROOT });
-	let platform: MachinePlatform;
+	let env: RemoteExecutionEnv;
+	let info: MachineHost["info"];
+	let jobs: MachineHost["jobs"];
 	let home: FolderPath;
 	let uploads: string;
 	try {
-		const info = await connection.info(context.abortSignal);
-		platform = info.os === "windows" ? "windows" : "posix";
-		uploads = remoteUploadsDir(info);
+		const hello = await connection.info(context.abortSignal);
+		if (hello.features?.includes("keptJobs")) jobs = keptJobs(connection);
+		info = RemoteExecutionEnv.target(hello);
+		env = new RemoteExecutionEnv({ connection, id: filesOf(machine), cwd: ROOT, ...info });
+		uploads = remoteUploadsDir(hello);
 		// The account's home as the machine spells it (`$HOME` can name it through a link), once per connect.
-		const placed = await placedFolder(env, info.home, context);
+		const placed = await placedFolder(env, hello.home, context);
 		if (!placed.ok) throw placed.error;
 		home = placed.value;
 	} catch (error) {
@@ -72,11 +75,13 @@ async function connectMachine(
 	const http = connectionFetch(connection);
 	const host: MachineHost = {
 		env,
+		info,
 		hidden: [],
-		platform,
+		platform: info.os === "win32" ? "windows" : "posix",
 		home,
 		uploads,
 		terminals: keptTerminals(connection),
+		jobs,
 		fetch: http.fetch,
 	};
 	connections.set(host, connection);

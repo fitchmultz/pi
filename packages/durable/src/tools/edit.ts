@@ -1,5 +1,6 @@
+import type { Context } from "@earendil-works/chord/context";
 import { arr, obj, type Static, str } from "@earendil-works/pi-schema";
-import type { FileError } from "../env/index.ts";
+import type { ExecutionEnv, FileError } from "../env/index.ts";
 import { defineTool } from "../harness/define.ts";
 import type { ToolRegistration } from "../harness/types.ts";
 import {
@@ -11,6 +12,7 @@ import {
 } from "./edit-diff.ts";
 import { requireEnv } from "./env.ts";
 import { withFileMutationQueue } from "./file-mutation-queue.ts";
+import { withMissingPathHint } from "./missing-path.ts";
 import { resolveReadToolPath } from "./path-utils.ts";
 
 const replaceEditSchema = obj(
@@ -86,8 +88,16 @@ function validateEditInput(input: EditToolInput): { path: string; edits: Edit[] 
 	return { path: input.path, edits: input.edits };
 }
 
-function editAccessError(path: string, error: FileError): Error {
-	return new Error(`Could not edit file: ${path}. Error code: ${error.code}.`, { cause: error });
+async function editAccessError(
+	env: ExecutionEnv,
+	path: string,
+	absolutePath: string,
+	error: FileError,
+	context: Context,
+): Promise<Error> {
+	const base = `Could not edit file: ${path}. Error code: ${error.code}.`;
+	const message = error.code === "not_found" ? await withMissingPathHint(env, base, absolutePath, context) : base;
+	return new Error(message, { cause: error });
 }
 
 export function createEditTool(): ToolRegistration<typeof editSchema, EditToolDetails> {
@@ -110,13 +120,13 @@ export function createEditTool(): ToolRegistration<typeof editSchema, EditToolDe
 				async () => {
 					if (context.abortSignal?.aborted) throw new Error("Operation aborted");
 					const info = await env.fileInfo(absolutePath, context);
-					if (!info.ok) throw editAccessError(path, info.error);
+					if (!info.ok) throw await editAccessError(env, path, absolutePath, info.error, context);
 					if (info.value.kind !== "file" && info.value.kind !== "symlink") {
 						throw new Error(`Could not edit file: ${path}. Path is not a file.`);
 					}
 
 					const readResult = await env.readBinaryFile(absolutePath, context);
-					if (!readResult.ok) throw editAccessError(path, readResult.error);
+					if (!readResult.ok) throw await editAccessError(env, path, absolutePath, readResult.error, context);
 					if (context.abortSignal?.aborted) throw new Error("Operation aborted");
 
 					let rawContent: string;
@@ -140,7 +150,7 @@ export function createEditTool(): ToolRegistration<typeof editSchema, EditToolDe
 						bom +
 						(content === normalizedContent ? newContent : applyReplacementsToOriginal(content, replacements));
 					const writeResult = await env.writeFile(absolutePath, finalContent, context);
-					if (!writeResult.ok) throw editAccessError(path, writeResult.error);
+					if (!writeResult.ok) throw await editAccessError(env, path, absolutePath, writeResult.error, context);
 					if (context.abortSignal?.aborted) throw new Error("Operation aborted");
 
 					const details: EditToolDetails = {

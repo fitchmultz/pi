@@ -85,6 +85,8 @@ export interface FileInfo {
 	kind: FileKind;
 	size: number;
 	mtimeMs: number;
+	/** POSIX permission and special bits (0o7777), where available. */
+	mode?: number;
 }
 
 export interface TextLine {
@@ -387,6 +389,11 @@ export interface ShellExecOptions {
 	inheritEnv?: boolean;
 	timeout?: number;
 	/**
+	 * Bytes or text written to stdin, then EOF. Not available when a shell reads the command itself from standard input
+	 * (such as legacy WSL `bash.exe -s`), which returns `ExecutionError("spawn_error", ...)`.
+	 */
+	stdin?: string | Uint8Array;
+	/**
 	 * Every decoded chunk of stdout and stderr as it arrives, in arrival order, with the stream it came from: raw,
 	 * unbounded, and unthrottled. Each stream is decoded separately, so a character split across chunks survives.
 	 */
@@ -426,6 +433,8 @@ export interface ShellOutputSkip {
 	newlines: number;
 	/** Whether the omitted text ends with a newline. */
 	endsWithNewline: boolean;
+	/** UTF-8 bytes after the last newline of the omitted text, when `!endsWithNewline`. */
+	trailingLineBytes?: number;
 }
 
 export interface ShellOutputInfo {
@@ -455,7 +464,11 @@ export interface Shell {
 	cleanup(context: Context): Promise<void>;
 }
 
-export interface ExecutionEnv extends FileSystem, Shell {}
+export interface ExecutionEnv extends FileSystem, Shell {
+	/** The machine running commands, in Node's `process.platform` and `process.arch` spelling. */
+	readonly os: string;
+	readonly arch: string;
+}
 
 export { rangeDecoder, StreamDecoder, startsWithBom } from "./decode.ts";
 export { LineScanner } from "./line-scan.ts";

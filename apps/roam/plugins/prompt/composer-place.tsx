@@ -77,13 +77,14 @@ function Located<I>(
 
 /**
  * What a source's list at a location offers: still coming, nothing (no Use on the machine: the list refused; or no
- * thing of the kind applies there), not known for a failure (its words), or the entries offered.
+ * thing of the kind applies there), not known for a failure (its words), or the entries offered (partial while
+ * more may come).
  */
 export type Listed<E> =
 	| { readonly kind: "waiting" }
 	| { readonly kind: "nothing" }
 	| { readonly kind: "failed"; readonly error: string }
-	| { readonly kind: "ready"; readonly entries: readonly E[] };
+	| { readonly kind: "partial" | "ready"; readonly entries: readonly E[]; readonly error?: string };
 
 /**
  * What the list `hold` (its look `looked` once ready) offers by `switches` (`offer` picks the entries of a find, once
@@ -125,8 +126,14 @@ export function useReportListed<I, E>(
 				return report({ query, items: [], done: true });
 			case "failed":
 				return report({ query, items: [], done: true, error: listed.error });
+			case "partial":
 			case "ready":
-				return report({ query, items: match(listed.entries, query), done: true });
+				return report({
+					query,
+					items: match(listed.entries, query),
+					done: listed.kind === "ready",
+					error: listed.error,
+				});
 		}
 	}, [listed, query, report, match]);
 }

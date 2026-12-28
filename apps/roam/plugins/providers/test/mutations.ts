@@ -406,16 +406,9 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a request carries pi-ai's provider id",
 		file: `${P}/held-provider.ts`,
-		find: "baseUrl: model.baseUrl, provider: provider.id }, options);",
-		replace: "baseUrl: model.baseUrl }, options);",
-		tests: [`${P}/test/held-provider.test.ts`],
-	},
-	{
-		rule: "ERNDL-1422: a bound request carries pi-ai's provider id",
-		file: `${P}/held-provider.ts`,
-		find: "const sent = { ...chat, baseUrl: at.destination, provider: provider.id };",
-		replace: "const sent = { ...chat, baseUrl: at.destination };",
-		tests: [`${P}/test/models-in-use.test.ts`],
+		find: "const sent = { ...chat, baseUrl, provider: provider.id };",
+		replace: "const sent = { ...chat, baseUrl };",
+		tests: [`${P}/test/held-provider.test.ts`, `${P}/test/models-in-use.test.ts`],
 	},
 	{
 		rule: "a provider only for a held model provider with Use",
@@ -427,16 +420,16 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a request keeps the account's endpoint",
 		file: `${P}/held-provider.ts`,
-		find: "baseUrl: model.baseUrl, ",
-		replace: "",
+		find: "const sent = { ...chat, baseUrl, provider: provider.id };",
+		replace: "const sent = { ...chat, provider: provider.id };",
 		tests: [`${P}/test/held-provider.test.ts`],
 	},
 	{
 		rule: "a model in use stays defined while it is fetched again",
 		file: `${P}/models-in-use.ts`,
-		find: "this.#fetch(held, provider, state, model);",
+		find: "this.#fetch(held, provider, state, model, pinned);",
 		replace:
-			"changed = state.definitions.delete(model) || changed;\n\t\t\tthis.#fetch(held, provider, state, model);",
+			"changed = state.definitions.delete(model) || changed;\n\t\t\tthis.#fetch(held, provider, state, model, pinned);",
 		tests: [`${P}/test/models-in-use.test.ts`],
 	},
 	{
@@ -504,8 +497,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a session's model rows are named as its list names them",
 		file: `${P}/contract.web.ts`,
-		find: "rows.push({ provider, name, providerName, models: models.rows });",
-		replace: "rows.push({ provider, name: providerName, providerName, models: models.rows });",
+		find: "rows.push({\n\t\t\t\tprovider,\n\t\t\t\tname,",
+		replace: "rows.push({\n\t\t\t\tprovider,\n\t\t\t\tname: providerName,",
 		tests: [`${P}/test/contract.web.test.tsx`],
 	},
 	{
@@ -722,7 +715,7 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a level picked keeps the model and sets the level",
 		file: `${P}/model-picker.tsx`,
-		find: "onChange({ ...value, thinking: next });",
+		find: "onChange(choice);",
 		replace: "onChange({ ...value });",
 		tests: [`${P}/test/model-picker.component.test.tsx`],
 		fails: '"a/sonnet/high"',
@@ -752,10 +745,10 @@ const MUTATIONS: readonly Mutation[] = [
 		fails: "a reselect reported no change",
 	},
 	{
-		rule: "the level there is, picked again, changes nothing",
+		rule: "a reselected fixed level without persistent support changes nothing",
 		file: `${P}/model-picker.tsx`,
-		find: "if (next === null || next === shown) return;",
-		replace: "if (next === null) return;",
+		find: "if (choice === value) return;",
+		replace: "",
 		tests: [`${P}/test/model-picker.component.test.tsx`],
 		fails: "a reselect reported no change",
 	},

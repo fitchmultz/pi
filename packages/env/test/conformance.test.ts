@@ -21,7 +21,15 @@ registerEnvConformance(
 	async (use) => {
 		const cwd = mkdtempSync(join(tmpdir(), "pi-env-conformance-"));
 		try {
-			await use(new RemoteExecutionEnv({ connection, id: "pi-env:test", cwd, watch: { pollIntervalMs: 100 } }));
+			await use(
+				new RemoteExecutionEnv({
+					...RemoteExecutionEnv.target(await connection.info()),
+					connection,
+					id: "pi-env:test",
+					cwd,
+					watch: { pollIntervalMs: 100 },
+				}),
+			);
 		} finally {
 			// On Windows a killed command's processes can hold the directory for a moment.
 			rmSync(cwd, { recursive: true, force: true, maxRetries: 50, retryDelay: 100 });
@@ -51,7 +59,14 @@ registerEnvConformance(
 	async (use) => {
 		const cwd = mkdtempSync(join(tmpdir(), "pi-env-local-commands-conformance-"));
 		try {
-			await use(new DaemonCommandsExecutionEnv({ connection, cwd, watch: { pollIntervalMs: 100 } }));
+			await use(
+				new DaemonCommandsExecutionEnv({
+					...RemoteExecutionEnv.target(await connection.info()),
+					connection,
+					cwd,
+					watch: { pollIntervalMs: 100 },
+				}),
+			);
 		} finally {
 			rmSync(cwd, { recursive: true, force: true, maxRetries: 50, retryDelay: 100 });
 		}

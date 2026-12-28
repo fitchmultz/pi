@@ -24,6 +24,8 @@ import {
 	unknown,
 	unsafe,
 } from "@earendil-works/pi-roam/v1";
+import { ServiceTier, ThinkingDisplay } from "@earendil-works/pi-roam/v1/harness";
+import { GoogleApi } from "./contract.ts";
 
 /** models.json as the config file reader checks it: `providers` required, each entry checked by its owner. */
 export const ModelsFileRoot = obj({ providers: map(unknown()) });
@@ -76,6 +78,7 @@ export const FileModel = openObject({
 
 /** A change of one model's fields, as pi takes it (`modelOverrides` by model id). */
 export const FileOverride = openObject({
+	hidden: opt(bool()),
 	name: opt(str({ min: 1 })),
 	reasoning: opt(bool()),
 	thinkingLevelMap: opt(ThinkingLevelMapSchema),
@@ -101,6 +104,11 @@ export const FileProvider = openObject({
 	headers: opt(Headers),
 	compat: opt(ProviderCompatSchema),
 	authHeader: opt(bool()),
+	preferLocalLoopback: opt(bool()),
+	thinkingDisplay: opt(ThinkingDisplay),
+	serviceTier: opt(ServiceTier),
+	disableContinuation: opt(bool()),
+	googleApi: opt(GoogleApi),
 	models: opt(arr(FileModel)),
 	modelOverrides: opt(map(FileOverride)),
 });

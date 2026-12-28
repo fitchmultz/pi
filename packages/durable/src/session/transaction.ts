@@ -493,13 +493,23 @@ export class Transaction implements Tx {
 		return this.#appendEntry(second as ConversationId, { ...third, kind: first.kind } as EntryDraft, fourth);
 	}
 
-	#appendEntry(conversationId: ConversationId, value: EntryDraft, options?: EntryAppendOptions): Promise<EntryRecord> {
+	/** Internal: test the exact entry shape before a provider effect, without appending a speculative entry. */
+	async checkEntryAdmission(conversationId: ConversationId, value: EntryDraft): Promise<void> {
+		this.#assertOpen();
+		if (this.#host.storage.checkAdmission !== undefined) await this.#appendEntry(conversationId, value, "check");
+	}
+
+	#appendEntry(
+		conversationId: ConversationId,
+		value: EntryDraft,
+		options?: EntryAppendOptions | "check",
+	): Promise<EntryRecord> {
 		return this.#write(async () => {
 			await this.#requireConversation(conversationId);
 			this.#assertOpen();
 			const id = await this.#host.storage.mintId<EntryId>();
 			this.#assertOpen();
-			const { head, ...rest } = await externalizeEntry(value, this.media);
+			const { head, ...rest } = options === "check" ? value : await externalizeEntry(value, this.media);
 			// Undefined `head` and `byTaskId` are omitted by the copy.
 			const record = copyJson(
 				{
@@ -513,15 +523,17 @@ export class Transaction implements Tx {
 			) as unknown as EntryRecord;
 			const write = { type: "entry", value: record } as const;
 			if (
-				options?.admission === true &&
+				(options === "check" || options?.admission === true) &&
 				this.#host.storage.checkAdmission !== undefined &&
 				!(await this.#host.storage.checkAdmission([write], withoutAbortSignal(this.#context)))
 			) {
 				throw new StorageCapacityError();
 			}
 			this.#assertOpen();
-			this.#writes.push(write);
-			this.claimMedia(entryMediaRefs(record), `entry:${id}`);
+			if (options !== "check") {
+				this.#writes.push(write);
+				this.claimMedia(entryMediaRefs(record), `entry:${id}`);
+			}
 			return record;
 		});
 	}

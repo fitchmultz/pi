@@ -86,6 +86,7 @@ export {
 	 */
 	processLock,
 } from "@earendil-works/chord/workers";
+export type { ProviderSummaryRequest } from "@earendil-works/pi-ai";
 // Durable's and pi-ai's roots whole, tied to the versions Pi Roam pins.
 export * from "@earendil-works/pi-ai";
 // When pi-ai's built-in model data was generated, read from its manifest alone (no provider loaded): a remote catalog
@@ -94,6 +95,7 @@ export { getBuiltinModelDataGeneratedAt } from "@earendil-works/pi-ai/providers/
 // OpenRouter's per-key model list over a catalog, without loading the provider or its model data: a login's own catalog
 // (the providers plugin's account catalogs).
 export { personalizeOpenRouterCatalog } from "@earendil-works/pi-ai/providers/openrouter-user-models";
+export { isGemini4OrLaterModelId } from "@earendil-works/pi-ai/utils/model-operations";
 // The page a browser lands on after an OAuth redirect, as pi-ai's own sign-ins show it: Auth's callback and every other
 // return a plugin serves look the same.
 export { OAUTH_PAGE_STYLE, type OAuthPageOptions, oauthPageHtml } from "@earendil-works/pi-ai/utils/oauth-page";
@@ -104,39 +106,57 @@ export { type ExecutionEnv, FileError, type Result } from "@earendil-works/pi-du
 export { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 // pi-env's client, for machine kinds' connections (This device through its daemon, remote machines: an SSH host's
 // connection and its host-key trust, a Radius machine's relayed channel as a `Transport`), programs started there with
-// plain pipes (`openProcess`), their kept terminals (`keptTerminals`, below) and the HTTP requests sent from them
+// plain pipes (`openProcess`), their kept terminals and jobs, and the HTTP requests sent from them
 // (`connectionFetch`, a machine host's `fetch`: `pi-env http` on its connection), and where a machine's uploads go
 // (`envPathsOn` for This device, `remoteUploadsDir` from a daemon's `hello`); the daemons it starts are found by
 // `piEnvDaemons` (exported below).
 export {
+	type AttachJobOptions,
 	type AttachTerminalOptions,
 	acceptHostKey,
+	attachJob,
 	attachTerminal,
 	Connection,
 	type ConnectionFetch,
+	cancelJob,
 	closeTerminal,
 	connectionFetch,
 	DaemonCommandsExecutionEnv,
 	envPathsOn,
+	fetchWithEndpointHeaders,
 	forgetHostKey,
+	getJob,
+	type JobAttached,
+	type JobLog,
+	type JobLogOptions,
+	type JobOptions,
+	type JobState,
+	type KeptJob,
 	type KeptTerminal,
 	LocalExecutionEnv,
+	listJobs,
 	listTerminals,
 	openProcess,
 	openTerminal,
+	RemoteError,
 	RemoteExecutionEnv,
+	type RemoteJob,
 	type RemotePlatform,
 	type RemoteTerminal,
+	readJobLog,
 	remoteUploadsDir,
+	removeJob,
 	type SshConnectOptions,
 	type SshTarget,
 	scanHostKey,
 	sshArguments,
 	sshConnection,
+	startJob,
 	type TerminalForeground,
 	type TerminalOptions,
 	type Transport,
 	type TransportEvents,
+	waitJob,
 } from "@earendil-works/pi-env";
 // pi-mcp's client, for the MCP servers Pi's server connects to (the mcp plugin): over HTTP or as a program on This
 // device, with the errors a failed connect tells apart and the revision whose tool changes need a subscription; and a

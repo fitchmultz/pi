@@ -86,13 +86,14 @@ export default defineFacet((host, self) => {
 		part.contribute(MachineEnvs, [
 			{
 				kind: ThisDevice.name,
-				env: async (_thing, _workspace, { folder }) => envs.value.at(folder),
+				env: (_thing, _workspace, { folder }, context) => envs.value.at(folder, context.abortSignal),
 				process: (_thing, _workspace, { folder }, options) => envs.value.process(folder, options),
 				// The worker runs on This device: its requests already leave from it.
 				fetch: (_thing, _workspace, input, init) => plainFetch(input, init),
 				// This device's own environment places the uploads, below the home its environments resolve `~` to.
 				uploads: async (_thing, _workspace, context) => {
-					const home = await envs.value.at(ROOT).absolutePath("~", context);
+					const env = await envs.value.at(ROOT, context.abortSignal);
+					const home = await env.absolutePath("~", context);
 					if (!home.ok) throw home.error;
 					return envPathsOn(process.platform, process.env, home.value).uploads;
 				},

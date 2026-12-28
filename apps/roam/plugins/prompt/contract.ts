@@ -3,11 +3,22 @@
 // what agents do: a setup agent writes them, a session's own agents (Editors of their session) don't.
 
 import { admin, bool, editor, type IdOf, method, obj, opt, type Static, str, viewer } from "@earendil-works/pi-roam/v1";
+import type { PluginSkill } from "./contract.worker.ts";
 import { messages } from "./messages.ts";
 import { promptPlugin } from "./plugin.ts";
+import type { PluginSkillsMap } from "./plugin-skills.ts";
 
 // The plugin's message catalog, for translations (`translations`).
 export { messages } from "./messages.ts";
+export type { PluginSkill };
+
+/**
+ * Contribute the same bundled skills on the server and worker. The server lists their names and descriptions
+ * before a session exists. The session's worker owns materialization, prompt inclusion, and mention expansion.
+ */
+export const PluginSkills = promptPlugin.registry<readonly PluginSkill[], PluginSkillsMap>("plugin-skills", {
+	version: 1,
+});
 
 /** An instructions text: no limit of its own, so people may write as much as they want the agents to read. */
 export const InstructionsText = str();

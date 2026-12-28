@@ -99,6 +99,7 @@ export const messages = sessionsPlugin.messages({
 		failedRestarts: "Interrupted too often",
 		failedNothing: "Nothing to answer",
 		failedTurns: "Reached its turn limit",
+		failedPersistentDeadline: "Reached its persistent reasoning deadline",
 		markUnread: "Unread",
 		markWorking: "Working",
 		choiceLocation: "Location",

@@ -4,11 +4,14 @@
 
 ### Breaking Changes
 
+- `ExecutionEnv` implementations must expose the target machine's `os` and `arch` using Node names.
 - The env conformance suite now checks that aborting POSIX shell commands stops all process-group descendants without letting waiting shells run later steps, and that abort and `cleanup()` also kill a step the shell was starting at that moment: the command's process group must be empty within a second after the command settles. Custom environments may need changes to pass.
 - Storage adapters now provide a media store. Stored messages can include deferred media references; call `materializeMessages` when a consumer needs the original bytes.
 
 ### Added
 
+- Added live steering, persistent reasoning clocks, and separate cache and connection identities. Compaction now supports native summaries, passive reminders, and pruning of search-loaded tools. Prompt sections and tools can inspect the run’s resolved policy.
+- `FileInfo.mode` reports Unix permission bits when available.
 - `onYield` continuations accept document attachments.
 - `onYield` continuations accept inline video and video references.
 - Codemode keeps audio attachments when it truncates long text output.
@@ -17,6 +20,7 @@
 - Store large images, audio, videos, and documents outside transcript rows. Read attachments by range, pass them through code mode as handles, and fit them to the target model without changing history. Google Files uploads are reused across session recovery.
 - Roam streams recordings, pictures, and documents through signed browser URLs. Seek or change playback speed, paste screenshots into a conversation, and see or cancel uploads while they run.
 - In code mode, reopen an attachment with `tools.read({ blobRef: media.handle })` in the same run. Use `saveOutput` for the run output directory or Roam's `tools.save_mcp_output` for an exact destination.
+- `@earendil-works/pi-durable/tools` and `@earendil-works/pi-roam/v1/worker` export `withFileMutationQueue` and `withFileMutationQueues` to reserve one or more files atomically alongside `edit` and `write`. Waiting can be cancelled.
 
 ### Changed
 

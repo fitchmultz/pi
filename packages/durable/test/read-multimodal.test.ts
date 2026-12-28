@@ -10,6 +10,7 @@ import { PhotonImage } from "@silvia-odwyer/photon/photon_rs.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { ExecutionEnv } from "../src/env/index.ts";
 import { NodeExecutionEnv } from "../src/env/node.ts";
+import { DEFAULT_COMPACTION_POLICY } from "../src/harness/agent.ts";
 import { createRegistry } from "../src/harness/registry.ts";
 import type { Agent, ToolExecutionApi, ToolExecutionResult } from "../src/harness/types.ts";
 import { idFromNumber } from "../src/ids.ts";
@@ -191,6 +192,8 @@ function rangedEnv(maxReadBytes?: number): { env: ExecutionEnv; reads: { offset:
 	const base = new NodeExecutionEnv({ cwd: dir });
 	const reads: { offset: number; length: number }[] = [];
 	const wrapped: ExecutionEnv = {
+		os: base.os,
+		arch: base.arch,
 		get id() {
 			return base.id;
 		},
@@ -273,6 +276,10 @@ function makeApi(options: {
 	};
 	const registry = createRegistry();
 	const agent: Agent = {
+		policy: DEFAULT_COMPACTION_POLICY,
+		persistence: "standard",
+		hostedPersistentModels: [],
+		renewPersistentDeadline: false,
 		model: { provider: model.provider, modelId: model.id },
 		thinkingLevel: "off",
 		extensions: [],
@@ -303,6 +310,7 @@ function makeApi(options: {
 	};
 	return {
 		taskId: idFromNumber<TaskId>(1),
+		policy: agent.policy,
 		conversationId: idFromNumber<ConversationId>(1),
 		callId: "call-1",
 		media: options.media ?? new MemoryStorage().media,
@@ -316,7 +324,7 @@ function makeApi(options: {
 		now: () => Date.now(),
 		output: () => {},
 		outputWindow: undefined,
-		retainedOutput: () => ({ text: "", truncated: false }),
+		retainedOutput: unsupported,
 		diagnostic: () => {},
 		details: async () => {},
 		commit: unsupported,

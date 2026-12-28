@@ -49,6 +49,7 @@ import {
 	blockMessage,
 	type McpTransport as ClientTransport,
 	createMcpAuthProvider,
+	fetchWithEndpointHeaders,
 	type Judged,
 	McpAuthRequiredError,
 	McpClient,
@@ -79,8 +80,21 @@ import { messages } from "./messages.ts";
 import { changed, runsOfTransport, sameTransport, statusProblem } from "./own.ts";
 import { mcpPlugin } from "./plugin.ts";
 import { closedProblem, type McpErrors, problemOf } from "./problems.ts";
+import {
+	RedactingStderrBuffer,
+	redactMcpError,
+	redactMcpSecretValues,
+	resolveMcpTransportConfig,
+} from "./secret-config.ts";
 import { McpSignIns } from "./sign-ins.ts";
-import { McpStore, type StoredServer } from "./store.ts";
+import {
+	McpSecretError,
+	McpSecretResolver,
+	McpStore,
+	referencedSecretsOf,
+	type StoredSecretBinding,
+	type StoredServer,
+} from "./store.ts";
 
 /** A server's challenge: where its resource metadata is, the scope it asks for, and its error (each: none). */
 const Challenge = obj({ resourceMetadataUrl: opt(str()), scope: opt(str()), error: opt(str()) });
@@ -167,7 +181,7 @@ export function serveConnection(host: FacetHost<PiRoamPrincipal>): void {
 				Object.fromEntries(value.map(({ name, inputSchema }) => [name, inputSchema])),
 			),
 			reconnect: async () => {
-				attempts.restart();
+				attempts.reconnect();
 				return null;
 			},
 			call: ({ tool, arguments: args }, ctx) => attempts.call(tool, args, ctx),
@@ -207,13 +221,14 @@ const STDERR_BYTES = 4_096;
 type Stored = StoredServer["transport"];
 
 /**
- * A transport opened for one connect, with what its program wrote to its error output so far (`""`: none), and when the
- * refreshes of its sign-in have saved their tokens.
+ * A transport opened for one connect, with what its program wrote to its error output so far (`""`: none), when the
+ * refreshes of its sign-in have saved their tokens, and the resolved secret values to redact from error/debug output.
  */
 type Opened = {
 	readonly transport: ClientTransport;
 	readonly stderr: () => string;
 	readonly settled: () => Promise<void>;
+	readonly secretValues: readonly string[];
 };
 
 /** No program's error output. */
@@ -241,8 +256,8 @@ type Parts = {
 	readonly refusedMoves: NativeWatchable<Readonly<Record<string, Problem>>>;
 };
 
-/** A connection calls may use: its client, and the check a failed call asks for. */
-type Live = { readonly client: McpClient; readonly check: () => void };
+/** A connection calls may use: its client, the check a failed call asks for, and active secret values to redact. */
+type Live = { readonly client: McpClient; readonly check: () => void; readonly secretValues: readonly string[] };
 
 /** How an attempt ended: the server ended the connection, or it failed. */
 type Outcome = { readonly kind: "ended" } | { readonly kind: "failed"; readonly error: unknown };
@@ -259,6 +274,10 @@ class Attempts {
 	#token = "";
 	/** The sign-in source followed (`""`: none). */
 	#source = "";
+	/** The server's named Secrets bindings (opaque token + revision per secret name). */
+	#secrets: Readonly<Record<string, StoredSecretBinding>> = {};
+	/** Per-connection Secrets resolver and cache (invalidated on secret update, reconnect, or teardown). */
+	readonly #resolver: McpSecretResolver;
 	/**
 	 * The sign-in's store, made at the first attempt that uses it, kept while the sign-in stays (its refreshes' turns).
 	 */
@@ -274,20 +293,29 @@ class Attempts {
 
 	constructor(parts: Parts) {
 		this.#parts = parts;
+		this.#resolver = new McpSecretResolver(parts.server, parts.secrets);
 	}
 
 	/**
-	 * Follows the server's stored data: another transport empties the tools and starts over, another sign-in starts
-	 * over (the transport compared field by field: a write of the sign-in alone leaves it the same).
+	 * Follows the server's stored data: another transport empties the tools and starts over, another sign-in or updated
+	 * referenced secret starts over (the transport compared field by field: a write of the sign-in alone leaves it the
+	 * same).
 	 */
-	follow({ transport, token, source }: StoredServer): void {
+	follow({ transport, token, source, secrets }: StoredServer): void {
 		const first = this.#transport === undefined;
 		const moved = first || !sameStored(this.#transport ?? null, transport);
-		if (!moved && token === this.#token && source === this.#source) return;
+		const changedSecrets = changedReferencedSecrets(transport, this.#secrets, secrets);
+		this.#secrets = secrets;
+		if (!moved && token === this.#token && source === this.#source && changedSecrets.length === 0) return;
 		this.#source = source;
 		this.#transport = transport;
 		if (token !== this.#token) this.#credential = undefined;
 		this.#token = token;
+		if (moved) {
+			this.#resolver.invalidate();
+		} else {
+			for (const name of changedSecrets) this.#resolver.invalidate(name);
+		}
 		// Another server's tools never show for this one, nor its challenge.
 		if (moved && !first) {
 			this.#parts.tools.set(NO_TOOLS);
@@ -328,6 +356,12 @@ class Attempts {
 		if (block !== undefined) throw policyRefusal(McpServerKind.name, block);
 	}
 
+	/** Invalidates cached resolved secrets and starts a fresh connection attempt immediately. */
+	reconnect(): void {
+		this.#resolver.invalidate();
+		this.restart();
+	}
+
 	/** Ends the attempt under way (no call goes to it any more): the loop starts the next at once. */
 	restart(): void {
 		this.#live = undefined;
@@ -337,14 +371,18 @@ class Attempts {
 	/** Tries to connect until `context` ends, one attempt after another (see the file's head). */
 	async run(context: Context): Promise<void> {
 		let pause = FIRST_PAUSE_MS;
-		while (context.abortSignal?.aborted !== true) {
-			const attempt = withCancel(context);
-			this.#attempt = attempt;
-			try {
-				pause = await this.#attemptOnce(attempt.context, pause);
-			} finally {
-				attempt.cancel();
+		try {
+			while (context.abortSignal?.aborted !== true) {
+				const attempt = withCancel(context);
+				this.#attempt = attempt;
+				try {
+					pause = await this.#attemptOnce(attempt.context, pause);
+				} finally {
+					attempt.cancel();
+				}
 			}
+		} finally {
+			this.#resolver.invalidate();
 		}
 	}
 
@@ -386,7 +424,7 @@ class Attempts {
 		} catch (error) {
 			// A JSON-RPC error is the call's own; anything else may be the connection's.
 			if (!(error instanceof McpError)) live.check();
-			throw error;
+			throw redactMcpError(error, live.secretValues);
 		}
 	}
 
@@ -427,7 +465,7 @@ class Attempts {
 		let lasted = 0;
 		let outcome: Outcome;
 		try {
-			opened = this.#open(transport, context);
+			opened = await this.#open(transport, context);
 			client = new McpClient(CLIENT);
 			this.#admit(captured);
 			connecting = owned(client.connect(opened.transport));
@@ -435,8 +473,14 @@ class Attempts {
 			this.#admit(captured);
 			const since = performance.now();
 			const live = client;
+			const activeSecrets = opened.secretValues;
 			try {
-				await followTools(live, STATELESS_PROTOCOL_VERSION, (listing) => this.#listed(live, listing), context);
+				await followTools(
+					live,
+					STATELESS_PROTOCOL_VERSION,
+					(listing) => this.#listed(live, listing, activeSecrets),
+					context,
+				);
 			} finally {
 				lasted = performance.now() - since;
 			}
@@ -454,6 +498,17 @@ class Attempts {
 			await opened?.settled();
 		}
 		if (context.abortSignal?.aborted === true) return FIRST_PAUSE_MS;
+		const secretValues = opened?.secretValues ?? [];
+		if (outcome.kind === "failed" && outcome.error instanceof McpSecretError) {
+			status.set({
+				kind: "failed",
+				problem: {
+					message: messages.message("connectFailed"),
+					details: redactMcpSecretValues(outcome.error.message, secretValues),
+				},
+			});
+			return pauseAfter(lasted, pause, context);
+		}
 		if (outcome.kind === "failed" && outcome.error instanceof McpAuthRequiredError) {
 			this.#challenge = parseWwwAuthenticate(outcome.error.wwwAuthenticate);
 		}
@@ -463,29 +518,37 @@ class Attempts {
 				this.#source !== ""
 					? (source?.signedOut ?? messages.message("sourceGoneProblem"))
 					: messages.message(this.#token === "" ? "signInNeeded" : "signInAgainNeeded");
-			status.set({ kind: "signIn", problem: { message, details: wordsOf(outcome.error) } });
+			status.set({
+				kind: "signIn",
+				problem: { message, details: redactMcpSecretValues(wordsOf(outcome.error), secretValues) },
+			});
 			// A source's sign-in changing ends the wait (its watch above); a sign-in of the server's own, a restart.
 			await untilAborted(context);
 			return FIRST_PAUSE_MS;
 		}
-		const stderr = opened?.stderr() ?? "";
-		const problem =
+		const stderr = redactMcpSecretValues(opened?.stderr() ?? "", secretValues);
+		const rawProblem =
 			outcome.kind === "failed"
 				? problemOf(outcome.error, transport.kind, stderr, SERVER_ERRORS)
 				: closedProblem(stderr);
+		const problem = { ...rawProblem, details: redactMcpSecretValues(rawProblem.details, secretValues) };
 		status.set({ kind: "failed", problem });
 		// Ended early (`reconnect`, a new transport, the object's end): the next attempt starts at once.
 		return pauseAfter(lasted, pause, context);
 	}
 
 	/** Takes a listing of `client`, connected: its tools and instructions, and calls may go to it (while admitted). */
-	#listed(client: McpClient, { tools, instructions, hasResources, check }: Listing): void {
+	#listed(
+		client: McpClient,
+		{ tools, instructions, hasResources, check }: Listing,
+		secretValues: readonly string[],
+	): void {
 		const captured = this.#captured;
 		if (captured === undefined || runBlock(this.#parts.judged.value, captured) !== undefined) return;
 		this.#parts.tools.set(tools);
 		this.#parts.instructions.set(instructions);
 		this.#parts.hasResources.set(hasResources);
-		this.#live = { client, check };
+		this.#live = { client, check, secretValues };
 		this.#parts.status.set(CONNECTED);
 	}
 
@@ -527,14 +590,21 @@ class Attempts {
 	}
 
 	/**
-	 * A transport for one connect to `transport`: over HTTP, with the sign-in's tokens when there is one (its store
-	 * writing Secrets under a context of its own: a refresh the attempt's end interrupts still saves, and the attempt
-	 * waits for it); a program started in its folder, else in This device's home.
+	 * A transport for one connect to `transport`: resolves secret-backed `headers` / `env` via Roam Secrets before
+	 * creating the transport, preserves precedence of explicit headers over defaults, and returns active secret values
+	 * for error/stderr redaction.
 	 */
-	#open(transport: NonNullable<Stored>, context: Context): Opened {
-		switch (transport.kind) {
+	async #open(transport: NonNullable<Stored>, context: Context): Promise<Opened> {
+		const resolved = await resolveMcpTransportConfig({
+			transport,
+			secrets: this.#secrets,
+			resolver: this.#resolver,
+			context,
+		});
+		switch (resolved.kind) {
 			case "http": {
-				const { url } = transport;
+				const { url, headers, secretValues } = resolved;
+				const fetch = fetchWithEndpointHeaders(url, headers);
 				if (this.#source !== "") {
 					// The source's token, fresh at each request, only while the source signs in at this very address; none
 					// (signed out, moved, the source gone) is a 401's sign-in.
@@ -544,13 +614,20 @@ class Attempts {
 					};
 					const authProvider = { token };
 					return {
-						transport: new StreamableHttpTransport({ url, authProvider }),
+						transport: new StreamableHttpTransport({ url, authProvider, fetch }),
 						stderr: NO_OUTPUT,
 						settled: NONE,
+						secretValues,
 					};
 				}
-				if (this.#token === "")
-					return { transport: new StreamableHttpTransport({ url }), stderr: NO_OUTPUT, settled: NONE };
+				if (this.#token === "" || new Headers(headers).has("authorization")) {
+					return {
+						transport: new StreamableHttpTransport({ url, fetch }),
+						stderr: NO_OUTPUT,
+						settled: NONE,
+						secretValues,
+					};
+				}
 				const { secrets, server } = this.#parts;
 				this.#credential ??= new SecretOAuthStore(secrets, server, this.#token, BACKGROUND_CONTEXT);
 				const authProvider = createMcpAuthProvider({
@@ -563,22 +640,50 @@ class Attempts {
 					},
 				});
 				return {
-					transport: new StreamableHttpTransport({ url, authProvider }),
+					transport: new StreamableHttpTransport({ url, authProvider, fetch }),
 					stderr: NO_OUTPUT,
 					settled: () => authProvider.settled(),
+					secretValues,
 				};
 			}
 			case "stdio": {
+				const hasEnv = Object.keys(resolved.env).length > 0;
+				const stderrBuffer =
+					resolved.secretValues.length > 0
+						? new RedactingStderrBuffer(STDERR_BYTES, resolved.secretValues)
+						: undefined;
 				const stdio = new StdioTransport({
-					command: transport.command,
-					args: transport.args,
-					cwd: transport.folder ?? this.#parts.home(),
+					command: resolved.command,
+					args: resolved.args,
+					cwd: resolved.folder ?? this.#parts.home(),
+					...(hasEnv ? { env: resolved.env } : {}),
+					...(stderrBuffer === undefined ? {} : { onStderr: (chunk) => stderrBuffer.push(chunk) }),
 					maxStderrBytes: STDERR_BYTES,
 				});
-				return { transport: stdio, stderr: () => stdio.stderr, settled: NONE };
+				return {
+					transport: stdio,
+					stderr: () => (stderrBuffer === undefined ? stdio.stderr : stderrBuffer.text()),
+					settled: NONE,
+					secretValues: resolved.secretValues,
+				};
 			}
 		}
 	}
+}
+
+/** Secret names referenced by `transport` whose `(token, revision)` binding changed between `previous` and `next`. */
+function changedReferencedSecrets(
+	transport: Stored,
+	previous: Readonly<Record<string, StoredSecretBinding>>,
+	next: Readonly<Record<string, StoredSecretBinding>>,
+): readonly string[] {
+	const changedNames: string[] = [];
+	for (const name of referencedSecretsOf(transport)) {
+		const before = Object.hasOwn(previous, name) ? previous[name] : undefined;
+		const after = Object.hasOwn(next, name) ? next[name] : undefined;
+		if (before?.token !== after?.token || before?.revision !== after?.revision) changedNames.push(name);
+	}
+	return changedNames;
 }
 
 /** Whether `a` and `b` are the same stored transport (none, or the same one field by field). */

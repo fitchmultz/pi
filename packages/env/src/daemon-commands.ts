@@ -6,6 +6,7 @@
 
 import type { Context } from "@earendil-works/chord/context";
 import {
+	type ExecutionEnv,
 	ExecutionError,
 	err,
 	ok,
@@ -17,6 +18,9 @@ import {
 } from "@earendil-works/pi-durable/env";
 import { type Connection, RemoteError } from "./connection.ts";
 import { LocalExecutionEnv, type LocalExecutionEnvOptions } from "./list-files.ts";
+
+/** Maximum `exec` stdin payload sent in one daemon request frame (leaving headroom under `MAX_FRAME = 16 MiB`). */
+const MAX_EXEC_STDIN_BYTES = 15 * 1024 * 1024;
 
 /** How a daemon runs the commands: the shell of string commands, and variables added to those that inherit. */
 export interface DaemonCommandsOptions {
@@ -34,10 +38,14 @@ export type CommandCwd = (signal: AbortSignal) => Promise<string>;
  * `LocalExecutionEnv`.
  */
 export class DaemonCommandsExecutionEnv extends LocalExecutionEnv {
+	override readonly os: string;
+	override readonly arch: string;
 	readonly #commands: DaemonCommands;
 
-	constructor(options: LocalExecutionEnvOptions) {
+	constructor(options: LocalExecutionEnvOptions & Pick<ExecutionEnv, "os" | "arch">) {
 		super(options);
+		this.os = options.os;
+		this.arch = options.arch;
 		this.#commands = new DaemonCommands(options.connection, options);
 	}
 
@@ -132,6 +140,27 @@ export class DaemonCommands {
 				return err(new ExecutionError("unknown", error instanceof Error ? error.message : String(error)));
 			}
 			if (controller.signal.aborted) return err(stopped());
+			let stdinPayload: Buffer | undefined;
+			if (options?.stdin !== undefined) {
+				const remoteInfo = await this.#connection.info(controller.signal);
+				if (!remoteInfo.features?.includes("execStdin")) {
+					return err(
+						new ExecutionError("spawn_error", "The pi-env daemon does not support exec stdin; update it"),
+					);
+				}
+				stdinPayload =
+					typeof options.stdin === "string"
+						? Buffer.from(options.stdin, "utf8")
+						: Buffer.from(options.stdin.buffer, options.stdin.byteOffset, options.stdin.byteLength);
+				if (stdinPayload.length > MAX_EXEC_STDIN_BYTES) {
+					return err(
+						new ExecutionError(
+							"spawn_error",
+							`stdin exceeds maximum remote exec payload size (${MAX_EXEC_STDIN_BYTES} bytes)`,
+						),
+					);
+				}
+			}
 			const { json } = await this.#connection.request(
 				"exec",
 				{
@@ -143,8 +172,10 @@ export class DaemonCommands {
 					...(timeout === undefined ? {} : { timeoutMs: timeout * 1000 }),
 					...(options?.spill === undefined ? {} : { spill: options.spill }),
 					...(options?.window === undefined ? {} : { window: options.window }),
+					...(stdinPayload === undefined ? {} : { hasStdin: true }),
 				},
 				{
+					...(stdinPayload === undefined ? {} : { payload: stdinPayload }),
 					signal: controller.signal,
 					onStart: (requestId, session) => {
 						running = requestId;

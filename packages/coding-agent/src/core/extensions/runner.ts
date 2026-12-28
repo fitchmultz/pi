@@ -2064,10 +2064,15 @@ export class ExtensionRunner {
 		return currentMessages;
 	}
 
-	async emitBeforeProviderRequest(payload: unknown, requestModel?: Model<Api>): Promise<unknown> {
+	async emitBeforeProviderRequest(
+		payload: unknown,
+		requestModel?: Model<Api>,
+		options?: { cacheWarm?: boolean },
+	): Promise<unknown> {
 		if (!this.hasHandlers("before_provider_request")) return payload;
 		const ctx = this.createContext(undefined, requestModel);
 		let currentPayload = payload;
+		const cacheWarm = options?.cacheWarm === true ? { cacheWarm: true as const } : {};
 
 		for (const { ext, handlers } of snapshotEventHandlers(this.extensions, "before_provider_request")) {
 			for (const handler of handlers) {
@@ -2075,6 +2080,7 @@ export class ExtensionRunner {
 					const event: BeforeProviderRequestEvent = {
 						type: "before_provider_request",
 						payload: currentPayload,
+						...cacheWarm,
 					};
 					const handlerResult = await this.callHandler(ext, handler, event, ctx);
 					if (handlerResult !== undefined) {

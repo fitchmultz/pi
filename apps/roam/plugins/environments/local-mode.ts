@@ -1,9 +1,9 @@
 // How This device runs, on the server and on a session's worker alike (target §7): what goes through this machine's
 // pi-env daemon and what runs on Node.
 //
-// | Mode       | When                   | Files      | Commands (`exec`) | Listing, search, programs, kept terminals    |
-// | ---------- | ---------------------- | ---------- | ----------------- | -------------------------------------------- |
-// | `node`     | no daemon, not Windows | Node       | Node              | Node (a walk, its programs), no kept terminals |
+// | Mode       | When                   | Files      | Commands (`exec`) | Listing, search, programs, kept terminals and jobs |
+// | ---------- | ---------------------- | ---------- | ----------------- | ------------------------------------------------- |
+// | `node`     | no daemon, not Windows | Node       | Node              | Node, no kept terminals or jobs              |
 // | `listing`  | a daemon, not Windows  | Node       | Node              | the daemon                                   |
 // | `commands` | Windows                | Node       | the daemon        | the daemon                                   |
 // | `pi-env`   | `PI_ROAM_LOCAL_PI_ENV=1`    | the daemon | the daemon        | the daemon                                   |
@@ -53,17 +53,15 @@ export type EnvClasses = {
  * the mode has one.
  */
 export type ThisDeviceEnvs = {
-	/** The environment in folder `cwd`. */
-	at(cwd: string): ExecutionEnv;
+	/** The environment in folder `cwd`, once its command runner has reported its target. */
+	at(cwd: string, signal?: AbortSignal): Promise<ExecutionEnv>;
 	/** Starts a program in folder `cwd` (`MachineEnvironment.process`): through the daemon where there is one. */
 	process(cwd: string, options: MachineProcessOptions): Promise<MachineProcess>;
-	/** Resolves once they can be used: where commands go through the daemon, once it answered `hello`; else at once. */
-	ready(signal: AbortSignal | undefined): Promise<void>;
 	/**
 	 * Ends the daemon connection, where there is one, and the programs started: an environment of it fails from then on.
 	 */
 	close(): void;
-	/** The daemon connection, where the mode has one: what This device's kept terminals go through. */
+	/** The server's kept terminals and jobs use this same connection, lazy in listing mode. */
 	readonly connection: Connection | undefined;
 };
 
@@ -116,39 +114,33 @@ export function thisDeviceEnvs(mode: LocalMode, classes: EnvClasses): ThisDevice
 	if (mode.kind === "node") {
 		const programs = new NodeProcesses();
 		return {
-			at: (cwd) => new classes.NodeExecutionEnv({ cwd }),
+			at: async (cwd) => new classes.NodeExecutionEnv({ cwd }),
 			process: (cwd, options) => programs.start(cwd, options),
-			ready: async () => {},
 			close: () => programs.close(),
 			connection: undefined,
 		};
 	}
 	const connection = new classes.Connection({ command: [mode.daemon] });
 	return {
-		at: (cwd) => daemonEnv(mode, connection, classes, cwd),
+		at: (cwd, signal) => daemonEnv(mode, connection, classes, cwd, signal),
 		process: (cwd, options) => classes.openProcess(connection, { ...options, cwd }),
-		ready: async (signal) => {
-			// Listing alone can wait for its first use: files and commands work without the daemon.
-			if (mode.kind !== "listing") await connection.info(signal);
-		},
 		close: () => connection.close(),
 		connection,
 	};
 }
 
 /** This device's environment in folder `cwd` in a mode with a daemon, on its `connection`. */
-function daemonEnv(
+async function daemonEnv(
 	mode: Exclude<LocalMode, { kind: "node" }>,
 	connection: Connection,
 	classes: EnvClasses,
 	cwd: string,
-): ExecutionEnv {
-	switch (mode.kind) {
-		case "listing":
-			return new classes.LocalExecutionEnv({ cwd, connection });
-		case "commands":
-			return new classes.DaemonCommandsExecutionEnv({ cwd, connection });
-		case "pi-env":
-			return new classes.RemoteExecutionEnv({ connection, id: THIS_DEVICE_FILES, cwd });
-	}
+	signal: AbortSignal | undefined,
+): Promise<ExecutionEnv> {
+	// Listing can wait for first use: Node runs commands. A daemon running commands may have a different
+	// architecture than Node on this same machine (Rosetta).
+	if (mode.kind === "listing") return new classes.LocalExecutionEnv({ cwd, connection });
+	const target = classes.RemoteExecutionEnv.target(await connection.info(signal));
+	if (mode.kind === "commands") return new classes.DaemonCommandsExecutionEnv({ cwd, connection, ...target });
+	return new classes.RemoteExecutionEnv({ connection, id: THIS_DEVICE_FILES, cwd, ...target });
 }

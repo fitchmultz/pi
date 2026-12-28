@@ -146,6 +146,8 @@
 
 ### Fixed
 
+- Compaction declines an indivisible signed tail that exceeds the replay ceiling instead of retaining the oversized group.
+
 - Preserved `durationSec` on validated video attachments and `pageCount` and `resolution` on validated document attachments.
 - Manual restarts restore unsent editor drafts without submitting them. Automatic upgrades still wait for an empty editor.
 - Help and model listings skip extension code hashing. Git package startup avoids duplicate metadata checks and disk flushes for transient reader pins.

@@ -139,8 +139,11 @@ export function estimateTextAndImageContentTokens(content: string | InputContent
 }
 
 export function estimateMessageTokens(message: Message, model?: Model<Api>): number {
-	let chars = 0;
+	return message.role === "assistant" ? estimateAssistantTokens(message, true) : estimateContentTokens(message, model);
+}
 
+/** Estimate visible content, excluding opaque replay signatures. */
+export function estimateContentTokens(message: Message, model?: Model<Api>): number {
 	if (message.role === "system") {
 		const summaryTokens =
 			message.providerSummary?.outputTokens && message.providerSummary.outputTokens > 0
@@ -155,14 +158,22 @@ export function estimateMessageTokens(message: Message, model?: Model<Api>): num
 	}
 	if (message.role === "user") return estimateTextAndImageContentTokens(message.content, model);
 	if (message.role === "toolResult") return estimateTextAndImageContentTokens(message.content, model);
+	return estimateAssistantTokens(message, false);
+}
+
+function estimateAssistantTokens(message: AssistantMessage, replay: boolean): number {
+	let chars = 0;
 
 	for (const block of message.content) {
 		if (block.type === "text") {
-			chars += block.text.length + (block.textSignature?.length ?? 0);
+			chars += block.text.length + (replay ? (block.textSignature?.length ?? 0) : 0);
 		} else if (block.type === "thinking") {
-			chars += block.thinking.length + (block.thinkingSignature?.length ?? 0);
+			chars += block.thinking.length + (replay ? (block.thinkingSignature?.length ?? 0) : 0);
 		} else {
-			chars += block.name.length + safeJsonStringify(block.arguments).length + (block.thoughtSignature?.length ?? 0);
+			chars +=
+				block.name.length +
+				safeJsonStringify(block.arguments).length +
+				(replay ? (block.thoughtSignature?.length ?? 0) : 0);
 		}
 	}
 	return Math.ceil(chars / CHARS_PER_TOKEN);
@@ -245,6 +256,72 @@ export function estimateContextTokens(
 /** Budget a retained reply as sent after full-window compaction, without changing the journal. */
 export function withoutSummarizedThinking(message: AssistantMessage): AssistantMessage {
 	return { ...message, content: message.content.filter((block) => block.type !== "thinking") };
+}
+
+export const REPLAY_MULTIPLIER = 4;
+
+export function replayTokens(message: Message, model?: Model<Api>, provider?: string): number {
+	if (
+		message.role !== "assistant" ||
+		(provider !== undefined && message.provider !== provider) ||
+		(model && (message.api !== model.api || message.model !== model.id))
+	) {
+		return 0;
+	}
+	let tokens = 0;
+	for (const block of message.content) {
+		switch (block.type) {
+			case "text":
+				tokens += estimateTextTokens(block.textSignature ?? "");
+				break;
+			case "thinking":
+				tokens += estimateTextTokens(block.thinkingSignature ?? "");
+				break;
+			case "toolCall":
+				tokens += estimateTextTokens(block.thoughtSignature ?? "");
+				break;
+		}
+	}
+	return tokens;
+}
+
+function summaryBoundary(
+	messages: readonly Message[],
+	provider: string | undefined,
+	model: Model<Api> | undefined,
+): number {
+	const lead = messages.at(0);
+	const summary = lead?.role === "system" ? lead.providerSummary : undefined;
+	if (
+		!summary ||
+		(provider !== undefined && summary.provider !== provider) ||
+		(model && (summary.api !== model.api || summary.model !== model.id))
+	) {
+		return -1;
+	}
+	return getProviderSummaryBoundary(messages, summary.scope);
+}
+
+export function calculateReplayContextTokens(
+	messages: readonly Message[],
+	options?: {
+		readonly provider?: string;
+		readonly model?: Model<Api>;
+		readonly replaySignatureMultiplier?: number;
+	},
+): number {
+	const model = options?.model;
+	const provider = model?.underlyingProvider ?? options?.provider ?? model?.provider;
+	const boundary = summaryBoundary(messages, provider, model);
+	let total = 0;
+	for (const [index, original] of messages.entries()) {
+		const message =
+			index < boundary && original.role === "assistant" ? withoutSummarizedThinking(original) : original;
+		total +=
+			estimateContentTokens(message, model) +
+			replayTokens(message, model, provider) * (options?.replaySignatureMultiplier ?? REPLAY_MULTIPLIER);
+	}
+	return total;
 }
 
 function estimateToolsTokens(tools: readonly unknown[] | undefined): number {

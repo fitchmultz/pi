@@ -131,7 +131,7 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a refused level pick is named as a level",
 		file: `${T}/model-choice.ts`,
-		find: "current.model === next.model &&\n\t\tcurrent.thinking !== next.thinking",
+		find: "current.model === next.model &&\n\t\tcurrent.persistence === next.persistence &&\n\t\tcurrent.renewPersistentDeadline === next.renewPersistentDeadline &&\n\t\tcurrent.thinking !== next.thinking",
 		replace: "false",
 		tests: [`${T}/test/model-choice.test.ts`],
 		fails: "a level for the shown model is a level pick",

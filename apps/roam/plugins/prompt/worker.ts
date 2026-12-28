@@ -13,7 +13,8 @@
 // Prompt templates: an empty part, so that the agents hold its things (no section: only a person uses a template).
 
 import { compareNames, contribute, defineFacet, untilAborted, withTicks } from "@earendil-works/pi-roam/v1";
-import { NodeExecutionEnv, type PromptSection } from "@earendil-works/pi-roam/v1/worker";
+import { admitBySessionAccess, NodeExecutionEnv, type PromptSection } from "@earendil-works/pi-roam/v1/worker";
+import { MachineUploads } from "@earendil-works/pi-roam/v1/worker/environments";
 import {
 	type HeldThing,
 	HeldThings,
@@ -24,15 +25,27 @@ import {
 import { SlashRewrites } from "@earendil-works/pi-roam/v1/worker/mentions";
 import { agentTools } from "./agent-tools.ts";
 import { AgentsFilesKind, InstructionsKind, SkillsKind, TemplatesKind } from "./contract.ts";
+import { PluginSkills } from "./contract.worker.ts";
 import { AgentsLoads } from "./loads.ts";
 import { promptPlugin } from "./plugin.ts";
+import { bundledHints, pluginSkillsByPlugin } from "./plugin-skills.ts";
 import { projectContextSections } from "./project-context.ts";
 import { skillMentionWorker } from "./skill-expansion.ts";
 import { SkillsHeld } from "./skills-held.ts";
+import { BundledSkills } from "./skills-list.ts";
 import { skillsSection } from "./skills-section.ts";
 import { templateRewrite } from "./template-fill.ts";
 
 export default defineFacet((host, self) => {
+	host.serve(PluginSkills, { compose: pluginSkillsByPlugin });
+	host.serve(
+		BundledSkills,
+		(_params, _principal, _admitted, part) => {
+			const plugins = part.registry(PluginSkills);
+			return { skills: () => part.derive([plugins], ([registry]) => bundledHints(registry)) };
+		},
+		{ admit: admitBySessionAccess(BundledSkills) },
+	);
 	// The facet's loads (a reload's facet has its own): the part reads them, an object of their own follows the open
 	// harness for them (a registry is read from an object's `self`).
 	// Reads only files by their full paths: its working folder is never used.
@@ -49,8 +62,10 @@ export default defineFacet((host, self) => {
 	}));
 	thingHarness(self, InstructionsKind, (things) => ({ prompt: [instructionsSection(things)] }));
 	thingHarness(self, SkillsKind, (things, objects) => ({
-		// An `override` kind: the nearest held applies; none held, no section renders.
+		// An `override` kind: the nearest held applies; none held, only plugin skills render.
 		prompt: [skillsSection(things.at(-1), skills)],
+		// Refresh when plugin-contributed skills reload.
+		again: (refresh) => skills.onPluginSkills(refresh),
 		effect: async (_h, context) => skills.hold(objects, context),
 		// Ready once the places' lists had their first look: the first request lists its skills.
 		ready: (context) => skills.ready(context),
@@ -72,11 +87,14 @@ export default defineFacet((host, self) => {
 	};
 	contribute(host, promptPlugin.id("locations"), (part) => {
 		const harnesses = part.registry(SessionHarness);
+		const pluginSkills = part.registry(PluginSkills);
+		const uploads = part.registry(MachineUploads);
 		// The machines the agents hold name the files read on them (a machine's thing is held to work on it).
 		loads.attachHolding(part.registry(HeldThings));
 		part.onLive(async (ctx) => {
-			// Live, so the registry can be read: before, it has no value while no plugin serves it.
+			// Live, so the registries can be read: before, they have no value while no plugin serves them.
 			loads.attach(harnesses);
+			skills.attachPlugins(pluginSkills, uploads);
 			skills.attach(harnesses);
 			let stop: (() => Promise<unknown>) | undefined;
 			// Each harness the worker opens (a reload's new one): its locations followed, the earlier one's let go.
@@ -92,11 +110,14 @@ export default defineFacet((host, self) => {
 				sync();
 			};
 			const opened = await harnesses.watch(ctx);
+			const bundled = await pluginSkills.watch(ctx);
 			try {
 				opened.start(async () => follow(harnesses.value));
+				bundled.start(async () => skills.notifyPluginSkills());
 				await follow(harnesses.value);
 				await untilAborted(ctx);
 			} finally {
+				await bundled.stop();
 				await opened.stop();
 				await stop?.();
 				await loads.close();

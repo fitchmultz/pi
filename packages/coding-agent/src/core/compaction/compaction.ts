@@ -652,7 +652,7 @@ export function findTurnStartIndex(entries: SessionEntry[], entryIndex: number, 
 }
 
 export interface CutPointResult {
-	/** Index of first entry to keep */
+	/** Index of first entry to keep, or endIndex when no legal tail fits the replay budget. */
 	firstKeptEntryIndex: number;
 	/** Index of user message that starts the turn being split, or -1 if not splitting */
 	turnStartIndex: number;
@@ -995,13 +995,19 @@ function findProjectedCutPoint(
 		const overflowedReplayCeiling = accumulatedReplayTokens > maxReplayTokens;
 		const exceedsCapacity = accumulatedReplayTokens > historyLimit;
 		if (hitContentTarget || overflowedReplayCeiling || exceedsCapacity) {
+			// A trailing tool result cannot stand alone. Price its call (and opaque
+			// signature) before deciding whether this group can be retained.
+			if (i > cutPoints[cutPoints.length - 1]) continue;
 			exceededBudget = true;
 			// Inclusive cuts are useful for text, but replaying the media that filled the
 			// window would cause another rollover before any new work could happen.
-			const excludeOverflowingEntry =
-				exceedsCapacity ||
-				(overflowedReplayCeiling && accumulatedReplayTokens > accumulatedContentTokens) ||
-				(i < pendingStart && entryMessages.some(hasMedia));
+			if (overflowedReplayCeiling && accumulatedReplayTokens > accumulatedContentTokens) {
+				const after = cutPoints.find((candidate) => candidate > i);
+				if (after === undefined) return { firstKeptEntryIndex: endIndex, turnStartIndex: -1, isSplitTurn: false };
+				cutIndex = after;
+				break;
+			}
+			const excludeOverflowingEntry = exceedsCapacity || (i < pendingStart && entryMessages.some(hasMedia));
 			cutIndex =
 				(excludeOverflowingEntry ? cutPoints.find((candidate) => candidate > i) : undefined) ??
 				cutPoints.find((candidate) => candidate >= i) ??

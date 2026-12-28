@@ -498,6 +498,11 @@ export {
 	PREFERRED_PROVIDER_IDS,
 } from "@earendil-works/pi-ai/providers/preferred";
 export { openObject } from "@earendil-works/pi-ai/providers/schema-builders";
+export {
+	calculateReplayContextTokens as calculateContextTokens,
+	estimateContentTokens,
+	estimateMessageTokens,
+} from "@earendil-works/pi-ai/utils/estimate";
 // Durable's typed entry kinds, for every host: a plugin declares its own in its contract (`plugin(...).entry<D>(name)`,
 // the transcript draws it with `entryRenderer`), and the built-in kinds are the transcript's own rows.
 export {
@@ -672,6 +677,8 @@ export {
 	RequestInboxPage,
 	type RequestOutcome,
 	type RequestView,
+	SecretPromptInbox,
+	type SecretPromptView,
 	SessionRequestDelivery,
 	SessionRequestDeliveryResult,
 	SessionRequestPage,
@@ -679,6 +686,7 @@ export {
 	SessionRequestRow,
 	SessionRequests,
 	SessionRequestWrites,
+	SessionSecretPrompts,
 } from "../../things/request-contract.ts";
 export { Question } from "../../things/request-question.ts";
 export { custom, everyone, first, majority, quorum } from "../../things/request-rules.ts";

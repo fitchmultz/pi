@@ -27,7 +27,10 @@ function randomChunk(next: () => number): string {
 function measure(text: string): OutputSkip {
 	let newlines = 0;
 	for (const character of text) if (character === "\n") newlines++;
-	return { bytes: Buffer.byteLength(text, "utf8"), newlines, endsWithNewline: text.endsWith("\n") };
+	const bytes = Buffer.byteLength(text, "utf8");
+	const lastNl = text.lastIndexOf("\n");
+	const trailingLineBytes = lastNl === -1 ? bytes : Buffer.byteLength(text.slice(lastNl + 1), "utf8");
+	return { bytes, newlines, endsWithNewline: text.endsWith("\n"), trailingLineBytes };
 }
 
 /** Whether `text` proves that everything before it is outside the tail window. */
@@ -131,7 +134,35 @@ describe("OutputBuffer skipped output", () => {
 		full.push(omitted + kept);
 		skipping.push(kept, measure(omitted));
 		expect(skipping.snapshot()).toEqual(full.snapshot());
-		expect(skipping.snapshot()).toEqual({ text: "five\nsix", droppedBytes: 19, droppedLines: 4 });
+		expect(skipping.snapshot()).toMatchObject({
+			text: "five\nsix",
+			truncated: true,
+			droppedBytes: 19,
+			droppedLines: 4,
+			totalLines: 6,
+			outputLines: 2,
+			lastLinePartial: false,
+			firstLineBytes: 4,
+		});
+	});
+
+	it("preserves omitted line prefix bytes in firstLineBytes when a multi-line skip ends mid-line", () => {
+		const limits: OutputLimits = { maxBytes: 5, maxLines: 10, retain: "tail" };
+		const full = new OutputBuffer(limits);
+		const skipping = new OutputBuffer(limits);
+		const omitted = "abc\n123";
+		const kept = "456789";
+		full.push(omitted + kept);
+		skipping.push(kept, measure(omitted));
+		expect(skipping.snapshot()).toEqual(full.snapshot());
+		expect(skipping.snapshot()).toMatchObject({
+			text: "56789",
+			truncated: true,
+			lastLinePartial: true,
+			firstLineBytes: 9,
+			totalLines: 2,
+			outputLines: 1,
+		});
 	});
 
 	it("refuses skips for head retention", () => {

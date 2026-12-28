@@ -1,17 +1,32 @@
 import type { Draft } from "@earendil-works/chord/delta";
 import { copyJson, type JsonRepresentation } from "@earendil-works/chord/json";
 import type { JsonInputContent } from "@earendil-works/pi-ai";
+import { equal } from "@earendil-works/pi-schema";
 import { defineDoc } from "../documents.ts";
 import { UserEntry } from "../entries.ts";
 import { StorageCapacityError } from "../errors.ts";
 import type { PersistedContent, StoredMedia } from "../media/content.ts";
-import type { ConversationId, EntryDraft, EntryId, EntryRecord, JsonObject, SubmissionId, Tx } from "../types.ts";
+import type { Transaction } from "../session/transaction.ts";
+import type {
+	ConversationId,
+	EntryDraft,
+	EntryId,
+	EntryRecord,
+	JsonObject,
+	SubmissionId,
+	TaskId,
+	Tx,
+} from "../types.ts";
+import { placedHead } from "./agent.ts";
 import type { InputEntry, QueueMode, Settings, UserInput } from "./types.ts";
 
 /** A user message after omitting undefined properties for storage. */
 type StoredBlock<T extends StoredMedia> = T extends StoredMedia ? Omit<T, "data" | "source"> : never;
 type InlineBlock = JsonInputContent<Exclude<PersistedContent, StoredMedia>>;
 export type InboxContent = string | (InlineBlock | StoredBlock<StoredMedia>)[];
+
+/** Offered on a live connection, still queued until its successor response starts. */
+export type SteerReservation = { readonly taskId: TaskId; readonly attempt: number; readonly token: string };
 
 /** A queued submission: user input for a run, with the entry it is placed as when not `pi.user`, or an entry write. */
 export type InboxItem =
@@ -20,8 +35,10 @@ export type InboxItem =
 			mode: "steer" | "followUp";
 			content: InboxContent;
 			entry?: JsonRepresentation<InputEntry>;
+			maxTurns?: number;
 			/** Submitted with `onAbort: "keep"`: an abort leaves it queued. */
 			onAbort?: "keep";
+			reserved?: SteerReservation;
 	  }
 	/** `entry` is an `EntryDraft`, stored as plain JSON. */
 	| { id: SubmissionId; mode: "write"; entry: JsonObject };
@@ -57,6 +74,78 @@ export const InboxDoc = defineDoc<InboxState>({
 /** The settings a boundary reads, on the Session line. */
 export type QueueModes = Pick<Settings, "steeringMode" | "followUpMode">;
 
+/** A queued write must precede all user inputs, so it rules out delivery on the current connection. */
+export function selectSteerableInputs(items: readonly InboxItem[], mode: QueueMode): QueuedInput[] {
+	if (items.some((item) => item.mode === "write")) return [];
+	const selected: QueuedInput[] = [];
+	for (const item of items) {
+		if (item.mode !== "steer" || item.reserved !== undefined) continue;
+		selected.push(item);
+		if (mode === "one-at-a-time") break;
+	}
+	return selected;
+}
+
+/** Recheck the watch's selection on the Session line before reserving any of it. */
+export async function reserveSteerInputs(
+	tx: Tx,
+	conversationId: ConversationId,
+	selected: readonly QueuedInput[],
+	reservation: SteerReservation,
+	now: number,
+): Promise<QueuedInput[]> {
+	const { items } = await tx.doc(InboxDoc, conversationId);
+	const available = selectSteerableInputs(items, "all");
+	if (!selected.every((item, index) => equal(available[index], item))) return [];
+	const reserved: QueuedInput[] = [];
+	for (const [index, item] of selected.entries()) {
+		try {
+			// Every runtime commit is backed by the Session's Transaction, which can check without staging.
+			await (tx as Transaction).checkEntryAdmission(conversationId, inputDraft(item.content, item.entry, now));
+		} catch (error) {
+			if (!(error instanceof StorageCapacityError)) throw error;
+			tx.settleSubmission(item.id, { status: "unanswered", reason: "input_too_large", detail: error.message });
+			await removeInboxItem(tx, conversationId, item.id);
+			continue;
+		}
+		available[index]!.reserved = { ...reservation };
+		reserved.push(item);
+	}
+	return reserved;
+}
+
+/** Return an unconfirmed offer, or all of a stopped task's offers, to ordinary queue delivery. */
+export async function releaseSteerReservations(
+	tx: Tx,
+	conversationId: ConversationId,
+	taskId?: TaskId,
+	token?: string,
+): Promise<void> {
+	for (const item of (await tx.doc(InboxDoc, conversationId)).items) {
+		if (item.mode === "write" || item.reserved === undefined) continue;
+		if (taskId !== undefined && item.reserved.taskId !== taskId) continue;
+		if (token === undefined || item.reserved.token === token) delete item.reserved;
+	}
+}
+
+/** Consume exactly the confirmed offer, leaving interleaved follow-ups and later submissions in place. */
+export async function removeReservedInputs(
+	tx: Tx,
+	conversationId: ConversationId,
+	selected: readonly QueuedInput[],
+	token: string,
+): Promise<void> {
+	const { items } = await tx.doc(InboxDoc, conversationId);
+	let remaining = selected.length;
+	for (let index = items.length - 1; index >= 0; index--) {
+		const item = items[index]!;
+		if (item.mode !== "steer" || item.reserved?.token !== token) continue;
+		if (item.id !== selected[--remaining]?.id) throw new Error("Unexpected reserved steering input");
+		items.splice(index, 1);
+	}
+	if (remaining !== 0) throw new Error("Missing reserved steering input");
+}
+
 /** What a boundary reads before the commit's first table write, and the newest head it has seen so far. */
 export type Boundary = {
 	readonly conversationId: ConversationId;
@@ -75,6 +164,8 @@ export type BoundaryResult = {
 	readonly users: SubmissionId[];
 	readonly first: EntryId | undefined;
 	readonly reset: boolean;
+	/** The last explicit run limit among the inputs placed here. */
+	readonly maxTurns?: number;
 };
 
 /**
@@ -130,6 +221,7 @@ export async function applyBoundary(
 			continue;
 		}
 		if (draft.head !== undefined) {
+			await placedHead(tx, conversationId, entry);
 			boundary.head = draft.head === "self" ? entry.id : draft.head;
 			if (draft.head === "self") reset = true;
 		}
@@ -138,10 +230,11 @@ export async function applyBoundary(
 	}
 	const final = at === "final" || reset;
 	const placed: SubmissionId[] = [];
+	let maxTurns: number | undefined;
 	const placedModes = new Set<"steer" | "followUp">();
 	const removed = [...writes];
 	for (const [index, item] of items.entries()) {
-		if (item.mode === "write" || (!final && item.mode === "followUp")) continue;
+		if (item.mode === "write" || item.reserved !== undefined || (!final && item.mode === "followUp")) continue;
 		const queueMode = item.mode === "steer" ? boundary.steeringMode : boundary.followUpMode;
 		if (queueMode !== "all" && placedModes.has(item.mode)) continue;
 		let entry: EntryRecord;
@@ -155,13 +248,14 @@ export async function applyBoundary(
 		}
 		tx.placeSubmission(item.id, entry.id);
 		placed.push(item.id);
+		maxTurns = item.maxTurns ?? maxTurns;
 		placedModes.add(item.mode);
 		removed.push(index);
 		first ??= entry.id;
 	}
 	removed.sort((a, b) => b - a);
 	for (const index of removed) items.splice(index, 1);
-	return { users: placed, first, reset };
+	return { users: placed, first, reset, ...(maxTurns === undefined ? {} : { maxTurns }) };
 }
 
 /** Append the entry an input is placed as: `entry`'s kind and data, or `pi.user`, with the user message of `content`. */
@@ -173,9 +267,14 @@ export function appendInput(
 	now: number,
 	admission = false,
 ): Promise<EntryRecord> {
-	const message = { role: "user", content, timestamp: now } as const;
-	if (entry === undefined) return tx.appendEntry(UserEntry, conversationId, { model: [message] }, { admission });
-	return tx.appendEntry(conversationId, { ...pickInputEntry(entry), model: [message] }, { admission });
+	return tx.appendEntry(conversationId, inputDraft(content, entry, now), { admission });
+}
+
+function inputDraft(content: UserInput, entry: InputEntry | undefined, now: number): EntryDraft {
+	return {
+		...(entry === undefined ? { kind: UserEntry.kind } : pickInputEntry(entry)),
+		model: [{ role: "user", content, timestamp: now }],
+	};
 }
 
 /** The kind and data of an input's entry as strict JSON, without other fields an untyped caller might pass. */
@@ -202,11 +301,14 @@ export function isStale(boundary: Boundary, entry: EntryDraft): boolean {
 	return typeof entry.head === "number" && boundary.head !== undefined && entry.head < boundary.head;
 }
 
-/** Remove a withdrawn submission's item; the caller settles the submission. */
-export async function removeInboxItem(tx: Tx, conversationId: ConversationId, id: SubmissionId): Promise<void> {
+/** Remove a withdrawn item unless it may already have reached the model; the caller settles it. */
+export async function removeInboxItem(tx: Tx, conversationId: ConversationId, id: SubmissionId): Promise<boolean> {
 	const items = (await tx.doc(InboxDoc, conversationId)).items;
 	const index = items.findIndex((item) => item.id === id);
+	const item = items[index];
+	if (item?.mode === "steer" && item.reserved !== undefined) return false;
 	if (index >= 0) items.splice(index, 1);
+	return true;
 }
 
 /**
@@ -215,7 +317,8 @@ export async function removeInboxItem(tx: Tx, conversationId: ConversationId, id
  * stay for later placement. Returns the withdrawn inputs in ID order as drafts of `tx`, revoked when it ends: a caller
  * that keeps them copies them (`withdrawnInput`); one that doesn't costs no copy.
  */
-export function withdrawAbortedInputs(tx: Tx, conversationId: ConversationId): Promise<QueuedInput[]> {
+export async function withdrawAbortedInputs(tx: Tx, conversationId: ConversationId): Promise<QueuedInput[]> {
+	await releaseSteerReservations(tx, conversationId);
 	return withdrawInputs(tx, conversationId, "aborted", (item) => item.onAbort !== "keep");
 }
 

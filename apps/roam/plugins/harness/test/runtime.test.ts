@@ -533,6 +533,54 @@ describe("a submit", () => {
 			);
 		}
 	});
+	it("scopes per-submission maxTurns to that run without mutating AgentDoc.maxTurns or leaking to the next send", async () => {
+		const ping = defineTool({
+			name: "ping",
+			direct: true,
+			description: "ping",
+			parameters: obj({}),
+			execute: async () => ({ output: [{ type: "text", text: "pong" }] }),
+		});
+		const plugin = defineFacet((_host, self) =>
+			self.contribute(HarnessPlugins, [defineExtension({ name: "test.ping", tools: [ping] })]),
+		);
+		world = await harnessWorld(context, {
+			holding: holdingOf({ [ModelProviderKind.name]: [PROVIDER] }),
+			settings: SETTINGS,
+			facets: [{ name: "test.ping", facet: plugin }],
+		});
+		const harness = await world.harness(context);
+		await refused(
+			harness.submit(undefined, { text: "bad", requestId: "r-bad-turns", author: SENDER, maxTurns: 0 }, context),
+			"invalid",
+		);
+		const toolCall = () =>
+			fauxAssistantMessage([{ type: "toolCall", id: "c1", name: "ping", arguments: {} }], {
+				stopReason: "toolUse",
+			});
+		// First send caps at 1 tool turn -> hits turn_limit after 1 tool round.
+		FAUX.setResponses([toolCall(), toolCall(), fauxAssistantMessage("done")]);
+		const first = await harness.submit(
+			undefined,
+			{ text: "capped", requestId: "r-capped", author: SENDER, maxTurns: 1 },
+			context,
+		);
+		const firstSettled = await (await harness.durable.submission(first, context))!.wait(context);
+		assert.equal(firstSettled.status, "unanswered");
+		assert.equal(firstSettled.reason, "turn_limit");
+		const root = (await harness.durable.conversation(ROOT_CONVERSATION_ID, context))!;
+		assert.equal((await root.agent(context)).maxTurns, undefined, "per-submission maxTurns never mutates AgentDoc");
+
+		// Second send omits maxTurns -> completes 2 tool rounds without inheriting maxTurns: 1.
+		FAUX.setResponses([toolCall(), toolCall(), fauxAssistantMessage("completed")]);
+		const second = await harness.submit(
+			undefined,
+			{ text: "uncapped", requestId: "r-uncapped", author: SENDER },
+			context,
+		);
+		const secondSettled = await (await harness.durable.submission(second, context))!.wait(context);
+		assert.equal(secondSettled.status, "done");
+	});
 });
 
 describe("the always-installed extensions", () => {

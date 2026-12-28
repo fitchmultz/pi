@@ -4,22 +4,37 @@ import { copyJson, type JsonValue } from "@earendil-works/chord/json";
 import type {
 	Api,
 	AssistantMessage,
+	AssistantMessageEvent,
 	DeferredHandle,
 	Message,
 	Model,
+	ModelsSimpleStreamOptions,
 	ModelThinkingLevel,
+	ProviderHeaders,
 	SimpleStreamOptions,
 	ToolCall,
 	TranscriptContext,
+	UserMessage,
 } from "@earendil-works/pi-ai";
-import { isContextOverflow } from "@earendil-works/pi-ai/utils/overflow";
+import { shortHash } from "@earendil-works/pi-ai/utils/hash";
+import {
+	isHostedPersistentReply,
+	OPENAI_PERSISTENT_BUDGET_MS,
+	supportsPersistentMode,
+} from "@earendil-works/pi-ai/utils/model-operations";
+import { isContextOverflow, isPersistentDeadlineExceeded } from "@earendil-works/pi-ai/utils/overflow";
 import { isRetryableAssistantError, retryDelayMs } from "@earendil-works/pi-ai/utils/retry";
 import { getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
+import { markTransportFetch } from "@earendil-works/pi-ai/utils/transport-fetch";
+import { uuidv7 } from "@earendil-works/pi-ai/utils/uuid";
 import { isDocumentAttachment, isVideoContent } from "@earendil-works/pi-ai/utils/validation";
-import { AssistantEntry, ResetEntry, SystemEntry, UserEntry } from "../entries.ts";
+import { equal } from "@earendil-works/pi-schema";
+import { AssistantEntry, CompactionEntry, ResetEntry, SystemEntry, UserEntry } from "../entries.ts";
 import type { ExecutionEnv } from "../env/index.ts";
+import { StorageCapacityError } from "../errors.ts";
 import type { PersistedMessage, StoredMedia } from "../media/content.ts";
 import { isMediaBlobRef } from "../media/contract.ts";
+import { materializeContent } from "../media/materialize.ts";
 import type { TaskCreationOptions } from "../session/transaction.ts";
 import { defineTask } from "../tasks.ts";
 import type {
@@ -34,10 +49,32 @@ import type {
 	Tx,
 	TypedEntry,
 } from "../types.ts";
-import { addTools, agentHooks, sectionExtension } from "./agent.ts";
-import { CompactionTask, compactionPolicy, createCompaction, estimateContext, selectCut } from "./compaction.ts";
+import {
+	AgentDoc,
+	addTools,
+	agentHooks,
+	configure,
+	placedHead,
+	sectionExtension,
+	snapshotPolicy,
+	toolExtension,
+} from "./agent.ts";
+import { CompactionTask, createCompaction, estimateContext, selectCut } from "./compaction.ts";
 import { deferBoundMedia, type GoogleFilesRuntime, generationGoogleFiles, hasGoogleFiles } from "./google-files.ts";
-import { applyBoundary, type Boundary, hasQueuedReset, prepareBoundary, withdrawQueuedInputs } from "./inbox.ts";
+import {
+	appendInput,
+	applyBoundary,
+	type Boundary,
+	hasQueuedReset,
+	InboxDoc,
+	prepareBoundary,
+	type QueuedInput,
+	releaseSteerReservations,
+	removeReservedInputs,
+	reserveSteerInputs,
+	selectSteerableInputs,
+	withdrawQueuedInputs,
+} from "./inbox.ts";
 import {
 	answerOf,
 	cutOffCount,
@@ -52,7 +89,7 @@ import {
 } from "./live.ts";
 import { PartialChanges, type PartialMessage } from "./partial-changes.ts";
 import { planSystemEntry, renderSections, replaySections } from "./prompt.ts";
-import { ensureProviderSessionId } from "./provider.ts";
+import { persistentPin, preparePersistent, providerIdentity } from "./provider.ts";
 import { canonicalMediaContext, materializeHookMessages, prepareGenerationRequest } from "./request-media-budget.ts";
 import { conversationTail } from "./run-ends.ts";
 import { endedByCrashes } from "./scheduler.ts";
@@ -62,11 +99,14 @@ import type {
 	AfterToolsDecision,
 	CompactionPolicy,
 	CompactionResult,
+	CompactionSoftReminder,
 	ContextView,
 	ConversationStreamOptions,
 	GenerationHooks,
 	HookTask,
 	ModelRef,
+	PersistentReasoningState,
+	PolicySnapshot,
 	PromptInput,
 	RunSummary,
 	ToolControl,
@@ -96,6 +136,8 @@ export type GenerationCheckpoint =
 			thinkingLevel: ModelThinkingLevel;
 			/** The settings' request options when preparation committed; a resend after recovery uses them unchanged. */
 			streamOptions: ConversationStreamOptions;
+			policy?: PolicySnapshot;
+			pin?: PersistentReasoningState;
 			/** Newest entry included in the request. */
 			cutoff: EntryId;
 	  }
@@ -163,6 +205,8 @@ export type GenerationCheckpoint =
 			phase: "yield";
 			answer: EntryId;
 			tasks: TaskId[];
+			/** Immediate hook decision retained while a passive reminder is written separately. */
+			continuation?: UserInput;
 	  };
 
 export type GenerationResult = { entryId: EntryId };
@@ -237,7 +281,14 @@ export const GenerationTask = defineTask<GenerationInput, GenerationCheckpoint, 
 			// nothing it answers. Otherwise, as for a continue after an answer or in an empty conversation, end the run
 			// before any request.
 			const last = view.messages.findLast((message) => message.role !== "system");
-			if (last?.role !== "user" && last?.role !== "toolResult") return failNothingToAnswer(runtime, context);
+			const pin = persistentPin(agent, resolved, view.messages, runtime.now());
+			if (pin && !supportsPersistentMode(resolved))
+				return failModelError(runtime, "This model does not support persistent reasoning", context);
+			if (pin?.clock === "client" && pin.deadlineAt !== undefined && runtime.now() >= pin.deadlineAt)
+				return persistentDeadline(runtime, attempt, context);
+			if (last?.role !== "user" && last?.role !== "toolResult" && !pin?.renewal)
+				return failNothingToAnswer(runtime, context);
+			if (agent.policy.softReminder) await softReminder(runtime, view, resolved, agent.policy, context);
 			const shown = replaySections(view.messages);
 			let env: ExecutionEnv | undefined;
 			try {
@@ -246,7 +297,14 @@ export const GenerationTask = defineTask<GenerationInput, GenerationCheckpoint, 
 				if (context.abortSignal?.aborted) throw error;
 				runtime.report(error, { kind: "host", callback: "env" });
 			}
-			const input: PromptInput = { conversationId, agent, env, shown: Object.fromEntries(shown), read: runtime };
+			const input: PromptInput = {
+				conversationId,
+				agent,
+				policy: agent.policy,
+				env,
+				shown: Object.fromEntries(shown),
+				read: runtime,
+			};
 			const desired = await renderSections(
 				agent.sections,
 				input,
@@ -260,17 +318,12 @@ export const GenerationTask = defineTask<GenerationInput, GenerationCheckpoint, 
 			);
 			const entry = planSystemEntry(view, desired, agent.tools, runtime.now());
 			const threshold =
-				compacted === undefined
-					? thresholdCompaction(
-							view,
-							entry,
-							resolved.contextWindow,
-							compactionPolicy(settings, model, agent.compaction),
-						)
-					: undefined;
+				compacted === undefined ? thresholdCompaction(view, entry, resolved, agent.policy) : undefined;
 			if (threshold === "blocking") {
 				// Compact first and prepare again; the transcript is unchanged until the compaction appends.
 				await runtime.commit(async (tx): Promise<Next> => {
+					const live = await tx.doc(LiveDoc, conversationId);
+					if (live.run) live.run.policy ??= snapshotPolicy(agent.policy);
 					const child = await createCompaction(tx, conversationId, { reason: "threshold" }, runtime.taskId);
 					const checkpoint = { phase: "prepare", attempt, compacted: child, threshold: true } as const;
 					return { status: "waiting", checkpoint, on: [child], policy: "allSettled" };
@@ -282,15 +335,30 @@ export const GenerationTask = defineTask<GenerationInput, GenerationCheckpoint, 
 				let cutoff = (await tx.latestEntryId(conversationId))!;
 				if (entry !== undefined) cutoff = (await tx.appendEntry(SystemEntry, conversationId, entry)).id;
 				// Checked in this commit, so a compaction admitted during preparation counts.
-				if (threshold === "background" && (await tx.doc(LiveDoc, conversationId)).compactions === undefined) {
+				if (
+					threshold === "background" &&
+					(await tx.doc(LiveDoc, conversationId)).compactions === undefined &&
+					!(await tx.doc(InboxDoc, conversationId)).items.some(
+						(item) => item.mode === "write" && item.entry.kind === CompactionEntry.kind,
+					)
+				) {
 					await createCompaction(tx, conversationId, { reason: "threshold" });
 				}
+				const live = await tx.doc(LiveDoc, conversationId);
+				if (pin) await configure(tx, conversationId, { setPersistentReasoning: pin });
+				const policy = snapshotPolicy(agent.policy);
+				if (live.run) live.run.policy ??= policy;
+				const { fetch: _runtimeFetch, ...persistedStream } = settings.stream as ConversationStreamOptions & {
+					fetch?: unknown;
+				};
 				const request = {
+					...(pin ? { pin } : {}),
+					policy,
 					attempt,
 					...(compacted === undefined ? {} : { compacted }),
 					model,
 					thinkingLevel,
-					streamOptions: settings.stream,
+					streamOptions: persistedStream,
 					cutoff,
 				};
 				return { status: "running", checkpoint: { phase: "request", ...request } };
@@ -308,6 +376,8 @@ export const GenerationTask = defineTask<GenerationInput, GenerationCheckpoint, 
 			await runtime.commit(
 				async (tx) => {
 					const live = await tx.doc(LiveDoc, conversationId);
+					// A graceful close can interrupt a sent offer without charging the attempt as a crash.
+					await releaseSteerReservations(tx, conversationId, runtime.taskId);
 					await convertPartial(tx, live, conversationId);
 					live.generation = { attempt };
 					return undefined;
@@ -318,13 +388,62 @@ export const GenerationTask = defineTask<GenerationInput, GenerationCheckpoint, 
 			const model = runtime.models.getModel(ref.provider, ref.modelId);
 			if (model === undefined) return failNoModel(runtime, ref, context);
 			const view = await runtime.context(conversationId, context, { at: cutoff });
-			const options: SimpleStreamOptions = {
+			const saved = task.state.checkpoint.pin;
+			const pin = saved ? { ...saved } : undefined;
+			if (pin && !supportsPersistentMode(model))
+				return failModelError(runtime, "This model no longer supports persistent reasoning", context);
+			const agent = await runtime.agent(context);
+			const hasHeaderHooks = agent.extensions.some((extension) =>
+				extension.hooks?.some(
+					(binding) =>
+						binding.task === GenerationTask.definition.name &&
+						(binding.handlers as Partial<GenerationHooks>).beforeProviderHeaders !== undefined,
+				),
+			);
+			const hasRequestHooks = agent.extensions.some((extension) =>
+				extension.hooks?.some(
+					(binding) =>
+						binding.task === GenerationTask.definition.name &&
+						(binding.handlers as Partial<GenerationHooks>).beforeProviderRequest !== undefined,
+				),
+			);
+			// Bound to the latest prepared request body so SDK transport retries (e.g., 503 -> 200) keep the same headers
+			// until `onPayload` rebuilds a new request body.
+			let activeRequestHeaders: ProviderHeaders | undefined;
+			const configuredFetch =
+				(streamOptions as ModelsSimpleStreamOptions).fetch ??
+				(runtime.settings.stream as ModelsSimpleStreamOptions).fetch;
+			const baseFetch = configuredFetch ?? (typeof globalThis.fetch === "function" ? globalThis.fetch : undefined);
+			const options: ModelsSimpleStreamOptions = {
 				...streamOptions,
 				signal: runtime.signal,
 				telemetry: context.telemetry,
-				sessionId: await ensureProviderSessionId(runtime, context),
-				...(thinkingLevel === "off" ? {} : { reasoning: thinkingLevel }),
-				onPayload: (payload) => providerPayload(runtime, model, payload, context),
+				...(await providerIdentity(runtime, context)),
+				...(pin
+					? preparePersistent(model, pin, agent)
+					: thinkingLevel === "off"
+						? {}
+						: { reasoning: thinkingLevel }),
+				onPayload: async (payload) => {
+					activeRequestHeaders = undefined;
+					const result = await providerPayload(runtime, model, payload, context);
+					activeRequestHeaders = result.headers;
+					return result.payload;
+				},
+				...(hasRequestHooks && baseFetch !== undefined
+					? {
+							fetch: createHookHeadersFetch(
+								baseFetch,
+								configuredFetch === undefined,
+								() => activeRequestHeaders,
+							),
+						}
+					: configuredFetch !== undefined
+						? { fetch: configuredFetch }
+						: {}),
+				...(hasHeaderHooks
+					? { transformHeaders: (headers) => providerHeaders(runtime, model, headers, context) }
+					: {}),
 			};
 			let googleFiles: GoogleFilesRuntime | undefined;
 			const prepare = async (sent: Model<Api>, dispatch: SimpleStreamOptions) => {
@@ -360,15 +479,28 @@ export const GenerationTask = defineTask<GenerationInput, GenerationCheckpoint, 
 			const transcript = deferred
 				? await canonicalMediaContext(view.messages, runtime.media)
 				: await prepare(model, options);
-			const message = await streamResponse(runtime, model, transcript, options, attempt, context);
+			// A restart or an asynchronous prompt hook can cross the deadline after prepare.
+			if (pin?.clock === "client" && pin.deadlineAt !== undefined && runtime.now() >= pin.deadlineAt)
+				return persistentDeadline(runtime, attempt, context);
+			const response = await streamResponse(runtime, model, transcript, options, task.state.checkpoint, context);
+			if (!response) return;
+			const { message, through } = response;
+			if (pin) {
+				message.persistent = true;
+				if (pin.clock !== saved?.clock)
+					await runtime.commit(async (tx) => {
+						await configure(tx, conversationId, { setPersistentReasoning: pin });
+						return undefined;
+					}, context);
+			}
 			const request = {
 				attempt,
 				compacted,
 				model: ref,
 				thinkingLevel,
-				cutoff,
-				messages: view.messages,
+				cutoff: through,
 				googleFiles,
+				...(through === cutoff ? { messages: view.messages } : {}),
 			};
 			await classify(runtime, request, message, context);
 		},
@@ -494,7 +626,21 @@ export const GenerationTask = defineTask<GenerationInput, GenerationCheckpoint, 
 			// The run answered: the limit ends it with the answer.
 			if (cutOffTooOften(task, runtime)) return endAnsweredCutOff(runtime, task, plainAnswer(answer), context);
 			const outcomes = await runtime.outcomes(tasks, context);
-			const continuation = outcomes.map(yieldContinuation).find((input) => input !== undefined);
+			const continuation =
+				task.state.checkpoint.continuation ?? outcomes.map(yieldContinuation).find((input) => input !== undefined);
+			const agent = await runtime.agent(context);
+			const model =
+				agent.policy.softReminder &&
+				agent.model &&
+				runtime.models.getModel(agent.model.provider, agent.model.modelId);
+			if (model)
+				await softReminder(
+					runtime,
+					await runtime.context(runtime.conversationId, context),
+					model,
+					agent.policy,
+					context,
+				);
 			const afterRun = await asksAfterRun(runtime, context);
 			await runtime.commit(async (tx): Promise<Next> => {
 				const boundary = await prepareBoundary(tx, runtime.conversationId, runtime.settings);
@@ -571,6 +717,66 @@ function createToolTask(
 	);
 }
 
+/** A refused advisory entry must never undo an answer or prevent a request. */
+async function softReminder(
+	runtime: Runtime,
+	view: ContextView,
+	model: Model<Api>,
+	policy: CompactionPolicy,
+	context: Context,
+): Promise<void> {
+	const config = policy.softReminder;
+	const { conversationId, taskId } = runtime;
+	if (!config || !policy.enabled || model.contextWindow <= 0) return undefined;
+	const threshold = Math.floor((model.contextWindow - policy.reserveTokens) * config.threshold);
+	const tokens = estimateContext(view, [], model);
+	if (
+		threshold <= 0 ||
+		tokens < threshold ||
+		(await runtime.snapshot(AgentDoc, conversationId, context))?.softReminderKey !== undefined
+	)
+		return undefined;
+	let reminder: CompactionSoftReminder | undefined;
+	try {
+		reminder = await config.hook({ conversationId, taskId, tokens, threshold, contextWindow: model.contextWindow });
+	} catch (error) {
+		// Advisory only. Mark the epoch even on failure so a broken hook cannot interrupt every turn.
+		runtime.report(error);
+	}
+	try {
+		await runtime.commit(
+			async (tx) => {
+				const state = await tx.doc(AgentDoc, conversationId);
+				if (state.softReminderKey === undefined) {
+					state.softReminderKey = reminder?.key ?? "";
+					if (reminder) {
+						const { kind, data } = reminder.entry;
+						await tx.appendEntry(conversationId, data === undefined ? { kind } : { kind, data });
+					}
+				}
+				return undefined;
+			},
+			context,
+			{ admission: true },
+		);
+	} catch (error) {
+		runtime.report(error);
+		if (error instanceof StorageCapacityError) {
+			// The refused batch left the epoch unmarked. Don't repeat a rejected hook at every boundary.
+			await runtime
+				.commit(
+					async (tx) => {
+						(await tx.doc(AgentDoc, conversationId)).softReminderKey ??= "";
+						return undefined;
+					},
+					context,
+					{ admission: true },
+				)
+				.catch((failure: unknown) => runtime.report(failure));
+		}
+	}
+}
+
 /**
  * Which threshold compaction preparation starts before its request (spec §8.3): `blocking` above
  * `contextWindow - reserveTokens`, `background` above the background threshold, and only when range selection finds a
@@ -580,16 +786,17 @@ function createToolTask(
 function thresholdCompaction(
 	view: ContextView,
 	planned: { readonly model?: readonly PersistedMessage[] } | undefined,
-	contextWindow: number,
+	model: Model<Api>,
 	policy: CompactionPolicy,
 ): "blocking" | "background" | undefined {
+	const { contextWindow } = model;
 	if (!policy.enabled || contextWindow <= 0) return undefined;
-	const tokens = estimateContext(view, planned?.model ?? []);
+	const tokens = estimateContext(view, planned?.model ?? [], model);
 	const blocking = contextWindow - policy.reserveTokens;
 	const background = blocking - policy.backgroundTokens;
 	const over =
 		tokens > blocking ? "blocking" : policy.backgroundTokens > 0 && tokens > background ? "background" : undefined;
-	if (over === undefined || selectCut(view, policy.keepRecentTokens) === undefined) return undefined;
+	if (over === undefined || selectCut(view, policy.keepRecentTokens, model) === undefined) return undefined;
 	return over;
 }
 
@@ -643,6 +850,7 @@ async function interrupted(
 	if (!retry && polled !== undefined) await cancelDeferred(runtime, polled, context);
 	await runtime.commit(async (tx): Promise<Next> => {
 		// Read before the first table write; only a failure uses it.
+		await releaseSteerReservations(tx, runtime.conversationId, runtime.taskId);
 		const failure = retry ? undefined : await prepareFailure(tx, runtime);
 		const live = await tx.doc(LiveDoc, runtime.conversationId);
 		await convertPartial(tx, live, runtime.conversationId);
@@ -777,8 +985,15 @@ async function endFailedRun(
 	await endRun(tx, live, conversationId, runtime.taskId, end);
 	if (failure.policy === "withdraw") await withdrawQueuedInputs(tx, conversationId, "run_failed");
 	if (failure.boundary === undefined) return;
-	const { users, first } = await applyBoundary(tx, failure.boundary, "final", runtime.now());
-	if (users.length > 0) await startRun(tx, conversationId, live, { inputs: users, first }, { keepFailure: true });
+	const { users, first, maxTurns: inputLimit } = await applyBoundary(tx, failure.boundary, "final", runtime.now());
+	if (users.length > 0)
+		await startRun(
+			tx,
+			conversationId,
+			live,
+			{ inputs: users, first, maxTurns: inputLimit, freshAt: runtime.now() },
+			{ keepFailure: true },
+		);
 }
 
 /**
@@ -844,19 +1059,252 @@ async function requestMessages(
 	});
 }
 
-/** The `beforeProviderRequest` replacement chain over one provider request body. */
+function mergeAnthropicBetaHeader(existing: string | null, added: string): string {
+	const tokens = [...(existing === null ? [] : existing.split(",")), ...added.split(",")]
+		.map((token) => token.trim())
+		.filter((token) => token.length > 0);
+	return [...new Set(tokens)].join(",");
+}
+
+function createHookHeadersFetch(
+	baseFetch: typeof globalThis.fetch,
+	markAsTransport: boolean,
+	getHeaders: () => ProviderHeaders | undefined,
+): typeof globalThis.fetch {
+	const wrapped: typeof globalThis.fetch = (input, init) => {
+		const overrides = getHeaders();
+		if (overrides === undefined) return baseFetch(input, init);
+		const headers = new Headers(
+			init?.headers !== undefined ? init.headers : input instanceof Request ? input.headers : undefined,
+		);
+		for (const [key, value] of Object.entries(overrides)) {
+			if (value === null) {
+				headers.delete(key);
+			} else if (key.toLowerCase() === "anthropic-beta" && headers.has("anthropic-beta")) {
+				headers.set("anthropic-beta", mergeAnthropicBetaHeader(headers.get("anthropic-beta"), value));
+			} else {
+				headers.set(key, value);
+			}
+		}
+		if (input instanceof Request) {
+			return baseFetch(new Request(input, { ...init, headers }));
+		}
+		return baseFetch(input, { ...init, headers });
+	};
+	return markAsTransport ? markTransportFetch(wrapped) : wrapped;
+}
+
+/** The `beforeProviderRequest` replacement chain over one provider request body (and optional outbound headers). */
 async function providerPayload(
 	runtime: Runtime,
 	model: Model<Api>,
 	payload: unknown,
 	context: Context,
-): Promise<unknown> {
+): Promise<{ payload: unknown; headers?: ProviderHeaders }> {
 	let current = payload;
+	let headers: ProviderHeaders | undefined;
 	await runtime.hooks.each("beforeProviderRequest", async (hook) => {
 		const replaced = await hook({ model, payload: current }, runtime, context);
-		if (replaced !== undefined) current = replaced.payload;
+		if (replaced === undefined) return;
+		if (replaced.payload !== undefined) current = replaced.payload;
+		if (replaced.headers !== undefined) {
+			headers = headers === undefined ? { ...replaced.headers } : { ...headers, ...replaced.headers };
+		}
+	});
+	return headers === undefined ? { payload: current } : { payload: current, headers };
+}
+
+/** The `beforeProviderHeaders` replacement chain over one provider request's headers. */
+async function providerHeaders(
+	runtime: Runtime,
+	model: Model<Api>,
+	headers: ProviderHeaders,
+	context: Context,
+): Promise<ProviderHeaders> {
+	let current = headers;
+	await runtime.hooks.each("beforeProviderHeaders", async (hook) => {
+		const replaced = await hook({ model, headers: current }, runtime, context);
+		if (replaced !== undefined) current = replaced.headers;
 	});
 	return current;
+}
+
+type Steering = NonNullable<ModelsSimpleStreamOptions["steering"]>;
+type Steered = Extract<AssistantMessageEvent, { type: "steered" }>;
+type Offer = { token: string; items: QueuedInput[]; input: UserMessage[]; wire: UserMessage[] };
+
+/** The socket listens once per response. Its next listener can arrive before we commit the previous successor. */
+async function requestSteering(runtime: Runtime, attempt: number, context: Context) {
+	const { taskId, conversationId } = runtime;
+	const watch = await runtime.watchDoc(InboxDoc, conversationId, context);
+	let wake = new AbortController();
+	let stopped = false;
+	let offering: Promise<void> | undefined;
+	let sent: Offer | undefined;
+	let releasing: Promise<void> | undefined;
+
+	const ready = () => !stopped && !runtime.signal.aborted && !offering && !sent && !releasing;
+	const select = () => selectSteerableInputs(watch?.value.items ?? [], runtime.settings.steeringMode);
+	const notify = () => {
+		if (!ready()) return;
+		if (select().length > 0) wake.abort();
+		else if (wake.signal.aborted) wake = new AbortController();
+	};
+	watch?.start(async (call) => {
+		if (call.kind === "value") notify();
+	});
+	notify();
+
+	// The transport may restore synchronously, after a close, or not at all. Never release a later offer.
+	function restore(batch: Offer): void {
+		if (sent !== batch) return;
+		sent = undefined;
+		if (runtime.signal.aborted) return; // The abort handler or recovery owns the queue.
+		releasing = runtime
+			.commit(async (tx) => {
+				await releaseSteerReservations(tx, conversationId, taskId, batch.token);
+				return undefined;
+			}, context)
+			.then(() => {
+				releasing = undefined;
+				notify();
+			});
+		// `restore` is a synchronous callback. Cleanup awaits a failed release before classifying the answer.
+		void releasing.catch(() => {});
+	}
+
+	async function offer(selected: QueuedInput[], send: Parameters<Steering["offer"]>[0]): Promise<void> {
+		const token = uuidv7();
+		let items: QueuedInput[] = [];
+		await runtime.commit(async (tx) => {
+			if (!stopped && !runtime.signal.aborted) {
+				items = await reserveSteerInputs(tx, conversationId, selected, { taskId, attempt, token }, runtime.now());
+			}
+			return undefined;
+		}, context);
+		if (items.length === 0) return;
+		const batch: Offer = { token, items, input: [], wire: [] };
+		sent = batch;
+		try {
+			if (!stopped && !runtime.signal.aborted) {
+				// Keep refs for placement and materialized content for matching a copied confirmation.
+				const timestamp = runtime.now();
+				for (const { content } of items) {
+					const wire = typeof content === "string" ? content : await materializeContent(content, runtime.media);
+					batch.input.push({ role: "user", content: wire, timestamp });
+				}
+				// A provider may transform the offered messages in place.
+				batch.wire = structuredClone(batch.input);
+				if (!stopped && !runtime.signal.aborted && send(batch.wire, () => restore(batch))) return;
+			}
+		} catch {
+			// A conversion or socket failure leaves the original inputs for normal boundary delivery.
+		}
+		restore(batch);
+		await releasing;
+	}
+
+	const steering: Steering = {
+		get signal() {
+			return wake.signal;
+		},
+		async offer(send) {
+			if (!ready()) return;
+			const items = select();
+			wake = new AbortController();
+			if (items.length === 0) return;
+			try {
+				offering = offer(items, send);
+				await offering;
+			} finally {
+				offering = undefined;
+				notify();
+			}
+		},
+	};
+	return {
+		steering,
+		async accept({ message, input }: Steered): Promise<EntryId | undefined> {
+			const batch = sent;
+			if (
+				batch === undefined ||
+				(input !== batch.wire &&
+					(input.length !== batch.items.length ||
+						!input.every((value, index) => equal(value.content, batch.input[index]!.content))))
+			) {
+				throw new Error("Provider confirmed an unknown steering offer");
+			}
+			let through: EntryId | undefined;
+			let refused: { id: SubmissionId; error: StorageCapacityError } | undefined;
+			const place = () =>
+				runtime.commit(async (tx, current): Promise<Next> => {
+					const checkpoint = current.state.checkpoint;
+					const live = await tx.doc(LiveDoc, conversationId);
+					if (checkpoint.phase !== "request" || live.run?.taskId !== taskId) {
+						throw new Error("Steering outside the active request");
+					}
+					await removeReservedInputs(tx, conversationId, batch.items, batch.token);
+					const assistant = await appendAssistant(tx, conversationId, {
+						...message,
+						thinkingLevel: checkpoint.thinkingLevel,
+						stopReason: refused === undefined ? message.stopReason : "aborted",
+					});
+					live.run.first ??= assistant.id;
+					let cutoff = assistant.id;
+					const now = runtime.now();
+					for (const item of batch.items) {
+						try {
+							if (item.id === refused?.id) throw refused.error;
+							const entry = await appendInput(tx, conversationId, item.content, item.entry, now, true);
+							tx.placeSubmission(item.id, entry.id);
+							live.run.inputs.push(item.id);
+							if (item.maxTurns !== undefined) live.run.maxTurns = item.maxTurns;
+							cutoff = entry.id;
+						} catch (error) {
+							// Admission is not a capacity guarantee: even the encoded entry ID can grow between checks.
+							if (!(error instanceof StorageCapacityError)) throw error;
+							if (refused === undefined) {
+								// Roll back the intermediate answer too: its replacement must be excluded from model context.
+								refused = { id: item.id, error };
+								throw error;
+							}
+							tx.settleSubmission(item.id, {
+								status: "unanswered",
+								reason: "input_too_large",
+								detail: error.message,
+							});
+						}
+					}
+					live.generation = { attempt };
+					if (refused !== undefined) {
+						const { compacted } = checkpoint;
+						return {
+							status: "running",
+							checkpoint: { phase: "prepare", attempt, ...(compacted === undefined ? {} : { compacted }) },
+						};
+					}
+					through = cutoff;
+					return { status: "running", checkpoint: { ...checkpoint, cutoff } };
+				}, context);
+			try {
+				await place();
+			} catch (error) {
+				if (refused === undefined || error !== refused.error) throw error;
+				// The successor saw the rejected input. Rebuild from durable history, keeping every other submission.
+				await place();
+			}
+			sent = undefined;
+			if (through !== undefined) notify();
+			return through;
+		},
+		async stop() {
+			stopped = true;
+			await watch?.stop();
+			await offering;
+			if (sent !== undefined) restore(sent);
+			await releasing;
+		},
+	};
 }
 
 /**
@@ -870,16 +1318,18 @@ async function streamResponse(
 	runtime: Runtime,
 	model: Model<Api>,
 	transcript: TranscriptContext,
-	options: SimpleStreamOptions,
-	attempt: number,
+	options: ModelsSimpleStreamOptions,
+	checkpoint: Extract<GenerationCheckpoint, { phase: "request" }>,
 	context: Context,
-): Promise<AssistantMessage> {
+): Promise<{ message: AssistantMessage; through: EntryId } | undefined> {
+	const { attempt } = checkpoint;
+	let through = checkpoint.cutoff;
 	const interval = runtime.settings.progress.partialIntervalMs;
 	let pending: AssistantMessage | undefined;
 	let timer: (() => void) | undefined;
 	let inFlight: Promise<void> | undefined;
 	let stopped = false;
-	const changes = new PartialChanges();
+	let changes = new PartialChanges();
 	const flush = (): void => {
 		timer = undefined;
 		const partial = pending;
@@ -915,9 +1365,30 @@ async function streamResponse(
 				if (pending !== undefined && !stopped) timer = runtime.setTimer(flush, interval);
 			});
 	};
+	const queue = await requestSteering(runtime, attempt, context);
+	const cancel = new AbortController();
 	try {
-		const events = runtime.models.streamSimple(model, transcript, options);
+		const events = runtime.models.streamSimple(model, transcript, {
+			...options,
+			signal: AbortSignal.any([runtime.signal, cancel.signal]),
+			steering: queue.steering,
+		});
 		for await (const event of events) {
+			if (event.type === "steered") {
+				// The provider mutates the successor partial while we commit. Its first deltas start a fresh baseline.
+				timer?.();
+				timer = undefined;
+				pending = undefined;
+				await inFlight;
+				changes = new PartialChanges();
+				const accepted = await queue.accept(event);
+				if (accepted === undefined) {
+					cancel.abort();
+					return undefined;
+				}
+				through = accepted;
+				continue;
+			}
 			// A partial without content, such as pi-ai's opening `start` event, shows nothing; a deferred response
 			// never gets past it, so it never leaves a partial.
 			if (event.type === "done" || event.type === "error" || event.partial.content.length === 0) continue;
@@ -925,12 +1396,47 @@ async function streamResponse(
 			pending = event.partial;
 			if (timer === undefined && inFlight === undefined) timer = runtime.setTimer(flush, interval);
 		}
-		return await events.result();
+		return { message: await events.result(), through };
+	} catch (error) {
+		cancel.abort(error);
+		throw error;
 	} finally {
 		stopped = true;
 		timer?.();
+		await queue.stop();
 		await inFlight;
 	}
+}
+
+/** A hosted expiry has a billable reply. A client expiry stops before dispatch. */
+async function persistentDeadline(
+	runtime: Runtime,
+	attempt: number,
+	context: Context,
+	message?: AssistantMessage,
+): Promise<void> {
+	const { conversationId } = runtime;
+	const agent = await runtime.agent(context);
+	await runtime.commit(async (tx): Promise<Next> => {
+		const live = await tx.doc(LiveDoc, conversationId);
+		const state = await tx.doc(AgentDoc, conversationId);
+		const pin = state.persistentReasoning;
+		delete live.generation;
+		if (agent.renewPersistentDeadline && pin && !pin.renewal) {
+			if (message) await appendAssistant(tx, conversationId, message);
+			pin.renewal = { requestedAt: runtime.now(), reason: "deadline", attempt: attempt + 1 };
+			return { status: "running", checkpoint: { phase: "prepare", attempt: attempt + 1 } };
+		}
+		const failure = await prepareFailure(tx, runtime);
+		if (message) await appendAssistant(tx, conversationId, message);
+		const reason = "persistent_deadline";
+		const detail = "Persistent reasoning deadline reached";
+		await endFailedRun(tx, runtime, live, failure, { status: "unanswered", reason, detail });
+		return {
+			status: "terminal",
+			outcome: { status: "failed", reason, error: { message: detail, detail: { reason, attempt } } },
+		};
+	}, context);
 }
 
 /** Classify a terminal provider message in one commit that also clears the partial. */
@@ -946,6 +1452,7 @@ async function classify(
 	const { attempt, compacted, model: ref, thinkingLevel, cutoff } = request;
 	// Record the requested level, as pi-agent-core's agent loop does.
 	if (thinkingLevel !== undefined) message.thinkingLevel = thinkingLevel;
+	if (isPersistentDeadlineExceeded(message)) return persistentDeadline(runtime, attempt, context, message);
 	if (message.stopReason === "deferred" && message.deferred !== undefined) {
 		const handle = message.deferred;
 		const pollAt = Math.max(
@@ -977,16 +1484,15 @@ async function classify(
 	if (message.stopReason === "stop" || message.stopReason === "length" || message.stopReason === "toolUse") {
 		return answer(runtime, request, message, context);
 	}
-	// The retry and compaction policies govern the next attempt, so they are read now rather than pinned at preparation.
+	// Retry backoff follows current settings. Compaction keeps the run’s original thresholds.
 	const settings = runtime.settings;
 	const overflow = message.stopReason === "error" && isContextOverflow(message);
-	const compaction =
-		overflow && compacted === undefined
-			? compactionPolicy(settings, ref, (await runtime.agent(context)).compaction)
-			: undefined;
+	const compaction = overflow && compacted === undefined ? (await runtime.agent(context)).policy : undefined;
 	if (compaction?.enabled === true) {
 		const view = await runtime.context(conversationId, context, { at: cutoff });
-		if (selectCut(view, compaction.keepRecentTokens) !== undefined) {
+		if (
+			selectCut(view, compaction.keepRecentTokens, runtime.models.getModel(ref.provider, ref.modelId)) !== undefined
+		) {
 			const text = message.errorMessage ?? "Context overflow";
 			await runtime.commit(async (tx): Promise<Next> => {
 				await request.googleFiles?.commit(tx);
@@ -1009,7 +1515,7 @@ async function classify(
 		policy.enabled &&
 		attempt <= policy.maxRetries;
 	const from = runtime.now();
-	const until = retry ? from + retryDelayMs(policy, attempt) : 0;
+	const until = retry ? from + retryDelayMs(policy, attempt, message.recoveryDurationMs) : 0;
 	await runtime.commit(async (tx): Promise<Next> => {
 		// Read before the first table write; only a failure uses it.
 		const failure = retry ? undefined : await prepareFailure(tx, runtime);
@@ -1055,8 +1561,13 @@ async function answer(runtime: Runtime, request: Request, message: AssistantMess
 		else continuation = decision.continue;
 	});
 	const conversationId = runtime.conversationId;
-	if (prepared.length > 0) {
-		// The answer waits for its deciders: appended, no boundary, the inputs still open.
+	const agent = await runtime.agent(context);
+	const checkReminder =
+		agent.policy.enabled &&
+		agent.policy.softReminder !== undefined &&
+		(await runtime.snapshot(AgentDoc, conversationId, context))?.softReminderKey === undefined;
+	if (prepared.length > 0 || checkReminder) {
+		// Keep the answer durable before the optional write. A terminal task can no longer commit.
 		await runtime.commit(async (tx): Promise<Next> => {
 			await request.googleFiles?.commit(tx);
 			const live = await tx.doc(LiveDoc, conversationId);
@@ -1065,6 +1576,11 @@ async function answer(runtime: Runtime, request: Request, message: AssistantMess
 			delete live.generation;
 			if (live.run?.taskId === runtime.taskId) live.run.yield = { answer: entry.id, tasks };
 			const checkpoint = { phase: "yield", answer: entry.id, tasks } as const;
+			if (tasks.length === 0)
+				return {
+					status: "running",
+					checkpoint: continuation === undefined ? checkpoint : { ...checkpoint, continuation },
+				};
 			return { status: "waiting", checkpoint, on: tasks, policy: "allSettled" };
 		}, context);
 		return;
@@ -1100,7 +1616,7 @@ async function concludeAnswer(
 		const held = holdRun(tx, live, runtime, { reason: "answer", answer, last: answer });
 		if (held !== undefined) return held;
 	}
-	const { users, first } = await applyBoundary(tx, boundary, "final", runtime.now());
+	const { users, first, maxTurns: inputLimit } = await applyBoundary(tx, boundary, "final", runtime.now());
 	if (continues !== undefined) {
 		const user = { role: "user", content: continues, timestamp: runtime.now() } as const;
 		await tx.appendEntry(UserEntry, conversationId, { model: [user] });
@@ -1111,7 +1627,8 @@ async function concludeAnswer(
 		return result;
 	}
 	await endRun(tx, live, conversationId, runtime.taskId, { status: "done", ...plainAnswer(answer) });
-	if (users.length > 0) await startRun(tx, conversationId, live, { inputs: users, first });
+	if (users.length > 0)
+		await startRun(tx, conversationId, live, { inputs: users, first, maxTurns: inputLimit, freshAt: runtime.now() });
 	return result;
 }
 
@@ -1275,9 +1792,15 @@ async function endAnsweredRun(runtime: Runtime, fallback: Answered, context: Con
 		const boundary = await prepareBoundary(tx, conversationId, runtime.settings);
 		const live = await tx.doc(LiveDoc, conversationId);
 		const answered = answerOf(live.run, fallback);
-		const { users, first } = await applyBoundary(tx, boundary, "final", runtime.now());
+		const { users, first, maxTurns: inputLimit } = await applyBoundary(tx, boundary, "final", runtime.now());
 		await endRun(tx, live, conversationId, runtime.taskId, { status: "done", ...answered });
-		if (users.length > 0) await startRun(tx, conversationId, live, { inputs: users, first });
+		if (users.length > 0)
+			await startRun(tx, conversationId, live, {
+				inputs: users,
+				first,
+				maxTurns: inputLimit,
+				freshAt: runtime.now(),
+			});
 		return { status: "terminal", outcome: { status: "completed", result: { entryId: answered.answer } } };
 	}, context);
 }
@@ -1338,6 +1861,8 @@ async function startToolRound(
 	const offered = new Set(
 		getCurrentTools(messages.filter((message) => message.role === "system")).map((tool) => tool.name),
 	);
+	if ((await runtime.snapshot(AgentDoc, conversationId, context))?.persistentReasoning?.clock === "client")
+		offered.add("clock");
 	// Read as the round starts; a tool is resolved as its tool task resolves it.
 	const tools = (await runtime.agent(context)).tools;
 	const sequential =
@@ -1443,11 +1968,39 @@ async function endToolRound(
 	// The last handoff in call order wins.
 	const handoff = ordered.findLast((control) => control?.handoff !== undefined)?.handoff;
 	// Read from the phase's agent, as every agent field; a `configure()` during the round applies at its end.
-	const maxTurns = (await runtime.agent(context)).maxTurns;
+	const agent = await runtime.agent(context);
+
 	const afterRun = terminate && (await asksAfterRun(runtime, context));
 	await runtime.commit(async (tx): Promise<Next> => {
 		const boundary = await prepareBoundary(tx, conversationId, runtime.settings);
-		if (added.length > 0) await addTools(tx, conversationId, added);
+		if (added.length > 0) {
+			const state = await tx.doc(AgentDoc, conversationId);
+			const pinned = new Set<string>();
+			for (const [index, slot] of slots.entries()) {
+				if (slot.name !== "tool_search") for (const name of ordered[index]?.addTools ?? []) pinned.add(name);
+			}
+			if (state.searchTools && pinned.size)
+				state.searchTools = state.searchTools.filter((tool) => !pinned.has(tool.name));
+			const configured = state.modelTools;
+			for (const name of (Array.isArray(configured) ? configured : configured?.add) ?? []) pinned.add(name);
+			for (const [index, slot] of slots.entries()) {
+				if (slot.name !== "tool_search" || !slot.entry) continue;
+				for (const name of ordered[index]?.addTools ?? []) {
+					const tool = agent.deferred.find((candidate) => candidate.name === name);
+					if (!tool || pinned.has(name)) continue;
+					pinned.add(name);
+					await configure(tx, conversationId, {
+						recordSearchTool: {
+							name,
+							source: toolExtension(agent, name) ?? slot.name,
+							loadedAt: slot.entry,
+							schemaHash: shortHash(JSON.stringify(tool.parameters)),
+						},
+					});
+				}
+			}
+			await addTools(tx, conversationId, added);
+		}
 		const live = await tx.doc(LiveDoc, conversationId);
 		const now = runtime.now();
 		// The run's last entry so far: the newest result, or the assistant when no result has an entry.
@@ -1456,21 +2009,24 @@ async function endToolRound(
 			// The handoff's reset precedes every queued item, so queued writes and selected steers land in its context.
 			const message = { role: "user", content: handoff, timestamp: now } as const;
 			const entry = await tx.appendEntry(ResetEntry, conversationId, { head: "self", model: [message] });
+			await placedHead(tx, conversationId, entry);
 			boundary.head = entry.id;
 			last = entry.id;
 		}
+		const maxTurns = live.run?.maxTurns ?? agent.maxTurns;
 		const turns = live.run?.taskId === runtime.taskId ? live.run.turns : 0;
 		const held = afterRun ? holdRun(tx, live, runtime, { reason: "terminate", answer: assistant, last }) : undefined;
 		if (held !== undefined) return held;
 		if (terminate) {
-			const { users, first } = await applyBoundary(tx, boundary, "final", now);
+			const { users, first, maxTurns: inputLimit } = await applyBoundary(tx, boundary, "final", now);
 			await endRun(tx, live, conversationId, runtime.taskId, {
 				status: "done",
 				reason: "terminate",
 				answer: assistant,
 				last,
 			});
-			if (users.length > 0) await startRun(tx, conversationId, live, { inputs: users, first });
+			if (users.length > 0)
+				await startRun(tx, conversationId, live, { inputs: users, first, maxTurns: inputLimit, freshAt: now });
 		} else if (maxTurns !== undefined && turns >= maxTurns) {
 			// The turn limit ends the run like a failure: `afterFailedRun` decides the queued items, and a continue resumes
 			// it on the round's results. The table was read for the boundary already, before any write.
@@ -1484,7 +2040,7 @@ async function endToolRound(
 		} else {
 			// The run's last entry, should a queued reset end it: read before the boundary places the reset and what follows.
 			const tail = hasQueuedReset(boundary.inbox.items) ? await conversationTail(tx, conversationId) : undefined;
-			const { users, first, reset } = await applyBoundary(tx, boundary, "postTools", now);
+			const { users, first, reset, maxTurns: inputLimit } = await applyBoundary(tx, boundary, "postTools", now);
 			if (reset) {
 				// The queued reset cut the run's context before an answer.
 				await endRun(tx, live, conversationId, runtime.taskId, {
@@ -1493,12 +2049,21 @@ async function endToolRound(
 					...(tail === undefined ? {} : { last: tail }),
 				});
 				if (users.length > 0) {
-					await startRun(tx, conversationId, live, { inputs: users, first }, { keepFailure: true });
+					await startRun(
+						tx,
+						conversationId,
+						live,
+						{ inputs: users, first, maxTurns: inputLimit, freshAt: now },
+						{ keepFailure: true },
+					);
 				}
 			} else {
 				delete live.tools;
 				delete live.nestedTools;
-				if (live.run?.taskId === runtime.taskId) live.run.inputs.push(...users);
+				if (live.run?.taskId === runtime.taskId) {
+					live.run.inputs.push(...users);
+					if (inputLimit !== undefined) live.run.maxTurns = inputLimit;
+				}
 				handOver(live, runtime.taskId, await createGeneration(tx, conversationId));
 			}
 		}
@@ -1515,6 +2080,30 @@ async function appendAssistant(
 	conversationId: ConversationId,
 	message: AssistantMessage,
 ): Promise<TypedEntry<never>> {
+	if (message.persistent || isHostedPersistentReply(message)) {
+		const state = await tx.doc(AgentDoc, conversationId);
+		const pin = state.persistentReasoning;
+		const hosted = isHostedPersistentReply(message);
+		if (pin && message.stopReason !== "error" && message.stopReason !== "aborted") {
+			if (hosted) pin.clock = "hosted";
+			if (message.responseId) pin.responseId = message.responseId;
+			if (!isPersistentDeadlineExceeded(message)) delete pin.renewal;
+			if (message.persistentDeadline) {
+				const deadline = Date.parse(message.persistentDeadline.deadline);
+				pin.deadlineAt = Number.isFinite(deadline) ? deadline : pin.startedAt + OPENAI_PERSISTENT_BUDGET_MS;
+			}
+		}
+		if (hosted) {
+			const { provider, api, model } = message;
+			state.hostedPersistentModels ??= [];
+			if (
+				!state.hostedPersistentModels.some(
+					(item) => item.provider === provider && item.api === api && item.model === model,
+				)
+			)
+				state.hostedPersistentModels.push({ provider, api, model });
+		}
+	}
 	await recordUsage(tx, conversationId, "models", `${message.provider}/${message.model}`, message.usage);
 	return tx.appendEntry(AssistantEntry, conversationId, { model: [message] });
 }
@@ -1528,12 +2117,35 @@ export async function startRun(
 	tx: Tx,
 	conversationId: ConversationId,
 	live: Draft<LiveState>,
-	run: { readonly inputs: SubmissionId[]; readonly first: EntryId | undefined },
+	run: {
+		readonly inputs: SubmissionId[];
+		readonly first: EntryId | undefined;
+		/** Admission time of new user input, absent when continuing the previous run without new input. */
+		readonly freshAt: number | undefined;
+		readonly maxTurns?: number | undefined;
+	},
 	options?: { readonly keepFailure?: boolean },
 ): Promise<void> {
 	const { inputs, first } = run;
+	if (run.freshAt !== undefined) {
+		const state = await tx.doc(AgentDoc, conversationId);
+		const pin = state.persistentReasoning;
+		if (
+			pin?.clock === "client" &&
+			pin.deadlineAt !== undefined &&
+			run.freshAt >= pin.deadlineAt &&
+			!state.renewPersistentDeadline
+		)
+			delete state.persistentReasoning;
+	}
 	const taskId = await createGeneration(tx, conversationId, { submissionIds: inputs });
-	live.run = { taskId, inputs, turns: 0, ...(first === undefined ? {} : { first }) };
+	live.run = {
+		taskId,
+		inputs,
+		turns: 0,
+		...(run.maxTurns === undefined ? {} : { maxTurns: run.maxTurns }),
+		...(first === undefined ? {} : { first }),
+	};
 	if (options?.keepFailure !== true) delete live.runFailure;
 }
 

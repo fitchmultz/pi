@@ -10,21 +10,21 @@ import {
 	BACKGROUND_CONTEXT as context,
 	type PiRoamPrincipal,
 	type Reference,
+	sessionOf,
 	until,
 } from "@earendil-works/pi-roam/v1";
+import { flowOf } from "@earendil-works/pi-roam/v1/auth";
 import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
-import { ModelProvider } from "@earendil-works/pi-roam/v1/providers";
-import { ids, ROOT_CONVERSATION, within } from "@earendil-works/pi-roam/v1/testing";
-import { ConversationChoice, type ConversationInfo } from "../contract.ts";
+import { builtInKindOf, ModelProvider } from "@earendil-works/pi-roam/v1/providers";
+import { FileVaultKind } from "@earendil-works/pi-roam/v1/secrets";
+import { makeThing, makeWorkspace, OneThing, Things } from "@earendil-works/pi-roam/v1/server";
+import { CredentialSignIns } from "@earendil-works/pi-roam/v1/server/auth";
+import { ids, owner, ROOT_CONVERSATION, testServer, within } from "@earendil-works/pi-roam/v1/testing";
+import { agentThingOf } from "../../../test/sessions-server.ts";
+import { AgentKind, ConversationChoice, type ConversationInfo, SessionWorkspace } from "../contract.ts";
 import { type SessionsServer, sessionsServer } from "./sessions.ts";
 
 let s: SessionsServer;
-
-beforeEach(async () => {
-	s = await sessionsServer(context);
-});
-
-afterEach(() => s.close());
 
 const model = (id: string) => ({
 	provider: ids.thing("p", ModelProvider),
@@ -44,7 +44,65 @@ function choiceOf<T>(
 	});
 }
 
+it("edits a hidden selection's reasoning but refuses to select it anew", async (t) => {
+	const server = await testServer({}, context);
+	t.after(() => server.close(context));
+	const ann = await owner(server, context);
+	const kind = builtInKindOf("openai")!;
+	const { workspace, thing } = await server.host.root(async (ctx) => {
+		const things = await ctx.get(Things, {});
+		const by = { kind: "person", person: ann.person } as const;
+		const pi = await things.pi({}, ctx);
+		const vault = await ctx.get(OneThing, { kind: FileVaultKind.name });
+		await until(vault.thing, (id) => id !== "", within("the file vault", ctx));
+		const attempt = await (await ctx.get(CredentialSignIns, { person: ann.person })).hold(
+			{ flow: flowOf(kind), credential: { type: "api_key", key: "test-only" } },
+			ctx,
+		);
+		const { thing } = await makeThing(things, kind, { workspace: pi, name: "Models", input: { attempt }, by }, ctx);
+		const { workspace } = await makeWorkspace(
+			things,
+			SessionWorkspace,
+			{ workspace: pi, name: "Robot", input: { model: null, location: null }, by },
+			ctx,
+		);
+		return { workspace, thing };
+	}, context);
+	const session = sessionOf(workspace);
+	const agent = await agentThingOf(server.host, session, context);
+	await server.host.root(
+		async (ctx) => {
+			const provider = await ctx.get(kind.contract, { workspace, thing });
+			const models = await until(provider.models, (value) => value.rows.length > 0, within("models", ctx));
+			const model = models.rows.find((item) => item.persistent !== undefined)!.model;
+			const choice = { provider: ids.thing(thing, ModelProvider), model, thinking: "high" } as const;
+			const ref = await ctx.get(AgentKind.contract, { workspace, thing: agent });
+			const conversation = ROOT_CONVERSATION;
+			await ref.setModel!({ conversation, model: choice }, ctx);
+			await provider.setOverride!({ model, patch: { hidden: true } }, ctx);
+			await until(
+				provider.models,
+				(value) => !value.rows.some((item) => item.model === model),
+				within("hidden", ctx),
+			);
+			const updated = { ...choice, persistence: "persistent" } as const;
+			await ref.setModel!({ conversation, model: updated }, ctx);
+			assert.deepEqual((await ctx.get(ConversationChoice, { session, conversation })).model.value, updated);
+			await ref.setModel!({ conversation, model: null }, ctx);
+			await assert.rejects(ref.setModel!({ conversation, model: updated }, ctx), { code: "forbidden" });
+		},
+		context,
+		{ principal: ann },
+	);
+});
+
 describe("a conversation's choice", () => {
+	beforeEach(async () => {
+		s = await sessionsServer(context);
+	});
+
+	afterEach(() => s.close());
+
 	it("is its own, else the session's for the main conversation, else a subagent's reported model; live", async () => {
 		const session = await s.session("Robot");
 		const agent = await s.agentOf(session);
@@ -69,7 +127,14 @@ describe("a conversation's choice", () => {
 					seq: 1,
 					run: { kind: "idle" },
 					busy: 0,
-					conversations: [reported],
+					conversations: [
+						reported,
+						{
+							...reported,
+							conversation: ROOT_CONVERSATION,
+							model: { ...model("default"), persistence: "persistent" },
+						},
+					],
 					lastMessageAt: ids.epochMs(0),
 					answeredAt: ids.epochMs(0),
 					wakeAt: null,
@@ -81,6 +146,8 @@ describe("a conversation's choice", () => {
 		await choiceOf(ann, session, ROOT_CONVERSATION, async (held, ctx) => {
 			await s.store.setModel({ agentThing: agent, model: model("default") }, context);
 			await until(held.model, (value) => value?.model === "default", within("the session's", ctx));
+			assert.deepEqual(held.model.value, model("default"));
+			assert.deepEqual(held.applied.value, { ...model("default"), persistence: "persistent" });
 			assert.equal(held.name.value, null, "the main conversation is no subagent");
 			await s.store.setModel({ agentThing: agent, conversation: ROOT_CONVERSATION, model: model("own") }, context);
 			await until(held.model, (value) => value?.model === "own", within("its own", ctx));

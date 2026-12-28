@@ -5,6 +5,11 @@ import type { ConversationId, InputEntry, MediaBlobRef, PersistedContent, UserIn
 import {
 	arr,
 	type Brand,
+	bool,
+	calculateContextTokens,
+	checkValue,
+	estimateContentTokens,
+	estimateMessageTokens,
 	FolderPath,
 	int,
 	type JsonValue,
@@ -49,6 +54,8 @@ export { messages } from "./messages.ts";
 export { PLACES_SWITCHES, type PlacesToolsId, PlacesToolsKind } from "./places-kind.ts";
 // The declaration of an agent tools kind that only switches tools on and off.
 export { MANAGE, switchesValue, switchOf, switchSchemas, toolSwitches } from "./tool-switches.ts";
+// Pure token estimators from Durable, browser- and worker-safe (Posthorse / context budgeting seam).
+export { calculateContextTokens, estimateContentTokens, estimateMessageTokens };
 
 /** Durable's `ConversationId` as decimal text: a conversation's one spelling outside Durable (as on main). */
 export const ConversationKey = str<ConversationKey>({ max: 20, pattern: "^[1-9][0-9]*$" });
@@ -108,6 +115,68 @@ export const ThinkingLevel = oneOf(...THINKING_LEVELS);
 /** How hard the model thinks (see `ThinkingLevel`). */
 export type ThinkingLevel = Static<typeof ThinkingLevel>;
 
+/** How reasoning persists across turns: standard fixed effort or persistent reasoning. */
+export const REASONING_PERSISTENCE_MODES = ["standard", "persistent"] as const;
+
+/** Reasoning persistence mode (Durable's `ReasoningPersistence`). */
+export const ReasoningPersistence = oneOf(...REASONING_PERSISTENCE_MODES);
+
+/** Reasoning persistence mode (see `ReasoningPersistence`). */
+export type ReasoningPersistence = Static<typeof ReasoningPersistence>;
+
+/** How reasoning summaries are displayed when a provider supports omitting them. */
+export const THINKING_DISPLAY_MODES = ["summarized", "omitted"] as const;
+
+/** Thinking display mode (Durable's `ConversationStreamOptions.thinkingDisplay`). */
+export const ThinkingDisplay = oneOf(...THINKING_DISPLAY_MODES);
+
+/** Thinking display mode (see `ThinkingDisplay`). */
+export type ThinkingDisplay = Static<typeof ThinkingDisplay>;
+
+/** Provider service tier preference for model requests. */
+export const SERVICE_TIERS = ["auto", "default", "flex", "priority", "standard_only"] as const;
+
+/** Service tier preference (Durable's `ConversationStreamOptions.serviceTier`). */
+export const ServiceTier = oneOf(...SERVICE_TIERS);
+
+/** Service tier preference (see `ServiceTier`). */
+export type ServiceTier = Static<typeof ServiceTier>;
+
+/** Validated stream options for Durable requests (`thinkingDisplay`, `serviceTier`, `disableContinuation`). */
+export const StreamOptionsSettings = obj({
+	thinkingDisplay: opt(ThinkingDisplay),
+	serviceTier: opt(ServiceTier),
+	disableContinuation: opt(bool()),
+});
+
+/** Validated stream options (see `StreamOptionsSettings`). */
+export type StreamOptionsSettings = Static<typeof StreamOptionsSettings>;
+
+/** Native provider-side compaction summary modes. */
+export const COMPACTION_PROVIDER_SUMMARIES = ["off", "prefix", "window"] as const;
+
+/** Provider compaction summary mode (Durable's `CompactionProviderSummary`). */
+export const CompactionProviderSummary = oneOf(...COMPACTION_PROVIDER_SUMMARIES);
+
+/** Provider compaction summary mode (see `CompactionProviderSummary`). */
+export type CompactionProviderSummary = Static<typeof CompactionProviderSummary>;
+
+/** Positive integer cap on tool rounds per run (matches Durable's `AgentChange.maxTurns`). */
+export const MaxTurns = int({ min: 1 });
+
+/** Positive integer cap on tool rounds per run (see `MaxTurns`). */
+export type MaxTurns = Static<typeof MaxTurns>;
+
+/** Validates `maxTurns` as a safe positive integer (`>= 1`), returning an error description or `undefined`. */
+export function validateMaxTurns(value: unknown): string | undefined {
+	return checkValue(MaxTurns, value);
+}
+
+/** Validates typed stream control options (`thinkingDisplay`, `serviceTier`, `disableContinuation`). */
+export function validateStreamOptions(value: unknown): string | undefined {
+	return checkValue(StreamOptionsSettings, value);
+}
+
 /**
  * A model choice's fields (`ModelChoice`'s), bounds included: what another form of a choice builds on (a config file
  * naming the provider by key keeps the provider's bound beside it).
@@ -116,16 +185,86 @@ export const MODEL_CHOICE_FIELDS = {
 	provider: str<ProviderId>({ max: 200 }),
 	model: str<ModelId>({ max: 200 }),
 	thinking: ThinkingLevel,
+	persistence: opt(ReasoningPersistence),
+	renewPersistentDeadline: opt(bool()),
 };
 
 /**
- * A model choice: the model provider (its thing's id: a provider is registered under it), the model's id there, and
- * the thinking level.
+ * A model choice: the model provider (its thing's id: a provider is registered under it), the model's id there,
+ * the thinking level, and optional reasoning persistence settings.
  */
 export const ModelChoice = obj(MODEL_CHOICE_FIELDS);
 
 /** A model choice (see `ModelChoice`). */
 export type ModelChoice = Static<typeof ModelChoice>;
+
+/** Model metadata checked when validating a `ModelChoice`'s persistence and thinking compatibility. */
+export type ModelPersistenceCapability = {
+	readonly reasoning?: boolean;
+	readonly thinkingLevels?: readonly ThinkingLevel[];
+	readonly persistent?: { readonly clocks: readonly ("hosted" | "client")[] };
+};
+
+/** Result of checking whether a `ModelChoice` is compatible with a model's capabilities. */
+export type ModelChoiceCompatibility =
+	| { readonly ok: true }
+	| {
+			readonly ok: false;
+			readonly reason: "unsupported_persistent" | "unsupported_thinking";
+			readonly message: string;
+	  };
+
+/**
+ * Validates whether `choice` is compatible with `capability`:
+ * - `persistence: "persistent"` requires a reasoning model declaring at least one persistent clock; any thinking value
+ *   is valid because persistent mode replaces fixed effort while preserving the prior effort for switching back.
+ * - In standard mode, when `strictThinking` is set and `thinkingLevels` are provided, `choice.thinking` must be offered.
+ */
+export function validateModelChoiceCompatibility(
+	choice: ModelChoice,
+	capability: ModelPersistenceCapability,
+	options?: { readonly strictThinking?: boolean },
+): ModelChoiceCompatibility {
+	if (choice.persistence === "persistent") {
+		if (
+			capability.reasoning === false ||
+			capability.persistent === undefined ||
+			capability.persistent.clocks.length === 0
+		) {
+			return {
+				ok: false,
+				reason: "unsupported_persistent",
+				message: `model ${choice.model} does not support persistent reasoning`,
+			};
+		}
+		return { ok: true };
+	}
+	if (
+		options?.strictThinking === true &&
+		capability.thinkingLevels !== undefined &&
+		capability.thinkingLevels.length > 0 &&
+		!capability.thinkingLevels.includes(choice.thinking)
+	) {
+		return {
+			ok: false,
+			reason: "unsupported_thinking",
+			message: `model ${choice.model} does not support thinking level "${choice.thinking}"`,
+		};
+	}
+	return { ok: true };
+}
+
+/** Whether two model choices are equal, field by field (distinguishing omitted/inherited fields from explicit values). */
+export function sameModelChoice(a: ModelChoice | null | undefined, b: ModelChoice | null | undefined): boolean {
+	if (a == null || b == null) return a === b;
+	return (
+		a.provider === b.provider &&
+		a.model === b.model &&
+		a.thinking === b.thinking &&
+		a.persistence === b.persistence &&
+		a.renewPersistentDeadline === b.renewPersistentDeadline
+	);
+}
 
 /**
  * The entry kind of every input the harness places (Durable's input entry: its `model` is the input's user message,

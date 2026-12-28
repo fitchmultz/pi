@@ -25,7 +25,7 @@ export {
 	uploadSession,
 } from "@earendil-works/chord/sync";
 // Both roots name a JSON object type: pi-ai's (the same shape as Durable's).
-export type { JsonObject } from "@earendil-works/pi-ai";
+export type { JsonObject, ProviderSummaryRequest } from "@earendil-works/pi-ai";
 // Durable's and pi-ai's roots whole, tied to the versions Pi Roam pins.
 export * from "@earendil-works/pi-ai";
 // pi-ai's request code of each API a compatible endpoint speaks (and a built-in model provider's custom model on
@@ -35,6 +35,7 @@ export { googleGenerativeAIApi } from "@earendil-works/pi-ai/api/google-generati
 export { mistralConversationsApi } from "@earendil-works/pi-ai/api/mistral-conversations.lazy";
 export { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 export { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.lazy";
+export { resolveSameHostLoopbackBaseUrl } from "@earendil-works/pi-ai/utils/local-loopback-url";
 export { CodemodeSandbox, type CodemodeSandboxBase, toCodemodeIdentifier } from "@earendil-works/pi-codemode";
 export * from "@earendil-works/pi-durable";
 // `namespacesOf`: the namespace of each tool an agent's extensions bring, what `api()` lists a tool under (the
@@ -44,7 +45,13 @@ export type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 export { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 export { createFitImagesExtension, fitImages } from "@earendil-works/pi-durable/images/fit";
 export { StoreStorage } from "@earendil-works/pi-durable/storage/store";
-export { createCodingTools, type ImageProcessor, imageLimits } from "@earendil-works/pi-durable/tools";
+export {
+	createCodingTools,
+	type ImageProcessor,
+	imageLimits,
+	withFileMutationQueue,
+	withFileMutationQueues,
+} from "@earendil-works/pi-durable/tools";
 // pi-env's client, for machine kinds' environments (This device through its daemon, remote machines: an SSH host's
 // connection, a Radius machine's relayed channel as a `Transport`) and programs started there with plain pipes
 // (`openProcess`) and HTTP requests sent from there (`connectionFetch`: `pi-env http` on its connection), and where a
@@ -109,12 +116,14 @@ export { ThingRequest } from "../../things/request-thing-input.ts";
 export { loadProvider } from "./shared/providers.ts";
 export { admitBySessionAccess } from "./worker/admit-by-session-access.ts";
 export { chord, hold, withChordHost } from "./worker/chord-scope.ts";
+export { type PluginSkill, PluginSkills } from "./worker/plugin-skills.ts";
 export {
 	RequestSettled,
 	type RequestSettledValue,
 	raiseAsAgents,
 	withRequestInvocation,
 } from "./worker/request-raise.ts";
+export { promptSecretAsAgents, type SecretPromptOutcome } from "./worker/secret-prompt-raise.ts";
 
 /** A session worker's process values, for plugins: what only the base has. */
 export type WorkerRuntime = {

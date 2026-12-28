@@ -11,9 +11,12 @@
 // fetched or of another type, bound for the providers plugin's kinds, its key kept out of its error.
 
 import assert from "node:assert/strict";
+import { createServer } from "node:net";
+import { networkInterfaces } from "node:os";
 import { describe, it } from "node:test";
 import { type Api, BACKGROUND_CONTEXT, type Model, PluginError } from "@earendil-works/pi-roam/v1";
 import {
+	cleanupSessionResources,
 	createModels,
 	createRegistry,
 	defineExtension,
@@ -23,12 +26,13 @@ import {
 	Harness,
 	hook,
 	MemoryStorage,
+	registerSessionResourceCleanup,
 	type SimpleStreamOptions,
 } from "@earendil-works/pi-roam/v1/worker";
 import type { InterfaceHeld } from "@earendil-works/pi-roam/v1/worker/harness";
 import type { SentRequest } from "../cache-warming.ts";
 import { CompatibleStreams, compatibleProvider } from "../compatible-requests.ts";
-import { COMPATIBLE_APIS, type ModelProvider, type PromptCache } from "../contract.ts";
+import { COMPATIBLE_APIS, type ModelProvider, type ModelProviderAuthorize, type PromptCache } from "../contract.ts";
 import { type Defined, heldProvider } from "../held-provider.ts";
 import { modelsSource } from "./provider-source.ts";
 
@@ -160,12 +164,12 @@ describe("a held model provider's request", () => {
 
 describe("a bound request (the providers plugin's own kinds)", () => {
 	/** A held Anthropic provider whose `authorize` answers `answer` for each call, its calls recorded. */
-	const bound = (answer: (args: { model?: string; revision?: string }) => Promise<object>, status = "signedIn") => {
-		const asked: { model?: string; revision?: string }[] = [];
+	const bound = (answer: (args: ModelProviderAuthorize) => Promise<object>, status = "signedIn") => {
+		const asked: ModelProviderAuthorize[] = [];
 		const ref = {
 			info: { value: { providerName: "Anthropic", status } },
 			promptCache: { value: { retention: "short", warm: true } },
-			authorize: async (args: { model?: string; revision?: string }) => {
+			authorize: async (args: ModelProviderAuthorize) => {
 				asked.push(args);
 				return answer(args);
 			},
@@ -205,6 +209,181 @@ describe("a bound request (the providers plugin's own kinds)", () => {
 		dispatchable: () => true,
 	});
 
+	it("prepares the clock once with the authorized route, forwarding the session's stream controls", async () => {
+		const { held, asked } = bound(async () => ({
+			auth: { apiKey: "access-token", baseUrl: "https://api.openai.com/v1" },
+			stream: { serviceTier: "flex", thinkingDisplay: "summarized", disableContinuation: false },
+		}));
+		const { seen, code } = recording();
+		const model = { ...base, api: "openai-responses" };
+		const provider = heldProvider(held, {
+			...source(() => ({ kind: "bound", model, revision: "r1", headers: undefined })),
+			code: async () => ({ ...code, id: "openai", chatApis: [model.api] }),
+		});
+		const clocks: boolean[] = [];
+		const options: SimpleStreamOptions = {
+			sessionId: "cache",
+			connectionKey: "session",
+			conversationId: "7",
+			persistent: true,
+			serviceTier: "priority",
+			thinkingDisplay: "omitted",
+			disableContinuation: true,
+			preparePersistent: (signIn, transcript) => {
+				assert.equal(asked.length, 1);
+				assert.deepEqual(transcript.messages, HI);
+				clocks.push(signIn);
+				return true;
+			},
+		};
+		const models = createModels();
+		models.setProvider(provider);
+		await models.completeSimple(model, { messages: HI }, options);
+		assert.deepEqual(asked, [{ model: "m", revision: "r1", conversationId: "7", sessionId: "cache" }]);
+		assert.deepEqual(clocks, [true]);
+		const sent = seen[0]!.options!;
+		assert.equal(sent.preparePersistent, undefined);
+		assert.equal(sent.renewPersistentDeadline, true);
+		assert.equal(sent.serviceTier, "priority");
+		assert.equal(sent.thinkingDisplay, "omitted");
+		assert.equal(sent.disableContinuation, true);
+		assert.equal(sent.sessionId, "cache");
+		assert.equal(sent.connectionKey, "session");
+		await models.completeSimple(model, { messages: HI });
+		const defaults = seen[1]!.options!;
+		assert.equal(defaults.serviceTier, "flex");
+		assert.equal(defaults.thinkingDisplay, "summarized");
+		assert.equal(defaults.disableContinuation, false);
+	});
+
+	for (const change of ["none", "account", "baseUrl", "path", "headers", "origin"] as const) {
+		it(`replays a rejected request only on its bound account and endpoint (change: ${change})`, async () => {
+			const { held, asked } = bound(async ({ replay }) => ({
+				auth: {
+					apiKey: replay ? "fresh-token" : "first-token",
+					baseUrl:
+						replay && change === "baseUrl"
+							? "https://moved.invalid/v1"
+							: `${base.baseUrl}/${replay && change === "path" ? "v2" : "v1"}`,
+					headers: { "ChatGPT-Account-ID": replay && change === "headers" ? "other" : "same" },
+				},
+				replay: { accountKey: replay && change === "account" ? "other" : "same" },
+			}));
+			const { seen, code } = recording();
+			const provider = heldProvider(
+				{ ...held, kind: "test.recording" as typeof held.kind },
+				{
+					...modelsSource(() => [base]),
+					code: async () => code,
+					dispatchable: () => true,
+					sent: unheard,
+				},
+			);
+			const models = createModels();
+			models.setProvider(provider);
+			const calls: string[] = [];
+			await models.completeSimple(
+				base,
+				{ messages: HI },
+				{
+					conversationId: "3",
+					sessionId: "session",
+					fetch: async (input, init) => {
+						const req = new Request(input, init);
+						calls.push(`${req.headers.get("authorization")} ${await req.text()}`);
+						return new Response(null, { status: 401 });
+					},
+				},
+			);
+			const send = seen[0]!.options!.fetch!;
+			const origin = change === "origin" ? "https://elsewhere.invalid" : base.baseUrl;
+			await send(`${origin}/v1/responses`, {
+				method: "POST",
+				headers: { authorization: "Bearer first-token", "ChatGPT-Account-ID": "same" },
+				body: "hi",
+			});
+			assert.deepEqual(
+				calls,
+				change !== "none" ? ["Bearer first-token hi"] : ["Bearer first-token hi", "Bearer fresh-token hi"],
+			);
+			const ids = { conversationId: "3", sessionId: "session" };
+			assert.deepEqual(asked, change === "origin" ? [ids] : [ids, { ...ids, replay: { accountKey: "same" } }]);
+		});
+	}
+
+	it("uses reachable loopback after auth unless the caller supplies a fetch", async (t) => {
+		const address = Object.values(networkInterfaces())
+			.flat()
+			.find((entry) => entry?.family === "IPv4" && !entry.internal);
+		if (!address) return t.skip("No non-loopback IPv4 address");
+		await using server = createServer((socket) => socket.destroy());
+		await new Promise<void>((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
+		const endpoint = server.address();
+		assert.ok(endpoint && typeof endpoint !== "string");
+		const baseUrl = `http://${address.address}:${endpoint.port}/v1`;
+		const { held } = bound(async () => ({ auth: { apiKey: "test", baseUrl }, preferLocalLoopback: true }));
+		const { seen, code } = recording();
+		const models = createModels();
+		models.setProvider(
+			heldProvider(held, {
+				...source(() => ({ kind: "bound", model: base, revision: "r1", headers: undefined })),
+				code: async () => code,
+			}),
+		);
+		await models.completeSimple(base, { messages: HI });
+		await models.completeSimple(base, { messages: HI }, { fetch: async () => new Response() });
+		assert.deepEqual(
+			seen.map(({ model }) => model.baseUrl),
+			[`http://127.0.0.1:${endpoint.port}/v1`, baseUrl],
+		);
+	});
+
+	it("retires only the Google connection switching routes when two conversations share a cache", async () => {
+		const { held } = bound(async () => ({ auth: { apiKey: "test" } }));
+		const { seen, code } = recording();
+		let model = { ...base, api: "google-interactions" };
+		const models = createModels();
+		models.setProvider(
+			heldProvider(held, {
+				...source(() => ({ kind: "bound", model, revision: model.api, headers: undefined })),
+				code: async () => ({ ...code, id: "google", chatApis: ["google-interactions", "google-generative-ai"] }),
+			}),
+		);
+		const cleared: (string | undefined)[] = [];
+		const stop = registerSessionResourceCleanup((id) => cleared.push(id));
+		try {
+			for (const [connectionKey, api] of [
+				["first", "google-interactions"],
+				["second", "google-interactions"],
+				["first", "google-generative-ai"],
+				["second", "google-generative-ai"],
+				["first", "google-generative-ai"],
+				["first", "google-interactions"],
+			] as const) {
+				model = { ...model, api };
+				await models.completeSimple(model, { messages: HI }, { sessionId: "cache", connectionKey });
+			}
+			assert.deepEqual(cleared, ["first", "second", "first"]);
+			assert.deepEqual(
+				seen.map(({ options }) => options?.disableContinuation),
+				[undefined, undefined, true, true, undefined, true],
+			);
+			// Reusing an ended connection is a fresh conversation, not another route change.
+			cleanupSessionResources("first");
+			model = { ...model, api: "google-generative-ai" };
+			await models.completeSimple(model, { messages: HI }, { sessionId: "cache", connectionKey: "first" });
+			assert.equal(seen.at(-1)?.options?.disableContinuation, undefined);
+			assert.deepEqual(cleared, ["first", "second", "first", "first"]);
+			cleanupSessionResources();
+			model = { ...model, api: "google-interactions" };
+			await models.completeSimple(model, { messages: HI }, { sessionId: "cache", connectionKey: "second" });
+			assert.equal(seen.at(-1)?.options?.disableContinuation, undefined);
+		} finally {
+			stop();
+			cleanupSessionResources("second");
+		}
+	});
+
 	it("goes with the definition held, its headers merged once (catalog, auth, request) and the auth's address", async () => {
 		const { held, asked } = bound(async () => ({
 			auth: { apiKey: "k", headers: { "nvcf-poll-seconds": "30" }, baseUrl: "https://proxy.example.invalid" },
@@ -234,6 +413,56 @@ describe("a bound request (the providers plugin's own kinds)", () => {
 		assert.equal(seen[0]?.options?.apiKey, "k");
 		assert.equal(seen[0]?.model.baseUrl, "https://proxy.example.invalid");
 		assert.equal(seen[0]?.model.headers, undefined, "the transport's model carries no headers");
+	});
+
+	it("overlays the client clock on the bound request after resolving stored attachments", async () => {
+		const { held } = bound(async () => ({ auth: { apiKey: "access-token", baseUrl: "https://api.openai.com/v1" } }));
+		const model: Model<Api> = {
+			...base,
+			api: "openai-responses",
+			input: ["text", "document"],
+			compat: { supportsPersistentMode: true },
+		};
+		const responses = fauxProvider({ api: model.api, provider: "openai" });
+		const models = createModels();
+		models.setProvider(
+			heldProvider(held, {
+				...source(() => ({ kind: "bound", model, revision: "r1", headers: undefined })),
+				code: async () => ({ ...responses.provider, chatApis: [model.api] }),
+			}),
+		);
+		const document = {
+			type: "document",
+			mimeType: "application/pdf",
+			filename: "note.pdf",
+			data: btoa("%PDF-1.7\n%%EOF"),
+		} as const;
+		const sent: unknown[] = [];
+		responses.setResponses([
+			({ messages }) => {
+				sent.push(
+					messages.flatMap((m) => (m.role === "system" ? (m.toolsAdded?.map((tool) => tool.name) ?? []) : [])),
+				);
+				sent.push(messages.find((m) => m.role === "user")?.content);
+				return fauxAssistantMessage("ok");
+			},
+		]);
+		const harness = await Harness.open(
+			new MemoryStorage(),
+			{ models, registry: createRegistry() },
+			BACKGROUND_CONTEXT,
+		);
+		try {
+			const root = await harness.root(BACKGROUND_CONTEXT, {
+				agent: { model: { provider: "P", modelId: "m" }, persistence: "persistent" },
+			});
+			harness.resume();
+			const submission = await root.submit({ type: "input", content: [document] }, BACKGROUND_CONTEXT);
+			assert.equal((await submission.wait(BACKGROUND_CONTEXT)).status, "done");
+			assert.deepEqual(sent, [["clock"], [document]]);
+		} finally {
+			await harness.close(BACKGROUND_CONTEXT);
+		}
 	});
 
 	it("uses only dispatch-time Google auth for Files and sends the uploaded URI", async (t) => {
@@ -304,9 +533,11 @@ describe("a bound request (the providers plugin's own kinds)", () => {
 				BACKGROUND_CONTEXT,
 			);
 			assert.equal((await submission.wait(BACKGROUND_CONTEXT)).status, "done");
+			const sessionId = asked[0]?.sessionId;
+			assert.ok(sessionId);
 			assert.deepEqual(asked, [
-				{ model: "m", revision: "r1" },
-				{ model: "m", revision: "r2" },
+				{ model: "m", revision: "r1", sessionId, conversationId: String(root.id) },
+				{ model: "m", revision: "r2", sessionId, conversationId: String(root.id) },
 			]);
 			assert.deepEqual(calls, [
 				[`${endpoint}/upload/v1beta/files`, "bound-test-key"],

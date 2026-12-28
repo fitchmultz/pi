@@ -47,6 +47,7 @@ import {
 	ConversationInfo,
 	ConversationSetting,
 	LocationOrNull,
+	MaxTurnsOrNull,
 	ModelChoiceOrNull,
 	ROOT_MAIN,
 	RunState,
@@ -89,6 +90,7 @@ export const AgentRow = obj({
 	wakeAt: EpochMs,
 	standIn: str(),
 	main: ConversationKey,
+	maxTurns: opt(MaxTurnsOrNull),
 });
 
 /** An agent thing's row (see `AgentRow`). */
@@ -105,6 +107,7 @@ export const DesiredRow = obj({
 	model: ModelChoiceOrNull,
 	location: LocationOrNull,
 	standIn: str(),
+	maxTurns: opt(MaxTurnsOrNull),
 });
 
 /** What the server's readers of an agent thing's desired state read (see `DesiredRow`). */
@@ -132,7 +135,7 @@ export type ChoiceRow = Static<typeof ChoiceRow>;
 
 /** The agent thing's store: its rows as named queries (each a key or index search), and every write. */
 export const AgentStore = sessionsPlugin.local("store", {
-	version: 1,
+	version: 2,
 	params: {},
 	members: {
 		/**
@@ -174,6 +177,7 @@ export const AgentStore = sessionsPlugin.local("store", {
 				model: ModelChoiceOrNull,
 				location: LocationOrNull,
 				standIn: str(),
+				maxTurns: opt(MaxTurnsOrNull),
 			}),
 		),
 		/**
@@ -204,6 +208,7 @@ export const AgentStore = sessionsPlugin.local("store", {
 				conversation: opt(ConversationKey),
 				location: LocationOrNull,
 				person: opt(PersonId),
+				movingSession: opt(SessionId),
 			}),
 		),
 		/** Sets the session's main conversation (a switch of the session's tree). */
@@ -228,6 +233,10 @@ export const AgentStore = sessionsPlugin.local("store", {
 		/** Sets a conversation's own compaction (`null`: cleared). */
 		setCompaction: method(
 			obj({ agentThing: AgentThingId, conversation: ConversationKey, compaction: CompactionOrNull }),
+		),
+		/** Sets a conversation's or session's turn limit (`null`: cleared). */
+		setMaxTurns: method(
+			obj({ agentThing: AgentThingId, conversation: opt(ConversationKey), maxTurns: MaxTurnsOrNull }),
 		),
 		/**
 		 * Applies session `session`'s report from its worker of incarnation `incarnation` (Chord's, never the report's)
@@ -296,14 +305,15 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 			desired: self.queries(
 				agents,
 				{
-					map: ({ agentThing, main, model, location, standIn }) => ({
+					map: ({ agentThing, main, model, location, standIn, maxTurns }) => ({
 						agentThing,
 						main,
 						model,
 						location,
 						standIn,
+						...(maxTurns === undefined ? {} : { maxTurns }),
 					}),
-					reads: ["agentThing", "main", "model", "location", "standIn"],
+					reads: ["agentThing", "main", "model", "location", "standIn", "maxTurns"],
 				},
 				{
 					// The key.
@@ -330,12 +340,13 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 			conversations: self.queries(
 				conversations,
 				{
-					map: ({ conversation, name, model, location, run, lastActivityAt }) => ({
+					map: ({ conversation, name, model, location, run, persistent, lastActivityAt }) => ({
 						conversation,
 						name,
 						model,
 						location,
 						run,
+						...(persistent === undefined ? {} : { persistent }),
 						lastActivityAt,
 					}),
 				},
@@ -347,12 +358,13 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 			subagents: self.queries(
 				conversations,
 				{
-					map: ({ conversation, name, model, location, run, lastActivityAt, forked }) => ({
+					map: ({ conversation, name, model, location, run, persistent, lastActivityAt, forked }) => ({
 						conversation,
 						name,
 						model,
 						location,
 						run,
+						...(persistent === undefined ? {} : { persistent }),
 						lastActivityAt,
 						forked: forked === 1,
 					}),
@@ -397,7 +409,7 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 					ofMachine: ({ person, machine }: { person: PersonId; machine: MachineId }) => recentOf(person, machine),
 				},
 			),
-			insert: ({ agentThing, session, model, location, standIn }, ctx) =>
+			insert: ({ agentThing, session, model, location, standIn, maxTurns }, ctx) =>
 				self.tx(async (tx) => {
 					tx.put(agents, {
 						agentThing,
@@ -419,6 +431,7 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 						standIn,
 						// A new session's main conversation is Durable's root, until `setMain` names another.
 						main: ROOT_MAIN,
+						...(maxTurns === undefined || maxTurns === null ? {} : { maxTurns }),
 					});
 					return null;
 				}, ctx),
@@ -455,7 +468,7 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 					},
 					ctx,
 				),
-			moveLocation: ({ agentThing, conversation, location, person }, ctx) =>
+			moveLocation: ({ agentThing, conversation, location, person, movingSession }, ctx) =>
 				onRow(
 					agentThing,
 					async (tx, row) => {
@@ -466,9 +479,15 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 							tx.update(agents, { agentThing }, { location, machine: machineOf(location) });
 						// A dropped move: the conversation follows its owner again.
 						if (conversation !== undefined)
-							await choose(tx, row, conversation, {
-								location: location === null ? UNSET : { kind: "set", value: location },
-							});
+							await choose(
+								tx,
+								row,
+								conversation,
+								{
+									location: location === null ? UNSET : { kind: "set", value: location },
+								},
+								movingSession,
+							);
 					},
 					ctx,
 				),
@@ -492,7 +511,7 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 				onRow(
 					agentThing,
 					async (tx, row) => {
-						const { conversation, name, forkedAt, location, tools, reply } = agent;
+						const { conversation, name, forkedAt, location, tools, maxTurns, reply } = agent;
 						// None given: main's as it is now. Assumes main is the spawner.
 						const model = agent.model ?? row.model ?? undefined;
 						// The main conversation's row has this name (`Conversations`' `subagent` is read from it).
@@ -514,6 +533,7 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 							location: location === undefined ? UNSET : { kind: "set", value: location },
 							compaction: UNSET,
 							tools: tools === undefined ? UNSET : { kind: "set", value: tools },
+							...(maxTurns === undefined ? {} : { maxTurns: { kind: "set", value: maxTurns } }),
 							name,
 							...(forkedAt === undefined ? {} : { forkedAt }),
 							...(reply === undefined ? {} : { reply }),
@@ -560,6 +580,18 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 				onRow(
 					agentThing,
 					(tx, row) => choose(tx, row, conversation, { compaction: { kind: "set", value: compaction } }),
+					ctx,
+				),
+			setMaxTurns: ({ agentThing, conversation, maxTurns }, ctx) =>
+				onRow(
+					agentThing,
+					async (tx, row) => {
+						if (conversation === undefined) {
+							tx.update(agents, { agentThing }, { maxTurns: maxTurns === null ? undefined : maxTurns });
+							return;
+						}
+						await choose(tx, row, conversation, { maxTurns: { kind: "set", value: maxTurns } });
+					},
 					ctx,
 				),
 			report: ({ session, incarnation, report }, ctx) =>
@@ -637,18 +669,21 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 
 		/**
 		 * Writes conversation `conversation`'s choices `chosen` (the others kept; none left: no row): the main conversation
-		 * (the row's `main`: known before any report), or one the worker reported; any other is refused.
+		 * (the row's `main`: known before any report), or one the worker registered or reported. Only its own
+		 * worker can move a conversation known solely to Durable.
 		 */
 		async function choose(
 			tx: Tx,
 			{ agentThing, session, main }: AgentLine,
 			conversation: ConversationKey,
 			chosen: Partial<StoredChoices>,
+			movingSession?: SessionId,
 		): Promise<void> {
 			const before = await tx.get(settings, { agentThing, conversation });
 			// A subagent is known from its registration, before the worker reports it.
 			if (
 				conversation !== main &&
+				movingSession !== session &&
 				!before?.name &&
 				(await tx.get(conversations, { agentThing, conversation })) === undefined
 			) {
@@ -658,12 +693,14 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 			const location = chosen.location ?? before?.location ?? UNSET;
 			const compaction = chosen.compaction ?? before?.compaction ?? UNSET;
 			const tools = chosen.tools ?? before?.tools ?? UNSET;
+			const maxTurns = chosen.maxTurns ?? before?.maxTurns ?? UNSET;
 			// A conversation with no choice of its own left (a dropped move) has no row.
 			if (
 				model.kind === "unset" &&
 				location.kind === "unset" &&
 				compaction.kind === "unset" &&
 				tools.kind === "unset" &&
+				maxTurns.kind === "unset" &&
 				!before?.name
 			) {
 				tx.delete(settings, { agentThing, conversation });
@@ -678,6 +715,7 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 					location,
 					compaction,
 					tools,
+					...(maxTurns.kind === "unset" ? {} : { maxTurns }),
 					name: before?.name ?? "",
 					...(before?.forkedAt === undefined ? {} : { forkedAt: before.forkedAt }),
 					...(before?.reply === undefined ? {} : { reply: before.reply }),
@@ -858,6 +896,7 @@ type StoredChoices = {
 	readonly location: Choice<Static<typeof LocationOrNull>>;
 	readonly compaction: Choice<Static<typeof CompactionOrNull>>;
 	readonly tools: Choice<ToolsAllowlist | null>;
+	readonly maxTurns: Choice<Static<typeof MaxTurnsOrNull>>;
 };
 
 /** The answers that carry nothing but their kind. */
@@ -904,9 +943,10 @@ function agentRowOf({
 	active: _active,
 	machine: _machine,
 	provider: _provider,
+	maxTurns,
 	...row
 }: AgentLine): AgentRow {
-	return row;
+	return maxTurns === undefined ? row : { ...row, maxTurns };
 }
 
 /** A conversation's choices as the queries answer them: each never set left out. */
@@ -916,6 +956,7 @@ function settingRowOf({
 	location,
 	compaction,
 	tools,
+	maxTurns,
 	name,
 	forkedAt,
 	reply,
@@ -929,5 +970,6 @@ function settingRowOf({
 		...(location.kind === "set" ? { location: location.value } : {}),
 		...(compaction.kind === "set" ? { compaction: compaction.value } : {}),
 		...(tools?.kind === "set" ? { tools: tools.value } : {}),
+		...(maxTurns?.kind === "set" ? { maxTurns: maxTurns.value } : {}),
 	};
 }

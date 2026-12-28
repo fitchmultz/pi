@@ -48,7 +48,7 @@ import { createCompaction } from "./compaction.ts";
 import { readContext } from "./context.ts";
 import { InboxDoc, withdrawAbortedInputs } from "./inbox.ts";
 import { LIMITS_RESTARTS, LiveDoc, settleSchedulerOutcome } from "./live.ts";
-import { ProviderDoc } from "./provider.ts";
+import { ProviderDoc, releaseProviderSession } from "./provider.ts";
 import { BUILTIN_TASKS } from "./registry.ts";
 import { followRunEnds } from "./run-ends.ts";
 import { type InvocationBinding, TaskScheduler } from "./scheduler.ts";
@@ -66,7 +66,6 @@ import type {
 	ConversationAbortResult,
 	ConversationCreateOptions,
 	ConversationHandle,
-	ConversationInit,
 	ConversationWatch,
 	HarnessInspection,
 	HarnessOptions,
@@ -96,7 +95,7 @@ type CreateTarget =
 	  };
 
 /** What the conveniences apply in the creating commit, after the creation hook. */
-type CreateOptions = { readonly agent?: AgentChange; readonly init?: ConversationInit };
+type CreateOptions = Omit<ConversationCreateOptions, "ownership">;
 
 /** Harness-private services used by Conversation handles. */
 type ConversationHost<Tool extends ToolRegistration> = {
@@ -314,8 +313,13 @@ class HarnessImpl<Tool extends ToolRegistration> extends SessionImpl implements 
 	): Promise<Agent<Tool>> {
 		const registry = snapshot ?? this.#options.registry.snapshot();
 		const state = await this.snapshot(AgentDoc, id, context);
-		return resolveAgent(state, registry, resolveSettings(this.#hostSettings()), (error, extension) =>
-			this.#report(error, { kind: "extension_error", conversationId: id, extension }, context),
+		const policy = (await this.snapshot(LiveDoc, id, context))?.run?.policy;
+		return resolveAgent(
+			state,
+			registry,
+			resolveSettings(this.#hostSettings()),
+			(error, extension) => this.#report(error, { kind: "extension_error", conversationId: id, extension }, context),
+			policy,
 		);
 	}
 
@@ -437,10 +441,7 @@ class HarnessImpl<Tool extends ToolRegistration> extends SessionImpl implements 
 		return this.#host.views.observe(id, observer, context, window);
 	}
 
-	root(
-		context: Context,
-		options?: { readonly agent?: AgentChange; readonly init?: ConversationInit },
-	): Promise<Conversation> {
+	root(context: Context, options?: CreateOptions): Promise<Conversation> {
 		return this.#create({ kind: "root" }, options ?? {}, context);
 	}
 
@@ -469,6 +470,7 @@ class HarnessImpl<Tool extends ToolRegistration> extends SessionImpl implements 
 		if (this.#tasks.providerSessionIds.size === 0) return joined;
 		return joined.then(() => {
 			for (const sessionId of this.#tasks.providerSessionIds) {
+				if (!releaseProviderSession(sessionId)) continue;
 				contained(
 					() => cleanupSessionResources(sessionId),
 					(error) => this.#report(error, { kind: "host_error", callback: "models" }),
@@ -490,6 +492,17 @@ class HarnessImpl<Tool extends ToolRegistration> extends SessionImpl implements 
 					: target.kind === "fork"
 						? await tx.forkConversation(target.parentId, target.at, { ownership: target.ownership })
 						: await tx.createConversation({ ownership: target.ownership });
+			const identity = options.providerIdentity;
+			if (identity !== undefined) {
+				const provider = await tx.doc(ProviderDoc, record.id);
+				const parent = target.kind === "fork" ? await tx.doc(ProviderDoc, target.parentId) : undefined;
+				if (identity.cacheSessionId !== undefined) provider.cacheSessionId = identity.cacheSessionId;
+				else if (parent && identity.inheritCacheSessionId)
+					provider.cacheSessionId = parent.cacheSessionId ?? parent.sessionId;
+				if (identity.connectionKey !== undefined) provider.connectionKey = identity.connectionKey;
+				else if (parent && identity.inheritConnectionKey)
+					provider.connectionKey = parent.connectionKey ?? parent.sessionId;
+			}
 			if (options.agent !== undefined) await configure(tx, record.id, options.agent);
 			if (options.init !== undefined) await options.init(tx, record.id);
 			return record.id;

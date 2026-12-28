@@ -86,6 +86,10 @@ export const messages = providersPlugin.messages({
 		// The command menu's model commands (`model-commands.tsx`).
 		changeModel: "Change model…",
 		thinkingLevelCommand: "Thinking level…",
+		googleApiCommand: "Google API…",
+		googleApiSearch: "/google-api",
+		googleInteractions: "Interactions",
+		googleGenerateContent: "Generate content",
 		/** What else Cmd+K finds Thinking level… by. */
 		modelThinkingLevel: "Change model thinking",
 		/** Thinking levels' page without a model to change the level of. */
@@ -171,6 +175,15 @@ export const messages = providersPlugin.messages({
 			`Requests to this provider will no longer include the configured ${name} header.`,
 		address: "Address",
 		providerDefault: "Provider default",
+		serviceTier: "Service tier",
+		disableContinuation: "Resend full context",
+		summarized: "Show summary",
+		omitted: "Hide",
+		automatic: "Automatic",
+		defaultTier: "Default",
+		flex: "Flex",
+		priority: "Priority",
+		standardOnly: "Standard only",
 		addressHint: "Requests go here instead of the provider's own address. Empty: the provider's own.",
 		addressHintCompatible: "The server's address and the API it speaks.",
 		api: "API",

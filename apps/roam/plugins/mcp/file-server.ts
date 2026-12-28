@@ -44,6 +44,7 @@ import { FIRST_PAUSE_MS, followTools, type Listing, owned, pauseAfter } from "./
 import { messages } from "./messages.ts";
 import { firstConnect, statusProblem } from "./own.ts";
 import { closedProblem, type McpErrors, problemOf } from "./problems.ts";
+import { redactMcpError } from "./secret-config.ts";
 
 /**
  * How a server by URL gets its tokens: before each request (`token`), and after a 401 with `token` (`""`: none sent)
@@ -201,7 +202,8 @@ export class FileServerRun {
 		} catch (error) {
 			// A JSON-RPC error is the call's own; anything else may be the connection's.
 			if (!(error instanceof McpError)) this.#listing?.check();
-			throw error;
+			// File servers have no secret bindings, but a server may echo credentials in a resource URL.
+			throw redactMcpError(error, []);
 		}
 	}
 

@@ -28,7 +28,7 @@ import {
 	WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
 import { AttemptId } from "@earendil-works/pi-roam/v1/auth";
-import { ThinkingLevel } from "@earendil-works/pi-roam/v1/harness";
+import { ServiceTier, StreamOptionsSettings, ThinkingDisplay, ThinkingLevel } from "@earendil-works/pi-roam/v1/harness";
 import { BUILT_IN_PROVIDERS } from "./kinds.ts";
 import { messages } from "./messages.ts";
 import { providersPlugin } from "./plugin.ts";
@@ -79,12 +79,21 @@ export const ConfigRevision = str<ConfigRevision>({ max: 64 });
 /** A request header's name, as a provider's configuration sets it. */
 export const HeaderName = str({ min: 1, max: 200 });
 
+/** The Google conversation API to use during an outage. Unset follows the catalog. */
+export const GoogleApi = oneOf("interactions", "generate-content");
+export type GoogleApi = Static<typeof GoogleApi>;
+
 /** A partial connection change: each field given is set, `null` clears it, one left out stays. */
 export const ConnectionPatch = obj({
 	baseUrl: opt(union([str({ min: 1, max: 2000 }), nul()])),
 	api: opt(union([str({ min: 1, max: 100 }), nul()])),
 	compat: opt(union([map(unknown()), nul()])),
 	authHeader: opt(union([bool(), nul()])),
+	preferLocalLoopback: opt(union([bool(), nul()])),
+	thinkingDisplay: opt(union([ThinkingDisplay, nul()])),
+	serviceTier: opt(union([ServiceTier, nul()])),
+	disableContinuation: opt(union([bool(), nul()])),
+	googleApi: opt(union([GoogleApi, nul()])),
 });
 
 /** A partial connection change (see `ConnectionPatch`). */
@@ -148,6 +157,8 @@ export const ModelInfo = obj({
 	name: str(),
 	reasoning: bool(),
 	thinkingLevels: arr(ThinkingLevel),
+	persistent: opt(obj({ clocks: arr(oneOf("hosted", "client")) })),
+	googleApi: opt(GoogleApi),
 	contextWindow: num(),
 	cost: ModelCost,
 });
@@ -186,11 +197,28 @@ export const ModelProviderInfo = obj({
 /** What everyone let in on a model provider sees of its login (see `ModelProviderInfo`). */
 export type ModelProviderInfo = Static<typeof ModelProviderInfo>;
 
+/** An opaque account binding. On a 401 the worker may ask once for fresh auth for this same account. */
+export const AccountBoundReplay = obj({ accountKey: str({ min: 1 }) });
+export type AccountBoundReplay = Static<typeof AccountBoundReplay>;
+
+/** A provider's authorization context, including the original account on a retry. */
+export const ModelProviderAuthorize = obj({
+	model: opt(ModelId),
+	revision: opt(str({ max: 64 })),
+	conversationId: opt(str()),
+	sessionId: opt(str()),
+	replay: opt(AccountBoundReplay),
+});
+export type ModelProviderAuthorize = Static<typeof ModelProviderAuthorize>;
+
 /** One model request's auth (pi-ai's `AuthResult`): its key, headers and address, the provider's settings, a label. */
 export const RequestAuth = obj({
 	auth: obj({ apiKey: opt(str()), headers: opt(map(union([str(), nul()]))), baseUrl: opt(str()) }),
 	env: opt(map(str())),
 	source: opt(str()),
+	replay: opt(AccountBoundReplay),
+	preferLocalLoopback: opt(bool()),
+	stream: opt(StreamOptionsSettings),
 });
 
 /** One model request's auth (see `RequestAuth`). */
@@ -266,7 +294,7 @@ export const ModelProvider = providersPlugin.interface("model-provider", {
 	},
 	methods: {
 		/** One request's auth, as the provider's credential gives it now (refreshed here when it expired). */
-		authorize: method(obj({ model: opt(ModelId), revision: opt(str({ max: 64 })) }), RequestAuth),
+		authorize: method(ModelProviderAuthorize, RequestAuth),
 		/** The caller's own finished sign-in (`attempt`, of this model provider's flow) replaces its credential. */
 		signInAgain: method(obj({ attempt: AttemptId })),
 		refreshModels: method(obj({}), nul()),
@@ -360,7 +388,17 @@ export type HeaderShown = Static<typeof HeaderShown>;
  * fits pi's entry, and its revision (what the JSON editor, Sign in and owners' values bind to). Never its key.
  */
 export const ProviderConfigView = obj({
-	connection: obj({ baseUrl: opt(str()), api: opt(str()), compat: opt(map(unknown())), authHeader: opt(bool()) }),
+	connection: obj({
+		baseUrl: opt(str()),
+		api: opt(str()),
+		compat: opt(map(unknown())),
+		authHeader: opt(bool()),
+		preferLocalLoopback: opt(bool()),
+		thinkingDisplay: opt(ThinkingDisplay),
+		serviceTier: opt(ServiceTier),
+		disableContinuation: opt(bool()),
+		googleApi: opt(GoogleApi),
+	}),
 	headers: arr(HeaderShown),
 	models: arr(map(unknown())),
 	modelOverrides: map(map(unknown())),

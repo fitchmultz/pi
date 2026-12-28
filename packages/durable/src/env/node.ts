@@ -97,10 +97,7 @@ function fileKindFromStats(stats: {
 	return undefined;
 }
 
-function fileInfoFromStats(
-	path: string,
-	stats: { isFile(): boolean; isDirectory(): boolean; isSymbolicLink(): boolean; size: number; mtimeMs: number },
-): Result<FileInfo, FileError> {
+function fileInfoFromStats(path: string, stats: Stats): Result<FileInfo, FileError> {
 	const kind = fileKindFromStats(stats);
 	if (!kind) return err(new FileError("invalid", "Unsupported file type", path));
 	return ok({
@@ -109,6 +106,7 @@ function fileInfoFromStats(
 		kind,
 		size: stats.size,
 		mtimeMs: stats.mtimeMs,
+		...(process.platform === "win32" ? {} : { mode: stats.mode & 0o7777 }),
 	});
 }
 
@@ -685,6 +683,8 @@ function symlinkRefused(path: string, cause?: Error): FileError {
 }
 
 export class NodeExecutionEnv implements ExecutionEnv {
+	readonly os: string = process.platform;
+	readonly arch: string = process.arch;
 	/** Every local environment sees the same files. */
 	readonly id: string = "node:local";
 	cwd: string;
@@ -746,6 +746,7 @@ export class NodeExecutionEnv implements ExecutionEnv {
 		const timeoutMs = timeoutMsResult.value;
 
 		const cwd = options?.cwd ? resolvePath(this.cwd, options.cwd) : this.cwd;
+		const stdin = options?.stdin;
 		// A string runs through the shell; an argv array runs its program directly, without shell parsing.
 		let program: string;
 		let args: readonly string[];
@@ -764,6 +765,14 @@ export class NodeExecutionEnv implements ExecutionEnv {
 			if (first === undefined) return err(new ExecutionError("spawn_error", "Empty argv: no program to run"));
 			program = first;
 			args = rest;
+		}
+		if (stdinCommand !== undefined && stdin !== undefined) {
+			return err(
+				new ExecutionError(
+					"spawn_error",
+					"stdin is not available when the shell reads the command from standard input",
+				),
+			);
 		}
 		try {
 			await access(cwd, constants.F_OK);
@@ -901,7 +910,7 @@ export class NodeExecutionEnv implements ExecutionEnv {
 						envCommand === undefined ? options?.env : { ...options?.env, [SHELL_COMMAND_ENV_VAR]: envCommand },
 						options?.inheritEnv,
 					),
-					stdio: [stdinCommand === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+					stdio: [stdinCommand !== undefined || stdin !== undefined ? "pipe" : "ignore", "pipe", "pipe"],
 					windowsHide: true,
 				});
 				// The process runs once spawn() returns: its run time and the deadline count from here, not from after the
@@ -913,9 +922,10 @@ export class NodeExecutionEnv implements ExecutionEnv {
 					// A kill that landed while the command was starting a process can miss that process.
 					if (killed && child?.pid) killProcessGroupAfterExit(child.pid);
 				});
-				if (stdinCommand !== undefined) {
+				const stdinInput = stdinCommand ?? stdin;
+				if (stdinInput !== undefined) {
 					child.stdin?.on("error", () => {});
-					child.stdin?.end(stdinCommand);
+					child.stdin?.end(stdinInput);
 				}
 			} catch (error) {
 				const cause = toError(error);

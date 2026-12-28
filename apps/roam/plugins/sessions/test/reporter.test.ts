@@ -20,7 +20,7 @@ import {
 import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
 import type { ConversationView, LiveState, WatchCall } from "@earendil-works/pi-roam/v1/worker";
 import type { OpenHarness, SessionSettings } from "@earendil-works/pi-roam/v1/worker/harness";
-import type { Spend } from "../contract.ts";
+import { remainingPersistentMs, type Spend } from "../contract.ts";
 import type { OwnAgent, Report } from "../own.ts";
 import { Reporter } from "../reporter.ts";
 
@@ -283,6 +283,105 @@ describe("the reporter's observations", () => {
 		await settle();
 		assert.equal(calls, 2, "no retry loop");
 		assert.equal(reports.at(-1)?.run?.kind, "busy");
+	});
+	it("reports persistent active/inactive state, clock mode, remaining budget, renewal intent, and persistent_deadline failure", async () => {
+		const now = Date.now();
+		const deadlineAt = now + 120_000;
+		const agentView = (live: LiveState, agent?: object): ConversationView =>
+			({
+				conversation: {},
+				entries: [],
+				docs: { "pi.live": live, ...(agent === undefined ? {} : { "pi.agent": agent }) },
+			}) as unknown as ConversationView;
+		const { reports, observers } = started({ subagents: false });
+		await settle();
+		assert.equal(reports.at(-1)?.conversations?.[0]?.persistent, undefined, "unset persistent state is omitted");
+
+		// Activate hosted persistent reasoning with deadline and renewal intent.
+		const activeAgent = {
+			model: { provider: "p1", modelId: "gpt-6.3-astra" },
+			thinkingLevel: "high",
+			persistence: "persistent",
+			renewPersistentDeadline: true,
+			persistentReasoning: {
+				provider: "p1",
+				model: "gpt-6.3-astra",
+				thinkingLevel: "high",
+				clock: "hosted",
+				startedAt: now,
+				deadlineAt,
+				renewal: { requestedAt: now + 1000, reason: "deadline", attempt: 1 },
+			},
+		};
+		observers.get(1)!.advance({ kind: "value", value: agentView(BUSY, activeAgent), ops: [], retired: false });
+		await settle();
+		const activeRow = reports.at(-1)?.conversations?.[0];
+		assert.equal(activeRow?.model?.persistence, "persistent");
+		assert.equal(activeRow?.model?.renewPersistentDeadline, true);
+		assert.equal(activeRow?.persistent?.active, true);
+		assert.equal(activeRow?.persistent?.clock, "hosted");
+		assert.equal(activeRow?.persistent?.startedAt, now);
+		assert.equal(activeRow?.persistent?.deadlineAt, now + 120_000);
+		assert.equal("remainingMs" in (activeRow?.persistent ?? {}), false);
+		assert.equal(remainingPersistentMs(activeRow?.persistent, now + 30_000), 90_000);
+		assert.equal(remainingPersistentMs(activeRow?.persistent, now + 200_000), 0);
+		assert.equal(activeRow?.persistent?.renewOnDeadline, true);
+		assert.deepEqual(activeRow?.persistent?.renewal, {
+			requestedAt: now + 1000,
+			reason: "deadline",
+			attempt: 1,
+		});
+
+		// Streamed partials while persistent state and run are unchanged send no extra report.
+		const countBeforePartial = reports.length;
+		observers.get(1)!.advance({
+			kind: "value",
+			value: agentView({ ...BUSY, generation: { message: "partial" } } as unknown as LiveState, activeAgent),
+			ops: [],
+			retired: false,
+		});
+		await settle();
+		assert.equal(reports.length, countBeforePartial);
+
+		// Persistent deadline exhaustion surfaces `persistent_deadline` as the run failure reason.
+		const deadlineFailure: LiveState = {
+			runFailure: { taskId: 1, inputs: [], reason: "persistent_deadline", detail: "Persistent window expired" },
+		} as unknown as LiveState;
+		observers
+			.get(1)!
+			.advance({ kind: "value", value: agentView(deadlineFailure, activeAgent), ops: [], retired: false });
+		await settle();
+		assert.deepEqual(reports.at(-1)?.run, {
+			kind: "failed",
+			reason: "persistent_deadline",
+			detail: "Persistent window expired",
+		});
+
+		// Deactivating persistent reasoning reports explicit `{ active: false }` and round-trips explicit `standard` / `false` overrides on model.
+		const inactiveAgent = {
+			model: { provider: "p1", modelId: "gpt-6.3-astra" },
+			thinkingLevel: "high",
+			persistence: "standard",
+			renewPersistentDeadline: false,
+		};
+		observers.get(1)!.advance({ kind: "value", value: agentView(IDLE, inactiveAgent), ops: [], retired: false });
+		await settle();
+		const inactiveRow = reports.at(-1)?.conversations?.[0];
+		assert.deepEqual(inactiveRow?.persistent, { active: false, renewOnDeadline: false });
+		assert.equal(inactiveRow?.model?.persistence, "standard");
+		assert.equal(inactiveRow?.model?.renewPersistentDeadline, false);
+
+		// Clearing persistence and renewal overrides back to `undefined` omits them from the reported model.
+		const inheritedAgent = {
+			model: { provider: "p1", modelId: "gpt-6.3-astra" },
+			thinkingLevel: "high",
+		};
+		observers.get(1)!.advance({ kind: "value", value: agentView(IDLE, inheritedAgent), ops: [], retired: false });
+		await settle();
+		const inheritedRow = reports.at(-1)?.conversations?.[0];
+		assert.deepEqual(inheritedRow?.persistent, { active: false });
+		assert.equal(inheritedRow?.model?.persistence, undefined);
+		assert.equal(inheritedRow?.model?.renewPersistentDeadline, undefined);
 	});
 });
 

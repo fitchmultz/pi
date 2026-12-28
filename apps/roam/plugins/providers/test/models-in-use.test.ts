@@ -428,6 +428,50 @@ function transitions(define: (model: string) => Promise<unknown>, rows: readonly
 const defined = (id: string, version = 1) => ({ id, name: id, provider: "faux", maxTokens: version });
 
 describe("the models in use of a configured provider", () => {
+	it("restores a pinned hidden model without offering it for a new choice", async () => {
+		await withSession(async ({ session, held, models }) => {
+			const model = models[0]!;
+			const store = await s.host.get(ModelProviderStore, {}, context);
+			await store.setOverride(
+				{ provider: held.thing, owner: true, model, patch: { hidden: true, maxTokens: 777 } },
+				context,
+			);
+			await until(
+				held.ref.models,
+				({ rows }) => rows.every((row) => row.model !== model),
+				within("hidden", context),
+			);
+			const code = recordingCode();
+			const inUse = new ModelsInUse(
+				() => choosing(held.thing, model),
+				() => code.entry,
+				UNWARMED,
+			);
+			const { context: give, cancel } = withCancel(context);
+			try {
+				inUse.attach(objectsOf(session), onTestHost(give));
+				await inUse.ready([held], within("pinned model", context));
+				const registry = createModels();
+				registry.setProvider(inUse.provider(held));
+				const pinned = registry.getModel(held.thing, model)!;
+				assert.equal(pinned.maxTokens, 777);
+				assert.equal(pinned.underlyingProvider, "anthropic");
+				const answer = await registry.completeSimple(pinned, {
+					messages: [{ role: "user", content: "hi", timestamp: 0 }],
+				});
+				assert.equal(answer.stopReason, "stop");
+				const list = inUse.sessionModels()!;
+				assert.deepEqual(
+					(await list.list!({}, context)).flatMap((row) => row.models.map((m) => m.model)),
+					models.slice(1),
+				);
+				await assert.rejects(list.definition!({ provider: held.thing, model }, context), { code: NOT_OFFERED });
+			} finally {
+				cancel();
+			}
+		});
+	});
+
 	it("are fetched again when its configuration changes a definition no row shows, and requests bind to the new one", async () => {
 		await withSession(async ({ session, held, models }) => {
 			const code = recordingCode();

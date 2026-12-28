@@ -71,12 +71,11 @@ const holding = <T>(
 	workspace: WorkspaceId,
 	thing: ProviderId,
 	fn: (ref: Reference<typeof Anthropic.contract>) => Promise<T>,
+	kind = Anthropic,
 ) =>
-	s.host.root(
-		async (ctx) => fn(await ctx.get(Anthropic.contract, { workspace, thing }, { readyTimeout: 2000 })),
-		context,
-		{ principal },
-	);
+	s.host.root(async (ctx) => fn(await ctx.get(kind.contract, { workspace, thing }, { readyTimeout: 2000 })), context, {
+		principal,
+	});
 
 /** The session's agents' principal. */
 const agentOf = (ws: SessionId): PiRoamPrincipal => ({ kind: "worker", session: ws });
@@ -109,6 +108,50 @@ describe("Configure and Sign in", () => {
 });
 
 describe("a configured provider's models", () => {
+	it("keeps the Google outage route and loopback preference across holds and authorizes the new API", async () => {
+		const google = builtInModelProviders().find(({ name }) => name === "pi.providers.google")!;
+		const maker = await s.person("Gem");
+		const ws = await s.workspace("gem-s");
+		const thing = await s.make(maker, ws, google);
+		const account = await s.host.get(
+			ModelProviderAccount,
+			{ provider: thing, providerType: own.providerType("google") },
+			context,
+		);
+		const model = own.model("gemini-4-neon");
+		const before = await account.bound({ model }, context);
+		assert.ok(before);
+		const stream = { thinkingDisplay: "omitted", serviceTier: "priority", disableContinuation: true } as const;
+		const change = { googleApi: "generate-content", preferLocalLoopback: true, ...stream } as const;
+		await holding(
+			maker,
+			ws,
+			thing,
+			async (ref) => {
+				assert.deepEqual((await ref.setConnection!(change, context)).connection, change);
+			},
+			google,
+		);
+		await holding(maker, ws, thing, async (ref) => assert.deepEqual(ref.config!.value.connection, change), google);
+		const after = await account.bound({ model }, context);
+		assert.ok(after);
+		assert.notEqual(before.revision, after.revision);
+		assert.equal((after.definition as { api: string }).api, "google-generative-ai");
+		await agentRole(ws, thing, "viewer");
+		await holding(
+			agentOf(ws),
+			ws,
+			thing,
+			async (ref) => {
+				await assert.rejects(ref.authorize!({ model, revision: before.revision }, context), coded("stale"));
+				const auth = await ref.authorize!({ model, revision: after.revision }, context);
+				assert.equal(auth.preferLocalLoopback, true);
+				assert.deepEqual(auth.stream, stream);
+			},
+			google,
+		);
+	});
+
 	it("are the catalog composed with the configuration: an override changes its model only", async () => {
 		const { maker, ws, thing, account, first, second } = await made("Cid");
 		const before = {

@@ -1,15 +1,72 @@
 import type { Context } from "@earendil-works/chord/context";
-import type { SystemMessage, Tool } from "@earendil-works/pi-ai";
+import type { SystemMessage, Tool, TranscriptContext } from "@earendil-works/pi-ai";
+import { OPENAI_PERSISTENT_REFRESH_MS } from "@earendil-works/pi-ai/utils/model-operations";
 import {
 	getCurrentTools,
 	getToolStateChanges,
 	type ToolStateChanges,
 	toToolDeclaration,
 } from "@earendil-works/pi-ai/utils/transcript";
+import { num, obj, oneOf, opt } from "@earendil-works/pi-schema";
 import { SystemEntry } from "../entries.ts";
 import type { PersistedMessage } from "../media/content.ts";
 import type { ContextEdit, TypedEntryDraft } from "../types.ts";
-import type { ContextView, PromptInput, PromptSection, ToolRegistration } from "./types.ts";
+import { defineTool } from "./define.ts";
+import type {
+	ContextView,
+	HostedPersistentModel,
+	PersistentReasoningPin,
+	PromptInput,
+	PromptSection,
+	ToolRegistration,
+} from "./types.ts";
+
+export const clock = defineTool({
+	name: "clock",
+	description: "Check the current time and remaining reasoning budget, or sleep for a number of seconds.",
+	parameters: obj({
+		action: oneOf(["curr_time", "sleep"]),
+		seconds: opt(num({ minimum: 0, maximum: OPENAI_PERSISTENT_REFRESH_MS / 1000 })),
+	}),
+	replay: "safe",
+	async execute({ action, seconds }, api, context) {
+		const pin = (await api.agent(context)).persistentReasoning;
+		if (!pin || pin.clock !== "client") throw new Error("No active client clock");
+		const now = api.now();
+		const remaining = Math.max(0, (pin.deadlineAt ?? now) - now);
+		if (action === "sleep" && !api.wake && seconds && remaining) {
+			return { kind: "sleep", until: now + Math.min(remaining, Math.ceil(seconds * 1000)) };
+		}
+		return {
+			output: [
+				{ type: "text", text: `${new Date(now).toISOString()}; ${Math.ceil(remaining / 1000)} seconds remaining.` },
+			],
+		};
+	},
+});
+
+/** A request-local overlay: a credential switch must never leave a client clock in hosted history. */
+export function applyClock(
+	transcript: TranscriptContext,
+	pin: PersistentReasoningPin,
+	hosted: readonly HostedPersistentModel[],
+): void {
+	const messages = transcript.messages;
+	const first = messages[0];
+	const lead: SystemMessage =
+		first?.role === "system" ? { ...first } : { role: "system", content: "", timestamp: pin.startedAt };
+	if (hosted.length) lead.hostedPersistentModels = [...hosted];
+	if (pin.clock === "client") {
+		if (getCurrentTools(messages).some((tool) => tool.name === clock.name))
+			throw new Error("Persistent reasoning requires the clock tool name");
+		lead.toolsAdded = [...(lead.toolsAdded ?? []), toToolDeclaration(clock)];
+		lead.sections = {
+			...lead.sections,
+			persistent_budget: `Persistent reasoning deadline: ${new Date(pin.deadlineAt!).toISOString()}. Use clock (curr_time or sleep) to check the remaining budget.`,
+		};
+	}
+	transcript.messages = [lead, ...messages.slice(first?.role === "system" ? 1 : 0)];
+}
 
 /** Sections in effect after replaying system messages in order: set in place, `null` deletes, re-adding appends. */
 export function replaySections(messages: readonly PersistedMessage[]): Map<string, string> {
@@ -75,7 +132,11 @@ export function planSystemEntry(
 	timestamp: number,
 ): SystemDraft | undefined {
 	const head = view.head;
-	if (head !== undefined && !view.entries.some((entry) => SystemEntry.is(entry) && entry.id > head.id)) {
+	if (
+		head !== undefined &&
+		!(view.messages[0]?.role === "system" && view.messages[0].providerSummary) &&
+		!view.entries.some((entry) => SystemEntry.is(entry) && entry.id > head.id)
+	) {
 		const edits: ContextEdit[] = view.entries
 			.filter((entry) => SystemEntry.is(entry))
 			.map((entry) => ({ target: entry.id, action: "omit" }));

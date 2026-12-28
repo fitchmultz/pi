@@ -15,7 +15,7 @@ import type { ExecutionEnv } from "@earendil-works/pi-roam/v1/server";
 import { answered, entriesOf, fromRoot, present, type Where } from "./machine-paths.ts";
 import type { WatchTarget } from "./project-context.ts";
 import { skillFile } from "./skill-file.ts";
-import type { FoundSkills, Skill, SkillSource, Skipped } from "./skills-list.ts";
+import type { FoundSkills, OfferedSkillSource, Skill, SkillSource, Skipped } from "./skills-list.ts";
 
 /**
  * The skills found at a location, and what a watch must cover for them beyond its skills folders: the folders (`roots`,
@@ -25,6 +25,20 @@ export type FoundSkillsAt = FoundSkills & {
 	readonly roots: readonly string[];
 	readonly linked: readonly WatchTarget[];
 };
+
+/**
+ * Parses a skill file's `text` at `path` from `source`; `undefined` when its frontmatter gives no description.
+ * Uses `skillFile` so filesystem and plugin skills are parsed identically.
+ */
+export function skillOfText<S extends OfferedSkillSource>(
+	path: string,
+	text: string,
+	source: S,
+): (Omit<Skill, "source"> & { readonly source: S }) | undefined {
+	const { name, description, disableModelInvocation } = skillFile(text);
+	if (description === undefined) return undefined;
+	return { name: name ?? folderName(path), description, path, source, disableModelInvocation };
+}
 
 /** The skills at `at`, in pi's order, and the skill files without a description (see the file's head). */
 export async function foundSkills(at: Where, context: Context): Promise<FoundSkillsAt> {
@@ -44,12 +58,12 @@ export async function foundSkills(at: Where, context: Context): Promise<FoundSki
 		const text = present(texts[i]!);
 		// Gone since the folder was listed: the next look (its watcher's report) sees it gone.
 		if (text === undefined) continue;
-		const { name, description, disableModelInvocation } = skillFile(text);
-		if (description === undefined) {
+		const parsed = skillOfText(path, text, source);
+		if (parsed === undefined) {
 			if (isSkillFile(path)) skipped.push({ path, source });
 			continue;
 		}
-		skills.push({ name: name ?? folderName(path), description, path, source, disableModelInvocation });
+		skills.push(parsed);
 	}
 	// The walks run side by side and add links as the machine answers: by path, the same links are the same list, else
 	// `coversSkills` asks for new watchers at every look.

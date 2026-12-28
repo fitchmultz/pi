@@ -43,6 +43,7 @@ import type {
 	WakeReason,
 } from "../types.ts";
 import { toolExtension } from "./agent.ts";
+import { TOOL_TASK_KIND } from "./define.ts";
 import { assignJson } from "./json.ts";
 import {
 	clearOutput,
@@ -62,6 +63,7 @@ import {
 } from "./live.ts";
 import { pendingNamespaces } from "./namespaces.ts";
 import { BASE_PARKS, isPark, type ParkCarrier, parkError } from "./parks.ts";
+import { clock } from "./prompt.ts";
 import { closeSignal } from "./scheduler.ts";
 import type {
 	GateSleep,
@@ -184,7 +186,7 @@ type Content = PersistedContent[];
  * appending its result entry; a nested call by writing its result to its caller's `NestedCallDoc`.
  */
 export const ToolTask = defineTask<ToolTaskInput, ToolTaskCheckpoint, ToolTaskResult, ToolHooks>({
-	name: "pi.tool",
+	name: TOOL_TASK_KIND,
 	version: 5,
 	initial: () => ({ phase: "call" }),
 	// Version 1 had only model-issued calls, without `kind`; version 3 added `unoffered`, absent in version 2 inputs;
@@ -562,6 +564,7 @@ async function resolveTool(
 	context: Context,
 ): Promise<ToolRegistration | undefined> {
 	const agent = await runtime.agent(context);
+	if (input.kind === "model" && name === clock.name && agent.persistentReasoning?.clock === "client") return clock;
 	if (input.kind === "model") return agent.tools.find((tool) => tool.name === name);
 	if (input.namespace === undefined) return agent.callable.find((tool) => tool.name === name);
 	return findToolNamed(toolsUnder(agent.callable, input.namespace), name);
@@ -811,6 +814,7 @@ async function startAttempt(
 	const api: ToolExecutionApi & ParkCarrier = {
 		[BASE_PARKS]: new Set(),
 		media: runtime.media,
+		policy: (await runtime.agent(context)).policy,
 		taskId: runtime.taskId,
 		conversationId: runtime.conversationId,
 		callId: call.id,
@@ -841,8 +845,7 @@ async function startAttempt(
 				: undefined,
 		retainedOutput: () => {
 			assertLive();
-			const retained = reported.output.snapshot();
-			return { text: retained.text, truncated: retained.droppedBytes > 0 };
+			return reported.output.snapshot();
 		},
 		diagnostic: (diagnostic) => {
 			assertLive();
@@ -950,37 +953,7 @@ async function startAttempt(
 			);
 			admissions.push(admission);
 			const id = await admission;
-			const nested: NestedToolCall = {
-				taskId: id,
-				result: async (resultContext) => {
-					const settled = await runtime.waitForTask(id, resultContext);
-					const member = await runtime.snapshot(NestedCallDoc, runtime.taskId, key, resultContext);
-					if (!member?.result) return fallbackResult(id, name, settled.state.outcome);
-					const result = copyJson(member.result) as unknown as NestedToolExecutionResult;
-					const live = callers.get(runtime.taskId)?.get(id);
-					if (live !== undefined) return { ...result, structuredOutput: copyJson(live) };
-					for (const { path, ref } of member.media ?? []) {
-						const bytes = await runtime.media.read(ref);
-						if (!bytes)
-							return {
-								...result,
-								isError: true,
-								structuredOutput: undefined,
-								diagnostics: [toolDiagnostic("missing_media", `Missing attachment ${ref}`)],
-							};
-						let parent = result.structuredOutput;
-						for (const key of path) {
-							if (!parent || typeof parent !== "object" || !Object.hasOwn(parent, key))
-								throw new Error("Invalid nested media path");
-							parent = Array.isArray(parent) ? parent[Number(key)] : parent[key];
-						}
-						if (!parent || typeof parent !== "object" || Array.isArray(parent))
-							throw new Error("Invalid nested media parent");
-						parent.data = toBase64(bytes);
-					}
-					return result;
-				},
-			};
+			const nested = nestedToolCall(runtime, id, key, name);
 			return options.wait === false ? nested : nested.result(callContext);
 		}) as ToolExecutionApi["executeTool"],
 	};
@@ -1423,10 +1396,7 @@ async function settle(
 		}
 		// A call that made no nested calls, in any attempt, has no slots below it; skipping the scan keeps many leaves
 		// linear. Committed before the read: no nested call is admitted after `ended`.
-		if (madeNested) {
-			removeNestedSlots(live, runtime.taskId);
-			tx.releaseMedia(`task:${runtime.taskId}`);
-		}
+		if (madeNested) removeNestedSlots(tx, live, runtime.taskId);
 		if (ending.status === "aborted") return { status: "terminal", outcome: { status: "aborted", result: settled } };
 		if (ending.status === "failed") {
 			const error = {
@@ -1545,10 +1515,17 @@ function nestedResult(
 	listed: Listed,
 ): NestedToolExecutionResult {
 	const diagnostics = result.diagnostics ?? [];
+	const textItems =
+		structured && typeof result.structuredOutput === "string" && result.output !== undefined
+			? result.output.flatMap((item) => (item.type === "text" ? [item.text] : []))
+			: [];
+	const modelText = textItems.length > 0 ? textItems.join("\n") : undefined;
+	const output = modelText !== undefined && modelText !== result.structuredOutput ? modelText : undefined;
 	const nested = {
 		taskId,
 		structuredOutput: result.structuredOutput,
 		structured: structured ? true : undefined,
+		output,
 		isError: result.isError ?? false,
 		details: result.details,
 		diagnostics: listed.dropped === undefined ? diagnostics : [...diagnostics, listed.dropped],
@@ -1565,8 +1542,12 @@ function nestedResult(
  * Create nested call `key` of the call `parentCallId` in one commit: its tool task, owned by the calling task, its slot,
  * and its `NestedCallDoc`. A key already made returns that call's task when it names the same tool and arguments.
  */
-async function startNestedCall(
-	runtime: Runtime,
+export async function startNestedCall(
+	runtime: {
+		readonly taskId: TaskId;
+		readonly conversationId: ConversationId;
+		commit(fn: (tx: Tx) => Promise<undefined>, context: Context): Promise<unknown>;
+	},
 	parentCallId: string,
 	name: string,
 	args: JsonObject,
@@ -1648,6 +1629,46 @@ function outputValue(output: Content): string | MediaContent | StoredMedia | Con
 	if (output.length > 1) return output;
 	const [only] = output;
 	return only!.type === "text" ? only!.text : only!;
+}
+
+/** Resolve nested results identically for foreground tools, background scripts, and replay. */
+export function nestedToolCall(
+	runtime: Pick<ToolExecutionApi, "media" | "taskId" | "waitForTask" | "snapshot">,
+	id: TaskId<ToolTaskResult>,
+	key: string,
+	name: string,
+): NestedToolCall {
+	return {
+		taskId: id,
+		result: async (resultContext) => {
+			const settled = await runtime.waitForTask(id, resultContext);
+			const member = await runtime.snapshot(NestedCallDoc, runtime.taskId, key, resultContext);
+			if (!member?.result) return fallbackResult(id, name, settled.state.outcome);
+			const result = copyJson(member.result) as unknown as NestedToolExecutionResult;
+			const live = liveValues.get(runtime.media)?.get(runtime.taskId)?.get(id);
+			if (live !== undefined) return { ...result, structuredOutput: copyJson(live) };
+			for (const { path, ref } of member.media ?? []) {
+				const bytes = await runtime.media.read(ref);
+				if (!bytes)
+					return {
+						...result,
+						isError: true,
+						structuredOutput: undefined,
+						diagnostics: [toolDiagnostic("missing_media", `Missing attachment ${ref}`)],
+					};
+				let parent = result.structuredOutput;
+				for (const key of path) {
+					if (!parent || typeof parent !== "object" || !Object.hasOwn(parent, key))
+						throw new Error("Invalid nested media path");
+					parent = Array.isArray(parent) ? parent[Number(key)] : parent[key];
+				}
+				if (!parent || typeof parent !== "object" || Array.isArray(parent))
+					throw new Error("Invalid nested media parent");
+				parent.data = toBase64(bytes);
+			}
+			return result;
+		},
+	};
 }
 
 /** What the caller gets for a nested call without a stored result: one the scheduler faulted or orphaned. */

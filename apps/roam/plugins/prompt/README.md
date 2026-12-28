@@ -61,6 +61,34 @@ description: Cut a release: bump the version, write the changelog, tag.
 1. Run `npm version` ...
 ```
 
+## Bundling skills in a plugin
+
+Contribute the same `PluginSkills` from both `server.ts` and `worker.ts`. Before a session exists, the start
+composer gets names and descriptions from the server. Inside a session the worker supplies the suggestions,
+writes the files on the conversation's machine, and expands mentions. A worker-only contribution therefore
+appears only in existing sessions. No web facet is needed.
+
+For example, put this in `skills.ts` and put `export { default } from "./skills.ts";` in both facets:
+
+```ts
+import { defineFacet } from "@earendil-works/pi-roam/v1";
+import { PluginSkills } from "@earendil-works/pi-roam/v1/prompt";
+
+export default defineFacet((_host, self) => {
+	self.contribute(PluginSkills, [{
+		id: "review",
+		text: "---\ndescription: Review a change.\ndisable-model-invocation: true\n---\nRead refs/checks.md.",
+		files: [{ path: "refs/checks.md", content: "Check the test results." }],
+	}]);
+});
+```
+
+`id` is a lowercase slug (`[a-z0-9][a-z0-9-]{0,63}`) and the default name. Each companion has a unique
+relative POSIX path beside `SKILL.md` and UTF-8 text or `Uint8Array` bytes. Invoke scripts with their interpreter.
+Changing the document or any companion gives the skill a new directory. Enabled project and home skills take
+precedence over a bundled skill of the same name. The example's `disable-model-invocation` keeps it out of
+the agent's list but leaves it available through `@review`.
+
 ## For people
 
 - A place's Settings, under Instructions ("What the agents here are told, inherited ones first."): the instructions
@@ -71,13 +99,14 @@ description: Cut a release: bump the version, write the changelog, tag.
   separately with the reason (no description, a name taken, a name `/` can't type).
 - In the composer, `@` lists the skills where the agent works; `/` at the very start of a message lists the prompt
   templates, a pick inserting `/name ` with its arguments typed after it.
-- Disable here on AGENTS.md files, Skills or Prompt templates: none are read or offered at that place and below.
+- Disable here on AGENTS.md files, Skills or Prompt templates stops those files at that place and below. Bundled
+  skills remain available independently of the filesystem switches.
 
 ## Rules
 
 - Instructions add up; AGENTS.md files, skills and prompt templates override (the nearest one in effect applies).
 - An agent edits these only at Admin (a setup agent), since they change what agents get.
-- Skills and templates come only from the machine the conversation works on, never the server's unless that is the
+- Filesystem skills and templates come only from the machine the conversation works on, never the server's unless that is the
   machine. Listing them needs a person's Use on the machine, or Read, or the agents' Work. With Read alone (a session's
   Participant or Viewer) a list shows only what lies inside the place's folders: the lists of where the session works,
   without a parent folder's AGENTS.md, the global one or a machine-wide skill or template, and nothing for the

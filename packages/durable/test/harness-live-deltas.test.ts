@@ -2,6 +2,7 @@ import type { Op } from "@earendil-works/chord/delta";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
 import {
 	type CommitPublication,
+	DEFAULT_COMPACTION_POLICY,
 	defineTool,
 	type Harness,
 	LiveDoc,
@@ -139,6 +140,8 @@ describe("pi.live deltas", () => {
 					{ taskId: firstGeneration, inputs: [expect.any(Number)], turns: 0, first: expect.any(Number) },
 				],
 			],
+			// Preparation pins the policy once for the whole run, including the successor generation.
+			[["s", ["run", "policy"], DEFAULT_COMPACTION_POLICY]],
 			// the generation starts its tool round and keeps the run, counting the round as one turn (#11043); the request's
 			// attempt is deferred, so it is stored here, its held operation first
 			[
@@ -164,7 +167,7 @@ describe("pi.live deltas", () => {
 				["d", ["generation"]],
 			],
 		]);
-		expect(commits[3]).toHaveLength(2);
+		expect(commits[4]).toHaveLength(2);
 		await harness.close(context);
 	});
 
@@ -274,7 +277,9 @@ describe("pi.live deltas", () => {
 			}
 		});
 		await (await root.submit({ type: "input", content: "go" }, context)).wait(context);
-		const partials = commits.slice(2, -1);
+		expect(commits[1]).toEqual([["s", ["run", "policy"], DEFAULT_COMPACTION_POLICY]]);
+		expect(commits[2]).toEqual([["s", ["generation"], { attempt: 1 }]]);
+		const partials = commits.slice(3, -1);
 		expect(partials.length).toBeGreaterThan(2);
 		expect(partials[0]).toEqual([["s", ["generation", "message"], expect.any(Object)]]);
 		for (const ops of partials.slice(1)) {

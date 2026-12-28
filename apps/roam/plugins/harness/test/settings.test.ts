@@ -26,11 +26,24 @@ import {
 import { obj } from "@earendil-works/pi-schema";
 import { collected } from "../../../test/until.ts";
 import { conversationKey, type ModelChoice } from "../contract.ts";
-import type { KnownSettings } from "../contract.worker.ts";
-import { ConversationSettings, locationsOf } from "../settings.ts";
+import type { KnownSettings, RunSettings } from "../contract.worker.ts";
+import { ConversationSettings, locationsOf, resolvedCompactionPolicy } from "../settings.ts";
 
-/** The test's model-provider thing `provider-1` gives a provider under its id, with models `m1` and `m2`. */
-const faux = fauxProvider({ provider: "provider-1", models: [{ id: "m1" }, { id: "m2" }] });
+/** The test's model-provider thing `provider-1` gives a provider under its id, with models `m1`, `m2`, and persistent `astra`. */
+const faux = fauxProvider({
+	provider: "provider-1",
+	models: [{ id: "m1" }, { id: "m2" }, { id: "astra", reasoning: true }],
+});
+const persistentModels = faux.models.map((model) =>
+	model.id === "astra"
+		? { ...model, api: "openai-responses" as const, compat: { supportsPersistentMode: true } }
+		: model,
+);
+const fauxWithPersistent = {
+	...faux.provider,
+	getModels: () => persistentModels,
+	getAllModels: () => persistentModels,
+};
 const CHOICE: ModelChoice = {
 	provider: ids.thing("provider-1", ModelProvider),
 	model: ids.model("m1"),
@@ -58,11 +71,12 @@ afterEach(async () => {
 const CODEMODE = defineExtension({ name: "test.codemode" });
 
 /** Settings the test changes, the models (empty until `compose`), and a Durable harness on them. */
-async function opened(initial: KnownSettings | undefined | null) {
-	const state = { settings: initial, models: createModels() as Models };
+async function opened(initial: KnownSettings | undefined | null, initialRun?: RunSettings) {
+	const state = { settings: initial, run: initialRun, models: createModels() as Models };
 	const registry = createRegistry();
 	const settings = new ConversationSettings({
 		settings: () => state.settings,
+		...(initialRun === undefined ? {} : { run: () => state.run! }),
 		models: () => state.models,
 		installed: () => registry.snapshot(),
 		codemode: () => CODEMODE,
@@ -71,23 +85,32 @@ async function opened(initial: KnownSettings | undefined | null) {
 	});
 	durable = await Harness.open(
 		new MemoryStorage(),
-		{ models: () => state.models, registry, conversationCreated: settings.created },
+		{
+			models: () => state.models,
+			registry,
+			settings: () => {
+				const { agent: _agent, ...durableSettings } = state.run ?? {};
+				return durableSettings;
+			},
+			conversationCreated: settings.created,
+		},
 		context,
 	);
 	/** Composes the model provider's provider. */
 	const compose = () => {
 		const models = createModels();
-		models.setProvider(faux.provider);
+		models.setProvider(fauxWithPersistent);
 		state.models = models;
 	};
 	const agent = async (id: ConversationId) => {
 		const found = await (await durable!.conversation(id, context))!.agent(context);
 		return { model: found.model, thinking: found.thinkingLevel, compaction: found.compaction };
 	};
+	const fullAgent = async (id: ConversationId) => (await durable!.conversation(id, context))!.agent(context);
 	/** The names of the tools conversation `id` may call now (Durable's enabled tools, after its filter). */
 	const enabled = async (id: ConversationId) =>
 		(await (await durable!.conversation(id, context))!.agent(context)).callable.map(({ name }) => name).sort();
-	return { state, settings, compose, agent, enabled, registry, durable };
+	return { state, settings, compose, agent, fullAgent, enabled, registry, durable };
 }
 
 /** Settings naming `model` for new top-level conversations, `conversations` of their own. */
@@ -934,5 +957,392 @@ describe("a subagent's tools allowlist (`tool-allowlist.ts`)", () => {
 			(await t.enabled(sub)).includes("pi__markdown_documents__document__edit"),
 			"a tool installed later in its namespace",
 		);
+	});
+});
+describe("persistent reasoning, maxTurns, and resolved compaction policy", () => {
+	const ASTRA: ModelChoice = {
+		provider: ids.thing("provider-1", ModelProvider),
+		model: ids.model("astra"),
+		thinking: "high",
+		persistence: "persistent",
+		renewPersistentDeadline: true,
+	};
+
+	it("writes persistence and renewPersistentDeadline from ModelChoice, clears them on switch, and copies them to subagents", async () => {
+		const t = await opened(settingsOf(ASTRA));
+		t.compose();
+		const root = await t.durable.root(context);
+		const first = await t.fullAgent(root.id);
+		assert.equal(first.persistence, "persistent");
+		assert.equal(first.renewPersistentDeadline, true);
+
+		const sub = await subagentOf(t.durable);
+		t.state.settings = settingsOf(ASTRA, new Map([[conversationKey(sub), { model: null }]]));
+		await t.settings.follow(context);
+		const inherited = await t.fullAgent(sub);
+		assert.equal(inherited.persistence, "persistent");
+		assert.equal(inherited.renewPersistentDeadline, true);
+
+		// Switching back to standard clears persistence and renewal.
+		t.state.settings = settingsOf(
+			CHOICE,
+			new Map([[ROOT_CONVERSATION, { model: { ...CHOICE, model: ids.model("astra") } }]]),
+		);
+		await t.settings.follow(context);
+		const standard = await t.fullAgent(root.id);
+		assert.equal(standard.persistence, "standard");
+		assert.equal(standard.renewPersistentDeadline, false);
+	});
+
+	it("restores model and run defaults when conversation persistence and renewal overrides are cleared", async () => {
+		const t = await opened(settingsOf(ASTRA), {});
+		t.compose();
+		const root = await t.durable.root(context);
+		const cleared = { persistence: null, renewPersistentDeadline: null };
+		const fixed = { persistence: "standard", renewPersistentDeadline: false } as const;
+		const choice: ModelChoice = { provider: ASTRA.provider, model: ASTRA.model, thinking: ASTRA.thinking };
+		// The model can stay in Durable when the next settings row only clears the overrides.
+		for (const [selection, run, after] of [
+			[{}, {}, cleared],
+			[{ model: ASTRA }, {}, cleared],
+			[{ model: ASTRA }, {}, { model: ASTRA, ...cleared }],
+			[
+				{ model: choice },
+				{ agent: { persistence: "persistent", renewPersistentDeadline: true } },
+				{ model: choice, ...cleared },
+			],
+		] as const) {
+			t.state.run = run;
+			t.state.settings = settingsOf(ASTRA, new Map([[ROOT_CONVERSATION, { ...selection, ...fixed }]]));
+			await t.settings.follow(context);
+			const overridden = await t.fullAgent(root.id);
+			assert.equal(overridden.persistence, "standard");
+			assert.equal(overridden.renewPersistentDeadline, false);
+			t.state.settings = settingsOf(ASTRA, new Map([[ROOT_CONVERSATION, after]]));
+			await t.settings.follow(context);
+			const restored = await t.fullAgent(root.id);
+			assert.equal(restored.persistence, "persistent");
+			assert.equal(restored.renewPersistentDeadline, true);
+		}
+	});
+
+	it("reconciles changed run.agent defaults without requiring a model change, while preserving per-conversation overrides", async () => {
+		const astraStandard: ModelChoice = {
+			provider: ids.thing("provider-1", ModelProvider),
+			model: ids.model("astra"),
+			thinking: "high",
+		};
+		const t = await opened(settingsOf(astraStandard), {});
+		t.compose();
+		const root = await t.durable.root(context);
+		await t.settings.follow(context);
+		assert.equal((await t.fullAgent(root.id)).persistence, "standard");
+		assert.equal((await t.fullAgent(root.id)).maxTurns, undefined);
+
+		// Changing run.agent defaults reconciles onto the existing main conversation even though its model didn't change.
+		t.state.run = { agent: { persistence: "persistent", renewPersistentDeadline: true, maxTurns: 6 } };
+		await t.settings.follow(context);
+		const updated = await t.fullAgent(root.id);
+		assert.equal(updated.persistence, "persistent");
+		assert.equal(updated.renewPersistentDeadline, true);
+		assert.equal(updated.maxTurns, 6);
+
+		// Clearing run.agent defaults clears them on main when no per-conversation override is held.
+		t.state.run = {};
+		await t.settings.follow(context);
+		const cleared = await t.fullAgent(root.id);
+		assert.equal(cleared.persistence, "standard");
+		assert.equal(cleared.renewPersistentDeadline, false);
+		assert.equal(cleared.maxTurns, undefined);
+
+		// An explicit per-conversation override beats changed run.agent defaults.
+		const sub = await subagentOf(t.durable);
+		t.state.settings = settingsOf(
+			astraStandard,
+			new Map([[conversationKey(sub), { persistence: "standard", renewPersistentDeadline: false, maxTurns: 3 }]]),
+		);
+		t.state.run = { agent: { persistence: "persistent", renewPersistentDeadline: true, maxTurns: 10 } };
+		await t.settings.follow(context);
+		const subAgent = await t.fullAgent(sub);
+		assert.equal(subAgent.persistence, "standard");
+		assert.equal(subAgent.renewPersistentDeadline, false);
+		assert.equal(subAgent.maxTurns, 3);
+		assert.equal((await t.fullAgent(root.id)).maxTurns, 10);
+
+		// Clearing a conversation's own maxTurns with null falls back to the run/session default.
+		t.state.settings = settingsOf(astraStandard, new Map([[conversationKey(sub), { maxTurns: null }]]));
+		await t.settings.follow(context);
+		assert.equal((await t.fullAgent(sub)).maxTurns, 10);
+	});
+	it("reconciles session and run maxTurns changes across secondary top-level conversations without explicit overrides", async () => {
+		const t = await opened({ ...settingsOf(CHOICE), maxTurns: 5 }, {});
+		t.compose();
+		const root = await t.durable.root(context);
+		const secondary = await t.durable.createConversation({ ownership: { kind: "ownerless" } }, context);
+		const overridden = await t.durable.createConversation({ ownership: { kind: "ownerless" } }, context);
+		t.state.settings = {
+			...settingsOf(CHOICE, new Map([[conversationKey(overridden.id), { maxTurns: 2 }]])),
+			maxTurns: 5,
+		};
+		await t.settings.follow(context);
+		assert.equal((await t.fullAgent(root.id)).maxTurns, 5);
+		assert.equal((await t.fullAgent(secondary.id)).maxTurns, 5);
+		assert.equal((await t.fullAgent(overridden.id)).maxTurns, 2);
+
+		// Changing session maxTurns updates both main and secondary top-level conversations, leaving overridden intact.
+		t.state.settings = {
+			...settingsOf(CHOICE, new Map([[conversationKey(overridden.id), { maxTurns: 2 }]])),
+			maxTurns: 9,
+		};
+		await t.settings.follow(context);
+		assert.equal((await t.fullAgent(root.id)).maxTurns, 9);
+		assert.equal((await t.fullAgent(secondary.id)).maxTurns, 9);
+		assert.equal((await t.fullAgent(overridden.id)).maxTurns, 2);
+
+		// Clearing session maxTurns clears secondary as well (falling back to run.agent.maxTurns when set, else undefined).
+		t.state.settings = {
+			...settingsOf(CHOICE, new Map([[conversationKey(overridden.id), { maxTurns: 2 }]])),
+			maxTurns: null,
+		};
+		t.state.run = { agent: { maxTurns: 7 } };
+		await t.settings.follow(context);
+		assert.equal((await t.fullAgent(root.id)).maxTurns, 7);
+		assert.equal((await t.fullAgent(secondary.id)).maxTurns, 7);
+		assert.equal((await t.fullAgent(overridden.id)).maxTurns, 2);
+
+		t.state.run = {};
+		await t.settings.follow(context);
+		assert.equal((await t.fullAgent(root.id)).maxTurns, undefined);
+		assert.equal((await t.fullAgent(secondary.id)).maxTurns, undefined);
+		assert.equal((await t.fullAgent(overridden.id)).maxTurns, 2);
+	});
+
+	it("does not enable run-default persistent mode on models that do not support persistent reasoning", async () => {
+		const t = await opened(settingsOf(CHOICE), { agent: { persistence: "persistent" } });
+		t.compose();
+		const root = await t.durable.root(context);
+		await t.settings.follow(context);
+		assert.equal((await t.fullAgent(root.id)).persistence, "standard");
+	});
+
+	it("resolves CompactionPolicy from RunSettings and conversation overrides via resolvedCompactionPolicy", async () => {
+		const t = await opened(
+			settingsOf(
+				CHOICE,
+				new Map([[ROOT_CONVERSATION, { compaction: { providerSummary: "window", keepRecentTokens: 4096 } }]]),
+			),
+			{
+				compaction: {
+					reserveTokens: 8192,
+					pruneSearchTools: false,
+					modelOverrides: { "provider-1/m1": { reserveTokens: 4096 } },
+				},
+			},
+		);
+		t.compose();
+		const root = await t.durable.root(context);
+		await t.settings.follow(context);
+		const policy = await t.settings.compactionPolicy(root.id, context);
+		assert.ok(policy);
+		assert.equal(policy.providerSummary, "window");
+		assert.equal(policy.pruneSearchTools, false);
+		assert.equal(policy.reserveTokens, 4096);
+		assert.equal(policy.keepRecentTokens, 4096);
+		assert.equal(await t.settings.compactionPolicy(9999 as ConversationId, context), undefined);
+
+		const direct = resolvedCompactionPolicy(
+			{ compaction: { providerSummary: "prefix", pruneSearchTools: true } },
+			{ model: { provider: "provider-1", modelId: "m1" } },
+		);
+		assert.equal(direct.providerSummary, "prefix");
+		assert.equal(direct.pruneSearchTools, true);
+	});
+
+	it("clears stale inherited maxTurns on restart when session and run defaults are unset, keeping explicit overrides", async () => {
+		const t = await opened({ ...settingsOf(CHOICE), maxTurns: 6 }, {});
+		t.compose();
+		const root = await t.durable.root(context);
+		const secondary = await t.durable.createConversation({ ownership: { kind: "ownerless" } }, context);
+		const overridden = await t.durable.createConversation({ ownership: { kind: "ownerless" } }, context);
+		t.state.settings = {
+			...settingsOf(CHOICE, new Map([[conversationKey(overridden.id), { maxTurns: 2 }]])),
+			maxTurns: 6,
+		};
+		await t.settings.follow(context);
+		assert.equal((await t.fullAgent(root.id)).maxTurns, 6);
+		assert.equal((await t.fullAgent(secondary.id)).maxTurns, 6);
+		assert.equal((await t.fullAgent(overridden.id)).maxTurns, 2);
+
+		// Simulate worker restart where session/run maxTurns was cleared while down (fresh ConversationSettings, done === undefined).
+		const restartedSettings: KnownSettings = settingsOf(
+			CHOICE,
+			new Map([[conversationKey(overridden.id), { maxTurns: 2 }]]),
+		);
+		const restartedRun: RunSettings = {};
+		const restarted = new ConversationSettings({
+			settings: () => restartedSettings,
+			run: () => restartedRun,
+			models: () => t.state.models,
+			installed: () => t.registry.snapshot(),
+			codemode: () => CODEMODE,
+			registry: t.registry,
+			durable: () => t.durable,
+		});
+		await restarted.follow(context);
+		assert.equal((await t.fullAgent(root.id)).maxTurns, undefined);
+		assert.equal((await t.fullAgent(secondary.id)).maxTurns, undefined);
+		assert.equal((await t.fullAgent(overridden.id)).maxTurns, 2);
+	});
+
+	it("preserves explicit session-model persistence and renewal provenance per secondary conversation even after session model mutates", async () => {
+		const explicitStandard: ModelChoice = {
+			provider: ids.thing("provider-1", ModelProvider),
+			model: ids.model("astra"),
+			thinking: "high",
+			persistence: "standard",
+			renewPersistentDeadline: false,
+		};
+		const inheritedAstra: ModelChoice = {
+			provider: ids.thing("provider-1", ModelProvider),
+			model: ids.model("astra"),
+			thinking: "high",
+		};
+		const t = await opened(settingsOf(explicitStandard), {});
+		t.compose();
+		const root = await t.durable.root(context);
+		const explicitSecondary = await t.durable.createConversation({ ownership: { kind: "ownerless" } }, context);
+
+		// Mutate the session model to one with NO explicit persistence, then create another secondary conversation.
+		t.state.settings = settingsOf(inheritedAstra);
+		const inheritedSecondary = await t.durable.createConversation({ ownership: { kind: "ownerless" } }, context);
+		await t.settings.follow(context);
+
+		// A run plugin enabling persistent mode must keep `explicitSecondary`'s creation-time explicit overrides,
+		// while applying the run default to `inheritedSecondary` (even if session model later changes back to explicit).
+		t.state.run = { agent: { persistence: "persistent", renewPersistentDeadline: true } };
+		await t.settings.follow(context);
+		assert.equal((await t.fullAgent(explicitSecondary.id)).persistence, "standard");
+		assert.equal((await t.fullAgent(explicitSecondary.id)).renewPersistentDeadline, false);
+		assert.equal((await t.fullAgent(inheritedSecondary.id)).persistence, "persistent");
+		assert.equal((await t.fullAgent(inheritedSecondary.id)).renewPersistentDeadline, true);
+
+		// Even after mutating session model back to explicit standard and restarting, provenance follows each conversation.
+		t.state.settings = settingsOf(explicitStandard);
+		const restartedRun: RunSettings = { agent: { persistence: "persistent", renewPersistentDeadline: true } };
+		const restarted = new ConversationSettings({
+			settings: () => t.state.settings,
+			run: () => restartedRun,
+			models: () => t.state.models,
+			installed: () => t.registry.snapshot(),
+			codemode: () => CODEMODE,
+			registry: t.registry,
+			durable: () => t.durable,
+		});
+		await restarted.follow(context);
+		assert.equal((await t.fullAgent(root.id)).persistence, "standard");
+		assert.equal((await t.fullAgent(explicitSecondary.id)).persistence, "standard");
+		assert.equal((await t.fullAgent(explicitSecondary.id)).renewPersistentDeadline, false);
+		assert.equal((await t.fullAgent(inheritedSecondary.id)).persistence, "persistent");
+		assert.equal((await t.fullAgent(inheritedSecondary.id)).renewPersistentDeadline, true);
+	});
+
+	it("keeps the owner's explicit fixed effort on repeated follows and before a subagent has a settings row", async () => {
+		const fixed: ModelChoice = { ...ASTRA, persistence: "standard", renewPersistentDeadline: false };
+		const t = await opened(settingsOf(fixed), {
+			agent: { persistence: "persistent", renewPersistentDeadline: true },
+		});
+		t.compose();
+		await t.durable.root(context);
+		const registered = await subagentOf(t.durable);
+		t.state.settings = settingsOf(fixed, new Map([[conversationKey(registered), { model: null }]]));
+		await t.settings.follow(context);
+		const fresh = await subagentOf(t.durable);
+		await t.settings.follow(context);
+		for (const id of [registered, fresh]) {
+			const agent = await t.fullAgent(id);
+			assert.equal(agent.persistence, "standard");
+			assert.equal(agent.renewPersistentDeadline, false);
+		}
+	});
+
+	it("reconciles owners before model:null subagents so subagents inherit fresh owner persistence and renewal in one pass", async () => {
+		const astraInherited: ModelChoice = {
+			provider: ids.thing("provider-1", ModelProvider),
+			model: ids.model("astra"),
+			thinking: "high",
+		};
+		const t = await opened(settingsOf(astraInherited), {});
+		t.compose();
+		const root = await t.durable.root(context);
+		const sub = await subagentOf(t.durable);
+		t.state.settings = settingsOf(astraInherited, new Map([[conversationKey(sub), { model: null }]]));
+		await t.settings.follow(context);
+		assert.equal((await t.fullAgent(root.id)).persistence, "standard");
+		assert.equal((await t.fullAgent(sub)).persistence, "standard");
+
+		// Enabling run-level persistent defaults updates owner (`root`) and `model: null` subagent in the same pass.
+		t.state.run = { agent: { persistence: "persistent", renewPersistentDeadline: true } };
+		await t.settings.follow(context);
+		assert.equal((await t.fullAgent(root.id)).persistence, "persistent");
+		assert.equal((await t.fullAgent(root.id)).renewPersistentDeadline, true);
+		assert.equal((await t.fullAgent(sub)).persistence, "persistent");
+		assert.equal((await t.fullAgent(sub)).renewPersistentDeadline, true);
+
+		// Clearing run-level defaults clears both owner and `model: null` subagent in the same pass.
+		t.state.run = {};
+		await t.settings.follow(context);
+		assert.equal((await t.fullAgent(root.id)).persistence, "standard");
+		assert.equal((await t.fullAgent(root.id)).renewPersistentDeadline, false);
+		assert.equal((await t.fullAgent(sub)).persistence, "standard");
+		assert.equal((await t.fullAgent(sub)).renewPersistentDeadline, false);
+	});
+
+	it("clears stale inherited persistence and renewal defaults on restart when run defaults are unset, keeping explicit overrides", async () => {
+		const astraInherited: ModelChoice = {
+			provider: ids.thing("provider-1", ModelProvider),
+			model: ids.model("astra"),
+			thinking: "high",
+		};
+		const t = await opened(settingsOf(astraInherited), {
+			agent: { persistence: "persistent", renewPersistentDeadline: true },
+		});
+		t.compose();
+		const root = await t.durable.root(context);
+		const secondary = await t.durable.createConversation({ ownership: { kind: "ownerless" } }, context);
+		const overridden = await t.durable.createConversation({ ownership: { kind: "ownerless" } }, context);
+		t.state.settings = settingsOf(
+			astraInherited,
+			new Map([[conversationKey(overridden.id), { persistence: "persistent", renewPersistentDeadline: true }]]),
+		);
+		await t.settings.follow(context);
+		assert.equal((await t.fullAgent(root.id)).persistence, "persistent");
+		assert.equal((await t.fullAgent(root.id)).renewPersistentDeadline, true);
+		assert.equal((await t.fullAgent(secondary.id)).persistence, "persistent");
+		assert.equal((await t.fullAgent(secondary.id)).renewPersistentDeadline, true);
+		assert.equal((await t.fullAgent(overridden.id)).persistence, "persistent");
+		assert.equal((await t.fullAgent(overridden.id)).renewPersistentDeadline, true);
+
+		// Simulate worker restart where run.agent defaults were removed while down (fresh ConversationSettings, done === undefined).
+		const restartedSettings: KnownSettings = settingsOf(
+			astraInherited,
+			new Map([[conversationKey(overridden.id), { persistence: "persistent", renewPersistentDeadline: true }]]),
+		);
+		const restartedRun: RunSettings = {};
+		const restarted = new ConversationSettings({
+			settings: () => restartedSettings,
+			run: () => restartedRun,
+			models: () => t.state.models,
+			installed: () => t.registry.snapshot(),
+			codemode: () => CODEMODE,
+			registry: t.registry,
+			durable: () => t.durable,
+		});
+		await restarted.follow(context);
+		assert.equal((await t.fullAgent(root.id)).persistence, "standard");
+		assert.equal((await t.fullAgent(root.id)).renewPersistentDeadline, false);
+		assert.equal((await t.fullAgent(secondary.id)).persistence, "standard");
+		assert.equal((await t.fullAgent(secondary.id)).renewPersistentDeadline, false);
+		assert.equal((await t.fullAgent(overridden.id)).persistence, "persistent");
+		assert.equal((await t.fullAgent(overridden.id)).renewPersistentDeadline, true);
 	});
 });

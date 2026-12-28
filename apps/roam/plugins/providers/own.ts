@@ -2,6 +2,7 @@
 // imports them.
 
 import {
+	bool,
 	type KindName,
 	listOf,
 	lit,
@@ -10,6 +11,7 @@ import {
 	method,
 	nul,
 	obj,
+	oneOf,
 	opt,
 	Server,
 	str,
@@ -56,6 +58,15 @@ export const ModelProviderModels = providersPlugin.remote("model-provider-models
 	state: { providerName: str(), refreshedAt: ModelsRefreshedAt, defined: str(), models: listOf(ModelInfo) },
 });
 
+/** Only the selected model's capabilities, never the provider's list of hidden models. */
+export const PinnedModel = providersPlugin.remote("pinned-model", {
+	version: 1,
+	params: { workspace: WorkspaceId, agents: oneOf("own", "new"), provider: ProviderId, model: ModelId },
+	hostAddress: () => Server(),
+	admission: obj({}),
+	state: { status: union([nul(), obj({ workspace: WorkspaceId, model: ModelInfo })]) },
+});
+
 /**
  * The code of `SessionModels.definition`'s refusal of a model its provider doesn't offer (or a provider not listed):
  * the worker records it as refused, and tries any other failure again.
@@ -76,7 +87,7 @@ export const WorkerDefinitions = providersPlugin.remote("worker-definitions", {
 	state: {},
 	methods: {
 		definition: method(
-			obj({ provider: ProviderId, model: ModelId }),
+			obj({ provider: ProviderId, model: ModelId, pinned: opt(bool()) }),
 			union([
 				obj({ kind: lit("bound"), definition: unknown(), revision: str() }),
 				obj({ kind: lit("plain"), definition: unknown() }),

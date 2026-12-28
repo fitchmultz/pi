@@ -35,7 +35,12 @@ export function serveSessionWorkspace(host: FacetHost<PiRoamPrincipal>): void {
 					{
 						kind: AgentKind,
 						name: "Agent",
-						input: { model, location: start.location, standIn: input.nameFromFirstMessage === true ? name : "" },
+						input: {
+							model,
+							location: start.location,
+							standIn: input.nameFromFirstMessage === true ? name : "",
+							...(input.maxTurns === undefined ? {} : { maxTurns: input.maxTurns }),
+						},
 						fixed: true,
 					},
 				],
