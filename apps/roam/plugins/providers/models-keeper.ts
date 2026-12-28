@@ -64,7 +64,7 @@ export function serveModelsKeeper(host: FacetHost<PiRoamPrincipal>): void {
 			const settled = new Set(kept.settled.value);
 			for (const declaration of kept.declarations.value) {
 				const thing = keyedThingId(piId, { kind: "keyed", thingKind: declaration.kind, key: declaration.key });
-				if (!settled.has(thing)) continue;
+				if (!settled.has(thing) || previousByThing.has(thing)) continue;
 				const name = preparedByLayer.get(declaration.layer)?.get(`${declaration.kind}\0${declaration.key}`);
 				if (name !== undefined) previousByThing.set(thing, name);
 			}
@@ -85,9 +85,12 @@ export function serveModelsKeeper(host: FacetHost<PiRoamPrincipal>): void {
 					const previousName = storedName ?? previousByThing.get(thing) ?? null;
 					if (shouldRenameKeptProvider(currentName, defaultName, previousName, desiredName)) {
 						await things.rename({ thing, name: desiredName }, context);
+						await store.setKeptName({ provider, generation, name: desiredName }, context);
+						previousByThing.set(thing, desiredName);
+					} else if (currentName === desiredName && storedName === null && !previousByThing.has(thing)) {
+						await store.setKeptName({ provider, generation, name: desiredName }, context);
+						previousByThing.set(thing, desiredName);
 					}
-					await store.setKeptName({ provider, generation, name: desiredName }, context);
-					previousByThing.set(thing, desiredName);
 				}
 			};
 		/** The check kind of a built-in kind's entry: its pi-ai provider's APIs (loaded); `undefined`: it can't load. */
@@ -134,7 +137,9 @@ export function serveModelsKeeper(host: FacetHost<PiRoamPrincipal>): void {
 				if (!settled.has(thing)) continue;
 				const name = preparedByLayer.get(declaration.layer)?.get(`${declaration.kind}\0${declaration.key}`);
 				if (name === undefined) continue;
-				previousByThing.set(thing, name);
+				const currentName = await things.nameOf({ thing }, ctx);
+				if (currentName !== name) continue;
+				if (!previousByThing.has(thing)) previousByThing.set(thing, name);
 				await store.recordInitialKeptName({ provider: thing as ProviderId, name }, ctx);
 			}
 		});
