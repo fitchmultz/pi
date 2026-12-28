@@ -7,7 +7,7 @@
 
 import assert from "node:assert/strict";
 import { beforeEach, describe, it } from "node:test";
-import { PluginError, type SessionId } from "@earendil-works/pi-roam/v1";
+import { invalid, PluginError, type SessionId } from "@earendil-works/pi-roam/v1";
 import type { MachineId } from "@earendil-works/pi-roam/v1/environments";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
 import type { ComponentPage } from "@earendil-works/pi-roam/v1/testing/component";
@@ -17,6 +17,7 @@ import { useMemo, useRef, useState } from "react";
 import { absent, present } from "../../../test/world-page.tsx";
 import type { TerminalId } from "../contract.ts";
 import type { MachineRows } from "../location-words.ts";
+import { messages } from "../messages.ts";
 import {
 	type TerminalRow,
 	Terminals,
@@ -342,7 +343,11 @@ describe("the Terminals pane's Reattach action", () => {
 				const at = args as { readonly at: { readonly folder?: unknown } };
 				return at.at.folder === undefined
 					? Promise.resolve({ terminal: "home" as TerminalId })
-					: Promise.reject(new Error("There is no folder"));
+					: Promise.reject(
+							invalid("args", `terminals: the folder ${REATTACH_ORIGINAL} can't be placed: not found`, {
+								message: messages.message("folderMissing", REATTACH_ORIGINAL),
+							}),
+						);
 			},
 		});
 		const went: (TerminalId | undefined)[] = [];
@@ -363,6 +368,32 @@ describe("the Terminals pane's Reattach action", () => {
 		});
 		assert.deepEqual(fake.calls[3], { method: "close", args: { terminal: row.terminal } });
 		assert.equal(document.querySelector(`[data-reattach-error="${row.terminal}"]`)?.textContent, "");
+	});
+
+	it("preserves the ended row when the fresh shell fails for a reason other than its folder", async () => {
+		const row = reattachRow("old", machine, REATTACH_TMUX);
+		const fake = fakeTerminals({
+			openTmux: () => Promise.reject(new PluginError(TMUX_ATTACH_GONE, "gone")),
+			open: () => Promise.reject(new Error("terminal daemon unavailable")),
+		});
+		const went: (TerminalId | undefined)[] = [];
+		page.render(<ReattachHarness session={session} terminals={fake.terminals} row={row} went={went} />);
+		await page.user.click(await present(`${reattachFooter(row)} [data-terminals-reattach]`));
+		await waitFor(() =>
+			assert.equal(
+				document.querySelector(`[data-reattach-error="${row.terminal}"]`)?.textContent,
+				"terminal daemon unavailable",
+			),
+		);
+		assert.deepEqual(
+			fake.calls.map(({ method }) => method),
+			["openTmux", "open"],
+		);
+		assert.deepEqual(went, []);
+		assert.ok(
+			document.querySelector(`${reattachFooter(row)} [data-terminals-reattach]`),
+			"Reattach stays when the fresh shell fails",
+		);
 	});
 
 	it("keeps the ended terminal and its Reattach action on any other open failure", async () => {

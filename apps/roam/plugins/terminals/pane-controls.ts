@@ -4,12 +4,13 @@
 // naming none, so the pane shows the next one, not "gone". What the parts offer follows the person's access to each
 // machine as the session's machine list says it (`accessTo`): Use opens, types and kills; Read only watches.
 
-import { type Context, PluginError, type SessionId } from "@earendil-works/pi-roam/v1";
+import { type Context, isChordError, PluginError, type SessionId } from "@earendil-works/pi-roam/v1";
 import type { MachineAccess, MachineId } from "@earendil-works/pi-roam/v1/environments";
-import type { Action, PlainAccess, Result, ViewRoute } from "@earendil-works/pi-roam/v1/web";
+import { type Action, messageOf, type PlainAccess, type Result, type ViewRoute } from "@earendil-works/pi-roam/v1/web";
 import { type RefObject, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { TerminalId } from "./contract.ts";
 import type { MachineRows } from "./location-words.ts";
+import { messages } from "./messages.ts";
 import {
 	type TerminalPlace,
 	type TerminalRow,
@@ -174,7 +175,8 @@ export function usePaneControls(setup: PaneSetup): {
 							// The tmux session ended or isn't available: a fresh shell here is the fallback.
 							try {
 								terminal = await openNew(row.location, ctx);
-							} catch {
+							} catch (folderError) {
+								if (!folderUnplaced(folderError)) throw folderError;
 								// The saved folder is gone or unusable: a fresh shell at the machine's home still opens.
 								terminal = await openNew({ machine: row.location.machine }, ctx);
 							}
@@ -238,4 +240,14 @@ const TMUX_ATTACH_REFUSALS: ReadonlySet<string> = new Set([
 /** Whether `error` is a tmux attach refusal that a fresh shell can replace; other open failures keep the ended row. */
 function tmuxRefused(error: unknown): boolean {
 	return error instanceof PluginError && TMUX_ATTACH_REFUSALS.has(error.code);
+}
+
+/** The terminal server's refusals for a folder that is missing, not a folder, or unreadable. */
+const FOLDER_REFUSALS: ReadonlySet<string> = new Set(["folderMissing", "notAFolder", "folderUnreadable"]);
+
+/** Whether `error` is the terminal server refusing the saved folder as missing, not a folder, or unreadable. */
+function folderUnplaced(error: unknown): boolean {
+	if (!isChordError(error, "invalid") || error.reason !== "args") return false;
+	const message = messageOf(error);
+	return message !== undefined && message.namespace === messages.namespace && FOLDER_REFUSALS.has(message.key);
 }
