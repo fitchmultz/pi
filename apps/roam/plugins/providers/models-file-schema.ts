@@ -102,6 +102,7 @@ export const FileProvider = openObject({
 	api: opt(str({ min: 1 })),
 	oauth: opt(lit("radius")),
 	headers: opt(Headers),
+	inputLimits: opt(ModelInputLimitsSchema),
 	compat: opt(ProviderCompatSchema),
 	authHeader: opt(bool()),
 	preferLocalLoopback: opt(bool()),

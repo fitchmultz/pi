@@ -42,6 +42,8 @@ describe("a file's entry", () => {
 		assert.equal(refusal(checkConfig(ANTHROPIC, {}, PI)), "checkEmpty");
 		assert.equal(checkConfig(ANTHROPIC, { apiKey: "$ANTHROPIC_API_KEY" }, PI).kind, "ok");
 		assert.equal(checkConfig(ANTHROPIC, {}, APP).kind, "ok", "an app's configuration may be empty");
+		assert.equal(checkConfig(ANTHROPIC, { inputLimits: { maxRequestBytes: 10_000_000 } }, PI).kind, "ok");
+		assert.equal(refusal(checkConfig(ANTHROPIC, { inputLimits: { maxRequestBytes: -1 } }, PI)), "checkSchema");
 	});
 
 	it("is named by 1 to 200 characters, no control character", () => {

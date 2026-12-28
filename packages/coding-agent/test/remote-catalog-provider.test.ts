@@ -161,6 +161,48 @@ describe("remote catalog provider", () => {
 		}
 	});
 
+	it("backfills omitted supportsPersistentMode and supportsTemperature on fetched and restored overlays without overriding explicit compat", async () => {
+		const providers = builtinProviders();
+		const fetch = vi.spyOn(globalThis, "fetch");
+		for (const [id, expectedTemperature] of [
+			["openai", "effort-none"],
+			["openai-codex", undefined],
+			["azure", "effort-none"],
+			["cloudflare-ai-gateway", "effort-none"],
+		] as const) {
+			const source = providers.find((provider) => provider.id === id)!;
+			const original = source.getModels().find((entry) => entry.id === "gpt-6.3-astra")!;
+			const omitted = { ...original, name: "Published Astra", compat: undefined };
+			fetch.mockResolvedValueOnce(Response.json([omitted]));
+			const store = new InMemoryModelsStore();
+			const provider = withRemoteCatalog(source);
+			await refreshProvider(provider, store);
+			const restored = withRemoteCatalog(source);
+			await refreshProvider(restored, store, { allowNetwork: false });
+			for (const candidate of [provider, restored]) {
+				const resolved = candidate.getModels().find((entry) => entry.id === "gpt-6.3-astra");
+				expect(resolved?.compat, id).toMatchObject({
+					supportsPersistentMode: true,
+					...(expectedTemperature !== undefined ? { supportsTemperature: expectedTemperature } : {}),
+				});
+				if (expectedTemperature === undefined) {
+					expect(resolved?.compat, id).not.toHaveProperty("supportsTemperature");
+				}
+			}
+		}
+
+		const source = openaiProvider();
+		const original = source.getModels().find((entry) => entry.id === "gpt-6.3-astra")!;
+		fetch.mockResolvedValueOnce(
+			Response.json([{ ...original, compat: { supportsPersistentMode: false, supportsTemperature: false } }]),
+		);
+		const store = new InMemoryModelsStore();
+		const provider = withRemoteCatalog(source);
+		await refreshProvider(provider, store);
+		const resolved = provider.getModels().find((entry) => entry.id === "gpt-6.3-astra");
+		expect(resolved?.compat).toEqual({ supportsPersistentMode: false, supportsTemperature: false });
+	});
+
 	// The last column is the five-minute cache-write rate: https://platform.kimi.ai/docs/pricing/chat.
 	it.each([
 		["kimi-coding", "k3", "https://api.kimi.com/coding/v1", 3],

@@ -56,9 +56,22 @@ const BUDGETS = {
 		},
 	},
 	"packages/ai": {
-		// Provider adapters are loaded on demand; the root reaches only the lazy factory.
+		// Provider adapters are loaded on demand; the root reaches only the lazy factory and
+		// pure zero-SDK catalog normalizers shared by coding-agent and Roam remote catalog overlays.
 		// Model operations share the dependency-free Gemini family parser with replay and video.
-		".": { maxFiles: 82, forbid: ["packages/ai/src/api/"], allow: ["packages/ai/src/api/lazy.ts"] },
+		".": {
+			maxFiles: 90,
+			forbid: ["packages/ai/src/api/"],
+			allow: [
+				"packages/ai/src/api/lazy.ts",
+				"packages/ai/src/api/anthropic-catalog.ts",
+				"packages/ai/src/api/cloudflare.ts",
+				"packages/ai/src/api/google-catalog.ts",
+				"packages/ai/src/api/kimi.ts",
+				"packages/ai/src/api/openai-catalog.ts",
+				"packages/ai/src/api/zai-catalog.ts",
+			],
+		},
 		"./models": {
 			// Request telemetry reaches pi-ai's telemetry.ts and pi-telemetry's root (index, noop, metrics, memory).
 			// Request identity reaches utils/identity.ts and its version constant.

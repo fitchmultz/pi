@@ -147,6 +147,8 @@
 
 ### Fixed
 
+- Fixed Pi Roam provider configuration and remote catalog parity with Fitch Pi: provider-level `inputLimits` now validate, persist, and compose across built-in and custom models with model and override precedence; kept `models.json` entries honor configured display `name` values while retaining their file keys; and remote `pi.dev` catalog overlays in both coding-agent and Pi Roam share one normalization pipeline that preserves provider routing, native media inputs, shipped `maxRequestBytes`, and omitted persistent-mode and temperature compat defaults without overriding explicit values.
+
 - Compaction declines an indivisible signed tail that exceeds the replay ceiling instead of retaining the oversized group.
 
 - Preserved `durationSec` on validated video attachments and `pageCount` and `resolution` on validated document attachments.

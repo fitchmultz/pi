@@ -1,0 +1,210 @@
+import { normalizeCloudflareModel } from "./api/cloudflare.ts";
+import { normalizeGoogleModel } from "./api/google-catalog.ts";
+import { restoreKimiK3CacheWriteCost } from "./api/kimi.ts";
+import {
+	normalizeOpenAIModel,
+	openAiPersistentModeSupport,
+	openAiTemperatureSupport,
+	tagInheritedOpenAILongContextTiers,
+} from "./api/openai-catalog.ts";
+import { normalizeZaiModel } from "./api/zai-catalog.ts";
+import type { AnyModel, Api, ClassifierApi, ClassifierModel, ImageApi, ImageModel, Model } from "./types.ts";
+import { getModelType, hasApi, isModelType } from "./utils/model-operations.ts";
+
+/** Options controlling runtime vs offline catalog model normalization. */
+export interface NormalizeCatalogModelOptions {
+	/**
+	 * Keep published Google chat APIs unchanged (used by offline catalog hydration so older consumers
+	 * keep `google-generative-ai` in hydrated data files; runtime defaults select Interactions).
+	 */
+	preserveApi?: boolean;
+	/**
+	 * Mark OpenAI's inherited >272K API long-context tier on runtime-ingested `openai` models so
+	 * Sign in with ChatGPT can omit it while leaving explicit `models.json` replacement tiers unmarked.
+	 * Defaults to `true`.
+	 */
+	tagInheritedOpenAILongContextTiers?: boolean;
+}
+
+type NonChatModel = ImageModel<ImageApi> | ClassifierModel<ClassifierApi>;
+type ResponsesModel = Model<"openai-responses" | "azure-openai-responses" | "openai-codex-responses">;
+type OpenAiTemperatureModel = Model<"openai-responses" | "azure-openai-responses" | "openai-completions">;
+type BooleanTemperatureModel = Model<
+	| "anthropic-messages"
+	| "bedrock-converse-stream"
+	| "mistral-conversations"
+	| "google-generative-ai"
+	| "google-interactions"
+	| "google-vertex"
+>;
+
+function isResponsesModel(model: AnyModel): model is ResponsesModel {
+	return (
+		hasApi(model, "openai-responses") ||
+		hasApi(model, "azure-openai-responses") ||
+		hasApi(model, "openai-codex-responses")
+	);
+}
+
+function isOpenAiTemperatureModel(model: AnyModel): model is OpenAiTemperatureModel {
+	return (
+		hasApi(model, "openai-responses") ||
+		hasApi(model, "azure-openai-responses") ||
+		hasApi(model, "openai-completions")
+	);
+}
+
+function isBooleanTemperatureModel(model: AnyModel): model is BooleanTemperatureModel {
+	return (
+		hasApi(model, "anthropic-messages") ||
+		hasApi(model, "bedrock-converse-stream") ||
+		hasApi(model, "mistral-conversations") ||
+		hasApi(model, "google-generative-ai") ||
+		hasApi(model, "google-interactions") ||
+		hasApi(model, "google-vertex")
+	);
+}
+
+function backfillOpenAiCompat(model: Model<Api>): Model<Api> {
+	let next: Model<Api> = model;
+	if (
+		isResponsesModel(next) &&
+		next.compat?.supportsPersistentMode === undefined &&
+		openAiPersistentModeSupport(next) === true
+	) {
+		next = { ...next, compat: { ...next.compat, supportsPersistentMode: true } };
+	}
+	if (isOpenAiTemperatureModel(next) && next.compat?.supportsTemperature === undefined) {
+		const temperatureSupport = openAiTemperatureSupport(next);
+		if (temperatureSupport !== undefined) {
+			next = { ...next, compat: { ...next.compat, supportsTemperature: temperatureSupport } };
+		}
+	} else if (
+		(hasApi(next, "anthropic-messages") || hasApi(next, "bedrock-converse-stream")) &&
+		next.compat?.supportsTemperature === undefined &&
+		openAiTemperatureSupport(next) !== undefined
+	) {
+		next = { ...next, compat: { ...next.compat, supportsTemperature: false } };
+	}
+	return next;
+}
+
+function restoreBaselinePersistentCompat(builtin: AnyModel, model: AnyModel): AnyModel {
+	if (!isResponsesModel(builtin) || !isResponsesModel(model)) {
+		return model;
+	}
+	const persistent = builtin.compat?.supportsPersistentMode;
+	if (persistent === undefined || model.compat?.supportsPersistentMode !== undefined) {
+		return model;
+	}
+	return { ...model, compat: { ...model.compat, supportsPersistentMode: persistent } };
+}
+
+function restoreBaselineTemperatureCompat(builtin: AnyModel, model: AnyModel): AnyModel {
+	if (isOpenAiTemperatureModel(builtin) && isOpenAiTemperatureModel(model)) {
+		const temperature = builtin.compat?.supportsTemperature;
+		if (temperature === undefined || model.compat?.supportsTemperature !== undefined) {
+			return model;
+		}
+		return { ...model, compat: { ...model.compat, supportsTemperature: temperature } };
+	}
+	if (isBooleanTemperatureModel(builtin) && isBooleanTemperatureModel(model)) {
+		const temperature = builtin.compat?.supportsTemperature;
+		if (temperature === undefined || model.compat?.supportsTemperature !== undefined) {
+			return model;
+		}
+		return { ...model, compat: { ...model.compat, supportsTemperature: temperature } };
+	}
+	return model;
+}
+
+function restoreBaselineMetadata(builtin: AnyModel, normalized: AnyModel): AnyModel {
+	if (builtin.api !== normalized.api || builtin.baseUrl !== normalized.baseUrl) {
+		return normalized;
+	}
+	let next: AnyModel = normalized;
+	// pi.dev omits native media metadata and request byte caps. Restore them only on the same route,
+	// before models.json overrides.
+	const missingInputs = builtin.input.filter(
+		(input) => (input === "audio" || input === "video" || input === "document") && !next.input.includes(input),
+	);
+	if (missingInputs.length > 0) {
+		next = { ...next, input: [...next.input, ...missingInputs] };
+	}
+	const maxRequestBytes = builtin.inputLimits?.maxRequestBytes;
+	if (maxRequestBytes !== undefined && next.inputLimits?.maxRequestBytes === undefined) {
+		next = { ...next, inputLimits: { ...next.inputLimits, maxRequestBytes } };
+	}
+	return restoreBaselineTemperatureCompat(builtin, restoreBaselinePersistentCompat(builtin, next));
+}
+
+/**
+ * Normalize one catalog model across all fork provider normalizers (Cloudflare, Kimi K3, Google,
+ * OpenAI/Codex, Z.AI) and backfill omitted OpenAI `supportsPersistentMode` / `supportsTemperature`
+ * defaults without overriding explicit compat values.
+ */
+export function normalizeCatalogModel(model: Model<Api>, options?: NormalizeCatalogModelOptions): Model<Api>;
+export function normalizeCatalogModel<TModel extends NonChatModel>(
+	model: TModel,
+	options?: NormalizeCatalogModelOptions,
+): TModel;
+export function normalizeCatalogModel(model: AnyModel, options?: NormalizeCatalogModelOptions): AnyModel;
+export function normalizeCatalogModel(model: AnyModel, options?: NormalizeCatalogModelOptions): AnyModel {
+	if (!isModelType(model, "chat")) {
+		return model;
+	}
+	let normalized: AnyModel = normalizeCloudflareModel(model);
+	normalized = restoreKimiK3CacheWriteCost(normalized);
+	normalized = normalizeGoogleModel(
+		normalized,
+		options?.preserveApi === undefined ? undefined : { preserveApi: options.preserveApi },
+	);
+	normalized = normalizeOpenAIModel(normalized);
+	if (options?.tagInheritedOpenAILongContextTiers !== false) {
+		normalized = tagInheritedOpenAILongContextTiers(normalized);
+	}
+	normalized = normalizeZaiModel(normalized);
+	return isModelType(normalized, "chat") ? backfillOpenAiCompat(normalized) : normalized;
+}
+
+/**
+ * Overlay remote catalog models onto shipped baseline models: normalize every entry, preserve
+ * baseline order, and restore missing native media inputs (`audio`/`video`/`document`),
+ * `maxRequestBytes`, and omitted `compat.supportsPersistentMode` / `compat.supportsTemperature`
+ * metadata from the shipped baseline when on the same `api` and `baseUrl`.
+ */
+export function mergeRemoteCatalogModels(
+	baseline: readonly Model<Api>[],
+	remote: readonly Model<Api>[],
+	options?: NormalizeCatalogModelOptions,
+): Model<Api>[];
+export function mergeRemoteCatalogModels<TModel extends NonChatModel>(
+	baseline: readonly TModel[],
+	remote: readonly TModel[],
+	options?: NormalizeCatalogModelOptions,
+): TModel[];
+export function mergeRemoteCatalogModels(
+	baseline: readonly AnyModel[],
+	remote: readonly AnyModel[],
+	options?: NormalizeCatalogModelOptions,
+): AnyModel[];
+export function mergeRemoteCatalogModels(
+	baseline: readonly AnyModel[],
+	remote: readonly AnyModel[],
+	options?: NormalizeCatalogModelOptions,
+): AnyModel[] {
+	const merged = new Map<string, AnyModel>();
+	const add = (model: AnyModel): void => {
+		const normalized = normalizeCatalogModel(model, options);
+		const key = `${getModelType(normalized)}\0${normalized.id}`;
+		const existing = merged.get(key);
+		merged.set(key, existing ? restoreBaselineMetadata(existing, normalized) : normalized);
+	};
+	for (const model of baseline) {
+		add(model);
+	}
+	for (const model of remote) {
+		add(model);
+	}
+	return [...merged.values()];
+}

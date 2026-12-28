@@ -17,6 +17,7 @@ export type ModelsConfig = {
 	readonly api?: string;
 	readonly googleApi?: GoogleApi;
 	readonly preferLocalLoopback?: boolean;
+	readonly inputLimits?: FileOverrideValue["inputLimits"];
 	readonly compat?: Readonly<Record<string, unknown>>;
 	readonly models?: readonly FileModelValue[];
 	readonly modelOverrides?: Readonly<Record<string, FileOverrideValue>>;
@@ -66,11 +67,25 @@ export function composeModels(
 	return { kind: "models", models: visible, hidden };
 }
 
-/** `model` with the configuration's connection: its `baseUrl` and `compat` merged; itself when neither changes it. */
+/** `model` with the configuration's connection: its `baseUrl`, `inputLimits` and `compat` merged; itself when none changes it. */
 function withConnection(model: Model<Api>, config: ModelsConfig): Model<Api> {
 	const baseUrl = config.baseUrl ?? model.baseUrl;
-	if (baseUrl === model.baseUrl && config.compat === undefined && !config.preferLocalLoopback) return model;
-	return { ...model, baseUrl, compat: mergeCompat(model.compat, config.compat) as Model<Api>["compat"] };
+	if (
+		baseUrl === model.baseUrl &&
+		config.inputLimits === undefined &&
+		config.compat === undefined &&
+		!config.preferLocalLoopback
+	) {
+		return model;
+	}
+	return {
+		...model,
+		baseUrl,
+		...(config.inputLimits === undefined
+			? {}
+			: { inputLimits: mergeInputLimits(model.inputLimits, config.inputLimits) }),
+		compat: mergeCompat(model.compat, config.compat) as Model<Api>["compat"],
+	};
 }
 
 /**
@@ -153,7 +168,7 @@ function modelFromConfig(
 			reasoning: definition.reasoning ?? false,
 			thinkingLevelMap: definition.thinkingLevelMap,
 			input: definition.input ?? ["text"],
-			inputLimits: definition.inputLimits,
+			inputLimits: mergeInputLimits(config.inputLimits, definition.inputLimits),
 			cost: definition.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 			promptCache: definition.promptCache,
 			contextWindow: definition.contextWindow ?? 128_000,

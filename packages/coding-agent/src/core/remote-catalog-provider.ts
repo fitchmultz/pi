@@ -1,19 +1,14 @@
 import {
 	type AnyModel,
 	type Api,
-	getModelType,
 	isModelType,
 	type Model,
 	type ModelsStoreEntry,
 	type ModelType,
+	mergeRemoteCatalogModels,
 	type Provider,
 	type RefreshModelsContext,
 } from "@earendil-works/pi-ai";
-import { normalizeCloudflareModel } from "@earendil-works/pi-ai/api/cloudflare";
-import { normalizeGoogleModel } from "@earendil-works/pi-ai/api/google-catalog";
-import { restoreKimiK3CacheWriteCost } from "@earendil-works/pi-ai/api/kimi";
-import { normalizeOpenAIModel, tagInheritedOpenAILongContextTiers } from "@earendil-works/pi-ai/api/openai-catalog";
-import { normalizeZaiModel } from "@earendil-works/pi-ai/api/zai-catalog";
 import { VERSION } from "../config.ts";
 import { fetchWithRetry } from "../utils/management-http.ts";
 import { getPiUserAgent } from "../utils/pi-user-agent.ts";
@@ -53,41 +48,6 @@ function isSupportedModelType(model: { type?: unknown }): boolean {
 		model.type === undefined ||
 		(typeof model.type === "string" && REMOTE_CATALOG_MODEL_TYPES.includes(model.type as ModelType))
 	);
-}
-
-function normalizeRemoteOpenAIModel(model: AnyModel): AnyModel {
-	return tagInheritedOpenAILongContextTiers(normalizeOpenAIModel(model));
-}
-
-function mergeModels(baseline: readonly AnyModel[], dynamic: readonly AnyModel[]): AnyModel[] {
-	const merged = new Map<string, AnyModel>();
-	const add = (model: AnyModel): void => {
-		let normalized = normalizeZaiModel(
-			normalizeGoogleModel(restoreKimiK3CacheWriteCost(normalizeCloudflareModel(model))),
-		);
-		const key = `${getModelType(normalized)}\0${normalized.id}`;
-		// pi.dev omits native media metadata. Restore it only on the same route, before models.json overrides.
-		const builtin = merged.get(key);
-		if (builtin && builtin.api === normalized.api && builtin.baseUrl === normalized.baseUrl) {
-			const missing = builtin.input.filter(
-				(input) =>
-					(input === "audio" || input === "video" || input === "document") && !normalized.input.includes(input),
-			);
-			if (missing.length) normalized = { ...normalized, input: [...normalized.input, ...missing] };
-			const maxRequestBytes = builtin.inputLimits?.maxRequestBytes;
-			if (
-				(builtin.input.includes("video") || builtin.input.includes("document")) &&
-				maxRequestBytes &&
-				!normalized.inputLimits?.maxRequestBytes
-			) {
-				normalized = { ...normalized, inputLimits: { ...normalized.inputLimits, maxRequestBytes } };
-			}
-		}
-		merged.set(key, normalized);
-	};
-	for (const model of baseline) add(model);
-	for (const model of dynamic) add(model);
-	return [...merged.values()];
 }
 
 function parseCatalog(providerId: string, value: unknown): AnyModel[] {
@@ -206,10 +166,10 @@ export function withRemoteCatalog(
 	const getAllModels: IndexedModelListFn<AnyModel> = (): readonly AnyModel[] => {
 		const baseline = provider.getAllModels?.() ?? provider.getModels();
 		if (!baselineAllImmutable) {
-			return mergeModels(baseline, dynamicModels);
+			return mergeRemoteCatalogModels(baseline, dynamicModels);
 		}
 		if (cachedAll?.baseline !== baseline || cachedAll.dynamic !== dynamicModels) {
-			const all = mergeModels(baseline, dynamicModels);
+			const all = mergeRemoteCatalogModels(baseline, dynamicModels);
 			const chat = all.filter((model): model is Model<Api> => isModelType(model, "chat"));
 			cachedAll = { baseline, dynamic: dynamicModels, all, chat };
 		}
@@ -222,7 +182,7 @@ export function withRemoteCatalog(
 			return cachedAll;
 		}
 		if (cachedChat?.baseline !== baseline || cachedChat.dynamic !== dynamicModels) {
-			const chat = mergeModels(baseline, dynamicModels).filter((model): model is Model<Api> =>
+			const chat = mergeRemoteCatalogModels(baseline, dynamicModels).filter((model): model is Model<Api> =>
 				isModelType(model, "chat"),
 			);
 			cachedChat = { baseline, dynamic: dynamicModels, chat };
@@ -232,7 +192,7 @@ export function withRemoteCatalog(
 
 	const getModels: IndexedModelListFn<Model<Api>> = (): readonly Model<Api>[] => {
 		if (!baselineChatImmutable) {
-			return mergeModels(provider.getModels(), dynamicModels).filter((model): model is Model<Api> =>
+			return mergeRemoteCatalogModels(provider.getModels(), dynamicModels).filter((model): model is Model<Api> =>
 				isModelType(model, "chat"),
 			);
 		}
@@ -259,9 +219,7 @@ export function withRemoteCatalog(
 		refreshModelsAuth: "configured",
 		refreshModels: async (context) => {
 			const stored = context.stored;
-			const restored = remoteModels(stored, localGeneratedAt)
-				.filter((model) => model.provider === provider.id)
-				.map(normalizeRemoteOpenAIModel);
+			const restored = remoteModels(stored, localGeneratedAt).filter((model) => model.provider === provider.id);
 			if (
 				!(await context.publish({
 					update: () => {
@@ -316,7 +274,7 @@ export function withRemoteCatalog(
 			const catalog = await readCatalog(provider.id, response);
 			if (context.signal.aborted) return;
 			const entry: ModelsStoreEntry = { ...catalog, checkedAt };
-			const published = remoteModels(entry, localGeneratedAt).map(normalizeRemoteOpenAIModel);
+			const published = remoteModels(entry, localGeneratedAt);
 			await context.publish({
 				persist: entry,
 				update: () => {
@@ -417,7 +375,7 @@ export function withPersonalizedCatalog(
 				const catalog = await readCatalog(provider.id, response);
 				if (isNewer(catalog.lastModified, localGeneratedAt)) remote = migrateOpenRouterChatImageApi(catalog.models);
 			}
-			const personalized = await personalize(mergeModels(builtinModels(), remote), context);
+			const personalized = await personalize(mergeRemoteCatalogModels(builtinModels(), remote), context);
 			if (context.signal.aborted) return;
 			await context.publish({
 				persist: { models: personalized, checkedAt: Date.now() },

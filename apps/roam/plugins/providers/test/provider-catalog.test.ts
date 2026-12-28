@@ -183,6 +183,152 @@ describe("the catalog", () => {
 		});
 	});
 
+	it("normalizes fetched and cached Google, OpenAI, Codex, and Cloudflare overlays and preserves explicit compat", async () => {
+		const cacheFor = (provider: string) => join(s.cacheDir, "models", `${provider}.json`);
+		const saveFor = async (provider: string, models: unknown[]) => {
+			await mkdir(join(s.cacheDir, "models"), { recursive: true });
+			await writeFile(
+				cacheFor(provider),
+				JSON.stringify({ models, lastModified: PUBLISHED, checkedAt: Date.now() - 60_000, etag: `"${provider}"` }),
+			);
+		};
+		const findListed = (ref: Reference<typeof ProviderCatalog>, id: string) => {
+			assert.equal(ref.models.value.kind, "listed");
+			const found = ref.models.value.models.find(({ info }) => info.model === id);
+			assert.ok(found !== undefined, `${id} listed`);
+			return {
+				info: found.info,
+				model: found.model as {
+					api: string;
+					baseUrl: string;
+					input: string[];
+					inputLimits?: { maxRequestBytes?: number };
+					compat?: { supportsPersistentMode?: boolean; supportsTemperature?: boolean | "effort-none" };
+				},
+			};
+		};
+
+		// Capture shipped baselines before injecting overlays.
+		let shippedGoogle!: ReturnType<typeof findListed>["model"];
+		await holdingCatalog(async (ref) => {
+			shippedGoogle = findListed(ref, "gemini-4-neon").model;
+		}, own.providerType("google"));
+		let shippedOpenAi!: ReturnType<typeof findListed>["model"];
+		await holdingCatalog(async (ref) => {
+			shippedOpenAi = findListed(ref, "gpt-6.3-astra").model;
+		}, own.providerType("openai"));
+		let shippedCodex!: ReturnType<typeof findListed>["model"];
+		await holdingCatalog(async (ref) => {
+			shippedCodex = findListed(ref, "gpt-6.3-astra").model;
+		}, own.providerType("openai-codex"));
+		let shippedCloudflare!: ReturnType<typeof findListed>["model"];
+		await holdingCatalog(async (ref) => {
+			shippedCloudflare = findListed(ref, "gpt-6.3-astra").model;
+		}, own.providerType("cloudflare-ai-gateway"));
+
+		const rawGoogle = {
+			...shippedGoogle,
+			name: "Published Gemini 4 Neon",
+			api: "google-generative-ai",
+			input: ["text", "image"],
+			inputLimits: undefined,
+			compat: undefined,
+		};
+		const rawOpenAi = {
+			...shippedOpenAi,
+			name: "Published OpenAI Astra",
+			input: ["text", "image"],
+			inputLimits: undefined,
+			compat: undefined,
+		};
+		const rawCodex = {
+			...shippedCodex,
+			name: "Published Codex Astra",
+			input: ["text", "image"],
+			inputLimits: undefined,
+			compat: undefined,
+		};
+		const rawCloudflare = {
+			...shippedCloudflare,
+			name: "Published Cloudflare Astra",
+			input: ["text", "image"],
+			inputLimits: undefined,
+			compat: undefined,
+		};
+
+		// 1. Restored raw cached files (simulating pre-upgrade disk cache) normalize before summaries compute.
+		await saveFor("google", [rawGoogle]);
+		await saveFor("openai", [rawOpenAi]);
+		await saveFor("openai-codex", [rawCodex]);
+		await saveFor("cloudflare-ai-gateway", [rawCloudflare]);
+		s = await s.restart();
+
+		const assertNormalized = async () => {
+			await holdingCatalog(async (ref) => {
+				const { info, model } = findListed(ref, "gemini-4-neon");
+				assert.equal(info.name, "Published Gemini 4 Neon");
+				assert.equal(info.googleApi, "interactions");
+				assert.equal(model.api, "google-interactions");
+				assert.deepEqual(model.input, shippedGoogle.input);
+				assert.equal(model.inputLimits?.maxRequestBytes, shippedGoogle.inputLimits?.maxRequestBytes);
+			}, own.providerType("google"));
+
+			await holdingCatalog(async (ref) => {
+				const { info, model } = findListed(ref, "gpt-6.3-astra");
+				assert.deepEqual(info.persistent, { clocks: ["hosted", "client"] });
+				assert.deepEqual(model.input, shippedOpenAi.input);
+				assert.equal(model.inputLimits?.maxRequestBytes, shippedOpenAi.inputLimits?.maxRequestBytes);
+				assert.equal(model.compat?.supportsTemperature, "effort-none");
+			}, own.providerType("openai"));
+
+			await holdingCatalog(async (ref) => {
+				const { info, model } = findListed(ref, "gpt-6.3-astra");
+				assert.deepEqual(info.persistent, { clocks: ["client"] });
+				assert.deepEqual(model.input, shippedCodex.input);
+				assert.equal(model.inputLimits?.maxRequestBytes, shippedCodex.inputLimits?.maxRequestBytes);
+				assert.equal(model.compat?.supportsTemperature, undefined);
+			}, own.providerType("openai-codex"));
+
+			await holdingCatalog(async (ref) => {
+				const { info, model } = findListed(ref, "gpt-6.3-astra");
+				assert.deepEqual(info.persistent, { clocks: ["hosted", "client"] });
+				assert.deepEqual(model.input, shippedCloudflare.input);
+				assert.equal(model.inputLimits?.maxRequestBytes, shippedCloudflare.inputLimits?.maxRequestBytes);
+				assert.equal(model.compat?.supportsTemperature, "effort-none");
+			}, own.providerType("cloudflare-ai-gateway"));
+		};
+
+		await assertNormalized();
+
+		// 2. Freshly fetched overlays also normalize and preserve explicit compat values without overriding them.
+		const byProvider: Record<string, unknown[]> = {
+			google: [rawGoogle],
+			openai: [{ ...rawOpenAi, compat: { supportsPersistentMode: false, supportsTemperature: false } }],
+			"openai-codex": [rawCodex],
+			"cloudflare-ai-gateway": [rawCloudflare],
+		};
+		stand.answer = ({ url }) => {
+			const provider = url.pathname.split("/").at(-1) ?? "";
+			return catalog(byProvider[provider] ?? [], `"fresh-${provider}"`);
+		};
+		await holdingCatalog(async (ref) => {
+			await ref.refresh({}, context);
+			const { info, model } = findListed(ref, "gemini-4-neon");
+			assert.equal(info.googleApi, "interactions");
+			assert.equal(model.api, "google-interactions");
+			assert.deepEqual(model.input, shippedGoogle.input);
+		}, own.providerType("google"));
+
+		await holdingCatalog(async (ref) => {
+			await ref.refresh({}, context);
+			const { info, model } = findListed(ref, "gpt-6.3-astra");
+			assert.equal(info.persistent, undefined);
+			assert.equal(model.compat?.supportsPersistentMode, false);
+			assert.equal(model.compat?.supportsTemperature, false);
+			assert.deepEqual(model.input, shippedOpenAi.input);
+		}, own.providerType("openai"));
+	});
+
 	it("reads the saved catalog when it activates, and fetches nothing while it is fresh", async () => {
 		await save(fresh());
 		await holdingCatalog(async (ref) => {

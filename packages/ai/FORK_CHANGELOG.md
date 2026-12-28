@@ -51,6 +51,8 @@
 
 ### Fixed
 
+- Shared remote `pi.dev` catalog normalization and baseline overlay restoration across `pi-ai`, `pi-coding-agent`, and Pi Roam via `normalizeCatalogModel()` and `mergeRemoteCatalogModels()`, preserving Google Interactions routing, native `audio`/`video`/`document` inputs, shipped `maxRequestBytes` limits, and omitted `compat.supportsPersistentMode` / `compat.supportsTemperature` defaults without overriding explicit compat settings.
+
 - Added `durationSec` to `VideoContentSchema` and `pageCount` and `resolution` to `DocumentAttachmentSchema` so validated video and document attachments preserve those metadata fields.
 - Gemini streams stop with a retryable error after more than 512 consecutive CR/LF characters. Spaces and indentation do not count. Rejected response hooks release the HTTP body.
 - Session cleanup closes pending OpenAI Responses WebSocket handshakes. Idle sockets no longer keep the process running.

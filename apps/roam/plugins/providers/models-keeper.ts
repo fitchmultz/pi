@@ -137,10 +137,10 @@ async function entryOf(
 	const common = { key, input: {}, prepared: {}, layer: read.layer, update: update(checked.config) };
 	const entry =
 		BuiltIn === undefined
-			? keptEntry(CompatibleKind, { ...common, name: key })
+			? keptEntry(CompatibleKind, { ...common, name: checked.config.name ?? key })
 			: keptEntry(BuiltIn, {
 					...common,
-					name: BUILT_IN_PROVIDERS[at]!.name,
+					name: checked.config.name ?? BUILT_IN_PROVIDERS[at]!.name,
 				});
 	return note === "" ? { kind: "entry", entry } : { kind: "entry", entry, note };
 }

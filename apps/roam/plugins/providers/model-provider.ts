@@ -389,13 +389,16 @@ function headersPresent(record: Record<string, unknown>): Record<string, unknown
  * text), custom models and overrides, whether it still fits pi's entry, and its revision.
  */
 function storedView(config: StoredConfig): ProviderConfigView {
-	const { baseUrl, api, compat, authHeader, preferLocalLoopback, googleApi } = config.connection;
+	const { baseUrl, api, inputLimits, compat, authHeader, preferLocalLoopback, googleApi } = config.connection;
 	const problem = schemaProblem(entryOf(config));
 	return {
 		// The connection's fields as checked at their write (`checkConfig`: pi's entry), shown as they are.
 		connection: {
 			...(typeof baseUrl === "string" ? { baseUrl } : {}),
 			...(typeof api === "string" ? { api } : {}),
+			...(inputLimits !== null && typeof inputLimits === "object" && !Array.isArray(inputLimits)
+				? { inputLimits: inputLimits as Record<string, unknown> }
+				: {}),
 			...(compat !== null && typeof compat === "object" ? { compat: compat as Record<string, unknown> } : {}),
 			...(typeof authHeader === "boolean" ? { authHeader } : {}),
 			...(typeof preferLocalLoopback === "boolean" ? { preferLocalLoopback } : {}),

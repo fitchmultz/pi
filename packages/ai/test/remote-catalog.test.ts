@@ -1,0 +1,199 @@
+import { describe, expect, it } from "vitest";
+import { CLOUDFLARE_AI_GATEWAY_OPENAI_BASE_URL } from "../src/api/cloudflare.ts";
+import { openAiPersistentModeSupport } from "../src/api/openai-catalog.ts";
+import { getBuiltinModel } from "../src/providers/all.ts";
+import { mergeRemoteCatalogModels, normalizeCatalogModel } from "../src/remote-catalog.ts";
+import type { Api, Model } from "../src/types.ts";
+
+function astraModel<TApi extends Api>(api: TApi, overrides: Partial<Model<TApi>> = {}): Model<TApi> {
+	return {
+		id: "gpt-6.3-astra",
+		name: "GPT-6.3 Astra",
+		api,
+		provider: "openai",
+		baseUrl: "https://api.openai.com/v1",
+		reasoning: true,
+		input: ["text", "image"],
+		cost: { input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 },
+		contextWindow: 1_000_000,
+		maxTokens: 128_000,
+		...overrides,
+	};
+}
+
+describe("openAiPersistentModeSupport", () => {
+	it("matches gpt-6.3-astra on Responses APIs, including provider prefixes", () => {
+		expect(openAiPersistentModeSupport({ id: "gpt-6.3-astra", api: "openai-responses" })).toBe(true);
+		expect(openAiPersistentModeSupport({ id: "openai/gpt-6.3-astra", api: "azure-openai-responses" })).toBe(true);
+		expect(openAiPersistentModeSupport({ id: "gpt-6.3-astra", api: "openai-codex-responses" })).toBe(true);
+		expect(openAiPersistentModeSupport({ id: "gpt-6.3-astra", api: "openai-completions" })).toBeUndefined();
+		expect(openAiPersistentModeSupport({ id: "gpt-6.2-astra", api: "openai-responses" })).toBeUndefined();
+	});
+});
+
+describe("normalizeCatalogModel", () => {
+	it("backfills omitted persistent mode and temperature compat without overriding explicit values", () => {
+		const direct = normalizeCatalogModel(astraModel("openai-responses", { compat: undefined }));
+		expect(direct.compat).toEqual({
+			supportsPersistentMode: true,
+			supportsTemperature: "effort-none",
+		});
+
+		const codex = normalizeCatalogModel(
+			astraModel("openai-codex-responses", {
+				provider: "openai-codex",
+				baseUrl: "https://chatgpt.com/backend-api",
+				compat: undefined,
+			}),
+		);
+		expect(codex.compat).toEqual({ supportsPersistentMode: true });
+		expect(codex.compat).not.toHaveProperty("supportsTemperature");
+
+		const cloudflare = normalizeCatalogModel(
+			astraModel("openai-responses", {
+				provider: "cloudflare-ai-gateway",
+				baseUrl: CLOUDFLARE_AI_GATEWAY_OPENAI_BASE_URL,
+				compat: undefined,
+			}),
+		);
+		expect(cloudflare.compat).toMatchObject({
+			supportsPersistentMode: true,
+			supportsTemperature: "effort-none",
+			supportsMidConvoSystemMessages: true,
+		});
+
+		const explicit = normalizeCatalogModel(
+			astraModel("openai-responses", {
+				compat: { supportsPersistentMode: false, supportsTemperature: false },
+			}),
+		);
+		expect(explicit.compat).toEqual({
+			supportsPersistentMode: false,
+			supportsTemperature: false,
+		});
+	});
+
+	it("honors preserveApi and tagInheritedOpenAILongContextTiers options", () => {
+		const googleModel = {
+			...getBuiltinModel("google", "gemini-4-neon"),
+			api: "google-generative-ai" as const,
+			compat: undefined,
+		};
+		expect(normalizeCatalogModel(googleModel).api).toBe("google-interactions");
+		expect(normalizeCatalogModel(googleModel, { preserveApi: true }).api).toBe("google-generative-ai");
+
+		const openaiModel = astraModel("openai-responses", {
+			cost: {
+				input: 8,
+				output: 40,
+				cacheRead: 0.4,
+				cacheWrite: 10,
+				tiers: [{ inputTokensAbove: 272000, input: 16, output: 60, cacheRead: 0.8, cacheWrite: 20 }],
+			},
+		});
+		expect(normalizeCatalogModel(openaiModel).cost.tiers?.[0]?.inheritedOpenAILongContext).toBe(true);
+		expect(
+			normalizeCatalogModel(openaiModel, { tagInheritedOpenAILongContextTiers: false }).cost.tiers?.[0]
+				?.inheritedOpenAILongContext,
+		).toBeUndefined();
+	});
+});
+
+describe("mergeRemoteCatalogModels", () => {
+	it("restores native media metadata and omitted compat on matching routes without overriding explicit values", () => {
+		const shippedGoogle = getBuiltinModel("google", "gemini-4-neon");
+		const rawRemoteGoogle: Model<"google-generative-ai"> = {
+			...shippedGoogle,
+			name: "Published Gemini 4 Neon",
+			api: "google-generative-ai",
+			input: ["text", "image"],
+			inputLimits: undefined,
+			compat: undefined,
+		};
+		const [mergedGoogle] = mergeRemoteCatalogModels([shippedGoogle], [rawRemoteGoogle]);
+		expect(mergedGoogle).toMatchObject({
+			name: "Published Gemini 4 Neon",
+			api: "google-interactions",
+			input: shippedGoogle.input,
+			inputLimits: { maxRequestBytes: shippedGoogle.inputLimits?.maxRequestBytes },
+			compat: {
+				supportsMidConvoSystemMessages: true,
+				supportsMidConvoToolChanges: true,
+				...(shippedGoogle.compat?.supportsTemperature !== undefined
+					? { supportsTemperature: shippedGoogle.compat.supportsTemperature }
+					: {}),
+			},
+		});
+
+		const shippedOpenAi = getBuiltinModel("openai", "gpt-6.3-astra");
+		const explicitRemote: Model<"openai-responses"> = {
+			...shippedOpenAi,
+			input: ["text", "image"],
+			compat: { supportsPersistentMode: false, supportsTemperature: true },
+		};
+		const [mergedExplicit] = mergeRemoteCatalogModels([shippedOpenAi], [explicitRemote]);
+		expect(mergedExplicit.input).toEqual(shippedOpenAi.input);
+		expect(mergedExplicit.compat).toEqual({
+			supportsPersistentMode: false,
+			supportsTemperature: true,
+		});
+
+		const movedRoute: Model<"openai-responses"> = {
+			...shippedOpenAi,
+			baseUrl: "https://proxy.example/v1",
+			input: ["text"],
+			inputLimits: undefined,
+			compat: undefined,
+		};
+		const [mergedMoved] = mergeRemoteCatalogModels([shippedOpenAi], [movedRoute]);
+		expect(mergedMoved.input).toEqual(["text"]);
+	});
+
+	it("restores shipped maxRequestBytes on matching audio-only and image-only routes too", () => {
+		const shippedImageOnly: Model<"anthropic-messages"> = {
+			id: "claude-vision-test",
+			name: "Claude Vision",
+			api: "anthropic-messages",
+			provider: "anthropic",
+			baseUrl: "https://api.anthropic.com",
+			reasoning: true,
+			input: ["text", "image"],
+			inputLimits: { maxRequestBytes: 32 * 1024 * 1024 },
+			cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
+			contextWindow: 200_000,
+			maxTokens: 64_000,
+		};
+		const [restoredImageOnly] = mergeRemoteCatalogModels(
+			[shippedImageOnly],
+			[{ ...shippedImageOnly, inputLimits: undefined }],
+		);
+		expect(restoredImageOnly.inputLimits?.maxRequestBytes).toBe(32 * 1024 * 1024);
+
+		const shippedAudioOnly: Model<"openai-completions"> = {
+			id: "audio-only-test",
+			name: "Audio Only",
+			api: "openai-completions",
+			provider: "test-provider",
+			baseUrl: "https://api.example.test/v1",
+			reasoning: false,
+			input: ["text", "audio"],
+			inputLimits: { maxRequestBytes: 25 * 1024 * 1024 },
+			cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 },
+			contextWindow: 128_000,
+			maxTokens: 16_384,
+		};
+		const [restoredAudioOnly] = mergeRemoteCatalogModels(
+			[shippedAudioOnly],
+			[{ ...shippedAudioOnly, input: ["text"], inputLimits: undefined }],
+		);
+		expect(restoredAudioOnly.input).toEqual(["text", "audio"]);
+		expect(restoredAudioOnly.inputLimits?.maxRequestBytes).toBe(25 * 1024 * 1024);
+
+		const [movedRoute] = mergeRemoteCatalogModels(
+			[shippedAudioOnly],
+			[{ ...shippedAudioOnly, baseUrl: "https://proxy.example.test/v1", input: ["text"], inputLimits: undefined }],
+		);
+		expect(movedRoute.input).toEqual(["text"]);
+		expect(movedRoute.inputLimits?.maxRequestBytes).toBeUndefined();
+	});
+});

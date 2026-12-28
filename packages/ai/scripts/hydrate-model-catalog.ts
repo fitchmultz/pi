@@ -6,11 +6,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { applyImageResizeDefaults } from "../catalog/build.ts";
 import { workersAiFlash1214 } from "../catalog/providers/cloudflare-workers-ai.ts";
 import { normalizeCloudflareModel, withCloudflareGatewayDecisionsModels } from "../src/api/cloudflare.ts";
-import { normalizeGoogleModel } from "../src/api/google-catalog.ts";
 import { withGoogleDecisionsModels } from "../src/api/google-decisions-catalog.ts";
-import { restoreKimiK3CacheWriteCost } from "../src/api/kimi.ts";
-import { normalizeOpenAIModel } from "../src/api/openai-catalog.ts";
-import { normalizeZaiModel } from "../src/api/zai-catalog.ts";
+import { normalizeCatalogModel } from "../src/remote-catalog.ts";
 import type { AnyModel } from "../src/types.ts";
 import {
 	createModelDataManifest,
@@ -89,14 +86,10 @@ export function hydrateModelCatalog(
 		const entries: CatalogEntry[] = [];
 		for (const model of models) {
 			if (!isCatalogEntry(model)) throw new Error(`Model catalog has an invalid entry for provider ${provider}`);
-			const normalized = normalizeZaiModel(
-				normalizeOpenAIModel(
-					normalizeGoogleModel(
-						restoreKimiK3CacheWriteCost(normalizeCloudflareModel(model as CatalogEntry & AnyModel)),
-						{ preserveApi: true },
-					),
-				),
-			);
+			const normalized = normalizeCatalogModel(model as CatalogEntry & AnyModel, {
+				preserveApi: true,
+				tagInheritedOpenAILongContextTiers: false,
+			});
 			entries.push({ ...normalized, type: model.type });
 		}
 		if (provider === "cloudflare-workers-ai" || provider === "cloudflare-ai-gateway") {

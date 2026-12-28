@@ -119,6 +119,7 @@ function builtInRefusal(
 		models.length === 0 &&
 		entry.baseUrl === undefined &&
 		entry.headers === undefined &&
+		entry.inputLimits === undefined &&
 		entry.compat === undefined &&
 		Object.keys(entry.modelOverrides ?? {}).length === 0 &&
 		entry.apiKey === undefined &&

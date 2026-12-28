@@ -4,6 +4,7 @@ import {
 	GPT_6_NO_NONE_EFFORT_MODEL_IDS,
 	OPENAI_LONG_CONTEXT_INPUT_THRESHOLD,
 	openAILongContextTier,
+	openAiPersistentModeSupport,
 	openAiTemperatureSupport,
 	stripOpenAiPrefix,
 } from "../../src/api/openai-catalog.ts";
@@ -154,7 +155,9 @@ export function applyOpenAiFamilyRules(model: ChatModel): void {
 		mergeThinking(model, { off: null });
 	}
 	if (GPT_6_MODEL_IDS.has(id) && isResponsesApi(model)) {
-		if (id === "gpt-6.3-astra") mergeCompat(model as Model<"openai-responses">, { supportsPersistentMode: true });
+		if (openAiPersistentModeSupport(model)) {
+			mergeCompat(model as Model<"openai-responses">, { supportsPersistentMode: true });
+		}
 		mergeThinking(model, {
 			// All reject "minimal" (verified on Codex, October 2026).
 			off: GPT_6_NO_NONE_EFFORT_MODEL_IDS.has(id) ? null : "none",

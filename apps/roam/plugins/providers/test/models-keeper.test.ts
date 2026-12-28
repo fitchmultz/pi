@@ -72,6 +72,28 @@ describe("a layer's entries", () => {
 		assert.equal(compatible.name, "ollama");
 	});
 
+	it("honors a configured display name on built-in and compatible entries while keeping the file key", async () => {
+		const entries = await layerEntries(
+			pi({
+				anthropic: { name: "Work Anthropic", baseUrl: "https://proxy.example" },
+				ollama: {
+					name: "Local Ollama",
+					baseUrl: "http://localhost:11434/v1",
+					api: "openai-completions",
+					models: [{ id: "qwen2.5-coder:7b" }],
+				},
+			}),
+			loads,
+			update,
+		);
+		const anthropic = kept(entries.get("anthropic")).entry;
+		assert.equal(anthropic.key, "anthropic");
+		assert.equal(anthropic.name, "Work Anthropic");
+		const compatible = kept(entries.get("ollama")).entry;
+		assert.equal(compatible.key, "ollama");
+		assert.equal(compatible.name, "Local Ollama");
+	});
+
 	it("refuses a bad entry value-free and keeps the others", async () => {
 		const entries = await layerEntries(
 			pi({

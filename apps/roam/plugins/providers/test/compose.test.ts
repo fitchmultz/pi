@@ -130,6 +130,47 @@ describe("composition", () => {
 		});
 	});
 
+	it("merges provider-level inputLimits into base and custom models with model and override precedence", () => {
+		const limited = model("claude-limited", "anthropic-messages", "https://api.anthropic.com", {
+			inputLimits: {
+				maxRequestBytes: 50_000_000,
+				images: { maxPerRequest: 100, resize: { maxWidth: 4000, maxHeight: 4000 } },
+			},
+		});
+		const models = composed("anthropic", [limited, HAIKU], {
+			inputLimits: {
+				maxRequestBytes: 20_000_000,
+				images: { maxPerMessage: 10, resize: { maxWidth: 2000 } },
+			},
+			models: [
+				{ id: "custom-inherits" },
+				{
+					id: "custom-overrides",
+					inputLimits: { maxRequestBytes: 10_000_000, images: { resize: { maxHeight: 1500 } } },
+				},
+			],
+			modelOverrides: {
+				"claude-haiku-4-5": { inputLimits: { maxRequestBytes: 5_000_000 } },
+			},
+		});
+		assert.deepEqual(models[0]?.inputLimits, {
+			maxRequestBytes: 20_000_000,
+			images: { maxPerRequest: 100, maxPerMessage: 10, resize: { maxWidth: 2000, maxHeight: 4000 } },
+		});
+		assert.deepEqual(models[1]?.inputLimits, {
+			maxRequestBytes: 5_000_000,
+			images: { maxPerMessage: 10, resize: { maxWidth: 2000 } },
+		});
+		assert.deepEqual(models[2]?.inputLimits, {
+			maxRequestBytes: 20_000_000,
+			images: { maxPerMessage: 10, resize: { maxWidth: 2000 } },
+		});
+		assert.deepEqual(models[3]?.inputLimits, {
+			maxRequestBytes: 10_000_000,
+			images: { maxPerMessage: 10, resize: { maxWidth: 2000, maxHeight: 1500 } },
+		});
+	});
+
 	it("upserts custom models by id with pi's defaults, without headers, never cut", () => {
 		const models = composed("anthropic", [SONNET, HAIKU], {
 			models: [
