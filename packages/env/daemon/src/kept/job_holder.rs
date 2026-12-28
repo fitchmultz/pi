@@ -1209,7 +1209,25 @@ mod tests {
         {
             let mut state = holder.state.lock().unwrap();
             state.job["state"] = json!("running");
-            state.job["endedAt"] = Value::Null;
+            state.job["endedAt"] = json!(now());
+            state.sending = 1;
+        }
+        let removing = {
+            let holder = holder.clone();
+            thread::spawn(move || {
+                holder.remove_within(holder.state.lock().unwrap(), Duration::from_millis(50))
+            })
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if holder.state.lock().unwrap().closing {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "removal did not commit to closing"
+            );
+            thread::yield_now();
         }
         fs::remove_file(&claim_path).unwrap();
         let temporary = OpenOptions::new()
@@ -1225,24 +1243,22 @@ mod tests {
         };
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
-            let ended = holder.state.lock().unwrap().job["endedAt"].is_u64();
-            if ended && holder.claim_retries.load(Ordering::SeqCst) > 0 {
+            let closing = holder.state.lock().unwrap().closing;
+            if closing && holder.claim_retries.load(Ordering::SeqCst) > 0 {
                 break;
             }
             assert!(
                 Instant::now() < deadline,
-                "finish did not mark the job ended and retry the contended claim"
+                "finish did not retry the contended claim while closing"
             );
             thread::yield_now();
         }
-        assert_eq!(
-            jobs::metadata(&folder, &file).unwrap().unwrap()["state"],
-            "running"
-        );
-        assert!(holder.state.lock().unwrap().ended());
-        let error = holder
-            .remove_within(holder.state.lock().unwrap(), Duration::from_millis(50))
-            .unwrap_err();
+        {
+            let mut state = holder.state.lock().unwrap();
+            state.sending = 0;
+        }
+        holder.changed.notify_all();
+        let error = removing.join().unwrap().unwrap_err();
         assert_eq!(error.code, "EBUSY");
         assert!(!holder.state.lock().unwrap().closing);
         assert!(!holder.relinquished.load(Ordering::SeqCst));
