@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -67,6 +67,8 @@ struct Holder {
     claim_retries: AtomicUsize,
     #[cfg(test)]
     finish_hook: Mutex<Option<FinishHook>>,
+    #[cfg(test)]
+    remove_commit_hook: Mutex<Option<Sender<()>>>,
 }
 
 #[cfg(test)]
@@ -264,6 +266,8 @@ fn run(folder: PathBuf, file: &str, json: Value) -> Result<(), Failure> {
         claim_retries: AtomicUsize::new(0),
         #[cfg(test)]
         finish_hook: Mutex::new(None),
+        #[cfg(test)]
+        remove_commit_hook: Mutex::new(None),
     };
     let mode = if fresh {
         // Publish ownership before creating or truncating the caller's log. Never undo it after that point.
@@ -353,7 +357,8 @@ fn run(folder: PathBuf, file: &str, json: Value) -> Result<(), Failure> {
         } else {
             CLAIM_RETRY_BUDGET
         };
-        let _ = holder.remove_within(state, budget);
+        drop(state);
+        let _ = holder.remove_within(budget);
         return Ok(());
     }
 }
@@ -535,15 +540,14 @@ fn collect(holder: &Holder, mut running: Running, messages: Receiver<Message>) {
 }
 
 impl Holder {
-    fn remove(&self, state: MutexGuard<'_, State>) -> Result<(), Failure> {
-        self.remove_within(state, CLAIM_RETRY_BUDGET)
+    fn remove(&self) -> Result<(), Failure> {
+        self.remove_within(CLAIM_RETRY_BUDGET)
     }
 
-    fn remove_within(&self, state: MutexGuard<'_, State>, budget: Duration) -> Result<(), Failure> {
-        if state.closing {
+    fn remove_within(&self, budget: Duration) -> Result<(), Failure> {
+        if self.state.try_lock().is_ok_and(|state| state.closing) {
             return Err(busy());
         }
-        drop(state);
         // Retry a transiently contended claim before touching closing so non-remove requests stay accepted.
         let deadline = Instant::now() + budget;
         loop {
@@ -560,6 +564,10 @@ impl Holder {
                     thread::sleep(CLAIM_RETRY.min(deadline.saturating_duration_since(now)));
                 }
             }
+        }
+        #[cfg(test)]
+        if let Some(notify) = self.remove_commit_hook.lock().unwrap().take() {
+            let _ = notify.send(());
         }
         let mut state = self.state.lock().unwrap();
         if state.closing {
@@ -922,7 +930,8 @@ fn respond(holder: &Arc<Holder>, request: &Frame, stream: &mut Stream) -> Result
             if !state.ended() {
                 return Err(Failure::new("EBUSY", "cancel the running job first"));
             }
-            holder.remove(state)?;
+            drop(state);
+            holder.remove()?;
             return Ok(Frame::new(RESULT, request.id, json!({})));
         }
         Some("attach") => {
@@ -1032,6 +1041,7 @@ mod tests {
             events,
             claim_retries: AtomicUsize::new(0),
             finish_hook: Mutex::new(None),
+            remove_commit_hook: Mutex::new(None),
         });
         (holder, folder, file, listener)
     }
@@ -1044,7 +1054,7 @@ mod tests {
         let claim = place::claim(&folder, &file);
         let metadata = place::metadata(&folder, &file);
         fs::remove_file(&claim).unwrap();
-        holder.remove(holder.state.lock().unwrap()).unwrap();
+        holder.remove().unwrap();
         assert!(!folder.exists());
         assert!(!claim.exists());
         assert!(!metadata.exists());
@@ -1069,6 +1079,10 @@ mod tests {
             .unwrap();
         temporary.try_lock().unwrap();
         let state = holder.state.lock().unwrap();
+        let removing = {
+            let holder = holder.clone();
+            thread::spawn(move || holder.remove_within(Duration::from_secs(5)))
+        };
         let observer = {
             let holder = holder.clone();
             let folder = folder.clone();
@@ -1087,8 +1101,9 @@ mod tests {
                 drop(temporary);
             })
         };
-        holder.remove_within(state, Duration::from_secs(5)).unwrap();
         observer.join().unwrap();
+        drop(state);
+        removing.join().unwrap().unwrap();
         assert!(holder.state.lock().unwrap().closing);
         assert!(!folder.exists());
         assert!(!claim_path.exists());
@@ -1113,9 +1128,7 @@ mod tests {
             .open(&claim_path)
             .unwrap();
         temporary.try_lock().unwrap();
-        let error = holder
-            .remove_within(holder.state.lock().unwrap(), Duration::from_millis(50))
-            .unwrap_err();
+        let error = holder.remove_within(Duration::from_millis(50)).unwrap_err();
         assert_eq!(error.code, "EBUSY");
         assert!(!holder.state.lock().unwrap().closing);
         assert!(!holder.relinquished.load(Ordering::SeqCst));
@@ -1128,7 +1141,7 @@ mod tests {
         );
         assert!(matches!(holder.ensure_claim(), ClaimState::Retry));
         drop(temporary);
-        holder.remove(holder.state.lock().unwrap()).unwrap();
+        holder.remove().unwrap();
         assert!(!folder.exists());
         assert!(!claim_path.exists());
         assert!(!metadata_path.exists());
@@ -1173,9 +1186,7 @@ mod tests {
                 drop(temporary);
             })
         };
-        let error = holder
-            .remove_within(holder.state.lock().unwrap(), Duration::from_millis(50))
-            .unwrap_err();
+        let error = holder.remove_within(Duration::from_millis(50)).unwrap_err();
         assert_eq!(error.code, "EBUSY");
         {
             let state = holder.state.lock().unwrap();
@@ -1188,7 +1199,7 @@ mod tests {
         assert!(metadata_path.exists());
         let _ = release_tx.send(());
         locker.join().unwrap();
-        holder.remove(holder.state.lock().unwrap()).unwrap();
+        holder.remove().unwrap();
         assert!(!folder.exists());
         assert!(!claim_path.exists());
         assert!(!metadata_path.exists());
@@ -1205,7 +1216,7 @@ mod tests {
         holder.state.lock().unwrap().sending = 1;
         let first = {
             let holder = holder.clone();
-            thread::spawn(move || holder.remove(holder.state.lock().unwrap()))
+            thread::spawn(move || holder.remove())
         };
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
@@ -1216,9 +1227,7 @@ mod tests {
             assert!(Instant::now() < deadline, "removal did not start");
             thread::sleep(Duration::from_millis(1));
         }
-        let error = holder
-            .remove_within(holder.state.lock().unwrap(), Duration::from_millis(50))
-            .unwrap_err();
+        let error = holder.remove_within(Duration::from_millis(50)).unwrap_err();
         assert_eq!(error.code, "EBUSY");
         assert!(holder.state.lock().unwrap().closing);
         {
@@ -1254,9 +1263,7 @@ mod tests {
         }
         let removing = {
             let holder = holder.clone();
-            thread::spawn(move || {
-                holder.remove_within(holder.state.lock().unwrap(), Duration::from_millis(50))
-            })
+            thread::spawn(move || holder.remove_within(Duration::from_millis(50)))
         };
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
@@ -1327,9 +1334,7 @@ mod tests {
         holder.state.lock().unwrap().sending = 1;
         let removing = {
             let holder = holder.clone();
-            thread::spawn(move || {
-                holder.remove_within(holder.state.lock().unwrap(), Duration::from_millis(50))
-            })
+            thread::spawn(move || holder.remove_within(Duration::from_millis(50)))
         };
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
@@ -1394,6 +1399,8 @@ mod tests {
             entered: entered_tx,
             release: release_rx,
         });
+        let (reached_tx, reached_rx) = mpsc::channel();
+        *holder.remove_commit_hook.lock().unwrap() = Some(reached_tx);
         let finishing = {
             let holder = holder.clone();
             thread::spawn(move || holder.finish("exited", None, None))
@@ -1401,18 +1408,18 @@ mod tests {
         entered_rx
             .recv_timeout(Duration::from_secs(5))
             .expect("finish did not reach publication hook");
-        let (started_tx, started_rx) = mpsc::channel();
         let (done_tx, done_rx) = mpsc::channel();
         let removing = {
             let holder = holder.clone();
             thread::spawn(move || {
-                let _ = started_tx.send(());
-                let result = holder.remove(holder.state.lock().unwrap());
+                let result = holder.remove();
                 let _ = done_tx.send(());
                 result
             })
         };
-        started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        reached_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("removal did not reach the commit boundary");
         let completed_while_paused =
             matches!(done_rx.recv_timeout(Duration::from_millis(100)), Ok(()));
         let _ = release_tx.send(());
@@ -1454,7 +1461,7 @@ mod tests {
         let record = json!({"id": "replaced", "scope": scope, "fileId": file, "holder": 987654, "state": "running"})
             .to_string();
         fs::write(&metadata_path, &record).unwrap();
-        holder.remove(holder.state.lock().unwrap()).unwrap();
+        holder.remove().unwrap();
         assert!(folder.exists());
         assert!(claim_path.exists());
         assert_eq!(fs::read_to_string(&metadata_path).unwrap(), record);
@@ -1490,7 +1497,7 @@ mod tests {
         .to_string();
         fs::write(&metadata_path, &record).unwrap();
         holder.finish("exited", None, None);
-        holder.remove(holder.state.lock().unwrap()).unwrap();
+        holder.remove().unwrap();
         assert!(folder.exists());
         assert_eq!(fs::read_to_string(&metadata_path).unwrap(), record);
         assert_eq!(
@@ -1547,7 +1554,7 @@ mod tests {
         assert!(!folder.exists());
         assert!(!claim_path.exists());
         assert!(!metadata_path.exists());
-        holder.remove(holder.state.lock().unwrap()).unwrap();
+        holder.remove().unwrap();
         assert!(!folder.exists());
         assert!(!listener.in_place(&folder, &file));
     }
@@ -1686,6 +1693,7 @@ mod tests {
             events,
             claim_retries: AtomicUsize::new(0),
             finish_hook: Mutex::new(None),
+            remove_commit_hook: Mutex::new(None),
         });
         let stop = folder.join("stop");
         let ready = folder.join("ready");
