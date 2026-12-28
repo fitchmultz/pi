@@ -5,6 +5,13 @@ export const DEFAULT_MEDIA_GC_GRACE_MS = 5 * 60 * 1000;
 export const MEDIA_INLINE_MAX_BYTES = 32 * 1024;
 export type MediaBlobRef = `sha256-${string}`;
 
+export class MissingClaimBlobError extends Error {
+	constructor(ref: MediaBlobRef) {
+		super(`Cannot claim missing media blob ${ref}`);
+		this.name = "MissingClaimBlobError";
+	}
+}
+
 export const MEDIA_REF = /^sha256-[0-9a-f]{64}$/;
 export function isMediaBlobRef(value: string): value is MediaBlobRef {
 	return MEDIA_REF.test(value);

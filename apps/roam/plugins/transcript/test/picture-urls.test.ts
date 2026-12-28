@@ -146,6 +146,48 @@ describe("a transcript's pictures' URLs", () => {
 		});
 	}
 
+	it("shares one viewer renewal with Download and leaves a failed renewal for Retry", async (t) => {
+		t.mock.timers.enable({ apis: ["Date"], now: 0 });
+		const bytes = feed();
+		const urls = new PictureUrls(bytes);
+		const item = image(0);
+		urls.showing([item], actionOverlap);
+		bytes.answer();
+		await settle();
+		t.mock.timers.tick(60 * 60_000);
+		assert.ok(urls.refreshLink(item));
+		assert.equal(urls.state(item).kind, "loading");
+		assert.ok(urls.refreshLink(item));
+		assert.equal(bytes.asked(), 2);
+		bytes.fail();
+		await settle();
+		assert.equal(urls.state(item).kind, "failed");
+		t.mock.timers.tick(60 * 60_000);
+		assert.equal(urls.refreshLink(item), false);
+		urls.retry(item, actionOverlap);
+		bytes.answer();
+		await settle();
+		assert.equal(urls.state(item).kind, "loaded");
+		urls.close();
+	});
+
+	it("shares one signed address across references that point at the same occurrence", async () => {
+		const first: ImageReference = { ...image(0), filename: "first.png" };
+		const second: ImageReference = { ...image(1), filename: "second.png", sharedWith: first.ref };
+		const opened: MediaRef[] = [];
+		const urls = new PictureUrls({
+			open: async (ref) => {
+				opened.push(ref);
+				return { state: "present", url: `/x/pi.sessions/media/${ref.kind === "entry" ? ref.part : 0}` };
+			},
+		});
+		urls.hold([first, second], actionOverlap);
+		await settle();
+		assert.deepEqual(opened, [first.ref]);
+		assert.equal(urls.state(second), urls.state(first));
+		urls.close();
+	});
+
 	it("uses another queued holder when the first metadata lookup reports missing", async () => {
 		const first: ImageReference = { ...image(0), ref: { kind: "queued", item: 7, part: 0 } };
 		const second: ImageReference = { ...image(0), ref: { kind: "queued", item: 8, part: 0 }, sharedWith: first.ref };

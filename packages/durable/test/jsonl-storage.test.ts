@@ -988,9 +988,10 @@ describe("Pico JsonlStorage publication and recovery", () => {
 		});
 	}
 
-	it("appends later deltas to the replacement sidecar after a current-only base", async () => {
+	it("appends a delta started by receive only after replacing the current-only base", async () => {
 		const directory = await tempDirectory();
-		const storage = await openStorage(directory);
+		const env = new InstrumentedEnv({ cwd: directory });
+		const storage = await openStorage(directory, env);
 		await createRoot(storage);
 		const id = await storage.mintId<DocumentId>();
 		await commitWrites(
@@ -1004,28 +1005,21 @@ describe("Pico JsonlStorage publication and recovery", () => {
 			],
 			context,
 		);
-		await commitWrites(
-			storage,
-			[
-				{
-					type: "document.change",
-					id,
-					content: { kind: "base", version: 1, value: { count: 10 } },
-				},
-			],
+		env.clear();
+		let delta: Promise<Seq> | undefined;
+		await storage.commit(
+			[[{ type: "document.change", id, content: { kind: "base", version: 1, value: { count: 10 } } }]],
+			() => {
+				delta = commitWrites(
+					storage,
+					[{ type: "document.change", id, content: { kind: "delta", version: 1, ops: [["s", ["count"], 11]] } }],
+					context,
+				);
+			},
 			context,
 		);
-		await commitWrites(
-			storage,
-			[
-				{
-					type: "document.change",
-					id,
-					content: { kind: "delta", version: 1, ops: [["s", ["count"], 11]] },
-				},
-			],
-			context,
-		);
+		await delta;
+		expect(env.operations.slice(-2)).toEqual([`append:doc-${id}.jsonl`, "append:main.jsonl"]);
 		expect(await readLines(join(directory, `doc-${id}.jsonl`))).toHaveLength(2);
 		const reopened = await openStorage(directory);
 		expect((await reopened.document(id, "current", context))?.value).toEqual({ count: 11 });

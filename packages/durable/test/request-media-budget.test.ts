@@ -263,6 +263,87 @@ describe("generation request media budget", () => {
 		expect(first.canonicalContext.messages[0]).toEqual(second.canonicalContext.messages[0]);
 		expect(first.canonicalContext.messages[0]).not.toEqual(first.context.messages[0]);
 	});
+	it.each(["missing", "corrupt"])("keeps an older image when a newer stored image is %s", async (reason) => {
+		const blobs = new MemoryStorage().media;
+		const bytes = new Uint8Array(1024);
+		bytes.set([137, 80, 78, 71, 13, 10, 26, 10]);
+		const mimeType = "image/png";
+		const { ref, size, sha256 } = await blobs.put(bytes, { mimeType });
+		if (reason === "missing") {
+			await blobs.gc({ olderThanMs: 0 });
+		}
+		const older = image("A", 512);
+		const placeholder = { type: "text", text: `[Image unavailable: ${reason} blob ${ref}]` } as const;
+		const maxRequestBytes = measureInlineRequestBytes([user(older, placeholder)]);
+		const messages: PersistedMessage[] = [
+			{
+				role: "user",
+				timestamp: 0,
+				content: [
+					older,
+					{ type: "image", mimeType, blobRef: ref, sha256, size: reason === "corrupt" ? size + 1 : size },
+				],
+			},
+		];
+		const { context } = await prepareGenerationRequest(model({ maxRequestBytes }), messages, { blobs });
+		expect(context.messages[0]?.content).toEqual([older, placeholder]);
+	});
+	it("verifies each stored blob once per pass while materializing only images that survive the request budget", async () => {
+		const blobs = new MemoryStorage().media;
+		const bytes = new Uint8Array(512 * 1024);
+		bytes.set([137, 80, 78, 71, 13, 10, 26, 10]);
+		const mimeType = "image/png";
+		const stored = await blobs.put(bytes, { mimeType });
+		const count = 30;
+		const messages: PersistedMessage[] = [
+			{
+				role: "user",
+				timestamp: 0,
+				content: Array.from({ length: count }, () => ({
+					type: "image" as const,
+					mimeType,
+					blobRef: stored.ref,
+					sha256: stored.sha256,
+					size: stored.size,
+				})),
+			},
+		];
+		const read = vi.spyOn(blobs, "read");
+		const verify = vi.spyOn(blobs, "verify");
+		const { context } = await prepareGenerationRequest(model({ maxRequestBytes: 2 * 1024 * 1024 }), messages, {
+			blobs,
+		});
+		const content = context.messages[0]?.content;
+		const kept = Array.isArray(content) ? content.filter((part) => part.type === "image") : [];
+		expect(kept.length).toBeGreaterThan(0);
+		expect(kept.length).toBeLessThan(count);
+		expect(verify.mock.calls.filter(([ref]) => ref === stored.ref)).toHaveLength(1);
+		expect(read.mock.calls.filter(([ref]) => ref === stored.ref)).toHaveLength(kept.length);
+	});
+	it("checks every image's metadata against one cached blob verification", async () => {
+		const blobs = new MemoryStorage().media;
+		const bytes = new Uint8Array(1024);
+		bytes.set([137, 80, 78, 71, 13, 10, 26, 10]);
+		const mimeType = "image/png";
+		const stored = await blobs.put(bytes, { mimeType });
+		const verify = vi.spyOn(blobs, "verify");
+		const messages: PersistedMessage[] = [
+			{
+				role: "user",
+				timestamp: 0,
+				content: [
+					{ type: "image", mimeType, blobRef: stored.ref, sha256: stored.sha256, size: stored.size },
+					{ type: "image", mimeType, blobRef: stored.ref, sha256: stored.sha256, size: stored.size + 1 },
+				],
+			},
+		];
+		const { context } = await prepareGenerationRequest(model({ maxRequestBytes: 1 }), messages, { blobs });
+		expect(verify.mock.calls.filter(([ref]) => ref === stored.ref)).toHaveLength(1);
+		expect(context.messages[0]?.content).toEqual([
+			omitted,
+			{ type: "text", text: `[Image unavailable: corrupt blob ${stored.ref}]` },
+		]);
+	});
 	it("downgrades unsupported media and reports missing blobs without aborting other input", async () => {
 		const sha256 = "a".repeat(64);
 		const message: PersistedMessage = {
