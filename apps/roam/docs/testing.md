@@ -109,8 +109,8 @@ In `apps/roam`:
 | `node --conditions=source --disable-warning=ExperimentalWarning plugins/<p>/test/mutations.ts --rule='<rule>'` | a mutation check (rule 12) |
 
 **A browser.** Component and full-page tests need a Chromium: `CHROMIUM_BIN`, else a Chrome or Chromium on the `PATH`,
-else the newest one Playwright downloaded. A wrapper named there exits only once its Chromium did. Without one they are
-skipped, and the run says so at its end.
+else the newest one Playwright downloaded. A wrapper named there exits only once its Chromium did. Auto-detected
+Chromium also ends when its test process is killed. Without one they are skipped, and the run says so at its end.
 
 **This device.** Tests of files, terminals, commands and MCP run this machine's pi-env daemon. The runner puts it in
 place where the checkout has none: it copies a kept build of the same sources, else cargo builds one

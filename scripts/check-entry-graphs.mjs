@@ -189,7 +189,8 @@ const BUDGETS = {
 			forbidExternal: ["typebox"],
 		},
 		"./src/extensions/background-command/worker.ts": {
-			maxFiles: 9,
+			// Reaches utils/termux.ts so the foreground shell wrapper uses Termux's Bash on Android.
+			maxFiles: 10,
 			forbid: [
 				"core/tools/bash.ts",
 				"core/settings-manager.ts",

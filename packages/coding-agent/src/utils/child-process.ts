@@ -48,14 +48,24 @@ export function spawnProcessSync(
  *
  * A caller that pauses the pipes until its own consumer catches up passes `outputIsBackedUp`.
  * While it returns true the pipes are quiet without being idle, so the grace timer is re-armed.
+ *
+ * `commandExit` resolves with the command's exit code when a wrapper reports that the command
+ * exited while the spawned child stays alive to reap it and wait for shutdown.
  */
-export function waitForChildProcess(child: ChildProcess, outputIsBackedUp?: () => boolean): Promise<number | null> {
+export function waitForChildProcess(
+	child: ChildProcess,
+	outputIsBackedUp?: () => boolean,
+	interrupted?: AbortSignal,
+	commandExit?: Promise<number>,
+): Promise<number | null> {
 	return new Promise((resolve, reject) => {
 		let settled = false;
 		let exited = false;
 		let exitCode: number | null = null;
 		let postExitTimer: NodeJS.Timeout | undefined;
 		let postExitCheck: NodeJS.Immediate | undefined;
+		let interruptTimer: NodeJS.Timeout | undefined;
+		let wasInterrupted = interrupted?.aborted === true;
 		let stdoutEnded = child.stdout === null;
 		let stderrEnded = child.stderr === null;
 
@@ -68,6 +78,11 @@ export function waitForChildProcess(child: ChildProcess, outputIsBackedUp?: () =
 				clearImmediate(postExitCheck);
 				postExitCheck = undefined;
 			}
+			if (interruptTimer) {
+				clearTimeout(interruptTimer);
+				interruptTimer = undefined;
+			}
+			interrupted?.removeEventListener("abort", onInterrupt);
 			child.removeListener("error", onError);
 			child.removeListener("exit", onExit);
 			child.removeListener("close", onClose);
@@ -111,6 +126,22 @@ export function waitForChildProcess(child: ChildProcess, outputIsBackedUp?: () =
 			}, EXIT_STDIO_GRACE_MS);
 		};
 
+		// Escaped descendants outside the command's process group can keep writing after a timeout or
+		// abort. Once the shell exits, bound the remaining drain by wall clock instead of letting
+		// output reset the idle grace forever.
+		const armInterruptTimer = () => {
+			if (!exited || settled || !wasInterrupted || interruptTimer) return;
+			interruptTimer = setTimeout(() => {
+				interruptTimer = undefined;
+				finalize(exitCode);
+			}, EXIT_STDIO_GRACE_MS);
+		};
+
+		const onInterrupt = () => {
+			wasInterrupted = true;
+			armInterruptTimer();
+		};
+
 		const onData = () => {
 			// Output is still arriving after exit; defer finalizing so we don't
 			// destroy the stream mid-write and truncate the tail.
@@ -135,16 +166,18 @@ export function waitForChildProcess(child: ChildProcess, outputIsBackedUp?: () =
 		};
 
 		const onExit = (code: number | null) => {
+			if (settled || exited) return;
 			exited = true;
 			exitCode = code;
 			maybeFinalizeAfterExit();
 			if (!settled) {
 				armIdleTimer();
+				armInterruptTimer();
 			}
 		};
 
 		const onClose = (code: number | null) => {
-			finalize(code);
+			finalize(exited ? exitCode : code);
 		};
 
 		child.stdout?.once("end", onStdoutEnd);
@@ -154,5 +187,13 @@ export function waitForChildProcess(child: ChildProcess, outputIsBackedUp?: () =
 		child.once("error", onError);
 		child.once("exit", onExit);
 		child.once("close", onClose);
+		if (commandExit !== undefined) {
+			void commandExit.then(onExit, () => undefined);
+		}
+		if (wasInterrupted) {
+			armInterruptTimer();
+		} else {
+			interrupted?.addEventListener("abort", onInterrupt, { once: true });
+		}
 	});
 }
