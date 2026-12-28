@@ -161,13 +161,9 @@ export class RedactingStderrBuffer {
 	}
 }
 
-/** Whether own property `key` on `target` can be overwritten or deleted in place. */
+/** Only writable own data properties are safe to assign without invoking an accessor. */
 function isWritableOwnProperty(target: object, key: string): boolean {
-	const desc = Object.getOwnPropertyDescriptor(target, key);
-	if (desc === undefined) {
-		return Object.isExtensible(target);
-	}
-	return desc.configurable === true || desc.writable === true;
+	return Object.getOwnPropertyDescriptor(target, key)?.writable === true;
 }
 
 /** Whether an error's enumerable own properties can be redacted in place without renaming keys. */
@@ -189,11 +185,8 @@ function canRedactErrorInPlace(error: Error, secretValues: readonly string[]): b
 	if (Object.isFrozen(error)) {
 		return false;
 	}
-	if (redactMcpSecretValues(error.name, secretValues) !== error.name) {
-		const nameDesc = Object.getOwnPropertyDescriptor(error, "name");
-		if (nameDesc === undefined || nameDesc.writable !== true) {
-			return false;
-		}
+	if (redactMcpSecretValues(error.name, secretValues) !== error.name && !isWritableOwnProperty(error, "name")) {
+		return false;
 	}
 	if (
 		redactMcpSecretValues(error.message, secretValues) !== error.message &&
@@ -283,14 +276,11 @@ function redactErrorInstance(
 }
 
 /**
- * Recursively redacts resolved secret values from an error (`message`, `stack`, `cause`, and structured own property
+ * Recursively redacts URL credentials and resolved secrets from an error (`message`, `stack`, `cause`, and own property
  * keys and values such as `data` or `body`), returning sanitized clones for frozen/non-writable errors and resolving
  * shared/cyclic object references to their sanitized outputs.
  */
 export function redactMcpError(error: unknown, secretValues: readonly string[]): unknown {
-	if (secretValues.length === 0) {
-		return error;
-	}
 	const seen = new Map<object, unknown>();
 	const redactAny = (node: unknown): unknown => {
 		if (typeof node === "string") {

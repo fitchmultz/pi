@@ -206,6 +206,31 @@ for await (const line of createInterface({ input: process.stdin, crlfDelay: Infi
 
 await test("MCP secrets-backed headers and env", async (root) => {
 	await root.test("boundary validation and redaction", async (t) => {
+		await t.test("removes URL credentials from upstream errors without secret bindings", () => {
+			const url = "https://alice:pw@example.org/mcp";
+			const sanitized = redactMcpError(new Error(`failed: ${url}`, { cause: { url } }), []);
+			assert.ok(sanitized instanceof Error);
+			assert.equal(sanitized.message, "failed: https://example.org/mcp");
+			assert.doesNotMatch(sanitized.stack ?? "", /alice:pw/);
+			assert.deepEqual(sanitized.cause, { url: "https://example.org/mcp" });
+		});
+
+		await t.test("clones errors with configurable read-only fields or accessors", () => {
+			const secret = "private-value";
+			for (const key of ["message", "stack", "cause"] as const) {
+				for (const descriptor of [{ value: secret, writable: false }, { get: () => secret }]) {
+					const error = new Error("failed");
+					Object.defineProperty(error, "stack", { value: "trace", writable: true, configurable: true });
+					Object.defineProperty(error, key, { ...descriptor, configurable: true });
+					const sanitized = redactMcpError(error, [secret]);
+					assert.ok(sanitized instanceof Error);
+					assert.notEqual(sanitized, error);
+					assert.equal(sanitized[key], REDACTED);
+					assert.equal(error[key], secret);
+				}
+			}
+		});
+
 		await t.test("strips URL userinfo through the final @, including across stderr chunks", () => {
 			const url = "https://alice:p@ssword@example.org/mcp";
 			const expected = "https://example.org/mcp";
@@ -468,18 +493,26 @@ await test("MCP secrets-backed headers and env", async (root) => {
 					enumerable: true,
 					configurable: true,
 				});
+				// V8's default stack is an accessor. Use writable data properties to exercise in-place redaction.
 				const inner = new Error(`inner cause leaked ${secret}`);
-				inner.stack = `Error: inner cause leaked ${secret}\n    at fn`;
+				Object.defineProperty(inner, "stack", {
+					value: `Error: inner cause leaked ${secret}\n    at fn`,
+					writable: true,
+				});
 				const outer: Error & { data?: unknown } = new Error(`outer leaked ${secret}`, { cause: inner });
-				outer.stack = `Error: outer leaked ${secret}\n    at top`;
+				Object.defineProperty(outer, "stack", {
+					value: `Error: outer leaked ${secret}\n    at top`,
+					writable: true,
+				});
 				outer.data = { first: sharedObj, second: sharedObj, nested: [`item-${secret}`] };
 				inner.cause = outer;
 				const redactedOuter = redactMcpError(outer, [secret]);
 				assert.ok(redactedOuter instanceof Error);
+				assert.equal(redactedOuter, outer);
 				assert.doesNotMatch(redactedOuter.message, /s3cr3t/);
 				assert.doesNotMatch(redactedOuter.stack ?? "", /s3cr3t/);
 				assert.doesNotMatch(inner.message, /s3cr3t/);
-				assert.doesNotMatch(inner.stack, /s3cr3t/);
+				assert.equal(inner.stack, `Error: inner cause leaked ${REDACTED}\n    at fn`);
 				const serializedData = JSON.stringify(outer.data);
 				assert.doesNotMatch(serializedData, /s3cr3t/);
 				assert.ok(redactedOuter.message.includes(REDACTED));
