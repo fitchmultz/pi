@@ -163,18 +163,15 @@ export function sharedEnvValue(env: Readonly<Record<string, string>>, name: stri
 export function sharedDigests(path: string): Record<string, { digest: string; variables: string[] }> {
 	try {
 		const digests: [string, { digest: string; variables: string[] }][] = [];
-		for (const [id, entry] of Object.entries(entries(path))) {
-			const credential = credentialOf(entry);
-			if (credential) {
-				const credentialEnv = sharedEnv(credential);
-				const names =
-					credential.type === "api_key" && credential.key !== undefined
-						? variablesOf(parseConfigValue(credential.key)).filter(
-								(name) => sharedEnvValue(credentialEnv, name) === undefined,
-							)
-						: [];
-				digests.push([id, { digest: sharedDigest(credential), variables: names }]);
-			}
+		for (const [id, credential] of Object.entries(sharedCredentials(path))) {
+			const credentialEnv = sharedEnv(credential);
+			const names =
+				credential.type === "api_key" && credential.key !== undefined
+					? variablesOf(parseConfigValue(credential.key)).filter(
+							(name) => sharedEnvValue(credentialEnv, name) === undefined,
+						)
+					: [];
+			digests.push([id, { digest: sharedDigest(credential), variables: names }]);
 		}
 		return Object.fromEntries(digests);
 	} catch {
