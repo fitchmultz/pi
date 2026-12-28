@@ -328,9 +328,8 @@ function ActiveFailure({
 		if (chosen !== undefined && chosen !== null && onRetry !== undefined)
 			actions.push({ key: "retry", label: t("retry"), onPress: onRetry });
 		if (canPick) actions.push({ key: "pick-model", label: t("pickModel"), onPress: pickModel });
-	} else if (needsSignInNow) {
-		if (canSignIn && openSignIn !== undefined)
-			actions.push({ key: "sign-in", label: t("signInAgain"), onPress: openSignIn });
+	} else if (needsSignInNow && canSignIn && openSignIn !== undefined) {
+		actions.push({ key: "sign-in", label: t("signInAgain"), onPress: openSignIn });
 		if (canPick) actions.push({ key: "pick-model", label: t("pickModel"), onPress: pickModel });
 	} else if (reason === "model_error") {
 		if (onRetry !== undefined) actions.push({ key: "retry", label: t("retry"), onPress: onRetry });

@@ -33,6 +33,7 @@ import { asAgent, modelProvider } from "../../../test/component-world.node.ts";
 import { heldProbe } from "../../../test/held-probe.ts";
 import answerFootReplaced from "../../../test/plugins/transcript-answer-foot-replaced/web.tsx";
 import { gone, present } from "../../../test/world-page.tsx";
+import { modelsJson } from "../../providers/test/provider-case.node.ts";
 import { parseSignInError } from "../rows/live-rows.tsx";
 import { transcriptPage } from "./transcript-page.tsx";
 
@@ -565,6 +566,37 @@ describe("the transcript", () => {
 		row = await notice();
 		await waitFor(() => assert.ok(row.querySelector('[data-notice-action="sign-in"]') !== null));
 		assert.ok(row.querySelector('[data-notice-action="retry"]') === null, "sign in instead of retrying");
+	});
+
+	it("offers Retry instead of an empty action bar when the provider cannot offer sign-in", async () => {
+		const w = await transcriptPage({ name: "Deploy fix", builtIns: ["providers"] }, async () => ({
+			provider: await modelsJson({ anthropic: { apiKey: "sk-file" } }, "anthropic"),
+		}));
+		history.replaceState(history.state, "", `/probe?session=${w.session}&composer=0`);
+		w.page.calls.refuseHolds({ name: "pi.providers.anthropic" }, "The provider is unavailable.");
+		w.show();
+		await present("[data-transcript]");
+		const write = await written(w.page, w.session);
+		await write.failed(
+			{
+				conversation: ROOT_CONVERSATION,
+				reason: "turn_limit",
+				detail: `providers: ${w.provider} needs a sign-in again`,
+			},
+			context,
+		);
+		const row = await waitFor(() => {
+			const found = document.querySelector<HTMLElement>('[data-notice="negative"]');
+			assert.ok(found !== null);
+			return found;
+		});
+		await waitFor(() =>
+			assert.ok(
+				row.querySelector('[data-notice-action="retry"]') !== null,
+				"Retry instead of an empty action bar when sign-in isn't available",
+			),
+		);
+		assert.ok(row.querySelector('[data-notice-action="sign-in"]') === null, "no sign-in action");
 	});
 
 	it("keeps a written draft across a failure and Retry without sending it", async () => {
