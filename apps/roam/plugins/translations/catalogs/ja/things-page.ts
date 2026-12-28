@@ -153,7 +153,7 @@ export const catalog = {
 		allKinds: "すべての種類",
 		notOffered: "ここでこれを作成する権限がありません。",
 		privateChoice: "非公開",
-		privateChoiceHint: "自分と、自分が追加したユーザーだけが表示できます。",
+		privateChoiceHint: "自分、管理者、ここに追加したユーザーだけが表示できます。",
 		search: "検索",
 		overrideHere: "ここで上書き",
 		nothingToAdd: "ここに追加できるものはありません。",

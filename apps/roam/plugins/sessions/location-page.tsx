@@ -1,8 +1,8 @@
 // The location page (target §21, "Commands and keys"; `LocationPicker`, `/v1/web/sessions`): where a session works,
 // chosen in the command menu. The location pill opens the menu on it, Change location… and Change default location…
-// answer it. One field: the machine is a chip in it (the location's own when it is usable and online, else This
-// device, else the first online), Backspace in the empty field takes it away and the page lists the machines to pick
-// another (one offline shown, not picked). With a machine:
+// answer it. One field: the machine is a chip in it (the location's own or an empty folder picker's preset when usable
+// and online, else This device, else the first online). Backspace in the empty field takes it away and lists the
+// machines to pick another (one offline shown, not picked). With a machine:
 // - nothing typed: for a holder of a location choice (`takes: "choice"`) a new scratch folder there first; the location's
 //   own folder there (marked current; the home row when it is the home), its home, the person's recent folders there,
 //   Browse… (the current folder's subfolders, as a path typed), then the other machines;
@@ -21,8 +21,9 @@
 // home. A search runs below it, a relative path is read in it, and the folders below it are said by their path there
 // (`apps/roam`), a path typed from `~` or in full by its home's or full words: in a repository the person points the
 // session at its subfolders, and a search of the whole home, cut by its bounds, would miss them.
-// A pick changes the location and closes the menu; Tab on a folder (or a press on Browse… or a machine) goes on into it
-// instead: its path typed with a separator after it, listing its subfolders. A path a person typed or a search found
+// In a path listing, pressing a subfolder goes into it, leaving the menu open; Use picks the folder and closes the
+// menu. Home, recent folders and search results pick directly. Tab on a folder goes into it instead: its path typed
+// with a separator after it, listing its subfolders. A path a person typed or a search found
 // is placed by the machine first (`Files.folder`: a location stores the machine's spelling; one missing or no folder is
 // refused there, shown as the pick's failure; `Files.makeFolder` places the folder it made). A search runs after a
 // pause in typing; a changed query cancels the one out, whose answer is dropped.
@@ -103,6 +104,8 @@ export type Holder =
 type Picking = {
 	readonly workspace: WorkspaceId;
 	readonly value: Location | null;
+	/** The folder to browse from, even before the person has picked one. */
+	readonly browse: Location | undefined;
 	readonly nullIsHome: boolean;
 	readonly pick: (location: Location) => CommandResult;
 	readonly scratch: Scratch | undefined;
@@ -118,15 +121,18 @@ function pickingOf(holder: Holder, device: MachineId | undefined): Picking {
 		return {
 			workspace,
 			value: holder.value,
+			browse: holder.value ?? (holder.nullIsHome ? undefined : presetFolder(holder)),
 			nullIsHome: holder.nullIsHome,
 			pick: holder.onChange,
 			scratch: undefined,
 		};
 	const choice = holder.value;
+	const value = choice?.kind === "folder" ? choice.location : null;
 	const on = choice === null ? device : choice.kind === "scratch" ? choice.machine : undefined;
 	return {
 		workspace,
-		value: choice?.kind === "folder" ? choice.location : null,
+		value,
+		browse: value ?? undefined,
 		nullIsHome: false,
 		pick: (location) => holder.onChange({ kind: "folder", location }),
 		scratch: { on, pick: (machine) => holder.onChange({ kind: "scratch", machine }) },
@@ -151,9 +157,8 @@ type Shown =
 export function LocationPage({ holder }: { readonly holder: Holder }) {
 	const device = useThisDevice(holder.workspace);
 	const picking = pickingOf(holder, device);
-	const { workspace, value } = picking;
-	// The machine the location is on: its folder's, else its scratch folder's.
-	const on = value?.machine ?? picking.scratch?.on;
+	const { workspace, browse } = picking;
+	const on = browse?.machine ?? picking.scratch?.on;
 	const machinesHold = useMachines(workspace);
 	const machines = machinesHold.kind === "ready" ? machinesHold.rows : undefined;
 	const [shown, setShown] = useState<Shown>({ kind: "opened" });
@@ -387,11 +392,10 @@ function Folders({
 				icon={icon(folder, FolderIcon)}
 				key={folder}
 				onContinue={goInto(folder)}
-				onPick={use(folder)}
 				title={said(folder)}
 			/>
 		));
-		// Put Create last, so Enter on a partial name takes a matching folder. While the machine checks the next
+		// Put Create last, so Enter on a partial name opens a matching folder. While the machine checks the next
 		// name, keep the previous action disabled. Key it by path so a press cannot finish on a different action.
 		const making = found?.kind === "found" ? found.making : 0;
 		return (
@@ -440,8 +444,7 @@ function Folders({
 	const searched = (found?.kind === "found" ? found.folders : NO_PATHS).filter(
 		(folder) => !recentShown.some((each) => each === folder),
 	);
-	// Browse… lists the subfolders of the folder the location is in on this machine, else of its home.
-	const browsed = value !== null && value.machine === at ? value.folder : homeFolder;
+	const browsed = holder.browse?.machine === at ? holder.browse.folder : homeFolder;
 	const { scratch } = holder;
 	return (
 		<CommandGroup title={title}>
