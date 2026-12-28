@@ -1,11 +1,13 @@
 // Show me around (`ShowAroundChip`, the `ShowAround` token's component; spec §3.2): the B17/B18 design's tour chip, one
 // look wherever the tour is entered, linking to the onboarding app's one track, coding; nothing for anyone but an
 // owner. On Home it is a tile after Coding, opening the track where the owner left off (`ShowAroundTile`, Home's
-// `tile` part). Under a new session's composer it is the first chip of the row under the frame (`ShowAroundPart`, the
-// composer's `below` slot), opening the track too, and draws nothing in a session's own composer. Both are offered to
-// every owner, also after the tour was finished: a finished track opens again at its first step.
+// `tile` part). Under a new Pi's start composer it is the first chip of the row under the frame (`ShowAroundPart`, the
+// composer's `below` slot), opening the track too, and draws nothing in a session's own composer or once a workspace
+// exists below Pi. Both are offered to every owner, also after the tour was finished: a finished track opens again at
+// its first step.
 
-import { homePath, PiMark, useLinkHref, useMe, useMessages } from "@earendil-works/pi-roam/v1/web";
+import { PI_WORKSPACE } from "@earendil-works/pi-roam/v1";
+import { homePath, PiMark, useLinkHref, useMe, useMessages, useWorkspace } from "@earendil-works/pi-roam/v1/web";
 import type { HomeTileProps, PixelGlyph } from "@earendil-works/pi-roam/v1/web/home";
 import type { ComposerButtonProps } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useLayoutEffect } from "react";
@@ -39,11 +41,18 @@ function useShowsAround(): boolean {
 }
 
 /**
- * The chip under a new session's composer: the coding track for an owner; nothing in a session's own composer.
+ * The chip under a new Pi's start composer: the coding track for an owner until a workspace exists below Pi; nothing
+ * in a session's own composer.
  */
 export function ShowAroundPart({ where }: ComposerButtonProps) {
 	const shown = useShowsAround();
-	return where.session === undefined && shown ? <ShowAroundChip track="coding" /> : null;
+	const fresh = useWorkspace(shown && where.session === undefined ? PI_WORKSPACE : undefined, ["children"]);
+	return where.session === undefined &&
+		shown &&
+		fresh.kind === "ready" &&
+		fresh.held.data.children.rows.length === 0 ? (
+		<ShowAroundChip track="coding" />
+	) : null;
 }
 
 /** Show me around's icon on Home's tile: a compass on the brand's pixel grid, in the logo's colours. */
