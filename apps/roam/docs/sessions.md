@@ -111,8 +111,10 @@ Every explicit choice goes through A: `setModel` / `moveLocation` with `conversa
 the session's providers offer, a conversation of the session, the machine rule for a move. On the worker the sessions
 plugin publishes the choices as `SessionSettings` and the harness writes them into each conversation's Durable agent
 (`configure`, applied from the next request). A model is written only once the providers offer it. A submit configures
-nothing and doesn't wait for a choice: a pick and a send go out unordered, so a send right after a pick may still reach
-the previous model. The agents read and edit their own session with `pi__sessions__session__config` and `__configure`
+nothing. After a pick, the composer waits for the write and sends the choice as `expectedModel`. The worker waits
+within the usual readiness bound for the settings follower to apply it and checks the agent's provider, model, and
+thinking level in the commit that admits the input. Failure returns the draft. Later choices still take effect at the
+next model request. The agents read and edit their own session with `pi__sessions__session__config` and `__configure`
 (`session-tools.ts`): the fields Session defaults have plus `name` and a
 `thinking` level alone; the main agent's `model` and `location` set the session's default and the main conversation's
 own in one write (the store's rule: a model or a move of A's `main` is the session's default too), as a person's pick does (a subagent sets only its own, and nothing else of the session; a `location` is a folder
@@ -307,7 +309,7 @@ been permanently removed in the meantime, stop the server and remove the old ind
 served by the sessions plugin and drawn by the transcript plugin: `view` (Durable's conversation view, attachments as
 references, mentions' expansions emptied), `entries(query)` (earlier pages, at most 100), `mediaInfo` (metadata)
 and `media` (bounded byte ranges for the server),
-`submit({ parts, whenBusy, to?, requestId })` (words and mentions; `whenBusy`, how it reaches the agent while it works:
+`submit({ parts, whenBusy, to?, requestId, expectedModel? })` (words and mentions; `whenBusy`, how it reaches the agent while it works:
 `steer`, at its next step, or `followUp`, once the run ended; `to`, chat mode's `people` or the default `agent`:
 "Chat mode" below), `withdraw({ item })` (takes back a queued input, by its item id in
 `pi.inbox`, through Durable's abort of a queued submission: `withdrawn`, or `gone` when the run already took it from the
@@ -523,8 +525,7 @@ left to keep them by.
   is said above the field: a `/compact` send's as any refused send's, the menu's as a refused model pick's. Without Configure the text goes to the
   agent as typed. The transcript's "Compacting context…" marker shows the compaction from its start.
   Renders nothing without Send, and nothing while A or the choice loads; a refused or failed A or choice says so where
-  the composer goes. A pick and a send go out at once, unordered: a send right after a pick may go to the previous
-  model. No model to answer is said above the field, Elanor's warning `Notice` in the composer's `header`, announced
+  the composer goes. The next send to the agent waits for the pick ("Models and locations"). No model to answer is said above the field, Elanor's warning `Notice` in the composer's `header`, announced
   only when it starts while the person watches: none offered here, or the chosen model not offered (`useModelNotice`,
   the providers' words), or none chosen while some is offered ("No model is chosen", the transcript's); with Choose
   model (it opens the footer's picker) for a reader with Configure while some model is offered, which on a touch screen

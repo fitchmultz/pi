@@ -172,8 +172,9 @@ function PersonComposer(props: ComposerProps & { readonly person: PersonId }) {
 			actions.current?.clearHistory();
 			const sendNumber = store.sent();
 			uploads.dismissLeftOut();
+			// Keep the model pick at submit, including a refusal while attachments are still uploading.
+			const { props, overlap } = latest.current;
 			const send = (sent: Message, sentParts: readonly SendPart[]) => {
-				const { props, overlap } = latest.current;
 				void overlap((ctx) => props.send(sentParts, how, ctx)).then((result) => {
 					if (result.kind === "failed") store.refused(sent, result.error, sendNumber);
 				});
@@ -181,7 +182,6 @@ function PersonComposer(props: ComposerProps & { readonly person: PersonId }) {
 			// Outside a session: once its host handed it over to the session it made, the page sends it there; until then a
 			// refusal puts it back here, its held files held again.
 			const sendOutside = (files: Deferred | undefined) => {
-				const { props, overlap } = latest.current;
 				let handed = false;
 				const over: HandOver = (session) => {
 					if (handed) return;

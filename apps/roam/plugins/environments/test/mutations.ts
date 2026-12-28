@@ -378,6 +378,14 @@ const MUTATIONS: readonly Mutation[] = [
 		tests: MACHINES,
 	},
 	{
+		rule: "remote machine operations carry the session worker's host outside Durable tasks",
+		file: `${E}/worker.ts`,
+		find: "withChordHost(runtime.value.host, context)",
+		replace: "context",
+		tests: ["plugins/ssh/test/worker.test.ts"],
+		fails: "this context carries no worker host",
+	},
+	{
 		rule: "the part gives an environment only on a machine held with Work",
 		file: `${E}/worker.ts`,
 		find: 'held.thing === machine && held.granted.has("work")',

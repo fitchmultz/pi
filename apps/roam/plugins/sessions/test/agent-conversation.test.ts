@@ -47,6 +47,7 @@ import {
 } from "@earendil-works/pi-roam/v1/worker";
 import type { OpenHarness } from "@earendil-works/pi-roam/v1/worker/harness";
 import {
+	CHOICE,
 	FAUX,
 	type HarnessWorld,
 	harnessFacet,
@@ -388,6 +389,31 @@ describe("a queued input's images", () => {
 });
 
 describe("who sends", () => {
+	it("a person's send carries the model pick through the feed while the worker still has the previous settings", async () => {
+		const ann = await s.n.person("Ann");
+		const harness = await w.harness(context);
+		await harness.ready(context);
+		const requested: string[] = [];
+		FAUX.setResponses([
+			(_context, _options, _state, model) => {
+				requested.push(model.id);
+				return fauxAssistantMessage("ok");
+			},
+		]);
+		await feeding(ann, async (feed, ctx) => {
+			const model = { ...CHOICE, model: ids.model("m2") };
+			const sending = feed.submit(
+				{ parts: ["hi"], whenBusy: "steer", requestId: "pick", expectedModel: model },
+				ctx,
+			);
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			w.settle({ ...SETTINGS, conversations: new Map([[ROOT_CONVERSATION, { model }]]) });
+			await sending;
+		});
+		await harness.durable.waitForIdle(context);
+		assert.deepEqual(requested, ["m2"]);
+	});
+
 	it("a person's send records them as its author, by id and name, the model reading their sender block", async () => {
 		const ann = await s.n.person("Ann");
 		FAUX.setResponses([fauxAssistantMessage("hello")]);

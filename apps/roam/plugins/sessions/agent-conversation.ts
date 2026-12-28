@@ -31,9 +31,16 @@ import { MENTIONS_MAX, type MentionPart } from "@earendil-works/pi-roam/v1/menti
 import { admitBySessionAccess, type Conversation, type ConversationView } from "@earendil-works/pi-roam/v1/worker";
 import { type OpenHarness, SessionHarness } from "@earendil-works/pi-roam/v1/worker/harness";
 import { Expansion } from "@earendil-works/pi-roam/v1/worker/mentions";
-import { chatDigest, chatMentions, markHeard, mentionsOwnAgent, writeChat } from "./chat.ts";
+import { chatDigest, chatMentions, markHeard, writeChat } from "./chat.ts";
 import { cancelCompaction } from "./compaction-cancel.ts";
-import { AgentConversation, type EntriesQuery, type MediaRef, SAID_MAX, type SendPart } from "./contract.ts";
+import {
+	AgentConversation,
+	type EntriesQuery,
+	type MediaRef,
+	mentionsOwnAgent,
+	SAID_MAX,
+	type SendPart,
+} from "./contract.ts";
 import { compactByHand } from "./hand-compaction.ts";
 import { entryContent, mediaBytes, mediaInfo, mediaPart, shownEntry, viewMapper } from "./media-references.ts";
 import { messages } from "./messages.ts";
@@ -146,7 +153,7 @@ export function serveAgentConversation(host: FacetHost<PiRoamPrincipal>): void {
 					return mediaBytes(part, range, blobs);
 				},
 				// A request id is its sender's own: two people who pick the same id both send, one person's retry once.
-				submit: async ({ parts, whenBusy, to, requestId, maxTurns }, ctx) => {
+				submit: async ({ parts, whenBusy, to, requestId, maxTurns, expectedModel }, ctx) => {
 					const author = authorOf(ctx.principal);
 					const { text, mentions } = said(parts);
 					const { harness, conversation: opened } = await open(ctx);
@@ -173,6 +180,7 @@ export function serveAgentConversation(host: FacetHost<PiRoamPrincipal>): void {
 							requestId: request,
 							author,
 							whenBusy,
+							...(expectedModel === undefined ? {} : { expectedModel }),
 							...(maxTurns === undefined ? {} : { maxTurns }),
 							...(chat === undefined ? {} : { chat: chat.digest }),
 							// Expanded inside the submit, once ready: one readiness and one deadline for the send.
