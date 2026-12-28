@@ -587,6 +587,31 @@ describe("a submit", () => {
 		);
 	});
 
+	it("refuses to continue with an unapplied pick and continues with the applied one", async (t) => {
+		const model = { ...CHOICE, provider: LATE };
+		world = await harnessWorld(context, {
+			holding: holdingOf({ [ModelProviderKind.name]: [PROVIDER] }),
+			settings: SETTINGS,
+		});
+		const harness = await world.harness(context);
+		await harness.ready(context);
+		world.settle({ ...SETTINGS, conversations: new Map([[ROOT_CONVERSATION, { model }]]) });
+		await harness.ready(context);
+		t.mock.timers.enable({ apis: ["setTimeout"] });
+		try {
+			const continuing = harness.continueRun(ROOT_CONVERSATION, { expectedModel: model }, context);
+			await turn();
+			t.mock.timers.tick(READY_MS);
+			await assert.rejects(continuing, /selected model was not applied/);
+		} finally {
+			t.mock.timers.reset();
+		}
+		world.settle({ ...SETTINGS, conversations: new Map([[ROOT_CONVERSATION, { model: CHOICE }]]) });
+		await harness.ready(context);
+		await harness.continueRun(ROOT_CONVERSATION, { expectedModel: CHOICE }, context);
+		await turn();
+	});
+
 	it("asks the parts' readiness again when the settings change while it waits, and waits for that one", async () => {
 		const Slow = testNames.thing("slow", { version: 1, ticks: {}, input: obj({}) });
 		const gates = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];

@@ -1,24 +1,52 @@
 // The terminals plugin's tmux actions (`Terminals.tmuxSessions`, `openTmux`) on Pi Roam's real server through a private
 // tmux socket: a machine with tmux reports its live sessions by id and exact name (none before a server runs), a new
-// session keeps any language or punctuation and starts in the chosen folder, attaching by id joins the existing session
-// at machine home (even if its Roam folder is gone), a dotted name beside an underscore one either coexists or is refused
-// by older tmux without attaching to it, and both calls need Use on the machine. The socket and HOME are the case's
-// own; no live session is touched.
+// session keeps any language or punctuation and starts in the chosen folder, UTF-8 names survive a C or unset locale
+// (`tmux -u`), attaching by id joins the existing session (keeping a given folder, or machine home when it is gone),
+// a dotted name beside an underscore one either coexists or is refused by older tmux without attaching to it, both calls
+// need Use on the machine, and a terminal attached to tmux keeps its session after it ends to reattach. The socket and
+// HOME are the case's own; no live session is touched.
 
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
-import { BACKGROUND_CONTEXT as context, until } from "@earendil-works/pi-roam/v1";
+import { BACKGROUND_CONTEXT as context, PluginError, until } from "@earendil-works/pi-roam/v1";
 import { ThisDevice } from "@earendil-works/pi-roam/v1/environments";
 import { MachineConnections } from "@earendil-works/pi-roam/v1/server/environments";
 import { refused, within } from "@earendil-works/pi-roam/v1/testing";
 import { eventually } from "../../../test/until.ts";
 import type { TerminalId } from "../contract.ts";
+import { TMUX_ATTACH_CHANGED, TMUX_ATTACH_GONE } from "../own.ts";
 import { access, as, attachTo, done, here, signedIn, someone, type World, world } from "./server-world.ts";
 import { nativeTmux, type TmuxFixture, tmuxFixture } from "./tmux-fixture.ts";
 
 const skip = nativeTmux() === undefined ? "tmux isn't installed on this machine" : false;
+
+/** Runs `work` with the locale variables set (`undefined`: unset), restoring them after. */
+async function withLocale(
+	values: { readonly LC_ALL?: string; readonly LANG?: string; readonly LC_CTYPE?: string },
+	work: () => Promise<void>,
+): Promise<void> {
+	const keys = ["LC_ALL", "LANG", "LC_CTYPE"] as const;
+	const saved = keys.map((key) => [key, process.env[key]] as const);
+	const set = (key: (typeof keys)[number], value: string | undefined) => {
+		if (value === undefined) {
+			delete process.env[key];
+		} else {
+			process.env[key] = value;
+		}
+	};
+	try {
+		for (const key of keys) {
+			set(key, values[key]);
+		}
+		await work();
+	} finally {
+		for (const [key, value] of saved) {
+			set(key, value);
+		}
+	}
+}
 
 await describe("tmux sessions", { skip }, async () => {
 	let tmuxServer: TmuxFixture | undefined;
@@ -79,6 +107,97 @@ await describe("tmux sessions", { skip }, async () => {
 		assert.deepEqual(await sessions(), { available: true, sessions: [] });
 	});
 
+	await it("runs tmux subcommands with -u before the subcommand", async (t) => {
+		const { tmux, stage } = setup();
+		const keep = (await stage.server.host.registry(MachineConnections, context)).value;
+		const machine = await keep.reach(stage.device, ThisDevice.name, context);
+		assert.ok(machine !== undefined);
+		const realExec = machine.env.exec.bind(machine.env);
+		type ExecParameters = Parameters<typeof machine.env.exec>;
+		const seen: string[][] = [];
+		t.mock.method(
+			machine.env,
+			"exec",
+			(command: ExecParameters[0], options: ExecParameters[1], ctx: ExecParameters[2]) => {
+				const argv = typeof command === "string" ? [command] : command;
+				if (argv[0] === "tmux" || argv[0] === tmux.native) {
+					if (argv[1] !== "-V") {
+						seen.push([...argv]);
+					}
+				}
+				return realExec(command, options, ctx);
+			},
+		);
+		const kept = machine.terminals;
+		assert.ok(kept !== undefined);
+		const realOpen = kept.open.bind(kept);
+		const attachedArgv: string[][] = [];
+		t.mock.method(kept, "open", (options: Parameters<typeof kept.open>[0]) => {
+			if (options.argv !== undefined) {
+				attachedArgv.push([...options.argv]);
+			}
+			return realOpen(options);
+		});
+		await sessions();
+		tmux.create("argv-existing");
+		const listed = await sessions();
+		const existing = listed.sessions.find((session) => session.name === "argv-existing");
+		assert.ok(existing !== undefined);
+		const attached = await as(stage, stage.owner, (terminals, ctx) =>
+			terminals.openTmux(
+				{
+					at: { machine: stage.device },
+					tmux: { kind: "attach", id: existing.id, name: existing.name },
+					size: { cols: 80, rows: 24 },
+				},
+				ctx,
+			),
+		);
+		const created = await as(stage, stage.owner, (terminals, ctx) =>
+			terminals.openTmux(
+				{ at: here(stage), tmux: { kind: "new", name: "argv-new" }, size: { cols: 80, rows: 24 } },
+				ctx,
+			),
+		);
+		try {
+			assert.ok(
+				seen.some((argv) => argv[2] === "list-sessions"),
+				"list-sessions goes through -u",
+			);
+			assert.ok(
+				seen.some((argv) => argv[2] === "display-message"),
+				"attach verification goes through -u",
+			);
+			assert.ok(
+				seen.some((argv) => argv[2] === "new-session"),
+				"creation goes through -u",
+			);
+			for (const argv of seen) {
+				assert.equal(argv[1], "-u", `tmux subcommand without -u: ${argv.join(" ")}`);
+			}
+			assert.equal(attachedArgv.length, 2);
+			for (const argv of attachedArgv) {
+				assert.equal(argv[1], "-u");
+				assert.equal(argv[2], "attach-session");
+			}
+		} finally {
+			await as(stage, stage.owner, async (terminals, ctx) => {
+				await terminals.close({ terminal: attached.terminal, force: true }, ctx);
+				await terminals.close({ terminal: created.terminal, force: true }, ctx);
+			});
+			try {
+				tmux.run(["kill-session", "-t", "=argv-existing:"]);
+			} catch {
+				// Already gone.
+			}
+			try {
+				tmux.run(["kill-session", "-t", "=argv-new:"]);
+			} catch {
+				// Already gone.
+			}
+		}
+	});
+
 	await it("lists exact names and creates a new session with any language or punctuation in the chosen folder", async () => {
 		const { tmux, stage } = setup();
 		const existing = "existing café + 'quotes' $HOME";
@@ -109,6 +228,118 @@ await describe("tmux sessions", { skip }, async () => {
 			(text) => text.includes("TMUX-5"),
 		);
 		page.socket.close();
+	});
+
+	await it("lists, verifies and creates UTF-8 names under a C or unset locale", async () => {
+		const { tmux, stage } = setup();
+		const existing = "café-existing + テスト";
+		tmux.create(existing);
+		const close = (terminal: TerminalId) =>
+			as(stage, stage.owner, (terminals, ctx) => terminals.close({ terminal, force: true }, ctx));
+		const check = async (label: string) => {
+			const listed = await sessions();
+			const session = listed.sessions.find((each) => each.name === existing);
+			assert.ok(session !== undefined, `lists ${existing} under ${label}`);
+			const attached = await as(stage, stage.owner, (terminals, ctx) =>
+				terminals.openTmux(
+					{
+						at: { machine: stage.device },
+						tmux: { kind: "attach", id: session.id, name: session.name },
+						size: { cols: 80, rows: 24 },
+					},
+					ctx,
+				),
+			);
+			assert.deepEqual((await rowFor(attached.terminal)).tmux, { id: session.id, name: existing });
+			await close(attached.terminal);
+			const name = `café-${label} + テスト`;
+			const opened = await as(stage, stage.owner, (terminals, ctx) =>
+				terminals.openTmux({ at: here(stage), tmux: { kind: "new", name }, size: { cols: 80, rows: 24 } }, ctx),
+			);
+			await eventually(
+				() => tmux.has(name),
+				(has) => has,
+			);
+			const listedAfter = await sessions();
+			const made = listedAfter.sessions.find((each) => each.name === name);
+			assert.ok(made !== undefined, `lists created ${name} under ${label}`);
+			assert.deepEqual((await rowFor(opened.terminal)).tmux, { id: made.id, name });
+			await close(opened.terminal);
+		};
+		await withLocale({ LC_ALL: "C", LANG: "C" }, () => check("C"));
+		await withLocale({ LC_ALL: undefined, LANG: undefined, LC_CTYPE: undefined }, () => check("unset"));
+	});
+
+	await it("keeps the tmux session and saved folder on an ended terminal, and reattaches from it", async () => {
+		const { tmux, stage } = setup();
+		const name = "reattach-café";
+		const opened = await as(stage, stage.owner, (terminals, ctx) =>
+			terminals.openTmux({ at: here(stage), tmux: { kind: "new", name }, size: { cols: 80, rows: 24 } }, ctx),
+		);
+		await eventually(
+			() => tmux.has(name),
+			(has) => has,
+		);
+		const listed = await sessions();
+		const session = listed.sessions.find((each) => each.name === name);
+		assert.ok(session !== undefined);
+		const original = await rowFor(opened.terminal);
+		assert.deepEqual(original.tmux, { id: session.id, name });
+		const page = await attach(opened.terminal);
+		page.socket.send(new TextEncoder().encode("echo REATTACH-$((3*7))\r"));
+		await eventually(
+			() => page.text(),
+			(text) => text.includes("REATTACH-21"),
+		);
+		// Detach the tmux client: the attach program exits and the row ends, keeping its tmux session.
+		page.socket.send(new TextEncoder().encode("\u0002d"));
+		const ended = await as(stage, stage.owner, async (terminals, ctx) => {
+			const list = await until(
+				terminals.terminals,
+				(value) => value.rows.some((row) => row.terminal === opened.terminal && row.run.kind === "ended"),
+				within("its ended terminal", ctx),
+			);
+			const found = list.rows.find((row) => row.terminal === opened.terminal);
+			assert.ok(found !== undefined);
+			return found;
+		});
+		assert.equal(ended.run.kind, "ended");
+		assert.deepEqual(ended.tmux, { id: session.id, name });
+		page.socket.close();
+		// Reattach from the saved reference, passing the original terminal's saved folder (not the session's moved cwd).
+		const originalFolder = original.location.folder;
+		const tmuxRef = ended.tmux;
+		const reattached = await as(stage, stage.owner, (terminals, ctx) =>
+			terminals.openTmux(
+				{
+					at: { machine: stage.device, folder: originalFolder },
+					tmux: { kind: "attach", id: tmuxRef.id, name: tmuxRef.name },
+					size: { cols: 80, rows: 24 },
+				},
+				ctx,
+			),
+		);
+		const again = await rowFor(reattached.terminal);
+		assert.deepEqual(again.tmux, { id: session.id, name });
+		assert.equal(again.location.folder, originalFolder);
+		const page2 = await attach(reattached.terminal);
+		await eventually(
+			() => page2.text(),
+			(text) => text.includes("REATTACH-21"),
+		);
+		page2.socket.close();
+		// A missing saved folder falls back to machine home instead of blocking the attach.
+		const fallback = await as(stage, stage.owner, (terminals, ctx) =>
+			terminals.openTmux(
+				{
+					at: { machine: stage.device, folder: join(stage.dir, "gone") },
+					tmux: { kind: "attach", id: session.id, name: session.name },
+					size: { cols: 80, rows: 24 },
+				},
+				ctx,
+			),
+		);
+		assert.equal((await rowFor(fallback.terminal)).location.folder, stage.server.home);
 	});
 
 	await it("creates tmux sessions with literal # and trailing ; in names and folders", async () => {
@@ -381,12 +612,12 @@ await describe("tmux sessions", { skip }, async () => {
 
 	await it("refuses an attach when the selected session exited or its id now names another session", async () => {
 		const { tmux, stage } = setup();
-		tmux.run(["kill-server"]);
+		await tmux.stopServer();
 		tmux.create("old");
 		const oldListed = await sessions();
 		const oldSession = oldListed.sessions.find((each) => each.name === "old");
 		assert.ok(oldSession !== undefined);
-		tmux.run(["kill-server"]);
+		await tmux.stopServer();
 		tmux.create("new");
 		const afterRestart = await sessions();
 		const recycled = afterRestart.sessions.find((each) => each.name === "new");
@@ -405,14 +636,15 @@ await describe("tmux sessions", { skip }, async () => {
 				),
 			),
 			(error: unknown) => {
-				assert.ok(error instanceof Error);
+				assert.ok(error instanceof PluginError);
+				assert.equal(error.code, TMUX_ATTACH_CHANGED);
 				assert.equal(error.message, `terminals: tmux session ${oldSession.id} is "new", not "old"`);
 				return true;
 			},
 		);
 		assert.equal((await rowsOf()).rows.length, countBefore);
 		assert.equal(tmux.run(["display-message", "-p", "-t", "=new:", "#{session_attached}"]).trim(), "0");
-		tmux.run(["kill-server"]);
+		await tmux.stopServer();
 		const goneBefore = (await rowsOf()).rows.length;
 		await assert.rejects(
 			as(stage, stage.owner, (terminals, ctx) =>
@@ -426,7 +658,8 @@ await describe("tmux sessions", { skip }, async () => {
 				),
 			),
 			(error: unknown) => {
-				assert.ok(error instanceof Error);
+				assert.ok(error instanceof PluginError);
+				assert.equal(error.code, TMUX_ATTACH_GONE);
 				assert.equal(error.message, `terminals: tmux session ${oldSession.id} is no longer running`);
 				return true;
 			},

@@ -298,7 +298,7 @@ export class ConversationSettings {
 		const staged = new Map<ConversationId, AgentChange>();
 		const explicitWrites: (readonly [ConversationId, ExplicitPersistenceState])[] = [];
 		const handled = new Set<ConversationId>();
-		const deferredInherited: (readonly [ConversationKey, ConversationId, Own])[] = [];
+		const deferredInherited: (readonly [ConversationKey, ConversationId, Own, boolean])[] = [];
 		const stage = (id: ConversationId, change: AgentChange): void => {
 			changes.push([id, change]);
 			const prev = staged.get(id);
@@ -312,7 +312,7 @@ export class ConversationSettings {
 			// A subagent's row naming no model (`null`: main had none to copy) is resolved after owners in Phase 2 so it
 			// inherits its owner's freshly reconciled model, persistence, and renewal settings in the same pass.
 			if (own.model === null) {
-				deferredInherited.push([key, id, own]);
+				deferredInherited.push([key, id, own, copiedAgent(record)]);
 				continue;
 			}
 			const clearing = own.persistence === null || own.renewPersistentDeadline === null;
@@ -320,8 +320,8 @@ export class ConversationSettings {
 				defaultMaxTurnsActive || own.maxTurns === undefined || runPersistenceActive || runRenewActive || clearing
 					? await tx.doc(AgentDoc, id)
 					: undefined;
-			// A task-owned conversation without its own model keeps the agent Durable copied from its owner.
-			const copied = record.owner !== undefined && own.model === undefined;
+			// A conversation Durable copied from an owner or parent keeps the copied agent state.
+			const copied = copiedAgent(record);
 			const explicit =
 				!copied && own.model === undefined && (runPersistenceActive || runRenewActive || clearing)
 					? await tx.doc(ExplicitPersistenceDoc, id)
@@ -332,8 +332,9 @@ export class ConversationSettings {
 				from,
 				undefined,
 				defaultMaxTurns,
-				!copied && runPersistenceActive,
-				!copied && runRenewActive,
+				copied,
+				runPersistenceActive,
+				runRenewActive,
 				doc,
 				explicit,
 			);
@@ -412,11 +413,11 @@ export class ConversationSettings {
 					if (handled.has(record.id)) continue;
 					const own = conversations.get(conversationKey(record.id));
 					if (own?.model === null && record.owner !== undefined) {
-						deferredInherited.push([conversationKey(record.id), record.id, own]);
+						deferredInherited.push([conversationKey(record.id), record.id, own, copiedAgent(record)]);
 						continue;
 					}
-					const checkMaxTurns = own?.maxTurns === undefined && defaultMaxTurnsActive;
-					const copied = record.owner !== undefined && own?.model === undefined;
+					const copied = copiedAgent(record);
+					const checkMaxTurns = !copied && own?.maxTurns === undefined && defaultMaxTurnsActive;
 					const explicit =
 						!copied && (runPersistenceActive || runRenewActive)
 							? await tx.doc(ExplicitPersistenceDoc, record.id)
@@ -478,8 +479,10 @@ export class ConversationSettings {
 			const ownerModel = (t: Tx, conversation: ConversationId) => ownerModelFrom(t, conversation, staged);
 			const deferredById = new Map(deferredInherited.map((item) => [item[1], item]));
 			const resolved = new Set<ConversationId>();
-			const resolveDeferred = async (item: readonly [ConversationKey, ConversationId, Own]): Promise<void> => {
-				const [key, id, own] = item;
+			const resolveDeferred = async (
+				item: readonly [ConversationKey, ConversationId, Own, boolean],
+			): Promise<void> => {
+				const [key, id, own, copied] = item;
 				if (resolved.has(id)) return;
 				resolved.add(id);
 				const owner = (await tx.conversation(id))?.owner?.conversationId;
@@ -498,6 +501,7 @@ export class ConversationSettings {
 					from,
 					inherited,
 					defaultMaxTurns,
+					copied,
 					runPersistenceActive,
 					runRenewActive,
 					doc,
@@ -584,6 +588,7 @@ export class ConversationSettings {
 		from: Pair,
 		inherited: AgentChange | undefined,
 		defaultMaxTurns: number | undefined,
+		copied: boolean,
 		runPersistenceActive: boolean,
 		runRenewActive: boolean,
 		doc: Readonly<AgentState> | undefined,
@@ -599,13 +604,9 @@ export class ConversationSettings {
 		const runAgent = from.run?.agent;
 		const maxTurns =
 			own.maxTurns === undefined
-				? defaultMaxTurns !== undefined
-					? doc?.maxTurns === defaultMaxTurns
-						? undefined
-						: defaultMaxTurns
-					: doc?.maxTurns !== undefined
-						? null
-						: undefined
+				? copied || doc?.maxTurns === defaultMaxTurns
+					? undefined
+					: (defaultMaxTurns ?? null)
 				: own.maxTurns === null
 					? (defaultMaxTurns ?? null)
 					: validMaxTurnsOrNull(own.maxTurns);
@@ -626,6 +627,7 @@ export class ConversationSettings {
 			(own.persistence === null ||
 				(own.model?.persistence === undefined &&
 					storedPersistence === undefined &&
+					!copied &&
 					runPersistenceActive &&
 					doc?.persistence !== wantedPersistence))
 				? (wantedPersistence ?? null)
@@ -636,6 +638,7 @@ export class ConversationSettings {
 			(own.renewPersistentDeadline === null ||
 				(own.model?.renewPersistentDeadline === undefined &&
 					storedRenew === undefined &&
+					!copied &&
 					runRenewActive &&
 					doc?.renewPersistentDeadline !== wantedRenew))
 				? (wantedRenew ?? null)
@@ -806,6 +809,11 @@ function validMaxTurnsOrUndefined(value: number): number | undefined {
 /** Validates a positive integer `maxTurns`, returning it or `null` when invalid. */
 function validMaxTurnsOrNull(value: number): number | null {
 	return validateMaxTurns(value) === undefined ? value : null;
+}
+
+/** Whether Durable copied `record`'s agent from an owner or parent at creation. */
+function copiedAgent(record: ConversationRecord): boolean {
+	return record.owner !== undefined || record.parent !== undefined;
 }
 
 /** Whether two run agent settings objects carry the same fields. */

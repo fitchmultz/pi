@@ -17,6 +17,7 @@ import {
 	type FolderPath,
 	invalid,
 	type PiRoamPrincipal,
+	PluginError,
 	type Reference,
 	type RegistryTable,
 	type RegistryValue,
@@ -53,8 +54,14 @@ import { messages } from "./messages.ts";
 import {
 	isTmuxNewName,
 	type TerminalScreen,
+	TMUX_ATTACH_CHANGED,
+	TMUX_ATTACH_FAILED,
+	TMUX_ATTACH_GONE,
+	TMUX_MISSING,
 	type TmuxSession,
 	type TmuxSessionId,
+	type TmuxSessionName,
+	type TmuxSessionRef,
 	type TmuxSessions,
 	type TmuxTarget,
 } from "./own.ts";
@@ -296,8 +303,11 @@ export class TerminalHost {
 		const at = await this.#terminalHost(session, opening.location.machine, ctx);
 		const { terminals } = at;
 		const placed = await placedFolder(at.env, opening.location.folder, ctx);
-		if (!placed.ok) throw unplaced(opening.location.folder, placed.error);
-		const location = { machine: opening.location.machine, folder: placed.value };
+		if (!placed.ok) {
+			if (!folderRefused(placed.error)) throw placed.error;
+			if (opening.tmux?.kind !== "attach") throw unplaced(opening.location.folder, placed.error);
+		}
+		const location = { machine: opening.location.machine, folder: placed.ok ? placed.value : at.home };
 		let tmuxProgram: { readonly executable: string; readonly target: TmuxTarget } | undefined;
 		if (opening.tmux !== undefined) {
 			const tmux = await tmuxExecutable(at, ctx);
@@ -307,28 +317,47 @@ export class TerminalHost {
 		const ghostty = await this.#vtModule();
 		// A terminal's id is made here.
 		const terminal = uuidv7() as TerminalId;
-		opening.cut?.throwIfAborted();
-		const row = await this.#store.insert({ session, terminal, name, location, opener }, ctx);
-		ctx.abortSignal?.throwIfAborted();
-		const running = this.#hold(row, ghostty, { cols, rows });
-		this.#tell(session);
-		let remote: RemoteTerminal | undefined;
+		let tmuxRef: TmuxSessionRef | undefined;
 		let created: { readonly executable: string; readonly id: TmuxSessionId } | undefined;
+		let running: RunningTerminal | undefined;
+		let inserted = false;
+		let remote: RemoteTerminal | undefined;
 		try {
-			const early = new Early(running);
 			let program: { readonly argv: readonly string[]; readonly cwd: FolderPath } | undefined;
 			if (tmuxProgram !== undefined) {
 				const { executable, target } = tmuxProgram;
 				let id: TmuxSessionId;
+				let attached: TmuxSessionName;
 				if (target.kind === "new") {
-					id = await createTmuxSession(at, executable, target.name, location.folder, ctx);
+					const made = await createTmuxSession(at, executable, target.name, location.folder, ctx);
+					id = made.id;
+					attached = made.name;
 					created = { executable, id };
 				} else {
 					await verifyTmuxSession(at, executable, target.id, target.name, ctx);
 					id = target.id;
+					attached = target.name;
 				}
+				tmuxRef = { id, name: attached };
 				program = { argv: tmuxArgv(executable, ["attach-session", "-t", id]), cwd: at.home };
 			}
+			opening.cut?.throwIfAborted();
+			const row = await this.#store.insert(
+				{
+					session,
+					terminal,
+					name,
+					location,
+					opener,
+					...(tmuxRef === undefined ? {} : { tmux: tmuxRef }),
+				},
+				ctx,
+			);
+			inserted = true;
+			ctx.abortSignal?.throwIfAborted();
+			running = this.#hold(row, ghostty, { cols, rows });
+			this.#tell(session);
+			const early = new Early(running);
 			remote = await terminals.open({
 				cwd: program?.cwd ?? location.folder,
 				...(program === undefined ? {} : { argv: program.argv }),
@@ -365,8 +394,12 @@ export class TerminalHost {
 					ctx,
 				);
 			}
-			if (!running.closed) {
-				await this.#dispose(running, ctx);
+			if (running !== undefined) {
+				if (!running.closed) {
+					await this.#dispose(running, ctx);
+					await this.#store.remove({ session, terminal }, ctx);
+				}
+			} else if (inserted) {
 				await this.#store.remove({ session, terminal }, ctx);
 			}
 			throw refusalOf(error);
@@ -824,8 +857,11 @@ const DEFAULT_SIZE = { cols: 80, rows: 24 };
 /** How long a machine's `tmux list-sessions` may take. */
 const TMUX_LIST_TIMEOUT_SECONDS = 5;
 
-/** How long a machine's tmux probe (its `-V`, finding it, or checking a session) may take. */
+/** How long a machine's tmux probe (its `-V` or checking a session) may take. */
 const TMUX_PROBE_TIMEOUT_SECONDS = 2;
+
+/** How long a shell probe finding tmux may take (a login shell's profile can be slow, as `shell-env` allows 5 s). */
+const TMUX_SHELL_PROBE_TIMEOUT_SECONDS = 5;
 
 /** How long a machine's detached `tmux new-session` may take. */
 const TMUX_CREATE_TIMEOUT_SECONDS = 5;
@@ -857,12 +893,13 @@ exit 0
 const TMUX_LIST_FORMAT = "#{session_id}\t#{session_name}\t#{session_attached}";
 
 /**
- * The native argv that runs `tmux` with `args`: the program and arguments directly, so any language and punctuation
- * survive unchanged. Callers clear `TMUX` and `TMUX_PANE` in the environment (empty) so a server started inside tmux
- * lists and attaches the machine's default server.
+ * The native argv that runs `tmux` with `args`: the program and arguments directly, with the global `-u` before the
+ * subcommand so session names keep their UTF-8 under a C or unset locale instead of tmux replacing non-ASCII bytes.
+ * Callers clear `TMUX` and `TMUX_PANE` in the environment (empty) so a server started inside tmux lists and attaches
+ * the machine's default server.
  */
 function tmuxArgv(tmux: string, args: readonly string[]): readonly string[] {
-	return [tmux, ...args];
+	return [tmux, "-u", ...args];
 }
 
 /**
@@ -888,8 +925,9 @@ function tmuxLiteral(value: string): string {
 }
 
 /**
- * Creates tmux session `name` detached in `folder`, answering its id; tmux's own refusal (for example, a duplicate name
- * or a spelling it normalizes onto an existing session) is returned to the caller instead of attaching a terminal.
+ * Creates tmux session `name` detached in `folder`, answering its id and the name tmux stored; tmux's own refusal (for
+ * example, a duplicate name or a spelling it normalizes onto an existing session) is returned to the caller instead of
+ * attaching a terminal.
  */
 async function createTmuxSession(
 	at: MachineHost,
@@ -897,7 +935,7 @@ async function createTmuxSession(
 	name: string,
 	folder: FolderPath,
 	ctx: Ctx,
-): Promise<TmuxSessionId> {
+): Promise<{ readonly id: TmuxSessionId; readonly name: TmuxSessionName }> {
 	let stdout = "";
 	let stderr = "";
 	const result = await at.env.exec(
@@ -906,7 +944,7 @@ async function createTmuxSession(
 			"-d",
 			"-P",
 			"-F",
-			"#{session_id}",
+			"#{session_id}\t#{session_name}",
 			"-s",
 			tmuxLiteral(name),
 			"-c",
@@ -934,12 +972,16 @@ async function createTmuxSession(
 		const why = stderr.trim().split("\n")[0] ?? "";
 		throw tmuxCreateFailed(name, why === "" ? `tmux exited with code ${result.value.exitCode}` : why);
 	}
-	const id = stdout
+	const line = stdout
 		.split("\n")
-		.map((line) => line.trim())
-		.findLast((line) => /^\$[0-9]+$/.test(line));
-	if (id === undefined) throw tmuxCreateFailed(name, "tmux returned no session id");
-	return id as TmuxSessionId;
+		.map((each) => (each.endsWith("\r") ? each.slice(0, -1) : each))
+		.findLast((each) => /^\$[0-9]+\t/.test(each));
+	if (line === undefined) throw tmuxCreateFailed(name, "tmux returned no session id");
+	const separator = line.indexOf("\t");
+	const id = line.slice(0, separator);
+	const shown = line.slice(separator + 1);
+	if (!/^\$[0-9]+$/.test(id) || !isTmuxNewName(shown)) throw tmuxCreateFailed(name, "tmux returned no session id");
+	return { id: id as TmuxSessionId, name: shown as TmuxSessionName };
 }
 
 /**
@@ -1039,7 +1081,7 @@ async function tmuxProbe(at: MachineHost, argv: readonly string[], ctx: Context)
 	const result = await at.env.exec(
 		argv,
 		{
-			timeout: TMUX_PROBE_TIMEOUT_SECONDS,
+			timeout: TMUX_SHELL_PROBE_TIMEOUT_SECONDS,
 			onOutput: (text, _context, info) => {
 				if (info.stream === "stdout") stdout = (stdout + text).slice(-4096);
 			},
@@ -1101,31 +1143,31 @@ function tmuxCreateFailed(name: string, why: string) {
 }
 
 /** The refusal of an attach whose selected tmux session has exited. */
-function tmuxAttachGone(id: TmuxSessionId) {
-	return invalid("args", `terminals: tmux session ${id} is no longer running`, {
+function tmuxAttachGone(id: TmuxSessionId): PluginError {
+	return new PluginError(TMUX_ATTACH_GONE, `terminals: tmux session ${id} is no longer running`, {
 		message: messages.message("tmuxAttachGone"),
 	});
 }
 
 /** The refusal of an attach whose selected tmux session id now names a different session. */
-function tmuxAttachChanged(id: TmuxSessionId, expected: string, found: string) {
-	return invalid(
-		"args",
+function tmuxAttachChanged(id: TmuxSessionId, expected: string, found: string): PluginError {
+	return new PluginError(
+		TMUX_ATTACH_CHANGED,
 		`terminals: tmux session ${id} is ${JSON.stringify(found)}, not ${JSON.stringify(expected)}`,
 		{ message: messages.message("tmuxAttachChanged") },
 	);
 }
 
 /** The refusal of an attach whose selected tmux session couldn't be checked (`why`: tmux's words). */
-function tmuxAttachFailed(id: TmuxSessionId, why: string) {
-	return invalid("args", `terminals: tmux attach check for ${id} failed: ${why}`, {
+function tmuxAttachFailed(id: TmuxSessionId, why: string): PluginError {
+	return new PluginError(TMUX_ATTACH_FAILED, `terminals: tmux attach check for ${id} failed: ${why}`, {
 		message: messages.message("tmuxAttachFailed", why),
 	});
 }
 
 /** The refusal of a terminal on a machine without tmux. */
-function tmuxMissing(machine: MachineId) {
-	return invalid("args", `terminals: tmux isn't available on ${machine}`, {
+function tmuxMissing(machine: MachineId): PluginError {
+	return new PluginError(TMUX_MISSING, `terminals: tmux isn't available on ${machine}`, {
 		message: messages.message("tmuxMissing"),
 	});
 }
@@ -1201,8 +1243,16 @@ export function noKeptTerminals(machine: MachineId) {
 	});
 }
 
+/** The genuine placement refusals of a folder: missing, not a folder, or unreadable for lack of permission. */
+type FolderRefusalCode = "not_found" | "not_directory" | "permission_denied";
+
+/** Whether `error` is a genuine folder placement refusal; transport failures and cancellations aren't. */
+function folderRefused(error: FileError): error is FileError & { readonly code: FolderRefusalCode } {
+	return error.code === "not_found" || error.code === "not_directory" || error.code === "permission_denied";
+}
+
 /** The refusal of folder `path`, which its machine couldn't place (`error`: what it answered), in words. */
-function unplaced(path: string, error: FileError) {
+function unplaced(path: string, error: FileError & { readonly code: FolderRefusalCode }) {
 	const message =
 		error.code === "not_found"
 			? messages.message("folderMissing", path)

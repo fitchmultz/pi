@@ -441,9 +441,10 @@ Hooks and sections in every conversation come from an always-installed extension
 [defineExtension({ name, hooks, sections })])`. By convention no tools there: a place couldn't switch them off, so
 Pi Roam's own tools come through an agent tools kind ("Agent tools" above); the harness still installs tools an
 always-installed extension gives (test plugins, `walk__wait`). `HarnessSettings` gives Durable's
-run settings (`retry`, `compaction`, ...): each top-level field has one owner, a second is reported. A field no plugin
-sets is Pi Roam's where it has one: `steeringMode` and `followUpMode` are `"all"` (queued steers join the run's next
-step together, queued follow-ups one next run: two subagents' reports are read in one turn), else Durable's default.
+run settings (`retry`, `compaction`, ...): each top-level field has one owner, a second is reported; `compaction`
+merges by subfield, each subfield having one owner. A field no plugin sets is Pi Roam's where it has one:
+`steeringMode` and `followUpMode` are `"all"` (queued steers join the run's next step together, queued follow-ups one
+next run: two subagents' reports are read in one turn), else Durable's default.
 
 ### Agent tools: every tool set switchable
 

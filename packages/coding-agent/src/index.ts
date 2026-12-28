@@ -365,6 +365,13 @@ export {
 	type ThinkingLevelChangeEntry,
 	type UsageEntry,
 } from "./core/session-manager.ts";
+export type {
+	SessionUsageEvent,
+	SessionUsageEventResult,
+	SessionUsageReport,
+	SessionUsageRow,
+	SessionUsageSource,
+} from "./core/session-usage.ts";
 export {
 	type CacheWarmingMode,
 	type CompactionModelOverride,

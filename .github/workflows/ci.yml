@@ -222,6 +222,9 @@ jobs:
           test/testing-register.test.ts test/plugin-api-boundary.test.ts test/plugin-kit.test.ts
           test/plugin-scaffold.test.ts test/plugin-check.test.ts test/plugin-commands.test.ts
           plugins/control/test/new-plugin.test.ts
+          test/radius-boundary.test.ts test/shipped-docs.test.ts
+          plugins/sessions/test/media-range.test.ts plugins/sessions/test/media-references.test.ts
+          plugins/sessions/test/media-route.test.ts plugins/mcp/test/worker-media.test.ts
 
       # The root check already covers Pi Roam's lint and types. Compare the scaffold
       # to the checked-in example without writing over it.

@@ -87,6 +87,7 @@ import type {
 	SessionManager,
 	UsageEntry,
 } from "../session-manager.ts";
+import type { SessionUsageEvent, SessionUsageEventResult } from "../session-usage.ts";
 import type { Settings } from "../settings-manager.ts";
 import type { SlashCommandInfo, SlashCommandResult } from "../slash-commands.ts";
 import type { SourceInfo } from "../source-info.ts";
@@ -1617,6 +1618,7 @@ export function isToolCallEventType(toolName: string, event: ToolCallEvent): boo
 export type ExtensionEvent =
 	| WorkingSessionSaveEvent
 	| BackgroundWorkEvent
+	| SessionUsageEvent
 	| ProjectTrustEvent
 	| ResourcesDiscoverEvent
 	| McpServersChangeEvent
@@ -1881,6 +1883,7 @@ export interface ExtensionAPI {
 		handler: ExtensionHandler<WorkingSessionSaveEvent, WorkingSessionReadiness>,
 	): () => void;
 	on(event: "background_work", handler: ExtensionHandler<BackgroundWorkEvent, BackgroundWorkEventResult>): () => void;
+	on(event: "session_usage", handler: ExtensionHandler<SessionUsageEvent, SessionUsageEventResult>): () => void;
 	on(event: "mcp_servers_change", handler: ExtensionHandler<McpServersChangeEvent>): () => void;
 	on(
 		event: "session_before_tree",

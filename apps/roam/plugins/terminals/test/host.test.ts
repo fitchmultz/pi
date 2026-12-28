@@ -16,15 +16,15 @@ import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { after, afterEach, before, beforeEach, describe, it } from "node:test";
-import { BACKGROUND_CONTEXT as context, until } from "@earendil-works/pi-roam/v1";
+import { BACKGROUND_CONTEXT as context, isChordError, until } from "@earendil-works/pi-roam/v1";
 import { ThisDevice } from "@earendil-works/pi-roam/v1/environments";
-import { attachTerminal, closeTerminal, type TerminalOptions } from "@earendil-works/pi-roam/v1/server";
+import { attachTerminal, closeTerminal, FileError, type TerminalOptions } from "@earendil-works/pi-roam/v1/server";
 import { MachineConnections } from "@earendil-works/pi-roam/v1/server/environments";
 import { refused, type TestServer, thingsStore, within } from "@earendil-works/pi-roam/v1/testing";
 import { daemonConnection } from "../../../test/kept-terminals.ts";
 import { eventually } from "../../../test/until.ts";
 import type { TerminalId } from "../contract.ts";
-import type { TerminalRow } from "../own.ts";
+import type { TerminalRow, TmuxSessionId, TmuxSessionName } from "../own.ts";
 import { TerminalsStore } from "../store.ts";
 import { keptOf, scopeOf } from "./kept-terminals.ts";
 import {
@@ -174,6 +174,72 @@ describe("opening", () => {
 			const opened = t.mock.method(machine.terminals, "open");
 			await open();
 			assert.equal(opened.mock.callCount(), 1);
+		});
+
+		it("propagates a dropped placement and still refuses an unreadable folder in words", async (t) => {
+			const keep = (await w.server.host.registry(MachineConnections, context)).value;
+			const machine = await keep.reach(w.device, ThisDevice.name, context);
+			assert.ok(machine !== undefined);
+			const denied = join(w.dir, "denied");
+			const original = machine.env.canonicalPath.bind(machine.env);
+			t.mock.method(machine.env, "canonicalPath", async (path: string, ctx: typeof context) => {
+				if (path === w.dir) return { ok: false, error: new FileError("unknown", "connection lost", path) };
+				if (path === denied) {
+					return { ok: false, error: new FileError("permission_denied", "permission denied", path) };
+				}
+				return original(path, ctx);
+			});
+			const openAt = (folder: string) =>
+				as(w, w.owner, (terminals, ctx) =>
+					terminals.open({ at: { machine: w.device, folder }, size: { cols: 80, rows: 24 } }, ctx),
+				);
+			let failure: unknown;
+			try {
+				await openAt(w.dir);
+			} catch (error) {
+				failure = error;
+			}
+			assert.ok(failure instanceof Error, "the dropped placement refused the open");
+			assert.notEqual(
+				isChordError(failure, "invalid")
+					? (failure.details as { readonly message?: { readonly key?: unknown } } | undefined)?.message?.key
+					: undefined,
+				"folderUnreadable",
+				"a dropped placement is not a folder refusal in the terminals' own words",
+			);
+			assert.match(failure.message, /connection lost/);
+			await refused(openAt(denied), "invalid", "folderUnreadable");
+			assert.deepEqual(await rowsWhen(() => true, "no rows"), []);
+		});
+
+		it("propagates a dropped placement for a tmux attach instead of falling back to home", async (t) => {
+			const keep = (await w.server.host.registry(MachineConnections, context)).value;
+			const machine = await keep.reach(w.device, ThisDevice.name, context);
+			assert.ok(machine !== undefined);
+			t.mock.method(machine.env, "canonicalPath", async (path: string) => ({
+				ok: false,
+				error: new FileError("unknown", "connection lost", path),
+			}));
+			const exec = t.mock.method(machine.env, "exec", async () => ({ ok: true as const, value: { exitCode: 127 } }));
+			let failure: unknown;
+			try {
+				await as(w, w.owner, (terminals, ctx) =>
+					terminals.openTmux(
+						{
+							at: { machine: w.device, folder: w.dir },
+							tmux: { kind: "attach", id: "$1" as TmuxSessionId, name: "café" as TmuxSessionName },
+							size: { cols: 80, rows: 24 },
+						},
+						ctx,
+					),
+				);
+			} catch (error) {
+				failure = error;
+			}
+			assert.ok(failure instanceof Error, "the dropped placement refused the tmux attach");
+			assert.match(failure.message, /connection lost/);
+			assert.equal(exec.mock.callCount(), 0, "no tmux probe after a lost placement");
+			assert.deepEqual(await rowsWhen(() => true, "no rows"), []);
 		});
 
 		it("closes a kept program that arrives after its row was closed", async (t) => {

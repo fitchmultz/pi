@@ -1,7 +1,6 @@
 // What the model providers' component tests do in the test process: a provider a person made and signed in to, its
 // configuration as its Admin or an owner set it before the case, a sign-in finished again, and the Pi's own models.json.
 
-import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
@@ -11,10 +10,12 @@ import {
 	type WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
 import { type AttemptId, flowOf } from "@earendil-works/pi-roam/v1/auth";
-import { makeThing, ServerRuntime, Things, thingIdFor } from "@earendil-works/pi-roam/v1/server";
+import { makeThing, Things } from "@earendil-works/pi-roam/v1/server";
 import { CredentialSignIns } from "@earendil-works/pi-roam/v1/server/auth";
 import { caseServer } from "@earendil-works/pi-roam/v1/testing";
+import { modelsJson as writeModelsJson } from "../../../test/file-model-provider.node.ts";
 import {
+	accountTypeOf,
 	builtInModelProviders,
 	CompatibleKind,
 	type ConfigRevision,
@@ -23,7 +24,6 @@ import {
 	type ProviderId,
 } from "../contract.ts";
 import { ModelProviderAccount, ModelProviderStore } from "../own.server.ts";
-import { accountTypeOf } from "../own.ts";
 import { catalogs, chatModel, gatewayOf } from "./catalog-service.ts";
 
 /** Where a compatible endpoint of a case is: nothing answers there. */
@@ -128,15 +128,7 @@ export async function requested(provider: ProviderId, kind: KindName, model: str
  * entry named as a built-in provider is that provider, kept, in Pi. Answers entry `name`'s provider.
  */
 export async function modelsJson(providers: object | undefined, name: string): Promise<ProviderId> {
-	const { host, dataDir } = caseServer();
-	const path = join(dataDir, "models.json");
-	if (providers === undefined) await rm(path, { force: true });
-	else await writeFile(path, JSON.stringify({ providers }));
-	const { config } = (await host.registry(ServerRuntime, context)).value;
-	if (!(await config.check(context)).checked) throw new Error("models.json: its keeper didn't report");
-	const pi = await (await host.get(Things, {}, context)).pi({}, context);
-	const Kind = builtInModelProviders().find((each) => each.name === `pi.providers.${name}`) ?? CompatibleKind;
-	return thingIdFor(pi, Kind, name) as ProviderId;
+	return writeModelsJson(providers, name);
 }
 
 /** Model provider `provider`'s configuration's revision now. */

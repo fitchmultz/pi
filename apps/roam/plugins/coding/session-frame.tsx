@@ -51,12 +51,12 @@ import {
 	type Quote,
 	SessionCommands,
 	SessionComposer,
-	type SessionComposerHandle,
 	SessionParts,
 	SessionSideProvider,
 	Transcript,
 	TranscriptDock,
 	useMarkRead,
+	useSessionComposerRef,
 } from "@earendil-works/pi-roam/v1/web/transcript";
 import {
 	createContext,
@@ -66,7 +66,6 @@ import {
 	useContext,
 	useEffect,
 	useMemo,
-	useRef,
 	useState,
 	useSyncExternalStore,
 } from "react";
@@ -245,7 +244,7 @@ const FrameBody = memo(function FrameBody({
 		[things, session],
 	);
 	const { onShown, error: markError } = useMarkRead(session);
-	const composer = useRef<SessionComposerHandle>(null);
+	const { ref: composerRef, attach: attachComposer, retry: composerRetry } = useSessionComposerRef();
 	const revealEntry = message?.conversation === main ? message?.entry : undefined;
 	const subagentReveal = message?.conversation !== main ? message : undefined;
 	// The same reference the transcript and the composer hold (`useHeld`), reading nothing: Send gives the composer, so
@@ -270,12 +269,12 @@ const FrameBody = memo(function FrameBody({
 		[act, side, main],
 	);
 	// One function while the reader writes: the transcript renders again only for what it shows, not for the area.
-	const quote = useCallback((quoted: Quote) => composer.current?.quote(quoted), []);
-	const pickModel = useCallback(() => composer.current?.pickModel(), []);
+	const quote = useCallback((quoted: Quote) => composerRef.current?.quote(quoted), [composerRef]);
+	const pickModel = useCallback(() => composerRef.current?.pickModel(), [composerRef]);
 	// One element for the frame's life but for what it shows: the transcript pane renders it wherever the pane moves.
 	const conversation = useMemo(
 		() => (
-			<AttachDrop to={composer}>
+			<AttachDrop to={composerRef}>
 				<div className={styles.conversation}>
 					{/* A read mark the server refused (not for being lower: that one is done). */}
 					{markError === undefined ? null : (
@@ -288,6 +287,7 @@ const FrameBody = memo(function FrameBody({
 						conversation={main}
 						onPickModel={writes ? pickModel : undefined}
 						onQuote={writes ? quote : undefined}
+						onRetry={composerRetry}
 						onShown={onShown}
 						revealEntry={revealEntry}
 						session={session}
@@ -305,13 +305,26 @@ const FrameBody = memo(function FrameBody({
 						)}
 						{/* Keyed by its conversation: what one composer showed (a pick, a refusal) never shows in another's. */}
 						{writes && main !== undefined ? (
-							<SessionComposer conversation={main} key={main} ref={composer} session={session} />
+							<SessionComposer conversation={main} key={main} ref={attachComposer} session={session} />
 						) : null}
 					</TranscriptDock>
 				</div>
 			</AttachDrop>
 		),
-		[main, writes, loading, pickModel, quote, onShown, markError, revealEntry, session],
+		[
+			main,
+			writes,
+			loading,
+			pickModel,
+			quote,
+			onShown,
+			markError,
+			revealEntry,
+			session,
+			composerRetry,
+			attachComposer,
+			composerRef,
+		],
 	);
 	return (
 		<OpenConversationProvider value={open}>

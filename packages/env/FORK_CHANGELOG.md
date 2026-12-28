@@ -27,3 +27,4 @@
 - Fixed cancelled or timed-out daemon shell commands on macOS sometimes running later steps after the current step was killed. A waiting shell no longer goes on to its next step, and a step that the shell was starting when the kill landed, which that kill can miss, is now killed as soon as the daemon sees the shell exit.
 - Kept jobs remain cancellable while draining inherited output, recover missing sockets and metadata, and stop waiting for stuck attachments on expiry.
 - Remote file operations honor cancellation while waiting for replies. A throwing event consumer no longer interrupts other requests, and HTTP redirect errors reject even without a `Location` header.
+- Fixed the daemon's macOS command watcher treating a shell stopped during cancellation as exited. It now waits for the real exit, so aborts and cleanup kill the step being forked before reporting completion instead of leaving it running.

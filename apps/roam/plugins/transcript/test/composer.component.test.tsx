@@ -19,10 +19,17 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { BACKGROUND_CONTEXT as context, type SessionId, until, withTicks } from "@earendil-works/pi-roam/v1";
+import {
+	ChordError,
+	BACKGROUND_CONTEXT as context,
+	type SessionId,
+	until,
+	withTicks,
+} from "@earendil-works/pi-roam/v1";
 import { ModelProvider } from "@earendil-works/pi-roam/v1/providers";
 import { AgentConversation, AgentKind, ConversationChoice } from "@earendil-works/pi-roam/v1/sessions";
 import { ids, PHONE, ROOT_CONVERSATION } from "@earendil-works/pi-roam/v1/testing";
+import { componentPage } from "@earendil-works/pi-roam/v1/testing/component";
 import { Menu, navigate, useHeld, useMe } from "@earendil-works/pi-roam/v1/web";
 import { waitFor } from "@testing-library/dom";
 import { useRef } from "react";
@@ -32,6 +39,7 @@ import { pasteKeys } from "../../../test/platform.ts";
 import { ProbeProvider } from "../../../test/plugins/transcript-probe/contract.ts";
 import { gone, present } from "../../../test/world-page.tsx";
 import { SessionComposer, type SessionComposerHandle } from "../contract.web.ts";
+import { PersistentCountdown } from "../session-composer.tsx";
 import { transcriptPage } from "./transcript-page.tsx";
 
 /** Deploy fix with Anna in its people. A reader with Configure gets a model whose replies the case releases. */
@@ -50,7 +58,7 @@ async function composer(options: { phone?: true; as?: "editor" | "participant" |
 					compaction: { keepRecentTokens: 1 },
 				});
 			}
-			return {};
+			return { setRole: (rung: "participant" | "editor" | "viewer") => role(session, rung) };
 		},
 	);
 	return {
@@ -155,6 +163,21 @@ function out(text: string): Promise<unknown> {
 }
 
 describe("the composer", () => {
+	it("counts down only active persistent reasoning with a deadline", async () => {
+		const page = await componentPage({ builtIns: ["things"] });
+		const deadlineAt = ids.epochMs(Date.now() + 1500);
+		page.render(
+			<>
+				<PersistentCountdown status={{ active: false, deadlineAt }} />
+				<PersistentCountdown status={{ active: true }} />
+				<PersistentCountdown status={{ active: true, deadlineAt }} />
+			</>,
+		);
+		const pill = await present("[data-persistent-countdown]");
+		assert.equal(document.querySelectorAll("[data-persistent-countdown]").length, 1);
+		assert.match(pill.textContent ?? "", /Persistent · [12]s left/);
+		await waitFor(() => assert.equal(pill.textContent, "Persistent · 0s left"), { timeout: 3000 });
+	});
 	// The desktop's run, with Enter and Alt+Enter, stays in the full app.
 	it("Send steers; Send's menu sends either way, none with nothing written, no keys on a touch screen (phone)", async () => {
 		const w = await opened("&controlled=1", { phone: true });
@@ -348,6 +371,65 @@ describe("the composer", () => {
 		assert.equal(field().trim(), "", "nothing put back");
 		assert.ok(document.querySelector('[data-composer] [data-notice="negative"]') === null, "no refusal");
 		assert.deepEqual(w.calls("submit"), [], "nothing sent");
+	});
+
+	it("keeps no pending recovery action for /compact while it is out", async () => {
+		const w = await opened("", { as: "editor" });
+		const writer = await w.probe();
+		await writer.seed({ count: 2, from: w.reader }, context);
+		const held = w.page.calls.hold(AgentConversation, "compact");
+		await w.type("/compact keep");
+		await w.send();
+		await held.made;
+		const pending = Object.values<string>(localStorage).flatMap((raw) => {
+			let parsed: unknown;
+			try {
+				parsed = JSON.parse(raw);
+			} catch {
+				return [];
+			}
+			if (typeof parsed !== "object" || parsed === null || !("value" in parsed)) return [];
+			const stored = parsed.value;
+			if (typeof stored !== "object" || stored === null || !("pending" in stored)) return [];
+			return Array.isArray(stored.pending) ? stored.pending : [];
+		});
+		assert.deepEqual(pending, [], "an intercepted /compact is never pending recovery");
+		held.release();
+		await writer.letAnswer(context);
+		await w.page.loaded();
+		await present("[data-transcript-marker=compacted]:not([data-active])");
+	});
+
+	it("retries a literal /compact recovered without Configure as a message after Configure is granted", async () => {
+		const w = await opened("");
+		w.page.calls.refuse(
+			AgentConversation,
+			"submit",
+			new ChordError({ code: "unavailable", message: "the link closed" }),
+		);
+		await w.type("/compact notes");
+		await w.send();
+		await waitFor(() => assert.equal(w.calls("submit").length, 1, "sent as a literal message without Configure"));
+		await present("[data-composer-unsent]");
+		await present("[data-transcript-action='retry']");
+		await w.setRole("editor");
+		// Remount on the granted Configure so the composer holds its compaction action again.
+		w.page.render(<p>away</p>);
+		await gone("[data-composer]");
+		w.show();
+		await present("[data-transcript-action='retry']");
+		// Prove Configure is active now: the / list offers compact, which the retry must still not intercept.
+		await w.paste("/comp");
+		await present('[data-suggestions] [data-suggestion="compact"]');
+		await w.page.user.keyboard("{Backspace>5/}");
+		await waitFor(() => assert.equal(field().trim(), ""));
+		await w.page.user.click(await present("[data-transcript-action='retry']"));
+		await waitFor(() => assert.equal(w.calls("submit").length, 2, "retried through submit, not compact"));
+		assert.deepEqual(w.calls("compact"), [], "a recovered literal command is never intercepted");
+		const submits = w.calls("submit") as { readonly parts: readonly unknown[]; readonly requestId?: string }[];
+		assert.equal(submits[1]?.requestId, submits[0]?.requestId, "the retry keeps the original request id");
+		assert.equal(submits[1]?.parts.join("").trim(), "/compact notes");
+		await w.page.loaded();
 	});
 
 	it("/compact without Configure is a message as typed, and the / list doesn't offer it", async () => {

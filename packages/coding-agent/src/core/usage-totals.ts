@@ -1,5 +1,6 @@
 import type { Usage } from "@earendil-works/pi-ai/compat";
 import type { SessionEntry } from "./session-manager.ts";
+import type { SessionUsageRow } from "./session-usage.ts";
 
 export interface UsageTotals {
 	input: number;
@@ -40,7 +41,8 @@ function combineInputTokensByModality(
 			number | undefined,
 		][]) {
 			if (count === undefined) continue;
-			combined[modality] = (combined[modality] ?? 0) + count;
+			const previous = Object.hasOwn(combined, modality) ? (combined[modality] ?? 0) : 0;
+			combined[modality] = previous + count;
 		}
 	}
 	return Object.keys(combined).length > 0 ? combined : undefined;
@@ -89,42 +91,54 @@ export interface UsageCostBreakdownEntry {
 	tokens: number;
 }
 
-/** Group model-attributed usage by model and all other usage into a separate bucket. */
-export function getUsageCostBreakdown(entries: SessionEntry[]): UsageCostBreakdownEntry[] {
-	const totalsByKey = new Map<string, UsageTotals>();
+/** Aggregate all branches, keeping unattributed usage separate from model spend. */
+export function getUsageRows(entries: readonly SessionEntry[]): SessionUsageRow[] {
+	const rows = new Map<string, SessionUsageRow>();
 
 	for (const entry of entries) {
-		let key: string | undefined;
+		let provider = "";
+		let model = "";
 		let usage: Usage | undefined;
 		if (entry.type === "message" && entry.message.role === "assistant") {
-			key = `${entry.message.provider}/${entry.message.responseModel ?? entry.message.model}`;
+			provider = entry.message.provider;
+			model = entry.message.responseModel ?? entry.message.model;
 			usage = entry.message.usage;
 		} else if (entry.type === "usage") {
-			// Usage without a provider and model (background tool runs) belongs to the tool row.
-			key = entry.provider || entry.model ? `${entry.provider}/${entry.model}` : "Tools/summaries";
+			provider = entry.provider;
+			model = entry.model;
 			usage = entry.usage;
-		} else if (entry.type === "message" && entry.message.role === "toolResult" && entry.message.usage) {
-			key = "Tools/summaries";
+		} else if (entry.type === "message" && entry.message.role === "toolResult") {
 			usage = entry.message.usage;
-		} else if ((entry.type === "branch_summary" || entry.type === "compaction") && entry.usage) {
-			key = "Tools/summaries";
+		} else if (entry.type === "branch_summary" || entry.type === "compaction") {
 			usage = entry.usage;
 		}
-		if (!key || !usage) continue;
-
-		let totals = totalsByKey.get(key);
-		if (!totals) {
-			totals = createUsageTotals();
-			totalsByKey.set(key, totals);
-		}
-		addUsageToTotals(totals, usage);
+		if (!usage) continue;
+		const key = `${provider.length}:${provider}${model}`;
+		const row = rows.get(key);
+		if (row) row.usage = combineUsage(row.usage, usage);
+		else rows.set(key, { provider, model, usage: structuredClone(usage) });
 	}
+	return [...rows.values()];
+}
 
-	return Array.from(totalsByKey, ([key, totals]) => ({
+export function usageCostBreakdown(rows: readonly SessionUsageRow[]): UsageCostBreakdownEntry[] {
+	// Provider and model IDs can both contain slashes. Coalesce identical display labels as before.
+	const byLabel = new Map<string, Usage>();
+	for (const { provider, model, usage } of rows) {
+		const key = provider || model ? `${provider}/${model}` : "Tools/summaries";
+		const previous = byLabel.get(key);
+		byLabel.set(key, previous ? combineUsage(previous, usage) : usage);
+	}
+	return Array.from(byLabel, ([key, usage]) => ({
 		key,
-		cost: totals.cost,
-		tokens: totals.input + totals.output + totals.cacheRead + totals.cacheWrite,
+		cost: usage.cost.total,
+		tokens: usage.input + usage.output + usage.cacheRead + usage.cacheWrite,
 	}))
 		.filter((entry) => entry.cost > 0 || entry.tokens > 0)
 		.sort((a, b) => b.cost - a.cost);
+}
+
+/** Group model-attributed usage by model and all other usage into a separate bucket. */
+export function getUsageCostBreakdown(entries: SessionEntry[]): UsageCostBreakdownEntry[] {
+	return usageCostBreakdown(getUsageRows(entries));
 }

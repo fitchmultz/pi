@@ -61,6 +61,7 @@ export const catalog = {
 		exited: (code: number) => `終了コード${code}で終了`,
 		exitedUnknown: "終了済み",
 		startAgain: "ここでもう一度開始",
+		reattach: "再接続",
 		fit: "ウィンドウに合わせる",
 		fitTitle: "ターミナルをこのウィンドウのサイズに合わせる",
 		running: "実行中",
