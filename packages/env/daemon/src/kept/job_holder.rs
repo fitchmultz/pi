@@ -755,7 +755,6 @@ impl Holder {
             state.job["error"] = json!(error);
             state.job["exitCode"] = json!(status.map(sys::exit_code));
             state.job["signal"] = json!(status.and_then(sys::exit_signal));
-            self.changed.notify_all();
             state.job.clone()
         };
         // Reacquire a removed claim before publishing the terminal state; another holder owns the record if not.
@@ -768,6 +767,7 @@ impl Holder {
                     if self.relinquished.load(Ordering::SeqCst)
                         || remaining(ended_at, now()).is_zero()
                     {
+                        self.changed.notify_all();
                         break;
                     }
                     if let Err(e) = self.write_metadata(job.clone())
@@ -775,12 +775,16 @@ impl Holder {
                     {
                         state.job["state"] = json!("failed");
                         state.job["error"] = json!(e.to_string());
-                        self.changed.notify_all();
                     }
+                    self.changed.notify_all();
                     break;
                 }
-                ClaimState::Lost => break,
+                ClaimState::Lost => {
+                    self.changed.notify_all();
+                    break;
+                }
                 ClaimState::Retry => {
+                    self.changed.notify_all();
                     #[cfg(test)]
                     self.claim_retries.fetch_add(1, Ordering::SeqCst);
                     let left = remaining(ended_at, now());
