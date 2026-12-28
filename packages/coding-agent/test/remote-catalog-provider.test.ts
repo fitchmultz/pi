@@ -209,6 +209,54 @@ describe("remote catalog provider", () => {
 		expect(restored.getAllModels?.().some((model) => model.id === "bad-image")).toBe(false);
 	});
 
+	it("rejects a nonempty catalog with no usable rows while keeping the last good overlay, and accepts an empty catalog", async () => {
+		const { input: _input, ...missingInput } = { ...model("dynamic"), name: "Good" };
+		const responses = [
+			new Response(JSON.stringify([{ ...model("dynamic"), name: "Good" }]), {
+				headers: {
+					"content-type": "application/json",
+					"last-modified": new Date("2100-01-01").toUTCString(),
+					etag: '"good"',
+				},
+			}),
+			new Response(JSON.stringify([missingInput, null, "not a model"]), {
+				headers: {
+					"content-type": "application/json",
+					"last-modified": new Date("2101-01-01").toUTCString(),
+					etag: '"bad"',
+				},
+			}),
+			new Response(JSON.stringify([]), {
+				headers: {
+					"content-type": "application/json",
+					"last-modified": new Date("2102-01-01").toUTCString(),
+					etag: '"empty"',
+				},
+			}),
+		];
+		vi.spyOn(globalThis, "fetch").mockImplementation(async () => responses.shift() as Response);
+		const provider = testProvider();
+		const store = new InMemoryModelsStore();
+
+		await refreshProvider(provider, store);
+		expect(provider.getModels().map((entry) => entry.id)).toEqual(["static", "dynamic"]);
+		expect(await store.read(provider.id)).toMatchObject({
+			etag: '"good"',
+			models: [{ id: "dynamic", name: "Good" }],
+		});
+
+		await expect(refreshProvider(provider, store, { force: true })).rejects.toThrow(/no usable models/);
+		expect(provider.getModels().map((entry) => entry.id)).toEqual(["static", "dynamic"]);
+		expect(await store.read(provider.id)).toMatchObject({
+			etag: '"good"',
+			models: [{ id: "dynamic", name: "Good" }],
+		});
+
+		await refreshProvider(provider, store, { force: true });
+		expect(provider.getModels().map((entry) => entry.id)).toEqual(["static"]);
+		expect(await store.read(provider.id)).toMatchObject({ etag: '"empty"', models: [] });
+	});
+
 	it("backfills omitted supportsPersistentMode and supportsTemperature on fetched and restored overlays without overriding explicit compat", async () => {
 		const providers = builtinProviders();
 		const fetch = vi.spyOn(globalThis, "fetch");

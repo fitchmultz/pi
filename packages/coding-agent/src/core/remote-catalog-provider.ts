@@ -60,13 +60,17 @@ function parseCatalog(providerId: string, value: unknown): AnyModel[] {
 				? Object.values(value)
 				: undefined;
 	if (!entries) throw new Error(`Invalid model catalog for provider "${providerId}"`);
-	return entries
+	const models = entries
 		.filter((entry): entry is Record<string, unknown> => typeof entry === "object" && entry !== null && "id" in entry)
 		.filter(isSupportedModelType)
 		.flatMap((model): AnyModel[] => {
 			const named = { ...model, provider: providerId };
 			return isUsableCatalogModel(named) ? [named] : [];
 		});
+	if (entries.length > 0 && models.length === 0) {
+		throw new Error(`Model catalog for provider "${providerId}" holds no usable models`);
+	}
+	return models;
 }
 
 /** Read a successful pi.dev catalog response. A missing or invalid Last-Modified header is 0. */
