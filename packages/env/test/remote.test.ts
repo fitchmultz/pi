@@ -545,7 +545,7 @@ describe("RemoteExecutionEnv staged writes", () => {
 		expect(readFileSync(file).equals(Buffer.concat([Buffer.from(before), large]))).toBe(true);
 	});
 
-	it("finishes the open file before reporting cancellation on a daemon without stagedWrite", async () => {
+	it("reports a completed overwrite as successful after cancellation on a daemon without stagedWrite", async () => {
 		const controller = new AbortController();
 		const { env, connection } = staged(() => controller.abort());
 		const info = connection.info.bind(connection);
@@ -555,7 +555,8 @@ describe("RemoteExecutionEnv staged writes", () => {
 		});
 		const request = vi.spyOn(connection, "request");
 		const written = await env.writeFile("big.txt", large, withAbortSignal(controller.signal, context));
-		expect(written.ok ? "ok" : written.error.code).toBe("aborted");
+		expect(controller.signal.aborted).toBe(true);
+		expect(written.ok).toBe(true);
 		expect(request.mock.calls.some(([op]) => op === "writeChunk")).toBe(true);
 		expect(request.mock.calls.some(([op]) => op === "stageChunk")).toBe(false);
 		expect(Buffer.compare(readFileSync(join(env.cwd, "big.txt")), Buffer.from(large))).toBe(0);

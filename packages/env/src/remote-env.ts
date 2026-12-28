@@ -638,20 +638,14 @@ export class RemoteExecutionEnv implements ExecutionEnv {
 	 */
 	async #write(path: string, content: string | Uint8Array, append: boolean, context: Context) {
 		const bytes = typeof content === "string" ? Buffer.from(content, "utf8") : content;
-		if (bytes.length <= WRITE_CHUNK) {
-			return this.#fileOp(
-				path,
-				context,
-				async (resolved) => {
-					await this.connection.request("write", { path: resolved, append }, { payload: bytes });
-				},
-				append ? "both" : "before",
-			);
-		}
 		return this.#fileOp(
 			path,
 			context,
 			async (resolved) => {
+				if (bytes.length <= WRITE_CHUNK) {
+					await this.connection.request("write", { path: resolved, append }, { payload: bytes });
+					return;
+				}
 				const stage =
 					!append &&
 					((await this.connection.info(context.abortSignal)).features?.includes("stagedWrite") ?? false);
@@ -696,7 +690,7 @@ export class RemoteExecutionEnv implements ExecutionEnv {
 					if (!committed) await handle.close(context.abortSignal);
 				}
 			},
-			"both",
+			append ? "both" : "before",
 		);
 	}
 
