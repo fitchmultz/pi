@@ -1012,9 +1012,8 @@ describe("durable tools", () => {
 			expect(tool.description).toContain("without an explicit timeout stop after 120 seconds");
 			expect(tool.description).toContain("pass an explicit timeout up to 300 seconds for longer foreground work");
 			expect(tool.description).toContain(
-				"For work exceeding 300 seconds, split it into shorter commands or run it in the background if a background tool is available.",
+				"If a background command tool is available, use it for builds, test suites, or watches expected to exceed 60 seconds.",
 			);
-			expect(tool.description).not.toContain("60 seconds");
 			expect(tool.description).not.toContain("background_command");
 			expect(JSON.stringify(tool.parameters)).toContain("Timeout in seconds (optional, default 120, max 300)");
 
@@ -1028,7 +1027,7 @@ describe("durable tools", () => {
 				);
 			}
 			await expect(run(tool, { command: "1", timeout: 301 }, env)).rejects.toThrow(
-				"Invalid timeout: 301 seconds exceeds the maximum foreground timeout of 300 seconds. Split longer work into shorter commands.",
+				"Invalid timeout: maximum is 300 seconds. Split longer work into shorter commands or run it in the background if a background tool is available.",
 			);
 			expect(seenTimeouts).toEqual([120, 300]);
 		});
@@ -1179,9 +1178,8 @@ describe("durable tools", () => {
 			expect(tool.description).toContain("Returns up to 10 lines or 4KB");
 			expect(tool.description).toContain("Truncated output shows the end, plus the beginning on nonzero exit");
 			expect(tool.description).toContain(
-				"For work exceeding 300 seconds, split it into shorter commands or run it in the background if a background tool is available.",
+				"If a background command tool is available, use it for builds, test suites, or watches expected to exceed 60 seconds.",
 			);
-			expect(tool.description).not.toContain("60 seconds");
 			expect(tool.description).not.toContain("background_command");
 			expect(tool.outputLimits).toEqual({ maxLines: 10, maxBytes: 4096, retain: "tail" });
 			const result = await run(
@@ -1267,9 +1265,8 @@ describe("durable tools", () => {
 			expect(tool.description).toContain("without an explicit timeout stop after 120 seconds");
 			expect(tool.description).toContain("pass an explicit timeout up to 300 seconds for longer foreground work");
 			expect(tool.description).toContain(
-				"For work exceeding 300 seconds, split it into shorter commands or run it in the background if a background tool is available.",
+				"If a background command tool is available, use it for builds, test suites, or watches expected to exceed 60 seconds.",
 			);
-			expect(tool.description).not.toContain("60 seconds");
 			expect(tool.description).not.toContain("background_command");
 			expect(JSON.stringify(tool.parameters)).toContain("Timeout in seconds (optional, default 120, max 300)");
 
@@ -1283,7 +1280,7 @@ describe("durable tools", () => {
 			}
 			const overLimit = await runFailing(tool, { command: "anything", timeout: 301 }, env);
 			expect(overLimit.error.message).toBe(
-				"Invalid timeout: 301 seconds exceeds the maximum foreground timeout of 300 seconds. Split longer work into shorter commands.",
+				"Invalid timeout: maximum is 300 seconds. Split longer work into shorter commands or run it in the background if a background tool is available.",
 			);
 			expect(overLimit.error.message).not.toContain("background_command");
 			expect(spawned).toBe(2);

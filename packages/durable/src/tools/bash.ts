@@ -131,7 +131,7 @@ function validateTimeout(timeout: number | undefined): void {
 	}
 	if (timeout > MAX_TIMEOUT_SECONDS) {
 		throw new Error(
-			`Invalid timeout: ${timeout} seconds exceeds the maximum foreground timeout of ${MAX_TIMEOUT_SECONDS} seconds. Split longer work into shorter commands.`,
+			`Invalid timeout: maximum is ${MAX_TIMEOUT_SECONDS} seconds. Split longer work into shorter commands or run it in the background if a background tool is available.`,
 		);
 	}
 }
@@ -371,7 +371,7 @@ export function createBashTool(options?: BashToolOptions): ToolRegistration<type
 	const limits = shellLimits(options);
 	return defineTool({
 		name: "bash",
-		description: `Execute a bash command in the current working directory. ${outputLine(limits)} Commands without an explicit timeout stop after ${DEFAULT_TIMEOUT_SECONDS} seconds; pass an explicit timeout up to ${MAX_TIMEOUT_SECONDS} seconds for longer foreground work. For work exceeding ${MAX_TIMEOUT_SECONDS} seconds, split it into shorter commands or run it in the background if a background tool is available.`,
+		description: `Execute a bash command in the current working directory. ${outputLine(limits)} If a background command tool is available, use it for builds, test suites, or watches expected to exceed 60 seconds. Commands without an explicit timeout stop after ${DEFAULT_TIMEOUT_SECONDS} seconds; pass an explicit timeout up to ${MAX_TIMEOUT_SECONDS} seconds for longer foreground work.`,
 		parameters: bashSchema,
 		structuredOutputSchema: shellStructuredOutputSchema,
 		outputLimits: { ...limits, retain: "tail" },
@@ -398,7 +398,7 @@ export function createPowerShellTool(options?: PowerShellToolOptions): ToolRegis
 	const limits = shellLimits(options);
 	return defineTool({
 		name: "powershell",
-		description: `Execute a PowerShell command in the current working directory. ${outputLine(limits)} Commands without an explicit timeout stop after ${DEFAULT_TIMEOUT_SECONDS} seconds; pass an explicit timeout up to ${MAX_TIMEOUT_SECONDS} seconds for longer foreground work. For work exceeding ${MAX_TIMEOUT_SECONDS} seconds, split it into shorter commands or run it in the background if a background tool is available.`,
+		description: `Execute a PowerShell command in the current working directory. ${outputLine(limits)} If a background command tool is available, use it for builds, test suites, or watches expected to exceed 60 seconds. Commands without an explicit timeout stop after ${DEFAULT_TIMEOUT_SECONDS} seconds; pass an explicit timeout up to ${MAX_TIMEOUT_SECONDS} seconds for longer foreground work.`,
 		parameters: powershellSchema,
 		structuredOutputSchema: shellStructuredOutputSchema,
 		outputLimits: { ...limits, retain: "tail" },
