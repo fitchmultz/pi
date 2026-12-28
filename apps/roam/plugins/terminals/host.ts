@@ -823,11 +823,8 @@ const DEFAULT_SIZE = { cols: 80, rows: 24 };
 /** How long a machine's `tmux list-sessions` may take. */
 const TMUX_LIST_TIMEOUT_SECONDS = 5;
 
-/** How long a machine's `tmux -V` probe may take. */
+/** How long a machine's tmux probe (its `-V`, finding it, or checking a session) may take. */
 const TMUX_PROBE_TIMEOUT_SECONDS = 2;
-
-/** How long the one machine call finding tmux outside the daemon's PATH may take. */
-const TMUX_FIND_TIMEOUT_SECONDS = 5;
 
 /** How long a machine's detached `tmux new-session` may take. */
 const TMUX_CREATE_TIMEOUT_SECONDS = 5;
@@ -838,8 +835,8 @@ const TMUX_LIST_STDERR_CHARS = 4096;
 /** How much of a detached `tmux new-session`'s output and errors, and of an attach check's errors, are kept. */
 const TMUX_CREATE_OUTPUT_CHARS = 4096;
 
-/** One shell call finding tmux when PATH misses it: the standard paths, sh's login shell, then the user's shell. */
-const TMUX_FIND_SCRIPT = `
+/** One fast shell call checking tmux's standard install locations when the daemon's PATH misses it. */
+const TMUX_STANDARD_SCRIPT = `
 for candidate in /opt/homebrew/bin/tmux /usr/local/bin/tmux; do
 	if [ -x "$candidate" ] && "$candidate" -V >/dev/null 2>&1; then
 		printf '%s\\n' "$candidate"
@@ -850,23 +847,9 @@ if [ -n "$HOME" ]; then
 	candidate="$HOME/.local/bin/tmux"
 	if [ -x "$candidate" ] && "$candidate" -V >/dev/null 2>&1; then
 		printf '%s\\n' "$candidate"
-		exit 0
 	fi
 fi
-found=$(sh -lc 'command -v tmux' 2>/dev/null | grep '^/' | tail -n 1)
-if [ -n "$found" ]; then
-	printf '%s\\n' "$found"
-	exit 0
-fi
-shell="$SHELL"
-case "$shell" in
-	/*)
-		found=$("$shell" -lc 'command -v tmux' 2>/dev/null | grep '^/' | tail -n 1)
-		if [ -n "$found" ]; then
-			printf '%s\\n' "$found"
-		fi
-		;;
-esac
+exit 0
 `;
 
 /** `tmux list-sessions`'s `-F` format: id, name and attached clients, tab separated (tmux forbids tabs in session names). */
@@ -1015,9 +998,9 @@ async function verifyTmuxSession(
 }
 
 /**
- * Where tmux runs on `at`: `tmux` when the daemon's own PATH finds it, else one shell call that checks the standard
- * install paths, then `sh -lc`, then the full path the user's configured login shell finds; `undefined` where tmux isn't
- * there or the machine is Windows.
+ * Where tmux runs on `at`: `tmux` when the daemon's own PATH finds it, else the standard install paths, then `sh -lc`
+ * and the user's configured login shell in parallel (preferring the user's shell), each bounded; `undefined` where tmux
+ * isn't there or the machine is Windows.
  */
 async function tmuxExecutable(at: MachineHost, ctx: Ctx): Promise<string | undefined> {
 	if (at.platform !== "posix") return undefined;
@@ -1025,22 +1008,36 @@ async function tmuxExecutable(at: MachineHost, ctx: Ctx): Promise<string | undef
 	if (direct.ok) return direct.value.exitCode === 0 ? "tmux" : undefined;
 	ctx.abortSignal?.throwIfAborted();
 	if (direct.error.code !== "spawn_error") return undefined;
+	const standard = await tmuxProbe(at, ["sh", "-c", TMUX_STANDARD_SCRIPT], ctx);
+	if (standard !== undefined) return standard;
+	const [fromSh, fromUser] = await Promise.allSettled([
+		tmuxProbe(at, ["sh", "-lc", "command -v tmux"], ctx),
+		tmuxProbe(at, ["sh", "-c", 'case "$SHELL" in /*) exec "$SHELL" -lc "command -v tmux";; esac'], ctx),
+	]);
+	return (
+		(fromUser.status === "fulfilled" ? fromUser.value : undefined) ??
+		(fromSh.status === "fulfilled" ? fromSh.value : undefined)
+	);
+}
+
+/** One bounded machine call asking for tmux; the absolute path it names, or none when it failed or found none. */
+async function tmuxProbe(at: MachineHost, argv: readonly string[], ctx: Ctx): Promise<string | undefined> {
 	let stdout = "";
-	const found = await at.env.exec(
-		["sh", "-c", TMUX_FIND_SCRIPT],
+	const result = await at.env.exec(
+		argv,
 		{
-			timeout: TMUX_FIND_TIMEOUT_SECONDS,
+			timeout: TMUX_PROBE_TIMEOUT_SECONDS,
 			onOutput: (text, _context, info) => {
 				if (info.stream === "stdout" && stdout.length < 4096) stdout += text;
 			},
 		},
 		ctx,
 	);
-	if (!found.ok) {
+	if (!result.ok) {
 		ctx.abortSignal?.throwIfAborted();
 		return undefined;
 	}
-	if (found.value.exitCode !== 0) return undefined;
+	if (result.value.exitCode !== 0) return undefined;
 	return stdout
 		.split("\n")
 		.map((line) => line.trim())
