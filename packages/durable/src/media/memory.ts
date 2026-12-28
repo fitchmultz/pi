@@ -1,11 +1,11 @@
 // Detached binary records, with claims applied synchronously by MemoryStorage's commit.
 import type { StorageWrite } from "../types.ts";
 import { DEFAULT_MEDIA_GC_GRACE_MS, type MediaBlobDescriptor, type MediaBlobRef } from "./contract.ts";
-import { ChunkedMediaStore } from "./store.ts";
+import { type BlobChunk, ChunkedMediaStore } from "./store.ts";
 
 export class MemoryMediaStore extends ChunkedMediaStore {
 	protected readonly chunkSize = 256 * 1024;
-	readonly #blobs = new Map<MediaBlobRef, { descriptor: MediaBlobDescriptor; chunks: Uint8Array[] }>();
+	readonly #blobs = new Map<MediaBlobRef, { descriptor: MediaBlobDescriptor; chunks: BlobChunk[] }>();
 	readonly #owners = new Map<string, Set<MediaBlobRef>>();
 
 	protected async renew(descriptor: MediaBlobDescriptor): Promise<void> {
@@ -14,15 +14,16 @@ export class MemoryMediaStore extends ChunkedMediaStore {
 			blob.descriptor = { ...descriptor };
 		}
 	}
-	protected async publish(descriptor: MediaBlobDescriptor, stream: AsyncIterable<Uint8Array>): Promise<void> {
-		const chunks: Uint8Array[] = [];
-		for await (const bytes of stream) {
-			chunks.push(bytes);
+	protected async publish(descriptor: MediaBlobDescriptor, stream: AsyncIterable<BlobChunk>): Promise<void> {
+		const chunks: BlobChunk[] = [];
+		for await (const chunk of stream) {
+			chunks.push(chunk);
 		}
 		this.#blobs.set(descriptor.ref, { descriptor: { ...descriptor }, chunks });
 	}
-	protected async chunk(ref: MediaBlobRef, index: number): Promise<Uint8Array | undefined> {
-		return this.#blobs.get(ref)?.chunks[index]?.slice();
+	protected async chunk(ref: MediaBlobRef, index: number): Promise<BlobChunk | undefined> {
+		const chunk = this.#blobs.get(ref)?.chunks[index];
+		return chunk && { bytes: chunk.bytes.slice(), sha256: chunk.sha256 };
 	}
 	async stat(ref: MediaBlobRef): Promise<MediaBlobDescriptor | undefined> {
 		const blob = this.#blobs.get(ref);

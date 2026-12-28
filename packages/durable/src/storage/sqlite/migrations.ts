@@ -142,6 +142,7 @@ export function createSqliteMigrations(schema: SqliteSchema): readonly SqliteMig
 			ref TEXT NOT NULL,
 			chunk_index INTEGER NOT NULL,
 			bytes BLOB NOT NULL,
+			sha256 TEXT NOT NULL,
 			PRIMARY KEY (ref, chunk_index)
 		) STRICT, WITHOUT ROWID`,
 		`CREATE TABLE ${tables.mediaBlobRefs} (

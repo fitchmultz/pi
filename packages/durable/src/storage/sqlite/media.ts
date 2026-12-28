@@ -1,7 +1,7 @@
 // Content-addressed SQLite media, with raw chunks small enough for Durable Object bindings and result rows.
 import type { SqliteDatabase, SqliteExecutor } from "@earendil-works/chord/sqlite";
 import { DEFAULT_MEDIA_GC_GRACE_MS, type MediaBlobDescriptor, type MediaBlobRef } from "../../media/contract.ts";
-import { ChunkedMediaStore } from "../../media/store.ts";
+import { type BlobChunk, ChunkedMediaStore } from "../../media/store.ts";
 import type { SqliteSchema } from "./schema.ts";
 import { insertRows, runForEach } from "./statements.ts";
 
@@ -26,7 +26,7 @@ export class SqliteMediaStore extends ChunkedMediaStore {
 			await db.run(`UPDATE ${this.#tables.mediaBlobs} SET created_at = ? WHERE ref = ?`, createdAt, ref);
 		});
 	}
-	protected publish(descriptor: MediaBlobDescriptor, chunks: AsyncIterable<Uint8Array>): Promise<void> {
+	protected publish(descriptor: MediaBlobDescriptor, chunks: AsyncIterable<BlobChunk>): Promise<void> {
 		const { mediaBlobs, mediaBlobChunks } = this.#tables;
 		const { ref, sha256, size, mimeType, filename, createdAt } = descriptor;
 		// An external reader may use this very database (another prefix on the same Durable Object).
@@ -35,12 +35,13 @@ export class SqliteMediaStore extends ChunkedMediaStore {
 		return this.#run(async (db) => {
 			try {
 				let index = 0;
-				for await (const bytes of chunks) {
+				for await (const chunk of chunks) {
 					await db.run(
-						`INSERT INTO ${mediaBlobChunks} (ref, chunk_index, bytes) VALUES (?, ?, ?)`,
+						`INSERT INTO ${mediaBlobChunks} (ref, chunk_index, bytes, sha256) VALUES (?, ?, ?, ?)`,
 						staging,
 						index++,
-						bytes,
+						chunk.bytes,
+						chunk.sha256,
 					);
 				}
 				await db.transaction(async (tx) => {
@@ -80,15 +81,14 @@ export class SqliteMediaStore extends ChunkedMediaStore {
 		return filename === null ? descriptor : { ...descriptor, filename };
 	}
 
-	protected async chunk(ref: MediaBlobRef, index: number): Promise<Uint8Array | undefined> {
-		const row = await this.#run((db) =>
-			db.get<{ bytes: Uint8Array }>(
-				`SELECT bytes FROM ${this.#tables.mediaBlobChunks} WHERE ref = ? AND chunk_index = ?`,
+	protected chunk(ref: MediaBlobRef, index: number): Promise<BlobChunk | undefined> {
+		return this.#run((db) =>
+			db.get<BlobChunk>(
+				`SELECT bytes, sha256 FROM ${this.#tables.mediaBlobChunks} WHERE ref = ? AND chunk_index = ?`,
 				ref,
 				index,
 			),
 		);
-		return row?.bytes;
 	}
 
 	protected override chunkCount(ref: MediaBlobRef): Promise<number> {

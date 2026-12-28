@@ -2,7 +2,7 @@
 	"compilerOptions": {
 		"strict": true,
 		"target": "ES2024",
-		"lib": ["ES2024", "DOM", "DOM.Iterable"],
+		"lib": ["ES2024", "ES2026.TypedArrays", "DOM", "DOM.Iterable"],
 		"module": "NodeNext",
 		"moduleResolution": "NodeNext",
 		"jsx": "react-jsx",

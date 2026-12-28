@@ -6,6 +6,7 @@ import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { IDBKeyRange as FakeIDBKeyRange, IDBObjectStore as FakeIDBObjectStore, IDBFactory } from "fake-indexeddb";
 import { describe, expect, it, vi } from "vitest";
 import { durableObjectStorage } from "../../chord/test/sqlite/helpers.ts";
+import { CorruptMediaError } from "../src/media/store.ts";
 import { IndexedDbStorage } from "../src/storage/indexeddb.ts";
 import { DurableObjectSqliteDatabase, openDurableObjectSqliteStorage } from "../src/storage/sqlite/cloudflare.ts";
 import { applySqliteMigrations, SQLITE_MIGRATIONS } from "../src/storage/sqlite/migrations.ts";
@@ -69,7 +70,7 @@ describe("SQLite media", () => {
 		const storage = await openDurableObjectSqliteStorage(host);
 		const descriptor = await storage.media.put(pdf(100), info);
 		await storage.close(context);
-		sqlite.exec("INSERT INTO media_blob_chunks VALUES ('stage:incomplete', 0, zeroblob(100))");
+		sqlite.exec("INSERT INTO media_blob_chunks VALUES ('stage:incomplete', 0, zeroblob(100), 'incomplete')");
 		const reopened = await openDurableObjectSqliteStorage(host);
 		try {
 			expect(await reopened.conversation(ROOT_CONVERSATION_ID, context)).toEqual({ id: ROOT_CONVERSATION_ID });
@@ -99,7 +100,7 @@ describe("SQLite media", () => {
 					throw new Error("string or blob too big: SQLITE_TOOBIG");
 				}
 			}
-			if (sql.startsWith("SELECT bytes FROM pi_media_blob_chunks")) {
+			if (sql.startsWith("SELECT bytes, sha256 FROM pi_media_blob_chunks")) {
 				selected.push(Number(bindings[1]));
 			}
 			return exec(sql, ...bindings);
@@ -157,6 +158,7 @@ describe("SQLite media", () => {
 			const bytes = pdf(chunk + 1);
 			const { ref } = await source.media.put(bytes, info);
 			sqlite.exec("UPDATE media_blob_chunks SET bytes = zeroblob(1) WHERE chunk_index = 1");
+			await expect(source.media.read(ref, { offset: chunk, length: 1 })).rejects.toThrow(CorruptMediaError);
 			expect(await source.media.verify(ref)).toEqual({ kind: "corrupt" });
 			sqlite.exec(
 				"CREATE TRIGGER refuse BEFORE INSERT ON media_blobs BEGIN SELECT RAISE(ABORT, 'descriptor failed'); END",
@@ -334,7 +336,11 @@ describe("IndexedDB media", () => {
 			const chunks = db.transaction("media_blob_chunks", "readwrite").objectStore("media_blob_chunks");
 			const row: unknown = await result(chunks.get([ref, 2]));
 			expect(row).toMatchObject({ ref, index: 2, bytes: bytes.slice(2 * chunk, 3 * chunk).buffer });
-			await result(chunks.put({ ref, index: 2, bytes: new ArrayBuffer(chunk) }));
+			if (typeof row !== "object" || row === null) {
+				throw new Error("Missing chunk");
+			}
+			await result(chunks.put({ ...row, bytes: new ArrayBuffer(chunk) }));
+			await expect(storage.media.read(ref, { offset: 2 * chunk, length: 1 })).rejects.toThrow(CorruptMediaError);
 			expect(await storage.media.verify(ref)).toEqual({ kind: "corrupt" });
 			await storage.media.put(bytes, info);
 			expect((await storage.media.verify(ref)).kind).toBe("present");

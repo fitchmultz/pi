@@ -3,7 +3,7 @@ import type { ChordStore, OwnerTable, SeriesCommit, StagedWrite, WhereNode } fro
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { toError } from "../../env/index.ts";
 import { DEFAULT_MEDIA_GC_GRACE_MS, type MediaBlobDescriptor, type MediaBlobRef } from "../../media/contract.ts";
-import { ChunkedMediaStore, CorruptMediaError } from "../../media/store.ts";
+import { type BlobChunk, ChunkedMediaStore, CorruptMediaError } from "../../media/store.ts";
 import { fromBase64, toBase64 } from "../../tools/image-processor.ts";
 
 export type MediaTables = {
@@ -13,7 +13,7 @@ export type MediaTables = {
 };
 
 type DescriptorRow = { sha256: string; size: number; mime_type: string; filename: string; created_at: number };
-type ChunkRow = { data_base64: string; byte_length: number };
+type ChunkRow = { data_base64: string; byte_length: number; sha256: string };
 type StorageCall = <T>(run: () => Promise<T>) => Promise<T>;
 
 // 174,764 base64 characters leave room for the commit envelope under Chord's 1 MiB link limit.
@@ -50,7 +50,7 @@ export class StoreMedia extends ChunkedMediaStore {
 		});
 	}
 
-	protected publish(descriptor: MediaBlobDescriptor, chunks: AsyncIterable<Uint8Array>): Promise<void> {
+	protected publish(descriptor: MediaBlobDescriptor, chunks: AsyncIterable<BlobChunk>): Promise<void> {
 		return this.#call(async () => {
 			const { mediaBlobs, mediaBlobChunks } = this.#tables;
 			const { ref, createdAt } = descriptor;
@@ -60,11 +60,12 @@ export class StoreMedia extends ChunkedMediaStore {
 			let writes = [remove(mediaBlobs, where), remove(mediaBlobChunks, where)];
 			let index = 0;
 			try {
-				for await (const bytes of chunks) {
+				for await (const { bytes, sha256 } of chunks) {
 					writes.push(
 						put(mediaBlobChunks, {
 							ref,
 							chunk_index: index,
+							sha256,
 							data_base64: toBase64(bytes),
 							byte_length: bytes.length,
 							created_at: createdAt,
@@ -103,7 +104,7 @@ export class StoreMedia extends ChunkedMediaStore {
 		};
 	}
 
-	protected async chunk(ref: MediaBlobRef, index: number): Promise<Uint8Array | undefined> {
+	protected async chunk(ref: MediaBlobRef, index: number): Promise<BlobChunk | undefined> {
 		const row = await this.#call(() =>
 			this.#store.read(
 				(db) => db.get<ChunkRow>(this.#tables.mediaBlobChunks.sql.get, ref, index),
@@ -123,7 +124,7 @@ export class StoreMedia extends ChunkedMediaStore {
 		if (bytes.length !== row.byte_length) {
 			throw new CorruptMediaError(ref);
 		}
-		return bytes;
+		return { bytes, sha256: row.sha256 };
 	}
 
 	protected override chunkCount(ref: MediaBlobRef): Promise<number> {

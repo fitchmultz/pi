@@ -12,7 +12,7 @@ import {
 	type MediaBlobRef,
 	type MediaBlobStore,
 } from "../media/contract.ts";
-import { ChunkedMediaStore, CorruptMediaError } from "../media/store.ts";
+import { type BlobChunk, ChunkedMediaStore, CorruptMediaError } from "../media/store.ts";
 import type {
 	CommitResult,
 	ConversationId,
@@ -1309,7 +1309,7 @@ export class IndexedDbStorage implements Storage {
 }
 
 type MediaOwner = { owner: string; refs: MediaBlobRef[] };
-type MediaChunk = { ref: MediaBlobRef; index: number; bytes: ArrayBuffer; createdAt: number };
+type MediaChunk = { ref: MediaBlobRef; index: number; bytes: ArrayBuffer; sha256: string; createdAt: number };
 
 async function claimMedia(transaction: IDBTransaction, refs: readonly MediaBlobRef[], owner: string): Promise<void> {
 	if (refs.length === 0) return;
@@ -1335,7 +1335,7 @@ class IndexedDbMediaStore extends ChunkedMediaStore {
 		this.#transaction = transaction;
 	}
 
-	protected async publish(descriptor: MediaBlobDescriptor, chunks: AsyncIterable<Uint8Array>): Promise<void> {
+	protected async publish(descriptor: MediaBlobDescriptor, chunks: AsyncIterable<BlobChunk>): Promise<void> {
 		// Awaiting external reads would auto-commit an IndexedDB transaction. Persist one chunk at a time,
 		// hiding any corrupt descriptor as soon as repair starts. Only a complete upload gets a descriptor.
 		const { ref, createdAt } = descriptor;
@@ -1348,8 +1348,8 @@ class IndexedDbMediaStore extends ChunkedMediaStore {
 					await requestResult(tx.objectStore(STORES.mediaBlobs).delete(ref));
 					await requestResult(store.delete(compoundIdRange([ref], 0, MAX_KEY)));
 				}
-				const bytes = new Uint8Array(chunk).buffer;
-				await requestResult(store.add({ ref, index, bytes, createdAt } satisfies MediaChunk));
+				const bytes = new Uint8Array(chunk.bytes).buffer;
+				await requestResult(store.add({ ref, index, bytes, sha256: chunk.sha256, createdAt } satisfies MediaChunk));
 			});
 			index++;
 		}
@@ -1367,14 +1367,14 @@ class IndexedDbMediaStore extends ChunkedMediaStore {
 		);
 	}
 
-	protected chunk(ref: MediaBlobRef, index: number): Promise<Uint8Array | undefined> {
+	protected chunk(ref: MediaBlobRef, index: number): Promise<BlobChunk | undefined> {
 		return this.#transaction(STORES.mediaBlobChunks, "readonly", async (tx) => {
 			const row = await requestResult(
 				tx.objectStore(STORES.mediaBlobChunks).get([ref, index]) as IDBRequest<MediaChunk | undefined>,
 			);
 			if (!row) return undefined;
 			if (!(row.bytes instanceof ArrayBuffer)) throw new CorruptMediaError(ref);
-			return new Uint8Array(row.bytes);
+			return { bytes: new Uint8Array(row.bytes), sha256: row.sha256 };
 		});
 	}
 

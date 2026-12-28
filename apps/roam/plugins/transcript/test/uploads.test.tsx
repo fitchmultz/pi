@@ -471,7 +471,7 @@ describe("a draft's uploads", () => {
 		assert.deepEqual(aborted, ["demo.mp4", "memo.wav"], "notice Cancel aborted remaining active upload");
 		assert.equal(focusCount, 1, "notice Cancel returned focus to composer");
 		assert.deepEqual(uploads.active(), []);
-		await waitFor(() => assert.equal(document.querySelector("[data-upload-active]"), null));
+		await waitFor(() => assert.ok(document.querySelector("[data-upload-active]") === null));
 
 		// Coexisting waiting send + new active draft upload: both notices show byte progress & Cancel, and waiting Cancel aborts cleanly.
 		aborted.length = 0;
@@ -503,7 +503,7 @@ describe("a draft's uploads", () => {
 		fireEvent.click(cancelWaiting);
 		assert.deepEqual(aborted, ["waiting.mp4"], "waiting Cancel aborted only the waiting send's upload");
 		assert.equal(await waitingSend.landed, undefined, "cancelled waiting send resolves undefined");
-		await waitFor(() => assert.equal(document.querySelector("[data-upload-waiting]"), null));
+		await waitFor(() => assert.ok(document.querySelector("[data-upload-waiting]") === null));
 		assert.ok(document.querySelector("[data-upload-active]") !== null, "active draft upload unaffected");
 
 		uploads.cancelActive();

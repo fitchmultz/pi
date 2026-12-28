@@ -51,7 +51,14 @@ export const MediaBlobs = defineTable("media_blobs", {
 
 export const MediaBlobChunks = defineTable("media_blob_chunks", {
 	version: 1,
-	columns: { ref: str(), chunk_index: int(), created_at: int(), byte_length: int(), data_base64: str() },
+	columns: {
+		ref: str(),
+		chunk_index: int(),
+		created_at: int(),
+		byte_length: int(),
+		data_base64: str(),
+		sha256: str(),
+	},
 	key: ["ref", "chunk_index"],
 });
 

@@ -171,10 +171,10 @@ await it("loads only on intent, carries out the chosen action, keeps downloads o
 		assert.ok(saved);
 		const focused: HTMLElement = type === "audio" ? player : link;
 		focused.focus();
-		assert.equal(document.activeElement, focused);
+		assert.ok(document.activeElement === focused);
 		player.dispatchEvent(new Event("error"));
-		await waitFor(() => assert.equal(document.querySelector(selector), null));
-		await waitFor(() => assert.equal(document.activeElement, type === "audio" ? saved : link));
+		await waitFor(() => assert.ok(document.querySelector(selector) === null));
+		await waitFor(() => assert.ok(document.activeElement === (type === "audio" ? saved : link)));
 		assert.ok(
 			document.body.textContent.includes(`[${type === "audio" ? "Audio" : "Video"} unavailable: unable to decode]`),
 		);
@@ -264,17 +264,17 @@ await it("offers only Download for archives and for PDFs without a browser viewe
 	assert.equal(document.documentElement.scrollWidth, document.documentElement.clientWidth);
 	assert.equal(window.matchMedia("(prefers-color-scheme: dark)").matches, true);
 	await page.user.tab();
-	assert.equal(document.activeElement, buttons[0]);
+	assert.ok(document.activeElement === buttons[0]);
 	const card = buttons[0].closest("article");
 	assert.ok(card);
 	await page.user.keyboard("{Enter}");
-	assert.equal(document.activeElement, card);
+	assert.ok(document.activeElement === card);
 	transfer.resolve(undefined);
-	await waitFor(() => assert.equal(document.activeElement, card.querySelector("a[download]")));
+	await waitFor(() => assert.ok(document.activeElement === card.querySelector("a[download]")));
 	await page.user.click(buttons[1]);
 	await waitFor(() => assert.equal(clicked.mock.callCount(), 2));
 	assert.equal(opened.mock.callCount(), 0);
-	assert.equal(document.querySelector('iframe, a[target="_blank"], [data-media-action="preview"]'), null);
+	assert.ok(document.querySelector('iframe, a[target="_blank"], [data-media-action="preview"]') === null);
 	page.render(null);
 	await waitFor(() => assert.equal(urls.state(pdf).kind, "loading"));
 });
@@ -316,7 +316,7 @@ await it("hands an in-flight preview to its committed row, sharing bytes but not
 	assert.equal(previews().length, 1);
 	pending.resolve(undefined);
 	await waitFor(() => assert.ok(document.querySelector('iframe[title="report.pdf"]')));
-	assert.equal(document.querySelector('iframe[title="duplicate.pdf"]'), null);
+	assert.ok(document.querySelector('iframe[title="duplicate.pdf"]') === null);
 	await page.user.click(previews()[0]);
 	await waitFor(() => assert.ok(document.querySelector('iframe[title="duplicate.pdf"]')));
 	assert.equal(reads, 1);

@@ -10,8 +10,8 @@ import {
 	type MediaRange,
 	readMediaRange,
 } from "../../media/contract.ts";
-import { mediaHash } from "../../media/sha256.ts";
-import { ChunkedMediaStore, CorruptMediaError } from "../../media/store.ts";
+import { mediaHash, sha256Hex } from "../../media/sha256.ts";
+import { type BlobChunk, ChunkedMediaStore, CorruptMediaError } from "../../media/store.ts";
 import type { Seq, StorageWrite } from "../../types.ts";
 import { assertValidRefs, CLAIMS_FILE, type ConfirmedMediaClaimOp, JsonlClaimsLog, sha256FromRef } from "./claims.ts";
 
@@ -19,7 +19,8 @@ export type { ConfirmedMediaClaimOp, JsonlMediaClaimWrite } from "./claims.ts";
 
 export const JSONL_MEDIA_CHUNK_BYTES = 256 * 1024;
 
-const BLOB_BIN_PATTERN = /^([0-9a-f]{64})\.bin$/;
+const BLOB_DATA_PATTERN = /^([0-9a-f]{64})\.(bin|sha256)$/;
+const DIGEST_WIDTH = 64; // Hex SHA-256. A seek reads just the digest of the touched chunk.
 const BLOB_META_PATTERN = /^([0-9a-f]{64})\.json$/;
 const textDecoder = new TextDecoder("utf-8", { fatal: true });
 
@@ -46,8 +47,7 @@ type ActiveBlobHandle =
 type ActiveBlobScope = {
 	count: number;
 	descriptorSize: number | undefined;
-	opening: Promise<ActiveBlobHandle> | undefined;
-	handle: ActiveBlobHandle | undefined;
+	readonly files: Map<"bin" | "sha256", Promise<ActiveBlobHandle>>;
 };
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -115,11 +115,10 @@ const parseDescriptorJson = (raw: Uint8Array, ref: MediaBlobRef, sha256: string)
 	return { ref, sha256, ...fields };
 };
 
-const collectBlobFiles = (
-	entries: readonly FileInfo[],
-): { readonly metaFiles: Map<string, FileInfo>; readonly binFiles: Map<string, FileInfo> } => {
+const collectBlobFiles = (entries: readonly FileInfo[]) => {
 	const metaFiles = new Map<string, FileInfo>();
 	const binFiles = new Map<string, FileInfo>();
+	const digestFiles = new Map<string, FileInfo>();
 	for (const entry of entries) {
 		if (entry.kind !== "file") {
 			continue;
@@ -129,12 +128,13 @@ const collectBlobFiles = (
 			metaFiles.set(metaMatch[1], entry);
 			continue;
 		}
-		const binMatch = BLOB_BIN_PATTERN.exec(entry.name);
-		if (binMatch?.[1] !== undefined) {
-			binFiles.set(binMatch[1], entry);
+		const match = BLOB_DATA_PATTERN.exec(entry.name);
+		if (match?.[1] !== undefined) {
+			const files = match[2] === "bin" ? binFiles : digestFiles;
+			files.set(match[1], entry);
 		}
 	}
-	return { metaFiles, binFiles };
+	return { metaFiles, binFiles, digestFiles };
 };
 
 /** Sidecar media blob and claims store for `JsonlStorage`. */
@@ -211,19 +211,19 @@ export class JsonlMediaBlobStore extends ChunkedMediaStore {
 	private async *hashVerifiedChunks(
 		reader: MediaByteReader,
 		descriptor: MediaBlobDescriptor,
-	): AsyncIterable<Uint8Array> {
+	): AsyncIterable<BlobChunk> {
 		const hash = mediaHash();
 		for (let offset = 0; offset < descriptor.size; offset += this.chunkSize) {
 			const bytes = await readMediaRange(reader, offset, this.chunkSize);
 			hash.update(bytes);
-			yield bytes;
+			yield { bytes, sha256: sha256Hex(bytes) };
 		}
 		if (hash.digest() !== descriptor.sha256) {
 			throw new Error("Media changed while reading");
 		}
 	}
 
-	protected override async publish(descriptor: MediaBlobDescriptor, chunks: AsyncIterable<Uint8Array>): Promise<void> {
+	protected override async publish(descriptor: MediaBlobDescriptor, chunks: AsyncIterable<BlobChunk>): Promise<void> {
 		this.assertUsable();
 		if (this.readOnly) {
 			throw this.createReadOnlyError();
@@ -236,10 +236,23 @@ export class JsonlMediaBlobStore extends ChunkedMediaStore {
 		const tempMetaPath = await this.joinBlobs(`.tmp-${token}.json`, context);
 		const finalMetaPath = await this.joinBlobs(`${descriptor.sha256}.json`, context);
 
-		const staged = { bin: false, meta: false };
+		const tempHashes = await this.joinBlobs(`.tmp-${token}.sha256`, context);
+		const staged = { bin: false, meta: false, hashes: false };
 		this.activePublishes.add(descriptor.sha256);
 		try {
-			await this.writeStagedBlob(tempBinPath, descriptor.ref, chunks, staged, context);
+			const hashes = await this.writeStagedBlob(tempBinPath, descriptor.ref, chunks, staged, context);
+			// A single chunk's digest is the blob ref. Keep multi-chunk files raw and their descriptors constant-size.
+			if (hashes.length > 1) {
+				staged.hashes = true;
+				const saved = await this.fs.writeFile(tempHashes, hashes.join(""), context);
+				if (!saved.ok) {
+					throw errorFromFile("write of chunk digests", saved.error);
+				}
+				const flushed = await this.fs.flushFile(tempHashes, context);
+				if (!flushed.ok) {
+					throw errorFromFile("flush of chunk digests", flushed.error);
+				}
+			}
 			await this.writeStagedMeta(tempMetaPath, descriptor, staged, context);
 
 			// Serialize the final .bin -> .json rename publication with GC so GC can never delete an in-flight blob.
@@ -251,6 +264,14 @@ export class JsonlMediaBlobStore extends ChunkedMediaStore {
 					throw errorFromFile(`rename of blob ${descriptor.ref}`, renamed.error);
 				}
 				staged.bin = false;
+				if (staged.hashes) {
+					const path = await this.joinBlobs(`${descriptor.sha256}.sha256`, context);
+					const moved = await this.fs.renameFile(tempHashes, path, context);
+					if (!moved.ok) {
+						throw errorFromFile("rename of chunk digests", moved.error);
+					}
+					staged.hashes = false;
+				}
 
 				const flushedDirAfterBin = await this.fs.flushDir(this.blobsDir, context);
 				if (!flushedDirAfterBin.ok) {
@@ -269,6 +290,9 @@ export class JsonlMediaBlobStore extends ChunkedMediaStore {
 				}
 			});
 		} catch (error) {
+			if (staged.hashes) {
+				await this.fs.remove(tempHashes, { force: true }, context).catch(() => undefined);
+			}
 			if (staged.bin) {
 				await this.fs.remove(tempBinPath, { force: true }, context).catch(() => undefined);
 			}
@@ -411,29 +435,40 @@ export class JsonlMediaBlobStore extends ChunkedMediaStore {
 		}
 	}
 
-	protected override async chunk(ref: MediaBlobRef, index: number): Promise<Uint8Array | undefined> {
+	protected override async chunk(ref: MediaBlobRef, index: number): Promise<BlobChunk | undefined> {
 		this.assertUsable();
 		const sha256 = sha256FromRef(ref);
 		if (sha256 === undefined || !Number.isSafeInteger(index) || index < 0) {
 			return undefined;
 		}
 		const context = BACKGROUND_CONTEXT;
-		const offset = index * this.chunkSize;
-		const scope = this.openScopes.get(ref);
-		if (scope !== undefined) {
-			const handle = await this.resolveScopeHandle(scope, ref, sha256, context);
-			if (handle.kind !== "missing" && scope.descriptorSize !== undefined && handle.size !== scope.descriptorSize) {
+		const scope = this.acquireScope(ref);
+		if (!scope) {
+			return undefined;
+		}
+		try {
+			const handle = await this.resolveScopeHandle(scope, ref, sha256, "bin");
+			if (handle.kind === "missing") {
+				return undefined;
+			}
+			if (scope.descriptorSize !== undefined && handle.size !== scope.descriptorSize) {
 				throw new CorruptMediaError(ref);
 			}
-			return this.readChunkFromHandle(handle, ref, offset, context);
-		}
-		const handle = await this.openBlobHandle(ref, sha256, context);
-		try {
-			return await this.readChunkFromHandle(handle, ref, offset, context);
-		} finally {
-			if (handle.kind === "reader") {
-				await handle.reader.close(context);
+			const bytes = await this.readChunkFromHandle(handle, ref, index * this.chunkSize, this.chunkSize, context);
+			if (!bytes) {
+				return undefined;
 			}
+			if (handle.size <= this.chunkSize) {
+				return { bytes, sha256 };
+			}
+			const hashes = await this.resolveScopeHandle(scope, ref, sha256, "sha256");
+			const digest = await this.readChunkFromHandle(hashes, ref, index * DIGEST_WIDTH, DIGEST_WIDTH, context);
+			if (digest?.length !== DIGEST_WIDTH) {
+				throw new CorruptMediaError(ref);
+			}
+			return { bytes, sha256: String.fromCharCode(...digest) };
+		} finally {
+			await this.releaseScope(ref, scope);
 		}
 	}
 
@@ -588,11 +623,13 @@ export class JsonlMediaBlobStore extends ChunkedMediaStore {
 	private async writeStagedBlob(
 		tempBinPath: string,
 		ref: MediaBlobRef,
-		chunks: AsyncIterable<Uint8Array>,
+		chunks: AsyncIterable<BlobChunk>,
 		staged: { bin: boolean },
 		context: Context,
-	): Promise<void> {
-		for await (const chunk of chunks) {
+	): Promise<string[]> {
+		const hashes: string[] = [];
+		for await (const { bytes: chunk, sha256 } of chunks) {
+			hashes.push(sha256);
 			const written = staged.bin
 				? await this.fs.appendFile(tempBinPath, chunk, context)
 				: await this.fs.writeFile(tempBinPath, chunk, context);
@@ -612,6 +649,7 @@ export class JsonlMediaBlobStore extends ChunkedMediaStore {
 		if (!flushedBin.ok) {
 			throw errorFromFile(`flush of temporary blob ${ref}`, flushedBin.error);
 		}
+		return hashes;
 	}
 
 	private async writeStagedMeta(
@@ -637,7 +675,7 @@ export class JsonlMediaBlobStore extends ChunkedMediaStore {
 		expectedSize: number,
 		scope: ActiveBlobScope | undefined,
 	): Promise<boolean> {
-		const handle = scope?.handle;
+		const handle = await scope?.files.get("bin");
 		if (handle !== undefined) {
 			return handle.kind !== "missing" && handle.size === expectedSize;
 		}
@@ -658,7 +696,7 @@ export class JsonlMediaBlobStore extends ChunkedMediaStore {
 		}
 		let scope = this.openScopes.get(ref);
 		if (scope === undefined) {
-			scope = { count: 0, descriptorSize: undefined, opening: undefined, handle: undefined };
+			scope = { count: 0, descriptorSize: undefined, files: new Map() };
 			this.openScopes.set(ref, scope);
 		}
 		scope.count += 1;
@@ -676,46 +714,30 @@ export class JsonlMediaBlobStore extends ChunkedMediaStore {
 		if (this.openScopes.get(ref) === scope) {
 			this.openScopes.delete(ref);
 		}
-		let handle = scope.handle;
-		if (handle === undefined && scope.opening !== undefined) {
-			handle = await scope.opening.catch(() => undefined);
-		}
-		scope.handle = undefined;
-		scope.opening = undefined;
-		if (handle?.kind === "reader") {
-			await handle.reader.close(BACKGROUND_CONTEXT).catch(() => undefined);
+		for (const opening of scope.files.values()) {
+			const handle = await opening.catch(() => undefined);
+			if (handle?.kind === "reader") {
+				await handle.reader.close(BACKGROUND_CONTEXT).catch(() => undefined);
+			}
 		}
 	}
 
-	private async resolveScopeHandle(
+	private resolveScopeHandle(
 		scope: ActiveBlobScope,
 		ref: MediaBlobRef,
 		sha256: string,
-		context: Context,
+		suffix: "bin" | "sha256",
 	): Promise<ActiveBlobHandle> {
-		if (scope.handle !== undefined) {
-			return scope.handle;
+		let handle = scope.files.get(suffix);
+		if (!handle) {
+			handle = this.openBlobHandle(ref, `${sha256}.${suffix}`, BACKGROUND_CONTEXT);
+			scope.files.set(suffix, handle);
 		}
-		if (scope.opening === undefined) {
-			const opening = this.openBlobHandle(ref, sha256, context).then(
-				(handle) => {
-					scope.handle = handle;
-					return handle;
-				},
-				(error: unknown) => {
-					if (scope.opening === opening) {
-						scope.opening = undefined;
-					}
-					throw error;
-				},
-			);
-			scope.opening = opening;
-		}
-		return scope.opening;
+		return handle;
 	}
 
-	private async openBlobHandle(ref: MediaBlobRef, sha256: string, context: Context): Promise<ActiveBlobHandle> {
-		const binPath = await this.joinBlobs(`${sha256}.bin`, context);
+	private async openBlobHandle(ref: MediaBlobRef, name: string, context: Context): Promise<ActiveBlobHandle> {
+		const binPath = await this.joinBlobs(name, context);
 		if (typeof this.fs.openBinaryReader === "function") {
 			const opened = await this.fs.openBinaryReader(binPath, undefined, context);
 			if (opened.ok) {
@@ -751,6 +773,7 @@ export class JsonlMediaBlobStore extends ChunkedMediaStore {
 		handle: ActiveBlobHandle,
 		ref: MediaBlobRef,
 		offset: number,
+		length: number,
 		context: Context,
 	): Promise<Uint8Array | undefined> {
 		switch (handle.kind) {
@@ -760,9 +783,9 @@ export class JsonlMediaBlobStore extends ChunkedMediaStore {
 				if (offset >= handle.bytes.length) {
 					return undefined;
 				}
-				return handle.bytes.subarray(offset, Math.min(handle.bytes.length, offset + this.chunkSize));
+				return handle.bytes.subarray(offset, Math.min(handle.bytes.length, offset + length));
 			case "reader":
-				return this.readChunkFromReader(handle.reader, ref, offset, context);
+				return this.readChunkFromReader(handle.reader, ref, offset, length, context);
 		}
 	}
 
@@ -770,22 +793,23 @@ export class JsonlMediaBlobStore extends ChunkedMediaStore {
 		reader: BinaryReader,
 		ref: MediaBlobRef,
 		offset: number,
+		length: number,
 		context: Context,
 	): Promise<Uint8Array | undefined> {
-		const first = await reader.read(offset, this.chunkSize, context);
+		const first = await reader.read(offset, length, context);
 		if (!first.ok) {
 			if (first.error.code === "not_found") {
 				return undefined;
 			}
 			throw errorFromFile(`read of blob ${ref}`, first.error);
 		}
-		if (first.value.length === this.chunkSize) {
+		if (first.value.length === length) {
 			return first.value;
 		}
 		const parts: Uint8Array[] = first.value.length > 0 ? [first.value] : [];
 		let total = first.value.length;
-		while (total < this.chunkSize) {
-			const next = await reader.read(offset + total, this.chunkSize - total, context);
+		while (total < length) {
+			const next = await reader.read(offset + total, length - total, context);
 			if (!next.ok) {
 				throw errorFromFile(`read of blob ${ref}`, next.error);
 			}
@@ -821,9 +845,10 @@ export class JsonlMediaBlobStore extends ChunkedMediaStore {
 			throw errorFromFile("listing blobs directory", listed.error);
 		}
 		const cutoff = Date.now() - olderThanMs;
-		const { metaFiles, binFiles } = collectBlobFiles(listed.value);
-		const deleted = await this.sweepPublishedBlobs(metaFiles, binFiles, cutoff, context);
-		await this.sweepOrphanBins(metaFiles, binFiles, cutoff, context);
+		const { metaFiles, binFiles, digestFiles } = collectBlobFiles(listed.value);
+		const deleted = await this.sweepPublishedBlobs(metaFiles, binFiles, digestFiles, cutoff, context);
+		await this.sweepOrphanFiles(metaFiles, binFiles, cutoff, context);
+		await this.sweepOrphanFiles(metaFiles, digestFiles, cutoff, context);
 		if (deleted > 0 && this.fsync) {
 			const flushed = await this.fs.flushDir(this.blobsDir, context);
 			if (!flushed.ok) {
@@ -836,6 +861,7 @@ export class JsonlMediaBlobStore extends ChunkedMediaStore {
 	private async sweepPublishedBlobs(
 		metaFiles: ReadonlyMap<string, FileInfo>,
 		binFiles: ReadonlyMap<string, FileInfo>,
+		digestFiles: ReadonlyMap<string, FileInfo>,
 		cutoff: number,
 		context: Context,
 	): Promise<number> {
@@ -860,11 +886,13 @@ export class JsonlMediaBlobStore extends ChunkedMediaStore {
 			if (!removedMeta.ok) {
 				throw errorFromFile(`removal of descriptor ${ref}`, removedMeta.error);
 			}
-			const binInfo = binFiles.get(sha256);
-			if (binInfo !== undefined) {
-				const removedBin = await this.fs.remove(binInfo.path, { force: true }, context);
-				if (!removedBin.ok) {
-					throw errorFromFile(`removal of blob ${ref}`, removedBin.error);
+			for (const file of [binFiles.get(sha256), digestFiles.get(sha256)]) {
+				if (!file) {
+					continue;
+				}
+				const removed = await this.fs.remove(file.path, { force: true }, context);
+				if (!removed.ok) {
+					throw errorFromFile(`removal of blob ${ref}`, removed.error);
 				}
 			}
 			deleted += 1;
@@ -872,7 +900,7 @@ export class JsonlMediaBlobStore extends ChunkedMediaStore {
 		return deleted;
 	}
 
-	private async sweepOrphanBins(
+	private async sweepOrphanFiles(
 		metaFiles: ReadonlyMap<string, FileInfo>,
 		binFiles: ReadonlyMap<string, FileInfo>,
 		cutoff: number,

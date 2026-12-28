@@ -64,7 +64,7 @@ await it("shows distinct file icons and compact metadata on a narrow screen befo
 		cards.map((card) => Array.from(card.querySelectorAll('[data-variant="soft"]'), (chip) => chip.textContent)),
 		[["0:08"], ["1:05", "1.3 MB"], ["11 pages", "25 kB"], []],
 	);
-	assert.equal(document.querySelector("audio, video, iframe"), null);
+	assert.ok(document.querySelector("audio, video, iframe") === null);
 });
 
 await it("recovers a withdrawn playback address without losing the position, speed, or download", async (t) => {
@@ -141,8 +141,8 @@ await it("reads browser duration and controls each player's speed with the keybo
 		await speeds.findByRole("button", { name: "1x", pressed: true });
 		speeds.getByRole("button", { name: "1x" }).focus();
 		player.dispatchEvent(new Event("error"));
-		await waitFor(() => assert.equal(document.activeElement, card.querySelector("a[download]")));
-		assert.equal(within(card).queryByRole("group", { name: "Playback speed" }), null);
+		await waitFor(() => assert.ok(document.activeElement === card.querySelector("a[download]")));
+		assert.ok(within(card).queryByRole("group", { name: "Playback speed" }) === null);
 	}
 	assert.deepEqual(page.errors, []);
 });

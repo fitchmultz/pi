@@ -21,6 +21,9 @@ export class CorruptMediaError extends Error {
 	}
 }
 
+/** Ranges authenticate the complete stored chunk before exposing any slice of it. */
+export type BlobChunk = { readonly bytes: Uint8Array; readonly sha256: string };
+
 export abstract class ChunkedMediaStore implements MediaBlobStore {
 	readonly #publishing = new Map<MediaBlobRef, Promise<MediaBlobDescriptor>>();
 	protected publishingRefs(): Iterable<MediaBlobRef> {
@@ -32,8 +35,8 @@ export abstract class ChunkedMediaStore implements MediaBlobStore {
 	protected abstract renew(descriptor: MediaBlobDescriptor): Promise<void>;
 	protected abstract readonly chunkSize: number;
 	protected chunkCount?(ref: MediaBlobRef): Promise<number>;
-	protected abstract publish(descriptor: MediaBlobDescriptor, chunks: AsyncIterable<Uint8Array>): Promise<void>;
-	protected abstract chunk(ref: MediaBlobRef, index: number): Promise<Uint8Array | undefined>;
+	protected abstract publish(descriptor: MediaBlobDescriptor, chunks: AsyncIterable<BlobChunk>): Promise<void>;
+	protected abstract chunk(ref: MediaBlobRef, index: number): Promise<BlobChunk | undefined>;
 	abstract stat(ref: MediaBlobRef): Promise<MediaBlobDescriptor | undefined>;
 	abstract claim(refs: readonly MediaBlobRef[], owner: string): Promise<void>;
 	abstract release(owner: string): Promise<void>;
@@ -74,7 +77,7 @@ export abstract class ChunkedMediaStore implements MediaBlobStore {
 			createdAt: Date.now(),
 			...(info.filename === undefined ? {} : { filename: info.filename }),
 		};
-		const writing = this.#store(snapshot, descriptor);
+		const writing = this.#store(snapshot, descriptor, digests);
 		this.#publishing.set(ref, writing);
 		try {
 			return await writing;
@@ -83,13 +86,17 @@ export abstract class ChunkedMediaStore implements MediaBlobStore {
 		}
 	}
 
-	async #store(reader: MediaByteReader, candidate: MediaBlobDescriptor): Promise<MediaBlobDescriptor> {
+	async #store(
+		reader: MediaByteReader,
+		candidate: MediaBlobDescriptor,
+		digests: readonly string[],
+	): Promise<MediaBlobDescriptor> {
 		let descriptor = candidate;
 		const existing = await this.verify(descriptor.ref);
 		if (existing.kind === "present") {
 			descriptor = existing.descriptor;
 		} else {
-			await this.publish(descriptor, this.#verifiedChunks(reader, descriptor));
+			await this.publish(descriptor, this.#verifiedChunks(reader, digests));
 		}
 		// Refresh stale deduplicated objects and long uploads before the caller starts its owning commit.
 		const now = Date.now();
@@ -100,9 +107,9 @@ export abstract class ChunkedMediaStore implements MediaBlobStore {
 		return descriptor;
 	}
 
-	async *#verifiedChunks(reader: MediaByteReader, descriptor: MediaBlobDescriptor): AsyncIterable<Uint8Array> {
-		for (let offset = 0; offset < descriptor.size; offset += this.chunkSize) {
-			yield await readMediaRange(reader, offset, this.chunkSize);
+	async *#verifiedChunks(reader: MediaByteReader, digests: readonly string[]): AsyncIterable<BlobChunk> {
+		for (const [index, sha256] of digests.entries()) {
+			yield { bytes: await readMediaRange(reader, index * this.chunkSize, this.chunkSize), sha256 };
 		}
 	}
 
@@ -140,10 +147,15 @@ export abstract class ChunkedMediaStore implements MediaBlobStore {
 			return;
 		}
 		for (let start = offset - (offset % this.chunkSize); start < end; start += this.chunkSize) {
-			const bytes = await this.chunk(ref, start / this.chunkSize);
-			if (!bytes || bytes.length !== Math.min(this.chunkSize, size - start)) {
+			const chunk = await this.chunk(ref, start / this.chunkSize);
+			if (
+				!chunk ||
+				chunk.bytes.length !== Math.min(this.chunkSize, size - start) ||
+				sha256Hex(chunk.bytes) !== chunk.sha256
+			) {
 				throw new CorruptMediaError(ref);
 			}
+			const { bytes } = chunk;
 			hash?.update(bytes);
 			yield bytes.subarray(Math.max(offset - start, 0), end - start);
 		}

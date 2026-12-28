@@ -3,6 +3,7 @@ import { applyBatch, openStore, type StoreWrite, sqliteBackend } from "@earendil
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { openNodeSqliteDatabase } from "@earendil-works/chord/sqlite/node";
 import { assert, describe, expect, it, onTestFinished, vi } from "vitest";
+import { CorruptMediaError } from "../src/media/store.ts";
 import { StoreStorage } from "../src/storage/store/index.ts";
 import { commitWrites } from "../src/testing/commit-writes.ts";
 import { type EntryId, ROOT_CONVERSATION_ID, type StorageWrite } from "../src/types.ts";
@@ -67,6 +68,26 @@ describe("Chord media", () => {
 		send.mockClear();
 		expect(await media.put(bytes, info)).toEqual(descriptor);
 		expect(send).not.toHaveBeenCalled();
+	});
+
+	it("checks the entire touched chunk before serving even a one-byte seek", async () => {
+		const { db, media } = await open();
+		const bytes = pdf(CHUNK + 11);
+		const descriptor = await media.put(bytes, info);
+		const { ref } = descriptor;
+		const tail = Buffer.from(bytes.subarray(CHUNK));
+		tail[10] ^= 1;
+		await db.run(
+			'UPDATE "test:media_blob_chunks" SET data_base64 = ? WHERE chunk_index = 1',
+			tail.toString("base64"),
+		);
+		expect(await media.stat(ref)).toEqual(descriptor);
+		expect(await media.read(ref, { offset: 0, length: 1 })).toEqual(bytes.slice(0, 1));
+		await expect(media.readStream(ref, { offset: CHUNK, length: 1 })[Symbol.asyncIterator]().next()).rejects.toThrow(
+			CorruptMediaError,
+		);
+		await media.put(bytes, info);
+		expect(await media.read(ref, { offset: CHUNK, length: 1 })).toEqual(bytes.slice(CHUNK, CHUNK + 1));
 	});
 
 	it("unpublishes corrupt media before repair, clears stale chunks, and never exposes a failed upload", async () => {

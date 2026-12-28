@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { type BinaryReader, err, FileError, type FileInfo, type FileSystem, type Result } from "../src/env/index.ts";
 import { NodeExecutionEnv } from "../src/env/node.ts";
 import type { MediaBlobRef, MediaByteReader } from "../src/media/contract.ts";
+import { CorruptMediaError } from "../src/media/store.ts";
 import { JsonlStorage, type JsonlStorageOptions, JsonlStorageReadOnlyError } from "../src/storage/jsonl/index.ts";
 import { JSONL_MEDIA_CHUNK_BYTES } from "../src/storage/jsonl/media.ts";
 import { commitWrites } from "../src/testing/commit-writes.ts";
@@ -226,6 +227,31 @@ describe("JsonlStorage media blob sidecars and limits", () => {
 		expect(await storage.media.verify(descriptor.ref)).toEqual({ kind: "missing" });
 		await storage.media.put(bytes, { mimeType: "image/png" });
 		expect((await storage.media.verify(descriptor.ref)).kind).toBe("present");
+	});
+
+	it("checks only the touched chunk after reopening a damaged multi-chunk file", async () => {
+		const directory = await tempDirectory();
+		const storage = await openStorage(directory);
+		const bytes = makePdfBytes(JSONL_MEDIA_CHUNK_BYTES + 128, 19);
+		const { ref, sha256 } = await storage.media.put(bytes, { mimeType: "application/pdf" });
+		await storage.close(context);
+		openStorages.delete(storage);
+		bytes[JSONL_MEDIA_CHUNK_BYTES] ^= 1;
+		await writeFile(join(directory, "blobs", `${sha256}.bin`), bytes);
+		const reopened = await openStorage(directory);
+		expect(await reopened.media.read(ref, { offset: 0, length: 1 })).toEqual(bytes.slice(0, 1));
+		await expect(reopened.media.read(ref, { offset: JSONL_MEDIA_CHUNK_BYTES, length: 1 })).rejects.toThrow(
+			CorruptMediaError,
+		);
+		bytes[JSONL_MEDIA_CHUNK_BYTES] ^= 1;
+		await reopened.media.put(bytes, { mimeType: "application/pdf" });
+		const hashes = join(directory, "blobs", `${sha256}.sha256`);
+		await rm(hashes);
+		await expect(reopened.media.read(ref, { offset: 0, length: 1 })).rejects.toThrow(CorruptMediaError);
+		await reopened.media.put(bytes, { mimeType: "application/pdf" });
+		expect((await reopened.media.verify(ref)).kind).toBe("present");
+		expect(await reopened.media.gc({ olderThanMs: 0 })).toBe(1);
+		expect(await fileExists(hashes)).toBe(false);
 	});
 
 	it("uses openBinaryReader for ranged reads without whole-file reads and reads at most once on fallback", async () => {
