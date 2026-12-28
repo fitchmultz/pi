@@ -124,6 +124,22 @@ export function sharedCredential(path: string, providerId: string): Credential |
 	}
 }
 
+/** Every recognized login in `path`, from one read; absence or a broken file gives none. */
+export function sharedCredentials(path: string): Record<string, Credential> {
+	try {
+		const credentials: [string, Credential][] = [];
+		for (const [providerId, entry] of Object.entries(entries(path))) {
+			const credential = credentialOf(entry);
+			if (credential) {
+				credentials.push([providerId, credential]);
+			}
+		}
+		return Object.fromEntries(credentials);
+	} catch {
+		return {};
+	}
+}
+
 /** Bind an own catalog to its login, not to the file shared by all providers. */
 export function sharedDigest(credential: Credential): string {
 	return keyDigest(JSON.stringify(credential));

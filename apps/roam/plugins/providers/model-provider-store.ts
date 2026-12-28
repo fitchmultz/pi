@@ -127,6 +127,7 @@ import {
 	canShare,
 	sharedCheck,
 	sharedCredential,
+	sharedCredentials,
 	sharedDigest,
 	sharedDigests,
 	sharedEnvValue,
@@ -296,6 +297,7 @@ export function serveModelProviderStore(host: FacetHost<PiRoamPrincipal>): void 
 			const checkInput = self.derive([shared, recheck], ([entries, version]) => ({ entries, version }));
 			self.on(checkInput, async (_change, ctx) => {
 				const path = authPath(runtime.value.home);
+				const credentials = sharedCredentials(path);
 				let changed = false;
 				for (const [type, checked] of [...checkedShared.entries()]) {
 					const entry = shared.value[type];
@@ -313,7 +315,7 @@ export function serveModelProviderStore(host: FacetHost<PiRoamPrincipal>): void 
 					) {
 						continue;
 					}
-					const credential = sharedCredential(path, type as ProviderTypeId);
+					const credential = credentials[type];
 					if (!credential || sharedDigest(credential) !== entry.digest) continue;
 					if (credential.type === "oauth" || (credential.key !== undefined && credential.key !== "")) {
 						checkedShared.set(type, { digest: entry.digest, files: [], signature: "" });
