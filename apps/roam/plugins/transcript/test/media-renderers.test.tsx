@@ -17,7 +17,7 @@ import { QueuedRow } from "../rows/live-rows.tsx";
 import { Attachments } from "../rows/media.tsx";
 import { UserRow } from "../rows/user-row.tsx";
 import { TranscriptContext } from "../transcript-context.ts";
-import { frame, silence } from "./media-samples.ts";
+import { frame, reportPdf, silence } from "./media-samples.ts";
 import { rowEntry as entry, rowContext, transcriptPage } from "./transcript-page.tsx";
 
 const session = ids.session("test");
@@ -39,7 +39,7 @@ const placeholder = "[Audio unavailable: missing data]";
 await it("previews and downloads one signed PDF, including a seek across the worker's chunk boundary", async () => {
 	const world = await transcriptPage({ name: "Attachment" }, async () => ({}));
 	const probe = await world.probe();
-	const documentText = `%PDF-1.7\n${"x".repeat(MEDIA_CHUNK_BYTES - 12)}0123456789\n%%EOF\n`;
+	const documentText = reportPdf();
 	await probe.say({ text: "Report", pdf: btoa(documentText), from: world.reader }, context);
 	world.show();
 	const preview = await waitFor(() => {
@@ -64,6 +64,12 @@ await it("previews and downloads one signed PDF, including a seek across the wor
 	assert.equal(download.status, 200);
 	assert.equal(download.headers.get("Content-Type"), "application/pdf");
 	assert.deepEqual(new Uint8Array(await download.arrayBuffer()), new TextEncoder().encode(documentText));
+	await waitFor(() => {
+		const viewer = document.querySelector<HTMLIFrameElement>('iframe[title="report.pdf"]');
+		assert.ok(viewer?.checkVisibility({ visibilityProperty: true, opacityProperty: true }) === true);
+		assert.equal(viewer.contentDocument?.contentType, "application/pdf");
+	});
+	assert.deepEqual(world.page.errors, []);
 });
 
 await it("loads only on intent, carries out the chosen action, keeps downloads on decode errors, and drops addresses", async (t) => {

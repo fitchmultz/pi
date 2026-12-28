@@ -21,6 +21,8 @@ import {
 import { gateFrames, releaseFrames } from "../../../test/page-tools.ts";
 import { TranscriptProbe } from "../../../test/plugins/transcript-probe/contract.ts";
 import { loadAll } from "../../../test/transcript-page.ts";
+import { eventually } from "../../../test/until.ts";
+import { reportPdf } from "./media-samples.ts";
 
 /** The probe plugin: its page shows a session's conversation. */
 const PROBE = fileURLToPath(new URL("../../../test/plugins/transcript-probe/", import.meta.url));
@@ -66,6 +68,45 @@ async function pictures(viewport: Viewport) {
 	await open();
 	return { w, say, writer, open };
 }
+
+it("renders the signed PDF in Chromium under the page and response CSPs", { skip: BROWSER_SKIP }, async () => {
+	const { w, writer } = await pictures(DESKTOP);
+	try {
+		const { browser, as } = w.page;
+		await writer((probe) =>
+			probe.say(
+				{ from: { kind: "person", person: as.person, name: as.name }, text: "Report", pdf: btoa(reportPdf()) },
+				context,
+			),
+		);
+		await w.shows('[data-media-action="preview"]');
+		await browser.click('[data-media-action="preview"]');
+		const frame = 'iframe[title="report.pdf"]';
+		await w.shows(frame);
+		await browser.settled(frame);
+		// Chromium renders the PDF in a separate process. The frame can load even when the viewer is blank.
+		// Look for the green square drawn by the PDF itself, independent of the viewer's theme and zoom.
+		await eventually(async () => {
+			const clip = { ...(await browser.box(frame)), scale: 1 };
+			const { data } = (await browser.call("Page.captureScreenshot", { format: "png", clip })) as { data: string };
+			return browser.evaluate<boolean>(`(async () => {
+				const image = new Image();
+				image.src = "data:image/png;base64,${data}";
+				await image.decode();
+				const canvas = new OffscreenCanvas(image.width, image.height).getContext("2d");
+				canvas.drawImage(image, 0, 0);
+				const pixels = canvas.getImageData(0, 0, image.width, image.height).data;
+				for (let i = 0; i < pixels.length; i += 4) {
+					if (pixels[i] === 0 && pixels[i + 1] === 255 && pixels[i + 2] === 0) return true;
+				}
+				return false;
+			})()`);
+		}, Boolean);
+		assert.deepEqual(browser.errors, []);
+	} finally {
+		await w.close();
+	}
+});
 
 /** Presses → in the viewer. */
 async function next(w: PageWorld): Promise<void> {
