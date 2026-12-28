@@ -73,6 +73,7 @@ const MAC_CODING_AGENT_PATHS = new Set([
 	"tsconfig.base.json",
 	"scripts/workspace-build.test.mjs",
 	"scripts/test-runner.test.mjs",
+	"scripts/test-runner-exec.mjs",
 ]);
 const MAC_IGNORED_PACKAGES = new Set(["ai", "codemode", "mcp", "schema", "telemetry"]);
 const MAC_PACKAGE_SUITES = new Map([

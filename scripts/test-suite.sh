@@ -7,7 +7,7 @@ vitest=(node node_modules/vitest/dist/cli.js --run)
 case "$suite" in
 	coding-agent)
 		# macOS runs process-heavy tests in their own bounded step on the same runner.
-		filters=(restart background-command bash-abort-process-group 11613-bash-timeout-after-shell-exit)
+		filters=(restart background-command bash-abort-process-group local-shell-process-groups 11613-bash-timeout-after-shell-exit)
 		vitest+=(--project @earendil-works/pi-coding-agent --project pi-coding-agent-isolated)
 		if [[ "${2:-}" == processes ]]; then
 			exec "${vitest[@]}" --no-file-parallelism --reporter=verbose --reporter=github-actions "${filters[@]}"
