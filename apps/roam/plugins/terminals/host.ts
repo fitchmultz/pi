@@ -838,7 +838,7 @@ const TMUX_LIST_STDERR_CHARS = 4096;
 /** How much of a detached `tmux new-session`'s output and errors, and of an attach check's errors, are kept. */
 const TMUX_CREATE_OUTPUT_CHARS = 4096;
 
-/** One shell call finding tmux when PATH misses it: the standard paths, the user's login shell, then sh. */
+/** One shell call finding tmux when PATH misses it: the standard paths, sh's login shell, then the user's shell. */
 const TMUX_FIND_SCRIPT = `
 for candidate in /opt/homebrew/bin/tmux /usr/local/bin/tmux; do
 	if [ -x "$candidate" ] && "$candidate" -V >/dev/null 2>&1; then
@@ -846,20 +846,27 @@ for candidate in /opt/homebrew/bin/tmux /usr/local/bin/tmux; do
 		exit 0
 	fi
 done
+if [ -n "$HOME" ]; then
+	candidate="$HOME/.local/bin/tmux"
+	if [ -x "$candidate" ] && "$candidate" -V >/dev/null 2>&1; then
+		printf '%s\\n' "$candidate"
+		exit 0
+	fi
+fi
+found=$(sh -lc 'command -v tmux' 2>/dev/null | grep '^/' | tail -n 1)
+if [ -n "$found" ]; then
+	printf '%s\\n' "$found"
+	exit 0
+fi
 shell="$SHELL"
 case "$shell" in
 	/*)
 		found=$("$shell" -lc 'command -v tmux' 2>/dev/null | grep '^/' | tail -n 1)
 		if [ -n "$found" ]; then
 			printf '%s\\n' "$found"
-			exit 0
 		fi
 		;;
 esac
-found=$(sh -lc 'command -v tmux' 2>/dev/null | grep '^/' | tail -n 1)
-if [ -n "$found" ]; then
-	printf '%s\\n' "$found"
-fi
 `;
 
 /** `tmux list-sessions`'s `-F` format: id, name and attached clients, tab separated (tmux forbids tabs in session names). */
@@ -1009,7 +1016,7 @@ async function verifyTmuxSession(
 
 /**
  * Where tmux runs on `at`: `tmux` when the daemon's own PATH finds it, else one shell call that checks the standard
- * install paths, the full path the user's configured login shell finds, then `sh -lc`; `undefined` where tmux isn't
+ * install paths, then `sh -lc`, then the full path the user's configured login shell finds; `undefined` where tmux isn't
  * there or the machine is Windows.
  */
 async function tmuxExecutable(at: MachineHost, ctx: Ctx): Promise<string | undefined> {
