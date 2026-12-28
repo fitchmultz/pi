@@ -220,6 +220,14 @@ export function serveModelProviderStore(host: FacetHost<PiRoamPrincipal>): void 
 			const device = self.table(Device);
 			const types = self.registry(ModelProviderTypes);
 			const runtime = self.registry(ServerRuntime);
+			/** The last request's failure. Only key failures depend on which shared login is selected. */
+			type Problem = { problem: KeyProblem; revision: ConfigRevision; linked?: ProviderTypeId };
+			const problems = self.writable<Readonly<Record<string, Problem>>>({});
+			const dropProblem = (provider: string) => {
+				if (!Object.hasOwn(problems.value, provider)) return;
+				const { [provider]: _dropped, ...others } = problems.value;
+				problems.set(others);
+			};
 			const shared = self.writable<Record<string, { digest: string; failed: boolean }>>({});
 			const publish = (path: string, attempt?: { type: ProviderTypeId; digest: string; failed: boolean }) => {
 				const next = Object.entries(sharedDigests(path)).map(([type, digest]) => {
@@ -230,7 +238,11 @@ export function serveModelProviderStore(host: FacetHost<PiRoamPrincipal>): void 
 							: previous?.digest === digest && previous.failed;
 					return [type, { digest, failed }] as const;
 				});
-				shared.set(Object.fromEntries(next));
+				const current = Object.fromEntries(next);
+				for (const [provider, { linked }] of Object.entries(problems.value)) {
+					if (linked && shared.value[linked]?.digest !== current[linked]?.digest) dropProblem(provider);
+				}
+				shared.set(current);
 			};
 			// One watch across all accounts, including while auth.json is absent or replaced by an atomic rename.
 			self.open(
@@ -267,10 +279,6 @@ export function serveModelProviderStore(host: FacetHost<PiRoamPrincipal>): void 
 					}
 				},
 				() => {},
-			);
-			/** What went wrong at each provider's last request, as `problems` answers it (memory only). */
-			const problems = self.writable<Readonly<Record<string, { problem: KeyProblem; revision: ConfigRevision }>>>(
-				{},
 			);
 			const turns = new Turns();
 			const read = (provider: ProviderId, context: Context) =>
@@ -331,12 +339,6 @@ export function serveModelProviderStore(host: FacetHost<PiRoamPrincipal>): void 
 			/** Refuses a commit made from models.json's state `generation` once a newer state is there. */
 			const fenced = (generation: number) => {
 				if (!file.current(generation)) throw staleConfig(ModelsFile.name);
-			};
-			/** Drops model provider `provider`'s request problem: its key or configuration changed. */
-			const dropProblem = (provider: ProviderId) => {
-				if (!Object.hasOwn(problems.value, provider)) return;
-				const { [provider]: _dropped, ...others } = problems.value;
-				problems.set(others);
 			};
 			/** pi-ai's provider `providerType`, loaded at its first use (the registry's entry keeps it). */
 			const providerOf = async (providerType: ProviderTypeId): Promise<Provider> => {
@@ -610,7 +612,13 @@ export function serveModelProviderStore(host: FacetHost<PiRoamPrincipal>): void 
 						if (outcome.kind === "problem") {
 							problems.set({
 								...problems.value,
-								[provider]: { problem: outcome.problem, revision: after.setup.revision },
+								[provider]: {
+									problem: outcome.problem,
+									revision: after.setup.revision,
+									...(outcome.problem.in === "key" && after.shared !== undefined
+										? { linked: after.row.providerType }
+										: {}),
+								},
 							});
 							throw problemRefusal(provider, outcome.problem);
 						}
@@ -796,7 +804,11 @@ export function serveModelProviderStore(host: FacetHost<PiRoamPrincipal>): void 
 			};
 			return {
 				sharedDigests: self.derive([shared], ([digests]) => digests),
-				problems: self.derive([problems], ([now]) => now),
+				problems: self.derive([problems], ([now]) =>
+					Object.fromEntries(
+						Object.entries(now).map(([id, { problem, revision }]) => [id, { problem, revision }]),
+					),
+				),
 				rows: self.queries(
 					rows,
 					{

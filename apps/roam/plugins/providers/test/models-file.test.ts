@@ -276,6 +276,26 @@ describe("the coding agent's login on a kept provider", () => {
 		await rm(path());
 	});
 
+	it("clears the old key's problem on account change and logout before another request", async () => {
+		const provider = thingIdFor(pi, Anthropic, "anthropic") as ProviderId;
+		await writeModels(JSON.stringify({ providers: { anthropic: { headers: { "x-test": "1" } } } }));
+		await setupOf(provider, (now) => now.kind === "file");
+		const store = await t.host.get(ModelProviderStore, {}, context);
+		await holding(async (ref) => {
+			for (const next of [{ anthropic: { type: "api_key", key: "replacement" } }, {}]) {
+				await save({ anthropic: { type: "api_key", key: "!exit 1" } });
+				await assert.rejects(store.catalogAuth({ provider }, context), { code: "pi.providers.key-failed" });
+				await until(ref.problem, (v) => v?.kind === "failed", within("key failed", context));
+				const before = store.sharedDigests.value[ANTHROPIC_TYPE]?.digest;
+				await save(next);
+				await until(store.sharedDigests, (v) => v[ANTHROPIC_TYPE]?.digest !== before, within("new login", context));
+				assert.equal(store.problems.value[provider], undefined);
+				await until(ref.problem, (v) => v === null, within("old failure gone", context));
+			}
+		});
+		await rm(path());
+	});
+
 	it("keeps a pre-existing Vault secret untouched and never selects it after logout", async () => {
 		const provider = thingIdFor(pi, Anthropic, "anthropic") as ProviderId;
 		await writeModels(JSON.stringify({ providers: { anthropic: { headers: { "x-test": "1" } } } }));
