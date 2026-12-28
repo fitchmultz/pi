@@ -1,4 +1,4 @@
-// Wait for an owner-attested result on the tested commit, never on a PR's branch tip.
+// Wait for a controller-attested result on the tested commit, never on a PR's branch tip.
 import { appendFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
@@ -6,6 +6,9 @@ import { pathToFileURL } from "node:url";
 // The controller polls every 10s and renews an active reservation every 45s.
 const CLAIM_MS = 45_000;
 const LEASE_MS = 150_000;
+// GitHub status creator IDs for gh-personal and the controller's App installation.
+const OWNER_ID = 57411549; // fitchmultz
+const CONTROLLER_BOT_ID = 374476034; // fitchmultz-home-actions[bot]
 
 /**
  * @param {unknown} value
@@ -23,7 +26,10 @@ function isObject(value) {
 export function macRoute(statuses, context, now) {
 	// GitHub lists commit statuses newest first. Never accept a different actor's
 	// green check, an old attempt, or a green handoff to the hosted runner as proof.
-	const receipt = statuses.find((s) => isObject(s) && s.context === context && isObject(s.creator) && s.creator.id === 57411549);
+	const receipt = statuses.find(
+		(s) => isObject(s) && s.context === context && isObject(s.creator) &&
+			(s.creator.id === OWNER_ID || s.creator.id === CONTROLLER_BOT_ID),
+	);
 	if (!isObject(receipt)) {return "unclaimed";}
 	if (receipt.state === "pending") {
 		return now !== undefined && typeof receipt.created_at === "string" && now - Date.parse(receipt.created_at) < LEASE_MS
