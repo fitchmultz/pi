@@ -144,7 +144,8 @@ describe("generation recovery", () => {
 		const seen: unknown[] = [];
 		addHooks(setup.registry, GenerationTask, {
 			beforeRequest: ({ messages }) => {
-				if (seen.length === 0) return { messages: structuredClone(messages) };
+				if (seen.length === 0) return { messages };
+				if (seen.length === 4) return { messages: structuredClone(messages) };
 				const first = messages[0];
 				if (first?.role === "user" && typeof first.content !== "string") {
 					if (seen.length === 1) first.content.unshift(prefix);
@@ -155,7 +156,7 @@ describe("generation recovery", () => {
 			},
 		});
 		setup.faux.setResponses(
-			[0, 1, 2, 3].map(() => (request, options) => {
+			[0, 1, 2, 3, 4].map(() => (request, options) => {
 				seen.push((options?.canonicalContext ?? request).messages[0]?.content);
 				return fauxAssistantMessage("ok");
 			}),
@@ -163,7 +164,7 @@ describe("generation recovery", () => {
 		const { harness, root } = await open(await sqlitePath(), setup);
 		try {
 			harness.resume();
-			for (const content of [documents, "next", "replace", "reverse"]) {
+			for (const content of [documents, "next", "replace", "reverse", "clone"]) {
 				const submission = await root.submit({ type: "input", content }, context);
 				expect((await submission.wait(context)).status).toBe("done");
 			}
@@ -174,23 +175,25 @@ describe("generation recovery", () => {
 			const text = { type: "text", text: "(document omitted: model does not support documents)" };
 			expect(seen[2]).toEqual([...Array.from({ length: count }, () => text), prefix]);
 			expect(seen[3]).toEqual((seen[0] as unknown[]).toReversed());
+			expect(seen[4]).toEqual(Array.from({ length: count }, () => text));
 		} finally {
 			await harness.close(context);
 		}
 	});
 
-	it("keeps the canonical image and audio prefix when a hook appends text on the next turn", async () => {
+	it("keeps canonical media when a hook deep-clones the request and appends text", async () => {
 		const setup = chatSetup({
 			api: "google-interactions",
-			models: [{ id: "faux-1", input: ["text", "image", "audio"] }],
+			models: [{ id: "faux-1", input: ["text", "image", "audio", "video", "document"] }],
 		});
 		const original = [
 			{ type: "image", mimeType: "image/png", data: btoa(`\x89PNG\r\n\x1a\n${"x".repeat(40000)}`) },
 			{ type: "audio", mimeType: "audio/wav", data: btoa(`RIFF1234WAVE${"y".repeat(40000)}`) },
+			{ type: "video", mimeType: "video/mp4", data: btoa("\0\0\0\x14ftypisom\0\0\0\0isom") },
 			{
 				type: "document",
 				mimeType: "application/pdf",
-				filename: "unsupported.pdf",
+				filename: "report.pdf",
 				data: btoa(`%PDF-1.7\n${"z".repeat(40000)}`),
 			},
 		] as const;
@@ -198,9 +201,9 @@ describe("generation recovery", () => {
 		addHooks(setup.registry, GenerationTask, {
 			beforeRequest: ({ messages }) =>
 				prefixes.length === 0
-					? { messages: structuredClone(messages) }
+					? undefined
 					: {
-							messages: messages.map((message, i) => {
+							messages: structuredClone(messages).map((message, i) => {
 								if (i !== 0 || message.role !== "user" || typeof message.content === "string") return message;
 								return { ...message, content: [...message.content, { type: "text" as const, text: "extra" }] };
 							}),
@@ -222,6 +225,7 @@ describe("generation recovery", () => {
 			expect(prefixes[0]).toMatchObject([
 				{ type: "text", text: expect.stringMatching(/^\[Image /) },
 				{ type: "text", text: expect.stringMatching(/^\[Audio /) },
+				{ type: "text", text: expect.stringMatching(/^\[Video /) },
 				{ type: "text", text: expect.stringMatching(/^\[Document /) },
 			]);
 			expect(prefixes[1]).toEqual([...(prefixes[0] as unknown[]), { type: "text", text: "extra" }]);

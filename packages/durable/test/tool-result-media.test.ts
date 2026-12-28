@@ -202,14 +202,23 @@ describe("tool media commits", () => {
 			await reached.promise;
 			const part = document(41000);
 			const { ref } = await storage.media.put(Buffer.from(part.data, "base64"), part);
-			const first = await root.submit({ type: "input", content: [part] }, context);
+			const discarded = document(42000);
+			const abandoned = await storage.media.put(Buffer.from(discarded.data, "base64"), discarded);
+			const first = await root.submit({ type: "input", content: [part, discarded] }, context);
 			const second = await root.submit({ type: "input", content: [part] }, context);
 			expect(await storage.media.refCount(ref)).toBe(2);
+			expect(await storage.media.refCount(abandoned.ref)).toBe(1);
 			expect(JSON.stringify(await harness.snapshot(InboxDoc, root.id, context))).not.toContain(part.data);
 			await first.abort(context);
 			expect(await storage.media.refCount(ref)).toBe(1);
+			expect(await storage.media.refCount(abandoned.ref)).toBe(0);
+			expect(await storage.media.gc({ olderThanMs: 0 })).toBe(1);
+			expect(await storage.media.stat(abandoned.ref)).toBeUndefined();
 			gate.resolve();
 			expect((await second.wait(context)).status).toBe("done");
+			expect(await storage.media.refCount(ref)).toBe(1);
+			// The only remaining owner must be the entry, not the drained inbox item.
+			await storage.media.release(`inbox:${second.id}`);
 			expect(await storage.media.refCount(ref)).toBe(1);
 			expect(await storage.media.gc({ olderThanMs: 0 })).toBe(0);
 		} finally {

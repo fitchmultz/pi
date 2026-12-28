@@ -792,7 +792,7 @@ export async function convertPartial(tx: Tx, live: Draft<LiveState>, conversatio
 	await appendAssistant(tx, conversationId, { ...message, stopReason: "aborted" });
 }
 
-/** Restore whole unchanged messages, or the exact attachment objects a hook kept in an edited message. */
+/** Only the original omission object represents a hidden attachment. Visible media can also be cloned by a hook. */
 async function requestMessages(
 	runtime: Runtime,
 	model: Model<Api>,
@@ -802,17 +802,24 @@ async function requestMessages(
 	let messages: readonly Message[] | undefined;
 	const files = new WeakMap<object, StoredMedia>();
 	const snapshots = new WeakMap<object, JsonValue>();
-	let before: readonly Message[] | undefined;
+	// Keep the original base64 strings as keys rather than concatenating a second copy of each payload.
+	const payloads = new Map<string, Map<string, StoredMedia>>();
 	await runtime.hooks.each("beforeRequest", async (hook) => {
 		if (messages === undefined) {
 			const working = copyJson(committed, { omitUndefinedProperties: true }) as unknown as PersistedMessage[];
 			messages = await materializeHookMessages(model, working, runtime.media, files);
-			before = copyJson(messages, { omitUndefinedProperties: true }) as unknown as Message[];
 			for (const message of messages) {
 				if ((message.role !== "user" && message.role !== "toolResult") || typeof message.content === "string")
 					continue;
 				for (const part of message.content) {
-					if (files.has(part)) snapshots.set(part, copyJson(part, { omitUndefinedProperties: true }));
+					const stored = files.get(part);
+					if (!stored) continue;
+					snapshots.set(part, copyJson(part, { omitUndefinedProperties: true }));
+					if (part.type === "text" || part.data === undefined) continue;
+					const key = `${part.type}:${part.mimeType}`;
+					const group = payloads.get(key) ?? new Map<string, StoredMedia>();
+					group.set(part.data, stored);
+					payloads.set(key, group);
 				}
 			}
 		}
@@ -820,22 +827,18 @@ async function requestMessages(
 		if (replaced !== undefined) messages = replaced.messages;
 	});
 	if (!messages) return committed;
-	return messages.map((message, index) => {
+	return messages.map((message) => {
 		if ((message.role !== "user" && message.role !== "toolResult") || typeof message.content === "string")
 			return message;
-		// A deep copy loses identity. Prefer surviving references: distinct omissions can look identical after a swap.
-		const snapshot = before?.[index];
-		const original = committed[index];
-		if (
-			original &&
-			snapshot &&
-			!message.content.some((part) => files.has(part)) &&
-			jsonEqual(snapshot as unknown as JsonValue, message as unknown as JsonValue)
-		)
-			return original;
 		const content = message.content.map((part) => {
 			const saved = files.get(part);
-			return saved && jsonEqual(snapshots.get(part)!, part as unknown as JsonValue) ? saved : part;
+			if (saved && jsonEqual(snapshots.get(part)!, part as unknown as JsonValue)) return saved;
+			if (part.type === "text" || part.data === undefined) return part;
+			const stored = payloads.get(`${part.type}:${part.mimeType}`)?.get(part.data);
+			if (!stored) return part;
+			const { data: _data, ...metadata } = part;
+			const { blobRef, sha256, size } = stored;
+			return { ...metadata, blobRef, sha256, size };
 		});
 		return { ...message, content };
 	});
