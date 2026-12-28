@@ -342,8 +342,7 @@ export const SessionSecretPrompts = thingsPlugin.remote("session-secret-prompts"
 				workspace: opt(WorkspaceId),
 				to: arr(PersonId, { min: 1 }),
 				...SecretPromptText,
-				// Same lifetime ceiling as a request type. Longer than one timer is fine: SYSTEM_CLOCK re-arms it.
-				expiresInMs: opt(int({ min: 1, max: 90 * 86_400_000 })),
+				expiresInMs: RequestFields.lasts,
 			}),
 			SecretPromptOutcome,
 		),

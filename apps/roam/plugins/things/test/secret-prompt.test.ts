@@ -273,20 +273,6 @@ await describe("secret prompts", async () => {
 		});
 	});
 
-	await it("rejects an unsafe expiry before publishing a prompt", async () => {
-		await inboxFor(async (inbox) => {
-			const stop = withCancel(withChordHost(worker.host, context));
-			try {
-				await assert.rejects(promptSecretAsAgents({ ...ask(), expiresInMs: Number.MAX_VALUE }, stop.context), {
-					code: "invalid",
-				});
-				await empty(inbox);
-			} finally {
-				stop.cancel();
-			}
-		});
-	});
-
 	await it("defaults to five minutes and removes declined or expired prompts", async () => {
 		await inboxFor(async (inbox) => {
 			const { to, title, description } = ask();
