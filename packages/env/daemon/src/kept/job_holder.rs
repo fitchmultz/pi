@@ -358,7 +358,9 @@ fn run(folder: PathBuf, file: &str, json: Value) -> Result<(), Failure> {
             CLAIM_RETRY_BUDGET
         };
         drop(state);
-        let _ = holder.remove_within(budget);
+        if holder.remove_within(budget).is_err() && holder.state.lock().unwrap().closing {
+            continue;
+        }
         return Ok(());
     }
 }
@@ -585,32 +587,22 @@ impl Holder {
         // Start a fresh CLAIM_RETRY_BUDGET after draining senders so the drain cannot consume the retry budget.
         let deadline = Instant::now() + budget;
         loop {
-            let owned = {
-                let mut claim = self.claim.lock().unwrap();
-                match self.ensure_claim_locked(&mut claim) {
-                    ClaimState::Owned => true,
-                    ClaimState::Lost => return Ok(()),
-                    ClaimState::Retry => false,
+            let state = self.state.lock().unwrap();
+            let mut claim = self.claim.lock().unwrap();
+            match self.ensure_claim_locked(&mut claim) {
+                ClaimState::Owned => {
+                    // Relinquish under the claim lock before unlinking so a concurrent finish cannot reacquire
+                    // and recreate the folder and claim file after removal deletes them.
+                    self.relinquished.store(true, Ordering::SeqCst);
+                    drop(claim);
+                    place::remove(&self.folder, &self.file);
+                    drop(state);
+                    return Ok(());
                 }
-            };
-            if owned {
-                let state = self.state.lock().unwrap();
-                let mut claim = self.claim.lock().unwrap();
-                match self.ensure_claim_locked(&mut claim) {
-                    ClaimState::Owned => {
-                        // Relinquish under the claim lock before unlinking so a concurrent finish cannot reacquire
-                        // and recreate the folder and claim file after removal deletes them.
-                        self.relinquished.store(true, Ordering::SeqCst);
-                        drop(claim);
-                        place::remove(&self.folder, &self.file);
-                        drop(state);
-                        return Ok(());
-                    }
-                    ClaimState::Lost => return Ok(()),
-                    ClaimState::Retry => {
-                        drop(claim);
-                        drop(state);
-                    }
+                ClaimState::Lost => return Ok(()),
+                ClaimState::Retry => {
+                    drop(claim);
+                    drop(state);
                 }
             }
             #[cfg(test)]
