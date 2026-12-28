@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
 import { type ModelInfo, ModelProvider, type ProviderId, type ProviderRows } from "../contract.ts";
-import { groupedModels, listedProviders, rankedModels } from "../model-list.ts";
+import { groupedModels, listedProviders, rankedModels, switchedModel } from "../model-list.ts";
 
 const COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 const model = (id: string, name: string): ModelInfo => ({
@@ -255,5 +255,59 @@ describe("rankedModels", () => {
 
 	it("folds case and accents as names fold", () => {
 		assert.deepEqual(ranked("SÖNNET"), ["sonnet-5"]);
+	});
+});
+
+describe("switchedModel", () => {
+	const P = provider("p");
+	const sparse: ModelInfo = {
+		...model("flash", "Flash"),
+		reasoning: true,
+		thinkingLevels: ["low", "high", "max"],
+	};
+	const full: ModelInfo = {
+		...model("full", "Full"),
+		reasoning: true,
+		thinkingLevels: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
+	};
+	const plain = model("plain", "Plain");
+	const listed = listedProviders([
+		{ provider: P, name: "P", providerName: "P", providerKey: "p", models: [sparse, full, plain] },
+	])[0]!.models;
+	const find = (id: string) => listed.find((each) => each.info.model === id)!;
+
+	it("keeps the latest saved thinking away from a model running at a supported fallback", () => {
+		// The sparse model runs medium as high, but the saved choice is still medium for the next model that has it.
+		const value = { provider: P, model: sparse.model, thinking: "medium" as const };
+		assert.deepEqual(switchedModel(value, find("full"), {}), {
+			provider: P,
+			model: full.model,
+			thinking: "medium",
+		});
+	});
+
+	it("keeps reasoning intent through a non-reasoner, even one with a configured level", () => {
+		const value = { provider: P, model: full.model, thinking: "high" as const };
+		const nonReasoner = switchedModel(value, find("plain"), { "p/plain": "max" });
+		assert.deepEqual(nonReasoner, { provider: P, model: plain.model, thinking: "high" });
+		assert.deepEqual(switchedModel(nonReasoner, find("full"), {}), {
+			provider: P,
+			model: full.model,
+			thinking: "high",
+		});
+	});
+
+	it("uses a reasoning target's configured level at a level it runs at", () => {
+		const value = { provider: P, model: full.model, thinking: "low" as const };
+		assert.deepEqual(switchedModel(value, find("flash"), { "p/flash": "medium" }), {
+			provider: P,
+			model: sparse.model,
+			thinking: "high",
+		});
+		assert.deepEqual(switchedModel(value, find("flash"), { "p/flash": "max" }), {
+			provider: P,
+			model: sparse.model,
+			thinking: "max",
+		});
 	});
 });

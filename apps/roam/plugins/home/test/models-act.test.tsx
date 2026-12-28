@@ -6,7 +6,13 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { BACKGROUND_CONTEXT as context, idOf, type ThingId, type WorkspaceId } from "@earendil-works/pi-roam/v1";
 import { MyPreferences } from "@earendil-works/pi-roam/v1/preferences";
-import { builtInKindOf, EnabledModels, type ModelId, type ModelInfo } from "@earendil-works/pi-roam/v1/providers";
+import {
+	builtInKindOf,
+	EnabledModels,
+	type ModelId,
+	type ModelInfo,
+	ModelThinkingLevels,
+} from "@earendil-works/pi-roam/v1/providers";
 import { SessionDefaultsKind } from "@earendil-works/pi-roam/v1/sessions";
 import { componentPage } from "@earendil-works/pi-roam/v1/testing/component";
 import { SettingsIcon } from "@earendil-works/pi-roam/v1/web";
@@ -54,6 +60,11 @@ function Overview({ pi, initial }: { readonly pi: WorkspaceId; readonly initial:
 			<ModelsRows defaults={undefined} onDefaults={() => {}} pi={pi} providers={things.providers} />
 		</div>
 	) : null;
+}
+
+function ModelsReady({ pi }: { readonly pi: WorkspaceId }) {
+	const offered = useSessionModels(pi, "new");
+	return <output data-test-models={offered.kind} />;
 }
 
 it("Home lists models in preference order, not account names, without hiding the catalog or editing defaults", async () => {
@@ -120,6 +131,75 @@ it("Home lists models in preference order, not account names, without hiding the
 	assert.deepEqual(
 		page.calls.log.filter(({ method }) => method === "setFields"),
 		[],
+	);
+});
+
+it("uses the configured level when starting from Home after a slow effort preference read", async () => {
+	const page = await componentPage({
+		as: "owner",
+		builtIns: [
+			"things",
+			"preferences",
+			"coding",
+			"sessions",
+			"providers",
+			"transcript",
+			"mentions",
+			"commands",
+			"layout",
+		],
+	});
+	await modelProvider(page.pi, page.person, "Google");
+	const enabled = await page.host.get(MyPreferences, { key: EnabledModels.name }, context);
+	await enabled.set({ version: EnabledModels.version, value: ["faux/faux-thinking", "faux/faux-1"] }, context);
+	enabled.release();
+	const levels = await page.host.get(MyPreferences, { key: ModelThinkingLevels.name }, context);
+	await levels.set({ version: ModelThinkingLevels.version, value: { "faux/faux-thinking": "high" } }, context);
+	levels.release();
+	page.render(<ModelsReady pi={page.pi} />);
+	await waitFor(() =>
+		assert.equal(document.querySelector("[data-test-models]")?.getAttribute("data-test-models"), "ready"),
+	);
+	page.frames.gate(ModelThinkingLevels.name);
+	page.render(<Overview pi={page.pi} initial={() => {}} />);
+	try {
+		await waitFor(() =>
+			assert.ok(
+				page.frames
+					.held()
+					.some((frame) => frame.kind === "hold" && frame.params.includes(ModelThinkingLevels.name)),
+			),
+		);
+		assert.ok(document.querySelector("[data-home-provider]") === null, "no provider wall before preferences arrive");
+		const row = await waitFor(() => {
+			const found = document.querySelector<HTMLButtonElement>('[data-home-model="faux-thinking"]');
+			assert.ok(found !== null, "the reasoning model row");
+			return found;
+		});
+		assert.equal(row.disabled, true, "the reasoning model waits for its configured effort");
+		const plain = await waitFor(() => {
+			const found = document.querySelector<HTMLButtonElement>('[data-home-model="faux-1"]');
+			assert.ok(found !== null, "the non-reasoning model row");
+			return found;
+		});
+		assert.equal(plain.disabled, false, "a non-reasoning model waits for no effort");
+		await page.screen.findByRole("button", { name: "Session defaults" });
+	} finally {
+		page.frames.release();
+	}
+	await waitFor(() =>
+		assert.ok(document.querySelector<HTMLButtonElement>('[data-home-model="faux-thinking"]')?.disabled === false),
+	);
+	await page.user.click(await page.screen.findByRole("button", { name: /faux-thinking/ }));
+	await waitFor(() =>
+		assert.match(
+			document.querySelector("[data-coding-start-composer] [data-providers-model-trigger]")?.textContent ?? "",
+			/^faux-thinking/,
+		),
+	);
+	assert.match(
+		document.querySelector("[data-coding-start-composer] [data-providers-thinking]")?.textContent ?? "",
+		/high/,
 	);
 });
 

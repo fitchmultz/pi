@@ -28,7 +28,7 @@ import {
 	ValueRow,
 	WarningIcon,
 } from "@earendil-works/pi-roam/v1/web";
-import { usePreference } from "@earendil-works/pi-roam/v1/web/preferences";
+import { useLivePreference } from "@earendil-works/pi-roam/v1/web/preferences";
 import {
 	memo,
 	type ReactNode,
@@ -58,6 +58,7 @@ import {
 	type ModelGroup,
 	rankedModels,
 	switchedModel,
+	usesSavedThinking,
 } from "./model-list.ts";
 import { modelOffer, type OfferedModel } from "./model-offer.ts";
 import styles from "./model-picker.module.css";
@@ -562,8 +563,10 @@ function PickModel({
 type Shown = {
 	readonly groups: readonly ModelGroup[];
 	readonly found: readonly ListedModel[];
+	readonly chosen: ListedModel | null;
 	readonly searching: boolean;
 	readonly showAll: (() => void) | undefined;
+	readonly effortReady: boolean;
 	readonly offered: boolean;
 	readonly none: { readonly chosen: boolean; readonly pick: () => void } | undefined;
 };
@@ -587,7 +590,6 @@ export const RecentProviders = providersWeb.pageSlot("recent-providers", {
 function useModelList({ models, value, onChange, onNone }: ModelSelection) {
 	const [query, setQuery] = useState("");
 	const [expanded, setExpanded] = useState(false);
-	const [levels] = usePreference(ModelThinkingLevels);
 	const chosen = slotOf(useHost(), RecentProviders);
 	// Read when a list opens, not at each pick: the groups keep their order while the list is open. A list opened before
 	// the page knows its person (`Me`) shows the order without the recent picks once (page.md, page slots).
@@ -603,6 +605,7 @@ function useModelList({ models, value, onChange, onNone }: ModelSelection) {
 	const ranked = useMemo(() => rankedModels(groups, query), [groups, query]);
 	const searching = ranked !== undefined;
 	const shortlist = useModelShortlist(listed, value);
+	const [levels] = useLivePreference(ModelThinkingLevels);
 	const short = !expanded && !searching && shortlist !== undefined;
 	const found = short ? shortlist : (ranked ?? all);
 	const showAll = short && found.length < all.length ? () => setExpanded(true) : undefined;
@@ -615,7 +618,9 @@ function useModelList({ models, value, onChange, onNone }: ModelSelection) {
 	);
 	// Picking the current model again closes the list without writing.
 	const pick = (next: ListedModel) => {
-		const switched = switchedModel(value, next, levels);
+		const active = value !== null && value.provider === next.provider && value.model === next.info.model;
+		if (!active && levels === undefined && usesSavedThinking(next)) return false;
+		const switched = switchedModel(value, next, levels ?? {});
 		if (switched === value) return false;
 		onChange(switched);
 		return true;
@@ -650,7 +655,19 @@ function useModelList({ models, value, onChange, onNone }: ModelSelection) {
 				chosen.set((before) => ({ ...before, [next.provider]: Date.now() }));
 			},
 		};
-		return { root, shown: { groups: short ? [] : groups, found, searching, offered, none, showAll } satisfies Shown };
+		return {
+			root,
+			shown: {
+				groups: short ? [] : groups,
+				found,
+				chosen: selected,
+				searching,
+				offered,
+				none,
+				showAll,
+				effortReady: levels !== undefined,
+			} satisfies Shown,
+		};
 	};
 	// One function for the list's life: the picker's handle is built over it.
 	const opened = useCallback(() => {
@@ -684,8 +701,10 @@ function nameOf(item: ListedModel): string {
 function ModelList({
 	groups,
 	found,
+	chosen,
 	searching,
 	showAll,
+	effortReady,
 	offered,
 	add,
 	none,
@@ -693,6 +712,8 @@ function ModelList({
 	readonly add: (() => void) | undefined;
 }) {
 	const { t } = useMessages(messages);
+	const waits = (each: ListedModel) =>
+		!effortReady && usesSavedThinking(each) && !(chosen !== null && sameModel(each, chosen));
 	if (!offered)
 		return (
 			<div className={styles.none} data-providers-no-models="">
@@ -718,12 +739,12 @@ function ModelList({
 			{showAll ? null : <SearchableDropdown.Empty>{t("noneFound")}</SearchableDropdown.Empty>}
 			<SearchableDropdown.List aria-label={t("modelsTitle")}>
 				{searching || !groups.length
-					? found.map((each) => <ModelRow key={each.key} model={each} />)
+					? found.map((each) => <ModelRow disabled={waits(each)} key={each.key} model={each} />)
 					: groups.map((group) => (
 							<SearchableDropdown.Group data-providers-group={group.provider} key={group.provider}>
 								<SearchableDropdown.GroupLabel>{group.providerLabel}</SearchableDropdown.GroupLabel>
 								{group.models.map((each) => (
-									<ModelRow key={each.key} model={each} />
+									<ModelRow disabled={waits(each)} key={each.key} model={each} />
 								))}
 							</SearchableDropdown.Group>
 						))}
@@ -741,9 +762,20 @@ function ModelList({
  * A model's row: its name, its provider's name after it, the check. Memoized: its model is the same object for as long
  * as the rows are, so a keystroke renders only the rows that came or went.
  */
-const ModelRow = memo(function ModelRow({ model }: { readonly model: ListedModel }) {
+const ModelRow = memo(function ModelRow({
+	model,
+	disabled,
+}: {
+	readonly disabled: boolean;
+	readonly model: ListedModel;
+}) {
 	return (
-		<SearchableDropdown.Item className={styles.option} data-providers-model={model.info.model} value={model}>
+		<SearchableDropdown.Item
+			className={styles.option}
+			data-providers-model={model.info.model}
+			disabled={disabled}
+			value={model}
+		>
 			{model.info.name}
 			<span className={styles.provider}>{model.providerLabel}</span>
 			<SearchableDropdown.ItemIndicator data-providers-check="" />

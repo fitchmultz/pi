@@ -161,6 +161,7 @@ describe("the model picker", () => {
 		await waitFor(() => assert.ok(handle.current !== null));
 		handle.current!.open();
 		await waitFor(() => assert.notEqual(shownRows(), 0));
+		await page.loaded();
 		const alone = shownRows();
 		page.rendered("ModelRow");
 		// The next provider's models wait at the link.

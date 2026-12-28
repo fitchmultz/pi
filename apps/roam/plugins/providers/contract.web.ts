@@ -35,7 +35,7 @@ import { ModelProviderModels, PinnedModel } from "./own.ts";
 
 /** The model a new session uses while Session defaults name none: the first offered, at the medium level. */
 export { firstOffered } from "./first-offered.ts";
-export { listedProviders, rankedModels, switchedModel } from "./model-list.ts";
+export { listedProviders, rankedModels, switchedModel, usesSavedThinking } from "./model-list.ts";
 /** A model choice as a text names it: its model's name and the thinking level it runs at. */
 export { shownChoice } from "./thinking-levels.ts";
 

@@ -27,7 +27,7 @@ import {
 	useThing,
 } from "@earendil-works/pi-roam/v1/web";
 import { CommandGroup, CommandItem, useCommandMenuQuery } from "@earendil-works/pi-roam/v1/web/commands";
-import { usePreference } from "@earendil-works/pi-roam/v1/web/preferences";
+import { useLivePreference } from "@earendil-works/pi-roam/v1/web/preferences";
 import { useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { builtInKindOf, type GoogleApi, ModelThinkingLevels, type ProviderId } from "./contract.ts";
 import {
@@ -38,7 +38,14 @@ import {
 	useModelShortlist,
 } from "./contract.web.ts";
 import { messages } from "./messages.ts";
-import { groupedModels, type ListedModel, listedProviders, rankedModels, switchedModel } from "./model-list.ts";
+import {
+	groupedModels,
+	type ListedModel,
+	listedProviders,
+	rankedModels,
+	switchedModel,
+	usesSavedThinking,
+} from "./model-list.ts";
 import { modelOffer } from "./model-offer.ts";
 import { RecentProviders, recentOf } from "./model-picker.tsx";
 import { providersPlugin } from "./plugin.ts";
@@ -205,7 +212,6 @@ export function ThinkingChoicesView({ models, value, onPick }: ThinkingChoicesPr
 /** `ModelChoices`' implementation: the models as a menu page's choices (see the file's head). */
 export function ModelChoicesView({ models, value, onPick }: ModelChoicesProps) {
 	const { t } = useMessages(messages);
-	const [levels] = usePreference(ModelThinkingLevels);
 	const [expanded, setExpanded] = useState(false);
 	const recent = slotOf(useHost(), RecentProviders);
 	const query = useCommandMenuQuery();
@@ -213,6 +219,7 @@ export function ModelChoicesView({ models, value, onPick }: ModelChoicesProps) {
 	const [order] = useState(() => recentOf(recent.read()));
 	const listed = useMemo(() => listedProviders(models), [models]);
 	const shortlist = useModelShortlist(listed, value);
+	const [levels] = useLivePreference(ModelThinkingLevels);
 	const current = value?.provider;
 	const groups = useMemo(() => groupedModels(listed, order, current), [listed, order, current]);
 	const found = useMemo(() => rankedModels(groups, query), [groups, query]);
@@ -223,10 +230,12 @@ export function ModelChoicesView({ models, value, onPick }: ModelChoicesProps) {
 		const pick = () => {
 			recent.set((before) => ({ ...before, [each.provider]: Date.now() }));
 			// The model chosen already, picked again, changes nothing.
-			if (!chosen) return onPick(switchedModel(value, each, levels));
+			if (!chosen && !(levels === undefined && usesSavedThinking(each)))
+				return onPick(switchedModel(value, each, levels ?? {}));
 		};
 		return (
 			<CommandItem
+				disabled={!chosen && levels === undefined && usesSavedThinking(each)}
 				hint={hint}
 				icon={chosen ? CheckIcon : undefined}
 				key={each.key}

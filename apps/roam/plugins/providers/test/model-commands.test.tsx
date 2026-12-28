@@ -18,9 +18,9 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import { type ModelChoice, THINKING_LEVELS } from "@earendil-works/pi-roam/v1/harness";
 import { MyPreferences } from "@earendil-works/pi-roam/v1/preferences";
-import { ids } from "@earendil-works/pi-roam/v1/testing";
+import { ids, PHONE } from "@earendil-works/pi-roam/v1/testing";
 import { type ComponentPage, componentPage } from "@earendil-works/pi-roam/v1/testing/component";
-import { type Command, CommandScope, command, useCommand } from "@earendil-works/pi-roam/v1/web";
+import { type Command, CommandScope, command, RowList, useCommand } from "@earendil-works/pi-roam/v1/web";
 import { waitFor } from "@testing-library/dom";
 import { menuClosed, pickRow as pick, menuRows as rows } from "../../../test/command-menu.ts";
 import { onPlatform } from "../../../test/platform.ts";
@@ -35,6 +35,7 @@ import {
 	type ProviderRows,
 } from "../contract.ts";
 import { ModelCommands, ModelPicker, ThinkingChoices, useChosenModel, useSessionModels } from "../contract.web.ts";
+import { ModelPickerView } from "../model-picker.tsx";
 import { configured, modelsJson, signedIn } from "./provider-case.node.ts";
 
 const [anthropic, openai] = [ids.thing("anthropic"), ids.thing("openai")] as ProviderId[];
@@ -260,6 +261,189 @@ describe("the model commands", () => {
 		await waitFor(() => assert.deepEqual(rows(), ["All models"]));
 		await pick(page, "All models");
 		await waitFor(() => assert.deepEqual(rows(), ["Claude Haiku", "Claude Sonnet", "GPT Five", "GPT Mini"]));
+	});
+
+	it("uses the target's saved effort when a phone drawer picks before the effort preference arrives", async () => {
+		const { page, provider } = await worldPage(
+			{
+				as: "owner",
+				builtIns: ["commands", "providers", "mentions", "transcript", "things", "preferences"],
+				viewport: PHONE,
+			},
+			async () => {
+				const endpoint = { api: "openai-completions", baseUrl: "http://127.0.0.1:9/v1" };
+				return {
+					provider: await modelsJson(
+						{
+							personal: {
+								...endpoint,
+								models: [
+									{ id: "same", name: "Personal" },
+									{ id: "accounts/a/extra", name: "Extra", reasoning: true },
+									{ id: "other", name: "Other", reasoning: true },
+								],
+							},
+						},
+						"personal",
+					),
+				};
+			},
+		);
+		const levels = await page.host.get(MyPreferences, { key: ModelThinkingLevels.name }, context);
+		await levels.set(
+			{ version: ModelThinkingLevels.version, value: { "personal/accounts/a/extra": "high" } },
+			context,
+		);
+		levels.release();
+		const value: ModelChoice = { provider, model: ids.model("other"), thinking: "low" };
+		const picked: ModelChoice[] = [];
+		function PhonePicker() {
+			const models = useSessionModels(page.pi, "new");
+			if (models.kind !== "ready") return null;
+			return (
+				<RowList>
+					<ModelPickerView
+						models={models.rows}
+						onChange={(choice) => picked.push(choice)}
+						value={value}
+						variant="rows"
+					/>
+				</RowList>
+			);
+		}
+		page.frames.gate(ModelThinkingLevels.name);
+		page.render(<PhonePicker />);
+		try {
+			await page.user.click(await page.screen.findByRole("button", { name: /Model.*Other/ }));
+			await waitFor(() =>
+				assert.ok(
+					page.frames
+						.held()
+						.some((frame) => frame.kind === "hold" && frame.params.includes(ModelThinkingLevels.name)),
+				),
+			);
+			const plain = await waitFor(() => {
+				const found = document.querySelector<HTMLElement>('[data-providers-models] [data-providers-model="same"]');
+				assert.ok(found !== null, "the plain model row");
+				return found;
+			});
+			assert.ok(
+				!plain.hasAttribute("data-disabled") && plain.getAttribute("aria-disabled") !== "true",
+				plain.outerHTML.slice(0, 180),
+			);
+			const active = document.querySelector<HTMLElement>('[data-providers-models] [data-providers-model="other"]');
+			assert.ok(active !== null, "the active model row");
+			assert.ok(
+				!active.hasAttribute("data-disabled") && active.getAttribute("aria-disabled") !== "true",
+				active.outerHTML.slice(0, 180),
+			);
+			const search = await page.screen.findByPlaceholderText("Search models");
+			await page.user.type(search, "extra");
+			const row = await waitFor(() => {
+				const found = document.querySelector<HTMLElement>(
+					'[data-providers-models] [data-providers-model="accounts/a/extra"]',
+				);
+				assert.ok(found !== null, "the extra model row");
+				return found;
+			});
+			await page.user.click(row);
+			assert.deepEqual(picked, [], "no pick before the effort preference answers");
+		} finally {
+			page.frames.release();
+		}
+		const row = await waitFor(() => {
+			const found = document.querySelector<HTMLElement>(
+				'[data-providers-models] [data-providers-model="accounts/a/extra"]',
+			);
+			assert.ok(found !== null, "the extra model row");
+			assert.ok(!found.hasAttribute("data-disabled") && found.getAttribute("aria-disabled") !== "true");
+			return found;
+		});
+		await page.user.click(row);
+		await waitFor(() =>
+			assert.deepEqual(picked, [{ provider, model: ids.model("accounts/a/extra"), thinking: "high" }]),
+		);
+	});
+
+	it("waits for the effort preference in the command menu and then picks the target's saved level", async () => {
+		const { page, provider } = await worldPage(
+			{ as: "owner", builtIns: ["commands", "providers", "mentions", "transcript", "things", "preferences"] },
+			async () => {
+				const endpoint = { api: "openai-completions", baseUrl: "http://127.0.0.1:9/v1" };
+				return {
+					provider: await modelsJson(
+						{
+							personal: {
+								...endpoint,
+								models: [
+									{ id: "same", name: "Personal" },
+									{ id: "accounts/a/extra", name: "Extra", reasoning: true },
+									{ id: "other", name: "Other", reasoning: true },
+								],
+							},
+						},
+						"personal",
+					),
+				};
+			},
+		);
+		const levels = await page.host.get(MyPreferences, { key: ModelThinkingLevels.name }, context);
+		await levels.set(
+			{ version: ModelThinkingLevels.version, value: { "personal/accounts/a/extra": "high" } },
+			context,
+		);
+		levels.release();
+		const enabled = await page.host.get(MyPreferences, { key: EnabledModels.name }, context);
+		await enabled.set({ version: EnabledModels.version, value: ["personal/accounts/a/extra"] }, context);
+		enabled.release();
+		const value: ModelChoice = { provider, model: ids.model("other"), thinking: "low" };
+		function MenuChoices() {
+			const models = useSessionModels(page.pi, "new");
+			if (models.kind !== "ready") return null;
+			return <Holder models={models.rows} name="menu" value={value} />;
+		}
+		picked.length = 0;
+		page.frames.gate(ModelThinkingLevels.name);
+		page.render(<MenuChoices />);
+		try {
+			await openMenu(page, "menu");
+			await pick(page, "Change model…");
+			await waitFor(() =>
+				assert.ok(
+					page.frames
+						.held()
+						.some((frame) => frame.kind === "hold" && frame.params.includes(ModelThinkingLevels.name)),
+				),
+			);
+			const extra = await waitFor(() => {
+				const found = document.querySelector<HTMLElement>('[data-command-menu] [data-command-row="Extra"]');
+				assert.ok(found !== null, rows().join(", "));
+				return found;
+			});
+			assert.ok(
+				extra.hasAttribute("data-disabled") || extra.getAttribute("aria-disabled") === "true",
+				extra.outerHTML.slice(0, 180),
+			);
+			const active = document.querySelector<HTMLElement>('[data-command-menu] [data-command-row="Other"]');
+			assert.ok(active !== null, rows().join(", "));
+			assert.ok(
+				!active.hasAttribute("data-disabled") && active.getAttribute("aria-disabled") !== "true",
+				active.outerHTML.slice(0, 180),
+			);
+			await page.user.click(extra);
+			assert.deepEqual(picked, []);
+		} finally {
+			page.frames.release();
+		}
+		await waitFor(() => {
+			const extra = document.querySelector<HTMLElement>('[data-command-menu] [data-command-row="Extra"]');
+			assert.ok(extra !== null && !extra.hasAttribute("data-disabled"), extra?.outerHTML.slice(0, 180));
+		});
+		await pick(page, "Extra");
+		await waitFor(menuClosed);
+		assert.deepEqual(picked, [
+			{ holder: "menu", choice: { provider, model: ids.model("accounts/a/extra"), thinking: "high" } },
+		]);
 	});
 
 	it("switches a custom Google model to GenerateContent and back from the command menu", async () => {

@@ -23,7 +23,7 @@ import {
 	useMessages,
 } from "@earendil-works/pi-roam/v1/web";
 import { StartComposer } from "@earendil-works/pi-roam/v1/web/coding";
-import { usePreference } from "@earendil-works/pi-roam/v1/web/preferences";
+import { useLivePreference } from "@earendil-works/pi-roam/v1/web/preferences";
 import {
 	firstOffered,
 	listedProviders,
@@ -32,6 +32,7 @@ import {
 	switchedModel,
 	useModelShortlist,
 	useSessionModels,
+	usesSavedThinking,
 } from "@earendil-works/pi-roam/v1/web/providers";
 import { useId, useMemo, useState } from "react";
 import { useChosenModel, useMakesProviders } from "./defaults-act.tsx";
@@ -61,7 +62,7 @@ export function ModelsRows({
 	const listed = useMemo(() => listedProviders(models ?? []), [models]);
 	const shortlist = useModelShortlist(listed);
 	const [panel, setPanel] = useState<"models" | "providers" | ModelChoice>();
-	const [levels] = usePreference(ModelThinkingLevels);
+	const [levels] = useLivePreference(ModelThinkingLevels);
 	const { t: coding } = useMessages(codingMessages);
 	const composer = useComponent(StartComposer);
 	const [query, setQuery] = useState("");
@@ -81,11 +82,12 @@ export function ModelsRows({
 					data-home-model={info.model}
 					key={key}
 					type="button"
-					disabled={!composer}
+					disabled={!composer || (levels === undefined && usesSavedThinking(item))}
 					title={coding("newSession")}
 					onClick={() => {
+						if (levels === undefined && usesSavedThinking(item)) return;
 						setQuery("");
-						setPanel(switchedModel(null, item, levels));
+						setPanel(switchedModel(null, item, levels ?? {}));
 					}}
 				>
 					<span aria-hidden="true" className={rows.mark}>

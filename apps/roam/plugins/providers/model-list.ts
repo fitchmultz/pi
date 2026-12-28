@@ -111,6 +111,11 @@ export function shortlistedModels(
 	return result;
 }
 
+/** Whether a pick consults the saved target effort: a qualified reasoning model can have a configured level. */
+export function usesSavedThinking(next: ListedModel): boolean {
+	return next.info.reasoning && next.qualified !== undefined;
+}
+
 /** Only a reasoning model can replace the requested effort. A reselect keeps explicit thinking and persistence. */
 export function switchedModel(
 	value: ModelChoice | null,
