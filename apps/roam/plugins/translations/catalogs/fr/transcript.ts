@@ -76,6 +76,11 @@ export const catalog = {
 		answerFailed: "La réponse a échoué",
 		runFailed: "L’exécution s’est terminée sans réponse",
 		pickModel: "Choisir un modèle",
+		signInAgain: "Se reconnecter",
+		signInProviderAgain: (provider: string) => `Reconnectez-vous à ${provider}.`,
+		signInAgainDetail: "Reconnectez-vous à ce fournisseur.",
+		signInFailed: "Ce fournisseur devait être reconnecté.",
+		signInProviderFailed: (provider: string) => `${provider} devait être reconnecté.`,
 		used: (tool: string, count: number, place: "first" | "later") =>
 			`${place === "first" ? "Outil" : "outil"} ${tool} utilisé${count <= 1 ? "" : ` ${formatNumber(count)} fois`}`,
 		failures: (count: number) => (count <= 1 ? `${formatNumber(count)} échec` : `${formatNumber(count)} échecs`),
@@ -90,6 +95,7 @@ export const catalog = {
 					: ms < 60_000
 						? `${Math.floor(ms / 1000)} s`
 						: `${Math.floor(ms / 60_000)} min ${String(Math.floor(ms / 1000) % 60).padStart(2, "0")} s`,
+		persistentRemaining: (time: string) => `Persistant · reste ${time}`,
 		elapsed: (seconds: number) =>
 			seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${String(seconds % 60).padStart(2, "0")} s`,
 		joined: (parts: readonly string[]) => parts.join(", "),
@@ -242,6 +248,9 @@ export const catalog = {
 		didntUpload: (name: string, why: string) => `${name} n’a pas été importé. ${sentence(why)}`,
 		uploadsFailed: (sentences: readonly string[]) => sentences.join(" "),
 		retry: "Réessayer",
+		unsent: "Non envoyé",
+		dismissUnsent: "Ignorer",
+		editUnsent: "Modifier",
 		uploadGone: (name: string) =>
 			`${name} n’a pas été importé : l’endroit où il était importé n’est plus disponible ici. Joignez-le à nouveau.`,
 		uploadStranded: (names: readonly string[]) =>
@@ -252,6 +261,8 @@ export const catalog = {
 			names.length === 1
 				? `Non envoyé : ${names[0]} a été joint avant une mise à jour. Joignez-le à nouveau, ou retirez-le.`
 				: `Non envoyé : ${LIST.format(names)} ont été joints avant une mise à jour. Joignez-les à nouveau, ou retirez-les.`,
+		uploadLost: (name: string) =>
+			`Non envoyé : ${name} a été joint avant une mise à jour. Joignez-le à nouveau, ou retirez-le.`,
 		leftOut: (names: readonly string[], limit: string) =>
 			`${names.length === 1 ? "1 fichier n’a pas été joint" : `${formatNumber(names.length)} fichiers n’ont pas été joints`} : ${LIST.format(names.map((name) => `${name} dépasse ${limit}`))}.`,
 		dropFiles: "Déposez des fichiers pour les joindre",

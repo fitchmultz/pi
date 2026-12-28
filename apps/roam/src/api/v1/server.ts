@@ -86,7 +86,6 @@ export {
 	 */
 	processLock,
 } from "@earendil-works/chord/workers";
-export type { ProviderSummaryRequest } from "@earendil-works/pi-ai";
 // Durable's and pi-ai's roots whole, tied to the versions Pi Roam pins.
 export * from "@earendil-works/pi-ai";
 // When pi-ai's built-in model data was generated, read from its manifest alone (no provider loaded): a remote catalog
@@ -99,6 +98,7 @@ export { isGemini4OrLaterModelId } from "@earendil-works/pi-ai/utils/model-opera
 // The page a browser lands on after an OAuth redirect, as pi-ai's own sign-ins show it: Auth's callback and every other
 // return a plugin serves look the same.
 export { OAUTH_PAGE_STYLE, type OAuthPageOptions, oauthPageHtml } from "@earendil-works/pi-ai/utils/oauth-page";
+export type { ProviderSummaryRequest } from "@earendil-works/pi-durable";
 export * from "@earendil-works/pi-durable";
 // Durable's environments, for server code that works with a machine's files (a machine's host, the backup's folder
 // target and its data directory).
@@ -513,6 +513,8 @@ export type ServerRuntime = {
 	readonly supervised: boolean;
 	/** Stops the server, as `SIGTERM` does (the control plugin's command `stop`). */
 	stop(): void;
+	/** Stops only if no worker is starting or running and no apply is in flight. A busy answer queues nothing. */
+	stopWhenIdle(context: Context): Promise<"busy" | "stopping">;
 	/**
 	 * Stops the server and has its supervisor start it again at once; that start takes the data staged to replace the
 	 * Pi's (`stagedDir`, `completeStaged`: a restore's). A server without a supervisor (`pi-roam server`) only stops.

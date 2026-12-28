@@ -53,10 +53,11 @@ function at(w: CodingWorld, path: string): Promise<void> {
 	return w.page.browser.wait(`${HERE} === ${JSON.stringify(path)}`);
 }
 
-/** Opens the rail's drawer on a phone (a desktop's rail shows already). */
+/** On a phone, open the drawer unless the rail already fills the screen. */
 async function rail(w: CodingWorld, viewport: Viewport): Promise<void> {
 	if (!viewport.phone) return;
-	await w.page.browser.wait(shows("[data-coding-rail-open]"));
+	await w.page.browser.wait(shows("[data-coding-rail-home], [data-coding-rail-open]"));
+	if (await w.page.browser.evaluate(shows("[data-coding-rail-home]"))) return;
 	await w.page.browser.click("[data-coding-rail-open]");
 	// The drawer slides in: a tap aimed while it moves lands elsewhere.
 	await w.page.browser.settled("[data-coding-drawer]");

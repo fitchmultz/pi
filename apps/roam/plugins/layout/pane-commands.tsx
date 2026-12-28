@@ -37,6 +37,7 @@ import { messages } from "./messages.ts";
 import { layoutPlugin } from "./plugin.ts";
 import {
 	groupOf,
+	groupsOf,
 	keepPanes,
 	neighbourOf,
 	type PaneDirection,
@@ -321,7 +322,8 @@ export function usePaneCommands(root: RefObject<HTMLDivElement | null>, props: P
 	);
 	useCommand(
 		ZoomPane,
-		at === undefined
+		// One group alone already fills the tree: only a zoom to end leaves something to do.
+		at === undefined || (groupsOf(props.tree).length === 1 && zoomedGroup(props.tree) === undefined)
 			? undefined
 			: () => {
 					const zoomed = zoomedGroup(props.tree)?.tabs.includes(at.pane) === true;

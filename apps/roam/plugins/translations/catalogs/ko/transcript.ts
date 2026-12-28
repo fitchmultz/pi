@@ -76,6 +76,11 @@ export const catalog = {
 		answerFailed: "답변 실패",
 		runFailed: "답변 없이 실행 종료",
 		pickModel: "모델 선택",
+		signInAgain: "다시 로그인",
+		signInProviderAgain: (provider: string) => `${provider}에 다시 로그인하세요.`,
+		signInAgainDetail: "이 제공자에 다시 로그인하세요.",
+		signInFailed: "이 제공자에 다시 로그인이 필요했습니다.",
+		signInProviderFailed: (provider: string) => `${provider}에 다시 로그인이 필요했습니다.`,
 		used: (tool: string, count: number) =>
 			count === 1 ? `${tool} 사용 완료` : `${tool} 사용 ${formatNumber(count)}번 완료`,
 		failures: (count: number) => `${formatNumber(count)}건 실패`,
@@ -90,6 +95,7 @@ export const catalog = {
 					: ms < 60_000
 						? `${Math.floor(ms / 1000)}초`
 						: `${Math.floor(ms / 60_000)}분 ${String(Math.floor(ms / 1000) % 60).padStart(2, "0")}초`,
+		persistentRemaining: (time: string) => `지속 · ${time} 남음`,
 		elapsed: (seconds: number) =>
 			seconds < 60 ? `${seconds}초` : `${Math.floor(seconds / 60)}분 ${String(seconds % 60).padStart(2, "0")}초`,
 		joined: (parts: readonly string[]) => parts.join(", "),
@@ -228,6 +234,9 @@ export const catalog = {
 		didntUpload: (name: string, why: string) => `${name}을(를) 업로드하지 못했습니다. ${sentence(why)}`,
 		uploadsFailed: (sentences: readonly string[]) => sentences.join(" "),
 		retry: "다시 시도",
+		unsent: "전송되지 않음",
+		dismissUnsent: "닫기",
+		editUnsent: "편집",
 		uploadGone: (name: string) =>
 			`${name}을(를) 업로드하지 못했습니다: 업로드하던 곳을 여기서 더 이상 사용할 수 없습니다. 다시 첨부하세요.`,
 		uploadStranded: (names: readonly string[]) =>
@@ -238,6 +247,8 @@ export const catalog = {
 			names.length === 1
 				? `보내지 않음: ${names[0]}은(는) 업데이트 전에 첨부되었습니다. 다시 첨부하거나 제거하세요.`
 				: `보내지 않음: ${LIST.format(names)}은(는) 업데이트 전에 첨부되었습니다. 다시 첨부하거나 제거하세요.`,
+		uploadLost: (name: string) =>
+			`보내지 않음: ${name}은(는) 업데이트 전에 첨부되었습니다. 다시 첨부하거나 제거하세요.`,
 		leftOut: (names: readonly string[], limit: string) =>
 			`파일 ${formatNumber(names.length)}개를 첨부하지 못했습니다: ${names
 				.map((name) => `${name}이(가) ${limit}보다 큽니다`)

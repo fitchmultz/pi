@@ -365,6 +365,43 @@ describe("the server", () => {
 });
 
 describe("the route's start of a worker", () => {
+	it("an idle stop reports busy before a starting worker has a pid and lets the hold finish", async (t) => {
+		const entered = Promise.withResolvers<void>();
+		const gate = Promise.withResolvers<void>();
+		const gating = defineFacet((_host, self) =>
+			self.contribute(WorkerRunnerWraps, (inner) => ({
+				...passing(inner, []),
+				start: async (address, ctx) => {
+					entered.resolve();
+					await gate.promise;
+					return inner.start(address, ctx);
+				},
+			})),
+		);
+		const { running, ends } = await workerServer(t, [{ name: "test.gating", facet: gating }]);
+		const started = startOne(running);
+		await entered.promise;
+		try {
+			assert.deepEqual((await running.runner.now(context))?.pids(), []);
+			assert.equal(await running.runtime.stopWhenIdle(context), "busy", "the worker is already starting");
+			assert.deepEqual(ends, []);
+		} finally {
+			gate.resolve();
+		}
+		const id = await started;
+		assert.equal((await running.runner.now(context))?.state()[ids.session(id)]?.status, "running");
+	});
+
+	it("an idle stop refuses a later hold before it can fork, even while the host is still open", async (t) => {
+		const { running, ends } = await workerServer(t, []);
+		assert.equal(await running.runtime.stopWhenIdle(context), "stopping");
+		assert.deepEqual(ends, [], "the socket can write its answer before shutdown");
+		await assert.rejects(startOne(running), /stopping/);
+		await tick();
+		assert.deepEqual(ends, [{ kind: "stopped" }]);
+		assert.deepEqual((await running.runner.now(context))?.pids(), []);
+	});
+
 	// Astra, review round 2 (nit), and Opus S4, review round 3: a start while no runner is contributed (the runner plugin
 	// reloads) waits for the next one; nothing pinned that the hold's end ends that wait.
 	it("while no runner is contributed, rejects at its context's abort, also one that came before it", async (t) => {

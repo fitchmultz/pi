@@ -54,24 +54,6 @@ export const TerminalRun = union([
 export type TerminalRun = Static<typeof TerminalRun>;
 
 /**
- * One terminal of a session as its list shows it: its number in the session (the lowest free from 1 when it opened,
- * what the agent's tools call a window), the name it was opened with (`""`: none), where it runs, who opened it, when,
- * and its program's run.
- */
-export const TerminalRow = obj({
-	terminal: TerminalId,
-	number: int({ min: 1 }),
-	name: str(),
-	location: Location,
-	opener: Caller,
-	openedAt: EpochMs,
-	run: TerminalRun,
-});
-
-/** One terminal of a session (see `TerminalRow`). */
-export type TerminalRow = Static<typeof TerminalRow>;
-
-/**
  * A held terminal's screen as it changes (never stored): the title its program set (`""`: none; an ended one keeps its
  * last), whether the machine can be reached (`reachable: false` while the server reattaches after a restart or a lost
  * connection, and once ended), and when its program last printed (`outputAt`, at most once a second; `NO_TIME` before
@@ -99,6 +81,93 @@ export const TerminalPlace = obj({ machine: MachineId, folder: opt(TypedPath) })
 
 /** Where a person opens a terminal (see `TerminalPlace`). */
 export type TerminalPlace = Static<typeof TerminalPlace>;
+
+/** A tmux session's id as tmux prints it (`$0`): what attach targets, so names need no target parsing. */
+export const TmuxSessionId = str({ min: 2, max: 32, pattern: "^\\$[0-9]+$" });
+
+/** A tmux session's id (see `TmuxSessionId`). */
+export type TmuxSessionId = Static<typeof TmuxSessionId>;
+
+/** A tmux session's name as a machine lists it: one line, as tmux spells it (no control characters). */
+export const TmuxSessionName = str({ min: 1, pattern: "^[^\\u0000-\\u001f\\u007f]+$" });
+
+/** A tmux session's name (see `TmuxSessionName`). */
+export type TmuxSessionName = Static<typeof TmuxSessionName>;
+
+/** A tmux session's name as tmux allows it: any length, without control characters (any language or punctuation). */
+const TMUX_NAME_PATTERN = "^[^\\u0000-\\u001f\\u007f]+$";
+export const TmuxNewName = str({
+	min: 1,
+	pattern: TMUX_NAME_PATTERN,
+});
+
+/** A name for a new tmux session (see `TmuxNewName`). */
+export type TmuxNewName = Static<typeof TmuxNewName>;
+
+/** Whether `name` is a name a new tmux session may be opened with (see `TmuxNewName`). */
+export function isTmuxNewName(name: string): boolean {
+	return name.length >= 1 && new RegExp(TMUX_NAME_PATTERN).test(name);
+}
+
+/**
+ * The tmux session a terminal attaches to: one already live, by its id and name (the terminal is named for it), or a
+ * new one to create (`new`), named for it; tmux creates it detached first and refuses a name it won't take before any
+ * terminal opens.
+ */
+export const TmuxTarget = union([
+	obj({ kind: lit("attach"), id: TmuxSessionId, name: TmuxSessionName }),
+	obj({ kind: lit("new"), name: TmuxNewName }),
+]);
+
+/** The tmux session a terminal attaches to (see `TmuxTarget`). */
+export type TmuxTarget = Static<typeof TmuxTarget>;
+
+/** The tmux session a terminal attached to, by id and name: what a Reattach targets after the attach ends. */
+export const TmuxSessionRef = obj({ id: TmuxSessionId, name: TmuxSessionName });
+
+/** A terminal's attached tmux session (see `TmuxSessionRef`). */
+export type TmuxSessionRef = Static<typeof TmuxSessionRef>;
+
+/** The plugin error codes a tmux attach can't be made with: tmux absent, session gone or changed, or unverifiable. */
+export const TMUX_MISSING = terminalsPlugin.id("tmux-missing");
+export const TMUX_ATTACH_GONE = terminalsPlugin.id("tmux-gone");
+export const TMUX_ATTACH_CHANGED = terminalsPlugin.id("tmux-changed");
+export const TMUX_ATTACH_FAILED = terminalsPlugin.id("tmux-failed");
+
+/**
+ * One terminal of a session as its list shows it: its number in the session (the lowest free from 1 when it opened,
+ * what the agent's tools call a window), the name it was opened with (`""`: none), where it runs, who opened it, when,
+ * its program's run, and the tmux session it attached to when it is one (kept after it ends so it can reattach).
+ */
+export const TerminalRow = obj({
+	terminal: TerminalId,
+	number: int({ min: 1 }),
+	name: str(),
+	location: Location,
+	opener: Caller,
+	openedAt: EpochMs,
+	run: TerminalRun,
+	tmux: opt(TmuxSessionRef),
+});
+
+/** One terminal of a session (see `TerminalRow`). */
+export type TerminalRow = Static<typeof TerminalRow>;
+
+/** One tmux session on a machine: its id, its name, and how many clients are attached now. */
+export const TmuxSession = obj({
+	id: TmuxSessionId,
+	name: TmuxSessionName,
+	attached: int({ min: 0 }),
+});
+
+/** One tmux session on a machine (see `TmuxSession`). */
+export type TmuxSession = Static<typeof TmuxSession>;
+
+/** What a machine's tmux holds: whether tmux is there to list, and its live sessions (none where tmux isn't available). */
+export const TmuxSessions = obj({ available: bool(), sessions: arr(TmuxSession) });
+
+/** What a machine's tmux holds (see `TmuxSessions`). */
+export type TmuxSessions = Static<typeof TmuxSessions>;
 
 /** Whether a page is light or dark: what its theme tells programs. */
 export const ColorScheme = oneOf("light", "dark");
@@ -139,7 +208,7 @@ const PAGE_COLORS = {
  * (`at`), never the server's choice.
  */
 export const Terminals = terminalsPlugin.remote("terminals", {
-	version: 1,
+	version: 3,
 	params: { session: SessionId },
 	hostAddress: () => Server(),
 	// A present caller's admission carries no data.
@@ -158,6 +227,25 @@ export const Terminals = terminalsPlugin.remote("terminals", {
 			obj({
 				at: TerminalPlace,
 				name: opt(TerminalName),
+				size: TerminalSize,
+				scheme: opt(ColorScheme),
+			}),
+			obj({ terminal: TerminalId }),
+		),
+		/**
+		 * The live tmux sessions on `machine`, read from its tmux (none where tmux isn't available there). Needs Use on
+		 * `machine`, as opening does.
+		 */
+		tmuxSessions: method(obj({ machine: MachineId }), TmuxSessions),
+		/**
+		 * A new terminal at `at` named for tmux target `tmux` and attached to it: an existing session by its id, or a named
+		 * session created detached first in `at`'s folder (tmux's own refusal of a duplicate or invalid name is the call's
+		 * error), then attached. An existing session attaches at the machine's home, never blocked by a missing folder.
+		 */
+		openTmux: method(
+			obj({
+				at: TerminalPlace,
+				tmux: TmuxTarget,
 				size: TerminalSize,
 				scheme: opt(ColorScheme),
 			}),

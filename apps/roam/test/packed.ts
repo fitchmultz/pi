@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { after } from "node:test";
 import { promisify } from "node:util";
 import { buildRelease, REPOSITORY, ROAM } from "../scripts/build-release.ts";
+import { packedPackage } from "../scripts/npm-pack.ts";
 import { eventually } from "./until.ts";
 
 let building: Promise<string> | undefined;
@@ -64,7 +65,7 @@ async function pack(pkg: string): Promise<string> {
 		cwd: ROAM,
 		timeout: 120_000,
 	});
-	const [{ files }] = JSON.parse(listed.stdout) as [{ files: readonly { readonly path: string }[] }];
+	const { files } = packedPackage(listed.stdout);
 	for (const { path } of files) {
 		if (path.split("/")[0] !== "dist") await cp(join(ROAM, path), join(pkg, path));
 	}

@@ -4,8 +4,8 @@ import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import { DESKTOP, PHONE } from "@earendil-works/pi-roam/v1/testing";
 import { type ComponentPage, componentPage } from "@earendil-works/pi-roam/v1/testing/component";
-import { PickRow, RowList } from "@earendil-works/pi-roam/v1/web";
-import { waitFor } from "@testing-library/dom";
+import { PickRow, RowList, SheetFrame } from "@earendil-works/pi-roam/v1/web";
+import { waitFor, within } from "@testing-library/dom";
 
 let page: ComponentPage | undefined;
 
@@ -69,6 +69,31 @@ describe("a pick row with a dropdown", () => {
 		{ value: "short", label: "Short" },
 		{ value: "long", label: "Long" },
 	] as const;
+	it("keeps the chosen value readable beside a wrapping description in a phone sheet", async () => {
+		page = await componentPage({ builtIns: ["things"], viewport: PHONE });
+		page.render(
+			<SheetFrame title="Settings" onClose={() => {}}>
+				<RowList>
+					<PickRow
+						label="Retention"
+						description="Choose how long to keep entries before they expire."
+						presentation="dropdown"
+						value="month"
+						options={[
+							{ value: "week", label: "One week" },
+							{ value: "month", label: "One month" },
+						]}
+						onPick={() => {}}
+					/>
+				</RowList>
+			</SheetFrame>,
+		);
+		const trigger = await present('[role="combobox"]');
+		await document.fonts.ready;
+		const value = within(trigger).getByText("One month");
+		assert.ok(value.scrollWidth <= value.clientWidth, "the selected value fits");
+	});
+
 	it("picks a string value on a phone without a sheet or history entry", async () => {
 		page = await componentPage({ builtIns: ["things"], viewport: PHONE });
 		const picks: string[] = [];

@@ -4,8 +4,7 @@
 // restores it first; a reader without Archive gets no composer there. Its model choice, the subagent's name and whether
 // it is archived are the conversation's own (`ConversationChoice`), so another conversation's activity renders it not.
 //
-// A pick and a send go out at once, unordered against each other: the session's settings reach the worker eventually,
-// so a send right after a pick may still go to the previous model. A send goes after the messages handed into its
+// A send waits for a pick, naming it for the worker to check. A send goes after the messages handed into its
 // conversation still on their way (`handed-sends.tsx`: a new session's first message).
 //
 // `/compact [instructions]` sent by a reader with Configure compacts the conversation's context instead of reaching the
@@ -16,15 +15,18 @@
 // It holds the same feed as the transcript. The field's `check` over the conversation's `Mentions` is held only while
 // the feed is held with Send, so asking never starts a worker the feed hadn't.
 
-import { Composer as ElanorComposer, Notice } from "@earendil-works/elanor-react";
-import { type Context, type SessionId, uuidv7 } from "@earendil-works/pi-roam/v1";
-import type { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
+import { Chip, Composer as ElanorComposer, Notice } from "@earendil-works/elanor-react";
+import { type Context, isChordError, type SessionId, uuidv7 } from "@earendil-works/pi-roam/v1";
+import { type ModelChoice, sameModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import { Mentions, type MentionWhere } from "@earendil-works/pi-roam/v1/mentions";
 import type { ProviderRows } from "@earendil-works/pi-roam/v1/providers";
 import {
 	type AgentConversation,
 	type AgentKind,
 	ConversationChoice,
+	mentionsOwnAgent,
+	type PersistentStatus,
+	remainingPersistentMs,
 	type SendPart,
 } from "@earendil-works/pi-roam/v1/sessions";
 import {
@@ -32,6 +34,7 @@ import {
 	ErrorLine,
 	type Held,
 	useAction,
+	useErrorText,
 	useHeld,
 	useHost,
 	useMe,
@@ -52,8 +55,10 @@ import {
 } from "@earendil-works/pi-roam/v1/web/sessions";
 import {
 	type ReactNode,
+	type Ref,
 	type RefObject,
 	useCallback,
+	useEffect,
 	useImperativeHandle,
 	useMemo,
 	useRef,
@@ -74,12 +79,12 @@ import {
 } from "./contract.web.ts";
 import { useConversationHold } from "./conversation-hold.ts";
 import type { ConversationModel, ConversationModels } from "./conversation-model.ts";
-import { conversationDraft } from "./draft.ts";
+import { conversationDraft, draftStoreOf, useDraftStore } from "./draft.ts";
 import { ConversationFigures } from "./figures.tsx";
 import { handedOut } from "./handed-sends.tsx";
 import { type Compacting, useCompactContext, useStopRun } from "./menu-commands.tsx";
 import { messages } from "./messages.ts";
-import { type ModelSetter, useModelChoice } from "./model-choice.ts";
+import { ModelRefused, type ModelSetter, useModelChoice } from "./model-choice.ts";
 import { useTakenBack } from "./taken-back.ts";
 import { useTouch } from "./touch.ts";
 import { useSliceSubscribe } from "./transcript-context.ts";
@@ -87,8 +92,25 @@ import { useSliceSubscribe } from "./transcript-context.ts";
 /** A hold reading no member: `Mentions` has none. */
 const NO_READ = [] as const;
 
-/** What the composer reads of its conversation's choice: the model shown, the subagent's name, whether archived. */
-const CHOICE_READ = ["model", "applied", "name", "archived"] as const;
+const CHOICE_READ = ["model", "applied", "persistent", "name", "archived"] as const;
+
+/** Only the pill ticks, and only while a persistent reasoning deadline is counting down. */
+export function PersistentCountdown({ status }: { readonly status: PersistentStatus }) {
+	const { t } = useMessages(messages);
+	const [now, setNow] = useState(Date.now);
+	const remaining = remainingPersistentMs(status, now);
+	useEffect(() => {
+		if (!remaining) return;
+		const timer = setTimeout(() => setNow(Date.now()), remaining % 1000 || 1000);
+		return () => clearTimeout(timer);
+	}, [remaining]);
+	if (remaining === undefined) return null;
+	return (
+		<Chip.Root data-persistent-countdown="" density="compact" variant="soft">
+			<Chip.Label>{t("persistentRemaining", t("elapsed", Math.ceil(remaining / 1000)))}</Chip.Label>
+		</Chip.Root>
+	);
+}
 
 /** The session's composer (see the file's head). */
 export function SessionComposerView(props: SessionComposerProps & { readonly models: ConversationModels }) {
@@ -96,7 +118,15 @@ export function SessionComposerView(props: SessionComposerProps & { readonly mod
 	const sender = hold.kind === "ready" ? hold.feed.can.send : undefined;
 	// Loading, a refusal and a failure are the transcript's to say: no composer meanwhile.
 	if (hold.kind !== "ready" || sender === undefined) return null;
-	return <Wired {...props} model={hold.model} feed={hold.feed} sender={sender} />;
+	return (
+		<Wired
+			key={`${props.session}:${props.conversation}`}
+			{...props}
+			model={hold.model}
+			feed={hold.feed}
+			sender={sender}
+		/>
+	);
 }
 
 /**
@@ -124,19 +154,28 @@ function Wired(
 	const known = own.kind === "ready" ? own.held.data : undefined;
 	const restore = useRestore(agent?.can.archive, known?.archived);
 	const saved = known?.model;
-	const setter = useMemo<ModelSetter | undefined>(
-		() =>
-			configure === undefined
-				? undefined
-				: (choice, ctx) => configure.setModel({ conversation, model: choice }, ctx),
-		[configure, conversation],
-	);
+	// Each pick shows at once, but the server checks the offer before writing. A slower check for the first
+	// model must not undo a thinking level picked on top of it. A refusal still lets the next choice through.
+	const writing = useRef<Promise<unknown>>(undefined);
+	const setter = useMemo<ModelSetter | undefined>(() => {
+		if (configure === undefined) return undefined;
+		return async (choice, ctx) => {
+			const save = () => configure.setModel({ conversation, model: choice }, ctx);
+			const write = writing.current?.then(save, save) ?? save();
+			writing.current = write;
+			try {
+				await write;
+			} finally {
+				if (writing.current === write) writing.current = undefined;
+			}
+		};
+	}, [configure, conversation]);
 	const offered = useSessionModels(session, "own");
 	const models = offered.kind === "ready" ? offered.rows : undefined;
 	// The models refused or failed: said above the field, instead of waiting for them for good.
 	const unoffered =
 		offered.kind === "failed" ? offered.error : offered.kind === "unavailable" ? offered.why : undefined;
-	const choice = useModelChoice(saved, setter, models);
+	const choice = useModelChoice(saved, setter, models, configure);
 	// The choice loads with the agent thing: until then, as the models loading.
 	const shownModels = saved === undefined ? undefined : models;
 	const { t } = useMessages(messages);
@@ -175,29 +214,19 @@ function Wired(
 		pendingFill.current = undefined;
 		handle.fill(text);
 	}, []);
-	useImperativeHandle(
-		props.ref,
-		(): SessionComposerHandle => ({
-			quote: (quote) => field.current?.quote(quote),
-			insert: (value) => field.current?.insert(value),
-			fill: (text) => {
-				if (field.current === null) pendingFill.current = text;
-				else field.current.fill(text);
-			},
-			// Read when asked: the field's handle answers it only while files can attach there.
-			get attach() {
-				return field.current?.attach;
-			},
-			pickModel: () => picker.current?.open(),
-		}),
-		[],
-	);
 	const size = contextWindow(shownModels, choice.chosen);
 	const footer = useMemo(
 		() => (
 			<ComposerFooterView
 				BuiltIn={ComposerFooterImpl}
-				figures={<ConversationFigures conversation={conversation} model={model} session={session} size={size} />}
+				figures={
+					<>
+						{known?.persistent && (
+							<PersistentCountdown key={known.persistent.deadlineAt} status={known.persistent} />
+						)}
+						<ConversationFigures conversation={conversation} model={model} session={session} size={size} />
+					</>
+				}
 				location={<SessionLocation conversation={conversation} look="icon" session={session} />}
 				pickers={
 					<FooterPicker
@@ -211,7 +240,18 @@ function Wired(
 				}
 			/>
 		),
-		[shownModels, setter, choice.chosen, choice.choose, session, conversation, model, size, known?.applied],
+		[
+			shownModels,
+			setter,
+			choice.chosen,
+			choice.choose,
+			session,
+			conversation,
+			model,
+			size,
+			known?.applied,
+			known?.persistent,
+		],
 	);
 	// The feed's Configure, whose `compact` runs through an action of its own on it: the feed stays held while a
 	// compaction is out (the composer's own action, which runs `send`, names no object). `overlap`: a second one while
@@ -227,6 +267,7 @@ function Wired(
 	const person = reader?.kind === "person" ? reader.person : undefined;
 	// The reader's own queued messages a Stop withdrew come back into this draft.
 	const draft = conversationDraft(session, conversation);
+	const draftStore = useDraftStore(person, draft);
 	useTakenBack(session, conversation, sender, person, draft);
 	// Chat mode, the reader's own: in the main conversation only (a subagent's has a name), where people talk.
 	const mode = useChatMode(session, person);
@@ -236,26 +277,134 @@ function Wired(
 	const chat = access.kind === "shared" ? mode : undefined;
 	// A pending check isn't a solo session. Keep the composer mounted so typing, focus and uploads survive it.
 	const pending = mode?.on === true && access.kind === "loading";
+	const { afterPick, expected: expectedPick } = choice;
+	const { run: retryRun, overlap: sending } = useAction(sender);
+	const errorText = useErrorText();
 	const send = useCallback(
-		async (parts: readonly SendPart[], { whenBusy, to }: SendHow, ctx: Context) => {
+		async (
+			parts: readonly SendPart[],
+			{ whenBusy, to, requestId: given, expectedModel, recovery }: SendHow,
+			ctx: Context,
+		) => {
 			// A replacement Composer may submit even while the built-in one disables Send.
 			if (pending) throw new Error(t("loading"));
-			// Without Configure the text goes to the agent as typed.
-			const asked = compactAsked(parts);
+			// Without Configure the text goes to the agent as typed. A recovered retry always submits its literal text:
+			// the original send was not intercepted, even if Configure was granted since.
+			const asked = recovery === true ? undefined : compactAsked(parts);
 			if (asked !== undefined && compact !== undefined) {
 				const result = await compact(asked);
 				// Refused: the composer puts the text back with the refusal's words.
 				if (result.kind === "failed") throw new Error(result.error);
 				return;
 			}
+			const requestId = given ?? uuidv7();
+			const waitsForPick = afterPick !== undefined && !(to === "people" && !mentionsOwnAgent(parts, session));
+			const expected = expectedModel ?? (waitsForPick ? expectedPick : undefined);
+			// Persist the pick the send will name before waiting for its write, so recovery after a reload keeps it.
+			if (expected !== undefined && person !== undefined)
+				draftStoreOf(host, person, draft).setExpectedModel(requestId, expected);
 			// An archived subagent is restored before it gets the message (a refused restore sends nothing).
 			if (restore?.kind === "archived") await restore.archive.archiveAgent({ conversation, archived: false }, ctx);
 			// After the messages handed into this conversation before it (a new session's first one, on its way).
 			await handedOut(host, session, conversation, ctx);
-			// The send's request id (the worker drops a repeat of it), no stored id.
-			return sender.submit({ parts: [...parts], whenBusy, to, requestId: uuidv7() }, ctx);
+			const input = { parts: [...parts], whenBusy, to, requestId };
+			const submit = async (pick?: ModelChoice) => {
+				try {
+					return await sender.submit(pick === undefined ? input : { ...input, expectedModel: pick }, ctx);
+				} catch (error) {
+					if (modelNotApplied(error)) throw new ModelRefused(errorText(error), { cause: error });
+					throw error;
+				}
+			};
+			// A recovered send already carries the model pick its original send expected: the worker checks it. A new
+			// send's pick waits for its write to land first, even when its pending record already names it.
+			const confirmsPick =
+				expectedModel !== undefined &&
+				afterPick !== undefined &&
+				waitsForPick &&
+				expectedPick !== undefined &&
+				sameModelChoice(expectedPick, expectedModel);
+			if (expectedModel !== undefined && !confirmsPick) return submit(expectedModel);
+			if (afterPick === undefined || !waitsForPick) return submit();
+			// Keep the feed held across both waits, even if the person leaves the session.
+			const result = await sending(() =>
+				afterPick(async (expectedModel) => {
+					await submit(expectedModel);
+				}, ctx).then(
+					() => ({ ok: true as const }),
+					(error: unknown) => ({ ok: false as const, error }),
+				),
+			);
+			if (result.kind === "failed") throw new Error(result.error);
+			if (!result.value.ok) throw result.value.error;
 		},
-		[sender, restore, conversation, compact, host, session, pending, t],
+		[
+			sender,
+			restore,
+			conversation,
+			compact,
+			host,
+			session,
+			pending,
+			t,
+			afterPick,
+			expectedPick,
+			sending,
+			person,
+			draft,
+			errorText,
+		],
+	);
+	const recovers = useCallback(
+		(parts: readonly SendPart[]) => compact === undefined || compactAsked(parts) === undefined,
+		[compact],
+	);
+	const expectedModelAtSubmit = useCallback(
+		(parts: readonly SendPart[], how: SendHow) =>
+			afterPick !== undefined && !(how.to === "people" && !mentionsOwnAgent(parts, session))
+				? expectedPick
+				: undefined,
+		[afterPick, expectedPick, session],
+	);
+	const checkSent = useMemo<ComposerProps["checkSent"]>(
+		() => (sender === undefined ? undefined : (request, ctx) => sender.sent(request, ctx)),
+		[sender],
+	);
+	const retry = useCallback(() => {
+		// Without a known restore state (an archived subagent without Archive, or while the choice loads), never skip the
+		// restore and continue: the composer's Retry is withdrawn until this resolves.
+		if (restore === undefined) return;
+		const restoring = restore;
+		const call = async (ctx: Context): Promise<void> => {
+			// An archived subagent is restored before it continues, as it is before a send.
+			if (restoring.kind === "archived")
+				await restoring.archive.archiveAgent({ conversation, archived: false }, ctx);
+			if (afterPick === undefined) await sender.continueRun({}, ctx);
+			else
+				await afterPick(async (expectedModel) => {
+					await sender.continueRun({ expectedModel }, ctx);
+				}, ctx);
+		};
+		void retryRun(call).then((result) => {
+			if (result.kind === "failed") draftStore?.failed(result.error);
+		});
+	}, [afterPick, conversation, draftStore, restore, sender, retryRun]);
+	const handle = useMemo<SessionComposerHandle>(
+		() => ({
+			quote: (quote) => field.current?.quote(quote),
+			insert: (value) => field.current?.insert(value),
+			fill: (text) => {
+				if (field.current === null) pendingFill.current = text;
+				else field.current.fill(text);
+			},
+			// Read when asked: the field's handle answers it only while files can attach there.
+			get attach() {
+				return field.current?.attach;
+			},
+			pickModel: () => picker.current?.open(),
+			retry,
+		}),
+		[retry],
 	);
 	const mentions = useHeld(Mentions, { session, conversation }, NO_READ);
 	// Send's `check`: the reference's own method, one function while Send stays.
@@ -287,11 +436,13 @@ function Wired(
 	if (mode?.on && access.kind === "unavailable") return <ErrorLine text={access.why ?? t("composerUnavailable")} />;
 	return (
 		<>
+			<ComposerHandleAttachment handle={handle} ref={props.ref} />
 			{setter === undefined ? null : (
 				<ModelCommands
 					applied={known?.applied}
 					models={shownModels}
 					onChange={choice.choose}
+					savedThinking
 					value={choice.chosen ?? null}
 				/>
 			)}
@@ -307,6 +458,9 @@ function Wired(
 					draft={draft}
 					where={where}
 					send={send}
+					checkSent={checkSent}
+					recovers={recovers}
+					expectedModel={expectedModelAtSubmit}
 					check={check}
 					stop={busy ? stop : undefined}
 					footer={footer}
@@ -319,6 +473,33 @@ function Wired(
 			</ChatPending>
 		</>
 	);
+}
+
+/** Whether `error` is the harness refusing `expectedModel` at submit/follow-up: a model refusal, not a send refusal. */
+function modelNotApplied(error: unknown): boolean {
+	if (!isChordError(error, "invalid") || error.reason !== "args") return false;
+	const details = error.details;
+	if (typeof details !== "object" || details === null || !("message" in details)) return false;
+	const message = (details as { readonly message?: unknown }).message;
+	if (typeof message !== "object" || message === null) return false;
+	const record = message as { readonly namespace?: unknown; readonly key?: unknown };
+	return record.namespace === "pi.harness" && record.key === "modelNotApplied";
+}
+
+/**
+ * Gives the host the composer's handle only while the wired composer itself renders, after its agent, choice and
+ * restore gates pass: an archived subagent without Archive or a pending restore attaches no handle, so its Retry is
+ * never exposed. A replacement composer keeps its own existing handle contract.
+ */
+function ComposerHandleAttachment({
+	handle,
+	ref,
+}: {
+	readonly handle: SessionComposerHandle;
+	readonly ref: Ref<SessionComposerHandle> | undefined;
+}) {
+	useImperativeHandle(ref, () => handle, [handle]);
+	return null;
 }
 
 /** A state above the composer's field: Elanor's warning notice without a ×, announced when `live`, with `action`. */
@@ -377,6 +558,7 @@ function FooterPicker(props: {
 			onChange={props.onChange}
 			ref={props.picker}
 			returnFocus={touch ? undefined : returnFocus}
+			savedThinking
 			value={props.value}
 			variant="ghost"
 		/>

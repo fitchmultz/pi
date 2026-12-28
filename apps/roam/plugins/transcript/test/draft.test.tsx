@@ -11,6 +11,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { PersonId } from "@earendil-works/pi-roam/v1";
 import type { MentionTypeName } from "@earendil-works/pi-roam/v1/mentions";
+import { ModelProvider } from "@earendil-works/pi-roam/v1/providers";
+import { ids } from "@earendil-works/pi-roam/v1/testing";
 import { plugin, type SlotValue, slotOf } from "@earendil-works/pi-roam/v1/web";
 import type { MentionChip } from "@earendil-works/pi-roam/v1/web/mentions";
 import { waitFor } from "@testing-library/dom";
@@ -84,8 +86,8 @@ describe("a draft", () => {
 		const two = drafts.sent();
 		drafts.edit(["later"]);
 		// Answered out of order: each comes back where it was sent, before what was written since.
-		drafts.refused(["second"] satisfies Message, "full", two);
-		drafts.refused(["first"] satisfies Message, "full", one);
+		drafts.refused(["second"] satisfies Message, "full", two.number);
+		drafts.refused(["first"] satisfies Message, "full", one.number);
 		await waitFor(() => assert.equal(page.screen.getByText(/later/).textContent, "first\nsecond\nlater"));
 		const words = slotOf(page.host, Words, `${page.person}:notes`).read();
 		assert.deepEqual(words, ["first", "\n", "second", "\n", "later"]);
@@ -238,12 +240,245 @@ describe("a draft", () => {
 		drafts.edit(["second"]);
 		const two = drafts.sent();
 		drafts.edit(["later"]);
-		drafts.returned(["second"] satisfies Message, two);
-		drafts.returned(["first"] satisfies Message, one);
+		drafts.returned(["second"] satisfies Message, two.number);
+		drafts.returned(["first"] satisfies Message, one.number);
 		await waitFor(() => assert.equal(page.screen.getByText(/later/).textContent, "first\nsecond\nlater"));
 		assert.equal(drafts.read().failure, undefined);
 		assert.equal(focused, 0);
 		stop();
+	});
+
+	it("keeps a pending send across a page load as its own recovery action; a retry carries its identity and edits stay", async () => {
+		const requestId = "req-pending";
+		const pending = {
+			send: 1,
+			message: ["first"],
+			requestId,
+			how: { whenBusy: "followUp", to: "agent" },
+		};
+		const { drafts } = await opened((person) => ({
+			[key(person)]: record({ words: ["second"], pending: [pending] }),
+		}));
+		const read = drafts.read();
+		assert.deepEqual(read.value, ["second"], "the newer draft stays in the editor");
+		assert.equal(read.unsent.length, 1);
+		assert.equal(read.unsent[0]!.requestId, requestId);
+		assert.deepEqual(read.unsent[0]!.message, ["first"]);
+		assert.deepEqual(read.unsent[0]!.how, { whenBusy: "followUp", to: "agent" });
+		drafts.resume(1);
+		assert.equal(drafts.read().unsent[0]!.sending, true, "a retry shows while it is out");
+		drafts.unresolved(1);
+		assert.equal(drafts.read().unsent[0]!.sending, false, "an unknown outcome stays recovery");
+		drafts.acknowledged(requestId);
+		assert.deepEqual(drafts.read().unsent, []);
+		assert.deepEqual(drafts.read().value, ["second"], "acknowledging leaves the newer draft alone");
+	});
+
+	it("acknowledges pending sends by request id, not the send number a later send reuses", async () => {
+		const pending = {
+			send: 1,
+			message: ["first"],
+			requestId: "req-old",
+			how: { whenBusy: "steer", to: "agent" },
+		};
+		const { drafts } = await opened((person) => ({
+			[key(person)]: record({ words: [], pending: [pending] }),
+		}));
+		drafts.dismissed(1);
+		const start = drafts.sent(["second"] satisfies Message, { whenBusy: "steer", to: "agent" });
+		assert.equal(start.number, 1, "the new page reuses the dismissed send's number");
+		drafts.unresolved(start.number);
+		drafts.acknowledged("req-old");
+		assert.deepEqual(
+			drafts.read().unsent.map((entry) => entry.requestId),
+			[start.requestId],
+			"the old acknowledgement leaves the new send pending",
+		);
+		drafts.acknowledged(start.requestId);
+		assert.deepEqual(drafts.read().unsent, []);
+	});
+
+	it("keeps a send waiting on uploads separate from a later draft, by its names and words, never a retry", async () => {
+		const pending = {
+			send: 1,
+			message: ["see ", " here"],
+			requestId: "req-upload",
+			how: { whenBusy: "steer", to: "agent" },
+			attachments: [{ id: "u1", label: "photo.png", at: 1 }],
+		};
+		const { drafts, name } = await opened((person) => ({
+			[key(person)]: record({ words: ["follow-up"], pending: [pending] }),
+		}));
+		const read = drafts.read();
+		assert.deepEqual(read.value, ["follow-up"], "the later draft stays its own, independently sendable");
+		assert.equal(read.unsent.length, 1);
+		assert.equal(read.unsent[0]!.requestId, "req-upload");
+		assert.deepEqual(read.unsent[0]!.message, ["see ", " here"]);
+		assert.deepEqual(
+			read.unsent[0]!.attachments,
+			[{ id: "u1", label: "photo.png" }],
+			"named for the upload notice, with no file",
+		);
+		const saved = JSON.parse(localStorage.getItem(name) ?? "null")?.value as {
+			readonly pending: readonly {
+				readonly attachments?: readonly { readonly id: string; readonly label: string; readonly at: number }[];
+			}[];
+			readonly words: Message;
+		};
+		assert.deepEqual(saved.words, ["follow-up"]);
+		assert.deepEqual(
+			saved.pending[0]!.attachments,
+			[{ id: "u1", label: "photo.png", at: 1 }],
+			"only names and places kept",
+		);
+		// Sending the later draft makes its own new request id and leaves the interrupted send apart.
+		const start = drafts.sent(["follow-up"] satisfies Message, { whenBusy: "steer", to: "agent" });
+		assert.notEqual(start.requestId, "req-upload");
+		assert.deepEqual(
+			drafts.read().unsent.map((entry) => entry.requestId),
+			["req-upload"],
+		);
+		drafts.acknowledged(start.requestId);
+		assert.deepEqual(
+			drafts.read().unsent.map((entry) => entry.requestId),
+			["req-upload"],
+		);
+		drafts.dismissed(1);
+		assert.deepEqual(drafts.read().unsent, []);
+	});
+
+	it("edits an upload-interrupted send back into an empty editor only, with its upload chip as a lost file", async () => {
+		const pending = {
+			send: 1,
+			message: ["see ", " here"],
+			requestId: "req-upload",
+			how: { whenBusy: "steer", to: "agent" },
+			attachments: [{ id: "u1", label: "photo.png", at: 1 }],
+		};
+		const { drafts, name } = await opened((person) => ({
+			[key(person)]: record({ words: ["follow-up"], pending: [pending] }),
+		}));
+		assert.equal(drafts.editUnsent(1), false, "never clobbers or combines with a newer draft");
+		assert.deepEqual(drafts.read().value, ["follow-up"]);
+		assert.equal(drafts.read().unsent.length, 1, "the interrupted send stays its own action");
+		drafts.edit([]);
+		assert.equal(drafts.editUnsent(1), true, "recovers into an empty editor");
+		assert.deepEqual(
+			drafts.read().value,
+			["see ", { kind: "upload", id: "u1", label: "photo.png" }, " here"],
+			"its words and its upload chip come back, never its file",
+		);
+		assert.deepEqual(drafts.read().unsent, []);
+		const stored = JSON.parse(localStorage.getItem(name) ?? "null")?.value as {
+			readonly words: readonly unknown[];
+			readonly lost: readonly { readonly id: string; readonly label: string; readonly at: number }[];
+		};
+		assert.deepEqual(stored.words, ["see ", " here"], "the upload chip is page state, never stored");
+		assert.deepEqual(
+			stored.lost,
+			[{ id: "u1", label: "photo.png", at: 1 }],
+			"the missing-file record stays durable until removed or reattached",
+		);
+	});
+
+	it("rebuilds a missing upload chip across a page load until the person removes it", async () => {
+		const { drafts, name } = await opened((person) => ({
+			[key(person)]: record({
+				words: ["see ", " here"],
+				pending: [],
+				lost: [{ id: "u1", label: "photo.png", at: 1 }],
+			}),
+		}));
+		assert.deepEqual(
+			drafts.read().value,
+			["see ", { kind: "upload", id: "u1", label: "photo.png" }, " here"],
+			"the lost file's chip returns with the words",
+		);
+		drafts.edit(["see ", " here"]);
+		assert.deepEqual(JSON.parse(localStorage.getItem(name) ?? "null")?.value, ["see ", " here"]);
+	});
+
+	it("edits a model-refused pending send back into an empty editor only, leaving a newer draft whole", async () => {
+		const pending = {
+			send: 1,
+			message: ["first"],
+			requestId: "req-model",
+			how: { whenBusy: "steer", to: "agent" },
+			modelRefused: true,
+		};
+		const { drafts } = await opened((person) => ({
+			[key(person)]: record({ words: ["second"], pending: [pending] }),
+		}));
+		assert.equal(drafts.editUnsent(1), false, "never overwrites a newer draft");
+		assert.deepEqual(drafts.read().value, ["second"]);
+		assert.equal(drafts.read().unsent[0]!.modelRefused, true);
+		assert.equal(drafts.read().unsent[0]!.attachments, undefined);
+		drafts.edit([]);
+		assert.equal(drafts.editUnsent(1), true);
+		assert.deepEqual(drafts.read().value, ["first"]);
+		assert.deepEqual(drafts.read().unsent, []);
+	});
+
+	it("keeps a send's model pick with its pending identity until the worker confirms it", async () => {
+		const { drafts } = await opened();
+		const model = {
+			provider: ids.thing("m", ModelProvider),
+			model: ids.model("x"),
+			thinking: "high" as const,
+		};
+		const start = drafts.sent(["picked"] satisfies Message, { whenBusy: "steer", to: "agent" }, true, model);
+		assert.deepEqual(start.expectedModel, model, "the pick is kept on the start right away");
+		assert.deepEqual(drafts.pendingExpectedModel(start.requestId), model);
+		assert.deepEqual(drafts.read().unsent, [], "still active on this page");
+		const updated = { ...model, thinking: "low" as const };
+		drafts.setExpectedModel(start.requestId, updated);
+		assert.deepEqual(drafts.pendingExpectedModel(start.requestId), updated);
+	});
+
+	it("drops a model-refused send's refused pick so its retry uses the current choice", async () => {
+		const { drafts, name } = await opened();
+		const model = {
+			provider: ids.thing("m", ModelProvider),
+			model: ids.model("x"),
+			thinking: "high" as const,
+		};
+		const start = drafts.sent(["picked"] satisfies Message, { whenBusy: "steer", to: "agent" }, true, model);
+		assert.deepEqual(drafts.pendingExpectedModel(start.requestId), model);
+		drafts.unresolved(start.number, true);
+		const entry = drafts.read().unsent[0];
+		assert.equal(entry?.modelRefused, true);
+		assert.equal(entry?.expectedModel, undefined, "the refused pick is not kept for retry");
+		assert.equal(drafts.pendingExpectedModel(start.requestId), undefined);
+		const stored = JSON.parse(localStorage.getItem(name) ?? "null");
+		assert.equal(stored?.value?.pending?.[0]?.expectedModel, undefined, "the stored pending send drops it too");
+	});
+
+	it("clears a model refusal as its retry starts so a replacement pick survives an unanswered retry", async () => {
+		const { drafts, name } = await opened();
+		const model = {
+			provider: ids.thing("m", ModelProvider),
+			model: ids.model("x"),
+			thinking: "high" as const,
+		};
+		const replacement = { ...model, thinking: "low" as const };
+		drafts.edit(["picked"]);
+		const start = drafts.sent(["picked"] satisfies Message, { whenBusy: "steer", to: "agent" }, true, model);
+		drafts.unresolved(start.number, true);
+		assert.equal(drafts.read().unsent[0]!.modelRefused, true);
+		drafts.resume(start.number);
+		const retrying = drafts.read().unsent[0]!;
+		assert.equal(retrying.sending, true);
+		assert.equal(retrying.modelRefused, undefined, "the retry clears the old refusal");
+		assert.equal(retrying.expectedModel, undefined, "and the refused pick");
+		const stored = () => JSON.parse(localStorage.getItem(name) ?? "null")?.value?.pending?.[0];
+		assert.equal(stored()?.modelRefused, undefined, "cleared in the stored record as soon as it starts");
+		drafts.setExpectedModel(start.requestId, replacement);
+		assert.deepEqual(stored()?.expectedModel, replacement, "the replacement pick persisted");
+		assert.equal(stored()?.modelRefused, undefined);
+		drafts.unresolved(start.number);
+		const unanswered = drafts.read().unsent[0]!;
+		assert.equal(unanswered.modelRefused, undefined);
+		assert.deepEqual(unanswered.expectedModel, replacement, "next retry honors the fresh pick");
 	});
 
 	it("keeps a mention chip with a nested subject as it was, through storage", async () => {
