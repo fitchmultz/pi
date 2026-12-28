@@ -745,9 +745,6 @@ impl Holder {
         // Retry without holding the state lock so readers stay unblocked until ownership resolves or the job expires.
         let ended_at = job["endedAt"].as_u64().unwrap();
         loop {
-            if self.relinquished.load(Ordering::SeqCst) || remaining(ended_at, now()).is_zero() {
-                break;
-            }
             match self.ensure_claim() {
                 ClaimState::Owned => {
                     #[cfg(test)]
