@@ -364,20 +364,37 @@ describe("compact tool cards", () => {
 			process.cwd(),
 		);
 		component.updateResult({ content: [{ type: "text", text: "full detail" }], isError: false });
-		renderer.addChild(new Text("BEFORE", 0, 0));
-		renderer.addChild(component);
+		const chat = new ChatContainer();
+		chat.setCompactView("hybrid");
+		chat.addChild(component);
+		renderer.addChild(new Spacer(terminal.rows));
+		renderer.addChild(chat);
 		renderer.addChild(new Text("AFTER", 0, 0));
+		const clickAt = async (column: number, row: number) => {
+			terminal.sendInput(`\x1b[<0;${column};${row}M`);
+			terminal.sendInput(`\x1b[<0;${column};${row}m`);
+			await terminal.waitForRender(renderer);
+			return terminal.getViewport();
+		};
 		renderer.start();
 		try {
 			await terminal.waitForRender(renderer);
 			const viewport = terminal.getViewport();
-			const before = viewport.findIndex((line) => line.includes("BEFORE"));
-			expect(before).toBeGreaterThanOrEqual(0);
-			expect(viewport.findIndex((line) => line.includes("AFTER")) - before).toBeLessThanOrEqual(3);
-			terminal.sendInput(`\x1b[<0;3;${before + 2}M`);
-			terminal.sendInput(`\x1b[<0;3;${before + 2}m`);
-			await terminal.waitForRender(renderer);
-			expect(terminal.getViewport().join("\n")).toMatch(/full\s+detail/);
+			const heading = viewport.findIndex((line) => line.includes("▾"));
+			const bottom = terminal.rows - 1;
+			expect(viewport.at(-1)).toContain("AFTER");
+			expect(heading).toBeGreaterThanOrEqual(bottom - 3);
+
+			// Following the tail puts bottom padding under the same pointer after expansion.
+			const expanded = await clickAt(3, bottom);
+			expect(expanded.join("\n")).toMatch(/full\s+detail/);
+			expect(expanded.at(-2)?.trim()).toBe("");
+			expect(await clickAt(3, bottom)).toEqual(viewport);
+			expect(await clickAt(2, bottom)).toEqual(expanded); // Painted left padding
+			const spacer = expanded.findIndex((line) => line.includes("▾")) + 2;
+			expect(await clickAt(3, spacer)).toEqual(expanded);
+			expect(await clickAt(3, spacer + 1)).toEqual(viewport); // Painted top padding
+			expect(await clickAt(1, bottom)).toEqual(viewport); // Chat gutter
 		} finally {
 			renderer.stop();
 		}

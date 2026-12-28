@@ -2742,6 +2742,7 @@ describe("TuiAltScreen", () => {
 		assert.deepStrictEqual(openedUrls, [url]);
 
 		terminal.sendInput("\x1b[<0;2;2M");
+		terminal.sendInput("\x1b[<32;2;2M");
 		terminal.sendInput("\x1b[<0;2;2m");
 		await terminal.waitForRender(tui);
 		assert.deepStrictEqual(openedUrls, [url, belUrl]);
@@ -3161,6 +3162,7 @@ describe("TuiAltScreen", () => {
 
 		// The second click lands on a different character in alpha.
 		terminal.sendInput("\x1b[<0;6;1M");
+		terminal.sendInput("\x1b[<32;6;1M");
 		terminal.sendInput("\x1b[<0;6;1m");
 		terminal.sendInput("\x1b[<0;10;1M");
 		terminal.sendInput("\x1b[<0;10;1m");
@@ -3584,7 +3586,17 @@ describe("TuiAltScreen", () => {
 
 		terminal.sendInput("\x1b[<0;2;1M");
 		terminal.sendInput("\x1b[<0;2;1m");
+		// A terminal can report button motion without the pointer leaving its cell.
 		terminal.sendInput("\x1b[<0;2;1M");
+		terminal.sendInput("\x1b[<32;2;1M");
+		terminal.sendInput("\x1b[<0;2;1m");
+		await terminal.waitForRender(tui);
+		assert.strictEqual(clicks, 2);
+
+		// Returning to the press cell after a drag is not a click.
+		terminal.sendInput("\x1b[<0;2;1M");
+		terminal.sendInput("\x1b[<32;3;1M");
+		terminal.sendInput("\x1b[<32;2;1M");
 		terminal.sendInput("\x1b[<0;2;1m");
 		await terminal.waitForRender(tui);
 		assert.strictEqual(clicks, 2);

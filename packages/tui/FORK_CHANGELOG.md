@@ -70,3 +70,4 @@
 - Wheel input anywhere over the editor now scrolls open autocomplete or, when the draft overflows, scrolls the editor without moving the caret.
 - Wheel input anywhere over the settings list now scrolls settings without scrolling the background transcript.
 - Fixed empty clipboard data handling on macOS and restored subsequent clipboard reads after an X11 connection stalls on Linux.
+- Fullscreen mouse input no longer treats movement within the pressed cell as a drag. Clicks, links, and double-click word selection work even when a terminal reports that movement.
