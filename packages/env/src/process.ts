@@ -112,6 +112,7 @@ export async function openProcess(connection: Connection, options: ProcessOption
 						if (json.stream === "stderr") options.onStderr?.(payload);
 						else options.onStdout(payload);
 					} else if (json.kind === "started" && request) {
+						options.signal?.removeEventListener("abort", cancelStart);
 						started.resolve(
 							new RemoteProcess(connection, request.id, request.session, Number(json.pid), exited, abort),
 						);
