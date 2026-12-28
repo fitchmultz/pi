@@ -68,12 +68,9 @@ export function runSettings(table: RegistryTable<RunSettings>, { report }: Compo
 	} of table) {
 		for (const [field, setting] of Object.entries(policy ?? {})) {
 			if (setting === undefined) continue;
-			const reminder = policy?.softReminder;
 			const error =
 				field === "softReminder"
-					? reminder && !(reminder.threshold > 0 && reminder.threshold < 1)
-						? "threshold must be between 0 and 1"
-						: undefined
+					? softReminderError(setting)
 					: checkValue(CompactionSettings, { [field]: setting });
 			if (error !== undefined) {
 				report({ message: `invalid compaction.${field}: ${error}`, plugins: [plugin] });
@@ -89,6 +86,17 @@ export function runSettings(table: RegistryTable<RunSettings>, { report }: Compo
 	if (Object.keys(compaction).length > 0) settings.compaction = compaction;
 	// Built from the contributions' own fields: each one a field of `RunSettings`.
 	return { ...PI_ROAM_RUN_SETTINGS, ...(settings as RunSettings) };
+}
+
+/** The `softReminder` hook is a function, so validate it and its numeric threshold here rather than by schema. */
+function softReminderError(value: unknown): string | undefined {
+	if (typeof value !== "object" || value === null) return "expected an object with threshold and hook";
+	const { threshold, hook } = value as { readonly threshold?: unknown; readonly hook?: unknown };
+	if (typeof threshold !== "number" || !(threshold > 0 && threshold < 1)) {
+		return "threshold must be between 0 and 1";
+	}
+	if (typeof hook !== "function") return "hook must be a function";
+	return undefined;
 }
 
 /** Validates typed run setting fields (`stream`, `agent`), dropping invalid entries and reporting them. */

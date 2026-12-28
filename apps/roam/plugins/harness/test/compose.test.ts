@@ -129,6 +129,28 @@ describe("HarnessSettings", () => {
 		assert.equal(reports.length, 4);
 		assert.ok(reports.every(({ plugins }) => plugins.length === 1 && plugins[0] === "bad"));
 	});
+	it("rejects a soft reminder without a callable hook or numeric threshold before claiming it", () => {
+		const { reports, context } = reporting();
+		const softReminder = { threshold: 0.7, hook: () => undefined };
+		const value = runSettings(
+			[
+				entry<RunSettings>("no-hook", { compaction: { softReminder: { threshold: 0.7 } as never } }),
+				entry<RunSettings>("string-threshold", {
+					compaction: { softReminder: { threshold: "0.7" as never, hook: () => undefined } },
+				}),
+				entry<RunSettings>("good", { compaction: { softReminder } }),
+			],
+			context,
+		);
+		assert.deepEqual(value.compaction, { softReminder });
+		assert.deepEqual(reports, [
+			{ message: "invalid compaction.softReminder: hook must be a function", plugins: ["no-hook"] },
+			{
+				message: "invalid compaction.softReminder: threshold must be between 0 and 1",
+				plugins: ["string-threshold"],
+			},
+		]);
+	});
 });
 
 describe("a session input", () => {
