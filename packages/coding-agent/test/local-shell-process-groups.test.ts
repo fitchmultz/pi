@@ -428,6 +428,23 @@ describe.skipIf(process.platform === "win32")("foreground local shell process ow
 		}
 	}, 15_000);
 
+	it("does not launch a cancelled command when an immediate timeout stops the wrapper during startup", async () => {
+		const cleanup = registerCleanup("pi-local-shell-startup-cancel-");
+		const markerFile = join(cleanup.cwd, "survived");
+		const command = `printf survived > ${quote(markerFile)}\nsleep 30`;
+		const pending = createLocalBashOperations().exec(command, cleanup.cwd, {
+			timeout: 0.001,
+			onData: () => {},
+		});
+		await expect(pending).rejects.toThrow("timeout:");
+		await delay(100);
+		expect(existsSync(markerFile)).toBe(false);
+		const lingering = spawnSync("ps", ["-eo", "pid=,command="], { encoding: "utf8" })
+			.stdout.split("\n")
+			.filter((line) => line.includes(markerFile));
+		expect(lingering).toEqual([]);
+	}, 15_000);
+
 	it("leaves no processes or zombies in the group and reaps the leader after a normal command", async () => {
 		const cleanup = registerCleanup("pi-local-shell-zero-zombies-");
 		const shellPidFile = join(cleanup.cwd, "shell.pid");

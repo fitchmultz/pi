@@ -112,6 +112,7 @@ trap ':' TERM
 	fi
 ) >/dev/null 2>&1 &
 wpid=$!
+printf 'w:%s\\n' "$wpid" >&3
 printf 'r\\n' >&3
 "$0" "$@" 3>&-
 rc=$?
@@ -217,6 +218,7 @@ class ShellLifecycle {
 	private readyResolved = false;
 	private targetExitResolved = false;
 	private workerExitResolved = false;
+	workerPid: number | undefined;
 	readonly socket: Socket | undefined;
 	readonly targetExit: Promise<number>;
 	private readonly resolveTargetExit: (code: number) => void;
@@ -243,6 +245,15 @@ class ShellLifecycle {
 		}
 		socket.on("data", (chunk: Buffer) => {
 			this.text += chunk.toString("utf8");
+			if (this.workerPid === undefined) {
+				const match = /(?:^|\n)w:(\d+)\n/.exec(this.text);
+				if (match !== null) {
+					const pid = Number(match[1]);
+					if (Number.isInteger(pid) && pid > 0) {
+						this.workerPid = pid;
+					}
+				}
+			}
 			if (!this.started && this.text.includes("r\n")) {
 				this.started = true;
 				this.resolveReady();
@@ -314,6 +325,10 @@ class ShellLifecycle {
 		} catch {
 			// The peer may already have closed the channel.
 		}
+	}
+
+	get targetExited(): boolean {
+		return this.targetExitResolved;
 	}
 
 	async rejectMissingShell(shellPath: string): Promise<void> {
@@ -600,20 +615,27 @@ async function stopProcessGroup(pid: number): Promise<boolean> {
 	}
 }
 
-async function killNonLeaderGroupMembers(pid: number): Promise<boolean> {
+async function killNonLeaderGroupMembers(
+	pid: number,
+	workerPid: number | undefined,
+): Promise<{ ok: boolean; observedTarget: boolean }> {
 	const deadline = Date.now() + EXIT_GROUP_KILL_CEILING_MS;
+	let observedTarget = false;
 	for (;;) {
 		const remaining = deadline - Date.now();
 		if (remaining <= 0) {
-			return false;
+			return { ok: false, observedTarget };
 		}
 		const members = await listProcessGroupMembers(pid, remaining);
 		if (members === undefined) {
-			return false;
+			return { ok: false, observedTarget };
+		}
+		if (workerPid !== undefined && members.some((member) => member.pid !== pid && member.pid !== workerPid)) {
+			observedTarget = true;
 		}
 		const live = members.filter((member) => member.pid !== pid && !member.state.startsWith("Z"));
 		if (live.length === 0) {
-			return true;
+			return { ok: true, observedTarget };
 		}
 		for (const member of live) {
 			try {
@@ -623,7 +645,7 @@ async function killNonLeaderGroupMembers(pid: number): Promise<boolean> {
 			}
 		}
 		if (Date.now() >= deadline) {
-			return false;
+			return { ok: false, observedTarget };
 		}
 		await delay(EXIT_GROUP_STOP_MS);
 	}
@@ -663,7 +685,12 @@ async function terminateProcessGroup(child: ChildProcess & { pid: number }, life
 		killProcessGroup(pid);
 		return;
 	}
-	if (!(await killNonLeaderGroupMembers(pid))) {
+	const killResult = await killNonLeaderGroupMembers(pid, lifecycle.workerPid);
+	if (!killResult.ok) {
+		killProcessGroup(pid);
+		return;
+	}
+	if (!lifecycle.targetExited && !killResult.observedTarget) {
 		killProcessGroup(pid);
 		return;
 	}
