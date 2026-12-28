@@ -112,6 +112,16 @@ fn claim_with(folder: &Path, file: &str, reclaiming: bool) -> Result<Claim, Fail
     };
     match handle.try_lock() {
         Ok(()) => (),
+        Err(TryLockError::WouldBlock) if reclaiming => {
+            let foreign = metadata(folder, file)?
+                .and_then(|old| old["holder"].as_u64().and_then(|n| u32::try_from(n).ok()))
+                .is_some_and(|holder| holder != std::process::id());
+            return Ok(if foreign {
+                Claim::Foreign
+            } else {
+                Claim::Retry
+            });
+        }
         Err(TryLockError::WouldBlock) => return Ok(Claim::Foreign),
         Err(TryLockError::Error(e)) => return Err(failed(e)),
     }

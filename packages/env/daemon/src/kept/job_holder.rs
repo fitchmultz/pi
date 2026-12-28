@@ -998,6 +998,29 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn temporary_claim_lock_contention_does_not_relinquish_repair() {
+        let scope = place::new_id();
+        let id = "contended";
+        let (holder, folder, file, _listener) = finished_holder(&scope, id);
+        let claim_path = place::claim(&folder, &file);
+        fs::remove_file(&claim_path).unwrap();
+        let temporary = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&claim_path)
+            .unwrap();
+        temporary.try_lock().unwrap();
+        // The claim is briefly locked while the record still names this holder: retry, do not relinquish.
+        assert!(!holder.ensure_claim());
+        drop(temporary);
+        assert!(holder.ensure_claim());
+        assert!(holder.owns_claim());
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn recovery_cannot_claim_a_live_holder_while_its_socket_is_missing() {
         let scope = place::new_id();
         let folder = place::scope_folder(&scope, true).unwrap().unwrap();
