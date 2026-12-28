@@ -147,7 +147,8 @@ The route to workers (`admitRoute`) lets the server in, never a worker, and a pe
   pid), or an apply means `busy` (exit 3), with no stop queued. Otherwise the server closes the route to new starts in
   that same turn and stops cleanly. Exit 0 means both sockets are gone. Only the service manager starts the next build.
   The command never kills, even past `--wait`, and never falls back to `stop` on a server without `stop-when-idle`:
-  older servers ignore arguments to `stop`.
+  older servers ignore arguments to `stop`. It holds the same turn as a restart's helper until both sockets are gone,
+  so a queued restart finds its target gone instead of starting another instance.
 - **`pi-roam restart`** puts this command's build in place of whatever build runs, for the installers, the Mac app
   and a person alike. It checks first ("Apply and restart"), then hands the
   stop and the start to a **helper**, a detached process of this build (`src/hand-over.ts`), waits for it and prints

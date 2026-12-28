@@ -40,7 +40,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { encodeSnapshot } from "@earendil-works/chord/sync";
-import { processLock } from "@earendil-works/chord/workers";
+import { processLock, processLockState } from "@earendil-works/chord/workers";
 import {
 	type Host,
 	type KindName,
@@ -1734,6 +1734,62 @@ export default defineFacet((host) => {
 			assert.equal(row?.session, "committed");
 		} finally {
 			store.close();
+		}
+	});
+
+	it("stop --when-idle keeps a queued restart helper from taking the old server during shutdown", async (t) => {
+		const { roam, dataDir } = await homeOf(t);
+		await mkdir(dataDir, { recursive: true, mode: 0o700 });
+		const turn = `pi-roam-restart:${dataDir}`;
+		const seen: string[] = [];
+		// Until both sockets disappear a helper could still find its target and launch a detached replacement.
+		let stopSeen = false;
+		let supervisorSeen = false;
+		const server = await takeSocket(serverSocket(dataDir), context, async (request) => {
+			if ((request as { readonly kind?: unknown }).kind === "command") {
+				if (!stopSeen) {
+					stopSeen = true;
+					seen.push(`stop: ${await processLockState(turn, context)}`);
+				}
+				return { kind: "answer", value: "stopping" };
+			}
+			setImmediate(() => void (server.kind === "taken" && server.socket.release()));
+			return {
+				kind: "running",
+				pid: process.pid,
+				workers: [],
+				port: 1,
+				host: "127.0.0.1",
+				publicHosts: [],
+				version: "test",
+				build: null,
+				startedAt: 0,
+				applying: null,
+				failedStarts: [],
+				failing: [],
+			};
+		});
+		assert.ok(server.kind === "taken");
+		const supervisor = await takeSocket(supervisorSocket(dataDir), context, async (request) => {
+			if ((request as { readonly kind?: unknown }).kind !== "status") return { kind: "invalid" };
+			if (!supervisorSeen) {
+				supervisorSeen = true;
+				seen.push(`supervisor: ${await processLockState(turn, context)}`);
+			}
+			setImmediate(() => void (supervisor.kind === "taken" && supervisor.socket.release()));
+			return { kind: "supervising", pid: process.pid, server: process.pid };
+		});
+		assert.ok(supervisor.kind === "taken");
+		try {
+			assert.deepEqual(await roam("stop", "--when-idle", "--replacing", String(process.pid)), {
+				code: 0,
+				out: "stopped\n",
+			});
+			assert.deepEqual(seen, ["stop: held", "supervisor: held"]);
+			assert.equal(await processLockState(turn, context), "free");
+		} finally {
+			await server.socket.release();
+			await supervisor.socket.release();
 		}
 	});
 
