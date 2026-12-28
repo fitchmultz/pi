@@ -8,7 +8,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createWriteStream } from "node:fs";
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
@@ -68,10 +68,14 @@ function pluginFiles(
 	};
 }
 
-/** A gzipped tarball of `files` under `package/`, as npm packs one. */
-async function tarball(files: Readonly<Record<string, string>>): Promise<string> {
+/** A gzipped tarball of `files` and optional links under `package/`, as the registry might serve one. */
+async function tarball(
+	files: Readonly<Record<string, string>>,
+	links: Readonly<Record<string, string>> = {},
+): Promise<string> {
 	const dir = await temp();
 	await write(join(dir, "package"), files);
+	for (const [name, target] of Object.entries(links)) await symlink(target, join(dir, "package", name));
 	execFileSync("tar", ["-czf", "out.tgz", "package"], { cwd: dir, timeout: FIXTURE_MS });
 	return join(dir, "out.tgz");
 }
@@ -254,6 +258,7 @@ describe("stage: npm", () => {
 		const packed = await tarball({
 			...pluginFiles(),
 			".npmrc": "registry=http://127.0.0.1:1/",
+			"fixtures/.npmrc/example": "keep me",
 			"node_modules/lib/.npmrc": "ignore-scripts=false",
 			"node_modules/lib/package.json": "{}",
 		});
@@ -262,6 +267,7 @@ describe("stage: npm", () => {
 		const result = staged(await stage("npm:@acme/polls@1.2.0", undefined, pi, BACKGROUND_CONTEXT));
 		const copy = join(pi.copies, result.copy ?? "", "package");
 		await assert.rejects(readFile(join(copy, ".npmrc")), { code: "ENOENT" });
+		assert.equal(await readFile(join(copy, "fixtures/.npmrc/example"), "utf8"), "keep me");
 		assert.deepEqual(await readdir(join(copy, "node_modules/lib")), ["package.json"]);
 	});
 
@@ -334,20 +340,25 @@ describe("stage: npm", () => {
 		assert.deepEqual(result.warnings, ["@acme/polls declares no @earendil-works/pi-roam peer range"]);
 	});
 
-	it("refuses a tree holding a link, before anything reads it", async () => {
-		const dir = await temp();
-		await write(join(dir, "package"), pluginFiles());
-		const outside = join(dir, ".npmrc");
+	it("unlinks an .npmrc symlink without touching its target", async () => {
+		const outside = join(await temp(), ".npmrc");
 		await writeFile(outside, "min-release-age=2");
-		await symlink(outside, join(dir, "package", ".npmrc"));
-		execFileSync("tar", ["-czf", "out.tgz", "package"], { cwd: dir, timeout: FIXTURE_MS });
-		const npm = await standInNpm({}, { "@acme/polls@1.2.0": join(dir, "out.tgz") });
+		const packed = await tarball(pluginFiles(), { ".npmrc": outside });
+		const npm = await standInNpm({}, { "@acme/polls@1.2.0": packed });
+		const pi = await context({ npm: npm.command });
+		const result = staged(await stage("npm:@acme/polls@1.2.0", undefined, pi, BACKGROUND_CONTEXT));
+		await assert.rejects(lstat(join(pi.copies, result.copy ?? "", "package", ".npmrc")), { code: "ENOENT" });
+		assert.equal(await readFile(outside, "utf8"), "min-release-age=2");
+	});
+
+	it("refuses a tree holding any other link, before anything reads it", async () => {
+		const packed = await tarball(pluginFiles(), { secrets: "/etc/passwd" });
+		const npm = await standInNpm({}, { "@acme/polls@1.2.0": packed });
 		const pi = await context({ npm: npm.command });
 		assert.match(
 			refusal(await stage("npm:@acme/polls@1.2.0", undefined, pi, BACKGROUND_CONTEXT)),
-			/\.npmrc is a link or a special file/,
+			/secrets is a link or a special file/,
 		);
-		assert.equal(await readFile(outside, "utf8"), "min-release-age=2");
 		assert.deepEqual(await readdir(pi.copies), []);
 	});
 

@@ -449,8 +449,9 @@ inert preview (`staging.ts`, `stage`): a source's target resolved (npm's newest 
 `@earendil-works/pi-roam` peer range admits this Pi's version; a git ref exactly, through `git ls-remote` with full ref
 names) and fetched into an owned copy under `<data>/plugin-copies/<id>/` (`.pi-roam-copy` written first, Chord's
 `fetchPlugin` writes `package/`, `copy.json` last), walked before anything reads it (regular files and folders only, at
-most 100,000 entries and 256 MiB). The walk strips `.npmrc` files throughout the copy so the source can't configure
-npm when it installs dependencies. Pi Roam reads a folder source in place, never removing files or running npm there.
+most 100,000 entries and 256 MiB). The walk unlinks `.npmrc` files and symlinks throughout the copy so the source
+can't configure npm when it installs dependencies. Pi Roam reads a folder source in place, never removing files or
+running npm there.
 The repository is then discovered under its final link name and read: each plugin's manifest and maker as the selection
 reads them, each package's `@earendil-works/pi-roam` peer range and dependencies (no host package, at any install top
 either); no text the preview shows from the package (a manifest's fields, a warning) holds a control character.

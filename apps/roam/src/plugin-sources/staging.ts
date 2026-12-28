@@ -3,7 +3,7 @@
 // folders only, bounded); only then does discovery read it, and Pi Roam its manifests, makers and package files.
 // Nothing of the package runs and no dependency is installed: that happens once the owner confirmed (`submit`).
 
-import { lstat, mkdir, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, realpath, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
 import { type Context, withAbortSignal } from "@earendil-works/chord/context";
 import { FetchRefused, fetchPlugin, type Plugin } from "@earendil-works/chord/plugins";
@@ -468,15 +468,16 @@ async function walk(dir: string, context: Context): Promise<void> {
 			entries += 1;
 			if (entries > MAX_ENTRIES) throw new Refusal(`holds more than ${MAX_ENTRIES} files and folders`);
 			const path = join(folder, entry.name);
+			// npm reads project config at its chosen package or workspace root. Strip files and links, including
+			// case aliases on case-insensitive filesystems, but walk a directory with that name as usual.
+			const npmrc = entry.name.toLowerCase() === ".npmrc";
 			if (entry.isDirectory()) folders.push(path);
-			else if (entry.isFile()) {
+			else if (entry.isFile() || (npmrc && entry.isSymbolicLink())) {
 				bytes += (await lstat(path)).size;
 				if (bytes > MAX_BYTES) throw new Refusal(`holds more than ${MAX_BYTES / 1024 / 1024} MiB`);
+				if (npmrc) await unlink(path);
 			} else throw new Refusal(`${relative(dir, path)} is a link or a special file`);
 		}
-		// npm reads project config at its chosen package or workspace root. Use its exact lookup in every
-		// checked folder, so the filesystem handles case aliases and the source never configures the install.
-		await rm(join(folder, ".npmrc"), { force: true });
 	}
 }
 
