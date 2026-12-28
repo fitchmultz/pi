@@ -97,18 +97,9 @@ export function serveModelProviderAccount(host: FacetHost<PiRoamPrincipal>): voi
 		const types = self.registry(ModelProviderTypes);
 		const shared = self.derive([row, setup, providerCatalog.shared], ([{ rows }, now, login]) => {
 			const found = rows[0];
-			if (
-				!login ||
-				!found ||
-				found.status !== "signInAgain" ||
-				now.kind === "pending" ||
-				fileKeyOf(now) !== undefined
-			)
-				return null;
-			const route = setupRoute(now);
-			if (found.keyFrom === "secret" && !sameRoute(found.signedFor, route)) return null;
+			if (!login || !found) return null;
 			// The catalog's definitions are pi-ai's JSON models (`unknown` in the contract).
-			return canShare(providerType, route) ? (login as SharedLogin & JsonValue) : null;
+			return canShare(providerType, now) ? (login as SharedLogin & JsonValue) : null;
 		});
 		const kind = ownCatalogKindOf(providerType);
 		const own = kind === undefined ? undefined : ownCatalogOf(kind);
@@ -149,7 +140,11 @@ export function serveModelProviderAccount(host: FacetHost<PiRoamPrincipal>): voi
 					typed: (login.typed ?? now.typed) as readonly TypedModel[],
 				};
 			// The catalog's models are pi-ai's (`unknown` in its schema: `ProviderCatalog` puts them there).
-			return { listed: now.models as Listed, has: hasOf(found.models), typed: now.typed as readonly TypedModel[] };
+			return {
+				listed: now.models as Listed,
+				has: canShare(providerType, setup.value) ? null : hasOf(found.models),
+				typed: now.typed as readonly TypedModel[],
+			};
 		};
 		// Composed once per change of the cut or the setup, the same object for each member's derive of them (a composition
 		// is no JSON, so no member of its own).
@@ -192,7 +187,9 @@ export function serveModelProviderAccount(host: FacetHost<PiRoamPrincipal>): voi
 			return { now, found: now.result.byId.get(model) ?? now.result.typedById.get(model) };
 		};
 		return {
-			sharedMethod: self.derive([shared], ([login]) => login?.method ?? null),
+			sharedLogin: self.derive([shared], ([login]) =>
+				login ? { method: login.method, failed: login.failed } : null,
+			),
 			// A row change that keeps the cut (a refresh's status) splices nothing: the summaries are the catalog's objects.
 			rows: modelRows(
 				self,
@@ -383,8 +380,9 @@ function keyOf(
 	shared: SharedLogin | null,
 ): KeyNow {
 	if (found === undefined || setup.kind === "pending") return NO_KEY;
-	if (shared) return { source: keySourceOf("shared", "", shared.digest, setupRoute(setup)), usable: true };
+	if (shared) return { source: keySourceOf("shared", "", shared.digest, setupRoute(setup)), usable: !shared.failed };
 	const fileKey = fileKeyOf(setup);
+	if (fileKey === undefined && canShare(found.providerType, setup)) return NO_KEY;
 	const from = fileKey === undefined ? found.keyFrom : "file";
 	const route = setupRoute(setup);
 	const source = keySourceOf(from, token, fileKey === undefined ? found.keyDigest : keyDigest(fileKey), route);

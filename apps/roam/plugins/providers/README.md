@@ -92,12 +92,13 @@ await tools.pi__sessions__session__configure({ model: { provider, model: models[
   destination; a person signs in again for the address they see.
 - **Keys never leave the server:** keys and header values are resolved on the server for each request and go only to
   the session's worker as that request's auth, in memory; `pi-roam config`, Settings, the reports and the agents see
-  only that a key or a header is set. Sign-ins made in Roam stay in Secrets.
-- **Coding-agent sign-ins.** On a built-in provider's default route, Roam uses the server user's
-  `~/.pi/agent/auth.json` (or `$PI_CODING_AGENT_DIR/auth.json`) when no key is configured or the Roam sign-in needs
-  renewing. A `models.json` key, an owner's key value, and a working Roam sign-in take precedence. Shared API keys can
-  reference environment variables or run a command; refreshed OAuth credentials stay in that file. Settings shows
-  “From auth.json”. Compatible endpoints and custom routes need their own key.
+  only that a key or a header is set. Separate Roam accounts keep their own sign-ins in Secrets.
+- **Coding-agent sign-ins.** A built-in provider kept from `models.json` on its default route uses the server user's
+  `~/.pi/agent/auth.json` (or `$PI_CODING_AGENT_DIR/auth.json`). Sign in from either app and both use that login.
+  API keys can reference environment variables or run a command. OAuth refreshes update the same file.
+  Settings shows “From auth.json”. When signed out, the provider uses its `models.json` key if present or asks
+  for sign-in. An old Roam secret stays untouched and is never a fallback. Accounts added separately in Roam,
+  compatible endpoints, and custom routes don't use the coding agent's credentials.
 - **Models' catalogs:** a built-in provider's models are pi-ai's shipped list, with pi.dev's newer catalog of the
   provider over them, checked every 4 hours while held and at a Refresh; an OpenRouter or Radius login lists its own
   account's models. A compatible endpoint has no catalog.

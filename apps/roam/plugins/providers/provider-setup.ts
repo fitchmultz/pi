@@ -24,7 +24,8 @@ import {
 	keyedThingId,
 	Things,
 } from "@earendil-works/pi-roam/v1/server";
-import type { ConfigRevision } from "./contract.ts";
+import { ModelProviderTypes } from "./contract.server.ts";
+import { COMPATIBLE_TYPE, type ConfigRevision } from "./contract.ts";
 import { messages } from "./messages.ts";
 import { ModelsFile } from "./models-file.ts";
 import type { ModelsFileValue } from "./models-file-schema.ts";
@@ -45,16 +46,23 @@ export const NO_SETUP: EffectiveSetup = { kind: "none" };
 export function serveProviderSetup(host: FacetHost<PiRoamPrincipal>): void {
 	host.serve(ProviderSetup, ({ provider }, self) => {
 		const store = self.get(ModelProviderStore, {});
+		const types = self.registry(ModelProviderTypes);
 		const things = self.get(Things, {});
 		const keeper = self.get(ModelsKeeper, {});
 		const config = self.liveQuery(store.configs.one, { provider }, { first: 1 });
 		const state = self.follow(configFile(self, ModelsFile).attach);
 		// Who keeps the thing and the Pi's id (its kept id's workspace), read once before the object is live.
 		const opened = self.open(
-			async (context) => ({
-				kept: await things.keptOf({ thing: provider }, context),
-				pi: await things.pi({}, context),
-			}),
+			async (context) => {
+				const kept = await things.keptOf({ thing: provider }, context);
+				const pi = await things.pi({}, context);
+				if (!kept) return { kept, pi };
+				const row = (await store.rows.one.page({ provider }, 1, context)).items[0];
+				const type =
+					row && row.providerType !== COMPATIBLE_TYPE ? types.value.get(row.providerType)?.value : undefined;
+				const defaultBaseUrl = (await type?.load())?.baseUrl;
+				return { kept, pi, defaultBaseUrl };
+			},
 			() => {},
 		);
 		// The setup made for the configuration seen last: the same configuration is the same setup.
@@ -79,7 +87,10 @@ export function serveProviderSetup(host: FacetHost<PiRoamPrincipal>): void {
 			declarations: readonly KeptDeclaration[],
 		): EffectiveSetup => {
 			const next = keptSetup(provider, opened.value.pi, { now, settled, declarations }, lastFile);
-			if (next.kind === "file") lastFile = next;
+			if (next.kind === "file") {
+				lastFile = next;
+				if (opened.value.defaultBaseUrl) return { ...next, defaultBaseUrl: opened.value.defaultBaseUrl };
+			}
 			return next;
 		};
 		return {

@@ -2,18 +2,17 @@
 // it. A request resolves its key or lets pi-ai refresh it under the same lock as FileAuthStorageBackend.
 
 import { randomUUID } from "node:crypto";
-import { readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { type Credential, type CredentialStore, PluginError, type Provider } from "@earendil-works/pi-roam/v1";
 import { createModels, lockFile, ModelsError } from "@earendil-works/pi-roam/v1/server";
-import { parseConfigValue, resolveTemplate } from "./config-value.ts";
 import { COMPATIBLE_TYPE, type ProviderTypeId, type RequestAuth } from "./contract.ts";
-import { runKeyCommand } from "./key-commands.ts";
 import { keyDigest } from "./key-source.ts";
-import type { Route } from "./own.server.ts";
+import type { EffectiveSetup } from "./own.server.ts";
 import { providersPlugin } from "./plugin.ts";
 import { DEFAULT_ROUTE, sameRoute } from "./provider-config.ts";
+import type { ValueOutcome } from "./provider-request.ts";
 import { NO_AMBIENT, needsSignIn, requestAuth } from "./stored-credential.ts";
 
 /** Resolve in the server's home, at use time. A request keeps the same path through its refresh. */
@@ -26,9 +25,17 @@ export function authPath(home: string): string {
 	);
 }
 
-/** The agent's login is never for a compatible endpoint or a destination configured in Roam. */
-export function canShare(providerType: ProviderTypeId, route: Route): boolean {
-	return providerType !== COMPATIBLE_TYPE && sameRoute(route, DEFAULT_ROUTE);
+/** Only the named models.json account, never an added account, compatible endpoint or custom route. */
+export function canShare(providerType: ProviderTypeId, setup: EffectiveSetup): boolean {
+	if (setup.kind !== "file" || providerType === COMPATIBLE_TYPE) {
+		return false;
+	}
+	const { route, defaultBaseUrl } = setup;
+	return (
+		sameRoute(route, DEFAULT_ROUTE) ||
+		(defaultBaseUrl !== undefined &&
+			sameRoute({ ...route, baseUrl: route.baseUrl ?? defaultBaseUrl }, { baseUrl: defaultBaseUrl, models: [] }))
+	);
 }
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -131,10 +138,38 @@ async function acquire(path: string, signal: AbortSignal | undefined, onCompromi
 	}
 }
 
-/** Only refresh an existing login: never create an agent directory, replace a symlink, or write after losing the lock. */
+/** Create a file only for an explicit sign-in. Do not overwrite a file that exists but cannot be read. */
+export async function signInShared(
+	path: string,
+	provider: ProviderTypeId,
+	value: unknown,
+	check: () => void,
+	signal?: AbortSignal,
+): Promise<void> {
+	const credential = credentialOf(value);
+	if (!credential) {
+		throw new Error("providers: invalid sign-in");
+	}
+	signal?.throwIfAborted();
+	check();
+	mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+	try {
+		writeFileSync(path, "{}", { mode: 0o600, flag: "wx" });
+	} catch (error) {
+		if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) {
+			throw error;
+		}
+	}
+	await modify(path, provider, async () => credential, { signal }, check);
+}
+
+/** Never replace a symlink, write after losing the lock, or resurrect a login removed before a refresh. */
 async function modify(
 	path: string,
-	...[providerId, fn, options]: Parameters<CredentialStore["modify"]>
+	providerId: string,
+	fn: Parameters<CredentialStore["modify"]>[1],
+	options?: Parameters<CredentialStore["modify"]>[2],
+	signIn?: () => void,
 ): Promise<Credential | undefined> {
 	const target = realpathSync(path);
 	let compromised: Error | undefined;
@@ -145,7 +180,7 @@ async function modify(
 		options?.signal?.throwIfAborted();
 		const data = entries(target);
 		const current = credentialOf(data[providerId]);
-		if (current?.type !== "oauth") {
+		if (!signIn && current?.type !== "oauth") {
 			return current;
 		}
 		const next = await fn(current);
@@ -156,6 +191,7 @@ async function modify(
 		if (next === undefined) {
 			return current;
 		}
+		signIn?.();
 		const temporary = `${target}.${randomUUID()}.tmp`;
 		try {
 			writeFileSync(temporary, JSON.stringify({ ...data, [providerId]: next }, null, 2), {
@@ -174,29 +210,36 @@ async function modify(
 }
 
 /** Only the selected provider, only for this request. No login, logout, ambient credentials, or Vault writes. */
-export async function authorizeShared(home: string, pi: Provider, signal: AbortSignal): Promise<RequestAuth> {
+export async function authorizeShared(
+	home: string,
+	pi: Provider,
+	signal: AbortSignal,
+	resolve: (key: string, env?: Readonly<Record<string, string>>) => Promise<ValueOutcome>,
+): Promise<{ kind: "auth"; auth: RequestAuth; digest: string } | Extract<ValueOutcome, { kind: "problem" }>> {
 	const path = authPath(home);
 	const credential = sharedCredential(path, pi.id);
 	if (!credential) {
 		throw needsSignIn(pi.name);
 	}
+	let selected = credential;
+	let resolved = credential;
+	if (credential.type === "api_key" && credential.key !== undefined) {
+		const result = await resolve(credential.key, credential.env);
+		if (result.kind === "problem") {
+			return result;
+		}
+		resolved = { ...credential, key: result.value };
+	}
 	const credentials: CredentialStore = {
-		read: async () => {
-			if (credential.type !== "api_key" || credential.key === undefined) {
-				return credential;
-			}
-			const ref = parseConfigValue(credential.key);
-			const resolved =
-				ref.kind === "command"
-					? await runKeyCommand(ref.command, signal)
-					: resolveTemplate(ref.parts, (name) => {
-							const scoped = credential.env?.[name];
-							return scoped === undefined || scoped === "" ? process.env[name] : scoped;
-						});
-			return resolved.kind === "value" ? { ...credential, key: resolved.value } : undefined;
-		},
+		read: async () => resolved,
 		list: async () => [{ providerId: pi.id, type: credential.type }],
-		modify: (...args) => modify(path, ...args),
+		modify: async (...args) => {
+			const result = await modify(path, ...args);
+			if (result) {
+				selected = result;
+			}
+			return result;
+		},
 		delete: async () => {
 			throw new Error("providers: sign out in the coding agent");
 		},
@@ -206,7 +249,7 @@ export async function authorizeShared(home: string, pi: Provider, signal: AbortS
 	try {
 		const result = await models.getAuth(pi.id, { signal });
 		if (result) {
-			return requestAuth(result);
+			return { kind: "auth", auth: requestAuth(result), digest: sharedDigest(selected) };
 		}
 	} catch (error) {
 		signal.throwIfAborted();

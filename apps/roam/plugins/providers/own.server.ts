@@ -260,7 +260,7 @@ export const ModelProviderStore = providersPlugin.local("model-providers", {
 		 */
 		problems: map(obj({ problem: KeyProblem, revision: ConfigRevision })),
 		/** A change of the server's auth.json. Never its contents. */
-		sharedDigests: map(str()),
+		sharedDigests: map(obj({ digest: str(), failed: bool() })),
 		/**
 		 * Which secret model provider `provider`'s login selects (`one`; its Secrets token, opaque): for its account alone,
 		 * which shows its own catalog only while it was fetched with that secret.
@@ -387,6 +387,7 @@ export type ProviderCatalogModels = Static<typeof ProviderCatalogModels>;
 /** Server-only identity and account-specific models of a shared login. No credentials. */
 export const SharedLogin = obj({
 	method: SignInMethod,
+	failed: bool(),
 	digest: str(),
 	models: opt(arr(obj({ model: unknown(), info: ModelInfo }))),
 	typed: opt(arr(unknown())),
@@ -438,7 +439,7 @@ export const ModelProviderAccount = providersPlugin.local("model-provider-accoun
 	members: {
 		rows: ModelRows,
 		typed: arr(TypedModelInfo),
-		sharedMethod: union([SignInMethod, nul()]),
+		sharedLogin: union([obj({ method: SignInMethod, failed: bool() }), nul()]),
 		catalog: ModelCatalog,
 		refreshedAt: ModelsRefreshedAt,
 		defined: str(),
@@ -462,6 +463,7 @@ export const EffectiveSetup = union([
 	obj({
 		kind: lit("file"),
 		entry: map(unknown()),
+		defaultBaseUrl: opt(str()),
 		layer: ConfigLayer,
 		generation: int({ min: 1 }),
 		revision: ConfigRevision,

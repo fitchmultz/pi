@@ -509,6 +509,7 @@ describe("the entry points", () => {
 			"listTerminals",
 			"listenForLoopbackSignIn",
 			"loadProvider",
+			"lockFile",
 			"makeThing",
 			"makeWorkspace",
 			"matchesHash",

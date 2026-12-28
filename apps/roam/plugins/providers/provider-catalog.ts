@@ -111,8 +111,8 @@ export function serveProviderCatalog(host: FacetHost<PiRoamPrincipal>): void {
 				const pi = now.shipped.provider;
 				const credential = sharedCredential(authPath(runtime.value.home), pi.id);
 				if (!credential || !(credential.type === "oauth" ? pi.auth.oauth : pi.auth.apiKey)) return null;
-				if (selected !== sharedDigest(credential)) return null;
-				const login = { method: credential.type, digest: selected };
+				const digest = sharedDigest(credential);
+				const login = { method: credential.type, digest, failed: selected.digest === digest && selected.failed };
 				if (!pi.filterModels && !pi.filterAllModels) return login;
 				// pi-ai may change a model as well as omit it (a ChatGPT subscription removes video input).
 				const chats = listed.models.map(({ model }) => model as unknown as Model<Api>);

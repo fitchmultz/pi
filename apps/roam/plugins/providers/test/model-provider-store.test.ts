@@ -30,7 +30,9 @@ import { eventually } from "../../../test/until.ts";
 import { fileVaultKeyPath, gateKeyRead } from "../../../test/vault-key.ts";
 import { DEFAULT_PROMPT_CACHE, type ProviderId } from "../contract.ts";
 import { serveBuiltInKind } from "../model-provider.ts";
-import { ModelProviderStore } from "../own.server.ts";
+import { ModelProviderStore, ProviderVariables } from "../own.server.ts";
+import { resolveValue } from "../provider-request.ts";
+import { authorizeShared } from "../shared-credential.ts";
 import { own } from "./own-ids.ts";
 import {
 	holdProviderSignIn,
@@ -196,13 +198,17 @@ describe("the coding agent's auth.json", () => {
 		if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
 		else process.env.PI_CODING_AGENT_DIR = previous;
 	});
-	const kept = (provider: ProviderId) => store.createKept({ provider, providerType: TEST_OAUTH }, context);
-	const key = async (provider = thing) => (await store.authorize({ provider }, context)).auth.apiKey;
+	const key = async (signal = new AbortController().signal) => {
+		const result = await authorizeShared(dirname(s.w.path), test.provider, signal, async (value, env) =>
+			resolveValue(value, await s.host.get(ProviderVariables, {}, context), signal, context, env),
+		);
+		assert.equal(result.kind, "auth");
+		return result.auth.auth.apiKey;
+	};
 	const save = (credential: Credential) =>
 		writeFile(path, JSON.stringify({ [TEST_OAUTH]: credential, another: WINNING_KEY }));
 
 	it("reads the current directory and resolves literals, scoped variables and commands only at request time", async () => {
-		await kept(thing);
 		await assert.rejects(key(), signInAgain);
 		await assert.rejects(stat(path), { code: "ENOENT" });
 		for (const value of ["shared", "$TOKEN", "!printf shared"]) {
@@ -213,17 +219,14 @@ describe("the coding agent's auth.json", () => {
 		await assert.rejects(key(), signInAgain);
 	});
 
-	it("refreshes once across two providers, under the real file's lock, leaving Secrets and other logins intact", async () => {
-		const other = await s.thing();
-		await kept(thing);
-		await kept(other);
+	it("refreshes once across concurrent requests, under the real file's lock, leaving other logins intact", async () => {
 		const real = `${path}.real`;
 		await save(EXPIRED);
 		await rename(path, real);
 		await symlink(real, path);
 		const pause = { started: Promise.withResolvers<string>(), release: Promise.withResolvers<void>() };
 		test.state.pause = pause;
-		const requests = Promise.all([key(), key(other)]);
+		const requests = Promise.all([key(), key()]);
 		try {
 			await Promise.race([pause.started.promise, requests]);
 			assert.ok((await stat(`${real}.lock`)).isDirectory());
@@ -237,20 +240,17 @@ describe("the coding agent's auth.json", () => {
 		assert.equal(saved[TEST_OAUTH].refresh, "faux-refresh-1");
 		assert.deepEqual(saved.another, WINNING_KEY);
 		assert.equal((await stat(real)).mode & 0o777, 0o600);
-		assert.deepEqual(credentialCounts(thing), { committed: 0, pending: 0, encrypted: 0 });
-		assert.equal((await rowOf(thing))?.keyFrom, "none");
 	});
 
 	it("persists a shared rotation after the requesting turn is canceled", async () => {
-		await kept(thing);
 		await save(EXPIRED);
 		const pause = { started: Promise.withResolvers<string>(), release: Promise.withResolvers<void>() };
 		test.state.pause = pause;
-		const caller = withCancel(context);
-		const canceled = assert.rejects(store.authorize({ provider: thing }, caller.context));
+		const caller = new AbortController();
+		const canceled = assert.rejects(key(caller.signal));
 		try {
 			assert.equal(await pause.started.promise, EXPIRED.refresh);
-			caller.cancel(new Error("the turn was canceled"));
+			caller.abort(new Error("the turn was canceled"));
 			await canceled;
 			assert.ok((await stat(`${path}.lock`)).isDirectory());
 		} finally {
@@ -265,18 +265,19 @@ describe("the coding agent's auth.json", () => {
 		assert.equal(test.state.refreshes, 1);
 	});
 
-	it("uses a working Vault login first, falls back after a refusal, then honors a fresh sign-in", async () => {
+	it("never switches a separate Roam account to the coding-agent login, even after a refusal", async () => {
 		await save({ ...EXPIRED, access: "shared", expires: Date.now() + 3_600_000 });
 		await store.create(await holdSignIn(thing, EXPIRED), context);
 		const token = tokenOf(thing);
 		test.state.fail = true;
-		assert.equal(await key(), "shared");
-		assert.equal(await key(), "shared");
+		await assert.rejects(store.authorize({ provider: thing }, context), signInAgain);
+		await assert.rejects(store.authorize({ provider: thing }, context), signInAgain);
 		assert.equal(test.state.refreshes, 1);
 		assert.equal(tokenOf(thing), token);
 		assert.deepEqual(await stored(thing, (value) => JSON.parse(new TextDecoder().decode(value))), EXPIRED);
 		await store.replace(await holdSignIn(thing, WINNING_KEY), context);
-		assert.equal(await key(), WINNER);
+		assert.equal((await store.authorize({ provider: thing }, context)).auth.apiKey, WINNER);
+		assert.equal(await key(), "shared");
 	});
 });
 

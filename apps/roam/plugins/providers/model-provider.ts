@@ -66,6 +66,7 @@ import {
 import { type BuiltInModelProvider, NOT_OFFERED } from "./own.ts";
 import { entryOf, fileKeyOf, sameRoute, setupConfig, setupRevision, setupRoute } from "./provider-config.ts";
 import { refusal } from "./provider-request.ts";
+import { canShare } from "./shared-credential.ts";
 
 /** Who makes or signs in again: a person (a credential is a person's decision), by their id. */
 type By = { readonly kind: string; readonly person?: PersonId };
@@ -160,11 +161,11 @@ function providerMembers(
 		ctx: Ctx<PiRoamPrincipal>,
 	): Promise<ProviderConfigView> => storedView(await change(await isOwner(caller, ctx)));
 	const members = {
-		info: infoOf(self, row, account.catalog, setup, type, account.sharedMethod),
+		info: infoOf(self, row, account.catalog, setup, type, account.sharedLogin),
 		// Read whole: a model list shows every model of its provider.
 		models: self.list("models", account.rows).value,
 		// A thing whose row is gone (removed with it a moment ago) has no source left: its stored one.
-		source: self.derive([row, setup, account.sharedMethod], ([{ rows }, now, shared]) =>
+		source: self.derive([row, setup, account.sharedLogin], ([{ rows }, now, shared]) =>
 			shared === null ? sourceInfo(rows[0], now) : { kind: "shared" as const },
 		),
 		// The last request's problem while the configuration it met is the one now.
@@ -350,6 +351,7 @@ function sourceInfo(row: ModelProviderRow | undefined, setup: EffectiveSetup): L
 		return { kind: "config-value", where: "file", variables: variablesOf(ref), command: ref.kind === "command" };
 	}
 	if (row === undefined) return STORED_INFO;
+	if (canShare(row.providerType, setup)) return { kind: "none" };
 	switch (row.keyFrom) {
 		case "config-value":
 			return { kind: "config-value", where: "app", variables: row.keyVariables, command: row.keyCommand };
@@ -441,16 +443,16 @@ function infoOf(
 	catalog: Watchable<ModelCatalog>,
 	setup: Watchable<EffectiveSetup>,
 	type: ProviderOf,
-	shared: Watchable<SignInMethod | null>,
+	shared: Watchable<{ method: SignInMethod; failed: boolean } | null>,
 ): Watchable<ModelProviderInfo> {
-	return self.derive([row, catalog, setup, shared], ([{ rows }, models, now, method]): ModelProviderInfo => {
+	return self.derive([row, catalog, setup, shared], ([{ rows }, models, now, login]): ModelProviderInfo => {
 		const found = rows[0];
 		const elsewhere = found?.keyFrom === "secret" && !sameRoute(found.signedFor, setupRoute(now));
 		return {
 			providerType: type.providerType,
 			providerName: type.name,
-			method: method ?? found?.method ?? "api_key",
-			status: method === null ? statusOf(found, elsewhere, now) : "signedIn",
+			method: login?.method ?? (canShare(type.providerType, now) ? "api_key" : (found?.method ?? "api_key")),
+			status: login === null ? statusOf(found, elsewhere, now) : login.failed ? "signInAgain" : "signedIn",
 			catalog: models,
 		};
 	});
@@ -468,5 +470,6 @@ function statusOf(
 ): ModelProviderInfo["status"] {
 	if (now.kind === "pending" || found === undefined) return "signInAgain";
 	if (fileKeyOf(now) !== undefined) return "signedIn";
+	if (canShare(found.providerType, now)) return "signInAgain";
 	return elsewhere ? "signInAgain" : found.status;
 }
