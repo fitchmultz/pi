@@ -472,6 +472,14 @@ const MUTATIONS: readonly Mutation[] = [
 		tests: PARTS,
 	},
 	{
+		rule: "environment lookups carry the session worker's host outside Durable tasks",
+		file: `${H}/runtime.ts`,
+		find: "parts.env(location, withChordHost(runtime.host, ctx))",
+		replace: "parts.env(location, ctx)",
+		tests: ["plugins/ssh/test/worker.test.ts"],
+		fails: "the harness gave the SSH environment",
+	},
+	{
 		rule: "§3: the first kind that gives an environment wins",
 		file: `${H}/agent-parts.ts`,
 		find: "const env = await given.result.env(location, context);",

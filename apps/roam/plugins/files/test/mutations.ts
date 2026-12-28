@@ -548,7 +548,7 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-710: a file mention reads through the environment of the location read",
 		file: "plugins/harness/runtime.ts",
-		find: "env: (location, context) => opened.value.parts.env(location, context),",
+		find: "env: (location, context) => opened.value.env(location, context),",
 		replace: "env: async () => undefined,",
 		tests: MENTION,
 		fails: "read through the tools' environment",
