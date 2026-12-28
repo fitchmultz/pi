@@ -566,11 +566,49 @@ export async function createAgentSessionWithDiagnostics(
 
 	const extensionRunnerRef: { current?: ExtensionRunner } = {};
 	const sessionRef: { current?: AgentSession } = {};
+	const emitBeforeProviderRequest = async (
+		payload: unknown,
+		model: Model<Api>,
+		cacheWarm = false,
+	): Promise<unknown> => {
+		const runner = extensionRunnerRef.current;
+		if (!runner?.hasHandlers("before_provider_request")) return payload;
+		return runner.emitBeforeProviderRequest(payload, model, cacheWarm ? { cacheWarm: true } : undefined);
+	};
+	const emitProviderStreamEvent = async (data: unknown, model: Model<Api>, cacheWarm = false): Promise<void> => {
+		if (!cacheWarm) {
+			const progress = extractPromptProgress(data);
+			if (progress) {
+				sessionRef.current?.notifyPromptProgress(progress);
+			}
+		}
+		const runner = extensionRunnerRef.current;
+		if (!runner?.hasHandlers("provider_stream_event", model.provider)) return;
+		await runner.emit(
+			{
+				data,
+				type: "provider_stream_event",
+				provider: model.provider,
+				api: model.api,
+				model: model.id,
+				...(cacheWarm ? { cacheWarm: true as const } : {}),
+			},
+			model,
+		);
+	};
 	const cacheWarmer = new CacheWarmer(
 		modelRuntime,
 		sessionManager,
 		() => settingsManager.getCacheWarmingMode(),
 		async (event) => extensionRunnerRef.current?.emitCacheWarmingDecision(event) ?? event.action,
+		(replayOptions, { streaming }) =>
+			streaming
+				? {
+						...replayOptions,
+						onPayload: (payload, model) => emitBeforeProviderRequest(payload, model, true),
+						onProviderStreamEvent: (data, model) => emitProviderStreamEvent(data, model, true),
+					}
+				: replayOptions,
 	);
 	const buildRequestOptions = (
 		model: Model<Api>,
@@ -637,11 +675,8 @@ export async function createAgentSessionWithDiagnostics(
 			);
 		};
 	};
-	const transformProviderPayload: NonNullable<ModelsSimpleStreamOptions["onPayload"]> = async (payload, model) => {
-		const runner = extensionRunnerRef.current;
-		if (!runner?.hasHandlers("before_provider_request")) return payload;
-		return runner.emitBeforeProviderRequest(payload, model);
-	};
+	const transformProviderPayload: NonNullable<ModelsSimpleStreamOptions["onPayload"]> = (payload, model) =>
+		emitBeforeProviderRequest(payload, model, false);
 	const handleProviderResponse: NonNullable<ModelsSimpleStreamOptions["onResponse"]> = async (response, model) => {
 		const billingWarning = handleBillingResponse(session, model, response);
 		const runner = extensionRunnerRef.current;
@@ -649,21 +684,8 @@ export async function createAgentSessionWithDiagnostics(
 		if (!runner?.hasHandlers("after_provider_response")) return;
 		await runner.emit({ type: "after_provider_response", status: response.status, headers: response.headers }, model);
 	};
-	const handleProviderStreamEvent: NonNullable<ModelsSimpleStreamOptions["onProviderStreamEvent"]> = async (
-		data,
-		model,
-	) => {
-		const progress = extractPromptProgress(data);
-		if (progress) {
-			sessionRef.current?.notifyPromptProgress(progress);
-		}
-		const runner = extensionRunnerRef.current;
-		if (!runner?.hasHandlers("provider_stream_event", model.provider)) return;
-		await runner.emit(
-			{ data, type: "provider_stream_event", provider: model.provider, api: model.api, model: model.id },
-			model,
-		);
-	};
+	const handleProviderStreamEvent: NonNullable<ModelsSimpleStreamOptions["onProviderStreamEvent"]> = (data, model) =>
+		emitProviderStreamEvent(data, model, false);
 
 	// A fork sends the id of the session its conversation was copied from (see SessionHeader).
 	const cacheSessionId = sessionManager.getCacheSessionId();

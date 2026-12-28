@@ -7,7 +7,7 @@ import { type CodemodeRun, CodemodeSandbox } from "@earendil-works/pi-codemode";
 import {
 	defineExtension,
 	defineTool,
-	type Harness,
+	Harness,
 	type JsonObject,
 	MemoryStorage,
 	type TaskId,
@@ -17,16 +17,20 @@ import {
 	type ToolTaskInput,
 } from "@earendil-works/pi-durable";
 import { bool, num, obj, opt, str } from "@earendil-works/pi-schema";
+import { InMemoryTelemetryContext } from "@earendil-works/pi-telemetry";
 import { afterEach, describe, expect, it } from "vitest";
 import {
 	type CodemodeGlobal,
 	CodemodeJournalDoc,
+	CodemodeRepairDoc,
 	CodemodeRunDoc,
+	CodemodeStoreDoc,
 	type CodemodeToolDetails,
 	createCodemodeExtension,
 	createCodemodeTool,
 } from "../src/codemode/codemode.ts";
 import { NodeExecutionEnv } from "../src/env/node.ts";
+import { resolveAgent, resolveSettings } from "../src/harness/agent.ts";
 import { openNodeSqliteStorage } from "../src/storage/sqlite/node.ts";
 import { createEditTool } from "../src/tools/edit.ts";
 import { createReadTool } from "../src/tools/read.ts";
@@ -227,7 +231,7 @@ describe("durable code mode", () => {
 		await (await root.submit({ type: "input", content: "go" }, context)).wait(context);
 		const result = await resultText(setup, root);
 		expect(result.isError).toBe(true);
-		expect(result.text).toContain("@options only supports `max_output_tokens` and `timeout_ms`; got `background`");
+		expect(result.text).toContain("Background codemode scripts are not enabled in this registry");
 		expect(await nestedCount(harness), "no nested call runs").toBe(0);
 		expect(chat.vm.starts).toBe(0);
 	});
@@ -1325,23 +1329,24 @@ describe("durable code mode output and tool search", () => {
 		expect(message.content.some((item) => item.type === "image")).toBe(true);
 	});
 
-	it("shows the read continuation notice while awaiting the same call returns only the file text", async () => {
+	it("shows the read continuation notice while awaiting an unpaged read returns the full file text", async () => {
 		const files = await mkdtemp(join(tmpdir(), "pi-codemode-read-"));
 		directories.add(files);
 		const path = join(files, "lines.txt");
-		await writeFile(path, `${"x\n".repeat(2000)}last`);
+		const fullContent = `${"x\n".repeat(2000)}last`;
+		await writeFile(path, fullContent);
 		const chat = codemodeChat();
 		addTool(chat.setup.registry, createReadTool());
 		const { text, message } = await runScript(
 			`const page = tools.read({ path: ${JSON.stringify(path)} });
 			await show(page);
-			return (await page) === Array(2000).fill("x").join("\\n");`,
+			const paged = await tools.read({ path: ${JSON.stringify(path)}, limit: 2000 });
+			return { full: (await page) === ${JSON.stringify(fullContent)}, paged: paged === Array(2000).fill("x").join("\\n") };`,
 			chat,
 		);
 		expect(message.isError).toBe(false);
-		expect(text).toContain(
-			"x\n\n[Showing lines 1-2000 of 2001. Use offset=2001 to continue.]\n==> text 2/2 <==\ntrue",
-		);
+		expect(text).toContain("x\n\n[Showing lines 1-2000 of 2001. Use offset=2001 to continue.]");
+		expect(text).toContain('{"full":true,"paged":true}');
 	});
 
 	it("calls a deferred tool the model is not offered, and finds it in ALL_TOOLS", async () => {
@@ -1613,5 +1618,404 @@ describe("durable code mode's hint on direct calls of script-only tools", () => 
 		const { text } = await modelCall({ name: "codemode", arguments: { code } }, { respond });
 		expect(text).toContain("Tool proxied is not available");
 		expect(text).not.toContain("direct tool call");
+	});
+});
+
+describe("durable code mode Track 2 features", () => {
+	it('runs // @options: {"background": true} in a background task, persists store(), and delivers completion', async () => {
+		const setup = chatSetup();
+		const sandbox = new CodemodeSandbox();
+		const gate = deferred<void>();
+		setup.registry.install(createCodemodeExtension({ sandbox, models: false }));
+		addTool(
+			setup.registry,
+			tool("slow", async () => {
+				await gate.promise;
+				return { output: [{ type: "text", text: "bg-done" }] };
+			}),
+		);
+		setup.faux.setResponses([
+			script('// @options: {"background": true}\nconst v = await tools.slow({});\nstore("k", v);\nreturn v;'),
+			DONE,
+			DONE,
+		]);
+		const { harness, root } = await openChat(new MemoryStorage(), setup);
+		try {
+			const submitted = await root.submit({ type: "input", content: "start bg" }, context);
+			await submitted.wait(context);
+			const entries = await allEntries(root);
+			const receiptEntry = entries.find((entry) => ToolResultEntry.is(entry));
+			expect(receiptEntry).toBeDefined();
+			const receiptMsg = receiptEntry?.model?.[0];
+			const details =
+				receiptMsg && receiptMsg.role === "toolResult"
+					? (receiptMsg.details as CodemodeToolDetails | undefined)
+					: undefined;
+			expect(details?.background?.runId).toBeDefined();
+			const runId = Number(details!.background!.runId) as TaskId;
+			// Background task is excluded from ordinary waitForIdle() while still running.
+			await harness.waitForIdle(context);
+			expect((await harness.getTask(runId, context))?.state.status).not.toBe("terminal");
+
+			// Release the background task and wait for its terminal completion and delivered follow-up.
+			gate.resolve();
+			const terminal = await harness.waitForTask(runId, context);
+			expect(terminal.state.outcome).toEqual({ status: "completed", result: { ok: true } });
+			await harness.waitForIdle(context);
+
+			const store = await harness.snapshot(CodemodeStoreDoc, root.id, context);
+			expect(store?.values).toEqual({ k: "bg-done" });
+			const all = await allEntries(root);
+			const delivered = all.find(
+				(entry) =>
+					entry.kind === "pi.user" &&
+					JSON.stringify(entry.model ?? "").includes(`Background codemode script ${runId} completed`),
+			);
+			expect(delivered).toBeDefined();
+			expect(JSON.stringify(delivered!.model)).toContain("bg-done");
+		} finally {
+			await harness.close(context);
+		}
+	});
+
+	it("repairs VM parse errors and @options errors with // @repair:, rejecting bad oldText and reuse", async () => {
+		const setup = chatSetup();
+		const sandbox = new CodemodeSandbox();
+		setup.registry.install(createCodemodeExtension({ sandbox, models: false }));
+		setup.faux.setResponses([script("const x = ; return x;"), DONE]);
+		const { harness, root } = await openChat(new MemoryStorage(), setup);
+		try {
+			await (await root.submit({ type: "input", content: "broken" }, context)).wait(context);
+			const firstResult = await resultText(setup, root);
+			expect(firstResult.isError).toBe(true);
+			expect(firstResult.text).toContain("Nothing ran.");
+			const match = firstResult.text.match(/\/\/ @repair: \{"id":"([^"]+)"/);
+			expect(match).not.toBeNull();
+			const repairId = match![1]!;
+
+			// Ambiguous/missing oldText fails without consuming the repair ID.
+			setup.faux.setResponses([
+				script(`// @repair: ${JSON.stringify({ id: repairId, oldText: "not-present", newText: "42" })}`),
+				DONE,
+			]);
+			await (await root.submit({ type: "input", content: "bad oldText" }, context)).wait(context);
+			const badOld = (await allEntries(root)).filter((entry) => ToolResultEntry.is(entry)).at(-1)!;
+			expect(JSON.stringify(badOld.model)).toContain("oldText must be nonempty and match exactly once");
+			expect((await harness.snapshot(CodemodeRepairDoc, root.id, context))?.id).toBe(repairId);
+
+			// Valid repair claims & deletes the record and runs the fixed script.
+			setup.faux.setResponses([
+				script(`// @repair: ${JSON.stringify({ id: repairId, oldText: "const x = ;", newText: "const x = 42;" })}`),
+				DONE,
+			]);
+			await (await root.submit({ type: "input", content: "fix" }, context)).wait(context);
+			const fixed = (await allEntries(root)).filter((entry) => ToolResultEntry.is(entry)).at(-1)!;
+			expect(JSON.stringify(fixed.model)).toContain("42");
+			expect((await harness.snapshot(CodemodeRepairDoc, root.id, context))?.id).toBeUndefined();
+
+			// Reusing the already-claimed repair ID fails cleanly.
+			setup.faux.setResponses([
+				script(`// @repair: ${JSON.stringify({ id: repairId, oldText: "const x = ;", newText: "const x = 99;" })}`),
+				DONE,
+			]);
+			await (await root.submit({ type: "input", content: "reuse" }, context)).wait(context);
+			const reused = (await allEntries(root)).filter((entry) => ToolResultEntry.is(entry)).at(-1)!;
+			expect(JSON.stringify(reused.model)).toContain("Unknown or expired repair ID");
+		} finally {
+			await harness.close(context);
+		}
+	});
+
+	it("preserves background: true across // @repair: when a background script fails to parse", async () => {
+		const setup = chatSetup();
+		const sandbox = new CodemodeSandbox();
+		setup.registry.install(createCodemodeExtension({ sandbox, models: false }));
+		setup.faux.setResponses([script('// @options: {"background": true}\nconst x = ; return x;'), DONE, DONE]);
+		const { harness, root } = await openChat(new MemoryStorage(), setup);
+		try {
+			await (await root.submit({ type: "input", content: "broken bg" }, context)).wait(context);
+			const firstReceipt = (await allEntries(root)).filter((entry) => ToolResultEntry.is(entry)).at(-1)!;
+			const firstMsg = firstReceipt.model?.[0];
+			const firstDetails =
+				firstMsg && firstMsg.role === "toolResult"
+					? (firstMsg.details as CodemodeToolDetails | undefined)
+					: undefined;
+			const firstRunId = Number(firstDetails!.background!.runId) as TaskId;
+			await harness.waitForTask(firstRunId, context);
+			await harness.waitForIdle(context);
+
+			const repairDoc = await harness.snapshot(CodemodeRepairDoc, root.id, context);
+			expect(repairDoc?.id).toBeDefined();
+			expect(repairDoc?.options?.background).toBe(true);
+			const repairId = repairDoc!.id!;
+
+			// Repairing the background script returns a background receipt and delivers the repaired result later.
+			setup.faux.setResponses([
+				script(`// @repair: ${JSON.stringify({ id: repairId, oldText: "const x = ;", newText: "const x = 77;" })}`),
+				DONE,
+				DONE,
+			]);
+			await (await root.submit({ type: "input", content: "fix bg" }, context)).wait(context);
+			const repairReceipt = (await allEntries(root)).filter((entry) => ToolResultEntry.is(entry)).at(-1)!;
+			expect(JSON.stringify(repairReceipt.model)).toContain("Script running in background.");
+			const repairMsg = repairReceipt.model?.[0];
+			const repairDetails =
+				repairMsg && repairMsg.role === "toolResult"
+					? (repairMsg.details as CodemodeToolDetails | undefined)
+					: undefined;
+			const secondRunId = Number(repairDetails!.background!.runId) as TaskId;
+			const terminal = await harness.waitForTask(secondRunId, context);
+			expect(terminal.state.outcome).toEqual({ status: "completed", result: { ok: true } });
+			await harness.waitForIdle(context);
+
+			const delivered = (await allEntries(root)).find(
+				(entry) =>
+					entry.kind === "pi.user" &&
+					JSON.stringify(entry.model ?? "").includes(`Background codemode script ${secondRunId} completed`),
+			);
+			expect(delivered).toBeDefined();
+			expect(JSON.stringify(delivered!.model)).toContain("77");
+		} finally {
+			await harness.close(context);
+		}
+	});
+
+	it("renders structured string returns with omitted output in show(), and verifies image fields via prepareImageField", async () => {
+		const validPng =
+			"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+		const setup = chatSetup();
+		const sandbox = new CodemodeSandbox();
+		const validBytes = Buffer.from(validPng, "base64");
+		setup.registry.install(
+			createCodemodeExtension({
+				sandbox,
+				models: false,
+				images: {
+					prepare: async (bytes, mimeType) =>
+						Buffer.compare(bytes, validBytes) === 0
+							? { data: validPng, mimeType, width: 1, height: 1, originalWidth: 1, originalHeight: 1 }
+							: undefined,
+				},
+			}),
+		);
+		addTool(
+			setup.registry,
+			defineTool({
+				name: "plain_structured",
+				description: "Returns structuredOutput string without output",
+				parameters: obj({}),
+				structuredOutputSchema: str(),
+				execute: async () => ({ structuredOutput: "structured-only-text" }),
+			}),
+		);
+		addTool(
+			setup.registry,
+			defineTool({
+				name: "picture",
+				description: "Returns a valid or invalid image field inside an object",
+				parameters: obj({ valid: bool() }),
+				structuredOutputSchema: obj({
+					label: str(),
+					image: obj({ type: str(), data: str(), mimeType: str() }),
+				}),
+				execute: async ({ valid }) => ({
+					structuredOutput: {
+						label: valid ? "good" : "bad",
+						image: {
+							type: "image",
+							data: valid ? validPng : "bm90LWEtcG5n",
+							mimeType: "image/png",
+						},
+					},
+				}),
+			}),
+		);
+		setup.faux.setResponses([
+			script(
+				"await show(tools.plain_structured({}), tools.picture({ valid: true }), tools.picture({ valid: false }));",
+			),
+			DONE,
+		]);
+		const { harness, root } = await openChat(new MemoryStorage(), setup);
+		try {
+			await (await root.submit({ type: "input", content: "show" }, context)).wait(context);
+			const entry = (await allEntries(root)).find((candidate) => ToolResultEntry.is(candidate))!;
+			const message = entry.model![0]!;
+			expect(message.role).toBe("toolResult");
+			if (message.role !== "toolResult") return;
+			const text = message.content.map((item) => (item.type === "text" ? item.text : "")).join("");
+			expect(message.isError).toBe(false);
+			expect(text).toContain("structured-only-text");
+			expect(message.content.some((item) => item.type === "image" && item.mimeType === "image/png")).toBe(true);
+			expect(text).toContain("[Image omitted: could not decode image.data");
+		} finally {
+			await harness.close(context);
+		}
+	});
+
+	it("enforces per-tool toolExposure across model tools, script callables, deferred tools, and nonCallable reasons", async () => {
+		const setup = chatSetup();
+		const sandbox = new CodemodeSandbox();
+		setup.registry.install(createCodemodeExtension({ sandbox, models: false }));
+		const mk = (name: string, toolExposure: "direct" | "model-only" | "codemode" | "deferred" | "hidden") =>
+			defineTool({
+				name,
+				description: name,
+				parameters: obj({}),
+				toolExposure,
+				execute: async () => ({ output: [{ type: "text", text: name }] }),
+			});
+		setup.registry.install(
+			defineExtension({
+				name: "exposures",
+				tools: [
+					mk("exp_direct", "direct"),
+					mk("exp_model_only", "model-only"),
+					mk("exp_codemode", "codemode"),
+					mk("exp_deferred", "deferred"),
+					mk("exp_hidden", "hidden"),
+				],
+			}),
+		);
+		const agent = resolveAgent(undefined, setup.registry.snapshot(), resolveSettings(setup.settings), () => {});
+		const offeredNames = agent.tools.map((t) => t.name);
+		const callableNames = agent.callable.map((t) => t.name);
+		const deferredNames = agent.deferred.map((t) => t.name);
+		expect(offeredNames).toContain("exp_direct");
+		expect(offeredNames).toContain("exp_model_only");
+		expect(offeredNames).not.toContain("exp_codemode");
+		expect(offeredNames).not.toContain("exp_deferred");
+		expect(offeredNames).not.toContain("exp_hidden");
+
+		expect(callableNames).toContain("exp_direct");
+		expect(callableNames).toContain("exp_codemode");
+		expect(callableNames).toContain("exp_deferred");
+		expect(callableNames).not.toContain("exp_model_only");
+		expect(callableNames).not.toContain("exp_hidden");
+		expect(deferredNames).toEqual(["exp_deferred"]);
+	});
+
+	it("assigns distinct default keys to repeated executeTool() calls from a background codemode global", async () => {
+		const setup = chatSetup();
+		const sandbox = new CodemodeSandbox();
+		const seen: string[] = [];
+		addTool(
+			setup.registry,
+			defineTool({
+				name: "record_step",
+				description: "Record step",
+				parameters: obj({ label: str() }),
+				execute: async ({ label }) => {
+					seen.push(label);
+					return { output: [{ type: "text", text: `ran:${label}` }], structuredOutput: `ran:${label}` };
+				},
+			}),
+		);
+		setup.registry.install(
+			createCodemodeExtension({
+				sandbox,
+				models: false,
+				globals: [
+					{
+						name: "stepRunner",
+						execute: async (args, api, callContext) => {
+							const { label, key } = args as { label: string; key?: string };
+							const res = await api.executeTool(
+								"record_step",
+								{ label },
+								callContext,
+								key === undefined ? undefined : { key },
+							);
+							return res.structuredOutput;
+						},
+					},
+				],
+			}),
+		);
+		setup.faux.setResponses([
+			script(
+				'// @options: {"background": true}\nconst a = await stepRunner({ label: "first" });\nconst b = await stepRunner({ label: "second" });\nconst r1 = await stepRunner({ label: "cached", key: "same" });\nconst r2 = await stepRunner({ label: "cached", key: "same" });\nreturn a + "|" + b + "|" + r1 + "|" + r2;',
+			),
+			DONE,
+			DONE,
+		]);
+		const telemetry = new InMemoryTelemetryContext();
+		const harness = await Harness.open(
+			new MemoryStorage(),
+			{ models: setup.models, registry: setup.registry, telemetry },
+			context,
+		);
+		harness.resume();
+		const root = await harness.root(context, {
+			agent: { model: { provider: setup.faux.provider.id, modelId: setup.faux.models[0]!.id } },
+		});
+		try {
+			await (await root.submit({ type: "input", content: "run two bg global calls" }, context)).wait(context);
+			const receiptEntry = (await allEntries(root)).filter((entry) => ToolResultEntry.is(entry)).at(-1)!;
+			const receiptMsg = receiptEntry.model?.[0];
+			const details =
+				receiptMsg && receiptMsg.role === "toolResult"
+					? (receiptMsg.details as CodemodeToolDetails | undefined)
+					: undefined;
+			const runId = Number(details!.background!.runId) as TaskId;
+			const terminal = await harness.waitForTask(runId, context);
+			expect(terminal.state.outcome).toEqual({ status: "completed", result: { ok: true } });
+			await harness.waitForIdle(context);
+			expect(seen).toEqual(["first", "second", "cached"]);
+			const delivered = (await allEntries(root)).find(
+				(entry) =>
+					entry.kind === "pi.user" &&
+					JSON.stringify(entry.model ?? "").includes(`Background codemode script ${runId} completed`),
+			);
+			expect(JSON.stringify(delivered?.model)).toContain("ran:first|ran:second|ran:cached|ran:cached");
+			expect(
+				telemetry
+					.getSpans()
+					.flatMap((span) => span.events)
+					.filter((event) => event.name === "pi.durable.replay"),
+			).toContainEqual({ name: "pi.durable.replay", attributes: { "tool.name": "record_step" } });
+		} finally {
+			await harness.close(context);
+		}
+	});
+
+	it("leaves structured image fields as JSON in show() when no ImageProcessor is configured", async () => {
+		const truncatedPng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB";
+		const setup = chatSetup();
+		const sandbox = new CodemodeSandbox();
+		setup.registry.install(createCodemodeExtension({ sandbox, models: false }));
+		addTool(
+			setup.registry,
+			defineTool({
+				name: "png_cases",
+				description: "Return an image field",
+				parameters: obj({}),
+				structuredOutputSchema: obj({
+					kind: str(),
+					image: obj({ type: str(), data: str(), mimeType: str() }),
+				}),
+				execute: async () => ({
+					structuredOutput: {
+						kind: "truncated",
+						image: { type: "image", data: truncatedPng, mimeType: "image/png" },
+					},
+				}),
+			}),
+		);
+		setup.faux.setResponses([script("await show(tools.png_cases({}));"), DONE]);
+		const { harness, root } = await openChat(new MemoryStorage(), setup);
+		try {
+			await (await root.submit({ type: "input", content: "check without processor" }, context)).wait(context);
+			const entry = (await allEntries(root)).filter((candidate) => ToolResultEntry.is(candidate)).at(-1)!;
+			const message = entry.model![0]!;
+			expect(message.role).toBe("toolResult");
+			if (message.role !== "toolResult") return;
+			// Without an ImageProcessor, show() keeps the structured result as JSON and emits no unvalidated image block.
+			expect(message.content.some((item) => item.type === "image")).toBe(false);
+			const text = message.content.map((item) => (item.type === "text" ? item.text : "")).join("");
+			expect(text).toContain(truncatedPng);
+		} finally {
+			await harness.close(context);
+		}
 	});
 });

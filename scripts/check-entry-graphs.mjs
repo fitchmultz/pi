@@ -130,9 +130,10 @@ const BUDGETS = {
 				"packages/durable/src/images/",
 			],
 		},
-		// The file tools reach their environment helpers and the Harness definitions they need, not the Harness itself,
-		// and pi-schema's root for their schema builders (11 files; its format checks stay out).
-		"./tools": { maxFiles: 28, forbid: ["packages/durable/src/images/", "packages/schema/src/formats/"] },
+		// The file tools reach their environment helpers (including `read-json.ts` and `missing-path.ts`) and the
+		// Harness definitions they need, not the Harness itself, and pi-schema's root for their schema builders
+		// (11 files; its format checks stay out).
+		"./tools": { maxFiles: 30, forbid: ["packages/durable/src/images/", "packages/schema/src/formats/"] },
 		// pi-images' processor (6 files, 7 for the Workers entry): the shared policy and the header readers, never
 		// Photon's processor, whose 1.9 MB wasm a Workers bundle of `/images/pi-images/cloudflare` would otherwise carry.
 		"./images/pi-images": {
@@ -146,9 +147,9 @@ const BUDGETS = {
 		// The fit-images extension hooks the Harness's tool task, so it reaches most of the root's graph (what a Harness
 		// user loads anyway); the processors stay behind `./images` and `./images/pi-images`. The tool task resolves a
 		// pending namespace's tools (harness/namespaces.ts) by pi-codemode's name matching (`/names`, one file).
-		// Abort, sleep, message transforms, Gemini routing, video defaults and document limits add ten files to upstream's 103.
+		// Abort, sleep, message transforms, Gemini routing, video defaults, document limits and transport-fetch add eleven files to upstream's 103.
 		"./images/fit": {
-			maxFiles: 113,
+			maxFiles: 114,
 			forbid: [
 				"packages/durable/src/images/index.ts",
 				"packages/durable/src/images/node.ts",

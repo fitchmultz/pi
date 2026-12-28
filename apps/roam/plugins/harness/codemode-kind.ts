@@ -25,7 +25,7 @@ import { harnessPlugin } from "./plugin.ts";
 import { MANAGE } from "./tool-switches.ts";
 
 /** A script's output budget when it sets none: Durable's own default (a test pins it). */
-export const DEFAULT_MAX_OUTPUT_TOKENS = 10_000;
+export const DEFAULT_MAX_OUTPUT_TOKENS = 6_000;
 
 /** A script's default output budget, in tokens: bounded so one script can't fill a model's context. */
 export const MaxOutputTokens = int({ min: 500, max: 200_000 });

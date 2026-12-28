@@ -43,7 +43,7 @@
 import type { Context } from "@earendil-works/chord/context";
 import { ownedSlice } from "@earendil-works/chord/delta";
 import { copyJson, type JsonValue } from "@earendil-works/chord/json";
-import type { TextContent } from "@earendil-works/pi-ai";
+import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
 import { toCodemodeIdentifier } from "@earendil-works/pi-codemode/declarations";
 import {
 	DISCOVERY_GLOBALS,
@@ -56,22 +56,31 @@ import type {
 	CodemodeHostCall,
 	CodemodeNonCallableTool,
 	CodemodeOutcome,
+	CodemodeOutputItem,
 	CodemodeResult,
 	CodemodeRun,
 	CodemodeSandboxBase,
 } from "@earendil-works/pi-codemode/portable";
-import { CODEMODE_SOURCE_GRAMMAR, parseCodemodeSource } from "@earendil-works/pi-codemode/source";
+import {
+	CODEMODE_SOURCE_GRAMMAR,
+	CodemodeSourceError,
+	type CodemodeSourceOptions,
+	parseCodemodeSource,
+} from "@earendil-works/pi-codemode/source";
 import { obj, type Static, str } from "@earendil-works/pi-schema";
 import { defineDoc } from "../documents.ts";
 import type { ExecutionEnv } from "../env/index.ts";
 import { errorMessage } from "../errors.ts";
+import { effectiveToolExposure } from "../harness/agent.ts";
 import { defineExtension, defineTool, hook, section } from "../harness/define.ts";
+import { LiveDoc, removeNestedSlots } from "../harness/live.ts";
 import { pendingNamespaces } from "../harness/namespaces.ts";
-import { NestedCallDoc, ToolTask, type ToolTaskInput } from "../harness/tool.ts";
+import { NestedCallDoc, startNestedCall, ToolTask, type ToolTaskInput, type ToolTaskResult } from "../harness/tool.ts";
 import type {
 	Agent,
 	Extension,
 	HookApi,
+	NestedToolCall,
 	NestedToolExecutionResult,
 	ToolDiagnostic,
 	ToolExecutionApi,
@@ -79,9 +88,12 @@ import type {
 	ToolHookCall,
 	ToolPark,
 	ToolRegistration,
+	UserInput,
 } from "../harness/types.ts";
+import { defineTask } from "../tasks.ts";
 import { TOOL_SEARCH_TOOL_NAME } from "../tool-search/tool-search.ts";
-import type { JsonObject, TaskId } from "../types.ts";
+import { fromBase64, type ImageProcessor, toBase64 } from "../tools/image-processor.ts";
+import type { JsonObject, NextTaskState, Task, TaskId, TaskOptions, TaskOutcome, TaskRuntime } from "../types.ts";
 import { CodemodeDeadlineTask, DEADLINE_KEY, disarmDeadline } from "./deadline.ts";
 import {
 	codemodeDescription,
@@ -107,9 +119,12 @@ import { DEFAULT_MAX_OUTPUT_TOKENS, formatResult, type OutputFile } from "./outp
  * Version of everything in this module that turns stored results into what a script sees: result mapping, globals,
  * start data. Bump it when that changes, so a call started before an upgrade is not replayed by different code.
  */
-export const CODEMODE_MODULE_VERSION = 5;
+export const CODEMODE_MODULE_VERSION = 6;
 
 export const CODEMODE_TOOL_NAME = "codemode";
+export const CODEMODE_BACKGROUND_TASK_NAME = "pi.codemode.background";
+
+const REPAIR_PREFIX = "// @repair:";
 
 /**
  * One tool as the script sees it: `tools.<jsName>`. `hidden`: an internal tool of this extension (`pi.codemode.*`),
@@ -137,13 +152,48 @@ type Start = {
 	store: Record<string, JsonValue>;
 };
 
+type StoredSourceOptions = {
+	maxOutputTokens?: number;
+	timeoutMs?: number;
+	background?: boolean;
+};
+
+function toStoredSourceOptions(options: CodemodeSourceOptions): StoredSourceOptions {
+	return {
+		...(options.maxOutputTokens === undefined ? {} : { maxOutputTokens: options.maxOutputTokens }),
+		...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+		...(options.background === undefined ? {} : { background: options.background }),
+	};
+}
+
 type RunState = {
 	start?: Start;
+	/** Resolved script after claiming a `// @repair:` record, so reruns do not re-claim the deleted record. */
+	repaired?: { code: string; options: StoredSourceOptions };
 	/** Directory of the result's files (the full output, images), created once: a rerun writes the same files again. */
 	outputDir?: string;
 	/** The outcome, decided once. */
 	result?: JsonObject;
 };
+
+/** Latest parse-error repair record for a conversation (`// @repair:`). */
+export type CodemodeRepairRecord = {
+	id?: string;
+	code?: string;
+	options?: StoredSourceOptions;
+	/** True when `code` is raw input that failed `@options` parsing and needs `parseCodemodeSource` after repair. */
+	raw?: true;
+};
+
+export const CodemodeRepairDoc = defineDoc<CodemodeRepairRecord>({
+	kind: "pi.codemode.repair",
+	version: 1,
+	scope: "conversation",
+	history: "latest",
+	fork: "initial",
+	initial: () => ({}),
+	checkpointWhen: () => true,
+});
 
 export const CodemodeRunDoc = defineDoc<RunState>({
 	kind: "pi.codemode.run",
@@ -220,6 +270,8 @@ export type CodemodeNestedCall = {
  */
 export type CodemodeToolDetails = {
 	calls: CodemodeNestedCall[];
+	/** Set on the receipt of a background script: the background task ID whose completion delivers the result. */
+	background?: { runId: string };
 	/** Temp file with the complete text output, when the output was cut to its token budget. */
 	fullOutputPath?: string;
 	/** Temp file with only the text omitted between the displayed start and end. */
@@ -260,6 +312,8 @@ export type CodemodeToolOptions = {
 	 * budget its script started with.
 	 */
 	readonly maxOutputTokens?: number;
+	/** Optional image processor used to verify/decode `show()` image fields; falls back to portable header validation. */
+	readonly images?: ImageProcessor;
 	/** @internal Host functions scripts call as globals. */
 	readonly globals?: readonly CodemodeGlobal[];
 };
@@ -311,8 +365,8 @@ export function createCodemodeExtension(options: CodemodeToolOptions): Extension
 	return defineExtension({
 		name: "codemode",
 		tools: [createCodemodeTool(options), ...(options.models === false ? [] : createModelTools())],
-		// The timer of a parked script with `timeout_ms`: without it, such a script never parks.
-		tasks: [CodemodeDeadlineTask],
+		// The timer of a parked script with `timeout_ms`, plus background script execution (`// @options: {"background": true}`).
+		tasks: [CodemodeDeadlineTask, createCodemodeBackgroundTask(options)],
 		hooks: [hook(ToolTask, { afterTool: scriptOnlyHint })],
 		sections: [
 			section("codemode", (input) => {
@@ -322,7 +376,7 @@ export function createCodemodeExtension(options: CodemodeToolOptions): Extension
 					(tool) =>
 						!isSearchIdentifier(tool.name) &&
 						!tool.name.startsWith(CODEMODE_INTERNAL_PREFIX) &&
-						tool.deferred !== true,
+						effectiveToolExposure(tool) !== "deferred",
 				);
 				const offered = callable.filter((tool) =>
 					input.agent.tools.some((candidate) => candidate.name === tool.name),
@@ -380,15 +434,18 @@ function outcomeOf(name: string, structured: boolean, result: NestedToolExecutio
 	const value = structured ? result.structuredOutput : textOf(result.structuredOutput);
 	if (!result.isError || (structured && value !== undefined)) {
 		if (typeof value === "string") {
+			const shownBase = structured && result.output !== undefined ? result.output : value;
 			const notices = result.diagnostics
 				.filter((d) => d.severity === "info" || d.severity === "warn")
 				.map((d) => `[${d.message}]`);
-			if (notices.length > 0) {
-				return {
-					ok: true,
-					value,
-					display: value === "" ? notices.join("\n") : `${value}\n\n${notices.join("\n")}`,
-				};
+			const display =
+				notices.length === 0
+					? shownBase
+					: shownBase === ""
+						? notices.join("\n")
+						: `${shownBase}\n\n${notices.join("\n")}`;
+			if (display !== value) {
+				return { ok: true, value, display };
 			}
 		}
 		return { ok: true, value };
@@ -403,6 +460,311 @@ function outcomeOf(name: string, structured: boolean, result: NestedToolExecutio
 		message: message || diagnostics || `Tool ${name} failed`,
 		...(value === undefined ? {} : { properties: { structuredOutput: value } }),
 	};
+}
+
+/** Decode a structured result's `image` field for `show()` using the configured `ImageProcessor`. */
+async function prepareCodemodeImageField(
+	{ data, mimeType }: { data: string; mimeType: string },
+	processor: ImageProcessor,
+): Promise<CodemodeOutputItem> {
+	const stripped = data.replace(/\s+/g, "");
+	let bytes: Uint8Array;
+	try {
+		bytes = fromBase64(stripped);
+	} catch {
+		return {
+			type: "text",
+			text: "[Image omitted: could not decode image.data (0 bytes); the settled value retains it.]",
+		};
+	}
+	if (bytes.length === 0) {
+		return {
+			type: "text",
+			text: "[Image omitted: could not decode image.data (0 bytes); the settled value retains it.]",
+		};
+	}
+	const decoded = await processor.prepare(bytes, mimeType, {
+		maxWidth: 0xffffffff,
+		maxHeight: 0xffffffff,
+		maxBytes: Number.POSITIVE_INFINITY,
+	});
+	if (decoded !== undefined && (decoded.data === data || toBase64(bytes) === stripped)) {
+		return { type: "image", data: decoded.data, mimeType: decoded.mimeType };
+	}
+	return {
+		type: "text",
+		text: `[Image omitted: could not decode image.data (${bytes.length} bytes); the settled value retains it.]`,
+	};
+}
+
+function repairHint(id = "ID from parse error"): string {
+	return `To retry with one exact, unique replacement, send only this line to codemode:\n${REPAIR_PREFIX} {"id":"${id}","oldText":"unique text","newText":"replacement"}`;
+}
+
+function parseRepairDirective(input: string): { id: string; oldText: string; newText: string } | undefined {
+	const line = input.trim();
+	if (!line.startsWith(REPAIR_PREFIX) || /[\r\n]/.test(line)) return undefined;
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(line.slice(REPAIR_PREFIX.length));
+	} catch {
+		return undefined;
+	}
+	if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
+	const { id, oldText, newText } = parsed as Record<string, unknown>;
+	if (typeof id !== "string" || typeof oldText !== "string" || typeof newText !== "string") return undefined;
+	return { id, oldText, newText };
+}
+
+type CodemodeBackgroundInput = {
+	readonly code: string;
+	readonly options: StoredSourceOptions;
+	readonly toolCallId: string;
+};
+type CodemodeBackgroundCheckpoint = { phase: "run" } | { phase: "parked" };
+type CodemodeBackgroundResult = { readonly ok: boolean };
+type BackgroundRuntime = TaskRuntime<
+	CodemodeBackgroundInput,
+	CodemodeBackgroundCheckpoint,
+	CodemodeBackgroundResult,
+	object
+>;
+
+function createCodemodeBackgroundTask(
+	options: CodemodeToolOptions,
+): Task<CodemodeBackgroundInput, CodemodeBackgroundCheckpoint, CodemodeBackgroundResult, object> {
+	const runScript = async (
+		task: { readonly input: CodemodeBackgroundInput },
+		runtime: BackgroundRuntime,
+		context: Context,
+	): Promise<void> => {
+		const env = await runtime.env(context);
+		const bgApi = createBackgroundToolApi(runtime, task.input.toolCallId, env);
+		const outcome = await new CodemodeCall(options, bgApi, context).executeParsed(
+			task.input.code,
+			task.input.options,
+		);
+		if ("kind" in outcome && outcome.kind === "wait") {
+			await runtime.commit(
+				() => ({
+					status: "waiting",
+					checkpoint: { phase: "parked" },
+					on: outcome.on,
+					policy: outcome.policy,
+				}),
+				context,
+			);
+			return;
+		}
+		const settled = outcome as ToolExecutionResult;
+		const nestedIds = (await runtime.ownedTasks(context))
+			.filter(
+				(record) => record.kind === ToolTask.definition.name && (record.input as ToolTaskInput).kind === "nested",
+			)
+			.map((record) => record.id);
+		await Promise.all(nestedIds.map((id) => runtime.abortOwned(id, context)));
+		const content = backgroundCompletionContent(runtime.taskId, settled);
+		const conversation = await runtime.conversation(runtime.conversationId, context);
+		await runtime.commit(
+			async (tx): Promise<NextTaskState<CodemodeBackgroundCheckpoint, CodemodeBackgroundResult>> => {
+				if (conversation !== undefined) {
+					await conversation.admit(tx, {
+						type: "input",
+						content,
+						whenBusy: "followUp",
+						requestId: `codemode-bg:${runtime.taskId}`,
+					});
+				}
+				const live = await tx.doc(LiveDoc, runtime.conversationId);
+				removeNestedSlots(live, runtime.taskId);
+				return {
+					status: "terminal",
+					outcome: { status: "completed", result: { ok: settled.isError !== true } },
+				};
+			},
+			context,
+		);
+	};
+
+	return defineTask<CodemodeBackgroundInput, CodemodeBackgroundCheckpoint, CodemodeBackgroundResult>({
+		name: CODEMODE_BACKGROUND_TASK_NAME,
+		version: 1,
+		initial: () => ({ phase: "run" }),
+		phases: {
+			run: runScript,
+			parked: runScript,
+		},
+		abort: async (_task, runtime, context) => {
+			const nestedIds = (await runtime.ownedTasks(context))
+				.filter(
+					(record) =>
+						record.kind === ToolTask.definition.name && (record.input as ToolTaskInput).kind === "nested",
+				)
+				.map((record) => record.id);
+			await Promise.all(nestedIds.map((id) => runtime.abortOwned(id, context)));
+			await runtime.commit(async (tx) => {
+				const live = await tx.doc(LiveDoc, runtime.conversationId);
+				removeNestedSlots(live, runtime.taskId);
+				return { status: "terminal", outcome: { status: "aborted" } };
+			}, context);
+		},
+	});
+}
+
+function backgroundCompletionContent(taskId: TaskId, result: ToolExecutionResult): UserInput {
+	const header: TextContent = {
+		type: "text",
+		text: `Background codemode script ${taskId} ${result.isError ? "failed" : "completed"}:`,
+	};
+	const items: (TextContent | ImageContent)[] = [header];
+	for (const part of result.output ?? []) {
+		if (part.type === "text" || part.type === "image") items.push(part);
+	}
+	const diagnostics = result.diagnostics ?? [];
+	if (diagnostics.length > 0) {
+		items.push({
+			type: "text",
+			text: diagnostics.map((diagnostic) => `[${diagnostic.severity}] ${diagnostic.message}`).join("\n"),
+		});
+	}
+	return items;
+}
+
+function backgroundFallbackResult(
+	taskId: TaskId,
+	name: string,
+	outcome: TaskOutcome<ToolTaskResult>,
+): NestedToolExecutionResult {
+	const message =
+		outcome.status === "faulted"
+			? `Tool ${name} failed: ${outcome.error.message}`
+			: outcome.status === "orphaned"
+				? `Tool ${name} could not resume: ${outcome.reason}`
+				: `Tool ${name} ended without a result`;
+	return { taskId, isError: true, diagnostics: [{ severity: "error", code: outcome.status, message }] };
+}
+
+function createBackgroundToolApi(
+	runtime: BackgroundRuntime,
+	toolCallId: string,
+	env: ExecutionEnv | undefined,
+): ToolExecutionApi {
+	let nextKey = 1;
+	const api: ToolExecutionApi = {
+		taskId: runtime.taskId,
+		conversationId: runtime.conversationId,
+		callId: toolCallId,
+		caller: "model",
+		wake: undefined,
+		checkpoint: undefined,
+		registry: runtime.registry,
+		agent: runtime.agent,
+		get models() {
+			return runtime.models;
+		},
+		get env() {
+			return env;
+		},
+		now: () => runtime.now(),
+		output: () => {},
+		outputWindow: undefined,
+		retainedOutput: () => ({
+			text: "",
+			truncated: false,
+			droppedBytes: 0,
+			droppedLines: 0,
+			totalBytes: 0,
+			totalLines: 0,
+			outputBytes: 0,
+			outputLines: 0,
+			lastLinePartial: false,
+			firstLineBytes: 0,
+		}),
+		diagnostic: () => {},
+		details: async () => {},
+		commit: async (change, commitContext, commitOptions) => {
+			let result: Awaited<ReturnType<typeof change>> | undefined;
+			await runtime.commit(
+				async (tx) => {
+					result = await change(tx);
+					return undefined;
+				},
+				commitContext,
+				commitOptions,
+			);
+			return result as Awaited<ReturnType<typeof change>>;
+		},
+		memo: runtime.memo,
+		readSignal: runtime.readSignal,
+		createTask: async <I, S extends { phase: string }, R, H extends object>(
+			task: Task<I, S, R, H>,
+			taskInput: I,
+			{ key, ...taskOptions }: Omit<TaskOptions, "conversationId"> & { readonly key?: string },
+			taskContext: Context,
+		): Promise<TaskId<R>> => {
+			let id: TaskId<R> | undefined;
+			await runtime.commit(async (tx) => {
+				if (key === undefined) {
+					id = await tx.createTask(task, taskInput, taskOptions);
+					return undefined;
+				}
+				const member = await tx.doc(NestedCallDoc, runtime.taskId, key, null);
+				if (member.taskId !== undefined) {
+					id = member.taskId as TaskId<R>;
+					return undefined;
+				}
+				id = await tx.createTask(task, taskInput, taskOptions);
+				member.kind = "task";
+				member.taskId = id;
+				return undefined;
+			}, taskContext);
+			return id!;
+		},
+		getTask: runtime.getTask,
+		waitForTask: runtime.waitForTask,
+		conversation: runtime.conversation,
+		snapshot: runtime.snapshot,
+		snapshotAsOf: runtime.snapshotAsOf,
+		watchDoc: runtime.watchDoc,
+		executeTool: (async (
+			name: string,
+			toolArgs: JsonObject,
+			callContext: Context,
+			callOptions: {
+				readonly key?: string;
+				readonly progress?: boolean;
+				readonly wait?: boolean;
+				readonly namespace?: string;
+			} = {},
+		) => {
+			const key = callOptions.key ?? String(nextKey++);
+			const id = await startNestedCall(
+				runtime,
+				toolCallId,
+				name,
+				toolArgs,
+				{
+					key,
+					progress: callOptions.progress,
+					namespace: callOptions.namespace,
+					abandonOnRestart: false,
+				},
+				callContext,
+			);
+			const nested: NestedToolCall = {
+				taskId: id,
+				result: async (resultContext) => {
+					const settled = await runtime.waitForTask(id, resultContext);
+					const stored = (await runtime.snapshot(NestedCallDoc, runtime.taskId, key, resultContext))?.result;
+					return stored === undefined
+						? backgroundFallbackResult(id, name, settled.state.outcome)
+						: (copyJson(stored as unknown as JsonValue) as unknown as NestedToolExecutionResult);
+				},
+			};
+			return callOptions.wait === false ? nested : nested.result(callContext);
+		}) as ToolExecutionApi["executeTool"],
+	};
+	return api;
 }
 
 /** The text of a schema-less tool's collapsed output: a string, one image, or an array of text and image blocks. */
@@ -429,14 +791,13 @@ function nonCallableTools(agent: Agent): CodemodeNonCallableTool[] {
 	for (const tool of agent.callable) known.delete(tool.name);
 	const nonCallable: CodemodeNonCallableTool[] = [];
 	for (const tool of known.values()) {
-		if (
-			isSearchIdentifier(tool.name) ||
-			tool.name.startsWith(CODEMODE_INTERNAL_PREFIX) ||
-			tool.callers?.length === 0
-		) {
+		const exposure = effectiveToolExposure(tool);
+		if (isSearchIdentifier(tool.name) || tool.name.startsWith(CODEMODE_INTERNAL_PREFIX) || exposure === "hidden") {
 			continue;
 		}
-		const modelOnly = offered.has(tool.name) && tool.callers !== undefined && !tool.callers.includes("tools");
+		const modelOnly =
+			offered.has(tool.name) &&
+			(exposure === "model-only" || (tool.callers !== undefined && !tool.callers.includes("tools")));
 		nonCallable.push({ name: tool.name, reason: modelOnly ? "model-only" : "inactive" });
 	}
 	return nonCallable;
@@ -517,6 +878,9 @@ class CodemodeCall {
 	private parkable = true;
 	/** The deadline task an earlier park of this call created; a commit that decides the outcome disarms it. */
 	private deadline: TaskId | undefined;
+	/** The parsed script body and options, retained to store a `CodemodeRepairDoc` on VM parse failure. */
+	private scriptCode = "";
+	private scriptOptions: CodemodeSourceOptions = {};
 
 	constructor(options: CodemodeToolOptions, api: ToolExecutionApi, context: Context) {
 		this.options = options;
@@ -536,8 +900,222 @@ class CodemodeCall {
 		}
 	}
 
+	async executeParsed(code: string, sourceOptions: CodemodeSourceOptions): Promise<ToolExecutionResult | ToolPark> {
+		try {
+			return await this.runParsed(code, sourceOptions);
+		} finally {
+			await this.statuses.stop();
+		}
+	}
+
 	private async attempt(source: string): Promise<ToolExecutionResult | ToolPark> {
-		const { code, options: sourceOptions } = parseCodemodeSource(source);
+		const { api, context } = this;
+		// Check whether this task already settled or already claimed a `// @repair:` record before a restart.
+		const prior = await api.snapshot(CodemodeRunDoc, api.taskId, context);
+		if (prior?.result !== undefined) {
+			return copyJson(prior.result as JsonValue) as ToolExecutionResult;
+		}
+		let code: string;
+		let sourceOptions: CodemodeSourceOptions;
+		if (prior?.repaired !== undefined) {
+			code = prior.repaired.code;
+			sourceOptions = prior.repaired.options;
+		} else if (source.trimStart().startsWith(REPAIR_PREFIX)) {
+			const directive = parseRepairDirective(source);
+			if (directive === undefined) {
+				return { output: [{ type: "text", text: repairHint() }], isError: true, details: { calls: [] } };
+			}
+			const claimed = await this.claimRepair(directive);
+			if (claimed.kind === "done") return claimed.result;
+			code = claimed.code;
+			sourceOptions = claimed.options;
+		} else {
+			try {
+				const parsed = parseCodemodeSource(source, { background: true });
+				code = parsed.code;
+				sourceOptions = parsed.options;
+			} catch (error) {
+				if (!(error instanceof CodemodeSourceError)) throw error;
+				return this.recordSourceParseError(source, error.message);
+			}
+		}
+
+		if (sourceOptions.background === true) {
+			return this.startBackground(code, sourceOptions);
+		}
+		return this.runParsed(code, sourceOptions);
+	}
+
+	private async recordSourceParseError(source: string, message: string): Promise<ToolExecutionResult> {
+		if (source.trim() === "") {
+			return { output: [{ type: "text", text: message }], isError: true, details: { calls: [] } };
+		}
+		const id = crypto.randomUUID().slice(0, 8);
+		const text = `${message}\nNothing ran. ${repairHint(id)}`;
+		const result: ToolExecutionResult = {
+			output: [{ type: "text", text }],
+			isError: true,
+			details: { calls: [] },
+		};
+		return this.api.commit(async (tx) => {
+			const run = await tx.doc(CodemodeRunDoc, this.api.taskId);
+			if (run.result !== undefined) return copyJson(run.result as JsonValue) as ToolExecutionResult;
+			const repair = await tx.doc(CodemodeRepairDoc, this.api.conversationId);
+			repair.id = id;
+			repair.code = source;
+			delete repair.options;
+			repair.raw = true;
+			run.result = copyJson(result as unknown as JsonValue, { omitUndefinedProperties: true }) as JsonObject;
+			return result;
+		}, this.context);
+	}
+
+	private async claimRepair(directive: {
+		id: string;
+		oldText: string;
+		newText: string;
+	}): Promise<
+		{ kind: "done"; result: ToolExecutionResult } | { kind: "ok"; code: string; options: CodemodeSourceOptions }
+	> {
+		const { api, context } = this;
+		return api.commit(async (tx) => {
+			const run = await tx.doc(CodemodeRunDoc, api.taskId);
+			if (run.result !== undefined) {
+				return { kind: "done", result: copyJson(run.result as JsonValue) as ToolExecutionResult };
+			}
+			if (run.repaired !== undefined) {
+				return {
+					kind: "ok",
+					code: run.repaired.code,
+					options: copyJson(run.repaired.options as unknown as JsonValue) as unknown as CodemodeSourceOptions,
+				};
+			}
+			const repair = await tx.doc(CodemodeRepairDoc, api.conversationId);
+			if (repair.id !== directive.id || repair.code === undefined) {
+				return {
+					kind: "done",
+					result: {
+						output: [
+							{
+								type: "text",
+								text: "Unknown or expired repair ID on this branch. Use the latest parse error's ID or send the full corrected script.",
+							},
+						],
+						isError: true,
+						details: { calls: [] },
+					},
+				};
+			}
+			const storedCode = repair.code;
+			const index = storedCode.indexOf(directive.oldText);
+			if (directive.oldText === "" || index < 0 || storedCode.indexOf(directive.oldText, index + 1) !== -1) {
+				return {
+					kind: "done",
+					result: {
+						output: [
+							{
+								type: "text",
+								text: "oldText must be nonempty and match exactly once in the script. Include unique surrounding text and retry with the same ID.",
+							},
+						],
+						isError: true,
+						details: { calls: [] },
+					},
+				};
+			}
+			const patched =
+				storedCode.slice(0, index) + directive.newText + storedCode.slice(index + directive.oldText.length);
+			let resolvedCode: string;
+			let resolvedOptions: CodemodeSourceOptions;
+			if (repair.raw === true) {
+				try {
+					const parsed = parseCodemodeSource(patched, { background: true });
+					resolvedCode = parsed.code;
+					resolvedOptions = parsed.options;
+				} catch (error) {
+					if (!(error instanceof CodemodeSourceError)) throw error;
+					const newId = crypto.randomUUID().slice(0, 8);
+					repair.id = newId;
+					repair.code = patched;
+					delete repair.options;
+					repair.raw = true;
+					const result: ToolExecutionResult = {
+						output: [{ type: "text", text: `${error.message}\nNothing ran. ${repairHint(newId)}` }],
+						isError: true,
+						details: { calls: [] },
+					};
+					run.result = copyJson(result as unknown as JsonValue, { omitUndefinedProperties: true }) as JsonObject;
+					return { kind: "done", result };
+				}
+			} else {
+				resolvedCode = patched;
+				resolvedOptions = copyJson(
+					(repair.options ?? {}) as unknown as JsonValue,
+				) as unknown as CodemodeSourceOptions;
+			}
+			// Claim/delete the repair record before running, and persist `repaired` on `CodemodeRunDoc` for crash replay.
+			delete repair.id;
+			delete repair.code;
+			delete repair.options;
+			delete repair.raw;
+			run.repaired = {
+				code: resolvedCode,
+				options: toStoredSourceOptions(resolvedOptions),
+			};
+			return { kind: "ok", code: resolvedCode, options: resolvedOptions };
+		}, context);
+	}
+
+	private async startBackground(code: string, sourceOptions: CodemodeSourceOptions): Promise<ToolExecutionResult> {
+		const { api, context } = this;
+		const registered = api.registry.task(CODEMODE_BACKGROUND_TASK_NAME);
+		if (registered === undefined) {
+			return {
+				output: [
+					{
+						type: "text",
+						text: "Background codemode scripts are not enabled in this registry: install createCodemodeExtension().",
+					},
+				],
+				isError: true,
+				details: { calls: [] },
+			};
+		}
+		const backgroundTask = registered as Task<
+			CodemodeBackgroundInput,
+			CodemodeBackgroundCheckpoint,
+			CodemodeBackgroundResult,
+			object
+		>;
+		return api.commit(async (tx): Promise<ToolExecutionResult> => {
+			const run = await tx.doc(CodemodeRunDoc, api.taskId);
+			if (run.result !== undefined) {
+				return copyJson(run.result as JsonValue) as ToolExecutionResult;
+			}
+			const taskId = await tx.createTask(
+				backgroundTask,
+				{
+					code,
+					options: toStoredSourceOptions(sourceOptions),
+					toolCallId: api.callId,
+				},
+				{ ownership: { kind: "conversation" }, conversationId: api.conversationId, background: true },
+			);
+			const receipt: ToolExecutionResult = {
+				output: [{ type: "text", text: `Script running in background.\nRun ${taskId}.` }],
+				details: { calls: [], background: { runId: String(taskId) } } as unknown as JsonValue,
+			};
+			run.result = copyJson(receipt as unknown as JsonValue, { omitUndefinedProperties: true }) as JsonObject;
+			return receipt;
+		}, context);
+	}
+
+	private async runParsed(
+		code: string,
+		sourceOptions: CodemodeSourceOptions,
+	): Promise<ToolExecutionResult | ToolPark> {
+		this.scriptCode = code;
+		this.scriptOptions = sourceOptions;
 		const { api, context } = this;
 		const agent = await api.agent(context);
 		const callable = agent.callable.filter((tool) => !isSearchIdentifier(tool.name));
@@ -627,6 +1205,10 @@ class CodemodeCall {
 				tools: [SEARCH_TOOL, ...this.start.tools.filter((tool) => tool.hidden !== true)],
 				nonCallable: this.start.nonCallable,
 				pendingNamespaces: this.start.pendingNamespaces,
+				...(this.options.images === undefined
+					? {}
+					: { prepareImageField: (image) => prepareCodemodeImageField(image, this.options.images!) }),
+				reportParsePhase: true,
 				globals: this.start.globals,
 				store: this.start.store,
 				signal: this.controller.signal,
@@ -885,8 +1467,13 @@ class CodemodeCall {
 			limits: OUTPUT_LIMITS,
 			write: this.outputFiles(),
 		});
+		const parseRepairId = !result.ok && result.error.phase === "parse" ? crypto.randomUUID().slice(0, 8) : undefined;
+		const finalContent =
+			parseRepairId === undefined
+				? content
+				: [...content, { type: "text" as const, text: `\nNothing ran. ${repairHint(parseRepairId)}` }];
 		const tool: ToolExecutionResult = {
-			output: content,
+			output: finalContent,
 			isError: !result.ok,
 			...(diagnostics.length > 0 ? { diagnostics } : {}),
 			details: { ...details, ...paths } as unknown as JsonValue,
@@ -898,6 +1485,13 @@ class CodemodeCall {
 			const run = await tx.doc(CodemodeRunDoc, this.api.taskId);
 			if (run.result !== undefined) return run.result as ToolExecutionResult;
 			run.result = copyJson(tool as unknown as JsonValue, { omitUndefinedProperties: true }) as JsonObject;
+			if (parseRepairId !== undefined) {
+				const repair = await tx.doc(CodemodeRepairDoc, this.api.conversationId);
+				repair.id = parseRepairId;
+				repair.code = this.scriptCode;
+				repair.options = toStoredSourceOptions(this.scriptOptions);
+				delete repair.raw;
+			}
 			if (writes !== undefined && (Object.keys(writes.set).length > 0 || writes.delete.length > 0)) {
 				const store = await tx.doc(CodemodeStoreDoc, this.api.conversationId);
 				for (const key of writes.delete) delete store.values[key];
@@ -1417,8 +2011,17 @@ function normalizeCall(call: CodemodeHostCall): CodemodeHostCall {
 	}
 	const tool = call.target === "global" ? MODEL_CALLS[call.name] : undefined;
 	if (tool === undefined) return call;
-	const [model, context] = Array.isArray(call.args) ? call.args : [];
-	return { id: call.id, target: "tool", name: tool, args: { model: model ?? null, context: context ?? null } };
+	const [model, context, options] = Array.isArray(call.args) ? call.args : [];
+	return {
+		id: call.id,
+		target: "tool",
+		name: tool,
+		args: {
+			model: model ?? null,
+			context: context ?? null,
+			...(options === undefined ? {} : { options }),
+		},
+	};
 }
 
 /** The images a nested call generated: those of a `models.generateImages()` result, none for any other call. */

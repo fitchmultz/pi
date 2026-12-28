@@ -949,12 +949,16 @@ class ImportRules {
 	#place(path: string): Place {
 		if (this.#admitted.has(path)) return { kind: "package" };
 		const root = inside(this.#own.dir, path) ? this.#own.dir : this.#regionOf(path);
-		const within = root ?? this.#publishedIn(path);
-		// A file under a `node_modules` no check admitted is no source file of the plugin or its root.
-		if (within === undefined || relative(within, path).split(sep).includes("node_modules"))
-			return { kind: "outside" };
-		if (root === undefined) return { kind: "published" };
-		return within === this.#own.dir ? { kind: "own" } : { kind: "copied" };
+		// A file under a `node_modules` no check admitted is no source file of the plugin or its root,
+		// unless it lives inside the API package's published files directory (`api.files.dir`).
+		if (root !== undefined && !relative(root, path).split(sep).includes("node_modules")) {
+			return root === this.#own.dir ? { kind: "own" } : { kind: "copied" };
+		}
+		const published = this.#publishedIn(path);
+		if (published !== undefined && !relative(published, path).split(sep).includes("node_modules")) {
+			return { kind: "published" };
+		}
+		return { kind: "outside" };
 	}
 
 	/**

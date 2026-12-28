@@ -7,13 +7,15 @@ import type {
 	DeferredHandle,
 	Message,
 	Model,
+	ModelsSimpleStreamOptions,
 	ModelThinkingLevel,
-	SimpleStreamOptions,
+	ProviderHeaders,
 	ToolCall,
 } from "@earendil-works/pi-ai";
 import { isContextOverflow } from "@earendil-works/pi-ai/utils/overflow";
 import { isRetryableAssistantError, retryDelayMs } from "@earendil-works/pi-ai/utils/retry";
 import { getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
+import { markTransportFetch } from "@earendil-works/pi-ai/utils/transport-fetch";
 import { isDocumentAttachment, isVideoContent } from "@earendil-works/pi-ai/utils/validation";
 import { AssistantEntry, ResetEntry, SystemEntry, UserEntry } from "../entries.ts";
 import type { ExecutionEnv } from "../env/index.ts";
@@ -278,12 +280,15 @@ export const GenerationTask = defineTask<GenerationInput, GenerationCheckpoint, 
 				if (threshold === "background" && (await tx.doc(LiveDoc, conversationId)).compactions === undefined) {
 					await createCompaction(tx, conversationId, { reason: "threshold" });
 				}
+				const { fetch: _runtimeFetch, ...persistedStream } = settings.stream as ConversationStreamOptions & {
+					fetch?: unknown;
+				};
 				const request = {
 					attempt,
 					...(compacted === undefined ? {} : { compacted }),
 					model,
 					thinkingLevel,
-					streamOptions: settings.stream,
+					streamOptions: persistedStream,
 					cutoff,
 				};
 				return { status: "running", checkpoint: { phase: "request", ...request } };
@@ -316,13 +321,54 @@ export const GenerationTask = defineTask<GenerationInput, GenerationCheckpoint, 
 				const replaced = await hook({ messages }, runtime, context);
 				if (replaced !== undefined) messages = replaced.messages;
 			});
-			const options: SimpleStreamOptions = {
+			const agent = await runtime.agent(context);
+			const hasHeaderHooks = agent.extensions.some((extension) =>
+				extension.hooks?.some(
+					(binding) =>
+						binding.task === GenerationTask.definition.name &&
+						(binding.handlers as Partial<GenerationHooks>).beforeProviderHeaders !== undefined,
+				),
+			);
+			const hasRequestHooks = agent.extensions.some((extension) =>
+				extension.hooks?.some(
+					(binding) =>
+						binding.task === GenerationTask.definition.name &&
+						(binding.handlers as Partial<GenerationHooks>).beforeProviderRequest !== undefined,
+				),
+			);
+			// Bound to the latest prepared request body so SDK transport retries (e.g., 503 -> 200) keep the same headers
+			// until `onPayload` rebuilds a new request body.
+			let activeRequestHeaders: ProviderHeaders | undefined;
+			const configuredFetch =
+				(streamOptions as ModelsSimpleStreamOptions).fetch ??
+				(runtime.settings.stream as ModelsSimpleStreamOptions).fetch;
+			const baseFetch = configuredFetch ?? (typeof globalThis.fetch === "function" ? globalThis.fetch : undefined);
+			const options: ModelsSimpleStreamOptions = {
 				...streamOptions,
 				signal: runtime.signal,
 				telemetry: context.telemetry,
 				sessionId: await ensureProviderSessionId(runtime, context),
 				...(thinkingLevel === "off" ? {} : { reasoning: thinkingLevel }),
-				onPayload: (payload) => providerPayload(runtime, model, payload, context),
+				onPayload: async (payload) => {
+					activeRequestHeaders = undefined;
+					const result = await providerPayload(runtime, model, payload, context);
+					activeRequestHeaders = result.headers;
+					return result.payload;
+				},
+				...(hasRequestHooks && baseFetch !== undefined
+					? {
+							fetch: createHookHeadersFetch(
+								baseFetch,
+								configuredFetch === undefined,
+								() => activeRequestHeaders,
+							),
+						}
+					: configuredFetch !== undefined
+						? { fetch: configuredFetch }
+						: {}),
+				...(hasHeaderHooks
+					? { transformHeaders: (headers) => providerHeaders(runtime, model, headers, context) }
+					: {}),
 			};
 			const message = await streamResponse(runtime, model, messages, options, attempt, context);
 			const request = { attempt, compacted, model: ref, thinkingLevel, cutoff, messages: view.messages };
@@ -748,17 +794,72 @@ export async function convertPartial(tx: Tx, live: Draft<LiveState>, conversatio
 	await appendAssistant(tx, conversationId, { ...message, stopReason: "aborted" });
 }
 
-/** The `beforeProviderRequest` replacement chain over one provider request body. */
+function mergeAnthropicBetaHeader(existing: string | null, added: string): string {
+	const tokens = [...(existing === null ? [] : existing.split(",")), ...added.split(",")]
+		.map((token) => token.trim())
+		.filter((token) => token.length > 0);
+	return [...new Set(tokens)].join(",");
+}
+
+function createHookHeadersFetch(
+	baseFetch: typeof globalThis.fetch,
+	markAsTransport: boolean,
+	getHeaders: () => ProviderHeaders | undefined,
+): typeof globalThis.fetch {
+	const wrapped: typeof globalThis.fetch = (input, init) => {
+		const overrides = getHeaders();
+		if (overrides === undefined) return baseFetch(input, init);
+		const headers = new Headers(
+			init?.headers !== undefined ? init.headers : input instanceof Request ? input.headers : undefined,
+		);
+		for (const [key, value] of Object.entries(overrides)) {
+			if (value === null) {
+				headers.delete(key);
+			} else if (key.toLowerCase() === "anthropic-beta" && headers.has("anthropic-beta")) {
+				headers.set("anthropic-beta", mergeAnthropicBetaHeader(headers.get("anthropic-beta"), value));
+			} else {
+				headers.set(key, value);
+			}
+		}
+		if (input instanceof Request) {
+			return baseFetch(new Request(input, { ...init, headers }));
+		}
+		return baseFetch(input, { ...init, headers });
+	};
+	return markAsTransport ? markTransportFetch(wrapped) : wrapped;
+}
+
+/** The `beforeProviderRequest` replacement chain over one provider request body (and optional outbound headers). */
 async function providerPayload(
 	runtime: Runtime,
 	model: Model<Api>,
 	payload: unknown,
 	context: Context,
-): Promise<unknown> {
+): Promise<{ payload: unknown; headers?: ProviderHeaders }> {
 	let current = payload;
+	let headers: ProviderHeaders | undefined;
 	await runtime.hooks.each("beforeProviderRequest", async (hook) => {
 		const replaced = await hook({ model, payload: current }, runtime, context);
-		if (replaced !== undefined) current = replaced.payload;
+		if (replaced === undefined) return;
+		if (replaced.payload !== undefined) current = replaced.payload;
+		if (replaced.headers !== undefined) {
+			headers = headers === undefined ? { ...replaced.headers } : { ...headers, ...replaced.headers };
+		}
+	});
+	return headers === undefined ? { payload: current } : { payload: current, headers };
+}
+
+/** The `beforeProviderHeaders` replacement chain over one provider request's headers. */
+async function providerHeaders(
+	runtime: Runtime,
+	model: Model<Api>,
+	headers: ProviderHeaders,
+	context: Context,
+): Promise<ProviderHeaders> {
+	let current = headers;
+	await runtime.hooks.each("beforeProviderHeaders", async (hook) => {
+		const replaced = await hook({ model, headers: current }, runtime, context);
+		if (replaced !== undefined) current = replaced.headers;
 	});
 	return current;
 }
@@ -774,7 +875,7 @@ async function streamResponse(
 	runtime: Runtime,
 	model: Model<Api>,
 	messages: readonly Message[],
-	options: SimpleStreamOptions,
+	options: ModelsSimpleStreamOptions,
 	attempt: number,
 	context: Context,
 ): Promise<AssistantMessage> {
@@ -911,7 +1012,7 @@ async function classify(
 		policy.enabled &&
 		attempt <= policy.maxRetries;
 	const from = runtime.now();
-	const until = retry ? from + retryDelayMs(policy, attempt) : 0;
+	const until = retry ? from + retryDelayMs(policy, attempt, message.recoveryDurationMs) : 0;
 	await runtime.commit(async (tx): Promise<Next> => {
 		// Read before the first table write; only a failure uses it.
 		const failure = retry ? undefined : await prepareFailure(tx, runtime);

@@ -92,7 +92,7 @@ places Pi's folders there ([paths.md](paths.md)); `tmpdir` follows the remote No
 `driveCwds` (Windows' `=C:` variables) are what Node's `path.resolve` falls back to for drive-relative paths. `exe` is
 the full path of the running binary, which a client runs to start its other modes (`pi-env http`); older daemons omit
 it, and so does a system that cannot tell. `features` lists operations added to protocol 1 after its first release
-(`listFiles`, `process`, `fsyncdir`, `search`, `pty`, `keptPty`, `keptJobs`, `stagedWrite`); older daemons omit the field and refuse those operations as
+(`listFiles`, `process`, `fsyncdir`, `search`, `pty`, `keptPty`, `keptJobs`, `stagedWrite`, `execStdin`); older daemons omit the field and refuse those operations as
 unknown, so clients check it first. `pty` marks a daemon that runs terminals on every system: Unix daemons always did,
 Windows daemons before it answered `pty` with `ENOTSUP`. Sessions of `pi-env agent` also list `forwards`; `serve` never does.
 
@@ -164,11 +164,11 @@ decoded as UTF-8 with replacement characters, and lstat'ed under that name, as N
 bytes of a name that is not valid UTF-8, for sorting. Handles are numbers, valid until `close` or the end of the
 connection; opening more than 4096 fails with `EMFILE`.
 
-`exec { command | argv, cwd, env, inheritEnv, shellPath?, timeoutMs?, spill?, window? }` runs a shell string or an
-argv array. While it runs, `event` frames `{ kind: "output", stream, skipped? }` carry decoded output text as UTF-8
+`exec { command | argv, cwd, env, inheritEnv, shellPath?, timeoutMs?, spill?, window?, hasStdin? }` runs a shell string or an
+argv array (with binary payload written to standard input when `hasStdin: true`, feature `execStdin`). While it runs, `event` frames `{ kind: "output", stream, skipped? }` carry decoded output text as UTF-8
 payload. With `window { maxBytes, maxLines, minIntervalMs, bytesPerSecond }`, output is coalesced and paced like the
 caller's commits, at most one output frame per command is unsent, and output followed by more than the window is
-replaced by `skipped { bytes, newlines, endsWithNewline }` on the next event, which carries all output after it
+replaced by `skipped { bytes, newlines, endsWithNewline, trailingLineBytes }` on the next event, which carries all output after it
 (`ShellOutputInfo.skipped`). The result is `{ exitCode, spillPath? }`; failures are errors with codes `timeout` or
 `aborted` (carrying `spillPath`, and `exitCode` and `exitedAfterMs` when the process had exited before, so only what it
 left running still wrote to its pipes), `shell_unavailable`, `spawn_error`, or `unknown` (spill failure).

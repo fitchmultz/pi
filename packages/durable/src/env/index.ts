@@ -389,6 +389,11 @@ export interface ShellExecOptions {
 	inheritEnv?: boolean;
 	timeout?: number;
 	/**
+	 * Bytes or text written to stdin, then EOF. Not available when a shell reads the command itself from standard input
+	 * (such as legacy WSL `bash.exe -s`), which returns `ExecutionError("spawn_error", ...)`.
+	 */
+	stdin?: string | Uint8Array;
+	/**
 	 * Every decoded chunk of stdout and stderr as it arrives, in arrival order, with the stream it came from: raw,
 	 * unbounded, and unthrottled. Each stream is decoded separately, so a character split across chunks survives.
 	 */
@@ -428,6 +433,8 @@ export interface ShellOutputSkip {
 	newlines: number;
 	/** Whether the omitted text ends with a newline. */
 	endsWithNewline: boolean;
+	/** UTF-8 bytes after the last newline of the omitted text, when `!endsWithNewline`. */
+	trailingLineBytes?: number;
 }
 
 export interface ShellOutputInfo {

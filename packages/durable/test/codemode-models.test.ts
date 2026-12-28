@@ -35,7 +35,7 @@ const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwA
 /** A chat whose models also have a classifier and an image model of a test provider, and the code mode extension. */
 function modelsChat() {
 	const setup = chatSetup();
-	const calls = { classify: 0, images: 0, inFlight: 0, maxInFlight: 0 };
+	const calls = { classify: 0, images: 0, inFlight: 0, maxInFlight: 0, imageOptions: [] as Record<string, unknown>[] };
 	// \`atFour\`: hold classifier calls until four run, then a little longer, so a fifth would show up.
 	const gate = { open: deferred(), atFour: false };
 	gate.open.resolve();
@@ -102,8 +102,12 @@ function modelsChat() {
 			},
 			images: {
 				"test-images": {
-					generateImages: async (model): Promise<AssistantImages> => {
+					generateImages: async (model, _imageContext, options): Promise<AssistantImages> => {
 						calls.images++;
+						calls.imageOptions.push({
+							...(options?.aspectRatio === undefined ? {} : { aspectRatio: options.aspectRatio }),
+							...(options?.size === undefined ? {} : { size: options.size }),
+						});
 						return {
 							api: model.api,
 							provider: model.provider,
@@ -129,7 +133,11 @@ async function run(chat: ReturnType<typeof modelsChat>, code: string, env?: Exec
 	const { harness, root } = await openChat(new MemoryStorage(), chat.setup, env === undefined ? {} : { env });
 	await (await root.submit({ type: "input", content: "go" }, context)).wait(context);
 	const entry = (await allEntries(root)).find((candidate) => ToolResultEntry.is(candidate))!;
-	const message = entry.model![0] as { content: { type: string; text?: string }[]; details?: unknown };
+	const message = entry.model![0] as {
+		content: { type: string; text?: string }[];
+		details?: unknown;
+		isError?: boolean;
+	};
 	const text = message.content
 		.map((item) => item.text ?? `<${item.type}>`)
 		.join("")
@@ -267,5 +275,34 @@ describe("code mode models.*", () => {
 		);
 		expect(shown.text).not.toContain("Note:");
 		expect(shown.message.content.some((item) => item.type === "image")).toBe(true);
+	});
+
+	it("forwards valid aspectRatio/size in models.generateImages and rejects unknown or invalid options", async () => {
+		const chat = modelsChat();
+		const ok = await run(
+			chat,
+			`const model = await models.getModelOfType("image", "test", "painter");
+			const result = await models.generateImages(model, { input: [{ type: "text", text: "sunset" }] }, { aspectRatio: "16:9", size: "2K" });
+			image(result.output[0]);
+			return result.output.length;`,
+		);
+		expect(ok.message.isError).toBe(false);
+		expect(chat.calls.imageOptions).toEqual([{ aspectRatio: "16:9", size: "2K" }]);
+
+		const badKey = await run(
+			modelsChat(),
+			`const model = await models.getModelOfType("image", "test", "painter");
+			await models.generateImages(model, { input: [{ type: "text", text: "sunset" }] }, { apiKey: "leak" });`,
+		);
+		expect(badKey.message.isError).toBe(true);
+		expect(badKey.text).toContain("does not accept options.apiKey");
+
+		const badVal = await run(
+			modelsChat(),
+			`const model = await models.getModelOfType("image", "test", "painter");
+			await models.generateImages(model, { input: [{ type: "text", text: "sunset" }] }, { aspectRatio: "   " });`,
+		);
+		expect(badVal.message.isError).toBe(true);
+		expect(badVal.text).toContain("options.aspectRatio must be a non-empty string");
 	});
 });

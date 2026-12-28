@@ -16,7 +16,7 @@ under "Agent tools") and the building blocks of a kind that switches a plugin's 
 - **Code mode** (the `codemode` tool and section): most tools are behind it, listed one line per namespace;
   `api("<namespace>")` describes a namespace, and scripts call `tools.<name>()`. Whether the agents get it is the
   nearest **code mode** thing's (kind `pi.harness.codemode`, one per place, Pi has one at Global, "Code mode", on):
-  its switch, and `maxOutputTokens`, a script's output budget when the script sets none (10,000 tokens by default).
+  its switch, and `maxOutputTokens`, a script's output budget when the script sets none (6,000 tokens by default).
 - **Agent tools** (the interface `pi.harness.agent-tools`): every kind giving the agents a set of tools implements
   it (coding tools, code mode, places and things, context tools, docs, model tools, subagents, terminal tools, review
   tools, plugin tools, port forwards), so a place's Settings shows them together under

@@ -103,6 +103,7 @@ struct Skipped {
     bytes: u64,
     newlines: u64,
     ends_with_newline: bool,
+    trailing_line_bytes: u64,
 }
 
 /// One output event: its stream, text, and the output omitted right before it.
@@ -239,6 +240,10 @@ impl Pending {
             skipped.bytes += removed.len() as u64;
             skipped.newlines += newline_count(&removed) as u64;
             skipped.ends_with_newline = removed.ends_with('\n');
+            skipped.trailing_line_bytes = match removed.rfind('\n') {
+                Some(last_nl) => (removed.len() - last_nl - 1) as u64,
+                None => skipped.trailing_line_bytes + removed.len() as u64,
+            };
         }
     }
 
@@ -270,6 +275,7 @@ impl Pending {
                         "bytes": skipped.bytes,
                         "newlines": skipped.newlines,
                         "endsWithNewline": skipped.ends_with_newline,
+                        "trailingLineBytes": skipped.trailing_line_bytes,
                     })),
                 }]
             }
@@ -453,5 +459,65 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert!(events[0].text.ends_with('\n'));
         assert!(events[0].skipped.is_some());
+    }
+
+    #[test]
+    fn tracks_trailing_line_bytes_across_trims() {
+        // Cut mid-line after prior newlines: trailingLineBytes counts bytes after the last omitted '\n'.
+        let mut pending = Pending::new(window(10, 100));
+        let prefix = "line0\nline1\n";
+        let long_line = "a".repeat(80);
+        let full = format!("{prefix}{long_line}");
+        pending.push("stdout", full.clone());
+        let events = pending.take();
+        assert_eq!(events.len(), 1);
+        let skipped = events[0].skipped.as_ref().expect("expected skip");
+        let omitted_len = skipped["bytes"].as_u64().unwrap() as usize;
+        assert_eq!(omitted_len + events[0].text.len(), full.len());
+        let omitted = &full[..omitted_len];
+        let expected_trailing = omitted
+            .rfind('\n')
+            .map_or(omitted.len(), |index| omitted.len() - index - 1)
+            as u64;
+        assert_eq!(skipped["endsWithNewline"], json!(false));
+        assert_eq!(skipped["newlines"], json!(2));
+        assert_eq!(skipped["trailingLineBytes"], json!(expected_trailing));
+        assert!(expected_trailing > 0);
+        // Full line length = trailingLineBytes + kept portion of that line.
+        assert_eq!(
+            expected_trailing + events[0].text.len() as u64,
+            long_line.len() as u64
+        );
+
+        // Multiple trims before take(): accumulates across newline-free trims and resets on '\n'.
+        let mut multi = Pending::new(window(8, 100));
+        let mut combined = String::new();
+        for chunk in [
+            "hdr\n",
+            &"x".repeat(40),
+            &"y".repeat(40),
+            "z\n",
+            &"w".repeat(50),
+        ] {
+            combined.push_str(chunk);
+            multi.push("stdout", chunk.into());
+        }
+        let multi_events = multi.take();
+        assert_eq!(multi_events.len(), 1);
+        let multi_skip = multi_events[0].skipped.as_ref().expect("expected skip");
+        let multi_omitted_len = multi_skip["bytes"].as_u64().unwrap() as usize;
+        let multi_omitted = &combined[..multi_omitted_len];
+        let expected_multi_trailing = multi_omitted
+            .rfind('\n')
+            .map_or(multi_omitted.len(), |index| multi_omitted.len() - index - 1)
+            as u64;
+        assert_eq!(
+            multi_skip["trailingLineBytes"],
+            json!(expected_multi_trailing)
+        );
+        assert_eq!(
+            expected_multi_trailing + multi_events[0].text.len() as u64,
+            50
+        );
     }
 }

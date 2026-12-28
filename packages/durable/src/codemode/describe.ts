@@ -32,6 +32,7 @@ const TEXT_OUTPUT_SCHEMA: CodemodeJsonSchema = { type: "string" };
 export function codemodeDescription(models: boolean): string {
 	return [
 		CODEMODE_DESCRIPTION.replace('"max_output_tokens": 10000', `"max_output_tokens": ${DEFAULT_MAX_OUTPUT_TOKENS}`),
+		'- Use `// @options: {"background": true}` to run the script in the background and return a receipt immediately; its result arrives as a follow-up message when it finishes.',
 		"- The script survives a restart: it resumes where it was, without running finished calls again.",
 		"- Print look-ups with `await show(tools.read({ path }), tools.grep({ pattern }))`, not `text(await ...)` or `Promise.all`, which stop at the first failed call. It prints each result under its call, a failed call as `FAILED:` and its error, and returns the `Promise.allSettled` results. The calls run concurrently: keep ordered and state-changing calls out of it.",
 		"- `await tools.tool_search({ query, limit?, namespace? })` returns the same ranked matches as `searchTools()` without loading tools for the model.",

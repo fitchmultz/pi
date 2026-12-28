@@ -140,10 +140,11 @@ pub struct ExecRequest {
     pub timeout: Option<Duration>,
     pub spill: Option<(u64, u64)>,
     pub window: Option<Window>,
+    pub stdin: Option<Vec<u8>>,
 }
 
 impl ExecRequest {
-    pub fn from_json(json: &Value) -> Result<ExecRequest, Failure> {
+    pub fn from_json(json: &Value, payload: Vec<u8>) -> Result<ExecRequest, Failure> {
         let strings = |value: &Value| -> Option<Vec<String>> {
             value
                 .as_array()?
@@ -172,6 +173,11 @@ impl ExecRequest {
                 ))
             }),
             window: Window::from_json(&json["window"])?,
+            stdin: if json["hasStdin"].as_bool().unwrap_or(false) {
+                Some(payload)
+            } else {
+                None
+            },
         })
     }
 }
@@ -438,7 +444,13 @@ pub fn run(
         env: &env,
         inherit_env: request.inherit_env,
     };
-    let stdin = if stdin_command.is_some() {
+    if stdin_command.is_some() && request.stdin.is_some() {
+        return Err(Failure::new(
+            "spawn_error",
+            "stdin is not available when the shell reads the command from standard input",
+        ));
+    }
+    let stdin = if stdin_command.is_some() || request.stdin.is_some() {
         Input::Pipe
     } else {
         Input::Null
@@ -449,7 +461,9 @@ pub fn run(
     // below (writing the command to its stdin may wait for it to read), and not the work of the spawn itself.
     let started = Instant::now();
     let pid = child.id();
-    if let (Some(command), Some(stdin)) = (stdin_command, child.stdin.take()) {
+    if let Some(command) = stdin_command
+        && let Some(stdin) = child.stdin.take()
+    {
         // Written whole before the command's output is read, as before; closing stdin ends the command's input.
         if let Ok(mut stdin) = sys::PipeWriter::new(stdin) {
             stdin.write_all(command.as_bytes(), &AtomicBool::new(false));
@@ -477,6 +491,41 @@ pub fn run(
         let _ = child.wait();
         Failure::new("spawn_error", error.to_string())
     };
+    // Ensures the stdin writer thread and its buffer always finish before `run_exec` returns (normal, timeout, abort,
+    // or abandon). `PipeWriter::write_all` polls `stop` every 100 ms on both Unix and Windows, so `join` is bounded.
+    struct StdinGuard {
+        stop: Arc<AtomicBool>,
+        handle: Option<thread::JoinHandle<()>>,
+    }
+    impl Drop for StdinGuard {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+    let mut stdin_guard = StdinGuard {
+        stop: stop.clone(),
+        handle: None,
+    };
+    if let Some(stdin_bytes) = request.stdin
+        && let Some(stdin) = child.stdin.take()
+    {
+        let mut writer = match sys::PipeWriter::new(stdin) {
+            Ok(writer) => writer,
+            Err(error) => return Err(abandon(child, error)),
+        };
+        let stop = stop.clone();
+        match thread::Builder::new()
+            .name("pi-env-stdin".into())
+            .spawn(move || {
+                writer.write_all(&stdin_bytes, &stop);
+            }) {
+            Ok(handle) => stdin_guard.handle = Some(handle),
+            Err(error) => return Err(abandon(child, error)),
+        }
+    }
     let stdout = child.stdout.take().unwrap();
     if let Err(error) = spawn_reader(0, stdout, sender.clone(), stop.clone(), gate.clone()) {
         return Err(abandon(child, error));
@@ -639,6 +688,7 @@ pub fn run(
     // Like Node destroying its streams: readers stop within 100 ms, so the pipes close even if a descendant still holds
     // them.
     stop.store(true, Ordering::SeqCst);
+    drop(stdin_guard);
     let status = exited.map(|exit| {
         // Keep the pid reserved through the entire drain, including late aborts.
         if let Some(group) = registered.forget(groups) {
@@ -726,6 +776,7 @@ mod tests {
             timeout,
             spill: None,
             window: None,
+            stdin: None,
         };
         let groups: Groups = Arc::new(Mutex::new(HashMap::new()));
         let result = run(1, request, &sys::tmpdir(), &output, control, &groups);
@@ -995,7 +1046,9 @@ mod tests {
                 "timeoutMs": bad
             });
             assert_eq!(
-                ExecRequest::from_json(&request).unwrap_err().code,
+                ExecRequest::from_json(&request, Vec::new())
+                    .unwrap_err()
+                    .code,
                 "EINVAL",
                 "{bad}"
             );
@@ -1010,24 +1063,93 @@ mod tests {
                 }
             });
             assert_eq!(
-                ExecRequest::from_json(&request).unwrap_err().code,
+                ExecRequest::from_json(&request, Vec::new())
+                    .unwrap_err()
+                    .code,
                 "EINVAL",
                 "{bad}"
             );
         }
-        let ok = ExecRequest::from_json(&json!({
-            "command": "echo hi",
-            "cwd": sys::tmpdir(),
-            "timeoutMs": 0
-        }))
+        let ok = ExecRequest::from_json(
+            &json!({
+                "command": "echo hi",
+                "cwd": sys::tmpdir(),
+                "timeoutMs": 0
+            }),
+            Vec::new(),
+        )
         .unwrap();
         assert_eq!(ok.timeout, Some(Duration::ZERO));
-        let omitted = ExecRequest::from_json(&json!({
-            "command": "echo hi",
-            "cwd": sys::tmpdir()
-        }))
+        assert_eq!(ok.stdin, None);
+        let omitted = ExecRequest::from_json(
+            &json!({
+                "command": "echo hi",
+                "cwd": sys::tmpdir()
+            }),
+            Vec::new(),
+        )
         .unwrap();
         assert_eq!(omitted.timeout, None);
+        assert_eq!(omitted.stdin, None);
+        let with_stdin = ExecRequest::from_json(
+            &json!({
+                "command": "cat",
+                "cwd": sys::tmpdir(),
+                "hasStdin": true
+            }),
+            b"secret-payload".to_vec(),
+        )
+        .unwrap();
+        assert_eq!(
+            with_stdin.stdin.as_deref(),
+            Some(b"secret-payload".as_slice())
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn writes_stdin_payload_to_child_process() {
+        let output = Arc::new(Output::default());
+        let writer = {
+            let output = output.clone();
+            thread::spawn(move || {
+                let mut bytes = Vec::new();
+                output.run(&mut bytes);
+                bytes
+            })
+        };
+        let request = ExecRequest {
+            command: None,
+            argv: Some(vec!["cat".into()]),
+            cwd: sys::tmpdir(),
+            env: Map::new(),
+            inherit_env: true,
+            shell_path: None,
+            timeout: Some(Duration::from_secs(5)),
+            spill: None,
+            window: None,
+            stdin: Some(b"hello from daemon stdin\n".to_vec()),
+        };
+        let groups: Groups = Arc::new(Mutex::new(HashMap::new()));
+        let result = run(
+            1,
+            request,
+            &sys::tmpdir(),
+            &output,
+            &Control::default(),
+            &groups,
+        );
+        output.close();
+        let bytes = writer.join().unwrap();
+        let mut frames = bytes.as_slice();
+        let mut stdout = String::new();
+        while let Some(frame) = read_frame(&mut frames).unwrap() {
+            if frame.json["stream"] == "stdout" {
+                stdout.push_str(&String::from_utf8(frame.payload).unwrap());
+            }
+        }
+        assert_eq!(result.unwrap()["exitCode"], 0);
+        assert_eq!(stdout, "hello from daemon stdin\n");
     }
 
     // pi #11613: a timeout after the process exited, while what it left running kept writing, keeps its exit code.

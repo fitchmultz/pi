@@ -5,6 +5,7 @@ import { homedir, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
+import { withFileMutationQueue } from "@earendil-works/pi-durable/tools";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FileError, getOrThrow, type ShellExecOptions } from "../src/env/index.ts";
 import { NodeExecutionEnv } from "../src/env/node.ts";
@@ -1170,5 +1171,72 @@ describe("NodeExecutionEnv shell", () => {
 		const spilled = getOrThrow(await env.readTextLines(result.spillPath!, undefined, BACKGROUND_CONTEXT));
 		expect(spilled).toHaveLength(15000);
 		expect(spilled.at(-1)).toBe("line-15000");
+	});
+
+	it("pipes ShellExecOptions.stdin and exports withFileMutationQueue", async () => {
+		const root = createTempDir();
+		const env = new NodeExecutionEnv({ cwd: root });
+
+		const pipedStr = await collectShellOutput(env, "cat", { stdin: "hello-stdin\n" }, BACKGROUND_CONTEXT);
+		expect(getOrThrow(pipedStr.result).exitCode).toBe(0);
+		expect(pipedStr.output).toBe("hello-stdin\n");
+
+		const pipedBytes = await collectShellOutput(
+			env,
+			"cat",
+			{ stdin: new TextEncoder().encode("bytes-stdin") },
+			BACKGROUND_CONTEXT,
+		);
+		expect(getOrThrow(pipedBytes.result).exitCode).toBe(0);
+		expect(pipedBytes.output).toBe("bytes-stdin");
+
+		if (process.platform !== "win32") {
+			const wslShellPath = "C:\\Windows\\System32\\bash.exe";
+			getOrThrow(await env.writeFile(wslShellPath, '#!/bin/sh\nexec /bin/bash "$@"\n', BACKGROUND_CONTEXT));
+			await chmod(join(root, wslShellPath), 0o755);
+			const originalCwd = process.cwd();
+			try {
+				process.chdir(root);
+				vi.stubEnv("SystemRoot", undefined);
+				const stdinShellEnv = new NodeExecutionEnv({ cwd: root, shellPath: wslShellPath });
+				const conflict = await stdinShellEnv.exec("echo hi", { stdin: "conflict" }, BACKGROUND_CONTEXT);
+				expect(conflict.ok).toBe(false);
+				if (!conflict.ok) expect(conflict.error.message).toContain("stdin");
+			} finally {
+				process.chdir(originalCwd);
+				vi.unstubAllEnvs();
+			}
+		}
+
+		const order: string[] = [];
+		const target = join(root, "queued.txt");
+		const started1 = Promise.withResolvers<void>();
+		const release1 = Promise.withResolvers<void>();
+		const first = withFileMutationQueue(
+			env,
+			target,
+			async () => {
+				order.push("start-1");
+				started1.resolve();
+				await release1.promise;
+				order.push("end-1");
+			},
+			BACKGROUND_CONTEXT,
+		);
+		await started1.promise;
+		const second = withFileMutationQueue(
+			env,
+			target,
+			async () => {
+				order.push("start-2");
+				order.push("end-2");
+			},
+			BACKGROUND_CONTEXT,
+		);
+		await new Promise((resolve) => setTimeout(resolve, 15));
+		expect(order).toEqual(["start-1"]);
+		release1.resolve();
+		await Promise.all([first, second]);
+		expect(order).toEqual(["start-1", "end-1", "start-2", "end-2"]);
 	});
 });

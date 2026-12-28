@@ -7,7 +7,18 @@
 export type OutputLimits = { readonly maxBytes: number; readonly maxLines: number; readonly retain: "head" | "tail" };
 
 /** Retained output and what the limits dropped. */
-export type BoundedOutput = { readonly text: string; readonly droppedBytes: number; readonly droppedLines: number };
+export type BoundedOutput = {
+	readonly text: string;
+	readonly truncated: boolean;
+	readonly droppedBytes: number;
+	readonly droppedLines: number;
+	readonly totalBytes: number;
+	readonly totalLines: number;
+	readonly outputBytes: number;
+	readonly outputLines: number;
+	readonly lastLinePartial: boolean;
+	readonly firstLineBytes: number;
+};
 
 /** An exact slice of the input within the limits, and what it left out. */
 export type OutputSlice = {
@@ -15,6 +26,11 @@ export type OutputSlice = {
 	readonly bytes: number;
 	readonly droppedBytes: number;
 	readonly droppedLines: number;
+	readonly totalBytes: number;
+	readonly totalLines: number;
+	readonly outputLines: number;
+	readonly lastLinePartial: boolean;
+	readonly firstLineBytes: number;
 };
 
 /**
@@ -28,6 +44,8 @@ export interface OutputSkip {
 	readonly newlines: number;
 	/** Whether the omitted text ends with a newline. */
 	readonly endsWithNewline: boolean;
+	/** UTF-8 bytes after the last newline of the omitted text, when `!endsWithNewline`. */
+	readonly trailingLineBytes?: number;
 }
 
 const NEWLINE = 0x0a;
@@ -53,11 +71,26 @@ export function boundOutput(text: string, limits: OutputLimits): OutputSlice {
 	const bytes = encoder.encode(text);
 	const [from, to] = limits.retain === "head" ? headRange(bytes, limits) : tailRange(bytes, limits);
 	const kept = bytes.subarray(from, to);
+	const totalLines = lineCount(bytes);
+	const outputLines = lineCount(kept);
+	const lastLinePartial = limits.retain === "tail" && kept.length > 0 && from > 0 && bytes[from - 1] !== NEWLINE;
+	let firstLineBytes = 0;
+	if (kept.length > 0) {
+		const lineStart = from === 0 ? 0 : bytes.lastIndexOf(NEWLINE, from - 1) + 1;
+		const nl = bytes.indexOf(NEWLINE, from);
+		const lineEnd = nl === -1 ? bytes.length : nl;
+		firstLineBytes = lineEnd - lineStart;
+	}
 	return {
 		text: kept.length === bytes.length ? text : decoder.decode(kept),
 		bytes: kept.length,
 		droppedBytes: bytes.length - kept.length,
-		droppedLines: lineCount(bytes) - lineCount(kept),
+		droppedLines: totalLines - outputLines,
+		totalBytes: bytes.length,
+		totalLines,
+		outputLines,
+		lastLinePartial,
+		firstLineBytes,
 	};
 }
 
@@ -140,6 +173,9 @@ export class OutputBuffer {
 	#chunks: { readonly text: string; readonly bytes: number; readonly newlines: number }[] = [];
 	#storedBytes = 0;
 	#storedNewlines = 0;
+	#trimmedLineBytes = 0;
+	#headFirstLineBytes = 0;
+	#headFirstLineComplete = false;
 	#full = false;
 	#totalBytes = 0;
 	#totalNewlines = 0;
@@ -176,6 +212,30 @@ export class OutputBuffer {
 	/** Count omitted output; nothing stored before it can be in the window once the text after it arrives. */
 	#skip(skipped: OutputSkip): void {
 		if (skipped.bytes === 0) return;
+		if (skipped.endsWithNewline) {
+			this.#trimmedLineBytes = 0;
+		} else if (skipped.newlines === 0) {
+			let storedTail = this.#trimmedLineBytes;
+			if (this.#storedNewlines === 0) {
+				storedTail += this.#storedBytes;
+			} else {
+				let trailing = 0;
+				for (let index = this.#chunks.length - 1; index >= 0; index--) {
+					const chunk = this.#chunks[index]!;
+					if (chunk.newlines === 0) {
+						trailing += chunk.bytes;
+					} else {
+						const lastNl = chunk.text.lastIndexOf("\n");
+						trailing += utf8ByteLength(chunk.text.slice(lastNl + 1));
+						break;
+					}
+				}
+				storedTail = trailing;
+			}
+			this.#trimmedLineBytes = storedTail + skipped.bytes;
+		} else {
+			this.#trimmedLineBytes = skipped.trailingLineBytes ?? 0;
+		}
 		this.#totalBytes += skipped.bytes;
 		this.#totalNewlines += skipped.newlines;
 		this.#endsWithNewline = skipped.endsWithNewline;
@@ -196,6 +256,15 @@ export class OutputBuffer {
 		this.#totalBytes += bytes;
 		this.#totalNewlines += newlines;
 		this.#endsWithNewline = text.endsWith("\n");
+		if (this.#limits.retain === "head" && !this.#headFirstLineComplete) {
+			const nl = text.indexOf("\n");
+			if (nl === -1) {
+				this.#headFirstLineBytes += bytes;
+			} else {
+				this.#headFirstLineBytes += utf8ByteLength(text.slice(0, nl));
+				this.#headFirstLineComplete = true;
+			}
+		}
 		if (this.#full) return true;
 		this.#chunks.push({ text, bytes, newlines });
 		this.#storedBytes += bytes;
@@ -213,6 +282,12 @@ export class OutputBuffer {
 			const newlinesAfter = this.#storedNewlines - first.newlines;
 			if (bytesAfter <= this.#limits.maxBytes + 1 && newlinesAfter <= this.#limits.maxLines + 1) break;
 			this.#chunks.shift();
+			if (first.newlines === 0) {
+				this.#trimmedLineBytes += first.bytes;
+			} else {
+				const lastNl = first.text.lastIndexOf("\n");
+				this.#trimmedLineBytes = utf8ByteLength(first.text.slice(lastNl + 1));
+			}
 			this.#storedBytes = bytesAfter;
 			this.#storedNewlines = newlinesAfter;
 		}
@@ -223,32 +298,74 @@ export class OutputBuffer {
 	snapshot(): BoundedOutput {
 		const stored =
 			this.#chunks.length === 1 ? this.#chunks[0]!.text : this.#chunks.map((chunk) => chunk.text).join("");
-		const kept = boundOutput(stored, this.#limits);
-		const storedLines = lines(this.#storedNewlines, stored === "" || stored.endsWith("\n"));
-		const keptLines = storedLines - kept.droppedLines;
+		const storedBytes = encoder.encode(stored);
+		const [from, to] =
+			this.#limits.retain === "head" ? headRange(storedBytes, this.#limits) : tailRange(storedBytes, this.#limits);
+		const keptBytes = storedBytes.subarray(from, to);
+		const keptText = keptBytes.length === storedBytes.length ? stored : decoder.decode(keptBytes);
+		const keptLines = lineCount(keptBytes);
+		const totalLines = lines(this.#totalNewlines, this.#endsWithNewline);
+		const droppedBytes = this.#totalBytes - keptBytes.length;
+		const droppedLines = totalLines - keptLines;
+		let lastLinePartial = false;
+		let firstLineBytes = 0;
+		if (keptBytes.length > 0) {
+			if (this.#limits.retain === "head" && from === 0) {
+				firstLineBytes = this.#headFirstLineBytes;
+			} else {
+				const lineStart = from === 0 ? 0 : storedBytes.lastIndexOf(NEWLINE, from - 1) + 1;
+				const nl = storedBytes.indexOf(NEWLINE, from);
+				const lineEnd = nl === -1 ? storedBytes.length : nl;
+				const trimmedPrefix = this.#limits.retain === "tail" && lineStart === 0 ? this.#trimmedLineBytes : 0;
+				firstLineBytes = trimmedPrefix + (lineEnd - lineStart);
+			}
+			lastLinePartial =
+				this.#limits.retain === "tail" &&
+				((from > 0 && storedBytes[from - 1] !== NEWLINE) || (from === 0 && this.#trimmedLineBytes > 0));
+		}
 		// Tail windows never reach back before this one, but finding a later window's first line needs what precedes it:
 		// keep the shortest suffix longer than the window by a byte or a line, as `#accept` does.
 		if (this.#limits.retain === "tail" || this.#chunks.length > 1) {
-			const text = this.#limits.retain === "tail" ? tailMargin(stored, this.#limits) : stored;
-			const bytes = this.#limits.retain === "tail" ? utf8ByteLength(text) : this.#storedBytes;
-			this.#chunks = text === "" ? [] : [{ text, bytes, newlines: countNewlines(text) }];
-			this.#storedBytes = bytes;
-			this.#storedNewlines = this.#chunks[0]?.newlines ?? 0;
+			if (this.#limits.retain === "tail") {
+				const margin = tailMarginStart(storedBytes, this.#limits);
+				if (margin > 0) {
+					const lastNl = storedBytes.lastIndexOf(NEWLINE, margin - 1);
+					this.#trimmedLineBytes = lastNl === -1 ? this.#trimmedLineBytes + margin : margin - lastNl - 1;
+					const text = decoder.decode(storedBytes.subarray(margin));
+					const bytes = storedBytes.length - margin;
+					this.#chunks = text === "" ? [] : [{ text, bytes, newlines: countNewlines(text) }];
+					this.#storedBytes = bytes;
+					this.#storedNewlines = this.#chunks[0]?.newlines ?? 0;
+				} else if (this.#chunks.length > 1) {
+					this.#chunks =
+						stored === "" ? [] : [{ text: stored, bytes: this.#storedBytes, newlines: this.#storedNewlines }];
+				}
+			} else {
+				this.#chunks =
+					stored === "" ? [] : [{ text: stored, bytes: this.#storedBytes, newlines: this.#storedNewlines }];
+			}
 		}
 		return {
-			text: sanitizeOutput(kept.text),
-			droppedBytes: this.#totalBytes - kept.bytes,
-			droppedLines: lines(this.#totalNewlines, this.#endsWithNewline) - keptLines,
+			text: sanitizeOutput(keptText),
+			truncated: droppedBytes > 0 || droppedLines > 0,
+			droppedBytes,
+			droppedLines,
+			totalBytes: this.#totalBytes,
+			totalLines,
+			outputBytes: keptBytes.length,
+			outputLines: keptLines,
+			lastLinePartial,
+			firstLineBytes,
 		};
 	}
 }
 
 /**
- * The shortest suffix of `text` with more than `maxBytes` bytes or more than `maxLines` newlines, or all of it. The
- * tail window of any text that ends with this suffix, followed by anything, is the same as of `text` followed by it.
+ * The byte start of the shortest suffix of `bytes` with more than `maxBytes` bytes or more than `maxLines` newlines,
+ * or 0 for all of it. The tail window of any text that ends with this suffix, followed by anything, is the same as of
+ * `bytes` followed by it.
  */
-function tailMargin(text: string, limits: OutputLimits): string {
-	const bytes = encoder.encode(text);
+function tailMarginStart(bytes: Uint8Array, limits: OutputLimits): number {
 	const byteStart = bytes.length > limits.maxBytes ? characterEnd(bytes, bytes.length - limits.maxBytes - 1) : 0;
 	let lineStart = 0;
 	let newlines = 0;
@@ -259,8 +376,7 @@ function tailMargin(text: string, limits: OutputLimits): string {
 		}
 		if (index === 0) break;
 	}
-	const start = Math.max(byteStart, lineStart);
-	return start === 0 ? text : decoder.decode(bytes.subarray(start));
+	return Math.max(byteStart, lineStart);
 }
 
 /** Lines of text with `newlines` newlines; a final unterminated line counts. */

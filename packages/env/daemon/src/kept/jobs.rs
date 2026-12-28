@@ -30,7 +30,7 @@ pub(super) fn key(json: &Value) -> Result<(&str, &str), Failure> {
 }
 
 pub(super) fn validate(json: &Value) -> Result<ExecRequest, Failure> {
-    let request = ExecRequest::from_json(json)?;
+    let request = ExecRequest::from_json(json, Vec::new())?;
     let argv = exec::argv(json)?;
     if request.command.is_some() == argv.is_some()
         || (!json["command"].is_null() && request.command.is_none())
