@@ -40,6 +40,7 @@ export * from "./models.ts";
 export * from "./models-store.ts";
 export * from "./provider-summary.ts";
 export * from "./providers/faux.ts";
+export * from "./remote-catalog.ts";
 export * from "./session-resources.ts";
 export * from "./types.ts";
 export * from "./utils/diagnostics.ts";

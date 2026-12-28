@@ -42,12 +42,21 @@ describe("a file's entry", () => {
 		assert.equal(refusal(checkConfig(ANTHROPIC, {}, PI)), "checkEmpty");
 		assert.equal(checkConfig(ANTHROPIC, { apiKey: "$ANTHROPIC_API_KEY" }, PI).kind, "ok");
 		assert.equal(checkConfig(ANTHROPIC, {}, APP).kind, "ok", "an app's configuration may be empty");
+		assert.equal(checkConfig(ANTHROPIC, { inputLimits: { maxRequestBytes: 10_000_000 } }, PI).kind, "ok");
+		assert.equal(checkConfig(ANTHROPIC, { name: "Work Anthropic" }, PI).kind, "ok");
+		assert.equal(refusal(checkConfig(ANTHROPIC, { inputLimits: { maxRequestBytes: -1 } }, PI)), "checkSchema");
 	});
 
 	it("is named by 1 to 200 characters, no control character", () => {
 		assert.equal(refusal(checkConfig(ANTHROPIC, { apiKey: "x" }, { ...PI, key: "" })), "checkName");
 		assert.equal(refusal(checkConfig(ANTHROPIC, { apiKey: "x" }, { ...PI, key: "a\nb" })), "checkName");
 		assert.equal(refusal(checkConfig(ANTHROPIC, { apiKey: "x" }, { ...PI, key: "a".repeat(201) })), "checkName");
+	});
+
+	it("takes a display name of 1 to 200 characters, like the things layer's name", () => {
+		assert.equal(checkConfig(ANTHROPIC, { name: "a".repeat(200) }, PI).kind, "ok");
+		assert.equal(refusal(checkConfig(ANTHROPIC, { name: "" }, PI)), "checkSchema");
+		assert.equal(refusal(checkConfig(ANTHROPIC, { name: "a".repeat(201) }, PI)), "checkSchema");
 	});
 
 	it("is applied without oauth, which is said", () => {

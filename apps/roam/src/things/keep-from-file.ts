@@ -64,6 +64,11 @@ export type KeptEntry = {
 	readonly key: string;
 	/** The thing's name at its make (the file key for mcp; a provider's display name). */
 	readonly name: string;
+	/**
+	 * When set, opts this kept thing into atomic managed display naming on updates with this default fallback name,
+	 * renaming only while the live name still matches the default or last keeper-applied name.
+	 */
+	readonly managedName?: string;
 	/** The make's input, checked against the kind's `input` by the keeper's `entries` and again by the make path. */
 	readonly input: JsonValue;
 	/** The kind's prepared value: what the entry runs once placed (mcp: `{ transport, source? }`). */
@@ -414,7 +419,13 @@ export function keepThingsFrom<T, A>(
 						prepared: entry.prepared,
 						by,
 						key: entry.key,
-						kept: { keeper: spec.keeper, layer: entry.layer, file: file.name, generation },
+						kept: {
+							keeper: spec.keeper,
+							layer: entry.layer,
+							file: file.name,
+							generation,
+							...(entry.managedName === undefined ? {} : { managedName: entry.managedName }),
+						},
 					},
 					context,
 				);

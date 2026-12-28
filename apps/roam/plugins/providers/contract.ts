@@ -102,6 +102,7 @@ export type GoogleApi = Static<typeof GoogleApi>;
 export const ConnectionPatch = obj({
 	baseUrl: opt(union([str({ min: 1, max: 2000 }), nul()])),
 	api: opt(union([str({ min: 1, max: 100 }), nul()])),
+	inputLimits: opt(union([map(unknown()), nul()])),
 	compat: opt(union([map(unknown()), nul()])),
 	authHeader: opt(union([bool(), nul()])),
 	preferLocalLoopback: opt(union([bool(), nul()])),
@@ -407,6 +408,7 @@ export const ProviderConfigView = obj({
 	connection: obj({
 		baseUrl: opt(str()),
 		api: opt(str()),
+		inputLimits: opt(map(unknown())),
 		compat: opt(map(unknown())),
 		authHeader: opt(bool()),
 		preferLocalLoopback: opt(bool()),
