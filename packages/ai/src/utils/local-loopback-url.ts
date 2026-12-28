@@ -2,7 +2,7 @@
  * Rewrite plain-HTTP model URLs whose hostname resolves to an interface on this
  * machine (for example `http://<host>.<tailnet>.ts.net:8000/v1`) to `127.0.0.1`
  * or `[::1]` when the same port is reachable on loopback, avoiding userspace
- * tunnel hairpinning during local SSE streaming without changing stored config.
+ * tunnel hairpinning during local SSE streaming without changing stored config. Node hosts only.
  */
 
 import { lookup } from "node:dns/promises";

@@ -827,7 +827,10 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 			// Session whose requests may use threads; undefined when threads don't apply. Sessions where
 			// the endpoint rejected threads ("off") still send the threads beta, which the resend that
 			// turned them off was accepted with; `prepareThreadRequest()` just sends no `thread`.
-			const threadSessionId = compat.supportsMessageThreads ? cacheSessionId : undefined;
+			const threadSessionId =
+				compat.supportsMessageThreads && cacheSessionId !== undefined
+					? (options?.connectionKey ?? cacheSessionId)
+					: undefined;
 
 			if (options?.client) {
 				client = options.client;

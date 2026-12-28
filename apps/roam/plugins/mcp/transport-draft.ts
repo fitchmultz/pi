@@ -2,7 +2,7 @@
 
 import { isFullPath, lastName } from "@earendil-works/pi-roam/v1";
 import { formatCommandLine, parseCommandLine } from "./command-line.ts";
-import type { McpTransport, McpTransportInput } from "./contract.ts";
+import type { McpConfigValue, McpTransport, McpTransportInput } from "./contract.ts";
 
 /** How a server is reached, as the fields hold it. */
 export type TransportDraft = {
@@ -10,6 +10,10 @@ export type TransportDraft = {
 	readonly url: string;
 	readonly command: string;
 	readonly folder: string;
+	readonly headers?: Readonly<Record<string, McpConfigValue>>;
+	/** Origin the inherited `headers` belong to; changing to another origin drops them so secrets never leak. */
+	readonly headersOrigin?: string;
+	readonly env?: Readonly<Record<string, McpConfigValue>>;
 };
 
 /** Nothing typed yet: a web address. */
@@ -18,10 +22,24 @@ export const NO_DRAFT: TransportDraft = { kind: "http", url: "", command: "", fo
 /** `transport` as the fields show it. */
 export function draftOf(transport: McpTransportInput): TransportDraft {
 	switch (transport.kind) {
-		case "http":
-			return { ...NO_DRAFT, url: transport.url };
+		case "http": {
+			const origin = originOf(transport.url);
+			return {
+				...NO_DRAFT,
+				url: transport.url,
+				...(transport.headers === undefined
+					? {}
+					: { headers: transport.headers, ...(origin === undefined ? {} : { headersOrigin: origin }) }),
+			};
+		}
 		case "stdio":
-			return { kind: "stdio", url: "", command: formatCommandLine(transport), folder: transport.folder ?? "" };
+			return {
+				kind: "stdio",
+				url: "",
+				command: formatCommandLine(transport),
+				folder: transport.folder ?? "",
+				...(transport.env === undefined ? {} : { env: transport.env }),
+			};
 	}
 }
 
@@ -35,9 +53,17 @@ export function checkedTransport(draft: TransportDraft): Checked {
 	switch (draft.kind) {
 		case "http": {
 			const url = draft.url.trim();
-			return /^https?:\/\/\S+$/.test(url) && URL.canParse(url)
-				? { kind: "ready", transport: { kind: "http", url } }
-				: { kind: "missing", key: "missingUrl" };
+			if (!(/^https?:\/\/\S+$/.test(url) && URL.canParse(url))) return { kind: "missing", key: "missingUrl" };
+			const keepHeaders =
+				draft.headers !== undefined && (draft.headersOrigin === undefined || originOf(url) === draft.headersOrigin);
+			return {
+				kind: "ready",
+				transport: {
+					kind: "http",
+					url,
+					...(keepHeaders ? { headers: { ...draft.headers } } : {}),
+				},
+			};
 		}
 		case "stdio": {
 			const words = parseCommandLine(draft.command);
@@ -47,7 +73,16 @@ export function checkedTransport(draft: TransportDraft): Checked {
 			if (folder !== "" && !isFullPath(folder)) return { kind: "missing", key: "badFolder" };
 			// A full path as typed: the server places it on This device.
 			const at = folder === "" ? {} : { folder };
-			return { kind: "ready", transport: { kind: "stdio", command: words.command, args: [...words.args], ...at } };
+			return {
+				kind: "ready",
+				transport: {
+					kind: "stdio",
+					command: words.command,
+					args: [...words.args],
+					...at,
+					...(draft.env === undefined ? {} : { env: { ...draft.env } }),
+				},
+			};
 		}
 	}
 }
@@ -76,3 +111,8 @@ export function nameOf(transport: McpTransportInput): string {
 
 /** A host's first words that say nothing of the server. */
 const GENERIC = new Set(["mcp", "www", "api"]);
+
+/** Origin of a parseable URL, or `undefined`. */
+function originOf(url: string): string | undefined {
+	return URL.canParse(url) ? new URL(url).origin : undefined;
+}

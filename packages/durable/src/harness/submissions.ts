@@ -10,6 +10,7 @@ import { ConversationBusy, ConversationIdle, ReadAfterWrite } from "../errors.ts
 import type { ObservedCommit, SessionImpl } from "../session/session.ts";
 import { isSettled } from "../signals.ts";
 import type { ConversationId, JsonObject, SubmissionId, SubmissionRecord, Tx } from "../types.ts";
+import { checkMaxTurns, placedHead } from "./agent.ts";
 import { startRun } from "./generation.ts";
 import {
 	appendInput,
@@ -156,8 +157,8 @@ export class Submissions {
 				return "not_found";
 			}
 			if (record.status === "queued") {
+				if (!(await removeInboxItem(tx, record.conversationId, id))) return "already_placed";
 				tx.settleSubmission(id, { status: "unanswered", reason: "aborted" });
-				await removeInboxItem(tx, record.conversationId, id);
 				return "aborted";
 			}
 			return record.status === "placed" ? "already_placed" : "settled";
@@ -232,6 +233,7 @@ export async function admitSubmission(
 	entryAdmission = true,
 ): Promise<Admission> {
 	if (draft.type === "input" && draft.entry !== undefined) checkInputEntry(draft.entry);
+	if (draft.type === "input" && draft.maxTurns !== undefined) checkMaxTurns(draft.maxTurns);
 	if (draft.requestId !== undefined) {
 		const existing = await tx.submissionByRequest(conversationId, draft.requestId);
 		if (existing !== undefined) {
@@ -276,8 +278,13 @@ export async function admitSubmission(
 		const { id } = await tx.createSubmission({ ...fields, type: "continue", status: "placed" });
 		// Items an earlier failed run left queued (`afterFailedRun: "keep"`) are placed first and join the run. Its history
 		// starts with the failed run's, so `afterRun` hooks see what that run did.
-		const { users, first } = await applyBoundary(tx, boundary, "final", now);
-		await startRun(tx, conversationId, live, { inputs: [...users, id], first: live.runFailure?.first ?? first });
+		const { users, first, maxTurns } = await applyBoundary(tx, boundary, "final", now);
+		await startRun(tx, conversationId, live, {
+			inputs: [...users, id],
+			first: live.runFailure?.first ?? first,
+			freshAt: users.length > 0 ? now : undefined,
+			maxTurns,
+		});
 		return { id, status: "placed" };
 	}
 	// A boundary reads the table, so it is prepared before the first table write; a busy one needs none.
@@ -298,11 +305,18 @@ export async function admitSubmission(
 			const mode = draft.whenBusy === "steer" ? "steer" : "followUp";
 			const content = value as InboxContent;
 			const entry = draft.entry === undefined ? {} : { entry: pickInputEntry(draft.entry) };
-			items.push({ id, mode, content, ...entry, ...(draft.onAbort === "keep" ? { onAbort: "keep" as const } : {}) });
+			items.push({
+				id,
+				mode,
+				content,
+				...entry,
+				...(draft.maxTurns === undefined ? {} : { maxTurns: draft.maxTurns }),
+				...(draft.onAbort === "keep" ? { onAbort: "keep" as const } : {}),
+			});
 		}
 		if (boundary === undefined) return { id, status: "queued" };
-		const { users, first } = await applyBoundary(tx, boundary, "final", now, id);
-		if (users.length > 0) await startRun(tx, conversationId, live, { inputs: users, first });
+		const { users, first, maxTurns } = await applyBoundary(tx, boundary, "final", now, id);
+		if (users.length > 0) await startRun(tx, conversationId, live, { inputs: users, first, maxTurns, freshAt: now });
 		return { id, status: draft.type === "write" ? "done" : users.at(-1) === id ? "placed" : "queued" };
 	}
 	if (draft.type === "write") {
@@ -314,12 +328,13 @@ export async function admitSubmission(
 			};
 		}
 		const entry = await tx.appendEntry(conversationId, draft.entry, { admission: entryAdmission });
+		if (draft.entry.head !== undefined) await placedHead(tx, conversationId, entry);
 		const write = { ...fields, type: "write", status: "done", entry: entry.id } as const;
 		return { id: (await tx.createSubmission(write)).id, status: "done" };
 	}
 	const entry = await appendInput(tx, conversationId, draft.content, draft.entry, now, entryAdmission);
 	const input = { ...fields, type: "input", status: "placed", entry: entry.id } as const;
 	const { id } = await tx.createSubmission(input);
-	await startRun(tx, conversationId, live, { inputs: [id], first: entry.id });
+	await startRun(tx, conversationId, live, { inputs: [id], first: entry.id, maxTurns: draft.maxTurns, freshAt: now });
 	return { id, status: "placed" };
 }

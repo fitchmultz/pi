@@ -9,6 +9,7 @@
 ### Added
 
 - Kept jobs run noninteractive commands across disconnects. Start once per scope and ID, replay raw output by byte offset, wait, cancel the process tree, or remove a finished job without deleting its log.
+- Added `fetchWithEndpointHeaders` to keep configured headers on endpoint requests and strip them on redirects to other origins.
 
 ### Changed
 

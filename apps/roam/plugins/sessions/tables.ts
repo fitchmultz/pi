@@ -9,6 +9,7 @@ import type { EntryId } from "@earendil-works/pi-durable";
 import {
 	type ColumnsOf,
 	EpochMs,
+	evolveTable,
 	FolderColumn,
 	int,
 	json,
@@ -30,8 +31,12 @@ import type { ProviderId } from "@earendil-works/pi-roam/v1/providers";
 import {
 	AgentThingId,
 	CompactionOrNull,
+	CompactionOrNullV1,
 	type LocationOrNull,
+	MaxTurnsOrNull,
 	ModelChoiceOrNull,
+	ModelChoiceOrNullV1,
+	PersistentStatus,
 	ReplySchema,
 	ROOT_MAIN,
 	RunState,
@@ -60,6 +65,17 @@ export const StoredLocation = obj({ machine: str<MachineId>(), folder: FolderCol
  */
 export const StoredLocationOrNull = union([StoredLocation, nul()]);
 
+/** Version 2 only adds optional fields. Chord validates the unchanged version 1 value on read. */
+export function widenedCell<T>(schema: Schema<T>) {
+	return json(schema, { version: 2, migrate: (old) => old as T });
+}
+
+/** The model as version 1 agent and defaults holders read it. */
+export function modelV1(value: ModelChoiceOrNull) {
+	if (value === null) return null;
+	return { provider: value.provider, model: value.model, thinking: value.thinking };
+}
+
 /**
  * Every agent thing: its session, when it was made, its session's stand-in name (`standIn`: the make's name when its
  * maker chose none, until the session's first message names it; `""`: none) and its main conversation (`main`:
@@ -71,13 +87,13 @@ export const StoredLocationOrNull = union([StoredLocation, nul()]);
  * over the top-level conversations, and the next wake (`NO_TIME`: none); `pending`, the start pass's index column: 1
  * while `busy > 0`, the session is active or a wake is set, else 0.
  */
-export const Agents = sessionsPlugin.table("agents", {
+export const AgentsV1 = sessionsPlugin.table("agents", {
 	version: 1,
 	columns: {
 		agentThing: AgentThingId,
 		session: SessionId,
 		createdAt: EpochMs,
-		model: json(ModelChoiceOrNull, { version: 1 }),
+		model: json(ModelChoiceOrNullV1, { version: 1 }),
 		location: json(StoredLocationOrNull, { version: 1 }),
 		machine: NAMED_MACHINE,
 		provider: NAMED_PROVIDER,
@@ -102,6 +118,10 @@ export const Agents = sessionsPlugin.table("agents", {
 	},
 });
 
+export const Agents = evolveTable(AgentsV1, (t) =>
+	t.add("maxTurns", opt(int())).json("model", widenedCell(ModelChoiceOrNull)),
+);
+
 /** An agent thing's row as stored (see `Agents`). */
 export type AgentLine = RowOf<ColumnsOf<typeof Agents>>;
 
@@ -123,15 +143,15 @@ export type Choice<T> = { readonly kind: "unset" } | { readonly kind: "set"; rea
  * conversation's entry a fork read up to (`forkedAt`) and a one-shot subagent's reply schema (`reply`): the session's
  * registry of subagents, which the worker follows as it follows the other choices.
  */
-export const Settings = sessionsPlugin.table("settings", {
+export const SettingsV1 = sessionsPlugin.table("settings", {
 	version: 1,
 	columns: {
 		agentThing: AgentThingId,
 		conversation: CONVERSATION,
 		session: SessionId,
-		model: json(choice(ModelChoiceOrNull), { version: 1 }),
+		model: json(choice(ModelChoiceOrNullV1), { version: 1 }),
 		location: json(choice(StoredLocationOrNull), { version: 1 }),
-		compaction: json(choice(CompactionOrNull), { version: 1 }),
+		compaction: json(choice(CompactionOrNullV1), { version: 1 }),
 		machine: NAMED_MACHINE,
 		provider: NAMED_PROVIDER,
 		tools: opt(json(choice(union([ToolsAllowlist, nul()])), { version: 1 })),
@@ -147,6 +167,13 @@ export const Settings = sessionsPlugin.table("settings", {
 	},
 });
 
+export const Settings = evolveTable(SettingsV1, (t) =>
+	t
+		.add("maxTurns", opt(json(choice(MaxTurnsOrNull), { version: 1 })))
+		.json("model", widenedCell(choice(ModelChoiceOrNull)))
+		.json("compaction", widenedCell(choice(CompactionOrNull))),
+);
+
 /** A conversation's choices as stored (see `Settings`). */
 export type SettingLine = RowOf<ColumnsOf<typeof Settings>>;
 
@@ -160,13 +187,13 @@ export type SettingLine = RowOf<ColumnsOf<typeof Settings>>;
  * `subagents` and `archivedSubagents` each read their own range (`by_subagents`), with no join of the registry on the
  * page.
  */
-export const Conversations = sessionsPlugin.table("conversations", {
+export const ConversationsV1 = sessionsPlugin.table("conversations", {
 	version: 1,
 	columns: {
 		agentThing: AgentThingId,
 		conversation: CONVERSATION,
 		name: str(),
-		model: json(ModelChoiceOrNull, { version: 1 }),
+		model: json(ModelChoiceOrNullV1, { version: 1 }),
 		location: json(StoredLocationOrNull, { version: 1 }),
 		run: json(RunState, { version: 1 }),
 		lastActivityAt: EpochMs,
@@ -180,6 +207,10 @@ export const Conversations = sessionsPlugin.table("conversations", {
 		by_subagents: ["agentThing", "archived", "subagent", "lastActivityAt", "conversation"],
 	},
 });
+
+export const Conversations = evolveTable(ConversationsV1, (t) =>
+	t.add("persistent", opt(json(PersistentStatus, { version: 1 }))).json("model", widenedCell(ModelChoiceOrNull)),
+);
 
 /**
  * A person's recent folders (the picker's Recent): one row per person, machine and folder a session they made or moved

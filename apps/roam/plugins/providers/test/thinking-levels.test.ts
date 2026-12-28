@@ -8,7 +8,7 @@ import { THINKING_LEVELS } from "@earendil-works/pi-roam/v1/harness";
 import { clampThinkingLevel } from "@earendil-works/pi-roam/v1/server";
 import type { ProviderId } from "../contract.ts";
 import { modelInfo } from "../model-definitions.ts";
-import { levelRunAt, offeredLevels, shownChoice } from "../thinking-levels.ts";
+import { levelRunAt, offeredLevels, shownChoice, thinkingChoices } from "../thinking-levels.ts";
 
 /** A reasoning model with exactly the levels whose bit is set in `mask`. */
 function modelWith(mask: number): Model<Api> {
@@ -30,6 +30,21 @@ function modelWith(mask: number): Model<Api> {
 }
 
 describe("the thinking levels shown", () => {
+	it("falls back to the effective effort if a saved persistent choice loses support", () => {
+		const model = { ...modelInfo(modelWith(0)), thinkingLevels: ["low" as const, "high" as const] };
+		const provider = "p" as ProviderId;
+		const choice = { provider, model: model.model, thinking: "medium" as const, persistence: "persistent" as const };
+		const row = { provider, name: "Test", providerName: "Test" };
+		const capable = { ...model, persistent: { clocks: ["client" as const] } };
+		assert.equal(shownChoice([{ ...row, models: [capable] }], choice).thinking, "persistent");
+		assert.equal(shownChoice([{ ...row, models: [model] }], choice).thinking, "high");
+		assert.equal(shownChoice(undefined, choice).thinking, "medium");
+		assert.deepEqual(thinkingChoices({ providerLabel: "Test", model: { ...model, persistent: { clocks: [] } } }), [
+			"low",
+			"high",
+		]);
+	});
+
 	// #13464
 	it("show a level as pi-ai runs it, for every set of levels", () => {
 		for (let mask = 0; mask < 1 << THINKING_LEVELS.length; mask++) {

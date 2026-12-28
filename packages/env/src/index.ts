@@ -11,7 +11,14 @@ export {
 	type TransportEvents,
 } from "./connection.ts";
 export { DaemonCommandsExecutionEnv } from "./daemon-commands.ts";
-export { type ConnectionFetch, connectionFetch, type MachineHttp, type OpenHttpOptions, openHttp } from "./http.ts";
+export {
+	type ConnectionFetch,
+	connectionFetch,
+	fetchWithEndpointHeaders,
+	type MachineHttp,
+	type OpenHttpOptions,
+	openHttp,
+} from "./http.ts";
 export {
 	type AttachJobOptions,
 	attachJob,

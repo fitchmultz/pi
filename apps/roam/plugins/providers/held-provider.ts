@@ -4,9 +4,8 @@
 // the thing's `authorize` gives at that request, as the agent: Use taken back refuses the next request, and the value
 // lives in memory for that request only. A model no longer held is refused, never sent.
 //
-// Another plugin's kind's request (Radius's models, the test kind) keeps its address (the auth's per-credential
-// endpoint pi-ai laid over it) and takes its auth through `Models` (`apiKey.resolve`: `authorize({})`). A request of
-// this plugin's kinds is bound to its definition (`ModelProvider`): `resolve` only lets every request with Use
+// Every kind authorizes at dispatch, with the conversation and session for providers with sticky accounts.
+// A request of this plugin's kinds is bound to its definition (`ModelProvider`): `resolve` lets every request with Use
 // through, `check` says whether the provider is usable from its plain status, and at dispatch the request authorizes
 // with its model and the revision of the definition it holds. Refused `stale` (the configuration changed meanwhile), it
 // takes the newer definition once it is here (waiting for it within the request's one budget) and tries once more. It
@@ -44,20 +43,26 @@ import {
 	type ClassifierApi,
 	type ClassifierModel,
 	clampThinkingLevel,
+	cleanupSessionResources,
 	type ImageApi,
 	type ImageModel,
+	isChatGPTSignIn,
 	isModelType,
 	lazyStream,
 	mergeHeaders,
 	type ProviderStreams,
+	registerSessionResourceCleanup,
+	resolveSameHostLoopbackBaseUrl,
+	type SimpleStreamOptions,
 	type StreamOptions,
 } from "@earendil-works/pi-roam/v1/worker";
 import type { InterfaceHeld } from "@earendil-works/pi-roam/v1/worker/harness";
 import type { BoundAt, RequestBinding, SentRequest } from "./cache-warming.ts";
-import type { ModelId, ModelProvider, ProviderId, RequestAuth } from "./contract.ts";
+import type { ModelId, ModelProvider, ModelProviderAuthorize, ProviderId, RequestAuth } from "./contract.ts";
 import { accountTypeOf, NOT_OFFERED, REQUEST_BUDGET_MS } from "./own.ts";
 import { providersPlugin } from "./plugin.ts";
 import { apisOf } from "./provider-apis.ts";
+import { sameJson } from "./same-json.ts";
 
 /**
  * A model's definition as the worker holds it (a chat model, or an image or classifier one fetched for a call): of this
@@ -113,6 +118,13 @@ type Run = (
 	options: StreamOptions | undefined,
 ) => AssistantMessageEventStream;
 
+/** Route history has the same lifetime and key as pi-ai's Google conversation anchors, across provider holds. */
+const googleRoutes = new Map<string, Api>();
+registerSessionResourceCleanup((connection) => {
+	if (connection === undefined) googleRoutes.clear();
+	else googleRoutes.delete(connection);
+});
+
 /** Model provider `held`'s provider: see the file's head. */
 export function heldProvider(held: InterfaceHeld<typeof ModelProvider>, source: ProviderSource): Provider {
 	const { thing, kind, ref } = held;
@@ -140,7 +152,9 @@ export function heldProvider(held: InterfaceHeld<typeof ModelProvider>, source: 
 	 * The auth of a request of `model`, bound to its definition's revision: on `stale`, once more with the newer
 	 * definition (waited for while the held one is still the same), all within the request's budget.
 	 */
-	const bind = async (model: ModelId, signal: AbortSignal | undefined) => {
+	const bind = async (model: ModelId, options: AuthOptions | undefined) => {
+		const { signal, conversationId, connectionKey } = options ?? {};
+		const sessionId = options?.sessionId ?? connectionKey;
 		const budget = AbortSignal.any([
 			AbortSignal.timeout(REQUEST_BUDGET_MS),
 			...(signal === undefined ? [] : [signal]),
@@ -148,10 +162,23 @@ export function heldProvider(held: InterfaceHeld<typeof ModelProvider>, source: 
 		const context = withAbortSignal(budget, BACKGROUND_CONTEXT);
 		const authorize = ref.authorize;
 		if (authorize === undefined) throw new PluginError(NOT_OFFERED, `providers: ${thing} is not given with Use`);
-		const ask = async (now: BoundDefined) => ({
-			defined: now,
-			auth: await authorize({ model, revision: now.revision }, context),
-		});
+		const ask = async (binding?: BoundDefined) => {
+			const args: ModelProviderAuthorize = {
+				...(binding === undefined ? {} : { model, revision: binding.revision }),
+				...(conversationId === undefined ? {} : { conversationId }),
+				...(sessionId === undefined ? {} : { sessionId }),
+			};
+			const auth = await authorize(args, context);
+			// An unbound provider may change or withdraw the model while authorization is pending.
+			const defined = binding ?? definedNow(model);
+			const destination = auth.auth.baseUrl ?? defined.model.baseUrl;
+			const baseUrl =
+				auth.preferLocalLoopback && !options?.fetch
+					? await resolveSameHostLoopbackBaseUrl(destination, signal)
+					: destination;
+			return { defined, auth, baseUrl, args };
+		};
+		if (!bound) return ask();
 		const defined = boundNow(model);
 		try {
 			return await ask(defined);
@@ -177,26 +204,34 @@ export function heldProvider(held: InterfaceHeld<typeof ModelProvider>, source: 
 			model,
 			async () => {
 				const provider = await source.code(kind);
-				if (binding === undefined) {
-					const now = chatOf(definedNow(model.id).model);
-					// The last step before the request code sends it, after its auth, with the model as defined now: a refresh
-					// no longer wanted by then is not sent.
-					if (!source.dispatchable(options?.signal, now, undefined))
-						throw new Error("providers: a prompt cache refresh no longer wanted is not sent");
-					// The request's own address kept: pi-ai lays the auth's per-credential endpoint over it (Copilot's).
-					return run(provider, { ...now, baseUrl: model.baseUrl, provider: provider.id }, options);
-				}
-				// pi-ai's model id, of a model of this provider's.
-				const { defined, auth } = await bind(model.id as ModelId, options?.signal);
+				const { defined, auth, baseUrl, args } = await bind(model.id as ModelId, options);
 				const chat = chatOf(defined.model);
-				const at: BoundAt = { revision: defined.revision, destination: auth.auth.baseUrl ?? chat.baseUrl };
+				const at = defined.kind === "bound" ? { revision: defined.revision, destination: baseUrl } : undefined;
 				if (!source.dispatchable(options?.signal, chat, at))
 					throw new Error("providers: a prompt cache refresh no longer wanted is not sent");
-				binding.at = at;
-				const code = apisOf(provider).has(chat.api) ? provider : source.streams(chat.api);
-				const sent = { ...chat, baseUrl: at.destination, provider: provider.id };
-				const authed = withAuth(options, defined, auth);
+				if (binding && at) binding.at = at;
+				const code = !bound || apisOf(provider).has(chat.api) ? provider : source.streams(chat.api);
+				const sent = { ...chat, baseUrl, provider: provider.id };
+				const authed: SimpleStreamOptions = { ...auth.stream, ...withAuth(options, defined, auth) };
 				const secrets = secretsOf(authed);
+				const replay = auth.replay;
+				if (replay && ref.authorize && !options?.apiKey) {
+					const authorize = ref.authorize;
+					authed.fetch = replayFetch(authed, auth, baseUrl, secrets, (signal) =>
+						authorize({ ...args, replay }, withAbortSignal(signal, BACKGROUND_CONTEXT)),
+					);
+				}
+				// The composed API is part of the authorized revision. Retire the old connection and
+				// Interactions anchor before sending the first request on another route.
+				const connection = authed.connectionKey ?? authed.sessionId;
+				if (provider.id === "google" && connection !== undefined && !authed.cacheWarm) {
+					const previous = googleRoutes.get(connection);
+					if (previous !== undefined && previous !== sent.api) {
+						cleanupSessionResources(connection);
+						authed.disableContinuation = true;
+					}
+					googleRoutes.set(connection, sent.api);
+				}
 				return withoutSecrets(run(code, sent, authed), secrets);
 			},
 			undefined,
@@ -204,8 +239,8 @@ export function heldProvider(held: InterfaceHeld<typeof ModelProvider>, source: 
 		);
 	/**
 	 * A call of an image or classifier model `model` (of type `type`) through the request code once it is loaded: for a
-	 * bound kind with the auth bound to its definition (its address over the definition's), else as asked (`Models`
-	 * applied the auth); refused when the model isn't fetched for a call, or is of another type. Its error text is
+	 * bound kind with the auth bound to its definition, otherwise with its account's current auth; refused when
+	 * the model isn't fetched for a call, or is of another type. Its error text is
 	 * cleaned of the key and header values it was sent with.
 	 */
 	const typedCall = async <M extends ImageModel<ImageApi> | ClassifierModel<ClassifierApi>, O extends AuthOptions, R>(
@@ -218,13 +253,12 @@ export function heldProvider(held: InterfaceHeld<typeof ModelProvider>, source: 
 		if (now.type !== type)
 			throw new PluginError(NOT_OFFERED, `providers: ${model.id} of ${thing} is no ${type} model`);
 		const provider = await source.code(kind);
-		if (!bound) return run(provider, { ...model, provider: provider.id }, options);
 		// pi-ai's model id, of a model of this provider's.
-		const { defined, auth } = await bind(model.id as ModelId, options?.signal);
+		const { defined, auth, baseUrl } = await bind(model.id as ModelId, options);
 		// Checked above: the definition is of the call's type (a revision of one model keeps its type).
 		const sent = {
 			...(defined.model as M),
-			baseUrl: auth.auth.baseUrl ?? defined.model.baseUrl,
+			baseUrl,
 			provider: provider.id,
 		};
 		const authed = withAuth(options, defined, auth);
@@ -254,10 +288,8 @@ export function heldProvider(held: InterfaceHeld<typeof ModelProvider>, source: 
 				resolve: async () => {
 					const authorize = ref.authorize;
 					if (authorize === undefined) return undefined;
-					// A bound kind's request authorizes at dispatch, for its model's definition: any request with Use gets that far.
-					if (bound) return { auth: {} };
-					// On the agent's held reference; the request's own cancellation is pi-ai's.
-					return authorize({}, BACKGROUND_CONTEXT);
+					// Authorization runs at dispatch, once the session and conversation are known.
+					return { auth: {} };
 				},
 			},
 		},
@@ -282,7 +314,13 @@ export function heldProvider(held: InterfaceHeld<typeof ModelProvider>, source: 
 			const binding: RequestBinding | undefined = bound ? {} : undefined;
 			const stream = later(model, asked, binding, (code, sent, sentOptions) => {
 				const level = clampThinkingLevel(sent, asked.reasoning ?? "off");
-				return code.streamSimple(sent, context, { ...sentOptions, reasoning: level === "off" ? undefined : level });
+				const prepared: SimpleStreamOptions = { ...sentOptions, reasoning: level === "off" ? undefined : level };
+				if (prepared.preparePersistent && !prepared.cacheWarm) {
+					const signIn = isChatGPTSignIn(sent, prepared.apiKey);
+					prepared.renewPersistentDeadline = prepared.preparePersistent(signIn, context);
+					delete prepared.preparePersistent;
+				}
+				return code.streamSimple(sent, context, prepared);
 			});
 			source.sent(stream, { provider: thing, model, messages: context.messages, options: asked, binding });
 			return stream;
@@ -317,7 +355,62 @@ function secretsOf(options: AuthOptions): Secrets {
 }
 
 /** A bound request's secrets as its errors are cleaned of them (see `secretsOf`). */
-type Secrets = { readonly values: readonly string[]; readonly unsafe: boolean };
+type Secrets = { values: readonly string[]; unsafe: boolean };
+
+/** Retry one rejected bearer request only for the same account, endpoint, and routing headers. */
+function replayFetch(
+	options: StreamOptions,
+	original: RequestAuth,
+	baseUrl: string,
+	secrets: Secrets,
+	refresh: (signal: AbortSignal) => Promise<RequestAuth>,
+): typeof fetch {
+	const send = options.fetch ?? globalThis.fetch;
+	const endpoint = URL.parse(baseUrl);
+	let attempted = false;
+	return async (input, init) => {
+		const request = new Request(input, init);
+		const target = new URL(request.url);
+		if (
+			attempted ||
+			!options.apiKey ||
+			request.headers.get("authorization") !== `Bearer ${options.apiKey}` ||
+			!endpoint ||
+			target.origin !== endpoint.origin ||
+			(target.pathname !== endpoint.pathname &&
+				!target.pathname.startsWith(`${endpoint.pathname.replace(/\/$/, "")}/`)) ||
+			(request.headers.has("host") && request.headers.get("host") !== endpoint.host)
+		)
+			return send(request);
+		const copy = request.clone();
+		try {
+			const response = await send(request);
+			if (response.status !== 401 || attempted) return response;
+			attempted = true;
+			try {
+				const fresh = await refresh(AbortSignal.any([request.signal, AbortSignal.timeout(REQUEST_BUDGET_MS)]));
+				if (
+					fresh.replay?.accountKey !== original.replay?.accountKey ||
+					!fresh.auth.apiKey ||
+					fresh.auth.baseUrl !== original.auth.baseUrl ||
+					fresh.preferLocalLoopback !== original.preferLocalLoopback ||
+					!sameJson(fresh.auth.headers, original.auth.headers)
+				)
+					return response;
+				const extra = secretsOf(fresh.auth);
+				secrets.unsafe ||= extra.unsafe;
+				secrets.values = [...secrets.values, ...extra.values].sort((a, b) => b.length - a.length);
+				copy.headers.set("authorization", `Bearer ${fresh.auth.apiKey}`);
+			} catch {
+				return response;
+			}
+			await response.body?.cancel();
+			return await send(copy);
+		} finally {
+			if (!copy.bodyUsed) void copy.body?.cancel().catch(() => {});
+		}
+	};
+}
 
 /** A character no header can carry: a control character other than a tab, or one outside Latin-1. */
 // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what it finds.
@@ -362,7 +455,10 @@ const WITHHELD_TEXT =
 	"The provider refused the request. Its answer isn't shown: it could quote a configured key or header.";
 
 /** The options a request's auth sets: its key, headers and provider settings (of a chat, image or classifier request). */
-type AuthOptions = Pick<StreamOptions, "apiKey" | "headers" | "env" | "signal">;
+type AuthOptions = Pick<
+	StreamOptions,
+	"apiKey" | "headers" | "env" | "signal" | "fetch" | "conversationId" | "connectionKey" | "sessionId"
+>;
 
 /** The refusal of a request whose model's definition changed meanwhile (the server's `pi.providers.stale`). */
 const STALE = providersPlugin.id("stale");
@@ -372,13 +468,16 @@ const STALE = providersPlugin.id("stale");
  * provider settings under the options' own, and the headers merged once (the definition's catalog headers, the
  * auth's, the request's own).
  */
-function withAuth<O extends AuthOptions>(options: O | undefined, defined: BoundDefined, auth: RequestAuth): O {
+function withAuth<O extends AuthOptions>(options: O | undefined, defined: Defined, auth: RequestAuth): O {
 	const env = auth.env !== undefined || options?.env !== undefined ? { ...auth.env, ...options?.env } : undefined;
 	// A spread of `O` widens to its fields; every field set here is one of a stream's options.
 	return {
 		...options,
 		apiKey: options?.apiKey ?? auth.auth.apiKey,
-		headers: mergeHeaders(mergeHeaders(defined.headers, auth.auth.headers), options?.headers),
+		headers: mergeHeaders(
+			mergeHeaders(defined.kind === "bound" ? defined.headers : undefined, auth.auth.headers),
+			options?.headers,
+		),
 		env,
 	} as O;
 }

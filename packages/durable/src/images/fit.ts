@@ -6,8 +6,7 @@ import type { Context } from "@earendil-works/chord/context";
 import type { ImageContent, InputContent } from "@earendil-works/pi-ai";
 import { errorMessage } from "../errors.ts";
 import { AgentDoc } from "../harness/agent.ts";
-import { defineExtension, hook } from "../harness/define.ts";
-import { ToolTask } from "../harness/tool.ts";
+import { defineExtension, toolHook } from "../harness/define.ts";
 import type { Extension, HookApi, ToolExecutionResult, ToolHookCall } from "../harness/types.ts";
 import { detectSupportedImageMimeType } from "../tools/image.ts";
 import {
@@ -115,7 +114,7 @@ export function createFitImagesExtension(processor: ImageProcessor): Extension {
 	return defineExtension({
 		name: "fit-images",
 		hooks: [
-			hook(ToolTask, {
+			toolHook({
 				afterTool: (call, result, api, context) => fitResult(call, result, processor, api, context),
 			}),
 		],

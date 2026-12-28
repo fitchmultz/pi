@@ -186,6 +186,7 @@ describe("ERNDL-1503's own case: a group's Editor row on a project", () => {
 			"send",
 			"setCompaction",
 			"setMain",
+			"setMaxTurns",
 			"setModel",
 			"stop",
 		]);

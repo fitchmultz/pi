@@ -37,9 +37,11 @@ import {
 	type Writable,
 } from "@earendil-works/pi-roam/v1";
 import {
+	type AnyModel,
 	callerKey,
 	callerOfPrincipal,
 	givesTo,
+	isModelType,
 	NEW_AGENTS,
 	ServerRuntime,
 	SessionAccess,
@@ -57,8 +59,11 @@ import {
 	type TypedProviderRows,
 } from "./contract.ts";
 import { messages } from "./messages.ts";
+import { modelInfo } from "./model-definitions.ts";
+import { accountDefinition } from "./model-provider-account.ts";
+import { ProviderModelRows } from "./model-provider-models.ts";
 import { ListedOrder, ModelProviderAccount, type ProviderSet, SessionModelSet } from "./own.server.ts";
-import { accountTypeOf, ModelProviderModels, NOT_OFFERED, WorkerDefinitions } from "./own.ts";
+import { accountTypeOf, ModelProviderModels, NOT_OFFERED, PinnedModel, WorkerDefinitions } from "./own.ts";
 import { filtered } from "./search.ts";
 
 /** The answers of a caller in a workspace (`givesTo`), by thing: what this file reads of each. */
@@ -114,13 +119,50 @@ export function serveSessionModels(host: FacetHost<PiRoamPrincipal>): void {
 		{ admit: admitAgents },
 	);
 	host.serve(
+		PinnedModel,
+		({ workspace, agents, provider, model }, _principal, _admitted, self) => {
+			const set = self.get(SessionModelSet, { workspace, agents }).set;
+			const source = self.get(ProviderModelRows, { provider });
+			const current = self.derive([set, source.defined], ([listed, revision]) => ({
+				kind: offersOf(listed).has(provider) ? listed.kinds[provider] : null,
+				revision,
+			}));
+			const status = self.writable<{ workspace: WorkspaceId; model: ModelInfo } | null>(null);
+			self.on(current, async ({ value }, ctx) => {
+				const type = value.kind === null ? undefined : accountTypeOf(value.kind);
+				// Only configurable kinds have hidden models. Their definitions are pi-ai models as JSON.
+				const definition =
+					type === undefined
+						? undefined
+						: ((await accountDefinition(type, provider, model, ctx)) as AnyModel | undefined);
+				if (value !== current.value) return;
+				if (!definition || !isModelType(definition, "chat")) return status.set(null);
+				status.set({ workspace, model: modelInfo(definition) });
+			});
+			return { status: self.derive([status], ([now]) => now) };
+		},
+		{
+			admit: (params, principal, self) =>
+				self.derive([admitAgents(params, principal, self)], ([access]) =>
+					access.kind === "allow" ? allow({}) : access,
+				),
+		},
+	);
+	host.serve(
 		WorkerDefinitions,
 		({ workspace }, _principal, _admitted, self) => {
 			const chosen = self.get(SessionModelSet, { workspace, agents: "own" }).set;
 			const definitions = self.registry(ModelDefinitions);
 			return {
-				definition: async ({ provider, model }, ctx) => {
-					const kind = await offeredKind(chosen.value, provider, model, sourceOf(definitions.value), ctx);
+				definition: async ({ provider, model, pinned }, ctx) => {
+					// A saved choice may be hidden from new picks. Only the session's own worker asks for it;
+					// the provider must still be listed with Use and its account must still define the model.
+					const set = chosen.value;
+					const own = pinned && offersOf(set).has(provider) ? set.kinds[provider] : undefined;
+					const kind =
+						own !== undefined && accountTypeOf(own) !== undefined
+							? own
+							: await offeredKind(set, provider, model, sourceOf(definitions.value), ctx);
 					const providerType = accountTypeOf(kind);
 					// Another plugin's kind: as its kind defines it, its requests not bound.
 					if (providerType === undefined) {

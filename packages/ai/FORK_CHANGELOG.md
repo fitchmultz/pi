@@ -4,6 +4,8 @@
 
 ### Added
 
+- Responses WebSocket pools and provider continuation state can use a separate `connectionKey` while conversations share prompt-cache affinity.
+
 - [`AssistantMessage.streamTiming`](../coding-agent/docs/message-types.md#stream-timing) records response and output timing, provider retry delays, and how Google Interactions and Codex streams ended.
 - [Google Interactions](README.md#google-interactions) can reuse stored history across Gemini 4 model switches and recover interrupted streams. Use `background: true, stream: true` for a resumable stream instead of polling.
 - `cacheRetention: "none"` opts individual Gemini 4 Developer API requests out of cache writes on Interactions and GenerateContent without disabling reads.

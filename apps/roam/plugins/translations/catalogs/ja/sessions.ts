@@ -82,6 +82,7 @@ export const catalog = {
 		failedRestarts: "中断が多すぎました",
 		failedNothing: "回答する内容がありません",
 		failedTurns: "ターン上限に達しました",
+		failedPersistentDeadline: "継続推論の制限時間に達しました",
 		markUnread: "未読",
 		markWorking: "作業中",
 		choiceLocation: "作業場所",

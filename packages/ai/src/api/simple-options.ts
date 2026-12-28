@@ -69,6 +69,8 @@ export function buildBaseOptions(
 		transport: options?.transport,
 		cacheRetention: options?.cacheRetention,
 		sessionId: options?.sessionId,
+		connectionKey: options?.connectionKey,
+		conversationId: options?.conversationId,
 		disableContinuation: options?.disableContinuation,
 		cacheWarm: options?.cacheWarm,
 		...(!options?.cacheWarm && (options?.persistent !== undefined || options?.renewPersistentDeadline !== undefined)

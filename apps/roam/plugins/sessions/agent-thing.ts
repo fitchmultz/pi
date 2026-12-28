@@ -4,17 +4,63 @@
 // machine spells it. Its `deleted` also runs when the session's make was refused after A's `making`: it stops the
 // session's worker and deletes what it kept, runs the plugins' cleanup, then deletes A's rows.
 
-import { type FacetHost, type PiRoamPrincipal, sessionOf } from "@earendil-works/pi-roam/v1";
+import { type FacetHost, type ListOf, type PiRoamPrincipal, sessionOf } from "@earendil-works/pi-roam/v1";
 import { ServerRuntime, thingServer } from "@earendil-works/pi-roam/v1/server";
 import { checkModel, placedMove } from "./choice-checks.ts";
-import { AgentKind } from "./contract.ts";
+import { AgentKind, type CompactionSettings, type ConversationInfo, type ConversationSetting } from "./contract.ts";
 import { FactsPublisher } from "./facts.ts";
 import { withPlacedLocation } from "./placed-fields.ts";
 import { AgentStore } from "./store.ts";
+import { modelV1 } from "./tables.ts";
+
+/** Version 1 holders have closed row schemas, including nested per-model compaction overrides. */
+function policyV1({
+	providerSummary: _summary,
+	pruneSearchTools: _prune,
+	modelOverrides: _overrides,
+	...policy
+}: CompactionSettings) {
+	return policy;
+}
+
+function settingV1({ maxTurns: _maxTurns, model, compaction, ...rest }: ConversationSetting) {
+	const row = { ...rest, ...(model === undefined ? {} : { model: modelV1(model) }) };
+	if (compaction === undefined) return row;
+	if (compaction === null) return { ...row, compaction };
+	const policy = policyV1(compaction);
+	if (compaction.modelOverrides === undefined) return { ...row, compaction: policy };
+	const modelOverrides = Object.fromEntries(
+		Object.entries(compaction.modelOverrides).map(([key, value]) => [key, policyV1(value)]),
+	);
+	return { ...row, compaction: { ...policy, modelOverrides } };
+}
+
+function conversationsV1<T extends ConversationInfo>(list: ListOf<T>) {
+	return {
+		...list,
+		rows: list.rows.map(({ persistent: _persistent, model, ...row }) => ({ ...row, model: modelV1(model) })),
+	};
+}
 
 /** Serves the agent kind on `host`. */
 export function serveAgentThing(host: FacetHost<PiRoamPrincipal>): void {
 	thingServer(host, AgentKind, {
+		accepts: {
+			1: {
+				state: {
+					model: modelV1,
+					conversations: conversationsV1,
+					subagents: conversationsV1,
+					archivedSubagents: conversationsV1,
+					settings: (list) => ({ ...list, rows: list.rows.map(settingV1) }),
+				},
+				methods: {
+					setModel: { args: (old) => old },
+					setCompaction: { args: (old) => old },
+					addAgent: { args: (old) => old },
+				},
+			},
+		},
 		implement: ({ thing: agentThing, workspace, caller, self }) => {
 			const store = self.get(AgentStore, {});
 			const facts = self.get(FactsPublisher, {});
@@ -34,7 +80,8 @@ export function serveAgentThing(host: FacetHost<PiRoamPrincipal>): void {
 				location: self.derive([row], ([{ rows }]) => rows[0]?.location ?? null),
 				main: self.derive([row], ([{ rows }]) => rows[0]?.main ?? null),
 				setModel: async (args, ctx) => {
-					if (args.model !== null) await checkModel(runtime.value.host, session, args.model, ctx);
+					if (args.model !== null)
+						await checkModel(runtime.value.host, session, args.model, ctx, args.conversation);
 					return store.setModel({ agentThing, ...args }, ctx);
 				},
 				// Placed once: every write of the move stores the same spelling.
@@ -53,6 +100,7 @@ export function serveAgentThing(host: FacetHost<PiRoamPrincipal>): void {
 					return placed;
 				},
 				setCompaction: (args, ctx) => store.setCompaction({ agentThing, ...args }, ctx),
+				setMaxTurns: (args, ctx) => store.setMaxTurns({ agentThing, ...args }, ctx),
 				// Spawn's, the agents' only: a subagent's tools are the main agent's to choose.
 				setTools: (args, ctx) => store.setTools({ agentThing, ...args }, ctx),
 				archiveAgent: (args, ctx) => store.archive({ agentThing, ...args }, ctx),
@@ -71,7 +119,7 @@ export function serveAgentThing(host: FacetHost<PiRoamPrincipal>): void {
 				},
 			};
 		},
-		making: async ({ thing: agentThing, workspace, input: { model, location, standIn } }, ctx) => {
+		making: async ({ thing: agentThing, workspace, input: { model, location, standIn, maxTurns } }, ctx) => {
 			await (await ctx.get(AgentStore, {})).insert(
 				{
 					agentThing,
@@ -79,6 +127,7 @@ export function serveAgentThing(host: FacetHost<PiRoamPrincipal>): void {
 					model,
 					location: location.kind === "nowhere" ? null : location.location,
 					standIn: standIn ?? "",
+					...(maxTurns === undefined ? {} : { maxTurns }),
 				},
 				ctx,
 			);

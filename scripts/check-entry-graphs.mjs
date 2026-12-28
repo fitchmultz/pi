@@ -113,6 +113,7 @@ const BUDGETS = {
 			// replicatedState) reach its host runtime through the root barrel. Chord's context reaches pi-telemetry's root
 			// (index, noop, metrics, memory) for its NOOP telemetry default; harness/telemetry.ts is Durable's schema.
 			// The fork's target-model estimates replay signatures through ai/utils/transform-messages.ts.
+			// Provider request hooks mark the wrapped fetch via ai/utils/transport-fetch.ts.
 			// Shared retry backoff reaches the lean ai/utils/sleep.ts and abort.ts helpers, not the AI barrel.
 			// The Harness's request identity reaches pi-ai's utils/identity.ts and its version constant. Partial commits
 			// parse streamed tool-call arguments with pi-ai's utils/streaming-json.ts (and its json-parse.ts) to append what
@@ -122,7 +123,7 @@ const BUDGETS = {
 			// each conversation's newest entry and head marker (session/conversation-tails.ts). Group commit sends batches
 			// through `commit()`, or one `commit()` each (storage/commit-batch.ts), from a writer off the Session line
 			// (session/writer.ts) that gates reads by the keys of unpublished writes (session/keys.ts).
-			maxFiles: 126,
+			maxFiles: 127,
 			forbid: [
 				"packages/ai/src/index.ts",
 				"packages/ai/src/utils/string-enum.ts",

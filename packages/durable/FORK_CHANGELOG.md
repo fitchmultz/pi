@@ -9,6 +9,7 @@
 
 ### Added
 
+- Added live steering, persistent reasoning clocks, and separate cache and connection identities. Compaction now supports native summaries, passive reminders, and pruning of search-loaded tools. Prompt sections and tools can inspect the run’s resolved policy.
 - `FileInfo.mode` reports Unix permission bits when available.
 - `onYield` continuations accept document attachments.
 - `onYield` continuations accept inline video and video references.

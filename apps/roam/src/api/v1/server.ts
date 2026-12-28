@@ -86,6 +86,7 @@ export {
 	 */
 	processLock,
 } from "@earendil-works/chord/workers";
+export type { ProviderSummaryRequest } from "@earendil-works/pi-ai";
 // Durable's and pi-ai's roots whole, tied to the versions Pi Roam pins.
 export * from "@earendil-works/pi-ai";
 // When pi-ai's built-in model data was generated, read from its manifest alone (no provider loaded): a remote catalog
@@ -94,6 +95,7 @@ export { getBuiltinModelDataGeneratedAt } from "@earendil-works/pi-ai/providers/
 // OpenRouter's per-key model list over a catalog, without loading the provider or its model data: a login's own catalog
 // (the providers plugin's account catalogs).
 export { personalizeOpenRouterCatalog } from "@earendil-works/pi-ai/providers/openrouter-user-models";
+export { isGemini4OrLaterModelId } from "@earendil-works/pi-ai/utils/model-operations";
 // The page a browser lands on after an OAuth redirect, as pi-ai's own sign-ins show it: Auth's callback and every other
 // return a plugin serves look the same.
 export { OAUTH_PAGE_STYLE, type OAuthPageOptions, oauthPageHtml } from "@earendil-works/pi-ai/utils/oauth-page";
@@ -121,6 +123,7 @@ export {
 	connectionFetch,
 	DaemonCommandsExecutionEnv,
 	envPathsOn,
+	fetchWithEndpointHeaders,
 	forgetHostKey,
 	getJob,
 	type JobAttached,

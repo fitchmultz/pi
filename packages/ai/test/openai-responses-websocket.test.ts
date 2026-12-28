@@ -329,6 +329,38 @@ describe("openai-responses WebSocket mode", () => {
 		]);
 	});
 
+	it.each(["responses", "codex"])("uses an explicit %s connection key without prompt caching", async (route) => {
+		const context = normalizeContext({ messages: [{ role: "user", content: "hi", timestamp: 1 }] });
+		for (const [index, connectionKey] of ["socket-a", "socket-a", "socket-b"].entries()) {
+			harness.onSend((socket) => emitSimpleReply(socket, `response-${index}`, `msg-${index}`, "ok"));
+			const options = {
+				cacheRetention: "none",
+				sessionId: "shared",
+				connectionKey,
+				transport: "websocket",
+				maxRetries: 0,
+			} as const;
+			const event =
+				route === "codex"
+					? streamOpenAICodexResponses(
+							{
+								...createOpenAIModel(),
+								api: "openai-codex-responses",
+								provider: "openai-codex",
+								baseUrl: "https://chatgpt.com/backend-api",
+							},
+							context,
+							{ ...options, apiKey: `aaa.${codexTokenPayload}.bbb` },
+						)
+					: streamOpenAIResponses(createOpenAIModel(), context, { ...options, apiKey: "sk-test-key" });
+			expect((await event.result()).stopReason).toBe("stop");
+			expect(harness.sent[index]?.payload.prompt_cache_key).toBeUndefined();
+		}
+		expect(harness.sockets).toHaveLength(2);
+		expect(harness.sent[1]?.socketId).toBe(harness.sent[0]?.socketId);
+		expect(harness.sent[2]?.socketId).not.toBe(harness.sent[0]?.socketId);
+	});
+
 	// #12444: the current output limit must travel with the delta without invalidating its baseline.
 	it("reuses one session socket across turns when reasoning effort and the output limit change", async () => {
 		const model = createOpenAIModel();

@@ -27,8 +27,8 @@ import {
 	SessionModels,
 } from "./contract.ts";
 import { messages } from "./messages.ts";
-import { modelOffer } from "./model-offer.ts";
-import { ModelProviderModels } from "./own.ts";
+import { modelOffer, type OfferedModel } from "./model-offer.ts";
+import { ModelProviderModels, PinnedModel } from "./own.ts";
 
 /** The model a new session uses while Session defaults name none: the first offered, at the medium level. */
 export { firstOffered } from "./first-offered.ts";
@@ -51,6 +51,8 @@ export type ModelPickerVariant = "field" | "ghost" | "rows";
  * focus goes once a list closes, and its triggers' look.
  */
 export type ModelPickerProps = {
+	/** Worker-reported choice for displaying inherited reasoning without changing the saved choice. */
+	readonly applied?: ModelChoice | null | undefined;
 	readonly models: readonly ProviderRows[] | undefined;
 	readonly value: ModelChoice | null;
 	/** Without it the choice is plain text. */
@@ -121,12 +123,18 @@ export type ProviderMarkProps = {
  */
 export const ProviderMark = providersWeb.component<ProviderMarkProps>("provider-mark");
 
+/** A page's provider retains its lookup scope even when all its models are hidden. */
+type PageProviderRows = ProviderRows & {
+	readonly at?: { readonly workspace: WorkspaceId; readonly agents: "own" | "new" };
+};
+
 /**
  * What `ModelCommands` takes: the choice its holder can change (`value`), the models (`undefined` while loading), and
  * how the holder takes a change (`onChange`, as the picker's: the composer's shows at once).
  */
 export type ModelCommandsProps = {
-	readonly models: readonly ProviderRows[] | undefined;
+	readonly applied?: ModelChoice | null | undefined;
+	readonly models: readonly PageProviderRows[] | undefined;
 	readonly value: ModelChoice | null;
 	readonly onChange: (choice: ModelChoice) => void;
 };
@@ -220,6 +228,32 @@ export type PromptCacheSettingsProps = {
  */
 export const PromptCacheSettings = providersWeb.component<PromptCacheSettingsProps>("prompt-cache-settings");
 
+/** The chosen model's capabilities, looking up an unlisted choice without adding it to the picker. */
+export function useChosenModel(
+	models: readonly PageProviderRows[] | undefined,
+	choice: ModelChoice | null | undefined,
+): (OfferedModel & { readonly workspace?: WorkspaceId }) | undefined {
+	return useModelLookup(models, choice) ?? undefined;
+}
+
+/** A pending private lookup (null) is distinct from a missing model (undefined). */
+function useModelLookup(
+	models: readonly PageProviderRows[] | undefined,
+	choice: ModelChoice | null | undefined,
+): (OfferedModel & { readonly workspace?: WorkspaceId }) | null | undefined {
+	const row = choice && models?.find((row) => row.provider === choice.provider);
+	const listed = row?.models.find((entry) => entry.model === choice?.model);
+	const params =
+		choice && row?.at && !listed ? { ...row.at, provider: choice.provider, model: choice.model } : undefined;
+	const hold = useHeld(PinnedModel, params, ["status"]);
+	if (params && hold.kind === "loading") return null;
+	const pinned = hold.kind === "ready" ? hold.held.data.status : null;
+	const model = listed ?? pinned?.model;
+	return row && model
+		? { providerLabel: row.name, model, workspace: pinned?.workspace ?? row.at?.workspace }
+		: undefined;
+}
+
 /**
  * What a host says above its field when `choice` can't answer among `models` (Max's Composer spec: a notice about a
  * state, no ×, gone with the state): no model offered here, or the choice no longer offered, and that messages get no
@@ -230,9 +264,10 @@ export function useModelNotice(
 	choice: ModelChoice | null | undefined,
 ): string | undefined {
 	const { t } = useMessages(messages);
+	const chosen = useModelLookup(models, choice);
 	if (models === undefined || choice === undefined) return undefined;
 	if (choice === null) return modelOffer(models, null) === "none" ? t("noModelsNotice", t("noProviders")) : undefined;
-	return modelOffer(models, choice) === "gone" ? t("modelGone", choice.model) : undefined;
+	return chosen === undefined ? t("modelGone", choice.model) : undefined;
 }
 
 /**
@@ -245,7 +280,7 @@ export type SessionModelsHold =
 	| { readonly kind: "loading" }
 	| { readonly kind: "unavailable"; readonly why: string }
 	| { readonly kind: "failed"; readonly error: string }
-	| { readonly kind: "ready"; readonly rows: readonly ProviderRows[] };
+	| { readonly kind: "ready"; readonly rows: readonly PageProviderRows[] };
 
 /** The models some agents in `workspace` may use (see `SessionModelsHold`). */
 export function useSessionModels(workspace: WorkspaceId | undefined, agents: "own" | "new"): SessionModelsHold {
@@ -289,8 +324,8 @@ const NONE: readonly ListedProvider[] = [];
  */
 function useRows(
 	list: ReadData<typeof SessionModels, typeof LIST> | undefined,
-	of: object | undefined,
-): readonly ProviderRows[] | undefined {
+	of: PageProviderRows["at"],
+): readonly PageProviderRows[] | undefined {
 	const listed = list?.listed.rows ?? NONE;
 	const params = useMemo(() => listed.map(({ provider }) => ({ provider })), [listed]);
 	const holds = useHeldEach(ModelProviderModels, params, MODELS);
@@ -302,13 +337,19 @@ function useRows(
 	const shown = (complete && settled) || answered === of;
 	return useMemo(() => {
 		if (!shown) return undefined;
-		const rows: ProviderRows[] = [];
+		const rows: PageProviderRows[] = [];
 		for (const [at, { provider, name }] of listed.entries()) {
 			const hold = holds[at];
 			if (hold?.kind !== "ready") continue;
 			const { providerName, models } = hold.held.data;
-			rows.push({ provider, name, providerName, models: models.rows });
+			rows.push({
+				provider,
+				name,
+				providerName,
+				models: models.rows,
+				at: of,
+			});
 		}
 		return rows;
-	}, [shown, listed, holds]);
+	}, [shown, listed, holds, of]);
 }

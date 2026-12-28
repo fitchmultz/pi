@@ -65,6 +65,43 @@ describe("HarnessSettings", () => {
 		const own = runSettings([entry<RunSettings>("queues", { steeringMode: "one-at-a-time" })], reporting().context);
 		assert.deepEqual(own, { steeringMode: "one-at-a-time", followUpMode: "all" });
 	});
+	it("validates typed stream options and agent run policy defaults, dropping and reporting invalid entries", () => {
+		const valid = reporting();
+		const composed = runSettings(
+			[
+				entry<RunSettings>("stream-ctrl", {
+					stream: { thinkingDisplay: "omitted", serviceTier: "priority", disableContinuation: true },
+					agent: { maxTurns: 8, persistence: "persistent", renewPersistentDeadline: true },
+				}),
+			],
+			valid.context,
+		);
+		assert.deepEqual(composed.stream, {
+			thinkingDisplay: "omitted",
+			serviceTier: "priority",
+			disableContinuation: true,
+		});
+		assert.deepEqual(composed.agent, { maxTurns: 8, persistence: "persistent", renewPersistentDeadline: true });
+		assert.deepEqual(valid.reports, []);
+
+		const invalid = reporting();
+		const sanitized = runSettings(
+			[
+				entry<RunSettings>("bad", {
+					stream: {
+						thinkingDisplay: "bogus" as never,
+						serviceTier: "warp" as never,
+						disableContinuation: "yes" as never,
+					},
+					agent: { maxTurns: 0, persistence: "forever" as never, renewPersistentDeadline: 1 as never },
+				}),
+			],
+			invalid.context,
+		);
+		assert.deepEqual(sanitized.stream, {});
+		assert.deepEqual(sanitized.agent, {});
+		assert.equal(invalid.reports.length, 6);
+	});
 });
 
 describe("a session input", () => {

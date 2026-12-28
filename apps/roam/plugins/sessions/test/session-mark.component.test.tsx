@@ -107,6 +107,7 @@ describe("a session row's status mark", () => {
 			restart_limit: "Interrupted too often",
 			nothing_to_answer: "Nothing to answer",
 			turn_limit: "Reached its turn limit",
+			persistent_deadline: "Reached its persistent reasoning deadline",
 			"The disk is full": "The disk is full",
 		};
 		const page = await componentPage({ builtIns: [] });

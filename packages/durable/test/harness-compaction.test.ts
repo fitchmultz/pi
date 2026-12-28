@@ -19,11 +19,13 @@ import {
 	CompactionTask,
 	type ContextView,
 	type Conversation,
+	calculateContextTokens,
 	createSession,
 	defineDoc,
 	defineTask,
 	defineTool,
 	type EntryRecord,
+	estimateContentTokens,
 	GenerationTask,
 	type Harness,
 	type JsonObject,
@@ -32,6 +34,7 @@ import {
 	MemoryStorage,
 	ProviderDoc,
 	type RunEnd,
+	type StorageWrite,
 	type SubmissionId,
 	type TaskId,
 	UsageDoc,
@@ -111,7 +114,7 @@ function script(setup: ChatSetup): Script {
 					model?: { id: string },
 				) => {
 					const request = { messages: [...transcript.messages], options, model: model!.id };
-					const summary = isSummaryRequest(request.messages);
+					const summary = options?.providerSummary !== undefined || isSummaryRequest(request.messages);
 					(summary ? result.summaryRequests : result.agentRequests).push(request);
 					const step = (summary ? result.summaries : result.agent).shift();
 					if (step === undefined) throw new Error(`No scripted ${summary ? "summary" : "agent"} response`);
@@ -137,7 +140,14 @@ const failure = (errorMessage: string) => fauxAssistantMessage("", { stopReason:
 const OVERFLOW = "prompt is too long: 250000 tokens > 200000 maximum";
 
 /** Small thresholds: no automatic compaction unless a test enables it. */
-const MANUAL: CompactionPolicy = { enabled: false, reserveTokens: 1000, keepRecentTokens: 150, backgroundTokens: 0 };
+const MANUAL: CompactionPolicy = {
+	providerSummary: "off",
+	pruneSearchTools: true,
+	enabled: false,
+	reserveTokens: 1000,
+	keepRecentTokens: 150,
+	backgroundTokens: 0,
+};
 
 type Chat = {
 	readonly harness: Harness;
@@ -245,6 +255,24 @@ function view(entries: EntryRecord[], head?: EntryRecord): ContextView {
 }
 
 describe("range selection", () => {
+	it("prices only replayable signatures and keeps an unsent media turn together", () => {
+		const signed = assistant("ok");
+		signed.content.unshift({ type: "thinking", thinking: "plan", thinkingSignature: "x".repeat(350) });
+		const visible = estimateContentTokens(signed);
+		expect(calculateContextTokens([signed])).toBe(visible + 400);
+		expect(calculateContextTokens([signed], { provider: "another" })).toBe(visible);
+		const entries = [
+			entry("pi.user", [user("old")]),
+			entry("pi.assistant", [assistant("accepted")]),
+			entry("pi.user", [user("description")]),
+			entry("pi.user", [
+				{ role: "user", timestamp: 1, content: [{ type: "image", mimeType: "image/png", data: "AA==" }] },
+			]),
+			entry("pi.user", [user(text("caption", 200))]),
+		];
+		expect(selectCut(view(entries), 50)).toBe(2);
+	});
+
 	it("keeps about keepRecentTokens and cuts at the first candidate at or after the budget (spec §8.7 example)", () => {
 		const entries = [
 			entry("pi.user", [user(text("1", 10))]),
@@ -289,6 +317,21 @@ describe("range selection", () => {
 		// The budget is reached at a1; the display-only entry after it is skipped for the assistant a2.
 		expect(selectCut(view(entries), 150)).toBe(1);
 		expect(selectCut(view(entries), 50)).toBe(3);
+	});
+
+	it("declines a cut when the last signed call and result exceed the replay ceiling", () => {
+		const signed = assistant("a", ["c"]);
+		signed.content.unshift({ type: "thinking", thinking: "brief", thinkingSignature: "s".repeat(5000) });
+		const entries = [
+			entry("pi.user", [user("go")]),
+			entry("pi.assistant", [signed]),
+			entry("pi.tool-result", [toolResult("c", "result")]),
+		];
+		expect(selectCut(view(entries), 100)).toBeUndefined();
+		entries[2] = entry("pi.tool-result", [toolResult("c", text("large", 200))]);
+		expect(selectCut(view(entries), 100)).toBeUndefined();
+		entries.push(entry("pi.user", [user("next")]));
+		expect(selectCut(view(entries), 100)).toBe(3);
 	});
 
 	it("keeps a huge last tool result together with its assistant", () => {
@@ -361,6 +404,180 @@ describe("range selection", () => {
 	});
 });
 
+describe("native summaries and passive reminders", () => {
+	it("pins one policy for the prompt and tools, then resolves the next run afresh", async () => {
+		const chat = await open();
+		const seen: number[] = [];
+		addSection(chat.setup.registry, "budget", ({ agent, policy }) => {
+			seen.push(agent.policy.keepRecentTokens, policy.keepRecentTokens);
+			chat.setup.settings.compaction = { ...MANUAL, keepRecentTokens: 500 };
+			return undefined;
+		});
+		addTool(
+			chat.setup.registry,
+			defineTool({
+				name: "inspect_budget",
+				description: "Read budget",
+				parameters: obj({}),
+				async execute(_args, api, ctx) {
+					seen.push(api.policy.keepRecentTokens, (await api.agent(ctx)).policy.keepRecentTokens);
+					return { output: [] };
+				},
+			}),
+		);
+		chat.faux.agent.push(fauxAssistantMessage([fauxToolCall("inspect_budget", {})], { stopReason: "toolUse" }));
+		await turn(chat, "read the budget", "done");
+		await turn(chat, "and now?", "new run");
+		expect(seen).toEqual([150, 150, 150, 150, 150, 150, 500, 500]);
+		await chat.harness.close(context);
+	});
+
+	for (const [api, mode] of [
+		["anthropic-messages", "prefix"],
+		["openai-responses", "window"],
+	] as const) {
+		it(`projects a ${mode} block once with its original declarations and boundary`, async () => {
+			const setup = chatSetup({ api });
+			const model = setup.models.getModel("faux", "faux-1")!;
+			Object.assign(model, {
+				underlyingProvider: "wire",
+				compat: {
+					supportsMidConvoEffort: true,
+					supportsMidConvoSystemMessages: true,
+					supportsAdditionalTools: true,
+					supportsMidConvoToolChanges: true,
+				},
+			});
+			const chat = await open({ policy: { ...MANUAL, providerSummary: mode } }, setup);
+			await history(chat);
+			const block: JsonObject =
+				mode === "prefix"
+					? { type: "compaction", content: "summary", signature: "sig" }
+					: { type: "compaction", encrypted_content: "opaque" };
+			chat.faux.summaries.push({
+				...answer(""),
+				providerSummary: { provider: "wire", api, model: model.id, block },
+			});
+			const outcome = await result(chat, await chat.root.compact("focus", context));
+			expect(outcome.status).toBe("completed");
+			const options = chat.faux.summaryRequests[0]!.options!;
+			expect(options.providerSummary).toEqual({ instructions: "focus" });
+			expect(options.disableContinuation).toBe(true);
+			const live = chat.faux.agentRequests.at(-1)!.options!;
+			expect(options.sessionId).toBe(live.sessionId);
+			expect(options.connectionKey).toBe(mode === "window" ? `compaction:${live.connectionKey}` : undefined);
+			const compacted = await chat.root.context(context);
+			expect(compacted.messages[0]).toMatchObject({
+				role: "system",
+				sections: { preamble: "You are helpful." },
+				providerSummary: { block, scope: mode },
+			});
+			expect(
+				compacted.messages.filter((message) => message.role === "system" && message.providerSummaryBoundary),
+			).toHaveLength(mode === "window" ? 1 : 0);
+			expect(firstUserText(compacted.messages)).toContain("u3");
+			await turn(chat, "next", "ok");
+			const next = chat.faux.agentRequests.at(-1)!.messages;
+			expect(next.filter((message) => message.role === "system" && message.sections?.preamble)).toHaveLength(1);
+			expect(next.at(-1)).toMatchObject({ role: "user", content: "next" });
+			await chat.harness.close(context);
+		});
+	}
+
+	it("falls back to a text summary when the native reply is empty", async () => {
+		const setup = chatSetup({ api: "openai-responses" });
+		Object.assign(setup.models.getModel("faux", "faux-1")!, {
+			compat: { supportsMidConvoEffort: true, supportsMidConvoSystemMessages: true, supportsAdditionalTools: true },
+		});
+		const chat = await open({ policy: { ...MANUAL, providerSummary: "window" } }, setup);
+		await history(chat);
+		chat.faux.summaries.push(answer(""), summary("fallback"));
+		await result(chat, await chat.root.compact(undefined, context));
+		expect(chat.faux.summaryRequests).toHaveLength(2);
+		expect(firstUserText((await chat.root.context(context)).messages)).toContain("fallback");
+		await chat.harness.close(context);
+	});
+
+	it.each(["prepare", "answer"])("keeps the answer when a passive reminder fails during %s", async (phase) => {
+		const error = new Error("note unavailable");
+		let calls = 0;
+		const chat = await open({
+			contextWindow: 2000,
+			policy: {
+				...MANUAL,
+				enabled: true,
+				softReminder: {
+					threshold: 0.15,
+					hook: () => {
+						calls++;
+						throw error;
+					},
+				},
+			},
+		});
+		await turn(chat, phase === "prepare" ? text("input", 200) : "tiny", text("answer", 200));
+		expect(calls).toBe(1);
+		expect(chat.faux.agentRequests).toHaveLength(1);
+		expect((await kinds(chat.root)).at(-1)).toBe("pi.assistant");
+		await chat.harness.close(context);
+	});
+
+	it.each(["prepare", "answer"])("keeps the answer when storage refuses a reminder during %s", async (phase) => {
+		let refused = 0;
+		class LimitedStorage extends ControlledStorage {
+			async checkAdmission(writes: readonly StorageWrite[]): Promise<boolean> {
+				if (!writes.some((write) => write.type === "entry" && write.value.kind === "app.oversized")) return true;
+				refused++;
+				return false;
+			}
+		}
+		const storage = new LimitedStorage();
+		const chat = await open({
+			storage,
+			contextWindow: 2000,
+			policy: {
+				...MANUAL,
+				enabled: true,
+				softReminder: { threshold: 0.15, hook: () => ({ key: "note", entry: { kind: "app.oversized" } }) },
+			},
+		});
+		await turn(chat, phase === "prepare" ? text("input", 200) : "tiny", text("answer", 200));
+		expect(refused).toBe(1);
+		expect(chat.faux.agentRequests).toHaveLength(1);
+		expect((await kinds(chat.root)).at(-1)).toBe("pi.assistant");
+		expect(await kinds(chat.root)).not.toContain("app.oversized");
+		await chat.harness.close(context);
+	});
+
+	it("commits one passive reminder per threshold epoch and rearms at compaction", async () => {
+		let calls = 0;
+		const chat = await open({
+			contextWindow: 2000,
+			policy: {
+				...MANUAL,
+				enabled: true,
+				softReminder: {
+					threshold: 0.15,
+					hook: () => {
+						calls++;
+						return { key: "note", entry: { kind: "app.note", data: { count: calls } } };
+					},
+				},
+			},
+		});
+		await history(chat);
+		expect(calls).toBe(1);
+		expect((await kinds(chat.root)).filter((kind) => kind === "app.note")).toHaveLength(1);
+		expect(chat.faux.agentRequests).toHaveLength(3);
+		chat.faux.summaries.push(summary("compact"));
+		await result(chat, await chat.root.compact(undefined, context));
+		await turn(chat, text("next", 200), "ok");
+		expect(calls).toBe(2);
+		expect(chat.faux.agentRequests).toHaveLength(4);
+		await chat.harness.close(context);
+	});
+});
+
 describe("serialization", () => {
 	it("writes a transcript, truncates tool results, and omits system messages and thinking", () => {
 		const call = fauxToolCall("read", { path: "a.ts" }, { id: "c" });
@@ -426,8 +643,10 @@ describe("manual compaction", () => {
 		expect(prompt.endsWith("\n\nAdditional focus: focus on files")).toBe(true);
 		expect(request.options).toMatchObject({
 			cacheRetention: "none",
+			disableContinuation: true,
 			sessionId: (await chat.harness.snapshot(ProviderDoc, chat.root.id, context))!.sessionId,
 		});
+		expect(request.options?.connectionKey).toBeUndefined();
 		expect(request.options?.deferred).toBeUndefined();
 
 		// The summarizer's spend is in the ledger, and nothing counts it again later.
@@ -951,13 +1170,20 @@ describe("compaction outcomes", () => {
 
 /** Background threshold at 500 and blocking threshold at 1500 tokens of a 2000-token window. */
 const BACKGROUND: CompactionPolicy = {
+	...MANUAL,
 	enabled: true,
 	reserveTokens: 500,
 	keepRecentTokens: 150,
 	backgroundTokens: 1000,
 };
 /** Blocking threshold at 700 tokens of a 1000-token window, no background compaction. */
-const BLOCKING: CompactionPolicy = { enabled: true, reserveTokens: 300, keepRecentTokens: 150, backgroundTokens: 0 };
+const BLOCKING: CompactionPolicy = {
+	...MANUAL,
+	enabled: true,
+	reserveTokens: 300,
+	keepRecentTokens: 150,
+	backgroundTokens: 0,
+};
 
 async function compactionTasks(chat: Chat) {
 	const inspection = await chat.harness.inspect(context);
@@ -965,6 +1191,52 @@ async function compactionTasks(chat: Chat) {
 }
 
 describe("background threshold compaction", () => {
+	it.each(["blocking", "background", "overflow"])(
+		"prunes searched tools on placement during %s compaction",
+		async (mode) => {
+			const chat = await open({ contextWindow: mode === "blocking" ? 1000 : 2000 });
+			addTool(
+				chat.setup.registry,
+				defineTool({
+					name: "lookup",
+					description: "Lookup",
+					deferred: true,
+					parameters: obj({}),
+					execute: async () => ({ output: [] }),
+				}),
+			);
+			addTool(
+				chat.setup.registry,
+				defineTool({
+					name: "tool_search",
+					description: "Search",
+					parameters: obj({}),
+					execute: async () => ({ output: [], control: { addTools: ["lookup"] } }),
+				}),
+			);
+			chat.faux.agent.push(fauxAssistantMessage([fauxToolCall("tool_search", {})], { stopReason: "toolUse" }));
+			await history(chat);
+			expect((await chat.root.agent(context)).tools.some((tool) => tool.name === "lookup")).toBe(true);
+			chat.setup.settings.compaction = mode === "background" ? BACKGROUND : BLOCKING;
+			if (mode === "overflow") chat.faux.agent.push(failure(OVERFLOW));
+			const gate = deferred();
+			const reached = deferred();
+			chat.faux.agent.push(gated(gate, answer("done"), reached));
+			chat.faux.summaries.push(summary());
+			const input = await chat.root.submit({ type: "input", content: text("u4", 200) }, context);
+			await reached.promise;
+			await waitFor(async () => (await live(chat)).compactions === undefined);
+			if (mode === "background")
+				expect((await chat.harness.snapshot(AgentDoc, chat.root.id, context))?.searchTools).toHaveLength(1);
+			gate.resolve();
+			expect((await input.wait(context)).status).toBe("done");
+			expect((await chat.root.context(context)).head?.kind).toBe("pi.compaction");
+			expect((await chat.harness.snapshot(AgentDoc, chat.root.id, context))?.searchTools).toEqual([]);
+			expect((await chat.root.agent(context)).tools.some((tool) => tool.name === "lookup")).toBe(false);
+			await chat.harness.close(context);
+		},
+	);
+
 	it("starts above the background threshold without blocking the run; idle waits and Esc ignore it", async () => {
 		const chat = await open({ contextWindow: 2000 });
 		await history(chat);
@@ -2096,7 +2368,7 @@ describe("compaction edge cases", () => {
 		await chat.harness.close(context);
 	});
 
-	it("keeps a background summary queued through a retry backoff while a blocking compaction wins", async () => {
+	it("keeps the run policy through a retry even when a later setting would block", async () => {
 		const chat = await open({ contextWindow: 2000 });
 		await history(chat);
 		chat.setup.settings.compaction = BACKGROUND;
@@ -2113,7 +2385,7 @@ describe("compaction edge cases", () => {
 		chat.faux.agent.push(answer("a4"));
 		const input = await chat.root.submit({ type: "input", content: text("u4", 100) }, context);
 		await Promise.all([failed.promise, summaryReached.promise]);
-		// During the backoff: the background summary queues, and the thresholds drop so the retry blocks.
+		// The pending request retains its policy even when the host changes the next run’s thresholds.
 		await waitFor(async () => (await live(chat)).generation?.retry !== undefined);
 		const [background] = await compactionTasks(chat);
 		summaryGate.resolve();
@@ -2125,8 +2397,9 @@ describe("compaction edge cases", () => {
 		expect((await submission.status(context)).status).toBe("queued");
 		chat.setup.settings.compaction = { ...BACKGROUND, reserveTokens: 1500, keepRecentTokens: 50 };
 		expect((await input.wait(context)).status).toBe("done");
-		expect(firstUserText(chat.faux.agentRequests.at(-1)!.messages)).toContain("BLOCKING");
-		expect(await submission.wait(context)).toMatchObject({ status: "unanswered", reason: "stale" });
+		expect(firstUserText(chat.faux.agentRequests.at(-1)!.messages)).toContain("u1");
+		expect(await submission.wait(context)).toMatchObject({ status: "done" });
+		expect(firstUserText((await chat.root.context(context)).messages)).toContain("BACKGROUND");
 		await chat.harness.close(context);
 	});
 
@@ -2346,26 +2619,27 @@ describe("compaction pinning, silent overflow, and late policy changes", () => {
 		});
 	}
 
-	it("sends the request when a blocking compaction finds nothing under a policy changed after preparation", async () => {
+	it("uses the same policy in prompt assembly and blocking compaction", async () => {
 		const chat = await open({ contextWindow: 1000 });
 		await history(chat);
 		chat.setup.settings.compaction = BLOCKING;
 		let changed = false;
 		addSection(chat.setup.registry, "policy", async () => {
-			// Rendering runs after preparation read the policy; the compaction reads this one.
+			// Rendering changes the host settings, not this run’s policy.
 			if (!changed) {
 				changed = true;
 				chat.setup.settings.compaction = { ...BLOCKING, keepRecentTokens: 100_000 };
 			}
 			return "p";
 		});
+		chat.faux.summaries.push(summary("PINNED"));
 		await turn(chat, text("u4", 200), "a4");
 		const compactions = (await chat.harness.inspect(context)).tasks.filter(
 			(task) => task.record.kind === "pi.compaction",
 		);
 		expect(compactions).toEqual([]);
-		expect(chat.faux.summaryRequests).toHaveLength(0);
-		expect((await kinds(chat.root)).includes("pi.compaction")).toBe(false);
+		expect(chat.faux.summaryRequests).toHaveLength(1);
+		expect(firstUserText(chat.faux.agentRequests.at(-1)!.messages)).toContain("PINNED");
 		await chat.harness.close(context);
 	});
 });

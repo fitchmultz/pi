@@ -16,13 +16,21 @@ import { join } from "node:path";
 import { StatementSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import type { EntryId } from "@earendil-works/pi-durable";
-import { BACKGROUND_CONTEXT as context, type SessionId } from "@earendil-works/pi-roam/v1";
+import { checkValue, BACKGROUND_CONTEXT as context, type SessionId } from "@earendil-works/pi-roam/v1";
 import { Machine } from "@earendil-works/pi-roam/v1/environments";
 import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
 import { ModelProvider } from "@earendil-works/pi-roam/v1/providers";
 import { ids, ROOT_CONVERSATION } from "@earendil-works/pi-roam/v1/testing";
 import { eventually } from "../../../test/until.ts";
-import { AgentKind, type AgentThingId, type ConversationInfo, type RunState } from "../contract.ts";
+import {
+	AgentKind,
+	type AgentThingId,
+	CompactionSettings,
+	type ConversationInfo,
+	type RunState,
+	Send,
+	ServerInput,
+} from "../contract.ts";
 import type { Report } from "../own.ts";
 import { fence } from "../store.ts";
 import { type SessionsServer, sessionsServer } from "./sessions.ts";
@@ -872,5 +880,125 @@ describe("the things a choice names", () => {
 			own.items.map(({ agentThing, machine, provider }) => `${agentThing} ${machine} ${provider}`),
 			["a1 m1 "],
 		);
+	});
+});
+describe("maxTurns, compaction providerSummary, and persistent status", () => {
+	it("sets and clears session default maxTurns separately from an explicit conversation override on row.main", async () => {
+		const session = await s.session("Turns");
+		const agent = await s.agentOf(session);
+
+		// Session-wide default (conversation omitted).
+		await s.store.setMaxTurns({ agentThing: agent, maxTurns: 12 }, context);
+		assert.equal((await s.store.desired.one.page({ agentThing: agent }, 1, context)).items[0]?.maxTurns, 12);
+
+		// Explicit conversation === row.main writes ONLY the per-conversation override, leaving session default intact.
+		await s.store.setMaxTurns({ agentThing: agent, conversation: ROOT_CONVERSATION, maxTurns: 4 }, context);
+		assert.equal((await s.store.desired.one.page({ agentThing: agent }, 1, context)).items[0]?.maxTurns, 12);
+		assert.deepEqual((await s.store.settings.ofAgentThing.page({ agentThing: agent }, 10, context)).items, [
+			{ conversation: ROOT_CONVERSATION, maxTurns: 4 },
+		]);
+
+		// Clearing row.main's explicit override with null does NOT clear the session default.
+		await s.store.setMaxTurns({ agentThing: agent, conversation: ROOT_CONVERSATION, maxTurns: null }, context);
+		assert.equal((await s.store.desired.one.page({ agentThing: agent }, 1, context)).items[0]?.maxTurns, 12);
+		assert.deepEqual((await s.store.settings.ofAgentThing.page({ agentThing: agent }, 10, context)).items, [
+			{ conversation: ROOT_CONVERSATION, maxTurns: null },
+		]);
+
+		// Clearing the session default itself (conversation omitted) clears agents.maxTurns.
+		await s.store.setMaxTurns({ agentThing: agent, maxTurns: null }, context);
+		assert.equal((await s.store.desired.one.page({ agentThing: agent }, 1, context)).items[0]?.maxTurns, undefined);
+	});
+
+	it("stores providerSummary/pruneSearchTools in compaction and persistent status across active/inactive reports", async () => {
+		const session = await s.session("Persistent");
+		const agent = await s.agentOf(session);
+		s.current.set(session, "w1");
+		await s.store.setCompaction(
+			{
+				agentThing: agent,
+				conversation: ROOT_CONVERSATION,
+				compaction: { providerSummary: "prefix", pruneSearchTools: true, reserveTokens: 2048 },
+			},
+			context,
+		);
+		assert.deepEqual((await s.store.settings.ofAgentThing.page({ agentThing: agent }, 10, context)).items, [
+			{
+				conversation: ROOT_CONVERSATION,
+				compaction: { providerSummary: "prefix", pruneSearchTools: true, reserveTokens: 2048 },
+			},
+		]);
+
+		const activePersistent = {
+			active: true,
+			clock: "client" as const,
+			startedAt: ids.epochMs(1000),
+			deadlineAt: ids.epochMs(5000),
+			renewOnDeadline: false,
+		};
+		assert.equal(
+			await report(
+				session,
+				"w1",
+				whole(1, { conversations: [{ ...conversation(ROOT_CONVERSATION), persistent: activePersistent }] }),
+			),
+			"applied",
+		);
+		const listedActive = (await s.store.conversations.ofAgentThing.page({ agentThing: agent }, 10, context)).items[0];
+		assert.deepEqual(listedActive?.persistent, activePersistent);
+
+		assert.equal(
+			await report(
+				session,
+				"w1",
+				changes(2, {
+					run: { kind: "failed", reason: "persistent_deadline", detail: "Deadline reached" },
+					conversations: [
+						{
+							...conversation(ROOT_CONVERSATION, {
+								kind: "failed",
+								reason: "persistent_deadline",
+								detail: "Deadline reached",
+							}),
+							persistent: { active: false },
+						},
+					],
+				}),
+			),
+			"applied",
+		);
+		const listedInactive = (await s.store.conversations.ofAgentThing.page({ agentThing: agent }, 10, context))
+			.items[0];
+		assert.deepEqual(listedInactive?.persistent, { active: false });
+		assert.deepEqual(listedInactive?.run, {
+			kind: "failed",
+			reason: "persistent_deadline",
+			detail: "Deadline reached",
+		});
+	});
+
+	it("validates maxTurns and compaction policy fields on session wire schemas", () => {
+		assert.equal(checkValue(Send, { parts: ["hi"], whenBusy: "steer", requestId: "r1", maxTurns: 3 }), undefined);
+		assert.notEqual(checkValue(Send, { parts: ["hi"], whenBusy: "steer", requestId: "r1", maxTurns: 0 }), undefined);
+		assert.equal(
+			checkValue(ServerInput, {
+				text: "hi",
+				author: { kind: "plugin", plugin: "acme.ci", name: "CI" },
+				requestId: "r2",
+				maxTurns: 2,
+			}),
+			undefined,
+		);
+		assert.notEqual(
+			checkValue(ServerInput, {
+				text: "hi",
+				author: { kind: "plugin", plugin: "acme.ci", name: "CI" },
+				requestId: "r2",
+				maxTurns: -1,
+			}),
+			undefined,
+		);
+		assert.equal(checkValue(CompactionSettings, { providerSummary: "window", pruneSearchTools: false }), undefined);
+		assert.notEqual(checkValue(CompactionSettings, { providerSummary: "invalid" }), undefined);
 	});
 });

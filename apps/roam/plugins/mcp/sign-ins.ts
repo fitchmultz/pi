@@ -9,6 +9,7 @@
 // checks who may.
 
 import {
+	bytes,
 	type Context,
 	type Ctx,
 	type FacetHost,
@@ -27,6 +28,7 @@ import {
 	reportError,
 	str,
 	until,
+	uuidv7,
 	withCancel,
 } from "@earendil-works/pi-roam/v1";
 import { AttemptId } from "@earendil-works/pi-roam/v1/auth";
@@ -40,9 +42,9 @@ import {
 	ThingKinds,
 } from "@earendil-works/pi-roam/v1/server";
 import { saveSignInCredential } from "@earendil-works/pi-roam/v1/server/auth";
-import { Secrets } from "@earendil-works/pi-roam/v1/server/secrets";
+import { MAX_SECRET_VALUE_BYTES, Secrets } from "@earendil-works/pi-roam/v1/server/secrets";
 import { type McpSignInSource, McpSignInSources } from "./contract.server.ts";
-import { McpAlias, McpServerId, McpServerKind, McpTransport } from "./contract.ts";
+import { isValidSecretName, McpAlias, McpServerId, McpServerKind, McpTransport, SecretName } from "./contract.ts";
 import type { McpCredential } from "./credential.ts";
 import { messages } from "./messages.ts";
 import { changed, MCP_FLOW } from "./own.ts";
@@ -92,6 +94,13 @@ export const McpSignIns = mcpPlugin.local("sign-ins", {
 		keep: method(obj({ server: McpServerId, person: PersonId, attempt: AttemptId })),
 		/** Drops MCP server `server`'s sign-in. Safe to repeat. */
 		drop: method(obj({ server: McpServerId })),
+		/**
+		 * Stores or updates named secret `name` of MCP server `server` in Roam Secrets, persisting only its opaque token
+		 * and bumping its revision so live connections refresh.
+		 */
+		putSecret: method(obj({ server: McpServerId, name: SecretName, value: bytes({ max: MAX_SECRET_VALUE_BYTES }) })),
+		/** Removes named secret `name` of MCP server `server` from the store and Roam Secrets. Safe to repeat. */
+		deleteSecret: method(obj({ server: McpServerId, name: SecretName })),
 	},
 });
 
@@ -107,11 +116,14 @@ export function serveSignIns(host: FacetHost<PiRoamPrincipal>): void {
 		const refusedMoves = self.writable<Readonly<Record<string, Problem>>>({});
 		self.open(
 			async (ctx) => {
-				// Every secret of a server but the one it keeps goes (one a sign-in cancelled meanwhile put too).
+				// Every secret of a server but its active sign-in and named secret bindings goes.
 				for (const server of await store.ids({}, ctx)) {
-					// The store's token, `""` while the server keeps no sign-in: then none is kept.
-					const token = (await store.servers.get(server, ctx))?.token ?? "";
-					await secrets.keepOnly({ thing: server, tokens: token === "" ? [] : [token] }, ctx);
+					const stored = await store.servers.get(server, ctx);
+					const kept = [
+						...(stored?.token ? [stored.token] : []),
+						...Object.values(stored?.secrets ?? {}).map(({ token }) => token),
+					];
+					await secrets.keepOnly({ thing: server, tokens: kept }, ctx);
 				}
 			},
 			() => {},
@@ -337,6 +349,31 @@ export function serveSignIns(host: FacetHost<PiRoamPrincipal>): void {
 			},
 			drop: async ({ server }, ctx) => {
 				await store.dropToken({ server }, ctx);
+				await cleanUp(server, ctx);
+				return null;
+			},
+			putSecret: async ({ server, name, value }, ctx) => {
+				if (!isValidSecretName(name)) throw invalid("args", "mcp: malformed secret name");
+				const copy = new Uint8Array(value);
+				try {
+					// Always write under a fresh token before committing the new binding so a crash or store failure
+					// leaves the previous token and revision intact (and `open()`'s `keepOnly` sweeps any orphan).
+					const token = await secrets.put({ thing: server, value: copy }, ctx);
+					try {
+						await store.setSecretToken({ server, name, token, revision: uuidv7() }, ctx);
+					} catch (error) {
+						await secrets.remove({ thing: server, token }, ctx).catch(() => undefined);
+						throw error;
+					}
+					await cleanUp(server, ctx);
+					return null;
+				} finally {
+					copy.fill(0);
+				}
+			},
+			deleteSecret: async ({ server, name }, ctx) => {
+				if (!isValidSecretName(name)) throw invalid("args", "mcp: malformed secret name");
+				await store.dropSecretToken({ server, name }, ctx);
 				await cleanUp(server, ctx);
 				return null;
 			},

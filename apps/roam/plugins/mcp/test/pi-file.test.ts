@@ -398,11 +398,12 @@ describe("this Pi's mcp.json", () => {
 	it("refuses a stdio entry with a relative folder, and quotes no value of a refused entry", async () => {
 		await write({
 			relative: { command: "/usr/bin/true", cwd: "work/m4rk1" },
-			headers: { url: "https://h.example/mcp?key=m4rk2", headers: { Authorization: "Bearer m4rk3" } },
+			badHeaders: { url: "https://h.example/mcp?key=m4rk2", headers: { Authorization: `Bearer \${m4rk3}` } },
 			flag: { url: "https://f.example/mcp", enabled: "m4rk4" },
 		});
 		const report = await checked();
-		for (const name of ["relative", "headers", "flag"]) assert.equal(recordOf(report, name)?.status, "not-applied");
+		for (const name of ["relative", "badHeaders", "flag"])
+			assert.equal(recordOf(report, name)?.status, "not-applied");
 		assert.equal(await keptOf(idOf("relative")), null);
 		const { config } = (await server.host.registry(ServerRuntime, context)).value;
 		assert.doesNotMatch(
@@ -416,20 +417,37 @@ describe("this Pi's mcp.json", () => {
 		const folder = join(server.home, "m4rk-folder");
 		await mkdir(folder, { recursive: true });
 		await write({
-			web: { url: "https://mcp.example/mcp?key=m4rk-query" },
-			tool: { command: process.execPath, args: ["--m4rk-arg"], cwd: folder },
-			headers: { url: "https://h.example/mcp", headers: { Authorization: "Bearer m4rk-header" } },
-			env: { command: "a", env: { TOKEN: "m4rk-env" } },
+			web: { url: "https://mcp.example/mcp?key=m4rk-query", headers: { Authorization: { secret: "web_secret" } } },
+			tool: {
+				command: process.execPath,
+				args: ["--m4rk-arg"],
+				cwd: folder,
+				env: { TOKEN: `\${secret:tool_secret}` },
+			},
+			oauth: { url: "https://h.example/mcp", oauth: { clientSecret: "m4rk-oauth" } },
+			badEnv: { command: "a", env: { TOKEN: `m4rk-env\${UNEXPANDED}` } },
 			flag: { url: "https://f.example/mcp", enabled: "m4rk-enabled" },
 		});
 		const report = await checked();
 		assert.equal(recordOf(report, "web")?.status, "applied");
 		assert.equal(recordOf(report, "tool")?.status, "applied");
-		for (const name of ["headers", "env", "flag"]) assert.equal(recordOf(report, name)?.status, "not-applied");
+		assert.deepEqual((await stored(idOf("web")))?.transport, {
+			kind: "http",
+			url: "https://mcp.example/mcp?key=m4rk-query",
+			headers: { Authorization: { secret: "web_secret" } },
+		});
+		assert.deepEqual((await stored(idOf("tool")))?.transport, {
+			kind: "stdio",
+			command: process.execPath,
+			args: ["--m4rk-arg"],
+			folder,
+			env: { TOKEN: { secret: "tool_secret" } },
+		});
+		for (const name of ["oauth", "badEnv", "flag"]) assert.equal(recordOf(report, name)?.status, "not-applied");
 		const pi = report.layers.find(({ layer }) => layer === "pi");
 		assert.deepEqual(
 			pi?.leaves.map(({ at, present }) => [at, present]),
-			["web", "tool", "headers", "env", "flag"].map((name) => [`/mcpServers/${name}`, true]),
+			["web", "tool", "oauth", "badEnv", "flag"].map((name) => [`/mcpServers/${name}`, true]),
 			"each name present, nothing below it",
 		);
 		const { config } = (await server.host.registry(ServerRuntime, context)).value;

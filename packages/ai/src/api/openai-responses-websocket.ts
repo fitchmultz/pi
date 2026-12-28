@@ -712,7 +712,9 @@ function connectionPlan(
 	params: ResponseCreateParamsStreaming,
 ) {
 	const replay = isResponsesReplay(options);
-	const sessionId = replay || options.cacheRetention === "none" ? undefined : options.sessionId;
+	const sessionId = replay
+		? undefined
+		: (options.connectionKey ?? (options.cacheRetention === "none" ? undefined : options.sessionId));
 	const connectTimeoutMs = options.websocketConnectTimeoutMs ?? DEFAULT_WEBSOCKET_CONNECT_TIMEOUT_MS;
 	const idleTimeoutMs = options.timeoutMs ?? route.client.timeout;
 

@@ -387,7 +387,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 			const transport = options?.transport || "auto";
 			let startEmitted = false;
 			if (transport !== "sse") {
-				const poolSessionId = isResponsesReplay(options) ? undefined : cacheSessionId;
+				const poolSessionId = isResponsesReplay(options) ? undefined : (options?.connectionKey ?? cacheSessionId);
 				// A workspace ID is shared. Only keep a socket across token refreshes for a known member.
 				const websocketIdentity = memberId ? JSON.stringify([accountId, memberId]) : await tokenFingerprint(apiKey);
 				let websocketStarted = false;

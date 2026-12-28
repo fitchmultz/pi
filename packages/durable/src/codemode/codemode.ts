@@ -538,8 +538,7 @@ function createCodemodeBackgroundTask(
 		runtime: BackgroundRuntime,
 		context: Context,
 	): Promise<void> => {
-		const env = await runtime.env(context);
-		const bgApi = createBackgroundToolApi(runtime, task.input.toolCallId, env);
+		const bgApi = await createBackgroundToolApi(runtime, task.input.toolCallId, context);
 		const outcome = await new CodemodeCall(options, bgApi, context).executeParsed(
 			task.input.code,
 			task.input.options,
@@ -644,14 +643,16 @@ function backgroundFallbackResult(
 	return { taskId, isError: true, diagnostics: [{ severity: "error", code: outcome.status, message }] };
 }
 
-function createBackgroundToolApi(
+async function createBackgroundToolApi(
 	runtime: BackgroundRuntime,
 	toolCallId: string,
-	env: ExecutionEnv | undefined,
-): ToolExecutionApi {
+	context: Context,
+): Promise<ToolExecutionApi> {
+	const env = await runtime.env(context);
 	let nextKey = 1;
 	const api: ToolExecutionApi = {
 		taskId: runtime.taskId,
+		policy: (await runtime.agent(context)).policy,
 		conversationId: runtime.conversationId,
 		callId: toolCallId,
 		caller: "model",

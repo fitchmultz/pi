@@ -88,7 +88,7 @@ import { useSliceSubscribe } from "./transcript-context.ts";
 const NO_READ = [] as const;
 
 /** What the composer reads of its conversation's choice: the model shown, the subagent's name, whether archived. */
-const CHOICE_READ = ["model", "name", "archived"] as const;
+const CHOICE_READ = ["model", "applied", "name", "archived"] as const;
 
 /** The session's composer (see the file's head). */
 export function SessionComposerView(props: SessionComposerProps & { readonly models: ConversationModels }) {
@@ -201,6 +201,7 @@ function Wired(
 				location={<SessionLocation conversation={conversation} look="icon" session={session} />}
 				pickers={
 					<FooterPicker
+						applied={known?.applied}
 						models={shownModels}
 						onChange={setter === undefined ? undefined : choice.choose}
 						picker={picker}
@@ -210,7 +211,7 @@ function Wired(
 				}
 			/>
 		),
-		[shownModels, setter, choice.chosen, choice.choose, session, conversation, model, size],
+		[shownModels, setter, choice.chosen, choice.choose, session, conversation, model, size, known?.applied],
 	);
 	// The feed's Configure, whose `compact` runs through an action of its own on it: the feed stays held while a
 	// compaction is out (the composer's own action, which runs `send`, names no object). `overlap`: a second one while
@@ -287,7 +288,12 @@ function Wired(
 	return (
 		<>
 			{setter === undefined ? null : (
-				<ModelCommands models={shownModels} onChange={choice.choose} value={choice.chosen ?? null} />
+				<ModelCommands
+					applied={known?.applied}
+					models={shownModels}
+					onChange={choice.choose}
+					value={choice.chosen ?? null}
+				/>
 			)}
 			<MakeDefaultCommand models={shownModels} value={choice.chosen} workspace={session} />
 			{main && mode === undefined && person !== undefined ? (
@@ -351,6 +357,7 @@ function ChooseModel({ picker }: { readonly picker: RefObject<ModelPickerHandle 
  * the focus back in its text at the caret; not on a touch screen, where that would raise the keyboard.
  */
 function FooterPicker(props: {
+	readonly applied: ModelChoice | null | undefined;
 	/** Where its empty list adds a model provider: the session. */
 	readonly session: SessionId;
 	readonly models: readonly ProviderRows[] | undefined;
@@ -365,6 +372,7 @@ function FooterPicker(props: {
 	return (
 		<ModelPicker
 			addProvidersAt={props.session}
+			applied={props.applied}
 			models={props.models}
 			onChange={props.onChange}
 			ref={props.picker}

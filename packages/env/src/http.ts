@@ -166,7 +166,7 @@ export async function openHttp(connection: Connection, options: OpenHttpOptions 
 		// Async, so an invalid input rejects as `fetch` does instead of throwing.
 		fetch: async (input, init) => {
 			if (over) throw programEnded();
-			return fetchThrough(http, new Request(input, init));
+			return followRedirects(new Request(input, init), (exchange) => send(http, exchange));
 		},
 		close,
 		ended: ended.promise,
@@ -178,20 +178,48 @@ function programEnded(): RemoteError {
 	return new RemoteError({ code: "unknown", message: "pi-env http ended", lost: true });
 }
 
-/** `request` through the program, following redirects as `request.redirect` says. */
-async function fetchThrough(http: Connection, request: Request): Promise<Response> {
+type EndpointFetch = (input: string | URL, init?: RequestInit) => Promise<Response>;
+
+/**
+ * Apply configured headers only to requests for this endpoint, never to the caller's other requests
+ * (e.g. an OAuth exchange). A redirect off-origin loses them along with the usual credentials.
+ */
+export function fetchWithEndpointHeaders(
+	endpoint: string | URL,
+	configured: Readonly<Record<string, string>>,
+	fetch: EndpointFetch = globalThis.fetch,
+): EndpointFetch {
+	const href = new URL(endpoint).href;
+	const entries = Object.entries(configured);
+	if (entries.length === 0) return fetch;
+	const names = entries.map(([name]) => name);
+	return async (input, init) => {
+		if (new URL(input).href !== href) return fetch(input, init);
+		const request = new Request(input, init);
+		for (const [name, value] of entries) request.headers.set(name, value);
+		return followRedirects(
+			request,
+			({ url, method, headers, body, signal }) =>
+				fetch(url, { ...init, method, headers, body, signal, redirect: "manual" }),
+			names,
+		);
+	};
+}
+
+/** One redirect policy for the machine HTTP program and endpoint-scoped local fetch. */
+async function followRedirects(
+	request: Request,
+	dispatch: (exchange: Exchange) => Promise<Response>,
+	strip: readonly string[] = [],
+): Promise<Response> {
 	const signal = request.signal;
 	let method = request.method;
 	let url = new URL(request.url);
 	const headers = new Headers(request.headers);
 	// Reading a body that is a stream waits for its writer, which an abort must not.
-	let body: Uint8Array | undefined =
-		request.body === null ? undefined : new Uint8Array(await untilAborted(request.arrayBuffer(), signal));
-	if (body !== undefined && body.length > MAX_BODY) {
-		throw new RemoteError({ code: "EINVAL", message: `Request bodies are at most ${MAX_BODY} bytes` });
-	}
+	let body = request.body === null ? undefined : new Uint8Array(await untilAborted(request.arrayBuffer(), signal));
 	for (let redirects = 0; ; redirects++) {
-		const response = await send(http, { method, url, headers, body, signal, redirected: redirects > 0 });
+		const response = await dispatch({ method, url, headers, body, signal, redirected: redirects > 0 });
 		const location = response.headers.get("location");
 		if (!REDIRECT_STATUSES.has(response.status) || location === null || request.redirect === "manual") {
 			return response;
@@ -209,6 +237,7 @@ async function fetchThrough(http: Connection, request: Request): Promise<Respons
 		}
 		if (next.origin !== url.origin) {
 			for (const name of CREDENTIAL_HEADERS) headers.delete(name);
+			for (const name of strip) headers.delete(name);
 		}
 		url = next;
 	}
@@ -218,7 +247,7 @@ interface Exchange {
 	method: string;
 	url: URL;
 	headers: Headers;
-	body: Uint8Array | undefined;
+	body: Uint8Array<ArrayBuffer> | undefined;
 	signal: AbortSignal;
 	redirected: boolean;
 }
@@ -231,6 +260,9 @@ interface Exchange {
  * machine instead of in this process's memory.
  */
 function send(http: Connection, exchange: Exchange): Promise<Response> {
+	if (exchange.body !== undefined && exchange.body.length > MAX_BODY) {
+		throw new RemoteError({ code: "EINVAL", message: `Request bodies are at most ${MAX_BODY} bytes` });
+	}
 	const { signal } = exchange;
 	if (signal.aborted) return Promise.reject(signal.reason);
 	const headers: [string, string][] = [];

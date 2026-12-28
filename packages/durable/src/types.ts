@@ -664,7 +664,7 @@ export type TaskOutcome<R> =
 			readonly status: "failed";
 			readonly error: TaskOutcomeError;
 			readonly result?: R;
-			readonly reason?: never;
+			readonly reason?: "persistent_deadline";
 	  }
 	/** Explicit cancellation handled by the task's abort protocol. */
 	| {

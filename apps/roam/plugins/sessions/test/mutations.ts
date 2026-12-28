@@ -241,8 +241,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "the model check refuses a model the new session's agents aren't offered there",
 		file: `${S}/choice-checks.ts`,
-		find: 'if (await listOffers(await ctx.get(SessionModels, { workspace, agents: "new" }), model, ctx)) return;',
-		replace: "return;",
+		find: "if (!(await listOffers(list, model, ctx))) {",
+		replace: "if (false) {",
 		tests: SESSION,
 	},
 	{
@@ -255,8 +255,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a chosen model is one the session's providers offer",
 		file: `${S}/agent-thing.ts`,
-		find: "if (args.model !== null) await checkModel(runtime.value.host, session, args.model, ctx);",
-		replace: "",
+		find: "await checkModel(runtime.value.host, session, args.model, ctx, args.conversation);",
+		replace: "void 0;",
 		tests: THING,
 	},
 	{

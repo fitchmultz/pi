@@ -4,16 +4,19 @@ import {
 	createAssistantMessageEventStream,
 	createModels,
 	fauxAssistantMessage,
+	fauxToolCall,
 	type Message,
 	type Model,
 	type Models,
 	type ModelsSimpleStreamOptions,
+	OPENAI_PERSISTENT_BUDGET_MS,
 	PI_ATTRIBUTION,
 	type SimpleStreamOptions,
 	type SystemMessage,
 } from "@earendil-works/pi-ai";
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
 import {
+	AgentDoc,
 	AssistantEntry,
 	type Conversation,
 	createRegistry,
@@ -91,6 +94,170 @@ function livePublications(harness: Harness): LiveState[] {
 	});
 	return values;
 }
+
+describe("generation policy", () => {
+	function astra() {
+		const setup = chatSetup({ api: "openai-responses", models: [{ id: "faux-1", reasoning: true }] });
+		Object.assign(setup.models.getModel("faux", "faux-1")!, { compat: { supportsPersistentMode: true } });
+		setup.settings.compaction = { enabled: false, keepRecentTokens: 1 };
+		return setup;
+	}
+
+	it("keeps cache affinity independent of the socket across a fork", async () => {
+		const setup = chatSetup();
+		const seen: SimpleStreamOptions[] = [];
+		setup.faux.setResponses(
+			Array.from({ length: 3 }, () => (_transcript, options) => {
+				seen.push(options!);
+				return fauxAssistantMessage("ok");
+			}),
+		);
+		setup.settings.stream = { thinkingDisplay: "omitted", serviceTier: "priority", disableContinuation: true };
+		const { harness, root } = await openChat(new MemoryStorage(), setup);
+		await (await root.submit({ type: "input", content: "root" }, context)).wait(context);
+		const tail = (await allEntries(root)).at(-1)!.id;
+		for (const providerIdentity of [{ inheritCacheSessionId: true }, { inheritConnectionKey: true }]) {
+			const fork = await root.fork(tail, { ownership: { kind: "ownerless" }, providerIdentity }, context);
+			await (await fork.submit({ type: "input", content: "fork" }, context)).wait(context);
+		}
+		expect(seen[0]).toMatchObject(setup.settings.stream);
+		expect(seen[1]?.sessionId).toBe(seen[0]?.sessionId);
+		expect(seen[1]?.connectionKey).not.toBe(seen[0]?.connectionKey);
+		expect(seen[2]?.sessionId).not.toBe(seen[0]?.sessionId);
+		expect(seen[2]?.connectionKey).toBe(seen[0]?.connectionKey);
+		await harness.close(context);
+	});
+
+	it("reconciles the client clock after authorization and executes its tool", async () => {
+		const setup = astra();
+		const declarations: Message[][] = [];
+		setup.faux.setResponses([
+			(transcript, options) => {
+				options!.preparePersistent!(true, transcript);
+				declarations.push(transcript.messages);
+				return fauxAssistantMessage([fauxToolCall("clock", { action: "curr_time" })], { stopReason: "toolUse" });
+			},
+			(transcript, options) => {
+				options!.preparePersistent!(true, transcript);
+				declarations.push(transcript.messages);
+				return fauxAssistantMessage("ok");
+			},
+		]);
+		const { harness, root } = await openChat(new MemoryStorage(), setup);
+		await root.configure({ persistence: "persistent" }, context);
+		expect((await (await root.submit({ type: "input", content: "time" }, context)).wait(context)).status).toBe(
+			"done",
+		);
+		expect(declarations[0]?.[0]).toMatchObject({
+			role: "system",
+			sections: { persistent_budget: expect.stringContaining("deadline") },
+			toolsAdded: [expect.objectContaining({ name: "clock" })],
+		});
+		expect(declarations[1]?.find((message) => message.role === "toolResult")).toMatchObject({
+			isError: false,
+			content: [{ type: "text", text: expect.stringContaining("seconds remaining") }],
+		});
+		expect((await root.agent(context)).persistentReasoning?.clock).toBe("client");
+		await harness.close(context);
+	});
+
+	for (const renew of [true, false]) {
+		it(`checks the client clock before another request after tools (renew = ${renew})`, async () => {
+			const setup = astra();
+			let now = 1000;
+			setup.now = () => now;
+			const requests: number[] = [];
+			setup.faux.setResponses([
+				(transcript, options) => {
+					options!.preparePersistent!(true, transcript);
+					requests.push(now);
+					now += OPENAI_PERSISTENT_BUDGET_MS;
+					return fauxAssistantMessage([fauxToolCall("clock", { action: "curr_time" })], { stopReason: "toolUse" });
+				},
+				(transcript, options) => {
+					options!.preparePersistent!(true, transcript);
+					requests.push(now);
+					return fauxAssistantMessage("done");
+				},
+			]);
+			const { harness, root } = await openChat(new MemoryStorage(), setup);
+			await root.configure({ persistence: "persistent", renewPersistentDeadline: renew }, context);
+			const submission = await root.submit({ type: "input", content: "time" }, context);
+			const result = await submission.wait(context);
+			expect(requests).toEqual(renew ? [1000, now] : [1000]);
+			expect(result).toMatchObject(
+				renew ? { status: "done" } : { status: "unanswered", reason: "persistent_deadline" },
+			);
+			const pin = (await root.agent(context)).persistentReasoning;
+			expect(pin?.deadlineAt).toBe(renew ? now + OPENAI_PERSISTENT_BUDGET_MS : now);
+			expect(pin?.renewal).toBeUndefined();
+			if (!renew) {
+				const retry = await root.submit({ type: "continue" }, context);
+				expect(await retry.wait(context)).toMatchObject({ status: "unanswered", reason: "persistent_deadline" });
+				expect(requests).toEqual([1000]);
+				const fresh = await root.submit({ type: "input", content: "new question" }, context);
+				expect((await fresh.wait(context)).status).toBe("done");
+				expect(requests).toEqual([1000, now]);
+				expect((await root.agent(context)).persistentReasoning).toMatchObject({
+					startedAt: now,
+					deadlineAt: now + OPENAI_PERSISTENT_BUDGET_MS,
+				});
+			}
+			await harness.close(context);
+		});
+
+		it(`handles a hosted deadline separately from output length (renew = ${renew})`, async () => {
+			const setup = astra();
+			const renewals: boolean[] = [];
+			const expired = {
+				...fauxAssistantMessage("partial", { stopReason: "length" }),
+				rawStopReason: "incomplete.reasoning_deadline_exceeded",
+				providerThinkingLevel: "persistent",
+			};
+			setup.faux.setResponses([
+				(transcript, options) => {
+					renewals.push(options!.preparePersistent!(false, transcript));
+					return expired;
+				},
+				(transcript, options) => {
+					renewals.push(options!.preparePersistent!(false, transcript));
+					return { ...fauxAssistantMessage("final"), providerThinkingLevel: "persistent", responseId: "fresh" };
+				},
+				fauxAssistantMessage("summary"),
+			]);
+			const { harness, root } = await openChat(new MemoryStorage(), setup);
+			await root.configure({ persistence: "persistent", renewPersistentDeadline: renew }, context);
+			const submission = await root.submit({ type: "input", content: "continue" }, context);
+			const result = await submission.wait(context);
+			expect(renewals).toEqual(renew ? [false, true] : [false]);
+			if (renew) {
+				expect(result.status).toBe("done");
+				const before = await harness.snapshot(AgentDoc, root.id, context);
+				expect(before?.persistentReasoning).toMatchObject({ clock: "hosted", responseId: "fresh" });
+				expect(before?.persistentReasoning?.renewal).toBeUndefined();
+				expect(before?.hostedPersistentModels).toEqual([
+					{ model: "faux-1", provider: "faux", api: "openai-responses" },
+				]);
+				await harness.waitForTask(await root.compact(undefined, context), context);
+				expect((await root.context(context)).head?.kind).toBe("pi.compaction");
+				expect(await harness.snapshot(AgentDoc, root.id, context)).toEqual(before);
+				await root.reset(undefined, context);
+				expect((await root.agent(context)).persistentReasoning).toBeUndefined();
+				expect((await root.agent(context)).hostedPersistentModels).toEqual([]);
+			} else {
+				expect(result).toMatchObject({ status: "unanswered", reason: "persistent_deadline" });
+				const failure = (await live(harness, root))!.runFailure!;
+				const task = await harness.waitForTask(failure.taskId, context);
+				expect(task.state.outcome).toMatchObject({
+					status: "failed",
+					reason: "persistent_deadline",
+					error: { detail: { reason: "persistent_deadline" } },
+				});
+			}
+			await harness.close(context);
+		});
+	}
+});
 
 describe("generation", () => {
 	it("answers an input and settles its submission", async () => {
@@ -566,7 +733,14 @@ describe("generation", () => {
 		expect(resolveSettings(undefined)).toEqual({
 			stream: {},
 			retry: { enabled: true, maxRetries: 3, baseDelayMs: 2000, maxAgentDelayMs: 60000 },
-			compaction: { enabled: true, reserveTokens: 16384, keepRecentTokens: 20000, backgroundTokens: 32768 },
+			compaction: {
+				providerSummary: "off",
+				pruneSearchTools: true,
+				enabled: true,
+				reserveTokens: 16384,
+				keepRecentTokens: 20000,
+				backgroundTokens: 32768,
+			},
 			progress: { partialIntervalMs: 100, outputIntervalMs: 100, persistWithinMs: 1000 },
 			toolExecution: "parallel",
 			steeringMode: "one-at-a-time",

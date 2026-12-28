@@ -47,7 +47,14 @@ export function serveOwnAgent(host: FacetHost<PiRoamPrincipal>): void {
 			return {
 				settings: self.derive([row], ([{ rows }]): FollowedSettings | null => {
 					const [own] = rows;
-					return own === undefined ? null : { main: own.main, model: own.model, location: own.location };
+					return own === undefined
+						? null
+						: {
+								main: own.main,
+								model: own.model,
+								location: own.location,
+								...(own.maxTurns === undefined ? {} : { maxTurns: own.maxTurns }),
+							};
 				}),
 				choices: self.list("choices", [[store.settings.ofAgentThing, agentThing]]).value,
 				archived: self.list("archived", [[store.archivedKeys.of, agentThing]]).value,

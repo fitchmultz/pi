@@ -20,6 +20,7 @@ const WORDS = {
 	restart_limit: "failedRestarts",
 	nothing_to_answer: "failedNothing",
 	turn_limit: "failedTurns",
+	persistent_deadline: "failedPersistentDeadline",
 } as const satisfies Readonly<Record<Exclude<RunFailureReason, "aborted">, string>>;
 
 /** The reasons whose detail says nothing to a person: another code ("missing_task"), a bare count ("3 turns"). */

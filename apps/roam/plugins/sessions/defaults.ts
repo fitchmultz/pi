@@ -10,6 +10,7 @@ import {
 	bool,
 	type Ctx,
 	eq,
+	evolveTable,
 	type FacetHost,
 	idOf,
 	inArray,
@@ -39,6 +40,7 @@ import {
 	FIRST_DEFAULTS,
 	LocationChoiceOrNull,
 	ModelChoiceOrNull,
+	ModelChoiceOrNullV1,
 	SESSION_DEFAULTS_FIELDS,
 	SessionDefaults,
 	SessionDefaultsId,
@@ -49,7 +51,7 @@ import { convertDefaults, DEFAULTS_FILE_FIELDS } from "./defaults-policy.ts";
 import { messages } from "./messages.ts";
 import { withPlacedChoice } from "./placed-fields.ts";
 import { sessionsPlugin } from "./plugin.ts";
-import { NO_MACHINE, providerOf, StoredLocation } from "./tables.ts";
+import { modelV1, NO_MACHINE, providerOf, StoredLocation, widenedCell } from "./tables.ts";
 
 /** A location choice as a cell stores it (`LocationChoiceOrNull`), its folder without pattern or bounds. */
 const StoredChoiceOrNull = union([
@@ -59,28 +61,31 @@ const StoredChoiceOrNull = union([
 ]);
 
 /** The defaults (`SessionDefaults`) as a cell stores them. */
-const StoredDefaults = obj({
-	model: ModelChoiceOrNull,
+const STORED_DEFAULTS = {
 	location: StoredChoiceOrNull,
 	shared: bool(),
 	opensWith: ViewOrNull,
-});
+};
 
 /**
  * Each defaults thing's values, and the things they name (`machine`, `provider`: `NO_MACHINE`, `NO_PROVIDER` for none;
  * indexes `by_machine`, `by_provider`).
  */
-const Rows = sessionsPlugin.table("defaults", {
+export const DefaultsV1 = sessionsPlugin.table("defaults", {
 	version: 1,
 	columns: {
 		sessionDefaults: SessionDefaultsId,
-		defaults: json(StoredDefaults, { version: 1 }),
+		defaults: json(obj({ model: ModelChoiceOrNullV1, ...STORED_DEFAULTS }), { version: 1 }),
 		machine: str<MachineId>(),
 		provider: str<ProviderId>(),
 	},
 	key: ["sessionDefaults"],
 	indexes: { by_machine: ["machine", "sessionDefaults"], by_provider: ["provider", "sessionDefaults"] },
 });
+
+export const Rows = evolveTable(DefaultsV1, (t) =>
+	t.json("defaults", widenedCell(obj({ model: ModelChoiceOrNull, ...STORED_DEFAULTS }))),
+);
 
 /** A defaults thing as a move's report reads it: its id and the things its values name (none: `NO_MACHINE`, ...). */
 export const DefaultsNames = obj({
@@ -97,7 +102,7 @@ const PLACED_FIELDS = { ...DefaultsFields, location: opt(LocationChoiceOrNull) }
 
 /** The defaults things' values: one by thing, and the writes. Server code of this plugin only: it checks no caller. */
 export const DefaultsStore = sessionsPlugin.local("defaults-store", {
-	version: 1,
+	version: 2,
 	params: {},
 	members: {
 		/** Defaults thing `sessionDefaults`' values (none: no such thing). */
@@ -189,7 +194,11 @@ export function serveDefaults(host: FacetHost<PiRoamPrincipal>): void {
 			),
 		};
 	});
+	const defaultsV1 = (value: SessionDefaults) => ({ ...value, model: modelV1(value.model) });
 	thingServer(host, SessionDefaultsKind, {
+		accepts: {
+			1: { state: { defaults: defaultsV1 }, methods: { setFields: { args: (old) => old, result: defaultsV1 } } },
+		},
 		implement: ({ thing: sessionDefaults, workspace, self }) => {
 			const store = self.get(DefaultsStore, {});
 			return {

@@ -500,6 +500,10 @@ await describe("PluginSkills", async () => {
 			};
 			const agent: PromptInput["agent"] = {
 				thinkingLevel: "off",
+				policy: workerApi.DEFAULT_COMPACTION_POLICY,
+				persistence: "standard",
+				hostedPersistentModels: [],
+				renewPersistentDeadline: false,
 				extensions: [],
 				tools: [],
 				callable: [],
@@ -507,7 +511,10 @@ await describe("PluginSkills", async () => {
 				sections: [],
 			};
 			const renderPrompt = (env: CountingRemoteEnv) =>
-				section.render({ conversationId: ROOT_CONVERSATION_ID, agent, env, shown: {}, read }, context);
+				section.render(
+					{ conversationId: ROOT_CONVERSATION_ID, agent, policy: agent.policy, env, shown: {}, read },
+					context,
+				);
 			const workspace = ids.workspace("w1");
 			const objects: SessionObjects = {
 				here: host.hold(Workspace, { workspace }, context),

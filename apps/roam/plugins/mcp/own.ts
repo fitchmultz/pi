@@ -25,7 +25,14 @@ import {
 import { flowOf } from "@earendil-works/pi-roam/v1/auth";
 import type { MachineId } from "@earendil-works/pi-roam/v1/environments";
 import type { ThingRuns } from "@earendil-works/pi-roam/v1/server";
-import { type McpServerKey, McpServerKind, type McpStatus, McpTransport, type McpTransportInput } from "./contract.ts";
+import {
+	type McpConfigValue,
+	type McpServerKey,
+	McpServerKind,
+	type McpStatus,
+	McpTransport,
+	type McpTransportInput,
+} from "./contract.ts";
 import { McpFilesKind } from "./files-kind.ts";
 
 /** The problem `status` holds: none while connected, or while connecting the first time. */
@@ -69,16 +76,34 @@ export type McpPrepared = Static<typeof McpPrepared>;
 export function sameTransport(a: McpTransportInput, b: McpTransportInput): boolean {
 	switch (a.kind) {
 		case "http":
-			return b.kind === "http" && a.url === b.url;
+			return b.kind === "http" && a.url === b.url && sameConfigMap(a.headers, b.headers);
 		case "stdio":
 			return (
 				b.kind === "stdio" &&
 				a.command === b.command &&
 				a.folder === b.folder &&
 				a.args.length === b.args.length &&
-				a.args.every((arg, at) => arg === b.args[at])
+				a.args.every((arg, at) => arg === b.args[at]) &&
+				sameConfigMap(a.env, b.env)
 			);
 	}
+}
+
+/** Whether two `McpConfigValue` entries hold the same literal or secret reference. */
+export function sameConfigValue(a: McpConfigValue, b: McpConfigValue): boolean {
+	if (typeof a === "string" || typeof b === "string") return a === b;
+	return a.secret === b.secret && a.key === b.key;
+}
+
+/** Whether two optional `McpConfigValue` maps hold the same entries (absent and empty compare equal). */
+export function sameConfigMap(
+	a: Readonly<Record<string, McpConfigValue>> | undefined,
+	b: Readonly<Record<string, McpConfigValue>> | undefined,
+): boolean {
+	const aKeys = a === undefined ? [] : Object.keys(a);
+	const bKeys = b === undefined ? [] : Object.keys(b);
+	if (aKeys.length !== bKeys.length) return false;
+	return aKeys.every((key) => b !== undefined && Object.hasOwn(b, key) && sameConfigValue(a![key]!, b[key]!));
 }
 
 /** The MCP server's sign-in flow's name (`CredentialFlows`, `sign-in-flow.ts`): the kind's. */

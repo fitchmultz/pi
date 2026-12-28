@@ -11,7 +11,7 @@
 // the first at an equal match (`priority` 1, as New session), and finds Thinking level… by "Change model thinking" too,
 // so "model" lists it beside the model's other commands. No default keys.
 
-import type { FacetSelf } from "@earendil-works/pi-roam/v1";
+import type { FacetSelf, WorkspaceId } from "@earendil-works/pi-roam/v1";
 import { rankLabel } from "@earendil-works/pi-roam/v1/mentions";
 import {
 	AutoAwesomeIcon,
@@ -20,18 +20,27 @@ import {
 	command,
 	SmartToyIcon,
 	slotOf,
+	useAction,
 	useCommand,
 	useHost,
+	useMessages,
+	useThing,
 } from "@earendil-works/pi-roam/v1/web";
 import { CommandGroup, CommandItem, useCommandMenuQuery } from "@earendil-works/pi-roam/v1/web/commands";
 import { useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
-import type { ModelChoicesProps, ModelCommandsProps, ThinkingChoicesProps } from "./contract.web.ts";
+import { builtInKindOf, type GoogleApi, type ProviderId } from "./contract.ts";
+import {
+	type ModelChoicesProps,
+	type ModelCommandsProps,
+	type ThinkingChoicesProps,
+	useChosenModel,
+} from "./contract.web.ts";
 import { messages } from "./messages.ts";
 import { groupedModels, type ListedModel, listedProviders, rankedModels } from "./model-list.ts";
-import { modelOffer, offeredModel } from "./model-offer.ts";
+import { modelOffer } from "./model-offer.ts";
 import { DEFAULT_LEVEL, RecentProviders, recentOf } from "./model-picker.tsx";
 import { providersPlugin } from "./plugin.ts";
-import { levelRunAt, levelsShown, offeredLevels } from "./thinking-levels.ts";
+import { chooseThinking, currentThinking, displayedChoice, levelsShown, thinkingChoices } from "./thinking-levels.ts";
 
 /** Change model…: a page of the models. */
 export const ChangeModel: Command = {
@@ -49,20 +58,71 @@ export const ThinkingLevel: Command = {
 	icon: AutoAwesomeIcon,
 };
 
+const GoogleRoute: Command = {
+	id: providersPlugin.id("google-api"),
+	title: messages.message("googleApiCommand"),
+	searchTerms: [messages.message("googleApiSearch")],
+	icon: SmartToyIcon,
+};
+
 /** Declares the model commands from the providers plugin's web facet. */
 export function modelCommands(self: FacetSelf): void {
 	command(self, ChangeModel);
 	command(self, ThinkingLevel);
+	command(self, GoogleRoute);
 }
 
 /** `ModelCommands`' implementation: the handlers of a holder's choice (see the file's head). */
-export function ModelCommandsView({ models, value, onChange }: ModelCommandsProps) {
+export function ModelCommandsView({ models, value: saved, applied, onChange }: ModelCommandsProps) {
+	const value = useMemo(() => displayedChoice(saved, applied), [saved, applied]);
 	const live = useLive(useMemo<ModelCommandsProps>(() => ({ models, value, onChange }), [models, value, onChange]));
-	const chosen = value === null ? undefined : offeredModel(models, value);
+	const chosen = useChosenModel(models, value);
 	useCommand(ChangeModel, () => ({ page: <ModelsPage live={live} /> }));
 	useCommand(
 		ThinkingLevel,
 		value !== null && levelsShown(chosen) ? () => ({ page: <LevelsPage live={live} /> }) : undefined,
+	);
+	return chosen?.workspace && value && chosen.model.googleApi ? (
+		<GoogleCommand workspace={chosen.workspace} provider={value.provider} current={chosen.model.googleApi} />
+	) : null;
+}
+
+/** The provider's route, shared by its sessions. Only its configurers can change it. */
+function GoogleCommand({
+	workspace,
+	provider,
+	current,
+}: {
+	readonly workspace: WorkspaceId;
+	readonly provider: ProviderId;
+	readonly current: GoogleApi;
+}) {
+	const hold = useThing(builtInKindOf("google")!, workspace, provider, []);
+	const { t } = useMessages(messages);
+	const held = hold.kind === "ready" ? hold.held : undefined;
+	const configure = held?.can.configure;
+	const action = useAction(held);
+	useCommand(
+		GoogleRoute,
+		configure === undefined
+			? undefined
+			: () => ({
+					page: (
+						<CommandGroup title={messages.message("googleApiCommand")}>
+							{(["interactions", "generate-content"] as const).map((googleApi) => (
+								<CommandItem
+									key={googleApi}
+									icon={current === googleApi ? CheckIcon : undefined}
+									title={t(googleApi === "interactions" ? "googleInteractions" : "googleGenerateContent")}
+									onPick={() => {
+										if (current !== googleApi)
+											return action.run((ctx) => configure.setConnection({ googleApi }, ctx));
+									}}
+								/>
+							))}
+						</CommandGroup>
+					),
+				}),
 	);
 	return null;
 }
@@ -117,21 +177,21 @@ function LevelsPage({ live }: { readonly live: Live<ModelCommandsProps> }) {
  */
 export function ThinkingChoicesView({ models, value, onPick }: ThinkingChoicesProps) {
 	const query = useCommandMenuQuery();
+	const chosen = useChosenModel(models, value);
 	if (value === null) return <CommandGroup title={messages.message("noModelChosen")}>{null}</CommandGroup>;
-	const chosen = offeredModel(models, value);
 	if (!levelsShown(chosen)) return <CommandGroup title={messages.message("noThinkingLevels")}>{null}</CommandGroup>;
-	const shown = levelRunAt(value.thinking, chosen);
+	const shown = currentThinking(value, chosen);
 	return (
 		<CommandGroup title={messages.message("thinkingLevel")}>
-			{offeredLevels(chosen)
+			{thinkingChoices(chosen)
 				.filter((level) => rankLabel(query, level) > 0)
 				.map((level) => (
 					<CommandItem
 						icon={level === shown ? CheckIcon : undefined}
 						key={level}
 						onPick={() => {
-							// The level shown, picked again, changes nothing.
-							if (level !== shown) return onPick({ ...value, thinking: level });
+							const choice = chooseThinking(value, level, chosen);
+							if (choice !== value) return onPick(choice);
 						}}
 						title={level}
 					/>

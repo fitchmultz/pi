@@ -80,6 +80,7 @@ export const catalog = {
 		failedRestarts: "中斷次數過多",
 		failedNothing: "沒有需要回覆的內容",
 		failedTurns: "已達回合上限",
+		failedPersistentDeadline: "已達持續推理時限",
 		markUnread: "未讀",
 		markWorking: "處理中",
 		choiceLocation: "工作位置",
