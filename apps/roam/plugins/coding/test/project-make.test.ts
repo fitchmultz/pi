@@ -45,16 +45,10 @@ const FOLDER = "[data-coding-folder] [data-sessions-location]";
 const MAKE = "[data-things-make-go]";
 
 /** Opens the project form from the rail's + New. */
-async function openProject(w: CodingWorld, phone = false): Promise<void> {
+async function openProject(w: CodingWorld): Promise<void> {
 	const { browser } = w.page;
 	await w.page.open(w.at([w.pi]));
-	if (phone) {
-		await browser.wait(`document.querySelector("[data-coding-rail-open]") !== null`);
-		await browser.click("[data-coding-rail-open]");
-		// The drawer slides in: a tap aimed while it moves lands elsewhere.
-		await browser.settled("[data-coding-drawer]");
-	}
-	await browser.wait(`document.querySelector("[data-coding-new-more]") !== null`);
+	await browser.wait(`document.querySelector("[data-coding-new-more]")?.checkVisibility() === true`);
 	await browser.click("[data-coding-new-more]");
 	await browser.click("[data-coding-new-entry='pi.coding.project']");
 	await browser.wait(`document.querySelector(${JSON.stringify(FOLDER)})?.textContent === "Choose"`);
@@ -237,7 +231,7 @@ describe("a project's folder", { skip: BROWSER_SKIP }, () => {
 					shown: string,
 					named: { readonly name: string; readonly privately?: boolean },
 				) => {
-					await openProject(w, viewport.phone);
+					await openProject(w);
 					await browser.wait(
 						`document.querySelector('[data-things-private-choice][role="checkbox"]')?.getAttribute("aria-describedby") === null`,
 					);

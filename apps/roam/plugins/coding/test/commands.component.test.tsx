@@ -20,6 +20,7 @@ import type { ComponentPage } from "@earendil-works/pi-roam/v1/testing/component
 import { waitFor } from "@testing-library/dom";
 import { at, type CodingPlaces, type CodingTree, codingPage } from "../../../test/coding-page.tsx";
 import { menuClosed, menuRows, openMenu, pickRow } from "../../../test/command-menu.ts";
+import { onPlatform } from "../../../test/platform.ts";
 import codingFrameProbe from "../../../test/plugins/coding-frame-probe/web.tsx";
 import codingSide from "../../../test/plugins/coding-side/web.tsx";
 import { BY, gone, here, present } from "../../../test/world-page.tsx";
@@ -57,6 +58,8 @@ const inPi = ({ pi }: CodingPlaces) => at([pi]);
 const expanded = () => document.querySelector("[data-coding-rail-collapse]")?.getAttribute("aria-expanded");
 
 describe("the coding app's commands", () => {
+	onPlatform("Linux");
+
 	describe("New session", () => {
 		it("opens the app's start screen at the place shown", async () => {
 			const { page, p3 } = await opened(inP3);
@@ -79,6 +82,14 @@ describe("the coding app's commands", () => {
 			await openMenu(page, "New session");
 			await pickRow(page, "New session");
 			await waitFor(() => assert.equal(here(), `/?app=${CodingApp}`));
+		});
+
+		it("opens the composer, not the session list, from outside Coding on a phone", async () => {
+			const { page, pi } = await opened(({ pi }) => pathTo([pi], "/settings"), { viewport: PHONE });
+			await openMenu(page, "New session");
+			await pickRow(page, "New session");
+			await present(`[data-coding-start-composer='${pi}']`);
+			assert.equal(here(), `/-/~new/${pi}?app=${CodingApp}`);
 		});
 	});
 
@@ -298,7 +309,7 @@ describe("the coding app's commands", () => {
 		});
 
 		it("open the phone's drawer once the menu closed", async () => {
-			const { page } = await opened(inPi, { viewport: PHONE });
+			const { page } = await opened(inP3, { viewport: PHONE });
 			await openMenu(page, "Show sidebar");
 			await pickRow(page, "Show sidebar");
 			await waitFor(() => assert.ok(document.querySelector("[data-coding-drawer]") !== null, "the drawer open"));

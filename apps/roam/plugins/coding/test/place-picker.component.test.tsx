@@ -14,7 +14,7 @@ import { waitFor } from "@testing-library/dom";
 import { at, codingPage } from "../../../test/coding-page.tsx";
 import { menuClosed, menuRows, pickRow } from "../../../test/command-menu.ts";
 import { absent, here, present } from "../../../test/world-page.tsx";
-import { press } from "./app-page.ts";
+import { pieceAt, press } from "./app-page.ts";
 
 /** The start screen's sentence as one text (the location's words are the sessions plugin's, not loaded here). */
 function sentence(): string | undefined {
@@ -29,7 +29,7 @@ function row(title: string): HTMLElement | null {
 /** The start page of Pi, or of p3 in it, at `viewport`, with `more` built-in plugins. */
 function startPage(place: "pi" | "p3", viewport: Viewport, more: readonly string[] = []) {
 	return codingPage({ viewport, builtIns: more }, ({ pi, p3 }) => ({
-		address: at(place === "pi" ? [pi] : [pi, p3]),
+		address: place === "pi" ? pieceAt(at([pi]), ["~new", pi]) : at([pi, p3]),
 	}));
 }
 
@@ -79,7 +79,7 @@ for (const viewport of [DESKTOP, PHONE]) {
 			await waitFor(() =>
 				assert.ok(document.querySelector("[data-coding-item] [data-active]") === null, "no rail row selected"),
 			);
-			assert.equal(here(), at([pi]), "the start screen's address");
+			assert.equal(here(), pieceAt(at([pi]), ["~new", pi]), "the start screen's address");
 		});
 
 		it(`puts the sentence's words around Where as the reader's language orders them (${form})`, async () => {

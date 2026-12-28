@@ -168,8 +168,8 @@ npm run release:roam:local -- --out ~/pi-roam-release --skip-test
 ~/pi-roam-release/pi-roam plugin new ~/code/reading-list --name acme.reading-list --description "…" --release ~/pi-roam-release
 ```
 
-`--release <release folder>` writes the release's tarballs as the dev dependency and its workspace packages as `overrides`,
-so the plugin installs, checks and tests as after a publish. Before you share the plugin, go back to the published
+`--release <release folder>` writes the release's tarballs as the dev dependency and its overrides (its workspace packages
+among them), so the plugin installs, checks and tests as after a publish. Before you share the plugin, go back to the published
 version (`npm install --save-dev --save-exact @earendil-works/pi-roam@<version>`, the `overrides` removed): `file:`
 paths work on your machine only. Never link `node_modules` to a checkout or extend a
 checkout's `tsconfig.json` by an absolute path: that works on one machine only and tests against sources nobody else
