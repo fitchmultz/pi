@@ -47,7 +47,7 @@ const present = (answer: Answer | undefined) => answer?.ticks.includes("present"
 
 export class SecretPromptOffice {
 	readonly #entries = new Map<SecretPromptId, Entry>();
-	readonly #listeners = new Set<(recipients: Set<PersonId>) => void>();
+	readonly #listeners = new Map<PersonId, Set<() => void>>();
 
 	serve(host: FacetHost<PiRoamPrincipal>): void {
 		host.serve(
@@ -70,15 +70,22 @@ export class SecretPromptOffice {
 							}
 							return rows;
 						};
-						const notify = (recipients: Set<PersonId>) => {
-							if (!recipients.has(person)) {
-								return;
-							}
+						const notify = () => {
 							const value = read();
 							observer.advance({ kind: "value", value, ops: [["r", value]], retired: false }, ctx);
 						};
-						this.#listeners.add(notify);
-						return { value: read(), detach: () => this.#listeners.delete(notify) };
+						const listeners = this.#listeners.get(person) ?? new Set<() => void>();
+						this.#listeners.set(person, listeners);
+						listeners.add(notify);
+						return {
+							value: read(),
+							detach: () => {
+								listeners.delete(notify);
+								if (listeners.size === 0) {
+									this.#listeners.delete(person);
+								}
+							},
+						};
 					}),
 					answer: async ({ prompt, answer }, ctx) => {
 						await this.#respond(store, person, prompt, { kind: "answered", value: answer.value }, ctx);
@@ -191,9 +198,7 @@ export class SecretPromptOffice {
 				} else {
 					visible.delete(person);
 				}
-				for (const notify of this.#listeners) {
-					notify(recipients);
-				}
+				this.#notify(person);
 			});
 		}
 	}
@@ -220,14 +225,20 @@ export class SecretPromptOffice {
 		}
 	}
 
+	#notify(person: PersonId): void {
+		for (const notify of this.#listeners.get(person) ?? []) {
+			notify();
+		}
+	}
+
 	#finish(entry: Entry, outcome: SecretPromptOutcome): boolean {
 		if (!this.#entries.delete(entry.view.prompt)) {
 			return false;
 		}
 		entry.disarm();
 		entry.resolve(outcome);
-		for (const notify of this.#listeners) {
-			notify(entry.recipients);
+		for (const person of entry.recipients) {
+			this.#notify(person);
 		}
 		return true;
 	}

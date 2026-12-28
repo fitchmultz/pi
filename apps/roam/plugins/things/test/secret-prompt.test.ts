@@ -148,6 +148,44 @@ await describe("secret prompts", async () => {
 		}, context);
 	});
 
+	await it("publishes each inbox once on opening a shared prompt and once on closing it", async () => {
+		const member = await person(server, { name: "Lee", role: "participant", in: [worker.workspace] }, context);
+		await inboxFor(async (first) => {
+			await server.host.root(
+				async (ctx) => {
+					const second = await ctx.get(SecretPromptInbox, {});
+					const watches = [await first.prompts.watch(ctx), await second.prompts.watch(ctx)];
+					const updates: number[][] = [[], []];
+					for (const [index, watch] of watches.entries()) {
+						watch.start(async (change) => {
+							if (change.kind === "value") {
+								updates[index].push(change.value.length);
+							}
+						});
+					}
+					const reply = promptSecretAsAgents(
+						{ ...ask(), to: [recipient.person, member.person] },
+						withChordHost(worker.host, context),
+					);
+					const { prompt } = await visible(second);
+					await second.decline({ prompt }, ctx);
+					assert.equal((await reply).kind, "declined");
+					await empty(first);
+					await empty(second);
+					for (const watch of watches) {
+						await watch.stop();
+					}
+					assert.deepEqual(updates, [
+						[1, 0],
+						[1, 0],
+					]);
+				},
+				context,
+				{ principal: member },
+			);
+		});
+	});
+
 	await it("removes an open prompt from a person's live and newly opened inbox when access is revoked", async () => {
 		const workspace = worker.workspace;
 		const member = await person(server, { name: "Sam", role: "participant", in: [workspace] }, context);
