@@ -50,6 +50,8 @@ enum ClaimState {
     Retry,
     /// Another holder owns the job, or this holder permanently relinquished it.
     Lost,
+    /// An I/O error prevented confirming or reclaiming the claim; ownership is unknown, not lost.
+    Error(Failure),
 }
 
 struct Holder {
@@ -339,8 +341,9 @@ fn run(folder: PathBuf, file: &str, json: Value) -> Result<(), Failure> {
             drop(state);
             continue;
         }
-        if matches!(holder.ensure_claim(), ClaimState::Lost) {
-            return Ok(());
+        match holder.ensure_claim() {
+            ClaimState::Lost => return Ok(()),
+            ClaimState::Owned | ClaimState::Retry | ClaimState::Error(_) => (),
         }
         let linger = remaining(state.job["endedAt"].as_u64().unwrap(), now());
         let (state, _) = holder
@@ -565,6 +568,7 @@ impl Holder {
                     }
                     return Ok(());
                 }
+                ClaimState::Error(error) => return Err(error),
                 ClaimState::Retry => {
                     #[cfg(test)]
                     self.claim_retries.fetch_add(1, Ordering::SeqCst);
@@ -596,7 +600,7 @@ impl Holder {
         // Start a fresh CLAIM_RETRY_BUDGET after draining senders so the drain cannot consume the retry budget.
         let deadline = Instant::now() + budget;
         loop {
-            let state = self.state.lock().unwrap();
+            let mut state = self.state.lock().unwrap();
             let mut claim = self.claim.lock().unwrap();
             match self.ensure_claim_locked(&mut claim) {
                 ClaimState::Owned => {
@@ -609,6 +613,12 @@ impl Holder {
                     return Ok(());
                 }
                 ClaimState::Lost => return Ok(()),
+                ClaimState::Error(error) => {
+                    drop(claim);
+                    state.closing = false;
+                    self.changed.notify_all();
+                    return Err(error);
+                }
                 ClaimState::Retry => {
                     drop(claim);
                     drop(state);
@@ -658,8 +668,8 @@ impl Holder {
         if self.holds_claim(claim) {
             return ClaimState::Owned;
         }
-        if place::claim_folder(&self.folder, &self.scope).is_err() {
-            return ClaimState::Lost;
+        if let Err(error) = place::claim_folder(&self.folder, &self.scope) {
+            return ClaimState::Error(error);
         }
         match jobs::reclaim(&self.folder, &self.file) {
             Ok(jobs::Claim::Acquired(reclaimed)) => {
@@ -672,7 +682,7 @@ impl Holder {
                 ClaimState::Lost
             }
             Ok(jobs::Claim::Retry) => ClaimState::Retry,
-            Err(_) => ClaimState::Lost,
+            Err(error) => ClaimState::Error(error),
         }
     }
 
@@ -785,6 +795,10 @@ impl Holder {
                     break;
                 }
                 ClaimState::Lost => {
+                    self.changed.notify_all();
+                    break;
+                }
+                ClaimState::Error(_) => {
                     self.changed.notify_all();
                     break;
                 }
@@ -1218,6 +1232,110 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn removal_reports_a_claim_io_error_without_acknowledging() {
+        let scope = place::new_id();
+        let id = "removal-claim-io";
+        let (holder, folder, file, _listener) = finished_holder(&scope, id);
+        let claim_path = place::claim(&folder, &file);
+        let metadata_path = place::metadata(&folder, &file);
+        let record = fs::read_to_string(&metadata_path).unwrap();
+        fs::remove_file(&claim_path).unwrap();
+        fs::create_dir(&claim_path).unwrap();
+        assert!(matches!(holder.ensure_claim(), ClaimState::Error(_)));
+        let error = holder.remove_within(Duration::from_millis(50)).unwrap_err();
+        assert_eq!(error.code, "EISDIR");
+        assert!(!holder.state.lock().unwrap().closing);
+        assert!(!holder.relinquished.load(Ordering::SeqCst));
+        assert!(folder.exists());
+        assert!(claim_path.is_dir());
+        assert_eq!(fs::read_to_string(&metadata_path).unwrap(), record);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn removal_claim_io_error_rolls_back_closing_and_preserves_metadata() {
+        let scope = place::new_id();
+        let id = "removal-recheck-io";
+        let (holder, folder, file, _listener) = finished_holder(&scope, id);
+        let claim_path = place::claim(&folder, &file);
+        let metadata_path = place::metadata(&folder, &file);
+        let record = fs::read_to_string(&metadata_path).unwrap();
+        holder.state.lock().unwrap().sending = 1;
+        let blocker = {
+            let holder = holder.clone();
+            let claim_path = claim_path.clone();
+            thread::spawn(move || {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                loop {
+                    if holder.state.try_lock().is_ok_and(|state| state.closing) {
+                        break;
+                    }
+                    assert!(
+                        Instant::now() < deadline,
+                        "removal did not commit to closing"
+                    );
+                    thread::sleep(Duration::from_millis(1));
+                }
+                fs::remove_file(&claim_path).unwrap();
+                fs::create_dir(&claim_path).unwrap();
+                {
+                    let mut state = holder.state.lock().unwrap();
+                    state.sending = 0;
+                }
+                holder.changed.notify_all();
+            })
+        };
+        let error = holder.remove_within(Duration::from_millis(50)).unwrap_err();
+        blocker.join().unwrap();
+        assert_eq!(error.code, "EISDIR");
+        {
+            let state = holder.state.lock().unwrap();
+            assert!(!state.closing);
+            assert_eq!(state.sending, 0);
+        }
+        assert!(!holder.relinquished.load(Ordering::SeqCst));
+        assert!(folder.exists());
+        assert!(claim_path.is_dir());
+        assert_eq!(fs::read_to_string(&metadata_path).unwrap(), record);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn finish_preserves_terminal_state_when_the_claim_check_errors() {
+        let scope = place::new_id();
+        let id = "terminal-claim-io";
+        let (holder, folder, file, _listener) = finished_holder(&scope, id);
+        let claim_path = place::claim(&folder, &file);
+        let metadata_path = place::metadata(&folder, &file);
+        let record = fs::read_to_string(&metadata_path).unwrap();
+        fs::remove_file(&claim_path).unwrap();
+        fs::create_dir(&claim_path).unwrap();
+        let (done, finished) = mpsc::channel();
+        let finishing = {
+            let holder = holder.clone();
+            thread::spawn(move || {
+                holder.finish("failed", None, Some("original job error".into()));
+                let _ = done.send(());
+            })
+        };
+        finished
+            .recv_timeout(Duration::from_secs(2))
+            .expect("finish spun on a claim I/O error");
+        finishing.join().unwrap();
+        {
+            let state = holder.state.lock().unwrap();
+            assert_eq!(state.job["state"], "failed");
+            assert_eq!(state.job["error"], "original job error");
+            assert!(state.job["endedAt"].is_u64());
+        }
+        assert_eq!(fs::read_to_string(&metadata_path).unwrap(), record);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn overlapping_removal_returns_ebusy_without_interrupting_the_owner() {
         let scope = place::new_id();
         let id = "removal-overlap";
@@ -1634,6 +1752,7 @@ mod tests {
         loop {
             match holder.ensure_claim() {
                 ClaimState::Owned => break,
+                ClaimState::Error(error) => panic!("claim I/O error: {}", error.message),
                 ClaimState::Retry => {
                     assert!(
                         Instant::now() < deadline,
