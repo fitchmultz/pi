@@ -15,7 +15,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { ControlPlugins } from "@earendil-works/pi-roam/v1/control";
 import type { ComponentPage } from "@earendil-works/pi-roam/v1/testing/component";
-import { waitFor } from "@testing-library/dom";
+import { waitFor, within } from "@testing-library/dom";
 import { back, gone, here, present } from "../../../test/world-page.tsx";
 import { callsOf, LIST, pluginNamed, pluginsApp, viewAt } from "./plugins-app.tsx";
 import {
@@ -99,6 +99,10 @@ describe("the Plugins page's plugin sources", () => {
 		await says('li:has([data-chrome-plugin$="/quiz"])', `Update available: ${next}`);
 		await page.loaded();
 		await page.user.click((await present('[data-chrome-plugin$="/quiz"]')).closest("li")!.querySelector("a")!);
+		const section = await present("[data-chrome-source]");
+		await says("[data-chrome-source-label]", `Git · ${source.slice("git:git.test/".length)}`);
+		await page.user.click(within(section).getByRole("button", { name: "Details" }));
+		await says("[data-chrome-source-request]", source);
 		for (const said of [
 			source,
 			"Added here",
@@ -117,7 +121,10 @@ describe("the Plugins page's plugin sources", () => {
 
 	it("names an installed plugin's source on its row in Yours, before its description", async () => {
 		const { source } = await opened({ address: LIST });
-		await says('li:has([data-chrome-plugin$="/quiz"])', `${source} · What quiz does`);
+		await says(
+			'li:has([data-chrome-plugin$="/quiz"])',
+			`Git · ${source.slice("git:git.test/".length)} · What quiz does`,
+		);
 		assert.equal(
 			(await present('[data-chrome-plugin$="/quiz"]')).closest<HTMLElement>("[data-chrome-plugins-group]")?.dataset
 				.chromePluginsGroup,

@@ -7,14 +7,24 @@
 import { Button } from "@earendil-works/elanor-react";
 import {
 	compareNames,
+	foldName,
 	type KindName,
 	type KindView,
 	type ManagedRow,
+	matches,
 	type OpensWith,
 	type ThingId,
 	ThingKindsView,
 	type WorkspaceId,
+	wordsOf,
 } from "@earendil-works/pi-roam/v1";
+import { ContextToolsKind } from "@earendil-works/pi-roam/v1/context";
+import { Machine } from "@earendil-works/pi-roam/v1/environments";
+import { AgentTools } from "@earendil-works/pi-roam/v1/harness";
+import { ModelToolsKind } from "@earendil-works/pi-roam/v1/model-tools";
+import { AgentsFilesKind, InstructionsKind, SkillsKind, TemplatesKind } from "@earendil-works/pi-roam/v1/prompt";
+import { ModelProvider } from "@earendil-works/pi-roam/v1/providers";
+import { SessionDefaultsKind } from "@earendil-works/pi-roam/v1/sessions";
 import {
 	ActionRow,
 	AddIcon,
@@ -29,10 +39,12 @@ import {
 	overrideStateOf,
 	type PiSetting,
 	PiSettings,
+	plugin,
 	RowHeading,
 	RowList,
 	RowNote,
 	RowSheet,
+	SearchField,
 	type SettingsManage,
 	SwitchRow,
 	useAction,
@@ -47,20 +59,25 @@ import {
 	useMessageText,
 	useNames,
 	useNarrowViewport,
+	usePageSlot,
 	useRegistry,
+	useScreenId,
 	useWorkspace,
 	ValueRow,
 	VisibilityOffIcon,
 } from "@earendil-works/pi-roam/v1/web";
 import {
+	isConfiguration,
 	type KindGroup,
 	type RowData,
+	ThingPages,
 	useOpenThing,
+	usePluginInfo,
 	type WorkspaceFaceShown,
 	WorkspacePages,
 	workspaceFaceOf,
 } from "@earendil-works/pi-roam/v1/web/kit";
-import { type ComponentProps, memo, type ReactNode, useMemo, useState } from "react";
+import { type ComponentProps, Fragment, memo, type ReactNode, useMemo, useState } from "react";
 import { AccountRows } from "./account-rows.tsx";
 import type { WorkspaceSettingsPane } from "./contract.web.ts";
 import { ErrorLine } from "./error-line.tsx";
@@ -68,6 +85,7 @@ import { type LockedSeeds, useLockedSeeds } from "./file-policy-lines.tsx";
 import { OpensWithRow, useOpensWithChoices } from "./opens-with-choice.tsx";
 import { page } from "./page-messages.ts";
 import { AllGroupsRow, AllLinksRow, AllPeopleRow } from "./pi-overviews.tsx";
+import { thingsPlugin } from "./plugin.ts";
 import { useSheetActions } from "./row-actions.ts";
 import { ConfirmSheet } from "./row-sheet.tsx";
 import { FoldRow, type RowAct } from "./rows.tsx";
@@ -159,19 +177,7 @@ function Face({
 	const parent = located.kind === "ready" ? located.path.at(-2) : undefined;
 	const parentName = parent === undefined ? undefined : names.place(parent.kind, parent.name);
 	const owner = me?.kind === "person" && me.owner;
-	const things =
-		shown === undefined ? null : (
-			<KindGroups
-				desktopMenus={host === "pane" || pi}
-				order="name"
-				origins={origins}
-				idle={shown.idle}
-				locked={locked}
-				place={names.place(info.kind, info.name)}
-				rows={shown.rows}
-				workspace={workspace}
-			/>
-		);
+	const place = names.place(info.kind, info.name);
 	const newHere =
 		shown === undefined || ready?.can.make === undefined ? null : (
 			<ActionRow
@@ -210,14 +216,33 @@ function Face({
 					<AccountRows />
 				</>
 			) : null}
-			{shown === undefined ? null : (
+			{shown === undefined || kinds === undefined ? null : (
 				<>
-					<RowHeading>{t("things")}</RowHeading>
-					<RowList data={{ "data-things-list": "" }}>
-						{things}
-						{pi && owner ? <PiSettingsRows slot="things" /> : null}
-						{newHere}
-					</RowList>
+					{pi ? (
+						<div data-things-list="">
+							<GlobalGroups kinds={kinds} locked={locked} place={place} workspace={workspace} {...shown} />
+							<RowList>
+								{owner ? <PiSettingsRows slot="things" /> : null}
+								{newHere}
+							</RowList>
+						</div>
+					) : (
+						<>
+							<RowHeading>{t("things")}</RowHeading>
+							<RowList data={{ "data-things-list": "" }}>
+								<KindGroups
+									desktopMenus={host === "pane"}
+									locked={locked}
+									order="name"
+									origins={origins}
+									place={place}
+									workspace={workspace}
+									{...shown}
+								/>
+								{newHere}
+							</RowList>
+						</>
+					)}
 					{inherit}
 					{hidden.length === 0 ? null : <HiddenHere origins={origins} rows={hidden} workspace={workspace} />}
 				</>
@@ -281,7 +306,7 @@ function Head({ workspace, parent }: { readonly workspace: WorkspaceId; readonly
 		<PageHeader
 			Icon={Icon}
 			title={<PlaceName workspace={workspace} />}
-			subtitle={info.parent === null || parent === undefined ? kind : t("kindIn", kind, parent)}
+			subtitle={info.parent === null ? undefined : parent === undefined ? kind : t("kindIn", kind, parent)}
 		/>
 	);
 }
@@ -313,6 +338,71 @@ export function HereRowsView({
 	);
 }
 
+/** Keep a search with its history entry on Back. On desktop the list stays mounted beside the detail. */
+const SettingsQuery = plugin(thingsPlugin.name).pageSlot<string>("settings-query", { initial: "" });
+
+const SECTIONS = ["sessionsAndPrompts", "toolsAndPlugins", "connectionsAndStorage", "content"] as const;
+const SESSION_SETTINGS = new Set([
+	SessionDefaultsKind.name,
+	InstructionsKind.name,
+	AgentsFilesKind.name,
+	SkillsKind.name,
+	TemplatesKind.name,
+]);
+
+type GlobalList = {
+	readonly query: string;
+	readonly loading: boolean;
+	readonly source: (row: ManagedRow) => string | undefined;
+	readonly section: (row: ManagedRow) => (typeof SECTIONS)[number];
+};
+
+/** Group Global's controls by task. A plugin contributes its own localized name without an owner-only read. */
+const GlobalGroups = memo(function GlobalGroups({
+	kinds,
+	...props
+}: {
+	readonly kinds: Readonly<Record<string, KindView>>;
+	readonly rows: readonly ManagedRow[];
+	readonly idle: ReadonlySet<ThingId>;
+	readonly workspace: WorkspaceId;
+	readonly locked: LockedSeeds;
+	readonly place: string;
+}) {
+	const { t } = useMessages(page);
+	const [screen] = useState(useScreenId());
+	const [query, setQuery] = usePageSlot(SettingsQuery, screen);
+	const pages = useRegistry(ThingPages);
+	const plugins = usePluginInfo([...new Set(props.rows.flatMap(({ kind }) => kinds[kind]?.plugin ?? []))]);
+	const global: GlobalList = {
+		query,
+		loading: plugins === undefined,
+		source: (row) => {
+			const name = kinds[row.kind]?.plugin;
+			return name === undefined ? undefined : plugins?.get(name)?.title;
+		},
+		section: (row) => {
+			if (SESSION_SETTINGS.has(row.kind)) return "sessionsAndPrompts";
+			if (row.implements === AgentTools.name) return "toolsAndPlugins";
+			if (row.implements === Machine.name || row.implements === ModelProvider.name) return "connectionsAndStorage";
+			if (!isConfiguration(pages?.get(row.kind)?.value)) return "content";
+			return kinds[row.kind]?.override ? "toolsAndPlugins" : "connectionsAndStorage";
+		},
+	};
+	return (
+		<>
+			<SearchField
+				autoFocus={false}
+				clearLabel={t("clearSettingsSearch")}
+				placeholder={t("searchSettings")}
+				onChange={setQuery}
+				value={query}
+			/>
+			<KindGroups {...props} global={global} desktopMenus order="name" />
+		</>
+	);
+});
+
 /**
  * `rows` in groups (`groupRows`), each a kind or, for kinds implementing an interface with a heading, that interface
  * (the add sheet's rule: Anthropic and OpenAI Codex are one "Model provider" group, This device and an SSH host one
@@ -326,6 +416,7 @@ export function HereRowsView({
  */
 const KindGroups = memo(function KindGroups({
 	desktopMenus = false,
+	global,
 	workspace,
 	rows,
 	locked,
@@ -336,6 +427,7 @@ const KindGroups = memo(function KindGroups({
 	tap = "settings",
 }: {
 	readonly desktopMenus?: boolean;
+	readonly global?: GlobalList;
 	readonly workspace: WorkspaceId;
 	readonly rows: readonly ManagedRow[];
 	readonly locked: LockedSeeds;
@@ -416,33 +508,83 @@ const KindGroups = memo(function KindGroups({
 			</>
 		);
 	};
-	const ordered = groupRows(rows, kindOfRow, grouping).map(({ group, rows }) => {
+	const description = (row: ManagedRow) => {
+		if (global === undefined) return undefined;
+		if (row.kind === ContextToolsKind.name) return t("contextToolsLine");
+		if (row.kind === ModelToolsKind.name) return t("modelToolsLine");
+		return undefined;
+	};
+	// A search reaches each matching row directly, even inside a closed group. Clearing it restores the folds.
+	const words = wordsOf(global?.query ?? "");
+	const grouped =
+		words.length === 0
+			? groupRows(rows, kindOfRow, grouping)
+			: rows.flatMap((row) => {
+					const group = grouping.groupOf(row.kind);
+					const terms = [
+						names.thing(row.kind, row.name),
+						row.name,
+						names.kind(row.kind),
+						group.title,
+						global?.source(row),
+						description(row),
+						group.key === AgentTools.name ? t("agentToolsLine") : undefined,
+					];
+					return matches(terms.join(" "), words) ? [{ group, rows: [row] }] : [];
+				});
+	const ordered = grouped.map(({ group, rows }) => {
 		const only = rows.length === 1 ? rows[0] : undefined;
 		const name = only === undefined ? group.title : names.thing(only.kind, only.name);
 		return { group, rows, name };
 	});
 	if (order === "name") ordered.sort((a, b) => a.name.localeCompare(b.name));
 	const shared = sharedNames(ordered.map(({ name }) => name));
-	const kindAside = (row: ManagedRow, name: string) => {
+	const kindAside = (row: ManagedRow, name: string, group?: KindGroup) => {
 		const kind = names.kind(row.kind);
-		return shared.has(name.toLocaleLowerCase()) && kind !== name ? kind : undefined;
+		const showKind = group === undefined ? shared.has(name.toLocaleLowerCase()) : group.kind === "interface";
+		if (showKind && kind !== name) return kind;
+		const source = global?.source(row);
+		if (source === undefined || foldName(name).includes(foldName(source)) || source === group?.title)
+			return undefined;
+		return source;
 	};
+	const renderGroup = ({ group, rows: things, name }: (typeof ordered)[number]) => (
+		<GroupRows
+			aside={kindAside}
+			description={description}
+			group={group}
+			groupLine={global !== undefined && group.key === AgentTools.name ? t("agentToolsLine") : undefined}
+			key={words.length === 0 ? group.key : things[0]!.thing}
+			label={label}
+			more={more}
+			name={name}
+			onOpen={open}
+			onToggle={() => toggle(group.key)}
+			open={unfolded.has(group.key)}
+			rows={things}
+		/>
+	);
+	const sections = global === undefined ? undefined : Map.groupBy(ordered, ({ rows }) => global.section(rows[0]!));
 	return (
 		<>
-			{ordered.map(({ group, rows: things, name }) => (
-				<GroupRows
-					aside={kindAside}
-					group={group}
-					key={group.key}
-					label={label}
-					more={more}
-					name={name}
-					onOpen={open}
-					onToggle={() => toggle(group.key)}
-					open={unfolded.has(group.key)}
-					rows={things}
-				/>
-			))}
+			{sections === undefined ? (
+				ordered.map(renderGroup)
+			) : (
+				<>
+					{words.length > 0 && ordered.length === 0 && !global?.loading ? (
+						<RowNote>{t("noneFoundHere")}</RowNote>
+					) : null}
+					{SECTIONS.map((key) => {
+						const entries = sections.get(key);
+						return entries === undefined ? null : (
+							<Fragment key={key}>
+								<RowHeading>{t(key)}</RowHeading>
+								<RowList>{entries.map(renderGroup)}</RowList>
+							</Fragment>
+						);
+					})}
+				</>
+			)}
 			{selected === undefined ? null : (
 				<ThingRowSheet
 					destination={tap === "open" ? "view" : "settings"}
@@ -489,6 +631,8 @@ type RowMore = (row: ManagedRow, name: string) => RowAct | undefined;
  */
 function GroupRows({
 	group,
+	groupLine,
+	description,
 	name,
 	rows,
 	label,
@@ -499,7 +643,9 @@ function GroupRows({
 	onToggle,
 }: {
 	readonly group: KindGroup;
-	readonly aside: (row: ManagedRow, name: string) => string | undefined;
+	readonly aside: (row: ManagedRow, name: string, group?: KindGroup) => string | undefined;
+	readonly description: (row: ManagedRow) => string | undefined;
+	readonly groupLine: string | undefined;
 	readonly label: RowLabel;
 	readonly rows: readonly ManagedRow[];
 	readonly more: RowMore;
@@ -514,6 +660,7 @@ function GroupRows({
 		return (
 			<ThingRow
 				aside={aside(only, name)}
+				description={description(only)}
 				data={{ "data-things-row": only.thing }}
 				label={label}
 				more={more}
@@ -522,14 +669,11 @@ function GroupRows({
 				row={only}
 			/>
 		);
-	const kindAside = (row: ManagedRow) => {
-		const kind = names.kind(row.kind);
-		return group.kind === "interface" && kind !== names.thing(row.kind, row.name) ? kind : undefined;
-	};
 	return (
 		<>
 			<FoldRow
 				count={rows.length}
+				description={groupLine}
 				data={
 					group.kind === "interface"
 						? { "data-things-interface-group": group.key }
@@ -545,7 +689,8 @@ function GroupRows({
 						.sort(compareNames)
 						.map((row) => (
 							<ThingRow
-								aside={kindAside(row)}
+								aside={aside(row, names.thing(row.kind, row.name), group)}
+								description={description(row)}
 								data={{ "data-things-kind-item": row.thing }}
 								depth={1}
 								key={row.thing}
@@ -572,6 +717,7 @@ function ThingRow({
 	more,
 	onOpen,
 	aside,
+	description,
 	depth,
 	data,
 }: {
@@ -581,6 +727,7 @@ function ThingRow({
 	readonly more: RowMore;
 	readonly onOpen: (row: ManagedRow) => void;
 	readonly aside?: string;
+	readonly description?: string;
 	readonly depth?: number;
 	readonly data: RowData;
 }) {
@@ -590,6 +737,7 @@ function ThingRow({
 		<ChoiceRow
 			data={data}
 			depth={depth}
+			description={description}
 			end={
 				<>
 					{aside}

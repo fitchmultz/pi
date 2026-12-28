@@ -167,6 +167,7 @@ export const catalog = {
 		morePlugins: "Autres plugins",
 		pluginState: "État",
 		pluginFolder: "Dossier",
+		globalSettings: "Paramètres de Global",
 		pluginVersion: "Version",
 		pluginOrigin: "Origine",
 		originEarendil: "Fourni avec Pi Roam",

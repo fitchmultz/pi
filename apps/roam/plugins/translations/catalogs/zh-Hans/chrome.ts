@@ -142,6 +142,7 @@ export const catalog = {
 		morePlugins: "更多插件",
 		pluginState: "状态",
 		pluginFolder: "文件夹",
+		globalSettings: "全局设置",
 		pluginVersion: "版本",
 		pluginOrigin: "来源",
 		originEarendil: "随 Pi Roam 附带",

@@ -168,6 +168,7 @@ export const messages = chromePlugin.messages({
 		pluginState: "State",
 		pluginFolder: "Folder",
 		// A plugin's view (`plugin-view.tsx`).
+		globalSettings: "Global settings",
 		pluginVersion: "Version",
 		pluginOrigin: "From",
 		originEarendil: "Shipped with Pi Roam",

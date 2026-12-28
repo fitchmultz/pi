@@ -149,6 +149,7 @@ export const catalog = {
 		morePlugins: "その他のプラグイン",
 		pluginState: "状態",
 		pluginFolder: "フォルダー",
+		globalSettings: "グローバルの設定",
 		pluginVersion: "バージョン",
 		pluginOrigin: "提供元",
 		originEarendil: "Pi Roamに同梱",

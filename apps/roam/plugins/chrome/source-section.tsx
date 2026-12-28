@@ -13,8 +13,8 @@
 // source's record keeps per plugin.
 
 import { Markdown } from "@earendil-works/elanor-markdown/react";
-import { Button, Stack, Text } from "@earendil-works/elanor-react";
-import { changelogSince, type PluginName, type PluginText, shownVersion } from "@earendil-works/pi-roam/v1";
+import { Button, Collapsible, InlineCode, Stack, Text } from "@earendil-works/elanor-react";
+import { changelogSince, lastName, type PluginName, type PluginText, shownVersion } from "@earendil-works/pi-roam/v1";
 import {
 	type ControlPlugins,
 	outcomeUnsettled,
@@ -26,6 +26,8 @@ import {
 import {
 	ConfirmSheet,
 	ErrorLine,
+	ExpandLessIcon,
+	ExpandMoreIcon,
 	navigate,
 	type PlainAccess,
 	plugin,
@@ -38,7 +40,7 @@ import {
 	ValueRow,
 } from "@earendil-works/pi-roam/v1/web";
 import { usePluginInfo } from "@earendil-works/pi-roam/v1/web/kit";
-import { useMemo, useState } from "react";
+import { type ReactNode, useMemo, useState } from "react";
 import { type ChromeWords, messages } from "./messages.ts";
 import { useOwnerPlugins } from "./plugins-chip.tsx";
 import { pluginsPath } from "./plugins-route.ts";
@@ -110,6 +112,36 @@ function WhatsNew({ from, changelog }: { readonly from: string; readonly changel
 	);
 }
 
+/** The full source request or folder path, on demand. */
+export function SourceDisclosure({ label, children }: { readonly label: string; readonly children: ReactNode }) {
+	const [expanded, setExpanded] = useState(false);
+	return (
+		<Collapsible.Root open={expanded} onOpenChange={setExpanded}>
+			<Collapsible.Trigger
+				render={<Button hierarchy="tertiary" iconEnd={expanded ? <ExpandLessIcon /> : <ExpandMoreIcon />} />}
+			>
+				{label}
+			</Collapsible.Trigger>
+			<Collapsible.Panel>{children}</Collapsible.Panel>
+		</Collapsible.Root>
+	);
+}
+
+/** The installed package, repository or folder. Source details keep the full request, including any pin. */
+export function sourceTitle(row: SourceRow): string {
+	const artifact = row.running;
+	if (artifact === null) return row.label;
+	switch (artifact.kind) {
+		case "npm":
+			return `npm · ${artifact.name}`;
+		case "git":
+			// The source key is git:<host>/<repository>, without the transport, account or ref.
+			return `Git · ${row.source.slice(row.source.indexOf("/") + 1)}`;
+		case "dir":
+			return lastName(artifact.path) || row.label;
+	}
+}
+
 /**
  * A source's section (see the file's head); `plugin`, the plugin whose view shows it, is left out of "Also from";
  * `onRemoved` runs once the source was removed (from a plugin's view: back to the list).
@@ -132,6 +164,7 @@ export function SourceSection({
 	const wanted = row.wanted === null ? "" : shownVersion(row.wanted);
 	const update = row.update?.result;
 	const titles = others.map((name) => info?.get(name)?.title ?? name);
+	const title = sourceTitle(row);
 	return (
 		<Stack align="stretch" data-chrome-source={row.source} data-chrome-source-state={row.state.kind} gap="xSmall">
 			<RowHeading>{t("source")}</RowHeading>
@@ -139,11 +172,18 @@ export function SourceSection({
 				<ValueRow
 					data={{ "data-chrome-source-label": "" }}
 					description={listedWhere(row, t)}
-					label={row.label}
+					label={title}
 					value={running === "" ? undefined : running}
 				/>
 				<ValueRow label={t("sourceFollows")} value={row.pinned ? t("sourcePinned") : t("sourceFollowing")} />
 			</RowList>
+			{title === row.label ? null : (
+				<SourceDisclosure label={t("details")}>
+					<Text className={styles.line} data-chrome-source-request="">
+						<InlineCode>{row.label}</InlineCode>
+					</Text>
+				</SourceDisclosure>
+			)}
 			{titles.length === 0 ? null : (
 				<Text className={styles.line} data-chrome-source-others="">
 					{t("alsoFrom", titles)}

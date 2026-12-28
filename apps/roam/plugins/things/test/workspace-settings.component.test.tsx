@@ -15,7 +15,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { type ManagedRow, Workspace, type WorkspaceId } from "@earendil-works/pi-roam/v1";
+import { type ManagedRow, PluginInfo, Workspace, type WorkspaceId } from "@earendil-works/pi-roam/v1";
 import { DocumentKind } from "@earendil-works/pi-roam/v1/markdown-documents";
 import type { ComponentPage } from "@earendil-works/pi-roam/v1/testing/component";
 import { HereRows, RowList, Settings, useManagedThings } from "@earendil-works/pi-roam/v1/web";
@@ -222,6 +222,25 @@ async function pressAgain(page: ComponentPage, selector: string): Promise<void> 
 }
 
 describe("Settings' things", () => {
+	it("finds a translated Global setting before its plugin metadata arrives and keeps it after", async () => {
+		const { page } = await worldPage(
+			{ as: "owner", builtIns: ["things", "preferences", "transcript", "model-tools", "translations"] },
+			async () => ({}),
+		);
+		page.setLanguage("de");
+		page.frames.gate(PluginInfo.name);
+		page.render(<Settings target={{ kind: "workspace", workspace: page.pi }} />);
+		const search = await present("[data-things-list] input[type=search]");
+		await waitFor(() => assert.ok(page.frames.held().length > 0));
+		await page.user.type(search, "Modellwerkzeuge");
+		const match = await present("[data-things-row]");
+		assert.match(match.textContent ?? "", /Modellwerkzeuge/);
+		assert.equal(document.querySelectorAll("[data-things-row]").length, 1);
+		page.frames.release();
+		await page.loaded();
+		assert.ok(match.isConnected);
+	});
+
 	it("a thing's row sheet goes with its row", async () => {
 		const { page, plan, beside } = await worldPage({ builtIns: ["things"] }, async ({ thing, place }) => ({
 			plan: await thing(DocumentKind, "Plan"),

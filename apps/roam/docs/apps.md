@@ -443,7 +443,8 @@ fills the available area. Both layouts use the same address and way up.
 A place's **Things** list groups local and inherited things together by kind or interface, then sorts the rows
 alphabetically by displayed name. Only individual inherited things show a small, muted origin, e.g. `Session defaults
 (from webshop)`. A group shows its name and count and folds open in place, each inherited item labelled. New here
-ends the list.
+ends the list. In Global, rows are sorted within sections by task. Search finds individual rows even in folded groups
+by name, kind, group, description or plugin. Clearing the search restores the folds.
 Inherit things follows it, then Disabled here with the count and the option to enable individual things.
 
 An app's settings are best the base's Settings face (`Settings`, target §18; §20 "A place's Settings"): an app that

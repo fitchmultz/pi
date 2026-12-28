@@ -8,9 +8,19 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
 import { Machine } from "@earendil-works/pi-roam/v1/environments";
 import { DocumentKind } from "@earendil-works/pi-roam/v1/markdown-documents";
-import { BROWSER_SKIP, ids, pageWorld, SHOTS, type Viewport } from "@earendil-works/pi-roam/v1/testing";
+import {
+	BROWSER_SKIP,
+	ids,
+	owner,
+	pageWorld,
+	SHOTS,
+	TEST_MODEL_PROVIDER,
+	testModelProvider,
+	type Viewport,
+} from "@earendil-works/pi-roam/v1/testing";
 import { press } from "../../../test/page-tools.ts";
 import { EditBox } from "../../../test/plugins/box-machine/contract.ts";
 
@@ -20,6 +30,33 @@ const DESKTOP: Viewport = { width: 1300, height: 900, phone: false };
 
 /** The machines' group row. */
 const MACHINES = `[data-things-interface-group="${Machine.name}"]`;
+
+it("finds a tool inside a folded group and restores the Global search on Back", { skip: BROWSER_SKIP }, async () => {
+	const w = await pageWorld({
+		as: "owner",
+		viewport: PHONE,
+		plugins: [TEST_MODEL_PROVIDER, "test/plugins/box-machine"],
+	});
+	try {
+		const by = await owner(w.page.server, context);
+		const provider = await testModelProvider(w.page.server, { workspace: w.pi, by, name: "Studio models" }, context);
+		await w.thing("Build box", { kind: EditBox.name, workspace: w.pi });
+		const browser = w.page.browser;
+		await w.page.open(`/w/${w.pi}/-/~settings?app=pi.coding.app`);
+		await w.shows(MACHINES);
+		await w.shows(`[data-things-row="${provider}"]`);
+		const search = "[data-things-list] input[type=search]";
+		await browser.type(search, "images");
+		await browser.wait(`document.querySelector("[data-things-row]")?.innerText.includes("Model tools")`);
+		await browser.click("[data-things-row]");
+		await w.shows("[data-model-tools-switches]");
+		await browser.back();
+		await browser.wait(`document.querySelector(${JSON.stringify(search)})?.value === "images"`);
+		assert.deepEqual(browser.errors, []);
+	} finally {
+		await w.close();
+	}
+});
 
 for (const [form, viewport] of [
 	["desktop", DESKTOP],
