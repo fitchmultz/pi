@@ -23,6 +23,7 @@ import {
 import type { Context } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { StorageRequestError } from "../../errors.ts";
+import type { MediaBlobRef } from "../../media/contract.ts";
 import type {
 	DocumentContent,
 	DocumentCopySource,
@@ -33,7 +34,7 @@ import type {
 	StorageWrite,
 } from "../../types.ts";
 import { addressOf, durableRecord, engineRecord, readAt } from "./documents.ts";
-import { type MediaTables, mediaClaims, mediaRelease } from "./media.ts";
+import { checkMediaClaims, type MediaTables, mediaClaims, mediaRelease } from "./media.ts";
 import { conversationRow, entryRow, submissionRow, taskRow } from "./tables.ts";
 
 /** Durable's record types, as `record_ids` names them. */
@@ -80,6 +81,7 @@ export class DurableCommit implements SeriesCommit, StagedWrite {
 	/** Every id a write claims, in write order (documents created or copied included), for the id checks. */
 	readonly #claims: { readonly id: number; readonly type: RecordType }[] = [];
 	readonly #rows: RowWrite[] = [];
+	readonly #mediaRefs = new Set<MediaBlobRef>();
 	readonly #actions = new Map<DocumentId, DocumentAction>();
 	/** What `check` found for `apply`, in the same step: the stored types of the claimed ids, the changed documents. */
 	#checked:
@@ -111,6 +113,7 @@ export class DurableCommit implements SeriesCommit, StagedWrite {
 	 */
 	async check(step: Step): Promise<void> {
 		const claimed = await this.#checkIds(step);
+		await checkMediaClaims(step, this.#tables.mediaBlobs, this.#mediaRefs);
 		const existing = await this.#checkDocuments(step);
 		await this.#resolveCopies(step);
 		this.#checked = { claimed, existing };
@@ -194,6 +197,7 @@ export class DurableCommit implements SeriesCommit, StagedWrite {
 				this.#row(write.value.id, write.type, tables.submissions, submissionRow(write.value), raise);
 				return;
 			case "media.claim":
+				for (const ref of write.refs) this.#mediaRefs.add(ref);
 				staged.push(...mediaClaims(tables.mediaBlobRefs, write.refs, write.owner));
 				return;
 			case "media.release":

@@ -410,15 +410,15 @@ const ANSWER = [
 	"Both builds pass now, locally and in CI.",
 ].join("\n");
 
-/** A PNG's header as base64, 1280 by 720 (the rest padding): what the feed reads of an image. */
+/** A decodable 1280 by 720 monochrome PNG, padded to the requested transfer size. */
 function png(bytes: number): string {
 	const data = new Uint8Array(bytes);
-	data.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]);
-	new DataView(data.buffer).setUint32(16, 1280);
-	new DataView(data.buffer).setUint32(20, 720);
-	let text = "";
-	for (const byte of data) text += String.fromCharCode(byte);
-	return btoa(text);
+	data.set(
+		Uint8Array.fromBase64(
+			"iVBORw0KGgoAAAANSUhEUgAABQAAAALQAQAAAADnBuD7AAAAh0lEQVR4nO3BMQEAAADCoPVPbQlPoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB4GsTfAAEHwLKaAAAAAElFTkSuQmCC",
+		),
+	);
+	return data.toBase64();
 }
 
 /** A user message's content, as the probe writes it: a text, or parts. */

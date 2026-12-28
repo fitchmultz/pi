@@ -122,12 +122,19 @@ function Attachment({ item, file }: { readonly item: MediaReference; readonly fi
 			) : (
 				<FileCard.Actions>
 					{playerFor(item) !== undefined && (
-						<Button density="compact" hierarchy="secondary" data-media-action="play" onClick={request("play")}>
+						<Button
+							className={styles.action}
+							density="compact"
+							hierarchy="secondary"
+							data-media-action="play"
+							onClick={request("play")}
+						>
 							{t("playMedia")}
 						</Button>
 					)}
 					{canPreview(item) && (
 						<Button
+							className={styles.action}
 							density="compact"
 							hierarchy="secondary"
 							data-media-action="preview"
@@ -137,6 +144,7 @@ function Attachment({ item, file }: { readonly item: MediaReference; readonly fi
 						</Button>
 					)}
 					<IconButton
+						className={styles.action}
 						hierarchy="tertiary"
 						aria-label={t("pictureDownload")}
 						data-media-action="download"
@@ -191,7 +199,13 @@ function PdfAction({
 			{t("pictureOpen")}
 		</a>
 	) : (
-		<Button density="compact" hierarchy="secondary" data-media-action="preview" onClick={show}>
+		<Button
+			className={styles.action}
+			density="compact"
+			hierarchy="secondary"
+			data-media-action="preview"
+			onClick={show}
+		>
 			{t("previewPdf")}
 		</Button>
 	);
@@ -306,6 +320,7 @@ function LoadedAttachment({
 			<>
 				<FileCard.Actions>
 					<Button
+						className={styles.action}
 						density="compact"
 						hierarchy="secondary"
 						onClick={(event) => {
@@ -457,12 +472,17 @@ function Playback({
 				<SegmentedControl.Root
 					aria-label={t("playbackSpeed")}
 					value={[String(speed)]}
-					onValueChange={([next]) => {
-						if (player.current === null) {
+					onValueChange={(selection) => {
+						const next = selection.at(0);
+						if (next === undefined || player.current === null) {
+							return;
+						}
+						const rate = Number(next);
+						if (!Number.isFinite(rate)) {
 							return;
 						}
 						player.current.preservesPitch = true;
-						player.current.playbackRate = Number(next);
+						player.current.playbackRate = rate;
 					}}
 				>
 					{[1, 1.25, 1.5, 2].map((rate) => (

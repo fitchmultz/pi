@@ -18,7 +18,7 @@ import {
 	pageWorld,
 	type Viewport,
 } from "@earendil-works/pi-roam/v1/testing";
-import { gateFrames, releaseFrames } from "../../../test/page-tools.ts";
+import { gatedFrames, gateFrames, releaseFrames } from "../../../test/page-tools.ts";
 import { TranscriptProbe } from "../../../test/plugins/transcript-probe/contract.ts";
 import { loadAll } from "../../../test/transcript-page.ts";
 import { eventually } from "../../../test/until.ts";
@@ -107,6 +107,50 @@ it("renders the signed PDF in Chromium under the page and response CSPs", { skip
 		await w.close();
 	}
 });
+
+it(
+	"renews a stale picture on open, saves only the new address, and retries a failed image",
+	{ skip: BROWSER_SKIP },
+	async () => {
+		const { w, say } = await pictures(DESKTOP);
+		const { page } = w;
+		const { browser } = page;
+		const picture = "img[data-image-viewer-picture]";
+		try {
+			await say("one", 1);
+			await w.shows(CELL);
+			await browser.evaluate(`(() => {
+			window.original = document.querySelector('${CELL} img').src;
+			const now = Date.now;
+			Date.now = () => now() + 3600000;
+			window.saves = [];
+			HTMLAnchorElement.prototype.click = function() { window.saves.push(this.href); };
+		})()`);
+			await gateFrames(page, '"part":1');
+			await browser.click(CELL);
+			await browser.wait(SHOWN);
+			await gatedFrames(page);
+			await browser.click("[data-transcript-viewer-save]");
+			assert.equal(await browser.evaluate("window.saves.length"), 0);
+			await releaseFrames(page);
+			await browser.wait(`window.saves.length === 1 && document.querySelector('${picture}')?.naturalWidth > 0`);
+			assert.ok(
+				await browser.evaluate(
+					`window.saves[0] !== window.original && window.saves[0] === document.querySelector('${picture}').src`,
+				),
+			);
+			await browser.evaluate(`document.querySelector('${picture}').dispatchEvent(new Event("error"))`);
+			await w.shows("[data-transcript-viewer-retry]");
+			await browser.click("[data-transcript-viewer-retry]");
+			await browser.wait(
+				`document.querySelector('${picture}')?.naturalWidth > 0 && document.querySelector('${picture}').src !== window.saves[0]`,
+			);
+			assert.deepEqual(browser.errors, []);
+		} finally {
+			await w.close();
+		}
+	},
+);
 
 /** Presses → in the viewer. */
 async function next(w: PageWorld): Promise<void> {
