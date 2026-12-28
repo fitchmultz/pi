@@ -15,7 +15,7 @@ import {
 	type ComposerSubmitDetails,
 	Notice,
 } from "@earendil-works/elanor-react";
-import { BACKGROUND_CONTEXT, type Context, checkValue, isChordError, type PersonId } from "@earendil-works/pi-roam/v1";
+import { type Context, checkValue, isChordError, type PersonId } from "@earendil-works/pi-roam/v1";
 import type { MentionWhere } from "@earendil-works/pi-roam/v1/mentions";
 import type { SendPart, SendTo, WhenBusy } from "@earendil-works/pi-roam/v1/sessions";
 import {
@@ -117,6 +117,7 @@ function UnsentSends(props: {
 	readonly onDismiss: (entry: Unsent) => void;
 }) {
 	const { t } = useMessages(messages);
+	const { overlap: checkOverlap } = useAction();
 	const draft = useSyncExternalStore(props.store.subscribe, () => props.store.read());
 	const unsent = draft.unsent;
 	const empty = draft.value.length === 0;
@@ -127,14 +128,11 @@ function UnsentSends(props: {
 		for (const entry of unsent) {
 			if (entry.attachments !== undefined || entry.sending || checked.current.has(entry.requestId)) continue;
 			checked.current.add(entry.requestId);
-			void check({ requestId: entry.requestId }, BACKGROUND_CONTEXT).then(
-				(already) => {
-					if (already) props.store.acknowledged(entry.requestId);
-				},
-				() => {},
-			);
+			void checkOverlap((ctx) => check({ requestId: entry.requestId }, ctx)).then((result) => {
+				if (result.kind === "done" && result.value) props.store.acknowledged(entry.requestId);
+			});
 		}
-	}, [unsent, props.checkSent, props.store]);
+	}, [checkOverlap, unsent, props.checkSent, props.store]);
 	if (unsent.length === 0) return null;
 	return (
 		<div className={styles.unsent} data-composer-unsent="">

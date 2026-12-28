@@ -79,6 +79,8 @@ export const catalog = {
 		signInAgain: "再度サインイン",
 		signInProviderAgain: (provider: string) => `${provider}にもう一度サインインしてください。`,
 		signInAgainDetail: "このプロバイダーにもう一度サインインしてください。",
+		signInFailed: "このプロバイダーは再度サインインが必要でした。",
+		signInProviderFailed: (provider: string) => `${provider}は再度サインインが必要でした。`,
 		used: (tool: string, count: number) => (count === 1 ? `${tool}を使用` : `${tool}を${formatNumber(count)}回使用`),
 		failures: (count: number) => `${formatNumber(count)}件失敗`,
 		working: "作業中…",

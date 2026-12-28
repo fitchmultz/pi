@@ -866,7 +866,8 @@ export const COMPACT_COMMAND = "compact";
  * the session's agent thing reach it: Durable's conversation view (`null` until it arrived, and for a key that is no
  * conversation of the session) with media as references, earlier pages and attachment ranges (Read), `submit` (Send:
  * every message, a turn, a steering message, a queued follow-up, a chat message to the people: `to`), `continueRun`
- * (Send: continue an idle conversation after a failed run without duplicating its user message), `sent` (Send: whether
+ * (Send: continue an idle conversation after a failed run without duplicating its user message; `expectedModel`, an
+ * optional pick the worker must have applied at admission, as for `submit`), `sent` (Send: whether
  * the caller's request id was already admitted, so a page load never retries a send Durable has), `withdraw` (Send: a queued message taken back, only
  * by its sender), `returned` and `take` (Send: the caller's queued messages Stops withdrew, live, each taken back
  * into a draft once, on any device), `abort` (Stop), `compact` (Configure: the earlier context summarized now, the
@@ -889,7 +890,7 @@ export const AgentConversation = sessionsPlugin.remote("agent-conversation", {
 		mediaInfo: method(union([MediaRef, obj({ kind: lit("seek"), ref: MediaRef })]), MediaInfo),
 		media: method(MediaRequest, MediaChunk),
 		submit: method(Send),
-		continueRun: method(),
+		continueRun: method(obj({ expectedModel: opt(ModelChoice) })),
 		/** Whether the caller's request id already names an admitted submission (input or chat write). */
 		sent: method(obj({ requestId: str({ min: 1, max: 200 }) }), bool()),
 		withdraw: method(Withdraw, Withdrawal),

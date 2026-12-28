@@ -84,9 +84,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "opening needs Use on the machine",
 		file: `${T}/terminals-object.ts`,
-		find: `// The rule before the machine is reached for its home: no one learns of a machine they may not use.
-					await checkUse(things, session, at.machine, caller, ctx);`,
-		replace: "// The rule before the machine is reached for its home: no one learns of a machine they may not use.",
+		find: "await checkUse(things, session, at.machine, caller, ctx);",
+		replace: "// opening needs Use: check removed",
 		tests: OBJECT,
 	},
 	{

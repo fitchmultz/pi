@@ -38,7 +38,19 @@ import {
 	type ViewRoute,
 } from "@earendil-works/pi-roam/v1/web";
 import type { Found, MentionChip } from "@earendil-works/pi-roam/v1/web/mentions";
-import { type ComponentType, createElement, type ReactNode, type Ref, type RefObject, useContext } from "react";
+import {
+	type ComponentType,
+	createElement,
+	type ReactNode,
+	type Ref,
+	type RefCallback,
+	type RefObject,
+	useCallback,
+	useContext,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import { transcriptPlugin } from "./plugin.ts";
 import { transcriptWeb } from "./web-plugin.ts";
 
@@ -55,7 +67,11 @@ export { type ModelSetter, useModelChoice } from "./model-choice.ts";
  * `onQuote`, each answer has a Quote action that hands its Markdown to the host (which quotes it into its composer
  * through `ComposerHandle.quote`, in the press's handler). With `onPickModel`, a run that ended for want of a model
  * (its model not available any more, or none chosen) offers Pick a model, which calls it (the host opens its
- * composer's model picker, `SessionComposerHandle.pickModel`); nothing switches the model by itself.
+ * composer's model picker, `SessionComposerHandle.pickModel`); nothing switches the model by itself. With `onRetry`,
+ * a failed answer or run offers Retry where it can continue, calling it (the host continues through its composer's
+ * `SessionComposerHandle.retry`, so a pending model pick is applied and named for the worker). Omitted, a standalone
+ * transcript offers Retry through the feed's Send `continueRun`; `null` withdraws Retry when the host has no mounted
+ * composer (an archived subagent's without Archive).
  */
 export type TranscriptProps = {
 	readonly session: SessionId;
@@ -70,6 +86,7 @@ export type TranscriptProps = {
 	readonly onShown?: (answeredAt: EpochMs) => void;
 	readonly onQuote?: (quote: Quote) => void;
 	readonly onPickModel?: () => void;
+	readonly onRetry?: (() => void) | null;
 };
 
 /** A conversation's transcript: the rows only, with tool cards and entry renderers (the transcript plugin's). */
@@ -119,6 +136,11 @@ export const SessionCommands = transcriptWeb.component<SessionCommandsProps>("se
 export type SessionComposerHandle = ComposerHandle & {
 	/** Opens the footer's model list, as a press of its trigger does; nothing while the reader can't change it. */
 	readonly pickModel: () => void;
+	/**
+	 * Continues the conversation after a failed run as Retry does, first waiting for a pending model pick and naming
+	 * it for the worker; a failure shows above the field. Omitted by a replacement composer that offers no Retry.
+	 */
+	readonly retry?: (() => void) | undefined;
 };
 
 /**
@@ -127,6 +149,36 @@ export type SessionComposerHandle = ComposerHandle & {
  * Send.
  */
 export const SessionComposer = transcriptWeb.component<SessionComposerProps>("session-composer");
+
+/** What a hosting view gets for its composer and transcript. */
+export type SessionComposerRef = {
+	/** The composer's handle, for `AttachDrop`, Quote and the model picker. */
+	readonly ref: RefObject<SessionComposerHandle | null>;
+	/** The callback ref for `SessionComposer`. */
+	readonly attach: RefCallback<SessionComposerHandle>;
+	/**
+	 * Continues through the mounted composer; `undefined` until its handle is attached with Retry (the built-in
+	 * attaches only once its restore state is ready). A host falls back to standalone Retry while unavailable
+	 * (`Transcript.onRetry` omitted), while a subagent pane withdraws it (`null`).
+	 */
+	readonly retry: (() => void) | undefined;
+};
+
+/**
+ * The composer's handle and Retry availability for a view that places `SessionComposer` beside `Transcript`: `ref` for
+ * `AttachDrop` and the transcript's quote/model actions, `attach` for the composer, and `retry` while its handle is
+ * attached with a `retry` method.
+ */
+export function useSessionComposerRef(): SessionComposerRef {
+	const ref = useRef<SessionComposerHandle>(null);
+	const [canRetry, setCanRetry] = useState(false);
+	const attach = useCallback<RefCallback<SessionComposerHandle>>((handle) => {
+		ref.current = handle;
+		setCanRetry(typeof handle?.retry === "function");
+	}, []);
+	const retry = useMemo(() => (canRetry ? () => ref.current?.retry?.() : undefined), [canRetry]);
+	return { ref, attach, retry };
+}
 
 /**
  * What the session composer's footer row shows, each part its own element: `pickers` (the model and thinking pickers,

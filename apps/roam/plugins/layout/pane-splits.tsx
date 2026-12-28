@@ -91,6 +91,8 @@ type Shared = {
 	readonly startDrag: (pane: PaneId, event: ReactPointerEvent) => void;
 	/** Each mounted pane's own element, which its group's body holds and its content is portalled into. */
 	readonly bodyOf: (pane: PaneId) => HTMLElement;
+	/** Scroll positions inside a portal survive the removal of its old group. */
+	readonly positions: WeakMap<Element, { top: number; left: number }>;
 	/** Each active pane's command scope, its header's and its content's alike. */
 	readonly scopeOf: (pane: PaneId) => ElementCommandScope;
 	/** Shows the divider drag's `edit` applied to the host's tree (`undefined`: the host's tree as it is). */
@@ -120,7 +122,8 @@ export function PaneSplits(props: PaneLayoutProps & { readonly root: RefObject<H
 	const splits = useRef<HTMLDivElement>(null);
 	const minimum = useRef<HTMLDivElement>(null);
 	const row = useTitleRow();
-	const topBand = useTopBands(splits, minimum, props.extendIntoTitleBar === true ? row : null);
+	const bare = props.bareSingle && props.panes.length === 1;
+	const topBand = useTopBands(splits, minimum, props.extendIntoTitleBar === true && !bare ? row : null);
 	const { root } = props;
 	const accepts = props.onExternalDrop !== undefined;
 	useEffect(() => {
@@ -178,6 +181,7 @@ export function PaneSplits(props: PaneLayoutProps & { readonly root: RefObject<H
 		return shown === undefined ? [] : [shown];
 	});
 	const bodyOf = usePaneBodies(mounted);
+	const [positions] = useState(() => new WeakMap<Element, { top: number; left: number }>());
 	const scopeOf = useKeyedCommandScopes("pane", mounted);
 	// The host's focused pane, where shown, is where a press with nothing focused inside the layout goes.
 	const { focused } = props;
@@ -194,6 +198,7 @@ export function PaneSplits(props: PaneLayoutProps & { readonly root: RefObject<H
 		target: drag?.target ?? outside.target,
 		startDrag,
 		bodyOf,
+		positions,
 		scopeOf,
 		resizing: setResized,
 		follow,
@@ -203,6 +208,10 @@ export function PaneSplits(props: PaneLayoutProps & { readonly root: RefObject<H
 	return (
 		<div
 			className={styles.root}
+			onScrollCapture={({ target }) => {
+				if (target instanceof Element) positions.set(target, { top: target.scrollTop, left: target.scrollLeft });
+			}}
+			data-bare={bare ? "" : undefined}
 			data-dragging={drag === undefined ? undefined : ""}
 			data-zoomed={zoomed === undefined ? undefined : ""}
 			ref={splits}
@@ -688,8 +697,17 @@ function GroupView(props: { readonly group: PaneGroup; readonly shared: Shared; 
 		for (const pane of mounted) {
 			const element = bodyOf(pane);
 			elements.add(element);
+			const wasKept = element.classList.contains(styles.kept);
 			showPane(element, pane, pane === activePane);
-			if (element.parentElement !== own) own.prepend(element);
+			const moved = element.parentElement !== own;
+			if (moved) own.prepend(element);
+			if (pane !== activePane || (!moved && !wasKept)) continue;
+			// When a split collapses, React removes the previous group before attaching the portal here.
+			// Its scrollers already read zero by then. Restore only ones that actually scrolled, on a move or when shown again.
+			for (const child of element.querySelectorAll("*")) {
+				const position = shared.positions.get(child);
+				if (position !== undefined) child.scrollTo(position.left, position.top);
+			}
 		}
 		for (let index = own.children.length - 1; index >= 0; index--) {
 			const child = own.children[index]!;
@@ -765,19 +783,21 @@ function GroupView(props: { readonly group: PaneGroup; readonly shared: Shared; 
 			data-zoomed={group.paneGroup === shared.zoomed ? "" : undefined}
 			ref={section}
 		>
-			<PaneBand
-				end={shared.props.groupEnd?.(group.paneGroup)}
-				inUse={activePane}
-				focused={focused}
-				group={group}
-				insertBefore={target?.kind === "tabs" ? target.before : undefined}
-				onClose={(panes) => shared.latest.current.onClose(panes)}
-				onDrag={shared.startDrag}
-				onKeep={(pane) => shared.latest.current.onChange({ kind: "keep", pane })}
-				onShow={show}
-				panes={shared.panes}
-				topBand={props.top ? shared.topBand : undefined}
-			/>
+			{shared.props.bareSingle && shared.panes.size === 1 ? null : (
+				<PaneBand
+					end={shared.props.groupEnd?.(group.paneGroup)}
+					inUse={activePane}
+					focused={focused}
+					group={group}
+					insertBefore={target?.kind === "tabs" ? target.before : undefined}
+					onClose={(panes) => shared.latest.current.onClose(panes)}
+					onDrag={shared.startDrag}
+					onKeep={(pane) => shared.latest.current.onChange({ kind: "keep", pane })}
+					onShow={show}
+					panes={shared.panes}
+					topBand={props.top ? shared.topBand : undefined}
+				/>
+			)}
 			{active?.header === undefined ? null : (
 				// Keyed by its pane: another pane's header is another mount, so no header's state reaches the next pane.
 				<div className={styles.header} data-pane-header={active.pane} key={active.pane} ref={header}>

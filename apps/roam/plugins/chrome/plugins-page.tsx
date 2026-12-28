@@ -83,6 +83,7 @@ import {
 	SourceNoticeLine,
 	SourceSection,
 	sourceStateText,
+	sourceTitle,
 	updateLine,
 } from "./source-section.tsx";
 import { StateWord } from "./state-word.tsx";
@@ -219,7 +220,9 @@ function Plugins({ held }: { readonly held: Held<typeof ControlPlugins, typeof P
 				state: row.state,
 				title,
 				description:
-					row.origin === "installed" && source !== undefined ? `${source.label} · ${description}` : description,
+					row.origin === "installed" && source !== undefined
+						? `${sourceTitle(source, t)} · ${description}`
+						: description,
 				Icon: pluginIcon(row.manifest?.icon ?? null),
 				path,
 				href: href(path),

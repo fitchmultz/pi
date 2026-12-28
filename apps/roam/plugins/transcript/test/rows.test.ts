@@ -16,6 +16,7 @@ import type { NestedCall } from "../contract.web.ts";
 import { RowIndex } from "../list/row-index.ts";
 import { RowCache } from "../row-cache.ts";
 import {
+	activityTarget,
 	afterKey,
 	answerKey,
 	CallCache,
@@ -307,6 +308,22 @@ describe("standalone tools' calls", () => {
 			committedRows(items, new RowCache(), new CallCache(), SHOWN, NO_RESULTS, 2).map((row) => row.key),
 			["edge", "e:1", "act:e:1", "c:o1", "act:c:o1"],
 		);
+	});
+
+	it("resolves a standalone call row's run and step in the steps view", () => {
+		id = 0;
+		const items: TranscriptItem[] = [input(anna), assistant([call("o1", OPEN)], "toolUse"), result("o1")];
+		const rows = committedRows(items, new RowCache(), new CallCache(), SHOWN, NO_RESULTS, 2);
+		const run = activityTarget(rows, "o1", undefined);
+		assert.equal(run?.kind, "run");
+		assert.equal(run?.step, "o1");
+		assert.equal(run?.row.key, "c:o1");
+		assert.equal(run?.row.steps.length, 1);
+		assert.equal(run?.row.steps[0]?.kind, "call");
+		const opened = activityTarget(rows, "o1", "o1");
+		assert.equal(opened?.kind, "step");
+		assert.equal(opened?.step, "o1");
+		assert.equal(activityTarget(rows, "o1", "other")?.kind, "run");
 	});
 
 	it("shows a running script's calls of one in the live tail, keyed as their settled rows", () => {

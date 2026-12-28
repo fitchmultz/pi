@@ -22,12 +22,15 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { BACKGROUND_CONTEXT as context, Request, sessionOf } from "@earendil-works/pi-roam/v1";
 import { ModelProvider } from "@earendil-works/pi-roam/v1/providers";
-import { AgentConversation, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
+import { AgentConversation, AgentKind, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import { DESKTOP, ids, PHONE, ROOT_CONVERSATION } from "@earendil-works/pi-roam/v1/testing";
 import type { ComponentPage } from "@earendil-works/pi-roam/v1/testing/component";
+import { componentOf } from "@earendil-works/pi-roam/v1/web";
+import { SessionComposer } from "@earendil-works/pi-roam/v1/web/transcript";
 import { waitFor } from "@testing-library/dom";
 import { at, codingPage, written } from "../../../test/coding-page.tsx";
 import { asAgent, modelProvider } from "../../../test/component-world.node.ts";
+import { fileBackedProvider } from "../../../test/file-model-provider.node.ts";
 import { heldProbe } from "../../../test/held-probe.ts";
 import answerFootReplaced from "../../../test/plugins/transcript-answer-foot-replaced/web.tsx";
 import { gone, present } from "../../../test/world-page.tsx";
@@ -165,6 +168,51 @@ describe("the transcript", () => {
 		);
 		await w.write.settle({ toolCall: id, result: "done" }, context);
 		await waitFor(() => assert.equal(line()?.dataset.active, undefined, "quiet once settled"));
+	});
+
+	it("without a composer, Retry continues the failed run through Send", async () => {
+		const w = await world({ query: "composer=0" });
+		await w.write.failed({ error: "the provider said no" }, context);
+		w.show();
+		await w.page.user.click(await present('[data-transcript] [data-notice="negative"] [data-notice-action="retry"]'));
+		await waitFor(() =>
+			assert.equal(w.page.calls.log.filter(({ method }) => method === "continueRun").length, 1, "continued"),
+		);
+	});
+
+	it("without a composer, a refused Retry shows its error inline", async () => {
+		const w = await world({ query: "composer=0" });
+		await w.write.failed({ error: "the provider said no" }, context);
+		w.show();
+		const retry = await present('[data-transcript] [data-notice="negative"] [data-notice-action="retry"]');
+		w.page.calls.refuse(AgentConversation, "continueRun", new Error("the retry was refused"));
+		await w.page.user.click(retry);
+		await waitFor(() => {
+			const notice = document.querySelector('[data-transcript] [data-notice="negative"]');
+			assert.ok(
+				notice?.querySelector("[data-notice-error]")?.textContent?.includes("the retry was refused"),
+				"the refusal is shown in the row",
+			);
+		});
+		assert.ok(document.querySelector("[data-composer]") === null, "no composer");
+	});
+
+	it("a host can withdraw Retry outright", async () => {
+		const w = await world({ query: "composer=0&retry=null" });
+		await w.write.failed({ error: "the provider said no" }, context);
+		w.show();
+		const notice = await present('[data-transcript] [data-notice="negative"]');
+		await waitFor(() => assert.ok(notice.textContent?.includes("the provider said no")));
+		assert.ok(notice.querySelector('[data-notice-action="retry"]') === null, "no Retry");
+	});
+
+	it("a read-only viewer sees no Retry even when the host supplies one", async () => {
+		const w = await world({ as: "viewer" });
+		await w.write.failed({ error: "the provider said no" }, context);
+		w.show();
+		const notice = await present('[data-transcript] [data-notice="negative"]');
+		await waitFor(() => assert.ok(notice.textContent?.includes("the provider said no")));
+		assert.ok(notice.querySelector('[data-notice-action="retry"]') === null, "no Retry without Send");
 	});
 
 	// Opus, round 1 (should 3): "Start of conversation" showed before the view arrived, and for good for a key of no
@@ -496,7 +544,7 @@ describe("the transcript", () => {
 		await writes.failed(
 			{
 				conversation: ROOT_CONVERSATION,
-				reason: "turn_limit",
+				reason: "model_error",
 				detail: `providers: ${oldProvider} needs a sign-in again`,
 			},
 			context,
@@ -508,16 +556,100 @@ describe("the transcript", () => {
 				return found;
 			});
 		let row = await notice();
-		await waitFor(() => assert.ok(row.textContent.includes("Sign in to Old again.")));
-		assert.ok(row.querySelector('[data-notice-action="retry"]') !== null, "retry the current run");
+		await waitFor(() => {
+			assert.ok(row.querySelector('[data-notice-action="retry"]') !== null, "retry the current run");
+			assert.ok(row.textContent?.includes("Old needed a sign-in again."), "the failure cause stays visible");
+		});
+		assert.ok(!row.textContent?.includes("Sign in to Old again."), "no sign-in command while Retry is next");
+		assert.ok(row.querySelector('[data-notice-action="pick-model"]') !== null, "pick another model");
 		assert.ok(row.querySelector('[data-notice-action="sign-in"]') === null, "not signed in on the wrong provider");
 		// The old provider is chosen again: the original sign-in failure is its sign-in now.
 		await asAgent(deployFix, "setModel", {
 			model: { provider: ids.thing(oldProvider, ModelProvider), model: ids.model("faux-1"), thinking: "off" },
 		});
 		row = await notice();
-		await waitFor(() => assert.ok(row.querySelector('[data-notice-action="sign-in"]') !== null));
+		await waitFor(() => {
+			assert.ok(row.querySelector('[data-notice-action="sign-in"]') !== null);
+			assert.ok(row.textContent?.includes("Sign in to Old again."));
+		});
+		assert.ok(row.querySelector('[data-notice-action="pick-model"]') !== null, "pick another model");
 		assert.ok(row.querySelector('[data-notice-action="retry"]') === null, "sign in instead of retrying");
+	});
+
+	it("offers Retry instead of an empty action bar when the provider cannot offer sign-in", async () => {
+		const w = await transcriptPage({ name: "Deploy fix", builtIns: ["providers"] }, async () => ({
+			provider: await fileBackedProvider("anthropic"),
+		}));
+		history.replaceState(history.state, "", `/probe?session=${w.session}&composer=0`);
+		w.page.calls.refuseHolds({ name: "pi.providers.anthropic" }, "The provider is unavailable.");
+		w.show();
+		await present("[data-transcript]");
+		const write = await written(w.page, w.session);
+		await write.failed(
+			{
+				conversation: ROOT_CONVERSATION,
+				reason: "model_error",
+				detail: `providers: ${w.provider} needs a sign-in again`,
+			},
+			context,
+		);
+		const row = await waitFor(() => {
+			const found = document.querySelector<HTMLElement>('[data-notice="negative"]');
+			assert.ok(found !== null);
+			return found;
+		});
+		await waitFor(() =>
+			assert.ok(
+				row.querySelector('[data-notice-action="retry"]') !== null,
+				"Retry instead of an empty action bar when sign-in isn't available",
+			),
+		);
+		assert.ok(row.querySelector('[data-notice-action="sign-in"]') === null, "no sign-in action");
+		assert.ok(row.textContent?.includes("needed a sign-in again."), "the failure cause stays visible");
+		assert.ok(!row.textContent?.includes("Sign in to"), "no sign-in command while Retry is next");
+	});
+
+	it("does not ask for sign-in once a file-backed provider is already signed in", async () => {
+		const w = await transcriptPage({ name: "Deploy fix", builtIns: ["providers"] }, async () => ({
+			provider: await fileBackedProvider("anthropic"),
+		}));
+		history.replaceState(history.state, "", `/probe?session=${w.session}&composer=0`);
+		w.show();
+		await present("[data-transcript]");
+		const write = await written(w.page, w.session);
+		await write.failed(
+			{
+				conversation: ROOT_CONVERSATION,
+				reason: "model_error",
+				detail: `providers: ${w.provider} needs a sign-in again`,
+			},
+			context,
+		);
+		const row = await waitFor(() => {
+			const found = document.querySelector<HTMLElement>('[data-notice="negative"]');
+			assert.ok(found !== null);
+			return found;
+		});
+		await waitFor(() => assert.ok(row.querySelector('[data-notice-action="retry"]') !== null));
+		assert.ok(row.querySelector('[data-notice-action="sign-in"]') === null);
+		assert.ok(row.textContent?.includes("needed a sign-in again."), "the failure cause stays visible");
+		assert.ok(!row.textContent?.includes("Sign in to"), "no sign-in command while Retry is next");
+	});
+
+	it("keeps a historical sign-in failure descriptive instead of commanding sign-in", async () => {
+		const w = await world();
+		await w.write.failed({ error: "providers: OpenAI needs a sign-in again." }, context);
+		await w.write.failed({ error: "the provider said no" }, context);
+		w.show();
+		await waitFor(() =>
+			assert.ok(
+				[...document.querySelectorAll<HTMLElement>('[data-notice="negative"]')].some((row) =>
+					row.textContent?.includes("OpenAI needed a sign-in again."),
+				),
+				"the historical failure keeps its cause",
+			),
+		);
+		assert.ok(!document.body.textContent?.includes("Sign in to OpenAI again."), "no imperative sign-in command");
 	});
 
 	it("keeps a written draft across a failure and Retry without sending it", async () => {
@@ -549,6 +681,78 @@ describe("the transcript", () => {
 		);
 		assert.equal(page.calls.log.filter(({ method }) => method === "submit").length, 0, "no message sent");
 		await waitFor(() => assert.ok(field.textContent.includes("keep this draft")));
+	});
+
+	it("Retry waits for a model pick and names it for the worker", async () => {
+		const made = await codingPage(
+			{
+				conversations: true,
+				viewport: DESKTOP,
+				builtIns: ["providers"],
+				expectErrors: "the Retry double-press answers busy",
+			},
+			async ({ pi, p3, deployFix, person }) => {
+				const provider = await modelProvider(pi, person, "Faux");
+				return { address: at([pi, p3, deployFix]), provider };
+			},
+		);
+		const { page, deployFix, provider } = made;
+		const writes = await written(page, deployFix);
+		await writes.failed(
+			{ conversation: ROOT_CONVERSATION, reason: "model_error", detail: "the provider said no" },
+			context,
+		);
+		await present('[data-notice="negative"] [data-notice-action="retry"]');
+		const trigger = "[data-composer-footer] [data-providers-model-trigger]";
+		await present(trigger);
+		const held = page.calls.hold(AgentKind, "setModel");
+		await page.user.click(await present(trigger));
+		await page.user.click(await present('[data-providers-models] [data-providers-model="faux-thinking"]'));
+		const picked = (await held.made).args[0] as {
+			readonly model: { readonly provider: string; readonly model: string };
+		};
+		assert.equal(picked.model.provider, provider);
+		assert.equal(picked.model.model, "faux-thinking");
+		await gone("[data-providers-models]");
+		const before = page.calls.log.filter(({ method }) => method === "continueRun").length;
+		const retry = await present('[data-notice="negative"] [data-notice-action="retry"]');
+		await page.user.click(retry);
+		await page.user.click(retry);
+		held.release();
+		await waitFor(() =>
+			assert.equal(page.calls.log.filter(({ method }) => method === "continueRun").length, before + 1),
+		);
+		await page.loaded();
+		assert.equal(
+			page.calls.log.filter(({ method }) => method === "continueRun").length,
+			before + 1,
+			"Retry runs once while a model pick is pending",
+		);
+		const call = page.calls.log.filter(({ method }) => method === "continueRun").at(-1);
+		assert.deepEqual(call?.args[0], { expectedModel: picked.model });
+		assert.equal(page.calls.log.filter(({ method }) => method === "submit").length, 0, "no message sent");
+	});
+
+	it("without a mounted composer, a host's Retry falls back to Send", async () => {
+		const made = await codingPage(
+			{
+				conversations: true,
+				viewport: DESKTOP,
+				components: [componentOf(SessionComposer, () => null, { replaces: true })],
+			},
+			({ pi, p3, deployFix }) => ({ address: at([pi, p3, deployFix]) }),
+		);
+		const { page, deployFix } = made;
+		const writes = await written(page, deployFix);
+		await writes.failed(
+			{ conversation: ROOT_CONVERSATION, reason: "model_error", detail: "the provider said no" },
+			context,
+		);
+		const before = page.calls.log.filter(({ method }) => method === "continueRun").length;
+		await page.user.click(await present('[data-notice="negative"] [data-notice-action="retry"]'));
+		await waitFor(() =>
+			assert.equal(page.calls.log.filter(({ method }) => method === "continueRun").length, before + 1, "continued"),
+		);
 	});
 
 	// Opus, round 2 recheck (R1): a failed answer's row was an alert, announced every time it scrolled into the band.

@@ -199,8 +199,8 @@ export function FailedRow({ entry, latest = false }: { readonly entry: EntryReco
 		signIn === undefined
 			? detail
 			: signIn.providerName === undefined
-				? t("signInAgainDetail")
-				: t("signInProviderAgain", signIn.providerName);
+				? t("signInFailed")
+				: t("signInProviderFailed", signIn.providerName);
 	return <FailureNotice actions={NO_ACTIONS} detail={shown} text={t("answerFailed")} />;
 }
 
@@ -256,13 +256,11 @@ function ActiveFailure({
 	readonly provider: string | undefined;
 }) {
 	const { t } = useMessages(messages);
-	const { feed, session, conversation, pickModel } = useTranscript();
+	const { feed, session, conversation, pickModel, retry } = useTranscript();
 	const side = useSessionSide();
 	const links = useLinks();
-	const me = useMe();
 	const send = feed?.can.send;
 	const retryAction = useAction(send);
-	const draft = useDraftStore(me?.kind === "person" ? me.person : undefined, conversationDraft(session, conversation));
 	const choiceHold = useHeld(ConversationChoice, { session, conversation }, CHOICE_MODEL);
 	const chosen = choiceHold.kind === "ready" ? choiceHold.held.data.model : undefined;
 	const agentHold = useSessionAgent(session, NO_READ);
@@ -304,24 +302,14 @@ function ActiveFailure({
 					providerHold.held.can.manage?.signInAgain !== undefined)
 			: kind === undefined && providerRow.letIn);
 	const providerName = providerRow?.name ?? providerInfo?.info.providerName ?? signIn?.providerName;
-	const shownDetail =
-		signIn !== undefined
-			? providerName === undefined
-				? t("signInAgainDetail")
-				: t("signInProviderAgain", providerName)
-			: detail;
 	const canPick = pickModel !== undefined && canConfigure;
-	const canRetry = send !== undefined && reason !== "nothing_to_answer" && reason !== "reset";
+	const canSend = send !== undefined;
+	const fallbackRetry =
+		send === undefined ? undefined : () => void retryAction.run((ctx) => send.continueRun({}, ctx));
 	const onRetry =
-		send === undefined
-			? undefined
-			: () => {
-					void retryAction
-						.run((ctx) => send.continueRun(ctx))
-						.then((result) => {
-							if (result.kind === "failed") draft?.failed(result.error);
-						});
-				};
+		canSend && reason !== "nothing_to_answer" && reason !== "reset" && retry !== null
+			? (retry ?? fallbackRetry)
+			: undefined;
 	const openSignIn =
 		providerRow === undefined
 			? undefined
@@ -329,22 +317,39 @@ function ActiveFailure({
 					if (side !== undefined) side.open(providerRow.thing);
 					else links.open({ kind: "thing", workspace: session, thing: providerRow.thing }, { kind: "settings" });
 				};
+	const signInAction = needsSignInNow && canSignIn && openSignIn !== undefined ? openSignIn : undefined;
+	const shownDetail =
+		signIn === undefined
+			? detail
+			: signInAction === undefined
+				? providerName === undefined
+					? t("signInFailed")
+					: t("signInProviderFailed", providerName)
+				: providerName === undefined
+					? t("signInAgainDetail")
+					: t("signInProviderAgain", providerName);
 	const actions: NoticeActionItem[] = [];
 	if (reason === "no_model") {
-		if (chosen !== undefined && chosen !== null && canRetry && onRetry !== undefined)
+		if (chosen !== undefined && chosen !== null && onRetry !== undefined)
 			actions.push({ key: "retry", label: t("retry"), onPress: onRetry });
 		if (canPick) actions.push({ key: "pick-model", label: t("pickModel"), onPress: pickModel });
-	} else if (needsSignInNow) {
-		if (canSignIn && openSignIn !== undefined)
-			actions.push({ key: "sign-in", label: t("signInAgain"), onPress: openSignIn });
+	} else if (signInAction !== undefined) {
+		actions.push({ key: "sign-in", label: t("signInAgain"), onPress: signInAction });
 		if (canPick) actions.push({ key: "pick-model", label: t("pickModel"), onPress: pickModel });
 	} else if (reason === "model_error") {
-		if (canRetry && onRetry !== undefined) actions.push({ key: "retry", label: t("retry"), onPress: onRetry });
+		if (onRetry !== undefined) actions.push({ key: "retry", label: t("retry"), onPress: onRetry });
 		if (canPick) actions.push({ key: "pick-model", label: t("pickModel"), onPress: pickModel });
-	} else if (canRetry && onRetry !== undefined) {
+	} else if (onRetry !== undefined) {
 		actions.push({ key: "retry", label: t("retry"), onPress: onRetry });
 	}
-	return <FailureNotice actions={actions} detail={shownDetail} text={text} />;
+	return (
+		<FailureNotice
+			actions={actions}
+			detail={shownDetail}
+			retryError={retry === undefined ? retryAction.error : undefined}
+			text={text}
+		/>
+	);
 }
 
 /**
@@ -354,10 +359,12 @@ function ActiveFailure({
 function FailureNotice({
 	text,
 	detail,
+	retryError,
 	actions,
 }: {
 	readonly text: string;
 	readonly detail: string | undefined;
+	readonly retryError?: string | undefined;
 	readonly actions: readonly NoticeActionItem[];
 }) {
 	return (
@@ -373,7 +380,12 @@ function FailureNotice({
 					))}
 				</Notice.Actions>
 			)}
-			{detail === undefined ? null : <Notice.Detail>{detail}</Notice.Detail>}
+			{detail === undefined && retryError === undefined ? null : (
+				<Notice.Detail>
+					{detail === undefined ? null : <div>{detail}</div>}
+					{retryError === undefined ? null : <div data-notice-error="">{retryError}</div>}
+				</Notice.Detail>
+			)}
 		</Notice.Root>
 	);
 }
