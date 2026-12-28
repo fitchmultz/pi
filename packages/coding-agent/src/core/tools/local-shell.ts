@@ -114,9 +114,10 @@ trap ':' TERM
 wpid=$!
 printf 'w:%s\\n' "$wpid" >&3
 printf 'r\\n' >&3
-"$0" "$@" 3>&-
+exec 4>&2 2>/dev/null
+"$0" "$@" 2>&4 3>&- 4>&-
 rc=$?
-exec >/dev/null 2>&1
+exec >/dev/null 2>&1 4>&-
 trap '' INT HUP TERM PIPE
 printf 'e:%s\\n' "$rc" >&3
 wait "$wpid" 2>/dev/null || :
