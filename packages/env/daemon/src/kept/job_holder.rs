@@ -789,7 +789,17 @@ mod tests {
         };
         assert!(!claim(stamp));
         assert!(claim(stamp - 1));
+        // Legacy records have only a PID. It can belong to an unrelated process after a restart.
+        fs::write(
+            place::metadata(&folder, &file),
+            json!({"holder": pid}).to_string(),
+        )
+        .unwrap();
+        let can_recover = jobs::claim(&folder, &file).unwrap().is_some();
+        let _listener = Listener::bind(&folder, &file, &scope).unwrap();
+        assert!(jobs::claim(&folder, &file).unwrap().is_none());
         fs::remove_dir_all(folder).unwrap();
+        assert!(can_recover);
     }
 
     #[cfg(unix)]
