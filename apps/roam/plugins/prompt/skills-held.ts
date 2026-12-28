@@ -7,10 +7,12 @@
 
 import { createHash, randomUUID } from "node:crypto";
 import {
+	appendedPath,
 	awaitWithContext,
 	type Context,
 	type NativeWatchable,
 	parentPath,
+	pathBelow,
 	type Reference,
 	until,
 	type WorkspaceId,
@@ -177,12 +179,33 @@ export class SkillsHeld {
 		this.#materialized.set(env.id, cache);
 		const uploadsDir = await this.#uploadsFolder(env, context);
 		if (uploadsDir === undefined) return [];
+		const root = await directory(env, uploadsDir, true, context);
+		if (root === undefined) return [];
+		const parents = new Map<string, Promise<string | undefined>>();
+		// Share the walk across companions and skills, but check again on each render, even for cached files.
+		const targetOf = async (path: string) => {
+			const names = pathBelow(uploadsDir, path);
+			if (!names?.length) return undefined;
+			let parent = root;
+			for (const name of names.slice(0, -1)) {
+				const child = appendedPath(parent, name)!;
+				let pending = parents.get(child);
+				if (!pending) {
+					pending = directory(env, child, false, context);
+					parents.set(child, pending);
+				}
+				const placed = await pending;
+				if (placed === undefined || !pathBelow(root, placed)?.length) return undefined;
+				parent = placed;
+			}
+			return appendedPath(parent, names[names.length - 1]!);
+		};
 		const entries: { readonly plugin: string; readonly skill: PluginSkill }[] = [];
 		for (const [plugin, { value }] of contributions) {
 			for (const skill of value) entries.push({ plugin, skill });
 		}
 		const materialized = await Promise.all(
-			entries.map(({ plugin, skill }) => materializeSkill(env, uploadsDir, plugin, skill, cache, context)),
+			entries.map(({ plugin, skill }) => materializeSkill(env, uploadsDir, plugin, skill, cache, targetOf, context)),
 		);
 		return materialized.filter((skill): skill is OfferedSkill => skill !== undefined);
 	}
@@ -260,6 +283,17 @@ async function looked(ref: Held["ref"], context: Context) {
 	return state.kind === "live" ? until(ref.looked, ({ kind }) => kind !== "reading", context) : undefined;
 }
 
+/** Only the uploads root may need recursive creation. Resolve each child before descending into it. */
+async function directory(env: ExecutionEnv, path: string, recursive: boolean, context: Context) {
+	let real = await env.canonicalPath(path, context);
+	if (!real.ok && real.error.code === "not_found") {
+		// Another worker can win mkdir; the resolved directory is what counts.
+		await env.createDir(path, { recursive }, context);
+		real = await env.canonicalPath(path, context);
+	}
+	return real.ok ? real.value : undefined;
+}
+
 /** A single safe path component for `plugin` under `.plugin-skills`. */
 function safePluginSegment(plugin: string): string {
 	if (SAFE_SEGMENT.test(plugin) && plugin !== "." && plugin !== "..") return plugin;
@@ -278,6 +312,7 @@ async function materializeSkill(
 	plugin: string,
 	skill: PluginSkill,
 	cache: Map<string, MaterializedEntry>,
+	targetOf: (path: string) => Promise<string | undefined>,
 	context: Context,
 ): Promise<OfferedSkill | undefined> {
 	const files = skill.files ?? [];
@@ -303,7 +338,9 @@ async function materializeSkill(
 	if (parsed === undefined) return undefined;
 	const mtimes = new Map<string, number>();
 	const publish = async (target: string, content: string | Uint8Array) => {
-		const mtime = await publishFile(env, target, content, cached?.mtimes.get(target), context);
+		const placed = await targetOf(target);
+		if (placed === undefined) return false;
+		const mtime = await publishFile(env, placed, content, cached?.mtimes.get(target), context);
 		if (mtime === undefined) return false;
 		mtimes.set(target, mtime);
 		return true;
@@ -364,13 +401,17 @@ async function atomicWrite(
 ): Promise<"published" | "raced" | "failed"> {
 	const dir = parentPath(path);
 	if (dir === undefined) return "failed";
-	const made = await env.createDir(dir, { recursive: true }, context);
-	if (!made.ok) return "failed";
 	const tmp = await env.joinPath([dir, `.tmp-${randomUUID()}`], context);
 	if (!tmp.ok) return "failed";
+	const stillPlaced = async (ctx: Context) => {
+		const current = await env.canonicalPath(dir, ctx);
+		return current.ok && current.value === dir;
+	};
+	if (!(await stillPlaced(context))) return "failed";
 	let renamed = false;
 	try {
 		if (!(await env.writeFile(tmp.value, content, context)).ok) return "failed";
+		if (!(await stillPlaced(context))) return "failed";
 		renamed = (await env.renameFile(tmp.value, path, context)).ok;
 		return renamed ? "published" : "raced";
 	} finally {
@@ -378,7 +419,12 @@ async function atomicWrite(
 			// A remote remove may stop checking cancellation once sent. Bound the wait as well as the request.
 			const cleanup = withAbortSignal(AbortSignal.timeout(1_000), context);
 			// Best effort: cleanup must not replace the original write or rename result.
-			await awaitWithContext(env.remove(tmp.value, { force: true }, cleanup), cleanup).catch(() => {});
+			await awaitWithContext(
+				stillPlaced(cleanup).then(async (safe) => {
+					if (safe) await env.remove(tmp.value, { force: true }, cleanup);
+				}),
+				cleanup,
+			).catch(() => {});
 		}
 	}
 }

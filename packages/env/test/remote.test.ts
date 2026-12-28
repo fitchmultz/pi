@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -517,7 +517,7 @@ describe("RemoteExecutionEnv staged writes", () => {
 			}
 			return request(op, json, options);
 		});
-		return { env, file: join(env.cwd, "big.txt") };
+		return { env, connection, file: join(env.cwd, "big.txt") };
 	}
 
 	it("leaves the file as it was when the connection is lost midway", async () => {
@@ -537,19 +537,60 @@ describe("RemoteExecutionEnv staged writes", () => {
 		expect(readFileSync(file, "utf8")).toBe(before);
 	});
 
-	it("writes over the open file on a daemon without stagedWrite", async () => {
-		const { env, connection } = environment();
+	it("finishes an unstaged append before reporting cancellation", async () => {
+		const controller = new AbortController();
+		const { env, file } = staged(() => controller.abort());
+		const written = await env.appendFile("big.txt", large, withAbortSignal(controller.signal, context));
+		expect(written.ok ? "ok" : written.error.code).toBe("aborted");
+		expect(readFileSync(file).equals(Buffer.concat([Buffer.from(before), large]))).toBe(true);
+	});
+
+	it("reports a completed overwrite as successful after cancellation on a daemon without stagedWrite", async () => {
+		const controller = new AbortController();
+		const { env, connection } = staged(() => controller.abort());
 		const info = connection.info.bind(connection);
 		vi.spyOn(connection, "info").mockImplementation(async (signal) => {
 			const { features, ...rest } = await info(signal);
 			return { ...rest, features: features?.filter((feature) => feature !== "stagedWrite") };
 		});
 		const request = vi.spyOn(connection, "request");
-		getOrThrow(await env.writeFile("big.txt", large, context));
+		const written = await env.writeFile("big.txt", large, withAbortSignal(controller.signal, context));
+		expect(controller.signal.aborted).toBe(true);
+		expect(written.ok).toBe(true);
 		expect(request.mock.calls.some(([op]) => op === "writeChunk")).toBe(true);
 		expect(request.mock.calls.some(([op]) => op === "stageChunk")).toBe(false);
 		expect(Buffer.compare(readFileSync(join(env.cwd, "big.txt")), Buffer.from(large))).toBe(0);
 	});
+
+	it.skipIf(process.platform === "win32")(
+		"reports a staged overwrite that commits after cancellation as successful",
+		async () => {
+			const { env, connection } = environment();
+			const fifo = join(env.cwd, "pipe");
+			const captured = join(env.cwd, "captured.bin");
+			execFileSync("mkfifo", [fifo]);
+			const large = new Uint8Array(600_000).fill(120);
+			const controller = new AbortController();
+			const sent = Promise.withResolvers<void>();
+			const request = connection.request.bind(connection);
+			vi.spyOn(connection, "request").mockImplementation((op, json, options) => {
+				if (op === "commit") sent.resolve();
+				return request(op, json, options);
+			});
+			const written = env.writeFile("pipe", large, withAbortSignal(controller.signal, context));
+			await sent.promise;
+			controller.abort();
+			// The daemon publishes only once a reader drains the FIFO, after the one-second cancellation grace.
+			await new Promise((done) => setTimeout(done, 1400));
+			expect(await Promise.race([written, Promise.resolve("pending")])).toBe("pending");
+			const reader = spawn("sh", ["-c", 'cat "$1" > "$2"', "sh", fifo, captured]);
+			expect(await new Promise((resolve) => reader.on("close", resolve))).toBe(0);
+			const result = await written;
+			expect(result.ok ? "ok" : result.error.code).toBe("ok");
+			expect(Buffer.compare(readFileSync(captured), Buffer.from(large))).toBe(0);
+		},
+		15_000,
+	);
 
 	it("refuses to commit an incomplete staged write and leaves the file as it was", async () => {
 		const { env, connection } = environment();

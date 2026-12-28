@@ -69,7 +69,11 @@ export class MachineConnections {
 		context: Context,
 	): Promise<MachineProcess> {
 		const { connection } = await this.#connected(machine, workspace, context);
-		return this.#connecting.openProcess(connection, { ...options, cwd: location.folder });
+		return this.#connecting.openProcess(connection, {
+			...options,
+			cwd: location.folder,
+			signal: context.abortSignal,
+		});
 	}
 
 	/** An HTTP request sent from machine `machine`, held in `workspace`, over the machine's current connection. */

@@ -155,6 +155,8 @@ describe("openHttp", () => {
 			if (request.url === "/moved") {
 				response.writeHead(302, { location: "/target" });
 				response.end();
+			} else if (request.url === "/missing") {
+				response.writeHead(302).end();
 			} else {
 				response.end(`${request.method} ${request.url}`);
 			}
@@ -168,6 +170,8 @@ describe("openHttp", () => {
 		expect(manual.status).toBe(302);
 		expect(manual.headers.get("location")).toBe("/target");
 		expect(await rejection(http.fetch(`${base}/moved`, { redirect: "error" }))).toBeInstanceOf(TypeError);
+		expect(await rejection(http.fetch(`${base}/missing`, { redirect: "error" }))).toBeInstanceOf(TypeError);
+		expect((await http.fetch(`${base}/missing`)).status).toBe(302);
 	}, 20_000);
 
 	it("aborts before and during the response with the signal's reason", async () => {

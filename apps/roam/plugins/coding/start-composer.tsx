@@ -123,7 +123,7 @@ export function StartComposerImpl(props: StartComposerProps) {
 }
 
 /** The start composer at `place` (see `StartComposerImpl`). */
-function StartComposerAt({ place, initialModel, onStarted }: StartComposerProps) {
+function StartComposerAt({ place, initialModel, onStarted, draftKey = `start/${place}` }: StartComposerProps) {
 	const { t } = useMessages(messages);
 	// The places Where offers: at or below the rail's root; outside the app (a project's view drawn alone), at or
 	// below the screen's place.
@@ -287,7 +287,8 @@ function StartComposerAt({ place, initialModel, onStarted }: StartComposerProps)
 						</div>
 					) : null}
 					<Composer
-						draft={`start/${place}`}
+						key={draftKey}
+						draft={draftKey}
 						footer={footer}
 						location={shownFolder}
 						ref={composer}

@@ -27,6 +27,8 @@ export type ToWorker =
 			readonly session: SessionId;
 			/** The worker's private directory: its store lives in it. */
 			readonly dir: string;
+			/** The home the server placed for This device. */
+			readonly home: string;
 			/** The name of the session's lock (Chord's `processLock`): the worker takes it before it opens its store. */
 			readonly lock: string;
 			/** How long it idles before it stops itself. */
