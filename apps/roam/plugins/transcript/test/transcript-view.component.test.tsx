@@ -510,14 +510,14 @@ describe("the transcript", () => {
 		let row = await notice();
 		await waitFor(() => assert.ok(row.textContent.includes("Sign in to Old again.")));
 		assert.ok(row.querySelector('[data-notice-action="retry"]') !== null, "retry the current run");
-		assert.equal(row.querySelector('[data-notice-action="sign-in"]'), null, "not signed in on the wrong provider");
+		assert.ok(row.querySelector('[data-notice-action="sign-in"]') === null, "not signed in on the wrong provider");
 		// The old provider is chosen again: the original sign-in failure is its sign-in now.
 		await asAgent(deployFix, "setModel", {
 			model: { provider: ids.thing(oldProvider, ModelProvider), model: ids.model("m1"), thinking: "off" },
 		});
 		row = await notice();
 		await waitFor(() => assert.ok(row.querySelector('[data-notice-action="sign-in"]') !== null));
-		assert.equal(row.querySelector('[data-notice-action="retry"]'), null, "sign in instead of retrying");
+		assert.ok(row.querySelector('[data-notice-action="retry"]') === null, "sign in instead of retrying");
 	});
 
 	it("keeps a written draft across a failure and Retry without sending it", async () => {
@@ -575,7 +575,7 @@ describe("the transcript", () => {
 		await waitFor(() =>
 			assert.ok(document.querySelector("[data-transcript-user]")?.textContent?.includes("next up"), "queued next"),
 		);
-		assert.equal(notice.querySelector('[data-notice-action="sign-in"]'), null);
+		assert.ok(notice.querySelector('[data-notice-action="sign-in"]') === null);
 	});
 
 	// Astra, round 1 (must 10): the bench's empty session shows its start and no answer.

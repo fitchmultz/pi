@@ -144,11 +144,11 @@ describe("the steps view's run", () => {
 		const stopped = await step("c0");
 		await waitFor(() => assert.ok(stopped.textContent?.includes("Canceled")));
 		assert.ok(stopped.querySelector("[data-step-ended]") !== null, "ended, not failed");
-		assert.equal(stopped.querySelector("[data-step-failure]"), null, "not marked failed");
+		assert.ok(stopped.querySelector("[data-step-failure]") === null, "not marked failed");
 		const parked = await step("c1");
 		await waitFor(() => assert.ok(parked.textContent?.includes("Waiting")));
 		assert.ok(parked.querySelector("[data-step-ended]") !== null, "parked, not failed");
-		assert.equal(parked.querySelector("[data-step-failure]"), null, "not marked failed");
+		assert.ok(parked.querySelector("[data-step-failure]") === null, "not marked failed");
 		assert.deepEqual(page.errors, []);
 	});
 

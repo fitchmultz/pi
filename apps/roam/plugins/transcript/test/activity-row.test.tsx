@@ -195,7 +195,7 @@ describe("a run's line", () => {
 			assert.ok(line.textContent?.includes("Canceled"));
 			assert.ok(line.textContent?.includes("Waiting"));
 		});
-		assert.equal(line.querySelector('[data-semantic="negative"]'), null, "neither is a failure");
+		assert.ok(line.querySelector('[data-semantic="negative"]') === null, "neither is a failure");
 		assert.deepEqual(page.errors, []);
 	});
 
