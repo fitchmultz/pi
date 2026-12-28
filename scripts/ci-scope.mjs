@@ -167,7 +167,7 @@ function selectMacSuites(files, linuxSuites) {
 	return allMacSuites.filter((suite) => mac.has(suite) && linuxSet.has(suite));
 }
 
-const ROAM_SHARDS = 4;
+const ROAM_SHARDS = 8;
 
 /**
  * @param {readonly string[]} linuxSuites
@@ -176,26 +176,36 @@ const ROAM_SHARDS = 4;
 function testMatrix(linuxSuites, macSuites) {
 	/**
 	 * @param {string} name
-	 * @param {string} node
-	 * @param {string} os
+	 * @param {string} [mode]
+	 * @param {string} [shard]
 	 */
-	const lane = (name, node, os) => ({
-		name, node, os,
-		label: `test (${name} / Node ${node}${os === "macos-latest" ? ", macos" : ""})`,
+	const lane = (name, mode = "", shard = "") => ({
+		name, node: "26", os: "ubuntu-latest", mode, shard,
+		label: `test (${name}${mode === "" ? "" : ` ${mode}`} / Node 26${shard === "" ? "" : `, ${shard}`})`,
 	});
 	const linux = linuxSuites.flatMap((name) => {
-		if (name === "roam") {
-			return Array.from({ length: ROAM_SHARDS }, (_, index) => {
-				const shard = `${index + 1}/${ROAM_SHARDS}`;
-				return {
-					name, node: "26", os: "ubuntu-latest", shard, roamChecks: index === 0,
-					label: `test (roam / Node 26, ${shard})`,
-				};
-			});
+		switch (name) {
+			case "coding-agent":
+				return [
+					lane(name, "processes"), lane(name, "vitest", "1/2"), lane(name, "vitest", "2/2"),
+					lane(name, "scripts"), lane(name, "performance"),
+				];
+			case "other":
+				return [lane(name, "tui"), lane(name, "vitest")];
+			case "durable":
+				return [lane(name, "", "1/2"), lane(name, "", "2/2")];
+			case "roam":
+				return [
+					lane(name, "checks"),
+					...Array.from({ length: ROAM_SHARDS }, (_, index) => lane(name, "", `${index + 1}/${ROAM_SHARDS}`)),
+				];
+			default:
+				return [lane(name)];
 		}
-		return [lane(name, "26", "ubuntu-latest")];
 	});
-	const mac = macSuites.map((name) => lane(name, "26", "macos-latest"));
+	const mac = macSuites.map((name) => ({
+		name, node: "26", os: "macos-latest", label: `test (${name} / Node 26, macos)`,
+	}));
 	return { include: [...linux, ...mac] };
 }
 

@@ -3,10 +3,11 @@
 // is printed in one piece once it ends, under its name; the run fails if any step failed.
 // Biome checks only the files changed against origin/main (`biome-check.mjs --changed`); CI and `--all` check every
 // file.
-// Usage: node scripts/check.mjs [--all]
+// Usage: node scripts/check.mjs [--all] [--group=types|lint]
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
+import { parseArgs } from "node:util";
 import { ensureUpstreamBase } from "./fork-sources.mjs";
 import { termuxCompiler } from "./termux-compiler.ts";
 
@@ -19,7 +20,9 @@ const ROAM = join(ROOT, "apps", "roam");
 // tsc keeps what it checked in a build info file and rechecks only what an edit affects (5-6 s down to 1-2 s). The
 // files live in the worktree's own node_modules/.cache (gitignored, one per worktree), so they never travel in git.
 const CACHE = join(ROOT, "node_modules", ".cache", "check");
-const BIOME_SCOPE = process.env.CI || process.argv.includes("--all") ? [] : ["--changed"];
+const { values: { all, group } } = parseArgs({ options: { all: { type: "boolean" }, group: { type: "string" } } });
+if (group !== undefined && group !== "types" && group !== "lint") throw new Error(`Unknown check group: ${group}`);
+const BIOME_SCOPE = process.env.CI || all ? [] : ["--changed"];
 const incremental = (name) => ["--incremental", "--tsBuildInfoFile", join(CACHE, `${name}.tsbuildinfo`)];
 
 /** Each step: a name, its folder and its arguments to Node. */
@@ -55,9 +58,13 @@ const STEPS = [
 	],
 ];
 
-// Fetch the pinned upstream baseline once before spawning parallel fork checks.
-ensureUpstreamBase();
-const results = await Promise.all(STEPS.map(([name, cwd, args]) => run(name, cwd, args)));
+// Type checks need neither the upstream ownership baseline nor the lint tools.
+if (group !== "types") ensureUpstreamBase();
+const selected = STEPS.filter(([, , [command]]) => {
+	const types = command === TSC || command === "scripts/check-declarations.mjs";
+	return group === undefined || group === (types ? "types" : "lint");
+});
+const results = await Promise.all(selected.map(([name, cwd, args]) => run(name, cwd, args)));
 const failed = results.filter((result) => result.code !== 0);
 for (const { name, code } of failed) console.error(`check failed: ${name} (exit ${code})`);
 process.exit(failed.length === 0 ? 0 : 1);
