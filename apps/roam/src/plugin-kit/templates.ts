@@ -209,7 +209,7 @@ export const PI_ROAM_KEYWORD = "pi-roam-plugin";
  * `package.json`: the plugin's name with `.` as `-` (the author scopes it before publishing), the manifest's
  * description, the keyword npm finds it by and a license (MIT, the author's to change), its contract exported,
  * `@earendil-works/pi-roam` a peer (`^` its version: `/v1` changes only by a `/v2`) and an exact dev dependency (a
- * release's tarball with its workspace packages as `overrides`), the tools Pi Roam is checked with. No `repository`:
+ * release's tarball with the release's overrides), the tools Pi Roam is checked with. No `repository`:
  * the new folder has no remote yet (step 8 of writing-plugins.md says to add it).
  */
 function packageJson({ name, description }: NewPluginNames, roam: PiRoamSource): string {

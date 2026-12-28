@@ -190,11 +190,14 @@ describe("pi-roam plugin new", () => {
 		assert.deepEqual(await readdir(join(dir, "pi")), []);
 	});
 
-	it("--release writes a local release's tarball and its workspace packages' as they are, in this process", async (t) => {
+	it("--release resolves a local release's relative tarball specs from its install folder, in this process", async (t) => {
 		const dir = await scratch(t);
 		const release = join(dir, "release");
-		const overrides = { "@earendil-works/chord": `file:${release}/tarballs/earendil-works-chord-1.12.0.tgz` };
-		const roamSpec = `file:${release}/tarballs/earendil-works-pi-roam-1.12.0.tgz`;
+		const overrides = {
+			"@earendil-works/chord": "file:../tarballs/earendil-works-chord-1.12.0.tgz",
+			protobufjs: "8.8.1",
+		};
+		const roamSpec = "file:../tarballs/earendil-works-pi-roam-1.12.0.tgz";
 		await mkdir(join(release, "install"), { recursive: true });
 		await writeFile(
 			join(release, "install", "package.json"),
@@ -209,8 +212,14 @@ describe("pi-roam plugin new", () => {
 		assert.equal(run.code, 0, run.output);
 		assert.deepEqual(asked, [], "a release's scaffold never asks the Pi");
 		const pkg = JSON.parse(await readFile(join(dir, "polls", "package.json"), "utf8"));
-		assert.equal(pkg.devDependencies["@earendil-works/pi-roam"], roamSpec);
-		assert.deepEqual(pkg.overrides, overrides);
+		assert.equal(
+			pkg.devDependencies["@earendil-works/pi-roam"],
+			`file:${release}/tarballs/earendil-works-pi-roam-1.12.0.tgz`,
+		);
+		assert.deepEqual(pkg.overrides, {
+			"@earendil-works/chord": `file:${release}/tarballs/earendil-works-chord-1.12.0.tgz`,
+			protobufjs: "8.8.1",
+		});
 		await writeFile(join(release, "install", "package.json"), "{}");
 		assert.match(
 			(
