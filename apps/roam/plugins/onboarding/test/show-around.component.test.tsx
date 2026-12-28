@@ -1,12 +1,12 @@
 // Show me around under a new session's composer (`ShowAroundPart`, `show-around.tsx`) in the coding app's start
 // composer placed at Pi and at a project (`test/coding-page.tsx`, `test/plugins/coding-start-probe`): the chip links to
 // the coding track on a new Pi; an existing project or session below Pi takes it away from Pi's composer, a project's
-// new-session composer has none, and making the first session while the start screen shows takes it away; the row
-// under the composer takes no room when it draws nothing. Desktop and phone.
+// new-session composer has none, making the first session while the start screen shows takes it away, and archiving
+// the only session keeps it away; the row under the composer takes no room when it draws nothing. Desktop and phone.
 
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import type { WorkspaceId } from "@earendil-works/pi-roam/v1";
+import { sessionOf, type WorkspaceId } from "@earendil-works/pi-roam/v1";
 import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import { DESKTOP, PHONE, type Viewport } from "@earendil-works/pi-roam/v1/testing";
 import { homePath } from "@earendil-works/pi-roam/v1/web";
@@ -91,6 +91,29 @@ for (const viewport of [PHONE, DESKTOP]) {
 			input: {},
 			by: { kind: "person", person: page.person },
 		});
+		await page.loaded();
+		absentChip();
+	});
+
+	await it(`keeps Show me around away while the only session is archived or restored (${form})`, async () => {
+		const { page, pi } = await newPi(viewport);
+		await present(CHIP);
+		await page.loaded();
+		const session = sessionOf(
+			await page.things.makeWorkspace({
+				workspace: pi,
+				kind: SessionWorkspace.name,
+				name: "Only session",
+				input: {},
+				by: { kind: "person", person: page.person },
+			}),
+		);
+		await page.loaded();
+		absentChip();
+		await page.things.setArchived({ workspace: session, parent: pi, archived: true });
+		await page.loaded();
+		absentChip();
+		await page.things.setArchived({ workspace: session, parent: pi, archived: false });
 		await page.loaded();
 		absentChip();
 	});

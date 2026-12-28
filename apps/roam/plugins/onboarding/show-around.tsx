@@ -3,11 +3,19 @@
 // owner. On Home it is a tile after Coding, opening the track where the owner left off (`ShowAroundTile`, Home's
 // `tile` part). Under a new Pi's start composer it is the first chip of the row under the frame (`ShowAroundPart`, the
 // composer's `below` slot), opening the track too, and draws nothing in a session's own composer or once a workspace
-// exists below Pi. Both are offered to every owner, also after the tour was finished: a finished track opens again at
-// its first step.
+// exists below Pi, live or archived. Both are offered to every owner, also after the tour was finished: a finished
+// track opens again at its first step.
 
-import { PI_WORKSPACE } from "@earendil-works/pi-roam/v1";
-import { homePath, PiMark, useLinkHref, useMe, useMessages, useWorkspace } from "@earendil-works/pi-roam/v1/web";
+import { PI_WORKSPACE, type WorkspaceId } from "@earendil-works/pi-roam/v1";
+import {
+	homePath,
+	PiMark,
+	useArchived,
+	useLinkHref,
+	useMe,
+	useMessages,
+	useWorkspace,
+} from "@earendil-works/pi-roam/v1/web";
 import type { HomeTileProps, PixelGlyph } from "@earendil-works/pi-roam/v1/web/home";
 import type { ComposerButtonProps } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useLayoutEffect } from "react";
@@ -41,18 +49,22 @@ function useShowsAround(): boolean {
 }
 
 /**
- * The chip under a new Pi's start composer: the coding track for an owner until a workspace exists below Pi; nothing
- * in a session's own composer.
+ * The chip under a new Pi's start composer: the coding track for an owner until a workspace exists below Pi, live or
+ * archived; nothing in a session's own composer.
  */
 export function ShowAroundPart({ where }: ComposerButtonProps) {
 	const shown = useShowsAround();
-	const fresh = useWorkspace(shown && where.session === undefined ? PI_WORKSPACE : undefined, ["children"]);
-	return where.session === undefined &&
-		shown &&
-		fresh.kind === "ready" &&
-		fresh.held.data.children.rows.length === 0 ? (
-		<ShowAroundChip track="coding" />
-	) : null;
+	const fresh = useWorkspace(shown && where.session === undefined ? PI_WORKSPACE : undefined, ["info", "children"]);
+	if (!shown || where.session !== undefined || fresh.kind !== "ready") return null;
+	const { info, children } = fresh.held.data;
+	if (children.rows.length > 0) return null;
+	return <NewPiChip pi={info.workspace} />;
+}
+
+/** The chip for a Pi with no live workspaces below it: none while an archived workspace below Pi waits to restore. */
+function NewPiChip({ pi }: { readonly pi: WorkspaceId }) {
+	const archived = useArchived(pi);
+	return archived.kind === "ready" && archived.rows.length === 0 ? <ShowAroundChip track="coding" /> : null;
 }
 
 /** Show me around's icon on Home's tile: a compass on the brand's pixel grid, in the logo's colours. */
