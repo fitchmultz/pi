@@ -190,6 +190,7 @@ export async function topology(context: Context, idleMs = 60_000, agents: Agents
 		runner: (ctx) => used.now(ctx),
 		supervised: false,
 		stop: () => {},
+		stopWhenIdle: async () => "busy",
 		restart: () => {},
 		startCheck: () => Promise.reject(new Error("topology: no restart")),
 		failedStarts: [],

@@ -9,9 +9,8 @@
 // tool calls. A digest is marked heard only after its input was submitted: a send that fails passes nothing on, and two
 // sends at once may both carry the same chat (said twice, never lost).
 
-import { type Context, checkValue, forbidden, type JsonValue, type SessionId } from "@earendil-works/pi-roam/v1";
+import { type Context, forbidden, type JsonValue } from "@earendil-works/pi-roam/v1";
 import type { ChatDigest, PlacedMention } from "@earendil-works/pi-roam/v1/harness";
-import { PartyMention, type PartySubject } from "@earendil-works/pi-roam/v1/mentions";
 import { type Conversation, defineDoc } from "@earendil-works/pi-roam/v1/worker";
 import type { OpenHarness } from "@earendil-works/pi-roam/v1/worker/harness";
 import { type ChatData, ChatEntry, type ChatMention } from "./contract.ts";
@@ -37,19 +36,6 @@ export const ChatDoc = defineDoc<{ next: number; heard: number; items: Waiting[]
 	initial: () => ({ next: 1, heard: 0, items: [] }),
 	checkpointWhen: () => true,
 });
-
-/**
- * Whether `mentions` name the session `session`'s own agent (the people-and-agents type's `{ kind: "agent" }`): such a
- * chat message goes to the agent. A subject the type's schema refuses names nothing (wire input).
- */
-export function mentionsOwnAgent(mentions: readonly PlacedMention[], session: SessionId): boolean {
-	return mentions.some(({ type, subject }) => {
-		if (type !== PartyMention.name || checkValue(PartyMention.subject, subject) !== undefined) return false;
-		// Checked against the type's schema just above.
-		const party = subject as PartySubject;
-		return party.kind === "agent" && party.session === session;
-	});
-}
 
 /**
  * `mentions` as a chat entry stores them: as sent. A subject is wire JSON no expansion read, and a page draws it only
