@@ -19,7 +19,13 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { BACKGROUND_CONTEXT as context, type SessionId, until, withTicks } from "@earendil-works/pi-roam/v1";
+import {
+	ChordError,
+	BACKGROUND_CONTEXT as context,
+	type SessionId,
+	until,
+	withTicks,
+} from "@earendil-works/pi-roam/v1";
 import { ModelProvider } from "@earendil-works/pi-roam/v1/providers";
 import { AgentConversation, AgentKind, ConversationChoice } from "@earendil-works/pi-roam/v1/sessions";
 import { ids, PHONE, ROOT_CONVERSATION } from "@earendil-works/pi-roam/v1/testing";
@@ -50,7 +56,7 @@ async function composer(options: { phone?: true; as?: "editor" | "participant" |
 					compaction: { keepRecentTokens: 1 },
 				});
 			}
-			return {};
+			return { setRole: (rung: "participant" | "editor" | "viewer") => role(session, rung) };
 		},
 	);
 	return {
@@ -375,6 +381,38 @@ describe("the composer", () => {
 		await writer.letAnswer(context);
 		await w.page.loaded();
 		await present("[data-transcript-marker=compacted]:not([data-active])");
+	});
+
+	it("retries a literal /compact recovered without Configure as a message after Configure is granted", async () => {
+		const w = await opened("");
+		w.page.calls.refuse(
+			AgentConversation,
+			"submit",
+			new ChordError({ code: "unavailable", message: "the link closed" }),
+		);
+		await w.type("/compact notes");
+		await w.send();
+		await waitFor(() => assert.equal(w.calls("submit").length, 1, "sent as a literal message without Configure"));
+		await present("[data-composer-unsent]");
+		await present("[data-transcript-action='retry']");
+		await w.setRole("editor");
+		// Remount on the granted Configure so the composer holds its compaction action again.
+		w.page.render(<p>away</p>);
+		await gone("[data-composer]");
+		w.show();
+		await present("[data-transcript-action='retry']");
+		// Prove Configure is active now: the / list offers compact, which the retry must still not intercept.
+		await w.paste("/comp");
+		await present('[data-suggestions] [data-suggestion="compact"]');
+		await w.page.user.keyboard("{Backspace>5/}");
+		await waitFor(() => assert.equal(field().trim(), ""));
+		await w.page.user.click(await present("[data-transcript-action='retry']"));
+		await waitFor(() => assert.equal(w.calls("submit").length, 2, "retried through submit, not compact"));
+		assert.deepEqual(w.calls("compact"), [], "a recovered literal command is never intercepted");
+		const submits = w.calls("submit") as { readonly parts: readonly unknown[]; readonly requestId?: string }[];
+		assert.equal(submits[1]?.requestId, submits[0]?.requestId, "the retry keeps the original request id");
+		assert.equal(submits[1]?.parts.join("").trim(), "/compact notes");
+		await w.page.loaded();
 	});
 
 	it("/compact without Configure is a message as typed, and the / list doesn't offer it", async () => {

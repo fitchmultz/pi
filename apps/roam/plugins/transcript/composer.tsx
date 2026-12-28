@@ -354,6 +354,7 @@ function PersonComposer(props: ComposerProps & { readonly person: PersonId }) {
 				...entry.how,
 				requestId: entry.requestId,
 				...(expectedModel === undefined ? {} : { expectedModel }),
+				recovery: true as const,
 			};
 			void attemptSend((ctx) => props.send(toParts(entry.message), how, ctx)).then((result) => {
 				if (result.ok) store.acknowledged(entry.requestId);

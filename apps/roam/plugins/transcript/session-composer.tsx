@@ -243,11 +243,16 @@ function Wired(
 	const { run: retryRun, overlap: sending } = useAction(sender);
 	const errorText = useErrorText();
 	const send = useCallback(
-		async (parts: readonly SendPart[], { whenBusy, to, requestId: given, expectedModel }: SendHow, ctx: Context) => {
+		async (
+			parts: readonly SendPart[],
+			{ whenBusy, to, requestId: given, expectedModel, recovery }: SendHow,
+			ctx: Context,
+		) => {
 			// A replacement Composer may submit even while the built-in one disables Send.
 			if (pending) throw new Error(t("loading"));
-			// Without Configure the text goes to the agent as typed.
-			const asked = compactAsked(parts);
+			// Without Configure the text goes to the agent as typed. A recovered retry always submits its literal text:
+			// the original send was not intercepted, even if Configure was granted since.
+			const asked = recovery === true ? undefined : compactAsked(parts);
 			if (asked !== undefined && compact !== undefined) {
 				const result = await compact(asked);
 				// Refused: the composer puts the text back with the refusal's words.

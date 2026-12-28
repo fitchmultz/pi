@@ -358,6 +358,8 @@ export type SendHow = {
 	readonly to: SendTo;
 	readonly requestId?: string;
 	readonly expectedModel?: ModelChoice;
+	/** True for a retry of a recovered pending submission: submit its literal text, never intercept a command. */
+	readonly recovery?: true;
 };
 
 /** Chat mode in a composer (see `ComposerProps.chat`): whether it is on, and its switch (one function while it stays). */

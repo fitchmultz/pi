@@ -113,6 +113,7 @@ await it("keeps an unacknowledged send apart from the newer draft and retries it
 	assert.deepEqual(first.parts, ["first"]);
 	assert.equal(first.how.requestId, "req-first", "the retry keeps the original identity");
 	assert.deepEqual(first.how.expectedModel, MODEL, "and the original model pick");
+	assert.equal(first.how.recovery, true, "marked as a recovery retry");
 	await gone("[data-composer-unsent]");
 	assert.equal(field(), "second", "the newer draft was never merged into it or cleared");
 });
