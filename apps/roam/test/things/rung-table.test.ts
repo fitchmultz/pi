@@ -460,7 +460,7 @@ describe("the built-in kinds' tables (ERNDL-1534)", () => {
 				["pi.markdown-documents.document", undefined, false],
 				["pi.sessions.agent", undefined, false],
 				["pi.sessions.defaults", "Session defaults", true],
-				["pi.environments.this-device", "This device", false],
+				["pi.environments.this-device", "Roam server", false],
 				["pi.tools.coding", "Coding tools", true],
 				["pi.backup.backup", "Backup", false],
 				["pi.secrets.file", "Built-in key vault", false],

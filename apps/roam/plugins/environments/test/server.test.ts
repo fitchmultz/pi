@@ -7,6 +7,9 @@
 // code), reinstalled it is back as it was.
 
 import assert from "node:assert/strict";
+import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { hostname, tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
@@ -38,8 +41,9 @@ import {
 import { BOXES, TestBox } from "../../../test/test-machine.ts";
 import { BY } from "../../../test/things/kind-server.ts";
 import { world } from "../../../test/things/world.ts";
+import { eventually } from "../../../test/until.ts";
 import { Machine, type MachineId, ThisDevice } from "../contract.ts";
-import environmentsServer from "../server.ts";
+import environmentsServer, { serverName } from "../server.ts";
 
 const testNames = plugin("test");
 
@@ -100,14 +104,35 @@ async function thisDevice(host: KindServer<typeof ThisDevice>["host"]): Promise<
 }
 
 describe("This device", () => {
-	it("is made in Pi at the first start, named This device, by its plugin", async () => {
+	it("is made in Pi at the first start, named for the execution host, by its plugin", async () => {
 		const thing = await thisDevice(n.host);
 		const row = await n.things.thing(thing, context);
 		assert.deepEqual(
 			[row?.kind, row?.name, row?.madeBy],
-			[ThisDevice.name, "This device", { kind: "plugin", plugin: ENVIRONMENTS }],
+			[ThisDevice.name, serverName(hostname()), { kind: "plugin", plugin: ENVIRONMENTS }],
 		);
 		assert.equal((await n.things.placeOf(thing, context))?.workspace, n.pi);
+	});
+
+	it("trims local hostnames and names an unavailable host by role", () => {
+		assert.equal(serverName(" build-box.local "), "build-box");
+		assert.equal(serverName("box.example.com"), "box.example.com");
+		assert.equal(serverName("  "), "Roam server");
+	});
+
+	it("renames the seeded machine from pi.json without replacing it", async (t) => {
+		const folder = await realpath(await mkdtemp(join(tmpdir(), "roam-machine-")));
+		t.after(() => rm(folder, { recursive: true, force: true }));
+		const pi = await world(context, [PLUGIN], { admin: { folder } });
+		t.after(() => pi.close(context));
+		const thing = await thisDevice(pi.host);
+		const kinds = { [ThisDevice.name]: { value: { name: "build-box" } } };
+		await writeFile(join(pi.configDir, "pi.json"), JSON.stringify({ kinds }), { mode: 0o600 });
+		await eventually(
+			async () => pi.rows("things").find((row) => row.thing === thing)?.name,
+			(value) => value === "build-box",
+		);
+		assert.deepEqual(pi.errors, []);
 	});
 
 	it("is the same thing after a restart", async () => {

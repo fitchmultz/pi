@@ -452,6 +452,337 @@ describe("choosing", () => {
 		await s.n.holding(ann, session, agent, async (ref) => assert.equal(ref.setModel, undefined));
 	});
 
+	it("checks hosted history when returning to a model through another provider alias", async () => {
+		const ann = await s.n.person("Ann");
+		const provider = async () =>
+			ids.thing(await testModelProvider({ host: s.n.host }, { workspace: s.n.pi, by: ann }, context), ModelProvider);
+		const first = await provider();
+		const alias = await provider();
+		const session = await s.session("Robot");
+		const agent = await s.agentOf(session);
+		const other = { provider: first, model: ids.model("faux-1"), thinking: "off", persistence: "standard" } as const;
+		s.current.set(session, "worker");
+		await s.store.report(
+			{
+				session,
+				incarnation: "worker",
+				report: wholeWith([
+					{
+						...conversation(ROOT_CONVERSATION, 1),
+						model: other,
+						persistent: {
+							active: false,
+							hostedModels: [{ provider: "faux", api: "faux", model: "faux-thinking" }],
+						},
+					},
+				]),
+			},
+			context,
+		);
+		await s.n.holding({ kind: "worker", session }, session, agent, async (ref, ctx) => {
+			await ref.setModel!({ model: other }, ctx);
+			for (const provider of [first, alias]) {
+				await assert.rejects(
+					ref.setModel!({ model: { ...other, provider, model: ids.model("faux-thinking") } }, ctx),
+					/requires persistent mode/,
+				);
+			}
+			assert.deepEqual(ref.model.value, other);
+		});
+	});
+
+	it("refuses a reset that would copy standard mode into a subagent's hosted window", async () => {
+		const ann = await s.n.person("Ann");
+		const provider = ids.thing(
+			await testModelProvider({ host: s.n.host }, { workspace: s.n.pi, by: ann }, context),
+			ModelProvider,
+		);
+		const session = await s.session("Robot");
+		const agentThing = await s.agentOf(session);
+		const sub = ids.conversation("7");
+		const main = { provider, model: ids.model("faux-thinking"), thinking: "low", persistence: "standard" } as const;
+		const own = { provider, model: ids.model("faux-1"), thinking: "off" } as const;
+		await s.store.setModel({ agentThing, model: main }, context);
+		await s.store.addAgent({ agentThing, agent: { conversation: sub, name: "reviewer", model: own } }, context);
+		s.current.set(session, "worker");
+		await s.store.report(
+			{
+				session,
+				incarnation: "worker",
+				report: wholeWith([
+					{ ...conversation(ROOT_CONVERSATION, 1), model: main },
+					{
+						...conversation(sub, 2),
+						name: "reviewer",
+						model: own,
+						persistent: {
+							active: false,
+							hostedModels: [{ provider: "faux", api: "faux", model: "faux-thinking" }],
+						},
+					},
+				]),
+			},
+			context,
+		);
+		await s.n.holding({ kind: "worker", session }, session, agentThing, async (ref, ctx) => {
+			await assert.rejects(ref.setModel!({ conversation: sub, model: null }, ctx), /requires persistent mode/);
+			assert.deepEqual(
+				(await s.store.settings.one.page({ agentThing, conversation: sub }, 1, context)).items[0]?.model,
+				own,
+			);
+		});
+	});
+
+	it("refuses a reset to null while main runs a standard model the subagent opened hosted", async () => {
+		const ann = await s.n.person("Ann");
+		const provider = ids.thing(
+			await testModelProvider({ host: s.n.host }, { workspace: s.n.pi, by: ann }, context),
+			ModelProvider,
+		);
+		const session = await s.session("Robot");
+		const agentThing = await s.agentOf(session);
+		const sub = ids.conversation("7");
+		const main = { provider, model: ids.model("faux-thinking"), thinking: "low", persistence: "standard" } as const;
+		const own = { provider, model: ids.model("faux-1"), thinking: "off" } as const;
+		await s.store.setModel({ agentThing, model: main }, context);
+		await s.store.addAgent({ agentThing, agent: { conversation: sub, name: "reviewer", model: own } }, context);
+		s.current.set(session, "worker");
+		await s.store.report(
+			{
+				session,
+				incarnation: "worker",
+				report: wholeWith([
+					{ ...conversation(ROOT_CONVERSATION, 1), model: main },
+					{
+						...conversation(sub, 2),
+						name: "reviewer",
+						model: own,
+						persistent: {
+							active: false,
+							hostedModels: [{ provider: "faux", api: "faux", model: "faux-thinking" }],
+						},
+					},
+				]),
+			},
+			context,
+		);
+		await s.n.holding({ kind: "worker", session }, session, agentThing, async (ref, ctx) => {
+			await ref.setModel!({ conversation: ROOT_CONVERSATION, model: null }, ctx);
+			await assert.rejects(ref.setModel!({ conversation: sub, model: null }, ctx), /requires persistent mode/);
+			assert.equal(ref.model.value, null);
+			assert.deepEqual(
+				(await s.store.settings.one.page({ agentThing, conversation: sub }, 1, context)).items[0]?.model,
+				own,
+			);
+		});
+	});
+
+	it("validates a reset against main's explicit saved model before its stale report", async () => {
+		const ann = await s.n.person("Ann");
+		const provider = ids.thing(
+			await testModelProvider({ host: s.n.host }, { workspace: s.n.pi, by: ann }, context),
+			ModelProvider,
+		);
+		const session = await s.session("Robot");
+		const agentThing = await s.agentOf(session);
+		const sub = ids.conversation("7");
+		const running = { provider, model: ids.model("faux-1"), thinking: "off", persistence: "standard" } as const;
+		const staged = { provider, model: ids.model("faux-thinking"), thinking: "low", persistence: "standard" } as const;
+		const own = { provider, model: ids.model("faux-1"), thinking: "off" } as const;
+		await s.store.setModel({ agentThing, model: running }, context);
+		await s.store.addAgent({ agentThing, agent: { conversation: sub, name: "reviewer", model: own } }, context);
+		s.current.set(session, "worker");
+		await s.store.report(
+			{
+				session,
+				incarnation: "worker",
+				report: wholeWith([
+					{ ...conversation(ROOT_CONVERSATION, 1), model: running },
+					{
+						...conversation(sub, 2),
+						name: "reviewer",
+						model: own,
+						persistent: {
+							active: false,
+							hostedModels: [{ provider: "faux", api: "faux", model: "faux-thinking" }],
+						},
+					},
+				]),
+			},
+			context,
+		);
+		await s.n.holding({ kind: "worker", session }, session, agentThing, async (ref, ctx) => {
+			await ref.setModel!({ conversation: ROOT_CONVERSATION, model: staged }, ctx);
+			await ref.setModel!({ model: null }, ctx);
+			await assert.rejects(ref.setModel!({ conversation: sub, model: null }, ctx), /requires persistent mode/);
+			assert.equal(ref.model.value, null);
+			assert.deepEqual(
+				(await s.store.settings.one.page({ agentThing, conversation: sub }, 1, context)).items[0]?.model,
+				own,
+			);
+		});
+	});
+
+	it("refuses a standard session default while an inheriting subagent has that hosted window", async () => {
+		const ann = await s.n.person("Ann");
+		const provider = ids.thing(
+			await testModelProvider({ host: s.n.host }, { workspace: s.n.pi, by: ann }, context),
+			ModelProvider,
+		);
+		const session = await s.session("Robot");
+		const agentThing = await s.agentOf(session);
+		const sub = ids.conversation("7");
+		const before = { provider, model: ids.model("faux-1"), thinking: "off", persistence: "standard" } as const;
+		const main = { provider, model: ids.model("faux-thinking"), thinking: "low", persistence: "standard" } as const;
+		await s.store.setModel({ agentThing, model: before }, context);
+		await s.store.addAgent({ agentThing, agent: { conversation: sub, name: "reviewer", model: before } }, context);
+		await s.store.setModel({ agentThing, model: null }, context);
+		await s.store.setModel({ agentThing, conversation: sub, model: null }, context);
+		s.current.set(session, "worker");
+		await s.store.report(
+			{
+				session,
+				incarnation: "worker",
+				report: wholeWith([
+					{ ...conversation(ROOT_CONVERSATION, 1), model: null },
+					{
+						...conversation(sub, 2),
+						name: "reviewer",
+						model: before,
+						persistent: {
+							active: false,
+							hostedModels: [{ provider: "faux", api: "faux", model: "faux-thinking" }],
+						},
+					},
+				]),
+			},
+			context,
+		);
+		await s.n.holding({ kind: "worker", session }, session, agentThing, async (ref, ctx) => {
+			await assert.rejects(ref.setModel!({ model: main }, ctx), /requires persistent mode/);
+			assert.equal(ref.model.value, null);
+		});
+	});
+
+	it("leaves an existing main and its hosted subagent alone on a default-only change", async () => {
+		const ann = await s.n.person("Ann");
+		const provider = ids.thing(
+			await testModelProvider({ host: s.n.host }, { workspace: s.n.pi, by: ann }, context),
+			ModelProvider,
+		);
+		const session = await s.session("Robot");
+		const agentThing = await s.agentOf(session);
+		const sub = ids.conversation("7");
+		const before = { provider, model: ids.model("faux-1"), thinking: "off", persistence: "standard" } as const;
+		const main = { provider, model: ids.model("faux-thinking"), thinking: "low", persistence: "standard" } as const;
+		await s.store.setModel({ agentThing, model: before }, context);
+		await s.store.addAgent({ agentThing, agent: { conversation: sub, name: "reviewer", model: before } }, context);
+		await s.store.setModel({ agentThing, model: null }, context);
+		await s.store.setModel({ agentThing, conversation: sub, model: null }, context);
+		s.current.set(session, "worker");
+		await s.store.report(
+			{
+				session,
+				incarnation: "worker",
+				report: wholeWith([
+					{ ...conversation(ROOT_CONVERSATION, 1), model: before },
+					{
+						...conversation(sub, 2),
+						name: "reviewer",
+						model: before,
+						persistent: {
+							active: false,
+							hostedModels: [{ provider: "faux", api: "faux", model: "faux-thinking" }],
+						},
+					},
+				]),
+			},
+			context,
+		);
+		await s.n.holding({ kind: "worker", session }, session, agentThing, async (ref, ctx) => {
+			await ref.setModel!({ model: main }, ctx);
+			assert.deepEqual(ref.model.value, main);
+			assert.equal(
+				(await s.store.settings.one.page({ agentThing, conversation: sub }, 1, ctx)).items[0]?.model,
+				null,
+			);
+		});
+	});
+
+	it("refuses a standard main conversation while an inheriting subagent has that hosted window", async () => {
+		const ann = await s.n.person("Ann");
+		const provider = ids.thing(
+			await testModelProvider({ host: s.n.host }, { workspace: s.n.pi, by: ann }, context),
+			ModelProvider,
+		);
+		const session = await s.session("Robot");
+		const agentThing = await s.agentOf(session);
+		const sub = ids.conversation("7");
+		const before = { provider, model: ids.model("faux-1"), thinking: "off", persistence: "standard" } as const;
+		const main = { provider, model: ids.model("faux-thinking"), thinking: "low", persistence: "standard" } as const;
+		await s.store.setModel({ agentThing, model: before }, context);
+		await s.store.addAgent({ agentThing, agent: { conversation: sub, name: "reviewer", model: before } }, context);
+		await s.store.setModel({ agentThing, model: null }, context);
+		await s.store.setModel({ agentThing, conversation: sub, model: null }, context);
+		s.current.set(session, "worker");
+		await s.store.report(
+			{
+				session,
+				incarnation: "worker",
+				report: wholeWith([
+					{ ...conversation(ROOT_CONVERSATION, 1), model: before },
+					{
+						...conversation(sub, 2),
+						name: "reviewer",
+						model: before,
+						persistent: {
+							active: false,
+							hostedModels: [{ provider: "faux", api: "faux", model: "faux-thinking" }],
+						},
+					},
+				]),
+			},
+			context,
+		);
+		await s.n.holding({ kind: "worker", session }, session, agentThing, async (ref, ctx) => {
+			await assert.rejects(
+				ref.setModel!({ conversation: ROOT_CONVERSATION, model: main }, ctx),
+				/requires persistent mode/,
+			);
+			assert.equal(ref.model.value, null);
+		});
+	});
+
+	it("copies the saved default on reset even after its provider leaves the picker", async () => {
+		const ann = await s.n.person("Ann");
+		const provider = ids.thing(
+			await testModelProvider({ host: s.n.host }, { workspace: s.n.pi, by: ann }, context),
+			ModelProvider,
+		);
+		const session = await s.session("Robot");
+		const agentThing = await s.agentOf(session);
+		const sub = ids.conversation("7");
+		const main = { provider, model: ids.model("faux-thinking"), thinking: "low", persistence: "standard" } as const;
+		await s.n.holding({ kind: "worker", session }, session, agentThing, async (ref, ctx) => {
+			await ref.setModel!({ conversation: ROOT_CONVERSATION, model: main }, ctx);
+			await ref.addAgent!(
+				{ conversation: sub, name: "reviewer", model: { provider, model: ids.model("faux-1"), thinking: "off" } },
+				ctx,
+			);
+			await s.n.things.setSwitch(
+				{ workspace: session, item: { kind: "thing", thing: provider }, shown: false },
+				ctx,
+			);
+			await refused(ref.setModel!({ conversation: sub, model: main }, ctx), "forbidden", "modelNotOffered");
+			await ref.setModel!({ conversation: sub, model: null }, ctx);
+			assert.deepEqual((await s.store.settings.one.page({ agentThing, conversation: sub }, 1, ctx)).items[0], {
+				conversation: sub,
+				name: "reviewer",
+				model: main,
+			});
+		});
+	});
+
 	it("takes a model the session's providers offer, refuses one they don't, and a cleared one always", async () => {
 		const ann = await s.n.person("Ann");
 		const provider = ids.thing(

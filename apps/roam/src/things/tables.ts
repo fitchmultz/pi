@@ -8,6 +8,7 @@ import {
 	arr,
 	bool,
 	EpochMs,
+	evolveTable,
 	type GroupId,
 	ItemKey,
 	int,
@@ -445,11 +446,14 @@ export const PolicyPushed = thingsPlugin.table("policy-pushed", {
 });
 
 /** The install's default app (row `home`; `DefaultApp`): its app id, set by an owner. No row: none set. */
-export const HomeMark = thingsPlugin.table("home", {
+const HomeMarkV1 = thingsPlugin.table("home", {
 	version: 1,
 	columns: { mark: str(), app: str<ViewId>() },
 	key: ["mark"],
 });
+
+/** Absent only on older rows that did not distinguish a default offer from an owner choice. */
+export const HomeMark = evolveTable(HomeMarkV1, (t) => t.add("offered", opt(bool())));
 
 /**
  * The last display name a keeper applied to each managed-name kept thing (`thing`: its id; `name`: the keeper's last

@@ -47,7 +47,7 @@ import { ThingsStep } from "../steps/things.tsx";
 import type { StepState, TourStep } from "../steps.ts";
 import { GlobalBox } from "../strip.tsx";
 import type { TourFacts } from "../tour-facts.ts";
-import { connected, modelOf, seeded, tourPage } from "./tour-world.tsx";
+import { connected, machineName, modelOf, seeded, tourPage } from "./tour-world.tsx";
 
 /** A square as given: its thing's name and its ring. */
 function SquareProbe({ thing: shown, active }: ThingSquareProps) {
@@ -203,7 +203,9 @@ function squares(): string[] {
 
 /** Waits until the box holds `names`, in order, a ringed one as `name*`. */
 const boxHolds = (names: readonly string[], message?: string) =>
-	waitFor(() => assert.deepEqual(squares(), names, message));
+	waitFor(() =>
+		message === undefined ? assert.deepEqual(squares(), names) : assert.deepEqual(squares(), names, message),
+	);
 
 /** The writes the page made on Global's things since `before`, each as its method and argument. */
 function writesSince(page: ComponentPage, before: number) {
@@ -245,10 +247,11 @@ describe("the Global steps", () => {
 	describe("Global's box", () => {
 		it("holds the own things whose steps are past, the step's own once placed, ringed", async () => {
 			const { page, pi } = await opened();
+			const machine = await machineName(page);
 			page.render(
 				<Staged pi={pi} shown={{ step: "skills", state: { kind: "set-up" }, provider: true }} View={SkillsStep} />,
 			);
-			await boxHolds(["OpenRouter", "This device", "Session defaults", "Coding tools", "AGENTS.md files"]);
+			await boxHolds(["OpenRouter", machine, "Session defaults", "Coding tools", "AGENTS.md files"]);
 			assert.equal(document.querySelector("[data-tour-box] ol")?.getAttribute("aria-label"), "Global");
 			assert.equal(document.querySelectorAll("[data-tour-box] ol > li[aria-hidden]").length, 1, "one dim cell");
 			assert.ok(document.querySelector("[data-tour-box] [data-children]") !== null, "the session's frame inside");

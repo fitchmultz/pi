@@ -4,6 +4,11 @@ Preferences are a person's own values (their theme, their language, the transcri
 shortcuts), kept per person and following them to every browser they sign in on. This plugin stores them, checks each
 write against the preference's declaration, and lists their controls in "Your settings".
 
+An optional `preferences.json` beside `pi.json` sets defaults by key, for example
+`{"pi.chrome.theme": "dark", "pi.chrome.language": null}`. A person's saved choice wins, then the Pi's file,
+then device policy, then the plugin's default. Edits apply live. Each loaded plugin's schema checks its values;
+unknown and invalid entries are ignored.
+
 ## What it adds
 
 - **Preferences**: one value per person and preference key, declared by the plugin that gives it meaning (named

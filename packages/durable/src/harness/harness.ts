@@ -100,6 +100,7 @@ type CreateOptions = Omit<ConversationCreateOptions, "ownership">;
 /** Harness-private services used by Conversation handles. */
 type ConversationHost<Tool extends ToolRegistration> = {
 	readonly harness: HarnessImpl<Tool>;
+	readonly models: () => Models;
 	readonly storage: Storage;
 	readonly tasks: TaskScheduler;
 	readonly submissions: Submissions;
@@ -128,7 +129,7 @@ class ConversationImpl<Tool extends ToolRegistration> implements Conversation {
 	}
 
 	configure(change: AgentChange, context: Context): Promise<void> {
-		return this.#host.harness.commitWith((tx) => configure(tx, this.id, change), context);
+		return this.#host.harness.commitWith((tx) => configure(tx, this.id, change, this.#host.models()), context);
 	}
 
 	submit(submission: SubmissionDraft, context: Context): Promise<Submission> {
@@ -296,6 +297,7 @@ class HarnessImpl<Tool extends ToolRegistration> extends SessionImpl implements 
 		});
 		this.#host = {
 			harness: this,
+			models,
 			storage,
 			tasks: this.#tasks,
 			submissions: this.#submissions,
@@ -320,6 +322,7 @@ class HarnessImpl<Tool extends ToolRegistration> extends SessionImpl implements 
 			resolveSettings(this.#hostSettings()),
 			(error, extension) => this.#report(error, { kind: "extension_error", conversationId: id, extension }, context),
 			policy,
+			state?.hostedPersistentModels?.length ? this.#host.models() : undefined,
 		);
 	}
 
@@ -503,7 +506,7 @@ class HarnessImpl<Tool extends ToolRegistration> extends SessionImpl implements 
 				else if (parent && identity.inheritConnectionKey)
 					provider.connectionKey = parent.connectionKey ?? parent.sessionId;
 			}
-			if (options.agent !== undefined) await configure(tx, record.id, options.agent);
+			if (options.agent !== undefined) await configure(tx, record.id, options.agent, this.#host.models());
 			if (options.init !== undefined) await options.init(tx, record.id);
 			return record.id;
 		}, context);

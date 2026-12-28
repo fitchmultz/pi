@@ -11,7 +11,7 @@ export const catalog = {
 		tickUse: "使用",
 		tickWork: "ここで作業",
 		machines: "マシン",
-		thisDevice: "このデバイス",
+		thisDevice: "Roamサーバー",
 		notHere: "このマシンはここでは利用できません。",
 		noUse: "ここではこのマシンを使用する権限がありません。",
 		noWork: "ここではエージェントがこのマシンで作業することは許可されていません。",

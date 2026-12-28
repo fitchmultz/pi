@@ -19,8 +19,10 @@ Read (watching), an agent Work.
     project, a session), it follows the role at that place, uncapped: a project's Editor uses This device through the
     project without a role at Pi; someone invited to one session as Participant sees it and watches, and doesn't use it.
   - Work here (`work`, agents, Viewer): the session's agents run commands there.
-- **This device** (kind `pi.environments.this-device`): the machine Pi's server runs on, one per Pi, at Global, named
-  "This device". The plugin makes it (again, if it is deleted); nobody else makes one. It has no ticks of its own. It
+- **Roam server** (kind `pi.environments.this-device`): the machine Pi's server runs on, one per Pi, at Global.
+  Its name defaults to the server hostname without a trailing `.local`, or "Roam server" if unavailable. To change it,
+  set `{"kinds":{"pi.environments.this-device":{"value":{"name":"build-box"}}}}` in `pi.json`.
+  The plugin makes it (again, if it is deleted); nobody else makes one. It has no ticks of its own. It
   may also be one of the owner's machines at Radius, through the computer's own Radius agent (`pi.radius`: "Add this
   device to Radius" on its Settings): other Pis then reach it as a Radius machine, while this Pi keeps it as This
   device.

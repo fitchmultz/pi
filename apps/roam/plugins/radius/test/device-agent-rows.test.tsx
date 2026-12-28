@@ -145,13 +145,13 @@ describe("This device's agent in Global → Radius", () => {
 		assert.ok(document.querySelector("[data-radius-device-replace]") === null, "no Replace");
 	});
 
-	it("lists This device's agent's machine as This device, with no Add to Pi", async () => {
+	it("lists this Pi's agent's machine as This Pi, with no Add to Pi", async () => {
 		const page = await opened(async () => {
 			await enrolled();
 			await radiusLists([STUDIO]);
 		});
 		const row = await present(`[data-radius-machine="${STUDIO.serverId}"]`);
-		assert.match(row.querySelector('[data-radius-in-pi="thisDevice"]')?.textContent ?? "", /This device/);
+		assert.match(row.querySelector('[data-radius-in-pi="thisDevice"]')?.textContent ?? "", /This Pi/);
 		await page.loaded();
 		assert.ok(row.querySelector("[data-radius-add]") === null, "no Add to Pi");
 	});

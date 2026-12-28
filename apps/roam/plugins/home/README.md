@@ -62,8 +62,10 @@ Home is what `/` shows while it is the Pi's default app, and an app among the ot
 
 ## Rules
 
-- The home app becomes the default only while none is set: an owner's choice (Start app, under This Pi in your
-  settings' Preferences) is never replaced. If the default app's plugin is removed, home draws the first listed app.
+- Set `"startApp": "pi.coding.app"` in `pi.json` to open Coding instead of the offered Home app. An owner's choice
+  (Start app, under This Pi in Preferences) takes precedence. Older installations did not distinguish choosing Home
+  from the initial offer. To keep Home over a configured default, choose it once in Settings.
+  If the default app's plugin is removed, home draws the first listed app.
 - The first run shows for the owner while no model provider reaches a new session in Pi; anyone else present at Pi
   sees the returning Home. A person not present at Pi (a guest of a session or project below it) sees the guest Home:
   the welcome and the page's apps (the chrome's app list, each opening at Pi, where the coding app's rail shows the

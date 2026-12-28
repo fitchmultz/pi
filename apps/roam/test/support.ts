@@ -15,7 +15,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { globSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { request } from "node:http";
-import { networkInterfaces, tmpdir } from "node:os";
+import { hostname, networkInterfaces, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -57,6 +57,13 @@ import { ProbeAgents } from "./plugins/probe/contract.ts";
 import { alive } from "./program.ts";
 
 export { alive };
+
+/** The local machine's label on a test server without a custom machine name. */
+export const SERVER_NAME =
+	hostname()
+		.trim()
+		.replace(/\.local\.?$/i, "")
+		.trim() || "Roam server";
 
 /**
  * A new temporary home (a real path) named `prefix…`, where a Pi's data directory leaves its sockets room without a

@@ -11,7 +11,7 @@ export const catalog = {
 		defaultsTitle: "Sitzungsvorgaben",
 		defaultsFolderNotPlaced: "Der Ordner wurde auf seinem Rechner nicht gefunden.",
 		defaultsHidden:
-			"Ohne geerbte Vorgaben starten neue Sitzungen geteilt, ohne Modell und mit einem neuen Scratch-Ordner auf „Dieses Gerät“.",
+			"Ohne geerbte Vorgaben starten neue Sitzungen geteilt, ohne Modell und mit einem neuen Scratch-Ordner auf dem Roam-Server.",
 		sessionTitle: "Sitzung",
 		sessionsTitle: "Sitzungen",
 		sessionMention: "Sitzung",
@@ -45,7 +45,7 @@ export const catalog = {
 		defaultsNote: "Neue Sitzungen übernehmen diese Vorgaben. Bestehende Sitzungen behalten ihre Einstellungen.",
 		folderRow: "Ordner",
 		whereItWorks: "Wo die Sitzung arbeitet",
-		thisDevice: "Dieses Gerät",
+		thisDevice: "Roam-Server",
 		machineFolder: (first: string, second: string) => `${first} · ${second}`,
 		folderAtMachine: (folder: string, machine: string) => `${folder} auf ${machine}`,
 		machineHeading: "Rechner",

@@ -79,6 +79,7 @@ import {
 	fauxToolCall,
 	withChordHost,
 } from "@earendil-works/pi-roam/v1/worker";
+import { SERVER_NAME } from "../../../test/support.ts";
 import { workerBase } from "../../../test/things/worker-base.ts";
 import {
 	byPath,
@@ -759,7 +760,7 @@ describe("the extension in a session", () => {
 		assert.ok(rows.length > 0);
 		assert.deepEqual(
 			rows.map(({ name, kind }) => [name, kind]),
-			rows.map(() => ["This device", "pi__environments__this_device"]),
+			rows.map(() => [SERVER_NAME, "pi__environments__this_device"]),
 		);
 	});
 

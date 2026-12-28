@@ -94,16 +94,23 @@ describe("HarnessSettings", () => {
 					stream: {
 						thinkingDisplay: "bogus" as never,
 						serviceTier: "warp" as never,
+						timeoutMs: -1,
+						websocketConnectTimeoutMs: 1.5,
+						maxRetries: -2,
+						maxRetryDelayMs: -3,
+						headers: { kept: "yes" },
 						disableContinuation: "yes" as never,
 					},
+					retry: { enabled: false, maxRetries: -1, baseDelayMs: 0, maxAgentDelayMs: 2.5 },
 					agent: { maxTurns: 0, persistence: "forever" as never, renewPersistentDeadline: 1 as never },
 				}),
 			],
 			invalid.context,
 		);
-		assert.equal(sanitized.stream, undefined);
+		assert.deepEqual(sanitized.stream, { headers: { kept: "yes" } });
+		assert.deepEqual(sanitized.retry, { enabled: false, baseDelayMs: 0 });
 		assert.equal(sanitized.agent, undefined);
-		assert.equal(invalid.reports.length, 6);
+		assert.equal(invalid.reports.length, 12);
 	});
 	it("drops invalid settings without claiming them or losing a sibling policy", () => {
 		const { reports, context } = reporting();
@@ -150,6 +157,47 @@ describe("HarnessSettings", () => {
 				plugins: ["string-threshold"],
 			},
 		]);
+	});
+	it("rejects a soft reminder with an invalid band before claiming it, so a valid sibling wins", () => {
+		const softReminder = { threshold: 0.7, hook: () => undefined };
+		const valid = { ...softReminder, band: { maxTokens: 1, fraction: 1 } };
+		const nan = Number.NaN;
+		const cases: readonly { readonly band: unknown; readonly error: string }[] = [
+			{ band: { maxTokens: -1, fraction: 0.1 }, error: "band.maxTokens must be a positive safe integer" },
+			{ band: { maxTokens: 0, fraction: 0.1 }, error: "band.maxTokens must be a positive safe integer" },
+			{ band: { maxTokens: 1.5, fraction: 0.1 }, error: "band.maxTokens must be a positive safe integer" },
+			{ band: { maxTokens: 10, fraction: 0 }, error: "band.fraction must be greater than 0 and at most 1" },
+			{ band: { maxTokens: 10, fraction: 1.5 }, error: "band.fraction must be greater than 0 and at most 1" },
+			{ band: { maxTokens: 10, fraction: nan }, error: "band.fraction must be greater than 0 and at most 1" },
+			{ band: null, error: "band must be an object with maxTokens and fraction" },
+			{ band: 1, error: "band must be an object with maxTokens and fraction" },
+			{ band: [], error: "band must be an object with maxTokens and fraction" },
+		];
+		for (const { band, error } of cases) {
+			const { reports, context } = reporting();
+			const value = runSettings(
+				[
+					entry<RunSettings>("bad", { compaction: { softReminder: { ...softReminder, band } as never } }),
+					entry<RunSettings>("good", { compaction: { softReminder: valid } }),
+				],
+				context,
+			);
+			assert.deepEqual(value.compaction, { softReminder: valid });
+			assert.deepEqual(reports, [{ message: `invalid compaction.softReminder: ${error}`, plugins: ["bad"] }]);
+		}
+	});
+	it("ignores unset optional stream and retry settings without reporting conflicts", () => {
+		const { reports, context } = reporting();
+		const value = runSettings(
+			[
+				entry<RunSettings>("unset", { stream: undefined, retry: undefined }),
+				entry<RunSettings>("good", { stream: { serviceTier: "priority" }, retry: { maxRetries: 2 } }),
+			],
+			context,
+		);
+		assert.deepEqual(value.stream, { serviceTier: "priority" });
+		assert.deepEqual(value.retry, { maxRetries: 2 });
+		assert.deepEqual(reports, []);
 	});
 });
 

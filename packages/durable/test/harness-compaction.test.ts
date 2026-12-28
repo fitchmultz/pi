@@ -473,7 +473,7 @@ describe("native summaries and passive reminders", () => {
 		["anthropic-messages", "prefix"],
 		["openai-responses", "window"],
 	] as const) {
-		it(`projects a ${mode} block once with its original declarations and boundary`, async () => {
+		it.each([mode, "auto"] as const)(`projects a ${mode} block once with %s`, async (providerSummary) => {
 			const setup = chatSetup({ api });
 			const model = setup.models.getModel("faux", "faux-1")!;
 			Object.assign(model, {
@@ -486,7 +486,7 @@ describe("native summaries and passive reminders", () => {
 					supportsMidConvoToolChanges: true,
 				},
 			});
-			const chat = await open({ policy: { ...MANUAL, providerSummary: mode, keepRecentTokens: 250 } }, setup);
+			const chat = await open({ policy: { ...MANUAL, providerSummary, keepRecentTokens: 250 } }, setup);
 			const document = {
 				type: "document",
 				mimeType: "application/pdf",
@@ -625,7 +625,23 @@ describe("native summaries and passive reminders", () => {
 		await chat.harness.close(context);
 	});
 
-	it.each(["prepare", "answer"])("keeps the answer when a passive reminder fails during %s", async (phase) => {
+	async function workingTurn(chat: Chat, tokens: number): Promise<void> {
+		addTool(
+			chat.setup.registry,
+			defineTool({
+				name: "read",
+				description: "read",
+				parameters: obj({}),
+				execute: async () => ({ output: [{ type: "text", text: "done" }] }),
+			}),
+		);
+		await chat.root.configure({ tools: toolsNamed(chat.setup, "read") }, context);
+		for (const id of ["first", "second"])
+			chat.faux.agent.push(fauxAssistantMessage([fauxToolCall("read", {}, { id })], { stopReason: "toolUse" }));
+		await turn(chat, text("input", tokens), "answer");
+	}
+
+	it("keeps the run going when a passive reminder fails", async () => {
 		const error = new Error("note unavailable");
 		let calls = 0;
 		const chat = await open({
@@ -642,14 +658,14 @@ describe("native summaries and passive reminders", () => {
 				},
 			},
 		});
-		await turn(chat, phase === "prepare" ? text("input", 200) : "tiny", text("answer", 200));
+		await workingTurn(chat, 200);
 		expect(calls).toBe(1);
-		expect(chat.faux.agentRequests).toHaveLength(1);
+		expect(chat.faux.agentRequests).toHaveLength(3);
 		expect((await kinds(chat.root)).at(-1)).toBe("pi.assistant");
 		await chat.harness.close(context);
 	});
 
-	it.each(["prepare", "answer"])("keeps the answer when storage refuses a reminder during %s", async (phase) => {
+	it("keeps the run going when storage refuses a reminder", async () => {
 		let refused = 0;
 		class LimitedStorage extends ControlledStorage {
 			async checkAdmission(writes: readonly StorageWrite[]): Promise<boolean> {
@@ -668,11 +684,65 @@ describe("native summaries and passive reminders", () => {
 				softReminder: { threshold: 0.15, hook: () => ({ key: "note", entry: { kind: "app.oversized" } }) },
 			},
 		});
-		await turn(chat, phase === "prepare" ? text("input", 200) : "tiny", text("answer", 200));
+		await workingTurn(chat, 200);
 		expect(refused).toBe(1);
-		expect(chat.faux.agentRequests).toHaveLength(1);
+		expect(chat.faux.agentRequests).toHaveLength(3);
 		expect((await kinds(chat.root)).at(-1)).toBe("pi.assistant");
 		expect(await kinds(chat.root)).not.toContain("app.oversized");
+		await chat.harness.close(context);
+	});
+
+	it("places a capped reminder between working turns, never at the end of a run", async () => {
+		const thresholds: number[] = [];
+		const chat = await open({
+			contextWindow: 401000,
+			policy: {
+				...MANUAL,
+				enabled: true,
+				softReminder: {
+					threshold: 0.05,
+					band: { maxTokens: 32000, fraction: 0.7 },
+					hook: ({ threshold }) => {
+						thresholds.push(threshold);
+						return { key: "note", entry: { kind: "app.note" } };
+					},
+				},
+			},
+		});
+		await turn(chat, text("input", 370000), "answer");
+		expect(thresholds).toEqual([]);
+		await workingTurn(chat, 1);
+		expect(thresholds).toEqual([368001]);
+		expect((await kinds(chat.root)).slice(-5)).toEqual([
+			"pi.tool-result",
+			"app.note",
+			"pi.assistant",
+			"pi.tool-result",
+			"pi.assistant",
+		]);
+		await chat.harness.close(context);
+	});
+
+	it.each([100, 350])("checks the fractional cap after working on a %i-token input", async (tokens) => {
+		const thresholds: number[] = [];
+		const chat = await open({
+			contextWindow: 2000,
+			policy: {
+				...MANUAL,
+				enabled: true,
+				softReminder: {
+					threshold: 0.05,
+					band: { maxTokens: 800, fraction: 0.7 },
+					hook: ({ threshold }) => {
+						thresholds.push(threshold);
+						return { key: "note", entry: { kind: "app.note" } };
+					},
+				},
+			},
+		});
+		await workingTurn(chat, tokens);
+		expect(thresholds).toEqual(tokens === 350 ? [301] : []);
+
 		await chat.harness.close(context);
 	});
 
@@ -693,14 +763,18 @@ describe("native summaries and passive reminders", () => {
 			},
 		});
 		await history(chat);
+		await workingTurn(chat, 10);
 		expect(calls).toBe(1);
 		expect((await kinds(chat.root)).filter((kind) => kind === "app.note")).toHaveLength(1);
-		expect(chat.faux.agentRequests).toHaveLength(3);
+		expect(chat.faux.agentRequests).toHaveLength(6);
 		chat.faux.summaries.push(summary("compact"));
 		await result(chat, await chat.root.compact(undefined, context));
+		chat.faux.agent.push(
+			fauxAssistantMessage([fauxToolCall("read", {}, { id: "again" })], { stopReason: "toolUse" }),
+		);
 		await turn(chat, text("next", 200), "ok");
 		expect(calls).toBe(2);
-		expect(chat.faux.agentRequests).toHaveLength(4);
+		expect(chat.faux.agentRequests).toHaveLength(8);
 		await chat.harness.close(context);
 	});
 });
@@ -2450,11 +2524,14 @@ describe("compaction edge cases", () => {
 		}
 	});
 
-	it("treats a length stop as an ordinary answer, not an overflow", async () => {
+	it("leaves an explicit provider continuation alone", async () => {
 		const chat = await open();
 		await history(chat);
 		chat.setup.settings.compaction = { ...MANUAL, enabled: true };
-		chat.faux.agent.push(fauxAssistantMessage("cut short", { stopReason: "length", errorMessage: OVERFLOW }));
+		chat.faux.agent.push({
+			...fauxAssistantMessage("cut short", { stopReason: "length" }),
+			rawStopReason: "CONTINUATION",
+		});
 		const input = await chat.root.submit({ type: "input", content: "go" }, context);
 		expect((await input.wait(context)).status).toBe("done");
 		expect(chat.faux.summaryRequests).toHaveLength(0);
@@ -2723,9 +2800,10 @@ describe("compaction pinning, silent overflow, and late policy changes", () => {
 
 	for (const [name, response] of [
 		["a stop whose input exceeds the window", answer("fine")],
+		["a length stop short of the requested output", fauxAssistantMessage("partial", { stopReason: "length" })],
 		["a length stop that fills the window without output", fauxAssistantMessage("", { stopReason: "length" })],
 	] as const) {
-		it(`treats silent overflow as an ordinary answer: ${name}`, async () => {
+		it(`compacts and retries once for ${name}`, async () => {
 			const chat = await open({ contextWindow: 300 });
 			await history(chat);
 			// Thresholds out of reach, so only overflow classification could compact.
@@ -2735,13 +2813,14 @@ describe("compaction pinning, silent overflow, and late policy changes", () => {
 				keepRecentTokens: 150,
 				backgroundTokens: 0,
 			};
-			chat.faux.agent.push(response);
+			chat.faux.summaries.push(summary());
+			chat.faux.agent.push(response, answer("retried"));
 			const input = await chat.root.submit({ type: "input", content: "go" }, context);
 			expect((await input.wait(context)).status).toBe("done");
-			const [last] = (await allEntries(chat.root)).slice(-1);
-			const message = last!.model![0] as AssistantMessage;
-			expect(message.usage.input).toBeGreaterThanOrEqual(300);
-			expect(chat.faux.summaryRequests).toHaveLength(0);
+			expect(chat.faux.summaryRequests).toHaveLength(1);
+			expect(chat.faux.agentRequests).toHaveLength(5);
+			expect(chat.faux.agentRequests.at(-1)?.messages.at(-1)).toMatchObject({ role: "user", content: "go" });
+			expect((await kinds(chat.root)).filter((kind) => kind === "pi.compaction")).toHaveLength(1);
 			await chat.harness.close(context);
 		});
 	}
@@ -2751,7 +2830,9 @@ describe("compaction pinning, silent overflow, and late policy changes", () => {
 		await history(chat);
 		chat.setup.settings.compaction = BLOCKING;
 		let changed = false;
-		addSection(chat.setup.registry, "policy", async () => {
+		let window: number | undefined;
+		addSection(chat.setup.registry, "policy", async ({ model }) => {
+			window = model?.contextWindow;
 			// Rendering changes the host settings, not this run’s policy.
 			if (!changed) {
 				changed = true;
@@ -2766,6 +2847,7 @@ describe("compaction pinning, silent overflow, and late policy changes", () => {
 		);
 		expect(compactions).toEqual([]);
 		expect(chat.faux.summaryRequests).toHaveLength(1);
+		expect(window).toBe(1000);
 		expect(firstUserText(chat.faux.agentRequests.at(-1)!.messages)).toContain("PINNED");
 		await chat.harness.close(context);
 	});

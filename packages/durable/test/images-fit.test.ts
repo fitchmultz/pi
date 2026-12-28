@@ -1,5 +1,7 @@
 // `fitImage`, `fitImages` and the `fit-images` extension (src/images/fit.ts): images fitted to the model's limits as
 // they enter a conversation, before they are stored.
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import type { ImageContent, TextContent, ToolResultMessage } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
 import {
@@ -16,6 +18,7 @@ import {
 import { createFitImagesExtension, fitImage, fitImages } from "@earendil-works/pi-durable/images/fit";
 import { obj } from "@earendil-works/pi-schema";
 import { beforeAll, describe, expect, it } from "vitest";
+import { NodeExecutionEnv } from "../src/env/node.ts";
 import {
 	DEFAULT_IMAGE_LIMITS,
 	type ImageLimits,
@@ -23,11 +26,13 @@ import {
 	type PreparedImage,
 	toBase64,
 } from "../src/tools/image-processor.ts";
+import { createReadTool } from "../src/tools/read.ts";
 import { allEntries, chatSetup, openChat } from "./chat-support.ts";
 import { addTool } from "./harness-support.ts";
 import { bmp, decodedImage, encode, initPhoton, noisyPng, withOrientation } from "./image-fixtures.ts";
 import { PROCESSORS } from "./image-processors.ts";
 import { context } from "./session-support.ts";
+import { directory } from "./tools-images-support.ts";
 
 /** The processor of the suite running, set by its `beforeAll`. */
 let images: ImageProcessor;
@@ -159,12 +164,13 @@ describe.each(PROCESSORS)("with the $name processor", ({ create }) => {
 	});
 
 	describe("the fit-images extension", () => {
-		it("fits a tool result's images to the conversation model's limits before it is committed", async () => {
+		it.each([true, false])("fits tool images before commit with autoResize = %s", async (autoResize) => {
 			const setup = chatSetup({
 				models: [
 					{ id: "faux-1", input: ["text", "image"], inputLimits: { images: { resize: { maxWidth: 100 } } } },
 				],
 			});
+			setup.settings.images = { autoResize };
 			setup.registry.install(createFitImagesExtension(images));
 			const small = image(encode(8, 6, "png"), "image/png");
 			addTool(
@@ -200,14 +206,54 @@ describe.each(PROCESSORS)("with the $name processor", ({ create }) => {
 			);
 			const wide = stored.get("wide")!;
 			expect(wide[0]).toEqual({ type: "text", text: "here" });
-			expect(decodedImage((wide[1] as ImageContent).data)).toMatchObject({ width: 100, height: 25 });
+			expect(decodedImage((wide[1] as ImageContent).data)).toMatchObject(
+				autoResize ? { width: 100, height: 25 } : { width: 400, height: 100 },
+			);
 			expect(wide[2]).toEqual({
 				type: "text",
-				text: "<harness>\n[info] the tool's own\n[info] Resized from 400x100 to 100x25. Multiply coordinates by 4.00 to map them to the original.\n</harness>",
+				text: autoResize
+					? "<harness>\n[info] the tool's own\n[info] Resized from 400x100 to 100x25. Multiply coordinates by 4.00 to map them to the original.\n</harness>"
+					: "<harness>\n[info] the tool's own\n</harness>",
 			});
 			// An image that fits is stored as the tool made it, without a note.
 			expect(stored.get("small")).toEqual([small]);
 			await harness.close(context);
+		});
+
+		it("keeps the original dimensions in file and blob reads when resizing is off", async () => {
+			const setup = chatSetup({ models: [{ id: "faux-1", input: ["text", "image"] }] });
+			setup.settings.images = { autoResize: false };
+			setup.registry.install(createFitImagesExtension(images));
+			addTool(setup.registry, createReadTool({ images }));
+			const storage = new MemoryStorage();
+			const bytes = encode(3000, 100, "png");
+			await writeFile(join(directory, "wide.png"), bytes);
+			const { ref } = await storage.media.put(bytes, { mimeType: "image/png", filename: "wide.png" });
+			setup.faux.setResponses([
+				fauxAssistantMessage(
+					[
+						fauxToolCall("read", { path: "wide.png" }, { id: "file" }),
+						fauxToolCall("read", { blobRef: ref }, { id: "blob" }),
+					],
+					{ stopReason: "toolUse" },
+				),
+				fauxAssistantMessage("done"),
+			]);
+			const { harness, root } = await openChat(storage, setup, { env: new NodeExecutionEnv({ cwd: directory }) });
+			try {
+				harness.resume();
+				await (await root.submit({ type: "input", content: "read" }, context)).wait(context);
+				const results = (await allEntries(root))
+					.filter((each) => ToolResultEntry.is(each))
+					.map((each) => each.model![0] as ToolResultMessage);
+				expect(results.map((each) => each.toolCallId).sort()).toEqual(["blob", "file"]);
+				for (const result of results) {
+					const part = result.content.find((part) => part.type === "image");
+					expect(decodedImage(part!.data)).toMatchObject({ width: 3000, height: 100 });
+				}
+			} finally {
+				await harness.close(context);
+			}
 		});
 
 		it("leaves nested calls' results to the program that made them", async () => {

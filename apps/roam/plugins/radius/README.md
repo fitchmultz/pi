@@ -66,12 +66,12 @@ return await api("mcp__radius"); // what Radius's tools are and how to call them
   - **Models and tools:** "Add Radius models to Pi" and "Add Radius tools to Pi", each on by default.
   - **Remote access:** the switch (off until an owner turns it on), the status (Off, Connecting…, Online with Open in
     Radius, Offline and trying again, with why), and **Name**: what Radius calls this Pi (one line, at most 63
-    characters; empty: this device's name). Press Enter or Save to store the name. **Port forwards** opens the Global
+    characters; empty: the server hostname). Press Enter or Save to store the name. **Port forwards** opens the Global
     list for anyone who can read it, even while signed out or with remote access off.
   - **Your machines at Radius:** "Show my Radius machines in Pi" (on by default), each machine with its status, last
-    seen and whether it is in Pi (Add to Pi, Add it back for one deleted in Pi; This device for this device's own
-    agent), **Add a machine**: a one-time code with the commands that install Radius's agent on it (macOS and Linux;
-    Windows PowerShell, experimental), and **Add this device to Radius**: the switch, how its agent stands (online,
+    seen and whether it is in Pi (Add to Pi, Add it back for one deleted in Pi; This Pi for its own agent),
+    **Add a machine**: a one-time code with the commands that install Radius's agent on it (macOS and Linux;
+    Windows PowerShell, experimental), and **Add this Pi to Radius**: the switch, how its agent stands (online,
     who installed it, its version) and the notes of its last install (on Linux, whether the agent keeps running after
     you log out). An agent connected to another Radius account offers **Replace it with this Pi's account**.
 - **This device's Settings** (owners only): the same switch under "Radius".

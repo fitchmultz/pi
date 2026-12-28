@@ -97,7 +97,10 @@ function livePublications(harness: Harness): LiveState[] {
 
 describe("generation policy", () => {
 	function astra() {
-		const setup = chatSetup({ api: "openai-responses", models: [{ id: "faux-1", reasoning: true }] });
+		const setup = chatSetup({
+			api: "openai-responses",
+			models: [{ id: "faux-1", reasoning: true }, { id: "faux-2" }],
+		});
 		Object.assign(setup.models.getModel("faux", "faux-1")!, { compat: { supportsPersistentMode: true } });
 		setup.settings.compaction = { enabled: false, keepRecentTokens: 1 };
 		return setup;
@@ -125,6 +128,53 @@ describe("generation policy", () => {
 		expect(seen[1]?.connectionKey).not.toBe(seen[0]?.connectionKey);
 		expect(seen[2]?.sessionId).not.toBe(seen[0]?.sessionId);
 		expect(seen[2]?.connectionKey).toBe(seen[0]?.connectionKey);
+		await harness.close(context);
+	});
+
+	it("refuses an opt-out when the selected provider aliases the hosted model", async () => {
+		const setup = astra();
+		Object.assign(setup.models.getModel("faux", "faux-1")!, { underlyingProvider: "openai" });
+		const { harness, root } = await openChat(new MemoryStorage(), setup);
+		await root.configure(
+			{ hostedPersistentModels: [{ provider: "openai", model: "faux-1", api: "openai-responses" }] },
+			context,
+		);
+		expect((await root.agent(context)).persistence).toBe("persistent");
+		await expect(root.configure({ persistence: "standard" }, context)).rejects.toThrow("requires persistent mode");
+		await root.reset(undefined, context);
+		await root.configure({ persistence: "standard" }, context);
+		await harness.close(context);
+	});
+
+	it("continues hosted history without a marker unless standard mode is explicit", async () => {
+		const setup = astra();
+		setup.faux.setResponses([
+			{ ...fauxAssistantMessage("hosted"), providerThinkingLevel: "persistent" },
+			fauxAssistantMessage("continued"),
+			fauxAssistantMessage("not reached"),
+		]);
+		const { harness, root } = await openChat(new MemoryStorage(), setup);
+		await root.configure({ persistence: "persistent" }, context);
+		expect((await (await root.submit({ type: "input", content: "start" }, context)).wait(context)).status).toBe(
+			"done",
+		);
+		expect((await harness.snapshot(AgentDoc, root.id, context))?.hostedPersistentModels).toEqual([
+			{ provider: "faux", model: "faux-1", api: "openai-responses" },
+		]);
+		// A transcript with hosted history but no marker and no explicit mode continues in hosted mode.
+		await root.configure({ persistence: null, hostedPersistentModels: [] }, context);
+		expect(await (await root.submit({ type: "input", content: "continue" }, context)).wait(context)).toMatchObject({
+			status: "done",
+		});
+		// Explicit standard mode remains incompatible with that hosted history.
+		await root.configure({ persistence: "standard" }, context);
+		expect(await (await root.submit({ type: "input", content: "refuse" }, context)).wait(context)).toMatchObject({
+			status: "unanswered",
+			reason: "model_error",
+			detail:
+				"OpenAI requires persistent mode in this hosted context. Reset the context before switching to standard mode.",
+		});
+		expect(setup.faux.getPendingResponseCount()).toBe(1);
 		await harness.close(context);
 	});
 
@@ -240,7 +290,17 @@ describe("generation policy", () => {
 				]);
 				await harness.waitForTask(await root.compact(undefined, context), context);
 				expect((await root.context(context)).head?.kind).toBe("pi.compaction");
+				await expect(root.configure({ persistence: "standard" }, context)).rejects.toThrow(
+					"requires persistent mode",
+				);
 				expect(await harness.snapshot(AgentDoc, root.id, context)).toEqual(before);
+				const other = { provider: "faux", modelId: "faux-2" };
+				await root.configure({ model: other, persistence: "standard" }, context);
+				const hosted = { provider: "faux", modelId: "faux-1" };
+				await expect(root.configure({ model: hosted }, context)).rejects.toThrow("requires persistent mode");
+				expect(await root.agent(context)).toMatchObject({ model: other, persistence: "standard" });
+				await root.configure({ model: hosted, persistence: null }, context);
+				expect((await root.agent(context)).persistence).toBe("persistent");
 				await root.reset(undefined, context);
 				expect((await root.agent(context)).persistentReasoning).toBeUndefined();
 				expect((await root.agent(context)).hostedPersistentModels).toEqual([]);
@@ -764,6 +824,41 @@ describe("generation", () => {
 		// Not a number of milliseconds, 0 or more: the default.
 		expect(resolveSettings({ progress: { persistWithinMs: -1 } }).progress.persistWithinMs).toBe(1000);
 		expect(resolveSettings({ progress: { persistWithinMs: 0 } }).progress.persistWithinMs).toBe(0);
+	});
+
+	it("rejects invalid softReminder bands and accepts valid ones", () => {
+		const hook = () => undefined;
+		const settingsWithBand = (band: unknown): HarnessSettings => {
+			return { compaction: { softReminder: { threshold: 0.7, band, hook } } } as unknown as HarnessSettings;
+		};
+		const invalidBands: readonly unknown[] = [
+			{ maxTokens: -1, fraction: 0.1 },
+			{ maxTokens: 0, fraction: 0.1 },
+			{ maxTokens: 1.5, fraction: 0.1 },
+			{ maxTokens: 10, fraction: 0 },
+			{ maxTokens: 10, fraction: 1.5 },
+			{ maxTokens: 10, fraction: Number.NaN },
+			{ maxTokens: 10, fraction: Number.POSITIVE_INFINITY },
+			{ maxTokens: "10", fraction: 0.5 },
+			null,
+			1,
+			[],
+		];
+		for (const band of invalidBands) {
+			expect(() => resolveSettings(settingsWithBand(band))).toThrow(RangeError);
+			expect(() => resolveSettings(settingsWithBand(band))).toThrow("softReminder.band");
+		}
+		for (const band of [
+			{ maxTokens: 1, fraction: 1 },
+			{ maxTokens: 32000, fraction: 0.7 },
+		]) {
+			const settings = resolveSettings(settingsWithBand(band));
+			expect(settings.compaction.softReminder?.band).toEqual(band);
+		}
+		// An omitted band and the threshold bounds are still validated as before.
+		const withoutBand = resolveSettings({ compaction: { softReminder: { threshold: 0.7, hook } } });
+		expect(withoutBand.compaction.softReminder).toEqual({ threshold: 0.7, hook });
+		expect(() => resolveSettings({ compaction: { softReminder: { threshold: 1, hook } } })).toThrow(RangeError);
 	});
 
 	it("commits partials no more often than progress.partialIntervalMs", async () => {

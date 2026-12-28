@@ -3,14 +3,8 @@
 // settings).
 
 import { type ComposeContext, checkValue, type RegistryTable, type TableItem } from "@earendil-works/pi-roam/v1";
-import type { ConversationStreamOptions, Extension } from "@earendil-works/pi-roam/v1/worker";
-import {
-	CompactionSettings,
-	ReasoningPersistence,
-	ServiceTier,
-	ThinkingDisplay,
-	validateMaxTurns,
-} from "./contract.ts";
+import { type Extension, softReminderBandError } from "@earendil-works/pi-roam/v1/worker";
+import { CompactionSettings, RETRY_FIELDS, ReasoningPersistence, STREAM_FIELDS, validateMaxTurns } from "./contract.ts";
 import type { RunAgentSettings, RunSettings } from "./contract.worker.ts";
 
 /**
@@ -79,6 +73,7 @@ export function runSettings(table: RegistryTable<RunSettings>, { report }: Compo
 			}
 		}
 		for (const [field, setting] of Object.entries(rest)) {
+			if (setting === undefined) continue;
 			const validated = validateField(field, setting, plugin, report);
 			if (validated !== undefined && claim(field, plugin)) settings[field] = validated;
 		}
@@ -88,34 +83,35 @@ export function runSettings(table: RegistryTable<RunSettings>, { report }: Compo
 	return { ...PI_ROAM_RUN_SETTINGS, ...(settings as RunSettings) };
 }
 
-/** The `softReminder` hook is a function, so validate it and its numeric threshold here rather than by schema. */
+/** The `softReminder` hook is a function, so validate it, its threshold, and its band here rather than by schema. */
 function softReminderError(value: unknown): string | undefined {
 	if (typeof value !== "object" || value === null) return "expected an object with threshold and hook";
-	const { threshold, hook } = value as { readonly threshold?: unknown; readonly hook?: unknown };
+	const { threshold, hook, band } = value as {
+		readonly threshold?: unknown;
+		readonly hook?: unknown;
+		readonly band?: unknown;
+	};
 	if (typeof threshold !== "number" || !(threshold > 0 && threshold < 1)) {
 		return "threshold must be between 0 and 1";
 	}
 	if (typeof hook !== "function") return "hook must be a function";
-	return undefined;
+	return softReminderBandError(band);
 }
 
-/** Validates typed run setting fields (`stream`, `agent`), dropping invalid entries and reporting them. */
+/** Validates typed run setting fields (`stream`, `retry`, `agent`), dropping invalid entries and reporting them. */
 function validateField(field: string, value: unknown, plugin: string, report: ComposeContext["report"]): unknown {
-	if (field === "stream" && typeof value === "object" && value !== null) {
-		const stream = { ...(value as ConversationStreamOptions) };
-		if (stream.thinkingDisplay !== undefined && checkValue(ThinkingDisplay, stream.thinkingDisplay) !== undefined) {
-			report({ message: `invalid stream.thinkingDisplay "${String(stream.thinkingDisplay)}"`, plugins: [plugin] });
-			delete stream.thinkingDisplay;
+	if (field === "stream" || field === "retry") {
+		if (typeof value !== "object" || value === null || Array.isArray(value)) {
+			report({ message: `invalid ${field}: expected object`, plugins: [plugin] });
+			return undefined;
 		}
-		if (stream.serviceTier !== undefined && checkValue(ServiceTier, stream.serviceTier) !== undefined) {
-			report({ message: `invalid stream.serviceTier "${String(stream.serviceTier)}"`, plugins: [plugin] });
-			delete stream.serviceTier;
+		const options: Record<string, unknown> = { ...value };
+		for (const [key, schema] of Object.entries(field === "stream" ? STREAM_FIELDS : RETRY_FIELDS)) {
+			if (options[key] === undefined || checkValue(schema.schema, options[key]) === undefined) continue;
+			report({ message: `invalid ${field}.${key}`, plugins: [plugin] });
+			delete options[key];
 		}
-		if (stream.disableContinuation !== undefined && typeof stream.disableContinuation !== "boolean") {
-			report({ message: "invalid stream.disableContinuation: expected boolean", plugins: [plugin] });
-			delete stream.disableContinuation;
-		}
-		return Object.keys(stream).length === 0 ? undefined : stream;
+		return Object.keys(options).length === 0 ? undefined : options;
 	}
 	if (field === "agent" && typeof value === "object" && value !== null) {
 		const raw = value as RunAgentSettings;
