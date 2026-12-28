@@ -1,5 +1,5 @@
 // Pure unit and projection tests for MCP code-mode media tooling (`code-mode-tools.ts`):
-// - `saveOutput`: persists PDF, video, audio, and image payloads to Durable's `MediaBlobStore`, saves non-media
+// - `save_mcp_output`: persists PDF, video, audio, and image payloads to Durable's `MediaBlobStore`, saves non-media
 //   `text/plain` and `application/json` files when `env` exists, rejects contradicting MIME types (including binary
 //   media mislabeled `text/plain`), rejects empty/whitespace or unwritable explicit `path`, and projects handles plus
 //   `details.attachments` without leaking `blobRef`.
@@ -39,9 +39,8 @@ import {
 	READ_MCP_RESOURCE_TOOL,
 	readMcpResource,
 	readMcpResourceTool,
-	SAVE_OUTPUT_TOOL,
+	saveMcpOutputTool,
 	saveOutputMedia,
-	saveOutputTool,
 } from "../code-mode-tools.ts";
 import { fileResourceName, resolveFileResourceNames } from "../file-tools.ts";
 
@@ -113,14 +112,16 @@ function testCase(name: string, fn: () => Promise<void> | void): void {
 }
 
 suite("tool declarations", () => {
-	testCase("exposes saveOutput, list_mcp_resources, and read_mcp_resource tool shapes", () => {
-		assert.equal(saveOutputTool().name, SAVE_OUTPUT_TOOL);
+	testCase("distinguishes the explicit MCP destination from the run-local saveOutput global", () => {
+		const save = saveMcpOutputTool();
+		assert.equal(save.name, "save_mcp_output");
+		assert.match(save.description, /path.*verbatim/);
 		assert.equal(listMcpResourcesTool(() => []).name, LIST_MCP_RESOURCES_TOOL);
 		assert.equal(readMcpResourceTool(() => []).name, READ_MCP_RESOURCE_TOOL);
 	});
 });
 
-suite("saveOutput", () => {
+suite("save_mcp_output", () => {
 	testCase("persists PDF, video, and image payloads to MediaBlobStore with handles and zero raw base64", async () => {
 		const media = new MemoryStorage().media;
 		const issueHandle = makeHandleIssuer();

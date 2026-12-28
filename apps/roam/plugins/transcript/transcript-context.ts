@@ -5,15 +5,15 @@
 import type { ImageViewerHandle } from "@earendil-works/elanor-react";
 import type { Context, SessionId } from "@earendil-works/pi-roam/v1";
 import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
-import type { AgentConversation } from "@earendil-works/pi-roam/v1/sessions";
-import type { Held } from "@earendil-works/pi-roam/v1/web";
-import { createContext, useCallback, useContext, useMemo, useSyncExternalStore } from "react";
+import { type AgentConversation, SessionMedia } from "@earendil-works/pi-roam/v1/sessions";
+import { type Held, useHeld } from "@earendil-works/pi-roam/v1/web";
+import { createContext, useCallback, useContext, useEffect, useMemo, useSyncExternalStore } from "react";
 import { callStatus } from "./cards.ts";
 import type { CallStatus, Quote } from "./contract.web.ts";
 import type { ConversationModel } from "./conversation-model.ts";
 import type { WaitingLines } from "./in-place.ts";
 import type { LiveNestedSlot, LiveSlot, LiveStore, SliceKey, SliceOf } from "./live-store.ts";
-import type { PictureUrls } from "./picture-urls.ts";
+import { PictureUrls } from "./picture-urls.ts";
 import type { PictureItem } from "./picture-viewer.tsx";
 import type { Reveals } from "./reveals.ts";
 import type { AnswerRowOf, CallRef } from "./rows.ts";
@@ -25,7 +25,7 @@ export type TranscriptShared = {
 	/** Fetch earlier pages and gaps only when the reader presses their controls. */
 	readonly deferEarlier: boolean;
 	readonly loadGapsManually: boolean;
-	/** The conversation's feed as held: what the rows' calls (earlier pages, gaps, pictures) name (`useAction(feed)`). */
+	/** The conversation's feed as held: what the rows' calls (earlier pages and gaps) name (`useAction(feed)`). */
 	readonly feed: Held<typeof AgentConversation>;
 	readonly session: SessionId;
 	readonly conversation: ConversationKey;
@@ -42,12 +42,21 @@ export type TranscriptShared = {
 	readonly withdraw: ((item: number, context: Context) => Promise<"withdrawn" | "gone">) | undefined;
 	/** Opens the transcript's picture viewer: a press on a picture of its rows. */
 	readonly pictures: ImageViewerHandle<PictureItem>;
-	/** The transcript's pictures' bytes, held by its grids and its viewer. */
+	/** The transcript's signed addresses, held by its grids, viewers, and players. */
 	readonly pictureUrls: PictureUrls;
 };
 
 /** The transcript's shared parts, for its rows. */
 export const TranscriptContext = createContext<TranscriptShared | undefined>(undefined);
+
+/** The browser reads bytes directly; each view holds only its live attachments' addresses. */
+export function usePictureUrls(session: SessionId, conversation: ConversationKey): PictureUrls {
+	const hold = useHeld(SessionMedia, { session, conversation }, []);
+	const source = hold.kind === "ready" ? hold.held.plain : hold.kind === "loading" ? undefined : null;
+	const urls = useMemo(() => new PictureUrls(source, source ?? undefined), [source]);
+	useEffect(() => () => urls.close(), [urls]);
+	return urls;
+}
 
 /** The shared parts of the transcript a row is in. */
 export function useTranscript(): TranscriptShared {

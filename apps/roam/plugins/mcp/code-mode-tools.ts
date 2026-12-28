@@ -46,7 +46,7 @@ import { type CodeModeTool, defineTool } from "@earendil-works/pi-roam/v1/worker
 import type { McpTool } from "./contract.ts";
 
 /** Code-mode tool name for persisting script-produced media/output as a blob-backed attachment. */
-export const SAVE_OUTPUT_TOOL = "saveOutput";
+export const SAVE_MCP_OUTPUT_TOOL = "save_mcp_output";
 
 /** Code-mode tool name for listing MCP resources across connected servers without downloading bytes. */
 export const LIST_MCP_RESOURCES_TOOL = "list_mcp_resources";
@@ -86,7 +86,7 @@ export type AnswerOfOptions = {
 	readonly issueHandle?: (media: StoredMedia) => string;
 };
 
-/** Options for `saveOutputTool` and `readMcpResourceTool`. */
+/** Options for `saveMcpOutputTool` and `readMcpResourceTool`. */
 export type McpMediaToolOptions = {
 	readonly issueHandle?: (media: StoredMedia) => string;
 };
@@ -295,7 +295,7 @@ export async function answerOf(
 	};
 }
 
-/** Schema of one attachment returned by `saveOutput`. */
+/** Schema of one attachment returned by `save_mcp_output`. */
 const SAVE_OUTPUT_RESULT = union([
 	obj({
 		type: oneOf("image", "audio", "video", "document"),
@@ -316,7 +316,7 @@ const SAVE_OUTPUT_RESULT = union([
 	}),
 ]);
 
-/** Arguments accepted by `saveOutput` / `saveOutputMedia`. */
+/** Arguments accepted by `save_mcp_output` / `saveOutputMedia`. */
 export type SaveOutputArgs = {
 	readonly data: string | readonly number[];
 	readonly encoding?: "base64" | "utf8";
@@ -342,36 +342,36 @@ export async function saveOutputMedia(
 	let requestedPath: string | undefined;
 	if (args.path !== undefined) {
 		if (args.path.trim() === "") {
-			throw new TypeError("saveOutput: path must be a non-empty file path");
+			throw new TypeError("save_mcp_output: path must be a non-empty file path");
 		}
 		requestedPath = args.path;
 	}
 	const decoded = decodeSaveOutputData(args.data, args.encoding, normalizeOptionalString(args.mimeType));
 	if (requestedPath !== undefined && options.env === undefined) {
-		throw new Error(`saveOutput: cannot write ${requestedPath}: no execution environment available`);
+		throw new Error(`save_mcp_output: cannot write ${requestedPath}: no execution environment available`);
 	}
 
 	const detected = await sniffOrValidateMedia(decoded.bytes, decoded.declaredMimeType, filename);
 	let savedPath: string | undefined;
 	if (requestedPath !== undefined && options.env !== undefined) {
 		const written = await options.env.writeFile(requestedPath, decoded.bytes, options.context);
-		if (!written.ok) throw new Error(`saveOutput: could not write ${requestedPath}: ${written.error.message}`);
+		if (!written.ok) throw new Error(`save_mcp_output: could not write ${requestedPath}: ${written.error.message}`);
 		savedPath = requestedPath;
 	}
 
 	if (detected === undefined) {
 		if (savedPath === undefined && options.env !== undefined) {
 			const temp = await options.env.createTempDir("pi-mcp-output-", options.context);
-			if (!temp.ok) throw new Error(`saveOutput: could not create output directory: ${temp.error.message}`);
+			if (!temp.ok) throw new Error(`save_mcp_output: could not create output directory: ${temp.error.message}`);
 			const leaf = sanitizeLeaf(filename ?? "output.bin");
 			const target = `${temp.value}/${leaf}`;
 			const written = await options.env.writeFile(target, decoded.bytes, options.context);
-			if (!written.ok) throw new Error(`saveOutput: could not write ${target}: ${written.error.message}`);
+			if (!written.ok) throw new Error(`save_mcp_output: could not write ${target}: ${written.error.message}`);
 			savedPath = target;
 		}
 		if (savedPath === undefined) {
 			throw new TypeError(
-				`${filename ?? "saveOutput"}: unsupported media format and no execution environment to save raw file`,
+				`${filename ?? "save_mcp_output"}: unsupported media format and no execution environment to save raw file`,
 			);
 		}
 		const filePayload = {
@@ -451,15 +451,15 @@ export async function saveOutputMedia(
 }
 
 /**
- * Code-mode tool `saveOutput`: persists a script-produced PDF, video, audio, image, or document into Durable's
+ * Code-mode tool `save_mcp_output`: persists a script-produced PDF, video, audio, image, or document into Durable's
  * `MediaBlobStore` and returns a blob-backed attachment (projected by Durable code mode to an opaque handle plus
  * metadata and optional saved path).
  */
-export function saveOutputTool(options: McpMediaToolOptions = {}): CodeModeTool {
+export function saveMcpOutputTool(options: McpMediaToolOptions = {}): CodeModeTool {
 	return defineTool({
-		name: SAVE_OUTPUT_TOOL,
+		name: SAVE_MCP_OUTPUT_TOOL,
 		description:
-			"Persists a script-produced PDF, video, audio, image, or document as a blob-backed attachment and returns an opaque handle with metadata and optional saved file path.",
+			"Save media as an attachment or write a file. Pass one object: tools.save_mcp_output({ data, path?, filename?, encoding? }). Writes path verbatim in the execution environment; use the saveOutput global for the run output directory. Media results include a handle for this run.",
 		parameters: obj({
 			data: described(
 				union([str(), arr(num())]),
@@ -469,7 +469,12 @@ export function saveOutputTool(options: McpMediaToolOptions = {}): CodeModeTool 
 			mimeType: opt(described(str(), "Optional declared MIME type, verified against sniffed bytes.")),
 			filename: opt(described(str(), "Filename for the saved output (e.g. report.pdf, clip.mp4).")),
 			name: opt(described(str(), "Alias for filename.")),
-			path: opt(described(str(), "Optional destination file path to also write in the execution environment.")),
+			path: opt(
+				described(
+					str(),
+					"Exact destination in the execution environment, relative or absolute. Omit to store media without writing a file.",
+				),
+			),
 			note: opt(described(str(), "Optional note to include with the attachment.")),
 		}),
 		structuredOutputSchema: SAVE_OUTPUT_RESULT,
@@ -923,7 +928,7 @@ function decodeSaveOutputData(
 		for (let i = 0; i < data.length; i++) {
 			const value = data[i]!;
 			if (!Number.isInteger(value) || value < 0 || value > 255) {
-				throw new TypeError(`saveOutput: byte array value at index ${i} must be an integer 0..255`);
+				throw new TypeError(`save_mcp_output: byte array value at index ${i} must be an integer 0..255`);
 			}
 			bytes[i] = value;
 		}
@@ -939,11 +944,11 @@ function decodeSaveOutputData(
 
 	if (data.slice(0, 5).toLowerCase() === "data:") {
 		const comma = data.indexOf(",");
-		if (comma === -1) throw new TypeError("saveOutput: invalid data URI");
+		if (comma === -1) throw new TypeError("save_mcp_output: invalid data URI");
 		const meta = data.slice(5, comma);
 		const parts = meta.split(";").map((part) => part.trim());
 		if (!parts.slice(1).some((part) => part.toLowerCase() === "base64")) {
-			throw new TypeError("saveOutput: data URI must be base64-encoded");
+			throw new TypeError("save_mcp_output: data URI must be base64-encoded");
 		}
 		const uriMime = parts[0] === "" ? undefined : parts[0];
 		const mime = declaredMimeType ?? uriMime;
@@ -962,7 +967,7 @@ function decodeSaveOutputData(
 function decodeStrictBase64(value: string): Uint8Array {
 	const cleaned = value.replace(/\s+/g, "");
 	if (cleaned.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(cleaned)) {
-		throw new TypeError("saveOutput: invalid base64 payload");
+		throw new TypeError("save_mcp_output: invalid base64 payload");
 	}
 	return decodeBase64(cleaned);
 }

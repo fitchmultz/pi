@@ -85,6 +85,7 @@ import { assertSupportedMedia, detectMediaMime, documentFilename } from "../medi
 import { sha256Hex } from "../media/sha256.ts";
 import { TOOL_SEARCH_TOOL_NAME } from "../tool-search/tool-search.ts";
 import { fromBase64 } from "../tools/image-processor.ts";
+import { readStructuredOutputSchema } from "../tools/read-output.ts";
 import type { JsonObject, TaskId } from "../types.ts";
 import { CodemodeDeadlineTask, DEADLINE_KEY, disarmDeadline } from "./deadline.ts";
 import {
@@ -579,6 +580,8 @@ class CodemodeCall {
 	private deadline: TaskId | undefined;
 	/** Host-issued attachment handles scoped to this run, loaded from and persisted to `CodemodeRunDoc.attachments`. */
 	private readonly attachments = new Map<CodemodeAttachmentHandle, CodemodeAttachmentRecord>();
+	/** Only the built-in read tool can receive a resolved storage reference. */
+	private readTool: string | undefined;
 	/** Newly issued attachment records waiting to be persisted in `CodemodeRunDoc.attachments`. */
 	private readonly pendingAttachments = new Map<CodemodeAttachmentHandle, CodemodeAttachmentRecord>();
 
@@ -605,6 +608,7 @@ class CodemodeCall {
 		const { api, context } = this;
 		const agent = await api.agent(context);
 		const callable = agent.callable.filter((tool) => !isSearchIdentifier(tool.name));
+		this.readTool = callable.find((tool) => tool.structuredOutputSchema === readStructuredOutputSchema)?.name;
 		const tools: DeclaredTool[] = callable.map((tool) => ({
 			name: tool.name,
 			jsName: toCodemodeIdentifier(tool.name),
@@ -1300,8 +1304,12 @@ class CodemodeCall {
 	}
 
 	private async callTool(call: CodemodeHostCall): Promise<CodemodeOutcome> {
-		// Passed as the script gave them; validation reports arguments that are not an object.
-		const args = (call.args ?? {}) as JsonObject;
+		// Keep the script's call intact for replay. Resolve handles only against this run's attachment table.
+		let args = (call.args ?? {}) as JsonObject;
+		if (call.name === this.readTool && typeof args.blobRef === "string") {
+			const attachment = this.attachments.get(args.blobRef);
+			if (attachment) args = { ...args, blobRef: attachment.blobRef };
+		}
 		const model = call.name.startsWith(CODEMODE_INTERNAL_PREFIX);
 		if (model) {
 			await this.modelSlot();

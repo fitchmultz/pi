@@ -223,6 +223,13 @@ export const catalog = {
 		uploadedFile: "文件",
 		attach: "附加文件",
 		uploading: (name: string) => `正在上传${afterHan(name)}`,
+		uploadingFiles: (count: number) => `正在上传 ${formatNumber(count)} 个文件`,
+		uploadBytes: (sent: number, size: number) =>
+			`${formatBytes(sent)} / ${formatBytes(size)} · ${formatNumber(size <= 0 ? 0 : Math.min(1, sent / size), PERCENT)}`,
+		uploadProgress: (name: string, sent: number, size: number) =>
+			`正在上传${afterHan(name)} · ${formatBytes(sent)} / ${formatBytes(size)}（${formatNumber(size <= 0 ? 0 : Math.min(1, sent / size), PERCENT)}）`,
+		cancelUpload: (name: string) => `取消上传${afterHan(name)}`,
+		cancelUploadAction: "取消",
 		fileSize: (bytes: number) => formatBytes(bytes),
 		uploadsAtSend: "发送时上传",
 		sendingOnce: (files: number) =>
@@ -269,6 +276,15 @@ export const catalog = {
 		pictureCount: (index: number, count: number) => `${formatNumber(index)} / ${formatNumber(count)}`,
 		pictureActions: "操作",
 		pictureDownload: "下载",
+		playMedia: "播放",
+		previewPdf: "预览",
+		audioDecodeFailed: "[音频不可用：无法解码]",
+		videoDecodeFailed: "[视频不可用：无法解码]",
+		playbackSpeed: "播放速度",
+		playbackRate: (rate: number) => `${formatNumber(rate)}x`,
+		mediaDuration: (seconds: number) =>
+			`${Math.floor(seconds / 60)}:${String(Math.floor(seconds) % 60).padStart(2, "0")}`,
+		pdfPages: (count: number) => `${formatNumber(count)} 页`,
 		pictureOpen: "在标签页中打开",
 		pathChoose: "哪一个？",
 		pathNotFound: (path: string, folder: string) => `${folder} 及其下级文件夹中没有名为 ${path} 的内容。`,

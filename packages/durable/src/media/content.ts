@@ -14,10 +14,14 @@ import type {
 import { imageDimensions } from "../tools/image.ts";
 import { fromBase64 } from "../tools/image-processor.ts";
 import type { EntryDraft } from "../types.ts";
-import { MEDIA_REF, type MediaBlobRef, type MediaBlobStore, type MediaKind } from "./contract.ts";
+import {
+	MEDIA_INLINE_MAX_BYTES,
+	MEDIA_REF,
+	type MediaBlobRef,
+	type MediaBlobStore,
+	type MediaKind,
+} from "./contract.ts";
 import { assertSupportedMedia } from "./mime.ts";
-
-export const MEDIA_INLINE_MAX_BYTES = 32 * 1024;
 
 // The display name belongs to this occurrence, even when two recordings share a blob.
 type NamedContent<T extends InputContent> = T extends AudioContent | VideoContent ? T & { filename?: string } : T;

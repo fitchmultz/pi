@@ -46,7 +46,6 @@ import { copyWithMentions } from "./mention-copy.ts";
 import { messages } from "./messages.ts";
 import { PathMentions, PathMentionsContext } from "./path-mentions.ts";
 import { ConversationPathReader } from "./path-reader.tsx";
-import { PictureUrls } from "./picture-urls.ts";
 import { type PictureItem, PictureViewer } from "./picture-viewer.tsx";
 import { plainText } from "./quote-text.ts";
 import { Reveals } from "./reveals.ts";
@@ -70,6 +69,7 @@ import {
 	useCallStatus,
 	useLiveSelection,
 	useLiveSlice,
+	usePictureUrls,
 	useTranscript,
 } from "./transcript-context.ts";
 
@@ -148,8 +148,7 @@ function Run(props: {
 	const [reveals] = useState(() => new Reveals(new Set()));
 	const [waiting] = useState(() => new WaitingLines());
 	const [pictures] = useState(() => ImageViewer.createHandle<PictureItem>());
-	const pictureUrls = useMemo(() => new PictureUrls(model.feed), [model.feed]);
-	useEffect(() => () => pictureUrls.close(), [pictureUrls]);
+	const pictureUrls = usePictureUrls(session, spot.conversation);
 	// Where its chips open from; no labels: the steps draw no answer that could name a mention by one.
 	const mentions = useMemo(
 		() => new KnownMentions({ workspace: session, session, conversation: spot.conversation }),

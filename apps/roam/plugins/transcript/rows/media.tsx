@@ -1,15 +1,25 @@
 // Message and result attachments share the transcript's URL cache and cancellation with the picture grid.
 
-import { Button, FileCard, IconButton } from "@earendil-works/elanor-react";
+import { Button, Chip, FileCard, IconButton, SegmentedControl } from "@earendil-works/elanor-react";
 import { lastName } from "@earendil-works/pi-roam/v1";
 import type { MediaReference } from "@earendil-works/pi-roam/v1/sessions";
-import { DescriptionIcon, DownloadIcon, useAction, useMessages } from "@earendil-works/pi-roam/v1/web";
+import {
+	AudioFileIcon,
+	DescriptionIcon,
+	DownloadIcon,
+	PictureAsPdfIcon,
+	useAction,
+	useMessages,
+	VideoFileIcon,
+} from "@earendil-works/pi-roam/v1/web";
 import {
 	type MouseEvent,
 	type ReactNode,
 	type RefObject,
+	type SyntheticEvent,
 	useEffect,
 	useEffectEvent,
+	useLayoutEffect,
 	useRef,
 	useState,
 	useSyncExternalStore,
@@ -54,6 +64,19 @@ function playerFor(item: MediaReference) {
 	return item.type === "audio" || item.type === "video" ? item.type : undefined;
 }
 
+function fileIcon(item: MediaReference) {
+	switch (item.type) {
+		case "audio":
+			return <AudioFileIcon />;
+		case "video":
+			return <VideoFileIcon />;
+		case "document":
+			return item.mimeType === "application/pdf" ? <PictureAsPdfIcon /> : <DescriptionIcon />;
+		case "image":
+			return <DescriptionIcon />;
+	}
+}
+
 /** Hold the keyboard's place when this action is about to be replaced. */
 function anchorFocus(event: MouseEvent, card: RefObject<HTMLElement | null>) {
 	if (event.detail === 0 && event.currentTarget === document.activeElement) {
@@ -65,6 +88,7 @@ function Attachment({ item, file }: { readonly item: MediaReference; readonly fi
 	const { t } = useMessages(messages);
 	const { pictureUrls } = useTranscript();
 	const [requested, setRequested] = useState(() => pictureUrls.pending(item));
+	const [duration, setDuration] = useState<number>();
 	const card = useRef<HTMLElement>(null);
 	const request = (intent: Intent) => (event: MouseEvent) => {
 		anchorFocus(event, card);
@@ -80,13 +104,20 @@ function Attachment({ item, file }: { readonly item: MediaReference; readonly fi
 			data-transcript-attachment={item.type}
 			defaultExpanded
 		>
-			<FileCard.Icon>
-				<DescriptionIcon />
-			</FileCard.Icon>
-			<FileCard.Title>{label}</FileCard.Title>
-			{item.size !== undefined && <FileCard.Description>{t("fileSize", item.size)}</FileCard.Description>}
+			<FileCard.Icon>{fileIcon(item)}</FileCard.Icon>
+			<div className={styles.header}>
+				<FileCard.Title className={styles.title}>{label}</FileCard.Title>
+				<Metadata item={item} duration={duration} />
+			</div>
 			{requested !== undefined ? (
-				<LoadedAttachment card={card} item={item} label={label} name={name} intent={requested} />
+				<LoadedAttachment
+					card={card}
+					item={item}
+					label={label}
+					name={name}
+					intent={requested}
+					onDuration={setDuration}
+				/>
 			) : (
 				<FileCard.Actions>
 					{playerFor(item) !== undefined && (
@@ -118,6 +149,30 @@ function Attachment({ item, file }: { readonly item: MediaReference; readonly fi
 	);
 }
 
+function Metadata({ item, duration }: { readonly item: MediaReference; readonly duration: number | undefined }) {
+	const { t } = useMessages(messages);
+	const seconds = duration ?? item.durationSec;
+	const metadata: string[] = [];
+	if (playerFor(item) !== undefined && seconds !== null && seconds !== undefined) {
+		metadata.push(t("mediaDuration", seconds));
+	}
+	if (item.mimeType === "application/pdf" && item.pageCount !== null && item.pageCount !== undefined) {
+		metadata.push(t("pdfPages", item.pageCount));
+	}
+	if (item.size !== undefined) {
+		metadata.push(t("fileSize", item.size));
+	}
+	return metadata.length === 0 ? null : (
+		<FileCard.Description className={styles.metadata}>
+			{metadata.map((text) => (
+				<Chip.Root key={text} variant="soft" density="compact">
+					<Chip.Label>{text}</Chip.Label>
+				</Chip.Root>
+			))}
+		</FileCard.Description>
+	);
+}
+
 function PdfAction({
 	src,
 	preview,
@@ -145,21 +200,23 @@ function LoadedAttachment({
 	label,
 	name,
 	intent,
+	onDuration,
 }: {
 	readonly card: RefObject<HTMLElement | null>;
 	readonly item: MediaReference;
 	readonly label: string;
 	readonly name: string | undefined;
 	readonly intent: Intent;
+	readonly onDuration: (seconds: number | undefined) => void;
 }) {
 	const { t } = useMessages(messages);
-	const { pictureUrls: urls, feed } = useTranscript();
-	const action = useAction(feed);
+	const { pictureUrls: urls } = useTranscript();
+	const action = useAction(urls.owner);
 	const run = useEffectEvent(action.overlap.bind(action));
 	useEffect(() => urls.holdAttachment(item, run, intent), [urls, item, intent]);
 	const state = useSyncExternalStore(urls.subscribe, () => urls.state(item));
 	const [decodeFailure, setDecodeFailure] = useState<string>();
-	const player = useRef<HTMLVideoElement>(null);
+	const player = useRef<HTMLMediaElement>(null);
 	const [preview, setPreview] = useState(intent === "preview");
 	const download = useRef<HTMLAnchorElement>(null);
 	const performed = useRef(false);
@@ -183,7 +240,6 @@ function LoadedAttachment({
 				download.current?.click();
 				break;
 			case "play":
-				// A browser may require another gesture after a long fetch. The native controls remain available.
 				player.current?.play().catch(() => undefined);
 				break;
 			case "preview":
@@ -220,7 +276,7 @@ function LoadedAttachment({
 			</FileCard.Actions>
 		);
 	}
-	const Player = playerFor(item);
+	const kind = playerFor(item);
 	const failed = decodeFailure === state.src;
 	return (
 		<>
@@ -245,34 +301,119 @@ function LoadedAttachment({
 					<DownloadIcon />
 				</a>
 			</FileCard.Actions>
-			{(Player !== undefined || preview) && (
+			{(kind !== undefined || preview) && (
 				<FileCard.Media showLessLabel={t("showLess")} showMoreLabel={t("showMore")}>
 					<div className={styles.media} data-transcript-media={failed ? "failed" : item.type}>
 						{failed && (
 							<output className={styles.notice}>
-								{t(Player === "audio" ? "audioDecodeFailed" : "videoDecodeFailed")}
+								{t(kind === "audio" ? "audioDecodeFailed" : "videoDecodeFailed")}
 							</output>
 						)}
-						{Player !== undefined && !failed && (
-							<Player
-								ref={player}
-								aria-label={label}
-								controls
-								playsInline
-								preload="metadata"
+						{kind !== undefined && !failed && (
+							<Playback
+								kind={kind}
+								player={player}
+								label={label}
 								src={state.src}
-								onError={() => {
-									if (document.activeElement === player.current) {
+								onDuration={onDuration}
+								onError={(event) => {
+									if (urls.recover(item, state.src)) {
+										return;
+									}
+									if (event.currentTarget.parentElement?.contains(document.activeElement) === true) {
 										card.current?.focus({ preventScroll: true });
 									}
 									setDecodeFailure(state.src);
 								}}
 							/>
 						)}
-						{preview && <iframe className={styles.preview} title={label} src={state.src} />}
+						{preview && (
+							<iframe
+								className={styles.preview}
+								title={label}
+								src={state.src}
+								onError={() => urls.recover(item, state.src)}
+							/>
+						)}
 					</div>
 				</FileCard.Media>
 			)}
+		</>
+	);
+}
+
+function Playback({
+	kind: Player,
+	player,
+	label,
+	src,
+	onDuration,
+	onError,
+}: {
+	readonly kind: "audio" | "video";
+	readonly player: RefObject<HTMLMediaElement | null>;
+	readonly label: string;
+	readonly src: string;
+	readonly onDuration: (seconds: number | undefined) => void;
+	readonly onError: (event: SyntheticEvent<HTMLMediaElement>) => void;
+}) {
+	const { t } = useMessages(messages);
+	const [speed, setSpeed] = useState(1);
+	// A withdrawn upload can make the browser reopen the same bytes through another signed address.
+	// Read the old player before changing src: changing it resets the seek position and playback rate.
+	useLayoutEffect(() => {
+		const element = player.current;
+		if (element === null) {
+			return;
+		}
+		const { currentTime, playbackRate, paused } = element;
+		element.src = src;
+		if (currentTime > 0) {
+			element.currentTime = currentTime;
+		}
+		element.playbackRate = playbackRate;
+		if (!paused) {
+			void element.play().catch(() => undefined);
+		}
+	}, [player, src]);
+	function readDuration({ currentTarget }: SyntheticEvent<HTMLMediaElement>) {
+		onDuration(Number.isFinite(currentTarget.duration) ? currentTarget.duration : undefined);
+	}
+	return (
+		<>
+			<Player
+				ref={(element) => {
+					player.current = element;
+				}}
+				aria-label={label}
+				controls
+				playsInline
+				preload="metadata"
+				onLoadedMetadata={readDuration}
+				onDurationChange={readDuration}
+				onRateChange={(event) => setSpeed(event.currentTarget.playbackRate)}
+				onError={onError}
+			/>
+			<div className={styles.speed}>
+				<span>{t("playbackSpeed")}</span>
+				<SegmentedControl.Root
+					aria-label={t("playbackSpeed")}
+					value={[String(speed)]}
+					onValueChange={([next]) => {
+						if (player.current === null) {
+							return;
+						}
+						player.current.preservesPitch = true;
+						player.current.playbackRate = Number(next);
+					}}
+				>
+					{[1, 1.25, 1.5, 2].map((rate) => (
+						<SegmentedControl.Item key={rate} value={String(rate)}>
+							{t("playbackRate", rate)}
+						</SegmentedControl.Item>
+					))}
+				</SegmentedControl.Root>
+			</div>
 		</>
 	);
 }

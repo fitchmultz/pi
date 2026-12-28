@@ -23,9 +23,10 @@ import {
 } from "../env/index.ts";
 import { defineTool } from "../harness/define.ts";
 import type { ToolDiagnostic, ToolExecutionApi, ToolExecutionResult, ToolRegistration } from "../harness/types.ts";
-import { type DeferredMedia, MEDIA_INLINE_MAX_BYTES } from "../media/content.ts";
+import type { DeferredMedia } from "../media/content.ts";
 import {
 	isMediaBlobRef,
+	MEDIA_INLINE_MAX_BYTES,
 	type MediaBlobDescriptor,
 	type MediaBlobRef,
 	type MediaBlobStore,
@@ -57,6 +58,7 @@ import {
 	toBase64,
 } from "./image-processor.ts";
 import { resolveReadToolPath } from "./path-utils.ts";
+import { readStructuredOutputSchema } from "./read-output.ts";
 
 const timestampSchema = union([num(), str()], {
 	description: "Gemini only. Seconds, MM:SS or HH:MM:SS.",
@@ -87,7 +89,12 @@ const videoOptionsSchema = obj(
 const readSchema = obj(
 	{
 		path: opt(str({ description: "Path to the file to read (relative or absolute)" })),
-		blobRef: opt(str({ description: "Existing media blob reference (sha256-...) to inspect or attach" })),
+		blobRef: opt(
+			str({
+				description:
+					"A stored media reference (sha256-...). In code mode, pass a handle from this run: tools.read({ blobRef: media.handle }).",
+			}),
+		),
 		offset: opt(num({ description: "Line or 1-based document page to start from" })),
 		limit: opt(num({ description: "Maximum lines or document pages" })),
 		video: opt(videoOptionsSchema),
@@ -96,34 +103,6 @@ const readSchema = obj(
 );
 
 export type ReadToolInput = Static<typeof readSchema>;
-
-const mediaKindSchema = union([lit("image"), lit("audio"), lit("video"), lit("document")]);
-
-/**
- * What programs such as code mode scripts get: text for text files, an inline image or small audio block, or a
- * deferred blob-backed media descriptor with metadata and note (never raw base64 for videos, documents, or large audio).
- */
-const readStructuredOutputSchema = union([
-	str(),
-	obj({ type: lit("image"), data: str(), mimeType: str() }, { open: true }),
-	obj({ type: lit("audio"), mimeType: str(), data: opt(str()), note: opt(str()) }, { open: true }),
-	obj(
-		{
-			type: mediaKindSchema,
-			kind: mediaKindSchema,
-			blobRef: str(),
-			sha256: str(),
-			mimeType: str(),
-			size: num(),
-			filename: opt(str()),
-			durationSec: opt(num()),
-			pageCount: opt(num()),
-			options: opt(obj({}, { open: true })),
-			note: str(),
-		},
-		{ open: true },
-	),
-]);
 
 export type ReadToolDetails = {
 	/** How the shown text was cut; the text itself is the result content. */
@@ -477,9 +456,13 @@ async function readBlob(
 	context: Context,
 ): Promise<ToolExecutionResult<ReadToolDetails>> {
 	if (!isMediaBlobRef(rawRef)) {
+		if (api.caller === "tools" && rawRef.startsWith("att_")) {
+			throw new Error("Unknown attachment handle. Use a handle from this run.");
+		}
 		throw new Error(`Invalid blobRef: ${rawRef}`);
 	}
 	const ref: MediaBlobRef = rawRef;
+	const subject = api.caller === "tools" ? "Attachment" : `Media blob ${ref}`;
 	const blobs = requireMedia(api);
 	const state = await blobs.verify(ref);
 	if (state.kind !== "present") {
@@ -487,7 +470,7 @@ async function readBlob(
 		return {
 			output: [],
 			isError: true,
-			diagnostics: [{ severity: "error", code, message: `Media blob ${ref} is ${state.kind}.` }],
+			diagnostics: [{ severity: "error", code, message: `${subject} is ${state.kind}.` }],
 		};
 	}
 	const { descriptor } = state;
@@ -498,7 +481,7 @@ async function readBlob(
 			output: [],
 			isError: true,
 			diagnostics: [
-				{ severity: "error", code: "unsupported_media", message: `Media blob ${ref} has an unsupported format.` },
+				{ severity: "error", code: "unsupported_media", message: `${subject} has an unsupported format.` },
 			],
 		};
 	}

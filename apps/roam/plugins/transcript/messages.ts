@@ -248,6 +248,13 @@ export const messages = transcriptPlugin.messages({
 		uploadedFile: "file",
 		attach: "Attach files",
 		uploading: (name: string) => `Uploading ${name}`,
+		uploadingFiles: (count: number) => (count === 1 ? "Uploading 1 file" : `Uploading ${formatNumber(count)} files`),
+		uploadBytes: (sent: number, size: number) =>
+			`${formatBytes(sent)} of ${formatBytes(size)} · ${formatNumber(size <= 0 ? 0 : Math.min(1, sent / size), PERCENT)}`,
+		uploadProgress: (name: string, sent: number, size: number) =>
+			`Uploading ${name} · ${formatBytes(sent)} of ${formatBytes(size)} (${formatNumber(size <= 0 ? 0 : Math.min(1, sent / size), PERCENT)})`,
+		cancelUpload: (name: string) => `Cancel upload of ${name}`,
+		cancelUploadAction: "Cancel",
 		/** A file held until the send (a new session's composer): its size in its chip, and its tooltip. */
 		fileSize: (bytes: number) => formatBytes(bytes),
 		uploadsAtSend: "Uploads when you send",
@@ -326,6 +333,11 @@ export const messages = transcriptPlugin.messages({
 		previewPdf: "Preview",
 		audioDecodeFailed: "[Audio unavailable: unable to decode]",
 		videoDecodeFailed: "[Video unavailable: unable to decode]",
+		playbackSpeed: "Playback speed",
+		playbackRate: (rate: number) => `${formatNumber(rate)}x`,
+		mediaDuration: (seconds: number) =>
+			`${Math.floor(seconds / 60)}:${String(Math.floor(seconds) % 60).padStart(2, "0")}`,
+		pdfPages: (count: number) => (count === 1 ? "1 page" : `${formatNumber(count)} pages`),
 		pictureOpen: "Open in tab",
 		/** An answer's path a press found naming nothing: its tooltip. */
 		/** A path's chip pressed: several entries end in it, or none. */

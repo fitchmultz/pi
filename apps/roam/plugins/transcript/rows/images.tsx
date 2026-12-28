@@ -1,5 +1,5 @@
 // A message's or a result's images in Elanor's `ImageGrid` (Max's spec), by reference: the feed sends no bytes.
-// The transcript's store holds every picture's bytes while the grid is drawn, also those counted on the last cell,
+// The transcript's store holds every picture's address while the grid is drawn, also those counted on the last cell,
 // which the viewer steps through. Each is laid out at its size from the start. A result's images that are a file's (a
 // read of a picture, `ToolCard.file`) carry its path, so the viewer opens the file too and saves it under its name.
 
@@ -24,8 +24,8 @@ export function Images({ images, file }: { readonly images: readonly ImageRefere
 /** The grid of `images` (`file`'s), each opening the viewer once the whole gallery settled. */
 function Grid({ images, file }: { readonly images: readonly ImageReference[]; readonly file: string | undefined }) {
 	const { t } = useMessages(messages);
-	const { pictures: viewer, pictureUrls: urls, feed } = useTranscript();
-	const action = useAction(feed);
+	const { pictures: viewer, pictureUrls: urls } = useTranscript();
+	const action = useAction(urls.owner);
 	// The run of the language now (a language change loads nothing again); the pictures load together (`overlap`).
 	const run = useEffectEvent(action.overlap);
 	useEffect(() => urls.hold(images, run), [urls, images]);
@@ -85,6 +85,9 @@ function Grid({ images, file }: { readonly images: readonly ImageReference[]; re
 							data-transcript-image={states[index]?.kind}
 							loading="lazy"
 							src={picture?.src}
+							onError={() => {
+								if (picture !== undefined) urls.recover(image, picture.src);
+							}}
 							width={lone ? (image.width ?? undefined) : undefined}
 							height={lone ? (image.height ?? undefined) : undefined}
 						/>

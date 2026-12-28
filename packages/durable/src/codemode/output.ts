@@ -9,14 +9,14 @@
 import type { DocumentOptions, ImageContent, TextContent, VideoOptions } from "@earendil-works/pi-ai";
 import type { CodemodeOutputItem, CodemodeResult } from "@earendil-works/pi-codemode/portable";
 import { errorMessage } from "../errors.ts";
+import { isStoredMedia, mediaPlaceholder, type PersistedContent, type StoredMedia } from "../media/content.ts";
 import {
-	isStoredMedia,
 	MEDIA_INLINE_MAX_BYTES,
-	mediaPlaceholder,
-	type PersistedContent,
-	type StoredMedia,
-} from "../media/content.ts";
-import { type MediaBlobRef, type MediaBlobStore, type MediaKind, mediaReader } from "../media/contract.ts";
+	type MediaBlobRef,
+	type MediaBlobStore,
+	type MediaKind,
+	mediaReader,
+} from "../media/contract.ts";
 import { assertSupportedMedia, detectMediaMime } from "../media/mime.ts";
 import { fromBase64 } from "../tools/image-processor.ts";
 import type { JsonObject } from "../types.ts";

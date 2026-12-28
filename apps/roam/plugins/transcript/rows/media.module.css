@@ -3,10 +3,45 @@
 	min-inline-size: 0;
 	max-inline-size: 100%;
 	inline-size: 100%;
+	grid-template-rows: minmax(var(--semantic-dimension-size-medium), auto);
 }
 
 .card + .card {
 	margin-block-start: var(--semantic-dimension-space-gap-small);
+}
+
+.header,
+.metadata,
+.speed {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	min-inline-size: 0;
+	gap: var(--semantic-dimension-space-gap-x-small);
+}
+
+.header {
+	grid-area: 1 / 2 / auto / 4;
+	column-gap: var(--semantic-dimension-space-gap-medium);
+	padding-block: var(--semantic-dimension-space-padding-small);
+}
+
+.title,
+.metadata {
+	align-self: center;
+	margin: 0;
+}
+
+.metadata span,
+.speed button {
+	font-variant-numeric: tabular-nums;
+}
+
+.speed {
+	justify-content: space-between;
+	padding: var(--semantic-dimension-space-padding-medium) var(--semantic-dimension-space-padding-x-large);
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
 }
 
 .media audio,

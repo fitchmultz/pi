@@ -1,4 +1,4 @@
-// End-to-end worker tests for MCP multimodal resources, `saveOutput`, blob persistence, and zero raw base64
+// End-to-end worker tests for MCP multimodal resources, `save_mcp_output`, blob persistence, and zero raw base64
 // duplication in `NestedCallDoc` (`worker.ts` + `code-mode-tools.ts`), run through a real session worker (`testHarness`)
 // against a fake HTTP MCP server advertising tools and resources.
 
@@ -283,14 +283,14 @@ suite("MCP worker multimodal media projection", () => {
 	);
 
 	testCase(
-		"persists saveOutput and embedded MCP tool media to Durable blobs without raw base64 in NestedCallDoc",
+		"persists save_mcp_output and embedded MCP tool media to Durable blobs without raw base64 in NestedCallDoc",
 		async () => {
 			assert.ok(h !== undefined, "test harness not initialized");
 			holdStarted = Promise.withResolvers<undefined>();
 			releaseHold = Promise.withResolvers<undefined>();
 
 			const code = `
-			const saved = await tools.saveOutput({ data: ${JSON.stringify(PDF_B64)}, filename: "generated.pdf" });
+			const saved = await tools.save_mcp_output({ data: ${JSON.stringify(PDF_B64)}, filename: "generated.pdf" });
 			const artifact = await tools.mcp__Media__artifact({});
 			await tools.mcp__Media__hold({});
 			return { saved, artifact };
@@ -329,7 +329,11 @@ suite("MCP worker multimodal media projection", () => {
 						collectBlobRefs(doc.result.structuredOutput, refs);
 					}
 				}
-				assert.equal(checkedNested, 2, "expected both c1 (saveOutput) and c2 (artifact) in live NestedCallDoc");
+				assert.equal(
+					checkedNested,
+					2,
+					"expected both c1 (save_mcp_output) and c2 (artifact) in live NestedCallDoc",
+				);
 				assert.equal(refs.size, 2, "expected persisted PDF and oversized PNG blobRefs in NestedCallDoc");
 				for (const ref of refs) {
 					const verified = await harness.durable.media.verify(ref);

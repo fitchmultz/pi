@@ -149,7 +149,7 @@ export const TranscriptProbe = transcriptProbePlugin.remote("writer", {
 		 * Appends a message, with `images` screenshots before its text when given: an input entry by `from` (the sender
 		 * block first, as the harness places one), else Durable's own `pi.user`.
 		 */
-		say: method(obj({ text: str(), images: opt(int({ min: 1 })), from: opt(InputAuthor) })),
+		say: method(obj({ text: str(), images: opt(int({ min: 1 })), pdf: opt(str()), from: opt(InputAuthor) })),
 		/** Submits `text` by `from` as a follow-up through Durable: queued while a run goes on (`busy`). Returns its item id. */
 		queue: method(obj({ text: str(), from: InputAuthor }), int<SubmissionId>({ min: 1 })),
 		/**

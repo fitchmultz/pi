@@ -7,14 +7,7 @@
 
 import type { EntryId } from "@earendil-works/pi-durable";
 import { type Context, isChordError, reportError, withAbortSignal } from "@earendil-works/pi-roam/v1";
-import type {
-	EntriesPage,
-	EntriesQuery,
-	MediaChunk,
-	MediaInfo,
-	MediaRef,
-	MediaRequest,
-} from "@earendil-works/pi-roam/v1/sessions";
+import type { EntriesPage, EntriesQuery } from "@earendil-works/pi-roam/v1/sessions";
 import {
 	type Action,
 	ConversationTranscript,
@@ -27,12 +20,10 @@ import type { UsageLedger } from "./conversation-figures.ts";
 import { LiveStore, type Schedule } from "./live-store.ts";
 import type { Gap } from "./rows.ts";
 
-/** The parts of a feed the model uses (Read's): its view, earlier entries, and attachment ranges. */
+/** The parts of a feed the model uses (Read's): its view and earlier entries. */
 export type FeedRef = {
 	readonly view: { watch(context: Context): Promise<FeedWatch> };
 	entries(query: EntriesQuery, context: Context): Promise<EntriesPage>;
-	mediaInfo(ref: MediaRef, context: Context): Promise<MediaInfo>;
-	media(request: MediaRequest, context: Context): Promise<MediaChunk>;
 };
 
 /** A watch of the feed's view, as the model starts and stops it (Chord's `WatchHandle`, as far as the model uses it). */

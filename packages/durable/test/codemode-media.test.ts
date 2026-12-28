@@ -1,6 +1,6 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { type AssistantMessage, fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import {
@@ -18,8 +18,8 @@ import { formatResult } from "../src/codemode/output.ts";
 import { type ExecutionEnv, err, FileError } from "../src/env/index.ts";
 import { NodeExecutionEnv } from "../src/env/node.ts";
 import { NestedCallDoc } from "../src/harness/tool.ts";
-import { isStoredMedia, MEDIA_INLINE_MAX_BYTES } from "../src/media/content.ts";
-import type { MediaBlobRef } from "../src/media/contract.ts";
+import { isStoredMedia } from "../src/media/content.ts";
+import { MEDIA_INLINE_MAX_BYTES, type MediaBlobRef } from "../src/media/contract.ts";
 import { openNodeSqliteStorage } from "../src/storage/sqlite/node.ts";
 import { createReadTool } from "../src/tools/read.ts";
 import { allEntries, chatSetup, openChat } from "./chat-support.ts";
@@ -201,6 +201,46 @@ describe("codemode multimodal handles and media output", () => {
 		}
 	});
 
+	it("describes and reopens a saved PDF by its run handle, without exposing the blob reference", async () => {
+		const { setup, sandbox, storage } = makeCodemodeChat(new MemoryStorage());
+		const { harness, root } = await openChat(storage, setup);
+		try {
+			setup.faux.setResponses([
+				script(`
+					const saved = await saveOutput("report.pdf", ${JSON.stringify(Buffer.from(buildPdf("Pages")).toString("base64"))}, "application/pdf");
+					const page = await tools.read({ blobRef: saved.handle, offset: 2, limit: 1 });
+					text(await describeTool("read"));
+					text(JSON.stringify(page));
+					store("report", saved.handle);
+					return page;
+				`),
+				DONE,
+			]);
+			await (await root.submit({ type: "input", content: "read the saved PDF" }, context)).wait(context);
+			const message = lastToolResult(await allEntries(root, context));
+			const text = message.content
+				.filter((part) => part.type === "text")
+				.map((part) => part.text)
+				.join("\n");
+			expect(text).toContain('"handle":"att_');
+			expect(text).toContain("handle: string");
+			expect(text).not.toContain("sha256:");
+			expect(text).not.toContain('"blobRef":');
+			expect(message.content.find((part) => part.type === "document")).toMatchObject({
+				filename: "report.pdf",
+				options: { startPage: 2, endPage: 2 },
+			});
+			setup.faux.setResponses([script(`return await tools.read({ blobRef: load("report") });`), DONE]);
+			await (await root.submit({ type: "input", content: "try the old handle" }, context)).wait(context);
+			const next = lastToolResult(await allEntries(root, context));
+			expect(next.content.some((part) => part.type === "text" && part.text.includes("this run"))).toBe(true);
+			expect(next.content.some((part) => part.type === "document")).toBe(false);
+		} finally {
+			await harness.close(context);
+			await sandbox.close();
+		}
+	});
+
 	it("persists attachment handles in CodemodeRunDoc across task crash and restart recovery", async () => {
 		const mp4 = buildMp4(300);
 		writeFileSync(join(dir, "recover.mp4"), mp4);
@@ -237,7 +277,7 @@ describe("codemode multimodal handles and media output", () => {
 				script(`
 					const v = await tools.read({ path: "recover.mp4" });
 					await tools.hold({ tag: v.handle });
-					return v;
+					return await tools.read({ blobRef: v.handle, video: { fps: 2 } });
 				`),
 				DONE,
 			]);
@@ -275,6 +315,7 @@ describe("codemode multimodal handles and media output", () => {
 					throw new Error("expected recovered deferred video");
 				}
 				expect(await secondStorage.media.read(videoPart.blobRef)).toEqual(mp4);
+				expect(videoPart.options).toMatchObject({ fps: 2 });
 			} finally {
 				await second.harness.close(context);
 			}
@@ -305,7 +346,7 @@ describe("codemode multimodal handles and media output", () => {
 						mimeType: "application/pdf",
 					});
 					const savedText = await saveOutput({
-						filename: "summary.txt",
+						path: "nested/summary.txt",
 						data: "hello plain text",
 						mimeType: "text/plain",
 					});
@@ -368,6 +409,7 @@ describe("codemode multimodal handles and media output", () => {
 			expect(await storage.media.read(docPart.blobRef)).toEqual(pdf);
 
 			expect(readFileSync(matchPath(text, "path"))).toEqual(Buffer.from(pdf));
+			expect(matchPath(text, "textPath")).toBe(join(dirname(matchPath(text, "path")), "summary.txt"));
 			expect(readFileSync(matchPath(text, "textPath"), "utf8")).toBe("hello plain text");
 			expect(readFileSync(matchPath(text, "jsonPath"), "utf8")).toBe('{"ok":true}');
 		} finally {

@@ -136,9 +136,10 @@ export function serveAgentConversation(host: FacetHost<PiRoamPrincipal>): void {
 					});
 				},
 				entries: async (query: EntriesQuery, ctx: Context) => entriesOf((await open(ctx)).conversation, query, ctx),
-				mediaInfo: async (ref, ctx) => {
-					const { part, blobs } = await resolveMedia(ref, ctx);
-					return mediaInfo(part, blobs);
+				mediaInfo: async (request, ctx) => {
+					const seek = request.kind === "seek";
+					const { part, blobs } = await resolveMedia(seek ? request.ref : request, ctx);
+					return mediaInfo(part, blobs, seek ? "seek" : "open");
 				},
 				media: async ({ ref, ...range }, ctx) => {
 					const { part, blobs } = await resolveMedia(ref, ctx);

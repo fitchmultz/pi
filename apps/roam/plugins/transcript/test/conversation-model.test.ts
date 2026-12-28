@@ -60,12 +60,6 @@ function feed(total: number) {
 			const items = Array.from({ length: max - min + 1 }, (_, i) => entry(min + i));
 			return { items, more: min > 1 };
 		},
-		mediaInfo: async () => {
-			throw new Error("unexpected mediaInfo");
-		},
-		media: async () => {
-			throw new Error("unexpected media");
-		},
 	};
 	return {
 		ref,
@@ -177,12 +171,6 @@ function sparseFeed() {
 			out.asks++;
 			return gate.promise;
 		},
-		mediaInfo: async () => {
-			throw new Error("unexpected mediaInfo");
-		},
-		media: async () => {
-			throw new Error("unexpected media");
-		},
 	};
 	return { ref, out, push: (value: unknown) => listener?.(value) };
 }
@@ -220,12 +208,6 @@ async function pagedFeed() {
 			const max = query.maxEntry ?? min;
 			const count = Math.min(query.limit, max - min + 1);
 			return { items: Array.from({ length: count }, (_, i) => entry(min + i)), more: max - min + 1 > count };
-		},
-		mediaInfo: async () => {
-			throw new Error("unexpected mediaInfo");
-		},
-		media: async () => {
-			throw new Error("unexpected media");
 		},
 	};
 	const model = new ConversationModel(ref, now);
@@ -413,12 +395,6 @@ describe("the conversation's model, when a load fails", () => {
 						throw new Error("gap down");
 					}
 					return { items: [entry(1)], more: false };
-				},
-				mediaInfo: async () => {
-					throw new Error("unexpected mediaInfo");
-				},
-				media: async () => {
-					throw new Error("unexpected media");
 				},
 			};
 			const model = new ConversationModel(ref, now);

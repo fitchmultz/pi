@@ -5,7 +5,7 @@
 // answer's spend in any conversation). The probe's worker facet writes through the session's open harness; a server test's
 // conversations (`test/memory-conversations.ts`) through a Durable harness in memory. Test code: no plugin's files.
 
-import type { Harness } from "@earendil-works/pi-durable";
+import type { Harness, PersistedContent } from "@earendil-works/pi-durable";
 import {
 	AssistantEntry,
 	CompactionEntry,
@@ -212,13 +212,23 @@ export function probeWrites(durable: (context: Context) => Promise<Harness>, now
 			}, ctx);
 			return null;
 		},
-		say: async ({ text, images, from }, ctx) => {
+		say: async ({ text, images, pdf, from }, ctx) => {
 			const shot = images === undefined ? "" : png(2_000);
 			const content =
-				images === undefined
+				images === undefined && pdf === undefined
 					? text
 					: [
-							...Array.from({ length: images }, () => ({
+							...(pdf === undefined
+								? []
+								: [
+										{
+											type: "document" as const,
+											data: pdf,
+											mimeType: "application/pdf",
+											filename: "report.pdf",
+										},
+									]),
+							...Array.from({ length: images ?? 0 }, () => ({
 								type: "image" as const,
 								data: shot,
 								mimeType: "image/png",
@@ -412,7 +422,7 @@ function png(bytes: number): string {
 }
 
 /** A user message's content, as the probe writes it: a text, or parts. */
-type Content = string | readonly ({ type: "text"; text: string } | { type: "image"; data: string; mimeType: string })[];
+type Content = string | readonly PersistedContent[];
 
 /**
  * Appends a message saying `content` at `at`: by `from`, an input entry as the harness places one (its sender block

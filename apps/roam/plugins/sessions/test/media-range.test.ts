@@ -65,14 +65,23 @@ await describe("attachment ranges", async () => {
 			pageCount: 2,
 		};
 		const reads: unknown[] = [];
-		const reader: Pick<MediaBlobStore, "read" | "verify"> = {
-			verify: (id) => media.verify(id),
+		const checks: string[] = [];
+		const reader: Pick<MediaBlobStore, "read" | "verify" | "stat"> = {
+			verify: (id) => {
+				checks.push("verify");
+				return media.verify(id);
+			},
+			stat: (id) => {
+				checks.push("stat");
+				return media.stat(id);
+			},
 			read: (id, range) => {
 				reads.push(range);
 				return media.read(id, range);
 			},
 		};
-		assert.deepEqual(await mediaInfo(part, reader), {
+		const opened = await mediaInfo(part, reader);
+		assert.deepEqual(opened, {
 			kind: "document",
 			mimeType,
 			filename: "plan.pdf",
@@ -80,6 +89,9 @@ await describe("attachment ranges", async () => {
 			size,
 			state: "present",
 		});
+		assert.deepEqual(await mediaInfo(part, reader, "seek"), opened);
+		assert.deepEqual(await mediaInfo(part, reader, "seek"), opened);
+		assert.deepEqual(checks, ["verify", "stat", "stat"]);
 		const range = { offset: MEDIA_CHUNK_BYTES, length: MEDIA_CHUNK_BYTES };
 		const last = await mediaBytes(part, range, reader);
 		assert.deepEqual(reads, [range]);
@@ -105,12 +117,17 @@ await describe("attachment ranges", async () => {
 		const sha256 = "f".repeat(64);
 		const part: StoredMedia = { type: "audio", mimeType: "audio/wav", blobRef: `sha256-${sha256}`, size: 45, sha256 };
 		for (const state of ["missing", "corrupt"] as const) {
-			const reader: Pick<MediaBlobStore, "read" | "verify"> = {
+			const reader: Pick<MediaBlobStore, "read" | "verify" | "stat"> = {
 				verify: async () => ({ kind: state }),
+				stat: async () =>
+					state === "missing"
+						? undefined
+						: { ref: part.blobRef, mimeType: part.mimeType, size: 1, sha256, createdAt: 1 },
 				read: async () => (state === "missing" ? undefined : new Uint8Array(1)),
 			};
 			const placeholder: string = `[Audio unavailable: ${state} data]`;
 			const info = await mediaInfo(part, reader);
+			assert.deepEqual(await mediaInfo(part, reader, "seek"), info);
 			assert.equal(info.state, state);
 			assert.equal(info.placeholder, placeholder);
 			assert.ok(!JSON.stringify(info).includes(part.blobRef));

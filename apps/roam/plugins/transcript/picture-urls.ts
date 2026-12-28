@@ -1,18 +1,12 @@
-// A transcript's pictures, players, and documents as blob URLs, one store per transcript and per steps view.
-// Each picture is asked of the feed once while something holds it, with its size: the viewer lays a picture out before
-// it loads. The viewer holds the gallery it shows while open, so a grid the list unmounts meanwhile takes no picture
-// from it. A picture no one holds is let go (its load cancelled, its URL released) after the holds of the current task:
-// a grid drawn again releases and holds in one commit. Bytes are asked through the `overlap` of the first holder, so
-// the pictures load together.
+// A transcript or steps view holds signed addresses, never file bytes. Grids and the open viewer share
+// their addresses, as do duplicate attachments. A same-commit remount keeps a pending load alive.
 
-import { isChordError, reportError, withAbortSignal } from "@earendil-works/pi-roam/v1";
-import {
-	type ImageReference,
-	MEDIA_CHUNK_BYTES,
-	type MediaRef,
-	type MediaReference,
-} from "@earendil-works/pi-roam/v1/sessions";
-import type { FeedRef, Run } from "./conversation-model.ts";
+import { type Context, isChordError, reportError, withAbortSignal } from "@earendil-works/pi-roam/v1";
+import type { ImageReference, MediaAddress, MediaRef, MediaReference } from "@earendil-works/pi-roam/v1/sessions";
+import type { Owned } from "@earendil-works/pi-roam/v1/web";
+import type { Run } from "./conversation-model.ts";
+
+type Addresses = { open(ref: MediaRef, context: Context): Promise<MediaAddress> };
 
 export type AttachmentIntent = "play" | "preview" | "download";
 
@@ -38,47 +32,56 @@ export type PictureState =
 	| { readonly kind: "media"; readonly src: string }
 	| { readonly kind: "failed"; readonly placeholder?: string };
 
-/** One picture's entry: its state, its holders, the abort of its load. */
-type Entry = { state: PictureState; readonly holders: Map<MediaRef, number>; readonly abort: AbortController };
+type Holder = { item: MediaReference; run: Run };
+type Entry = {
+	state: PictureState;
+	source: MediaRef;
+	opening: boolean;
+	generation: number;
+	readonly holders: Set<Holder>;
+	readonly attempted: Set<string>;
+	readonly abort: AbortController;
+};
 
-/** A withdrawn queue position can disappear between ranges. Resume at the same offset with another
- * holder of these bytes, never retrying the same position or an authorization or integrity failure. */
-function reader(entry: Entry, initial: MediaRef) {
-	let source = initial;
-	const withdrawn = new Set<string>();
-	function switchSource(): boolean {
-		if (source.kind !== "queued" || entry.abort.signal.aborted) return false;
-		withdrawn.add(position(source));
-		for (const ref of entry.holders.keys()) {
-			if (withdrawn.has(position(ref))) continue;
-			source = ref;
-			return true;
-		}
-		return false;
+/** A queued position follows placement, but withdrawal must not strand the other holders. */
+function alternative(entry: Entry): Holder | undefined {
+	if (entry.source.kind !== "queued") return undefined;
+	for (const holder of entry.holders) {
+		if (!entry.attempted.has(position(holder.item.ref))) return holder;
 	}
-	return async <T extends { readonly state: string }>(read: (ref: MediaRef) => Promise<T>): Promise<T> => {
-		for (;;) {
-			try {
-				const result = await read(source);
-				if (result.state !== "missing" || !switchSource()) return result;
-			} catch (error) {
-				if (!isChordError(error, "invalid") || error.reason !== "args" || !switchSource()) throw error;
-			}
+	return undefined;
+}
+
+async function addressOf(addresses: Addresses, entry: Entry, context: Context): Promise<MediaAddress> {
+	for (;;) {
+		context.abortSignal?.throwIfAborted();
+		try {
+			const result = await addresses.open(entry.source, context);
+			const alternate = result.state === "missing" ? alternative(entry) : undefined;
+			if (!alternate) return result;
+			entry.source = alternate.item.ref;
+		} catch (error) {
+			const alternate = isChordError(error, "invalid") && error.reason === "args" ? alternative(entry) : undefined;
+			if (!alternate) throw error;
+			entry.source = alternate.item.ref;
 		}
-	};
+		entry.attempted.add(position(entry.source));
+	}
 }
 
 /** A transcript's pictures' URLs. */
 export class PictureUrls {
-	readonly #feed: Pick<FeedRef, "mediaInfo" | "media">;
+	readonly #addresses: Addresses | undefined | null;
+	readonly owner: Owned | undefined;
 	readonly #entries = new Map<string, Entry>();
 	readonly #pending = new Map<string, { intent: AttachmentIntent }>();
 	readonly #listeners = new Set<() => void>();
 	readonly #states = new WeakMap<readonly ImageReference[], readonly PictureState[]>();
 	#gallery: (() => void) | undefined;
 
-	constructor(feed: Pick<FeedRef, "mediaInfo" | "media">) {
-		this.#feed = feed;
+	constructor(addresses: Addresses | undefined | null, owner?: Owned) {
+		this.#addresses = addresses;
+		this.owner = owner;
 	}
 
 	/**
@@ -101,7 +104,7 @@ export class PictureUrls {
 
 	/** `image`'s state now (loading while nothing asked for it yet). */
 	state(image: MediaReference): PictureState {
-		return this.#entries.get(transfer(image))?.state ?? LOADING;
+		return this.#addresses === null ? FAILED : (this.#entries.get(transfer(image))?.state ?? LOADING);
 	}
 
 	/** A same-commit replacement may resume its predecessor's unfinished click. */
@@ -128,26 +131,20 @@ export class PictureUrls {
 
 	/** Holds `images`, loading each not held yet through `run`; answers the release. */
 	hold(images: readonly MediaReference[], run: Run): () => void {
-		for (const image of images) {
-			const entry = this.#entries.get(transfer(image));
-			if (entry !== undefined) {
-				entry.holders.set(image.ref, (entry.holders.get(image.ref) ?? 0) + 1);
-				continue;
+		const holders = images.map((item) => ({ item, run }));
+		for (const holder of holders) {
+			const entry = this.#entries.get(transfer(holder.item));
+			if (entry === undefined) this.#start(holder, new Set([holder]));
+			else {
+				entry.holders.add(holder);
+				this.#refresh(entry);
 			}
-			this.#start(image, new Map([[image.ref, 1]]), run);
 		}
 		let released = false;
 		return () => {
 			if (released) return;
 			released = true;
-			for (const image of images) {
-				const entry = this.#entries.get(transfer(image));
-				const holders = entry?.holders;
-				const count = holders?.get(image.ref);
-				if (holders === undefined || count === undefined) continue;
-				if (count === 1) holders.delete(image.ref);
-				else holders.set(image.ref, count - 1);
-			}
+			for (const holder of holders) this.#entries.get(transfer(holder.item))?.holders.delete(holder);
 			// After the task: a grid drawn again releases and holds again in one commit.
 			queueMicrotask(() => this.#sweep(images));
 		};
@@ -157,7 +154,8 @@ export class PictureUrls {
 	retry(image: MediaReference, run: Run): void {
 		const entry = this.#entries.get(transfer(image));
 		if (entry?.state.kind !== "failed") return;
-		this.#start(image, entry.holders, run);
+		entry.abort.abort();
+		this.#start({ item: image, run }, entry.holders);
 		this.#changed();
 	}
 
@@ -177,72 +175,75 @@ export class PictureUrls {
 
 	/** Lets every picture go. */
 	close(): void {
-		for (const entry of this.#entries.values()) drop(entry);
+		for (const entry of this.#entries.values()) entry.abort.abort();
 		this.#entries.clear();
 		this.#pending.clear();
 		this.#listeners.clear();
 	}
 
-	/** Loads `image` through `run` on behalf of its current holders. */
-	#start(image: MediaReference, holders: Entry["holders"], run: Run): void {
-		const made: Entry = { state: LOADING, holders, abort: new AbortController() };
-		this.#entries.set(transfer(image), made);
-		this.#load(image, made, run).catch((error: unknown) => this.#failed(made, error));
+	/** An element can discover a withdrawal before the next feed update reaches the page. */
+	recover(image: MediaReference, src: string): boolean {
+		const entry = this.#entries.get(transfer(image));
+		if (!entry || (entry.state.kind !== "loaded" && entry.state.kind !== "media")) return false;
+		return entry.state.src !== src || entry.opening || this.#refresh(entry, true);
 	}
 
-	async #load(image: MediaReference, entry: Entry, run: Run): Promise<void> {
-		const signal = entry.abort.signal;
-		const result = await run(async (context) => {
-			const ctx = withAbortSignal(signal, context);
-			const read = reader(entry, image.ref);
-			const info = await read((ref) => this.#feed.mediaInfo(ref, ctx));
-			if (info.state !== "present") return info;
-			const parts: BlobPart[] = [];
-			let offset = 0;
-			while (offset < info.size) {
-				signal.throwIfAborted();
-				const chunk = await read((ref) => this.#feed.media({ ref, offset, length: MEDIA_CHUNK_BYTES }, ctx));
-				if (chunk.state !== "present") return chunk;
-				if (
-					chunk.offset !== offset ||
-					chunk.total !== info.size ||
-					chunk.next !== offset + chunk.bytes.length ||
-					chunk.next <= offset ||
-					chunk.next > info.size ||
-					chunk.eof !== (chunk.next === info.size)
-				)
-					throw new Error("transcript: inconsistent attachment range");
-				// Chord binary values use ordinary ArrayBuffers, not SharedArrayBuffers.
-				parts.push(chunk.bytes as Uint8Array<ArrayBuffer>);
-				offset = chunk.next;
-			}
-			return { state: "present" as const, blob: new Blob(parts, { type: info.mimeType }) };
+	#refresh(entry: Entry, failed = false): boolean {
+		if (entry.opening || entry.source.kind !== "queued") return false;
+		if (!failed && [...entry.holders].some(({ item }) => occurrence(item) === position(entry.source))) return false;
+		const next = alternative(entry);
+		if (!next) return false;
+		this.#open(entry, next);
+		return true;
+	}
+
+	#start(holder: Holder, holders: Set<Holder>): void {
+		const entry: Entry = {
+			state: LOADING,
+			source: holder.item.ref,
+			holders,
+			attempted: new Set(),
+			opening: false,
+			generation: 0,
+			abort: new AbortController(),
+		};
+		this.#entries.set(transfer(holder.item), entry);
+		this.#open(entry, holder);
+	}
+
+	#open(entry: Entry, { item, run }: Holder): void {
+		entry.source = item.ref;
+		entry.attempted.add(position(entry.source));
+		entry.opening = true;
+		const generation = ++entry.generation;
+		this.#load(item, entry, run, generation).catch((error: unknown) => {
+			if (entry.generation === generation) this.#failed(entry, error);
 		});
-		if (signal.aborted) return;
+	}
+
+	async #load(image: MediaReference, entry: Entry, run: Run, generation: number): Promise<void> {
+		const signal = entry.abort.signal;
+		const addresses = this.#addresses;
+		if (!addresses) return;
+		const result = await run((context) => addressOf(addresses, entry, withAbortSignal(signal, context)));
+		if (signal.aborted || entry.generation !== generation) return;
+		entry.opening = false;
 		if (result.kind === "failed") return this.#failed(entry, result.error);
+		if (this.#refresh(entry)) return;
 		if (result.value.state !== "present") {
 			entry.state = { kind: "failed", placeholder: result.value.placeholder };
 			return this.#changed();
 		}
-		const src = URL.createObjectURL(result.value.blob);
+		const src = result.value.url;
 		if (image.type !== "image") {
 			entry.state = { kind: "media", src };
 			return this.#changed();
 		}
-		let size: { width: number; height: number };
-		try {
-			size =
-				image.width != null && image.height != null
-					? { width: image.width, height: image.height }
-					: await measure(src);
-		} catch (error) {
-			URL.revokeObjectURL(src);
-			throw error;
-		}
-		if (signal.aborted) {
-			URL.revokeObjectURL(src);
-			return;
-		}
+		const size =
+			image.width != null && image.height != null
+				? { width: image.width, height: image.height }
+				: await measure(src, signal);
+		if (signal.aborted || entry.generation !== generation) return;
 		entry.state = { kind: "loaded", src, ...size };
 		this.#changed();
 	}
@@ -252,15 +253,19 @@ export class PictureUrls {
 		if (entry.abort.signal.aborted) return;
 		entry.state = FAILED;
 		this.#changed();
-		reportError("transcript: attachment bytes", error);
+		reportError("transcript: attachment address", error);
 	}
 
 	/** Lets go each of `images` no one holds any more. */
 	#sweep(images: readonly MediaReference[]): void {
 		for (const image of images) {
 			const entry = this.#entries.get(transfer(image));
-			if (entry === undefined || entry.holders.size > 0) continue;
-			drop(entry);
+			if (!entry) continue;
+			if (entry.holders.size > 0) {
+				this.#refresh(entry);
+				continue;
+			}
+			entry.abort.abort();
 			this.#entries.delete(transfer(image));
 		}
 	}
@@ -276,16 +281,16 @@ const LOADING: PictureState = { kind: "loading" };
 /** The picture's bytes could not be had. */
 const FAILED: PictureState = { kind: "failed" };
 
-/** Cancels an entry's load and releases its URL. */
-function drop(entry: Entry): void {
-	entry.abort.abort();
-	if (entry.state.kind === "loaded" || entry.state.kind === "media") URL.revokeObjectURL(entry.state.src);
-}
-
-/** A picture's size as its decoded bytes have it. */
-async function measure(src: string): Promise<{ width: number; height: number }> {
+/** A picture without declared dimensions needs a decode before opening the gallery. */
+async function measure(src: string, signal: AbortSignal): Promise<{ width: number; height: number }> {
 	const picture = new Image();
-	picture.src = src;
-	await picture.decode();
-	return { width: picture.naturalWidth, height: picture.naturalHeight };
+	const stop = () => picture.removeAttribute("src");
+	signal.addEventListener("abort", stop, { once: true });
+	try {
+		picture.src = src;
+		await picture.decode();
+		return { width: picture.naturalWidth, height: picture.naturalHeight };
+	} finally {
+		signal.removeEventListener("abort", stop);
+	}
 }

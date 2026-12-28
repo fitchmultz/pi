@@ -47,7 +47,6 @@ import type {
 	ImagesContext,
 	ImagesOptions,
 	Model,
-	ModelCostRates,
 	ModelThinkingLevel,
 	ModelType,
 	ModelTypeMap,
@@ -59,7 +58,6 @@ import type {
 	SimpleStreamOptions,
 	SystemMessage,
 	TranscriptContext,
-	Usage,
 } from "./types.ts";
 import { operationSignal, raceWithAbortSignal } from "./utils/abort.ts";
 import { type ClientIdentity, getOpenCodeSessionHeaders, mergeClientIdentity } from "./utils/identity.ts";
@@ -70,6 +68,7 @@ import {
 	assertImageModel,
 	classifierErrorResult,
 	getModelType,
+	hasApi,
 	imageErrorResult,
 	isModelType,
 	supportsGoogleInteractionsMidConvoToolChanges,
@@ -78,7 +77,7 @@ import { normalizeContext } from "./utils/transcript.ts";
 
 export { ModelsError, type ModelsErrorCode } from "./auth/resolve.ts";
 export { AI_TELEMETRY_SCHEMA } from "./telemetry.ts";
-export { getModelType, isModelType } from "./utils/model-operations.ts";
+export { calculateCost, getModelType, hasApi, isModelType } from "./utils/model-operations.ts";
 
 export interface ModelsPublication {
 	/** Provider-selected persisted catalog. Omit to leave storage unchanged; null deletes it. */
@@ -1452,22 +1451,6 @@ export function createProvider<TApi extends Api = Api>(input: CreateProviderOpti
 	return provider;
 }
 
-/**
- * Runtime-checked narrowing for dynamically looked-up models:
- *
- * ```ts
- * const model = models.getModel("anthropic", "claude-opus-5-5");
- * if (model && hasApi(model, "anthropic-messages")) {
- *   // model: Model<"anthropic-messages">, stream options fully typed
- * }
- * ```
- *
- * Non-chat models never match, even when their api id equals `api`.
- */
-export function hasApi<TApi extends Api>(model: AnyModel, api: TApi): model is Model<TApi> {
-	return isModelType(model, "chat") && model.api === api;
-}
-
 /** Hosted and client clocks use the same rolling window. */
 export const OPENAI_PERSISTENT_DEADLINE = "24h" as const;
 export const OPENAI_PERSISTENT_BUDGET_MS = 86_400_000;
@@ -1590,35 +1573,6 @@ export function getMidConvoToolSupport(
 		return "none";
 	}
 	return "none";
-}
-
-export function calculateCost(model: AnyModel, usage: Usage): Usage["cost"] {
-	const inputTokens = usage.input + usage.cacheRead + usage.cacheWrite;
-	let rates: ModelCostRates = model.cost;
-	let matchedThreshold = -1;
-	for (const tier of model.cost.tiers ?? []) {
-		if (inputTokens > tier.inputTokensAbove && tier.inputTokensAbove > matchedThreshold) {
-			rates = tier;
-			matchedThreshold = tier.inputTokensAbove;
-		}
-	}
-
-	// Anthropic charges 2x base input for 1h cache writes; OpenAI charges 2.5x for 12h cache writes.
-	const longWrite1h = usage.cacheWrite1h ?? 0;
-	const longWrite12h = usage.cacheWrite12h ?? 0;
-	const shortWrite = Math.max(0, usage.cacheWrite - longWrite1h - longWrite12h);
-	// Image models price image tokens at `imageOutput` and the rest of output at `output`. Without the
-	// provider's split, all output counts as image tokens: the image price never undercharges.
-	const imageRate = model.cost.imageOutput;
-	const imageTokens = imageRate === undefined ? 0 : Math.min(usage.output, usage.imageOutput ?? usage.output);
-	usage.cost.input = (rates.input / 1000000) * usage.input;
-	usage.cost.output = (rates.output * (usage.output - imageTokens) + (imageRate ?? 0) * imageTokens) / 1000000;
-	usage.cost.cacheRead = (rates.cacheRead / 1000000) * usage.cacheRead;
-	usage.cost.cacheWrite =
-		(rates.cacheWrite * shortWrite + rates.input * 2 * longWrite1h + rates.input * 2.5 * longWrite12h) / 1000000;
-	usage.cost.total = usage.cost.input + usage.cost.output + usage.cost.cacheRead + usage.cost.cacheWrite;
-	usage.cost.totalFromProvider = false;
-	return usage.cost;
 }
 
 const EXTENDED_THINKING_LEVELS: ModelThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];

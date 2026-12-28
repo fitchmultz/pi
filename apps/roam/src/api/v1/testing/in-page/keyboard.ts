@@ -45,7 +45,12 @@ export async function typeKeys(browser: Browser, keys: string, held: HeldKeys): 
 			const modifiers = modifiersOf(held);
 			// Ctrl, Alt or Meta held: the key is a command's and writes nothing.
 			const typed = modifiers & ~8 || text === undefined ? {} : { text };
-			const event = { type: "keyDown", ...bare, ...typed, autoRepeat: press > 0, modifiers };
+			// DevTools sends the shortcut but macOS normally supplies its native editing command.
+			const commands =
+				process.platform === "darwin" && modifiers === MODIFIERS.Meta && key.code === "KeyV"
+					? { commands: ["Paste"] }
+					: {};
+			const event = { type: "keyDown", ...bare, ...typed, ...commands, autoRepeat: press > 0, modifiers };
 			await browser.call("Input.dispatchKeyEvent", event);
 		}
 		if (!release) continue;

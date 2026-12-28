@@ -55,12 +55,6 @@ async function followed(answer: (call: number) => Promise<EntriesPage> = () => P
 			calls.push(query);
 			return answer(calls.length);
 		},
-		mediaInfo: async () => {
-			throw new Error("unexpected mediaInfo");
-		},
-		media: async () => {
-			throw new Error("unexpected media");
-		},
 	};
 	const model = new ConversationModel(ref, (flush) => {
 		flush();

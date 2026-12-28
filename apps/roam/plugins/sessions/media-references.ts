@@ -13,6 +13,8 @@ import {
 	type EntryRecord,
 	isStoredMedia,
 	type LiveState,
+	type MediaBlobRef,
+	type MediaBlobState,
 	type MediaBlobStore,
 	type MediaRange,
 	type PersistedContent,
@@ -21,7 +23,7 @@ import type { MediaChunk, MediaInfo, MediaMetadata, MediaRef, MediaReference } f
 import { imageSize } from "./image-size.ts";
 
 type MediaPart = Exclude<PersistedContent, { type: "text" }>;
-type Reader = Pick<MediaBlobStore, "verify" | "read">;
+type Reader = Pick<MediaBlobStore, "verify" | "stat" | "read">;
 
 /** A message's content as entries and inputs hold it: a text, or parts. */
 type Call = { readonly name?: string; readonly arguments?: Readonly<Record<string, unknown>> };
@@ -384,12 +386,25 @@ function unavailable(part: MediaPart, state: "missing" | "corrupt") {
 	return { state, placeholder };
 }
 
+/** Recheck existence and descriptor integrity for seeks without hashing the entire file again. */
+async function seekInfo(blobs: Reader, ref: MediaBlobRef): Promise<MediaBlobState> {
+	try {
+		const descriptor = await blobs.stat(ref);
+		return descriptor === undefined ? { kind: "missing" } : { kind: "present", descriptor };
+	} catch (error) {
+		if (error instanceof CorruptMediaError) {
+			return { kind: "corrupt" };
+		}
+		throw error;
+	}
+}
+
 /** Check integrity once before playback, not once per range. */
-export async function mediaInfo(part: MediaPart, blobs: Reader): Promise<MediaInfo> {
+export async function mediaInfo(part: MediaPart, blobs: Reader, purpose: "open" | "seek" = "open"): Promise<MediaInfo> {
 	const { options: _, ...fields } = metadata(part);
 	const info = { kind: part.type, ...fields };
 	if (isStoredMedia(part)) {
-		const state = await blobs.verify(part.blobRef);
+		const state = purpose === "open" ? await blobs.verify(part.blobRef) : await seekInfo(blobs, part.blobRef);
 		if (state.kind !== "present") {
 			return { ...info, ...unavailable(part, state.kind) };
 		}

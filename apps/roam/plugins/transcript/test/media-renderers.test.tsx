@@ -1,6 +1,8 @@
-// Attachment rows, tool output, range continuation, and object URL lifetimes in Chromium.
+// Attachment rows, tool output, and the browser addresses opened on demand in Chromium.
+// roam-test: plugins test/plugins/transcript-probe
 import assert from "node:assert/strict";
 import { it } from "node:test";
+import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
 import { MEDIA_CHUNK_BYTES, type MediaReference } from "@earendil-works/pi-roam/v1/sessions";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
 import { componentPage } from "@earendil-works/pi-roam/v1/testing/component";
@@ -15,7 +17,8 @@ import { QueuedRow } from "../rows/live-rows.tsx";
 import { Attachments } from "../rows/media.tsx";
 import { UserRow } from "../rows/user-row.tsx";
 import { TranscriptContext } from "../transcript-context.ts";
-import { rowEntry as entry, rowContext } from "./transcript-page.tsx";
+import { frame, silence } from "./media-samples.ts";
+import { rowEntry as entry, rowContext, transcriptPage } from "./transcript-page.tsx";
 
 const session = ids.session("test");
 const audio: MediaReference = {
@@ -33,24 +36,37 @@ const pdf: MediaReference = {
 const missing: MediaReference = { ...audio, ref: { kind: "entry", entry: ids.entry(3), message: 0, part: 0 } };
 const placeholder = "[Audio unavailable: missing data]";
 
-/** One black frame, WebM/VP8, for the native player. */
-const frame = Uint8Array.from(
-	atob(
-		"GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwH/////////EU2bdKtNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIG7TbuMU6uEElTDZ1OsggEI7AEAAAAAAABoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmlSrXsYMPQkBNgIRMYXZmV0GETGF2ZhZUrmvIrgEAAAAAAAA/14EBc8WIAAAAAAAAAAGcgQAitZyDdW5kiIEAhoVWX1ZQOIOBASPjg4Q7msoA4JCwgQi6gQiagQJVsIRVuYEBElTDZ6xzc6ljwItjxYgAAAAAAAAAAWfImEWjh0VOQ09ERVJEh4tMYXZjIGxpYnZweB9DtnWo54EAo6OBAACAEAIAnQEqCAAIAABHCIWFiJmEiAICAAwNYAD+/6tQgA==",
-	),
-	(ch) => ch.charCodeAt(0),
-);
+await it("previews and downloads one signed PDF, including a seek across the worker's chunk boundary", async () => {
+	const world = await transcriptPage({ name: "Attachment" }, async () => ({}));
+	const probe = await world.probe();
+	const documentText = `%PDF-1.7\n${"x".repeat(MEDIA_CHUNK_BYTES - 12)}0123456789\n%%EOF\n`;
+	await probe.say({ text: "Report", pdf: btoa(documentText), from: world.reader }, context);
+	world.show();
+	const preview = await waitFor(() => {
+		const button = document.querySelector<HTMLButtonElement>('[data-media-action="preview"]');
+		assert.ok(button);
+		return button;
+	});
+	await world.page.user.click(preview);
+	const url = await waitFor(() => {
+		const link = document.querySelector<HTMLAnchorElement>('a[download="report.pdf"]');
+		assert.ok(link);
+		assert.equal(document.querySelector<HTMLIFrameElement>('iframe[title="report.pdf"]')?.src, link.href);
+		return link.href;
+	});
+	assert.equal(new URL(url).origin, location.origin);
+	assert.ok(new URL(url).pathname.startsWith("/x/pi.sessions/media/"));
+	const start = MEDIA_CHUNK_BYTES - 3;
+	const seek = await fetch(url, { headers: { Range: `bytes=${start}-${start + 9}` } });
+	assert.equal(seek.status, 206);
+	assert.equal(await seek.text(), "0123456789");
+	const download = await fetch(url);
+	assert.equal(download.status, 200);
+	assert.equal(download.headers.get("Content-Type"), "application/pdf");
+	assert.deepEqual(new Uint8Array(await download.arrayBuffer()), new TextEncoder().encode(documentText));
+});
 
-/** One second of 8-bit mono silence. */
-function silence() {
-	const bytes = new Uint8Array(8044).fill(128);
-	bytes.set(
-		Uint8Array.from(atob("UklGRmQfAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YUAfAAA="), (ch) => ch.charCodeAt(0)),
-	);
-	return bytes;
-}
-
-await it("loads only on intent, carries out the chosen action, keeps downloads on decode errors, and releases URLs", async (t) => {
+await it("loads only on intent, carries out the chosen action, keeps downloads on decode errors, and drops addresses", async (t) => {
 	const page = await componentPage({ builtIns: [] });
 	const plays: string[] = [];
 	t.mock.method(HTMLMediaElement.prototype, "play", function (this: HTMLMediaElement) {
@@ -68,32 +84,21 @@ await it("loads only on intent, carries out the chosen action, keeps downloads o
 	t.after(() => {
 		document.removeEventListener("click", intercept);
 	});
-	const doc = new Uint8Array(MEDIA_CHUNK_BYTES + 15);
-	doc.set(new TextEncoder().encode("%PDF-1.7\n"));
-	const payload = new Map([
-		[audio.ref, silence()],
-		[video.ref, frame],
-		[pdf.ref, doc],
+	const addresses = new Map([
+		[audio.ref, `data:audio/wav;base64,${btoa(String.fromCharCode(...silence()))}`],
+		[video.ref, `data:video/webm;base64,${btoa(String.fromCharCode(...frame))}`],
+		[pdf.ref, "about:blank#report"],
 	]);
-	const reads: number[] = [];
-	let infoRequests = 0;
+	let opens = 0;
 	const urls = new PictureUrls({
-		mediaInfo: async (ref) => {
-			infoRequests++;
-			const item = [audio, video, pdf, missing].find((each) => each.ref === ref);
-			assert.ok(item);
-			const info = { kind: item.type, mimeType: item.mimeType, size: payload.get(ref)?.length ?? 0 };
-			return item === missing ? { ...info, state: "missing", placeholder } : { ...info, state: "present" };
-		},
-		media: async ({ ref, offset, length }) => {
-			const bytes = payload.get(ref);
-			assert.ok(bytes);
-			if (ref === pdf.ref) {
-				reads.push(offset);
+		open: async (ref) => {
+			opens++;
+			if (ref === missing.ref) {
+				return { state: "missing", placeholder };
 			}
-			const chunk = bytes.slice(offset, offset + length);
-			const next = offset + chunk.length;
-			return { state: "present", bytes: chunk, offset, total: bytes.length, next, eof: next === bytes.length };
+			const url = addresses.get(ref);
+			assert.ok(url !== undefined);
+			return { state: "present", url };
 		},
 	});
 	const live = new LiveStore(() => () => {});
@@ -126,8 +131,7 @@ await it("loads only on intent, carries out the chosen action, keeps downloads o
 	const buttons = () => document.querySelectorAll<HTMLButtonElement>("[data-media-action]");
 	await waitFor(() => assert.equal(buttons().length, 10));
 	assert.ok(document.body.textContent.includes("report.pdf"));
-	assert.equal(infoRequests, 0);
-	assert.deepEqual(reads, []);
+	assert.equal(opens, 0);
 	for (const button of document.querySelectorAll<HTMLButtonElement>('[data-media-action="play"]')) {
 		button.click();
 	}
@@ -136,7 +140,7 @@ await it("loads only on intent, carries out the chosen action, keeps downloads o
 	save.querySelector<HTMLButtonElement>('[data-media-action="download"]')?.click();
 	await waitFor(() => assert.ok(document.body.textContent.includes(placeholder)));
 	await waitFor(() => assert.ok(document.querySelector('a[download="report.pdf"]')));
-	assert.deepEqual(reads, [0, MEDIA_CHUNK_BYTES]);
+	assert.equal(opens, 4);
 	const link = document.querySelector<HTMLAnchorElement>('a[download="report.pdf"]');
 	assert.ok(link);
 	await waitFor(() => assert.deepEqual(downloads, [link.href]));
@@ -145,9 +149,9 @@ await it("loads only on intent, carries out the chosen action, keeps downloads o
 		.querySelector<HTMLButtonElement>('[data-transcript-media="document"] [data-media-action="preview"]')
 		?.click();
 	await waitFor(() => assert.equal(document.querySelectorAll('iframe[title="report.pdf"]').length, 2));
-	assert.deepEqual(reads, [0, MEDIA_CHUNK_BYTES], "preview after download reuses the loaded PDF");
+	assert.equal(opens, 4, "preview after download reuses the PDF address");
 	assert.equal(downloads.length, 1);
-	assert.equal((await (await fetch(link.href)).arrayBuffer()).byteLength, doc.length);
+	assert.equal(link.href, addresses.get(pdf.ref));
 	assert.equal(document.querySelector<HTMLAnchorElement>('a[target="_blank"]')?.href, link.href);
 	for (const type of ["audio", "video"] as const) {
 		const selector = `[data-transcript-media="${type}"] ${type}[controls]`;
@@ -155,7 +159,7 @@ await it("loads only on intent, carries out the chosen action, keeps downloads o
 		const player = document.querySelector<HTMLMediaElement>(selector);
 		assert.ok(player);
 		const src = player.src;
-		assert.match(src, /^blob:/);
+		assert.equal(src, addresses.get(type === "audio" ? audio.ref : video.ref));
 		assert.ok(plays.includes(src));
 		const saved = document.querySelector<HTMLAnchorElement>(`a[download][href="${src}"]`);
 		assert.ok(saved);
@@ -200,16 +204,10 @@ await it("offers only Download for archives and for PDFs without a browser viewe
 	};
 	const transfer = Promise.withResolvers<undefined>();
 	const urls = new PictureUrls({
-		mediaInfo: async (ref) => {
+		open: async (ref) => {
 			await transfer.promise;
-			return {
-				kind: "document",
-				mimeType: ref.kind === "queued" ? archive.mimeType : pdf.mimeType,
-				size: 3,
-				state: "present",
-			};
+			return { state: "present", url: ref.kind === "queued" ? "about:blank#archive" : "about:blank#pdf" };
 		},
-		media: async () => ({ state: "present", offset: 0, next: 3, total: 3, eof: true, bytes: new Uint8Array(3) }),
 	});
 	const clicked = t.mock.method(HTMLAnchorElement.prototype, "click", () => undefined);
 	const opened = t.mock.method(window, "open", () => null);
@@ -244,11 +242,10 @@ await it("hands an in-flight preview to its committed row, sharing bytes but not
 	const pending = Promise.withResolvers<undefined>();
 	let reads = 0;
 	const urls = new PictureUrls({
-		mediaInfo: async () => ({ kind: "document", state: "present", mimeType: pdf.mimeType, size: 3 }),
-		media: async () => {
+		open: async () => {
 			reads++;
 			await pending.promise;
-			return { state: "present", offset: 0, next: 3, eof: true, total: 3, bytes: new Uint8Array(3) };
+			return { state: "present", url: "about:blank#report" };
 		},
 	});
 	const queued: MediaReference = { ...pdf, ref: { kind: "queued", item: 7, part: 0 } };

@@ -59,7 +59,7 @@ import {
 	namespaceOf,
 	READ_MCP_RESOURCE_TOOL,
 	readMcpResourceTool,
-	saveOutputTool,
+	saveMcpOutputTool,
 	toolShape,
 } from "./code-mode-tools.ts";
 import { McpServerKind, type McpTool } from "./contract.ts";
@@ -100,10 +100,10 @@ export default defineFacet((host, self) => {
 			namespace: {
 				name: "mcp_resources",
 				description:
-					"MCP resource discovery and blob-backed media output tools (`list_mcp_resources`, `read_mcp_resource`, `saveOutput`).",
+					"MCP resource discovery and blob-backed media output tools (`list_mcp_resources`, `read_mcp_resource`, `save_mcp_output`).",
 			},
 			tools: [
-				saveOutputTool(),
+				saveMcpOutputTool(),
 				listMcpResourcesTool(resolveResourceServers),
 				readMcpResourceTool(resolveResourceServers),
 			],

@@ -15,7 +15,6 @@ import type {
 	VideoContent,
 } from "@earendil-works/pi-ai";
 import { resolveGoogleInteractionsThreadAnchor } from "@earendil-works/pi-ai/api/google-interactions-thread";
-import { hasApi } from "@earendil-works/pi-ai/models";
 import { documentOmission } from "@earendil-works/pi-ai/utils/document";
 import {
 	googleVideoOptions,
@@ -23,7 +22,7 @@ import {
 	googleVideoUnsupportedReason,
 } from "@earendil-works/pi-ai/utils/google-video";
 import { projectAudio, responsesAudioMaxBase64Chars } from "@earendil-works/pi-ai/utils/media";
-import { supportsGoogleInteractionsMidConvoSystemMessages } from "@earendil-works/pi-ai/utils/model-operations";
+import { hasApi, supportsGoogleInteractionsMidConvoSystemMessages } from "@earendil-works/pi-ai/utils/model-operations";
 import {
 	countLeadingSystemMessages,
 	getCurrentSystemMessage,

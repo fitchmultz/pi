@@ -17,6 +17,7 @@ import {
 import { declaredNamespaces } from "../harness/namespaces.ts";
 import type { Agent, Extension, ToolNamespace, ToolRegistration } from "../harness/types.ts";
 import { TOOL_SEARCH_TOOL_NAME } from "../tool-search/tool-search.ts";
+import { readScriptOutputSchema, readStructuredOutputSchema } from "../tools/read-output.ts";
 import { CODEMODE_INTERNAL_PREFIX, MODELS_DESCRIPTION } from "./models.ts";
 import { DEFAULT_MAX_OUTPUT_TOKENS } from "./output.ts";
 
@@ -33,6 +34,7 @@ export function codemodeDescription(models: boolean): string {
 	return [
 		CODEMODE_DESCRIPTION.replace('"max_output_tokens": 10000', `"max_output_tokens": ${DEFAULT_MAX_OUTPUT_TOKENS}`),
 		"- The script survives a restart: it resumes where it was, without running finished calls again.",
+		'- `const result = await saveOutput({ filename, data, encoding: "base64" })` saves binary output; use `"utf8"` for text. Files go in the run output directory, using only the last component of `path` or `filename`. Return a media result to attach it, or reopen it with `await tools.read({ blobRef: result.handle })` in this run.',
 		"- Print look-ups with `await show(tools.read({ path }), tools.grep({ pattern }))`, not `text(await ...)` or `Promise.all`, which stop at the first failed call. It prints each result under its call, a failed call as `FAILED:` and its error, and returns the `Promise.allSettled` results. The calls run concurrently: keep ordered and state-changing calls out of it.",
 		"- `await tools.tool_search({ query, limit?, namespace? })` returns the same ranked matches as `searchTools()` without loading tools for the model.",
 		...(models ? [MODELS_DESCRIPTION] : []),
@@ -50,7 +52,10 @@ export function declarationOf(tool: ToolRegistration): {
 		name: tool.name,
 		description: tool.description,
 		inputSchema: tool.parameters as CodemodeJsonSchema,
-		outputSchema: (tool.structuredOutputSchema as CodemodeJsonSchema | undefined) ?? TEXT_OUTPUT_SCHEMA,
+		outputSchema:
+			tool.structuredOutputSchema === readStructuredOutputSchema
+				? (readScriptOutputSchema as CodemodeJsonSchema)
+				: ((tool.structuredOutputSchema as CodemodeJsonSchema | undefined) ?? TEXT_OUTPUT_SCHEMA),
 	};
 }
 

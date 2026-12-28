@@ -15,7 +15,8 @@
 - Host Session, Harness and Conversation commits accept `{ admission: true }` as a third argument to check the assembled batch, including document revisions, before committing. A confirmed refusal throws `StorageCapacityError` without failing the Session; the callback is not replayed. Use only before external effects.
 - In code mode, `show(tools.read(...))` prints continuation notices while `await tools.read(...)` still returns the file text. `tools.tool_search({ query, limit?, namespace? })` finds callable tools without loading them for the model. Scripts now get distinct errors for model-only and inactive tools, including after a restart.
 - Store large images, audio, videos, and documents outside transcript rows. Read attachments by range, pass them through code mode as handles, and fit them to the target model without changing history. Google Files uploads are reused across session recovery.
-- Roam can attach, preview, and download recordings and documents, including MCP resources, without sending attachment bytes in transcript updates.
+- Roam streams recordings, pictures, and documents through signed browser URLs. Seek or change playback speed, paste screenshots into a conversation, and see or cancel uploads while they run.
+- In code mode, reopen an attachment with `tools.read({ blobRef: media.handle })` in the same run. Use `saveOutput` for the run output directory or Roam's `tools.save_mcp_output` for an exact destination.
 
 ### Changed
 

@@ -577,6 +577,19 @@ export const MediaInfo = union([
 ]);
 export type MediaInfo = Static<typeof MediaInfo>;
 
+/** A browser address for one attachment. Every request, including a seek, checks the person's current access. */
+export const MediaAddress = union([obj({ state: lit("present"), url: str() }), obj(unavailable)]);
+export type MediaAddress = Static<typeof MediaAddress>;
+
+/** Opens media for a signed-in browser without passing its bearer token to a player or frame. */
+export const SessionMedia = sessionsPlugin.remote("session-media", {
+	version: 1,
+	params: { session: SessionId, conversation: ConversationKey },
+	hostAddress: () => Server(),
+	admission: obj({}),
+	methods: { open: method(MediaRef, MediaAddress) },
+});
+
 /** The next range starts at `next`, unless `eof`. The blob may disappear between reads. */
 export const MediaChunk = union([
 	obj({
@@ -740,7 +753,8 @@ export const AgentConversation = sessionsPlugin.remote("agent-conversation", {
 	state: { view: unknown(), returned: whileFollowed(arr(Returned)) },
 	methods: {
 		entries: method(EntriesQuery, EntriesPage),
-		mediaInfo: method(MediaRef, MediaInfo),
+		/** A new open verifies the bytes. Subsequent seeks check only the persisted descriptor. */
+		mediaInfo: method(union([MediaRef, obj({ kind: lit("seek"), ref: MediaRef })]), MediaInfo),
 		media: method(MediaRequest, MediaChunk),
 		submit: method(Send),
 		withdraw: method(Withdraw, Withdrawal),
