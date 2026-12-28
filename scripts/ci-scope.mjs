@@ -7,12 +7,12 @@ import { parseArgs } from "node:util";
 import { verifiedBaseline } from "./ci-reuse.mjs";
 
 const help = `Usage:
-  node scripts/ci-scope.mjs --event pull_request|push|workflow_dispatch [--base SHA --head SHA]
+  node scripts/ci-scope.mjs [--workflow ci|env] --event pull_request|push|workflow_dispatch|schedule [--base SHA --head SHA]
 
 Compare immutable Git commits (the merge base on pull_request; every change
 since verified main CI on push), print JSON, and write the scope and platform
-matrices to GITHUB_OUTPUT. Manual dispatch, unknown paths, workspace configuration
-and missing comparisons run all suites.`;
+matrices to GITHUB_OUTPUT. Manual dispatch, scheduled runs, unknown paths,
+workspace configuration and missing comparisons run all suites.`;
 
 const ZERO_SHA = "0".repeat(40);
 const SHA_PATTERN = /^[a-f0-9]{40}$/;
@@ -46,6 +46,7 @@ const isDocsOnlyPath = (path) =>
 		/^packages\/chord\/src\/.+\/README\.md$/.test(path));
 
 const allSuites = ["coding-agent", "other", "durable", "chord", "roam"];
+const allMacSuites = ["coding-agent", "other", "durable", "chord"];
 const packageSuites = new Map([
 	["coding-agent", ["coding-agent"]],
 	["evals", ["coding-agent"]],
@@ -54,7 +55,41 @@ const packageSuites = new Map([
 	["mcp", ["coding-agent", "other", "roam"]],
 	["ai", ["coding-agent", "other", "durable", "roam"]],
 	["codemode", ["coding-agent", "other", "durable", "roam"]],
+	["env", ["other", "roam"]],
+	["durable", ["coding-agent", "other", "durable", "roam"]],
+	["chord", allSuites],
+	["schema", allSuites],
+	["telemetry", allSuites],
 ]);
+
+const MAC_RUNNER_SCRIPTS = new Set([
+	"scripts/ci-mac.sh",
+	"scripts/ci-mac-capacity.mjs",
+	"scripts/test-suite.sh",
+	"scripts/build.mjs",
+	"test.sh",
+]);
+const MAC_CODING_AGENT_PATHS = new Set([
+	"tsconfig.base.json",
+	"scripts/workspace-build.test.mjs",
+	"scripts/test-runner.test.mjs",
+	"scripts/test-runner-exec.mjs",
+]);
+const MAC_IGNORED_PACKAGES = new Set(["ai", "codemode", "mcp", "schema", "telemetry"]);
+const MAC_PACKAGE_SUITES = new Map([
+	["coding-agent", ["coding-agent"]],
+	["evals", ["coding-agent"]],
+	["agent", ["coding-agent", "other"]],
+	["tui", ["coding-agent", "other"]],
+	["env", ["other"]],
+	["chord", ["chord"]],
+]);
+
+/** @param {string} path */
+const isRootNonMacPath = (path) => /^(package(-lock)?\.json|tsconfig[^/]*\.json|flake\.[^/]+)$/.test(path);
+
+/** @param {string} path */
+const isPackageTsconfig = (path) => /^packages\/[^/]+\/tsconfig[^/]*\.json$/.test(path);
 
 /** @param {string[]} files */
 function selectSuites(files) {
@@ -75,10 +110,70 @@ function selectSuites(files) {
 	return allSuites.filter((suite) => suites.has(suite));
 }
 
+/** @param {string} path */
+const isNonMacRepoPath = (path) =>
+	isDocsOnlyPath(path) ||
+	path.startsWith("apps/roam/") ||
+	path.startsWith("scripts/") ||
+	path.startsWith(".github/workflows/") ||
+	path.startsWith("nix/") ||
+	isRootNonMacPath(path);
+
+/**
+ * @param {string} path
+ * @returns {"all" | readonly string[]}
+ */
+function macSuitesForPackage(path) {
+	const pkg = /^packages\/([^/]+)\//.exec(path)?.[1];
+	if (pkg === undefined) {return "all";}
+	if (pkg === "durable") {
+		const affectsEnv = path.startsWith("packages/durable/src/env/") || path === "packages/durable/src/testing/env-conformance.ts";
+		return affectsEnv ? ["other", "durable"] : ["durable"];
+	}
+	if (MAC_IGNORED_PACKAGES.has(pkg)) {return [];}
+	return MAC_PACKAGE_SUITES.get(pkg) ?? "all";
+}
+
+/**
+ * @param {string} path
+ * @returns {"all" | readonly string[]}
+ */
+function macSuitesForPath(path) {
+	if (MAC_RUNNER_SCRIPTS.has(path)) {return "all";}
+	if (MAC_CODING_AGENT_PATHS.has(path)) {return ["coding-agent"];}
+	if (isNonMacRepoPath(path)) {return [];}
+	const suites = macSuitesForPackage(path);
+	if (suites !== "all" && isPackageTsconfig(path)) {return [...suites, "coding-agent"];}
+	return suites;
+}
+
+/**
+ * Select the subset of macOS suites needed for the changed files. Linux still runs
+ * the full conservative suite list above for platform-independent packages and repo config.
+ * @param {string[]} files
+ * @param {readonly string[]} linuxSuites
+ */
+function selectMacSuites(files, linuxSuites) {
+	const linuxSet = new Set(linuxSuites);
+	/** @type {Set<string>} */
+	const mac = new Set();
+	for (const path of files) {
+		const affected = macSuitesForPath(path);
+		if (affected === "all") {
+			return allMacSuites.filter((suite) => linuxSet.has(suite));
+		}
+		for (const suite of affected) {mac.add(suite);}
+	}
+	return allMacSuites.filter((suite) => mac.has(suite) && linuxSet.has(suite));
+}
+
 const ROAM_SHARDS = 4;
 
-/** @param {string[]} suites */
-function testMatrix(suites) {
+/**
+ * @param {readonly string[]} linuxSuites
+ * @param {readonly string[]} macSuites
+ */
+function testMatrix(linuxSuites, macSuites) {
 	/**
 	 * @param {string} name
 	 * @param {string} node
@@ -88,23 +183,20 @@ function testMatrix(suites) {
 		name, node, os,
 		label: `test (${name} / Node ${node}${os === "macos-latest" ? ", macos" : ""})`,
 	});
-	return {
-		include: suites.flatMap((name) => {
-			if (name === "roam") {
-				return Array.from({ length: ROAM_SHARDS }, (_, index) => {
-					const shard = `${index + 1}/${ROAM_SHARDS}`;
-					return {
-						name, node: "26", os: "ubuntu-latest", shard, roamChecks: index === 0,
-						label: `test (roam / Node 26, ${shard})`,
-					};
-				});
-			}
-			return [
-				lane(name, "26", "ubuntu-latest"),
-				lane(name, "26", "macos-latest"),
-			];
-		}),
-	};
+	const linux = linuxSuites.flatMap((name) => {
+		if (name === "roam") {
+			return Array.from({ length: ROAM_SHARDS }, (_, index) => {
+				const shard = `${index + 1}/${ROAM_SHARDS}`;
+				return {
+					name, node: "26", os: "ubuntu-latest", shard, roamChecks: index === 0,
+					label: `test (roam / Node 26, ${shard})`,
+				};
+			});
+		}
+		return [lane(name, "26", "ubuntu-latest")];
+	});
+	const mac = macSuites.map((name) => lane(name, "26", "macos-latest"));
+	return { include: [...linux, ...mac] };
 }
 
 /**
@@ -123,18 +215,29 @@ function hasCommit(sha) {
 	return spawnSync("git", ["rev-parse", "--verify", "--quiet", `${sha}^{commit}`], { timeout: 30_000 }).status === 0;
 }
 
+const ENV_BASELINE_OPTIONS = {
+	workflowPath: ".github/workflows/env.yml",
+	gateJob: "env-gate",
+	verifyStepPrefix: "Verify cumulative Environments through ",
+};
+
 /**
  * @param {string} base
  * @param {string} head
+ * @param {"ci" | "env"} workflow
  */
-function pushPaths(base, head) {
+function pushPaths(base, head, workflow) {
 	const repo = process.env.GITHUB_REPOSITORY;
 	if (repo === undefined || repo === "") {return [];}
+	const ref = process.env.GITHUB_REF;
+	if (workflow === "env" && ref !== undefined && ref !== "" && ref !== "refs/heads/main") {return [];}
 	try {
 		const [checkout, ...parents] = git("rev-list", "--first-parent", "HEAD").trim().split("\n");
 		const previous = parents.indexOf(base);
 		if (checkout !== head || previous === -1) {return [];}
-		const baseline = verifiedBaseline(repo, parents.slice(previous));
+		const baseline = workflow === "env"
+			? verifiedBaseline(repo, parents.slice(previous), ENV_BASELINE_OPTIONS)
+			: verifiedBaseline(repo, parents.slice(previous));
 		if (baseline === undefined) {return [];}
 		// Include merges, deletions and changes later reverted. An endpoint diff
 		// can turn a skipped code change followed by a revert into a docs-only run.
@@ -143,7 +246,8 @@ function pushPaths(base, head) {
 			"--format=", "--name-only", "-z", `${baseline}..${head}`, "--",
 		);
 		if (process.env.GITHUB_STEP_SUMMARY !== undefined && process.env.GITHUB_STEP_SUMMARY !== "") {
-			appendFileSync(process.env.GITHUB_STEP_SUMMARY, `Cumulative changes since verified main CI at ${baseline}.\n`);
+			const label = workflow === "env" ? "Environments" : "main CI";
+			appendFileSync(process.env.GITHUB_STEP_SUMMARY, `Cumulative changes since verified ${label} at ${baseline}.\n`);
 		}
 		return [...new Set(paths.split("\0").filter(Boolean))];
 	} catch {
@@ -152,18 +256,18 @@ function pushPaths(base, head) {
 	}
 }
 
-/** @param {{event?: string, base?: string, head?: string}} options */
-function changedPaths({ event, base, head }) {
-	if (event === "workflow_dispatch") {return [];}
+/** @param {{workflow: "ci" | "env", event?: string, base?: string, head?: string}} options */
+function changedPaths({ workflow, event, base, head }) {
+	if (event === "workflow_dispatch" || event === "schedule") {return [];}
 	if (event !== "pull_request" && event !== "push") {
-		throw new Error("Event must be pull_request, push, or workflow_dispatch");
+		throw new Error("Event must be pull_request, push, workflow_dispatch, or schedule");
 	}
 	assertShaFormat("head", head);
 	if (!hasCommit(head)) {throw new Error(`head commit ${head} is not in local history`);}
 	assertShaFormat("base", base);
 	if (base === ZERO_SHA || !hasCommit(base)) {return [];}
 
-	if (event === "push") {return pushPaths(base, head);}
+	if (event === "push") {return pushPaths(base, head, workflow);}
 	const mergeBase = spawnSync("git", ["merge-base", base, head], { encoding: "utf8", timeout: 30_000 });
 	if (mergeBase.status !== 0) {return [];}
 
@@ -174,8 +278,9 @@ function changedPaths({ event, base, head }) {
 /** @param {string[]} files */
 function reportScope(files) {
 	const suites = files.length > 0 ? selectSuites(files) : allSuites;
+	const macSuites = files.length > 0 ? selectMacSuites(files, suites) : allMacSuites;
 	const docsOnly = suites.length === 0;
-	const matrix = testMatrix(suites);
+	const matrix = testMatrix(suites, macSuites);
 	const { GITHUB_OUTPUT, GITHUB_STEP_SUMMARY } = process.env;
 	if (GITHUB_OUTPUT !== undefined && GITHUB_OUTPUT !== "") {
 		/** @param {string} os */
@@ -194,15 +299,52 @@ function reportScope(files) {
 		].join("\n") + "\n");
 	}
 	if (GITHUB_STEP_SUMMARY !== undefined && GITHUB_STEP_SUMMARY !== "") {
-		appendFileSync(GITHUB_STEP_SUMMARY, `Test suites: ${docsOnly ? "docs only" : suites.join(", ")}\n`);
+		const macSummary = macSuites.length === 0 ? "none" : macSuites.join(", ");
+		appendFileSync(GITHUB_STEP_SUMMARY, `Test suites: ${docsOnly ? "docs only" : suites.join(", ")} (macOS: ${macSummary})\n`);
 	}
 	console.log(JSON.stringify({ docsOnly, matrix, files }, null, 2));
+}
+
+const ENV_TEST_JOBS = [
+	"tests (ubuntu-latest)",
+	"tests (ubuntu-24.04-arm)",
+	"tests (macos-latest)",
+];
+const ENV_DAEMON_JOBS = [
+	"check",
+	"release-daemons (ubuntu-latest, linux-x64)",
+	"release-daemons (ubuntu-24.04-arm, linux-arm64)",
+	"release-daemons (macos-latest, darwin-arm64)",
+];
+
+/** @param {string} path */
+const isEnvDaemonPath = (path) =>
+	path.startsWith("packages/env/") ||
+	path === ".github/workflows/env.yml" ||
+	path === ".github/workflows/env-daemons.yml";
+
+/** @param {string[]} files */
+function reportEnvScope(files) {
+	const buildDaemons = files.length === 0 || files.some(isEnvDaemonPath);
+	const requiredJobs = buildDaemons ? [...ENV_TEST_JOBS, ...ENV_DAEMON_JOBS] : [...ENV_TEST_JOBS];
+	const { GITHUB_OUTPUT, GITHUB_STEP_SUMMARY } = process.env;
+	if (GITHUB_OUTPUT !== undefined && GITHUB_OUTPUT !== "") {
+		appendFileSync(GITHUB_OUTPUT, [
+			`build-daemons=${buildDaemons}`,
+			`required-jobs=${JSON.stringify(requiredJobs)}`,
+		].join("\n") + "\n");
+	}
+	if (GITHUB_STEP_SUMMARY !== undefined && GITHUB_STEP_SUMMARY !== "") {
+		appendFileSync(GITHUB_STEP_SUMMARY, `Environment scope: build-daemons=${buildDaemons}\n`);
+	}
+	console.log(JSON.stringify({ buildDaemons, requiredJobs, files }, null, 2));
 }
 
 try {
 	const { values, positionals } = parseArgs({
 		allowPositionals: true,
 		options: {
+			workflow: { type: "string", default: "ci" },
 			event: { type: "string" },
 			base: { type: "string" },
 			head: { type: "string" },
@@ -215,7 +357,15 @@ try {
 		if (positionals.length > 0) {
 			throw new Error(`Unexpected positional arguments: ${positionals.join(" ")}; use --help for usage`);
 		}
-		reportScope(changedPaths(values));
+		if (values.workflow !== "ci" && values.workflow !== "env") {
+			throw new Error("Workflow must be ci or env");
+		}
+		const files = changedPaths({ ...values, workflow: values.workflow });
+		if (values.workflow === "env") {
+			reportEnvScope(files);
+		} else {
+			reportScope(files);
+		}
 	}
 } catch (error) {
 	console.error(error instanceof Error ? error.message : String(error));
