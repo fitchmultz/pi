@@ -6,6 +6,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { connect } from "node:net";
 import { dirname, join } from "node:path";
 
 /** The native tmux binary, if this machine has one (`TMUX_BIN` overrides for a machine with it elsewhere). */
@@ -28,7 +29,7 @@ export type TmuxFixture = {
 	readonly create: (name: string, cwd?: string) => void;
 	readonly has: (name: string) => boolean;
 	readonly list: () => readonly string[];
-	/** Stops this fixture's server and waits until its process exits before another server uses the socket. */
+	/** Stops this fixture's server and waits until its socket closes before another server uses it. */
 	readonly stopServer: () => Promise<void>;
 	readonly cleanup: () => Promise<void>;
 };
@@ -76,15 +77,6 @@ export async function tmuxFixture(): Promise<TmuxFixture> {
 			...(options.cwd === undefined ? {} : { cwd: options.cwd }),
 		});
 	const stopServer = async (): Promise<void> => {
-		let pid: number;
-		try {
-			pid = Number(run(["display-message", "-p", "#{pid}"]).trim());
-		} catch (error) {
-			if (noServer(error)) {
-				return;
-			}
-			throw error;
-		}
 		try {
 			run(["kill-server"]);
 		} catch (error) {
@@ -93,9 +85,9 @@ export async function tmuxFixture(): Promise<TmuxFixture> {
 			}
 		}
 		const deadline = Date.now() + 5000;
-		while (!serverExited(pid)) {
+		while (!(await socketClosed(socket))) {
 			if (Date.now() >= deadline) {
-				throw new Error(`tmux-fixture: server ${pid} did not exit`);
+				throw new Error(`tmux-fixture: socket ${socket} did not close`);
 			}
 			await new Promise((resolve) => {
 				setTimeout(resolve, 10);
@@ -149,15 +141,25 @@ export async function tmuxFixture(): Promise<TmuxFixture> {
 	};
 }
 
-/** Whether process `pid` has exited (`ESRCH`). */
-function serverExited(pid: number): boolean {
-	try {
-		process.kill(pid, 0);
-		return false;
-	} catch (error) {
-		if (typeof error === "object" && error !== null && "code" in error && error.code === "ESRCH") {
-			return true;
-		}
-		throw error;
+/** Whether the server's Unix socket has closed: removed, or refusing connections (even if the server is a zombie). */
+function socketClosed(path: string): Promise<boolean> {
+	if (!existsSync(path)) {
+		return Promise.resolve(true);
 	}
+	return new Promise((resolve, reject) => {
+		const connection = connect(path);
+		connection.once("connect", () => {
+			connection.destroy();
+			resolve(false);
+		});
+		connection.once("error", (error: Error) => {
+			const code = error instanceof Error && "code" in error ? error.code : undefined;
+			if (code === "ENOENT" || code === "ECONNREFUSED") {
+				connection.destroy();
+				resolve(true);
+			} else {
+				reject(error);
+			}
+		});
+	});
 }
