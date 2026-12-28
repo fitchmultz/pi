@@ -337,7 +337,14 @@ export class ModelsInUse {
 			(refused !== undefined && generation <= refused)
 		)
 			throw new PluginError(NOT_OFFERED, `providers: ${model} of ${provider} is no longer offered`);
-		const chat = chatOf(defined, provider, model);
+		if (!isModelType(defined.model, "chat")) {
+			this.#refuseChat(provider, model, generation, epoch);
+			throw new PluginError(
+				NOT_OFFERED,
+				`providers: ${model} of ${provider} is ${defined.model.type ?? "chat"}, not a chat model`,
+			);
+		}
+		const chat = defined.model;
 		let entries = this.#chat.get(provider);
 		if (entries === undefined) {
 			entries = new Map();
@@ -761,15 +768,6 @@ function sameRows(a: readonly ModelInfo[], b: readonly ModelInfo[]): boolean {
 				one.cost.cacheWrite === other.cost.cacheWrite
 			);
 		})
-	);
-}
-
-/** `defined`'s model when it is a chat model, refused `NOT_OFFERED` with its type when not. */
-function chatOf(defined: Defined, provider: ProviderId, model: ModelId): Model<Api> {
-	if (isModelType(defined.model, "chat")) return defined.model;
-	throw new PluginError(
-		NOT_OFFERED,
-		`providers: ${model} of ${provider} is ${defined.model.type ?? "chat"}, not a chat model`,
 	);
 }
 

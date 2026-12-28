@@ -574,6 +574,65 @@ describe("the chat models fetched for calls (ChatModels)", () => {
 			}
 		}, Google);
 	});
+
+	it("treats a wrong-type definition as a refusal and drops the stale chat entry it replaced", async () => {
+		let wrongType = false;
+		const t = transitions(
+			async (model) => {
+				if (model !== "x") return defined(model);
+				return wrongType ? { ...defined(model, 2), type: "image" } : defined(model, 1);
+			},
+			["m", "x"],
+		);
+		try {
+			await turn();
+			const chat = chatModelAccess(t.inUse);
+			const first = await chat.model(P, own.model("x"), context);
+			assert.deepEqual([first.provider, first.id], [P, "x"]);
+			assert.deepEqual(t.ids(), ["m", "x"]);
+			wrongType = true;
+			await assert.rejects(chat.model(P, own.model("x"), context), (error: PluginError) => {
+				assert.equal(error.code, NOT_OFFERED);
+				assert.match(error.message, /not a chat model/);
+				return true;
+			});
+			assert.deepEqual(t.ids(), ["m"], "the stale chat entry is dropped");
+		} finally {
+			t.effect.cancel();
+		}
+	});
+
+	it("does not let an older wrong-type definition drop a newer chat definition", async () => {
+		const gates: PromiseWithResolvers<unknown>[] = [];
+		const t = transitions(
+			async (model) => {
+				if (model !== "x") return defined(model);
+				const gate = Promise.withResolvers<unknown>();
+				gates.push(gate);
+				return gate.promise;
+			},
+			["m", "x"],
+		);
+		try {
+			await turn();
+			const chat = chatModelAccess(t.inUse);
+			const older = chat.model(P, own.model("x"), context);
+			const newer = chat.model(P, own.model("x"), context);
+			assert.equal(gates.length, 2);
+			gates[1]!.resolve(defined("x", 2));
+			await newer;
+			gates[0]!.resolve({ ...defined("x", 1), type: "image" });
+			await assert.rejects(older, { code: NOT_OFFERED });
+			assert.equal(
+				t.inUse.models(P).find(({ id }) => id === "x")?.maxTokens,
+				2,
+				"the newer definition stays listed",
+			);
+		} finally {
+			for (const gate of gates) gate.resolve(defined("x", 1));
+			t.effect.cancel();
+		}
+	});
 });
 
 describe("the chat definitions shared by concurrent calls", () => {
