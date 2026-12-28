@@ -46,6 +46,7 @@ import {
 	recordHistory,
 	releaseFrames,
 } from "../../../test/page-tools.ts";
+import { SERVER_NAME } from "../../../test/support.ts";
 import { SessionWorkspace } from "../contract.ts";
 
 /** The start screen's pill. */
@@ -222,7 +223,7 @@ describe("the folder picker", { skip: BROWSER_SKIP }, () => {
 				let seen = (await historyMoves(page)).length;
 				await browser.click(CHANGE);
 				await browser.wait(OPEN);
-				await is(page, CHIPS, "page:Change folder|own:This device|own:notes");
+				await is(page, CHIPS, `page:Change folder|own:${SERVER_NAME}|own:notes`);
 				// The project's own folder first, in a group of its own (checked: chosen now), then the machine's.
 				await is(page, ROWS, "~/notes|Scratch folder|Home|~/code/webshop|Browse…");
 				seen = await moved(page, seen, ["pushState"], "the menu opened, one entry");
@@ -252,14 +253,14 @@ describe("the folder picker", { skip: BROWSER_SKIP }, () => {
 				await browser.screenshot(join(SHOTS, `location-${name}-2-page.png`));
 				// Search below the home: code/pi is outside the project's notes folder.
 				await press(browser, BACKSPACE);
-				await is(page, CHIPS, "page:Change folder|own:This device");
+				await is(page, CHIPS, `page:Change folder|own:${SERVER_NAME}`);
 				await browser.type("[data-command-menu] input", "pi");
 				await browser.wait(`(${ROWS}).split("|").includes("~/code/pi")`);
 				await browser.screenshot(join(SHOTS, `location-${name}-3-search.png`));
 				await press(browser, BACKSPACE);
 				await press(browser, BACKSPACE);
 				await is(page, QUERY, "");
-				await is(page, CHIPS, "page:Change folder|own:This device");
+				await is(page, CHIPS, `page:Change folder|own:${SERVER_NAME}`);
 				await browser.type("[data-command-menu] input", "~/co");
 				// No ~/co: the folder its start names first, the path's Create after it.
 				await is(page, ROWS, "~/code|Create ~/co");
@@ -286,7 +287,7 @@ describe("the folder picker", { skip: BROWSER_SKIP }, () => {
 				// Browse… lists the subfolders of the folder shown; Backspace then takes the chips away, one by one.
 				await browser.click(PILL);
 				await browser.wait(OPEN);
-				await is(page, CHIPS, "page:Change location|own:This device|own:code");
+				await is(page, CHIPS, `page:Change location|own:${SERVER_NAME}|own:code`);
 				await browser.settled('[data-command-row="Browse…"]');
 				await browser.click('[data-command-row="Browse…"]');
 				await is(page, QUERY, "~/code/");
@@ -294,17 +295,17 @@ describe("the folder picker", { skip: BROWSER_SKIP }, () => {
 				for (let at = 0; at < "~/code/".length; at++) await press(browser, BACKSPACE);
 				await is(page, QUERY, "");
 				await press(browser, BACKSPACE);
-				await is(page, CHIPS, "page:Change location|own:This device");
+				await is(page, CHIPS, `page:Change location|own:${SERVER_NAME}`);
 				await press(browser, BACKSPACE);
 				await is(page, CHIPS, "page:Change location");
-				await is(page, ROWS, "~/notes|This device");
+				await is(page, ROWS, `~/notes|${SERVER_NAME}`);
 				// The menu opened on this page: up from it closes the menu whole, never the root page.
 				await press(browser, BACKSPACE);
 				await browser.wait(CLOSED);
 				assert.equal((await browser.history()).index, before.index, "Backspace closed the menu whole");
 				await browser.click(PILL);
 				await browser.wait(OPEN);
-				await is(page, CHIPS, "page:Change location|own:This device|own:code");
+				await is(page, CHIPS, `page:Change location|own:${SERVER_NAME}|own:code`);
 				await browser.settled('[data-command-row="webshop"]');
 				await browser.click('[data-command-row="webshop"]');
 				await browser.wait(CLOSED);
@@ -339,7 +340,7 @@ describe("the folder picker", { skip: BROWSER_SKIP }, () => {
 			for (const folder of folders) await mkdir(join(page.server.home, "notes", folder));
 			await browser.click(CHANGE);
 			await browser.wait(OPEN);
-			await is(page, CHIPS, "page:Change folder|own:This device|own:notes");
+			await is(page, CHIPS, `page:Change folder|own:${SERVER_NAME}|own:notes`);
 			await browser.type("[data-command-menu] input", "q");
 			const rows = folders.join("|");
 			await is(page, ROWS, rows);
@@ -378,7 +379,7 @@ describe("the folder picker", { skip: BROWSER_SKIP }, () => {
 			for (const folder of ["quartz", "qux"]) await mkdir(join(page.server.home, "notes", folder));
 			await browser.click(CHANGE);
 			await browser.wait(OPEN);
-			await is(page, CHIPS, "page:Change folder|own:This device|own:notes");
+			await is(page, CHIPS, `page:Change folder|own:${SERVER_NAME}|own:notes`);
 			await browser.type("[data-command-menu] input", "~/notes/q");
 			await is(page, ROWS, "~/notes/quartz|~/notes/qux|Create ~/notes/q");
 			await browser.settled("[data-command-menu]");

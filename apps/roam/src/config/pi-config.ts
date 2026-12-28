@@ -9,6 +9,7 @@ import type { JsonValue } from "@earendil-works/chord/json";
 import { obj } from "@earendil-works/pi-schema";
 import { type ConfigSource, configSourceText } from "../api/v1/shared/config-layer.ts";
 import { pathOf, pathParts } from "../api/v1/shared/full-paths.ts";
+import { ViewId } from "../api/v1/shared/ids.ts";
 import { LISTEN_HOSTS, type ListenHost } from "../listen-hosts.ts";
 import {
 	type ConfigEntryReport,
@@ -46,6 +47,7 @@ function piConfigOf(open: boolean) {
 		{
 			port: opt(int({ min: 1, max: 65535 })),
 			host: opt(oneOf(...LISTEN_HOSTS)),
+			startApp: opt(ViewId),
 			plugins: opt(plugins),
 			kinds: opt(map(kind)),
 		},
@@ -112,6 +114,7 @@ export type AdminPiConfig = Static<typeof AdminPiConfig>;
 const PI_DISPLAY: ConfigDisplay = {
 	"/port": "value",
 	"/host": "value",
+	"/startApp": "value",
 	"/plugins/on": "value",
 	"/plugins/off": "value",
 	"/plugins/updateChecks": "value",
@@ -191,7 +194,7 @@ export const PiConfigFile: ConfigFileDef<PiConfig, AdminPiConfig> = declaredFile
 
 /** The keys the base owns in the Pi's file (`pi.json`'s top level, its plugins section, a kind's entry). */
 const PI_KEYS = {
-	top: new Set(["port", "host", "plugins", "kinds"]),
+	top: new Set(["port", "host", "startApp", "plugins", "kinds"]),
 	plugins: new Set(["sources", "off", "on", "updateChecks"]),
 	kind: new Set(["value", "lock"]),
 };

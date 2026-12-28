@@ -91,6 +91,7 @@ function started(
 		value: { known: true, ended: false, main: MAIN, model: null, location: null, conversations },
 	} as unknown as RegistryValue<SessionSettings | undefined | null>;
 	const harness = {
+		models: { getModel: () => ({ underlyingProvider: "openai", api: "openai-responses" }) },
 		closing: false,
 		location: async (key: ConversationKey) => {
 			if (inside) readsInside++;
@@ -296,6 +297,18 @@ describe("the reporter's observations", () => {
 		const { reports, observers } = started({ subagents: false });
 		await settle();
 		assert.equal(reports.at(-1)?.conversations?.[0]?.persistent, undefined, "unset persistent state is omitted");
+
+		const hosted = {
+			model: { provider: "p1", modelId: "gpt-6.3-astra" },
+			hostedPersistentModels: [{ provider: "openai", model: "gpt-6.3-astra", api: "openai-responses" }],
+		};
+		observers.get(1)!.advance({ kind: "value", value: agentView(IDLE, hosted), ops: [], retired: false });
+		await settle();
+		assert.deepEqual(reports.at(-1)?.conversations?.[0]?.persistent, {
+			active: true,
+			clock: "hosted",
+			hostedRequired: true,
+		});
 
 		// Activate hosted persistent reasoning with deadline and renewal intent.
 		const activeAgent = {

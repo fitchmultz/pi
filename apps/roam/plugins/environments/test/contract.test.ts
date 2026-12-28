@@ -60,7 +60,7 @@ describe("This device", () => {
 
 	it("is made only by its plugin, as its seeded thing in Pi", () => {
 		assert.equal(ThisDevice.info.make, undefined);
-		assert.deepEqual(ThisDevice.info.seed, { name: "This device", input: {} });
+		assert.deepEqual(ThisDevice.info.seed, { name: "Roam server", input: {} });
 	});
 });
 

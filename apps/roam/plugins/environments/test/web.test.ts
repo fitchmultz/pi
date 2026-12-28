@@ -8,12 +8,14 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { describe, it } from "node:test";
+import { foldName } from "@earendil-works/pi-roam/v1";
 import { BROWSER_SKIP, ids, type PageWorld, PHONE, pageWorld, SHOTS } from "@earendil-works/pi-roam/v1/testing";
 import { ComputerIcon } from "@earendil-works/pi-roam/v1/web";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { THINGS_PROBE } from "../../../test/page-tools.ts";
 import { ProbeBox } from "../../../test/plugins/machines-probe/contract.ts";
+import { SERVER_NAME } from "../../../test/support.ts";
 import { eventually } from "../../../test/until.ts";
 import { ThisDevice } from "../contract.ts";
 
@@ -41,7 +43,7 @@ describe("the environments plugin's page side", { skip: BROWSER_SKIP }, () => {
 				`(() => { const row = document.querySelector('[data-things-row="${device}"]'); ` +
 					`return { name: row.querySelector('[class*="label"]').textContent, icon: row.querySelector("svg").outerHTML }; })()`,
 			);
-			assert.deepEqual(row, { name: "This device", icon: renderToStaticMarkup(createElement(ComputerIcon)) });
+			assert.deepEqual(row, { name: SERVER_NAME, icon: renderToStaticMarkup(createElement(ComputerIcon)) });
 			await w.probe("settings-thing", { w: w.pi, t: device });
 			await w.shows("[data-things-thing-settings]:not([data-drawing]) [data-things-fixed-line]");
 			assert.ok(await w.gone("[data-things-share]"), "no Share on a machine");
@@ -64,8 +66,8 @@ describe("the environments plugin's page side", { skip: BROWSER_SKIP }, () => {
 			assert.deepEqual(JSON.parse(String(rows)), [
 				{
 					machine: device,
-					name: "This device",
-					sortName: "this device",
+					name: SERVER_NAME,
+					sortName: foldName(SERVER_NAME),
 					access: "use",
 					agentsWork: true,
 					status: "ready",
@@ -81,7 +83,9 @@ describe("the environments plugin's page side", { skip: BROWSER_SKIP }, () => {
 			const named = await w.page.browser.evaluate(`document.querySelector("[data-machines]").dataset.machines`);
 			assert.deepEqual(
 				JSON.parse(String(named)).map(({ name }: { name: string }) => name),
-				["Alpha box", "Ärger box", "mango box", "This device", "zulu box"],
+				["Alpha box", "Ärger box", "mango box", SERVER_NAME, "zulu box"].sort((a, b) =>
+					foldName(a).localeCompare(foldName(b)),
+				),
 			);
 			await w.probe("machines", { w: elsewhere });
 			await w.shows(`[data-machines="unavailable"]`);

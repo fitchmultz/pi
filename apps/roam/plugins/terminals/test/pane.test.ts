@@ -33,6 +33,7 @@ import { ServerRuntime } from "@earendil-works/pi-roam/v1/server";
 import { BROWSER_SKIP, type Browser, DESKTOP, PHONE, SHOTS } from "@earendil-works/pi-roam/v1/testing";
 import { address, moved, settledArea } from "../../../test/coding-area.ts";
 import { addView, at, historyMoves, PAINTED, pathTo } from "../../../test/page-tools.ts";
+import { SERVER_NAME } from "../../../test/support.ts";
 import { terminalPalette } from "../terminal-palette.ts";
 import { colorNumber } from "../terminal-theme.ts";
 import { keptOf } from "./kept-terminals.ts";
@@ -92,7 +93,7 @@ describe("the Terminals pane on a desktop", { skip: BROWSER_SKIP }, () => {
 						centred: Math.abs(empty.left - room.left - (room.right - empty.right)) <= 1 && Math.abs(empty.top - room.top - (room.bottom - empty.bottom)) <= 1,
 						list: list?.querySelector("[data-terminals-none]")?.textContent,
 						listNew: list?.querySelector("[data-terminals-new]") !== null,
-						footer: document.querySelector("[data-terminals-opens-at]").textContent.startsWith("Opens on This device · "),
+						footer: document.querySelector("[data-terminals-opens-at]").textContent.startsWith(${JSON.stringify(`Opens on ${SERVER_NAME} · `)}),
 					};
 				})()`),
 				{ centred: true, list: "No terminals", listNew: true, footer: true },
@@ -375,7 +376,7 @@ describe("an ended terminal in the pane", { skip: BROWSER_SKIP }, () => {
 				await page.browser.evaluate(
 					`document.querySelector('[data-terminals-footer="${terminal}"] [data-terminals-where]').title`,
 				),
-				`This device · ${w.dir}`,
+				`${SERVER_NAME} · ${w.dir}`,
 				"the whole path as the place's tooltip",
 			);
 			await shots(w, "terminals-below");

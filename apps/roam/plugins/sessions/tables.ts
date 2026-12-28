@@ -32,11 +32,13 @@ import {
 	AgentThingId,
 	CompactionOrNull,
 	CompactionOrNullV1,
+	CompactionOrNullV2,
 	type LocationOrNull,
 	MaxTurnsOrNull,
 	ModelChoiceOrNull,
 	ModelChoiceOrNullV1,
 	PersistentStatus,
+	PersistentStatusV1,
 	ReplySchema,
 	ROOT_MAIN,
 	RunState,
@@ -167,11 +169,19 @@ export const SettingsV1 = sessionsPlugin.table("settings", {
 	},
 });
 
-export const Settings = evolveTable(SettingsV1, (t) =>
+const SettingsV2 = evolveTable(SettingsV1, (t) =>
 	t
 		.add("maxTurns", opt(json(choice(MaxTurnsOrNull), { version: 1 })))
 		.json("model", widenedCell(choice(ModelChoiceOrNull)))
-		.json("compaction", widenedCell(choice(CompactionOrNull))),
+		.json("compaction", widenedCell(choice(CompactionOrNullV2))),
+);
+
+const CompactionChoice = choice(CompactionOrNull);
+export const Settings = evolveTable(SettingsV2, (t) =>
+	t.json(
+		"compaction",
+		json(CompactionChoice, { version: 3, migrate: (old) => old as Choice<Static<typeof CompactionOrNull>> }),
+	),
 );
 
 /** A conversation's choices as stored (see `Settings`). */
@@ -208,9 +218,10 @@ export const ConversationsV1 = sessionsPlugin.table("conversations", {
 	},
 });
 
-export const Conversations = evolveTable(ConversationsV1, (t) =>
-	t.add("persistent", opt(json(PersistentStatus, { version: 1 }))).json("model", widenedCell(ModelChoiceOrNull)),
+const ConversationsV2 = evolveTable(ConversationsV1, (t) =>
+	t.add("persistent", opt(json(PersistentStatusV1, { version: 1 }))).json("model", widenedCell(ModelChoiceOrNull)),
 );
+export const Conversations = evolveTable(ConversationsV2, (t) => t.json("persistent", widenedCell(PersistentStatus)));
 
 /**
  * A person's recent folders (the picker's Recent): one row per person, machine and folder a session they made or moved

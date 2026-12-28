@@ -159,12 +159,13 @@ describe.each(PROCESSORS)("with the $name processor", ({ create }) => {
 	});
 
 	describe("the fit-images extension", () => {
-		it("fits a tool result's images to the conversation model's limits before it is committed", async () => {
+		it.each([true, false])("fits tool images before commit with autoResize = %s", async (autoResize) => {
 			const setup = chatSetup({
 				models: [
 					{ id: "faux-1", input: ["text", "image"], inputLimits: { images: { resize: { maxWidth: 100 } } } },
 				],
 			});
+			setup.settings.images = { autoResize };
 			setup.registry.install(createFitImagesExtension(images));
 			const small = image(encode(8, 6, "png"), "image/png");
 			addTool(
@@ -200,10 +201,14 @@ describe.each(PROCESSORS)("with the $name processor", ({ create }) => {
 			);
 			const wide = stored.get("wide")!;
 			expect(wide[0]).toEqual({ type: "text", text: "here" });
-			expect(decodedImage((wide[1] as ImageContent).data)).toMatchObject({ width: 100, height: 25 });
+			expect(decodedImage((wide[1] as ImageContent).data)).toMatchObject(
+				autoResize ? { width: 100, height: 25 } : { width: 400, height: 100 },
+			);
 			expect(wide[2]).toEqual({
 				type: "text",
-				text: "<harness>\n[info] the tool's own\n[info] Resized from 400x100 to 100x25. Multiply coordinates by 4.00 to map them to the original.\n</harness>",
+				text: autoResize
+					? "<harness>\n[info] the tool's own\n[info] Resized from 400x100 to 100x25. Multiply coordinates by 4.00 to map them to the original.\n</harness>"
+					: "<harness>\n[info] the tool's own\n</harness>",
 			});
 			// An image that fits is stored as the tool made it, without a note.
 			expect(stored.get("small")).toEqual([small]);

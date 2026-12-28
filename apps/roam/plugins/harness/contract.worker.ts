@@ -2,6 +2,7 @@
 // `HeldThings` and `SessionSettings` are the sessions plugin's to publish and the harness's to apply (Chord §25: an
 // optional dependency is a registry its dependent owns).
 
+import type { Models } from "@earendil-works/pi-ai";
 import type {
 	CompactionPolicy,
 	CompactionProviderSummary,
@@ -205,6 +206,7 @@ export type SessionSettings = KnownSettings | { readonly known: false; readonly 
 
 /** The session's settings once known (see `SessionSettings`). */
 export type KnownSettings = {
+	readonly images?: DurableSettings["images"];
 	readonly known: true;
 	/**
 	 * The session's work ended (it was archived or removed: the server refuses its worker), so the harness
@@ -305,6 +307,8 @@ export type MoveLocationOptions = {
 export type OpenHarness = {
 	/** Durable's harness, for following conversations and the task graph. */
 	readonly durable: Harness;
+	/** Resolves the selected provider's model to its underlying provider for hosted reasoning. */
+	readonly models: Models;
 	/** Durable's content-addressed media blob store for this session's conversations and mentions. */
 	readonly media: MediaBlobStore;
 	/**

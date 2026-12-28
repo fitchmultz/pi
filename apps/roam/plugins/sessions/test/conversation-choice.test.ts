@@ -133,6 +133,7 @@ describe("a conversation's choice", () => {
 							...reported,
 							conversation: ROOT_CONVERSATION,
 							model: { ...model("default"), persistence: "persistent" },
+							persistent: { active: true, clock: "hosted", hostedRequired: true },
 						},
 					],
 					lastMessageAt: ids.epochMs(0),
@@ -144,6 +145,10 @@ describe("a conversation's choice", () => {
 			context,
 		);
 		await choiceOf(ann, session, ROOT_CONVERSATION, async (held, ctx) => {
+			await assert.rejects(
+				s.store.setModel({ agentThing: agent, model: { ...model("default"), persistence: "standard" } }, context),
+				/requires persistent mode/,
+			);
 			await s.store.setModel({ agentThing: agent, model: model("default") }, context);
 			await until(held.model, (value) => value?.model === "default", within("the session's", ctx));
 			assert.deepEqual(held.model.value, model("default"));

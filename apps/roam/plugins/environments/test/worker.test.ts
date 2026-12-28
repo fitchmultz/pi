@@ -464,7 +464,10 @@ describe("where tools run", () => {
 		await giving(await worker([BOX_ENVS]), holdings, async (part, ctx) => {
 			const local = await part.env!(at(device, "/home/leo"), ctx);
 			const remote = await part.env!(at(buildBox, "/srv"), ctx);
-			assert.equal(await rendered(part, 1, local), "Tools run on This device, in /home/leo.");
+			assert.equal(
+				await rendered(part, 1, local),
+				`Tools run on ${(await n.things.thing(device, context))!.name}, in /home/leo.`,
+			);
 			assert.equal(await rendered(part, 2, remote), "Tools run on build-box, in /srv.");
 		});
 	});
@@ -484,7 +487,10 @@ describe("where tools run", () => {
 		await giving(await worker([BOX_ENVS]), holdings, async (part, ctx) => {
 			const requestEnv = await part.env!(locations.get(1)!, ctx);
 			locations.set(1, at(buildBox, "/remote-project"));
-			assert.equal(await rendered(part, 1, requestEnv), "Tools run on This device, in /local-project.");
+			assert.equal(
+				await rendered(part, 1, requestEnv),
+				`Tools run on ${(await n.things.thing(device, context))!.name}, in /local-project.`,
+			);
 		});
 	});
 

@@ -569,6 +569,8 @@ export type ToolRegistration<
 
 /** Input to system prompt section rendering for one request preparation. */
 export type PromptInput<Tool extends ToolRegistration = ToolRegistration> = {
+	/** The resolved model for this request. */
+	readonly model?: Model<Api>;
 	readonly policy: CompactionPolicy;
 	readonly conversationId: ConversationId;
 	/** The request's resolution; `agent.tools` are the tools offered in this request. */
@@ -736,6 +738,7 @@ export type AgentChange = {
 /** A conversation's agent resolved against a registry snapshot and the settings. */
 export type Agent<Tool extends ToolRegistration = ToolRegistration> = {
 	readonly policy: CompactionPolicy;
+	readonly images?: HarnessSettings["images"];
 	readonly persistence: ReasoningPersistence;
 	readonly persistentReasoning?: PersistentReasoningState;
 	readonly hostedPersistentModels: readonly HostedPersistentModel[];
@@ -827,7 +830,7 @@ export type PersistentReasoningState = PersistentReasoningPin & {
 	renewal?: { requestedAt: number; reason: "deadline"; attempt: number };
 };
 export type LoadedSearchTool = { name: string; source: string; loadedAt: EntryId; schemaHash: string };
-export type CompactionProviderSummary = "off" | "prefix" | "window";
+export type CompactionProviderSummary = "off" | "auto" | "prefix" | "window";
 export type ProviderSummaryRequest = { provider: "anthropic" | "openai-responses"; mode: "prefix" | "window" };
 export type CompactionSoftReminder = { readonly entry: InputEntry; readonly key: string };
 export type CompactionSoftReminderHook = (input: {
@@ -839,6 +842,8 @@ export type CompactionSoftReminderHook = (input: {
 }) => HookResult<CompactionSoftReminder>;
 export type CompactionSoftReminderConfig = {
 	readonly threshold: number;
+	/** Distance from rollover, capped at a fraction of the usable context. Overrides threshold. */
+	readonly band?: { readonly maxTokens: number; readonly fraction: number };
 	readonly hook: CompactionSoftReminderHook;
 };
 
@@ -861,7 +866,10 @@ export type CompactionPolicy = {
  * `modelOverrides` is keyed by exact `"provider/modelId"`; each field it sets replaces the general one for that model,
  * so small- and large-window models can share a harness.
  */
-export type PolicySnapshot = Omit<CompactionPolicy, "softReminder"> & { reminderThreshold?: number };
+export type PolicySnapshot = Omit<CompactionPolicy, "softReminder"> & {
+	reminderThreshold?: number;
+	reminderBand?: CompactionSoftReminderConfig["band"];
+};
 export type CompactionSettings = Partial<Omit<CompactionPolicy, "softReminder">> & {
 	readonly modelOverrides?: Readonly<Record<string, Partial<Omit<CompactionPolicy, "softReminder">>>>;
 };
@@ -895,9 +903,11 @@ export type CompactionResult = { entryId?: EntryId; submissionId?: SubmissionId 
 
 /** Harness-wide run policy. Read at every resolution and never copied; getters are fine. Synchronous: some readers run on the Session line. */
 export type HarnessSettings = {
+	/** Disable optional image downscaling, retaining format conversion and provider limits. */
+	readonly images?: { readonly autoResize?: boolean };
 	/** Default extension selection; absent: every installed extension, in install order. */
 	readonly extensions?: readonly Extension[];
-	readonly stream?: ConversationStreamOptions;
+	readonly stream?: ConversationStreamOptions & { readonly fetch?: typeof globalThis.fetch };
 	readonly retry?: Partial<ConversationRetryPolicy>;
 	readonly compaction?: CompactionSettings & { readonly softReminder?: CompactionSoftReminderConfig };
 	readonly progress?: Partial<ProgressPolicy>;
@@ -942,9 +952,12 @@ export type AfterFailedRun = "keep" | "continue" | "withdraw";
 
 /** Resolved settings: every field over its built-in default, object fields merged. */
 export type Settings = {
+	readonly images?: HarnessSettings["images"];
 	/** Absent: every installed extension, in install order. */
 	readonly extensions?: readonly Extension[];
 	readonly stream: ConversationStreamOptions;
+	/** Runtime transport, never serialized with request checkpoints. */
+	readonly fetch?: typeof globalThis.fetch;
 	readonly retry: ConversationRetryPolicy;
 	/** Harness-wide policy over the defaults; per-model overrides apply where the model is known. */
 	readonly compaction: CompactionPolicy & Pick<CompactionSettings, "modelOverrides">;

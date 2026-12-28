@@ -91,16 +91,23 @@ describe("HarnessSettings", () => {
 					stream: {
 						thinkingDisplay: "bogus" as never,
 						serviceTier: "warp" as never,
+						timeoutMs: -1,
+						websocketConnectTimeoutMs: 1.5,
+						maxRetries: -2,
+						maxRetryDelayMs: -3,
+						headers: { kept: "yes" },
 						disableContinuation: "yes" as never,
 					},
+					retry: { enabled: false, maxRetries: -1, baseDelayMs: 0, maxAgentDelayMs: 2.5 },
 					agent: { maxTurns: 0, persistence: "forever" as never, renewPersistentDeadline: 1 as never },
 				}),
 			],
 			invalid.context,
 		);
-		assert.deepEqual(sanitized.stream, {});
+		assert.deepEqual(sanitized.stream, { headers: { kept: "yes" } });
+		assert.deepEqual(sanitized.retry, { enabled: false, baseDelayMs: 0 });
 		assert.deepEqual(sanitized.agent, {});
-		assert.equal(invalid.reports.length, 6);
+		assert.equal(invalid.reports.length, 12);
 	});
 });
 

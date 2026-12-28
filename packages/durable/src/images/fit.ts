@@ -5,7 +5,6 @@
 import type { Context } from "@earendil-works/chord/context";
 import type { ImageContent, InputContent } from "@earendil-works/pi-ai";
 import { errorMessage } from "../errors.ts";
-import { AgentDoc } from "../harness/agent.ts";
 import { defineExtension, toolHook } from "../harness/define.ts";
 import type { Extension, HookApi, ToolExecutionResult, ToolHookCall } from "../harness/types.ts";
 import { isStoredMedia, type PersistedContent } from "../media/content.ts";
@@ -130,9 +129,9 @@ async function fitResult(
 	context: Context,
 ): Promise<ToolExecutionResult | undefined> {
 	if (call.parent !== undefined || !result.output?.some((item) => item.type === "image")) return undefined;
-	const ref = (await api.snapshot(AgentDoc, api.conversationId, context))?.model;
+	const { model: ref, images } = await api.agent(context);
 	const model = ref === undefined ? undefined : api.models.getModel(ref.provider, ref.modelId);
-	const fitted = await fitImages(result.output, imageLimits(model), processor);
+	const fitted = await fitImages(result.output, imageLimits(model, images?.autoResize), processor);
 	if (fitted.kind === "unchanged") return undefined;
 	if (fitted.notes.length === 0) return { ...result, output: fitted.content };
 	const note = { severity: "info", code: "image", message: fitted.notes.join(" ") } as const;

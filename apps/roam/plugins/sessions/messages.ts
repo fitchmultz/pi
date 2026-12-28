@@ -12,7 +12,7 @@ export const messages = sessionsPlugin.messages({
 		defaultsFolderNotPlaced: "The folder couldn't be found on its machine.",
 		// What hiding the session defaults from above means at a place (`thingPage`'s `hiddenLine`).
 		defaultsHidden:
-			"Without inherited defaults, new sessions start shared, with no model and a new scratch folder on This device.",
+			"Without inherited defaults, new sessions start shared, with no model and a new scratch folder on the Roam server.",
 		sessionTitle: "Session",
 		// The session mention type's group in the `@` list and what a screen reader says its chip is.
 		sessionsTitle: "Sessions",
@@ -49,7 +49,7 @@ export const messages = sessionsPlugin.messages({
 		folderRow: "Folder",
 		// The folder picker and the location page (`location-picker.tsx`, `location-page.tsx`, `location-words.tsx`).
 		whereItWorks: "Where it works",
-		thisDevice: "This device",
+		thisDevice: "Roam server",
 		machineFolder: (first: string, second: string) => `${first} · ${second}`,
 		/** A location in a sentence: a folder on a machine other than This device ("~/code/pi at build-box"). */
 		folderAtMachine: (folder: string, machine: string) => `${folder} at ${machine}`,

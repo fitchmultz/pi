@@ -2,6 +2,8 @@
 // set; it starts on a Pi whose owner chose a default before, the choice kept.
 
 import assert from "node:assert/strict";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
 import { BACKGROUND_CONTEXT as context, DefaultApp, withTicks } from "@earendil-works/pi-roam/v1";
 import { ids, owner } from "@earendil-works/pi-roam/v1/testing";
@@ -35,6 +37,42 @@ describe("the home plugin's server", () => {
 			HomeApp,
 		);
 		assert.deepEqual(at.errors, []);
+	});
+
+	it("applies pi.json over a seeded Home, but keeps an owner choosing Home across restarts", async (t) => {
+		const before = await world(context, [HOME]);
+		t.after(() => before.close(context));
+		assert.equal(
+			await eventually(
+				() => defaultApp(before),
+				(app) => app !== null,
+			),
+			HomeApp,
+		);
+		await before.stop(context);
+		const options = {
+			at: before.path,
+			configDir: before.configDir,
+			admin: { folder: join(before.configDir, "admin") },
+		};
+		const file = join(before.configDir, "pi.json");
+		await writeFile(file, JSON.stringify({ startApp: "pi.coding.app" }), { mode: 0o600 });
+		const at = await world(context, [HOME], options);
+		t.after(() => at.close(context));
+		const principal = await owner(at, context);
+		await at.host.root(
+			async (ctx) => {
+				const held = await ctx.get(DefaultApp, {});
+				assert.equal(held.app.value, "pi.coding.app");
+				await withTicks(held, "set")!.setApp({ app: HomeApp }, ctx);
+				assert.equal(held.app.value, HomeApp);
+			},
+			context,
+			{ principal },
+		);
+		await at.stop(context);
+		w = await world(context, [HOME], options);
+		assert.equal(await defaultApp(w), HomeApp);
 	});
 
 	it("starts on a Pi whose owner chose a default before the plugin's first start, the choice kept", async (t) => {

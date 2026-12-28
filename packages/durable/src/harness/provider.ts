@@ -14,13 +14,13 @@ export function persistentPin(
 	model: Model<Api>,
 	messages: readonly PersistedMessage[],
 	now: number,
-): PersistentReasoningState | undefined {
+): PersistentReasoningState | "hosted-required" | undefined {
 	const provider = model.underlyingProvider ?? model.provider;
 	const hosted = agent.hostedPersistentModels.some(
 		(m) => m.provider === provider && m.model === model.id && m.api === model.api,
 	);
 	const history = hosted ? "hosted" : persistentHistory({ ...model, provider }, messages);
-	if (agent.persistence !== "persistent" && history !== "hosted") return undefined;
+	if (agent.persistence !== "persistent") return history === "hosted" ? "hosted-required" : undefined;
 	const previous = agent.persistentReasoning;
 	const pinned = previous?.provider === model.provider && previous.model === model.id ? previous : undefined;
 	const clock =

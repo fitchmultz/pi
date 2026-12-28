@@ -24,6 +24,7 @@ import {
 	THINGS_PROBE,
 } from "../../../test/page-tools.ts";
 import { CodingBox } from "../../../test/plugins/coding-box/contract.ts";
+import { SERVER_NAME } from "../../../test/support.ts";
 import { BY } from "../../../test/things/kind-server.ts";
 import { eventually } from "../../../test/until.ts";
 
@@ -153,8 +154,8 @@ describe("a project's folder", { skip: BROWSER_SKIP }, () => {
 					await browser.settled(commandRow("~/work"));
 					await browser.click(commandRow("~/work"));
 					await menuClosed(browser);
-				}, "~/work · This device");
-				await project(() => pickHomeIn(w.page), "~ · This device");
+				}, `~/work · ${SERVER_NAME}`);
+				await project(() => pickHomeIn(w.page), `~ · ${SERVER_NAME}`);
 				const made = await w.store(async (store, ctx) =>
 					(await store.children(w.pi, ctx)).filter(
 						(row) => row.kind === "pi.coding.project" && row.name === "Project",

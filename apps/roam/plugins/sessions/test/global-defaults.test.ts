@@ -11,6 +11,7 @@ import { SessionDefaultsKind } from "@earendil-works/pi-roam/v1/sessions";
 import { BROWSER_SKIP, DESKTOP, ids, openPage, owner, thingsStore, within } from "@earendil-works/pi-roam/v1/testing";
 import { homeFolder } from "../../../test/home-folder.ts";
 import { piSettings } from "../../../test/page-tools.ts";
+import { SERVER_NAME } from "../../../test/support.ts";
 import { eventually } from "../../../test/until.ts";
 
 it("Global's Change default location… writes the folder its page offered", { skip: BROWSER_SKIP }, async () => {
@@ -35,7 +36,7 @@ it("Global's Change default location… writes the folder its page offered", { s
 		await browser.click('[data-command-row="Change default location…"]');
 		// The location page starts on This device, already picked in the field.
 		await browser.wait(
-			`Array.from(document.querySelectorAll("[data-command-chip]")).some(chip => chip.textContent === "This device")`,
+			`Array.from(document.querySelectorAll("[data-command-chip]")).some(chip => chip.textContent === ${JSON.stringify(SERVER_NAME)})`,
 		);
 		await browser.type("[data-command-menu] input", "~/code");
 		await browser.click('[data-command-row="Use ~/code"]');

@@ -52,6 +52,7 @@ import {
 	LiveDoc,
 	type LiveState,
 	type PersistedMessage,
+	requiresHostedPersistence,
 	type WatchCall,
 	WorkerRuntime,
 } from "@earendil-works/pi-roam/v1/worker";
@@ -345,7 +346,7 @@ export class Reporter {
 		const live = value.docs[LiveDoc.definition.kind] as Readonly<LiveState> | undefined;
 		const run = runOf(live ?? NO_LIVE, seen);
 		const model = modelOf(value);
-		const persistent = persistentOf(value, seen);
+		const persistent = persistentOf(value, seen, this.#harness);
 		const topLevel = value.conversation.owner === undefined;
 		let { lastActivityAt, lastMessageAt, answeredAt } = seen;
 		for (const entry of value.entries) {
@@ -638,15 +639,20 @@ function modelOf(view: ConversationView): ModelChoiceOrNull {
 }
 
 /**
- * The persistent-reasoning status reported from `pi.agent`: active when `persistence === "persistent"` or a pin is
- * present (with clock mode, immutable budget timestamps `startedAt`/`deadlineAt`, auto-renewal policy, and renewal
+ * The persistent-reasoning status reported from `pi.agent`: active for a hosted window, explicit persistent mode, or a pin
+ * (with clock mode, immutable budget timestamps `startedAt`/`deadlineAt`, auto-renewal policy, and renewal
  * intent); explicitly `{ active: false }` once deactivated or when `persistence === "standard"` / renewal is explicitly
  * set; `undefined` when never configured or active.
  */
-function persistentOf(view: ConversationView, seen: Seen): PersistentStatus | undefined {
+function persistentOf(
+	view: ConversationView,
+	seen: Seen,
+	harness: OpenHarness | undefined,
+): PersistentStatus | undefined {
 	const agent = view.docs["pi.agent"] as Readonly<AgentState> | undefined;
 	const pin = agent?.persistentReasoning;
-	const active = agent?.persistence === "persistent" || pin !== undefined;
+	const hostedRequired = agent !== undefined && requiresHostedPersistence(agent, harness?.models);
+	const active = hostedRequired || agent?.persistence === "persistent" || pin !== undefined;
 	if (!active) {
 		if (
 			seen.persistent === undefined &&
@@ -662,6 +668,7 @@ function persistentOf(view: ConversationView, seen: Seen): PersistentStatus | un
 	}
 	return {
 		active: true,
+		...(hostedRequired ? { hostedRequired: true, clock: "hosted" as const } : {}),
 		...(pin === undefined
 			? {}
 			: {
@@ -766,6 +773,7 @@ function samePersistent(a: PersistentStatus | undefined, b: PersistentStatus | u
 	if (a === undefined || b === undefined) return a === b;
 	return (
 		a.active === b.active &&
+		a.hostedRequired === b.hostedRequired &&
 		a.clock === b.clock &&
 		a.startedAt === b.startedAt &&
 		a.deadlineAt === b.deadlineAt &&

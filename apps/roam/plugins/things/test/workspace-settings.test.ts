@@ -13,6 +13,7 @@ import { DocumentKind } from "@earendil-works/pi-roam/v1/markdown-documents";
 import { BROWSER_SKIP, ids, pageWorld, SHOTS, type Viewport } from "@earendil-works/pi-roam/v1/testing";
 import { press } from "../../../test/page-tools.ts";
 import { EditBox } from "../../../test/plugins/box-machine/contract.ts";
+import { SERVER_NAME } from "../../../test/support.ts";
 
 /** The widths the face is checked at: a phone and a desktop. */
 const PHONE: Viewport = { width: 400, height: 860, phone: true };
@@ -66,13 +67,13 @@ for (const [form, viewport] of [
 					),
 					"its things a step in",
 				);
-				// Each row once: This device's kind is "This device", its name too, so no kind at its end.
+				// The server's row identifies the execution host.
 				const items = await w.page.browser.evaluate<string[]>(
 					`[...document.querySelectorAll("[data-things-kind-item]")].map((e) => e.innerText.replace(/\\s+/g, " ").trim())`,
 				);
 				assert.ok(
-					items.includes("This device"),
-					`a name that is its kind's title shows once: ${JSON.stringify(items)}`,
+					items.some((item) => item.startsWith(SERVER_NAME)),
+					`the machine's name is shown: ${JSON.stringify(items)}`,
 				);
 				await w.page.browser.screenshot(`${SHOTS}/settings-machines-open-${viewport.width}.png`);
 				// A shared origin still belongs on each thing, not the group.

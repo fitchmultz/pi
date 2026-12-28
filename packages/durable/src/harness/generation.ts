@@ -22,10 +22,14 @@ import {
 	OPENAI_PERSISTENT_BUDGET_MS,
 	supportsPersistentMode,
 } from "@earendil-works/pi-ai/utils/model-operations";
-import { isContextOverflow, isPersistentDeadlineExceeded } from "@earendil-works/pi-ai/utils/overflow";
+import {
+	isContextOverflow,
+	isPersistentDeadlineExceeded,
+	isRecoverableLength,
+} from "@earendil-works/pi-ai/utils/overflow";
 import { isRetryableAssistantError, retryDelayMs } from "@earendil-works/pi-ai/utils/retry";
 import { getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
-import { markTransportFetch } from "@earendil-works/pi-ai/utils/transport-fetch";
+import { isTransportFetch, markTransportFetch } from "@earendil-works/pi-ai/utils/transport-fetch";
 import { uuidv7 } from "@earendil-works/pi-ai/utils/uuid";
 import { isDocumentAttachment, isVideoContent } from "@earendil-works/pi-ai/utils/validation";
 import { equal } from "@earendil-works/pi-schema";
@@ -282,13 +286,18 @@ export const GenerationTask = defineTask<GenerationInput, GenerationCheckpoint, 
 			// before any request.
 			const last = view.messages.findLast((message) => message.role !== "system");
 			const pin = persistentPin(agent, resolved, view.messages, runtime.now());
+			if (pin === "hosted-required")
+				return failModelError(
+					runtime,
+					"OpenAI requires persistent mode in this hosted context. Reset the context before switching to standard mode.",
+					context,
+				);
 			if (pin && !supportsPersistentMode(resolved))
 				return failModelError(runtime, "This model does not support persistent reasoning", context);
 			if (pin?.clock === "client" && pin.deadlineAt !== undefined && runtime.now() >= pin.deadlineAt)
 				return persistentDeadline(runtime, attempt, context);
 			if (last?.role !== "user" && last?.role !== "toolResult" && !pin?.renewal)
 				return failNothingToAnswer(runtime, context);
-			if (agent.policy.softReminder) await softReminder(runtime, view, resolved, agent.policy, context);
 			const shown = replaySections(view.messages);
 			let env: ExecutionEnv | undefined;
 			try {
@@ -298,6 +307,7 @@ export const GenerationTask = defineTask<GenerationInput, GenerationCheckpoint, 
 				runtime.report(error, { kind: "host", callback: "env" });
 			}
 			const input: PromptInput = {
+				model: resolved,
 				conversationId,
 				agent,
 				policy: agent.policy,
@@ -348,9 +358,6 @@ export const GenerationTask = defineTask<GenerationInput, GenerationCheckpoint, 
 				if (pin) await configure(tx, conversationId, { setPersistentReasoning: pin });
 				const policy = snapshotPolicy(agent.policy);
 				if (live.run) live.run.policy ??= policy;
-				const { fetch: _runtimeFetch, ...persistedStream } = settings.stream as ConversationStreamOptions & {
-					fetch?: unknown;
-				};
 				const request = {
 					...(pin ? { pin } : {}),
 					policy,
@@ -358,7 +365,7 @@ export const GenerationTask = defineTask<GenerationInput, GenerationCheckpoint, 
 					...(compacted === undefined ? {} : { compacted }),
 					model,
 					thinkingLevel,
-					streamOptions: persistedStream,
+					streamOptions: settings.stream,
 					cutoff,
 				};
 				return { status: "running", checkpoint: { phase: "request", ...request } };
@@ -410,9 +417,7 @@ export const GenerationTask = defineTask<GenerationInput, GenerationCheckpoint, 
 			// Bound to the latest prepared request body so SDK transport retries (e.g., 503 -> 200) keep the same headers
 			// until `onPayload` rebuilds a new request body.
 			let activeRequestHeaders: ProviderHeaders | undefined;
-			const configuredFetch =
-				(streamOptions as ModelsSimpleStreamOptions).fetch ??
-				(runtime.settings.stream as ModelsSimpleStreamOptions).fetch;
+			const configuredFetch = runtime.settings.fetch;
 			const baseFetch = configuredFetch ?? (typeof globalThis.fetch === "function" ? globalThis.fetch : undefined);
 			const options: ModelsSimpleStreamOptions = {
 				...streamOptions,
@@ -434,7 +439,7 @@ export const GenerationTask = defineTask<GenerationInput, GenerationCheckpoint, 
 					? {
 							fetch: createHookHeadersFetch(
 								baseFetch,
-								configuredFetch === undefined,
+								configuredFetch === undefined || isTransportFetch(configuredFetch),
 								() => activeRequestHeaders,
 							),
 						}
@@ -729,11 +734,16 @@ async function softReminder(
 	const config = policy.softReminder;
 	const { conversationId, taskId } = runtime;
 	if (!config || !policy.enabled || model.contextWindow <= 0) return undefined;
-	const threshold = Math.floor((model.contextWindow - policy.reserveTokens) * config.threshold);
+	const usable = model.contextWindow - policy.reserveTokens;
+	const rolloverAt = usable + 1;
+	const threshold = config.band
+		? rolloverAt - Math.min(config.band.maxTokens, Math.floor(usable * config.band.fraction))
+		: Math.floor(usable * config.threshold);
 	const tokens = estimateContext(view, [], model);
 	if (
 		threshold <= 0 ||
 		tokens < threshold ||
+		tokens >= rolloverAt ||
 		(await runtime.snapshot(AgentDoc, conversationId, context))?.softReminderKey !== undefined
 	)
 		return undefined;
@@ -1491,23 +1501,22 @@ async function classify(
 	if (message.stopReason === "toolUse" && calls.length > 0) {
 		return startToolRound(runtime, request, message, calls, context);
 	}
-	if (message.stopReason === "stop" || message.stopReason === "length" || message.stopReason === "toolUse") {
-		return answer(runtime, request, message, context);
-	}
+	const model = runtime.models.getModel(ref.provider, ref.modelId);
+	const overflow =
+		isContextOverflow(message, model?.contextWindow) ||
+		(model !== undefined && isRecoverableLength(message, model.maxTokens));
 	// Retry backoff follows current settings. Compaction keeps the run’s original thresholds.
 	const settings = runtime.settings;
-	const overflow = message.stopReason === "error" && isContextOverflow(message);
 	const compaction = overflow && compacted === undefined ? (await runtime.agent(context)).policy : undefined;
 	if (compaction?.enabled === true) {
 		const view = await runtime.context(conversationId, context, { at: cutoff });
-		if (
-			selectCut(view, compaction.keepRecentTokens, runtime.models.getModel(ref.provider, ref.modelId)) !== undefined
-		) {
+		if (selectCut(view, compaction.keepRecentTokens, model) !== undefined) {
 			const text = message.errorMessage ?? "Context overflow";
 			await runtime.commit(async (tx): Promise<Next> => {
 				await request.googleFiles?.commit(tx);
 				const live = await tx.doc(LiveDoc, conversationId);
-				await appendAssistant(tx, conversationId, message);
+				// A truncated reply is not an answer: retain its usage but leave the input last on replay.
+				await appendAssistant(tx, conversationId, { ...message, stopReason: "error", errorMessage: text });
 				delete live.generation;
 				const child = await createCompaction(tx, conversationId, { reason: "overflow" }, runtime.taskId);
 				const checkpoint = { phase: "prepare", attempt, compacted: child, overflow: text } as const;
@@ -1515,6 +1524,9 @@ async function classify(
 			}, context);
 			return;
 		}
+	}
+	if (message.stopReason === "stop" || message.stopReason === "length" || message.stopReason === "toolUse") {
+		return answer(runtime, request, message, context);
 	}
 	const policy = settings.retry;
 	// An overflow is never retried: only a compaction can make the next request fit.

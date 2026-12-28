@@ -1,5 +1,6 @@
 import type { Draft } from "@earendil-works/chord/delta";
 import { copyJson } from "@earendil-works/chord/json";
+import type { Models } from "@earendil-works/pi-ai";
 import { defineDoc } from "../documents.ts";
 import { CompactionEntry } from "../entries.ts";
 import { documentRetention, persistWithin } from "../session/session.ts";
@@ -76,9 +77,12 @@ export function resolveSettings(settings: HarnessSettings | undefined): Settings
 	if (reminder && !(reminder.threshold > 0 && reminder.threshold < 1))
 		throw new RangeError("softReminder.threshold must be between 0 and 1");
 	const extensions = settings?.extensions;
+	const { fetch, ...stream } = settings?.stream ?? {};
 	return {
 		...(extensions === undefined ? {} : { extensions }),
-		stream: { ...settings?.stream },
+		...(settings?.images ? { images: settings.images } : {}),
+		stream,
+		...(fetch ? { fetch } : {}),
 		retry: { ...DEFAULT_RETRY_POLICY, ...settings?.retry },
 		compaction: { ...DEFAULT_COMPACTION_POLICY, ...settings?.compaction },
 		// Field by field, so an explicitly undefined interval keeps its default.
@@ -98,9 +102,14 @@ export function resolveSettings(settings: HarnessSettings | undefined): Settings
 }
 
 /** Apply one change to `pi.agent`: a given field replaces the stored one, `null` clears it, `undefined` changes nothing. */
-export async function configure(tx: Tx, conversationId: ConversationId, change: AgentChange): Promise<void> {
+export async function configure(
+	tx: Tx,
+	conversationId: ConversationId,
+	change: AgentChange,
+	models?: Models,
+): Promise<void> {
 	const state = await tx.doc(AgentDoc, conversationId);
-	applyChange(state, change);
+	applyChange(state, change, models);
 }
 
 /**
@@ -143,9 +152,16 @@ export function resolveCompactionPolicy(
 ): CompactionPolicy {
 	const softReminder = settings.compaction.softReminder;
 	if (snapshot) {
-		const { reminderThreshold, ...policy } = snapshot;
+		const { reminderThreshold, reminderBand, ...policy } = snapshot;
 		return softReminder && reminderThreshold !== undefined
-			? { ...policy, softReminder: { ...softReminder, threshold: reminderThreshold } }
+			? {
+					...policy,
+					softReminder: {
+						hook: softReminder.hook,
+						threshold: reminderThreshold,
+						...(reminderBand ? { band: reminderBand } : {}),
+					},
+				}
 			: policy;
 	}
 	const { model, compaction: conversation } = agent;
@@ -171,7 +187,13 @@ export function resolveCompactionPolicy(
 }
 
 export function snapshotPolicy({ softReminder, ...policy }: CompactionPolicy): PolicySnapshot {
-	return softReminder ? { ...policy, reminderThreshold: softReminder.threshold } : policy;
+	return softReminder
+		? {
+				...policy,
+				reminderThreshold: softReminder.threshold,
+				...(softReminder.band ? { reminderBand: softReminder.band } : {}),
+			}
+		: policy;
 }
 
 function pruneSearchTools(state: Draft<AgentState>, through: EntryId): void {
@@ -198,7 +220,19 @@ export async function placedHead(tx: Tx, conversationId: ConversationId, entry: 
 	}
 }
 
-function applyChange(state: Draft<AgentState>, change: AgentChange): void {
+/** Whether the selected model has already opened a hosted window in this context. */
+export function requiresHostedPersistence(state: Readonly<AgentState>, models?: Models): boolean {
+	const selected = state.model;
+	if (!selected || !state.hostedPersistentModels?.length) return false;
+	const resolved = models?.getModel(selected.provider, selected.modelId);
+	const provider = resolved?.underlyingProvider ?? selected.provider;
+	return state.hostedPersistentModels.some(
+		(item) =>
+			item.provider === provider && item.model === selected.modelId && (!resolved || item.api === resolved.api),
+	);
+}
+
+function applyChange(state: Draft<AgentState>, change: AgentChange, models?: Models): void {
 	const set = <K extends keyof AgentState>(key: K, value: AgentState[K] | null | undefined) => {
 		if (value === undefined) return;
 		if (value === null) delete state[key];
@@ -211,6 +245,10 @@ function applyChange(state: Draft<AgentState>, change: AgentChange): void {
 			: { provider: change.model.provider, modelId: change.model.modelId },
 	);
 	set("thinkingLevel", change.thinkingLevel);
+	if (change.persistence === "standard" && requiresHostedPersistence(state, models))
+		throw new Error(
+			"OpenAI requires persistent mode in this hosted context. Reset the context before switching to standard mode.",
+		);
 	set("persistence", change.persistence);
 	set("renewPersistentDeadline", change.renewPersistentDeadline);
 	if (
@@ -411,6 +449,7 @@ export function resolveAgent<Tool extends ToolRegistration>(
 	/** Gets a wrapper's failure with the name of the wrapper's extension. */
 	report: (error: unknown, extension: string) => void,
 	policy?: PolicySnapshot,
+	models?: Models,
 ): Agent<Tool> {
 	const extensions = selectExtensions(state?.extensions, snapshot, settings);
 
@@ -463,7 +502,9 @@ export function resolveAgent<Tool extends ToolRegistration>(
 
 	const agent: Agent<Tool> = {
 		policy: resolveCompactionPolicy(settings, state ?? {}, policy),
-		persistence: state?.persistence ?? "standard",
+		...(settings.images ? { images: settings.images } : {}),
+		persistence:
+			state?.persistence ?? (state && requiresHostedPersistence(state, models) ? "persistent" : "standard"),
 		...(state?.persistentReasoning ? { persistentReasoning: state.persistentReasoning } : {}),
 		hostedPersistentModels: state?.hostedPersistentModels ?? [],
 		renewPersistentDeadline: state?.renewPersistentDeadline ?? false,

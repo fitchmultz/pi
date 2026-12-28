@@ -25,8 +25,24 @@ import { type ModelInfo, SessionModels } from "@earendil-works/pi-roam/v1/provid
 import { type Requirement, Things } from "@earendil-works/pi-roam/v1/server";
 import { checkMachine, machineAnswer, placedLocation } from "@earendil-works/pi-roam/v1/server/environments";
 import { listOffers, pinnedModelInfo } from "@earendil-works/pi-roam/v1/server/providers";
-import { ConversationChoice } from "./contract.ts";
+import { ConversationChoice, type ModelChoiceOrNull, type PersistentStatus } from "./contract.ts";
 import { messages } from "./messages.ts";
+
+/** A confirmed hosted window cannot change modes until its context is reset. */
+export function checkHostedChoice(
+	model: ModelChoice,
+	observed: { readonly model: ModelChoiceOrNull; readonly persistent?: PersistentStatus } | undefined,
+): void {
+	if (
+		observed?.persistent?.hostedRequired &&
+		observed.model?.provider === model.provider &&
+		observed.model.model === model.model
+	)
+		throw invalid(
+			"args",
+			"OpenAI requires persistent mode in this hosted context. Start a new session or reset the entire context before switching to standard mode.",
+		);
+}
 
 /** Refuses `model` when it asks for persistent reasoning on a model that does not declare persistent support. */
 async function checkPersistentCompatibility(

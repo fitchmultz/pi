@@ -155,7 +155,7 @@ export const CompactionTask = defineTask<CompactionInput, CompactionCheckpoint, 
 			const { reason, instructions } = task.input;
 			const mode = getProviderSummaryScope(model);
 			const providerSummary: ProviderSummaryRequest | undefined =
-				mode && mode === policy.providerSummary
+				mode && (policy.providerSummary === "auto" || mode === policy.providerSummary)
 					? { mode, provider: mode === "prefix" ? "anthropic" : "openai-responses" }
 					: undefined;
 			const compaction = {
@@ -220,6 +220,7 @@ export const CompactionTask = defineTask<CompactionInput, CompactionCheckpoint, 
 			// turn. A cap at a share of reserveTokens left too little room for thinking at high levels (#13546).
 			const options: SimpleStreamOptions = {
 				...forwarded,
+				...(runtime.settings.fetch ? { fetch: runtime.settings.fetch } : {}),
 				cacheRetention: "none",
 				signal: runtime.signal,
 				telemetry: context.telemetry,

@@ -7,6 +7,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { sessionOf } from "@earendil-works/pi-roam/v1";
+import { ThisDevice } from "@earendil-works/pi-roam/v1/environments";
 import { DocumentKind } from "@earendil-works/pi-roam/v1/markdown-documents";
 import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import { waitFor } from "@testing-library/dom";
@@ -22,7 +23,9 @@ describe("a session's invite sheet (desktop)", () => {
 	it("says the machines its agent works on, apart from the newcomer's own, held once whatever the link", async () => {
 		const { page } = await thingsPage(
 			{ as: "admin", builtIns: ["markdown-documents", "mentions", "transcript", "preferences"] },
-			async ({ team, things, thing, place }) => {
+			async ({ pi, team, things, thing, place }) => {
+				const device = (await things.placesIn(pi)).find((row) => row.kind === ThisDevice.name)!;
+				await things.rename({ thing: device.thing, name: "Test server" });
 				const chat = await place("Chat", team, SessionWorkspace);
 				// Made after This device, before it by name: the list's order (by id) is not the line's.
 				await thing(EditBox, "Box", chat);
@@ -35,14 +38,14 @@ describe("a session's invite sheet (desktop)", () => {
 			},
 		);
 		await press(page, "[data-things-share-links] [data-things-invite-open]");
-		await waitFor(() => assert.equal(machines(), "This session's agent works on: Box and This device"));
+		await waitFor(() => assert.equal(machines(), "This session's agent works on: Box and Test server"));
 		// The machines don't depend on the link: asked once, still shown once the link is a Viewer's.
 		await pick(page, "[data-things-invite-role]", "viewer");
 		await present('[data-things-invite-role="viewer"]');
 		await page.loaded();
 		assert.equal(
 			machines(),
-			"This session's agent works on: Box and This device",
+			"This session's agent works on: Box and Test server",
 			"the agents' machines stay as the link changes",
 		);
 		assert.equal(

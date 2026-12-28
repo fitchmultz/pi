@@ -34,6 +34,7 @@ import {
 	testServer,
 } from "@earendil-works/pi-roam/v1/testing";
 import { type EntryRecord, fauxAssistantMessage } from "@earendil-works/pi-roam/v1/worker";
+import { SERVER_NAME } from "../../../test/support.ts";
 import { Mentions, WorkspaceMention } from "../contract.ts";
 import { Expansion } from "../contract.worker.ts";
 
@@ -152,7 +153,7 @@ it("a workspace the agents have no role in is unavailable with why, its id and n
 		),
 		text,
 	);
-	assert.ok(text.includes(`folder ${t.home} on "This device"`), "the project's folder and machine, by name");
+	assert.ok(text.includes(`folder ${t.home} on "${SERVER_NAME}"`), "the project's folder and machine, by name");
 	assert.ok(
 		text.includes(`${agentTool(SessionWorkspace.name, "configure")}({ location: { machine: "`),
 		"how to work in its folder",

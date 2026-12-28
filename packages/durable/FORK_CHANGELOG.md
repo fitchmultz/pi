@@ -10,6 +10,9 @@
 
 ### Added
 
+- Roam reads live defaults from `preferences.json` and `pi.json`’s `startApp`, while keeping personal and owner choices. The server machine uses its hostname unless `kinds["pi.environments.this-device"].value.name` sets a label.
+- Durable prompt sections receive the resolved model. Compaction supports automatic native summary selection and one reminder near rollover, after a completed turn.
+- Roam validates stream and retry settings and applies HTTP idle limits per session. Set `images.autoResize` to `false` to retain original image dimensions before provider limits are applied.
 - Added live steering, persistent reasoning clocks, and separate cache and connection identities. Compaction now supports native summaries, passive reminders, and pruning of search-loaded tools. Prompt sections and tools can inspect the run’s resolved policy.
 - `FileInfo.mode` reports Unix permission bits when available.
 - `onYield` continuations accept document attachments.
@@ -30,6 +33,7 @@
 
 ### Fixed
 
+- Durable compacts and retries once after context-truncated replies and silent overflows. Roam and Durable reject switching a hosted reasoning window to standard mode until the context is reset.
 - Fuzzy edits preserve untouched text on the same line, Unicode boundaries and literal carriage returns. Editing invalid UTF-8 now fails without rewriting the file ([#10655](https://github.com/earendil-works/pi/issues/10655)).
 - An aborted or timed-out `NodeExecutionEnv.exec()` shell command on macOS no longer lets a waiting shell go on to its later steps after the current step is killed. A step that the shell was starting when the kill landed, which that kill can miss, is now killed as soon as `NodeExecutionEnv` sees the shell exit; the same applies when `cleanup()` kills the command.
 - SQLite refuses oversized input and write admissions without failing the Session. An already queued input or write whose encoded entry cannot fit settles `unanswered` with `input_too_large` (without advancing head or resetting an active `postTools` run), preserving the current answer and allowing valid queued items to continue. Idle `Conversation.submit()` checks admission once per commit. Actual commit and uncertain storage failures remain fatal.

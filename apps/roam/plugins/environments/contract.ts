@@ -76,7 +76,7 @@ export const MachineId = str<MachineId>({ min: 1, max: 200 });
 export const ThisDevice = environmentsPlugin.thing("this-device", {
 	implements: Machine,
 	version: 2,
-	seed: { name: "This device", input: {} },
+	seed: { name: "Roam server", input: {} },
 	input: obj({}),
 	// None of its own: the interface's Use and Work.
 	ticks: {},

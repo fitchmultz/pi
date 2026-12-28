@@ -39,6 +39,7 @@ import type { MachineId } from "@earendil-works/pi-roam/v1/environments";
 import { ConversationKey, Location, ToolsAllowlist } from "@earendil-works/pi-roam/v1/harness";
 import type { ProviderId } from "@earendil-works/pi-roam/v1/providers";
 import { ServerRuntime } from "@earendil-works/pi-roam/v1/server";
+import { checkHostedChoice } from "./choice-checks.ts";
 import { SessionRemoved } from "./contract.server.ts";
 import {
 	AddAgent,
@@ -458,6 +459,13 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 				onRow(
 					agentThing,
 					async (tx, row) => {
+						if (model?.persistence === "standard") {
+							const observed = await tx.get(conversations, {
+								agentThing,
+								conversation: conversation ?? row.main,
+							});
+							checkHostedChoice(model, observed);
+						}
 						// The main conversation's model is the session's too (its default, which new ones start from), by the
 						// row's `main` in this transaction, as a move of it is.
 						if (conversation === undefined || conversation === row.main)

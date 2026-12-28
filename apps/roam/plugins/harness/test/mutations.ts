@@ -1011,9 +1011,9 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "§6: the pair is checked once every write is staged",
 		file: `${H}/settings.ts`,
-		find: "\t\tfor (const [id, change] of changes) await configure(tx, id, change);\n\t\t// The last step, once every write is staged: nothing that changed while it read, queued or staged lets an older\n\t\t// pair through (a commit that returns publishes what it staged; one that throws, nothing).\n\t\tif (\n\t\t\tthis.#sources.settings() !== from.settings ||\n\t\t\tthis.#sources.models() !== from.models ||\n\t\t\tthis.#sources.run?.() !== from.run\n\t\t)\n\t\t\tthrow SUPERSEDED;\n",
+		find: "\t\tfor (const [id, change] of changes) await configure(tx, id, change, from.models);\n\t\t// The last step, once every write is staged: nothing that changed while it read, queued or staged lets an older\n\t\t// pair through (a commit that returns publishes what it staged; one that throws, nothing).\n\t\tif (\n\t\t\tthis.#sources.settings() !== from.settings ||\n\t\t\tthis.#sources.models() !== from.models ||\n\t\t\tthis.#sources.run?.() !== from.run\n\t\t)\n\t\t\tthrow SUPERSEDED;\n",
 		replace:
-			"\t\tif (\n\t\t\tthis.#sources.settings() !== from.settings ||\n\t\t\tthis.#sources.models() !== from.models ||\n\t\t\tthis.#sources.run?.() !== from.run\n\t\t)\n\t\t\tthrow SUPERSEDED;\n\t\tfor (const [id, change] of changes) await configure(tx, id, change);\n",
+			"\t\tif (\n\t\t\tthis.#sources.settings() !== from.settings ||\n\t\t\tthis.#sources.models() !== from.models ||\n\t\t\tthis.#sources.run?.() !== from.run\n\t\t)\n\t\t\tthrow SUPERSEDED;\n\t\tfor (const [id, change] of changes) await configure(tx, id, change, from.models);\n",
 		tests: [...SETTINGS, ...RUNTIME],
 	},
 	{

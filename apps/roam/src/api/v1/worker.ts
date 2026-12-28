@@ -4,7 +4,9 @@
 
 import { type ChordStore, defineRegistry, type Host } from "@earendil-works/chord";
 import type { Context } from "@earendil-works/chord/context";
+import { markTransportFetch } from "@earendil-works/pi-ai";
 import type { ImageProcessor } from "@earendil-works/pi-durable/tools";
+import { getGlobalDispatcher } from "undici";
 import type { PiRoamPrincipal } from "../../app.ts";
 // Load `/v1` before the things contracts below, including when a plugin imports only `/v1/worker`.
 import "./index.ts";
@@ -38,6 +40,7 @@ export { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.l
 export { resolveSameHostLoopbackBaseUrl } from "@earendil-works/pi-ai/utils/local-loopback-url";
 export { CodemodeSandbox, type CodemodeSandboxBase, toCodemodeIdentifier } from "@earendil-works/pi-codemode";
 export * from "@earendil-works/pi-durable";
+export { SUPPORTS_AUTO_PROVIDER_SUMMARY } from "@earendil-works/pi-durable";
 // `namespacesOf`: the namespace of each tool an agent's extensions bring, what `api()` lists a tool under (the
 // harness's lookup says which kinds have tools in the calling conversation).
 export { CODEMODE_TOOL_NAME, createCodemodeExtension, namespacesOf } from "@earendil-works/pi-durable/codemode";
@@ -169,6 +172,18 @@ export type WorkerRuntime = {
 	/** Whether the worker is ending (`end` was called): it starts nothing new; its next session runs on a new one. */
 	readonly ending: boolean;
 };
+
+/** Apply the session's HTTP idle limit without owning a pool or replacing the process dispatcher. */
+export function httpIdleFetch(timeoutMs: number): typeof fetch {
+	const dispatcher = getGlobalDispatcher().compose(
+		(dispatch) => (options, handler) =>
+			dispatch({ ...options, headersTimeout: timeoutMs, bodyTimeout: timeoutMs }, handler),
+	);
+	return markTransportFetch((input, init) => {
+		const request = { ...init, dispatcher };
+		return fetch(input, request);
+	});
+}
 
 /** The worker's process values (`WorkerRuntime`), served by the base. */
 export const WorkerRuntime = defineRegistry<never, WorkerRuntime>("pi.worker-runtime", { version: 1 });

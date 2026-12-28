@@ -142,18 +142,31 @@ export const ServiceTier = oneOf(...SERVICE_TIERS);
 /** Service tier preference (see `ServiceTier`). */
 export type ServiceTier = Static<typeof ServiceTier>;
 
-/** Validated stream options for Durable requests (`thinkingDisplay`, `serviceTier`, `disableContinuation`). */
-export const StreamOptionsSettings = obj({
+/** Stream and retry controls checked independently when plugins contribute settings. */
+export const STREAM_FIELDS = {
+	timeoutMs: opt(int({ min: 0 })),
+	websocketConnectTimeoutMs: opt(int({ min: 0 })),
+	maxRetries: opt(int({ min: 0 })),
+	maxRetryDelayMs: opt(int({ min: 0 })),
 	thinkingDisplay: opt(ThinkingDisplay),
 	serviceTier: opt(ServiceTier),
 	disableContinuation: opt(bool()),
-});
+};
+
+export const RETRY_FIELDS = {
+	enabled: opt(bool()),
+	maxRetries: opt(int({ min: 0 })),
+	baseDelayMs: opt(int({ min: 0 })),
+	maxAgentDelayMs: opt(int({ min: 0 })),
+};
+
+export const StreamOptionsSettings = obj(STREAM_FIELDS);
 
 /** Validated stream options (see `StreamOptionsSettings`). */
 export type StreamOptionsSettings = Static<typeof StreamOptionsSettings>;
 
 /** Native provider-side compaction summary modes. */
-export const COMPACTION_PROVIDER_SUMMARIES = ["off", "prefix", "window"] as const;
+export const COMPACTION_PROVIDER_SUMMARIES = ["off", "auto", "prefix", "window"] as const;
 
 /** Provider compaction summary mode (Durable's `CompactionProviderSummary`). */
 export const CompactionProviderSummary = oneOf(...COMPACTION_PROVIDER_SUMMARIES);
@@ -172,7 +185,7 @@ export function validateMaxTurns(value: unknown): string | undefined {
 	return checkValue(MaxTurns, value);
 }
 
-/** Validates typed stream control options (`thinkingDisplay`, `serviceTier`, `disableContinuation`). */
+/** Validates typed stream control options. */
 export function validateStreamOptions(value: unknown): string | undefined {
 	return checkValue(StreamOptionsSettings, value);
 }

@@ -12,6 +12,7 @@
 
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -65,6 +66,7 @@ import {
 	hook,
 	InboxDoc,
 	isStoredMedia,
+	isTransportFetch,
 	LiveDoc,
 	MEDIA_INLINE_MAX_BYTES,
 	type MediaBlobStore,
@@ -1288,42 +1290,44 @@ describe("images", () => {
 	});
 
 	// Astra and Opus, ERNDL-1496 review round 1 (must 5): a mention's images were stored as its type gave them.
-	it("fits a mention's images to the conversation's model before they are stored; a damaged one is left out with a note", async () => {
-		world = await harnessWorld(context, {
-			holding: holdingOf({ [ModelProviderKind.name]: [PROVIDER] }),
-			settings: SETTINGS,
-		});
-		const harness = await world.harness(context);
-		FAUX.setResponses([fauxAssistantMessage("ok")]);
-		const big = png(3000, 2000).toString("base64");
-		await harness.submit(
-			undefined,
-			{
-				text: "@Shot",
-				requestId: "r-image",
-				author: SENDER,
-				mentions: async () => ({
+	for (const autoResize of [true, false])
+		it(`normalizes a mention's images before storage with autoResize = ${autoResize}`, async () => {
+			world = await harnessWorld(context, {
+				holding: holdingOf({ [ModelProviderKind.name]: [PROVIDER] }),
+				settings: { ...SETTINGS, images: { autoResize } },
+			});
+			const harness = await world.harness(context);
+			FAUX.setResponses([fauxAssistantMessage("ok")]);
+			const big = png(3000, 2000).toString("base64");
+			await harness.submit(
+				undefined,
+				{
 					text: "@Shot",
-					mentions: [
-						expansionOf("Shot", [
-							{ type: "image", data: big, mimeType: "image/png" },
-							{ type: "image", data: Buffer.from("not a png").toString("base64"), mimeType: "image/png" },
-						]),
-					],
-				}),
-			},
-			context,
-		);
-		const blocks = (await lastInput(harness)).slice(2);
-		const images = blocks.filter((part) => part.type === "image");
-		assert.equal(images.length, 1, "the damaged image left out");
-		const [width, height] = pngSize(await persistedImageBytes(images[0]!, harness.media));
-		assert.ok(width <= 2000 && height <= 2000, `${width}x${height}`);
-		assert.ok(
-			blocks.some((part) => part.type === "text" && part.text.includes("cannot be prepared")),
-			JSON.stringify(blocks.map((part) => (part.type === "text" ? part.text : part.type))),
-		);
-	});
+					requestId: "r-image",
+					author: SENDER,
+					mentions: async () => ({
+						text: "@Shot",
+						mentions: [
+							expansionOf("Shot", [
+								{ type: "image", data: big, mimeType: "image/png" },
+								{ type: "image", data: Buffer.from("not a png").toString("base64"), mimeType: "image/png" },
+							]),
+						],
+					}),
+				},
+				context,
+			);
+			const blocks = (await lastInput(harness)).slice(2);
+			const images = blocks.filter((part) => part.type === "image");
+			assert.equal(images.length, 1, "the damaged image left out");
+			const [width, height] = pngSize(await persistedImageBytes(images[0]!, harness.media));
+			if (autoResize) assert.ok(width <= 2000 && height <= 2000, `${width}x${height}`);
+			else assert.deepEqual([width, height], [3000, 2000]);
+			assert.ok(
+				blocks.some((part) => part.type === "text" && part.text.includes("cannot be prepared")),
+				JSON.stringify(blocks.map((part) => (part.type === "text" ? part.text : part.type))),
+			);
+		});
 
 	it("leaves a nested call's image to its program, fits a subagent's and an always-installed hook's", async () => {
 		const nested = defineTool({
@@ -3267,6 +3271,48 @@ describe("the models", () => {
 });
 
 describe("Durable's run settings", () => {
+	it("bounds stalled HTTP bodies with the session's transport without disabling WebSockets", async (t) => {
+		const server = createServer((_req, response) => response.write("first chunk"));
+		await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+		t.after(() => {
+			server.closeAllConnections();
+			server.close();
+		});
+		const address = server.address();
+		assert.ok(address && typeof address !== "string");
+		const facet = defineFacet((_host, self) => self.contribute(HarnessSettings, { stream: { timeoutMs: 100 } }));
+		world = await harnessWorld(context, {
+			holding: holdingOf({ [ModelProviderKind.name]: [PROVIDER] }),
+			settings: SETTINGS,
+			facets: [{ name: "test.timeout", facet }],
+		});
+		const harness = await world.harness(context);
+		let transport: typeof fetch | undefined;
+		FAUX.setResponses([
+			(_request, options) => {
+				transport = options?.fetch;
+				return fauxAssistantMessage("ok");
+			},
+		]);
+		assert.equal(
+			await settled(
+				harness,
+				await harness.submit(undefined, { text: "hello", requestId: "timeout", author: SENDER }, context),
+			),
+			"done",
+		);
+		assert.ok(transport && isTransportFetch(transport));
+		const response = await transport(`http://127.0.0.1:${address.port}`, { signal: AbortSignal.timeout(5000) });
+		await assert.rejects(
+			response.text(),
+			(error: unknown) =>
+				error instanceof TypeError &&
+				error.cause instanceof Error &&
+				"code" in error.cause &&
+				error.cause.code === "UND_ERR_BODY_TIMEOUT",
+		);
+	});
+
 	it("reach the next request from a watchable contribution, without a commit", async () => {
 		let given: Writable<RunSettings> | undefined;
 		const plugin = defineFacet((host) =>

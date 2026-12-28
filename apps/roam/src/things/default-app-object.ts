@@ -13,7 +13,8 @@ import {
 	type TickName,
 	type Watchable,
 } from "@earendil-works/pi-roam/v1";
-import { callerKey } from "@earendil-works/pi-roam/v1/server";
+import { callerKey, ServerRuntime } from "@earendil-works/pi-roam/v1/server";
+import { PiConfigFile } from "../config/pi-config.ts";
 import { OwnerAccess, ThingsStore } from "./contract.server.ts";
 import { DefaultApp } from "./default-app.ts";
 
@@ -27,8 +28,16 @@ export function serveDefaultApp(host: FacetHost<PiRoamPrincipal>): void {
 		(_params, _principal, _admitted, self) => {
 			const store = self.get(ThingsStore, {});
 			const row = self.liveQuery(store.home.one, {}, { first: 1 });
+			const runtime = self.registry(ServerRuntime);
+			const config = self.follow(runtime.value.config.attach(PiConfigFile));
 			return {
-				app: self.derive([row], ([{ rows }]) => rows[0]?.app ?? null),
+				app: self.derive([row, config], ([{ rows }, { layers }]) => {
+					const pi = layers.pi;
+					const current = rows[0];
+					if (current && !current.offered) return current.app;
+					const defaults = pi.kind === "read" ? pi.value : pi.kind === "unreadable" ? pi.held?.value : undefined;
+					return defaults?.startApp ?? current?.app ?? null;
+				}),
 				setApp: ({ app }, ctx) => store.setDefaultApp({ app }, ctx),
 			};
 		},

@@ -33,6 +33,7 @@ import {
 	within,
 } from "@earendil-works/pi-roam/v1/testing";
 import { browseTo, LOOKS, piSettings, press, THINGS_PROBE } from "../../../test/page-tools.ts";
+import { SERVER_NAME } from "../../../test/support.ts";
 import { BY } from "../../../test/things/kind-server.ts";
 import { BackupKind } from "../contract.ts";
 import { SessionBackup } from "../own.ts";
@@ -147,7 +148,7 @@ describe("the backup plugin's page side", { skip: BROWSER_SKIP }, () => {
 			await w.page.browser.screenshot(join(SHOTS, "backup-settings-phone-light.png"));
 			assert.equal(
 				await browser.evaluate(`document.querySelector(${JSON.stringify(PICKER)}).textContent`),
-				"~/backups · This device",
+				`~/backups · ${SERVER_NAME}`,
 			);
 			// Back closes the sessions' sheet; Clear chooses nowhere.
 			await browser.back();

@@ -73,6 +73,7 @@ async function opened(
 			home = await homeFolder("");
 			remote = await homeFolder("box");
 			device = ids.thing((await things.placesIn(pi)).find((row) => row.kind === ThisDevice.name)!.thing, Machine);
+			await things.rename({ thing: device, name: "Test device" });
 			box = ids.thing(await thing(FolderBox, "box"), Machine);
 			await reachOffline(ids.thing(await thing(OfflineBox, "off"), Machine));
 			if (at === "read") await role(team, "viewer", { thing: box });
@@ -231,7 +232,7 @@ describe("Change location… on the start screen", () => {
 		await openMenu(page, "Change location…");
 		await pick(page, "Change location…");
 		await waitFor(() =>
-			assert.deepEqual(rows(), ["Scratch folder", "Home", "~/recent", "Browse…", "This device", "off"]),
+			assert.deepEqual(rows(), ["Scratch folder", "Home", "~/recent", "Browse…", "Test device", "off"]),
 		);
 		assert.deepEqual(chips(), ["page:Change location", "own:box"], "the page's title, then its machine");
 		await pick(page, "off");
@@ -250,11 +251,11 @@ describe("Change location… on the start screen", () => {
 		await waitFor(() => assert.deepEqual(chips(), ["page:Change location", "own:box"]));
 		await page.user.click(field());
 		await page.user.keyboard("{Backspace}");
-		await waitFor(() => assert.deepEqual(rows(), ["This device", "box", "off"], "This device first, box checked"));
+		await waitFor(() => assert.deepEqual(rows(), ["Test device", "box", "off"], "This device first, box checked"));
 		assert.deepEqual(chips(), ["page:Change location"]);
-		await pick(page, "This device");
+		await pick(page, "Test device");
 		await waitFor(() => assert.deepEqual(rows(), ["Scratch folder", "Home", "~/recent", "Browse…", "box", "off"]));
-		assert.deepEqual(chips(), ["page:Change location", "own:This device"]);
+		assert.deepEqual(chips(), ["page:Change location", "own:Test device"]);
 		await page.loaded();
 		await pick(page, "Home");
 		await waitFor(menuClosed);
@@ -283,7 +284,7 @@ describe("Change location… on the start screen", () => {
 		await openMenu(page, "Change location…");
 		await pick(page, "Change location…");
 		await waitFor(() =>
-			assert.deepEqual(chips(), ["page:Change location", "own:This device"], "This device's for null"),
+			assert.deepEqual(chips(), ["page:Change location", "own:Test device"], "This device's for null"),
 		);
 		await page.user.type(field(), "~/co");
 		await waitFor(() => assert.deepEqual(rows(), ["~/code", "Create ~/co"], "its folders, then the path's Create"));
@@ -438,10 +439,10 @@ describe("Change location… on the start screen", () => {
 		await page.screen.findByText("read");
 		await openMenu(page, "Change location…");
 		await pick(page, "Change location…");
-		await waitFor(() => assert.deepEqual(chips(), ["page:Change location", "own:This device"]));
+		await waitFor(() => assert.deepEqual(chips(), ["page:Change location", "own:Test device"]));
 		await page.user.click(field());
 		await page.user.keyboard("{Backspace}");
-		await waitFor(() => assert.deepEqual(rows(), ["This device", "off"]));
+		await waitFor(() => assert.deepEqual(rows(), ["Test device", "off"]));
 		await page.user.type(field(), "~/co");
 		await page.loaded();
 		assert.ok(!rows().some((row) => row.startsWith("Create")), "no Create");
@@ -454,7 +455,7 @@ describe("Change location… on the start screen", () => {
 		await openMenu(page, "Change location…");
 		await pick(page, "Change location…");
 		await waitFor(() =>
-			assert.deepEqual(rows(), ["Scratch folder", "~/recent", "Home", "Browse…", "This device", "off"]),
+			assert.deepEqual(rows(), ["Scratch folder", "~/recent", "Home", "Browse…", "Test device", "off"]),
 		);
 		assert.ok(checked("~/recent"), "the current folder marked");
 		await page.user.type(field(), "rec");
@@ -467,7 +468,7 @@ describe("Change location… on the start screen", () => {
 		await openMenu(page, "Change location…");
 		await pick(page, "Change location…");
 		await waitFor(() =>
-			assert.deepEqual(chips(), ["page:Change location", "own:This device"], "This device's for null"),
+			assert.deepEqual(chips(), ["page:Change location", "own:Test device"], "This device's for null"),
 		);
 		await waitFor(() => assert.deepEqual(rows(), ["Scratch folder", "Home", "~/recent", "Browse…", "box", "off"]));
 		assert.ok(checked("Scratch folder"), "null is a scratch folder on This device");
@@ -499,7 +500,7 @@ describe("Change location… on the start screen", () => {
 				"Home",
 				"~/recent",
 				"Browse…",
-				"This device",
+				"Test device",
 				"off",
 			]),
 		);
@@ -524,7 +525,7 @@ describe("Change location… on the start screen", () => {
 		await pick(page, "Change location…");
 		await waitFor(() => assert.deepEqual(chips(), ["page:Change location", "own:box", "own:proj"]));
 		await page.user.type(field(), "dev");
-		await foundFolder("dev", "dev/proj", "This device");
+		await foundFolder("dev", "dev/proj", "Test device");
 		assert.deepEqual(asked(page, "search").at(-1), {
 			folder: appendedPath(remote, "proj")!,
 			query: "dev",
@@ -562,7 +563,7 @@ describe("Change location… on the start screen", () => {
 		await page.user.keyboard("{Backspace}");
 		await waitFor(() => assert.deepEqual(chips(), ["page:Change location", "own:box"]));
 		await page.user.type(field(), "dev");
-		await foundFolder("~/dev", "~/dev/proj", "This device");
+		await foundFolder("~/dev", "~/dev/proj", "Test device");
 		assert.deepEqual(asked(page, "search").at(-1), { folder: remote, query: "dev", only: "folders" });
 	});
 
@@ -572,7 +573,7 @@ describe("Change location… on the start screen", () => {
 		page.render(<Start preset={folderOn(box, appendedPath(remote, "proj")!)} value={null} />);
 		await openMenu(page, "Change location…");
 		await pick(page, "Change location…");
-		await waitFor(() => assert.deepEqual(chips(), ["page:Change location", "own:This device"]));
+		await waitFor(() => assert.deepEqual(chips(), ["page:Change location", "own:Test device"]));
 		await page.user.type(field(), "proj");
 		await foundFolder("~/proj at box", "~/dev/proj");
 		assert.deepEqual(asked(page, "search").at(-1), { folder: home, query: "proj", only: "folders" });
@@ -591,7 +592,7 @@ describe("Change location… on the start screen", () => {
 		await pick(page, "Change location…");
 		await waitFor(() => assert.deepEqual(chips(), ["page:Change location", "own:box", "own:proj-wt"]));
 		await page.user.type(field(), "dev");
-		await foundFolder("dev", "dev/proj", "This device");
+		await foundFolder("dev", "dev/proj", "Test device");
 		assert.deepEqual(asked(page, "search").at(-1), {
 			folder: appendedPath(remote, "proj-wt")!,
 			query: "dev",
@@ -629,7 +630,7 @@ describe("Change location… on the start screen", () => {
 		await waitFor(() => assert.ok(rows().includes("Home"), rows().join(", ")));
 		assert.deepEqual(chips(), ["page:Change location", "own:box"], "a scratch folder is no base");
 		await page.user.type(field(), "dev");
-		await foundFolder("~/dev", "~/dev/proj", "This device");
+		await foundFolder("~/dev", "~/dev/proj", "Test device");
 		assert.deepEqual(asked(page, "search").at(-1), { folder: remote, query: "dev", only: "folders" });
 	});
 
@@ -677,8 +678,8 @@ describe("Change location… of a session's conversation", () => {
 		await openMenu(page, "Change location…");
 		await pick(page, "Change location…");
 		await page.loaded();
-		await pick(page, "This device");
-		await waitFor(() => assert.deepEqual(chips(), ["page:Change location", "own:This device"]));
+		await pick(page, "Test device");
+		await waitFor(() => assert.deepEqual(chips(), ["page:Change location", "own:Test device"]));
 		await page.loaded();
 		await pick(page, "Home");
 		await waitFor(menuClosed);

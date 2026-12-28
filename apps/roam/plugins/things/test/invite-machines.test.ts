@@ -3,10 +3,12 @@
 // they have a tick on only (the World's answer, `InviteAgents`), held once whatever the link. In a component test
 // (`invite-machines.component.test.tsx`): the desktop's run, the agents' machines the case's. A file of its own beside
 // `invite-sheet.test.ts`. Skipped without `PI_ROAM_BROWSER_TESTS=1` and `CHROMIUM_BIN`.
+
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { DocumentKind } from "@earendil-works/pi-roam/v1/markdown-documents";
 import { BROWSER_SKIP, DESKTOP, ids, PHONE, pageWorld } from "@earendil-works/pi-roam/v1/testing";
+import { SERVER_NAME } from "../../../test/support.ts";
 import { holder, openInvite, pick } from "./share-page.ts";
 
 for (const [form, viewport] of [
@@ -33,8 +35,9 @@ for (const [form, viewport] of [
 					await w.probe("share", { w: chat });
 					await holder(w);
 					await openInvite(w);
+					const label = `This session's agent works on: ${["Box", SERVER_NAME].sort((a, b) => a.localeCompare(b)).join(" and ")}`;
 					await w.page.browser.wait(
-						`document.querySelector("[data-things-invite-agent-machines]")?.textContent === "This session's agent works on: Box and This device"`,
+						`document.querySelector("[data-things-invite-agent-machines]")?.textContent === ${JSON.stringify(label)}`,
 					);
 					// The machines don't depend on the link: still shown once the link is a Viewer's.
 					await pick(w, "[data-things-invite-role]", "viewer");
@@ -43,7 +46,7 @@ for (const [form, viewport] of [
 						await w.page.browser.evaluate<string | undefined>(
 							`document.querySelector("[data-things-invite-agent-machines]")?.textContent`,
 						),
-						"This session's agent works on: Box and This device",
+						label,
 						"the agents' machines stay as the link changes",
 					);
 					assert.deepEqual(w.page.browser.errors, []);

@@ -56,6 +56,7 @@ import {
 } from "@earendil-works/pi-roam/v1/testing";
 import { fauxAssistantMessage, fauxText, fauxToolCall, withChordHost } from "@earendil-works/pi-roam/v1/worker";
 import type { SessionObjects } from "@earendil-works/pi-roam/v1/worker/harness";
+import { SERVER_NAME } from "../../../test/support.ts";
 import { SessionDefaultsKind, SessionWorkspace } from "../contract.ts";
 import { sessionToolsOf } from "../session-tools.ts";
 import { AgentStore } from "../store.ts";
@@ -307,7 +308,7 @@ describe("moving the session with edit", () => {
 		)) as { location: unknown; note: string };
 		assert.equal(
 			moved.note,
-			`You work in ${folder} on This device from your next tool call or request.`,
+			`You work in ${folder} on ${SERVER_NAME} from your next tool call or request.`,
 			"the move answers the placed folder",
 		);
 		const location = { machine: before.machine, folder };
@@ -323,7 +324,7 @@ describe("moving the session with edit", () => {
 		const folder = join(t.home, "srv", "named");
 		await mkdir(folder, { recursive: true });
 		const named = (await script(
-			`return await tools.pi__sessions__session__configure({ location: { folder: ${JSON.stringify(folder)}, machine: "This device" } });`,
+			`return await tools.pi__sessions__session__configure({ location: { folder: ${JSON.stringify(folder)}, machine: ${JSON.stringify(SERVER_NAME)} } });`,
 		)) as { location: { folder: string } };
 		assert.equal(named.location.folder, folder);
 		const missing = JSON.stringify(join(t.home, "srv", "missing"));
@@ -385,13 +386,13 @@ describe("editing another session with edit", () => {
 			`return await tools.pi__sessions__session__configure({
 				session: "${session}",
 				model: ${JSON.stringify(model)},
-				location: { folder: ${JSON.stringify(folder)}, machine: "This device" },
+				location: { folder: ${JSON.stringify(folder)}, machine: ${JSON.stringify(SERVER_NAME)} },
 			});`,
 		)) as { model: unknown; location: { folder: string }; note: string };
 		assert.deepEqual([edited.model, edited.location.folder], [model, folder], "the edit answers what it wrote");
 		assert.equal(
 			edited.note,
-			`Session ${session} works in ${folder} on This device from its next tool call or request.`,
+			`Session ${session} works in ${folder} on ${SERVER_NAME} from its next tool call or request.`,
 		);
 		const stored = await storedOf(session);
 		assert.deepEqual(

@@ -128,6 +128,21 @@ describe("generation policy", () => {
 		await harness.close(context);
 	});
 
+	it("refuses an opt-out when the selected provider aliases the hosted model", async () => {
+		const setup = astra();
+		Object.assign(setup.models.getModel("faux", "faux-1")!, { underlyingProvider: "openai" });
+		const { harness, root } = await openChat(new MemoryStorage(), setup);
+		await root.configure(
+			{ hostedPersistentModels: [{ provider: "openai", model: "faux-1", api: "openai-responses" }] },
+			context,
+		);
+		expect((await root.agent(context)).persistence).toBe("persistent");
+		await expect(root.configure({ persistence: "standard" }, context)).rejects.toThrow("requires persistent mode");
+		await root.reset(undefined, context);
+		await root.configure({ persistence: "standard" }, context);
+		await harness.close(context);
+	});
+
 	it("reconciles the client clock after authorization and executes its tool", async () => {
 		const setup = astra();
 		const declarations: Message[][] = [];
@@ -240,6 +255,9 @@ describe("generation policy", () => {
 				]);
 				await harness.waitForTask(await root.compact(undefined, context), context);
 				expect((await root.context(context)).head?.kind).toBe("pi.compaction");
+				await expect(root.configure({ persistence: "standard" }, context)).rejects.toThrow(
+					"requires persistent mode",
+				);
 				expect(await harness.snapshot(AgentDoc, root.id, context)).toEqual(before);
 				await root.reset(undefined, context);
 				expect((await root.agent(context)).persistentReasoning).toBeUndefined();

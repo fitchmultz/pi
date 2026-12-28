@@ -136,7 +136,13 @@ const POLICY_V1 = {
 	backgroundTokens: opt(int({ min: 0 })),
 };
 export const CompactionOrNullV1 = union([obj({ ...POLICY_V1, modelOverrides: opt(map(obj(POLICY_V1))) }), nul()]);
-const POLICY = { ...POLICY_V1, providerSummary: opt(CompactionProviderSummary), pruneSearchTools: opt(bool()) };
+const POLICY_V2 = {
+	...POLICY_V1,
+	providerSummary: opt(oneOf("off", "prefix", "window")),
+	pruneSearchTools: opt(bool()),
+};
+export const CompactionOrNullV2 = union([obj({ ...POLICY_V2, modelOverrides: opt(map(obj(POLICY_V2))) }), nul()]);
+const POLICY = { ...POLICY_V2, providerSummary: opt(CompactionProviderSummary) };
 
 /**
  * A conversation's own compaction (Durable's `CompactionSettings`), checked at the wire: the policy, and overrides by
@@ -191,14 +197,16 @@ export type PersistentRenewal = Static<typeof PersistentRenewal>;
  * mode (`hosted` or `client`), immutable budget timestamps (`startedAt`, `deadlineAt`), configured auto-renewal intent,
  * and any recorded renewal attempt.
  */
-export const PersistentStatus = obj({
+const PERSISTENT_FIELDS = {
 	active: bool(),
 	clock: opt(oneOf("hosted", "client")),
 	startedAt: opt(int<EpochMs>({ min: 0 })),
 	deadlineAt: opt(int<EpochMs>({ min: 0 })),
 	renewOnDeadline: opt(bool()),
 	renewal: opt(PersistentRenewal),
-});
+};
+export const PersistentStatusV1 = obj(PERSISTENT_FIELDS);
+export const PersistentStatus = obj({ ...PERSISTENT_FIELDS, hostedRequired: opt(bool()) });
 
 /** A conversation's persistent-reasoning state (see `PersistentStatus`). */
 export type PersistentStatus = Static<typeof PersistentStatus>;

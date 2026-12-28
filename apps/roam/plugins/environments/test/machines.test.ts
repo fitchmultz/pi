@@ -51,6 +51,7 @@ beforeEach(async () => {
 	const one = await n.host.get(OneThing, { kind: ThisDevice.name }, context);
 	device = await until(one.thing, (thing) => thing !== "", within("This device", context));
 	one.release();
+	await n.things.rename({ thing: device, name: "Test server" }, context);
 });
 
 afterEach(() => n.close());
@@ -106,8 +107,8 @@ describe("the rows", () => {
 				},
 				{
 					machine: device,
-					name: "This device",
-					sortName: "this device",
+					name: "Test server",
+					sortName: "test server",
 					access: "use",
 					agentsWork: true,
 					status: "ready",
@@ -126,7 +127,7 @@ describe("the rows", () => {
 			assert.deepEqual(
 				(await rowsNow(picker, ctx)).map(({ machine }) => machine),
 				[...[alpha, twin].sort(), eclair, device, zed],
-				"alpha (two, by id), Éclair, This device, Zed",
+				"alpha (two, by id), Éclair, Test server, Zed",
 			);
 		});
 	});
@@ -243,8 +244,8 @@ describe("who may hold it", () => {
 			assert.deepEqual(await rowsNow(picker, ctx), [
 				{
 					machine: device,
-					name: "This device",
-					sortName: "this device",
+					name: "Test server",
+					sortName: "test server",
 					access: "use",
 					agentsWork: true,
 					status: "ready",

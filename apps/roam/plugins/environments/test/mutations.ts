@@ -55,8 +55,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "This device is made only by its plugin",
 		file: `${E}/contract.ts`,
-		find: '\tseed: { name: "This device", input: {} },\n\tinput: obj({}),',
-		replace: '\tseed: { name: "This device", input: {} },\n\tmake: { atLeast: "editor" },\n\tinput: obj({}),',
+		find: '\tseed: { name: "Roam server", input: {} },\n\tinput: obj({}),',
+		replace: '\tseed: { name: "Roam server", input: {} },\n\tmake: { atLeast: "editor" },\n\tinput: obj({}),',
 		tests: SERVER,
 		fails: "This device never",
 	},

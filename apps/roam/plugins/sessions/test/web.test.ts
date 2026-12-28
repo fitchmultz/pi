@@ -33,6 +33,7 @@ import {
 	releaseFrames,
 	THINGS_PROBE,
 } from "../../../test/page-tools.ts";
+import { SERVER_NAME } from "../../../test/support.ts";
 import { eventually } from "../../../test/until.ts";
 import { type SessionDefaultsId, SessionDefaultsKind } from "../contract.ts";
 import { DefaultsStore } from "../defaults.ts";
@@ -90,7 +91,7 @@ describe("the sessions plugin's page side", { skip: BROWSER_SKIP }, () => {
 			await formDrawn(browser);
 			assert.equal(
 				await browser.evaluate(`document.querySelector(${JSON.stringify(FOLDER)}).textContent`),
-				"Scratch folder · This device",
+				`Scratch folder · ${SERVER_NAME}`,
 			);
 			// The folder's and the model's rows are what the keyboard marks: Elanor's halo over the whole row (its item),
 			// inset, and no ring around the value.
@@ -102,7 +103,7 @@ describe("the sessions plugin's page side", { skip: BROWSER_SKIP }, () => {
 				(value) => value?.location?.kind === "folder" && value.location.location.folder === join(home, "code"),
 			);
 			await browser.wait(
-				`document.querySelector(${JSON.stringify(FOLDER)})?.textContent === "~/code · This device"`,
+				`document.querySelector(${JSON.stringify(FOLDER)})?.textContent === ${JSON.stringify(`~/code · ${SERVER_NAME}`)}`,
 			);
 			await browser.click("[data-sessions-shared]");
 			const saved = await eventually(

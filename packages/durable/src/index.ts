@@ -1,3 +1,6 @@
+/** Compaction accepts "auto" to select the resolved model's native summary scope. */
+export const SUPPORTS_AUTO_PROVIDER_SUMMARY = true;
+
 export type { NativeWatchCall, WatchCall, WatchEnd, WatchHandle } from "@earendil-works/chord/watch";
 export {
 	calculateReplayContextTokens as calculateContextTokens,
@@ -31,6 +34,7 @@ export {
 	DEFAULT_PROGRESS_POLICY,
 	DEFAULT_RESTART_LIMIT,
 	DEFAULT_RETRY_POLICY,
+	requiresHostedPersistence,
 	resolveCompactionPolicy,
 } from "./harness/agent.ts";
 export {

@@ -8,6 +8,7 @@ import {
 	arr,
 	bool,
 	EpochMs,
+	evolveTable,
 	type GroupId,
 	ItemKey,
 	int,
@@ -445,11 +446,14 @@ export const PolicyPushed = thingsPlugin.table("policy-pushed", {
 });
 
 /** The install's default app (row `home`; `DefaultApp`): its app id, set by an owner. No row: none set. */
-export const HomeMark = thingsPlugin.table("home", {
+const HomeMarkV1 = thingsPlugin.table("home", {
 	version: 1,
 	columns: { mark: str(), app: str<ViewId>() },
 	key: ["mark"],
 });
+
+/** Older rows had no provenance. An offer matching one identifies its fallback without changing the app. */
+export const HomeMark = evolveTable(HomeMarkV1, (t) => t.add("offered", opt(bool())));
 
 /**
  * What a write tells besides the rows it changed (those the caches' feed tells the World): the things it removed (their

@@ -407,7 +407,7 @@ const SERVER_MAKE_OPTIONS = {
 export const MadePending = obj({ thing: ThingOrWorkspaceId, attempts: int(), error: opt(str()) });
 
 /** The install's default app, its one row (`DefaultApp`). */
-export const HomeRow = obj({ app: str<ViewId>() });
+export const HomeRow = obj({ app: str<ViewId>(), offered: bool() });
 
 /**
  * A record a plugin binds to a thing (`ThingRecords`): the plugin owning it, its token (unique across owners) and the

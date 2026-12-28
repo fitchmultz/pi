@@ -507,7 +507,7 @@ export class ConversationSettings {
 			for (const item of deferredInherited) await resolveDeferred(item);
 		}
 		for (const [id, state] of explicitWrites) await writeExplicitPersistence(tx, id, state);
-		for (const [id, change] of changes) await configure(tx, id, change);
+		for (const [id, change] of changes) await configure(tx, id, change, from.models);
 		// The last step, once every write is staged: nothing that changed while it read, queued or staged lets an older
 		// pair through (a commit that returns publishes what it staged; one that throws, nothing).
 		if (

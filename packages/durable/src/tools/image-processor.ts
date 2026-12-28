@@ -18,10 +18,17 @@ export type ImageLimits = {
 
 export const DEFAULT_IMAGE_LIMITS: ImageLimits = { maxWidth: 2000, maxHeight: 2000, maxBytes: 4.5 * 1024 * 1024 };
 
+const ORIGINAL_SIZE = {
+	maxWidth: Number.MAX_SAFE_INTEGER,
+	maxHeight: Number.MAX_SAFE_INTEGER,
+	maxBytes: Number.MAX_SAFE_INTEGER,
+};
+
 /** The limits of images sent to `model`: its `inputLimits.images.resize`, each absent one `DEFAULT_IMAGE_LIMITS`'s. */
-export function imageLimits(model: Model<Api> | undefined): ImageLimits {
+export function imageLimits(model: Model<Api> | undefined, autoResize = true): ImageLimits {
 	const images = model?.inputLimits?.images;
-	const resize = images?.resize;
+	// The request budget still enforces hard provider limits after images enter the transcript.
+	const resize = autoResize ? images?.resize : ORIGINAL_SIZE;
 	return {
 		maxWidth: resize?.maxWidth ?? DEFAULT_IMAGE_LIMITS.maxWidth,
 		maxHeight: resize?.maxHeight ?? DEFAULT_IMAGE_LIMITS.maxHeight,
