@@ -27,7 +27,7 @@ jobs:
       mac-matrix: ${{ steps.scope.outputs.mac-matrix }}
       mac-suites: ${{ steps.scope.outputs.mac-suites }}
       skip-runtime: ${{ steps.scope.outputs.runtime == 'false' || steps.reuse.outputs.verified == 'true' }}
-      skip-mac: ${{ steps.scope.outputs.mac-suites == '' || steps.reuse.outputs.verified == 'true' }}
+      skip-mac: ${{ steps.scope.outputs.mac-suites == '' }}
       skip-matrix: ${{ steps.scope.outputs.docs-only == 'true' || steps.reuse.outputs.verified == 'true' }}
     steps:
       - name: Checkout ${{ github.sha }}

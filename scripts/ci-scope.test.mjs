@@ -375,6 +375,8 @@ await test("PIF-365: the capacity request and the hosted matrix use the same sel
 	assert.match(expectString(capacity.if), /needs\.scope\.outputs\.skip-mac == 'false'/);
 	assert.match(expectString(workflowJob(workflow, "test-mac").if), /needs\.scope\.outputs\.skip-mac == 'false'/);
 	assert.match(expectString(workflowJob(workflow, "mcp-conformance").if), /needs\.scope\.outputs\.skip-runtime == 'false'/);
+	// Reused PR trees ran narrowed Darwin macOS tests, so main pushes must only skip macOS when mac-suites is empty.
+	assert.equal(expectString(expectRecord(workflowJob(workflow, "scope").outputs)["skip-mac"]), "${{ steps.scope.outputs.mac-suites == '' }}");
 });
 
 await test("restricts the Linux and macOS matrices independently when all changed paths are classified", (t) => {
@@ -759,6 +761,10 @@ await test("ci-gate accepts a verified matrix skip and independent macOS skip wh
 		{ SCOPE_RESULT: "failure" }, { BUILD_CHECK_RESULT: "skipped" }, { MCP_RESULT: "failure" },
 		{ SKIP_MATRIX: "false" }, { TEST_RESULT: "cancelled" },
 	]) {assert.equal(check(changes), 1);}
+
+	// Reused Linux PR pushes still require full macOS when affected macOS suites exist.
+	assert.equal(check({ SKIP_MATRIX: "true", SKIP_RUNTIME: "true", SKIP_MAC: "false", TEST_RESULT: "skipped", MCP_RESULT: "skipped", MAC_TEST_RESULT: "skipped" }), 1);
+	assert.equal(check({ SKIP_MATRIX: "true", SKIP_RUNTIME: "true", SKIP_MAC: "false", TEST_RESULT: "skipped", MCP_RESULT: "skipped", MAC_TEST_RESULT: "success" }), 0);
 
 	const hosted = { SKIP_MATRIX: "false", SKIP_RUNTIME: "false", SKIP_MAC: "false", TEST_RESULT: "success", MAC_TEST_RESULT: "success" };
 	assert.equal(check({ ...hosted, MCP_RESULT: "skipped" }), 1);
