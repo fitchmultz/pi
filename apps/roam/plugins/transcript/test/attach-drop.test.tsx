@@ -276,17 +276,12 @@ describe("the view's drop zone", () => {
 		assert.equal(attachedA[0]![0]!.name, "clip.mp4");
 		assert.equal(attachedB.length, 1);
 
-		// When the most recently active pane (A) becomes non-attachable, body paste falls back to eligible pane B.
+		// A visible pane that cannot attach must not divert the paste into a different conversation.
 		handleA.current = { quote: NOTHING, attach: undefined, insert: NOTHING, fill: NOTHING };
 		const doc = new File(["pdf"], "notes.pdf", { type: "application/pdf" });
-		assert.equal(
-			pasteOn(document.body, [doc]),
-			true,
-			"body paste falls back to eligible pane B when A is ineligible",
-		);
+		assert.equal(pasteOn(document.body, [doc]), false, "visible pane A still owns the paste");
 		assert.equal(attachedA.length, 1);
-		assert.equal(attachedB.length, 2);
-		assert.equal(attachedB[1]![0]!.name, "notes.pdf");
+		assert.equal(attachedB.length, 1);
 
 		// When pane B is hidden via CSS (`display: none`) and pane A is attachable again, body paste routes to visible pane A.
 		handleA.current = {
@@ -306,6 +301,6 @@ describe("the view's drop zone", () => {
 		);
 		assert.equal(attachedA.length, 2);
 		assert.equal(attachedA[1]![0]!.name, "note.wav");
-		assert.equal(attachedB.length, 2);
+		assert.equal(attachedB.length, 1);
 	});
 });

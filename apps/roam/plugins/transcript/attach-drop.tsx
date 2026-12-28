@@ -77,7 +77,8 @@ export function AttachDropZone({ to, children }: AttachDropProps) {
 			for (let i = activeOrder.length - 1; i >= 0; i--) {
 				const candidate = activeOrder[i]!;
 				const entry = mountedZones.get(candidate);
-				if (entry?.visible() && entry.canAttach()) {
+				if (entry?.visible()) {
+					if (!entry.canAttach()) return;
 					activeTarget = candidate;
 					break;
 				}

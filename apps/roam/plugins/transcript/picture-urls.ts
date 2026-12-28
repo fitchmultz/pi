@@ -217,7 +217,10 @@ export class PictureUrls {
 		entry.opening = true;
 		const generation = ++entry.generation;
 		this.#load(item, entry, run, generation).catch((error: unknown) => {
-			if (entry.generation === generation) this.#failed(entry, error);
+			if (entry.generation === generation) {
+				entry.opening = false;
+				this.#failed(entry, error);
+			}
 		});
 	}
 
