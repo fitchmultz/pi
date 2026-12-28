@@ -43,20 +43,23 @@ function ListedSkills(props: ListedProps<SourceItem<SkillSubject>>) {
 	const { scope, at, where } = props;
 	const { t } = useMessages(messages);
 	const location = { workspace: scope.workspace, machine: at.machine, folder: at.folder };
-	const hold = useHeld(SkillsList, location, ["looked"]);
-	// Before a session has a worker the same location hold also reads the server facet's contributions.
-	const start = useHeld(SkillsList, where.session === undefined ? location : undefined, ["bundled"]);
 	const bundled = useHeld(BundledSkills, where.session === undefined ? undefined : { session: where.session }, [
 		"skills",
 	]);
+	const hold = useHeld(SkillsList, location, ["looked"]);
+	// Before a session has a worker the same location hold also reads the server facet's contributions.
+	const start = useHeld(SkillsList, where.session === undefined ? location : undefined, ["bundled"]);
 	const serverHints = start.kind === "ready" ? start.held.data.bundled : undefined;
 	const hints = bundled.kind === "ready" ? bundled.held.data.skills : serverHints;
 	const looked = hold.kind === "ready" ? hold.held.data.looked : undefined;
 	const switches = useSwitchesInEffect(scope.workspace, SkillsKind);
 	const filesystem = useListed(hold, looked, switches, offeredOf, t("skillsFailed"));
 	const listed = useMemo((): Listed<SkillHint> => {
-		if (hints === undefined || hints.length === 0 || filesystem.kind === "waiting") {
+		if (hints === undefined || hints.length === 0) {
 			return filesystem;
+		}
+		if (filesystem.kind === "waiting") {
+			return { kind: "partial", entries: hints };
 		}
 		const entries = filesystem.kind === "ready" ? filesystem.entries : [];
 		const taken = new Set(entries.map(({ name }) => name));

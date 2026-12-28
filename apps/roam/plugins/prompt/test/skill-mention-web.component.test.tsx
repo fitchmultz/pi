@@ -11,6 +11,7 @@ import { waitFor } from "@testing-library/dom";
 import { pick, write } from "../../../test/mentions-page.tsx";
 import { present } from "../../../test/world-page.tsx";
 import { SkillsKind } from "../contract.ts";
+import { SkillsList } from "../skills-list.ts";
 import { promptComposer, turned, WORK } from "./prompt-world.tsx";
 
 /** The project skill's file, where the session works. */
@@ -48,12 +49,22 @@ describe("a skill mention", () => {
 			viewport: DESKTOP,
 			files: { ...FILES, ".config/pi/skills/commit/SKILL.md": "---\ndescription: Home commit.\n---\n" },
 		});
+		page.frames.gate(SkillsList.name);
 		await write(page, "use @");
 		const hint = (name: string, description: string) => {
 			const rows = document.querySelectorAll(`[data-suggestions]:not([data-stale]) [data-suggestion="${name}"]`);
 			assert.equal(rows.length, 1, `one ${name} suggestion`);
 			assert.ok(rows[0]?.textContent?.includes(description), `expected ${description}`);
 		};
+		try {
+			await waitFor(() => {
+				assert.ok(page.frames.held().some((frame) => frame.kind === "hold" && frame.contract === SkillsList.name));
+				hint("lyrics", "Write lyrics.");
+				hint("review", "Plugin review.");
+			});
+		} finally {
+			page.frames.release();
+		}
 		await waitFor(() => {
 			hint("lyrics", "Write lyrics.");
 			hint("guide", "Read the guide.");
