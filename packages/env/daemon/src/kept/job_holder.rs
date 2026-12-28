@@ -21,6 +21,8 @@ const INTERRUPTED: &str = "job holder exited unexpectedly";
 const CHUNK: u64 = 256 * 1024;
 const LOG_LIMIT: u64 = 1024 * 1024;
 const CHECK_INTERVAL: Duration = Duration::from_secs(5);
+/// How long to wait before retrying a claim check whose ownership is still unresolved.
+const CLAIM_RETRY: Duration = Duration::from_millis(10);
 
 struct State {
     job: Value,
@@ -520,28 +522,35 @@ impl Holder {
     }
 
     /// Whether this holder owns the claim path, reacquiring it if a cleaner removed it and no other holder has it.
+    /// Retries while a concurrent removal or replacement leaves ownership unresolved instead of abandoning the record.
     fn ensure_claim(&self) -> bool {
-        if self.relinquished.load(Ordering::SeqCst) {
-            return false;
-        }
-        let mut claim = self.claim.lock().unwrap();
-        if self.holds_claim(&claim) {
-            return true;
-        }
-        if place::claim_folder(&self.folder, &self.scope).is_err() {
-            return false;
-        }
-        match jobs::reclaim(&self.folder, &self.file) {
-            Ok(jobs::Claim::Acquired(reclaimed)) => {
-                *claim = reclaimed;
-                true
+        loop {
+            if self.relinquished.load(Ordering::SeqCst) {
+                return false;
             }
-            Ok(jobs::Claim::Foreign) => {
-                // Another holder owns this id now; never take over its record if it is later removed.
-                self.relinquished.store(true, Ordering::SeqCst);
-                false
+            let mut claim = self.claim.lock().unwrap();
+            if self.holds_claim(&claim) {
+                return true;
             }
-            Ok(jobs::Claim::Retry) | Err(_) => false,
+            if place::claim_folder(&self.folder, &self.scope).is_err() {
+                return false;
+            }
+            match jobs::reclaim(&self.folder, &self.file) {
+                Ok(jobs::Claim::Acquired(reclaimed)) => {
+                    *claim = reclaimed;
+                    return true;
+                }
+                Ok(jobs::Claim::Foreign) => {
+                    // Another holder owns this id now; never take over its record if it is later removed.
+                    self.relinquished.store(true, Ordering::SeqCst);
+                    return false;
+                }
+                Ok(jobs::Claim::Retry) => {
+                    drop(claim);
+                    thread::sleep(CLAIM_RETRY);
+                }
+                Err(_) => return false,
+            }
         }
     }
 
@@ -1011,10 +1020,49 @@ mod tests {
             .open(&claim_path)
             .unwrap();
         temporary.try_lock().unwrap();
-        // The claim is briefly locked while the record still names this holder: retry, do not relinquish.
-        assert!(!holder.ensure_claim());
-        drop(temporary);
+        let release = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(50));
+            drop(temporary);
+        });
+        // The claim is briefly locked while the record still names this holder: wait, do not relinquish.
         assert!(holder.ensure_claim());
+        assert!(holder.owns_claim());
+        assert!(!holder.relinquished.load(Ordering::SeqCst));
+        release.join().unwrap();
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn terminal_publication_retries_a_temporary_claim_lock() {
+        let scope = place::new_id();
+        let id = "terminal-contended";
+        let (holder, folder, file, _listener) = finished_holder(&scope, id);
+        let claim_path = place::claim(&folder, &file);
+        let metadata_path = place::metadata(&folder, &file);
+        fs::remove_file(&claim_path).unwrap();
+        fs::write(
+            &metadata_path,
+            json!({"id": id, "scope": scope, "fileId": file, "holder": std::process::id(), "state": "running", "endedAt": null})
+                .to_string(),
+        )
+        .unwrap();
+        let temporary = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&claim_path)
+            .unwrap();
+        temporary.try_lock().unwrap();
+        let release = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(100));
+            drop(temporary);
+        });
+        holder.finish("exited", None, None);
+        release.join().unwrap();
+        let saved = jobs::metadata(&folder, &file).unwrap().unwrap();
+        assert_eq!(saved["state"], "exited");
+        assert!(saved["endedAt"].is_u64());
         assert!(holder.owns_claim());
         fs::remove_dir_all(folder).unwrap();
     }

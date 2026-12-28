@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { once } from "node:events";
 import {
 	chmodSync,
@@ -174,6 +175,39 @@ function alive(pid: number): boolean {
 		}
 	}
 	return true;
+}
+
+/** Hold an exclusive `flock` on `path` from another process; resolves once locked and returns its release function. */
+async function holdExclusiveLock(path: string): Promise<() => Promise<void>> {
+	const ready = `${path}.locked`;
+	const holder = spawn(
+		"perl",
+		[
+			"-e",
+			`use Fcntl qw(:flock);
+open(my $f, ">>", $ARGV[0]) or die $!;
+flock($f, LOCK_EX) or die $!;
+open(my $r, ">", $ARGV[1]) or die $!;
+close($r);
+<STDIN>;`,
+			path,
+			ready,
+		],
+		{ stdio: ["pipe", "ignore", "inherit"] },
+	);
+	const release = async (): Promise<void> => {
+		holder.stdin.end();
+		if (holder.exitCode === null && holder.signalCode === null) {
+			await once(holder, "exit");
+		}
+	};
+	try {
+		await expect.poll(() => existsSync(ready), { timeout: 5000 }).toBe(true);
+	} catch (error) {
+		holder.kill("SIGKILL");
+		throw error;
+	}
+	return release;
 }
 
 interface ParsedMetadata {
@@ -675,12 +709,21 @@ describe("kept jobs", () => {
 			const jobPid = job.pid;
 			const owned = new Set([jobPid, metadata.holder]);
 			rmSync(claim);
+			let releaseLock: (() => Promise<void>) | undefined;
 			try {
+				releaseLock = await holdExclusiveLock(claim);
 				writeFileSync(stopFile, "go");
-				const finished = await waitJob(connection, scope, job.id);
-				expect(finished).toMatchObject({ state: "exited", exitCode: 0, error: null });
 				await expect.poll(() => alive(jobPid), { timeout: 5000 }).toBe(false);
 				owned.delete(jobPid);
+				// The temporary lock outlives the job's exit: the holder must retry terminal publication.
+				await new Promise((done) => {
+					setTimeout(done, 500);
+				});
+				expect(alive(metadata.holder)).toBe(true);
+				await releaseLock();
+				releaseLock = undefined;
+				const finished = await waitJob(connection, scope, job.id);
+				expect(finished).toMatchObject({ state: "exited", exitCode: 0, error: null });
 				const saved: unknown = JSON.parse(readFileSync(path, "utf8"));
 				if (!isJsonObject(saved)) {
 					throw new Error("missing job metadata");
@@ -690,6 +733,9 @@ describe("kept jobs", () => {
 				expect(saved.error).toBeNull();
 				expect(existsSync(claim)).toBe(true);
 			} finally {
+				if (releaseLock !== undefined) {
+					await releaseLock();
+				}
 				writeFileSync(stopFile, "go");
 				for (const pid of owned) {
 					if (alive(pid)) {
