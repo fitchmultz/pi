@@ -737,40 +737,51 @@ impl Holder {
         &self,
         reason: &str,
         status: Option<std::process::ExitStatus>,
-        mut error: Option<String>,
+        error: Option<String>,
     ) {
         let synced = self
             .log
             .as_ref()
             .map_or(Ok(()), |log| log.lock().unwrap().sync_all());
-        let job = {
-            let mut state = self.state.lock().unwrap();
-            if let Err(e) = synced {
-                // Live bytes were never promised durable before this first flush.
-                state.job["end"] = json!(0);
-                error = Some(e.to_string());
-            }
-            state.job["endedAt"] = json!(now());
-            state.job["state"] = json!(if error.is_some() { "failed" } else { reason });
-            state.job["error"] = json!(error);
-            state.job["exitCode"] = json!(status.map(sys::exit_code));
-            state.job["signal"] = json!(status.and_then(sys::exit_signal));
-            state.job.clone()
-        };
-        // Reacquire a removed claim before publishing the terminal state; another holder owns the record if not.
-        // Retry without holding the state lock so readers stay unblocked until ownership resolves or the job expires.
-        let ended_at = job["endedAt"].as_u64().unwrap();
+        let log_error = synced.err().map(|e| e.to_string());
+        let ended_at = now();
+        let apply_terminal =
+            |state: &mut State, error: Option<String>, log_error: Option<String>| {
+                let mut error = error;
+                if let Some(e) = log_error {
+                    // Live bytes were never promised durable before this first flush.
+                    state.job["end"] = json!(0);
+                    error = Some(e);
+                }
+                state.job["endedAt"] = json!(ended_at);
+                state.job["state"] = json!(if error.is_some() { "failed" } else { reason });
+                state.job["error"] = json!(error);
+                state.job["exitCode"] = json!(status.map(sys::exit_code));
+                state.job["signal"] = json!(status.and_then(sys::exit_signal));
+                state.job.clone()
+            };
+        let mut pending_error = error;
+        let mut pending_log_error = log_error;
+        let mut job: Option<Value> = None;
+        // Resolve claim ownership before exposing terminal state so waiters cannot observe an unpublished result
+        // while this first attempt can still publish immediately.
+        let mut next_claim = Some(self.ensure_claim());
         loop {
-            match self.ensure_claim() {
+            match next_claim.take().unwrap_or_else(|| self.ensure_claim()) {
                 ClaimState::Owned => {
                     let mut state = self.state.lock().unwrap();
-                    if self.relinquished.load(Ordering::SeqCst)
-                        || remaining(ended_at, now()).is_zero()
-                    {
-                        self.changed.notify_all();
-                        break;
+                    if job.is_none() {
+                        job = Some(apply_terminal(
+                            &mut state,
+                            pending_error.take(),
+                            pending_log_error.take(),
+                        ));
                     }
-                    if let Err(e) = self.write_metadata(job.clone())
+                    let unpublished = self.relinquished.load(Ordering::SeqCst)
+                        || remaining(ended_at, now()).is_zero()
+                        || !self.owns_claim();
+                    if !unpublished
+                        && let Err(e) = self.write_metadata(job.as_ref().unwrap().clone())
                         && !self.relinquished.load(Ordering::SeqCst)
                     {
                         state.job["state"] = json!("failed");
@@ -780,11 +791,29 @@ impl Holder {
                     break;
                 }
                 ClaimState::Lost => {
+                    let mut state = self.state.lock().unwrap();
+                    if job.is_none() {
+                        let _ = apply_terminal(
+                            &mut state,
+                            pending_error.take(),
+                            pending_log_error.take(),
+                        );
+                    }
                     self.changed.notify_all();
                     break;
                 }
                 ClaimState::Retry => {
-                    self.changed.notify_all();
+                    {
+                        let mut state = self.state.lock().unwrap();
+                        if job.is_none() {
+                            job = Some(apply_terminal(
+                                &mut state,
+                                pending_error.take(),
+                                pending_log_error.take(),
+                            ));
+                        }
+                        self.changed.notify_all();
+                    }
                     #[cfg(test)]
                     self.claim_retries.fetch_add(1, Ordering::SeqCst);
                     let left = remaining(ended_at, now());
