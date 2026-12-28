@@ -6,13 +6,18 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { DESKTOP, PHONE, type Viewport } from "@earendil-works/pi-roam/v1/testing";
+import { sessionOf } from "@earendil-works/pi-roam/v1";
+import { Machine } from "@earendil-works/pi-roam/v1/environments";
+import { DESKTOP, ids, PHONE, type Viewport } from "@earendil-works/pi-roam/v1/testing";
+import type { Found } from "@earendil-works/pi-roam/v1/web/mentions";
 import { waitFor } from "@testing-library/dom";
 import { pick, write } from "../../../test/mentions-page.tsx";
 import { present } from "../../../test/world-page.tsx";
 import { SkillsKind } from "../contract.ts";
-import { SkillsList } from "../skills-list.ts";
-import { promptComposer, turned, WORK } from "./prompt-world.tsx";
+import type { SkillSubject } from "../skill-mention.ts";
+import { ListedSkills } from "../skill-mention-web.tsx";
+import { BundledSkills, SkillsList } from "../skills-list.ts";
+import { promptComposer, promptPage, thisDevice, turned, WORK } from "./prompt-world.tsx";
 
 /** The project skill's file, where the session works. */
 const FILES = {
@@ -31,7 +36,66 @@ const chipped = () =>
 		),
 	);
 
+/** Observe the source's own reports, including `done` and machine failures the menu only shows on empty queries. */
+async function reports() {
+	const { page, session, work } = await promptPage({ files: FILES });
+	const at = { kind: "at", machine: ids.thing(await thisDevice(page), Machine), folder: work } as const;
+	const found: Found<SkillSubject>[] = [];
+	const report = (result: Found<SkillSubject>) => {
+		found.push(result);
+	};
+	const render = (place: "start" | "session") => {
+		const where = place === "start" ? { workspace: session } : { workspace: session, session: sessionOf(session) };
+		page.render(<ListedSkills where={where} scope={{ workspace: session }} at={at} report={report} query="" />);
+	};
+	return { page, found, render };
+}
+
 describe("a skill mention", () => {
+	it("keeps looking for plugin skills when the filesystem is already warm", async () => {
+		const { page, found, render } = await reports();
+		const projectListed = () => assert.ok(found.at(-1)?.items.some(({ hint }) => hint === "Reviews code."));
+		render("start");
+		await waitFor(projectListed);
+		found.length = 0;
+		page.frames.gate(BundledSkills.name);
+		try {
+			render("session");
+			await waitFor(projectListed);
+			assert.equal(found.at(-1)?.done, false);
+		} finally {
+			page.frames.release();
+		}
+		await waitFor(() => assert.ok(found.at(-1)?.items.some(({ label }) => label === "lyrics")));
+		assert.equal(found.at(-1)?.done, true);
+	});
+
+	it("reports a filesystem failure alongside available plugin skills", async () => {
+		const { page, found, render } = await reports();
+		page.calls.refuseHolds(SkillsList, "machine offline");
+		render("session");
+		await waitFor(() => assert.ok(found.at(-1)?.items.some(({ label }) => label === "lyrics")));
+		assert.ok(found.at(-1)?.error);
+	});
+
+	it("binds a plugin suggestion picked before a same-name project skill arrives", async () => {
+		const { page, sent } = await open(DESKTOP, "session");
+		page.frames.gate(SkillsList.name);
+		try {
+			await write(page, "use @revi");
+			await pick(page, "review");
+			await chipped();
+		} finally {
+			page.frames.release();
+		}
+		await page.user.click(await present("[data-composer-send]"));
+		await waitFor(() => assert.equal(sent.length, 1));
+		assert.deepEqual(
+			sent[0]?.filter((part) => typeof part !== "string").map(({ subject }) => subject),
+			[{ name: "review", source: "plugin" }],
+		);
+	});
+
 	it("offers manual plugin skills in the first message before a session exists", async () => {
 		const { page } = await open(DESKTOP, "start");
 		await write(page, "use @lyri");
@@ -83,7 +147,7 @@ describe("a skill mention", () => {
 		await waitFor(() => assert.equal(sent.length, 1));
 		assert.deepEqual(
 			sent[0]?.filter((part) => typeof part !== "string"),
-			[{ kind: "mention", type: "pi.prompt.skill", label: "lyrics", subject: { name: "lyrics" } }],
+			[{ kind: "mention", type: "pi.prompt.skill", label: "lyrics", subject: { name: "lyrics", source: "plugin" } }],
 		);
 	});
 

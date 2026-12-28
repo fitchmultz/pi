@@ -29,6 +29,7 @@ import {
 	type TableItem,
 	until,
 	Workspace,
+	withCancel,
 } from "@earendil-works/pi-roam/v1";
 import { Machine, ThisDevice } from "@earendil-works/pi-roam/v1/environments";
 import type { ExpandedMention } from "@earendil-works/pi-roam/v1/harness";
@@ -250,6 +251,50 @@ await describe("PluginSkills", async () => {
 				}
 			}
 			await complete(dir);
+		}),
+
+		it("skips remote cleanup after cancellation and bounds cleanup of an interrupted publish", async (t) => {
+			const root = await mkdtemp(join(process.env.TMPDIR ?? "/tmp", "pi-roam-skill-cleanup-"));
+			t.after(() => rm(root, { recursive: true, force: true }));
+			const held = new SkillsHeld();
+			const skill = { id: "guide", text: skillDoc("description: Guide.") };
+			held.attachPlugins(
+				new Box(new Map([["acme", { plugin: "acme", value: [skill] }]])),
+				new Box<MachineUploader>({ folder: async () => root }),
+			);
+			const turn = withCancel(context);
+			const cleanups: Context[] = [];
+			const env = new (class extends CountingRemoteEnv {
+				override async renameFile(from: string, _to: string, ctx: Context) {
+					if (ctx === turn.context) {
+						turn.cancel();
+					}
+					return { ok: false as const, error: new FileError("permission_denied", "denied", from) };
+				}
+				override remove(...args: Parameters<NodeExecutionEnv["remove"]>) {
+					cleanups.push(args[2]);
+					return super.remove(...args);
+				}
+			})(root, "pi-env:remote");
+			assert.deepEqual(await held.bundled(env, turn.context), []);
+			assert.equal(env.writeFileCalls, 1);
+			assert.equal(cleanups.length, 0, "no new request on an aborted link");
+			assert.deepEqual(await held.bundled(env, context), []);
+			assert.equal(cleanups.length, 1);
+			assert.ok(cleanups.at(0)?.abortSignal !== undefined, "cleanup on a live link has a deadline");
+
+			// A remote remove checks the signal before dispatch, but may still be in flight when the turn ends.
+			const closing = withCancel(context);
+			const pending = Promise.withResolvers<Awaited<ReturnType<NodeExecutionEnv["remove"]>>>();
+			t.mock.method(env, "remove", () => {
+				closing.cancel();
+				return pending.promise;
+			});
+			try {
+				assert.deepEqual(await held.bundled(env, closing.context), []);
+			} finally {
+				pending.resolve({ ok: true, value: undefined });
+			}
 		}),
 
 		it("uses the skill folder as a fallback name and skips text without a description", () => {
@@ -633,7 +678,8 @@ await describe("PluginSkills", async () => {
 				}, done);
 			};
 
-			const expandMention = async (name: string): Promise<ExpandedMention> => {
+			const expandMention = async (name: string, source?: "plugin"): Promise<ExpandedMention> => {
+				const subject = source === undefined ? { name } : { name, source };
 				await activeHarness.harness(context);
 				const { mentions } = await activeHarness.host.root(
 					async (ctx) =>
@@ -641,9 +687,7 @@ await describe("PluginSkills", async () => {
 							{
 								conversation: ROOT_CONVERSATION,
 								text: `@${name}`,
-								mentions: [
-									{ type: SkillMention.name, subject: { name }, label: name, at: 0, end: name.length + 1 },
-								],
+								mentions: [{ type: SkillMention.name, subject, label: name, at: 0, end: name.length + 1 }],
 								deadline: epochPlus(epochNow(), 30_000),
 							},
 							ctx,
@@ -675,6 +719,8 @@ await describe("PluginSkills", async () => {
 			);
 			assert.doesNotMatch(promptText, /Plugin review skill/);
 			assert.doesNotMatch(promptText, /secret-deploy/, "disable-model-invocation stays out of prompt");
+			assert.match(textOf(await expandMention("review")), /Project Review/);
+			assert.match(textOf(await expandMention("review", "plugin")), /From plugin\./);
 
 			const locMatch = promptText.match(
 				/<name>bundled-guide<\/name>\s*<description>[^<]+<\/description>\s*<location>([^<]+)<\/location>/,
@@ -734,6 +780,12 @@ await describe("PluginSkills", async () => {
 					sections.get("skills")?.includes("<name>bundled-guide</name>") === false,
 			);
 			assert.match(afterReload.get("skills") ?? "", /Added after reload\./);
+			await (await server.host.get(SkillsStore, {}, context)).set(
+				{ thing: skillsThing, switches: { user: true, project: true } },
+				context,
+			);
+			await askSections((sections) => sections.get("skills")?.includes("Project review skill.") === true);
+			assert.equal((await expandMention("review", "plugin")).mention.outcome, "unavailable");
 		}),
 	]);
 });

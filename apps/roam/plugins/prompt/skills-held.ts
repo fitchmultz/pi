@@ -8,13 +8,13 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
 	awaitWithContext,
-	BACKGROUND_CONTEXT,
 	type Context,
 	type NativeWatchable,
 	parentPath,
 	type Reference,
 	until,
 	type WorkspaceId,
+	withAbortSignal,
 	withCancel,
 } from "@earendil-works/pi-roam/v1";
 import type { ConversationKey, Location } from "@earendil-works/pi-roam/v1/harness";
@@ -348,7 +348,8 @@ async function publishFile(
 	}
 
 	const published = await atomicWrite(env, path, content, context);
-	if (published === "failed" || (published === "raced" && (await matches()) !== true)) return undefined;
+	if (published === "failed" || context.abortSignal?.aborted === true) return undefined;
+	if (published === "raced" && (await matches()) !== true) return undefined;
 	const written = await env.fileInfo(path, context);
 	if (!written.ok || written.value.kind !== "file" || written.value.size !== byteLength) return undefined;
 	return written.value.mtimeMs;
@@ -373,6 +374,11 @@ async function atomicWrite(
 		renamed = (await env.renameFile(tmp.value, path, context)).ok;
 		return renamed ? "published" : "raced";
 	} finally {
-		if (!renamed) await env.remove(tmp.value, { force: true }, BACKGROUND_CONTEXT);
+		if (!renamed && context.abortSignal?.aborted !== true) {
+			// A remote remove may stop checking cancellation once sent. Bound the wait as well as the request.
+			const cleanup = withAbortSignal(AbortSignal.timeout(1_000), context);
+			// Best effort: cleanup must not replace the original write or rename result.
+			await awaitWithContext(env.remove(tmp.value, { force: true }, cleanup), cleanup).catch(() => {});
+		}
 	}
 }

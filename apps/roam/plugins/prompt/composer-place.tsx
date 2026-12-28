@@ -84,7 +84,7 @@ export type Listed<E> =
 	| { readonly kind: "waiting" }
 	| { readonly kind: "nothing" }
 	| { readonly kind: "failed"; readonly error: string }
-	| { readonly kind: "partial" | "ready"; readonly entries: readonly E[] };
+	| { readonly kind: "partial" | "ready"; readonly entries: readonly E[]; readonly error?: string };
 
 /**
  * What the list `hold` (its look `looked` once ready) offers by `switches` (`offer` picks the entries of a find, once
@@ -128,7 +128,12 @@ export function useReportListed<I, E>(
 				return report({ query, items: [], done: true, error: listed.error });
 			case "partial":
 			case "ready":
-				return report({ query, items: match(listed.entries, query), done: listed.kind === "ready" });
+				return report({
+					query,
+					items: match(listed.entries, query),
+					done: listed.kind === "ready",
+					error: listed.error,
+				});
 		}
 	}, [listed, query, report, match]);
 }
