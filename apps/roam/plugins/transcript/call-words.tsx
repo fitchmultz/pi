@@ -131,15 +131,24 @@ export function NoteWords() {
 }
 
 /**
- * How a failed call failed, in a word: its card's (`cardWord`, "exit 1"), else "Failed"; "Interrupted" for one a
- * restart cut; none for a call that didn't fail.
+ * A call's standing in a word: how it failed (`cardWord`, "exit 1", else "Failed"), "Interrupted" for one a restart
+ * cut, "Canceled" for one stopped, "Waiting" for one parked; none for pending, running or done.
  */
-export function useFailureWord(status: CallStatus, cardWord: MessageData | undefined): string | undefined {
+export function useCallStatusWord(status: CallStatus, cardWord: MessageData | undefined): string | undefined {
 	const { t } = useMessages(messages);
 	const text = useMessageText();
-	if (status === "interrupted") return t("statusInterrupted");
-	if (status !== "error") return undefined;
-	return cardWord === undefined ? t("statusError") : text(cardWord);
+	switch (status) {
+		case "error":
+			return cardWord === undefined ? t("statusError") : text(cardWord);
+		case "interrupted":
+			return t("statusInterrupted");
+		case "cancelled":
+			return t("statusCancelled");
+		case "parked":
+			return t("statusParked");
+		default:
+			return undefined;
+	}
 }
 
 /** A quiet addition after a middle dot (a comma for screen readers). */

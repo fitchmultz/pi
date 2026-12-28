@@ -311,7 +311,8 @@ references, mentions' expansions emptied), `entries(query)` (earlier pages, at m
 and `media` (bounded byte ranges for the server),
 `submit({ parts, whenBusy, to?, requestId, expectedModel? })` (words and mentions; `whenBusy`, how it reaches the agent while it works:
 `steer`, at its next step, or `followUp`, once the run ended; `to`, chat mode's `people` or the default `agent`:
-"Chat mode" below), `withdraw({ item })` (takes back a queued input, by its item id in
+"Chat mode" below), `continueRun()` (Send: continues an idle conversation after a failed run without duplicating its
+user message), `withdraw({ item })` (takes back a queued input, by its item id in
 `pi.inbox`, through Durable's abort of a queued submission: `withdrawn`, or `gone` when the run already took it from the
 queue), `returned` (followed state: the caller's queued messages Stops withdrew, live, from the conversation's
 `ReturnsDoc`) and `take({ item })` (each taken back once), `abort()` (Stop), `compact({ instructions? })` (Configure:

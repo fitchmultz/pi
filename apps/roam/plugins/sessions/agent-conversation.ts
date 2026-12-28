@@ -196,6 +196,13 @@ export function serveAgentConversation(host: FacetHost<PiRoamPrincipal>): void {
 					if (chat !== undefined) await markHeard(opened, chat.upTo, ctx);
 					return null;
 				},
+				// Continues an idle conversation after a failed run without duplicating the user's message.
+				continueRun: async (ctx) => {
+					authorOf(ctx.principal);
+					const { conversation: opened } = await open(ctx);
+					await opened.submit({ type: "continue" }, ctx);
+					return null;
+				},
 				// Only its sender: the queued input's author is the caller (by person, so any of their sign-ins). Read from
 				// the followed view, which the page offered it from: an input placed or withdrawn since is not in it
 				// (`gone`), and one placed between that read and the abort is Durable's `already_placed`.

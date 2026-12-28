@@ -76,6 +76,9 @@ export const catalog = {
 		answerFailed: "답변 실패",
 		runFailed: "답변 없이 실행 종료",
 		pickModel: "모델 선택",
+		signInAgain: "다시 로그인",
+		signInProviderAgain: (provider: string) => `${provider}에 다시 로그인하세요.`,
+		signInAgainDetail: "이 제공자에 다시 로그인하세요.",
 		used: (tool: string, count: number) =>
 			count === 1 ? `${tool} 사용 완료` : `${tool} 사용 ${formatNumber(count)}번 완료`,
 		failures: (count: number) => `${formatNumber(count)}건 실패`,

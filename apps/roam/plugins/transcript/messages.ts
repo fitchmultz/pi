@@ -83,6 +83,9 @@ export const messages = transcriptPlugin.messages({
 		answerFailed: "The answer failed",
 		runFailed: "The run ended without an answer",
 		pickModel: "Pick a model",
+		signInAgain: "Sign in again",
+		signInProviderAgain: (provider: string) => `Sign in to ${provider} again.`,
+		signInAgainDetail: "Sign in to this provider again.",
 		/**
 		 * A run's summary's part for a tool without its own: its name and count ("Used web_fetch 3 times"); `place`: the
 		 * first of the parts, or a later one ("…, used web_fetch").

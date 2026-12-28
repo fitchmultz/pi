@@ -400,10 +400,16 @@ function Conversation(
 		return answer !== undefined && streamingParts(answer).text;
 	});
 	// That row as the run's line while the agent works: a new object only when one of them changes. At detail 1 words
-	// being written may still be a note of the run: its line goes on.
+	// being written may still be a note of the run: its line goes on. A trailing failed answer gets recovery actions
+	// while the conversation is idle and no live row supersedes it; a queued follow-up does not (Retry continues it).
 	const index = goingIndex(committed);
 	const line = committed[index]!;
-	const current = useMemo(() => goingRow(line, busy, answering && detail !== 1), [line, busy, answering, detail]);
+	const activeFailed =
+		!busy && line.kind === "failed" && index === committed.length - 1 && tail.every((row) => row.kind === "queued");
+	const current = useMemo(
+		() => (activeFailed ? { ...line, latest: true as const } : goingRow(line, busy, answering && detail !== 1)),
+		[line, activeFailed, busy, answering, detail],
+	);
 	const { handed } = props;
 	const rows = useMemo<readonly AnyRow[]>(() => {
 		const shown =

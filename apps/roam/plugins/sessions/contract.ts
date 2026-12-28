@@ -865,7 +865,8 @@ export const COMPACT_COMMAND = "compact";
  * One agent conversation of a session (the main one or a subagent's), on the session's worker, as the people let in on
  * the session's agent thing reach it: Durable's conversation view (`null` until it arrived, and for a key that is no
  * conversation of the session) with media as references, earlier pages and attachment ranges (Read), `submit` (Send:
- * every message, a turn, a steering message, a queued follow-up, a chat message to the people: `to`), `withdraw` (Send: a queued message taken back, only
+ * every message, a turn, a steering message, a queued follow-up, a chat message to the people: `to`), `continueRun`
+ * (Send: continue an idle conversation after a failed run without duplicating its user message), `withdraw` (Send: a queued message taken back, only
  * by its sender), `returned` and `take` (Send: the caller's queued messages Stops withdrew, live, each taken back
  * into a draft once, on any device), `abort` (Stop), `compact` (Configure: the earlier context summarized now, the
  * summary placed at once when idle, else at the run's next step) and `cancelCompaction` (Stop: one running compaction
@@ -887,6 +888,7 @@ export const AgentConversation = sessionsPlugin.remote("agent-conversation", {
 		mediaInfo: method(union([MediaRef, obj({ kind: lit("seek"), ref: MediaRef })]), MediaInfo),
 		media: method(MediaRequest, MediaChunk),
 		submit: method(Send),
+		continueRun: method(),
 		withdraw: method(Withdraw, Withdrawal),
 		take: method(obj({ item: int({ min: 1 }) }), bool()),
 		abort: method(),
@@ -896,7 +898,7 @@ export const AgentConversation = sessionsPlugin.remote("agent-conversation", {
 	},
 	ticks: {
 		read: { gives: ["view", "entries", "mediaInfo", "media"] },
-		send: { gives: ["submit", "withdraw", "returned", "take"] },
+		send: { gives: ["submit", "continueRun", "withdraw", "returned", "take"] },
 		stop: { gives: ["abort", "cancelCompaction"] },
 		configure: { gives: ["compact"] },
 	},

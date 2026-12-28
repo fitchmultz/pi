@@ -145,8 +145,8 @@ export type Row =
 			/** The committed text this marker can open. Checked once, not every time the row scrolls into view. */
 			readonly view?: "summary" | "note" | undefined;
 	  }
-	/** An answer that failed: its error, as a notice. */
-	| { readonly kind: "failed"; readonly key: string; readonly entry: EntryRecord };
+	/** An answer that failed: its error, as a notice (`latest` when it is the active trailing failure). */
+	| { readonly kind: "failed"; readonly key: string; readonly entry: EntryRecord; readonly latest?: true };
 
 /** A committed steps route target and the actual step that identifies it in the transcript. */
 type ActivityTarget = {
@@ -770,8 +770,14 @@ export function tailRows(
 	for (const input of slices.queued) {
 		if (showsQueuedInput(input)) rows.push({ kind: "queued", key: `q:${input.id}`, item: input.id });
 	}
-	// A stopped run shows as the "Stopped" marker of its committed answer; any other failure as a notice here.
-	if (slices.failure !== undefined && slices.failure.reason !== "aborted" && !slices.busy)
+	// A stopped run shows as the "Stopped" marker of its committed answer; a model error already shown by a trailing
+	// failed answer needs no second banner; any other failure shows as a notice here.
+	if (
+		slices.failure !== undefined &&
+		slices.failure.reason !== "aborted" &&
+		!slices.busy &&
+		!sameFailure(last, slices.failure)
+	)
 		rows.push({ kind: "run-failed", key: `rf:${slices.failure.taskId}` });
 	// Each row drawing the same as one before keeps that one's object (a queued input's row as another one leaves), so
 	// its memo row renders not; the array is the one before when every row is.
@@ -835,6 +841,17 @@ function goesOn(last: Row, fresh: boolean): boolean {
 		default:
 			return true;
 	}
+}
+
+/** Whether `last`, a committed failed answer, already reports `failure` (Durable records both for a model error). */
+function sameFailure(last: Row, failure: NonNullable<LiveSlices["failure"]>): boolean {
+	if (last.kind !== "failed" || failure.reason !== "model_error") return false;
+	const message = last.entry.model?.[0] as AssistantMessage | undefined;
+	const detail = failure.detail?.trim() ?? "";
+	const error = message?.errorMessage?.trim() ?? "";
+	return (
+		detail === "" || detail === error || (error === "" && detail === "Model response ended with stop reason error")
+	);
 }
 
 /** The start time of the response `row` shows, for a row of one (an answer, a stop, a failure). */

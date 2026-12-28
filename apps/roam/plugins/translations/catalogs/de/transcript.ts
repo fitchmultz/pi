@@ -95,6 +95,9 @@ export const catalog = {
 		answerFailed: "Die Antwort ist fehlgeschlagen",
 		runFailed: "Der Lauf endete ohne Antwort",
 		pickModel: "Modell auswählen",
+		signInAgain: "Erneut anmelden",
+		signInProviderAgain: (provider: string) => `Melde dich erneut bei ${provider} an.`,
+		signInAgainDetail: "Melde dich erneut bei diesem Anbieter an.",
 		used: (tool: string, count: number) =>
 			count === 1 ? `${tool} verwendet` : `${tool} ${formatNumber(count)}-mal verwendet`,
 		failures: (count: number) => `${formatNumber(count)} fehlgeschlagen`,

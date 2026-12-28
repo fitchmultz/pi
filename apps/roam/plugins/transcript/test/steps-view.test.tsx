@@ -91,6 +91,67 @@ function Busy() {
 }
 
 describe("the steps view's run", () => {
+	it("names a cancellable call Canceled and a parked call Waiting without marking either failed", async () => {
+		id = 0;
+		const cancelled = {
+			kind: "entry",
+			entry: {
+				id: ++id,
+				conversationId: 1,
+				kind: "pi.tool-result",
+				data: { diagnostics: [{ severity: "error", code: "aborted", message: "" }] },
+				model: [
+					{
+						role: "toolResult",
+						toolCallId: "c0",
+						toolName: "bash",
+						content: [{ type: "text", text: "" }],
+						isError: true,
+					},
+				],
+			} as unknown as EntryRecord,
+		} as TranscriptItem;
+		const conversation = items([
+			entry("pi.user", { role: "user", content: "go", timestamp: 1 }),
+			calling(["c0", "c1"]),
+			cancelled,
+		]);
+		const { live, flush } = liveStore();
+		live.set({
+			"pi.live": {
+				run: { taskId: 1, inputs: [], turns: 1 },
+				tools: [{ callId: "c1", name: "bash", status: "waiting" }],
+			},
+		});
+		flush();
+		const shared = {
+			model: { live, subscribe: conversation.subscribe, items: conversation.items, earlier: () => "start" },
+			session: ids.session("session"),
+			conversation: ids.conversation("1"),
+		} as unknown as TranscriptShared;
+		const page = await componentPage({ builtIns: [] });
+		page.render(
+			<TranscriptContext value={shared}>
+				<Steps spot={{ conversation: ids.conversation("1"), run: "c0" }} />
+			</TranscriptContext>,
+		);
+		const step = (name: string) =>
+			waitFor(() => {
+				const found = document.querySelector<HTMLElement>(`[data-step="${name}"]`);
+				assert.ok(found !== null);
+				return found;
+			});
+		const stopped = await step("c0");
+		await waitFor(() => assert.ok(stopped.textContent?.includes("Canceled")));
+		assert.ok(stopped.querySelector("[data-step-ended]") !== null, "ended, not failed");
+		assert.equal(stopped.querySelector("[data-step-failure]"), null, "not marked failed");
+		const parked = await step("c1");
+		await waitFor(() => assert.ok(parked.textContent?.includes("Waiting")));
+		assert.ok(parked.querySelector("[data-step-ended]") !== null, "parked, not failed");
+		assert.equal(parked.querySelector("[data-step-failure]"), null, "not marked failed");
+		assert.deepEqual(page.errors, []);
+	});
+
 	it("opens all four media reads together, including the picture viewer, players, and PDF metadata", async () => {
 		id = 0;
 		const canvas = document.createElement("canvas");

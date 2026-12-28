@@ -64,12 +64,19 @@ function LastPath() {
 }
 
 /** Committed entry `id` of `kind` with `model` (only the fields the line reads). */
-function entry(id: number, kind: string, model: object): EntryRecord {
-	return { id, conversationId: 1, kind, createdAt: id, model: [model] } as unknown as EntryRecord;
+function entry(id: number, kind: string, model: object, data?: object): EntryRecord {
+	return {
+		id,
+		conversationId: 1,
+		kind,
+		createdAt: id,
+		model: [model],
+		...(data ? { data } : {}),
+	} as unknown as EntryRecord;
 }
 
 /** Step `at` of a run: a read call, with its result once `done`. */
-function callStep(at: number, done: boolean): Step {
+function callStep(at: number, done: boolean, diagnostics: object[] = []): Step {
 	const call: CallRef = {
 		kind: "call",
 		toolCall: `call${at}`,
@@ -77,12 +84,17 @@ function callStep(at: number, done: boolean): Step {
 		args: { path: `file${at}.ts` },
 		entry: entry(2 * at + 1, "pi.assistant", { role: "assistant", timestamp: 2 * at + 1, content: [] }),
 		result: done
-			? entry(2 * at + 2, "pi.tool-result", {
-					role: "toolResult",
-					toolCallId: `call${at}`,
-					content: [{ type: "text", text: "ok" }],
-					isError: false,
-				})
+			? entry(
+					2 * at + 2,
+					"pi.tool-result",
+					{
+						role: "toolResult",
+						toolCallId: `call${at}`,
+						content: [{ type: "text", text: "ok" }],
+						isError: false,
+					},
+					diagnostics.length === 0 ? undefined : { diagnostics },
+				)
 			: undefined,
 	};
 	return { kind: "call", call };
@@ -145,6 +157,45 @@ describe("a run's line", () => {
 		assert.equal(page.rendered("CallParts").length, 1, "the joining step's words alone");
 		page.render(view([...thirty, callStep(30, true)]));
 		await waitFor(() => assert.equal(page.rendered("CallParts").length, 1));
+		assert.deepEqual(page.errors, []);
+	});
+
+	it("shows Canceled and Waiting words without marking them failed", async () => {
+		const { live, flush } = liveStore();
+		live.set({
+			"pi.live": {
+				run: { taskId: 1, inputs: [], turns: 1 },
+				tools: [{ callId: "call1", name: "read", status: "waiting" }],
+			},
+		});
+		flush();
+		const shared = {
+			model: { live },
+			session: ids.session("session"),
+			conversation: ids.conversation("1"),
+		} as unknown as TranscriptShared;
+		const page = await componentPage({ builtIns: [] });
+		page.render(
+			<TranscriptContext value={shared}>
+				<ActivityRow
+					line="act"
+					steps={[callStep(0, true, [{ severity: "error", code: "aborted", message: "" }]), callStep(1, false)]}
+					state="going"
+					placement="before"
+					answeredAt={undefined}
+				/>
+			</TranscriptContext>,
+		);
+		const line = await waitFor(() => {
+			const found = document.querySelector<HTMLElement>("[data-transcript-activity]");
+			assert.ok(found !== null);
+			return found;
+		});
+		await waitFor(() => {
+			assert.ok(line.textContent?.includes("Canceled"));
+			assert.ok(line.textContent?.includes("Waiting"));
+		});
+		assert.equal(line.querySelector('[data-semantic="negative"]'), null, "neither is a failure");
 		assert.deepEqual(page.errors, []);
 	});
 

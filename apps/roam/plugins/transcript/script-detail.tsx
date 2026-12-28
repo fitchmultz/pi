@@ -6,8 +6,8 @@ import { useMessages, useRegistry } from "@earendil-works/pi-roam/v1/web";
 import { memo, useMemo } from "react";
 import { CallImages, type CallPart, CallParts, DescriptionWords, OUTPUT_PART, StepEnd } from "./call-parts.tsx";
 import { stepInput, stepOutput, timelineStatus } from "./call-step.ts";
-import { CallIcon, CallWords, useFailureWord } from "./call-words.tsx";
-import { nestedToolCall } from "./cards.ts";
+import { CallIcon, CallWords, useCallStatusWord } from "./call-words.tsx";
+import { callFailed, nestedToolCall } from "./cards.ts";
 import { scriptOutput } from "./codemode-card.ts";
 import { type NestedCall, type ToolCall, type ToolCard, ToolCards } from "./contract.web.ts";
 import { messages } from "./messages.ts";
@@ -55,13 +55,12 @@ const NO_CALLS: readonly NestedCall[] = [];
  */
 const NestedStep = memo(function NestedStep(props: { readonly call: NestedCall; readonly card: ToolCard | undefined }) {
 	const { call, card } = props;
-	const { t } = useMessages(messages);
 	const tool = useMemo(() => nestedToolCall(call), [call]);
 	const status = timelineStatus(call.status);
-	const failure = useFailureWord(call.status, call.status === "error" ? card?.failure?.(tool) : undefined);
-	const word = failure ?? (call.status === "cancelled" ? t("statusCancelled") : undefined);
+	const failed = callFailed(call.status);
+	const word = useCallStatusWord(call.status, call.status === "error" ? card?.failure?.(tool) : undefined);
 	const description = status === "failed" ? undefined : card?.description?.(tool);
-	const { callDetail: CallDetail, detail: Detail } = card ?? {};
+	const { callDetail: CallDetail, detail: Detail, result: Result } = card ?? {};
 	// Its card's part for a script's call, else the one its calls of the run open to (a command's terminal, an edit's
 	// changes) while its arguments are whole; arguments kept only cut no card can read: their text, as its input.
 	const part: CallPart =
@@ -70,13 +69,20 @@ const NestedStep = memo(function NestedStep(props: { readonly call: NestedCall; 
 			: Detail !== undefined && tool.args.kind === "object"
 				? { kind: "reused", node: <Detail call={tool} /> }
 				: OUTPUT_PART;
+	const shownResult =
+		part.kind === "none" &&
+		card?.standalone !== undefined &&
+		Result !== undefined &&
+		(card.hasResult?.(tool) ?? true) ? (
+			<Result call={tool} inline={false} />
+		) : null;
 	return (
 		<Timeline.Item value={call.toolCall} data-transcript-nested={call.name} status={status}>
 			<Timeline.Trigger
 				icon={<CallIcon card={card} call={call} />}
 				end={
 					word === undefined && call.durationMs === undefined ? undefined : (
-						<StepEnd word={word} negative={failure !== undefined} durationMs={call.durationMs} />
+						<StepEnd word={word} negative={failed} durationMs={call.durationMs} />
 					)
 				}
 			>
@@ -97,6 +103,7 @@ const NestedStep = memo(function NestedStep(props: { readonly call: NestedCall; 
 					input={stepInput(card, tool)}
 					output={stepOutput(card, tool)}
 					part={part}
+					result={shownResult}
 				/>
 			</Timeline.Panel>
 		</Timeline.Item>

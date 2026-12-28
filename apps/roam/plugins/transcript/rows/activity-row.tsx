@@ -27,7 +27,16 @@ import {
 	useState,
 	useSyncExternalStore,
 } from "react";
-import { CallIcon, CallWords, Extra, NoteIcon, NoteWords, ThoughtIcon, ThoughtWords } from "../call-words.tsx";
+import {
+	CallIcon,
+	CallWords,
+	Extra,
+	NoteIcon,
+	NoteWords,
+	ThoughtIcon,
+	ThoughtWords,
+	useCallStatusWord,
+} from "../call-words.tsx";
 import { activityWords, callFailed, callStatus, cardCallOf } from "../cards.ts";
 import { answerOf, entryTime, thoughtWords } from "../content.ts";
 import { type CallStatus, type CardCall, type ToolCard, type ToolCardEntry, ToolCards } from "../contract.web.ts";
@@ -272,10 +281,12 @@ const CallParts = memo(function CallParts(props: {
 }) {
 	const { card, call, status, session } = props;
 	const input = useMemo(() => cardCallOf(call, status, session), [call, status, session]);
+	const word = useCallStatusWord(status, undefined);
 	return (
 		<>
 			<CallIcon card={card} call={input} />
 			<CallWords card={card} call={input} />
+			{word === undefined ? null : <Extra negative={callFailed(status) || undefined}>{word}</Extra>}
 		</>
 	);
 });

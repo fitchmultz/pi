@@ -5,7 +5,7 @@
 
 import { useRegistry } from "@earendil-works/pi-roam/v1/web";
 import { useMemo } from "react";
-import { callStatus, liveNested, toolCallOf } from "../cards.ts";
+import { callStatus, liveNested, nestedToolCall, toolCallOf } from "../cards.ts";
 import { type NestedCall, ToolCards } from "../contract.web.ts";
 import type { CallRef } from "../rows.ts";
 import { useLiveSelection, useTranscript } from "../transcript-context.ts";
@@ -39,12 +39,13 @@ export function LiveNestedRow({ parent, toolCall }: { readonly parent: string; r
 function NestedCard({ call, script }: { readonly call: NestedCall; readonly script: string }) {
 	const card = useRegistry(ToolCards)?.get(call.name)?.value.card;
 	const Item = card?.item;
+	const failure = call.status === "error" ? card?.failure?.(nestedToolCall(call)) : undefined;
 	return (
 		<div className={styles.card} data-status={call.status} data-transcript-shown={call.name}>
 			{Item !== undefined && call.status === "done" ? (
 				<Item call={call} />
 			) : (
-				<CallLine card={card} call={call} failure={undefined} step={script} />
+				<CallLine card={card} call={call} failure={failure} step={script} />
 			)}
 		</div>
 	);

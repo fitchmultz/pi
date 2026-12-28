@@ -371,6 +371,36 @@ describe("the live tail", () => {
 		);
 	});
 
+	it("does not repeat a model error the trailing failed answer already reports", () => {
+		const failedRow = {
+			kind: "failed",
+			key: "f:9",
+			entry: { model: [{ errorMessage: "the provider said no" }] },
+		} as unknown as Row;
+		const failure = {
+			taskId: 9,
+			inputs: [],
+			reason: "model_error",
+			detail: "the provider said no",
+		};
+		assert.deepEqual(
+			keys(tailRows(slices(undefined, { busy: false, failure }), new Set(), failedRow, NONE, 2, [])),
+			[],
+			"already shown by the failed answer",
+		);
+		assert.deepEqual(
+			keys(tailRows(slices(undefined, { busy: false, failure }), new Set(), ASKED, NONE, 2, [])),
+			["rf:9"],
+			"no failed answer yet",
+		);
+		const other = { ...failure, detail: "connection reset" };
+		assert.deepEqual(
+			keys(tailRows(slices(undefined, { busy: false, failure: other }), new Set(), failedRow, NONE, 2, [])),
+			["rf:9"],
+			"a different failure is still reported",
+		);
+	});
+
 	it("keeps every other queued row's object when one is taken back", () => {
 		const queued = Array.from({ length: 20 }, (_, id) => ({ id, mode: "followUp" as const }));
 		const first = tailRows(slices(undefined, { busy: false, queued }), new Set(), ASKED, NONE, 2, []);

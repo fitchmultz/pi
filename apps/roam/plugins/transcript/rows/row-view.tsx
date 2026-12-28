@@ -70,7 +70,7 @@ export const RowView = memo(function RowView({
 		case "compacting":
 			return <MarkerRow row={row} />;
 		case "failed":
-			return <FailedRow entry={row.entry} />;
+			return <FailedRow entry={row.entry} latest={row.latest === true} />;
 		case "queued":
 			return <QueuedRow item={row.item} />;
 		case "handed":

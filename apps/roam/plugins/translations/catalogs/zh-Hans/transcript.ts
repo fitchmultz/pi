@@ -91,6 +91,9 @@ export const catalog = {
 		answerFailed: "回答失败",
 		runFailed: "运行结束，未给出回答",
 		pickModel: "选择模型",
+		signInAgain: "重新登录",
+		signInProviderAgain: (provider: string) => `请重新登录 ${provider}。`,
+		signInAgainDetail: "请重新登录此提供商。",
 		used: (tool: string, count: number) =>
 			count === 1 ? `已使用 ${tool}` : `已使用 ${tool} ${formatNumber(count)} 次`,
 		failures: (count: number) => `${formatNumber(count)} 次失败`,

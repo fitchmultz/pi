@@ -16,18 +16,22 @@
 // setting, the production build's renders and the real link's timing stay in the full app: `transcript-view.test.ts`
 // (ERNDL-1768).
 
-// roam-test: plugins test/plugins/transcript-probe
+// roam-test: plugins test/plugins/transcript-probe test/plugins/transcript-answer
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { BACKGROUND_CONTEXT as context, Request, sessionOf } from "@earendil-works/pi-roam/v1";
+import { ModelProvider } from "@earendil-works/pi-roam/v1/providers";
 import { AgentConversation, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
-import { ids, PHONE, ROOT_CONVERSATION } from "@earendil-works/pi-roam/v1/testing";
+import { DESKTOP, ids, PHONE, ROOT_CONVERSATION } from "@earendil-works/pi-roam/v1/testing";
 import type { ComponentPage } from "@earendil-works/pi-roam/v1/testing/component";
 import { waitFor } from "@testing-library/dom";
+import { at, codingPage, written } from "../../../test/coding-page.tsx";
+import { asAgent, modelProvider } from "../../../test/component-world.node.ts";
 import { heldProbe } from "../../../test/held-probe.ts";
 import answerFootReplaced from "../../../test/plugins/transcript-answer-foot-replaced/web.tsx";
 import { gone, present } from "../../../test/world-page.tsx";
+import { parseSignInError } from "../rows/live-rows.tsx";
 import { transcriptPage } from "./transcript-page.tsx";
 
 it("renders committed replies and neutral request status even with the ask refused, and defers queued system replies", async () => {
@@ -463,6 +467,90 @@ describe("the transcript", () => {
 		);
 	});
 
+	it("parses a provider sign-in only from its original error words", () => {
+		const id = "123e4567-e89b-12d3-a456-426614174000";
+		assert.deepEqual(parseSignInError(`providers: ${id} needs a sign-in again`), { providerId: id });
+		assert.deepEqual(parseSignInError("providers: OpenAI needs a sign-in again."), {
+			providerName: "OpenAI",
+		});
+		assert.deepEqual(parseSignInError("Sign in to this provider again."), {});
+		assert.equal(parseSignInError("Hit the turn limit."), undefined);
+		assert.equal(parseSignInError("the provider said no"), undefined);
+	});
+
+	it("shows the original sign-in error's action on the old provider, never on a newly chosen one", async () => {
+		const made = await codingPage(
+			{ conversations: true, viewport: DESKTOP },
+			async ({ pi, p3, deployFix, person }) => {
+				const oldProvider = await modelProvider(pi, person, "Old");
+				const newProvider = await modelProvider(pi, person, "New");
+				return { address: at([pi, p3, deployFix]), oldProvider, newProvider };
+			},
+		);
+		const { page, deployFix, oldProvider, newProvider } = made;
+		await present("[data-transcript]");
+		const writes = await written(page, deployFix);
+		await asAgent(deployFix, "setModel", {
+			model: { provider: ids.thing(newProvider, ModelProvider), model: ids.model("m1"), thinking: "off" },
+		});
+		await writes.failed(
+			{
+				conversation: ROOT_CONVERSATION,
+				reason: "turn_limit",
+				detail: `providers: ${oldProvider} needs a sign-in again`,
+			},
+			context,
+		);
+		const notice = () =>
+			waitFor(() => {
+				const found = document.querySelector<HTMLElement>('[data-notice="negative"]');
+				assert.ok(found !== null);
+				return found;
+			});
+		let row = await notice();
+		await waitFor(() => assert.ok(row.textContent.includes("Sign in to Old again.")));
+		assert.ok(row.querySelector('[data-notice-action="retry"]') !== null, "retry the current run");
+		assert.equal(row.querySelector('[data-notice-action="sign-in"]'), null, "not signed in on the wrong provider");
+		// The old provider is chosen again: the original sign-in failure is its sign-in now.
+		await asAgent(deployFix, "setModel", {
+			model: { provider: ids.thing(oldProvider, ModelProvider), model: ids.model("m1"), thinking: "off" },
+		});
+		row = await notice();
+		await waitFor(() => assert.ok(row.querySelector('[data-notice-action="sign-in"]') !== null));
+		assert.equal(row.querySelector('[data-notice-action="retry"]'), null, "sign in instead of retrying");
+	});
+
+	it("keeps a written draft across a failure and Retry without sending it", async () => {
+		const made = await codingPage({ conversations: true, viewport: DESKTOP }, ({ pi, p3, deployFix }) => ({
+			address: at([pi, p3, deployFix]),
+		}));
+		const { page, deployFix } = made;
+		const field = await present("[data-message]");
+		await page.user.type(field, "keep this draft");
+		await waitFor(() => assert.ok(field.textContent.includes("keep this draft")));
+		const writes = await written(page, deployFix);
+		await writes.failed(
+			{ conversation: ROOT_CONVERSATION, reason: "model_error", detail: "the provider said no" },
+			context,
+		);
+		const row = await waitFor(() => {
+			const found = document.querySelector<HTMLElement>('[data-notice="negative"]');
+			assert.ok(found !== null);
+			return found;
+		});
+		await waitFor(() => assert.ok(row.querySelector('[data-notice-action="retry"]') !== null));
+		assert.ok(field.textContent.includes("keep this draft"));
+		const before = page.calls.log.filter(({ method }) => method === "continueRun").length;
+		const retry = row.querySelector<HTMLElement>('[data-notice-action="retry"]');
+		assert.ok(retry !== null);
+		await page.user.click(retry);
+		await waitFor(() =>
+			assert.equal(page.calls.log.filter(({ method }) => method === "continueRun").length, before + 1),
+		);
+		assert.equal(page.calls.log.filter(({ method }) => method === "submit").length, 0, "no message sent");
+		await waitFor(() => assert.ok(field.textContent.includes("keep this draft")));
+	});
+
 	// Opus, round 2 recheck (R1): a failed answer's row was an alert, announced every time it scrolled into the band.
 	it("shows a failed answer as a notice with its reason, never an alert", async () => {
 		const w = await world();
@@ -471,6 +559,23 @@ describe("the transcript", () => {
 		const notice = await present('[data-transcript] [data-notice="negative"]');
 		await waitFor(() => assert.ok(notice.textContent?.includes("the provider said no"), "its reason"));
 		assert.ok(document.querySelector("[data-transcript] [role=alert]") === null, "no alert inside the transcript");
+	});
+
+	it("keeps a failed answer's recovery reachable when idle with a queued follow-up", async () => {
+		const w = await world();
+		await w.write.failed({ error: "the provider said no" }, context);
+		await w.write.busy({ on: true }, context);
+		await w.write.queue({ text: "next up", from: w.reader }, context);
+		await w.write.busy({ on: false }, context);
+		w.show();
+		const notice = await present('[data-transcript] [data-notice="negative"]');
+		await waitFor(() =>
+			assert.ok(notice.querySelector('[data-notice-action="retry"]') !== null, "recovery reachable"),
+		);
+		await waitFor(() =>
+			assert.ok(document.querySelector("[data-transcript-user]")?.textContent?.includes("next up"), "queued next"),
+		);
+		assert.equal(notice.querySelector('[data-notice-action="sign-in"]'), null);
 	});
 
 	// Astra, round 1 (must 10): the bench's empty session shows its start and no answer.

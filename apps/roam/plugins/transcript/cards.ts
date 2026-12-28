@@ -46,12 +46,12 @@ type SummaryPlace = "first" | "later";
 export const CODEMODE_TOOL = "codemode";
 
 /**
- * A call's label (its card's): the `running` words while it runs or waits to (else the `describe` words), the
- * `describe` words after; none without a card, or a card without words (the generic words then).
+ * A call's label (its card's): the `running` words while it runs, waits to, or is parked (else the `describe` words),
+ * the `describe` words after; none without a card, or a card without words (the generic words then).
  */
 export function callLabel(card: ToolCard | undefined, call: CardCall): Label | undefined {
-	const running = call.status === "running" || call.status === "pending";
-	return (running ? card?.running?.(call) : undefined) ?? card?.describe?.(call);
+	const active = call.status === "running" || call.status === "pending" || call.status === "parked";
+	return (active ? card?.running?.(call) : undefined) ?? card?.describe?.(call);
 }
 
 /** A short string argument the generic card names a call by: at most this long. */

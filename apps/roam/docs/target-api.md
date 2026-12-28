@@ -4396,10 +4396,10 @@ What the session does with it:
   the routed subject.
 - **The worker's objects stay on the worker,** as on main: the sessions plugin's `AgentConversation { session,
   conversation }` (`pi.sessions.agent-conversation`, drawn by the transcript plugin; one conversation: Durable's
-  conversation view, earlier pages, an image's bytes, `submit`, `withdraw`, `returned`, `take`, `abort`, `compact` and `cancelCompaction`) and the conversation objects
+  conversation view, earlier pages, an image's bytes, `submit`, `continueRun`, `withdraw`, `returned`, `take`, `abort`, `compact` and `cancelCompaction`) and the conversation objects
   check their caller's ticks on A (`read`, `send`, `stop`, `configure`) through `SessionAccess`: `host.serve(AgentConversation,
   factory, { admit: admitBySessionAccess(AgentConversation) })` grants each of its ticks, named like A's (`read` gives
-  `view`, `entries` and `image`; `send` gives `submit`, `withdraw`, `returned` and `take`; `stop` gives `abort` and `cancelCompaction`; `configure`
+  `view`, `entries` and `image`; `send` gives `submit`, `continueRun`, `withdraw`, `returned` and `take`; `stop` gives `abort` and `cancelCompaction`; `configure`
   gives `compact`), when the caller's answer
   carries it (every tick on A includes Read, above, so every holder reads). Behind it one local object per conversation
   follows Durable's view once (`self.follow(harness, ...)` across the harnesses the worker opens), however many people

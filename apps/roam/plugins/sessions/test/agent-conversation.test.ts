@@ -158,6 +158,7 @@ describe("admission by the agent thing's ticks", () => {
 		const writing = [
 			"abort",
 			"cancelCompaction",
+			"continueRun",
 			"entries",
 			"media",
 			"mediaInfo",

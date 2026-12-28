@@ -30,7 +30,15 @@ import {
 import { KnownMentionsContext } from "./answer-chips.tsx";
 import { CallParts, DescriptionWords, OUTPUT_PART, StepEnd } from "./call-parts.tsx";
 import { stepInput, stepOutput, timelineStatus } from "./call-step.ts";
-import { CallIcon, CallWords, NoteIcon, NoteWords, ThoughtIcon, ThoughtWords, useFailureWord } from "./call-words.tsx";
+import {
+	CallIcon,
+	CallWords,
+	NoteIcon,
+	NoteWords,
+	ThoughtIcon,
+	ThoughtWords,
+	useCallStatusWord,
+} from "./call-words.tsx";
 import { callFailed, cardCallOf, toolCallOf } from "./cards.ts";
 import { sharedRows } from "./committed-rows.ts";
 import { answerOf, entryTime } from "./content.ts";
@@ -433,7 +441,7 @@ function CallItem(props: {
 }) {
 	const { id, card, call, tool } = props;
 	const failed = callFailed(call.status);
-	const failure = useFailureWord(call.status, call.status === "error" ? card?.failure?.(tool) : undefined);
+	const word = useCallStatusWord(call.status, call.status === "error" ? card?.failure?.(tool) : undefined);
 	const input = stepInput(card, tool);
 	const output = stepOutput(card, tool);
 	// Its card's, else why it failed, else its input's first line when that is the tool's own (arguments as JSON say
@@ -445,14 +453,21 @@ function CallItem(props: {
 			: input === null || card?.input === undefined
 				? undefined
 				: firstLine(input.code));
-	const { detail: Detail } = card ?? {};
+	const { detail: Detail, result: Result } = card ?? {};
+	const shownResult =
+		Detail === undefined &&
+		card?.standalone !== undefined &&
+		Result !== undefined &&
+		(card.hasResult?.(tool) ?? true) ? (
+			<Result call={tool} inline={false} />
+		) : null;
 	return (
 		<Timeline.Item value={id} data-step={id} data-transcript-step={call.name} status={timelineStatus(call.status)}>
 			<Timeline.Trigger
 				icon={<CallIcon card={card} call={call} />}
 				end={
-					failure === undefined && tool.durationMs === undefined ? undefined : (
-						<StepEnd word={failure} negative durationMs={tool.durationMs} />
+					word === undefined && tool.durationMs === undefined ? undefined : (
+						<StepEnd word={word} negative={failed} durationMs={tool.durationMs} />
 					)
 				}
 			>
@@ -473,6 +488,7 @@ function CallItem(props: {
 					input={input}
 					output={output}
 					part={Detail === undefined ? OUTPUT_PART : { kind: "own", node: <Detail call={tool} /> }}
+					result={shownResult}
 				/>
 				<StepNotes diagnostics={tool.diagnostics} />
 			</Timeline.Panel>

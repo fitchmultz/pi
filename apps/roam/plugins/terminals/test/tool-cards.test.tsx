@@ -11,7 +11,7 @@ import { DESKTOP, PHONE } from "@earendil-works/pi-roam/v1/testing";
 import { waitFor } from "@testing-library/dom";
 import { at, codingPage, written } from "../../../test/coding-page.tsx";
 import { present } from "../../../test/world-page.tsx";
-import { OPEN_TOOL } from "../tool-names.ts";
+import { OPEN_TOOL, READ_TOOL } from "../tool-names.ts";
 
 for (const viewport of [PHONE, DESKTOP])
 	describe(`the terminal tools' cards (${viewport.phone ? "phone" : "desktop"})`, () => {
@@ -51,7 +51,7 @@ for (const viewport of [PHONE, DESKTOP])
 
 		// Astra must 5: with the output only the tool's own text, a failure without any opened to its input alone.
 		it("a failed call without output of its own says so on its row", async () => {
-			const { writes } = await opened();
+			const { page, writes } = await opened();
 			const message = "Could not open terminal\nNo window 2 in this workspace.";
 			await writes.call(
 				{
@@ -69,5 +69,55 @@ for (const viewport of [PHONE, DESKTOP])
 			// step's, in the steps view the line opens.
 			const line = await present('[data-transcript-call][data-status="error"] [data-transcript-step-row]');
 			assert.ok(line.textContent?.includes("Failed"), "the line says it failed");
+			await page.user.click(line);
+			const step = await present(`[data-transcript-steps] [data-transcript-step="${OPEN_TOOL}"]`);
+			const trigger = step.querySelector<HTMLButtonElement>("button[aria-expanded]");
+			assert.ok(trigger !== null);
+			if (trigger.getAttribute("aria-expanded") !== "true") await page.user.click(trigger);
+			const error = await waitFor(() => {
+				const found = step.querySelector<HTMLElement>("section[data-step-error]");
+				assert.ok(found !== null);
+				return found;
+			});
+			assert.ok(error.textContent?.includes("Error"), "labelled as the failure's error");
+			assert.ok(error.textContent?.includes("Could not open terminal\nNo window 2 in this workspace."));
+		});
+
+		it("shows a terminal read as labelled output with Show more in Steps", async () => {
+			const { page, writes } = await opened();
+			const lines = Array.from({ length: 16 }, (_, line) => `line ${line + 1}`);
+			await writes.call(
+				{
+					tool: READ_TOOL,
+					what: JSON.stringify({ terminal: "dev" }),
+					args: JSON.stringify({ terminal: "dev" }),
+					result: lines.join("\n"),
+				},
+				context,
+			);
+			await writes.answer({ text: "Read." }, context);
+			const line = await present("[data-transcript-activity] button");
+			await page.user.click(line);
+			const step = await present(`[data-transcript-steps] [data-transcript-step="${READ_TOOL}"]`);
+			const trigger = step.querySelector<HTMLButtonElement>("button[aria-expanded]");
+			assert.ok(trigger !== null);
+			if (trigger.getAttribute("aria-expanded") !== "true") await page.user.click(trigger);
+			const section = await waitFor(() => {
+				const found = step.querySelector<HTMLElement>("section");
+				assert.ok(found !== null);
+				return found;
+			});
+			assert.ok(section.textContent?.includes("Output"), "labelled as output");
+			assert.ok(section.querySelector("[data-step-code='cut']") !== null, "folded past 12 lines");
+			assert.ok(section.textContent?.includes("line 12"));
+			assert.ok(!section.textContent?.includes("line 13"));
+			const more = section.querySelector<HTMLButtonElement>('button[aria-expanded="false"]');
+			assert.ok(more !== null);
+			assert.ok(more.textContent?.includes("Show more"));
+			await page.user.click(more);
+			await waitFor(() => {
+				assert.ok(section.querySelector("[data-step-code='open']") !== null);
+				assert.ok(section.textContent?.includes("line 16"));
+			});
 		});
 	});
