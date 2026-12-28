@@ -567,31 +567,44 @@ impl Holder {
         // Start a fresh CLAIM_RETRY_BUDGET after draining senders so the drain cannot consume the retry budget.
         let deadline = Instant::now() + budget;
         loop {
-            let mut claim = self.claim.lock().unwrap();
-            match self.ensure_claim_locked(&mut claim) {
-                ClaimState::Owned => {
-                    // Relinquish under the claim lock before unlinking so a concurrent finish cannot reacquire
-                    // and recreate the folder and claim file after removal deletes them.
-                    self.relinquished.store(true, Ordering::SeqCst);
-                    drop(claim);
-                    place::remove(&self.folder, &self.file);
-                    return Ok(());
+            let owned = {
+                let mut claim = self.claim.lock().unwrap();
+                match self.ensure_claim_locked(&mut claim) {
+                    ClaimState::Owned => true,
+                    ClaimState::Lost => return Ok(()),
+                    ClaimState::Retry => false,
                 }
-                ClaimState::Lost => return Ok(()),
-                ClaimState::Retry => {
-                    drop(claim);
-                    #[cfg(test)]
-                    self.claim_retries.fetch_add(1, Ordering::SeqCst);
-                    let now = Instant::now();
-                    if now >= deadline {
-                        let mut state = self.state.lock().unwrap();
-                        state.closing = false;
-                        self.changed.notify_all();
-                        return Err(busy());
+            };
+            if owned {
+                let state = self.state.lock().unwrap();
+                let mut claim = self.claim.lock().unwrap();
+                match self.ensure_claim_locked(&mut claim) {
+                    ClaimState::Owned => {
+                        // Relinquish under the claim lock before unlinking so a concurrent finish cannot reacquire
+                        // and recreate the folder and claim file after removal deletes them.
+                        self.relinquished.store(true, Ordering::SeqCst);
+                        drop(claim);
+                        place::remove(&self.folder, &self.file);
+                        drop(state);
+                        return Ok(());
                     }
-                    thread::sleep(CLAIM_RETRY.min(deadline.saturating_duration_since(now)));
+                    ClaimState::Lost => return Ok(()),
+                    ClaimState::Retry => {
+                        drop(claim);
+                        drop(state);
+                    }
                 }
             }
+            #[cfg(test)]
+            self.claim_retries.fetch_add(1, Ordering::SeqCst);
+            let now = Instant::now();
+            if now >= deadline {
+                let mut state = self.state.lock().unwrap();
+                state.closing = false;
+                self.changed.notify_all();
+                return Err(busy());
+            }
+            thread::sleep(CLAIM_RETRY.min(deadline.saturating_duration_since(now)));
         }
     }
 
@@ -727,13 +740,15 @@ impl Holder {
             }
             match self.ensure_claim() {
                 ClaimState::Owned => {
+                    let mut state = self.state.lock().unwrap();
                     if self.relinquished.load(Ordering::SeqCst)
                         || remaining(ended_at, now()).is_zero()
                     {
                         break;
                     }
-                    let mut state = self.state.lock().unwrap();
-                    if let Err(e) = self.write_metadata(job.clone()) {
+                    if let Err(e) = self.write_metadata(job.clone())
+                        && !self.relinquished.load(Ordering::SeqCst)
+                    {
                         state.job["state"] = json!("failed");
                         state.job["error"] = json!(e.to_string());
                         self.changed.notify_all();
@@ -791,28 +806,37 @@ fn serve(holder: &Arc<Holder>, mut listener: Listener) {
             continue;
         }
         checked = Instant::now();
-        let listening = listener.in_place(&holder.folder, &holder.file);
-        if listening && place::metadata(&holder.folder, &holder.file).exists() {
-            continue;
-        }
-        // Hold the same lock as removal through publication so a close cannot resurrect the job.
-        let state = holder.state.lock().unwrap();
-        if state.closing {
+        if !repair_job_socket(holder, &mut listener) {
             return;
         }
-        if !matches!(holder.ensure_claim(), ClaimState::Owned) {
-            continue;
-        }
-        if !listening {
-            let Ok(repaired) = Listener::bind(&holder.folder, &holder.file, &holder.scope) else {
-                continue;
-            };
-            listener = repaired;
-        } else if place::claim_folder(&holder.folder, &holder.scope).is_err() {
-            continue;
-        }
-        let _ = holder.persist(&state);
     }
+}
+
+/// Keep the job socket and metadata in place. Provisional removal closing skips repair rather than stopping serve;
+/// only a permanently relinquished holder returns false.
+fn repair_job_socket(holder: &Holder, listener: &mut Listener) -> bool {
+    let listening = listener.in_place(&holder.folder, &holder.file);
+    if listening && place::metadata(&holder.folder, &holder.file).exists() {
+        return true;
+    }
+    // Hold the same lock as removal through repair and publication so a close cannot resurrect the job.
+    let state = holder.state.lock().unwrap();
+    if state.closing {
+        return !holder.relinquished.load(Ordering::SeqCst);
+    }
+    if !matches!(holder.ensure_claim(), ClaimState::Owned) {
+        return true;
+    }
+    if !listening {
+        let Ok(repaired) = Listener::bind(&holder.folder, &holder.file, &holder.scope) else {
+            return true;
+        };
+        *listener = repaired;
+    } else if place::claim_folder(&holder.folder, &holder.scope).is_err() {
+        return true;
+    }
+    let _ = holder.persist(&state);
+    true
 }
 
 fn connection(holder: &Arc<Holder>, mut stream: Stream) {
@@ -1272,6 +1296,98 @@ mod tests {
         let saved = jobs::metadata(&folder, &file).unwrap().unwrap();
         assert_eq!(saved["state"], "exited");
         assert!(saved["endedAt"].is_u64());
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn socket_repair_continues_after_busy_removal_rolls_back() {
+        let scope = place::new_id();
+        let id = "repair-rollback";
+        let (holder, folder, file, mut listener) = finished_holder(&scope, id);
+        let claim_path = place::claim(&folder, &file);
+        let metadata_path = place::metadata(&folder, &file);
+        let socket_path = folder.join(format!("{file}.sock"));
+        holder.state.lock().unwrap().sending = 1;
+        let removing = {
+            let holder = holder.clone();
+            thread::spawn(move || {
+                holder.remove_within(holder.state.lock().unwrap(), Duration::from_millis(50))
+            })
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if holder.state.lock().unwrap().closing {
+                break;
+            }
+            assert!(Instant::now() < deadline, "removal did not start");
+            thread::yield_now();
+        }
+        fs::remove_file(&socket_path).unwrap();
+        fs::remove_file(&metadata_path).unwrap();
+        fs::remove_file(&claim_path).unwrap();
+        let temporary = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&claim_path)
+            .unwrap();
+        temporary.try_lock().unwrap();
+        // Repair skips provisional closing instead of exiting serve.
+        assert!(repair_job_socket(&holder, &mut listener));
+        assert!(!listener.in_place(&folder, &file));
+        assert!(!metadata_path.exists());
+        {
+            let mut state = holder.state.lock().unwrap();
+            state.sending = 0;
+        }
+        holder.changed.notify_all();
+        let error = removing.join().unwrap().unwrap_err();
+        assert_eq!(error.code, "EBUSY");
+        assert!(!holder.state.lock().unwrap().closing);
+        assert!(!holder.relinquished.load(Ordering::SeqCst));
+        drop(temporary);
+        // Once removal rolls back, the same serve loop repairs the listener and metadata.
+        assert!(repair_job_socket(&holder, &mut listener));
+        assert!(listener.in_place(&folder, &file));
+        assert!(metadata_path.exists());
+        assert!(matches!(holder.ensure_claim(), ClaimState::Owned));
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn committed_removal_cannot_be_resurrected_by_terminal_publication() {
+        let scope = place::new_id();
+        let id = "no-resurrect";
+        let (holder, folder, file, _listener) = finished_holder(&scope, id);
+        let claim_path = place::claim(&folder, &file);
+        let metadata_path = place::metadata(&folder, &file);
+        let draft_path = place::metadata_draft(&folder, &file);
+        fs::write(folder.join("keep"), b"keep").unwrap();
+        let job = {
+            let mut state = holder.state.lock().unwrap();
+            state.job["endedAt"] = json!(now());
+            state.job["state"] = json!("exited");
+            state.job.clone()
+        };
+        holder.remove(holder.state.lock().unwrap()).unwrap();
+        assert!(holder.relinquished.load(Ordering::SeqCst));
+        assert!(folder.exists());
+        assert!(!metadata_path.exists());
+        assert!(!draft_path.exists());
+        assert!(!claim_path.exists());
+        {
+            let state = holder.state.lock().unwrap();
+            assert!(holder.write_metadata(job).is_err());
+            drop(state);
+        }
+        assert!(!metadata_path.exists());
+        assert!(!draft_path.exists());
+        holder.finish("exited", None, None);
+        assert!(!metadata_path.exists());
+        assert!(!draft_path.exists());
+        assert!(!claim_path.exists());
         fs::remove_dir_all(folder).unwrap();
     }
 
