@@ -246,8 +246,13 @@ fn run(folder: PathBuf, file: &str, json: Value) -> Result<(), Failure> {
             let job = &mut holder.state.get_mut().unwrap().job;
             // A crash before the PID was recorded may have left the previous file untouched.
             if interrupted && !job["pid"].is_null() {
-                log.sync_all().map_err(failed)?;
-                job["end"] = json!(log.metadata().map_err(failed)?.len());
+                match log.sync_all().and_then(|()| log.metadata()) {
+                    Ok(metadata) => job["end"] = json!(metadata.len()),
+                    Err(e) => {
+                        job["end"] = json!(0);
+                        job["error"] = json!(format!("{INTERRUPTED}: {e}"));
+                    }
+                }
             }
             holder.log = Some(Mutex::new(log));
             None
