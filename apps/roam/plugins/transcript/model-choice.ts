@@ -2,7 +2,7 @@
 // If refused, the previous choice shows again with a notice saying why. The picker never hands over the choice it
 // shows: picked again, it changes nothing.
 
-import type { Context } from "@earendil-works/pi-roam/v1";
+import { awaitWithContext, type Context } from "@earendil-works/pi-roam/v1";
 import { type ModelChoice, sameModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import type { ProviderRows } from "@earendil-works/pi-roam/v1/providers";
 import { useAction, useMessages } from "@earendil-works/pi-roam/v1/web";
@@ -24,6 +24,8 @@ export type ShownModelChoice = {
 	readonly notice: ComposerProps["notice"];
 	/** Picks a choice: a model, or a thinking level for the shown model (`ModelPicker`'s `onChange`). */
 	readonly choose: (choice: ModelChoice) => void;
+	/** Until a send confirms this pick at the worker, wait for the write and send with that expectation. */
+	readonly afterPick: ((send: (model: ModelChoice) => Promise<void>, context: Context) => Promise<void>) | undefined;
 };
 
 /**
@@ -34,8 +36,8 @@ export type Pending = { readonly choice: ModelChoice; readonly over: readonly (M
 
 /**
  * The choice to show: `saved`, or the pick in flight through `setter` (`undefined`: the person may not choose);
- * `models` names a refused model. A pick is written at once, unordered against the conversation's sends: a send right
- * after it may still go to the previous model (the session's settings reach the worker eventually).
+ * `models` names a refused model. A pick is written at once. The worker follows that write separately, so even
+ * after the saved choice catches up, a send still needs to name the pick until the worker confirms it.
  */
 export function useModelChoice(
 	saved: ModelChoice | null | undefined,
@@ -43,11 +45,13 @@ export function useModelChoice(
 	models: readonly ProviderRows[] | undefined,
 ): ShownModelChoice {
 	const [pending, setPending] = useState<Pending>();
+	const [pick, setPick] = useState<{ choice: ModelChoice; afterPick: ShownModelChoice["afterPick"] }>();
 	const [notice, setNotice] = useState<ComposerProps["notice"]>();
 	// Cleared during render, not in an effect, so no frame shows the stale pick.
 	const showing = shownPick(pending, saved);
 	if (pending !== undefined && showing === undefined) setPending(undefined);
 	const chosen = showing === undefined ? saved : showing.choice;
+	if (pick !== undefined && !sameChoice(pick.choice, chosen)) setPick(undefined);
 	const dismiss = useCallback(() => setNotice(undefined), []);
 	// A pick's calls: two picks may be in flight (each one counts), a refusal in the reader's words.
 	const { overlap } = useAction();
@@ -68,7 +72,8 @@ export function useModelChoice(
 			};
 			setPending(mine);
 			setNotice(undefined);
-			void overlap((ctx) => setter(next, ctx)).then((result) => {
+			let sending = false;
+			const write = overlap((ctx) => setter(next, ctx)).then((result) => {
 				if (result.kind === "done") {
 					// Taken: drop the pick's own choice from `over`. Else after picks medium, high, medium the pick stays
 					// pending while the row is medium and hides a later change back to high from outside.
@@ -78,18 +83,30 @@ export function useModelChoice(
 					return;
 				}
 				setPending((now) => (now === mine ? undefined : now));
+				setPick((now) => (now?.afterPick === afterPick ? undefined : now));
 				// Names the pick: two picks in flight may both be refused, or one after a later pick was taken.
 				const { t, models } = latest.current;
 				const line = level
 					? t("levelRefused", next.thinking, result.error)
 					: t("modelRefused", modelName(models, next), result.error);
-				setNotice((now) => ({ text: now === undefined ? line : `${now.text}; ${line}`, onClose: dismiss }));
+				// A waiting send puts its draft back with the refusal. Don't show the same notice twice.
+				if (!sending)
+					setNotice((now) => ({ text: now === undefined ? line : `${now.text}; ${line}`, onClose: dismiss }));
+				return line;
 			});
+			const afterPick = async (send: (model: ModelChoice) => Promise<void>, context: Context) => {
+				sending = true;
+				const error = await awaitWithContext(write, context);
+				if (error !== undefined) throw new Error(error);
+				await send(next);
+				setPick((now) => (now?.afterPick === afterPick ? undefined : now));
+			};
+			setPick({ choice: next, afterPick });
 		},
 		[setter, chosen, saved, showing, dismiss, overlap],
 	);
 	// One answer while its parts are: a caller may key a memo on it.
-	return useMemo(() => ({ chosen, notice, choose }), [chosen, notice, choose]);
+	return useMemo(() => ({ chosen, notice, choose, afterPick: pick?.afterPick }), [chosen, notice, choose, pick]);
 }
 
 /**

@@ -566,8 +566,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a send is refused at its write once the work ended during its lookup",
 		file: `${H}/runtime.ts`,
-		find: "\t\t\trefuseEnded();\n\t\t\tconst draft = inputDraft(author, expanded.text, placed, entry, chat);",
-		replace: "\t\t\tconst draft = inputDraft(author, expanded.text, placed, entry, chat);",
+		find: "\t\t\trefuseEnded();\n\t\t\tconst draft = {",
+		replace: "\t\t\tconst draft = {",
 		tests: RUNTIME,
 	},
 	{
@@ -869,16 +869,16 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "§7: readiness waits for the settings applied",
 		file: `${H}/runtime.ts`,
-		find: "\t\t\t\tawait opened.value.settings.applied(bound);\n",
+		find: "\t\t\t\tawait opened.value.settings.applied(bound, conversation, expectedModel);\n",
 		replace: "",
 		tests: RUNTIME,
 	},
 	{
 		rule: "§7: readiness waits for the settings applied at every ready, not only the first",
 		file: `${H}/runtime.ts`,
-		find: "\t\t\t\tawait opened.value.settings.applied(bound);\n",
+		find: "\t\t\t\tawait opened.value.settings.applied(bound, conversation, expectedModel);\n",
 		replace:
-			"\t\t\t\tif ((ready as unknown as { done?: true }).done === undefined) await opened.value.settings.applied(bound);\n\t\t\t\t(ready as unknown as { done?: true }).done = true;\n",
+			"\t\t\t\tif ((ready as unknown as { done?: true }).done === undefined) await opened.value.settings.applied(bound, conversation, expectedModel);\n\t\t\t\t(ready as unknown as { done?: true }).done = true;\n",
 		tests: RUNTIME,
 	},
 	{
@@ -1178,17 +1178,17 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1485: a submit places the input as a pi.harness.input entry with its author",
 		file: `${H}/runtime.ts`,
-		find: "target.submit(\n\t\t\t\t\t{ ...draft, requestId",
-		replace: 'target.submit(\n\t\t\t\t\t{ type: "input", content: draft.content, requestId',
+		find: "target.submit(draft, context)",
+		replace: "target.submit({ ...draft, entry: undefined }, context)",
 		tests: SENDERS,
 		fails: "placed as pi.harness.input with its author, the block first",
 	},
 	{
 		rule: "ERNDL-1496: a send's mentions are expanded after the one readiness, never before the holding",
 		file: `${H}/runtime.ts`,
-		find: "await ready(context);\n\t\t\trefuseEnded();\n\t\t\tconst expanded = mentions === undefined ? { text, mentions: NO_MENTIONS } : await mentions(deadline, context);",
+		find: "await ready(context, conversation, expectedModel);\n\t\t\trefuseEnded();\n\t\t\tconst expanded = mentions === undefined ? { text, mentions: NO_MENTIONS } : await mentions(deadline, context);",
 		replace:
-			"const expanded = mentions === undefined ? { text, mentions: NO_MENTIONS } : await mentions(deadline, context);\n\t\t\tawait ready(context);\n\t\t\trefuseEnded();",
+			"const expanded = mentions === undefined ? { text, mentions: NO_MENTIONS } : await mentions(deadline, context);\n\t\t\tawait ready(context, conversation, expectedModel);\n\t\t\trefuseEnded();",
 		tests: RUNTIME,
 		fails: "not before the holding came",
 	},

@@ -739,12 +739,18 @@ describe("the composer", { skip: BROWSER_SKIP }, () => {
 						`document.querySelector("[data-composer-footer] [data-providers-model-trigger]")?.textContent.includes("faux-thinking")`,
 					);
 					await gatedFrames(w.world.page);
+					const { browser } = w.world.page;
+					await browser.type("[data-message]", "Keep this draft");
+					await browser.click("[data-composer-send]");
+					await browser.wait(`document.querySelector("[data-message]")?.textContent.trim() === ""`);
 				} finally {
 					await w.world.store((store, ctx) => store.remove({ workspace: w.world.team, thing: provider }, ctx));
 				}
 				await releaseFrames(w.world.page);
 				await w.world.shows('[data-composer] [data-notice="negative"]');
 				assert.match(await w.world.page.browser.text('[data-composer] [data-notice="negative"]'), /faux-thinking/);
+				assert.equal((await field(w.world)).trim(), "Keep this draft");
+				assert.equal(await w.world.gone("[data-transcript-user]"), true);
 				// The previous choice shows again (as text: with the provider gone there is nothing left to pick).
 				await w.world.page.browser.wait(
 					`document.querySelector("[data-composer-footer]")?.textContent.includes("faux-1") && !document.querySelector("[data-composer-footer]").textContent.includes("faux-thinking")`,

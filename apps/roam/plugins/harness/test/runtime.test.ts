@@ -465,6 +465,86 @@ describe("a worker's first input", () => {
 });
 
 describe("a submit", () => {
+	it("waits for the picked provider and thinking level even when the old settings are ready", async () => {
+		const Other = testNames.thing("other", { version: 1, ticks: {}, input: obj({}) });
+		const other = fauxProvider({ provider: LATE, models: [{ id: "m1", reasoning: true }] });
+		world = await harnessWorld(context, {
+			holding: holdingOf({ [ModelProviderKind.name]: [PROVIDER], [Other.name]: [PROVIDER] }),
+			settings: SETTINGS,
+			facets: [partFacet("test.other", Other, () => ({ providers: [other.provider] }))],
+		});
+		const harness = await world.harness(context);
+		await harness.ready(context);
+		const requests: unknown[] = [];
+		for (const provider of [FAUX, other]) {
+			provider.setResponses([
+				(_context, options, _state, model) => {
+					requests.push([model.provider, model.id, options?.reasoning]);
+					return fauxAssistantMessage("ok");
+				},
+			]);
+		}
+		const model = { ...CHOICE, provider: LATE, thinking: "high" } as const;
+		const input = { text: "hi", requestId: "pick", author: SENDER, expectedModel: model };
+		const submitted = harness.submit(ROOT_CONVERSATION, input, context);
+		await turn();
+		world.settle({ ...SETTINGS, conversations: new Map([[ROOT_CONVERSATION, { model }]]) });
+		assert.equal(await settled(harness, await submitted), "done");
+		assert.deepEqual(requests, [[LATE, "m1", "high"]]);
+	});
+
+	it("refuses an unapplied pick at the readiness deadline instead of using the old provider", async (t) => {
+		const model = { ...CHOICE, provider: LATE };
+		world = await harnessWorld(context, {
+			holding: holdingOf({ [ModelProviderKind.name]: [PROVIDER] }),
+			settings: SETTINGS,
+		});
+		const harness = await world.harness(context);
+		await harness.ready(context);
+		world.settle({ ...SETTINGS, conversations: new Map([[ROOT_CONVERSATION, { model }]]) });
+		await harness.ready(context);
+		t.mock.timers.enable({ apis: ["setTimeout"] });
+		try {
+			const submitted = harness.submit(
+				ROOT_CONVERSATION,
+				{ text: "hi", requestId: "missing", author: SENDER, expectedModel: model },
+				context,
+			);
+			await turn();
+			t.mock.timers.tick(READY_MS);
+			await assert.rejects(submitted, /selected model was not applied/);
+		} finally {
+			t.mock.timers.reset();
+		}
+	});
+
+	it("refuses a pick superseded during expansion, even on the same provider and model", async () => {
+		world = await harnessWorld(context, {
+			holding: holdingOf({ [ModelProviderKind.name]: [PROVIDER] }),
+			settings: { ...SETTINGS, conversations: new Map([[ROOT_CONVERSATION, { model: CHOICE }]]) },
+		});
+		const harness = await world.harness(context);
+		await assert.rejects(
+			harness.submit(
+				ROOT_CONVERSATION,
+				{
+					text: "hi",
+					requestId: "superseded",
+					author: SENDER,
+					expectedModel: CHOICE,
+					mentions: async () => {
+						const model = { ...CHOICE, thinking: "high" } as const;
+						world!.settle({ ...SETTINGS, conversations: new Map([[ROOT_CONVERSATION, { model }]]) });
+						await harness.ready(context);
+						return { text: "hi", mentions: [] };
+					},
+				},
+				context,
+			),
+			/selected model was not applied/,
+		);
+	});
+
 	it("asks the parts' readiness again when the settings change while it waits, and waits for that one", async () => {
 		const Slow = testNames.thing("slow", { version: 1, ticks: {}, input: obj({}) });
 		const gates = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
