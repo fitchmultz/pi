@@ -5,6 +5,14 @@ import { apply, type Op } from "@earendil-works/chord/delta";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { StorageRequestError } from "../errors.ts";
 import { idFromNumber, seqFromNumber } from "../ids.ts";
+import {
+	DEFAULT_MEDIA_GC_GRACE_MS,
+	isMediaBlobRef,
+	type MediaBlobDescriptor,
+	type MediaBlobRef,
+	type MediaBlobStore,
+} from "../media/contract.ts";
+import { type BlobChunk, ChunkedMediaStore, CorruptMediaError } from "../media/store.ts";
 import type {
 	CommitResult,
 	ConversationId,
@@ -38,7 +46,7 @@ import type {
 } from "../types.ts";
 import { nextCursor, type ScanStart, scanStart } from "./scan.ts";
 
-const DATABASE_VERSION = 1;
+const DATABASE_VERSION = 2;
 const MAX_KEY = Number.MAX_SAFE_INTEGER;
 const META_KEY = "state";
 
@@ -51,6 +59,9 @@ const STORES = {
 	submissions: "submissions",
 	documents: "documents",
 	documentRevisions: "document_revisions",
+	mediaBlobs: "media_blobs",
+	mediaBlobChunks: "media_blob_chunks",
+	mediaBlobRefs: "media_blob_refs",
 } as const;
 
 const ALL_STORES = Object.values(STORES);
@@ -72,6 +83,8 @@ const INDEXES = {
 	documentsByScope: "documents_by_scope",
 	documentsByScopeKind: "documents_by_scope_kind",
 	documentRevisionsByKind: "document_revisions_by_kind",
+	mediaBlobRefsByRef: "media_blob_refs_by_ref",
+	mediaChunksByIndexAndTime: "media_chunks_by_index_and_time",
 } as const;
 
 type StoredTask = TaskRecord<JsonValue, JsonValue, JsonValue>;
@@ -359,6 +372,8 @@ const writeId = (write: StorageWrite): Id<string> | undefined => {
 			return write.record.id;
 		case "document.change":
 		case "document.retire":
+		case "media.claim":
+		case "media.release":
 			return undefined;
 	}
 };
@@ -407,6 +422,7 @@ function createSchema(database: IDBDatabase): void {
 
 /** Browser IndexedDB implementation of the durable storage contract. One owner must serialize access to each database. */
 export class IndexedDbStorage implements Storage {
+	readonly media: MediaBlobStore;
 	private readonly database: IDBDatabase;
 	private closed = false;
 	private closing: Promise<void> | undefined;
@@ -415,6 +431,7 @@ export class IndexedDbStorage implements Storage {
 
 	private constructor(database: IDBDatabase) {
 		this.database = database;
+		this.media = new IndexedDbMediaStore(this.transaction.bind(this));
 	}
 
 	/** Open or create a browser-only IndexedDB database. */
@@ -423,7 +440,14 @@ export class IndexedDbStorage implements Storage {
 		if (factory === undefined) throw new Error("IndexedDB is not available");
 		const request = factory.open(name, DATABASE_VERSION);
 		request.addEventListener("upgradeneeded", (event) => {
-			if ((event as IDBVersionChangeEvent).oldVersion === 0) createSchema(request.result);
+			if (event.oldVersion === 0) createSchema(request.result);
+			if (event.oldVersion < 2) {
+				request.result.createObjectStore(STORES.mediaBlobs, { keyPath: "ref" });
+				const chunks = request.result.createObjectStore(STORES.mediaBlobChunks, { keyPath: ["ref", "index"] });
+				chunks.createIndex(INDEXES.mediaChunksByIndexAndTime, ["index", "createdAt"]);
+				const owners = request.result.createObjectStore(STORES.mediaBlobRefs, { keyPath: "owner" });
+				owners.createIndex(INDEXES.mediaBlobRefsByRef, "refs", { multiEntry: true });
+			}
 		});
 		const database = await requestResult(request);
 		try {
@@ -1002,7 +1026,13 @@ export class IndexedDbStorage implements Storage {
 		const store = transaction.objectStore(STORES.recordIds);
 		const claimed = new Map<Id<string>, TableName>();
 		for (const write of writes) {
-			if (write.type === "document.change" || write.type === "document.retire") continue;
+			if (
+				write.type === "document.change" ||
+				write.type === "document.retire" ||
+				write.type === "media.claim" ||
+				write.type === "media.release"
+			)
+				continue;
 			const document = write.type === "document.create" || write.type === "document.copy";
 			const table: TableName = document ? "document" : write.type;
 			const id = document ? write.record.id : write.value.id;
@@ -1121,6 +1151,12 @@ export class IndexedDbStorage implements Storage {
 
 	private async applyTableWrite(transaction: IDBTransaction, write: StorageWrite, seq: Seq): Promise<void> {
 		switch (write.type) {
+			case "media.claim":
+				await claimMedia(transaction, write.refs, write.owner);
+				break;
+			case "media.release":
+				await requestResult(transaction.objectStore(STORES.mediaBlobRefs).delete(write.owner));
+				break;
 			case "conversation":
 				await this.claimId(transaction, write.value.id, "conversation");
 				await requestResult(
@@ -1269,6 +1305,132 @@ export class IndexedDbStorage implements Storage {
 
 	private assertOpen(): void {
 		if (this.closed) throw new Error("IndexedDbStorage is closed");
+	}
+}
+
+type MediaOwner = { owner: string; refs: MediaBlobRef[] };
+type MediaChunk = { ref: MediaBlobRef; index: number; bytes: ArrayBuffer; sha256: string; createdAt: number };
+
+async function claimMedia(transaction: IDBTransaction, refs: readonly MediaBlobRef[], owner: string): Promise<void> {
+	if (refs.length === 0) return;
+	const store = transaction.objectStore(STORES.mediaBlobRefs);
+	const previous = await requestResult(store.get(owner) as IDBRequest<MediaOwner | undefined>);
+	const claims = new Set(previous?.refs);
+	for (const ref of refs) claims.add(ref);
+	await requestResult(store.put({ owner, refs: [...claims] } satisfies MediaOwner));
+}
+
+type Transaction = <T>(
+	stores: string | readonly string[],
+	mode: IDBTransactionMode,
+	operation: (transaction: IDBTransaction) => Promise<T>,
+) => Promise<T>;
+
+class IndexedDbMediaStore extends ChunkedMediaStore {
+	protected readonly chunkSize = 256 * 1024;
+	readonly #transaction: Transaction;
+
+	constructor(transaction: Transaction) {
+		super();
+		this.#transaction = transaction;
+	}
+
+	protected async publish(descriptor: MediaBlobDescriptor, chunks: AsyncIterable<BlobChunk>): Promise<void> {
+		// Awaiting external reads would auto-commit an IndexedDB transaction. Persist one chunk at a time,
+		// hiding any corrupt descriptor as soon as repair starts. Only a complete upload gets a descriptor.
+		const { ref, createdAt } = descriptor;
+		let index = 0;
+		for await (const chunk of chunks) {
+			const stores = index === 0 ? [STORES.mediaBlobChunks, STORES.mediaBlobs] : STORES.mediaBlobChunks;
+			await this.#transaction(stores, "readwrite", async (tx) => {
+				const store = tx.objectStore(STORES.mediaBlobChunks);
+				if (index === 0) {
+					await requestResult(tx.objectStore(STORES.mediaBlobs).delete(ref));
+					await requestResult(store.delete(compoundIdRange([ref], 0, MAX_KEY)));
+				}
+				const bytes = new Uint8Array(chunk.bytes).buffer;
+				await requestResult(store.add({ ref, index, bytes, sha256: chunk.sha256, createdAt } satisfies MediaChunk));
+			});
+			index++;
+		}
+		await this.renew(descriptor);
+	}
+	protected async renew(descriptor: MediaBlobDescriptor): Promise<void> {
+		await this.#transaction(STORES.mediaBlobs, "readwrite", async (tx) => {
+			await requestResult(tx.objectStore(STORES.mediaBlobs).put(descriptor));
+		});
+	}
+
+	stat(ref: MediaBlobRef): Promise<MediaBlobDescriptor | undefined> {
+		return this.#transaction(STORES.mediaBlobs, "readonly", (tx) =>
+			requestResult(tx.objectStore(STORES.mediaBlobs).get(ref) as IDBRequest<MediaBlobDescriptor | undefined>),
+		);
+	}
+
+	protected chunk(ref: MediaBlobRef, index: number): Promise<BlobChunk | undefined> {
+		return this.#transaction(STORES.mediaBlobChunks, "readonly", async (tx) => {
+			const row = await requestResult(
+				tx.objectStore(STORES.mediaBlobChunks).get([ref, index]) as IDBRequest<MediaChunk | undefined>,
+			);
+			if (!row) return undefined;
+			if (!(row.bytes instanceof ArrayBuffer)) throw new CorruptMediaError(ref);
+			return { bytes: new Uint8Array(row.bytes), sha256: row.sha256 };
+		});
+	}
+
+	protected override chunkCount(ref: MediaBlobRef): Promise<number> {
+		return this.#transaction(STORES.mediaBlobChunks, "readonly", (tx) =>
+			requestResult(tx.objectStore(STORES.mediaBlobChunks).count(compoundIdRange([ref], 0, MAX_KEY))),
+		);
+	}
+
+	claim(refs: readonly MediaBlobRef[], owner: string): Promise<void> {
+		return this.#transaction(STORES.mediaBlobRefs, "readwrite", (tx) => claimMedia(tx, refs, owner));
+	}
+
+	release(owner: string): Promise<void> {
+		return this.#transaction(STORES.mediaBlobRefs, "readwrite", async (tx) => {
+			await requestResult(tx.objectStore(STORES.mediaBlobRefs).delete(owner));
+		});
+	}
+
+	refCount(ref: MediaBlobRef): Promise<number> {
+		return this.#transaction(STORES.mediaBlobRefs, "readonly", (tx) =>
+			requestResult(tx.objectStore(STORES.mediaBlobRefs).index(INDEXES.mediaBlobRefsByRef).count(ref)),
+		);
+	}
+
+	gc({ olderThanMs = DEFAULT_MEDIA_GC_GRACE_MS } = {}): Promise<number> {
+		const cutoff = Date.now() - olderThanMs;
+		const stores = [STORES.mediaBlobs, STORES.mediaBlobChunks, STORES.mediaBlobRefs];
+		return this.#transaction(stores, "readwrite", async (tx) => {
+			const blobs = tx.objectStore(STORES.mediaBlobs);
+			const chunks = tx.objectStore(STORES.mediaBlobChunks);
+			const refs = tx.objectStore(STORES.mediaBlobRefs).index(INDEXES.mediaBlobRefsByRef);
+			// An interrupted upload always has chunk zero. Read only its key, never the binary payload.
+			const uploads = chunks.index(INDEXES.mediaChunksByIndexAndTime);
+			const firstChunks = await requestResult(uploads.getAllKeys(keyRanges().upperBound([0, cutoff])));
+			const orphaned = new Set<MediaBlobRef>();
+			for (const key of firstChunks) {
+				if (Array.isArray(key) && typeof key[0] === "string" && isMediaBlobRef(key[0])) orphaned.add(key[0]);
+			}
+			const descriptors = await requestResult(blobs.getAll() as IDBRequest<MediaBlobDescriptor[]>);
+			let deleted = 0;
+			for (const { ref, createdAt } of descriptors) {
+				orphaned.delete(ref);
+				if (createdAt > cutoff || this.isPublishing(ref) || (await requestResult(refs.count(ref))) > 0) continue;
+				await requestResult(chunks.delete(compoundIdRange([ref], 0, MAX_KEY)));
+				await requestResult(blobs.delete(ref));
+				deleted++;
+			}
+			// Claims protect a published blob and survive a failed repair, but never pin its staging chunks.
+			for (const ref of orphaned) {
+				if (this.isPublishing(ref)) continue;
+				await requestResult(chunks.delete(compoundIdRange([ref], 0, MAX_KEY)));
+				deleted++;
+			}
+			return deleted;
+		});
 	}
 }
 

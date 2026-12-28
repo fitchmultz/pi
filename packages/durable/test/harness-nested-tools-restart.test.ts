@@ -79,6 +79,60 @@ function codes(result: NestedToolExecutionResult | undefined): string[] {
 }
 
 describe("nested tool calls across a restart", () => {
+	it("restores canonical payloads and preserves wrapped, unpadded schema strings exactly", async () => {
+		const path = await sqlitePath();
+		const setup = chatSetup();
+		const reached = deferred();
+		const data = Buffer.from(`%PDF-1.7\n${"a".repeat(42001)}`).toString("base64");
+		const media = { type: "document", mimeType: "application/pdf", filename: "a.pdf", data };
+		const value = {
+			canonical: media,
+			wrapped: { ...media, data: data.replace(/=+$/, "").replace(/.{72}/g, "$&\n") },
+		};
+		const schema = obj({ type: str(), mimeType: str(), filename: str(), data: str() });
+		let childRuns = 0;
+		const seen: unknown[] = [];
+		addTool(
+			setup.registry,
+			tool(
+				"child",
+				async () => {
+					childRuns++;
+					return { structuredOutput: value };
+				},
+				{ structuredOutputSchema: obj({ canonical: schema, wrapped: schema }) },
+			),
+		);
+		addTool(
+			setup.registry,
+			tool(
+				"batch",
+				async (_args, api, ctx) => {
+					seen.push((await api.executeTool("child", {}, ctx)).structuredOutput);
+					if (seen.length === 1) {
+						reached.resolve();
+						await aborted(ctx.abortSignal!);
+					}
+					return {};
+				},
+				{ replay: "safe" },
+			),
+		);
+		setup.faux.setResponses([call("batch"), DONE]);
+		let opened = await open(path, setup);
+		const { id } = await opened.root.submit({ type: "input", content: "go" }, context);
+		await reached.promise;
+		await opened.harness.close(context);
+		opened = await open(path, setup);
+		try {
+			opened.harness.resume();
+			expect((await (await opened.harness.submission(id, context))!.wait(context)).status).toBe("done");
+			expect(childRuns).toBe(1);
+			expect(seen).toEqual([value, value]);
+		} finally {
+			await opened.harness.close(context);
+		}
+	});
 	it("abandons a replay-unsafe caller's unfinished nested calls before they run again", async () => {
 		const path = await sqlitePath();
 		const setup = chatSetup();

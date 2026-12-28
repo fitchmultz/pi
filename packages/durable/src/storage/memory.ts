@@ -3,6 +3,7 @@ import { applyImmutableBatches, type Op } from "@earendil-works/chord/delta";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { StorageRequestError } from "../errors.ts";
 import { idFromNumber, seqFromNumber } from "../ids.ts";
+import { MemoryMediaStore } from "../media/memory.ts";
 import type {
 	CommitResult,
 	ConversationId,
@@ -238,6 +239,7 @@ export interface PreparedMemoryCommit {
  * of serialization-backed stores. This is backend conformance, not validation.
  */
 export class MemoryStorage implements Storage {
+	readonly media = new MemoryMediaStore();
 	private readonly state: State = {
 		recordTypes: new Map(),
 		conversations: new Map(),
@@ -378,6 +380,10 @@ export class MemoryStorage implements Storage {
 					this.nextId = Math.max(this.nextId, write.value.id + 1);
 					break;
 				}
+				case "media.claim":
+				case "media.release":
+					this.media.apply(write);
+					break;
 				case "entry": {
 					this.state.recordTypes.set(write.value.id, "entry");
 					this.state.entries.set(write.value.id, write.value);
@@ -774,6 +780,7 @@ export class MemoryStorage implements Storage {
 	private checkGlobalIds(writes: readonly StorageWrite[]): void {
 		const claimed = new Map<Id<string>, TableName>();
 		for (const write of writes) {
+			if (write.type === "media.claim" || write.type === "media.release") continue;
 			if (write.type === "document.change" || write.type === "document.retire") continue;
 			const document = write.type === "document.create" || write.type === "document.copy";
 			const table: TableName = document ? "document" : write.type;

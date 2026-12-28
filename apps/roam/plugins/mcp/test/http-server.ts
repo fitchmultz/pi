@@ -7,7 +7,7 @@
 
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { type FakeState, type FakeTool, FIRST_TOOLS, respond } from "./fake-tools.ts";
+import { type FakeResource, type FakeState, type FakeTool, FIRST_TOOLS, respond } from "./fake-tools.ts";
 
 /** A running fake server: its address, how it answers, its end. */
 export type HttpMcp = {
@@ -24,11 +24,21 @@ export type HttpMcp = {
 
 /** Starts a fake MCP server over HTTP. */
 export async function httpMcp(
-	options: { readonly withoutTools?: true; readonly more?: readonly FakeTool[] } = {},
+	options: {
+		readonly withoutTools?: true;
+		readonly more?: readonly FakeTool[];
+		readonly resources?: readonly FakeResource[];
+		readonly onCall?: FakeState["onCall"];
+		readonly onReadResource?: FakeState["onReadResource"];
+		readonly beforeToolCall?: (name: string) => Promise<void> | void;
+	} = {},
 ): Promise<HttpMcp> {
 	const state: FakeState = {
 		tools: [...FIRST_TOOLS, ...(options.more ?? [])],
 		...(options.withoutTools === undefined ? {} : { withoutTools: options.withoutTools }),
+		...(options.resources === undefined ? {} : { resources: options.resources }),
+		...(options.onCall === undefined ? {} : { onCall: options.onCall }),
+		...(options.onReadResource === undefined ? {} : { onReadResource: options.onReadResource }),
 	};
 	let refusing = 0;
 	let stalled: Promise<void> | undefined;
@@ -56,6 +66,9 @@ export async function httpMcp(
 			const message = JSON.parse(Buffer.concat(chunks).toString("utf8"));
 			if (message.method === "initialize") connects++;
 			if (message.method === "tools/list") await stalled;
+			if (message.method === "tools/call" && typeof message.params?.name === "string") {
+				await options.beforeToolCall?.(message.params.name);
+			}
 			const { reply } = respond(message, state);
 			if (reply === undefined) response.writeHead(202).end();
 			else response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(reply));

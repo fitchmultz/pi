@@ -1,6 +1,5 @@
 import type {
 	AssistantMessage,
-	Message,
 	StopReason,
 	SystemMessage,
 	ToolCall,
@@ -17,6 +16,7 @@ import {
 	Harness,
 	type HooksOf,
 	hook,
+	type PersistedMessage,
 	type PromptSection,
 	type Registry,
 	type Storage,
@@ -100,7 +100,7 @@ export function system(sections: Record<string, string | null>): SystemMessage {
 }
 
 /** Compact message rendering for assertions. */
-export function describeMessage(message: Message): string {
+export function describeMessage(message: PersistedMessage): string {
 	switch (message.role) {
 		case "user":
 			return `user:${message.content as string}`;

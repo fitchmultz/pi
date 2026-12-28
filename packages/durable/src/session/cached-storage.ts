@@ -49,6 +49,9 @@ type StoredEntry = { readonly entry: EntryRecord; readonly commitSeq: Seq };
  * Not for a read-only Session: another process writes its Storage.
  */
 export class CachedStorage implements Storage {
+	get media() {
+		return this.#storage.media;
+	}
 	readonly #storage: Storage;
 	readonly #conversations = new Lru<ConversationId, ConversationRecord>(4096);
 	/** Live (non-terminal) task records, until their task ends. */

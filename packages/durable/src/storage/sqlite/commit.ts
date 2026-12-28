@@ -13,6 +13,7 @@ import type {
 	Seq,
 	StorageWrite,
 } from "../../types.ts";
+import { MediaRefWrites } from "./media.ts";
 import {
 	addressColumnsKey,
 	addressKey,
@@ -52,6 +53,8 @@ export const claimOf = (write: StorageWrite): { readonly id: Id<string>; readonl
 			return { id: write.record.id, table: "document" };
 		case "document.change":
 		case "document.retire":
+		case "media.claim":
+		case "media.release":
 			return undefined;
 	}
 };
@@ -337,6 +340,7 @@ export class PendingWrites {
 	readonly #recordIds = new Map<number, TableName>();
 	readonly #conversations: Cell[][] = [];
 	readonly #entries: Cell[][] = [];
+	readonly #media = new MediaRefWrites();
 	readonly #tasks = new Map<number, Cell[]>();
 	readonly #submissions = new Map<number, Cell[]>();
 	/** Each created or retired document's record. */
@@ -361,6 +365,12 @@ export class PendingWrites {
 		const claim = claimOf(write);
 		if (claim !== undefined && !state.stored(claim.id)) this.#recordIds.set(claim.id, claim.table);
 		switch (write.type) {
+			case "media.claim":
+				this.#media.claim(write.refs, write.owner);
+				break;
+			case "media.release":
+				this.#media.release(write.owner);
+				break;
 			case "conversation":
 				this.#conversations.push([
 					write.value.id,
@@ -446,6 +456,7 @@ export class PendingWrites {
 			["id", "conversation_id", "head", "commit_seq", "record"],
 			this.#entries,
 		);
+		await this.#media.flush(executor, tables.mediaBlobRefs);
 		await insertRows(
 			executor,
 			tables.tasks,

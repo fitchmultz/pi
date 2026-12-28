@@ -50,7 +50,6 @@ import { copyWithMentions } from "./mention-copy.ts";
 import { messages } from "./messages.ts";
 import { PathMentions, PathMentionsContext } from "./path-mentions.ts";
 import { ConversationPathReader } from "./path-reader.tsx";
-import { PictureUrls } from "./picture-urls.ts";
 import { type PictureItem, PictureViewer } from "./picture-viewer.tsx";
 import { openedTexts, Reveals } from "./reveals.ts";
 import { StartEdge } from "./rows/edge-row.tsx";
@@ -74,7 +73,7 @@ import { SendersContext, useSenders } from "./senders.ts";
 import { ShownTracker } from "./shown.ts";
 import { StepsSheet } from "./steps-sheet.tsx";
 import styles from "./transcript.module.css";
-import { TranscriptContext, type TranscriptShared, useSliceSubscribe } from "./transcript-context.ts";
+import { TranscriptContext, type TranscriptShared, usePictureUrls, useSliceSubscribe } from "./transcript-context.ts";
 
 /** What the page facet gives every transcript: the models of the held feeds and the visits' reveals. */
 export type TranscriptParts = {
@@ -426,8 +425,7 @@ function Conversation(
 	const picking = props.onPickModel !== undefined;
 	const pickModel = useMemo(() => (picking ? () => host.current.onPickModel?.() : undefined), [picking]);
 	const [pictures] = useState(() => ImageViewer.createHandle<PictureItem>());
-	const pictureUrls = useMemo(() => new PictureUrls(model.feed), [model.feed]);
-	useEffect(() => () => pictureUrls.close(), [pictureUrls]);
+	const pictureUrls = usePictureUrls(session, conversation);
 	// The viewer's focus on close when its picture's row left the list: the transcript's scroller.
 	const scroller = useRef<HTMLElement | null>(null);
 	const finalFocus = useCallback(() => scroller.current, []);

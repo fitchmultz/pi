@@ -4,7 +4,6 @@ import {
 	type FauxProviderHandle,
 	type FauxResponseStep,
 	fauxProvider,
-	type Message,
 	type Models,
 	type RegisterFauxProviderOptions,
 } from "@earendil-works/pi-ai";
@@ -15,6 +14,7 @@ import {
 	Harness,
 	type HarnessOptions,
 	type HarnessSettings,
+	type PersistedMessage,
 	type Registry,
 	type ReportInfo,
 	type Storage,
@@ -87,7 +87,7 @@ export async function allEntries(conversation: Conversation, callContext: Contex
 }
 
 /** Text of the first text content of a message. */
-export function textOf(message: Message | undefined): string | undefined {
+export function textOf(message: PersistedMessage | undefined): string | undefined {
 	if (message === undefined) return undefined;
 	if (message.role === "system") return undefined;
 	if (typeof message.content === "string") return message.content;

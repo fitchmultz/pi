@@ -610,31 +610,106 @@ export const SessionStart = sessionsPlugin.remote("start", {
 	state: {},
 });
 
-/** Where an image's bytes are: a part of a committed entry's model message, or of a queued input. */
-export const ImageRef = union([
+/** A part of this conversation, never a caller-supplied blob id. */
+export const MediaRef = union([
 	obj({ kind: lit("entry"), entry: int<EntryId>({ min: 1 }), message: int({ min: 0 }), part: int({ min: 0 }) }),
 	obj({ kind: lit("queued"), item: int({ min: 1 }), part: int({ min: 0 }) }),
 ]);
 
-/** Where an image's bytes are (see `ImageRef`). */
-export type ImageRef = Static<typeof ImageRef>;
+export type MediaRef = Static<typeof MediaRef>;
 
-/**
- * An image part as the feed sends it, in place of pi-ai's `{ type: "image", data, mimeType }`: its type, where its
- * bytes are, and its size in pixels when its header says it (`null` otherwise), so a row lays it out before it loads.
- */
-export type ImageReference = {
-	readonly type: "image";
+/** Safe presentation and estimation hints, with neither provider sources nor storage addresses. */
+export type MediaMetadata = {
 	readonly mimeType: string;
-	readonly ref: ImageRef;
-	readonly width: number | null;
-	readonly height: number | null;
+	readonly filename?: string;
+	readonly size?: number;
+	readonly width?: number | null;
+	readonly height?: number | null;
+	readonly durationSec?: number | null;
+	readonly pageCount?: number | null;
+	readonly options?: {
+		readonly startSec?: number;
+		readonly endSec?: number;
+		readonly fps?: number;
+		readonly layers?: readonly ("frames" | "audio" | "transcript")[];
+		readonly resolution?: "low" | "high";
+		readonly startPage?: number;
+		readonly endPage?: number;
+	};
 };
+
+/** A message attachment as the feed sends it. */
+export type MediaReference = MediaMetadata & {
+	readonly ref: MediaRef;
+	/** The first occurrence of these stored bytes in this feed, for sharing transfers only. */
+	readonly sharedWith?: MediaRef;
+	/** An input placed from the previous queue keeps the active action on that submission's part. */
+	readonly queuedAs?: number;
+	readonly type: "image" | "audio" | "video" | "document";
+};
+
+/** The picture grid uses the image subset of the same references. */
+export type ImageReference = MediaReference & { readonly type: "image" };
+
+/** One bounded read, including the last, stays below Chord's frame limit. */
+export const MEDIA_CHUNK_BYTES = 256 * 1024;
+export const MediaRequest = obj({
+	ref: MediaRef,
+	offset: int({ min: 0 }),
+	length: int({ min: 1, max: MEDIA_CHUNK_BYTES }),
+});
+export type MediaRequest = Static<typeof MediaRequest>;
+
+const unavailable = { state: oneOf("missing", "corrupt"), placeholder: str() };
+const mediaFields = {
+	kind: oneOf("image", "audio", "video", "document"),
+	mimeType: str(),
+	size: int({ min: 0 }),
+	filename: opt(str()),
+	width: opt(union([int(), nul()])),
+	height: opt(union([int(), nul()])),
+	durationSec: opt(union([num(), nul()])),
+	pageCount: opt(union([num(), nul()])),
+};
+
+/** Integrity and display metadata, even when the original bytes are no longer available. */
+export const MediaInfo = union([
+	obj({ ...mediaFields, state: lit("present") }),
+	obj({ ...mediaFields, ...unavailable }),
+]);
+export type MediaInfo = Static<typeof MediaInfo>;
+
+/** A browser address for one attachment. Every request, including a seek, checks the person's current access. */
+export const MediaAddress = union([obj({ state: lit("present"), url: str() }), obj(unavailable)]);
+export type MediaAddress = Static<typeof MediaAddress>;
+
+/** Opens media for a signed-in browser without passing its bearer token to a player or frame. */
+export const SessionMedia = sessionsPlugin.remote("session-media", {
+	version: 1,
+	params: { session: SessionId, conversation: ConversationKey },
+	hostAddress: () => Server(),
+	admission: obj({}),
+	methods: { open: method(MediaRef, MediaAddress) },
+});
+
+/** The next range starts at `next`, unless `eof`. The blob may disappear between reads. */
+export const MediaChunk = union([
+	obj({
+		state: lit("present"),
+		bytes: bytes({ max: MEDIA_CHUNK_BYTES }),
+		offset: int(),
+		total: int(),
+		next: int(),
+		eof: bool(),
+	}),
+	obj(unavailable),
+]);
+export type MediaChunk = Static<typeof MediaChunk>;
 
 /** A page of entries before (or between) what a view holds, newest last, and whether more lie before it. */
 export const EntriesPage = obj({ items: arr(unknown()), more: bool() });
 
-/** A page of entries (see `EntriesPage`); its items are Durable's entries with images as references. */
+/** A page of entries (see `EntriesPage`); its items are Durable's entries with media as references. */
 export type EntriesPage = Static<typeof EntriesPage>;
 
 /**
@@ -762,14 +837,14 @@ export const COMPACT_COMMAND = "compact";
 /**
  * One agent conversation of a session (the main one or a subagent's), on the session's worker, as the people let in on
  * the session's agent thing reach it: Durable's conversation view (`null` until it arrived, and for a key that is no
- * conversation of the session) with images as references, earlier pages and an image's bytes (Read), `submit` (Send:
+ * conversation of the session) with media as references, earlier pages and attachment ranges (Read), `submit` (Send:
  * every message, a turn, a steering message, a queued follow-up, a chat message to the people: `to`), `withdraw` (Send: a queued message taken back, only
  * by its sender), `returned` and `take` (Send: the caller's queued messages Stops withdrew, live, each taken back
  * into a draft once, on any device), `abort` (Stop), `compact` (Configure: the earlier context summarized now, the
  * summary placed at once when idle, else at the run's next step) and `cancelCompaction` (Stop: one running compaction
  * stopped by its task, `compaction-cancel.ts`). Its ticks are named like the agent thing's, so
  * `admitBySessionAccess` grants each one the caller's answer on A carries (Send, Stop and Configure include Read).
- * Images travel as references (`ImageReference`), never as bytes: a window of screenshots would weigh megabytes. The
+ * Attachments travel as references (`MediaReference`), never as bytes: a window of screenshots would weigh megabytes. The
  * transcript plugin draws it.
  */
 export const AgentConversation = sessionsPlugin.remote("agent-conversation", {
@@ -781,7 +856,9 @@ export const AgentConversation = sessionsPlugin.remote("agent-conversation", {
 	state: { view: unknown(), returned: whileFollowed(arr(Returned)) },
 	methods: {
 		entries: method(EntriesQuery, EntriesPage),
-		image: method(ImageRef, bytes()),
+		/** A bare ref verifies the bytes. URL issuance and HTTP reads use "seek" to check only the descriptor. */
+		mediaInfo: method(union([MediaRef, obj({ kind: lit("seek"), ref: MediaRef })]), MediaInfo),
+		media: method(MediaRequest, MediaChunk),
 		submit: method(Send),
 		withdraw: method(Withdraw, Withdrawal),
 		take: method(obj({ item: int({ min: 1 }) }), bool()),
@@ -791,7 +868,7 @@ export const AgentConversation = sessionsPlugin.remote("agent-conversation", {
 		cancelCompaction: method(obj({ task: int({ min: 1 }) })),
 	},
 	ticks: {
-		read: { gives: ["view", "entries", "image"] },
+		read: { gives: ["view", "entries", "mediaInfo", "media"] },
 		send: { gives: ["submit", "withdraw", "returned", "take"] },
 		stop: { gives: ["abort", "cancelCompaction"] },
 		configure: { gives: ["compact"] },

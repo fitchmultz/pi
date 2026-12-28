@@ -23,10 +23,12 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import {
+	awaitWithContext,
 	type Ctx,
 	BACKGROUND_CONTEXT as context,
 	defineFacet,
 	epochNow,
+	epochPlus,
 	forbidden,
 	isChordError,
 	num,
@@ -54,6 +56,10 @@ import {
 	type ExecutionEnv,
 	fauxAssistantMessage,
 	fauxProvider,
+	isStoredMedia,
+	type MediaBlobStore,
+	MemoryStorage,
+	mediaReader,
 } from "@earendil-works/pi-roam/v1/worker";
 import {
 	type OpenHarness,
@@ -92,8 +98,29 @@ const gated: { release: () => void; cancelled: boolean }[] = [];
 /** A test type giving `count` 1x1 images and `lines` lines in each of two text blocks. */
 const BulkMention = defineMentionType(testNames.id("bulk"), obj({ images: num(), lines: num() }));
 
+/** A test type emitting generalized media attachments (`audio`, `video`, `document`) and testing reservation. */
+const MediaMention = defineMentionType(
+	testNames.id("media"),
+	obj({ kind: str(), count: num(), stream: num(), delayMs: num(), fail: num() }),
+);
+
+let mediaPutReaderCalls = 0;
+const mediaPutOrder: string[] = [];
+
 /** A 1x1 PNG. */
 const PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+
+/** Minimal PDF payload. */
+const MINI_PDF = Buffer.from("%PDF-1.4\n% minimal\n%%EOF\n", "latin1");
+/** Minimal WAV payload. */
+const MINI_WAV = Buffer.concat([
+	Buffer.from("RIFF"),
+	Buffer.from([20, 0, 0, 0]),
+	Buffer.from("WAVE"),
+	Buffer.alloc(16),
+]);
+/** Minimal MP4 payload. */
+const MINI_MP4 = Buffer.from([0, 0, 0, 20, ...Buffer.from("ftypisom"), 0, 0, 0, 0, ...Buffer.from("isom")]);
 
 /** What the test's slash rewrite does with a send (none: it gives nothing), and the texts it was asked about. */
 let rewrite: ((said: Said) => Said | undefined) | undefined;
@@ -169,6 +196,70 @@ const TYPES = {
 				return { kind: "expanded", attributes: [], content: [text, text, ...Array(images).fill(image)] };
 			},
 		});
+		mentionExpander(self, MediaMention, {
+			ids: NO_IDS,
+			available: () => ({ kind: "readable" }),
+			expand: async ({ kind, count, stream, delayMs, fail }, at, _budget, ctx) => {
+				if (stream === 1 && delayMs > 0) {
+					await awaitWithContext(new Promise((resolve) => setTimeout(resolve, delayMs)), ctx);
+				}
+				if (stream === 1 || stream === 2) {
+					const slot = at.reserveMedia === undefined ? undefined : await at.reserveMedia("document", ctx);
+					if (at.reserveMedia !== undefined && slot === undefined) {
+						return {
+							kind: "expanded",
+							attributes: [],
+							content: [],
+							cut: "a document past this message's attachment limit",
+						};
+					}
+					try {
+						if (stream === 2 && delayMs > 0) {
+							await awaitWithContext(new Promise((resolve) => setTimeout(resolve, delayMs)), ctx);
+						}
+						if (at.media === undefined) throw new Error("expected ExpandAt.media");
+						mediaPutReaderCalls += 1;
+						mediaPutOrder.push(kind);
+						if (fail === 1) throw new Error("simulated transfer failure");
+						const payload = Buffer.from(`%PDF-1.4\n% ${kind}\n%%EOF\n`, "latin1");
+						const stored = await at.media.putReader(mediaReader(payload), payload.length, {
+							mimeType: "application/pdf",
+							filename: `${kind}.pdf`,
+						});
+						slot?.keep();
+						return {
+							kind: "expanded",
+							attributes: [],
+							content: [
+								{
+									type: "document",
+									filename: `${kind}.pdf`,
+									mimeType: stored.mimeType,
+									blobRef: stored.ref,
+									sha256: stored.sha256,
+									size: stored.size,
+								},
+							],
+						};
+					} catch (error) {
+						slot?.release();
+						throw error;
+					}
+				}
+				const block =
+					kind === "audio"
+						? ({ type: "audio", data: MINI_WAV.toString("base64"), mimeType: "audio/wav" } as const)
+						: kind === "video"
+							? ({ type: "video", data: MINI_MP4.toString("base64"), mimeType: "video/mp4" } as const)
+							: ({
+									type: "document",
+									filename: "report.pdf",
+									data: MINI_PDF.toString("base64"),
+									mimeType: "application/pdf",
+								} as const);
+				return { kind: "expanded", attributes: [], content: Array(count).fill(block) };
+			},
+		});
 	}),
 };
 
@@ -192,6 +283,8 @@ beforeEach(async () => {
 	gated.length = 0;
 	rewrite = undefined;
 	asked.length = 0;
+	mediaPutReaderCalls = 0;
+	mediaPutOrder.length = 0;
 	s = await sessionsServer(context, await withModels(context));
 	session = await s.session("Robot");
 	// A test model provider thing in the session (its agents hold it), chosen as the agent's model by an Editor.
@@ -500,6 +593,450 @@ describe("a send's mentions", () => {
 		);
 	});
 
+	it("generalized media attachments carry accurate block counts, preserve message order under load, skip 5th putReader, and free failed slots", async () => {
+		const ann = await s.n.person("Ann");
+		const mixed = await send(ann, [
+			mention(MediaMention, { kind: "document", count: 1, stream: 0, delayMs: 0, fail: 0 }, "Report"),
+			" ",
+			mention(MediaMention, { kind: "audio", count: 1, stream: 0, delayMs: 0, fail: 0 }, "Clip"),
+			" ",
+			mention(MediaMention, { kind: "video", count: 1, stream: 0, delayMs: 0, fail: 0 }, "Movie"),
+		]);
+		assert.deepEqual(
+			inputMentions(mixed).map(({ label, blocks, outcome }) => [label, blocks, outcome]),
+			[
+				["Report", 3, "expanded"],
+				["Clip", 3, "expanded"],
+				["Movie", 3, "expanded"],
+			],
+			"each media mention adds open tag, media block, close tag",
+		);
+		const modelContent = mixed.model![0]!.content as readonly { type: string; blobRef?: string }[];
+		assert.equal(modelContent[3]!.type, "document");
+		assert.ok(isStoredMedia(modelContent[3] as never), "document externalized on submit");
+		assert.equal(modelContent[6]!.type, "audio");
+		assert.equal(modelContent[9]!.type, "video");
+		assert.ok(isStoredMedia(modelContent[9] as never), "video externalized on submit");
+
+		// Slow 1st mention beats fast 5th mention in strict message order, and 5th never calls putReader.
+		mediaPutReaderCalls = 0;
+		mediaPutOrder.length = 0;
+		const orderedParts = [
+			mention(MediaMention, { kind: "doc1", count: 1, stream: 1, delayMs: 40, fail: 0 }, "Doc1"),
+			" ",
+			mention(MediaMention, { kind: "doc2", count: 1, stream: 1, delayMs: 0, fail: 0 }, "Doc2"),
+			" ",
+			mention(MediaMention, { kind: "doc3", count: 1, stream: 1, delayMs: 0, fail: 0 }, "Doc3"),
+			" ",
+			mention(MediaMention, { kind: "doc4", count: 1, stream: 1, delayMs: 0, fail: 0 }, "Doc4"),
+			" ",
+			mention(MediaMention, { kind: "doc5", count: 1, stream: 1, delayMs: 0, fail: 0 }, "Doc5"),
+		];
+		const ordered = await send(ann, orderedParts);
+		assert.equal(mediaPutReaderCalls, 4, "5th media mention skipped putReader via reservation");
+		assert.ok(!mediaPutOrder.includes("doc5"), "fast 5th mention never bumped slow 1st mention");
+		assert.deepEqual(
+			inputMentions(ordered).map(({ outcome }) => outcome),
+			["expanded", "expanded", "expanded", "expanded", "cut"],
+			"strict message order preserved: mentions 1..4 win over faster 5th mention",
+		);
+
+		// Failed earlier transfer releases its slot so a readable 5th mention succeeds.
+		mediaPutReaderCalls = 0;
+		mediaPutOrder.length = 0;
+		const reported = mock.method(console, "error", () => undefined);
+		try {
+			const withFailure = await send(ann, [
+				mention(MediaMention, { kind: "doc1-fail", count: 1, stream: 1, delayMs: 20, fail: 1 }, "Doc1"),
+				" ",
+				mention(MediaMention, { kind: "doc2", count: 1, stream: 1, delayMs: 0, fail: 0 }, "Doc2"),
+				" ",
+				mention(MediaMention, { kind: "doc3", count: 1, stream: 1, delayMs: 0, fail: 0 }, "Doc3"),
+				" ",
+				mention(MediaMention, { kind: "doc4", count: 1, stream: 1, delayMs: 0, fail: 0 }, "Doc4"),
+				" ",
+				mention(MediaMention, { kind: "doc5", count: 1, stream: 1, delayMs: 0, fail: 0 }, "Doc5"),
+			]);
+			assert.deepEqual(
+				inputMentions(withFailure).map(({ outcome }) => outcome),
+				["failed", "expanded", "expanded", "expanded", "expanded"],
+				"failed 1st mention freed its slot for the readable 5th mention",
+			);
+			assert.ok(mediaPutOrder.includes("doc5"), "5th mention transferred after 1st failed");
+		} finally {
+			reported.mock.restore();
+		}
+	});
+
+	it("times out only media-slot blockers (at most waiting.size, never text) and handles late waiters after headroom", async () => {
+		// 1. Late-arriving 5th mention reaches reserveMedia AFTER headroomElapsed (300ms): triggers immediate release.
+		mediaPutReaderCalls = 0;
+		mediaPutOrder.length = 0;
+		const lateWaiter = await w.host.root(
+			async (ctx) =>
+				(await ctx.get(Expansion, {})).expand(
+					{
+						conversation: ROOT_CONVERSATION,
+						text: "@stall @doc2 @doc3 @doc4 @late5",
+						mentions: [
+							{
+								type: MediaMention.name as MentionPart["type"],
+								subject: { kind: "stall", count: 1, stream: 2, delayMs: 10_000, fail: 0 },
+								label: "stall",
+								at: 0,
+								end: 6,
+							},
+							{
+								type: MediaMention.name as MentionPart["type"],
+								subject: { kind: "doc2", count: 1, stream: 1, delayMs: 0, fail: 0 },
+								label: "doc2",
+								at: 7,
+								end: 12,
+							},
+							{
+								type: MediaMention.name as MentionPart["type"],
+								subject: { kind: "doc3", count: 1, stream: 1, delayMs: 0, fail: 0 },
+								label: "doc3",
+								at: 13,
+								end: 18,
+							},
+							{
+								type: MediaMention.name as MentionPart["type"],
+								subject: { kind: "doc4", count: 1, stream: 1, delayMs: 0, fail: 0 },
+								label: "doc4",
+								at: 19,
+								end: 24,
+							},
+							{
+								type: MediaMention.name as MentionPart["type"],
+								subject: { kind: "late5", count: 1, stream: 1, delayMs: 325, fail: 0 },
+								label: "late5",
+								at: 25,
+								end: 31,
+							},
+						],
+						deadline: epochPlus(epochNow(), 400),
+					},
+					ctx,
+				),
+			context,
+		);
+		assert.deepEqual(
+			lateWaiter.mentions.map(({ mention: m }) => m.outcome),
+			["failed", "expanded", "expanded", "expanded", "expanded"],
+			"late 5th mention arriving after headroomElapsed triggered stalled-slot release and succeeded",
+		);
+		assert.ok(mediaPutOrder.includes("late5"), "late 5th mention claimed the freed slot and streamed");
+		assert.equal(mediaPutReaderCalls, 4, "all 4 media slots filled by ready mentions");
+
+		// 2. Genuine media contention (5 media mentions, 2 slow + 1 waiter):
+		//    cancels at most waiting.size (1) stalled media transfer so the other slower media transfer finishes.
+		mediaPutReaderCalls = 0;
+		mediaPutOrder.length = 0;
+		const mediaContention = await w.host.root(
+			async (ctx) =>
+				(await ctx.get(Expansion, {})).expand(
+					{
+						conversation: ROOT_CONVERSATION,
+						text: "@slow1 @stall2 @doc3 @doc4 @doc5",
+						mentions: [
+							{
+								type: MediaMention.name as MentionPart["type"],
+								subject: { kind: "slow1", count: 1, stream: 2, delayMs: 335, fail: 0 },
+								label: "slow1",
+								at: 0,
+								end: 6,
+							},
+							{
+								type: MediaMention.name as MentionPart["type"],
+								subject: { kind: "stall2", count: 1, stream: 2, delayMs: 10_000, fail: 0 },
+								label: "stall2",
+								at: 7,
+								end: 14,
+							},
+							{
+								type: MediaMention.name as MentionPart["type"],
+								subject: { kind: "doc3", count: 1, stream: 1, delayMs: 0, fail: 0 },
+								label: "doc3",
+								at: 15,
+								end: 20,
+							},
+							{
+								type: MediaMention.name as MentionPart["type"],
+								subject: { kind: "doc4", count: 1, stream: 1, delayMs: 0, fail: 0 },
+								label: "doc4",
+								at: 21,
+								end: 26,
+							},
+							{
+								type: MediaMention.name as MentionPart["type"],
+								subject: { kind: "doc5", count: 1, stream: 1, delayMs: 0, fail: 0 },
+								label: "doc5",
+								at: 27,
+								end: 32,
+							},
+						],
+						deadline: epochPlus(epochNow(), 400),
+					},
+					ctx,
+				),
+			context,
+		);
+		assert.deepEqual(
+			mediaContention.mentions.map(({ mention: m }) => m.outcome),
+			["expanded", "failed", "expanded", "expanded", "expanded"],
+			"only 1 stalled media transfer cancelled for 1 waiter; slower 1st media transfer finished cleanly",
+		);
+		assert.ok(mediaPutOrder.includes("slow1"), "slower-but-finishing 1st media transfer completed");
+		assert.ok(mediaPutOrder.includes("doc5"), "waiting 5th media mention claimed the single freed slot");
+
+		// 3. Unrelated slow text mention + only 4 media mentions (earlierMedia < 4):
+		//    NEVER cancels the text mention or any of the 4 media transfers; all 5 expand cleanly.
+		mediaPutReaderCalls = 0;
+		mediaPutOrder.length = 0;
+		gated.length = 0;
+		let textCancelledBeforeRelease: boolean | undefined;
+		const releaseTextTimer = setTimeout(() => {
+			textCancelledBeforeRelease = gated[0]?.cancelled;
+			gated[0]?.release();
+		}, 335);
+		try {
+			const noMediaContention = await w.host.root(
+				async (ctx) =>
+					(await ctx.get(Expansion, {})).expand(
+						{
+							conversation: ROOT_CONVERSATION,
+							text: "@text @slow1 @doc2 @doc3 @doc4",
+							mentions: [
+								{
+									type: GatedMention.name as MentionPart["type"],
+									subject: { id: "t" },
+									label: "text",
+									at: 0,
+									end: 5,
+								},
+								{
+									type: MediaMention.name as MentionPart["type"],
+									subject: { kind: "slow1", count: 1, stream: 2, delayMs: 335, fail: 0 },
+									label: "slow1",
+									at: 6,
+									end: 12,
+								},
+								{
+									type: MediaMention.name as MentionPart["type"],
+									subject: { kind: "doc2", count: 1, stream: 1, delayMs: 0, fail: 0 },
+									label: "doc2",
+									at: 13,
+									end: 18,
+								},
+								{
+									type: MediaMention.name as MentionPart["type"],
+									subject: { kind: "doc3", count: 1, stream: 1, delayMs: 0, fail: 0 },
+									label: "doc3",
+									at: 19,
+									end: 24,
+								},
+								{
+									type: MediaMention.name as MentionPart["type"],
+									subject: { kind: "doc4", count: 1, stream: 1, delayMs: 0, fail: 0 },
+									label: "doc4",
+									at: 25,
+									end: 30,
+								},
+							],
+							deadline: epochPlus(epochNow(), 400),
+						},
+						ctx,
+					),
+				context,
+			);
+			assert.deepEqual(
+				noMediaContention.mentions.map(({ mention: m }) => m.outcome),
+				["expanded", "expanded", "expanded", "expanded", "expanded"],
+				"unrelated slow text mention and all 4 media attachments survived untouched",
+			);
+			assert.equal(textCancelledBeforeRelease, false, "text mention was never cancelled at headroom");
+			assert.equal(mediaPutReaderCalls, 4, "all 4 media attachments streamed without aborting any media transfer");
+		} finally {
+			clearTimeout(releaseTextTimer);
+		}
+
+		// 4. Freshly admitted fallback #5 (reserved AFTER headroom) is NEVER cancelled when #6 wakes.
+		mediaPutReaderCalls = 0;
+		mediaPutOrder.length = 0;
+		const sixMedia = await w.host.root(
+			async (ctx) =>
+				(await ctx.get(Expansion, {})).expand(
+					{
+						conversation: ROOT_CONVERSATION,
+						text: "@stall1 @doc2 @doc3 @doc4 @fallback5 @doc6",
+						mentions: [
+							{
+								type: MediaMention.name as MentionPart["type"],
+								subject: { kind: "stall1", count: 1, stream: 2, delayMs: 10_000, fail: 0 },
+								label: "stall1",
+								at: 0,
+								end: 7,
+							},
+							{
+								type: MediaMention.name as MentionPart["type"],
+								subject: { kind: "doc2", count: 1, stream: 1, delayMs: 0, fail: 0 },
+								label: "doc2",
+								at: 8,
+								end: 13,
+							},
+							{
+								type: MediaMention.name as MentionPart["type"],
+								subject: { kind: "doc3", count: 1, stream: 1, delayMs: 0, fail: 0 },
+								label: "doc3",
+								at: 14,
+								end: 19,
+							},
+							{
+								type: MediaMention.name as MentionPart["type"],
+								subject: { kind: "doc4", count: 1, stream: 1, delayMs: 0, fail: 0 },
+								label: "doc4",
+								at: 20,
+								end: 25,
+							},
+							{
+								type: MediaMention.name as MentionPart["type"],
+								subject: { kind: "fallback5", count: 1, stream: 2, delayMs: 30, fail: 0 },
+								label: "fallback5",
+								at: 26,
+								end: 36,
+							},
+							{
+								type: MediaMention.name as MentionPart["type"],
+								subject: { kind: "doc6", count: 1, stream: 1, delayMs: 0, fail: 0 },
+								label: "doc6",
+								at: 37,
+								end: 42,
+							},
+						],
+						deadline: epochPlus(epochNow(), 400),
+					},
+					ctx,
+				),
+			context,
+		);
+		assert.deepEqual(
+			sixMedia.mentions.map(({ mention: m }) => m.outcome),
+			["failed", "expanded", "expanded", "expanded", "expanded", "cut"],
+			"freshly admitted fallback #5 survived #6 waking and completed; #6 was cleanly cut",
+		);
+		assert.ok(mediaPutOrder.includes("fallback5"), "fallback #5 completed its transfer");
+		assert.ok(!mediaPutOrder.includes("doc6"), "#6 never transferred once fallback #5 kept the 4th slot");
+
+		// 5. Slow unprobed text mention + 4 media (1 stalled) + 5th media:
+		//    after headroom, the unprobed text mention no longer blocks #5 from claiming the slot freed by the stalled media.
+		mediaPutReaderCalls = 0;
+		mediaPutOrder.length = 0;
+		gated.length = 0;
+		let probeCancelledBeforeRelease: boolean | undefined;
+		const releaseProbeTimer = setTimeout(() => {
+			probeCancelledBeforeRelease = gated[0]?.cancelled;
+			gated[0]?.release();
+		}, 355);
+		try {
+			const probePlusFive = await w.host.root(
+				async (ctx) =>
+					(await ctx.get(Expansion, {})).expand(
+						{
+							conversation: ROOT_CONVERSATION,
+							text: "@probe @stall1 @doc2 @doc3 @doc4 @doc5",
+							mentions: [
+								{
+									type: GatedMention.name as MentionPart["type"],
+									subject: { id: "p" },
+									label: "probe",
+									at: 0,
+									end: 6,
+								},
+								{
+									type: MediaMention.name as MentionPart["type"],
+									subject: { kind: "stall1", count: 1, stream: 2, delayMs: 10_000, fail: 0 },
+									label: "stall1",
+									at: 7,
+									end: 14,
+								},
+								{
+									type: MediaMention.name as MentionPart["type"],
+									subject: { kind: "doc2", count: 1, stream: 1, delayMs: 0, fail: 0 },
+									label: "doc2",
+									at: 15,
+									end: 20,
+								},
+								{
+									type: MediaMention.name as MentionPart["type"],
+									subject: { kind: "doc3", count: 1, stream: 1, delayMs: 0, fail: 0 },
+									label: "doc3",
+									at: 21,
+									end: 26,
+								},
+								{
+									type: MediaMention.name as MentionPart["type"],
+									subject: { kind: "doc4", count: 1, stream: 1, delayMs: 0, fail: 0 },
+									label: "doc4",
+									at: 27,
+									end: 32,
+								},
+								{
+									type: MediaMention.name as MentionPart["type"],
+									subject: { kind: "doc5", count: 1, stream: 1, delayMs: 0, fail: 0 },
+									label: "doc5",
+									at: 33,
+									end: 38,
+								},
+							],
+							deadline: epochPlus(epochNow(), 400),
+						},
+						ctx,
+					),
+				context,
+			);
+			assert.deepEqual(
+				probePlusFive.mentions.map(({ mention: m }) => m.outcome),
+				["expanded", "failed", "expanded", "expanded", "expanded", "expanded"],
+				"5th media claimed the slot freed by stalled media without being blocked by the slow unprobed text mention",
+			);
+			assert.equal(probeCancelledBeforeRelease, false, "slow unprobed text mention was never cancelled");
+			assert.ok(mediaPutOrder.includes("doc5"), "5th media streamed into the freed 4th slot");
+		} finally {
+			clearTimeout(releaseProbeTimer);
+		}
+
+		// After headroom the last four fill every slot before the first four finish probing.
+		mediaPutReaderCalls = 0;
+		mediaPutOrder.length = 0;
+		const labels = ["p0", "p1", "p2", "p3", "d4", "d5", "d6", "d7"];
+		const lateProbesAfterFull = await w.host.root(
+			async (ctx) =>
+				(await ctx.get(Expansion, {})).expand(
+					{
+						conversation: ROOT_CONVERSATION,
+						text: labels.map((label) => `@${label}`).join(" "),
+						mentions: labels.map((label, index) => ({
+							type: MediaMention.name as MentionPart["type"],
+							subject: { kind: label, count: 1, stream: 1, delayMs: index < 4 ? 340 : 0, fail: 0 },
+							label,
+							at: index * 4,
+							end: index * 4 + 3,
+						})),
+						deadline: epochPlus(epochNow(), 400),
+					},
+					ctx,
+				),
+			context,
+		);
+		assert.equal(mediaPutReaderCalls, 4, "never transfers >4 blobs when 0..3 resolve after 4..7 claimed all 4 slots");
+		assert.deepEqual(
+			lateProbesAfterFull.mentions.map(({ mention: m }) => m.outcome),
+			["cut", "cut", "cut", "cut", "expanded", "expanded", "expanded", "expanded"],
+			"late-resolving 0..3 were cleanly cut without transferring once 4..7 filled the global 4-media budget",
+		);
+	});
+
 	it("a retry with one request id places one input", async () => {
 		const ann = await s.n.person("Ann");
 		readable.add("n1");
@@ -730,8 +1267,10 @@ describe("where a mention is read", () => {
 		const reads: string[] = [];
 		const asked: unknown[] = [];
 		const env = {} as ExecutionEnv;
+		const media: MediaBlobStore = new MemoryStorage().media;
 		// A stand-in harness whose conversation moves after its first read.
 		const open = {
+			media,
 			location: async () => {
 				reads.push("location");
 				return reads.length === 1 ? a : b;
@@ -741,7 +1280,9 @@ describe("where a mention is read", () => {
 				return env;
 			},
 		} as unknown as OpenHarness;
-		const tools = await expandAt(open, {} as SessionObjects, ROOT_CONVERSATION).tools(context);
+		const resolved = expandAt(open, {} as SessionObjects, ROOT_CONVERSATION);
+		assert.equal(resolved.media, media, "media store forwarded onto ExpandAt");
+		const tools = await resolved.tools(context);
 		assert.deepEqual(reads, ["location"], "the location read once");
 		assert.deepEqual(asked, [a], "the environment of the place read");
 		assert.deepEqual(tools, { location: a, env });

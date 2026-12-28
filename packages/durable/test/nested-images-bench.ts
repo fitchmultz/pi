@@ -93,6 +93,8 @@ function noWrites(): Written {
 		"document.copy": 0,
 		"document.change": 0,
 		"document.retire": 0,
+		"media.claim": 0,
+		"media.release": 0,
 	};
 }
 

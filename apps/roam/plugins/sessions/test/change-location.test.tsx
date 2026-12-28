@@ -37,7 +37,7 @@ import { CommandScope, useHeld } from "@earendil-works/pi-roam/v1/web";
 import { waitFor } from "@testing-library/dom";
 import { menuClosed, openMenu as openMenuWith, pickRow as pick, menuRows as rows } from "../../../test/command-menu.ts";
 import { homeFolder } from "../../../test/component-world.node.ts";
-import { onPlatform } from "../../../test/platform.ts";
+import { onPlatform, pasteKeys } from "../../../test/platform.ts";
 import { FolderBox, OfflineBox } from "../../../test/plugins/folder-box/contract.ts";
 import { worldPage } from "../../../test/world-page.tsx";
 import {
@@ -124,11 +124,14 @@ async function foundFolder(...titles: string[]): Promise<void> {
 	});
 }
 
+// Capture the browser's native shortcut before onPlatform changes the page's command labels.
+const pasteShortcut = pasteKeys();
+
 /** One edit, so the first call is for this path, not a prefix of it. */
 async function paste(page: ComponentPage, path: string) {
 	await page.user.click(field());
 	await navigator.clipboard.writeText(path);
-	await page.user.keyboard("{Control>}v{/Control}");
+	await page.user.keyboard(pasteShortcut);
 }
 
 /** The menu's field. */

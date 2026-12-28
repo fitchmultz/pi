@@ -9,6 +9,7 @@ import { ReadAt, SessionWorkspace } from "./contract.ts";
 import { serveConversationChoice } from "./conversation-choice.ts";
 import { serveDefaults } from "./defaults.ts";
 import { serveFacts } from "./facts.ts";
+import { serveSessionMedia } from "./media-route.ts";
 import { serveOwnAgent } from "./own-agent.ts";
 import { SessionFolders, serveSessionFolders } from "./place-folders.ts";
 import { servePresence } from "./presence.ts";
@@ -26,6 +27,7 @@ export default defineFacet((host, self) => {
 	serveSessionWorkspace(host);
 	serveDefaults(host);
 	serveSessionAccess(host);
+	serveSessionMedia(host);
 	serveOwnAgent(host);
 	serveAgentThings(host);
 	serveFacts(host);

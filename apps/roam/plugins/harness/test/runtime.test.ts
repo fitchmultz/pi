@@ -63,7 +63,12 @@ import {
 	fauxToolCall,
 	hold,
 	hook,
+	InboxDoc,
+	isStoredMedia,
 	LiveDoc,
+	MEDIA_INLINE_MAX_BYTES,
+	type MediaBlobStore,
+	type PersistedContent,
 	ROOT_CONVERSATION_ID,
 	type SubmissionId,
 	ToolTask,
@@ -1080,12 +1085,25 @@ function expansionOf(
 }
 
 /** The blocks of the main conversation's last input, as the model reads them. */
-async function lastInput(harness: OpenHarness): Promise<readonly { type: string; text?: string; data?: string }[]> {
+async function lastInput(harness: OpenHarness): Promise<readonly PersistedContent[]> {
 	const root = await harness.durable.root(context);
 	const inputs = (await root.entries({ order: "ascending" }, 100, undefined, context)).items.filter(
 		({ kind }) => kind === INPUT_ENTRY,
 	);
-	return inputs.at(-1)!.model![0]!.content as readonly { type: string; text?: string; data?: string }[];
+	return inputs.at(-1)!.model![0]!.content as readonly PersistedContent[];
+}
+
+/** Raw bytes of a persisted image part (inline base64 or deferred blobRef). */
+async function persistedImageBytes(
+	part: Extract<PersistedContent, { type: "image" }>,
+	media: MediaBlobStore,
+): Promise<Buffer> {
+	if (isStoredMedia(part)) {
+		const bytes = await media.read(part.blobRef);
+		assert.ok(bytes !== undefined, `expected blob ${part.blobRef}`);
+		return Buffer.from(bytes);
+	}
+	return Buffer.from(part.data, "base64");
 }
 
 // Astra, ERNDL-1496 review round 1 (must 6): a send waited for readiness, then for the mentions' own 10 s, then for
@@ -1122,7 +1140,7 @@ describe("a send's mentions", () => {
 		assert.ok(calls[0]!.session, "the session is there once a holding was applied");
 		assert.equal(calls[0]!.deadline, started + READY_MS, "the deadline is the ready bound from the call");
 		assert.deepEqual(
-			(await lastInput(harness)).slice(1).map(({ text }) => text),
+			(await lastInput(harness)).slice(1).map((part) => (part.type === "text" ? part.text : undefined)),
 			["@Plan", "about Plan"],
 		);
 	});
@@ -1218,7 +1236,7 @@ describe("a send's mentions", () => {
 			context,
 		);
 		assert.deepEqual(
-			(await lastInput(harness)).slice(1).map(({ text }) => text),
+			(await lastInput(harness)).slice(1).map((part) => (part.type === "text" ? part.text : undefined)),
 			["Review the diff. then @Plan", "about Plan"],
 		);
 	});
@@ -1259,7 +1277,7 @@ describe("images", () => {
 		assert.ok(result !== undefined && result.role === "toolResult");
 		const images = result.content.filter((part) => part.type === "image");
 		assert.equal(images.length, 1);
-		const [width, height] = pngSize(Buffer.from(images[0]!.data, "base64"));
+		const [width, height] = pngSize(await persistedImageBytes(images[0]!, harness.media));
 		assert.ok(width <= 2000 && height <= 2000, `${width}x${height}`);
 		// What changed is said in the info diagnostic (code `image`), the damaged image's note included.
 		const notes = result.content.filter((part) => part.type === "text").map(({ text }) => text);
@@ -1297,13 +1315,13 @@ describe("images", () => {
 			context,
 		);
 		const blocks = (await lastInput(harness)).slice(2);
-		const images = blocks.filter(({ type }) => type === "image");
+		const images = blocks.filter((part) => part.type === "image");
 		assert.equal(images.length, 1, "the damaged image left out");
-		const [width, height] = pngSize(Buffer.from(images[0]!.data!, "base64"));
+		const [width, height] = pngSize(await persistedImageBytes(images[0]!, harness.media));
 		assert.ok(width <= 2000 && height <= 2000, `${width}x${height}`);
 		assert.ok(
-			blocks.some(({ text }) => text?.includes("cannot be prepared")),
-			JSON.stringify(blocks.map(({ text }) => text)),
+			blocks.some((part) => part.type === "text" && part.text.includes("cannot be prepared")),
+			JSON.stringify(blocks.map((part) => (part.type === "text" ? part.text : part.type))),
 		);
 	});
 
@@ -1382,7 +1400,7 @@ describe("images", () => {
 		const { results } = await transcript(harness);
 		assert.equal(results[0], "3000x2000");
 		const root = (await harness.durable.conversation(ROOT_CONVERSATION_ID, context))!;
-		assert.ok(await fittedImage(root, "screens_plain"));
+		assert.ok(await fittedImage(root, "screens_plain", harness.media));
 		const child = await harness.durable.commit(async (tx) => {
 			const owner = await tx.createTask(Sleeper, null, {
 				ownership: { kind: "conversation" },
@@ -1394,17 +1412,170 @@ describe("images", () => {
 		FAUX.setResponses(calling("screens_shot"));
 		const id = (await subagent.submit({ type: "input", content: "shoot", requestId: "r-sub" }, context)).id;
 		assert.equal(await settled(harness, id), "done");
-		assert.ok(await fittedImage(subagent, "screens_shot"));
+		assert.ok(await fittedImage(subagent, "screens_shot", harness.media));
+	});
+});
+
+describe("multimodal media ingestion", () => {
+	const wav = (payloadBytes: number): Buffer => {
+		const buf = Buffer.alloc(12 + payloadBytes);
+		buf.write("RIFF", 0, "latin1");
+		buf.writeUInt32LE(4 + payloadBytes, 4);
+		buf.write("WAVE", 8, "latin1");
+		return buf;
+	};
+	const pdf = Buffer.from("%PDF-1.4\n% test document\n%%EOF\n", "latin1");
+	const mp4 = Buffer.from([0, 0, 0, 20, ...Buffer.from("ftypisom"), 0, 0, 0, 0, ...Buffer.from("isom")]);
+
+	it("externalizes PDF, video, and large audio into Durable MediaBlobStore while preserving small inline audio", async () => {
+		world = await harnessWorld(context, {
+			holding: holdingOf({ [ModelProviderKind.name]: [PROVIDER] }),
+			settings: SETTINGS,
+		});
+		const harness = await world.harness(context);
+		const smallAudio = wav(32);
+		const largeAudio = wav(MEDIA_INLINE_MAX_BYTES + 2048);
+		FAUX.setResponses([fauxAssistantMessage("ok")]);
+		const id = await harness.submit(
+			undefined,
+			{
+				text: "@files",
+				requestId: "r-media-ingest",
+				author: SENDER,
+				mentions: async () => ({
+					text: "@files",
+					mentions: [
+						expansionOf("files", [
+							{
+								type: "document",
+								filename: "plan.pdf",
+								data: pdf.toString("base64"),
+								mimeType: "application/pdf",
+							},
+							{ type: "video", filename: "demo.mp4", data: mp4.toString("base64"), mimeType: "video/mp4" },
+							{
+								type: "audio",
+								filename: "long.wav",
+								data: largeAudio.toString("base64"),
+								mimeType: "audio/wav",
+							},
+							{
+								type: "audio",
+								filename: "ping.wav",
+								data: smallAudio.toString("base64"),
+								mimeType: "audio/wav",
+							},
+						]),
+					],
+				}),
+			},
+			context,
+		);
+		assert.equal(await settled(harness, id), "done");
+		const blocks = (await lastInput(harness)).slice(2);
+		assert.equal(blocks.length, 4);
+		const [docPart, videoPart, bigAudioPart, smallAudioPart] = blocks;
+		assert.ok(docPart?.type === "document" && isStoredMedia(docPart));
+		assert.equal(docPart.filename, "plan.pdf");
+		assert.deepEqual(await harness.media.read(docPart.blobRef), new Uint8Array(pdf));
+		assert.equal((await harness.media.verify(docPart.blobRef)).kind, "present");
+
+		assert.ok(videoPart?.type === "video" && isStoredMedia(videoPart));
+		assert.equal(videoPart.filename, "demo.mp4");
+		assert.equal((await harness.media.stat(videoPart.blobRef))?.filename, "demo.mp4");
+		assert.deepEqual(await harness.media.read(videoPart.blobRef), new Uint8Array(mp4));
+
+		assert.ok(bigAudioPart?.type === "audio" && isStoredMedia(bigAudioPart));
+		assert.equal(bigAudioPart.filename, "long.wav");
+		assert.equal((await harness.media.stat(bigAudioPart.blobRef))?.filename, "long.wav");
+		assert.deepEqual(await harness.media.read(bigAudioPart.blobRef), new Uint8Array(largeAudio));
+
+		assert.ok(smallAudioPart?.type === "audio" && !isStoredMedia(smallAudioPart));
+		assert.equal(smallAudioPart.filename, "ping.wav");
+		assert.equal(smallAudioPart.data, smallAudio.toString("base64"));
+	});
+
+	it("stores queued attachments as deferred blob refs in InboxDoc and survives withdrawal and placement", async () => {
+		world = await toolsWorld();
+		const harness = await world.harness(context);
+		const running = await submitRun(harness, "r-busy-run");
+		await entered.promise;
+
+		const queuedWithdrawn = await harness.submit(
+			undefined,
+			{
+				text: "@drop",
+				requestId: "r-queued-drop",
+				author: SENDER,
+				whenBusy: "followUp",
+				mentions: async () => ({
+					text: "@drop",
+					mentions: [
+						expansionOf("drop", [
+							{
+								type: "document",
+								filename: "drop.pdf",
+								data: pdf.toString("base64"),
+								mimeType: "application/pdf",
+							},
+						]),
+					],
+				}),
+			},
+			context,
+		);
+		const queuedKept = await harness.submit(
+			undefined,
+			{
+				text: "@keep",
+				requestId: "r-queued-keep",
+				author: SENDER,
+				whenBusy: "followUp",
+				mentions: async () => ({
+					text: "@keep",
+					mentions: [
+						expansionOf("keep", [{ type: "video", data: mp4.toString("base64"), mimeType: "video/mp4" }]),
+					],
+				}),
+			},
+			context,
+		);
+
+		const { dropPart, keepPart } = await harness.durable.commit(async (tx) => {
+			const inbox = await tx.doc(InboxDoc, ROOT_CONVERSATION_ID);
+			const dropItem = inbox.items.find((item) => item.id === queuedWithdrawn);
+			const keepItem = inbox.items.find((item) => item.id === queuedKept);
+			assert.ok(dropItem !== undefined && dropItem.mode !== "write" && Array.isArray(dropItem.content));
+			assert.ok(keepItem !== undefined && keepItem.mode !== "write" && Array.isArray(keepItem.content));
+			return {
+				dropPart: { ...(dropItem.content[2] as PersistedContent) } as PersistedContent,
+				keepPart: { ...(keepItem.content[2] as PersistedContent) } as PersistedContent,
+			};
+		}, context);
+		assert.ok(dropPart.type === "document" && isStoredMedia(dropPart), "queued PDF stored as blobRef, not base64");
+		assert.ok(keepPart.type === "video" && isStoredMedia(keepPart), "queued video stored as blobRef, not base64");
+		assert.deepEqual(await harness.media.read(dropPart.blobRef), new Uint8Array(pdf));
+
+		// Withdraw the first queued attachment; keep the second through placement.
+		assert.equal(await harness.durable.abortSubmission(queuedWithdrawn, context, ROOT_CONVERSATION_ID), "aborted");
+		FAUX.setResponses([fauxAssistantMessage("run done"), fauxAssistantMessage("kept done")]);
+		gate.resolve();
+		assert.equal(await settled(harness, running), "done");
+		assert.equal(await settled(harness, queuedKept), "done");
+		const committed = (await lastInput(harness))[2];
+		assert.ok(committed !== undefined && committed.type === "video" && isStoredMedia(committed));
+		assert.equal(committed.blobRef, keepPart.blobRef);
+		assert.deepEqual(await harness.media.read(committed.blobRef), new Uint8Array(mp4));
 	});
 });
 
 /** Whether `conversation`'s result of tool `name` carries one image, fitted within 2000x2000. */
-async function fittedImage(conversation: Conversation, name: string): Promise<boolean> {
+async function fittedImage(conversation: Conversation, name: string, media: MediaBlobStore): Promise<boolean> {
 	const { messages } = await conversation.context(context);
 	const result = messages.find((message) => message.role === "toolResult" && message.toolName === name);
 	if (result?.role !== "toolResult") return false;
 	const images = result.content.filter((part) => part.type === "image");
-	const [width, height] = images.length === 1 ? pngSize(Buffer.from(images[0]!.data, "base64")) : [0, 0];
+	const [width, height] = images.length === 1 ? pngSize(await persistedImageBytes(images[0]!, media)) : [0, 0];
 	return width > 0 && width <= 2000 && height <= 2000;
 }
 
@@ -1567,7 +1738,7 @@ describe("a kind's hooks", () => {
 		);
 		assert.equal(await settled(harness, await submitCall(harness, "shots_plain", {}, "r-shot")), "done");
 		const root = (await harness.durable.conversation(ROOT_CONVERSATION_ID, context))!;
-		assert.ok(await fittedImage(root, "shots_plain"), "the hook's image fitted");
+		assert.ok(await fittedImage(root, "shots_plain", harness.media), "the hook's image fitted");
 	});
 
 	// Astra's repro (round 1): the recipe's part gives its tool and its gate only while held.

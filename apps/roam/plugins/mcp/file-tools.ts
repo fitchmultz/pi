@@ -7,7 +7,15 @@ import { forbidden } from "@earendil-works/pi-roam/v1";
 import { conversationKey, type Location } from "@earendil-works/pi-roam/v1/harness";
 import type { ToolNamespace } from "@earendil-works/pi-roam/v1/worker";
 import type { HarnessTool } from "@earendil-works/pi-roam/v1/worker/harness";
-import { answerOf, hashedPart, isObject, namePart, namespaceOf, toolShape } from "./code-mode-tools.ts";
+import {
+	answerOf,
+	hashedPart,
+	isObject,
+	namePart,
+	namespaceOf,
+	READ_MCP_RESOURCE_TOOL,
+	toolShape,
+} from "./code-mode-tools.ts";
 import type { FileServerRun } from "./file-server.ts";
 import type { FileServers, PlacedRun } from "./file-servers.ts";
 import type { ListedTool } from "./mcp-session.ts";
@@ -23,10 +31,65 @@ export type ToolEntry = {
 export type FileTools = { readonly entries: readonly ToolEntry[]; readonly pending: readonly ToolNamespace[] };
 
 /**
- * The tools of `files`' servers now, each a `ToolEntry`, and the pending namespaces, their parts chosen beside `taken`
- * (the server things' parts, which this adds the file servers' to).
+ * The server name registered in `list_mcp_resources` / `read_mcp_resource`: `serverName` when unused, else `part`,
+ * else `${part}_${n}` (`n >= 2`) so a third server can never collide with a disambiguated fallback name.
  */
-export function fileTools(files: FileServers, taken: Set<string>): FileTools {
+export function fileResourceName(serverName: string, part: string, reserved: ReadonlySet<string>): string {
+	if (!reserved.has(serverName)) return serverName;
+	if (!reserved.has(part)) return part;
+	let suffix = 2;
+	while (reserved.has(`${part}_${suffix}`)) suffix++;
+	return `${part}_${suffix}`;
+}
+
+/**
+ * Single shared resource-name resolution pass for a location's full configured file-server list, used by both
+ * tool-result resource-link hints (`fileTools`) and resource discovery (`list_mcp_resources` / `read_mcp_resource`
+ * in `worker.ts`). Assigns deterministic names across every configured server at the location regardless of whether
+ * an earlier colliding server is still connecting or lacks resources.
+ */
+export function resolveFileResourceNames<R extends { readonly server: { readonly name: string } }>(
+	runs: readonly R[],
+	takenParts: ReadonlySet<string>,
+	reservedNames: ReadonlySet<string>,
+): Map<R, { readonly name: string; readonly part: string }> {
+	const taken = new Set(takenParts);
+	const used = new Set(reservedNames);
+	const plains = new Set<string>();
+	for (const run of runs) {
+		const plain = namePart(run.server.name);
+		if (!taken.has(plain)) plains.add(plain);
+	}
+	for (const plain of plains) taken.add(plain);
+	const partByPlain = new Map<string, string>();
+	for (const plain of plains) partByPlain.set(plain, plain);
+
+	const resolved = new Map<R, { readonly name: string; readonly part: string }>();
+	for (const run of runs) {
+		const plain = namePart(run.server.name);
+		let part = partByPlain.get(plain);
+		if (part === undefined) {
+			part = hashedPart(plain, `file:${plain}`, taken);
+			partByPlain.set(plain, part);
+		}
+		const name = fileResourceName(run.server.name, part, used);
+		used.add(name);
+		resolved.set(run, { name, part });
+	}
+	return resolved;
+}
+
+/**
+ * The tools of `files`' servers now, each a `ToolEntry`, and the pending namespaces, their parts chosen beside `taken`
+ * (the server things' parts, which this adds the file servers' to). `reservedResources` lists the resource server names
+ * already claimed by held server things so tool-result resource links target the exact disambiguated server name.
+ */
+export function fileTools(
+	files: FileServers,
+	taken: Set<string>,
+	reservedResources: ReadonlySet<string> = new Set(),
+): FileTools {
+	const thingParts = new Set(taken);
 	const groups = new Map<string, PlacedRun[]>();
 	for (const placed of files.runs()) {
 		if (placed.run.listing === undefined && !placed.run.starting) continue;
@@ -45,7 +108,7 @@ export function fileTools(files: FileServers, taken: Set<string>): FileTools {
 	for (const [plain, placed] of groups) {
 		const listed = placed.filter(({ run }) => run.listing !== undefined);
 		const part = parts.get(plain)!;
-		if (listed.length > 0) entries.push(...groupEntries(files, plain, part, listed));
+		if (listed.length > 0) entries.push(...groupEntries(files, plain, part, listed, thingParts, reservedResources));
 		else {
 			const { server } = placed[0]!.run;
 			pending.push({ ...namespaceOf(part, server.name, server.description, ""), pending: true });
@@ -55,7 +118,14 @@ export function fileTools(files: FileServers, taken: Set<string>): FileTools {
 }
 
 /** The entries of the servers of name part `plain` (`placed`, each listed), named with `part`. */
-function groupEntries(files: FileServers, plain: string, part: string, placed: readonly PlacedRun[]): ToolEntry[] {
+function groupEntries(
+	files: FileServers,
+	plain: string,
+	part: string,
+	placed: readonly PlacedRun[],
+	thingParts: ReadonlySet<string>,
+	reservedResources: ReadonlySet<string>,
+): ToolEntry[] {
 	const first = placed[0]!.run;
 	const namespace = namespaceOf(part, first.server.name, first.server.description, first.listing?.instructions ?? "");
 	const declared = new Map<string, ListedTool>();
@@ -98,7 +168,13 @@ function groupEntries(files: FileServers, plain: string, part: string, placed: r
 						}
 						// Durable checked `args` against `parameters`, an object schema; its type can't follow a runtime schema.
 						const called = await run.call(tool.name, args as Record<string, unknown>, context);
-						return answerOf(run.server.name, tool.name, called);
+						const resourceName =
+							resolveFileResourceNames(files.runsAt(location), thingParts, reservedResources).get(run)?.name ??
+							run.server.name;
+						return answerOf(resourceName, tool.name, called, {
+							media: api.media,
+							...(run.hasResources ? { readResourceTool: READ_MCP_RESOURCE_TOOL } : {}),
+						});
 					},
 				}),
 			},

@@ -304,8 +304,9 @@ been permanently removed in the meantime, stop the server and remove the old ind
 ### The transcript
 
 **`AgentConversation { session, conversation }`** (`pi.sessions.agent-conversation`) on the worker,
-served by the sessions plugin and drawn by the transcript plugin: `view` (Durable's conversation view, images as
-references, mentions' expansions emptied), `entries(query)` (earlier pages, at most 100), `image(ref)` (bytes),
+served by the sessions plugin and drawn by the transcript plugin: `view` (Durable's conversation view, attachments as
+references, mentions' expansions emptied), `entries(query)` (earlier pages, at most 100), `mediaInfo` (metadata)
+and `media` (bounded byte ranges for the server),
 `submit({ parts, whenBusy, to?, requestId })` (words and mentions; `whenBusy`, how it reaches the agent while it works:
 `steer`, at its next step, or `followUp`, once the run ended; `to`, chat mode's `people` or the default `agent`:
 "Chat mode" below), `withdraw({ item })` (takes back a queued input, by its item id in
@@ -394,6 +395,12 @@ tabs apart without loading their contents. The tab takes the text from the entri
 page's model of that conversation), so opening it from its marker asks the worker for nothing; only an entry no model
 holds (a tab restored after a reload, one further back than the loaded pages) is read, just that entry, with the
 conversation's Read tick.
+**Attachments** in messages and tool results use `SessionMedia.open(ref)` on the server. The address is signed
+for the current sign-in and names one part in the conversation, never a storage key. The browser reads and seeks
+directly over HTTP; each request checks Read again and stops on disconnect or loss of access. The page shares
+addresses while rows or the viewer use them, not the file bytes. Recordings have native controls and playback
+speed choices. PDF preview opens in the browser's viewer; other documents download.
+
 A picture in a message or a call's result opens the transcript's picture viewer (Elanor's `ImageViewer`,
 `picture-viewer.tsx`; one per transcript and per steps view, outside the rows) as a sheet, so Back closes it; it steps
 through that message's or result's pictures, also those its grid counts instead of showing. A picture whose bytes
@@ -580,7 +587,9 @@ left to keep them by.
   said above the field (`upload-notices.tsx`); a send holding a failed upload sends nothing, one holding uploads under
   way leaves the field and goes once they landed (one failing puts it back where it was sent, without taking the focus);
   one holding an upload the code before a plugin reload started sends nothing and says to wait or remove it; while a
-  send waits on its files, an information notice above the field says so with how far they went. Outside a session (the
+  send waits on its files, an information notice above the field says so with how far they went. Both drafts and
+  waiting sends show uploaded bytes and a Cancel action. Pasting a file in the conversation attaches it to its
+  composer, with timestamped names for screenshots that have no useful name. Outside a session (the
   coding app's start screen; the composer takes every slot there too), files are held instead (`DraftUploads.hold`):
   pending chips with their name and size, nothing uploaded while the place or location may change. Every send there
   gives the host's `send` a fourth argument, `handOver` (`HandOver`): the host makes the session and hands the message

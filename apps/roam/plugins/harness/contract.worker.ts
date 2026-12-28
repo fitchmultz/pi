@@ -15,6 +15,7 @@ import type {
 	Extension,
 	Harness,
 	HostedPersistentModel,
+	MediaBlobStore,
 	PersistentReasoningPin,
 	PersistentReasoningState,
 	ProviderRequestIdentity,
@@ -304,6 +305,8 @@ export type MoveLocationOptions = {
 export type OpenHarness = {
 	/** Durable's harness, for following conversations and the task graph. */
 	readonly durable: Harness;
+	/** Durable's content-addressed media blob store for this session's conversations and mentions. */
+	readonly media: MediaBlobStore;
 	/**
 	 * Whether this harness began closing its Durable (the session's work ended: archived or removed), for good: a read
 	 * of its Durable refused from then on is the close's expected outcome, no failure.
@@ -353,7 +356,8 @@ export type OpenHarness = {
 	 * The one way to start work: waits as `ready` does, then has `mentions` expand the send (given the send's one
 	 * deadline: the ready bound from the call, what readiness left of it; answering the text to place, which a
 	 * rewrite at send may have replaced, and the mentions at their places in it), fits their images to the
-	 * conversation's model, and submits that text by `author` to `conversation` (the main one when `undefined`), placed
+	 * conversation's model and ingests media attachments into Durable's `MediaBlobStore` according to the shared
+	 * threshold policy, and submits that text by `author` to `conversation` (the main one when `undefined`), placed
 	 * as an input entry with the sender block first and the expansions last (`inputDraft`); with `entry`, placed as that
 	 * kind with its data beside the author instead (another plugin's kind, drawn by its `entryRenderer`: a page's send),
 	 * the model's message the same, and no mentions (the types take one or the other). `chat`, the chat digest people's

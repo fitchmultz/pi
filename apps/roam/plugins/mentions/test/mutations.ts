@@ -220,9 +220,9 @@ const MUTATIONS: readonly Mutation[] = [
 	},
 	{
 		rule: "the feed empties an input's expansion blocks in place",
-		file: "plugins/sessions/image-references.ts",
-		find: "const emptied = expansions(entry);",
-		replace: "const emptied = 0;",
+		file: "plugins/sessions/media-references.ts",
+		find: "const blocks = expansions(entry);",
+		replace: "const blocks = 0;",
 		tests: ["plugins/sessions/test/image-references.test.ts"],
 		fails: "the expansion's blocks, image included, emptied",
 	},

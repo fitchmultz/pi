@@ -680,7 +680,13 @@ function formatOutput(
 	const consoleLines: string[] = [];
 	let index = 0;
 	for (const item of output) {
-		if (item.type === "video" || item.type === "document") {
+		if (item.type === "imageHandle" || item.type === "audioHandle") {
+			// This host only issues video and document handles.
+			items.push({
+				type: "text",
+				text: item.type === "imageHandle" ? "[Image unavailable]" : "[Audio unavailable]",
+			});
+		} else if (item.type === "video" || item.type === "document") {
 			const attachment = attachments.get(item.handle);
 			if (attachment?.type === item.type) items.push(attachment);
 			else

@@ -221,6 +221,14 @@ export const catalog = {
 		uploadedFile: "fichier",
 		attach: "Joindre des fichiers",
 		uploading: (name: string) => `Import de ${name}`,
+		uploadingFiles: (count: number) =>
+			count <= 1 ? `Import de ${formatNumber(count)} fichier` : `Import de ${formatNumber(count)} fichiers`,
+		uploadBytes: (sent: number, size: number) =>
+			`${formatBytes(sent)} sur ${formatBytes(size)} · ${formatNumber(size <= 0 ? 0 : Math.min(1, sent / size), PERCENT)}`,
+		uploadProgress: (name: string, sent: number, size: number) =>
+			`Import de ${name} · ${formatBytes(sent)} sur ${formatBytes(size)} (${formatNumber(size <= 0 ? 0 : Math.min(1, sent / size), PERCENT)})`,
+		cancelUpload: (name: string) => `Annuler l’import de ${name}`,
+		cancelUploadAction: "Annuler",
 		fileSize: (bytes: number) => formatBytes(bytes),
 		uploadsAtSend: "Sera importé à l’envoi",
 		sendingOnce: (files: number) =>
@@ -271,6 +279,15 @@ export const catalog = {
 		pictureCount: (index: number, count: number) => `${formatNumber(index)} sur ${formatNumber(count)}`,
 		pictureActions: "Actions",
 		pictureDownload: "Télécharger",
+		playMedia: "Lire",
+		previewPdf: "Aperçu",
+		audioDecodeFailed: "[Audio indisponible : impossible de décoder]",
+		videoDecodeFailed: "[Vidéo indisponible : impossible de décoder]",
+		playbackSpeed: "Vitesse de lecture",
+		playbackRate: (rate: number) => `${formatNumber(rate)}x`,
+		mediaDuration: (seconds: number) =>
+			`${Math.floor(seconds / 60)}:${String(Math.floor(seconds) % 60).padStart(2, "0")}`,
+		pdfPages: (count: number) => (count <= 1 ? `${formatNumber(count)} page` : `${formatNumber(count)} pages`),
 		pictureOpen: "Ouvrir dans un onglet",
 		pathChoose: "Lequel ?",
 		pathNotFound: (path: string, folder: string) => `Rien ne s’appelle ${path} dans ${folder} ni en dessous.`,

@@ -32,6 +32,7 @@ import {
 	LiveDoc,
 	type LiveState,
 	MemoryStorage,
+	type PersistedMessage,
 	ProviderDoc,
 	type RunEnd,
 	type StorageWrite,
@@ -204,12 +205,12 @@ async function live(chat: Chat) {
 	return (await chat.harness.snapshot(LiveDoc, chat.root.id, context)) ?? {};
 }
 
-function userText(message: Message | undefined): string {
+function userText(message: PersistedMessage | undefined): string {
 	return textOf(message) ?? "";
 }
 
 /** Text of the first user message; a leading baseline system message comes before it. */
-function firstUserText(messages: readonly Message[]): string {
+function firstUserText(messages: readonly PersistedMessage[]): string {
 	return userText(messages.find((message) => message.role === "user"));
 }
 
@@ -441,6 +442,7 @@ describe("native summaries and passive reminders", () => {
 			const model = setup.models.getModel("faux", "faux-1")!;
 			Object.assign(model, {
 				underlyingProvider: "wire",
+				input: ["text", "document"],
 				compat: {
 					supportsMidConvoEffort: true,
 					supportsMidConvoSystemMessages: true,
@@ -449,6 +451,17 @@ describe("native summaries and passive reminders", () => {
 				},
 			});
 			const chat = await open({ policy: { ...MANUAL, providerSummary: mode } }, setup);
+			const document = {
+				type: "document",
+				mimeType: "application/pdf",
+				filename: "note.pdf",
+				data: btoa("%PDF-1.7\n%%EOF"),
+			} as const;
+			chat.faux.agent.push(answer("read it"));
+			await (await chat.root.submit({ type: "input", content: [document] }, context)).wait(context);
+			expect((await chat.root.context(context)).messages.find((m) => m.role === "user")?.content).toMatchObject([
+				{ blobRef: expect.stringMatching(/^sha256-/) },
+			]);
 			await history(chat);
 			const block: JsonObject =
 				mode === "prefix"
@@ -461,6 +474,7 @@ describe("native summaries and passive reminders", () => {
 			const outcome = await result(chat, await chat.root.compact("focus", context));
 			expect(outcome.status).toBe("completed");
 			const options = chat.faux.summaryRequests[0]!.options!;
+			expect(chat.faux.summaryRequests[0]!.messages.find((m) => m.role === "user")?.content).toEqual([document]);
 			expect(options.providerSummary).toEqual({ instructions: "focus" });
 			expect(options.disableContinuation).toBe(true);
 			const live = chat.faux.agentRequests.at(-1)!.options!;
@@ -1718,7 +1732,7 @@ describe("compaction estimates and interactions", () => {
 			},
 			context,
 		);
-		let messages: readonly Message[] = [];
+		let messages: readonly PersistedMessage[] = [];
 		addHooks(chat.setup.registry, CompactionTask, {
 			beforeCompact: (compaction) => {
 				messages = compaction.messages;

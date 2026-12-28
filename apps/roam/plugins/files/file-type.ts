@@ -38,6 +38,7 @@ const KNOWN: ReadonlyMap<string, { readonly type: string; readonly as: Treated }
 			["mp4", "video/mp4", "video"],
 			["m4v", "video/mp4", "video"],
 			["mov", "video/quicktime", "video"],
+			["3gp", "video/3gpp", "video"],
 			["webm", "video/webm", "video"],
 			["ogv", "video/ogg", "video"],
 			["html", "text/html", "page"],

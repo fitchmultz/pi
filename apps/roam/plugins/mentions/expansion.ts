@@ -9,7 +9,7 @@
 // unavailable mention carries no content, but says why and what would make it readable. A failure gives a fixed
 // reason, never an error's words. Images: one per mention, four per input.
 
-import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
+import type { TextContent } from "@earendil-works/pi-ai";
 import {
 	agentKind,
 	awaitWithContext,
@@ -17,6 +17,7 @@ import {
 	type Context,
 	checkValue,
 	type EpochMs,
+	epochPlus,
 	type FacetHost,
 	type Host,
 	invalid,
@@ -26,14 +27,20 @@ import {
 	reportError,
 	withCancel,
 } from "@earendil-works/pi-roam/v1";
-import type { ConversationKey, ExpandedMention, PlacedMention } from "@earendil-works/pi-roam/v1/harness";
-import { WorkerRuntime } from "@earendil-works/pi-roam/v1/worker";
+import type {
+	ConversationKey,
+	ExpandedContent,
+	ExpandedMention,
+	PlacedMention,
+} from "@earendil-works/pi-roam/v1/harness";
+import { type MediaKind, WorkerRuntime } from "@earendil-works/pi-roam/v1/worker";
 import { type OpenHarness, SessionHarness, type SessionObjects } from "@earendil-works/pi-roam/v1/worker/harness";
 import {
 	type Budget,
 	type ExpandAt,
 	type Expanded,
 	Expansion,
+	type MediaSlot,
 	type MentionAttribute,
 	type MentionExpanderEntry,
 	MentionExpanders,
@@ -43,11 +50,11 @@ import {
 } from "./contract.worker.ts";
 import { mentionsPlugin } from "./plugin.ts";
 
-/** What one mention may add at most: Durable's `read` defaults (the model is used to them), and one image. */
-export const MENTION_BUDGET: Budget = { bytes: 50 * 1024, lines: 2_000, images: 1 };
+/** What one mention may add at most: Durable's `read` defaults (the model is used to them), and one attachment. */
+export const MENTION_BUDGET: Budget = { bytes: 50 * 1024, lines: 2_000, images: 1, media: 1 };
 
-/** What one input's mentions may add together: text bytes (their blocks' own text too), images, mentions read. */
-export const INPUT_BUDGET = { bytes: 200 * 1024, images: 4, mentions: 20 } as const;
+/** What one input's mentions may add together: text bytes (their blocks' own text too), attachments, mentions read. */
+export const INPUT_BUDGET = { bytes: 200 * 1024, images: 4, media: 4, mentions: 20 } as const;
 
 /** Counts the mentions whose type's `expand` ran (`pi.mentions.expansions`). */
 const EXPANSIONS = mentionsPlugin.id("expansions");
@@ -74,6 +81,7 @@ export function expandAt(open: OpenHarness, objects: SessionObjects, conversatio
 	return {
 		objects,
 		conversation,
+		media: open.media,
 		tools: async (context) => {
 			// One read of the location: the environment is asked for that very place.
 			const location = await open.location(conversation, context);
@@ -172,8 +180,24 @@ async function rewritten(
 }
 
 /**
+ * Headroom reserved before the send's deadline when more than `INPUT_BUDGET.media` mentions compete for attachment
+ * slots. Reserve at most the last quarter (capped at 2.5 s) for a ready mention to replace a stalled one.
+ */
+const FALLBACK_HEADROOM_MS = 2_500;
+
+/** Per-mention reservation state for message-ordered pre-transfer media budgeting. */
+type ReservationState =
+	| { readonly status: "pending" }
+	| { readonly status: "reserved"; readonly kind: MediaKind; readonly beforeHeadroom: boolean }
+	| { readonly status: "kept"; readonly kind: MediaKind }
+	| { readonly status: "done_empty" };
+
+/**
  * `mentions` expanded by their types' `entries` as the agents (`agents`), all at once until `deadline`, each within
- * `budget`.
+ * `budget`. Shares one per-send message-ordered media reservation coordinator so earlier mentions always win slots
+ * over faster later mentions, failed transfers release their slots, a stalled blocker times out with headroom for a
+ * waiting fallback mention to claim its freed slot, and mentions past the input's attachment limit skip transferring
+ * bytes or writing unused blobs.
  */
 async function expandAll(
 	mentions: readonly PlacedMention[],
@@ -183,9 +207,155 @@ async function expandAll(
 	deadline: EpochMs,
 	send: Context,
 ): Promise<readonly Expanded[]> {
-	return untilDeadline(deadline, send, (bound) =>
-		Promise.all(mentions.map((mention, index) => expandOne(mention, entries[index], agents, budget, bound, send))),
-	);
+	const states: ReservationState[] = mentions.map(() => ({ status: "pending" }));
+	const waiting = new Set<number>();
+	const cancelled = new Set<number>();
+	const cancels: ((reason?: unknown) => void)[] = [];
+	let headroomElapsed = false;
+	const releaseStalledForWaiters = (): void => {
+		if (!headroomElapsed || waiting.size === 0) return;
+		let activeMedia = 0;
+		let alreadyCancelled = 0;
+		for (let j = 0; j < states.length; j++) {
+			const state = states[j];
+			if (state?.status === "kept" || state?.status === "reserved") {
+				activeMedia += 1;
+				if (state.status === "reserved" && cancelled.has(j)) alreadyCancelled += 1;
+			}
+		}
+		if (activeMedia < INPUT_BUDGET.media) return;
+		let toCancel = activeMedia - (INPUT_BUDGET.media - 1) - alreadyCancelled;
+		for (let j = states.length - 1; j >= 0 && toCancel > 0; j--) {
+			const state = states[j];
+			if (!waiting.has(j) && !cancelled.has(j) && state?.status === "reserved" && state.beforeHeadroom) {
+				cancelled.add(j);
+				cancels[j]?.(PAST_DEADLINE);
+				toCancel -= 1;
+			}
+		}
+	};
+	let notify: (() => void) | undefined;
+	let changed = new Promise<void>((resolve) => {
+		notify = resolve;
+	});
+	const bump = (): void => {
+		const wake = notify;
+		changed = new Promise<void>((resolve) => {
+			notify = resolve;
+		});
+		wake?.();
+	};
+	const reserveFor =
+		(index: number) =>
+		async (kind: MediaKind, ctx: Context): Promise<MediaSlot | undefined> => {
+			for (;;) {
+				let keptMedia = 0;
+				let keptImages = 0;
+				let possibleMedia = 0;
+				let possibleImages = 0;
+				for (let j = 0; j < states.length; j++) {
+					if (j === index) continue;
+					const state = states[j];
+					if (state === undefined || state.status === "done_empty") {
+						continue;
+					}
+					if (state.status === "pending") {
+						if (j > index || headroomElapsed) continue;
+						possibleMedia += 1;
+						possibleImages += 1;
+						continue;
+					}
+					possibleMedia += 1;
+					if (state.kind === "image") {
+						possibleImages += 1;
+					}
+					if (state.status === "kept") {
+						keptMedia += 1;
+						if (state.kind === "image") {
+							keptImages += 1;
+						}
+					}
+				}
+				if (keptMedia >= INPUT_BUDGET.media || (kind === "image" && keptImages >= INPUT_BUDGET.images)) {
+					states[index] = { status: "done_empty" };
+					bump();
+					return undefined;
+				}
+				if (possibleMedia < INPUT_BUDGET.media && (kind !== "image" || possibleImages < INPUT_BUDGET.images)) {
+					states[index] = { status: "reserved", kind, beforeHeadroom: !headroomElapsed };
+					bump();
+					let settled = false;
+					return {
+						keep: () => {
+							if (settled) return;
+							settled = true;
+							states[index] = { status: "kept", kind };
+							bump();
+						},
+						release: () => {
+							if (settled) return;
+							settled = true;
+							states[index] = { status: "done_empty" };
+							bump();
+						},
+					};
+				}
+				waiting.add(index);
+				releaseStalledForWaiters();
+				try {
+					await awaitWithContext(changed, ctx);
+				} finally {
+					waiting.delete(index);
+				}
+			}
+		};
+	const settle = (index: number, result?: Expanded): void => {
+		const current = states[index];
+		if (current === undefined || current.status === "kept" || current.status === "done_empty") {
+			return;
+		}
+		const media = result?.kind === "expanded" ? result.content.find((block) => block.type !== "text") : undefined;
+		states[index] = media === undefined ? { status: "done_empty" } : { status: "kept", kind: media.type };
+		bump();
+	};
+	const remaining = Math.max(0, deadline - Date.now());
+	const headroom =
+		mentions.length > INPUT_BUDGET.media ? Math.min(FALLBACK_HEADROOM_MS, Math.floor(remaining / 4)) : 0;
+	return untilDeadline(deadline, send, async (bound) => {
+		const headroomTimer =
+			headroom > 0
+				? setTimeout(
+						() => {
+							headroomElapsed = true;
+							releaseStalledForWaiters();
+							bump();
+						},
+						Math.max(0, epochPlus(deadline, -headroom) - Date.now()),
+					)
+				: undefined;
+		try {
+			return await Promise.all(
+				mentions.map(async (mention, index) => {
+					const { context: mentionBound, cancel } = withCancel(bound);
+					cancels[index] = cancel;
+					const scoped: AsAgents = {
+						...agents,
+						at: { ...agents.at, reserveMedia: reserveFor(index) },
+					};
+					let result: Expanded | undefined;
+					try {
+						result = await expandOne(mention, entries[index], scoped, budget, mentionBound, send);
+						return result;
+					} finally {
+						cancel();
+						settle(index, result);
+					}
+				}),
+			);
+		} finally {
+			if (headroomTimer !== undefined) clearTimeout(headroomTimer);
+		}
+	});
 }
 
 /** `work` given a context (`bound`) that the send's context (`send`) and `deadline` both end. */
@@ -242,7 +412,7 @@ function placeAll(
 	expanded: readonly Expanded[],
 	budget: Budget,
 ): ExpandedMention[] {
-	const left = { bytes: INPUT_BUDGET.bytes, images: INPUT_BUDGET.images };
+	const left = { bytes: INPUT_BUDGET.bytes, images: INPUT_BUDGET.images, media: INPUT_BUDGET.media };
 	return mentions.map((mention, index) => {
 		const entry = entries[index];
 		// A subject of a type this worker doesn't have was checked by nothing: it is not stored, and it has no ids.
@@ -268,7 +438,7 @@ function place(
 	ids: readonly MentionAttribute[],
 	result: Expanded | undefined,
 	budget: Budget,
-	left: { readonly bytes: number; images: number },
+	left: { readonly bytes: number; images: number; media: number },
 ): ExpandedMention {
 	if (result === undefined)
 		return {
@@ -295,8 +465,9 @@ function place(
 	const head = (cut: string | undefined): number =>
 		ENCODER.encode(open(n, sent, attributes, cut === undefined ? [] : [["cut", cut]]).text).length;
 	const room = left.bytes - Math.max(head(result.cut), head(TEXT_CUT)) - CLOSE.text.length;
-	const fitted = fit(result, Math.min(budget.bytes, Math.max(0, room)), budget.lines, left.images);
+	const fitted = fit(result, Math.min(budget.bytes, Math.max(0, room)), budget.lines, left.images, left.media);
 	left.images -= fitted.images;
+	left.media -= fitted.media;
 	const cut = fitted.cut ?? result.cut;
 	const extra: MentionAttribute[] = cut === undefined ? [] : [["cut", cut]];
 	const outcome = cut === undefined ? "expanded" : "cut";
@@ -367,45 +538,63 @@ function escapeAttribute(value: string): string {
 	return value.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 }
 
-/** An expansion's content within a budget: what is kept, its images, and why it was cut (if). */
+/** An expansion's content within a budget: what is kept, its images and media attachments, and why it was cut (if). */
 type Fitted = {
-	readonly content: readonly (TextContent | ImageContent)[];
+	readonly content: readonly ExpandedContent[];
 	readonly images: number;
+	readonly media: number;
 	readonly cut: string | undefined;
 };
 
 const ENCODER = new TextEncoder();
 
-/** What the plugin's backstop says it left out: text (the longer, reserved in each block's own text), images. */
+/** What the plugin's backstop says it left out: text (the longer, reserved in each block's own text), images, media. */
 const TEXT_CUT = "the text past this message's limit was left out; read it with your tools";
 const IMAGES_CUT = "images past this message's limit were left out";
+const MEDIA_CUT = "attachments past this message's limit were left out";
 
 /**
- * `expanded`'s content cut to `bytes` bytes of text (UTF-8), `lines` lines and `images` images (at most one per
- * mention): the plugin's backstop to a type that gave more than its budget.
+ * `expanded`'s content cut to `bytes` bytes of text (UTF-8), `lines` lines, `images` images, and `media` attachments
+ * (at most one attachment per mention): the plugin's backstop to a type that gave more than its budget.
  */
-function fit(expanded: Extract<Expanded, { kind: "expanded" }>, bytes: number, lines: number, images: number): Fitted {
-	const content: (TextContent | ImageContent)[] = [];
+function fit(
+	expanded: Extract<Expanded, { kind: "expanded" }>,
+	bytes: number,
+	lines: number,
+	images: number,
+	media: number,
+): Fitted {
+	const content: ExpandedContent[] = [];
 	let leftBytes = bytes;
 	let leftLines = lines;
-	const allowed = Math.min(images, MENTION_BUDGET.images);
-	let leftImages = allowed;
+	const allowedImages = Math.min(images, MENTION_BUDGET.images);
+	const allowedMedia = Math.min(media, MENTION_BUDGET.media ?? MENTION_BUDGET.images);
+	let leftImages = allowedImages;
+	let leftMedia = allowedMedia;
 	let cut: string | undefined;
 	for (const block of expanded.content) {
+		if (block.type === "text") {
+			const kept = cutText(block.text, leftLines, leftBytes);
+			if (kept.text !== "") content.push(kept.text === block.text ? block : { type: "text", text: kept.text });
+			leftBytes -= kept.bytes;
+			leftLines -= kept.lines;
+			if (kept.text !== block.text) cut = TEXT_CUT;
+			continue;
+		}
 		if (block.type === "image") {
-			if (leftImages > 0) {
+			if (leftImages > 0 && leftMedia > 0) {
 				content.push(block);
 				leftImages -= 1;
+				leftMedia -= 1;
 			} else cut = IMAGES_CUT;
 			continue;
 		}
-		const kept = cutText(block.text, leftLines, leftBytes);
-		if (kept.text !== "") content.push(kept.text === block.text ? block : { type: "text", text: kept.text });
-		leftBytes -= kept.bytes;
-		leftLines -= kept.lines;
-		if (kept.text !== block.text) cut = TEXT_CUT;
+		if (leftMedia > 0) {
+			content.push(block);
+			leftMedia -= 1;
+		} else cut = MEDIA_CUT;
 	}
-	return { content, images: allowed - leftImages, cut };
+	return { content, images: allowedImages - leftImages, media: allowedMedia - leftMedia, cut };
 }
 
 /**

@@ -14,13 +14,16 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { Host } from "@earendil-works/pi-roam/v1";
+import { ids } from "@earendil-works/pi-roam/v1/testing";
 import { type ComponentPage, componentPage } from "@earendil-works/pi-roam/v1/testing/component";
 import { plugin, type SlotValue, slotOf, useHost } from "@earendil-works/pi-roam/v1/web";
-import { waitFor } from "@testing-library/dom";
-import type { Message, UploadChip } from "../chips.tsx";
+import { fireEvent, waitFor } from "@testing-library/dom";
+import { ChipPlaceContext, type Message, renderChip, type UploadChip } from "../chips.tsx";
 import type { Attach, AttachReport } from "../contract.web.ts";
 import { type DraftStore, draftStoreOf, useDraftStore } from "../draft.ts";
+import { ChipsProvider } from "../mention-chip.tsx";
 import { messages } from "../messages.ts";
+import { UploadNotices } from "../upload-notices.tsx";
 import {
 	ATTACH_MAX,
 	type AttachPartName,
@@ -28,6 +31,7 @@ import {
 	type Deferred,
 	type DraftUploads,
 	draftUploadsOf,
+	normalizePastedFiles,
 	useDraftUploads,
 } from "../uploads.ts";
 import { attachStandIn } from "./attach-stand-in.ts";
@@ -352,5 +356,157 @@ describe("a draft's uploads", () => {
 		assert.deepEqual(notices.leftOut, ["big.zip"]);
 		store.edit(["later"]);
 		assert.equal(uploads.notices(), notices, "an edit makes no notices again");
+	});
+
+	it("names unnamed and browser-generic pasted screenshots with timestamps while keeping named files untouched", () => {
+		const now = new Date(2026, 11, 28, 5, 30, 12);
+		const unnamedPng = new File(["png"], "", { type: "image/png", lastModified: 111 });
+		const genericPng = new File(["png2"], "image.png", { type: "image/png", lastModified: 222 });
+		const genericBlob = new File(["jpg"], "blob", { type: "image/jpeg", lastModified: 333 });
+		const genericWebp = new File(["webp"], "IMAGE.WEBP", { type: "image/webp", lastModified: 444 });
+		const namedPng = new File(["named"], "screen.png", { type: "image/png", lastModified: 555 });
+		const namedPdf = new File(["pdf"], "report.pdf", { type: "application/pdf", lastModified: 666 });
+
+		const normalized = normalizePastedFiles(
+			[unnamedPng, genericPng, genericBlob, genericWebp, namedPng, namedPdf],
+			now,
+		);
+		assert.deepEqual(
+			normalized.map((file) => [file.name, file.type, file.lastModified]),
+			[
+				["screenshot-2026-12-28-053012.png", "image/png", 111],
+				["screenshot-2026-12-28-053012-2.png", "image/png", 222],
+				["screenshot-2026-12-28-053012-3.jpg", "image/jpeg", 333],
+				["screenshot-2026-12-28-053012-4.webp", "image/webp", 444],
+				["screen.png", "image/png", 555],
+				["report.pdf", "application/pdf", 666],
+			],
+		);
+		assert.equal(normalized[4], namedPng, "named image file kept untouched");
+		assert.equal(normalized[5], namedPdf, "non-image file kept untouched");
+	});
+
+	it("exposes byte progress and per-chip/notice cancel affordances for active uploads", async () => {
+		const { uploads, store } = await opened();
+		const aborted: string[] = [];
+		const progressByName = new Map<string, (sent: number) => void>();
+		const attach: Attach = {
+			upload: (file, progress, signal) =>
+				new Promise(() => {
+					progressByName.set(file.name, progress);
+					signal.addEventListener("abort", () => aborted.push(file.name), { once: true });
+				}),
+		};
+		const video = new File([new Uint8Array(1000)], "demo.mp4", { type: "video/mp4" });
+		const audio = new File([new Uint8Array(2000)], "memo.wav", { type: "audio/wav" });
+		const [videoChip, audioChip] = uploads.attach([video, audio], { ...FILES, attach });
+		assert.ok(videoChip !== undefined && audioChip !== undefined);
+		store.edit([videoChip, " ", audioChip]);
+
+		let focusCount = 0;
+		const place = {
+			where: { workspace: ids.workspace("s1") },
+			marks: { unavailable: new Set<string>() },
+			uploads,
+		};
+		page.render(
+			<ChipPlaceContext value={place}>
+				<ChipsProvider>
+					<UploadNotices
+						focus={() => {
+							focusCount += 1;
+						}}
+						retry={() => {}}
+						uploads={uploads}
+					/>
+					<div data-chips="">
+						{renderChip(videoChip)}
+						{renderChip(audioChip)}
+					</div>
+				</ChipsProvider>
+			</ChipPlaceContext>,
+		);
+
+		progressByName.get("demo.mp4")?.(400);
+		progressByName.get("memo.wav")?.(500);
+
+		await waitFor(() => {
+			const notice = document.querySelector("[data-upload-active]");
+			assert.ok(notice !== null, "active upload notice rendered");
+			assert.match(notice.textContent ?? "", /Uploading 2 files/);
+			assert.match(notice.querySelector("[data-upload-progress]")?.textContent ?? "", /900 bytes of 3 kB · 30%/);
+		});
+
+		// Chip preserves clean "Upload › name" textContent (progressbar removed) while exposing Chip.Remove cancel.
+		const chips = [...document.querySelectorAll('[data-chip-kind="upload"][data-upload="uploading"]')];
+		assert.equal(chips.length, 2);
+		const clone = chips[0]!.cloneNode(true) as Element;
+		clone.querySelector('[role="progressbar"]')?.remove();
+		assert.equal(clone.textContent, "Uploaddemo.mp4");
+
+		const cancelFirst = chips[0]!.querySelector<HTMLButtonElement>("[data-upload-cancel]");
+		assert.ok(cancelFirst !== null, "uploading chip has cancel button");
+		assert.equal(cancelFirst.getAttribute("aria-label"), "Cancel upload of demo.mp4");
+		fireEvent.click(cancelFirst);
+
+		assert.deepEqual(aborted, ["demo.mp4"], "clicking chip cancel aborted only demo.mp4");
+		assert.equal(uploads.state(videoChip.id), undefined, "cancelled upload state cleared");
+		assert.equal(
+			store.read().value.some((segment) => typeof segment !== "string" && segment.id === videoChip.id),
+			false,
+		);
+		assert.deepEqual(uploads.active(), [{ id: audioChip.id, name: "memo.wav", sent: 500, size: 2000 }]);
+
+		await waitFor(() => {
+			const notice = document.querySelector("[data-upload-active]");
+			assert.ok(notice !== null);
+			assert.match(notice.textContent ?? "", /Uploading memo\.wav/);
+			assert.match(notice.querySelector("[data-upload-progress]")?.textContent ?? "", /500 bytes of 2 kB · 25%/);
+		});
+
+		const cancelAll = document.querySelector<HTMLButtonElement>("[data-upload-cancel-all]");
+		assert.ok(cancelAll !== null, "active upload notice has Cancel action");
+		fireEvent.click(cancelAll);
+
+		assert.deepEqual(aborted, ["demo.mp4", "memo.wav"], "notice Cancel aborted remaining active upload");
+		assert.equal(focusCount, 1, "notice Cancel returned focus to composer");
+		assert.deepEqual(uploads.active(), []);
+		await waitFor(() => assert.ok(document.querySelector("[data-upload-active]") === null));
+
+		// Coexisting waiting send + new active draft upload: both notices show byte progress & Cancel, and waiting Cancel aborts cleanly.
+		aborted.length = 0;
+		progressByName.clear();
+		const waitingFile = new File([new Uint8Array(4000)], "waiting.mp4", { type: "video/mp4" });
+		const [waitingChip] = uploads.attach([waitingFile], { ...FILES, attach });
+		assert.ok(waitingChip !== undefined);
+		const waitingSend = uploads.sending(["see ", waitingChip]);
+		assert.equal(waitingSend.kind, "waiting");
+		progressByName.get("waiting.mp4")?.(1000);
+
+		const nextFile = new File([new Uint8Array(2000)], "next.pdf", { type: "application/pdf" });
+		const [nextChip] = uploads.attach([nextFile], { ...FILES, attach });
+		assert.ok(nextChip !== undefined);
+		store.edit([nextChip]);
+		progressByName.get("next.pdf")?.(1000);
+
+		await waitFor(() => {
+			const waitingNotice = document.querySelector("[data-upload-waiting]");
+			const activeNotice = document.querySelector("[data-upload-active]");
+			assert.ok(waitingNotice !== null, "waiting send notice rendered");
+			assert.ok(activeNotice !== null, "active draft upload notice stays visible alongside waiting send");
+			assert.match(waitingNotice.querySelector("[data-upload-progress]")?.textContent ?? "", /1 kB of 4 kB · 25%/);
+			assert.match(activeNotice.querySelector("[data-upload-progress]")?.textContent ?? "", /1 kB of 2 kB · 50%/);
+			assert.ok(waitingNotice.querySelector("[data-upload-cancel-waiting]") !== null, "waiting send has Cancel");
+		});
+
+		const cancelWaiting = document.querySelector<HTMLButtonElement>("[data-upload-cancel-waiting]")!;
+		fireEvent.click(cancelWaiting);
+		assert.deepEqual(aborted, ["waiting.mp4"], "waiting Cancel aborted only the waiting send's upload");
+		assert.equal(await waitingSend.landed, undefined, "cancelled waiting send resolves undefined");
+		await waitFor(() => assert.ok(document.querySelector("[data-upload-waiting]") === null));
+		assert.ok(document.querySelector("[data-upload-active]") !== null, "active draft upload unaffected");
+
+		uploads.cancelActive();
+		assert.deepEqual(aborted, ["waiting.mp4", "next.pdf"]);
 	});
 });

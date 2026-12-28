@@ -220,6 +220,14 @@ export const catalog = {
 		uploadedFile: "archivo",
 		attach: "Adjuntar archivos",
 		uploading: (name: string) => `Subiendo ${name}`,
+		uploadingFiles: (count: number) =>
+			count === 1 ? "Subiendo 1 archivo" : `Subiendo ${formatNumber(count)} archivos`,
+		uploadBytes: (sent: number, size: number) =>
+			`${formatBytes(sent)} de ${formatBytes(size)} · ${formatNumber(size <= 0 ? 0 : Math.min(1, sent / size), PERCENT)}`,
+		uploadProgress: (name: string, sent: number, size: number) =>
+			`Subiendo ${name} · ${formatBytes(sent)} de ${formatBytes(size)} (${formatNumber(size <= 0 ? 0 : Math.min(1, sent / size), PERCENT)})`,
+		cancelUpload: (name: string) => `Cancelar la subida de ${name}`,
+		cancelUploadAction: "Cancelar",
 		fileSize: (bytes: number) => formatBytes(bytes),
 		uploadsAtSend: "Se subirá al enviar",
 		sendingOnce: (files: number) =>
@@ -269,6 +277,15 @@ export const catalog = {
 		pictureCount: (index: number, count: number) => `${formatNumber(index)} de ${formatNumber(count)}`,
 		pictureActions: "Acciones",
 		pictureDownload: "Descargar",
+		playMedia: "Reproducir",
+		previewPdf: "Vista previa",
+		audioDecodeFailed: "[Audio no disponible: no se puede decodificar]",
+		videoDecodeFailed: "[Video no disponible: no se puede decodificar]",
+		playbackSpeed: "Velocidad de reproducción",
+		playbackRate: (rate: number) => `${formatNumber(rate)}x`,
+		mediaDuration: (seconds: number) =>
+			`${Math.floor(seconds / 60)}:${String(Math.floor(seconds) % 60).padStart(2, "0")}`,
+		pdfPages: (count: number) => (count === 1 ? "1 página" : `${formatNumber(count)} páginas`),
 		pictureOpen: "Abrir en una pestaña",
 		pathChoose: "¿Cuál?",
 		pathNotFound: (path: string, folder: string) => `No hay nada llamado ${path} en ${folder} ni en sus subcarpetas.`,

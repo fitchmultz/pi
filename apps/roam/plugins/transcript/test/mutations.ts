@@ -911,8 +911,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1810: the notices are made once per upload data, never at an edit of the draft",
 		file: `${T}/uploads.ts`,
-		find: "if (read.of !== now) read = { of: now, notices: noticesOf(now), waiting: waitingOf(now) };",
-		replace: "read = { of: now, notices: noticesOf(now), waiting: waitingOf(now) };",
+		find: "if (read.of !== now) read = { of: now, notices: noticesOf(now), active: activeOf(now), waiting: waitingOf(now) };",
+		replace: "read = { of: now, notices: noticesOf(now), active: activeOf(now), waiting: waitingOf(now) };",
 		tests: [`${T}/test/uploads.test.tsx`],
 		fails: "an edit makes no notices again",
 	},

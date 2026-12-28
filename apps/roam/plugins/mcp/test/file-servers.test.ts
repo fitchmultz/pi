@@ -502,7 +502,7 @@ describe("a lock on Pi's MCP files", () => {
 
 describe("a server by URL", () => {
 	it("speaks through the machine part's fetch at the location's environment, and lists its tools", async () => {
-		const http = await httpMcp();
+		const http = await httpMcp({ resources: [] });
 		const sent: string[] = [];
 		files.attachFetcher(() => ({
 			fetch: (env) => async (input, init) => {
@@ -516,6 +516,14 @@ describe("a server by URL", () => {
 			files.sync(locations);
 			const run = await connected("web");
 			assert.ok((run.listing?.tools ?? []).some(({ name }) => name === "echo"));
+			await assert.rejects(
+				run.readResource("https://user:password@files.invalid/missing", context),
+				(error: Error) => {
+					assert.match(error.message, /Resource not found/);
+					assert.doesNotMatch(error.message, /user:password/);
+					return true;
+				},
+			);
 			assert.ok(sent.length > 0 && sent.every((cwd) => cwd === work.folder), sent.join(", "));
 		} finally {
 			await http.close();

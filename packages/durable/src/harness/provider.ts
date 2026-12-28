@@ -3,6 +3,7 @@ import type { Api, Message, Model, PersistentOptions, TranscriptContext } from "
 import { OPENAI_PERSISTENT_BUDGET_MS, persistentHistory } from "@earendil-works/pi-ai/utils/model-operations";
 import { uuidv7 } from "@earendil-works/pi-ai/utils/uuid";
 import { defineDoc } from "../documents.ts";
+import type { PersistedMessage } from "../media/content.ts";
 import type { TaskRuntime } from "../types.ts";
 import { applyClock } from "./prompt.ts";
 import type { Agent, PersistentReasoningState } from "./types.ts";
@@ -11,7 +12,7 @@ import type { Agent, PersistentReasoningState } from "./types.ts";
 export function persistentPin(
 	agent: Agent,
 	model: Model<Api>,
-	messages: readonly Message[],
+	messages: readonly PersistedMessage[],
 	now: number,
 ): PersistentReasoningState | undefined {
 	const provider = model.underlyingProvider ?? model.provider;

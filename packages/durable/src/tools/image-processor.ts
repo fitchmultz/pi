@@ -8,17 +8,25 @@ export type ImageLimits = {
 	readonly maxHeight: number;
 	/** Bytes of base64. Default 4.5 MiB, below Anthropic's 5 MB. */
 	readonly maxBytes: number;
+	/** Whether the target model accepts inline `image/webp`. Default true. */
+	readonly supportsWebp?: boolean;
+	/** Whether to prefer lossless WebP before PNG and lossy JPEG when `supportsWebp` is not false. */
+	readonly preferLosslessWebp?: boolean;
+	/** Force a specific output MIME type, such as converting WebP to PNG when a model lacks WebP support. */
+	readonly outputMimeType?: "image/png";
 };
 
 export const DEFAULT_IMAGE_LIMITS: ImageLimits = { maxWidth: 2000, maxHeight: 2000, maxBytes: 4.5 * 1024 * 1024 };
 
 /** The limits of images sent to `model`: its `inputLimits.images.resize`, each absent one `DEFAULT_IMAGE_LIMITS`'s. */
 export function imageLimits(model: Model<Api> | undefined): ImageLimits {
-	const resize = model?.inputLimits?.images?.resize;
+	const images = model?.inputLimits?.images;
+	const resize = images?.resize;
 	return {
 		maxWidth: resize?.maxWidth ?? DEFAULT_IMAGE_LIMITS.maxWidth,
 		maxHeight: resize?.maxHeight ?? DEFAULT_IMAGE_LIMITS.maxHeight,
 		maxBytes: resize?.maxBytes ?? DEFAULT_IMAGE_LIMITS.maxBytes,
+		...(images?.supportsWebp === false ? { supportsWebp: false } : {}),
 	};
 }
 

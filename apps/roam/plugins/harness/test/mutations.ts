@@ -1195,7 +1195,7 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1496: a mention's images are fitted to the model before they are stored",
 		file: `${H}/runtime.ts`,
-		find: "const placed = await fittedImages(expanded.mentions, target, parts, runtime.value.images, context);",
+		find: "const placed = await prepareAttachments(\n\t\t\t\texpanded.mentions,\n\t\t\t\ttarget,\n\t\t\t\tparts,\n\t\t\t\tdurable.media,\n\t\t\t\truntime.value.images,\n\t\t\t\tcontext,\n\t\t\t);",
 		replace: "const placed = expanded.mentions;",
 		tests: RUNTIME,
 		fails: "the damaged image left out",
@@ -1203,7 +1203,7 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1485: the model reads the sender block before the text",
 		file: `${H}/contract.ts`,
-		find: '\t\t\t{ type: "text", text: senderText(author) },\n',
+		find: '\t\t{ type: "text", text: senderText(author) },\n',
 		replace: "",
 		tests: [...CONTRACT, ...SENDERS],
 		fails: "the draft: the sender block, the text, a pi.harness.input entry",

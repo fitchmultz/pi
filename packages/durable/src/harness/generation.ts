@@ -11,7 +11,9 @@ import type {
 	ModelsSimpleStreamOptions,
 	ModelThinkingLevel,
 	ProviderHeaders,
+	SimpleStreamOptions,
 	ToolCall,
+	TranscriptContext,
 	UserMessage,
 } from "@earendil-works/pi-ai";
 import { shortHash } from "@earendil-works/pi-ai/utils/hash";
@@ -30,6 +32,9 @@ import { equal } from "@earendil-works/pi-schema";
 import { AssistantEntry, CompactionEntry, ResetEntry, SystemEntry, UserEntry } from "../entries.ts";
 import type { ExecutionEnv } from "../env/index.ts";
 import { StorageCapacityError } from "../errors.ts";
+import type { PersistedMessage, StoredMedia } from "../media/content.ts";
+import { isMediaBlobRef } from "../media/contract.ts";
+import { materializeContent } from "../media/materialize.ts";
 import type { TaskCreationOptions } from "../session/transaction.ts";
 import { defineTask } from "../tasks.ts";
 import type {
@@ -55,6 +60,7 @@ import {
 	toolExtension,
 } from "./agent.ts";
 import { CompactionTask, createCompaction, estimateContext, selectCut } from "./compaction.ts";
+import { deferBoundMedia, type GoogleFilesRuntime, generationGoogleFiles, hasGoogleFiles } from "./google-files.ts";
 import {
 	appendInput,
 	applyBoundary,
@@ -84,9 +90,10 @@ import {
 import { PartialChanges, type PartialMessage } from "./partial-changes.ts";
 import { planSystemEntry, renderSections, replaySections } from "./prompt.ts";
 import { persistentPin, preparePersistent, providerIdentity } from "./provider.ts";
+import { canonicalMediaContext, materializeHookMessages, prepareGenerationRequest } from "./request-media-budget.ts";
 import { conversationTail } from "./run-ends.ts";
 import { endedByCrashes } from "./scheduler.ts";
-import { appendToolResult, harnessError, ToolTask, type ToolTaskResult } from "./tool.ts";
+import { appendToolResult, harnessError, jsonEqual, ToolTask, type ToolTaskResult } from "./tool.ts";
 import type {
 	AfterFailedRun,
 	AfterToolsDecision,
@@ -215,7 +222,8 @@ type Request = {
 	readonly thinkingLevel: ModelThinkingLevel | undefined;
 	readonly cutoff: EntryId;
 	/** Committed model context through `cutoff`, when the phase already derived it. */
-	readonly messages?: readonly Message[];
+	readonly messages?: readonly PersistedMessage[];
+	readonly googleFiles?: GoogleFilesRuntime | undefined;
 	/** Set when the message came from polling, so a still deferred result polls strictly later. */
 	readonly pollAt?: number;
 };
@@ -228,11 +236,12 @@ const DEFAULT_POLL_AFTER_MS = 5000;
  */
 export const GenerationTask = defineTask<GenerationInput, GenerationCheckpoint, GenerationResult, GenerationHooks>({
 	name: "pi.generation",
-	version: 3,
+	version: 4,
 	initial: () => ({ phase: "prepare", attempt: 1 }),
 	// Version 2 leaves calls to tools not offered in a sequential round's `pending`, flagged `unoffered` in their slots.
 	// A version 1 Harness would start their tool tasks unflagged, resolving the name, so it leaves version 2 blocked
-	// instead. Version 3 adds the `afterTools` and `yield` phases. Older checkpoints are kept as they are.
+	// instead. Version 3 adds the `afterTools` and `yield` phases. Version 4 prepares blob-backed requests from
+	// the committed cutoff, leaving all earlier checkpoints unchanged.
 	migrate: (input, checkpoint) => ({
 		input: input as GenerationInput,
 		checkpoint: checkpoint as GenerationCheckpoint,
@@ -379,11 +388,6 @@ export const GenerationTask = defineTask<GenerationInput, GenerationCheckpoint, 
 			const model = runtime.models.getModel(ref.provider, ref.modelId);
 			if (model === undefined) return failNoModel(runtime, ref, context);
 			const view = await runtime.context(conversationId, context, { at: cutoff });
-			let messages = view.messages;
-			await runtime.hooks.each("beforeRequest", async (hook) => {
-				const replaced = await hook({ messages }, runtime, context);
-				if (replaced !== undefined) messages = replaced.messages;
-			});
 			const saved = task.state.checkpoint.pin;
 			const pin = saved ? { ...saved } : undefined;
 			if (pin && !supportsPersistentMode(model))
@@ -441,10 +445,45 @@ export const GenerationTask = defineTask<GenerationInput, GenerationCheckpoint, 
 					? { transformHeaders: (headers) => providerHeaders(runtime, model, headers, context) }
 					: {}),
 			};
+			let googleFiles: GoogleFilesRuntime | undefined;
+			const prepare = async (sent: Model<Api>, dispatch: SimpleStreamOptions) => {
+				// Run hooks against the authorized model. A stale definition can omit files a hook leaves untouched.
+				const messages = await requestMessages(runtime, sent, view.messages, context);
+				if (hasGoogleFiles(sent, messages))
+					googleFiles = await generationGoogleFiles(
+						sent,
+						dispatch,
+						runtime,
+						context,
+						dispatch === options ? runtime.models : undefined,
+					);
+				const prepared = await prepareGenerationRequest(sent, messages, {
+					blobs: runtime.media,
+					disableContinuation: dispatch.disableContinuation,
+					images: runtime.images,
+					googleFiles,
+					signal: runtime.signal,
+				});
+				if (prepared.context !== prepared.canonicalContext || googleFiles) {
+					dispatch.canonicalContext = prepared.canonicalContext;
+					dispatch.prepareFullContext = prepared.prepareFullContext;
+				}
+				const files = googleFiles;
+				if (files)
+					dispatch.googleFiles = {
+						onStored: (thread, uris) => files.onStored(thread, uris),
+						invalidate: (name, chained) => files.invalidate(name, chained),
+					};
+				return prepared.context;
+			};
+			const deferred = deferBoundMedia(model, runtime.models, options, prepare);
+			const transcript = deferred
+				? await canonicalMediaContext(view.messages, runtime.media)
+				: await prepare(model, options);
 			// A restart or an asynchronous prompt hook can cross the deadline after prepare.
 			if (pin?.clock === "client" && pin.deadlineAt !== undefined && runtime.now() >= pin.deadlineAt)
 				return persistentDeadline(runtime, attempt, context);
-			const response = await streamResponse(runtime, model, messages, options, task.state.checkpoint, context);
+			const response = await streamResponse(runtime, model, transcript, options, task.state.checkpoint, context);
 			if (!response) return;
 			const { message, through } = response;
 			if (pin) {
@@ -461,6 +500,7 @@ export const GenerationTask = defineTask<GenerationInput, GenerationCheckpoint, 
 				model: ref,
 				thinkingLevel,
 				cutoff: through,
+				googleFiles,
 				...(through === cutoff ? { messages: view.messages } : {}),
 			};
 			await classify(runtime, request, message, context);
@@ -746,7 +786,7 @@ async function softReminder(
  */
 function thresholdCompaction(
 	view: ContextView,
-	planned: { readonly model?: readonly Message[] } | undefined,
+	planned: { readonly model?: readonly PersistedMessage[] } | undefined,
 	model: Model<Api>,
 	policy: CompactionPolicy,
 ): "blocking" | "background" | undefined {
@@ -968,6 +1008,58 @@ export async function convertPartial(tx: Tx, live: Draft<LiveState>, conversatio
 	await appendAssistant(tx, conversationId, { ...message, stopReason: "aborted" });
 }
 
+/** Only the original omission object represents a hidden attachment. Visible media can also be cloned by a hook. */
+async function requestMessages(
+	runtime: Runtime,
+	model: Model<Api>,
+	committed: readonly PersistedMessage[],
+	context: Context,
+): Promise<readonly PersistedMessage[]> {
+	let messages: readonly Message[] | undefined;
+	const files = new WeakMap<object, StoredMedia>();
+	const snapshots = new WeakMap<object, JsonValue>();
+	// Keep the original base64 strings as keys rather than concatenating a second copy of each payload.
+	const payloads = new Map<string, Map<string, StoredMedia>>();
+	await runtime.hooks.each("beforeRequest", async (hook) => {
+		if (messages === undefined) {
+			const working = copyJson(committed, { omitUndefinedProperties: true }) as unknown as PersistedMessage[];
+			messages = await materializeHookMessages(model, working, runtime.media, files);
+			for (const message of messages) {
+				if ((message.role !== "user" && message.role !== "toolResult") || typeof message.content === "string")
+					continue;
+				for (const part of message.content) {
+					const stored = files.get(part);
+					if (!stored) continue;
+					snapshots.set(part, copyJson(part, { omitUndefinedProperties: true }));
+					if (part.type === "text" || part.data === undefined) continue;
+					const key = `${part.type}:${part.mimeType}`;
+					const group = payloads.get(key) ?? new Map<string, StoredMedia>();
+					group.set(part.data, stored);
+					payloads.set(key, group);
+				}
+			}
+		}
+		const replaced = await hook({ messages }, runtime, context);
+		if (replaced !== undefined) messages = replaced.messages;
+	});
+	if (!messages) return committed;
+	return messages.map((message) => {
+		if ((message.role !== "user" && message.role !== "toolResult") || typeof message.content === "string")
+			return message;
+		const content = message.content.map((part) => {
+			const saved = files.get(part);
+			if (saved && jsonEqual(snapshots.get(part)!, part as unknown as JsonValue)) return saved;
+			if (part.type === "text" || part.data === undefined) return part;
+			const stored = payloads.get(`${part.type}:${part.mimeType}`)?.get(part.data);
+			if (!stored) return part;
+			const { data: _data, ...metadata } = part;
+			const { blobRef, sha256, size } = stored;
+			return { ...metadata, blobRef, sha256, size };
+		});
+		return { ...message, content };
+	});
+}
+
 function mergeAnthropicBetaHeader(existing: string | null, added: string): string {
 	const tokens = [...(existing === null ? [] : existing.split(",")), ...added.split(",")]
 		.map((token) => token.trim())
@@ -1040,7 +1132,7 @@ async function providerHeaders(
 
 type Steering = NonNullable<ModelsSimpleStreamOptions["steering"]>;
 type Steered = Extract<AssistantMessageEvent, { type: "steered" }>;
-type Offer = { token: string; items: QueuedInput[]; input: UserMessage[] };
+type Offer = { token: string; items: QueuedInput[]; input: UserMessage[]; wire: UserMessage[] };
 
 /** The socket listens once per response. Its next listener can arrive before we commit the previous successor. */
 async function requestSteering(runtime: Runtime, attempt: number, context: Context) {
@@ -1053,7 +1145,16 @@ async function requestSteering(runtime: Runtime, attempt: number, context: Conte
 	let releasing: Promise<void> | undefined;
 
 	const ready = () => !stopped && !runtime.signal.aborted && !offering && !sent && !releasing;
-	const select = () => selectSteerableInputs(watch?.value.items ?? [], runtime.settings.steeringMode);
+	const select = () => {
+		const items = selectSteerableInputs(watch?.value.items ?? [], runtime.settings.steeringMode);
+		// The live socket rejects the whole batch for audio or video. Leave it queued for the next boundary.
+		return items.some(
+			({ content }) =>
+				typeof content !== "string" && content.some((part) => part.type === "audio" || part.type === "video"),
+		)
+			? []
+			: items;
+	};
 	const notify = () => {
 		if (!ready()) return;
 		if (select().length > 0) wake.abort();
@@ -1092,14 +1193,19 @@ async function requestSteering(runtime: Runtime, attempt: number, context: Conte
 			return undefined;
 		}, context);
 		if (items.length === 0) return;
-		const batch: Offer = { token, items, input: [] };
+		const batch: Offer = { token, items, input: [], wire: [] };
 		sent = batch;
 		try {
 			if (!stopped && !runtime.signal.aborted) {
-				// The provider can transform attachments. Keep the immutable inbox snapshot for placement and matching.
+				// Keep refs for placement and materialized content for matching a copied confirmation.
 				const timestamp = runtime.now();
-				batch.input = items.map(({ content }) => ({ role: "user", content: structuredClone(content), timestamp }));
-				if (send(batch.input, () => restore(batch))) return;
+				for (const { content } of items) {
+					const wire = typeof content === "string" ? content : await materializeContent(content, runtime.media);
+					batch.input.push({ role: "user", content: wire, timestamp });
+				}
+				// A provider may transform the offered messages in place.
+				batch.wire = structuredClone(batch.input);
+				if (!stopped && !runtime.signal.aborted && send(batch.wire, () => restore(batch))) return;
 			}
 		} catch {
 			// A conversion or socket failure leaves the original inputs for normal boundary delivery.
@@ -1132,9 +1238,9 @@ async function requestSteering(runtime: Runtime, attempt: number, context: Conte
 			const batch = sent;
 			if (
 				batch === undefined ||
-				(input !== batch.input &&
+				(input !== batch.wire &&
 					(input.length !== batch.items.length ||
-						!input.every((value, index) => equal(value.content, batch.items[index]!.content))))
+						!input.every((value, index) => equal(value.content, batch.input[index]!.content))))
 			) {
 				throw new Error("Provider confirmed an unknown steering offer");
 			}
@@ -1221,7 +1327,7 @@ async function requestSteering(runtime: Runtime, attempt: number, context: Conte
 async function streamResponse(
 	runtime: Runtime,
 	model: Model<Api>,
-	messages: readonly Message[],
+	transcript: TranscriptContext,
 	options: ModelsSimpleStreamOptions,
 	checkpoint: Extract<GenerationCheckpoint, { phase: "request" }>,
 	context: Context,
@@ -1272,15 +1378,11 @@ async function streamResponse(
 	const queue = await requestSteering(runtime, attempt, context);
 	const cancel = new AbortController();
 	try {
-		const events = runtime.models.streamSimple(
-			model,
-			{ messages: [...messages] },
-			{
-				...options,
-				signal: AbortSignal.any([runtime.signal, cancel.signal]),
-				steering: queue.steering,
-			},
-		);
+		const events = runtime.models.streamSimple(model, transcript, {
+			...options,
+			signal: AbortSignal.any([runtime.signal, cancel.signal]),
+			steering: queue.steering,
+		});
 		for await (const event of events) {
 			if (event.type === "steered") {
 				// The provider mutates the successor partial while we commit. Its first deltas start a fresh baseline.
@@ -1368,6 +1470,7 @@ async function classify(
 			request.pollAt === undefined ? Number.NEGATIVE_INFINITY : request.pollAt + 1,
 		);
 		await runtime.commit(async (tx): Promise<Next> => {
+			await request.googleFiles?.commit(tx);
 			(await tx.doc(LiveDoc, conversationId)).generation = { attempt, deferred: { pollAt } };
 			const checkpoint = {
 				phase: "poll",
@@ -1389,7 +1492,7 @@ async function classify(
 		return startToolRound(runtime, request, message, calls, context);
 	}
 	if (message.stopReason === "stop" || message.stopReason === "length" || message.stopReason === "toolUse") {
-		return answer(runtime, message, context);
+		return answer(runtime, request, message, context);
 	}
 	// Retry backoff follows current settings. Compaction keeps the run’s original thresholds.
 	const settings = runtime.settings;
@@ -1402,6 +1505,7 @@ async function classify(
 		) {
 			const text = message.errorMessage ?? "Context overflow";
 			await runtime.commit(async (tx): Promise<Next> => {
+				await request.googleFiles?.commit(tx);
 				const live = await tx.doc(LiveDoc, conversationId);
 				await appendAssistant(tx, conversationId, message);
 				delete live.generation;
@@ -1425,6 +1529,7 @@ async function classify(
 	await runtime.commit(async (tx): Promise<Next> => {
 		// Read before the first table write; only a failure uses it.
 		const failure = retry ? undefined : await prepareFailure(tx, runtime);
+		await request.googleFiles?.commit(tx);
 		const live = await tx.doc(LiveDoc, conversationId);
 		await appendAssistant(tx, conversationId, message);
 		if (failure === undefined) {
@@ -1453,7 +1558,7 @@ async function classify(
  * `afterRun` hooks selected the run waits for the tasks they ask for, in `finish` and `drain`, before the final
  * boundary; without, selected user items start the next run now.
  */
-async function answer(runtime: Runtime, message: AssistantMessage, context: Context): Promise<void> {
+async function answer(runtime: Runtime, request: Request, message: AssistantMessage, context: Context): Promise<void> {
 	let decided = false;
 	let continuation: UserInput | undefined;
 	const prepared: PreparedTask[] = [];
@@ -1474,6 +1579,7 @@ async function answer(runtime: Runtime, message: AssistantMessage, context: Cont
 	if (prepared.length > 0 || checkReminder) {
 		// Keep the answer durable before the optional write. A terminal task can no longer commit.
 		await runtime.commit(async (tx): Promise<Next> => {
+			await request.googleFiles?.commit(tx);
 			const live = await tx.doc(LiveDoc, conversationId);
 			const entry = await appendAssistant(tx, conversationId, message);
 			const tasks = await createHookTasks(tx, runtime, prepared);
@@ -1493,6 +1599,7 @@ async function answer(runtime: Runtime, message: AssistantMessage, context: Cont
 	await runtime.commit(async (tx): Promise<Next> => {
 		// Queue modes are read on the Session line, when the boundary is decided.
 		const boundary = await prepareBoundary(tx, conversationId, runtime.settings);
+		await request.googleFiles?.commit(tx);
 		const live = await tx.doc(LiveDoc, conversationId);
 		const entry = await appendAssistant(tx, conversationId, message);
 		return concludeAnswer(tx, runtime, live, boundary, entry.id, continuation, afterRun);
@@ -1549,6 +1656,22 @@ function yieldContinuation(outcome: TaskOutcome<unknown>): UserInput | undefined
 function isUserContent(item: unknown): boolean {
 	if (!isRecord(item)) return false;
 	if (item.type === "text") return typeof item.text === "string";
+	if (typeof item.blobRef === "string" && isMediaBlobRef(item.blobRef)) {
+		return (
+			(item.type === "image" ||
+				item.type === "audio" ||
+				item.type === "video" ||
+				(item.type === "document" && typeof item.filename === "string")) &&
+			typeof item.mimeType === "string" &&
+			typeof item.sha256 === "string" &&
+			item.blobRef === `sha256-${item.sha256}` &&
+			typeof item.size === "number" &&
+			item.size >= 0 &&
+			Number.isSafeInteger(item.size) &&
+			item.data === undefined &&
+			item.source === undefined
+		);
+	}
 	if (item.type === "document") return isDocumentAttachment(item);
 	if (item.type === "video") return isVideoContent(item);
 	return (
@@ -1745,7 +1868,9 @@ async function startToolRound(
 	const conversationId = runtime.conversationId;
 	const messages =
 		request.messages ?? (await runtime.context(conversationId, context, { at: request.cutoff })).messages;
-	const offered = new Set(getCurrentTools(messages).map((tool) => tool.name));
+	const offered = new Set(
+		getCurrentTools(messages.filter((message) => message.role === "system")).map((tool) => tool.name),
+	);
 	if ((await runtime.snapshot(AgentDoc, conversationId, context))?.persistentReasoning?.clock === "client")
 		offered.add("clock");
 	// Read as the round starts; a tool is resolved as its tool task resolves it.
@@ -1757,6 +1882,7 @@ async function startToolRound(
 				offered.has(call.name) && tools.find((tool) => tool.name === call.name)?.executionMode === "sequential",
 		);
 	await runtime.commit(async (tx): Promise<Next> => {
+		await request.googleFiles?.commit(tx);
 		const live = await tx.doc(LiveDoc, conversationId);
 		const entry = await appendAssistant(tx, conversationId, message);
 		const slots: ToolSlot[] = [];

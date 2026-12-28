@@ -16,6 +16,9 @@ const TABLE_NAMES = {
 	submissions: "submissions",
 	documents: "documents",
 	documentRevisions: "document_revisions",
+	mediaBlobs: "media_blobs",
+	mediaBlobChunks: "media_blob_chunks",
+	mediaBlobRefs: "media_blob_refs",
 } as const;
 
 const INDEX_NAMES = {
@@ -35,6 +38,7 @@ const INDEX_NAMES = {
 	documentsByScope: "documents_by_scope",
 	documentsByScopeKind: "documents_by_scope_kind",
 	documentRevisionsByKind: "document_revisions_by_kind",
+	mediaBlobRefsByRef: "media_blob_refs_by_ref",
 } as const;
 
 type SqliteIdentifiers<T extends Record<string, string>> = { readonly [K in keyof T]: string };

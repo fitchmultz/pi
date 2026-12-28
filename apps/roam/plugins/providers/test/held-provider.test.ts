@@ -14,12 +14,18 @@ import assert from "node:assert/strict";
 import { createServer } from "node:net";
 import { networkInterfaces } from "node:os";
 import { describe, it } from "node:test";
-import { type Api, type Model, PluginError } from "@earendil-works/pi-roam/v1";
+import { type Api, BACKGROUND_CONTEXT, type Model, PluginError } from "@earendil-works/pi-roam/v1";
 import {
 	cleanupSessionResources,
 	createModels,
+	createRegistry,
+	defineExtension,
 	fauxAssistantMessage,
 	fauxProvider,
+	GenerationTask,
+	Harness,
+	hook,
+	MemoryStorage,
 	registerSessionResourceCleanup,
 	type SimpleStreamOptions,
 } from "@earendil-works/pi-roam/v1/worker";
@@ -407,6 +413,140 @@ describe("a bound request (the providers plugin's own kinds)", () => {
 		assert.equal(seen[0]?.options?.apiKey, "k");
 		assert.equal(seen[0]?.model.baseUrl, "https://proxy.example.invalid");
 		assert.equal(seen[0]?.model.headers, undefined, "the transport's model carries no headers");
+	});
+
+	it("overlays the client clock on the bound request after resolving stored attachments", async () => {
+		const { held } = bound(async () => ({ auth: { apiKey: "access-token", baseUrl: "https://api.openai.com/v1" } }));
+		const model: Model<Api> = {
+			...base,
+			api: "openai-responses",
+			input: ["text", "document"],
+			compat: { supportsPersistentMode: true },
+		};
+		const responses = fauxProvider({ api: model.api, provider: "openai" });
+		const models = createModels();
+		models.setProvider(
+			heldProvider(held, {
+				...source(() => ({ kind: "bound", model, revision: "r1", headers: undefined })),
+				code: async () => ({ ...responses.provider, chatApis: [model.api] }),
+			}),
+		);
+		const document = {
+			type: "document",
+			mimeType: "application/pdf",
+			filename: "note.pdf",
+			data: btoa("%PDF-1.7\n%%EOF"),
+		} as const;
+		const sent: unknown[] = [];
+		responses.setResponses([
+			({ messages }) => {
+				sent.push(
+					messages.flatMap((m) => (m.role === "system" ? (m.toolsAdded?.map((tool) => tool.name) ?? []) : [])),
+				);
+				sent.push(messages.find((m) => m.role === "user")?.content);
+				return fauxAssistantMessage("ok");
+			},
+		]);
+		const harness = await Harness.open(
+			new MemoryStorage(),
+			{ models, registry: createRegistry() },
+			BACKGROUND_CONTEXT,
+		);
+		try {
+			const root = await harness.root(BACKGROUND_CONTEXT, {
+				agent: { model: { provider: "P", modelId: "m" }, persistence: "persistent" },
+			});
+			harness.resume();
+			const submission = await root.submit({ type: "input", content: [document] }, BACKGROUND_CONTEXT);
+			assert.equal((await submission.wait(BACKGROUND_CONTEXT)).status, "done");
+			assert.deepEqual(sent, [["clock"], [document]]);
+		} finally {
+			await harness.close(BACKGROUND_CONTEXT);
+		}
+	});
+
+	it("uses only dispatch-time Google auth for Files and sends the uploaded URI", async (t) => {
+		const endpoint = "https://generativelanguage.googleapis.com";
+		const model: Model<Api> = {
+			...base,
+			api: "google-interactions",
+			input: ["text", "document"],
+			inputLimits: { maxRequestBytes: 500 },
+		};
+		let defined: ChatDefined = {
+			kind: "bound",
+			model: { ...model, input: ["text"] },
+			revision: "r1",
+			headers: undefined,
+		};
+		const { held, asked } = bound(async ({ revision }) => {
+			if (revision === "r1") {
+				defined = { kind: "bound", model, revision: "r2", headers: undefined };
+				throw new PluginError("pi.providers.stale", "stale");
+			}
+			return { auth: { apiKey: "bound-test-key", baseUrl: endpoint } };
+		});
+		const responses = fauxProvider({ api: model.api, provider: "google" });
+		const sent: unknown[] = [];
+		responses.setResponses([
+			(request) => {
+				sent.push(...request.messages.map((message) => message.content));
+				return fauxAssistantMessage("ok");
+			},
+		]);
+		const models = createModels();
+		models.setProvider(
+			heldProvider(held, {
+				...source(() => defined),
+				code: async () => ({ ...responses.provider, chatApis: [model.api] }),
+			}),
+		);
+		const calls: unknown[] = [];
+		const uri = `${endpoint}/v1beta/files/test`;
+		t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+			const headers = new Headers(init?.headers);
+			calls.push([String(input), headers.get("x-goog-api-key")]);
+			return calls.length === 1
+				? new Response(null, { headers: { "x-goog-upload-url": `${endpoint}/upload/test` } })
+				: Response.json({ file: { state: "ACTIVE", uri, name: "files/test" } });
+		});
+		const registry = createRegistry();
+		registry.install(
+			defineExtension({
+				name: "append-text",
+				hooks: [
+					hook(GenerationTask, {
+						beforeRequest: ({ messages }) => ({
+							messages: [...structuredClone(messages), { role: "user", timestamp: 0, content: "hook text" }],
+						}),
+					}),
+				],
+			}),
+		);
+		const harness = await Harness.open(new MemoryStorage(), { models, registry }, BACKGROUND_CONTEXT);
+		try {
+			const root = await harness.root(BACKGROUND_CONTEXT, { agent: { model: { provider: "P", modelId: "m" } } });
+			harness.resume();
+			const document = { type: "document", mimeType: "application/pdf", filename: "large.pdf" } as const;
+			const submission = await root.submit(
+				{ type: "input", content: [{ ...document, data: btoa(`%PDF-1.7\n${"X".repeat(1000)}`) }] },
+				BACKGROUND_CONTEXT,
+			);
+			assert.equal((await submission.wait(BACKGROUND_CONTEXT)).status, "done");
+			const sessionId = asked[0]?.sessionId;
+			assert.ok(sessionId);
+			assert.deepEqual(asked, [
+				{ model: "m", revision: "r1", sessionId, conversationId: String(root.id) },
+				{ model: "m", revision: "r2", sessionId, conversationId: String(root.id) },
+			]);
+			assert.deepEqual(calls, [
+				[`${endpoint}/upload/v1beta/files`, "bound-test-key"],
+				[`${endpoint}/upload/test`, null],
+			]);
+			assert.deepEqual(sent, [[{ ...document, source: { kind: "uri", uri } }], "hook text"]);
+		} finally {
+			await harness.close(BACKGROUND_CONTEXT);
+		}
 	});
 
 	it("takes the newer definition once refused stale, and asks once more with its revision", async () => {

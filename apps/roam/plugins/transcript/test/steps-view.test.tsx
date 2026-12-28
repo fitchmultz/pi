@@ -6,13 +6,17 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { ImageViewer } from "@earendil-works/elanor-react";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
 import { componentPage } from "@earendil-works/pi-roam/v1/testing/component";
 import type { EntryRecord, TranscriptItem } from "@earendil-works/pi-roam/v1/web";
 import { waitFor } from "@testing-library/dom";
 import { LiveStore } from "../live-store.ts";
+import { PictureUrls } from "../picture-urls.ts";
+import { type PictureItem, PictureViewer } from "../picture-viewer.tsx";
 import { Steps } from "../steps-view.tsx";
 import { TranscriptContext, type TranscriptShared, useLiveSlice } from "../transcript-context.ts";
+import { frame, silence } from "./media-samples.ts";
 
 /** A live store flushed by the test, not by frames. */
 function liveStore(): { readonly live: LiveStore; readonly flush: () => void } {
@@ -87,6 +91,106 @@ function Busy() {
 }
 
 describe("the steps view's run", () => {
+	it("opens all four media reads together, including the picture viewer, players, and PDF metadata", async () => {
+		id = 0;
+		const canvas = document.createElement("canvas");
+		const media = [
+			{
+				type: "image",
+				mimeType: "image/png",
+				width: canvas.width,
+				height: canvas.height,
+				filename: "sample-image.png",
+			},
+			{ type: "audio", mimeType: "audio/wav", filename: "sample-audio.wav" },
+			{ type: "video", mimeType: "video/webm", filename: "sample-video.webm" },
+			{ type: "document", mimeType: "application/pdf", filename: "sample-doc.pdf", pageCount: 2, size: 890 },
+		];
+		const conversation = items([
+			entry("pi.user", { role: "user", content: "read", timestamp: 1 }),
+			entry("pi.assistant", {
+				role: "assistant",
+				content: media.map(({ type, filename }) => ({
+					type: "toolCall",
+					id: type,
+					name: "read",
+					arguments: { path: filename },
+				})),
+				stopReason: "toolUse",
+				timestamp: 1000,
+			}),
+			...media.map((part, index) =>
+				entry("pi.tool-result", {
+					role: "toolResult",
+					toolCallId: part.type,
+					toolName: "read",
+					content: [{ ...part, ref: { kind: "entry", entry: ids.entry(index + 3), message: 0, part: 0 } }],
+					isError: false,
+				}),
+			),
+		]);
+		const urls = [
+			canvas.toDataURL(),
+			`data:audio/wav;base64,${btoa(String.fromCharCode(...silence()))}`,
+			`data:video/webm;base64,${btoa(String.fromCharCode(...frame))}`,
+		];
+		const pictureUrls = new PictureUrls({
+			open: async (ref) => {
+				assert.ok(ref.kind === "entry");
+				return { state: "present", url: urls[ref.entry - 3] };
+			},
+		});
+		const pictures = ImageViewer.createHandle<PictureItem>();
+		const shared = {
+			model: {
+				live: liveStore().live,
+				subscribe: conversation.subscribe,
+				items: conversation.items,
+				earlier: () => "start",
+			},
+			session: ids.session("session"),
+			conversation: ids.conversation("1"),
+			pictures,
+			pictureUrls,
+		} as unknown as TranscriptShared;
+		const page = await componentPage({ builtIns: [] });
+		page.render(
+			<TranscriptContext value={shared}>
+				<PictureViewer handle={pictures} urls={pictureUrls} />
+				<Steps spot={{ conversation: shared.conversation, run: "image" }} />
+			</TranscriptContext>,
+		);
+		const triggers = () =>
+			document.querySelectorAll<HTMLButtonElement>('[data-transcript-step="read"] button[aria-expanded]');
+		await waitFor(() => assert.equal(triggers().length, 4));
+		// Dispatch before the next render, just as a browser script opening every step does.
+		for (const trigger of triggers()) trigger.click();
+		await waitFor(() =>
+			assert.deepEqual(
+				Array.from(triggers(), (button) => button.getAttribute("aria-expanded")),
+				["true", "true", "true", "true"],
+			),
+		);
+		const pdf = document.querySelector('[data-step="document"] article');
+		assert.ok(pdf !== null);
+		assert.ok(pdf.textContent.includes("2 pages"));
+		assert.ok(pdf.textContent.includes("890 bytes"));
+		for (const kind of ["audio", "video"]) {
+			const play = document.querySelector<HTMLButtonElement>(`[data-step="${kind}"] [data-media-action="play"]`);
+			assert.ok(play);
+			await page.user.click(play);
+			await waitFor(() => assert.ok(document.querySelector(`[data-step="${kind}"] ${kind}`)));
+		}
+		const thumbnail = await waitFor(() => {
+			const img = document.querySelector<HTMLImageElement>('[data-step="image"] [data-transcript-image="loaded"]');
+			assert.equal(img?.naturalWidth, canvas.width);
+			return img;
+		});
+		await page.user.click(thumbnail);
+		await waitFor(() => assert.ok(document.querySelector("[data-transcript-viewer] img")));
+		assert.deepEqual(page.errors, []);
+	});
+
 	it("renders no settled step at a later run's start or end; an appended step renders alone", async () => {
 		id = 0;
 		const calls = Array.from({ length: 20 }, (_, at) => `c${at}`);

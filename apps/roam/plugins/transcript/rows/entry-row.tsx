@@ -7,12 +7,12 @@ import type { JsonValue } from "@earendil-works/pi-roam/v1";
 import { drawnInput } from "@earendil-works/pi-roam/v1/harness";
 import { type EntryRecord, useRegistry } from "@earendil-works/pi-roam/v1/web";
 import { type ReactNode, use, useMemo } from "react";
-import { contentOf, imagesOf, sentAtOf, textOf } from "../content.ts";
+import { contentOf, sentAtOf, textOf } from "../content.ts";
 import { type EntryRendererEntry, EntryRenderers } from "../contract.web.ts";
 import { isRequestReply } from "../live-store.ts";
 import { SendersContext, SOMEONE, senderOf } from "../senders.ts";
 import { useTranscript } from "../transcript-context.ts";
-import { Images } from "./images.tsx";
+import { Media } from "./media.tsx";
 import { UserMessage, UserRow } from "./user-row.tsx";
 
 /** An entry of another plugin's kind. */
@@ -46,14 +46,7 @@ export function EntryRow({ entry, expand }: { readonly entry: EntryRecord; reado
 	}
 	if (entry.model === undefined || isRequestReply(entry.kind)) return null;
 	const content = contentOf(entry);
-	return (
-		<UserMessage
-			sender={SOMEONE}
-			text={textOf(content)}
-			images={<Images images={imagesOf(content)} />}
-			expand={expand}
-		/>
-	);
+	return <UserMessage sender={SOMEONE} text={textOf(content)} media={<Media content={content} />} expand={expand} />;
 }
 
 /** An entry as a renderer gets it: its kind and its data (JSON as Durable stores it). */

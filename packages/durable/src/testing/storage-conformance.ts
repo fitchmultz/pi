@@ -2,6 +2,11 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Op } from "@earendil-works/chord/delta";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { idFromNumber } from "../ids.ts";
+import { externalizeContent, mediaRefsInContent } from "../media/content.ts";
+import { MEDIA_INLINE_MAX_BYTES } from "../media/contract.ts";
+import { MemoryMediaStore } from "../media/memory.ts";
+import { sha256Hex } from "../media/sha256.ts";
+import { toBase64 } from "../tools/image-processor.ts";
 import {
 	type ConversationId,
 	type Cursor,
@@ -129,6 +134,60 @@ function createCase(options: StorageConformanceOptions, name: string, test: Conf
 export function createStorageConformance(options: StorageConformanceOptions): readonly StorageConformanceCase[] {
 	const expect = assertionFacade(options.assertions);
 	return [
+		createCase(
+			options,
+			"stores media by digest and transfers ownership without copying entry bytes",
+			async (storage) => {
+				const bytes = new Uint8Array(256 * 1024 + 7);
+				bytes.set([137, 80, 78, 71, 13, 10, 26, 10]);
+				bytes.set([1, 2, 3, 4, 5, 6, 7], bytes.length - 7);
+				const info = { mimeType: "image/png" };
+				const first = await storage.media.put(bytes, info);
+				const { ref } = first;
+				expect(ref).toBe(`sha256-${sha256Hex(bytes)}`);
+				expect(await storage.media.put(bytes, info)).toEqual(first);
+				expect(await storage.media.verify(ref)).toEqual({ kind: "present", descriptor: first });
+				expect([...(await storage.media.read(ref, { offset: bytes.length - 8, length: 100 }))!]).toEqual([
+					0, 1, 2, 3, 4, 5, 6, 7,
+				]);
+				expect(await storage.media.read(ref, { offset: bytes.length, length: 10 })).toHaveLength(0);
+				await expect(storage.media.read(ref, { offset: -1, length: 1 })).rejects.toThrow("Invalid media range");
+				const content = await externalizeContent(
+					[MEDIA_INLINE_MAX_BYTES, MEDIA_INLINE_MAX_BYTES + 1].map((size) => ({
+						type: "image",
+						...info,
+						data: toBase64(bytes.subarray(0, size)),
+					})),
+					storage.media,
+				);
+				expect(mediaRefsInContent(content)).toHaveLength(1);
+				await commitWrites(storage, [{ type: "media.claim", owner: "inbox:1", refs: [ref, ref] }], context);
+				expect(await storage.media.refCount(ref)).toBe(1);
+				await commitWrites(
+					storage,
+					[
+						{ type: "media.release", owner: "inbox:1" },
+						{ type: "media.claim", owner: "entry:2", refs: [ref] },
+					],
+					context,
+				);
+				await storage.media.copyTo(ref, storage.media, "fork:3");
+				expect(await storage.media.refCount(ref)).toBe(2);
+				const target = new MemoryMediaStore();
+				const copy = await storage.media.copyTo(ref, target, "fork:4");
+				expect(copy.ref).toBe(ref);
+				expect(await target.refCount(ref)).toBe(1);
+				await storage.media.release("fork:3");
+				expect(await storage.media.gc()).toBe(0);
+				expect(await storage.media.gc({ olderThanMs: 0 })).toBe(1);
+				expect(await storage.media.refCount(ref)).toBe(1);
+				await storage.media.release("entry:2");
+				expect(await storage.media.gc({ olderThanMs: 0 })).toBe(1);
+				expect(await storage.media.verify(ref)).toEqual({ kind: "missing" });
+				expect(await storage.media.read(ref)).toBeUndefined();
+				expect((await target.verify(ref)).kind).toBe("present");
+			},
+		),
 		createCase(options, "reserves ID 1 for the immutable root conversation", async (storage) => {
 			expect(await storage.mintId<ConversationId>()).toBe(2);
 			await expect(createRoot(storage)).resolves.toBe(ROOT_CONVERSATION_ID);

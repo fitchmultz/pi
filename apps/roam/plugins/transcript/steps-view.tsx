@@ -46,7 +46,6 @@ import { copyWithMentions } from "./mention-copy.ts";
 import { messages } from "./messages.ts";
 import { PathMentions, PathMentionsContext } from "./path-mentions.ts";
 import { ConversationPathReader } from "./path-reader.tsx";
-import { PictureUrls } from "./picture-urls.ts";
 import { type PictureItem, PictureViewer } from "./picture-viewer.tsx";
 import { plainText } from "./quote-text.ts";
 import { Reveals } from "./reveals.ts";
@@ -70,6 +69,7 @@ import {
 	useCallStatus,
 	useLiveSelection,
 	useLiveSlice,
+	usePictureUrls,
 	useTranscript,
 } from "./transcript-context.ts";
 
@@ -148,8 +148,7 @@ function Run(props: {
 	const [reveals] = useState(() => new Reveals(new Set()));
 	const [waiting] = useState(() => new WaitingLines());
 	const [pictures] = useState(() => ImageViewer.createHandle<PictureItem>());
-	const pictureUrls = useMemo(() => new PictureUrls(model.feed), [model.feed]);
-	useEffect(() => () => pictureUrls.close(), [pictureUrls]);
+	const pictureUrls = usePictureUrls(session, spot.conversation);
 	// Where its chips open from; no labels: the steps draw no answer that could name a mention by one.
 	const mentions = useMemo(
 		() => new KnownMentions({ workspace: session, session, conversation: spot.conversation }),
@@ -257,6 +256,17 @@ export function Steps({ spot }: { readonly spot: StepsSpot }) {
 	// Never changed in place: a new array per change (Timeline takes a mutable one).
 	const [chosen, setChosen] = useState<string[]>();
 	const open = useMemo(() => chosen ?? (followed === undefined ? [] : [followed]), [chosen, followed]);
+	// Several presses before a render all report changes against the same open list. Apply each change in turn.
+	function choose(value: unknown[]) {
+		const next = value.map(String);
+		setChosen((current = open) => {
+			if (current === open) return next;
+			const merged = new Set(current);
+			for (const id of open) if (!next.includes(id)) merged.delete(id);
+			for (const id of next) if (!open.includes(id)) merged.add(id);
+			return [...merged];
+		});
+	}
 	// A later press on the line at another step opens that one too.
 	const [pressed, setPressed] = useState(selected);
 	if (pressed !== selected) {
@@ -269,7 +279,7 @@ export function Steps({ spot }: { readonly spot: StepsSpot }) {
 		return earlier === "start" ? <Said text={t("runGone")} /> : <FurtherBack earlier={earlier} />;
 	return (
 		<div ref={root} className={styles.steps} data-transcript-steps={spot.run} onCopy={copyWithMentions}>
-			<Timeline.Root value={open} onValueChange={(value) => setChosen(value.map(String))}>
+			<Timeline.Root value={open} onValueChange={choose}>
 				{steps.map((step) =>
 					step.kind === "call" ? (
 						<CallStep key={stepId(step)} call={step.call} />

@@ -71,6 +71,10 @@ class ReopeningStorage implements Storage {
 		this.#path = path;
 	}
 
+	get media(): Storage["media"] {
+		return this.#current.media;
+	}
+
 	async commit(
 		batches: readonly (readonly StorageWrite[])[],
 		receive: (index: number, seq: Seq) => void,

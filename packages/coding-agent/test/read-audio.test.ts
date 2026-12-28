@@ -203,27 +203,224 @@ describe("native audio reads", () => {
 	});
 
 	it("distinguishes recorder M4A and late WebM audio tracks from video", async () => {
-		const mp4 = "\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom";
-		const handler = "hdlr\0\0\0\0\0\0\0\0";
-		const webm = `\x1a\x45\xdf\xa3\x87\x42\x82\x84webm\x18\x53\x80\x67\xff${"x".repeat(6400)}\x16\x54\xae\x6b`;
-		const cases: [string, string, string | null][] = [
+		const isoBox = (type: string, ...parts: Buffer[]): Buffer => {
+			const body = Buffer.concat(parts);
+			const header = Buffer.alloc(8);
+			header.writeUInt32BE(8 + body.length, 0);
+			header.write(type, 4, 4, "latin1");
+			return Buffer.concat([header, body]);
+		};
+		const mp4Track = (handler: "soun" | "vide"): Buffer => {
+			const hdlr = Buffer.alloc(12);
+			hdlr.write(handler, 8, 4, "latin1");
+			return isoBox("trak", isoBox("mdia", isoBox("hdlr", hdlr)));
+		};
+		const ebmlVintSize = (size: number): Buffer => {
+			if (size < 0x7f) {
+				return Buffer.from([0x80 | size]);
+			}
+			if (size < 0x3fff) {
+				return Buffer.from([0x40 | (size >> 8), size & 0xff]);
+			}
+			return Buffer.from([0x20 | (size >> 16), (size >> 8) & 0xff, size & 0xff]);
+		};
+		const ebmlElement = (idHex: string, body: Buffer): Buffer =>
+			Buffer.concat([Buffer.from(idHex, "hex"), ebmlVintSize(body.length), body]);
+		const buildWebm = (paddingBytes: number, trackTypes: number[], headerVoidBytes = 0): Buffer => {
+			const headerVoid = headerVoidBytes > 0 ? ebmlElement("ec", Buffer.alloc(headerVoidBytes)) : Buffer.alloc(0);
+			const ebmlHeader = ebmlElement("1a45dfa3", Buffer.concat([headerVoid, Buffer.from("4282847765626d", "hex")]));
+			const voidEl = paddingBytes > 0 ? ebmlElement("ec", Buffer.alloc(paddingBytes)) : Buffer.alloc(0);
+			const entries = Buffer.concat(
+				trackTypes.map((trackType) => ebmlElement("ae", Buffer.from([0x83, 0x81, trackType]))),
+			);
+			const tracks = ebmlElement("1654ae6b", entries);
+			return Buffer.concat([ebmlHeader, Buffer.from("18538067ff", "hex"), voidEl, tracks]);
+		};
+
+		const mp4 = isoBox("ftyp", Buffer.from("mp42\0\0\0\0mp42isom", "latin1"));
+		const mp4Isom = isoBox("ftyp", Buffer.from("isom\0\0\0\0mp42isom", "latin1"));
+		const mp4M4a = isoBox("ftyp", Buffer.from("M4A \0\0\0\0M4A isom", "latin1"));
+		const mp4M4v = isoBox("ftyp", Buffer.from("M4V \0\0\0\0M4V isom", "latin1"));
+		const mp4Msnv = isoBox("ftyp", Buffer.from("MSNV\0\0\0\0MSNVmp42", "latin1"));
+		const largeMdat = isoBox("mdat", Buffer.alloc(128 * 1024));
+		const largeUuid = isoBox("uuid", Buffer.alloc(128 * 1024));
+		const audioMoov = isoBox("moov", mp4Track("soun"));
+		const videoMoov = isoBox("moov", mp4Track("soun"), mp4Track("vide"));
+
+		const cases: [string, Buffer, string][] = [
 			["memo.m4a", mp4, "audio/mp4"],
-			["memo.M4A", mp4.replace("mp42", "isom"), "audio/mp4"],
+			["memo.M4A", mp4Isom, "audio/mp4"],
 			["clip.mp4", mp4, "video/mp4"],
-			["clip.m4a", `${mp4}${handler}soun${handler}vide`, "video/mp4"],
-			["memo.webm", `${webm}\x85\xae\x83\x83\x81\x02`, "audio/webm"],
-			["clip.webm", `${webm}\x8a\xae\x83\x83\x81\x02\xae\x83\x83\x81\x01`, "video/webm"],
+			["clip.m4a", Buffer.concat([mp4, videoMoov]), "video/mp4"],
+			// Non-faststart MP4s with mdat before moov (>64 KiB) must inspect moov tracks, not extension/brand alone.
+			["mdat-video.m4a", Buffer.concat([mp4, largeMdat, videoMoov]), "video/mp4"],
+			["mdat-brand-m4a-video.m4a", Buffer.concat([mp4M4a, largeMdat, videoMoov]), "video/mp4"],
+			["mdat-brand-m4v-audio.m4v", Buffer.concat([mp4M4v, largeMdat, audioMoov]), "audio/mp4"],
+			["mdat-brand-msnv-video.mp4", Buffer.concat([mp4Msnv, largeMdat, videoMoov]), "video/mp4"],
+			["mdat-brand-msnv-audio.mp4", Buffer.concat([mp4Msnv, largeMdat, audioMoov]), "audio/mp4"],
+			["mdat-audio.m4a", Buffer.concat([mp4M4a, largeMdat, audioMoov]), "audio/mp4"],
+			["mdat-audio-isom.m4a", Buffer.concat([mp4Isom, largeMdat, audioMoov]), "audio/mp4"],
+			["extensionless-uuid-mp4", Buffer.concat([mp4Isom, largeUuid, audioMoov]), "audio/mp4"],
+			// WebM with Tracks past 512 bytes (within 64 KiB) and past 64 KiB.
+			["memo.webm", buildWebm(6400, [2]), "audio/webm"],
+			["clip.webm", buildWebm(6400, [2, 1]), "video/webm"],
+			["late-memo.webm", buildWebm(70_000, [2]), "audio/webm"],
+			["late-clip.webm", buildWebm(70_000, [2, 1]), "video/webm"],
+			// EBML Header with Void element pushing DocType past 512 bytes and past 64 KiB.
+			["late-doctype-audio.webm", buildWebm(0, [2], 70_000), "audio/webm"],
+			["late-doctype-video.webm", buildWebm(0, [2, 1], 70_000), "video/webm"],
 		];
-		for (const [name, header, expected] of cases) {
+		for (const [name, bytes, expected] of cases) {
 			const path = join(cwd, name);
-			const bytes = Buffer.from(header, "latin1");
 			writeFileSync(path, bytes);
 			expect(await detectSupportedMediaMimeTypeFromFile(path)).toBe(expected);
-			for (const operations of [undefined, { access: async () => undefined, readFile: async () => bytes }]) {
+			const cli = await processFileArguments([path]);
+			expect(cli.attachments?.[0]).toMatchObject({ type: expected.split("/")[0], mimeType: expected });
+			const remoteOps: ReadOperations[] = [
+				{ access: async () => undefined, readFile: async () => bytes },
+				{
+					access: async () => undefined,
+					readFile: async () => {
+						throw new Error("unexpected readFile");
+					},
+					async *createReadStream() {
+						for (let offset = 0; offset < bytes.length; offset += 16 * 1024) {
+							yield bytes.subarray(offset, offset + 16 * 1024);
+						}
+					},
+				},
+			];
+			for (const operations of [undefined, ...remoteOps]) {
 				const { content } = await createReadTool(cwd, { operations }).execute("read", { path });
-				expect(content[1]?.type).toBe(expected?.split("/")[0]);
+				expect(content[1]).toMatchObject({ type: expected.split("/")[0], mimeType: expected });
 			}
 		}
+
+		// Caller-supplied container hints (audio/mp4, audio/webm, audio/ogg) must never skip track inspection or EOF refinement.
+		const hintedVideoMp4 = Buffer.concat([mp4M4a, largeMdat, videoMoov]);
+		const hintedVideoWebm = buildWebm(70_000, [2, 1]);
+		const hintedAudioWebm = buildWebm(70_000, [2]);
+		const oggBos = Buffer.from(`OggS\x00\x02${"\0".repeat(20)}\x01\x13`, "latin1");
+		const oggOpus = Buffer.concat([oggBos, Buffer.from(`OpusHead${"\0".repeat(11)}`, "latin1")]);
+		const oggTheora = Buffer.concat([oggOpus, oggBos, Buffer.from(`\x80theora${"\0".repeat(12)}`, "latin1")]);
+
+		const hintedCases: [string, string, Buffer, "audio" | "video" | null, string | null][] = [
+			["hinted-video.m4a", "audio/mp4", hintedVideoMp4, "video", "video/mp4"],
+			["hinted-video.webm", "audio/webm", hintedVideoWebm, "video", "video/webm"],
+			["hinted-audio.webm", "video/webm", hintedAudioWebm, "audio", "audio/webm"],
+			["hinted-audio.ogg", "audio/ogg", oggOpus, "audio", "audio/ogg"],
+			["hinted-theora.ogg", "audio/ogg", oggTheora, null, null],
+		];
+		for (const [name, hint, bytes, expectedType, expectedMime] of hintedCases) {
+			const hintedOps: ReadOperations[] = [
+				{
+					access: async () => undefined,
+					detectImageMimeType: async () => hint,
+					readFile: async () => bytes,
+				},
+				{
+					access: async () => undefined,
+					detectImageMimeType: async () => hint,
+					readFile: async () => {
+						throw new Error("unexpected readFile");
+					},
+					async *createReadStream() {
+						for (let offset = 0; offset < bytes.length; offset += 16 * 1024) {
+							yield bytes.subarray(offset, offset + 16 * 1024);
+						}
+					},
+				},
+			];
+			for (const operations of hintedOps) {
+				const { content } = await createReadTool(cwd, { operations }).execute("read", { path: name });
+				const block = content.at(1);
+				const actual =
+					block?.type === "audio" || block?.type === "video"
+						? { type: block.type, mimeType: block.mimeType }
+						: null;
+				const expectedBlock = expectedType === null ? null : { type: expectedType, mimeType: expectedMime };
+				expect(actual).toEqual(expectedBlock);
+			}
+		}
+		// JSON selection error must also reflect actual video track evidence rather than the stale audio/mp4 hint.
+		await expect(
+			createReadTool(cwd, {
+				operations: {
+					access: async () => undefined,
+					detectImageMimeType: async () => "audio/mp4",
+					readFile: async () => hintedVideoMp4,
+				},
+			}).execute("json", { path: "hinted-video.m4a", json: {} }),
+		).rejects.toThrow(/JSON selection.*video/);
+
+		// Streamed mdat-before-moov video .m4a must not trip the smaller audio cap before moov arrives;
+		// audio-only .m4a must still enforce the audio cap after EOF track refinement.
+		const audioCappedCtx = await createToolContext(cwd, {
+			...getBuiltinModel("openai", "gpt-6.3-astra"),
+			api: "custom",
+			input: ["text", "audio"],
+			inputLimits: { maxRequestBytes: 100_000 },
+		});
+		const streamBytes = (bytes: Buffer): ReadOperations => ({
+			access: async () => undefined,
+			readFile: async () => {
+				throw new Error("unexpected readFile");
+			},
+			async *createReadStream() {
+				for (let offset = 0; offset < bytes.length; offset += 16 * 1024) {
+					yield bytes.subarray(offset, offset + 16 * 1024);
+				}
+			},
+		});
+		const streamedVideoM4a = Buffer.concat([mp4M4a, largeMdat, videoMoov]);
+		const streamedAudioM4a = Buffer.concat([mp4M4a, largeMdat, audioMoov]);
+		const videoResult = await createReadToolDefinition(cwd, {
+			operations: streamBytes(streamedVideoM4a),
+		}).execute("read", { path: "mdat-video.m4a" }, undefined, undefined, audioCappedCtx);
+		expect(videoResult.content[1]).toMatchObject({ type: "video", mimeType: "video/mp4" });
+		await expect(
+			createReadToolDefinition(cwd, {
+				operations: streamBytes(streamedAudioM4a),
+			}).execute("read", { path: "mdat-audio.m4a" }, undefined, undefined, audioCappedCtx),
+		).rejects.toThrow(/Trim the recording.*75000 bytes/);
+
+		// Likewise, a video-only model with a smaller video cap must let an unresolved mdat-before-moov .mp4
+		// reach moov so an audio-only .mp4 succeeds while a video .mp4 is rejected at EOF.
+		const videoCappedCtx = await createToolContext(cwd, {
+			...getBuiltinModel("google", "gemini-4-carbon"),
+			api: "openai-completions",
+			input: ["video"],
+			inputLimits: { maxRequestBytes: 87384 },
+		});
+		const streamedAudioMp4 = Buffer.concat([mp4, largeMdat, audioMoov]);
+		const streamedVideoMp4 = Buffer.concat([mp4, largeMdat, videoMoov]);
+		const audioOnVideoOnly = await createReadToolDefinition(cwd, {
+			operations: streamBytes(streamedAudioMp4),
+		}).execute("read", { path: "mdat-audio.mp4" }, undefined, undefined, videoCappedCtx);
+		expect(audioOnVideoOnly.content[1]).toMatchObject({ type: "audio", mimeType: "audio/mp4" });
+		const exactBoundaryMdat = isoBox("mdat", Buffer.alloc(64 * 1024 - mp4.length - 8));
+		const boundaryAudioMp4 = Buffer.concat([mp4, exactBoundaryMdat, audioMoov]);
+		const boundaryAudioResult = await createReadToolDefinition(cwd, {
+			operations: streamBytes(boundaryAudioMp4),
+		}).execute("read", { path: "boundary-audio.mp4" }, undefined, undefined, videoCappedCtx);
+		expect(boundaryAudioResult.content[1]).toMatchObject({ type: "audio", mimeType: "audio/mp4" });
+		await expect(
+			createReadToolDefinition(cwd, {
+				operations: streamBytes(streamedVideoMp4),
+			}).execute("read", { path: "mdat-video.mp4" }, undefined, undefined, videoCappedCtx),
+		).rejects.toThrow(/inline size limit/);
+
+		// Late-Tracks audio-only WebM (>64 KiB) must also reach Tracks on a video-only capped model,
+		// while a late-Tracks video WebM is rejected at EOF.
+		const lateAudioWebmOnVideoOnly = await createReadToolDefinition(cwd, {
+			operations: streamBytes(hintedAudioWebm),
+		}).execute("read", { path: "late-audio.webm" }, undefined, undefined, videoCappedCtx);
+		expect(lateAudioWebmOnVideoOnly.content[1]).toMatchObject({ type: "audio", mimeType: "audio/webm" });
+		await expect(
+			createReadToolDefinition(cwd, {
+				operations: streamBytes(hintedVideoWebm),
+			}).execute("read", { path: "late-video.webm" }, undefined, undefined, videoCappedCtx),
+		).rejects.toThrow(/inline size limit/);
 	});
 
 	it("keeps model warnings out of history and shows an audio indicator independently of image settings", async () => {
@@ -265,13 +462,19 @@ describe("native audio reads", () => {
 		const path = join(cwd, "audio.mp3");
 		const ogg = `OggS\x00\x02${"\0".repeat(20)}\x01\x13`;
 		const webm = "\x1a\x45\xdf\xa3\x87\x42\x82\x84webm\x18\x53\x80\x67\xff\x16\x54\xae\x6b";
+		const mp3Frame = `\xff\xfb\x90\x64${"\0".repeat(413)}`;
+		const adtsFrame = "\xff\xf1\x50\x80\x01\x7f\xfc\0\0\0\0";
 		const cases: [string, string | null][] = [
-			["ID3\x04\x00\x00\x00\x00\x00\x00\xff\xfb\x90\x64", "audio/mpeg"],
-			["\xff\xfb\x90\x64", "audio/mpeg"],
-			["\xff\xf1\x50\x80\x01\x7f\xfc", "audio/aac"],
+			[`ID3\x04\x00\x00\x00\x00\x00\x00${mp3Frame}`, "audio/mpeg"],
+			[mp3Frame, "audio/mpeg"],
+			// Single-frame MP3 with footer-only APEv2 tag (item bytes immediately after frame, APETAGEX at EOF).
+			[`${mp3Frame}\x04\x00\x00\x00\x00\x00\x00\x00Title\0SongAPETAGEX${"\0".repeat(24)}`, "audio/mpeg"],
+			["\xff\xfb\x00\x64", "audio/mpeg"],
+			[adtsFrame, "audio/aac"],
+			[`${adtsFrame}ID3\x04\x00\x00\x00\x00\x00\x00`, "audio/aac"],
 			["\x00\x00\x00\x18ftypM4A \x00\x00\x00\x00M4A isom", "audio/mp4"],
-			[`${ogg}OpusHead`, "audio/ogg"],
-			[`${ogg}\x01vorbis`, "audio/ogg"],
+			[`${ogg}OpusHead${"\0".repeat(11)}`, "audio/ogg"],
+			[`${ogg}\x01vorbis${"\0".repeat(12)}`, "audio/ogg"],
 			[`${webm}\x85\xae\x83\x83\x81\x02`, "audio/webm"],
 			["fLaC\x00\x00\x00\x22", "audio/flac"],
 			["FORM\x00\x00\x01\x00AIFF", "audio/aiff"],
@@ -279,8 +482,8 @@ describe("native audio reads", () => {
 			["ID3 tags are metadata", null],
 			["fLaC is lossless", null],
 			["\x00\x00\x00\x18ftypisom\x00\x00\x00\x00mp41isom", null],
-			[`${ogg}\x80theora`, null],
-			[`${ogg}OpusHead${"\0".repeat(11)}${ogg}\x80theora`, null],
+			[`${ogg}\x80theora${"\0".repeat(12)}`, null],
+			[`${ogg}OpusHead${"\0".repeat(11)}${ogg}\x80theora${"\0".repeat(12)}`, null],
 			[`${webm}\x8a\xae\x83\x83\x81\x02\xae\x83\x83\x81\x01`, "video/webm"],
 			["RIFF\x00\x00\x01\x00AVI ", "video/x-msvideo"],
 			["\x00\x00\x00\x00\x00\x00\x00\x00", null],
@@ -291,5 +494,73 @@ describe("native audio reads", () => {
 		}
 		writeFileSync(path, "ID3 tags are metadata");
 		expect((await createReadTool(cwd).execute("read", { path })).structuredContent).toBe("ID3 tags are metadata");
+
+		// Reject false-positive ADTS and MP3 sync bytes inside UTF-8/emoji text via frame length validation.
+		const falsePositives = [
+			Buffer.concat([Buffer.from([0xff, 0xf0, 0x9f, 0x98, 0x80]), Buffer.from("😀".repeat(4), "utf8")]),
+			Buffer.concat([Buffer.from([0xff, 0xe2, 0x82, 0xac]), Buffer.from("a".repeat(66), "utf8")]),
+		];
+		for (const bytes of falsePositives) {
+			writeFileSync(path, bytes);
+			expect(await detectSupportedMediaMimeTypeFromFile(path)).toBeNull();
+		}
+
+		// ID3v2 tags exceeding 512 bytes and 64 KiB must inspect the post-ID3 frame (ADTS vs MP3 vs non-audio).
+		const buildId3v2 = (tagBodySize: number, payload: Buffer): Buffer => {
+			const header = Buffer.from([
+				0x49,
+				0x44,
+				0x33,
+				0x03,
+				0x00,
+				0x00,
+				(tagBodySize >> 21) & 0x7f,
+				(tagBodySize >> 14) & 0x7f,
+				(tagBodySize >> 7) & 0x7f,
+				tagBodySize & 0x7f,
+			]);
+			return Buffer.concat([header, Buffer.alloc(tagBodySize), payload]);
+		};
+		const validMp3 = Buffer.from(mp3Frame, "latin1");
+		const validAdts = Buffer.from(adtsFrame, "latin1");
+		const lateId3Cases: [string, Buffer, string | null][] = [
+			["id3-2k-aac.aac", buildId3v2(2048, validAdts), "audio/aac"],
+			// ID3 tag leaving only 5 bytes (< 7-byte ADTS header) in the initial 64 KiB stream window.
+			["id3-straddle-aac.aac", buildId3v2(64 * 1024 - 15, validAdts), "audio/aac"],
+			// ID3 tag leaving a valid header (>= 7 B) whose declared ADTS/MP3 frame length extends past 64 KiB.
+			["id3-frame-straddle-aac.aac", buildId3v2(64 * 1024 - 20, validAdts), "audio/aac"],
+			["id3-frame-straddle-mp3.mp3", buildId3v2(64 * 1024 - 20, validMp3), "audio/mpeg"],
+			["id3-80k-aac.aac", buildId3v2(80 * 1024, validAdts), "audio/aac"],
+			["id3-80k-mp3.mp3", buildId3v2(80 * 1024, validMp3), "audio/mpeg"],
+			// 80 KiB ID3 tag followed by a 4-byte free-format MP3 frame (4–6 bytes past offset >= 64 KiB).
+			["id3-80k-free-mp3.mp3", buildId3v2(80 * 1024, Buffer.from("\xff\xfb\x00\x64", "latin1")), "audio/mpeg"],
+			["id3-80k-text.txt", buildId3v2(80 * 1024, Buffer.from("plain text after id3")), null],
+		];
+		for (const [name, bytes, expected] of lateId3Cases) {
+			const filePath = join(cwd, name);
+			writeFileSync(filePath, bytes);
+			expect(await detectSupportedMediaMimeTypeFromFile(filePath)).toBe(expected);
+			const opsList: (ReadOperations | undefined)[] = [
+				undefined,
+				{ access: async () => undefined, readFile: async () => bytes },
+				{
+					access: async () => undefined,
+					readFile: async () => {
+						throw new Error("unexpected readFile");
+					},
+					async *createReadStream() {
+						for (let offset = 0; offset < bytes.length; offset += 16 * 1024) {
+							yield bytes.subarray(offset, offset + 16 * 1024);
+						}
+					},
+				},
+			];
+			for (const operations of opsList) {
+				const { content } = await createReadTool(cwd, { operations }).execute("read", { path: filePath });
+				const block = content.at(1);
+				const actualMime = block?.type === "audio" ? block.mimeType : null;
+				expect(actualMime).toBe(expected);
+			}
+		}
 	});
 });

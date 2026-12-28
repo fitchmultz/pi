@@ -21,6 +21,8 @@ import {
 import { gateFrames, releaseFrames } from "../../../test/page-tools.ts";
 import { TranscriptProbe } from "../../../test/plugins/transcript-probe/contract.ts";
 import { loadAll } from "../../../test/transcript-page.ts";
+import { eventually } from "../../../test/until.ts";
+import { reportPdf } from "./media-samples.ts";
 
 /** The probe plugin: its page shows a session's conversation. */
 const PROBE = fileURLToPath(new URL("../../../test/plugins/transcript-probe/", import.meta.url));
@@ -34,14 +36,11 @@ const SHOWN = `document.querySelector("[data-transcript-viewer]")?.checkVisibili
 /** The viewer's words: its count among them ("2 of 5"). */
 const VIEWER_TEXT = `document.querySelector("[data-transcript-viewer]").textContent`;
 
-/** A page world on the probe's page showing a session of its own, every URL the page releases kept in `window.revoked`. */
+/** A page world on the probe’s page showing a session of its own. */
 async function pictures(viewport: Viewport) {
 	const w = await pageWorld({ plugins: [PROBE], viewport });
 	const { page } = w;
 	await w.recordFrames();
-	await page.browser.call("Page.addScriptToEvaluateOnNewDocument", {
-		source: `window.revoked = []; const revoke = URL.revokeObjectURL.bind(URL); URL.revokeObjectURL = (url) => { window.revoked.push(url); revoke(url); };`,
-	});
 	const session = sessionOf(
 		await w.store((store, ctx) =>
 			store.makeWorkspace(
@@ -69,6 +68,45 @@ async function pictures(viewport: Viewport) {
 	await open();
 	return { w, say, writer, open };
 }
+
+it("renders the signed PDF in Chromium under the page and response CSPs", { skip: BROWSER_SKIP }, async () => {
+	const { w, writer } = await pictures(DESKTOP);
+	try {
+		const { browser, as } = w.page;
+		await writer((probe) =>
+			probe.say(
+				{ from: { kind: "person", person: as.person, name: as.name }, text: "Report", pdf: btoa(reportPdf()) },
+				context,
+			),
+		);
+		await w.shows('[data-media-action="preview"]');
+		await browser.click('[data-media-action="preview"]');
+		const frame = 'iframe[title="report.pdf"]';
+		await w.shows(frame);
+		await browser.settled(frame);
+		// Chromium renders the PDF in a separate process. The frame can load even when the viewer is blank.
+		// Look for the green square drawn by the PDF itself, independent of the viewer's theme and zoom.
+		await eventually(async () => {
+			const clip = { ...(await browser.box(frame)), scale: 1 };
+			const { data } = (await browser.call("Page.captureScreenshot", { format: "png", clip })) as { data: string };
+			return browser.evaluate<boolean>(`(async () => {
+				const image = new Image();
+				image.src = "data:image/png;base64,${data}";
+				await image.decode();
+				const canvas = new OffscreenCanvas(image.width, image.height).getContext("2d");
+				canvas.drawImage(image, 0, 0);
+				const pixels = canvas.getImageData(0, 0, image.width, image.height).data;
+				for (let i = 0; i < pixels.length; i += 4) {
+					if (pixels[i] === 0 && pixels[i + 1] === 255 && pixels[i + 2] === 0) return true;
+				}
+				return false;
+			})()`);
+		}, Boolean);
+		assert.deepEqual(browser.errors, []);
+	} finally {
+		await w.close();
+	}
+});
 
 /** Presses → in the viewer. */
 async function next(w: PageWorld): Promise<void> {
@@ -132,10 +170,19 @@ for (const viewport of [PHONE, DESKTOP]) {
 				await loadAll(page.browser);
 				await page.browser.evaluate(`document.querySelector(${JSON.stringify(CELL)}).scrollIntoView()`);
 				await page.browser.wait(`document.querySelectorAll(${JSON.stringify(CELL)}).length === 4`);
-				const src = await page.browser.evaluate<string>(`document.querySelector('${CELL} img').src`);
+				await page.browser.evaluate(`window.picture = document.querySelector('${CELL} img').src`);
+				assert.ok(
+					await page.browser.evaluate("new URL(window.picture).pathname.startsWith('/x/pi.sessions/media/')"),
+				);
+				assert.equal(
+					await page.browser.evaluate(`(async () => {
+					const response = await fetch(window.picture, {headers:{Range:"bytes=0-7"}});
+					return response.status === 206 && (await response.arrayBuffer()).byteLength === 8;
+				})()`),
+					true,
+				);
 				await page.browser.click(CELL);
 				await page.browser.wait(SHOWN);
-				const released = () => page.browser.evaluate<boolean>(`window.revoked.includes(${JSON.stringify(src)})`);
 				// The reader back at the end (the viewer covers the list: a wheel turn down and a scroll by script), at rest
 				// there: the oldest rows leave, the message's among them.
 				await page.browser.evaluate(`(() => {
@@ -145,10 +192,12 @@ for (const viewport of [PHONE, DESKTOP]) {
 				})()`);
 				await page.browser.wait(`document.querySelector(${JSON.stringify(CELL)}) === null`);
 				assert.equal(await page.browser.evaluate(SHOWN), true, "the viewer still open");
-				assert.equal(await released(), false, "its picture's URL kept");
+				await page.browser.wait(
+					`Array.from(document.querySelectorAll("[data-transcript-viewer] img")).some(img => img.src === window.picture)`,
+				);
 				await page.browser.back();
 				await page.browser.wait(`!(${SHOWN})`);
-				await page.browser.wait(`window.revoked.includes(${JSON.stringify(src)})`);
+				await page.browser.wait(`!Array.from(document.images).some(img => img.src === window.picture)`);
 				assert.deepEqual(w.page.browser.errors, []);
 			} finally {
 				await w.close();
