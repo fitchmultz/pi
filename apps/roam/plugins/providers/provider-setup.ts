@@ -36,6 +36,7 @@ import {
 	ProviderSetup,
 	type StoredConfig,
 } from "./own.server.ts";
+import { apisOf } from "./provider-apis.ts";
 import { configRoute, routeOf } from "./provider-config.ts";
 import { sameJson } from "./same-json.ts";
 
@@ -60,8 +61,10 @@ export function serveProviderSetup(host: FacetHost<PiRoamPrincipal>): void {
 				const row = (await store.rows.one.page({ provider }, 1, context)).items[0];
 				const type =
 					row && row.providerType !== COMPATIBLE_TYPE ? types.value.get(row.providerType)?.value : undefined;
-				const defaultBaseUrl = (await type?.load())?.baseUrl;
-				return { kept, pi, defaultBaseUrl };
+				const loaded = await type?.load();
+				const defaultBaseUrl = loaded?.baseUrl;
+				const defaultApis = loaded === undefined ? undefined : [...apisOf(loaded)];
+				return { kept, pi, defaultBaseUrl, defaultApis };
 			},
 			() => {},
 		);
@@ -89,7 +92,13 @@ export function serveProviderSetup(host: FacetHost<PiRoamPrincipal>): void {
 			const next = keptSetup(provider, opened.value.pi, { now, settled, declarations }, lastFile);
 			if (next.kind === "file") {
 				lastFile = next;
-				if (opened.value.defaultBaseUrl) return { ...next, defaultBaseUrl: opened.value.defaultBaseUrl };
+				if (opened.value.defaultBaseUrl !== undefined || opened.value.defaultApis !== undefined) {
+					return {
+						...next,
+						...(opened.value.defaultBaseUrl === undefined ? {} : { defaultBaseUrl: opened.value.defaultBaseUrl }),
+						...(opened.value.defaultApis === undefined ? {} : { defaultApis: opened.value.defaultApis }),
+					};
+				}
 			}
 			return next;
 		};

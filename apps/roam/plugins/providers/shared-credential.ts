@@ -2,19 +2,25 @@
 // it. A request resolves its key or lets pi-ai refresh it under the same lock as FileAuthStorageBackend.
 
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { type Credential, type CredentialStore, PluginError, type Provider } from "@earendil-works/pi-roam/v1";
+import {
+	type AuthContext,
+	type Credential,
+	type CredentialStore,
+	PluginError,
+	type Provider,
+} from "@earendil-works/pi-roam/v1";
 import { createModels, lockFile, ModelsError } from "@earendil-works/pi-roam/v1/server";
 import { parseConfigValue, variablesOf } from "./config-value.ts";
 import { COMPATIBLE_TYPE, type ProviderTypeId, type RequestAuth } from "./contract.ts";
 import { keyDigest } from "./key-source.ts";
-import type { EffectiveSetup } from "./own.server.ts";
+import type { EffectiveSetup, Route } from "./own.server.ts";
 import { providersPlugin } from "./plugin.ts";
 import { DEFAULT_ROUTE, sameRoute } from "./provider-config.ts";
 import type { ValueOutcome } from "./provider-request.ts";
-import { NO_AMBIENT, needsSignIn, requestAuth } from "./stored-credential.ts";
+import { needsSignIn, requestAuth } from "./stored-credential.ts";
 
 /** Resolve in the server's home, at use time. A request keeps the same path through its refresh. */
 export function authPath(home: string): string {
@@ -31,12 +37,30 @@ export function canShare(providerType: ProviderTypeId, setup: EffectiveSetup): b
 	if (setup.kind !== "file" || providerType === COMPATIBLE_TYPE) {
 		return false;
 	}
-	const { route, defaultBaseUrl } = setup;
+	const { defaultApis, defaultBaseUrl } = setup;
+	const route = nativeRoute(setup.route, defaultApis);
 	return (
 		sameRoute(route, DEFAULT_ROUTE) ||
 		(defaultBaseUrl !== undefined &&
 			sameRoute({ ...route, baseUrl: route.baseUrl ?? defaultBaseUrl }, { baseUrl: defaultBaseUrl, models: [] }))
 	);
+}
+
+/**
+ * `route` with the provider's own APIs left as the default: explicitly naming an API the provider implements is no
+ * reroute, while another API or any other address stays to be compared.
+ */
+function nativeRoute(route: Route, defaultApis: readonly string[] | undefined): Route {
+	const native = new Set(defaultApis ?? []);
+	return {
+		...(route.baseUrl === undefined ? {} : { baseUrl: route.baseUrl }),
+		...(route.api === undefined || native.has(route.api) ? {} : { api: route.api }),
+		models: route.models.map((model) => ({
+			model: model.model,
+			...(model.baseUrl === undefined ? {} : { baseUrl: model.baseUrl }),
+			...(model.api === undefined || native.has(model.api) ? {} : { api: model.api }),
+		})),
+	};
 }
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -79,9 +103,6 @@ function credentialOf(value: unknown): Credential | undefined {
 	if (env !== undefined && !variables(env)) {
 		return undefined;
 	}
-	if ((key === undefined || key === "") && env === undefined) {
-		return undefined;
-	}
 	return { type: "api_key", key, env };
 }
 
@@ -99,8 +120,17 @@ export function sharedDigest(credential: Credential): string {
 	return keyDigest(JSON.stringify(credential));
 }
 
-function scopedValue(env: Readonly<Record<string, string>> | undefined, name: string): string | undefined {
-	const value = env !== undefined && Object.hasOwn(env, name) ? env[name] : undefined;
+/** A credential's provider-scoped environment, when it carries one. */
+export function sharedEnv(credential: Credential): Readonly<Record<string, string>> {
+	if (credential.type === "api_key") {
+		return credential.env ?? {};
+	}
+	return variables(credential.env) ? credential.env : {};
+}
+
+/** The scoped value for `name`, or none when absent or empty (coding-agent's env precedence). */
+export function sharedEnvValue(env: Readonly<Record<string, string>>, name: string): string | undefined {
+	const value = Object.hasOwn(env, name) ? env[name] : undefined;
 	return value === "" ? undefined : value;
 }
 
@@ -111,10 +141,11 @@ export function sharedDigests(path: string): Record<string, { digest: string; va
 		for (const [id, entry] of Object.entries(entries(path))) {
 			const credential = credentialOf(entry);
 			if (credential) {
+				const credentialEnv = sharedEnv(credential);
 				const names =
 					credential.type === "api_key" && credential.key !== undefined
 						? variablesOf(parseConfigValue(credential.key)).filter(
-								(name) => scopedValue(credential.env, name) === undefined,
+								(name) => sharedEnvValue(credentialEnv, name) === undefined,
 							)
 						: [];
 				digests.push([id, { digest: sharedDigest(credential), variables: names }]);
@@ -175,6 +206,72 @@ export async function signInShared(
 	await modify(path, provider, async () => credential, { signal }, check);
 }
 
+/**
+ * The coding agent's own resolution context for a shared login: process environment plus the existence of the file a
+ * stored credential names (Vertex ADC, for example). Separate Roam accounts never use it.
+ */
+export function sharedAuthContext(home: string): AuthContext {
+	return {
+		env: async (name: string): Promise<string | undefined> => {
+			const value = process.env[name];
+			return value !== undefined && value.trim() !== "" ? value : undefined;
+		},
+		fileExists: async (path: string): Promise<boolean> => {
+			try {
+				accessSync(atHome(path, home));
+				return true;
+			} catch {
+				return false;
+			}
+		},
+	};
+}
+
+/** `path` with a leading `~` in `home`. */
+function atHome(path: string, home: string): string {
+	return path.replace(/^~(?=$|[/\\])/, () => home);
+}
+
+/**
+ * Whether `credential` resolves in `home`'s coding-agent context without running a key command, and the files that
+ * resolution inspected: env-only logins (Vertex ADC, Bedrock's credential chain) need this to report a real status
+ * before a request runs and to follow external credential files.
+ */
+export async function sharedCheck(
+	home: string,
+	pi: Provider,
+	credential: Credential,
+	signal: AbortSignal,
+): Promise<{ readonly usable: boolean; readonly files: readonly string[] }> {
+	if (credential.type !== "api_key") {
+		return { usable: pi.auth.oauth !== undefined, files: [] };
+	}
+	const apiKey = pi.auth.apiKey;
+	if (!apiKey) {
+		return { usable: false, files: [] };
+	}
+	if (credential.key !== undefined && credential.key !== "") {
+		return { usable: true, files: [] };
+	}
+	const base = sharedAuthContext(home);
+	const files = new Set<string>();
+	const ctx = {
+		env: (name: string) => base.env(name),
+		fileExists: async (path: string) => {
+			files.add(atHome(path, home));
+			return base.fileExists(path);
+		},
+	};
+	try {
+		const check = apiKey.check
+			? await apiKey.check({ ctx, credential, signal })
+			: await apiKey.resolve({ ctx, credential, signal });
+		return { usable: check !== undefined, files: [...files] };
+	} catch {
+		return { usable: false, files: [...files] };
+	}
+}
+
 /** Never replace a symlink, write after losing the lock, or resurrect a login removed before a refresh. */
 async function modify(
 	path: string,
@@ -227,7 +324,15 @@ export async function authorizeShared(
 	pi: Provider,
 	signal: AbortSignal,
 	resolve: (key: string, variable: (name: string) => string | undefined) => Promise<ValueOutcome>,
-): Promise<{ kind: "auth"; auth: RequestAuth; digest: string } | Extract<ValueOutcome, { kind: "problem" }>> {
+): Promise<
+	| {
+			readonly kind: "auth";
+			readonly auth: RequestAuth;
+			readonly digest: string;
+			readonly env: Readonly<Record<string, string>>;
+	  }
+	| Extract<ValueOutcome, { kind: "problem" }>
+> {
 	const path = authPath(home);
 	const credential = sharedCredential(path, pi.id);
 	if (!credential) {
@@ -235,9 +340,10 @@ export async function authorizeShared(
 	}
 	let selected = credential;
 	let resolved = credential;
-	if (credential.type === "api_key" && credential.key !== undefined) {
+	const credentialEnv = sharedEnv(credential);
+	if (credential.type === "api_key" && credential.key !== undefined && credential.key !== "") {
 		// Match the coding agent's scoped and process environment before consulting Roam's login shell.
-		const result = await resolve(credential.key, (name) => scopedValue(credential.env, name) ?? process.env[name]);
+		const result = await resolve(credential.key, (name) => sharedEnvValue(credentialEnv, name) ?? process.env[name]);
 		if (result.kind === "problem") {
 			return result;
 		}
@@ -257,12 +363,17 @@ export async function authorizeShared(
 			throw new Error("providers: sign out in the coding agent");
 		},
 	};
-	const models = createModels({ credentials, authContext: NO_AMBIENT });
+	const models = createModels({ credentials, authContext: sharedAuthContext(home) });
 	models.setProvider(pi);
 	try {
 		const result = await models.getAuth(pi.id, { signal });
 		if (result) {
-			return { kind: "auth", auth: requestAuth(result), digest: sharedDigest(selected) };
+			return {
+				kind: "auth",
+				auth: requestAuth(result),
+				digest: sharedDigest(selected),
+				env: { ...sharedEnv(selected), ...result.env },
+			};
 		}
 	} catch (error) {
 		signal.throwIfAborted();

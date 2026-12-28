@@ -464,6 +464,7 @@ export const EffectiveSetup = union([
 		kind: lit("file"),
 		entry: map(unknown()),
 		defaultBaseUrl: opt(str()),
+		defaultApis: opt(arr(str())),
 		layer: ConfigLayer,
 		generation: int({ min: 1 }),
 		revision: ConfigRevision,

@@ -96,6 +96,8 @@ await tools.pi__sessions__session__configure({ model: { provider, model: models[
 - **Coding-agent sign-ins.** A built-in provider kept from `models.json` on its default route uses the server user's
   `~/.pi/agent/auth.json` (or `$PI_CODING_AGENT_DIR/auth.json`). Sign in from either app and both use that login.
   API keys can reference environment variables or run a command. OAuth refreshes update the same file.
+  Naming the provider's own API at its default address is still its default route; another API or address is a
+  custom route. Vertex ADC and Bedrock's credential chain resolve with the coding agent's environment and files.
   Settings shows “From auth.json”. When signed out, the provider uses its `models.json` key if present or asks
   for sign-in. An old Roam secret stays untouched and is never a fallback. Accounts added separately in Roam,
   compatible endpoints, and custom routes don't use the coding agent's credentials.

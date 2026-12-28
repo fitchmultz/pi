@@ -85,6 +85,7 @@ export async function resolveHeaders(
 	variables: Reference<typeof ProviderVariables>,
 	signal: AbortSignal,
 	context: Context,
+	override?: (name: string) => string | undefined,
 ): Promise<HeadersOutcome> {
 	const resolved: Record<string, string> = {};
 	for (const header of headers) {
@@ -92,7 +93,7 @@ export async function resolveHeaders(
 			resolved[header.name] = header.value;
 			continue;
 		}
-		const outcome = await resolveValue(header.value, variables, signal, context);
+		const outcome = await resolveValue(header.value, variables, signal, context, override);
 		if (outcome.kind === "problem") {
 			return { kind: "problem", problem: { in: "header", header: header.name, ...outcome.problem } };
 		}

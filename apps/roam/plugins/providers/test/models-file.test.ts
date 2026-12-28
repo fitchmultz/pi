@@ -216,6 +216,136 @@ describe("the coding agent's login on a kept provider", () => {
 		}
 	});
 
+	it("uses a shared login's scoped env for a configured header, but not on another route", async () => {
+		const provider = thingIdFor(pi, Anthropic, "anthropic") as ProviderId;
+		const name = "PI_ROAM_TEST_HEADER_ONLY";
+		const previous = process.env[name];
+		delete process.env[name];
+		try {
+			await save({
+				anthropic: { type: "api_key", key: "shared-key", env: { [name]: "header-value", HOME: "/scoped-home" } },
+			});
+			const configure = async (entry: object) => {
+				await writeModels(JSON.stringify({ providers: { anthropic: entry } }));
+				return setupOf(provider, (now) => now.kind === "file");
+			};
+			await configure({ headers: { "x-scoped": `$${name}`, "x-home": "$HOME" } });
+			const store = await t.host.get(ModelProviderStore, {}, context);
+			const resolved = (await store.catalogAuth({ provider }, context)).auth.auth;
+			assert.deepEqual(resolved.headers, { "x-scoped": "header-value", "x-home": "/scoped-home" });
+			await configure({
+				baseUrl: "https://proxy.example",
+				apiKey: "file-key",
+				headers: { "x-scoped": `$${name}` },
+			});
+			await assert.rejects(store.catalogAuth({ provider }, context), { code: "pi.providers.key-missing" });
+		} finally {
+			if (previous === undefined) delete process.env[name];
+			else process.env[name] = previous;
+			await rm(path(), { force: true });
+		}
+	});
+
+	it("reports Vertex ADC and Bedrock credential-chain shared logins from real resolution", async () => {
+		const store = await t.host.get(ModelProviderStore, {}, context);
+		const client = await t.client(ann, context);
+		const vertexId = "google-vertex";
+		const vertexKind = builtInKindOf(vertexId)!;
+		const vertex = thingIdFor(pi, vertexKind, vertexId) as ProviderId;
+		const adc = join(t.home, "adc.json");
+		await writeFile(adc, "{}");
+		await writeModels(JSON.stringify({ providers: { [vertexId]: { headers: { "x-test": "1" } } } }));
+		await setupOf(vertex, (now) => now.kind === "file");
+		await save({
+			[vertexId]: {
+				type: "api_key",
+				env: { GOOGLE_APPLICATION_CREDENTIALS: adc, GOOGLE_CLOUD_PROJECT: "p", GOOGLE_CLOUD_LOCATION: "us" },
+			},
+		});
+		const vertexRef = await client.get(vertexKind.contract, { workspace: pi, thing: vertex }, context);
+		await until(vertexRef.info, (info) => info.status === "signedIn", within("Vertex login", context));
+		assert.equal((await store.catalogAuth({ provider: vertex }, context)).auth.source, "stored credential");
+		// The ADC file changes without auth.json changing: its status follows the file.
+		await rm(adc, { force: true });
+		await until(vertexRef.info, (info) => info.status === "signInAgain", within("Vertex missing ADC", context));
+		await writeFile(adc, "{}");
+		await until(vertexRef.info, (info) => info.status === "signedIn", within("Vertex ADC restored", context));
+		await rm(path(), { force: true });
+
+		const bedrockId = "amazon-bedrock";
+		const bedrockKind = builtInKindOf(bedrockId)!;
+		const bedrock = thingIdFor(pi, bedrockKind, bedrockId) as ProviderId;
+		const previousBedrock = process.env.AWS_BEARER_TOKEN_BEDROCK;
+		try {
+			delete process.env.AWS_BEARER_TOKEN_BEDROCK;
+			await writeModels(JSON.stringify({ providers: { [bedrockId]: { headers: { "x-test": "1" } } } }));
+			await setupOf(bedrock, (now) => now.kind === "file");
+			await save({ [bedrockId]: { type: "api_key" } });
+			const bedrockRef = await client.get(bedrockKind.contract, { workspace: pi, thing: bedrock }, context);
+			await until(
+				bedrockRef.info,
+				(info) => info.status === "signInAgain",
+				within("Bedrock missing credentials", context),
+			);
+			process.env.AWS_BEARER_TOKEN_BEDROCK = "bedrock-token";
+			assert.equal(
+				(await store.catalogAuth({ provider: bedrock }, context)).auth.source,
+				"AWS_BEARER_TOKEN_BEDROCK",
+			);
+			await until(bedrockRef.info, (info) => info.status === "signedIn", within("Bedrock credentials", context));
+		} finally {
+			if (previousBedrock === undefined) delete process.env.AWS_BEARER_TOKEN_BEDROCK;
+			else process.env.AWS_BEARER_TOKEN_BEDROCK = previousBedrock;
+			await rm(path(), { force: true });
+			await rm(adc, { force: true });
+		}
+	});
+
+	it("shares a native API explicitly named at the default address, but not another API or reroute", async () => {
+		const provider = thingIdFor(pi, Anthropic, "anthropic") as ProviderId;
+		await save({ anthropic: { type: "api_key", key: "native-key" } });
+		const store = await t.host.get(ModelProviderStore, {}, context);
+		const configure = async (entry: object) => {
+			await writeModels(JSON.stringify({ providers: { anthropic: entry } }));
+			return setupOf(provider, (now) => now.kind === "file");
+		};
+		await configure({ api: "anthropic-messages", baseUrl: "https://api.anthropic.com" });
+		assert.equal((await store.catalogAuth({ provider }, context)).auth.auth.apiKey, "native-key");
+		await configure({ api: "openai-completions", baseUrl: "https://api.anthropic.com" });
+		await assert.rejects(store.catalogAuth({ provider }, context), { code: "pi.providers.sign-in-again" });
+		await configure({ api: "anthropic-messages", baseUrl: "https://proxy.example" });
+		await assert.rejects(store.catalogAuth({ provider }, context), { code: "pi.providers.sign-in-again" });
+		await configure({
+			models: [{ id: "native-model", api: "anthropic-messages", baseUrl: "https://api.anthropic.com" }],
+		});
+		assert.equal((await store.catalogAuth({ provider }, context)).auth.auth.apiKey, "native-key");
+		await rm(path(), { force: true });
+	});
+
+	it("shares the Google AI Ultra login through model overrides and its native API at the default address", async () => {
+		const id = "google-ai-ultra";
+		const kind = builtInKindOf(id)!;
+		const provider = thingIdFor(pi, kind, id) as ProviderId;
+		await save({ [id]: login });
+		await writeModels(
+			JSON.stringify({
+				providers: {
+					[id]: { api: "google-interactions", modelOverrides: { "gemini-helium": { contextWindow: 500000 } } },
+				},
+			}),
+		);
+		await setupOf(provider, (now) => now.kind === "file");
+		const client = await t.client(ann, context);
+		const ref = await client.get(kind.contract, { workspace: pi, thing: provider }, context);
+		await until(ref.info, (value) => value.status === "signedIn", within("Google AI Ultra login", context));
+		assert.deepEqual(await until(ref.source, (value) => value.kind === "shared", context), { kind: "shared" });
+		const store = await t.host.get(ModelProviderStore, {}, context);
+		assert.deepEqual((await store.catalogAuth({ provider }, context)).auth.auth, {
+			headers: { Authorization: `Bearer ${login.access}` },
+		});
+		await rm(path(), { force: true });
+	});
+
 	it("rejects the old account when a shared command changes accounts or signs out during a request", async () => {
 		const provider = thingIdFor(pi, Anthropic, "anthropic") as ProviderId;
 		await writeModels(JSON.stringify({ providers: { anthropic: { headers: { "x-test": "1" } } } }));

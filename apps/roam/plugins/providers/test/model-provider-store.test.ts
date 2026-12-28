@@ -3,7 +3,7 @@
 // switches and their recovery on activation, sanitized failures and the serialized credential bound.
 
 import assert from "node:assert/strict";
-import { chmod, mkdir, readFile, rename, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
@@ -28,9 +28,9 @@ import { InMemoryTelemetryContext } from "@earendil-works/pi-telemetry";
 import { RecordWrites, THINGS_STORE } from "../../../test/things/faults.ts";
 import { eventually } from "../../../test/until.ts";
 import { fileVaultKeyPath, gateKeyRead } from "../../../test/vault-key.ts";
-import { DEFAULT_PROMPT_CACHE, type ProviderId } from "../contract.ts";
+import { builtInKindOf, DEFAULT_PROMPT_CACHE, type ProviderId } from "../contract.ts";
 import { serveBuiltInKind } from "../model-provider.ts";
-import { ModelProviderStore, ProviderVariables } from "../own.server.ts";
+import { ModelProviderStore, ProviderSetup, ProviderVariables } from "../own.server.ts";
 import { resolveValue } from "../provider-request.ts";
 import { authorizeShared } from "../shared-credential.ts";
 import { own } from "./own-ids.ts";
@@ -278,6 +278,19 @@ describe("the coding agent's auth.json", () => {
 		await store.replace(await holdSignIn(thing, WINNING_KEY), context);
 		assert.equal((await store.authorize({ provider: thing }, context)).auth.apiKey, WINNER);
 		assert.equal(await key(), "shared");
+	});
+
+	it("does not share auth.json with a user-added provider of the same kind and title", async () => {
+		await writeFile(path, JSON.stringify({ anthropic: { type: "api_key", key: "shared-anthropic" } }), {
+			mode: 0o600,
+		});
+		const ann = await s.person("Ann");
+		const separate = await s.make(ann, s.pi, builtInKindOf("anthropic")!, "Anthropic");
+		const setup = await s.host.get(ProviderSetup, { provider: separate }, context);
+		assert.notEqual(setup.setup.value.kind, "file");
+		assert.equal((await store.authorize({ provider: separate }, context)).auth.apiKey, "sk-test");
+		await rm(path, { force: true });
+		assert.equal((await store.authorize({ provider: separate }, context)).auth.apiKey, "sk-test");
 	});
 });
 
