@@ -48,15 +48,11 @@ export function spawnProcessSync(
  *
  * A caller that pauses the pipes until its own consumer catches up passes `outputIsBackedUp`.
  * While it returns true the pipes are quiet without being idle, so the grace timer is re-armed.
- *
- * `commandExit` resolves with the command's exit code when a wrapper reports that the command
- * exited while the spawned child stays alive to reap it and wait for shutdown.
  */
 export function waitForChildProcess(
 	child: ChildProcess,
 	outputIsBackedUp?: () => boolean,
 	interrupted?: AbortSignal,
-	commandExit?: Promise<number>,
 ): Promise<number | null> {
 	return new Promise((resolve, reject) => {
 		let settled = false;
@@ -187,9 +183,6 @@ export function waitForChildProcess(
 		child.once("error", onError);
 		child.once("exit", onExit);
 		child.once("close", onClose);
-		if (commandExit !== undefined) {
-			void commandExit.then(onExit, () => undefined);
-		}
 		if (wasInterrupted) {
 			armInterruptTimer();
 		} else {

@@ -278,8 +278,11 @@ const MAX_WATCHDOG_RESPAWNS = 3;
 const WATCHDOG_RESPAWN_DELAY_MS = 50;
 const WATCHDOG_HEALTHY_LIFETIME_MS = 1000;
 
-function watchdogScript(stopBeforeKill: boolean): string {
-	const termination = stopBeforeKill
+function watchdogScript(darwin: boolean): string {
+	// macOS can miss a member that is mid-fork when a group kill lands, so wait until ps reports
+	// every member stopped or zombie. Other POSIX hosts have no portable group-state listing, so
+	// freeze and kill in bounded waves until kill -0 reports that the group is empty.
+	const termination = darwin
 		? `csv=
 for id in $groups; do
 	if [ -z "$csv" ]; then csv="$id"; else csv="$csv,$id"; fi
@@ -310,7 +313,20 @@ while [ "$attempt" -le 2 ]; do
 	/bin/sleep 0.01
 	attempt=$((attempt + 1))
 done`
-		: `for id in $groups; do kill -KILL "-$id" 2>/dev/null || :; done`;
+		: `attempt=0
+while [ "$attempt" -le 2 ]; do
+	for id in $groups; do kill -STOP "-$id" 2>/dev/null || :; done
+	sleep 0.005
+	for id in $groups; do kill -STOP "-$id" 2>/dev/null || :; done
+	for id in $groups; do kill -KILL "-$id" 2>/dev/null || :; done
+	alive=0
+	for id in $groups; do
+		if kill -0 "-$id" 2>/dev/null; then alive=1; fi
+	done
+	if [ "$alive" -eq 0 ]; then break; fi
+	sleep 0.01
+	attempt=$((attempt + 1))
+done`;
 	return `trap '' INT HUP TERM
 groups=' '
 while IFS= read -r line; do
@@ -479,7 +495,7 @@ export function untrackDetachedChildPid(pid: number): void {
 	trackedDetachedChildPids.delete(pid);
 }
 
-/** Guard a foreground shell group whose in-group sentinel has been confirmed alive. */
+/** Guard a foreground shell's process group so it is killed when this process dies without releasing it. */
 export function watchOwnedProcessGroup(
 	pid: number,
 	launcher: OwnedProcessGroupLauncher = { shell: "/bin/sh", args: [], path: "/bin:/usr/bin" },

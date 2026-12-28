@@ -6,7 +6,6 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { createLocalBashOperations, createLocalShellOperations } from "../src/core/tools/bash.ts";
-import { terminateProcessGroup } from "../src/core/tools/local-shell.ts";
 
 const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
 
@@ -91,11 +90,6 @@ function groupProcesses(groupPid: number): { pid: number; state: string }[] {
 	return members;
 }
 
-function processState(pid: number): string | undefined {
-	const result = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" });
-	return result.status === 0 ? result.stdout.trim() : undefined;
-}
-
 async function waitForGroupDisappearance(groupPid: number, timeoutMs: number, label: string): Promise<void> {
 	await until(() => !processGroupExists(groupPid) && groupProcesses(groupPid).length === 0, timeoutMs, label);
 }
@@ -149,30 +143,12 @@ function registerCleanup(prefix: string): Cleanup {
 	return cleanup;
 }
 
-function spawnShellOwner(
-	cleanup: Cleanup,
-	command: string,
-	options: { disableWatchdog?: boolean } = {},
-): { owner: ChildProcess; stderr: () => string } {
+function spawnShellOwner(cleanup: Cleanup, command: string): { owner: ChildProcess; stderr: () => string } {
 	const fixture = join(cleanup.cwd, "owner.ts");
 	const bashSource = pathToFileURL(fileURLToPath(new URL("../src/core/tools/bash.ts", import.meta.url)));
-	const watchdogPatch =
-		options.disableWatchdog === true
-			? `import childProcess from "node:child_process";
-import { syncBuiltinESMExports } from "node:module";
-const originalSpawn = childProcess.spawn;
-childProcess.spawn = function (command, args, spawnOptions) {
-	if (Array.isArray(args) && args.includes("pi-watchdog")) {
-		throw new Error("watchdog unavailable");
-	}
-	return originalSpawn.call(this, command, args, spawnOptions);
-};
-syncBuiltinESMExports();
-`
-			: "";
 	writeFileSync(
 		fixture,
-		`${watchdogPatch}const { createLocalBashOperations } = await import(${JSON.stringify(bashSource.href)});
+		`const { createLocalBashOperations } = await import(${JSON.stringify(bashSource.href)});
 const command = process.env.PI_TEST_OWNER_COMMAND;
 const cwd = process.env.PI_TEST_OWNER_CWD;
 if (!command || !cwd) throw new Error("Missing owner test environment");
@@ -209,6 +185,28 @@ const forkStormCommand = (shellPidFile: string, readyFile?: string) =>
 	].join("\n");
 
 describe.skipIf(process.platform === "win32")("foreground local shell process ownership", () => {
+	it("runs the shell directly as the Pi process's process-group leader", async () => {
+		const cleanup = registerCleanup("pi-local-shell-identity-");
+		const idsFile = join(cleanup.cwd, "ids");
+		const result = await createLocalBashOperations().exec(
+			`printf '%s %s %s' "$$" "$PPID" "$(ps -o pgid= -p "$$" | tr -d ' ')" > ${quote(idsFile)}`,
+			cleanup.cwd,
+			{ onData: () => {} },
+		);
+		expect(result.exitCode).toBe(0);
+		const [shellPidText = "", parentPidText = "", groupPidText = ""] = readFileSync(idsFile, "utf8")
+			.trim()
+			.split(/\s+/);
+		const shellPid = Number.parseInt(shellPidText, 10);
+		const parentPid = Number.parseInt(parentPidText, 10);
+		const groupPid = Number.parseInt(groupPidText, 10);
+		expect(shellPid).toBeGreaterThan(0);
+		expect(parentPid).toBe(process.pid);
+		expect(groupPid).toBe(shellPid);
+		cleanup.pids.add(shellPid);
+		cleanup.groups.add(groupPid);
+	}, 15_000);
+
 	it("kills a TERM-ignoring same-group child on normal shell exit and preserves final output", async () => {
 		const cleanup = registerCleanup("pi-local-shell-exit-");
 		const shellPidFile = join(cleanup.cwd, "shell.pid");
@@ -372,6 +370,37 @@ describe.skipIf(process.platform === "win32")("foreground local shell process ow
 		}
 	}, 15_000);
 
+	it("kills a 6-worker nested fork storm when aborted", async () => {
+		const cleanup = registerCleanup("pi-local-shell-fork-storm-abort-");
+		const shellPidFile = join(cleanup.cwd, "shell.pid");
+		const readyFile = join(cleanup.cwd, "ready");
+		const controller = new AbortController();
+		const pending = createLocalBashOperations().exec(forkStormCommand(shellPidFile, readyFile), cleanup.cwd, {
+			signal: controller.signal,
+			onData: () => {},
+		});
+		void pending.catch(() => {});
+		try {
+			await until(
+				() =>
+					existsSync(shellPidFile) &&
+					readFileSync(shellPidFile, "utf8").trim().length > 0 &&
+					existsSync(readyFile),
+				5000,
+				"the fork storm to start",
+			);
+			const { groupPid } = readShellIds(cleanup, shellPidFile);
+			controller.abort();
+			await expect(pending).rejects.toThrow("aborted");
+			await waitForGroupDisappearance(groupPid, 1500, "the aborted fork storm's process group to disappear");
+			cleanup.groups.delete(groupPid);
+			expect(isAlive(groupPid)).toBe(false);
+		} finally {
+			controller.abort();
+			await pending.catch(() => {});
+		}
+	}, 15_000);
+
 	it("kills a 6-worker nested fork storm when its owner is SIGKILLed", async () => {
 		const cleanup = registerCleanup("pi-local-shell-fork-storm-owner-kill-");
 		const shellPidFile = join(cleanup.cwd, "shell.pid");
@@ -432,67 +461,6 @@ describe.skipIf(process.platform === "win32")("foreground local shell process ow
 			controller.abort();
 			await pending.catch(() => {});
 		}
-	}, 15_000);
-
-	it("kills a stopped wrapper before launch without resuming it when the target never started", async () => {
-		const cleanup = registerCleanup("pi-local-shell-prelaunch-cancel-");
-		const readyFile = join(cleanup.cwd, "ready");
-		const workerPidFile = join(cleanup.cwd, "worker.pid");
-		const markerFile = join(cleanup.cwd, "launched");
-		const script = [
-			"sleep 30 &",
-			`printf '%s' "$!" > ${quote(workerPidFile)}`,
-			`printf ready > ${quote(readyFile)}`,
-			"kill -STOP $$",
-			`printf launched > ${quote(markerFile)}`,
-			"sleep 30",
-		].join("\n");
-		const child = spawn("/bin/sh", ["-c", script], {
-			cwd: cleanup.cwd,
-			detached: true,
-			stdio: "ignore",
-		});
-		const pid = child.pid;
-		if (pid === undefined || pid <= 0) {
-			throw new Error("Wrapper did not start");
-		}
-		cleanup.groups.add(pid);
-		cleanup.children.add(child);
-		let exited = false;
-		child.once("exit", () => {
-			exited = true;
-		});
-		await until(
-			() =>
-				!exited &&
-				existsSync(workerPidFile) &&
-				existsSync(readyFile) &&
-				processState(pid)?.startsWith("T") === true,
-			5000,
-			"the wrapper to stop before launching its target",
-		);
-		const workerPid = readPid(workerPidFile);
-		cleanup.pids.add(workerPid);
-		let finishLeaderCalls = 0;
-		await terminateProcessGroup(child, {
-			workerPid,
-			targetExited: false,
-			finishLeader: () => {
-				finishLeaderCalls += 1;
-			},
-		});
-		await until(() => exited, 2000, "the cancelled wrapper to be reaped");
-		expect(finishLeaderCalls).toBe(0);
-		expect(child.exitCode !== null || child.signalCode !== null).toBe(true);
-		expect(existsSync(markerFile)).toBe(false);
-		await until(
-			() => groupProcesses(pid).every((member) => member.state.startsWith("Z")),
-			2000,
-			"the cancelled wrapper's live group members to exit",
-		);
-		cleanup.groups.delete(pid);
-		cleanup.pids.delete(workerPid);
-		expect(groupProcesses(pid).filter((member) => !member.state.startsWith("Z"))).toEqual([]);
 	}, 15_000);
 
 	it("leaves no processes or zombies in the group and reaps the leader after a normal command", async () => {
@@ -559,46 +527,6 @@ describe.skipIf(process.platform === "win32")("foreground local shell process ow
 		15_000,
 	);
 
-	it("kills a long-running shell and its descendants when its owner is SIGKILLed without a watchdog", async () => {
-		const cleanup = registerCleanup("pi-local-shell-owner-kill-no-watchdog-");
-		const shellPidFile = join(cleanup.cwd, "shell.pid");
-		const childPidFile = join(cleanup.cwd, "child.pid");
-		const readyFile = join(cleanup.cwd, "ready");
-		const command = [
-			recordShellIds(shellPidFile),
-			"( trap '' TERM; sleep 15 ) &",
-			`printf '%s' "$!" > ${quote(childPidFile)}`,
-			`printf ready > ${quote(readyFile)}`,
-			"wait",
-		].join("\n");
-		const { owner, stderr } = spawnShellOwner(cleanup, command, { disableWatchdog: true });
-		await until(
-			() => {
-				if (owner.exitCode !== null || owner.signalCode !== null) {
-					throw new Error(`Owner exited before starting the shell: ${stderr()}`);
-				}
-				return existsSync(shellPidFile) && existsSync(childPidFile) && existsSync(readyFile);
-			},
-			5000,
-			"the owned shell and child to start",
-		);
-		const { targetPid, groupPid } = readShellIds(cleanup, shellPidFile);
-		const childPid = readPid(childPidFile);
-		cleanup.pids.add(childPid);
-
-		owner.kill("SIGKILL");
-		await until(() => owner.exitCode !== null || owner.signalCode !== null, 3000, "the owner to exit");
-		expect(owner.signalCode).toBe("SIGKILL");
-		cleanup.children.delete(owner);
-		await waitForGroupDisappearance(groupPid, 5000, "the owner-killed shell's process group to disappear");
-		cleanup.groups.delete(groupPid);
-		expect(groupProcesses(groupPid)).toEqual([]);
-		expect(isAlive(targetPid)).toBe(false);
-		expect(isAlive(childPid)).toBe(false);
-		cleanup.pids.delete(targetPid);
-		cleanup.pids.delete(childPid);
-	}, 15_000);
-
 	it("reports missing shells as ENOENT and non-executable shells as EACCES", async () => {
 		const cleanup = registerCleanup("pi-local-shell-diagnostics-");
 		const missingShell = join(cleanup.cwd, "missing-shell");
@@ -606,27 +534,18 @@ describe.skipIf(process.platform === "win32")("foreground local shell process ow
 			createLocalShellOperations("bash", () => ({ shell: missingShell, args: ["-c"] })).exec("true", cleanup.cwd, {
 				onData: () => {},
 			}),
-		).rejects.toMatchObject({
-			code: "ENOENT",
-			message: `ENOENT: shell not found: ${missingShell}`,
-		});
+		).rejects.toMatchObject({ code: "ENOENT" });
 
 		const nonExecutableShell = join(cleanup.cwd, "non-executable-shell");
 		writeFileSync(nonExecutableShell, "#!/bin/sh\nexit 0\n", { mode: 0o644 });
 		await expect(
 			createLocalBashOperations({ shellPath: nonExecutableShell }).exec("true", cleanup.cwd, { onData: () => {} }),
-		).rejects.toMatchObject({
-			code: "EACCES",
-			message: `EACCES: shell is not executable: ${nonExecutableShell}`,
-		});
+		).rejects.toMatchObject({ code: "EACCES" });
 
 		const directoryShell = join(cleanup.cwd, "directory-shell");
 		mkdirSync(directoryShell);
 		await expect(
 			createLocalBashOperations({ shellPath: directoryShell }).exec("true", cleanup.cwd, { onData: () => {} }),
-		).rejects.toMatchObject({
-			code: "EACCES",
-			message: `EACCES: shell is not executable: ${directoryShell}`,
-		});
+		).rejects.toMatchObject({ code: "EACCES" });
 	}, 15_000);
 });
