@@ -8,14 +8,13 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
 	awaitWithContext,
-	type ComposeContext,
 	type Context,
 	type NativeWatchable,
+	parentPath,
 	type Reference,
-	type RegistryTable,
-	type TableItem,
 	until,
 	type WorkspaceId,
+	withAbortSignal,
 	withCancel,
 } from "@earendil-works/pi-roam/v1";
 import type { ConversationKey, Location } from "@earendil-works/pi-roam/v1/harness";
@@ -24,7 +23,7 @@ import type { MachineUploader } from "@earendil-works/pi-roam/v1/worker/environm
 import type { OpenHarness, SessionObjects } from "@earendil-works/pi-roam/v1/worker/harness";
 import type { PluginSkill } from "./contract.worker.ts";
 import { locationKey } from "./listed-location.ts";
-import { skillFile } from "./skill-file.ts";
+import type { PluginSkillsMap } from "./plugin-skills.ts";
 import { skillOfText } from "./skills-found.ts";
 import { type OfferedSkill, type Skill, SkillsList } from "./skills-list.ts";
 
@@ -36,9 +35,6 @@ type Holder = { readonly workspace: WorkspaceId; readonly context: Context };
 
 /** The registry of the open harness (`SessionHarness`): `undefined` while none is open. */
 type Harnesses = NativeWatchable<OpenHarness | undefined>;
-
-/** The composed `PluginSkills` registry, keyed by plugin name in table order. */
-type PluginSkillsMap = ReadonlyMap<string, TableItem<readonly PluginSkill[]>>;
 
 /** Where `PluginSkills` is read from. */
 type PluginSkillsSource = NativeWatchable<PluginSkillsMap>;
@@ -54,69 +50,12 @@ type BundledSkillSource = {
 
 /** Cached materialization state for one materialized `SKILL.md` path on a machine (`env.id`). */
 type MaterializedEntry = BundledSkillSource & {
-	readonly byteLength: number;
-	readonly mtimeMs: number;
+	readonly mtimes: ReadonlyMap<string, number>;
 	readonly skill: OfferedSkill;
 };
 
-/** Allowed slug for a plugin skill's path component (`contract.worker.ts`). */
-const SKILL_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
-
 /** Safe single path segment for a plugin's folder under `.plugin-skills`. */
 const SAFE_SEGMENT = /^[A-Za-z0-9._-]+$/;
-
-/**
- * `PluginSkills`' composer: collects valid skills by plugin name in table order, reporting and skipping invalid IDs,
- * duplicate IDs within a plugin, and duplicate skill names across plugins (first by table order wins).
- */
-export function pluginSkillsByPlugin(
-	table: RegistryTable<readonly PluginSkill[]>,
-	{ report }: ComposeContext,
-): PluginSkillsMap {
-	const grouped = new Map<string, { readonly skills: PluginSkill[]; readonly ids: Set<string> }>();
-	const seenNames = new Map<string, string>();
-	for (const { value, plugin } of table) {
-		for (const skill of value) {
-			if (!SKILL_ID.test(skill.id)) {
-				report({
-					message: `the plugin skill id "${skill.id}" is invalid (expected [a-z0-9][a-z0-9-]{0,63})`,
-					plugins: [plugin],
-				});
-				continue;
-			}
-			let entry = grouped.get(plugin);
-			if (entry?.ids.has(skill.id)) {
-				report({
-					message: `the plugin skill id "${skill.id}" is contributed twice`,
-					plugins: [plugin, plugin],
-				});
-				continue;
-			}
-			const parsed = skillFile(skill.text);
-			if (parsed.description !== undefined) {
-				const name = parsed.name ?? skill.id;
-				const owner = seenNames.get(name);
-				if (owner !== undefined) {
-					report({
-						message: `the plugin skill "${name}" is contributed twice`,
-						plugins: [owner, plugin],
-					});
-					continue;
-				}
-				seenNames.set(name, plugin);
-			}
-			if (entry === undefined) {
-				entry = { skills: [], ids: new Set() };
-				grouped.set(plugin, entry);
-			}
-			entry.ids.add(skill.id);
-			entry.skills.push(skill);
-		}
-	}
-	const result = new Map<string, TableItem<readonly PluginSkill[]>>();
-	for (const [plugin, { skills }] of grouped) result.set(plugin, { plugin, value: skills });
-	return result;
-}
 
 /** The worker's skills lists (see the file's head). */
 export class SkillsHeld {
@@ -330,9 +269,8 @@ function safePluginSegment(plugin: string): string {
 
 /**
  * Materializes `skill` of `plugin` at `<uploadsDir>/.plugin-skills/<plugin>/<hash12>/<skill.id>/SKILL.md` through
- * `env`, skipping full reads when `cache` already verified the file at the same `size` and `mtimeMs`, validating
- * content on cold/shifted/raced hits, and atomically publishing via a sibling temp file + `renameFile` when missing or
- * changed; returns `undefined` if it has no description or cannot be written.
+ * `env`. Every writer publishes complete companions before the root document. A concurrent worker can only
+ * replace a file with identical bytes. Recheck companions too, in case a file was removed between uses.
  */
 async function materializeSkill(
 	env: ExecutionEnv,
@@ -342,59 +280,105 @@ async function materializeSkill(
 	cache: Map<string, MaterializedEntry>,
 	context: Context,
 ): Promise<OfferedSkill | undefined> {
-	const hash = createHash("sha256").update(skill.text).digest("hex").slice(0, 12);
+	const files = skill.files ?? [];
+	const digest = createHash("sha256").update(skill.text);
+	// 0xff cannot occur in UTF-8. Frame each path and payload by byte length, preserving text-only hashes.
+	if (files.length > 0) {
+		digest.update(Uint8Array.of(0xff));
+	}
+	for (const { path, content } of files.toSorted((a, b) => Number(a.path > b.path) - Number(a.path < b.path))) {
+		digest
+			.update(`${Buffer.byteLength(path)}:`)
+			.update(path)
+			.update(`${Buffer.byteLength(content)}:`)
+			.update(content);
+	}
+	const hash = digest.digest("hex").slice(0, 12);
 	const dir = await env.joinPath([uploadsDir, ".plugin-skills", safePluginSegment(plugin), hash, skill.id], context);
 	if (!dir.ok) return undefined;
 	const path = await env.joinPath([dir.value, "SKILL.md"], context);
 	if (!path.ok) return undefined;
 	const cached = cache.get(path.value);
-	const info = await env.fileInfo(path.value, context);
-	if (!info.ok && info.error.code !== "not_found") return undefined;
-	if (
-		cached !== undefined &&
-		cached.text === skill.text &&
-		info.ok &&
-		info.value.kind === "file" &&
-		info.value.size === cached.byteLength &&
-		info.value.mtimeMs === cached.mtimeMs
-	) {
-		return cached.skill;
-	}
-	cache.delete(path.value);
-
-	const parsed = skillOfText(path.value, skill.text, "plugin");
+	const parsed = cached?.skill ?? skillOfText(path.value, skill.text, "plugin");
 	if (parsed === undefined) return undefined;
-	const byteLength = Buffer.byteLength(skill.text, "utf8");
-	const remember = (mtimeMs: number): OfferedSkill => {
-		cache.set(path.value, { dir: dir.value, text: skill.text, byteLength, mtimeMs, skill: parsed });
-		return parsed;
+	const mtimes = new Map<string, number>();
+	const publish = async (target: string, content: string | Uint8Array) => {
+		const mtime = await publishFile(env, target, content, cached?.mtimes.get(target), context);
+		if (mtime === undefined) return false;
+		mtimes.set(target, mtime);
+		return true;
 	};
+	const companions = await Promise.all(
+		files.map(async (file) => {
+			const target = await env.joinPath([dir.value, file.path], context);
+			return target.ok && publish(target.value, file.content);
+		}),
+	);
+	if (companions.includes(false) || !(await publish(path.value, skill.text))) return undefined;
+	cache.set(path.value, { dir: dir.value, text: skill.text, mtimes, skill: parsed });
+	return parsed;
+}
 
+/** The verified file's mtime. Leave unreadable files alone; validate a concurrent winner before trusting it. */
+async function publishFile(
+	env: ExecutionEnv,
+	path: string,
+	content: string | Uint8Array,
+	verified: number | undefined,
+	context: Context,
+): Promise<number | undefined> {
+	const info = await env.fileInfo(path, context);
+	if (!info.ok && info.error.code !== "not_found") return undefined;
+	const byteLength = Buffer.byteLength(content);
+	const matches = async () => {
+		if (typeof content === "string") {
+			const read = await env.readTextFile(path, context);
+			if (!read.ok) return read.error.code === "not_found" ? false : undefined;
+			return read.value === content;
+		}
+		const read = await env.readBinaryFile(path, context);
+		if (!read.ok) return read.error.code === "not_found" ? false : undefined;
+		return Buffer.compare(read.value, content) === 0;
+	};
 	if (info.ok && info.value.kind === "file" && info.value.size === byteLength) {
-		const existing = await env.readTextFile(path.value, context);
-		if (!existing.ok) {
-			if (existing.error.code !== "not_found") return undefined;
-		} else if (existing.value === skill.text) {
-			return remember(info.value.mtimeMs);
+		if (verified === info.value.mtimeMs) return verified;
+		const same = await matches();
+		if (same === undefined) return undefined;
+		if (same) return info.value.mtimeMs;
+	}
+
+	const published = await atomicWrite(env, path, content, context);
+	if (published === "failed" || context.abortSignal?.aborted === true) return undefined;
+	if (published === "raced" && (await matches()) !== true) return undefined;
+	const written = await env.fileInfo(path, context);
+	if (!written.ok || written.value.kind !== "file" || written.value.size !== byteLength) return undefined;
+	return written.value.mtimeMs;
+}
+
+/** Only rename a finished sibling file. A concurrent writer may have won even when rename fails. */
+async function atomicWrite(
+	env: ExecutionEnv,
+	path: string,
+	content: string | Uint8Array,
+	context: Context,
+): Promise<"published" | "raced" | "failed"> {
+	const dir = parentPath(path);
+	if (dir === undefined) return "failed";
+	const made = await env.createDir(dir, { recursive: true }, context);
+	if (!made.ok) return "failed";
+	const tmp = await env.joinPath([dir, `.tmp-${randomUUID()}`], context);
+	if (!tmp.ok) return "failed";
+	let renamed = false;
+	try {
+		if (!(await env.writeFile(tmp.value, content, context)).ok) return "failed";
+		renamed = (await env.renameFile(tmp.value, path, context)).ok;
+		return renamed ? "published" : "raced";
+	} finally {
+		if (!renamed && context.abortSignal?.aborted !== true) {
+			// A remote remove may stop checking cancellation once sent. Bound the wait as well as the request.
+			const cleanup = withAbortSignal(AbortSignal.timeout(1_000), context);
+			// Best effort: cleanup must not replace the original write or rename result.
+			await awaitWithContext(env.remove(tmp.value, { force: true }, cleanup), cleanup).catch(() => {});
 		}
 	}
-
-	const made = await env.createDir(dir.value, { recursive: true }, context);
-	if (!made.ok) return undefined;
-	const tmp = await env.joinPath([dir.value, `.SKILL.md.tmp-${randomUUID()}`], context);
-	if (!tmp.ok) return undefined;
-	const wrote = await env.writeFile(tmp.value, skill.text, context);
-	if (!wrote.ok) {
-		await env.remove(tmp.value, { force: true }, context);
-		return undefined;
-	}
-	const renamed = await env.renameFile(tmp.value, path.value, context);
-	if (!renamed.ok) {
-		await env.remove(tmp.value, { force: true }, context);
-		const raced = await env.readTextFile(path.value, context);
-		if (!raced.ok || raced.value !== skill.text) return undefined;
-	}
-	const written = await env.fileInfo(path.value, context);
-	if (!written.ok || written.value.kind !== "file" || written.value.size !== byteLength) return undefined;
-	return remember(written.value.mtimeMs);
 }

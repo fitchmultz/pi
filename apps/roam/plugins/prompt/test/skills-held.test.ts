@@ -103,10 +103,14 @@ beforeEach(async () => {
 			// Warm for a list held again, as the server's own.
 			{ linger: LINGER_MS },
 		);
-		facetHost.serve(SkillsList, ({ folder }, _p, _a, self) => ({ looked: self.get(LookAt, { folder }).looked }), {
-			admit: () =>
-				constant(refusing ? deny("no Work here") : allow({ kind: ThisDevice.name, within: "machine" as const })),
-		});
+		facetHost.serve(
+			SkillsList,
+			({ folder }, _p, _a, self) => ({ looked: self.get(LookAt, { folder }).looked, bundled: constant([]) }),
+			{
+				admit: () =>
+					constant(refusing ? deny("no Work here") : allow({ kind: ThisDevice.name, within: "machine" as const })),
+			},
+		);
 	});
 	await host.load([{ name: "pi.prompt", facet }], context);
 	holds = [];

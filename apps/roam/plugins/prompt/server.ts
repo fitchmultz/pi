@@ -5,7 +5,8 @@ import { defineFacet } from "@earendil-works/pi-roam/v1";
 import { NodeExecutionEnv, thingServer } from "@earendil-works/pi-roam/v1/server";
 import { serveAgentsFilesList } from "./agents-files-object.ts";
 import { AgentsFilesStore, ALL_ON, serveAgentsFilesStore } from "./agents-files-store.ts";
-import { AgentsFilesKind, InstructionsKind, SWITCHES } from "./contract.ts";
+import { AgentsFilesKind, InstructionsKind, PluginSkills, SWITCHES } from "./contract.ts";
+import { pluginSkillsByPlugin } from "./plugin-skills.ts";
 import { serveSkillsList } from "./skills-object.ts";
 import { PromptStore, serveStore } from "./store.ts";
 import { switchesPolicy } from "./switches-policy.ts";
@@ -61,6 +62,7 @@ export default defineFacet((host) => {
 	// Reads only files by their full paths: its working folder is never used.
 	serveAgentsFilesList(host, new NodeExecutionEnv({ cwd: "/" }));
 	serveSwitchesKinds(host);
+	host.serve(PluginSkills, { compose: pluginSkillsByPlugin });
 	serveSkillsList(host);
 	serveTemplatesList(host);
 });

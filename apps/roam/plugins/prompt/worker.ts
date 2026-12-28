@@ -13,7 +13,7 @@
 // Prompt templates: an empty part, so that the agents hold its things (no section: only a person uses a template).
 
 import { compareNames, contribute, defineFacet, untilAborted, withTicks } from "@earendil-works/pi-roam/v1";
-import { NodeExecutionEnv, type PromptSection } from "@earendil-works/pi-roam/v1/worker";
+import { admitBySessionAccess, NodeExecutionEnv, type PromptSection } from "@earendil-works/pi-roam/v1/worker";
 import { MachineUploads } from "@earendil-works/pi-roam/v1/worker/environments";
 import {
 	type HeldThing,
@@ -28,14 +28,24 @@ import { AgentsFilesKind, InstructionsKind, SkillsKind, TemplatesKind } from "./
 import { PluginSkills } from "./contract.worker.ts";
 import { AgentsLoads } from "./loads.ts";
 import { promptPlugin } from "./plugin.ts";
+import { bundledHints, pluginSkillsByPlugin } from "./plugin-skills.ts";
 import { projectContextSections } from "./project-context.ts";
 import { skillMentionWorker } from "./skill-expansion.ts";
-import { pluginSkillsByPlugin, SkillsHeld } from "./skills-held.ts";
+import { SkillsHeld } from "./skills-held.ts";
+import { BundledSkills } from "./skills-list.ts";
 import { skillsSection } from "./skills-section.ts";
 import { templateRewrite } from "./template-fill.ts";
 
 export default defineFacet((host, self) => {
 	host.serve(PluginSkills, { compose: pluginSkillsByPlugin });
+	host.serve(
+		BundledSkills,
+		(_params, _principal, _admitted, part) => {
+			const plugins = part.registry(PluginSkills);
+			return { skills: () => part.derive([plugins], ([registry]) => bundledHints(registry)) };
+		},
+		{ admit: admitBySessionAccess(BundledSkills) },
+	);
 	// The facet's loads (a reload's facet has its own): the part reads them, an object of their own follows the open
 	// harness for them (a registry is read from an object's `self`).
 	// Reads only files by their full paths: its working folder is never used.
