@@ -44,6 +44,14 @@ Unsolicited reports to `earendil-works/pi` are paused to protect maintainer time
 - Follow [FORK.md](FORK.md) for canonical fork policy, active deltas, and verification. Default to upstream public APIs and delete redundant fork paths when upstream covers the approved outcome.
 - After each merge to `fitchmultz/pi` `main`, [check whether `pi-development` needs an update](FORK.md#conventions). A new fork commit alone does not require a skill PR.
 
+## Cross-runtime parity
+
+Maintain feature, behavior, and capability parity across the Pi coding agent (`packages/coding-agent`), Pi Durable (`packages/durable`), and Pi Roam (`apps/roam` and companion Roam plugins).
+
+- When adding or changing a capability, tool behavior, timeout or safety limit, provider or auth behavior, preference, or workflow improvement in one runtime, treat parity across the other applicable runtimes as in scope by default.
+- Place shared logic in the lowest owning shared layer where practical, and cover Durable and Roam in the same PR or an immediate paired follow-up without waiting to be asked.
+- Omit a runtime only when the change is genuinely runtime-specific, such as TUI-only rendering or keybindings or Roam-only multi-user or browser surface, and note why briefly when excluding it.
+
 ## Code Quality
 
 - Read relevant sections/functions first and read files in full before editing them. Follow sibling adapter/provider/command patterns unless stating why you deviate.
