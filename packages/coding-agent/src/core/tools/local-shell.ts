@@ -76,13 +76,14 @@ trap ':' TERM
 	failed=0
 	while [ "$waves" -lt 40 ]; do
 		victims=
-		if listing=$(ps -g "$lpid" -o pid=,stat= 2>/dev/null); then
+		if listing=$(exec ps -g "$lpid" -o pid=,ppid=,stat= 2>/dev/null); then
 			set -- $listing
-			while [ "$#" -ge 2 ]; do
+			while [ "$#" -ge 3 ]; do
 				pid=$1
-				stat=$2
-				shift 2
-				if [ "$pid" != "$lpid" ] && [ "$pid" != "$self" ]; then
+				ppid=$2
+				stat=$3
+				shift 3
+				if [ "$pid" != "$lpid" ] && [ "$pid" != "$self" ] && [ "$ppid" != "$self" ]; then
 					case "$stat" in
 						Z*) ;;
 						*) victims="$victims $pid" ;;
