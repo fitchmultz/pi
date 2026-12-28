@@ -41,6 +41,29 @@ describe("a subagent's states on the page", () => {
 			);
 		});
 
+	it("an archived subagent's Retry restores it before continuing its failed run", async () => {
+		const host = HOSTS[1];
+		const { page, subagent, archive, writes } = await opened(host, DESKTOP);
+		const reviewer = await subagent("reviewer");
+		await writes.failed({ conversation: reviewer, reason: "model_error", detail: "the provider said no" }, context);
+		await archive(reviewer);
+		await page.user.click(await present(`${host.root} [data-transcript-sender-open="${reviewer}"]`));
+		const pane = `[data-subagents-pane="${reviewer}"]`;
+		await present(`${pane} [data-notice="negative"] [data-notice-action="retry"]`);
+		const before = page.calls.log.length;
+		await page.user.click(await present(`${pane} [data-notice="negative"] [data-notice-action="retry"]`));
+		await waitFor(() => {
+			const methods = page.calls.log.slice(before).map(({ method }) => method);
+			assert.ok(methods.includes("archiveAgent"), "restores it");
+			assert.ok(methods.includes("continueRun"), "continues the failed run");
+		});
+		const calls = page.calls.log.slice(before);
+		const restored = calls.findIndex(({ method }) => method === "archiveAgent");
+		const continued = calls.findIndex(({ method }) => method === "continueRun");
+		assert.ok(restored >= 0 && continued > restored, "restores before continuing");
+		assert.deepEqual(calls[restored]!.args[0], { conversation: reviewer, archived: false });
+	});
+
 	it("the last subagent archived with the list open: the summary and its list go; restored, the summary is back (desktop)", async () => {
 		const host = HOSTS[1];
 		const { page, subagent, archive } = await opened(host, DESKTOP);

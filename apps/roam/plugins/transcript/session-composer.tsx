@@ -270,6 +270,8 @@ function Wired(
 	);
 	const retry = useCallback(() => {
 		const call = async (ctx: Context): Promise<void> => {
+			// An archived subagent is restored before it continues, as it is before a send.
+			if (restore?.kind === "archived") await restore.archive.archiveAgent({ conversation, archived: false }, ctx);
 			if (afterPick === undefined) await sender.continueRun({}, ctx);
 			else
 				await afterPick(async (expectedModel) => {
@@ -279,7 +281,7 @@ function Wired(
 		void sending(call).then((result) => {
 			if (result.kind === "failed") draftStore?.failed(result.error);
 		});
-	}, [afterPick, draftStore, sender, sending]);
+	}, [afterPick, conversation, draftStore, restore, sender, sending]);
 	useImperativeHandle(
 		props.ref,
 		(): SessionComposerHandle => ({

@@ -114,7 +114,8 @@ plugin publishes the choices as `SessionSettings` and the harness writes them in
 nothing. After a pick, the composer waits for the write and sends the choice as `expectedModel`. The worker waits
 within the usual readiness bound for the settings follower to apply it and checks the agent's provider, model, and
 thinking level in the commit that admits the input. Failure returns the draft. Later choices still take effect at the
-next model request; Retry waits for a pending pick and continues the failed run with it the same way. The agents read
+next model request; Retry waits for a pending pick and continues the failed run with it the same way, restoring an
+archived subagent first for a reader with Archive. The agents read
 and edit their own session with `pi__sessions__session__config` and `__configure`
 (`session-tools.ts`): the fields Session defaults have plus `name` and a
 `thinking` level alone; the main agent's `model` and `location` set the session's default and the main conversation's
@@ -535,7 +536,7 @@ left to keep them by.
   model (it opens the footer's picker) for a reader with Configure while some model is offered, which on a touch screen
   takes the focus out of the text first (the keyboard goes down, the footer and its picker come back), the picker
   opening as a tap opens it, its search not focused. So is an archived subagent's "Sending restores this subagent" to a
-  reader with Archive (whose send calls `archiveAgent` first; without Archive, no composer there), and the models' hold
+  reader with Archive (whose send and Retry call `archiveAgent` first; without Archive, no composer or Retry there), and the models' hold
   refused or failed, its words. At the footer's end the machine icon, when shown, sits immediately before the
   conversation's figures (`ConversationFigures`, `figures.tsx`). The figures are always there, in tertiary text with
   tabular figures, 16px apart (8px in a narrow composer): how full the context is (Elanor's `Meter`, 48px, 32px narrow,

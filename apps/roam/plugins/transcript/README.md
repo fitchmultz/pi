@@ -70,8 +70,8 @@ their own entries and tool cards.
   compaction asked by hand at a time per conversation ("A compaction is already running"); "Nothing to compact yet"
   when there is nothing to cut.
 - Only its sender takes a queued message back; a message the run already took stays.
-- An archived subagent's composer says "Sending restores this subagent" to a reader who may archive; a send restores
-  it first.
+- An archived subagent's composer says "Sending restores this subagent" to a reader who may archive; a send or Retry
+  restores it first.
 - A send carries at most 100 mentions.
 - What shows a session marks it read (its view, the coding app's frame); the transcript only reports what showed.
 - After a model or thinking change, a send waits for the worker to apply it. If that fails, the draft comes back with the reason.
