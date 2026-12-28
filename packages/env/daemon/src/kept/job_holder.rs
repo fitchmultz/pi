@@ -530,6 +530,9 @@ impl Holder {
     }
 
     fn remove_within(&self, state: MutexGuard<'_, State>, budget: Duration) -> Result<(), Failure> {
+        if state.closing {
+            return Err(busy());
+        }
         drop(state);
         // Retry a transiently contended claim before touching closing so non-remove requests stay accepted.
         let deadline = Instant::now() + budget;
