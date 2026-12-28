@@ -13,7 +13,7 @@ import {
 import { useMemo } from "react";
 import type { McpTransport } from "./contract.ts";
 import { messages } from "./messages.ts";
-import { type ConfigRow, configRows, draftOf, type TransportDraft } from "./transport-draft.ts";
+import { type ConfigRow, configRows, draftOf, originOf, type TransportDraft } from "./transport-draft.ts";
 
 /** The rows: see the file's head. */
 export function TransportFields({
@@ -25,9 +25,14 @@ export function TransportFields({
 }) {
 	const { t } = useMessages(messages);
 	const rows = configRows(value);
+	const allRows = value.kind === "stdio" ? (value.env ?? []) : (value.headers ?? []);
 	const update = (next: readonly ConfigRow[]) => {
 		if (value.kind === "stdio") return onChange({ ...value, env: next });
-		onChange({ ...value, headers: next });
+		const origin = originOf(value.url);
+		const hidden = (value.headers ?? []).filter(
+			(row) => row.inheritedOrigin !== undefined && row.inheritedOrigin !== origin,
+		);
+		onChange({ ...value, headers: [...hidden, ...next] });
 	};
 	const options = useMemo(
 		() => [
@@ -115,12 +120,10 @@ export function TransportFields({
 			<RowList>
 				<ActionRow
 					label={t(value.kind === "http" ? "addHeader" : "addEnv")}
-					onChoose={() =>
-						update([
-							...rows,
-							{ id: (rows.at(-1)?.id ?? -1) + 1, name: "", useSecret: false, literal: "", secret: "", key: "" },
-						])
-					}
+					onChoose={() => {
+						const id = allRows.reduce((max, row) => Math.max(max, row.id), -1) + 1;
+						update([...rows, { id, name: "", useSecret: false, literal: "", secret: "", key: "" }]);
+					}}
 				/>
 			</RowList>
 		</>
