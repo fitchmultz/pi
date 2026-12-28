@@ -11,7 +11,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { defineFacet } from "@earendil-works/pi-roam/v1";
+import { defineFacet, Locate } from "@earendil-works/pi-roam/v1";
 import { componentPage } from "@earendil-works/pi-roam/v1/testing/component";
 import { type Command, pageHold, plugin, useCommand } from "@earendil-works/pi-roam/v1/web";
 import { TitleBarItem } from "@earendil-works/pi-roam/v1/web/chrome";
@@ -162,5 +162,42 @@ describe("the frame", () => {
 		assert.equal(inset(), "", "inset with no app");
 		// No app to pin: the address stays as it is.
 		assert.equal(here(), "/");
+	});
+
+	it("draws a loading shell with the connection status while the first address loads, then the page", async () => {
+		const { page } = await chromePage({ address: "/", gate: "default-app" });
+		await drawn("[data-shell-loading]", "the loading shell");
+		assert.equal(document.querySelector<HTMLElement>("[data-frame]")?.dataset.frame, "loading");
+		assert.equal(document.querySelector("[data-top-bar], [data-corner-button], [data-title-bar]"), null);
+		const shell = document.querySelector("[data-shell-loading]");
+		assert.equal(shell?.textContent, "Loading…");
+		assert.equal(shell?.querySelector("svg") !== null, true);
+		const status = shell?.querySelector("output");
+		assert.equal(status?.textContent, "");
+		assert.equal(status?.hasAttribute("data-connection"), false);
+		page.frames.release();
+		await waitFor(() => assert.equal(document.querySelector("[data-shell-loading]"), null, "the shell leaves"));
+		await drawn("[data-top-bar]", "the bar");
+		await drawn('[data-app="roam-test-app.global"]', "the app");
+	});
+
+	it("says a page whose location couldn't be read, with its error and what to do", async () => {
+		const { page, tree } = await chromePage({ address: "/?app=roam-test-app.global" });
+		await drawn('[data-app="roam-test-app.global"]', "the app");
+		page.calls.refuseHolds(Locate, "The places couldn't be read.");
+		push(`/w/${tree.PI}/${tree.A}/${tree.C}?app=roam-test-app.app`);
+		await drawn("[data-things-page-failed]", "the failed page");
+		const failed = document.querySelector("[data-things-page-failed]");
+		assert.equal(failed?.getAttribute("role"), "alert");
+		assert.equal(failed?.textContent?.includes("This page couldn't load."), true);
+		assert.equal(failed?.textContent?.includes("The places couldn't be read."), true);
+		assert.equal(
+			failed?.textContent?.includes(
+				"Reload this page to try again. If it keeps failing, on the computer Pi runs on, pi-roam status and the server's log say what failed.",
+			),
+			true,
+		);
+		assert.equal(document.querySelector("[data-error-line]"), null);
+		assert.equal(document.querySelector("[data-top-bar]") !== null, true, "the bar stays");
 	});
 });

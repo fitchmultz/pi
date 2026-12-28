@@ -7,7 +7,8 @@
 // component: a move inside it doesn't blank or rebuild it. It renders again only when its props change, not at each
 // change of the frame's own (its bar, a sheet).
 
-import { Settings, useHostedRoute } from "@earendil-works/pi-roam/v1/web";
+import { EmptyState } from "@earendil-works/elanor-react";
+import { Settings, useHostedRoute, useMessages } from "@earendil-works/pi-roam/v1/web";
 import {
 	NamedCommandScope,
 	PageCurrent,
@@ -16,9 +17,9 @@ import {
 	usePageStep,
 } from "@earendil-works/pi-roam/v1/web/kit";
 import { useMemo } from "react";
-import { ErrorLine } from "./error-line.tsx";
 import { HostedShown } from "./hosted-view.tsx";
 import { NotAvailable, NoView } from "./not-available.tsx";
+import { page as messages } from "./page-messages.ts";
 
 /**
  * The page it is given: what the page still draws, as its frame follows the rule; `current`, whether it is the page
@@ -43,12 +44,28 @@ function Drawn({ page, current }: { readonly page: PageShown; readonly current: 
 		case "unavailable":
 			return <NotAvailable />;
 		case "failed":
-			return <ErrorLine text={page.error} />;
+			return <PageFailed error={page.error} />;
 		case "app":
 			return <App current={current} page={page} />;
 		case "target":
 			return <Shown current={current} page={page} />;
 	}
+}
+
+/** A page whose location couldn't be read: its words, and what to do about them. */
+function PageFailed({ error }: { readonly error: string }) {
+	const { t } = useMessages(messages);
+	return (
+		<EmptyState.Root data-things-page-failed="" role="alert">
+			<EmptyState.Body>
+				<EmptyState.Copy>
+					<EmptyState.Title level={2}>{t("pageFailed")}</EmptyState.Title>
+					<EmptyState.Description>{error}</EmptyState.Description>
+					<EmptyState.Description>{t("pageFailedRecovery")}</EmptyState.Description>
+				</EmptyState.Copy>
+			</EmptyState.Body>
+		</EmptyState.Root>
+	);
 }
 
 /** The app drawing the main area, its changes at the same path (or home) with it pinned as the address names it. */
