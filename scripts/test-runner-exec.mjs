@@ -1,9 +1,9 @@
 // Run isolated test commands with bounded cleanup. In non-TTY sessions this
-// process is test.sh's PID and holds the lifeline; a detached guardian owns
-// the command process group so it survives the owner's process-group death.
+// process is test.sh's PID and owns an inherited IPC channel to a detached
+// guardian; the guardian owns the command process group so it survives the
+// owner's process-group death and cleans up when the IPC channel closes.
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, lstatSync, readFileSync, rmSync, statSync, unlinkSync } from "node:fs";
-import { createConnection, createServer } from "node:net";
+import { existsSync, lstatSync, readFileSync, rmSync, statSync } from "node:fs";
 import { constants as osConstants } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -30,7 +30,17 @@ const signalNumbers = osConstants.signals;
  *   hardKillPromise: Promise<void> | null;
  * }} ActiveCommand
  * @typedef {{ pid: number; identity: string | null }} TrackedProcess
+ * @typedef {({ type: "ready" } | { type: "pgid"; pgid: number } | { type: "done" })} GuardianMessage
+ * @typedef {({ type: "start" } | { type: "signal"; status: number })} OwnerMessage
  */
+
+/**
+ * @param {unknown} value
+ * @returns {value is Record<string, unknown>}
+ */
+function isRecord(value) {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
 
 /**
  * @param {unknown} error
@@ -454,78 +464,98 @@ function startCommand(program, args, env, detached) {
 }
 
 /**
- * @param {string} socketPath
- * @returns {Promise<import("node:net").Socket>}
+ * @param {unknown} value
+ * @returns {OwnerMessage | null}
  */
-function connectToOwner(socketPath) {
-	return new Promise((resolve, reject) => {
-		const socket = createConnection(socketPath);
-		/** @param {Error} error */
-		const onError = (error) => {
-			socket.off("connect", onConnect);
-			reject(error);
-		};
-		const onConnect = () => {
-			socket.off("error", onError);
-			resolve(socket);
-		};
-		socket.once("error", onError);
-		socket.once("connect", onConnect);
-	});
-}
-
-/**
- * @param {import("node:net").Socket} socket
- * @param {RunnerConfig} config
- * @param {number} configStatus
- * @param {() => boolean} isOwnerLost
- */
-function finalizeGuardian(socket, config, configStatus, isOwnerLost) {
-	const exitStatus = cleanupDirs(config, configStatus);
-	if (isOwnerLost() || !socket.writable || socket.destroyed) {
-		socket.destroy();
-		process.exit(exitStatus);
+function parseOwnerMessage(value) {
+	if (!isRecord(value) || typeof value.type !== "string") {
+		return null;
 	}
-	let exited = false;
-	const exitNow = () => {
-		if (!exited) {
-			exited = true;
-			process.exit(exitStatus);
-		}
-	};
-	socket.once("error", exitNow);
-	socket.once("close", exitNow);
-	socket.end(`status:${exitStatus}\n`, exitNow);
+	if (value.type === "start") {
+		return { type: "start" };
+	}
+	if (
+		value.type === "signal" &&
+		typeof value.status === "number" &&
+		Number.isInteger(value.status) &&
+		value.status >= 0 &&
+		value.status <= 255
+	) {
+		return { type: "signal", status: value.status };
+	}
+	return null;
+}
+
+/**
+ * @param {unknown} value
+ * @returns {GuardianMessage | null}
+ */
+function parseGuardianMessage(value) {
+	if (!isRecord(value) || typeof value.type !== "string") {
+		return null;
+	}
+	if (value.type === "ready") {
+		return { type: "ready" };
+	}
+	if (value.type === "done") {
+		return { type: "done" };
+	}
+	if (
+		value.type === "pgid" &&
+		typeof value.pgid === "number" &&
+		Number.isInteger(value.pgid) &&
+		value.pgid > 0
+	) {
+		return { type: "pgid", pgid: value.pgid };
+	}
+	return null;
+}
+
+/**
+ * @param {import("node:child_process").ChildProcess} child
+ * @param {OwnerMessage} message
+ */
+function sendGuardian(child, message) {
+	if (!child.connected) {
+		return;
+	}
+	try {
+		child.send(message, (error) => {
+			if (error) {
+				// The guardian exit event completes the run if the channel closed while sending.
+			}
+		});
+	} catch {
+		// The channel closed between checking and sending; the exit event completes the run.
+	}
 }
 
 /**
  * @param {RunnerConfig} config
- * @param {string} socketPath
+ * @param {number} status
  */
-async function runGuardian(config, socketPath) {
+function exitGuardian(config, status) {
+	process.exit(cleanupDirs(config, status));
+}
+
+/**
+ * @param {RunnerConfig} config
+ */
+async function runGuardian(config) {
 	const commands = commandsFor(config);
 	const env = commandEnvironment();
-	let socket;
-	try {
-		socket = await connectToOwner(socketPath);
-	} catch {
-		process.exit(cleanupDirs(config, 1));
-	}
 	let request = /** @type {{ status: number } | null} */ (null);
 	/** @returns {{ status: number } | null} */
 	const readRequest = () => request;
-	let firstControl = true;
 	let ownerLost = /** @type {boolean} */ (false);
 	let finishing = /** @type {boolean} */ (false);
-	const activeSocket = socket;
 	let active = /** @type {ActiveCommand | null} */ (null);
-	let buffer = "";
 	/** @type {(() => void) | null} */
-	let resolveGo = null;
+	let resolveStart = null;
 	/** @type {Promise<void>} */
-	const goPromise = new Promise((resolve) => {
-		resolveGo = () => {
-			resolveGo = null;
+	const startPromise = new Promise((resolve) => {
+		resolveStart = () => {
+			resolveStart = null;
 			resolve();
 		};
 	});
@@ -567,45 +597,38 @@ async function runGuardian(config, socketPath) {
 			});
 		}
 	};
-	/** @param {string} line */
-	const sendOwnerLine = (line) => {
-		if (
-			ownerLost ||
-			!activeSocket.writable ||
-			activeSocket.destroyed
-		) {
+	/** @param {GuardianMessage} message */
+	const sendOwner = (message) => {
+		if (ownerLost || !process.send || !process.connected) {
 			return;
 		}
+		const send = process.send.bind(process);
 		try {
-			activeSocket.write(line);
+			send(message, (error) => {
+				if (error) {
+					markOwnerLost();
+				}
+			});
 		} catch {
-			// The owner disappeared while writing.
+			markOwnerLost();
 		}
 	};
-	activeSocket.on("data", (chunk) => {
-		buffer += chunk.toString("utf8");
-		while (buffer.length > 0) {
-			const byte = buffer[0];
-			buffer = buffer.slice(1);
-			if (firstControl) {
-				firstControl = false;
-				if (byte === "g") {
-					resolveGo?.();
-				} else if (byte === "t") {
-					setRequest(143);
-				} else if (byte === "i") {
-					setRequest(130);
-				}
-			} else if (byte === "t") {
-				setRequest(143);
-			} else if (byte === "i") {
-				setRequest(130);
-			}
+	process.on("message", (/** @type {unknown} */ value) => {
+		const message = parseOwnerMessage(value);
+		if (message === null) {
+			return;
 		}
+		if (message.type === "start") {
+			resolveStart?.();
+			return;
+		}
+		setRequest(message.status);
 	});
-	activeSocket.on("end", markOwnerLost);
-	activeSocket.on("close", markOwnerLost);
-	activeSocket.on("error", markOwnerLost);
+	process.on("disconnect", markOwnerLost);
+	if (!process.connected || !process.send) {
+		markOwnerLost();
+	}
+	sendOwner({ type: "ready" });
 
 	/**
 	 * @param {string[]} args
@@ -625,7 +648,7 @@ async function runGuardian(config, socketPath) {
 		const command = startCommand(program, args.slice(1), env, true);
 		active = command;
 		if (command.pid !== undefined) {
-			sendOwnerLine(`P ${command.pid}\n`);
+			sendOwner({ type: "pgid", pgid: command.pid });
 		}
 		try {
 			const first = await Promise.race([
@@ -667,24 +690,24 @@ async function runGuardian(config, socketPath) {
 			return { status: first.status, stopped: false };
 		} finally {
 			active = null;
-			sendOwnerLine("D\n");
+			sendOwner({ type: "done" });
 		}
 	};
 
 	try {
 		const start = await Promise.race([
-			goPromise.then(() => ({ kind: "go", status: 0 })),
+			startPromise.then(() => ({ kind: "start", status: 0 })),
 			requestPromise.then(() => ({ kind: "signal", status: request?.status ?? 1 })),
 			ownerLostPromise.then(() => ({ kind: "lost", status: 1 })),
 		]);
 		if (start.kind === "lost") {
 			finishing = true;
-			finalizeGuardian(activeSocket, config, 1, () => true);
+			exitGuardian(config, 1);
 			return;
 		}
 		if (start.kind === "signal") {
 			finishing = true;
-			finalizeGuardian(activeSocket, config, start.status, () => ownerLost);
+			exitGuardian(config, start.status);
 			return;
 		}
 		let status = 0;
@@ -707,7 +730,7 @@ async function runGuardian(config, socketPath) {
 			}
 		}
 		finishing = true;
-		finalizeGuardian(activeSocket, config, status, () => ownerLost);
+		exitGuardian(config, status);
 	} catch (error) {
 		process.stderr.write(`${errorMessage(error)}\n`);
 		if (active !== null) {
@@ -715,7 +738,7 @@ async function runGuardian(config, socketPath) {
 			await waitForExit(active, 1_000);
 		}
 		finishing = true;
-		finalizeGuardian(activeSocket, config, 1, () => ownerLost);
+		exitGuardian(config, 1);
 	}
 }
 
@@ -723,138 +746,32 @@ async function runGuardian(config, socketPath) {
  * @param {RunnerConfig} config
  */
 async function runLifelineOwner(config) {
-	const socketPath = join(config.tmuxTmpdir, "lifeline.sock");
 	let requestedStatus = /** @type {number | null} */ (null);
 	/** @returns {number | null} */
 	const readRequestedStatus = () => requestedStatus;
-	let requestedByte = "g";
-	/** @type {import("node:net").Socket | null} */
-	let socket = null;
 	let activeCommandPgid = /** @type {number | null} */ (null);
-	/** @type {import("node:net").Server | null} */
-	let server = null;
-	let buffer = "";
-	let statusSettled = false;
-	/** @type {((status: number | null) => void) | null} */
-	let resolveStatus = null;
-	/** @type {Promise<number | null>} */
-	const statusPromise = new Promise((resolve) => {
-		resolveStatus = resolve;
-	});
-	/** @param {number | null} status */
-	const settleStatus = (status) => {
-		if (statusSettled) {
-			return;
-		}
-		statusSettled = true;
-		resolveStatus?.(status);
-	};
-	/** @param {number} status @param {"t" | "i"} byte */
-	const noteSignal = (status, byte) => {
-		if (readRequestedStatus() !== null) {
+	/** @type {import("node:child_process").ChildProcess | null} */
+	let guardian = null;
+	/** @param {number} status */
+	const noteSignal = (status) => {
+		if (requestedStatus !== null) {
 			return;
 		}
 		requestedStatus = status;
-		requestedByte = byte;
-		if (socket !== null && !socket.destroyed && socket.writable) {
-			socket.write(byte);
+		if (guardian !== null) {
+			sendGuardian(guardian, { type: "signal", status });
 		}
 	};
-	process.on("SIGINT", () => noteSignal(130, "i"));
-	process.on("SIGTERM", () => noteSignal(143, "t"));
-	/** @type {(() => void) | null} */
-	let resolveConnection = null;
-	/** @type {Promise<void>} */
-	const connectionPromise = new Promise((resolve) => {
-		resolveConnection = () => {
-			resolveConnection = null;
-			resolve();
-		};
-	});
-	/** @type {(() => void) | null} */
-	let resolveGuardianExit = null;
-	/** @type {Promise<void>} */
-	const guardianExitPromise = new Promise((resolve) => {
-		resolveGuardianExit = () => {
-			resolveGuardianExit = null;
-			resolve();
-		};
-	});
-	server = createServer((connection) => {
-		if (socket !== null) {
-			connection.destroy();
-			return;
-		}
-		socket = connection;
-		try {
-			unlinkSync(socketPath);
-		} catch {
-			// The socket may already be removed by cleanup.
-		}
-		server?.close();
-		connection.on("data", (chunk) => {
-			buffer += chunk.toString("utf8");
-			for (;;) {
-				const newline = buffer.indexOf("\n");
-				if (newline < 0) {
-					break;
-				}
-				const line = buffer.slice(0, newline).trim();
-				buffer = buffer.slice(newline + 1);
-				const commandMatch = /^P (\d+)$/.exec(line);
-				if (commandMatch !== null) {
-					const value = Number(commandMatch[1]);
-					if (Number.isInteger(value) && value > 0) {
-						activeCommandPgid = value;
-					}
-					continue;
-				}
-				if (line === "D") {
-					activeCommandPgid = null;
-					continue;
-				}
-				const match = /^status:(\d+)$/.exec(line);
-				if (match !== null) {
-					const value = Number(match[1]);
-					if (Number.isInteger(value) && value >= 0 && value <= 255) {
-						settleStatus(value);
-					}
-				}
-			}
-		});
-		connection.on("end", () => settleStatus(null));
-		connection.on("close", () => settleStatus(null));
-		connection.on("error", () => settleStatus(null));
-		if (!connection.destroyed && connection.writable) {
-			connection.write(readRequestedStatus() === null ? "g" : requestedByte);
-		}
-		resolveConnection?.();
-	});
-	try {
-		await new Promise((resolve, reject) => {
-			server.once("error", reject);
-			server.listen(socketPath, () => {
-				server.off("error", reject);
-				resolve(undefined);
-			});
-		});
-	} catch {
-		process.exit(cleanupDirs(config, 1));
+	process.on("SIGINT", () => noteSignal(130));
+	process.on("SIGTERM", () => noteSignal(143));
+	if (requestedStatus !== null) {
+		process.exit(cleanupDirs(config, requestedStatus));
 	}
-	server.on("error", (/** @type {unknown} */ error) => {
-		process.stderr.write(`${errorMessage(error)}\n`);
-	});
-	const earlyStatus = readRequestedStatus();
-	if (earlyStatus !== null) {
-		server.close();
-		process.exit(cleanupDirs(config, earlyStatus));
-	}
-	const guardian = spawn(
+	const child = spawn(
 		process.execPath,
 		[
 			scriptPath,
 			"guardian",
-			socketPath,
 			config.testRoot,
 			config.tempParent,
 			config.tmuxTmpdir,
@@ -864,33 +781,88 @@ async function runLifelineOwner(config) {
 		],
 		{
 			detached: true,
-			stdio: ["inherit", "inherit", "inherit"],
+			stdio: ["inherit", "inherit", "inherit", "ipc"],
 			env: process.env,
 		},
 	);
-	guardian.once("exit", () => resolveGuardianExit?.());
-	guardian.once("error", () => resolveGuardianExit?.());
-	const connected = await Promise.race([
-		connectionPromise.then(() => true),
-		guardianExitPromise.then(() => false),
+	guardian = child;
+	/** @type {(() => void) | null} */
+	let resolveReady = null;
+	/** @type {Promise<void>} */
+	const readyPromise = new Promise((resolve) => {
+		resolveReady = () => {
+			resolveReady = null;
+			resolve();
+		};
+	});
+	let exited = false;
+	/** @type {{ code: number | null; signal: NodeJS.Signals | null }} */
+	let exitResult = { code: null, signal: null };
+	/** @type {(() => void) | null} */
+	let resolveExit = null;
+	/** @type {Promise<void>} */
+	const exitPromise = new Promise((resolve) => {
+		resolveExit = () => {
+			resolveExit = null;
+			resolve();
+		};
+	});
+	/** @param {number | null} code @param {NodeJS.Signals | null} signal */
+	const finishExit = (code, signal) => {
+		if (exited) {
+			return;
+		}
+		exited = true;
+		exitResult = { code, signal };
+		resolveExit?.();
+	};
+	child.once("exit", finishExit);
+	child.once("error", (error) => {
+		process.stderr.write(`${errorMessage(error)}\n`);
+		finishExit(null, null);
+	});
+	child.on("message", (/** @type {unknown} */ value) => {
+		const message = parseGuardianMessage(value);
+		if (message === null) {
+			return;
+		}
+		if (message.type === "ready") {
+			const requested = readRequestedStatus();
+			sendGuardian(child, requested !== null ? { type: "signal", status: requested } : { type: "start" });
+			resolveReady?.();
+			return;
+		}
+		if (message.type === "pgid") {
+			activeCommandPgid = message.pgid;
+			return;
+		}
+		activeCommandPgid = null;
+	});
+	const didBecomeReady = await Promise.race([
+		readyPromise.then(() => true),
+		exitPromise.then(() => false),
 	]);
-	if (!connected) {
-		server.close();
-		process.exit(cleanupDirs(config, readRequestedStatus() ?? 1));
-	}
-	const status = await statusPromise;
-	await guardianExitPromise;
-	if (status === null) {
+	if (!didBecomeReady) {
 		if (activeCommandPgid !== null) {
 			await hardKillGroup(activeCommandPgid);
 		}
 		process.exit(cleanupDirs(config, readRequestedStatus() ?? 1));
 	}
+	await exitPromise;
+	if (activeCommandPgid !== null) {
+		await hardKillGroup(activeCommandPgid);
+	}
+	let status = 1;
+	if (exitResult.code !== null) {
+		status = exitResult.code;
+	} else if (exitResult.signal !== null) {
+		status = 128 + signalNumbers[exitResult.signal];
+	}
 	const requested = readRequestedStatus();
 	if (requested !== null) {
-		process.exit(requested);
+		status = requested;
 	}
-	process.exit(status);
+	process.exit(cleanupDirs(config, status));
 }
 
 /**
@@ -968,7 +940,7 @@ async function killDirectCommand(active) {
 
 /**
  * TTY and Windows keep the command in the caller's foreground process group:
- * no detached guardian or socket, so terminal Ctrl-C and job control behave
+ * no detached guardian or IPC channel, so terminal Ctrl-C and job control behave
  * exactly as a direct command.
  * @param {RunnerConfig} config
  */
@@ -1062,12 +1034,8 @@ async function runDirect(config) {
 async function main() {
 	const argv = process.argv.slice(2);
 	if (argv[0] === "guardian") {
-		const config = parseConfig(argv.slice(2));
-		const socketPath = argv[1];
-		if (socketPath === undefined) {
-			throw new Error("Missing lifeline socket path.");
-		}
-		await runGuardian(config, socketPath);
+		const config = parseConfig(argv.slice(1));
+		await runGuardian(config);
 		return;
 	}
 	const streamMode = argv[0];
