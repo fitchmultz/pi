@@ -11,6 +11,8 @@ use serde_json::{Value, json};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, Write};
 use std::path::PathBuf;
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -61,6 +63,8 @@ struct Holder {
     state: Mutex<State>,
     changed: Condvar,
     events: Sender<Message>,
+    #[cfg(test)]
+    claim_retries: AtomicUsize,
 }
 
 struct Running {
@@ -248,6 +252,8 @@ fn run(folder: PathBuf, file: &str, json: Value) -> Result<(), Failure> {
         }),
         changed: Condvar::new(),
         events,
+        #[cfg(test)]
+        claim_retries: AtomicUsize::new(0),
     };
     let mode = if fresh {
         // Publish ownership before creating or truncating the caller's log. Never undo it after that point.
@@ -523,11 +529,26 @@ impl Holder {
         self.remove_within(state, CLAIM_RETRY_BUDGET)
     }
 
-    fn remove_within(
-        &self,
-        mut state: MutexGuard<'_, State>,
-        budget: Duration,
-    ) -> Result<(), Failure> {
+    fn remove_within(&self, state: MutexGuard<'_, State>, budget: Duration) -> Result<(), Failure> {
+        drop(state);
+        // Retry a transiently contended claim before touching closing so non-remove requests stay accepted.
+        let deadline = Instant::now() + budget;
+        loop {
+            match self.ensure_claim() {
+                ClaimState::Owned => break,
+                ClaimState::Lost => return Ok(()),
+                ClaimState::Retry => {
+                    #[cfg(test)]
+                    self.claim_retries.fetch_add(1, Ordering::SeqCst);
+                    let now = Instant::now();
+                    if now >= deadline {
+                        return Err(busy());
+                    }
+                    thread::sleep(CLAIM_RETRY.min(deadline.saturating_duration_since(now)));
+                }
+            }
+        }
+        let mut state = self.state.lock().unwrap();
         if state.closing {
             return Err(busy());
         }
@@ -556,6 +577,8 @@ impl Holder {
                 ClaimState::Lost => return Ok(()),
                 ClaimState::Retry => {
                     drop(claim);
+                    #[cfg(test)]
+                    self.claim_retries.fetch_add(1, Ordering::SeqCst);
                     let now = Instant::now();
                     if now >= deadline {
                         let mut state = self.state.lock().unwrap();
@@ -716,6 +739,8 @@ impl Holder {
                 }
                 ClaimState::Lost => break,
                 ClaimState::Retry => {
+                    #[cfg(test)]
+                    self.claim_retries.fetch_add(1, Ordering::SeqCst);
                     let left = remaining(ended_at, now());
                     if left.is_zero() {
                         break;
@@ -963,6 +988,7 @@ mod tests {
             }),
             changed: Condvar::new(),
             events,
+            claim_retries: AtomicUsize::new(0),
         });
         (holder, folder, file, listener)
     }
@@ -1006,24 +1032,12 @@ mod tests {
             let claim_path = claim_path.clone();
             thread::spawn(move || {
                 let deadline = Instant::now() + Duration::from_secs(2);
-                loop {
-                    if holder.state.try_lock().is_ok_and(|state| state.closing) {
-                        break;
-                    }
+                while holder.claim_retries.load(Ordering::SeqCst) == 0 {
                     assert!(
                         Instant::now() < deadline,
-                        "removal did not commit to closing while retrying the claim"
+                        "removal did not retry the contended claim"
                     );
-                    thread::sleep(Duration::from_millis(1));
-                }
-                // Keep the replacement claim locked past one retry tick so removal enters its retry loop.
-                let hold = Instant::now();
-                while hold.elapsed() < CLAIM_RETRY + Duration::from_millis(20) {
-                    assert!(
-                        holder.state.try_lock().is_ok(),
-                        "removal held state while retrying the claim"
-                    );
-                    thread::sleep(Duration::from_millis(1));
+                    thread::yield_now();
                 }
                 assert!(folder.exists());
                 assert!(claim_path.exists());
@@ -1145,30 +1159,30 @@ mod tests {
         let (holder, folder, file, _listener) = finished_holder(&scope, id);
         let claim_path = place::claim(&folder, &file);
         let metadata_path = place::metadata(&folder, &file);
-        fs::remove_file(&claim_path).unwrap();
-        let temporary = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .open(&claim_path)
-            .unwrap();
-        temporary.try_lock().unwrap();
+        holder.state.lock().unwrap().sending = 1;
         let first = {
             let holder = holder.clone();
             thread::spawn(move || holder.remove(holder.state.lock().unwrap()))
         };
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            if holder.state.try_lock().is_ok_and(|state| state.closing) {
+            let closing = holder.state.lock().unwrap().closing;
+            if closing {
                 break;
             }
             assert!(Instant::now() < deadline, "removal did not start");
             thread::sleep(Duration::from_millis(1));
         }
-        let error = holder.remove(holder.state.lock().unwrap()).unwrap_err();
+        let error = holder
+            .remove_within(holder.state.lock().unwrap(), Duration::from_millis(50))
+            .unwrap_err();
         assert_eq!(error.code, "EBUSY");
         assert!(holder.state.lock().unwrap().closing);
-        drop(temporary);
+        {
+            let mut state = holder.state.lock().unwrap();
+            state.sending = 0;
+        }
+        holder.changed.notify_all();
         first.join().unwrap().unwrap();
         assert!(!folder.exists());
         assert!(!claim_path.exists());
@@ -1189,24 +1203,12 @@ mod tests {
                 .to_string(),
         )
         .unwrap();
-        fs::remove_file(&claim_path).unwrap();
-        let temporary = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .open(&claim_path)
-            .unwrap();
-        temporary.try_lock().unwrap();
         {
             let mut state = holder.state.lock().unwrap();
             state.job["state"] = json!("running");
             state.job["endedAt"] = Value::Null;
             state.sending = 1;
         }
-        let finishing = {
-            let holder = holder.clone();
-            thread::spawn(move || holder.finish("exited", None, None))
-        };
         let removing = {
             let holder = holder.clone();
             thread::spawn(move || {
@@ -1215,14 +1217,33 @@ mod tests {
         };
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            if holder.state.try_lock().is_ok_and(|state| state.closing) {
+            let closing = holder.state.lock().unwrap().closing;
+            if closing {
                 break;
             }
             assert!(Instant::now() < deadline, "removal did not start");
             thread::sleep(Duration::from_millis(1));
         }
-        // Keep the drain pending long enough for finish to observe the tentative closing state.
-        thread::sleep(Duration::from_millis(50));
+        fs::remove_file(&claim_path).unwrap();
+        let temporary = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&claim_path)
+            .unwrap();
+        temporary.try_lock().unwrap();
+        let finishing = {
+            let holder = holder.clone();
+            thread::spawn(move || holder.finish("exited", None, None))
+        };
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while holder.claim_retries.load(Ordering::SeqCst) == 0 {
+            assert!(
+                Instant::now() < deadline,
+                "finish did not retry the contended claim while closing"
+            );
+            thread::yield_now();
+        }
         {
             let mut state = holder.state.lock().unwrap();
             state.sending = 0;
@@ -1487,6 +1508,7 @@ mod tests {
             }),
             changed: Condvar::new(),
             events,
+            claim_retries: AtomicUsize::new(0),
         });
         let stop = folder.join("stop");
         let ready = folder.join("ready");
