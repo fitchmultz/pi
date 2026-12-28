@@ -555,7 +555,16 @@ impl Holder {
         loop {
             match self.ensure_claim() {
                 ClaimState::Owned => break,
-                ClaimState::Lost => return Ok(()),
+                ClaimState::Lost => {
+                    #[cfg(test)]
+                    if let Some(notify) = self.remove_commit_hook.lock().unwrap().take() {
+                        let _ = notify.send(());
+                    }
+                    if self.state.lock().unwrap().closing {
+                        return Err(busy());
+                    }
+                    return Ok(());
+                }
                 ClaimState::Retry => {
                     #[cfg(test)]
                     self.claim_retries.fetch_add(1, Ordering::SeqCst);
@@ -1231,6 +1240,47 @@ mod tests {
         assert!(!folder.exists());
         assert!(!claim_path.exists());
         assert!(!metadata_path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn competing_remove_observing_lost_defers_to_closing_owner() {
+        let scope = place::new_id();
+        let id = "removal-lost-closing";
+        let (holder, folder, file, _listener) = finished_holder(&scope, id);
+        let claim_path = place::claim(&folder, &file);
+        let metadata_path = place::metadata(&folder, &file);
+        let mut state = holder.state.lock().unwrap();
+        state.closing = true;
+        holder.relinquished.store(true, Ordering::SeqCst);
+        let (reached_tx, reached_rx) = mpsc::channel();
+        *holder.remove_commit_hook.lock().unwrap() = Some(reached_tx);
+        let (done_tx, done_rx) = mpsc::channel();
+        let removing = {
+            let holder = holder.clone();
+            thread::spawn(move || {
+                let result = holder.remove_within(Duration::from_millis(50));
+                let _ = done_tx.send(());
+                result
+            })
+        };
+        reached_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("removal did not observe Lost");
+        assert!(
+            matches!(
+                done_rx.recv_timeout(Duration::from_millis(100)),
+                Err(RecvTimeoutError::Timeout)
+            ),
+            "competing removal completed while the closing owner held state"
+        );
+        drop(state);
+        let error = removing.join().unwrap().unwrap_err();
+        assert_eq!(error.code, "EBUSY");
+        assert!(folder.exists());
+        assert!(claim_path.exists());
+        assert!(metadata_path.exists());
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[cfg(unix)]
