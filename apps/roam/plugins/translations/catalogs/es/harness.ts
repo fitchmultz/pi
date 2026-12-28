@@ -7,6 +7,8 @@ export const catalog = {
 	namespace: "pi.harness",
 	locale: "es",
 	messages: {
+		modelNotApplied: "Mensaje no enviado. Comprueba el modelo y el nivel de razonamiento e inténtalo de nuevo.",
+		sessionNotReady: "Mensaje no enviado. Esta sesión aún no está lista. Inténtalo de nuevo.",
 		workEnded: "El trabajo de esta sesión terminó: se archivó o se eliminó.",
 		agentTools: "Herramientas de los agentes",
 		tickSwitchesRead: "Ver qué herramientas están activadas",

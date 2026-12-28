@@ -66,6 +66,8 @@ or withdraw requests. The same roles decide for them as for people on these page
   here.
 - **This Pi** (owners): All people (each person's roles by place, groups, sign-ins; Make owner or Remove as owner, End
   sign-ins, Remove from this Pi), All groups, All invite links.
+- **A page that can't load**: the page says what couldn't be read and what to do: reload this page to try again; if it
+  keeps failing, on the computer Pi runs on, `pi-roam status` and the server's log say what failed.
 
 ## Rules
 

@@ -161,6 +161,7 @@ describe("the model picker", () => {
 		await waitFor(() => assert.ok(handle.current !== null));
 		handle.current!.open();
 		await waitFor(() => assert.notEqual(shownRows(), 0));
+		await page.loaded();
 		const alone = shownRows();
 		page.rendered("ModelRow");
 		// The next provider's models wait at the link.
@@ -198,7 +199,9 @@ describe("the model picker", () => {
 		draw(true);
 		const open = async () => {
 			await page.user.click(await drawn("[data-providers-model-trigger]"));
-			return page.screen.findByPlaceholderText<HTMLInputElement>("Search models");
+			const search = await page.screen.findByPlaceholderText<HTMLInputElement>("Search models");
+			await page.loaded();
+			return search;
 		};
 		await page.screen.findByRole("button", { name: /Model.*first/ });
 		const search = await open();
@@ -401,7 +404,8 @@ const MAIN = '[data-picker="main"]';
 const MODEL = `${MAIN} [data-providers-model-trigger]`;
 const LEVEL = `${MAIN} [data-providers-thinking]`;
 const MODELS = "[data-providers-models]";
-const SEARCH = `${MODELS} [data-providers-search]`;
+const OPEN_MODELS = `${MODELS}[data-open]`;
+const SEARCH = `${OPEN_MODELS} [data-providers-search]`;
 
 /** The main picker's choice as the page shows it (`provider/model/level`). */
 const choice = () => text("[data-choice]");
@@ -491,8 +495,8 @@ describe("the model picker on the picker page", () => {
 		assert.ok(document.querySelector(LEVEL) === null, "no reasoning: no level");
 		// A reasoning model: its level shows, kept from the choice.
 		await page.user.click(at(MODEL));
-		await drawn(`${MODELS} [data-providers-model="sonnet"]`);
-		await page.user.click(at(`${MODELS} [data-providers-model="sonnet"]`));
+		await drawn(`${OPEN_MODELS} [data-providers-model="sonnet"]`);
+		await page.user.click(at(`${OPEN_MODELS} [data-providers-model="sonnet"]`));
 		await waitFor(() => assert.equal(choice(), "a/sonnet/medium"));
 		await drawn(LEVEL);
 		// Its full name and its short form, both drawn: the narrow toolbar's CSS shows one (composer.test.ts holds which).
@@ -511,15 +515,15 @@ describe("the model picker on the picker page", () => {
 		await page.user.click(at(OPEN_HIGH));
 		await waitFor(() => assert.equal(at(LEVEL).getAttribute("aria-expanded"), "false"));
 		await page.user.click(at(MODEL));
-		await drawn(`${MODELS} [data-providers-model="sonnet"]`);
-		await page.user.click(at(`${MODELS} [data-providers-model="sonnet"]`));
+		await drawn(`${OPEN_MODELS} [data-providers-model="sonnet"]`);
+		await page.user.click(at(`${OPEN_MODELS} [data-providers-model="sonnet"]`));
 		await gone(MODELS, "the model picked again closed the list");
 		assert.equal(text("[data-changes]"), changes, "a reselect reported no change");
 		assert.equal(choice(), "a/sonnet/high");
 		// A model without reasoning keeps the level, and hides it.
 		await page.user.click(at(MODEL));
-		await drawn(`${MODELS} [data-providers-model="haiku"]`);
-		await page.user.click(at(`${MODELS} [data-providers-model="haiku"]`));
+		await drawn(`${OPEN_MODELS} [data-providers-model="haiku"]`);
+		await page.user.click(at(`${OPEN_MODELS} [data-providers-model="haiku"]`));
 		await waitFor(() => assert.equal(choice(), "a/haiku/high"));
 		await gone(LEVEL);
 		assert.deepEqual(page.moves.slice(moves), [], "the lists move no history");
@@ -539,8 +543,8 @@ describe("the model picker on the picker page", () => {
 	it("the picker names its own controls, with ids of their own", async () => {
 		const page = await open();
 		await page.user.click(at(MODEL));
-		await drawn(`${MODELS} [data-providers-model="sonnet"]`);
-		await page.user.click(at(`${MODELS} [data-providers-model="sonnet"]`));
+		await drawn(`${OPEN_MODELS} [data-providers-model="sonnet"]`);
+		await page.user.click(at(`${OPEN_MODELS} [data-providers-model="sonnet"]`));
 		await drawn(LEVEL);
 		assert.notEqual(at(MODEL).id, at(LEVEL).id, "the triggers' ids");
 		assert.ok(at(MODEL).id !== "" && at(LEVEL).id !== "", "each trigger has an id");
@@ -564,9 +568,9 @@ describe("the model picker on the picker page", () => {
 		assert.ok(document.querySelector(model) !== null, "Escape in the search left the form");
 		await page.user.click(at(model));
 		// The whole list again, no more what the search left of it.
-		await waitFor(() => assert.equal(document.querySelectorAll(`${MODELS} [data-providers-group]`).length, 2));
+		await waitFor(() => assert.equal(document.querySelectorAll(`${OPEN_MODELS} [data-providers-group]`).length, 2));
 		await page.loaded();
-		await page.user.click(at(`${MODELS} [data-providers-model="sonnet"]`));
+		await page.user.click(at(`${OPEN_MODELS} [data-providers-model="sonnet"]`));
 		await drawn(level);
 		await page.user.click(at(level));
 		await drawn(OPEN_HIGH);
@@ -576,7 +580,7 @@ describe("the model picker on the picker page", () => {
 		await page.user.click(at(model));
 		await drawn(SEARCH);
 		await page.user.type(at(SEARCH), "haiku");
-		await waitFor(() => assert.equal(shownRows(), 1));
+		await waitFor(() => assert.equal(document.querySelectorAll(`${OPEN_MODELS} [data-providers-model]`).length, 1));
 		await page.user.keyboard("{Enter}");
 		await waitFor(() => assert.equal(choice(), "a/haiku/medium", "Enter picked"));
 		assert.ok(document.querySelector(model) !== null, "Enter in the search left the form");

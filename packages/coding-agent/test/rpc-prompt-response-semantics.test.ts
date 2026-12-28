@@ -228,6 +228,35 @@ describe("RPC prompt response semantics", () => {
 		}
 	});
 
+	it("gets external usage without releasing a native save or changing journal stats", async () => {
+		const { lineHandler, cleanup, runtimeHost } = await startRpcMode({
+			withAuth: false,
+			responseDelayMs: 0,
+			extensionsResult: await createTestExtensionsResult([
+				(pi) => {
+					pi.on("session_usage", () => ({
+						sources: [{ id: "children", label: "Children", rows: [], partial: true }],
+					}));
+				},
+			]),
+		});
+		const hold = await runtimeHost.session.acquireWorkingSession();
+		try {
+			lineHandler(JSON.stringify({ id: "usage", type: "get_session_usage" }));
+			await vi.waitFor(() =>
+				expect(parseOutputLines(rpcIo.outputLines).find((line) => line.id === "usage")).toMatchObject({
+					success: true,
+					command: "get_session_usage",
+					data: { sources: [{ id: "children" }], incomplete: true, errors: [], total: { totalTokens: 0 } },
+				}),
+			);
+			hold.assertHeld();
+		} finally {
+			await hold.release();
+			await cleanup();
+		}
+	});
+
 	it("keeps readonly polls safe and preserves ordered mutations until hold release", async () => {
 		const { lineHandler, cleanup, runtimeHost } = await startRpcMode({ withAuth: true, responseDelayMs: 0 });
 		const hold = await runtimeHost.session.acquireWorkingSession();

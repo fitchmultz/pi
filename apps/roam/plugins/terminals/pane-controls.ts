@@ -4,13 +4,23 @@
 // naming none, so the pane shows the next one, not "gone". What the parts offer follows the person's access to each
 // machine as the session's machine list says it (`accessTo`): Use opens, types and kills; Read only watches.
 
-import type { Context, SessionId } from "@earendil-works/pi-roam/v1";
+import { type Context, isChordError, PluginError, type SessionId } from "@earendil-works/pi-roam/v1";
 import type { MachineAccess, MachineId } from "@earendil-works/pi-roam/v1/environments";
-import type { Action, PlainAccess, ViewRoute } from "@earendil-works/pi-roam/v1/web";
+import { type Action, messageOf, type PlainAccess, type Result, type ViewRoute } from "@earendil-works/pi-roam/v1/web";
 import { type RefObject, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { TerminalId } from "./contract.ts";
 import type { MachineRows } from "./location-words.ts";
-import type { TerminalPlace, TerminalRow, Terminals } from "./own.ts";
+import { messages } from "./messages.ts";
+import {
+	type TerminalPlace,
+	type TerminalRow,
+	type Terminals,
+	TMUX_ATTACH_CHANGED,
+	TMUX_ATTACH_FAILED,
+	TMUX_ATTACH_GONE,
+	TMUX_MISSING,
+	type TmuxTarget,
+} from "./own.ts";
 import { cellsFor } from "./screen.ts";
 import type { SessionWhere } from "./session-location.ts";
 import { schemeOf } from "./terminal-theme.ts";
@@ -26,11 +36,18 @@ export type PaneControls = {
 	readonly pending: boolean;
 	/** Opens a new terminal at `at` and shows it (a step). */
 	readonly open: (at: TerminalPlace) => void;
+	/** Opens the tmux session sheet. */
+	readonly openTmuxSheet: () => void;
+	/** Opens a terminal attached to tmux target `tmux` at `at` and shows it (a step). */
+	readonly openTmux: (at: TerminalPlace, tmux: TmuxTarget) => Promise<Result<TerminalId>>;
 	/** Shows `terminal` (a step). */
 	readonly show: (terminal: TerminalId) => void;
 	/** Kills `row`'s terminal (removes it once ended); answers busy first while a job runs in it. */
 	readonly kill: (row: TerminalRow) => void;
-	/** Opens a new terminal where ended `row` ran, in its place. */
+	/**
+	 * Opens a new terminal in ended `row`'s place: a tmux row reattaches to its saved session, falling back to a fresh
+	 * shell where `row` ran when that session is gone or can't be verified.
+	 */
 	readonly again: (row: TerminalRow) => void;
 };
 
@@ -57,6 +74,8 @@ export type PaneSetup = {
 	readonly body: RefObject<HTMLElement | null>;
 	readonly where: SessionWhere;
 	readonly machines: MachineRows | undefined;
+	/** Opens the tmux session sheet. */
+	readonly openTmuxSheet: () => void;
 };
 
 /** A terminal Kill found busy, by id: the job in front of its shell (`""`: the machine can't tell whether one runs). */
@@ -76,7 +95,7 @@ export function usePaneControls(setup: PaneSetup): {
 	readonly busy: Busy | undefined;
 	readonly answered: () => void;
 } {
-	const { session, terminals, action, route, body, where, machines } = setup;
+	const { session, terminals, action, route, body, where, machines, openTmuxSheet } = setup;
 	const { pending, run } = action;
 	const [busy, setBusy] = useState<Busy>();
 	// The terminal shown now, as a visit: a new one at each switch, none once the pane is gone. A terminal opened shows
@@ -97,6 +116,12 @@ export function usePaneControls(setup: PaneSetup): {
 			const scheme = box === null ? {} : { scheme: schemeOf(box) };
 			return (await terminals.open({ at, size, ...scheme }, ctx)).terminal;
 		};
+		const openNewTmux = async (at: TerminalPlace, tmux: TmuxTarget, ctx: Context) => {
+			const box = body.current;
+			const size = box === null ? DEFAULT_SIZE : cellsFor(box);
+			const scheme = box === null ? {} : { scheme: schemeOf(box) };
+			return (await terminals.openTmux({ at, tmux, size, ...scheme }, ctx)).terminal;
+		};
 		return {
 			session,
 			where,
@@ -106,6 +131,13 @@ export function usePaneControls(setup: PaneSetup): {
 				const from = visit.current;
 				const opened = await run((ctx) => openNew(at, ctx));
 				if (opened.kind === "done" && from !== undefined && visit.current === from) route.go(opened.value);
+			},
+			openTmuxSheet,
+			openTmux: async (at, tmux) => {
+				const from = visit.current;
+				const opened = await run((ctx) => openNewTmux(at, tmux, ctx));
+				if (opened.kind === "done" && from !== undefined && visit.current === from) route.go(opened.value);
+				return opened;
 			},
 			show: (terminal) => route.go(terminal),
 			kill: async (row) => {
@@ -118,7 +150,28 @@ export function usePaneControls(setup: PaneSetup): {
 			again: async (row) => {
 				const from = visit.current;
 				const again = await run(async (ctx) => {
-					const terminal = await openNew(row.location, ctx);
+					let terminal: TerminalId;
+					if (row.tmux !== undefined) {
+						try {
+							terminal = await openNewTmux(
+								{ machine: row.location.machine, folder: row.location.folder },
+								{ kind: "attach", id: row.tmux.id, name: row.tmux.name },
+								ctx,
+							);
+						} catch (error) {
+							if (!tmuxRefused(error)) throw error;
+							// The tmux session ended or isn't available: a fresh shell here is the fallback.
+							try {
+								terminal = await openNew(row.location, ctx);
+							} catch (folderError) {
+								if (!folderUnplaced(folderError)) throw folderError;
+								// The saved folder is gone or unusable: a fresh shell at the machine's home still opens.
+								terminal = await openNew({ machine: row.location.machine }, ctx);
+							}
+						}
+					} else {
+						terminal = await openNew(row.location, ctx);
+					}
 					// The ended one gives way to the new one in place: the person moved past its screen.
 					await terminals.close({ terminal: row.terminal }, ctx);
 					return terminal;
@@ -126,7 +179,7 @@ export function usePaneControls(setup: PaneSetup): {
 				if (again.kind === "done" && from !== undefined && visit.current === from) route.replace(again.value);
 			},
 		};
-	}, [session, where, machines, pending, run, terminals, route, body]);
+	}, [session, where, machines, pending, run, terminals, route, body, openTmuxSheet]);
 	const answered = useCallback(() => setBusy(undefined), []);
 	return { controls, error: action.error, busy, answered };
 }
@@ -151,4 +204,39 @@ export function opensHere(controls: PaneControls): boolean {
 export function otherMachines(controls: PaneControls): MachineRows | undefined {
 	const own = controls.where.kind === "somewhere" ? controls.where.location.machine : undefined;
 	return controls.machines?.filter((row) => row.access === "use" && row.machine !== own);
+}
+
+/**
+ * The machines a tmux session may be opened on in the session: those the person may use, the session's own first when
+ * usable, then the others in the session's machine list order.
+ */
+export function usableMachines(controls: PaneControls): MachineRows {
+	const rows = controls.machines?.filter((row) => row.access === "use") ?? [];
+	const own = controls.where.kind === "somewhere" ? controls.where.location.machine : undefined;
+	const at = own === undefined ? -1 : rows.findIndex((row) => row.machine === own);
+	const first = at > 0 ? rows[at] : undefined;
+	return first === undefined ? rows : [first, ...rows.slice(0, at), ...rows.slice(at + 1)];
+}
+
+/** The tmux attach refusals that fall back to a fresh shell (tmux absent, session gone or changed, unverifiable). */
+const TMUX_ATTACH_REFUSALS: ReadonlySet<string> = new Set([
+	TMUX_MISSING,
+	TMUX_ATTACH_GONE,
+	TMUX_ATTACH_CHANGED,
+	TMUX_ATTACH_FAILED,
+]);
+
+/** Whether `error` is a tmux attach refusal that a fresh shell can replace; other open failures keep the ended row. */
+function tmuxRefused(error: unknown): boolean {
+	return error instanceof PluginError && TMUX_ATTACH_REFUSALS.has(error.code);
+}
+
+/** The terminal server's refusals for a folder that is missing, not a folder, or unreadable. */
+const FOLDER_REFUSALS: ReadonlySet<string> = new Set(["folderMissing", "notAFolder", "folderUnreadable"]);
+
+/** Whether `error` is the terminal server refusing the saved folder as missing, not a folder, or unreadable. */
+function folderUnplaced(error: unknown): boolean {
+	if (!isChordError(error, "invalid") || error.reason !== "args") return false;
+	const message = messageOf(error);
+	return message !== undefined && message.namespace === messages.namespace && FOLDER_REFUSALS.has(message.key);
 }

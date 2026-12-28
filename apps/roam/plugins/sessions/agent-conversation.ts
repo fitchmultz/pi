@@ -31,9 +31,16 @@ import { MENTIONS_MAX, type MentionPart } from "@earendil-works/pi-roam/v1/menti
 import { admitBySessionAccess, type Conversation, type ConversationView } from "@earendil-works/pi-roam/v1/worker";
 import { type OpenHarness, SessionHarness } from "@earendil-works/pi-roam/v1/worker/harness";
 import { Expansion } from "@earendil-works/pi-roam/v1/worker/mentions";
-import { chatDigest, chatMentions, markHeard, mentionsOwnAgent, writeChat } from "./chat.ts";
+import { chatDigest, chatMentions, markHeard, writeChat } from "./chat.ts";
 import { cancelCompaction } from "./compaction-cancel.ts";
-import { AgentConversation, type EntriesQuery, type MediaRef, SAID_MAX, type SendPart } from "./contract.ts";
+import {
+	AgentConversation,
+	type EntriesQuery,
+	type MediaRef,
+	mentionsOwnAgent,
+	SAID_MAX,
+	type SendPart,
+} from "./contract.ts";
 import { compactByHand } from "./hand-compaction.ts";
 import { entryContent, mediaBytes, mediaInfo, mediaPart, shownEntry, viewMapper } from "./media-references.ts";
 import { messages } from "./messages.ts";
@@ -146,7 +153,7 @@ export function serveAgentConversation(host: FacetHost<PiRoamPrincipal>): void {
 					return mediaBytes(part, range, blobs);
 				},
 				// A request id is its sender's own: two people who pick the same id both send, one person's retry once.
-				submit: async ({ parts, whenBusy, to, requestId, maxTurns }, ctx) => {
+				submit: async ({ parts, whenBusy, to, requestId, maxTurns, expectedModel }, ctx) => {
 					const author = authorOf(ctx.principal);
 					const { text, mentions } = said(parts);
 					const { harness, conversation: opened } = await open(ctx);
@@ -173,6 +180,7 @@ export function serveAgentConversation(host: FacetHost<PiRoamPrincipal>): void {
 							requestId: request,
 							author,
 							whenBusy,
+							...(expectedModel === undefined ? {} : { expectedModel }),
 							...(maxTurns === undefined ? {} : { maxTurns }),
 							...(chat === undefined ? {} : { chat: chat.digest }),
 							// Expanded inside the submit, once ready: one readiness and one deadline for the send.
@@ -187,6 +195,22 @@ export function serveAgentConversation(host: FacetHost<PiRoamPrincipal>): void {
 					);
 					if (chat !== undefined) await markHeard(opened, chat.upTo, ctx);
 					return null;
+				},
+				// Continues an idle conversation after a failed run without duplicating the user's message.
+				continueRun: async ({ expectedModel }, ctx) => {
+					authorOf(ctx.principal);
+					const { harness } = await open(ctx);
+					await harness.continueRun(conversation, expectedModel === undefined ? {} : { expectedModel }, ctx);
+					return null;
+				},
+				// Whether the caller's request id was already admitted (an input or a chat write): a page load uses this
+				// rather than retrying a send Durable has; another person's id never answers for theirs.
+				sent: async ({ requestId }, ctx) => {
+					const author = authorOf(ctx.principal);
+					const { conversation: opened } = await open(ctx);
+					const request = `sessions:${author.person}:${requestId}`;
+					const record = await opened.commit((tx) => tx.submissionByRequest(id, request), ctx);
+					return record !== undefined;
 				},
 				// Only its sender: the queued input's author is the caller (by person, so any of their sign-ins). Read from
 				// the followed view, which the page offered it from: an input placed or withdrawn since is not in it

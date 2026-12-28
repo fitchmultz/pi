@@ -5,7 +5,7 @@
 // them), else in its own process (no Pi running, or `--release`), saying how to install it.
 
 import { readFile, realpath } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import {
 	appendedPath,
@@ -175,27 +175,39 @@ async function offline(
 	return { output: lines.map((line) => `${line}\n`).join(""), code: 0 };
 }
 
+/** A release manifest's `file:` spec made absolute from its install folder, where its tarballs are named from. */
+function releaseSpec(install: string, spec: string): string {
+	return spec.startsWith("file:") ? `file:${resolve(install, spec.slice("file:".length))}` : spec;
+}
+
 /**
  * Pi Roam as the local release in `release` ships it (`npm run release:roam:local`): this command's files and version
- * (the release's own command runs it), its tarball's spec and its workspace packages' as the release's consumer
- * manifest (`install/package.json`) names them, a trust boundary: a file on disk.
+ * (the release's own command runs it), its tarball's spec and its overrides as the release's consumer manifest
+ * (`install/package.json`) names them, a trust boundary: a file on disk.
  */
 async function releaseSource(release: string, pi: NewCommandPi): Promise<PiRoamSource> {
 	const path = join(resolve(pi.cwd, release), "install", "package.json");
+	const install = dirname(path);
 	const manifest = JSON.parse(await readFile(path, "utf8")) as {
 		readonly dependencies?: Readonly<Record<string, unknown>>;
 		readonly overrides?: Readonly<Record<string, unknown>>;
 	};
 	const spec = manifest.dependencies?.["@earendil-works/pi-roam"];
-	const overrides = Object.entries(manifest.overrides ?? {});
-	if (typeof spec !== "string" || overrides.some(([, override]) => typeof override !== "string"))
-		throw new Error(`pi-roam: ${path} is no local release's install: npm run release:roam:local -- --out <folder>`);
+	const invalid = new Error(
+		`pi-roam: ${path} is no local release's install: npm run release:roam:local -- --out <folder>`,
+	);
+	if (typeof spec !== "string") throw invalid;
+	const overrides: Record<string, string> = {};
+	for (const [name, override] of Object.entries(manifest.overrides ?? {})) {
+		if (typeof override !== "string") throw invalid;
+		overrides[name] = releaseSpec(install, override);
+	}
 	return {
 		kind: "release",
 		root: pi.root,
 		version: pi.version,
-		spec,
-		overrides: Object.fromEntries(overrides) as Record<string, string>,
+		spec: releaseSpec(install, spec),
+		overrides,
 	};
 }
 

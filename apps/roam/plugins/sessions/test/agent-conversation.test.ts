@@ -47,6 +47,7 @@ import {
 } from "@earendil-works/pi-roam/v1/worker";
 import type { OpenHarness } from "@earendil-works/pi-roam/v1/worker/harness";
 import {
+	CHOICE,
 	FAUX,
 	type HarnessWorld,
 	harnessFacet,
@@ -157,12 +158,14 @@ describe("admission by the agent thing's ticks", () => {
 		const writing = [
 			"abort",
 			"cancelCompaction",
+			"continueRun",
 			"entries",
 			"media",
 			"mediaInfo",
 			"read",
 			"returned",
 			"send",
+			"sent",
 			"stop",
 			"submit",
 			"take",
@@ -388,6 +391,31 @@ describe("a queued input's images", () => {
 });
 
 describe("who sends", () => {
+	it("a person's send carries the model pick through the feed while the worker still has the previous settings", async () => {
+		const ann = await s.n.person("Ann");
+		const harness = await w.harness(context);
+		await harness.ready(context);
+		const requested: string[] = [];
+		FAUX.setResponses([
+			(_context, _options, _state, model) => {
+				requested.push(model.id);
+				return fauxAssistantMessage("ok");
+			},
+		]);
+		await feeding(ann, async (feed, ctx) => {
+			const model = { ...CHOICE, model: ids.model("m2") };
+			const sending = feed.submit(
+				{ parts: ["hi"], whenBusy: "steer", requestId: "pick", expectedModel: model },
+				ctx,
+			);
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			w.settle({ ...SETTINGS, conversations: new Map([[ROOT_CONVERSATION, { model }]]) });
+			await sending;
+		});
+		await harness.durable.waitForIdle(context);
+		assert.deepEqual(requested, ["m2"]);
+	});
+
 	it("a person's send records them as its author, by id and name, the model reading their sender block", async () => {
 		const ann = await s.n.person("Ann");
 		FAUX.setResponses([fauxAssistantMessage("hello")]);
@@ -448,6 +476,25 @@ describe("who sends", () => {
 			["Ann", "Bob"],
 			"one input per sender",
 		);
+	});
+
+	it("sent answers only its caller's admitted request ids, for inputs and chat writes", async () => {
+		const ann = await s.n.person("Ann");
+		const bob = await s.n.person("Bob");
+		await feeding(ann, async (feed, ctx) => {
+			assert.equal(await feed.sent({ requestId: "r-sent" }, ctx), false, "nothing admitted yet");
+			await feed.submit({ parts: ["hello"], whenBusy: "steer", requestId: "r-sent" }, ctx);
+			assert.equal(await feed.sent({ requestId: "r-sent" }, ctx), true, "the input admitted");
+			await feed.submit({ parts: ["lunch?"], whenBusy: "steer", to: "people", requestId: "c-sent" }, ctx);
+			assert.equal(await feed.sent({ requestId: "c-sent" }, ctx), true, "the chat write admitted");
+			await feeding(bob, async (bobFeed, bobCtx) => {
+				assert.equal(
+					await bobFeed.sent({ requestId: "r-sent" }, bobCtx),
+					false,
+					"another person's id never answers",
+				);
+			});
+		});
 	});
 
 	it("the session's own worker and the server are refused: Send is a person's", async () => {

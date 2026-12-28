@@ -379,8 +379,8 @@ describe("resizing", () => {
 });
 
 describe("the declaration", () => {
-	it("changes only with its version: 1 has the resize and theme methods", () => {
+	it("changes only with its version: 3 keeps each terminal's tmux session", () => {
 		const { name, version, fingerprint } = Terminals;
-		assert.deepEqual([name, version, fingerprint], ["pi.terminals.terminals", 1, "c80403a6f00180c1"]);
+		assert.deepEqual([name, version, fingerprint], ["pi.terminals.terminals", 3, "e49821914d216c78"]);
 	});
 });

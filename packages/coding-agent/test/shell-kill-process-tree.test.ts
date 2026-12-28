@@ -1,6 +1,11 @@
 import type * as ChildProcess from "node:child_process";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { killProcessTree, killTrackedDetachedChildren, trackDetachedChildPid } from "../src/utils/shell.ts";
+import {
+	killProcessTree,
+	killTrackedDetachedChildren,
+	trackDetachedChildPid,
+	watchOwnedProcessGroup,
+} from "../src/utils/shell.ts";
 
 const { spawnMock, spawnSyncMock } = vi.hoisted(() => ({
 	spawnMock: vi.fn(),
@@ -122,7 +127,95 @@ describe("killTrackedDetachedChildren", () => {
 
 		killTrackedDetachedChildren();
 
+		expect(spawnMock).not.toHaveBeenCalled();
 		expect(spawnSyncMock).not.toHaveBeenCalled();
 		expect(vi.mocked(process.kill).mock.calls).toEqual([[-1234, "SIGKILL"]]);
+	});
+
+	it("ends the Watchdog without releasing its owned groups on POSIX", () => {
+		Object.defineProperty(process, "platform", { configurable: true, value: "linux" });
+		vi.spyOn(process, "kill").mockReturnValue(true);
+		const writes: string[] = [];
+		const end = vi.fn();
+		spawnMock.mockReturnValue({
+			stdin: {
+				destroyed: false,
+				on: vi.fn(),
+				unref: vi.fn(),
+				write: vi.fn((line: string) => {
+					writes.push(line);
+					return true;
+				}),
+				end,
+			},
+			unref: vi.fn(),
+			once: vi.fn(),
+		});
+		watchOwnedProcessGroup(1234, { shell: "/bin/sh", args: [], path: "/bin:/usr/bin" });
+		expect(writes).toEqual(["+1234\n"]);
+
+		killTrackedDetachedChildren();
+
+		expect(spawnMock).toHaveBeenCalledTimes(1);
+		expect(spawnSyncMock).not.toHaveBeenCalled();
+		expect(end).toHaveBeenCalledTimes(1);
+		expect(writes).toEqual(["+1234\n"]);
+		expect(process.kill).not.toHaveBeenCalled();
+	});
+
+	it("caps immediate watchdog exits and kills groups directly when no watchdog remains", async () => {
+		Object.defineProperty(process, "platform", { configurable: true, value: "linux" });
+		vi.spyOn(process, "kill").mockReturnValue(true);
+		vi.useFakeTimers();
+		try {
+			const children: Map<string, () => void>[] = [];
+			spawnMock.mockImplementation(() => {
+				const handlers = new Map<string, () => void>();
+				children.push(handlers);
+				return {
+					stdin: {
+						destroyed: false,
+						on: vi.fn(),
+						unref: vi.fn(),
+						write: vi.fn(() => true),
+						end: vi.fn(),
+					},
+					unref: vi.fn(),
+					once: vi.fn((event: string, handler: () => void) => {
+						handlers.set(event, handler);
+					}),
+				};
+			});
+			const launcher = { shell: "/bin/sh", args: [], path: "/bin:/usr/bin" };
+			const exitCurrent = () => {
+				children.at(-1)?.get("exit")?.();
+			};
+
+			watchOwnedProcessGroup(1234, launcher);
+			expect(spawnMock).toHaveBeenCalledTimes(1);
+			for (let respawn = 1; respawn <= 3; respawn++) {
+				exitCurrent();
+				await vi.advanceTimersByTimeAsync(50);
+				expect(spawnMock).toHaveBeenCalledTimes(1 + respawn);
+			}
+			exitCurrent();
+			expect(spawnMock).toHaveBeenCalledTimes(4);
+
+			watchOwnedProcessGroup(5678, launcher);
+			await vi.advanceTimersByTimeAsync(500);
+			expect(spawnMock).toHaveBeenCalledTimes(4);
+
+			killTrackedDetachedChildren();
+
+			expect(vi.mocked(process.kill).mock.calls).toEqual([
+				[-1234, "SIGSTOP"],
+				[-1234, "SIGKILL"],
+				[-5678, "SIGSTOP"],
+				[-5678, "SIGKILL"],
+			]);
+		} finally {
+			killTrackedDetachedChildren();
+			vi.useRealTimers();
+		}
 	});
 });

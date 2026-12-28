@@ -15,7 +15,9 @@
 import { ButtonLink, EmptyState, Layout } from "@earendil-works/elanor-react";
 import {
 	Components,
+	PageConnection,
 	PageView,
+	PiMark,
 	useLinkHref,
 	useMessages,
 	useNarrowViewport,
@@ -34,6 +36,7 @@ import {
 import { type RefObject, useCallback, useLayoutEffect, useRef, useState } from "react";
 import { ChromeChoice } from "./chrome-choice.ts";
 import { PageCommands } from "./commands.tsx";
+import { ConnectionStatus } from "./connection.tsx";
 import { HostNeedsSeparateBar } from "./contract.web.ts";
 import { DesktopCorner, PhoneCorner } from "./corner-button.tsx";
 import { type MainShows, useEntryScroll } from "./entry-scroll.ts";
@@ -90,7 +93,8 @@ function Chrome() {
 	const [decided, setDecided] = useState(false);
 	if (!decided && page.kind !== "loading") setDecided(true);
 	const keptIn = page.kind === "app" && page.app.chrome === "app" && said !== true;
-	const bare = (page.kind === "loading" && !decided) || keptIn;
+	const firstLoad = page.kind === "loading" && !decided;
+	const bare = firstLoad || keptIn;
 	// An app keeping the reader in (no chrome) gets no page-level commands either: no Cmd+K, no text size.
 	usePageCommands(!keptIn);
 	// The main area is the main command scope, on its own element: where a press starts with nothing focused (or with
@@ -150,7 +154,7 @@ function Chrome() {
 									title={t("stopped")}
 									what="the page's view"
 								>
-									<Shown current={page === next} page={page} />
+									{firstLoad ? <Loading /> : <Shown current={page === next} page={page} />}
 								</ViewBoundary>
 							</ChromeChoice.Provider>
 						</CommandScopeProvider>
@@ -165,6 +169,27 @@ function Chrome() {
 			</TitleRowContext.Provider>
 			<ModalRouteHost main={main} />
 		</ShownPage.Provider>
+	);
+}
+
+/**
+ * The page's first load: no bar or corner yet (an app keeping the reader in never sees them flash), a centered mark
+ * and the same connection status the bar holds. Offline, one line says what to check; the link wakes the page by
+ * itself, so there is no control to retry by hand.
+ */
+function Loading() {
+	const { t } = useMessages(messages);
+	const connection = useRegistry(PageConnection);
+	return (
+		<div className={styles.loading} data-shell-loading="">
+			<PiMark size={40} />
+			<ConnectionStatus />
+			{connection === "waiting" ? (
+				<p className={styles.loadingRecovery}>{t("loadingOffline")}</p>
+			) : connection === "connecting" ? null : (
+				<p className={styles.loadingNote}>{t("loading")}</p>
+			)}
+		</div>
 	);
 }
 

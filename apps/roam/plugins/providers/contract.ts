@@ -9,6 +9,7 @@ import {
 	editor,
 	type IdOf,
 	int,
+	type KindName,
 	listOf,
 	lit,
 	MessageSchema,
@@ -36,6 +37,20 @@ import { providersPlugin } from "./plugin.ts";
 export { BUILT_IN_PROVIDERS, providerTypeOf } from "./kinds.ts";
 // The plugin's message catalog, for translations (`translations`).
 export { messages } from "./messages.ts";
+
+/** Ordered provider/model ids for the person's pickers. Does not change what agents may use. */
+export const EnabledModels = providersPlugin.preference<string[]>("enabled-models", {
+	version: 1,
+	schema: arr(str()),
+	default: [],
+});
+
+/** Target-specific effort on a model switch, independent of the picker's shortlist. */
+export const ModelThinkingLevels = providersPlugin.preference<Record<string, ThinkingLevel>>("model-thinking-levels", {
+	version: 1,
+	schema: map(ThinkingLevel),
+	default: {},
+});
 
 /** A model's id within its model provider (pi-ai's `Model.id`): made where pi-ai's models become a provider's. */
 export type ModelId = Brand<string, "pi.providers.model">;
@@ -132,10 +147,11 @@ export type SignInMethod = Static<typeof SignInMethod>;
 /**
  * Where a model provider's key comes from, as everyone let in on it sees it, never a value or a command's text: stored
  * (a sign-in in Secrets), an owner's key value (`config-value`, `where` `app`; a file's, `file`: the variables it reads
- * and whether it runs a command), or none (it needs a sign-in).
+ * and whether it runs a command), the coding agent's shared auth.json, or none (it needs a sign-in).
  */
 export const LoginSourceInfo = union([
 	obj({ kind: lit("stored") }),
+	obj({ kind: lit("shared") }),
 	obj({ kind: lit("config-value"), where: oneOf("file", "app"), variables: arr(str()), command: bool() }),
 	obj({ kind: lit("none") }),
 ]);
@@ -522,6 +538,26 @@ export function builtInKindOf(providerType: string): BuiltInModelProvider | unde
 	return Kind;
 }
 
+/**
+ * The pi-ai provider type whose accounts a model provider of kind `kind` has, for this plugin's own kinds (a built-in
+ * kind's provider, `COMPATIBLE_TYPE` for a compatible endpoint); `undefined` for another plugin's kind.
+ */
+export function accountTypeOf(kind: KindName): ProviderTypeId | undefined {
+	if (kind === CompatibleKind.name) return COMPATIBLE_TYPE;
+	const prefix = `${providersPlugin.name}.`;
+	if (!kind.startsWith(prefix)) return undefined;
+	const found = builtInKindOf(kind.slice(prefix.length));
+	// A built-in kind is named after its pi-ai provider's id.
+	return found?.name === kind ? (kind.slice(prefix.length) as ProviderTypeId) : undefined;
+}
+
+/** The configurable kind named `kind`: a built-in kind, or the compatible kind; `undefined` for another plugin's. */
+export function configurableKindOf(kind: KindName) {
+	if (kind === CompatibleKind.name) return CompatibleKind;
+	const providerType = accountTypeOf(kind);
+	return providerType === undefined ? undefined : builtInKindOf(providerType);
+}
+
 /** The built-in kinds made so far, by provider type: one kind object per provider type in this copy. */
 const builtInKinds = new Map<string, BuiltInModelProvider>();
 
@@ -572,9 +608,9 @@ export type TypedProviderRows = Static<typeof TypedProviderRows>;
 
 /**
  * A listed model provider as `SessionModels` lists it: the provider (its thing's id), its name as its row has it
- * (`ProviderRows`' `name`), and its place in the list (`at`, nearest last).
+ * (`ProviderRows`' `name`), its place in the list (`at`, nearest last), and its models.json key when kept from a file.
  */
-export const ListedProvider = obj({ provider: ProviderId, name: str(), at: int() });
+export const ListedProvider = obj({ provider: ProviderId, name: str(), at: int(), fileKey: opt(str()) });
 
 /** A listed model provider (see `ListedProvider`). */
 export type ListedProvider = Static<typeof ListedProvider>;

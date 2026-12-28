@@ -112,7 +112,7 @@ import {
 	shouldCompact,
 } from "./compaction/index.ts";
 import { DEFAULT_THINKING_LEVEL, THINKING_LEVEL_OPTIONS } from "./defaults.ts";
-import { loadHtmlExport } from "./export-html.lazy.ts";
+import { captureHtmlSession, loadHtmlExport } from "./export-html.lazy.ts";
 import {
 	type AgentActivityOutcome,
 	type BackgroundToolMessageDetails,
@@ -193,6 +193,7 @@ import {
 	SessionManager,
 	type SessionProjection,
 } from "./session-manager.ts";
+import { type SessionUsageReport, sessionUsageReport } from "./session-usage.ts";
 import {
 	applyToolModifiers,
 	type CacheWarmingMode,
@@ -4844,6 +4845,17 @@ export class AgentSession {
 		return [...runs, ...reported];
 	}
 
+	/** Journal usage plus external work reported on demand, without appending anything to the session. */
+	async getSessionUsage(): Promise<SessionUsageReport> {
+		const { sessionId, sessionFile } = this;
+		const collected = await this._extensionRunner.emitSessionUsage();
+		const entries = this.sessionManager.getEntries({ images: "defer" });
+		if (this.sessionId !== sessionId || this.sessionFile !== sessionFile) {
+			return sessionUsageReport(entries, { sources: [], errors: ["Session changed while collecting usage."] });
+		}
+		return sessionUsageReport(entries, collected);
+	}
+
 	/**
 	 * The loaded packages and extensions whose code on disk is no longer the code this process imported.
 	 * The process keeps the imported code across `/new`, `/resume` and `/fork`; `reload()` imports again.
@@ -7172,22 +7184,33 @@ export class AgentSession {
 		);
 		const activeCwd = resolveActiveSessionCwd(this.sessionManager, this._cwd, this._resourceLoader.getEventBus?.());
 
-		// Create tool renderer if we have an extension runner (for custom tool HTML rendering)
-		const { createToolHtmlRenderer, exportSessionToHtml } = await loadHtmlExport();
+		// Unlike a live poll, an export belongs to the original session even if the user switches away.
+		const { sessionId, sessionFile } = this;
+		const original = captureHtmlSession(this.sessionManager, this.state);
+		const runner = this._extensionRunner;
+		const collected = await runner.emitSessionUsage();
+		const { createToolHtmlRenderer, exportHtmlSnapshot } = await loadHtmlExport();
 		const toolRenderer = createToolHtmlRenderer({
-			getToolRenderers: (name) =>
-				this._extensionRunner.resolveToolRenderers(name, () => this.getToolDefinition(name)),
+			getToolRenderers: (name) => runner.resolveToolRenderers(name, () => this.getToolDefinition(name)),
 			theme,
 			cwd: activeCwd,
 		});
 
-		return await exportSessionToHtml(this.sessionManager, this.state, {
-			outputPath,
-			cwd: activeCwd,
-			themeName,
-			toolRenderer,
-			maxSizeBytes: options.maxSizeBytes,
-		});
+		const snapshot =
+			this.sessionId === sessionId && this.sessionFile === sessionFile
+				? captureHtmlSession(this.sessionManager, this.state)
+				: original;
+		return await exportHtmlSnapshot(
+			snapshot,
+			{
+				outputPath,
+				cwd: activeCwd,
+				themeName,
+				toolRenderer,
+				maxSizeBytes: options.maxSizeBytes,
+			},
+			collected,
+		);
 	}
 
 	/**

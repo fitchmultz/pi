@@ -592,9 +592,19 @@ Response:
 
 `contextUsage` is omitted when no model or context window is available. `contextUsage.tokens` and `contextUsage.percent` are `null` immediately after compaction until a fresh post-compaction assistant response provides valid usage data.
 
+### get_session_usage
+
+Request a read-only snapshot of main and external usage, including subagents. Unlike `get_session_stats`, this asks extensions for usage outside the main journal.
+
+```json
+{"type": "get_session_usage"}
+```
+
+Response `data` is a [SessionUsageReport](sdk.md#session-usage): `local` contains `usage` and per-model `rows`, `sources` contains [extension contributions](extensions.md#session_usage), and `total` sums both. Each row has `provider`, `model`, and `usage`. Costs are in `usage.cost.total` and `total.cost.total`. A partial source or a failed handler sets `incomplete: true` on a successful response. `errors` lists contributor failures.
+
 ### export_html
 
-Export session to an HTML file.
+Export session to an HTML file, including the current external usage breakdown if available.
 
 ```json
 {"type": "export_html"}

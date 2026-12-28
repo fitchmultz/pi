@@ -78,7 +78,7 @@ export async function authorizeStored(
 	ctx: Ctx<PiRoamPrincipal>,
 	signal?: AbortSignal,
 ): Promise<RequestAuth> {
-	if (cooling(stored.failedAt)) throw needsSignIn(stored.thing);
+	if (cooling(stored.failedAt)) throw needsSignIn(pi.name);
 	const authorization: Authorization = { needsSignIn: false };
 	const models = createModels({
 		credentials: credentialsOf(stored, pi, row, authorization, ctx),
@@ -93,18 +93,18 @@ export async function authorizeStored(
 		// The request's budget ended: its own refusal, no failure of the credential.
 		signal?.throwIfAborted();
 		reportError(`providers: ${stored.thing}: its request auth failed`, nameOf(error), ctx);
-		if (authorization.needsSignIn) throw needsSignIn(stored.thing);
+		if (authorization.needsSignIn) throw needsSignIn(pi.name);
 		// pi-ai's OAuth refusal outside a refresh (its `toAuth` refusing a credential, one of another Radius gateway,
 		// say) needs a sign-in again as a failed refresh does, while the row still selects that credential (a sign-in
 		// again meanwhile is not cooled).
 		if (isOAuthRefusal(error) && (await settleStored(row, stored.token, { failedAt: epochNow() }, ctx))) {
-			throw needsSignIn(stored.thing);
+			throw needsSignIn(pi.name);
 		}
 		throw new PluginError(providersPlugin.id("auth-failed"), `providers: ${stored.thing}: its request auth failed`);
 	}
 	if (result === undefined) {
 		await settleStored(row, stored.token, { failedAt: epochNow() }, ctx);
-		throw needsSignIn(stored.thing);
+		throw needsSignIn(pi.name);
 	}
 	// Working again without a refresh.
 	if (stored.failedAt > 0) await settleStored(row, stored.token, { failedAt: NO_TIME }, ctx);
@@ -383,10 +383,10 @@ function isOAuthRefusal(error: unknown): boolean {
 	}
 }
 
-/** The error of a credential that needs a sign-in again: a fixed text, never the provider's. */
-export function needsSignIn(thing: ThingId): PluginError {
-	return new PluginError(providersPlugin.id("sign-in-again"), `providers: ${thing} needs a sign-in again`, {
-		message: messages.message("signInFirst"),
+/** Name the provider, never its internal thing id or the provider's error text. */
+export function needsSignIn(name: string): PluginError {
+	return new PluginError(providersPlugin.id("sign-in-again"), `providers: ${name} needs sign-in`, {
+		message: messages.message("signInFirst", name),
 	});
 }
 

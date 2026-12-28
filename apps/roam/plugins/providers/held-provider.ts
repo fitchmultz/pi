@@ -49,6 +49,7 @@ import {
 	type ImageModel,
 	isChatGPTSignIn,
 	isModelType,
+	isTransportFetch,
 	lazyStream,
 	mergeHeaders,
 	type ProviderStreams,
@@ -60,8 +61,15 @@ import {
 } from "@earendil-works/pi-roam/v1/worker";
 import type { InterfaceHeld } from "@earendil-works/pi-roam/v1/worker/harness";
 import type { BoundAt, RequestBinding, SentRequest } from "./cache-warming.ts";
-import type { ModelId, ModelProvider, ModelProviderAuthorize, ProviderId, RequestAuth } from "./contract.ts";
-import { accountTypeOf, NOT_OFFERED, REQUEST_BUDGET_MS } from "./own.ts";
+import {
+	accountTypeOf,
+	type ModelId,
+	type ModelProvider,
+	type ModelProviderAuthorize,
+	type ProviderId,
+	type RequestAuth,
+} from "./contract.ts";
+import { NOT_OFFERED, REQUEST_BUDGET_MS } from "./own.ts";
 import { providersPlugin } from "./plugin.ts";
 import { apisOf } from "./provider-apis.ts";
 import { sameJson } from "./same-json.ts";
@@ -175,7 +183,7 @@ export function heldProvider(held: InterfaceHeld<typeof ModelProvider>, source: 
 			const defined = binding ?? definedNow(model);
 			const destination = auth.auth.baseUrl ?? defined.model.baseUrl;
 			const baseUrl =
-				auth.preferLocalLoopback && !options?.fetch
+				auth.preferLocalLoopback && (options?.fetch === undefined || isTransportFetch(options.fetch))
 					? await resolveSameHostLoopbackBaseUrl(destination, signal)
 					: destination;
 			return { defined, auth, baseUrl, args };

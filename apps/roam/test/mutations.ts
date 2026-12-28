@@ -2641,8 +2641,9 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a terminal's folder is refused in the terminals' own words",
 		file: "plugins/terminals/host.ts",
-		find: "if (!placed.ok) throw unplaced(opening.location.folder, placed.error);",
-		replace: "if (!placed.ok) throw placed.error;",
+		find: 'if (!placed.ok) {\n\t\t\tif (!folderRefused(placed.error)) throw placed.error;\n\t\t\tif (opening.tmux?.kind !== "attach") throw unplaced(opening.location.folder, placed.error);\n\t\t}',
+		replace:
+			'if (!placed.ok) {\n\t\t\tif (!folderRefused(placed.error)) throw placed.error;\n\t\t\tif (opening.tmux?.kind !== "attach") throw placed.error;\n\t\t}',
 		tests: ["plugins/terminals/test/host.test.ts"],
 	},
 	{
@@ -3604,6 +3605,22 @@ const MUTATIONS: readonly Mutation[] = [
 		replace: "() => {});",
 		tests: ["test/server-listen-host.test.ts"],
 		fails: "the start's host name is admitted",
+	},
+	{
+		rule: "an idle stop counts a session start before the runner has a pid",
+		file: "src/route-recovery.ts",
+		find: "if (this.#sealed || this.#starts.size !== 0) return false;",
+		replace: "if (this.#sealed) return false;",
+		tests: ["test/server.test.ts"],
+		fails: "the worker is already starting",
+	},
+	{
+		rule: "an idle stop closes the route to starts during shutdown",
+		file: "src/route-recovery.ts",
+		find: "this.#sealed = true;",
+		replace: "this.#sealed = false;",
+		tests: ["test/server.test.ts"],
+		fails: "Missing expected rejection",
 	},
 	{
 		rule: "a start refuses a running server listening elsewhere than asked",

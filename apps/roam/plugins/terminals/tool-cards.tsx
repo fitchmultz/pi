@@ -2,14 +2,12 @@
 // the `open` tool's shown thing (its Open in the session's side pane). The card needs the terminal's id: a call's
 // `details` carry it, a settled script's call its subject.
 
-import { CodeSnippet, FileCard, IconButton, Text, Tooltip } from "@earendil-works/elanor-react";
+import { FileCard, IconButton, Tooltip } from "@earendil-works/elanor-react";
 import type { FacetSelf, JsonObject, JsonValue } from "@earendil-works/pi-roam/v1";
 import { OpenInFullIcon, TerminalIcon, useMessages } from "@earendil-works/pi-roam/v1/web";
 import {
 	type CardCall,
 	type Label,
-	type NestedCall,
-	type ToolCall,
 	type ToolCard,
 	toolCard,
 	useSessionSide,
@@ -39,12 +37,6 @@ function linkedCard(line: LineOf): ToolCard {
 		...plainCard(line),
 		hasResult: (call) => used(call) !== undefined,
 		result: ({ call }) => <OpenLink used={used(call)} />,
-		callDetail: ({ call }) => (
-			<>
-				<NestedOutput call={call} />
-				<OpenLink used={used(call)} />
-			</>
-		),
 		standalone: true,
 		item: ({ call }) => <OpenLink used={used(call)} />,
 	};
@@ -68,8 +60,6 @@ function plainCard(line: LineOf): ToolCard {
 		describe: (call) => label(call),
 		running: label,
 		summary: (count, place) => ({ message: messages.message("cardTerminals", count, place), count }),
-		detail: Output,
-		callDetail: NestedOutput,
 	};
 }
 
@@ -115,26 +105,4 @@ function OpenLink({ used }: { readonly used: TerminalSubject | undefined }) {
 			</FileCard.Actions>
 		</FileCard.Root>
 	);
-}
-
-/**
- * A call's output; for a failed call without any, why it failed (Durable's error diagnostics' words: the output leaves
- * them out); none while empty.
- */
-function Output({ call }: { readonly call: ToolCall }) {
-	const failed = call.status === "error" || call.status === "interrupted";
-	const shown =
-		call.output !== "" || !failed
-			? call.output
-			: call.diagnostics
-					.filter((each) => each.severity === "error")
-					.map((each) => each.message)
-					.join("\n");
-	return shown === "" ? null : <CodeSnippet data-terminals-failed={failed ? "" : undefined}>{shown}</CodeSnippet>;
-}
-
-/** A script's call's output while its script runs, else its error. */
-function NestedOutput({ call }: { readonly call: NestedCall }) {
-	if (call.output !== undefined && call.output !== "") return <CodeSnippet>{call.output}</CodeSnippet>;
-	return call.error === undefined ? null : <Text>{call.error}</Text>;
 }
