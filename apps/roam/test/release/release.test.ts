@@ -346,10 +346,13 @@ describe("the installed release", () => {
 			cwd: install,
 			timeout: 300_000,
 		});
+		const repository = JSON.parse(await readFile(new URL("../../../../package.json", import.meta.url), "utf8")) as {
+			readonly overrides: Readonly<Record<string, string>>;
+		};
 		const protobufjs = JSON.parse(await readFile(join(install, "node_modules/protobufjs/package.json"), "utf8")) as {
 			readonly version: string;
 		};
-		assert.equal(protobufjs.version, "8.8.1");
+		assert.equal(protobufjs.version, repository.overrides.protobufjs);
 		const hidden = await readFile(join(install, "node_modules", ".package-lock.json"), "utf8");
 		assert.ok(!hidden.includes(release), "the hidden lock names tarballs relative to install");
 	});

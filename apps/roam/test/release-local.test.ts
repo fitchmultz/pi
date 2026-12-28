@@ -218,7 +218,7 @@ describe("the isolated consumer's manifest", () => {
 		]);
 		assert.deepEqual(
 			consumerManifest("@earendil-works/pi-roam", tarballs, {
-				protobufjs: "8.8.1",
+				"root-override": "1.2.3",
 				"@earendil-works/pi-ai": "1.0.0",
 			}),
 			{
@@ -226,14 +226,14 @@ describe("the isolated consumer's manifest", () => {
 				type: "module",
 				dependencies: { "@earendil-works/pi-roam": "file:/out/tarballs/pi-roam.tgz" },
 				overrides: {
-					protobufjs: "8.8.1",
+					"root-override": "1.2.3",
 					"@earendil-works/pi-ai": "file:/out/tarballs/pi-ai.tgz",
 				},
 			},
 		);
 	});
 
-	it("keeps the repository root's protobufjs override in the consumer", async () => {
+	it("carries the repository root's overrides into the consumer", async () => {
 		const manifest = JSON.parse(await readFile(join(REPOSITORY, "package.json"), "utf8")) as {
 			readonly overrides: Readonly<Record<string, unknown>>;
 		};
@@ -245,8 +245,10 @@ describe("the isolated consumer's manifest", () => {
 			]),
 			manifest.overrides,
 		);
-		assert.equal(consumer.overrides.protobufjs, "8.8.1");
-		assert.equal(consumer.overrides["@earendil-works/pi-ai"], "file:/out/tarballs/pi-ai.tgz");
+		assert.deepEqual(consumer.overrides, {
+			...manifest.overrides,
+			"@earendil-works/pi-ai": "file:/out/tarballs/pi-ai.tgz",
+		});
 	});
 
 	it("names release tarballs relative to install so a moved release still installs", () => {
