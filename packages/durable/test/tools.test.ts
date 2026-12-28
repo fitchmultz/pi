@@ -461,6 +461,24 @@ describe("durable tools", () => {
 			expect(bytesRead).toBeLessThan(200_000);
 		});
 
+		it("falls back to the bounded page when invalid UTF-8 expands past 1 MiB on decode", async () => {
+			const env = createEnv();
+			// 400 KiB raw (< 1 MiB) of 0xff bytes separated into lines expands to ~1.2 MiB of U+FFFD (> 1 MiB).
+			const lineCount = 400;
+			const bytesPerLine = 1024;
+			const raw = new Uint8Array(lineCount * (bytesPerLine + 1));
+			for (let line = 0; line < lineCount; line++) {
+				const base = line * (bytesPerLine + 1);
+				raw.fill(0xff, base, base + bytesPerLine);
+				raw[base + bytesPerLine] = 0x0a;
+			}
+			getOrThrow(await env.writeFile("invalid-utf8.bin", raw, BACKGROUND_CONTEXT));
+			const res = await run(createReadTool({ maxLines: 10, maxBytes: 4096 }), { path: "invalid-utf8.bin" }, env);
+			expect(typeof res.structuredOutput).toBe("string");
+			expect(res.structuredOutput).toBe(textOutput(res));
+			expect(Buffer.byteLength(res.structuredOutput as string, "utf8")).toBeLessThanOrEqual(1024 * 1024);
+		});
+
 		it("suggests nearby filenames via withMissingPathHint when a file does not exist", async () => {
 			const env = createEnv();
 			getOrThrow(await env.writeFile("readme.md", "hi", BACKGROUND_CONTEXT));

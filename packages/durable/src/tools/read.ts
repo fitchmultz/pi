@@ -566,10 +566,13 @@ async function readText(
 	const pastEndNote = recovered
 		? `[Offset ${offset} is past the end: the file has ${totalFileLines} lines. Reading from line ${startLine + 1} instead.]\n\n`
 		: "";
-	const uncutText =
-		limit === undefined && truncation.truncated && pastEndNote === "" && totals.bytes <= STRUCTURED_MAX_BYTES
-			? await readRangeText(reader, scan.start, scan.end, skipBom, context)
-			: undefined;
+	let uncutText: string | undefined;
+	if (limit === undefined && truncation.truncated && pastEndNote === "" && totals.bytes <= STRUCTURED_MAX_BYTES) {
+		const decoded = await readRangeText(reader, scan.start, scan.end, skipBom, context);
+		if (utf8ByteLength(decoded) <= STRUCTURED_MAX_BYTES) {
+			uncutText = decoded;
+		}
+	}
 
 	return finalizeTextResult({
 		path,
