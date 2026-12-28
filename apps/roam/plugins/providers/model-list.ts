@@ -93,11 +93,11 @@ export function listedProviders(
  */
 export function shortlistedModels(
 	listed: readonly ModelGroup[],
-	enabled: readonly string[],
+	enabled: readonly string[] | undefined,
 	current: ModelChoice | null,
 ): readonly ListedModel[] | undefined {
-	if (!enabled.length) return undefined;
-	const picks = new Map<string, ListedModel[]>(enabled.map((id) => [id, []]));
+	if (enabled?.length === 0) return undefined;
+	const picks = new Map<string, ListedModel[]>(enabled?.map((id) => [id, []]));
 	let extra: ListedModel | undefined;
 	for (const group of listed) {
 		for (const each of group.models) {
@@ -111,7 +111,7 @@ export function shortlistedModels(
 	return result;
 }
 
-/** A switch uses the target's supported effort. A reselect keeps explicit thinking and persistence untouched. */
+/** Only a reasoning model can replace the requested effort. A reselect keeps explicit thinking and persistence. */
 export function switchedModel(
 	value: ModelChoice | null,
 	next: ListedModel,
@@ -120,7 +120,7 @@ export function switchedModel(
 	if (value?.provider === next.provider && value.model === next.info.model) return value;
 	const requested = next.qualified === undefined ? undefined : levels[next.qualified];
 	const thinking =
-		requested === undefined
+		requested === undefined || !next.info.reasoning
 			? (value?.thinking ?? DEFAULT_LEVEL)
 			: levelRunAt(requested, { model: next.info, providerLabel: next.providerLabel });
 	return { provider: next.provider, model: next.info.model, thinking };

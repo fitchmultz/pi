@@ -43,10 +43,16 @@ function Flash({ pi }: { readonly pi: WorkspaceId }) {
 	return null;
 }
 
-function Overview({ pi }: { readonly pi: WorkspaceId }) {
+function Overview({ pi, initial }: { readonly pi: WorkspaceId; readonly initial: (name: string) => void }) {
 	const things = useGlobalThings(pi);
 	return things.kind === "ready" ? (
-		<ModelsRows defaults={undefined} onDefaults={() => {}} pi={pi} providers={things.providers} />
+		<div
+			ref={(node) => {
+				if (node) initial(node.textContent ?? "");
+			}}
+		>
+			<ModelsRows defaults={undefined} onDefaults={() => {}} pi={pi} providers={things.providers} />
+		</div>
 	) : null;
 }
 
@@ -69,13 +75,19 @@ it("Home lists models in preference order, not account names, without hiding the
 	const pref = await page.host.get(MyPreferences, { key: EnabledModels.name }, context);
 	const set = (value: string[]) => pref.set({ version: EnabledModels.version, value }, context);
 	await set(["faux/faux-thinking", "faux/faux-1", "faux/faux-thinking"]);
-	page.render(<Overview pi={page.pi} />);
+	const seen: string[] = [];
+	page.render(<Overview pi={page.pi} initial={(name) => seen.push(name)} />);
 	const ids = () =>
 		Array.from(document.querySelectorAll("[data-home-model]"), (row) => row.getAttribute("data-home-model"));
 	await waitFor(() => assert.deepEqual(ids(), ["faux-thinking", "faux-1"]));
+	assert.match(seen[0] ?? "", /Session defaults/);
+	assert.doesNotMatch(seen[0] ?? "", /Google/);
 	await set(["faux/faux-thinking"]);
 	await waitFor(() => assert.deepEqual(ids(), ["faux-thinking"]));
-	await page.user.click(await page.screen.findByRole("button", { name: "All models" }));
+	(await page.screen.findByRole("button", { name: /faux-thinking/ })).focus();
+	await page.user.tab();
+	assert.ok(document.activeElement === page.screen.getByRole("button", { name: "All models" }));
+	await page.user.keyboard("{Enter}");
 	const search = await page.screen.findByPlaceholderText("Search models");
 	await page.user.type(search, "faux-1");
 	await waitFor(() => assert.deepEqual(ids(), ["faux-thinking", "faux-1"]));
@@ -100,6 +112,9 @@ it("Home lists models in preference order, not account names, without hiding the
 	await set(["google/faux-1"]);
 	await waitFor(() => assert.deepEqual(ids(), []));
 	assert.ok(document.querySelector("[data-home-provider]") === null);
+	await page.user.click(await page.screen.findByRole("button", { name: "All models" }));
+	await waitFor(() => assert.ok(ids().includes("faux-1")));
+	await page.user.keyboard("{Escape}");
 	await page.user.click(await page.screen.findByRole("button", { name: "All model providers" }));
 	await page.screen.findByRole("button", { name: /Google/ });
 	assert.deepEqual(

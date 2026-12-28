@@ -6,6 +6,7 @@
 
 import type { Context, KindName, WorkspaceId } from "@earendil-works/pi-roam/v1";
 import type { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
+import { MyPreferences, readPreferenceValue } from "@earendil-works/pi-roam/v1/preferences";
 import {
 	type CommandResult,
 	type PreHold,
@@ -15,7 +16,6 @@ import {
 	useHeldEach,
 	useMessages,
 } from "@earendil-works/pi-roam/v1/web";
-import { usePreference } from "@earendil-works/pi-roam/v1/web/preferences";
 import { type Ref as ReactRef, useMemo, useState } from "react";
 import {
 	EnabledModels,
@@ -41,7 +41,14 @@ export { shownChoice } from "./thinking-levels.ts";
 
 /** The same shortlist for Home, the picker, and the command menu, independent of the unfiltered session offers. */
 export function useModelShortlist(listed: readonly ModelGroup[], current: ModelChoice | null = null) {
-	const [enabled] = usePreference(EnabledModels);
+	// The default means "show everything", so distinguish the first read from a known empty preference.
+	const hold = useHeld(MyPreferences, { key: EnabledModels.name }, ["current"]);
+	const enabled =
+		hold.kind === "ready"
+			? readPreferenceValue(EnabledModels, hold.held.data.current)
+			: hold.kind === "loading"
+				? undefined
+				: EnabledModels.default;
 	return useMemo(() => shortlistedModels(listed, enabled, current), [listed, enabled, current]);
 }
 

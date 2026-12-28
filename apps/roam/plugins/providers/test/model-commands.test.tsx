@@ -179,7 +179,7 @@ describe("the model commands", () => {
 								models: [
 									{ id: "same", name: "Personal" },
 									{ id: "accounts/a/extra", name: "Extra", reasoning: true },
-									{ id: "other", name: "Other" },
+									{ id: "other", name: "Other", reasoning: true },
 								],
 							},
 							work: { ...endpoint, models: [{ id: "same", name: "Work" }] },
@@ -200,12 +200,12 @@ describe("the model commands", () => {
 			context,
 		);
 		const value: ModelChoice = { provider, model: ids.model("other"), thinking: "low" };
-		function Choices() {
+		function Choices({ current = value }: { readonly current?: ModelChoice }) {
 			const models = useSessionModels(page.pi, "new");
 			if (models.kind !== "ready") return null;
 			return (
 				<>
-					<Holder name="list" models={models.rows} value={value} />
+					<Holder name="list" models={models.rows} value={current} />
 					<ModelPicker
 						models={models.rows}
 						onChange={(choice) => picked.push({ holder: "picker", choice })}
@@ -223,7 +223,14 @@ describe("the model commands", () => {
 		await waitFor(() => assert.deepEqual(rows(), ["Extra", "Other", "Personal", "Work"]));
 		await pick(page, "Personal");
 		await waitFor(menuClosed);
-		assert.deepEqual(picked, [{ holder: "list", choice: { provider, model: "same", thinking: "off" } }]);
+		assert.deepEqual(picked, [{ holder: "list", choice: { provider, model: "same", thinking: "low" } }]);
+		page.render(<Choices current={picked[0]!.choice} />);
+		await openMenu(page, "list");
+		await pick(page, "Change model…");
+		await pick(page, "All models");
+		await pick(page, "Other");
+		await waitFor(menuClosed);
+		assert.deepEqual(picked.at(-1), { holder: "list", choice: value });
 		const trigger = await page.screen.findByRole("combobox", { name: "Model" });
 		await page.user.click(trigger);
 		const names = () =>
@@ -241,7 +248,10 @@ describe("the model commands", () => {
 		await enabled.set({ version: EnabledModels.version, value: ["work/SAME"] }, context);
 		await page.user.click(trigger);
 		await waitFor(() => assert.deepEqual(names(), ["Other"]));
-		await page.user.click(await page.screen.findByRole("button", { name: "All models" }));
+		await waitFor(() => assert.ok(document.activeElement?.matches("[data-providers-search]")));
+		await page.user.tab();
+		assert.ok(document.activeElement === page.screen.getByRole("button", { name: "All models" }));
+		await page.user.keyboard("{Enter}");
 		await waitFor(() => assert.deepEqual(names(), ["Extra", "Other", "Personal", "Work"]));
 		await page.user.keyboard("{Escape}");
 		page.render(<Holder name="empty" value={null} />);
