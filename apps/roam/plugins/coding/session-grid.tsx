@@ -271,11 +271,17 @@ function Desktop({ root, session, route }: GridProps) {
 				}}
 				onClose={(closed) => {
 					const next = closePanes(tree, closed, focused);
+					const remaining = panesOf(next.tree);
+					if (remaining.length === 0) {
+						setStored(null);
+						route.replace({ kind: "start", place: root });
+						return;
+					}
 					if (next.focus !== undefined && next.focus !== focused) {
 						setHandoff({ from: addressed, to: next.focus });
 						visit(next.focus, "replace");
 					}
-					setStored(panesOf(next.tree).length > 1 ? next.tree : null);
+					setStored(remaining.length > 1 ? next.tree : null);
 				}}
 			/>
 		</div>

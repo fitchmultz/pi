@@ -111,6 +111,12 @@ describe("moving", () => {
 		assert.deepEqual(groupOf(movePane(tree, CANVAS, G2, CANVAS), CANVAS)?.tabs, [CANVAS, NOTES], "before itself");
 	});
 
+	it("keeps the active pane when a tab moves within its own group", () => {
+		const tree = movePane(TWO, NOTES, G2, null);
+		assert.deepEqual(groupOf(tree, NOTES)?.tabs, [CANVAS, NOTES]);
+		assert.equal(groupOf(tree, NOTES)?.active, CANVAS);
+	});
+
 	it("puts the pane last when the anchor left the group, and leaves the tree when the pane or group is gone", () => {
 		assert.deepEqual(groupOf(movePane(TWO, TRANSCRIPT, G2, FILES), TRANSCRIPT)?.tabs, [NOTES, CANVAS, TRANSCRIPT]);
 		assert.equal(movePane(TWO, FILES, G2, null), TWO);
