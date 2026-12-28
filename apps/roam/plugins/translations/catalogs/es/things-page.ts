@@ -105,7 +105,7 @@ export const catalog = {
 		noSettingsFound: "No hay herramientas ni ajustes de complementos que coincidan.",
 		loadingSettings: "Cargando herramientas y ajustes de complementos…",
 		clearSettingsSearch: "Borrar búsqueda",
-		sessionsAndPrompts: "Sesiones e instrucciones",
+		sessionsAndPrompts: "Sesiones y prompts",
 		toolsAndPlugins: "Herramientas y complementos",
 		connectionsAndStorage: "Conexiones y almacenamiento",
 		content: "Contenido",

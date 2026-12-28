@@ -107,7 +107,7 @@ export const catalog = {
 		noSettingsFound: "Aucun outil ni paramètre de plugin ne correspond.",
 		loadingSettings: "Chargement des outils et des paramètres de plugin…",
 		clearSettingsSearch: "Effacer la recherche",
-		sessionsAndPrompts: "Sessions et instructions",
+		sessionsAndPrompts: "Sessions et prompts",
 		toolsAndPlugins: "Outils et plugins",
 		connectionsAndStorage: "Connexions et stockage",
 		content: "Contenu",

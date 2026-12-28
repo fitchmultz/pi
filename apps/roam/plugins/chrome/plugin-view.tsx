@@ -225,7 +225,6 @@ function PluginBody({ held, row }: { readonly held: ViewHeld; readonly row: Plug
 				</div>
 			</div>
 			<PluginSwitchFacts held={held} row={row} title={title} />
-			{id.kind === "plugin" && !switchedOff(row.switch) ? <PluginSettings plugin={id.name} /> : null}
 			<RowList data={{ "data-chrome-plugin-facts": "" }}>
 				<ValueRow label={t("pluginState")} value={<StateWord state={row.state} />} />
 				{row.manifest === null ? null : <ValueRow label={t("pluginVersion")} value={row.manifest.version} />}
@@ -250,6 +249,7 @@ function PluginBody({ held, row }: { readonly held: ViewHeld; readonly row: Plug
 				</Text>
 			</SourceDisclosure>
 			<Failure error={read.error} retry={read.retry} />
+			{id.kind === "plugin" && !switchedOff(row.switch) ? <PluginSettings plugin={id.name} /> : null}
 			{docs === undefined ? null : (
 				<>
 					<Shown data="readme" text={docs.readme} />
