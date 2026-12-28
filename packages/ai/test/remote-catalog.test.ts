@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { CLOUDFLARE_AI_GATEWAY_OPENAI_BASE_URL } from "../src/api/cloudflare.ts";
 import { openAiPersistentModeSupport } from "../src/api/openai-catalog.ts";
 import { getBuiltinModel } from "../src/providers/all.ts";
-import { mergeRemoteCatalogModels, normalizeCatalogModel } from "../src/remote-catalog.ts";
+import { isUsableCatalogModel, mergeRemoteCatalogModels, normalizeCatalogModel } from "../src/remote-catalog.ts";
 import type { Api, Model } from "../src/types.ts";
 
 function astraModel<TApi extends Api>(api: TApi, overrides: Partial<Model<TApi>> = {}): Model<TApi> {
@@ -28,6 +28,52 @@ describe("openAiPersistentModeSupport", () => {
 		expect(openAiPersistentModeSupport({ id: "gpt-6.3-astra", api: "openai-codex-responses" })).toBe(true);
 		expect(openAiPersistentModeSupport({ id: "gpt-6.3-astra", api: "openai-completions" })).toBeUndefined();
 		expect(openAiPersistentModeSupport({ id: "gpt-6.2-astra", api: "openai-responses" })).toBeUndefined();
+	});
+});
+
+describe("isUsableCatalogModel", () => {
+	const chat = astraModel("openai-responses");
+	const image = {
+		type: "image",
+		id: "flux",
+		name: "FLUX",
+		api: "openrouter-chat-images",
+		provider: "test-provider",
+		baseUrl: "https://example.test/v1",
+		input: ["text"],
+		output: ["image"],
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+	};
+	const classifier = {
+		type: "classifier",
+		id: "judge",
+		name: "Judge",
+		api: "typesafe-system-one",
+		provider: "test-provider",
+		baseUrl: "https://example.test/v1",
+		input: ["text"],
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+		contextWindow: 64000,
+	};
+
+	it("accepts chat, image and classifier rows", () => {
+		expect(isUsableCatalogModel(chat)).toBe(true);
+		expect(isUsableCatalogModel(image)).toBe(true);
+		expect(isUsableCatalogModel(classifier)).toBe(true);
+	});
+
+	it("rejects rows missing identity, input, cost tiers, image output or classifier context", () => {
+		const { input: _input, ...missingInput } = chat;
+		const { provider: _provider, ...missingProvider } = chat;
+		expect(isUsableCatalogModel(missingInput)).toBe(false);
+		expect(isUsableCatalogModel(missingProvider)).toBe(false);
+		expect(isUsableCatalogModel({ ...chat, cost: { ...chat.cost, tiers: [null] } })).toBe(false);
+		expect(isUsableCatalogModel({ ...image, output: undefined })).toBe(false);
+		expect(isUsableCatalogModel({ ...image, output: ["text"] })).toBe(false);
+		const { contextWindow: _context, ...missingContext } = classifier;
+		expect(isUsableCatalogModel(missingContext)).toBe(false);
+		expect(isUsableCatalogModel({ ...chat, thinkingLevelMap: { high: 3 } })).toBe(false);
+		expect(isUsableCatalogModel({ ...chat, type: "video" })).toBe(false);
 	});
 });
 

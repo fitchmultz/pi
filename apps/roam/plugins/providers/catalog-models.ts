@@ -3,20 +3,8 @@
 // login's catalog from its provider (OpenRouter's per-key list, a Radius gateway's) before it is stored. How many
 // models were left out is logged, never which: the rest of the catalog stays usable.
 
-import {
-	arr,
-	bool,
-	checkValue,
-	num,
-	obj,
-	openObject,
-	opt,
-	type Static,
-	str,
-	ThinkingLevelMapSchema,
-	unknown,
-} from "@earendil-works/pi-roam/v1";
-import type { AnyModel, ModelType } from "@earendil-works/pi-roam/v1/server";
+import { arr, num, obj, opt, type Static, str, unknown } from "@earendil-works/pi-roam/v1";
+import { type AnyModel, isUsableCatalogModel, type ModelType } from "@earendil-works/pi-roam/v1/server";
 
 /** The model types this pi-ai reads: pi.dev answers the typed catalog for them, the chat-only one without. */
 export const CATALOG_MODEL_TYPES: readonly ModelType[] = ["chat", "image", "classifier"];
@@ -45,74 +33,11 @@ export function usableModels(entries: readonly unknown[], source: string): AnyMo
 	const models: AnyModel[] = [];
 	const seen = new Set<string>();
 	for (const entry of entries) {
-		const model = usableModel(entry);
-		if (model === undefined || seen.has(model.id)) continue;
-		seen.add(model.id);
-		models.push(model);
+		if (!isUsableCatalogModel(entry) || seen.has(entry.id)) continue;
+		seen.add(entry.id);
+		models.push(entry);
 	}
 	const dropped = entries.length - models.length;
 	if (dropped > 0) console.info(`providers: ${source}: ${dropped} of its models left out (malformed or repeated)`);
 	return models;
-}
-
-const CatalogCostTier = openObject({
-	inputTokensAbove: num(),
-	input: num(),
-	output: num(),
-	cacheRead: num(),
-	cacheWrite: num(),
-	inheritedOpenAILongContext: opt(bool()),
-});
-
-const CatalogInputLimits = openObject({
-	maxRequestBytes: opt(num()),
-	images: opt(openObject({})),
-});
-
-const CatalogChatModel = openObject({
-	id: str(),
-	name: str(),
-	api: str(),
-	baseUrl: str(),
-	reasoning: bool(),
-	input: arr(str()),
-	inputLimits: opt(CatalogInputLimits),
-	thinkingLevelMap: opt(ThinkingLevelMapSchema),
-	compat: opt(openObject({})),
-	promptCache: opt(openObject({})),
-	contextWindow: num(),
-	maxTokens: num(),
-	cost: openObject({
-		input: num(),
-		output: num(),
-		cacheRead: num(),
-		cacheWrite: num(),
-		tiers: opt(arr(CatalogCostTier)),
-	}),
-});
-
-const CatalogTypedModel = openObject({
-	id: str(),
-	name: str(),
-	api: str(),
-	baseUrl: str(),
-	input: arr(str()),
-	inputLimits: opt(CatalogInputLimits),
-});
-
-/** `entry` as a model when Pi Roam can use it (see the file's head). */
-function usableModel(entry: unknown): AnyModel | undefined {
-	if (typeof entry !== "object" || entry === null) return undefined;
-	// A JSON object (parsed from pi.dev's answer or the file): its fields are checked below.
-	const fields = entry as Readonly<Record<string, unknown>>;
-	if (typeof fields.id !== "string") return undefined;
-	const { type } = fields;
-	const read =
-		type === undefined || type === "chat"
-			? checkValue(CatalogChatModel, fields) === undefined
-			: typeof type === "string" &&
-				CATALOG_MODEL_TYPES.includes(type as ModelType) &&
-				checkValue(CatalogTypedModel, fields) === undefined;
-	// Summary and normalizer-consumed fields checked: the rest of pi-ai's definition is the worker's to read.
-	return read ? (entry as AnyModel) : undefined;
 }

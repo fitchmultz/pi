@@ -80,6 +80,129 @@ function readExplicitMetadataFlags(model: AnyModel): ExplicitMetadataFlags {
 	return { hasPersistent, hasTemperature, hasMaxRequestBytes };
 }
 
+type JsonRecord = Readonly<Record<string, unknown>>;
+
+const THINKING_LEVEL_KEYS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+
+function isJsonRecord(value: unknown): value is JsonRecord {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isFiniteNumber(value: unknown): value is number {
+	return typeof value === "number" && Number.isFinite(value);
+}
+
+function isStringArray(value: unknown): value is string[] {
+	return Array.isArray(value) && value.every((item) => typeof item === "string");
+}
+
+function hasCostRates(value: JsonRecord): boolean {
+	return (
+		isFiniteNumber(value.input) &&
+		isFiniteNumber(value.output) &&
+		isFiniteNumber(value.cacheRead) &&
+		isFiniteNumber(value.cacheWrite)
+	);
+}
+
+function isUsableModelCost(value: unknown): boolean {
+	if (!isJsonRecord(value) || !hasCostRates(value)) {
+		return false;
+	}
+	if (value.imageOutput !== undefined && !isFiniteNumber(value.imageOutput)) {
+		return false;
+	}
+	if (value.tiers === undefined) {
+		return true;
+	}
+	return (
+		Array.isArray(value.tiers) &&
+		value.tiers.every(
+			(tier) =>
+				isJsonRecord(tier) &&
+				hasCostRates(tier) &&
+				isFiniteNumber(tier.inputTokensAbove) &&
+				(tier.inheritedOpenAILongContext === undefined || typeof tier.inheritedOpenAILongContext === "boolean"),
+		)
+	);
+}
+
+function isUsableThinkingLevelMap(value: unknown): boolean {
+	return (
+		isJsonRecord(value) &&
+		THINKING_LEVEL_KEYS.every((level) => {
+			const mapped = value[level];
+			return mapped === undefined || mapped === null || typeof mapped === "string";
+		})
+	);
+}
+
+function isUsableInputLimits(value: unknown): boolean {
+	if (!isJsonRecord(value)) {
+		return false;
+	}
+	if (value.maxRequestBytes !== undefined && !isFiniteNumber(value.maxRequestBytes)) {
+		return false;
+	}
+	return value.images === undefined || isJsonRecord(value.images);
+}
+
+function isUsablePromptCache(value: unknown): boolean {
+	if (!isJsonRecord(value)) {
+		return false;
+	}
+	return (
+		(value.short === undefined || isFiniteNumber(value.short)) &&
+		(value.long === undefined || isFiniteNumber(value.long))
+	);
+}
+
+function hasCatalogIdentity(value: JsonRecord): boolean {
+	return (
+		typeof value.id === "string" &&
+		typeof value.name === "string" &&
+		typeof value.api === "string" &&
+		typeof value.provider === "string" &&
+		typeof value.baseUrl === "string" &&
+		isStringArray(value.input) &&
+		isUsableModelCost(value.cost) &&
+		(value.inputLimits === undefined || isUsableInputLimits(value.inputLimits))
+	);
+}
+
+function isUsableChatModel(value: JsonRecord): boolean {
+	return (
+		typeof value.reasoning === "boolean" &&
+		isFiniteNumber(value.contextWindow) &&
+		isFiniteNumber(value.maxTokens) &&
+		(value.thinkingLevelMap === undefined || isUsableThinkingLevelMap(value.thinkingLevelMap)) &&
+		(value.promptCache === undefined || isUsablePromptCache(value.promptCache)) &&
+		(value.compat === undefined || isJsonRecord(value.compat))
+	);
+}
+
+/**
+ * Whether `value` is a complete catalog row Pi can normalize and use without crashing: a chat model (or a
+ * legacy model without `type`), an image model whose `output` includes `"image"`, or a classifier model
+ * with a `contextWindow`. `provider` is required because callers assign a row's provider before storing it.
+ */
+export function isUsableCatalogModel(value: unknown): value is AnyModel {
+	if (!isJsonRecord(value) || !hasCatalogIdentity(value)) {
+		return false;
+	}
+	const { type } = value;
+	if (type === undefined || type === "chat") {
+		return isUsableChatModel(value);
+	}
+	if (type === "image") {
+		return isStringArray(value.output) && value.output.includes("image");
+	}
+	if (type === "classifier") {
+		return isFiniteNumber(value.contextWindow);
+	}
+	return false;
+}
+
 function normalizeProviderCatalogModel(model: AnyModel, options?: NormalizeCatalogModelOptions): AnyModel {
 	if (!isModelType(model, "chat")) {
 		return model;

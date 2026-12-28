@@ -619,6 +619,50 @@ describe("the catalog", () => {
 		}, openaiType);
 	});
 
+	it("drops image rows without image output and classifiers without contextWindow on fetch and cache", async () => {
+		const validImage = {
+			...remoteModel("image-good"),
+			type: "image",
+			api: "anthropic-images",
+			output: ["image"],
+		};
+		const missingOutput = {
+			...remoteModel("image-no-output"),
+			type: "image",
+			api: "anthropic-images",
+		};
+		const validClassifier = {
+			...remoteModel("clf-good"),
+			type: "classifier",
+			api: "anthropic-decisions",
+		};
+		const { contextWindow: _contextWindow, ...withoutContext } = remoteModel("clf-no-context");
+		const missingContext = {
+			...withoutContext,
+			type: "classifier",
+			api: "anthropic-decisions",
+		};
+		const typedIds = (value: ProviderCatalogModels) =>
+			value.kind === "listed" ? value.typed.map((model) => (model as { id?: string }).id) : [];
+
+		stand.answer = () => catalog([missingOutput, missingContext, validImage, validClassifier]);
+		await holdingCatalog(async (ref) => {
+			await until(ref.refreshedAt, (at) => at.kind === "refreshed", within("typed fetch saved", context));
+			assert.deepEqual(typedIds(ref.models.value), ["image-good", "clf-good"]);
+		});
+
+		await save({
+			models: [missingOutput, missingContext, validImage, validClassifier],
+			lastModified: PUBLISHED,
+			checkedAt: Date.now() - 60_000,
+			etag: '"typed-cache"',
+		});
+		s = await s.restart();
+		await holdingCatalog(async (ref) => {
+			assert.deepEqual(typedIds(ref.models.value), ["image-good", "clf-good"]);
+		});
+	});
+
 	it("lists a model of a shipped id once, also when pi.dev lists it twice", async () => {
 		let shipped: string[] = [];
 		await holdingCatalog(async (ref) => {

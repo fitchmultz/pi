@@ -2,6 +2,7 @@ import {
 	type AnyModel,
 	type Api,
 	isModelType,
+	isUsableCatalogModel,
 	type Model,
 	type ModelsStoreEntry,
 	type ModelType,
@@ -62,7 +63,10 @@ function parseCatalog(providerId: string, value: unknown): AnyModel[] {
 	return entries
 		.filter((entry): entry is Record<string, unknown> => typeof entry === "object" && entry !== null && "id" in entry)
 		.filter(isSupportedModelType)
-		.map((model) => ({ ...model, provider: providerId }) as AnyModel);
+		.flatMap((model): AnyModel[] => {
+			const named = { ...model, provider: providerId };
+			return isUsableCatalogModel(named) ? [named] : [];
+		});
 }
 
 /** Read a successful pi.dev catalog response. A missing or invalid Last-Modified header is 0. */
@@ -84,7 +88,7 @@ function isNewer(lastModified: number | undefined, localGeneratedAt: number | un
 }
 
 function remoteModels(entry: ModelsStoreEntry | undefined, localGeneratedAt: number | undefined): readonly AnyModel[] {
-	return entry && isNewer(entry.lastModified, localGeneratedAt) ? entry.models : [];
+	return entry && isNewer(entry.lastModified, localGeneratedAt) ? entry.models.filter(isUsableCatalogModel) : [];
 }
 
 /**
@@ -354,7 +358,9 @@ export function withPersonalizedCatalog(
 		getDefaultModelId: provider.getDefaultModelId?.bind(provider),
 		refreshModels: async (context) => {
 			const restored = migrateOpenRouterChatImageApi(
-				(context.stored?.models ?? []).filter((model) => model.provider === provider.id),
+				(context.stored?.models ?? []).filter(
+					(model) => isUsableCatalogModel(model) && model.provider === provider.id,
+				),
 			);
 			if (
 				!(await context.publish({

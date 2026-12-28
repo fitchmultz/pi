@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+	type AnyModel,
 	type CreateProviderOptions,
 	createModels,
 	createProvider,
@@ -159,6 +160,53 @@ describe("remote catalog provider", () => {
 			await refreshProvider(provider, store, { force: true });
 			expect(provider.getModels().find((model) => model.id === original.id)?.input).toEqual(["text"]);
 		}
+	});
+
+	it("drops malformed catalog rows while preserving valid siblings on fetch and cache restore", async () => {
+		const source = openaiProvider();
+		const baseline = source.getModels();
+		const original = baseline.find((model) => model.id === "gpt-6.3-astra")!;
+		const { input: _input, ...missingInput } = { ...original, id: "gpt-missing-input", name: "Missing Input" };
+		const badImage = {
+			type: "image",
+			id: "bad-image",
+			name: "Bad Image",
+			api: "openai-images",
+			provider: "openai",
+			baseUrl: original.baseUrl,
+			input: ["text"],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+		};
+		const valid = { ...original, name: "Published Astra" };
+		vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+			new Response(JSON.stringify([missingInput, badImage, null, valid]), {
+				headers: {
+					"content-type": "application/json",
+					"last-modified": new Date("2100-01-01").toUTCString(),
+					etag: '"malformed"',
+				},
+			}),
+		);
+		const store = new InMemoryModelsStore();
+		const provider = withRemoteCatalog(source);
+		await refreshProvider(provider, store);
+		expect(provider.getModels()).toHaveLength(baseline.length);
+		expect(provider.getModels().find((model) => model.id === original.id)?.name).toBe("Published Astra");
+		expect(provider.getAllModels?.().some((model) => model.id === "bad-image")).toBe(false);
+		expect((await store.read(source.id))?.models.map((model) => model.id)).toEqual([original.id]);
+
+		// An older cache entry with the same malformed rows restores its valid siblings without hiding the baseline.
+		await store.write(source.id, {
+			models: [null, missingInput, badImage, valid] as unknown as AnyModel[],
+			lastModified: Date.parse("2100-01-01"),
+			checkedAt: Date.now(),
+			etag: '"malformed-cache"',
+		});
+		const restored = withRemoteCatalog(openaiProvider());
+		await refreshProvider(restored, store, { allowNetwork: false });
+		expect(restored.getModels()).toHaveLength(baseline.length);
+		expect(restored.getModels().find((model) => model.id === original.id)?.name).toBe("Published Astra");
+		expect(restored.getAllModels?.().some((model) => model.id === "bad-image")).toBe(false);
 	});
 
 	it("backfills omitted supportsPersistentMode and supportsTemperature on fetched and restored overlays without overriding explicit compat", async () => {
@@ -956,6 +1004,21 @@ describe("personalized catalog provider", () => {
 		await refreshProvider(provider, store, { allowNetwork: false });
 		expect(provider.getModels()).toEqual([]);
 		expect(provider.getAllModels?.().map((entry) => entry.id)).toEqual(["image"]);
+	});
+
+	it("keeps valid siblings when a saved list holds malformed rows", async () => {
+		const personalize: PersonalizeCatalog = async () => {
+			throw new Error("not used offline");
+		};
+		const store = new InMemoryModelsStore();
+		const provider = withPersonalizedCatalog(builtinProvider(), personalize);
+		const { input: _input, ...malformed } = model("malformed");
+		await store.write(provider.id, {
+			models: [null, malformed, model("allowed")] as unknown as AnyModel[],
+			checkedAt: 1,
+		});
+		await refreshProvider(provider, store, { allowNetwork: false });
+		expect(provider.getAllModels?.().map((entry) => entry.id)).toEqual(["allowed"]);
 	});
 
 	it("restores image models saved by pi 1.7.0 with the chat completions image API", async () => {

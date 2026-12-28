@@ -127,7 +127,12 @@ export function catalogModels(providerType: ProviderTypeId, body: unknown): AnyM
 				? Object.values(body)
 				: undefined;
 	if (entries === undefined) return undefined;
-	const models = usableModels(entries, `pi.dev's catalog of ${providerType}`);
+	const named = entries.map((entry) =>
+		typeof entry === "object" && entry !== null && !Array.isArray(entry)
+			? { ...entry, provider: providerType }
+			: entry,
+	);
+	const models = usableModels(named, `pi.dev's catalog of ${providerType}`);
 	if (entries.length > 0 && models.length === 0) return undefined;
-	return models.map((model) => ({ ...model, provider: providerType }));
+	return models;
 }
