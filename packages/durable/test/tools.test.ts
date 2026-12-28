@@ -399,6 +399,23 @@ describe("durable tools", () => {
 			const nanLimit = await run(createReadTool(), { path: "a.txt", offset: -4, limit: Number.NaN }, env);
 			expect(textOutput(nanLimit)).toBe("");
 			expect(nanLimit.diagnostics).toEqual([]);
+
+			// Fractional offset uses the actual sliced integer line index for truncation and first-line-too-large hints.
+			const truncFractional = await run(createReadTool({ maxLines: 2 }), { path: "a.txt", offset: 1.5 }, env);
+			expect(textOutput(truncFractional)).toBe("one\ntwo");
+			expect(diagnosticText(truncFractional)).toBe("Showing lines 1-2 of 4. Use offset=3 to continue.");
+
+			getOrThrow(await env.writeFile("long-line.txt", `${"x".repeat(120)}\nsecond\n`, BACKGROUND_CONTEXT));
+			const longFractional = await run(
+				createReadTool({ maxBytes: 40 }),
+				{ path: "long-line.txt", offset: 1.5 },
+				env,
+			);
+			expect(textOutput(longFractional)).toBe("x".repeat(40));
+			expect(diagnosticText(longFractional)).toContain(
+				"Line 1 is 120B, exceeds the 40B limit; showing its first 40B.",
+			);
+			expect(diagnosticText(longFractional)).toContain("sed -n '1p' long-line.txt | tail -c +41");
 		});
 
 		it("selects JSON and JSONC subtrees and fields via json.path and json.fields", async () => {

@@ -76,9 +76,9 @@ function referenceRead(bytes: Uint8Array, path: string, offset: number | undefin
 	const recovered = requestedStart >= allLines.length;
 	const tailLines = limit !== undefined && Number.isFinite(limit) && limit >= 1 ? Math.trunc(limit) : PAST_END_LINES;
 	const startLine = recovered ? Math.max(0, totalFileLines - tailLines) : requestedStart;
-	const startLineDisplay = startLine + 1;
 	const effectiveLimit = recovered ? undefined : limit;
 	const sliceStart = Number.isNaN(startLine) ? 0 : Math.trunc(startLine);
+	const startLineDisplay = sliceStart + 1;
 	let selectedLines: string[];
 	if (effectiveLimit !== undefined) {
 		const endLine = Math.min(startLine + effectiveLimit, allLines.length);
@@ -92,13 +92,13 @@ function referenceRead(bytes: Uint8Array, path: string, offset: number | undefin
 	if (recovered) {
 		diagnostics.push({
 			severity: "info",
-			message: `Offset ${offset} is past the end: the file has ${totalFileLines} lines. Reading from line ${startLine + 1} instead.`,
+			message: `Offset ${offset} is past the end: the file has ${totalFileLines} lines. Reading from line ${sliceStart + 1} instead.`,
 		});
 	}
 	let outputText = headText;
 	let details: object | undefined;
 	if (truncation.firstLineExceedsLimit) {
-		const lineBytes = new TextEncoder().encode(allLines[startLine]);
+		const lineBytes = new TextEncoder().encode(allLines[sliceStart]);
 		const end = characterEnd(lineBytes, DEFAULT_MAX_BYTES);
 		outputText = new TextDecoder().decode(lineBytes.subarray(0, end));
 		diagnostics.push({

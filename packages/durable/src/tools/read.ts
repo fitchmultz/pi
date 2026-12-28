@@ -505,14 +505,14 @@ async function readJson(
 		bytes: totalBytes,
 	};
 	const { content: headText, ...truncation } = truncateHeadOf(selectedText, totals, limits);
-	const firstLineText = Number.isInteger(startLine) ? (allLines[sliceStart] ?? "") : "";
+	const firstLineText = allLines[sliceStart] ?? "";
 	const firstLineBytes = utf8ByteLength(firstLineText);
 	const lineBytes = (line: number): number | undefined => {
 		const entry = allLines[line];
 		return entry === undefined ? undefined : utf8ByteLength(entry);
 	};
 	const pastEndNote = recovered
-		? `Offset ${offset} is past the end: the JSON selection has ${totalFileLines} lines. Reading from line ${startLine + 1} instead.`
+		? `Offset ${offset} is past the end: the JSON selection has ${totalFileLines} lines. Reading from line ${sliceStart + 1} instead.`
 		: undefined;
 	const uncutText =
 		limit === undefined && truncation.truncated && totalBytes <= STRUCTURED_MAX_BYTES ? selectedText : undefined;
@@ -521,7 +521,7 @@ async function readJson(
 	return finalizeTextResult({
 		path,
 		json,
-		startLine,
+		startLine: sliceStart,
 		effectiveLimit,
 		endLineExclusive,
 		totalFileLines,
@@ -594,9 +594,8 @@ async function readText(
 		: await readHead(reader, scan.start, scan.end, skipBom, limits, context);
 
 	const { content: headText, ...truncation } = truncateHeadOf(head.text, totals, limits);
-	const integral = Number.isInteger(startLine);
 	const pastEndNote = recovered
-		? `Offset ${offset} is past the end: the file has ${totalFileLines} lines. Reading from line ${startLine + 1} instead.`
+		? `Offset ${offset} is past the end: the file has ${totalFileLines} lines. Reading from line ${sliceStart + 1} instead.`
 		: undefined;
 	let uncutText: string | undefined;
 	if (limit === undefined && truncation.truncated && totals.bytes <= STRUCTURED_MAX_BYTES) {
@@ -611,13 +610,13 @@ async function readText(
 	return finalizeTextResult({
 		path,
 		json: undefined,
-		startLine,
+		startLine: sliceStart,
 		effectiveLimit,
 		endLineExclusive,
 		totalFileLines,
 		headText,
-		firstLineText: integral ? (head.text.split("\n", 1)[0] ?? "") : "",
-		firstLineBytes: integral ? scan.firstLineBytes : 0,
+		firstLineText: head.text.split("\n", 1)[0] ?? "",
+		firstLineBytes: scan.firstLineBytes,
 		truncation,
 		limits,
 		pastEndNote,
