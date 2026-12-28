@@ -127,7 +127,7 @@ function ProbePage() {
 							? params.get("retry") === "null"
 								? null
 								: undefined
-							: () => composer.current?.retry()
+							: () => composer.current?.retry?.()
 					}
 				/>
 			</div>

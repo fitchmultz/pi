@@ -138,9 +138,9 @@ export type SessionComposerHandle = ComposerHandle & {
 	readonly pickModel: () => void;
 	/**
 	 * Continues the conversation after a failed run as Retry does, first waiting for a pending model pick and naming
-	 * it for the worker; a failure shows above the field.
+	 * it for the worker; a failure shows above the field. Omitted by a replacement composer that offers no Retry.
 	 */
-	readonly retry: () => void;
+	readonly retry?: (() => void) | undefined;
 };
 
 /**
@@ -157,9 +157,9 @@ export type SessionComposerRef = {
 	/** The callback ref for `SessionComposer`. */
 	readonly attach: RefCallback<SessionComposerHandle>;
 	/**
-	 * Continues through the mounted composer; `undefined` until its handle is attached (the built-in attaches only
-	 * once its restore state is ready). A host falls back to standalone Retry while unmounted (`Transcript.onRetry`
-	 * omitted), while a subagent pane withdraws it (`null`).
+	 * Continues through the mounted composer; `undefined` until its handle is attached with Retry (the built-in
+	 * attaches only once its restore state is ready). A host falls back to standalone Retry while unavailable
+	 * (`Transcript.onRetry` omitted), while a subagent pane withdraws it (`null`).
 	 */
 	readonly retry: (() => void) | undefined;
 };
@@ -167,16 +167,16 @@ export type SessionComposerRef = {
 /**
  * The composer's handle and Retry availability for a view that places `SessionComposer` beside `Transcript`: `ref` for
  * `AttachDrop` and the transcript's quote/model actions, `attach` for the composer, and `retry` while its handle is
- * attached.
+ * attached with a `retry` method.
  */
 export function useSessionComposerRef(): SessionComposerRef {
 	const ref = useRef<SessionComposerHandle>(null);
-	const [attached, setAttached] = useState(false);
+	const [canRetry, setCanRetry] = useState(false);
 	const attach = useCallback<RefCallback<SessionComposerHandle>>((handle) => {
 		ref.current = handle;
-		setAttached(handle !== null);
+		setCanRetry(typeof handle?.retry === "function");
 	}, []);
-	const retry = useMemo(() => (attached ? () => ref.current?.retry() : undefined), [attached]);
+	const retry = useMemo(() => (canRetry ? () => ref.current?.retry?.() : undefined), [canRetry]);
 	return { ref, attach, retry };
 }
 

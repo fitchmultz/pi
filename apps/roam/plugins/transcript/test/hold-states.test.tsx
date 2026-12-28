@@ -10,15 +10,27 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { BACKGROUND_CONTEXT as context, type SessionId, sessionOf } from "@earendil-works/pi-roam/v1";
 import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
-import { AgentConversation, AgentKind, SessionSpend, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
+import {
+	AgentConversation,
+	AgentKind,
+	ConversationChoice,
+	SessionSpend,
+	SessionWorkspace,
+} from "@earendil-works/pi-roam/v1/sessions";
 import { useHeld, type ViewRoute } from "@earendil-works/pi-roam/v1/web";
 import { useSessionAgent } from "@earendil-works/pi-roam/v1/web/sessions";
 import { fireEvent, waitFor } from "@testing-library/dom";
+import { useImperativeHandle } from "react";
 import { written } from "../../../test/coding-page.tsx";
 import { asAgent } from "../../../test/component-world.node.ts";
 import { RefusedWorker } from "../../../test/plugins/transcript-probe/contract.ts";
-import { present, worldPage } from "../../../test/world-page.tsx";
-import { type StepsSpot, useSessionComposerRef } from "../contract.web.ts";
+import { BY, present, worldPage } from "../../../test/world-page.tsx";
+import {
+	type SessionComposerHandle,
+	type SessionComposerProps,
+	type StepsSpot,
+	useSessionComposerRef,
+} from "../contract.web.ts";
 import { ConversationModels } from "../conversation-model.ts";
 import { FRAMES } from "../live-store.ts";
 import { SessionComposerView } from "../session-composer.tsx";
@@ -118,6 +130,7 @@ function Known({ session }: { readonly session: SessionId }) {
 
 /** A hold reading no member. */
 const NO_READ = [] as const;
+const ARCHIVED_READ = ["archived"] as const;
 
 /** The probe follows the agent thing's settings, model and main conversation. */
 const AGENT_READ = ["settings", "model", "main"] as const;
@@ -176,15 +189,26 @@ describe("the session's composer: Send on the feed, the agent thing held", () =>
 		);
 	});
 
-	it("an archived subagent without Archive attaches no composer handle or Retry", async () => {
+	it("a reader who can hold the archived agent without Archive attaches no composer handle or Retry", async () => {
 		const { page, session } = await sessionPage();
 		const writes = await written(page, session);
 		const reviewer = await writes.branch({}, context);
 		await asAgent(session, "addAgent", { conversation: reviewer, name: "reviewer" });
 		await asAgent(session, "archiveAgent", { conversation: reviewer, archived: true });
-		page.calls.refuseHolds(AgentKind.contract, "No Archive here.");
+		const agent = (await page.things.placesIn(session)).find((row) => row.kind === AgentKind.name)!;
+		await page.things.setRole({
+			workspace: session,
+			thing: agent.thing,
+			party: { kind: "person", person: page.person },
+			role: "viewer",
+			source: BY,
+			by: BY,
+		});
 		page.render(<ComposerRetryProbe conversation={reviewer} session={session} />);
-		await waitFor(() => assert.equal(document.querySelector("[data-error-line]")?.textContent, "No Archive here."));
+		await waitFor(() => {
+			assert.equal(document.querySelector("[data-agent-hold]")?.getAttribute("data-agent-hold"), "ready-no-archive");
+			assert.equal(document.querySelector("[data-choice]")?.getAttribute("data-choice"), "ready-archived");
+		});
 		assert.equal(document.querySelector("[data-retry-ready]")?.getAttribute("data-retry-ready"), "no");
 		await page.user.click(await present("[data-retry-direct]"));
 		await page.loaded();
@@ -193,6 +217,52 @@ describe("the session's composer: Send on the feed, the agent thing held", () =>
 			0,
 			"no continuation without a restore",
 		);
+	});
+
+	it("a replacement composer handle without Retry exposes no Retry callback", async () => {
+		const { page } = await sessionPage();
+		page.render(<LegacyComposerProbe />);
+		await present("[data-legacy-composer]");
+		assert.equal(document.querySelector("[data-retry-ready]")?.getAttribute("data-retry-ready"), "no");
+		await page.user.click(await present("[data-retry-direct]"));
+		await page.loaded();
+	});
+
+	it("with the archived agent's restore state pending, exposes no Retry and cannot continue", async () => {
+		const { page, session } = await sessionPage();
+		const writes = await written(page, session);
+		const reviewer = await writes.branch({}, context);
+		await asAgent(session, "addAgent", { conversation: reviewer, name: "reviewer" });
+		await asAgent(session, "archiveAgent", { conversation: reviewer, archived: true });
+		const agent = (await page.things.placesIn(session)).find((row) => row.kind === AgentKind.name)!;
+		page.frames.gate(agent.thing);
+		page.render(<ComposerRetryProbe conversation={reviewer} session={session} />);
+		await waitFor(() => {
+			assert.equal(document.querySelector("[data-send]")?.getAttribute("data-send"), "yes");
+			assert.equal(document.querySelector("[data-agent-hold]")?.getAttribute("data-agent-hold"), "loading");
+			assert.equal(document.querySelector("[data-choice]")?.getAttribute("data-choice"), "ready-archived");
+		});
+		assert.equal(document.querySelector("[data-retry-ready]")?.getAttribute("data-retry-ready"), "no");
+		await page.user.click(await present("[data-retry-direct]"));
+		assert.equal(
+			page.calls.log.filter(({ method }) => method === "continueRun").length,
+			0,
+			"no continuation while restore is pending",
+		);
+		page.frames.release();
+		await page.loaded();
+		await waitFor(() => {
+			assert.equal(document.querySelector("[data-agent-hold]")?.getAttribute("data-agent-hold"), "ready-archive");
+			assert.equal(document.querySelector("[data-retry-ready]")?.getAttribute("data-retry-ready"), "yes");
+		});
+		await page.user.click(await present("[data-retry-direct]"));
+		await waitFor(() =>
+			assert.ok(
+				page.calls.log.some(({ method }) => method === "archiveAgent"),
+				"Retry restores the archived subagent first",
+			),
+		);
+		await page.loaded();
 	});
 });
 
@@ -205,10 +275,25 @@ function ComposerRetryProbe({
 	readonly conversation: ConversationKey;
 }) {
 	const { ref, attach, retry } = useSessionComposerRef();
+	const feed = useHeld(AgentConversation, { session, conversation }, NO_READ);
+	const agent = useSessionAgent(session, NO_READ);
+	const choice = useHeld(ConversationChoice, { session, conversation }, ARCHIVED_READ);
+	const send = feed.kind === "ready" && feed.held.can.send !== undefined ? "yes" : feed.kind;
+	const agentState =
+		agent.kind === "ready"
+			? agent.held.can.archive === undefined
+				? "ready-no-archive"
+				: "ready-archive"
+			: agent.kind;
+	const choiceState =
+		choice.kind === "ready" ? (choice.held.data.archived ? "ready-archived" : "ready-live") : choice.kind;
 	return (
 		<>
+			<output data-send={send} />
+			<output data-agent-hold={agentState} />
+			<output data-choice={choiceState} />
 			<output data-retry-ready={retry === undefined ? "no" : "yes"} />
-			<button data-retry-direct="" onClick={() => ref.current?.retry()} type="button">
+			<button data-retry-direct="" onClick={() => ref.current?.retry?.()} type="button">
 				Retry
 			</button>
 			<SessionComposerView
@@ -217,6 +302,32 @@ function ComposerRetryProbe({
 				ref={attach}
 				session={session}
 			/>
+		</>
+	);
+}
+
+/** A replacement composer handle with no Retry, attached through the shared hook. */
+const LEGACY_HANDLE: SessionComposerHandle = {
+	quote: () => undefined,
+	insert: () => undefined,
+	fill: () => undefined,
+	pickModel: () => undefined,
+};
+
+function LegacyComposer({ ref }: Pick<SessionComposerProps, "ref">) {
+	useImperativeHandle(ref, () => LEGACY_HANDLE, []);
+	return <span data-legacy-composer="" />;
+}
+
+function LegacyComposerProbe() {
+	const { attach, retry } = useSessionComposerRef();
+	return (
+		<>
+			<output data-retry-ready={retry === undefined ? "no" : "yes"} />
+			<button data-retry-direct="" onClick={() => retry?.()} type="button">
+				Retry
+			</button>
+			<LegacyComposer ref={attach} />
 		</>
 	);
 }

@@ -74,7 +74,6 @@ const HANDLE: SessionComposerHandle = {
 	insert: () => undefined,
 	fill: () => undefined,
 	pickModel: () => undefined,
-	retry: () => undefined,
 };
 
 /** The session's composer: its conversation. */
