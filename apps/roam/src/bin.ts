@@ -89,7 +89,7 @@ import { commandStartCheck } from "./start-check.ts";
 import { lastStartFailure, START_FILE, type StartFailure, startFailureLines } from "./start-result.ts";
 import { terminalMenu } from "./terminal-menu.ts";
 
-const USAGE = `Usage: pi-roam [command] [--pi <name> | --dir <path>] [--port <n>] [--host <address>] [--public-host <name>] [--wait <s>] [--replacing <pid>] [--json]
+const USAGE = `Usage: pi-roam [command] [--pi <name> | --dir <path>] [--port <n>] [--host <address>] [--public-host <name>] [--wait <s>] [--when-idle] [--replacing <pid>] [--json]
                [--radius | --link | --from <folder>] [--device <id>]
 
 A Pi (--pi <name>; without it the Pi named "default") keeps its files where this system puts each kind: its config
@@ -178,10 +178,11 @@ Options:
                 For this start and its restarts, until pi-roam stop or a restart with other flags: one more host name Pi
                 admits (pi.example.com, a port if the proxy's isn't 443), so the first sign-in works through the proxy;
                 the start prints the owner link there too. Add it under Public address to keep it
-  --wait <s>    For stop and restart: how long the server gets to stop before it is killed (at least 1; default 10)
+  --wait <s>    For stop and restart: seconds to stop before a kill (at least 1; default 10). No kill with --when-idle
+  --when-idle   For stop with --replacing: stop the supervised server only if idle now (exit 3 when busy)
   --replacing <pid>
-                For restart: only while this process runs the Pi (its pid as pi-roam status says it), and never starting
-                a stopped one
+                For restart or stop --when-idle: only while this process runs the Pi (server pid in pi-roam status),
+                never starting a stopped Pi
   --json        For paths, list, config [check], plugin check, plugin list, plugin check-updates and plugin sources: print JSON
   --only        For plugin off|on: switch the named plugins alone, none that needs them or that they need
   --yes         For plugin install: install without asking
@@ -286,6 +287,7 @@ type Flags = {
 	readonly host?: string;
 	readonly "public-host"?: string;
 	readonly wait?: string;
+	readonly "when-idle"?: boolean;
 	readonly replacing?: string;
 	readonly json?: boolean;
 	readonly from?: string;
@@ -320,6 +322,7 @@ function commandLine() {
 				host: { type: "string" },
 				"public-host": { type: "string" },
 				wait: { type: "string" },
+				"when-idle": { type: "boolean" },
 				replacing: { type: "string" },
 				json: { type: "boolean" },
 				only: { type: "boolean" },
@@ -405,7 +408,12 @@ async function run([command = "start", ...rest]: readonly string[], flags: Flags
 		...(publicHost === undefined ? {} : { publicHost }),
 	};
 	const waitMs = flags.wait === undefined ? STOP_MS : Number(flags.wait) * 1000;
-	if (flags.replacing !== undefined && !(command === "restart" && /^[1-9]\d{0,9}$/.test(flags.replacing))) usage();
+	if (flags["when-idle"] && (command !== "stop" || flags.replacing === undefined)) usage();
+	if (
+		flags.replacing !== undefined &&
+		!((command === "restart" || flags["when-idle"]) && /^[1-9]\d{0,9}$/.test(flags.replacing))
+	)
+		usage();
 	const replacing = flags.replacing === undefined ? undefined : Number(flags.replacing);
 	try {
 		if (command === "server") await serve(dirs, listen);
@@ -416,7 +424,8 @@ async function run([command = "start", ...rest]: readonly string[], flags: Flags
 			const handed = handedRestart();
 			if (handed === undefined) await restart(dirs, listen, waitMs, replacing, flags);
 			else await restartHere(handed);
-		} else if (command === "stop") console.log(await stop(dirs.data, waitMs));
+		} else if (command === "stop" && replacing !== undefined) await stopWhenIdle(dirs.data, replacing, waitMs);
+		else if (command === "stop") console.log(await stop(dirs.data, waitMs));
 		else if (command === "status") await status(dirs);
 		else if (command === "apply") await apply(dirs.data);
 		else if (command === "list") await list(flags.json === true);
@@ -1076,6 +1085,28 @@ async function whyNotStarted(stateDir: string, log: string): Promise<string> {
 /** What a start that answered nothing for `START_MS` says: still starting, not failed. */
 function stillStarting(log: string): string {
 	return `pi-roam: still starting after ${START_MS / 1000} s; \`pi-roam status\` says when it runs; see ${log}`;
+}
+
+/** A service manager owns the next start. Never send a signal or fall back to an unconditional stop. */
+async function stopWhenIdle(path: string, pid: number, waitMs: number): Promise<void> {
+	const dataDir = await existingDataDir(path);
+	if (dataDir === undefined) throw new Error("pi-roam: not running");
+	const deadline = Date.now() + waitMs;
+	const turn = withAbortSignal(AbortSignal.timeout(Math.max(1, Math.ceil(deadline - Date.now()))), context);
+	const lock = await processLock(`pi-roam-restart:${dataDir}`, turn);
+	try {
+		const answer = await commandIfThere(dataDir, "stop-when-idle", pid, untilDeadline(deadline));
+		if (answer === "busy") {
+			console.log("busy");
+			process.exitCode = 3;
+			return;
+		}
+		if (answer !== "stopping") throw new Error("pi-roam: this server does not support stop --when-idle");
+		if (!(await gone(dataDir, deadline))) throw new Error(`pi-roam: the server on ${dataDir} did not stop`);
+		console.log("stopped");
+	} finally {
+		await lock.release();
+	}
 }
 
 /**

@@ -289,6 +289,9 @@ export const messages = chromePlugin.messages({
 		changesShort: (count: number) => (count === 1 ? "1 change" : `${count} changes`),
 		connecting: "Connecting…",
 		offline: "Offline",
+		// The page's first load (`frame.tsx`'s `Loading`): waiting for what draws, or offline with what to check.
+		loading: "Loading…",
+		loadingOffline: "Check that Pi is running and reachable from this device. This page reconnects on its own.",
 		// The account's name (`account.tsx`): the person's name as it shows, then what it opens; the modal route's name
 		// where the person's own is not drawn (the corner's menu and sheet, the modal route's navigation).
 		account: (name: string) => `${name}, your settings`,

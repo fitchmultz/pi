@@ -14,7 +14,7 @@ import { PageRoot, useRoute } from "@earendil-works/pi-roam/v1/web/kit";
 import { useMemo, useState } from "react";
 import { CodingRailRows, CodingRailSections, RailView } from "../contract.web.ts";
 import { type RailFixture, railFixtures } from "../fixtures/rail.ts";
-import { RailPinsProvider, type ShownPins } from "../rail-data.tsx";
+import { type ListedSessions, RailListsProvider } from "../rail-data.tsx";
 import { railMenusOf, railModelOf } from "../rail-model.ts";
 
 export default defineFacet((_host, self) => {
@@ -45,7 +45,8 @@ function FixturePage() {
 /** `RailView` over a rail fixture, its calls recorded on the window. */
 function Rail({ fixture }: { readonly fixture: RailFixture }) {
 	(window as Recorded).calls = fixture.calls;
-	const [pins, setPins] = useState<ShownPins>();
+	const [pins, setPins] = useState<ListedSessions>();
+	const [parked, setParked] = useState<ListedSessions>();
 	const sections = useRegistry(CodingRailSections);
 	const rows = useRegistry(CodingRailRows);
 	const model = useMemo(() => {
@@ -59,9 +60,15 @@ function Rail({ fixture }: { readonly fixture: RailFixture }) {
 	}, [fixture, sections, rows]);
 	return (
 		<aside data-coding-rail-scroll="" style={{ inlineSize: "18rem", overflow: "auto" }}>
-			<RailPinsProvider source={fixture.inputs.source} shown={pins} report={setPins}>
+			<RailListsProvider
+				parked={parked}
+				pinned={pins}
+				reportParked={setParked}
+				reportPinned={setPins}
+				source={fixture.inputs.source}
+			>
 				<RailView model={model} />
-			</RailPinsProvider>
+			</RailListsProvider>
 		</aside>
 	);
 }

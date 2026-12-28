@@ -11,10 +11,12 @@ import { basename, dirname, join, parse } from "node:path";
 import { describe, it, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
+	consumerManifest,
 	DAEMON_SYSTEMS,
 	missingDaemons,
 	prepareOutput,
 	prepareRelease,
+	tarballSpec,
 	unpackedDaemons,
 } from "../scripts/release-local.ts";
 
@@ -205,5 +207,54 @@ describe("the daemons a release carries", () => {
 			"the preflight refuses a workspace without pi-env",
 		);
 		assert.deepEqual(await readdir(join(out, "install")), ["old"], "the prior release kept without pi-env");
+	});
+});
+
+describe("the isolated consumer's manifest", () => {
+	it("carries the repository's overrides beside the workspace tarballs, the tarballs winning a shared name", () => {
+		const tarballs = new Map([
+			["@earendil-works/pi-roam", { spec: "file:/out/tarballs/pi-roam.tgz", integrity: "sha512-roam" }],
+			["@earendil-works/pi-ai", { spec: "file:/out/tarballs/pi-ai.tgz", integrity: "sha512-ai" }],
+		]);
+		assert.deepEqual(
+			consumerManifest("@earendil-works/pi-roam", tarballs, {
+				"root-override": "1.2.3",
+				"@earendil-works/pi-ai": "1.0.0",
+			}),
+			{
+				private: true,
+				type: "module",
+				dependencies: { "@earendil-works/pi-roam": "file:/out/tarballs/pi-roam.tgz" },
+				overrides: {
+					"root-override": "1.2.3",
+					"@earendil-works/pi-ai": "file:/out/tarballs/pi-ai.tgz",
+				},
+			},
+		);
+	});
+
+	it("carries the repository root's overrides into the consumer", async () => {
+		const manifest = JSON.parse(await readFile(join(REPOSITORY, "package.json"), "utf8")) as {
+			readonly overrides: Readonly<Record<string, unknown>>;
+		};
+		const consumer = consumerManifest(
+			"@earendil-works/pi-roam",
+			new Map([
+				["@earendil-works/pi-roam", { spec: "file:/out/tarballs/pi-roam.tgz", integrity: "sha512-roam" }],
+				["@earendil-works/pi-ai", { spec: "file:/out/tarballs/pi-ai.tgz", integrity: "sha512-ai" }],
+			]),
+			manifest.overrides,
+		);
+		assert.deepEqual(consumer.overrides, {
+			...manifest.overrides,
+			"@earendil-works/pi-ai": "file:/out/tarballs/pi-ai.tgz",
+		});
+	});
+
+	it("names release tarballs relative to install so a moved release still installs", () => {
+		assert.equal(
+			tarballSpec("/out/install", "/out/tarballs/pi-roam-1.0.0.tgz"),
+			"file:../tarballs/pi-roam-1.0.0.tgz",
+		);
 	});
 });

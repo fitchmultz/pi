@@ -763,6 +763,14 @@ export async function startServer(options: ServerOptions, context: Context): Pro
 			runner: (ctx) => used.now(ctx),
 			supervised: options.supervised,
 			stop: () => options.onStop({ kind: "stopped" }),
+			stopWhenIdle: async (ctx) => {
+				const runner = await used.last(ctx);
+				// One turn from the last pid check through sealing the route: the host stays open during the close.
+				if (closing || applying.waiting || runner?.pids().length || !recovery.sealIfIdle()) return "busy";
+				// As in the supervisor, let the socket write the answer before the close can tear it down.
+				setImmediate(runtime.stop);
+				return "stopping";
+			},
 			restart: () => options.onStop({ kind: "restart" }),
 			// The device policy's file first: a start it would refuse is no restart, whatever the checkout; and again once the
 			// checkout's check answered (seconds), with every state of the file since judged.

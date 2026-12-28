@@ -3606,6 +3606,22 @@ const MUTATIONS: readonly Mutation[] = [
 		fails: "the start's host name is admitted",
 	},
 	{
+		rule: "an idle stop counts a session start before the runner has a pid",
+		file: "src/route-recovery.ts",
+		find: "if (this.#sealed || this.#starts.size !== 0) return false;",
+		replace: "if (this.#sealed) return false;",
+		tests: ["test/server.test.ts"],
+		fails: "the worker is already starting",
+	},
+	{
+		rule: "an idle stop closes the route to starts during shutdown",
+		file: "src/route-recovery.ts",
+		find: "this.#sealed = true;",
+		replace: "this.#sealed = false;",
+		tests: ["test/server.test.ts"],
+		fails: "Missing expected rejection",
+	},
+	{
 		rule: "a start refuses a running server listening elsewhere than asked",
 		file: "src/bin.ts",
 		find: "if (listen.host !== undefined && listen.host !== running.host)",

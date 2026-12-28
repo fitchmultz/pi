@@ -8,6 +8,7 @@ import { defineFacet, type Provider } from "@earendil-works/pi-roam/v1";
 import { flowOf } from "@earendil-works/pi-roam/v1/auth";
 import { ConfigFiles, loadProvider, thingInterface } from "@earendil-works/pi-roam/v1/server";
 import { CredentialFlows } from "@earendil-works/pi-roam/v1/server/auth";
+import { Preferences } from "@earendil-works/pi-roam/v1/server/preferences";
 import { compatibleFlow } from "./compatible-flow.ts";
 import {
 	type ModelDefinitionSource,
@@ -19,7 +20,9 @@ import {
 	builtInModelProviders,
 	COMPATIBLE_TYPE,
 	CompatibleKind,
+	EnabledModels,
 	ModelProvider,
+	ModelThinkingLevels,
 	type ProviderTypeId,
 } from "./contract.ts";
 import { labelsOf, piAiFlow } from "./credential-flows.ts";
@@ -80,6 +83,7 @@ export default defineFacet((host, self) => {
 		kind: CompatibleKind.name,
 		definition: (thing, model, ctx) => accountDefinition(COMPATIBLE_TYPE, thing, model, ctx),
 	});
+	self.contribute(Preferences, [EnabledModels, ModelThinkingLevels]);
 	// models.json: the base reads it, the keeper keeps one provider per entry.
 	self.contribute(ConfigFiles, [ModelsFile]);
 	self.contribute(ModelProviderTypes, types);

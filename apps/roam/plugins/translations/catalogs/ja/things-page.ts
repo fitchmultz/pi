@@ -153,7 +153,7 @@ export const catalog = {
 		allKinds: "すべての種類",
 		notOffered: "ここでこれを作成する権限がありません。",
 		privateChoice: "非公開",
-		privateChoiceHint: "自分と、自分が追加したユーザーだけが表示できます。",
+		privateChoiceHint: "自分、管理者、ここに追加したユーザーだけが表示できます。",
 		search: "検索",
 		overrideHere: "ここで上書き",
 		nothingToAdd: "ここに追加できるものはありません。",
@@ -442,5 +442,8 @@ export const catalog = {
 		moveUnseenThing: "表示できないアイテム",
 		moveArchivedLeftOut: "下位のアーカイブされた場所は数に含まれません。",
 		rowActions: (name: string) => `${name}の操作`,
+		pageFailed: "このページを読み込めませんでした。",
+		pageFailedRecovery:
+			"もう一度試すには、このページを再読み込みしてください。それでも失敗する場合は、Piが動作しているコンピューターでpi-roam statusとサーバーのログを確認してください。何が失敗したかがわかります。",
 	} satisfies Partial<MessagesOf<typeof page>>,
 } satisfies Translation;

@@ -34,7 +34,14 @@ import { SignIns } from "@earendil-works/pi-roam/v1/server/sign-in";
 import type { TerminalId } from "./contract.ts";
 import { liveHost, type RunningTerminals, RunningTerminalsRegistry, type TerminalHost } from "./host.ts";
 import { messages } from "./messages.ts";
-import { attachPath, type Closed, type TerminalScreen, TerminalScreenOrder, Terminals } from "./own.ts";
+import {
+	attachPath,
+	type Closed,
+	type TerminalPlace,
+	type TerminalScreen,
+	TerminalScreenOrder,
+	Terminals,
+} from "./own.ts";
 import { terminalsPlugin } from "./plugin.ts";
 import type { RunningTerminal } from "./running.ts";
 import { noTerminal, TerminalsStore } from "./store.ts";
@@ -118,17 +125,23 @@ export function serveTerminals(host: FacetHost<PiRoamPrincipal>): void {
 				ctx.abortSignal?.throwIfAborted();
 				return found;
 			};
+			/** Where a terminal opens at `at`, the machine rule checked before its home is reached for. */
+			const placeOn = async (at: TerminalPlace, ctx: Ctx) => {
+				const host = liveHost(running.value);
+				// The rule before the machine is reached for its home: no one learns of a machine they may not use.
+				await checkUse(things, session, at.machine, caller, ctx);
+				ctx.abortSignal?.throwIfAborted();
+				const location = {
+					machine: at.machine,
+					folder: at.folder ?? (await host.homeOf(session, at.machine, ctx)),
+				};
+				return { host, location };
+			};
 			return {
 				terminals: self.list("terminals", [[store.terminals.ofSession, { session }]]).value,
 				screens: self.list("screens", self.get(ScreenRows, { session }).rows).value,
 				open: async ({ at, name, size, scheme }, ctx) => {
-					const host = liveHost(running.value);
-					// The rule before the machine is reached for its home: no one learns of a machine they may not use.
-					await checkUse(things, session, at.machine, caller, ctx);
-					const location = {
-						machine: at.machine,
-						folder: at.folder ?? (await host.homeOf(session, at.machine, ctx)),
-					};
+					const { host, location } = await placeOn(at, ctx);
 					const opened = await host.open({
 						session,
 						location,
@@ -139,6 +152,29 @@ export function serveTerminals(host: FacetHost<PiRoamPrincipal>): void {
 						// Cut while the machine was asked: the call was answered already, nothing opens.
 						cut: ctx.abortSignal,
 					});
+					return { terminal: opened.row.terminal };
+				},
+				tmuxSessions: async ({ machine }, ctx) => {
+					await checkUse(things, session, machine, caller, ctx);
+					ctx.abortSignal?.throwIfAborted();
+					return liveHost(running.value).tmuxSessions(session, machine, ctx);
+				},
+				openTmux: async ({ at, tmux, size, scheme }, ctx) => {
+					// An existing tmux session carries its own folder: attach at home, never blocked by the session's folder.
+					const { host, location } = await placeOn(tmux.kind === "attach" ? { machine: at.machine } : at, ctx);
+					const opened = await host.openTmux(
+						{
+							session,
+							location,
+							name: tmux.name,
+							opener: caller,
+							...size,
+							scheme: scheme ?? "dark",
+							// Cut while the machine was asked: the call was answered already, nothing opens.
+							cut: ctx.abortSignal,
+						},
+						tmux,
+					);
 					return { terminal: opened.row.terminal };
 				},
 				attach: async ({ terminal }, ctx) => {

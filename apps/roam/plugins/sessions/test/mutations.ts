@@ -1023,7 +1023,7 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1598: Browse… lists the subfolders of the folder shown",
 		file: `${S}/location-page.tsx`,
-		find: "const browsed = value !== null && value.machine === at ? value.folder : homeFolder;",
+		find: "const browsed = holder.browse?.machine === at ? holder.browse.folder : homeFolder;",
 		replace: "const browsed = homeFolder;",
 		tests: [`${S}/test/change-location.test.tsx`],
 		fails: "the folder shown's subfolders",

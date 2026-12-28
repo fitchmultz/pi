@@ -167,7 +167,7 @@ export const catalog = {
 		allKinds: "Tous les types",
 		notOffered: "Vous ne pouvez pas le créer ici.",
 		privateChoice: "Privé",
-		privateChoiceHint: "Visible uniquement par vous et les personnes que vous ajoutez.",
+		privateChoiceHint: "Visible uniquement par vous, les administrateurs et les personnes que vous ajoutez ici.",
 		search: "Rechercher",
 		overrideHere: "Remplacer ici",
 		nothingToAdd: "Rien à ajouter ici.",
@@ -469,5 +469,8 @@ export const catalog = {
 		moveUnseenThing: "un élément que vous ne voyez pas",
 		moveArchivedLeftOut: "Les emplacements archivés en dessous ne sont pas comptés.",
 		rowActions: (name: string) => `Actions pour ${name}`,
+		pageFailed: "Cette page n’a pas pu se charger.",
+		pageFailedRecovery:
+			"Rechargez cette page pour réessayer. Si l’échec persiste, pi-roam status et le journal du serveur, sur l’ordinateur où Pi s’exécute, indiquent ce qui a échoué.",
 	} satisfies Partial<MessagesOf<typeof page>>,
 } satisfies Translation;

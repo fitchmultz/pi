@@ -18,7 +18,7 @@ switch per tool), and each call still needs Work on This device.
 - **The agents' tools** (namespace `pi__control__plugins`, behind code mode, where the plugin tools thing in effect has
   their switches on; its own `make`, `config` and `switch` in `pi__control__tools`), over
   `pi.control.agent-plugins`, admitted for a session's own worker only, and their cards in the transcript.
-- **Server commands** for `pi-roam`, the owner's alone over the data directory's socket: `stop`, `apply`, `config`,
+- **Server commands** for `pi-roam`, the owner's alone over the data directory's socket: `stop`, `stop-when-idle`, `apply`, `config`,
   `config-check`, `plugin-switch`, `plugin-list`, the plugin sources' (`plugin-look-up`, `plugin-cancel`, and
   `pi-roam plugin install|remove|update|retry|check-updates|sources`) and `plugin-new`.
 

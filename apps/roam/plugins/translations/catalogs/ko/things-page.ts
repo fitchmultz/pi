@@ -151,7 +151,7 @@ export const catalog = {
 		allKinds: "모든 종류",
 		notOffered: "여기서 이 항목을 만들 권한이 없습니다.",
 		privateChoice: "비공개",
-		privateChoiceHint: "나와 내가 추가한 사용자만 볼 수 있습니다.",
+		privateChoiceHint: "나와 관리자, 여기에 추가한 사용자만 볼 수 있습니다.",
 		search: "검색",
 		overrideHere: "여기서 재정의",
 		nothingToAdd: "여기에 추가할 항목이 없습니다.",
@@ -440,5 +440,8 @@ export const catalog = {
 		moveUnseenThing: "내가 볼 수 없는 항목",
 		moveArchivedLeftOut: "보관된 하위 위치는 포함되지 않습니다.",
 		rowActions: (name: string) => `${name} 작업`,
+		pageFailed: "이 페이지를 불러오지 못했습니다.",
+		pageFailedRecovery:
+			"다시 시도하려면 이 페이지를 새로고침하세요. 계속 실패하면 Pi가 실행 중인 컴퓨터에서 pi-roam status와 서버 로그를 확인하세요. 무엇이 실패했는지 알 수 있습니다.",
 	} satisfies Partial<MessagesOf<typeof page>>,
 } satisfies Translation;

@@ -70,7 +70,7 @@ export const messages = codingPlugin.messages({
 		notAvailable: "Not available",
 		name: "Name",
 		folder: "Folder",
-		chooseFolder: "Choose its folder.",
+		chooseFolder: "Choose a project folder.",
 		chooseFolderShort: "Choose",
 		model: "Model",
 		make: "Make",
@@ -126,16 +126,19 @@ export const messages = codingPlugin.messages({
 		hideThings: "Hide things",
 		showContent: "Show content",
 		showAllThings: "Show all things",
-		// The rail's Pinned section: its label, More for its next page.
+		// The rail's Pinned and Parked sections: their labels, More for their next page.
 		pinned: "Pinned",
+		parked: "Parked",
 		more: "Load more",
 		nothingArchived: "Nothing archived.",
 		// An open place with nothing to show, where its rows would start.
 		nothingHere: "Nothing here yet.",
 		// An open session with no things of its own, where its things would start.
 		noThings: "No things",
-		// An open place whose sessions all show in the Pinned section, in its rows' place.
+		// An open place whose sessions all show in Pinned or Parked, in its rows' place.
 		inPinned: (count: number) => (count === 1 ? "1 session in Pinned" : `${count} sessions in Pinned`),
+		inParked: (count: number) => (count === 1 ? "1 session in Parked" : `${count} sessions in Parked`),
+		inLists: (pinned: string, parked: string) => `${pinned}, ${parked}`,
 		restore: "Restore",
 		// An archived row's click, for assistive technology.
 		restoreAndOpen: "Restores and opens it",
@@ -165,6 +168,8 @@ export const messages = codingPlugin.messages({
 		// The row menu.
 		pin: "Pin",
 		unpin: "Unpin",
+		park: "Park",
+		unpark: "Unpark",
 		open: "Open",
 		rename: "Rename",
 		newThing: "New…",
@@ -178,6 +183,8 @@ export const messages = codingPlugin.messages({
 		splitBelow: "Open below",
 		sessionOn: (session: string, machine: string) => `${session} · ${machine}`,
 		unpinSession: "Unpin session",
+		parkSession: "Park session",
+		unparkSession: "Unpark session",
 		renameProject: "Rename project…",
 		archiveProject: "Archive project",
 		deleteProject: "Delete project…",
