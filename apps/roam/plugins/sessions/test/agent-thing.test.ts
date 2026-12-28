@@ -577,6 +577,52 @@ describe("choosing", () => {
 		});
 	});
 
+	it("validates a reset against main's explicit saved model before its stale report", async () => {
+		const ann = await s.n.person("Ann");
+		const provider = ids.thing(
+			await testModelProvider({ host: s.n.host }, { workspace: s.n.pi, by: ann }, context),
+			ModelProvider,
+		);
+		const session = await s.session("Robot");
+		const agentThing = await s.agentOf(session);
+		const sub = ids.conversation("7");
+		const running = { provider, model: ids.model("faux-1"), thinking: "off", persistence: "standard" } as const;
+		const staged = { provider, model: ids.model("faux-thinking"), thinking: "low", persistence: "standard" } as const;
+		const own = { provider, model: ids.model("faux-1"), thinking: "off" } as const;
+		await s.store.setModel({ agentThing, model: running }, context);
+		await s.store.addAgent({ agentThing, agent: { conversation: sub, name: "reviewer", model: own } }, context);
+		s.current.set(session, "worker");
+		await s.store.report(
+			{
+				session,
+				incarnation: "worker",
+				report: wholeWith([
+					{ ...conversation(ROOT_CONVERSATION, 1), model: running },
+					{
+						...conversation(sub, 2),
+						name: "reviewer",
+						model: own,
+						persistent: {
+							active: false,
+							hostedModels: [{ provider: "faux", api: "faux", model: "faux-thinking" }],
+						},
+					},
+				]),
+			},
+			context,
+		);
+		await s.n.holding({ kind: "worker", session }, session, agentThing, async (ref, ctx) => {
+			await ref.setModel!({ conversation: ROOT_CONVERSATION, model: staged }, ctx);
+			await ref.setModel!({ model: null }, ctx);
+			await assert.rejects(ref.setModel!({ conversation: sub, model: null }, ctx), /requires persistent mode/);
+			assert.equal(ref.model.value, null);
+			assert.deepEqual(
+				(await s.store.settings.one.page({ agentThing, conversation: sub }, 1, context)).items[0]?.model,
+				own,
+			);
+		});
+	});
+
 	it("refuses a standard session default while an inheriting subagent has that hosted window", async () => {
 		const ann = await s.n.person("Ann");
 		const provider = ids.thing(

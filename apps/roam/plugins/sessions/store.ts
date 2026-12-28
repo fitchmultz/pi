@@ -472,17 +472,23 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 							model === null &&
 							conversation !== undefined &&
 							(await tx.get(settings, { agentThing, conversation }))?.name;
-						// A reset to no saved default inherits the owner conversation's applied model (a running main keeps its
-						// model after its saved choice is cleared).
-						const owner =
+						// A reset to no saved default inherits main's explicit saved choice, else the owner conversation's
+						// applied model (a running main keeps its model after its saved choice is cleared).
+						const mainSaved =
 							reset && row.model === null
+								? await tx.get(settings, { agentThing, conversation: row.main })
+								: undefined;
+						const mainChosen = mainSaved?.model.kind === "set" ? mainSaved.model.value : undefined;
+						const owner =
+							reset && row.model === null && (mainChosen === undefined || mainChosen === null)
 								? await tx.get(conversations, { agentThing, conversation: row.main })
 								: undefined;
-						const copied = reset ? (row.model ?? owner?.model ?? null) : undefined;
+						const ownerModel = mainChosen ?? owner?.model ?? null;
+						const copied = reset ? (row.model ?? ownerModel) : undefined;
 						if (reset && inherited !== undefined && !sameModelChoice(inherited, copied))
 							throw invalid("args", "The model the subagent inherits changed. Try resetting it again.");
 						const effective = reset ? row.model : model;
-						const checked = reset && effective === null ? (owner?.model ?? null) : effective;
+						const checked = reset && effective === null ? ownerModel : effective;
 						if (checked?.persistence === "standard") {
 							const observed = await tx.get(conversations, {
 								agentThing,

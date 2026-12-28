@@ -81,7 +81,7 @@ export function serveAgentThing(host: FacetHost<PiRoamPrincipal>): void {
 				main: self.derive([row], ([{ rows }]) => rows[0]?.main ?? null),
 				setModel: async (args, ctx) => {
 					// Resetting a named subagent copies the session default, including explicit standard mode; with no saved
-					// default it copies the owner conversation's applied model.
+					// default it copies main's explicit saved choice, else the owner conversation's applied model.
 					const reset =
 						args.model === null &&
 						args.conversation !== undefined &&
@@ -90,8 +90,12 @@ export function serveAgentThing(host: FacetHost<PiRoamPrincipal>): void {
 					const desired = row.value.rows[0];
 					let inherited = reset ? (desired?.model ?? null) : undefined;
 					if (reset && inherited === null && desired !== undefined) {
-						const owner = await store.observed.one.page({ agentThing, conversation: desired.main }, 1, ctx);
-						inherited = owner.items[0]?.model ?? null;
+						const saved = await store.settings.one.page({ agentThing, conversation: desired.main }, 1, ctx);
+						inherited = saved.items[0]?.model ?? null;
+						if (inherited === null) {
+							const owner = await store.observed.one.page({ agentThing, conversation: desired.main }, 1, ctx);
+							inherited = owner.items[0]?.model ?? null;
+						}
 					}
 					const target = await checkModel(runtime.value.host, session, args, ctx, inherited);
 					return store.setModel(
