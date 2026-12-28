@@ -373,6 +373,45 @@ describe("a kept provider named and signed in", () => {
 		assert.deepEqual(t.errors, []);
 	});
 
+	it("refuses an overlong display name before settling an existing provider's credential", async () => {
+		await writeModels(JSON.stringify({ providers: { anthropic: { baseUrl: "https://proxy.example/a" } } }));
+		const thing = thingIdFor(pi, Anthropic, "anthropic") as ProviderId;
+		const setup = await setupOf(
+			thing,
+			(now) => now.kind === "file" && now.route.baseUrl === "https://proxy.example/a",
+		);
+		const store = await t.host.get(ModelProviderStore, {}, context);
+		const signIn = await holdProviderSignIn(
+			t.host,
+			{
+				provider: thing,
+				providerType: ANTHROPIC_TYPE,
+				flow: flowOf(Anthropic),
+				credential: { type: "api_key", key: "sk-a" },
+			},
+			context,
+		);
+		await store.signInAt({ signIn, revision: setup.kind === "file" ? setup.revision : NO_CONFIG }, context);
+		const rowOf = async () => (await store.rows.one.page({ provider: thing }, 1, context)).items[0];
+		assert.equal((await rowOf())?.keyFrom, "secret");
+		await writeModels(
+			JSON.stringify({
+				providers: { anthropic: { name: "a".repeat(201), baseUrl: "https://proxy.example/b" } },
+			}),
+		);
+		const entry = (await keeperEntries())?.entries.find(({ at }) => at === "/providers/anthropic");
+		assert.equal(entry?.status, "not-applied");
+		assert.equal((await rowOf())?.keyFrom, "secret", "the credential stays signed in for its address");
+		await writeModels(JSON.stringify({ providers: { anthropic: { baseUrl: "https://proxy.example/a" } } }));
+		const restored = await setupOf(
+			thing,
+			(now) => now.kind === "file" && now.route.baseUrl === "https://proxy.example/a",
+		);
+		assert.equal(restored.kind === "file" ? restored.route.baseUrl : undefined, "https://proxy.example/a");
+		assert.equal((await rowOf())?.keyFrom, "secret", "still signed in for its address");
+		assert.deepEqual(t.errors, []);
+	});
+
 	it("shows only that its entry is set in the lines pi-roam config and the agents print", async () => {
 		await writeModels(
 			JSON.stringify({ providers: { anthropic: { baseUrl: "https://x.example", apiKey: "sk-LINE-SENTINEL" } } }),

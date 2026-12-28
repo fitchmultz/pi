@@ -103,6 +103,18 @@ describe("a layer's entries", () => {
 		assert.equal(anthropic.name, "Renamed Anthropic");
 	});
 
+	it("refuses a display name the things layer refuses before preparing an update", async () => {
+		updated.length = 0;
+		const entries = await layerEntries(
+			pi({ anthropic: { name: "a".repeat(201), baseUrl: "https://proxy.example" } }),
+			loads,
+			update,
+		);
+		const entry = entries.get("anthropic");
+		assert.ok(entry?.kind === "refused");
+		assert.deepEqual(updated, [], "the refused entry updates nothing");
+	});
+
 	it("refuses a bad entry value-free and keeps the others", async () => {
 		const entries = await layerEntries(
 			pi({
