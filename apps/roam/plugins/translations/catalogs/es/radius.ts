@@ -115,7 +115,7 @@ export const catalog = {
 		notListed: "Este equipo ya no es uno de los tuyos en Radius.",
 		isThisDevice: "Este equipo ejecuta este Pi. Está en Pi con el nombre de la máquina.",
 		thisDevice: "Este dispositivo",
-		deviceSwitch: "Añadir este dispositivo a Radius",
+		deviceSwitch: "Añadir este Pi a Radius",
 		deviceHint:
 			"Instala el agente de Radius (pi-env) en este dispositivo para que sea uno de tus equipos en Radius y tus otros Pi accedan a él. Al desactivarlo, se quita de Radius.",
 		deviceSignedOut:

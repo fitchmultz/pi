@@ -112,7 +112,7 @@ export const messages = radiusPlugin.messages({
 		isThisDevice: "This machine runs this Pi. It is in Pi under its machine name.",
 		// This device's own Radius agent (pi-env).
 		thisDevice: "This device",
-		deviceSwitch: "Add this device to Radius",
+		deviceSwitch: "Add this Pi to Radius",
 		deviceHint:
 			"Installs the Radius agent (pi-env) on this device, so it is one of your machines at Radius and your other Pis reach it. Turning this off removes it from Radius.",
 		deviceSignedOut: "Sign this Pi in to Radius under Global → Radius connection to add this device to Radius.",

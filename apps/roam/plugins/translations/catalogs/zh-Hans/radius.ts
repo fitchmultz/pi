@@ -105,7 +105,7 @@ export const catalog = {
 		notListed: "此机器目前不在你的 Radius 机器之列。",
 		isThisDevice: "此机器运行此 Pi，在 Pi 中以这台机器的名称显示。",
 		thisDevice: "本设备",
-		deviceSwitch: "将本设备添加到 Radius",
+		deviceSwitch: "将此 Pi 添加到 Radius",
 		deviceHint:
 			"在本设备上安装 Radius 代理程序（pi-env），使其成为你在 Radius 的机器之一，你的其他 Pi 也能连接到它。关闭此项会将其从 Radius 移除。",
 		deviceSignedOut: "请先在“全局 → Radius 连接”中将此 Pi 登录 Radius，才能将本设备添加到 Radius。",

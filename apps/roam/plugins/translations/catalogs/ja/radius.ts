@@ -115,7 +115,7 @@ export const catalog = {
 		notListed: "このマシンは現在、Radius上の自分のマシンではありません。",
 		isThisDevice: "このマシンはこの Pi を実行しています。Pi ではこのマシン名で表示されます。",
 		thisDevice: "このデバイス",
-		deviceSwitch: "このデバイスをRadiusに追加",
+		deviceSwitch: "このPiをRadiusに追加",
 		deviceHint:
 			"このデバイスにRadiusエージェント（pi-env）をインストールして、Radius上の自分のマシンとして登録し、ほかのPiから接続できるようにします。オフにするとRadiusから削除されます。",
 		deviceSignedOut:

@@ -107,7 +107,7 @@ export const catalog = {
 		notListed: "이 머신은 지금 Radius의 내 머신에 속하지 않습니다.",
 		isThisDevice: "이 머신은 이 Pi를 실행합니다. Pi에서는 이 머신의 이름으로 표시됩니다.",
 		thisDevice: "이 기기",
-		deviceSwitch: "이 기기를 Radius에 추가",
+		deviceSwitch: "이 Pi를 Radius에 추가",
 		deviceHint:
 			"이 기기에 Radius 에이전트(pi-env)를 설치해 Radius의 내 머신으로 만들고, 다른 Pi에서 연결할 수 있게 합니다. 끄면 Radius에서 제거됩니다.",
 		deviceSignedOut: "이 기기를 Radius에 추가하려면 전역 → Radius 연결에서 이 Pi를 Radius에 로그인하세요.",
