@@ -15,15 +15,17 @@ import {
 	type WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
 import {
+	type ConversationKey,
 	type Location,
 	type LocationInput,
 	type ModelChoice,
 	validateModelChoiceCompatibility,
 } from "@earendil-works/pi-roam/v1/harness";
-import { SessionModels } from "@earendil-works/pi-roam/v1/providers";
+import { type ModelInfo, SessionModels } from "@earendil-works/pi-roam/v1/providers";
 import { type Requirement, Things } from "@earendil-works/pi-roam/v1/server";
 import { checkMachine, machineAnswer, placedLocation } from "@earendil-works/pi-roam/v1/server/environments";
-import { listOffers } from "@earendil-works/pi-roam/v1/server/providers";
+import { listOffers, pinnedModelInfo } from "@earendil-works/pi-roam/v1/server/providers";
+import { ConversationChoice } from "./contract.ts";
 import { messages } from "./messages.ts";
 
 /** Refuses `model` when it asks for persistent reasoning on a model that does not declare persistent support. */
@@ -31,33 +33,44 @@ async function checkPersistentCompatibility(
 	list: Reference<typeof SessionModels>,
 	model: ModelChoice,
 	ctx: Ctx<PiRoamPrincipal>,
+	pinned?: ModelInfo,
 ): Promise<void> {
 	if (model.persistence !== "persistent") return;
-	const rows = await list.list!({}, ctx);
-	const info = rows.find((row) => row.provider === model.provider)?.models.find((item) => item.model === model.model);
+	const info =
+		pinned ??
+		(await list.list!({}, ctx))
+			.find((row) => row.provider === model.provider)
+			?.models.find((item) => item.model === model.model);
 	if (info === undefined) return;
 	const compatibility = validateModelChoiceCompatibility(model, info);
 	if (!compatibility.ok) throw invalid("args", `sessions: ${compatibility.message}`);
 }
 
-/**
- * Refuses `model` (`forbidden`, `modelNotOffered`) unless session `session`'s model providers offer it now, asked as
- * the server on `host` (the server's).
- */
+/** Only a conversation's current model can be edited after it is hidden from new selections. */
 export async function checkModel(
 	host: Host<PiRoamPrincipal>,
 	session: SessionId,
 	model: ModelChoice,
 	ctx: Ctx<PiRoamPrincipal>,
+	conversation?: ConversationKey,
 ): Promise<void> {
 	await host.root(async (server) => {
 		const list = await server.get(SessionModels, { workspace: session, agents: "own" });
-		if (!(await listOffers(list, model, server))) {
+		if (await listOffers(list, model, server)) return checkPersistentCompatibility(list, model, server);
+		const current =
+			conversation === undefined
+				? undefined
+				: (await server.get(ConversationChoice, { session, conversation })).model.value;
+		const pinned =
+			current?.provider === model.provider && current.model === model.model
+				? await pinnedModelInfo(session, model, server)
+				: undefined;
+		if (pinned === undefined) {
 			throw forbidden(`sessions: model ${model.model} of ${model.provider} is not offered to session ${session}`, {
 				message: messages.message("modelNotOffered"),
 			});
 		}
-		await checkPersistentCompatibility(list, model, server);
+		await checkPersistentCompatibility(list, model, server, pinned);
 	}, ctx);
 }
 

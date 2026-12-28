@@ -1001,10 +1001,16 @@ describe("persistent reasoning, maxTurns, and resolved compaction policy", () =>
 		const cleared = { persistence: null, renewPersistentDeadline: null };
 		const fixed = { persistence: "standard", renewPersistentDeadline: false } as const;
 		const choice: ModelChoice = { provider: ASTRA.provider, model: ASTRA.model, thinking: ASTRA.thinking };
-		for (const [selection, run] of [
-			[{}, {}],
-			[{ model: ASTRA }, {}],
-			[{ model: choice }, { agent: { persistence: "persistent", renewPersistentDeadline: true } }],
+		// The model can stay in Durable when the next settings row only clears the overrides.
+		for (const [selection, run, after] of [
+			[{}, {}, cleared],
+			[{ model: ASTRA }, {}, cleared],
+			[{ model: ASTRA }, {}, { model: ASTRA, ...cleared }],
+			[
+				{ model: choice },
+				{ agent: { persistence: "persistent", renewPersistentDeadline: true } },
+				{ model: choice, ...cleared },
+			],
 		] as const) {
 			t.state.run = run;
 			t.state.settings = settingsOf(ASTRA, new Map([[ROOT_CONVERSATION, { ...selection, ...fixed }]]));
@@ -1012,7 +1018,7 @@ describe("persistent reasoning, maxTurns, and resolved compaction policy", () =>
 			const overridden = await t.fullAgent(root.id);
 			assert.equal(overridden.persistence, "standard");
 			assert.equal(overridden.renewPersistentDeadline, false);
-			t.state.settings = settingsOf(ASTRA, new Map([[ROOT_CONVERSATION, { ...selection, ...cleared }]]));
+			t.state.settings = settingsOf(ASTRA, new Map([[ROOT_CONVERSATION, after]]));
 			await t.settings.follow(context);
 			const restored = await t.fullAgent(root.id);
 			assert.equal(restored.persistence, "persistent");

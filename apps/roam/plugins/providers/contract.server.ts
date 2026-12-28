@@ -24,7 +24,7 @@ import type { CredentialChange } from "./stored-credential.ts";
 export { AccountCatalog, usableModels } from "./catalog-models.ts";
 export { CheckSchedule } from "./check-schedule.ts";
 export { piAiFlow } from "./credential-flows.ts";
-export { listOffers } from "./list-offers.ts";
+export { listOffers, pinnedModelInfo } from "./list-offers.ts";
 export { modelDefinition, modelInfo, typedModelInfo } from "./model-definitions.ts";
 export { ModelRows, modelRows } from "./model-rows.ts";
 export { setPromptCache } from "./prompt-cache.ts";

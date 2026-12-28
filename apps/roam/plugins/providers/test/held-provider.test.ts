@@ -233,7 +233,7 @@ describe("a bound request (the providers plugin's own kinds)", () => {
 		const models = createModels();
 		models.setProvider(provider);
 		await models.completeSimple(model, { messages: HI }, options);
-		assert.deepEqual(asked, [{ model: "m", revision: "r1", conversationId: "7", sessionId: "session" }]);
+		assert.deepEqual(asked, [{ model: "m", revision: "r1", conversationId: "7", sessionId: "cache" }]);
 		assert.deepEqual(clocks, [true]);
 		const sent = seen[0]!.options!;
 		assert.equal(sent.preparePersistent, undefined);
@@ -242,6 +242,7 @@ describe("a bound request (the providers plugin's own kinds)", () => {
 		assert.equal(sent.thinkingDisplay, "omitted");
 		assert.equal(sent.disableContinuation, true);
 		assert.equal(sent.sessionId, "cache");
+		assert.equal(sent.connectionKey, "session");
 		await models.completeSimple(model, { messages: HI });
 		const defaults = seen[1]!.options!;
 		assert.equal(defaults.serviceTier, "flex");

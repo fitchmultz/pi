@@ -338,13 +338,8 @@ export class ConversationSettings {
 			);
 			if (change !== undefined) stage(id, change);
 			if (own.model !== undefined && this.#modelOf(own.model, from.models) !== undefined) {
-				const explicitPersistence = own.persistence ?? own.model.persistence;
-				const explicitRenew = own.renewPersistentDeadline ?? own.model.renewPersistentDeadline;
-				const nextExplicit: ExplicitPersistenceState = {
-					...(explicitPersistence === undefined ? {} : { persistence: explicitPersistence }),
-					...(explicitRenew === undefined ? {} : { renewPersistentDeadline: explicitRenew }),
-				};
-				explicitWrites.push([id, nextExplicit]);
+				// The model choice survives a later clear of the conversation's independent overrides.
+				explicitWrites.push([id, own.model]);
 			}
 		}
 		const model = from.settings?.model ?? undefined;

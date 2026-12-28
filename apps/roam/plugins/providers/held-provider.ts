@@ -154,7 +154,7 @@ export function heldProvider(held: InterfaceHeld<typeof ModelProvider>, source: 
 	 */
 	const bind = async (model: ModelId, options: AuthOptions | undefined) => {
 		const { signal, conversationId, connectionKey } = options ?? {};
-		const sessionId = connectionKey ?? options?.sessionId;
+		const sessionId = options?.sessionId ?? connectionKey;
 		const budget = AbortSignal.any([
 			AbortSignal.timeout(REQUEST_BUDGET_MS),
 			...(signal === undefined ? [] : [signal]),
