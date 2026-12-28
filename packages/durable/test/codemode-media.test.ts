@@ -23,6 +23,7 @@ import { formatResult } from "../src/codemode/output.ts";
 import { type ExecutionEnv, err, FileError } from "../src/env/index.ts";
 import { NodeExecutionEnv } from "../src/env/node.ts";
 import { NestedCallDoc } from "../src/harness/tool.ts";
+import { createNodePhotonImages } from "../src/images/node.ts";
 import { isStoredMedia } from "../src/media/content.ts";
 import { MEDIA_INLINE_MAX_BYTES, type MediaBlobRef } from "../src/media/contract.ts";
 import { openNodeSqliteStorage } from "../src/storage/sqlite/node.ts";
@@ -1034,12 +1035,7 @@ describe("codemode multimodal handles and media output", () => {
 				.join("\n"),
 		).toContain("[Image omitted: could not decode image.data (0 bytes); the settled value retains it.]");
 		const pngBytes = Buffer.from(pngB64, "base64");
-		const processor = {
-			prepare: async (bytes: Uint8Array, mimeType: string) =>
-				Buffer.compare(bytes, pngBytes) === 0
-					? { data: pngB64, mimeType, width: 1, height: 1, originalWidth: 1, originalHeight: 1 }
-					: undefined,
-		};
+		const processor = await createNodePhotonImages({ worker: false });
 		const prepared = await formatResult(
 			{ ok: true, value: image, output: [], calls: [], storeWrites: { set: {}, delete: [] } },
 			{ ...baseOptions, images: processor },
