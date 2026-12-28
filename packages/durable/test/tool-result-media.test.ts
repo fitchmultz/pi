@@ -99,10 +99,20 @@ describe("tool media commits", () => {
 		]);
 		expect(JSON.stringify(message)).not.toContain('"data"');
 	});
-	it("caps an oversized JSON envelope even without backend admission", async () => {
-		const result = await run(new MemoryStorage(), [{ type: "text", text: "ok" }], "x".repeat(3 * 1024 * 1024));
-		expect(result?.model?.[0]).toMatchObject({ role: "toolResult", isError: true });
-		expect(JSON.stringify(result).length).toBeLessThan(1024);
+	it("keeps large details unless the storage budget rejects the entry", async () => {
+		const details = "x".repeat(3 * 1024 * 1024);
+		const output = [{ type: "text" as const, text: "ok" }];
+		const result = await run(new MemoryStorage(), output, details);
+		const message = result?.model?.[0];
+		if (message?.role !== "toolResult" || typeof message.details !== "string") {
+			throw new Error("Expected the tool result and its details");
+		}
+		expect(message.details.length).toBe(details.length);
+		expect(message.details).toBe(details);
+		expect(message.content).toEqual(output);
+		const limited = await run(await openStoreStorage(":memory:"), output, details);
+		expect(limited?.model?.[0]).toMatchObject({ role: "toolResult", isError: true });
+		expect(JSON.stringify(limited).length).toBeLessThan(1024);
 	});
 	it("keeps multi-megabyte tool attachments out of Durable Object SQLite bindings", async () => {
 		const db = new DatabaseSync(":memory:");

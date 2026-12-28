@@ -853,11 +853,9 @@ async function readAudio(
 		return inlineAudioResult(bytes, path, mimeType, durationSec);
 	}
 	const blobs = requireMedia(api);
-	const descriptor = await blobs.putReader(byteSource, sizeBytes, {
-		mimeType,
-		filename: documentFilename(path),
-	});
-	return deferredAudioResult(descriptor, path, descriptor.mimeType, durationSec, inlineCap, model);
+	const filename = documentFilename(path);
+	const descriptor = await blobs.putReader(byteSource, sizeBytes, { mimeType, filename });
+	return deferredAudioResult(descriptor, path, descriptor.mimeType, durationSec, inlineCap, model, filename);
 }
 
 async function buildAudioResult(
@@ -911,6 +909,7 @@ function deferredAudioResult(
 	durationSec: number | undefined,
 	inlineCap: number,
 	model: Model<Api> | undefined,
+	filename = descriptor.filename,
 ): ToolExecutionResult<ReadToolDetails> {
 	const unsupported = model !== undefined && !model.input.includes("audio");
 	const reason = unsupported
@@ -919,27 +918,18 @@ function deferredAudioResult(
 			? `Audio (${formatSize(descriptor.size)}) exceeds inline limit (${formatSize(inlineCap)}); stored externally.`
 			: "Stored externally.";
 	const note = `Read audio file ${label} [${mimeType}]. ${reason}`;
-	const block: DeferredMedia<AudioContent> = {
+	const block = {
 		type: "audio",
+		...(filename === undefined ? {} : { filename }),
 		blobRef: descriptor.ref,
 		sha256: descriptor.sha256,
 		size: descriptor.size,
 		mimeType,
 		...(durationSec === undefined ? {} : { durationSec }),
-	};
+	} satisfies DeferredMedia<AudioContent>;
 	return {
 		output: [block],
-		structuredOutput: {
-			type: "audio",
-			kind: "audio",
-			blobRef: descriptor.ref,
-			sha256: descriptor.sha256,
-			size: descriptor.size,
-			mimeType,
-			...(durationSec === undefined ? {} : { durationSec }),
-			...(descriptor.filename === undefined ? {} : { filename: descriptor.filename }),
-			note,
-		},
+		structuredOutput: { ...block, kind: "audio", note },
 		...(unsupported ? { details: { audioUnsupportedByModel: model.id } } : {}),
 		diagnostics: [{ severity: "info", code: "audio", message: note }],
 	};
@@ -955,11 +945,9 @@ async function readVideo(
 	model: Model<Api> | undefined,
 ): Promise<ToolExecutionResult<ReadToolDetails>> {
 	const blobs = requireMedia(api);
-	const descriptor = await blobs.putReader(byteSource, sizeBytes, {
-		mimeType,
-		filename: documentFilename(path),
-	});
-	return buildVideoResult(descriptor, path, descriptor.mimeType, videoOptions, model);
+	const filename = documentFilename(path);
+	const descriptor = await blobs.putReader(byteSource, sizeBytes, { mimeType, filename });
+	return buildVideoResult(descriptor, path, descriptor.mimeType, videoOptions, model, filename);
 }
 
 function buildVideoResult(
@@ -968,27 +956,23 @@ function buildVideoResult(
 	mimeType: string,
 	videoOptions: VideoOptions | undefined,
 	model: Model<Api> | undefined,
+	filename = descriptor.filename,
 ): ToolExecutionResult<ReadToolDetails> {
 	const note = `Read video file ${label} [${mimeType}] (${formatSize(descriptor.size)}).`;
-	const block: DeferredMedia<VideoContent> = {
+	const block = {
 		type: "video",
+		...(filename === undefined ? {} : { filename }),
 		blobRef: descriptor.ref,
 		sha256: descriptor.sha256,
 		size: descriptor.size,
 		mimeType,
-		...(videoOptions === undefined ? {} : { options: videoOptions }),
-	};
+	} satisfies DeferredMedia<VideoContent>;
 	const unsupported = model !== undefined && !model.input.includes("video");
 	return {
-		output: [block],
+		output: [videoOptions === undefined ? block : { ...block, options: videoOptions }],
 		structuredOutput: {
-			type: "video",
+			...block,
 			kind: "video",
-			blobRef: descriptor.ref,
-			sha256: descriptor.sha256,
-			size: descriptor.size,
-			mimeType,
-			...(descriptor.filename === undefined ? {} : { filename: descriptor.filename }),
 			...(videoOptions === undefined ? {} : { options: videoOptions as unknown as JsonObject }),
 			note,
 		},

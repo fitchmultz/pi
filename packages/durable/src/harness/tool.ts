@@ -1791,25 +1791,23 @@ export async function appendToolResult(
 	} satisfies PersistedMessage;
 	if (result.usage !== undefined) await recordUsage(tx, conversationId, "tools", call.name, result.usage);
 	const options = { admission: true };
-	// A tool's output limits already bounded its text, but not its arbitrary JSON details.
-	let admitted = result.details === undefined || utf8ByteLength(JSON.stringify(result.details)) <= 512 * 1024;
+	// Only preflight stores with an entry budget. Others can refuse the actual write in checkAdmission.
 	const budget = tx.maxEntryBytes;
-	if (admitted && budget !== undefined) {
-		const fits = () => utf8ByteLength(JSON.stringify({ message, diagnostics })) <= budget;
-		if (!fits()) {
-			const stored = await externalizeContent(content, tx.media, true);
-			message.content = withDiagnostics(stored);
-			if (!fits()) {
-				// Leave room for attachment references, diagnostics, and escaping.
-				const bounded = boundContent(stored, {
-					maxBytes: Math.floor((budget * 3) / 4),
-					maxLines: Number.MAX_SAFE_INTEGER,
-					retain: "head",
-				});
-				if (bounded.droppedBytes > 0) diagnostics.push(truncated(bounded, "head"));
-				message.content = withDiagnostics(bounded.content);
-				admitted = fits();
-			}
+	const size = () => utf8ByteLength(JSON.stringify({ message, diagnostics }));
+	let admitted = true;
+	if (budget !== undefined && size() > budget) {
+		const stored = await externalizeContent(content, tx.media, true);
+		message.content = withDiagnostics(stored);
+		if (size() > budget) {
+			// Leave room for attachment references, diagnostics, and escaping.
+			const bounded = boundContent(stored, {
+				maxBytes: Math.floor((budget * 3) / 4),
+				maxLines: Number.MAX_SAFE_INTEGER,
+				retain: "head",
+			});
+			if (bounded.droppedBytes > 0) diagnostics.push(truncated(bounded, "head"));
+			message.content = withDiagnostics(bounded.content);
+			admitted = size() <= budget;
 		}
 	}
 	if (admitted) {

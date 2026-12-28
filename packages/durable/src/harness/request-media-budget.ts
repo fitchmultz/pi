@@ -63,6 +63,7 @@ export type PreparedGenerationRequest = {
 
 type Preparation = {
 	readonly blobs: MediaBlobStore;
+	readonly disableContinuation?: boolean | undefined;
 	readonly images?: ImageProcessor | undefined;
 	readonly googleFiles?: GoogleFilesRuntime | undefined;
 	readonly signal?: AbortSignal;
@@ -214,7 +215,8 @@ export async function prepareGenerationRequest(
 		});
 		return full;
 	};
-	const anchor = resolveGoogleInteractionsThreadAnchor(model, input.messages);
+	const anchor =
+		options.disableContinuation === true ? undefined : resolveGoogleInteractionsThreadAnchor(model, input.messages);
 	if (
 		anchor &&
 		anchor.messageIndex < input.messages.length - 1 &&

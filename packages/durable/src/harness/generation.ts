@@ -459,6 +459,7 @@ export const GenerationTask = defineTask<GenerationInput, GenerationCheckpoint, 
 					);
 				const prepared = await prepareGenerationRequest(sent, messages, {
 					blobs: runtime.media,
+					disableContinuation: dispatch.disableContinuation,
 					images: runtime.images,
 					googleFiles,
 					signal: runtime.signal,

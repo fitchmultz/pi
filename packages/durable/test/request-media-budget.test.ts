@@ -279,7 +279,7 @@ describe("generation request media budget", () => {
 			{ type: "text", text: `[Image unavailable: missing blob sha256-${sha256}]` },
 		]);
 	});
-	it("fits only the delta until Interactions rejects an anchor, then refits the entire original transcript once", async () => {
+	function interactionsThread() {
 		const google = {
 			...model({ images: { maxPerRequest: 1 } }),
 			api: "google-interactions",
@@ -296,6 +296,33 @@ describe("generation request media budget", () => {
 			steps: [],
 			thread: { prefixHash: "hash", prefixCount: 1 },
 		};
+		return { google, assistant };
+	}
+	it("materializes historical attachments instead of continuation markers when continuation is disabled", async () => {
+		const { google, assistant } = interactionsThread();
+		const blobs = new MemoryStorage().media;
+		const bytes = new TextEncoder().encode("%PDF-1.7\n%%EOF\n");
+		const mimeType = "application/pdf";
+		const { ref, size, sha256 } = await blobs.put(bytes, { mimeType });
+		const messages: PersistedMessage[] = [
+			{
+				role: "user",
+				timestamp: 0,
+				content: [{ type: "document", filename: "notes.pdf", mimeType, blobRef: ref, size, sha256 }],
+			},
+			assistant,
+			user({ type: "text", text: "Summarize the document" }),
+		];
+		const continued = await prepareGenerationRequest(google, messages, { blobs });
+		expect(continued.context.messages[0]).toEqual(continued.canonicalContext.messages[0]);
+		const fresh = await prepareGenerationRequest(google, messages, { blobs, disableContinuation: true });
+		expect(fresh.context.messages[0]?.content).toEqual([
+			{ type: "document", filename: "notes.pdf", mimeType, data: Buffer.from(bytes).toString("base64") },
+		]);
+		expect(fresh.context).toBe(await fresh.prepareFullContext());
+	});
+	it("fits only the delta until Interactions rejects an anchor, then refits the entire original transcript once", async () => {
+		const { google, assistant } = interactionsThread();
 		const messages = [user(image("A")), assistant, user(image("B"))];
 		const prepared = await prepareGenerationRequest(google, messages, { blobs: new MemoryStorage().media });
 		expect(prepared.context.messages).toEqual(messages);

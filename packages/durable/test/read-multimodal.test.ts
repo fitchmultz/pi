@@ -480,13 +480,14 @@ describe("multimodal read tool", () => {
 		// Large audio (>32 KiB) externalizes even on audio-capable models and keeps structuredOutput base64-free.
 		const largeWav = buildWav(48 * 1024, 8000);
 		writeFileSync(join(dir, "long.wav"), largeWav);
-		const external = await runRead({ path: "long.wav" }, { env, media: storage.media });
+		const external = await runRead({ path: join(dir, "long.wav") }, { env, media: storage.media });
 		const externalPart = onlyPart(external);
 		expect(isStoredMedia(externalPart)).toBe(true);
 		if (!isStoredMedia(externalPart) || externalPart.type !== "audio") {
 			throw new Error("expected deferred audio");
 		}
 		expect(externalPart.size).toBe(largeWav.byteLength);
+		expect(externalPart.filename).toBe("long.wav");
 		expect(externalPart.durationSec).toBeCloseTo((48 * 1024) / 16000, 4);
 		expect(asObject(external.structuredOutput).data).toBeUndefined();
 		expect(external.diagnostics?.[0]?.message).not.toContain("sha256-");
@@ -500,7 +501,7 @@ describe("multimodal read tool", () => {
 
 		const res = await runRead(
 			{
-				path: "clip.mp4",
+				path: join(dir, "clip.mp4"),
 				video: {
 					start: "0:05",
 					end: "01:05",
@@ -517,6 +518,7 @@ describe("multimodal read tool", () => {
 			throw new Error("expected deferred video");
 		}
 		expect(part.mimeType).toBe("video/mp4");
+		expect(part.filename).toBe("clip.mp4");
 		expect(part.options).toEqual({
 			startSec: 5,
 			endSec: 65,
@@ -536,7 +538,14 @@ describe("multimodal read tool", () => {
 			throw new Error("expected deferred video");
 		}
 		expect(reusedPart.blobRef).toBe(part.blobRef);
+		expect(reusedPart.filename).toBe("clip.mp4");
 		expect(reusedPart.options).toEqual({ processing: "auto", resolution: "low" });
+
+		// A second file can share the same stored bytes without sharing the first file's name.
+		writeFileSync(join(dir, "copy.mp4"), mp4);
+		const copy = await runRead({ path: "copy.mp4" }, { env, media: storage.media });
+		expect(onlyPart(copy)).toMatchObject({ blobRef: part.blobRef, filename: "copy.mp4" });
+		expect(asObject(copy.structuredOutput).filename).toBe("copy.mp4");
 
 		const missingRef: MediaBlobRef = `sha256-${"0".repeat(64)}`;
 		const missing = await runRead({ blobRef: missingRef }, { env, media: storage.media });

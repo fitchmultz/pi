@@ -235,6 +235,7 @@ export const CompactionTask = defineTask<CompactionInput, CompactionCheckpoint, 
 				const source = native.mode === "window" ? view.messages : prefix;
 				const prepared = await prepareGenerationRequest(model, source, {
 					blobs: runtime.media,
+					disableContinuation: options.disableContinuation,
 					images: runtime.images,
 					signal: runtime.signal,
 				});
