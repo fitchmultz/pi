@@ -33,16 +33,26 @@ await it(
 	{ skip: SSHD_SKIP },
 	async (t) => {
 		const sshd = await startSshd();
-		const dir = await mkdtemp(join(tmpdir(), "pi-roam-cold-defaults-"));
-		let server = await testServer({ leaveOut: harnessBuiltIns("ssh") }, context);
+		const cleanup: { server?: TestServer; dir?: string } = {};
 		t.after(async () => {
 			try {
-				await server.close(context);
+				if (cleanup.server !== undefined) {
+					await cleanup.server.close(context);
+				}
 			} finally {
-				await sshd.close();
-				await rm(dir, { recursive: true, force: true });
+				try {
+					await sshd.close();
+				} finally {
+					if (cleanup.dir !== undefined) {
+						await rm(cleanup.dir, { recursive: true, force: true });
+					}
+				}
 			}
 		});
+		const dir = await mkdtemp(join(tmpdir(), "pi-roam-cold-defaults-"));
+		cleanup.dir = dir;
+		let server = await testServer({ leaveOut: harnessBuiltIns("ssh") }, context);
+		cleanup.server = server;
 		const file = join(dir, "key");
 		execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", file]);
 		const key = await readFile(file, "utf8");
@@ -84,6 +94,7 @@ await it(
 		await server.stop(context);
 		await writeFile(join(server.dataDir, "pi.json"), JSON.stringify({ kinds }), { mode: 0o600 });
 		server = await server.restart(context);
+		cleanup.server = server;
 		const runtime = await server.host.registry(ServerRuntime, context);
 		const check = () => runtime.value.config.check(within("the config check", context));
 		const locationEntry = async () => {
