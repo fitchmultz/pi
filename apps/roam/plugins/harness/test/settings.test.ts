@@ -1074,22 +1074,34 @@ describe("persistent reasoning, maxTurns, and resolved compaction policy", () =>
 		await t.settings.follow(context);
 		assert.equal((await t.fullAgent(sub)).maxTurns, 10);
 	});
-	it("keeps a task's copied turn limit across a move and changing defaults until explicitly overridden", async () => {
+	it("keeps an ordinary subagent's copied turn limit across a move and changing defaults until explicitly overridden", async () => {
 		const t = await opened(settingsOf(CHOICE), {});
 		t.compose();
 		const root = await t.durable.root(context);
 		await root.configure({ maxTurns: 3 }, context);
 		const child = await subagentOf(t.durable);
+		const inheritedChild = await subagentOf(t.durable);
 		const key = conversationKey(child);
-		t.state.settings = settingsOf(CHOICE, new Map([[key, { location: MACHINE }]]));
+		const inheritedKey = conversationKey(inheritedChild);
+		// A spawned subagent's row carries the model store.addAgent copied and its own location.
+		t.state.settings = settingsOf(
+			CHOICE,
+			new Map([
+				[key, { model: CHOICE, location: MACHINE }],
+				[inheritedKey, { model: null }],
+			]),
+		);
 		await t.settings.follow(context);
 		assert.equal((await t.fullAgent(child)).maxTurns, 3);
+		assert.equal((await t.fullAgent(inheritedChild)).maxTurns, 3);
 		t.state.run = { agent: { maxTurns: 8 } };
 		await t.settings.follow(context);
 		assert.equal((await t.fullAgent(child)).maxTurns, 3);
-		t.state.settings = settingsOf(CHOICE, new Map([[key, { location: MACHINE, maxTurns: 2 }]]));
+		assert.equal((await t.fullAgent(inheritedChild)).maxTurns, 3);
+		t.state.settings = settingsOf(CHOICE, new Map([[key, { model: CHOICE, location: MACHINE, maxTurns: 2 }]]));
 		await t.settings.follow(context);
 		assert.equal((await t.fullAgent(child)).maxTurns, 2);
+		assert.equal((await t.fullAgent(inheritedChild)).maxTurns, 3);
 	});
 	it("reconciles session and run maxTurns changes across secondary top-level conversations without explicit overrides", async () => {
 		const t = await opened({ ...settingsOf(CHOICE), maxTurns: 5 }, {});
