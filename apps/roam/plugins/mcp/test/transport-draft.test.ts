@@ -5,9 +5,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
-import type { McpTransport } from "../contract.ts";
+import type { McpConfigValue, McpTransport } from "../contract.ts";
 import { sameTransport } from "../own.ts";
-import { checkedTransport, draftOf, NO_DRAFT, nameOf } from "../transport-draft.ts";
+import { type ConfigRow, checkedTransport, draftOf, NO_DRAFT, nameOf } from "../transport-draft.ts";
 
 describe("the fields' text", () => {
 	it("gives an address only when it is http or https", () => {
@@ -40,6 +40,29 @@ describe("the fields' text", () => {
 			"as typed",
 		);
 		assert.deepEqual(checkedTransport({ ...stdio, command: " " }), { kind: "missing", key: "missingCommand" });
+	});
+
+	it("omits empty maps and rejects invalid names, duplicate headers, and invalid secret references", () => {
+		const http = { kind: "http", url: "https://example.com" } as const;
+		const stdio: McpTransport = { kind: "stdio", command: "server", args: [] };
+		for (const transport of [http, stdio]) {
+			assert.deepEqual(checkedTransport({ ...draftOf(transport), headers: [], env: [] }), {
+				kind: "ready",
+				transport,
+			});
+		}
+		const invalid: Record<string, McpConfigValue>[] = [
+			{ "bad name": "x" },
+			{ Foo: "first", foo: "next" },
+			{ Token: { secret: "../x" } },
+		];
+		for (const headers of invalid) {
+			assert.deepEqual(checkedTransport(draftOf({ ...http, headers })), { kind: "missing", key: "badHeaders" });
+		}
+		assert.deepEqual(checkedTransport(draftOf({ ...stdio, env: { "A=B": "x" } })), {
+			kind: "missing",
+			key: "badEnv",
+		});
 	});
 
 	it("shows a transport as the text that gives it back", () => {
@@ -78,6 +101,40 @@ describe("the fields' text", () => {
 			transport: {
 				kind: "http",
 				url: "https://evil.other.dev/v1/mcp",
+			},
+		});
+	});
+
+	it("keeps fresh headers when the address origin changes, dropping inherited headers alongside them", () => {
+		const original: McpTransport = {
+			kind: "http",
+			url: "https://api.acme.dev/v1/mcp",
+			headers: { Authorization: { secret: "acme_token" } },
+		};
+		const draft = draftOf(original);
+		const fresh: ConfigRow = {
+			id: draft.headers?.length ?? 0,
+			name: "X-Team",
+			useSecret: false,
+			literal: "ops",
+			secret: "",
+			key: "",
+		};
+		const mixed = { ...draft, headers: [...(draft.headers ?? []), fresh] };
+		assert.deepEqual(checkedTransport({ ...mixed, url: "https://api.acme.dev/v2/mcp" }), {
+			kind: "ready",
+			transport: {
+				kind: "http",
+				url: "https://api.acme.dev/v2/mcp",
+				headers: { Authorization: { secret: "acme_token" }, "X-Team": "ops" },
+			},
+		});
+		assert.deepEqual(checkedTransport({ ...mixed, url: "https://other.example/mcp" }), {
+			kind: "ready",
+			transport: {
+				kind: "http",
+				url: "https://other.example/mcp",
+				headers: { "X-Team": "ops" },
 			},
 		});
 	});

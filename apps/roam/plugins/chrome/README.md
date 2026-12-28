@@ -63,9 +63,9 @@ also gives the page its theme, language and text size.
     off, new version installed), and the base files or device policy change a restart loads.
   - Add and update (Add plugin, the update checks, Update all) comes before the groups: Yours (your folders and what
     was installed from npm or git, its line naming the source) and Earendil, failed first. A switch turns a plugin on or off, offering to switch the plugins it needs or that need it too.
-  - A plugin's view (its ⋯): state, version, origin, why it is refused, its warnings, what it needs, failures per host,
-    its folder, Check again, its README, Changelog and topics, and its Source section (Update, Retry, Remove, What's
-    new).
+  - Open a plugin's row for links to its available Global settings, state, version, origin, why it is refused,
+    its warnings, what it needs, failures per host, Check again, its README, Changelog and topics, and its Source
+    section (Update, Retry, Remove, What's new). Expand Folder for the path or Full source for the exact request.
   - Add plugin: an npm package (`npm:…`), a git repository (`git:…` or a URL) or a folder on the server's machine;
     Look up previews it without running anything, then Install, turning on what it requires.
   - Check for updates, and Check automatically.

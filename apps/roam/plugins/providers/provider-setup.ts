@@ -141,7 +141,10 @@ const PENDING: EffectiveSetup = { kind: "pending", reason: messages.message("kep
 const byThing = new WeakMap<readonly KeptDeclaration[], ReadonlyMap<ThingId, KeptDeclaration>>();
 
 /** The keeper's declarations `declarations` by the id of the thing each keeps in the Pi `pi`: one keyed read a provider. */
-function declaredBy(declarations: readonly KeptDeclaration[], pi: WorkspaceId): ReadonlyMap<ThingId, KeptDeclaration> {
+export function declaredBy(
+	declarations: readonly KeptDeclaration[],
+	pi: WorkspaceId,
+): ReadonlyMap<ThingId, KeptDeclaration> {
 	let found = byThing.get(declarations);
 	if (found === undefined) {
 		found = new Map(

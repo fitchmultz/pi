@@ -2,9 +2,10 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import type { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
 import { type ModelInfo, ModelProvider, type ProviderId, type ProviderRows } from "../contract.ts";
-import { groupedModels, listedProviders, rankedModels } from "../model-list.ts";
+import { groupedModels, type ListedModel, listedProviders, rankedModels, switchedModel } from "../model-list.ts";
 
 const COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 const model = (id: string, name: string): ModelInfo => ({
@@ -255,5 +256,91 @@ describe("rankedModels", () => {
 
 	it("folds case and accents as names fold", () => {
 		assert.deepEqual(ranked("SÖNNET"), ["sonnet-5"]);
+	});
+});
+
+describe("switchedModel", () => {
+	const P = provider("p");
+	const sparse: ModelInfo = {
+		...model("flash", "Flash"),
+		reasoning: true,
+		thinkingLevels: ["low", "high", "max"],
+	};
+	const full: ModelInfo = {
+		...model("full", "Full"),
+		reasoning: true,
+		thinkingLevels: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
+	};
+	const plain = model("plain", "Plain");
+	const listed = listedProviders([
+		{ provider: P, name: "P", providerName: "P", providerKey: "p", models: [sparse, full, plain] },
+	])[0]!.models;
+	const find = (id: string) => listed.find((each) => each.info.model === id)!;
+	const switched = (value: ModelChoice | null, next: ListedModel, levels: Parameters<typeof switchedModel>[2]) => {
+		const choice = switchedModel(value, next, levels);
+		assert.ok(choice !== undefined, "a switch");
+		return choice;
+	};
+
+	it("keeps the latest saved thinking away from a model running at a supported fallback", () => {
+		// The sparse model runs medium as high, but the saved choice is still medium for the next model that has it.
+		const value = { provider: P, model: sparse.model, thinking: "medium" as const };
+		assert.deepEqual(switched(value, find("full"), {}), {
+			provider: P,
+			model: full.model,
+			thinking: "medium",
+		});
+	});
+
+	it("keeps reasoning intent through a non-reasoner, even one with a configured level", () => {
+		const value = { provider: P, model: full.model, thinking: "high" as const };
+		const nonReasoner = switched(value, find("plain"), { "p/plain": "max" });
+		assert.deepEqual(nonReasoner, { provider: P, model: plain.model, thinking: "high" });
+		assert.deepEqual(switched(nonReasoner, find("full"), {}), {
+			provider: P,
+			model: full.model,
+			thinking: "high",
+		});
+	});
+
+	it("uses a reasoning target's configured level at a level it runs at", () => {
+		const value = { provider: P, model: full.model, thinking: "low" as const };
+		assert.deepEqual(switched(value, find("flash"), { "p/flash": "medium" }), {
+			provider: P,
+			model: sparse.model,
+			thinking: "high",
+		});
+		assert.deepEqual(switched(value, find("flash"), { "p/flash": "max" }), {
+			provider: P,
+			model: sparse.model,
+			thinking: "max",
+		});
+	});
+
+	it("waits for saved levels on a qualified reasoning target, except a reselect or a target using none", () => {
+		const value = { provider: P, model: full.model, thinking: "low" as const };
+		assert.equal(switchedModel(value, find("flash"), undefined), undefined);
+		assert.equal(switchedModel(value, find("full"), undefined), value, "a reselect");
+		assert.deepEqual(switched(value, find("plain"), undefined), {
+			provider: P,
+			model: plain.model,
+			thinking: "low",
+		});
+		const unqualified = listedProviders([{ provider: P, name: "P", providerName: "P", models: [sparse] }])[0]!
+			.models[0]!;
+		assert.deepEqual(switched(null, unqualified, undefined), {
+			provider: P,
+			model: sparse.model,
+			thinking: "medium",
+		});
+	});
+
+	it("keeps the prior thinking level when saved levels are not used (shared defaults)", () => {
+		const value = { provider: P, model: full.model, thinking: "high" as const };
+		assert.deepEqual(switched(value, find("flash"), null), {
+			provider: P,
+			model: sparse.model,
+			thinking: "high",
+		});
 	});
 });

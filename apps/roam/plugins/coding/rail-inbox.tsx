@@ -72,12 +72,12 @@ export function SharedNavigation({ rail }: { readonly rail: ReactNode }) {
 	return null;
 }
 
-/** A ChoiceRow truncates its end first. The shared menu keeps the count whole, even on another line. */
-function inboxRow(inbox: NonNullable<ReturnType<typeof useRailInbox>>) {
+/** A ChoiceRow truncates its end first. Keep the count whole, even on another line. */
+export function inboxRow(inbox: NonNullable<ReturnType<typeof useRailInbox>>, name = inbox.name) {
 	return (
 		<button
 			aria-current={inbox.close ? "page" : undefined}
-			aria-label={inbox.label}
+			aria-label={name === inbox.name ? inbox.label : `${name}: ${inbox.label}`}
 			className={styles.inboxRow}
 			data-coding-inbox-entry=""
 			onClick={inbox.open}
@@ -85,7 +85,7 @@ function inboxRow(inbox: NonNullable<ReturnType<typeof useRailInbox>>) {
 		>
 			<InboxIcon />
 			<span className={styles.inboxText}>
-				<span className={styles.name}>{inbox.name}</span>
+				<span className={styles.name}>{name}</span>
 				{inbox.badge !== undefined ? (
 					<span aria-hidden="true" className={shell.inboxBadge} data-coding-inbox-badge={inbox.count}>
 						{inbox.badge}

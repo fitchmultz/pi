@@ -26,6 +26,7 @@ import {
 	Harness,
 	hook,
 	MemoryStorage,
+	markTransportFetch,
 	registerSessionResourceCleanup,
 	type SimpleStreamOptions,
 } from "@earendil-works/pi-roam/v1/worker";
@@ -311,7 +312,7 @@ describe("a bound request (the providers plugin's own kinds)", () => {
 		});
 	}
 
-	it("uses reachable loopback after auth unless the caller supplies a fetch", async (t) => {
+	it("uses reachable loopback with the default or transport fetch, keeping a custom fetch's destination", async (t) => {
 		const address = Object.values(networkInterfaces())
 			.flat()
 			.find((entry) => entry?.family === "IPv4" && !entry.internal);
@@ -331,10 +332,12 @@ describe("a bound request (the providers plugin's own kinds)", () => {
 			}),
 		);
 		await models.completeSimple(base, { messages: HI });
+		await models.completeSimple(base, { messages: HI }, { fetch: markTransportFetch(async () => new Response()) });
 		await models.completeSimple(base, { messages: HI }, { fetch: async () => new Response() });
+		const loopback = `http://127.0.0.1:${endpoint.port}/v1`;
 		assert.deepEqual(
 			seen.map(({ model }) => model.baseUrl),
-			[`http://127.0.0.1:${endpoint.port}/v1`, baseUrl],
+			[loopback, loopback, baseUrl],
 		);
 	});
 
