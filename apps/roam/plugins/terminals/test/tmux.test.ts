@@ -215,4 +215,59 @@ await describe("tmux sessions", { skip }, async () => {
 			);
 		});
 	});
+
+	await it("refuses an attach when the selected session exited or its id now names another session", async () => {
+		const { tmux, stage } = setup();
+		tmux.run(["kill-server"]);
+		tmux.create("old");
+		const oldListed = await sessions();
+		const oldSession = oldListed.sessions.find((each) => each.name === "old");
+		assert.ok(oldSession !== undefined);
+		tmux.run(["kill-server"]);
+		tmux.create("new");
+		const afterRestart = await sessions();
+		const recycled = afterRestart.sessions.find((each) => each.name === "new");
+		assert.ok(recycled !== undefined);
+		assert.equal(recycled.id, oldSession.id);
+		const countBefore = (await rowsOf()).rows.length;
+		await assert.rejects(
+			as(stage, stage.owner, (terminals, ctx) =>
+				terminals.openTmux(
+					{
+						at: { machine: stage.device },
+						tmux: { kind: "attach", id: oldSession.id, name: oldSession.name },
+						size: { cols: 80, rows: 24 },
+					},
+					ctx,
+				),
+			),
+			(error: unknown) => {
+				assert.ok(error instanceof Error);
+				assert.equal(error.message, `terminals: tmux session ${oldSession.id} is "new", not "old"`);
+				return true;
+			},
+		);
+		assert.equal((await rowsOf()).rows.length, countBefore);
+		assert.equal(tmux.run(["display-message", "-p", "-t", "=new:", "#{session_attached}"]).trim(), "0");
+		tmux.run(["kill-server"]);
+		const goneBefore = (await rowsOf()).rows.length;
+		await assert.rejects(
+			as(stage, stage.owner, (terminals, ctx) =>
+				terminals.openTmux(
+					{
+						at: { machine: stage.device },
+						tmux: { kind: "attach", id: oldSession.id, name: oldSession.name },
+						size: { cols: 80, rows: 24 },
+					},
+					ctx,
+				),
+			),
+			(error: unknown) => {
+				assert.ok(error instanceof Error);
+				assert.equal(error.message, `terminals: tmux session ${oldSession.id} is no longer running`);
+				return true;
+			},
+		);
+		assert.equal((await rowsOf()).rows.length, goneBefore);
+	});
 });

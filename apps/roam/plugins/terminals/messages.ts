@@ -51,6 +51,9 @@ export const messages = terminalsPlugin.messages({
 		tmuxMissing: "tmux isn't available on this machine.",
 		tmuxListFailed: "Couldn't read tmux sessions on this machine.",
 		tmuxCreateFailed: (why: string) => `Couldn't create the tmux session: ${why}`,
+		tmuxAttachGone: "That tmux session is no longer running.",
+		tmuxAttachChanged: "That tmux session is no longer the one selected; pick it again.",
+		tmuxAttachFailed: (why: string) => `Couldn't attach to the tmux session: ${why}`,
 		tmuxNoMachine: "No machine here can open a terminal.",
 		/** A place in words: the machine's name, then the folder. */
 		machineFolder: (machine: string, folder: string) => `${machine} · ${folder}`,

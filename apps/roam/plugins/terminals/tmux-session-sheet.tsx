@@ -18,7 +18,7 @@ import {
 	useNarrowViewport,
 	ValueRow,
 } from "@earendil-works/pi-roam/v1/web";
-import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { MachineRows } from "./location-words.ts";
 import { messages } from "./messages.ts";
 import { isTmuxNewName, type TerminalPlace, type TmuxSession, type TmuxSessions, type TmuxTarget } from "./own.ts";
@@ -40,6 +40,7 @@ export function TmuxSessionSheet({
 	const { t } = useMessages(messages);
 	const usable = useMemo(() => usableMachines(controls), [controls]);
 	const [chosen, setChosen] = useState<MachineId | undefined>(undefined);
+	const [name, setName] = useState("");
 	const selected = usable.find((row) => row.machine === chosen) ?? usable.at(0);
 	const machine = selected?.machine;
 	const reading = useAction(terminals);
@@ -48,28 +49,38 @@ export function TmuxSessionSheet({
 		latest.current = reading;
 	});
 	const [read, setRead] = useState<Read | undefined>(undefined);
+	const readSeq = useRef(0);
+	const load = useCallback(
+		(target: MachineId) => {
+			const seq = ++readSeq.current;
+			void latest.current
+				.overlap((ctx) => terminals.tmuxSessions({ machine: target }, ctx))
+				.then((result) => {
+					if (readSeq.current === seq) {
+						setRead(
+							result.kind === "done"
+								? { machine: target, value: result.value }
+								: { machine: target, error: result.error },
+						);
+					}
+				})
+				.catch((error: unknown) => {
+					if (readSeq.current === seq) {
+						setRead({ machine: target, error: errorText(error) });
+					}
+				});
+		},
+		[terminals],
+	);
 	useEffect(() => {
 		if (machine === undefined) {
 			return;
 		}
-		let current = true;
-		setRead(undefined);
-		void latest.current
-			.overlap((ctx) => terminals.tmuxSessions({ machine }, ctx))
-			.then((result) => {
-				if (current) {
-					setRead(result.kind === "done" ? { machine, value: result.value } : { machine, error: result.error });
-				}
-			})
-			.catch((error: unknown) => {
-				if (current) {
-					setRead({ machine, error: errorText(error) });
-				}
-			});
+		load(machine);
 		return () => {
-			current = false;
+			readSeq.current += 1;
 		};
-	}, [machine, terminals]);
+	}, [machine, load]);
 	const shown = read?.machine === machine ? read : undefined;
 	const listing = shown?.value;
 	const [opening, setOpening] = useState(false);
@@ -80,7 +91,9 @@ export function TmuxSessionSheet({
 		}
 		setOpening(true);
 		setOpenError(undefined);
-		const place = target.kind === "attach" ? { machine } : placeAt(controls, machine);
+		const onMachine = machine;
+		const attach = target.kind === "attach";
+		const place = attach ? { machine: onMachine } : placeAt(controls, onMachine);
 		void controls
 			.openTmux(place, target)
 			.then((result) => {
@@ -92,10 +105,16 @@ export function TmuxSessionSheet({
 				if (result.kind === "failed") {
 					setOpenError(result.error);
 				}
+				if (attach) {
+					load(onMachine);
+				}
 			})
 			.catch((error: unknown) => {
 				setOpening(false);
 				setOpenError(errorText(error));
+				if (attach) {
+					load(onMachine);
+				}
 			});
 	};
 	return (
@@ -126,8 +145,13 @@ export function TmuxSessionSheet({
 							<TmuxListing
 								error={openError}
 								listing={listing}
+								name={name}
 								onAttach={(session) => launch({ kind: "attach", id: session.id, name: session.name })}
-								onCreate={(name) => launch({ kind: "new", name })}
+								onCreate={(nextName) => launch({ kind: "new", name: nextName })}
+								onNameChange={(next) => {
+									setName(next);
+									setOpenError(undefined);
+								}}
 								opening={opening}
 							/>
 						)}
@@ -141,15 +165,19 @@ export function TmuxSessionSheet({
 /** The machine's tmux read: its sessions and form, or that tmux isn't available there. */
 function TmuxListing({
 	listing,
+	name,
 	opening,
 	onAttach,
 	onCreate,
+	onNameChange,
 	error,
 }: {
 	readonly listing: TmuxSessions;
+	readonly name: string;
 	readonly opening: boolean;
 	readonly onAttach: (session: TmuxSession) => void;
 	readonly onCreate: (name: string) => void;
+	readonly onNameChange: (name: string) => void;
 	readonly error: string | undefined;
 }): ReactNode {
 	const { t } = useMessages(messages);
@@ -157,7 +185,15 @@ function TmuxListing({
 		return <RowNote data={{ "data-terminals-tmux-missing": "" }}>{t("tmuxMissing")}</RowNote>;
 	}
 	return (
-		<TmuxSessionsContent error={error} listing={listing} onAttach={onAttach} onCreate={onCreate} opening={opening} />
+		<TmuxSessionsContent
+			error={error}
+			listing={listing}
+			name={name}
+			onAttach={onAttach}
+			onCreate={onCreate}
+			onNameChange={onNameChange}
+			opening={opening}
+		/>
 	);
 }
 
@@ -199,15 +235,19 @@ function TmuxMachineRow({
 /** The live sessions to attach to, and the form to start a new one. */
 function TmuxSessionsContent({
 	listing,
+	name,
 	opening,
 	onAttach,
 	onCreate,
+	onNameChange,
 	error,
 }: {
 	readonly listing: TmuxSessions;
+	readonly name: string;
 	readonly opening: boolean;
 	readonly onAttach: (session: TmuxSession) => void;
 	readonly onCreate: (name: string) => void;
+	readonly onNameChange: (name: string) => void;
 	readonly error: string | undefined;
 }): ReactNode {
 	const { t } = useMessages(messages);
@@ -230,7 +270,7 @@ function TmuxSessionsContent({
 					))}
 				</RowList>
 			)}
-			<NewTmuxSession onCreate={onCreate} opening={opening} />
+			<NewTmuxSession name={name} onNameChange={onNameChange} onCreate={onCreate} opening={opening} />
 			<ErrorLine text={error} />
 		</>
 	);
@@ -238,15 +278,18 @@ function TmuxSessionsContent({
 
 /** The form starting a new tmux session: its name in any language or punctuation; tmux decides whether it accepts it. */
 function NewTmuxSession({
+	name,
 	opening,
 	onCreate,
+	onNameChange,
 }: {
+	readonly name: string;
 	readonly opening: boolean;
 	readonly onCreate: (name: string) => void;
+	readonly onNameChange: (name: string) => void;
 }): ReactNode {
 	const { t } = useMessages(messages);
 	const narrow = useNarrowViewport();
-	const [name, setName] = useState("");
 	const trimmed = name.trim();
 	const invalid = trimmed !== "" && !isTmuxNewName(trimmed) ? t("tmuxNameInvalid") : undefined;
 	const canCreate = trimmed !== "" && invalid === undefined && !opening;
@@ -263,7 +306,7 @@ function NewTmuxSession({
 					autoFocus={!narrow}
 					data={{ "data-terminals-tmux-name": "" }}
 					label={t("tmuxName")}
-					onChange={setName}
+					onChange={onNameChange}
 					onSubmit={create}
 					placeholder={t("tmuxNamePlaceholder")}
 					value={name}

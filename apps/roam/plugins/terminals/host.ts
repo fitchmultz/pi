@@ -323,6 +323,7 @@ export class TerminalHost {
 					id = await createTmuxSession(at, executable, target.name, location.folder, ctx);
 					created = { executable, id };
 				} else {
+					await verifyTmuxSession(at, executable, target.id, target.name, ctx);
 					id = target.id;
 				}
 				program = { argv: tmuxArgv(executable, ["attach-session", "-t", id]), cwd: at.home };
@@ -900,6 +901,63 @@ async function createTmuxSession(
 }
 
 /**
+ * Checks selected tmux session `id` is still live as `name` (ids can be recycled once a session exits), so attaching
+ * never opens a dead terminal or a different session that took the id.
+ */
+async function verifyTmuxSession(
+	at: MachineHost,
+	tmux: string,
+	id: TmuxSessionId,
+	name: string,
+	ctx: Ctx,
+): Promise<void> {
+	let stdout = "";
+	let stderr = "";
+	const result = await at.env.exec(
+		tmuxArgv(tmux, ["display-message", "-p", "-t", id, "#{session_id}\t#{session_name}"]),
+		{
+			timeout: TMUX_PROBE_TIMEOUT_SECONDS,
+			env: { TMUX: "", TMUX_PANE: "" },
+			onOutput: (text, _context, info) => {
+				if (info.stream === "stderr") {
+					if (stderr.length < TMUX_CREATE_OUTPUT_CHARS) stderr += text;
+				} else if (stdout.length < TMUX_CREATE_OUTPUT_CHARS) {
+					stdout += text;
+				}
+			},
+		},
+		ctx,
+	);
+	if (!result.ok) {
+		ctx.abortSignal?.throwIfAborted();
+		throw tmuxAttachFailed(id, result.error.code === "timeout" ? "it took too long" : result.error.message);
+	}
+	if (result.value.exitCode !== 0) {
+		ctx.abortSignal?.throwIfAborted();
+		const why = stderr.trim().split("\n")[0] ?? "";
+		const lost = why.toLowerCase();
+		if (
+			why === "" ||
+			lost.includes("can't find session") ||
+			lost.includes("can't find pane") ||
+			lost.includes("no server running") ||
+			lost.includes("session not found")
+		) {
+			throw tmuxAttachGone(id);
+		}
+		throw tmuxAttachFailed(id, why);
+	}
+	const line = stdout
+		.split("\n")
+		.map((each) => each.trim())
+		.find((each) => each.includes("\t"));
+	const [shownId, shownName] = line === undefined ? [] : line.split("\t");
+	if (shownId !== id || shownName === undefined || shownName !== name) {
+		throw tmuxAttachChanged(id, name, shownName ?? "");
+	}
+}
+
+/**
  * Where tmux runs on `at`: `tmux` when the daemon's own PATH finds it, else the full path a POSIX login shell finds
  * (Homebrew or a user's bin on macOS, for example), or `undefined` where tmux isn't there or the machine is Windows.
  */
@@ -973,6 +1031,29 @@ function tmuxListFailed(machine: MachineId, why: string) {
 function tmuxCreateFailed(name: string, why: string) {
 	return invalid("args", `terminals: tmux new-session ${JSON.stringify(name)} failed: ${why}`, {
 		message: messages.message("tmuxCreateFailed", why),
+	});
+}
+
+/** The refusal of an attach whose selected tmux session has exited. */
+function tmuxAttachGone(id: TmuxSessionId) {
+	return invalid("args", `terminals: tmux session ${id} is no longer running`, {
+		message: messages.message("tmuxAttachGone"),
+	});
+}
+
+/** The refusal of an attach whose selected tmux session id now names a different session. */
+function tmuxAttachChanged(id: TmuxSessionId, expected: string, found: string) {
+	return invalid(
+		"args",
+		`terminals: tmux session ${id} is ${JSON.stringify(found)}, not ${JSON.stringify(expected)}`,
+		{ message: messages.message("tmuxAttachChanged") },
+	);
+}
+
+/** The refusal of an attach whose selected tmux session couldn't be checked (`why`: tmux's words). */
+function tmuxAttachFailed(id: TmuxSessionId, why: string) {
+	return invalid("args", `terminals: tmux attach check for ${id} failed: ${why}`, {
+		message: messages.message("tmuxAttachFailed", why),
 	});
 }
 
