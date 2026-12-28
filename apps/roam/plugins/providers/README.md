@@ -73,8 +73,9 @@ await tools.pi__sessions__session__configure({ model: { provider, model: models[
   skip letters (`snnt` for Sonnet), combine terms (`anthropic/snnt`) or type a version without punctuation (`gpt63`
   for GPT-6.3 Astra). For `anthropic/opus55`, the picker looks for `opus` together before the version digits, so Opus 5.5
   ranks above Fable 5.2. Enter picks the first result. The command menu's "Change model…" uses the same search.
-  On a switch, `pi.providers.model-thinking-levels` supplies the new model's level by full `provider/model` id
-  (including ids with slashes), even outside the shortlist. Otherwise the picker keeps the previous level.
+  On a personal switch (a session or a draft in Home), `pi.providers.model-thinking-levels` supplies the new model's
+  level by full `provider/model` id (including ids with slashes), even outside the shortlist. Otherwise the picker
+  keeps the previous level; shared Session defaults always keep the defaults' thinking level.
   Pick a thinking level beside the model or with "Thinking level…": both list the levels the model has. When it lacks
   the level you chose before, they show the one it uses instead (the next higher, else its highest); your choice is
   kept for the next model that has it. A narrow composer (a phone's) shortens the level shown beside the model: "min"

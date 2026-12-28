@@ -38,14 +38,7 @@ import {
 	useModelShortlist,
 } from "./contract.web.ts";
 import { messages } from "./messages.ts";
-import {
-	groupedModels,
-	type ListedModel,
-	listedProviders,
-	rankedModels,
-	switchedModel,
-	usesSavedThinking,
-} from "./model-list.ts";
+import { groupedModels, type ListedModel, listedProviders, rankedModels, switchedModel } from "./model-list.ts";
 import { modelOffer } from "./model-offer.ts";
 import { RecentProviders, recentOf } from "./model-picker.tsx";
 import { providersPlugin } from "./plugin.ts";
@@ -82,9 +75,14 @@ export function modelCommands(self: FacetSelf): void {
 }
 
 /** `ModelCommands`' implementation: the handlers of a holder's choice (see the file's head). */
-export function ModelCommandsView({ models, value: saved, applied, onChange }: ModelCommandsProps) {
+export function ModelCommandsView({ models, value: saved, applied, onChange, savedThinking }: ModelCommandsProps) {
 	const value = useMemo(() => displayedChoice(saved, applied), [saved, applied]);
-	const live = useLive(useMemo<ModelCommandsProps>(() => ({ models, value, onChange }), [models, value, onChange]));
+	const live = useLive(
+		useMemo<ModelCommandsProps>(
+			() => ({ models, value, onChange, savedThinking }),
+			[models, value, onChange, savedThinking],
+		),
+	);
 	const chosen = useChosenModel(models, value);
 	useCommand(ChangeModel, () => ({ page: <ModelsPage live={live} /> }));
 	useCommand(
@@ -169,9 +167,9 @@ function liveOf<T>(first: T): Live<T> {
 
 /** Change model…'s page: the models, the current one checked; nothing while they load. */
 function ModelsPage({ live }: { readonly live: Live<ModelCommandsProps> }) {
-	const { models, value, onChange } = useSyncExternalStore(live.subscribe, live.get);
+	const { models, value, onChange, savedThinking } = useSyncExternalStore(live.subscribe, live.get);
 	if (models === undefined) return null;
-	return <ModelChoicesView models={models} onPick={onChange} value={value} />;
+	return <ModelChoicesView models={models} onPick={onChange} savedThinking={savedThinking} value={value} />;
 }
 
 /** Thinking level…'s page: the levels (`ThinkingChoices`), a pick going to the holder. */
@@ -210,7 +208,7 @@ export function ThinkingChoicesView({ models, value, onPick }: ThinkingChoicesPr
 }
 
 /** `ModelChoices`' implementation: the models as a menu page's choices (see the file's head). */
-export function ModelChoicesView({ models, value, onPick }: ModelChoicesProps) {
+export function ModelChoicesView({ models, value, onPick, savedThinking = false }: ModelChoicesProps) {
 	const { t } = useMessages(messages);
 	const [expanded, setExpanded] = useState(false);
 	const recent = slotOf(useHost(), RecentProviders);
@@ -219,7 +217,8 @@ export function ModelChoicesView({ models, value, onPick }: ModelChoicesProps) {
 	const [order] = useState(() => recentOf(recent.read()));
 	const listed = useMemo(() => listedProviders(models), [models]);
 	const shortlist = useModelShortlist(listed, value);
-	const [levels] = useLivePreference(ModelThinkingLevels);
+	const [savedLevels] = useLivePreference(ModelThinkingLevels);
+	const levels = savedThinking ? savedLevels : null;
 	const current = value?.provider;
 	const groups = useMemo(() => groupedModels(listed, order, current), [listed, order, current]);
 	const found = useMemo(() => rankedModels(groups, query), [groups, query]);
@@ -227,15 +226,16 @@ export function ModelChoicesView({ models, value, onPick }: ModelChoicesProps) {
 		return <CommandGroup title={messages.message("noModelsHere")}>{null}</CommandGroup>;
 	const item = (each: ListedModel, hint?: string) => {
 		const chosen = value !== null && value.provider === each.provider && value.model === each.info.model;
+		const switched = switchedModel(value, each, levels);
 		const pick = () => {
 			recent.set((before) => ({ ...before, [each.provider]: Date.now() }));
-			// The model chosen already, picked again, changes nothing.
-			if (!chosen && !(levels === undefined && usesSavedThinking(each)))
-				return onPick(switchedModel(value, each, levels ?? {}));
+			// The model chosen already, picked again, or one waiting for saved effort, changes nothing.
+			if (switched === undefined || switched === value) return;
+			return onPick(switched);
 		};
 		return (
 			<CommandItem
-				disabled={!chosen && levels === undefined && usesSavedThinking(each)}
+				disabled={switched === undefined}
 				hint={hint}
 				icon={chosen ? CheckIcon : undefined}
 				key={each.key}

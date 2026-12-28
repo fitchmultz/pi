@@ -32,7 +32,6 @@ import {
 	switchedModel,
 	useModelShortlist,
 	useSessionModels,
-	usesSavedThinking,
 } from "@earendil-works/pi-roam/v1/web/providers";
 import { useId, useMemo, useState } from "react";
 import { useChosenModel, useMakesProviders } from "./defaults-act.tsx";
@@ -76,18 +75,19 @@ export function ModelsRows({
 		items.map((item) => {
 			const { info, key, provider, providerLabel } = item;
 			const account = providers.find((row) => row.thing === provider);
+			const choice = switchedModel(null, item, levels);
 			return (
 				<button
 					className={rows.row}
 					data-home-model={info.model}
 					key={key}
 					type="button"
-					disabled={!composer || (levels === undefined && usesSavedThinking(item))}
+					disabled={!composer || choice === undefined}
 					title={coding("newSession")}
 					onClick={() => {
-						if (levels === undefined && usesSavedThinking(item)) return;
+						if (choice === undefined) return;
 						setQuery("");
-						setPanel(switchedModel(null, item, levels ?? {}));
+						setPanel(choice);
 					}}
 				>
 					<span aria-hidden="true" className={rows.mark}>

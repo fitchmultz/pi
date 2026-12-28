@@ -199,7 +199,9 @@ describe("the model picker", () => {
 		draw(true);
 		const open = async () => {
 			await page.user.click(await drawn("[data-providers-model-trigger]"));
-			return page.screen.findByPlaceholderText<HTMLInputElement>("Search models");
+			const search = await page.screen.findByPlaceholderText<HTMLInputElement>("Search models");
+			await page.loaded();
+			return search;
 		};
 		await page.screen.findByRole("button", { name: /Model.*first/ });
 		const search = await open();

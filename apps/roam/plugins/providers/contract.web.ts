@@ -35,7 +35,7 @@ import { ModelProviderModels, PinnedModel } from "./own.ts";
 
 /** The model a new session uses while Session defaults name none: the first offered, at the medium level. */
 export { firstOffered } from "./first-offered.ts";
-export { listedProviders, rankedModels, switchedModel, usesSavedThinking } from "./model-list.ts";
+export { listedProviders, rankedModels, switchedModel } from "./model-list.ts";
 /** A model choice as a text names it: its model's name and the thinking level it runs at. */
 export { shownChoice } from "./thinking-levels.ts";
 
@@ -65,6 +65,11 @@ export type ModelPickerProps = {
 	readonly applied?: ModelChoice | null | undefined;
 	readonly models: readonly ProviderRows[] | undefined;
 	readonly value: ModelChoice | null;
+	/**
+	 * Whether a model switch uses the reader's saved target effort (`pi.providers.model-thinking-levels`): a personal
+	 * session's or draft's picker does; shared Session defaults keep the choice's thinking level and leave it out.
+	 */
+	readonly savedThinking?: boolean;
 	/** Without it the choice is plain text. */
 	readonly onChange?: (choice: ModelChoice) => void;
 	/** With it the model's list offers "No model" first (the choice `null`, checked while chosen), its pick here. */
@@ -106,7 +111,8 @@ export type ModelPickerHandle = {
  * list, the models searched and grouped by model provider. In a form, a group named "Model", which a caller captions
  * and never makes a field's one control; in a toolbar (`"ghost"`), the toolbar's own parts (see `variant`). It offers the
  * thinking levels the chosen model runs at (every one for a model not offered) and shows the one the choice runs at,
- * which may not be the choice's own: a model picked keeps the choice's level, only a level picked changes it.
+ * which may not be the choice's own: a model picked keeps the choice's level (or, with `savedThinking`, the reader's
+ * saved target effort), only a level picked changes it.
  */
 export const ModelPicker = providersWeb.component<ModelPickerProps>("model-picker");
 
@@ -148,6 +154,8 @@ export type ModelCommandsProps = {
 	readonly models: readonly PageProviderRows[] | undefined;
 	readonly value: ModelChoice | null;
 	readonly onChange: (choice: ModelChoice) => void;
+	/** Whether its Change model… page uses the reader's saved target effort, as `ModelPicker`'s `savedThinking` says. */
+	readonly savedThinking?: boolean;
 };
 
 /**
@@ -166,6 +174,8 @@ export type ModelChoicesProps = {
 	readonly models: readonly ProviderRows[];
 	readonly value: ModelChoice | null;
 	readonly onPick: (choice: ModelChoice) => CommandResult;
+	/** Whether a switch uses the reader's saved target effort, as `ModelPicker`'s `savedThinking` says. */
+	readonly savedThinking?: boolean;
 };
 
 /**

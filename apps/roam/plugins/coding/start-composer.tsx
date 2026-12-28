@@ -245,7 +245,14 @@ function StartComposerAt({ place, initialModel, onStarted }: StartComposerProps)
 					setPicked(undefined);
 				};
 	const footer = (
-		<ModelPicker addProvidersAt={where} models={models} onChange={setModel} value={shownModel} variant="ghost" />
+		<ModelPicker
+			addProvidersAt={where}
+			models={models}
+			onChange={setModel}
+			savedThinking
+			value={shownModel}
+			variant="ghost"
+		/>
 	);
 	// Where the composer writes: the chosen place, its completions' files where the session would work there.
 	const writes = useMemo(() => ({ workspace: where }), [where]);
@@ -261,7 +268,7 @@ function StartComposerAt({ place, initialModel, onStarted }: StartComposerProps)
 		<AttachDrop to={composer}>
 			<TranscriptColumn>
 				<div className={styles.startComposer} data-coding-start-composer={place}>
-					<ModelCommands models={models} onChange={setModel} value={shownModel ?? null} />
+					<ModelCommands models={models} onChange={setModel} savedThinking value={shownModel ?? null} />
 					<MakeDefaultCommand models={models} value={shownModel} workspace={where} />
 					<div className={styles.startHead}>
 						{/* 52px: the start block's placement counts it (`coding.module.css`, `.startPlace`). */}

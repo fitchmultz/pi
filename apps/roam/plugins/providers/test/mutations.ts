@@ -739,8 +739,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "the model there is, picked again, changes nothing",
 		file: `${P}/model-picker.tsx`,
-		find: "if (switched === value) return false;",
-		replace: "",
+		find: "if (switched === undefined || switched === value) return false;",
+		replace: "if (switched === undefined) return false;",
 		tests: [`${P}/test/model-picker.component.test.tsx`],
 		fails: "a reselect reported no change",
 	},

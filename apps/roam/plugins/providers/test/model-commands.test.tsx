@@ -76,11 +76,13 @@ function Holder({
 	value,
 	applied,
 	models = ROWS,
+	savedThinking = true,
 }: {
 	readonly name: string;
 	readonly value: ModelChoice | null;
 	readonly applied?: ModelChoice;
 	readonly models?: readonly ProviderRows[] | undefined;
+	readonly savedThinking?: boolean;
 }) {
 	return (
 		<CommandScope>
@@ -89,6 +91,7 @@ function Holder({
 				applied={applied}
 				models={models}
 				onChange={(choice) => void picked.push({ holder: name, choice })}
+				savedThinking={savedThinking}
 				value={value}
 			/>
 		</CommandScope>
@@ -210,6 +213,7 @@ describe("the model commands", () => {
 					<ModelPicker
 						models={models.rows}
 						onChange={(choice) => picked.push({ holder: "picker", choice })}
+						savedThinking
 						value={value}
 					/>
 				</>
@@ -305,6 +309,7 @@ describe("the model commands", () => {
 					<ModelPickerView
 						models={models.rows}
 						onChange={(choice) => picked.push(choice)}
+						savedThinking
 						value={value}
 						variant="rows"
 					/>

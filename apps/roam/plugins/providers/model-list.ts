@@ -111,19 +111,33 @@ export function shortlistedModels(
 	return result;
 }
 
+/**
+ * The reader's saved target effort by qualified model id: the preference's record once loaded, `undefined` while it
+ * loads (a qualified reasoning switch waits), or `null` when a switch keeps the choice's thinking level (shared
+ * Session defaults).
+ */
+export type SavedThinkingLevels = Readonly<Record<string, ThinkingLevel>> | null | undefined;
+
 /** Whether a pick consults the saved target effort: a qualified reasoning model can have a configured level. */
-export function usesSavedThinking(next: ListedModel): boolean {
+function usesSavedThinking(next: ListedModel): boolean {
 	return next.info.reasoning && next.qualified !== undefined;
 }
 
-/** Only a reasoning model can replace the requested effort. A reselect keeps explicit thinking and persistence. */
+/**
+ * The choice a switch to `next` gives: the current choice for a reselect, `undefined` while saved levels are pending
+ * for a qualified reasoning target, else the target keeping the choice's thinking level (`DEFAULT_LEVEL` without one)
+ * or using its saved effort at a supported level. A non-reasoner never replaces the requested effort; `null` saved
+ * levels always keep the prior thinking level.
+ */
 export function switchedModel(
 	value: ModelChoice | null,
 	next: ListedModel,
-	levels: Readonly<Record<string, ThinkingLevel>>,
-): ModelChoice {
-	if (value?.provider === next.provider && value.model === next.info.model) return value;
-	const requested = next.qualified === undefined ? undefined : levels[next.qualified];
+	levels: SavedThinkingLevels,
+): ModelChoice | undefined {
+	if (value !== null && value.provider === next.provider && value.model === next.info.model) return value;
+	if (levels === undefined && usesSavedThinking(next)) return undefined;
+	const requested =
+		levels === null || levels === undefined || next.qualified === undefined ? undefined : levels[next.qualified];
 	const thinking =
 		requested === undefined || !next.info.reasoning
 			? (value?.thinking ?? DEFAULT_LEVEL)

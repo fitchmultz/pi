@@ -58,7 +58,6 @@ import {
 	type ModelGroup,
 	rankedModels,
 	switchedModel,
-	usesSavedThinking,
 } from "./model-list.ts";
 import { modelOffer, type OfferedModel } from "./model-offer.ts";
 import styles from "./model-picker.module.css";
@@ -84,6 +83,7 @@ export function ModelPickerView({
 	variant = "field",
 	addProvidersAt,
 	ref,
+	savedThinking = false,
 }: ModelPickerProps) {
 	const { t } = useMessages(messages);
 	const value = useMemo(() => displayedChoice(saved, applied), [saved, applied]);
@@ -102,7 +102,16 @@ export function ModelPickerView({
 		return variant === "ghost" ? null : <Text data-providers-picker="none">{t("noProviders")}</Text>;
 	}
 	if (variant === "rows")
-		return <Rows chosen={chosen} models={models} onChange={onChange} onNone={onNone} value={value} />;
+		return (
+			<Rows
+				chosen={chosen}
+				models={models}
+				onChange={onChange}
+				onNone={onNone}
+				savedThinking={savedThinking}
+				value={value}
+			/>
+		);
 	if (onChange === undefined) {
 		return (
 			<Group state="read" variant={variant}>
@@ -127,6 +136,7 @@ export function ModelPickerView({
 				onChange={onChange}
 				onNone={onNone}
 				returnFocus={returnFocus}
+				savedThinking={savedThinking}
 				value={value}
 				variant={variant}
 			/>
@@ -147,12 +157,14 @@ function Rows({
 	chosen,
 	onChange,
 	onNone,
+	savedThinking,
 }: {
 	readonly models: readonly ProviderRows[];
 	readonly value: ModelChoice | null;
 	readonly chosen: OfferedModel | undefined;
 	readonly onChange: ((choice: ModelChoice) => void) | undefined;
 	readonly onNone: (() => void) | undefined;
+	readonly savedThinking: boolean;
 }) {
 	const { t } = useMessages(messages);
 	const level = value !== null && levelsShown(chosen);
@@ -168,7 +180,14 @@ function Rows({
 		);
 	return (
 		<>
-			<EditableModel chosen={chosen} models={models} onChange={onChange} onNone={onNone} value={value} />
+			<EditableModel
+				chosen={chosen}
+				models={models}
+				onChange={onChange}
+				onNone={onNone}
+				savedThinking={savedThinking}
+				value={value}
+			/>
 			{level ? (
 				<ValueRow
 					control={
@@ -187,6 +206,7 @@ type ModelSelection = {
 	readonly value: ModelChoice | null;
 	readonly onChange: (choice: ModelChoice) => void;
 	readonly onNone: (() => void) | undefined;
+	readonly savedThinking: boolean;
 };
 
 /** An open sheet stays visible as a modal on widening. Read-only rows unmount its owner, closing it. */
@@ -563,10 +583,9 @@ function PickModel({
 type Shown = {
 	readonly groups: readonly ModelGroup[];
 	readonly found: readonly ListedModel[];
-	readonly chosen: ListedModel | null;
+	readonly canSwitch: (each: ListedModel) => boolean;
 	readonly searching: boolean;
 	readonly showAll: (() => void) | undefined;
-	readonly effortReady: boolean;
 	readonly offered: boolean;
 	readonly none: { readonly chosen: boolean; readonly pick: () => void } | undefined;
 };
@@ -587,7 +606,7 @@ export const RecentProviders = providersWeb.pageSlot("recent-providers", {
  * picks on this device. The rows' words are folded once per change of `models`, an unchanged model keeping its listed
  * object (so its memoized row doesn't render); a keystroke folds only the query.
  */
-function useModelList({ models, value, onChange, onNone }: ModelSelection) {
+function useModelList({ models, value, onChange, onNone, savedThinking }: ModelSelection) {
 	const [query, setQuery] = useState("");
 	const [expanded, setExpanded] = useState(false);
 	const chosen = slotOf(useHost(), RecentProviders);
@@ -605,7 +624,8 @@ function useModelList({ models, value, onChange, onNone }: ModelSelection) {
 	const ranked = useMemo(() => rankedModels(groups, query), [groups, query]);
 	const searching = ranked !== undefined;
 	const shortlist = useModelShortlist(listed, value);
-	const [levels] = useLivePreference(ModelThinkingLevels);
+	const [savedLevels] = useLivePreference(ModelThinkingLevels);
+	const levels = savedThinking ? savedLevels : null;
 	const short = !expanded && !searching && shortlist !== undefined;
 	const found = short ? shortlist : (ranked ?? all);
 	const showAll = short && found.length < all.length ? () => setExpanded(true) : undefined;
@@ -618,13 +638,12 @@ function useModelList({ models, value, onChange, onNone }: ModelSelection) {
 	);
 	// Picking the current model again closes the list without writing.
 	const pick = (next: ListedModel) => {
-		const active = value !== null && value.provider === next.provider && value.model === next.info.model;
-		if (!active && levels === undefined && usesSavedThinking(next)) return false;
-		const switched = switchedModel(value, next, levels ?? {});
-		if (switched === value) return false;
+		const switched = switchedModel(value, next, levels);
+		if (switched === undefined || switched === value) return false;
 		onChange(switched);
 		return true;
 	};
+	const canSwitch = (each: ListedModel) => switchedModel(value, each, levels) !== undefined;
 	const offered = modelOffer(models, null) !== "none";
 	// The sheet supplies its close only inside RowSheet. Keep the query and provider order above its frame.
 	const choices = (picked: (model: ListedModel | null, changed: boolean) => void) => {
@@ -660,12 +679,11 @@ function useModelList({ models, value, onChange, onNone }: ModelSelection) {
 			shown: {
 				groups: short ? [] : groups,
 				found,
-				chosen: selected,
+				canSwitch,
 				searching,
 				offered,
 				none,
 				showAll,
-				effortReady: levels !== undefined,
 			} satisfies Shown,
 		};
 	};
@@ -701,10 +719,9 @@ function nameOf(item: ListedModel): string {
 function ModelList({
 	groups,
 	found,
-	chosen,
+	canSwitch,
 	searching,
 	showAll,
-	effortReady,
 	offered,
 	add,
 	none,
@@ -712,8 +729,6 @@ function ModelList({
 	readonly add: (() => void) | undefined;
 }) {
 	const { t } = useMessages(messages);
-	const waits = (each: ListedModel) =>
-		!effortReady && usesSavedThinking(each) && !(chosen !== null && sameModel(each, chosen));
 	if (!offered)
 		return (
 			<div className={styles.none} data-providers-no-models="">
@@ -739,12 +754,12 @@ function ModelList({
 			{showAll ? null : <SearchableDropdown.Empty>{t("noneFound")}</SearchableDropdown.Empty>}
 			<SearchableDropdown.List aria-label={t("modelsTitle")}>
 				{searching || !groups.length
-					? found.map((each) => <ModelRow disabled={waits(each)} key={each.key} model={each} />)
+					? found.map((each) => <ModelRow disabled={!canSwitch(each)} key={each.key} model={each} />)
 					: groups.map((group) => (
 							<SearchableDropdown.Group data-providers-group={group.provider} key={group.provider}>
 								<SearchableDropdown.GroupLabel>{group.providerLabel}</SearchableDropdown.GroupLabel>
 								{group.models.map((each) => (
-									<ModelRow disabled={waits(each)} key={each.key} model={each} />
+									<ModelRow disabled={!canSwitch(each)} key={each.key} model={each} />
 								))}
 							</SearchableDropdown.Group>
 						))}
