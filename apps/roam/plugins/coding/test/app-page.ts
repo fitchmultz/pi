@@ -6,6 +6,7 @@ import { type AnyKind, idOf, type ThingId, type WorkspaceId } from "@earendil-wo
 import type { Viewport } from "@earendil-works/pi-roam/v1/testing";
 import type { ComponentPage } from "@earendil-works/pi-roam/v1/testing/component";
 import { present, type Tree } from "../../../test/world-page.tsx";
+import { openRail as revealRail } from "./rail-page.tsx";
 
 /** The address of `path`, Pi down to its workspace, `rest` after it (a thing, a piece, a query). */
 export const pathTo = (path: readonly string[], rest = ""): string => `/w/${path.join("/")}${rest}`;
@@ -24,12 +25,10 @@ export async function press(page: ComponentPage, selector: string): Promise<void
 	await page.user.click(await present(selector));
 }
 
-/** The rail, its drawer opened for it on a phone (a desktop's shows already). */
+/** Open the drawer if the rail isn't already on screen. */
 export async function openRail(page: ComponentPage, viewport: Viewport): Promise<void> {
-	if (viewport.phone) {
-		await press(page, "[data-coding-rail-open]");
-		await present("[data-coding-drawer] [data-coding-rail]");
-	}
+	if (viewport.phone) await page.loaded();
+	await revealRail(page, viewport);
 	await page.loaded();
 }
 

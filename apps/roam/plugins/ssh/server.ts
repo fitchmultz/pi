@@ -2,8 +2,9 @@
 // and its part of a restore's carry-over (`restore-carry-over.ts`).
 
 import { contribute, defineFacet } from "@earendil-works/pi-roam/v1";
+import { ServerRuntime } from "@earendil-works/pi-roam/v1/server";
 import { MachineHosts } from "@earendil-works/pi-roam/v1/server/environments";
-import { SshAccess, serveAccess } from "./access.ts";
+import { serveAccess } from "./access.ts";
 import { serveConfigHosts } from "./config-hosts.ts";
 import { sshConnector } from "./connector.ts";
 import { serveDraft } from "./draft.ts";
@@ -22,6 +23,10 @@ export default defineFacet((host) => {
 	serveTargets(host);
 	contributeCarryOver(host);
 	contribute(host, sshPlugin.id("connector"), (self) => {
-		self.contribute(MachineHosts, sshConnector(self.get(SshAccess, {})));
+		const runtime = self.registry(ServerRuntime);
+		self.contribute(
+			MachineHosts,
+			sshConnector(() => runtime.value.host),
+		);
 	});
 });

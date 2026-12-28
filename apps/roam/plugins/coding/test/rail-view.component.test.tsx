@@ -222,7 +222,7 @@ for (const viewport of [DESKTOP, PHONE]) {
 			);
 			assert.deepEqual(
 				Array.from(sections, (section) => section.dataset.codingSection),
-				["pi.coding.pinned-section", "pi.coding.places", "pi.coding.archive-section"],
+				["pi.coding.pinned-section", "pi.coding.places", "pi.coding.parked-section", "pi.coding.archive-section"],
 			);
 			assert.equal(document.querySelectorAll("[data-coding-inbox-entry]").length, 1);
 			await present(`${rail} [data-coding-section='pi.coding.archive-section'] [data-coding-archive-fold]`);
@@ -377,7 +377,7 @@ describe("a level's sessions", () => {
 	// Mario, 2026-12-18: on a phone the neighbour opened under the drawer, then its close went back to the archived one.
 	for (const viewport of [DESKTOP, PHONE]) {
 		const form = viewport.phone ? "phone" : "desktop";
-		it(`archiving the shown one opens its place's start composer in its place; another's archive moves nothing (${form})`, async () => {
+		it(`archiving the shown one opens its parent; another's archive moves nothing (${form})`, async () => {
 			const { page, pi, newer } = await codingPage({ viewport }, async (tree) => {
 				const newer = await six(tree);
 				return { address: at([tree.pi, newer[1]!]), newer };
@@ -405,7 +405,7 @@ describe("a level's sessions", () => {
 			if (!viewport.phone) assert.equal(page.moves.length, before, "not the shown one: no move");
 			await archive(newer[1]!);
 			await waitFor(() => assert.equal(here(), at([pi])));
-			await present("[data-coding-start-composer]");
+			await present(viewport.phone ? "[data-coding-rail-home]" : "[data-coding-start-composer]");
 			await gone("[data-coding-session]");
 			if (viewport.phone) await gone("[data-coding-drawer]");
 			const behind = entries().slice(0, navigation.currentEntry!.index + 1);

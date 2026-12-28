@@ -161,6 +161,7 @@ describe("the model picker", () => {
 		await waitFor(() => assert.ok(handle.current !== null));
 		handle.current!.open();
 		await waitFor(() => assert.notEqual(shownRows(), 0));
+		await page.loaded();
 		const alone = shownRows();
 		page.rendered("ModelRow");
 		// The next provider's models wait at the link.
@@ -198,7 +199,9 @@ describe("the model picker", () => {
 		draw(true);
 		const open = async () => {
 			await page.user.click(await drawn("[data-providers-model-trigger]"));
-			return page.screen.findByPlaceholderText<HTMLInputElement>("Search models");
+			const search = await page.screen.findByPlaceholderText<HTMLInputElement>("Search models");
+			await page.loaded();
+			return search;
 		};
 		await page.screen.findByRole("button", { name: /Model.*first/ });
 		const search = await open();

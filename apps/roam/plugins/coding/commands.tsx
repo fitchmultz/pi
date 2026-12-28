@@ -19,14 +19,15 @@
 // person's: no Move up or Move down. A session frame handles Pin session or Unpin session in its view's scope, only for
 // a present session below the coding rail's root while its Pinned list and the reader's marks are ready (neither in a
 // frame another app places). The list reports readiness through the rail's private context. The mark is on the
-// session's row in its parent's children, not inferred from the pages Pinned loaded. No default keys: Cmd+N and Cmd+,
-// are the browser's own.
+// session's row in its parent's children, not inferred from the pages Pinned loaded. Park session and Unpark session
+// follow the reader's parked mark the same way; parking unpins and pinning unparks, keeping the two lists mutually
+// exclusive. No default keys: Cmd+N and Cmd+, are the browser's own.
 
 import {
 	type FacetSelf,
-	MyMarks,
 	mayMake,
 	type PathRow,
+	PI_WORKSPACE,
 	type SessionId,
 	type WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
@@ -49,9 +50,12 @@ import {
 	useAction,
 	useCommand,
 	useHeld,
+	useNarrowViewport,
 	useWatch,
 	useWorkspace,
 	type ViewRoute,
+	VisibilityIcon,
+	VisibilityOffIcon,
 } from "@earendil-works/pi-roam/v1/web";
 import { PlaceDefaultsCommands, PlacePage, usePlaceActs } from "@earendil-works/pi-roam/v1/web/sessions";
 import { useState } from "react";
@@ -59,8 +63,9 @@ import { type CodingRoute, SETTINGS } from "./app-route.ts";
 import { Project } from "./contract.ts";
 import { messages } from "./messages.ts";
 import { CodingApp, codingPlugin } from "./plugin.ts";
-import { pinChange, useCanPin, useRailRoot } from "./rail-data.tsx";
-import { isPinned } from "./rail-model.ts";
+import { useCanPark, useCanPin, useRailRoot } from "./rail-data.tsx";
+import { isParked, isPinned } from "./rail-model.ts";
+import { type SessionListDestination, SessionListMove } from "./session-list-move.ts";
 import { useNewSession } from "./start.tsx";
 
 /** New session: the app's start screen at the place shown. */
@@ -97,6 +102,20 @@ export const UnpinSession: Command = {
 	id: codingPlugin.id("unpin-session"),
 	title: messages.message("unpinSession"),
 	icon: KeepOffIcon,
+};
+
+/** Park session: hide the session shown from the active rail and quiet its owner's alerts. */
+export const ParkSession: Command = {
+	id: codingPlugin.id("park-session"),
+	title: messages.message("parkSession"),
+	icon: VisibilityOffIcon,
+};
+
+/** Unpark session: return the session shown to the active rail and restore live attention. */
+export const UnparkSession: Command = {
+	id: codingPlugin.id("unpark-session"),
+	title: messages.message("unparkSession"),
+	icon: VisibilityIcon,
 };
 
 /** Settings: the shown place's or thing's Settings face. */
@@ -142,6 +161,8 @@ export function codingCommands(self: FacetSelf): void {
 		NewThing,
 		PinSession,
 		UnpinSession,
+		ParkSession,
+		UnparkSession,
 		OpenPlaceSettings,
 		RenameProject,
 		ArchiveProject,
@@ -210,7 +231,16 @@ export function AppCommands({
 
 /** Outside the app, New session starts at home. */
 export function CodingCommandsHold() {
-	useCommand(NewSession, () => navigate(homePath([], CodingApp)));
+	const narrow = useNarrowViewport();
+	const pi = useWorkspace(narrow ? PI_WORKSPACE : undefined, INFO);
+	useCommand(
+		NewSession,
+		!narrow
+			? () => navigate(homePath([], CodingApp))
+			: pi.kind === "ready"
+				? () => navigate(homePath(["~new", pi.held.data.info.workspace], CodingApp))
+				: undefined,
+	);
 	return null;
 }
 
@@ -221,22 +251,30 @@ const NO_READ = [] as const;
 export function SessionPinCommands({ session }: { readonly session: SessionId }) {
 	const root = useRailRoot();
 	const canPin = useCanPin(root !== undefined && session !== root);
-	const own = useWorkspace(canPin ? session : undefined, INFO);
+	const canPark = useCanPark(root !== undefined && session !== root);
+	const canList = canPin || canPark;
+	const own = useWorkspace(canList ? session : undefined, INFO);
 	const info = own.kind === "ready" ? own.held.data.info : undefined;
 	// A read would follow `children` as long as anyone holds the parent; the watch ends with the frame.
 	const parent = useWorkspace(info?.parent ?? undefined, NO_READ);
 	const children = useWatch(parent.kind === "ready" ? parent.held.plain.children : undefined);
 	const row = children?.rows.find((child) => child.workspace === session);
-	const hold = useHeld(MyMarks, canPin ? {} : undefined, NO_READ);
+	const hold = useHeld(SessionListMove, canList ? {} : undefined, NO_READ);
 	const marks = hold.kind === "ready" ? hold.held.plain : undefined;
 	const action = useAction(marks);
 	const pinned = row?.presence.kind === "present" ? isPinned(row) : undefined;
-	const toggle =
-		marks === undefined || pinned === undefined || action.pending
+	const parked = row?.presence.kind === "present" ? isParked(row) : undefined;
+	const run =
+		marks === undefined || action.pending
 			? undefined
-			: () => action.run((ctx) => marks.set(pinChange(session, !pinned), ctx));
-	useCommand(PinSession, pinned === false ? toggle : undefined);
-	useCommand(UnpinSession, pinned === true ? toggle : undefined);
+			: (to: SessionListDestination) => () =>
+					action.run(async (ctx) => {
+						await marks.move({ session, to }, ctx);
+					});
+	useCommand(PinSession, canPin && pinned === false ? run?.("pinned") : undefined);
+	useCommand(UnpinSession, canPin && pinned === true ? run?.("active") : undefined);
+	useCommand(ParkSession, canPark && parked === false ? run?.("parked") : undefined);
+	useCommand(UnparkSession, canPark && parked === true ? run?.("active") : undefined);
 	return null;
 }
 

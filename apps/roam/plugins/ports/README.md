@@ -44,8 +44,8 @@ address. The copy icon copies that address. When the forward is public, **Copy p
 can use. A closed forward shows **Closed** without links.
 
 ## For people
-- **Global Settings → Agent tools → Port forwards** lists each supported machine, its forwards (name, port, who
-  opened it, Public) and why it can't forward now. If the Pi needs a Radius sign-in or Remote access is off,
+- **Global settings → Tools and plugins → Agent tools → Port forwards** lists each supported machine, its forwards (name,
+  port, who opened it, Public) and why it can't forward now. If the Pi needs a Radius sign-in or Remote access is off,
   readers with access to Global's Radius connection can open its Settings directly. Expand a failure for details.
 - Under a machine, **Forward a port** submits the port, optional name and **Anyone with the link** checkbox together.
   Open an existing forward to open or copy its links, change access immediately or close it.

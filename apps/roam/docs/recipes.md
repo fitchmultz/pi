@@ -2949,9 +2949,9 @@ describe("a secret", () => {
 
 - Never the value in state, a make input, a log or a feature plugin's store row: a credential comes into a make as a
   one-time sign-in attempt that `making` puts into `Secrets` (the model provider kinds).
-- Every `put` uses Pi's active vault. The owner can change it under Settings → Things → Vault. To offer a vault,
-  serve a `Vault` kind and contribute its backend to `VaultBackends` on compatible hosts. Set `migration.label` for
-  the name shown in Settings and provide `migration.input` if the kind's make needs input beyond an empty object.
+- Every `put` uses Pi's active vault. The owner can change it under Global settings → Connections and storage → Vault.
+  To offer a vault, serve a `Vault` kind and contribute its backend to `VaultBackends` on compatible hosts. Set
+  `migration.label` for the name shown in Settings and provide `migration.input` if the kind's make needs input beyond an empty object.
 - Secrets stores authenticated ciphertext and the vault's expected key fingerprint; the file vault stores its one
   32-byte key. A Chord backup carries ciphertext and the fingerprint, not the key. Keep and restore the key file
   separately, or use the owner's recovery key from Backup Settings or the completion sheet after a change to a file
@@ -2970,8 +2970,8 @@ See: target [§15](target-api.md#15-secrets-the-vault).
 
 ### I want to keep Pi's vault key in macOS Keychain
 
-When the Pi server itself runs on macOS, open **Settings → Things → Vault** and choose **macOS Keychain** under
-**Current vault**. Review the confirmation and select **Migrate vault**. To rotate the key in the same backend,
+When the Pi server itself runs on macOS, open **Global settings → Connections and storage → Vault** and choose **macOS
+Keychain** under **Current vault**. Review the confirmation and select **Migrate vault**. To rotate the key in the same backend,
 choose the current vault and select **Rotate key**. If macOS prompts for access, respond on the Mac that runs the server.
 Opening Settings does not read the key. Pi creates a fresh key and moves the saved secrets without changing their
 bindings. If migration stops before the switch, you can resume or cancel it; after the switch, resume to move the

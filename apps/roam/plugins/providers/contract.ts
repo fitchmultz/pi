@@ -37,6 +37,20 @@ export { BUILT_IN_PROVIDERS, providerTypeOf } from "./kinds.ts";
 // The plugin's message catalog, for translations (`translations`).
 export { messages } from "./messages.ts";
 
+/** Ordered provider/model ids for the person's pickers. Does not change what agents may use. */
+export const EnabledModels = providersPlugin.preference<string[]>("enabled-models", {
+	version: 1,
+	schema: arr(str()),
+	default: [],
+});
+
+/** Target-specific effort on a model switch, independent of the picker's shortlist. */
+export const ModelThinkingLevels = providersPlugin.preference<Record<string, ThinkingLevel>>("model-thinking-levels", {
+	version: 1,
+	schema: map(ThinkingLevel),
+	default: {},
+});
+
 /** A model's id within its model provider (pi-ai's `Model.id`): made where pi-ai's models become a provider's. */
 export type ModelId = Brand<string, "pi.providers.model">;
 export const ModelId = str<ModelId>();
@@ -572,9 +586,9 @@ export type TypedProviderRows = Static<typeof TypedProviderRows>;
 
 /**
  * A listed model provider as `SessionModels` lists it: the provider (its thing's id), its name as its row has it
- * (`ProviderRows`' `name`), and its place in the list (`at`, nearest last).
+ * (`ProviderRows`' `name`), its place in the list (`at`, nearest last), and its models.json key when kept from a file.
  */
-export const ListedProvider = obj({ provider: ProviderId, name: str(), at: int() });
+export const ListedProvider = obj({ provider: ProviderId, name: str(), at: int(), fileKey: opt(str()) });
 
 /** A listed model provider (see `ListedProvider`). */
 export type ListedProvider = Static<typeof ListedProvider>;

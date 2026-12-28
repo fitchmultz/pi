@@ -2,8 +2,8 @@
 
 Keeps encrypted values for things on this Pi: a model provider's credential, an MCP server's sign-in, the Pi's sign-in
 to Radius. The file vault is the default; on a macOS server the owner can move the vault key to macOS Keychain from
-**Settings → Things → Vault**. Pi does not include vault keys in backups, so this doc also says what to keep for a
-restore.
+**Global settings → Connections and storage → Vault**. Pi does not include vault keys in backups, so this doc also
+says what to keep for a restore.
 
 ## What it adds
 
@@ -28,9 +28,9 @@ one request's authorization.
 
 ## For people
 
-- **Settings → Things → Vault** (the owner only): the current vault ("File vault" or "macOS Keychain", or a plugin's),
-  the vaults it can move to, and "Saved secrets": every thing holding a secret, with its kind and a link to its
-  settings, read without decrypting anything.
+- **Global settings → Connections and storage → Vault** (the owner only): the current vault ("File vault" or "macOS
+  Keychain", or a plugin's), the vaults it can move to, and "Saved secrets": every thing holding a secret, with its
+  kind and a link to its settings, read without decrypting anything.
   - **Migrate vault** to another kind: Pi makes a new key in the destination and re-encrypts every saved secret.
   - **Rotate key**: choosing the current kind makes a new key and re-encrypts.
   - An interrupted change shows "Resume migration" and "Cancel migration".

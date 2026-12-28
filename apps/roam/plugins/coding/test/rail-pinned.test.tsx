@@ -8,13 +8,14 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { Locate, MyMarks, SelectionList, type SessionId } from "@earendil-works/pi-roam/v1";
+import { Locate, SelectionList, type SessionId } from "@earendil-works/pi-roam/v1";
 import { PHONE, Place } from "@earendil-works/pi-roam/v1/testing";
 import type { ComponentPage } from "@earendil-works/pi-roam/v1/testing/component";
 import { waitFor } from "@testing-library/dom";
 import { at, type CodingTree, codingPage } from "../../../test/coding-page.tsx";
 import { absent, gone, present } from "../../../test/world-page.tsx";
 import { Pinned, PinnedSessions } from "../pins.ts";
+import { SessionListMove } from "../session-list-move.ts";
 import { itemsAt, openRail } from "./rail-page.tsx";
 
 /** The person's pin on `session`, made before the page opens. */
@@ -23,7 +24,9 @@ const pinned = ({ things, person }: CodingTree, session: SessionId) =>
 
 /** Every mark the page wrote, in order. */
 const markWrites = (page: ComponentPage) =>
-	page.calls.log.flatMap(({ contract, method, args }) => (contract === MyMarks.name && method === "set" ? args : []));
+	page.calls.log.flatMap(({ contract, method, args }) =>
+		contract === SessionListMove.name && method === "move" ? args : [],
+	);
 
 const PINNED = "[data-coding-sidebar] [data-coding-pinned]";
 const inPinned = (session: SessionId) => `[data-coding-pinned-item='${session}']`;
@@ -34,7 +37,7 @@ describe("the rail's Pinned section", () => {
 	it("moves one row and its focus between its level and Pinned", async () => {
 		const { page, pi, p3, loose } = await codingPage({}, ({ pi, loose }) => ({ address: at([pi, loose]) }));
 		const item = `${PINNED} ${inPinned(loose)}`;
-		const mark = { workspace: loose, row: loose, mark: Pinned.name };
+		const mark = { session: loose };
 		const pick = async (row: string, name: "pin" | "unpin") => {
 			await page.user.click(await present(`${row} [data-coding-more]`));
 			await present(action(name));
@@ -48,7 +51,7 @@ describe("the rail's Pinned section", () => {
 		assert.ok(absent(PINNED), "nothing drawn without pins");
 		await pick(`[data-coding-places] [data-coding-item='${loose}']`, "pin");
 		await present(item);
-		assert.deepEqual(markWrites(page), [{ ...mark, value: true }]);
+		assert.deepEqual(markWrites(page), [{ ...mark, to: "pinned" }]);
 		assert.equal(document.querySelector(`${PINNED} [data-coding-pinned-label]`)?.textContent, "Pinned");
 		const first = document.querySelector("[data-coding-sidebar] :is([data-coding-pinned], [data-coding-places])");
 		assert.ok(first?.matches("[data-coding-pinned]"), "Pinned on top, above the tree");
@@ -64,8 +67,8 @@ describe("the rail's Pinned section", () => {
 		await pick(item, "unpin");
 		await waitFor(() => assert.deepEqual(itemsAt(pi), [loose, p3], "unpinned: back in its level"));
 		assert.deepEqual(markWrites(page), [
-			{ ...mark, value: true },
-			{ ...mark, value: false },
+			{ ...mark, to: "pinned" },
+			{ ...mark, to: "active" },
 		]);
 		await waitFor(() =>
 			assert.ok(
@@ -93,7 +96,7 @@ describe("the rail's Pinned section", () => {
 	it("shows failed marks in the menu without losing its other actions", async () => {
 		const { page, loose } = await codingPage({}, ({ pi }) => ({
 			address: at([pi]),
-			refused: [[MyMarks, "Marks down."]],
+			refused: [[SessionListMove, "Marks down."]],
 		}));
 		await page.user.click(await present(`[data-coding-item='${loose}'] [data-coding-more]`));
 		const error = await present("[data-coding-menu] [data-error-line]");
@@ -140,7 +143,7 @@ describe("the rail's Pinned section", () => {
 		frames.release();
 		await gone("[data-coding-menu]");
 		await gone(inPinned(loose));
-		assert.deepEqual(markWrites(page), [{ workspace: loose, row: loose, mark: Pinned.name, value: false }]);
+		assert.deepEqual(markWrites(page), [{ session: loose, to: "active" }]);
 	});
 
 	it("offers neither Pin nor Unpin, on a marked or an unmarked session, once the root refuses the list", async () => {

@@ -7,71 +7,35 @@
 // whatever a section draws. The list is the app's, held for the app's life: the rail stays mounted (a phone's drawer
 // keeps it while closed), and its screen is the app's, not the history entry's, so a move in the app opens no new list.
 
-import { SideNavigation } from "@earendil-works/elanor-react";
 import type { WorkspaceId } from "@earendil-works/pi-roam/v1";
 import { ErrorLine, useMessages } from "@earendil-works/pi-roam/v1/web";
-import { memo, useId, useMemo } from "react";
-import { type RailRow, RailRowView } from "./contract.web.ts";
+import { useId } from "react";
 import { messages } from "./messages.ts";
-import styles from "./rail.module.css";
-import { type PinnedRow, usePinSource, useShownPins } from "./rail-data.tsx";
+import { useSessionMarksSource, useShownPins } from "./rail-data.tsx";
+import { ListedSection } from "./rail-listed.tsx";
 import type { RailModel } from "./rail-model.ts";
-import { MoreItem } from "./rail-sections.tsx";
 
 /** The Pinned section, or nothing (see the file's head). */
 export function PinnedSection({ root, model }: { readonly root: WorkspaceId; readonly model: RailModel }) {
 	const { t } = useMessages(messages);
 	const label = useId();
-	const pinned = usePinSource().usePinned(root);
+	const pinned = useSessionMarksSource().usePinned(root);
 	useShownPins(pinned.kind === "ready" ? pinned.rows : undefined);
 	// A guest can reach a session through an inert root but cannot list pins there. Offer no Pin in that rail.
 	if (pinned.kind === "loading" || pinned.kind === "unavailable") return null;
 	if (pinned.kind === "ready" && pinned.rows.length === 0) return null;
+	const error = pinned.kind === "failed" ? <ErrorLine text={pinned.error} /> : null;
 	return (
-		<SideNavigation.Root aria-labelledby={label} data-coding-pinned={root}>
-			<SideNavigation.Group aria-labelledby={label} className={styles.pinned} role="group">
-				<SideNavigation.GroupLabel className={styles.groupLabel} data-coding-pinned-label="" id={label}>
-					{t("pinned")}
-				</SideNavigation.GroupLabel>
-				{pinned.kind === "failed" ? (
-					<ErrorLine text={pinned.error} />
-				) : (
-					<SideNavigation.List>
-						{pinned.rows.map((row) => (
-							<PinnedItem key={row.row} model={model} row={row} />
-						))}
-						{pinned.moreAfter ? <MoreItem more={pinned.more} /> : null}
-					</SideNavigation.List>
-				)}
-			</SideNavigation.Group>
-		</SideNavigation.Root>
+		<ListedSection
+			error={error}
+			kind="pinned"
+			label={t("pinned")}
+			labelId={label}
+			model={model}
+			more={pinned.kind === "ready" ? pinned.more : undefined}
+			moreAfter={pinned.kind === "ready" && pinned.moreAfter}
+			root={root}
+			rows={pinned.kind === "ready" ? pinned.rows : []}
+		/>
 	);
-}
-
-/** A pinned session's item: its row, made again only when its Selection row changes (so its line stays memoized). */
-const PinnedItem = memo(function PinnedItem({ row, model }: { readonly row: PinnedRow; readonly model: RailModel }) {
-	const railRow = useMemo(() => railRowOf(row), [row]);
-	return (
-		<SideNavigation.Item data-coding-pinned-item={row.row}>
-			<RailRowView model={model} row={railRow} />
-		</SideNavigation.Item>
-	);
-});
-
-/**
- * A pinned session's rail row: present (a Selection lists only rows its reader is present in) with the row's facts and
- * marks; its path its parent and itself, all a Selection's row names (`RailRow`).
- */
-function railRowOf(row: PinnedRow): RailRow {
-	const { touchedAt, attention, summary, marks } = row;
-	return {
-		kind: "workspace",
-		workspace: row.row,
-		workspaceKind: row.kind,
-		name: row.name,
-		path: [row.parent, row.row],
-		presence: { kind: "present", touchedAt, attention, summary, marks },
-		// A Selection's row says nothing of the place's own access: no mark here.
-		access: undefined,
-	};
 }

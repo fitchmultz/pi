@@ -123,7 +123,7 @@ export function StartComposerImpl(props: StartComposerProps) {
 }
 
 /** The start composer at `place` (see `StartComposerImpl`). */
-function StartComposerAt({ place, onStarted, draftKey = `start/${place}` }: StartComposerProps) {
+function StartComposerAt({ place, initialModel, onStarted, draftKey = `start/${place}` }: StartComposerProps) {
 	const { t } = useMessages(messages);
 	// The places Where offers: at or below the rail's root; outside the app (a project's view drawn alone), at or
 	// below the screen's place.
@@ -144,7 +144,7 @@ function StartComposerAt({ place, onStarted, draftKey = `start/${place}` }: Star
 	// Untouched, the model shows the nearest readable Defaults' one, else the first one the nearest provider offers, and
 	// that is what the make sends. Keep the picker loading until both answers arrive: the first offer may not be the
 	// place's model.
-	const [model, setModel] = useState<ModelChoice | null | undefined>(undefined);
+	const [model, setModel] = useState<ModelChoice | null | undefined>(initialModel);
 	const models =
 		offered.kind === "ready" && (model !== undefined || nearest.kind !== "loading") ? offered.rows : undefined;
 	const shownModel = model === undefined ? (defaults?.model ?? firstOffered(models)) : model;
@@ -245,7 +245,14 @@ function StartComposerAt({ place, onStarted, draftKey = `start/${place}` }: Star
 					setPicked(undefined);
 				};
 	const footer = (
-		<ModelPicker addProvidersAt={where} models={models} onChange={setModel} value={shownModel} variant="ghost" />
+		<ModelPicker
+			addProvidersAt={where}
+			models={models}
+			onChange={setModel}
+			savedThinking
+			value={shownModel}
+			variant="ghost"
+		/>
 	);
 	// Where the composer writes: the chosen place, its completions' files where the session would work there.
 	const writes = useMemo(() => ({ workspace: where }), [where]);
@@ -261,7 +268,7 @@ function StartComposerAt({ place, onStarted, draftKey = `start/${place}` }: Star
 		<AttachDrop to={composer}>
 			<TranscriptColumn>
 				<div className={styles.startComposer} data-coding-start-composer={place}>
-					<ModelCommands models={models} onChange={setModel} value={shownModel ?? null} />
+					<ModelCommands models={models} onChange={setModel} savedThinking value={shownModel ?? null} />
 					<MakeDefaultCommand models={models} value={shownModel} workspace={where} />
 					<div className={styles.startHead}>
 						{/* 52px: the start block's placement counts it (`coding.module.css`, `.startPlace`). */}
