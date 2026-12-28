@@ -51,6 +51,7 @@
 
 ### Fixed
 
+- OpenAI Responses keeps listening for live corrections after a failed offer. Responses and Codex WebSocket upgrades and Bedrock requests now carry payload hook headers. Google tool prompts count toward cost and total tokens.
 - Added `durationSec` to `VideoContentSchema` and `pageCount` and `resolution` to `DocumentAttachmentSchema` so validated video and document attachments preserve those metadata fields.
 - Gemini streams stop with a retryable error after more than 512 consecutive CR/LF characters. Spaces and indentation do not count. Rejected response hooks release the HTTP body.
 - Session cleanup closes pending OpenAI Responses WebSocket handshakes. Idle sockets no longer keep the process running.

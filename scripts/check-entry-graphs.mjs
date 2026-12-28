@@ -124,7 +124,8 @@ const BUDGETS = {
 			// through `commit()`, or one `commit()` each (storage/commit-batch.ts), from a writer off the Session line
 			// (session/writer.ts) that gates reads by the keys of unpublished writes (session/keys.ts).
 			// External blobs, request media fitting, and resumable uploads reach the portable pi-ai media helpers.
-			maxFiles: 146,
+			// Cross-model compaction uses pi-ai/provider-summary.ts directly, without the AI barrel.
+			maxFiles: 147,
 			forbid: [
 				"packages/ai/src/index.ts",
 				"packages/ai/src/utils/string-enum.ts",

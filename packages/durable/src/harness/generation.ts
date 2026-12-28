@@ -34,7 +34,6 @@ import type { ExecutionEnv } from "../env/index.ts";
 import { StorageCapacityError } from "../errors.ts";
 import type { PersistedMessage, StoredMedia } from "../media/content.ts";
 import { isMediaBlobRef } from "../media/contract.ts";
-import { materializeContent } from "../media/materialize.ts";
 import type { TaskCreationOptions } from "../session/transaction.ts";
 import { defineTask } from "../tasks.ts";
 import type {
@@ -60,6 +59,7 @@ import {
 	toolExtension,
 } from "./agent.ts";
 import { CompactionTask, createCompaction, estimateContext, selectCut } from "./compaction.ts";
+import { projectProviderSummary } from "./context.ts";
 import { deferBoundMedia, type GoogleFilesRuntime, generationGoogleFiles, hasGoogleFiles } from "./google-files.ts";
 import {
 	appendInput,
@@ -430,6 +430,7 @@ export const GenerationTask = defineTask<GenerationInput, GenerationCheckpoint, 
 					activeRequestHeaders = result.headers;
 					return result.payload;
 				},
+				...(hasRequestHooks ? { getPayloadHeaders: () => activeRequestHeaders } : {}),
 				...(hasRequestHooks && baseFetch !== undefined
 					? {
 							fetch: createHookHeadersFetch(
@@ -446,9 +447,11 @@ export const GenerationTask = defineTask<GenerationInput, GenerationCheckpoint, 
 					: {}),
 			};
 			let googleFiles: GoogleFilesRuntime | undefined;
+			let activeModel = model;
 			const prepare = async (sent: Model<Api>, dispatch: SimpleStreamOptions) => {
+				activeModel = sent;
 				// Run hooks against the authorized model. A stale definition can omit files a hook leaves untouched.
-				const messages = await requestMessages(runtime, sent, view.messages, context);
+				const messages = await requestMessages(runtime, sent, projectProviderSummary(sent, view.messages), context);
 				if (hasGoogleFiles(sent, messages))
 					googleFiles = await generationGoogleFiles(
 						sent,
@@ -483,7 +486,15 @@ export const GenerationTask = defineTask<GenerationInput, GenerationCheckpoint, 
 			// A restart or an asynchronous prompt hook can cross the deadline after prepare.
 			if (pin?.clock === "client" && pin.deadlineAt !== undefined && runtime.now() >= pin.deadlineAt)
 				return persistentDeadline(runtime, attempt, context);
-			const response = await streamResponse(runtime, model, transcript, options, task.state.checkpoint, context);
+			const response = await streamResponse(
+				runtime,
+				model,
+				transcript,
+				options,
+				task.state.checkpoint,
+				() => activeModel,
+				context,
+			);
 			if (!response) return;
 			const { message, through } = response;
 			if (pin) {
@@ -1134,19 +1145,22 @@ type Steering = NonNullable<ModelsSimpleStreamOptions["steering"]>;
 type Steered = Extract<AssistantMessageEvent, { type: "steered" }>;
 type Offer = { token: string; items: QueuedInput[]; input: UserMessage[]; wire: UserMessage[] };
 
-/** The socket listens once per response. Its next listener can arrive before we commit the previous successor. */
-async function requestSteering(runtime: Runtime, attempt: number, context: Context) {
+/** A socket can listen again before we commit the previous successor or release a failed offer. */
+async function requestSteering(runtime: Runtime, attempt: number, activeModel: () => Model<Api>, context: Context) {
 	const { taskId, conversationId } = runtime;
 	const watch = await runtime.watchDoc(InboxDoc, conversationId, context);
 	let wake = new AbortController();
 	let stopped = false;
 	let offering: Promise<void> | undefined;
 	let sent: Offer | undefined;
+	let declined: SubmissionId[] = [];
 	let releasing: Promise<void> | undefined;
 
 	const ready = () => !stopped && !runtime.signal.aborted && !offering && !sent && !releasing;
 	const select = () => {
 		const items = selectSteerableInputs(watch?.value.items ?? [], runtime.settings.steeringMode);
+		// A restored batch belongs to ordinary delivery. Don't spin on the same rejected input.
+		if (items.length === declined.length && items.every((item, index) => item.id === declined[index])) return [];
 		// The live socket rejects the whole batch for audio or video. Leave it queued for the next boundary.
 		return items.some(
 			({ content }) =>
@@ -1169,6 +1183,7 @@ async function requestSteering(runtime: Runtime, attempt: number, context: Conte
 	function restore(batch: Offer): void {
 		if (sent !== batch) return;
 		sent = undefined;
+		declined = batch.items.map((item) => item.id);
 		if (runtime.signal.aborted) return; // The abort handler or recovery owns the queue.
 		releasing = runtime
 			.commit(async (tx) => {
@@ -1197,21 +1212,42 @@ async function requestSteering(runtime: Runtime, attempt: number, context: Conte
 		sent = batch;
 		try {
 			if (!stopped && !runtime.signal.aborted) {
-				// Keep refs for placement and materialized content for matching a copied confirmation.
 				const timestamp = runtime.now();
-				for (const { content } of items) {
-					const wire = typeof content === "string" ? content : await materializeContent(content, runtime.media);
-					batch.input.push({ role: "user", content: wire, timestamp });
+				const model = activeModel();
+				const messages = await requestMessages(
+					runtime,
+					model,
+					items.map(({ content }) => ({ role: "user", content, timestamp })),
+					context,
+				);
+				const prepared = await prepareGenerationRequest(model, messages, {
+					blobs: runtime.media,
+					images: runtime.images,
+					signal: runtime.signal,
+					disableContinuation: true,
+				});
+				const input = prepared.context.messages;
+				// A placeholder isn't an attachment. Keep the originals queued if fitting had to drop one.
+				if (
+					input.length === items.length &&
+					input.every((message) => message.role === "user") &&
+					input.every((message, index) => mediaCount(message.content) >= mediaCount(items[index]!.content))
+				) {
+					batch.input = input;
+					// A provider may transform the offered messages in place.
+					batch.wire = structuredClone(input);
+					if (!stopped && !runtime.signal.aborted && send(batch.wire, () => restore(batch))) return;
 				}
-				// A provider may transform the offered messages in place.
-				batch.wire = structuredClone(batch.input);
-				if (!stopped && !runtime.signal.aborted && send(batch.wire, () => restore(batch))) return;
 			}
 		} catch {
 			// A conversion or socket failure leaves the original inputs for normal boundary delivery.
 		}
 		restore(batch);
 		await releasing;
+	}
+
+	function mediaCount(content: UserMessage["content"] | QueuedInput["content"]): number {
+		return typeof content === "string" ? 0 : content.filter((part) => part.type !== "text").length;
 	}
 
 	const steering: Steering = {
@@ -1330,6 +1366,7 @@ async function streamResponse(
 	transcript: TranscriptContext,
 	options: ModelsSimpleStreamOptions,
 	checkpoint: Extract<GenerationCheckpoint, { phase: "request" }>,
+	activeModel: () => Model<Api>,
 	context: Context,
 ): Promise<{ message: AssistantMessage; through: EntryId } | undefined> {
 	const { attempt } = checkpoint;
@@ -1375,7 +1412,7 @@ async function streamResponse(
 				if (pending !== undefined && !stopped) timer = runtime.setTimer(flush, interval);
 			});
 	};
-	const queue = await requestSteering(runtime, attempt, context);
+	const queue = await requestSteering(runtime, attempt, activeModel, context);
 	const cancel = new AbortController();
 	try {
 		const events = runtime.models.streamSimple(model, transcript, {

@@ -1004,6 +1004,18 @@ describe("codemode multimodal handles and media output", () => {
 		]);
 
 		const pngB64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAX+XDSwAAAABJRU5ErkJggg==";
+		const image = { type: "image", data: pngB64, mimeType: "image/png" };
+		const returned = await formatResult(
+			{ ok: true, value: image, output: [], calls: [], storeWrites: { set: {}, delete: [] } },
+			baseOptions,
+		);
+		expect(returned.content).toContainEqual(image);
+		expect(
+			returned.content
+				.filter((part) => part.type === "text")
+				.map((part) => part.text)
+				.join(""),
+		).not.toContain(pngB64);
 		const bigWav = buildWav(MEDIA_INLINE_MAX_BYTES + 4096);
 		const bigWavB64 = Buffer.from(bigWav).toString("base64");
 

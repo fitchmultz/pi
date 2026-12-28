@@ -1269,6 +1269,39 @@ describe("Google SDK streaming protocol", () => {
 		);
 	});
 
+	it.each([1, 2])("bills tool inputs on each of %i hops without recounting prompt prefills", async (hops) => {
+		let hop = 0;
+		vi.stubGlobal("fetch", async () => {
+			hop++;
+			const chunk = {
+				candidates: [
+					{
+						content: { parts: [{ text: "answer" }] },
+						...(hop === hops
+							? { finishReason: "STOP" }
+							: { finishReason: "CONTINUATION", continuationToken: "next" }),
+					},
+				],
+				usageMetadata: {
+					promptTokenCount: 100 * hop,
+					cachedContentTokenCount: 20,
+					toolUsePromptTokenCount: 7 * hop,
+					candidatesTokenCount: 5,
+				},
+			};
+			return new Response(`data: ${JSON.stringify(chunk)}\n\n`, {
+				headers: { "content-type": "text/event-stream" },
+			});
+		});
+		const result = await streamGoogleSimple(model("google-generative-ai"), context, { apiKey: "test-key" }).result();
+		expect(result.usage).toMatchObject({
+			input: 80,
+			cacheRead: 20,
+			totalTokens: hops === 1 ? 112 : 131,
+			cost: { input: hops === 1 ? 87 : 281 },
+		});
+	});
+
 	it("clears captured finishMessage on continuation hops so an earlier hop does not leak", async () => {
 		let call = 0;
 		vi.stubGlobal(

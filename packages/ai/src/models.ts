@@ -455,24 +455,21 @@ export interface CreateModelsOptions {
 	identity?: ClientIdentity;
 }
 
-/**
- * `override`'s headers over `base`'s, names compared case-insensitively: an override replaces every base header of its
- * name in any case. `undefined` when both are.
- */
-export function mergeHeaders(
-	base: ProviderHeaders | undefined,
-	override: ProviderHeaders | undefined,
-): ProviderHeaders | undefined {
-	if (!base && !override) return undefined;
-	const merged = { ...base };
-	for (const [name, value] of Object.entries(override ?? {})) {
-		const lowerName = name.toLowerCase();
-		for (const existingName of Object.keys(merged)) {
-			if (existingName.toLowerCase() === lowerName) delete merged[existingName];
+/** Later sources replace earlier headers case-insensitively, including explicit null removals. */
+export function mergeHeaders(base: ProviderHeaders, ...overrides: (ProviderHeaders | undefined)[]): ProviderHeaders;
+export function mergeHeaders(...sources: (ProviderHeaders | undefined)[]): ProviderHeaders | undefined;
+export function mergeHeaders(...sources: (ProviderHeaders | undefined)[]): ProviderHeaders | undefined {
+	if (!sources.some(Boolean)) return undefined;
+	const merged = new Map<string, [string, string | null]>();
+	for (const source of sources) {
+		if (!source) continue;
+		for (const [name, value] of Object.entries(source)) {
+			// JavaScript callers can leave optional headers undefined. Only null removes a default.
+			if (value === undefined) continue;
+			merged.set(name.toLowerCase(), [name, value]);
 		}
-		merged[name] = value;
 	}
-	return merged;
+	return Object.fromEntries(merged.values());
 }
 
 class ModelsImpl implements MutableModels {
@@ -1044,10 +1041,7 @@ class ModelsImpl implements MutableModels {
 		const requestModel: TModel = auth.baseUrl ? { ...model, baseUrl: auth.baseUrl } : model;
 		const sessionId =
 			options && "sessionId" in options && typeof options.sessionId === "string" ? options.sessionId : undefined;
-		let headers = mergeHeaders(
-			mergeHeaders(getOpenCodeSessionHeaders(requestModel, sessionId), auth.headers),
-			options?.headers,
-		);
+		let headers = mergeHeaders(getOpenCodeSessionHeaders(requestModel, sessionId), auth.headers, options?.headers);
 		if (options?.transformHeaders) headers = await options.transformHeaders(headers ?? {}, requestModel);
 		const env = resolution.env || options?.env ? { ...(resolution.env ?? {}), ...(options?.env ?? {}) } : undefined;
 		const identity = mergeClientIdentity(this.identity, options?.identity);

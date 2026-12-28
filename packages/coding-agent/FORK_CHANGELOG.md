@@ -146,6 +146,7 @@
 
 ### Fixed
 
+- Live corrections can be sent again after a failed offer. OpenAI WebSockets and Bedrock honor payload hook headers, and Google tool prompts count toward cost and total tokens.
 - Compaction declines an indivisible signed tail that exceeds the replay ceiling instead of retaining the oversized group.
 
 - Preserved `durationSec` on validated video attachments and `pageCount` and `resolution` on validated document attachments.

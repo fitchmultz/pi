@@ -7,6 +7,7 @@ import {
 } from "@earendil-works/pi-ai";
 import {
 	type CommitPublication,
+	GenerationTask,
 	InboxDoc,
 	LiveDoc,
 	type QueueMode,
@@ -18,6 +19,7 @@ import { applyBoundary, prepareBoundary } from "../src/harness/inbox.ts";
 import { isStoredMedia } from "../src/media/content.ts";
 import { SessionImpl } from "../src/session/session.ts";
 import { allEntries, chatSetup, openChat, textOf, unanswered, waitFor } from "./chat-support.ts";
+import { addHooks } from "./harness-support.ts";
 import { ControlledStorage, context, flush } from "./session-support.ts";
 
 type Steering = NonNullable<SimpleStreamOptions["steering"]>;
@@ -37,8 +39,11 @@ class EntryCapacityStorage extends ControlledStorage {
 	}
 }
 
-async function openStream(steeringMode: QueueMode = "one-at-a-time", storage = new ControlledStorage()) {
-	const setup = chatSetup();
+async function openStream(
+	steeringMode: QueueMode = "one-at-a-time",
+	storage = new ControlledStorage(),
+	setup = chatSetup(),
+) {
 	setup.settings.steeringMode = steeringMode;
 	setup.settings.progress = { partialIntervalMs: 1 };
 	const events = createAssistantMessageEventStream();
@@ -122,7 +127,8 @@ describe("live steering", () => {
 
 	it("offers attachment bytes without claiming a speculative entry or persisting the wire copy", async () => {
 		const storage = new EntryCapacityStorage();
-		const { harness, root, events, steering, inbox } = await openStream("all", storage);
+		const setup = chatSetup({ models: [{ id: "faux-1", input: ["text", "document"] }] });
+		const { harness, root, events, steering, inbox } = await openStream("all", storage, setup);
 		const document = {
 			type: "document",
 			mimeType: "application/pdf",
@@ -153,6 +159,74 @@ describe("live steering", () => {
 		expect((await allEntries(root))[2]?.model?.[0]?.content).toEqual([stored]);
 		expect(await storage.media.refCount(stored.blobRef)).toBe(1);
 		await harness.close(context);
+	});
+
+	it.each(["unsupported", "oversized"])(
+		"leaves %s stored media queued without repeatedly offering it",
+		async (reason) => {
+			const setup = chatSetup({
+				models: [
+					{
+						id: "faux-1",
+						input: reason === "unsupported" ? ["text"] : ["text", "document"],
+						inputLimits: { maxRequestBytes: 500 },
+					},
+				],
+			});
+			const { harness, root, steering, inbox, steer } = await openStream(
+				"one-at-a-time",
+				new ControlledStorage(),
+				setup,
+			);
+			try {
+				const document = {
+					type: "document",
+					filename: "large.pdf",
+					mimeType: "application/pdf",
+					data: btoa(`%PDF-1.7\n${"x".repeat(1000)}`),
+				} as const;
+				const submission = await root.submit({ type: "input", content: [document], whenBusy: "steer" }, context);
+				const send = vi.fn<Send>(() => false);
+				await steering.offer(send);
+				expect(send).not.toHaveBeenCalled();
+				expect(await inbox()).toMatchObject([{ id: submission.id }]);
+				expect(steering.signal.aborted).toBe(false);
+				await submission.abort(context);
+				await steer("instead");
+				await waitFor(() => steering.signal.aborted);
+				expect((await offer(steering)).input.map(textOf)).toEqual(["instead"]);
+			} finally {
+				await harness.close(context);
+			}
+		},
+	);
+
+	it("prepares live user messages through the same hook as replay without rewriting the journal", async () => {
+		const setup = chatSetup();
+		addHooks(setup.registry, GenerationTask, {
+			beforeRequest: ({ messages }) => ({
+				messages: messages.map((m) =>
+					m.role === "user" && m.content === "private" ? { ...m, content: "redacted" } : m,
+				),
+			}),
+		});
+		const { harness, root, steering, events, steer } = await openStream("all", new ControlledStorage(), setup);
+		try {
+			const submission = await steer("private");
+			const { input } = await offer(steering);
+			expect(input.map(textOf)).toEqual(["redacted"]);
+			events.push({
+				type: "steered",
+				message: fauxAssistantMessage("first"),
+				input: structuredClone(input),
+				partial: fauxAssistantMessage([]),
+			});
+			events.end(fauxAssistantMessage("answer"));
+			await submission.wait(context);
+			expect((await allEntries(root)).map((e) => textOf(e.model?.[0]))).toContain("private");
+		} finally {
+			await harness.close(context);
+		}
 	});
 
 	it("wakes the socket, reserves one input per response, and re-arms before each successor", async () => {
@@ -426,7 +500,7 @@ describe("live steering", () => {
 	});
 
 	it("skips a reserved input at boundaries and restores it exactly once even if a second offer follows", async () => {
-		const { harness, root, steering, steer, inbox, live } = await openStream();
+		const { harness, root, steering, steer, inbox, live } = await openStream("all");
 		const item = await steer("restore");
 		const { restore } = await offer(steering);
 		const taskId = required((await live()).run).taskId;
@@ -442,8 +516,11 @@ describe("live steering", () => {
 		const next = steering.signal;
 		restore();
 		restore();
-		await waitFor(() => next.aborted);
+		await waitFor(async () => (await inbox()).every((queued) => queued.mode !== "steer" || !queued.reserved));
+		expect(next.aborted).toBe(false);
 		expect(await inbox()).toEqual([{ id: item.id, mode: "steer", content: "restore" }]);
+		await steer("more");
+		await waitFor(() => next.aborted);
 		await offer(steering);
 		restore();
 		expect(await item.abort(context)).toBe("already_placed");

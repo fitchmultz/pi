@@ -9,6 +9,7 @@ import {
 	fauxToolCall,
 	type ToolResultMessage,
 } from "@earendil-works/pi-ai";
+import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import {
 	defineExtension,
 	defineTask,
@@ -24,8 +25,10 @@ import {
 } from "@earendil-works/pi-durable";
 import { obj, opt, str } from "@earendil-works/pi-schema";
 import { afterEach, describe, expect, it } from "vitest";
+import { CODEMODE_BACKGROUND_TASK_NAME, createCodemodeExtension } from "../src/codemode/codemode.ts";
 import { openNodeSqliteStorage } from "../src/storage/sqlite/node.ts";
 import { allEntries, type ChatSetup, chatSetup, openChat } from "./chat-support.ts";
+import { Go, script } from "./codemode-park-support.ts";
 import { addHooks, addTool } from "./harness-support.ts";
 import { nestedResultOf, nestedResults, viewHistory } from "./live-support.ts";
 import { context } from "./session-support.ts";
@@ -79,6 +82,80 @@ function codes(result: NestedToolExecutionResult | undefined): string[] {
 }
 
 describe("nested tool calls across a restart", () => {
+	it("keeps background global calls distinct across a timed park, including an explicit deadline key", async () => {
+		const path = await sqlitePath();
+		const setup = chatSetup();
+		const sandbox = new CodemodeSandbox();
+		const effects: string[] = [];
+		addTool(
+			setup.registry,
+			tool("record", async ({ text }) => {
+				effects.push(text!);
+				return { output: [fauxText(text!)] };
+			}),
+		);
+		addTool(
+			setup.registry,
+			tool(
+				"pause",
+				async (_args, api, ctx) => {
+					if (!(await api.readSignal(Go, "go", ctx))) return { kind: "sleep", signals: [Go.key("go")] };
+					return { output: [] };
+				},
+				{ replay: "safe" },
+			),
+		);
+		setup.registry.install(
+			createCodemodeExtension({
+				sandbox,
+				models: false,
+				globals: [
+					{
+						name: "step",
+						async execute(label, api, ctx) {
+							const result = await api.executeTool(
+								"record",
+								{ text: String(label) },
+								ctx,
+								label === "named" ? { key: "deadline" } : undefined,
+							);
+							return result.structuredOutput;
+						},
+					},
+				],
+			}),
+		);
+		setup.faux.setResponses([
+			script(`// @options: {"background": true, "timeout_ms": 60000}
+			await step("first");
+			await tools.pause({});
+			await step("second");
+			await step("named");
+			return step("named");`),
+			DONE,
+			DONE,
+		]);
+		let opened = await open(path, setup);
+		try {
+			await (await opened.root.submit({ type: "input", content: "run" }, context)).wait(context);
+			const background = (await opened.harness.inspect(context)).tasks.find(
+				(t) => t.record.kind === CODEMODE_BACKGROUND_TASK_NAME,
+			)!.record.id;
+			await eventually(async () => (await opened.harness.getTask(background, context))?.state.status === "waiting");
+			const paused = (await nestedTasks(opened.harness)).find((t) => t.state.status === "sleeping")!;
+			await opened.harness.close(context);
+			opened = await open(path, setup);
+			await opened.harness.signal(paused.id, Go, "go", { text: "go" }, context);
+			opened.harness.resume();
+			const done = await opened.harness.waitForTask(background, context);
+			expect(effects).toEqual(["first", "second", "named"]);
+			expect(done.state.outcome).toMatchObject({ status: "completed", result: { ok: true } });
+		} finally {
+			await opened.harness.close(context);
+			await sandbox.close();
+		}
+	});
+
 	it("restores canonical payloads and preserves wrapped, unpadded schema strings exactly", async () => {
 		const path = await sqlitePath();
 		const setup = chatSetup();

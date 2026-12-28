@@ -20,6 +20,10 @@
 			"types": "./dist/models.d.ts",
 			"import": "./dist/models.js"
 		},
+		"./provider-summary": {
+			"types": "./dist/provider-summary.d.ts",
+			"import": "./dist/provider-summary.js"
+		},
 		"./session-resources": {
 			"types": "./dist/session-resources.d.ts",
 			"import": "./dist/session-resources.js"

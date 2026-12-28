@@ -115,7 +115,7 @@ function valueText(value: unknown): string {
 
 /**
  * Append the script's return value as output items without `JSON.stringify`-ing large media payloads. Host-issued
- * handles project to deferred attachments, and inline audio is validated on the media path.
+ * handles project to deferred attachments, and inline images and audio follow the regular media path.
  */
 function appendReturnValue(output: OutputItem[], value: unknown): void {
 	if (typeof value === "object" && value !== null && !Array.isArray(value)) {
@@ -153,13 +153,10 @@ function appendReturnValue(output: OutputItem[], value: unknown): void {
 			output.push({ type: "text", text: "[Document unavailable]" });
 			return;
 		}
-		if (type === "audio" && typeof block.data === "string") {
+		if ((type === "audio" || type === "image") && typeof block.data === "string") {
 			if (note !== undefined) output.push({ type: "text", text: note });
-			output.push({
-				type: "audio",
-				data: block.data,
-				mimeType: typeof block.mimeType === "string" ? block.mimeType : "",
-			});
+			const media = { data: block.data, mimeType: typeof block.mimeType === "string" ? block.mimeType : "" };
+			output.push(type === "image" ? { type: "image", ...media } : { type: "audio", ...media });
 			return;
 		}
 	}

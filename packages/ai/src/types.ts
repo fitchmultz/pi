@@ -200,6 +200,8 @@ export interface ProviderRequestOptions<TModel = Model<Api>> {
 	 * Return undefined to keep the payload unchanged.
 	 */
 	onPayload?: (payload: unknown, model: TModel) => unknown | undefined | Promise<unknown | undefined>;
+	/** Headers set by the latest onPayload for transports that bypass the caller's fetch (WebSocket and Bedrock). */
+	getPayloadHeaders?: () => ProviderHeaders | undefined;
 	/**
 	 * Optional callback invoked after each HTTP response is received, including error responses and
 	 * responses to retried attempts. Coverage depends on provider and transport: some report empty headers or

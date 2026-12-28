@@ -80,6 +80,7 @@ import type {
 	Agent,
 	Extension,
 	HookApi,
+	NestedCallOptions,
 	NestedToolExecutionResult,
 	ToolDiagnostic,
 	ToolExecutionApi,
@@ -133,7 +134,7 @@ export type { CodemodeAttachment, CodemodeAttachmentHandle, CodemodeAttachmentRe
  * Version of everything in this module that turns stored results into what a script sees: result mapping, globals,
  * start data. Bump it when that changes, so a call started before an upgrade is not replayed by different code.
  */
-export const CODEMODE_MODULE_VERSION = 6;
+export const CODEMODE_MODULE_VERSION = 7;
 
 export const CODEMODE_TOOL_NAME = "codemode";
 export const CODEMODE_BACKGROUND_TASK_NAME = "pi.codemode.background";
@@ -687,7 +688,6 @@ async function createBackgroundToolApi(
 	context: Context,
 ): Promise<ToolExecutionApi> {
 	const env = await runtime.env(context);
-	let nextKey = 1;
 	const api: ToolExecutionApi = {
 		taskId: runtime.taskId,
 		media: runtime.media,
@@ -770,14 +770,12 @@ async function createBackgroundToolApi(
 			name: string,
 			toolArgs: JsonObject,
 			callContext: Context,
-			callOptions: {
-				readonly key?: string;
-				readonly progress?: boolean;
+			callOptions: NestedCallOptions & {
+				readonly key: string;
 				readonly wait?: boolean;
-				readonly namespace?: string;
-			} = {},
+			},
 		) => {
-			const key = callOptions.key ?? String(nextKey++);
+			const { key } = callOptions;
 			const id = await startNestedCall(
 				runtime,
 				toolCallId,
@@ -2014,6 +2012,35 @@ class CodemodeCall {
 		return { calls };
 	}
 
+	/** Replayed globals skip their bodies. Use the journal's VM call ID, not a counter shared across globals. */
+	private globalApi(id: number): ToolExecutionApi {
+		const api = this.api;
+		if (!this.scriptOptions.background) return api;
+		let position = 0;
+		return {
+			...api,
+			createTask: (task, input, options, context) =>
+				api.createTask(
+					task,
+					input,
+					options.key === undefined ? options : { ...options, key: `key:${options.key}` },
+					context,
+				),
+			executeTool: ((
+				name: string,
+				args: JsonObject,
+				context: Context,
+				options?: NestedCallOptions & { wait?: boolean },
+			) => {
+				// Explicit keys still name one call across globals, separate from c<id> and the deadline task.
+				const key = options?.key === undefined ? `g${id}:${++position}` : `key:${options.key}`;
+				return options?.wait === false
+					? api.executeTool(name, args, context, { ...options, key, wait: false })
+					: api.executeTool(name, args, context, { ...options, key, wait: true });
+			}) as ToolExecutionApi["executeTool"],
+		};
+	}
+
 	private async callGlobal(call: CodemodeHostCall): Promise<CodemodeOutcome> {
 		const discovery = call.name === SEARCH_GLOBAL || (DISCOVERY_GLOBALS as readonly string[]).includes(call.name);
 		const catalog = (CATALOG_GLOBALS as readonly string[]).includes(call.name);
@@ -2043,7 +2070,7 @@ class CodemodeCall {
 			}
 			const value = catalog
 				? await catalogCall(call.name, call.args, this.api.models, this.context)
-				: await global!.execute(call.args, this.api, this.context);
+				: await global!.execute(call.args, this.globalApi(call.id), this.context);
 			return { ok: true, value };
 		} catch (error) {
 			if (this.context.abortSignal?.aborted) throw error;

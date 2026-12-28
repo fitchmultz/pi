@@ -10,6 +10,7 @@ import type {
 	ProviderSummary,
 	SimpleStreamOptions,
 } from "@earendil-works/pi-ai";
+import { getProviderSummaryStandIn } from "@earendil-works/pi-ai/provider-summary";
 import {
 	calculateReplayContextTokens as calculateContextTokens,
 	estimateContentTokens,
@@ -34,7 +35,7 @@ import type {
 	Tx,
 } from "../types.ts";
 import { AgentDoc, placedHead, resolveCompactionPolicy, snapshotPolicy } from "./agent.ts";
-import { orderToolResults } from "./context.ts";
+import { leadWithSystem, orderToolResults, projectProviderSummary } from "./context.ts";
 
 import {
 	addCompactionStatus,
@@ -153,7 +154,8 @@ export const CompactionTask = defineTask<CompactionInput, CompactionCheckpoint, 
 			if (cut === undefined) return complete(runtime, context);
 			const firstKept = view.entries[cut]!.id;
 			const { reason, instructions } = task.input;
-			const mode = getProviderSummaryScope(model);
+			const prefix = summarizedMessages(view, cut);
+			const mode = nativeScope(model, reason, view, cut, prefix);
 			const providerSummary: ProviderSummaryRequest | undefined =
 				mode && mode === policy.providerSummary
 					? { mode, provider: mode === "prefix" ? "anthropic" : "openai-responses" }
@@ -163,7 +165,7 @@ export const CompactionTask = defineTask<CompactionInput, CompactionCheckpoint, 
 				...(providerSummary ? { providerSummary } : {}),
 				reason,
 				entries: view.entries.slice(0, cut),
-				messages: summarizedMessages(view, cut),
+				messages: prefix,
 				firstKept,
 				...(instructions === undefined ? {} : { instructions }),
 			};
@@ -198,18 +200,12 @@ export const CompactionTask = defineTask<CompactionInput, CompactionCheckpoint, 
 			// The context at `tail` is immutable, so this is the range `select` chose.
 			const view = await runtime.context(runtime.conversationId, context, { at: tail });
 			const cut = view.entries.findIndex((entry) => entry.id === firstKept);
-			const now = runtime.now();
-			const messages: Message[] = [
-				{ role: "system", content: SUMMARIZATION_SYSTEM_PROMPT, timestamp: now },
-				{
-					role: "user",
-					content: [{ type: "text", text: summaryPrompt(summarizedMessages(view, cut), task.input.instructions) }],
-					timestamp: now,
-				},
-			];
+			const prefix = summarizedMessages(view, cut);
 			const { deferred: _deferred, ...forwarded } = streamOptions;
 			const native =
-				request.providerSummary?.mode === getProviderSummaryScope(model) ? request.providerSummary : undefined;
+				request.providerSummary?.mode === nativeScope(model, task.input.reason, view, cut, prefix)
+					? request.providerSummary
+					: undefined;
 			// Keep account and prompt-cache affinity without joining the live conversation's socket or thread.
 			const { sessionId, conversationId, connectionKey } = await providerIdentity(
 				runtime,
@@ -229,36 +225,47 @@ export const CompactionTask = defineTask<CompactionInput, CompactionCheckpoint, 
 				...(thinkingLevel === "off" ? {} : { reasoning: thinkingLevel }),
 			};
 			let block: ProviderSummaryBlock | undefined;
-			let generated: AssistantMessage | undefined;
+			let message: AssistantMessage | undefined;
 			if (native) {
-				const prefix = summarizedMessages(view, cut);
 				const source = native.mode === "window" ? view.messages : prefix;
-				const prepared = await prepareGenerationRequest(model, source, {
-					blobs: runtime.media,
-					disableContinuation: options.disableContinuation,
-					images: runtime.images,
-					signal: runtime.signal,
-				});
-				const response = await runtime.models.completeSimple(model, prepared.context, {
-					...options,
-					cacheRetention: forwarded.cacheRetention,
-					...(native.mode === "window" ? { connectionKey } : {}),
-					providerSummary: task.input.instructions === undefined ? {} : { instructions: task.input.instructions },
-				});
+				const signal = AbortSignal.any([
+					runtime.signal,
+					AbortSignal.timeout(native.mode === "window" ? 120_000 : 30_000),
+				]);
+				let response: AssistantMessage | undefined;
+				try {
+					const prepared = await prepareGenerationRequest(model, projectProviderSummary(model, source), {
+						blobs: runtime.media,
+						disableContinuation: true,
+						images: runtime.images,
+						signal,
+					});
+					response = await runtime.models.completeSimple(model, prepared.context, {
+						...options,
+						signal,
+						maxRetries: 0,
+						cacheRetention: forwarded.cacheRetention,
+						...(native.mode === "window" ? { connectionKey } : {}),
+						providerSummary:
+							task.input.instructions === undefined ? {} : { instructions: task.input.instructions },
+					});
+				} catch {
+					// Provider blocks are optional. Only cancellation of the task itself cancels text summarization.
+				}
 				runtime.signal.throwIfAborted();
-				if (response.providerSummary && response.stopReason === "stop") {
+				if (!signal.aborted && response?.providerSummary && response.stopReason === "stop") {
 					block = summaryBlock(
 						response.providerSummary,
 						native,
 						model,
-						prefix,
+						source,
 						native.mode === "prefix" ? firstKept : view.entries.at(-1)!.id,
 						runtime.now(),
 						response.usage.output,
 					);
 				}
-				if (block || response.stopReason === "error" || response.stopReason === "aborted") generated = response;
-				else
+				if (block) message = response;
+				else if (response)
 					await runtime.commit(async (tx) => {
 						await recordUsage(
 							tx,
@@ -270,7 +277,19 @@ export const CompactionTask = defineTask<CompactionInput, CompactionCheckpoint, 
 						return undefined;
 					}, context);
 			}
-			const message = generated ?? (await runtime.models.completeSimple(model, { messages }, options));
+			if (!message) {
+				delete request.providerSummary;
+				const timestamp = runtime.now();
+				const messages: Message[] = [
+					{ role: "system", content: SUMMARIZATION_SYSTEM_PROMPT, timestamp },
+					{
+						role: "user",
+						content: [{ type: "text", text: summaryPrompt(prefix, task.input.instructions) }],
+						timestamp,
+					},
+				];
+				message = await runtime.models.completeSimple(model, { messages }, options);
+			}
 			// An abort mark or close: the abort invocation or the reopened task handles the committed state.
 			runtime.signal.throwIfAborted();
 			const summary = block ?? summaryText(message);
@@ -374,11 +393,11 @@ export function selectCut(view: ContextView, keepRecentTokens: number, model?: M
 	for (let index = contributions.length - 1; index >= start; index--) {
 		const messages = contributions[index]!;
 		if (messages.some((message) => message.role === "assistant")) break;
-		if (messages.some((message) => message.role === "user")) pending = index;
+		if (messages.some((message) => message.role === "user" || message.role === "toolResult")) pending = index;
 		if (
 			messages.some(
 				(message) =>
-					message.role === "user" &&
+					(message.role === "user" || message.role === "toolResult") &&
 					typeof message.content !== "string" &&
 					message.content.some((block) => block.type !== "text"),
 			)
@@ -399,7 +418,7 @@ export function selectCut(view: ContextView, keepRecentTokens: number, model?: M
 			kept += estimateContentTokens(message, model);
 			signatures += replayTokens(message, model, model?.underlyingProvider ?? model?.provider);
 		}
-		if (signatures && kept + signatures * REPLAY_MULTIPLIER > keepRecentTokens * REPLAY_MULTIPLIER) {
+		if (signatures && kept + signatures * REPLAY_MULTIPLIER > keepRecentTokens) {
 			cut = candidates.find((candidate) => candidate > index);
 			break;
 		}
@@ -439,7 +458,25 @@ function isCandidate(contributions: ContextView["contributions"], index: number)
 
 /** Model messages of the entries before `cut`: the head marker first, ordered like model context (spec §2.1). */
 export function summarizedMessages(view: ContextView, cut: number): PersistedMessage[] {
-	return orderToolResults(view.contributions.slice(0, cut).flat());
+	return leadWithSystem(orderToolResults(view.contributions.slice(0, cut).flat()), view.messages[0]);
+}
+
+function nativeScope(
+	model: Model<Api>,
+	reason: CompactionReason,
+	view: ContextView,
+	cut: number,
+	prefix: readonly PersistedMessage[],
+) {
+	if (reason === "overflow") return undefined;
+	const mode = getProviderSummaryScope(model);
+	const source = mode === "window" ? view.messages : prefix;
+	if (source[0]?.role !== "system" || source.every((message) => message.role === "system")) return undefined;
+	if (mode === "prefix") {
+		const first = view.contributions[cut]?.[0];
+		if (first?.role !== "assistant" || first.stopReason === "pending") return undefined;
+	}
+	return mode;
 }
 
 /**
@@ -517,6 +554,9 @@ function summaryPrompt(messages: readonly PersistedMessage[], instructions: stri
  */
 export function serializeConversation(messages: readonly PersistedMessage[]): string {
 	const parts: string[] = [];
+	const lead = messages[0];
+	const prior = lead?.role === "system" && getProviderSummaryStandIn([lead]);
+	if (prior) parts.push(`[User]: ${contentText(prior.content)}`);
 	for (const message of messages) {
 		if (message.role === "user") {
 			const text = contentText(message.content);
@@ -573,7 +613,7 @@ function summaryBlock(
 		return undefined;
 	const leadingDeclarations = [];
 	for (const message of prefix) {
-		if (message.role !== "system" || message.providerSummaryBoundary) continue;
+		if (message.role !== "system" || message.providerSummaryBoundary) break;
 		const { providerSummary: _old, ...declaration } = message;
 		if (!equal(leadingDeclarations.at(-1), declaration)) leadingDeclarations.push(declaration);
 	}

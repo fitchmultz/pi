@@ -389,7 +389,10 @@ export class Agent {
 
 	/** Only steering is delivered between tool turns. Follow-ups wait for the run to finish. */
 	get steeringSignal(): AbortSignal {
-		if (this.steeringQueue.hasItems()) return AbortSignal.abort();
+		return this.steeringQueue.hasItems() ? AbortSignal.abort() : this.nextSteeringChange;
+	}
+
+	private get nextSteeringChange(): AbortSignal {
 		this.steeringWakeup ??= new AbortController();
 		return this.steeringWakeup.signal;
 	}
@@ -403,6 +406,10 @@ export class Agent {
 	steer(message: AgentMessage): void {
 		this.beforeMutation?.();
 		this.steeringQueue.enqueue(message);
+		this.wakeSteering();
+	}
+
+	private wakeSteering(): void {
 		const wakeup = this.steeringWakeup;
 		this.steeringWakeup = undefined;
 		wakeup?.abort();
@@ -417,7 +424,9 @@ export class Agent {
 	/** Withdraw one editable correction by identity without touching later input. */
 	removeSteering(message: UserMessage): boolean {
 		this.beforeMutation?.();
-		return this.steeringQueue.remove(message);
+		const removed = this.steeringQueue.remove(message);
+		if (removed && this.steeringQueue.hasItems()) this.wakeSteering();
+		return removed;
 	}
 
 	/** Withdraw one still-queued follow-up by identity, preserving the order of its siblings. */
@@ -665,12 +674,16 @@ export class Agent {
 		const selection = this.state.model;
 		const run = this.activeRun;
 		const eligible = () => this.canSteer?.() ?? (!this.transformContext && !this.onPayload);
+		let nextChange: AbortSignal | undefined;
 		return {
 			steering: {
 				get signal() {
-					return agent.steeringSignal;
+					return nextChange ?? agent.steeringSignal;
 				},
 				offer: async (send) => {
+					// A refused batch remains queued. Only another edit should offer it again.
+					const change = this.nextSteeringChange;
+					nextChange = change;
 					const queued = this.steeringQueue.peek();
 					if (!queued.length || !queued.every((m) => m.role === "user") || !eligible()) return;
 					let prepared: UserMessage[] | undefined;
@@ -688,9 +701,13 @@ export class Agent {
 					}
 					if (this.activeRun !== run || signal.aborted || this.state.model !== selection || !eligible()) return;
 					const restore = () => {
-						if (this.submissions.delete(input)) this.restoreSteering(queued);
+						if (this.submissions.delete(input)) {
+							nextChange = change;
+							this.restoreSteering(queued);
+						}
 					};
 					if (!this.steeringQueue.submit(queued, () => send(input, restore))) return;
+					nextChange = undefined;
 					this.submissions.set(input, { queued, prepared, committed: 0 });
 					this.onSteeringChange?.({ kind: "sent", messages: queued });
 				},

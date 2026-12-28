@@ -22,7 +22,7 @@ import {
 	ANTHROPIC_SERVICE_ACCOUNT_ID_ENV,
 	ANTHROPIC_WORKSPACE_ID_ENV,
 } from "../env-api-keys.ts";
-import { calculateCost, getMidConvoToolSupport } from "../models.ts";
+import { calculateCost, getMidConvoToolSupport, mergeHeaders } from "../models.ts";
 import { wroteProviderSummary } from "../provider-summary.ts";
 import { registerSessionResourceCleanup } from "../session-resources.ts";
 import type {
@@ -564,21 +564,7 @@ export interface AnthropicOptions extends StreamOptions {
 /** Settings applied to every request of `anthropicMessagesStreams()`; a request's own options win. */
 export type AnthropicMessagesSettings = Pick<AnthropicOptions, "claudeCodeToolNames">;
 
-function mergeHeaders(...headerSources: (ProviderHeaders | undefined)[]): ProviderHeaders {
-	const merged: ProviderHeaders = { "anthropic-version": "2023-06-01" };
-	for (const headers of headerSources) {
-		if (!headers) continue;
-		for (const [name, value] of Object.entries(headers)) {
-			if (value === undefined) continue;
-			const lowerName = name.toLowerCase();
-			for (const existingName of Object.keys(merged)) {
-				if (existingName.toLowerCase() === lowerName) delete merged[existingName];
-			}
-			merged[name] = value;
-		}
-	}
-	return merged;
-}
+const versionHeaders = { "anthropic-version": "2023-06-01" };
 
 function hasHeader(headers: ProviderHeaders | undefined, name: string): boolean {
 	if (!headers) return false;
@@ -1393,6 +1379,7 @@ function createClient(
 			dangerouslyAllowBrowser: true,
 			fetch,
 			defaultHeaders: mergeHeaders(
+				versionHeaders,
 				getIdentityHeaders(model, identity),
 				{
 					accept: "application/json",
@@ -1416,6 +1403,7 @@ function createClient(
 			dangerouslyAllowBrowser: true,
 			fetch,
 			defaultHeaders: mergeHeaders(
+				versionHeaders,
 				{
 					accept: "application/json",
 					"anthropic-dangerous-direct-browser-access": "true",
@@ -1438,6 +1426,7 @@ function createClient(
 		sessionAffinityHeaders[header] = sessionId;
 	}
 	const defaultHeaders = mergeHeaders(
+		versionHeaders,
 		getIdentityHeaders(model, identity),
 		{
 			accept: "application/json",

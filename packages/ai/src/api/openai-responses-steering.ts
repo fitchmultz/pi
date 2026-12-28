@@ -52,6 +52,7 @@ function isSteerInput(input: ResponseInput): input is ResponseInput & ResponseSt
 /** A submission belongs to one response on one live socket. Only a successor's creation commits it. */
 export class ResponsesSteering {
 	private phase?: Phase;
+	private live = false;
 	private readonly queue: Queue;
 	private readonly model: Model<"openai-responses">;
 	private readonly socket: { send: (event: ResponseSteerEvent) => void };
@@ -70,7 +71,15 @@ export class ResponsesSteering {
 	}
 
 	start(parentId: string): void {
+		this.live = true;
+		this.listen(parentId);
+	}
+
+	private listen(parentId: string, previous?: AbortSignal): void {
 		const signal = this.queue.signal;
+		if (signal === previous) {
+			return;
+		}
 		const offer = () => {
 			// The queue can be preparing attachments while the response reaches its terminal event.
 			void this.queue
@@ -103,6 +112,11 @@ export class ResponsesSteering {
 				})
 				.catch(() => {
 					// An unavailable offer leaves the ordinary queue in charge of delivery.
+				})
+				.finally(() => {
+					if (this.isListening(offer)) {
+						this.listen(parentId, signal);
+					}
 				});
 		};
 		this.phase = { kind: "listening", signal, offer };
@@ -114,6 +128,7 @@ export class ResponsesSteering {
 	}
 
 	stopListening(): void {
+		this.live = false;
 		if (this.phase?.kind !== "listening") {
 			return;
 		}
@@ -137,9 +152,14 @@ export class ResponsesSteering {
 			case "response.steer.accepted":
 				this.phase = { kind: "accepted", submission: phase.submission, id: event.steer.id };
 				break;
-			case "response.steer.failed":
-				this.restore();
+			case "response.steer.failed": {
+				this.phase = undefined;
+				phase.submission.restore();
+				if (this.live && this.signal?.aborted !== true) {
+					this.listen(phase.submission.parentId);
+				}
 				break;
+			}
 			case "response.steer.pending":
 				// Restore for ordinary history after the tools. The next request either strips
 				// this exact batch from its delta or abandons the socket before sending it.

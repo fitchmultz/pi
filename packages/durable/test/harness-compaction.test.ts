@@ -41,7 +41,7 @@ import {
 	UsageDoc,
 } from "@earendil-works/pi-durable";
 import { obj } from "@earendil-works/pi-schema";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { selectCut, serializeConversation } from "../src/harness/compaction.ts";
 import { orderToolResults } from "../src/harness/context.ts";
 import { openNodeSqliteStorage } from "../src/storage/sqlite/node.ts";
@@ -335,6 +335,42 @@ describe("range selection", () => {
 		expect(selectCut(view(entries), 100)).toBe(3);
 	});
 
+	it("uses the same signature charge for the cut as for replay", () => {
+		const signed = assistant("reply");
+		signed.content.push({ type: "thinking", thinking: "plan", thinkingSignature: "x".repeat(140) });
+		const next = user("next");
+		expect(calculateContextTokens([signed, next])).toBeGreaterThan(100);
+		expect(
+			selectCut(
+				view([
+					entry("pi.user", [user(text("old", 200))]),
+					entry("pi.assistant", [signed]),
+					entry("pi.user", [next]),
+				]),
+				100,
+			),
+		).toBe(2);
+	});
+
+	it("keeps an unseen tool attachment and its call before later user input", () => {
+		const entries = [
+			entry("pi.user", [user("read")]),
+			entry("pi.assistant", [assistant("reading", ["c"], "toolUse")]),
+			entry("pi.tool-result", [
+				{
+					role: "toolResult",
+					toolCallId: "c",
+					toolName: "read",
+					timestamp: 1,
+					isError: false,
+					content: [{ type: "image", mimeType: "image/png", data: "AA==" }],
+				},
+			]),
+			entry("pi.user", [user(text("compare", 200))]),
+		];
+		expect(selectCut(view(entries), 50)).toBe(1);
+	});
+
 	it("keeps a huge last tool result together with its assistant", () => {
 		const entries = [
 			entry("pi.user", [user("u")]),
@@ -450,7 +486,7 @@ describe("native summaries and passive reminders", () => {
 					supportsMidConvoToolChanges: true,
 				},
 			});
-			const chat = await open({ policy: { ...MANUAL, providerSummary: mode } }, setup);
+			const chat = await open({ policy: { ...MANUAL, providerSummary: mode, keepRecentTokens: 250 } }, setup);
 			const document = {
 				type: "document",
 				mimeType: "application/pdf",
@@ -462,6 +498,13 @@ describe("native summaries and passive reminders", () => {
 			expect((await chat.root.context(context)).messages.find((m) => m.role === "user")?.content).toMatchObject([
 				{ blobRef: expect.stringMatching(/^sha256-/) },
 			]);
+			await chat.root.submit(
+				{
+					type: "write",
+					entry: { kind: "app.update", model: [{ role: "system", content: "later", timestamp: 1 }] },
+				},
+				context,
+			);
 			await history(chat);
 			const block: JsonObject =
 				mode === "prefix"
@@ -476,6 +519,7 @@ describe("native summaries and passive reminders", () => {
 			const options = chat.faux.summaryRequests[0]!.options!;
 			expect(chat.faux.summaryRequests[0]!.messages.find((m) => m.role === "user")?.content).toEqual([document]);
 			expect(options.providerSummary).toEqual({ instructions: "focus" });
+			expect(chat.faux.summaryRequests[0]!.messages[0]?.role).toBe("system");
 			expect(options.disableContinuation).toBe(true);
 			const live = chat.faux.agentRequests.at(-1)!.options!;
 			expect(options.sessionId).toBe(live.sessionId);
@@ -490,25 +534,94 @@ describe("native summaries and passive reminders", () => {
 				compacted.messages.filter((message) => message.role === "system" && message.providerSummaryBoundary),
 			).toHaveLength(mode === "window" ? 1 : 0);
 			expect(firstUserText(compacted.messages)).toContain("u3");
+			expect(compacted.messages.some((m) => m.role === "system" && m.content === "later")).toBe(false);
 			await turn(chat, "next", "ok");
 			const next = chat.faux.agentRequests.at(-1)!.messages;
+			expect(next[0]).toMatchObject({ providerSummary: { block } });
 			expect(next.filter((message) => message.role === "system" && message.sections?.preamble)).toHaveLength(1);
 			expect(next.at(-1)).toMatchObject({ role: "user", content: "next" });
+			Object.assign(model, { underlyingProvider: "another" });
+			await turn(chat, "after switch", "ok");
+			const switched = chat.faux.agentRequests.at(-1)!.messages;
+			expect(switched.some((m) => m.role === "system" && (m.providerSummary || m.providerSummaryBoundary))).toBe(
+				false,
+			);
+			expect(firstUserText(switched)).toContain(mode === "prefix" ? "summary" : "not available to this model");
+			expect((await chat.root.context(context)).messages[0]).toMatchObject({ providerSummary: { block } });
 			await chat.harness.close(context);
 		});
 	}
 
-	it("falls back to a text summary when the native reply is empty", async () => {
-		const setup = chatSetup({ api: "openai-responses" });
+	it.each(["empty", "error", "abort", "throw", "timeout"])(
+		"falls back to a text summary on native %s",
+		async (how) => {
+			const setup = chatSetup({ api: "openai-responses" });
+			Object.assign(setup.models.getModel("faux", "faux-1")!, {
+				compat: {
+					supportsMidConvoEffort: true,
+					supportsMidConvoSystemMessages: true,
+					supportsAdditionalTools: true,
+				},
+			});
+			const chat = await open({ policy: { ...MANUAL, providerSummary: "window" } }, setup);
+			await history(chat);
+			const before = (await chat.harness.snapshot(UsageDoc, chat.root.id, context))!.models["faux/faux-1"]!.input;
+			const calls = vi.spyOn(setup.models, "completeSimple");
+			if (how === "throw") calls.mockRejectedValueOnce(new Error("unsupported"));
+			else if (how === "timeout") {
+				const timeout = new AbortController();
+				vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(timeout.signal);
+				chat.faux.summaries.push(({ options }) => {
+					timeout.abort();
+					options!.signal!.throwIfAborted();
+					return failure("timed out");
+				});
+			} else {
+				chat.faux.summaries.push(
+					how === "empty"
+						? answer("")
+						: how === "error"
+							? failure("bad request")
+							: fauxAssistantMessage("", { stopReason: "aborted" }),
+				);
+			}
+			chat.faux.summaries.push(summary("fallback"));
+			await result(chat, await chat.root.compact(undefined, context));
+			if (how === "timeout") {
+				expect(AbortSignal.timeout).toHaveBeenCalledWith(120_000);
+				expect(chat.faux.summaryRequests[0]!.options!.signal!.aborted).toBe(true);
+				expect(chat.faux.summaryRequests[1]!.options!.signal!.aborted).toBe(false);
+			}
+			expect(chat.faux.summaryRequests).toHaveLength(how === "throw" ? 1 : 2);
+			expect(firstUserText((await chat.root.context(context)).messages)).toContain("fallback");
+			const after = (await chat.harness.snapshot(UsageDoc, chat.root.id, context))!.models["faux/faux-1"]!.input;
+			const billed = calls.mock.settledResults.reduce(
+				(total, call) => (call.type === "fulfilled" ? total + call.value.usage.input : total),
+				0,
+			);
+			expect(after - before).toBe(billed);
+			await chat.harness.close(context);
+		},
+	);
+
+	it.each(["user cut", "overflow"])("skips native compaction on %s", async (reason) => {
+		const setup = chatSetup({ api: "anthropic-messages" });
 		Object.assign(setup.models.getModel("faux", "faux-1")!, {
-			compat: { supportsMidConvoEffort: true, supportsMidConvoSystemMessages: true, supportsAdditionalTools: true },
+			compat: {
+				supportsMidConvoEffort: true,
+				supportsMidConvoSystemMessages: true,
+				supportsMidConvoToolChanges: true,
+			},
 		});
-		const chat = await open({ policy: { ...MANUAL, providerSummary: "window" } }, setup);
+		const chat = await open({ policy: { ...MANUAL, providerSummary: "prefix", enabled: true } }, setup);
 		await history(chat);
-		chat.faux.summaries.push(answer(""), summary("fallback"));
-		await result(chat, await chat.root.compact(undefined, context));
-		expect(chat.faux.summaryRequests).toHaveLength(2);
-		expect(firstUserText((await chat.root.context(context)).messages)).toContain("fallback");
+		chat.faux.summaries.push(summary());
+		if (reason === "overflow") {
+			chat.faux.agent.push(failure(OVERFLOW));
+			await turn(chat, text("u4", 100), "fits");
+		} else await result(chat, await chat.root.compact(undefined, context));
+		expect(chat.faux.summaryRequests).toHaveLength(1);
+		expect(chat.faux.summaryRequests[0]!.options?.providerSummary).toBeUndefined();
 		await chat.harness.close(context);
 	});
 

@@ -61,7 +61,9 @@ function queue(...batches: UserMessage[][]) {
 	const restore = vi.fn<() => void>();
 	const steering: NonNullable<SimpleStreamOptions["steering"]> = {
 		get signal() {
-			return batches.length > 0 ? AbortSignal.abort() : new AbortController().signal;
+			return batches.length > 0 && restore.mock.calls.length === 0
+				? AbortSignal.abort()
+				: new AbortController().signal;
 		},
 		async offer(send) {
 			const batch = batches[0];
@@ -555,6 +557,55 @@ describe("Responses WebSocket steering", () => {
 			expect(frame.payload.input).toContainEqual(steerInput[0]);
 		},
 	);
+
+	it.each(["empty", "refused", "rejected", "failed"])("listens for a fresh offer after %s", async (failure) => {
+		const wake = new AbortController();
+		const initial = AbortSignal.abort();
+		let attempts = 0;
+		const restore = vi.fn<() => void>();
+		harness.onSend((socket) => created(socket));
+		if (failure === "failed") {
+			harness.onSend((socket) => socket.emitMessage(failed));
+		}
+		harness.onSend((socket) => {
+			socket.emitMessage(accepted);
+			complete(socket, "parent", [], true);
+			emitSimpleReply(socket, "child", "msg", "ok");
+		});
+		const response = request([prompt], {
+			steering: {
+				get signal() {
+					if (attempts === 0) {
+						return initial;
+					}
+					if (attempts > 1) {
+						return new AbortController().signal;
+					}
+					queueMicrotask(() => wake.abort());
+					return wake.signal;
+				},
+				async offer(send) {
+					if (++attempts === 1) {
+						if (failure === "empty") {
+							return;
+						}
+						if (failure === "rejected") {
+							throw new Error("withdrawn");
+						}
+						if (failure === "refused") {
+							send([], restore);
+							return;
+						}
+					}
+					send([update], restore);
+				},
+			},
+		});
+		const child = await response.result();
+		expect(child.responseId, child.errorMessage).toBe("child");
+		expect(attempts).toBe(2);
+		expect(restore).toHaveBeenCalledTimes(failure === "failed" ? 1 : 0);
+	});
 
 	it("refuses late offers and removes the old listener on socket reuse", async () => {
 		const wake = new AbortController();

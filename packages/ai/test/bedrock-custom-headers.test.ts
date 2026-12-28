@@ -1,9 +1,14 @@
+import { Readable } from "node:stream";
 import type * as Bedrock from "@aws-sdk/client-bedrock-runtime";
+import { EventStreamCodec } from "@smithy/core/event-streams";
+import { fromUtf8, toUtf8 } from "@smithy/core/serde";
+import { type HttpRequest, HttpResponse } from "@smithy/core/transport";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 type MiddlewareHandler = (next: (args: unknown) => Promise<unknown>) => (args: unknown) => Promise<unknown>;
 
 const bedrockMock = vi.hoisted(() => ({
+	requestHandler: undefined as Bedrock.BedrockRuntimeClientConfig["requestHandler"],
 	middlewareRegistrations: [] as Array<{
 		handler: MiddlewareHandler;
 		opts: { step?: string; name?: string; priority?: string };
@@ -11,7 +16,8 @@ const bedrockMock = vi.hoisted(() => ({
 }));
 
 vi.mock("@aws-sdk/client-bedrock-runtime", async (importOriginal) => {
-	class BedrockRuntimeClient {
+	const original = await importOriginal<typeof Bedrock>();
+	class RecordingClient {
 		middlewareStack = {
 			add: (handler: MiddlewareHandler, opts: { step?: string; name?: string; priority?: string }) => {
 				bedrockMock.middlewareRegistrations.push({ handler, opts });
@@ -23,7 +29,12 @@ vi.mock("@aws-sdk/client-bedrock-runtime", async (importOriginal) => {
 		}
 	}
 
-	return { ...(await importOriginal<typeof Bedrock>()), BedrockRuntimeClient };
+	function BedrockRuntimeClient(config: Bedrock.BedrockRuntimeClientConfig) {
+		return bedrockMock.requestHandler
+			? new original.BedrockRuntimeClient({ ...config, requestHandler: bedrockMock.requestHandler, maxAttempts: 2 })
+			: new RecordingClient();
+	}
+	return { ...original, BedrockRuntimeClient };
 });
 
 import type { BedrockOptions } from "../src/api/bedrock-converse-stream.ts";
@@ -58,10 +69,46 @@ function findCustomHeadersRegistration() {
 }
 
 beforeEach(() => {
+	bedrockMock.requestHandler = undefined;
 	bedrockMock.middlewareRegistrations.length = 0;
 });
 
 describe("bedrock custom headers middleware", () => {
+	it("sends the prepared payload's signed headers on the initial request and SDK retry", async () => {
+		const attempts: Record<string, string>[] = [];
+		const stop = new EventStreamCodec(toUtf8, fromUtf8).encode({
+			headers: {
+				":message-type": { type: "string", value: "event" },
+				":event-type": { type: "string", value: "messageStop" },
+				":content-type": { type: "string", value: "application/json" },
+			},
+			body: fromUtf8('{"stopReason":"end_turn"}'),
+		});
+		bedrockMock.requestHandler = {
+			async handle(request: HttpRequest) {
+				attempts.push({ ...request.headers });
+				if (attempts.length === 1) throw Object.assign(new Error("reset"), { code: "ECONNRESET" });
+				return { response: new HttpResponse({ statusCode: 200, body: Readable.from([stop]) }) };
+			},
+		};
+		let signature: string | undefined;
+		const result = await streamSimpleBedrock(getModelFixture(), context, {
+			env: { AWS_BEDROCK_SKIP_AUTH: "1" },
+			headers: { "X-Remove": "base" },
+			onPayload: () => {
+				signature = "first";
+			},
+			getPayloadHeaders: () => (signature ? { "x-signature": signature, "x-remove": null } : undefined),
+		}).result();
+		expect(result.stopReason, result.errorMessage).toBe("stop");
+		expect(attempts).toHaveLength(2);
+		for (const headers of attempts) {
+			expect(headers["x-signature"]).toBe("first");
+			expect(headers.authorization).toContain("x-signature");
+			expect(headers["X-Remove"]).toBeUndefined();
+		}
+	});
+
 	it("VC1: registers a build-step middleware that injects the caller header (happy path)", async () => {
 		await driveBedrock({ cacheRetention: "none", headers: { "x-custom": "v" } });
 

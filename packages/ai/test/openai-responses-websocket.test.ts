@@ -988,6 +988,27 @@ describe("openai-responses WebSocket mode", () => {
 		expect(harness.sent[3].payload.input).toHaveLength(5);
 	});
 
+	it("routes upgrades by the final payload hook headers", async () => {
+		const context = normalizeContext({ messages: [{ role: "user", content: "hello", timestamp: 1 }] });
+		for (const signature of ["first", "second"]) {
+			harness.onSend((socket) => emitSimpleReply(socket, signature, "msg", "ok"));
+			let signed: string | undefined;
+			const response = await streamOpenAIResponses(gatewayModel, context, {
+				sessionId: "dynamic",
+				headers: { ...gatewayHeaders, "X-Remove": "static" },
+				onPayload: () => {
+					signed = signature;
+				},
+				getPayloadHeaders: () => (signed !== undefined ? { "x-signature": signed, "x-remove": null } : undefined),
+			}).result();
+			expect(response.responseId, response.errorMessage).toBe(signature);
+		}
+		expect(harness.sockets.map(({ headers }) => headers["x-signature"])).toEqual(["first", "second"]);
+		for (const { headers } of harness.sockets) {
+			expect(headers["x-remove"]).toBeUndefined();
+		}
+	});
+
 	it("respects the SDK's final BYOK alias and isolates sockets by signed headers", async () => {
 		vi.stubEnv("OPENAI_CUSTOM_HEADERS", "Cf-Aig-Byok-Alias: named");
 		const fetchSpy = vi

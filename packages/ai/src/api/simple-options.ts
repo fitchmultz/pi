@@ -81,6 +81,7 @@ export function buildBaseOptions(
 		headers: options?.headers,
 		identity: options?.identity,
 		onPayload: options?.onPayload,
+		getPayloadHeaders: options?.getPayloadHeaders,
 		onResponse: options?.onResponse,
 		onProviderStreamEvent: options?.onProviderStreamEvent,
 		steering: options?.steering,

@@ -406,6 +406,7 @@ export async function prepareOpenAIResponsesWebSocket(
 	const { req, url } = await client.buildRequest({
 		method: "get",
 		path: "/responses",
+		headers: options?.getPayloadHeaders?.(),
 		...(options?.timeoutMs !== undefined ? { timeout: options.timeoutMs } : {}),
 	});
 	const wsHeaders = upgradeHeaders(req.headers, gateway);
