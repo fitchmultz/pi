@@ -168,7 +168,10 @@ describe("the frame", () => {
 		const { page } = await chromePage({ address: "/", gate: "default-app" });
 		await drawn("[data-shell-loading]", "the loading shell");
 		assert.equal(document.querySelector<HTMLElement>("[data-frame]")?.dataset.frame, "loading");
-		assert.equal(document.querySelector("[data-top-bar], [data-corner-button], [data-title-bar]"), null);
+		assert.ok(
+			document.querySelector("[data-top-bar], [data-corner-button], [data-title-bar]") === null,
+			"no chrome yet",
+		);
 		const shell = document.querySelector("[data-shell-loading]");
 		assert.equal(shell?.textContent, "Loading…");
 		assert.equal(shell?.querySelector("svg") !== null, true);
@@ -176,7 +179,7 @@ describe("the frame", () => {
 		assert.equal(status?.textContent, "");
 		assert.equal(status?.hasAttribute("data-connection"), false);
 		page.frames.release();
-		await waitFor(() => assert.equal(document.querySelector("[data-shell-loading]"), null, "the shell leaves"));
+		await waitFor(() => assert.ok(document.querySelector("[data-shell-loading]") === null, "the shell leaves"));
 		await drawn("[data-top-bar]", "the bar");
 		await drawn('[data-app="roam-test-app.global"]', "the app");
 	});
@@ -197,7 +200,7 @@ describe("the frame", () => {
 			),
 			true,
 		);
-		assert.equal(document.querySelector("[data-error-line]"), null);
+		assert.ok(document.querySelector("[data-error-line]") === null, "no failure line");
 		assert.equal(document.querySelector("[data-top-bar]") !== null, true, "the bar stays");
 	});
 });

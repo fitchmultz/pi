@@ -58,6 +58,7 @@ describe("the connection status", { skip: BROWSER_SKIP }, () => {
 					await page.open("/");
 					await browser.wait(`document.querySelector("[data-frame]")?.dataset.frame === "app"`);
 					await browser.wait("navigator.serviceWorker.controller !== null");
+					assert.deepEqual(page.browser.errors, [], "nothing logged before going offline");
 					await browser.call("Network.enable");
 					await browser.call("Network.emulateNetworkConditions", {
 						offline: true,
@@ -114,8 +115,7 @@ describe("the connection status", { skip: BROWSER_SKIP }, () => {
 						"the page recovers without a reload",
 					);
 					assert.equal(await browser.evaluate(`document.querySelector("[data-connection]") === null`), true);
-					// The page logs its link's failures while offline.
-					page.browser.errors.splice(0);
+					assert.deepEqual(page.browser.errors, [], "nothing unexpected logged during offline recovery");
 				},
 				{ viewport },
 			);
