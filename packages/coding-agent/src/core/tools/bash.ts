@@ -24,16 +24,21 @@ import {
 /**
  * Foreground commands without an explicit timeout stop after this long, so a silent hang cannot block a
  * session until someone aborts it; longer work belongs in background_command. Comparable agent shells
- * bound the no-timeout call far tighter: Claude Code stops foreground Bash at 120 s
+ * bound the no-timeout call similarly: Claude Code stops foreground Bash at 120 s
  * (BASH_DEFAULT_TIMEOUT_MS), Codex unified exec at 10 s (DEFAULT_EXEC_COMMAND_TIMEOUT_MS in
  * codex-rs/core/src/exec.rs), and Gemini CLI's shell at a 300 s limit (tools.shell.inactivityTimeout).
  */
-export const DEFAULT_TIMEOUT_SECONDS = 300;
+export const DEFAULT_TIMEOUT_SECONDS = 120;
+
+/** Hard maximum for an explicit foreground timeout in seconds; longer work belongs in background_command. */
+const MAX_TIMEOUT_SECONDS = 300;
 
 const bashSchema = Type.Object({
 	command: Type.String({ description: "Shell command to execute" }),
 	timeout: Type.Optional(
-		Type.Number({ description: `Timeout in seconds (optional, default ${DEFAULT_TIMEOUT_SECONDS})` }),
+		Type.Number({
+			description: `Timeout in seconds (optional, default ${DEFAULT_TIMEOUT_SECONDS}, max ${MAX_TIMEOUT_SECONDS})`,
+		}),
 	),
 });
 
@@ -134,6 +139,18 @@ export interface ShellToolConfig {
 	tempFilePrefix: string;
 }
 
+function validateTimeout(timeout: number | undefined): void {
+	if (timeout === undefined) return;
+	if (!Number.isFinite(timeout) || timeout <= 0) {
+		throw new Error("Invalid timeout: must be a finite positive number of seconds");
+	}
+	if (timeout > MAX_TIMEOUT_SECONDS) {
+		throw new Error(
+			`Invalid timeout: ${timeout} seconds exceeds the maximum foreground timeout of ${MAX_TIMEOUT_SECONDS} seconds. Use background_command for longer commands.`,
+		);
+	}
+}
+
 export function createShellToolDefinition(
 	cwd: string,
 	config: ShellToolConfig,
@@ -146,7 +163,7 @@ export function createShellToolDefinition(
 	return {
 		name: config.name,
 		label: config.label,
-		description: `Execute a ${config.shellName} command in the current working directory. Returns up to ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024}KB of stdout and stderr. Truncated output shows the end, plus the beginning on nonzero exit, with the full log saved to a temp file. For builds, test suites or watches expected to exceed 60 seconds, use background_command from the start. Commands without an explicit timeout stop after ${DEFAULT_TIMEOUT_SECONDS} seconds; pass a timeout for longer foreground work.`,
+		description: `Execute a ${config.shellName} command in the current working directory. Returns up to ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024}KB of stdout and stderr. Truncated output shows the end, plus the beginning on nonzero exit, with the full log saved to a temp file. For builds, test suites or watches expected to exceed 60 seconds, use background_command from the start. Commands without an explicit timeout stop after ${DEFAULT_TIMEOUT_SECONDS} seconds; pass a timeout up to ${MAX_TIMEOUT_SECONDS} seconds for longer foreground work, or use background_command for commands expected to exceed ${MAX_TIMEOUT_SECONDS} seconds.`,
 		promptSnippet: config.promptSnippet,
 		promptGuidelines: exposeSessionEnvironment && config.promptGuidelines ? [...config.promptGuidelines] : undefined,
 		parameters: bashSchema,
@@ -159,6 +176,7 @@ export function createShellToolDefinition(
 			onUpdate?,
 			ctx?: ExtensionContext,
 		) {
+			validateTimeout(timeout);
 			const resolvedCommand = commandPrefix ? `${commandPrefix}\n${command}` : command;
 			const spawnContext = resolveSpawnContext(
 				resolvedCommand,
@@ -293,8 +311,9 @@ export function createShellToolDefinition(
 							status += `. The shell exited with code ${err.shellExit.exitCode} after ${err.shellExit.afterSeconds} seconds, but background processes it started kept writing output until the timeout.`;
 						}
 						if (timeout === undefined) {
-							status +=
-								"\n\nUse background_command for long builds, tests, and watches. Pass an explicit timeout if you need the foreground result in this turn.";
+							status += `\n\nUse background_command for long builds, tests, and watches. Pass an explicit timeout up to ${MAX_TIMEOUT_SECONDS} seconds if you need the foreground result in this turn.`;
+						} else if (timeout === MAX_TIMEOUT_SECONDS) {
+							status += `\n\nUse background_command for commands that need longer than ${MAX_TIMEOUT_SECONDS} seconds.`;
 						}
 						// Do not return structuredContent: a timeout can have no exit code, and scripts must
 						// still reject even if the shell had exited before its output pipes closed.

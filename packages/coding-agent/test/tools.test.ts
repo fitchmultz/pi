@@ -844,13 +844,14 @@ describe("Coding Agent Tools", () => {
 
 			await bash.execute("test-call-default-timeout", { command: "anything" });
 			await bash.execute("test-call-explicit-timeout", { command: "anything", timeout: 12 });
-			expect(seen).toEqual([300, 12]);
+			await bash.execute("test-call-max-timeout", { command: "anything", timeout: 300 });
+			expect(seen).toEqual([120, 12, 300]);
 		});
 
 		it("should suggest a background job or explicit foreground timeout when the default timeout expires", async () => {
 			const operations: BashOperations = {
 				exec: async () => {
-					throw new Error("timeout:300");
+					throw new Error("timeout:120");
 				},
 			};
 			const bash = createBashTool(testDir, { operations });
@@ -858,9 +859,50 @@ describe("Coding Agent Tools", () => {
 			const result = await bash.execute("test-call-default-timeout-expired", { command: "hang" });
 			expect(result.isError).toBe(true);
 			const message = getTextOutput(result);
-			expect(message).toContain("Command timed out after 300 seconds (the default limit)");
+			expect(message).toContain("Command timed out after 120 seconds (the default limit)");
 			expect(message).toContain("Use background_command for long builds, tests, and watches.");
-			expect(message).toContain("Pass an explicit timeout if you need the foreground result in this turn.");
+			expect(message).toContain(
+				"Pass an explicit timeout up to 300 seconds if you need the foreground result in this turn.",
+			);
+		});
+
+		it("should point to background_command when the maximum foreground timeout expires", async () => {
+			const operations: BashOperations = {
+				exec: async () => {
+					throw new Error("timeout:300");
+				},
+			};
+			const bash = createBashTool(testDir, { operations });
+
+			const result = await bash.execute("test-call-max-timeout-expired", { command: "hang", timeout: 300 });
+			expect(result.isError).toBe(true);
+			const message = getTextOutput(result);
+			expect(message).toContain("Command timed out after 300 seconds");
+			expect(message).not.toContain("(the default limit)");
+			expect(message).toContain("Use background_command for commands that need longer than 300 seconds.");
+		});
+
+		it("should reject invalid and over-limit foreground timeouts before spawning", async () => {
+			let spawned = 0;
+			const operations: BashOperations = {
+				exec: async () => {
+					spawned++;
+					return { exitCode: 0 };
+				},
+			};
+			const bash = createBashTool(testDir, { operations });
+
+			for (const timeout of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+				await expect(
+					bash.execute(`test-call-invalid-timeout-${String(timeout)}`, { command: "anything", timeout }),
+				).rejects.toThrow("Invalid timeout: must be a finite positive number of seconds");
+			}
+			await expect(
+				bash.execute("test-call-over-max-timeout", { command: "anything", timeout: 301 }),
+			).rejects.toThrow(
+				"Invalid timeout: 301 seconds exceeds the maximum foreground timeout of 300 seconds. Use background_command for longer commands.",
+			);
+			expect(spawned).toBe(0);
 		});
 
 		it("should throw error when cwd does not exist", async () => {

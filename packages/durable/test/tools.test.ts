@@ -995,6 +995,39 @@ describe("durable tools", () => {
 			expect(result.streamed.join("")).toBe("partial");
 		});
 
+		it("describes and enforces the 120s default and 300s maximum timeout before starting a program", async () => {
+			const seenTimeouts: (number | undefined)[] = [];
+			class RecordingEnv extends NodeExecutionEnv {
+				override async exec(
+					_command: string | readonly string[],
+					options: ShellExecOptions | undefined,
+					_context: Context,
+				): Promise<Result<ShellExecResult, ExecutionError>> {
+					seenTimeouts.push(options?.timeout);
+					return { ok: true, value: { exitCode: 0 } };
+				}
+			}
+			const env = new RecordingEnv({ cwd: createTempDir() });
+			const tool = createPowerShellTool();
+			expect(tool.description).toContain("without an explicit timeout stop after 120 seconds");
+			expect(tool.description).toContain("pass a timeout up to 300 seconds for longer foreground work");
+			expect(JSON.stringify(tool.parameters)).toContain("Timeout in seconds (optional, default 120, max 300)");
+
+			await run(tool, { command: "1" }, env);
+			await run(tool, { command: "1", timeout: 300 }, env);
+			expect(seenTimeouts).toEqual([120, 300]);
+
+			for (const timeout of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+				await expect(run(tool, { command: "1", timeout }, env)).rejects.toThrow(
+					"Invalid timeout: must be a finite positive number of seconds",
+				);
+			}
+			await expect(run(tool, { command: "1", timeout: 301 }, env)).rejects.toThrow(
+				"Invalid timeout: 301 seconds exceeds the maximum foreground timeout of 300 seconds. Use background_command for longer commands.",
+			);
+			expect(seenTimeouts).toEqual([120, 300]);
+		});
+
 		it.runIf(process.platform === "win32")("runs real PowerShell with UTF-8 output", async () => {
 			const result = await run(
 				createPowerShellTool(),
@@ -1168,7 +1201,7 @@ describe("durable tools", () => {
 			expect(result.reported).toEqual([]);
 		});
 
-		it("injects PI_SESSION_ID and applies a 300s default timeout notice when timeout is omitted", async () => {
+		it("injects PI_SESSION_ID and applies a 120s default timeout notice when timeout is omitted", async () => {
 			const seenTimeouts: (number | undefined)[] = [];
 			const seenEnvs: (Record<string, string> | undefined)[] = [];
 			let failTimeout = false;
@@ -1187,15 +1220,59 @@ describe("durable tools", () => {
 			const env = new SpyEnv({ cwd: createTempDir() });
 			const ok = await run(createBashTool(), { command: 'printf "%s" "$PI_SESSION_ID"' }, env);
 			expect(ok.streamed.join("")).toBe("1");
-			expect(seenTimeouts[0]).toBe(300);
+			expect(seenTimeouts[0]).toBe(120);
 			expect(seenEnvs[0]).toEqual({ PI_SESSION_ID: "1" });
 
 			failTimeout = true;
 			const defaultTimedOut = await runFailing(createBashTool(), { command: "sleep 1" }, env);
-			expect(defaultTimedOut.error.message).toContain("Command timed out after 300 seconds (the default limit)");
+			expect(defaultTimedOut.error.message).toContain("Command timed out after 120 seconds (the default limit)");
 			expect(defaultTimedOut.error.message).toContain("Use background_command for long builds, tests, and watches.");
+			expect(defaultTimedOut.error.message).toContain(
+				"Pass an explicit timeout up to 300 seconds if you need the foreground result in this turn.",
+			);
+			const maxTimedOut = await runFailing(createBashTool(), { command: "sleep 1", timeout: 300 }, env);
+			expect(maxTimedOut.error.message).toContain("Command timed out after 300 seconds");
+			expect(maxTimedOut.error.message).not.toContain("(the default limit)");
+			expect(maxTimedOut.error.message).toContain(
+				"Use background_command for commands that need longer than 300 seconds.",
+			);
 			const explicitTimedOut = await runFailing(createBashTool(), { command: "sleep 1", timeout: 5 }, env);
 			expect(explicitTimedOut.error.message).toBe("Command timed out after 5 seconds");
+		});
+
+		it("accepts 300s and rejects invalid or over-limit timeouts before spawning", async () => {
+			const seenTimeouts: (number | undefined)[] = [];
+			let spawned = 0;
+			class RecordingEnv extends NodeExecutionEnv {
+				override async exec(
+					_command: string | readonly string[],
+					options: ShellExecOptions | undefined,
+					_context: Context,
+				): Promise<Result<ShellExecResult, ExecutionError>> {
+					spawned++;
+					seenTimeouts.push(options?.timeout);
+					return { ok: true, value: { exitCode: 0 } };
+				}
+			}
+			const env = new RecordingEnv({ cwd: createTempDir() });
+			const tool = createBashTool();
+			expect(tool.description).toContain("without an explicit timeout stop after 120 seconds");
+			expect(tool.description).toContain("pass a timeout up to 300 seconds for longer foreground work");
+			expect(JSON.stringify(tool.parameters)).toContain("Timeout in seconds (optional, default 120, max 300)");
+
+			await run(tool, { command: "anything" }, env);
+			await run(tool, { command: "anything", timeout: 300 }, env);
+			expect(seenTimeouts).toEqual([120, 300]);
+
+			for (const timeout of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+				const failed = await runFailing(tool, { command: "anything", timeout }, env);
+				expect(failed.error.message).toBe("Invalid timeout: must be a finite positive number of seconds");
+			}
+			const overLimit = await runFailing(tool, { command: "anything", timeout: 301 }, env);
+			expect(overLimit.error.message).toBe(
+				"Invalid timeout: 301 seconds exceeds the maximum foreground timeout of 300 seconds. Use background_command for longer commands.",
+			);
+			expect(spawned).toBe(2);
 		});
 
 		it("shows opening and end preview on truncated nonzero exit and reports UTF-8 partial-line byte size", async () => {

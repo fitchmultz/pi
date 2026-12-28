@@ -168,6 +168,12 @@ describe("detached background commands", { timeout: 120_000 }, () => {
 		}
 		expect(listBackgroundCommands(jobs)).toEqual([]);
 	});
+	it("accepts timeouts above the foreground shell maximum", async () => {
+		const job = await start("true", { timeout: 600 });
+		expect(job.timeout).toBe(600);
+		await until(() => backgroundCommandFinished(readBackgroundCommand(jobs, job.id)));
+		expect(readBackgroundCommand(jobs, job.id)).toMatchObject({ status: "succeeded", timeout: 600 });
+	});
 	// PIF-360: a real diagnostic may even be identical to the worker's reason.
 	it.each(["cancel", "timeout"])("keeps the %s reason out of unterminated output", async (kind) => {
 		const error = kind === "cancel" ? "aborted" : "Command timed out after 2 seconds";

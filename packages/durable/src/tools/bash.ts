@@ -29,15 +29,20 @@ import {
 import { requireEnv } from "./env.ts";
 
 /** Default foreground timeout in seconds when no explicit `timeout` argument is supplied. */
-export const DEFAULT_TIMEOUT_SECONDS = 300;
+export const DEFAULT_TIMEOUT_SECONDS = 120;
 
-const MAX_TIMEOUT_SECONDS = 2_147_483_647 / 1000;
+/** Hard maximum for an explicit foreground timeout in seconds; longer work belongs in `background_command`. */
+const MAX_TIMEOUT_SECONDS = 300;
 
 // Open objects, as the tools accepted extra arguments when their schemas were TypeBox's.
 const bashSchema = obj(
 	{
 		command: str({ description: "Bash command to execute" }),
-		timeout: opt(num({ description: `Timeout in seconds (optional, default ${DEFAULT_TIMEOUT_SECONDS})` })),
+		timeout: opt(
+			num({
+				description: `Timeout in seconds (optional, default ${DEFAULT_TIMEOUT_SECONDS}, max ${MAX_TIMEOUT_SECONDS})`,
+			}),
+		),
 	},
 	{ open: true },
 );
@@ -45,7 +50,11 @@ const bashSchema = obj(
 const powershellSchema = obj(
 	{
 		command: str({ description: "PowerShell command to execute" }),
-		timeout: opt(num({ description: `Timeout in seconds (optional, default ${DEFAULT_TIMEOUT_SECONDS})` })),
+		timeout: opt(
+			num({
+				description: `Timeout in seconds (optional, default ${DEFAULT_TIMEOUT_SECONDS}, max ${MAX_TIMEOUT_SECONDS})`,
+			}),
+		),
 	},
 	{ open: true },
 );
@@ -118,10 +127,12 @@ function outputLine({ maxLines, maxBytes }: ShellLimits): string {
 function validateTimeout(timeout: number | undefined): void {
 	if (timeout === undefined) return;
 	if (!Number.isFinite(timeout) || timeout <= 0) {
-		throw new Error("Invalid timeout: must be a finite number of seconds");
+		throw new Error("Invalid timeout: must be a finite positive number of seconds");
 	}
 	if (timeout > MAX_TIMEOUT_SECONDS) {
-		throw new Error(`Invalid timeout: maximum is ${MAX_TIMEOUT_SECONDS} seconds`);
+		throw new Error(
+			`Invalid timeout: ${timeout} seconds exceeds the maximum foreground timeout of ${MAX_TIMEOUT_SECONDS} seconds. Use background_command for longer commands.`,
+		);
 	}
 }
 
@@ -343,8 +354,12 @@ function timeoutMessage(timeout: number, exited: ExecutionError["exited"], isDef
 		exited === undefined
 			? timedOut
 			: `${timedOut}. The shell exited with code ${exited.exitCode} after ${Math.round(exited.afterMs / 100) / 10} seconds, but background processes it started kept writing output until the timeout.`;
-	if (!isDefaultTimeout) return detail;
-	return `${detail}\n\nUse background_command for long builds, tests, and watches. Pass an explicit timeout if you need the foreground result in this turn.`;
+	if (!isDefaultTimeout) {
+		return timeout === MAX_TIMEOUT_SECONDS
+			? `${detail}\n\nUse background_command for commands that need longer than ${MAX_TIMEOUT_SECONDS} seconds.`
+			: detail;
+	}
+	return `${detail}\n\nUse background_command for long builds, tests, and watches. Pass an explicit timeout up to ${MAX_TIMEOUT_SECONDS} seconds if you need the foreground result in this turn.`;
 }
 
 /**
@@ -358,7 +373,7 @@ export function createBashTool(options?: BashToolOptions): ToolRegistration<type
 	const limits = shellLimits(options);
 	return defineTool({
 		name: "bash",
-		description: `Execute a bash command in the current working directory. ${outputLine(limits)} For builds, test suites, or watches expected to exceed 60 seconds, use background_command from the start. Commands without an explicit timeout stop after ${DEFAULT_TIMEOUT_SECONDS} seconds; pass a timeout for longer foreground work.`,
+		description: `Execute a bash command in the current working directory. ${outputLine(limits)} For builds, test suites, or watches expected to exceed 60 seconds, use background_command from the start. Commands without an explicit timeout stop after ${DEFAULT_TIMEOUT_SECONDS} seconds; pass a timeout up to ${MAX_TIMEOUT_SECONDS} seconds for longer foreground work, or use background_command for commands expected to exceed ${MAX_TIMEOUT_SECONDS} seconds.`,
 		parameters: bashSchema,
 		structuredOutputSchema: shellStructuredOutputSchema,
 		outputLimits: { ...limits, retain: "tail" },
@@ -385,7 +400,7 @@ export function createPowerShellTool(options?: PowerShellToolOptions): ToolRegis
 	const limits = shellLimits(options);
 	return defineTool({
 		name: "powershell",
-		description: `Execute a PowerShell command in the current working directory. ${outputLine(limits)} For builds, test suites, or watches expected to exceed 60 seconds, use background_command from the start. Commands without an explicit timeout stop after ${DEFAULT_TIMEOUT_SECONDS} seconds; pass a timeout for longer foreground work.`,
+		description: `Execute a PowerShell command in the current working directory. ${outputLine(limits)} For builds, test suites, or watches expected to exceed 60 seconds, use background_command from the start. Commands without an explicit timeout stop after ${DEFAULT_TIMEOUT_SECONDS} seconds; pass a timeout up to ${MAX_TIMEOUT_SECONDS} seconds for longer foreground work, or use background_command for commands expected to exceed ${MAX_TIMEOUT_SECONDS} seconds.`,
 		parameters: powershellSchema,
 		structuredOutputSchema: shellStructuredOutputSchema,
 		outputLimits: { ...limits, retain: "tail" },
