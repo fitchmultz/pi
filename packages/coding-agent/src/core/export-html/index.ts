@@ -20,7 +20,7 @@ import {
 	writeExportStream,
 } from "../session-export.ts";
 import { getSessionHeaderCwd, readJournalEntries, type SessionEntry, SessionManager } from "../session-manager.ts";
-import type { SessionUsageReport } from "../session-usage.ts";
+import { type SessionUsageReport, sessionUsageReport } from "../session-usage.ts";
 import { setCodeRenderer } from "../theme/code.ts";
 import { syntaxRenderer } from "../theme/highlight.ts";
 import { getResolvedThemeColors, getThemeExportColors } from "../theme/theme.ts";
@@ -557,10 +557,12 @@ export async function exportSessionToHtml(
 		throw new Error("Nothing to export yet - start a conversation first");
 	}
 
+	// A journal entry may have arrived after the caller collected external usage.
+	const entries = sm.getEntries();
 	const sessionData: SessionData = {
-		sessionUsage: opts.sessionUsage,
+		sessionUsage: opts.sessionUsage && sessionUsageReport(entries, opts.sessionUsage),
 		header: sm.getHeader(),
-		entries: sm.getEntries(),
+		entries,
 		leafId: sm.getLeafId(),
 		systemPrompt: state?.systemPrompt,
 		tools: state?.tools?.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters })),

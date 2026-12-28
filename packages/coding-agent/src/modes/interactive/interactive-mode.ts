@@ -8469,24 +8469,25 @@ export class InteractiveMode {
 
 	private async handleSessionCommand(): Promise<void> {
 		const session = this.session;
-		const stats = session.getSessionStats();
-		const sessionName = this.sessionManager.getSessionName();
-		const entries = this.sessionManager.getEntries({ images: "defer" });
-		const cacheWaste = computeCacheWaste(entries, this.session.modelRuntime);
-
-		// Snapshot the stats; the text is built on demand so it follows theme changes.
-		const cacheWarmingStatus = this.session.cacheWarmingStatus;
-		const cacheWarmingMode = this.settingsManager.getCacheWarmingMode();
-		const model = this.session.model;
-		const selectedModelKey = `${model?.provider}/${model?.id}`;
+		const sessionId = session.sessionId;
 		const report = await session.getSessionUsage();
 		if (
 			session !== this.session ||
-			session.sessionId !== stats.sessionId ||
+			session.sessionId !== sessionId ||
 			this.runtimeExiting ||
 			session.extensionRunner.isRetiring
 		)
 			return;
+
+		// Snapshot the stats; the text is built on demand so it follows theme changes.
+		const stats = session.getSessionStats();
+		const sessionName = this.sessionManager.getSessionName();
+		const entries = this.sessionManager.getEntries({ images: "defer" });
+		const cacheWaste = computeCacheWaste(entries, session.modelRuntime);
+		const cacheWarmingStatus = session.cacheWarmingStatus;
+		const cacheWarmingMode = this.settingsManager.getCacheWarmingMode();
+		const model = session.model;
+		const selectedModelKey = `${model?.provider}/${model?.id}`;
 		const external = report.sources.length > 0 || report.errors.length > 0;
 		const usageBreakdown = usageCostBreakdown(report.local.rows);
 		const sources = report.sources.map((source) => ({

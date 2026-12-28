@@ -5,6 +5,7 @@ import { gunzipSync } from "node:zlib";
 import { fauxAssistantMessage, type Usage } from "@earendil-works/pi-ai";
 import { Container } from "@earendil-works/pi-tui";
 import { describe, expect, it, onTestFinished } from "vitest";
+import { exportSessionToHtml } from "../../src/core/export-html/index.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
 import { parseSessionUsage } from "../../src/core/session-usage.ts";
 import { initTheme } from "../../src/core/theme/theme.ts";
@@ -90,10 +91,10 @@ describe("session usage", () => {
 		});
 		const errors: string[] = [];
 		h.session.extensionRunner.onError((error) => errors.push(error.error));
-		h.sessionManager.appendMessage({ ...fauxAssistantMessage("done"), ...row, responseModel: "routed" });
-		const before = h.session.getSessionStats();
 		const pending = h.session.getSessionUsage();
 		expect(h.session.workingSessionGate.busy).toBe(false);
+		h.sessionManager.appendMessage({ ...fauxAssistantMessage("done"), ...row, responseModel: "routed" });
+		const before = h.session.getSessionStats();
 		waiting.resolve(undefined);
 		const report = await pending;
 		expect(report.local.rows).toEqual([{ ...row, model: "routed" }]);
@@ -174,6 +175,28 @@ describe("session usage", () => {
 		expect(view.output()).toContain("missing ledger");
 	});
 
+	it("renders messages, tokens, and spend recorded while awaiting a contributor together", async () => {
+		const waiting = Promise.withResolvers<undefined>();
+		const h = await setup({
+			extensionFactories: [
+				(pi) => {
+					pi.on("session_usage", async () => {
+						await waiting.promise;
+						return { sources: [source] };
+					});
+				},
+			],
+		});
+		const view = showSession(h);
+		h.sessionManager.appendMessage({ ...fauxAssistantMessage("done"), ...row });
+		waiting.resolve(undefined);
+		await view.done;
+		const output = view.output();
+		expect(output).toContain("Assistant: 1");
+		expect(output).toContain("Total: 120");
+		expect(output).toContain("Total: $0.500 (Main: $0.250 · Subagents: $0.250)");
+	});
+
 	it("drops the render if the session changes while a handler is pending", async () => {
 		const waiting = Promise.withResolvers<undefined>();
 		const h = await setup({
@@ -190,7 +213,7 @@ describe("session usage", () => {
 		expect(view.output()).toBe("");
 	});
 
-	it("embeds the live report in the exported HTML", async () => {
+	it.each(["live", "collected"] as const)("matches the exported journal with %s external usage", async (mode) => {
 		const dir = mkdtempSync(join(tmpdir(), "usage-export-"));
 		try {
 			const h = await setup({
@@ -201,8 +224,14 @@ describe("session usage", () => {
 					},
 				],
 			});
+			const sessionUsage = await h.session.getSessionUsage();
 			h.sessionManager.appendMessage({ ...fauxAssistantMessage("done"), ...row });
-			const html = readFileSync(await h.session.exportToHtml(join(dir, "report.html")), "utf8");
+			const outputPath = join(dir, "report.html");
+			const path =
+				mode === "live"
+					? await h.session.exportToHtml(outputPath)
+					: await exportSessionToHtml(h.sessionManager, h.session.state, { outputPath, sessionUsage });
+			const html = readFileSync(path, "utf8");
 			const match = html.match(
 				/<script id="session-data" type="application\/json"( data-encoding="gzip")?>([^<]+)<\/script>/,
 			);
@@ -213,7 +242,10 @@ describe("session usage", () => {
 			const data: unknown = JSON.parse(
 				(match[1] === ' data-encoding="gzip"' ? gunzipSync(bytes) : bytes).toString(),
 			);
-			expect(data).toMatchObject({ sessionUsage: { sources: [source], total: { cost: { total: 0.5 } } } });
+			expect(data).toHaveProperty("entries", h.sessionManager.getEntries());
+			expect(data).toMatchObject({
+				sessionUsage: { sources: [source], local: { usage }, total: { cost: { total: 0.5 } } },
+			});
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}

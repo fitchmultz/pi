@@ -193,7 +193,7 @@ import {
 	SessionManager,
 	type SessionProjection,
 } from "./session-manager.ts";
-import { localSessionUsage, type SessionUsageReport, sessionUsageReport } from "./session-usage.ts";
+import { type SessionUsageReport, sessionUsageReport } from "./session-usage.ts";
 import {
 	applyToolModifiers,
 	type CacheWarmingMode,
@@ -4847,8 +4847,8 @@ export class AgentSession {
 
 	/** Journal usage plus external work reported on demand, without appending anything to the session. */
 	async getSessionUsage(): Promise<SessionUsageReport> {
-		const local = localSessionUsage(this.sessionManager.getEntries({ images: "defer" }));
-		return sessionUsageReport(local, await this._extensionRunner.emitSessionUsage());
+		const collected = await this._extensionRunner.emitSessionUsage();
+		return sessionUsageReport(this.sessionManager.getEntries({ images: "defer" }), collected);
 	}
 
 	/**
