@@ -29,6 +29,8 @@ export const catalog = {
 		useSecret: "保存済みのシークレットを使用",
 		secretName: "シークレット名",
 		secretKey: "キー（任意）",
+		literalNote:
+			"直接入力した値は平文で保存され、エラーに表示されることがあります。認証情報には保存済みのシークレットを使用してください。",
 		literalValue: "直接入力する値",
 		removeValue: "削除",
 		addHeader: "ヘッダーを追加",

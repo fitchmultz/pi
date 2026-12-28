@@ -29,6 +29,8 @@ export const catalog = {
 		useSecret: "Utiliser un secret enregistré",
 		secretName: "Nom du secret",
 		secretKey: "Clé (facultative)",
+		literalNote:
+			"Les valeurs littérales sont stockées en clair et peuvent apparaître dans les erreurs. Utilisez un secret enregistré pour les identifiants.",
 		literalValue: "Valeur littérale",
 		removeValue: "Retirer",
 		addHeader: "Ajouter un en-tête",

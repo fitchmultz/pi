@@ -29,6 +29,8 @@ export const catalog = {
 		useSecret: "Usar un secreto guardado",
 		secretName: "Nombre del secreto",
 		secretKey: "Clave (opcional)",
+		literalNote:
+			"Los valores literales se guardan como texto sin cifrar y pueden aparecer en los errores. Usa un secreto guardado para las credenciales.",
 		literalValue: "Valor literal",
 		removeValue: "Quitar",
 		addHeader: "Añadir cabecera",

@@ -29,6 +29,8 @@ export const catalog = {
 		useSecret: "Gespeichertes Geheimnis verwenden",
 		secretName: "Name des Geheimnisses",
 		secretKey: "Schlüssel (optional)",
+		literalNote:
+			"Direkte Werte werden im Klartext gespeichert und können in Fehlermeldungen erscheinen. Verwende für Zugangsdaten ein gespeichertes Geheimnis.",
 		literalValue: "Direkter Wert",
 		removeValue: "Entfernen",
 		addHeader: "Header hinzufügen",

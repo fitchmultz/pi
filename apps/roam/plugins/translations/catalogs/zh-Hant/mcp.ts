@@ -29,6 +29,7 @@ export const catalog = {
 		useSecret: "使用已儲存的機密",
 		secretName: "機密名稱",
 		secretKey: "鍵（選填）",
+		literalNote: "直接輸入的值會以明文儲存，且可能出現在錯誤訊息中。請使用已儲存的機密提供認證資訊。",
 		literalValue: "直接輸入的值",
 		removeValue: "移除",
 		addHeader: "新增標頭",

@@ -76,6 +76,7 @@ export function TransportFields({
 				)}
 			</RowList>
 			{value.kind === "stdio" ? <RowNote>{t("stdioLine")}</RowNote> : null}
+			{rows.some((row) => !row.useSecret) ? <RowNote>{t("literalNote")}</RowNote> : null}
 			{rows.map((row) => {
 				const change = (edit: Partial<ConfigRow>) =>
 					update(rows.map((item) => (item === row ? { ...row, ...edit } : item)));

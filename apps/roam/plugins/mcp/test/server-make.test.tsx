@@ -49,20 +49,20 @@ describe("the MCP server's make form", () => {
 				}}
 			/>,
 		);
-		const url = await page.screen.findByLabelText("Address");
+		const url = await page.screen.findByRole("textbox", { name: "Address" });
 		await page.user.clear(url);
 		await page.user.type(url, "https://new.example");
 		await page.user.click(page.screen.getByRole("button", { name: "Add header" }));
 		await page.user.type(page.screen.getByLabelText("Header name"), "X-Team");
 		await page.user.type(page.screen.getByLabelText("Literal value"), "ops");
-		await page.user.type(url, ".dev");
-		await waitFor(() =>
-			assert.deepEqual(states.at(-1), {
-				kind: "ready",
-				name: "new",
-				input: { transport: { kind: "http", url: "https://new.example.dev", headers: { "X-Team": "ops" } } },
-			}),
-		);
+		assert.ok(page.screen.getByText(/stored as plain text/));
+		await page.user.clear(url);
+		await page.user.type(url, "https://new.example.dev");
+		assert.deepEqual(states.at(-1), {
+			kind: "ready",
+			name: "new",
+			input: { transport: { kind: "http", url: "https://new.example.dev", headers: { "X-Team": "ops" } } },
+		});
 	});
 
 	it("proposes the address's host as the name once the fields give a transport", async () => {

@@ -27,6 +27,8 @@ export const messages = mcpPlugin.messages({
 		useSecret: "Use a saved secret",
 		secretName: "Secret name",
 		secretKey: "Key (optional)",
+		literalNote:
+			"Literal values are stored as plain text and may appear in errors. Use a saved secret for credentials.",
 		literalValue: "Literal value",
 		removeValue: "Remove",
 		addHeader: "Add header",

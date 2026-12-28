@@ -29,6 +29,7 @@ export const catalog = {
 		useSecret: "使用已保存的机密",
 		secretName: "机密名称",
 		secretKey: "键（可选）",
+		literalNote: "直接输入的值会以明文保存，且可能出现在错误消息中。请使用已保存的机密提供凭据。",
 		literalValue: "直接输入的值",
 		removeValue: "移除",
 		addHeader: "添加请求头",

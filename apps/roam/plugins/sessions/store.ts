@@ -754,18 +754,15 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 				}
 			} else for (const conversation of report.ended ?? []) await ended(tx, row, conversation);
 			// What the worker observed; whether a conversation is archived is `archive`'s alone, never written here.
-			for (const { conversation, ...observed } of report.conversations ?? []) {
+			for (const { conversation, ...fields } of report.conversations ?? []) {
+				// An absent deadline on a whole report clears the column. A change updates only the fields it names.
+				const observed = report.kind === "whole" ? { persistent: undefined, ...fields } : fields;
 				// A row not there yet is the main conversation's first, or one the registry doesn't name (removed at the
 				// next whole report): a registered subagent's row is `addAgent`'s, with its flags, before any report names
 				// it.
 				if (report.kind === "whole" && !listed.has(conversation))
 					tx.put(conversations, { agentThing, conversation, ...observed, archived: 0, subagent: 0, forked: 0 });
-				else
-					tx.update(
-						conversations,
-						{ agentThing, conversation },
-						report.kind === "whole" ? { ...observed, persistent: observed.persistent } : observed,
-					);
+				else tx.update(conversations, { agentThing, conversation }, observed);
 			}
 			const busy = report.busy ?? row.busy;
 			const wakeAt = report.wakeAt === undefined ? row.wakeAt : (report.wakeAt ?? NO_TIME);

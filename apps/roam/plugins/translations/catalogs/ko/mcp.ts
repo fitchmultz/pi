@@ -28,6 +28,8 @@ export const catalog = {
 		useSecret: "저장된 시크릿 사용",
 		secretName: "시크릿 이름",
 		secretKey: "키(선택 사항)",
+		literalNote:
+			"직접 입력한 값은 일반 텍스트로 저장되며 오류에 표시될 수 있습니다. 인증 정보에는 저장된 시크릿을 사용하세요.",
 		literalValue: "직접 입력한 값",
 		removeValue: "제거",
 		addHeader: "헤더 추가",
