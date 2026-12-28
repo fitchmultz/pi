@@ -57,7 +57,6 @@ export const STEP_COPY: StepCopyTable = {
 	},
 	machine: {
 		Icon: ComputerIcon,
-		name: "machineName",
 		sentence: "machineText",
 		caption: { when: "placed", text: "machineMore" },
 	},

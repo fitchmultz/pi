@@ -103,7 +103,7 @@ export const catalog = {
 		removeConfirm: "移除",
 		removed: "已从 Radius 移除。",
 		notListed: "此机器目前不在你的 Radius 机器之列。",
-		isThisDevice: "此机器就是本设备。它在 Pi 中显示为“本设备”。",
+		isThisDevice: "此机器运行此 Pi，在 Pi 中以这台机器的名称显示。",
 		thisDevice: "本设备",
 		deviceSwitch: "将本设备添加到 Radius",
 		deviceHint:

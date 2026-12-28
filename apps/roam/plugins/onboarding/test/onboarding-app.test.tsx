@@ -23,8 +23,9 @@ import { waitFor } from "@testing-library/dom";
 import { type ReactNode, useEffect } from "react";
 import { present } from "../../../test/world-page.tsx";
 import { Onboarding, OnboardingApp } from "../contract.ts";
+import { machineNameOf } from "../global-stage.tsx";
 import type { TourStep } from "../steps.ts";
-import { tourPage } from "./tour-world.tsx";
+import { machineName, tourPage } from "./tour-world.tsx";
 
 /** Where the tour is at `piece`, at home. */
 function at(...piece: string[]): string {
@@ -245,6 +246,29 @@ describe("the onboarding app's shell", () => {
 		assert.equal(shown().next, "goes");
 		assert.ok(shown().caption?.startsWith("Each skill is a folder"), "its caption once placed");
 		assert.ok(document.querySelector("[data-tour-hero]") === null, "the hero gone into the box");
+	});
+
+	it("names the machine as Global does and avoids local-computer wording", async () => {
+		const { page } = await opened(at("coding", "machine"));
+		await shows("machine");
+		assert.equal(shown().sentence, "Your model needs somewhere to work.");
+		const machine = await machineName(page);
+		await waitFor(() => assert.equal(document.querySelector("[data-tour-slot] figcaption")?.textContent, machine));
+		assert.ok(!(document.body.textContent ?? "").toLowerCase().includes("this computer"));
+		assert.ok(!(document.body.textContent ?? "").includes("This device"));
+		assert.equal(machineNameOf({ kind: "loading" }), "Roam server");
+		assert.equal(machineNameOf({ kind: "failed", error: "unread" }), "Roam server");
+		assert.equal(machineNameOf({ kind: "ready", things: [], providers: [], radius: undefined }), "Roam server");
+		await page.loaded();
+	});
+
+	it("names the server's AGENTS.md switch with Global's machine name", async () => {
+		const { page } = await opened(at("coding", "agents"), { left: "tools" });
+		await shows("agents");
+		await present(`[data-tour-switch="serverGlobal"]`);
+		const machine = await machineName(page);
+		await waitFor(() => assert.ok((document.body.textContent ?? "").includes(`Yours, on ${machine}`)));
+		assert.ok(!(document.body.textContent ?? "").toLowerCase().includes("this computer"));
 	});
 
 	it("lets Next go on at once from a step with nothing to make", async () => {

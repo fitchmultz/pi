@@ -33,7 +33,7 @@ import { useChrome } from "@earendil-works/pi-roam/v1/web/chrome";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { Onboarding, type TrackProgress } from "./contract.ts";
 import { TourBar, type TourBarProps, TourCard, TourFrame, TourNav } from "./frame.tsx";
-import { GlobalStage, isPlaced, useGlobalStage } from "./global-stage.tsx";
+import { GlobalStage, isPlaced, machineNameOf, useGlobalStage } from "./global-stage.tsx";
 import { messages } from "./messages.ts";
 import { morph, useMorphed } from "./morph.ts";
 import styles from "./onboarding-app.module.css";
@@ -216,6 +216,8 @@ type TourPageProps = {
  */
 function TourPage({ pi, shown, progress, opening, moves, back, open, rewind, bar }: TourPageProps) {
 	const { t } = useMessages(messages);
+	const stage = useGlobalStage();
+	const machineName = machineNameOf(stage.global);
 	const { step } = shown;
 	const facts = useTourFacts(pi, progress?.workspace ?? null);
 	// The thing a card in the session opened last, kept with its session (another session shows its own).
@@ -254,12 +256,13 @@ function TourPage({ pi, shown, progress, opening, moves, back, open, rewind, bar
 		</>
 	);
 	const { Icon, name } = STEP_COPY[step];
+	const heroName = step === "machine" ? machineName : name === undefined ? undefined : t(name);
 	const card = (
 		<TourCard
 			caption={caption === undefined ? undefined : t(caption)}
 			control={<View {...props} />}
 			// The provider's thing has no hero: its mark flies in from its control.
-			hero={STEPS[step].thing && name !== undefined ? { Icon, name: t(name), placed } : undefined}
+			hero={STEPS[step].thing && heroName !== undefined ? { Icon, name: heroName, placed } : undefined}
 			key={step}
 			sentence={t(sentenceOf(standing))}
 			step={step}

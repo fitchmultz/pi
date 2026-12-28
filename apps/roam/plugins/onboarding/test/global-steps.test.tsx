@@ -37,7 +37,6 @@ import {
 import { LocationPicker, type LocationPickerProps } from "@earendil-works/pi-roam/v1/web/sessions";
 import { waitFor } from "@testing-library/dom";
 import type { ComponentType } from "react";
-import { SERVER_NAME } from "../../../test/support.ts";
 import { present } from "../../../test/world-page.tsx";
 import { GlobalStage, isPlaced, useGlobalStage } from "../global-stage.tsx";
 import type { StepProps, TourMoves } from "../step-props.ts";
@@ -48,7 +47,7 @@ import { ThingsStep } from "../steps/things.tsx";
 import type { StepState, TourStep } from "../steps.ts";
 import { GlobalBox } from "../strip.tsx";
 import type { TourFacts } from "../tour-facts.ts";
-import { connected, modelOf, seeded, tourPage } from "./tour-world.tsx";
+import { connected, machineName, modelOf, seeded, tourPage } from "./tour-world.tsx";
 
 /** A square as given: its thing's name and its ring. */
 function SquareProbe({ thing: shown, active }: ThingSquareProps) {
@@ -248,10 +247,11 @@ describe("the Global steps", () => {
 	describe("Global's box", () => {
 		it("holds the own things whose steps are past, the step's own once placed, ringed", async () => {
 			const { page, pi } = await opened();
+			const machine = await machineName(page);
 			page.render(
 				<Staged pi={pi} shown={{ step: "skills", state: { kind: "set-up" }, provider: true }} View={SkillsStep} />,
 			);
-			await boxHolds(["OpenRouter", SERVER_NAME, "Session defaults", "Coding tools", "AGENTS.md files"]);
+			await boxHolds(["OpenRouter", machine, "Session defaults", "Coding tools", "AGENTS.md files"]);
 			assert.equal(document.querySelector("[data-tour-box] ol")?.getAttribute("aria-label"), "Global");
 			assert.equal(document.querySelectorAll("[data-tour-box] ol > li[aria-hidden]").length, 1, "one dim cell");
 			assert.ok(document.querySelector("[data-tour-box] [data-children]") !== null, "the session's frame inside");

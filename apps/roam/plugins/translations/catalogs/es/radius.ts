@@ -113,7 +113,7 @@ export const catalog = {
 		removeConfirm: "Quitar",
 		removed: "Quitado de Radius.",
 		notListed: "Este equipo ya no es uno de los tuyos en Radius.",
-		isThisDevice: "Este equipo es este dispositivo. Está en Pi como Este dispositivo.",
+		isThisDevice: "Este equipo ejecuta este Pi. Está en Pi con el nombre de la máquina.",
 		thisDevice: "Este dispositivo",
 		deviceSwitch: "Añadir este dispositivo a Radius",
 		deviceHint:

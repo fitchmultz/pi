@@ -109,7 +109,7 @@ export const messages = radiusPlugin.messages({
 		removeConfirm: "Remove",
 		removed: "Removed from Radius.",
 		notListed: "This machine isn't one of yours at Radius now.",
-		isThisDevice: "This machine is this device. It is in Pi as This device.",
+		isThisDevice: "This machine runs this Pi. It is in Pi under its machine name.",
 		// This device's own Radius agent (pi-env).
 		thisDevice: "This device",
 		deviceSwitch: "Add this device to Radius",

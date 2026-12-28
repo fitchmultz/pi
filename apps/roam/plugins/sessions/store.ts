@@ -481,6 +481,21 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 								conversation: conversation ?? row.main,
 							});
 							checkHostedChoice(effective, observed, target);
+							// A new session default also reaches model:null subagents when the worker resolves them.
+							if (conversation === undefined || conversation === row.main) {
+								for await (const setting of tx.rows(
+									settings,
+									query(Settings).where((r) => eq(r.agentThing, agentThing)),
+								)) {
+									if (setting.name === "" || setting.conversation === row.main) continue;
+									if (setting.model.kind !== "set" || setting.model.value !== null) continue;
+									const inherited = await tx.get(conversations, {
+										agentThing,
+										conversation: setting.conversation,
+									});
+									checkHostedChoice(effective, inherited, target);
+								}
+							}
 						}
 						// The main conversation's model is the session's too (its default, which new ones start from), by the
 						// row's `main` in this transaction, as a move of it is.

@@ -111,7 +111,7 @@ export const catalog = {
 		removeConfirm: "Entfernen",
 		removed: "Aus Radius entfernt.",
 		notListed: "Dieser Rechner gehört momentan nicht zu deinen Rechnern bei Radius.",
-		isThisDevice: "Dieser Rechner ist dieses Gerät. In Pi heißt er „Dieses Gerät“.",
+		isThisDevice: "Dieser Rechner betreibt dieses Pi. In Pi steht er unter seinem Maschinennamen.",
 		thisDevice: "Dieses Gerät",
 		deviceSwitch: "Dieses Gerät zu Radius hinzufügen",
 		deviceHint:

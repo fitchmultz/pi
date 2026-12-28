@@ -27,8 +27,7 @@ export const catalog = {
 		providerText: "Pi a besoin d’un modèle pour travailler.",
 		providerAdded: "Votre premier élément dans votre Pi : un fournisseur de modèles.",
 		addMoreLater: "Vous pouvez ajouter d’autres éléments à tout moment.",
-		machineText: "Votre modèle a besoin d’un endroit où travailler : cet ordinateur.",
-		machineName: "Cet appareil",
+		machineText: "Votre modèle a besoin d’un endroit où travailler.",
 		defaultsName: "Valeurs par défaut des sessions",
 		toolsName: "Outils de programmation",
 		agentsName: "Fichiers AGENTS.md",
@@ -52,7 +51,7 @@ export const catalog = {
 		toolBash: "Bash",
 		toolBashNote: "Exécuter des commandes dans un shell.",
 		agentsText: "Les fichiers AGENTS.md parlent de vous et de vos projets à vos agents.",
-		agentsServerGlobal: "Les vôtres, sur cet ordinateur",
+		agentsServerGlobal: (machine: string) => `Les vôtres, sur ${machine}`,
 		agentsServerGlobalNote: "~/.config/pi/AGENTS.md : votre façon de travailler, pour chaque session.",
 		agentsMachineGlobal: "Les vôtres, sur d’autres machines",
 		agentsMachineGlobalNote:

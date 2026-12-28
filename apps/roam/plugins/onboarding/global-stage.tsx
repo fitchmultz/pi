@@ -8,6 +8,7 @@
 // page slot's value, so the shell wraps its frame in this provider and both read it (`useGlobalStage`).
 
 import type { ThingId, WorkspaceId } from "@earendil-works/pi-roam/v1";
+import { ThisDevice } from "@earendil-works/pi-roam/v1/environments";
 import { useComponent } from "@earendil-works/pi-roam/v1/web";
 import { type GlobalThings, GlobalThingsOf } from "@earendil-works/pi-roam/v1/web/home";
 import { useNearestDefaults } from "@earendil-works/pi-roam/v1/web/sessions";
@@ -114,6 +115,13 @@ export function GlobalStage({ pi, furthest, children }: GlobalStageProps) {
 }
 
 const NO_THINGS: GlobalThings = { kind: "loading" };
+
+/** The machine's name as Global shows it, or "Roam server" until Global is read or when it has no name. */
+export function machineNameOf(global: GlobalThings): string {
+	const name =
+		global.kind === "ready" ? global.things.find((thing) => thing.kind === ThisDevice.name)?.name.trim() : undefined;
+	return name || "Roam server";
+}
 
 const NONE_ARRIVED: ReadonlySet<Arrival> = new Set();
 

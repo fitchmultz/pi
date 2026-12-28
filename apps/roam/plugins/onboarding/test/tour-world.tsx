@@ -10,6 +10,7 @@ import {
 	type WorkspaceId,
 	withTicks,
 } from "@earendil-works/pi-roam/v1";
+import { ThisDevice } from "@earendil-works/pi-roam/v1/environments";
 import type { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import type { ProviderId } from "@earendil-works/pi-roam/v1/providers";
 import { SessionDefaultsKind } from "@earendil-works/pi-roam/v1/sessions";
@@ -31,6 +32,12 @@ export async function seeded<K extends AnyKind>(page: ComponentPage, Kind: K): P
 	if (row === undefined) throw new Error(`no ${Kind.name} in Global`);
 	// The row's kind is `Kind`: its thing's id is one of that kind.
 	return row.thing as IdOf<K>;
+}
+
+/** The server machine's name as Global lists it, or "Roam server" when the thing has no name. */
+export async function machineName(page: ComponentPage): Promise<string> {
+	const row = (await page.things.placesIn(page.pi)).find(({ kind }) => kind === ThisDevice.name);
+	return row?.name.trim() || "Roam server";
 }
 
 /** Connects a test model provider named `name` in Global. */

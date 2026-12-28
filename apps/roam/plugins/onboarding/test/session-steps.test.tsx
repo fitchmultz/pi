@@ -30,7 +30,6 @@ import {
 import { waitFor } from "@testing-library/dom";
 import { type ReactNode, useImperativeHandle } from "react";
 import { radiusSignedIn } from "../../../test/radius-case.node.ts";
-import { SERVER_NAME } from "../../../test/support.ts";
 import { BY, gone, present } from "../../../test/world-page.tsx";
 import { GlobalStage } from "../global-stage.tsx";
 import { SessionMap } from "../session-frame.tsx";
@@ -41,7 +40,7 @@ import { TourShare } from "../steps/share.tsx";
 import type { StepState, TourStep } from "../steps.ts";
 import { TourChat } from "../tour-chat.tsx";
 import type { SessionFact, TourFacts } from "../tour-facts.ts";
-import { tourPage } from "./tour-world.tsx";
+import { machineName, tourPage } from "./tour-world.tsx";
 
 /** A square as given: its name, tone, ring, light, view-transition name, size and caption. */
 function SquareProbe({ thing: shown, tone, active, light, morph, size, caption }: ThingSquareProps) {
@@ -195,9 +194,8 @@ const each = (what: "light" | "size") =>
 	[...document.querySelectorAll<HTMLElement>("[data-square]")].map((square) => square.dataset[what]);
 
 /** What Global's box holds past its steps with no provider, each copied into the session. */
-const COPIES = [SERVER_NAME, "Session defaults", "Coding tools", "AGENTS.md files", "Skills"].map(
-	(name) => `${name} (copy)`,
-);
+const copiesOf = (machine: string) =>
+	[machine, "Session defaults", "Coding tools", "AGENTS.md files", "Skills"].map((name) => `${name} (copy)`);
 
 describe("the session steps", () => {
 	/** The owner's page, no provider in Global, the tour's session made, the Pi signed in to Radius or not. */
@@ -393,6 +391,7 @@ describe("the session steps", () => {
 
 		it("lets Global's copies flow in one after another on the session step, no agent yet", async () => {
 			const at = await opened();
+			const COPIES = copiesOf(await machineName(at.page));
 			await sessionFirst(at, "session");
 			at.page.frames.release();
 			await waitFor(() => assert.deepEqual(squares(), COPIES));
@@ -412,6 +411,7 @@ describe("the session steps", () => {
 
 		it("comes in once: shown again (Back, then Next) it stands in place, its copies lit", async () => {
 			const at = await opened();
+			const COPIES = copiesOf(await machineName(at.page));
 			at.page.render(<InBox facts={factsOf(live(at))} pi={at.pi} step="session" />);
 			await waitFor(() => assert.deepEqual(squares(), COPIES));
 			assert.ok(!document.querySelector("[data-tour-session-frame]")?.hasAttribute("data-settled"), "rises in");
@@ -428,6 +428,7 @@ describe("the session steps", () => {
 
 		it("shows the agent on the agent step once placed, its square taking the hero's name", async () => {
 			const at = await opened();
+			const COPIES = copiesOf(await machineName(at.page));
 			at.page.render(<InBox facts={factsOf(live(at))} pi={at.pi} placed={false} step="agent" />);
 			await waitFor(() => assert.deepEqual(squares(), COPIES));
 			await at.page.loaded();
@@ -444,6 +445,7 @@ describe("the session steps", () => {
 
 		it("shows Global's copies and a widget living there", async () => {
 			const at = await opened();
+			const COPIES = copiesOf(await machineName(at.page));
 			const { session } = at;
 			await at.page.things.make({
 				kind: WidgetKind.name,

@@ -7,6 +7,7 @@ import { AgentsFilesKind, SkillsKind } from "@earendil-works/pi-roam/v1/prompt";
 import { CODING_TOOLS, type CodingTool, CodingToolsKind } from "@earendil-works/pi-roam/v1/tools";
 import { ErrorLine, RowList, SwitchRow, useAction, useMessages } from "@earendil-works/pi-roam/v1/web";
 import type { ReactNode } from "react";
+import { machineNameOf, useGlobalStage } from "../global-stage.tsx";
 import { messages } from "../messages.ts";
 import type { StepProps } from "../step-props.ts";
 import { NotShown, useGlobalThing } from "./global-thing.tsx";
@@ -54,16 +55,18 @@ export function ToolsStep({ pi }: StepProps) {
 /** What the AGENTS.md files' rows read: their three switches. */
 const FILES = ["serverGlobal", "machineGlobal", "workingFolder"] as const;
 
-/** Each AGENTS.md switch's label and note. */
-const FILE_WORDS = {
-	serverGlobal: { label: "agentsServerGlobal", note: "agentsServerGlobalNote" },
-	machineGlobal: { label: "agentsMachineGlobal", note: "agentsMachineGlobalNote" },
-	workingFolder: { label: "agentsWorkingFolder", note: "agentsWorkingFolderNote" },
+/** Each AGENTS.md switch's note. */
+const FILE_NOTES = {
+	serverGlobal: "agentsServerGlobalNote",
+	machineGlobal: "agentsMachineGlobalNote",
+	workingFolder: "agentsWorkingFolderNote",
 } as const;
 
 /** The AGENTS.md files step's control: which AGENTS.md files Pi reads. */
 export function AgentsStep({ pi }: StepProps) {
 	const { t } = useMessages(messages);
+	const { global } = useGlobalStage();
+	const machine = machineNameOf(global);
 	const hold = useGlobalThing(pi, AgentsFilesKind, FILES);
 	const action = useAction(hold.kind === "ready" ? hold.held : undefined);
 	if (hold.kind !== "ready") return <NotShown hold={hold} />;
@@ -75,9 +78,15 @@ export function AgentsStep({ pi }: StepProps) {
 				<SwitchRow
 					checked={data[name]}
 					data={{ "data-tour-switch": name }}
-					description={t(FILE_WORDS[name].note)}
+					description={t(FILE_NOTES[name])}
 					key={name}
-					label={t(FILE_WORDS[name].label)}
+					label={
+						name === "serverGlobal"
+							? t("agentsServerGlobal", machine)
+							: name === "machineGlobal"
+								? t("agentsMachineGlobal")
+								: t("agentsWorkingFolder")
+					}
 					onChange={set === undefined ? undefined : (on) => void action.overlap((ctx) => set({ [name]: on }, ctx))}
 				/>
 			))}

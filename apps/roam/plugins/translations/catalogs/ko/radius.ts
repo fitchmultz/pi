@@ -105,7 +105,7 @@ export const catalog = {
 		removeConfirm: "제거",
 		removed: "Radius에서 제거했습니다.",
 		notListed: "이 머신은 지금 Radius의 내 머신에 속하지 않습니다.",
-		isThisDevice: "이 머신은 이 기기입니다. Pi에는 '이 기기'로 표시됩니다.",
+		isThisDevice: "이 머신은 이 Pi를 실행합니다. Pi에서는 이 머신의 이름으로 표시됩니다.",
 		thisDevice: "이 기기",
 		deviceSwitch: "이 기기를 Radius에 추가",
 		deviceHint:
