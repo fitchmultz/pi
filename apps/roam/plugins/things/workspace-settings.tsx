@@ -517,16 +517,16 @@ const KindGroups = memo(function KindGroups({
 	// A search reaches each matching row directly, even inside a closed group. Clearing it restores the folds.
 	const words = wordsOf(global?.query ?? "");
 	const grouped =
-		words.length === 0
+		global === undefined || words.length === 0
 			? groupRows(rows, kindOfRow, grouping)
 			: rows.flatMap((row) => {
 					const group = grouping.groupOf(row.kind);
 					const terms = [
 						names.thing(row.kind, row.name),
-						row.name,
 						names.kind(row.kind),
 						group.title,
-						global?.source(row),
+						t(global.section(row)),
+						global.source(row),
 						description(row),
 						group.key === AgentTools.name ? t("agentToolsLine") : undefined,
 					];
@@ -572,7 +572,7 @@ const KindGroups = memo(function KindGroups({
 			) : (
 				<>
 					{words.length > 0 && ordered.length === 0 && !global?.loading ? (
-						<RowNote>{t("noneFoundHere")}</RowNote>
+						<RowNote>{t("noSettingsFound")}</RowNote>
 					) : null}
 					{SECTIONS.map((key) => {
 						const entries = sections.get(key);

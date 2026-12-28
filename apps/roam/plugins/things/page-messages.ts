@@ -108,7 +108,8 @@ export const page = thingsPlugin.messages(
 			showsThings: "Inherit things",
 			showsThingsLine: (place: string) => `Off: nothing from ${place} is inherited here.`,
 			// A workspace's Settings face (`workspace-settings.tsx`).
-			searchSettings: "Find a tool, setting, or plugin",
+			searchSettings: "Filter tools and plugin settings",
+			noSettingsFound: "No matching tools or plugin settings.",
 			clearSettingsSearch: "Clear search",
 			sessionsAndPrompts: "Sessions and prompts",
 			toolsAndPlugins: "Tools and plugins",

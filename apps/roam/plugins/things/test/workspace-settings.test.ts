@@ -50,6 +50,12 @@ it("finds a tool inside a folded group and restores the Global search on Back", 
 		await browser.wait(`document.querySelector('${MACHINES}') !== null`);
 		await browser.wait(`document.querySelector('[data-things-row="${provider}"]') !== null`);
 		const search = "[data-things-list] input[type=search]";
+		await browser.type(search, "preferences");
+		await browser.wait(
+			`document.querySelector("[data-things-list]")?.innerText.includes("No matching tools or plugin settings.")`,
+		);
+		assert.equal(await browser.text('[data-things-account-row="preferences"]'), "Preferences");
+		await browser.escape();
 		await browser.type(search, "images");
 		await browser.wait(`document.querySelector("[data-things-row]")?.innerText.includes("Model tools")`);
 		await browser.click("[data-things-row]");
