@@ -97,8 +97,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a session focus draws the session frame",
 		file: `${C}/coding-app.tsx`,
-		find: "if (session !== undefined) return <RoutedSessionFrame",
-		replace: "if (false) return <RoutedSessionFrame",
+		find: "if (session !== undefined) return <SessionGrid",
+		replace: "if (false) return <SessionGrid",
 		tests: APP_COMPONENT,
 	},
 	{
