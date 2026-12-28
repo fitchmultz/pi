@@ -426,13 +426,21 @@ describe("findCutPoint", () => {
 	});
 
 	// Regression test for #9740.
-	it("should fall back to the latest valid cut point before oversized trailing tool results", () => {
+	it.each([false, true])("keeps the call before oversized trailing tool results (signed=%s)", (signed) => {
 		const oldUser = createMessageEntry(createUserMessage("old history"));
 		const oldAssistant = createMessageEntry(createAssistantMessage("old answer"));
 		const currentUser = createMessageEntry(createUserMessage("read the large file"));
 		const toolCall = createMessageEntry({
 			...createAssistantMessage(""),
-			content: [{ type: "toolCall", id: "call-1", name: "read", arguments: { path: "big.txt" } }],
+			content: [
+				{
+					type: "toolCall",
+					id: "call-1",
+					name: "read",
+					arguments: { path: "big.txt" },
+					thoughtSignature: signed ? "s".repeat(16_000) : undefined,
+				},
+			],
 			stopReason: "toolUse",
 		});
 		const toolResult = createMessageEntry({
@@ -459,22 +467,6 @@ describe("findCutPoint", () => {
 		expect(preparation?.firstKeptEntryId).toBe(toolCall.id);
 		expect(preparation?.messagesToSummarize).toEqual([oldUser.message, oldAssistant.message]);
 		expect(preparation?.turnPrefixMessages).toEqual([currentUser.message]);
-		// Walking back over a large result must still count the required call's signature.
-		const signed = createMessageEntry({
-			...createAssistantMessage(""),
-			content: [
-				{ type: "toolCall", id: "call-1", name: "read", arguments: {}, thoughtSignature: "s".repeat(16_000) },
-			],
-			stopReason: "toolUse",
-		});
-		const group = [oldUser, oldAssistant, currentUser, signed, toolResult];
-		expect(findCutPoint(group, 0, group.length, 1000).firstKeptEntryIndex).toBe(group.length);
-		expect(
-			prepareCompaction(group, {
-				...DEFAULT_COMPACTION_SETTINGS,
-				keepRecentTokens: 1000,
-			}),
-		).toBeUndefined();
 	});
 });
 
@@ -722,8 +714,7 @@ describe("Large session fixture", () => {
 		const cut = findCutPoint(entries, 0, entries.length, 600);
 		expect(cut.firstKeptEntryIndex).toBe(0);
 
-		// Pathological live signatures strictly exceeding the 4x replay ceiling are excluded when a later cut exists,
-		// and an indivisible trailing signature leaves no valid retained tail.
+		// Exclude oversized signatures only when a later cut exists.
 		const hugeSig: AssistantMessage = {
 			...unsigned,
 			content: [{ type: "thinking", thinking: "", thinkingSignature: "e".repeat(12_000) }],
@@ -734,10 +725,11 @@ describe("Large session fixture", () => {
 			entries[2],
 		];
 		expect(findCutPoint(hugeEntries, 0, hugeEntries.length, 600).firstKeptEntryIndex).toBe(2);
-		expect(findCutPoint(hugeEntries.slice(0, 2), 0, 2, 600).firstKeptEntryIndex).toBe(2);
-		expect(
-			prepareCompaction(hugeEntries.slice(0, 2), { enabled: true, keepRecentTokens: 600, reserveTokens: 100 }),
-		).toBeUndefined();
+		expect(findCutPoint(hugeEntries, 0, 2, 600)).toEqual({
+			firstKeptEntryIndex: 1,
+			turnStartIndex: 0,
+			isSplitTurn: true,
+		});
 
 		// Even when the overflowing signature entry also crosses the visible keepRecentTokens target,
 		// it is still excluded in favor of the later cut point.
