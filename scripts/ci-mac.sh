@@ -48,9 +48,11 @@ restore_cached_node_modules() {
 		rm -rf -- "$rel"
 		if ! mkdir -p -- "$(dirname "$rel")" || ! /bin/cp -cR "$trees_root/$rel" "$rel"; then
 			rm -rf -- "$rel"
-			for prev in "${restored[@]}"; do
-				rm -rf -- "$prev"
-			done
+			if (( ${#restored[@]} > 0 )); then
+				for prev in "${restored[@]}"; do
+					rm -rf -- "$prev"
+				done
+			fi
 			return 1
 		fi
 		restored+=("$rel")
