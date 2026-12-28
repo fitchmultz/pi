@@ -208,7 +208,12 @@ impl<T: io::Read + std::os::fd::AsRawFd> Pipe for T {}
 
 /// Read `pipe` until it ends, `on_data` returns false, or `stop` is set (looked at every 100 ms, also while no output
 /// arrives); the pipe closes when this returns.
-pub fn read_pipe(mut pipe: impl Pipe, stop: &AtomicBool, mut on_data: impl FnMut(&[u8]) -> bool) {
+pub(super) fn read_until(
+    mut pipe: impl Pipe,
+    stop: &AtomicBool,
+    stop_if_idle: &AtomicBool,
+    mut on_data: impl FnMut(&[u8]) -> bool,
+) {
     let fd = pipe.as_raw_fd();
     // SAFETY: fcntl on a descriptor this thread owns.
     unsafe {
@@ -224,6 +229,9 @@ pub fn read_pipe(mut pipe: impl Pipe, stop: &AtomicBool, mut on_data: impl FnMut
         };
         // SAFETY: one valid pollfd.
         let ready = unsafe { libc::poll(&mut poll, 1, 100) };
+        if ready == 0 && stop_if_idle.load(Ordering::SeqCst) {
+            return;
+        }
         if ready == 0
             || (ready < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted)
         {
@@ -395,6 +403,91 @@ pub fn spawn(
     launch: &Launch,
     stdin: Input,
 ) -> io::Result<(Child, Group)> {
+    let mut command = piped(program, args, launch, stdin, Stdio::piped(), Stdio::piped());
+    let _spawn = spawn_guard();
+    let child = command.spawn()?;
+    let session = group(&child);
+    Ok((child, session))
+}
+
+/// Both writers share a pipe so stderr and stdout retain their kernel write order.
+pub fn spawn_merged(
+    program: &str,
+    args: &[String],
+    launch: &Launch,
+    stdin: Input,
+    record: impl FnOnce(u32) -> io::Result<()> + Send,
+) -> io::Result<(Child, Group, io::PipeReader)> {
+    use std::io::{Read, Write};
+    use std::os::fd::AsRawFd;
+    use std::os::unix::net::UnixStream;
+
+    let (read, write) = io::pipe()?;
+    let mut command = piped(
+        program,
+        args,
+        launch,
+        stdin,
+        write.try_clone()?.into(),
+        write.into(),
+    );
+    // Command::spawn waits for exec. A separate thread acknowledges the pid only after it is on disk.
+    // If the holder disappears before that, the child reads EOF and never runs user code.
+    let (mut parent, child) = UnixStream::pair()?;
+    let parent_fd = parent.as_raw_fd();
+    // SAFETY: after fork use only async-signal-safe calls on the private socket pair. The child closes its
+    // inherited copy of the parent endpoint; Rust never drops that endpoint in this child (exec or _exit).
+    unsafe {
+        command.pre_exec(move || {
+            libc::close(parent_fd);
+            let fd = child.as_raw_fd();
+            let pid = libc::getpid();
+            let mut ack = 0u8;
+            if libc::write(fd, (&raw const pid).cast(), size_of::<libc::pid_t>())
+                != size_of::<libc::pid_t>() as isize
+                || libc::read(fd, (&raw mut ack).cast(), 1) != 1
+                || ack != b'G'
+            {
+                return Err(io::Error::from_raw_os_error(libc::ECANCELED));
+            }
+            Ok(())
+        });
+    }
+    let child = std::thread::scope(|scope| {
+        let recording = std::thread::Builder::new().spawn_scoped(scope, move || {
+            let mut pid = [0; 4];
+            if parent.read_exact(&mut pid).is_ok() {
+                let pid = libc::pid_t::from_ne_bytes(pid);
+                // SAFETY: query the child blocked in pre_exec. No user program may run in the holder's session.
+                if unsafe { libc::getsid(pid) } != pid {
+                    return Err(io::Error::other("job has no isolated session"));
+                }
+                record(pid as u32)?;
+                parent.write_all(b"G")?;
+            }
+            Ok::<_, io::Error>(())
+        })?;
+        let result = {
+            let _spawn = spawn_guard();
+            command.spawn()
+        };
+        // An error before pre_exec still has to wake the receiving thread.
+        drop(command);
+        recording.join().unwrap()?;
+        result
+    })?;
+    let session = group(&child);
+    Ok((child, session, read))
+}
+
+fn piped(
+    program: &str,
+    args: &[String],
+    launch: &Launch,
+    stdin: Input,
+    stdout: Stdio,
+    stderr: Stdio,
+) -> Command {
     let mut command = Command::new(program);
     command
         .current_dir(launch.cwd)
@@ -402,15 +495,10 @@ pub fn spawn(
             Input::Null => Stdio::null(),
             Input::Pipe => Stdio::piped(),
         })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stdout(stdout)
+        .stderr(stderr);
     configure(&mut command, args, launch.env, launch.inherit_env);
-    let child = {
-        let _spawn = spawn_guard();
-        command.spawn()?
-    };
-    let group = group(&child);
-    Ok((child, group))
+    command
 }
 
 /// Start `program` outside every group of the daemon's, for a process that outlives it (a kept terminal's holder): a
@@ -611,6 +699,86 @@ pub fn wait_for_exit(child: &mut Child) -> io::Result<()> {
         if error.kind() != io::ErrorKind::Interrupted {
             return Err(error);
         }
+    }
+}
+
+pub fn exit_signal(status: ExitStatus) -> Option<u32> {
+    status.signal().map(|signal| signal as u32)
+}
+
+pub fn process_alive(pid: u32) -> bool {
+    // SAFETY: signal zero only checks process existence and permissions.
+    unsafe {
+        libc::kill(pid as i32, 0) == 0
+            || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
+}
+
+/// The kernel's birth stamp, not wall time at the daemon: a pid may have been reused since a holder died.
+#[cfg(target_vendor = "apple")]
+pub fn process_stamp(pid: u32) -> Option<u64> {
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
+    // SAFETY: the buffer is correctly aligned and sized for this flavor; use only a complete result.
+    unsafe {
+        if libc::proc_pidinfo(
+            pid as i32,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        ) != size
+        {
+            return None;
+        }
+        let info = info.assume_init();
+        Some(info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec)
+    }
+}
+
+#[cfg(not(target_vendor = "apple"))]
+pub fn process_stamp(pid: u32) -> Option<u64> {
+    // proc_pid_stat(5): field 22 (starttime), following the parenthesized comm, which may contain ')'.
+    let stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
+    let fields = stat.rsplit(|&b| b == b')').next()?;
+    std::str::from_utf8(fields)
+        .ok()?
+        .split_ascii_whitespace()
+        .nth(19)?
+        .parse()
+        .ok()
+}
+
+/// A stale record is not authority to signal a pid. Check the original leader, then each session member.
+pub fn end_orphan(pid: u32, stamp: u64) {
+    let Ok(sid) = i32::try_from(pid) else { return };
+    if sid <= 1 {
+        return;
+    }
+    // A surviving session still owns its id after its leader exited. If the id has a new leader, even a leader
+    // with the same numeric pid, it is no longer our session. An inaccessible live leader is not proof of death.
+    let original = || match process_stamp(pid) {
+        Some(actual) => {
+            // SAFETY: getsid only queries the session id.
+            actual == stamp && unsafe { libc::getsid(sid) } == sid
+        }
+        None => !process_alive(pid),
+    };
+    let mut last = Vec::new();
+    for _ in 0..8 {
+        if !original() {
+            return;
+        }
+        let members = session_members(sid);
+        if members.is_empty() || members == last {
+            return;
+        }
+        for &member in &members {
+            if process_stamp(member as u32).is_some_and(|birth| birth >= stamp) && original() {
+                kill_member(member, sid);
+            }
+        }
+        last = members;
     }
 }
 

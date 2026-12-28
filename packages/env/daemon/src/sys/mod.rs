@@ -11,6 +11,30 @@ mod windows;
 #[cfg(windows)]
 pub use windows::*;
 
+/// Interrupt a command reader promptly on cancellation, even if data keeps arriving.
+pub fn read_pipe(
+    pipe: impl Pipe,
+    stop: &std::sync::atomic::AtomicBool,
+    on_data: impl FnMut(&[u8]) -> bool,
+) {
+    read_until(pipe, stop, stop, on_data)
+}
+
+/// After exit, finish all pending disk writes and drain to EOF. Only abandon a silent inherited pipe:
+/// a slow log write between reads is not a period of pipe silence.
+pub fn drain_pipe(
+    pipe: impl Pipe,
+    exited: &std::sync::atomic::AtomicBool,
+    on_data: impl FnMut(&[u8]) -> bool,
+) {
+    read_until(
+        pipe,
+        &std::sync::atomic::AtomicBool::new(false),
+        exited,
+        on_data,
+    )
+}
+
 /// Where and with which environment a program starts.
 pub struct Launch<'a> {
     pub cwd: &'a str,

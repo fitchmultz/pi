@@ -21,8 +21,9 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_ACCESS_DENIED, ERROR_IO_PENDING, FALSE, FILETIME, GENERIC_READ,
-    GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, LocalFree, TRUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_ACCESS_DENIED, ERROR_IO_PENDING,
+    FALSE, FILETIME, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, LocalFree, TRUE,
+    WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -375,14 +376,19 @@ fn result(handle: HANDLE, overlapped: &OVERLAPPED, wait: BOOL) -> io::Result<u32
 
 /// Read `pipe` until it ends, `on_data` returns false, or `stop` is set (looked at every 100 ms, also while no output
 /// arrives); the pipe closes when this returns.
-pub fn read_pipe(pipe: impl Pipe, stop: &AtomicBool, mut on_data: impl FnMut(&[u8]) -> bool) {
+pub(super) fn read_until(
+    pipe: impl Pipe,
+    stop: &AtomicBool,
+    stop_if_idle: &AtomicBool,
+    mut on_data: impl FnMut(&[u8]) -> bool,
+) {
     let Ok(io) = Overlapped::new() else {
         return;
     };
     let handle = pipe.as_raw_handle() as HANDLE;
     let mut buffer = vec![0u8; 64 * 1024];
     while !stop.load(Ordering::SeqCst) {
-        let read = io.run(handle, stop, |overlapped| {
+        let read = io.run(handle, stop_if_idle, |overlapped| {
             // SAFETY: the buffer outlives the operation, which `run` completes or cancels before returning.
             unsafe {
                 ReadFile(
@@ -775,6 +781,28 @@ pub fn spawn(
     launch: &Launch,
     stdin: Input,
 ) -> io::Result<(Child, Group)> {
+    spawn_piped(program, args, launch, stdin, false)
+}
+
+/// Both standard output handles write to the same pipe, as on Unix.
+pub fn spawn_merged(
+    program: &str,
+    args: &[String],
+    launch: &Launch,
+    stdin: Input,
+) -> io::Result<(Child, Group, File)> {
+    let (mut child, group) = spawn_piped(program, args, launch, stdin, true)?;
+    let output = child.stdout.take().unwrap();
+    Ok((child, group, output))
+}
+
+fn spawn_piped(
+    program: &str,
+    args: &[String],
+    launch: &Launch,
+    stdin: Input,
+    merge: bool,
+) -> io::Result<(Child, Group)> {
     let (our_stdin, their_stdin) = match stdin {
         Input::Null => (None, null_device()?),
         Input::Pipe => {
@@ -783,13 +811,36 @@ pub fn spawn(
         }
     };
     let (our_stdout, their_stdout) = pipe(Flow::FromChild)?;
-    let (our_stderr, their_stderr) = pipe(Flow::FromChild)?;
+    let (our_stderr, their_stderr) = if merge {
+        let mut duplicate = std::ptr::null_mut();
+        // SAFETY: duplicate a live handle into this process, inheritable like the original, owned on success.
+        let handle = unsafe {
+            let process = GetCurrentProcess();
+            if DuplicateHandle(
+                process,
+                their_stdout.as_raw_handle() as HANDLE,
+                process,
+                &mut duplicate,
+                0,
+                TRUE,
+                DUPLICATE_SAME_ACCESS,
+            ) == FALSE
+            {
+                return Err(io::Error::last_os_error());
+            }
+            OwnedHandle::from_raw_handle(duplicate as _)
+        };
+        (None, handle)
+    } else {
+        let (ours, theirs) = pipe(Flow::FromChild)?;
+        (Some(ours), theirs)
+    };
     let handles =
         [&their_stdin, &their_stdout, &their_stderr].map(|handle| handle.as_raw_handle() as HANDLE);
     let (mut child, group) = start(program, args, launch, Streams::Handles(&handles))?;
     child.stdin = our_stdin;
     child.stdout = Some(our_stdout);
-    child.stderr = Some(our_stderr);
+    child.stderr = our_stderr;
     Ok((child, group))
 }
 
@@ -1532,6 +1583,25 @@ fn processes() -> Vec<(u32, u32)> {
 /// Exit codes are unsigned 32-bit values on Windows (an access violation is 3221225477).
 pub fn exit_code(status: ExitStatus) -> i64 {
     i64::from(status.code().unwrap_or(1) as u32)
+}
+
+pub fn exit_signal(_status: ExitStatus) -> Option<u32> {
+    None
+}
+
+pub fn process_alive(pid: u32) -> bool {
+    // SAFETY: query a process and close the handle before returning.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+        if handle.is_null() {
+            return false;
+        }
+        let mut code = 0;
+        let alive = GetExitCodeProcess(handle, &mut code) != FALSE
+            && code == windows_sys::Win32::Foundation::STILL_ACTIVE as u32;
+        CloseHandle(handle);
+        alive
+    }
 }
 
 /// Windows listings keep the file system's order; nothing sorts by raw names.

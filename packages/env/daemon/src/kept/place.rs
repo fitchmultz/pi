@@ -110,6 +110,34 @@ pub fn valid_id(id: &str) -> bool {
     id.len() == ID_LENGTH && id.bytes().all(|byte| ID_ALPHABET.contains(&byte))
 }
 
+pub fn job_file_id(scope: &str, id: &str) -> String {
+    // Fit the original terminal socket budget: changing it moves the runtime folder for some TMPDIRs.
+    format!(
+        "j-{}",
+        &hash_prefix(&format!("job\0{scope}\0{id}"))[..ID_LENGTH - 2]
+    )
+}
+
+pub fn valid_job_id(id: &str) -> bool {
+    (1..=200).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b))
+}
+
+pub fn valid_job_file_id(id: &str) -> bool {
+    id.strip_prefix("j-").is_some_and(|hash| {
+        hash.len() == ID_LENGTH - 2
+            && hash
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    })
+}
+
+pub fn claim(folder: &Path, id: &str) -> PathBuf {
+    folder.join(format!("{id}.claim"))
+}
+
 /// The holder's metadata file (docs/protocol.md).
 pub fn metadata(folder: &Path, id: &str) -> PathBuf {
     folder.join(format!("{id}.json"))
@@ -123,7 +151,11 @@ pub fn metadata_draft(folder: &Path, id: &str) -> PathBuf {
 /// Remove a terminal's files.
 pub fn remove(folder: &Path, id: &str) {
     remove_address(folder, id);
-    for path in [metadata(folder, id), metadata_draft(folder, id)] {
+    for path in [
+        metadata(folder, id),
+        metadata_draft(folder, id),
+        claim(folder, id),
+    ] {
         let _ = fs::remove_file(path);
     }
     // Only the last holder succeeds. A new holder retries if this wins the race with its bind.
@@ -132,13 +164,22 @@ pub fn remove(folder: &Path, id: &str) {
 
 /// The ids of the terminals with files in `folder`, sorted.
 pub fn ids(folder: &Path) -> Vec<String> {
+    entries(folder, valid_id)
+}
+
+pub fn job_ids(folder: &Path) -> Vec<String> {
+    entries(folder, valid_job_file_id)
+}
+
+fn entries(folder: &Path, valid: fn(&str) -> bool) -> Vec<String> {
     let mut ids: Vec<String> = fs::read_dir(folder)
         .map(|entries| {
             entries
                 .filter_map(|entry| {
                     let name = entry.ok()?.file_name().into_string().ok()?;
                     let (id, extension) = name.split_once('.')?;
-                    (matches!(extension, "sock" | "json") && valid_id(id)).then(|| id.to_string())
+                    (matches!(extension, "sock" | "json" | "claim") && valid(id))
+                        .then(|| id.to_string())
                 })
                 .collect()
         })
@@ -159,6 +200,17 @@ mod tests {
         assert!(!valid_id("../aaaaaaaaaa"));
         assert!(!valid_id("aaaaaaaaaaa"));
         assert_ne!(new_id(), id);
+    }
+
+    #[test]
+    fn jobs_fit_the_terminal_socket_budget_without_becoming_terminals() {
+        let id = job_file_id("scope", "a:b");
+        assert_eq!(id.len(), ID_LENGTH);
+        assert!(valid_job_file_id(&id));
+        assert!(!valid_id(&id));
+        assert_ne!(id, job_file_id("other", "a:b"));
+        assert!(!valid_job_id("../escape"));
+        assert!(!valid_job_id(&"a".repeat(201)));
     }
 
     #[test]

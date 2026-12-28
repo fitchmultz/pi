@@ -39,7 +39,7 @@ does not parse gets an `EINVAL` error; framing errors end the connection.
 | 1 | request | client → daemon | `json.op` names the operation |
 | 2 | result | daemon → client | success of request `id`; the request is finished |
 | 3 | error | daemon → client | failure of request `id`; the request is finished |
-| 4 | event | daemon → client | progress of a running request (`exec`, `pty`, `ptyAttach` and `process` output, `watch` changes), not finishing it |
+| 4 | event | daemon → client | progress of a running request (`exec`, `pty`, `ptyAttach`, `jobAttach` and `process` output, `watch` changes), not finishing it |
 | 5 | cancel | client → daemon | cancel request `id`; see below |
 | 6 | ping | both | liveness; the receiver ignores it |
 
@@ -57,12 +57,12 @@ A cancel names one request. The daemon registers each request before running it,
 request is never lost. `exec`, `pty` and `process` kill the command's process group and finish with `aborted`; `{ mode: "kill" }` kills
 without aborting, so the command finishes with the killed process's status, as `cleanup()` does. `scanLines` stops
 between chunks and `listFiles` between entries, with `aborted`. `watch` stops and finishes with `{}`. Other operations
-are short and finish normally. Cancelling `ptyAttach` or a `pty` with `keep`, in either mode, only detaches: the
-request finishes with `aborted` and the program keeps running.
+are short and finish normally. Cancelling `ptyAttach`, `jobAttach` or a `pty` with `keep`, in either mode, only detaches: the request finishes with `aborted` and the program keeps running.
 
 ## Scheduling
 
-File operations run on a fixed pool of worker threads; `exec`, `pty`, `process` and `watch` run on their own threads.
+File operations run on a fixed pool of worker threads; `exec`, `pty`, `process`, `watch`, `jobStart`, `jobAttach`,
+`jobCancel` and `jobRemove` run on their own threads.
 `ptyWrite`, `ptyResize`, `ptyForeground`, `processWrite` and `processCloseStdin` are answered in arrival order by the
 thread that reads frames, so keystrokes and protocol messages never swap. Chunk writes to one handle run in arrival order; staged chunks carry their offset instead. Results, errors, pings and `watch` events are sent before queued
 command output, and results with payloads above 64 KiB queue behind output too, so a slow link delays bulk data, not
@@ -74,7 +74,7 @@ count toward the post-exit silence grace period.
 
 Each side sends `ping` every 5 seconds. The daemon kills every process group it started and exits after 30 seconds
 without receiving any bytes, when stdin ends, or on `SIGTERM`, `SIGINT` or `SIGHUP`. A dropped connection or a
-stopped daemon therefore stops remote commands, except kept terminals, whose attachments only detach. On Windows, a terminated daemon cannot clean up, but the job
+stopped daemon therefore stops remote commands, except kept terminals and kept jobs, whose attachments only detach. On Windows, a terminated daemon cannot clean up, but the job
 objects of running `exec` commands, `process` programs and `pty` terminals (not kept ones) end with it, with everything
 these started; a packaged
 app's children (other than those of the Store's PowerShell and of WinGet) leave every job and keep running, as does a
@@ -92,7 +92,7 @@ places Pi's folders there ([paths.md](paths.md)); `tmpdir` follows the remote No
 `driveCwds` (Windows' `=C:` variables) are what Node's `path.resolve` falls back to for drive-relative paths. `exe` is
 the full path of the running binary, which a client runs to start its other modes (`pi-env http`); older daemons omit
 it, and so does a system that cannot tell. `features` lists operations added to protocol 1 after its first release
-(`listFiles`, `process`, `fsyncdir`, `search`, `pty`, `keptPty`, `stagedWrite`); older daemons omit the field and refuse those operations as
+(`listFiles`, `process`, `fsyncdir`, `search`, `pty`, `keptPty`, `keptJobs`, `stagedWrite`); older daemons omit the field and refuse those operations as
 unknown, so clients check it first. `pty` marks a daemon that runs terminals on every system: Unix daemons always did,
 Windows daemons before it answered `pty` with `ENOTSUP`. Sessions of `pi-env agent` also list `forwards`; `serve` never does.
 
@@ -319,6 +319,93 @@ While a `process` request runs, `processWrite { target }` writes its payload to 
 request. Both return `{}` at once; input is queued and written in order, waiting while the program does not read it.
 Input queued after `processCloseStdin` is dropped; once stdin is closed, and once the program has ended, both fail
 with `EBADF`.
+
+## Kept jobs
+
+With feature `keptJobs`, a non-interactive command can run detached from the connection under a holder process
+(`pi-env hold-job <folder> <fileId>`), writing merged raw stdout and stderr bytes to a caller-chosen log file. A later
+connection can inspect it, read byte ranges from its log, attach for replay and live output, wait for completion,
+cancel it, or remove its runtime record.
+
+Each job is identified by `(scope, id)` where `id` matches `^[A-Za-z0-9_.:-]{1,200}$`. Holders live in the same
+private runtime and scope folders as kept terminals ("Where holders live"), under deterministic file IDs
+`j-<10 hex>` derived from `SHA-256("job\0<scope>\0<id>")` (so `ptyList` ignores them and socket paths stay within
+the same length limit). Each job uses `<fileId>.claim` (an exclusively locked claim file), `<fileId>.json` (atomic
+metadata), and `<fileId>.sock` (or the per-user named pipe on Windows).
+
+The `KeptJob` descriptor reports the process and its output so far:
+
+```json
+{
+  "id": "caller-chosen-job-id",
+  "pid": 1235,
+  "tag": null,
+  "state": "running",
+  "startedAt": 1700000000000,
+  "endedAt": null,
+  "end": 0,
+  "logPath": "/abs/path/to/output.log",
+  "exitCode": null,
+  "signal": null,
+  "error": null
+}
+```
+
+`state` is one of `starting`, `running`, `exited`, `timed_out`, `cancelled`, or `failed`. `pid` is `null` while
+`starting` or after a spawn failure. `exitCode` follows `exec` semantics (including `128 + signal` on Unix); `signal`
+is the POSIX signal number or `null` on normal exit and Windows. `end` is the number of output bytes flushed to
+`logPath`. `error` carries diagnostics only for `failed` jobs.
+
+`jobStart { scope, id, cwd, command | argv, env?, inheritEnv?, shellPath?, timeoutMs?, logPath, tag? }` → `{ job }`.
+Takes exactly one of `command` (shell string) or `argv` (non-empty string array), plus absolute `cwd` and `logPath`;
+stdin is null. Starting is idempotent by `(scope, id)`: an atomic `.claim` lock ensures a second caller never spawns a
+duplicate process and instead receives the existing job descriptor. A fresh `jobStart` whose command fails to spawn
+records `state: "failed"` and rejects with `spawn_error`; the preserved `failed` record remains observable via
+`jobInfo`, `jobList`, and `jobAttach`, and subsequent idempotent `jobStart` calls for that `(scope, id)` return the
+preserved descriptor without re-running. Similarly, if a previously running job's holder died unexpectedly
+(interrupted), its stale record persists as `state: "failed"` and `jobStart` returns that descriptor rather than
+rerunning the command.
+
+The holder opens `logPath` read+write with create and truncate semantics without creating parent directories, using
+`O_NOFOLLOW` on Unix (refusing symlinks) and mode `0600` (tightening an existing file's permissions to `0600`). Stdout
+and stderr raw bytes are merged in arrival order, `end` advances only after bytes are written, and `sync_all` runs
+before recording any terminal state. `logPath` is never deleted by `jobCancel`, `jobRemove`, or holder expiry.
+
+When the leader exits (exit code 0 or nonzero -> `exited`), the holder kills any remaining descendants in its process
+group or job object. `timeoutMs` is measured from successful spawn; reaching it kills the process tree and records
+`timed_out` regardless of the leader's exit status.
+
+`jobInfo { scope, id }` → `{ job }`: returns the current descriptor, or `ENOENT` for an unknown id.
+
+`jobAttach { scope, id, from?, output? }` streams `{ kind: "attached", job, from, end }` first, then `{ kind: "output", offset }`
+events carrying raw payload bytes from `from` (default `0`) through replay and live output, and finishes with result
+`{ job }` once the job reaches a terminal state and all output through `end` has been delivered. `from > end` fails
+with `ERANGE`. With `output: false` (used by `waitJob`), the daemon sends only `attached` and the final result.
+Cancelling `jobAttach` or losing the connection only detaches: the job keeps running. A holder dying before the job
+finishes ends live attachments with `ECONNRESET`.
+
+`jobList { scope }` → `{ jobs }`: returns the scope's kept jobs sorted by `startedAt` ascending, including terminal and
+stale records until removed or expired.
+
+`jobLog { scope, id, offset?, length? }` → `{ offset, end, eof }` with raw payload bytes: positional read from the
+job's log. `offset` defaults to `0`; `length` defaults to 256 KiB and is capped at 1 MiB. `eof` reports whether
+`offset + payload.length >= end`. `offset > end` fails with `ERANGE`.
+
+`jobCancel { scope, id }` → `{ job }`: kills the job's process tree, waits for exit and log flush, and records
+`cancelled`. Calling `jobCancel` on an already terminal job is idempotent and preserves its existing terminal state.
+
+`jobRemove { scope, id }` → `{}`: allowed only for terminal jobs (active jobs must be cancelled first). Exits the
+holder and removes `.json`, `.sock`, and `.claim`, leaving `logPath` intact. Unknown ids fail with `ENOENT`.
+
+Terminal holders linger for 24 hours (`ENDED_LIFETIME`) before exiting on their own. If a holder dies while active
+(`starting`/`running`), the daemon serializes recovery on `.claim`, kills any verified orphaned session/process group,
+and persists the record as interrupted `state: "failed"` so it remains observable and cannot be rerun under the same
+`(scope, id)`; if a holder dies after reaching a terminal state, its recorded terminal state is preserved until
+`jobRemove` or expiry.
+
+The daemon talks to a job holder using the same internal framing as kept terminals: first frame
+`{ protocol: 1, scope, id, op, ... }` with `op` one of `info`, `attach` (`from`, `output`), `log` (`offset`, `length`),
+`cancel`, or `remove`.
 
 ## Forwards (agent only)
 

@@ -8,6 +8,8 @@
 
 mod attachment;
 mod holder;
+mod job_holder;
+pub mod jobs;
 mod place;
 
 #[cfg(unix)]
@@ -22,6 +24,7 @@ use windows::*;
 
 pub use attachment::Attachment;
 pub use holder::main as hold;
+pub use job_holder::main as hold_job;
 
 use crate::errors::Failure;
 use crate::exec::Control;
@@ -35,6 +38,9 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::thread;
 use std::time::Duration;
+
+/// Kept programs remain reachable for one day after exit.
+const ENDED_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// The version of the daemon's protocol with its holders, which may be of another release.
 const PROTOCOL: u64 = 1;
@@ -66,7 +72,7 @@ pub fn start(
     let folder = place::scope_path(scope);
     let terminal = place::new_id();
     check_address(&folder, &terminal)?;
-    start_holder(&folder, &terminal, json)?;
+    start_holder("hold", &folder, &terminal, json)?;
     let stream = connect(&folder, &terminal).map_err(|error| {
         Failure::new(
             "spawn_error",
@@ -86,11 +92,11 @@ pub fn start(
 
 /// Start `pi-env hold` outside the daemon's groups (`sys::spawn_detached`), so neither the daemon's exit nor its
 /// killing of what it started reaches it; it reads the request on stdin and answers one line once the program runs.
-fn start_holder(folder: &Path, terminal: &str, json: &Value) -> Result<(), Failure> {
+fn start_holder(mode: &str, folder: &Path, terminal: &str, json: &Value) -> Result<(), Failure> {
     let failed = |error: io::Error| Failure::new("spawn_error", error.to_string());
     let executable = std::env::current_exe().map_err(failed)?;
     let args = [
-        "hold".to_string(),
+        mode.to_string(),
         folder.to_string_lossy().into_owned(),
         terminal.to_string(),
     ];
@@ -112,7 +118,7 @@ fn start_holder(folder: &Path, terminal: &str, json: &Value) -> Result<(), Failu
     // The holder is this process's child until it exits: reaped by a thread of its own, it leaves no zombie.
     let _ = thread::Builder::new().spawn(move || child.wait());
     let report: Value = serde_json::from_slice(&line).unwrap_or(Value::Null);
-    if report["pid"].is_u64() {
+    if report["pid"].is_u64() || report["existing"] == true {
         return Ok(());
     }
     if let Some(error) = report["error"].as_object() {
@@ -125,8 +131,8 @@ fn start_holder(folder: &Path, terminal: &str, json: &Value) -> Result<(), Failu
         ));
     }
     Err(match written {
-        Some(false) => Failure::new("spawn_error", "the kept terminal's holder took no request"),
-        _ => Failure::new("spawn_error", "the kept terminal's holder did not start"),
+        Some(false) => Failure::new("spawn_error", "the holder took no request"),
+        _ => Failure::new("spawn_error", "the holder did not start"),
     })
 }
 

@@ -1,0 +1,782 @@
+//! `pi-env hold-job`: one detached owner of a process group and its durable, byte-addressed output.
+
+use super::{
+    ENDED_LIFETIME, Listener, PROTOCOL, Stream, detach_stdio, jobs, place, prepare_holder,
+};
+use crate::errors::Failure;
+use crate::exec::{self, Ending, ExecRequest, Groups, Message, Registered};
+use crate::frame::{self, ERROR, EVENT, Frame, REQUEST, RESULT};
+use crate::sys::{self, Input, Launch};
+use serde_json::{Value, json};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufReader, Write};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const INTERRUPTED: &str = "job holder exited unexpectedly";
+const CHUNK: u64 = 256 * 1024;
+const LOG_LIMIT: u64 = 1024 * 1024;
+
+struct State {
+    job: Value,
+    sending: usize,
+    closing: bool,
+}
+
+impl State {
+    fn ended(&self) -> bool {
+        !self.job["endedAt"].is_null()
+    }
+    fn end(&self) -> u64 {
+        self.job["end"].as_u64().unwrap()
+    }
+}
+
+struct Holder {
+    folder: PathBuf,
+    file: String,
+    scope: String,
+    log_path: String,
+    log: Option<Mutex<File>>,
+    state: Mutex<State>,
+    changed: Condvar,
+    events: Sender<Message>,
+}
+
+struct Running {
+    groups: Groups,
+    registered: Registered,
+    deadline: Option<Instant>,
+    stop: Arc<AtomicBool>,
+    reader: thread::JoinHandle<io::Result<()>>,
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+fn failed(e: io::Error) -> Failure {
+    Failure::new("spawn_error", e.to_string())
+}
+
+fn report(value: Value) {
+    let mut stdout = io::stdout();
+    let _ = writeln!(stdout, "{value}");
+    let _ = stdout.flush();
+    detach_stdio();
+}
+
+pub fn main(args: &[String]) -> i32 {
+    let [folder, file] = args else {
+        return 2;
+    };
+    let request: Value = match serde_json::from_reader(io::stdin()) {
+        Ok(request) => request,
+        Err(_) => return 2,
+    };
+    prepare_holder();
+    match run(PathBuf::from(folder), file, request) {
+        Ok(()) => 0,
+        Err(error) => {
+            report(json!({"error":error.to_json()}));
+            1
+        }
+    }
+}
+
+enum LogMode {
+    New,
+    Interrupted,
+    Finished,
+}
+
+fn open_log(path: &str, mode: LogMode) -> io::Result<File> {
+    let fresh = matches!(mode, LogMode::New);
+    let mut options = OpenOptions::new();
+    options
+        .read(true)
+        .write(!matches!(mode, LogMode::Finished))
+        .create(fresh);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let log = options.open(path)?;
+    if !log.metadata()?.is_file() {
+        return Err(io::Error::other("job log must be a regular file"));
+    }
+    if fresh {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            log.set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
+        log.set_len(0)?;
+    }
+    Ok(log)
+}
+
+fn remaining(ended_at: u64, current: u64) -> Duration {
+    ENDED_LIFETIME.saturating_sub(Duration::from_millis(current.saturating_sub(ended_at)))
+}
+
+/// Only a missing record permits a launch. A replacement holder serves the original log, even if it died before
+/// reporting the spawn. An interrupted job's actual file length is the last committed output boundary we have.
+fn restore(mut job: Value, scope: &str, id: &str, file: &str) -> Result<Value, Failure> {
+    if job["scope"] != scope || job["id"] != id || job["fileId"] != file {
+        return Err(jobs::unknown());
+    }
+    if job["end"].as_u64().is_none() || !job["logPath"].is_string() {
+        return Err(Failure::new("EIO", "invalid job metadata"));
+    }
+    if matches!(job["state"].as_str(), Some("running" | "starting")) {
+        #[cfg(unix)]
+        if let Some(pid) = job["pid"].as_u64().and_then(|n| u32::try_from(n).ok())
+            && let Some(stamp) = job["stamp"].as_u64()
+        {
+            sys::end_orphan(pid, stamp);
+        }
+        job["state"] = json!("failed");
+        job["error"] = json!(INTERRUPTED);
+        job["endedAt"] = json!(now());
+    } else if job["endedAt"].as_u64().is_none() {
+        return Err(Failure::new("EIO", "invalid job end time"));
+    }
+    let Some(fields) = job.as_object_mut() else {
+        return Err(jobs::unknown());
+    };
+    for field in ["scope", "fileId", "holder", "stamp"] {
+        fields.remove(field);
+    }
+    Ok(job)
+}
+
+fn run(folder: PathBuf, file: &str, json: Value) -> Result<(), Failure> {
+    let (scope, id) = jobs::key(&json)?;
+    let request = match json["op"].as_str() {
+        Some("recover") => None,
+        Some("jobStart") => Some(jobs::validate(&json)?),
+        _ => return Err(Failure::new("EINVAL", "invalid job holder request")),
+    };
+    if !place::valid_job_file_id(file) || place::job_file_id(scope, id) != file {
+        return Err(Failure::new("EINVAL", "wrong kept job file id"));
+    }
+    place::claim_folder(&folder, scope)?;
+    let Some(mut claim) = jobs::claim(&folder, file)? else {
+        report(json!({"existing":true}));
+        return Ok(());
+    };
+    let old = jobs::metadata(&folder, file)?;
+    let fresh = old.is_none();
+    let interrupted = old
+        .as_ref()
+        .is_some_and(|job| matches!(job["state"].as_str(), Some("starting" | "running")));
+    let mut job = match old {
+        Some(old) => restore(old, scope, id, file)?,
+        None if request.is_none() => {
+            place::remove(&folder, file);
+            return Err(jobs::unknown());
+        }
+        None => {
+            json!({"id":id,"tag":json["tag"],"pid":null,"state":"starting","startedAt":now(),"endedAt":null,"end":0,"logPath":json["logPath"],"exitCode":null,"signal":null,"error":null})
+        }
+    };
+    if let Some(end) = job["endedAt"].as_u64()
+        && remaining(end, now()).is_zero()
+    {
+        place::remove(&folder, file);
+        return Err(jobs::unknown());
+    }
+    let cleanup = |error| {
+        if !fresh {
+            return error;
+        }
+        place::remove(&folder, file);
+        error
+    };
+    claim
+        .set_len(0)
+        .and_then(|()| writeln!(claim, "{}", std::process::id()))
+        .map_err(|e| cleanup(failed(e)))?;
+    let listener = Listener::bind(&folder, file, scope).map_err(cleanup)?;
+    let log_path = crate::field(&job, "logPath")?.to_owned();
+    let mode = if fresh {
+        LogMode::New
+    } else if interrupted {
+        LogMode::Interrupted
+    } else {
+        LogMode::Finished
+    };
+    let (log, log_error) = match open_log(&log_path, mode) {
+        Ok(file) => {
+            if interrupted {
+                file.sync_all().map_err(failed)?;
+                job["end"] = json!(file.metadata().map_err(failed)?.len());
+            }
+            (Some(Mutex::new(file)), None)
+        }
+        Err(e) => (None, Some(failed(e))),
+    };
+    let (events, messages) = mpsc::channel();
+    let holder = Arc::new(Holder {
+        folder: folder.clone(),
+        file: file.into(),
+        scope: scope.into(),
+        log_path,
+        log,
+        state: Mutex::new(State {
+            job,
+            sending: 0,
+            closing: false,
+        }),
+        changed: Condvar::new(),
+        events,
+    });
+    holder
+        .persist(&holder.state.lock().unwrap())
+        .map_err(|e| cleanup(failed(e)))?;
+    let serving = holder.clone();
+    thread::Builder::new()
+        .spawn(move || serve(&serving, listener))
+        .map_err(|e| cleanup(failed(e)))?;
+    if !fresh {
+        report(json!({"existing":true}));
+    } else {
+        let result = match log_error {
+            Some(e) => Err(e),
+            None => launch(&holder, request.unwrap()),
+        };
+        match result {
+            Ok(running) => {
+                report(json!({"pid":holder.state.lock().unwrap().job["pid"]}));
+                collect(&holder, running, messages);
+            }
+            Err(error) => {
+                holder.finish("failed", None, Some(error.message.clone()));
+                report(json!({"error":Failure::new("spawn_error",error.message).to_json()}));
+            }
+        }
+    }
+    let state = holder.state.lock().unwrap();
+    drop(json);
+    let linger = remaining(state.job["endedAt"].as_u64().unwrap(), now());
+    let (mut state, _) = holder
+        .changed
+        .wait_timeout_while(state, linger, |s| !s.closing)
+        .unwrap();
+    if state.closing {
+        // The remove connection exits the holder after flushing its reply.
+        drop(state);
+        loop {
+            thread::park();
+        }
+    }
+    state.closing = true;
+    place::remove(&folder, file);
+    Ok(())
+}
+
+/// Spawn once, under the same reaping discipline as `process`. The single reader writes directly to disk:
+/// neither a slow disk nor a disconnected observer can grow an unbounded queue of output in memory.
+fn launch(holder: &Arc<Holder>, request: ExecRequest) -> Result<Running, Failure> {
+    let command = exec::resolve_command(&request)?;
+    let launch = Launch {
+        cwd: &request.cwd,
+        env: &command.env,
+        inherit_env: request.inherit_env,
+    };
+    let input = if command.stdin_command.is_some() {
+        Input::Pipe
+    } else {
+        Input::Null
+    };
+    let (mut child, group, pipe) = sys::spawn_merged(
+        &command.program,
+        &command.args,
+        &launch,
+        input,
+        #[cfg(unix)]
+        |pid| {
+            let state = holder.state.lock().unwrap();
+            let mut starting = state.job.clone();
+            starting["pid"] = json!(pid);
+            holder.write_metadata(starting)
+        },
+    )
+    .map_err(failed)?;
+    let started = Instant::now();
+    let deadline = request
+        .timeout
+        .and_then(|timeout| started.checked_add(timeout));
+    let pid = child.id();
+    let groups: Groups = Default::default();
+    let registered = exec::register(&groups, group);
+    let stop = Arc::new(AtomicBool::new(false));
+    let abandon = |mut child: sys::Child, e| {
+        stop.store(true, Ordering::SeqCst);
+        registered.end(&groups);
+        if sys::wait_for_exit(&mut child).is_ok() {
+            sys::kill_group_after_exit(pid);
+        }
+        let _ = child.wait();
+        failed(e)
+    };
+    let mut state = holder.state.lock().unwrap();
+    state.job["pid"] = json!(pid);
+    state.job["startedAt"] = json!(now());
+    if let (Some(command), Some(stdin)) = (command.stdin_command, child.stdin.take()) {
+        let stop = stop.clone();
+        let writer = thread::Builder::new().spawn(move || {
+            if let Ok(mut pipe) = sys::PipeWriter::new(stdin) {
+                pipe.write_all(command.as_bytes(), &stop);
+            }
+        });
+        if let Err(e) = writer {
+            return Err(abandon(child, e));
+        }
+    }
+    let reading = holder.clone();
+    let stopped = stop.clone();
+    let reader = thread::Builder::new().spawn(move || {
+        let mut result = Ok(());
+        sys::drain_pipe(pipe, &stopped, |bytes| {
+            result = reading.write(bytes);
+            result.is_ok()
+        });
+        let _ = reading.events.send(Message::Eof(0));
+        result
+    });
+    let reader = match reader {
+        Ok(reader) => reader,
+        Err(e) => return Err(abandon(child, e)),
+    };
+    let ending = Ending {
+        groups: groups.clone(),
+        registered,
+    };
+    if let Err((child, e)) = exec::start_waiter(child, Some(ending), holder.events.clone()) {
+        return Err(abandon(child, e));
+    }
+    state.job["state"] = json!("running");
+    if let Err(e) = holder.persist(&state) {
+        registered.kill(&groups);
+        let _ = holder.events.send(Message::Kill);
+        state.job["error"] = json!(e.to_string());
+    }
+    Ok(Running {
+        groups,
+        registered,
+        deadline,
+        stop,
+        reader,
+    })
+}
+
+fn collect(holder: &Holder, mut running: Running, messages: Receiver<Message>) {
+    let mut state = "exited";
+    let mut status = None;
+    let mut error = None;
+    let mut reader = Some(running.reader);
+    loop {
+        if status.is_some() && reader.is_none() {
+            break;
+        }
+        let now = Instant::now();
+        if running.deadline.is_some_and(|deadline| now >= deadline) {
+            running.deadline = None;
+            state = "timed_out";
+            running.registered.kill(&running.groups);
+        }
+        let wait = running.deadline.map_or(Duration::from_secs(3600), |until| {
+            until.saturating_duration_since(now)
+        });
+        match messages.recv_timeout(wait) {
+            Ok(Message::Cancel) if status.is_none() && state == "exited" => {
+                state = "cancelled";
+                running.deadline = None;
+                running.registered.kill(&running.groups);
+            }
+            Ok(Message::Exit(exit)) => {
+                running.deadline = None;
+                status = Some(exit.reap());
+                running.stop.store(true, Ordering::SeqCst);
+            }
+            Ok(Message::Eof(_)) => {
+                if let Some(reader) = reader.take()
+                    && let Err(e) = reader.join().unwrap()
+                {
+                    error = Some(e.to_string());
+                    running.registered.kill(&running.groups);
+                }
+            }
+            Ok(Message::Kill) => {
+                error = holder.state.lock().unwrap().job["error"]
+                    .as_str()
+                    .map(str::to_owned);
+            }
+            Ok(_) | Err(RecvTimeoutError::Timeout) => (),
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    running.stop.store(true, Ordering::SeqCst);
+    if let Some(reader) = reader
+        && let Err(e) = reader.join().unwrap()
+    {
+        error = Some(e.to_string());
+    }
+    let status = match status {
+        Some(Ok(status)) => Some(status),
+        Some(Err(e)) => {
+            error = Some(e);
+            None
+        }
+        None => None,
+    };
+    holder.finish(state, status, error);
+}
+
+impl Holder {
+    fn persist(&self, state: &State) -> io::Result<()> {
+        self.write_metadata(state.job.clone())
+    }
+
+    fn write_metadata(&self, mut meta: Value) -> io::Result<()> {
+        meta["scope"] = json!(self.scope);
+        meta["fileId"] = json!(self.file);
+        meta["holder"] = json!(std::process::id());
+        #[cfg(unix)]
+        if meta["endedAt"].is_null()
+            && let Some(pid) = meta["pid"].as_u64()
+        {
+            meta["stamp"] = json!(
+                sys::process_stamp(pid as u32)
+                    .ok_or_else(|| io::Error::other("cannot identify job leader"))?
+            );
+        }
+        let draft = place::metadata_draft(&self.folder, &self.file);
+        let mut record = File::create(&draft)?;
+        record.write_all(meta.to_string().as_bytes())?;
+        record.sync_all()?;
+        drop(record);
+        fs::rename(draft, place::metadata(&self.folder, &self.file))?;
+        // Publishing the record is part of the Unix launch gate. Sync its directory entry before acknowledging.
+        #[cfg(unix)]
+        File::open(&self.folder)?.sync_all()?;
+        Ok(())
+    }
+
+    fn write(&self, bytes: &[u8]) -> io::Result<()> {
+        {
+            let mut log = self.log.as_ref().unwrap().lock().unwrap();
+            #[cfg(windows)]
+            {
+                // Windows seek_read also moves the shared file pointer.
+                use std::io::{Seek, SeekFrom};
+                log.seek(SeekFrom::End(0))?;
+            }
+            log.write_all(bytes)?;
+        }
+        let mut state = self.state.lock().unwrap();
+        state.job["end"] = json!(state.end() + bytes.len() as u64);
+        self.changed.notify_all();
+        Ok(())
+    }
+
+    fn finish(
+        &self,
+        reason: &str,
+        status: Option<std::process::ExitStatus>,
+        mut error: Option<String>,
+    ) {
+        if let Some(log) = &self.log
+            && let Err(e) = log.lock().unwrap().sync_all()
+        {
+            error = Some(e.to_string());
+        }
+        let mut state = self.state.lock().unwrap();
+        state.job["endedAt"] = json!(now());
+        state.job["state"] = json!(if error.is_some() { "failed" } else { reason });
+        state.job["error"] = json!(error);
+        state.job["exitCode"] = json!(status.map(sys::exit_code));
+        state.job["signal"] = json!(status.and_then(sys::exit_signal));
+        if let Err(e) = self.persist(&state) {
+            state.job["state"] = json!("failed");
+            state.job["error"] = json!(e.to_string());
+        }
+        self.changed.notify_all();
+    }
+
+    fn read(&self, offset: u64, end: u64, length: u64) -> Result<Vec<u8>, Failure> {
+        let available = end
+            .checked_sub(offset)
+            .ok_or_else(|| Failure::new("ERANGE", "offset past the job log"))?;
+        let count = available.min(length).min(LOG_LIMIT) as usize;
+        if count == 0 {
+            return Ok(Vec::new());
+        }
+        let file = self
+            .log
+            .as_ref()
+            .ok_or_else(|| Failure::new("ENOENT", "job log is missing"))?
+            .lock()
+            .unwrap();
+        let bytes = crate::fs::pread(&file, &self.log_path, offset, count)?;
+        if bytes.len() != count {
+            return Err(Failure::new("EIO", "job log was truncated"));
+        }
+        Ok(bytes)
+    }
+}
+
+fn serve(holder: &Arc<Holder>, mut listener: Listener) {
+    loop {
+        match listener.accept(None) {
+            Ok(Some(stream)) => {
+                let holder = holder.clone();
+                let _ = thread::Builder::new().spawn(move || connection(&holder, stream));
+            }
+            Ok(None) => (),
+            Err(_) => thread::sleep(Duration::from_secs(1)),
+        }
+    }
+}
+
+fn connection(holder: &Arc<Holder>, mut stream: Stream) {
+    let Ok(Some(request)) = frame::read_frame(&mut stream) else {
+        return;
+    };
+    let attachment = request.json["op"] == "attach";
+    if attachment {
+        holder.state.lock().unwrap().sending += 1;
+    }
+    let result = respond(holder, &request, &mut stream);
+    let remove = request.json["op"] == "remove" && result.is_ok();
+    let reply = result.unwrap_or_else(|e| Frame::new(ERROR, request.id, e.to_json()));
+    let _ = frame::write_frame(&mut stream, &reply);
+    stream.finish_writing();
+    // Removal must not cut an attachment off between its last output and the terminal result.
+    if attachment {
+        holder.state.lock().unwrap().sending -= 1;
+        holder.changed.notify_all();
+    }
+    if remove {
+        std::process::exit(0);
+    }
+}
+
+fn offset(json: &Value, key: &str, default: u64) -> Result<u64, Failure> {
+    if json[key].is_null() {
+        Ok(default)
+    } else {
+        crate::number(json, key)
+    }
+}
+
+fn respond(holder: &Arc<Holder>, request: &Frame, stream: &mut Stream) -> Result<Frame, Failure> {
+    let json = &request.json;
+    if request.kind != REQUEST || json["protocol"] != PROTOCOL {
+        return Err(Failure::new("EPROTO", "unsupported job holder protocol"));
+    }
+    let mut state = holder.state.lock().unwrap();
+    if json["scope"] != holder.scope || json["id"] != state.job["id"] || state.closing {
+        return Err(jobs::unknown());
+    }
+    match json["op"].as_str() {
+        Some("info") => (),
+        Some("log") => {
+            let from = offset(json, "offset", 0)?;
+            let length = offset(json, "length", CHUNK)?;
+            let end = state.end();
+            drop(state);
+            let data = holder.read(from, end, length)?;
+            return Ok(Frame::with_payload(
+                RESULT,
+                request.id,
+                json!({"offset":from,"end":end,"eof":from+data.len() as u64==end}),
+                data,
+            ));
+        }
+        Some("cancel") => {
+            if !state.ended() {
+                let _ = holder.events.send(Message::Cancel);
+                state = holder.changed.wait_while(state, |s| !s.ended()).unwrap();
+            }
+        }
+        Some("remove") => {
+            if !state.ended() {
+                return Err(Failure::new("EBUSY", "cancel the running job first"));
+            }
+            state.closing = true;
+            let _ = holder
+                .changed
+                .wait_timeout_while(state, Duration::from_secs(5), |s| s.sending != 0)
+                .unwrap();
+            place::remove(&holder.folder, &holder.file);
+            return Ok(Frame::new(RESULT, request.id, json!({})));
+        }
+        Some("attach") => {
+            let from = offset(json, "from", 0)?;
+            if from > state.end() {
+                return Err(Failure::new("ERANGE", "offset past the job log"));
+            }
+            let attached = json!({"kind":"attached","job":state.job,"from":from,"end":state.end()});
+            drop(state);
+            let result = follow(holder, stream, attached, from, json["output"] != false);
+            return result.map(|job| Frame::new(RESULT, request.id, json!({"job":job})));
+        }
+        _ => return Err(Failure::new("EINVAL", "unknown job holder operation")),
+    }
+    Ok(Frame::new(RESULT, request.id, json!({"job":state.job})))
+}
+
+/// A read on the reverse direction wakes an idle waiter on disconnect, even for an output-free attachment.
+fn follow(
+    holder: &Arc<Holder>,
+    stream: &mut Stream,
+    attached: Value,
+    mut from: u64,
+    output: bool,
+) -> Result<Value, Failure> {
+    let mut read = BufReader::new(stream.try_clone().map_err(failed)?);
+    let detached = Arc::new(AtomicBool::new(false));
+    let watching = holder.clone();
+    let stop = detached.clone();
+    thread::Builder::new()
+        .spawn(move || {
+            let _ = frame::read_frame(&mut read);
+            let _state = watching.state.lock().unwrap();
+            stop.store(true, Ordering::SeqCst);
+            watching.changed.notify_all();
+        })
+        .map_err(failed)?;
+    frame::write_frame(stream, &Frame::new(EVENT, 1, attached)).map_err(failed)?;
+    loop {
+        let state = holder.state.lock().unwrap();
+        let state = holder
+            .changed
+            .wait_while(state, |s| {
+                !detached.load(Ordering::SeqCst) && !s.ended() && (!output || from == s.end())
+            })
+            .unwrap();
+        if detached.load(Ordering::SeqCst) {
+            return Err(Failure::new("aborted", "detached"));
+        }
+        let end = state.end();
+        if !output || from == end {
+            return Ok(state.job.clone());
+        }
+        drop(state);
+        let bytes = holder.read(from, end, CHUNK)?;
+        let count = bytes.len() as u64;
+        frame::write_frame(
+            stream,
+            &Frame::with_payload(EVENT, 1, json!({"kind":"output","offset":from}), bytes),
+        )
+        .map_err(failed)?;
+        from += count;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recovery_does_not_extend_the_original_linger() {
+        let day = 86_400_000;
+        assert_eq!(remaining(7, 7), Duration::from_secs(86_400));
+        assert_eq!(remaining(7, day + 6), Duration::from_millis(1));
+        assert_eq!(remaining(7, day + 7), Duration::ZERO);
+        assert_eq!(remaining(7, day + 8), Duration::ZERO);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_command_cannot_run_if_recording_its_pid_fails() {
+        let prefix = std::env::temp_dir().join("pi-job-uncommitted-");
+        let folder = sys::mkdtemp(&prefix.to_string_lossy()).unwrap();
+        let launch = Launch {
+            cwd: &folder,
+            env: &Default::default(),
+            inherit_env: true,
+        };
+        let result = sys::spawn_merged(
+            "sh",
+            &["-c".into(), "touch ran".into()],
+            &launch,
+            Input::Null,
+            |pid| {
+                assert!(sys::process_stamp(pid).is_some());
+                Err(io::Error::other("metadata write failed"))
+            },
+        );
+        let error = result.err().unwrap();
+        assert_eq!(error.to_string(), "metadata write failed");
+        assert!(!std::path::Path::new(&folder).join("ran").exists());
+        fs::remove_dir(folder).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn slow_log_write_does_not_discard_buffered_bytes_after_exit() {
+        let (read, mut write) = io::pipe().unwrap();
+        write.write_all(b"first").unwrap();
+        let exited = AtomicBool::new(false);
+        let mut output = Vec::new();
+        let mut writer = Some(write);
+        sys::drain_pipe(read, &exited, |data| {
+            output.extend_from_slice(data);
+            if let Some(mut write) = writer.take() {
+                write.write_all(b"last").unwrap();
+                drop(write);
+                exited.store(true, Ordering::SeqCst);
+                // Model a filesystem write outlasting an entire idle interval.
+                thread::sleep(Duration::from_millis(150));
+            }
+            true
+        });
+        assert_eq!(output, b"firstlast");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn orphan_cleanup_reaches_the_session_after_its_leader_is_reaped() {
+        let cwd = sys::tmpdir();
+        let launch = Launch {
+            cwd: &cwd,
+            env: &Default::default(),
+            inherit_env: true,
+        };
+        let mut stamp = None;
+        let (mut child, _, mut pipe) = sys::spawn_merged(
+            "sh",
+            &["-c".into(), "sleep 10 & echo ready".into()],
+            &launch,
+            Input::Null,
+            |pid| {
+                stamp = sys::process_stamp(pid);
+                Ok(())
+            },
+        )
+        .unwrap();
+        let pid = child.id();
+        assert!(child.wait().unwrap().success());
+        let mut data = [0; 6];
+        io::Read::read_exact(&mut pipe, &mut data).unwrap();
+        assert_eq!(&data, b"ready\n");
+        sys::end_orphan(pid, stamp.unwrap());
+        let start = Instant::now();
+        assert_eq!(io::Read::read(&mut pipe, &mut data).unwrap(), 0);
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
+}

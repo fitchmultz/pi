@@ -83,6 +83,11 @@ const [kept] = await listTerminals(connection, "pi-roam");
 const again = await attachTerminal(connection, { scope: "pi-roam", id: kept.id, from: seen, onData });
 ```
 
+For a noninteractive command that should survive disconnects, `startJob(connection, { scope, id, cwd, command, logPath })`
+starts it once per scope and ID. Give each job its own absolute log path. `attachJob` replays and follows the merged
+stdout and stderr bytes, `readJobLog` reads a range, and `waitJob` waits without forwarding output. `cancelJob` stops
+the process group. Terminal records expire after a day, or earlier with `removeJob`; the log stays on the machine.
+
 `openProcess(connection, options)` runs a program with plain pipes, for programs that speak a protocol on stdin and
 stdout, such as an MCP server: `write()` and `closeStdin()` for its input, raw stdout and stderr bytes through
 `onStdout` and `onStderr`, `close()` to kill its process group, and `exited` for its exit code. When the program exits,

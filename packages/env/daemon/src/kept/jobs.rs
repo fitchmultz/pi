@@ -1,0 +1,317 @@
+//! Daemon side of detached jobs. A caller's (scope, id) always reaches the same holder, including across daemons.
+
+use super::{
+    CLOSE_LIMIT, INFO_LIMIT, PROTOCOL, Stream, check_address, connect, is_gone, place, start_holder,
+};
+use crate::errors::Failure;
+use crate::exec::{self, Control, ExecRequest};
+use crate::frame::{self, ERROR, EVENT, Frame, REQUEST, RESULT};
+use crate::output::{Gate, Output};
+use crate::{field, sys};
+use serde_json::{Value, json};
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io::{self, BufReader};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+use std::thread;
+use std::time::{Duration, Instant};
+
+pub(super) fn unknown() -> Failure {
+    Failure::new("ENOENT", "no kept job with this id")
+}
+
+pub(super) fn key(json: &Value) -> Result<(&str, &str), Failure> {
+    let id = field(json, "id")?;
+    if !place::valid_job_id(id) {
+        return Err(Failure::new("EINVAL", "invalid kept job id"));
+    }
+    Ok((field(json, "scope")?, id))
+}
+
+pub(super) fn validate(json: &Value) -> Result<ExecRequest, Failure> {
+    let request = ExecRequest::from_json(json)?;
+    let argv = exec::argv(json)?;
+    if request.command.is_some() == argv.is_some()
+        || (!json["command"].is_null() && request.command.is_none())
+    {
+        return Err(Failure::new(
+            "EINVAL",
+            "jobStart needs exactly one of command or argv",
+        ));
+    }
+    if !Path::new(field(json, "logPath")?).is_absolute() || !Path::new(&request.cwd).is_absolute() {
+        return Err(Failure::new(
+            "EINVAL",
+            "jobStart needs absolute cwd and logPath",
+        ));
+    }
+    if json.get("env").is_some_and(|env| !env.is_object())
+        || request.env.values().any(|v| !v.is_string())
+        || json.get("inheritEnv").is_some_and(|v| !v.is_boolean())
+        || json.get("shellPath").is_some_and(|v| !v.is_string())
+        || json.get("timeoutMs").is_some_and(|v| !v.is_u64())
+    {
+        return Err(Failure::new(
+            "EINVAL",
+            "invalid job environment, shell or timeout",
+        ));
+    }
+    Ok(request)
+}
+
+pub(super) fn metadata(folder: &Path, file: &str) -> Result<Option<Value>, Failure> {
+    let path = place::metadata(folder, file);
+    match fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|e| Failure::new("EIO", e.to_string())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(Failure::io(&e, "read", &path.to_string_lossy())),
+    }
+}
+
+/// The OS releases the exclusive lock even on SIGKILL. Serializing stale-file cleanup on the same lock as start
+/// prevents two daemons that found a dead holder from replacing each other's new one.
+pub(super) fn claim(folder: &Path, file: &str) -> Result<Option<File>, Failure> {
+    let path = place::claim(folder, file);
+    let failed = |e: io::Error| Failure::io(&e, "open", &path.to_string_lossy());
+    let mut options = OpenOptions::new();
+    options.read(true).write(true);
+    let handle = match options.create_new(true).open(&path) {
+        Ok(handle) => handle,
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            match options.create_new(false).open(&path) {
+                Ok(handle) => handle,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(e) => return Err(failed(e)),
+            }
+        }
+        Err(e) => return Err(failed(e)),
+    };
+    match handle.try_lock() {
+        Ok(()) => (),
+        Err(TryLockError::WouldBlock) => return Ok(None),
+        Err(TryLockError::Error(e)) => return Err(failed(e)),
+    }
+    // A concurrent remove may have unlinked our handle before the lock was acquired.
+    if !fs::metadata(&path).is_ok_and(|named| {
+        handle
+            .metadata()
+            .is_ok_and(|held| sys::identity(&named) == sys::identity(&held))
+    }) {
+        return Ok(None);
+    }
+    if let Some(old) = metadata(folder, file)?
+        && let Some(pid) = old["holder"].as_u64().and_then(|n| u32::try_from(n).ok())
+        && sys::process_alive(pid)
+        && connect(folder, file).is_ok()
+    {
+        return Ok(None);
+    }
+    Ok(Some(handle))
+}
+
+fn broken(error: io::Error) -> Failure {
+    Failure::new("ECONNRESET", error.to_string())
+}
+
+fn open(scope: &str, id: &str) -> Result<Stream, Failure> {
+    let folder = place::scope_folder(scope, false)?.ok_or_else(unknown)?;
+    let file = place::job_file_id(scope, id);
+    let mut recovering = false;
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        match connect(&folder, &file) {
+            Ok(stream) => return Ok(stream),
+            Err(e) if !is_gone(&e) => return Err(broken(e)),
+            Err(_) if !recovering => {
+                if !place::metadata(&folder, &file)
+                    .try_exists()
+                    .map_err(broken)?
+                {
+                    return Err(unknown());
+                }
+                start_holder(
+                    "hold-job",
+                    &folder,
+                    &file,
+                    &json!({"op":"recover","scope":scope,"id":id}),
+                )?;
+                recovering = true;
+            }
+            Err(_) if Instant::now() >= until => {
+                return Err(Failure::new("ETIMEDOUT", "the job holder did not recover"));
+            }
+            Err(_) => thread::sleep(Duration::from_millis(10)),
+        }
+    }
+}
+
+fn read(reader: &mut BufReader<Stream>) -> Result<Frame, Failure> {
+    match frame::read_frame(reader).map_err(broken)? {
+        Some(frame) if frame.kind == ERROR => Err(Failure::new(
+            frame.json["code"].as_str().unwrap_or("unknown"),
+            frame.json["message"].as_str().unwrap_or(""),
+        )),
+        Some(frame) => Ok(frame),
+        None => Err(Failure::new("ECONNRESET", "the job holder ended")),
+    }
+}
+
+fn ask(
+    mut stream: Stream,
+    scope: &str,
+    id: &str,
+    op: &str,
+    mut args: Value,
+) -> Result<Frame, Failure> {
+    args["protocol"] = json!(PROTOCOL);
+    args["scope"] = json!(scope);
+    args["id"] = json!(id);
+    args["op"] = json!(op);
+    stream
+        .set_read_timeout(Some(if op == "cancel" || op == "remove" {
+            CLOSE_LIMIT
+        } else {
+            INFO_LIMIT
+        }))
+        .map_err(broken)?;
+    frame::write_frame(&mut stream, &Frame::new(REQUEST, 1, args)).map_err(broken)?;
+    read(&mut BufReader::new(stream))
+}
+
+pub fn start(json: &Value) -> Result<Value, Failure> {
+    let (scope, id) = key(json)?;
+    validate(json)?;
+    let folder = place::scope_path(scope);
+    let file = place::job_file_id(scope, id);
+    check_address(&folder, &file)?;
+    let until = Instant::now() + Duration::from_secs(10);
+    let mut launched = false;
+    loop {
+        match open(scope, id) {
+            Ok(stream) => {
+                let result = ask(stream, scope, id, "info", json!({}))?.json;
+                if result["job"]["state"] != "starting" {
+                    return Ok(result);
+                }
+            }
+            Err(error) if error.code != "ENOENT" => return Err(error),
+            Err(_)
+                if !launched || !place::claim(&folder, &file).try_exists().map_err(broken)? =>
+            {
+                start_holder("hold-job", &folder, &file, json)?;
+                launched = true;
+                if Instant::now() < until {
+                    continue;
+                }
+            }
+            Err(_) => (),
+        }
+        if Instant::now() >= until {
+            return Err(Failure::new("spawn_error", "the job holder did not start"));
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn command(json: &Value, op: &str, args: Value) -> Result<Frame, Failure> {
+    let (scope, id) = key(json)?;
+    ask(open(scope, id)?, scope, id, op, args)
+}
+
+pub fn info(json: &Value) -> Result<Value, Failure> {
+    Ok(command(json, "info", json!({}))?.json)
+}
+
+pub fn cancel(json: &Value) -> Result<Value, Failure> {
+    Ok(command(json, "cancel", json!({}))?.json)
+}
+
+pub fn remove(json: &Value) -> Result<Value, Failure> {
+    Ok(command(json, "remove", json!({}))?.json)
+}
+
+pub fn log(json: &Value) -> Result<(Value, Vec<u8>), Failure> {
+    let reply = command(
+        json,
+        "log",
+        json!({"offset": json["offset"], "length": json["length"]}),
+    )?;
+    Ok((reply.json, reply.payload))
+}
+
+pub fn list(json: &Value) -> Result<Value, Failure> {
+    let scope = field(json, "scope")?;
+    let mut jobs = Vec::new();
+    if let Some(folder) = place::scope_folder(scope, false)? {
+        for file in place::job_ids(&folder) {
+            if let Some(meta) = metadata(&folder, &file)? {
+                if meta["scope"] == scope
+                    && let Some(id) = meta["id"].as_str()
+                    && place::job_file_id(scope, id) == file
+                    && let Ok(stream) = open(scope, id)
+                    && let Ok(reply) = ask(stream, scope, id, "info", json!({}))
+                {
+                    jobs.push(reply.json["job"].clone());
+                }
+            } else if let Ok(Some(_claim)) = claim(&folder, &file)
+                && metadata(&folder, &file)?.is_none()
+            {
+                place::remove(&folder, &file);
+            }
+        }
+    }
+    jobs.sort_by_key(|job| job["startedAt"].as_u64());
+    Ok(json!({"jobs":jobs}))
+}
+
+/// Stream without buffering in the daemon when the client falls behind. Cancellation only closes this stream.
+pub fn attach(
+    request_id: u32,
+    json: &Value,
+    output: &Arc<Output>,
+    control: &Control,
+) -> Result<Value, Failure> {
+    let (scope, id) = key(json)?;
+    let mut stream = open(scope, id)?;
+    let (sender, receiver) = mpsc::channel();
+    control.attach(sender);
+    if control.aborted.load(Ordering::SeqCst) || control.killed.load(Ordering::SeqCst) {
+        return Err(Failure::new("aborted", "aborted"));
+    }
+    let request = json!({"protocol":PROTOCOL, "scope":scope, "id":id, "op":"attach", "from":json["from"], "output":json["output"]});
+    frame::write_frame(&mut stream, &Frame::new(REQUEST, 1, request)).map_err(broken)?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let shutdown = stream.try_clone().map_err(broken)?;
+    let cancelled = stop.clone();
+    thread::Builder::new()
+        .spawn(move || {
+            if receiver.recv().is_ok() {
+                cancelled.store(true, Ordering::SeqCst);
+                shutdown.shutdown();
+            }
+        })
+        .map_err(broken)?;
+    let mut reader = BufReader::new(stream);
+    let gate = Gate::new(output);
+    loop {
+        let next = read(&mut reader);
+        if stop.load(Ordering::SeqCst) {
+            return Err(Failure::new("aborted", "aborted"));
+        }
+        let mut frame = next?;
+        frame.id = request_id;
+        match frame.kind {
+            RESULT => return Ok(frame.json),
+            EVENT => {
+                gate.pass(&stop, || {
+                    output.bulk(frame, None);
+                    true
+                });
+            }
+            _ => return Err(Failure::new("EPROTO", "unexpected job holder frame")),
+        }
+    }
+}
