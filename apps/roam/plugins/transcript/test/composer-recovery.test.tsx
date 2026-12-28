@@ -49,7 +49,7 @@ function present<T extends HTMLElement = HTMLElement>(selector: string) {
 	});
 }
 function gone(selector: string) {
-	return waitFor(() => assert.equal(document.querySelector(selector), null, `${selector} gone`));
+	return waitFor(() => assert.ok(document.querySelector(selector) === null, `${selector} gone`));
 }
 function sentAt(sent: readonly Sent[], index: number): Sent {
 	const entry = sent.at(index);
@@ -115,7 +115,7 @@ await it("dismisses a pending send the server already has, without sending it ag
 	await waitFor(() => assert.equal(field(), "second"));
 	await gone("[data-composer-unsent]");
 	assert.equal(sent.length, 0, "checked as admitted: no retry");
-	assert.equal(document.querySelector("[data-transcript-action='retry']"), null);
+	assert.ok(document.querySelector("[data-transcript-action='retry']") === null);
 });
 
 await it("keeps a newer send's recovery when a dismissed send's delayed check says it was admitted", async () => {
@@ -269,9 +269,8 @@ await it("keeps a model-refused send pending with Retry semantics unchanged and 
 	const row = await present("[data-composer-unsent]");
 	await waitFor(() => assert.match(row.textContent, /first/));
 	assert.equal(field(), "second", "the newer draft stays its own text");
-	assert.equal(
-		document.querySelector("[data-transcript-action='edit']"),
-		null,
+	assert.ok(
+		document.querySelector("[data-transcript-action='edit']") === null,
 		"no Edit while a newer draft is in the box",
 	);
 	const retry = await present("[data-transcript-action='retry']");
@@ -368,7 +367,7 @@ await it("keeps an upload-interrupted send separate from a later draft, with nam
 	assert.match(notice.textContent, /photo\.png was attached before an update/);
 	const row = await present("[data-composer-unsent]");
 	assert.match(row.textContent, /see\s+here/, "its words are retained");
-	assert.equal(row.querySelector("[data-transcript-action='retry']"), null, "no Retry would send it without the file");
+	assert.ok(row.querySelector("[data-transcript-action='retry']") === null, "no Retry would send it without the file");
 	const send = await present("[data-composer-send]");
 	await page.user.click(send);
 	await waitFor(() => assert.equal(sent.length, 1));
@@ -398,9 +397,8 @@ await it("edits an upload-interrupted send into the box only when empty, keeping
 		</Known>,
 	);
 	await waitFor(() => assert.equal(field(), "second"));
-	assert.equal(
-		document.querySelector("[data-transcript-action='edit']"),
-		null,
+	assert.ok(
+		document.querySelector("[data-transcript-action='edit']") === null,
 		"no Edit while a newer draft is in the box",
 	);
 	const fieldElement = await present("[data-message]");
@@ -411,7 +409,7 @@ await it("edits an upload-interrupted send into the box only when empty, keeping
 	await page.user.click(edit);
 	await waitFor(() => assert.match(field(), /see/));
 	assert.match(field(), /here/);
-	assert.equal(document.querySelector("[data-composer-unsent]"), null, "the recovery row became the draft");
+	assert.ok(document.querySelector("[data-composer-unsent]") === null, "the recovery row became the draft");
 	await present("[data-message] [data-chip-kind='upload']");
 	const warning = await present("[data-upload-unheld]");
 	assert.match(warning.textContent, /photo\.png was attached before an update/);
@@ -522,25 +520,11 @@ await it("puts a failed /compact back in the field when sent() also fails, witho
 	const notice = await present('[data-composer] [data-notice="negative"]');
 	assert.match(notice.textContent, /The compaction failed\./);
 	assert.equal(checked, 0, "sent() was never asked about a command that was never submitted");
-	const pending = Object.values<string>(localStorage).flatMap((raw) => {
-		let parsed: unknown;
-		try {
-			parsed = JSON.parse(raw);
-		} catch {
-			return [];
-		}
-		if (typeof parsed !== "object" || parsed === null || !("value" in parsed)) {
-			return [];
-		}
-		const stored = parsed.value;
-		if (typeof stored !== "object" || stored === null || !("pending" in stored)) {
-			return [];
-		}
-		return [stored.pending];
-	});
+	const saved: unknown = JSON.parse(localStorage.getItem(key(page.person)) ?? "null");
+	assert.ok(typeof saved === "object" && saved !== null && "value" in saved, "the restored draft is stored");
 	assert.deepEqual(
-		pending.filter((entries) => Array.isArray(entries) && entries.length > 0),
-		[],
-		"no pending recovery record for the intercepted command",
+		saved.value,
+		["/compact keep the notes"],
+		"only the restored draft words are stored, with no pending recovery record",
 	);
 });
