@@ -1,4 +1,4 @@
-// Texts for Global → Radius connection, machines, This device at Radius, tools, remote access and port forwarding.
+// Texts for Global → Radius connection, machines, this Pi at Radius, tools, remote access and port forwarding.
 
 import { formatNumber, formatTime } from "@earendil-works/pi-roam/v1";
 import { radiusPlugin } from "./plugin.ts";
@@ -110,34 +110,34 @@ export const messages = radiusPlugin.messages({
 		removed: "Removed from Radius.",
 		notListed: "This machine isn't one of yours at Radius now.",
 		isThisDevice: "This machine runs this Pi. It is in Pi under its machine name.",
-		// This device's own Radius agent (pi-env).
-		thisDevice: "This device",
+		// This Pi's own Radius agent (pi-env).
+		thisDevice: "This Pi",
 		deviceSwitch: "Add this Pi to Radius",
 		deviceHint:
 			"Installs the Radius agent (pi-env) on this Pi so your other Pis can reach it as one of your machines at Radius. Turning this off removes it from Radius.",
-		deviceSignedOut: "Sign this Pi in to Radius under Global → Radius connection to add this Pi to Radius.",
+		deviceSignedOut: "Sign this Pi in to Radius under Global → Radius connection to add it to Radius.",
 		deviceStopped: "Not running",
 		deviceByHand: "Installed by hand",
 		deviceVersion: (version: string) => `pi-env ${version}`,
 		deviceOther: (gateway: string) =>
-			`This device's Radius agent is connected to another Radius account or Radius (${gateway}). Replace it to use this Pi's account.`,
+			`This Pi's Radius agent is connected to another Radius account or Radius (${gateway}). Replace it to use this Pi's account.`,
 		deviceOtherNamed: (name: string, gateway: string) =>
-			`This device's Radius agent is connected as “${name}” to another Radius account or Radius (${gateway}). Replace it to use this Pi's account.`,
+			`This Pi's Radius agent is connected as “${name}” to another Radius account or Radius (${gateway}). Replace it to use this Pi's account.`,
 		deviceReplace: "Replace it with this Pi's account",
-		deviceReplaceTitle: "Replace this device's Radius agent?",
+		deviceReplaceTitle: "Replace this Pi's Radius agent?",
 		deviceReplaceHint:
-			"Pi removes the agent connected to the other account (from Radius too, where it can) and adds this device with this Pi's account. Sessions other Pis have on this device stop.",
+			"Pi removes the agent connected to the other account (from Radius too, where it can) and adds this Pi with its own account. Sessions other Pis have on this Pi stop.",
 		deviceReplaceConfirm: "Replace",
-		deviceRemoveTitle: "Remove this device from Radius?",
+		deviceRemoveTitle: "Remove this Pi from Radius?",
 		deviceRemoveHint:
-			"Its Radius agent was installed by hand. Pi removes this device from Radius and uninstalls the agent. Sessions other Pis have on this device stop.",
+			"Its Radius agent was installed by hand. Pi removes this Pi from Radius and uninstalls the agent. Sessions other Pis have on it stop.",
 		deviceRemoveConfirm: "Remove",
 		deviceRevoked:
-			"This device was removed at Radius. Its agent, installed by hand, is left as it is. Turn this on to add the device again, or uninstall the agent.",
-		deviceUninstall: "Uninstall the agent from this device",
-		deviceFailed: "Couldn't use this device's Radius agent (pi-env). The details say what went wrong.",
-		deviceChanged: "This device's Radius agent changed meanwhile. Look at it again, then try once more.",
-		ownerOnlyDevice: "Only an owner of this Pi can add this device to Radius or remove it there.",
+			"This Pi was removed at Radius. Its agent, installed by hand, is left as it is. Turn this on to add this Pi again, or uninstall the agent.",
+		deviceUninstall: "Uninstall the agent from this Pi",
+		deviceFailed: "Couldn't use this Pi's Radius agent (pi-env). The details say what went wrong.",
+		deviceChanged: "This Pi's Radius agent changed meanwhile. Look at it again, then try once more.",
+		ownerOnlyDevice: "Only an owner of this Pi can add it to Radius or remove it there.",
 		signedInAgain: "This Pi signed in to Radius again meanwhile. Try again.",
 		notAgent: "Only a session's agent working on this machine may connect to it.",
 		staleTarget: "This connection to the machine is no longer valid. Ask for the machine again.",
@@ -156,7 +156,7 @@ export const messages = radiusPlugin.messages({
 		remoteOpen: "Open in Radius",
 		ownerOnlyRemote: "Only an owner of this Pi can turn remote access on or off.",
 		remoteName: "Name",
-		remoteNameHint: "What Radius calls this Pi. Leave it empty to use this device's name.",
+		remoteNameHint: "What Radius calls this Pi. Leave it empty to use this Pi's machine name.",
 		remoteNameSave: "Save",
 		remoteNameLimit: (limit: number) => `Use at most ${formatNumber(limit)} characters for the name.`,
 		ownerOnlyName: "Only an owner of this Pi can change its name at Radius.",
@@ -167,14 +167,13 @@ export const messages = radiusPlugin.messages({
 		remoteRateLimited: "This Pi tried to reach Radius too often. It tries again in a minute.",
 		remoteLost: "This Pi lost its connection to Radius. It tries again.",
 		remoteSignIn: "Radius",
-		// This device's port forwards, carried on the link.
+		// This Pi's port forwards, carried on the link.
 		forwardsSignedOut:
 			"This Pi isn't signed in to Radius, so it can't forward ports. An owner signs it in under Global → Radius connection.",
 		forwardsRemoteOff:
-			"Remote access is off, so this device's ports can't be forwarded. An owner turns it on under Global → Radius connection.",
+			"Remote access is off, so this Pi's ports can't be forwarded. An owner turns it on under Global → Radius connection.",
 		noForward: "This port forward is gone.",
-		tooManyForwards: (count: number) =>
-			`This device has ${formatNumber(count)} port forwards already. Close one first.`,
+		tooManyForwards: (count: number) => `This Pi has ${formatNumber(count)} port forwards already. Close one first.`,
 		ownPort: (port: number) => `Port ${port} is this Pi's own. It is never forwarded.`,
 		forwardsFailed: "Couldn't reach the machine's port forwards. The details say what went wrong.",
 		machineNoForwards: "This machine's Radius agent (pi-env) is too old to forward ports. Update it on the machine.",

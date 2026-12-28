@@ -114,7 +114,7 @@ export const catalog = {
 		removed: "Radiusから削除しました。",
 		notListed: "このマシンは現在、Radius上の自分のマシンではありません。",
 		isThisDevice: "このマシンはこの Pi を実行しています。Pi ではこのマシン名で表示されます。",
-		thisDevice: "このデバイス",
+		thisDevice: "このPi",
 		deviceSwitch: "このPiをRadiusに追加",
 		deviceHint:
 			"このPiにRadiusエージェント（pi-env）をインストールして、Radius上の自分のマシンとして登録し、ほかのPiから接続できるようにします。オフにするとRadiusから削除されます。",
@@ -123,25 +123,25 @@ export const catalog = {
 		deviceByHand: "手動でインストール済み",
 		deviceVersion: (version: string) => `pi-env ${version}`,
 		deviceOther: (gateway: string) =>
-			`このデバイスのRadiusエージェントは、別のRadiusアカウントまたは別のRadius（${gateway}）に接続されています。このPiのアカウントを使うには置き換えてください。`,
+			`このPiのRadiusエージェントは、別のRadiusアカウントまたは別のRadius（${gateway}）に接続されています。このPiのアカウントを使うには置き換えてください。`,
 		deviceOtherNamed: (name: string, gateway: string) =>
-			`このデバイスのRadiusエージェントは、「${name}」として別のRadiusアカウントまたは別のRadius（${gateway}）に接続されています。このPiのアカウントを使うには置き換えてください。`,
+			`このPiのRadiusエージェントは、「${name}」として別のRadiusアカウントまたは別のRadius（${gateway}）に接続されています。このPiのアカウントを使うには置き換えてください。`,
 		deviceReplace: "このPiのアカウントで置き換える",
-		deviceReplaceTitle: "このデバイスのRadiusエージェントを置き換えますか？",
+		deviceReplaceTitle: "このPiのRadiusエージェントを置き換えますか？",
 		deviceReplaceHint:
-			"Piは別のアカウントに接続されたエージェントを削除し（可能な場合はRadiusからも削除し）、このPiのアカウントでこのデバイスを追加します。ほかのPiがこのデバイスで使っているセッションは停止します。",
+			"Piは別のアカウントに接続されたエージェントを削除し（可能な場合はRadiusからも削除し）、このPiのアカウントでこのPiを追加します。ほかのPiがこのPiで使っているセッションは停止します。",
 		deviceReplaceConfirm: "置き換え",
-		deviceRemoveTitle: "このデバイスをRadiusから削除しますか？",
+		deviceRemoveTitle: "このPiをRadiusから削除しますか？",
 		deviceRemoveHint:
-			"このデバイスのRadiusエージェントは手動でインストールされています。PiはこのデバイスをRadiusから削除し、エージェントをアンインストールします。ほかのPiがこのデバイスで使っているセッションは停止します。",
+			"このPiのRadiusエージェントは手動でインストールされています。PiはこのPiをRadiusから削除し、エージェントをアンインストールします。ほかのPiがこのPiで使っているセッションは停止します。",
 		deviceRemoveConfirm: "削除",
 		deviceRevoked:
-			"このデバイスはRadius側で削除されました。手動でインストールされたエージェントはそのまま残っています。デバイスを再び追加するにはこのスイッチをオンにしてください。または、エージェントをアンインストールしてください。",
-		deviceUninstall: "このデバイスからエージェントをアンインストール",
-		deviceFailed: "このデバイスのRadiusエージェント（pi-env）を使えませんでした。原因は詳細を参照してください。",
+			"このPiはRadius側で削除されました。手動でインストールされたエージェントはそのまま残っています。このPiを再び追加するにはこのスイッチをオンにしてください。または、エージェントをアンインストールしてください。",
+		deviceUninstall: "このPiからエージェントをアンインストール",
+		deviceFailed: "このPiのRadiusエージェント（pi-env）を使えませんでした。原因は詳細を参照してください。",
 		deviceChanged:
-			"表示している間に、このデバイスのRadiusエージェントが変更されました。状態をもう一度確認してから、再度お試しください。",
-		ownerOnlyDevice: "このデバイスをRadiusに追加したり、Radiusから削除したりできるのは、このPiのオーナーだけです。",
+			"表示している間に、このPiのRadiusエージェントが変更されました。状態をもう一度確認してから、再度お試しください。",
+		ownerOnlyDevice: "このPiをRadiusに追加したり、Radiusから削除したりできるのは、このPiのオーナーだけです。",
 		signedInAgain: "操作の途中で、このPiがRadiusにサインインし直しました。もう一度お試しください。",
 		notAgent: "このマシンに接続できるのは、このマシンで作業しているセッションのエージェントだけです。",
 		staleTarget: "このマシンへの接続はもう有効ではありません。マシンをもう一度要求してください。",
@@ -160,7 +160,7 @@ export const catalog = {
 		remoteOpen: "Radiusで開く",
 		ownerOnlyRemote: "リモートアクセスをオンまたはオフにできるのは、このPiのオーナーだけです。",
 		remoteName: "名前",
-		remoteNameHint: "RadiusでのこのPiの名前です。空欄にすると、このデバイスの名前が使われます。",
+		remoteNameHint: "RadiusでのこのPiの名前です。空欄にすると、このPiのマシン名が使われます。",
 		remoteNameSave: "保存",
 		remoteNameLimit: (limit: number) => `名前は${formatNumber(limit)}文字以内にしてください。`,
 		ownerOnlyName: "Radiusでの名前を変更できるのは、このPiのオーナーだけです。",
@@ -175,10 +175,10 @@ export const catalog = {
 		forwardsSignedOut:
 			"このPiはRadiusにサインインしていないため、ポートを転送できません。オーナーが「グローバル → Radius接続」でサインインしてください。",
 		forwardsRemoteOff:
-			"リモートアクセスがオフのため、このデバイスのポートを転送できません。オーナーが「グローバル → Radius接続」でオンにしてください。",
+			"リモートアクセスがオフのため、このPiのポートを転送できません。オーナーが「グローバル → Radius接続」でオンにしてください。",
 		noForward: "このポート転送はもうありません。",
 		tooManyForwards: (count: number) =>
-			`このデバイスにはすでに${formatNumber(count)}件のポート転送があります。先にどれかを閉じてください。`,
+			`このPiにはすでに${formatNumber(count)}件のポート転送があります。先にどれかを閉じてください。`,
 		ownPort: (port: number) => `ポート${port}はこのPi自身のポートです。転送されることはありません。`,
 		forwardsFailed: "マシンのポート転送に接続できませんでした。原因は詳細を参照してください。",
 		machineNoForwards:

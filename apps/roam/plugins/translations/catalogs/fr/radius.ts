@@ -112,7 +112,7 @@ export const catalog = {
 		removed: "Retirée de Radius.",
 		notListed: "Cette machine ne fait plus partie de vos machines dans Radius.",
 		isThisDevice: "Cette machine exécute ce Pi. Elle figure dans Pi sous son nom de machine.",
-		thisDevice: "Cet appareil",
+		thisDevice: "Ce Pi",
 		deviceSwitch: "Ajouter ce Pi à Radius",
 		deviceHint:
 			"Installe l’agent Radius (pi-env) sur ce Pi, pour qu’il fasse partie de vos machines dans Radius et que vos autres Pi puissent l’atteindre. Désactiver cette option le retire de Radius.",
@@ -121,25 +121,25 @@ export const catalog = {
 		deviceByHand: "Installé manuellement",
 		deviceVersion: (version: string) => `pi-env ${version}`,
 		deviceOther: (gateway: string) =>
-			`L’agent Radius de cet appareil est connecté à un autre compte Radius ou à un autre Radius (${gateway}). Remplacez-le pour utiliser le compte de ce Pi.`,
+			`L’agent Radius de ce Pi est connecté à un autre compte Radius ou à un autre Radius (${gateway}). Remplacez-le pour utiliser le compte de ce Pi.`,
 		deviceOtherNamed: (name: string, gateway: string) =>
-			`L’agent Radius de cet appareil est connecté sous le nom « ${name} » à un autre compte Radius ou à un autre Radius (${gateway}). Remplacez-le pour utiliser le compte de ce Pi.`,
+			`L’agent Radius de ce Pi est connecté sous le nom « ${name} » à un autre compte Radius ou à un autre Radius (${gateway}). Remplacez-le pour utiliser le compte de ce Pi.`,
 		deviceReplace: "Le remplacer par le compte de ce Pi",
-		deviceReplaceTitle: "Remplacer l’agent Radius de cet appareil ?",
+		deviceReplaceTitle: "Remplacer l’agent Radius de ce Pi ?",
 		deviceReplaceHint:
-			"Pi retire l’agent connecté à l’autre compte (de Radius aussi, quand c’est possible) et ajoute cet appareil avec le compte de ce Pi. Les sessions que d’autres Pi ont sur cet appareil s’arrêtent.",
+			"Pi retire l’agent connecté à l’autre compte (de Radius aussi, quand c’est possible) et ajoute ce Pi avec son propre compte. Les sessions que d’autres Pi ont sur ce Pi s’arrêtent.",
 		deviceReplaceConfirm: "Remplacer",
-		deviceRemoveTitle: "Retirer cet appareil de Radius ?",
+		deviceRemoveTitle: "Retirer ce Pi de Radius ?",
 		deviceRemoveHint:
-			"Son agent Radius a été installé manuellement. Pi retire cet appareil de Radius et désinstalle l’agent. Les sessions que d’autres Pi ont sur cet appareil s’arrêtent.",
+			"Son agent Radius a été installé manuellement. Pi retire ce Pi de Radius et désinstalle l’agent. Les sessions que d’autres Pi ont sur ce Pi s’arrêtent.",
 		deviceRemoveConfirm: "Retirer",
 		deviceRevoked:
-			"Cet appareil a été retiré dans Radius. Son agent, installé manuellement, reste tel quel. Activez cette option pour ajouter de nouveau l’appareil, ou désinstallez l’agent.",
-		deviceUninstall: "Désinstaller l’agent de cet appareil",
+			"Ce Pi a été retiré dans Radius. Son agent, installé manuellement, reste tel quel. Activez cette option pour ajouter de nouveau ce Pi, ou désinstallez l’agent.",
+		deviceUninstall: "Désinstaller l’agent de ce Pi",
 		deviceFailed:
-			"Impossible d’utiliser l’agent Radius (pi-env) de cet appareil. Les détails indiquent ce qui s’est mal passé.",
-		deviceChanged: "L’agent Radius de cet appareil a changé entre-temps. Vérifiez-le de nouveau, puis réessayez.",
-		ownerOnlyDevice: "Seul un propriétaire de ce Pi peut ajouter cet appareil à Radius ou l’en retirer.",
+			"Impossible d’utiliser l’agent Radius (pi-env) de ce Pi. Les détails indiquent ce qui s’est mal passé.",
+		deviceChanged: "L’agent Radius de ce Pi a changé entre-temps. Vérifiez-le de nouveau, puis réessayez.",
+		ownerOnlyDevice: "Seul un propriétaire de ce Pi peut l’ajouter à Radius ou l’en retirer.",
 		signedInAgain: "Ce Pi s’est reconnecté à Radius entre-temps. Réessayez.",
 		notAgent: "Seul l’agent d’une session qui travaille sur cette machine peut s’y connecter.",
 		staleTarget: "Cette connexion à la machine n’est plus valide. Demandez de nouveau la machine.",
@@ -160,7 +160,7 @@ export const catalog = {
 		remoteOpen: "Ouvrir dans Radius",
 		ownerOnlyRemote: "Seul un propriétaire de ce Pi peut activer ou désactiver l’accès à distance.",
 		remoteName: "Nom",
-		remoteNameHint: "Le nom de ce Pi dans Radius. Laissez vide pour utiliser le nom de cet appareil.",
+		remoteNameHint: "Le nom de ce Pi dans Radius. Laissez vide pour utiliser son nom de machine.",
 		remoteNameSave: "Enregistrer",
 		remoteNameLimit: (limit: number) => `Le nom ne doit pas dépasser ${formatNumber(limit)} caractères.`,
 		ownerOnlyName: "Seul un propriétaire de ce Pi peut modifier son nom dans Radius.",
@@ -174,10 +174,10 @@ export const catalog = {
 		forwardsSignedOut:
 			"Ce Pi n’est pas connecté à Radius et ne peut donc pas rediriger de ports. Un propriétaire le connecte dans Global → Connexion Radius.",
 		forwardsRemoteOff:
-			"L’accès à distance est désactivé, les ports de cet appareil ne peuvent donc pas être redirigés. Un propriétaire l’active dans Global → Connexion Radius.",
+			"L’accès à distance est désactivé, les ports de ce Pi ne peuvent donc pas être redirigés. Un propriétaire l’active dans Global → Connexion Radius.",
 		noForward: "Cette redirection de port n’existe plus.",
 		tooManyForwards: (count: number) =>
-			`Cet appareil a déjà ${formatNumber(count)} redirections de port. Fermez-en une d’abord.`,
+			`Ce Pi a déjà ${formatNumber(count)} redirections de port. Fermez-en une d’abord.`,
 		ownPort: (port: number) => `Le port ${port} appartient à ce Pi. Il n’est jamais redirigé.`,
 		forwardsFailed:
 			"Impossible d’atteindre les redirections de port de la machine. Les détails indiquent ce qui s’est mal passé.",

@@ -106,7 +106,7 @@ export const catalog = {
 		removed: "Radius에서 제거했습니다.",
 		notListed: "이 머신은 지금 Radius의 내 머신에 속하지 않습니다.",
 		isThisDevice: "이 머신은 이 Pi를 실행합니다. Pi에서는 이 머신의 이름으로 표시됩니다.",
-		thisDevice: "이 기기",
+		thisDevice: "이 Pi",
 		deviceSwitch: "이 Pi를 Radius에 추가",
 		deviceHint:
 			"이 Pi에 Radius 에이전트(pi-env)를 설치해 Radius의 내 머신으로 만들고, 다른 Pi에서 연결할 수 있게 합니다. 끄면 Radius에서 제거됩니다.",
@@ -115,25 +115,25 @@ export const catalog = {
 		deviceByHand: "직접 설치됨",
 		deviceVersion: (version: string) => `pi-env ${version}`,
 		deviceOther: (gateway: string) =>
-			`이 기기의 Radius 에이전트는 다른 Radius 계정 또는 다른 Radius(${gateway})에 연결되어 있습니다. 이 Pi의 계정을 사용하려면 교체하세요.`,
+			`이 Pi의 Radius 에이전트는 다른 Radius 계정 또는 다른 Radius(${gateway})에 연결되어 있습니다. 이 Pi의 계정을 사용하려면 교체하세요.`,
 		deviceOtherNamed: (name: string, gateway: string) =>
-			`이 기기의 Radius 에이전트는 '${name}'(으)로 다른 Radius 계정 또는 다른 Radius(${gateway})에 연결되어 있습니다. 이 Pi의 계정을 사용하려면 교체하세요.`,
+			`이 Pi의 Radius 에이전트는 '${name}'(으)로 다른 Radius 계정 또는 다른 Radius(${gateway})에 연결되어 있습니다. 이 Pi의 계정을 사용하려면 교체하세요.`,
 		deviceReplace: "이 Pi의 계정으로 교체",
-		deviceReplaceTitle: "이 기기의 Radius 에이전트를 교체할까요?",
+		deviceReplaceTitle: "이 Pi의 Radius 에이전트를 교체할까요?",
 		deviceReplaceHint:
-			"Pi가 다른 계정에 연결된 에이전트를 제거하고(가능하면 Radius에서도) 이 Pi의 계정으로 이 기기를 추가합니다. 다른 Pi가 이 기기에서 실행하던 세션은 중지됩니다.",
+			"Pi가 다른 계정에 연결된 에이전트를 제거하고(가능하면 Radius에서도) 이 Pi의 계정으로 이 Pi를 추가합니다. 다른 Pi가 이 Pi에서 실행하던 세션은 중지됩니다.",
 		deviceReplaceConfirm: "교체",
-		deviceRemoveTitle: "이 기기를 Radius에서 제거할까요?",
+		deviceRemoveTitle: "이 Pi를 Radius에서 제거할까요?",
 		deviceRemoveHint:
-			"이 기기의 Radius 에이전트는 직접 설치되었습니다. Pi가 이 기기를 Radius에서 제거하고 에이전트 설치를 제거합니다. 다른 Pi가 이 기기에서 실행하던 세션은 중지됩니다.",
+			"이 Pi의 Radius 에이전트는 직접 설치되었습니다. Pi가 이 Pi를 Radius에서 제거하고 에이전트 설치를 제거합니다. 다른 Pi가 이 Pi에서 실행하던 세션은 중지됩니다.",
 		deviceRemoveConfirm: "제거",
 		deviceRevoked:
-			"이 기기는 Radius에서 제거되었습니다. 직접 설치한 에이전트는 그대로 남아 있습니다. 기기를 다시 추가하려면 이 스위치를 켜고, 아니면 에이전트 설치를 제거하세요.",
-		deviceUninstall: "이 기기에서 에이전트 설치 제거",
+			"이 Pi는 Radius에서 제거되었습니다. 직접 설치한 에이전트는 그대로 남아 있습니다. 이 Pi를 다시 추가하려면 이 스위치를 켜고, 아니면 에이전트 설치를 제거하세요.",
+		deviceUninstall: "이 Pi에서 에이전트 설치 제거",
 		deviceFailed:
-			"이 기기의 Radius 에이전트(pi-env)를 사용하지 못했습니다. 무엇이 잘못되었는지는 세부 정보에 있습니다.",
-		deviceChanged: "그사이 이 기기의 Radius 에이전트가 바뀌었습니다. 다시 확인한 뒤 한 번 더 시도하세요.",
-		ownerOnlyDevice: "이 Pi의 소유자만 이 기기를 Radius에 추가하거나 Radius에서 제거할 수 있습니다.",
+			"이 Pi의 Radius 에이전트(pi-env)를 사용하지 못했습니다. 무엇이 잘못되었는지는 세부 정보에 있습니다.",
+		deviceChanged: "그사이 이 Pi의 Radius 에이전트가 바뀌었습니다. 다시 확인한 뒤 한 번 더 시도하세요.",
+		ownerOnlyDevice: "이 Pi의 소유자만 이 Pi를 Radius에 추가하거나 Radius에서 제거할 수 있습니다.",
 		signedInAgain: "그사이 이 Pi가 Radius에 다시 로그인했습니다. 다시 시도하세요.",
 		notAgent: "이 머신에서 작업하는 세션의 에이전트만 이 머신에 연결할 수 있습니다.",
 		staleTarget: "이 머신 연결은 더 이상 유효하지 않습니다. 머신을 다시 요청하세요.",
@@ -152,7 +152,7 @@ export const catalog = {
 		remoteOpen: "Radius에서 열기",
 		ownerOnlyRemote: "이 Pi의 소유자만 원격 액세스를 켜거나 끌 수 있습니다.",
 		remoteName: "이름",
-		remoteNameHint: "Radius에서 이 Pi를 부르는 이름입니다. 비워 두면 이 기기의 이름을 사용합니다.",
+		remoteNameHint: "Radius에서 이 Pi를 부르는 이름입니다. 비워 두면 이 Pi의 머신 이름을 사용합니다.",
 		remoteNameSave: "저장",
 		remoteNameLimit: (limit: number) => `이름은 ${formatNumber(limit)}자 이하로 입력하세요.`,
 		ownerOnlyName: "이 Pi의 소유자만 Radius에서 Pi의 이름을 바꿀 수 있습니다.",
@@ -166,10 +166,10 @@ export const catalog = {
 		forwardsSignedOut:
 			"이 Pi는 Radius에 로그인되어 있지 않아 포트를 포워딩할 수 없습니다. 소유자가 전역 → Radius 연결에서 로그인할 수 있습니다.",
 		forwardsRemoteOff:
-			"원격 액세스가 꺼져 있어 이 기기의 포트를 포워딩할 수 없습니다. 소유자가 전역 → Radius 연결에서 켤 수 있습니다.",
+			"원격 액세스가 꺼져 있어 이 Pi의 포트를 포워딩할 수 없습니다. 소유자가 전역 → Radius 연결에서 켤 수 있습니다.",
 		noForward: "이 포트 포워딩은 더 이상 없습니다.",
 		tooManyForwards: (count: number) =>
-			`이 기기에는 이미 포트 포워딩이 ${formatNumber(count)}개 있습니다. 먼저 하나를 닫으세요.`,
+			`이 Pi에는 이미 포트 포워딩이 ${formatNumber(count)}개 있습니다. 먼저 하나를 닫으세요.`,
 		ownPort: (port: number) => `포트 ${port}은(는) 이 Pi가 직접 사용하는 포트이므로 포워딩되지 않습니다.`,
 		forwardsFailed: "머신의 포트 포워딩에 연결하지 못했습니다. 무엇이 잘못되었는지는 세부 정보에 있습니다.",
 		machineNoForwards:

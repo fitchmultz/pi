@@ -112,7 +112,7 @@ export const catalog = {
 		removed: "Aus Radius entfernt.",
 		notListed: "Dieser Rechner gehört momentan nicht zu deinen Rechnern bei Radius.",
 		isThisDevice: "Dieser Rechner betreibt dieses Pi. In Pi steht er unter seinem Maschinennamen.",
-		thisDevice: "Dieses Gerät",
+		thisDevice: "Dieses Pi",
 		deviceSwitch: "Dieses Pi zu Radius hinzufügen",
 		deviceHint:
 			"Installiert den Radius-Agenten (pi-env) auf diesem Pi, damit es bei Radius einer deiner Rechner ist und deine anderen Pis es erreichen. Ausschalten entfernt es aus Radius.",
@@ -121,26 +121,26 @@ export const catalog = {
 		deviceByHand: "Von Hand installiert",
 		deviceVersion: (version: string) => `pi-env ${version}`,
 		deviceOther: (gateway: string) =>
-			`Der Radius-Agent dieses Geräts ist mit einem anderen Radius-Konto oder Radius verbunden (${gateway}). Ersetze ihn, um das Konto dieses Pi zu nutzen.`,
+			`Der Radius-Agent dieses Pi ist mit einem anderen Radius-Konto oder Radius verbunden (${gateway}). Ersetze ihn, um das Konto dieses Pi zu nutzen.`,
 		deviceOtherNamed: (name: string, gateway: string) =>
-			`Der Radius-Agent dieses Geräts ist als „${name}“ mit einem anderen Radius-Konto oder Radius verbunden (${gateway}). Ersetze ihn, um das Konto dieses Pi zu nutzen.`,
+			`Der Radius-Agent dieses Pi ist als „${name}“ mit einem anderen Radius-Konto oder Radius verbunden (${gateway}). Ersetze ihn, um das Konto dieses Pi zu nutzen.`,
 		deviceReplace: "Durch das Konto dieses Pi ersetzen",
-		deviceReplaceTitle: "Radius-Agenten dieses Geräts ersetzen?",
+		deviceReplaceTitle: "Radius-Agenten dieses Pi ersetzen?",
 		deviceReplaceHint:
-			"Pi entfernt den Agenten des anderen Kontos (auch aus Radius, wo das geht) und fügt dieses Gerät mit dem Konto dieses Pi hinzu. Sitzungen anderer Pis auf diesem Gerät werden gestoppt.",
+			"Pi entfernt den Agenten des anderen Kontos (auch aus Radius, wo das geht) und fügt dieses Pi mit seinem eigenen Konto hinzu. Sitzungen anderer Pis auf diesem Pi werden gestoppt.",
 		deviceReplaceConfirm: "Ersetzen",
-		deviceRemoveTitle: "Dieses Gerät aus Radius entfernen?",
+		deviceRemoveTitle: "Dieses Pi aus Radius entfernen?",
 		deviceRemoveHint:
-			"Sein Radius-Agent wurde von Hand installiert. Pi entfernt dieses Gerät aus Radius und deinstalliert den Agenten. Sitzungen anderer Pis auf diesem Gerät werden gestoppt.",
+			"Sein Radius-Agent wurde von Hand installiert. Pi entfernt dieses Pi aus Radius und deinstalliert den Agenten. Sitzungen anderer Pis auf diesem Pi werden gestoppt.",
 		deviceRemoveConfirm: "Entfernen",
 		deviceRevoked:
-			"Dieses Gerät wurde bei Radius entfernt. Sein von Hand installierter Agent bleibt, wie er ist. Schalte dies ein, um das Gerät wieder hinzuzufügen, oder deinstalliere den Agenten.",
-		deviceUninstall: "Agenten von diesem Gerät deinstallieren",
+			"Dieses Pi wurde bei Radius entfernt. Sein von Hand installierter Agent bleibt, wie er ist. Schalte dies ein, um dieses Pi wieder hinzuzufügen, oder deinstalliere den Agenten.",
+		deviceUninstall: "Agenten von diesem Pi deinstallieren",
 		deviceFailed:
-			"Der Radius-Agent (pi-env) dieses Geräts ließ sich nicht verwenden. Die Details zeigen, was schiefging.",
+			"Der Radius-Agent (pi-env) dieses Pi ließ sich nicht verwenden. Die Details zeigen, was schiefging.",
 		deviceChanged:
-			"Der Radius-Agent dieses Geräts hat sich inzwischen geändert. Sieh ihn dir noch einmal an und versuche es dann erneut.",
-		ownerOnlyDevice: "Nur ein Eigentümer dieses Pi kann dieses Gerät zu Radius hinzufügen oder dort entfernen.",
+			"Der Radius-Agent dieses Pi hat sich inzwischen geändert. Sieh ihn dir noch einmal an und versuche es dann erneut.",
+		ownerOnlyDevice: "Nur ein Eigentümer dieses Pi kann es zu Radius hinzufügen oder dort entfernen.",
 		signedInAgain: "Dieses Pi hat sich inzwischen neu bei Radius angemeldet. Versuche es erneut.",
 		notAgent: "Nur der Agent einer Sitzung, der auf diesem Rechner arbeitet, darf sich mit ihm verbinden.",
 		staleTarget: "Diese Verbindung zum Rechner ist nicht mehr gültig. Frage den Rechner erneut an.",
@@ -160,7 +160,7 @@ export const catalog = {
 		remoteOpen: "In Radius öffnen",
 		ownerOnlyRemote: "Nur ein Eigentümer dieses Pi kann den Fernzugriff ein- oder ausschalten.",
 		remoteName: "Name",
-		remoteNameHint: "So nennt Radius dieses Pi. Lass das Feld leer, um den Namen dieses Geräts zu verwenden.",
+		remoteNameHint: "So nennt Radius dieses Pi. Lass das Feld leer, um den Maschinennamen dieses Pi zu verwenden.",
 		remoteNameSave: "Speichern",
 		remoteNameLimit: (limit: number) => `Der Name darf höchstens ${formatNumber(limit)} Zeichen lang sein.`,
 		ownerOnlyName: "Nur ein Eigentümer dieses Pi kann seinen Namen bei Radius ändern.",
@@ -175,10 +175,10 @@ export const catalog = {
 		forwardsSignedOut:
 			"Dieses Pi ist nicht bei Radius angemeldet und kann daher keine Ports weiterleiten. Ein Eigentümer meldet es unter Global → Radius-Verbindung an.",
 		forwardsRemoteOff:
-			"Der Fernzugriff ist aus, daher können die Ports dieses Geräts nicht weitergeleitet werden. Ein Eigentümer schaltet ihn unter Global → Radius-Verbindung ein.",
+			"Der Fernzugriff ist aus, daher können die Ports dieses Pi nicht weitergeleitet werden. Ein Eigentümer schaltet ihn unter Global → Radius-Verbindung ein.",
 		noForward: "Diese Portweiterleitung gibt es nicht mehr.",
 		tooManyForwards: (count: number) =>
-			`Dieses Gerät hat schon ${formatNumber(count)} Portweiterleitungen. Schließe zuerst eine.`,
+			`Dieses Pi hat schon ${formatNumber(count)} Portweiterleitungen. Schließe zuerst eine.`,
 		ownPort: (port: number) => `Port ${port} gehört diesem Pi selbst. Er wird nie weitergeleitet.`,
 		forwardsFailed:
 			"Die Portweiterleitungen des Rechners waren nicht erreichbar. Die Details zeigen, was schiefging.",
