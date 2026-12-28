@@ -572,6 +572,7 @@ fn serve_frames(server: &Arc<Server>, input: &mut dyn Read) -> io::Result<()> {
                             | "jobAttach"
                             | "jobInfo"
                             | "jobList"
+                            | "jobLog"
                             | "jobCancel"
                             | "jobRemove"
                     )

@@ -226,6 +226,10 @@ fn run(folder: PathBuf, file: &str, json: Value) -> Result<(), Failure> {
     };
     let mode = if fresh {
         // Publish ownership before creating or truncating the caller's log. Never undo it after that point.
+        #[cfg(unix)]
+        File::open(folder.parent().unwrap())
+            .and_then(|parent| parent.sync_all())
+            .map_err(|e| cleanup(failed(e)))?;
         holder
             .persist(&holder.state.lock().unwrap())
             .map_err(|e| cleanup(failed(e)))?;
@@ -401,15 +405,25 @@ fn collect(holder: &Holder, mut running: Running, messages: Receiver<Message>) {
             break;
         }
         let now = Instant::now();
-        if running.deadline.is_some_and(|deadline| now >= deadline) {
-            running.deadline = None;
-            state = "timed_out";
-            running.registered.kill(&running.groups);
-        }
         let wait = running.deadline.map_or(Duration::from_secs(3600), |until| {
             until.saturating_duration_since(now)
         });
-        match messages.recv_timeout(wait) {
+        // A delayed collector can wake after both the exit and the deadline. Drain queued events first.
+        let event = if wait.is_zero() {
+            match messages.try_recv() {
+                Ok(message) => Ok(message),
+                Err(mpsc::TryRecvError::Disconnected) => break,
+                Err(mpsc::TryRecvError::Empty) => {
+                    running.deadline = None;
+                    state = "timed_out";
+                    running.registered.kill(&running.groups);
+                    continue;
+                }
+            }
+        } else {
+            messages.recv_timeout(wait)
+        };
+        match event {
             Ok(Message::Cancel) if status.is_none() && state == "exited" => {
                 state = "cancelled";
                 running.deadline = None;
