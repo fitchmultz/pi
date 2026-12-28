@@ -320,6 +320,7 @@ export class Connection {
 	readonly #options: ConnectionOptions;
 	#session: Session | undefined;
 	#ready: Promise<{ info: RemoteInfo; session: Session }> | undefined;
+	#lastInfo: RemoteInfo | undefined;
 	#sessions = 0;
 	#nextId = 1;
 	#closed = false;
@@ -330,6 +331,11 @@ export class Connection {
 
 	constructor(options: ConnectionOptions) {
 		this.#options = options;
+	}
+
+	/** Last daemon info received on the active session, or `undefined` before connecting. */
+	get currentInfo(): RemoteInfo | undefined {
+		return this.#lastInfo;
 	}
 
 	/**
@@ -489,7 +495,9 @@ export class Connection {
 			if (json.protocol !== 1) throw lost(`Unsupported protocol ${json.protocol}`);
 			ready = true;
 			session.stderrTail = "";
-			return { info: json as unknown as RemoteInfo, session };
+			const info = json as unknown as RemoteInfo;
+			this.#lastInfo = info;
+			return { info, session };
 		} catch (error) {
 			// Add the captured stderr to whatever ended the start; only a pre-ready exit waits for it to drain.
 			const failure =
@@ -512,6 +520,7 @@ export class Connection {
 		if (this.#session === session) {
 			this.#session = undefined;
 			this.#ready = undefined;
+			this.#lastInfo = undefined;
 		}
 		if (session.transport !== undefined) this.#closeTransport(session.transport);
 		const pending = [...session.pending.values()];

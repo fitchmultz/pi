@@ -139,7 +139,6 @@ export class CacheWarmer {
 		options: ModelsSimpleStreamOptions,
 		meta: { streaming: boolean },
 	) => ModelsSimpleStreamOptions;
-	private streamingWarmActive = false;
 	/** Called with the persisted usage entry after each completed refresh. */
 	onWarmed?: (entry: UsageEntry) => void;
 
@@ -159,11 +158,6 @@ export class CacheWarmer {
 		this.decide = decide;
 		this.decorateReplayOptions = decorateReplayOptions;
 		this.inactive = { state: "inactive", reason: "waiting for first request" };
-	}
-
-	/** True while a `cacheWarming: "streaming"` refresh replay is in flight. */
-	isStreamingWarmActive(): boolean {
-		return this.streamingWarmActive;
 	}
 
 	get status(): CacheWarmingStatus {
@@ -337,7 +331,6 @@ export class CacheWarmer {
 			? this.decorateReplayOptions(baseReplayOptions, { streaming: streamingWarm })
 			: baseReplayOptions;
 		let warmDispatchedAt = Date.now();
-		if (streamingWarm) this.streamingWarmActive = true;
 		try {
 			const message = await this.models
 				.streamSimple(run.model, run.context, replayOptions, (model, options) => {
@@ -374,8 +367,6 @@ export class CacheWarmer {
 			}
 		} catch {
 			// Cache warming is best-effort and must not affect the active agent run.
-		} finally {
-			if (streamingWarm) this.streamingWarmActive = false;
 		}
 		if (this.run !== run) return;
 		const next = this.schedule(run);

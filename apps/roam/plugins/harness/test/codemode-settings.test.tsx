@@ -145,7 +145,7 @@ describe("code mode's page", () => {
 		await waitFor(() => assert.ok(document.querySelector(options)));
 		assert.deepEqual(
 			Array.from(document.querySelectorAll<HTMLElement>(options), (item) => Number(item.dataset.pickOption)),
-			[2000, 5000, 10000, 12500, 20000, 50000],
+			[2000, 5000, 6000, 10000, 12500, 20000, 50000],
 			"the custom budget stays in numerical order",
 		);
 		assert.equal(document.querySelector(`${options}[aria-selected=true]`)?.getAttribute("data-pick-option"), "12500");

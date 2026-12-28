@@ -466,6 +466,103 @@ function outcomeOf(name: string, structured: boolean, result: NestedToolExecutio
 	};
 }
 
+const PNG_CRC_TABLE = (() => {
+	const table = new Uint32Array(256);
+	for (let i = 0; i < 256; i++) {
+		let c = i;
+		for (let bit = 0; bit < 8; bit++) {
+			c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+		}
+		table[i] = c >>> 0;
+	}
+	return table;
+})();
+
+function crc32(bytes: Uint8Array): number {
+	let crc = 0xffffffff;
+	for (let i = 0; i < bytes.length; i++) {
+		crc = PNG_CRC_TABLE[(crc ^ bytes[i]!) & 0xff]! ^ (crc >>> 8);
+	}
+	return (crc ^ 0xffffffff) >>> 0;
+}
+
+async function isValidZlibStream(chunks: readonly Uint8Array[]): Promise<boolean> {
+	if (typeof DecompressionStream !== "function") return true;
+	try {
+		const stream = new DecompressionStream("deflate");
+		const writer = stream.writable.getWriter();
+		const reader = stream.readable.getReader();
+		const produce = (async () => {
+			for (const chunk of chunks) {
+				await writer.write(chunk as Uint8Array<ArrayBuffer>);
+			}
+			await writer.close();
+		})();
+		let decompressedBytes = 0;
+		const consume = (async () => {
+			while (true) {
+				const { done, value } = await reader.read();
+				if (done) break;
+				decompressedBytes += value.byteLength;
+			}
+		})();
+		// Attach rejection handlers to both sides immediately so a dual-side stream error never triggers UnhandledPromiseRejection.
+		produce.catch(() => {});
+		consume.catch(() => {});
+		await Promise.all([produce, consume]);
+		return decompressedBytes > 0;
+	} catch {
+		return false;
+	}
+}
+
+async function hasCompletePngStructure(bytes: Uint8Array): Promise<boolean> {
+	if (bytes.length < 33) return false;
+	let offset = 8;
+	let sawIhdr = false;
+	const idatChunks: Uint8Array[] = [];
+	while (offset + 12 <= bytes.length) {
+		const view = new DataView(bytes.buffer, bytes.byteOffset + offset, 8);
+		const length = view.getUint32(0, false);
+		const type = String.fromCharCode(bytes[offset + 4]!, bytes[offset + 5]!, bytes[offset + 6]!, bytes[offset + 7]!);
+		const nextOffset = offset + 12 + length;
+		if (nextOffset > bytes.length) return false;
+		const expectedCrc = new DataView(bytes.buffer, bytes.byteOffset + offset + 8 + length, 4).getUint32(0, false);
+		if (crc32(bytes.subarray(offset + 4, offset + 8 + length)) !== expectedCrc) return false;
+		if (!sawIhdr) {
+			if (type !== "IHDR" || length !== 13) return false;
+			sawIhdr = true;
+		} else if (type === "IDAT") {
+			if (length > 0) idatChunks.push(bytes.subarray(offset + 8, offset + 8 + length));
+		} else if (type === "IEND") {
+			if (idatChunks.length === 0 || length !== 0) return false;
+			return isValidZlibStream(idatChunks);
+		}
+		offset = nextOffset;
+	}
+	return false;
+}
+
+async function hasCompleteImageStructure(bytes: Uint8Array, mimeType: string): Promise<boolean> {
+	if (mimeType === "image/png") return hasCompletePngStructure(bytes);
+	if (mimeType === "image/jpeg") {
+		if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return false;
+		for (let i = bytes.length - 2; i >= 2; i--) {
+			if (bytes[i] === 0xff && bytes[i + 1] === 0xd9) return true;
+		}
+		return false;
+	}
+	if (mimeType === "image/gif") {
+		return bytes.length >= 14 && bytes[bytes.length - 1] === 0x3b;
+	}
+	if (mimeType === "image/webp") {
+		if (bytes.length < 12) return false;
+		const riffSize = new DataView(bytes.buffer, bytes.byteOffset + 4, 4).getUint32(0, true);
+		return bytes.length >= 8 + riffSize;
+	}
+	return false;
+}
+
 /** Portable image-field verifier for `show()`: only emit an `image` item when exact bytes decode cleanly. */
 async function prepareCodemodeImageField(
 	{ data, mimeType }: { data: string; mimeType: string },
@@ -509,6 +606,7 @@ async function prepareCodemodeImageField(
 		dims !== undefined &&
 		dims.width > 0 &&
 		dims.height > 0 &&
+		(await hasCompleteImageStructure(bytes, detected)) &&
 		toBase64(bytes) === stripped
 	) {
 		return { type: "image", data: stripped, mimeType: detected };
@@ -671,6 +769,7 @@ function createBackgroundToolApi(
 	toolCallId: string,
 	env: ExecutionEnv | undefined,
 ): ToolExecutionApi {
+	let nextKey = 1;
 	const api: ToolExecutionApi = {
 		taskId: runtime.taskId,
 		conversationId: runtime.conversationId,
@@ -758,7 +857,7 @@ function createBackgroundToolApi(
 				readonly namespace?: string;
 			} = {},
 		) => {
-			const key = callOptions.key ?? "1";
+			const key = callOptions.key ?? String(nextKey++);
 			const call: ToolCall = {
 				type: "toolCall",
 				id: `${toolCallId}/${key}`,

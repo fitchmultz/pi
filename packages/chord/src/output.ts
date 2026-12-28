@@ -174,6 +174,8 @@ export class OutputBuffer {
 	#storedBytes = 0;
 	#storedNewlines = 0;
 	#trimmedLineBytes = 0;
+	#headFirstLineBytes = 0;
+	#headFirstLineComplete = false;
 	#full = false;
 	#totalBytes = 0;
 	#totalNewlines = 0;
@@ -254,6 +256,15 @@ export class OutputBuffer {
 		this.#totalBytes += bytes;
 		this.#totalNewlines += newlines;
 		this.#endsWithNewline = text.endsWith("\n");
+		if (this.#limits.retain === "head" && !this.#headFirstLineComplete) {
+			const nl = text.indexOf("\n");
+			if (nl === -1) {
+				this.#headFirstLineBytes += bytes;
+			} else {
+				this.#headFirstLineBytes += utf8ByteLength(text.slice(0, nl));
+				this.#headFirstLineComplete = true;
+			}
+		}
 		if (this.#full) return true;
 		this.#chunks.push({ text, bytes, newlines });
 		this.#storedBytes += bytes;
@@ -299,11 +310,15 @@ export class OutputBuffer {
 		let lastLinePartial = false;
 		let firstLineBytes = 0;
 		if (keptBytes.length > 0) {
-			const lineStart = from === 0 ? 0 : storedBytes.lastIndexOf(NEWLINE, from - 1) + 1;
-			const nl = storedBytes.indexOf(NEWLINE, from);
-			const lineEnd = nl === -1 ? storedBytes.length : nl;
-			const trimmedPrefix = this.#limits.retain === "tail" && lineStart === 0 ? this.#trimmedLineBytes : 0;
-			firstLineBytes = trimmedPrefix + (lineEnd - lineStart);
+			if (this.#limits.retain === "head" && from === 0) {
+				firstLineBytes = this.#headFirstLineBytes;
+			} else {
+				const lineStart = from === 0 ? 0 : storedBytes.lastIndexOf(NEWLINE, from - 1) + 1;
+				const nl = storedBytes.indexOf(NEWLINE, from);
+				const lineEnd = nl === -1 ? storedBytes.length : nl;
+				const trimmedPrefix = this.#limits.retain === "tail" && lineStart === 0 ? this.#trimmedLineBytes : 0;
+				firstLineBytes = trimmedPrefix + (lineEnd - lineStart);
+			}
 			lastLinePartial =
 				this.#limits.retain === "tail" &&
 				((from > 0 && storedBytes[from - 1] !== NEWLINE) || (from === 0 && this.#trimmedLineBytes > 0));

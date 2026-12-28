@@ -26,7 +26,7 @@ import { messages } from "./messages.ts";
 import { MANAGE } from "./tool-switches.ts";
 
 /** The output budgets offered, in tokens. */
-const BUDGETS = [2_000, 5_000, 10_000, 20_000, 50_000] as const;
+const BUDGETS = [2_000, 5_000, 6_000, 10_000, 20_000, 50_000] as const;
 
 /** Code mode's switch, budget and switches off, as the form edits them. */
 type Fields = {

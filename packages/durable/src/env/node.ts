@@ -695,6 +695,7 @@ function symlinkRefused(path: string, cause?: Error): FileError {
 export class NodeExecutionEnv implements ExecutionEnv {
 	/** Every local environment sees the same files. */
 	readonly id: string = "node:local";
+	readonly supportsStdin = true;
 	cwd: string;
 	private shellPath?: string;
 	private shellEnv?: NodeJS.ProcessEnv;

@@ -1211,19 +1211,21 @@ export interface GenerationHooks {
 		context: Context,
 	): HookResult<{ readonly messages: readonly Message[] }>;
 	/**
-	 * After pi-ai builds the provider request body, before it is sent; the result replaces the body for that request only.
-	 * Runs again whenever pi-ai rebuilds the body, such as a retry within one attempt. The body is in the provider API's
-	 * own format (`request.model.api`), so a hook checks the API before changing it.
+	 * After pi-ai builds the provider request body, before it is sent; the result replaces the body and/or updates
+	 * outbound request headers for that send only. Runs again whenever pi-ai rebuilds the body, such as a retry within
+	 * one attempt. The body is in the provider API's own format (`request.model.api`), so a hook checks the API before
+	 * changing it.
 	 *
-	 * For Anthropic Fast mode, return the payload with `speed: "fast"` (and optionally `"fast-mode-2026-02-01"` in
-	 * `betas`): pi-ai's `anthropic-messages` adapter automatically appends the fast-mode beta to `params.betas` and the
-	 * Anthropic SDK turns `params.betas` into the `anthropic-beta` header atomically on every request/rebuild.
+	 * Returning `{ headers }` merges those headers onto the outbound HTTP request (set a key to `null` to delete it).
+	 * For `anthropic-beta`, non-null beta tokens are merged with any existing `anthropic-beta` header rather than
+	 * clobbering default OAuth/thinking betas. For Anthropic Fast mode, returning `{ payload: { ...payload, speed: "fast" } }`
+	 * automatically appends `fast-mode-2026-02-01` via pi-ai's `anthropic-messages` adapter.
 	 */
 	beforeProviderRequest(
 		request: { readonly model: Model<Api>; readonly payload: unknown },
 		api: HookApi,
 		context: Context,
-	): HookResult<{ readonly payload: unknown }>;
+	): HookResult<{ readonly payload?: unknown; readonly headers?: ProviderHeaders }>;
 	/**
 	 * Before pi-ai creates the provider request client/headers for one request attempt, applied via
 	 * `ModelsRequestTransforms.transformHeaders`. Return `{ headers }` to replace/update the header map (set a key to

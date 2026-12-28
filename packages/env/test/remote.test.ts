@@ -517,4 +517,42 @@ describe("RemoteExecutionEnv staged writes", () => {
 		await expect(commit).rejects.toMatchObject({ code: "EINVAL" });
 		expect(readFileSync(file, "utf8")).toBe(before);
 	});
+
+	it("reports tri-state supportsStdin and pipes stdin through exec (failing cleanly on older daemons without execStdin)", async () => {
+		const { env } = environment();
+		// Before handshake completes, supportsStdin is undefined (unnegotiated).
+		expect(env.supportsStdin).toBeUndefined();
+
+		const out: string[] = [];
+		const result = getOrThrow(
+			await env.exec(
+				[
+					process.execPath,
+					"-e",
+					'let d="";process.stdin.on("data",c=>d+=c);process.stdin.on("end",()=>process.stdout.write(d))',
+				],
+				{ stdin: "hello-remote-stdin\n", onOutput: (chunk) => out.push(chunk) },
+				context,
+			),
+		);
+		expect(result.exitCode).toBe(0);
+		expect(out.join("")).toBe("hello-remote-stdin\n");
+		// After handshake with a modern daemon advertising execStdin, supportsStdin is true.
+		expect(env.supportsStdin).toBe(true);
+
+		// Real legacy daemon (old-daemon.ts) omitting hello.features: supportsStdin starts undefined,
+		// exec({ stdin }) completes the real handshake and fails cleanly, and supportsStdin becomes false.
+		const legacyConnection = new Connection({
+			command: [process.execPath, join(import.meta.dirname, "old-daemon.ts")],
+		});
+		connections.push(legacyConnection);
+		const legacy = new RemoteExecutionEnv({ connection: legacyConnection, id: "pi-env:old-stdin", cwd: env.cwd });
+		expect(legacy.supportsStdin).toBeUndefined();
+		const oldRes = await legacy.exec([process.execPath, "-e", "process.exit(0)"], { stdin: "x" }, context);
+		expect(oldRes.ok).toBe(false);
+		if (!oldRes.ok) {
+			expect(oldRes.error.message).toContain("does not support exec stdin");
+		}
+		expect(legacy.supportsStdin).toBe(false);
+	});
 });

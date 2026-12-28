@@ -279,12 +279,15 @@ export const GenerationTask = defineTask<GenerationInput, GenerationCheckpoint, 
 				if (threshold === "background" && (await tx.doc(LiveDoc, conversationId)).compactions === undefined) {
 					await createCompaction(tx, conversationId, { reason: "threshold" });
 				}
+				const { fetch: _runtimeFetch, ...persistedStream } = settings.stream as ConversationStreamOptions & {
+					fetch?: unknown;
+				};
 				const request = {
 					attempt,
 					...(compacted === undefined ? {} : { compacted }),
 					model,
 					thinkingLevel,
-					streamOptions: settings.stream,
+					streamOptions: persistedStream,
 					cutoff,
 				};
 				return { status: "running", checkpoint: { phase: "request", ...request } };
@@ -325,13 +328,41 @@ export const GenerationTask = defineTask<GenerationInput, GenerationCheckpoint, 
 						(binding.handlers as Partial<GenerationHooks>).beforeProviderHeaders !== undefined,
 				),
 			);
+			const hasRequestHooks = agent.extensions.some((extension) =>
+				extension.hooks?.some(
+					(binding) =>
+						binding.task === GenerationTask.definition.name &&
+						(binding.handlers as Partial<GenerationHooks>).beforeProviderRequest !== undefined,
+				),
+			);
+			let pendingRequestHeaders: ProviderHeaders | undefined;
+			const configuredFetch =
+				(streamOptions as ModelsSimpleStreamOptions).fetch ??
+				(runtime.settings.stream as ModelsSimpleStreamOptions).fetch;
+			const baseFetch = configuredFetch ?? (typeof globalThis.fetch === "function" ? globalThis.fetch : undefined);
 			const options: ModelsSimpleStreamOptions = {
 				...streamOptions,
 				signal: runtime.signal,
 				telemetry: context.telemetry,
 				sessionId: await ensureProviderSessionId(runtime, context),
 				...(thinkingLevel === "off" ? {} : { reasoning: thinkingLevel }),
-				onPayload: (payload) => providerPayload(runtime, model, payload, context),
+				onPayload: async (payload) => {
+					pendingRequestHeaders = undefined;
+					const result = await providerPayload(runtime, model, payload, context);
+					pendingRequestHeaders = result.headers;
+					return result.payload;
+				},
+				...(hasRequestHooks && baseFetch !== undefined
+					? {
+							fetch: createHookHeadersFetch(baseFetch, configuredFetch === undefined, () => {
+								const next = pendingRequestHeaders;
+								pendingRequestHeaders = undefined;
+								return next;
+							}),
+						}
+					: configuredFetch !== undefined
+						? { fetch: configuredFetch }
+						: {}),
 				...(hasHeaderHooks
 					? { transformHeaders: (headers) => providerHeaders(runtime, model, headers, context) }
 					: {}),
@@ -760,19 +791,64 @@ export async function convertPartial(tx: Tx, live: Draft<LiveState>, conversatio
 	await appendAssistant(tx, conversationId, { ...message, stopReason: "aborted" });
 }
 
-/** The `beforeProviderRequest` replacement chain over one provider request body. */
+const PI_TRANSPORT_FETCH_SYMBOL = Symbol.for("pi.transportFetch");
+
+function mergeAnthropicBetaHeader(existing: string | null, added: string): string {
+	const tokens = [...(existing === null ? [] : existing.split(",")), ...added.split(",")]
+		.map((token) => token.trim())
+		.filter((token) => token.length > 0);
+	return [...new Set(tokens)].join(",");
+}
+
+function createHookHeadersFetch(
+	baseFetch: typeof globalThis.fetch,
+	markAsTransport: boolean,
+	takeHeaders: () => ProviderHeaders | undefined,
+): typeof globalThis.fetch {
+	const wrapped: typeof globalThis.fetch = (input, init) => {
+		const overrides = takeHeaders();
+		if (overrides === undefined) return baseFetch(input, init);
+		const headers = new Headers(
+			init?.headers !== undefined ? init.headers : input instanceof Request ? input.headers : undefined,
+		);
+		for (const [key, value] of Object.entries(overrides)) {
+			if (value === null) {
+				headers.delete(key);
+			} else if (key.toLowerCase() === "anthropic-beta" && headers.has("anthropic-beta")) {
+				headers.set("anthropic-beta", mergeAnthropicBetaHeader(headers.get("anthropic-beta"), value));
+			} else {
+				headers.set(key, value);
+			}
+		}
+		if (input instanceof Request) {
+			return baseFetch(new Request(input, { ...init, headers }));
+		}
+		return baseFetch(input, { ...init, headers });
+	};
+	if (markAsTransport) {
+		Object.defineProperty(wrapped, PI_TRANSPORT_FETCH_SYMBOL, { value: true });
+	}
+	return wrapped;
+}
+
+/** The `beforeProviderRequest` replacement chain over one provider request body (and optional outbound headers). */
 async function providerPayload(
 	runtime: Runtime,
 	model: Model<Api>,
 	payload: unknown,
 	context: Context,
-): Promise<unknown> {
+): Promise<{ payload: unknown; headers?: ProviderHeaders }> {
 	let current = payload;
+	let headers: ProviderHeaders | undefined;
 	await runtime.hooks.each("beforeProviderRequest", async (hook) => {
 		const replaced = await hook({ model, payload: current }, runtime, context);
-		if (replaced !== undefined) current = replaced.payload;
+		if (replaced === undefined) return;
+		if (replaced.payload !== undefined) current = replaced.payload;
+		if (replaced.headers !== undefined) {
+			headers = headers === undefined ? { ...replaced.headers } : { ...headers, ...replaced.headers };
+		}
 	});
-	return current;
+	return headers === undefined ? { payload: current } : { payload: current, headers };
 }
 
 /** The `beforeProviderHeaders` replacement chain over one provider request's headers. */

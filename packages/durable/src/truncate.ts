@@ -23,11 +23,6 @@ export interface FullOutput {
 	readonly truncated: boolean;
 }
 
-export interface PartialLineSize {
-	readonly shownBytes: number;
-	readonly totalBytes: number;
-}
-
 export interface TruncationResult {
 	/** The truncated content */
 	content: string;
@@ -89,19 +84,6 @@ function truncateStringToBytesFromEnd(str: string, maxBytes: number): string {
 		start++;
 	}
 	return decoder.decode(bytes.subarray(start));
-}
-
-/** Measure the first displayed line of a partial tail, even when blank lines follow it. */
-export function partialLineSize(retainedText: string, content: string, trimmedLineBytes = 0): PartialLineSize {
-	const end = retainedText.length - (retainedText.endsWith("\n") ? 1 : 0);
-	const shownStart = end - content.length;
-	const lineStart = retainedText.lastIndexOf("\n", shownStart - 1) + 1;
-	const trimmed = lineStart === 0 ? trimmedLineBytes : 0;
-	const shownBytes = utf8ByteLength(content.split("\n", 1)[0] ?? "");
-	return {
-		shownBytes,
-		totalBytes: trimmed + utf8ByteLength(retainedText.slice(lineStart, shownStart)) + shownBytes,
-	};
 }
 
 /**

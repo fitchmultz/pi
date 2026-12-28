@@ -112,7 +112,7 @@ function shellLimits(options: ShellOutputOptions | undefined): ShellLimits {
 
 /** What a shell tool's description says of its output, within `limits`. */
 function outputLine({ maxLines, maxBytes }: ShellLimits): string {
-	return `The output you see is truncated to last ${maxLines} lines or ${formatLimit(maxBytes)} (whichever is hit first). If truncated, full output is saved to a temp file.`;
+	return `Returns up to ${maxLines} lines or ${formatLimit(maxBytes)} of stdout and stderr. Truncated output shows the end, plus the beginning on nonzero exit, with the full log saved to a temp file.`;
 }
 
 function validateTimeout(timeout: number | undefined): void {
@@ -339,9 +339,12 @@ async function readAll(
  */
 function timeoutMessage(timeout: number, exited: ExecutionError["exited"], isDefaultTimeout: boolean): string {
 	const timedOut = `Command timed out after ${timeout} seconds${isDefaultTimeout ? " (the default limit)" : ""}`;
-	if (exited === undefined) return timedOut;
-	const afterSeconds = Math.round(exited.afterMs / 100) / 10;
-	return `${timedOut}. The shell exited with code ${exited.exitCode} after ${afterSeconds} seconds, but background processes it started kept writing output until the timeout.`;
+	const detail =
+		exited === undefined
+			? timedOut
+			: `${timedOut}. The shell exited with code ${exited.exitCode} after ${Math.round(exited.afterMs / 100) / 10} seconds, but background processes it started kept writing output until the timeout.`;
+	if (!isDefaultTimeout) return detail;
+	return `${detail}\n\nUse background_command for long builds, tests, and watches. Pass an explicit timeout if you need the foreground result in this turn.`;
 }
 
 /**
@@ -355,7 +358,7 @@ export function createBashTool(options?: BashToolOptions): ToolRegistration<type
 	const limits = shellLimits(options);
 	return defineTool({
 		name: "bash",
-		description: `Execute a bash command in the current working directory. Returns combined stdout and stderr. ${outputLine(limits)} Optionally provide a timeout in seconds.`,
+		description: `Execute a bash command in the current working directory. ${outputLine(limits)} For builds, test suites, or watches expected to exceed 60 seconds, use background_command from the start. Commands without an explicit timeout stop after ${DEFAULT_TIMEOUT_SECONDS} seconds; pass a timeout for longer foreground work.`,
 		parameters: bashSchema,
 		structuredOutputSchema: shellStructuredOutputSchema,
 		outputLimits: { ...limits, retain: "tail" },
@@ -382,7 +385,7 @@ export function createPowerShellTool(options?: PowerShellToolOptions): ToolRegis
 	const limits = shellLimits(options);
 	return defineTool({
 		name: "powershell",
-		description: `Execute a PowerShell command in the current working directory. Returns combined stdout and stderr. ${outputLine(limits)} Optionally provide a timeout in seconds.`,
+		description: `Execute a PowerShell command in the current working directory. ${outputLine(limits)} For builds, test suites, or watches expected to exceed 60 seconds, use background_command from the start. Commands without an explicit timeout stop after ${DEFAULT_TIMEOUT_SECONDS} seconds; pass a timeout for longer foreground work.`,
 		parameters: powershellSchema,
 		structuredOutputSchema: shellStructuredOutputSchema,
 		outputLimits: { ...limits, retain: "tail" },

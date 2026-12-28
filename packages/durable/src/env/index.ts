@@ -451,6 +451,12 @@ export interface ShellOutputInfo {
 
 export interface Shell {
 	/**
+	 * Whether `exec(..., { stdin })` writes `stdin` to the command's standard input:
+	 * `true` = confirmed supported, `false` = confirmed unsupported, `undefined` = not yet negotiated
+	 * (callers may try `stdin` or connect first).
+	 */
+	readonly supportsStdin?: boolean;
+	/**
 	 * Run a command. A string runs through the environment's shell. An array runs `command[0]` directly with the rest
 	 * as its arguments, without a shell, so they reach the program unparsed. Aborting the context or a timeout kills
 	 * only this command's processes.

@@ -203,16 +203,20 @@ async function measureRemainingFileLines(
 		}
 	};
 
-	if (skipped === shownLines && offsetInHead < head.text.length) {
-		feedText(head.text.slice(offsetInHead));
+	if (skipped === shownLines) {
+		const remainder = head.text.slice(offsetInHead);
+		if (head.reachedEnd && scanEnd < fileSize) {
+			// `scanEnd` is the `\n` ending the last line in `head.text`; include it so every unshown line in `head.text` is counted.
+			feedText(`${remainder}\n`);
+		} else if (remainder.length > 0) {
+			feedText(remainder);
+		}
 	}
 
 	if (!stopped) {
 		// If `readHead` reached `scanEnd` before `fileSize`, `scanEnd` is the exact byte of the `\n` ending `scanEnd`.
 		const resumeAt = head.reachedEnd ? (scanEnd < fileSize ? scanEnd + 1 : fileSize) : head.position;
 		const decoder = head.reachedEnd ? rangeDecoder() : head.decoder;
-		// When `readHead` hit `scanEnd` cleanly, any partial belongs to the last shown line (already skipped).
-		if (head.reachedEnd && scanEnd < fileSize) partialBytes = 0;
 		for (let position = resumeAt; !stopped && position < fileSize; ) {
 			const bytes = getOrThrow(await reader.read(position, Math.min(READ_CHUNK, fileSize - position), context));
 			if (bytes.length === 0) break;
@@ -499,12 +503,10 @@ async function readJson(
 		return entry === undefined ? undefined : utf8ByteLength(entry);
 	};
 	const pastEndNote = recovered
-		? `[Offset ${offset} is past the end: the JSON selection has ${totalFileLines} lines. Reading from line ${startLine + 1} instead.]\n\n`
-		: "";
+		? `Offset ${offset} is past the end: the JSON selection has ${totalFileLines} lines. Reading from line ${startLine + 1} instead.`
+		: undefined;
 	const uncutText =
-		limit === undefined && truncation.truncated && pastEndNote === "" && totalBytes <= STRUCTURED_MAX_BYTES
-			? selectedText
-			: undefined;
+		limit === undefined && truncation.truncated && totalBytes <= STRUCTURED_MAX_BYTES ? selectedText : undefined;
 	return finalizeTextResult({
 		path,
 		json,
@@ -572,10 +574,10 @@ async function readText(
 
 	const { content: headText, ...truncation } = truncateHeadOf(head.text, totals, limits);
 	const pastEndNote = recovered
-		? `[Offset ${offset} is past the end: the file has ${totalFileLines} lines. Reading from line ${startLine + 1} instead.]\n\n`
-		: "";
+		? `Offset ${offset} is past the end: the file has ${totalFileLines} lines. Reading from line ${startLine + 1} instead.`
+		: undefined;
 	let uncutText: string | undefined;
-	if (limit === undefined && truncation.truncated && pastEndNote === "" && totals.bytes <= STRUCTURED_MAX_BYTES) {
+	if (limit === undefined && truncation.truncated && totals.bytes <= STRUCTURED_MAX_BYTES) {
 		const decoded = await readRangeText(reader, scan.start, scan.end, skipBom, context);
 		if (utf8ByteLength(decoded) <= STRUCTURED_MAX_BYTES) {
 			uncutText = decoded;
@@ -621,7 +623,7 @@ async function finalizeTextResult(params: {
 	readonly firstLineBytes: number;
 	readonly truncation: Omit<TruncationResult, "content">;
 	readonly limits: ReadLimits;
-	readonly pastEndNote: string;
+	readonly pastEndNote: string | undefined;
 	readonly uncutText: string | undefined;
 	readonly getLineBytes: (nextLine: number) => Promise<(line: number) => number | undefined>;
 }): Promise<ToolExecutionResult<ReadToolDetails>> {
@@ -644,6 +646,9 @@ async function finalizeTextResult(params: {
 	const source = json === undefined ? "file" : "JSON selection";
 	const continuation = json === undefined ? "" : ` with the same json=${JSON.stringify(json)}`;
 	const diagnostics: ToolDiagnostic[] = [];
+	if (pastEndNote !== undefined) {
+		diagnostics.push({ severity: "info", message: pastEndNote });
+	}
 	let outputText = headText;
 	let details: ReadToolDetails | undefined;
 
@@ -701,11 +706,27 @@ async function finalizeTextResult(params: {
 		});
 	}
 
-	const modelText = pastEndNote + outputText;
+	const structuredOutput = boundStructuredOutput(uncutText ?? outputText);
 	return {
-		output: modelText === "" ? [] : [{ type: "text" as const, text: modelText }],
-		structuredOutput: uncutText ?? modelText,
+		output: outputText === "" ? [] : [{ type: "text" as const, text: outputText }],
+		structuredOutput,
 		...(details === undefined ? {} : { details }),
 		diagnostics,
 	};
+}
+
+/** Cap `structuredOutput` unconditionally at `STRUCTURED_MAX_BYTES` (1 MiB), even when display `maxBytes` is higher. */
+function boundStructuredOutput(text: string): string {
+	const bytes = utf8ByteLength(text);
+	if (bytes <= STRUCTURED_MAX_BYTES) return text;
+	const truncated = truncateHeadOf(
+		text,
+		{ lines: Number.MAX_SAFE_INTEGER, bytes },
+		{ maxLines: Number.MAX_SAFE_INTEGER, maxBytes: STRUCTURED_MAX_BYTES },
+	);
+	if (!truncated.firstLineExceedsLimit) return truncated.content;
+	const encoded = new TextEncoder().encode(text);
+	return new TextDecoder("utf-8", { ignoreBOM: true }).decode(
+		encoded.subarray(0, characterEnd(encoded, STRUCTURED_MAX_BYTES)),
+	);
 }

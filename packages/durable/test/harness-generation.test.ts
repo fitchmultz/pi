@@ -1,9 +1,13 @@
 import {
+	type Api,
 	type AssistantMessage,
+	createAssistantMessageEventStream,
 	createModels,
 	fauxAssistantMessage,
 	type Message,
+	type Model,
 	type Models,
+	type ModelsSimpleStreamOptions,
 	PI_ATTRIBUTION,
 	type SimpleStreamOptions,
 	type SystemMessage,
@@ -902,5 +906,185 @@ describe("generation", () => {
 		expect(scheduledAt).toContain(2500);
 		expect(scheduledAt).not.toContain(5000);
 		await harness.close(context);
+	});
+
+	it("applies atomic { payload, headers } from beforeProviderRequest while preserving Anthropic OAuth betas and surviving Request+init.headers", async () => {
+		const captured: { body: Record<string, unknown>; headers: Record<string, string> }[] = [];
+		const mockFetch: typeof globalThis.fetch = async (input, init) => {
+			const req = input instanceof Request ? input : new Request(input, init);
+			const bodyText = await req.clone().text();
+			const headers: Record<string, string> = {};
+			req.headers.forEach((value, key) => {
+				headers[key.toLowerCase()] = value;
+			});
+			captured.push({ body: JSON.parse(bodyText) as Record<string, unknown>, headers });
+			const sse = [
+				'event: message_start\ndata: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","content":[],"model":"claude-opus-4-6","stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":10,"output_tokens":1}}}\n\n',
+				'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n',
+				'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}\n\n',
+				'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
+				'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":2}}\n\n',
+				'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+			].join("");
+			return new Response(sse, { status: 200, headers: { "content-type": "text/event-stream" } });
+		};
+
+		const models = createModels({
+			credentials: {
+				read: async (provider) =>
+					provider === "anthropic" ? { type: "api_key", key: "sk-ant-oat-test-token" } : undefined,
+				list: async () => [],
+				modify: async (_provider, update) => update(undefined),
+				delete: async () => undefined,
+			},
+		});
+		models.setProvider(anthropicProvider());
+		const registry = createRegistry();
+		registry.install(
+			defineExtension({
+				name: "atomic-request-headers",
+				hooks: [
+					hook(GenerationTask, {
+						beforeProviderRequest: ({ payload }) => ({
+							payload: { ...(payload as Record<string, unknown>), speed: "fast" },
+							headers: {
+								"anthropic-beta": "fast-mode-2026-02-01,extra-beta-1",
+								"x-atomic-hook": "applied",
+								"x-drop-me": null,
+							},
+						}),
+					}),
+				],
+			}),
+		);
+		const harness = await Harness.open(
+			new MemoryStorage(),
+			{
+				models,
+				registry,
+				settings: { stream: { headers: { "x-drop-me": "initial", "x-keep": "yes" } } },
+			},
+			context,
+		);
+		vi.stubGlobal("fetch", mockFetch);
+		try {
+			harness.resume();
+			const root = await harness.root(context, {
+				agent: { model: { provider: "anthropic", modelId: "claude-opus-4-6" } },
+			});
+			const settled = await (await root.submit({ type: "input", content: "hi" }, context)).wait(context);
+			expect(settled.status).toBe("done");
+			expect(captured).toHaveLength(1);
+			expect(captured[0]!.body.speed).toBe("fast");
+			const betas = captured[0]!.headers["anthropic-beta"]?.split(",") ?? [];
+			expect(betas).toContain("oauth-2025-04-20");
+			expect(betas).toContain("extra-beta-1");
+			expect(betas.filter((b) => b === "fast-mode-2026-02-01")).toHaveLength(1);
+			expect(captured[0]!.headers["x-atomic-hook"]).toBe("applied");
+			expect(captured[0]!.headers["x-keep"]).toBe("yes");
+			expect(captured[0]!.headers["x-drop-me"]).toBeUndefined();
+		} finally {
+			vi.unstubAllGlobals();
+			await harness.close(context);
+		}
+
+		// Also verify Request + init.headers preservation and custom streamOptions.fetch preservation
+		// both when beforeProviderRequest returns payload-only and when it returns { payload, headers }.
+		const seenByCustomFetch: Headers[] = [];
+		const customFetch: typeof globalThis.fetch = async (input, init) => {
+			const req = new Request(input, init);
+			seenByCustomFetch.push(req.headers);
+			return new Response("{}", { status: 200 });
+		};
+		const globalFetchSpy = vi.fn<typeof globalThis.fetch>(async () => {
+			throw new Error("globalThis.fetch must not be called when streamOptions.fetch is provided");
+		});
+		vi.stubGlobal("fetch", globalFetchSpy);
+		try {
+			const models2 = createModels();
+			let returnHeaders = false;
+			const reqSetup = chatSetup();
+			reqSetup.registry.install(
+				defineExtension({
+					name: "req-init-headers",
+					hooks: [
+						hook(GenerationTask, {
+							beforeProviderRequest: ({ payload }) =>
+								returnHeaders ? { payload, headers: { "x-added": "1", "x-drop": null } } : { payload },
+						}),
+					],
+				}),
+			);
+			const customModel = {
+				id: "req-model",
+				name: "req-model",
+				api: "custom-req-api" as const,
+				provider: "custom-req",
+				baseUrl: "https://example.invalid",
+				reasoning: false,
+				input: ["text" as const],
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+				contextWindow: 8192,
+				maxTokens: 1024,
+			};
+			const streamCustom = (model: Model<Api>, _ctx: unknown, options: ModelsSimpleStreamOptions | undefined) => {
+				const s = createAssistantMessageEventStream();
+				void (async () => {
+					await options?.onPayload?.({ hello: 1 }, model);
+					const req = new Request("https://example.invalid/v1", {
+						method: "POST",
+						headers: { "x-drop": "from-request", "x-keep": "ok" },
+					});
+					await (options?.fetch ?? globalThis.fetch)(req, {
+						headers: { "x-drop": "from-init", "x-keep": "ok" },
+					});
+					const msg = fauxAssistantMessage("done");
+					s.push({ type: "done", reason: "stop", message: msg });
+					s.end(msg);
+				})();
+				return s;
+			};
+			models2.setProvider({
+				id: "custom-req",
+				name: "Custom Req",
+				auth: { apiKey: { name: "Custom", resolve: async () => ({ auth: { apiKey: "custom-key" } }) } },
+				getModels: () => [customModel as unknown as Model<Api>],
+				stream: streamCustom as never,
+				streamSimple: streamCustom as never,
+			});
+			const h2 = await Harness.open(
+				new MemoryStorage(),
+				{
+					models: models2,
+					registry: reqSetup.registry,
+					settings: { stream: { fetch: customFetch } as unknown as NonNullable<HarnessSettings["stream"]> },
+				},
+				context,
+			);
+			try {
+				h2.resume();
+				const r2 = await h2.root(context, { agent: { model: { provider: "custom-req", modelId: "req-model" } } });
+				// 1) payload-only return still routes through custom streamOptions.fetch
+				returnHeaders = false;
+				const s1 = await (await r2.submit({ type: "input", content: "go-1" }, context)).wait(context);
+				expect(s1.status).toBe("done");
+				expect(seenByCustomFetch).toHaveLength(1);
+				expect(seenByCustomFetch[0]?.get("x-drop")).toBe("from-init");
+				expect(seenByCustomFetch[0]?.get("x-added")).toBeNull();
+				// 2) { payload, headers } return routes through custom streamOptions.fetch and drops x-drop on Request+init
+				returnHeaders = true;
+				const s2 = await (await r2.submit({ type: "input", content: "go-2" }, context)).wait(context);
+				expect(s2.status).toBe("done");
+				expect(seenByCustomFetch).toHaveLength(2);
+				expect(seenByCustomFetch[1]?.get("x-added")).toBe("1");
+				expect(seenByCustomFetch[1]?.get("x-keep")).toBe("ok");
+				expect(seenByCustomFetch[1]?.get("x-drop")).toBeNull();
+				expect(globalFetchSpy).not.toHaveBeenCalled();
+			} finally {
+				await h2.close(context);
+			}
+		} finally {
+			vi.unstubAllGlobals();
+		}
 	});
 });

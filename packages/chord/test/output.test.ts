@@ -290,6 +290,17 @@ describe("OutputBuffer", () => {
 			expect(snapshot.text).toBe(boundOutput(stream, tail(3, 100)).text);
 		}
 	});
+
+	it("keeps exact firstLineBytes on head retention when the first line spans chunks after the buffer fills", () => {
+		const limits = head(10, 8);
+		const buffer = new OutputBuffer(limits);
+		buffer.push("123456789");
+		buffer.push("0123456\nmore\n");
+		const expected = boundOutput("1234567890123456\nmore\n", limits);
+		expect(buffer.snapshot().firstLineBytes).toBe(16);
+		expect(buffer.snapshot().firstLineBytes).toBe(expected.firstLineBytes);
+		expect(buffer.snapshot().text).toBe(expected.text);
+	});
 });
 
 describe("Progress", () => {

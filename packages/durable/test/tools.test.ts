@@ -360,22 +360,34 @@ describe("durable tools", () => {
 			expect(whole.diagnostics).toEqual([]);
 		});
 
-		it("recovers the tail for offsets past the end with and without limit", async () => {
+		it("recovers the tail for offsets past the end with and without limit without consuming output lines", async () => {
 			const env = createEnv();
 			getOrThrow(await env.writeFile("short.txt", "one\ntwo\nthree", BACKGROUND_CONTEXT));
 			const recovered = await run(createReadTool(), { path: "short.txt", offset: 100 }, env);
-			expect(textOutput(recovered)).toContain(
-				"[Offset 100 is past the end: the file has 3 lines. Reading from line 1 instead.]",
+			expect(diagnosticText(recovered)).toContain(
+				"Offset 100 is past the end: the file has 3 lines. Reading from line 1 instead.",
 			);
-			expect(textOutput(recovered)).toContain("one\ntwo\nthree");
-			expect(recovered.structuredOutput).toBe(textOutput(recovered));
+			expect(textOutput(recovered)).toBe("one\ntwo\nthree");
+			expect(recovered.structuredOutput).toBe("one\ntwo\nthree");
 
 			const withLimit = await run(createReadTool(), { path: "short.txt", offset: 100, limit: 2 }, env);
-			expect(textOutput(withLimit)).toContain(
-				"[Offset 100 is past the end: the file has 3 lines. Reading from line 2 instead.]",
+			expect(diagnosticText(withLimit)).toContain(
+				"Offset 100 is past the end: the file has 3 lines. Reading from line 2 instead.",
 			);
-			expect(textOutput(withLimit)).toContain("two\nthree");
-			expect(withLimit.structuredOutput).toBe(textOutput(withLimit));
+			expect(textOutput(withLimit)).toBe("two\nthree");
+			expect(withLimit.structuredOutput).toBe("two\nthree");
+
+			// A 10-line past-EOF tail request with maxLines=10 returns all 10 file lines cleanly (notice stays in diagnostics).
+			const lines25 = Array.from({ length: 25 }, (_, i) => `line-${i + 1}`).join("\n");
+			getOrThrow(await env.writeFile("tail25.txt", lines25, BACKGROUND_CONTEXT));
+			const tail10 = await run(
+				createReadTool({ maxLines: 10 }),
+				{ path: "tail25.txt", offset: 100, limit: 10 },
+				env,
+			);
+			expect(textOutput(tail10).split("\n")).toEqual(Array.from({ length: 10 }, (_, i) => `line-${i + 16}`));
+			expect(diagnosticText(tail10)).toContain("Reading from line 16 instead.");
+			expect(tail10.diagnostics?.some((d) => d.code === "truncated")).toBe(false);
 		});
 
 		it("validates offset and limit as positive integers", async () => {
@@ -483,6 +495,46 @@ describe("durable tools", () => {
 			const bounded = await run(createReadTool({ maxLines: 10, maxBytes: 1024 }), { path: giantPath }, countingEnv);
 			expect(diagnosticText(bounded)).toContain("Use offset=11 to continue.");
 			expect(bytesRead).toBeLessThan(200_000);
+
+			// Explicit limit that exceeds maxBytes by 1 line must still count the unshown line at scanEnd without skipping lines.
+			const numbered = Array.from(
+				{ length: 711 },
+				(_, i) => `line-${String(i + 1).padStart(4, "0")}-${"x".repeat(35)}`,
+			).join("\n");
+			getOrThrow(await env.writeFile("numbered.txt", numbered, BACKGROUND_CONTEXT));
+			const byteCut = await run(
+				createReadTool({ maxLines: 20, maxBytes: 88 }),
+				{ path: "numbered.txt", offset: 705, limit: 2 },
+				env,
+			);
+			expect(textOutput(byteCut).split("\n")).toHaveLength(1);
+			// Remaining lines 706..711 (6 lines, 45 bytes each): at 88 bytes/page, 1 line per page = 6 pages (> 5 MAX_NAMED_PAGES),
+			// OR with maxBytes=92 (2 lines = 91 bytes per page): pages at 706, 708, 710 covering ALL 6 lines (706-711).
+			const byteCut2 = await run(
+				createReadTool({ maxLines: 20, maxBytes: 91 }),
+				{ path: "numbered.txt", offset: 705, limit: 3 },
+				env,
+			);
+			// Lines 705+706 fit in 91 bytes (45+1+45=91), line 707 is unshown inside scanEnd; remaining are 707..711 (5 lines) -> 707, 709, 711!
+			expect(textOutput(byteCut2).split("\n")).toHaveLength(2);
+			expect(diagnosticText(byteCut2)).toContain(
+				"5 lines remain: to read them all, call read at offsets 707, 709 and 711 with no limit in one response",
+			);
+			expect(diagnosticText(byteCut)).toContain("6 lines remain.");
+		});
+
+		it("enforces the 1 MiB structuredOutput cap even when display maxBytes is larger", async () => {
+			const env = createEnv();
+			const bigText = `${"a".repeat(1000)}\n`.repeat(1500);
+			getOrThrow(await env.writeFile("big-1.5mb.txt", bigText, BACKGROUND_CONTEXT));
+			const res = await run(
+				createReadTool({ maxLines: 5000, maxBytes: 2 * 1024 * 1024 }),
+				{ path: "big-1.5mb.txt" },
+				env,
+			);
+			expect(Buffer.byteLength(textOutput(res), "utf8")).toBeGreaterThan(1024 * 1024);
+			expect(typeof res.structuredOutput).toBe("string");
+			expect(Buffer.byteLength(res.structuredOutput as string, "utf8")).toBeLessThanOrEqual(1024 * 1024);
 		});
 
 		it("falls back to the bounded page when invalid UTF-8 expands past 1 MiB on decode", async () => {
@@ -507,6 +559,9 @@ describe("durable tools", () => {
 			const env = createEnv();
 			getOrThrow(await env.writeFile("readme.md", "hi", BACKGROUND_CONTEXT));
 			await expect(run(createReadTool(), { path: "readm.md" }, env)).rejects.toThrow(/readme\.md/);
+			await expect(
+				run(createEditTool(), { path: "readm.md", edits: [{ oldText: "hi", newText: "bye" }] }, env),
+			).rejects.toThrow(/readme\.md/);
 		});
 
 		it("reads a log that grows while it is read", async () => {
@@ -1071,8 +1126,11 @@ describe("durable tools", () => {
 
 		it("spills past the limits it was made with, keeping them as its output limits and in its description", async () => {
 			const env = createEnv();
+			expect(env.supportsStdin).toBe(true);
 			const tool = createBashTool({ maxLines: 10, maxBytes: 4096 });
-			expect(tool.description).toContain("truncated to last 10 lines or 4KB");
+			expect(tool.description).toContain("Returns up to 10 lines or 4KB");
+			expect(tool.description).toContain("Truncated output shows the end, plus the beginning on nonzero exit");
+			expect(tool.description).toContain("background_command");
 			expect(tool.outputLimits).toEqual({ maxLines: 10, maxBytes: 4096, retain: "tail" });
 			const result = await run(
 				tool,
@@ -1091,7 +1149,7 @@ describe("durable tools", () => {
 			expect(byName.get("bash")?.outputLimits).toEqual({ maxLines: 10, maxBytes: 4096, retain: "tail" });
 			// Without limits: the descriptions as they always were.
 			const defaults = new Map((createCodingTools().tools ?? []).map((tool) => [tool.name, tool]));
-			expect(defaults.get("bash")?.description).toContain("truncated to last 2000 lines or 50KB");
+			expect(defaults.get("bash")?.description).toContain("Returns up to 2000 lines or 50KB");
 			expect(defaults.get("read")?.description).toContain("truncated to 2000 lines or 50KB");
 		});
 
@@ -1125,6 +1183,7 @@ describe("durable tools", () => {
 			failTimeout = true;
 			const defaultTimedOut = await runFailing(createBashTool(), { command: "sleep 1" }, env);
 			expect(defaultTimedOut.error.message).toContain("Command timed out after 300 seconds (the default limit)");
+			expect(defaultTimedOut.error.message).toContain("Use background_command for long builds, tests, and watches.");
 			const explicitTimedOut = await runFailing(createBashTool(), { command: "sleep 1", timeout: 5 }, env);
 			expect(explicitTimedOut.error.message).toBe("Command timed out after 5 seconds");
 		});

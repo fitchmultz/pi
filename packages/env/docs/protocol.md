@@ -163,8 +163,8 @@ decoded as UTF-8 with replacement characters, and lstat'ed under that name, as N
 bytes of a name that is not valid UTF-8, for sorting. Handles are numbers, valid until `close` or the end of the
 connection; opening more than 4096 fails with `EMFILE`.
 
-`exec { command | argv, cwd, env, inheritEnv, shellPath?, timeoutMs?, spill?, window? }` runs a shell string or an
-argv array. While it runs, `event` frames `{ kind: "output", stream, skipped? }` carry decoded output text as UTF-8
+`exec { command | argv, cwd, env, inheritEnv, shellPath?, timeoutMs?, spill?, window?, hasStdin? }` runs a shell string or an
+argv array (with binary payload written to standard input when `hasStdin: true`, feature `execStdin`). While it runs, `event` frames `{ kind: "output", stream, skipped? }` carry decoded output text as UTF-8
 payload. With `window { maxBytes, maxLines, minIntervalMs, bytesPerSecond }`, output is coalesced and paced like the
 caller's commits, at most one output frame per command is unsent, and output followed by more than the window is
 replaced by `skipped { bytes, newlines, endsWithNewline, trailingLineBytes }` on the next event, which carries all output after it

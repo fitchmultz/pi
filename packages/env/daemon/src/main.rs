@@ -53,6 +53,7 @@ const FEATURES: &[&str] = &[
     "pty",
     "keptPty",
     "stagedWrite",
+    "execStdin",
 ];
 /// The npm package version this daemon ships with (build.rs).
 const VERSION: &str = env!("PI_ENV_VERSION");
@@ -345,7 +346,7 @@ impl Server {
             }
             "exec" => plain(exec::run(
                 id,
-                exec::ExecRequest::from_json(json)?,
+                exec::ExecRequest::from_json(json, payload)?,
                 &self.tmpdir,
                 &self.output,
                 control,
