@@ -161,7 +161,7 @@ export const catalog = {
 		remoteOpen: "Abrir en Radius",
 		ownerOnlyRemote: "Solo un propietario de este Pi puede activar o desactivar el acceso remoto.",
 		remoteName: "Nombre",
-		remoteNameHint: "Cómo llama Radius a este Pi. Déjalo vacío para usar su nombre de máquina.",
+		remoteNameHint: "Cómo llama Radius a este Pi. Déjalo vacío para usar su nombre de host.",
 		remoteNameSave: "Guardar",
 		remoteNameLimit: (limit: number) => `Usa como máximo ${formatNumber(limit)} caracteres para el nombre.`,
 		ownerOnlyName: "Solo un propietario de este Pi puede cambiar su nombre en Radius.",

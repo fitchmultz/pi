@@ -256,9 +256,10 @@ describe("the onboarding app's shell", () => {
 		await waitFor(() => assert.equal(document.querySelector("[data-tour-slot] figcaption")?.textContent, machine));
 		assert.ok(!(document.body.textContent ?? "").toLowerCase().includes("this computer"));
 		assert.ok(!(document.body.textContent ?? "").includes("This device"));
-		assert.equal(machineNameOf({ kind: "loading" }), "Roam server");
-		assert.equal(machineNameOf({ kind: "failed", error: "unread" }), "Roam server");
-		assert.equal(machineNameOf({ kind: "ready", things: [], providers: [], radius: undefined }), "Roam server");
+		const fallback = "Roam-Server";
+		assert.equal(machineNameOf({ kind: "loading" }, fallback), fallback);
+		assert.equal(machineNameOf({ kind: "failed", error: "unread" }, fallback), fallback);
+		assert.equal(machineNameOf({ kind: "ready", things: [], providers: [], radius: undefined }, fallback), fallback);
 		await page.loaded();
 	});
 

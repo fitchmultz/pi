@@ -28,6 +28,7 @@ export const catalog = {
 		providerAdded: "내 Pi의 첫 번째 항목은 모델 제공자입니다.",
 		addMoreLater: "항목은 언제든 더 추가할 수 있습니다.",
 		machineText: "모델에게는 작업할 곳이 필요합니다.",
+		roamServer: "Roam 서버",
 		defaultsName: "세션 기본값",
 		toolsName: "코딩 도구",
 		agentsName: "AGENTS.md 파일",

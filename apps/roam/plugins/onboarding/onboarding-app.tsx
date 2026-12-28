@@ -217,7 +217,7 @@ type TourPageProps = {
 function TourPage({ pi, shown, progress, opening, moves, back, open, rewind, bar }: TourPageProps) {
 	const { t } = useMessages(messages);
 	const stage = useGlobalStage();
-	const machineName = machineNameOf(stage.global);
+	const machineName = machineNameOf(stage.global, t("roamServer"));
 	const { step } = shown;
 	const facts = useTourFacts(pi, progress?.workspace ?? null);
 	// The thing a card in the session opened last, kept with its session (another session shows its own).

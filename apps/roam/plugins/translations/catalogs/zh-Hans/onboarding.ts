@@ -28,6 +28,7 @@ export const catalog = {
 		providerAdded: "你的 Pi 中的第一个条目：模型提供商。",
 		addMoreLater: "你可以随时添加更多条目。",
 		machineText: "你的模型需要一个工作的地方。",
+		roamServer: "Roam 服务器",
 		defaultsName: "会话默认值",
 		toolsName: "编程工具",
 		agentsName: "AGENTS.md 文件",

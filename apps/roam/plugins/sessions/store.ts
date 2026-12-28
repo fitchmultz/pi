@@ -481,8 +481,19 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 								conversation: conversation ?? row.main,
 							});
 							checkHostedChoice(effective, observed, target);
-							// A new session default also reaches model:null subagents when the worker resolves them.
-							if (conversation === undefined || conversation === row.main) {
+							// A default-only write reaches an existing main only while it has no model of its own; otherwise the main
+							// and its subagents keep the model they run on (`harness/settings.ts` needsModel and Phase 2's owner model).
+							const mainSetting =
+								conversation === undefined
+									? await tx.get(settings, { agentThing, conversation: row.main })
+									: undefined;
+							const mainOwn = mainSetting?.model.kind === "set" ? mainSetting.model.value : undefined;
+							const changesMain =
+								conversation === row.main ||
+								(conversation === undefined &&
+									(mainOwn === undefined || mainOwn === null) &&
+									(observed?.model ?? null) === null);
+							if (changesMain) {
 								for await (const setting of tx.rows(
 									settings,
 									query(Settings).where((r) => eq(r.agentThing, agentThing)),

@@ -116,11 +116,11 @@ export function GlobalStage({ pi, furthest, children }: GlobalStageProps) {
 
 const NO_THINGS: GlobalThings = { kind: "loading" };
 
-/** The machine's name as Global shows it, or "Roam server" until Global is read or when it has no name. */
-export function machineNameOf(global: GlobalThings): string {
+/** The machine's name as Global shows it, or `fallback` until Global is read or when it has no name. */
+export function machineNameOf(global: GlobalThings, fallback: string): string {
 	const name =
 		global.kind === "ready" ? global.things.find((thing) => thing.kind === ThisDevice.name)?.name.trim() : undefined;
-	return name || "Roam server";
+	return name || fallback;
 }
 
 const NONE_ARRIVED: ReadonlySet<Arrival> = new Set();

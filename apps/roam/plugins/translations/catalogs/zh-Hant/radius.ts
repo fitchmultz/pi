@@ -149,7 +149,7 @@ export const catalog = {
 		remoteOpen: "在 Radius 中開啟",
 		ownerOnlyRemote: "只有此 Pi 的擁有者可以開啟或關閉遠端存取。",
 		remoteName: "名稱",
-		remoteNameHint: "Radius 為此 Pi 顯示的名稱。留空則使用此 Pi 的機器名稱。",
+		remoteNameHint: "Radius 為此 Pi 顯示的名稱。留空則使用此 Pi 的主機名稱。",
 		remoteNameSave: "儲存",
 		remoteNameLimit: (limit: number) => `名稱最多 ${formatNumber(limit)} 個字元。`,
 		ownerOnlyName: "只有此 Pi 的擁有者可以變更它在 Radius 的名稱。",

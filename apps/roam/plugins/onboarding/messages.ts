@@ -29,6 +29,7 @@ export const messages = onboardingPlugin.messages({
 		providerAdded: "Your first thing in your Pi: a model provider.",
 		addMoreLater: "You can add more things any time.",
 		machineText: "Your model needs somewhere to work.",
+		roamServer: "Roam server",
 		defaultsName: "Session defaults",
 		toolsName: "Coding tools",
 		agentsName: "AGENTS.md files",

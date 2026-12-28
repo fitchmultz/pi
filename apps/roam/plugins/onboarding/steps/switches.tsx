@@ -66,7 +66,7 @@ const FILE_NOTES = {
 export function AgentsStep({ pi }: StepProps) {
 	const { t } = useMessages(messages);
 	const { global } = useGlobalStage();
-	const machine = machineNameOf(global);
+	const machine = machineNameOf(global, t("roamServer"));
 	const hold = useGlobalThing(pi, AgentsFilesKind, FILES);
 	const action = useAction(hold.kind === "ready" ? hold.held : undefined);
 	if (hold.kind !== "ready") return <NotShown hold={hold} />;

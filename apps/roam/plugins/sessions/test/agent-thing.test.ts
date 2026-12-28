@@ -554,7 +554,7 @@ describe("choosing", () => {
 				session,
 				incarnation: "worker",
 				report: wholeWith([
-					{ ...conversation(ROOT_CONVERSATION, 1), model: before },
+					{ ...conversation(ROOT_CONVERSATION, 1), model: null },
 					{
 						...conversation(sub, 2),
 						name: "reviewer",
@@ -570,6 +570,95 @@ describe("choosing", () => {
 		);
 		await s.n.holding({ kind: "worker", session }, session, agentThing, async (ref, ctx) => {
 			await assert.rejects(ref.setModel!({ model: main }, ctx), /requires persistent mode/);
+			assert.equal(ref.model.value, null);
+		});
+	});
+
+	it("leaves an existing main and its hosted subagent alone on a default-only change", async () => {
+		const ann = await s.n.person("Ann");
+		const provider = ids.thing(
+			await testModelProvider({ host: s.n.host }, { workspace: s.n.pi, by: ann }, context),
+			ModelProvider,
+		);
+		const session = await s.session("Robot");
+		const agentThing = await s.agentOf(session);
+		const sub = ids.conversation("7");
+		const before = { provider, model: ids.model("faux-1"), thinking: "off", persistence: "standard" } as const;
+		const main = { provider, model: ids.model("faux-thinking"), thinking: "low", persistence: "standard" } as const;
+		await s.store.setModel({ agentThing, model: before }, context);
+		await s.store.addAgent({ agentThing, agent: { conversation: sub, name: "reviewer", model: before } }, context);
+		await s.store.setModel({ agentThing, model: null }, context);
+		await s.store.setModel({ agentThing, conversation: sub, model: null }, context);
+		s.current.set(session, "worker");
+		await s.store.report(
+			{
+				session,
+				incarnation: "worker",
+				report: wholeWith([
+					{ ...conversation(ROOT_CONVERSATION, 1), model: before },
+					{
+						...conversation(sub, 2),
+						name: "reviewer",
+						model: before,
+						persistent: {
+							active: false,
+							hostedModels: [{ provider: "faux", api: "faux", model: "faux-thinking" }],
+						},
+					},
+				]),
+			},
+			context,
+		);
+		await s.n.holding({ kind: "worker", session }, session, agentThing, async (ref, ctx) => {
+			await ref.setModel!({ model: main }, ctx);
+			assert.deepEqual(ref.model.value, main);
+			assert.equal(
+				(await s.store.settings.one.page({ agentThing, conversation: sub }, 1, ctx)).items[0]?.model,
+				null,
+			);
+		});
+	});
+
+	it("refuses a standard main conversation while an inheriting subagent has that hosted window", async () => {
+		const ann = await s.n.person("Ann");
+		const provider = ids.thing(
+			await testModelProvider({ host: s.n.host }, { workspace: s.n.pi, by: ann }, context),
+			ModelProvider,
+		);
+		const session = await s.session("Robot");
+		const agentThing = await s.agentOf(session);
+		const sub = ids.conversation("7");
+		const before = { provider, model: ids.model("faux-1"), thinking: "off", persistence: "standard" } as const;
+		const main = { provider, model: ids.model("faux-thinking"), thinking: "low", persistence: "standard" } as const;
+		await s.store.setModel({ agentThing, model: before }, context);
+		await s.store.addAgent({ agentThing, agent: { conversation: sub, name: "reviewer", model: before } }, context);
+		await s.store.setModel({ agentThing, model: null }, context);
+		await s.store.setModel({ agentThing, conversation: sub, model: null }, context);
+		s.current.set(session, "worker");
+		await s.store.report(
+			{
+				session,
+				incarnation: "worker",
+				report: wholeWith([
+					{ ...conversation(ROOT_CONVERSATION, 1), model: before },
+					{
+						...conversation(sub, 2),
+						name: "reviewer",
+						model: before,
+						persistent: {
+							active: false,
+							hostedModels: [{ provider: "faux", api: "faux", model: "faux-thinking" }],
+						},
+					},
+				]),
+			},
+			context,
+		);
+		await s.n.holding({ kind: "worker", session }, session, agentThing, async (ref, ctx) => {
+			await assert.rejects(
+				ref.setModel!({ conversation: ROOT_CONVERSATION, model: main }, ctx),
+				/requires persistent mode/,
+			);
 			assert.equal(ref.model.value, null);
 		});
 	});

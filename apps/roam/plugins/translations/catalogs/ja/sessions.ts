@@ -11,7 +11,7 @@ export const catalog = {
 		defaultsTitle: "セッションの既定値",
 		defaultsFolderNotPlaced: "フォルダーがマシン上に見つかりませんでした。",
 		defaultsHidden:
-			"継承した既定値がない場合、新しいセッションは共有された状態で開始し、モデルは未設定、作業用フォルダーはこのデバイス上に新しく作成されます。",
+			"継承した既定値がない場合、新しいセッションは共有された状態で開始し、モデルは未設定、作業用フォルダーはRoamサーバー上に新しく作成されます。",
 		sessionTitle: "セッション",
 		sessionsTitle: "セッション",
 		sessionMention: "セッション",
@@ -44,7 +44,7 @@ export const catalog = {
 		defaultsNote: "新しいセッションはこれらの既定値を継承します。既存のセッションは現在の設定を維持します。",
 		folderRow: "フォルダー",
 		whereItWorks: "作業場所",
-		thisDevice: "このデバイス",
+		thisDevice: "Roamサーバー",
 		machineFolder: (first: string, second: string) => `${first} · ${second}`,
 		folderAtMachine: (folder: string, machine: string) => `${machine}の${folder}`,
 		machineHeading: "マシン",

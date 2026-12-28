@@ -28,6 +28,7 @@ export const catalog = {
 		providerAdded: "Piの最初のアイテムは、モデルプロバイダーです。",
 		addMoreLater: "アイテムはいつでも追加できます。",
 		machineText: "モデルには作業する場所が必要です。",
+		roamServer: "Roamサーバー",
 		defaultsName: "セッションの既定値",
 		toolsName: "コーディングツール",
 		agentsName: "AGENTS.mdファイル",

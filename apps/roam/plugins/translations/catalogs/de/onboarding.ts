@@ -28,6 +28,7 @@ export const catalog = {
 		providerAdded: "Dein erstes Ding in deinem Pi: ein Modellanbieter.",
 		addMoreLater: "Du kannst jederzeit weitere Dinge hinzufügen.",
 		machineText: "Dein Modell braucht einen Arbeitsplatz.",
+		roamServer: "Roam-Server",
 		defaultsName: "Sitzungsvorgaben",
 		toolsName: "Coding-Werkzeuge",
 		agentsName: "AGENTS.md-Dateien",

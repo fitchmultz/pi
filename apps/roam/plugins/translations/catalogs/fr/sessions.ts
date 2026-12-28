@@ -11,7 +11,7 @@ export const catalog = {
 		defaultsTitle: "Valeurs par défaut des sessions",
 		defaultsFolderNotPlaced: "Le dossier est introuvable sur sa machine.",
 		defaultsHidden:
-			"Sans valeurs par défaut héritées, les nouvelles sessions démarrent partagées, sans modèle et avec un nouveau dossier temporaire sur « Cet appareil ».",
+			"Sans valeurs par défaut héritées, les nouvelles sessions démarrent partagées, sans modèle et avec un nouveau dossier temporaire sur le serveur Roam.",
 		sessionTitle: "Session",
 		sessionsTitle: "Sessions",
 		sessionMention: "session",
@@ -44,7 +44,7 @@ export const catalog = {
 			"Les nouvelles sessions héritent de ces valeurs par défaut. Les sessions existantes gardent leurs paramètres.",
 		folderRow: "Dossier",
 		whereItWorks: "Lieu de travail",
-		thisDevice: "Cet appareil",
+		thisDevice: "Serveur Roam",
 		machineFolder: (first: string, second: string) => `${first} · ${second}`,
 		folderAtMachine: (folder: string, machine: string) => `${folder} sur ${machine}`,
 		machineHeading: "Machine",
