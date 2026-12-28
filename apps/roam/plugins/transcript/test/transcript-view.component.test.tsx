@@ -188,6 +188,15 @@ describe("the transcript", () => {
 		assert.ok(notice.querySelector('[data-notice-action="retry"]') === null, "no Retry");
 	});
 
+	it("a read-only viewer sees no Retry even when the host supplies one", async () => {
+		const w = await world({ as: "viewer" });
+		await w.write.failed({ error: "the provider said no" }, context);
+		w.show();
+		const notice = await present('[data-transcript] [data-notice="negative"]');
+		await waitFor(() => assert.ok(notice.textContent?.includes("the provider said no")));
+		assert.ok(notice.querySelector('[data-notice-action="retry"]') === null, "no Retry without Send");
+	});
+
 	// Opus, round 1 (should 3): "Start of conversation" showed before the view arrived, and for good for a key of no
 	// conversation.
 	it("shows a skeleton until the view arrives, never the start for a long conversation; a missing one says so", async () => {

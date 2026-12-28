@@ -311,6 +311,7 @@ function ActiveFailure({
 				: t("signInProviderAgain", providerName)
 			: detail;
 	const canPick = pickModel !== undefined && canConfigure;
+	const canSend = send !== undefined;
 	const fallbackRetry =
 		send === undefined
 			? undefined
@@ -322,11 +323,9 @@ function ActiveFailure({
 						});
 				};
 	const onRetry =
-		reason === "nothing_to_answer" || reason === "reset"
-			? undefined
-			: retry === null
-				? undefined
-				: (retry ?? fallbackRetry);
+		canSend && reason !== "nothing_to_answer" && reason !== "reset" && retry !== null
+			? (retry ?? fallbackRetry)
+			: undefined;
 	const openSignIn =
 		providerRow === undefined
 			? undefined
