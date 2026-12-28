@@ -160,8 +160,8 @@ export function serveTerminals(host: FacetHost<PiRoamPrincipal>): void {
 					return liveHost(running.value).tmuxSessions(session, machine, ctx);
 				},
 				openTmux: async ({ at, tmux, size, scheme }, ctx) => {
-					// An existing tmux session carries its own folder: attach at home, never blocked by the session's folder.
-					const { host, location } = await placeOn(tmux.kind === "attach" ? { machine: at.machine } : at, ctx);
+					// Reattach keeps the ended terminal's saved folder; a missing folder falls back to machine home.
+					const { host, location } = await placeOn(at, ctx);
 					const opened = await host.openTmux(
 						{
 							session,

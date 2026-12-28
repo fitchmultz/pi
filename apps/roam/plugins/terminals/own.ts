@@ -54,24 +54,6 @@ export const TerminalRun = union([
 export type TerminalRun = Static<typeof TerminalRun>;
 
 /**
- * One terminal of a session as its list shows it: its number in the session (the lowest free from 1 when it opened,
- * what the agent's tools call a window), the name it was opened with (`""`: none), where it runs, who opened it, when,
- * and its program's run.
- */
-export const TerminalRow = obj({
-	terminal: TerminalId,
-	number: int({ min: 1 }),
-	name: str(),
-	location: Location,
-	opener: Caller,
-	openedAt: EpochMs,
-	run: TerminalRun,
-});
-
-/** One terminal of a session (see `TerminalRow`). */
-export type TerminalRow = Static<typeof TerminalRow>;
-
-/**
  * A held terminal's screen as it changes (never stored): the title its program set (`""`: none; an ended one keeps its
  * last), whether the machine can be reached (`reachable: false` while the server reattaches after a restart or a lost
  * connection, and once ended), and when its program last printed (`outputAt`, at most once a second; `NO_TIME` before
@@ -140,6 +122,37 @@ export const TmuxTarget = union([
 /** The tmux session a terminal attaches to (see `TmuxTarget`). */
 export type TmuxTarget = Static<typeof TmuxTarget>;
 
+/** The tmux session a terminal attached to, by id and name: what a Reattach targets after the attach ends. */
+export const TmuxSessionRef = obj({ id: TmuxSessionId, name: TmuxSessionName });
+
+/** A terminal's attached tmux session (see `TmuxSessionRef`). */
+export type TmuxSessionRef = Static<typeof TmuxSessionRef>;
+
+/** The plugin error codes a tmux attach can't be made with: tmux absent, session gone or changed, or unverifiable. */
+export const TMUX_MISSING = terminalsPlugin.id("tmux-missing");
+export const TMUX_ATTACH_GONE = terminalsPlugin.id("tmux-gone");
+export const TMUX_ATTACH_CHANGED = terminalsPlugin.id("tmux-changed");
+export const TMUX_ATTACH_FAILED = terminalsPlugin.id("tmux-failed");
+
+/**
+ * One terminal of a session as its list shows it: its number in the session (the lowest free from 1 when it opened,
+ * what the agent's tools call a window), the name it was opened with (`""`: none), where it runs, who opened it, when,
+ * its program's run, and the tmux session it attached to when it is one (kept after it ends so it can reattach).
+ */
+export const TerminalRow = obj({
+	terminal: TerminalId,
+	number: int({ min: 1 }),
+	name: str(),
+	location: Location,
+	opener: Caller,
+	openedAt: EpochMs,
+	run: TerminalRun,
+	tmux: opt(TmuxSessionRef),
+});
+
+/** One terminal of a session (see `TerminalRow`). */
+export type TerminalRow = Static<typeof TerminalRow>;
+
 /** One tmux session on a machine: its id, its name, and how many clients are attached now. */
 export const TmuxSession = obj({
 	id: TmuxSessionId,
@@ -195,7 +208,7 @@ const PAGE_COLORS = {
  * (`at`), never the server's choice.
  */
 export const Terminals = terminalsPlugin.remote("terminals", {
-	version: 2,
+	version: 3,
 	params: { session: SessionId },
 	hostAddress: () => Server(),
 	// A present caller's admission carries no data.
