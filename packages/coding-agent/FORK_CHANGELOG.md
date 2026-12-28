@@ -143,6 +143,7 @@
 - Updated the Google SDK's packaged `protobufjs` dependency to 8.8.1, removing its postinstall script and 11 transitive packages from fork installs.
 - CLI help, documentation, and examples now use current models.
 - Typing in long chats is more responsive and uses less memory after a large paste. Streamed code blocks no longer pause the interface while the language name is still arriving.
+- With `toolExposure` configured, Pi checks for unreachable tools once per batch instead of rescanning the full tool list after each registration. This speeds up connections to MCP servers with many tools.
 
 ### Fixed
 

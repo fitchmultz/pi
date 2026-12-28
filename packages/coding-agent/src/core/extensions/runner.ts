@@ -509,7 +509,11 @@ export class ExtensionRunner {
 	 * Check the startup `toolExposure` setting as tools register, until we warn or the user
 	 * deactivates discovery. Unset, registering a tool costs nothing more.
 	 */
-	private watchedToolExposure?: { setting: NonNullable<Settings["toolExposure"]>; sawDiscovery: boolean };
+	private watchedToolExposure?: {
+		setting: NonNullable<Settings["toolExposure"]>;
+		sawDiscovery: boolean;
+		pending: boolean;
+	};
 	private newSessionHandler: NewSessionHandler = async () => ({ cancelled: false });
 	private forkHandler: ForkHandler = async () => ({ cancelled: false });
 	private navigateTreeHandler: NavigateTreeHandler = async () => ({ cancelled: false });
@@ -589,8 +593,15 @@ export class ExtensionRunner {
 		this.runtime.setActiveTools = actions.setActiveTools;
 		this.runtime.refreshTools = (registeredToolName?: string) => {
 			actions.refreshTools(registeredToolName);
-			// Tools can register after `session_start`, as MCP tools do once their server connects.
-			this.checkUnreachableTools();
+			// A late MCP connection can register hundreds of tools. Check the settled batch once.
+			const watch = this.watchedToolExposure;
+			if (!watch || watch.pending) return;
+			watch.pending = true;
+			queueMicrotask(() => {
+				if (this.watchedToolExposure !== watch) return;
+				watch.pending = false;
+				this.checkUnreachableTools();
+			});
 		};
 		this.runtime.getCommands = actions.getCommands;
 		this.runtime.setModel = actions.setModel;
@@ -1011,7 +1022,7 @@ export class ExtensionRunner {
 	 */
 	reportUnreachableTools(): void {
 		const setting = this.runtime.getSettings().toolExposure;
-		this.watchedToolExposure = setting === undefined ? undefined : { setting, sawDiscovery: false };
+		this.watchedToolExposure = setting === undefined ? undefined : { setting, sawDiscovery: false, pending: false };
 		this.checkUnreachableTools();
 	}
 
@@ -1303,6 +1314,7 @@ export class ExtensionRunner {
 	/** Release prompt waiters before teardown waits for work that might itself be awaiting input. */
 	cancelPendingUI(): void {
 		if (this.uiSignal.aborted) return;
+		this.watchedToolExposure = undefined;
 		this.uiLifetime.abort(this.uiReloadReason);
 		this.endUIPrompt();
 	}
