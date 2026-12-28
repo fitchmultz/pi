@@ -399,14 +399,18 @@ await test("restricts the Linux and macOS matrices independently when all change
 		["packages/schema/src/index.ts", all, []],
 		["packages/telemetry/src/index.ts", all, []],
 		["packages/coding-agent/package.json", all, ["coding-agent"]],
-		["packages/ai/tsconfig.build.json", all, []],
+		["packages/ai/tsconfig.build.json", all, ["coding-agent"]],
+		["packages/durable/tsconfig.build.json", all, ["coding-agent", "durable"]],
 		["package.json", all, []],
 		["package-lock.json", all, []],
-		["tsconfig.base.json", all, []],
+		["tsconfig.json", all, []],
+		["tsconfig.base.json", all, ["coding-agent"]],
 		["flake.nix", all, []],
 		["nix/pi.nix", all, []],
 		[".github/workflows/ci.yml", all, []],
 		["scripts/ci-scope.mjs", all, []],
+		["scripts/workspace-build.test.mjs", all, ["coding-agent"]],
+		["scripts/test-runner.test.mjs", all, ["coding-agent"]],
 		["scripts/ci-mac.sh", all, allMac],
 		["scripts/ci-mac-capacity.mjs", all, allMac],
 		["scripts/test-suite.sh", all, allMac],
@@ -841,6 +845,15 @@ await test("env workflow scopes daemon builds cumulatively on main pushes and va
 		const head = isolated.commit(`change ${daemonPath}`);
 		assertEnvPlanned(isolated.invoke(["--workflow", "env", "--event", "pull_request", "--base", isolated.base, "--head", head]), true);
 	}
+
+	// Verify env.yml pins env-daemons.yml to the immutable commit SHA rather than a moving branch ref.
+	const daemonsJob = workflowJob(envWorkflow, "daemons");
+	assert.equal(expectRecord(daemonsJob.with).ref, "${{ github.sha }}");
+	/** @type {unknown} */
+	const rawEnvDaemonsWorkflow = YAML.parse(readFileSync(join(repoRoot, ".github/workflows/env-daemons.yml"), "utf8"));
+	const envDaemonsCheckout = expectRecordArray(workflowJob(expectRecord(rawEnvDaemonsWorkflow), "build").steps)[0];
+	assert.ok(envDaemonsCheckout !== undefined);
+	assert.equal(expectRecord(envDaemonsCheckout.with).ref, "${{ inputs.ref }}");
 
 	// Verify env.yml's env-gate script enforces every required/skippable job state.
 	const envGateStep = expectRecordArray(workflowJob(envWorkflow, "env-gate").steps)[0];

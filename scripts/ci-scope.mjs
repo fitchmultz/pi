@@ -69,6 +69,11 @@ const MAC_RUNNER_SCRIPTS = new Set([
 	"scripts/build.mjs",
 	"test.sh",
 ]);
+const MAC_CODING_AGENT_PATHS = new Set([
+	"tsconfig.base.json",
+	"scripts/workspace-build.test.mjs",
+	"scripts/test-runner.test.mjs",
+]);
 const MAC_IGNORED_PACKAGES = new Set(["ai", "codemode", "mcp", "schema", "telemetry"]);
 const MAC_PACKAGE_SUITES = new Map([
 	["coding-agent", ["coding-agent"]],
@@ -81,6 +86,9 @@ const MAC_PACKAGE_SUITES = new Map([
 
 /** @param {string} path */
 const isRootNonMacPath = (path) => /^(package(-lock)?\.json|tsconfig[^/]*\.json|flake\.[^/]+)$/.test(path);
+
+/** @param {string} path */
+const isPackageTsconfig = (path) => /^packages\/[^/]+\/tsconfig[^/]*\.json$/.test(path);
 
 /** @param {string[]} files */
 function selectSuites(files) {
@@ -114,16 +122,28 @@ const isNonMacRepoPath = (path) =>
  * @param {string} path
  * @returns {"all" | readonly string[]}
  */
-function macSuitesForPath(path) {
-	if (MAC_RUNNER_SCRIPTS.has(path)) {return "all";}
-	if (isNonMacRepoPath(path)) {return [];}
+function macSuitesForPackage(path) {
 	const pkg = /^packages\/([^/]+)\//.exec(path)?.[1];
+	if (pkg === undefined) {return "all";}
 	if (pkg === "durable") {
 		const affectsEnv = path.startsWith("packages/durable/src/env/") || path === "packages/durable/src/testing/env-conformance.ts";
 		return affectsEnv ? ["other", "durable"] : ["durable"];
 	}
-	if (pkg !== undefined && MAC_IGNORED_PACKAGES.has(pkg)) {return [];}
-	return (pkg !== undefined ? MAC_PACKAGE_SUITES.get(pkg) : undefined) ?? "all";
+	if (MAC_IGNORED_PACKAGES.has(pkg)) {return [];}
+	return MAC_PACKAGE_SUITES.get(pkg) ?? "all";
+}
+
+/**
+ * @param {string} path
+ * @returns {"all" | readonly string[]}
+ */
+function macSuitesForPath(path) {
+	if (MAC_RUNNER_SCRIPTS.has(path)) {return "all";}
+	if (MAC_CODING_AGENT_PATHS.has(path)) {return ["coding-agent"];}
+	if (isNonMacRepoPath(path)) {return [];}
+	const suites = macSuitesForPackage(path);
+	if (suites !== "all" && isPackageTsconfig(path)) {return [...suites, "coding-agent"];}
+	return suites;
 }
 
 /**

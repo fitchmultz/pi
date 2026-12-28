@@ -15,19 +15,50 @@ fi
 # build:daemon and tests inside ./test.sh reuse the same cached pi-env binary.
 export PI_ENV_DAEMON_CACHE="${PI_ENV_DAEMON_CACHE:-$HOME/Library/Caches/pi-env-daemon}"
 
-installed_from_cache=0
-if [[ -f "$HOME/.pi-cache/package-lock.sha256" && -d "$HOME/.pi-cache/node_modules" ]]; then
-	cached_sha="$(awk 'NR == 1 { print $1 }' "$HOME/.pi-cache/package-lock.sha256")"
-	if [[ -n "$cached_sha" && "$(shasum -a 256 package-lock.json | awk '{ print $1 }')" == "$cached_sha" ]]; then
-		rm -rf node_modules
-		if cp -cR "$HOME/.pi-cache/node_modules" ./node_modules; then
-			installed_from_cache=1
-		else
-			rm -rf node_modules
+restore_cached_node_modules() {
+	local cache_root="$HOME/.pi-cache"
+	local sha_file="$cache_root/package-lock.sha256"
+	local list_file="$cache_root/node_modules.list"
+	local trees_root="$cache_root/trees"
+	[[ -f "$sha_file" && -s "$list_file" && -d "$trees_root" ]] || return 1
+
+	local cached_sha current_sha
+	cached_sha="$(awk 'NR == 1 { print $1 }' "$sha_file")"
+	current_sha="$(shasum -a 256 package-lock.json | awk '{ print $1 }')"
+	[[ -n "$cached_sha" && "$current_sha" == "$cached_sha" ]] || return 1
+
+	local rel has_root=0
+	local trees=()
+	while IFS= read -r rel || [[ -n "$rel" ]]; do
+		[[ -n "$rel" ]] || continue
+		case "$rel" in
+			/*|*../*|*/..|..|*/./*|./*|*/.) return 1 ;;
+			node_modules) has_root=1 ;;
+			*/node_modules) ;;
+			*) return 1 ;;
+		esac
+		[[ -d "$trees_root/$rel" ]] || return 1
+		trees+=("$rel")
+	done < "$list_file"
+	[[ "$has_root" == 1 ]] || return 1
+
+	local restored=()
+	local prev
+	for rel in "${trees[@]}"; do
+		rm -rf -- "$rel"
+		if ! mkdir -p -- "$(dirname "$rel")" || ! /bin/cp -cR "$trees_root/$rel" "$rel"; then
+			rm -rf -- "$rel"
+			for prev in "${restored[@]}"; do
+				rm -rf -- "$prev"
+			done
+			return 1
 		fi
-	fi
-fi
-if [[ "$installed_from_cache" != 1 ]]; then
+		restored+=("$rel")
+	done
+	return 0
+}
+
+if ! restore_cached_node_modules; then
 	npm ci --ignore-scripts
 fi
 
