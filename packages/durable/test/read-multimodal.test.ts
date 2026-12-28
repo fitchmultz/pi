@@ -713,6 +713,12 @@ describe("multimodal read tool", () => {
 		expect(asObject(largeResult.structuredOutput).data).toBeUndefined();
 		expect(await storage.media.read(largePart.blobRef)).toEqual(largePng);
 
+		const { media } = new MemoryStorage();
+		const { ref } = await media.put(largePng, { mimeType: "image/png" });
+		const unnamed = await runRead({ blobRef: ref }, { media });
+		expect(onlyPart(unnamed)).toMatchObject({ type: "image", blobRef: ref });
+		expect(onlyPart(unnamed)).not.toHaveProperty("filename");
+
 		// Small inline images in nested/code-mode calls keep structuredOutput.data without duplicating base64 into output.
 		const smallWebp = await buildLosslessWebp(16, 16);
 		writeFileSync(join(dir, "small.webp"), smallWebp);

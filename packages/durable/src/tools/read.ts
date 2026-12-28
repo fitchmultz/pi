@@ -730,7 +730,7 @@ async function readBlob(
 				reader,
 				descriptor.size,
 				label,
-				descriptor.filename ?? documentFilename(label),
+				descriptor.filename,
 				detected,
 				processor,
 				model,
@@ -773,7 +773,7 @@ async function readImage(
 	byteSource: MediaByteReader,
 	sizeBytes: number,
 	path: string,
-	filename: string,
+	filename: string | undefined,
 	mimeType: string,
 	processor: ImageProcessor | undefined,
 	model: Model<Api> | undefined,
@@ -831,12 +831,13 @@ async function readImage(
 			image.mimeType === existingDescriptor.mimeType &&
 			preparedBytes.byteLength === existingDescriptor.size &&
 			sha256Hex(preparedBytes) === existingDescriptor.sha256;
+		const name: { filename?: string } = filename === undefined ? {} : { filename };
 		const stored = sameAsStored
 			? existingDescriptor
-			: await blobs.put(preparedBytes, { mimeType: image.mimeType, filename });
+			: await blobs.put(preparedBytes, { mimeType: image.mimeType, ...name });
 		const deferred = {
 			type: "image" as const,
-			filename,
+			...name,
 			blobRef: stored.ref,
 			sha256: stored.sha256,
 			size: stored.size,
