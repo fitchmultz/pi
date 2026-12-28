@@ -56,8 +56,10 @@ A call that opens a terminal shows its card in the transcript, even inside a scr
 
 ## For people
 - **The Terminals pane** of a session (its "+" menu, or Open terminal): New opens a terminal where the session works
-  (the footer says where); its menu, or "On another machine…", opens one on another machine you may use, in its home
-  folder. The list (on a phone, the switcher at the top) marks the terminals the agent opened and those with output you
+  (the footer says where); More ways to open… offers another machine you may use (its home folder) or Open tmux
+  session…, which lists the machine's live tmux sessions to attach to, or creates a named one detached first and
+  attaches to it. A tmux name it refuses shows tmux's error in the sheet so the name can be edited in place. The list
+  (on a phone, the switcher at the top) marks the terminals the agent opened and those with output you
   haven't seen; × kills one (removes an ended one), asking first while a program runs in it. An ended terminal says its
   exit code, with Start again here.
 - **On a touch screen** a key row under the terminal gives Ctrl, Alt, Esc, Tab, the arrows and Paste.

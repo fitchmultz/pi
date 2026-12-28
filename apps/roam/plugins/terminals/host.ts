@@ -49,7 +49,14 @@ import type { Ghostty } from "./ghostty.ts";
 import { loadGhostty } from "./ghostty-wasm.ts";
 import { type KeptTag, tagOf } from "./kept-tag.ts";
 import { messages } from "./messages.ts";
-import type { TerminalScreen } from "./own.ts";
+import {
+	isTmuxNewName,
+	type TerminalScreen,
+	type TmuxSession,
+	type TmuxSessionId,
+	type TmuxSessions,
+	type TmuxTarget,
+} from "./own.ts";
 import { terminalsPlugin } from "./plugin.ts";
 import { RunningTerminal } from "./running.ts";
 import { type CallResult, noTerminal, type StoredTerminal, TerminalsStore } from "./store.ts";
@@ -64,6 +71,8 @@ export type Opening = {
 	readonly cols: number;
 	readonly rows: number;
 	readonly scheme: "light" | "dark";
+	/** Attach to this tmux session instead of running a login shell: an existing one, or a new one created detached first. */
+	readonly tmux?: TmuxTarget;
 	/**
 	 * The caller's cut (a person's call Chord answered already, its caller gone from the session): checked before the
 	 * row is written, the point from which the host finishes the open on its own.
@@ -288,6 +297,12 @@ export class TerminalHost {
 		const placed = await placedFolder(at.env, opening.location.folder, ctx);
 		if (!placed.ok) throw unplaced(opening.location.folder, placed.error);
 		const location = { machine: opening.location.machine, folder: placed.value };
+		let tmuxProgram: { readonly executable: string; readonly target: TmuxTarget } | undefined;
+		if (opening.tmux !== undefined) {
+			const tmux = await tmuxExecutable(at, ctx);
+			if (tmux === undefined) throw tmuxMissing(opening.location.machine);
+			tmuxProgram = { executable: tmux, target: opening.tmux };
+		}
 		const ghostty = await this.#vtModule();
 		// A terminal's id is made here.
 		const terminal = uuidv7() as TerminalId;
@@ -297,15 +312,31 @@ export class TerminalHost {
 		const running = this.#hold(row, ghostty, { cols, rows });
 		this.#tell(session);
 		let remote: RemoteTerminal | undefined;
+		let created: { readonly executable: string; readonly id: TmuxSessionId } | undefined;
 		try {
 			const early = new Early(running);
+			let program: { readonly argv: readonly string[]; readonly cwd: FolderPath } | undefined;
+			if (tmuxProgram !== undefined) {
+				const { executable, target } = tmuxProgram;
+				let id: TmuxSessionId;
+				if (target.kind === "new") {
+					id = await createTmuxSession(at, executable, target.name, location.folder, ctx);
+					created = { executable, id };
+				} else {
+					id = target.id;
+				}
+				program = { argv: tmuxArgv(executable, ["attach-session", "-t", id]), cwd: at.home };
+			}
 			remote = await terminals.open({
-				cwd: location.folder,
+				cwd: program?.cwd ?? location.folder,
+				...(program === undefined ? {} : { argv: program.argv }),
 				env: {
 					TERM: "xterm-256color",
 					COLORTERM: "truecolor",
 					// Light or dark for programs that only read their environment.
 					COLORFGBG: scheme === "dark" ? "15;0" : "0;15",
+					// Empty clears a tmux inherited from the server's own terminal, so tmux uses the default server.
+					...(opening.tmux === undefined ? {} : { TMUX: "", TMUX_PANE: "" }),
 				},
 				cols,
 				rows,
@@ -322,12 +353,78 @@ export class TerminalHost {
 		} catch (error) {
 			// Until attached, even a failed store write leaves the machine sending output to Early.
 			remote?.detach();
+			if (created !== undefined) {
+				await at.env.exec(
+					tmuxArgv(created.executable, ["kill-session", "-t", created.id]),
+					{
+						timeout: TMUX_CREATE_TIMEOUT_SECONDS,
+						env: { TMUX: "", TMUX_PANE: "" },
+					},
+					ctx,
+				);
+			}
 			if (!running.closed) {
 				await this.#dispose(running, ctx);
 				await this.#store.remove({ session, terminal }, ctx);
 			}
 			throw refusalOf(error);
 		}
+	}
+
+	/**
+	 * Opens a terminal for tmux target `target` (see `TmuxTarget`), named for the session and running tmux directly:
+	 * attach to the session by id, or create the named session detached in the opening's folder first, returning tmux's
+	 * own refusal if it rejects the name, then attach to that session. The terminal's program starts from the machine's
+	 * home so removing a folder cannot poison the tmux server's cwd.
+	 */
+	async openTmux(opening: Opening, target: TmuxTarget): Promise<RunningTerminal> {
+		return this.open({ ...opening, name: target.name, tmux: target });
+	}
+
+	/**
+	 * The live tmux sessions on `machine` as reached from `session`: `available: false` where tmux isn't there (Windows,
+	 * or a POSIX machine without tmux); no server running is an available tmux with no sessions.
+	 */
+	async tmuxSessions(session: SessionId, machine: MachineId, ctx: Ctx): Promise<TmuxSessions> {
+		const at = await this.#reach(session, machine, ctx);
+		const tmux = await tmuxExecutable(at, ctx);
+		if (tmux === undefined) return { available: false, sessions: [] };
+		let stdout = "";
+		let stderr = "";
+		let cut = false;
+		const result = await at.env.exec(
+			tmuxArgv(tmux, ["list-sessions", "-F", TMUX_LIST_FORMAT]),
+			{
+				timeout: TMUX_LIST_TIMEOUT_SECONDS,
+				env: { TMUX: "", TMUX_PANE: "" },
+				onOutput: (text, _context, info) => {
+					if (info.stream === "stderr") {
+						if (stderr.length < TMUX_LIST_STDERR_CHARS) stderr += text;
+					} else if (!cut) {
+						stdout += text;
+						if (stdout.length > TMUX_LIST_STDOUT_CHARS) {
+							stdout = stdout.slice(0, TMUX_LIST_STDOUT_CHARS);
+							cut = true;
+						}
+					}
+				},
+			},
+			ctx,
+		);
+		if (!result.ok) {
+			ctx.abortSignal?.throwIfAborted();
+			const why = result.error.code === "timeout" ? "it took too long" : result.error.message;
+			throw tmuxListFailed(machine, why);
+		}
+		const { exitCode } = result.value;
+		// A shell reports a missing program with 127 (`exec` replaces it).
+		if (exitCode === 127) return { available: false, sessions: [] };
+		if (exitCode !== 0) {
+			if (isNoTmuxServer(stderr)) return { available: true, sessions: [] };
+			const first = stderr.trim().split("\n")[0] ?? "";
+			throw tmuxListFailed(machine, first);
+		}
+		return { available: true, sessions: parseTmuxSessions(stdout) };
 	}
 
 	/**
@@ -726,6 +823,165 @@ export class TerminalHost {
 
 /** The size a terminal held before its machine says its own. */
 const DEFAULT_SIZE = { cols: 80, rows: 24 };
+
+/** How long a machine's `tmux list-sessions` may take. */
+const TMUX_LIST_TIMEOUT_SECONDS = 5;
+
+/** How long a machine's `tmux -V` probe may take. */
+const TMUX_PROBE_TIMEOUT_SECONDS = 2;
+
+/** How long a machine's detached `tmux new-session` may take. */
+const TMUX_CREATE_TIMEOUT_SECONDS = 5;
+
+/** How much of a machine's `tmux list-sessions` output is kept. */
+const TMUX_LIST_STDOUT_CHARS = 64 * 1024;
+
+/** How much of a machine's `tmux list-sessions` errors are kept. */
+const TMUX_LIST_STDERR_CHARS = 4096;
+
+/** How much of a detached `tmux new-session`'s output and errors are kept. */
+const TMUX_CREATE_OUTPUT_CHARS = 4096;
+
+/** `tmux list-sessions`'s `-F` format: id, name and attached clients, tab separated (tmux forbids tabs in session names). */
+const TMUX_LIST_FORMAT = "#{session_id}\t#{session_name}\t#{session_attached}";
+
+/**
+ * The native argv that runs `tmux` with `args`: the program and arguments directly, so any language and punctuation
+ * survive unchanged. Callers clear `TMUX` and `TMUX_PANE` in the environment (empty) so a server started inside tmux
+ * lists and attaches the machine's default server.
+ */
+function tmuxArgv(tmux: string, args: readonly string[]): readonly string[] {
+	return [tmux, ...args];
+}
+
+/**
+ * Creates tmux session `name` detached in `folder`, answering its id; tmux's own refusal (for example, a duplicate name
+ * or a spelling it normalizes onto an existing session) is returned to the caller instead of attaching a terminal.
+ */
+async function createTmuxSession(
+	at: MachineHost,
+	tmux: string,
+	name: string,
+	folder: FolderPath,
+	ctx: Ctx,
+): Promise<TmuxSessionId> {
+	let stdout = "";
+	let stderr = "";
+	const result = await at.env.exec(
+		tmuxArgv(tmux, ["new-session", "-d", "-P", "-F", "#{session_id}", "-s", name, "-c", folder]),
+		{
+			timeout: TMUX_CREATE_TIMEOUT_SECONDS,
+			env: { TMUX: "", TMUX_PANE: "" },
+			onOutput: (text, _context, info) => {
+				if (info.stream === "stderr") {
+					if (stderr.length < TMUX_CREATE_OUTPUT_CHARS) stderr += text;
+				} else if (stdout.length < TMUX_CREATE_OUTPUT_CHARS) {
+					stdout += text;
+				}
+			},
+		},
+		ctx,
+	);
+	if (!result.ok) {
+		ctx.abortSignal?.throwIfAborted();
+		throw tmuxCreateFailed(name, result.error.code === "timeout" ? "it took too long" : result.error.message);
+	}
+	if (result.value.exitCode !== 0) {
+		ctx.abortSignal?.throwIfAborted();
+		const why = stderr.trim().split("\n")[0] ?? "";
+		throw tmuxCreateFailed(name, why === "" ? `tmux exited with code ${result.value.exitCode}` : why);
+	}
+	const id = stdout
+		.split("\n")
+		.map((line) => line.trim())
+		.findLast((line) => /^\$[0-9]+$/.test(line));
+	if (id === undefined) throw tmuxCreateFailed(name, "tmux returned no session id");
+	return id as TmuxSessionId;
+}
+
+/**
+ * Where tmux runs on `at`: `tmux` when the daemon's own PATH finds it, else the full path a POSIX login shell finds
+ * (Homebrew or a user's bin on macOS, for example), or `undefined` where tmux isn't there or the machine is Windows.
+ */
+async function tmuxExecutable(at: MachineHost, ctx: Ctx): Promise<string | undefined> {
+	if (at.platform !== "posix") return undefined;
+	const direct = await at.env.exec(["tmux", "-V"], { timeout: TMUX_PROBE_TIMEOUT_SECONDS }, ctx);
+	if (direct.ok) return direct.value.exitCode === 0 ? "tmux" : undefined;
+	ctx.abortSignal?.throwIfAborted();
+	if (direct.error.code !== "spawn_error") return undefined;
+	// A login shell's PATH may have it where the daemon's has none; sh is in PATH on every POSIX machine, whatever
+	// login shell the person uses (fish included).
+	let stdout = "";
+	const found = await at.env.exec(
+		["sh", "-lc", "command -v tmux"],
+		{
+			timeout: TMUX_PROBE_TIMEOUT_SECONDS,
+			onOutput: (text, _context, info) => {
+				if (info.stream === "stdout" && stdout.length < 4096) stdout += text;
+			},
+		},
+		ctx,
+	);
+	if (!found.ok) {
+		ctx.abortSignal?.throwIfAborted();
+		return undefined;
+	}
+	if (found.value.exitCode !== 0) return undefined;
+	return stdout
+		.split("\n")
+		.map((line) => line.trim())
+		.findLast((line) => line.startsWith("/"));
+}
+
+/** The sessions `stdout` of `tmux list-sessions` names, skipping any line that isn't one. */
+function parseTmuxSessions(stdout: string): TmuxSession[] {
+	const sessions: TmuxSession[] = [];
+	for (const raw of stdout.split("\n")) {
+		const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+		if (line === "") continue;
+		const [id, name, attached] = line.split("\t");
+		if (id === undefined || name === undefined || !/^\$[0-9]+$/.test(id) || !isTmuxNewName(name)) {
+			continue;
+		}
+		const clients = attached === undefined ? 0 : Number.parseInt(attached, 10);
+		sessions.push({
+			id: id as TmuxSessionId,
+			name,
+			attached: Number.isFinite(clients) && clients >= 0 ? clients : 0,
+		});
+	}
+	return sessions;
+}
+
+/** Whether `stderr` is tmux saying no server is running (or its socket is gone), not a tmux that failed. */
+function isNoTmuxServer(stderr: string): boolean {
+	const text = stderr.toLowerCase();
+	return (
+		text.includes("no server running") ||
+		(text.includes("error connecting to") && (text.includes("no such file") || text.includes("connection refused")))
+	);
+}
+
+/** The refusal of a machine whose tmux sessions couldn't be read (`why`: its words, for logs). */
+function tmuxListFailed(machine: MachineId, why: string) {
+	return invalid("args", `terminals: tmux list-sessions on ${machine} failed${why === "" ? "" : `: ${why}`}`, {
+		message: messages.message("tmuxListFailed"),
+	});
+}
+
+/** The refusal of a tmux session tmux itself wouldn't create (`why`: tmux's words, shown to the person). */
+function tmuxCreateFailed(name: string, why: string) {
+	return invalid("args", `terminals: tmux new-session ${JSON.stringify(name)} failed: ${why}`, {
+		message: messages.message("tmuxCreateFailed", why),
+	});
+}
+
+/** The refusal of a terminal on a machine without tmux. */
+function tmuxMissing(machine: MachineId) {
+	return invalid("args", `terminals: tmux isn't available on ${machine}`, {
+		message: messages.message("tmuxMissing"),
+	});
+}
 
 /**
  * Output that arrives before its attachment is set up (the machine replays at once): held, then handed on in order,
