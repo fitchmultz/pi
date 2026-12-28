@@ -135,6 +135,7 @@ export type AdoptedDocuments = {
 
 /** Session services used by a transaction while it holds the mutation line. */
 export interface TransactionHost {
+	readonly maxEntryBytes: number | undefined;
 	/** Reads wait while their key has an unpublished writer (`GatedStorage`). */
 	readonly storage: Storage;
 	/** Wait while `key` has an unpublished writer; `undefined` when it has none. */
@@ -258,6 +259,9 @@ type DocumentPlanFields = {
  * one settlement method, then either discards prepared changes or adopts them once after Storage succeeds.
  */
 export class Transaction implements Tx {
+	get maxEntryBytes() {
+		return this.#host.maxEntryBytes;
+	}
 	get media() {
 		return this.#host.storage.media;
 	}

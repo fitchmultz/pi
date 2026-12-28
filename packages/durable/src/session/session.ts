@@ -348,6 +348,7 @@ export class SessionImpl implements Session {
 		};
 		this.#host = {
 			storage: this.#gated,
+			maxEntryBytes: storage.maxEntryBytes,
 			touch: (key) => this.touch(key),
 			now,
 			cached: (id) => {

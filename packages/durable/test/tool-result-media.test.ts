@@ -16,6 +16,7 @@ import { openDurableObjectSqliteStorage } from "../src/storage/sqlite/cloudflare
 import { allEntries, chatSetup, openChat } from "./chat-support.ts";
 import { addTool } from "./harness-support.ts";
 import { context } from "./session-support.ts";
+import { openStoreStorage } from "./store-storage-support.ts";
 import { deferred } from "./task-support.ts";
 
 const reply = fauxAssistantMessage([fauxText("done")]);
@@ -31,13 +32,14 @@ function document(size: number) {
 	} as const;
 }
 async function run(storage: Storage, output: InputContent[], details?: string) {
-	const setup = chatSetup();
+	const setup = chatSetup({ models: [{ id: "faux-1", contextWindow: 1_000_000 }] });
 	addTool(
 		setup.registry,
 		defineTool({
 			name: "media",
 			description: "Read attachments",
 			parameters: obj({}),
+			outputLimits: { maxBytes: 2 * 1024 * 1024 },
 			execute: async () => ({ output, details }),
 		}),
 	);
@@ -53,6 +55,24 @@ async function run(storage: Storage, output: InputContent[], details?: string) {
 }
 
 describe("tool media commits", () => {
+	it("keeps large text up to the tool's own limit when storage accepts it", async () => {
+		const text = "x".repeat(1024 * 1024);
+		const entry = await run(new MemoryStorage(), [{ type: "text", text }]);
+		const message = entry?.model?.[0];
+		if (message?.role !== "toolResult") {
+			throw new Error("Expected a tool result");
+		}
+		const part = message.content[0];
+		expect(part.type === "text" && part.text.length).toBe(text.length);
+		expect(message.content).toEqual([{ type: "text", text }]);
+	});
+	it("bounds oversized text on Chord but keeps the portion that fits", async () => {
+		const storage = await openStoreStorage(":memory:");
+		const entry = await run(storage, [{ type: "text", text: "x".repeat(1024 * 1024) }]);
+		expect(entry?.data.diagnostics).toMatchObject([{ code: "truncated" }]);
+		expect(entry?.model?.[0]).toMatchObject({ role: "toolResult", isError: false });
+		expect(JSON.stringify(entry).length).toBeLessThan(512 * 1024);
+	});
 	it("externalizes mixed tool attachments and preserves selection and size metadata", async () => {
 		const png = Buffer.alloc(40000);
 		png.set([137, 80, 78, 71, 13, 10, 26, 10]);

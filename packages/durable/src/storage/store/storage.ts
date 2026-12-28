@@ -105,6 +105,8 @@ function cursorId(cursor: Cursor | undefined): number | undefined {
  */
 export class StoreStorage implements Storage {
 	readonly media: MediaBlobStore;
+	/** Reserve half the 1 MiB Chord frame for the other writes and JSON escaping. */
+	readonly maxEntryBytes = 512 * 1024;
 	readonly #store: ChordStore;
 	readonly #owner: string;
 	readonly #claimant: Claimant;

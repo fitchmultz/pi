@@ -171,6 +171,7 @@ function recordToStoredMedia(record: CodemodeAttachmentRecord): StoredMedia {
 		case "video":
 			return {
 				type: "video",
+				...(record.filename === undefined ? {} : { filename: record.filename }),
 				blobRef: record.blobRef,
 				sha256: record.sha256,
 				size: record.size,
@@ -192,6 +193,7 @@ function recordToStoredMedia(record: CodemodeAttachmentRecord): StoredMedia {
 		case "audio":
 			return {
 				type: "audio",
+				...(record.filename === undefined ? {} : { filename: record.filename }),
 				blobRef: record.blobRef,
 				sha256: record.sha256,
 				size: record.size,

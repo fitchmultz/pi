@@ -1033,6 +1033,8 @@ export type CommitPublication = {
  */
 export interface Tx {
 	readonly media: MediaBlobStore;
+	/** The backing store's entry budget, when it has one. */
+	readonly maxEntryBytes?: number | undefined;
 	claimMedia(refs: readonly MediaBlobRef[], owner: string): void;
 	releaseMedia(owner: string): void;
 	conversation(id: ConversationId): Promise<ConversationRecord | undefined>;
@@ -1405,6 +1407,8 @@ export type CommitResult =
  */
 export interface Storage {
 	readonly media: MediaBlobStore;
+	/** Optional UTF-8 JSON budget for a single entry, allowing room for the rest of its commit. */
+	readonly maxEntryBytes?: number;
 	/**
 	 * Persist `batches` in order, each as one ordinary atomic commit with its own seq, checked against the state the
 	 * earlier ones left, in as few round trips as the backend can. Every batch has at least one write: a commit without

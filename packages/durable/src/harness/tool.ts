@@ -1775,19 +1775,14 @@ export async function appendToolResult(
 ): Promise<TypedEntry<{ diagnostics: ToolDiagnostic[] }>> {
 	const { timestamp, durationMs } = meta;
 	const diagnostics = [...(result.diagnostics ?? [])];
-	const bounded = boundContent(result.output ?? [], {
-		maxBytes: 384 * 1024,
-		maxLines: Number.MAX_SAFE_INTEGER,
-		retain: "head",
-	});
-	if (bounded.droppedBytes > 0) diagnostics.push(truncated(bounded, "head"));
-	const content: Content = await externalizeContent(bounded.content, tx.media);
-	if (diagnostics.length > 0) content.push({ type: "text", text: renderDiagnostics(diagnostics) });
+	const content = await externalizeContent(result.output ?? [], tx.media);
+	const withDiagnostics = (output: Content): Content =>
+		diagnostics.length === 0 ? output : [...output, { type: "text", text: renderDiagnostics(diagnostics) }];
 	const message = {
 		role: "toolResult",
 		toolCallId: call.id,
 		toolName: call.name,
-		content,
+		content: withDiagnostics(content),
 		...(result.details === undefined ? {} : { details: result.details }),
 		...(result.usage === undefined ? {} : { usage: result.usage }),
 		isError: result.isError ?? false,
@@ -1796,12 +1791,26 @@ export async function appendToolResult(
 	} satisfies PersistedMessage;
 	if (result.usage !== undefined) await recordUsage(tx, conversationId, "tools", call.name, result.usage);
 	const options = { admission: true };
-	// Leave room for the other writes in the commit and for JSON escaping under Chord's 1 MiB frame cap.
-	const fits = () => utf8ByteLength(JSON.stringify({ message, diagnostics })) <= 512 * 1024;
-	let admitted = fits();
-	if (!admitted) {
-		message.content = await externalizeContent(content, tx.media, true);
-		admitted = fits();
+	// A tool's output limits already bounded its text, but not its arbitrary JSON details.
+	let admitted = result.details === undefined || utf8ByteLength(JSON.stringify(result.details)) <= 512 * 1024;
+	const budget = tx.maxEntryBytes;
+	if (admitted && budget !== undefined) {
+		const fits = () => utf8ByteLength(JSON.stringify({ message, diagnostics })) <= budget;
+		if (!fits()) {
+			const stored = await externalizeContent(content, tx.media, true);
+			message.content = withDiagnostics(stored);
+			if (!fits()) {
+				// Leave room for attachment references, diagnostics, and escaping.
+				const bounded = boundContent(stored, {
+					maxBytes: Math.floor((budget * 3) / 4),
+					maxLines: Number.MAX_SAFE_INTEGER,
+					retain: "head",
+				});
+				if (bounded.droppedBytes > 0) diagnostics.push(truncated(bounded, "head"));
+				message.content = withDiagnostics(bounded.content);
+				admitted = fits();
+			}
+		}
 	}
 	if (admitted) {
 		try {

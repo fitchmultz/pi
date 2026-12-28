@@ -191,6 +191,50 @@ await it("loads only on intent, carries out the chosen action, keeps downloads o
 	assert.deepEqual(page.errors, []);
 });
 
+await it("renews expired PDF links before downloading or navigating a new tab", async (t) => {
+	const page = await componentPage({ builtIns: [] });
+	let now = Date.now();
+	t.mock.method(Date, "now", () => now);
+	let opens = 0;
+	const urls = new PictureUrls({
+		open: async () => ({ state: "present", url: `about:blank#${++opens}` }),
+	});
+	const tab = document.body.appendChild(document.createElement("iframe"));
+	t.after(() => tab.remove());
+	const opened = t.mock.method(window, "open", () => tab.contentWindow);
+	const downloads: string[] = [];
+	const intercept = (event: MouseEvent) => {
+		const link = event.target instanceof Element ? event.target.closest("a") : null;
+		if (!link || event.defaultPrevented) {
+			return;
+		}
+		event.preventDefault();
+		if (link.hasAttribute("download")) {
+			downloads.push(link.href);
+		}
+	};
+	document.addEventListener("click", intercept);
+	t.after(() => document.removeEventListener("click", intercept));
+	page.render(
+		<TranscriptContext value={rowContext({ pictureUrls: urls })}>
+			<Attachments items={[pdf]} />
+		</TranscriptContext>,
+	);
+	await page.user.click(await page.screen.findByRole("button", { name: "Preview" }));
+	const download = await page.screen.findByRole("link", { name: "Download" });
+	await page.user.click(download);
+	assert.deepEqual(downloads, ["about:blank#1"]);
+	now += 60 * 60_000;
+	await page.user.click(download);
+	assert.equal(opens, 2);
+	await waitFor(() => assert.deepEqual(downloads, ["about:blank#1", "about:blank#2"]));
+	now += 60 * 60_000;
+	await page.user.click(await page.screen.findByRole("link", { name: "Open in tab" }));
+	assert.equal(opened.mock.callCount(), 1);
+	await waitFor(() => assert.equal(tab.contentWindow?.location.href, "about:blank#3"));
+	assert.equal(opens, 3);
+});
+
 await it("keeps the seek position and speed when a player renews its expired address", async (t) => {
 	const page = await componentPage({ builtIns: [] });
 	t.mock.method(HTMLMediaElement.prototype, "play", async () => {});

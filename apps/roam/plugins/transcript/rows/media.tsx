@@ -177,14 +177,16 @@ function PdfAction({
 	src,
 	preview,
 	show,
+	open,
 }: {
 	readonly src: string;
 	readonly preview: boolean;
 	readonly show: (event: MouseEvent) => void;
+	readonly open: (event: MouseEvent<HTMLAnchorElement>) => void;
 }) {
 	const { t } = useMessages(messages);
 	return preview ? (
-		<a href={src} className={styles.open} target="_blank" rel="noopener noreferrer">
+		<a href={src} className={styles.open} target="_blank" rel="noopener noreferrer" onClick={open} onAuxClick={open}>
 			{t("pictureOpen")}
 		</a>
 	) : (
@@ -220,6 +222,43 @@ function LoadedAttachment({
 	const [preview, setPreview] = useState(intent === "preview");
 	const download = useRef<HTMLAnchorElement>(null);
 	const performed = useRef(false);
+	const pendingDownload = useRef(false);
+	const pendingTab = useRef<Window | null>(null);
+	function follow(event: MouseEvent<HTMLAnchorElement>) {
+		if (event.button > 1 || !urls.refreshLink(item)) {
+			return;
+		}
+		event.preventDefault();
+		if (event.currentTarget === download.current) {
+			pendingDownload.current = true;
+		} else if (!pendingTab.current || pendingTab.current.closed) {
+			// Reserve the tab during the gesture. Browsers may block window.open after the address arrives.
+			const tab = window.open("about:blank", "_blank");
+			if (tab) {
+				tab.opener = null;
+			}
+			pendingTab.current = tab;
+		}
+	}
+	useEffect(() => () => pendingTab.current?.close(), []);
+	useEffect(() => {
+		if (state.kind === "loading") {
+			return;
+		}
+		const tab = pendingTab.current;
+		pendingTab.current = null;
+		if (tab && !tab.closed) {
+			if (state.kind === "media") {
+				tab.location.replace(state.src);
+			} else {
+				tab.close();
+			}
+		}
+		if (pendingDownload.current) {
+			pendingDownload.current = false;
+			download.current?.click();
+		}
+	}, [state]);
 	useEffect(() => {
 		const root = card.current;
 		if (root !== null && document.activeElement === root && state.kind !== "loading") {
@@ -285,6 +324,7 @@ function LoadedAttachment({
 					<PdfAction
 						src={state.src}
 						preview={preview}
+						open={follow}
 						show={(event) => {
 							anchorFocus(event, card);
 							setPreview(true);
@@ -296,6 +336,8 @@ function LoadedAttachment({
 					ref={download}
 					href={state.src}
 					download={name ?? ""}
+					onClick={follow}
+					onAuxClick={follow}
 					aria-label={t("pictureDownload")}
 				>
 					<DownloadIcon />

@@ -245,7 +245,9 @@ describe("codemode multimodal handles and media output", () => {
 			}
 
 			expect(videoPart.options).toEqual({ fps: 2 });
+			expect(videoPart.filename).toBe("clip.mp4");
 			expect(docPart.options).toEqual({ startPage: 1, endPage: 2 });
+			expect(audioPart.filename).toBe("speech.wav");
 			expect(audioPart.size).toBe(largeWav.byteLength);
 
 			const attachments = detailAttachments(message.details);
