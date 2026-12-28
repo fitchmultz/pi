@@ -27,6 +27,7 @@ const CLAIM_RETRY: Duration = Duration::from_millis(10);
 struct State {
     job: Value,
     sending: usize,
+    removing: bool,
     closing: bool,
 }
 
@@ -238,6 +239,7 @@ fn run(folder: PathBuf, file: &str, json: Value) -> Result<(), Failure> {
         state: Mutex::new(State {
             job,
             sending: 0,
+            removing: false,
             closing: false,
         }),
         changed: Condvar::new(),
@@ -306,15 +308,22 @@ fn run(folder: PathBuf, file: &str, json: Value) -> Result<(), Failure> {
     }
     let state = holder.state.lock().unwrap();
     drop(json);
+    if state.closing || state.removing {
+        // An explicit removal owns the holder and exits after replying; keep the process alive until it does.
+        drop(state);
+        loop {
+            thread::park();
+        }
+    }
     if matches!(holder.ensure_claim(), ClaimState::Lost) {
         return Ok(());
     }
     let linger = remaining(state.job["endedAt"].as_u64().unwrap(), now());
     let (state, _) = holder
         .changed
-        .wait_timeout_while(state, linger, |s| !s.closing)
+        .wait_timeout_while(state, linger, |s| !s.closing && !s.removing)
         .unwrap();
-    if state.closing {
+    if state.closing || state.removing {
         // The remove connection exits the holder after flushing its reply.
         drop(state);
         loop {
@@ -503,7 +512,8 @@ fn collect(holder: &Holder, mut running: Running, messages: Receiver<Message>) {
 
 impl Holder {
     fn remove(&self, mut state: MutexGuard<'_, State>) {
-        state.closing = true;
+        state.removing = true;
+        self.changed.notify_all();
         let state = self
             .changed
             .wait_timeout_while(state, Duration::from_secs(5), |s| s.sending != 0)
@@ -515,12 +525,16 @@ impl Holder {
             match self.ensure_claim() {
                 ClaimState::Owned => {
                     place::remove(&self.folder, &self.file);
-                    return;
+                    break;
                 }
-                ClaimState::Lost => return,
+                ClaimState::Lost => break,
                 ClaimState::Retry => thread::sleep(CLAIM_RETRY),
             }
         }
+        let mut state = self.state.lock().unwrap();
+        state.removing = false;
+        state.closing = true;
+        self.changed.notify_all();
     }
 
     fn persist(&self, state: &State) -> io::Result<()> {
@@ -536,16 +550,17 @@ impl Holder {
     }
 
     fn owns_claim(&self) -> bool {
-        !self.relinquished.load(Ordering::SeqCst) && self.holds_claim(&self.claim.lock().unwrap())
+        let claim = self.claim.lock().unwrap();
+        !self.relinquished.load(Ordering::SeqCst) && self.holds_claim(&claim)
     }
 
     /// One attempt to confirm this holder owns the claim path, reacquiring it if a cleaner removed it and no other
     /// holder has it. Transient races return `Retry`; callers retry without holding the state mutex.
     fn ensure_claim(&self) -> ClaimState {
+        let mut claim = self.claim.lock().unwrap();
         if self.relinquished.load(Ordering::SeqCst) {
             return ClaimState::Lost;
         }
-        let mut claim = self.claim.lock().unwrap();
         if self.holds_claim(&claim) {
             return ClaimState::Owned;
         }
@@ -644,13 +659,17 @@ impl Holder {
         // Reacquire a removed claim before publishing the terminal state; another holder owns the record if not.
         // Retry without holding the state lock so readers stay unblocked until ownership resolves or removal begins.
         loop {
-            if self.state.lock().unwrap().closing {
+            let stop = {
+                let state = self.state.lock().unwrap();
+                state.closing || state.removing
+            };
+            if stop {
                 break;
             }
             match self.ensure_claim() {
                 ClaimState::Owned => {
                     let mut state = self.state.lock().unwrap();
-                    if state.closing {
+                    if state.closing || state.removing {
                         break;
                     }
                     if let Err(e) = self.write_metadata(job.clone()) {
@@ -709,7 +728,7 @@ fn serve(holder: &Arc<Holder>, mut listener: Listener) {
         }
         // Hold the same lock as removal through publication so a close cannot resurrect the job.
         let state = holder.state.lock().unwrap();
-        if state.closing {
+        if state.closing || state.removing {
             return;
         }
         if !matches!(holder.ensure_claim(), ClaimState::Owned) {
@@ -764,7 +783,11 @@ fn respond(holder: &Arc<Holder>, request: &Frame, stream: &mut Stream) -> Result
         return Err(Failure::new("EPROTO", "unsupported job holder protocol"));
     }
     let mut state = holder.state.lock().unwrap();
-    if json["scope"] != holder.scope || json["id"] != state.job["id"] || state.closing {
+    if json["scope"] != holder.scope
+        || json["id"] != state.job["id"]
+        || state.closing
+        || state.removing
+    {
         return Err(jobs::unknown());
     }
     match json["op"].as_str() {
@@ -896,6 +919,7 @@ mod tests {
             state: Mutex::new(State {
                 job: json!({"id": id, "state": "exited", "endedAt": now(), "end": 0, "exitCode": 0, "error": null}),
                 sending: 0,
+                removing: false,
                 closing: false,
             }),
             changed: Condvar::new(),
@@ -942,12 +966,15 @@ mod tests {
                 let deadline = Instant::now() + Duration::from_secs(5);
                 loop {
                     let state = holder.state.try_lock();
-                    if state.as_ref().is_ok_and(|state| state.closing) {
+                    if let Ok(state) = state
+                        && state.removing
+                    {
+                        assert!(!state.closing);
                         break;
                     }
                     assert!(
                         Instant::now() < deadline,
-                        "removal did not close the holder"
+                        "removal did not mark itself in progress"
                     );
                     thread::sleep(Duration::from_millis(1));
                 }
@@ -958,6 +985,11 @@ mod tests {
         };
         holder.remove(holder.state.lock().unwrap());
         observer.join().unwrap();
+        {
+            let state = holder.state.lock().unwrap();
+            assert!(state.closing);
+            assert!(!state.removing);
+        }
         assert!(!folder.exists());
         assert!(!claim_path.exists());
         assert!(!metadata_path.exists());
@@ -1207,6 +1239,7 @@ mod tests {
             state: Mutex::new(State {
                 job,
                 sending: 0,
+                removing: false,
                 closing: false,
             }),
             changed: Condvar::new(),
