@@ -101,6 +101,7 @@ export const messages = providersPlugin.messages({
 		pickedLevel: (level: string) => `Thinking level: ${level}`,
 		// The model choice's mention types: their groups in the `@` suggestions, and what a chip is to a screen reader.
 		modelsTitle: "Models",
+		allModels: "All models",
 		modelMention: "model",
 		thinkingTitle: "Thinking levels",
 		thinkingMention: "thinking level",

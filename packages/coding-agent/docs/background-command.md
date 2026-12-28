@@ -1,6 +1,6 @@
 # Background commands
 
-`background_command` starts detached local shell jobs, reports their status and cancels them. Jobs and raw logs survive Pi exit/restart. Resume discovers existing work; it never restarts the command.
+`background_command` starts detached local shell jobs, reports their status and cancels them. Jobs and raw logs survive Pi exit/restart. Resume discovers existing work; it never restarts the command. Foreground `bash` and `powershell` calls default to 120 seconds and reject explicit timeouts above 300 seconds, so use `background_command` for longer work.
 
 The CLI loads `builtin:background-command`. SDK hosts opt in with `createBackgroundCommandExtension()` in `DefaultResourceLoader.extensionFactories`, then call `session.bindExtensions({})`. The tool is active by default, subject to explicit allowlists, exclusions and saved selections. See [SDK](sdk.md#background-commands).
 

@@ -774,8 +774,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1793: a pick while the one before is out goes at once (overlap, never busy)",
 		file: `${T}/model-choice.ts`,
-		find: "const { overlap } = useAction();",
-		replace: "const { run: overlap } = useAction();",
+		find: "const { overlap } = useAction(owner);",
+		replace: "const { run: overlap } = useAction(owner);",
 		tests: [`${T}/test/model-choice.component.test.tsx`],
 		fails: "the second pick went with the first still out",
 	},

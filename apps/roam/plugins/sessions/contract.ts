@@ -7,6 +7,7 @@ import {
 	arr,
 	bool,
 	bytes,
+	checkValue,
 	defineSummary,
 	EpochMs,
 	editor,
@@ -49,7 +50,13 @@ import {
 	SentMention,
 	ToolsAllowlist,
 } from "@earendil-works/pi-roam/v1/harness";
-import { defineMentionType, MentionPart, type MentionTypeName } from "@earendil-works/pi-roam/v1/mentions";
+import {
+	defineMentionType,
+	MentionPart,
+	type MentionTypeName,
+	PartyMention,
+	type PartySubject,
+} from "@earendil-works/pi-roam/v1/mentions";
 import { messages } from "./messages.ts";
 import { sessionsPlugin } from "./plugin.ts";
 
@@ -733,6 +740,24 @@ export const SendPart = union([str({ max: 1_000_000 }), MentionPart]);
 /** One part of a message to send (see `SendPart`). */
 export type SendPart = Static<typeof SendPart>;
 
+/** A chat message goes to the agent only if it mentions this session's own agent. */
+export function mentionsOwnAgent(
+	parts: readonly (string | Pick<MentionPart, "type" | "subject">)[],
+	session: SessionId,
+): boolean {
+	return parts.some((part) => {
+		if (
+			typeof part === "string" ||
+			part.type !== PartyMention.name ||
+			checkValue(PartyMention.subject, part.subject) !== undefined
+		)
+			return false;
+		// Checked against the type's schema just above (wire input).
+		const party = part.subject as PartySubject;
+		return party.kind === "agent" && party.session === session;
+	});
+}
+
 /**
  * How a message reaches an agent that is working (Durable's `whenBusy`): `steer`, the agent takes it at its next step,
  * before the run ends; `followUp`, it waits until the run ends, then starts the next one. To an agent that is not
@@ -765,6 +790,8 @@ export const Send = obj({
 	to: opt(SendTo),
 	requestId: str({ min: 1, max: 200 }),
 	maxTurns: opt(MaxTurns),
+	/** A pick the worker must have applied before submission. Never configures the agent. */
+	expectedModel: opt(ModelChoice),
 });
 
 /**
@@ -838,7 +865,9 @@ export const COMPACT_COMMAND = "compact";
  * One agent conversation of a session (the main one or a subagent's), on the session's worker, as the people let in on
  * the session's agent thing reach it: Durable's conversation view (`null` until it arrived, and for a key that is no
  * conversation of the session) with media as references, earlier pages and attachment ranges (Read), `submit` (Send:
- * every message, a turn, a steering message, a queued follow-up, a chat message to the people: `to`), `withdraw` (Send: a queued message taken back, only
+ * every message, a turn, a steering message, a queued follow-up, a chat message to the people: `to`), `continueRun`
+ * (Send: continue an idle conversation after a failed run without duplicating its user message; `expectedModel`, an
+ * optional pick the worker must have applied at admission, as for `submit`), `withdraw` (Send: a queued message taken back, only
  * by its sender), `returned` and `take` (Send: the caller's queued messages Stops withdrew, live, each taken back
  * into a draft once, on any device), `abort` (Stop), `compact` (Configure: the earlier context summarized now, the
  * summary placed at once when idle, else at the run's next step) and `cancelCompaction` (Stop: one running compaction
@@ -849,7 +878,7 @@ export const COMPACT_COMMAND = "compact";
  */
 export const AgentConversation = sessionsPlugin.remote("agent-conversation", {
 	// An older holder waits `contract_mismatch` (a page from before reloads).
-	version: 2,
+	version: 4,
 	params: { session: SessionId, conversation: ConversationKey },
 	hostAddress: ({ session }) => Session({ session }),
 	admission: obj({}),
@@ -860,6 +889,7 @@ export const AgentConversation = sessionsPlugin.remote("agent-conversation", {
 		mediaInfo: method(union([MediaRef, obj({ kind: lit("seek"), ref: MediaRef })]), MediaInfo),
 		media: method(MediaRequest, MediaChunk),
 		submit: method(Send),
+		continueRun: method(obj({ expectedModel: opt(ModelChoice) })),
 		withdraw: method(Withdraw, Withdrawal),
 		take: method(obj({ item: int({ min: 1 }) }), bool()),
 		abort: method(),
@@ -869,7 +899,7 @@ export const AgentConversation = sessionsPlugin.remote("agent-conversation", {
 	},
 	ticks: {
 		read: { gives: ["view", "entries", "mediaInfo", "media"] },
-		send: { gives: ["submit", "withdraw", "returned", "take"] },
+		send: { gives: ["submit", "continueRun", "withdraw", "returned", "take"] },
 		stop: { gives: ["abort", "cancelCompaction"] },
 		configure: { gives: ["compact"] },
 	},

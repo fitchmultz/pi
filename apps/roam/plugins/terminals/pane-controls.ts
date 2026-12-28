@@ -6,11 +6,11 @@
 
 import type { Context, SessionId } from "@earendil-works/pi-roam/v1";
 import type { MachineAccess, MachineId } from "@earendil-works/pi-roam/v1/environments";
-import type { Action, PlainAccess, ViewRoute } from "@earendil-works/pi-roam/v1/web";
+import type { Action, PlainAccess, Result, ViewRoute } from "@earendil-works/pi-roam/v1/web";
 import { type RefObject, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { TerminalId } from "./contract.ts";
 import type { MachineRows } from "./location-words.ts";
-import type { TerminalPlace, TerminalRow, Terminals } from "./own.ts";
+import type { TerminalPlace, TerminalRow, Terminals, TmuxTarget } from "./own.ts";
 import { cellsFor } from "./screen.ts";
 import type { SessionWhere } from "./session-location.ts";
 import { schemeOf } from "./terminal-theme.ts";
@@ -26,6 +26,10 @@ export type PaneControls = {
 	readonly pending: boolean;
 	/** Opens a new terminal at `at` and shows it (a step). */
 	readonly open: (at: TerminalPlace) => void;
+	/** Opens the tmux session sheet. */
+	readonly openTmuxSheet: () => void;
+	/** Opens a terminal attached to tmux target `tmux` at `at` and shows it (a step). */
+	readonly openTmux: (at: TerminalPlace, tmux: TmuxTarget) => Promise<Result<TerminalId>>;
 	/** Shows `terminal` (a step). */
 	readonly show: (terminal: TerminalId) => void;
 	/** Kills `row`'s terminal (removes it once ended); answers busy first while a job runs in it. */
@@ -57,6 +61,8 @@ export type PaneSetup = {
 	readonly body: RefObject<HTMLElement | null>;
 	readonly where: SessionWhere;
 	readonly machines: MachineRows | undefined;
+	/** Opens the tmux session sheet. */
+	readonly openTmuxSheet: () => void;
 };
 
 /** A terminal Kill found busy, by id: the job in front of its shell (`""`: the machine can't tell whether one runs). */
@@ -76,7 +82,7 @@ export function usePaneControls(setup: PaneSetup): {
 	readonly busy: Busy | undefined;
 	readonly answered: () => void;
 } {
-	const { session, terminals, action, route, body, where, machines } = setup;
+	const { session, terminals, action, route, body, where, machines, openTmuxSheet } = setup;
 	const { pending, run } = action;
 	const [busy, setBusy] = useState<Busy>();
 	// The terminal shown now, as a visit: a new one at each switch, none once the pane is gone. A terminal opened shows
@@ -97,6 +103,12 @@ export function usePaneControls(setup: PaneSetup): {
 			const scheme = box === null ? {} : { scheme: schemeOf(box) };
 			return (await terminals.open({ at, size, ...scheme }, ctx)).terminal;
 		};
+		const openNewTmux = async (at: TerminalPlace, tmux: TmuxTarget, ctx: Context) => {
+			const box = body.current;
+			const size = box === null ? DEFAULT_SIZE : cellsFor(box);
+			const scheme = box === null ? {} : { scheme: schemeOf(box) };
+			return (await terminals.openTmux({ at, tmux, size, ...scheme }, ctx)).terminal;
+		};
 		return {
 			session,
 			where,
@@ -106,6 +118,13 @@ export function usePaneControls(setup: PaneSetup): {
 				const from = visit.current;
 				const opened = await run((ctx) => openNew(at, ctx));
 				if (opened.kind === "done" && from !== undefined && visit.current === from) route.go(opened.value);
+			},
+			openTmuxSheet,
+			openTmux: async (at, tmux) => {
+				const from = visit.current;
+				const opened = await run((ctx) => openNewTmux(at, tmux, ctx));
+				if (opened.kind === "done" && from !== undefined && visit.current === from) route.go(opened.value);
+				return opened;
 			},
 			show: (terminal) => route.go(terminal),
 			kill: async (row) => {
@@ -126,7 +145,7 @@ export function usePaneControls(setup: PaneSetup): {
 				if (again.kind === "done" && from !== undefined && visit.current === from) route.replace(again.value);
 			},
 		};
-	}, [session, where, machines, pending, run, terminals, route, body]);
+	}, [session, where, machines, pending, run, terminals, route, body, openTmuxSheet]);
 	const answered = useCallback(() => setBusy(undefined), []);
 	return { controls, error: action.error, busy, answered };
 }
@@ -151,4 +170,16 @@ export function opensHere(controls: PaneControls): boolean {
 export function otherMachines(controls: PaneControls): MachineRows | undefined {
 	const own = controls.where.kind === "somewhere" ? controls.where.location.machine : undefined;
 	return controls.machines?.filter((row) => row.access === "use" && row.machine !== own);
+}
+
+/**
+ * The machines a tmux session may be opened on in the session: those the person may use, the session's own first when
+ * usable, then the others in the session's machine list order.
+ */
+export function usableMachines(controls: PaneControls): MachineRows {
+	const rows = controls.machines?.filter((row) => row.access === "use") ?? [];
+	const own = controls.where.kind === "somewhere" ? controls.where.location.machine : undefined;
+	const at = own === undefined ? -1 : rows.findIndex((row) => row.machine === own);
+	const first = at > 0 ? rows[at] : undefined;
+	return first === undefined ? rows : [first, ...rows.slice(0, at), ...rows.slice(at + 1)];
 }

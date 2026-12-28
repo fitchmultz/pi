@@ -5,6 +5,7 @@ import {
 	type PathRow,
 	PI_WORKSPACE,
 	Pi,
+	RolePlaces,
 	type SessionId,
 	sessionOf,
 	type WorkspaceId,
@@ -18,6 +19,7 @@ import {
 	Settings,
 	type SettingsTarget,
 	type Target,
+	useHeld,
 	useMe,
 	useNarrowViewport,
 	useSheet,
@@ -25,7 +27,7 @@ import {
 	type ViewRoute,
 } from "@earendil-works/pi-roam/v1/web";
 import { useViewOrder, type ViewPick } from "@earendil-works/pi-roam/v1/web/kit";
-import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppFrame, BelowTitleRow, Inset } from "./app-frame.tsx";
 import { type CodingRoute, INBOX, MAIN } from "./app-route.ts";
 import styles from "./coding.module.css";
@@ -37,17 +39,19 @@ import { InboxView } from "./inbox-view.tsx";
 import { RailThingsCommands } from "./pane-commands.tsx";
 import { RailCompactTop } from "./rail-compact-top.tsx";
 import {
+	CanParkProvider,
 	CanPinProvider,
-	RailPinsProvider,
+	type ListedSessions,
+	RailListsProvider,
 	RailRootProvider,
-	type ShownPins,
 	StartPlaceProvider,
 	useRailModel,
 } from "./rail-data.tsx";
 import { RailFoot, type RailFootFrame } from "./rail-foot.tsx";
 import { InboxCommand, RailInboxProvider } from "./rail-inbox.tsx";
 import { FocusTitle } from "./screen-title.tsx";
-import { RoutedSessionFrame } from "./session-frame.tsx";
+import { SessionGrid } from "./session-grid.tsx";
+import { SessionSplits, type SplitHost } from "./session-splits.ts";
 import { codingManage, useRailExit } from "./settings-route.tsx";
 import { SplitScreen } from "./split-screen.tsx";
 import { Start, StartOpener } from "./start.tsx";
@@ -57,6 +61,7 @@ const INFO = ["info"] as const;
 
 /** The coding app: its frame with the rail and the main area by focus (see the file's head). */
 export function CodingAppView({ root, path, focus, route }: AppProps<CodingRoute>) {
+	const splits = useRef<SplitHost>(null);
 	// Pi's id, for an app named at home (no path): Pi is held by the page's chrome anyway, so no wave of its own; its
 	// info is read only there (it changes with Pi's activity).
 	const home = root === null && path.length === 0;
@@ -81,17 +86,19 @@ export function CodingAppView({ root, path, focus, route }: AppProps<CodingRoute
 	if (railRoot === undefined || main === null) return null;
 	// One rail per root: another root starts it afresh.
 	return (
-		<Frame
-			closeGlobal={main.closeGlobal}
-			closeInbox={main.closeInbox}
-			focus={focus}
-			key={railRoot}
-			path={path}
-			railRoot={railRoot}
-			route={route}
-		>
-			{main.content}
-		</Frame>
+		<SessionSplits.Provider value={splits}>
+			<Frame
+				closeGlobal={main.closeGlobal}
+				closeInbox={main.closeInbox}
+				focus={focus}
+				key={railRoot}
+				path={path}
+				railRoot={railRoot}
+				route={route}
+			>
+				{main.content}
+			</Frame>
+		</SessionSplits.Provider>
 	);
 }
 
@@ -118,20 +125,25 @@ function Frame({
 	const drawer = useSheet();
 	// Where the start composer makes its session while it shows: the rail selects it.
 	const [startPlace, setStartPlace] = useState<WorkspaceId>();
-	const [pins, setPins] = useState<ShownPins>();
+	const [pins, setPins] = useState<ListedSessions>();
+	const [parked, setParked] = useState<ListedSessions>();
 	const routedInbox = route.value.kind === "inbox";
-	const model = useRailModel(railRoot, path, routedInbox ? null : focus, startPlace, pins, drawer.close);
+	const model = useRailModel(railRoot, path, routedInbox ? null : focus, startPlace, pins, parked, drawer.close);
 	const view = useMemo(() => <RailView model={model} />, [model]);
 	const compact = useMemo(() => <RailCompactTop model={model} />, [model]);
 	const rail = (
-		<RailPinsProvider shown={pins} report={setPins}>
+		<RailListsProvider parked={parked} pinned={pins} reportParked={setParked} reportPinned={setPins}>
 			{view}
-		</RailPinsProvider>
+		</RailListsProvider>
 	);
 	const me = useMe();
 	const person = me?.kind === "person" ? me.person : undefined;
 	const inbox = useInbox(person);
 	const narrow = useNarrowViewport();
+	const landing = usePhoneLanding(
+		focus === null && route.value.kind === "main" && route.inner.length === 0 ? railRoot : undefined,
+		narrow,
+	);
 	const railInbox = useMemo(() => {
 		if (person === undefined) return undefined;
 		return { open: () => route.go(INBOX), close: closeInbox, count: inbox.count, narrow };
@@ -150,7 +162,7 @@ function Frame({
 				<StartPlaceProvider value={setStartPlace}>
 					<RailInboxProvider value={railInbox}>
 						<InboxDeclines inbox={inbox} />
-						<AppFrame compact={compact} drawer={drawer} foot={foot} rail={rail}>
+						<AppFrame compact={compact} drawer={drawer} foot={foot} landing={landing} rail={rail}>
 							<AppCommands focus={focus} path={path} railRoot={railRoot} route={route} />
 							<RailThingsCommands show={showThings} shown={thingsShown} />
 							<InboxCommand />
@@ -167,15 +179,53 @@ function Frame({
 										/>
 									)}
 								</Inset>
-							) : (
-								<CanPinProvider value={pins !== undefined}>{children}</CanPinProvider>
-							)}
+							) : landing === "screen" ? (
+								<CanPinProvider value={pins !== undefined}>
+									<CanParkProvider value={parked !== undefined}>{children}</CanParkProvider>
+								</CanPinProvider>
+							) : null}
 						</AppFrame>
 					</RailInboxProvider>
 				</StartPlaceProvider>
 			</StartOpener.Provider>
 		</RailRootProvider>
 	);
+}
+
+/**
+ * The rail already reads the root's children. Only a root with projects but no direct sessions needs to look
+ * below the folds. Decide once per visit: another session arriving must not interrupt a draft or the first Send.
+ * Readers who can't start sessions still see those they can read: Start is only for a root with no sessions.
+ * Desktop shows Start at the root; widening and narrowing keep that Start for the visit, until navigation leaves it.
+ */
+function usePhoneLanding(root: WorkspaceId | undefined, narrow: boolean) {
+	const [choice, choose] = useState<{ readonly root: WorkspaceId; readonly landing: "rail" | "screen" }>();
+	const visited = root !== undefined && choice?.root === root ? choice.landing : undefined;
+	const deciding = narrow && root !== undefined && visited === undefined;
+	const top = useWorkspace(deciding ? root : undefined, ["children"]);
+	const rows = top.kind === "ready" ? top.held.data.children.rows : [];
+	const direct = rows.some((row) => row.kind === SessionWorkspace.name);
+	const below = !direct && rows.some((row) => !row.leaf);
+	const sessions = useHeld(
+		RolePlaces,
+		deciding && below && root !== undefined
+			? { under: root, kind: SessionWorkspace.name, containers: false, makes: "", activity: false }
+			: undefined,
+		["list"],
+	);
+	if (root === undefined) {
+		if (choice !== undefined) choose(undefined);
+		return "screen";
+	}
+	if (!narrow) {
+		if (visited !== "screen") choose({ root, landing: "screen" });
+		return "screen";
+	}
+	if (visited !== undefined) return visited;
+	if (top.kind === "loading" || (below && sessions.kind === "loading")) return "loading";
+	const landing = direct || (sessions.kind === "ready" && sessions.held.data.list.rows.length > 0) ? "rail" : "screen";
+	choose({ root, landing });
+	return landing;
 }
 
 /** The main area's screen for the current route. The frame draws Inbox itself, from the rail's data. */
@@ -288,7 +338,7 @@ function OrdinaryArea({
 			</BelowTitleRow>
 		);
 	// A session draws in the app's own frame.
-	if (session !== undefined) return <RoutedSessionFrame key={session} route={route} session={session} />;
+	if (session !== undefined) return <SessionGrid root={root} route={route} session={session} />;
 	if (focus === null)
 		return (
 			<BelowTitleRow>

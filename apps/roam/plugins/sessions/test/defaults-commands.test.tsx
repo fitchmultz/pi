@@ -17,9 +17,15 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import type { WorkspaceId } from "@earendil-works/pi-roam/v1";
+import { BACKGROUND_CONTEXT as context, type WorkspaceId } from "@earendil-works/pi-roam/v1";
 import type { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
-import { type ModelInfo, ModelProvider, type ProviderRows } from "@earendil-works/pi-roam/v1/providers";
+import { MyPreferences } from "@earendil-works/pi-roam/v1/preferences";
+import {
+	type ModelInfo,
+	ModelProvider,
+	ModelThinkingLevels,
+	type ProviderRows,
+} from "@earendil-works/pi-roam/v1/providers";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
 import type { ComponentPage } from "@earendil-works/pi-roam/v1/testing/component";
 import { CommandScope, componentOf } from "@earendil-works/pi-roam/v1/web";
@@ -84,12 +90,26 @@ function Holder({
 
 /** Pi's fixed defaults, faux-1, not shared. For a choice of where to write, three places below Pi:
  * Webshop > API, and Hi. Plain places: a real coding project already has fixed defaults of its own. */
-async function opened(at: "global" | "places" = "global", access: "viewer" | "editor" = "editor") {
+async function opened(
+	at: "global" | "places" = "global",
+	access: "viewer" | "editor" = "editor",
+	choices: "probe" | "real" = "probe",
+) {
 	const result = await worldPage(
 		{
 			as: at === "places" ? "editor" : access,
-			builtIns: ["commands", "sessions", "mentions", "transcript", "things", "preferences"],
-			components: [componentOf(ModelChoices, OneChoice), componentOf(ThinkingChoices, OneLevel)],
+			builtIns: [
+				"commands",
+				"sessions",
+				"mentions",
+				"transcript",
+				"things",
+				"preferences",
+				...(choices === "real" ? ["providers"] : []),
+			],
+			...(choices === "probe"
+				? { components: [componentOf(ModelChoices, OneChoice), componentOf(ThinkingChoices, OneLevel)] }
+				: {}),
 		},
 		async ({ pi, team, person, place, things, role }) => {
 			await role(pi, "editor");
@@ -243,6 +263,29 @@ describe("the commands on the session defaults", () => {
 		await waitFor(() =>
 			assert.deepEqual(written(page), [
 				{ params: { workspace: page.pi, thing: defaults }, args: { model: choice } },
+			]),
+		);
+	});
+
+	it("Set default model… keeps the defaults' thinking level despite the editor's saved effort", async () => {
+		const { page, defaults, initial, provider } = await opened("global", "editor", "real");
+		const levels = await page.host.get(MyPreferences, { key: ModelThinkingLevels.name }, context);
+		await levels.set({ version: ModelThinkingLevels.version, value: { "faux/faux-thinking": "high" } }, context);
+		levels.release();
+		page.render(<Holder pi={page.pi} value={null} />);
+		await openMenu(page, "Set default model…");
+		await pick(page, "Set default model…");
+		await waitFor(() => assert.ok(rows().includes("faux-thinking"), rows().join(", ")));
+		await pick(page, "faux-thinking");
+		await waitFor(menuClosed);
+		await waitFor(() =>
+			assert.deepEqual(written(page), [
+				{
+					params: { workspace: page.pi, thing: defaults },
+					args: {
+						model: { provider, model: ids.model("faux-thinking"), thinking: initial.thinking },
+					},
+				},
 			]),
 		);
 	});

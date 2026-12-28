@@ -1,7 +1,7 @@
 // Hold the person's search only while the command page has a query. A newer query supersedes an in-flight one.
 
 import { withAbortSignal } from "@earendil-works/pi-roam/v1";
-import { useAction, useHeld } from "@earendil-works/pi-roam/v1/web";
+import { PageConnection, useAction, useHeld, useRegistry } from "@earendil-works/pi-roam/v1/web";
 import { useEffect, useEffectEvent, useMemo, useState } from "react";
 import { type SearchHit, SessionSearch } from "./contract.ts";
 
@@ -51,15 +51,28 @@ export function useMessageSearch(query: string): { readonly matches: Matches; re
 			abort.abort();
 		};
 	}, [request]);
+	const matches: Matches =
+		query === ""
+			? { kind: "idle" }
+			: releaseHold || hold.kind === "loading"
+				? { kind: "loading" }
+				: hold.kind !== "ready"
+					? { kind: "failed" }
+					: result !== undefined && result.request === request
+						? result.matches
+						: { kind: "loading" };
 	const retry = () => {
 		if (held === undefined) setReleaseHold(true);
 		setAttempt((n) => n + 1);
 	};
-	if (query === "") return { matches: { kind: "idle" }, retry };
-	if (releaseHold || hold.kind === "loading") return { matches: { kind: "loading" }, retry };
-	if (hold.kind !== "ready") return { matches: { kind: "failed" }, retry };
-	return {
-		matches: result !== undefined && result.request === request ? result.matches : { kind: "loading" },
-		retry,
-	};
+	const retryAfterReconnect = useEffectEvent(() => {
+		if (matches.kind === "failed") retry();
+	});
+	const connection = useRegistry(PageConnection);
+	const connected = connection === undefined || connection === "connected";
+	// A search taken down with the link runs again once the page is back; shown results and a pending call stay as they are.
+	useEffect(() => {
+		if (connected) retryAfterReconnect();
+	}, [connected]);
+	return { matches, retry };
 }

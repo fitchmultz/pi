@@ -7,10 +7,12 @@ import type { Viewport } from "@earendil-works/pi-roam/v1/testing";
 import type { ComponentPage } from "@earendil-works/pi-roam/v1/testing/component";
 import { present } from "../../../test/world-page.tsx";
 
-/** On a phone, opens the rail's drawer with ☰ (a desktop's rail shows already). */
+/** Open the phone drawer unless the rail already fills the screen. */
 export async function openRail(page: ComponentPage, viewport: Viewport): Promise<void> {
 	if (!viewport.phone) return;
-	await page.user.click(await present("[data-coding-rail-open]"));
+	const entry = await present("[data-coding-rail-home], [data-coding-rail-open]");
+	if (entry.hasAttribute("data-coding-rail-home")) return;
+	await page.user.click(entry);
 	await present("[data-coding-drawer] [data-coding-rail]");
 }
 

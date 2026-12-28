@@ -462,8 +462,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "only the server's refusal marks a model refused",
 		file: `${P}/models-in-use.ts`,
-		find: "if (error instanceof PluginError && error.code === NOT_OFFERED) {",
-		replace: "if (true) {",
+		find: "if (error instanceof PluginError && error.code === NOT_OFFERED) {\n\t\t\t\t\tstate.refused.set(model, rows);",
+		replace: "if (true) {\n\t\t\t\t\tstate.refused.set(model, rows);",
 		tests: [`${P}/test/models-in-use.test.ts`],
 	},
 	{
@@ -705,10 +705,10 @@ const MUTATIONS: readonly Mutation[] = [
 		fails: "the level a bound request sent",
 	},
 	{
-		rule: "a model picked keeps the thinking level",
-		file: `${P}/model-picker.tsx`,
-		find: "thinking: value?.thinking ?? DEFAULT_LEVEL",
-		replace: "thinking: DEFAULT_LEVEL",
+		rule: "a model picked without a configured level keeps the thinking level",
+		file: `${P}/model-list.ts`,
+		find: "value?.thinking ?? DEFAULT_LEVEL",
+		replace: "DEFAULT_LEVEL",
 		tests: [`${P}/test/model-picker.component.test.tsx`],
 		fails: '"a/haiku/high"',
 	},
@@ -739,8 +739,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "the model there is, picked again, changes nothing",
 		file: `${P}/model-picker.tsx`,
-		find: "\t\tif (!same)\n\t\t\tonChange(",
-		replace: "\t\tif (true)\n\t\t\tonChange(",
+		find: "if (switched === undefined || switched === value) return false;",
+		replace: "if (switched === undefined) return false;",
 		tests: [`${P}/test/model-picker.component.test.tsx`],
 		fails: "a reselect reported no change",
 	},

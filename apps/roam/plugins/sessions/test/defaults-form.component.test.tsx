@@ -7,7 +7,8 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 import { BACKGROUND_CONTEXT as context, type WorkspaceId, withTicks } from "@earendil-works/pi-roam/v1";
 import { Machine, ThisDevice } from "@earendil-works/pi-roam/v1/environments";
-import { ModelProvider, type ProviderId } from "@earendil-works/pi-roam/v1/providers";
+import { MyPreferences } from "@earendil-works/pi-roam/v1/preferences";
+import { ModelProvider, ModelThinkingLevels, type ProviderId } from "@earendil-works/pi-roam/v1/providers";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
 import type { ComponentPage } from "@earendil-works/pi-roam/v1/testing/component";
 import { componentOf, type MakeState, useThing } from "@earendil-works/pi-roam/v1/web";
@@ -327,4 +328,53 @@ it("prefills only visible fields of an override, stages changes and locks the dr
 	});
 	await p.loaded();
 	assert.deepEqual(writes(), []);
+});
+
+it("keeps a shared default's thinking level when its model changes despite the editor's saved effort", async () => {
+	const {
+		page: p,
+		thing,
+		provider,
+	} = await worldPage(
+		{
+			as: "owner",
+			builtIns: ["things", "commands", "preferences", "providers", "sessions", "mentions", "transcript"],
+		},
+		async ({ pi, things, person }) => {
+			const provider = ids.thing(await modelProvider(pi, person, "Test"), ModelProvider);
+			const thing = ids.thing(
+				(await things.placesIn(pi)).find((row) => row.kind === SessionDefaultsKind.name)!.thing,
+				SessionDefaultsKind,
+			);
+			await ownerCalls(SessionDefaultsKind.name, { workspace: pi, thing }, "setFields", {
+				model: { provider, model: ids.model("faux-1"), thinking: "low" },
+			});
+			return { thing, provider };
+		},
+	);
+	const levels = await p.host.get(MyPreferences, { key: ModelThinkingLevels.name }, context);
+	await levels.set({ version: ModelThinkingLevels.version, value: { "faux/faux-thinking": "high" } }, context);
+	levels.release();
+	p.render(<Part pi={p.pi} thing={thing} />);
+	await p.loaded();
+	const trigger = await waitFor(() => {
+		const found = document.querySelector<HTMLElement>("[data-providers-model-trigger]");
+		assert.ok(found !== null, "the model trigger");
+		return found;
+	});
+	await p.user.click(trigger);
+	await p.loaded();
+	const target = await waitFor(() => {
+		const found = document.querySelector<HTMLElement>('[data-providers-model="faux-thinking"]');
+		assert.ok(found !== null, "the reasoning model row");
+		return found;
+	});
+	await p.user.click(target);
+	const writes = () =>
+		p.calls.log
+			.filter((call) => call.contract === SessionDefaultsKind.name && call.method === "setFields")
+			.map((call) => call.args[0] as Change);
+	await waitFor(() =>
+		assert.deepEqual(writes(), [{ model: { provider, model: ids.model("faux-thinking"), thinking: "low" } }]),
+	);
 });

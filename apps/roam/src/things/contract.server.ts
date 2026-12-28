@@ -20,6 +20,7 @@ import {
 	type Ctx,
 	constant,
 	EpochMs,
+	evolve,
 	type FollowAttachment,
 	type FollowObserver,
 	GroupId,
@@ -553,8 +554,11 @@ const PUSH_MEMBERS = {
 export type RestoreId = Brand<string, "pi.things.restore">;
 export const RestoreId = str<RestoreId>();
 
+/** One mark change in a transactional write (`Things.setMarks`). */
+const MarkChange = obj({ mark: str(), value: unknown() });
+
 /** The things layer's store: every table's rows as named queries (each a key or index search), and every write. */
-export const ThingsStore = thingsPlugin.local("store", {
+const ThingsStoreV1 = thingsPlugin.local("store", {
 	version: 1,
 	params: {},
 	members: {
@@ -976,6 +980,14 @@ export const ThingsStore = thingsPlugin.local("store", {
 	},
 });
 
+export const ThingsStore = evolve(ThingsStoreV1, (e) =>
+	e.addMethod(
+		"setMarks",
+		obj({ person: PersonId, workspace: WorkspaceId, row: ThingOrWorkspaceId, marks: arr(MarkChange) }),
+		nul(),
+	),
+);
+
 /**
  * Records a plugin binds to a thing, on the things store's transaction line (atomic with the thing's make), for server
  * code: what the plugin keeps elsewhere is its own (the secrets plugin's encrypted values); the things layer keeps
@@ -1011,7 +1023,7 @@ export const ThingRecords = thingsPlugin.local("thing-records", {
  * keeps in step with the world outside: a plugin's machines at a service), the machine's owner, and the answer a caller
  * gets for a thing now. Trusted: server code only.
  */
-export const Things = thingsPlugin.local("things", {
+const ThingsV1 = thingsPlugin.local("things", {
 	version: 1,
 	params: {},
 	members: {
@@ -1126,6 +1138,14 @@ export const Things = thingsPlugin.local("things", {
 		...RUNS_MEMBERS,
 	},
 });
+
+export const Things = evolve(ThingsV1, (e) =>
+	e.addMethod(
+		"setMarks",
+		obj({ person: PersonId, workspace: WorkspaceId, row: ThingOrWorkspaceId, marks: arr(MarkChange) }),
+		nul(),
+	),
+);
 
 /**
  * The workspace kind of workspace `workspace`, live: `null` while it has no line (not made yet, or removed). A

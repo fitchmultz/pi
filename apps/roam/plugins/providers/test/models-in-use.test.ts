@@ -50,6 +50,7 @@ import { alive, publishPid, startedPid } from "../../../test/program.ts";
 import { eventually } from "../../../test/until.ts";
 import { CacheWarming } from "../cache-warming.ts";
 import {
+	type BuiltInModelProvider,
 	builtInModelProviders,
 	type ModelId,
 	type ModelInfo,
@@ -58,6 +59,7 @@ import {
 	type ProviderId,
 	SessionModels,
 } from "../contract.ts";
+import type { ChatModelAccess } from "../contract.worker.ts";
 import { ModelsInUse } from "../models-in-use.ts";
 import { ModelProviderAccount, ModelProviderStore, ProviderCatalog } from "../own.server.ts";
 import { ModelProviderModels, NOT_OFFERED, WorkerDefinitions } from "../own.ts";
@@ -66,6 +68,7 @@ import { own } from "./own-ids.ts";
 import { type ProvidersServer, providersServer } from "./server-world.ts";
 
 const Anthropic = builtInModelProviders().find(({ name }) => name === "pi.providers.anthropic")!;
+const Google = builtInModelProviders().find(({ name }) => name === "pi.providers.google")!;
 
 let s: ProvidersServer;
 
@@ -84,21 +87,21 @@ type Case = {
 };
 
 /**
- * Runs `fn` with a session whose agent holds an Anthropic model provider (made by Ann in the session's workspace), as
+ * Runs `fn` with a session whose agent holds a model provider of `Kind` (made by Ann in the session's workspace), as
  * the session's worker.
  */
-async function withSession<T>(fn: (c: Case) => Promise<T>): Promise<T> {
+async function withSession<T>(fn: (c: Case) => Promise<T>, Kind: BuiltInModelProvider = Anthropic): Promise<T> {
 	const ann = await s.person("Ann");
 	const session = await s.workspace("s1");
-	const thing = await s.make(ann, session, Anthropic);
+	const thing = await s.make(ann, session, Kind);
 	return s.host.root(
 		async (ctx) => {
-			const ref = await ctx.get(Anthropic.contract, { workspace: session, thing });
+			const ref = await ctx.get(Kind.contract, { workspace: session, thing });
 			const held: InterfaceHeld<typeof ModelProvider> = {
 				thing,
 				workspace: session,
 				depth: 0,
-				kind: Anthropic.name,
+				kind: Kind.name,
 				implements: ModelProvider.name,
 				ref,
 				granted: ref.granted,
@@ -136,10 +139,16 @@ const choosing = (provider: ProviderId, model: ModelId): SessionSettings => ({
 	main: ids.conversation("1"),
 });
 
+/** `ChatModels`' value over `inUse`, as the worker contributes it. */
+function chatModelAccess(inUse: ModelsInUse): ChatModelAccess {
+	return { model: (provider, model, context) => inUse.chat(provider, model, context) };
+}
+
 /** Request code that answers "hi" and records what each request got: its model's provider and its API key. */
 function recordingCode() {
 	const faux = fauxProvider({ provider: "anthropic" });
 	const seen: { provider: string; apiKey: string | undefined }[] = [];
+	const headers: (Readonly<Record<string, string | null>> | undefined)[] = [];
 	/** Each request's model as the transport got it. */
 	const sent: Model<Api>[] = [];
 	let loads = 0;
@@ -149,6 +158,7 @@ function recordingCode() {
 		chatApis: ["anthropic-messages"],
 		streamSimple: (model, transcript, options) => {
 			seen.push({ provider: model.provider, apiKey: options?.apiKey });
+			headers.push(options?.headers);
 			sent.push(model);
 			faux.setResponses([fauxAssistantMessage("hi")]);
 			return faux.provider.streamSimple(model, transcript, options);
@@ -156,6 +166,7 @@ function recordingCode() {
 	};
 	return {
 		seen,
+		headers,
 		sent,
 		loads: () => loads,
 		entry: {
@@ -342,6 +353,665 @@ describe("the models in use", () => {
 	});
 });
 
+describe("the chat models fetched for calls (ChatModels)", () => {
+	it("loads an unselected configured model and completes through Models with its bound auth and headers", async () => {
+		await withSession(async ({ session, held, models }) => {
+			const store = await s.host.get(ModelProviderStore, {}, context);
+			await store.setKeyValue(
+				{ provider: held.thing, keyValue: "!echo configured-key", revision: NO_CONFIG },
+				context,
+			);
+			await store.setHeader({ provider: held.thing, owner: true, name: "x-config", value: "v" }, context);
+			await assert.rejects(held.ref.authorize!({}, context), { code: "pi.providers.needs-model" });
+			const [selected, target] = [models[0]!, models[1]!];
+			const code = recordingCode();
+			const inUse = new ModelsInUse(
+				() => choosing(held.thing, selected),
+				() => code.entry,
+				UNWARMED,
+			);
+			const { context: give, cancel } = withCancel(context);
+			try {
+				inUse.attach(objectsOf(session), onTestHost(give));
+				await inUse.ready([held], within("the models", context));
+				const registry = createModels();
+				registry.setProvider(inUse.provider(held));
+				assert.equal(registry.getModel(held.thing, target), undefined, "not listed before fetched");
+				const chat = chatModelAccess(inUse);
+				const model = await chat.model(held.thing, target, context);
+				assert.deepEqual([model.provider, model.id], [held.thing, target]);
+				assert.equal(registry.getModel(held.thing, target), model, "listed once fetched");
+				assert.deepEqual(
+					inUse.models(held.thing).map(({ id }) => id),
+					[selected, target],
+				);
+				const answer = await registry.completeSimple(model, {
+					messages: [{ role: "user", content: "hello", timestamp: 0 }],
+				});
+				assert.equal(answer.stopReason, "stop", JSON.stringify(answer));
+				assert.deepEqual(code.seen, [{ provider: "anthropic", apiKey: "configured-key" }]);
+				assert.equal(code.headers[0]?.["x-config"], "v");
+			} finally {
+				cancel();
+			}
+		});
+	});
+
+	it("refuses a model while the session's models aren't held", async () => {
+		await withSession(async ({ held, models }) => {
+			const inUse = new ModelsInUse(
+				() => choosing(held.thing, models[0]!),
+				() => recordingCode().entry,
+				UNWARMED,
+			);
+			const chat = chatModelAccess(inUse);
+			await assert.rejects(chat.model(held.thing, models[0]!, context), { code: "pi.providers.loading" });
+		});
+	});
+
+	it("refuses a model the agents may no longer Use, and never sends its old model", async () => {
+		await withSession(async ({ session, held, models }) => {
+			const store = await s.host.get(ModelProviderStore, {}, context);
+			await store.setKeyValue(
+				{ provider: held.thing, keyValue: "!echo configured-key", revision: NO_CONFIG },
+				context,
+			);
+			const target = models[0]!;
+			const code = recordingCode();
+			const inUse = new ModelsInUse(
+				() => choosing(held.thing, target),
+				() => code.entry,
+				UNWARMED,
+			);
+			const { context: give, cancel } = withCancel(context);
+			try {
+				inUse.attach(objectsOf(session), onTestHost(give));
+				await inUse.ready([held], within("the models", context));
+				const registry = createModels();
+				registry.setProvider(inUse.provider(held));
+				const chat = chatModelAccess(inUse);
+				const model = await chat.model(held.thing, target, context);
+				const first = await registry.completeSimple(model, {
+					messages: [{ role: "user", content: "hello", timestamp: 0 }],
+				});
+				assert.equal(first.stopReason, "stop", JSON.stringify(first));
+				// The agents' None row on it, where it lives: no Use.
+				await s.things.setRole(
+					{
+						workspace: session,
+						thing: held.thing,
+						party: { kind: "agent", session },
+						role: "none",
+						source: BY_MAKER,
+						by: BY_MAKER,
+					},
+					context,
+				);
+				await until(held.ref.state, (state) => state.kind === "failed", within("Use taken back", context));
+				await eventually(
+					() => registry.getModel(held.thing, target) === undefined,
+					(removed) => removed,
+				);
+				await assert.rejects(chat.model(held.thing, target, context), { code: NOT_OFFERED });
+				const stale = await registry.completeSimple(model, {
+					messages: [{ role: "user", content: "again", timestamp: 0 }],
+				});
+				assert.equal(stale.stopReason, "error");
+				assert.equal(code.seen.length, 1, "the refused request was never sent");
+			} finally {
+				cancel();
+			}
+		});
+	});
+
+	it("refuses a model its provider's rows no longer offer, never sends it, and drops it", async () => {
+		await withSession(async ({ session, held, models }) => {
+			const store = await s.host.get(ModelProviderStore, {}, context);
+			const target = models[1]!;
+			const code = recordingCode();
+			const inUse = new ModelsInUse(
+				() => choosing(held.thing, models[0]!),
+				() => code.entry,
+				UNWARMED,
+			);
+			const { context: give, cancel } = withCancel(context);
+			try {
+				inUse.attach(objectsOf(session), onTestHost(give));
+				await inUse.ready([held], within("the models", context));
+				const registry = createModels();
+				registry.setProvider(inUse.provider(held));
+				const chat = chatModelAccess(inUse);
+				const model = await chat.model(held.thing, target, context);
+				assert.notEqual(registry.getModel(held.thing, target), undefined);
+				await store.setOverride(
+					{ provider: held.thing, owner: true, model: target, patch: { hidden: true } },
+					context,
+				);
+				await assert.rejects(chat.model(held.thing, target, context), { code: NOT_OFFERED });
+				assert.equal(registry.getModel(held.thing, target), undefined);
+				const stale = await registry.completeSimple(model, {
+					messages: [{ role: "user", content: "hello", timestamp: 0 }],
+				});
+				assert.equal(stale.stopReason, "error");
+				assert.equal(code.seen.length, 0);
+			} finally {
+				cancel();
+			}
+		});
+	});
+
+	it("fetches a changed definition on stale and completes its next request on the new one", async () => {
+		await withSession(async ({ session, held, models }) => {
+			const store = await s.host.get(ModelProviderStore, {}, context);
+			await store.setKeyValue(
+				{ provider: held.thing, keyValue: "!echo configured-key", revision: NO_CONFIG },
+				context,
+			);
+			const target = models[1]!;
+			const code = recordingCode();
+			const inUse = new ModelsInUse(
+				() => choosing(held.thing, models[0]!),
+				() => code.entry,
+				UNWARMED,
+			);
+			const { context: give, cancel } = withCancel(context);
+			try {
+				inUse.attach(objectsOf(session), onTestHost(give));
+				await inUse.ready([held], within("the models", context));
+				const registry = createModels();
+				registry.setProvider(inUse.provider(held));
+				const chat = chatModelAccess(inUse);
+				const model = await chat.model(held.thing, target, context);
+				await store.setOverride(
+					{ provider: held.thing, owner: true, model: target, patch: { maxTokens: 1234 } },
+					context,
+				);
+				const answer = await registry.completeSimple(model, {
+					messages: [{ role: "user", content: "hello", timestamp: 0 }],
+				});
+				assert.equal(answer.stopReason, "stop", JSON.stringify(answer));
+				assert.equal(code.sent.at(-1)?.maxTokens, 1234, "the new definition");
+				assert.equal(code.seen.at(-1)?.apiKey, "configured-key");
+			} finally {
+				cancel();
+			}
+		});
+	});
+
+	it("refuses image and classifier models without listing or fetching them as chat models", async () => {
+		await withSession(async ({ session, held, ctx }) => {
+			const picker = await ctx.get(SessionModels, { workspace: session, agents: "own" });
+			await until(picker.complete, (complete) => complete, within("the session's models", ctx));
+			const typedOf = async (type: "image" | "classifier") =>
+				(await picker.typed!({ type }, ctx)).find(({ provider }) => provider === held.thing)?.models[0]?.model;
+			const image = await typedOf("image");
+			const classifier = await typedOf("classifier");
+			assert.ok(image !== undefined && classifier !== undefined, "Google lists an image and a classifier model");
+			const code = recordingCode();
+			const inUse = new ModelsInUse(
+				() => choosing(held.thing, own.model("gemini-2.5-flash")),
+				() => code.entry,
+				UNWARMED,
+			);
+			const { context: give, cancel } = withCancel(context);
+			try {
+				inUse.attach(objectsOf(session), onTestHost(give));
+				await inUse.ready([held], within("the models", context));
+				const registry = createModels();
+				registry.setProvider(inUse.provider(held));
+				const chat = chatModelAccess(inUse);
+				for (const typed of [image, classifier]) {
+					await assert.rejects(chat.model(held.thing, typed, context), (error: PluginError) => {
+						assert.equal(error.code, NOT_OFFERED);
+						assert.match(error.message, /not a chat model/);
+						return true;
+					});
+					assert.equal(registry.getModel(held.thing, typed), undefined);
+				}
+				assert.equal(code.seen.length, 0);
+			} finally {
+				cancel();
+			}
+		}, Google);
+	});
+
+	it("treats a wrong-type definition as a refusal and drops the stale chat entry it replaced", async () => {
+		let wrongType = false;
+		const t = transitions(
+			async (model) => {
+				if (model !== "x") return defined(model);
+				return wrongType ? { ...defined(model, 2), type: "image" } : defined(model, 1);
+			},
+			["m", "x"],
+		);
+		try {
+			await turn();
+			const chat = chatModelAccess(t.inUse);
+			const first = await chat.model(P, own.model("x"), context);
+			assert.deepEqual([first.provider, first.id], [P, "x"]);
+			assert.deepEqual(t.ids(), ["m", "x"]);
+			wrongType = true;
+			await assert.rejects(chat.model(P, own.model("x"), context), (error: PluginError) => {
+				assert.equal(error.code, NOT_OFFERED);
+				assert.match(error.message, /not a chat model/);
+				return true;
+			});
+			assert.deepEqual(t.ids(), ["m"], "the stale chat entry is dropped");
+		} finally {
+			t.effect.cancel();
+		}
+	});
+
+	it("does not let an older wrong-type definition drop a newer chat definition", async () => {
+		const gates: PromiseWithResolvers<unknown>[] = [];
+		const t = transitions(
+			async (model) => {
+				if (model !== "x") return defined(model);
+				const gate = Promise.withResolvers<unknown>();
+				gates.push(gate);
+				return gate.promise;
+			},
+			["m", "x"],
+		);
+		try {
+			await turn();
+			const chat = chatModelAccess(t.inUse);
+			const older = chat.model(P, own.model("x"), context);
+			const newer = chat.model(P, own.model("x"), context);
+			assert.equal(gates.length, 2);
+			gates[1]!.resolve(defined("x", 2));
+			await newer;
+			gates[0]!.resolve({ ...defined("x", 1), type: "image" });
+			await assert.rejects(older, { code: NOT_OFFERED });
+			assert.equal(
+				t.inUse.models(P).find(({ id }) => id === "x")?.maxTokens,
+				2,
+				"the newer definition stays listed",
+			);
+		} finally {
+			for (const gate of gates) gate.resolve(defined("x", 1));
+			t.effect.cancel();
+		}
+	});
+
+	it("drops a model fetched via ChatModels when the catalog reconciliation no longer offers it", async () => {
+		await withSession(async ({ session, held, models }) => {
+			const store = await s.host.get(ModelProviderStore, {}, context);
+			const [selected, target] = [models[0]!, models[1]!];
+			const code = recordingCode();
+			const inUse = new ModelsInUse(
+				() => choosing(held.thing, selected),
+				() => code.entry,
+				UNWARMED,
+			);
+			const { context: give, cancel } = withCancel(context);
+			try {
+				inUse.attach(objectsOf(session), onTestHost(give));
+				await inUse.ready([held], within("the models", context));
+				const registry = createModels();
+				registry.setProvider(inUse.provider(held));
+				const chat = chatModelAccess(inUse);
+				await chat.model(held.thing, target, context);
+				assert.notEqual(registry.getModel(held.thing, target), undefined);
+				assert.ok(registry.getAllModels(held.thing).some(({ id }) => id === target));
+				await store.setOverride(
+					{ provider: held.thing, owner: true, model: target, patch: { hidden: true } },
+					context,
+				);
+				await eventually(
+					() =>
+						registry.getModel(held.thing, target) === undefined &&
+						!registry.getAllModels(held.thing).some(({ id }) => id === target),
+					(gone) => gone,
+				);
+				assert.deepEqual(
+					inUse.models(held.thing).map(({ id }) => id),
+					[selected],
+				);
+			} finally {
+				cancel();
+			}
+		});
+	});
+
+	it("follows a chat-only provider's catalog when another provider is selected", async () => {
+		const ann = await s.person("Ann");
+		const session = await s.workspace("s1");
+		const selectedThing = await s.make(ann, session, Anthropic);
+		const chatThing = await s.make(ann, session, Google);
+		const store = await s.host.get(ModelProviderStore, {}, context);
+		await s.host.root(
+			async (ctx) => {
+				const heldOf = async (
+					thing: ProviderId,
+					kind: BuiltInModelProvider,
+				): Promise<InterfaceHeld<typeof ModelProvider>> => {
+					const reference = await ctx.get(kind.contract, { workspace: session, thing });
+					return {
+						thing,
+						workspace: session,
+						depth: 0,
+						kind: kind.name,
+						implements: ModelProvider.name,
+						ref: reference,
+						granted: reference.granted,
+					};
+				};
+				const [selectedHeld, chatHeld] = await Promise.all([
+					heldOf(selectedThing, Anthropic),
+					heldOf(chatThing, Google),
+				]);
+				const modelsOf = async (held: InterfaceHeld<typeof ModelProvider>) => {
+					const watch = await held.ref.models.watch(ctx);
+					const rows = watch.value.rows.map(({ model }) => model);
+					await watch.stop();
+					return rows;
+				};
+				const [selectedModel] = await modelsOf(selectedHeld);
+				const [target] = await modelsOf(chatHeld);
+				assert.ok(selectedModel !== undefined && target !== undefined);
+				const inUse = new ModelsInUse(
+					() => choosing(selectedThing, selectedModel),
+					() => undefined,
+					UNWARMED,
+				);
+				const { context: give, cancel } = withCancel(ctx);
+				try {
+					inUse.attach(objectsOf(session), onTestHost(give));
+					await inUse.ready([selectedHeld, chatHeld], within("the models", ctx));
+					const registry = createModels();
+					registry.setProvider(inUse.provider(selectedHeld));
+					registry.setProvider(inUse.provider(chatHeld));
+					const chat = chatModelAccess(inUse);
+					await chat.model(chatThing, target, ctx);
+					assert.notEqual(registry.getModel(chatThing, target), undefined);
+					assert.ok(registry.getAllModels(chatThing).some(({ id }) => id === target));
+					await store.setOverride(
+						{ provider: chatThing, owner: true, model: target, patch: { hidden: true } },
+						context,
+					);
+					await eventually(
+						() =>
+							registry.getModel(chatThing, target) === undefined &&
+							!registry.getAllModels(chatThing).some(({ id }) => id === target),
+						(gone) => gone,
+					);
+					assert.equal(
+						inUse.models(chatThing).some(({ id }) => id === target),
+						false,
+					);
+				} finally {
+					cancel();
+				}
+			},
+			context,
+			{ principal: { kind: "worker", session } },
+		);
+	});
+
+	it("reattaches without an uncaught stopped watch when the first catalog frame evicts a cached chat model", async (t) => {
+		const unhandled: unknown[] = [];
+		const onUnhandled = (error: unknown) => {
+			unhandled.push(error);
+		};
+		process.on("unhandledRejection", onUnhandled);
+		t.after(() => process.off("unhandledRejection", onUnhandled));
+		const ann = await s.person("Ann");
+		const session = await s.workspace("s1");
+		const selectedThing = await s.make(ann, session, Anthropic);
+		const chatThing = await s.make(ann, session, Google);
+		const store = await s.host.get(ModelProviderStore, {}, context);
+		await s.host.root(
+			async (ctx) => {
+				const heldOf = async (
+					thing: ProviderId,
+					kind: BuiltInModelProvider,
+				): Promise<InterfaceHeld<typeof ModelProvider>> => {
+					const reference = await ctx.get(kind.contract, { workspace: session, thing });
+					return {
+						thing,
+						workspace: session,
+						depth: 0,
+						kind: kind.name,
+						implements: ModelProvider.name,
+						ref: reference,
+						granted: reference.granted,
+					};
+				};
+				const [selectedHeld, chatHeld] = await Promise.all([
+					heldOf(selectedThing, Anthropic),
+					heldOf(chatThing, Google),
+				]);
+				// Keep the session's model list live between effects, as the worker's other parts do.
+				await ctx.get(SessionModels, { workspace: session, agents: "own" });
+				const modelsOf = async (held: InterfaceHeld<typeof ModelProvider>) => {
+					const watch = await held.ref.models.watch(ctx);
+					const rows = watch.value.rows.map(({ model }) => model);
+					await watch.stop();
+					return rows;
+				};
+				const [selectedModel] = await modelsOf(selectedHeld);
+				const [target] = await modelsOf(chatHeld);
+				assert.ok(selectedModel !== undefined && target !== undefined);
+				const inUse = new ModelsInUse(
+					() => choosing(selectedThing, selectedModel),
+					() => undefined,
+					UNWARMED,
+				);
+				const firstEffect = withCancel(ctx);
+				inUse.attach(objectsOf(session), onTestHost(firstEffect.context));
+				try {
+					await inUse.ready([selectedHeld, chatHeld], within("the first effect's models", ctx));
+					await chatModelAccess(inUse).model(chatThing, target, ctx);
+					assert.equal(
+						inUse.models(chatThing).some(({ id }) => id === target),
+						true,
+					);
+				} finally {
+					firstEffect.cancel();
+				}
+				await store.setOverride(
+					{ provider: chatThing, owner: true, model: target, patch: { hidden: true } },
+					context,
+				);
+				const secondEffect = withCancel(ctx);
+				try {
+					inUse.attach(objectsOf(session), onTestHost(secondEffect.context));
+					await inUse.ready([selectedHeld, chatHeld], within("the reattached models", ctx));
+					await eventually(
+						() => !inUse.models(chatThing).some(({ id }) => id === target),
+						(gone) => gone,
+					);
+					await turn();
+					await turn();
+					assert.deepEqual(unhandled, []);
+				} finally {
+					secondEffect.cancel();
+				}
+			},
+			context,
+			{ principal: { kind: "worker", session } },
+		);
+	});
+});
+
+describe("the chat definitions shared by concurrent calls", () => {
+	it("keeps a successful caller's definition when another cancels or fails transiently", async () => {
+		const gates: PromiseWithResolvers<unknown>[] = [];
+		const t = transitions(
+			async (model, definitionContext) => {
+				if (model !== "x") return defined(model);
+				const gate = Promise.withResolvers<unknown>();
+				gates.push(gate);
+				definitionContext?.abortSignal?.addEventListener(
+					"abort",
+					() => gate.reject(definitionContext.abortSignal?.reason ?? new Error("cancelled")),
+					{ once: true },
+				);
+				return gate.promise;
+			},
+			["m", "x"],
+		);
+		const canceled = withCancel(context);
+		try {
+			await turn();
+			const chat = chatModelAccess(t.inUse);
+			const first = chat.model(P, own.model("x"), context);
+			const second = chat.model(P, own.model("x"), canceled.context);
+			const third = chat.model(P, own.model("x"), context);
+			assert.equal(gates.length, 3);
+			canceled.cancel();
+			gates[0]!.resolve(defined("x", 1));
+			const model = await first;
+			gates[2]!.reject(new Error("the link went down"));
+			await assert.rejects(third, /the link went down/);
+			await assert.rejects(second);
+			assert.deepEqual([model.provider, model.id], [P, "x"]);
+			assert.equal(
+				t.inUse.models(P).find(({ id }) => id === "x")?.maxTokens,
+				1,
+				"the successful definition stays listed",
+			);
+		} finally {
+			canceled.cancel();
+			for (const gate of gates) gate.resolve(defined("x", 1));
+			t.effect.cancel();
+		}
+	});
+
+	it("does not let an older NOT_OFFERED refusal drop a newer successful definition", async () => {
+		const gates: PromiseWithResolvers<unknown>[] = [];
+		const t = transitions(
+			async (model) => {
+				if (model !== "x") return defined(model);
+				const gate = Promise.withResolvers<unknown>();
+				gates.push(gate);
+				return gate.promise;
+			},
+			["m", "x"],
+		);
+		try {
+			await turn();
+			const chat = chatModelAccess(t.inUse);
+			const older = chat.model(P, own.model("x"), context);
+			const newer = chat.model(P, own.model("x"), context);
+			assert.equal(gates.length, 2);
+			gates[1]!.resolve(defined("x", 2));
+			await newer;
+			gates[0]!.reject(new PluginError(NOT_OFFERED, "providers: x is not offered"));
+			await assert.rejects(older, { code: NOT_OFFERED });
+			assert.equal(
+				t.inUse.models(P).find(({ id }) => id === "x")?.maxTokens,
+				2,
+				"the newer definition stays listed",
+			);
+		} finally {
+			for (const gate of gates) gate.resolve(defined("x", 1));
+			t.effect.cancel();
+		}
+	});
+
+	it("returns the newer listed definition when an older lookup succeeds after it", async () => {
+		const gates: PromiseWithResolvers<unknown>[] = [];
+		const t = transitions(
+			async (model) => {
+				if (model !== "x") return defined(model);
+				const gate = Promise.withResolvers<unknown>();
+				gates.push(gate);
+				return gate.promise;
+			},
+			["m", "x"],
+		);
+		try {
+			await turn();
+			const chat = chatModelAccess(t.inUse);
+			const older = chat.model(P, own.model("x"), context);
+			const newer = chat.model(P, own.model("x"), context);
+			assert.equal(gates.length, 2);
+			gates[1]!.resolve(defined("x", 2));
+			const current = await newer;
+			gates[0]!.resolve(defined("x", 1));
+			const superseded = await older;
+			assert.equal((current as unknown as { maxTokens: number }).maxTokens, 2);
+			assert.equal((superseded as unknown as { maxTokens: number }).maxTokens, 2);
+		} finally {
+			for (const gate of gates) gate.resolve(defined("x", 1));
+			t.effect.cancel();
+		}
+	});
+
+	it("refuses a first chat lookup when Use is revoked while its definition is in flight", async () => {
+		const gate = Promise.withResolvers<unknown>();
+		const t = transitions(async (model) => (model === "x" ? gate.promise : defined(model)), ["m", "x"]);
+		try {
+			await turn();
+			const chat = chatModelAccess(t.inUse);
+			const pending = chat.model(P, own.model("x"), context);
+			t.inUse.keep([]);
+			gate.resolve(defined("x"));
+			await assert.rejects(pending, { code: NOT_OFFERED });
+			assert.equal(
+				t.inUse.models(P).find(({ id }) => id === "x"),
+				undefined,
+			);
+		} finally {
+			gate.resolve(defined("x"));
+			t.effect.cancel();
+		}
+	});
+
+	it("keeps an in-flight lookup when only unrelated providers change", async () => {
+		const gate = Promise.withResolvers<unknown>();
+		const t = transitions(async (model) => (model === "x" ? gate.promise : defined(model)), ["m", "x"]);
+		try {
+			await turn();
+			t.keep(["P"]);
+			const chat = chatModelAccess(t.inUse);
+			const pending = chat.model(P, own.model("x"), context);
+			t.keep(["P", "other"]);
+			t.keep(["P"]);
+			gate.resolve(defined("x"));
+			const model = await pending;
+			assert.deepEqual([model.provider, model.id], [P, "x"]);
+			assert.equal(t.inUse.models(P).find(({ id }) => id === "x")?.maxTokens, 1);
+		} finally {
+			gate.resolve(defined("x"));
+			t.effect.cancel();
+		}
+	});
+
+	it("refuses an older lookup when a newer NOT_OFFERED refusal already invalidated it", async () => {
+		const gates: PromiseWithResolvers<unknown>[] = [];
+		const t = transitions(
+			async (model) => {
+				if (model !== "x") return defined(model);
+				const gate = Promise.withResolvers<unknown>();
+				gates.push(gate);
+				return gate.promise;
+			},
+			["m", "x"],
+		);
+		try {
+			await turn();
+			const chat = chatModelAccess(t.inUse);
+			const older = chat.model(P, own.model("x"), context);
+			const newer = chat.model(P, own.model("x"), context);
+			assert.equal(gates.length, 2);
+			gates[1]!.reject(new PluginError(NOT_OFFERED, "providers: x is not offered"));
+			await assert.rejects(newer, { code: NOT_OFFERED });
+			gates[0]!.resolve(defined("x"));
+			await assert.rejects(older, { code: NOT_OFFERED });
+			assert.equal(
+				t.inUse.models(P).find(({ id }) => id === "x"),
+				undefined,
+			);
+		} finally {
+			for (const gate of gates) gate.resolve(defined("x", 1));
+			t.effect.cancel();
+		}
+	});
+});
+
 /** A watchable a case sets: each new value told to every watch (Astra's transitions' driver). */
 function settable<T>(initial: T) {
 	let value = initial;
@@ -374,7 +1044,7 @@ const P = ids.thing("P", ModelProvider);
  * The models in use over a stand-in session: `SessionModels` listing provider `P` (complete), its rows offering `rows`,
  * each definition answered by `define` (the model in use: `m`); held by an effect context the case may end.
  */
-function transitions(define: (model: string) => Promise<unknown>, rows: readonly string[] = ["m"]) {
+function transitions(define: (model: string, context?: Context) => Promise<unknown>, rows: readonly string[] = ["m"]) {
 	const info = (id: string, name = id, levels: ModelInfo["thinkingLevels"] = ["off"]) => ({
 		model: own.model(id),
 		name,
@@ -388,7 +1058,10 @@ function transitions(define: (model: string) => Promise<unknown>, rows: readonly
 	// The provider's models as its list tells them: whole, no more after.
 	const offered = settable({ rows: rows.map((id) => info(id)), moreAfter: false });
 	// Another plugin's kind's definitions: `WorkerDefinitions` answers them plain.
-	const definition = async ({ model }: { model: string }) => ({ kind: "plain", definition: await define(model) });
+	const definition = async ({ model }: { model: string }, definitionContext?: Context) => ({
+		kind: "plain",
+		definition: await define(model, definitionContext),
+	});
 	// A stand-in worker host whose holds answer the settables (`hold` takes the host from the context).
 	const host = {
 		hold: (Type: { name: string }) =>
@@ -421,7 +1094,10 @@ function transitions(define: (model: string) => Promise<unknown>, rows: readonly
 	/** New rows offering `m` alone, at `levels`. */
 	const offerAt = (levels: ModelInfo["thinkingLevels"]) =>
 		offered.set({ rows: [info("m", "m", levels)], moreAfter: false });
-	return { inUse, providers, offer, offerAt, objects, holding, effect, ids };
+	/** Gives `things` as usable (the part's held things given last). */
+	const keep = (things: readonly string[]) =>
+		inUse.keep(things.map((thing) => ({ thing })) as unknown as Parameters<ModelsInUse["keep"]>[0]);
+	return { inUse, providers, offer, offerAt, keep, objects, holding, effect, ids };
 }
 
 /** A model's definition as the server answers it. */

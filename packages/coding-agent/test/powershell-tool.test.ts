@@ -84,6 +84,32 @@ describe("powershell tool", () => {
 		expect(POWERSHELL_ARGS).toEqual(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command"]);
 	});
 
+	it("defaults to 120s, accepts 300s, and rejects invalid or over-limit timeouts before spawning", async () => {
+		const seen: (number | undefined)[] = [];
+		const tool = createPowerShellTool(process.cwd(), {
+			operations: {
+				exec: async (_command, _cwd, options) => {
+					seen.push(options.timeout);
+					return { exitCode: 0 };
+				},
+			},
+		});
+
+		await tool.execute("powershell-default-timeout", { command: "1" });
+		await tool.execute("powershell-max-timeout", { command: "1", timeout: 300 });
+		expect(seen).toEqual([120, 300]);
+
+		for (const timeout of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+			await expect(tool.execute("powershell-invalid-timeout", { command: "1", timeout })).rejects.toThrow(
+				"Invalid timeout: must be a finite positive number of seconds",
+			);
+		}
+		await expect(tool.execute("powershell-over-limit", { command: "1", timeout: 301 })).rejects.toThrow(
+			"Invalid timeout: 301 seconds exceeds the maximum foreground timeout of 300 seconds. Use background_command for longer commands.",
+		);
+		expect(seen).toEqual([120, 300]);
+	});
+
 	it.skipIf(process.platform !== "win32")("executes PowerShell commands with UTF-8 output", async () => {
 		const config = getPowerShellConfig();
 		expect(config.args).toEqual(POWERSHELL_ARGS);
