@@ -198,6 +198,7 @@ import {
 	ElevationEnds,
 	Elevations,
 	HomeMark,
+	KeptNames,
 	KindForms,
 	Marks,
 	NO_REQUEST,
@@ -275,6 +276,7 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 			kindForms: self.table(KindForms),
 			archiveClock: self.table(ArchiveClock),
 			home: self.table(HomeMark),
+			keptNames: self.table(KeptNames),
 			...openPeopleTables(self),
 		};
 		const kinds = self.registry(ThingKinds);
@@ -918,10 +920,11 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 		/**
 		 * A kept make's live step (`keyed-make.ts`, `kept.ts`): one server write whose body holds the store's line from its
 		 * start through its commit. The thing must be its keeper's from its file in Pi (else `keptOtherwise`); its layer
-		 * is written only when the claim's differs, at the commit only while the claim's generation is current.
+		 * and (when `claim.managedName` is set) managed display name are written only when they differ and the thing was
+		 * not manually renamed, at the commit only while the claim's generation is current.
 		 */
 		const keptLive =
-			(claim: KeptClaim): LiveStep =>
+			(claim: KeptClaim, desiredName: string): LiveStep =>
 			(thing, ctx) =>
 				write(async (tx) => {
 					const row = await tx.get(t.things, { thing });
@@ -934,12 +937,27 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 						row.keptFile !== claim.file
 					)
 						throw keptOtherwise(thing);
+					const defaultName = claim.managedName;
+					const recorded = defaultName === undefined ? undefined : (await tx.get(t.keptNames, { thing }))?.name;
+					const renames =
+						defaultName !== undefined &&
+						row.name !== desiredName &&
+						(row.name === defaultName || (recorded !== undefined && row.name === recorded));
+					const layerChanged = row.keptLayer !== claim.layer;
 					// Unchanged: no check, nothing written.
-					if (row.keptLayer === claim.layer) return "live";
+					if (!layerChanged && !renames) return "live";
 					tx.check(() => {
 						if (!makeStore.configCurrent(claim.file, claim.generation)) throw staleConfig(claim.file);
 					});
-					tx.update(t.things, { thing }, { keptLayer: claim.layer });
+					tx.update(
+						t.things,
+						{ thing },
+						{
+							...(layerChanged ? { keptLayer: claim.layer } : {}),
+							...(renames ? { name: desiredName } : {}),
+						},
+					);
+					if (renames) tx.put(t.keptNames, { thing, name: desiredName });
 					return "live";
 				}, ctx);
 		const seeding = new OneSeeding({
@@ -1252,7 +1270,7 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 					args.kind,
 					key,
 					(thing) => make(makeStore, { ...request, thing }, ctx),
-					kept === undefined ? ANSWER_LIVE : keptLive(kept),
+					kept === undefined ? ANSWER_LIVE : keptLive(kept, args.name),
 					ctx,
 				);
 			},

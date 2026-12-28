@@ -194,17 +194,6 @@ const Device = providersPlugin.table("device", {
 	key: ["slot"],
 });
 
-/**
- * The last display name `models.json` applied to each kept model provider (`provider`: its id; `name`: the
- * file-configured or default name last kept for it). Absent for app-made providers and kept providers made before name
- * tracking.
- */
-const KeptNames = providersPlugin.table("kept-names", {
-	version: 1,
-	columns: { provider: ProviderId, name: str() },
-	key: ["provider"],
-});
-
 /** The one device row's slot. */
 const PI_SLOT = "pi";
 
@@ -218,7 +207,6 @@ export function serveModelProviderStore(host: FacetHost<PiRoamPrincipal>): void 
 			const file = configFile(self, ModelsFile);
 			const catalogs = self.table(AccountCatalogs);
 			const device = self.table(Device);
-			const keptNames = self.table(KeptNames);
 			const types = self.registry(ModelProviderTypes);
 			const runtime = self.registry(ServerRuntime);
 			const secrets = self.get(Secrets, {});
@@ -915,25 +903,6 @@ export function serveModelProviderStore(host: FacetHost<PiRoamPrincipal>): void 
 					}
 					return null;
 				},
-				keptName: ({ provider, generation }, ctx) =>
-					self.tx(async (tx) => {
-						tx.check(() => fenced(generation));
-						return (await tx.get(keptNames, { provider }))?.name ?? null;
-					}, ctx),
-				setKeptName: ({ provider, generation, name }, ctx) =>
-					self.tx(async (tx) => {
-						tx.check(() => fenced(generation));
-						if ((await tx.get(rows, { provider })) === undefined) return null;
-						tx.put(keptNames, { provider, name });
-						return null;
-					}, ctx),
-				recordInitialKeptName: ({ provider, name }, ctx) =>
-					self.tx(async (tx) => {
-						if ((await tx.get(rows, { provider })) === undefined) return null;
-						if ((await tx.get(keptNames, { provider })) !== undefined) return null;
-						tx.put(keptNames, { provider, name });
-						return null;
-					}, ctx),
 				createConnected: async ({ signIn, connection }, ctx) => {
 					const checked = checkConfig({ kind: "compatible" }, connection, { kind: "app" });
 					if (checked.kind === "refused") {
@@ -958,7 +927,6 @@ export function serveModelProviderStore(host: FacetHost<PiRoamPrincipal>): void 
 						tx.delete(rows, { provider });
 						tx.delete(configs, { provider });
 						tx.delete(catalogs, { provider });
-						tx.delete(keptNames, { provider });
 					}, ctx);
 					dropProblem(provider);
 					return null;

@@ -264,6 +264,40 @@ describe("the live step", () => {
 		assert.deepEqual(await things.keptOf({ thing }, context), { keeper: KEEPER, layer: "admin", file: FILE });
 	});
 
+	it("updates managed display names atomically inside the fenced live step while preserving manual renames", async () => {
+		const keepNamed = (name: string, kept: KeptClaim) =>
+			w.host.root(
+				async (ctx) =>
+					(await ctx.get(ThingsStore, {})).make(
+						{ kind: Kept.name, workspace: pi, name, input: { n: 1 }, by: BY, key: "provider", kept },
+						ctx,
+					),
+				context,
+			);
+		const thing = await keepNamed("Local Provider", claim("pi", { managedName: "provider" }));
+		assert.equal(await things.nameOf({ thing }, context), "Local Provider");
+
+		// A stale generation refuses without changing the name or recorded managed name.
+		const stale = claim("pi", { managedName: "provider" });
+		GENERATIONS.set(FILE, 2);
+		assert.equal(await refusal(keepNamed("Stale Name", stale)), "invalid staleConfig");
+		assert.equal(await things.nameOf({ thing }, context), "Local Provider");
+
+		// A current generation renames atomically and records the new managed name.
+		assert.equal(await keepNamed("Provider v2", claim("pi", { managedName: "provider" })), thing);
+		assert.equal(await things.nameOf({ thing }, context), "Provider v2");
+
+		// A manual rename is preserved across subsequent keeper passes and never overwritten.
+		await store.rename({ thing, name: "Manual Custom" }, context);
+		assert.equal(await keepNamed("Provider v3", claim("pi", { managedName: "provider" })), thing);
+		assert.equal(await things.nameOf({ thing }, context), "Manual Custom");
+
+		// Even if the file later specifies a name matching the manual rename, the manual name stays unmanaged.
+		assert.equal(await keepNamed("Manual Custom", claim("pi", { managedName: "provider" })), thing);
+		assert.equal(await keepNamed("Provider v4", claim("pi", { managedName: "provider" })), thing);
+		assert.equal(await things.nameOf({ thing }, context), "Manual Custom");
+	});
+
 	it("finds the thing gone when a delete won the race: the make makes it fresh after its retirement", async (t) => {
 		const thing = await keep(1);
 		const reached = Promise.withResolvers<void>();

@@ -310,10 +310,16 @@ export const KeptFrom = obj(KEPT_FROM);
 export type KeptFrom = Static<typeof KeptFrom>;
 
 /**
- * A kept make's claim (`makeThing`'s `kept`): who keeps it from where, and the generation of the file's state it was
- * decided from (a config file's `ConfigGeneration`), checked current at the make's commit.
+ * A kept make's claim (`makeThing`'s `kept`): who keeps it from where, the generation of the file's state it was
+ * decided from (a config file's `ConfigGeneration`), checked current at the make's commit, and optionally the entry's
+ * default fallback display name (`managedName`) when the keeper manages display names on updates while preserving
+ * manual renames.
  */
-export const KeptClaim = obj({ ...KEPT_FROM, generation: int({ min: 1 }) });
+export const KeptClaim = obj({
+	...KEPT_FROM,
+	generation: int({ min: 1 }),
+	managedName: opt(str({ min: 1, max: 200 })),
+});
 
 /** A kept make's claim (see `KeptClaim`). */
 export type KeptClaim = Static<typeof KeptClaim>;

@@ -284,19 +284,6 @@ export const ModelProviderStore = providersPlugin.local("model-providers", {
 		 */
 		settleKept: method(obj({ provider: ProviderId, generation: int({ min: 1 }), route: Route })),
 		/**
-		 * The last display name `models.json` applied to kept provider `provider`, fenced by `generation` (`null` when
-		 * none was recorded yet).
-		 */
-		keptName: method(obj({ provider: ProviderId, generation: int({ min: 1 }) }), union([str(), nul()])),
-		/**
-		 * Records `name` as the display name `models.json` applied to kept provider `provider`, fenced by `generation`.
-		 */
-		setKeptName: method(obj({ provider: ProviderId, generation: int({ min: 1 }), name: str({ min: 1, max: 200 }) })),
-		/**
-		 * Records the initial display name `name` of a newly made kept provider `provider` when none is recorded yet.
-		 */
-		recordInitialKeptName: method(obj({ provider: ProviderId, name: str({ min: 1, max: 200 }) })),
-		/**
 		 * Selects the maker's finished sign-in for a new compatible endpoint with its connection (`connection`, checked
 		 * whole: its first configuration), the credential for the route that connection gives.
 		 */

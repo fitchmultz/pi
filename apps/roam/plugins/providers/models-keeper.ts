@@ -8,22 +8,18 @@
 // so device policy judges kept makes as people's.
 
 import {
-	type ConfigLayer,
 	type Context,
 	contribute,
 	type FacetHost,
 	type JsonValue,
 	type PiRoamPrincipal,
 	type ThingId,
-	type WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
 import {
 	type ConfigGeneration,
 	KeptDeclarations,
-	type KeptState,
 	keepThingsFrom,
 	keptEntry,
-	keyedThingId,
 	type LayerEntry,
 	type LayerValue,
 	Things,
@@ -51,47 +47,11 @@ export function serveModelsKeeper(host: FacetHost<PiRoamPrincipal>): void {
 		const things = self.get(Things, {});
 		const store = self.get(ModelProviderStore, {});
 		const types = self.registry(ModelProviderTypes);
-		const preparedByLayer = new Map<ConfigLayer, Map<string, string>>();
-		const previousByThing = new Map<ThingId, string>();
-		let piId: WorkspaceId | undefined;
-		let kept: KeptState | undefined;
-		const piOf = async (context: Context): Promise<WorkspaceId> => {
-			piId ??= await things.pi({}, context);
-			return piId;
-		};
-		const snapshotSettledNames = () => {
-			if (kept === undefined || piId === undefined) return;
-			const settled = new Set(kept.settled.value);
-			for (const declaration of kept.declarations.value) {
-				const thing = keyedThingId(piId, { kind: "keyed", thingKind: declaration.kind, key: declaration.key });
-				if (!settled.has(thing) || previousByThing.has(thing)) continue;
-				const name = preparedByLayer.get(declaration.layer)?.get(`${declaration.kind}\0${declaration.key}`);
-				if (name !== undefined) previousByThing.set(thing, name);
-			}
-		};
-		/**
-		 * Settles the credential's destination and updates the thing's display name for `entry` when it was not
-		 * manually renamed, fenced by `generation`.
-		 */
-		const update: EntryUpdate =
-			(entry, { defaultName, desiredName }) =>
-			async (thing: ThingId, generation: ConfigGeneration, context: Context) => {
+		/** The credential's destination settled for the entry `entry` of `thing`, fenced by `generation`. */
+		const update =
+			(entry: FileProviderValue) => async (thing: ThingId, generation: ConfigGeneration, context: Context) => {
 				// A kept thing of a model provider kind: a model provider.
-				const provider = thing as ProviderId;
-				await store.settleKept({ provider, generation, route: routeOf(entry) }, context);
-				const currentName = await things.nameOf({ thing }, context);
-				if (currentName !== null) {
-					const storedName = await store.keptName({ provider, generation }, context);
-					const previousName = storedName ?? previousByThing.get(thing) ?? null;
-					if (shouldRenameKeptProvider(currentName, defaultName, previousName, desiredName)) {
-						await things.rename({ thing, name: desiredName }, context);
-						await store.setKeptName({ provider, generation, name: desiredName }, context);
-						previousByThing.set(thing, desiredName);
-					} else if (currentName === desiredName && storedName === null && !previousByThing.has(thing)) {
-						await store.setKeptName({ provider, generation, name: desiredName }, context);
-						previousByThing.set(thing, desiredName);
-					}
-				}
+				await store.settleKept({ provider: thing as ProviderId, generation, route: routeOf(entry) }, context);
 			};
 		/** The check kind of a built-in kind's entry: its pi-ai provider's APIs (loaded); `undefined`: it can't load. */
 		const builtInCheck = async (providerType: string): Promise<CheckKind | undefined> => {
@@ -104,7 +64,7 @@ export function serveModelsKeeper(host: FacetHost<PiRoamPrincipal>): void {
 				return undefined;
 			}
 		};
-		kept = keepThingsFrom(self, ModelsFile, {
+		return keepThingsFrom(self, ModelsFile, {
 			keeper: providersPlugin.name,
 			reporter: providersPlugin.id("keeper"),
 			// Its kinds' registration is part of the pass's wake.
@@ -115,35 +75,8 @@ export function serveModelsKeeper(host: FacetHost<PiRoamPrincipal>): void {
 			by: async (_ctx, context) => ({ kind: "person", person: await things.owner({}, context) }),
 			pointer: pointerOf,
 			rawEntries: rawEntriesOf,
-			entries: async (read, _ctx, context) => {
-				await piOf(context);
-				snapshotSettledNames();
-				const entries = await layerEntries(read, builtInCheck, update);
-				const names = new Map<string, string>();
-				for (const item of entries.values()) {
-					if (item.kind === "entry") {
-						names.set(`${item.entry.thingKind}\0${item.entry.key}`, item.entry.name);
-					}
-				}
-				preparedByLayer.set(read.layer, names);
-				return entries;
-			},
+			entries: (read) => layerEntries(read, builtInCheck, update),
 		});
-		self.on(kept.settled, async ({ value }, ctx) => {
-			const pi = await piOf(ctx);
-			const settled = new Set(value);
-			for (const declaration of kept.declarations.value) {
-				const thing = keyedThingId(pi, { kind: "keyed", thingKind: declaration.kind, key: declaration.key });
-				if (!settled.has(thing)) continue;
-				const name = preparedByLayer.get(declaration.layer)?.get(`${declaration.kind}\0${declaration.key}`);
-				if (name === undefined) continue;
-				const currentName = await things.nameOf({ thing }, ctx);
-				if (currentName !== name) continue;
-				if (!previousByThing.has(thing)) previousByThing.set(thing, name);
-				await store.recordInitialKeptName({ provider: thing as ProviderId, name }, ctx);
-			}
-		});
-		return kept;
 	});
 	// Policy judges kept makes by the keeper's declarations.
 	contribute(host, providersPlugin.id("kept-declarations"), (self) =>
@@ -157,31 +90,9 @@ export function rawEntriesOf({ value }: LayerValue<ModelsFileValue, ModelsFileVa
 	return value.providers as Record<string, JsonValue>;
 }
 
-/** The default and configured display names of a kept provider entry. */
-export type KeptProviderNames = {
-	readonly defaultName: string;
-	readonly desiredName: string;
-};
-
-/**
- * Whether an existing kept provider named `currentName` should be renamed to `desiredName` when `models.json`
- * updates: rename only while it still carries either its default key/provider name or the last file-managed name,
- * preserving intentional manual renames.
- */
-export function shouldRenameKeptProvider(
-	currentName: string,
-	defaultName: string,
-	previousKeptName: string | null,
-	desiredName: string,
-): boolean {
-	if (currentName === desiredName) return false;
-	return currentName === defaultName || (previousKeptName !== null && currentName === previousKeptName);
-}
-
-/** What a kept entry's `update` does for its checked entry: settles its credential's destination and display name. */
+/** What a kept entry's `update` does for its checked entry: settles its credential's destination. */
 export type EntryUpdate = (
 	entry: FileProviderValue,
-	names: KeptProviderNames,
 ) => (thing: ThingId, generation: ConfigGeneration, context: Context) => Promise<void>;
 
 /**
@@ -224,14 +135,14 @@ async function entryOf(
 	}
 	const note = checked.ignored.map((ignored) => messages.in(undefined).render(ignored)).join("; ");
 	const defaultName = BuiltIn === undefined ? key : BUILT_IN_PROVIDERS[at]!.name;
-	const desiredName = checked.config.name ?? defaultName;
 	const common = {
 		key,
-		name: desiredName,
+		name: checked.config.name ?? defaultName,
+		managedName: defaultName,
 		input: {},
 		prepared: {},
 		layer: read.layer,
-		update: update(checked.config, { defaultName, desiredName }),
+		update: update(checked.config),
 	};
 	const entry = BuiltIn === undefined ? keptEntry(CompatibleKind, common) : keptEntry(BuiltIn, common);
 	return note === "" ? { kind: "entry", entry } : { kind: "entry", entry, note };

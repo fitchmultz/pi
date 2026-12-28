@@ -271,6 +271,7 @@ export async function make<O extends "thing" | "workspace">(
 			private: answer.private,
 			fixed: request.fixed ?? false,
 			kept,
+			...(request.kept?.managedName === undefined ? {} : { managedName: request.kept.managedName }),
 			runs: ran?.runs,
 			plugin: target.plugin,
 		};

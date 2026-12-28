@@ -10,7 +10,7 @@ import type { LayerEntry, LayerValue } from "@earendil-works/pi-roam/v1/server";
 import type { CheckKind } from "../check-config.ts";
 import { CompatibleKind } from "../contract.ts";
 import type { ModelsFileValue } from "../models-file-schema.ts";
-import { type EntryUpdate, layerEntries, pointerOf, rawEntriesOf, shouldRenameKeptProvider } from "../models-keeper.ts";
+import { type EntryUpdate, layerEntries, pointerOf, rawEntriesOf } from "../models-keeper.ts";
 
 const ANTHROPIC: CheckKind = { kind: "built-in", providerType: "anthropic", apis: new Set(["anthropic-messages"]) };
 
@@ -89,9 +89,11 @@ describe("a layer's entries", () => {
 		const anthropic = kept(entries.get("anthropic")).entry;
 		assert.equal(anthropic.key, "anthropic");
 		assert.equal(anthropic.name, "Work Anthropic");
+		assert.equal(anthropic.managedName, "Anthropic");
 		const compatible = kept(entries.get("ollama")).entry;
 		assert.equal(compatible.key, "ollama");
 		assert.equal(compatible.name, "Local Ollama");
+		assert.equal(compatible.managedName, "ollama");
 	});
 
 	it("accepts a built-in entry that only sets a custom display name", async () => {
@@ -151,26 +153,5 @@ describe("a layer's entries", () => {
 		const entry = entries.get("anthropic");
 		assert.ok(entry?.kind === "refused");
 		assert.equal(entry.reason.includes("SENTINEL"), false);
-	});
-});
-
-describe("kept provider display name updates", () => {
-	it("renames when the thing still carries its default or last file-managed name, and preserves manual renames", () => {
-		assert.equal(shouldRenameKeptProvider("local-nemochonk", "local-nemochonk", null, "Local Nemochonk"), true);
-		assert.equal(shouldRenameKeptProvider("Anthropic", "Anthropic", null, "Work Anthropic"), true);
-		assert.equal(
-			shouldRenameKeptProvider("Local Nemochonk", "local-nemochonk", "Local Nemochonk", "Nemochonk v2"),
-			true,
-		);
-		assert.equal(
-			shouldRenameKeptProvider("Nemochonk v2", "local-nemochonk", "Nemochonk v2", "local-nemochonk"),
-			true,
-		);
-		assert.equal(
-			shouldRenameKeptProvider("Local Nemochonk", "local-nemochonk", "Local Nemochonk", "Local Nemochonk"),
-			false,
-		);
-		assert.equal(shouldRenameKeptProvider("My GPU Box", "local-nemochonk", null, "Local Nemochonk"), false);
-		assert.equal(shouldRenameKeptProvider("My GPU Box", "local-nemochonk", "Local Nemochonk", "Nemochonk v2"), false);
 	});
 });
