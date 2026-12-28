@@ -92,7 +92,7 @@ const FooterLine = memo(function FooterLine({
 						density="compact"
 						disabled={controls.pending}
 						hierarchy="tertiary"
-						onClick={() => (reattach ? controls.reattach(row) : controls.again(row))}
+						onClick={() => controls.again(row)}
 					>
 						{t(reattach ? "reattach" : "startAgain")}
 					</Button>

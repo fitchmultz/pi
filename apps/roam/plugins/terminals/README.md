@@ -62,7 +62,8 @@ A call that opens a terminal shows its card in the transcript, even inside a scr
   (on a phone, the switcher at the top) marks the terminals the agent opened and those with output you
   haven't seen; × kills one (removes an ended one), asking first while a program runs in it. An ended terminal says its
   exit code: one attached to a tmux session offers Reattach, falling back to a fresh shell in the same folder when
-  that tmux session is gone or can't be verified; a plain one offers Start again here.
+  that tmux session is gone or can't be verified, or at the machine's home when the saved folder itself is gone;
+  a plain one offers Start again here.
 - **On a touch screen** a key row under the terminal gives Ctrl, Alt, Esc, Tab, the arrows and Paste.
 - **Watching only**: with Read alone on a terminal's machine (a session's Viewers and Participants) you see the
   session's terminals and the shown one live, its footer saying "Watching only"; there is no New, no ×, no Start again

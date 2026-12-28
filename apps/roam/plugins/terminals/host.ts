@@ -303,7 +303,10 @@ export class TerminalHost {
 		const at = await this.#terminalHost(session, opening.location.machine, ctx);
 		const { terminals } = at;
 		const placed = await placedFolder(at.env, opening.location.folder, ctx);
-		if (!placed.ok && opening.tmux?.kind !== "attach") throw unplaced(opening.location.folder, placed.error);
+		if (!placed.ok && opening.tmux?.kind !== "attach") {
+			if (!folderRefused(placed.error)) throw placed.error;
+			throw unplaced(opening.location.folder, placed.error);
+		}
 		const location = { machine: opening.location.machine, folder: placed.ok ? placed.value : at.home };
 		let tmuxProgram: { readonly executable: string; readonly target: TmuxTarget } | undefined;
 		if (opening.tmux !== undefined) {
@@ -1240,8 +1243,16 @@ export function noKeptTerminals(machine: MachineId) {
 	});
 }
 
+/** The genuine placement refusals of a folder: missing, not a folder, or unreadable for lack of permission. */
+type FolderRefusalCode = "not_found" | "not_directory" | "permission_denied";
+
+/** Whether `error` is a genuine folder placement refusal; transport failures and cancellations aren't. */
+function folderRefused(error: FileError): error is FileError & { readonly code: FolderRefusalCode } {
+	return error.code === "not_found" || error.code === "not_directory" || error.code === "permission_denied";
+}
+
 /** The refusal of folder `path`, which its machine couldn't place (`error`: what it answered), in words. */
-function unplaced(path: string, error: FileError) {
+function unplaced(path: string, error: FileError & { readonly code: FolderRefusalCode }) {
 	const message =
 		error.code === "not_found"
 			? messages.message("folderMissing", path)

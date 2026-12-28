@@ -44,13 +44,11 @@ export type PaneControls = {
 	readonly show: (terminal: TerminalId) => void;
 	/** Kills `row`'s terminal (removes it once ended); answers busy first while a job runs in it. */
 	readonly kill: (row: TerminalRow) => void;
-	/** Opens a new terminal where ended `row` ran, in its place. */
-	readonly again: (row: TerminalRow) => void;
 	/**
-	 * Reattaches ended `row` to the tmux session it attached to, in its place; when that session is gone or can't be
-	 * verified, opens a fresh shell where `row` ran instead.
+	 * Opens a new terminal in ended `row`'s place: a tmux row reattaches to its saved session, falling back to a fresh
+	 * shell where `row` ran when that session is gone or can't be verified.
 	 */
-	readonly reattach: (row: TerminalRow) => void;
+	readonly again: (row: TerminalRow) => void;
 };
 
 /**
@@ -152,16 +150,6 @@ export function usePaneControls(setup: PaneSetup): {
 			again: async (row) => {
 				const from = visit.current;
 				const again = await run(async (ctx) => {
-					const terminal = await openNew(row.location, ctx);
-					// The ended one gives way to the new one in place: the person moved past its screen.
-					await terminals.close({ terminal: row.terminal }, ctx);
-					return terminal;
-				});
-				if (again.kind === "done" && from !== undefined && visit.current === from) route.replace(again.value);
-			},
-			reattach: async (row) => {
-				const from = visit.current;
-				const again = await run(async (ctx) => {
 					let terminal: TerminalId;
 					if (row.tmux !== undefined) {
 						try {
@@ -184,6 +172,7 @@ export function usePaneControls(setup: PaneSetup): {
 					} else {
 						terminal = await openNew(row.location, ctx);
 					}
+					// The ended one gives way to the new one in place: the person moved past its screen.
 					await terminals.close({ terminal: row.terminal }, ctx);
 					return terminal;
 				});

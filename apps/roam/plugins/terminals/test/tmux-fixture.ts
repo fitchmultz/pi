@@ -70,7 +70,20 @@ export async function tmuxFixture(): Promise<TmuxFixture> {
 		home,
 		run,
 		create(name: string, cwd = dir): void {
-			run(["new-session", "-d", "-s", name, "-c", cwd]);
+			const args = ["new-session", "-d", "-s", name, "-c", cwd];
+			for (let attempt = 0; ; attempt++) {
+				try {
+					run(args);
+					return;
+				} catch (error) {
+					const stderr = error instanceof Error && "stderr" in error ? String(error.stderr) : "";
+					if (attempt === 4 || !stderr.includes("server exited unexpectedly")) {
+						throw error;
+					}
+					// A new server can race the previous one's socket cleanup after kill-server; let it settle.
+					Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+				}
+			}
 		},
 		has(name: string): boolean {
 			try {

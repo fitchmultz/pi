@@ -396,6 +396,36 @@ describe("the Terminals pane's Reattach action", () => {
 		);
 	});
 
+	it("preserves the ended row when a dropped connection interrupts saved-folder placement", async () => {
+		const row = reattachRow("old", machine, REATTACH_TMUX);
+		const fake = fakeTerminals({
+			openTmux: () => Promise.reject(new PluginError(TMUX_ATTACH_GONE, "gone")),
+			open: () => Promise.reject(new PluginError("internal", "placing a folder: connection lost")),
+		});
+		const went: (TerminalId | undefined)[] = [];
+		page.render(<ReattachHarness session={session} terminals={fake.terminals} row={row} went={went} />);
+		await page.user.click(await present(`${reattachFooter(row)} [data-terminals-reattach]`));
+		await waitFor(() =>
+			assert.equal(
+				document.querySelector(`[data-reattach-error="${row.terminal}"]`)?.textContent,
+				"placing a folder: connection lost",
+			),
+		);
+		assert.deepEqual(
+			fake.calls.map(({ method }) => method),
+			["openTmux", "open"],
+		);
+		assert.deepEqual(fake.calls[1]?.args, {
+			at: { machine, folder: REATTACH_ORIGINAL },
+			size: DEFAULT_SIZE,
+		});
+		assert.deepEqual(went, []);
+		assert.ok(
+			document.querySelector(`${reattachFooter(row)} [data-terminals-reattach]`),
+			"Reattach stays after a dropped placement",
+		);
+	});
+
 	it("keeps the ended terminal and its Reattach action on any other open failure", async () => {
 		const row = reattachRow("old", machine, REATTACH_TMUX);
 		const failures = [
@@ -446,6 +476,6 @@ describe("the Terminals pane's Reattach action", () => {
 		const fake = fakeTerminals();
 		page.render(<ReattachHarness session={session} terminals={fake.terminals} row={row} went={[]} />);
 		await present(`${reattachFooter(row)} [data-terminals-again]`);
-		assert.equal(document.querySelector(`${reattachFooter(row)} [data-terminals-reattach]`), null);
+		assert.ok(absent(`${reattachFooter(row)} [data-terminals-reattach]`), "no Reattach on a plain ended terminal");
 	});
 });
