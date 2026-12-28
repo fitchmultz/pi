@@ -34,6 +34,8 @@ import {
 	type PromptSection,
 	piEnvDaemons,
 	RemoteExecutionEnv,
+	WorkerRuntime,
+	withChordHost,
 } from "@earendil-works/pi-roam/v1/worker";
 import {
 	type HarnessLocation,
@@ -105,6 +107,9 @@ export default defineFacet((host, self) => {
 	contribute(host, environmentsPlugin.id("machine-part"), (part) => {
 		const envs = part.registry(MachineEnvs);
 		const harness = part.registry(SessionHarness);
+		// Remote kinds look up their target again for each operation, even outside a Durable task.
+		const runtime = part.registry(WorkerRuntime);
+		const scoped = (context: Context) => withChordHost(runtime.value.host, context);
 		// Where a conversation works now: none before the harness is open.
 		const locationOf = async (conversation: ConversationId, context: Context) =>
 			harness.value?.location(conversationKey(conversation), context);
@@ -118,7 +123,7 @@ export default defineFacet((host, self) => {
 				const at = given.get(env);
 				if (at === undefined)
 					throw new Error("environments: a program starts only where a machine's environment runs");
-				return at.start(options, context);
+				return at.start(options, scoped(context));
 			},
 		});
 		part.contribute(MachineFetches, {
@@ -128,14 +133,14 @@ export default defineFacet((host, self) => {
 					throw new Error("environments: a request leaves only from where a machine's environment runs");
 				const signal = init?.signal;
 				// The request's own end ends what it looks up first too.
-				return at.fetch(input, init, signal ? withAbortSignal(signal, context) : context);
+				return at.fetch(input, init, scoped(signal ? withAbortSignal(signal, context) : context));
 			},
 		});
 		part.contribute(MachineUploads, {
 			folder: async (env, context) => {
 				const at = given.get(env);
 				if (at === undefined) throw new Error("environments: only a machine's environment has an uploads folder");
-				return at.uploads(context);
+				return at.uploads(scoped(context));
 			},
 		});
 	});
