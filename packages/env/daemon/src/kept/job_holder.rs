@@ -302,6 +302,10 @@ fn run(folder: PathBuf, file: &str, json: Value) -> Result<(), Failure> {
         }
     }
     state.closing = true;
+    let _drained = holder
+        .changed
+        .wait_while(state, |s| s.sending != 0)
+        .unwrap();
     place::remove(&folder, file);
     Ok(())
 }
