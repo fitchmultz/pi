@@ -563,9 +563,11 @@ left to keep them by.
 - `Composer`: the field alone, its parts from `ComposerParts` (buttons beside Send and below, chips in a centred row
   under its frame, `below`, completions at their triggers; target §18). `send(parts, whenBusy, ctx, files?)` says how the message reaches an agent that works: Send and
   Enter steer (taken at its next step), Alt+Enter queues it until the run ended (`followUp`); in a session
-  (`where.session`) a right click or a long press on Send opens its menu (`send-menu.tsx`, Max's Composer spec), Steer
-  and Queue with their keys, just above Send. Its `draft` key (`<session>/<conversation>`) keeps the draft per person
-  and device across page loads: its words are the transcript's stored page slot `draft` (`draft.ts`, `evict: "last"`: a
+  (`where.session`) a right click or a long press on Send opens its menu (`send-menu.tsx`, Max's Composer spec), just
+  above Send: Steer at next step and Queue for next run with their keys (Steer and Queue in chat mode, where a message
+  reaches Pi only with @Pi), and with chat mode the other recipient's send. Its `draft` key
+  (`<session>/<conversation>`) keeps the draft per person and device across page loads: its words are the transcript's
+  stored page slot `draft` (`draft.ts`, `evict: "last"`: a
   full storage gives up every layout and width before them), the failure, the sends put back and the send count a page
   slot beside it; a stored draft the chips' schema refuses (an older shape) is dropped, and storage that can't keep the
   words (refused, or full even then) shows "This draft can't be saved on this device". `header` is what the placing view
@@ -746,7 +748,8 @@ choice, not the session's: two people may be in different modes at once.
   chat entry's own commit: at most 100 messages (`MAX_DIGEST_MESSAGES`), the ones dropped counted in the digest. A
   digest is marked heard after its input was submitted: a failed send passes nothing on, two sends at once may both
   carry it. The senders prompt section says how to read the block.
-- **The transcript** draws a chat message as its person's message (`saidOf`, a `user` row) with the note "Chat" below.
+- **The transcript** draws a chat message as its person's message (`saidOf`, a `user` row) with the note "Sent to people"
+  below.
 
 ### Read marks
 

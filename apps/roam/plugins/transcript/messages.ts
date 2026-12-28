@@ -183,7 +183,7 @@ export const messages = transcriptPlugin.messages({
 		chatModeOn: "Chat mode on: messages go to the people here. Mention @Pi to ask Pi.",
 		chatModeOff: "Chat mode off: messages go to Pi.",
 		// Below a chat message in the transcript: said to the people here, not to Pi.
-		chatMessage: "Chat",
+		chatMessage: "Sent to people",
 		// Above the composer's field while some model is offered here and none is chosen.
 		noModelChosen: "No model is chosen",
 		// The action of the notice above the composer while no model answers: it opens the model picker.
@@ -191,7 +191,12 @@ export const messages = transcriptPlugin.messages({
 		// Above an archived subagent's composer: a send brings it back.
 		restoresSubagent: "Sending restores this subagent",
 		send: "Send",
-		// Send's menu: how the message reaches an agent that is working (at its next step, or once its run ended).
+		// Send's menu when every message goes to Pi: how it reaches an agent that is working (at its next step, or
+		// starting the next run; when idle, the message starts a run either way).
+		steerNextStep: "Steer at next step",
+		queueNextRun: "Queue for next run",
+		// Send's menu in chat mode: a message goes to the people here unless it mentions @Pi, so the timing verbs
+		// stand alone. The other recipient's send is named explicitly.
 		steer: "Steer",
 		queue: "Queue",
 		// Send's menu with chat mode: the message the other way from the mode's.
@@ -351,8 +356,8 @@ export const messages = transcriptPlugin.messages({
 		pictureClose: "Close",
 		picturePrevious: "Previous image",
 		pictureNext: "Next image",
-		queuedSteer: "Queued (steer)",
-		queuedFollowUp: "Queued (follow-up)",
+		queuedSteer: "Queued · next step",
+		queuedFollowUp: "Queued · next run",
 		/** The reader's own queued message: back into the composer, or dropped; and when it was no longer queued. */
 		editQueued: "Edit",
 		cancelQueued: "Cancel",

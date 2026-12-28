@@ -625,6 +625,9 @@ function SendOrStop({
 	const { t } = useMessages(messages);
 	const { empty } = Composer.useStatus();
 	const disabled = useContext(ChatPending) || empty;
+	// With chat mode shown, the Send control says where messages go (the field's placeholder says it too, and the
+	// switch's tooltip and description say it on and off).
+	const description = other === undefined ? undefined : t(other === "agent" ? "chatModeOn" : "chatModeOff");
 	if (stop !== undefined && empty) {
 		// Stop owns the focus handoff but fixes its hierarchy to primary. Give its button Send's hierarchy instead.
 		return (
@@ -639,9 +642,15 @@ function SendOrStop({
 		);
 	}
 	return sendAs === undefined ? (
-		<Composer.Submit aria-label={t("send")} data-composer-send="" disabled={disabled} key="send" />
+		<Composer.Submit
+			aria-label={t("send")}
+			aria-description={description}
+			data-composer-send=""
+			disabled={disabled}
+			key="send"
+		/>
 	) : (
-		<SendMenu disabled={disabled} key="send" other={other} sendAs={sendAs} />
+		<SendMenu description={description} disabled={disabled} key="send" other={other} sendAs={sendAs} />
 	);
 }
 

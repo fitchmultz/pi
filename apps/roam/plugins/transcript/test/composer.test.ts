@@ -504,8 +504,8 @@ describe("the composer", { skip: BROWSER_SKIP }, () => {
 						queued.every((row) => !row.time),
 						"no time on a queued message",
 					);
-					assert.doesNotMatch(queued[0]!.text, /Queued \(/, "the run's note only on its last");
-					assert.match(queued[1]!.text, /Queued \((steer|follow-up)\)/);
+					assert.doesNotMatch(queued[0]!.text, /Queued ·/, "the run's note only on its last");
+					assert.match(queued[1]!.text, /Queued · next (step|run)/);
 					// Astra, round 2 (must 4): Escape cancelling an input method's composition stopped the run.
 					await w.world.page.browser.click("[data-message]");
 					await w.world.page.browser.call("Input.imeSetComposition", {

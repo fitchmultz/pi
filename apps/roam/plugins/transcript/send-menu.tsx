@@ -1,5 +1,6 @@
-// Send with its menu of Steer and Queue (Max's Composer spec, "Sending while the agent works"), and with chat mode the
-// other way (Send to Pi, Send to people).
+// Send with its menu (Max's Composer spec, "Sending while the agent works"): when every message goes to Pi, Steer at
+// next step and Queue for next run name when it lands; with chat mode on, whether a message goes to people or Pi
+// depends on its @Pi mention, so the short Steer and Queue stand and the other recipient's send is named explicitly.
 
 import { Composer, KeyboardKey, KeyboardShortcut } from "@earendil-works/elanor-react";
 import type { SendTo, WhenBusy } from "@earendil-works/pi-roam/v1/sessions";
@@ -23,11 +24,14 @@ export function SendMenu({
 	sendAs,
 	other,
 	disabled,
+	description,
 }: {
 	readonly sendAs: (whenBusy: WhenBusy, to?: SendTo) => void;
 	readonly other: SendTo | undefined;
 	/** Nothing is written: Send is disabled and the menu doesn't open. */
 	readonly disabled: boolean;
+	/** Where chat mode sends the message, for assistive technology (`chatModeOn` or `chatModeOff`). */
+	readonly description: string | undefined;
 }) {
 	const { t } = useMessages(messages);
 	const touch = useTouch();
@@ -53,11 +57,15 @@ export function SendMenu({
 		[],
 	);
 	const keys = touch ? undefined : /Mac|iPhone|iPad/.test(navigator.platform) ? APPLE_KEYS : OTHER_KEYS;
+	// Chat mode's other recipient is the agent, and there a message reaches Pi only when it mentions @Pi, so timing
+	// verbs would not always name its target.
+	const chatMode = other === "agent";
 	return (
 		<ContextMenu.Root disabled={disabled} popup={popup}>
 			<ContextMenu.Trigger render={<span className={styles.sendMenuTrigger} />}>
 				<Composer.Submit
 					aria-label={t("send")}
+					aria-description={description}
 					data-composer-send=""
 					disabled={disabled}
 					onClick={(event) => {
@@ -84,7 +92,7 @@ export function SendMenu({
 							endAdornment={keys && <Keys keys={keys.steer} separator={keys.separator} />}
 							onClick={() => sendAs("steer")}
 						>
-							{t("steer")}
+							{t(chatMode ? "steer" : "steerNextStep")}
 						</ContextMenu.Item>
 						<ContextMenu.Item
 							className={styles.sendMenuItem}
@@ -92,7 +100,7 @@ export function SendMenu({
 							endAdornment={keys && <Keys keys={keys.queue} separator={keys.separator} />}
 							onClick={() => sendAs("followUp")}
 						>
-							{t("queue")}
+							{t(chatMode ? "queue" : "queueNextRun")}
 						</ContextMenu.Item>
 						{other === undefined ? null : (
 							<ContextMenu.Item

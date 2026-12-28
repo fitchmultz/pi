@@ -72,7 +72,7 @@ export function UserMessage(props: {
 	readonly sentAt?: EpochMs | undefined;
 	readonly pending?: boolean;
 	readonly footer?: string | undefined;
-	/** A note in the bubble where a sent message's time goes (a queued run's "Queued (steer)"). */
+	/** A note in the bubble where a sent message's time goes (a queued run's "Queued · next step"). */
 	readonly note?: string | undefined;
 	readonly actions?: readonly MessageAction[] | undefined;
 	readonly agentOutput?: boolean;

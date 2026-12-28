@@ -118,7 +118,7 @@ says how the work goes.
 | host; port; proxy; daemon | 主机; 端口; 代理; 守护进程 | |
 | home folder (`~`) | 主目录 | 主页 is the app's home |
 | keyboard key; shortcut | 按键; 快捷键 | 密钥 only for keys that unlock |
-| Steer / Queue; Queued (steer) | 插话 / 排队; 待插话 | 引导 reads as an onboarding tutorial |
+| Steer / Queue; Queued at next step | 插话 / 排队; 已排队 · 下一步 | 引导 reads as an onboarding tutorial |
 | thinking level; detail level | 思考级别; 详细程度 | |
 | comment; thread; resolve | 评论; 讨论; 解决 | review comment stays 评审意见 |
 | revoke; approve / decline; expired | 撤销; 批准 / 拒绝; 已过期 | |
@@ -166,7 +166,7 @@ says how the work goes.
 | Name (a person's, in the profile) | 名字 | 名称 for things |
 | sign out (someone or a sign-in) | 让 … 退出登录 | |
 | a value typed as is, in a sentence | straight quotes, half-width spaces: `请写成 "<kind>:<key>"` | curly quotes invite typing them |
-| CH (cache hit rate, a figure); follow-up (queued) | 命中; 后续消息 | |
+| CH (cache hit rate, a figure); follow-up (queued) | 命中; 已排队 · 下一次运行 | |
 | Dismiss (an upload's row) | 关闭 … 的上传提示 | |
 | Doesn't work? | 遇到问题？ | |
 | Sign in with X (a provider, Radius) | 登录 X | 使用 X 登录 reads as a third-party sign-in ("Sign in with Google") |

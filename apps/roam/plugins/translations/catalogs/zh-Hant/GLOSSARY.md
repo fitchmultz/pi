@@ -138,7 +138,7 @@ change. The README's "Translating" says how the work goes.
 | host; port; proxy; daemon | 主機; 連接埠; Proxy; 常駐程式 | proxy stays Latin, apart from 代理程式: reverse proxy 反向 Proxy |
 | home folder (`~`), Home | 家目錄 | not 主資料夾 |
 | command; script; argument | 指令; 指令碼; 引數 | |
-| Steer / Queue; Queued (steer) | 插話 / 排入佇列; 待插話 | not 引導 (reads as an onboarding guide) |
+| Steer / Queue; Queued at next step | 插話 / 排入佇列; 已排入佇列 · 下一步 | not 引導 (reads as an onboarding guide) |
 | thinking level; detail level | 思考等級; 詳細程度 | |
 | comment; thread; resolve | 意見; 討論串; 標示為已解決 | as in 審查意見 |
 | revoke; approve / decline; expired | 撤銷; 核准 / 拒絕; 已過期 | |

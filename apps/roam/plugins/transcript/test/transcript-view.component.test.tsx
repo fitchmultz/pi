@@ -11,7 +11,7 @@
 // block resolved on commit and on reopening; a compaction one marker breathing while it runs (its Cancel for a reader
 // with Stop, naming its task, a later task in the same marker a Cancel of its own), a stop a marker at the start;
 // another plugin's entry kind drawn by its renderer, none for a kind none draws; a chat message as its person's message,
-// marked Chat; tool cards' words and results, live,
+// marked Sent to people; tool cards' words and results, live,
 // then settled; a call's result after the turn's answer or in place. Scrolling, geometry, paint, the reader's motion
 // setting, the production build's renders and the real link's timing stay in the full app: `transcript-view.test.ts`
 // (ERNDL-1768).
@@ -321,8 +321,8 @@ describe("the transcript", () => {
 			rows(),
 			[
 				{ said: "Leo one", note: null, align: "start" },
-				{ said: "Leo two", note: "Queued (follow-up)", align: "start" },
-				{ said: "mine", note: "Queued (follow-up)", align: "end" },
+				{ said: "Leo two", note: "Queued · next run", align: "start" },
+				{ said: "mine", note: "Queued · next run", align: "end" },
 			],
 			"a note at the end of each sender's run",
 		);
@@ -612,7 +612,7 @@ describe("the transcript", () => {
 		);
 	});
 
-	it("draws a chat message as its person's message, marked Chat", async () => {
+	it("draws a chat message as its person's message, marked Sent to people", async () => {
 		const w = await world({ leo: true });
 		await w.write.chat({ from: { kind: "person", person: w.person!, name: "Leo" }, text: "lunch?" }, context);
 		await w.write.chat({ from: w.reader, text: "at noon" }, context);
@@ -624,7 +624,7 @@ describe("the transcript", () => {
 		assert.equal(leos?.getAttribute("data-transcript-user"), "person");
 		assert.ok(leos?.textContent?.includes("Leo"), "under Leo's sender line");
 		assert.ok(leos?.textContent?.includes("lunch?"));
-		assert.ok(leos?.textContent?.includes("Chat"), "marked Chat");
+		assert.ok(leos?.textContent?.includes("Sent to people"), "marked Sent to people");
 		assert.equal(own?.getAttribute("data-transcript-user"), "own");
 	});
 

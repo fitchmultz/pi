@@ -176,4 +176,51 @@ describe("the composer's keys", () => {
 		await page!.user.click(document.querySelector<HTMLElement>("[data-composer-chat-mode]")!);
 		await waitFor(() => assert.equal(mode(), "on"));
 	});
+
+	it("Send's menu names when messages reach Pi, and keeps recipient cues in chat mode", async () => {
+		const seen = await opened(false, true);
+		const send = () => document.querySelector<HTMLElement>("[data-composer-send]")!;
+		const toggle = () => document.querySelector<HTMLElement>("[data-composer-chat-mode]")!;
+		const openMenu = async () => {
+			await page!.user.click(send(), "right");
+			await waitFor(() => assert.ok(document.querySelector("[data-composer-send-menu][data-open]") !== null));
+		};
+		const closeMenu = async () => {
+			await page!.user.keyboard("{Escape}");
+			await waitFor(() => assert.equal(document.querySelector("[data-composer-send-menu]"), null));
+		};
+		const labels = () =>
+			[...document.querySelectorAll<HTMLElement>("[data-composer-send-menu] [role='menuitem']")].map(
+				(item) => [...item.children].find((child) => child.querySelector("kbd") === null)?.textContent ?? "",
+			);
+		// Chat mode on: messages go to people here unless they mention @Pi, so the short verbs stand and the other
+		// recipient is named. Send and the switch say where messages go to assistive technology.
+		assert.equal(
+			toggle().getAttribute("aria-description"),
+			"Chat mode on: messages go to the people here. Mention @Pi to ask Pi.",
+		);
+		await page!.user.keyboard("hi all");
+		await waitFor(() => assert.equal(field().textContent, "hi all"));
+		assert.equal(send().getAttribute("aria-label"), "Send");
+		assert.equal(
+			send().getAttribute("aria-description"),
+			"Chat mode on: messages go to the people here. Mention @Pi to ask Pi.",
+		);
+		await openMenu();
+		assert.deepEqual(labels(), ["Steer", "Queue", "Send to Pi"]);
+		await closeMenu();
+		// Chat mode off: messages go to Pi, so the menu says when they land and offers Send to people.
+		await page!.user.click(toggle());
+		await waitFor(() => assert.equal(toggle().getAttribute("data-composer-chat-mode"), "off"));
+		assert.equal(send().getAttribute("aria-description"), "Chat mode off: messages go to Pi.");
+		assert.equal(toggle().getAttribute("aria-description"), "Chat mode off: messages go to Pi.");
+		await openMenu();
+		assert.deepEqual(labels(), ["Steer at next step", "Queue for next run", "Send to people"]);
+		await page!.user.click(
+			document.querySelector<HTMLElement>('[data-composer-send-menu] [data-composer-send-as="followUp"]')!,
+		);
+		await waitFor(() => assert.equal(seen.sent.length, 1));
+		assert.deepEqual(seen.sent[0], [["hi all"], "followUp"]);
+		assert.deepEqual(seen.to, ["agent"]);
+	});
 });

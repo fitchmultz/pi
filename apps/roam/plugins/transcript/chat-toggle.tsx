@@ -1,6 +1,7 @@
 // Chat mode's switch in the composer, right after Attach: an icon toggle, pressed while chat mode is on, its tooltip
-// saying where messages go. A press keeps the focus in the text (the composer's controls do), so a phone's keyboard
-// stays up; on a touch screen there is no tooltip to hover, and the field's placeholder says the mode too.
+// and description saying where messages go. A press keeps the focus in the text (the composer's controls do), so a
+// phone's keyboard stays up; on a touch screen there is no tooltip to hover, and the field's placeholder says the mode
+// too.
 
 import { IconButton, Tooltip } from "@earendil-works/elanor-react";
 import { ForumIcon, useMessages } from "@earendil-works/pi-roam/v1/web";
@@ -17,6 +18,7 @@ export function ChatToggle({ on, toggle }: { readonly on: boolean; readonly togg
 				render={
 					<IconButton
 						aria-label={t("chatMode")}
+						aria-description={on ? t("chatModeOn") : t("chatModeOff")}
 						aria-pressed={on}
 						className={styles.chatToggle}
 						data-composer-chat-mode={on ? "on" : "off"}

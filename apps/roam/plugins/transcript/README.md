@@ -39,13 +39,15 @@ their own entries and tool cards.
   messages** to go further back. A failed load offers **Retry**.
 - **Detail level** (Answers only, Standard, With thinking, Every step): set in your own settings or with Detail
   level… in the command menu.
-- **Writing.** "Message Pi…": Send (Enter) steers a working agent, taken at its next step; Queue (Alt+Enter, or Send's
-  menu by right click or long press) waits until its run ended.
+- **Writing.** "Message Pi…": Send (Enter) steers a working agent, taken at its next step; Queue (Alt+Enter) queues it
+  for the next run. Send's menu (right click or long press) repeats both as Steer at next step and Queue for next run.
 - **Chat mode**, each person's own, in a session's main conversation: the switch right after Attach (or
   Mod+Shift+Enter). While on, messages go to the people here ("Message the people here… @Pi asks Pi") and show with
-  "Chat" below them; mentioning @Pi, Mod+Enter or Send's menu's Send to Pi sends one to Pi, which then also reads what
-  was said since it last heard. Off, Mod+Enter or Send to people sends one to the people. It starts on when someone
-  else is in the session the first time you open it on a device, off when you are alone, and only you change it. Your queued messages have Edit and Cancel. `@` names
+  "Sent to people" below them; mentioning @Pi, Mod+Enter or Send's menu's Send to Pi sends one to Pi, which then also
+  reads what was said since it last heard. Off, Mod+Enter or Send to people sends one to the people. It starts on when
+  someone else is in the session the first time you open it on a device, off when you are alone, and only you change
+  it. In chat mode the menu keeps Steer and Queue (a message reaches Pi only when it mentions @Pi) and names the other
+  recipient. Your queued messages have Edit and Cancel. `@` names
   people, things and files; `/` offers prompt templates and `/compact`. The draft is kept per device across page
   loads.
 - **Files**: pasted, dropped on the conversation or picked with Attach, each uploads at once into the session's
