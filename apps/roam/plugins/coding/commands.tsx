@@ -27,6 +27,7 @@ import {
 	MyMarks,
 	mayMake,
 	type PathRow,
+	PI_WORKSPACE,
 	type SessionId,
 	type WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
@@ -49,6 +50,7 @@ import {
 	useAction,
 	useCommand,
 	useHeld,
+	useNarrowViewport,
 	useWatch,
 	useWorkspace,
 	type ViewRoute,
@@ -210,7 +212,16 @@ export function AppCommands({
 
 /** Outside the app, New session starts at home. */
 export function CodingCommandsHold() {
-	useCommand(NewSession, () => navigate(homePath([], CodingApp)));
+	const narrow = useNarrowViewport();
+	const pi = useWorkspace(narrow ? PI_WORKSPACE : undefined, INFO);
+	useCommand(
+		NewSession,
+		!narrow
+			? () => navigate(homePath([], CodingApp))
+			: pi.kind === "ready"
+				? () => navigate(homePath(["~new", pi.held.data.info.workspace], CodingApp))
+				: undefined,
+	);
 	return null;
 }
 

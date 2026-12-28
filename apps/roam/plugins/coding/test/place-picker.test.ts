@@ -20,7 +20,7 @@ describe("the start screen's Where", { skip: BROWSER_SKIP }, () => {
 			const w = await codingWorld(viewport);
 			try {
 				const { browser } = w.page;
-				await w.page.open(w.at([w.pi]));
+				await w.page.open(`/-/~new/${w.pi}?app=pi.coding.app`);
 				await browser.wait(`${scratchAt(w.pi)}?.textContent === "without a project"`);
 				const before = await browser.history();
 				await browser.click("[data-coding-where]");
@@ -46,7 +46,7 @@ describe("the start screen's Where", { skip: BROWSER_SKIP }, () => {
 			const w = await codingWorld(viewport);
 			try {
 				const { browser } = w.page;
-				await w.page.open(w.at([w.pi]));
+				await w.page.open(`/-/~new/${w.pi}?app=pi.coding.app`);
 				await browser.wait(`${scratchAt(w.pi)}?.textContent === "without a project"`);
 				await pickProject(browser, "p3");
 				await browser.wait(`${q(`[data-coding-where="${w.p3}"]`)}?.textContent === "p3"`);
@@ -80,7 +80,7 @@ describe("the start screen's Where", { skip: BROWSER_SKIP }, () => {
 			const w = await codingWorld(viewport);
 			try {
 				const { browser } = w.page;
-				await w.page.open(w.at([w.pi]));
+				await w.page.open(`/-/~new/${w.pi}?app=pi.coding.app`);
 				await browser.wait(`${scratchAt(w.pi)}?.textContent === "without a project"`);
 				await pickProject(browser, "p3");
 				await browser.wait(`${q(`[data-coding-where="${w.p3}"]`)}?.textContent === "p3"`);
