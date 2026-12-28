@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { fauxAssistantMessage, type Usage } from "@earendil-works/pi-ai";
 import { Container } from "@earendil-works/pi-tui";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { exportSessionToHtml } from "../../src/core/export-html/index.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
 import { parseSessionUsage } from "../../src/core/session-usage.ts";
@@ -175,21 +175,21 @@ describe("session usage", () => {
 		expect(view.output()).toContain("missing ledger");
 	});
 
-	it("renders messages, tokens, and spend recorded while awaiting a contributor together", async () => {
-		const waiting = Promise.withResolvers<undefined>();
+	it("includes a message committed between usage collection and rendering in both tokens and cost", async () => {
 		const h = await setup({
 			extensionFactories: [
 				(pi) => {
-					pi.on("session_usage", async () => {
-						await waiting.promise;
-						return { sources: [source] };
-					});
+					pi.on("session_usage", () => ({ sources: [source] }));
 				},
 			],
 		});
+		const collect = h.session.getSessionUsage.bind(h.session);
+		vi.spyOn(h.session, "getSessionUsage").mockImplementationOnce(async () => {
+			const collected = await collect();
+			h.sessionManager.appendMessage({ ...fauxAssistantMessage("done"), ...row });
+			return collected;
+		});
 		const view = showSession(h);
-		h.sessionManager.appendMessage({ ...fauxAssistantMessage("done"), ...row });
-		waiting.resolve(undefined);
 		await view.done;
 		const output = view.output();
 		expect(output).toContain("Assistant: 1");

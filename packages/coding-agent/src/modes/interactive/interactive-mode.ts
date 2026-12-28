@@ -149,7 +149,7 @@ import {
 	sessionEntryToContextMessages,
 	type UsageEntry,
 } from "../../core/session-manager.ts";
-import { type SessionUsageSource, sumUsageRows } from "../../core/session-usage.ts";
+import { type SessionUsageSource, sessionUsageReport, sumUsageRows } from "../../core/session-usage.ts";
 import type { CompactView, FullscreenExitOutput, TuiMode } from "../../core/settings-manager.ts";
 import { BUILTIN_SLASH_COMMANDS } from "../../core/slash-commands.ts";
 import { getSourcePackageKey, type SourceInfo } from "../../core/source-info.ts";
@@ -8470,7 +8470,7 @@ export class InteractiveMode {
 	private async handleSessionCommand(): Promise<void> {
 		const session = this.session;
 		const sessionId = session.sessionId;
-		const report = await session.getSessionUsage();
+		const collected = await session.getSessionUsage();
 		if (
 			session !== this.session ||
 			session.sessionId !== sessionId ||
@@ -8483,6 +8483,7 @@ export class InteractiveMode {
 		const stats = session.getSessionStats();
 		const sessionName = this.sessionManager.getSessionName();
 		const entries = this.sessionManager.getEntries({ images: "defer" });
+		const report = sessionUsageReport(entries, collected);
 		const cacheWaste = computeCacheWaste(entries, session.modelRuntime);
 		const cacheWarmingStatus = session.cacheWarmingStatus;
 		const cacheWarmingMode = this.settingsManager.getCacheWarmingMode();
