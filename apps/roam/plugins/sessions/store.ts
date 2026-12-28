@@ -472,15 +472,23 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 							model === null &&
 							conversation !== undefined &&
 							(await tx.get(settings, { agentThing, conversation }))?.name;
-						if (reset && inherited !== undefined && !sameModelChoice(inherited, row.model))
-							throw invalid("args", "The session's default model changed. Try resetting the subagent again.");
+						// A reset to no saved default inherits the owner conversation's applied model (a running main keeps its
+						// model after its saved choice is cleared).
+						const owner =
+							reset && row.model === null
+								? await tx.get(conversations, { agentThing, conversation: row.main })
+								: undefined;
+						const copied = reset ? (row.model ?? owner?.model ?? null) : undefined;
+						if (reset && inherited !== undefined && !sameModelChoice(inherited, copied))
+							throw invalid("args", "The model the subagent inherits changed. Try resetting it again.");
 						const effective = reset ? row.model : model;
-						if (effective?.persistence === "standard") {
+						const checked = reset && effective === null ? (owner?.model ?? null) : effective;
+						if (checked?.persistence === "standard") {
 							const observed = await tx.get(conversations, {
 								agentThing,
 								conversation: conversation ?? row.main,
 							});
-							checkHostedChoice(effective, observed, target);
+							checkHostedChoice(checked, observed, target);
 							// A default-only write reaches an existing main only while it has no model of its own; otherwise the main
 							// and its subagents keep the model they run on (`harness/settings.ts` needsModel and Phase 2's owner model).
 							const mainSetting =
@@ -500,11 +508,11 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 								)) {
 									if (setting.name === "" || setting.conversation === row.main) continue;
 									if (setting.model.kind !== "set" || setting.model.value !== null) continue;
-									const inherited = await tx.get(conversations, {
+									const descendant = await tx.get(conversations, {
 										agentThing,
 										conversation: setting.conversation,
 									});
-									checkHostedChoice(effective, inherited, target);
+									checkHostedChoice(checked, descendant, target);
 								}
 							}
 						}
