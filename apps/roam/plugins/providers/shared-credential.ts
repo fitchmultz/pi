@@ -278,20 +278,18 @@ export async function sharedCheck(
 		return { usable: true, files: [], signature: "" };
 	}
 	const base = sharedAuthContext(home);
-	const files = new Set<string>();
 	const signatures = new Map<string, string>();
 	const ctx = {
 		env: (name: string) => base.env(name),
 		fileExists: async (path: string) => {
 			const resolved = atHome(path, home);
-			files.add(resolved);
 			signatures.set(resolved, sharedFileSignature(resolved));
 			return base.fileExists(path);
 		},
 	};
 	const inspected = () => ({
-		files: [...files],
-		signature: [...files].map((file) => signatures.get(file) ?? sharedFileSignature(file)).join("|"),
+		files: [...signatures.keys()],
+		signature: [...signatures.values()].join("|"),
 	});
 	try {
 		const check = apiKey.check
