@@ -288,6 +288,38 @@ describe("generation request media budget", () => {
 		const { context } = await prepareGenerationRequest(model({ maxRequestBytes }), messages, { blobs });
 		expect(context.messages[0]?.content).toEqual([older, placeholder]);
 	});
+	it("verifies stored images while materializing only those that survive the request budget", async () => {
+		const blobs = new MemoryStorage().media;
+		const bytes = new Uint8Array(512 * 1024);
+		bytes.set([137, 80, 78, 71, 13, 10, 26, 10]);
+		const mimeType = "image/png";
+		const stored = await blobs.put(bytes, { mimeType });
+		const count = 30;
+		const messages: PersistedMessage[] = [
+			{
+				role: "user",
+				timestamp: 0,
+				content: Array.from({ length: count }, () => ({
+					type: "image" as const,
+					mimeType,
+					blobRef: stored.ref,
+					sha256: stored.sha256,
+					size: stored.size,
+				})),
+			},
+		];
+		const read = vi.spyOn(blobs, "read");
+		const verify = vi.spyOn(blobs, "verify");
+		const { context } = await prepareGenerationRequest(model({ maxRequestBytes: 2 * 1024 * 1024 }), messages, {
+			blobs,
+		});
+		const content = context.messages[0]?.content;
+		const kept = Array.isArray(content) ? content.filter((part) => part.type === "image") : [];
+		expect(kept.length).toBeGreaterThan(0);
+		expect(kept.length).toBeLessThan(count);
+		expect(verify.mock.calls.filter(([ref]) => ref === stored.ref).length).toBeGreaterThan(0);
+		expect(read.mock.calls.filter(([ref]) => ref === stored.ref)).toHaveLength(kept.length);
+	});
 	it("downgrades unsupported media and reports missing blobs without aborting other input", async () => {
 		const sha256 = "a".repeat(64);
 		const message: PersistedMessage = {

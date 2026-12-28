@@ -551,16 +551,16 @@ class StoredMediaBudget extends RequestMediaBudget {
 		if (this.images.some((slot) => this.pending.has(slot.currentPart))) {
 			for (const slot of this.images) {
 				if (!slot.dropped) {
-					await this.loadImage(slot);
+					await this.validateImage(slot);
 				}
 			}
-			const loaded = this.project(context);
-			this.totalBytes = measureInlineRequestBytes(loaded.messages);
+			const validated = this.project(context);
+			this.totalBytes = measureInlineRequestBytes(validated.messages);
 			for (const slot of this.slots) {
 				this.totalBytes += deferredBytes(slot.currentPart, this.pending);
 			}
 			if (this.totalBytes <= maxBytes) {
-				return loaded;
+				return validated;
 			}
 		}
 		for (const slot of this.slots) {
@@ -587,6 +587,24 @@ class StoredMediaBudget extends RequestMediaBudget {
 			slot.original = inline;
 			slot.currentPart = inline;
 			this.changed = true;
+		}
+	}
+
+	private async validateImage(slot: ImageSlot): Promise<void> {
+		const stored = this.pending.get(slot.currentPart);
+		if (!stored) {
+			return;
+		}
+		const state = await this.options.blobs.verify(stored.blobRef);
+		if (
+			state.kind !== "present" ||
+			state.descriptor.size !== stored.size ||
+			state.descriptor.sha256 !== stored.sha256
+		) {
+			this.drop(
+				slot,
+				mediaPlaceholder(stored.type, stored.blobRef, state.kind === "missing" ? "missing" : "corrupt").text,
+			);
 		}
 	}
 
@@ -699,6 +717,7 @@ class StoredMediaBudget extends RequestMediaBudget {
 				if (slot.dropped) {
 					continue;
 				}
+				await this.loadImage(slot);
 				const part = slot.original;
 				if (slot.currentPart.type !== "image" || (cap !== undefined && slot.currentPart.data.length < cap)) {
 					continue;
