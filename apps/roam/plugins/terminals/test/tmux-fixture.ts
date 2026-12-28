@@ -28,10 +28,17 @@ export type TmuxFixture = {
 	readonly create: (name: string, cwd?: string) => void;
 	readonly has: (name: string) => boolean;
 	readonly list: () => readonly string[];
+	/** Stops this fixture's server and waits until its process exits before another server uses the socket. */
+	readonly stopServer: () => Promise<void>;
 	readonly cleanup: () => Promise<void>;
 };
 
 const NONE = "no server running";
+
+/** Whether `error` is tmux saying no server runs on this fixture's socket. */
+function noServer(error: unknown): boolean {
+	return error instanceof Error && "stderr" in error && String(error.stderr).toLowerCase().includes(NONE);
+}
 
 /** Starts the private server environment for a case; throws if tmux isn't installed. */
 export async function tmuxFixture(): Promise<TmuxFixture> {
@@ -68,6 +75,33 @@ export async function tmuxFixture(): Promise<TmuxFixture> {
 			env,
 			...(options.cwd === undefined ? {} : { cwd: options.cwd }),
 		});
+	const stopServer = async (): Promise<void> => {
+		let pid: number;
+		try {
+			pid = Number(run(["display-message", "-p", "#{pid}"]).trim());
+		} catch (error) {
+			if (noServer(error)) {
+				return;
+			}
+			throw error;
+		}
+		try {
+			run(["kill-server"]);
+		} catch (error) {
+			if (!noServer(error)) {
+				throw error;
+			}
+		}
+		const deadline = Date.now() + 5000;
+		while (!serverExited(pid)) {
+			if (Date.now() >= deadline) {
+				throw new Error(`tmux-fixture: server ${pid} did not exit`);
+			}
+			await new Promise((resolve) => {
+				setTimeout(resolve, 10);
+			});
+		}
+	};
 	return {
 		native,
 		dir,
@@ -90,15 +124,16 @@ export async function tmuxFixture(): Promise<TmuxFixture> {
 					.split("\n")
 					.filter((name) => name !== "");
 			} catch (error) {
-				if (error instanceof Error && "stderr" in error && String(error.stderr).toLowerCase().includes(NONE)) {
+				if (noServer(error)) {
 					return [];
 				}
 				throw error;
 			}
 		},
+		stopServer,
 		async cleanup(): Promise<void> {
 			try {
-				run(["kill-server"]);
+				await stopServer();
 			} catch {
 				// No server ran, or it is already gone.
 			}
@@ -112,4 +147,17 @@ export async function tmuxFixture(): Promise<TmuxFixture> {
 			await rm(dir, { recursive: true, force: true });
 		},
 	};
+}
+
+/** Whether process `pid` has exited (`ESRCH`). */
+function serverExited(pid: number): boolean {
+	try {
+		process.kill(pid, 0);
+		return false;
+	} catch (error) {
+		if (typeof error === "object" && error !== null && "code" in error && error.code === "ESRCH") {
+			return true;
+		}
+		throw error;
+	}
 }

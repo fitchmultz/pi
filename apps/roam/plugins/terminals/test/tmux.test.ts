@@ -612,12 +612,12 @@ await describe("tmux sessions", { skip }, async () => {
 
 	await it("refuses an attach when the selected session exited or its id now names another session", async () => {
 		const { tmux, stage } = setup();
-		tmux.run(["kill-server"]);
+		await tmux.stopServer();
 		tmux.create("old");
 		const oldListed = await sessions();
 		const oldSession = oldListed.sessions.find((each) => each.name === "old");
 		assert.ok(oldSession !== undefined);
-		tmux.run(["kill-server"]);
+		await tmux.stopServer();
 		tmux.create("new");
 		const afterRestart = await sessions();
 		const recycled = afterRestart.sessions.find((each) => each.name === "new");
@@ -644,7 +644,7 @@ await describe("tmux sessions", { skip }, async () => {
 		);
 		assert.equal((await rowsOf()).rows.length, countBefore);
 		assert.equal(tmux.run(["display-message", "-p", "-t", "=new:", "#{session_attached}"]).trim(), "0");
-		tmux.run(["kill-server"]);
+		await tmux.stopServer();
 		const goneBefore = (await rowsOf()).rows.length;
 		await assert.rejects(
 			as(stage, stage.owner, (terminals, ctx) =>
