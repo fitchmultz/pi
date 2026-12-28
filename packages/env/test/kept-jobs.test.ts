@@ -1,6 +1,7 @@
 import {
 	chmodSync,
 	existsSync,
+	mkdirSync,
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
@@ -10,6 +11,7 @@ import {
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -1190,6 +1192,26 @@ describe("kept jobs", () => {
 				(isAlive) => !isAlive,
 			);
 
+			// A failed recovery is not an empty listing. Block the replacement's atomic metadata write.
+			const draft = termMeta.path.replace(/\.json$/, ".temp");
+			mkdirSync(draft);
+			try {
+				await expect(listJobs(connection, scope)).rejects.toMatchObject({ code: "spawn_error" });
+			} finally {
+				rmSync(draft, { recursive: true });
+			}
+
+			// The holder accepts the connection, then dies with the request unread (ECONNRESET on Linux).
+			const socket = termMeta.path.replace(/\.json$/, ".sock");
+			rmSync(socket, { force: true });
+			const dying = createServer({ pauseOnConnect: true }, (stream) => {
+				dying.close();
+				stream.destroy();
+			});
+			await new Promise<void>((resolve, reject) => {
+				dying.once("error", reject);
+				dying.listen(socket, resolve);
+			});
 			const recoveredTerminal = await getJob(connection, scope, "killed-terminal");
 			expect(recoveredTerminal).toMatchObject({
 				id: "killed-terminal",

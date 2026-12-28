@@ -116,15 +116,31 @@ fn broken(error: io::Error) -> Failure {
     Failure::new("ECONNRESET", error.to_string())
 }
 
-fn open(scope: &str, id: &str) -> Result<Stream, Failure> {
+/// A holder can die between connect and the reply. Recover the record under its claim and retry the
+/// exchange, but never replay an established attachment or a failure returned by a live holder.
+fn reach<T>(
+    scope: &str,
+    id: &str,
+    mut exchange: impl FnMut(Stream) -> io::Result<T>,
+) -> Result<T, Failure> {
     let folder = place::scope_folder(scope, false)?.ok_or_else(unknown)?;
     let file = place::job_file_id(scope, id);
     let mut recovering = false;
     let until = Instant::now() + Duration::from_secs(10);
     loop {
-        match connect(&folder, &file) {
-            Ok(stream) => return Ok(stream),
-            Err(e) if !is_gone(&e) => return Err(broken(e)),
+        match connect(&folder, &file).and_then(&mut exchange) {
+            Ok(reply) => return Ok(reply),
+            Err(e)
+                if !is_gone(&e)
+                    && !matches!(
+                        e.kind(),
+                        io::ErrorKind::ConnectionReset
+                            | io::ErrorKind::BrokenPipe
+                            | io::ErrorKind::UnexpectedEof
+                    ) =>
+            {
+                return Err(broken(e));
+            }
             Err(_) if !recovering => {
                 if !place::metadata(&folder, &file)
                     .try_exists()
@@ -148,37 +164,36 @@ fn open(scope: &str, id: &str) -> Result<Stream, Failure> {
     }
 }
 
-fn read(reader: &mut BufReader<Stream>) -> Result<Frame, Failure> {
-    match frame::read_frame(reader).map_err(broken)? {
-        Some(frame) if frame.kind == ERROR => Err(Failure::new(
+fn read(reader: &mut BufReader<Stream>) -> io::Result<Frame> {
+    frame::read_frame(reader)?.ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof))
+}
+
+fn checked(frame: Frame) -> Result<Frame, Failure> {
+    match frame.kind {
+        ERROR => Err(Failure::new(
             frame.json["code"].as_str().unwrap_or("unknown"),
             frame.json["message"].as_str().unwrap_or(""),
         )),
-        Some(frame) => Ok(frame),
-        None => Err(Failure::new("ECONNRESET", "the job holder ended")),
+        _ => Ok(frame),
     }
 }
 
-fn ask(
-    mut stream: Stream,
-    scope: &str,
-    id: &str,
-    op: &str,
-    mut args: Value,
-) -> Result<Frame, Failure> {
+fn ask(scope: &str, id: &str, op: &str, mut args: Value) -> Result<Frame, Failure> {
     args["protocol"] = json!(PROTOCOL);
     args["scope"] = json!(scope);
     args["id"] = json!(id);
     args["op"] = json!(op);
-    stream
-        .set_read_timeout(Some(if op == "cancel" || op == "remove" {
+    let request = Frame::new(REQUEST, 1, args);
+    let reply = reach(scope, id, |mut stream| {
+        stream.set_read_timeout(Some(if op == "cancel" || op == "remove" {
             CLOSE_LIMIT
         } else {
             INFO_LIMIT
-        }))
-        .map_err(broken)?;
-    frame::write_frame(&mut stream, &Frame::new(REQUEST, 1, args)).map_err(broken)?;
-    read(&mut BufReader::new(stream))
+        }))?;
+        frame::write_frame(&mut stream, &request)?;
+        read(&mut BufReader::new(stream))
+    })?;
+    checked(reply)
 }
 
 pub fn start(json: &Value) -> Result<Value, Failure> {
@@ -190,11 +205,10 @@ pub fn start(json: &Value) -> Result<Value, Failure> {
     let until = Instant::now() + Duration::from_secs(10);
     let mut launched = false;
     loop {
-        match open(scope, id) {
-            Ok(stream) => {
-                let result = ask(stream, scope, id, "info", json!({}))?.json;
-                if result["job"]["state"] != "starting" {
-                    return Ok(result);
+        match ask(scope, id, "info", json!({})) {
+            Ok(reply) => {
+                if reply.json["job"]["state"] != "starting" {
+                    return Ok(reply.json);
                 }
             }
             Err(error) if error.code != "ENOENT" => return Err(error),
@@ -218,7 +232,7 @@ pub fn start(json: &Value) -> Result<Value, Failure> {
 
 fn command(json: &Value, op: &str, args: Value) -> Result<Frame, Failure> {
     let (scope, id) = key(json)?;
-    ask(open(scope, id)?, scope, id, op, args)
+    ask(scope, id, op, args)
 }
 
 pub fn info(json: &Value) -> Result<Value, Failure> {
@@ -246,17 +260,19 @@ pub fn list(json: &Value) -> Result<Value, Failure> {
     let scope = field(json, "scope")?;
     let mut jobs = Vec::new();
     if let Some(folder) = place::scope_folder(scope, false)? {
-        for file in place::job_ids(&folder) {
+        for file in place::job_ids(&folder)? {
             if let Some(meta) = metadata(&folder, &file)? {
                 if meta["scope"] == scope
                     && let Some(id) = meta["id"].as_str()
                     && place::job_file_id(scope, id) == file
-                    && let Ok(stream) = open(scope, id)
-                    && let Ok(reply) = ask(stream, scope, id, "info", json!({}))
                 {
-                    jobs.push(reply.json["job"].clone());
+                    match ask(scope, id, "info", json!({})) {
+                        Ok(reply) => jobs.push(reply.json["job"].clone()),
+                        Err(error) if error.code == "ENOENT" => continue,
+                        Err(error) => return Err(error),
+                    }
                 }
-            } else if let Ok(Some(_claim)) = claim(&folder, &file)
+            } else if let Some(_claim) = claim(&folder, &file)?
                 && metadata(&folder, &file)?.is_none()
             {
                 place::remove(&folder, &file);
@@ -275,7 +291,7 @@ pub fn attach(
     control: &Control,
 ) -> Result<Value, Failure> {
     let (scope, id) = key(json)?;
-    let mut stream = open(scope, id)?;
+    let mut stream = reach(scope, id, Ok)?;
     let (sender, receiver) = mpsc::channel();
     control.attach(sender);
     if control.aborted.load(Ordering::SeqCst) || control.killed.load(Ordering::SeqCst) {
@@ -301,7 +317,7 @@ pub fn attach(
         if stop.load(Ordering::SeqCst) {
             return Err(Failure::new("aborted", "aborted"));
         }
-        let mut frame = next?;
+        let mut frame = checked(next.map_err(broken)?)?;
         frame.id = request_id;
         match frame.kind {
             RESULT => return Ok(frame.json),

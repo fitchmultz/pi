@@ -161,29 +161,35 @@ pub fn remove(folder: &Path, id: &str) {
 
 /// The ids of the terminals with files in `folder`, sorted.
 pub fn ids(folder: &Path) -> Vec<String> {
-    entries(folder, valid_id)
+    entries(folder, valid_id, false).unwrap_or_default()
 }
 
-pub fn job_ids(folder: &Path) -> Vec<String> {
-    entries(folder, valid_job_file_id)
+pub fn job_ids(folder: &Path) -> Result<Vec<String>, Failure> {
+    entries(folder, valid_job_file_id, true)
+        .map_err(|e| Failure::io(&e, "readdir", &folder.to_string_lossy()))
 }
 
-fn entries(folder: &Path, valid: fn(&str) -> bool) -> Vec<String> {
-    let mut ids: Vec<String> = fs::read_dir(folder)
-        .map(|entries| {
-            entries
-                .filter_map(|entry| {
-                    let name = entry.ok()?.file_name().into_string().ok()?;
-                    let (id, extension) = name.split_once('.')?;
-                    (matches!(extension, "sock" | "json" | "claim") && valid(id))
-                        .then(|| id.to_string())
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+fn entries(folder: &Path, valid: fn(&str) -> bool, strict: bool) -> io::Result<Vec<String>> {
+    let mut ids = Vec::new();
+    let entries = match fs::read_dir(folder) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(ids),
+        result => result?,
+    };
+    for entry in entries {
+        let entry = match entry {
+            Err(e) if !strict || e.kind() == io::ErrorKind::NotFound => continue,
+            result => result?,
+        };
+        if let Ok(name) = entry.file_name().into_string()
+            && let Some((id, "sock" | "json" | "claim")) = name.split_once('.')
+            && valid(id)
+        {
+            ids.push(id.to_string());
+        }
+    }
     ids.sort();
     ids.dedup();
-    ids
+    Ok(ids)
 }
 
 #[cfg(test)]
