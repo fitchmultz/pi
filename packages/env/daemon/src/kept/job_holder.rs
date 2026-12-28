@@ -750,6 +750,11 @@ impl Holder {
             }
             match self.ensure_claim() {
                 ClaimState::Owned => {
+                    if self.relinquished.load(Ordering::SeqCst)
+                        || remaining(ended_at, now()).is_zero()
+                    {
+                        break;
+                    }
                     #[cfg(test)]
                     {
                         let hook = self.finish_hook.lock().unwrap().take();
@@ -1367,7 +1372,15 @@ mod tests {
         assert!(!holder.relinquished.load(Ordering::SeqCst));
         drop(temporary);
         // Once removal rolls back, the same serve loop repairs the listener and metadata.
-        assert!(repair_job_socket(&holder, &mut listener));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !listener.in_place(&folder, &file) {
+            assert!(repair_job_socket(&holder, &mut listener));
+            assert!(
+                Instant::now() < deadline,
+                "socket was not repaired after removal rolled back"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
         assert!(listener.in_place(&folder, &file));
         assert!(metadata_path.exists());
         assert!(matches!(holder.ensure_claim(), ClaimState::Owned));
@@ -1414,6 +1427,11 @@ mod tests {
         assert!(!claim_path.exists());
         assert!(matches!(holder.ensure_claim(), ClaimState::Lost));
         assert!(!folder.exists());
+        {
+            let state = holder.state.lock().unwrap();
+            assert_eq!(state.job["state"], "exited");
+            assert!(state.job["error"].is_null());
+        }
     }
 
     #[cfg(unix)]
