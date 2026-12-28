@@ -256,13 +256,9 @@ function ActiveFailure({
 	readonly provider: string | undefined;
 }) {
 	const { t } = useMessages(messages);
-	const { feed, session, conversation, pickModel } = useTranscript();
+	const { session, conversation, pickModel, retry } = useTranscript();
 	const side = useSessionSide();
 	const links = useLinks();
-	const me = useMe();
-	const send = feed?.can.send;
-	const retryAction = useAction(send);
-	const draft = useDraftStore(me?.kind === "person" ? me.person : undefined, conversationDraft(session, conversation));
 	const choiceHold = useHeld(ConversationChoice, { session, conversation }, CHOICE_MODEL);
 	const chosen = choiceHold.kind === "ready" ? choiceHold.held.data.model : undefined;
 	const agentHold = useSessionAgent(session, NO_READ);
@@ -311,17 +307,7 @@ function ActiveFailure({
 				: t("signInProviderAgain", providerName)
 			: detail;
 	const canPick = pickModel !== undefined && canConfigure;
-	const canRetry = send !== undefined && reason !== "nothing_to_answer" && reason !== "reset";
-	const onRetry =
-		send === undefined
-			? undefined
-			: () => {
-					void retryAction
-						.run((ctx) => send.continueRun(ctx))
-						.then((result) => {
-							if (result.kind === "failed") draft?.failed(result.error);
-						});
-				};
+	const onRetry = retry !== undefined && reason !== "nothing_to_answer" && reason !== "reset" ? retry : undefined;
 	const openSignIn =
 		providerRow === undefined
 			? undefined
@@ -331,7 +317,7 @@ function ActiveFailure({
 				};
 	const actions: NoticeActionItem[] = [];
 	if (reason === "no_model") {
-		if (chosen !== undefined && chosen !== null && canRetry && onRetry !== undefined)
+		if (chosen !== undefined && chosen !== null && onRetry !== undefined)
 			actions.push({ key: "retry", label: t("retry"), onPress: onRetry });
 		if (canPick) actions.push({ key: "pick-model", label: t("pickModel"), onPress: pickModel });
 	} else if (needsSignInNow) {
@@ -339,9 +325,9 @@ function ActiveFailure({
 			actions.push({ key: "sign-in", label: t("signInAgain"), onPress: openSignIn });
 		if (canPick) actions.push({ key: "pick-model", label: t("pickModel"), onPress: pickModel });
 	} else if (reason === "model_error") {
-		if (canRetry && onRetry !== undefined) actions.push({ key: "retry", label: t("retry"), onPress: onRetry });
+		if (onRetry !== undefined) actions.push({ key: "retry", label: t("retry"), onPress: onRetry });
 		if (canPick) actions.push({ key: "pick-model", label: t("pickModel"), onPress: pickModel });
-	} else if (canRetry && onRetry !== undefined) {
+	} else if (onRetry !== undefined) {
 		actions.push({ key: "retry", label: t("retry"), onPress: onRetry });
 	}
 	return <FailureNotice actions={actions} detail={shownDetail} text={text} />;

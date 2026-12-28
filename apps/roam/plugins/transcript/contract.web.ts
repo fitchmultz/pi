@@ -55,7 +55,9 @@ export { type ModelSetter, useModelChoice } from "./model-choice.ts";
  * `onQuote`, each answer has a Quote action that hands its Markdown to the host (which quotes it into its composer
  * through `ComposerHandle.quote`, in the press's handler). With `onPickModel`, a run that ended for want of a model
  * (its model not available any more, or none chosen) offers Pick a model, which calls it (the host opens its
- * composer's model picker, `SessionComposerHandle.pickModel`); nothing switches the model by itself.
+ * composer's model picker, `SessionComposerHandle.pickModel`); nothing switches the model by itself. With `onRetry`,
+ * a failed answer or run offers Retry where it can continue, calling it (the host continues through its composer's
+ * `SessionComposerHandle.retry`, so a pending model pick is applied and named for the worker).
  */
 export type TranscriptProps = {
 	readonly session: SessionId;
@@ -70,6 +72,7 @@ export type TranscriptProps = {
 	readonly onShown?: (answeredAt: EpochMs) => void;
 	readonly onQuote?: (quote: Quote) => void;
 	readonly onPickModel?: () => void;
+	readonly onRetry?: () => void;
 };
 
 /** A conversation's transcript: the rows only, with tool cards and entry renderers (the transcript plugin's). */
@@ -119,6 +122,11 @@ export const SessionCommands = transcriptWeb.component<SessionCommandsProps>("se
 export type SessionComposerHandle = ComposerHandle & {
 	/** Opens the footer's model list, as a press of its trigger does; nothing while the reader can't change it. */
 	readonly pickModel: () => void;
+	/**
+	 * Continues the conversation after a failed run as Retry does, first waiting for a pending model pick and naming
+	 * it for the worker; a failure shows above the field.
+	 */
+	readonly retry: () => void;
 };
 
 /**

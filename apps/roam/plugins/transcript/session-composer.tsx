@@ -74,7 +74,7 @@ import {
 } from "./contract.web.ts";
 import { useConversationHold } from "./conversation-hold.ts";
 import type { ConversationModel, ConversationModels } from "./conversation-model.ts";
-import { conversationDraft } from "./draft.ts";
+import { conversationDraft, useDraftStore } from "./draft.ts";
 import { ConversationFigures } from "./figures.tsx";
 import { handedOut } from "./handed-sends.tsx";
 import { type Compacting, useCompactContext, useStopRun } from "./menu-commands.tsx";
@@ -192,23 +192,6 @@ function Wired(
 		pendingFill.current = undefined;
 		handle.fill(text);
 	}, []);
-	useImperativeHandle(
-		props.ref,
-		(): SessionComposerHandle => ({
-			quote: (quote) => field.current?.quote(quote),
-			insert: (value) => field.current?.insert(value),
-			fill: (text) => {
-				if (field.current === null) pendingFill.current = text;
-				else field.current.fill(text);
-			},
-			// Read when asked: the field's handle answers it only while files can attach there.
-			get attach() {
-				return field.current?.attach;
-			},
-			pickModel: () => picker.current?.open(),
-		}),
-		[],
-	);
 	const size = contextWindow(shownModels, choice.chosen);
 	const footer = useMemo(
 		() => (
@@ -244,6 +227,7 @@ function Wired(
 	const person = reader?.kind === "person" ? reader.person : undefined;
 	// The reader's own queued messages a Stop withdrew come back into this draft.
 	const draft = conversationDraft(session, conversation);
+	const draftStore = useDraftStore(person, draft);
 	useTakenBack(session, conversation, sender, person, draft);
 	// Chat mode, the reader's own: in the main conversation only (a subagent's has a name), where people talk.
 	const mode = useChatMode(session, person);
@@ -283,6 +267,36 @@ function Wired(
 			if (result.kind === "failed") throw new Error(result.error);
 		},
 		[sender, restore, conversation, compact, host, session, pending, t, afterPick, sending],
+	);
+	const retry = useCallback(() => {
+		const call = async (ctx: Context): Promise<void> => {
+			if (afterPick === undefined) await sender.continueRun({}, ctx);
+			else
+				await afterPick(async (expectedModel) => {
+					await sender.continueRun({ expectedModel }, ctx);
+				}, ctx);
+		};
+		void sending(call).then((result) => {
+			if (result.kind === "failed") draftStore?.failed(result.error);
+		});
+	}, [afterPick, draftStore, sender, sending]);
+	useImperativeHandle(
+		props.ref,
+		(): SessionComposerHandle => ({
+			quote: (quote) => field.current?.quote(quote),
+			insert: (value) => field.current?.insert(value),
+			fill: (text) => {
+				if (field.current === null) pendingFill.current = text;
+				else field.current.fill(text);
+			},
+			// Read when asked: the field's handle answers it only while files can attach there.
+			get attach() {
+				return field.current?.attach;
+			},
+			pickModel: () => picker.current?.open(),
+			retry,
+		}),
+		[retry],
 	);
 	const mentions = useHeld(Mentions, { session, conversation }, NO_READ);
 	// Send's `check`: the reference's own method, one function while Send stays.

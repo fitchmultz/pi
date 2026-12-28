@@ -38,6 +38,8 @@ export type TranscriptShared = {
 	readonly quote: ((quote: Quote) => void) | undefined;
 	/** Opens the host's model picker (`TranscriptProps.onPickModel`); none when the host gave none. */
 	readonly pickModel: (() => void) | undefined;
+	/** Retries a failed run through the host's composer (`TranscriptProps.onRetry`); none when the host gave none. */
+	readonly retry: (() => void) | undefined;
 	/** Takes back the reader's own queued message `item` (the feed's `withdraw`); none without Send. */
 	readonly withdraw: ((item: number, context: Context) => Promise<"withdrawn" | "gone">) | undefined;
 	/** Opens the transcript's picture viewer: a press on a picture of its rows. */

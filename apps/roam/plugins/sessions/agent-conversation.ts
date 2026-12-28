@@ -197,10 +197,10 @@ export function serveAgentConversation(host: FacetHost<PiRoamPrincipal>): void {
 					return null;
 				},
 				// Continues an idle conversation after a failed run without duplicating the user's message.
-				continueRun: async (ctx) => {
+				continueRun: async ({ expectedModel }, ctx) => {
 					authorOf(ctx.principal);
-					const { conversation: opened } = await open(ctx);
-					await opened.submit({ type: "continue" }, ctx);
+					const { harness } = await open(ctx);
+					await harness.continueRun(conversation, expectedModel === undefined ? {} : { expectedModel }, ctx);
 					return null;
 				},
 				// Only its sender: the queued input's author is the caller (by person, so any of their sign-ins). Read from

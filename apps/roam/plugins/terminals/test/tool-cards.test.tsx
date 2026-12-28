@@ -96,15 +96,17 @@ for (const viewport of [PHONE, DESKTOP])
 				context,
 			);
 			await writes.answer({ text: "Read." }, context);
-			const line = await present("[data-transcript-activity] button");
+			const line = await present("[data-transcript-activity]");
 			await page.user.click(line);
 			const step = await present(`[data-transcript-steps] [data-transcript-step="${READ_TOOL}"]`);
 			const trigger = step.querySelector<HTMLButtonElement>("button[aria-expanded]");
 			assert.ok(trigger !== null);
 			if (trigger.getAttribute("aria-expanded") !== "true") await page.user.click(trigger);
 			const section = await waitFor(() => {
-				const found = step.querySelector<HTMLElement>("section");
-				assert.ok(found !== null);
+				const found = Array.from(step.querySelectorAll<HTMLElement>("section")).find((candidate) =>
+					candidate.textContent?.includes("Output"),
+				);
+				assert.ok(found !== undefined);
 				return found;
 			});
 			assert.ok(section.textContent?.includes("Output"), "labelled as output");

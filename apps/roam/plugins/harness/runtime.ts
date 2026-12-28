@@ -36,6 +36,7 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import {
 	AgentDoc,
+	type AgentState,
 	type Conversation,
 	createFitImagesExtension,
 	createRegistry,
@@ -446,17 +447,30 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 			// that admits the input, without configuring it or pinning later requests in a run.
 			return durable.commit(async (tx) => {
 				const agent = await tx.doc(AgentDoc, target.id);
-				if (
-					agent.model?.provider !== expectedModel.provider ||
-					agent.model.modelId !== expectedModel.model ||
-					(agent.thinkingLevel ?? "off") !== expectedModel.thinking ||
-					(expectedModel.persistence !== undefined && agent.persistence !== expectedModel.persistence) ||
-					(expectedModel.renewPersistentDeadline !== undefined &&
-						agent.renewPersistentDeadline !== expectedModel.renewPersistentDeadline)
-				)
-					throw modelNotApplied();
+				if (!modelApplied(agent, expectedModel)) throw modelNotApplied();
 				refuseEnded();
 				return target.admit(tx, draft);
+			}, context);
+		},
+		continueRun: async (conversation, { expectedModel }, context) => {
+			await ready(context, conversation, expectedModel);
+			refuseEnded();
+			const { durable } = opened.value;
+			const key = conversation !== undefined ? conversation : await mainNow(context);
+			const target = await durable.conversation(conversationId(key), context);
+			if (target === undefined) throw invalid("args", `harness: no conversation ${key}`);
+			const continuation = { type: "continue" as const };
+			refuseEnded();
+			if (expectedModel === undefined) {
+				await target.submit(continuation, context);
+				return;
+			}
+			// Another choice can land while the conversation is looked up; check the agent in the admitting commit.
+			await durable.commit(async (tx) => {
+				const agent = await tx.doc(AgentDoc, target.id);
+				if (!modelApplied(agent, expectedModel)) throw modelNotApplied();
+				refuseEnded();
+				await target.admit(tx, continuation);
 			}, context);
 		},
 	};
@@ -473,6 +487,18 @@ const RESERVED_KINDS: ReadonlySet<string> = new Set([
 	ResetEntry.kind,
 	SystemEntry.kind,
 ]);
+
+/** Whether `expectedModel` is the provider, model, thinking level and optional persistence settings applied to `agent`. */
+function modelApplied(agent: AgentState, expectedModel: ModelChoice): boolean {
+	return (
+		agent.model?.provider === expectedModel.provider &&
+		agent.model.modelId === expectedModel.model &&
+		(agent.thinkingLevel ?? "off") === expectedModel.thinking &&
+		(expectedModel.persistence === undefined || agent.persistence === expectedModel.persistence) &&
+		(expectedModel.renewPersistentDeadline === undefined ||
+			agent.renewPersistentDeadline === expectedModel.renewPersistentDeadline)
+	);
+}
 
 /**
  * `mentions` with each image fitted to `target`'s model (Durable's `fitImages`, as a tool's result is) and every media

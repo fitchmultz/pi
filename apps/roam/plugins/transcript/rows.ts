@@ -672,6 +672,24 @@ export function activityTarget(
 	const noteAnchor = run.startsWith(NOTE_PREFIX);
 	for (const row of rows) {
 		if (row.kind === "answer" && noteAnchor && !row.final && noteId(row.entry) === run) note = row.entry;
+		// A standalone tool's call is a row of its own, yet its step opens the steps view with its one call.
+		if (row.kind === "call") {
+			const id = row.call.toolCall;
+			if (id !== opened && id !== run) continue;
+			const one: Extract<Row, { readonly kind: "activity" }> = {
+				kind: "activity",
+				key: row.key,
+				steps: [{ kind: "call", call: row.call }],
+				answeredAt: undefined,
+				state: "settled",
+			};
+			if (id === opened) return { kind: "step", row: one, step: id };
+			if (exact === undefined && id === run) {
+				exact = { kind: "run", row: one, step: id };
+				if (opened === undefined) return exact;
+			}
+			continue;
+		}
 		if (row.kind !== "activity") continue;
 		for (const step of row.steps) {
 			const id = stepId(step);

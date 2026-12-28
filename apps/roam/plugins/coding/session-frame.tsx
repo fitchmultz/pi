@@ -264,6 +264,7 @@ const FrameBody = memo(function FrameBody({
 	// One function while the reader writes: the transcript renders again only for what it shows, not for the area.
 	const quote = useCallback((quoted: Quote) => composer.current?.quote(quoted), []);
 	const pickModel = useCallback(() => composer.current?.pickModel(), []);
+	const retry = useCallback(() => composer.current?.retry(), []);
 	// One element for the frame's life but for what it shows: the transcript pane renders it wherever the pane moves.
 	const conversation = useMemo(
 		() => (
@@ -280,6 +281,7 @@ const FrameBody = memo(function FrameBody({
 						conversation={main}
 						onPickModel={writes ? pickModel : undefined}
 						onQuote={writes ? quote : undefined}
+						onRetry={writes ? retry : undefined}
 						onShown={onShown}
 						revealEntry={revealEntry}
 						session={session}
@@ -303,7 +305,7 @@ const FrameBody = memo(function FrameBody({
 				</div>
 			</AttachDrop>
 		),
-		[main, writes, loading, pickModel, quote, onShown, markError, revealEntry, session],
+		[main, writes, loading, pickModel, quote, retry, onShown, markError, revealEntry, session],
 	);
 	return (
 		<OpenConversationProvider value={open}>

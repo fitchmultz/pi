@@ -22,7 +22,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { BACKGROUND_CONTEXT as context, Request, sessionOf } from "@earendil-works/pi-roam/v1";
 import { ModelProvider } from "@earendil-works/pi-roam/v1/providers";
-import { AgentConversation, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
+import { AgentConversation, AgentKind, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import { DESKTOP, ids, PHONE, ROOT_CONVERSATION } from "@earendil-works/pi-roam/v1/testing";
 import type { ComponentPage } from "@earendil-works/pi-roam/v1/testing/component";
 import { waitFor } from "@testing-library/dom";
@@ -549,6 +549,43 @@ describe("the transcript", () => {
 		);
 		assert.equal(page.calls.log.filter(({ method }) => method === "submit").length, 0, "no message sent");
 		await waitFor(() => assert.ok(field.textContent.includes("keep this draft")));
+	});
+
+	it("Retry waits for a model pick and names it for the worker", async () => {
+		const made = await codingPage(
+			{ conversations: true, viewport: DESKTOP, builtIns: ["providers"] },
+			async ({ pi, p3, deployFix, person }) => {
+				const provider = await modelProvider(pi, person, "Faux");
+				return { address: at([pi, p3, deployFix]), provider };
+			},
+		);
+		const { page, deployFix, provider } = made;
+		const writes = await written(page, deployFix);
+		await writes.failed(
+			{ conversation: ROOT_CONVERSATION, reason: "model_error", detail: "the provider said no" },
+			context,
+		);
+		await present('[data-notice="negative"] [data-notice-action="retry"]');
+		const trigger = "[data-composer-footer] [data-providers-model-trigger]";
+		await present(trigger);
+		const held = page.calls.hold(AgentKind, "setModel");
+		await page.user.click(await present(trigger));
+		await page.user.click(await present('[data-providers-models] [data-providers-model="faux-thinking"]'));
+		const picked = (await held.made).args[0] as {
+			readonly model: { readonly provider: string; readonly model: string };
+		};
+		assert.equal(picked.model.provider, provider);
+		assert.equal(picked.model.model, "faux-thinking");
+		await gone("[data-providers-models]");
+		const before = page.calls.log.filter(({ method }) => method === "continueRun").length;
+		await page.user.click(await present('[data-notice="negative"] [data-notice-action="retry"]'));
+		held.release();
+		await waitFor(() =>
+			assert.equal(page.calls.log.filter(({ method }) => method === "continueRun").length, before + 1),
+		);
+		const call = page.calls.log.filter(({ method }) => method === "continueRun").at(-1);
+		assert.deepEqual(call?.args[0], { expectedModel: picked.model });
+		assert.equal(page.calls.log.filter(({ method }) => method === "submit").length, 0, "no message sent");
 	});
 
 	// Opus, round 2 recheck (R1): a failed answer's row was an alert, announced every time it scrolled into the band.

@@ -430,6 +430,8 @@ function Conversation(
 	const quote = useMemo(() => (quoting ? (q: Quote) => host.current.onQuote?.(q) : undefined), [quoting]);
 	const picking = props.onPickModel !== undefined;
 	const pickModel = useMemo(() => (picking ? () => host.current.onPickModel?.() : undefined), [picking]);
+	const retrying = props.onRetry !== undefined;
+	const retry = useMemo(() => (retrying ? () => host.current.onRetry?.() : undefined), [retrying]);
 	const [pictures] = useState(() => ImageViewer.createHandle<PictureItem>());
 	const pictureUrls = usePictureUrls(session, conversation);
 	// The viewer's focus on close when its picture's row left the list: the transcript's scroller.
@@ -448,6 +450,7 @@ function Conversation(
 			waiting,
 			quote,
 			pickModel,
+			retry,
 			withdraw,
 			pictures,
 			pictureUrls,
@@ -464,6 +467,7 @@ function Conversation(
 			waiting,
 			quote,
 			pickModel,
+			retry,
 			withdraw,
 			pictures,
 			pictureUrls,

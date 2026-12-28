@@ -74,6 +74,7 @@ export function TourChat({ session, intro, children, onOpen, share, asked }: Tou
 			conversation={main}
 			onPickModel={writes ? () => composer.current?.pickModel() : undefined}
 			onQuote={writes ? (quote) => composer.current?.quote(quote) : undefined}
+			onRetry={writes ? () => composer.current?.retry() : undefined}
 			onShown={onShown}
 			session={id}
 		/>

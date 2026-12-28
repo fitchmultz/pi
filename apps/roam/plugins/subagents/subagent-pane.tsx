@@ -47,6 +47,7 @@ export function SubagentPaneView({ session, route }: SidePartProps<ConversationK
 	const composer = useRef<SessionComposerHandle>(null);
 	const quote = useCallback((quoted: Quote) => composer.current?.quote(quoted), []);
 	const pickModel = useCallback(() => composer.current?.pickModel(), []);
+	const retry = useCallback(() => composer.current?.retry(), []);
 	const address = useContext(SubagentAddress);
 	const [reveal] = usePageSlot(SubagentReveal, revealKey(session, conversation));
 	const screen = useScreenId();
@@ -67,6 +68,7 @@ export function SubagentPaneView({ session, route }: SidePartProps<ConversationK
 					key={mounted}
 					onPickModel={writes ? pickModel : undefined}
 					onQuote={writes ? quote : undefined}
+					onRetry={writes ? retry : undefined}
 					revealEntry={revealEntry}
 					revealPlacement="side"
 					session={session}

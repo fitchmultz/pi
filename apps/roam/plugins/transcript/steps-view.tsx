@@ -177,6 +177,7 @@ function Run(props: {
 			waiting,
 			quote: undefined,
 			pickModel: undefined,
+			retry: undefined,
 			withdraw: undefined,
 			pictures,
 			pictureUrls,

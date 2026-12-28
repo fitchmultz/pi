@@ -114,7 +114,8 @@ plugin publishes the choices as `SessionSettings` and the harness writes them in
 nothing. After a pick, the composer waits for the write and sends the choice as `expectedModel`. The worker waits
 within the usual readiness bound for the settings follower to apply it and checks the agent's provider, model, and
 thinking level in the commit that admits the input. Failure returns the draft. Later choices still take effect at the
-next model request. The agents read and edit their own session with `pi__sessions__session__config` and `__configure`
+next model request; Retry waits for a pending pick and continues the failed run with it the same way. The agents read
+and edit their own session with `pi__sessions__session__config` and `__configure`
 (`session-tools.ts`): the fields Session defaults have plus `name` and a
 `thinking` level alone; the main agent's `model` and `location` set the session's default and the main conversation's
 own in one write (the store's rule: a model or a move of A's `main` is the session's default too), as a person's pick does (a subagent sets only its own, and nothing else of the session; a `location` is a folder
@@ -311,8 +312,9 @@ references, mentions' expansions emptied), `entries(query)` (earlier pages, at m
 and `media` (bounded byte ranges for the server),
 `submit({ parts, whenBusy, to?, requestId, expectedModel? })` (words and mentions; `whenBusy`, how it reaches the agent while it works:
 `steer`, at its next step, or `followUp`, once the run ended; `to`, chat mode's `people` or the default `agent`:
-"Chat mode" below), `continueRun()` (Send: continues an idle conversation after a failed run without duplicating its
-user message), `withdraw({ item })` (takes back a queued input, by its item id in
+"Chat mode" below), `continueRun({ expectedModel? })` (Send: continues an idle conversation after a failed run without
+duplicating its user message; `expectedModel`, an optional pick the worker must have applied at admission, as for
+`submit`), `withdraw({ item })` (takes back a queued input, by its item id in
 `pi.inbox`, through Durable's abort of a queued submission: `withdrawn`, or `gone` when the run already took it from the
 queue), `returned` (followed state: the caller's queued messages Stops withdrew, live, from the conversation's
 `ReturnsDoc`) and `take({ item })` (each taken back once), `abort()` (Stop), `compact({ instructions? })` (Configure:
@@ -506,7 +508,7 @@ says there is more (`list/rows-above.ts`), and its going would move a reader at 
 left to keep them by.
 
 **Components** (the transcript's tokens, `/v1/web/transcript`, swappable one by one):
-- `Transcript { session, conversation, revealEntry?, onShown?, onQuote? }`: the rows only. No Read: it says so. The reader's own
+- `Transcript { session, conversation, revealEntry?, onShown?, onQuote?, onPickModel?, onRetry? }`: the rows only. No Read: it says so. The reader's own
   queued messages (with Send) have Edit and Cancel (`rows/live-rows.tsx` `OwnQueued`): small dimmed icons under the
   bubble at the footer line's start (Elanor's `Message.Actions` in `Message.Footer`), as an answer's Copy and Quote, at
   every width. Both call `withdraw`; Edit then puts the message's words and mentions back into the composer's draft
@@ -526,7 +528,8 @@ left to keep them by.
   is said above the field: a `/compact` send's as any refused send's, the menu's as a refused model pick's. Without Configure the text goes to the
   agent as typed. The transcript's "Compacting context…" marker shows the compaction from its start.
   Renders nothing without Send, and nothing while A or the choice loads; a refused or failed A or choice says so where
-  the composer goes. The next send to the agent waits for the pick ("Models and locations"). No model to answer is said above the field, Elanor's warning `Notice` in the composer's `header`, announced
+  the composer goes. The next send to the agent and Retry wait for the pick ("Models and locations"); a Retry failure is
+  said above the field. No model to answer is said above the field, Elanor's warning `Notice` in the composer's `header`, announced
   only when it starts while the person watches: none offered here, or the chosen model not offered (`useModelNotice`,
   the providers' words), or none chosen while some is offered ("No model is chosen", the transcript's); with Choose
   model (it opens the footer's picker) for a reader with Configure while some model is offered, which on a touch screen
